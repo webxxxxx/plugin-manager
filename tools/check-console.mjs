@@ -554,9 +554,10 @@ const CHECKS = [
     },
   },
   {
-    id: "plugin-tile-opens-ui-or-config",
+    id: "plugin-entry-opens-ui-or-config",
     run(page) {
       const entry = new Function("plugin", functionBody(page, "pluginEntry"));
+      const describe = new Function("pluginEntry", "plugin", functionBody(page, "pluginTarget"));
       const open = new Function(
         "openPluginUI",
         "openConfig",
@@ -576,21 +577,36 @@ const CHECKS = [
       if (calls.join(",") !== "ui:both,config:config,config:truthy") {
         throw new Error("the tile must open the UI, then fall back to config: " + calls.join(","));
       }
+      const ui = describe(entry, { id: "demo", hasUI: true, hasConfig: true });
+      if (ui.entry !== "ui" || ui.title !== "打开插件 UI" || ui.label !== "打开 demo 的插件界面") {
+        throw new Error("the UI target label is wrong: " + JSON.stringify(ui));
+      }
+      const config = describe(entry, { id: "demo", hasUI: false, hasConfig: true });
+      if (config.entry !== "config" || config.title !== "打开配置" || config.label !== "打开 demo 的配置") {
+        throw new Error("the config target label is wrong: " + JSON.stringify(config));
+      }
+      const none = describe(entry, { id: "demo", displayName: "Demo" });
+      if (none.entry !== "" || none.label !== "Demo 没有可打开的界面或配置") {
+        throw new Error("the empty target must be a no-op: " + JSON.stringify(none));
+      }
       const render = functionBody(page, "render");
       for (const needle of [
         "plugin-mark-button",
-        "const entry = pluginEntry(plugin)",
-        "tile.disabled = !entry",
+        "const target = pluginTarget(plugin)",
+        "tile.disabled = !target.entry",
         "tile.onclick = function () { openPluginEntry(plugin); }",
+        "plugin-name-link",
+        "const strong = document.createElement(target.entry ? 'button' : 'div')",
+        "strong.onclick = function () { openPluginEntry(plugin); }",
       ]) {
         if (!render.includes(needle)) {
-          throw new Error("the row tile is not wired: " + needle);
+          throw new Error("the row entry is not wired: " + needle);
         }
       }
-      return "the plugin tile opens the UI, then the config, and is disabled with neither";
+      return "the tile and name open the UI, then the config, and stay inert with neither";
     },
     mutate(page) {
-      return page.replace("    tile.onclick = function () { openPluginEntry(plugin); };\n", "");
+      return page.replace("strong.onclick = function () { openPluginEntry(plugin); };\n", "");
     },
   },
   {
