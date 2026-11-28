@@ -90,6 +90,9 @@
   .plugin-icon { object-fit:contain; background:#fff; padding:4px; border:1px solid var(--line); box-shadow:none; }
   .plugin-main { min-width:0; }
   .plugin-name { font-size:13.5px; font-weight:600; line-height:1.35; }
+  .plugin-name-link { display:block; width:auto; height:auto; padding:0; border:0; background:transparent; color:inherit; text-align:left; white-space:normal; }
+  .plugin-name-link:hover:not(:disabled) { background:transparent; border-color:transparent; color:var(--brand); }
+  .plugin-name-link:active:not(:disabled) { transform:none; }
   td.version { font-family:var(--mono); font-size:12px; color:#5b6677; font-variant-numeric:tabular-nums; white-space:nowrap; }
   .tag { display:inline-flex; align-items:center; gap:6px; padding:2px 9px; border-radius:999px; font-size:12px; line-height:18px; border:1px solid transparent; white-space:nowrap; }
   .tag::before { content:''; width:6px; height:6px; border-radius:50%; background:currentColor; opacity:.9; }
@@ -423,6 +426,14 @@ function pluginEntry(plugin) {
   return '';
 }
 
+function pluginTarget(plugin) {
+  const entry = pluginEntry(plugin);
+  const name = plugin.displayName || plugin.id;
+  if (entry === 'ui') return { entry, title: '打开插件 UI', label: '打开 ' + name + ' 的插件界面' };
+  if (entry === 'config') return { entry, title: '打开配置', label: '打开 ' + name + ' 的配置' };
+  return { entry: '', title: '没有可打开的界面或配置', label: name + ' 没有可打开的界面或配置' };
+}
+
 function openPluginEntry(plugin) {
   const entry = pluginEntry(plugin);
   if (entry === 'ui') openPluginUI(plugin);
@@ -720,20 +731,11 @@ function render(plugins) {
     const tile = document.createElement('button');
     tile.type = 'button';
     tile.className = 'plugin-mark-button';
-    const entry = pluginEntry(plugin);
-    tile.disabled = !entry;
-    if (entry === 'ui') {
-      tile.title = '打开插件 UI';
-      tile.setAttribute('aria-label', '打开 ' + (plugin.displayName || plugin.id) + ' 的插件界面');
-      tile.setAttribute('aria-haspopup', 'dialog');
-    } else if (entry === 'config') {
-      tile.title = '打开配置';
-      tile.setAttribute('aria-label', '打开 ' + (plugin.displayName || plugin.id) + ' 的配置');
-      tile.setAttribute('aria-haspopup', 'dialog');
-    } else {
-      tile.title = '没有可打开的界面或配置';
-      tile.setAttribute('aria-label', (plugin.displayName || plugin.id) + ' 没有可打开的界面或配置');
-    }
+    const target = pluginTarget(plugin);
+    tile.disabled = !target.entry;
+    tile.title = target.title;
+    tile.setAttribute('aria-label', target.label);
+    if (target.entry) tile.setAttribute('aria-haspopup', 'dialog');
     tile.onclick = function () { openPluginEntry(plugin); };
     // The package's own icon when it ships one; the letter is the fallback,
     // not a stand-in that hides a broken image.
@@ -752,8 +754,16 @@ function render(plugins) {
 
     const main = document.createElement('div');
     main.className = 'plugin-main';
-    const strong = document.createElement('div');
-    strong.className = 'plugin-name';
+    // The name is the same entry as the tile: one row, one primary target.
+    const strong = document.createElement(target.entry ? 'button' : 'div');
+    strong.className = 'plugin-name' + (target.entry ? ' plugin-name-link' : '');
+    if (target.entry) {
+      strong.type = 'button';
+      strong.title = target.title;
+      strong.setAttribute('aria-label', target.label);
+      strong.setAttribute('aria-haspopup', 'dialog');
+      strong.onclick = function () { openPluginEntry(plugin); };
+    }
     strong.textContent = plugin.displayName || plugin.id;
     main.appendChild(strong);
     // The second line is the id plus the plugin root it sits on: the number is
