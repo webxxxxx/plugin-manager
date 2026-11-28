@@ -82,6 +82,11 @@
   tbody tr:last-child td { border-bottom:0; }
   .plugin-cell { display:flex; align-items:center; gap:12px; min-width:0; }
   .plugin-mark { flex:none; width:34px; height:34px; border-radius:10px; display:flex; align-items:center; justify-content:center; font-size:15px; font-weight:700; background:var(--mark-bg,#eef2f9); color:var(--mark-ink,#5c6b82); box-shadow:inset 0 0 0 1px rgba(16,24,40,.05); }
+  .plugin-mark-button { flex:none; display:flex; padding:0; border:0; background:transparent; height:auto; border-radius:10px; }
+  .plugin-mark-button:hover:not(:disabled) { background:transparent; border-color:transparent; }
+  .plugin-mark-button:not(:disabled):hover .plugin-mark { box-shadow:0 0 0 3px rgba(47,111,237,.16); }
+  .plugin-mark-button:disabled { opacity:1; cursor:default; }
+  .plugin-mark-button:active:not(:disabled) { transform:none; }
   .plugin-icon { object-fit:contain; background:#fff; padding:4px; border:1px solid var(--line); box-shadow:none; }
   .plugin-main { min-width:0; }
   .plugin-name { font-size:13.5px; font-weight:600; line-height:1.35; }
@@ -409,6 +414,21 @@ const PLUGIN_CLOSE_ICON = '<svg width="18" height="18" viewBox="0 0 24 24" fill=
 // first cleanly (restoring the page scroll lock and its escape listener).
 let PLUGIN_WINDOW_CLOSE = null;
 
+// The row tile is the row's primary entry: the plugin's own UI when it ships
+// one, otherwise its active config. Both missing means the tile is not a
+// button at all, so a click has nowhere to go.
+function pluginEntry(plugin) {
+  if (plugin.hasUI === true) return 'ui';
+  if (plugin.hasConfig === true) return 'config';
+  return '';
+}
+
+function openPluginEntry(plugin) {
+  const entry = pluginEntry(plugin);
+  if (entry === 'ui') openPluginUI(plugin);
+  else if (entry === 'config') openConfig(plugin.id);
+}
+
 async function openPluginUI(plugin) {
   if (BUSY) return;
   lock(true);
@@ -694,6 +714,27 @@ function render(plugins) {
     const markColor = MARK_COLORS[hash % MARK_COLORS.length];
     mark.style.setProperty('--mark-bg', markColor[0]);
     mark.style.setProperty('--mark-ink', markColor[1]);
+    // The tile carries the row's primary action: the plugin UI when it has one,
+    // the config as the fallback. With neither it is disabled, so a click is a
+    // no-op instead of a toast about a page that does not exist.
+    const tile = document.createElement('button');
+    tile.type = 'button';
+    tile.className = 'plugin-mark-button';
+    const entry = pluginEntry(plugin);
+    tile.disabled = !entry;
+    if (entry === 'ui') {
+      tile.title = '打开插件 UI';
+      tile.setAttribute('aria-label', '打开 ' + (plugin.displayName || plugin.id) + ' 的插件界面');
+      tile.setAttribute('aria-haspopup', 'dialog');
+    } else if (entry === 'config') {
+      tile.title = '打开配置';
+      tile.setAttribute('aria-label', '打开 ' + (plugin.displayName || plugin.id) + ' 的配置');
+      tile.setAttribute('aria-haspopup', 'dialog');
+    } else {
+      tile.title = '没有可打开的界面或配置';
+      tile.setAttribute('aria-label', (plugin.displayName || plugin.id) + ' 没有可打开的界面或配置');
+    }
+    tile.onclick = function () { openPluginEntry(plugin); };
     // The package's own icon when it ships one; the letter is the fallback,
     // not a stand-in that hides a broken image.
     if (plugin.icon) {
@@ -703,10 +744,11 @@ function render(plugins) {
       icon.alt = '';
       icon.loading = 'lazy';
       icon.onerror = function () { icon.replaceWith(mark); };
-      cell.appendChild(icon);
+      tile.appendChild(icon);
     } else {
-      cell.appendChild(mark);
+      tile.appendChild(mark);
     }
+    cell.appendChild(tile);
 
     const main = document.createElement('div');
     main.className = 'plugin-main';

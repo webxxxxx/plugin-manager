@@ -554,6 +554,46 @@ const CHECKS = [
     },
   },
   {
+    id: "plugin-tile-opens-ui-or-config",
+    run(page) {
+      const entry = new Function("plugin", functionBody(page, "pluginEntry"));
+      const open = new Function(
+        "openPluginUI",
+        "openConfig",
+        "pluginEntry",
+        "plugin",
+        functionBody(page, "openPluginEntry"),
+      );
+      const calls = [];
+      const openPluginUI = (plugin) => calls.push("ui:" + plugin.id);
+      const openConfig = (id) => calls.push("config:" + id);
+      const tile = (plugin) => open(openPluginUI, openConfig, entry, plugin);
+      tile({ id: "both", hasUI: true, hasConfig: true });
+      tile({ id: "config", hasUI: false, hasConfig: true });
+      tile({ id: "none", hasUI: false, hasConfig: false });
+      tile({ id: "truthy", hasUI: "true", hasConfig: true });
+      // UI wins when both exist; only strict true counts; neither is a no-op.
+      if (calls.join(",") !== "ui:both,config:config,config:truthy") {
+        throw new Error("the tile must open the UI, then fall back to config: " + calls.join(","));
+      }
+      const render = functionBody(page, "render");
+      for (const needle of [
+        "plugin-mark-button",
+        "const entry = pluginEntry(plugin)",
+        "tile.disabled = !entry",
+        "tile.onclick = function () { openPluginEntry(plugin); }",
+      ]) {
+        if (!render.includes(needle)) {
+          throw new Error("the row tile is not wired: " + needle);
+        }
+      }
+      return "the plugin tile opens the UI, then the config, and is disabled with neither";
+    },
+    mutate(page) {
+      return page.replace("    tile.onclick = function () { openPluginEntry(plugin); };\n", "");
+    },
+  },
+  {
     id: "settings-booleans-are-switches",
     run(page) {
       if (!page.includes("function settingsSwitch")) {
