@@ -325,6 +325,9 @@ fn parse_yaml(field: &ConfigField, raw: &str) -> Result<Option<Value>, String> {
     let text = parse_scalar(trimmed, true)?;
     match field.kind {
         FieldType::String | FieldType::Text | FieldType::Enum => Ok(Some(Value::String(text))),
+        FieldType::Object | FieldType::Array => {
+            Err(format!("字段 {} 的类型需要 schema v2 表单", field.key))
+        }
         FieldType::Bool => parse_bool(&text)
             .map(|value| Some(Value::Bool(value)))
             .ok_or_else(|| format!("字段 {} 不是布尔值：{:?}", field.key, text)),
@@ -353,6 +356,9 @@ fn format_yaml(field: &ConfigField, value: &Value) -> Result<String, String> {
             .as_str()
             .map(quote_if_needed)
             .ok_or_else(|| format!("字段 {} 必须是字符串", field.key)),
+        FieldType::Object | FieldType::Array => {
+            Err(format!("字段 {} 的类型需要 schema v2 表单", field.key))
+        }
         FieldType::Bool => value
             .as_bool()
             .map(|value| if value { "true" } else { "false" }.to_string())

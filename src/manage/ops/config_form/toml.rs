@@ -418,6 +418,9 @@ fn parse_field(field: &ConfigField, raw: &str) -> Result<Option<Value>, String> 
             "字段 {} 是多行文本，不能放在 TOML 单行值里",
             field.key
         )),
+        FieldType::Object | FieldType::Array => {
+            Err(format!("字段 {} 的类型需要 schema v2 表单", field.key))
+        }
         FieldType::Bool => match raw {
             "true" => Ok(Some(Value::Bool(true))),
             "false" => Ok(Some(Value::Bool(false))),
@@ -516,6 +519,9 @@ fn format_field(field: &ConfigField, value: &Value) -> Result<String, String> {
             "字段 {} 是多行文本，不能放在 TOML 单行值里",
             field.key
         )),
+        FieldType::Object | FieldType::Array => {
+            Err(format!("字段 {} 的类型需要 schema v2 表单", field.key))
+        }
         FieldType::Bool => value
             .as_bool()
             .map(|value| if value { "true" } else { "false" }.to_string())

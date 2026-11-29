@@ -240,6 +240,9 @@ fn parse_field(field: &ConfigField, raw: &str) -> Result<Value, String> {
     match field.kind {
         FieldType::String | FieldType::Enum => Ok(Value::String(raw.to_string())),
         FieldType::Text => Err(format!("字段 {} 是多行文本，不能放在一行配置里", field.key)),
+        FieldType::Object | FieldType::Array => {
+            Err(format!("字段 {} 的类型需要 schema v2 表单", field.key))
+        }
         FieldType::Bool => parse_bool(raw)
             .map(Value::Bool)
             .ok_or_else(|| format!("字段 {} 不是布尔值：{:?}", field.key, raw)),
@@ -286,6 +289,9 @@ fn format_field(field: &ConfigField, value: &Value) -> Result<String, String> {
             Ok(quote_if_needed(text))
         }
         FieldType::Text => Err(format!("字段 {} 是多行文本，不能放在一行配置里", field.key)),
+        FieldType::Object | FieldType::Array => {
+            Err(format!("字段 {} 的类型需要 schema v2 表单", field.key))
+        }
         FieldType::Bool => value
             .as_bool()
             .map(|value| if value { "true" } else { "false" }.to_string())

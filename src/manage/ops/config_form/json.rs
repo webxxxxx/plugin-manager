@@ -81,6 +81,8 @@ fn check_read_type(field: &ConfigField, value: &Value) -> Result<(), String> {
         FieldType::Multi => value
             .as_array()
             .is_some_and(|items| items.iter().all(Value::is_string)),
+        FieldType::Object => value.is_object(),
+        FieldType::Array => value.is_array(),
     };
     if ok {
         Ok(())

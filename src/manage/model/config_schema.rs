@@ -1,5 +1,8 @@
 //! 插件配置的 schema：字段元数据、格式声明与值校验；解析不了就回退原文，不替代 configCheck。
 
+mod util;
+mod v2;
+
 use std::collections::BTreeSet;
 
 use serde::Serialize;
@@ -7,10 +10,16 @@ use serde_json::{Map, Value};
 
 use crate::kernel::failure::{Problem, ProblemError};
 use crate::manage::model::manifest::{FileData, Manifest};
+use util::{
+    is_false, optional_bool, optional_number, optional_string, optional_usize, required_string,
+    validate_key,
+};
 
 pub const MAX_SCHEMA_BYTES: usize = 64 * 1024; // 字段清单不需要跟着配置变大。
 pub const MAX_FIELDS: usize = 256;
 pub const MAX_OPTIONS: usize = 256;
+pub const MAX_DEFINITIONS: usize = 64;
+pub const MAX_DEPTH: usize = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -56,6 +65,8 @@ pub enum FieldType {
     Multi,
     Integer,
     Number,
+    Object,
+    Array,
 }
 
 impl FieldType {
@@ -68,6 +79,8 @@ impl FieldType {
             "multi" => Some(FieldType::Multi),
             "integer" => Some(FieldType::Integer),
             "number" => Some(FieldType::Number),
+            "object" => Some(FieldType::Object),
+            "array" => Some(FieldType::Array),
             _ => None,
         }
     }
@@ -81,6 +94,8 @@ impl FieldType {
             FieldType::Multi => "multi",
             FieldType::Integer => "integer",
             FieldType::Number => "number",
+            FieldType::Object => "object",
+            FieldType::Array => "array",
         }
     }
 
@@ -125,9 +140,23 @@ pub struct ConfigField {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_length: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub max_length: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_items: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_items: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub separator: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fields: Vec<ConfigField>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub items: Option<Box<ConfigField>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title_key: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub item_label: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -218,8 +247,8 @@ pub fn parse_schema(bytes: &[u8]) -> Result<ConfigSchema, String> {
         None => 1,
         Some(value) => value
             .as_u64()
-            .filter(|version| *version == 1)
-            .ok_or_else(|| "config schema version must be 1".to_string())?
+            .filter(|version| *version == 1 || *version == 2)
+            .ok_or_else(|| "config schema version must be 1 or 2".to_string())?
             as u32,
     };
     let format_text = required_string(object, "format", "schema", 32)?;
@@ -230,6 +259,9 @@ pub fn parse_schema(bytes: &[u8]) -> Result<ConfigSchema, String> {
         )
     })?;
     let title = optional_string(object, "title", "schema", 128)?;
+    if schema == 2 {
+        return v2::parse(object, format, title);
+    }
     let fields_value = match object.get("fields") {
         None => Vec::new(),
         Some(Value::Array(items)) => items.clone(),
@@ -275,6 +307,11 @@ fn parse_field(
             type_text
         )
     })?;
+    if matches!(kind, FieldType::Object | FieldType::Array) {
+        return Err(format!(
+            "{context}.type object/array needs schema version 2"
+        ));
+    }
     if kind == FieldType::Text
         && matches!(
             format,
@@ -353,8 +390,15 @@ fn parse_field(
         placeholder,
         min,
         max,
+        min_length: None,
         max_length,
+        min_items: None,
+        max_items: None,
         separator: (kind == FieldType::Multi).then(|| separator.unwrap_or_else(|| ",".to_string())),
+        fields: Vec::new(),
+        items: None,
+        title_key: None,
+        item_label: None,
     };
     if let Some(default) = object.get("default") {
         let normalized = normalize_value(&field, Some(default))
@@ -364,7 +408,7 @@ fn parse_field(
     Ok(field)
 }
 
-fn parse_options(
+pub(super) fn parse_options(
     object: &Map<String, Value>,
     context: &str,
     kind: FieldType,
@@ -425,47 +469,6 @@ fn parse_options(
         options.push(ConfigOption { value, label });
     }
     Ok(options)
-}
-
-fn validate_key(key: &str, format: ConfigFormat) -> Result<(), String> {
-    if key.is_empty() {
-        return Err("must not be empty".to_string());
-    }
-    if key.chars().any(char::is_control) {
-        return Err("must not contain control characters".to_string());
-    }
-    match format {
-        ConfigFormat::Ini => {
-            if key.matches('.').count() > 1 {
-                return Err("INI keys address at most one section: section.key".to_string());
-            }
-            if let Some((section, option)) = key.split_once('.') {
-                if section.is_empty() || option.is_empty() {
-                    return Err("section and option must both be non-empty".to_string());
-                }
-                if section.contains(['[', ']']) || option.contains(['[', ']']) {
-                    return Err("section names must not contain brackets".to_string());
-                }
-            }
-        }
-        ConfigFormat::Json => {
-            if key.split('.').any(str::is_empty) {
-                return Err("JSON paths must not have empty segments".to_string());
-            }
-        }
-        ConfigFormat::Toml => {
-            if key.split('.').any(str::is_empty) {
-                return Err("TOML paths must not have empty segments".to_string());
-            }
-        }
-        ConfigFormat::Yaml => {
-            if key.split('.').any(str::is_empty) {
-                return Err("YAML paths must not have empty segments".to_string());
-            }
-        }
-        ConfigFormat::Text => {}
-    }
-    Ok(())
 }
 
 /// Normalize one submitted/read value. `None` and `null` both mean "not set".
@@ -575,6 +578,44 @@ pub fn normalize_value(
             }
             Ok(Some(Value::Array(out)))
         }
+        FieldType::Object => Err(format!(
+            "{} is an object; edit its child fields instead",
+            field.key
+        )),
+        FieldType::Array => {
+            let items = field
+                .items
+                .as_deref()
+                .ok_or_else(|| format!("{} has no items schema", field.key))?;
+            if matches!(items.kind, FieldType::Object | FieldType::Array) {
+                return Err(format!(
+                    "{} is an array of objects; edit its elements instead",
+                    field.key
+                ));
+            }
+            let values = value
+                .as_array()
+                .ok_or_else(|| format!("{} must be an array", field.key))?;
+            if let Some(max) = field.max_items {
+                if values.len() > max {
+                    return Err(format!("{} must have at most {} items", field.key, max));
+                }
+            }
+            if let Some(min) = field.min_items {
+                if values.len() < min {
+                    return Err(format!("{} must have at least {} items", field.key, min));
+                }
+            }
+            let mut item_field = items.clone();
+            item_field.key = format!("{}[]", field.key);
+            let mut out = Vec::with_capacity(values.len());
+            for item in values {
+                if let Some(value) = normalize_value(&item_field, Some(item))? {
+                    out.push(value);
+                }
+            }
+            Ok(Some(Value::Array(out)))
+        }
     }
 }
 
@@ -617,85 +658,6 @@ pub fn parse_bool(text: &str) -> Option<bool> {
         "false" | "0" | "off" | "no" => Some(false),
         _ => None,
     }
-}
-
-fn required_string(
-    object: &Map<String, Value>,
-    key: &str,
-    context: &str,
-    max: usize,
-) -> Result<String, String> {
-    optional_string(object, key, context, max)?
-        .ok_or_else(|| format!("{context}.{key} is required"))
-}
-
-fn optional_string(
-    object: &Map<String, Value>,
-    key: &str,
-    context: &str,
-    max: usize,
-) -> Result<Option<String>, String> {
-    match object.get(key) {
-        None => Ok(None),
-        Some(Value::String(text)) => {
-            if text.len() > max {
-                return Err(format!("{context}.{key} is too long"));
-            }
-            if text.chars().any(char::is_control) {
-                return Err(format!(
-                    "{context}.{key} must not contain control characters"
-                ));
-            }
-            Ok(Some(text.clone()))
-        }
-        Some(_) => Err(format!("{context}.{key} must be a string")),
-    }
-}
-
-fn optional_bool(
-    object: &Map<String, Value>,
-    key: &str,
-    context: &str,
-) -> Result<Option<bool>, String> {
-    match object.get(key) {
-        None => Ok(None),
-        Some(Value::Bool(value)) => Ok(Some(*value)),
-        Some(_) => Err(format!("{context}.{key} must be a boolean")),
-    }
-}
-
-fn optional_number(
-    object: &Map<String, Value>,
-    key: &str,
-    context: &str,
-) -> Result<Option<f64>, String> {
-    match object.get(key) {
-        None => Ok(None),
-        Some(value) => value
-            .as_f64()
-            .filter(|number| number.is_finite())
-            .map(Some)
-            .ok_or_else(|| format!("{context}.{key} must be a finite number")),
-    }
-}
-
-fn optional_usize(
-    object: &Map<String, Value>,
-    key: &str,
-    context: &str,
-) -> Result<Option<usize>, String> {
-    match object.get(key) {
-        None => Ok(None),
-        Some(value) => value
-            .as_u64()
-            .and_then(|number| usize::try_from(number).ok())
-            .map(Some)
-            .ok_or_else(|| format!("{context}.{key} must be a non-negative integer")),
-    }
-}
-
-fn is_false(value: &bool) -> bool {
-    !*value
 }
 
 #[cfg(test)]
