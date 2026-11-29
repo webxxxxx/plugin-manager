@@ -332,6 +332,8 @@ pub(super) fn replace_after_separator(
     separator: char,
     value: &str,
     comment_start: Option<usize>,
+    space_before: bool,
+    space_after: bool,
 ) -> Option<String> {
     let index = body.find(separator)?;
     let (left, after) = body.split_at(index);
@@ -339,15 +341,13 @@ pub(super) fn replace_after_separator(
     let comment = comment_start
         .and_then(|start| rest.get(start..))
         .unwrap_or("");
-    let source = &rest[..rest.len().saturating_sub(comment.len())];
-    let had_space = source.chars().next().is_some_and(char::is_whitespace);
     let mut out = String::with_capacity(body.len() + value.len());
     out.push_str(left.trim_end());
-    if separator == '=' {
+    if space_before {
         out.push(' ');
     }
     out.push(separator);
-    if had_space || !value.is_empty() {
+    if space_after {
         out.push(' ');
     }
     out.push_str(value);

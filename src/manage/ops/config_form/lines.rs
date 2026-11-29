@@ -163,6 +163,29 @@ impl Doc {
         Ok(())
     }
 
+    fn canonicalize_text(&mut self, fields: &[ConfigField]) {
+        for line in &mut self.lines {
+            let body = line.body.clone();
+            let trimmed = body.trim_start();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            let Some((key, _)) = split_assignment(&body) else {
+                continue;
+            };
+            if !fields.iter().any(|field| field.key == key) {
+                continue;
+            }
+            let Some(equal) = body.find('=') else {
+                continue;
+            };
+            let indent = body.len() - trimmed.len();
+            let raw = body[equal + 1..].trim_start();
+            line.body = format!("{}{}={}", &body[..indent], key, raw);
+        }
+        self.reindex();
+    }
+
     fn render(self) -> String {
         join_lines(self.bom, &self.lines)
     }
@@ -192,6 +215,9 @@ pub(super) fn write(
     changes: &BTreeMap<String, Option<Value>>,
 ) -> Result<String, String> {
     let mut doc = Doc::parse(format, text)?;
+    if format == ConfigFormat::Text {
+        doc.canonicalize_text(fields);
+    }
     for (key, value) in changes {
         let field = fields
             .iter()
@@ -211,8 +237,15 @@ pub(super) fn write(
                         let (_, raw) = split_assignment(body)
                             .ok_or_else(|| format!("字段 {key} 的行缺少 ="))?;
                         let comment = comment_start(raw, true, true);
-                        let next = super::replace_after_separator(body, '=', &encoded, comment)
-                            .ok_or_else(|| format!("字段 {key} 的行缺少 ="))?;
+                        let next = super::replace_after_separator(
+                            body,
+                            '=',
+                            &encoded,
+                            comment,
+                            format == ConfigFormat::Ini,
+                            format == ConfigFormat::Ini,
+                        )
+                        .ok_or_else(|| format!("字段 {key} 的行缺少 ="))?;
                         doc.lines[index].body = next;
                     }
                     None => {
@@ -460,7 +493,26 @@ mod tests {
             &BTreeMap::from([("COUNT".to_string(), Some(json!(4)))]),
         )
         .expect("write");
-        assert_eq!(next, "NAME = demo\nCOUNT=4\n");
+        assert_eq!(next, "NAME=demo\nCOUNT=4\n");
+    }
+
+    #[test]
+    fn text_repairs_spaced_assignments_on_write() {
+        let fields = schema(
+            "text",
+            json!([
+                {"key": "NAME", "type": "string"},
+                {"key": "COUNT", "type": "integer"}
+            ]),
+        );
+        let next = write(
+            ConfigFormat::Text,
+            " NAME = demo\nCOUNT = 3\n",
+            &fields,
+            &BTreeMap::from([("COUNT".to_string(), Some(json!(4)))]),
+        )
+        .expect("write");
+        assert_eq!(next, " NAME=demo\nCOUNT=4\n");
     }
 
     #[test]

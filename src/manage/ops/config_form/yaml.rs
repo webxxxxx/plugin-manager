@@ -392,8 +392,9 @@ pub(super) fn write(
                 {
                     let body = &doc.lines[index].body;
                     let comment = comment_start(&raw, true, false);
-                    let next = super::replace_after_separator(body, ':', &encoded, comment)
-                        .ok_or_else(|| format!("字段 {key} 的行缺少 :"))?;
+                    let next =
+                        super::replace_after_separator(body, ':', &encoded, comment, false, true)
+                            .ok_or_else(|| format!("字段 {key} 的行缺少 :"))?;
                     doc.lines[index].body = next;
                 } else if let Some((parent, leaf)) = key.rsplit_once('.') {
                     doc.append_nested(parent, leaf, &encoded)?;
