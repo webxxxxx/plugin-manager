@@ -13,7 +13,9 @@ const MAX_EXPANDED: usize = 512;
 
 #[derive(Clone)]
 enum Trie {
-    Leaf(ConfigField),
+    // A `ConfigField` is much larger than the container variants; the schema
+    // tree is transient, but boxing the leaf keeps every node small.
+    Leaf(Box<ConfigField>),
     Object {
         order: Vec<String>,
         children: BTreeMap<String, Trie>,
@@ -69,7 +71,7 @@ fn insert(
             return Err(format!("schema 里的键重复：{head}"));
         }
         order.push((*head).to_string());
-        children.insert((*head).to_string(), Trie::Leaf(field));
+        children.insert((*head).to_string(), Trie::Leaf(Box::new(field)));
         return Ok(());
     }
     if arrays && rest[0].parse::<usize>().is_ok() {
@@ -102,7 +104,7 @@ fn insert(
             if !matches!(element, Trie::Object { children, .. } if children.is_empty()) {
                 return Err(format!("数组 {head} 的下标 {index} 路径重复"));
             }
-            *element = Trie::Leaf(field);
+            *element = Trie::Leaf(Box::new(field));
             return Ok(());
         }
         insert(element, &rest[1..], field, arrays)
@@ -125,7 +127,7 @@ fn convert(key: String, trie: Trie) -> Result<ConfigField, String> {
     match trie {
         Trie::Leaf(mut field) => {
             field.key = key;
-            Ok(field)
+            Ok(*field)
         }
         Trie::Object { order, children } => {
             let mut field = container(&key, FieldType::Object);
@@ -151,7 +153,7 @@ fn convert(key: String, trie: Trie) -> Result<ConfigField, String> {
                 let element = match element.clone() {
                     Trie::Leaf(mut leaf) => {
                         leaf.key.clear();
-                        leaf
+                        *leaf
                     }
                     other => convert(String::new(), other)?,
                 };
@@ -301,14 +303,13 @@ fn collect_arrays(fields: &[ConfigField], prefix: &str, out: &mut Vec<String>) {
         let path = join(prefix, &field.key);
         match field.kind {
             FieldType::Object => collect_arrays(&field.fields, &path, out),
-            FieldType::Array => {
+            FieldType::Array
                 if field
                     .items
                     .as_deref()
-                    .is_some_and(|item| item.kind == FieldType::Object)
-                {
-                    out.push(path);
-                }
+                    .is_some_and(|item| item.kind == FieldType::Object) =>
+            {
+                out.push(path);
             }
             _ => {}
         }
