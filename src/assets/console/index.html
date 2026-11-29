@@ -164,11 +164,13 @@
   /* The config form shares the plugin window; only its body layout and its
      footer differ (#370). */
   .plugin-window-body.form { display:block; overflow:auto; padding:16px 18px 18px; }
-  .plugin-window-foot { flex:none; display:flex; align-items:center; gap:8px; padding:11px 16px; border-top:1px solid var(--line); background:#fff; }
+  .plugin-window-foot { flex:none; display:flex; align-items:center; justify-content:flex-end; gap:8px; padding:11px 16px; border-top:1px solid var(--line); background:#fff; }
   .plugin-window-foot:empty { display:none; }
   .icon-btn.plugin-window-config { width:auto; padding:0 10px; font-size:12.5px; }
   .config-hint { margin:0 0 12px; color:var(--muted); font-size:12px; line-height:1.6; }
   .config-raw { width:100%; height:min(420px,60vh); font-family:var(--mono); font-size:12px; line-height:1.55; border:1px solid #dbe2ec; border-radius:8px; padding:10px; background:#fbfcfe; color:var(--text); resize:vertical; }
+  .plugin-window-body.raw { display:flex; flex-direction:column; gap:10px; overflow:hidden; }
+  .plugin-window-body.raw .config-raw { flex:1 1 auto; min-height:0; height:auto; resize:none; }
   .plugin-window-loading { position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:10px; background:#f6f8fc; color:var(--muted); font-size:12.5px; transition:opacity .15s ease; }
   .plugin-window-loading .spin { width:26px; height:26px; border:3px solid #dbe6fb; border-top-color:var(--brand); border-radius:50%; animation:spin .9s linear infinite; }
   .modal .panel { background:#fff; border-radius:14px; padding:18px; width:min(780px,100%); max-height:90vh; overflow:auto; box-shadow:var(--shadow-pop); }
@@ -1434,6 +1436,7 @@ function showConfigModal(id, text, note) {
   // The raw editor is the same window as the schema form: a plugin whose config
   // has no schema still opens like every other entry (#370).
   const win = openAppWindow(pluginById(id) || { id: id }, { form: true, label: ' 配置' });
+  win.body.classList.add('raw');
   if (note) {
     const warning = document.createElement('p');
     warning.className = 'config-unavailable';
