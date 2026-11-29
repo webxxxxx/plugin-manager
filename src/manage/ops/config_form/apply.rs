@@ -6,7 +6,7 @@ use std::fs;
 use serde_json::Value;
 
 use super::{
-    discover_counts, json, load_schema, read_values, toml_replace, write_values, FieldIssue,
+    discover_counts, json, load_schema, read_values, toml_replace, write_values, yaml, FieldIssue,
     FormError,
 };
 use crate::kernel::failure::Problem;
@@ -96,7 +96,7 @@ pub fn apply_form(paths: &Paths, id: &str, body: &[u8]) -> Result<usize, FormErr
         let mut paths = Vec::new();
         patch_paths(&patch, "", &mut paths);
         for path in paths {
-            if under(&path, &replaced) {
+            if under(&path, &replaced) || under_scalar_array(&path, &fields) {
                 continue;
             }
             if fields.iter().any(|field| field.key == path) {
@@ -175,6 +175,19 @@ pub fn apply_form(paths: &Paths, id: &str, body: &[u8]) -> Result<usize, FormErr
     }
     replace_config(paths, id, next.as_bytes(), true)?;
     Ok(changes.len() + replacements.len())
+}
+
+fn under_scalar_array(path: &str, fields: &[ConfigField]) -> bool {
+    fields.iter().any(|field| {
+        field.kind == FieldType::Array
+            && field
+                .items
+                .as_deref()
+                .is_some_and(|item| item.kind != FieldType::Object)
+            && path
+                .strip_prefix(&field.key)
+                .is_some_and(|rest| rest.starts_with('.'))
+    })
 }
 
 fn under(path: &str, roots: &[String]) -> bool {
@@ -311,7 +324,7 @@ fn replace_array_values(
     match format {
         ConfigFormat::Json => json::replace_array(text, path, elements),
         ConfigFormat::Toml => toml_replace::replace_array(text, path, elements, node),
-        ConfigFormat::Yaml => Err("YAML 序列暂不支持表单编辑，请用原文编辑器".to_string()),
+        ConfigFormat::Yaml => yaml::replace_array(text, path, elements, node),
         ConfigFormat::Ini | ConfigFormat::Text => Err("该格式不支持数组字段".to_string()),
     }
 }

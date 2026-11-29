@@ -10,6 +10,7 @@ mod lines;
 mod toml;
 mod toml_replace;
 mod yaml;
+mod yaml_seq;
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -33,7 +34,6 @@ pub struct FormView {
     pub reason: Option<String>,
     pub schema: ConfigSchema,
     pub values: Value,
-    pub raw: String,
 }
 
 impl FormView {
@@ -44,7 +44,6 @@ impl FormView {
             "format": self.schema.format.code(),
             "schema": self.schema,
             "values": self.values,
-            "raw": self.raw,
         })
     }
 }
@@ -100,17 +99,12 @@ pub fn read_form(paths: &Paths, id: &str) -> Result<FormView, FormError> {
                     };
                     return Ok(unavailable(
                         fallback,
-                        String::from_utf8_lossy(&fs::read(path).unwrap_or_default()).into_owned(),
                         &format!("配置 schema 不可用：{reason}"),
                     ));
                 }
                 Err(error) => return Err(error),
             };
-            return Ok(unavailable(
-                schema,
-                String::from_utf8_lossy(&fs::read(path).unwrap_or_default()).into_owned(),
-                "配置文件不是 UTF-8，只能用原文编辑器",
-            ));
+            return Ok(unavailable(schema, "配置文件不是 UTF-8，只能用原文编辑器"));
         }
     };
     let schema = match load_schema(paths, id) {
@@ -125,7 +119,6 @@ pub fn read_form(paths: &Paths, id: &str) -> Result<FormView, FormError> {
             };
             return Ok(unavailable(
                 fallback,
-                text,
                 &format!("配置 schema 不可用：{reason}"),
             ));
         }
@@ -133,11 +126,11 @@ pub fn read_form(paths: &Paths, id: &str) -> Result<FormView, FormError> {
     };
     let counts = match discover_counts(schema.format, &text, &schema) {
         Ok(counts) => counts,
-        Err(reason) => return Ok(unavailable(schema, text, &reason)),
+        Err(reason) => return Ok(unavailable(schema, &reason)),
     };
     let fields = match schema.expand(&counts) {
         Ok(fields) => fields,
-        Err(reason) => return Ok(unavailable(schema, text, &reason)),
+        Err(reason) => return Ok(unavailable(schema, &reason)),
     };
     match read_values(schema.format, &text, &fields) {
         Ok(values) => Ok(FormView {
@@ -145,19 +138,17 @@ pub fn read_form(paths: &Paths, id: &str) -> Result<FormView, FormError> {
             reason: None,
             schema,
             values: ConfigSchema::unflatten(&values),
-            raw: text,
         }),
-        Err(reason) => Ok(unavailable(schema, text, &reason)),
+        Err(reason) => Ok(unavailable(schema, &reason)),
     }
 }
 
-fn unavailable(schema: ConfigSchema, raw: String, reason: &str) -> FormView {
+fn unavailable(schema: ConfigSchema, reason: &str) -> FormView {
     FormView {
         available: false,
         reason: Some(reason.to_string()),
         schema,
         values: Value::Object(Default::default()),
-        raw,
     }
 }
 
@@ -642,7 +633,6 @@ mod tests {
         let view = read_form(paths(), "form-yaml").expect("view");
         assert!(!view.available);
         assert!(!view.reason.as_deref().unwrap_or("").is_empty());
-        assert_eq!(view.raw, "{\"bind\": \"x\"}");
     }
 
     #[test]

@@ -576,3 +576,69 @@ fn a_toml_array_element_with_a_scalar_array_round_trips() {
     assert!(text.contains("records = [\"x\"]"), "{text}");
     assert!(text.contains("zone = \"c.example\""), "{text}");
 }
+
+#[test]
+fn a_yaml_form_reads_and_replaces_sequences() {
+    let mut sandbox = Sandbox::new();
+    let key = SigningKey::from_bytes(&[58; 32]);
+    fs::write(
+        sandbox.trust.join("test.pub"),
+        pem_from_public(&key.verifying_key().to_bytes()),
+    )
+    .expect("trust key");
+    let schema = r#"{
+        "schema": 2,
+        "format": "yaml",
+        "fields": [{"key": "dns", "type": "object", "fields": [
+            {"key": "enable", "type": "bool"},
+            {"key": "fake-ip-filter", "type": "array", "items": {"type": "string"}}
+        ]}]
+    }"#;
+    let config = b"dns:\n  enable: true\n  fake-ip-filter:\n    - \"*.lan\"\n    - \"*.local\"\n";
+    let package = schema_plugin_bundle(&key, "yaml-seq", config, schema.as_bytes());
+    sandbox.start_daemon();
+    let address = sandbox.wait_for_http();
+    let installed = raw_request(
+        &address,
+        "POST",
+        "/api/v1/plugins",
+        "application/octet-stream",
+        &package,
+    );
+    assert_eq!(
+        installed.status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&installed.body)
+    );
+
+    let form = raw_request(&address, "GET", "/api/v1/config/yaml-seq/form", "", b"");
+    assert_eq!(form.status, 200, "{}", String::from_utf8_lossy(&form.body));
+    let body = json_body(&form);
+    assert_eq!(body["available"], true);
+    assert!(body.get("raw").is_none());
+    assert_eq!(
+        body["values"]["dns"]["fake-ip-filter"],
+        serde_json::json!(["*.lan", "*.local"])
+    );
+
+    let saved = raw_request(
+        &address,
+        "PUT",
+        "/api/v1/config/yaml-seq/form",
+        "application/json",
+        br#"{"values":{"dns":{"fake-ip-filter":["*.test","example.lan"]}}}"#,
+    );
+    assert_eq!(
+        saved.status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&saved.body)
+    );
+    let raw = raw_request(&address, "GET", "/api/v1/config/yaml-seq", "", b"");
+    let text = String::from_utf8_lossy(&raw.body);
+    assert!(text.contains("enable: true"), "{text}");
+    assert!(text.contains("- \"*.test\""), "{text}");
+    assert!(text.contains("- example.lan"), "{text}");
+    assert!(!text.contains("*.local"), "{text}");
+}

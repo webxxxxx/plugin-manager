@@ -1303,14 +1303,14 @@ function openConfig(id) {
     lock(false);
     if (data === null) { openRawConfig(id); return; }
     if (data.available === true) showConfigFormModal(id, data);
-    else showConfigModal(id, typeof data.raw === 'string' ? data.raw : '', data.reason || '这份配置只能用原文编辑。');
+    else openRawConfig(id, data.reason || '这份配置只能用原文编辑。');
   }).catch(function (error) {
     lock(false);
     toast('读取配置失败：' + error.message, 'err');
   });
 }
 
-function openRawConfig(id) {
+function openRawConfig(id, note) {
   if (BUSY) return;
   lock(true);
   fetch('/api/v1/config/' + encodeURIComponent(id), { credentials: 'same-origin', headers: authHeaders() }).then(async function (response) {
@@ -1319,7 +1319,7 @@ function openRawConfig(id) {
     return response.text();
   }).then(function (text) {
     lock(false);
-    showConfigModal(id, text);
+    showConfigModal(id, text, note);
   }).catch(function (error) {
     lock(false);
     toast('读取配置失败：' + error.message, 'err');
@@ -1814,7 +1814,7 @@ function showConfigFormModal(id, data) {
   status.textContent = '格式 ' + (data.format || '-') + ' · ' + readers.length + ' 个字段';
   const raw = button('原文', 'ghost', function () {
     modal.remove();
-    showConfigModal(id, typeof data.raw === 'string' ? data.raw : '', '正在直接编辑原文；保存走原有 text/plain 端点。');
+    openRawConfig(id, '正在直接编辑原文；保存走原有 text/plain 端点。');
   });
   const cancel = button('取消', 'ghost', function () { modal.remove(); });
   const save = button('保存', '', async function () {
