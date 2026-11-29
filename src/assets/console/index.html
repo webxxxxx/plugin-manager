@@ -94,6 +94,8 @@
   .plugin-name-link:hover:not(:disabled) { background:transparent; border-color:transparent; color:var(--brand); }
   .plugin-name-link:active:not(:disabled) { transform:none; }
   td.version { font-family:var(--mono); font-size:12px; color:#5b6677; font-variant-numeric:tabular-nums; white-space:nowrap; }
+  td.version .version-link { padding:0; height:auto; border:0; background:transparent; color:var(--brand); font-family:inherit; font-size:12px; font-variant-numeric:tabular-nums; }
+  td.version .version-link:hover:not(:disabled) { background:transparent; border-color:transparent; color:var(--brand-strong); text-decoration:underline; }
   .tag { display:inline-flex; align-items:center; gap:6px; padding:2px 9px; border-radius:999px; font-size:12px; line-height:18px; border:1px solid transparent; white-space:nowrap; }
   .tag::before { content:''; width:6px; height:6px; border-radius:50%; background:currentColor; opacity:.9; }
   .tag.on { background:var(--ok-soft); color:var(--ok); border-color:#d2efdf; }
@@ -132,16 +134,6 @@
   @keyframes toast-in { from { opacity:0; transform:translateY(-6px); } to { opacity:1; transform:none; } }
   .actions { display:flex; gap:7px; flex-wrap:wrap; justify-content:flex-end; }
   .actions button { height:30px; padding:0 12px; font-size:12.5px; border-radius:8px; }
-  /* The ⋮ keeps its own glyph size; the row rule above would shrink it. */
-  /* The row's ⋮ is a glyph, not a button frame: no border, a tint on hover. */
-  .actions .menu-btn { flex:none; padding:0 9px; font-size:16px; color:#5b6676; background:transparent; border-color:transparent; }
-  .actions .menu-btn:hover:not(:disabled) { background:#f2f6fd; border-color:transparent; color:var(--brand); }
-  /* The row menu is fixed, not absolute: the table sits in a scroll box that
-     would clip a menu hanging below the last row. */
-  .row-menu { position:fixed; right:auto; top:auto; min-width:132px; }
-  .row-menu button.danger { color:var(--danger); }
-  .row-menu button.danger:hover { background:var(--danger-soft); color:var(--danger); }
-  .row-menu button[disabled], .row-menu button[disabled]:hover { color:#aab3c0; background:#fff; cursor:default; }
   .modal { position:fixed; inset:0; background:rgba(17,24,39,.42); backdrop-filter:blur(2px); display:flex; align-items:center; justify-content:center; z-index:1100; padding:24px; }
   /* A destructive action asks in the console's own dialog, not the browser's
      modal: the button order, wording and colour stay under our control. */
@@ -169,6 +161,14 @@
   .plugin-window-close:hover:not(:disabled) { background:var(--danger-soft); color:var(--danger); }
   .plugin-window-body { position:relative; flex:1 1 auto; min-height:0; display:flex; background:#f6f8fc; }
   .plugin-window-frame { flex:1 1 auto; width:100%; height:100%; border:0; background:#fff; }
+  /* The config form shares the plugin window; only its body layout and its
+     footer differ (#370). */
+  .plugin-window-body.form { display:block; overflow:auto; padding:16px 18px 18px; }
+  .plugin-window-foot { flex:none; display:flex; align-items:center; gap:8px; padding:11px 16px; border-top:1px solid var(--line); background:#fff; }
+  .plugin-window-foot:empty { display:none; }
+  .icon-btn.plugin-window-config { width:auto; padding:0 10px; font-size:12.5px; }
+  .config-hint { margin:0 0 12px; color:var(--muted); font-size:12px; line-height:1.6; }
+  .config-raw { width:100%; height:min(420px,60vh); font-family:var(--mono); font-size:12px; line-height:1.55; border:1px solid #dbe2ec; border-radius:8px; padding:10px; background:#fbfcfe; color:var(--text); resize:vertical; }
   .plugin-window-loading { position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:10px; background:#f6f8fc; color:var(--muted); font-size:12.5px; transition:opacity .15s ease; }
   .plugin-window-loading .spin { width:26px; height:26px; border:3px solid #dbe6fb; border-top-color:var(--brand); border-radius:50%; animation:spin .9s linear infinite; }
   .modal .panel { background:#fff; border-radius:14px; padding:18px; width:min(780px,100%); max-height:90vh; overflow:auto; box-shadow:var(--shadow-pop); }
@@ -177,7 +177,6 @@
      group title sits outside its card, so two groups never read as one sheet;
      the dotted path and the schema constraints go into the `?` tip, which
      leaves the row itself a label on the left and a control on the right. */
-  .modal .panel.sheet.config-sheet { width:min(900px,100%); }
   .config-sections { display:flex; flex-direction:column; gap:16px; }
   .config-section-title { display:flex; align-items:center; gap:7px; margin:0 2px 7px; font-size:12px; font-weight:700; color:#4a5564; letter-spacing:.02em; }
   .config-section-desc { margin:-3px 2px 8px; color:var(--muted); font-size:12px; line-height:1.55; }
@@ -227,7 +226,6 @@
   .sheet .sheet-body { flex:1 1 auto; min-height:0; min-width:0; overflow:auto; padding:16px 18px 18px; background:#f6f8fc; }
   .sheet .sheet-foot { flex:none; display:flex; align-items:center; justify-content:flex-end; gap:8px; padding:13px 22px; border-top:1px solid var(--line); background:#fff; min-width:0; }
   .sheet-status { margin-right:auto; font-size:12px; color:var(--muted); }
-  .sheet-meta { margin-right:12px; font-size:12px; color:var(--muted); }
   /* One page per setting group. The strip wraps instead of scrolling sideways:
      a scrollbar on a six-tab strip hides tabs and says nothing about them. The
      active tab is a filled pill, so the current page is readable at a glance. */
@@ -320,7 +318,8 @@
     /* A phone drops the desk-side explanation and the format/field-count line:
        they cost two rows above and below the fields. The footer status stays,
        because save progress and validation errors arrive in it. */
-    .config-sheet .sheet-hint, .config-sheet .sheet-meta { display:none; }
+    .config-hint, .config-meta { display:none; }
+    .plugin-window-foot { padding:10px 12px; }
     .sheet-tabs { padding-left:19px; padding-right:19px; }
     .setting { grid-template-columns:1fr; gap:6px; padding:11px 13px; }
     /* One column on a phone: the label sits above its control, and the array
@@ -382,7 +381,6 @@
 <div id="busymask"><div id="waitspin"></div></div>
 <div id="toasts"></div>
 <div id="tip" role="tooltip" hidden></div>
-<div class="menu row-menu hidden" id="rowmenu" role="menu"></div>
 <div class="wrap">
   <div id="login" class="card hidden">
     <img class="brand-mark" src="/assets/favicon.svg" alt="" width="44" height="44">
@@ -518,12 +516,12 @@ function openPluginEntry(plugin) {
   else if (entry === 'config') openConfig(plugin.id);
 }
 
-async function openPluginUI(plugin) {
+async function openPluginUI(plugin, query) {
   if (BUSY) return;
   lock(true);
   try {
     const body = await api('/api/v1/plugins/' + encodeURIComponent(plugin.id) + '/ui-token', { method: 'POST' });
-    showPluginWindow(plugin, body.url);
+    showPluginWindow(plugin, query ? body.url + '?' + query : body.url);
   } catch (error) {
     toast('打开失败：' + error.message, 'err');
   } finally {
@@ -531,20 +529,24 @@ async function openPluginUI(plugin) {
   }
 }
 
-// The plugin owns the frame, the console owns the chrome: a titled window with
-// close and full-screen in its top-right corner. No window.open, so the plugin
-// page stays on the same origin and a phone never loses the console behind it.
-function showPluginWindow(plugin, url) {
+// One window for everything a row opens: the plugin's own UI and its config
+// form. The chrome belongs to the console, so both entry points look and behave
+// the same (#370). `form` swaps the body layout; `config` adds the button the
+// UI window uses to reach the form. No window.open, so the plugin page stays on
+// the same origin and a phone never loses the console behind it.
+function openAppWindow(plugin, options) {
+  options = options || {};
   if (PLUGIN_WINDOW_CLOSE) PLUGIN_WINDOW_CLOSE();
   PLUGIN_WINDOW_CLOSE = null;
 
+  const name = plugin.displayName || plugin.id;
   const overlay = document.createElement('div');
   overlay.className = 'plugin-view';
   const panel = document.createElement('div');
   panel.className = 'plugin-window';
   panel.setAttribute('role', 'dialog');
   panel.setAttribute('aria-modal', 'true');
-  panel.setAttribute('aria-label', (plugin.displayName || plugin.id) + ' 插件界面');
+  panel.setAttribute('aria-label', name + (options.label || ''));
 
   const head = document.createElement('div');
   head.className = 'plugin-window-head';
@@ -557,7 +559,7 @@ function showPluginWindow(plugin, url) {
   const titleBox = document.createElement('div');
   titleBox.className = 'plugin-window-title';
   const title = document.createElement('h2');
-  title.textContent = plugin.displayName || plugin.id;
+  title.textContent = name;
   const sub = document.createElement('p');
   sub.className = 'muted';
   sub.textContent = plugin.id + (plugin.version ? ' · v' + plugin.version : '');
@@ -567,6 +569,16 @@ function showPluginWindow(plugin, url) {
 
   const actions = document.createElement('div');
   actions.className = 'plugin-window-actions';
+  if (options.config === true) {
+    const config = document.createElement('button');
+    config.type = 'button';
+    config.className = 'icon-btn plugin-window-config';
+    config.textContent = '配置';
+    config.title = '打开配置';
+    config.setAttribute('aria-label', '打开配置');
+    config.onclick = function () { closeWindow(); openConfig(plugin.id); };
+    actions.appendChild(config);
+  }
   const full = document.createElement('button');
   full.type = 'button';
   full.className = 'icon-btn plugin-window-full';
@@ -577,27 +589,16 @@ function showPluginWindow(plugin, url) {
   close.type = 'button';
   close.className = 'icon-btn plugin-window-close';
   close.title = '关闭';
-  close.setAttribute('aria-label', '关闭插件窗口');
+  close.setAttribute('aria-label', '关闭窗口');
   close.innerHTML = PLUGIN_CLOSE_ICON;
   actions.appendChild(full);
   actions.appendChild(close);
   head.appendChild(actions);
 
   const body = document.createElement('div');
-  body.className = 'plugin-window-body';
-  const frame = document.createElement('iframe');
-  frame.className = 'plugin-window-frame';
-  frame.src = url;
-  frame.title = title.textContent + ' 插件界面';
-  const loading = document.createElement('div');
-  loading.className = 'plugin-window-loading';
-  const spin = document.createElement('span');
-  spin.className = 'spin';
-  loading.appendChild(spin);
-  loading.appendChild(document.createTextNode('正在打开插件界面…'));
-  body.appendChild(frame);
-  body.appendChild(loading);
-  frame.addEventListener('load', function () { loading.hidden = true; });
+  body.className = 'plugin-window-body' + (options.form ? ' form' : '');
+  const foot = document.createElement('div');
+  foot.className = 'plugin-window-foot';
 
   function setFull(on) {
     panel.classList.toggle('full', on);
@@ -616,7 +617,6 @@ function showPluginWindow(plugin, url) {
   function closeWindow() {
     document.removeEventListener('keydown', onKey);
     document.body.style.overflow = previousOverflow;
-    frame.src = 'about:blank';
     overlay.remove();
     if (PLUGIN_WINDOW_CLOSE === closeWindow) PLUGIN_WINDOW_CLOSE = null;
   }
@@ -626,10 +626,29 @@ function showPluginWindow(plugin, url) {
 
   panel.appendChild(head);
   panel.appendChild(body);
+  panel.appendChild(foot);
   overlay.appendChild(panel);
   document.body.appendChild(overlay);
   PLUGIN_WINDOW_CLOSE = closeWindow;
   close.focus();
+  return { body: body, foot: foot, close: closeWindow };
+}
+
+function showPluginWindow(plugin, url) {
+  const win = openAppWindow(plugin, { config: plugin.hasConfig === true });
+  const frame = document.createElement('iframe');
+  frame.className = 'plugin-window-frame';
+  frame.src = url;
+  frame.title = (plugin.displayName || plugin.id) + ' 插件界面';
+  const loading = document.createElement('div');
+  loading.className = 'plugin-window-loading';
+  const spin = document.createElement('span');
+  spin.className = 'spin';
+  loading.appendChild(spin);
+  loading.appendChild(document.createTextNode('正在打开插件界面…'));
+  win.body.appendChild(frame);
+  win.body.appendChild(loading);
+  frame.addEventListener('load', function () { loading.hidden = true; });
 }
 
 function authHeaders(extra) {
@@ -786,10 +805,11 @@ function renderSummary(plugins) {
 let LAST_PLUGINS = null;
 
 function render(plugins) {
-  // The rows are about to be replaced; a menu opened from one of them points
-  // at a button that no longer exists.
-  closeRowMenu();
   LAST_PLUGINS = plugins;
+  // The version cell links into the store only when the store can be opened.
+  const store = plugins.find(function (candidate) {
+    return candidate.id === 'plugin-store' && candidate.hasUI === true;
+  });
   const rows = $('rows');
   rows.innerHTML = '';
   $('empty').classList.toggle('hidden', plugins.length > 0);
@@ -872,7 +892,18 @@ function render(plugins) {
 
     const version = document.createElement('td');
     version.className = 'version';
-    version.textContent = plugin.version || '';
+    if (store && plugin.version) {
+      const link = document.createElement('button');
+      link.type = 'button';
+      link.className = 'version-link';
+      link.textContent = plugin.version;
+      link.title = '在插件商店查看';
+      link.setAttribute('aria-label', '在插件商店查看 ' + (plugin.displayName || plugin.id));
+      link.onclick = function () { openStoreDetail(store, plugin); };
+      version.appendChild(link);
+    } else {
+      version.textContent = plugin.version || '';
+    }
     tr.appendChild(version);
 
     const running = isUp(plugin.state);
@@ -895,30 +926,18 @@ function render(plugins) {
     auto.appendChild(autoTag);
     tr.appendChild(auto);
 
+    // Entering the app and editing its config belong to the name/tile (#370),
+    // so the row only carries the three management actions.
     const actions = document.createElement('td');
     const actionRow = document.createElement('div');
     actionRow.className = 'actions';
-    // The row keeps the first two actions in priority order and the rest move
-    // into ⋮; a phone has no menu at all, it lists every action and lets the row
-    // wrap (#367, #369).
-    const list = rowActions(plugin);
-    if (MOBILE_ACTIONS.matches) {
-      for (const item of list.concat([rowDelete(plugin)])) actionRow.appendChild(rowActionButton(item));
-    } else {
-      for (const item of list.slice(0, ROW_ACTION_KEEP)) actionRow.appendChild(rowActionButton(item));
-      const more = document.createElement('span');
-      more.className = 'menu-wrap';
-      const moreBtn = rowMoreButton();
-      const menuItems = list.slice(ROW_ACTION_KEEP).concat([rowDelete(plugin)]);
-      moreBtn.onclick = function (event) {
-        event.stopPropagation();
-        // A keyboard activation (detail 0) moves focus into the menu; a mouse
-        // click leaves it on the button, so no focus ring flashes on open.
-        toggleRowMenu(moreBtn, menuItems, event.detail === 0);
-      };
-      more.appendChild(moreBtn);
-      actionRow.appendChild(more);
-    }
+    actionRow.appendChild(rowActionButton({
+      label: '导出',
+      title: '签名安装包 + 当前活动配置（.spkb）',
+      run: function () { exportPlugin(plugin.id, 'backup'); }
+    }));
+    actionRow.appendChild(rowActionButton({ label: '日志', run: function () { openLogs(plugin.id); } }));
+    actionRow.appendChild(rowActionButton({ label: '删除', danger: true, run: function () { removePlugin(plugin.id); } }));
     actions.appendChild(actionRow);
     tr.appendChild(actions);
 
@@ -934,34 +953,6 @@ function button(label, kind, onclick) {
   return el;
 }
 
-// The row keeps at least two actions, in priority order: a plugin with both a
-// UI and a config keeps 打开 and 配置; one with neither still shows 导出 and 日志
-// instead of a lone button (#369).
-const ROW_ACTION_KEEP = 2;
-
-function rowActions(plugin) {
-  const running = plugin.state === 'running';
-  const list = [];
-  if (plugin.hasUI === true) {
-    list.push({
-      label: '打开',
-      title: running ? '打开插件 UI' : '插件未运行，无法打开',
-      disabled: !running,
-      run: function () { openPluginUI(plugin); }
-    });
-  }
-  if (plugin.hasConfig === true) {
-    list.push({ label: '配置', run: function () { openConfig(plugin.id); } });
-  }
-  list.push({
-    label: '导出',
-    title: '签名安装包 + 当前活动配置（.spkb）',
-    run: function () { exportPlugin(plugin.id, 'backup'); }
-  });
-  list.push({ label: '日志', run: function () { openLogs(plugin.id); } });
-  return list;
-}
-
 function rowActionButton(item) {
   const el = button(item.label, item.danger ? 'danger' : 'ghost', item.run);
   if (item.title) el.title = item.title;
@@ -969,79 +960,14 @@ function rowActionButton(item) {
   return el;
 }
 
-// A phone lists every action: the ⋮ menu costs a tap and hides actions the row
-// has space for once they are allowed to wrap.
-const MOBILE_ACTIONS = window.matchMedia('(max-width:760px)');
-
-if (MOBILE_ACTIONS.addEventListener) {
-  MOBILE_ACTIONS.addEventListener('change', function () {
-    if (LAST_PLUGINS) render(LAST_PLUGINS);
-  });
+function pluginById(id) {
+  return (LAST_PLUGINS || []).find(function (candidate) { return candidate.id === id; });
 }
 
-function rowDelete(plugin) {
-  return { label: '删除', danger: true, run: function () { removePlugin(plugin.id); } };
-}
-
-function rowMoreButton() {
-  const el = document.createElement('button');
-  el.type = 'button';
-  el.className = 'ghost menu-btn';
-  el.textContent = '⋮';
-  el.title = '更多操作';
-  el.setAttribute('aria-label', '更多操作');
-  el.setAttribute('aria-haspopup', 'menu');
-  el.setAttribute('aria-expanded', 'false');
-  return el;
-}
-
-// One menu element serves every row: a menu inside the row would be clipped by
-// the table's scroll box and each would need its own outside-click handling.
-let ROW_MENU = null;
-
-function closeRowMenu(restoreFocus) {
-  if (!ROW_MENU) return;
-  const opened = ROW_MENU;
-  ROW_MENU = null;
-  opened.menu.classList.add('hidden');
-  opened.menu.textContent = '';
-  opened.btn.setAttribute('aria-expanded', 'false');
-  if (restoreFocus) opened.btn.focus();
-}
-
-function toggleRowMenu(btn, items, focusFirst) {
-  if (ROW_MENU && ROW_MENU.btn === btn) { closeRowMenu(); return; }
-  closeRowMenu();
-  closeMore();
-  const menu = $('rowmenu');
-  menu.textContent = '';
-  for (const item of items) {
-    const el = document.createElement('button');
-    el.type = 'button';
-    el.setAttribute('role', 'menuitem');
-    el.textContent = item.label;
-    if (item.title) el.title = item.title;
-    if (item.danger) el.className = 'danger';
-    el.disabled = item.disabled === true;
-    el.onclick = function () { closeRowMenu(); item.run(); };
-    menu.appendChild(el);
-  }
-  menu.classList.remove('hidden');
-  btn.setAttribute('aria-expanded', 'true');
-  // Below the button and right-aligned, flipped above when the row sits near
-  // the bottom edge; fixed positioning keeps it out of the table's scroll box.
-  const anchor = btn.getBoundingClientRect();
-  const box = menu.getBoundingClientRect();
-  const left = Math.max(8, Math.min(anchor.right - box.width, window.innerWidth - box.width - 8));
-  let top = anchor.bottom + 6;
-  if (top + box.height > window.innerHeight - 8) top = anchor.top - box.height - 6;
-  top = Math.max(8, Math.min(top, window.innerHeight - box.height - 8));
-  menu.style.left = left + 'px';
-  menu.style.top = top + 'px';
-  ROW_MENU = { menu: menu, btn: btn };
-  if (!focusFirst) return;
-  const first = menu.querySelector('button:not([disabled])');
-  if (first) first.focus();
+// The version opens the store's detail page for this plugin; the store page
+// reads `?plugin=` once and opens that row (#370).
+function openStoreDetail(store, plugin) {
+  openPluginUI(store, 'plugin=' + encodeURIComponent(plugin.id));
 }
 
 function act(kind, id) {
@@ -1505,26 +1431,28 @@ function openRawConfig(id, note) {
 }
 
 function showConfigModal(id, text, note) {
-  const modal = document.createElement('div');
-  modal.className = 'modal';
-  const panel = document.createElement('div');
-  panel.className = 'panel';
-  const title = document.createElement('h1');
-  title.style.fontSize = '16px';
-  title.textContent = '配置：' + id;
+  // The raw editor is the same window as the schema form: a plugin whose config
+  // has no schema still opens like every other entry (#370).
+  const win = openAppWindow(pluginById(id) || { id: id }, { form: true, label: ' 配置' });
+  if (note) {
+    const warning = document.createElement('p');
+    warning.className = 'config-unavailable';
+    warning.textContent = note;
+    win.body.appendChild(warning);
+  }
   const hint = document.createElement('p');
-  hint.className = 'muted';
+  hint.className = 'config-hint';
   hint.textContent = '保存后需要重启插件才生效；校验失败会返回 409 并保留 last-good。';
   const area = document.createElement('textarea');
+  area.className = 'config-raw';
   area.value = text;
   const exportHint = document.createElement('p');
-  exportHint.className = 'muted';
+  exportHint.className = 'config-hint';
   exportHint.textContent = '这里保存的是活动配置；“安装包”仍使用签名时的模板，带走当前配置请用“导出备份”。';
-  const actions = document.createElement('div');
-  actions.className = 'row';
-  actions.style.justifyContent = 'flex-end';
-  actions.style.marginTop = '12px';
-  const cancel = button('取消', 'ghost', function () { modal.remove(); });
+  win.body.appendChild(hint);
+  win.body.appendChild(area);
+  win.body.appendChild(exportHint);
+  const cancel = button('取消', 'ghost', function () { win.close(); });
   const save = button('保存', '', function () {
     if (BUSY) return;
     lock(true);
@@ -1535,27 +1463,14 @@ function showConfigModal(id, text, note) {
       body: area.value
     }).then(async function (response) {
       if (!response.ok) throw new Error(await errorText(response));
-      modal.remove();
+      win.close();
       toast('配置已保存', 'ok');
     }).catch(function (error) {
       toast('保存失败：' + error.message, 'err');
     }).finally(function () { lock(false); });
   });
-  actions.appendChild(cancel);
-  actions.appendChild(save);
-  panel.appendChild(title);
-  if (note) {
-    const warning = document.createElement('p');
-    warning.className = 'config-unavailable';
-    warning.textContent = note;
-    panel.appendChild(warning);
-  }
-  panel.appendChild(hint);
-  panel.appendChild(area);
-  panel.appendChild(exportHint);
-  panel.appendChild(actions);
-  modal.appendChild(panel);
-  document.body.appendChild(modal);
+  win.foot.appendChild(cancel);
+  win.foot.appendChild(save);
 }
 
 // --- schema form ---------------------------------------------------------
@@ -2081,20 +1996,12 @@ function configRenderFields(container, fields, basePath, readers, state, rerende
 }
 
 function showConfigFormModal(id, data) {
-  const modal = document.createElement('div');
-  modal.className = 'modal';
-  const panel = document.createElement('div');
-  panel.className = 'panel sheet config-sheet';
-  const head = document.createElement('div');
-  head.className = 'sheet-head';
-  const title = document.createElement('h1');
   const schema = data.schema || {};
-  title.textContent = schema.title ? schema.title + '：' + id : '配置：' + id;
+  const win = openAppWindow(pluginById(id) || { id: id }, { form: true, label: ' 配置' });
   const hint = document.createElement('p');
-  hint.className = 'muted sheet-hint';
+  hint.className = 'config-hint';
   hint.textContent = '保存后会跑插件的 configCheck；失败会保留 last-good。必填项和类型先在本地校验，服务端再校验一次。';
-  head.appendChild(title);
-  head.appendChild(hint);
+  win.body.appendChild(hint);
 
   const fields = Array.isArray(schema.fields) ? schema.fields : [];
   const state = {
@@ -2111,14 +2018,12 @@ function showConfigFormModal(id, data) {
     });
   }
   state.flush = flushReaders;
-  const body = document.createElement('div');
-  body.className = 'sheet-body';
   const sections = document.createElement('div');
   sections.className = 'config-sections';
-  body.appendChild(sections);
+  win.body.appendChild(sections);
 
   function renderAll() {
-    const scrollTop = body.scrollTop;
+    const scrollTop = win.body.scrollTop;
     sections.textContent = '';
     readers.length = 0;
     state.arrayFields = {};
@@ -2132,18 +2037,17 @@ function showConfigFormModal(id, data) {
       sections.appendChild(empty);
     }
     // Adding, deleting or moving an entry rebuilds the list; keeping the scroll
-    // offset stops the sheet from jumping back to the top of a long array.
-    body.scrollTop = scrollTop;
+    // offset stops the window from jumping back to the top of a long array.
+    win.body.scrollTop = scrollTop;
   }
   renderAll();
 
-  const foot = document.createElement('div');
-  foot.className = 'sheet-foot';
+  const foot = win.foot;
   // The format and field count are a desk-side nicety; a phone drops them and
   // keeps the height for the fields. The status line below stays on both: it
   // carries save progress and validation errors.
   const meta = document.createElement('span');
-  meta.className = 'sheet-meta';
+  meta.className = 'config-meta';
   meta.textContent = '格式 ' + (data.format || '-') + ' · ' + readers.length + ' 个字段';
   const status = document.createElement('span');
   status.className = 'sheet-status';
@@ -2152,10 +2056,10 @@ function showConfigFormModal(id, data) {
     meta.hidden = Boolean(text);
   }
   const raw = button('原文', 'ghost', function () {
-    modal.remove();
+    win.close();
     openRawConfig(id, '正在直接编辑原文；保存走原有 text/plain 端点。');
   });
-  const cancel = button('取消', 'ghost', function () { modal.remove(); });
+  const cancel = button('取消', 'ghost', function () { win.close(); });
   const save = button('保存', '', async function () {
     if (BUSY) return;
     let first = null;
@@ -2226,7 +2130,7 @@ function showConfigFormModal(id, data) {
         }
         throw new Error(refusal.message || ('HTTP ' + response.status));
       }
-      modal.remove();
+      win.close();
       toast('配置已保存', 'ok');
     } catch (error) {
       say(error.message);
@@ -2241,12 +2145,6 @@ function showConfigFormModal(id, data) {
   foot.appendChild(raw);
   foot.appendChild(cancel);
   foot.appendChild(save);
-
-  panel.appendChild(head);
-  panel.appendChild(body);
-  panel.appendChild(foot);
-  modal.appendChild(panel);
-  document.body.appendChild(modal);
 }
 
 function openLogs(id) {
@@ -3272,25 +3170,16 @@ $('pass').addEventListener('keydown', function (event) {
 $('file').addEventListener('change', install);
 $('trustfile').addEventListener('change', addTrust);
 document.addEventListener('click', function (event) {
-  if (!event.target.closest('.menu-wrap') && !event.target.closest('#rowmenu')) {
-    closeMore();
-    closeRowMenu();
-  }
+  if (!event.target.closest('.menu-wrap')) closeMore();
   if (!event.target.closest('.help')) hideSettingsTip();
 });
 document.addEventListener('keydown', function (event) {
   if (event.key === 'Escape') {
     closeMore();
-    closeRowMenu(true);
     hideSettingsTip();
   }
 });
-window.addEventListener('scroll', function () {
-  // The row menu is fixed to the viewport, so it must not outlive the scroll
-  // that moved its row away.
-  closeRowMenu();
-  hideSettingsTip();
-}, true);
+window.addEventListener('scroll', hideSettingsTip, true);
 boot();
 </script>
 </body>
