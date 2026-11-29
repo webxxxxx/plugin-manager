@@ -168,6 +168,14 @@ fn serves_the_embedded_console() {
             && html.contains("rowActionButton({label:'删除',danger:true"),
         "the row keeps exactly export, logs and delete"
     );
+    // A plugin page may ask its own window to close (same origin, that frame
+    // only); the store's detail page uses it instead of going back (#374).
+    assert!(
+        html.contains("svcd:close-plugin-window")
+            && html.contains("event.source!==frame.contentWindow")
+            && html.contains("event.origin!==location.origin"),
+        "plugin pages can ask their window to close"
+    );
     // The version opens the plugin's own page in the store, and is plain text
     // when the store is not installed (#370).
     assert!(

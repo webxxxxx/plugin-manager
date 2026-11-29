@@ -654,6 +654,21 @@ function showPluginWindow(plugin, url) {
   win.body.appendChild(frame);
   win.body.appendChild(loading);
   frame.addEventListener('load', function () { loading.hidden = true; });
+
+  // A plugin page can ask its window to close: same-origin, from this frame
+  // only. The store's detail page uses it instead of navigating back to the
+  // store's list (#374).
+  function onCloseRequest(event) {
+    if (!frame.isConnected) {
+      window.removeEventListener('message', onCloseRequest);
+      return;
+    }
+    if (event.source !== frame.contentWindow) return;
+    if (event.origin !== location.origin) return;
+    if (!event.data || event.data.type !== 'svcd:close-plugin-window') return;
+    win.close();
+  }
+  window.addEventListener('message', onCloseRequest);
 }
 
 function authHeaders(extra) {
