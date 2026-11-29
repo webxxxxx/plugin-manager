@@ -307,18 +307,42 @@ pub fn wait_for_state(
     id: &str,
     expected: &str,
     timeout: Duration,
+    probe: impl FnMut() -> Value,
+    details: impl FnOnce() -> String,
+) -> Value {
+    wait_for_status(
+        id,
+        &format!("state {expected}"),
+        timeout,
+        probe,
+        details,
+        |status| status["summary"]["state"].as_str() == Some(expected),
+    )
+}
+
+/// Poll a service's status until `ready` accepts it, bounded — the predicate
+/// form of [`wait_for_state`] for a finished state that only a combination of
+/// fields describes (for example a one-shot: `running`, no pid, exit 0).
+///
+/// Same failure contract: the last status and the daemon log tail, never a bare
+/// sleep loop. New daemon-side waits should use one of these two.
+pub fn wait_for_status(
+    id: &str,
+    what: &str,
+    timeout: Duration,
     mut probe: impl FnMut() -> Value,
     details: impl FnOnce() -> String,
+    mut ready: impl FnMut(&Value) -> bool,
 ) -> Value {
     let deadline = Instant::now() + timeout;
     loop {
         let status = probe();
-        if status["summary"]["state"].as_str() == Some(expected) {
+        if ready(&status) {
             return status;
         }
         if Instant::now() >= deadline {
             panic!(
-                "service {id} never reached {expected} within {timeout:?}: {status}\ndaemon log (tail):\n{}",
+                "service {id} never satisfied {what} within {timeout:?}: {status}\ndaemon log (tail):\n{}",
                 details()
             );
         }

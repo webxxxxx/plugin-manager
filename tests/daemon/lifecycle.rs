@@ -1349,29 +1349,36 @@ fn a_one_shot_plugin_stays_running_after_it_finishes() {
     sandbox.start_daemon();
     sandbox.install_plugin("once-plug", &package);
 
-    sandbox.start_service("once-plug");
-    let deadline = Instant::now() + Duration::from_secs(15);
-    loop {
-        let status = sandbox.status("once-plug");
-        if status["summary"]["state"] == "running"
-            && status["summary"]["pid"].is_null()
-            && status["details"]["last_exit"] == json!(0)
-        {
-            break;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "one-shot plugin never settled into running/pid-null: {status}"
-        );
-        std::thread::sleep(Duration::from_millis(25));
-    }
+    let started = sandbox.run_when_ready_plugin(&["start", "once-plug"]);
+    assert_eq!(
+        started.status.code(),
+        Some(0),
+        "plugin start failed: {}",
+        String::from_utf8_lossy(&started.stderr)
+    );
+    sandbox.wait_for_status(
+        "once-plug",
+        "the finished one-shot (running, no pid, exit 0)",
+        Duration::from_secs(15),
+        |status| {
+            status["summary"]["state"] == "running"
+                && status["summary"]["pid"].is_null()
+                && status["details"]["last_exit"] == json!(0)
+        },
+    );
     assert_eq!(
         fs::read_to_string(&marker).expect("marker").lines().count(),
         1
     );
 
-    // An explicit start reruns a finished plugin, exactly like a core one-shot.
-    sandbox.start_service("once-plug");
+    // An explicit `plugin start` reruns a finished plugin, like a core one-shot.
+    let again = sandbox.run_when_ready_plugin(&["start", "once-plug"]);
+    assert_eq!(
+        again.status.code(),
+        Some(0),
+        "plugin start failed: {}",
+        String::from_utf8_lossy(&again.stderr)
+    );
     wait_until(
         "the one-shot plugin to run twice",
         Duration::from_secs(10),
@@ -1383,8 +1390,14 @@ fn a_one_shot_plugin_stays_running_after_it_finishes() {
     );
 
     // Stop has no process left to signal; it settles from the finished state.
-    let stopped = sandbox.stop_service("once-plug");
-    assert_eq!(stopped["summary"]["state"], "stopped", "{stopped}");
+    let stopped = sandbox.run_when_ready_plugin(&["stop", "once-plug"]);
+    assert_eq!(
+        stopped.status.code(),
+        Some(0),
+        "plugin stop failed: {}",
+        String::from_utf8_lossy(&stopped.stderr)
+    );
+    let stopped = sandbox.wait_for_state("once-plug", "stopped", Duration::from_secs(15));
     assert!(stopped["summary"]["pid"].is_null(), "{stopped}");
 }
 

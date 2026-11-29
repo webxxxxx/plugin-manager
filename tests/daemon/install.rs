@@ -3,6 +3,51 @@
 use super::*;
 
 #[test]
+fn a_one_shot_plugin_that_keeps_a_channel_is_rejected() {
+    let mut sandbox = Sandbox::new();
+    let exec_path = if cfg!(windows) {
+        "payload/bin/once.ps1"
+    } else {
+        "payload/bin/once.sh"
+    };
+    let body = if cfg!(windows) {
+        b"exit 0\r\n".to_vec()
+    } else {
+        b"#!/bin/sh\nexit 0\n".to_vec()
+    };
+    let files = vec![(exec_path.to_string(), body, 0o755)];
+    let manifest = json!({
+        "schema": 1,
+        "id": "chan-once",
+        "name": "chan-once",
+        "version": "1.0.0",
+        "desc": "channel peer one-shot",
+        "platform": target(),
+        "protocol": 1,
+        "exec": {"path": exec_path, "ready": "notify"},
+        "remain_after_exit": true
+    });
+    let package = sandbox.write_package("chan-once", manifest, &files);
+    sandbox.start_daemon();
+
+    let output = sandbox.run_when_ready_plugin(&["install", package.to_str().expect("path")]);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("channel peer"), "{stderr}");
+
+    let list = sandbox.run_when_ready_plugin(&["list"]);
+    assert!(
+        !String::from_utf8_lossy(&list.stdout).contains("chan-once"),
+        "rejected package leaked into the list"
+    );
+}
+
+#[test]
 fn an_install_for_another_device_is_rejected() {
     let mut sandbox = Sandbox::new();
     sandbox.write_device_marker("sr6110");

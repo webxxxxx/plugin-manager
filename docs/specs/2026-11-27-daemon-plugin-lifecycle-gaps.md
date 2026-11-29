@@ -60,8 +60,8 @@ flowchart TD
 
 就绪语义（`docs/core-selection-spec.md:32-34`）：
 
-- `exec.ready: notify`（**默认**）：宿主往 stdin 发首个协议请求，**首个合法响应 = Ready**。这同时意味着这个服务是**通道对端**（`src/supervise/check/peer.rs:11`）。
-- `exec.ready: exec`：spawn 成功即 Ready，不建 JSON 通道，**不是**通道对端（`src/supervise/check/peer.rs:29` 的测试就叫 `fire_and_forget_services_own_no_channel`）。
+- `exec.ready: notify`（**默认**）：宿主往 stdin 发首个协议请求，**首个合法响应 = Ready**。这同时意味着这个服务是**通道对端**（`src/kernel/peer.rs:16`）。
+- `exec.ready: exec`：spawn 成功即 Ready，不建 JSON 通道，**不是**通道对端（`src/kernel/peer.rs:66` 的测试就叫 `fire_and_forget_services_own_no_channel`）。
 - 通道对端在启动窗口内退出 = `ChannelLost`，`svc start` 报失败（`src/supervise/check/start.rs:16`、`ADR 0006` 的补记 #183）。
 - T3 之后会有第三个值 `port`：loopback connect 成功才是 Ready，像 `exec` 一样不建通道。
 
@@ -229,7 +229,7 @@ flowchart TD
 ### 语义
 
 - 宿主在 `probe_addr`（默认 `127.0.0.1`）上 connect 成功才算 Ready；之后才跑 `started`。
-- 像 `exec` 一样不建 JSON 通道，不是通道对端（`src/supervise/check/peer.rs` 加 `Port → false`）。
+- 像 `exec` 一样不建 JSON 通道，不是通道对端（`src/kernel/peer.rs` 加 `Port → false`）。
 - 启动失败时点名端口（“service x: port 7893 never accepted a connection”）。
 - **只适合 TCP**：UDP-only（QUIC / Hysteria / DNS-over-UDP）探不到，仍用 `notify` 或 `exec` + `started` 里自己等。
 

@@ -3,7 +3,7 @@
 
 use super::*;
 
-use crate::kernel::registry::valid_id;
+use crate::kernel::registry::{valid_id, Ready};
 
 /// Icon ceilings: one file per format, and the whole icon set stays small
 /// enough that it never competes with the payload budget.
@@ -163,7 +163,7 @@ fn check_version(value: &str) -> Result<(), ProblemError> {
 pub fn validate_manifest(manifest: &Manifest) -> Result<(), ProblemError> {
     check_schema(manifest)?;
     check_attribution(manifest)?;
-    check_ready(manifest)?;
+    let ready = check_ready(manifest)?;
     check_capabilities_with_exec(manifest)?;
     check_compat(manifest)?;
     if manifest.files.is_empty() {
@@ -173,7 +173,7 @@ pub fn validate_manifest(manifest: &Manifest) -> Result<(), ProblemError> {
     check_icons(manifest)?;
     check_hooks(manifest)?;
     check_lifecycle(manifest)?;
-    check_remain_after_exit(manifest)?;
+    check_remain_after_exit(manifest, ready)?;
     check_interpreter(manifest)?;
     if let Some(ui) = &manifest.ui {
         if ui.kind == "web" {
@@ -298,14 +298,13 @@ fn check_compat(manifest: &Manifest) -> Result<(), ProblemError> {
     Ok(())
 }
 
-fn check_ready(manifest: &Manifest) -> Result<(), ProblemError> {
+fn check_ready(manifest: &Manifest) -> Result<Ready, ProblemError> {
     crate::kernel::registry::ready_from(
         manifest.exec.ready.as_deref(),
         manifest.exec.port,
         manifest.exec.probe_addr.as_deref(),
     )
-    .map_err(|error| Problem::Invalid.error(error.to_string()))?;
-    Ok(())
+    .map_err(|error| Problem::Invalid.error(error.to_string()))
 }
 
 /// One capability has exactly one delivery path (#342): the protocol channel for
@@ -429,41 +428,28 @@ fn check_lifecycle(manifest: &Manifest) -> Result<(), ProblemError> {
 }
 
 /// One-shot plugins reuse ADR-0006 unchanged: a clean exit keeps the service
-/// `Running` with no pid, and a non-zero exit still fails. The two pairings core
-/// definitions reject are rejected here for the same reasons — a channel peer
-/// would lose its callers when the process exits, and `lifecycle.started` has
-/// no ready instance left to gate.
+/// `Running` with no pid, and a non-zero exit still fails. The rejected pairings
+/// live in [`crate::kernel::peer::one_shot_conflict`] — one rule shared with the
+/// core definition loader, so the reason cannot drift between the two.
 ///
 /// The installer's verify step and the boot-time scan both read a manifest, so
-/// this rule lives here once (like [`check_capability_delivery`]).
-pub(crate) fn check_remain_after_exit(manifest: &Manifest) -> Result<(), ProblemError> {
+/// this rule lives here once (like [`check_capability_delivery`]); `ready` is
+/// the value [`check_ready`] already parsed, not a second parse.
+pub(crate) fn check_remain_after_exit(
+    manifest: &Manifest,
+    ready: Ready,
+) -> Result<(), ProblemError> {
     if !manifest.remain_after_exit {
         return Ok(());
     }
-    let ready = crate::kernel::registry::ready_from(
-        manifest.exec.ready.as_deref(),
-        manifest.exec.port,
-        manifest.exec.probe_addr.as_deref(),
-    )
-    .map_err(|error| Problem::Invalid.error(error.to_string()))?;
-    if crate::kernel::peer::is_channel_peer(ready, manifest.protocol) {
-        return Err(Problem::Invalid.error(
-            "remain_after_exit is incompatible with a channel peer: a notify-ready plugin \
-             (or one with protocol 3 and ready=exec) keeps callers on the stdio channel, \
-             which ends when the process exits; use exec.ready=exec or port for a one-shot plugin",
-        ));
-    }
-    if manifest
+    let started = manifest
         .lifecycle
         .as_ref()
-        .is_some_and(|lifecycle| lifecycle.started.is_some())
-    {
-        return Err(Problem::Invalid.error(
-            "remain_after_exit is incompatible with lifecycle.started: a one-shot exits right \
-             after spawn, so there is no ready instance left for the started action to gate",
-        ));
+        .is_some_and(|lifecycle| lifecycle.started.is_some());
+    match crate::kernel::peer::one_shot_conflict(ready, manifest.protocol, started) {
+        Some(reason) => Err(Problem::Invalid.error(reason)),
+        None => Ok(()),
     }
-    Ok(())
 }
 
 fn check_interpreter(manifest: &Manifest) -> Result<(), ProblemError> {
