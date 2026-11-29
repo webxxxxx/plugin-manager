@@ -259,33 +259,26 @@ fn pick_file(dir: &Path, index: &Index, target: &Target) -> String {
     let suffix = extension();
     let base = sanitized_stem(&target.name, &target.id);
     let mut candidate = format!("{base}{suffix}");
-    if dir.join(&candidate).exists()
-        || index
-            .shortcuts
-            .values()
-            .any(|record| record.file == candidate)
-    {
+    if is_taken(dir, index, &candidate) {
         candidate = format!("{base} - {}{suffix}", target.id);
     }
-    if dir.join(&candidate).exists()
-        || index
-            .shortcuts
-            .values()
-            .any(|record| record.file == candidate)
-    {
+    if is_taken(dir, index, &candidate) {
         candidate = format!("{}{suffix}", target.id);
     }
     let mut counter = 2;
-    while dir.join(&candidate).exists()
-        || index
-            .shortcuts
-            .values()
-            .any(|record| record.file == candidate)
-    {
+    while is_taken(dir, index, &candidate) {
         candidate = format!("{base} - {} ({counter}){suffix}", target.id);
         counter += 1;
     }
     candidate
+}
+
+fn is_taken(dir: &Path, index: &Index, candidate: &str) -> bool {
+    dir.join(candidate).exists()
+        || index
+            .shortcuts
+            .values()
+            .any(|record| record.file == candidate)
 }
 
 fn sanitized_stem(name: &str, id: &str) -> String {
@@ -652,7 +645,8 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn a_windows_shortcut_is_written_reused_and_removed() {
-        let dir = scratch("windows-lnk");
+        let scratch = crate::platform::test_support::TempDir::with_prefix("svcd-shortcut");
+        let dir = scratch.path();
         let index = dir.join("shortcuts.json");
         let exe = std::env::current_exe().expect("test exe");
         let target = target("演示", "demo");
@@ -667,31 +661,8 @@ mod tests {
         assert_eq!(again, path);
         let index_text = std::fs::read_to_string(&index).expect("index");
         assert!(index_text.contains("\"demo\""));
-        remove_in(&dir, &index, "demo").expect("remove");
+        remove_in(dir, &index, "demo").expect("remove");
         assert!(!path.exists());
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[cfg(windows)]
-    fn scratch(name: &str) -> PathBuf {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|value| value.as_nanos())
-            .unwrap_or(0);
-        // `target/` is inside the workspace, so the test also runs under a
-        // sandbox that denies writes to the user's real temp directory.
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("target")
-            .join("test-tmp");
-        let dir = root.join(format!(
-            "svcd-shortcut-{}-{}-{}",
-            std::process::id(),
-            name,
-            nanos
-        ));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).expect("scratch dir");
-        dir
     }
 
     #[test]

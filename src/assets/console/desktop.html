@@ -87,6 +87,7 @@ var $ = function (id) { return document.getElementById(id); };
 var services = [];
 var loading = false;
 var loginShown = false;
+var pendingPlugin = null;
 function toast(message, bad) {
   var el = $('toast');
   el.textContent = message;
@@ -101,7 +102,11 @@ function showError(message) {
   el.className = 'error show';
 }
 async function api(path, options) {
-  var response = await fetch(path, Object.assign({ credentials: 'same-origin', headers: { 'Accept': 'application/json' } }, options || {}));
+  var headers = { 'Accept': 'application/json' };
+  if (options && options.method && String(options.method).toUpperCase() !== 'GET') {
+    headers['X-Svcd-Csrf'] = '1';
+  }
+  var response = await fetch(path, Object.assign({ credentials: 'same-origin', headers: headers }, options || {}));
   if (response.status === 401 || response.status === 403) {
     showLogin();
     throw new Error('需要登录');
@@ -130,6 +135,11 @@ async function login() {
   hideLogin();
   $('password').value = '';
   await boot();
+  if (pendingPlugin) {
+    var next = pendingPlugin;
+    pendingPlugin = null;
+    openPlugin(next.id, next.name);
+  }
 }
 function stateClass(state) {
   return 'state ' + String(state || '').toLowerCase();
@@ -235,6 +245,7 @@ async function boot() {
 }
 async function openPlugin(id, name) {
   try {
+    pendingPlugin = null;
     var response = await api('/api/v1/plugins/' + encodeURIComponent(id) + '/ui-token', { method: 'POST' });
     if (!response.ok) throw new Error('HTTP ' + response.status);
     var body = await response.json();
@@ -245,7 +256,11 @@ async function openPlugin(id, name) {
       window.open(body.url, '_blank');
     }
   } catch (error) {
-    if (String(error.message) !== '需要登录') toast('无法打开 ' + id + '：' + error.message, true);
+    if (String(error.message) === '需要登录') {
+      pendingPlugin = { id: id, name: name };
+      return;
+    }
+    toast('无法打开 ' + id + '：' + error.message, true);
   }
 }
 function createShortcut(id, name) {
