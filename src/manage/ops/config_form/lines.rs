@@ -103,7 +103,11 @@ impl Doc {
 
     fn insert(&mut self, section: &str, key: &str, value: &str) -> Result<(), String> {
         let newline = newline_of(&self.lines);
-        let text = format!("{} = {}", key, value);
+        let text = if self.sections {
+            format!("{} = {}", key, value)
+        } else {
+            format!("{}={}", key, value)
+        };
         if !self.sections || section.is_empty() {
             let index = if self.sections {
                 self.lines
@@ -456,7 +460,7 @@ mod tests {
             &BTreeMap::from([("COUNT".to_string(), Some(json!(4)))]),
         )
         .expect("write");
-        assert_eq!(next, "NAME = demo\nCOUNT = 4\n");
+        assert_eq!(next, "NAME = demo\nCOUNT=4\n");
     }
 
     #[test]
