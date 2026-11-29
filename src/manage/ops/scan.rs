@@ -150,7 +150,7 @@ pub(crate) fn service_from_manifest(
     crate::manage::check::verify::check_capability_delivery(manifest)?;
     // Same rule the installer applies, so a hand-written installed tree cannot
     // declare a one-shot it could not have packaged (ADR-0006).
-    crate::manage::check::verify::check_remain_after_exit(manifest)?;
+    crate::manage::check::verify::check_remain_after_exit(manifest, ready)?;
     let contract = crate::kernel::registry::contract_for(
         id,
         &manifest.version,

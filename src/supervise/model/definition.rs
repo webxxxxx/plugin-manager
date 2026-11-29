@@ -493,15 +493,19 @@ fn validate(
         definition.exec.probe_addr.as_deref(),
     )
     .map_err(|error| error.to_string())?;
-    // `protocol != 1` was rejected above, so `ready: notify` is the only
-    // channel peer a core definition can declare. The predicate is shared with
-    // the runtime slot so the two notions of "channel peer" cannot drift.
-    if definition.remain_after_exit
-        && crate::kernel::peer::is_channel_peer(ready, definition.protocol)
-    {
-        return Err(
-            "remain_after_exit is incompatible with a channel peer: exec.ready=notify (or omitted, which defaults to notify) and protocol 3 keep callers on the stdio channel, which ends when the process exits; use exec.ready=exec for a one-shot service".into(),
-        );
+    // One shared rule with the plugin manifest check: a channel peer and a
+    // post-ready action both leave nothing for a one-shot's completion to mean.
+    // Keeping the rule in `kernel::peer` means the two loaders cannot drift.
+    let started = definition
+        .lifecycle
+        .as_ref()
+        .is_some_and(|lifecycle| lifecycle.started.is_some());
+    if definition.remain_after_exit {
+        if let Some(reason) =
+            crate::kernel::peer::one_shot_conflict(ready, definition.protocol, started)
+        {
+            return Err(reason.into());
+        }
     }
 
     let lifecycle = match definition.lifecycle {
@@ -549,17 +553,6 @@ fn validate(
         }),
         None => None,
     };
-    // A one-shot is `running` with no pid after its process exits; a post-ready
-    // action would have nothing to gate and could race that exit.
-    if definition.remain_after_exit
-        && lifecycle
-            .as_ref()
-            .is_some_and(|lifecycle| lifecycle.started.is_some())
-    {
-        return Err(
-            "remain_after_exit is incompatible with lifecycle.started: a one-shot exits right after spawn, so there is no ready instance left for the started action to gate".into(),
-        );
-    }
 
     for dep in &definition.dependencies {
         if !valid_id(dep) {
