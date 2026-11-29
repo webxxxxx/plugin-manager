@@ -39,6 +39,7 @@ flowchart TB
     subgraph L5["L5 对外面"]
         face["face"]
         cli["cli"]
+        desktop["desktop（gui）"]
     end
 
     server["L4 服务器<br/>control · http · mcp · auth"]
@@ -49,9 +50,11 @@ flowchart TB
 
     compose --> face
     compose --> cli
+    compose --> desktop
     compose --> server
     face --> server
     cli --> server
+    cli --> desktop
     face -.->|允许跨层向下| domain
     cli -.->|允许跨层向下| domain
     server --> domain
@@ -74,7 +77,7 @@ flowchart TB
 | L2 内核 | 服务契约、能力、一次调用、失败类别、预算 | 进程、socket、HTTP、文件 |
 | L3 领域 | 怎么把定义变成服务、怎么让它活着、怎么组合、怎么摆放 | HTTP 头，JSON 字节 |
 | L4 服务器 | 连接、协议握手、鉴权、流式 | 插件是什么 |
-| L5 对外面 | 哪个 URL 或哪条命令对应哪个能力 | 不拥有连接、不持有资源 |
+| L5 对外面 | 哪个 URL 或哪条命令对应哪个能力 | 不拥有连接、不持有资源（`desktop` 的客户端例外见 §7） |
 
 **依赖**：A 调用 B 就叫「A 依赖 B」，箭头指向 B。单向 = 只能 A→B。
 
@@ -257,6 +260,15 @@ src/
   cli/                        L5 对外面：命令行
     mod.rs  svc.rs  plugin.rs  status.rs  upgrade.rs  svcd.rs
 
+  desktop/                    L5 对外面：`svc ui` 桌面客户端（`gui` feature）
+    mod.rs                      `svc ui` 参数 → 打开窗口 / 快捷方式命令
+    args.rs                     `--plugin`、`shortcut add|remove|list` 的语法
+    shell.rs                    wry/tao 主窗口、插件窗口、托盘、单实例事件循环
+    instance.rs                 每用户单实例：私有状态文件 + loopback 转发
+    shortcut.rs                 Windows `.lnk` / Linux `.desktop` / macOS `.app` + 索引
+    base.rs  http.rs            daemon 端口发现与唯一的 loopback GET
+    page.rs  paths.rs  icon.rs  daemon 不可达页、用户目录与托盘图标
+
   platform/                   L0 平台：宿主资源与 OS 能力
     mod.rs
     paths.rs  config.rs  config_file.rs  log.rs  compat.rs
@@ -281,7 +293,7 @@ src/
 |---|---|---|---|
 | 领域 | manage · supervise · orchestrate · cluster | `model/` → `check/` → `ops/` | kernel、wire、platform |
 | 编解码 | wire | `message/` · `contract/` · `control/` · `ws/` | platform |
-| 适配 | server · face · cli | 不分层，保持薄 | 全部领域 + wire + kernel |
+| 适配 | server · face · cli · desktop | 不分层，保持薄 | 全部领域 + wire + kernel |
 | 内核 / 平台 | kernel · platform | 平铺，只有定义与判定 | platform（kernel）／无（platform） |
 
 领域模块内部三段，顺序不能反：
@@ -302,6 +314,7 @@ src/
 2. **同层领域模块之间只许「查」与「共享定义」，不许「替对方做」。** 监督可以读目录里有没有这个服务，不能替 manage 执行安装。
 3. **L4 不认识 L3 的领域概念；L5 不拥有连接。**
 4. **`platform` 可以持有技术资源及其回收，但不许出现领域概念；`kernel` 不许出现进程、socket、文件。**
+5. **客户端例外（`desktop`）**：`desktop` 是 L5 的桌面客户端入口，不服务外部请求；它只为「每用户一个 `svc ui`」持有一个 loopback 单实例监听、私有 state 与窗口资源，退出时释放。它不是服务器面，不改变前四条；除它之外 L5 仍不拥有连接。
 
 四条不变量今天全部由 `dep-lint` 守着（0 违规）。下表记最近抓到的真实反例，用来证明规则不是空话：**修好一行就把它翻成「已修于 #N」**，表里可以全是已修。新反例只在实现或评审里自然碰到时补一行，不为填表去找。修过的几类重复已接成 `dep-lint` 的 V7「单点组装」：同一份组合在第二个函数里再拼一遍就红。
 

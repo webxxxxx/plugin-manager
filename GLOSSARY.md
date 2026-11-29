@@ -52,6 +52,10 @@ _Avoid_: 服务管理器进程、supervisor daemon
 与服务管理器交互的 CLI，也是核心服务的能力命名空间（`svc.list`、`svc.describe` 等）。
 _Avoid_: svcd CLI、管理客户端
 
+**桌面客户端（Desktop client）**:
+`svc ui` 启动的**每用户 GUI 客户端**（`gui` feature，ADR-0036）：显示本地服务列表、在独立窗口打开插件 UI、提供系统托盘与按需桌面快捷方式；它不拥有 daemon，关窗/退出只影响客户端，不停止 svcd。
+_Avoid_: 桌面端 svcd、GUI daemon、第二个守护进程
+
 **控制通道（Control channel）**:
 CLI / MCP / plugin 与 svcd 之间的本地 NDJSON 通道：Unix 走 UDS，Windows 走命名管道；服务端 bind、客户端 connect、连接池与 token 权限由 `ControlChannel` 平台 seam 收口（#143）。与 HTTP / MCP HTTP 面区分。
 _Avoid_: IPC（那是插件 stdio 与控制通道的统称）、管理端口

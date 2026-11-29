@@ -15,6 +15,7 @@ use crate::platform::settings;
 use crate::wire::control::channel;
 
 mod logs;
+mod ui;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DaemonVerb {
@@ -79,6 +80,11 @@ enum Command {
     ConfigTune {
         write: bool,
     },
+    /// `svc ui`: the desktop shell / shortcut commands. The argument grammar
+    /// lives in `desktop::args` so it is testable without starting a window.
+    Ui {
+        args: Vec<String>,
+    },
 }
 
 pub fn run(args: Vec<String>) -> i32 {
@@ -113,6 +119,7 @@ pub fn run(args: Vec<String>) -> i32 {
         Command::Trust { action } => trust_command(&config, action),
         Command::Resources { json } => resources_command(&config, json),
         Command::ConfigTune { write } => config_tune(&config, write),
+        Command::Ui { args } => ui::command(&config, &args),
     }
 }
 
@@ -175,6 +182,9 @@ fn parse(args: &[String]) -> Result<Command, ()> {
         "auth" | "lan" => parse_auth(&args[1..]),
         "trust" => parse_trust(&args[1..]),
         "config" => parse_config(&args[1..]),
+        "ui" => Ok(Command::Ui {
+            args: args[1..].to_vec(),
+        }),
         _ => Err(()),
     }
 }
@@ -752,6 +762,9 @@ fn usage() {
     eprintln!("       svc trust list|add <file.pub>|remove <keyId>");
     eprintln!("       svc status --resources [--json]");
     eprintln!("       svc config tune [--write]");
+    eprintln!("       svc ui [--plugin <id>]");
+    eprintln!("       svc ui shortcut add <id> | --all");
+    eprintln!("       svc ui shortcut remove <id> | list");
 }
 
 #[cfg(test)]
@@ -767,6 +780,26 @@ mod tests {
         assert_eq!(parse(&args(&["list"])).expect("list"), Command::List);
         assert!(parse(&args(&["list", "--json"])).is_err());
         assert!(parse(&args(&[])).is_err());
+    }
+
+    #[test]
+    fn parses_the_desktop_entry_and_keeps_its_arguments_for_the_gui_layer() {
+        assert_eq!(
+            parse(&args(&["ui"])).expect("ui"),
+            Command::Ui { args: Vec::new() }
+        );
+        assert_eq!(
+            parse(&args(&["ui", "--plugin", "demo"])).expect("ui plugin"),
+            Command::Ui {
+                args: args(&["--plugin", "demo"])
+            }
+        );
+        assert_eq!(
+            parse(&args(&["ui", "shortcut", "add", "demo"])).expect("ui shortcut"),
+            Command::Ui {
+                args: args(&["shortcut", "add", "demo"])
+            }
+        );
     }
 
     #[test]

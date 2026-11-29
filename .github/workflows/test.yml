@@ -47,6 +47,11 @@ jobs:
       - name: Check minimal build without HTTP
         if: matrix.os == 'ubuntu-latest'
         run: cargo check --no-default-features
+      - name: Desktop shell tests (gui)
+        # Windows is the platform this gate covers; Linux desktop needs the
+        # webkit2gtk-4.1 dev package and is part of #42's packaging matrix.
+        if: matrix.os == 'windows-latest'
+        run: cargo test --features gui --bin svcd desktop:: -- --test-threads=1
       - name: Build for the sample .spk smoke test
         if: matrix.os == 'ubuntu-latest'
         run: cargo build

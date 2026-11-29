@@ -1,0 +1,59 @@
+# 桌面壳用 wry + tao + tray-icon，放在可选 `gui` feature
+
+## Status
+
+Accepted（2026-11-30）。实现 #41；取代 #8 在桌面壳上选择 `webview/webview` 的决定。
+`svc ui` 仍是唯一入口，daemon 仍是唯一 `svcd`。
+
+## Context
+
+- #8 选 `webview/webview`（C 头文件库）时，桌面端只需要「一个窗口 + 本地 URL」，
+  结论是它的编译单元边界最干净，且不带托盘/菜单/多窗口。
+- #41 的交付被补充为：服务列表窗口、每个 UI 插件的独立窗口、系统托盘、按 GUI 插件按需
+  创建桌面快捷方式；关窗不停止 daemon。
+- `webview/webview` 的公开 API 没有托盘/菜单，多窗口也没有统一抽象。要用它就得在
+  Win32 `Shell_NotifyIcon`、macOS `NSStatusItem`、Linux `GtkStatusIcon`/AppIndicator
+  各写一套，Linux 托盘仍是三套实现里最不稳定的。
+- 另一条路是 Tauri 2：托盘、菜单、单实例、打包全都现成，但引入完整应用模型、配置与
+  权限清单，和「单 multicall 二进制 + 30 MB 核心二进制」的约束冲突。
+- 约束不变：嵌入式构建不编译 WebView；核心二进制不引入异步运行时；`svcd` 不因关窗退出。
+
+## Decision
+
+- 桌面壳用 **wry + tao + tray-icon**：wry 只负责把系统 WebView 挂到窗口上，tao 提供
+  事件循环/多窗口，tray-icon 提供跨平台托盘与菜单。三者都是纯 Rust 依赖，和 Core 的
+  技术栈一致。
+- 整块桌面代码放在 `#[cfg(feature = "gui")]` 下；`gui` **不在 default features**，
+  桌面安装包用 `--features gui` 构建。wry/tao/tray-icon 是可选依赖，默认与嵌入式构建
+  根本不解析它们，满足「嵌入式不编译 WebView」。
+- 一个客户端进程拥有一个托盘和每个插件一个窗口；主窗口是唯一带 IPC 的 webview。
+  关主窗口只隐藏；托盘「退出」只退客户端；daemon 的生命周期完全不受影响。
+- 每用户单实例用私有状态文件 + loopback 转发实现；第二个 `svc ui` 只负责「show」
+  或「open <id>」，不新建托盘。
+- 快捷方式由客户端按需创建（列表按钮 / `svc ui shortcut add`），不交给 root/System 的
+  daemon 写某个用户的桌面。Windows 用 `mslnk` 写 `.lnk`，Linux 写 `.desktop`，macOS 写
+  一个调用 `svc ui --plugin <id>` 的 `.app` 包装。
+- 单插件安装包、安装前引导安装 svcd、系统只允许一个 svcd：归 **plugin-store** 的发行
+  流水线（webxxxxx/plugins#33），不塞进核心 #42；核心只提供 `svc ui --plugin <id>` 和
+  官方三平台安装包。
+
+## Considered options
+
+- **坚持 `webview/webview` + 自写三平台托盘**：保持 #8，但托盘/菜单/多窗口要手写三套；
+  Linux 的 AppIndicator 兼容性风险最高，且没有了 #8 最主要的收益（只依赖一个 C 头文件）。
+- **Tauri 2**：功能最全，但带应用模型、配置、插件权限与自带打包器，和单二进制/体积约束
+  冲突；对「一个薄客户端」过重。
+- **系统浏览器 app 窗口 + 原生托盘**：最轻，但没有嵌入式 WebView，偏离 #8 与 #17 的
+  「系统引擎薄壳」；托盘仍需原生代码。
+
+## Consequences
+
+- #8 的「webview/webview」结论被本 ADR 取代；研究笔记仍保留作为当时的证据。
+- 桌面 Linux 构建从此需要 `libwebkit2gtk-4.1-dev`（运行时本来就需要 WebKitGTK）；#42
+  的打包流水线负责准备 sysroot/构建依赖。
+- `gui` 不是 default：`cargo build` 还是核心/嵌入式面；桌面安装包必须显式
+  `--features gui`，CI 需要一条单独的桌面编译门。
+- 托盘在无桌面会话/无 AppIndicator 的 Linux 上可能创建失败；失败时客户端不隐藏主窗口，
+  关最后一个窗口即退出客户端，不留后台进程。
+- 快捷方式的路径记录在每用户索引里；升级/改名/卸载时只清理自己创建的文件。
+- `desktop` 是 L5 的客户端入口，不服务外部请求；它只为每用户单实例持有一个 loopback 监听与私有 state，退出时释放。这条客户端例外记在 `docs/architecture.md` §7，不改「L5 不拥有连接」的服务端含义。
