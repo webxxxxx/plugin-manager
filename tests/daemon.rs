@@ -943,14 +943,30 @@ done
         .expect("write compat marker");
     }
 
-    /// A schema-3 plugin restricted to the given device ids.
-    fn write_compat_package(&self, id: &str, devices: &[&str]) -> PathBuf {
+    /// Sign `manifest` with the shared test key and write `<root>/<id>.spk`.
+    /// The trust root is rewritten so the package verifies; `manifest.files` is
+    /// filled from `files` by [`signed_package`]. All plugin fixtures go
+    /// through this one place.
+    fn write_package(
+        &self,
+        id: &str,
+        manifest: Value,
+        files: &[(String, Vec<u8>, u32)],
+    ) -> PathBuf {
         let key = SigningKey::from_bytes(&[0x5au8; 32]);
         fs::write(
             self.trust.join("test.pub"),
             pem_from_public(&key.verifying_key().to_bytes()),
         )
         .expect("trust key");
+        let package = signed_package(&key, manifest, files);
+        let path = self.root.join(format!("{}.spk", id));
+        fs::write(&path, package).expect("write spk");
+        path
+    }
+
+    /// A schema-3 plugin restricted to the given device ids.
+    fn write_compat_package(&self, id: &str, devices: &[&str]) -> PathBuf {
         let agent = self.write_agent();
         let exec_path = if cfg!(windows) {
             "payload/bin/agent.ps1".to_string()
@@ -979,10 +995,7 @@ done
                 {"name": "echo", "desc": "echo", "inputSchema": {"type": "object"}}
             ]
         });
-        let package = signed_package(&key, manifest, &files);
-        let path = self.root.join(format!("{}.spk", id));
-        fs::write(&path, package).expect("write spk");
-        path
+        self.write_package(id, manifest, &files)
     }
 
     /// A drop-in script service that ignores stdin (ready = Exec) and exits when
@@ -1035,12 +1048,6 @@ esac
 
     /// Write the trust root and a signed plugin .spk; returns the package path.
     fn write_plugin_package(&self, id: &str) -> PathBuf {
-        let key = SigningKey::from_bytes(&[0x5au8; 32]);
-        fs::write(
-            self.trust.join("test.pub"),
-            pem_from_public(&key.verifying_key().to_bytes()),
-        )
-        .expect("trust key");
         let agent = self.write_agent();
         let exec_path = if cfg!(windows) {
             "payload/bin/agent.ps1".to_string()
@@ -1062,21 +1069,12 @@ esac
                 {"name": "echo", "desc": "echo", "inputSchema": {"type": "object"}}
             ]
         });
-        let package = signed_package(&key, manifest, &files);
-        let path = self.root.join(format!("{}.spk", id));
-        fs::write(&path, package).expect("write spk");
-        path
+        self.write_package(id, manifest, &files)
     }
 
     /// Write a one-shot plugin package: a script payload that records each run
     /// in `marker` and exits 0, with `ready: exec` and `remain_after_exit`.
     fn write_one_shot_plugin_package(&self, id: &str, marker: &Path) -> PathBuf {
-        let key = SigningKey::from_bytes(&[0x5au8; 32]);
-        fs::write(
-            self.trust.join("test.pub"),
-            pem_from_public(&key.verifying_key().to_bytes()),
-        )
-        .expect("trust key");
         #[cfg(windows)]
         let (exec_path, body) = (
             "payload/bin/once.ps1".to_string(),
@@ -1099,10 +1097,7 @@ esac
             "exec": {"path": exec_path, "args": [], "ready": "exec"},
             "remain_after_exit": true
         });
-        let package = signed_package(&key, manifest, &files);
-        let path = self.root.join(format!("{}.spk", id));
-        fs::write(&path, package).expect("write spk");
-        path
+        self.write_package(id, manifest, &files)
     }
 
     /// Install a package through the daemon (the plugin multicall entry).
@@ -1136,6 +1131,25 @@ esac
             timeout,
             || self.status(id),
             || support::tail_lines(&self.daemon_log(), 20),
+        )
+    }
+
+    /// The predicate form of [`Sandbox::wait_for_state`]: for a settled state
+    /// that only a field combination describes (a finished one-shot, say).
+    fn wait_for_status(
+        &self,
+        id: &str,
+        what: &str,
+        timeout: Duration,
+        ready: impl FnMut(&Value) -> bool,
+    ) -> Value {
+        support::wait_for_status(
+            id,
+            what,
+            timeout,
+            || self.status(id),
+            || support::tail_lines(&self.daemon_log(), 20),
+            ready,
         )
     }
 

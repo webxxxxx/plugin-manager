@@ -672,6 +672,15 @@ mod tests {
         let error = validate(value("notify", 1, false)).expect_err("notify one-shot");
         assert!(error.detail().contains("channel peer"), "{error}");
 
+        // An omitted `ready` defaults to notify, so it is a channel peer too.
+        let mut omitted = value("exec", 1, false);
+        omitted["exec"]
+            .as_object_mut()
+            .expect("exec object")
+            .remove("ready");
+        let error = validate(omitted).expect_err("default notify one-shot");
+        assert!(error.detail().contains("channel peer"), "{error}");
+
         // `ready: exec` at protocol 3 still owns stdio for the raw transport.
         let error = validate(value("exec", 3, false)).expect_err("raw one-shot");
         assert!(error.detail().contains("channel peer"), "{error}");
