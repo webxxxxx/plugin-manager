@@ -273,16 +273,20 @@
     .list-tools { width:100%; }
     .list-tools button { width:100%; }
     .page-head { padding:14px; }
-  }
-  @media (max-width:680px) {
-    .tablewrap { overflow:visible; }
+    /* One plugin, one card: the five-column table does not fit a phone, and
+       separate cards read as independent items instead of rows on one sheet.
+       The list shell drops its own frame so the cards sit on the page. */
+    .list-card { background:transparent; border:0; border-radius:0; box-shadow:none; overflow:visible; }
+    .list-head { background:var(--surface); border:1px solid var(--line); border-radius:var(--radius); box-shadow:var(--shadow-card); margin-bottom:10px; }
+    .app-foot { background:transparent; border-top:0; padding:12px 4px 0; }
+    .empty { flex:0 0 auto; background:var(--surface); border:1px solid var(--line); border-radius:var(--radius); box-shadow:var(--shadow-card); padding:44px 20px; }
+    .tablewrap { overflow:visible; padding-bottom:10px; }
     .tablewrap table, .tablewrap tbody, .tablewrap tr, .tablewrap td { display:block; width:auto; min-width:0; }
     .tablewrap thead { display:none; }
-    tbody tr { padding:14px 16px; border-bottom:1px solid var(--line-soft); }
-    tbody tr:hover { background:transparent; }
-    tbody tr:last-child { border-bottom:0; }
+    .tablewrap tbody { display:flex; flex-direction:column; gap:10px; }
+    .tablewrap tbody tr { display:grid; grid-template-columns:1fr 1fr; gap:8px 12px; padding:14px 16px; background:var(--surface); border:1px solid var(--line); border-radius:var(--radius); box-shadow:var(--shadow-card); }
+    tbody tr:hover { background:var(--surface); }
     td { border:0; padding:0; }
-    .tablewrap tbody tr { display:grid; grid-template-columns:1fr 1fr; gap:8px 12px; }
     .tablewrap td:first-child { grid-column:1 / -1; }
     .tablewrap td:nth-child(2) { grid-column:1 / -1; }
     .tablewrap td:nth-child(3) { grid-column:1; }
