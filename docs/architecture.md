@@ -451,7 +451,7 @@ flowchart LR
 | 0002 生命周期与解释器 | `manage/model`（声明）+ `manage/check`（解释器解析） |
 | 0003 密码与配置目录 | `platform/config` + `server/auth` |
 | 0004 只读根文件系统上的 install_dir | `selfinstall/plan` + `platform/paths` |
-| 0005–0007 接管 / 一次性服务 / 重启前清理 | `supervise/model` + `supervise/check` + `supervise/ops` |
+| 0005–0007 接管 / 一次性服务 / 重启前清理 | `supervise/model` + `supervise/check` + `supervise/ops` + `manage/check`（manifest 校验）+ `kernel/peer`（共用判定） |
 | 0008 设备兼容标识 | `platform/compat` |
 | 0009 未签名安装 | `manage/check` |
 | 0010 bind 与插件 UI token | `server/auth` |

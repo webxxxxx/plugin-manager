@@ -464,7 +464,7 @@ JSON，`schema: 1`（唯一版本；旧线的 1/2/3 分级已合并，见 §1.8 
 
 - `platform` 精确匹配；Rosetta 与 Windows ARM64 的 x64 模拟留作后续放宽，不默认开。
 - `protocol: 1` 精确匹配；主版本内加法兼容；未知方法 `-32601`，未知字段忽略。
-- `config` / `configCheck` 为加法字段；旧 svcd 忽略它们（版本偏斜，文档写明）。
+- `config` / `configCheck` / `remain_after_exit` 为加法字段；旧 svcd 忽略它们（版本偏斜）：旧宿主把一次性包按常驻语义处理，退出 0 报 `stopped`，需要一次性语义时得装到认识该字段的版本。
 - `arch` 不是合法字段：v1 的 `schema: 1` 已重写为只含 `platform`；不提供 arch 兼容层。
 - manifest 格式已重编号（#260）：只有 `schema: 1`，`lifecycle` / `interpreter` / `compat` / `icons` / `capabilities[].outputSchema` 全在 1 内；旧线任何版本的包都缺必填 `id`，会在验包阶段被拒绝并提示重打包。不提供读入兼容或 id 迁移。
 - `id` 变了就是新插件：按 `id` 落目录，旧目录不迁移；改 `id` 前先 `plugin uninstall`。显示名允许重复。
@@ -574,7 +574,7 @@ JSON，`schema: 1`（唯一版本；旧线的 1/2/3 分级已合并，见 §1.8 
 - 2026-11-27（#335）：补上 spawn 之后、Running 之前的空窗口——`lifecycle.started` 在就绪后跑一次、失败即启动失败；`stop` 钩子新增 `SVCD_STOP_REASON` / `SVCD_LAST_EXIT`，让一个钩子按「为什么结束」分支。设计见 `docs/specs/2026-11-27-daemon-plugin-lifecycle-gaps.md`。
 - 2026-11-27（#337）：第三种就绪语义 `exec.ready = "port"`——宿主在 `exec.probe_addr`（默认 `127.0.0.1`）上连 `exec.port`，能建连才算 Ready；spawn 前先试绑一次，端口被别人占着直接启动失败并点名端口。只对 TCP 有效，`ready=port` 不建协议通道（因此不能声明 capabilities），探测线程不阻塞监督循环。
 - 2026-11-27（#332，ADR-0031）：服务树不再只是进程组——停止开始时按 `/proc` 父链快照 `setsid` 出去的子孙，polite / kill 两段都对「组 + 快照」一起发信号；卸载一个正在跑的 sshd 不再留下 dropbear 连接子进程。
-- 2026-11-29（#353，ADR-0006 修订）：插件也可以是一次性服务——manifest 顶层 `remain_after_exit: true`（默认 `false`）让成功退出 0 的插件保持 `running`/`pid` 空，语义与 core 一致。只对无通道插件开放：`exec.ready` 为 `exec`/`port`，且 `ready: "exec"` 时 `protocol ≠ 3`，并且不得声明 `lifecycle.started`；安装校验与启动扫描共用 `kernel::peer::is_channel_peer`。
+- 2026-11-29（#353，ADR-0006 修订）：插件也可以是一次性服务——manifest 顶层 `remain_after_exit: true`（默认 `false`）让成功退出 0 的插件保持 `running`/`pid` 空，语义与 core 一致。只对无通道插件开放：`exec.ready` 为 `exec`/`port`，且 `ready: "exec"` 时 `protocol ≠ 3`，并且不得声明 `lifecycle.started`；安装校验与启动扫描共用 `kernel::peer`（`is_channel_peer` 与 `one_shot_conflict`）。旧宿主忽略该字段（§11）：一次性包能装，但退出 0 仍按常驻语义报 `stopped`。
 
 ## 16. 实施票（2026-11-12 拆出）
 

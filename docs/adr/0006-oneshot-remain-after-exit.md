@@ -49,8 +49,9 @@ daemon 重启按运行态记录恢复、不重跑。
 所以声明条件与 core 相同：
 
 - `exec.ready` 必须是 `exec` 或 `port`；`ready: "exec"` 且 `protocol: 3` 仍是通道对端
-  （raw 走 stdio），拒绝。判定复用 `kernel::peer::is_channel_peer`（从 `supervise/check/peer.rs`
-  下沉到内核，manage 的 manifest 校验与 supervise 的定义加载读同一份规则）。
+  （raw 走 stdio），拒绝。判定复用 `kernel::peer::one_shot_conflict`（`is_channel_peer` 与
+  `started` 的共享规则，从 `supervise/check/peer.rs` 下沉到内核）——manage 的 manifest 校验
+  与 supervise 的定义加载读同一个函数，理由串不会漂移。
 - 不得声明 `lifecycle.started`（#335 的同一理由：一次性服务没有可门控的就绪实例）。
 
 安装/打包的 `validate_manifest` 与启动扫描的 `service_from_manifest` 都判，手写的安装树同样过不去。
