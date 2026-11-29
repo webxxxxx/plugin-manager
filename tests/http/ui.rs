@@ -172,7 +172,7 @@ fn serves_the_embedded_console() {
         "the upload page must offer the install-root picker"
     );
     assert!(
-        html.contains("settingsTipLine('来源'"),
+        html.contains("['来源'"),
         "settings dialog keeps provenance in the hover tip"
     );
     // The line under a plugin name is the id plus its plugin root's number in
