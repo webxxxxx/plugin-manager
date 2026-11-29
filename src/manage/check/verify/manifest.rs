@@ -173,6 +173,7 @@ pub fn validate_manifest(manifest: &Manifest) -> Result<(), ProblemError> {
     check_icons(manifest)?;
     check_hooks(manifest)?;
     check_lifecycle(manifest)?;
+    check_remain_after_exit(manifest)?;
     check_interpreter(manifest)?;
     if let Some(ui) = &manifest.ui {
         if ui.kind == "web" {
@@ -423,6 +424,44 @@ fn check_lifecycle(manifest: &Manifest) -> Result<(), ProblemError> {
         return Err(
             Problem::Invalid.error("lifecycle declares no start, started, stop or status action")
         );
+    }
+    Ok(())
+}
+
+/// One-shot plugins reuse ADR-0006 unchanged: a clean exit keeps the service
+/// `Running` with no pid, and a non-zero exit still fails. The two pairings core
+/// definitions reject are rejected here for the same reasons — a channel peer
+/// would lose its callers when the process exits, and `lifecycle.started` has
+/// no ready instance left to gate.
+///
+/// The installer's verify step and the boot-time scan both read a manifest, so
+/// this rule lives here once (like [`check_capability_delivery`]).
+pub(crate) fn check_remain_after_exit(manifest: &Manifest) -> Result<(), ProblemError> {
+    if !manifest.remain_after_exit {
+        return Ok(());
+    }
+    let ready = crate::kernel::registry::ready_from(
+        manifest.exec.ready.as_deref(),
+        manifest.exec.port,
+        manifest.exec.probe_addr.as_deref(),
+    )
+    .map_err(|error| Problem::Invalid.error(error.to_string()))?;
+    if crate::kernel::peer::is_channel_peer(ready, manifest.protocol) {
+        return Err(Problem::Invalid.error(
+            "remain_after_exit is incompatible with a channel peer: a notify-ready plugin \
+             (or one with protocol 3 and ready=exec) keeps callers on the stdio channel, \
+             which ends when the process exits; use exec.ready=exec or port for a one-shot plugin",
+        ));
+    }
+    if manifest
+        .lifecycle
+        .as_ref()
+        .is_some_and(|lifecycle| lifecycle.started.is_some())
+    {
+        return Err(Problem::Invalid.error(
+            "remain_after_exit is incompatible with lifecycle.started: a one-shot exits right \
+             after spawn, so there is no ready instance left for the started action to gate",
+        ));
     }
     Ok(())
 }

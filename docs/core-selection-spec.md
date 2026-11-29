@@ -134,6 +134,7 @@ core drop-in 脚本可以原样放进 `.spk` 变成 plugin：脚本不改，补 
 - 不声明也能跑：带 shebang 的脚本在 Unix 直接 exec，`.cmd` / `.bat` 在 Windows 经 `COMSPEC`；要锁定解释器版本或跑 `.py` / `.ps1` 时才声明。
 - 安装时解析解释器到绝对路径并校验版本，失败不落盘；扫描时只重新解析路径。运行时统一 `interp + args + [script] + action_args`，`exec` 与 lifecycle 共用同一结果。Windows 没有 SIGTERM 的 polite 路径：进程被直接强杀，之后 `stop` 照常运行。
 - 脚本插件通常 `capabilities: []`，MCP 面只剩 `<id>.start`；会讲 MCP 的脚本可以 `ready: "notify"` 并声明能力。只有一个常驻进程、只偶尔被调一下的插件（`ready: "exec"` / `"port"`）把能力挂成一次性钩子（`capabilities[].hook`），不必为了通道再养一个 shell。
+- **一次性插件**：脚本跑完就结束、效果留在系统里（初始化、迁移、建隧道）时，manifest 顶层写 `remain_after_exit: true`。成功退出 0 后服务保持 `running`、`pid` 为空，`svc start` 重跑，依赖算满足；失败仍按 `on-failure` 退避。它只对无通道插件开放（`exec.ready` 为 `exec` / `port`，且 `ready: "exec"` 时 `protocol ≠ 3`），也不得声明 `lifecycle.started`；语义与 core 的一次性服务相同（ADR-0006）。
 - `plugin bundle --from-core --interpreter <name>` 会把声明的 `start` 写进 `exec.args`，为 `stop` / `status` 生成 lifecycle；lifecycle 指向的其它脚本也要一起进 `files[]`。`hooks` / `config` / `ui` 仍按插件规则。
 - 没有版本门禁：`lifecycle` / `interpreter` / `compat` 与普通字段一样只在 `schema: 1` 内校验。
 
@@ -164,6 +165,7 @@ JSON，`schema: 1`（唯一版本；旧线的 1/2/3 分级已合并，见 §1.8 
 | `exec` | object | 是 | `{path, args?, env?, ready?, port?, probe_addr?}`；`ready` 默认 `notify`，可 `exec` 或 `port`；`port` 只在 `ready="port"` 时用，`probe_addr` 是探测地址（默认 `127.0.0.1`，必须是 IP） |
 | `interpreter` | object | 否 | `{name, args?, version?}`；声明了就必须有脚本 payload，不声明则直接 exec（见 §1.8） |
 | `lifecycle` | object | 否 | `{start?, started?, stop?, status?}`；`start` 是前置准备（必须退出），`started` 在就绪后、Running 之前跑一次（失败即启动失败），`stop` 在进程消失后运行并拿 `SVCD_STOP_REASON`；路径包内相对且在 `files[]` |
+| `remain_after_exit` | bool | 否 | 一次性插件：默认 `false`。`true` 时进程成功退出 0 后保持 `running`、`pid` 为空（ADR-0006），`svc start` 重跑、依赖算满足、daemon 重启按记录恢复；只对无通道插件开放（`exec.ready` 为 `exec`/`port`，且 `ready: "exec"` 时 `protocol ≠ 3`），不得同时声明 `lifecycle.started`；安装校验与启动扫描都判 |
 | `dependencies` | [string] | 否 | 服务 id 列表，**无版本约束** |
 | `capabilities` | array | 否 | `{name, desc, inputSchema, outputSchema?, hook?}`；name 插件内唯一，`svc.` 禁用；一个能力只有一种投递方式——`ready=notify` 走通道且不许声明 `hook`，`ready=exec`/`port` 没有通道，因此**每个**能力都必须带 `hook`（`{path, args?, env?, timeout?}`，包内相对且在 `files[]`）：每次 `tools/call` 起一次该动作，参数写 stdin，stdout 原文成为这次调用的文本结果（不做 JSON 校验，与通道那侧 handler 的 stdout 同形；空输出就是空文本），stderr 进 `<id>-hooks.log`，超过契约内联上限的结果算这次调用失败而不是截断；`outputSchema` 只做声明与 MCP 投影，不校验结果（省略 = 未声明，`{}` = 任意） |
 | `ui` | object | 否 | `{type: web / gui / headerless, entry?}`；`entry` 相对 `payload/web/`，默认 `index.html` |
@@ -572,6 +574,7 @@ JSON，`schema: 1`（唯一版本；旧线的 1/2/3 分级已合并，见 §1.8 
 - 2026-11-27（#335）：补上 spawn 之后、Running 之前的空窗口——`lifecycle.started` 在就绪后跑一次、失败即启动失败；`stop` 钩子新增 `SVCD_STOP_REASON` / `SVCD_LAST_EXIT`，让一个钩子按「为什么结束」分支。设计见 `docs/specs/2026-11-27-daemon-plugin-lifecycle-gaps.md`。
 - 2026-11-27（#337）：第三种就绪语义 `exec.ready = "port"`——宿主在 `exec.probe_addr`（默认 `127.0.0.1`）上连 `exec.port`，能建连才算 Ready；spawn 前先试绑一次，端口被别人占着直接启动失败并点名端口。只对 TCP 有效，`ready=port` 不建协议通道（因此不能声明 capabilities），探测线程不阻塞监督循环。
 - 2026-11-27（#332，ADR-0031）：服务树不再只是进程组——停止开始时按 `/proc` 父链快照 `setsid` 出去的子孙，polite / kill 两段都对「组 + 快照」一起发信号；卸载一个正在跑的 sshd 不再留下 dropbear 连接子进程。
+- 2026-11-29（#353，ADR-0006 修订）：插件也可以是一次性服务——manifest 顶层 `remain_after_exit: true`（默认 `false`）让成功退出 0 的插件保持 `running`/`pid` 空，语义与 core 一致。只对无通道插件开放：`exec.ready` 为 `exec`/`port`，且 `ready: "exec"` 时 `protocol ≠ 3`，并且不得声明 `lifecycle.started`；安装校验与启动扫描共用 `kernel::peer::is_channel_peer`。
 
 ## 16. 实施票（2026-11-12 拆出）
 

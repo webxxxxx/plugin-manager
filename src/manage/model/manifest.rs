@@ -61,6 +61,15 @@ pub struct Manifest {
     /// Optional start/started/stop/status actions supervised like a core service.
     #[serde(default)]
     pub lifecycle: Option<Lifecycle>,
+    /// A one-shot plugin: a *successful* exit means "the work is done", so the
+    /// service stays `Running` with no pid (ADR-0006's RemainAfterExit).
+    /// Defaults to `false`; the channel-peer and `lifecycle.started` pairings
+    /// are rejected by [`check_remain_after_exit`], which the installer and the
+    /// boot-time scan share.
+    ///
+    /// [`check_remain_after_exit`]: crate::manage::check::verify::check_remain_after_exit
+    #[serde(default)]
+    pub remain_after_exit: bool,
     #[serde(default)]
     pub dependencies: Vec<String>,
     #[serde(default)]

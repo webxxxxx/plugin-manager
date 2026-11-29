@@ -1342,6 +1342,53 @@ fn a_one_shot_service_stays_running_after_it_finishes() {
 }
 
 #[test]
+fn a_one_shot_plugin_stays_running_after_it_finishes() {
+    let mut sandbox = Sandbox::new();
+    let marker = sandbox.root.join("one-shot-plugin-runs.txt");
+    let package = sandbox.write_one_shot_plugin_package("once-plug", &marker);
+    sandbox.start_daemon();
+    sandbox.install_plugin("once-plug", &package);
+
+    sandbox.start_service("once-plug");
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let status = sandbox.status("once-plug");
+        if status["summary"]["state"] == "running"
+            && status["summary"]["pid"].is_null()
+            && status["details"]["last_exit"] == json!(0)
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "one-shot plugin never settled into running/pid-null: {status}"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert_eq!(
+        fs::read_to_string(&marker).expect("marker").lines().count(),
+        1
+    );
+
+    // An explicit start reruns a finished plugin, exactly like a core one-shot.
+    sandbox.start_service("once-plug");
+    wait_until(
+        "the one-shot plugin to run twice",
+        Duration::from_secs(10),
+        || {
+            fs::read_to_string(&marker)
+                .map(|text| text.lines().count() == 2)
+                .unwrap_or(false)
+        },
+    );
+
+    // Stop has no process left to signal; it settles from the finished state.
+    let stopped = sandbox.stop_service("once-plug");
+    assert_eq!(stopped["summary"]["state"], "stopped", "{stopped}");
+    assert!(stopped["summary"]["pid"].is_null(), "{stopped}");
+}
+
+#[test]
 fn a_finished_one_shot_dependency_is_not_rerun() {
     let mut sandbox = Sandbox::new();
     let marker = sandbox.config.join("services.d").join("once-marker.txt");

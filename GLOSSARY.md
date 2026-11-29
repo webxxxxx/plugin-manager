@@ -285,7 +285,7 @@ _Avoid_: 状态文件、pidfile、快照
 _Avoid_: 恢复、重启、重连
 
 **一次性服务（One-shot / RemainAfterExit）**:
-启动动作成功退出后效果仍然存在的服务（建隧道、挂载）。成功退出后保持 `running`、`pid` 为空；`svc start` 重跑，`svc stop` 只跑停止动作。core JSON 用 `remain_after_exit` 显式声明；drop-in shell 脚本在 `restart != always` 时沿用 shell 约定。
+启动动作成功退出后效果仍然存在的服务（建隧道、挂载）。成功退出后保持 `running`、`pid` 为空；`svc start` 重跑，`svc stop` 只跑停止动作。core JSON 用 `remain_after_exit` 显式声明；drop-in shell 脚本在 `restart != always` 时沿用 shell 约定；插件 manifest 用顶层同名 `remain_after_exit`（默认 `false`），但只对无通道插件开放——`exec.ready` 为 `exec`/`port` 且不是 `ready: exec` + `protocol: 3`，并且不得声明 `lifecycle.started`。
 _Avoid_: 守护脚本、短命服务
 
 **通道对端（Channel peer）**:

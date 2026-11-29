@@ -26,7 +26,7 @@ mod manifest;
 mod signature;
 mod tar;
 
-pub(crate) use manifest::{check_capability_delivery, check_platform};
+pub(crate) use manifest::{check_capability_delivery, check_platform, check_remain_after_exit};
 pub use manifest::{
     declares_hooks, parse_manifest, valid_display_name, valid_version, validate_manifest,
 };
@@ -632,6 +632,53 @@ mod tests {
         let bytes = serde_json::to_vec(&with_caps).expect("json");
         let error = validate_manifest(&parse_manifest(&bytes).expect("parse")).expect_err("caps");
         assert!(error.detail().contains("needs a hook"), "{error}");
+    }
+
+    #[test]
+    fn a_one_shot_plugin_needs_no_channel_and_no_started_action() {
+        let value = |ready: &str, protocol: u32, started: bool| {
+            let files = vec![
+                json!({"path": "payload/bin/clock.sh", "size": 10, "sha256": "00", "mode": 0o755}),
+                json!({"path": "payload/bin/clock-started.sh", "size": 10, "sha256": "00", "mode": 0o755}),
+            ];
+            let mut manifest = json!({
+                "schema": 1, "id": "clock", "name": "clock", "version": "1.0.0", "desc": "clock",
+                "platform": crate::platform::target(), "protocol": protocol,
+                "exec": {"path": "payload/bin/clock.sh", "ready": ready},
+                "remain_after_exit": true,
+                "files": files
+            });
+            if started {
+                manifest["lifecycle"] =
+                    json!({"started": {"path": "payload/bin/clock-started.sh"}});
+            }
+            manifest
+        };
+        let validate = |manifest: Value| {
+            let bytes = serde_json::to_vec(&manifest).expect("json");
+            validate_manifest(&parse_manifest(&bytes).expect("parse"))
+        };
+
+        // `ready: exec` has no channel at protocol 1 or 2.
+        validate(value("exec", 1, false)).expect("exec-ready one-shot");
+        validate(value("exec", 2, false)).expect("protocol-2 exec-ready one-shot");
+
+        // A port-ready plugin has no stdio channel either, even at protocol 3.
+        let mut port = value("port", 3, false);
+        port["exec"]["port"] = json!(7893);
+        validate(port).expect("port-ready one-shot");
+
+        // notify (explicit or omitted) keeps callers on the channel.
+        let error = validate(value("notify", 1, false)).expect_err("notify one-shot");
+        assert!(error.detail().contains("channel peer"), "{error}");
+
+        // `ready: exec` at protocol 3 still owns stdio for the raw transport.
+        let error = validate(value("exec", 3, false)).expect_err("raw one-shot");
+        assert!(error.detail().contains("channel peer"), "{error}");
+
+        // `started` gates a ready instance a one-shot does not have.
+        let error = validate(value("exec", 1, true)).expect_err("started one-shot");
+        assert!(error.detail().contains("lifecycle.started"), "{error}");
     }
 
     #[test]
