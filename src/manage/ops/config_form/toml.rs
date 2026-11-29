@@ -12,10 +12,10 @@ use super::{join_lines, newline_of, split_lines, Line};
 use crate::manage::model::config_schema::{ConfigField, FieldType};
 
 #[derive(Debug, Clone)]
-struct Section {
-    index: usize,
+pub(super) struct Section {
+    pub(super) index: usize,
     path: Vec<String>,
-    array: bool,
+    pub(super) array: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -25,15 +25,24 @@ struct Entry {
     end: usize,
 }
 
-struct Doc {
+pub(super) struct Doc {
     bom: bool,
     lines: Vec<Line>,
-    sections: BTreeMap<String, Section>,
+    pub(super) sections: BTreeMap<String, Section>,
     entries: BTreeMap<String, Entry>,
+    arrays: BTreeMap<String, usize>,
+}
+
+pub(super) fn counts(text: &str, paths: &[String]) -> Result<BTreeMap<String, usize>, String> {
+    let doc = Doc::parse(text)?;
+    Ok(paths
+        .iter()
+        .filter_map(|path| doc.arrays.get(path).map(|count| (path.clone(), *count)))
+        .collect())
 }
 
 impl Doc {
-    fn parse(text: &str) -> Result<Doc, String> {
+    pub(super) fn parse(text: &str) -> Result<Doc, String> {
         let (bom, lines) = split_lines(text);
         let mut sections: BTreeMap<String, Section> = BTreeMap::new();
         let mut entries: BTreeMap<String, Entry> = BTreeMap::new();
@@ -98,6 +107,7 @@ impl Doc {
             lines,
             sections,
             entries,
+            arrays: array_counts,
         })
     }
 
@@ -418,6 +428,9 @@ fn parse_field(field: &ConfigField, raw: &str) -> Result<Option<Value>, String> 
             "字段 {} 是多行文本，不能放在 TOML 单行值里",
             field.key
         )),
+        FieldType::Object | FieldType::Array => {
+            Err(format!("字段 {} 的类型需要 schema v2 表单", field.key))
+        }
         FieldType::Bool => match raw {
             "true" => Ok(Some(Value::Bool(true))),
             "false" => Ok(Some(Value::Bool(false))),
@@ -501,7 +514,7 @@ fn parse_array(field: &ConfigField, raw: &str) -> Result<Vec<String>, String> {
     Ok(items)
 }
 
-fn format_field(field: &ConfigField, value: &Value) -> Result<String, String> {
+pub(super) fn format_field(field: &ConfigField, value: &Value) -> Result<String, String> {
     match field.kind {
         FieldType::String | FieldType::Enum => {
             let text = value
@@ -516,6 +529,9 @@ fn format_field(field: &ConfigField, value: &Value) -> Result<String, String> {
             "字段 {} 是多行文本，不能放在 TOML 单行值里",
             field.key
         )),
+        FieldType::Object | FieldType::Array => {
+            Err(format!("字段 {} 的类型需要 schema v2 表单", field.key))
+        }
         FieldType::Bool => value
             .as_bool()
             .map(|value| if value { "true" } else { "false" }.to_string())
@@ -574,7 +590,7 @@ fn quote_toml(value: &str) -> String {
     out
 }
 
-fn toml_key(key: &str) -> String {
+pub(super) fn toml_key(key: &str) -> String {
     if !key.is_empty()
         && key
             .chars()
@@ -598,12 +614,17 @@ fn prepare_append(lines: &mut [Line], newline: &str) {
 mod tests {
     use super::*;
     use crate::manage::model::config_schema::parse_schema;
+    use crate::manage::ops::config_form::toml_replace::replace_array;
     use serde_json::json;
 
     fn fields(value: Value) -> Vec<ConfigField> {
-        parse_schema(&serde_json::to_vec(&value).expect("json"))
-            .expect("schema")
-            .fields
+        let schema = parse_schema(&serde_json::to_vec(&value).expect("json")).expect("schema");
+        let counts: BTreeMap<String, usize> = schema
+            .array_paths()
+            .into_iter()
+            .map(|path| (path, 4))
+            .collect();
+        schema.expand(&counts).expect("expand")
     }
 
     const TEMPLATE: &str = "# head\n[scheduler]\ncron = \"0 */5 * * * *\" # keep\n\n\
@@ -617,8 +638,11 @@ mod tests {
             "fields": [
                 {"key": "scheduler.cron", "type": "string"},
                 {"key": "detect.0.url", "type": "string"},
+                {"key": "detect.0.priority", "type": "integer"},
+                {"key": "detect.1.url", "type": "string"},
                 {"key": "detect.1.priority", "type": "integer"},
-                {"key": "detect.2.url", "type": "string"}
+                {"key": "detect.2.url", "type": "string"},
+                {"key": "detect.2.priority", "type": "integer"}
             ]
         }));
         let values = read(TEMPLATE, &fields).expect("read");
@@ -626,6 +650,39 @@ mod tests {
         assert_eq!(values["detect.0.url"], json!("https://ipinfo.io/ip"));
         assert_eq!(values["detect.1.priority"], json!(20));
         assert!(!values.contains_key("detect.2.url"));
+    }
+
+    #[test]
+    fn replaces_an_array_table_as_a_whole() {
+        let schema = parse_schema(
+            &serde_json::to_vec(&json!({
+                "format": "toml",
+                "fields": [
+                    {"key": "detect.0.url", "type": "string"},
+                    {"key": "detect.0.priority", "type": "integer"}
+                ]
+            }))
+            .expect("json"),
+        )
+        .expect("schema");
+        let node = schema.array_node("detect").expect("array");
+        let next = replace_array(
+            TEMPLATE,
+            "detect",
+            &[json!({"url": "https://example.test/ip", "priority": 1})],
+            node,
+        )
+        .expect("replace");
+        assert!(
+            next.contains("# head\n[scheduler]\ncron = \"0 */5 * * * *\" # keep\n"),
+            "{next}"
+        );
+        assert_eq!(next.matches("[[detect]]").count(), 1, "{next}");
+        assert!(
+            next.contains("url = \"https://example.test/ip\"\n"),
+            "{next}"
+        );
+        assert!(next.contains("priority = 1\n"), "{next}");
     }
 
     #[test]

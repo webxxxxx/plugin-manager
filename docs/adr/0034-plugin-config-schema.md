@@ -3,6 +3,7 @@
 ## Status
 
 Accepted（2026-11-29）。落地 #355；#356 补 TOML、数组下标、YAML 嵌套路径与 `group`/`secret`。
+v2 见 ADR-0035：扁平字段清单被树模型取代，其余决定继续有效。
 
 ## Context
 

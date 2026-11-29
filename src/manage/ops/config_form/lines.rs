@@ -7,6 +7,14 @@ use serde_json::Value;
 use super::{
     comment_start, join_lines, newline_of, parse_scalar, quote_if_needed, split_lines, Line,
 };
+pub(super) fn counts(_text: &str, paths: &[String]) -> Result<BTreeMap<String, usize>, String> {
+    if paths.is_empty() {
+        Ok(BTreeMap::new())
+    } else {
+        Err("INI/text 格式的数组字段暂不支持表单编辑，请用原文编辑器".to_string())
+    }
+}
+
 use crate::manage::model::config_schema::{parse_bool, ConfigField, ConfigFormat, FieldType};
 
 struct Doc {
@@ -240,6 +248,9 @@ fn parse_field(field: &ConfigField, raw: &str) -> Result<Value, String> {
     match field.kind {
         FieldType::String | FieldType::Enum => Ok(Value::String(raw.to_string())),
         FieldType::Text => Err(format!("字段 {} 是多行文本，不能放在一行配置里", field.key)),
+        FieldType::Object | FieldType::Array => {
+            Err(format!("字段 {} 的类型需要 schema v2 表单", field.key))
+        }
         FieldType::Bool => parse_bool(raw)
             .map(Value::Bool)
             .ok_or_else(|| format!("字段 {} 不是布尔值：{:?}", field.key, raw)),
@@ -286,6 +297,9 @@ fn format_field(field: &ConfigField, value: &Value) -> Result<String, String> {
             Ok(quote_if_needed(text))
         }
         FieldType::Text => Err(format!("字段 {} 是多行文本，不能放在一行配置里", field.key)),
+        FieldType::Object | FieldType::Array => {
+            Err(format!("字段 {} 的类型需要 schema v2 表单", field.key))
+        }
         FieldType::Bool => value
             .as_bool()
             .map(|value| if value { "true" } else { "false" }.to_string())
@@ -375,11 +389,11 @@ mod tests {
     use serde_json::json;
 
     fn schema(format: &str, fields: Value) -> Vec<ConfigField> {
-        parse_schema(
+        let schema = parse_schema(
             &serde_json::to_vec(&json!({"format": format, "fields": fields})).expect("json"),
         )
-        .expect("schema")
-        .fields
+        .expect("schema");
+        schema.expand(&BTreeMap::new()).expect("expand")
     }
 
     #[test]

@@ -25,6 +25,22 @@ pub(super) fn read(text: &str, fields: &[ConfigField]) -> Result<BTreeMap<String
     Ok(values)
 }
 
+pub(super) fn counts(text: &str, paths: &[String]) -> Result<BTreeMap<String, usize>, String> {
+    let root = parse_root(text)?;
+    let object = root
+        .as_object()
+        .ok_or_else(|| "JSON 配置的根必须是对象".to_string())?;
+    let mut counts = BTreeMap::new();
+    for path in paths {
+        if let Some(value) = get_path(object, path)? {
+            if let Some(items) = value.as_array() {
+                counts.insert(path.clone(), items.len());
+            }
+        }
+    }
+    Ok(counts)
+}
+
 pub(super) fn write(
     text: &str,
     fields: &[ConfigField],
@@ -53,9 +69,26 @@ pub(super) fn write(
             None => remove_path(&mut root, &field.key)?,
         }
     }
-    let mut output = serde_json::to_string_pretty(&root)
-        .map_err(|error| format!("序列化 JSON 失败：{error}"))?;
-    if body.is_empty() || body.ends_with('\n') {
+    render(bom, body, &root)
+}
+
+pub(super) fn replace_array(text: &str, path: &str, elements: &[Value]) -> Result<String, String> {
+    let (bom, body) = match text.strip_prefix('\u{feff}') {
+        Some(rest) => (true, rest),
+        None => (false, text),
+    };
+    let mut root = parse_root(text)?;
+    if !root.is_object() {
+        return Err("JSON 配置的根必须是对象".to_string());
+    }
+    set_path(&mut root, path, Value::Array(elements.to_vec()))?;
+    render(bom, body, &root)
+}
+
+fn render(bom: bool, original: &str, root: &Value) -> Result<String, String> {
+    let mut output =
+        serde_json::to_string_pretty(root).map_err(|error| format!("序列化 JSON 失败：{error}"))?;
+    if original.is_empty() || original.ends_with('\n') {
         output.push('\n');
     }
     if bom {
@@ -81,6 +114,8 @@ fn check_read_type(field: &ConfigField, value: &Value) -> Result<(), String> {
         FieldType::Multi => value
             .as_array()
             .is_some_and(|items| items.iter().all(Value::is_string)),
+        FieldType::Object => value.is_object(),
+        FieldType::Array => value.is_array(),
     };
     if ok {
         Ok(())
@@ -246,9 +281,13 @@ mod tests {
     use serde_json::json;
 
     fn fields(value: Value) -> Vec<ConfigField> {
-        parse_schema(&serde_json::to_vec(&value).expect("json"))
-            .expect("schema")
-            .fields
+        let schema = parse_schema(&serde_json::to_vec(&value).expect("json")).expect("schema");
+        let counts: BTreeMap<String, usize> = schema
+            .array_paths()
+            .into_iter()
+            .map(|path| (path, 4))
+            .collect();
+        schema.expand(&counts).expect("expand")
     }
 
     #[test]
@@ -302,19 +341,45 @@ mod tests {
     }
 
     #[test]
+    fn replaces_an_array_as_a_whole() {
+        let schema = parse_schema(
+            &serde_json::to_vec(&json!({
+                "format": "json",
+                "fields": [
+                    {"key": "inbounds.0.listen_port", "type": "integer"}
+                ]
+            }))
+            .expect("json"),
+        )
+        .expect("schema");
+        let node = schema.array_node("inbounds").expect("array");
+        let next = replace_array(
+            r#"{"log":{"level":"info"},"inbounds":[{"listen_port":1},{"listen_port":2}]}"#,
+            "inbounds",
+            &[json!({"listen_port": 3})],
+        )
+        .expect("replace");
+        let value: Value = serde_json::from_str(&next).expect("json");
+        assert_eq!(value["inbounds"].as_array().expect("array").len(), 1);
+        assert_eq!(value["inbounds"][0]["listen_port"], json!(3));
+        assert_eq!(value["log"]["level"], json!("info"));
+        let _ = node;
+    }
+
+    #[test]
     fn array_paths_read_and_write_without_reordering_the_array() {
         let fields = fields(json!({
             "format": "json",
             "fields": [
                 {"key": "inbounds.0.listen_port", "type": "integer"},
-                {"key": "inbounds.0.users.0.password", "type": "string"},
+                {"key": "inbounds.0.tls.certificate_path", "type": "string"},
                 {"key": "log.level", "type": "string"}
             ]
         }));
-        let text = r#"{"log":{"level":"info","keep":true},"inbounds":[{"type":"hysteria2","listen_port":8443,"users":[{"name":"0","password":"old"}]}]}"#;
+        let text = r#"{"log":{"level":"info","keep":true},"inbounds":[{"type":"hysteria2","listen_port":8443,"tls":{"certificate_path":"old"}}]}"#;
         let values = read(text, &fields).expect("read");
         assert_eq!(values["inbounds.0.listen_port"], json!(8443));
-        assert_eq!(values["inbounds.0.users.0.password"], json!("old"));
+        assert_eq!(values["inbounds.0.tls.certificate_path"], json!("old"));
         assert_eq!(values["log.level"], json!("info"));
         let next = write(
             text,
@@ -322,7 +387,7 @@ mod tests {
             &BTreeMap::from([
                 ("inbounds.0.listen_port".to_string(), Some(json!(9443))),
                 (
-                    "inbounds.0.users.0.password".to_string(),
+                    "inbounds.0.tls.certificate_path".to_string(),
                     Some(json!("new")),
                 ),
             ]),
@@ -330,7 +395,10 @@ mod tests {
         .expect("write");
         let value: Value = serde_json::from_str(&next).expect("json");
         assert_eq!(value["inbounds"][0]["listen_port"], json!(9443));
-        assert_eq!(value["inbounds"][0]["users"][0]["password"], json!("new"));
+        assert_eq!(
+            value["inbounds"][0]["tls"]["certificate_path"],
+            json!("new")
+        );
         assert_eq!(value["inbounds"][0]["type"], json!("hysteria2"));
         assert_eq!(value["log"]["keep"], json!(true));
     }
@@ -357,16 +425,16 @@ mod tests {
     fn a_missing_array_index_is_created() {
         let fields = fields(json!({
             "format": "json",
-            "fields": [{"key": "items.1.name", "type": "string"}]
+            "fields": [{"key": "items.0.name", "type": "string"}]
         }));
         let next = write(
-            r#"{"items":[{"name":"a"}]}"#,
+            r#"{"items":[]}"#,
             &fields,
-            &BTreeMap::from([("items.1.name".to_string(), Some(json!("b")))]),
+            &BTreeMap::from([("items.0.name".to_string(), Some(json!("b")))]),
         )
         .expect("write");
         let value: Value = serde_json::from_str(&next).expect("json");
-        assert_eq!(value["items"][1]["name"], json!("b"));
+        assert_eq!(value["items"][0]["name"], json!("b"));
     }
 
     #[test]

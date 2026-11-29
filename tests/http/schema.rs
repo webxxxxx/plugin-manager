@@ -190,8 +190,8 @@ url = "https://ipinfo.io/ip"
     let body = json_body(&form);
     assert_eq!(body["available"], true);
     assert_eq!(body["format"], "toml");
-    assert_eq!(body["values"]["scheduler.cron"], "0 */5 * * * *");
-    assert_eq!(body["values"]["detect.0.url"], "https://ipinfo.io/ip");
+    assert_eq!(body["values"]["scheduler"]["cron"], "0 */5 * * * *");
+    assert_eq!(body["values"]["detect"][0]["url"], "https://ipinfo.io/ip");
 
     let saved = raw_request(
         &address,
@@ -212,4 +212,235 @@ url = "https://ipinfo.io/ip"
     assert!(text.contains("cron = \"0 */10 * * * *\" # keep"), "{text}");
     assert!(text.contains("[[provider]]"), "{text}");
     assert!(text.contains("zone = \"example.com\""), "{text}");
+
+    let nested = raw_request(
+        &address,
+        "PUT",
+        "/api/v1/config/toml-demo/form",
+        "application/json",
+        br#"{"values":{"provider":[{"zone":"a.example"},{"zone":"b.example"}]}}"#,
+    );
+    assert_eq!(
+        nested.status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&nested.body)
+    );
+    let raw = raw_request(&address, "GET", "/api/v1/config/toml-demo", "", b"");
+    let text = String::from_utf8_lossy(&raw.body);
+    assert_eq!(text.matches("[[provider]]").count(), 2, "{text}");
+    assert!(text.contains("zone = \"a.example\""), "{text}");
+    assert!(text.contains("# keep"), "{text}");
+
+    let shrink = raw_request(
+        &address,
+        "PUT",
+        "/api/v1/config/toml-demo/form",
+        "application/json",
+        br#"{"values":{"provider":[{"zone":"c.example"}]}}"#,
+    );
+    assert_eq!(
+        shrink.status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&shrink.body)
+    );
+    let raw = raw_request(&address, "GET", "/api/v1/config/toml-demo", "", b"");
+    let text = String::from_utf8_lossy(&raw.body);
+    assert_eq!(text.matches("[[provider]]").count(), 1, "{text}");
+    assert!(text.contains("zone = \"c.example\""), "{text}");
+}
+
+#[test]
+fn a_v2_schema_array_round_trips_and_enforces_min_items() {
+    let mut sandbox = Sandbox::new();
+    let key = SigningKey::from_bytes(&[54; 32]);
+    fs::write(
+        sandbox.trust.join("test.pub"),
+        pem_from_public(&key.verifying_key().to_bytes()),
+    )
+    .expect("trust key");
+    let schema = r#"{
+        "schema": 2,
+        "format": "toml",
+        "definitions": {
+            "Provider": {
+                "type": "object",
+                "fields": [
+                    {"key": "zone", "label": "根域名", "type": "string", "required": true}
+                ]
+            }
+        },
+        "fields": [
+            {"key": "provider", "label": "服务商", "type": "array", "minItems": 1,
+             "titleKey": "zone", "items": {"ref": "Provider"}}
+        ]
+    }"#;
+    let package = schema_plugin_bundle(&key, "v2-demo", b"# empty\n", schema.as_bytes());
+    sandbox.start_daemon();
+    let address = sandbox.wait_for_http();
+    let installed = raw_request(
+        &address,
+        "POST",
+        "/api/v1/plugins",
+        "application/octet-stream",
+        &package,
+    );
+    assert_eq!(
+        installed.status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&installed.body)
+    );
+
+    let form = raw_request(&address, "GET", "/api/v1/config/v2-demo/form", "", b"");
+    assert_eq!(form.status, 200, "{}", String::from_utf8_lossy(&form.body));
+    let body = json_body(&form);
+    assert_eq!(body["available"], true);
+    assert!(body["schema"]["fields"][0]["items"].is_object());
+
+    let empty = raw_request(
+        &address,
+        "PUT",
+        "/api/v1/config/v2-demo/form",
+        "application/json",
+        br#"{"values":{"provider":[]}}"#,
+    );
+    assert_eq!(
+        empty.status,
+        400,
+        "{}",
+        String::from_utf8_lossy(&empty.body)
+    );
+    assert!(
+        String::from_utf8_lossy(&empty.body).contains("至少需要 1 项"),
+        "{}",
+        String::from_utf8_lossy(&empty.body)
+    );
+
+    let blank = raw_request(
+        &address,
+        "PUT",
+        "/api/v1/config/v2-demo/form",
+        "application/json",
+        br#"{"values":{"provider":[{}]}}"#,
+    );
+    assert_eq!(
+        blank.status,
+        400,
+        "{}",
+        String::from_utf8_lossy(&blank.body)
+    );
+
+    let saved = raw_request(
+        &address,
+        "PUT",
+        "/api/v1/config/v2-demo/form",
+        "application/json",
+        br#"{"values":{"provider":[{"zone":"a.example"},{"zone":"b.example"}]}}"#,
+    );
+    assert_eq!(
+        saved.status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&saved.body)
+    );
+    let raw = raw_request(&address, "GET", "/api/v1/config/v2-demo", "", b"");
+    let text = String::from_utf8_lossy(&raw.body);
+    assert_eq!(text.matches("[[provider]]").count(), 2, "{text}");
+    assert!(text.contains("zone = \"a.example\""), "{text}");
+
+    let form = raw_request(&address, "GET", "/api/v1/config/v2-demo/form", "", b"");
+    let body = json_body(&form);
+    assert_eq!(body["values"]["provider"][1]["zone"], "b.example");
+}
+
+#[test]
+fn a_v2_nested_array_round_trips_without_dropping_unknown_siblings() {
+    let mut sandbox = Sandbox::new();
+    let key = SigningKey::from_bytes(&[55; 32]);
+    fs::write(
+        sandbox.trust.join("test.pub"),
+        pem_from_public(&key.verifying_key().to_bytes()),
+    )
+    .expect("trust key");
+    let schema = r#"{
+        "schema": 2,
+        "format": "json",
+        "definitions": {
+            "User": {
+                "type": "object",
+                "fields": [
+                    {"key": "name", "label": "用户名", "type": "string", "required": true},
+                    {"key": "password", "label": "密码", "type": "string", "secret": true}
+                ]
+            },
+            "Inbound": {
+                "type": "object",
+                "fields": [
+                    {"key": "type", "type": "enum", "options": ["hysteria2"], "default": "hysteria2"},
+                    {"key": "listen_port", "label": "端口", "type": "integer", "required": true, "min": 1, "max": 65535},
+                    {"key": "users", "label": "用户", "type": "array", "minItems": 1, "items": {"ref": "User"}},
+                    {"key": "tls", "label": "TLS", "type": "object", "fields": [
+                        {"key": "enabled", "label": "启用", "type": "bool"},
+                        {"key": "alpn", "label": "ALPN", "type": "array", "items": {"type": "string"}}
+                    ]}
+                ]
+            }
+        },
+        "fields": [
+            {"key": "inbounds", "label": "入站", "type": "array", "minItems": 1, "items": {"ref": "Inbound"}}
+        ]
+    }"#;
+    let config = br#"{"inbounds":[{"type":"hysteria2","listen_port":8443,"users":[{"name":"old","password":"p"}],"tls":{"enabled":true,"alpn":["h3"]}}],"outbounds":[{"type":"direct"}]}"#;
+    let package = schema_plugin_bundle(&key, "nested-demo", config, schema.as_bytes());
+    sandbox.start_daemon();
+    let address = sandbox.wait_for_http();
+    let installed = raw_request(
+        &address,
+        "POST",
+        "/api/v1/plugins",
+        "application/octet-stream",
+        &package,
+    );
+    assert_eq!(
+        installed.status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&installed.body)
+    );
+
+    let form = raw_request(&address, "GET", "/api/v1/config/nested-demo/form", "", b"");
+    assert_eq!(form.status, 200, "{}", String::from_utf8_lossy(&form.body));
+    let body = json_body(&form);
+    assert_eq!(body["available"], true);
+    assert_eq!(body["values"]["inbounds"][0]["users"][0]["name"], "old");
+
+    let saved = raw_request(
+        &address,
+        "PUT",
+        "/api/v1/config/nested-demo/form",
+        "application/json",
+        br#"{"values":{"inbounds":[{"type":"hysteria2","listen_port":9443,"users":[{"name":"a","password":"x"},{"name":"b","password":"y"}],"tls":{"enabled":false,"alpn":["h3","h2"]}}]}}"#,
+    );
+    assert_eq!(
+        saved.status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&saved.body)
+    );
+    let raw = raw_request(&address, "GET", "/api/v1/config/nested-demo", "", b"");
+    let value: serde_json::Value = serde_json::from_slice(&raw.body).expect("json");
+    assert_eq!(value["inbounds"][0]["listen_port"], 9443);
+    assert_eq!(
+        value["inbounds"][0]["users"]
+            .as_array()
+            .expect("users")
+            .len(),
+        2
+    );
+    assert_eq!(value["inbounds"][0]["users"][1]["name"], "b");
+    assert_eq!(value["inbounds"][0]["tls"]["enabled"], false);
+    assert_eq!(value["inbounds"][0]["tls"]["alpn"][1], "h2");
+    assert_eq!(value["outbounds"][0]["type"], "direct");
 }

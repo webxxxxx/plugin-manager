@@ -4,9 +4,11 @@
 //! 既有 [`replace_config`] 跑 `configCheck` 和原子替换。格式解析不了一律
 //! `available=false` 回退原文，不尝试「尽量猜」。
 
+mod apply;
 mod json;
 mod lines;
 mod toml;
+mod toml_replace;
 mod yaml;
 
 use std::collections::BTreeMap;
@@ -17,11 +19,9 @@ use serde_json::{json, Value};
 use crate::kernel::failure::{Problem, ProblemError};
 use crate::kernel::layout::{check_path, plugin_dir};
 use crate::manage::model::config_schema::{
-    effective_value, normalize_value, parse_schema, required_satisfied, schema_path, ConfigField,
-    ConfigFormat, ConfigSchema, FieldType,
+    parse_schema, schema_path, ConfigField, ConfigFormat, ConfigSchema, FieldType,
 };
 use crate::manage::model::layout::{active_config, current_version};
-use crate::manage::ops::config::replace_config;
 use crate::manage::ops::scan::read_manifest;
 use crate::platform::paths::Paths;
 
@@ -32,7 +32,7 @@ pub struct FormView {
     pub available: bool,
     pub reason: Option<String>,
     pub schema: ConfigSchema,
-    pub values: BTreeMap<String, Value>,
+    pub values: Value,
     pub raw: String,
 }
 
@@ -77,6 +77,8 @@ impl From<ProblemError> for FormError {
     }
 }
 
+pub use apply::apply_form;
+
 pub fn read_form(paths: &Paths, id: &str) -> Result<FormView, FormError> {
     let Some(path) = active_config(paths, id) else {
         return Err(FormError::NoConfig);
@@ -92,13 +94,11 @@ pub fn read_form(paths: &Paths, id: &str) -> Result<FormView, FormError> {
                 Err(FormError::Schema(reason)) => return Err(FormError::Schema(reason)),
                 Err(error) => return Err(error),
             };
-            return Ok(FormView {
-                available: false,
-                reason: Some("配置文件不是 UTF-8，只能用原文编辑器".to_string()),
+            return Ok(unavailable(
                 schema,
-                values: BTreeMap::new(),
-                raw: String::from_utf8_lossy(&fs::read(path).unwrap_or_default()).into_owned(),
-            });
+                String::from_utf8_lossy(&fs::read(path).unwrap_or_default()).into_owned(),
+                "配置文件不是 UTF-8，只能用原文编辑器",
+            ));
         }
     };
     let schema = match load_schema(paths, id) {
@@ -111,160 +111,91 @@ pub fn read_form(paths: &Paths, id: &str) -> Result<FormView, FormError> {
                 title: None,
                 fields: Vec::new(),
             };
-            return Ok(FormView {
-                available: false,
-                reason: Some(format!("配置 schema 不可用：{reason}")),
-                schema: fallback,
-                values: BTreeMap::new(),
-                raw: text,
-            });
+            return Ok(unavailable(
+                fallback,
+                text,
+                &format!("配置 schema 不可用：{reason}"),
+            ));
         }
         Err(error) => return Err(error),
     };
-    match read_values(schema.format, &text, &schema.fields) {
+    let counts = match discover_counts(schema.format, &text, &schema) {
+        Ok(counts) => counts,
+        Err(reason) => return Ok(unavailable(schema, text, &reason)),
+    };
+    let fields = match schema.expand(&counts) {
+        Ok(fields) => fields,
+        Err(reason) => return Ok(unavailable(schema, text, &reason)),
+    };
+    match read_values(schema.format, &text, &fields) {
         Ok(values) => Ok(FormView {
             available: true,
             reason: None,
             schema,
-            values,
+            values: ConfigSchema::unflatten(&values),
             raw: text,
         }),
-        Err(reason) => Ok(FormView {
-            available: false,
-            reason: Some(reason),
-            schema,
-            values: BTreeMap::new(),
-            raw: text,
-        }),
+        Err(reason) => Ok(unavailable(schema, text, &reason)),
+    }
+}
+
+fn unavailable(schema: ConfigSchema, raw: String, reason: &str) -> FormView {
+    FormView {
+        available: false,
+        reason: Some(reason.to_string()),
+        schema,
+        values: Value::Object(Default::default()),
+        raw,
+    }
+}
+
+/// 反复问适配器要数组长度，直到元素里的嵌套数组也被覆盖。
+pub(super) fn discover_counts(
+    format: ConfigFormat,
+    text: &str,
+    schema: &ConfigSchema,
+) -> Result<BTreeMap<String, usize>, String> {
+    let mut counts = BTreeMap::new();
+    let mut pending = schema.array_paths();
+    for _ in 0..8 {
+        if pending.is_empty() {
+            break;
+        }
+        let found = counts_for(format, text, &pending)?;
+        counts.extend(found);
+        let (_, arrays) = schema.expand_with_paths(&counts)?;
+        pending = arrays
+            .into_iter()
+            .filter(|path| !counts.contains_key(path))
+            .collect();
+    }
+    Ok(counts)
+}
+
+pub(super) fn counts_for(
+    format: ConfigFormat,
+    text: &str,
+    paths: &[String],
+) -> Result<BTreeMap<String, usize>, String> {
+    if !matches!(format, ConfigFormat::Json)
+        && paths.iter().any(|path| {
+            path.split('.')
+                .any(|segment| segment.parse::<usize>().is_ok())
+        })
+    {
+        return Err("当前格式不支持数组元素里的嵌套数组，请用原文编辑器".to_string());
+    }
+    match format {
+        ConfigFormat::Json => json::counts(text, paths),
+        ConfigFormat::Ini | ConfigFormat::Text => lines::counts(text, paths),
+        ConfigFormat::Yaml => yaml::counts(text, paths),
+        ConfigFormat::Toml => toml::counts(text, paths),
     }
 }
 
 /// Apply one `{"values": {...}}` body. Returns how many keys the caller asked
 /// to change; a missing key leaves the document as it was, `null` removes it.
-pub fn apply_form(paths: &Paths, id: &str, body: &[u8]) -> Result<usize, FormError> {
-    let schema = match load_schema(paths, id) {
-        Ok(Some(schema)) => schema,
-        Ok(None) => return Err(FormError::NoSchema),
-        Err(error) => return Err(error),
-    };
-    let Some(path) = active_config(paths, id) else {
-        return Err(FormError::NoConfig);
-    };
-    let raw = fs::read(&path)
-        .map_err(|error| Problem::Internal.error(format!("read config: {}", error)))?;
-    let text =
-        String::from_utf8(raw).map_err(|_| bad("配置文件不是 UTF-8，不能用 schema 表单保存"))?;
-
-    let value: Value = serde_json::from_slice(body)
-        .map_err(|_| bad("请求体必须是 JSON：{\"values\": {\"字段\": 值}}"))?;
-    let values = value
-        .get("values")
-        .and_then(Value::as_object)
-        .ok_or_else(|| bad("请求体必须包含 values 对象"))?;
-
-    let mut changes: BTreeMap<String, Option<Value>> = BTreeMap::new();
-    let mut issues = Vec::new();
-    for (key, value) in values {
-        let Some(field) = schema.known_field(key) else {
-            issues.push(issue(key, "unknown", "schema 里没有这个字段"));
-            continue;
-        };
-        if !field.editable {
-            issues.push(issue(key, "editable", "这个字段在控制台不可修改"));
-            continue;
-        }
-        match normalize_value(field, Some(value)) {
-            Ok(normalized) => {
-                changes.insert(key.clone(), clear_empty(field, normalized));
-            }
-            Err(message) => issues.push(issue(key, "type", &message)),
-        }
-    }
-    if !issues.is_empty() {
-        return Err(FormError::BadRequest {
-            message: join_issues(&issues),
-            fields: issues,
-        });
-    }
-    if changes.is_empty() {
-        return Ok(0);
-    }
-
-    let current = read_values(schema.format, &text, &schema.fields).map_err(|reason| {
-        FormError::BadRequest {
-            message: format!("当前配置无法按 schema 解析，请先用原文编辑器修正：{reason}"),
-            fields: Vec::new(),
-        }
-    })?;
-    let mut merged = current;
-    for (key, value) in &changes {
-        match value {
-            Some(value) => {
-                merged.insert(key.clone(), value.clone());
-            }
-            None => {
-                merged.remove(key);
-            }
-        }
-    }
-    for field in &schema.fields {
-        if !field.required {
-            continue;
-        }
-        let value = effective_value(field, merged.get(&field.key));
-        if !required_satisfied(field, value) {
-            issues.push(issue(
-                &field.key,
-                "required",
-                "必填字段不能为空（也没有可用的默认值）",
-            ));
-        }
-    }
-    if !issues.is_empty() {
-        return Err(FormError::BadRequest {
-            message: join_issues(&issues),
-            fields: issues,
-        });
-    }
-
-    let next = write_values(schema.format, &text, &schema.fields, &changes)
-        .map_err(|reason| bad(&format!("写回配置失败：{reason}")))?;
-    replace_config(paths, id, next.as_bytes(), true)?;
-    Ok(changes.len())
-}
-
-fn clear_empty(field: &ConfigField, value: Option<Value>) -> Option<Value> {
-    match value {
-        Some(Value::String(text)) if text.is_empty() && field.kind != FieldType::String => None,
-        Some(Value::Array(items)) if items.is_empty() => None,
-        other => other,
-    }
-}
-
-fn bad(message: &str) -> FormError {
-    FormError::BadRequest {
-        message: message.to_string(),
-        fields: Vec::new(),
-    }
-}
-
-fn issue(key: &str, kind: &'static str, message: &str) -> FieldIssue {
-    FieldIssue {
-        key: key.to_string(),
-        kind,
-        message: message.to_string(),
-    }
-}
-
-fn join_issues(issues: &[FieldIssue]) -> String {
-    issues
-        .iter()
-        .map(|issue| format!("{}: {}", issue.key, issue.message))
-        .collect::<Vec<_>>()
-        .join("；")
-}
-
-fn load_schema(paths: &Paths, id: &str) -> Result<Option<ConfigSchema>, FormError> {
+pub(super) fn load_schema(paths: &Paths, id: &str) -> Result<Option<ConfigSchema>, FormError> {
     let Some(version) = current_version(paths, id) else {
         return Ok(None);
     };
@@ -279,7 +210,7 @@ fn load_schema(paths: &Paths, id: &str) -> Result<Option<ConfigSchema>, FormErro
     parse_schema(&bytes).map(Some).map_err(FormError::Schema)
 }
 
-fn read_values(
+pub(super) fn read_values(
     format: ConfigFormat,
     text: &str,
     fields: &[ConfigField],
@@ -325,7 +256,7 @@ fn read_values(
     Ok(values)
 }
 
-fn write_values(
+pub(super) fn write_values(
     format: ConfigFormat,
     text: &str,
     fields: &[ConfigField],
@@ -601,7 +532,7 @@ mod tests {
         assert_eq!(view.schema.format, ConfigFormat::Json);
         assert_eq!(view.values["bind"], json!("old"));
         assert_eq!(view.values["flag"], json!(false));
-        assert!(!view.values.contains_key("mode"));
+        assert!(view.values.get("mode").is_none());
 
         apply_form(
             paths(),
@@ -723,5 +654,33 @@ mod tests {
             serde_json::from_str(&std::fs::read_to_string(active).expect("read active"))
                 .expect("json");
         assert!(value.get("body").is_none());
+    }
+    #[test]
+    fn nested_arrays_are_counted_and_expanded() {
+        let schema = crate::manage::model::config_schema::parse_schema(
+            &serde_json::to_vec(&json!({
+                "schema": 2,
+                "format": "json",
+                "fields": [{
+                    "key": "inbounds", "type": "array", "minItems": 1,
+                    "items": {"type": "object", "fields": [
+                        {"key": "listen_port", "type": "integer", "required": true},
+                        {"key": "users", "type": "array", "minItems": 1,
+                         "items": {"type": "object", "fields": [
+                            {"key": "name", "type": "string", "required": true}
+                        ]}}
+                    ]}
+                }]
+            }))
+            .expect("json"),
+        )
+        .expect("schema");
+        let text = r#"{"inbounds":[{"listen_port":8443,"users":[{"name":"0"},{"name":"1"}]}]}"#;
+        let counts = discover_counts(ConfigFormat::Json, text, &schema).expect("counts");
+        assert_eq!(counts["inbounds"], 1);
+        assert_eq!(counts["inbounds.0.users"], 2);
+        let fields = schema.expand(&counts).expect("expand");
+        let keys: Vec<&str> = fields.iter().map(|field| field.key.as_str()).collect();
+        assert!(keys.contains(&"inbounds.0.users.1.name"), "{keys:?}");
     }
 }

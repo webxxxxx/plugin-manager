@@ -112,21 +112,26 @@ curl http://127.0.0.1:8787/static/assets/app.js
 
 ```json
 {
-  "schema": 1,
-  "title": "面板",
-  "format": "json",
+  "schema": 2,
+  "title": "动态 DNS",
+  "format": "toml",
+  "definitions": {
+    "Provider": {
+      "type": "object",
+      "fields": [
+        {"key": "zone", "label": "根域名", "type": "string", "required": true},
+        {"key": "token", "label": "Token", "type": "string", "secret": true}
+      ]
+    }
+  },
   "fields": [
-    {"key": "server.bind", "label": "监听地址", "type": "string", "required": true},
-    {"key": "mode", "type": "enum", "options": ["fast", "safe"]},
-    {"key": "tags", "type": "multi", "options": ["a", "b"]},
-    {"key": "verbose", "type": "bool"},
-    {"key": "body", "type": "text", "description": "多行说明"},
-    {"key": "github_token", "type": "string", "secret": true, "group": "认证"}
+    {"key": "provider", "label": "服务商", "type": "array",
+     "minItems": 1, "titleKey": "zone", "items": {"ref": "Provider"}}
   ]
 }
 ```
 
-控制台按 `type` 渲染文本框 / 下拉框 / 复选框组 / 开关 / 多行文本框，并由服务端校验必填、类型、可选值和只读字段，再跑既有的 `configCheck`。`group` 给表单分节，`secret` 用密码框并在只读时打码。`format` 支持 `json`、`ini`、`yaml`、`toml`、`text`：JSON 完整支持并可用数组下标（`inbounds.0.listen_port`）；INI 支持 `[section]`；YAML 支持嵌套映射的标量叶子（`dns.listen`）与内联数组；TOML 支持表/数组表路径（`detect.0.url`、`provider.0.zone`）；text 是 `key = value` 行。遇到 YAML 数组/块标量/锚点、TOML 多行数组/内联表或任何解析失败，控制台会自动切回原文编辑器并说明原因，不会猜着改。没有 schema 的插件行为完全不变。
+控制台按 schema 递归渲染：标量出文本框 / 下拉框 / 复选框组 / 开关 / 多行框，`object` 成节，`array` 出卡片列表并支持增删；服务端校验必填、类型、范围、`minItems` 和只读字段，再跑既有的 `configCheck`。`definitions` + `ref` 复用重复对象，`titleKey`/`itemLabel` 控制数组卡片标题。`format` 支持 `json`、`ini`、`yaml`、`toml`、`text`：JSON/YAML/TOML 支持对象和数组；INI 只有一层 `[section]`；text 只有标量。遇到 YAML 序列、非 JSON 的嵌套数组、TOML 内联表或任何解析失败，控制台会自动切回原文编辑器并说明原因，不会猜着改。v1 的扁平字段清单仍能解析，新插件请直接写 `schema: 2`。没有 schema 的插件行为完全不变。
 
 ### 插件商店
 
