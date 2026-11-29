@@ -169,9 +169,17 @@ fn serves_the_embedded_console() {
     let opened = html.find("label:'打开'").expect("row action 打开");
     let configured = html.find("label:'配置'").expect("row action 配置");
     let exported = html.find("label:'导出'").expect("row action 导出");
+    let logged = html.find("label:'日志'").expect("row action 日志");
     assert!(
-        opened < configured && configured < exported,
-        "the kept actions follow 打开 > 配置 > 导出"
+        opened < configured && configured < exported && exported < logged,
+        "the kept actions follow 打开 > 配置 > 导出 > 日志"
+    );
+    // The overflow control is a glyph, not a bordered button (#369).
+    assert!(
+        html.contains(
+            ".actions .menu-btn{flex:none;padding:0 9px;font-size:16px;color:#5b6676;background:transparent;border-color:transparent}"
+        ),
+        "the row overflow button has no frame"
     );
     assert!(
         html.contains("label:'删除',danger:true"),
@@ -187,7 +195,7 @@ fn serves_the_embedded_console() {
     // below it, and the row lists every action instead of the ⋮ menu (#367).
     assert!(
         html.contains(".tablewrap td:first-child{padding:0}")
-            && html.contains("function rowAllActions")
+            && html.contains("list.concat([rowDelete(plugin)])")
             && html.contains("MOBILE_ACTIONS"),
         "the phone card aligns its icon with the labels and has no overflow menu"
     );
