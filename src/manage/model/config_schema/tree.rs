@@ -220,15 +220,24 @@ pub(super) fn expand(
     fields: &[ConfigField],
     counts: &BTreeMap<String, usize>,
 ) -> Result<Vec<ConfigField>, String> {
+    expand_with_paths(fields, counts).map(|(fields, _)| fields)
+}
+
+/// 展开字段，同时返回这次展开里遇到的对象数组路径（含元素内部的嵌套数组）。
+pub(super) fn expand_with_paths(
+    fields: &[ConfigField],
+    counts: &BTreeMap<String, usize>,
+) -> Result<(Vec<ConfigField>, Vec<String>), String> {
     let mut out = Vec::new();
-    walk(fields, "", counts, &mut out)?;
+    let mut arrays = Vec::new();
+    walk(fields, "", counts, &mut out, &mut arrays)?;
     if out.len() > MAX_EXPANDED {
         return Err(format!(
             "配置展开后有 {} 个字段，超过 {MAX_EXPANDED} 个上限",
             out.len()
         ));
     }
-    Ok(out)
+    Ok((out, arrays))
 }
 
 fn walk(
@@ -236,17 +245,19 @@ fn walk(
     prefix: &str,
     counts: &BTreeMap<String, usize>,
     out: &mut Vec<ConfigField>,
+    arrays: &mut Vec<String>,
 ) -> Result<(), String> {
     for field in fields {
         let path = join(prefix, &field.key);
         match field.kind {
-            FieldType::Object => walk(&field.fields, &path, counts, out)?,
+            FieldType::Object => walk(&field.fields, &path, counts, out, arrays)?,
             FieldType::Array => {
                 let items = field
                     .items
                     .as_deref()
                     .ok_or_else(|| format!("数组 {path} 缺少 items"))?;
                 if items.kind == FieldType::Object {
+                    arrays.push(path.clone());
                     let count = counts.get(&path).copied().unwrap_or(0);
                     if count > MAX_ITEMS {
                         return Err(format!(
@@ -254,7 +265,13 @@ fn walk(
                         ));
                     }
                     for index in 0..count {
-                        walk(&items.fields, &format!("{path}.{index}"), counts, out)?;
+                        walk(
+                            &items.fields,
+                            &format!("{path}.{index}"),
+                            counts,
+                            out,
+                            arrays,
+                        )?;
                     }
                 } else {
                     let mut leaf = field.clone();

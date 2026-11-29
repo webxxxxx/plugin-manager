@@ -177,6 +177,15 @@ impl ConfigSchema {
         tree::expand(&self.fields, counts)
     }
 
+    /// 展开字段，并带回这次遇到的对象数组路径（含元素内部的嵌套数组）。
+    #[cfg_attr(not(feature = "http"), allow(dead_code))]
+    pub fn expand_with_paths(
+        &self,
+        counts: &BTreeMap<String, usize>,
+    ) -> Result<(Vec<ConfigField>, Vec<String>), String> {
+        tree::expand_with_paths(&self.fields, counts)
+    }
+
     /// 扁平字段值还原成嵌套对象，供表单 API 返回。
     #[cfg_attr(not(feature = "http"), allow(dead_code))]
     pub fn unflatten(values: &BTreeMap<String, Value>) -> Value {

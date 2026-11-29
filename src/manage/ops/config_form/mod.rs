@@ -119,7 +119,7 @@ pub fn read_form(paths: &Paths, id: &str) -> Result<FormView, FormError> {
         }
         Err(error) => return Err(error),
     };
-    let counts = match counts_for(schema.format, &text, &schema.array_paths()) {
+    let counts = match discover_counts(schema.format, &text, &schema) {
         Ok(counts) => counts,
         Err(reason) => return Ok(unavailable(schema, text, &reason)),
     };
@@ -149,11 +149,42 @@ fn unavailable(schema: ConfigSchema, raw: String, reason: &str) -> FormView {
     }
 }
 
+/// 反复问适配器要数组长度，直到元素里的嵌套数组也被覆盖。
+pub(super) fn discover_counts(
+    format: ConfigFormat,
+    text: &str,
+    schema: &ConfigSchema,
+) -> Result<BTreeMap<String, usize>, String> {
+    let mut counts = BTreeMap::new();
+    let mut pending = schema.array_paths();
+    for _ in 0..8 {
+        if pending.is_empty() {
+            break;
+        }
+        let found = counts_for(format, text, &pending)?;
+        counts.extend(found);
+        let (_, arrays) = schema.expand_with_paths(&counts)?;
+        pending = arrays
+            .into_iter()
+            .filter(|path| !counts.contains_key(path))
+            .collect();
+    }
+    Ok(counts)
+}
+
 pub(super) fn counts_for(
     format: ConfigFormat,
     text: &str,
     paths: &[String],
 ) -> Result<BTreeMap<String, usize>, String> {
+    if !matches!(format, ConfigFormat::Json)
+        && paths.iter().any(|path| {
+            path.split('.')
+                .any(|segment| segment.parse::<usize>().is_ok())
+        })
+    {
+        return Err("当前格式不支持数组元素里的嵌套数组，请用原文编辑器".to_string());
+    }
     match format {
         ConfigFormat::Json => json::counts(text, paths),
         ConfigFormat::Ini | ConfigFormat::Text => lines::counts(text, paths),
@@ -623,5 +654,33 @@ mod tests {
             serde_json::from_str(&std::fs::read_to_string(active).expect("read active"))
                 .expect("json");
         assert!(value.get("body").is_none());
+    }
+    #[test]
+    fn nested_arrays_are_counted_and_expanded() {
+        let schema = crate::manage::model::config_schema::parse_schema(
+            &serde_json::to_vec(&json!({
+                "schema": 2,
+                "format": "json",
+                "fields": [{
+                    "key": "inbounds", "type": "array", "minItems": 1,
+                    "items": {"type": "object", "fields": [
+                        {"key": "listen_port", "type": "integer", "required": true},
+                        {"key": "users", "type": "array", "minItems": 1,
+                         "items": {"type": "object", "fields": [
+                            {"key": "name", "type": "string", "required": true}
+                        ]}}
+                    ]}
+                }]
+            }))
+            .expect("json"),
+        )
+        .expect("schema");
+        let text = r#"{"inbounds":[{"listen_port":8443,"users":[{"name":"0"},{"name":"1"}]}]}"#;
+        let counts = discover_counts(ConfigFormat::Json, text, &schema).expect("counts");
+        assert_eq!(counts["inbounds"], 1);
+        assert_eq!(counts["inbounds.0.users"], 2);
+        let fields = schema.expand(&counts).expect("expand");
+        let keys: Vec<&str> = fields.iter().map(|field| field.key.as_str()).collect();
+        assert!(keys.contains(&"inbounds.0.users.1.name"), "{keys:?}");
     }
 }

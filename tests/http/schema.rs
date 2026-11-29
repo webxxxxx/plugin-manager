@@ -354,3 +354,87 @@ fn a_v2_schema_array_round_trips_and_enforces_min_items() {
     let body = json_body(&form);
     assert_eq!(body["values"]["provider"][1]["zone"], "b.example");
 }
+
+#[test]
+fn a_v2_nested_array_round_trips_without_dropping_unknown_siblings() {
+    let mut sandbox = Sandbox::new();
+    let key = SigningKey::from_bytes(&[55; 32]);
+    fs::write(
+        sandbox.trust.join("test.pub"),
+        pem_from_public(&key.verifying_key().to_bytes()),
+    )
+    .expect("trust key");
+    let schema = r#"{
+        "schema": 2,
+        "format": "json",
+        "definitions": {
+            "User": {
+                "type": "object",
+                "fields": [
+                    {"key": "name", "label": "用户名", "type": "string", "required": true},
+                    {"key": "password", "label": "密码", "type": "string", "secret": true}
+                ]
+            },
+            "Inbound": {
+                "type": "object",
+                "fields": [
+                    {"key": "type", "type": "enum", "options": ["hysteria2"], "default": "hysteria2"},
+                    {"key": "listen_port", "label": "端口", "type": "integer", "required": true, "min": 1, "max": 65535},
+                    {"key": "users", "label": "用户", "type": "array", "minItems": 1, "items": {"ref": "User"}}
+                ]
+            }
+        },
+        "fields": [
+            {"key": "inbounds", "label": "入站", "type": "array", "minItems": 1, "items": {"ref": "Inbound"}}
+        ]
+    }"#;
+    let config = br#"{"inbounds":[{"type":"hysteria2","listen_port":8443,"users":[{"name":"old","password":"p"}]}],"outbounds":[{"type":"direct"}]}"#;
+    let package = schema_plugin_bundle(&key, "nested-demo", config, schema.as_bytes());
+    sandbox.start_daemon();
+    let address = sandbox.wait_for_http();
+    let installed = raw_request(
+        &address,
+        "POST",
+        "/api/v1/plugins",
+        "application/octet-stream",
+        &package,
+    );
+    assert_eq!(
+        installed.status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&installed.body)
+    );
+
+    let form = raw_request(&address, "GET", "/api/v1/config/nested-demo/form", "", b"");
+    assert_eq!(form.status, 200, "{}", String::from_utf8_lossy(&form.body));
+    let body = json_body(&form);
+    assert_eq!(body["available"], true);
+    assert_eq!(body["values"]["inbounds"][0]["users"][0]["name"], "old");
+
+    let saved = raw_request(
+        &address,
+        "PUT",
+        "/api/v1/config/nested-demo/form",
+        "application/json",
+        br#"{"values":{"inbounds":[{"type":"hysteria2","listen_port":9443,"users":[{"name":"a","password":"x"},{"name":"b","password":"y"}]}]}}"#,
+    );
+    assert_eq!(
+        saved.status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&saved.body)
+    );
+    let raw = raw_request(&address, "GET", "/api/v1/config/nested-demo", "", b"");
+    let value: serde_json::Value = serde_json::from_slice(&raw.body).expect("json");
+    assert_eq!(value["inbounds"][0]["listen_port"], 9443);
+    assert_eq!(
+        value["inbounds"][0]["users"]
+            .as_array()
+            .expect("users")
+            .len(),
+        2
+    );
+    assert_eq!(value["inbounds"][0]["users"][1]["name"], "b");
+    assert_eq!(value["outbounds"][0]["type"], "direct");
+}

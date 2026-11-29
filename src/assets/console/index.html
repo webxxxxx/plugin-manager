@@ -1476,7 +1476,7 @@ function configValidate(field, value) {
   return '';
 }
 
-function configFieldRow(field, value, path, arrayPath, readers, state) {
+function configFieldRow(field, value, path, arrayPaths, readers, state) {
   const row = document.createElement('div');
   row.className = 'config-field';
   const head = document.createElement('div');
@@ -1512,7 +1512,7 @@ function configFieldRow(field, value, path, arrayPath, readers, state) {
   const reader = {
     field: field,
     path: path,
-    inArray: arrayPath !== null,
+    inArray: arrayPaths.length > 0,
     error: error,
     control: null,
     dirty: false,
@@ -1523,7 +1523,7 @@ function configFieldRow(field, value, path, arrayPath, readers, state) {
     },
     mark: function () {
       reader.dirty = true;
-      if (arrayPath) state.arrayDirty.add(JSON.stringify(arrayPath));
+      arrayPaths.forEach(function (item) { state.arrayDirty.add(JSON.stringify(item)); });
       state.dirty.add(JSON.stringify(path));
     }
   };
@@ -1663,7 +1663,7 @@ function configItemTitle(field, element, index) {
   return '第 ' + (index + 1) + ' 项';
 }
 
-function configArrayBlock(field, path, arrayPath, readers, state, rerender) {
+function configArrayBlock(field, path, arrayPaths, readers, state, rerender) {
   const wrap = document.createElement('div');
   wrap.className = 'config-array';
   const heading = document.createElement('div');
@@ -1693,7 +1693,7 @@ function configArrayBlock(field, path, arrayPath, readers, state, rerender) {
       head.appendChild(name);
       head.appendChild(remove);
       card.appendChild(head);
-      configRenderFields(card, item.fields || [], path.concat([index]), readers, state, rerender, path);
+      configRenderFields(card, item.fields || [], path.concat([index]), readers, state, rerender, arrayPaths.concat([path]));
       wrap.appendChild(card);
     });
     const add = button('添加一项', 'ghost', function () {
@@ -1705,12 +1705,12 @@ function configArrayBlock(field, path, arrayPath, readers, state, rerender) {
     add.className += ' config-array-add';
     wrap.appendChild(add);
   } else {
-    wrap.appendChild(configFieldRow(field, elements, path, null, readers, state));
+    wrap.appendChild(configFieldRow(field, elements, path, arrayPaths.concat([path]), readers, state));
   }
   return wrap;
 }
 
-function configRenderFields(container, fields, basePath, readers, state, rerender, arrayPath) {
+function configRenderFields(container, fields, basePath, readers, state, rerender, arrayPaths) {
   let lastGroup = null;
   fields.forEach(function (field) {
     const path = basePath.concat([field.key]);
@@ -1719,11 +1719,11 @@ function configRenderFields(container, fields, basePath, readers, state, rerende
       heading.className = 'config-group';
       heading.textContent = field.label || field.key;
       container.appendChild(heading);
-      configRenderFields(container, field.fields || [], path, readers, state, rerender, arrayPath);
+      configRenderFields(container, field.fields || [], path, readers, state, rerender, arrayPaths);
       return;
     }
     if (field.type === 'array' && field.items && field.items.type === 'object') {
-      container.appendChild(configArrayBlock(field, path, arrayPath, readers, state, rerender));
+      container.appendChild(configArrayBlock(field, path, arrayPaths, readers, state, rerender));
       return;
     }
     const group = typeof field.group === 'string' ? field.group : '';
@@ -1734,7 +1734,7 @@ function configRenderFields(container, fields, basePath, readers, state, rerende
       container.appendChild(heading);
     }
     lastGroup = group;
-    container.appendChild(configFieldRow(field, configValueAt(state.values, path), path, arrayPath, readers, state));
+    container.appendChild(configFieldRow(field, configValueAt(state.values, path), path, arrayPaths, readers, state));
   });
 }
 
@@ -1772,7 +1772,7 @@ function showConfigFormModal(id, data) {
     card.textContent = '';
     readers.length = 0;
     state.arrayFields = {};
-    configRenderFields(card, fields, [], readers, state, renderAll, null);
+    configRenderFields(card, fields, [], readers, state, renderAll, []);
     if (!fields.length) {
       const empty = document.createElement('p');
       empty.className = 'muted';

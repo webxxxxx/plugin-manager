@@ -6,7 +6,8 @@ use std::fs;
 use serde_json::Value;
 
 use super::{
-    counts_for, json, load_schema, read_values, toml_replace, write_values, FieldIssue, FormError,
+    discover_counts, json, load_schema, read_values, toml_replace, write_values, FieldIssue,
+    FormError,
 };
 use crate::kernel::failure::Problem;
 use crate::manage::model::config_schema::{
@@ -37,7 +38,7 @@ pub fn apply_form(paths: &Paths, id: &str, body: &[u8]) -> Result<usize, FormErr
         .and_then(Value::as_object)
         .ok_or_else(|| bad("请求体必须包含 values 对象"))?;
 
-    let counts = counts_for(schema.format, &text, &schema.array_paths()).map_err(|reason| {
+    let counts = discover_counts(schema.format, &text, &schema).map_err(|reason| {
         bad(&format!(
             "当前配置无法按 schema 解析，请先用原文编辑器修正：{reason}"
         ))
@@ -185,49 +186,63 @@ fn validate_elements(
     value: &Value,
     issues: &mut Vec<FieldIssue>,
 ) -> Vec<Value> {
-    let Some(items) = field.items.as_deref() else {
-        issues.push(issue(&field.key, "schema", "数组缺少 items 模板"));
-        return Vec::new();
-    };
     let Some(array) = value.as_array() else {
         issues.push(issue(&field.key, "type", "必须是数组"));
         return Vec::new();
     };
+    validate_array(field, array, &field.key, issues)
+}
+
+fn validate_array(
+    field: &ConfigField,
+    array: &[Value],
+    prefix: &str,
+    issues: &mut Vec<FieldIssue>,
+) -> Vec<Value> {
+    let Some(items) = field.items.as_deref() else {
+        issues.push(issue(prefix, "schema", "数组缺少 items 模板"));
+        return Vec::new();
+    };
     if let Some(max) = field.max_items {
         if array.len() > max {
-            issues.push(issue(
-                &field.key,
-                "maxItems",
-                &format!("最多只能有 {max} 项"),
-            ));
+            issues.push(issue(prefix, "maxItems", &format!("最多只能有 {max} 项")));
         }
     }
     let mut out = Vec::new();
     for (index, element) in array.iter().enumerate() {
+        let element_path = format!("{prefix}[{index}]");
         let Some(object) = element.as_object() else {
-            issues.push(issue(
-                &format!("{}[{index}]", field.key),
-                "type",
-                "数组元素必须是对象",
-            ));
+            issues.push(issue(&element_path, "type", "数组元素必须是对象"));
             continue;
         };
         let mut normalized = serde_json::Map::new();
         for (key, child_value) in object {
             let Some(child) = items.fields.iter().find(|child| child.key == *key) else {
                 issues.push(issue(
-                    &format!("{}[{index}].{key}", field.key),
+                    &format!("{element_path}.{key}"),
                     "unknown",
                     "schema 里没有这个字段",
                 ));
                 continue;
             };
+            let child_path = format!("{element_path}.{key}");
             if !child.editable {
-                issues.push(issue(
-                    &format!("{}[{index}].{key}", field.key),
-                    "editable",
-                    "这个字段在控制台不可修改",
-                ));
+                issues.push(issue(&child_path, "editable", "这个字段在控制台不可修改"));
+                continue;
+            }
+            let nested = child
+                .items
+                .as_deref()
+                .is_some_and(|item| item.kind == FieldType::Object);
+            if child.kind == FieldType::Array && nested {
+                let Some(child_array) = child_value.as_array() else {
+                    issues.push(issue(&child_path, "type", "必须是数组"));
+                    continue;
+                };
+                normalized.insert(
+                    key.clone(),
+                    Value::Array(validate_array(child, child_array, &child_path, issues)),
+                );
                 continue;
             }
             match normalize_value(child, Some(child_value)) {
@@ -235,11 +250,7 @@ fn validate_elements(
                     normalized.insert(key.clone(), value);
                 }
                 Ok(None) => {}
-                Err(message) => issues.push(issue(
-                    &format!("{}[{index}].{key}", field.key),
-                    "type",
-                    &message,
-                )),
+                Err(message) => issues.push(issue(&child_path, "type", &message)),
             }
         }
         if normalized.is_empty() {
@@ -248,7 +259,7 @@ fn validate_elements(
         for child in &items.fields {
             if child.required && !normalized.contains_key(&child.key) && child.default.is_none() {
                 issues.push(issue(
-                    &format!("{}[{index}].{}", field.key, child.key),
+                    &format!("{element_path}.{}", child.key),
                     "required",
                     "必填字段不能为空（也没有可用的默认值）",
                 ));
@@ -258,7 +269,7 @@ fn validate_elements(
     }
     if let Some(min) = field.min_items {
         if out.len() < min {
-            issues.push(issue(&field.key, "minItems", &format!("至少需要 {min} 项")));
+            issues.push(issue(prefix, "minItems", &format!("至少需要 {min} 项")));
         }
     }
     out
