@@ -521,12 +521,14 @@ function openPluginEntry(plugin) {
   else if (entry === 'config') openConfig(plugin.id);
 }
 
-async function openPluginUI(plugin, query) {
+async function openPluginUI(plugin, query, chrome) {
   if (BUSY) return;
   lock(true);
   try {
     const body = await api('/api/v1/plugins/' + encodeURIComponent(plugin.id) + '/ui-token', { method: 'POST' });
-    showPluginWindow(plugin, query ? body.url + '?' + query : body.url);
+    // `chrome` only changes how the window looks (icon, title, config button);
+    // the token and the page still belong to `plugin`.
+    showPluginWindow(chrome || plugin, query ? body.url + '?' + query : body.url);
   } catch (error) {
     toast('打开失败：' + error.message, 'err');
   } finally {
@@ -987,7 +989,15 @@ function pluginById(id) {
 // The version opens the store's detail page for this plugin; the store page
 // reads `?plugin=` once and opens that row (#370).
 function openStoreDetail(store, plugin) {
-  openPluginUI(store, 'plugin=' + encodeURIComponent(plugin.id));
+  // The store's detail page is embedded in this window, so the window should
+  // read as the plugin being looked at, not as "插件商店" (#375).
+  const chrome = {
+    id: plugin.id,
+    displayName: plugin.displayName || plugin.id,
+    icon: plugin.icon,
+    hasConfig: false
+  };
+  openPluginUI(store, 'plugin=' + encodeURIComponent(plugin.id) + '&embed=1', chrome);
 }
 
 function act(kind, id) {
