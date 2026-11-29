@@ -1,8 +1,12 @@
 //! schema 解析共用的取值与键校验；v1 的扁平路径和 v2 的单段键都在这里。
 
-use serde_json::{Map, Value};
+use serde_json::Map;
 
-use super::ConfigFormat;
+use std::collections::BTreeSet;
+
+use serde_json::Value;
+
+use super::{ConfigFormat, ConfigOption, FieldType, MAX_OPTIONS};
 
 pub(super) fn required_string(
     object: &Map<String, Value>,
@@ -105,19 +109,9 @@ pub(super) fn validate_key(key: &str, format: ConfigFormat) -> Result<(), String
                 }
             }
         }
-        ConfigFormat::Json => {
+        ConfigFormat::Json | ConfigFormat::Toml | ConfigFormat::Yaml => {
             if key.split('.').any(str::is_empty) {
-                return Err("JSON paths must not have empty segments".to_string());
-            }
-        }
-        ConfigFormat::Toml => {
-            if key.split('.').any(str::is_empty) {
-                return Err("TOML paths must not have empty segments".to_string());
-            }
-        }
-        ConfigFormat::Yaml => {
-            if key.split('.').any(str::is_empty) {
-                return Err("YAML paths must not have empty segments".to_string());
+                return Err("paths must not have empty segments".to_string());
             }
         }
         ConfigFormat::Text => {}
@@ -142,4 +136,67 @@ pub(super) fn validate_node_key(key: &str) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+pub(super) fn parse_options(
+    object: &Map<String, Value>,
+    context: &str,
+    kind: FieldType,
+) -> Result<Vec<ConfigOption>, String> {
+    let Some(value) = object.get("options") else {
+        if kind.accepts_options() {
+            return Err(format!(
+                "{context}.options is required for {} fields",
+                kind.code()
+            ));
+        }
+        return Ok(Vec::new());
+    };
+    if !kind.accepts_options() {
+        return Err(format!(
+            "{context}.options is only valid for enum and multi fields"
+        ));
+    }
+    let items = value
+        .as_array()
+        .ok_or_else(|| format!("{context}.options must be an array"))?;
+    if items.is_empty() || items.len() > MAX_OPTIONS {
+        return Err(format!(
+            "{context}.options must hold between 1 and {MAX_OPTIONS} items"
+        ));
+    }
+    let mut options = Vec::with_capacity(items.len());
+    let mut seen = BTreeSet::new();
+    for (index, item) in items.iter().enumerate() {
+        let option_context = format!("{context}.options[{index}]");
+        let (value, label) = match item {
+            Value::String(text) if !text.is_empty() && text.len() <= 128 => {
+                (text.clone(), text.clone())
+            }
+            Value::Object(entry) => {
+                let value = required_string(entry, "value", &option_context, 128)?;
+                let label = optional_string(entry, "label", &option_context, 128)?
+                    .unwrap_or_else(|| value.clone());
+                (value, label)
+            }
+            _ => {
+                return Err(format!(
+                    "{option_context} must be a non-empty string or an object with value/label"
+                ))
+            }
+        };
+        if value.is_empty() {
+            return Err(format!("{option_context}.value must not be empty"));
+        }
+        if value.chars().any(char::is_control) || label.chars().any(char::is_control) {
+            return Err(format!(
+                "{option_context} must not contain control characters"
+            ));
+        }
+        if !seen.insert(value.clone()) {
+            return Err(format!("{option_context}.value is duplicated: {value}"));
+        }
+        options.push(ConfigOption { value, label });
+    }
+    Ok(options)
 }

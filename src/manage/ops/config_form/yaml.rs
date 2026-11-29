@@ -517,17 +517,10 @@ fn yaml_key(key: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::manage::model::config_schema::parse_schema;
     use serde_json::json;
 
     fn fields(value: Value) -> Vec<ConfigField> {
-        let schema = parse_schema(&serde_json::to_vec(&value).expect("json")).expect("schema");
-        let counts: BTreeMap<String, usize> = schema
-            .array_paths()
-            .into_iter()
-            .map(|path| (path, 4))
-            .collect();
-        schema.expand(&counts).expect("expand")
+        super::super::expanded_fields(value)
     }
 
     #[test]

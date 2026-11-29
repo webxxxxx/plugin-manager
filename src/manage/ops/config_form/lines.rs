@@ -385,15 +385,10 @@ fn prepare_append(lines: &mut [Line], newline: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::manage::model::config_schema::parse_schema;
     use serde_json::json;
 
     fn schema(format: &str, fields: Value) -> Vec<ConfigField> {
-        let schema = parse_schema(
-            &serde_json::to_vec(&json!({"format": format, "fields": fields})).expect("json"),
-        )
-        .expect("schema");
-        schema.expand(&BTreeMap::new()).expect("expand")
+        super::super::expanded_fields(json!({"format": format, "fields": fields}))
     }
 
     #[test]

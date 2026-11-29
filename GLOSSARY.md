@@ -61,8 +61,8 @@ _Avoid_: IPC（那是插件 stdio 与控制通道的统称）、管理端口
 _Avoid_: 插件管理器、PluginManager（那是已退役的进程）
 
 **配置 schema（Config schema）**:
-插件包内可选的 `config.schema.json`（或 manifest `configSchema` 指路的文件），声明字段的显示名、类型、必填、可选值、默认值与是否可编辑；和配置模板一起签名、一起安装校验。没有 schema 的插件完全走原来的原文编辑路径。见 [ADR-0034](docs/adr/0034-plugin-config-schema.md)。
-_Avoid_: 配置模板（模板是初始值，schema 是字段元数据）、JSON Schema（当前是自描述的扁平字段清单）
+插件包内可选的 `config.schema.json`（或 manifest `configSchema` 指路的文件），用对象/数组/标量三种节点描述配置形状，`definitions` + `ref` 复用重复结构，并声明字段显示名、类型、约束、默认值与是否可编辑；和配置模板一起签名、一起安装校验。没有 schema 的插件完全走原来的原文编辑路径。见 [ADR-0035](docs/adr/0035-config-schema-v2.md)。
+_Avoid_: 配置模板（模板是初始值，schema 是字段元数据）、JSON Schema（当前是自描述的 v2 树模型，不是 JSON Schema）
 
 **配置表单（Config form）**:
 控制台按 schema 渲染的字段编辑界面；`GET/PUT /api/v1/config/{id}/form` 读写，服务端校验后再跑插件自己的 `configCheck`。格式解析失败或不能安全寻址的结构（YAML 数组、TOML 多行数组等）返回 `available: false`，控制台切回原文编辑器。

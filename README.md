@@ -131,7 +131,7 @@ curl http://127.0.0.1:8787/static/assets/app.js
 }
 ```
 
-控制台按 schema 递归渲染：标量出文本框 / 下拉框 / 复选框组 / 开关 / 多行框，`object` 成节，`array` 出卡片列表并支持增删；服务端校验必填、类型、范围、`minItems` 和只读字段，再跑既有的 `configCheck`。`definitions` + `ref` 复用重复对象，`titleKey`/`itemLabel` 控制数组卡片标题。`format` 支持 `json`、`ini`、`yaml`、`toml`、`text`：JSON/YAML/TOML 支持对象和数组；INI 只有一层 `[section]`；text 只有标量。遇到 YAML 序列、非 JSON 的嵌套数组、TOML 内联表或任何解析失败，控制台会自动切回原文编辑器并说明原因，不会猜着改。v1 的扁平字段清单仍能解析，新插件请直接写 `schema: 2`。没有 schema 的插件行为完全不变。
+控制台按 schema 递归渲染：标量出文本框 / 下拉框 / 复选框组 / 开关 / 多行框，`object` 成节，`array` 出卡片列表并支持增删；服务端校验必填、类型、范围、`minItems` 和只读字段，再跑既有的 `configCheck`。`definitions` + `ref` 复用重复对象，`titleKey`/`itemLabel` 控制数组卡片标题。`format` 支持 `json`、`ini`、`yaml`、`toml`、`text`：JSON/TOML 支持对象和数组；YAML 支持对象和标量，序列会回退原文；INI 只有一层 `[section]`；text 只有标量。遇到 YAML 序列、非 JSON 的嵌套数组、TOML 内联表或任何解析失败，控制台会自动切回原文编辑器并说明原因，不会猜着改。v1 的扁平字段清单仍能解析，新插件请直接写 `schema: 2`。没有 schema 的插件行为完全不变。
 
 ### 插件商店
 

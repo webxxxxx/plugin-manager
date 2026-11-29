@@ -21,8 +21,8 @@ Accepted（2026-11-29）。实现 #358；取代 ADR-0034 里「v1 是一个扁�
   `minItems` 正交：元素的必填只在元素存在时判断。
 - **复用**：顶层 `definitions` + 字段上的 `ref`（短名或 `#/definitions/<name>`）；只允许 DAG，
   环在解析时报错。引用点不能再叠 `type`/`default`，避免出现第三种合并规则。
-- **格式能力在解析期校验**：json/yaml/toml 支持 object/array；ini 只允许一层 `[section]`；
-  text 只允许标量。不支持的形状直接拒绝，不等到运行时猜。
+- **格式能力在解析期校验**：json/toml 支持 object/array；yaml 支持 object 和标量，序列（`- `）
+  回退原文；ini 只允许一层 `[section]`；text 只允许标量。不支持的形状直接拒绝，不等到运行时猜。
 - **v1 仍可读**：扁平点路径机械归一化成树（`a.b` → object，`a.0.b` → 对象数组，下标必须连续、
   元素形状必须一致）。
 - **表单值改嵌套**：`GET /form` 的 `values` 是嵌套对象；`PUT` 接受嵌套补丁，也继续接受旧的
