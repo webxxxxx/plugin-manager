@@ -1,7 +1,7 @@
-//! YAML 适配器：只处理扁平映射的标量和内联数组。
+//! YAML 适配器：处理块映射里的标量叶子与内联标量数组。
 //!
-//! 嵌套映射、块标量、锚点、标签、多文档一律报错，让调用方回退原文。
-//! 这样「能出表单」的 YAML 子集是明确可验证的，而不是一个半吊子解析器。
+//! 字段路径用 `.` 分隔（`dns.listen`）。数组、块标量、锚点、标签、多文档
+//! 一律报错，让调用方回退原文；只认识路径上的映射键，其余内容原样保留。
 
 use std::collections::BTreeMap;
 
@@ -12,9 +12,14 @@ use super::{
 };
 use crate::manage::model::config_schema::{parse_bool, ConfigField, FieldType};
 
+#[derive(Debug, Clone)]
 struct Entry {
     index: usize,
+    path: Vec<String>,
+    indent: usize,
     nested: bool,
+    block: bool,
+    sequence: bool,
 }
 
 struct Doc {
@@ -27,7 +32,9 @@ impl Doc {
     fn parse(text: &str) -> Result<Doc, String> {
         let (bom, lines) = split_lines(text);
         let mut entries: BTreeMap<String, Entry> = BTreeMap::new();
-        let mut last_key: Option<String> = None;
+        let mut stack: Vec<(usize, Vec<String>)> = Vec::new();
+        let mut last_key: Option<(usize, Vec<String>)> = None;
+        let mut sequence_indent: Option<usize> = None;
         let mut started = false;
         let mut ended = false;
         for (index, line) in lines.iter().enumerate() {
@@ -49,20 +56,37 @@ impl Doc {
             if ended {
                 return Err("YAML 文档结束标记之后还有内容".to_string());
             }
-            if line.body.starts_with(char::is_whitespace) {
-                if let Some(key) = &last_key {
-                    if let Some(entry) = entries.get_mut(key) {
-                        entry.nested = true;
-                    }
-                } else {
-                    return Err(format!("第 {} 行缺少顶层键", index + 1));
+            let indent = indentation(&line.body)?;
+            if let Some(limit) = sequence_indent {
+                if indent > limit {
+                    continue;
                 }
-                continue;
+                if indent == limit && (trimmed == "-" || trimmed.starts_with("- ")) {
+                    continue;
+                }
+                sequence_indent = None;
             }
-            if trimmed.starts_with('-') {
-                return Err("YAML 根节点是数组，表单只支持顶层映射".to_string());
+            if trimmed == "-" || trimmed.starts_with("- ") {
+                if let Some((key_indent, path)) = last_key.clone() {
+                    if indent >= key_indent {
+                        let key = path.join(".");
+                        if let Some(entry) = entries.get_mut(&key) {
+                            entry.sequence = true;
+                        }
+                        sequence_indent = Some(indent);
+                        last_key = None;
+                        continue;
+                    }
+                }
+                return Err("YAML 根节点是数组，表单只支持映射".to_string());
             }
-            if trimmed.starts_with(['{', '[']) {
+            while stack
+                .last()
+                .is_some_and(|(parent_indent, _)| *parent_indent >= indent)
+            {
+                stack.pop();
+            }
+            if trimmed.starts_with(['{', '[']) && indent == 0 {
                 return Err("YAML 根节点是流式集合，表单只支持块映射".to_string());
             }
             let (key, rest) = split_key(&line.body)
@@ -70,20 +94,39 @@ impl Doc {
             if key.is_empty() || key.chars().any(char::is_control) {
                 return Err(format!("第 {} 行的键为空或含控制字符", index + 1));
             }
+            let mut path = stack
+                .last()
+                .map(|(_, path)| path.clone())
+                .unwrap_or_default();
+            path.push(key);
+            let full = path.join(".");
+            if path.iter().any(String::is_empty) {
+                return Err(format!("第 {} 行的键为空", index + 1));
+            }
+            let block_scalar = starts_block(rest);
+            let nested = value_is_empty(rest) || block_scalar;
             if entries
                 .insert(
-                    key.clone(),
+                    full.clone(),
                     Entry {
                         index,
-                        nested: false,
+                        path: path.clone(),
+                        indent,
+                        nested,
+                        block: block_scalar,
+                        sequence: false,
                     },
                 )
                 .is_some()
             {
-                return Err(format!("重复的 YAML 键：{key}"));
+                return Err(format!("重复的 YAML 键：{full}"));
             }
-            if value_is_empty(rest) || starts_block(rest) {
-                last_key = Some(key);
+            if block_scalar {
+                sequence_indent = Some(indent);
+                last_key = None;
+            } else if nested {
+                stack.push((indent, path.clone()));
+                last_key = Some((indent, path));
             } else {
                 last_key = None;
             }
@@ -102,7 +145,12 @@ impl Doc {
         Some((entry, rest))
     }
 
-    fn append(&mut self, key: &str, value: &str) {
+    fn refresh(&mut self) -> Result<(), String> {
+        *self = Doc::parse(&join_lines(self.bom, &self.lines))?;
+        Ok(())
+    }
+
+    fn append(&mut self, key: &str, value: &str) -> Result<(), String> {
         let newline = newline_of(&self.lines);
         let end = self
             .lines
@@ -119,39 +167,66 @@ impl Doc {
                 terminator: newline.to_string(),
             },
         );
-        self.reindex();
+        self.refresh()
     }
 
-    fn reindex(&mut self) {
-        let old = std::mem::take(&mut self.entries);
-        let mut rebuilt = BTreeMap::new();
-        for (index, line) in self.lines.iter().enumerate() {
-            if let Some((key, _)) = top_level_key(&line.body) {
-                let nested = old.get(&key).map(|entry| entry.nested).unwrap_or(false);
-                rebuilt.insert(key, Entry { index, nested });
-            }
+    fn append_nested(&mut self, parent: &str, key: &str, value: &str) -> Result<(), String> {
+        let Some(entry) = self.entries.get(parent).cloned() else {
+            return Err(format!("YAML 父级不存在：{parent}"));
+        };
+        if entry.sequence {
+            return Err(format!("YAML 父级 {parent} 是数组，表单不能往里加键"));
         }
-        self.entries = rebuilt;
+        if entry.block || !entry.nested {
+            return Err(format!("YAML 父级 {parent} 不是映射，表单不能往里加键"));
+        }
+        let newline = newline_of(&self.lines);
+        let parent_len = entry.path.len();
+        let mut end = entry.index + 1;
+        let child_indent = self.entries.values().find_map(|candidate| {
+            (candidate.path.len() == parent_len + 1
+                && candidate.path[..candidate.path.len() - 1].join(".") == parent)
+                .then_some(candidate.indent)
+        });
+        let mut index = entry.index + 1;
+        while index < self.lines.len() {
+            let body = &self.lines[index].body;
+            let trimmed = body.trim();
+            if trimmed.is_empty() {
+                index += 1;
+                end = index;
+                continue;
+            }
+            let line_indent = indentation(body)?;
+            if trimmed.starts_with('#') && line_indent <= entry.indent {
+                break;
+            }
+            if line_indent <= entry.indent {
+                break;
+            }
+            index += 1;
+            end = index;
+        }
+        let child_indent = child_indent.unwrap_or(entry.indent + 2);
+        if end > 0 && self.lines[end - 1].terminator.is_empty() {
+            self.lines[end - 1].terminator = newline.to_string();
+        }
+        self.lines.insert(
+            end,
+            Line {
+                body: format!("{}{}: {}", " ".repeat(child_indent), yaml_key(key), value),
+                terminator: newline.to_string(),
+            },
+        );
+        self.refresh()
     }
 
-    fn remove(&mut self, key: &str) {
-        if let Some(entry) = self.entries.remove(key) {
+    fn remove(&mut self, key: &str) -> Result<(), String> {
+        if let Some(entry) = self.entries.get(key) {
             self.lines.remove(entry.index);
-            // Rebuilding is cheap for a form-sized document and avoids keeping
-            // a second index-maintenance rule next to `entries.remove`.
-            let mut rebuilt = BTreeMap::new();
-            for (index, line) in self.lines.iter().enumerate() {
-                if let Some((key, _)) = top_level_key(&line.body) {
-                    let nested = self
-                        .entries
-                        .get(&key)
-                        .map(|entry| entry.nested)
-                        .unwrap_or(false);
-                    rebuilt.insert(key, Entry { index, nested });
-                }
-            }
-            self.entries = rebuilt;
+            self.refresh()?;
         }
+        Ok(())
     }
 
     fn render(self) -> String {
@@ -166,7 +241,10 @@ pub(super) fn read(text: &str, fields: &[ConfigField]) -> Result<BTreeMap<String
         let Some((entry, raw)) = doc.entry(&field.key) else {
             continue;
         };
-        if entry.nested || starts_block(raw) {
+        if entry.sequence {
+            return Err(format!("字段 {} 是 YAML 数组，表单暂不支持", field.key));
+        }
+        if entry.block || entry.nested || starts_block(raw) {
             return Err(format!(
                 "字段 {} 是 YAML 嵌套结构或块标量，表单暂不支持",
                 field.key
@@ -203,14 +281,28 @@ pub(super) fn write(
                     let next = super::replace_after_separator(body, ':', &encoded, comment)
                         .ok_or_else(|| format!("字段 {key} 的行缺少 :"))?;
                     doc.lines[index].body = next;
+                } else if let Some((parent, leaf)) = key.rsplit_once('.') {
+                    doc.append_nested(parent, leaf, &encoded)?;
                 } else {
-                    doc.append(key, &encoded);
+                    doc.append(key, &encoded)?;
                 }
             }
-            None => doc.remove(key),
+            None => doc.remove(key)?,
         }
     }
     Ok(doc.render())
+}
+
+fn indentation(body: &str) -> Result<usize, String> {
+    let mut count = 0;
+    for character in body.chars() {
+        match character {
+            ' ' => count += 1,
+            '\t' => return Err("YAML 缩进不能使用制表符".to_string()),
+            _ => break,
+        }
+    }
+    Ok(count)
 }
 
 fn parse_yaml(field: &ConfigField, raw: &str) -> Result<Option<Value>, String> {
@@ -352,22 +444,6 @@ fn parse_inline_array(raw: &str) -> Result<Vec<String>, String> {
         return Err("YAML 内联数组里不能有空项".to_string());
     }
     Ok(items)
-}
-
-fn top_level_key(body: &str) -> Option<(String, &str)> {
-    if body.starts_with(char::is_whitespace) {
-        return None;
-    }
-    let trimmed = body.trim();
-    if trimmed.is_empty()
-        || trimmed.starts_with('#')
-        || trimmed == "---"
-        || trimmed == "..."
-        || trimmed.starts_with('-')
-    {
-        return None;
-    }
-    split_key(body)
 }
 
 fn split_key(body: &str) -> Option<(String, &str)> {
@@ -524,5 +600,95 @@ mod tests {
         .expect("write");
         assert!(next.contains("\"a\\nb\""));
         assert_eq!(read(&next, &fields).expect("read")["body"], json!("a\nb"));
+    }
+
+    #[test]
+    fn nested_paths_read_and_write_without_touching_siblings() {
+        let fields = fields(json!({
+            "format": "yaml",
+            "fields": [
+                {"key": "dns.enable", "type": "bool"},
+                {"key": "dns.listen", "type": "string"}
+            ]
+        }));
+        let text = "dns:\n  enable: true\n  listen: 0.0.0.0:1053 # keep\nother: 1\n";
+        let values = read(text, &fields).expect("read");
+        assert_eq!(values["dns.enable"], json!(true));
+        assert_eq!(values["dns.listen"], json!("0.0.0.0:1053"));
+        let next = write(
+            text,
+            &fields,
+            &BTreeMap::from([("dns.listen".to_string(), Some(json!("127.0.0.1:53")))]),
+        )
+        .expect("write");
+        assert!(next.contains("  listen: 127.0.0.1:53 # keep\n"));
+        assert!(next.contains("  enable: true\n"));
+        assert!(next.contains("other: 1\n"));
+        assert_eq!(
+            read(&next, &fields).expect("reread")["dns.listen"],
+            json!("127.0.0.1:53")
+        );
+    }
+
+    #[test]
+    fn a_missing_nested_field_is_inserted_inside_its_parent_block() {
+        let fields = fields(json!({
+            "format": "yaml",
+            "fields": [{"key": "dns.enable", "type": "bool"}]
+        }));
+        let text = "dns:\n  listen: 0.0.0.0:1053\nother: 1\n";
+        let next = write(
+            text,
+            &fields,
+            &BTreeMap::from([("dns.enable".to_string(), Some(json!(true)))]),
+        )
+        .expect("write");
+        assert!(next.contains("dns:\n  listen: 0.0.0.0:1053\n  enable: true\nother: 1\n"));
+        assert_eq!(
+            read(&next, &fields).expect("reread")["dns.enable"],
+            json!(true)
+        );
+    }
+
+    #[test]
+    fn repeated_sequence_items_do_not_end_the_sequence() {
+        let fields = fields(json!({
+            "format": "yaml",
+            "fields": [
+                {"key": "dns.enable", "type": "bool"},
+                {"key": "mode", "type": "string"}
+            ]
+        }));
+        let text = "dns:\n  enable: true\n  nameserver:\n  - 223.5.5.5\n  - 119.29.29.29\n  filter:\n    - a\n    - b\nmode: rule\n";
+        let values = read(text, &fields).expect("read");
+        assert_eq!(values["dns.enable"], json!(true));
+        assert_eq!(values["mode"], json!("rule"));
+        let next = write(
+            text,
+            &fields,
+            &BTreeMap::from([("mode".to_string(), Some(json!("global")))]),
+        )
+        .expect("write");
+        assert!(next.contains("  - 119.29.29.29\n"));
+        assert!(next.contains("mode: global\n"));
+    }
+
+    #[test]
+    fn indentless_sequences_are_skipped_without_swallowing_siblings() {
+        let fields = fields(json!({
+            "format": "yaml",
+            "fields": [{"key": "mode", "type": "string"}]
+        }));
+        let text = "listeners:\n- name: tproxy-tcp\n  port: 7895\nmode: rule\n";
+        let values = read(text, &fields).expect("read");
+        assert_eq!(values["mode"], json!("rule"));
+        let next = write(
+            text,
+            &fields,
+            &BTreeMap::from([("mode".to_string(), Some(json!("global")))]),
+        )
+        .expect("write");
+        assert!(next.contains("mode: global\n"));
+        assert!(next.contains("- name: tproxy-tcp\n  port: 7895\n"));
     }
 }

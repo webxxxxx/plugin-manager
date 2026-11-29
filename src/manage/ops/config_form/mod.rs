@@ -6,6 +6,7 @@
 
 mod json;
 mod lines;
+mod toml;
 mod yaml;
 
 use std::collections::BTreeMap;
@@ -287,6 +288,7 @@ fn read_values(
         ConfigFormat::Json => json::read(text, fields),
         ConfigFormat::Ini | ConfigFormat::Text => lines::read(format, text, fields),
         ConfigFormat::Yaml => yaml::read(text, fields),
+        ConfigFormat::Toml => toml::read(text, fields),
     }?;
     // A select/checkbox cannot represent a value outside its options without
     // silently changing it on the next save. Refuse the form and let the raw
@@ -333,6 +335,7 @@ fn write_values(
         ConfigFormat::Json => json::write(text, fields, changes),
         ConfigFormat::Ini | ConfigFormat::Text => lines::write(format, text, fields, changes),
         ConfigFormat::Yaml => yaml::write(text, fields, changes),
+        ConfigFormat::Toml => toml::write(text, fields, changes),
     }
 }
 

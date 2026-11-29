@@ -65,7 +65,7 @@ _Avoid_: 插件管理器、PluginManager（那是已退役的进程）
 _Avoid_: 配置模板（模板是初始值，schema 是字段元数据）、JSON Schema（当前是自描述的扁平字段清单）
 
 **配置表单（Config form）**:
-控制台按 schema 渲染的字段编辑界面；`GET/PUT /api/v1/config/{id}/form` 读写，服务端校验后再跑插件自己的 `configCheck`。格式解析失败或不支持的 YAML 结构返回 `available: false`，控制台切回原文编辑器。
+控制台按 schema 渲染的字段编辑界面；`GET/PUT /api/v1/config/{id}/form` 读写，服务端校验后再跑插件自己的 `configCheck`。格式解析失败或不能安全寻址的结构（YAML 数组、TOML 多行数组等）返回 `available: false`，控制台切回原文编辑器。
 _Avoid_: 设置页（那是 svcd 自己的 `svcd.conf` 表单）
 
 **svcd.conf**:
