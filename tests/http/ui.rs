@@ -176,6 +176,15 @@ fn serves_the_embedded_console() {
             && html.contains("event.origin!==location.origin"),
         "plugin pages can ask their window to close"
     );
+    // Opening the store's detail page from a version reuses the store's
+    // token but dresses the window as the plugin being looked at, and the
+    // page embeds itself in that window (#375).
+    assert!(
+        html.contains("'plugin='+encodeURIComponent(plugin.id)+'&embed=1'")
+            && html.contains("showPluginWindow(chrome||plugin,query?body.url+'?'+query:body.url)")
+            && html.contains("hasConfig:false"),
+        "the store detail opens in a window titled after the plugin"
+    );
     // The version opens the plugin's own page in the store, and is plain text
     // when the store is not installed (#370).
     assert!(
