@@ -19,7 +19,7 @@ use serde_json::{json, Value};
 use crate::kernel::failure::{Problem, ProblemError};
 use crate::kernel::layout::{check_path, plugin_dir};
 use crate::manage::model::config_schema::{
-    parse_schema, schema_path, ConfigField, ConfigFormat, ConfigSchema, FieldType,
+    parse_schema, schema_path, ConfigField, ConfigFormat, ConfigSchema, FieldType, MAX_DEPTH,
 };
 use crate::manage::model::layout::{active_config, current_version};
 use crate::manage::ops::scan::read_manifest;
@@ -91,7 +91,19 @@ pub fn read_form(paths: &Paths, id: &str) -> Result<FormView, FormError> {
             let schema = match load_schema(paths, id) {
                 Ok(Some(schema)) => schema,
                 Ok(None) => return Err(FormError::NoSchema),
-                Err(FormError::Schema(reason)) => return Err(FormError::Schema(reason)),
+                Err(FormError::Schema(reason)) => {
+                    let fallback = ConfigSchema {
+                        schema: 1,
+                        format: ConfigFormat::Text,
+                        title: None,
+                        fields: Vec::new(),
+                    };
+                    return Ok(unavailable(
+                        fallback,
+                        String::from_utf8_lossy(&fs::read(path).unwrap_or_default()).into_owned(),
+                        &format!("配置 schema 不可用：{reason}"),
+                    ));
+                }
                 Err(error) => return Err(error),
             };
             return Ok(unavailable(
@@ -157,7 +169,7 @@ pub(super) fn discover_counts(
 ) -> Result<BTreeMap<String, usize>, String> {
     let mut counts = BTreeMap::new();
     let mut pending = schema.array_paths();
-    for _ in 0..8 {
+    for _ in 0..MAX_DEPTH {
         if pending.is_empty() {
             break;
         }
@@ -193,8 +205,6 @@ pub(super) fn counts_for(
     }
 }
 
-/// Apply one `{"values": {...}}` body. Returns how many keys the caller asked
-/// to change; a missing key leaves the document as it was, `null` removes it.
 pub(super) fn load_schema(paths: &Paths, id: &str) -> Result<Option<ConfigSchema>, FormError> {
     let Some(version) = current_version(paths, id) else {
         return Ok(None);
@@ -486,6 +496,17 @@ fn unescape_double(raw: &str) -> Result<String, String> {
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+pub(crate) fn expanded_fields(value: Value) -> Vec<ConfigField> {
+    let schema = parse_schema(&serde_json::to_vec(&value).expect("json")).expect("schema");
+    let counts: BTreeMap<String, usize> = schema
+        .array_paths()
+        .into_iter()
+        .map(|path| (path, 4))
+        .collect();
+    schema.expand(&counts).expect("expand")
 }
 
 #[cfg(test)]

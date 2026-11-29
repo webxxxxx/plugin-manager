@@ -7,13 +7,13 @@ mod v2;
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
-use serde_json::{Map, Value};
+use serde_json::Value;
 
 use crate::kernel::failure::{Problem, ProblemError};
 use crate::manage::model::manifest::{FileData, Manifest};
 use util::{
-    is_false, optional_bool, optional_number, optional_string, optional_usize, required_string,
-    validate_key,
+    is_false, optional_bool, optional_number, optional_string, optional_usize, parse_options,
+    required_string, validate_key,
 };
 
 pub const MAX_SCHEMA_BYTES: usize = 64 * 1024; // 字段清单不需要跟着配置变大。
@@ -382,15 +382,23 @@ fn parse_field(
             return Err(format!("{context}.min must not exceed max"));
         }
     }
+    let min_length = optional_usize(object, "minLength", &context)?;
     let max_length = optional_usize(object, "maxLength", &context)?;
+    if (min_length.is_some() || max_length.is_some())
+        && !matches!(kind, FieldType::String | FieldType::Text)
+    {
+        return Err(format!(
+            "{context}.minLength/maxLength are only valid for string and text fields"
+        ));
+    }
     if let Some(max_length) = max_length {
-        if !matches!(kind, FieldType::String | FieldType::Text) {
-            return Err(format!(
-                "{context}.maxLength is only valid for string and text fields"
-            ));
-        }
         if max_length == 0 || max_length > 1024 * 1024 {
             return Err(format!("{context}.maxLength must be between 1 and 1048576"));
+        }
+    }
+    if let (Some(min), Some(max)) = (min_length, max_length) {
+        if min > max {
+            return Err(format!("{context}.minLength must not exceed maxLength"));
         }
     }
     let separator = optional_string(object, "separator", &context, 8)?;
@@ -425,7 +433,7 @@ fn parse_field(
         placeholder,
         min,
         max,
-        min_length: None,
+        min_length,
         max_length,
         min_items: None,
         max_items: None,
@@ -441,69 +449,6 @@ fn parse_field(
         field.default = normalized;
     }
     Ok(field)
-}
-
-pub(super) fn parse_options(
-    object: &Map<String, Value>,
-    context: &str,
-    kind: FieldType,
-) -> Result<Vec<ConfigOption>, String> {
-    let Some(value) = object.get("options") else {
-        if kind.accepts_options() {
-            return Err(format!(
-                "{context}.options is required for {} fields",
-                kind.code()
-            ));
-        }
-        return Ok(Vec::new());
-    };
-    if !kind.accepts_options() {
-        return Err(format!(
-            "{context}.options is only valid for enum and multi fields"
-        ));
-    }
-    let items = value
-        .as_array()
-        .ok_or_else(|| format!("{context}.options must be an array"))?;
-    if items.is_empty() || items.len() > MAX_OPTIONS {
-        return Err(format!(
-            "{context}.options must hold between 1 and {MAX_OPTIONS} items"
-        ));
-    }
-    let mut options = Vec::with_capacity(items.len());
-    let mut seen = BTreeSet::new();
-    for (index, item) in items.iter().enumerate() {
-        let option_context = format!("{context}.options[{index}]");
-        let (value, label) = match item {
-            Value::String(text) if !text.is_empty() && text.len() <= 128 => {
-                (text.clone(), text.clone())
-            }
-            Value::Object(entry) => {
-                let value = required_string(entry, "value", &option_context, 128)?;
-                let label = optional_string(entry, "label", &option_context, 128)?
-                    .unwrap_or_else(|| value.clone());
-                (value, label)
-            }
-            _ => {
-                return Err(format!(
-                    "{option_context} must be a non-empty string or an object with value/label"
-                ))
-            }
-        };
-        if value.is_empty() {
-            return Err(format!("{option_context}.value must not be empty"));
-        }
-        if value.chars().any(char::is_control) || label.chars().any(char::is_control) {
-            return Err(format!(
-                "{option_context} must not contain control characters"
-            ));
-        }
-        if !seen.insert(value.clone()) {
-            return Err(format!("{option_context}.value is duplicated: {value}"));
-        }
-        options.push(ConfigOption { value, label });
-    }
-    Ok(options)
 }
 
 /// Normalize one submitted/read value. `None` and `null` both mean "not set".
@@ -527,6 +472,11 @@ pub fn normalize_value(
             }
             if field.kind == FieldType::String && text.contains(['\n', '\r']) {
                 return Err(format!("{} must be a single line", field.key));
+            }
+            if let Some(min) = field.min_length {
+                if text.chars().count() < min {
+                    return Err(format!("{} must be at least {} characters", field.key, min));
+                }
             }
             if let Some(max) = field.max_length {
                 if text.chars().count() > max {
@@ -841,6 +791,21 @@ mod tests {
         );
         assert_eq!(normalize_value(field("name"), None), Ok(None));
         assert_eq!(normalize_value(field("name"), Some(&Value::Null)), Ok(None));
+    }
+
+    #[test]
+    fn enforces_min_length() {
+        let parsed = schema(json!({
+            "format": "json",
+            "fields": [{"key": "name", "type": "string", "minLength": 3}]
+        }))
+        .expect("schema");
+        let field = parsed.field("name").expect("field");
+        assert!(normalize_value(field, Some(&json!("ab"))).is_err());
+        assert_eq!(
+            normalize_value(field, Some(&json!("abc"))),
+            Ok(Some(Value::String("abc".to_string())))
+        );
     }
 
     #[test]

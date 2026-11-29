@@ -444,3 +444,135 @@ fn a_v2_nested_array_round_trips_without_dropping_unknown_siblings() {
     assert_eq!(value["inbounds"][0]["tls"]["alpn"][1], "h2");
     assert_eq!(value["outbounds"][0]["type"], "direct");
 }
+
+#[test]
+fn saving_one_field_does_not_require_unsubmitted_array_elements() {
+    let mut sandbox = Sandbox::new();
+    let key = SigningKey::from_bytes(&[56; 32]);
+    fs::write(
+        sandbox.trust.join("test.pub"),
+        pem_from_public(&key.verifying_key().to_bytes()),
+    )
+    .expect("trust key");
+    let schema = r#"{
+        "schema": 2,
+        "format": "json",
+        "fields": [
+            {"key": "name", "label": "名称", "type": "string"},
+            {"key": "provider", "label": "服务商", "type": "array", "minItems": 1,
+             "items": {"type": "object", "fields": [
+                 {"key": "zone", "label": "根域名", "type": "string", "required": true}
+             ]}}
+        ]
+    }"#;
+    let config = br#"{"name":"old","provider":[{}]}"#;
+    let package = schema_plugin_bundle(&key, "partial-demo", config, schema.as_bytes());
+    sandbox.start_daemon();
+    let address = sandbox.wait_for_http();
+    let installed = raw_request(
+        &address,
+        "POST",
+        "/api/v1/plugins",
+        "application/octet-stream",
+        &package,
+    );
+    assert_eq!(
+        installed.status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&installed.body)
+    );
+
+    let saved = raw_request(
+        &address,
+        "PUT",
+        "/api/v1/config/partial-demo/form",
+        "application/json",
+        br#"{"values":{"name":"new"}}"#,
+    );
+    assert_eq!(
+        saved.status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&saved.body)
+    );
+    let raw = raw_request(&address, "GET", "/api/v1/config/partial-demo", "", b"");
+    let value: serde_json::Value = serde_json::from_slice(&raw.body).expect("json");
+    assert_eq!(value["name"], "new");
+    assert_eq!(value["provider"], serde_json::json!([{}]));
+}
+
+#[test]
+fn a_toml_array_element_with_a_scalar_array_round_trips() {
+    let mut sandbox = Sandbox::new();
+    let key = SigningKey::from_bytes(&[57; 32]);
+    fs::write(
+        sandbox.trust.join("test.pub"),
+        pem_from_public(&key.verifying_key().to_bytes()),
+    )
+    .expect("trust key");
+    let schema = r#"{
+        "schema": 2,
+        "format": "toml",
+        "definitions": {
+            "Provider": {
+                "type": "object",
+                "fields": [
+                    {"key": "zone", "label": "根域名", "type": "string", "required": true},
+                    {"key": "records", "label": "记录", "type": "array",
+                     "items": {"type": "string"}}
+                ]
+            }
+        },
+        "fields": [
+            {"key": "provider", "label": "服务商", "type": "array", "minItems": 1,
+             "items": {"ref": "Provider"}}
+        ]
+    }"#;
+    let config = b"[[provider]]\nzone = \"a.example\"\nrecords = [\"@\", \"home\"]\n";
+    let package = schema_plugin_bundle(&key, "records-demo", config, schema.as_bytes());
+    sandbox.start_daemon();
+    let address = sandbox.wait_for_http();
+    let installed = raw_request(
+        &address,
+        "POST",
+        "/api/v1/plugins",
+        "application/octet-stream",
+        &package,
+    );
+    assert_eq!(
+        installed.status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&installed.body)
+    );
+
+    let form = raw_request(&address, "GET", "/api/v1/config/records-demo/form", "", b"");
+    assert_eq!(form.status, 200, "{}", String::from_utf8_lossy(&form.body));
+    let body = json_body(&form);
+    assert_eq!(body["available"], true);
+    assert_eq!(
+        body["values"]["provider"][0]["records"],
+        serde_json::json!(["@", "home"])
+    );
+
+    let saved = raw_request(
+        &address,
+        "PUT",
+        "/api/v1/config/records-demo/form",
+        "application/json",
+        br#"{"values":{"provider":[{"zone":"b.example","records":["x"]},{"zone":"c.example","records":[]}]}}"#,
+    );
+    assert_eq!(
+        saved.status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&saved.body)
+    );
+    let raw = raw_request(&address, "GET", "/api/v1/config/records-demo", "", b"");
+    let text = String::from_utf8_lossy(&raw.body);
+    assert_eq!(text.matches("[[provider]]").count(), 2, "{text}");
+    assert!(text.contains("zone = \"b.example\""), "{text}");
+    assert!(text.contains("records = [\"x\"]"), "{text}");
+    assert!(text.contains("zone = \"c.example\""), "{text}");
+}

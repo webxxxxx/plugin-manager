@@ -1417,10 +1417,6 @@ function configPathText(path) {
   return path.map(function (segment) { return String(segment); }).join('.');
 }
 
-function configIssueKey(key) {
-  return String(key).replace(/\[(\d+)\]/g, '.$1');
-}
-
 function configEmpty(value) {
   return value === null || value === undefined || value === '' ||
     (Array.isArray(value) && value.length === 0);
@@ -1684,7 +1680,26 @@ function configArrayBlock(field, path, arrayPaths, readers, state, rerender) {
       const name = document.createElement('span');
       name.className = 'config-field-name';
       name.textContent = configItemTitle(field, element, index);
+      const up = button('上移', 'ghost', function () {
+        if (state.flush) state.flush();
+        const item = elements.splice(index, 1)[0];
+        elements.splice(index - 1, 0, item);
+        configSetAt(state.values, path, elements);
+        state.arrayDirty.add(key);
+        rerender();
+      });
+      if (index > 0) head.appendChild(up);
+      const down = button('下移', 'ghost', function () {
+        if (state.flush) state.flush();
+        const item = elements.splice(index, 1)[0];
+        elements.splice(index + 1, 0, item);
+        configSetAt(state.values, path, elements);
+        state.arrayDirty.add(key);
+        rerender();
+      });
+      if (index < elements.length - 1) head.appendChild(down);
       const remove = button('删除', 'ghost', function () {
+        if (state.flush) state.flush();
         elements.splice(index, 1);
         configSetAt(state.values, path, elements);
         state.arrayDirty.add(key);
@@ -1697,6 +1712,7 @@ function configArrayBlock(field, path, arrayPaths, readers, state, rerender) {
       wrap.appendChild(card);
     });
     const add = button('添加一项', 'ghost', function () {
+      if (state.flush) state.flush();
       elements.push({});
       configSetAt(state.values, path, elements);
       state.arrayDirty.add(key);
@@ -1734,7 +1750,8 @@ function configRenderFields(container, fields, basePath, readers, state, rerende
       container.appendChild(heading);
     }
     lastGroup = group;
-    container.appendChild(configFieldRow(field, configValueAt(state.values, path), path, arrayPaths, readers, state));
+    const leafArrays = field.type === 'array' ? arrayPaths.concat([path]) : arrayPaths;
+    container.appendChild(configFieldRow(field, configValueAt(state.values, path), path, leafArrays, readers, state));
   });
 }
 
@@ -1762,6 +1779,13 @@ function showConfigFormModal(id, data) {
     arrayFields: {}
   };
   const readers = [];
+  function flushReaders() {
+    readers.forEach(function (reader) {
+      if (!reader.dirty || !reader.field.editable) return;
+      configSetAt(state.values, reader.path, reader.read());
+    });
+  }
+  state.flush = flushReaders;
   const body = document.createElement('div');
   body.className = 'sheet-body';
   const card = document.createElement('div');
@@ -1832,7 +1856,7 @@ function showConfigFormModal(id, data) {
       configSetAt(values, path, list);
     });
     readers.forEach(function (reader) {
-      if (!reader.dirty || reader.inArray || reader.field.type === 'array') return;
+      if (!reader.dirty || !reader.field.editable || reader.inArray || reader.field.type === 'array') return;
       configSetAt(values, reader.path, reader.read());
     });
     if (first) {
@@ -1854,7 +1878,7 @@ function showConfigFormModal(id, data) {
         const refusal = body.error || {};
         if (Array.isArray(refusal.fields)) {
           refusal.fields.forEach(function (issue) {
-            const wanted = configIssueKey(issue.key);
+            const wanted = String(issue.key);
             const reader = readers.find(function (candidate) {
               return configPathText(candidate.path) === wanted;
             });

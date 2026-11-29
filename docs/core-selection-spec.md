@@ -408,7 +408,7 @@ JSON，`schema: 1`（唯一版本；旧线的 1/2/3 分级已合并，见 §1.8 
   ```
   `type` 决定控件：`string` 文本框、`text` 多行文本、`enum` 下拉、`multi` 复选框组、`bool` 开关、`integer` / `number` 数字框、`object` 成节、`array` 卡片列表。约束：`required`（只对标量）、`minLength` / `maxLength`、`min` / `max`、`minItems` / `maxItems`；`required` 与 `minItems` 正交。`default` 只用于必填判断和占位提示，不物化到配置文件。`group` 只影响标量分节，`secret` 让控制台用密码框并在只读时打码；数组用 `titleKey`（元素内标量作标题）和 `itemLabel`（支持 `{index}`）。引用只允许 DAG，成环在解析时报错。
 - **v1 仍可读**：扁平点路径机械归一化成树（`a.b` → object，`a.0.b` → 对象数组，下标必须连续、元素形状一致）。
-- **格式能力在解析期校验**：`json` / `yaml` / `toml` 支持 object/array；`ini` 只允许一层 `[section]`、不能有数组；`text` 只允许标量。写回保留注释、未知行/表与 CRLF；YAML 序列、非 JSON 的嵌套数组、TOML 内联表/多行数组、INI 重复键，以及任何解析失败，都返回 `available: false` 回退原文编辑器，不猜着重建。
+- **格式能力在解析期校验**：`json` / `toml` 支持 object/array；`yaml` 支持 object 和标量（序列会回退原文）；`ini` 只允许一层 `[section]`、不能有数组；`text` 只允许标量。写回保留注释、未知行/表与 CRLF；YAML 序列、非 JSON 的嵌套数组、TOML 内联表/多行数组、INI 重复键，以及任何解析失败，都返回 `available: false` 回退原文编辑器，不猜着重建。
 - **数组元素个数来自配置本身**：适配器先数（JSON 数组长度、TOML `[[array]]` 块），表单按实际长度展开；元素内部的嵌套数组反复发现，直到稳定。上限 256 元素 / 512 展开字段。
 - **表单端点**：`GET /api/v1/config/{id}/form` 返回 `{available, reason?, format, schema, values, raw}`；`values` 是嵌套对象；`PUT` 接受嵌套补丁（也兼容旧的扁平点路径），`null` 表示删除该键，对象数组整组替换。`available: false` 时控制台自动切回原文。原文 `GET/PUT /api/v1/config/{id}`、`svc editconfig` 与 `.spkb` 导出导入的行为不变。
 - 权限与写路径不变：表单 PUT 与原文 PUT 共用同一把 `config.lock`，校验失败返回 400（字段错误在 `error.fields`），`configCheck` 失败返回 409，活动配置仍保留 last-good。

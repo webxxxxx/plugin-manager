@@ -277,17 +277,10 @@ fn remove_path(root: &mut Value, key: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::manage::model::config_schema::parse_schema;
     use serde_json::json;
 
     fn fields(value: Value) -> Vec<ConfigField> {
-        let schema = parse_schema(&serde_json::to_vec(&value).expect("json")).expect("schema");
-        let counts: BTreeMap<String, usize> = schema
-            .array_paths()
-            .into_iter()
-            .map(|path| (path, 4))
-            .collect();
-        schema.expand(&counts).expect("expand")
+        super::super::expanded_fields(value)
     }
 
     #[test]
@@ -342,17 +335,6 @@ mod tests {
 
     #[test]
     fn replaces_an_array_as_a_whole() {
-        let schema = parse_schema(
-            &serde_json::to_vec(&json!({
-                "format": "json",
-                "fields": [
-                    {"key": "inbounds.0.listen_port", "type": "integer"}
-                ]
-            }))
-            .expect("json"),
-        )
-        .expect("schema");
-        let node = schema.array_node("inbounds").expect("array");
         let next = replace_array(
             r#"{"log":{"level":"info"},"inbounds":[{"listen_port":1},{"listen_port":2}]}"#,
             "inbounds",
@@ -363,7 +345,6 @@ mod tests {
         assert_eq!(value["inbounds"].as_array().expect("array").len(), 1);
         assert_eq!(value["inbounds"][0]["listen_port"], json!(3));
         assert_eq!(value["log"]["level"], json!("info"));
-        let _ = node;
     }
 
     #[test]

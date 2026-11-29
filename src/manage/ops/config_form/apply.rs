@@ -17,6 +17,8 @@ use crate::manage::model::layout::active_config;
 use crate::manage::ops::config::replace_config;
 use crate::platform::paths::Paths;
 
+/// Apply one `{"values": {...}}` body. Returns how many keys the caller asked
+/// to change; a missing key leaves the document as it was, `null` removes it.
 pub fn apply_form(paths: &Paths, id: &str, body: &[u8]) -> Result<usize, FormError> {
     let schema = match load_schema(paths, id) {
         Ok(Some(schema)) => schema,
@@ -138,14 +140,17 @@ pub fn apply_form(paths: &Paths, id: &str, body: &[u8]) -> Result<usize, FormErr
             }
         }
     }
-    for field in &all_fields {
+    for key in changes.keys() {
+        let Some(field) = all_fields.iter().find(|field| field.key == *key) else {
+            continue;
+        };
         if !field.required {
             continue;
         }
-        let value = effective_value(field, merged.get(&field.key));
+        let value = effective_value(field, merged.get(key));
         if !required_satisfied(field, value) {
             issues.push(issue(
-                &field.key,
+                key,
                 "required",
                 "必填字段不能为空（也没有可用的默认值）",
             ));
@@ -210,7 +215,7 @@ fn validate_array(
     }
     let mut out = Vec::new();
     for (index, element) in array.iter().enumerate() {
-        let element_path = format!("{prefix}[{index}]");
+        let element_path = format!("{prefix}.{index}");
         let Some(object) = element.as_object() else {
             issues.push(issue(&element_path, "type", "数组元素必须是对象"));
             continue;

@@ -16,11 +16,14 @@ pub(super) fn replace_array(
         .items
         .as_deref()
         .ok_or_else(|| format!("数组 {path} 缺少 items 模板"))?;
-    if items
-        .fields
-        .iter()
-        .any(|field| field.kind == FieldType::Object || field.kind == FieldType::Array)
-    {
+    if items.fields.iter().any(|field| {
+        field.kind == FieldType::Object
+            || (field.kind == FieldType::Array
+                && field
+                    .items
+                    .as_deref()
+                    .is_some_and(|item| item.kind == FieldType::Object))
+    }) {
         return Err(format!(
             "字段 {path} 的元素里有嵌套结构，TOML 整组替换暂不支持"
         ));

@@ -428,9 +428,25 @@ fn parse_field(field: &ConfigField, raw: &str) -> Result<Option<Value>, String> 
             "字段 {} 是多行文本，不能放在 TOML 单行值里",
             field.key
         )),
-        FieldType::Object | FieldType::Array => {
-            Err(format!("字段 {} 的类型需要 schema v2 表单", field.key))
+        FieldType::Array => {
+            let items = field
+                .items
+                .as_deref()
+                .ok_or_else(|| format!("字段 {} 的数组缺少 items", field.key))?;
+            if !matches!(items.kind, FieldType::String | FieldType::Enum) {
+                return Err(format!(
+                    "字段 {} 的数组元素类型暂不支持 TOML 表单",
+                    field.key
+                ));
+            }
+            Ok(Some(Value::Array(
+                parse_array(field, raw)?
+                    .into_iter()
+                    .map(Value::String)
+                    .collect(),
+            )))
         }
+        FieldType::Object => Err(format!("字段 {} 是对象，不能当作 TOML 标量", field.key)),
         FieldType::Bool => match raw {
             "true" => Ok(Some(Value::Bool(true))),
             "false" => Ok(Some(Value::Bool(false))),
@@ -529,9 +545,31 @@ pub(super) fn format_field(field: &ConfigField, value: &Value) -> Result<String,
             "字段 {} 是多行文本，不能放在 TOML 单行值里",
             field.key
         )),
-        FieldType::Object | FieldType::Array => {
-            Err(format!("字段 {} 的类型需要 schema v2 表单", field.key))
+        FieldType::Array => {
+            let items = field
+                .items
+                .as_deref()
+                .ok_or_else(|| format!("字段 {} 的数组缺少 items", field.key))?;
+            if !matches!(items.kind, FieldType::String | FieldType::Enum) {
+                return Err(format!(
+                    "字段 {} 的数组元素类型暂不支持 TOML 表单",
+                    field.key
+                ));
+            }
+            let items = value
+                .as_array()
+                .ok_or_else(|| format!("字段 {} 必须是数组", field.key))?;
+            let parts = items
+                .iter()
+                .map(|item| {
+                    item.as_str()
+                        .map(quote_toml)
+                        .ok_or_else(|| format!("字段 {} 的数组元素必须是字符串", field.key))
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(format!("[{}]", parts.join(", ")))
         }
+        FieldType::Object => Err(format!("字段 {} 是对象，不能当作 TOML 标量", field.key)),
         FieldType::Bool => value
             .as_bool()
             .map(|value| if value { "true" } else { "false" }.to_string())
@@ -618,13 +656,7 @@ mod tests {
     use serde_json::json;
 
     fn fields(value: Value) -> Vec<ConfigField> {
-        let schema = parse_schema(&serde_json::to_vec(&value).expect("json")).expect("schema");
-        let counts: BTreeMap<String, usize> = schema
-            .array_paths()
-            .into_iter()
-            .map(|path| (path, 4))
-            .collect();
-        schema.expand(&counts).expect("expand")
+        super::super::expanded_fields(value)
     }
 
     const TEMPLATE: &str = "# head\n[scheduler]\ncron = \"0 */5 * * * *\" # keep\n\n\
@@ -683,6 +715,39 @@ mod tests {
             "{next}"
         );
         assert!(next.contains("priority = 1\n"), "{next}");
+    }
+
+    #[test]
+    fn replaces_an_array_whose_element_has_a_scalar_array() {
+        let schema = parse_schema(
+            &serde_json::to_vec(&json!({
+                "schema": 2,
+                "format": "toml",
+                "fields": [{
+                    "key": "provider", "type": "array", "minItems": 1,
+                    "items": {"type": "object", "fields": [
+                        {"key": "zone", "type": "string"},
+                        {"key": "records", "type": "array", "items": {"type": "string"}}
+                    ]}
+                }]
+            }))
+            .expect("json"),
+        )
+        .expect("schema");
+        let node = schema.array_node("provider").expect("array");
+        let next = replace_array(
+            TEMPLATE,
+            "provider",
+            &[json!({"zone": "example.com", "records": ["@", "home"]})],
+            node,
+        )
+        .expect("replace");
+        assert!(
+            next.contains("[[provider]]\nzone = \"example.com\"\n"),
+            "{next}"
+        );
+        assert!(next.contains("records = [\"@\", \"home\"]\n"), "{next}");
+        assert!(next.contains("# head\n[scheduler]"), "{next}");
     }
 
     #[test]

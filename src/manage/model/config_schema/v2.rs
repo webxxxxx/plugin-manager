@@ -362,9 +362,6 @@ impl Resolver<'_> {
             return Err(format!("{context}.fields is only valid for objects"));
         }
         if let Some(text) = optional_string(object, "itemLabel", context, 128)? {
-            if !text.contains("{index}") {
-                return Err(format!("{context}.itemLabel must contain {{index}}"));
-            }
             field.item_label = Some(text);
         }
         if let Some(title_key) = optional_string(object, "titleKey", context, 64)? {
@@ -589,6 +586,20 @@ mod tests {
                 .expect_err("bad schema");
             assert!(error.contains(needle), "{format}: {error}");
         }
+    }
+
+    #[test]
+    fn item_label_does_not_require_an_index_placeholder() {
+        let schema = parse(json!({
+            "schema": 2,
+            "format": "json",
+            "fields": [{
+                "key": "provider", "type": "array", "itemLabel": "服务商",
+                "items": {"type": "object", "fields": [{"key": "zone", "type": "string"}]}
+            }]
+        }))
+        .expect("schema");
+        assert_eq!(schema.fields[0].item_label.as_deref(), Some("服务商"));
     }
 
     #[test]
