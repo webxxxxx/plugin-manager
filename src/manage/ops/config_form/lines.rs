@@ -7,6 +7,14 @@ use serde_json::Value;
 use super::{
     comment_start, join_lines, newline_of, parse_scalar, quote_if_needed, split_lines, Line,
 };
+pub(super) fn counts(_text: &str, paths: &[String]) -> Result<BTreeMap<String, usize>, String> {
+    if paths.is_empty() {
+        Ok(BTreeMap::new())
+    } else {
+        Err("INI/text 格式的数组字段暂不支持表单编辑，请用原文编辑器".to_string())
+    }
+}
+
 use crate::manage::model::config_schema::{parse_bool, ConfigField, ConfigFormat, FieldType};
 
 struct Doc {
@@ -381,11 +389,11 @@ mod tests {
     use serde_json::json;
 
     fn schema(format: &str, fields: Value) -> Vec<ConfigField> {
-        parse_schema(
+        let schema = parse_schema(
             &serde_json::to_vec(&json!({"format": format, "fields": fields})).expect("json"),
         )
-        .expect("schema")
-        .fields
+        .expect("schema");
+        schema.expand(&BTreeMap::new()).expect("expand")
     }
 
     #[test]

@@ -30,6 +30,15 @@ struct Doc {
     lines: Vec<Line>,
     sections: BTreeMap<String, Section>,
     entries: BTreeMap<String, Entry>,
+    arrays: BTreeMap<String, usize>,
+}
+
+pub(super) fn counts(text: &str, paths: &[String]) -> Result<BTreeMap<String, usize>, String> {
+    let doc = Doc::parse(text)?;
+    Ok(paths
+        .iter()
+        .filter_map(|path| doc.arrays.get(path).map(|count| (path.clone(), *count)))
+        .collect())
 }
 
 impl Doc {
@@ -98,6 +107,7 @@ impl Doc {
             lines,
             sections,
             entries,
+            arrays: array_counts,
         })
     }
 
@@ -607,9 +617,13 @@ mod tests {
     use serde_json::json;
 
     fn fields(value: Value) -> Vec<ConfigField> {
-        parse_schema(&serde_json::to_vec(&value).expect("json"))
-            .expect("schema")
-            .fields
+        let schema = parse_schema(&serde_json::to_vec(&value).expect("json")).expect("schema");
+        let counts: BTreeMap<String, usize> = schema
+            .array_paths()
+            .into_iter()
+            .map(|path| (path, 4))
+            .collect();
+        schema.expand(&counts).expect("expand")
     }
 
     const TEMPLATE: &str = "# head\n[scheduler]\ncron = \"0 */5 * * * *\" # keep\n\n\
@@ -623,8 +637,11 @@ mod tests {
             "fields": [
                 {"key": "scheduler.cron", "type": "string"},
                 {"key": "detect.0.url", "type": "string"},
+                {"key": "detect.0.priority", "type": "integer"},
+                {"key": "detect.1.url", "type": "string"},
                 {"key": "detect.1.priority", "type": "integer"},
-                {"key": "detect.2.url", "type": "string"}
+                {"key": "detect.2.url", "type": "string"},
+                {"key": "detect.2.priority", "type": "integer"}
             ]
         }));
         let values = read(TEMPLATE, &fields).expect("read");

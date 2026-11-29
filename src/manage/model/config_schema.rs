@@ -1,9 +1,10 @@
 //! 插件配置的 schema：字段元数据、格式声明与值校验；解析不了就回退原文，不替代 configCheck。
 
+mod tree;
 mod util;
 mod v2;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -20,6 +21,7 @@ pub const MAX_FIELDS: usize = 256;
 pub const MAX_OPTIONS: usize = 256;
 pub const MAX_DEFINITIONS: usize = 64;
 pub const MAX_DEPTH: usize = 8;
+pub const MAX_ITEMS: usize = 256;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -169,16 +171,33 @@ pub struct ConfigSchema {
 }
 
 impl ConfigSchema {
+    /// 按配置文件里的实际数组长度展开成扁平字段路径。
     #[cfg_attr(not(feature = "http"), allow(dead_code))]
-    pub fn field(&self, key: &str) -> Option<&ConfigField> {
-        self.fields.iter().find(|field| field.key == key)
+    pub fn expand(&self, counts: &BTreeMap<String, usize>) -> Result<Vec<ConfigField>, String> {
+        tree::expand(&self.fields, counts)
     }
 
-    /// The field a submitted key names, including the typo case: the caller
-    /// needs to answer 400 for a key the schema does not know.
+    /// 扁平字段值还原成嵌套对象，供表单 API 返回。
     #[cfg_attr(not(feature = "http"), allow(dead_code))]
-    pub fn known_field(&self, key: &str) -> Option<&ConfigField> {
-        self.field(key)
+    pub fn unflatten(values: &BTreeMap<String, Value>) -> Value {
+        tree::unflatten(values)
+    }
+
+    /// 按扁平路径找叶子模板；`provider.3.zone` 这种还没出现在配置里的下标也能匹配。
+    #[cfg_attr(not(feature = "http"), allow(dead_code))]
+    pub fn leaf_field(&self, key: &str) -> Option<ConfigField> {
+        tree::leaf_field(&self.fields, key)
+    }
+
+    /// 需要按文档实例计数的数组路径。
+    #[cfg_attr(not(feature = "http"), allow(dead_code))]
+    pub fn array_paths(&self) -> Vec<String> {
+        tree::array_paths(&self.fields)
+    }
+
+    #[cfg(test)]
+    pub fn field(&self, key: &str) -> Option<&ConfigField> {
+        self.fields.iter().find(|field| field.key == key)
     }
 }
 
@@ -276,6 +295,7 @@ pub fn parse_schema(bytes: &[u8]) -> Result<ConfigSchema, String> {
         let field = parse_field(item, index, format, &mut seen)?;
         fields.push(field);
     }
+    let fields = tree::normalize_v1(fields, format)?;
     Ok(ConfigSchema {
         schema,
         format,
@@ -705,9 +725,12 @@ mod tests {
         }))
         .expect("schema");
         assert_eq!(parsed.format, ConfigFormat::Toml);
-        assert_eq!(parsed.fields[0].group.as_deref(), Some("服务商"));
-        assert!(parsed.fields[0].secret);
-        assert!(!parsed.fields[1].secret);
+        let provider = &parsed.fields[0];
+        assert_eq!(provider.kind, FieldType::Array);
+        let items = provider.items.as_deref().expect("items");
+        assert_eq!(items.fields[0].group.as_deref(), Some("服务商"));
+        assert!(items.fields[0].secret);
+        assert!(!items.fields[1].secret);
         let error = schema(json!({
             "format": "json",
             "fields": [{"key": "flag", "type": "bool", "secret": true}]

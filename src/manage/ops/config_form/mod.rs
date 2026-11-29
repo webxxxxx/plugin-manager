@@ -32,7 +32,7 @@ pub struct FormView {
     pub available: bool,
     pub reason: Option<String>,
     pub schema: ConfigSchema,
-    pub values: BTreeMap<String, Value>,
+    pub values: Value,
     pub raw: String,
 }
 
@@ -92,13 +92,11 @@ pub fn read_form(paths: &Paths, id: &str) -> Result<FormView, FormError> {
                 Err(FormError::Schema(reason)) => return Err(FormError::Schema(reason)),
                 Err(error) => return Err(error),
             };
-            return Ok(FormView {
-                available: false,
-                reason: Some("配置文件不是 UTF-8，只能用原文编辑器".to_string()),
+            return Ok(unavailable(
                 schema,
-                values: BTreeMap::new(),
-                raw: String::from_utf8_lossy(&fs::read(path).unwrap_or_default()).into_owned(),
-            });
+                String::from_utf8_lossy(&fs::read(path).unwrap_or_default()).into_owned(),
+                "配置文件不是 UTF-8，只能用原文编辑器",
+            ));
         }
     };
     let schema = match load_schema(paths, id) {
@@ -111,31 +109,54 @@ pub fn read_form(paths: &Paths, id: &str) -> Result<FormView, FormError> {
                 title: None,
                 fields: Vec::new(),
             };
-            return Ok(FormView {
-                available: false,
-                reason: Some(format!("配置 schema 不可用：{reason}")),
-                schema: fallback,
-                values: BTreeMap::new(),
-                raw: text,
-            });
+            return Ok(unavailable(
+                fallback,
+                text,
+                &format!("配置 schema 不可用：{reason}"),
+            ));
         }
         Err(error) => return Err(error),
     };
-    match read_values(schema.format, &text, &schema.fields) {
+    let counts = match counts_for(schema.format, &text, &schema.array_paths()) {
+        Ok(counts) => counts,
+        Err(reason) => return Ok(unavailable(schema, text, &reason)),
+    };
+    let fields = match schema.expand(&counts) {
+        Ok(fields) => fields,
+        Err(reason) => return Ok(unavailable(schema, text, &reason)),
+    };
+    match read_values(schema.format, &text, &fields) {
         Ok(values) => Ok(FormView {
             available: true,
             reason: None,
             schema,
-            values,
+            values: ConfigSchema::unflatten(&values),
             raw: text,
         }),
-        Err(reason) => Ok(FormView {
-            available: false,
-            reason: Some(reason),
-            schema,
-            values: BTreeMap::new(),
-            raw: text,
-        }),
+        Err(reason) => Ok(unavailable(schema, text, &reason)),
+    }
+}
+
+fn unavailable(schema: ConfigSchema, raw: String, reason: &str) -> FormView {
+    FormView {
+        available: false,
+        reason: Some(reason.to_string()),
+        schema,
+        values: Value::Object(Default::default()),
+        raw,
+    }
+}
+
+fn counts_for(
+    format: ConfigFormat,
+    text: &str,
+    paths: &[String],
+) -> Result<BTreeMap<String, usize>, String> {
+    match format {
+        ConfigFormat::Json => json::counts(text, paths),
+        ConfigFormat::Ini | ConfigFormat::Text => lines::counts(text, paths),
+        ConfigFormat::Yaml => yaml::counts(text, paths),
+        ConfigFormat::Toml => toml::counts(text, paths),
     }
 }
 
@@ -162,22 +183,56 @@ pub fn apply_form(paths: &Paths, id: &str, body: &[u8]) -> Result<usize, FormErr
         .and_then(Value::as_object)
         .ok_or_else(|| bad("请求体必须包含 values 对象"))?;
 
+    let counts = counts_for(schema.format, &text, &schema.array_paths()).map_err(|reason| {
+        bad(&format!(
+            "当前配置无法按 schema 解析，请先用原文编辑器修正：{reason}"
+        ))
+    })?;
+    let fields = schema.expand(&counts).map_err(|reason| bad(&reason))?;
+    let patch = Value::Object(values.clone());
+    let legacy = values.keys().any(|key| key.contains('.'));
+
     let mut changes: BTreeMap<String, Option<Value>> = BTreeMap::new();
     let mut issues = Vec::new();
-    for (key, value) in values {
-        let Some(field) = schema.known_field(key) else {
-            issues.push(issue(key, "unknown", "schema 里没有这个字段"));
-            continue;
-        };
-        if !field.editable {
-            issues.push(issue(key, "editable", "这个字段在控制台不可修改"));
-            continue;
-        }
-        match normalize_value(field, Some(value)) {
-            Ok(normalized) => {
-                changes.insert(key.clone(), clear_empty(field, normalized));
+    let mut extras: Vec<ConfigField> = Vec::new();
+    if legacy {
+        for (key, value) in values {
+            let field = fields
+                .iter()
+                .find(|field| field.key == *key)
+                .cloned()
+                .or_else(|| schema.leaf_field(key));
+            let Some(field) = field else {
+                issues.push(issue(key, "unknown", "schema 里没有这个字段"));
+                continue;
+            };
+            if !fields.iter().any(|known| known.key == field.key) {
+                extras.push(field.clone());
             }
-            Err(message) => issues.push(issue(key, "type", &message)),
+            collect_change(&field, Some(value), &mut changes, &mut issues);
+        }
+    } else {
+        for field in &fields {
+            if let Some(value) = value_at(&patch, &field.key) {
+                collect_change(field, Some(value), &mut changes, &mut issues);
+            }
+        }
+        let mut paths = Vec::new();
+        patch_paths(&patch, "", &mut paths);
+        for path in paths {
+            if fields.iter().any(|field| field.key == path) {
+                continue;
+            }
+            match schema.leaf_field(&path) {
+                Some(field) => extras.push(field),
+                None => issues.push(issue(&path, "unknown", "schema 里没有这个字段")),
+            }
+        }
+    }
+    let mut all_fields = fields.clone();
+    for field in &extras {
+        if !all_fields.iter().any(|known| known.key == field.key) {
+            all_fields.push(field.clone());
         }
     }
     if !issues.is_empty() {
@@ -190,12 +245,11 @@ pub fn apply_form(paths: &Paths, id: &str, body: &[u8]) -> Result<usize, FormErr
         return Ok(0);
     }
 
-    let current = read_values(schema.format, &text, &schema.fields).map_err(|reason| {
-        FormError::BadRequest {
+    let current =
+        read_values(schema.format, &text, &all_fields).map_err(|reason| FormError::BadRequest {
             message: format!("当前配置无法按 schema 解析，请先用原文编辑器修正：{reason}"),
             fields: Vec::new(),
-        }
-    })?;
+        })?;
     let mut merged = current;
     for (key, value) in &changes {
         match value {
@@ -207,7 +261,7 @@ pub fn apply_form(paths: &Paths, id: &str, body: &[u8]) -> Result<usize, FormErr
             }
         }
     }
-    for field in &schema.fields {
+    for field in &all_fields {
         if !field.required {
             continue;
         }
@@ -227,10 +281,60 @@ pub fn apply_form(paths: &Paths, id: &str, body: &[u8]) -> Result<usize, FormErr
         });
     }
 
-    let next = write_values(schema.format, &text, &schema.fields, &changes)
+    let next = write_values(schema.format, &text, &all_fields, &changes)
         .map_err(|reason| bad(&format!("写回配置失败：{reason}")))?;
     replace_config(paths, id, next.as_bytes(), true)?;
     Ok(changes.len())
+}
+
+fn collect_change(
+    field: &ConfigField,
+    value: Option<&Value>,
+    changes: &mut BTreeMap<String, Option<Value>>,
+    issues: &mut Vec<FieldIssue>,
+) {
+    if !field.editable {
+        issues.push(issue(&field.key, "editable", "这个字段在控制台不可修改"));
+        return;
+    }
+    match normalize_value(field, value) {
+        Ok(normalized) => {
+            changes.insert(field.key.clone(), clear_empty(field, normalized));
+        }
+        Err(message) => issues.push(issue(&field.key, "type", &message)),
+    }
+}
+
+fn value_at<'a>(value: &'a Value, path: &str) -> Option<&'a Value> {
+    let mut current = value;
+    for segment in path.split('.') {
+        current = match segment.parse::<usize>() {
+            Ok(index) => current.as_array()?.get(index)?,
+            Err(_) => current.as_object()?.get(segment)?,
+        };
+    }
+    Some(current)
+}
+
+fn patch_paths(value: &Value, prefix: &str, out: &mut Vec<String>) {
+    match value {
+        Value::Object(map) => {
+            for (key, child) in map {
+                let path = if prefix.is_empty() {
+                    key.clone()
+                } else {
+                    format!("{prefix}.{key}")
+                };
+                patch_paths(child, &path, out);
+            }
+        }
+        Value::Array(items) => {
+            for (index, child) in items.iter().enumerate() {
+                patch_paths(child, &format!("{prefix}.{index}"), out);
+            }
+        }
+        _ => out.push(prefix.to_string()),
+    }
 }
 
 fn clear_empty(field: &ConfigField, value: Option<Value>) -> Option<Value> {
@@ -601,7 +705,7 @@ mod tests {
         assert_eq!(view.schema.format, ConfigFormat::Json);
         assert_eq!(view.values["bind"], json!("old"));
         assert_eq!(view.values["flag"], json!(false));
-        assert!(!view.values.contains_key("mode"));
+        assert!(view.values.get("mode").is_none());
 
         apply_form(
             paths(),

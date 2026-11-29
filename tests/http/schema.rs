@@ -190,8 +190,8 @@ url = "https://ipinfo.io/ip"
     let body = json_body(&form);
     assert_eq!(body["available"], true);
     assert_eq!(body["format"], "toml");
-    assert_eq!(body["values"]["scheduler.cron"], "0 */5 * * * *");
-    assert_eq!(body["values"]["detect.0.url"], "https://ipinfo.io/ip");
+    assert_eq!(body["values"]["scheduler"]["cron"], "0 */5 * * * *");
+    assert_eq!(body["values"]["detect"][0]["url"], "https://ipinfo.io/ip");
 
     let saved = raw_request(
         &address,

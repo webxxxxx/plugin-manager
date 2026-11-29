@@ -10,6 +10,14 @@ use serde_json::Value;
 use super::{
     comment_start, join_lines, newline_of, parse_scalar, quote_if_needed, split_lines, Line,
 };
+pub(super) fn counts(_text: &str, paths: &[String]) -> Result<BTreeMap<String, usize>, String> {
+    if paths.is_empty() {
+        Ok(BTreeMap::new())
+    } else {
+        Err("YAML 格式的数组字段暂不支持表单编辑，请用原文编辑器".to_string())
+    }
+}
+
 use crate::manage::model::config_schema::{parse_bool, ConfigField, FieldType};
 
 #[derive(Debug, Clone)]
@@ -513,9 +521,13 @@ mod tests {
     use serde_json::json;
 
     fn fields(value: Value) -> Vec<ConfigField> {
-        parse_schema(&serde_json::to_vec(&value).expect("json"))
-            .expect("schema")
-            .fields
+        let schema = parse_schema(&serde_json::to_vec(&value).expect("json")).expect("schema");
+        let counts: BTreeMap<String, usize> = schema
+            .array_paths()
+            .into_iter()
+            .map(|path| (path, 4))
+            .collect();
+        schema.expand(&counts).expect("expand")
     }
 
     #[test]
