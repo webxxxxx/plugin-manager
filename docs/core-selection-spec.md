@@ -384,7 +384,7 @@ JSON，`schema: 1`（唯一版本；旧线的 1/2/3 分级已合并，见 §1.8 
   - `export --config-only`：原样活动副本，默认 `<id>-<version>.config`，0600。
   - `export`：`.spkb` 备份容器（ustar）：`backup.json`（首条目）`{schema:1,id,version,exportedAt,configSha256}` + `plugin.spk`（从已安装版本重建的签名包）+ `config`；容器不签名，导入验内层签名（`allow_insecure_install` 开启时允许内层未签名/未验签）。同一个开关也允许导出：未签名安装的版本导出为不带 `signature.json` 的 `.spk` / 内层 `plugin.spk`；开关关闭时仍拒绝导出。
   - `import <file>`：tar 首条目 `backup.json` → `.spkb`；`manifest.json` → `.spk`；其它 → 裸配置，必须 `--config <id>`。id 不符拒绝；版本不同警告；`--no-config` 跳过；`--force` 只跳过同版本检查，不跳签名。
-- 配置上限 1 MiB。配置格式仍由插件决定（JSON / INI / YAML / 纯文本）；没有 schema 时 svcd 完全按旧行为处理：不解析、不合并、只做 `configCheck` 和 last-good。
+- 配置上限 1 MiB。配置格式仍由插件决定（JSON / INI / YAML / TOML / 纯文本）；没有 schema 时 svcd 完全按旧行为处理：不解析、不合并、只做 `configCheck` 和 last-good。
 - **可选 schema**：包内 `config.schema.json`（或 manifest `configSchema`）声明表单字段，和模板一起签名、一起安装校验。schema v1：
   ```json
   {
@@ -405,16 +405,17 @@ JSON，`schema: 1`（唯一版本；旧线的 1/2/3 分级已合并，见 §1.8 
       {"key": "mode", "type": "enum", "options": ["fast", "safe"]},
       {"key": "tags", "type": "multi", "options": ["a", "b"], "separator": ","},
       {"key": "verbose", "type": "bool"},
-      {"key": "body", "type": "text"}
+      {"key": "body", "type": "text"},
+      {"key": "github_token", "type": "string", "secret": true, "group": "认证"}
     ]
   }
   ```
-  `type` 决定控件与校验：`string` 文本框、`text` 多行文本、`enum` 下拉、`multi` 复选框组、`bool` 开关、`integer` / `number` 数字框。`required`、`options`、`editable`、`min` / `max`、`maxLength` 由服务端再校验一次；`default` 只用于必填判断和占位提示，不物化到配置文件。
-- **格式子集**：`json` 完整对象（点路径、未知键保留）；`ini` 根键 + `[section]`；`yaml` 仅扁平 `key: value` + 内联标量数组；`text` 为 `key = value` 行。INI/YAML/文本写回保留注释、未知行与 CRLF；YAML 的嵌套映射、块标量、锚点/标签、多文档，以及任何解析失败，都返回 `available: false` 回退原文编辑器，不猜着重建。
+  `type` 决定控件与校验：`string` 文本框、`text` 多行文本、`enum` 下拉、`multi` 复选框组、`bool` 开关、`integer` / `number` 数字框。`required`、`options`、`editable`、`min` / `max`、`maxLength` 由服务端再校验一次；`default` 只用于必填判断和占位提示，不物化到配置文件。`group` 只影响表单分节，`secret` 让控制台用密码框并在只读时打码。
+- **格式子集**：`json` 完整对象（点路径可带数组下标、未知键保留）；`ini` 根键 + `[section]`；`yaml` 块映射的标量叶子（`dns.listen`）+ 内联标量数组；`toml` 标量、内联数组和表/数组表路径（`scheduler.cron`、`detect.0.url`、`provider.0.zone`）；`text` 为 `key = value` 行。INI/YAML/TOML/文本写回保留注释、未知行/表与 CRLF；YAML 的数组、块标量、锚点/标签、多文档，TOML 的多行数组/内联表，以及任何解析失败，都返回 `available: false` 回退原文编辑器，不猜着重建。
 - **表单端点**：`GET /api/v1/config/{id}/form` 返回 `{available, reason?, format, schema, values, raw}`；`PUT` 接受 `{"values":{"<key>": <value> | null}}`，`null` 表示删除该键。`available: false` 时控制台自动切回原文。原文 `GET/PUT /api/v1/config/{id}`、`svc editconfig` 与 `.spkb` 导出导入的行为不变。
 - 权限与写路径不变：表单 PUT 与原文 PUT 共用同一把 `config.lock`，校验失败返回 400（字段错误在 `error.fields`），`configCheck` 失败返回 409，活动配置仍保留 last-good。
 - 权限：写（install / editconfig / import / uninstall）要 root；只读（status / logs / `editconfig --print` / `export`）组可用；配置明文，不加密（见 §13-C5）。
-- **实现状态（2026-11-12，#34 / #39）**：安装复制模板 / `config.template.sha256` / 模板变化写 `config.new`；`editconfig`（`--print/--file/--reset`、`$EDITOR`、`configCheck` 10s、last-good、flock）；`export`（config-only / `.spkb`）与 `import`（`.spkb` / `.spk` / 裸配置自动识别）已实现。HTTP config/export/import 端点已由 #39 实现（`GET/PUT /config/{id}`、`POST /config/{id}/reset`、`GET /export/{id}` 与 `/export/{id}/config`、`POST /import`）；hooks 由 hook runner 执行（post-install 失败回滚，pre-remove 失败不阻塞卸载）。#355 增加可选 schema、`GET/PUT /config/{id}/form` 和 json/ini/yaml/text 表单适配器；无 schema 路径不变。
+- **实现状态（2026-11-12，#34 / #39）**：安装复制模板 / `config.template.sha256` / 模板变化写 `config.new`；`editconfig`（`--print/--file/--reset`、`$EDITOR`、`configCheck` 10s、last-good、flock）；`export`（config-only / `.spkb`）与 `import`（`.spkb` / `.spk` / 裸配置自动识别）已实现。HTTP config/export/import 端点已由 #39 实现（`GET/PUT /config/{id}`、`POST /config/{id}/reset`、`GET /export/{id}` 与 `/export/{id}/config`、`POST /import`）；hooks 由 hook runner 执行（post-install 失败回滚，pre-remove 失败不阻塞卸载）。#355 增加可选 schema、`GET/PUT /config/{id}/form` 和 json/ini/yaml/text 表单适配器；#356 增加 toml、JSON 数组下标、YAML 嵌套映射与 `group`/`secret`；无 schema 路径不变。
 
 ### 5.4 logs
 

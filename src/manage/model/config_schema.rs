@@ -1,8 +1,4 @@
-//! 插件配置的 schema：字段元数据、格式声明与值校验。
-//!
-//! schema 是包内的一份 JSON，和配置模板一起签名。它只描述「表单能安全地
-//! 编辑哪些字段」，不替代插件自己的 `configCheck`：格式解析失败或遇到
-//! 不支持的构造时，调用方必须回退原文编辑器，而不是猜着改。
+//! 插件配置的 schema：字段元数据、格式声明与值校验；解析不了就回退原文，不替代 configCheck。
 
 use std::collections::BTreeSet;
 
@@ -12,11 +8,8 @@ use serde_json::{Map, Value};
 use crate::kernel::failure::{Problem, ProblemError};
 use crate::manage::model::manifest::{FileData, Manifest};
 
-/// schema 文件的上限。它只是一个字段清单，不需要跟着配置一起变大。
-pub const MAX_SCHEMA_BYTES: usize = 64 * 1024;
-/// 一个 schema 最多描述多少个字段。
+pub const MAX_SCHEMA_BYTES: usize = 64 * 1024; // 字段清单不需要跟着配置变大。
 pub const MAX_FIELDS: usize = 256;
-/// 单字段 options 的上限。
 pub const MAX_OPTIONS: usize = 256;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -26,6 +19,7 @@ pub enum ConfigFormat {
     Ini,
     Yaml,
     Text,
+    Toml,
 }
 
 impl ConfigFormat {
@@ -35,6 +29,7 @@ impl ConfigFormat {
             "ini" => Some(ConfigFormat::Ini),
             "yaml" | "yml" => Some(ConfigFormat::Yaml),
             "text" => Some(ConfigFormat::Text),
+            "toml" => Some(ConfigFormat::Toml),
             _ => None,
         }
     }
@@ -46,6 +41,7 @@ impl ConfigFormat {
             ConfigFormat::Ini => "ini",
             ConfigFormat::Yaml => "yaml",
             ConfigFormat::Text => "text",
+            ConfigFormat::Toml => "toml",
         }
     }
 }
@@ -118,6 +114,10 @@ pub struct ConfigField {
     pub options: Vec<ConfigOption>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub secret: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub placeholder: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -225,7 +225,7 @@ pub fn parse_schema(bytes: &[u8]) -> Result<ConfigSchema, String> {
     let format_text = required_string(object, "format", "schema", 32)?;
     let format = ConfigFormat::parse(&format_text).ok_or_else(|| {
         format!(
-            "config schema format must be json, ini, yaml or text, got {:?}",
+            "config schema format must be json, ini, yaml, text or toml, got {:?}",
             format_text
         )
     })?;
@@ -275,7 +275,12 @@ fn parse_field(
             type_text
         )
     })?;
-    if kind == FieldType::Text && matches!(format, ConfigFormat::Ini | ConfigFormat::Text) {
+    if kind == FieldType::Text
+        && matches!(
+            format,
+            ConfigFormat::Ini | ConfigFormat::Text | ConfigFormat::Toml
+        )
+    {
         return Err(format!(
             "{context}.type=text needs format json or yaml; {format:?} stores one value per line"
         ));
@@ -283,6 +288,13 @@ fn parse_field(
     let required = optional_bool(object, "required", &context)?.unwrap_or(false);
     let editable = optional_bool(object, "editable", &context)?.unwrap_or(true);
     let description = optional_string(object, "description", &context, 4096)?;
+    let group = optional_string(object, "group", &context, 128)?;
+    let secret = optional_bool(object, "secret", &context)?.unwrap_or(false);
+    if secret && !matches!(kind, FieldType::String | FieldType::Text) {
+        return Err(format!(
+            "{context}.secret is only valid for string and text fields"
+        ));
+    }
     let placeholder = optional_string(object, "placeholder", &context, 1024)?;
     let options = parse_options(object, &context, kind)?;
 
@@ -336,6 +348,8 @@ fn parse_field(
         default: None,
         options,
         description,
+        group,
+        secret,
         placeholder,
         min,
         max,
@@ -439,7 +453,17 @@ fn validate_key(key: &str, format: ConfigFormat) -> Result<(), String> {
                 return Err("JSON paths must not have empty segments".to_string());
             }
         }
-        ConfigFormat::Yaml | ConfigFormat::Text => {}
+        ConfigFormat::Toml => {
+            if key.split('.').any(str::is_empty) {
+                return Err("TOML paths must not have empty segments".to_string());
+            }
+        }
+        ConfigFormat::Yaml => {
+            if key.split('.').any(str::is_empty) {
+                return Err("YAML paths must not have empty segments".to_string());
+            }
+        }
+        ConfigFormat::Text => {}
     }
     Ok(())
 }
@@ -670,6 +694,10 @@ fn optional_usize(
     }
 }
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -702,6 +730,28 @@ mod tests {
         assert_eq!(parsed.fields[2].separator.as_deref(), Some(","));
         assert_eq!(parsed.fields[3].default, Some(Value::Bool(false)));
         assert_eq!(parsed.fields[4].max, Some(5.0));
+    }
+
+    #[test]
+    fn group_and_secret_are_optional_and_secret_is_limited_to_text_fields() {
+        let parsed = schema(json!({
+            "format": "toml",
+            "fields": [
+                {"key": "provider.0.token", "type": "string", "group": "服务商", "secret": true},
+                {"key": "provider.0.ttl", "type": "integer", "group": "服务商"}
+            ]
+        }))
+        .expect("schema");
+        assert_eq!(parsed.format, ConfigFormat::Toml);
+        assert_eq!(parsed.fields[0].group.as_deref(), Some("服务商"));
+        assert!(parsed.fields[0].secret);
+        assert!(!parsed.fields[1].secret);
+        let error = schema(json!({
+            "format": "json",
+            "fields": [{"key": "flag", "type": "bool", "secret": true}]
+        }))
+        .expect_err("boolean secret");
+        assert!(error.contains("secret is only valid"));
     }
 
     #[test]

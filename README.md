@@ -120,12 +120,13 @@ curl http://127.0.0.1:8787/static/assets/app.js
     {"key": "mode", "type": "enum", "options": ["fast", "safe"]},
     {"key": "tags", "type": "multi", "options": ["a", "b"]},
     {"key": "verbose", "type": "bool"},
-    {"key": "body", "type": "text", "description": "多行说明"}
+    {"key": "body", "type": "text", "description": "多行说明"},
+    {"key": "github_token", "type": "string", "secret": true, "group": "认证"}
   ]
 }
 ```
 
-控制台按 `type` 渲染文本框 / 下拉框 / 复选框组 / 开关 / 多行文本框，并由服务端校验必填、类型、可选值和只读字段，再跑既有的 `configCheck`。`format` 支持 `json`、`ini`、`yaml`、`text`：JSON 完整支持；INI 支持 `[section]`；YAML 只支持扁平 `key: value` 与内联数组；text 是 `key = value` 行。遇到嵌套 YAML、块标量、锚点或任何解析失败，控制台会自动切回原文编辑器并说明原因，不会猜着改。没有 schema 的插件行为完全不变。
+控制台按 `type` 渲染文本框 / 下拉框 / 复选框组 / 开关 / 多行文本框，并由服务端校验必填、类型、可选值和只读字段，再跑既有的 `configCheck`。`group` 给表单分节，`secret` 用密码框并在只读时打码。`format` 支持 `json`、`ini`、`yaml`、`toml`、`text`：JSON 完整支持并可用数组下标（`inbounds.0.listen_port`）；INI 支持 `[section]`；YAML 支持嵌套映射的标量叶子（`dns.listen`）与内联数组；TOML 支持表/数组表路径（`detect.0.url`、`provider.0.zone`）；text 是 `key = value` 行。遇到 YAML 数组/块标量/锚点、TOML 多行数组/内联表或任何解析失败，控制台会自动切回原文编辑器并说明原因，不会猜着改。没有 schema 的插件行为完全不变。
 
 ### 插件商店
 

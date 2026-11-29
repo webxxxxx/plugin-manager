@@ -436,6 +436,7 @@
     "src/manage/ops/config_form/json.rs": "plugin",
     "src/manage/ops/config_form/lines.rs": "plugin",
     "src/manage/ops/config_form/yaml.rs": "plugin",
+    "src/manage/ops/config_form/toml.rs": "plugin",
     "src/manage/ops/export.rs": "package",
     "src/manage/ops/export_plugin.rs": "plugin",
     "src/manage/ops/install.rs": "package",

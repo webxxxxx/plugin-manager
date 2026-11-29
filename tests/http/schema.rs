@@ -141,3 +141,75 @@ fn a_plugin_without_a_schema_keeps_the_raw_endpoint_and_hides_the_form() {
     assert_eq!(raw.status, 200);
     assert_eq!(raw.body, b"raw config\n");
 }
+
+#[test]
+fn a_toml_form_reads_and_writes_tables_without_touching_comments() {
+    let mut sandbox = Sandbox::new();
+    let key = SigningKey::from_bytes(&[53; 32]);
+    fs::write(
+        sandbox.trust.join("test.pub"),
+        pem_from_public(&key.verifying_key().to_bytes()),
+    )
+    .expect("trust key");
+    let schema = r#"{
+        "schema": 1,
+        "title": "动态 DNS",
+        "format": "toml",
+        "fields": [
+            {"key": "scheduler.cron", "type": "string"},
+            {"key": "detect.0.url", "type": "string"},
+            {"key": "provider.0.zone", "type": "string"}
+        ]
+    }"#;
+    let config = br#"# keep
+[scheduler]
+cron = "0 */5 * * * *" # keep
+
+[[detect]]
+url = "https://ipinfo.io/ip"
+"#;
+    let package = schema_plugin_bundle(&key, "toml-demo", config, schema.as_bytes());
+    sandbox.start_daemon();
+    let address = sandbox.wait_for_http();
+    let installed = raw_request(
+        &address,
+        "POST",
+        "/api/v1/plugins",
+        "application/octet-stream",
+        &package,
+    );
+    assert_eq!(
+        installed.status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&installed.body)
+    );
+
+    let form = raw_request(&address, "GET", "/api/v1/config/toml-demo/form", "", b"");
+    assert_eq!(form.status, 200, "{}", String::from_utf8_lossy(&form.body));
+    let body = json_body(&form);
+    assert_eq!(body["available"], true);
+    assert_eq!(body["format"], "toml");
+    assert_eq!(body["values"]["scheduler.cron"], "0 */5 * * * *");
+    assert_eq!(body["values"]["detect.0.url"], "https://ipinfo.io/ip");
+
+    let saved = raw_request(
+        &address,
+        "PUT",
+        "/api/v1/config/toml-demo/form",
+        "application/json",
+        br#"{"values":{"scheduler.cron":"0 */10 * * * *","provider.0.zone":"example.com"}}"#,
+    );
+    assert_eq!(
+        saved.status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&saved.body)
+    );
+    let raw = raw_request(&address, "GET", "/api/v1/config/toml-demo", "", b"");
+    let text = String::from_utf8_lossy(&raw.body);
+    assert!(text.contains("# keep"), "{text}");
+    assert!(text.contains("cron = \"0 */10 * * * *\" # keep"), "{text}");
+    assert!(text.contains("[[provider]]"), "{text}");
+    assert!(text.contains("zone = \"example.com\""), "{text}");
+}
