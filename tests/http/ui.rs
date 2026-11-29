@@ -237,6 +237,16 @@ fn serves_the_embedded_console() {
             && html.contains("data.available===true)showConfigFormModal(id,data)"),
         "the raw config window fills the body and keeps save on the right"
     );
+    // The config panel is smaller than the plugin canvas; full screen still
+    // fills the viewport (#373).
+    assert!(
+        html.contains(".plugin-window.config{width:min(920px,100%);height:min(720px,90vh)}")
+            && html.contains("'plugin-window'+(options.form?' config':'')")
+            && html.contains(
+                ".plugin-window,.plugin-window.config{width:100%;height:100%;max-height:none;border-radius:0}"
+            ),
+        "the config window is smaller than the plugin window"
+    );
     // The line under a plugin name is the id plus its plugin root's number in
     // the configured list; the full path is only a tip (#308, #313).
     assert!(
