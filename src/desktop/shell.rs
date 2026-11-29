@@ -89,10 +89,12 @@ pub(crate) fn run(
             let _ = proxy.send_event(UserEvent::Instance(request));
         }
     }) {
-        Ok(instance) => Some(instance),
+        Ok(instance) => instance,
         Err(error) => {
-            eprintln!("svc ui: single-instance disabled: {error}");
-            None
+            // Running without the lock would let the next launch become a
+            // second owner; fail closed instead.
+            eprintln!("svc ui: cannot start the client instance: {error}");
+            return super::EXIT_FAILURE;
         }
     };
     let tray = tray::build(proxy.clone());
@@ -128,7 +130,7 @@ pub(crate) fn run(
         window_plugins: HashMap::new(),
         tray,
         proxy,
-        instance,
+        instance: Some(instance),
     };
 
     event_loop.run(move |event, target, control_flow| {
