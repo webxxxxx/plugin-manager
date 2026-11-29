@@ -133,7 +133,9 @@
   .actions { display:flex; gap:7px; flex-wrap:wrap; justify-content:flex-end; }
   .actions button { height:30px; padding:0 12px; font-size:12.5px; border-radius:8px; }
   /* The ⋮ keeps its own glyph size; the row rule above would shrink it. */
-  .actions .menu-btn { flex:none; padding:0 9px; font-size:16px; color:#5b6676; }
+  /* The row's ⋮ is a glyph, not a button frame: no border, a tint on hover. */
+  .actions .menu-btn { flex:none; padding:0 9px; font-size:16px; color:#5b6676; background:transparent; border-color:transparent; }
+  .actions .menu-btn:hover:not(:disabled) { background:#f2f6fd; border-color:transparent; color:var(--brand); }
   /* The row menu is fixed, not absolute: the table sits in a scroll box that
      would clip a menu hanging below the last row. */
   .row-menu { position:fixed; right:auto; top:auto; min-width:132px; }
@@ -225,6 +227,7 @@
   .sheet .sheet-body { flex:1 1 auto; min-height:0; min-width:0; overflow:auto; padding:16px 18px 18px; background:#f6f8fc; }
   .sheet .sheet-foot { flex:none; display:flex; align-items:center; justify-content:flex-end; gap:8px; padding:13px 22px; border-top:1px solid var(--line); background:#fff; min-width:0; }
   .sheet-status { margin-right:auto; font-size:12px; color:var(--muted); }
+  .sheet-meta { margin-right:12px; font-size:12px; color:var(--muted); }
   /* One page per setting group. The strip wraps instead of scrolling sideways:
      a scrollbar on a six-tab strip hides tabs and says nothing about them. The
      active tab is a filled pill, so the current page is readable at a glance. */
@@ -314,6 +317,10 @@
     #toasts { left:8px; right:8px; transform:none; align-items:stretch; }
     .toast { max-width:none; min-width:0; }
     .sheet .sheet-head, .sheet .sheet-body, .sheet .sheet-foot { padding-left:19px; padding-right:19px; }
+    /* A phone drops the desk-side explanation and the format/field-count line:
+       they cost two rows above and below the fields. The footer status stays,
+       because save progress and validation errors arrive in it. */
+    .config-sheet .sheet-hint, .config-sheet .sheet-meta { display:none; }
     .sheet-tabs { padding-left:19px; padding-right:19px; }
     .setting { grid-template-columns:1fr; gap:6px; padding:11px 13px; }
     /* One column on a phone: the label sits above its control, and the array
@@ -891,19 +898,18 @@ function render(plugins) {
     const actions = document.createElement('td');
     const actionRow = document.createElement('div');
     actionRow.className = 'actions';
-    // Two buttons stay on the row and every other action moves into ⋮; a phone
-    // has no menu at all, it lists every action and lets the row wrap (#367).
+    // The row keeps the first two actions in priority order and the rest move
+    // into ⋮; a phone has no menu at all, it lists every action and lets the row
+    // wrap (#367, #369).
     const list = rowActions(plugin);
     if (MOBILE_ACTIONS.matches) {
-      for (const item of rowAllActions(plugin)) actionRow.appendChild(rowActionButton(item));
+      for (const item of list.concat([rowDelete(plugin)])) actionRow.appendChild(rowActionButton(item));
     } else {
       for (const item of list.slice(0, ROW_ACTION_KEEP)) actionRow.appendChild(rowActionButton(item));
       const more = document.createElement('span');
       more.className = 'menu-wrap';
       const moreBtn = rowMoreButton();
-      const menuItems = [{ label: '日志', run: function () { openLogs(plugin.id); } }]
-        .concat(list.slice(ROW_ACTION_KEEP))
-        .concat([{ label: '删除', danger: true, run: function () { removePlugin(plugin.id); } }]);
+      const menuItems = list.slice(ROW_ACTION_KEEP).concat([rowDelete(plugin)]);
       moreBtn.onclick = function (event) {
         event.stopPropagation();
         // A keyboard activation (detail 0) moves focus into the menu; a mouse
@@ -928,8 +934,9 @@ function button(label, kind, onclick) {
   return el;
 }
 
-// The two actions a row keeps, in priority order: a plugin with both a UI and
-// a config keeps 打开 and 配置, and its export moves into the ⋮ menu.
+// The row keeps at least two actions, in priority order: a plugin with both a
+// UI and a config keeps 打开 and 配置; one with neither still shows 导出 and 日志
+// instead of a lone button (#369).
 const ROW_ACTION_KEEP = 2;
 
 function rowActions(plugin) {
@@ -951,6 +958,7 @@ function rowActions(plugin) {
     title: '签名安装包 + 当前活动配置（.spkb）',
     run: function () { exportPlugin(plugin.id, 'backup'); }
   });
+  list.push({ label: '日志', run: function () { openLogs(plugin.id); } });
   return list;
 }
 
@@ -971,10 +979,8 @@ if (MOBILE_ACTIONS.addEventListener) {
   });
 }
 
-function rowAllActions(plugin) {
-  return [{ label: '日志', run: function () { openLogs(plugin.id); } }]
-    .concat(rowActions(plugin))
-    .concat([{ label: '删除', danger: true, run: function () { removePlugin(plugin.id); } }]);
+function rowDelete(plugin) {
+  return { label: '删除', danger: true, run: function () { removePlugin(plugin.id); } };
 }
 
 function rowMoreButton() {
@@ -2085,7 +2091,7 @@ function showConfigFormModal(id, data) {
   const schema = data.schema || {};
   title.textContent = schema.title ? schema.title + '：' + id : '配置：' + id;
   const hint = document.createElement('p');
-  hint.className = 'muted';
+  hint.className = 'muted sheet-hint';
   hint.textContent = '保存后会跑插件的 configCheck；失败会保留 last-good。必填项和类型先在本地校验，服务端再校验一次。';
   head.appendChild(title);
   head.appendChild(hint);
@@ -2133,9 +2139,18 @@ function showConfigFormModal(id, data) {
 
   const foot = document.createElement('div');
   foot.className = 'sheet-foot';
+  // The format and field count are a desk-side nicety; a phone drops them and
+  // keeps the height for the fields. The status line below stays on both: it
+  // carries save progress and validation errors.
+  const meta = document.createElement('span');
+  meta.className = 'sheet-meta';
+  meta.textContent = '格式 ' + (data.format || '-') + ' · ' + readers.length + ' 个字段';
   const status = document.createElement('span');
   status.className = 'sheet-status';
-  status.textContent = '格式 ' + (data.format || '-') + ' · ' + readers.length + ' 个字段';
+  function say(text) {
+    status.textContent = text;
+    meta.hidden = Boolean(text);
+  }
   const raw = button('原文', 'ghost', function () {
     modal.remove();
     openRawConfig(id, '正在直接编辑原文；保存走原有 text/plain 端点。');
@@ -2158,7 +2173,7 @@ function showConfigFormModal(id, data) {
       configSetAt(state.values, reader.path, value);
     });
     if (first) {
-      status.textContent = '有字段需要修正';
+      say('有字段需要修正');
       if (first.focus) first.focus();
       return;
     }
@@ -2168,12 +2183,12 @@ function showConfigFormModal(id, data) {
       const value = configValueAt(state.values, path);
       const list = Array.isArray(value) ? value : [];
       if (field && field.minItems !== undefined && list.length < field.minItems) {
-        status.textContent = '「' + (field.label || field.key) + '」至少需要 ' + field.minItems + ' 项';
+        say('「' + (field.label || field.key) + '」至少需要 ' + field.minItems + ' 项');
         if (!first) first = sections;
         return;
       }
       if (field && field.maxItems !== undefined && list.length > field.maxItems) {
-        status.textContent = '「' + (field.label || field.key) + '」最多 ' + field.maxItems + ' 项';
+        say('「' + (field.label || field.key) + '」最多 ' + field.maxItems + ' 项');
         if (!first) first = sections;
         return;
       }
@@ -2184,12 +2199,12 @@ function showConfigFormModal(id, data) {
       configSetAt(values, reader.path, reader.read());
     });
     if (first) {
-      status.textContent = status.textContent || '有字段需要修正';
+      if (!status.textContent) say('有字段需要修正');
       return;
     }
     lock(true);
     save.disabled = true;
-    status.textContent = '保存中…';
+    say('保存中…');
     try {
       const response = await fetch('/api/v1/config/' + encodeURIComponent(id) + '/form', {
         method: 'PUT',
@@ -2214,13 +2229,14 @@ function showConfigFormModal(id, data) {
       modal.remove();
       toast('配置已保存', 'ok');
     } catch (error) {
-      status.textContent = error.message;
+      say(error.message);
       toast('保存失败：' + error.message, 'err');
     } finally {
       lock(false);
       save.disabled = false;
     }
   });
+  foot.appendChild(meta);
   foot.appendChild(status);
   foot.appendChild(raw);
   foot.appendChild(cancel);
