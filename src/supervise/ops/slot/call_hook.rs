@@ -195,11 +195,18 @@ pub(super) fn run(call: &HookCall) -> Result<Value, Failure> {
     if let Some(mut stdin) = child.stdin.take() {
         let body = format!("{}\n", call.arguments);
         if let Err(error) = stdin.write_all(body.as_bytes()) {
-            crate::platform::host::process::kill_now(&mut child);
-            let _ = child.wait();
-            return Err(implementation(format!(
-                "cannot send the arguments to the hook: {error}"
-            )));
+            // EPIPE means the read end is gone: the hook already exited, or it
+            // closed stdin itself. That is not a failed delivery — the hook's
+            // exit status and stdout are the answer, and the wait below still
+            // has them (#349). Any other write error is real: kill the child so
+            // it cannot linger, and answer with it.
+            if error.kind() != std::io::ErrorKind::BrokenPipe {
+                crate::platform::host::process::kill_now(&mut child);
+                let _ = child.wait();
+                return Err(implementation(format!(
+                    "cannot send the arguments to the hook: {error}"
+                )));
+            }
         }
     }
     // No reactor pump here: the hook runs on its own thread, so the slot loop

@@ -366,6 +366,35 @@ fn hook_fixture_sleeps() {
     }
 }
 
+/// Closes this process's stdin, then sleeps: a hook that is still alive after
+/// its read end is gone (#349).
+#[test]
+fn hook_fixture_closes_stdin_then_sleeps() {
+    if std::env::var_os("SVCD_HOOK_FIXTURE").is_none() {
+        return;
+    }
+    close_stdin();
+    std::thread::sleep(Duration::from_secs(10));
+}
+
+#[cfg(unix)]
+fn close_stdin() {
+    // SAFETY: the fixture closes its own stdin and then exits on its own.
+    unsafe {
+        let _ = libc::close(0);
+    }
+}
+
+#[cfg(windows)]
+fn close_stdin() {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Console::{GetStdHandle, STD_INPUT_HANDLE};
+    // SAFETY: same, on the Win32 handle std handed this process.
+    unsafe {
+        let _ = CloseHandle(GetStdHandle(STD_INPUT_HANDLE));
+    }
+}
+
 #[test]
 fn hook_fixture_records_the_stop_reason() {
     let Some(out) = std::env::var_os("SVCD_TEST_STOP_OUT") else {
