@@ -157,6 +157,40 @@ fn serves_the_embedded_console() {
             && !html.contains(r#"<th scope="col">运行</th>"#),
         "the plugin list names the state column 状态"
     );
+    // A row keeps two buttons and hides the rest behind the vertical-dots
+    // menu, so a phone does not wrap five buttons onto three lines (#367).
+    assert!(
+        html.contains("function rowActions")
+            && html.contains("ROW_ACTION_KEEP=2")
+            && html.contains("function toggleRowMenu")
+            && html.contains("id=\"rowmenu\""),
+        "the plugin row keeps two actions and one overflow menu"
+    );
+    let opened = html.find("label:'打开'").expect("row action 打开");
+    let configured = html.find("label:'配置'").expect("row action 配置");
+    let exported = html.find("label:'导出'").expect("row action 导出");
+    assert!(
+        opened < configured && configured < exported,
+        "the kept actions follow 打开 > 配置 > 导出"
+    );
+    assert!(
+        html.contains("label:'删除',danger:true"),
+        "delete lives in the overflow menu, never on the row"
+    );
+    // The two boot labels are the same width: a three-character one next to a
+    // four-character one left the column's right edge ragged (#367).
+    assert!(
+        html.contains(".tag.auto{justify-content:center;min-width:calc(4em + 32px)}"),
+        "both boot tags keep one width"
+    );
+    // On a phone the card's icon must sit on the same left edge as the labels
+    // below it, and the row lists every action instead of the ⋮ menu (#367).
+    assert!(
+        html.contains(".tablewrap td:first-child{padding:0}")
+            && html.contains("function rowAllActions")
+            && html.contains("MOBILE_ACTIONS"),
+        "the phone card aligns its icon with the labels and has no overflow menu"
+    );
     assert!(
         !html.contains("svcd · 配置") && !html.contains("悬停参数旁的 ?"),
         "the settings head carries only its title"
