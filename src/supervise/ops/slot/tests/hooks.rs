@@ -48,14 +48,21 @@ fn hook_script(slot: &Slot, unix: &str, windows: &str) -> Hook {
     }
 }
 
-/// A hook that blocks until `flag` appears, then exits. The test owns the flag,
-/// so "these calls are still in flight" is a fact, not a timing hope.
-fn blocking_hook(slot: &Slot, flag: &std::path::Path) -> Hook {
+/// A hook that reads its arguments to EOF, records that it started, then blocks
+/// until `flag` appears. Reading stdin first is what makes the busy test's
+/// release safe: the parent's write has finished before the hook can be let go,
+/// so an early exit cannot race the write (#349).
+fn blocking_hook(slot: &Slot, flag: &std::path::Path, started: &std::path::Path) -> Hook {
     hook_script(
         slot,
-        &format!("while [ ! -f '{}' ]; do sleep 0.02; done", flag.display()),
         &format!(
-            ":wait\nif exist \"{}\" goto done\ngoto wait\n:done",
+            "cat >/dev/null; printf x >> '{}'; while [ ! -f '{}' ]; do sleep 0.02; done",
+            started.display(),
+            flag.display()
+        ),
+        &format!(
+            "more >NUL\necho x>>\"{}\"\n:wait\nif exist \"{}\" goto done\ngoto wait\n:done",
+            started.display(),
             flag.display()
         ),
     )
@@ -198,6 +205,117 @@ fn a_non_zero_exit_is_an_implementation_error_not_a_timeout() {
     assert!(failure.detail.contains("exited"), "{}", failure.detail);
 }
 
+/// A hook may legitimately never read stdin. The write then races the hook's
+/// exit; EPIPE is that race's result, not a failed delivery, and the call still
+/// answers with the hook's own stdout (#349). The arguments are larger than a
+/// pipe buffer, so the write cannot finish before the hook is gone: the race is
+/// deterministic instead of load-dependent.
+#[test]
+fn a_hook_that_never_reads_stdin_still_answers_with_its_stdout() {
+    let slot = slot();
+    let hook = hook_script(&slot, "printf done", "echo done");
+    let call = call_for_arguments(
+        &slot,
+        hook,
+        crate::kernel::contract::CancelToken::default(),
+        crate::wire::message::ipc::CALL_FRAME_MAX,
+        json!({"payload": "x".repeat(1 << 20)}),
+    );
+    let result = call_hook::run(&call).expect("a hook that ignores stdin still answers");
+    assert_eq!(result["isError"], false);
+    assert_eq!(result["content"][0]["text"], "done");
+}
+
+/// The same race with a non-zero exit: the call still fails, but it reports the
+/// hook's own exit status instead of a broken pipe (#349).
+#[test]
+fn a_non_zero_hook_that_never_reads_stdin_reports_its_exit() {
+    let slot = slot();
+    let hook = hook_script(&slot, "echo boom >&2; exit 3", "echo boom 1>&2\nexit /b 3");
+    let call = call_for_arguments(
+        &slot,
+        hook,
+        crate::kernel::contract::CancelToken::default(),
+        crate::wire::message::ipc::CALL_FRAME_MAX,
+        json!({"payload": "x".repeat(1 << 20)}),
+    );
+    let failure = call_hook::run(&call).expect_err("a non-zero exit is a failed call");
+    assert_eq!(failure.class, Class::ImplementationError);
+    assert!(failure.detail.contains("exited"), "{}", failure.detail);
+    assert!(
+        !failure.detail.contains("cannot send"),
+        "{}",
+        failure.detail
+    );
+}
+
+/// EPIPE does not prove the hook is gone: it may have closed stdin and kept
+/// running. The call must still go through the bounded wait, never an unbounded
+/// one (#349).
+#[test]
+fn an_epipe_from_a_hook_that_kept_running_still_times_out() {
+    let slot = slot();
+    let hook = test_binary_hook("hook_fixture_closes_stdin_then_sleeps");
+    let mut call = call_for_arguments(
+        &slot,
+        hook,
+        crate::kernel::contract::CancelToken::default(),
+        crate::wire::message::ipc::CALL_FRAME_MAX,
+        json!({"payload": "x".repeat(1 << 20)}),
+    );
+    call.timeout = Duration::from_millis(300);
+    let started = Instant::now();
+    let failure = call_hook::run(&call).expect_err("the hook never leaves on its own");
+    assert_eq!(failure.class, Class::Timeout);
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "the wait must be bounded"
+    );
+}
+
+/// Run one of this test binary's fixtures as the hook process: the fixture
+/// closes stdin and then sleeps, so the write loses its reader while the child
+/// is still alive.
+fn test_binary_hook(test: &str) -> Hook {
+    Hook {
+        path: std::env::current_exe()
+            .expect("test executable")
+            .to_string_lossy()
+            .into_owned(),
+        args: vec![test.into()],
+        env: BTreeMap::from([("SVCD_HOOK_FIXTURE".to_string(), "1".to_string())]),
+        timeout_ms: 5_000,
+        interpreter: None,
+    }
+}
+
+fn call_for_arguments(
+    slot: &Slot,
+    hook: Hook,
+    cancel: crate::kernel::contract::CancelToken,
+    max_result: usize,
+    arguments: serde_json::Value,
+) -> call_hook::HookCall {
+    let mut call = call_for(slot, hook, cancel, max_result);
+    call.arguments = arguments;
+    call
+}
+
+fn wait_for_started(path: &std::path::Path, want: u64) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let started = std::fs::metadata(path).map(|meta| meta.len()).unwrap_or(0);
+        if started >= want {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the released hooks must have started first"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 #[test]
 fn a_hook_that_overruns_its_timeout_fails_the_call() {
     let mut slot = slot();
@@ -284,7 +402,8 @@ fn a_full_set_of_hook_calls_reports_busy() {
     let mut slot = slot();
     slot.machine.state = State::Running;
     let flag = slot.paths.temp_dir.join("go");
-    let hook = blocking_hook(&slot, &flag);
+    let started_file = slot.paths.temp_dir.join("started");
+    let hook = blocking_hook(&slot, &flag, &started_file);
     slot.set_capability_hooks(BTreeMap::from([("echo".to_string(), hook)]));
 
     let mut replies = Vec::new();
@@ -323,6 +442,9 @@ fn a_full_set_of_hook_calls_reports_busy() {
         .expect("a busy reply");
     assert!(line.contains("in-flight"), "{line}");
 
+    // All four hooks have read their arguments and are blocked: only now may
+    // they be released. Releasing earlier could let one exit mid-write.
+    wait_for_started(&started_file, call_hook::MAX_HOOK_CALLS as u64);
     // The budget comes back when the blocked hooks are let go.
     std::fs::write(&flag, b"go").expect("release the hooks");
     for rx in &replies {
