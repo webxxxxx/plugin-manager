@@ -70,8 +70,8 @@
   .menu { position:absolute; right:0; top:calc(100% + 8px); min-width:168px; background:#fff; border:1px solid var(--line); border-radius:10px; box-shadow:var(--shadow-pop); padding:6px; z-index:1001; }
   .menu button { display:block; width:100%; height:auto; text-align:left; border:0; background:#fff; color:var(--text); padding:8px 10px; border-radius:7px; font-size:13px; }
   .menu button:hover { background:#f3f6fc; color:var(--brand); }
-  input[type=password], input[type=text], select { height:34px; border:1px solid #dbe2ec; border-radius:9px; padding:0 11px; font-size:13px; font-family:inherit; background:#fff; color:var(--text); }
-  input[type=password]:focus, input[type=text]:focus, select:focus { border-color:var(--brand); box-shadow:0 0 0 3px rgba(47,111,237,.12); outline:none; }
+  input[type=password], input[type=text], input[type=number], select { height:34px; border:1px solid #dbe2ec; border-radius:9px; padding:0 11px; font-size:13px; font-family:inherit; background:#fff; color:var(--text); }
+  input[type=password]:focus, input[type=text]:focus, input[type=number]:focus, select:focus { border-color:var(--brand); box-shadow:0 0 0 3px rgba(47,111,237,.12); outline:none; }
   table { width:100%; border-collapse:collapse; }
   th, td { text-align:left; padding:12px 24px; border-bottom:1px solid var(--line-soft); font-size:13px; vertical-align:middle; }
   th { color:#6d7887; font-weight:550; font-size:11.5px; letter-spacing:.05em; background:#fbfcfe; border-bottom:1px solid var(--line); padding-top:10px; padding-bottom:10px; white-space:nowrap; }
@@ -159,27 +159,41 @@
   .plugin-window-loading .spin { width:26px; height:26px; border:3px solid #dbe6fb; border-top-color:var(--brand); border-radius:50%; animation:spin .9s linear infinite; }
   .modal .panel { background:#fff; border-radius:14px; padding:18px; width:min(780px,100%); max-height:90vh; overflow:auto; box-shadow:var(--shadow-pop); }
   .modal textarea { width:100%; height:360px; font-family:var(--mono); font-size:12px; border:1px solid #dbe2ec; border-radius:8px; padding:10px; background:#fbfcfe; color:var(--text); }
-  /* Schema-driven plugin config: the sheet scrolls, one card holds the fields. */
-  .config-sheet { width:min(760px,100%); }
-  .config-card { background:#fff; border:1px solid var(--line); border-radius:12px; overflow:hidden; }
-  .config-field { padding:14px 16px; border-bottom:1px solid var(--line-soft); }
+  /* Schema-driven plugin config: one card per group, one row per field. The
+     group title sits outside its card, so two groups never read as one sheet;
+     the dotted path and the schema constraints go into the `?` tip, which
+     leaves the row itself a label on the left and a control on the right. */
+  .modal .panel.sheet.config-sheet { width:min(900px,100%); }
+  .config-sections { display:flex; flex-direction:column; gap:16px; }
+  .config-section-title { display:flex; align-items:center; gap:7px; margin:0 2px 7px; font-size:12px; font-weight:700; color:#4a5564; letter-spacing:.02em; }
+  .config-section-desc { margin:-3px 2px 8px; color:var(--muted); font-size:12px; line-height:1.55; }
+  .config-count { flex:none; padding:0 7px; border-radius:999px; background:#e7eefa; color:#54657f; font-size:11px; font-weight:600; line-height:17px; }
+  .config-card { background:#fff; border:1px solid var(--line); border-radius:12px; overflow:hidden; box-shadow:0 1px 2px rgba(16,24,40,.03); }
+  .config-field { display:grid; grid-template-columns:minmax(120px,240px) minmax(0,1fr); gap:2px 18px; padding:12px 16px; border-bottom:1px solid var(--line-soft); }
   .config-field:last-child { border-bottom:0; }
-  .config-group { padding:10px 16px 8px; background:var(--line-soft); color:#4a5564; font-size:12px; font-weight:700; letter-spacing:.02em; }
-  .config-array { border-bottom:1px solid var(--line-soft); }
-  .config-array-item { margin:10px 16px; border:1px solid var(--line); border-radius:10px; overflow:hidden; }
-  .config-array-head { display:flex; align-items:center; gap:8px; padding:8px 12px; background:var(--line-soft); }
-  .config-array-head .config-field-name { flex:1; }
-  .config-array-add { margin:10px 16px 14px; }
-  .config-field-head { display:flex; align-items:baseline; gap:8px; flex-wrap:wrap; }
-  .config-field-name { font-size:13px; font-weight:600; color:#26303c; }
+  .config-field-label { display:flex; align-items:center; gap:6px; min-width:0; padding-top:2px; }
+  .config-field-name { font-size:13px; font-weight:600; color:#26303c; overflow-wrap:anywhere; }
+  .config-field-body { min-width:0; }
+  .config-subhead { padding:11px 16px 3px; font-size:12px; font-weight:700; color:#4a5564; background:#fafbfe; border-top:1px solid var(--line-soft); }
   .config-required { color:var(--danger); }
-  .config-key { font-family:var(--mono); font-size:11px; color:var(--faint); }
-  .config-field-desc { margin:4px 0 0; color:var(--muted); font-size:12px; line-height:1.55; }
-  .config-control { margin-top:8px; display:flex; flex-direction:column; gap:6px; min-width:0; }
+  .config-field-desc { margin:6px 0 0; color:var(--muted); font-size:12px; line-height:1.55; }
+  .config-control { display:flex; flex-direction:column; gap:6px; min-width:0; }
   .config-control > input[type=text], .config-control > input[type=number], .config-control > select { width:100%; }
+  .config-control > input[type=number] { max-width:200px; }
   .config-control textarea { width:100%; min-height:96px; height:auto; resize:vertical; font-family:var(--mono); font-size:12px; line-height:1.55; border:1px solid #dbe2ec; border-radius:8px; padding:9px 10px; background:#fbfcfe; color:var(--text); }
   .config-control textarea:focus { border-color:var(--brand); box-shadow:0 0 0 3px rgba(47,111,237,.12); outline:none; }
   .config-control .readonly { font-family:var(--mono); font-size:12px; color:#3d4a5c; background:#f4f7fb; border:1px solid #e6ecf4; border-radius:7px; padding:5px 8px; word-break:break-all; }
+  /* Array items are cards of their own: two entries never share a border, so
+     adding or deleting one reads as a change to one block, not to a sheet. */
+  .config-array { display:flex; flex-direction:column; gap:10px; }
+  .config-array-item { background:#fff; border:1px solid var(--line); border-radius:12px; overflow:hidden; box-shadow:0 1px 2px rgba(16,24,40,.03); }
+  .config-array-head { display:flex; align-items:center; gap:8px; padding:7px 9px 7px 14px; background:#f4f7fc; border-bottom:1px solid var(--line-soft); }
+  .config-array-head .config-field-name { flex:1; }
+  .config-array-actions { flex:none; display:flex; align-items:center; gap:4px; }
+  .config-array-actions button { height:26px; padding:0 9px; font-size:12px; border-radius:7px; }
+  .config-array-inline { margin:8px 16px 12px; }
+  .config-add { display:flex; align-items:center; justify-content:center; gap:6px; width:100%; height:38px; margin-top:10px; border:1px dashed #c3d2ea; border-radius:11px; background:#fbfdff; color:var(--brand); font-size:12.5px; font-weight:600; }
+  .config-add:hover:not(:disabled) { border-color:var(--brand); background:#f3f8ff; }
   .config-checks { display:flex; flex-wrap:wrap; gap:6px 14px; }
   .config-checks label { display:flex; align-items:center; gap:6px; font-size:12.5px; color:#3d4a5c; }
   .config-error { color:var(--danger); font-size:12px; min-height:0; }
@@ -287,6 +301,13 @@
     .sheet .sheet-head, .sheet .sheet-body, .sheet .sheet-foot { padding-left:19px; padding-right:19px; }
     .sheet-tabs { padding-left:19px; padding-right:19px; }
     .setting { grid-template-columns:1fr; gap:6px; padding:11px 13px; }
+    /* One column on a phone: the label sits above its control, and the array
+       item header keeps its buttons on a second line instead of squeezing the
+       title out of the card. */
+    .config-field { grid-template-columns:1fr; gap:5px; padding:11px 13px; }
+    .config-field-label { padding-top:0; }
+    .config-array-head { flex-wrap:wrap; }
+    .config-array-head .config-field-name { flex:1 1 100%; }
     .about-links { grid-template-columns:1fr; }
     .trust-head { flex-wrap:wrap; }
     .trust-head button { width:100%; }
@@ -1478,11 +1499,79 @@ function configValidate(field, value) {
   return '';
 }
 
+const CONFIG_TYPE_TEXT = {
+  string: '文本',
+  text: '多行文本',
+  integer: '整数',
+  number: '数字',
+  bool: '开关',
+  enum: '单选',
+  multi: '多选',
+  array: '列表',
+  object: '对象'
+};
+
+function configTypeText(field) {
+  const text = CONFIG_TYPE_TEXT[field.type] || field.type || '未知';
+  if (field.type !== 'array') return text;
+  const inner = CONFIG_TYPE_TEXT[(field.items || {}).type];
+  return inner ? '列表（每项是' + inner + '）' : '列表';
+}
+
+function configConstraintText(field) {
+  const parts = [];
+  if (field.minLength !== undefined) parts.push('至少 ' + field.minLength + ' 个字符');
+  if (field.maxLength !== undefined) parts.push('最多 ' + field.maxLength + ' 个字符');
+  if (field.min !== undefined) parts.push('不小于 ' + field.min);
+  if (field.max !== undefined) parts.push('不大于 ' + field.max);
+  if (field.minItems !== undefined) parts.push('至少 ' + field.minItems + ' 项');
+  if (field.maxItems !== undefined) parts.push('最多 ' + field.maxItems + ' 项');
+  return parts.join('，');
+}
+
+// The tip for one field: the dotted path, the type, the bounds and the default
+// the row itself no longer shows.
+function configTipLines(field) {
+  const lines = [['类型', configTypeText(field)]];
+  if (field.default !== undefined && field.default !== null && field.default !== '') {
+    lines.push(['默认', configDisplay(field.default)]);
+  }
+  const constraints = configConstraintText(field);
+  if (constraints) lines.push(['约束', constraints]);
+  const options = configOptions(field);
+  if (options.length) {
+    lines.push(['可选', options.map(function (option) { return option.label || option.value; }).join('、')]);
+  }
+  if (field.description) lines.push(['说明', field.description]);
+  if (field.secret) lines.push(['注意', '界面上遮挡显示；原文编辑和导出仍是明文。']);
+  if (field.editable === false) lines.push(['注意', '由插件写入，界面只能查看。']);
+  return lines;
+}
+
+function configHelp(field, path) {
+  const help = document.createElement('button');
+  help.type = 'button';
+  help.className = 'help';
+  help.textContent = '?';
+  const key = configPathText(path);
+  help.setAttribute('aria-label', (field.label || field.key) + '（' + key + '）的字段说明');
+  help.setAttribute('aria-describedby', 'tip');
+  help.addEventListener('mouseenter', function () { showTip(help, key, configTipLines(field)); });
+  help.addEventListener('mouseleave', hideSettingsTip);
+  help.addEventListener('focus', function () { showTip(help, key, configTipLines(field)); });
+  help.addEventListener('blur', hideSettingsTip);
+  help.addEventListener('click', function (event) {
+    event.stopPropagation();
+    showTip(help, key, configTipLines(field));
+  });
+  return help;
+}
+
 function configFieldRow(field, value, path, arrayPaths, readers, state) {
   const row = document.createElement('div');
   row.className = 'config-field';
-  const head = document.createElement('div');
-  head.className = 'config-field-head';
+  const label = document.createElement('div');
+  label.className = 'config-field-label';
   const name = document.createElement('span');
   name.className = 'config-field-name';
   name.textContent = field.label || field.key;
@@ -1492,18 +1581,11 @@ function configFieldRow(field, value, path, arrayPaths, readers, state) {
     required.textContent = '*';
     name.appendChild(required);
   }
-  const key = document.createElement('span');
-  key.className = 'config-key';
-  key.textContent = configPathText(path);
-  head.appendChild(name);
-  head.appendChild(key);
-  row.appendChild(head);
-  if (field.description) {
-    const desc = document.createElement('p');
-    desc.className = 'config-field-desc';
-    desc.textContent = field.description;
-    row.appendChild(desc);
-  }
+  label.appendChild(name);
+  label.appendChild(configHelp(field, path));
+  row.appendChild(label);
+  const body = document.createElement('div');
+  body.className = 'config-field-body';
   const control = document.createElement('div');
   control.className = 'config-control';
   const error = document.createElement('div');
@@ -1652,7 +1734,14 @@ function configFieldRow(field, value, path, arrayPaths, readers, state) {
   }
 
   control.appendChild(error);
-  row.appendChild(control);
+  body.appendChild(control);
+  if (field.description) {
+    const desc = document.createElement('p');
+    desc.className = 'config-field-desc';
+    desc.textContent = field.description;
+    body.appendChild(desc);
+  }
+  row.appendChild(body);
   readers.push(reader);
   return row;
 }
@@ -1665,95 +1754,176 @@ function configItemTitle(field, element, index) {
   return '第 ' + (index + 1) + ' 项';
 }
 
-function configArrayBlock(field, path, arrayPaths, readers, state, rerender) {
-  const wrap = document.createElement('div');
-  wrap.className = 'config-array';
-  const heading = document.createElement('div');
-  heading.className = 'config-group';
-  heading.textContent = field.label || field.key;
-  wrap.appendChild(heading);
-  const key = JSON.stringify(path);
-  state.arrayFields[key] = field;
-  const items = configValueAt(state.values, path);
-  const elements = Array.isArray(items) ? items : [];
-  const item = field.items || {};
-  if (item.type === 'object') {
-    elements.forEach(function (element, index) {
-      const card = document.createElement('div');
-      card.className = 'config-array-item';
-      const head = document.createElement('div');
-      head.className = 'config-array-head';
-      const name = document.createElement('span');
-      name.className = 'config-field-name';
-      name.textContent = configItemTitle(field, element, index);
-      const up = button('上移', 'ghost', function () {
-        if (state.flush) state.flush();
-        const item = elements.splice(index, 1)[0];
-        elements.splice(index - 1, 0, item);
-        configSetAt(state.values, path, elements);
-        state.arrayDirty.add(key);
-        rerender();
-      });
-      if (index > 0) head.appendChild(up);
-      const down = button('下移', 'ghost', function () {
-        if (state.flush) state.flush();
-        const item = elements.splice(index, 1)[0];
-        elements.splice(index + 1, 0, item);
-        configSetAt(state.values, path, elements);
-        state.arrayDirty.add(key);
-        rerender();
-      });
-      if (index < elements.length - 1) head.appendChild(down);
-      const remove = button('删除', 'ghost', function () {
-        if (state.flush) state.flush();
-        elements.splice(index, 1);
-        configSetAt(state.values, path, elements);
-        state.arrayDirty.add(key);
-        rerender();
-      });
-      head.appendChild(name);
-      head.appendChild(remove);
-      card.appendChild(head);
-      configRenderFields(card, item.fields || [], path.concat([index]), readers, state, rerender, arrayPaths.concat([path]));
-      wrap.appendChild(card);
-    });
-    const add = button('添加一项', 'ghost', function () {
-      if (state.flush) state.flush();
-      elements.push({});
-      configSetAt(state.values, path, elements);
-      state.arrayDirty.add(key);
-      rerender();
-    });
-    add.className += ' config-array-add';
-    wrap.appendChild(add);
-  } else {
-    wrap.appendChild(configFieldRow(field, elements, path, arrayPaths.concat([path]), readers, state));
+function configSection(container, title, description) {
+  const section = document.createElement('section');
+  section.className = 'config-section';
+  let heading = null;
+  if (title) {
+    heading = document.createElement('h3');
+    heading.className = 'config-section-title';
+    heading.textContent = title;
+    section.appendChild(heading);
   }
-  return wrap;
+  if (description) {
+    const note = document.createElement('p');
+    note.className = 'config-section-desc';
+    note.textContent = description;
+    section.appendChild(note);
+  }
+  container.appendChild(section);
+  return { section: section, heading: heading };
 }
 
-function configRenderFields(container, fields, basePath, readers, state, rerender, arrayPaths) {
+function configNewCard(parent) {
+  const card = document.createElement('div');
+  card.className = 'config-card';
+  parent.appendChild(card);
+  return card;
+}
+
+function configArrayBlock(container, field, path, arrayPaths, readers, state, rerender, inline) {
+  const key = JSON.stringify(path);
+  state.arrayFields[key] = field;
+  const value = configValueAt(state.values, path);
+  const elements = Array.isArray(value) ? value : [];
+  const item = field.items || {};
+  function commit() {
+    configSetAt(state.values, path, elements);
+    state.arrayDirty.add(key);
+    rerender();
+  }
+  function moveTo(from, to) {
+    if (state.flush) state.flush();
+    const moved = elements.splice(from, 1)[0];
+    elements.splice(to, 0, moved);
+    commit();
+  }
+  function removeAt(index) {
+    if (state.flush) state.flush();
+    elements.splice(index, 1);
+    commit();
+  }
+  function addElement() {
+    if (state.flush) state.flush();
+    elements.push({});
+    commit();
+  }
+  const list = document.createElement('div');
+  list.className = 'config-array';
+  if (item.type !== 'object') {
+    // A list of plain values is one row, not a list of cards.
+    const row = configFieldRow(field, elements, path, arrayPaths.concat([path]), readers, state);
+    if (inline) {
+      container.appendChild(row);
+      return;
+    }
+    const built = configSection(container, field.label || field.key, field.description);
+    if (built.heading) {
+      const count = document.createElement('span');
+      count.className = 'config-count';
+      count.textContent = elements.length + ' 项';
+      built.heading.appendChild(count);
+      built.heading.appendChild(configHelp(field, path));
+    }
+    configNewCard(built.section).appendChild(row);
+    return;
+  }
+  elements.forEach(function (element, index) {
+    const card = document.createElement('div');
+    card.className = 'config-array-item';
+    const head = document.createElement('div');
+    head.className = 'config-array-head';
+    const name = document.createElement('span');
+    name.className = 'config-field-name';
+    name.textContent = configItemTitle(field, element, index);
+    const actions = document.createElement('div');
+    actions.className = 'config-array-actions';
+    if (index > 0) actions.appendChild(button('上移', 'ghost', function () { moveTo(index, index - 1); }));
+    if (index < elements.length - 1) actions.appendChild(button('下移', 'ghost', function () { moveTo(index, index + 1); }));
+    actions.appendChild(button('删除', 'ghost', function () { removeAt(index); }));
+    head.appendChild(name);
+    head.appendChild(actions);
+    card.appendChild(head);
+    configRenderFields(card, item.fields || [], path.concat([index]), readers, state, rerender, arrayPaths.concat([path]), true);
+    list.appendChild(card);
+  });
+  const add = button('添加一项', 'ghost', addElement);
+  add.className = 'config-add';
+  list.appendChild(add);
+  if (inline) {
+    list.className += ' config-array-inline';
+    container.appendChild(list);
+    return;
+  }
+  const built = configSection(container, field.label || field.key, field.description);
+  if (built.heading) {
+    const count = document.createElement('span');
+    count.className = 'config-count';
+    count.textContent = elements.length + ' 项';
+    built.heading.appendChild(count);
+    built.heading.appendChild(configHelp(field, path));
+  }
+  built.section.appendChild(list);
+}
+
+// The top level: every group, object and object array becomes its own card,
+// with the title outside the card so neighbouring groups never merge.
+function configRenderSections(container, fields, readers, state, rerender) {
+  let openGroup = null;
+  let openCard = null;
+  fields.forEach(function (field) {
+    const path = [field.key];
+    if (field.type === 'object') {
+      const built = configSection(container, field.label || field.key, field.description);
+      configRenderFields(configNewCard(built.section), field.fields || [], path, readers, state, rerender, [], true);
+      openGroup = null;
+      openCard = null;
+      return;
+    }
+    if (field.type === 'array' && field.items && field.items.type === 'object') {
+      configArrayBlock(container, field, path, [], readers, state, rerender, false);
+      openGroup = null;
+      openCard = null;
+      return;
+    }
+    const group = typeof field.group === 'string' ? field.group : '';
+    if (!openCard || openGroup !== group) {
+      openCard = configNewCard(configSection(container, group, '').section);
+      openGroup = group;
+    }
+    const leafArrays = field.type === 'array' ? [path] : [];
+    openCard.appendChild(configFieldRow(field, configValueAt(state.values, path), path, leafArrays, readers, state));
+  });
+}
+
+// Inside a card that already exists: the rows go straight in, and a nested
+// object or object array only gets a sub-heading, never a new card.
+function configRenderFields(container, fields, basePath, readers, state, rerender, arrayPaths, inline) {
+  if (!inline) {
+    configRenderSections(container, fields, readers, state, rerender);
+    return;
+  }
   let lastGroup = null;
   fields.forEach(function (field) {
     const path = basePath.concat([field.key]);
     if (field.type === 'object') {
-      const heading = document.createElement('div');
-      heading.className = 'config-group';
-      heading.textContent = field.label || field.key;
-      container.appendChild(heading);
-      configRenderFields(container, field.fields || [], path, readers, state, rerender, arrayPaths);
+      const head = document.createElement('div');
+      head.className = 'config-subhead';
+      head.textContent = field.label || field.key;
+      container.appendChild(head);
+      configRenderFields(container, field.fields || [], path, readers, state, rerender, arrayPaths, true);
       return;
     }
     if (field.type === 'array' && field.items && field.items.type === 'object') {
-      container.appendChild(configArrayBlock(field, path, arrayPaths, readers, state, rerender));
+      configArrayBlock(container, field, path, arrayPaths, readers, state, rerender, true);
       return;
     }
     const group = typeof field.group === 'string' ? field.group : '';
     if (group && group !== lastGroup) {
-      const heading = document.createElement('div');
-      heading.className = 'config-group';
-      heading.textContent = group;
-      container.appendChild(heading);
+      const head = document.createElement('div');
+      head.className = 'config-subhead';
+      head.textContent = group;
+      container.appendChild(head);
     }
     lastGroup = group;
     const leafArrays = field.type === 'array' ? arrayPaths.concat([path]) : arrayPaths;
@@ -1794,22 +1964,27 @@ function showConfigFormModal(id, data) {
   state.flush = flushReaders;
   const body = document.createElement('div');
   body.className = 'sheet-body';
-  const card = document.createElement('div');
-  card.className = 'config-card';
-  body.appendChild(card);
+  const sections = document.createElement('div');
+  sections.className = 'config-sections';
+  body.appendChild(sections);
 
   function renderAll() {
-    card.textContent = '';
+    const scrollTop = body.scrollTop;
+    sections.textContent = '';
     readers.length = 0;
     state.arrayFields = {};
-    configRenderFields(card, fields, [], readers, state, renderAll, []);
-    if (!fields.length) {
+    if (fields.length) {
+      configRenderSections(sections, fields, readers, state, renderAll);
+    } else {
       const empty = document.createElement('p');
       empty.className = 'muted';
-      empty.style.margin = '12px 2px 0';
+      empty.style.margin = '2px 2px 0';
       empty.textContent = 'schema 没有声明可编辑字段；可以切到原文编辑。';
-      body.appendChild(empty);
+      sections.appendChild(empty);
     }
+    // Adding, deleting or moving an entry rebuilds the list; keeping the scroll
+    // offset stops the sheet from jumping back to the top of a long array.
+    body.scrollTop = scrollTop;
   }
   renderAll();
 
@@ -1851,12 +2026,12 @@ function showConfigFormModal(id, data) {
       const list = Array.isArray(value) ? value : [];
       if (field && field.minItems !== undefined && list.length < field.minItems) {
         status.textContent = '「' + (field.label || field.key) + '」至少需要 ' + field.minItems + ' 项';
-        if (!first) first = card;
+        if (!first) first = sections;
         return;
       }
       if (field && field.maxItems !== undefined && list.length > field.maxItems) {
         status.textContent = '「' + (field.label || field.key) + '」最多 ' + field.maxItems + ' 项';
-        if (!first) first = card;
+        if (!first) first = sections;
         return;
       }
       configSetAt(values, path, list);
@@ -2261,20 +2436,21 @@ function hideSettingsTip() {
   tip.textContent = '';
 }
 
-function showSettingsTip(anchor, entry, extra) {
+// One tip element serves the settings sheet and the plugin config sheet: the
+// caller only picks the key line and the label/value pairs below it.
+function showTip(anchor, key, lines) {
   const tip = $('tip');
   tip.textContent = '';
-  const key = document.createElement('div');
-  key.className = 'tip-key';
-  key.textContent = entry.key;
-  tip.appendChild(key);
-  tip.appendChild(settingsTipLine('说明', entry.doc));
-  tip.appendChild(settingsTipLine('推荐', entry.recommend));
-  tip.appendChild(settingsTipLine('默认', entry.default));
-  if (entry.source && entry.source !== 'derived') {
-    tip.appendChild(settingsTipLine('来源', SETTINGS_SOURCE_TEXT[entry.source] || ''));
+  if (key) {
+    const head = document.createElement('div');
+    head.className = 'tip-key';
+    head.textContent = key;
+    tip.appendChild(head);
   }
-  if (extra) tip.appendChild(settingsTipLine('注意', extra));
+  lines.forEach(function (line) {
+    if (line[1] === undefined || line[1] === null || line[1] === '') return;
+    tip.appendChild(settingsTipLine(line[0], line[1]));
+  });
   tip.hidden = false;
   const gap = 8;
   const rect = anchor.getBoundingClientRect();
@@ -2286,6 +2462,19 @@ function showSettingsTip(anchor, entry, extra) {
   if (top + height > window.innerHeight - gap) top = rect.top - height - gap;
   tip.style.left = left + 'px';
   tip.style.top = Math.max(gap, top) + 'px';
+}
+
+function showSettingsTip(anchor, entry, extra) {
+  const lines = [
+    ['说明', entry.doc],
+    ['推荐', entry.recommend],
+    ['默认', entry.default]
+  ];
+  if (entry.source && entry.source !== 'derived') {
+    lines.push(['来源', SETTINGS_SOURCE_TEXT[entry.source] || '']);
+  }
+  if (extra) lines.push(['注意', extra]);
+  showTip(anchor, entry.key, lines);
 }
 
 function settingsHelp(entry, extra) {

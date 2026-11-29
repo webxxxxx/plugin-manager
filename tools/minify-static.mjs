@@ -103,6 +103,12 @@ function minifyJs(js) {
     }
     out += char;
   }
+  // Comment removal is line-oriented, so a `/* ... */` leaves the scanner
+  // inside the comment: the "minified" script then keeps every newline and the
+  // page ships unminified. Fail loudly instead, and point at the fix.
+  if (out.includes("\n")) {
+    throw new Error("the inline script has a block comment or an unclosed quote; use // comments");
+  }
   return out;
 }
 

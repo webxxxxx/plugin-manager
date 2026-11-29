@@ -131,7 +131,7 @@ curl http://127.0.0.1:8787/static/assets/app.js
 }
 ```
 
-表单响应不再返回明文 `raw`，控制台点「原文」时才拉全文；`secret` 只是 UI 防误看，`GET /config/{id}` 与 `editconfig --print` 仍是明文。控制台按 schema 递归渲染：标量出文本框 / 下拉框 / 复选框组 / 开关 / 多行框，`object` 成节，`array` 出卡片列表并支持增删；服务端校验必填、类型、范围、`minItems` 和只读字段，再跑既有的 `configCheck`。`definitions` + `ref` 复用重复对象，`titleKey`/`itemLabel` 控制数组卡片标题。`format` 支持 `json`、`ini`、`yaml`、`toml`、`text`：JSON/TOML/YAML 支持对象和数组（YAML 用 `- ` 序列）；INI 只有一层 `[section]`；text 只有标量。遇到非 JSON 的嵌套数组、TOML 内联表、YAML 锚点/块标量或任何解析失败，控制台会自动切回原文编辑器并说明原因，不会猜着改。v1 的扁平字段清单仍能解析，新插件请直接写 `schema: 2`。没有 schema 的插件行为完全不变。
+表单响应不再返回明文 `raw`，控制台点「原文」时才拉全文；`secret` 只是 UI 防误看，`GET /config/{id}` 与 `editconfig --print` 仍是明文。控制台按 schema 递归渲染：标量出文本框 / 下拉框 / 复选框组 / 开关 / 多行框，`object` 成节，`array` 出卡片列表并支持增删；每个 `group`、每个对象和对象数组各自成卡，字段一行一项，点路径、类型、默认值和约束收在字段旁的 `?` 提示里，不占正文。服务端校验必填、类型、范围、`minItems` 和只读字段，再跑既有的 `configCheck`。`definitions` + `ref` 复用重复对象，`titleKey`/`itemLabel` 控制数组卡片标题。`format` 支持 `json`、`ini`、`yaml`、`toml`、`text`：JSON/TOML/YAML 支持对象和数组（YAML 用 `- ` 序列）；INI 只有一层 `[section]`；text 只有标量。遇到非 JSON 的嵌套数组、TOML 内联表、YAML 锚点/块标量或任何解析失败，控制台会自动切回原文编辑器并说明原因，不会猜着改。v1 的扁平字段清单仍能解析，新插件请直接写 `schema: 2`。没有 schema 的插件行为完全不变。
 
 ### 插件商店
 
