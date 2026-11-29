@@ -224,6 +224,19 @@ fn serves_the_embedded_console() {
             && html.contains("meta.hidden=Boolean(text)"),
         "the config window hides its hint and meta line on a phone"
     );
+    // The raw editor fills the window body and keeps its buttons on the right;
+    // the schema form is still preferred whenever the package declares one.
+    assert!(
+        html.contains("win.body.classList.add('raw')")
+            && html.contains(
+                ".plugin-window-body.raw{display:flex;flex-direction:column;gap:10px;overflow:hidden}"
+            )
+            && html.contains(
+                ".plugin-window-foot{flex:none;display:flex;align-items:center;justify-content:flex-end;gap:8px;padding:11px 16px;border-top:1px solid var(--line);background:#fff}"
+            )
+            && html.contains("data.available===true)showConfigFormModal(id,data)"),
+        "the raw config window fills the body and keeps save on the right"
+    );
     // The line under a plugin name is the id plus its plugin root's number in
     // the configured list; the full path is only a tip (#308, #313).
     assert!(
