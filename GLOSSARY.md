@@ -64,8 +64,12 @@ _Avoid_: 插件管理器、PluginManager（那是已退役的进程）
 插件包内可选的 `config.schema.json`（或 manifest `configSchema` 指路的文件），用对象/数组/标量三种节点描述配置形状，`definitions` + `ref` 复用重复结构，并声明字段显示名、类型、约束、默认值与是否可编辑；和配置模板一起签名、一起安装校验。没有 schema 的插件完全走原来的原文编辑路径。见 [ADR-0035](docs/adr/0035-config-schema-v2.md)。
 _Avoid_: 配置模板（模板是初始值，schema 是字段元数据）、JSON Schema（当前是自描述的 v2 树模型，不是 JSON Schema）
 
+**配置密钥（secret）**:
+schema 里 `secret: true` 的字段；控制台用密码框并在只读时打码，避免自动把明文塞进 DOM/JSON。它**不是机密性边界**：`GET /config/{id}`、`editconfig --print`、export/backup 仍返回明文。见 [ADR-0035](docs/adr/0035-config-schema-v2.md)。
+_Avoid_: 加密字段、权限字段（svcd 不在落盘层加密配置）
+
 **配置表单（Config form）**:
-控制台按 schema 渲染的字段编辑界面；`GET/PUT /api/v1/config/{id}/form` 读写，服务端校验后再跑插件自己的 `configCheck`。格式解析失败或不能安全寻址的结构（YAML 数组、TOML 多行数组等）返回 `available: false`，控制台切回原文编辑器。
+控制台按 schema 渲染的字段编辑界面；`GET/PUT /api/v1/config/{id}/form` 读写，服务端校验后再跑插件自己的 `configCheck`。成功响应不返回明文 `raw`，控制台点「原文」时按需拉 `GET /config/{id}`。格式解析失败或不能安全寻址的结构（非 JSON 的嵌套数组、TOML 内联表、YAML 锚点/块标量等）返回 `available: false`，控制台切回原文编辑器。
 _Avoid_: 设置页（那是 svcd 自己的 `svcd.conf` 表单）
 
 **svcd.conf**:

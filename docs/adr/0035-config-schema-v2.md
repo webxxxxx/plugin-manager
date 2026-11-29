@@ -21,16 +21,19 @@ Accepted（2026-11-29）。实现 #358；取代 ADR-0034 里「v1 是一个扁�
   `minItems` 正交：元素的必填只在元素存在时判断。
 - **复用**：顶层 `definitions` + 字段上的 `ref`（短名或 `#/definitions/<name>`）；只允许 DAG，
   环在解析时报错。引用点不能再叠 `type`/`default`，避免出现第三种合并规则。
-- **格式能力在解析期校验**：json/toml 支持 object/array；yaml 支持 object 和标量，序列（`- `）
-  回退原文；ini 只允许一层 `[section]`；text 只允许标量。不支持的形状直接拒绝，不等到运行时猜。
+- **格式能力在解析期校验**：json/toml/yaml 支持 object/array（YAML 用 `- ` 块序列）；ini 只允许
+  一层 `[section]`；text 只允许标量。不支持的形状直接拒绝，不等到运行时猜。
 - **v1 仍可读**：扁平点路径机械归一化成树（`a.b` → object，`a.0.b` → 对象数组，下标必须连续、
   元素形状必须一致）。
-- **表单值改嵌套**：`GET /form` 的 `values` 是嵌套对象；`PUT` 接受嵌套补丁，也继续接受旧的
-  扁平点路径。对象/标量局部合并，对象数组整组替换。
+- **表单值改嵌套**：`GET /form` 的 `values` 是嵌套对象，且不再返回明文 `raw`；控制台的「原文」
+  和 `available:false` 回退按需拉 `GET /config/{id}`。`PUT` 接受嵌套补丁，也继续接受旧的扁平点
+  路径。对象/标量局部合并，对象数组整组替换。
 - **数组元素个数来自配置本身**：适配器先数（JSON 数组长度、TOML `[[array]]` 块），表单再按
   实际长度展开成可寻址路径；元素内部的嵌套数组反复发现，直到稳定。上限 256 元素/512 字段。
-- **写回**：JSON 直接替换数组；TOML 按 `[[array]]` 块区间删除后重写，块外注释保留；YAML 序列、
-  非 JSON 的嵌套数组、INI/text 的数组都回退原文，不静默丢字段。
+- **写回**：JSON 直接替换数组；TOML 按 `[[array]]` 块区间删除后重写、YAML 按 `- ` 序列块重写，
+  块外注释保留；非 JSON 的嵌套数组、INI/text 的数组回退原文，不静默丢字段。
+- **`secret` 只是 UI 防误看**：它不让表单自动把值塞进 DOM/JSON，但不是机密性边界；
+  `GET /config/{id}`、`editconfig --print`、export/backup 仍是明文。
 
 ## Considered options
 
