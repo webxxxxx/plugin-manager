@@ -1313,12 +1313,20 @@ function openConfig(id) {
 function openRawConfig(id, note) {
   if (BUSY) return;
   lock(true);
-  fetch('/api/v1/config/' + encodeURIComponent(id), { credentials: 'same-origin', headers: authHeaders() }).then(async function (response) {
+  fetch('/api/v1/config/' + encodeURIComponent(id), {
+    cache: 'no-store',
+    credentials: 'same-origin',
+    headers: authHeaders({ Accept: 'text/plain' })
+  }).then(async function (response) {
     if (response.status === 404) throw new Error('该插件没有配置');
     if (!response.ok) throw new Error(await errorText(response));
     return response.text();
   }).then(function (text) {
     lock(false);
+    if (!text) {
+      toast('配置读取为空，请刷新后重试', 'err');
+      return;
+    }
     showConfigModal(id, text, note);
   }).catch(function (error) {
     lock(false);
