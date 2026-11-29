@@ -497,7 +497,7 @@ fn validate(
     // channel peer a core definition can declare. The predicate is shared with
     // the runtime slot so the two notions of "channel peer" cannot drift.
     if definition.remain_after_exit
-        && crate::supervise::check::peer::is_channel_peer(ready, definition.protocol)
+        && crate::kernel::peer::is_channel_peer(ready, definition.protocol)
     {
         return Err(
             "remain_after_exit is incompatible with a channel peer: exec.ready=notify (or omitted, which defaults to notify) and protocol 3 keep callers on the stdio channel, which ends when the process exits; use exec.ready=exec for a one-shot service".into(),

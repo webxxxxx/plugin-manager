@@ -318,10 +318,10 @@ impl Slot {
     }
 
     /// Whether callers depend on this service's stdio channel staying open.
-    /// The rule itself lives in `check::peer` so the definition loader and the
-    /// runtime cannot drift apart.
+    /// The rule itself lives in `kernel::peer` so the definition loader, the
+    /// manifest check and the runtime cannot drift apart.
     pub(crate) fn is_channel_peer(&self) -> bool {
-        crate::supervise::check::peer::is_channel_peer(self.exec.ready, self.frames.protocol())
+        crate::kernel::peer::is_channel_peer(self.exec.ready, self.frames.protocol())
     }
 
     /// Seed the state for a service that was already unhealthy at scan time

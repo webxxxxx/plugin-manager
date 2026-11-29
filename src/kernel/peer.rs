@@ -1,8 +1,11 @@
 //! 通道对端：调用方的话要说进它的 stdio 通道。
 //!
 //! 通知型插件用 JSON-RPC 走这条通道，protocol 3 的插件把原始传输放在上面。
-//! 通道跟着进程走，进程退出通道就没了（见 GLOSSARY「通道对端」）。定义加载与
-//! 运行期判定都从这里读同一个结论，避免两处各自解释「什么是通道对端」。
+//! 通道跟着进程走，进程退出通道就没了（见 GLOSSARY「通道对端」）。定义加载、
+//! manifest 校验与运行期判定都从这里读同一个结论，避免几处各自解释「什么是通道对端」。
+//!
+//! 住在 `kernel/` 而不是 `supervise/`：manage 的 manifest 校验与 supervise 的
+//! 定义加载都要判它，和 `script.rs` / `layout.rs` 一样是两层共用的定义。
 
 use crate::kernel::registry::Ready;
 use crate::wire::contract::RAW_PROTOCOL;
