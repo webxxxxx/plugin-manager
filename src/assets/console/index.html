@@ -101,6 +101,10 @@
   .tag.bad { background:var(--danger-soft); color:var(--danger); border-color:#f2cdcd; }
   .tag.auto.on { background:var(--brand-soft); color:#2b5cc9; border-color:#d8e3ff; }
   .tag.auto.off { background:#f7f8fa; color:#8b96a6; border-color:#e9edf3; }
+  /* Both boot labels keep one width: a 3-character 「不自启」 next to a
+     4-character 「开机自启」 left the column's right edge ragged. 4em is the
+     longer label's text, 32px is its dot, gap, padding and border. */
+  .tag.auto { justify-content:center; min-width:calc(4em + 32px); }
   .tag.click { cursor:pointer; user-select:none; transition:box-shadow .15s ease; }
   .tag.click:hover { box-shadow:0 0 0 3px rgba(47,111,237,.1); }
   .muted { color:var(--muted); font-size:12px; }
@@ -128,6 +132,14 @@
   @keyframes toast-in { from { opacity:0; transform:translateY(-6px); } to { opacity:1; transform:none; } }
   .actions { display:flex; gap:7px; flex-wrap:wrap; justify-content:flex-end; }
   .actions button { height:30px; padding:0 12px; font-size:12.5px; border-radius:8px; }
+  /* The ⋮ keeps its own glyph size; the row rule above would shrink it. */
+  .actions .menu-btn { flex:none; padding:0 9px; font-size:16px; color:#5b6676; }
+  /* The row menu is fixed, not absolute: the table sits in a scroll box that
+     would clip a menu hanging below the last row. */
+  .row-menu { position:fixed; right:auto; top:auto; min-width:132px; }
+  .row-menu button.danger { color:var(--danger); }
+  .row-menu button.danger:hover { background:var(--danger-soft); color:var(--danger); }
+  .row-menu button[disabled], .row-menu button[disabled]:hover { color:#aab3c0; background:#fff; cursor:default; }
   .modal { position:fixed; inset:0; background:rgba(17,24,39,.42); backdrop-filter:blur(2px); display:flex; align-items:center; justify-content:center; z-index:1100; padding:24px; }
   /* A destructive action asks in the console's own dialog, not the browser's
      modal: the button order, wording and colour stay under our control. */
@@ -337,6 +349,10 @@
     .tablewrap tbody tr { display:grid; grid-template-columns:1fr 1fr; gap:8px 12px; padding:14px 16px; background:var(--surface); border:1px solid var(--line); border-radius:var(--radius); box-shadow:var(--shadow-card); }
     tbody tr:hover { background:var(--surface); }
     td { border:0; padding:0; }
+    /* The 900px rule keeps 18px on the first cell so a table row starts away
+       from the card edge; on a card the icon must sit on the same left edge as
+       the 版本/状态/自启 labels below it. */
+    .tablewrap td:first-child { padding:0; }
     .tablewrap td:first-child { grid-column:1 / -1; }
     .tablewrap td:nth-child(2) { grid-column:1 / -1; }
     .tablewrap td:nth-child(3) { grid-column:1; }
@@ -359,6 +375,7 @@
 <div id="busymask"><div id="waitspin"></div></div>
 <div id="toasts"></div>
 <div id="tip" role="tooltip" hidden></div>
+<div class="menu row-menu hidden" id="rowmenu" role="menu"></div>
 <div class="wrap">
   <div id="login" class="card hidden">
     <img class="brand-mark" src="/assets/favicon.svg" alt="" width="44" height="44">
@@ -757,7 +774,15 @@ function renderSummary(plugins) {
   $('summary').textContent = plugins.length === 0 ? '' : running + ' 个运行中';
 }
 
+// The last list stays around so a phone turning across the breakpoint can be
+// re-rendered into the other action layout without another request.
+let LAST_PLUGINS = null;
+
 function render(plugins) {
+  // The rows are about to be replaced; a menu opened from one of them points
+  // at a button that no longer exists.
+  closeRowMenu();
+  LAST_PLUGINS = plugins;
   const rows = $('rows');
   rows.innerHTML = '';
   $('empty').classList.toggle('hidden', plugins.length > 0);
@@ -865,24 +890,29 @@ function render(plugins) {
 
     const actions = document.createElement('td');
     const actionRow = document.createElement('div');
-    actionRow.appendChild(button('日志', 'ghost', function () { openLogs(plugin.id); }));
     actionRow.className = 'actions';
-    if (plugin.hasUI === true) {
-      const open = button('打开', 'ghost', function () { openPluginUI(plugin); });
-      open.disabled = plugin.state !== 'running';
-      open.title = open.disabled ? '插件未运行，无法打开' : '打开插件 UI';
-      actionRow.appendChild(open);
+    // Two buttons stay on the row and every other action moves into ⋮; a phone
+    // has no menu at all, it lists every action and lets the row wrap (#367).
+    const list = rowActions(plugin);
+    if (MOBILE_ACTIONS.matches) {
+      for (const item of rowAllActions(plugin)) actionRow.appendChild(rowActionButton(item));
+    } else {
+      for (const item of list.slice(0, ROW_ACTION_KEEP)) actionRow.appendChild(rowActionButton(item));
+      const more = document.createElement('span');
+      more.className = 'menu-wrap';
+      const moreBtn = rowMoreButton();
+      const menuItems = [{ label: '日志', run: function () { openLogs(plugin.id); } }]
+        .concat(list.slice(ROW_ACTION_KEEP))
+        .concat([{ label: '删除', danger: true, run: function () { removePlugin(plugin.id); } }]);
+      moreBtn.onclick = function (event) {
+        event.stopPropagation();
+        // A keyboard activation (detail 0) moves focus into the menu; a mouse
+        // click leaves it on the button, so no focus ring flashes on open.
+        toggleRowMenu(moreBtn, menuItems, event.detail === 0);
+      };
+      more.appendChild(moreBtn);
+      actionRow.appendChild(more);
     }
-    if (plugin.hasConfig === true) {
-      actionRow.appendChild(button('配置', 'ghost', function () { openConfig(plugin.id); }));
-    }
-    // const installer = button('安装包', 'ghost', function () { exportPlugin(plugin.id, 'spk'); });
-    // installer.title = '签名安装包：使用包内的配置模板';
-    // actionRow.appendChild(installer);
-    const backup = button('导出', 'ghost', function () { exportPlugin(plugin.id, 'backup'); });
-    backup.title = '签名安装包 + 当前活动配置（.spkb）';
-    actionRow.appendChild(backup);
-    actionRow.appendChild(button('删除', 'danger', function () { removePlugin(plugin.id); }));
     actions.appendChild(actionRow);
     tr.appendChild(actions);
 
@@ -896,6 +926,116 @@ function button(label, kind, onclick) {
   el.textContent = label;
   el.onclick = onclick;
   return el;
+}
+
+// The two actions a row keeps, in priority order: a plugin with both a UI and
+// a config keeps 打开 and 配置, and its export moves into the ⋮ menu.
+const ROW_ACTION_KEEP = 2;
+
+function rowActions(plugin) {
+  const running = plugin.state === 'running';
+  const list = [];
+  if (plugin.hasUI === true) {
+    list.push({
+      label: '打开',
+      title: running ? '打开插件 UI' : '插件未运行，无法打开',
+      disabled: !running,
+      run: function () { openPluginUI(plugin); }
+    });
+  }
+  if (plugin.hasConfig === true) {
+    list.push({ label: '配置', run: function () { openConfig(plugin.id); } });
+  }
+  list.push({
+    label: '导出',
+    title: '签名安装包 + 当前活动配置（.spkb）',
+    run: function () { exportPlugin(plugin.id, 'backup'); }
+  });
+  return list;
+}
+
+function rowActionButton(item) {
+  const el = button(item.label, item.danger ? 'danger' : 'ghost', item.run);
+  if (item.title) el.title = item.title;
+  el.disabled = item.disabled === true;
+  return el;
+}
+
+// A phone lists every action: the ⋮ menu costs a tap and hides actions the row
+// has space for once they are allowed to wrap.
+const MOBILE_ACTIONS = window.matchMedia('(max-width:760px)');
+
+if (MOBILE_ACTIONS.addEventListener) {
+  MOBILE_ACTIONS.addEventListener('change', function () {
+    if (LAST_PLUGINS) render(LAST_PLUGINS);
+  });
+}
+
+function rowAllActions(plugin) {
+  return [{ label: '日志', run: function () { openLogs(plugin.id); } }]
+    .concat(rowActions(plugin))
+    .concat([{ label: '删除', danger: true, run: function () { removePlugin(plugin.id); } }]);
+}
+
+function rowMoreButton() {
+  const el = document.createElement('button');
+  el.type = 'button';
+  el.className = 'ghost menu-btn';
+  el.textContent = '⋮';
+  el.title = '更多操作';
+  el.setAttribute('aria-label', '更多操作');
+  el.setAttribute('aria-haspopup', 'menu');
+  el.setAttribute('aria-expanded', 'false');
+  return el;
+}
+
+// One menu element serves every row: a menu inside the row would be clipped by
+// the table's scroll box and each would need its own outside-click handling.
+let ROW_MENU = null;
+
+function closeRowMenu(restoreFocus) {
+  if (!ROW_MENU) return;
+  const opened = ROW_MENU;
+  ROW_MENU = null;
+  opened.menu.classList.add('hidden');
+  opened.menu.textContent = '';
+  opened.btn.setAttribute('aria-expanded', 'false');
+  if (restoreFocus) opened.btn.focus();
+}
+
+function toggleRowMenu(btn, items, focusFirst) {
+  if (ROW_MENU && ROW_MENU.btn === btn) { closeRowMenu(); return; }
+  closeRowMenu();
+  closeMore();
+  const menu = $('rowmenu');
+  menu.textContent = '';
+  for (const item of items) {
+    const el = document.createElement('button');
+    el.type = 'button';
+    el.setAttribute('role', 'menuitem');
+    el.textContent = item.label;
+    if (item.title) el.title = item.title;
+    if (item.danger) el.className = 'danger';
+    el.disabled = item.disabled === true;
+    el.onclick = function () { closeRowMenu(); item.run(); };
+    menu.appendChild(el);
+  }
+  menu.classList.remove('hidden');
+  btn.setAttribute('aria-expanded', 'true');
+  // Below the button and right-aligned, flipped above when the row sits near
+  // the bottom edge; fixed positioning keeps it out of the table's scroll box.
+  const anchor = btn.getBoundingClientRect();
+  const box = menu.getBoundingClientRect();
+  const left = Math.max(8, Math.min(anchor.right - box.width, window.innerWidth - box.width - 8));
+  let top = anchor.bottom + 6;
+  if (top + box.height > window.innerHeight - 8) top = anchor.top - box.height - 6;
+  top = Math.max(8, Math.min(top, window.innerHeight - box.height - 8));
+  menu.style.left = left + 'px';
+  menu.style.top = top + 'px';
+  ROW_MENU = { menu: menu, btn: btn };
+  if (!focusFirst) return;
+  const first = menu.querySelector('button:not([disabled])');
+  if (first) first.focus();
 }
 
 function act(kind, id) {
@@ -3116,16 +3256,25 @@ $('pass').addEventListener('keydown', function (event) {
 $('file').addEventListener('change', install);
 $('trustfile').addEventListener('change', addTrust);
 document.addEventListener('click', function (event) {
-  if (!event.target.closest('.menu-wrap')) closeMore();
+  if (!event.target.closest('.menu-wrap') && !event.target.closest('#rowmenu')) {
+    closeMore();
+    closeRowMenu();
+  }
   if (!event.target.closest('.help')) hideSettingsTip();
 });
 document.addEventListener('keydown', function (event) {
   if (event.key === 'Escape') {
     closeMore();
+    closeRowMenu(true);
     hideSettingsTip();
   }
 });
-window.addEventListener('scroll', hideSettingsTip, true);
+window.addEventListener('scroll', function () {
+  // The row menu is fixed to the viewport, so it must not outlive the scroll
+  // that moved its row away.
+  closeRowMenu();
+  hideSettingsTip();
+}, true);
 boot();
 </script>
 </body>
