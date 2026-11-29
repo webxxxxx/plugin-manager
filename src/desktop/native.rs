@@ -20,6 +20,40 @@ pub(crate) fn hide_console_if_own() {
 #[cfg(not(windows))]
 pub(crate) fn hide_console_if_own() {}
 
+/// Is `pid` still alive? The single-instance lock uses this so a live client
+/// older than the stale threshold is not replaced by a second tray.
+pub(crate) fn process_alive(pid: u32) -> bool {
+    #[cfg(unix)]
+    {
+        crate::platform::host::process::alive(pid)
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
+        use windows_sys::Win32::System::Threading::{
+            GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        };
+        // SAFETY: OpenProcess returns a handle we own and close below.
+        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if handle.is_null() {
+            return false;
+        }
+        let mut code: u32 = 0;
+        // SAFETY: the handle is valid and `code` points at a live local u32.
+        let ok = unsafe { GetExitCodeProcess(handle, &mut code) };
+        // SAFETY: the handle came from OpenProcess and is closed once here.
+        unsafe {
+            CloseHandle(handle);
+        }
+        ok != 0 && code == STILL_ACTIVE as u32
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        let _ = pid;
+        false
+    }
+}
+
 #[cfg(windows)]
 pub(crate) fn system_open(url: &str) -> Result<(), String> {
     use std::ptr;

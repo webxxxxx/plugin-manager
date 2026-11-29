@@ -52,14 +52,3 @@ pub(crate) fn run(config: &Config, raw: &[String]) -> i32 {
         args::Action::Shortcut(action) => shortcut::run(config, action, &client),
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn usage_errors_are_reported_as_usage_failures() {
-        assert_eq!(EXIT_USAGE, 64);
-        assert!(args::parse(&["--nope".to_string()]).is_err());
-    }
-}

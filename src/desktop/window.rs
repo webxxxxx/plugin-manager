@@ -28,14 +28,13 @@ pub(crate) fn build_main(
     target: &EventLoopWindowTarget<UserEvent>,
     proxy: &EventLoopProxy<UserEvent>,
     base: &Result<Base, String>,
-    started_with_plugin: bool,
-    has_tray: bool,
+    visible: bool,
 ) -> Result<MainWindow, String> {
     let window = WindowBuilder::new()
         .with_title("svcd 服务")
         .with_inner_size(LogicalSize::new(1040.0, 720.0))
         .with_min_inner_size(LogicalSize::new(760.0, 520.0))
-        .with_visible(!started_with_plugin || !has_tray || base.is_err())
+        .with_visible(visible)
         .build(target)
         .map_err(|error| format!("cannot create the main window: {error}"))?;
     let ipc = {

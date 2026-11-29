@@ -51,6 +51,9 @@ struct Shell {
     deadline: Option<Instant>,
     main: Option<MainWindow>,
     main_visible: bool,
+    /// `--plugin <id>` starts with the list visible (so a LAN login modal is
+    /// reachable); the list hides once the plugin window opens.
+    auto_hide_main: bool,
     plugins: HashMap<String, PluginWindow>,
     window_plugins: HashMap<WindowId, String>,
     tray: Option<tray_icon::TrayIcon>,
@@ -94,13 +97,10 @@ pub(crate) fn run(
     };
     let tray = tray::build(proxy.clone());
     let started_with_plugin = plugin.is_some();
-    let main = match build_main(
-        &event_loop,
-        &proxy,
-        &base,
-        started_with_plugin,
-        tray.is_some(),
-    ) {
+    // Keep the list visible until the plugin window actually opens: in LAN
+    // mode its login modal lives in this window, and a hidden modal is
+    // unreachable.
+    let main = match build_main(&event_loop, &proxy, &base, true) {
         Ok(main) => main,
         Err(error) => {
             eprintln!("svc ui: {error}");
@@ -112,9 +112,6 @@ pub(crate) fn run(
     } else {
         None
     };
-    // Same decision as `window::build_main`'s `with_visible`; do not query the
-    // platform (some window managers report a just-built window as hidden).
-    let main_visible = !started_with_plugin || tray.is_none() || base.is_err();
     let mut shell = Shell {
         config,
         client,
@@ -125,7 +122,8 @@ pub(crate) fn run(
         shortcut_pending: false,
         deadline,
         main: Some(main),
-        main_visible,
+        main_visible: true,
+        auto_hide_main: started_with_plugin,
         plugins: HashMap::new(),
         window_plugins: HashMap::new(),
         tray,
@@ -307,11 +305,7 @@ impl Shell {
         title: Option<&str>,
         target: &EventLoopWindowTarget<UserEvent>,
     ) {
-        if !crate::kernel::registry::valid_id(id)
-            || !url.starts_with("/plugin-ui/")
-            || url.contains("..")
-            || url.contains("://")
-        {
+        if !crate::kernel::registry::valid_id(id) || !valid_plugin_url(url) {
             self.toast("插件窗口地址无效");
             return;
         }
@@ -339,6 +333,7 @@ impl Shell {
                 .webview
                 .load_url(url)
                 .map_err(|error| format!("cannot reload plugin page: {error}"))?;
+            self.hide_main_after_plugin();
             return Ok(());
         }
         let window = WindowBuilder::new()
@@ -352,7 +347,22 @@ impl Shell {
         self.window_plugins.insert(window_id, target_id.id.clone());
         self.plugins
             .insert(target_id.id.clone(), PluginWindow { window, webview });
+        self.hide_main_after_plugin();
         Ok(())
+    }
+
+    fn hide_main_after_plugin(&mut self) {
+        if !self.auto_hide_main {
+            return;
+        }
+        self.auto_hide_main = false;
+        if self.tray.is_none() {
+            return;
+        }
+        if let Some(main) = &self.main {
+            main.window.set_visible(false);
+        }
+        self.main_visible = false;
     }
 
     fn new_window(&mut self, url: &str, target: &EventLoopWindowTarget<UserEvent>) {
@@ -361,7 +371,7 @@ impl Shell {
             if let Some(rest) = url.strip_prefix(&prefix) {
                 let id = rest.split('/').next().unwrap_or_default();
                 if crate::kernel::registry::valid_id(id) {
-                    if let Err(error) = self.open_plugin_window_from_url(id, url, target) {
+                    if let Err(error) = self.open_plugin(target, Target::new(id, None), url) {
                         self.toast(&format!("无法打开插件窗口：{error}"));
                     }
                     return;
@@ -374,15 +384,6 @@ impl Shell {
         if let Err(error) = native::system_open(url) {
             self.toast(&format!("无法打开链接：{error}"));
         }
-    }
-
-    fn open_plugin_window_from_url(
-        &mut self,
-        id: &str,
-        url: &str,
-        target: &EventLoopWindowTarget<UserEvent>,
-    ) -> Result<(), String> {
-        self.open_plugin(target, Target::new(id, None), url)
     }
 
     fn shortcut_one(&mut self, id: &str, name: Option<&str>) {
@@ -479,6 +480,12 @@ fn should_exit(tray_present: bool, plugin_windows: usize, main_visible: bool) ->
     !tray_present && plugin_windows == 0 && !main_visible
 }
 
+/// The page may only ask the shell to load a same-daemon plugin UI URL; it may
+/// not hand it a scheme, a host, or `..`.
+fn valid_plugin_url(url: &str) -> bool {
+    url.starts_with("/plugin-ui/") && !url.contains("..") && !url.contains("://")
+}
+
 fn js_string(value: &str) -> String {
     serde_json::to_string(value).unwrap_or_else(|_| "\"\"".into())
 }
@@ -489,13 +496,10 @@ mod tests {
 
     #[test]
     fn an_ipc_open_must_stay_on_the_plugin_ui_path() {
-        let valid = |url: &str| {
-            url.starts_with("/plugin-ui/") && !url.contains("..") && !url.contains("://")
-        };
-        assert!(valid("/plugin-ui/demo/token/"));
-        assert!(!valid("https://example.com/"));
-        assert!(!valid("/plugin-ui/../etc/passwd"));
-        assert!(!valid("//evil/plugin-ui/demo/"));
+        assert!(valid_plugin_url("/plugin-ui/demo/token/"));
+        assert!(!valid_plugin_url("https://example.com/"));
+        assert!(!valid_plugin_url("/plugin-ui/../etc/passwd"));
+        assert!(!valid_plugin_url("//evil/plugin-ui/demo/"));
     }
 
     #[test]

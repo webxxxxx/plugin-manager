@@ -467,7 +467,7 @@ JSON，`schema: 1`（唯一版本；旧线的 1/2/3 分级已合并，见 §1.8 
   - `gui` feature 内用 wry + tao + tray-icon；Windows 用 Evergreen WebView2，macOS 用 WKWebView，Linux 用 WebKitGTK。默认/嵌入式构建不编译这条路径。
   - 主窗口显示本地服务列表（id/kind/state/版本/图标），点「打开」在**独立插件窗口**加载 `/plugin-ui/{id}/{token}/`；页面由 daemon 的 `/assets/desktop.html` 提供，token 由同源页面请求 `POST /api/v1/plugins/{id}/ui-token` 取得。
   - 一个客户端进程 + 一个托盘 + 多窗口；关主窗口只隐藏，托盘菜单可显示列表、为 UI 插件创建快捷方式、退出客户端。托盘不可用时关最后一个窗口即退出客户端，不留后台进程。
-  - 每用户单实例：`instance.lock`（`create_new` 原子仲裁，陈旧锁 5s 后替换）+ 私有 state 文件（`SVCD_UI_STATE_DIR` 可覆盖）+ loopback 转发；第二个 `svc ui`/快捷方式只发 `show` 或 `open <id>`，不新建托盘。
+  - 每用户单实例：`instance.lock`（`create_new` 原子仲裁；mtime 超过 5s 且 pid 已不在才视为陈旧）+ 私有 state 文件（`SVCD_UI_STATE_DIR` 可覆盖）+ loopback 转发；第二个 `svc ui`/快捷方式只发 `show` 或 `open <id>`，不新建托盘。`--plugin` 首启先显示列表窗口，插件窗口打开后才隐藏，保证 LAN 登录框可达。
   - 快捷方式由**客户端按需**创建，不交给 root/System 的 daemon 写某个用户的桌面：`svc ui shortcut add <id>|--all`、`remove`、`list`；Windows `.lnk`、Linux `.desktop`、macOS `.app`，启动命令都是 `svc ui --plugin <id>`。索引在每用户 state 目录，只清理自己创建的文件；`SVCD_UI_DESKTOP_DIR` 可覆盖桌面目录。LAN 模式下 CLI 用 `SVCD_UI_PASSWORD` 发 Bearer（不进 argv）；窗口内按钮用 WebView 的登录 cookie，两条路都不把密码落盘。
   - daemon 不可达时窗口显示可读的「svcd 没有在运行」+ 尝试地址 + 重试，而不是空白页。
 - 安装器建主入口快捷方式 / `.desktop` / `.app`；每个 GUI 插件的**独立安装包**与「未装 svcd 时自动安装」属于 plugin-store 的发行流水线（webxxxxx/plugins#33），不在核心 #42。

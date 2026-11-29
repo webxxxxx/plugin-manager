@@ -211,15 +211,33 @@ fn acquire(path: &Path) -> std::io::Result<Lock> {
 }
 
 fn lock_is_stale(path: &Path) -> bool {
-    match fs::metadata(path) {
-        Ok(metadata) => metadata
-            .modified()
-            .ok()
-            .and_then(|modified| modified.elapsed().ok())
-            .map(|age| age > STALE_LOCK)
-            .unwrap_or(true),
-        Err(_) => true,
+    let Ok(metadata) = fs::metadata(path) else {
+        return true;
+    };
+    let old = metadata
+        .modified()
+        .ok()
+        .and_then(|modified| modified.elapsed().ok())
+        .map(|age| age > STALE_LOCK)
+        .unwrap_or(true);
+    if !old {
+        return false;
     }
+    // mtime alone cannot tell a long-lived client from a crash: a live pid
+    // keeps the lock even when it is hours old.
+    match read_lock_pid(path) {
+        Some(pid) if super::native::process_alive(pid) => false,
+        _ => true,
+    }
+}
+
+fn read_lock_pid(path: &Path) -> Option<u32> {
+    fs::read_to_string(path)
+        .ok()?
+        .split_whitespace()
+        .next()?
+        .parse()
+        .ok()
 }
 
 fn forward_wait(request: &Request, state_dir: &Path) -> bool {
@@ -364,41 +382,29 @@ fn random_token() -> String {
 mod tests {
     use super::*;
 
-    fn scratch(name: &str) -> PathBuf {
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("target")
-            .join("test-tmp");
-        let dir = root.join(format!(
-            "svcd-instance-{}-{}-{}",
-            std::process::id(),
-            name,
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|value| value.as_nanos())
-                .unwrap_or(0)
-        ));
-        fs::create_dir_all(&dir).expect("scratch");
-        dir
+    fn scratch(name: &str) -> crate::platform::test_support::TempDir {
+        crate::platform::test_support::TempDir::with_prefix(&format!("svcd-instance-{name}"))
     }
 
     #[test]
     fn a_second_invocation_reaches_the_first_client_and_the_state_is_removed() {
-        let dir = scratch("forward");
+        let scratch = scratch("forward");
+        let dir = scratch.path();
         let received = Arc::new(std::sync::Mutex::new(Vec::new()));
         let sink = received.clone();
-        let Claim::Owner(lock) = claim(&Request::Show, &dir) else {
+        let Claim::Owner(lock) = claim(&Request::Show, dir) else {
             panic!("first claim must own");
         };
-        let mut guard = start(lock, &dir, move |request| {
+        let mut guard = start(lock, dir, move |request| {
             sink.lock().expect("lock").push(request);
         })
         .expect("instance");
 
         assert!(matches!(
-            claim(&Request::Open("demo".into()), &dir),
+            claim(&Request::Open("demo".into()), dir),
             Claim::Forwarded
         ));
-        assert!(matches!(claim(&Request::Show, &dir), Claim::Forwarded));
+        assert!(matches!(claim(&Request::Show, dir), Claim::Forwarded));
         assert_eq!(
             received.lock().expect("lock").as_slice(),
             &[Request::Open("demo".into()), Request::Show]
@@ -406,21 +412,53 @@ mod tests {
         guard.cleanup();
         assert!(!dir.join("instance.json").exists());
         assert!(!dir.join("instance.lock").exists());
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn a_held_lock_is_not_acquired_twice() {
-        let dir = scratch("lock");
-        let first = claim(&Request::Show, &dir);
+        let scratch = scratch("lock");
+        let dir = scratch.path();
+        let first = claim(&Request::Show, dir);
         let Claim::Owner(lock) = first else {
             panic!("first claim must own");
         };
         // The second claim may not become the owner while the first is fresh.
-        assert!(matches!(claim(&Request::Show, &dir), Claim::Busy(_)));
+        assert!(matches!(claim(&Request::Show, dir), Claim::Busy(_)));
         drop(lock);
-        assert!(matches!(claim(&Request::Show, &dir), Claim::Owner(_)));
-        let _ = fs::remove_dir_all(&dir);
+        assert!(matches!(claim(&Request::Show, dir), Claim::Owner(_)));
+    }
+
+    #[test]
+    fn a_lock_records_its_pid_and_liveness_is_visible() {
+        let scratch = scratch("pid");
+        let path = scratch.path().join("instance.lock");
+        let lock = acquire(&path).expect("lock");
+        assert_eq!(read_lock_pid(&path), Some(std::process::id()));
+        assert!(crate::desktop::native::process_alive(std::process::id()));
+        drop(lock);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn an_old_lock_with_a_live_pid_is_not_stale() {
+        let scratch = scratch("stale");
+        let path = scratch.path().join("instance.lock");
+        let old = std::time::SystemTime::now() - Duration::from_secs(60);
+        let stamp = |path: &Path| {
+            let file = fs::OpenOptions::new().write(true).open(path).expect("open");
+            file.set_times(
+                std::fs::FileTimes::new()
+                    .set_accessed(old)
+                    .set_modified(old),
+            )
+            .expect("times");
+        };
+        fs::write(&path, format!("{}", std::process::id())).expect("live pid");
+        stamp(&path);
+        assert!(!lock_is_stale(&path), "a live client is not stale");
+        fs::write(&path, format!("{}", u32::MAX)).expect("dead pid");
+        stamp(&path);
+        assert!(lock_is_stale(&path), "a dead pid with an old lock is stale");
     }
 
     #[test]

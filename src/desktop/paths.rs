@@ -145,15 +145,11 @@ mod tests {
 
     #[test]
     fn state_writes_are_private_and_replace_atomically() {
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("target")
-            .join("test-tmp")
-            .join(format!("svcd-paths-{}", std::process::id()));
-        create_private_dir(&root).expect("dir");
-        let path = root.join("state.json");
+        let root = crate::platform::test_support::TempDir::with_prefix("svcd-paths");
+        create_private_dir(root.path()).expect("dir");
+        let path = root.path().join("state.json");
         replace_file(&path, b"first").expect("first");
         replace_file(&path, b"second").expect("second");
         assert_eq!(fs::read(&path).expect("read"), b"second");
-        let _ = fs::remove_dir_all(&root);
     }
 }
