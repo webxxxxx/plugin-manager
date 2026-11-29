@@ -49,16 +49,18 @@ pub(super) struct HookCall {
 }
 
 /// One in-flight call: it holds the caller's sink and one unit of the in-flight
-/// budget. If the worker thread never starts, `Drop` does both things by itself —
-/// answer the caller and release the unit.
+/// budget. The unit is released *before* the sink runs, so a caller that gets a
+/// reply and immediately issues the next call already sees the unit back (#362).
 ///
-/// The sink and the budget live in one `Drop` because they are one ownership:
-/// incrementing here and decrementing somewhere else produced exactly the two
-/// bugs this shape removes — a double decrement (the budget wrapped, and every
-/// later call was refused) and a caller left without any reply.
+/// The sink and the budget live in one owner because they are one ownership:
+/// releasing somewhere else produced exactly the two bugs this shape removes — a
+/// double release (the budget wrapped, and every later call was refused) and a
+/// caller left without any reply. `Drop` is the fallback for a worker that never
+/// started.
 pub(super) struct Answer {
     sink: Option<ReplySink>,
     inflight: Arc<std::sync::atomic::AtomicUsize>,
+    released: bool,
 }
 
 impl Answer {
@@ -66,10 +68,20 @@ impl Answer {
         Answer {
             sink: Some(sink),
             inflight,
+            released: false,
         }
     }
 
-    fn reply(&mut self, outcome: Result<Reply, Failure>) {
+    /// Give the unit back exactly once. Never after the sink has run.
+    fn release(&mut self) {
+        if !self.released {
+            self.released = true;
+            self.inflight.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+
+    pub(super) fn reply(&mut self, outcome: Result<Reply, Failure>) {
+        self.release();
         if let Some(sink) = self.sink.take() {
             sink(outcome);
         }
@@ -78,7 +90,6 @@ impl Answer {
 
 impl Drop for Answer {
     fn drop(&mut self) {
-        self.inflight.fetch_sub(1, Ordering::SeqCst);
         self.reply(Err(Failure::new(
             Class::Busy,
             Retry::After(Duration::from_millis(100)),

@@ -455,6 +455,34 @@ fn a_full_set_of_hook_calls_reports_busy() {
     assert_eq!(slot.hook_calls.load(Ordering::SeqCst), 0);
 }
 
+/// The budget is back before the caller can see a reply: a caller that gets a
+/// result and immediately issues the next call must not be refused as busy
+/// (#362).
+#[test]
+fn a_reply_is_visible_only_after_its_slot_is_back() {
+    let counter = Arc::new(std::sync::atomic::AtomicUsize::new(1));
+    let seen = Arc::new(Mutex::new(None));
+    let sink_seen = seen.clone();
+    let sink_counter = counter.clone();
+    let sink: crate::kernel::contract::ReplySink = Box::new(move |outcome| {
+        assert!(outcome.is_ok(), "the worker hands over the hook's outcome");
+        *sink_seen.lock().expect("sink") = Some(sink_counter.load(Ordering::SeqCst));
+    });
+    let mut answer = call_hook::Answer::new(sink, counter.clone());
+    answer.reply(Ok(crate::kernel::contract::Reply::Value(json!(null))));
+    assert_eq!(
+        *seen.lock().expect("sink"),
+        Some(0),
+        "the unit is back before the reply runs"
+    );
+    drop(answer);
+    assert_eq!(
+        counter.load(Ordering::SeqCst),
+        0,
+        "the unit is released exactly once"
+    );
+}
+
 /// A worker that never starts still answers its caller and gives the slot back.
 /// Both properties live in one `Drop`, so this pins the pair: a decrement
 /// without the reply (or twice) is what the previous shape got wrong.
@@ -465,16 +493,18 @@ fn a_worker_that_never_starts_answers_and_releases_its_slot() {
     counter.fetch_add(1, Ordering::SeqCst);
     let seen = Arc::new(Mutex::new(None));
     let sink_seen = seen.clone();
+    let sink_counter = counter.clone();
     let sink: crate::kernel::contract::ReplySink = Box::new(move |outcome| {
         if let Err(failure) = outcome {
-            *sink_seen.lock().expect("sink") = Some(failure.class);
+            *sink_seen.lock().expect("sink") =
+                Some((failure.class, sink_counter.load(Ordering::SeqCst)));
         }
     });
     drop(call_hook::Answer::new(sink, counter.clone()));
     assert_eq!(
         *seen.lock().expect("sink"),
-        Some(Class::Busy),
-        "the caller gets a reply it can retry"
+        Some((Class::Busy, 0)),
+        "the slot is back before the caller gets the retry"
     );
     assert_eq!(
         counter.load(Ordering::SeqCst),
