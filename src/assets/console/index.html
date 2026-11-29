@@ -154,6 +154,7 @@
   .plugin-window.full { width:100%; height:100%; max-height:none; border-radius:0; }
   .plugin-view.full { padding:0; }
   .plugin-window-head { flex:none; display:flex; align-items:center; gap:10px; min-width:0; padding:10px 10px 10px 16px; border-bottom:1px solid var(--line); background:#fff; }
+  .plugin-window-head.bare { justify-content:flex-end; padding:6px 8px; border-bottom:0; }
   .plugin-window-icon { flex:none; width:30px; height:30px; border-radius:9px; object-fit:contain; background:#f4f7fb; border:1px solid var(--line); padding:3px; }
   .plugin-window-title { min-width:0; flex:1 1 auto; }
   .plugin-window-title h2 { margin:0; font-size:14px; font-weight:650; line-height:1.35; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
@@ -521,14 +522,14 @@ function openPluginEntry(plugin) {
   else if (entry === 'config') openConfig(plugin.id);
 }
 
-async function openPluginUI(plugin, query, chrome) {
+async function openPluginUI(plugin, query, chrome, windowOptions) {
   if (BUSY) return;
   lock(true);
   try {
     const body = await api('/api/v1/plugins/' + encodeURIComponent(plugin.id) + '/ui-token', { method: 'POST' });
     // `chrome` only changes how the window looks (icon, title, config button);
     // the token and the page still belong to `plugin`.
-    showPluginWindow(chrome || plugin, query ? body.url + '?' + query : body.url);
+    showPluginWindow(chrome || plugin, query ? body.url + '?' + query : body.url, windowOptions);
   } catch (error) {
     toast('打开失败：' + error.message, 'err');
   } finally {
@@ -556,23 +557,27 @@ function openAppWindow(plugin, options) {
   panel.setAttribute('aria-label', name + (options.label || ''));
 
   const head = document.createElement('div');
-  head.className = 'plugin-window-head';
-  const icon = document.createElement('img');
-  icon.className = 'plugin-window-icon';
-  icon.src = plugin.icon || '/assets/favicon.svg';
-  icon.alt = '';
-  head.appendChild(icon);
+  head.className = 'plugin-window-head' + (options.bare ? ' bare' : '');
+  // A bare header keeps only the buttons: the page inside already shows the
+  // icon, the name and the version line, so the window must not repeat them.
+  if (!options.bare) {
+    const icon = document.createElement('img');
+    icon.className = 'plugin-window-icon';
+    icon.src = plugin.icon || '/assets/favicon.svg';
+    icon.alt = '';
+    head.appendChild(icon);
 
-  const titleBox = document.createElement('div');
-  titleBox.className = 'plugin-window-title';
-  const title = document.createElement('h2');
-  title.textContent = name;
-  const sub = document.createElement('p');
-  sub.className = 'muted';
-  sub.textContent = plugin.id + (plugin.version ? ' · v' + plugin.version : '');
-  titleBox.appendChild(title);
-  titleBox.appendChild(sub);
-  head.appendChild(titleBox);
+    const titleBox = document.createElement('div');
+    titleBox.className = 'plugin-window-title';
+    const title = document.createElement('h2');
+    title.textContent = name;
+    const sub = document.createElement('p');
+    sub.className = 'muted';
+    sub.textContent = plugin.id + (plugin.version ? ' · v' + plugin.version : '');
+    titleBox.appendChild(title);
+    titleBox.appendChild(sub);
+    head.appendChild(titleBox);
+  }
 
   const actions = document.createElement('div');
   actions.className = 'plugin-window-actions';
@@ -641,8 +646,8 @@ function openAppWindow(plugin, options) {
   return { body: body, foot: foot, close: closeWindow };
 }
 
-function showPluginWindow(plugin, url) {
-  const win = openAppWindow(plugin, { config: plugin.hasConfig === true });
+function showPluginWindow(plugin, url, options) {
+  const win = openAppWindow(plugin, Object.assign({ config: plugin.hasConfig === true }, options || {}));
   const frame = document.createElement('iframe');
   frame.className = 'plugin-window-frame';
   frame.src = url;
@@ -997,7 +1002,7 @@ function openStoreDetail(store, plugin) {
     icon: plugin.icon,
     hasConfig: false
   };
-  openPluginUI(store, 'plugin=' + encodeURIComponent(plugin.id) + '&embed=1', chrome);
+  openPluginUI(store, 'plugin=' + encodeURIComponent(plugin.id) + '&embed=1', chrome, { bare: true });
 }
 
 function act(kind, id) {

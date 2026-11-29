@@ -181,8 +181,12 @@ fn serves_the_embedded_console() {
     // page embeds itself in that window (#375).
     assert!(
         html.contains("'plugin='+encodeURIComponent(plugin.id)+'&embed=1'")
-            && html.contains("showPluginWindow(chrome||plugin,query?body.url+'?'+query:body.url)")
-            && html.contains("hasConfig:false"),
+            && html.contains(
+                "showPluginWindow(chrome||plugin,query?body.url+'?'+query:body.url,windowOptions)"
+            )
+            && html.contains("hasConfig:false")
+            && html.contains("bare:true")
+            && html.contains(".plugin-window-head.bare{justify-content:flex-end;padding:6px 8px;border-bottom:0}"),
         "the store detail opens in a window titled after the plugin"
     );
     // The version opens the plugin's own page in the store, and is plain text
