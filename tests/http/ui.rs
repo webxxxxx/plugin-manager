@@ -176,18 +176,21 @@ fn serves_the_embedded_console() {
             && html.contains("event.origin!==location.origin"),
         "plugin pages can ask their window to close"
     );
-    // Opening the store's detail page from a version reuses the store's
-    // token but dresses the window as the plugin being looked at, and the
-    // page embeds itself in that window (#375).
+    // The version opens the store's own window on that plugin's detail modal,
+    // and only while the store is running — a stopped store cannot answer
+    // (#377).
     assert!(
-        html.contains("'plugin='+encodeURIComponent(plugin.id)+'&embed=1'")
+        !html.contains("embed=1")
+            && !html.contains("bare:true")
             && html.contains(
-                "showPluginWindow(chrome||plugin,query?body.url+'?'+query:body.url,windowOptions)"
+                "candidate.id==='plugin-store'&&candidate.hasUI===true&&candidate.state==='running'"
             )
-            && html.contains("hasConfig:false")
-            && html.contains("bare:true")
-            && html.contains(".plugin-window-head.bare{justify-content:flex-end;padding:6px 8px;border-bottom:0}"),
-        "the store detail opens in a window titled after the plugin"
+            && html.contains("openPluginUI(store,'plugin='+encodeURIComponent(plugin.id))"),
+        "the version opens the store detail only while the store runs"
+    );
+    assert!(
+        html.contains("win.close();load()"),
+        "closing through the message reloads the list"
     );
     // The version opens the plugin's own page in the store, and is plain text
     // when the store is not installed (#370).
