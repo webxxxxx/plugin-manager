@@ -157,33 +157,32 @@ fn serves_the_embedded_console() {
             && !html.contains(r#"<th scope="col">运行</th>"#),
         "the plugin list names the state column 状态"
     );
-    // A row keeps two buttons and hides the rest behind the vertical-dots
-    // menu, so a phone does not wrap five buttons onto three lines (#367).
+    // Entering the app and its config live on the name/tile; the row only
+    // carries the three management actions, with no overflow menu (#370).
     assert!(
-        html.contains("function rowActions")
-            && html.contains("ROW_ACTION_KEEP=2")
-            && html.contains("function toggleRowMenu")
-            && html.contains("id=\"rowmenu\""),
-        "the plugin row keeps two actions and one overflow menu"
+        !html.contains("rowActions")
+            && !html.contains("rowmenu")
+            && !html.contains("toggleRowMenu")
+            && html.contains("rowActionButton({label:'导出'")
+            && html.contains("rowActionButton({label:'日志'")
+            && html.contains("rowActionButton({label:'删除',danger:true"),
+        "the row keeps exactly export, logs and delete"
     );
-    let opened = html.find("label:'打开'").expect("row action 打开");
-    let configured = html.find("label:'配置'").expect("row action 配置");
-    let exported = html.find("label:'导出'").expect("row action 导出");
-    let logged = html.find("label:'日志'").expect("row action 日志");
+    // The version opens the plugin's own page in the store, and is plain text
+    // when the store is not installed (#370).
     assert!(
-        opened < configured && configured < exported && exported < logged,
-        "the kept actions follow 打开 > 配置 > 导出 > 日志"
+        html.contains("function openStoreDetail")
+            && html.contains("version-link")
+            && html.contains("'plugin='+encodeURIComponent(plugin.id)")
+            && html.contains("candidate.id==='plugin-store'"),
+        "the version links into the plugin store"
     );
-    // The overflow control is a glyph, not a bordered button (#369).
+    // The config form uses the same window chrome as the plugin UI (#370).
     assert!(
-        html.contains(
-            ".actions .menu-btn{flex:none;padding:0 9px;font-size:16px;color:#5b6676;background:transparent;border-color:transparent}"
-        ),
-        "the row overflow button has no frame"
-    );
-    assert!(
-        html.contains("label:'删除',danger:true"),
-        "delete lives in the overflow menu, never on the row"
+        html.contains("function openAppWindow")
+            && html.contains("plugin-window-foot")
+            && html.contains("plugin-window-config"),
+        "the config form opens in the plugin window"
     );
     // The two boot labels are the same width: a three-character one next to a
     // four-character one left the column's right edge ragged (#367).
@@ -191,13 +190,11 @@ fn serves_the_embedded_console() {
         html.contains(".tag.auto{justify-content:center;min-width:calc(4em + 32px)}"),
         "both boot tags keep one width"
     );
-    // On a phone the card's icon must sit on the same left edge as the labels
-    // below it, and the row lists every action instead of the ⋮ menu (#367).
+    // On a phone the card's icon sits on the same left edge as the labels
+    // below it (#367).
     assert!(
-        html.contains(".tablewrap td:first-child{padding:0}")
-            && html.contains("list.concat([rowDelete(plugin)])")
-            && html.contains("MOBILE_ACTIONS"),
-        "the phone card aligns its icon with the labels and has no overflow menu"
+        html.contains(".tablewrap td:first-child{padding:0}"),
+        "the phone card aligns its icon with the labels"
     );
     assert!(
         !html.contains("svcd · 配置") && !html.contains("悬停参数旁的 ?"),
@@ -217,14 +214,15 @@ fn serves_the_embedded_console() {
         html.contains("['来源'"),
         "settings dialog keeps provenance in the hover tip"
     );
-    // The config sheet drops the explanation and the format/field-count line on
-    // a phone, while the footer status stays: save errors land in it (#368).
+    // The config window drops the explanation and the format/field-count line
+    // on a phone, while the footer status stays: save errors land in it (#368).
     assert!(
-        html.contains("muted sheet-hint")
-            && html.contains(".config-sheet .sheet-hint,.config-sheet .sheet-meta{display:none}")
+        html.contains("hint.className='config-hint'")
+            && html.contains("meta.className='config-meta'")
+            && html.contains(".config-hint,.config-meta{display:none}")
             && html.contains("foot.appendChild(meta)")
             && html.contains("meta.hidden=Boolean(text)"),
-        "the config sheet hides its hint and meta line on a phone"
+        "the config window hides its hint and meta line on a phone"
     );
     // The line under a plugin name is the id plus its plugin root's number in
     // the configured list; the full path is only a tip (#308, #313).
