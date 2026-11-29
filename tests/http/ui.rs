@@ -209,6 +209,15 @@ fn serves_the_embedded_console() {
         html.contains("['来源'"),
         "settings dialog keeps provenance in the hover tip"
     );
+    // The config sheet drops the explanation and the format/field-count line on
+    // a phone, while the footer status stays: save errors land in it (#368).
+    assert!(
+        html.contains("muted sheet-hint")
+            && html.contains(".config-sheet .sheet-hint,.config-sheet .sheet-meta{display:none}")
+            && html.contains("foot.appendChild(meta)")
+            && html.contains("meta.hidden=Boolean(text)"),
+        "the config sheet hides its hint and meta line on a phone"
+    );
     // The line under a plugin name is the id plus its plugin root's number in
     // the configured list; the full path is only a tip (#308, #313).
     assert!(
