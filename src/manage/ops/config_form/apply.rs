@@ -215,55 +215,9 @@ fn validate_array(
             issues.push(issue(&element_path, "type", "数组元素必须是对象"));
             continue;
         };
-        let mut normalized = serde_json::Map::new();
-        for (key, child_value) in object {
-            let Some(child) = items.fields.iter().find(|child| child.key == *key) else {
-                issues.push(issue(
-                    &format!("{element_path}.{key}"),
-                    "unknown",
-                    "schema 里没有这个字段",
-                ));
-                continue;
-            };
-            let child_path = format!("{element_path}.{key}");
-            if !child.editable {
-                issues.push(issue(&child_path, "editable", "这个字段在控制台不可修改"));
-                continue;
-            }
-            let nested = child
-                .items
-                .as_deref()
-                .is_some_and(|item| item.kind == FieldType::Object);
-            if child.kind == FieldType::Array && nested {
-                let Some(child_array) = child_value.as_array() else {
-                    issues.push(issue(&child_path, "type", "必须是数组"));
-                    continue;
-                };
-                normalized.insert(
-                    key.clone(),
-                    Value::Array(validate_array(child, child_array, &child_path, issues)),
-                );
-                continue;
-            }
-            match normalize_value(child, Some(child_value)) {
-                Ok(Some(value)) => {
-                    normalized.insert(key.clone(), value);
-                }
-                Ok(None) => {}
-                Err(message) => issues.push(issue(&child_path, "type", &message)),
-            }
-        }
+        let normalized = validate_object(&items.fields, object, &element_path, issues);
         if normalized.is_empty() {
             continue;
-        }
-        for child in &items.fields {
-            if child.required && !normalized.contains_key(&child.key) && child.default.is_none() {
-                issues.push(issue(
-                    &format!("{element_path}.{}", child.key),
-                    "required",
-                    "必填字段不能为空（也没有可用的默认值）",
-                ));
-            }
         }
         out.push(Value::Object(normalized));
     }
@@ -273,6 +227,73 @@ fn validate_array(
         }
     }
     out
+}
+
+fn validate_object(
+    fields: &[ConfigField],
+    object: &serde_json::Map<String, Value>,
+    prefix: &str,
+    issues: &mut Vec<FieldIssue>,
+) -> serde_json::Map<String, Value> {
+    let mut normalized = serde_json::Map::new();
+    for (key, value) in object {
+        let Some(child) = fields.iter().find(|child| child.key == *key) else {
+            issues.push(issue(
+                &format!("{prefix}.{key}"),
+                "unknown",
+                "schema 里没有这个字段",
+            ));
+            continue;
+        };
+        let child_path = format!("{prefix}.{key}");
+        if !child.editable {
+            issues.push(issue(&child_path, "editable", "这个字段在控制台不可修改"));
+            continue;
+        }
+        if child.kind == FieldType::Object {
+            let Some(nested) = value.as_object() else {
+                issues.push(issue(&child_path, "type", "必须是对象"));
+                continue;
+            };
+            normalized.insert(
+                key.clone(),
+                Value::Object(validate_object(&child.fields, nested, &child_path, issues)),
+            );
+            continue;
+        }
+        let nested = child
+            .items
+            .as_deref()
+            .is_some_and(|item| item.kind == FieldType::Object);
+        if child.kind == FieldType::Array && nested {
+            let Some(child_array) = value.as_array() else {
+                issues.push(issue(&child_path, "type", "必须是数组"));
+                continue;
+            };
+            normalized.insert(
+                key.clone(),
+                Value::Array(validate_array(child, child_array, &child_path, issues)),
+            );
+            continue;
+        }
+        match normalize_value(child, Some(value)) {
+            Ok(Some(value)) => {
+                normalized.insert(key.clone(), value);
+            }
+            Ok(None) => {}
+            Err(message) => issues.push(issue(&child_path, "type", &message)),
+        }
+    }
+    for child in fields {
+        if child.required && !normalized.contains_key(&child.key) && child.default.is_none() {
+            issues.push(issue(
+                &format!("{prefix}.{}", child.key),
+                "required",
+                "必填字段不能为空（也没有可用的默认值）",
+            ));
+        }
+    }
+    normalized
 }
 
 fn replace_array_values(

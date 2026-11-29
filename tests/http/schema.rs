@@ -380,7 +380,11 @@ fn a_v2_nested_array_round_trips_without_dropping_unknown_siblings() {
                 "fields": [
                     {"key": "type", "type": "enum", "options": ["hysteria2"], "default": "hysteria2"},
                     {"key": "listen_port", "label": "端口", "type": "integer", "required": true, "min": 1, "max": 65535},
-                    {"key": "users", "label": "用户", "type": "array", "minItems": 1, "items": {"ref": "User"}}
+                    {"key": "users", "label": "用户", "type": "array", "minItems": 1, "items": {"ref": "User"}},
+                    {"key": "tls", "label": "TLS", "type": "object", "fields": [
+                        {"key": "enabled", "label": "启用", "type": "bool"},
+                        {"key": "alpn", "label": "ALPN", "type": "array", "items": {"type": "string"}}
+                    ]}
                 ]
             }
         },
@@ -388,7 +392,7 @@ fn a_v2_nested_array_round_trips_without_dropping_unknown_siblings() {
             {"key": "inbounds", "label": "入站", "type": "array", "minItems": 1, "items": {"ref": "Inbound"}}
         ]
     }"#;
-    let config = br#"{"inbounds":[{"type":"hysteria2","listen_port":8443,"users":[{"name":"old","password":"p"}]}],"outbounds":[{"type":"direct"}]}"#;
+    let config = br#"{"inbounds":[{"type":"hysteria2","listen_port":8443,"users":[{"name":"old","password":"p"}],"tls":{"enabled":true,"alpn":["h3"]}}],"outbounds":[{"type":"direct"}]}"#;
     let package = schema_plugin_bundle(&key, "nested-demo", config, schema.as_bytes());
     sandbox.start_daemon();
     let address = sandbox.wait_for_http();
@@ -417,7 +421,7 @@ fn a_v2_nested_array_round_trips_without_dropping_unknown_siblings() {
         "PUT",
         "/api/v1/config/nested-demo/form",
         "application/json",
-        br#"{"values":{"inbounds":[{"type":"hysteria2","listen_port":9443,"users":[{"name":"a","password":"x"},{"name":"b","password":"y"}]}]}}"#,
+        br#"{"values":{"inbounds":[{"type":"hysteria2","listen_port":9443,"users":[{"name":"a","password":"x"},{"name":"b","password":"y"}],"tls":{"enabled":false,"alpn":["h3","h2"]}}]}}"#,
     );
     assert_eq!(
         saved.status,
@@ -436,5 +440,7 @@ fn a_v2_nested_array_round_trips_without_dropping_unknown_siblings() {
         2
     );
     assert_eq!(value["inbounds"][0]["users"][1]["name"], "b");
+    assert_eq!(value["inbounds"][0]["tls"]["enabled"], false);
+    assert_eq!(value["inbounds"][0]["tls"]["alpn"][1], "h2");
     assert_eq!(value["outbounds"][0]["type"], "direct");
 }
