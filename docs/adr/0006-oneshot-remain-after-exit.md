@@ -7,7 +7,7 @@ core 服务里有一类"干完就退出"的：建隧道（`wg-start.sh`）、挂
 - `Service`/`Machine` 增加 `remain_after_exit`。`restart != always` 且退出码为 0 时，服务保持 `Running`、`pid=None`；非 0 退出仍是失败路径（`never` → `Failed`，其余重试）。
 - **core JSON 显式声明**：`"remain_after_exit": true`，默认 `false`（Rust 原生服务不为历史行为买单）。
 - **drop-in shell 脚本沿用 shell 约定**：`restart != always` 即视为一次性（`TYPE=oneshot`、`RESTART=never`、缺省 `on-failure` 都命中），与服务版 `svcd` 对齐。
-- **插件恒为 `false`**：插件契约是被监督进程常驻；退出 0 说明它不该再报 running，也不存在可调开关。
+- **插件恒为 `false`**：插件契约是被监督进程常驻；退出 0 说明它不该再报 running，也不存在可调开关。（2026-11-29 `#353` 起改为显式可选，见文末修订。）
 - **与通道对端互斥**：`remain_after_exit: true` 不能和通道对端同时声明——`exec.ready: notify`（省略 `ready` 也默认 notify）或 protocol 3；定义加载即拒绝。通道跟着进程走，进程可以退出就没人接调用；一次性服务要声明 `exec.ready: exec`（#197）。
 - `svc start` 对「完成态」允许重跑（`Running` 且无 pid），与 shell 版一致；对正在运行的进程仍是幂等 no-op。
 - `svc stop` 对完成态不发信号、不进入停止/强杀窗口：有 stop 动作就先跑它，然后 `StopSettled` 直接回 `stopped`。
@@ -28,7 +28,7 @@ core 服务里有一类"干完就退出"的：建隧道（`wg-start.sh`）、挂
 - 没有 stop 动作的一次性服务，`svc stop` 只改状态（没有可杀的东西），不会等 10 秒强杀窗口。
 - `svc restart` 对完成态 = 重跑一次；对运行中的进程仍是「停 → 起」。
 - 完成态在 daemon 崩溃后按记录恢复（`run/<id>.json` 中 `pid` 为空、`state=running`），因此不会因为一次 svcd 重启重复建隧道/重复挂载；机器重启后记录因 boot id 不符被丢弃，按 `enabled` 重跑——与 shell 版行为一致。优雅重启（`svcd shutdown`/服务管理器 stop）会先停服务、删记录，下次启动重跑。
-- 插件不受影响：退出 0 仍是 `stopped`，退出非 0 仍按退避重试。
+- 插件不受影响：退出 0 仍是 `stopped`，退出非 0 仍按退避重试。（#353 起，显式声明 `remain_after_exit` 的插件不适用此句，见文末修订。）
 
 ## 补（2026-11-18，`#183`）
 
@@ -38,3 +38,21 @@ core 服务里有一类"干完就退出"的：建隧道（`wg-start.sh`）、挂
 
 `lifecycle.started` 与 `remain_after_exit` 互斥：`started` 门控的是「就绪之后、Running 之前」，一次性
 服务的进程可能在门控期间退出，钩子失败也没有可表达的实例；定义加载即拒绝这对组合。
+
+## 修订（2026-11-29，#353）
+
+插件也可以是一次性服务。manifest 顶层 `"remain_after_exit": true`（默认 `false`）显式声明，
+语义与 core 完全一致：成功退出 0 后保持 `Running`、`pid=None`，`svc start` 重跑，依赖算满足，
+daemon 重启按运行态记录恢复、不重跑。
+
+「插件恒为 `false`」的理由只对**通道对端**成立——通道跟着进程走，进程退出调用方就失去了对端。
+所以声明条件与 core 相同：
+
+- `exec.ready` 必须是 `exec` 或 `port`；`ready: "exec"` 且 `protocol: 3` 仍是通道对端
+  （raw 走 stdio），拒绝。判定复用 `kernel::peer::is_channel_peer`（从 `supervise/check/peer.rs`
+  下沉到内核，manage 的 manifest 校验与 supervise 的定义加载读同一份规则）。
+- 不得声明 `lifecycle.started`（#335 的同一理由：一次性服务没有可门控的就绪实例）。
+
+安装/打包的 `validate_manifest` 与启动扫描的 `service_from_manifest` 都判，手写的安装树同样过不去。
+`restart` 不参与成功退出的判定：插件仍是 `OnFailure`，干净退出不重启、失败照旧退避重试；
+也不新增 `type` 字段或新的状态机状态。

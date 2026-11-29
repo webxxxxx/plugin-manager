@@ -148,6 +148,9 @@ pub(crate) fn service_from_manifest(
     // by one function, not two copies of it. The package-only checks (action in
     // `files[]`, timeout bounds) stay in verify: this reads an installed tree.
     crate::manage::check::verify::check_capability_delivery(manifest)?;
+    // Same rule the installer applies, so a hand-written installed tree cannot
+    // declare a one-shot it could not have packaged (ADR-0006).
+    crate::manage::check::verify::check_remain_after_exit(manifest)?;
     let contract = crate::kernel::registry::contract_for(
         id,
         &manifest.version,
@@ -269,10 +272,12 @@ pub(crate) fn service_from_manifest(
         lifecycle,
         capability_hooks,
         enabled,
-        // The manifest has no policy field yet; plugins keep the historical
-        // on-failure behaviour and stop at Failed after the retry budget.
+        // The manifest has no restart-policy field yet; plugins keep the
+        // historical on-failure behaviour and stop at Failed after the retry
+        // budget. A one-shot still stays `Running` on a clean exit: `restart`
+        // is only consulted for a failed exit.
         restart: Restart::OnFailure,
-        remain_after_exit: false,
+        remain_after_exit: manifest.remain_after_exit,
         compat: manifest.compat.clone(),
         state: State::Stopped,
         pid: None,
@@ -654,6 +659,62 @@ mod tests {
 
         assert!(service.exec.as_ref().expect("exec").interpreter.is_none());
         assert!(service.lifecycle.is_none());
+    }
+
+    fn rewrite_plugin_manifest(id: &str, edit: impl FnOnce(&mut serde_json::Value)) {
+        let path = root()
+            .join("data/plugins")
+            .join(id)
+            .join("1.0.0")
+            .join("manifest.json");
+        let mut manifest: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).expect("manifest"))
+                .expect("manifest json");
+        edit(&mut manifest);
+        std::fs::write(&path, serde_json::to_vec(&manifest).expect("manifest"))
+            .expect("write manifest");
+    }
+
+    #[test]
+    fn a_one_shot_plugin_keeps_the_declaration() {
+        let id = "scan-one-shot";
+        make_plugin(id, "", false);
+        rewrite_plugin_manifest(id, |manifest| {
+            manifest["exec"]["ready"] = serde_json::json!("exec");
+            manifest["remain_after_exit"] = serde_json::json!(true);
+        });
+
+        let (services, warnings) = scan(paths(), &crate::platform::limits::test_default());
+        // Another test in this binary may own a plugin whose id starts with
+        // this one, so match the warning prefix instead of a substring.
+        let prefix = format!("{}: ", id);
+        assert!(
+            warnings.iter().all(|warning| !warning.starts_with(&prefix)),
+            "{warnings:?}"
+        );
+        let service = services
+            .iter()
+            .find(|service| service.id == id)
+            .expect("plugin is scanned");
+        assert!(service.remain_after_exit);
+    }
+
+    #[test]
+    fn a_channel_peer_plugin_cannot_be_a_one_shot() {
+        let id = "scan-one-shot-channel";
+        make_plugin(id, "", false);
+        rewrite_plugin_manifest(id, |manifest| {
+            manifest["remain_after_exit"] = serde_json::json!(true);
+        });
+
+        let (services, warnings) = scan(paths(), &crate::platform::limits::test_default());
+        assert!(services.iter().all(|service| service.id != id));
+        assert!(
+            warnings
+                .iter()
+                .any(|warning| warning.contains(id) && warning.contains("channel peer")),
+            "{warnings:?}"
+        );
     }
 
     #[test]

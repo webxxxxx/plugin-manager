@@ -1068,6 +1068,43 @@ esac
         path
     }
 
+    /// Write a one-shot plugin package: a script payload that records each run
+    /// in `marker` and exits 0, with `ready: exec` and `remain_after_exit`.
+    fn write_one_shot_plugin_package(&self, id: &str, marker: &Path) -> PathBuf {
+        let key = SigningKey::from_bytes(&[0x5au8; 32]);
+        fs::write(
+            self.trust.join("test.pub"),
+            pem_from_public(&key.verifying_key().to_bytes()),
+        )
+        .expect("trust key");
+        #[cfg(windows)]
+        let (exec_path, body) = (
+            "payload/bin/once.ps1".to_string(),
+            format!("Add-Content -Path \"{}\" -Value run\r\n", marker.display()),
+        );
+        #[cfg(unix)]
+        let (exec_path, body) = (
+            "payload/bin/once.sh".to_string(),
+            format!("#!/bin/sh\necho run >> \"{}\"\n", marker.display()),
+        );
+        let files = vec![(exec_path.clone(), body.into_bytes(), 0o755)];
+        let manifest = json!({
+            "schema": 1,
+            "id": id,
+            "name": id,
+            "version": "1.0.0",
+            "desc": "one-shot plugin",
+            "platform": target(),
+            "protocol": 1,
+            "exec": {"path": exec_path, "args": [], "ready": "exec"},
+            "remain_after_exit": true
+        });
+        let package = signed_package(&key, manifest, &files);
+        let path = self.root.join(format!("{}.spk", id));
+        fs::write(&path, package).expect("write spk");
+        path
+    }
+
     /// Install a package through the daemon (the plugin multicall entry).
     fn install_plugin(&self, id: &str, package: &Path) {
         let output =

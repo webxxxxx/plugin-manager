@@ -198,6 +198,7 @@ src/
     projection.rs               状态与运行面 → 各对外面的唯一来源（值投影；协议投影在面）
     script.rs                   脚本动作与重启策略的文本判定（manage 与 supervise 共用）
     layout.rs                   插件目录与 manifest 路径规则（manage 与 supervise 共用）
+    peer.rs                     通道对端判定（manifest 校验与监督加载共用）
     hook.rs                     hook 端口：manage 声明、supervise 执行
 
   manage/                     L3 领域·管理
