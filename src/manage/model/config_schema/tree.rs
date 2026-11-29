@@ -304,6 +304,36 @@ pub(super) fn leaf_field(fields: &[ConfigField], key: &str) -> Option<ConfigFiel
     match_field(fields, &segments, key)
 }
 
+/// 按路径找对象数组节点（路径里可以带下标，用于元素内部的数组）。
+pub(super) fn array_node<'a>(fields: &'a [ConfigField], path: &str) -> Option<&'a ConfigField> {
+    let segments: Vec<&str> = path.split('.').collect();
+    lookup_array(fields, &segments)
+}
+
+fn lookup_array<'a>(fields: &'a [ConfigField], segments: &[&str]) -> Option<&'a ConfigField> {
+    let head = *segments.first()?;
+    for field in fields {
+        if field.key != head {
+            continue;
+        }
+        if segments.len() == 1 {
+            return (field.kind == FieldType::Array).then_some(field);
+        }
+        match field.kind {
+            FieldType::Object => return lookup_array(&field.fields, &segments[1..]),
+            FieldType::Array => {
+                let items = field.items.as_deref()?;
+                if items.kind == FieldType::Object {
+                    return lookup_array(&items.fields, &segments[2..]);
+                }
+                return None;
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
 fn match_field(fields: &[ConfigField], segments: &[&str], full: &str) -> Option<ConfigField> {
     let head = *segments.first()?;
     for field in fields {

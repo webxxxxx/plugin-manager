@@ -212,4 +212,145 @@ url = "https://ipinfo.io/ip"
     assert!(text.contains("cron = \"0 */10 * * * *\" # keep"), "{text}");
     assert!(text.contains("[[provider]]"), "{text}");
     assert!(text.contains("zone = \"example.com\""), "{text}");
+
+    let nested = raw_request(
+        &address,
+        "PUT",
+        "/api/v1/config/toml-demo/form",
+        "application/json",
+        br#"{"values":{"provider":[{"zone":"a.example"},{"zone":"b.example"}]}}"#,
+    );
+    assert_eq!(
+        nested.status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&nested.body)
+    );
+    let raw = raw_request(&address, "GET", "/api/v1/config/toml-demo", "", b"");
+    let text = String::from_utf8_lossy(&raw.body);
+    assert_eq!(text.matches("[[provider]]").count(), 2, "{text}");
+    assert!(text.contains("zone = \"a.example\""), "{text}");
+    assert!(text.contains("# keep"), "{text}");
+
+    let shrink = raw_request(
+        &address,
+        "PUT",
+        "/api/v1/config/toml-demo/form",
+        "application/json",
+        br#"{"values":{"provider":[{"zone":"c.example"}]}}"#,
+    );
+    assert_eq!(
+        shrink.status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&shrink.body)
+    );
+    let raw = raw_request(&address, "GET", "/api/v1/config/toml-demo", "", b"");
+    let text = String::from_utf8_lossy(&raw.body);
+    assert_eq!(text.matches("[[provider]]").count(), 1, "{text}");
+    assert!(text.contains("zone = \"c.example\""), "{text}");
+}
+
+#[test]
+fn a_v2_schema_array_round_trips_and_enforces_min_items() {
+    let mut sandbox = Sandbox::new();
+    let key = SigningKey::from_bytes(&[54; 32]);
+    fs::write(
+        sandbox.trust.join("test.pub"),
+        pem_from_public(&key.verifying_key().to_bytes()),
+    )
+    .expect("trust key");
+    let schema = r#"{
+        "schema": 2,
+        "format": "toml",
+        "definitions": {
+            "Provider": {
+                "type": "object",
+                "fields": [
+                    {"key": "zone", "label": "根域名", "type": "string", "required": true}
+                ]
+            }
+        },
+        "fields": [
+            {"key": "provider", "label": "服务商", "type": "array", "minItems": 1,
+             "titleKey": "zone", "items": {"ref": "Provider"}}
+        ]
+    }"#;
+    let package = schema_plugin_bundle(&key, "v2-demo", b"# empty\n", schema.as_bytes());
+    sandbox.start_daemon();
+    let address = sandbox.wait_for_http();
+    let installed = raw_request(
+        &address,
+        "POST",
+        "/api/v1/plugins",
+        "application/octet-stream",
+        &package,
+    );
+    assert_eq!(
+        installed.status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&installed.body)
+    );
+
+    let form = raw_request(&address, "GET", "/api/v1/config/v2-demo/form", "", b"");
+    assert_eq!(form.status, 200, "{}", String::from_utf8_lossy(&form.body));
+    let body = json_body(&form);
+    assert_eq!(body["available"], true);
+    assert!(body["schema"]["fields"][0]["items"].is_object());
+
+    let empty = raw_request(
+        &address,
+        "PUT",
+        "/api/v1/config/v2-demo/form",
+        "application/json",
+        br#"{"values":{"provider":[]}}"#,
+    );
+    assert_eq!(
+        empty.status,
+        400,
+        "{}",
+        String::from_utf8_lossy(&empty.body)
+    );
+    assert!(
+        String::from_utf8_lossy(&empty.body).contains("至少需要 1 项"),
+        "{}",
+        String::from_utf8_lossy(&empty.body)
+    );
+
+    let blank = raw_request(
+        &address,
+        "PUT",
+        "/api/v1/config/v2-demo/form",
+        "application/json",
+        br#"{"values":{"provider":[{}]}}"#,
+    );
+    assert_eq!(
+        blank.status,
+        400,
+        "{}",
+        String::from_utf8_lossy(&blank.body)
+    );
+
+    let saved = raw_request(
+        &address,
+        "PUT",
+        "/api/v1/config/v2-demo/form",
+        "application/json",
+        br#"{"values":{"provider":[{"zone":"a.example"},{"zone":"b.example"}]}}"#,
+    );
+    assert_eq!(
+        saved.status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&saved.body)
+    );
+    let raw = raw_request(&address, "GET", "/api/v1/config/v2-demo", "", b"");
+    let text = String::from_utf8_lossy(&raw.body);
+    assert_eq!(text.matches("[[provider]]").count(), 2, "{text}");
+    assert!(text.contains("zone = \"a.example\""), "{text}");
+
+    let form = raw_request(&address, "GET", "/api/v1/config/v2-demo/form", "", b"");
+    let body = json_body(&form);
+    assert_eq!(body["values"]["provider"][1]["zone"], "b.example");
 }

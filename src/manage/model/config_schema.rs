@@ -183,6 +183,12 @@ impl ConfigSchema {
         tree::unflatten(values)
     }
 
+    /// 按路径找对象数组节点。
+    #[cfg_attr(not(feature = "http"), allow(dead_code))]
+    pub fn array_node(&self, path: &str) -> Option<&ConfigField> {
+        tree::array_node(&self.fields, path)
+    }
+
     /// 按扁平路径找叶子模板；`provider.3.zone` 这种还没出现在配置里的下标也能匹配。
     #[cfg_attr(not(feature = "http"), allow(dead_code))]
     pub fn leaf_field(&self, key: &str) -> Option<ConfigField> {

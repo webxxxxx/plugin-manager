@@ -69,9 +69,26 @@ pub(super) fn write(
             None => remove_path(&mut root, &field.key)?,
         }
     }
-    let mut output = serde_json::to_string_pretty(&root)
-        .map_err(|error| format!("序列化 JSON 失败：{error}"))?;
-    if body.is_empty() || body.ends_with('\n') {
+    render(bom, body, &root)
+}
+
+pub(super) fn replace_array(text: &str, path: &str, elements: &[Value]) -> Result<String, String> {
+    let (bom, body) = match text.strip_prefix('\u{feff}') {
+        Some(rest) => (true, rest),
+        None => (false, text),
+    };
+    let mut root = parse_root(text)?;
+    if !root.is_object() {
+        return Err("JSON 配置的根必须是对象".to_string());
+    }
+    set_path(&mut root, path, Value::Array(elements.to_vec()))?;
+    render(bom, body, &root)
+}
+
+fn render(bom: bool, original: &str, root: &Value) -> Result<String, String> {
+    let mut output =
+        serde_json::to_string_pretty(root).map_err(|error| format!("序列化 JSON 失败：{error}"))?;
+    if original.is_empty() || original.ends_with('\n') {
         output.push('\n');
     }
     if bom {
@@ -321,6 +338,32 @@ mod tests {
         }));
         assert!(read("[]", &fields).is_err());
         assert!(read(r#"{"count":"nope"}"#, &fields).is_err());
+    }
+
+    #[test]
+    fn replaces_an_array_as_a_whole() {
+        let schema = parse_schema(
+            &serde_json::to_vec(&json!({
+                "format": "json",
+                "fields": [
+                    {"key": "inbounds.0.listen_port", "type": "integer"}
+                ]
+            }))
+            .expect("json"),
+        )
+        .expect("schema");
+        let node = schema.array_node("inbounds").expect("array");
+        let next = replace_array(
+            r#"{"log":{"level":"info"},"inbounds":[{"listen_port":1},{"listen_port":2}]}"#,
+            "inbounds",
+            &[json!({"listen_port": 3})],
+        )
+        .expect("replace");
+        let value: Value = serde_json::from_str(&next).expect("json");
+        assert_eq!(value["inbounds"].as_array().expect("array").len(), 1);
+        assert_eq!(value["inbounds"][0]["listen_port"], json!(3));
+        assert_eq!(value["log"]["level"], json!("info"));
+        let _ = node;
     }
 
     #[test]

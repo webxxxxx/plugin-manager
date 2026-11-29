@@ -4,9 +4,11 @@
 //! 既有 [`replace_config`] 跑 `configCheck` 和原子替换。格式解析不了一律
 //! `available=false` 回退原文，不尝试「尽量猜」。
 
+mod apply;
 mod json;
 mod lines;
 mod toml;
+mod toml_replace;
 mod yaml;
 
 use std::collections::BTreeMap;
@@ -17,11 +19,9 @@ use serde_json::{json, Value};
 use crate::kernel::failure::{Problem, ProblemError};
 use crate::kernel::layout::{check_path, plugin_dir};
 use crate::manage::model::config_schema::{
-    effective_value, normalize_value, parse_schema, required_satisfied, schema_path, ConfigField,
-    ConfigFormat, ConfigSchema, FieldType,
+    parse_schema, schema_path, ConfigField, ConfigFormat, ConfigSchema, FieldType,
 };
 use crate::manage::model::layout::{active_config, current_version};
-use crate::manage::ops::config::replace_config;
 use crate::manage::ops::scan::read_manifest;
 use crate::platform::paths::Paths;
 
@@ -76,6 +76,8 @@ impl From<ProblemError> for FormError {
         FormError::Problem(error)
     }
 }
+
+pub use apply::apply_form;
 
 pub fn read_form(paths: &Paths, id: &str) -> Result<FormView, FormError> {
     let Some(path) = active_config(paths, id) else {
@@ -147,7 +149,7 @@ fn unavailable(schema: ConfigSchema, raw: String, reason: &str) -> FormView {
     }
 }
 
-fn counts_for(
+pub(super) fn counts_for(
     format: ConfigFormat,
     text: &str,
     paths: &[String],
@@ -162,213 +164,7 @@ fn counts_for(
 
 /// Apply one `{"values": {...}}` body. Returns how many keys the caller asked
 /// to change; a missing key leaves the document as it was, `null` removes it.
-pub fn apply_form(paths: &Paths, id: &str, body: &[u8]) -> Result<usize, FormError> {
-    let schema = match load_schema(paths, id) {
-        Ok(Some(schema)) => schema,
-        Ok(None) => return Err(FormError::NoSchema),
-        Err(error) => return Err(error),
-    };
-    let Some(path) = active_config(paths, id) else {
-        return Err(FormError::NoConfig);
-    };
-    let raw = fs::read(&path)
-        .map_err(|error| Problem::Internal.error(format!("read config: {}", error)))?;
-    let text =
-        String::from_utf8(raw).map_err(|_| bad("配置文件不是 UTF-8，不能用 schema 表单保存"))?;
-
-    let value: Value = serde_json::from_slice(body)
-        .map_err(|_| bad("请求体必须是 JSON：{\"values\": {\"字段\": 值}}"))?;
-    let values = value
-        .get("values")
-        .and_then(Value::as_object)
-        .ok_or_else(|| bad("请求体必须包含 values 对象"))?;
-
-    let counts = counts_for(schema.format, &text, &schema.array_paths()).map_err(|reason| {
-        bad(&format!(
-            "当前配置无法按 schema 解析，请先用原文编辑器修正：{reason}"
-        ))
-    })?;
-    let fields = schema.expand(&counts).map_err(|reason| bad(&reason))?;
-    let patch = Value::Object(values.clone());
-    let legacy = values.keys().any(|key| key.contains('.'));
-
-    let mut changes: BTreeMap<String, Option<Value>> = BTreeMap::new();
-    let mut issues = Vec::new();
-    let mut extras: Vec<ConfigField> = Vec::new();
-    if legacy {
-        for (key, value) in values {
-            let field = fields
-                .iter()
-                .find(|field| field.key == *key)
-                .cloned()
-                .or_else(|| schema.leaf_field(key));
-            let Some(field) = field else {
-                issues.push(issue(key, "unknown", "schema 里没有这个字段"));
-                continue;
-            };
-            if !fields.iter().any(|known| known.key == field.key) {
-                extras.push(field.clone());
-            }
-            collect_change(&field, Some(value), &mut changes, &mut issues);
-        }
-    } else {
-        for field in &fields {
-            if let Some(value) = value_at(&patch, &field.key) {
-                collect_change(field, Some(value), &mut changes, &mut issues);
-            }
-        }
-        let mut paths = Vec::new();
-        patch_paths(&patch, "", &mut paths);
-        for path in paths {
-            if fields.iter().any(|field| field.key == path) {
-                continue;
-            }
-            match schema.leaf_field(&path) {
-                Some(field) => extras.push(field),
-                None => issues.push(issue(&path, "unknown", "schema 里没有这个字段")),
-            }
-        }
-    }
-    let mut all_fields = fields.clone();
-    for field in &extras {
-        if !all_fields.iter().any(|known| known.key == field.key) {
-            all_fields.push(field.clone());
-        }
-    }
-    if !issues.is_empty() {
-        return Err(FormError::BadRequest {
-            message: join_issues(&issues),
-            fields: issues,
-        });
-    }
-    if changes.is_empty() {
-        return Ok(0);
-    }
-
-    let current =
-        read_values(schema.format, &text, &all_fields).map_err(|reason| FormError::BadRequest {
-            message: format!("当前配置无法按 schema 解析，请先用原文编辑器修正：{reason}"),
-            fields: Vec::new(),
-        })?;
-    let mut merged = current;
-    for (key, value) in &changes {
-        match value {
-            Some(value) => {
-                merged.insert(key.clone(), value.clone());
-            }
-            None => {
-                merged.remove(key);
-            }
-        }
-    }
-    for field in &all_fields {
-        if !field.required {
-            continue;
-        }
-        let value = effective_value(field, merged.get(&field.key));
-        if !required_satisfied(field, value) {
-            issues.push(issue(
-                &field.key,
-                "required",
-                "必填字段不能为空（也没有可用的默认值）",
-            ));
-        }
-    }
-    if !issues.is_empty() {
-        return Err(FormError::BadRequest {
-            message: join_issues(&issues),
-            fields: issues,
-        });
-    }
-
-    let next = write_values(schema.format, &text, &all_fields, &changes)
-        .map_err(|reason| bad(&format!("写回配置失败：{reason}")))?;
-    replace_config(paths, id, next.as_bytes(), true)?;
-    Ok(changes.len())
-}
-
-fn collect_change(
-    field: &ConfigField,
-    value: Option<&Value>,
-    changes: &mut BTreeMap<String, Option<Value>>,
-    issues: &mut Vec<FieldIssue>,
-) {
-    if !field.editable {
-        issues.push(issue(&field.key, "editable", "这个字段在控制台不可修改"));
-        return;
-    }
-    match normalize_value(field, value) {
-        Ok(normalized) => {
-            changes.insert(field.key.clone(), clear_empty(field, normalized));
-        }
-        Err(message) => issues.push(issue(&field.key, "type", &message)),
-    }
-}
-
-fn value_at<'a>(value: &'a Value, path: &str) -> Option<&'a Value> {
-    let mut current = value;
-    for segment in path.split('.') {
-        current = match segment.parse::<usize>() {
-            Ok(index) => current.as_array()?.get(index)?,
-            Err(_) => current.as_object()?.get(segment)?,
-        };
-    }
-    Some(current)
-}
-
-fn patch_paths(value: &Value, prefix: &str, out: &mut Vec<String>) {
-    match value {
-        Value::Object(map) => {
-            for (key, child) in map {
-                let path = if prefix.is_empty() {
-                    key.clone()
-                } else {
-                    format!("{prefix}.{key}")
-                };
-                patch_paths(child, &path, out);
-            }
-        }
-        Value::Array(items) => {
-            for (index, child) in items.iter().enumerate() {
-                patch_paths(child, &format!("{prefix}.{index}"), out);
-            }
-        }
-        _ => out.push(prefix.to_string()),
-    }
-}
-
-fn clear_empty(field: &ConfigField, value: Option<Value>) -> Option<Value> {
-    match value {
-        Some(Value::String(text)) if text.is_empty() && field.kind != FieldType::String => None,
-        Some(Value::Array(items)) if items.is_empty() => None,
-        other => other,
-    }
-}
-
-fn bad(message: &str) -> FormError {
-    FormError::BadRequest {
-        message: message.to_string(),
-        fields: Vec::new(),
-    }
-}
-
-fn issue(key: &str, kind: &'static str, message: &str) -> FieldIssue {
-    FieldIssue {
-        key: key.to_string(),
-        kind,
-        message: message.to_string(),
-    }
-}
-
-fn join_issues(issues: &[FieldIssue]) -> String {
-    issues
-        .iter()
-        .map(|issue| format!("{}: {}", issue.key, issue.message))
-        .collect::<Vec<_>>()
-        .join("；")
-}
-
-fn load_schema(paths: &Paths, id: &str) -> Result<Option<ConfigSchema>, FormError> {
+pub(super) fn load_schema(paths: &Paths, id: &str) -> Result<Option<ConfigSchema>, FormError> {
     let Some(version) = current_version(paths, id) else {
         return Ok(None);
     };
@@ -383,7 +179,7 @@ fn load_schema(paths: &Paths, id: &str) -> Result<Option<ConfigSchema>, FormErro
     parse_schema(&bytes).map(Some).map_err(FormError::Schema)
 }
 
-fn read_values(
+pub(super) fn read_values(
     format: ConfigFormat,
     text: &str,
     fields: &[ConfigField],
@@ -429,7 +225,7 @@ fn read_values(
     Ok(values)
 }
 
-fn write_values(
+pub(super) fn write_values(
     format: ConfigFormat,
     text: &str,
     fields: &[ConfigField],
