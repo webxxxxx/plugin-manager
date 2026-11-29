@@ -475,6 +475,13 @@ pub fn validate_staged_payload(manifest: &Manifest, root: &Path) -> Result<(), P
         .map(|(path, data)| (*path, data.as_slice()))
         .collect();
     validate_script_payload(manifest, &borrowed)?;
+    if let Some(path) = crate::manage::model::config_schema::schema_path(manifest, |candidate| {
+        root.join(candidate).is_file()
+    }) {
+        let bytes = fs::read(root.join(&path))
+            .map_err(|error| Problem::Internal.error(format!("read config schema: {}", error)))?;
+        crate::manage::model::config_schema::validate_schema_bytes(&path, &bytes)?;
+    }
     #[cfg(unix)]
     {
         let mut hooks = Vec::new();

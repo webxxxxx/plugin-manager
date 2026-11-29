@@ -208,6 +208,74 @@ mod tests {
     }
 
     #[test]
+    fn a_config_schema_is_validated_at_install_time() {
+        let key = setup();
+        let schema = serde_json::to_vec(&json!({
+            "format": "json",
+            "fields": [{"key": "bind", "type": "string", "required": true}]
+        }))
+        .expect("schema");
+        let files = vec![
+            ("payload/bin/demo", native_payload(), 0o755),
+            ("config/config", b"{}".to_vec(), 0o644),
+            ("config/config.schema.json", schema.clone(), 0o644),
+        ];
+        let entries: Vec<Value> = files
+            .iter()
+            .map(|(path, data, mode)| {
+                json!({"path": path, "size": data.len(), "sha256": hex_sha256(data), "mode": mode})
+            })
+            .collect();
+        let manifest = serde_json::to_vec(&json!({
+            "schema": 1,
+            "id": "schema-demo",
+            "name": "Schema Demo",
+            "version": "1.0.0",
+            "desc": "schema",
+            "platform": crate::platform::target(),
+            "protocol": 1,
+            "exec": {"path": "payload/bin/demo"},
+            "config": "config/config",
+            "configSchema": "config/config.schema.json",
+            "files": entries,
+        }))
+        .expect("manifest");
+        let package = package_from(&key, "test", &manifest, &files);
+        let verified = verify_bytes(&package).expect("valid schema");
+        assert_eq!(
+            verified.manifest.config_schema.as_deref(),
+            Some("config/config.schema.json")
+        );
+
+        let mut bad_files = files.clone();
+        bad_files[2].1 = b"not a schema".to_vec();
+        let bad_entries: Vec<Value> = bad_files
+            .iter()
+            .map(|(path, data, mode)| {
+                json!({"path": path, "size": data.len(), "sha256": hex_sha256(data), "mode": mode})
+            })
+            .collect();
+        let bad_manifest = serde_json::to_vec(&json!({
+            "schema": 1,
+            "id": "schema-demo",
+            "name": "Schema Demo",
+            "version": "1.0.0",
+            "desc": "schema",
+            "platform": crate::platform::target(),
+            "protocol": 1,
+            "exec": {"path": "payload/bin/demo"},
+            "config": "config/config",
+            "configSchema": "config/config.schema.json",
+            "files": bad_entries,
+        }))
+        .expect("manifest");
+        let bad = package_from(&key, "test", &bad_manifest, &bad_files);
+        let error = verify_bytes(&bad).expect_err("bad schema");
+        assert_eq!(error.problem, Problem::Invalid);
+        assert!(error.detail().contains("config schema"), "{error}");
+    }
+
+    #[test]
     fn verifies_a_signed_package_and_extracts_it() {
         let key = setup();
         let package = verify_bytes(&package(&key)).expect("verify");

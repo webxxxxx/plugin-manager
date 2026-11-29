@@ -106,6 +106,27 @@ curl http://127.0.0.1:8787/static/assets/app.js
 
 `/static/` 与 `/static/<目录>/` 返回该目录的 `index.html`；`/static/<目录>`（无尾斜杠）会 308 到带斜杠形式，保证相对链接能正确解析。缺失文件严格 404，不做 SPA fallback；只接受 `GET` / `HEAD`，不提供目录列表，点文件与越界路径一律 404。静态资源跟着 daemon 的认证走：默认只监听回环地址时无需登录；绑定 LAN 且设了口令时，HTML 导航会先跳登录，拿到会话后即可访问。
 
+### 插件配置表单（可选 schema）
+
+插件配置默认仍是原文编辑器。想要字段级表单，就在包里放一份 `config.schema.json`（也可以在 manifest 用 `configSchema` 指路），和配置模板一起签名：
+
+```json
+{
+  "schema": 1,
+  "title": "面板",
+  "format": "json",
+  "fields": [
+    {"key": "server.bind", "label": "监听地址", "type": "string", "required": true},
+    {"key": "mode", "type": "enum", "options": ["fast", "safe"]},
+    {"key": "tags", "type": "multi", "options": ["a", "b"]},
+    {"key": "verbose", "type": "bool"},
+    {"key": "body", "type": "text", "description": "多行说明"}
+  ]
+}
+```
+
+控制台按 `type` 渲染文本框 / 下拉框 / 复选框组 / 开关 / 多行文本框，并由服务端校验必填、类型、可选值和只读字段，再跑既有的 `configCheck`。`format` 支持 `json`、`ini`、`yaml`、`text`：JSON 完整支持；INI 支持 `[section]`；YAML 只支持扁平 `key: value` 与内联数组；text 是 `key = value` 行。遇到嵌套 YAML、块标量、锚点或任何解析失败，控制台会自动切回原文编辑器并说明原因，不会猜着改。没有 schema 的插件行为完全不变。
+
 ### 插件商店
 
 初版商店已经开源，它就是一个普通插件：读发布表、只列本机 `platform` 能装的包，下载后经 `$blob` 与 `POST /api/v1/plugins` 交给宿主安装——签名与平台校验仍由 svcd 做。

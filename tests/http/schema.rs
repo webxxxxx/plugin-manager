@@ -1,0 +1,143 @@
+//! Schema-driven config form over the real HTTP surface.
+
+use super::*;
+
+#[test]
+fn schema_form_round_trips_and_rejects_bad_values() {
+    let mut sandbox = Sandbox::new();
+    let key = SigningKey::from_bytes(&[51; 32]);
+    fs::write(
+        sandbox.trust.join("test.pub"),
+        pem_from_public(&key.verifying_key().to_bytes()),
+    )
+    .expect("trust key");
+    let schema = r#"{
+        "schema": 1,
+        "title": "面板",
+        "format": "json",
+        "fields": [
+            {"key": "bind", "label": "监听地址", "type": "string", "required": true},
+            {"key": "mode", "type": "enum", "options": ["fast", "slow"], "default": "slow"},
+            {"key": "verbose", "type": "bool"}
+        ]
+    }"#;
+    let package = schema_plugin_bundle(
+        &key,
+        "schema-demo",
+        br#"{"bind":"old","verbose":false}"#,
+        schema.as_bytes(),
+    );
+    sandbox.start_daemon();
+    let address = sandbox.wait_for_http();
+
+    let installed = raw_request(
+        &address,
+        "POST",
+        "/api/v1/plugins",
+        "application/octet-stream",
+        &package,
+    );
+    assert_eq!(
+        installed.status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&installed.body)
+    );
+
+    let form = raw_request(&address, "GET", "/api/v1/config/schema-demo/form", "", b"");
+    assert_eq!(form.status, 200, "{}", String::from_utf8_lossy(&form.body));
+    let body = json_body(&form);
+    assert_eq!(body["available"], true);
+    assert_eq!(body["format"], "json");
+    assert_eq!(body["values"]["bind"], "old");
+    assert_eq!(body["values"]["verbose"], false);
+    assert_eq!(body["schema"]["title"], "面板");
+
+    let saved = raw_request(
+        &address,
+        "PUT",
+        "/api/v1/config/schema-demo/form",
+        "application/json",
+        br#"{"values":{"bind":"new","verbose":true}}"#,
+    );
+    assert_eq!(
+        saved.status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&saved.body)
+    );
+    assert_eq!(json_body(&saved)["changed"], 2);
+    let raw = raw_request(&address, "GET", "/api/v1/config/schema-demo", "", b"");
+    let text = String::from_utf8_lossy(&raw.body);
+    assert!(text.contains("\"bind\": \"new\""), "{text}");
+    assert!(text.contains("\"verbose\": true"), "{text}");
+    assert!(
+        !text.contains("\"mode\""),
+        "defaults are not materialized: {text}"
+    );
+
+    let missing = raw_request(
+        &address,
+        "PUT",
+        "/api/v1/config/schema-demo/form",
+        "application/json",
+        br#"{"values":{"bind":""}}"#,
+    );
+    assert_eq!(
+        missing.status,
+        400,
+        "{}",
+        String::from_utf8_lossy(&missing.body)
+    );
+    let body = json_body(&missing);
+    assert_eq!(body["error"]["fields"][0]["kind"], "required");
+
+    let bad_type = raw_request(
+        &address,
+        "PUT",
+        "/api/v1/config/schema-demo/form",
+        "application/json",
+        br#"{"values":{"bind":1}}"#,
+    );
+    assert_eq!(
+        bad_type.status,
+        400,
+        "{}",
+        String::from_utf8_lossy(&bad_type.body)
+    );
+    let body = json_body(&bad_type);
+    assert_eq!(body["error"]["fields"][0]["kind"], "type");
+}
+
+#[test]
+fn a_plugin_without_a_schema_keeps_the_raw_endpoint_and_hides_the_form() {
+    let mut sandbox = Sandbox::new();
+    let key = SigningKey::from_bytes(&[52; 32]);
+    fs::write(
+        sandbox.trust.join("test.pub"),
+        pem_from_public(&key.verifying_key().to_bytes()),
+    )
+    .expect("trust key");
+    let package = plugin_bundle(&key, "plain-demo", "1.0.0", Some(b"raw config\n"), false);
+    sandbox.start_daemon();
+    let address = sandbox.wait_for_http();
+    let installed = raw_request(
+        &address,
+        "POST",
+        "/api/v1/plugins",
+        "application/octet-stream",
+        &package,
+    );
+    assert_eq!(
+        installed.status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&installed.body)
+    );
+
+    let form = raw_request(&address, "GET", "/api/v1/config/plain-demo/form", "", b"");
+    assert_eq!(form.status, 404, "{}", String::from_utf8_lossy(&form.body));
+    let raw = raw_request(&address, "GET", "/api/v1/config/plain-demo", "", b"");
+    assert_eq!(raw.status, 200);
+    assert_eq!(raw.body, b"raw config\n");
+}

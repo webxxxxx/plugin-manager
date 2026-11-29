@@ -122,6 +122,7 @@ pub(super) fn verify_bytes_mode(
         .collect();
     validate_script_payload(&manifest, &borrowed)?;
     check_icon_magic(&manifest, &borrowed)?;
+    crate::manage::model::config_schema::validate_packaged(&manifest, &files)?;
 
     Ok((
         Package {

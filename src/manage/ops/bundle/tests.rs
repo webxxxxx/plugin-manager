@@ -1065,3 +1065,48 @@ fn an_id_that_cannot_be_derived_is_rejected() {
     let error = bundle(&options).expect_err("bad id");
     assert!(error.detail().contains("invalid plugin id"), "{error}");
 }
+
+#[test]
+fn a_bundle_records_and_validates_the_config_schema() {
+    let source = TempDir::new();
+    let work = TempDir::new();
+    let exec_path = if cfg!(windows) {
+        "payload/bin/agent.exe"
+    } else {
+        "payload/bin/agent"
+    };
+    write(source.path(), exec_path, &exec_payload(b"schema"), 0o755);
+    write(source.path(), "config/config", b"{}", 0o644);
+    write(
+        source.path(),
+        "config/config.schema.json",
+        br#"{"format":"json","fields":[{"key":"bind","type":"string"}]}"#,
+        0o644,
+    );
+    write(
+        source.path(),
+        "manifest.json",
+        br#"{"configSchema":"config/config.schema.json"}"#,
+        0o644,
+    );
+    let key_path = key_file(&work, 48);
+    let out = work.path().join("schema.spk");
+    let options = bundle_options(source.path(), &out, &key_path);
+    let path = bundle(&options).expect("valid schema bundles");
+    let bytes = fs::read(path).expect("read package");
+    let entries = entries(&bytes);
+    let manifest = package::parse_manifest(&entries[0].data).expect("manifest");
+    assert_eq!(
+        manifest.config_schema.as_deref(),
+        Some("config/config.schema.json")
+    );
+
+    write(
+        source.path(),
+        "config/config.schema.json",
+        b"not a schema",
+        0o644,
+    );
+    let error = bundle(&options).expect_err("bad schema");
+    assert!(error.detail().contains("config schema"), "{error}");
+}

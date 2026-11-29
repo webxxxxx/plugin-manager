@@ -371,6 +371,15 @@ pub(super) fn assemble_manifest(
         .collect();
     package::validate_script_payload(&parsed, &borrowed)?;
     package::check_icon_magic(&parsed, &borrowed)?;
+    let file_data: Vec<crate::manage::model::manifest::FileData> = sources
+        .iter()
+        .map(|source| crate::manage::model::manifest::FileData {
+            path: source.path.clone(),
+            data: source.data.clone(),
+            mode: source.mode,
+        })
+        .collect();
+    crate::manage::model::config_schema::validate_packaged(&parsed, &file_data)?;
     Ok((manifest_bytes, parsed))
 }
 

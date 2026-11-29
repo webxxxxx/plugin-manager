@@ -2,6 +2,8 @@
 
 pub mod bundle;
 pub mod config;
+#[cfg(feature = "http")]
+pub mod config_form;
 pub mod export;
 pub mod export_plugin;
 pub mod install;
