@@ -2,8 +2,9 @@
 //!
 //! The shell renders the daemon-served page and lets that page call the API
 //! (cookies, login, token issuance all stay in the WebView). The shortcut
-//! commands are CLI-only, so they need a tiny loopback GET for the service list;
-//! no second HTTP stack, no TLS, and loopback is already a trusted context.
+//! commands are CLI-only, so they need one tiny loopback GET for the service
+//! list. The minimal framing here is deliberate and covered by its own tests;
+//! the daemon's HTTP model remains the server side of the contract.
 
 use std::io::{Read, Write};
 use std::net::TcpStream;
