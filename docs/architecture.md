@@ -463,6 +463,7 @@ flowchart LR
 | 0031 停止的树不只是进程组 | `platform/host/process` + `supervise/ops/slot/{tree,stop}` |
 | 0032 厂商后台免登录 | `face/vendor_login` + `face/fallback` + `server/auth/lan` |
 | 0034 插件配置 schema | `manage/model/config_schema` + `manage/ops/config_form` + `face/api/config` |
+| 0035 配置 schema v2 | `manage/model/config_schema/{tree,v2}` + `manage/ops/config_form` + `assets/console` |
 
 ## 15. 已定的命名与决策
 
