@@ -53,6 +53,30 @@ function cssRule(page, selector) {
   return page.slice(start + selector.length + 1, end);
 }
 
+/** The last `selector { ... }` rule, for selectors a breakpoint redefines. */
+function lastRule(page, selector) {
+  const start = page.lastIndexOf(selector + " {");
+  if (start < 0) return null;
+  const end = page.indexOf("}", start);
+  return page.slice(start + selector.length + 1, end);
+}
+
+/** The body of `@media (<query>) { ... }`; braces matched so nested rules stay. */
+function mediaBlock(page, query) {
+  const start = page.indexOf("@media (" + query + ") {");
+  if (start < 0) return null;
+  const open = page.indexOf("{", start);
+  let depth = 0;
+  for (let index = open; index < page.length; index += 1) {
+    if (page[index] === "{") depth += 1;
+    else if (page[index] === "}") {
+      depth -= 1;
+      if (depth === 0) return page.slice(open + 1, index);
+    }
+  }
+  return null;
+}
+
 const CHECKS = [
   {
     id: "script-compiles",
@@ -802,6 +826,41 @@ const CHECKS = [
     },
     mutate(page) {
       return page.replaceAll("https://github.com/webxxxxx/plugin-manager", "https://example.com/project");
+    },
+  },
+  {
+    id: "phone-rows-are-cards",
+    run(page) {
+      const block = mediaBlock(page, "max-width:760px");
+      if (!block) throw new Error("the phone layout lost its breakpoint");
+      const shell = lastRule(block, ".list-card");
+      if (!shell || !/background:\s*transparent/.test(shell)) {
+        throw new Error("the list shell must drop its frame so the rows carry it");
+      }
+      const list = cssRule(block, ".tablewrap tbody");
+      if (!list || !/gap:\s*10px/.test(list)) {
+        throw new Error("phone cards need a gap or they touch");
+      }
+      const row = cssRule(block, ".tablewrap tbody tr");
+      for (const [part, pattern] of [
+        ["its own surface", /background:\s*var\(--surface\)/],
+        ["a border", /border:\s*1px solid var\(--line\)/],
+        ["rounded corners", /border-radius:\s*var\(--radius\)/],
+        ["a shadow", /box-shadow:\s*var\(--shadow-card\)/],
+      ]) {
+        if (!row || !pattern.test(row)) throw new Error("a phone row needs " + part);
+      }
+      const table = cssRule(page, ".tablewrap table");
+      if (!table || !/min-width:\s*720px/.test(table)) {
+        throw new Error("the desktop list must stay a five-column table");
+      }
+      return "on a phone every plugin is its own card";
+    },
+    mutate(page) {
+      return page.replace(
+        "padding:14px 16px; background:var(--surface); border:1px solid var(--line);",
+        "padding:14px 16px;",
+      );
     },
   },
 ];
