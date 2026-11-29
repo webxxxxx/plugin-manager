@@ -1,0 +1,517 @@
+//! The wry/tao shell: main window, plugin windows and the tray icon.
+//!
+//! One process owns one tray and one window per plugin. The main window is the
+//! only webview with IPC enabled; a plugin page can therefore open URLs but
+//! cannot create shortcuts or quit the client.
+//!
+//! Closing a window never touches `svcd`. With a tray present the main window
+//! hides; "退出" exits this client only. Without a tray (unsupported desktop,
+//! failed indicator) closing the last window exits the client instead of
+//! leaving an invisible process behind.
+
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+use tao::dpi::LogicalSize;
+use tao::event::{Event, WindowEvent};
+use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy, EventLoopWindowTarget};
+use tao::window::{WindowBuilder, WindowId};
+use wry::{NewWindowResponse, WebViewBuilder};
+
+use super::base::Base;
+use super::instance::{self, Request as InstanceRequest};
+use super::ipc::{Ipc, IpcPlugin};
+use super::native;
+use super::page;
+use super::shortcut::{self, Target};
+use super::tray;
+use super::window::{build_main, build_webview, MainWindow, PluginWindow};
+
+/// How long `--plugin <id>` may wait for the daemon page before the hidden main
+/// window is shown with whatever the page can report. A hidden WebView that
+/// never loads would otherwise leave the user with only a tray icon.
+const STARTUP_GRACE: Duration = Duration::from_secs(15);
+
+pub(super) enum UserEvent {
+    Menu(String),
+    Ipc(Ipc),
+    Instance(InstanceRequest),
+    PageLoaded,
+    NewWindow(String),
+}
+
+struct Shell {
+    config: crate::platform::config::Config,
+    base: Result<Base, String>,
+    daemon_page: bool,
+    page_ready: bool,
+    pending_plugin: Option<String>,
+    shortcut_pending: bool,
+    deadline: Option<Instant>,
+    main: Option<MainWindow>,
+    plugins: HashMap<String, PluginWindow>,
+    window_plugins: HashMap<WindowId, String>,
+    tray: Option<tray_icon::TrayIcon>,
+    proxy: EventLoopProxy<UserEvent>,
+    instance: Option<instance::Guard>,
+}
+
+pub(crate) fn run(
+    base: Result<Base, String>,
+    config: crate::platform::config::Config,
+    plugin: Option<String>,
+) -> i32 {
+    native::hide_console_if_own();
+    let request = match &plugin {
+        Some(id) => InstanceRequest::Open(id.clone()),
+        None => InstanceRequest::Show,
+    };
+    if instance::forward(&request) {
+        return super::EXIT_OK;
+    }
+
+    let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
+    let proxy = event_loop.create_proxy();
+    let instance = instance::start({
+        let proxy = proxy.clone();
+        move |request| {
+            let _ = proxy.send_event(UserEvent::Instance(request));
+        }
+    });
+    let tray = tray::build(proxy.clone());
+    let started_with_plugin = plugin.is_some();
+    let main = match build_main(
+        &event_loop,
+        &proxy,
+        &base,
+        started_with_plugin,
+        tray.is_some(),
+    ) {
+        Ok(main) => main,
+        Err(error) => {
+            eprintln!("svc ui: {error}");
+            return super::EXIT_FAILURE;
+        }
+    };
+    let deadline = if started_with_plugin {
+        Some(Instant::now() + STARTUP_GRACE)
+    } else {
+        None
+    };
+    let mut shell = Shell {
+        config,
+        daemon_page: base.is_ok(),
+        base,
+        page_ready: false,
+        pending_plugin: plugin,
+        shortcut_pending: false,
+        deadline,
+        main: Some(main),
+        plugins: HashMap::new(),
+        window_plugins: HashMap::new(),
+        tray,
+        proxy,
+        instance,
+    };
+
+    event_loop.run(move |event, target, control_flow| {
+        *control_flow = ControlFlow::Wait;
+        if shell.expired() {
+            shell.on_deadline();
+        }
+        match event {
+            Event::WindowEvent {
+                window_id,
+                event: WindowEvent::CloseRequested,
+                ..
+            } => {
+                if shell.main.as_ref().map(|main| main.window.id()) == Some(window_id) {
+                    if !shell.close_main() {
+                        shell.cleanup();
+                        *control_flow = ControlFlow::Exit;
+                    }
+                } else if shell.remove_plugin_window(window_id)
+                    && shell.plugins.is_empty()
+                    && shell.tray.is_none()
+                {
+                    shell.cleanup();
+                    *control_flow = ControlFlow::Exit;
+                }
+            }
+            Event::UserEvent(UserEvent::Menu(id)) => {
+                if id == "quit" {
+                    shell.cleanup();
+                    *control_flow = ControlFlow::Exit;
+                    return;
+                }
+                if id == "show" {
+                    shell.show_main();
+                }
+                if id == "shortcuts" {
+                    shell.show_main();
+                    if shell.page_ready && shell.daemon_page {
+                        shell.evaluate_main("window.svcdShortcutAll()");
+                    } else {
+                        shell.shortcut_pending = true;
+                    }
+                }
+            }
+            Event::UserEvent(UserEvent::Ipc(ipc)) => shell.ipc(ipc, target),
+            Event::UserEvent(UserEvent::Instance(request)) => match request {
+                InstanceRequest::Show => shell.show_main(),
+                InstanceRequest::Open(id) => shell.open_from_page(&id),
+            },
+            Event::UserEvent(UserEvent::PageLoaded) => shell.page_loaded(),
+            Event::UserEvent(UserEvent::NewWindow(url)) => shell.new_window(&url, target),
+            Event::LoopDestroyed => {
+                shell.cleanup();
+                return;
+            }
+            _ => {}
+        }
+        if !matches!(*control_flow, ControlFlow::Exit) {
+            *control_flow = shell.wait_plan();
+        }
+    })
+}
+
+impl Shell {
+    fn expired(&self) -> bool {
+        self.deadline
+            .map(|deadline| Instant::now() >= deadline)
+            .unwrap_or(false)
+    }
+
+    fn wait_plan(&self) -> ControlFlow {
+        match self.deadline {
+            Some(deadline) => ControlFlow::WaitUntil(deadline),
+            None => ControlFlow::Wait,
+        }
+    }
+
+    fn on_deadline(&mut self) {
+        self.deadline = None;
+        if self.page_ready {
+            return;
+        }
+        // A hidden main window whose page never loaded is a dead end: replace
+        // the blank view with the retry page and show it.
+        if let Some(main) = &self.main {
+            let attempted = self.base.as_ref().ok().map(|base| base.page_url());
+            let html = page::unreachable("桌面页面在 15 秒内没有加载完成", attempted.as_deref());
+            if let Err(error) = main.webview.load_html(&html) {
+                eprintln!("svc ui: cannot show the fallback page: {error}");
+            }
+        }
+        self.daemon_page = false;
+        self.show_main();
+    }
+
+    fn cleanup(&mut self) {
+        if let Some(instance) = self.instance.take() {
+            instance.cleanup();
+        }
+    }
+
+    fn show_main(&mut self) {
+        if let Some(main) = &self.main {
+            main.window.set_visible(true);
+            main.window.set_focus();
+        }
+    }
+
+    fn close_main(&mut self) -> bool {
+        if self.tray.is_some() {
+            if let Some(main) = &self.main {
+                main.window.set_visible(false);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn remove_plugin_window(&mut self, window_id: WindowId) -> bool {
+        let Some(id) = self.window_plugins.remove(&window_id) else {
+            return false;
+        };
+        self.plugins.remove(&id);
+        true
+    }
+
+    fn page_loaded(&mut self) {
+        self.page_ready = true;
+        self.deadline = None;
+        if !self.daemon_page {
+            self.show_main();
+            return;
+        }
+        if let Some(id) = self.pending_plugin.take() {
+            self.open_from_page(&id);
+        }
+        if self.shortcut_pending {
+            self.shortcut_pending = false;
+            self.evaluate_main("window.svcdShortcutAll()");
+        }
+    }
+
+    fn open_from_page(&mut self, id: &str) {
+        if self.page_ready && self.daemon_page {
+            let id = js_string(id);
+            self.evaluate_main(&format!("window.svcdOpenPlugin({id})"));
+        } else {
+            self.pending_plugin = Some(id.to_string());
+            self.deadline
+                .get_or_insert_with(|| Instant::now() + STARTUP_GRACE);
+        }
+    }
+
+    fn ipc(&mut self, ipc: Ipc, target: &EventLoopWindowTarget<UserEvent>) {
+        match ipc {
+            Ipc::Show => self.show_main(),
+            Ipc::Quit => {
+                self.cleanup();
+                std::process::exit(super::EXIT_OK);
+            }
+            Ipc::Retry => self.retry(),
+            Ipc::Open { id, url, title } => self.open_ipc(&id, &url, title.as_deref(), target),
+            Ipc::Shortcut { id, name } => self.shortcut_one(&id, name.as_deref()),
+            Ipc::Shortcuts { plugins } => self.shortcuts_many(&plugins),
+        }
+    }
+
+    fn open_ipc(
+        &mut self,
+        id: &str,
+        url: &str,
+        title: Option<&str>,
+        target: &EventLoopWindowTarget<UserEvent>,
+    ) {
+        if !crate::kernel::registry::valid_id(id)
+            || !url.starts_with("/plugin-ui/")
+            || url.contains("..")
+            || url.contains("://")
+        {
+            self.toast("插件窗口地址无效");
+            return;
+        }
+        let Ok(base) = &self.base else {
+            self.toast("svcd 不可达，无法打开插件");
+            return;
+        };
+        let name = title
+            .map(str::to_string)
+            .unwrap_or_else(|| id.to_string())
+            .chars()
+            .take(128)
+            .collect::<String>();
+        self.pending_plugin = None;
+        self.deadline = None;
+        if let Err(error) = self.open_plugin(
+            target,
+            Target {
+                id: id.into(),
+                name,
+            },
+            &base.url(url),
+        ) {
+            self.toast(&format!("无法打开插件窗口：{error}"));
+        }
+    }
+
+    fn open_plugin(
+        &mut self,
+        target: &EventLoopWindowTarget<UserEvent>,
+        target_id: Target,
+        url: &str,
+    ) -> Result<(), String> {
+        if let Some(existing) = self.plugins.get(&target_id.id) {
+            existing.window.set_visible(true);
+            existing.window.set_focus();
+            existing
+                .webview
+                .load_url(url)
+                .map_err(|error| format!("cannot reload plugin page: {error}"))?;
+            return Ok(());
+        }
+        let window = WindowBuilder::new()
+            .with_title(&target_id.name)
+            .with_inner_size(LogicalSize::new(1120.0, 760.0))
+            .with_min_inner_size(LogicalSize::new(720.0, 480.0))
+            .build(target)
+            .map_err(|error| format!("cannot create plugin window: {error}"))?;
+        let proxy = self.proxy.clone();
+        let builder = WebViewBuilder::new()
+            .with_url(url)
+            .with_new_window_req_handler(move |url, _| {
+                let _ = proxy.send_event(UserEvent::NewWindow(url));
+                NewWindowResponse::Deny
+            });
+        let webview = build_webview(builder, &window)?;
+        let window_id = window.id();
+        self.window_plugins.insert(window_id, target_id.id.clone());
+        self.plugins
+            .insert(target_id.id.clone(), PluginWindow { window, webview });
+        Ok(())
+    }
+
+    fn new_window(&mut self, url: &str, target: &EventLoopWindowTarget<UserEvent>) {
+        if let Ok(base) = &self.base {
+            let prefix = format!("http://{}/plugin-ui/", base.addr);
+            if let Some(rest) = url.strip_prefix(&prefix) {
+                let id = rest.split('/').next().unwrap_or_default();
+                if crate::kernel::registry::valid_id(id) {
+                    if let Err(error) = self.open_plugin_window_from_url(id, url, target) {
+                        self.toast(&format!("无法打开插件窗口：{error}"));
+                    }
+                    return;
+                }
+            }
+        }
+        if !(url.starts_with("http://") || url.starts_with("https://")) {
+            return;
+        }
+        if let Err(error) = native::system_open(url) {
+            self.toast(&format!("无法打开链接：{error}"));
+        }
+    }
+
+    fn open_plugin_window_from_url(
+        &mut self,
+        id: &str,
+        url: &str,
+        target: &EventLoopWindowTarget<UserEvent>,
+    ) -> Result<(), String> {
+        self.open_plugin(
+            target,
+            Target {
+                id: id.to_string(),
+                name: id.to_string(),
+            },
+            url,
+        )
+    }
+
+    fn shortcut_one(&mut self, id: &str, name: Option<&str>) {
+        if !crate::kernel::registry::valid_id(id) {
+            self.toast("插件 id 无效");
+            return;
+        }
+        let target = Target {
+            id: id.to_string(),
+            name: name.unwrap_or(id).chars().take(128).collect(),
+        };
+        match shortcut::create(&target) {
+            Ok(path) => self.shortcut_result(true, &format!("已创建 {}", path.display())),
+            Err(error) => self.shortcut_result(false, &error),
+        }
+    }
+
+    fn shortcuts_many(&mut self, plugins: &[IpcPlugin]) {
+        if plugins.is_empty() {
+            self.shortcut_result(false, "没有带 UI 的插件");
+            return;
+        }
+        let mut created = 0;
+        let mut failures = Vec::new();
+        for plugin in plugins {
+            if !crate::kernel::registry::valid_id(&plugin.id) {
+                failures.push(plugin.id.clone());
+                continue;
+            }
+            let target = Target {
+                id: plugin.id.clone(),
+                name: plugin
+                    .name
+                    .as_deref()
+                    .unwrap_or(&plugin.id)
+                    .chars()
+                    .take(128)
+                    .collect(),
+            };
+            match shortcut::create(&target) {
+                Ok(_) => created += 1,
+                Err(error) => {
+                    eprintln!("svc ui: shortcut {}: {error}", plugin.id);
+                    failures.push(plugin.id.clone());
+                }
+            }
+        }
+        if failures.is_empty() {
+            self.shortcut_result(true, &format!("已创建 {created} 个快捷方式"));
+        } else {
+            self.shortcut_result(
+                false,
+                &format!(
+                    "已创建 {created} 个，{} 个失败：{}",
+                    failures.len(),
+                    failures.join(", ")
+                ),
+            );
+        }
+    }
+
+    fn shortcut_result(&mut self, ok: bool, message: &str) {
+        let ok = if ok { "true" } else { "false" };
+        let message = js_string(message);
+        self.evaluate_main(&format!("window.svcdShortcutResult({ok}, {message})"));
+    }
+
+    fn toast(&mut self, message: &str) {
+        let message = js_string(message);
+        self.evaluate_main(&format!("window.svcdToast({message})"));
+    }
+
+    fn evaluate_main(&mut self, script: &str) {
+        if let Some(main) = &self.main {
+            if let Err(error) = main.webview.evaluate_script(script) {
+                eprintln!("svc ui: evaluate_script failed: {error}");
+            }
+        }
+    }
+
+    fn retry(&mut self) {
+        let base = Base::discover(&self.config);
+        match base {
+            Ok(base) => {
+                self.base = Ok(base);
+                self.daemon_page = true;
+                self.page_ready = false;
+                if let Some(main) = &self.main {
+                    if let Err(error) = main.webview.load_url(&base.page_url()) {
+                        eprintln!("svc ui: cannot load {}: {error}", base.page_url());
+                    }
+                }
+            }
+            Err(error) => {
+                let message = js_string(&error);
+                self.evaluate_main(&format!("window.svcdRetryResult({message})"));
+            }
+        }
+    }
+}
+
+fn js_string(value: &str) -> String {
+    serde_json::to_string(value).unwrap_or_else(|_| "\"\"".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_ipc_open_must_stay_on_the_plugin_ui_path() {
+        let valid = |url: &str| {
+            url.starts_with("/plugin-ui/") && !url.contains("..") && !url.contains("://")
+        };
+        assert!(valid("/plugin-ui/demo/token/"));
+        assert!(!valid("https://example.com/"));
+        assert!(!valid("/plugin-ui/../etc/passwd"));
+        assert!(!valid("//evil/plugin-ui/demo/"));
+    }
+
+    #[test]
+    fn js_strings_are_escaped() {
+        assert_eq!(js_string("a\nb\"c"), "\"a\\nb\\\"c\"");
+    }
+}

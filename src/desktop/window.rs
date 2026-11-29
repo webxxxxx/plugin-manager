@@ -1,0 +1,106 @@
+//! Window and webview construction.
+//!
+//! The main window is the only one with IPC. Plugin windows are deliberately
+//! plain webviews: their pages can open links, but cannot create shortcuts,
+//! quit the client, or ask the shell to open arbitrary URLs.
+
+use tao::dpi::LogicalSize;
+use tao::event_loop::{EventLoopProxy, EventLoopWindowTarget};
+use tao::window::{Window, WindowBuilder};
+use wry::{NewWindowResponse, PageLoadEvent, WebView, WebViewBuilder};
+
+use super::base::Base;
+use super::ipc::Ipc;
+use super::page;
+use super::shell::UserEvent;
+
+pub(crate) struct MainWindow {
+    pub(crate) window: Window,
+    pub(crate) webview: WebView,
+}
+
+pub(crate) struct PluginWindow {
+    pub(crate) window: Window,
+    pub(crate) webview: WebView,
+}
+
+pub(crate) fn build_main(
+    target: &EventLoopWindowTarget<UserEvent>,
+    proxy: &EventLoopProxy<UserEvent>,
+    base: &Result<Base, String>,
+    started_with_plugin: bool,
+    has_tray: bool,
+) -> Result<MainWindow, String> {
+    let window = WindowBuilder::new()
+        .with_title("svcd 服务")
+        .with_inner_size(LogicalSize::new(1040.0, 720.0))
+        .with_min_inner_size(LogicalSize::new(760.0, 520.0))
+        .with_visible(!started_with_plugin || !has_tray || base.is_err())
+        .build(target)
+        .map_err(|error| format!("cannot create the main window: {error}"))?;
+    let ipc = {
+        let proxy = proxy.clone();
+        move |request: wry::http::Request<String>| {
+            if request.body().len() > 64 * 1024 {
+                return;
+            }
+            if let Ok(ipc) = serde_json::from_str::<Ipc>(request.body()) {
+                let _ = proxy.send_event(UserEvent::Ipc(ipc));
+            }
+        }
+    };
+    let loaded = {
+        let proxy = proxy.clone();
+        move |event: PageLoadEvent, _url: String| {
+            if matches!(event, PageLoadEvent::Finished) {
+                let _ = proxy.send_event(UserEvent::PageLoaded);
+            }
+        }
+    };
+    let new_window = {
+        let proxy = proxy.clone();
+        move |url: String, _features: wry::NewWindowFeatures| {
+            let _ = proxy.send_event(UserEvent::NewWindow(url));
+            NewWindowResponse::Deny
+        }
+    };
+    let builder = match base {
+        Ok(base) => WebViewBuilder::new()
+            .with_url(base.page_url())
+            .with_ipc_handler(ipc)
+            .with_on_page_load_handler(loaded)
+            .with_new_window_req_handler(new_window),
+        Err(error) => WebViewBuilder::new()
+            .with_html(page::unreachable(error, None))
+            .with_ipc_handler(ipc)
+            .with_on_page_load_handler(loaded)
+            .with_new_window_req_handler(new_window),
+    };
+    let webview = build_webview(builder, &window)?;
+    Ok(MainWindow { window, webview })
+}
+
+/// Linux wraps the webview in the tao GTK container; Windows/macOS attach it to
+/// the native window handle.
+pub(crate) fn build_webview(
+    builder: WebViewBuilder<'_>,
+    window: &Window,
+) -> Result<WebView, String> {
+    #[cfg(target_os = "linux")]
+    {
+        use tao::platform::unix::WindowExtUnix;
+        use wry::WebViewBuilderExtUnix;
+        let vbox = window
+            .default_vbox()
+            .ok_or("the GTK window has no default vbox")?;
+        builder
+            .build_gtk(vbox)
+            .map_err(|error| format!("cannot create the webview: {error}"))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        builder
+            .build(window)
+            .map_err(|error| format!("cannot create the webview: {error}"))
+    }
+}

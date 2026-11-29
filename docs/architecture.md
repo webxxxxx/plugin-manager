@@ -39,6 +39,7 @@ flowchart TB
     subgraph L5["L5 对外面"]
         face["face"]
         cli["cli"]
+        desktop["desktop（gui）"]
     end
 
     server["L4 服务器<br/>control · http · mcp · auth"]
@@ -49,9 +50,11 @@ flowchart TB
 
     compose --> face
     compose --> cli
+    compose --> desktop
     compose --> server
     face --> server
     cli --> server
+    cli --> desktop
     face -.->|允许跨层向下| domain
     cli -.->|允许跨层向下| domain
     server --> domain
@@ -257,6 +260,15 @@ src/
   cli/                        L5 对外面：命令行
     mod.rs  svc.rs  plugin.rs  status.rs  upgrade.rs  svcd.rs
 
+  desktop/                    L5 对外面：`svc ui` 桌面客户端（`gui` feature）
+    mod.rs                      `svc ui` 参数 → 打开窗口 / 快捷方式命令
+    args.rs                     `--plugin`、`shortcut add|remove|list` 的语法
+    shell.rs                    wry/tao 主窗口、插件窗口、托盘、单实例事件循环
+    instance.rs                 每用户单实例：私有状态文件 + loopback 转发
+    shortcut.rs                 Windows `.lnk` / Linux `.desktop` / macOS `.app` + 索引
+    base.rs  http.rs            daemon 端口发现与唯一的 loopback GET
+    page.rs  paths.rs  icon.rs  daemon 不可达页、用户目录与托盘图标
+
   platform/                   L0 平台：宿主资源与 OS 能力
     mod.rs
     paths.rs  config.rs  config_file.rs  log.rs  compat.rs
@@ -281,7 +293,7 @@ src/
 |---|---|---|---|
 | 领域 | manage · supervise · orchestrate · cluster | `model/` → `check/` → `ops/` | kernel、wire、platform |
 | 编解码 | wire | `message/` · `contract/` · `control/` · `ws/` | platform |
-| 适配 | server · face · cli | 不分层，保持薄 | 全部领域 + wire + kernel |
+| 适配 | server · face · cli · desktop | 不分层，保持薄 | 全部领域 + wire + kernel |
 | 内核 / 平台 | kernel · platform | 平铺，只有定义与判定 | platform（kernel）／无（platform） |
 
 领域模块内部三段，顺序不能反：

@@ -31,6 +31,10 @@
       "rank": 5
     },
     {
+      "name": "desktop",
+      "rank": 5
+    },
+    {
       "name": "compose",
       "rank": 6
     }
@@ -314,6 +318,11 @@
       "concept": "cli",
       "layer": "cli"
     },
+    "desktop": {
+      "concept": "desktop",
+      "layer": "desktop",
+      "note": "`svc ui` desktop shell behind the `gui` feature: wry/tao windows, tray, single instance and per-user shortcuts; client only, never owns the daemon"
+    },
     "config_doc": {
       "concept": "platform/config",
       "layer": "platform",
@@ -342,8 +351,23 @@
     "src/cli/svc.rs": "svc",
     "src/cli/svcd.rs": "cli",
     "src/cli/svc/logs.rs": "svc",
+    "src/cli/svc/ui.rs": "svc",
     "src/cli/tune.rs": "tune",
     "src/cli/upgrade.rs": "cli",
+    "src/desktop/args.rs": "desktop",
+    "src/desktop/base.rs": "desktop",
+    "src/desktop/http.rs": "desktop",
+    "src/desktop/icon.rs": "desktop",
+    "src/desktop/instance.rs": "desktop",
+    "src/desktop/ipc.rs": "desktop",
+    "src/desktop/mod.rs": "desktop",
+    "src/desktop/native.rs": "desktop",
+    "src/desktop/page.rs": "desktop",
+    "src/desktop/paths.rs": "desktop",
+    "src/desktop/shell.rs": "desktop",
+    "src/desktop/shortcut.rs": "desktop",
+    "src/desktop/tray.rs": "desktop",
+    "src/desktop/window.rs": "desktop",
     "src/daemon/assembly.rs": "daemon",
     "src/daemon/bootstrap.rs": "daemon",
     "src/daemon/driver.rs": "daemon",

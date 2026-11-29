@@ -39,6 +39,8 @@ macro_rules! debug {
 
 mod cli;
 mod daemon;
+#[cfg(feature = "gui")]
+mod desktop;
 mod face;
 mod kernel;
 mod manage;
