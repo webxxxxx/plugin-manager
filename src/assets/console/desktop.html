@@ -178,6 +178,12 @@ function render() {
     state.textContent = service.state;
     ident.appendChild(id);
     ident.appendChild(kind);
+    if (service.version) {
+      var version = document.createElement('span');
+      version.className = 'tag';
+      version.textContent = 'v' + service.version;
+      ident.appendChild(version);
+    }
     ident.appendChild(state);
     main.appendChild(line);
     main.appendChild(ident);
@@ -206,7 +212,7 @@ function render() {
     list.appendChild(row);
   });
 }
-async function load(silent) {
+async function load() {
   if (loading) return;
   loading = true;
   try {
@@ -266,13 +272,10 @@ window.svcdOpenPlugin = function (id) {
 window.svcdShortcutAll = function () { createAllShortcuts(); };
 window.svcdShortcutResult = function (ok, message) { toast(message, !ok); };
 window.svcdToast = function (message) { toast(message, false); };
-window.svcdRetryResult = function (message) { showError(message); };
 $('refresh').onclick = function () { load(); };
 $('shortcut-all').onclick = function () { createAllShortcuts(); };
 $('login-submit').onclick = login;
 $('password').addEventListener('keydown', function (event) { if (event.key === 'Enter') login(); });
-window.addEventListener('focus', function () { load(true); });
-setInterval(function () { if (!document.hidden) load(true); }, 10000);
 boot();
 </script>
 </body>

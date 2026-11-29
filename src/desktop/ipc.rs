@@ -24,8 +24,6 @@ pub(crate) enum Ipc {
         plugins: Vec<IpcPlugin>,
     },
     Retry,
-    Show,
-    Quit,
 }
 
 #[derive(Debug, Deserialize)]

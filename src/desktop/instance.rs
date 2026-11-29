@@ -1,9 +1,14 @@
 //! One desktop client per user.
 //!
-//! The first `svc ui` binds a loopback listener and writes a private state file
-//! (port + random token). A later invocation forwards "show" or "open <plugin>"
-//! to it and exits; double-clicking a second shortcut must focus the existing
-//! window instead of growing a second tray.
+//! The first `svc ui` creates a private lock file, binds a loopback listener and
+//! writes a private state file (port + random token). A later invocation waits
+//! briefly for that state, forwards "show" or "open <plugin>", and exits;
+//! double-clicking a second shortcut must focus the existing window instead of
+//! growing a second tray.
+//!
+//! The lock file is the arbiter: `create_new` is atomic, so two simultaneous
+//! first runs cannot both become the owner. A lock older than [`STALE_LOCK`]
+//! is treated as a crash leftover and replaced.
 //!
 //! This is user-scoped, not machine-scoped: `svcd` stays the single machine
 //! daemon, while each logged-in user may keep their own tray client.
@@ -13,21 +18,34 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
 use crate::kernel::registry::valid_id;
 
-const CONNECT_RETRIES: usize = 6;
-const RETRY_DELAY: Duration = Duration::from_millis(60);
+const CONNECT_RETRIES: usize = 3;
+const CONNECT_RETRY_DELAY: Duration = Duration::from_millis(40);
+const FORWARD_WAIT: Duration = Duration::from_secs(2);
+const FORWARD_POLL: Duration = Duration::from_millis(80);
 const IO_TIMEOUT: Duration = Duration::from_millis(500);
 const MAX_LINE: u64 = 4096;
+const STALE_LOCK: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Request {
     Show,
     Open(String),
+}
+
+/// The result of trying to become the one client for this user.
+pub(crate) enum Claim {
+    /// An existing client accepted the request; exit without starting.
+    Forwarded,
+    /// `create_new` won the lock; this process starts the listener and UI.
+    Owner(Lock),
+    /// Another process holds a fresh lock but did not answer.
+    Busy(String),
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -52,14 +70,173 @@ struct Reply {
     error: Option<String>,
 }
 
-/// Forward a request to the running client. `true` means it was accepted, so
-/// the caller must exit without creating a second tray.
-pub(crate) fn forward(request: &Request) -> bool {
-    forward_at(request, &state_path())
+/// Claim the per-user client slot, forwarding to an existing client when one
+/// answers. The caller must keep the returned [`Lock`] until [`start`] runs.
+pub(crate) fn claim(request: &Request, state_dir: &Path) -> Claim {
+    let lock_path = state_dir.join("instance.lock");
+    for _ in 0..2 {
+        match acquire(&lock_path) {
+            Ok(lock) => return Claim::Owner(lock),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                if forward_wait(request, state_dir) {
+                    return Claim::Forwarded;
+                }
+                if lock_is_stale(&lock_path) {
+                    let _ = fs::remove_file(&lock_path);
+                    continue;
+                }
+                return Claim::Busy("another svc ui is starting; retry in a moment".to_string());
+            }
+            Err(error) => {
+                return Claim::Busy(format!("cannot create {}: {error}", lock_path.display()))
+            }
+        }
+    }
+    Claim::Busy("another svc ui is starting; retry in a moment".to_string())
 }
 
-fn forward_at(request: &Request, path: &Path) -> bool {
-    let Ok(state) = read_state(path) else {
+/// A held `instance.lock`; dropping it removes the file.
+pub(crate) struct Lock {
+    path: PathBuf,
+    removed: bool,
+}
+
+impl Lock {
+    fn remove(&mut self) {
+        if !self.removed {
+            let _ = fs::remove_file(&self.path);
+            self.removed = true;
+        }
+    }
+}
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        self.remove();
+    }
+}
+
+/// Start the per-user listener and publish its address in `instance.json`.
+///
+/// On any failure the lock is released (via `Drop`) and the partially-written
+/// state file is removed.
+pub(crate) fn start(
+    mut lock: Lock,
+    state_dir: &Path,
+    handler: impl Fn(Request) + Send + Sync + 'static,
+) -> Result<Guard, String> {
+    let state_path = state_dir.join("instance.json");
+    if let Err(error) = super::paths::create_private_dir(state_dir) {
+        return Err(format!("cannot create {}: {error}", state_dir.display()));
+    }
+    let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+        .map_err(|error| format!("cannot bind the instance listener: {error}"))?;
+    let port = listener
+        .local_addr()
+        .map_err(|error| format!("cannot read the instance port: {error}"))?
+        .port();
+    let token = random_token();
+    let state = State {
+        port,
+        token: token.clone(),
+        pid: std::process::id(),
+    };
+    let encoded = serde_json::to_vec(&state)
+        .map_err(|error| format!("cannot encode instance state: {error}"))?;
+    if let Err(error) = super::paths::replace_file(&state_path, &encoded) {
+        lock.remove();
+        return Err(format!("cannot write {}: {error}", state_path.display()));
+    }
+
+    let handler = Arc::new(handler);
+    let thread_token = token.clone();
+    if let Err(error) = std::thread::Builder::new()
+        .name("svcd-ui-instance".into())
+        .spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(stream) = stream else {
+                    continue;
+                };
+                let _ = handle_connection(stream, &thread_token, handler.as_ref());
+            }
+        })
+    {
+        let _ = fs::remove_file(&state_path);
+        lock.remove();
+        return Err(format!("cannot start the instance listener: {error}"));
+    }
+    Ok(Guard {
+        state_path,
+        token,
+        pid: state.pid,
+        lock,
+    })
+}
+
+/// Removes the state file and lock on a clean shutdown; a crash leaves them for
+/// the next start's stale check.
+pub(crate) struct Guard {
+    state_path: PathBuf,
+    token: String,
+    pid: u32,
+    lock: Lock,
+}
+
+impl Guard {
+    pub(crate) fn cleanup(&mut self) {
+        if let Ok(text) = fs::read_to_string(&self.state_path) {
+            if let Ok(state) = serde_json::from_str::<State>(&text) {
+                if state.token == self.token && state.pid == self.pid {
+                    let _ = fs::remove_file(&self.state_path);
+                }
+            }
+        }
+        self.lock.remove();
+    }
+}
+
+fn acquire(path: &Path) -> std::io::Result<Lock> {
+    if let Some(parent) = path.parent() {
+        super::paths::create_private_dir(parent)?;
+    }
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    let mut file = options.open(path)?;
+    writeln!(file, "{}", std::process::id())?;
+    file.sync_all()?;
+    Ok(Lock {
+        path: path.to_path_buf(),
+        removed: false,
+    })
+}
+
+fn lock_is_stale(path: &Path) -> bool {
+    match fs::metadata(path) {
+        Ok(metadata) => metadata
+            .modified()
+            .ok()
+            .and_then(|modified| modified.elapsed().ok())
+            .map(|age| age > STALE_LOCK)
+            .unwrap_or(true),
+        Err(_) => true,
+    }
+}
+
+fn forward_wait(request: &Request, state_dir: &Path) -> bool {
+    let deadline = Instant::now() + FORWARD_WAIT;
+    loop {
+        if forward_at(request, state_dir) {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(FORWARD_POLL);
+    }
+}
+
+fn forward_at(request: &Request, state_dir: &Path) -> bool {
+    let Ok(state) = read_state(state_dir) else {
         return false;
     };
     let line = match encode(&state.token, request) {
@@ -84,103 +261,10 @@ fn forward_at(request: &Request, path: &Path) -> bool {
             }
         }
         if attempt + 1 < CONNECT_RETRIES {
-            std::thread::sleep(RETRY_DELAY);
-        }
-    }
-    // A state file that cannot be reached is stale. Remove it only when it is
-    // old enough that a concurrent startup could not own it yet; this keeps a
-    // slow first start from being mistaken for a dead one.
-    if let Ok(metadata) = fs::metadata(path) {
-        if metadata
-            .modified()
-            .ok()
-            .and_then(|modified| modified.elapsed().ok())
-            .map(|age| age > Duration::from_secs(2))
-            .unwrap_or(false)
-        {
-            let _ = fs::remove_file(path);
+            std::thread::sleep(CONNECT_RETRY_DELAY);
         }
     }
     false
-}
-
-/// Bind the per-user listener and start accepting forwarded requests.
-///
-/// Returns `None` when the state directory cannot be created or the listener
-/// cannot bind; the shell still runs, it just loses the single-instance
-/// behaviour for this session.
-pub(crate) fn start(handler: impl Fn(Request) + Send + Sync + 'static) -> Option<Guard> {
-    match start_at(state_path(), handler) {
-        Ok(guard) => Some(guard),
-        Err(error) => {
-            eprintln!("svc ui: single-instance disabled: {error}");
-            None
-        }
-    }
-}
-
-fn start_at(
-    path: PathBuf,
-    handler: impl Fn(Request) + Send + Sync + 'static,
-) -> Result<Guard, String> {
-    let parent = path.parent().ok_or("the state path has no parent")?;
-    create_private_dir(parent)
-        .map_err(|error| format!("cannot create {}: {error}", parent.display()))?;
-    let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
-        .map_err(|error| format!("cannot bind the instance listener: {error}"))?;
-    let port = listener
-        .local_addr()
-        .map_err(|error| format!("cannot read the instance port: {error}"))?
-        .port();
-    let token = random_token();
-    let state = State {
-        port,
-        token: token.clone(),
-        pid: std::process::id(),
-    };
-    write_state(&path, &state)
-        .map_err(|error| format!("cannot write {}: {error}", path.display()))?;
-
-    let handler = Arc::new(handler);
-    let thread_token = token.clone();
-    std::thread::Builder::new()
-        .name("svcd-ui-instance".into())
-        .spawn(move || {
-            for stream in listener.incoming() {
-                let Ok(stream) = stream else {
-                    continue;
-                };
-                let _ = handle_connection(stream, &thread_token, handler.as_ref());
-            }
-        })
-        .map_err(|error| format!("cannot start the instance listener: {error}"))?;
-    Ok(Guard {
-        path,
-        token,
-        pid: state.pid,
-    })
-}
-
-/// Removes the state file on a clean shutdown; a crash leaves it for the next
-/// start's stale check.
-pub(crate) struct Guard {
-    path: PathBuf,
-    token: String,
-    pid: u32,
-}
-
-impl Guard {
-    pub(crate) fn cleanup(&self) {
-        let Ok(text) = fs::read_to_string(&self.path) else {
-            return;
-        };
-        let Ok(state) = serde_json::from_str::<State>(&text) else {
-            return;
-        };
-        if state.token == self.token && state.pid == self.pid {
-            let _ = fs::remove_file(&self.path);
-        }
-    }
 }
 
 fn handle_connection(
@@ -253,53 +337,9 @@ fn decode(line: &str, expected_token: &str) -> Result<Request, String> {
     }
 }
 
-fn state_path() -> PathBuf {
-    super::paths::state_dir().join("instance.json")
-}
-
-fn read_state(path: &Path) -> Result<State, ()> {
-    let text = fs::read_to_string(path).map_err(|_| ())?;
+fn read_state(state_dir: &Path) -> Result<State, ()> {
+    let text = fs::read_to_string(state_dir.join("instance.json")).map_err(|_| ())?;
     serde_json::from_str(&text).map_err(|_| ())
-}
-
-fn write_state(path: &Path, state: &State) -> std::io::Result<()> {
-    let text = serde_json::to_vec(state).map_err(std::io::Error::other)?;
-    let temporary = path.with_extension("json.tmp");
-    write_private(&temporary, &text)?;
-    // Windows refuses to rename over an existing file; Unix replaces it
-    // atomically. Removing first keeps both hosts on the same code path; the
-    // tiny gap is harmless because the next start treats a missing state file
-    // as "no client".
-    let _ = fs::remove_file(path);
-    fs::rename(&temporary, path)?;
-    Ok(())
-}
-
-fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options.open(path)?;
-    file.write_all(bytes)?;
-    file.sync_all()
-}
-
-fn create_private_dir(path: &Path) -> std::io::Result<()> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        let mut builder = fs::DirBuilder::new();
-        builder.recursive(true).mode(0o700);
-        builder.create(path)
-    }
-    #[cfg(not(unix))]
-    {
-        fs::create_dir_all(path)
-    }
 }
 
 fn random_token() -> String {
@@ -323,6 +363,65 @@ fn random_token() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn scratch(name: &str) -> PathBuf {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join("test-tmp");
+        let dir = root.join(format!(
+            "svcd-instance-{}-{}-{}",
+            std::process::id(),
+            name,
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|value| value.as_nanos())
+                .unwrap_or(0)
+        ));
+        fs::create_dir_all(&dir).expect("scratch");
+        dir
+    }
+
+    #[test]
+    fn a_second_invocation_reaches_the_first_client_and_the_state_is_removed() {
+        let dir = scratch("forward");
+        let received = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = received.clone();
+        let Claim::Owner(lock) = claim(&Request::Show, &dir) else {
+            panic!("first claim must own");
+        };
+        let mut guard = start(lock, &dir, move |request| {
+            sink.lock().expect("lock").push(request);
+        })
+        .expect("instance");
+
+        assert!(matches!(
+            claim(&Request::Open("demo".into()), &dir),
+            Claim::Forwarded
+        ));
+        assert!(matches!(claim(&Request::Show, &dir), Claim::Forwarded));
+        assert_eq!(
+            received.lock().expect("lock").as_slice(),
+            &[Request::Open("demo".into()), Request::Show]
+        );
+        guard.cleanup();
+        assert!(!dir.join("instance.json").exists());
+        assert!(!dir.join("instance.lock").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_held_lock_is_not_acquired_twice() {
+        let dir = scratch("lock");
+        let first = claim(&Request::Show, &dir);
+        let Claim::Owner(lock) = first else {
+            panic!("first claim must own");
+        };
+        // The second claim may not become the owner while the first is fresh.
+        assert!(matches!(claim(&Request::Show, &dir), Claim::Busy(_)));
+        drop(lock);
+        assert!(matches!(claim(&Request::Show, &dir), Claim::Owner(_)));
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_valid_open_request_round_trips() {
@@ -361,39 +460,6 @@ mod tests {
     fn empty_input_is_an_error_not_an_open() {
         assert!(decode("", "t0ken").is_err());
         assert!(decode("  ", "t0ken").is_err());
-    }
-
-    #[test]
-    fn a_second_invocation_reaches_the_first_client_and_the_state_is_removed() {
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("target")
-            .join("test-tmp");
-        let dir = root.join(format!(
-            "svcd-instance-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|value| value.as_nanos())
-                .unwrap_or(0)
-        ));
-        fs::create_dir_all(&dir).expect("scratch");
-        let path = dir.join("instance.json");
-        let received = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let sink = received.clone();
-        let guard = start_at(path.clone(), move |request| {
-            sink.lock().expect("lock").push(request);
-        })
-        .expect("instance");
-
-        assert!(forward_at(&Request::Open("demo".into()), &path));
-        assert!(forward_at(&Request::Show, &path));
-        assert_eq!(
-            received.lock().expect("lock").as_slice(),
-            &[Request::Open("demo".into()), Request::Show]
-        );
-        guard.cleanup();
-        assert!(!path.exists(), "clean shutdown removes the state file");
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

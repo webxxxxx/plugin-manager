@@ -24,11 +24,22 @@ use serde::{Deserialize, Serialize};
 use super::args::ShortcutAction;
 use super::base;
 use super::http;
+use super::paths::ClientPaths;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Target {
     pub(crate) id: String,
     pub(crate) name: String,
+}
+
+impl Target {
+    /// The one place that turns a plugin id + optional display name into the
+    /// pair used by a window title and a shortcut name.
+    pub(crate) fn new(id: impl Into<String>, name: Option<&str>) -> Target {
+        let id = id.into();
+        let name = name.unwrap_or(&id).chars().take(128).collect::<String>();
+        Target { id, name }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -58,47 +69,75 @@ struct Record {
     name: String,
 }
 
-pub(crate) fn run(config: &crate::platform::config::Config, action: ShortcutAction) -> i32 {
-    let result = match action {
-        ShortcutAction::List => list(),
-        ShortcutAction::Remove(id) => remove(&id),
-        ShortcutAction::Add(id) => add_one(config, &id),
-        ShortcutAction::AddAll => add_all(config),
-    };
-    match result {
-        Ok(()) => super::EXIT_OK,
-        Err(error) => {
-            eprintln!("svc ui shortcut: {error}");
-            if error.starts_with("cannot connect to svcd")
-                || error.starts_with("svcd is not reachable")
-            {
-                super::EXIT_DAEMON_UNREACHABLE
-            } else {
-                super::EXIT_FAILURE
-            }
+enum Failure {
+    /// The daemon is not reachable: the CLI convention is exit 2.
+    Unreachable(String),
+    /// Any other failure: exit 1.
+    Failed(String),
+}
+
+impl Failure {
+    fn message(&self) -> &str {
+        match self {
+            Failure::Unreachable(message) | Failure::Failed(message) => message,
+        }
+    }
+
+    fn exit_code(&self) -> i32 {
+        match self {
+            Failure::Unreachable(_) => super::EXIT_DAEMON_UNREACHABLE,
+            Failure::Failed(_) => super::EXIT_FAILURE,
         }
     }
 }
 
-fn add_one(config: &crate::platform::config::Config, id: &str) -> Result<(), String> {
-    let base = base::Base::discover(config)?;
-    let services: Services = http::get_json(&base, "/api/v1/services")?;
+pub(crate) fn run(
+    config: &crate::platform::config::Config,
+    action: ShortcutAction,
+    client: &ClientPaths,
+) -> i32 {
+    let result = match action {
+        ShortcutAction::List => list(client).map_err(Failure::Failed),
+        ShortcutAction::Remove(id) => remove(&id, client).map_err(Failure::Failed),
+        ShortcutAction::Add(id) => add_one(config, &id, client),
+        ShortcutAction::AddAll => add_all(config, client),
+    };
+    match result {
+        Ok(()) => super::EXIT_OK,
+        Err(error) => {
+            eprintln!("svc ui shortcut: {}", error.message());
+            error.exit_code()
+        }
+    }
+}
+
+fn add_one(
+    config: &crate::platform::config::Config,
+    id: &str,
+    client: &ClientPaths,
+) -> Result<(), Failure> {
+    let base = base::Base::discover(config).map_err(Failure::Unreachable)?;
+    let services: Services = http::get_json(&base, "/api/v1/services", client.password.as_deref())
+        .map_err(Failure::Failed)?;
     let service = services
         .services
         .into_iter()
         .find(|service| service.id == id)
-        .ok_or_else(|| format!("no service with id {id:?}"))?;
+        .ok_or_else(|| Failure::Failed(format!("no service with id {id:?}")))?;
     if !service.has_ui {
-        return Err(format!("{id} has no web/gui UI; there is no page to open"));
+        return Err(Failure::Failed(format!(
+            "{id} has no web/gui UI; there is no page to open"
+        )));
     }
-    let path = create(&to_target(service))?;
+    let path = create(&to_target(service), client).map_err(Failure::Failed)?;
     println!("created {}", path.display());
     Ok(())
 }
 
-fn add_all(config: &crate::platform::config::Config) -> Result<(), String> {
-    let base = base::Base::discover(config)?;
-    let services: Services = http::get_json(&base, "/api/v1/services")?;
+fn add_all(config: &crate::platform::config::Config, client: &ClientPaths) -> Result<(), Failure> {
+    let base = base::Base::discover(config).map_err(Failure::Unreachable)?;
+    let services: Services = http::get_json(&base, "/api/v1/services", client.password.as_deref())
+        .map_err(Failure::Failed)?;
     let targets: Vec<Target> = services
         .services
         .into_iter()
@@ -111,7 +150,7 @@ fn add_all(config: &crate::platform::config::Config) -> Result<(), String> {
     }
     let mut failures = Vec::new();
     for target in &targets {
-        match create(target) {
+        match create(target, client) {
             Ok(path) => println!("{} -> {}", target.id, path.display()),
             Err(error) => {
                 eprintln!("{}: {}", target.id, error);
@@ -123,27 +162,24 @@ fn add_all(config: &crate::platform::config::Config) -> Result<(), String> {
         println!("created {} shortcut(s)", targets.len());
         Ok(())
     } else {
-        Err(format!(
+        Err(Failure::Failed(format!(
             "{} of {} shortcut(s) failed: {}",
             failures.len(),
             targets.len(),
             failures.join(", ")
-        ))
+        )))
     }
 }
 
 fn to_target(service: ServiceSummary) -> Target {
-    Target {
-        name: service.display_name.unwrap_or_else(|| service.id.clone()),
-        id: service.id,
-    }
+    Target::new(service.id, service.display_name.as_deref())
 }
 
-pub(crate) fn create(target: &Target) -> Result<PathBuf, String> {
-    let dir = desktop_dir()?;
-    let index_path = index_path()?;
+pub(crate) fn create(target: &Target, client: &ClientPaths) -> Result<PathBuf, String> {
+    let dir = client.desktop_dir()?;
+    let index_path = index_path(client);
     let exe = std::env::current_exe().map_err(|error| format!("cannot locate svc: {error}"))?;
-    create_in(&dir, &index_path, target, &exe)
+    create_in(dir, &index_path, target, &exe)
 }
 
 fn create_in(
@@ -172,10 +208,10 @@ fn create_in(
     Ok(path)
 }
 
-fn remove(id: &str) -> Result<(), String> {
-    let dir = desktop_dir()?;
-    let index_path = index_path()?;
-    remove_in(&dir, &index_path, id)?;
+fn remove(id: &str, client: &ClientPaths) -> Result<(), String> {
+    let dir = client.desktop_dir()?;
+    let index_path = index_path(client);
+    remove_in(dir, &index_path, id)?;
     println!("removed {}", id);
     Ok(())
 }
@@ -192,9 +228,9 @@ fn remove_in(dir: &Path, index_path: &Path, id: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn list() -> Result<(), String> {
-    let index = Index::load(&index_path()?)?;
-    let dir = desktop_dir()?;
+fn list(client: &ClientPaths) -> Result<(), String> {
+    let index = Index::load(&index_path(client))?;
+    let dir = client.desktop_dir()?;
     if index.shortcuts.is_empty() {
         println!("no shortcuts");
         return Ok(());
@@ -295,12 +331,8 @@ fn valid_file(file: &str) -> bool {
         && Path::new(file).components().count() == 1
 }
 
-fn index_path() -> Result<PathBuf, String> {
-    Ok(super::paths::state_dir().join("shortcuts.json"))
-}
-
-fn desktop_dir() -> Result<PathBuf, String> {
-    super::paths::desktop_dir()
+fn index_path(client: &ClientPaths) -> PathBuf {
+    client.state_dir.join("shortcuts.json")
 }
 
 impl Index {
@@ -328,14 +360,12 @@ impl Index {
 
     fn save(&self, path: &Path) -> Result<(), String> {
         if let Some(parent) = path.parent() {
-            create_private_dir(parent)?;
+            super::paths::create_private_dir(parent)
+                .map_err(|error| format!("cannot create {}: {error}", parent.display()))?;
         }
         let bytes = serde_json::to_vec_pretty(self)
             .map_err(|error| format!("cannot encode shortcut index: {error}"))?;
-        let temporary = path.with_extension("json.tmp");
-        write_private(&temporary, &bytes)?;
-        let _ = fs::remove_file(path);
-        fs::rename(&temporary, path)
+        super::paths::replace_file(path, &bytes)
             .map_err(|error| format!("cannot replace {}: {error}", path.display()))
     }
 }
@@ -514,40 +544,6 @@ fn xml_escape(value: &str) -> String {
 #[cfg(any(target_os = "macos", test))]
 fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
-}
-
-fn create_private_dir(path: &Path) -> Result<(), String> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        let mut builder = fs::DirBuilder::new();
-        builder.recursive(true).mode(0o700);
-        builder
-            .create(path)
-            .map_err(|error| format!("cannot create {}: {error}", path.display()))
-    }
-    #[cfg(not(unix))]
-    {
-        fs::create_dir_all(path)
-            .map_err(|error| format!("cannot create {}: {error}", path.display()))
-    }
-}
-
-fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options
-        .open(path)
-        .map_err(|error| format!("cannot write {}: {error}", path.display()))?;
-    use std::io::Write;
-    file.write_all(bytes)
-        .and_then(|_| file.sync_all())
-        .map_err(|error| format!("cannot write {}: {error}", path.display()))
 }
 
 #[cfg(test)]

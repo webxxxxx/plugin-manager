@@ -25,6 +25,8 @@ mod shortcut;
 mod tray;
 mod window;
 
+// Mirrors `cli::client`; `desktop` cannot depend back on `cli` because `cli`
+// already calls `desktop` (dep-lint keeps the graph acyclic).
 pub(crate) const EXIT_OK: i32 = 0;
 pub(crate) const EXIT_FAILURE: i32 = 1;
 pub(crate) const EXIT_DAEMON_UNREACHABLE: i32 = 2;
@@ -38,15 +40,16 @@ pub(crate) fn run(config: &Config, raw: &[String]) -> i32 {
             return EXIT_USAGE;
         }
     };
+    let client = paths::ClientPaths::resolve();
     match action {
         args::Action::Help => {
             println!("{}", args::USAGE);
             EXIT_OK
         }
         args::Action::Open { plugin } => {
-            shell::run(base::Base::discover(config), config.clone(), plugin)
+            shell::run(base::Base::discover(config), config.clone(), client, plugin)
         }
-        args::Action::Shortcut(action) => shortcut::run(config, action),
+        args::Action::Shortcut(action) => shortcut::run(config, action, &client),
     }
 }
 

@@ -57,13 +57,7 @@ pub(crate) fn build_main(
             }
         }
     };
-    let new_window = {
-        let proxy = proxy.clone();
-        move |url: String, _features: wry::NewWindowFeatures| {
-            let _ = proxy.send_event(UserEvent::NewWindow(url));
-            NewWindowResponse::Deny
-        }
-    };
+    let new_window = new_window_handler(proxy.clone());
     let builder = match base {
         Ok(base) => WebViewBuilder::new()
             .with_url(base.page_url())
@@ -78,6 +72,29 @@ pub(crate) fn build_main(
     };
     let webview = build_webview(builder, &window)?;
     Ok(MainWindow { window, webview })
+}
+
+/// A plugin window has no IPC. It may open links, and every new-window request
+/// is routed back to the shell (which loads same-daemon `/plugin-ui/` URLs as
+/// windows and sends external URLs to the browser).
+pub(crate) fn build_plugin_webview(
+    url: &str,
+    proxy: EventLoopProxy<UserEvent>,
+    window: &Window,
+) -> Result<WebView, String> {
+    let builder = WebViewBuilder::new()
+        .with_url(url)
+        .with_new_window_req_handler(new_window_handler(proxy));
+    build_webview(builder, window)
+}
+
+fn new_window_handler(
+    proxy: EventLoopProxy<UserEvent>,
+) -> impl Fn(String, wry::NewWindowFeatures) -> NewWindowResponse {
+    move |url, _features| {
+        let _ = proxy.send_event(UserEvent::NewWindow(url));
+        NewWindowResponse::Deny
+    }
 }
 
 /// Linux wraps the webview in the tao GTK container; Windows/macOS attach it to

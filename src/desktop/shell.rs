@@ -16,24 +16,24 @@ use tao::dpi::LogicalSize;
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy, EventLoopWindowTarget};
 use tao::window::{WindowBuilder, WindowId};
-use wry::{NewWindowResponse, WebViewBuilder};
 
 use super::base::Base;
 use super::instance::{self, Request as InstanceRequest};
 use super::ipc::{Ipc, IpcPlugin};
 use super::native;
 use super::page;
+use super::paths::ClientPaths;
 use super::shortcut::{self, Target};
 use super::tray;
-use super::window::{build_main, build_webview, MainWindow, PluginWindow};
+use super::window::{build_main, build_plugin_webview, MainWindow, PluginWindow};
 
 /// How long `--plugin <id>` may wait for the daemon page before the hidden main
 /// window is shown with whatever the page can report. A hidden WebView that
 /// never loads would otherwise leave the user with only a tray icon.
-const STARTUP_GRACE: Duration = Duration::from_secs(15);
+const STARTUP_GRACE: Duration = Duration::from_secs(30);
 
 pub(super) enum UserEvent {
-    Menu(String),
+    Menu(tray::Action),
     Ipc(Ipc),
     Instance(InstanceRequest),
     PageLoaded,
@@ -42,6 +42,7 @@ pub(super) enum UserEvent {
 
 struct Shell {
     config: crate::platform::config::Config,
+    client: ClientPaths,
     base: Result<Base, String>,
     daemon_page: bool,
     page_ready: bool,
@@ -49,6 +50,7 @@ struct Shell {
     shortcut_pending: bool,
     deadline: Option<Instant>,
     main: Option<MainWindow>,
+    main_visible: bool,
     plugins: HashMap<String, PluginWindow>,
     window_plugins: HashMap<WindowId, String>,
     tray: Option<tray_icon::TrayIcon>,
@@ -59,6 +61,7 @@ struct Shell {
 pub(crate) fn run(
     base: Result<Base, String>,
     config: crate::platform::config::Config,
+    client: ClientPaths,
     plugin: Option<String>,
 ) -> i32 {
     native::hide_console_if_own();
@@ -66,18 +69,29 @@ pub(crate) fn run(
         Some(id) => InstanceRequest::Open(id.clone()),
         None => InstanceRequest::Show,
     };
-    if instance::forward(&request) {
-        return super::EXIT_OK;
-    }
+    let lock = match instance::claim(&request, &client.state_dir) {
+        instance::Claim::Forwarded => return super::EXIT_OK,
+        instance::Claim::Busy(message) => {
+            eprintln!("svc ui: {message}");
+            return super::EXIT_FAILURE;
+        }
+        instance::Claim::Owner(lock) => lock,
+    };
 
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
-    let instance = instance::start({
+    let instance = match instance::start(lock, &client.state_dir, {
         let proxy = proxy.clone();
         move |request| {
             let _ = proxy.send_event(UserEvent::Instance(request));
         }
-    });
+    }) {
+        Ok(instance) => Some(instance),
+        Err(error) => {
+            eprintln!("svc ui: single-instance disabled: {error}");
+            None
+        }
+    };
     let tray = tray::build(proxy.clone());
     let started_with_plugin = plugin.is_some();
     let main = match build_main(
@@ -98,8 +112,12 @@ pub(crate) fn run(
     } else {
         None
     };
+    // Same decision as `window::build_main`'s `with_visible`; do not query the
+    // platform (some window managers report a just-built window as hidden).
+    let main_visible = !started_with_plugin || tray.is_none() || base.is_err();
     let mut shell = Shell {
         config,
+        client,
         daemon_page: base.is_ok(),
         base,
         page_ready: false,
@@ -107,6 +125,7 @@ pub(crate) fn run(
         shortcut_pending: false,
         deadline,
         main: Some(main),
+        main_visible,
         plugins: HashMap::new(),
         window_plugins: HashMap::new(),
         tray,
@@ -131,23 +150,24 @@ pub(crate) fn run(
                         *control_flow = ControlFlow::Exit;
                     }
                 } else if shell.remove_plugin_window(window_id)
-                    && shell.plugins.is_empty()
-                    && shell.tray.is_none()
+                    && should_exit(
+                        shell.tray.is_some(),
+                        shell.plugins.len(),
+                        shell.main_visible,
+                    )
                 {
                     shell.cleanup();
                     *control_flow = ControlFlow::Exit;
                 }
             }
-            Event::UserEvent(UserEvent::Menu(id)) => {
-                if id == "quit" {
+            Event::UserEvent(UserEvent::Menu(action)) => match action {
+                tray::Action::Quit => {
                     shell.cleanup();
                     *control_flow = ControlFlow::Exit;
                     return;
                 }
-                if id == "show" {
-                    shell.show_main();
-                }
-                if id == "shortcuts" {
+                tray::Action::Show => shell.show_main(),
+                tray::Action::Shortcuts => {
                     shell.show_main();
                     if shell.page_ready && shell.daemon_page {
                         shell.evaluate_main("window.svcdShortcutAll()");
@@ -155,7 +175,7 @@ pub(crate) fn run(
                         shell.shortcut_pending = true;
                     }
                 }
-            }
+            },
             Event::UserEvent(UserEvent::Ipc(ipc)) => shell.ipc(ipc, target),
             Event::UserEvent(UserEvent::Instance(request)) => match request {
                 InstanceRequest::Show => shell.show_main(),
@@ -198,7 +218,7 @@ impl Shell {
         // the blank view with the retry page and show it.
         if let Some(main) = &self.main {
             let attempted = self.base.as_ref().ok().map(|base| base.page_url());
-            let html = page::unreachable("桌面页面在 15 秒内没有加载完成", attempted.as_deref());
+            let html = page::unreachable("桌面页面在 30 秒内没有加载完成", attempted.as_deref());
             if let Err(error) = main.webview.load_html(&html) {
                 eprintln!("svc ui: cannot show the fallback page: {error}");
             }
@@ -208,7 +228,7 @@ impl Shell {
     }
 
     fn cleanup(&mut self) {
-        if let Some(instance) = self.instance.take() {
+        if let Some(mut instance) = self.instance.take() {
             instance.cleanup();
         }
     }
@@ -217,14 +237,19 @@ impl Shell {
         if let Some(main) = &self.main {
             main.window.set_visible(true);
             main.window.set_focus();
+            self.main_visible = true;
         }
     }
 
+    /// Closing the list window keeps the client alive while a tray or another
+    /// plugin window can still bring it back. Without either, it is the last
+    /// window and the client exits.
     fn close_main(&mut self) -> bool {
-        if self.tray.is_some() {
+        if self.tray.is_some() || !self.plugins.is_empty() {
             if let Some(main) = &self.main {
                 main.window.set_visible(false);
             }
+            self.main_visible = false;
             true
         } else {
             false
@@ -268,11 +293,6 @@ impl Shell {
 
     fn ipc(&mut self, ipc: Ipc, target: &EventLoopWindowTarget<UserEvent>) {
         match ipc {
-            Ipc::Show => self.show_main(),
-            Ipc::Quit => {
-                self.cleanup();
-                std::process::exit(super::EXIT_OK);
-            }
             Ipc::Retry => self.retry(),
             Ipc::Open { id, url, title } => self.open_ipc(&id, &url, title.as_deref(), target),
             Ipc::Shortcut { id, name } => self.shortcut_one(&id, name.as_deref()),
@@ -299,22 +319,9 @@ impl Shell {
             self.toast("svcd 不可达，无法打开插件");
             return;
         };
-        let name = title
-            .map(str::to_string)
-            .unwrap_or_else(|| id.to_string())
-            .chars()
-            .take(128)
-            .collect::<String>();
         self.pending_plugin = None;
         self.deadline = None;
-        if let Err(error) = self.open_plugin(
-            target,
-            Target {
-                id: id.into(),
-                name,
-            },
-            &base.url(url),
-        ) {
+        if let Err(error) = self.open_plugin(target, Target::new(id, title), &base.url(url)) {
             self.toast(&format!("无法打开插件窗口：{error}"));
         }
     }
@@ -340,14 +347,7 @@ impl Shell {
             .with_min_inner_size(LogicalSize::new(720.0, 480.0))
             .build(target)
             .map_err(|error| format!("cannot create plugin window: {error}"))?;
-        let proxy = self.proxy.clone();
-        let builder = WebViewBuilder::new()
-            .with_url(url)
-            .with_new_window_req_handler(move |url, _| {
-                let _ = proxy.send_event(UserEvent::NewWindow(url));
-                NewWindowResponse::Deny
-            });
-        let webview = build_webview(builder, &window)?;
+        let webview = build_plugin_webview(url, self.proxy.clone(), &window)?;
         let window_id = window.id();
         self.window_plugins.insert(window_id, target_id.id.clone());
         self.plugins
@@ -382,14 +382,7 @@ impl Shell {
         url: &str,
         target: &EventLoopWindowTarget<UserEvent>,
     ) -> Result<(), String> {
-        self.open_plugin(
-            target,
-            Target {
-                id: id.to_string(),
-                name: id.to_string(),
-            },
-            url,
-        )
+        self.open_plugin(target, Target::new(id, None), url)
     }
 
     fn shortcut_one(&mut self, id: &str, name: Option<&str>) {
@@ -397,11 +390,8 @@ impl Shell {
             self.toast("插件 id 无效");
             return;
         }
-        let target = Target {
-            id: id.to_string(),
-            name: name.unwrap_or(id).chars().take(128).collect(),
-        };
-        match shortcut::create(&target) {
+        let target = Target::new(id, name);
+        match shortcut::create(&target, &self.client) {
             Ok(path) => self.shortcut_result(true, &format!("已创建 {}", path.display())),
             Err(error) => self.shortcut_result(false, &error),
         }
@@ -419,17 +409,8 @@ impl Shell {
                 failures.push(plugin.id.clone());
                 continue;
             }
-            let target = Target {
-                id: plugin.id.clone(),
-                name: plugin
-                    .name
-                    .as_deref()
-                    .unwrap_or(&plugin.id)
-                    .chars()
-                    .take(128)
-                    .collect(),
-            };
-            match shortcut::create(&target) {
+            let target = Target::new(plugin.id.clone(), plugin.name.as_deref());
+            match shortcut::create(&target, &self.client) {
                 Ok(_) => created += 1,
                 Err(error) => {
                     eprintln!("svc ui: shortcut {}: {error}", plugin.id);
@@ -491,6 +472,13 @@ impl Shell {
     }
 }
 
+/// Without a tray, the client exits only when no window (list or plugin) can
+/// bring it back. A visible list window keeps the process alive while plugin
+/// windows close; a hidden list window does not.
+fn should_exit(tray_present: bool, plugin_windows: usize, main_visible: bool) -> bool {
+    !tray_present && plugin_windows == 0 && !main_visible
+}
+
 fn js_string(value: &str) -> String {
     serde_json::to_string(value).unwrap_or_else(|_| "\"\"".into())
 }
@@ -513,5 +501,13 @@ mod tests {
     #[test]
     fn js_strings_are_escaped() {
         assert_eq!(js_string("a\nb\"c"), "\"a\\nb\\\"c\"");
+    }
+
+    #[test]
+    fn without_a_tray_only_the_last_window_exits_the_client() {
+        assert!(!should_exit(false, 1, false), "plugin window still open");
+        assert!(!should_exit(false, 0, true), "list window still open");
+        assert!(should_exit(false, 0, false), "no window left");
+        assert!(!should_exit(true, 0, false), "tray keeps the client");
     }
 }

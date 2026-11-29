@@ -16,12 +16,15 @@ use super::base::Base;
 const TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_BODY: u64 = 8 * 1024 * 1024;
 
-pub(crate) fn get_json<T: DeserializeOwned>(base: &Base, path: &str) -> Result<T, String> {
-    let (status, body) = get(base, path)?;
+pub(crate) fn get_json<T: DeserializeOwned>(
+    base: &Base,
+    path: &str,
+    password: Option<&str>,
+) -> Result<T, String> {
+    let (status, body) = get(base, path, password)?;
     if status == 401 || status == 403 {
         return Err(
-            "svcd requires authentication; open `svc ui` and sign in before creating shortcuts"
-                .into(),
+            "svcd requires authentication; set SVCD_UI_PASSWORD for `svc ui shortcut ...`".into(),
         );
     }
     if status != 200 {
@@ -34,18 +37,16 @@ pub(crate) fn get_json<T: DeserializeOwned>(base: &Base, path: &str) -> Result<T
         .map_err(|error| format!("GET {path} returned invalid JSON: {error}"))
 }
 
-pub(crate) fn get(base: &Base, path: &str) -> Result<(u16, Vec<u8>), String> {
-    if !path.starts_with('/') {
-        return Err(format!("refusing a relative HTTP path {path:?}"));
-    }
+pub(crate) fn get(
+    base: &Base,
+    path: &str,
+    password: Option<&str>,
+) -> Result<(u16, Vec<u8>), String> {
+    let request = request_text(base, path, password)?;
     let mut stream = TcpStream::connect_timeout(&base.addr, TIMEOUT)
         .map_err(|error| format!("cannot connect to svcd at {}: {error}", base.addr))?;
     let _ = stream.set_read_timeout(Some(TIMEOUT));
     let _ = stream.set_write_timeout(Some(TIMEOUT));
-    let request = format!(
-        "GET {path} HTTP/1.1\r\nHost: {}\r\nAccept: application/json\r\nConnection: close\r\n\r\n",
-        base.addr
-    );
     stream
         .write_all(request.as_bytes())
         .map_err(|error| format!("cannot send request to svcd: {error}"))?;
@@ -55,6 +56,28 @@ pub(crate) fn get(base: &Base, path: &str) -> Result<(u16, Vec<u8>), String> {
         .read_to_end(&mut response)
         .map_err(|error| format!("cannot read response from svcd: {error}"))?;
     parse_response(&response)
+}
+
+/// Build one loopback GET. A LAN bind still requires a password on loopback;
+/// the CLI shortcut commands take it from `SVCD_UI_PASSWORD` (never argv, so it
+/// does not appear in the process list).
+fn request_text(base: &Base, path: &str, password: Option<&str>) -> Result<String, String> {
+    if !path.starts_with('/') {
+        return Err(format!("refusing a relative HTTP path {path:?}"));
+    }
+    let authorization = match password {
+        Some(password) => {
+            if password.contains(['\r', '\n']) {
+                return Err("SVCD_UI_PASSWORD must not contain a newline".into());
+            }
+            format!("Authorization: Bearer {password}\r\n")
+        }
+        None => String::new(),
+    };
+    Ok(format!(
+        "GET {path} HTTP/1.1\r\nHost: {}\r\nAccept: application/json\r\n{authorization}Connection: close\r\n\r\n",
+        base.addr
+    ))
 }
 
 fn parse_response(response: &[u8]) -> Result<(u16, Vec<u8>), String> {
@@ -149,5 +172,18 @@ mod tests {
     #[test]
     fn a_response_without_headers_is_an_error() {
         assert!(parse_response(b"garbage").is_err());
+    }
+
+    #[test]
+    fn the_cli_request_carries_a_bearer_only_when_configured() {
+        let base = Base {
+            addr: "127.0.0.1:8787".parse().expect("addr"),
+        };
+        let plain = request_text(&base, "/api/v1/services", None).expect("plain");
+        assert!(plain.contains("GET /api/v1/services HTTP/1.1\r\n"));
+        assert!(!plain.contains("Authorization:"));
+        let authenticated = request_text(&base, "/api/v1/services", Some("secret")).expect("auth");
+        assert!(authenticated.contains("Authorization: Bearer secret\r\n"));
+        assert!(request_text(&base, "/api/v1/services", Some("a\r\nb")).is_err());
     }
 }
