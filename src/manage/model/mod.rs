@@ -4,6 +4,7 @@
 //! 后续切片落地。
 
 pub mod backup;
+pub mod config_schema;
 pub mod hex;
 pub mod layout;
 pub mod manifest;

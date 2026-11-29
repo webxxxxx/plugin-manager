@@ -83,6 +83,11 @@ pub struct Manifest {
     pub files: Vec<FileEntry>,
     pub hooks: Option<Hooks>,
     pub config: Option<String>,
+    /// Optional `config.schema.json` the console uses to render a form. The
+    /// file is a normal package file and must be in `files[]`; a missing
+    /// `config` template makes the schema meaningless (rejected at install).
+    #[serde(rename = "configSchema", default)]
+    pub config_schema: Option<String>,
     #[serde(rename = "configCheck")]
     pub config_check: Option<ConfigCheck>,
     /// Device compatibility list. Absent means universal for this platform;

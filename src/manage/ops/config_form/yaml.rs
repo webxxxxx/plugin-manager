@@ -1,0 +1,528 @@
+//! YAML 适配器：只处理扁平映射的标量和内联数组。
+//!
+//! 嵌套映射、块标量、锚点、标签、多文档一律报错，让调用方回退原文。
+//! 这样「能出表单」的 YAML 子集是明确可验证的，而不是一个半吊子解析器。
+
+use std::collections::BTreeMap;
+
+use serde_json::Value;
+
+use super::{
+    comment_start, join_lines, newline_of, parse_scalar, quote_if_needed, split_lines, Line,
+};
+use crate::manage::model::config_schema::{parse_bool, ConfigField, FieldType};
+
+struct Entry {
+    index: usize,
+    nested: bool,
+}
+
+struct Doc {
+    bom: bool,
+    lines: Vec<Line>,
+    entries: BTreeMap<String, Entry>,
+}
+
+impl Doc {
+    fn parse(text: &str) -> Result<Doc, String> {
+        let (bom, lines) = split_lines(text);
+        let mut entries: BTreeMap<String, Entry> = BTreeMap::new();
+        let mut last_key: Option<String> = None;
+        let mut started = false;
+        let mut ended = false;
+        for (index, line) in lines.iter().enumerate() {
+            let trimmed = line.body.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            if trimmed == "---" {
+                if started {
+                    return Err("YAML 多文档不在表单支持范围内".to_string());
+                }
+                started = true;
+                continue;
+            }
+            if trimmed == "..." {
+                ended = true;
+                continue;
+            }
+            if ended {
+                return Err("YAML 文档结束标记之后还有内容".to_string());
+            }
+            if line.body.starts_with(char::is_whitespace) {
+                if let Some(key) = &last_key {
+                    if let Some(entry) = entries.get_mut(key) {
+                        entry.nested = true;
+                    }
+                } else {
+                    return Err(format!("第 {} 行缺少顶层键", index + 1));
+                }
+                continue;
+            }
+            if trimmed.starts_with('-') {
+                return Err("YAML 根节点是数组，表单只支持顶层映射".to_string());
+            }
+            if trimmed.starts_with(['{', '[']) {
+                return Err("YAML 根节点是流式集合，表单只支持块映射".to_string());
+            }
+            let (key, rest) = split_key(&line.body)
+                .ok_or_else(|| format!("第 {} 行不是 key: value", index + 1))?;
+            if key.is_empty() || key.chars().any(char::is_control) {
+                return Err(format!("第 {} 行的键为空或含控制字符", index + 1));
+            }
+            if entries
+                .insert(
+                    key.clone(),
+                    Entry {
+                        index,
+                        nested: false,
+                    },
+                )
+                .is_some()
+            {
+                return Err(format!("重复的 YAML 键：{key}"));
+            }
+            if value_is_empty(rest) || starts_block(rest) {
+                last_key = Some(key);
+            } else {
+                last_key = None;
+            }
+        }
+        Ok(Doc {
+            bom,
+            lines,
+            entries,
+        })
+    }
+
+    fn entry(&self, key: &str) -> Option<(&Entry, &str)> {
+        let entry = self.entries.get(key)?;
+        let body = &self.lines[entry.index].body;
+        let (_, rest) = split_key(body)?;
+        Some((entry, rest))
+    }
+
+    fn append(&mut self, key: &str, value: &str) {
+        let newline = newline_of(&self.lines);
+        let end = self
+            .lines
+            .iter()
+            .position(|line| line.body.trim() == "...")
+            .unwrap_or(self.lines.len());
+        if end > 0 && self.lines[end - 1].terminator.is_empty() {
+            self.lines[end - 1].terminator = newline.to_string();
+        }
+        self.lines.insert(
+            end,
+            Line {
+                body: format!("{}: {}", yaml_key(key), value),
+                terminator: newline.to_string(),
+            },
+        );
+        self.reindex();
+    }
+
+    fn reindex(&mut self) {
+        let old = std::mem::take(&mut self.entries);
+        let mut rebuilt = BTreeMap::new();
+        for (index, line) in self.lines.iter().enumerate() {
+            if let Some((key, _)) = top_level_key(&line.body) {
+                let nested = old.get(&key).map(|entry| entry.nested).unwrap_or(false);
+                rebuilt.insert(key, Entry { index, nested });
+            }
+        }
+        self.entries = rebuilt;
+    }
+
+    fn remove(&mut self, key: &str) {
+        if let Some(entry) = self.entries.remove(key) {
+            self.lines.remove(entry.index);
+            // Rebuilding is cheap for a form-sized document and avoids keeping
+            // a second index-maintenance rule next to `entries.remove`.
+            let mut rebuilt = BTreeMap::new();
+            for (index, line) in self.lines.iter().enumerate() {
+                if let Some((key, _)) = top_level_key(&line.body) {
+                    let nested = self
+                        .entries
+                        .get(&key)
+                        .map(|entry| entry.nested)
+                        .unwrap_or(false);
+                    rebuilt.insert(key, Entry { index, nested });
+                }
+            }
+            self.entries = rebuilt;
+        }
+    }
+
+    fn render(self) -> String {
+        join_lines(self.bom, &self.lines)
+    }
+}
+
+pub(super) fn read(text: &str, fields: &[ConfigField]) -> Result<BTreeMap<String, Value>, String> {
+    let doc = Doc::parse(text)?;
+    let mut values = BTreeMap::new();
+    for field in fields {
+        let Some((entry, raw)) = doc.entry(&field.key) else {
+            continue;
+        };
+        if entry.nested || starts_block(raw) {
+            return Err(format!(
+                "字段 {} 是 YAML 嵌套结构或块标量，表单暂不支持",
+                field.key
+            ));
+        }
+        let Some(value) = parse_yaml(field, raw)? else {
+            continue;
+        };
+        values.insert(field.key.clone(), value);
+    }
+    Ok(values)
+}
+
+pub(super) fn write(
+    text: &str,
+    fields: &[ConfigField],
+    changes: &BTreeMap<String, Option<Value>>,
+) -> Result<String, String> {
+    let mut doc = Doc::parse(text)?;
+    for (key, value) in changes {
+        let field = fields
+            .iter()
+            .find(|field| field.key == *key)
+            .ok_or_else(|| format!("schema 里没有字段 {key}"))?;
+        match value {
+            Some(value) => {
+                let encoded = format_yaml(field, value)?;
+                if let Some((index, raw)) = doc
+                    .entry(key)
+                    .map(|(entry, raw)| (entry.index, raw.to_string()))
+                {
+                    let body = &doc.lines[index].body;
+                    let comment = comment_start(&raw, true, false);
+                    let next = super::replace_after_separator(body, ':', &encoded, comment)
+                        .ok_or_else(|| format!("字段 {key} 的行缺少 :"))?;
+                    doc.lines[index].body = next;
+                } else {
+                    doc.append(key, &encoded);
+                }
+            }
+            None => doc.remove(key),
+        }
+    }
+    Ok(doc.render())
+}
+
+fn parse_yaml(field: &ConfigField, raw: &str) -> Result<Option<Value>, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.starts_with('#') || trimmed == "null" || trimmed == "~" {
+        return Ok(None);
+    }
+    if trimmed.starts_with('[') {
+        if field.kind != FieldType::Multi {
+            return Err(format!("字段 {} 是数组，但类型不是 multi", field.key));
+        }
+        let items = parse_inline_array(trimmed)?;
+        return Ok(Some(Value::Array(
+            items.into_iter().map(Value::String).collect(),
+        )));
+    }
+    if trimmed.starts_with(['{', '&', '*', '!', '|', '>']) {
+        return Err(format!("字段 {} 使用了表单不支持的 YAML 构造", field.key));
+    }
+    let text = parse_scalar(trimmed, true)?;
+    match field.kind {
+        FieldType::String | FieldType::Text | FieldType::Enum => Ok(Some(Value::String(text))),
+        FieldType::Bool => parse_bool(&text)
+            .map(|value| Some(Value::Bool(value)))
+            .ok_or_else(|| format!("字段 {} 不是布尔值：{:?}", field.key, text)),
+        FieldType::Integer => text
+            .parse::<i64>()
+            .map(|value| Some(Value::Number(value.into())))
+            .map_err(|_| format!("字段 {} 不是整数：{:?}", field.key, text)),
+        FieldType::Number => {
+            let value = text
+                .parse::<f64>()
+                .map_err(|_| format!("字段 {} 不是数字：{:?}", field.key, text))?;
+            if !value.is_finite() {
+                return Err(format!("字段 {} 不是有限数字：{:?}", field.key, text));
+            }
+            let number = serde_json::Number::from_f64(value)
+                .ok_or_else(|| format!("字段 {} 不是有限数字：{:?}", field.key, text))?;
+            Ok(Some(Value::Number(number)))
+        }
+        FieldType::Multi => Err(format!("字段 {} 必须是内联数组，例如 [a, b]", field.key)),
+    }
+}
+
+fn format_yaml(field: &ConfigField, value: &Value) -> Result<String, String> {
+    match field.kind {
+        FieldType::String | FieldType::Text | FieldType::Enum => value
+            .as_str()
+            .map(quote_if_needed)
+            .ok_or_else(|| format!("字段 {} 必须是字符串", field.key)),
+        FieldType::Bool => value
+            .as_bool()
+            .map(|value| if value { "true" } else { "false" }.to_string())
+            .ok_or_else(|| format!("字段 {} 必须是布尔值", field.key)),
+        FieldType::Integer => value
+            .as_i64()
+            .map(|value| value.to_string())
+            .or_else(|| value.as_u64().map(|value| value.to_string()))
+            .ok_or_else(|| format!("字段 {} 必须是整数", field.key)),
+        FieldType::Number => value
+            .as_f64()
+            .map(|value| {
+                if value.fract() == 0.0 && value.abs() < 9_007_199_254_740_992.0 {
+                    format!("{}", value as i64)
+                } else {
+                    value.to_string()
+                }
+            })
+            .ok_or_else(|| format!("字段 {} 必须是数字", field.key)),
+        FieldType::Multi => {
+            let items = value
+                .as_array()
+                .ok_or_else(|| format!("字段 {} 必须是数组", field.key))?;
+            let parts: Vec<String> = items
+                .iter()
+                .map(|item| {
+                    item.as_str()
+                        .map(quote_if_needed)
+                        .ok_or_else(|| format!("字段 {} 的选项必须是字符串", field.key))
+                })
+                .collect::<Result<_, _>>()?;
+            Ok(format!("[{}]", parts.join(", ")))
+        }
+    }
+}
+
+fn parse_inline_array(raw: &str) -> Result<Vec<String>, String> {
+    let comments = comment_start(raw, true, false);
+    let end = comments.unwrap_or(raw.len());
+    let raw = raw[..end].trim();
+    let inner = raw
+        .strip_prefix('[')
+        .and_then(|rest| rest.strip_suffix(']'))
+        .ok_or_else(|| "YAML 内联数组缺少右方括号".to_string())?;
+    if inner.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut items = Vec::new();
+    let mut start = 0;
+    let mut quote = None;
+    let mut escaped = false;
+    let mut skip_doubled = false;
+    for (index, character) in inner.char_indices() {
+        if let Some(active) = quote {
+            if skip_doubled {
+                skip_doubled = false;
+                continue;
+            }
+            if active == '"' && escaped {
+                escaped = false;
+            } else if active == '"' && character == '\\' {
+                escaped = true;
+            } else if character == active {
+                if active == '\'' && inner[index + 1..].starts_with('\'') {
+                    skip_doubled = true;
+                    continue;
+                }
+                quote = None;
+            }
+            continue;
+        }
+        match character {
+            '"' | '\'' => quote = Some(character),
+            '[' | '{' => return Err("YAML 嵌套数组/映射不在表单支持范围内".to_string()),
+            ',' => {
+                let item = parse_scalar(inner[start..index].trim(), true)?;
+                items.push(item);
+                start = index + 1;
+            }
+            _ => {}
+        }
+    }
+    if quote.is_some() {
+        return Err("YAML 内联数组里引号没有闭合".to_string());
+    }
+    let item = parse_scalar(inner[start..].trim(), true)?;
+    items.push(item);
+    if items.iter().any(String::is_empty) {
+        return Err("YAML 内联数组里不能有空项".to_string());
+    }
+    Ok(items)
+}
+
+fn top_level_key(body: &str) -> Option<(String, &str)> {
+    if body.starts_with(char::is_whitespace) {
+        return None;
+    }
+    let trimmed = body.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with('#')
+        || trimmed == "---"
+        || trimmed == "..."
+        || trimmed.starts_with('-')
+    {
+        return None;
+    }
+    split_key(body)
+}
+
+fn split_key(body: &str) -> Option<(String, &str)> {
+    let trimmed_start = body.len() - body.trim_start().len();
+    let body = &body[trimmed_start..];
+    if let Some(rest) = body.strip_prefix('"') {
+        let mut escaped = false;
+        for (index, character) in rest.char_indices() {
+            if escaped {
+                escaped = false;
+            } else if character == '\\' {
+                escaped = true;
+            } else if character == '"' {
+                let after = rest[index + 1..].trim_start();
+                let after = after.strip_prefix(':')?;
+                let key = super::parse_scalar(&format!("\"{}\"", &rest[..index]), true).ok()?;
+                return Some((key, after));
+            }
+        }
+        return None;
+    }
+    if let Some(rest) = body.strip_prefix('\'') {
+        let end = rest.find('\'')?;
+        let after = rest[end + 1..].trim_start();
+        let after = after.strip_prefix(':')?;
+        let key = rest[..end].replace("''", "'");
+        return Some((key, after));
+    }
+    let index = body.find(':')?;
+    Some((body[..index].trim().to_string(), &body[index + 1..]))
+}
+
+fn value_is_empty(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    trimmed.is_empty() || trimmed.starts_with('#')
+}
+
+fn starts_block(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    trimmed.starts_with('|') || trimmed.starts_with('>')
+}
+
+fn yaml_key(key: &str) -> String {
+    if key.is_empty()
+        || key != key.trim()
+        || key.chars().any(char::is_control)
+        || key.contains([':', '#'])
+        || key.starts_with([
+            '-', '?', '[', ']', '{', '}', '&', '*', '!', '|', '>', '\'', '"', '%', '@', '`',
+        ])
+    {
+        return quote_if_needed(key);
+    }
+    key.to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::manage::model::config_schema::parse_schema;
+    use serde_json::json;
+
+    fn fields(value: Value) -> Vec<ConfigField> {
+        parse_schema(&serde_json::to_vec(&value).expect("json"))
+            .expect("schema")
+            .fields
+    }
+
+    #[test]
+    fn reads_flat_scalars_inline_arrays_and_comments() {
+        let fields = fields(json!({
+            "format": "yaml",
+            "fields": [
+                {"key": "bind", "type": "string"},
+                {"key": "on", "type": "bool"},
+                {"key": "count", "type": "integer"},
+                {"key": "items", "type": "multi", "options": ["a", "b"]},
+                {"key": "body", "type": "text"}
+            ]
+        }));
+        let text = "# head\nbind: \"a # b\" # trailing\non: yes\ncount: 3\nitems: [a, \"b\"]\nbody: \"line1\\nline2\"\n";
+        let values = read(text, &fields).expect("read");
+        assert_eq!(values["bind"], json!("a # b"));
+        assert_eq!(values["on"], json!(true));
+        assert_eq!(values["count"], json!(3));
+        assert_eq!(values["items"], json!(["a", "b"]));
+        assert_eq!(values["body"], json!("line1\nline2"));
+    }
+
+    #[test]
+    fn write_preserves_comments_and_unknown_keys() {
+        let fields = fields(json!({
+            "format": "yaml",
+            "fields": [
+                {"key": "bind", "type": "string"},
+                {"key": "count", "type": "integer"}
+            ]
+        }));
+        let text = "# head\nbind: old # keep\nunknown:\n  count: 99\n";
+        let mut changes = BTreeMap::new();
+        changes.insert("bind".to_string(), Some(json!("127.0.0.1")));
+        changes.insert("count".to_string(), Some(json!(2)));
+        let next = write(text, &fields, &changes).expect("write");
+        assert!(next.contains("# head\n"));
+        assert!(next.contains("bind: 127.0.0.1 # keep\n"));
+        assert!(next.contains("unknown:\n  count: 99\n"));
+        assert!(next.contains("count: 2\n"));
+        let values = read(&next, &fields).expect("reread");
+        assert_eq!(values["bind"], json!("127.0.0.1"));
+        assert_eq!(values["count"], json!(2));
+    }
+
+    #[test]
+    fn nested_and_block_values_fall_back_to_raw() {
+        let fields = fields(json!({
+            "format": "yaml",
+            "fields": [{"key": "server", "type": "string"}]
+        }));
+        assert!(read("server:\n  bind: x\n", &fields).is_err());
+        assert!(read("server: |\n  a\n", &fields).is_err());
+        assert!(read("server: {bind: x}\n", &fields).is_err());
+        assert!(read("- a\n- b\n", &fields).is_err());
+    }
+
+    #[test]
+    fn an_unknown_block_scalar_survives_editing_another_field() {
+        let fields = fields(json!({
+            "format": "yaml",
+            "fields": [{"key": "bind", "type": "string"}]
+        }));
+        let text = "bind: old\nscript: |\n  echo hi\n  echo bye\n";
+        let next = write(
+            text,
+            &fields,
+            &BTreeMap::from([("bind".to_string(), Some(json!("new")))]),
+        )
+        .expect("write");
+        assert!(next.contains("bind: new\n"));
+        assert!(next.contains("script: |\n  echo hi\n  echo bye\n"));
+        assert_eq!(read(&next, &fields).expect("read")["bind"], json!("new"));
+    }
+
+    #[test]
+    fn multi_line_text_round_trips_as_a_double_quoted_scalar() {
+        let fields = fields(json!({
+            "format": "yaml",
+            "fields": [{"key": "body", "type": "text"}]
+        }));
+        let next = write(
+            "body: old\n",
+            &fields,
+            &BTreeMap::from([("body".to_string(), Some(json!("a\nb")))]),
+        )
+        .expect("write");
+        assert!(next.contains("\"a\\nb\""));
+        assert_eq!(read(&next, &fields).expect("read")["body"], json!("a\nb"));
+    }
+}

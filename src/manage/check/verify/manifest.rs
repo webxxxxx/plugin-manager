@@ -572,6 +572,24 @@ pub(crate) fn check_manifest_paths(manifest: &Manifest) -> Result<(), ProblemErr
             return Err(Problem::Invalid.error("configCheck is declared but config is missing"));
         }
     }
+    if let Some(schema) = crate::manage::model::config_schema::schema_path(manifest, |path| {
+        manifest.files.iter().any(|file| file.path == path)
+    }) {
+        check_path(&schema)?;
+        if !manifest.files.iter().any(|file| file.path == schema) {
+            return Err(
+                Problem::Invalid.error(format!("configSchema is not in files[]: {}", schema))
+            );
+        }
+        let config = manifest.config.as_deref().unwrap_or("config/config");
+        if !manifest.files.iter().any(|file| file.path == config) {
+            return Err(Problem::Invalid.error("configSchema is declared but config is missing"));
+        }
+        if schema == config {
+            return Err(Problem::Invalid
+                .error("configSchema must name a separate file, not the config template"));
+        }
+    }
     if let Some(ui) = &manifest.ui {
         if let Some(entry) = &ui.entry {
             check_path(entry)?;
@@ -616,6 +634,37 @@ mod tests {
             .expect("object")
             .extend(extra.as_object().expect("object").clone());
         parse_manifest(&serde_json::to_vec(&manifest).expect("json"))
+    }
+
+    #[test]
+    fn config_schema_requires_a_config_template_and_its_own_file() {
+        let schema_only = json!({
+            "configSchema": "config/config.schema.json",
+            "files": [
+                {"path": "payload/bin/demo", "size": 3, "sha256": "00", "mode": 493},
+                {"path": "config/config.schema.json", "size": 3, "sha256": "00", "mode": 420}
+            ]
+        });
+        let parsed = manifest_with(schema_only).expect("manifest parses");
+        let error = validate_manifest(&parsed).expect_err("schema without config");
+        assert!(
+            error
+                .to_string()
+                .contains("configSchema is declared but config is missing"),
+            "{error}"
+        );
+
+        let same_file = json!({
+            "config": "config/config",
+            "configSchema": "config/config",
+            "files": [
+                {"path": "payload/bin/demo", "size": 3, "sha256": "00", "mode": 493},
+                {"path": "config/config", "size": 3, "sha256": "00", "mode": 420}
+            ]
+        });
+        let parsed = manifest_with(same_file).expect("manifest parses");
+        let error = validate_manifest(&parsed).expect_err("schema equals config");
+        assert!(error.to_string().contains("separate file"), "{error}");
     }
 
     #[test]

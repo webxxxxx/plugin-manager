@@ -137,6 +137,7 @@ fn management_routes_have_the_expected_body_and_dispatch_policy() {
         ("POST", "/api/v1/plugins/demo/ui-token"),
         ("DELETE", "/api/v1/plugins/demo"),
         ("GET", "/api/v1/config/demo"),
+        ("GET", "/api/v1/config/demo/form"),
         ("GET", "/api/v1/export/demo/config"),
         ("GET", "/api/v1/logs/demo"),
         ("GET", "/api/v1/nope"),
@@ -152,6 +153,10 @@ fn management_routes_have_the_expected_body_and_dispatch_policy() {
         .route("PUT", "/api/v1/config/demo")
         .expect("config write");
     assert!(matches!(put.body, BodyPolicy::Buffered { .. }));
+    let form = face
+        .route("PUT", "/api/v1/config/demo/form")
+        .expect("config form write");
+    assert!(matches!(form.body, BodyPolicy::Buffered { .. }));
     let trust = face.route("POST", "/api/v1/trust").expect("trust write");
     assert!(matches!(trust.body, BodyPolicy::Buffered { .. }));
 }

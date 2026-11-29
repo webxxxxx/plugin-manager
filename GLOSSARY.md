@@ -60,6 +60,14 @@ _Avoid_: IPC（那是插件 stdio 与控制通道的统称）、管理端口
 只管理插件的 CLI；动词与 `svc` 同源，但作用域限定在 `kind=plugin`，另加 `install / uninstall / editconfig / export / import`。
 _Avoid_: 插件管理器、PluginManager（那是已退役的进程）
 
+**配置 schema（Config schema）**:
+插件包内可选的 `config.schema.json`（或 manifest `configSchema` 指路的文件），声明字段的显示名、类型、必填、可选值、默认值与是否可编辑；和配置模板一起签名、一起安装校验。没有 schema 的插件完全走原来的原文编辑路径。见 [ADR-0034](docs/adr/0034-plugin-config-schema.md)。
+_Avoid_: 配置模板（模板是初始值，schema 是字段元数据）、JSON Schema（当前是自描述的扁平字段清单）
+
+**配置表单（Config form）**:
+控制台按 schema 渲染的字段编辑界面；`GET/PUT /api/v1/config/{id}/form` 读写，服务端校验后再跑插件自己的 `configCheck`。格式解析失败或不支持的 YAML 结构返回 `available: false`，控制台切回原文编辑器。
+_Avoid_: 设置页（那是 svcd 自己的 `svcd.conf` 表单）
+
 **svcd.conf**:
 `<config>` 下的运行时配置文件，由 `svcd --install --conf <file>` 写入；承载 HTTP 端口、三个目录根（`config_dir` / `data_dir` / `logs_dir`）、可选的静态站点根 `static_root`、`install_dir` 安装前缀与 `auth_passwd` 哈希。派生的 `services.d` / `trust.d` / `plugins` / `temp` / `run` 不写进文件，只出现在注释里。每个键都可用 `SVCD_<KEY>`（键名大写）覆盖，环境变量优先于文件。
 _Avoid_: settings.json、通用“配置文件”

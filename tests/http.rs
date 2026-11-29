@@ -41,6 +41,8 @@ mod logs;
 mod mcp;
 #[path = "http/protocol.rs"]
 mod protocol;
+#[path = "http/schema.rs"]
+mod schema;
 #[path = "http/settings.rs"]
 mod settings;
 #[path = "http/static_site.rs"]

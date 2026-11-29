@@ -169,6 +169,21 @@ pub(crate) fn plugin_bundle(
     signed_package(key, manifest, &files)
 }
 
+/// A plain plugin that also carries a config schema beside its template.
+pub(crate) fn schema_plugin_bundle(
+    key: &SigningKey,
+    id: &str,
+    config: &[u8],
+    schema: &[u8],
+) -> Vec<u8> {
+    let (mut manifest, mut files) = plugin_parts(id, "1.0.0", Some(config), false);
+    let schema_path = "config/config.schema.json";
+    files.push((schema_path.to_string(), schema.to_vec(), 0o644));
+    files.sort_by(|left, right| left.0.cmp(&right.0));
+    manifest["configSchema"] = json!(schema_path);
+    signed_package(key, manifest, &files)
+}
+
 /// A signed package with one extra large payload file. Used by the export
 /// tests so the download is still in flight while the client stalls.
 pub(crate) fn plugin_bundle_with_payload(

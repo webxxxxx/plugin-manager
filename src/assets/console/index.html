@@ -159,6 +159,26 @@
   .plugin-window-loading .spin { width:26px; height:26px; border:3px solid #dbe6fb; border-top-color:var(--brand); border-radius:50%; animation:spin .9s linear infinite; }
   .modal .panel { background:#fff; border-radius:14px; padding:18px; width:min(780px,100%); max-height:90vh; overflow:auto; box-shadow:var(--shadow-pop); }
   .modal textarea { width:100%; height:360px; font-family:var(--mono); font-size:12px; border:1px solid #dbe2ec; border-radius:8px; padding:10px; background:#fbfcfe; color:var(--text); }
+  /* Schema-driven plugin config: the sheet scrolls, one card holds the fields. */
+  .config-sheet { width:min(760px,100%); }
+  .config-card { background:#fff; border:1px solid var(--line); border-radius:12px; overflow:hidden; }
+  .config-field { padding:14px 16px; border-bottom:1px solid var(--line-soft); }
+  .config-field:last-child { border-bottom:0; }
+  .config-field-head { display:flex; align-items:baseline; gap:8px; flex-wrap:wrap; }
+  .config-field-name { font-size:13px; font-weight:600; color:#26303c; }
+  .config-required { color:var(--danger); }
+  .config-key { font-family:var(--mono); font-size:11px; color:var(--faint); }
+  .config-field-desc { margin:4px 0 0; color:var(--muted); font-size:12px; line-height:1.55; }
+  .config-control { margin-top:8px; display:flex; flex-direction:column; gap:6px; min-width:0; }
+  .config-control > input[type=text], .config-control > input[type=number], .config-control > select { width:100%; }
+  .config-control textarea { width:100%; min-height:96px; height:auto; resize:vertical; font-family:var(--mono); font-size:12px; line-height:1.55; border:1px solid #dbe2ec; border-radius:8px; padding:9px 10px; background:#fbfcfe; color:var(--text); }
+  .config-control textarea:focus { border-color:var(--brand); box-shadow:0 0 0 3px rgba(47,111,237,.12); outline:none; }
+  .config-control .readonly { font-family:var(--mono); font-size:12px; color:#3d4a5c; background:#f4f7fb; border:1px solid #e6ecf4; border-radius:7px; padding:5px 8px; word-break:break-all; }
+  .config-checks { display:flex; flex-wrap:wrap; gap:6px 14px; }
+  .config-checks label { display:flex; align-items:center; gap:6px; font-size:12.5px; color:#3d4a5c; }
+  .config-error { color:var(--danger); font-size:12px; min-height:0; }
+  .config-error:empty { display:none; }
+  .config-unavailable { margin:0 0 12px; padding:10px 12px; border:1px solid #f2d9b0; background:#fff8ec; border-radius:9px; color:#7a5b20; font-size:12.5px; line-height:1.6; }
   .modal pre { background:#f7f9fc; border:1px solid var(--line); border-radius:8px; padding:12px; max-height:50vh; overflow:auto; font-size:12px; white-space:pre-wrap; word-break:break-all; }
   .modal pre.logs { height:382px; max-height:none; overflow:auto; line-height:1.5; }
   .modal h1 { font-size:17px; margin:0 0 6px; }
@@ -1265,6 +1285,28 @@ async function removePlugin(id) {
 function openConfig(id) {
   if (BUSY) return;
   lock(true);
+  fetch('/api/v1/config/' + encodeURIComponent(id) + '/form', {
+    credentials: 'same-origin',
+    headers: authHeaders()
+  }).then(async function (response) {
+    // No schema means the historical raw editor; any other refusal is real.
+    if (response.status === 404) return null;
+    if (!response.ok) throw new Error(await errorText(response));
+    return response.json();
+  }).then(function (data) {
+    lock(false);
+    if (data === null) { openRawConfig(id); return; }
+    if (data.available === true) showConfigFormModal(id, data);
+    else showConfigModal(id, typeof data.raw === 'string' ? data.raw : '', data.reason || '这份配置只能用原文编辑。');
+  }).catch(function (error) {
+    lock(false);
+    toast('读取配置失败：' + error.message, 'err');
+  });
+}
+
+function openRawConfig(id) {
+  if (BUSY) return;
+  lock(true);
   fetch('/api/v1/config/' + encodeURIComponent(id), { credentials: 'same-origin', headers: authHeaders() }).then(async function (response) {
     if (response.status === 404) throw new Error('该插件没有配置');
     if (!response.ok) throw new Error(await errorText(response));
@@ -1278,7 +1320,7 @@ function openConfig(id) {
   });
 }
 
-function showConfigModal(id, text) {
+function showConfigModal(id, text, note) {
   const modal = document.createElement('div');
   modal.className = 'modal';
   const panel = document.createElement('div');
@@ -1318,10 +1360,341 @@ function showConfigModal(id, text) {
   actions.appendChild(cancel);
   actions.appendChild(save);
   panel.appendChild(title);
+  if (note) {
+    const warning = document.createElement('p');
+    warning.className = 'config-unavailable';
+    warning.textContent = note;
+    panel.appendChild(warning);
+  }
   panel.appendChild(hint);
   panel.appendChild(area);
   panel.appendChild(exportHint);
   panel.appendChild(actions);
+  modal.appendChild(panel);
+  document.body.appendChild(modal);
+}
+
+// --- schema form ---------------------------------------------------------
+
+function configHas(object, key) {
+  return Object.prototype.hasOwnProperty.call(object, key);
+}
+
+function configCurrent(field, values) {
+  if (configHas(values, field.key)) return values[field.key];
+  return field.default === undefined ? null : field.default;
+}
+
+function configEmpty(value) {
+  return value === null || value === undefined || value === '' ||
+    (Array.isArray(value) && value.length === 0);
+}
+
+function configDisplay(value) {
+  if (value === null || value === undefined) return '（未设置）';
+  if (typeof value === 'boolean') return value ? '开' : '关';
+  if (Array.isArray(value)) return value.length ? value.join('、') : '（空）';
+  return String(value);
+}
+
+function configBool(value) {
+  if (typeof value === 'boolean') return value;
+  const text = String(value === null || value === undefined ? '' : value).trim().toLowerCase();
+  return text === 'true' || text === '1' || text === 'on' || text === 'yes';
+}
+
+function configOptions(field) {
+  return Array.isArray(field.options) ? field.options : [];
+}
+
+function configValidate(field, value) {
+  if (field.required && configEmpty(value)) return '必填字段不能为空';
+  if (value === null || value === undefined) return '';
+  if (field.type === 'string' || field.type === 'text') {
+    if (typeof value !== 'string') return '必须是文本';
+    if (field.maxLength && value.length > field.maxLength) {
+      return '不能超过 ' + field.maxLength + ' 个字符';
+    }
+  }
+  if (field.type === 'integer' || field.type === 'number') {
+    const number = Number(value);
+    if (!Number.isFinite(number)) return '必须是数字';
+    if (field.type === 'integer' && !Number.isInteger(number)) return '必须是整数';
+    if (field.min !== undefined && number < field.min) return '不能小于 ' + field.min;
+    if (field.max !== undefined && number > field.max) return '不能大于 ' + field.max;
+  }
+  if (field.type === 'enum' && !configOptions(field).some(function (option) { return option.value === value; })) {
+    return '不在可选范围内';
+  }
+  if (field.type === 'multi') {
+    const allowed = configOptions(field).map(function (option) { return option.value; });
+    if (value.some(function (item) { return allowed.indexOf(item) < 0; })) {
+      return '包含不在可选范围内的值';
+    }
+  }
+  return '';
+}
+
+function configFieldRow(field, values, readers) {
+  const row = document.createElement('div');
+  row.className = 'config-field';
+  const head = document.createElement('div');
+  head.className = 'config-field-head';
+  const name = document.createElement('span');
+  name.className = 'config-field-name';
+  name.textContent = field.label || field.key;
+  if (field.required) {
+    const required = document.createElement('span');
+    required.className = 'config-required';
+    required.textContent = '*';
+    name.appendChild(required);
+  }
+  const key = document.createElement('span');
+  key.className = 'config-key';
+  key.textContent = field.key;
+  head.appendChild(name);
+  head.appendChild(key);
+  row.appendChild(head);
+  if (field.description) {
+    const desc = document.createElement('p');
+    desc.className = 'config-field-desc';
+    desc.textContent = field.description;
+    row.appendChild(desc);
+  }
+  const control = document.createElement('div');
+  control.className = 'config-control';
+  const error = document.createElement('div');
+  error.className = 'config-error';
+  const current = configCurrent(field, values);
+  const reader = {
+    field: field,
+    error: error,
+    control: null,
+    dirty: false,
+    read: null,
+    setError: function (message) {
+      error.textContent = message || '';
+      if (reader.control) reader.control.setAttribute('aria-invalid', message ? 'true' : 'false');
+    }
+  };
+
+  if (!field.editable) {
+    const value = document.createElement('div');
+    value.className = 'readonly';
+    value.textContent = configDisplay(current);
+    control.appendChild(value);
+    reader.read = function () { return current; };
+  } else if (field.type === 'bool') {
+    if (field.required && (current === null || current === undefined)) reader.dirty = true;
+    const label = document.createElement('label');
+    label.className = 'switch';
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    input.checked = configBool(current);
+    const track = document.createElement('span');
+    track.className = 'track';
+    const state = document.createElement('span');
+    state.className = 'switch-state';
+    state.textContent = input.checked ? '开' : '关';
+    input.onchange = function () {
+      reader.dirty = true;
+      state.textContent = input.checked ? '开' : '关';
+    };
+    label.appendChild(input);
+    label.appendChild(track);
+    label.appendChild(state);
+    control.appendChild(label);
+    reader.control = input;
+    reader.read = function () { return input.checked; };
+  } else if (field.type === 'enum') {
+    const select = document.createElement('select');
+    const empty = document.createElement('option');
+    empty.value = '';
+    empty.textContent = '（未设置）';
+    select.appendChild(empty);
+    configOptions(field).forEach(function (option) {
+      const item = document.createElement('option');
+      item.value = option.value;
+      item.textContent = option.label || option.value;
+      select.appendChild(item);
+    });
+    const text = current === null || current === undefined ? '' : String(current);
+    if (text !== '' && !configOptions(field).some(function (option) { return option.value === text; })) {
+      const extra = document.createElement('option');
+      extra.value = text;
+      extra.textContent = '当前：' + text;
+      select.appendChild(extra);
+    }
+    select.value = text;
+    select.onchange = function () { reader.dirty = true; };
+    control.appendChild(select);
+    reader.control = select;
+    reader.read = function () { return select.value === '' ? null : select.value; };
+  } else if (field.type === 'multi') {
+    const wrap = document.createElement('div');
+    wrap.className = 'config-checks';
+    const checked = Array.isArray(current) ? current.map(String) : [];
+    const options = configOptions(field).slice();
+    checked.forEach(function (value) {
+      if (!options.some(function (option) { return option.value === value; })) options.push({ value: value, label: value });
+    });
+    options.forEach(function (option) {
+      const label = document.createElement('label');
+      const input = document.createElement('input');
+      input.type = 'checkbox';
+      input.value = option.value;
+      input.checked = checked.indexOf(option.value) >= 0;
+      input.onchange = function () { reader.dirty = true; };
+      label.appendChild(input);
+      label.appendChild(document.createTextNode(option.label || option.value));
+      wrap.appendChild(label);
+    });
+    control.appendChild(wrap);
+    reader.control = wrap;
+    reader.read = function () {
+      return Array.prototype.slice.call(wrap.querySelectorAll('input:checked')).map(function (input) { return input.value; });
+    };
+  } else if (field.type === 'text') {
+    const area = document.createElement('textarea');
+    area.value = current === null || current === undefined ? '' : String(current);
+    area.placeholder = field.placeholder || (field.default === undefined || field.default === null ? '' : String(field.default));
+    if (field.maxLength) area.maxLength = field.maxLength;
+    area.oninput = function () { reader.dirty = true; };
+    control.appendChild(area);
+    reader.control = area;
+    reader.read = function () { return area.value === '' ? null : area.value; };
+  } else {
+    const input = document.createElement('input');
+    input.type = field.type === 'integer' || field.type === 'number' ? 'number' : 'text';
+    if (field.type === 'integer') input.step = '1';
+    else if (field.type === 'number') input.step = 'any';
+    if (field.min !== undefined) input.min = String(field.min);
+    if (field.max !== undefined) input.max = String(field.max);
+    if (field.maxLength && input.type === 'text') input.maxLength = field.maxLength;
+    input.value = current === null || current === undefined ? '' : String(current);
+    input.placeholder = field.placeholder || (field.default === undefined || field.default === null ? '' : String(field.default));
+    input.oninput = function () { reader.dirty = true; };
+    control.appendChild(input);
+    reader.control = input;
+    reader.read = function () {
+      if (field.type === 'integer' || field.type === 'number') {
+        return input.value === '' ? null : Number(input.value);
+      }
+      return input.value === '' ? null : input.value;
+    };
+  }
+
+  control.appendChild(error);
+  row.appendChild(control);
+  readers.push(reader);
+  return row;
+}
+
+function showConfigFormModal(id, data) {
+  const modal = document.createElement('div');
+  modal.className = 'modal';
+  const panel = document.createElement('div');
+  panel.className = 'panel sheet config-sheet';
+  const head = document.createElement('div');
+  head.className = 'sheet-head';
+  const title = document.createElement('h1');
+  const schema = data.schema || {};
+  title.textContent = schema.title ? schema.title + '：' + id : '配置：' + id;
+  const hint = document.createElement('p');
+  hint.className = 'muted';
+  hint.textContent = '保存后会跑插件的 configCheck；失败会保留 last-good。必填项和类型先在本地校验，服务端再校验一次。';
+  head.appendChild(title);
+  head.appendChild(hint);
+
+  const body = document.createElement('div');
+  body.className = 'sheet-body';
+  const card = document.createElement('div');
+  card.className = 'config-card';
+  const fields = Array.isArray(schema.fields) ? schema.fields : [];
+  const readers = [];
+  fields.forEach(function (field) {
+    card.appendChild(configFieldRow(field, data.values || {}, readers));
+  });
+  body.appendChild(card);
+  if (!fields.length) {
+    const empty = document.createElement('p');
+    empty.className = 'muted';
+    empty.style.margin = '12px 2px 0';
+    empty.textContent = 'schema 没有声明可编辑字段；可以切到原文编辑。';
+    body.appendChild(empty);
+  }
+
+  const foot = document.createElement('div');
+  foot.className = 'sheet-foot';
+  const status = document.createElement('span');
+  status.className = 'sheet-status';
+  status.textContent = '格式 ' + (data.format || '-') + ' · ' + fields.length + ' 个字段';
+  const raw = button('原文', 'ghost', function () {
+    modal.remove();
+    showConfigModal(id, typeof data.raw === 'string' ? data.raw : '', '正在直接编辑原文；保存走原有 text/plain 端点。');
+  });
+  const cancel = button('取消', 'ghost', function () { modal.remove(); });
+  const save = button('保存', '', async function () {
+    if (BUSY) return;
+    let first = null;
+    const values = {};
+    readers.forEach(function (reader) {
+      reader.setError('');
+      if (!reader.field.editable) return;
+      const value = reader.read();
+      const message = configValidate(reader.field, value);
+      if (message) {
+        reader.setError(message);
+        if (!first) first = reader.control;
+        return;
+      }
+      if (!reader.dirty) return;
+      values[reader.field.key] = value;
+    });
+    if (first) {
+      status.textContent = '有字段需要修正';
+      if (first.focus) first.focus();
+      return;
+    }
+    lock(true);
+    save.disabled = true;
+    status.textContent = '保存中…';
+    try {
+      const response = await fetch('/api/v1/config/' + encodeURIComponent(id) + '/form', {
+        method: 'PUT',
+        credentials: 'same-origin',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ values: values })
+      });
+      if (!response.ok) {
+        const body = await response.json().catch(function () { return {}; });
+        const refusal = body.error || {};
+        if (Array.isArray(refusal.fields)) {
+          refusal.fields.forEach(function (issue) {
+            const reader = readers.find(function (candidate) { return candidate.field.key === issue.key; });
+            if (reader) reader.setError(issue.message);
+          });
+        }
+        throw new Error(refusal.message || ('HTTP ' + response.status));
+      }
+      modal.remove();
+      toast('配置已保存', 'ok');
+    } catch (error) {
+      status.textContent = error.message;
+      toast('保存失败：' + error.message, 'err');
+    } finally {
+      lock(false);
+      save.disabled = false;
+    }
+  });
+  foot.appendChild(status);
+  foot.appendChild(raw);
+  foot.appendChild(cancel);
+  foot.appendChild(save);
+
+  panel.appendChild(head);
+  panel.appendChild(body);
+  panel.appendChild(foot);
   modal.appendChild(panel);
   document.body.appendChild(modal);
 }

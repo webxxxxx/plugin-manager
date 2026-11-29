@@ -27,6 +27,7 @@ use super::reply::{
 };
 use super::routes::{self, Endpoint};
 
+mod config;
 mod disk;
 mod logs;
 mod settings;
@@ -139,6 +140,8 @@ api_routes! {
     GET    "/api/v1/config/{id}"              => config_get,
     PUT    "/api/v1/config/{id}"              => config_put,
     POST   "/api/v1/config/{id}/reset"        => config_reset,
+    GET    "/api/v1/config/{id}/form"         => config_form_get,
+    PUT    "/api/v1/config/{id}/form"         => config_form_put,
     GET    "/api/v1/export/{id}/config"       => export_config,
     GET    "/api/v1/trust"                    => trust_list,
     DELETE "/api/v1/trust/{key}"              => trust_remove,
@@ -305,56 +308,6 @@ impl ApiFace {
         ) {
             Ok(_) => Response::json(200, &json!({ "ok": true })),
             Err(response) => response,
-        }
-    }
-
-    fn get_config_rpc(&self, budget: &CallBudget, id: &str) -> Response {
-        if let Err(response) = self.require_plugin(budget, id) {
-            return response;
-        }
-        let Some(path) = plugin::active_config(&self.config.paths, id) else {
-            return error_response(404, "not_found", &format!("plugin {} has no config", id));
-        };
-        match std::fs::read(&path) {
-            Ok(data) => Response::new(200, "text/plain", data),
-            Err(cause) => error_response(500, "internal", &format!("read config: {}", cause)),
-        }
-    }
-
-    fn put_config_rpc(&self, budget: &CallBudget, id: &str, body: &[u8]) -> Response {
-        if let Err(response) = self.require_plugin(budget, id) {
-            return response;
-        }
-        let _guard = plugin::config_lock();
-        let _lock = match plugin::lock_config(&self.config.paths, id) {
-            Ok(lock) => lock,
-            Err(error) => return problem_error_response(&error),
-        };
-        match plugin::replace_config(&self.config.paths, id, body, true) {
-            Ok(()) => Response::json(200, &json!({ "ok": true })),
-            Err(error) => problem_error_response(&error),
-        }
-    }
-
-    fn reset_config_rpc(&self, budget: &CallBudget, id: &str) -> Response {
-        if let Err(response) = self.require_plugin(budget, id) {
-            return response;
-        }
-        let Some((template, _)) = plugin::config_template(&self.config.paths, id) else {
-            return error_response(
-                404,
-                "not_found",
-                &format!("plugin {} has no config template", id),
-            );
-        };
-        let _guard = plugin::config_lock();
-        let _lock = match plugin::lock_config(&self.config.paths, id) {
-            Ok(lock) => lock,
-            Err(error) => return problem_error_response(&error),
-        };
-        match plugin::replace_config(&self.config.paths, id, &template, true) {
-            Ok(()) => Response::json(200, &json!({ "ok": true })),
-            Err(error) => problem_error_response(&error),
         }
     }
 
@@ -528,18 +481,6 @@ impl ApiFace {
         // available; without it the daemon answers 409 with the volume path.
         let force = support::query_bool(call.query(), "force").unwrap_or(false);
         self.uninstall_plugin_rpc(call.budget(), &call.param("id"), purge, force)
-    }
-
-    fn config_reset(&self, call: &ApiCall<'_>) -> Response {
-        self.reset_config_rpc(call.budget(), &call.param("id"))
-    }
-
-    fn config_get(&self, call: &ApiCall<'_>) -> Response {
-        self.get_config_rpc(call.budget(), &call.param("id"))
-    }
-
-    fn config_put(&self, call: &ApiCall<'_>) -> Response {
-        self.put_config_rpc(call.budget(), &call.param("id"), call.body())
     }
 
     fn export_config(&self, call: &ApiCall<'_>) -> Response {
