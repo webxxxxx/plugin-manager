@@ -112,6 +112,9 @@ pub(crate) fn shortcut_icon(config: &Config, id: &str, state_dir: &Path) -> Opti
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
+        // A `.desktop` entry points at an installed icon path; there is no
+        // per-user cache to write, unlike the Windows ICO / macOS ICNS forms.
+        let _ = state_dir;
         return icons.display().map(Path::to_path_buf);
     }
     #[cfg(not(any(windows, unix)))]

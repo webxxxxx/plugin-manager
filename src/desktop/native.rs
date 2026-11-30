@@ -1,7 +1,10 @@
 //! Small platform calls the shell needs: hide a shortcut-launched console and
 //! open an external URL in the user's browser.
 
+/// Hide the console an Explorer-launched shortcut opened. Windows only: the
+/// other hosts have no console window to hide, and the host module is gated.
 pub(crate) fn hide_console_if_own() {
+    #[cfg(windows)]
     crate::platform::host::console::hide_console_if_own();
 }
 
