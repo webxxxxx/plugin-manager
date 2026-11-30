@@ -248,10 +248,10 @@ fn a_service_upgrade_without_a_restart_program_installs_and_says_so() {
         "a service-mode upgrade must not restart itself"
     );
 }
-/// A protocol-2 stand-in for `plugin-store` (#268). `release_asset` with
-/// `download=false` returns the release listing; with `download=true` it copies
-/// the pre-built archive or its `SHA256SUMS` into `SVCD_TEMP_DIR/incoming` and
-/// answers `$blobPath`, so the host's blob materialization is exercised too.
+/// A protocol-2 stand-in for `plugin-store` (#268). `search` returns the
+/// release listing; `download` copies the pre-built archive or its
+/// `SHA256SUMS` into `SVCD_TEMP_DIR/incoming` and answers `$blobPath`, so the
+/// host's blob materialization is exercised too.
 /// Python on Unix, PowerShell on Windows, like `length_prefixed_agent`.
 fn store_agent(
     listing: &str,
@@ -285,7 +285,7 @@ while ($true) {
   $text = [Text.Encoding]::UTF8.GetString($body)
   $id = 1
   if ($text -match '"id"\s*:\s*(\d+)') { $id = [int]$Matches[1] }
-  if ($text -match '"download"\s*:\s*true') {
+  if ($text -match '"name"\s*:\s*"download"') {
     if ($text -match 'SHA256SUMS') { $source = '<SUMS>'; $name = 'SHA256SUMS' }
     else { $source = '<ARCHIVE>'; $name = '<ASSET>' }
     $dest = Join-Path $incoming $name
@@ -343,7 +343,7 @@ def main():
         result = {"content": [{"type": "text", "text": "ok"}], "isError": False}
         if message.get("method") == "tools/call":
             arguments = (message.get("params") or {}).get("arguments") or {}
-            if arguments.get("download"):
+            if (message.get("params") or {}).get("name") == "download":
                 name = arguments.get("asset")
                 source = SUMS if name == "SHA256SUMS" else ARCHIVE
                 destination = os.path.join(incoming, name)
@@ -409,14 +409,23 @@ fn install_store(
         "protocol": 2,
         "exec": {"path": exec_path, "args": [], "ready": "notify"},
         "interpreter": interpreter,
-        "capabilities": [{
-            "name": "release_asset",
-            "desc": "list or download a release asset",
-            "inputSchema": {"type": "object", "properties": {
-                "download": {"type": "boolean"},
-                "asset": {"type": "string"}
-            }}
-        }],
+        "capabilities": [
+            {
+                "name": "search",
+                "desc": "list the latest release",
+                "inputSchema": {"type": "object", "properties": {
+                    "kind": {"type": "string"}
+                }}
+            },
+            {
+                "name": "download",
+                "desc": "download one release asset",
+                "inputSchema": {"type": "object", "properties": {
+                    "kind": {"type": "string"},
+                    "asset": {"type": "string"}
+                }}
+            }
+        ],
         "ui": {"type": "web", "entry": "index.html"},
     });
     let package = signed_package(&key, manifest, &files);

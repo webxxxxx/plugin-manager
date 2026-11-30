@@ -24,7 +24,9 @@ use crate::wire::control::channel;
 
 /// The plugin that owns the network half of an upgrade.
 pub const STORE_ID: &str = "plugin-store";
-const STORE_TOOL: &str = "plugin-store.release_asset";
+const STORE_SEARCH: &str = "plugin-store.search";
+#[cfg(feature = "http")]
+const STORE_DOWNLOAD: &str = "plugin-store.download";
 /// One control round trip may legitimately include a download over a slow link.
 const CONTROL_TIMEOUT: Duration = Duration::from_secs(300);
 
@@ -105,18 +107,18 @@ pub fn check(config: &Config) -> Result<Check, String> {
         });
     }
     start_store(config)?;
-    let result = tool_call(config, json!({ "download": false }))?;
+    let result = tool_call(config, STORE_SEARCH, json!({ "kind": "core" }))?;
     let listing = payload(&result).ok_or_else(|| {
         format!(
-            "{}: release_asset(download=false) returned no JSON listing (is the store up to date?)",
-            STORE_TOOL
+            "{}: search(kind=core) returned no JSON listing (is the store up to date?)",
+            STORE_SEARCH
         )
     })?;
     let latest = listing
         .get("version")
         .and_then(Value::as_str)
         .map(str::to_string)
-        .ok_or_else(|| format!("{}: the listing carries no version", STORE_TOOL))?;
+        .ok_or_else(|| format!("{}: the listing carries no version", STORE_SEARCH))?;
     let asset = pick_asset(&listing, &latest).ok_or_else(|| {
         format!(
             "release {} has no archive for {}",
@@ -260,24 +262,24 @@ fn installed_binary(config: &Config) -> Result<PathBuf, String> {
 }
 
 /// Ask the store to look at the latest release and return the archive for this
-/// target. `download=true` must name one asset; the host materializes one blob
-/// per call, so the archive and `SHA256SUMS` are two calls (plugins#13).
-fn tool_call(config: &Config, arguments: Value) -> Result<Value, String> {
+/// target. `download` must name one asset; the host materializes one blob per
+/// call, so the archive and `SHA256SUMS` are two calls (plugins#13).
+fn tool_call(config: &Config, tool: &str, arguments: Value) -> Result<Value, String> {
     let response = channel::request_stream(
         config.paths.control_dir(),
         "tools/call",
-        json!({ "name": STORE_TOOL, "arguments": arguments }),
+        json!({ "name": tool, "arguments": arguments }),
         Some(CONTROL_TIMEOUT),
         || false,
         |_notification| {},
     )
     .map_err(|error| format!("svcd control request: {}", error))?;
     if let Some(error) = response.error {
-        return Err(format!("{}: {}", STORE_TOOL, error.message));
+        return Err(format!("{}: {}", tool, error.message));
     }
     let result = response
         .result
-        .ok_or_else(|| format!("{} returned no result", STORE_TOOL))?;
+        .ok_or_else(|| format!("{} returned no result", tool))?;
     if result
         .get("isError")
         .and_then(Value::as_bool)
@@ -287,7 +289,7 @@ fn tool_call(config: &Config, arguments: Value) -> Result<Value, String> {
             .pointer("/content/0/text")
             .and_then(Value::as_str)
             .unwrap_or("the plugin reported an error");
-        return Err(format!("{}: {}", STORE_TOOL, message));
+        return Err(format!("{}: {}", tool, message));
     }
     Ok(result)
 }
@@ -339,17 +341,21 @@ fn start_store(config: &Config) -> Result<(), String> {
 
 #[cfg(feature = "http")]
 fn download(config: &Config, asset: &str) -> Result<Handover, String> {
-    let result = tool_call(config, json!({ "download": true, "asset": asset }))?;
+    let result = tool_call(
+        config,
+        STORE_DOWNLOAD,
+        json!({ "kind": "core", "asset": asset }),
+    )?;
     let id = result
         .pointer("/structuredContent/$blob")
         .and_then(Value::as_str)
-        .ok_or_else(|| format!("{} returned no blob for {}", STORE_TOOL, asset))?;
+        .ok_or_else(|| format!("{} returned no blob for {}", STORE_DOWNLOAD, asset))?;
     take(&config.paths, id)
 }
 
 /// The archive (or `SHA256SUMS`) the store handed over for this attempt.
 ///
-/// The host materializes one temp blob per `download=true` call and nothing
+/// The host materializes one temp blob per `download` call and nothing
 /// else references it, so the entry lives exactly as long as this guard.
 /// Dropping it — a verified install, a hash mismatch, a `tar` that cannot
 /// unpack, a target the process may not write — removes it from the temp store
@@ -405,8 +411,8 @@ fn install_downloaded(
 
 /// The capability's JSON payload.
 ///
-/// `plugin-store` answers through the MCP content block: its `release_asset`
-/// result is `{"content":[{"type":"text","text":"<json>"}],"isError":false}`,
+/// `plugin-store` answers through the MCP content block: its `search` result
+/// is `{"content":[{"type":"text","text":"<json>"}],"isError":false}`,
 /// so the listing lives in `content[0].text`. A protocol-2 stand-in (and any
 /// future plugin that predates the wrapper) hands the payload back as the raw
 /// result instead; both shapes are accepted. A blob result never reaches this
