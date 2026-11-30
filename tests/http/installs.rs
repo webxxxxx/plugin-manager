@@ -15,6 +15,8 @@ $incoming = Join-Path $env:SVCD_TEMP_DIR 'incoming'
 [IO.Directory]::CreateDirectory($incoming) | Out-Null
 $package = '<PACKAGE>'
 $size = <SIZE>
+$dest = Join-Path $incoming 'demo-1.0.0.spk'
+$path = $dest.Replace('\', '/')
 $len = [byte[]]::new(4)
 while ($true) {
   $got = 0
@@ -35,23 +37,17 @@ while ($true) {
   $id = 1
   if ($text -match '"id"\s*:\s*(\d+)') { $id = [int]$Matches[1] }
   $result = '{"content":[{"type":"text","text":"ok"}],"isError":false}'
-  if ($text -match '"name"\s*:\s*"[^"]*install_status"') {
-    $job = '{"job":{"phase":"ready","downloaded":' + $size + ',"total":' + $size + ',"message":"ready","done":false,"ok":false}}'
+  if ($text -match '"name"\s*:\s*"[^"]*download_status"') {
+    $job = '{"job":{"phase":"ready","downloaded":' + $size + ',"total":' + $size + ',"message":"ready","done":true,"ok":true,"path":"' + $path + '"},"path":"' + $path + '"}'
     $escaped = $job.Replace('"', '\"')
     $result = '{"content":[{"type":"text","text":"' + $escaped + '"}],"isError":false}'
-  } elseif ($text -match '"name"\s*:\s*"[^"]*install"') {
+  } elseif ($text -match '"name"\s*:\s*"[^"]*download"') {
     Start-Sleep -Milliseconds 600
-    $job = '{"job":{"phase":"ready","downloaded":' + $size + ',"total":' + $size + ',"message":"ready","done":false,"ok":false}}'
+    Copy-Item -LiteralPath $package -Destination $dest -Force
+    $job = '{"job":{"phase":"ready","downloaded":' + $size + ',"total":' + $size + ',"message":"ready","done":true,"ok":true,"path":"' + $path + '"},"path":"' + $path + '"}'
     $escaped = $job.Replace('"', '\"')
     $result = '{"content":[{"type":"text","text":"' + $escaped + '"}],"isError":false}'
-  } elseif ($text -match '"name"\s*:\s*"[^"]*package_blob"') {
-    $dest = Join-Path $incoming 'demo-1.0.0.spk'
-    Copy-Item -LiteralPath $package -Destination $dest -Force
-    $path = $dest.Replace('\', '\\')
-    $result = '{"$blobPath":"' + $path + '"}'
-  } elseif ($text -match '"name"\s*:\s*"[^"]*install_result"') {
-    $result = '{"ok":true}'
-  } elseif ($text -match '"name"\s*:\s*"[^"]*install_cancel"') {
+  } elseif ($text -match '"name"\s*:\s*"[^"]*download_cancel"') {
     $result = '{"ok":true}'
   }
   $reply = [Text.Encoding]::UTF8.GetBytes('{"jsonrpc":"2.0","id":' + $id + ',"result":' + $result + '}')
@@ -79,6 +75,7 @@ SIZE = <SIZE>
 def main():
     incoming = os.path.join(os.environ["SVCD_TEMP_DIR"], "incoming")
     os.makedirs(incoming, exist_ok=True)
+    destination = os.path.join(incoming, "demo-1.0.0.spk")
     inp, out = sys.stdin.buffer, sys.stdout.buffer
     while True:
         head = inp.read(4)
@@ -96,18 +93,15 @@ def main():
         if message.get("method") == "tools/call":
             name = ((message.get("params") or {}).get("name") or "")
             tool = name.rsplit(".", 1)[-1]
-            if tool == "install":
+            if tool == "download":
                 import time
                 time.sleep(0.6)
-            if tool in ("install", "install_status"):
-                job = {"phase": "ready", "downloaded": SIZE, "total": SIZE,
-                       "message": "ready", "done": False, "ok": False}
-                result = {"content": [{"type": "text", "text": json.dumps({"job": job})}], "isError": False}
-            elif tool == "package_blob":
-                destination = os.path.join(incoming, "demo-1.0.0.spk")
                 shutil.copyfile(PACKAGE, destination)
-                result = {"$blobPath": destination}
-            elif tool in ("install_result", "install_cancel"):
+            if tool in ("download", "download_status"):
+                job = {"phase": "ready", "downloaded": SIZE, "total": SIZE,
+                       "message": "ready", "done": True, "ok": True, "path": destination}
+                result = {"content": [{"type": "text", "text": json.dumps({"job": job, "path": destination})}], "isError": False}
+            elif tool == "download_cancel":
                 result = {"ok": True}
         reply = json.dumps({"jsonrpc": "2.0", "id": message.get("id", 1), "result": result}).encode()
         out.write(struct.pack(">I", len(reply)))
@@ -155,11 +149,9 @@ fn install_store(sandbox: &Sandbox, address: &str, package: &Path, size: usize) 
         "exec": {"path": exec, "args": [], "ready": "notify"},
         "interpreter": interpreter,
         "capabilities": [
-            {"name": "install", "desc": "", "inputSchema": {"type": "object"}},
-            {"name": "install_status", "desc": "", "inputSchema": {"type": "object"}},
-            {"name": "package_blob", "desc": "", "inputSchema": {"type": "object"}},
-            {"name": "install_result", "desc": "", "inputSchema": {"type": "object"}},
-            {"name": "install_cancel", "desc": "", "inputSchema": {"type": "object"}}
+            {"name": "download", "desc": "", "inputSchema": {"type": "object"}},
+            {"name": "download_status", "desc": "", "inputSchema": {"type": "object"}},
+            {"name": "download_cancel", "desc": "", "inputSchema": {"type": "object"}}
         ]
     });
     let package = signed_package(&key, manifest, &files);
