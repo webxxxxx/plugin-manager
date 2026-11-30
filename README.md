@@ -170,7 +170,7 @@ svc ui shortcut remove meow
 - `close_action` 配置关窗：`tray`/1 只关窗口保留托盘；`hide`/2 关窗口并移除托盘项；`quit`/3 连窗口、托盘和进程一起结束（插件停插件，主窗口停 svcd）。插件没有托盘菜单时 1/2 等效。
 - `svc stop <id>` 停止插件后，客户端会关闭该插件已经打开的独立窗口。
 - `svc ui` 默认分离并等待启动状态：成功打印 `svc ui: ready`（已有客户端时 `forwarded`）并返回 0；启动失败打印原因并返回 1；30 秒没有状态返回 3。`SVCD_UI_FOREGROUND=1` 让客户端留在前台（调试用）。
-- 快捷方式和插件窗口使用 manifest `icons`（Windows `.ico`、Linux png/svg、macOS `.icns`），没有可用格式才回退默认。
+- 快捷方式和插件窗口使用 manifest `icons`（Windows `.ico`、Linux png/svg、macOS `.icns`）；没配置或没有宿主格式时回退 `favicon.svg` 的 svcd 图标（托盘也用同一图标）。
 - 快捷方式是**按需**创建的，由客户端写到当前用户桌面（`svc ui --plugin <id>`），不经过 root/System 的 daemon；索引在用户数据目录，只清理自己创建的文件。
 - `SVCD_UI_STATE_DIR` / `SVCD_UI_DESKTOP_DIR` 可覆盖单实例状态目录与桌面目录（便携/测试用）；LAN 模式下 `svc ui shortcut ...` 需要 `SVCD_UI_PASSWORD`（Bearer，避免把密码放进 argv）。
 - 运行依赖：Windows 用系统 WebView2，macOS 用 WKWebView，Linux 需 `libwebkit2gtk-4.1-0`（构建期 `libwebkit2gtk-4.1-dev`）。Linux/macOS 的安装包与签名归 [#42](https://github.com/webxxxxx/plugin-manager/issues/42)；每个 GUI 插件自己的安装包与「未装 svcd 时自动安装」归 [plugin-store](https://github.com/webxxxxx/plugins/issues/33)。

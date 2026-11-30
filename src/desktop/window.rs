@@ -10,6 +10,7 @@ use tao::window::{Window, WindowBuilder};
 use wry::{NewWindowResponse, PageLoadEvent, WebView, WebViewBuilder};
 
 use super::base::Base;
+use super::icon;
 use super::ipc::Ipc;
 use super::page;
 use super::shell::UserEvent;
@@ -30,11 +31,15 @@ pub(crate) fn build_main(
     base: &Result<Base, String>,
     visible: bool,
 ) -> Result<MainWindow, String> {
-    let window = WindowBuilder::new()
+    let mut window_builder = WindowBuilder::new()
         .with_title("svcd 服务")
         .with_inner_size(LogicalSize::new(1040.0, 720.0))
         .with_min_inner_size(LogicalSize::new(760.0, 520.0))
-        .with_visible(visible)
+        .with_visible(visible);
+    if let Some(icon) = icon::window() {
+        window_builder = window_builder.with_window_icon(Some(icon));
+    }
+    let window = window_builder
         .build(target)
         .map_err(|error| format!("cannot create the main window: {error}"))?;
     let ipc = {

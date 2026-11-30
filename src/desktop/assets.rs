@@ -67,7 +67,10 @@ pub(crate) fn window_icon(config: &Config, id: &str) -> Option<tao::window::Icon
 }
 
 fn decode_png(path: &Path) -> Option<tao::window::Icon> {
-    let bytes = std::fs::read(path).ok()?;
+    decode_png_bytes(&std::fs::read(path).ok()?)
+}
+
+pub(crate) fn decode_png_bytes(bytes: &[u8]) -> Option<tao::window::Icon> {
     let decoder = png::Decoder::new(std::io::Cursor::new(bytes));
     let mut reader = decoder.read_info().ok()?;
     let mut buffer = vec![0; reader.output_buffer_size()];
