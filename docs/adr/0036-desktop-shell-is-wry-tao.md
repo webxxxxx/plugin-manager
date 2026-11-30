@@ -4,6 +4,7 @@
 
 Accepted（2026-11-30）。实现 #41；取代 #8 在桌面壳上选择 `webview/webview` 的决定。
 #378 补充：主窗口复用网页控制台；daemon / 插件未运行时按需启动；`svc stop` 后关闭插件窗口。
+#379 补充：`svc ui` 等待启动状态；托盘按 manifest 追加插件菜单；`close_action` 三档关窗；manifest 图标用于快捷方式与插件窗口。
 `svc ui` 仍是唯一入口，daemon 仍是唯一 `svcd`。
 
 ## Context
@@ -33,8 +34,13 @@ Accepted（2026-11-30）。实现 #41；取代 #8 在桌面壳上选择 `webview
 - `svc ui` 在 daemon 不可达时异步执行安装目录里的 `svcd start`，窗口先显示加载页；
   `--plugin` 在插件 stopped 时先启动插件并显示加载遮罩，启动与窗口创建并行。
 - `svc stop <id>` 被接受后，客户端通过控制通道轮询发现该插件不再运行，关闭它的窗口。
-- `svc ui` 把自己分离到后台，命令行在窗口请求交出后立即返回；`SVCD_UI_FOREGROUND=1`
-  保留前台阻塞行为用于调试。
+- `svc ui` 把自己分离到后台，但等待子进程的启动状态文件后再返回（就绪 / 转发 / 错误 /
+  30 秒超时）；`SVCD_UI_FOREGROUND=1` 保留前台阻塞行为用于调试。
+- 托盘固定「打开」「退出」；每个已安装插件按 `manifest.tray {name, command}` 追加一项，
+  点击在插件版本目录执行 shell 命令。
+- `close_action`（tray/1、hide/2、quit/3，默认 1）应用到主窗口和每个插件窗口；插件没有
+  托盘菜单时 1/2 等效。插件 quit 停插件进程，主窗口 quit 停 svcd，Web 不再可达。
+- 快捷方式与插件窗口优先使用 manifest `icons`；没有宿主可用的格式时回退默认。
 - 每用户单实例用私有状态文件 + loopback 转发实现；第二个 `svc ui` 只负责「show」
   或「open <id>」，不新建托盘。
 - 快捷方式由客户端按需创建（列表按钮 / `svc ui shortcut add`），不交给 root/System 的
@@ -65,4 +71,6 @@ Accepted（2026-11-30）。实现 #41；取代 #8 在桌面壳上选择 `webview
 - 快捷方式的路径记录在每用户索引里；升级/改名/卸载时只清理自己创建的文件。
 - 自动启动 daemon 需要 `svc` 旁边有 `svcd` 入口；缺失时窗口显示启动失败页并提示重新安装。
   自动启动只调用 `svcd start`，不在客户端内复刻 daemon 的启动逻辑。
+- 托盘命令来自签名 manifest，按 shell 命令执行；插件本来就拥有同等的进程执行权，客户端
+  不额外提权。`close_action` 是全局配置，不按插件单独覆盖。
 - `desktop` 是 L5 的客户端入口，不服务外部请求；它只为每用户单实例持有一个 loopback 监听与私有 state，退出时释放。这条客户端例外记在 `docs/architecture.md` §7，不改「L5 不拥有连接」的服务端含义。

@@ -56,6 +56,14 @@ _Avoid_: svcd CLI、管理客户端
 `svc ui` 启动的**每用户 GUI 客户端**（`gui` feature，ADR-0036）：主窗口就是网页控制台，在独立窗口打开插件 UI，提供系统托盘与按需桌面快捷方式；daemon 未运行时可以发起 `svcd start`，但不拥有其生命周期，关窗/退出只影响客户端，不停止 svcd。
 _Avoid_: 桌面端 svcd、GUI daemon、第二个守护进程
 
+**托盘菜单（Tray menu）**:
+桌面客户端托盘里的条目：固定「打开」「退出」，其余来自已安装插件 manifest 的 `tray {name, command}`；点击执行命令。
+_Avoid_: 插件自建托盘、系统通知区 API
+
+**关窗行为（Close action）**:
+`svcd.conf` 的 `close_action`：`tray`/1 关窗保留托盘，`hide`/2 关窗移除托盘项，`quit`/3 连窗口、托盘和进程一起结束；主窗口的 quit 停 svcd，插件窗口的 quit 停插件。插件没有托盘菜单时 1/2 等效。
+_Avoid_: 关窗即退出（只有 3 是）
+
 **控制通道（Control channel）**:
 CLI / MCP / plugin 与 svcd 之间的本地 NDJSON 通道：Unix 走 UDS，Windows 走命名管道；服务端 bind、客户端 connect、连接池与 token 权限由 `ControlChannel` 平台 seam 收口（#143）。与 HTTP / MCP HTTP 面区分。
 _Avoid_: IPC（那是插件 stdio 与控制通道的统称）、管理端口

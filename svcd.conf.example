@@ -39,6 +39,14 @@ bind = 127.0.0.1:8787
 # admin session; leave it off unless the vendor UI is the device's perimeter.
 # vendor_login = false
 
+# Desktop close-window behaviour, shared by the main window and every plugin
+# window: tray/1 closes the window and keeps its tray entry; hide/2 closes the
+# window and removes that entry; quit/3 closes the window and ends the process
+# behind it (a plugin for plugin windows, svcd for the main window), so its web
+# UI is no longer reachable. A plugin without a tray entry behaves the same for
+# 1 and 2. Default: tray.
+# close_action = tray
+#
 # The three roots. Everything else derives from them:
 #   config_dir -> svcd.conf, services.d/, trust.d/, compat.conf
 #   data_dir   -> temp/, run/ (control socket and http.port), and plugins/

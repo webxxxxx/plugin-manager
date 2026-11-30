@@ -110,6 +110,28 @@ fn wait_for_base(config: &Config, timeout: Duration) -> Result<Base, String> {
     }
 }
 
+/// Ask the daemon to stop. Used by close action 3 for the main window; the
+/// client exits either way, and the daemon performs its own shutdown.
+pub(crate) fn shutdown_daemon() -> Result<(), String> {
+    let program = svcd_program()?;
+    let mut command = Command::new(&program);
+    command
+        .arg("shutdown")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
+        .spawn()
+        .map(|_| ())
+        .map_err(|error| format!("cannot run {} shutdown: {error}", program.display()))
+}
+
 /// The `svcd` entry next to the running `svc` entry. It is the same multicall
 /// binary; the separate name is what selects the daemon command set.
 fn svcd_program() -> Result<PathBuf, String> {

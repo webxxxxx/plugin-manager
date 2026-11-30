@@ -1,0 +1,85 @@
+//! Daemon startup and the one-shot status report, kept out of the main shell
+//! file so the window/tray event loop stays readable.
+
+use std::time::Instant;
+
+use super::super::base::Base;
+use super::super::bootstrap;
+use super::super::page;
+use super::super::status::Report;
+use super::{Shell, UserEvent, STARTUP_GRACE};
+
+impl Shell {
+    pub(super) fn finish_status(&mut self, report: Report) {
+        if let Some(channel) = self.status.take() {
+            channel.send(&report);
+        }
+    }
+
+    pub(super) fn fail_status(&mut self, message: &str) {
+        self.finish_status(Report::Error {
+            message: message.to_string(),
+        });
+    }
+
+    /// Start `svcd` without blocking the event loop. The worker sends exactly
+    /// one `BaseReady`; the window stays on the embedded loading page until it
+    /// arrives.
+    pub(super) fn begin_boot(&mut self) {
+        if self.boot_started {
+            return;
+        }
+        self.booting = true;
+        self.boot_started = true;
+        let config = self.config.clone();
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            let result = bootstrap::start_and_wait(&config);
+            if let Err(error) = &result {
+                eprintln!("svc ui: cannot start svcd: {error}");
+            }
+            let _ = proxy.send_event(UserEvent::BaseReady(result));
+        });
+    }
+
+    pub(super) fn base_ready(&mut self, result: Result<Base, String>) {
+        self.booting = false;
+        self.boot_started = false;
+        match result {
+            Ok(base) => {
+                self.base = Ok(base);
+                self.daemon_page = true;
+                self.page_ready = false;
+                self.navigate(&base.page_url());
+                if self.pending_plugin.is_some() {
+                    self.deadline = Some(Instant::now() + STARTUP_GRACE);
+                }
+            }
+            Err(error) => {
+                self.base = Err(error.clone());
+                self.daemon_page = false;
+                self.page_ready = true;
+                self.fail_status(&error);
+                let html = page::unreachable(&error, None);
+                self.load_html(&html);
+                self.show_main();
+            }
+        }
+    }
+
+    pub(super) fn navigate(&mut self, url: &str) {
+        if let Some(main) = &self.main {
+            if let Err(error) = main.webview.load_url(url) {
+                eprintln!("svc ui: cannot load {url}: {error}");
+            }
+        }
+    }
+
+    pub(super) fn load_html(&mut self, html: &str) {
+        if let Some(main) = &self.main {
+            if let Err(error) = main.webview.load_html(html) {
+                eprintln!("svc ui: cannot show the fallback page: {error}");
+            }
+        }
+    }
+}

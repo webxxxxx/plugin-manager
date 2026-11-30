@@ -583,6 +583,17 @@ pub const CONF_KEYS: &[ConfKey] = &[
         needs_restart: true,
     },
     ConfKey {
+        key: "close_action",
+        label: "关窗行为",
+        group: Group::Desktop,
+        kind: Kind::Enum,
+        default: "tray（1：只关窗口，托盘保留）",
+        doc: "桌面客户端关闭窗口时做什么：tray/1 只关窗口并保留托盘；hide/2 关窗口并移除托盘项；quit/3 连窗口、托盘和进程一起结束（插件停止插件，主窗口停止 svcd）。插件没有配托盘菜单时 1 和 2 等效。",
+        recommend: "默认 tray/1；要让关窗等于退出时用 quit/3。",
+        editable_in_console: true,
+        needs_restart: true,
+    },
+    ConfKey {
         key: "config_dir",
         label: "配置目录",
         group: Group::Paths,
@@ -706,6 +717,7 @@ mod tests {
         match (key, kind) {
             ("workload", _) => "interactive",
             ("log_level", _) => "info",
+            ("close_action", _) => "tray",
             (_, Kind::Enum) => unreachable!("every enum key is listed above"),
             (_, Kind::Bytes) => "1048576",
             (_, Kind::Seconds) => "60",

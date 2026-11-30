@@ -153,7 +153,7 @@ svc start meow
 
 ### 桌面客户端（`svc ui`）
 
-`svc ui` 是桌面客户端，不是 daemon：主窗口直接加载网页控制台 `/`，在独立窗口里打开插件的 `/plugin-ui/` 页面，关窗/退出都不停止服务。daemon 没在运行时它会异步执行 `svcd start`，窗口先显示加载页；命令本身把客户端分离到后台后立即返回。桌面壳在可选 `gui` feature 里（wry + tao），默认与嵌入式构建不编译它：
+`svc ui` 是桌面客户端，不是 daemon：主窗口直接加载网页控制台 `/`，在独立窗口里打开插件的 `/plugin-ui/` 页面，关窗/退出都不停止服务。daemon 没在运行时它会异步执行 `svcd start`，窗口先显示加载页；客户端分离到后台，但命令会等到 UI 就绪/失败/超时后打印状态再返回（不会无限卡住）。桌面壳在可选 `gui` feature 里（wry + tao），默认与嵌入式构建不编译它：
 
 ```sh
 cargo build --release --features gui
@@ -166,8 +166,11 @@ svc ui shortcut remove meow
 ```
 
 - 一个用户一个客户端进程 + 一个托盘；再次运行只把 `show` / `open <id>` 转发给已有实例。
+- 托盘固定「打开」「退出」；插件可以在 manifest 里声明 `tray: {name, command}`，客户端把它追加成一个菜单项，点击在插件目录执行该命令（可以启动后台进程，也可以 `svc ui --plugin <id>`）。
+- `close_action` 配置关窗：`tray`/1 只关窗口保留托盘；`hide`/2 关窗口并移除托盘项；`quit`/3 连窗口、托盘和进程一起结束（插件停插件，主窗口停 svcd）。插件没有托盘菜单时 1/2 等效。
 - `svc stop <id>` 停止插件后，客户端会关闭该插件已经打开的独立窗口。
-- `SVCD_UI_FOREGROUND=1` 让客户端留在前台（调试用）；默认分离，命令在窗口请求交出后返回。
+- `svc ui` 默认分离并等待启动状态：成功打印 `svc ui: ready`（已有客户端时 `forwarded`）并返回 0；启动失败打印原因并返回 1；30 秒没有状态返回 3。`SVCD_UI_FOREGROUND=1` 让客户端留在前台（调试用）。
+- 快捷方式和插件窗口使用 manifest `icons`（Windows `.ico`、Linux png/svg、macOS `.icns`），没有可用格式才回退默认。
 - 快捷方式是**按需**创建的，由客户端写到当前用户桌面（`svc ui --plugin <id>`），不经过 root/System 的 daemon；索引在用户数据目录，只清理自己创建的文件。
 - `SVCD_UI_STATE_DIR` / `SVCD_UI_DESKTOP_DIR` 可覆盖单实例状态目录与桌面目录（便携/测试用）；LAN 模式下 `svc ui shortcut ...` 需要 `SVCD_UI_PASSWORD`（Bearer，避免把密码放进 argv）。
 - 运行依赖：Windows 用系统 WebView2，macOS 用 WKWebView，Linux 需 `libwebkit2gtk-4.1-0`（构建期 `libwebkit2gtk-4.1-dev`）。Linux/macOS 的安装包与签名归 [#42](https://github.com/webxxxxx/plugin-manager/issues/42)；每个 GUI 插件自己的安装包与「未装 svcd 时自动安装」归 [plugin-store](https://github.com/webxxxxx/plugins/issues/33)。
@@ -285,6 +288,7 @@ cpu_budget_percent = 90             # 软闸 + cgroup / Job Object 硬限
 | `data_dir` | 平台默认（Linux /var/lib/svcd） | 运行状态根：plugins、temp、run。 | 重启 daemon |
 | `plugins_dir` | 未设（派生 `<data_dir>/plugins`） | 插件根列表，逗号分隔、顺序即优先级：第一个是默认安装根；每个已装插件的落点记在 `<data_dir>/plugin-locations.json`。 | 重启 daemon |
 | `manual_install_root` | 开 | 安装时让用户挑插件根（只在可选根多于一个时弹选择器）；关掉则宿主自己选装得下的最小根。上传安装与插件商店共用。 | 重启 daemon |
+| `close_action` | tray/1 | 桌面客户端关窗行为：1 只关窗口保留托盘；2 关窗口并移除托盘项；3 连窗口、托盘和进程一起结束（插件停止插件，主窗口停止 svcd）。插件没有托盘菜单时 1 和 2 等效。 | 重启客户端 |
 | `logs_dir` | 平台默认（Linux /var/log/svcd） | 日志根：svcd.log、<id>.log、<id>-hooks.log。 | 重启 daemon |
 | `static_root` | 未设（关闭） | 只读静态站点根：目录下的文件通过 `/static/` 访问；带尾部斜杠的目录取 `index.html`。 | 重启 daemon |
 | `install_dir` | 未设（由 `svcd --install --prefix` 记录） | 安装前缀：初始化时补 config/data/logs 默认值，运行时不再从它推路径。 | 重启 daemon |

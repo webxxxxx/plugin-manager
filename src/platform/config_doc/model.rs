@@ -10,6 +10,7 @@ pub enum Group {
     Logs,
     Lifecycle,
     Security,
+    Desktop,
     Paths,
 }
 
@@ -21,6 +22,7 @@ impl Group {
             Group::Logs => "日志",
             Group::Lifecycle => "生命周期",
             Group::Security => "安全",
+            Group::Desktop => "桌面",
             Group::Paths => "路径",
         }
     }

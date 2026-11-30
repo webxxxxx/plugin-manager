@@ -321,7 +321,7 @@
     "desktop": {
       "concept": "desktop",
       "layer": "desktop",
-      "note": "`svc ui` desktop shell behind the `gui` feature: wry/tao windows, tray, single instance and per-user shortcuts; it may start a detached svcd but never owns the daemon"
+      "note": "`svc ui` desktop shell behind the `gui` feature: wry/tao windows, tray, single instance and per-user shortcuts; it may start or request shutdown of a detached svcd but never owns the daemon"
     },
     "config_doc": {
       "concept": "platform/config",
@@ -355,6 +355,7 @@
     "src/cli/tune.rs": "tune",
     "src/cli/upgrade.rs": "cli",
     "src/desktop/args.rs": "desktop",
+    "src/desktop/assets.rs": "desktop",
     "src/desktop/base.rs": "desktop",
     "src/desktop/bootstrap.rs": "desktop",
     "src/desktop/http.rs": "desktop",
@@ -365,10 +366,15 @@
     "src/desktop/native.rs": "desktop",
     "src/desktop/page.rs": "desktop",
     "src/desktop/paths.rs": "desktop",
+    "src/desktop/plugins.rs": "desktop",
     "src/desktop/relaunch.rs": "desktop",
     "src/desktop/shell.rs": "desktop",
+    "src/desktop/shell/boot.rs": "desktop",
+    "src/desktop/shell/close.rs": "desktop",
     "src/desktop/shortcut.rs": "desktop",
+    "src/desktop/status.rs": "desktop",
     "src/desktop/tray.rs": "desktop",
+    "src/desktop/traycmd.rs": "desktop",
     "src/desktop/watch.rs": "desktop",
     "src/desktop/window.rs": "desktop",
     "src/daemon/assembly.rs": "daemon",
@@ -519,6 +525,7 @@
     "src/platform/mod.rs": "platform",
     "src/platform/paths.rs": "paths",
     "src/platform/resources.rs": "resources",
+    "src/platform/settings/close_action.rs": "settings",
     "src/platform/settings/env.rs": "settings",
     "src/platform/settings.rs": "settings",
     "src/platform/settings/document_tests.rs": "settings",

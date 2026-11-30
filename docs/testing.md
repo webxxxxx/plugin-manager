@@ -157,7 +157,8 @@ node tools/check.mjs fmt                    # rustfmt --check 全仓（CI guardr
 # 桌面壳（可选 gui feature）：默认/嵌入式构建不编译它
 cargo test --features gui --bin svcd desktop:: -- --test-threads=1
 cargo check --features gui --bin svcd       # Windows/macOS 原生依赖系统 WebView；Linux 需 libwebkit2gtk-4.1-dev
-# 手动看窗口时用 SVCD_UI_FOREGROUND=1；默认 `svc ui` 会分离到后台并立即返回。
+# 默认 `svc ui` 分离到后台并等待就绪/失败/30 秒超时后打印状态；手动看窗口时用
+# SVCD_UI_FOREGROUND=1 保持前台。`svc ui --plugin <missing>` 应打印错误并返回 1。
 
 # 跨平台编译（Windows 宿主机必须跑一次：`cfg(unix)` 的代码在本机根本不编译，
 # quick/full 全绿不代表 Linux 能编；默认 target 与 CI 的 musl job 一致）

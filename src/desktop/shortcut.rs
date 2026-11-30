@@ -129,7 +129,8 @@ fn add_one(
             "{id} has no web/gui UI; there is no page to open"
         )));
     }
-    let path = create(&to_target(service), client).map_err(Failure::Failed)?;
+    let icon = icon_for(config, id);
+    let path = create(&to_target(service), client, icon.as_deref()).map_err(Failure::Failed)?;
     println!("created {}", path.display());
     Ok(())
 }
@@ -150,7 +151,8 @@ fn add_all(config: &crate::platform::config::Config, client: &ClientPaths) -> Re
     }
     let mut failures = Vec::new();
     for target in &targets {
-        match create(target, client) {
+        let icon = icon_for(config, &target.id);
+        match create(target, client, icon.as_deref()) {
             Ok(path) => println!("{} -> {}", target.id, path.display()),
             Err(error) => {
                 eprintln!("{}: {}", target.id, error);
@@ -175,11 +177,15 @@ fn to_target(service: ServiceSummary) -> Target {
     Target::new(service.id, service.display_name.as_deref())
 }
 
-pub(crate) fn create(target: &Target, client: &ClientPaths) -> Result<PathBuf, String> {
+pub(crate) fn create(
+    target: &Target,
+    client: &ClientPaths,
+    icon: Option<&Path>,
+) -> Result<PathBuf, String> {
     let dir = client.desktop_dir()?;
     let index_path = index_path(client);
     let exe = std::env::current_exe().map_err(|error| format!("cannot locate svc: {error}"))?;
-    create_in(dir, &index_path, target, &exe)
+    create_in(dir, &index_path, target, &exe, icon)
 }
 
 fn create_in(
@@ -187,12 +193,13 @@ fn create_in(
     index_path: &Path,
     target: &Target,
     exe: &Path,
+    icon: Option<&Path>,
 ) -> Result<PathBuf, String> {
     fs::create_dir_all(dir).map_err(|error| format!("cannot create {}: {error}", dir.display()))?;
     let mut index = Index::load(index_path)?;
     let file = pick_file(dir, &index, target);
     let path = dir.join(&file);
-    write_shortcut(&path, target, exe)?;
+    write_shortcut(&path, target, exe, icon)?;
     if let Some(previous) = index.shortcuts.insert(
         target.id.clone(),
         Record {
@@ -405,8 +412,35 @@ fn extension() -> &'static str {
     ".app"
 }
 
+/// The icon a shortcut on this host can use. Windows `.lnk` needs an `.ico`;
+/// macOS wants `.icns`; Linux accepts the display preference (png/svg/ico).
+pub(crate) fn icon_for(config: &crate::platform::config::Config, id: &str) -> Option<PathBuf> {
+    let icons = super::assets::for_plugin(config, id)?;
+    #[cfg(windows)]
+    {
+        icons.ico
+    }
+    #[cfg(target_os = "macos")]
+    {
+        icons.icns
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        icons.display().map(Path::to_path_buf)
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        None
+    }
+}
+
 #[cfg(windows)]
-fn write_shortcut(path: &Path, target: &Target, exe: &Path) -> Result<(), String> {
+fn write_shortcut(
+    path: &Path,
+    target: &Target,
+    exe: &Path,
+    icon: Option<&Path>,
+) -> Result<(), String> {
     let mut link = mslnk::ShellLink::new(exe)
         .map_err(|error| format!("cannot build a Windows shortcut: {error}"))?;
     link.set_arguments(Some(format!("ui --plugin {}", target.id)));
@@ -415,13 +449,17 @@ fn write_shortcut(path: &Path, target: &Target, exe: &Path) -> Result<(), String
             .map(|parent| parent.to_string_lossy().into_owned()),
     );
     link.set_name(Some(target.name.clone()));
-    link.set_icon_location(Some(exe.to_string_lossy().into_owned()));
+    let icon = icon.unwrap_or(exe);
+    link.set_icon_location(Some(icon.to_string_lossy().into_owned()));
     link.create_lnk(path)
         .map_err(|error| format!("cannot write {}: {error}", path.display()))
 }
 
 #[cfg(any(all(unix, not(target_os = "macos")), test))]
-fn desktop_entry(target: &Target, exe: &Path) -> String {
+fn desktop_entry(target: &Target, exe: &Path, icon: Option<&Path>) -> String {
+    let icon = icon
+        .map(|path| format!("Icon={}\\n", parse_desktop_name(&path.to_string_lossy())))
+        .unwrap_or_default();
     format!(
         "[Desktop Entry]\n\
          Type=Application\n\
@@ -429,7 +467,7 @@ fn desktop_entry(target: &Target, exe: &Path) -> String {
          Name={name}\n\
          Comment=Open {name} in svcd\n\
          Exec={exe} ui --plugin {id}\n\
-         Terminal=false\n\
+         {icon}Terminal=false\n\
          Categories=Utility;\n\
          StartupNotify=false\n\
          X-Svcd-Plugin-Id={id}\n",
@@ -440,15 +478,28 @@ fn desktop_entry(target: &Target, exe: &Path) -> String {
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
-fn write_shortcut(path: &Path, target: &Target, exe: &Path) -> Result<(), String> {
-    let content = desktop_entry(target, exe);
+fn write_shortcut(
+    path: &Path,
+    target: &Target,
+    exe: &Path,
+    icon: Option<&Path>,
+) -> Result<(), String> {
+    let content = desktop_entry(target, exe, icon);
     fs::write(path, content)
         .map_err(|error| format!("cannot write {}: {error}", path.display()))?;
     set_executable(path)
 }
 
 #[cfg(any(target_os = "macos", test))]
-fn macos_plist(target: &Target) -> String {
+fn macos_plist(target: &Target, icon: Option<&str>) -> String {
+    let icon = icon
+        .map(|name| {
+            format!(
+                "  <key>CFBundleIconFile</key><string>{}</string>\\n",
+                xml_escape(name)
+            )
+        })
+        .unwrap_or_default();
     format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -463,12 +514,13 @@ fn macos_plist(target: &Target) -> String {
   <key>CFBundleShortVersionString</key><string>1.0</string>
   <key>CFBundleVersion</key><string>1</string>
   <key>LSMinimumSystemVersion</key><string>15.0</string>
-</dict>
+{}</dict>
 </plist>
 "#,
         xml_escape(&target.id),
         xml_escape(&target.name),
-        xml_escape(&target.name)
+        xml_escape(&target.name),
+        icon
     )
 }
 
@@ -482,12 +534,27 @@ fn macos_launcher(target: &Target, exe: &Path) -> String {
 }
 
 #[cfg(target_os = "macos")]
-fn write_shortcut(path: &Path, target: &Target, exe: &Path) -> Result<(), String> {
+fn write_shortcut(
+    path: &Path,
+    target: &Target,
+    exe: &Path,
+    icon: Option<&Path>,
+) -> Result<(), String> {
     let contents = path.join("Contents");
     let macos = contents.join("MacOS");
     fs::create_dir_all(&macos)
         .map_err(|error| format!("cannot create {}: {error}", macos.display()))?;
-    fs::write(contents.join("Info.plist"), macos_plist(target))
+    let icon_name = if let Some(icon) = icon {
+        let resources = contents.join("Resources");
+        fs::create_dir_all(&resources)
+            .map_err(|error| format!("cannot create {}: {error}", resources.display()))?;
+        fs::copy(icon, resources.join("plugin.icns"))
+            .map_err(|error| format!("cannot copy {}: {error}", icon.display()))?;
+        Some("plugin.icns")
+    } else {
+        None
+    };
+    fs::write(contents.join("Info.plist"), macos_plist(target, icon_name))
         .map_err(|error| format!("cannot write Info.plist: {error}"))?;
     let launcher = macos.join("launch");
     fs::write(&launcher, macos_launcher(target, exe))
@@ -496,7 +563,12 @@ fn write_shortcut(path: &Path, target: &Target, exe: &Path) -> Result<(), String
 }
 
 #[cfg(not(any(windows, unix)))]
-fn write_shortcut(_path: &Path, _target: &Target, _exe: &Path) -> Result<(), String> {
+fn write_shortcut(
+    _path: &Path,
+    _target: &Target,
+    _exe: &Path,
+    _icon: Option<&Path>,
+) -> Result<(), String> {
     Err("desktop shortcuts are not implemented on this target".into())
 }
 
@@ -625,18 +697,24 @@ mod tests {
 
     #[test]
     fn the_linux_entry_carries_the_launch_command_and_identity() {
-        let entry = desktop_entry(&target("演示", "demo"), Path::new("/opt/svcd/svc"));
+        let entry = desktop_entry(
+            &target("演示", "demo"),
+            Path::new("/opt/svcd/svc"),
+            Some(Path::new("/opt/svcd/icons/demo.svg")),
+        );
         assert!(entry.contains("Exec=\"/opt/svcd/svc\" ui --plugin \"demo\""));
         assert!(entry.contains("Name=演示"));
         assert!(entry.contains("X-Svcd-Plugin-Id=\"demo\""));
+        assert!(entry.contains("Icon=/opt/svcd/icons/demo.svg"));
         assert!(entry.contains("Terminal=false"));
     }
 
     #[test]
     fn the_macos_bundle_has_a_launcher_and_a_stable_identifier() {
-        let plist = macos_plist(&target("演示 A&B", "demo"));
+        let plist = macos_plist(&target("演示 A&B", "demo"), Some("plugin.icns"));
         assert!(plist.contains("<string>com.webxxxxx.svcd.plugin.demo</string>"));
         assert!(plist.contains("演示 A&amp;B"));
+        assert!(plist.contains("<key>CFBundleIconFile</key><string>plugin.icns</string>"));
         let launcher = macos_launcher(&target("演示", "demo"), Path::new("/Applications/svcd/svc"));
         assert!(launcher.starts_with("#!/bin/sh\n"));
         assert!(launcher.contains("'/Applications/svcd/svc' ui --plugin 'demo'"));
@@ -650,14 +728,14 @@ mod tests {
         let index = dir.join("shortcuts.json");
         let exe = std::env::current_exe().expect("test exe");
         let target = target("演示", "demo");
-        let path = create_in(dir, &index, &target, &exe).expect("create");
+        let path = create_in(dir, &index, &target, &exe, None).expect("create");
         assert_eq!(
             path.extension().and_then(|value| value.to_str()),
             Some("lnk")
         );
         let bytes = std::fs::read(&path).expect("read lnk");
         assert_eq!(&bytes[..4], &[0x4c, 0x00, 0x00, 0x00], "Shell Link header");
-        let again = create_in(dir, &index, &target, &exe).expect("idempotent");
+        let again = create_in(dir, &index, &target, &exe, None).expect("idempotent");
         assert_eq!(again, path);
         let index_text = std::fs::read_to_string(&index).expect("index");
         assert!(index_text.contains("\"demo\""));

@@ -215,6 +215,9 @@ pub fn generated(settings: &Settings) -> String {
          # Ask which root a package goes to (on) or let the host pick the\n\
          # smallest root with room (off). Upload and the plugin store share it.\n\
          # manual_install_root = on\n\
+         # Desktop close-window behaviour: tray/1 keeps the tray entry, hide/2\n\
+         # removes it, quit/3 also ends the process behind the window.\n\
+         # close_action = tray\n\
          # Optional resource limits. On every start svcd derives a memory\n\
          # budget from this machine (free memory, the cgroup v2 limit, CPU\n\
          # count) and spends it according to a workload shape. MEM_LEVEL\n\

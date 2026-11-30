@@ -11,7 +11,7 @@
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
-const CHILD_ENV: &str = "SVCD_UI_CHILD";
+pub(crate) const CHILD_ENV: &str = "SVCD_UI_CHILD";
 const FOREGROUND_ENV: &str = "SVCD_UI_FOREGROUND";
 
 pub(crate) fn attached() -> bool {
@@ -25,14 +25,20 @@ fn attached_from(child: bool, foreground: bool) -> bool {
     child || foreground
 }
 
-/// Spawn `svc ui <raw...>` as a detached process and return immediately.
-pub(crate) fn detach(raw: &[String]) -> Result<(), String> {
+/// Spawn `svc ui <raw...>` as a detached process and wait for its startup
+/// report. The child keeps running; only this launcher returns.
+pub(crate) fn detach(
+    raw: &[String],
+    state_dir: &std::path::Path,
+) -> Result<super::status::Report, String> {
+    let channel = super::status::Channel::create(state_dir)?;
     let program = svc_entry()?;
     let mut command = Command::new(&program);
     command
         .arg("ui")
         .args(raw)
         .env(CHILD_ENV, "1")
+        .env(super::status::ENV, channel.path())
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -59,8 +65,8 @@ pub(crate) fn detach(raw: &[String]) -> Result<(), String> {
     }
     command
         .spawn()
-        .map(|_| ())
-        .map_err(|error| format!("cannot start the desktop client: {error}"))
+        .map_err(|error| format!("cannot start the desktop client: {error}"))?;
+    channel.wait(super::status::wait_timeout())
 }
 
 fn svc_entry() -> Result<PathBuf, String> {

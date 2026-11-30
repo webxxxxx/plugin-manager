@@ -637,6 +637,11 @@ async function ensurePluginRunning(plugin) {
   return current;
 }
 
+function reportOpenFailure(message) {
+  if (!desktopClient()) return;
+  window.ipc.postMessage(JSON.stringify({ cmd: 'openfailed', message: String(message) }));
+}
+
 async function openPluginNative(plugin, query) {
   lock(true);
   showDesktopBoot(plugin, '正在检查插件状态…');
@@ -661,6 +666,7 @@ async function openPluginNative(plugin, query) {
     if (String(error.message) === '需要登录') {
       DESKTOP_PENDING_PLUGIN = { id: plugin.id, name: plugin.displayName || plugin.id };
     } else {
+      reportOpenFailure(error.message);
       toast('打开失败：' + error.message, 'err');
     }
   } finally {
@@ -3353,6 +3359,7 @@ window.svcdOpenPlugin = async function (id) {
         DESKTOP_PENDING_PLUGIN = { id: id, name: id };
         return;
       }
+      reportOpenFailure('找不到插件 ' + id);
       toast('找不到插件 ' + id, true);
       return;
     }
@@ -3362,6 +3369,7 @@ window.svcdOpenPlugin = async function (id) {
       DESKTOP_PENDING_PLUGIN = { id: id, name: id };
       return;
     }
+    reportOpenFailure(error.message);
     toast('打开插件失败：' + error.message, 'err');
   }
 };
