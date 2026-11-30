@@ -1,5 +1,6 @@
 //! Window close policy and tray commands.
 
+use super::super::tray;
 use super::super::traycmd;
 use super::Shell;
 use crate::platform::settings::CloseAction;
@@ -29,6 +30,10 @@ fn plugin_close(action: CloseAction) -> PluginClose {
     }
 }
 
+fn svcd_quit_keeps_client(plugin_windows: usize, plugin_tray: bool) -> bool {
+    plugin_windows > 0 || plugin_tray
+}
+
 fn main_close(action: CloseAction) -> MainClose {
     match action {
         CloseAction::Tray => MainClose::KeepClient,
@@ -44,6 +49,24 @@ impl Shell {
         self.tray
             .as_ref()
             .is_some_and(|tray| tray.is_visible() || tray.has_visible_plugin())
+    }
+
+    /// Tray "退出" removes only the svcd surface: hide the main window and the
+    /// svcd icon, but leave plugin windows and plugin tray icons alone. Returns
+    /// whether the client must stay alive for those plugin surfaces.
+    pub(super) fn quit_svcd(&mut self) -> bool {
+        if let Some(main) = &self.main {
+            main.window.set_visible(false);
+        }
+        self.main_visible = false;
+        if let Some(tray) = &mut self.tray {
+            tray.set_visible(false);
+        }
+        let plugin_tray = self
+            .tray
+            .as_ref()
+            .is_some_and(tray::Tray::has_visible_plugin);
+        svcd_quit_keeps_client(self.plugins.len(), plugin_tray)
     }
 
     /// Apply `close_action` to the main window. Returns whether the client
@@ -147,6 +170,14 @@ impl Shell {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn svcd_quit_leaves_plugin_surfaces_alone() {
+        use super::svcd_quit_keeps_client;
+        assert!(!svcd_quit_keeps_client(0, false));
+        assert!(svcd_quit_keeps_client(1, false));
+        assert!(svcd_quit_keeps_client(0, true));
+    }
+
     use super::*;
 
     #[test]

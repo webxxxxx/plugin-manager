@@ -2,6 +2,8 @@
 
 #[cfg(windows)]
 pub mod acl;
+#[cfg(windows)]
+pub mod console;
 pub mod cpu;
 pub mod dirs;
 pub mod notify;

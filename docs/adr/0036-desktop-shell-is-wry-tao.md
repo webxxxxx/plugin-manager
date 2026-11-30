@@ -25,6 +25,9 @@ Accepted（2026-11-30）。实现 #41；取代 #8 在桌面壳上选择 `webview
 - 桌面壳用 **wry + tao + tray-icon**：wry 只负责把系统 WebView 挂到窗口上，tao 提供
   事件循环/多窗口，tray-icon 提供跨平台托盘与菜单。三者都是纯 Rust 依赖，和 Core 的
   技术栈一致。
+- Windows 构建的 multicall 二进制用 GUI 子系统，避免快捷方式启动时闪控制台；从终端运行
+  `svc`/`svcd` 时在 `main` 里 `AttachConsole(ATTACH_PARENT_PROCESS)`，只补缺失的
+  stdin/stdout/stderr，管道重定向的句柄保持不动。
 - 整块桌面代码放在 `#[cfg(feature = "gui")]` 下；`gui` **不在 default features**，
   桌面安装包用 `--features gui` 构建。wry/tao/tray-icon 是可选依赖，默认与嵌入式构建
   根本不解析它们，满足「嵌入式不编译 WebView」。
@@ -38,8 +41,9 @@ Accepted（2026-11-30）。实现 #41；取代 #8 在桌面壳上选择 `webview
   30 秒超时）；`SVCD_UI_FOREGROUND=1` 保留前台阻塞行为用于调试。
 - `svc ui` 显示主窗口和 svcd 托盘；`svc ui --plugin <id>` 直接进入插件窗口，主窗口和 svcd
   托盘保持隐藏，只显示插件窗口和插件自己的托盘图标。svcd 托盘右键固定「打开」「退出」；
-  每个配置了 `manifest.tray` 的插件有独立托盘图标，右键菜单项执行 `command`，双击执行
-  `default`（省略时 `svc ui --plugin <id>`）。菜单只在右击时弹出。
+  「退出」只收起 svcd 主窗口和托盘，保留插件窗口/插件托盘，只有没有这些 surface 时才退出
+  客户端。每个配置了 `manifest.tray` 的插件有独立托盘图标，右键菜单项执行 `command`，
+  双击执行 `default`（省略时 `svc ui --plugin <id>`）。菜单只在右击时弹出。
 - `close_action`（tray/1、hide/2、quit/3，默认 1）应用到主窗口和每个插件窗口；插件没有
   托盘菜单时 1/2 等效。插件 quit 停插件进程，主窗口 quit 停 svcd，Web 不再可达。
 - 快捷方式与插件窗口优先使用 manifest `icons`；只有 svg 时用 resvg 渲染成宿主格式

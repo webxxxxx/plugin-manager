@@ -224,9 +224,10 @@ pub(crate) fn run(
             }
             Event::UserEvent(UserEvent::Menu(action)) => match action {
                 tray::Action::Quit => {
-                    shell.cleanup();
-                    *control_flow = ControlFlow::Exit;
-                    return;
+                    if !shell.quit_svcd() {
+                        shell.cleanup();
+                        *control_flow = ControlFlow::Exit;
+                    }
                 }
                 tray::Action::Show => {
                     if let Some(tray) = &mut shell.tray {
