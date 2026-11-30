@@ -143,6 +143,29 @@ If the publish job is denied, the repository's default workflow token is
 read-only; the job already requests `contents: write`, so check that org/repo
 policy does not cap it.
 
+### Releasing without macOS
+
+The macOS row is the slowest in the matrix (two `--features gui` builds
+plus `lipo`). To publish a release without it, set the repository variable
+`BUILD_MACOS` to `false` — Settings > Secrets and variables > Actions >
+Variables — before pushing the tag, then set it back:
+
+- `release.yml` passes it to `build.yml` as the `build_macos` input, and
+  the `macos` job is skipped;
+- `publish` then expects **6** archives (5 Linux + 1 Windows) instead of 7,
+  so a macOS archive that slipped into the artifact set still fails the
+  release instead of publishing something the variable says should not
+  exist;
+- only tag runs read the variable. Pull requests and `main` keep building
+  the macOS row, so the target stays verified; `build.yml`'s manual dispatch
+  has the same switch as a `build_macos` input.
+
+Every value except the exact `false` builds macOS. A release cut this way has
+no `svcd-<version>-universal2-apple-darwin.tar.gz`: `SHA256SUMS` covers the
+six archives that were built, and re-running `publish` only replaces the
+assets it uploads, so an archive left by an earlier attempt has to be
+deleted by hand.
+
 ## Building one target locally
 
     cargo zigbuild --release --target x86_64-unknown-linux-musl

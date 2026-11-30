@@ -18,6 +18,14 @@ jobs:
   build:
     name: build
     uses: ./.github/workflows/build.yml
+    # A tag push carries no dispatch inputs, so "skip macOS for this
+    # release" is a repository variable (Settings > Secrets and
+    # variables > Actions > Variables). Unset, or any value but
+    # "false", keeps the row: build.yml compares it exactly the same
+    # way, so the build and the artifact check below agree on whether
+    # the macOS archive should exist.
+    with:
+      build_macos: ${{ vars.BUILD_MACOS || 'true' }}
     permissions:
       contents: read
 
@@ -28,6 +36,10 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: write
+    env:
+      # The same repository variable the build call reads: the exact
+      # value "false" means the macOS row was skipped.
+      BUILD_MACOS: ${{ vars.BUILD_MACOS || 'true' }}
     steps:
       - uses: actions/download-artifact@v8
         with:
@@ -38,10 +50,12 @@ jobs:
         run: |
           set -euo pipefail
           ls -l dist
-          # Keep in sync with the matrix in build.yml: 5 Linux + 1 Windows + 1 macOS.
+          # Keep in sync with the matrix in build.yml: 5 Linux + 1 Windows + 1
+          # macOS, minus the macOS row when BUILD_MACOS is false.
+          if [ "$BUILD_MACOS" = "false" ]; then expected=6; else expected=7; fi
           count="$(find dist -maxdepth 1 -type f \( -name '*.tar.gz' -o -name '*.zip' \) | wc -l | tr -d ' ')"
-          if [ "$count" -ne 7 ]; then
-            echo "::error::expected 7 archives, found $count"
+          if [ "$count" -ne "$expected" ]; then
+            echo "::error::expected $expected archives, found $count (BUILD_MACOS=$BUILD_MACOS)"
             exit 1
           fi
       - name: Write SHA256SUMS

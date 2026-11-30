@@ -6,7 +6,20 @@ name: build
 # to main is skipped (#319): the tag pushed right after it runs this matrix.
 on:
   workflow_call:
+    # A string, not a boolean: release.yml feeds it a repository variable,
+    # which is always a string. Only the exact value "false" skips the row.
+    inputs:
+      build_macos:
+        description: Build the macOS universal2 archive (skipped only for the exact value "false")
+        type: string
+        default: "true"
   workflow_dispatch:
+    inputs:
+      build_macos:
+        description: Build the macOS universal2 archive
+        type: choice
+        options: ["true", "false"]
+        default: "true"
   pull_request:
   push:
     branches: [main]
@@ -312,6 +325,10 @@ jobs:
   macos:
     name: macos / universal2-apple-darwin
     needs: preflight
+    # The release workflow can skip this row with the BUILD_MACOS repository
+    # variable. Pull requests, main and a dispatch that leaves the input
+    # alone still build it: only a human switches a target off.
+    if: inputs.build_macos != 'false'
     runs-on: macos-26
     timeout-minutes: 45
     env:
