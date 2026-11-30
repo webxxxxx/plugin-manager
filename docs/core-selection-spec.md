@@ -373,7 +373,7 @@ JSON，`schema: 1`（唯一版本；旧线的 1/2/3 分级已合并，见 §1.8 
 - `svc status <id>`：逐字段块；`--json` 原样输出 `{summary, details}`。
 - `[auto]` 只映射 `enabled`（开机启动）；崩溃重启策略放 details 的 `restart`（如 `on-failure`），不用 `[auto]`。
 - 退出码：0 成功；1 服务不存在；2 守护进程不可达；64 参数错误。
-- MCP 的 `svc.list` / `svc.describe` 用同一 payload，不另造字段。
+- MCP 的 `svcd.services` / `svcd.describe` 用同一 payload，不另造字段；它们与其余 `svcd.*` 管理工具是控制方法表的投影，不是服务契约能力（[ADR-0038](adr/0038-management-tools-are-the-control-surface.md)）。
 
 ### 5.3 config
 

@@ -65,8 +65,12 @@ _Avoid_: runtime、引擎
 _Avoid_: 服务管理器进程、supervisor daemon
 
 **svc**:
-与服务管理器交互的 CLI，也是核心服务的能力命名空间（`svc.list`、`svc.describe` 等）。
+与服务管理器交互的 CLI；`svc.*` 同时是内置 `svc` 服务的能力命名空间（`svc.version`、`svc.health`），不是 daemon 管理工具的命名空间——后者用 `svcd.*`（ADR-0038）。
 _Avoid_: svcd CLI、管理客户端
+
+**管理工具（Management tool）**:
+MCP 面暴露的 `svcd.*` 工具（`svcd.services`、`svcd.describe`、`svcd.start`、`svcd.logs` 等），每条对应一个控制通道方法，参数与返回体原样透传；调用权限沿用控制端点的 User / Admin 分档。见 [ADR-0038](docs/adr/0038-management-tools-are-the-control-surface.md)。
+_Avoid_: 管理能力（那是服务契约的词）、svc 工具
 
 **桌面客户端（Desktop client）**:
 `svc ui` 启动的**每用户 GUI 客户端**（`gui` feature，ADR-0036）：主窗口就是网页控制台，在独立窗口打开插件 UI，提供系统托盘与按需桌面快捷方式；daemon 未运行时可以发起 `svcd start`，但不拥有其生命周期，关窗/退出只影响客户端，不停止 svcd。
@@ -245,7 +249,7 @@ _Avoid_: HTTP MCP server、SSE 传输（SSE 只属于流式 `tools/call`，不�
 _Avoid_: 拉起、boot、run
 
 **注册表（Registry）**:
-svcd 持有的唯一服务清单；`svc list` 与 MCP 工具面都从它投影。
+svcd 持有的唯一服务清单；`svc list` 与 MCP 工具面里的服务部分都从它投影（`svcd.*` 管理工具来自控制方法表，不是注册表）。
 _Avoid_: 服务表、清单、catalog
 
 **状态机核（Machine）**:

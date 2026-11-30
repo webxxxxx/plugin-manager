@@ -250,8 +250,8 @@ src/
     console.rs       控制台内嵌资产表（构建期递归清单；`/` 与 `/assets/*`）
     console_tree.rs  `src/assets/static/` 的构建期遍历器（build.rs 与测试共用）
     plugin_streams/  /plugin-ui SSE · WS · raw 的 sans-IO handler（#122）
-    mcp_tools.rs     能力面 → tools/list；MCP 的 envelope 投影（工具结果、拒绝）
-    mcp.rs           `mcp` 入口：MCP 客户端 ↔ svcd 的 stdio 桥（era 装饰、分页渲染、legacy 握手）
+    mcp_tools.rs     能力面 → tools/list；`svcd.*` 管理工具表（控制方法的 MCP 拼写）；MCP 的 envelope 投影（工具结果、拒绝）
+    mcp.rs           `mcp` 入口：MCP 客户端 ↔ svcd 的 stdio 桥（era 装饰、分页渲染、legacy 握手、管理工具→控制方法翻译）
     routes.rs        method/path → owner、405 Allow、body policy 的唯一来源
     blob.rs  blob_upload.rs  export.rs
     install.rs       /api/v1/plugins 与 /api/v1/import 的入口与共享响应（#121）
@@ -493,6 +493,7 @@ flowchart LR
 | 0035 配置 schema v2 | `manage/model/config_schema/{tree,v2}` + `manage/ops/config_form` + `assets/console` |
 | 0036 桌面壳 wry + tao | `desktop/`（`gui` feature）+ 复用 `assets/console/index.html` 控制台 |
 | 0037 控制台 / 商店 / 安装/更新事务的 seam | `assets/console` + `face/api/{services,upgrade,installs}` + `face/install_job` + `selfinstall/upgrade`（商店侧在 webxxxxx/plugins） |
+| 0038 管理工具是控制面的投影 | `face/mcp_tools`（表）+ `face/mcp`（翻译）+ `daemon/tools`（并进 tools/list） |
 
 ## 15. 已定的命名与决策
 
