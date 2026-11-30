@@ -1,24 +1,9 @@
 //! Small platform calls the shell needs: hide a shortcut-launched console and
 //! open an external URL in the user's browser.
 
-#[cfg(windows)]
 pub(crate) fn hide_console_if_own() {
-    use windows_sys::Win32::System::Console::{FreeConsole, GetConsoleProcessList};
-    let mut processes = [0u32; 4];
-    // SAFETY: the pointer and count describe the local array; the call writes
-    // at most `processes.len()` pids and returns the number written.
-    let count = unsafe { GetConsoleProcessList(processes.as_mut_ptr(), processes.len() as u32) };
-    if count == 1 {
-        // SAFETY: this process owns the only attached console, so detaching it
-        // does not disturb a terminal that launched the shortcut.
-        unsafe {
-            FreeConsole();
-        }
-    }
+    crate::platform::host::console::hide_console_if_own();
 }
-
-#[cfg(not(windows))]
-pub(crate) fn hide_console_if_own() {}
 
 /// Is `pid` still alive? The single-instance lock uses this so a live client
 /// older than the stale threshold is not replaced by a second tray.

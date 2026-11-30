@@ -25,9 +25,9 @@ Accepted（2026-11-30）。实现 #41；取代 #8 在桌面壳上选择 `webview
 - 桌面壳用 **wry + tao + tray-icon**：wry 只负责把系统 WebView 挂到窗口上，tao 提供
   事件循环/多窗口，tray-icon 提供跨平台托盘与菜单。三者都是纯 Rust 依赖，和 Core 的
   技术栈一致。
-- Windows 构建的 multicall 二进制用 GUI 子系统，避免快捷方式启动时闪控制台；从终端运行
-  `svc`/`svcd` 时在 `main` 里 `AttachConsole(ATTACH_PARENT_PROCESS)`，只补缺失的
-  stdin/stdout/stderr，管道重定向的句柄保持不动。daemon 启动的 supervised
+- Windows 的 multicall 二进制保持 console 子系统：`cmd`/PowerShell 会等待 CLI 命令并等
+  输出完成后再给提示符。`svc ui` 在 `main` 最前面检测到自己独占控制台时 `FreeConsole`；
+  Windows 快捷方式同时按最小化启动，避免 Explorer 先画出黑框。daemon 启动的 supervised
   service/hook 一律加 `CREATE_NO_WINDOW`，console 子系统的插件（如 meow）不会自己新建
   可见控制台；它们的 stdio 仍走既有管道。
 - 整块桌面代码放在 `#[cfg(feature = "gui")]` 下；`gui` **不在 default features**，
