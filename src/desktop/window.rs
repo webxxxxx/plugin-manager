@@ -29,13 +29,14 @@ pub(crate) fn build_main(
     target: &EventLoopWindowTarget<UserEvent>,
     proxy: &EventLoopProxy<UserEvent>,
     base: &Result<Base, String>,
-    visible: bool,
 ) -> Result<MainWindow, String> {
     let mut window_builder = WindowBuilder::new()
         .with_title("svcd 服务")
         .with_inner_size(LogicalSize::new(1040.0, 720.0))
         .with_min_inner_size(LogicalSize::new(760.0, 520.0))
-        .with_visible(visible);
+        // The shell applies the Windows taskbar identity before the first
+        // show; otherwise the button can be grouped under the process icon.
+        .with_visible(false);
     if let Some(icon) = icon::window() {
         window_builder = window_builder.with_window_icon(Some(icon));
     }

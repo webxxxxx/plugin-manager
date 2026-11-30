@@ -11,7 +11,7 @@
 //! and need no equivalent call.
 
 #[cfg(windows)]
-pub(crate) use imp::apply;
+pub(crate) use imp::{apply_main, apply_plugin};
 
 #[cfg(windows)]
 mod imp {
@@ -77,7 +77,7 @@ mod imp {
 
     /// Give one plugin window its own Windows application identity. Best-effort:
     /// a failed property write must not stop the UI from opening.
-    pub(crate) fn apply(
+    pub(crate) fn apply_plugin(
         window: &Window,
         id: &str,
         name: &str,
@@ -87,11 +87,39 @@ mod imp {
         apply_hwnd(window.hwnd() as HWND, id, name, program, icon);
     }
 
+    /// Give the svcd main window its own identity so the taskbar uses the brand
+    /// icon instead of the process default.
+    pub(crate) fn apply_main(
+        window: &Window,
+        name: &str,
+        program: Option<&Path>,
+        icon: Option<&Path>,
+    ) {
+        let command = program.map(relaunch_main_command);
+        let icon = icon.map(relaunch_icon);
+        apply_identity(
+            window.hwnd() as HWND,
+            "svcd.desktop",
+            name,
+            command.as_deref(),
+            icon.as_deref(),
+        );
+    }
+
     fn apply_hwnd(hwnd: HWND, id: &str, name: &str, program: Option<&Path>, icon: Option<&Path>) {
         let app_id = app_id(id);
         let command = program.map(|program| relaunch_command(program, id));
         let icon = icon.map(relaunch_icon);
+        apply_identity(hwnd, &app_id, name, command.as_deref(), icon.as_deref());
+    }
 
+    fn apply_identity(
+        hwnd: HWND,
+        app_id: &str,
+        name: &str,
+        command: Option<&str>,
+        icon: Option<&str>,
+    ) {
         // SAFETY: `null` means the default COM library; a mismatched threading
         // model is reported (not fatal) and the shell may already have
         // initialized COM for this thread.
@@ -107,12 +135,12 @@ mod imp {
         // that the shell writes the owned interface into.
         let hr = unsafe { SHGetPropertyStoreForWindow(hwnd, &IID_PROPERTY_STORE, &mut store) };
         if hr >= 0 && !store.is_null() {
-            set_string(store, &PKEY_APP_ID, &app_id);
+            set_string(store, &PKEY_APP_ID, app_id);
             set_string(store, &PKEY_DISPLAY_NAME, name);
-            if let Some(command) = command.as_deref() {
+            if let Some(command) = command {
                 set_string(store, &PKEY_RELAUNCH_COMMAND, command);
             }
-            if let Some(icon) = icon.as_deref() {
+            if let Some(icon) = icon {
                 set_string(store, &PKEY_RELAUNCH_ICON, icon);
             }
             // SAFETY: `store` is the interface returned above; the vtable is
@@ -140,6 +168,10 @@ mod imp {
 
     fn relaunch_command(program: &Path, id: &str) -> String {
         format!("\"{}\" ui --plugin {id}", program.display())
+    }
+
+    fn relaunch_main_command(program: &Path) -> String {
+        format!(r#""{}" ui"#, program.display())
     }
 
     fn relaunch_icon(icon: &Path) -> String {
@@ -360,6 +392,42 @@ mod imp {
             assert_eq!(
                 super::read_string(window.0, &super::PKEY_RELAUNCH_ICON).as_deref(),
                 Some(r"C:\icons\meow.ico,0")
+            );
+        }
+
+        #[test]
+        fn the_main_relaunch_command_opens_the_console() {
+            assert_eq!(
+                super::relaunch_main_command(Path::new(r"C:\svcd\svc.exe")),
+                r#""C:\svcd\svc.exe" ui"#
+            );
+        }
+
+        #[test]
+        fn the_main_window_has_its_own_identity_and_brand_icon() {
+            let window = TestWindow::new();
+            super::apply_identity(
+                window.0,
+                "svcd.desktop",
+                "svcd 服务",
+                Some(r#""C:\svcd\svc.exe" ui"#),
+                Some(r"C:\icons\svcd.ico,0"),
+            );
+            assert_eq!(
+                super::read_string(window.0, &super::PKEY_APP_ID).as_deref(),
+                Some("svcd.desktop")
+            );
+            assert_eq!(
+                super::read_string(window.0, &super::PKEY_DISPLAY_NAME).as_deref(),
+                Some("svcd 服务")
+            );
+            assert_eq!(
+                super::read_string(window.0, &super::PKEY_RELAUNCH_COMMAND).as_deref(),
+                Some(r#""C:\svcd\svc.exe" ui"#)
+            );
+            assert_eq!(
+                super::read_string(window.0, &super::PKEY_RELAUNCH_ICON).as_deref(),
+                Some(r"C:\icons\svcd.ico,0")
             );
         }
 

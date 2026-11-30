@@ -121,6 +121,14 @@ pub(crate) fn shortcut_icon(config: &Config, id: &str, state_dir: &Path) -> Opti
     }
 }
 
+/// The svcd brand icon for the main window's Windows taskbar identity. Windows
+/// only: other hosts do not use an AppUserModelID icon resource.
+#[cfg(windows)]
+pub(crate) fn app_shortcut(state_dir: &Path) -> Option<PathBuf> {
+    const ICO: &[u8] = include_bytes!("../assets/default.ico");
+    write_cache_bytes(state_dir, "svcd", "ico", ICO)
+}
+
 fn write_cache_bytes(state_dir: &Path, id: &str, extension: &str, bytes: &[u8]) -> Option<PathBuf> {
     let dir = state_dir.join("icons");
     super::paths::create_private_dir(&dir).ok()?;
@@ -355,6 +363,15 @@ mod tests {
             None,
             crate::platform::paths::Paths::under(root),
         )
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_svcd_brand_icon_is_cached_for_the_main_window() {
+        let temp = TempDir::with_prefix("svcd-assets");
+        let path = app_shortcut(temp.path()).expect("brand icon");
+        assert!(path.is_file());
+        assert_eq!(path.extension().and_then(|ext| ext.to_str()), Some("ico"));
     }
 
     #[test]
