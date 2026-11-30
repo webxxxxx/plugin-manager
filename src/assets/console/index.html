@@ -169,7 +169,6 @@
   .plugin-window-body.form { display:block; overflow:auto; padding:16px 18px 18px; }
   .plugin-window-foot { flex:none; display:flex; align-items:center; justify-content:flex-end; gap:8px; padding:11px 16px; border-top:1px solid var(--line); background:#fff; }
   .plugin-window-foot:empty { display:none; }
-  .icon-btn.plugin-window-config { width:auto; padding:0 10px; font-size:12.5px; }
   .config-hint { margin:0 0 12px; color:var(--muted); font-size:12px; line-height:1.6; }
   .config-raw { width:100%; height:min(420px,60vh); font-family:var(--mono); font-size:12px; line-height:1.55; border:1px solid #dbe2ec; border-radius:8px; padding:10px; background:#fbfcfe; color:var(--text); resize:vertical; }
   .plugin-window-body.raw { display:flex; flex-direction:column; gap:10px; overflow:hidden; }
@@ -677,9 +676,10 @@ async function openPluginNative(plugin, query) {
 
 // One window for everything a row opens: the plugin's own UI and its config
 // form. The chrome belongs to the console, so both entry points look and behave
-// the same (#370). `form` swaps the body layout; `config` adds the button the
-// UI window uses to reach the form. No window.open, so the plugin page stays on
-// the same origin and a phone never loses the console behind it.
+// the same (#370). `form` swaps the body layout; the window head keeps only
+// full screen and close, because the config entry lives on the row (#383). No
+// window.open, so the plugin page stays on the same origin and a phone never
+// loses the console behind it.
 function openAppWindow(plugin, options) {
   options = options || {};
   if (PLUGIN_WINDOW_CLOSE) PLUGIN_WINDOW_CLOSE();
@@ -715,16 +715,6 @@ function openAppWindow(plugin, options) {
 
   const actions = document.createElement('div');
   actions.className = 'plugin-window-actions';
-  if (options.config === true) {
-    const config = document.createElement('button');
-    config.type = 'button';
-    config.className = 'icon-btn plugin-window-config';
-    config.textContent = '配置';
-    config.title = '打开配置';
-    config.setAttribute('aria-label', '打开配置');
-    config.onclick = function () { closeWindow(); openConfig(plugin.id); };
-    actions.appendChild(config);
-  }
   const full = document.createElement('button');
   full.type = 'button';
   full.className = 'icon-btn plugin-window-full';
@@ -781,7 +771,7 @@ function openAppWindow(plugin, options) {
 }
 
 function showPluginWindow(plugin, url) {
-  const win = openAppWindow(plugin, { config: plugin.hasConfig === true });
+  const win = openAppWindow(plugin);
   const frame = document.createElement('iframe');
   frame.className = 'plugin-window-frame';
   frame.src = url;
@@ -1095,11 +1085,19 @@ function render(plugins) {
     auto.appendChild(autoTag);
     tr.appendChild(auto);
 
-    // Entering the app and editing its config belong to the name/tile (#370),
-    // so the row only carries the three management actions.
+    // Entering the app belongs to the name/tile (#370). Its config is a
+    // management action, first in the row, and only for a plugin that ships one
+    // (#383).
     const actions = document.createElement('td');
     const actionRow = document.createElement('div');
     actionRow.className = 'actions';
+    if (plugin.hasConfig === true) {
+      actionRow.appendChild(rowActionButton({
+        label: '配置',
+        title: '编辑这个插件的配置',
+        run: function () { openConfig(plugin.id); }
+      }));
+    }
     if (desktopClient() && plugin.hasUI === true) {
       actionRow.appendChild(rowActionButton({
         label: '快捷方式',
