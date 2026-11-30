@@ -1389,6 +1389,58 @@ const CHECKS = [
       return page.replace("method: 'DELETE'", "method: 'GET'");
     },
   },
+  {
+    id: "mobile-catalog-card",
+    run(page) {
+      const mobile = mediaBlock(page, "max-width:760px");
+      if (!mobile) throw new Error("no phone breakpoint");
+      for (const line of [
+        ".tablewrap.catalog td:nth-child(3)::before { content:'大小'; }",
+        ".tablewrap.catalog td:nth-child(4)::before { content:'平台'; }",
+      ]) {
+        if (!mobile.includes(line)) {
+          throw new Error("a catalog card still borrows the installed labels: " + line);
+        }
+      }
+      const full = /\.tablewrap\.catalog td:nth-child\(3\),\s*\.tablewrap\.catalog td:nth-child\(4\) \{ grid-column:1 \/ -1; \}/;
+      if (!full.test(mobile)) {
+        throw new Error("大小/平台 do not get a full row on a phone card");
+      }
+      const wrap = /\.tablewrap\.catalog td\.catalog-meta \{ white-space:normal; overflow-wrap:anywhere; \}/;
+      if (!wrap.test(mobile)) {
+        throw new Error("a platform triple can still widen the card");
+      }
+      if (!page.includes("$('tablewrap').classList.toggle('catalog', VIEW === 'available');")) {
+        throw new Error("renderTabs does not tell the cards which columns they show");
+      }
+      return "catalog cards label 大小/平台 and wrap the platform triple";
+    },
+    mutate(page) {
+      return page.replace(".tablewrap.catalog td:nth-child(3)::before { content:'大小'; }", "");
+    },
+  },
+  {
+    id: "catalog-detail-fits",
+    run(page) {
+      const body = functionBody(page, "openCatalogDetail");
+      if (!body.includes("panel.style.width = 'min(680px, 100%)';")) {
+        throw new Error("the detail panel is not capped by the modal content box");
+      }
+      if (body.includes("panel.style.maxWidth = '92vw';")) {
+        throw new Error("92vw ignores the modal padding and clips the right edge");
+      }
+      if (!body.includes("facts.style.overflowWrap = 'anywhere';")) {
+        throw new Error("the platform triple cannot break inside the panel");
+      }
+      return "the detail panel fits the viewport and its facts wrap";
+    },
+    mutate(page) {
+      return page.replace(
+        "panel.style.width = 'min(680px, 100%)';",
+        "panel.style.width = '680px';\n  panel.style.maxWidth = '92vw';",
+      );
+    },
+  },
 ];
 
 function fakeDocument() {
