@@ -6,6 +6,7 @@
 //! the ico, macOS bundles the icns.
 
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
 
 use crate::platform::config::Config;
 use crate::platform::locations;
@@ -128,6 +129,10 @@ fn write_cache_bytes(state_dir: &Path, id: &str, extension: &str, bytes: &[u8]) 
     Some(path)
 }
 
+/// Enumerating every system font is not something to repeat for every tray
+/// icon; the database is immutable after startup.
+static FONTS: OnceLock<Arc<resvg::usvg::fontdb::Database>> = OnceLock::new();
+
 struct Raster {
     data: Vec<u8>,
     width: u32,
@@ -177,7 +182,16 @@ fn decode_png_raster(bytes: &[u8]) -> Option<Raster> {
 
 fn render_svg(path: &Path, size: u32) -> Option<Raster> {
     let bytes = std::fs::read(path).ok()?;
-    let tree = resvg::usvg::Tree::from_data(&bytes, &resvg::usvg::Options::default()).ok()?;
+    let fonts = FONTS.get_or_init(|| {
+        let mut database = resvg::usvg::fontdb::Database::new();
+        database.load_system_fonts();
+        Arc::new(database)
+    });
+    let options = resvg::usvg::Options {
+        fontdb: Arc::clone(fonts),
+        ..resvg::usvg::Options::default()
+    };
+    let tree = resvg::usvg::Tree::from_data(&bytes, &options).ok()?;
     let source = tree.size();
     let scale = (size as f32 / source.width()).min(size as f32 / source.height());
     let x = (size as f32 - source.width() * scale) / 2.0;
