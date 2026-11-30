@@ -373,6 +373,7 @@
     "src/desktop/shell/close.rs": "desktop",
     "src/desktop/shortcut.rs": "desktop",
     "src/desktop/status.rs": "desktop",
+    "src/desktop/taskbar.rs": "desktop",
     "src/desktop/tray.rs": "desktop",
     "src/desktop/traycmd.rs": "desktop",
     "src/desktop/watch.rs": "desktop",

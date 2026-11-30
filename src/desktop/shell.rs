@@ -433,6 +433,13 @@ impl Shell {
             .with_title(&target_id.name)
             .with_inner_size(LogicalSize::new(1120.0, 760.0))
             .with_min_inner_size(LogicalSize::new(720.0, 480.0));
+        #[cfg(windows)]
+        {
+            // The Windows taskbar identity must be in place before the window
+            // is first shown; otherwise the shell may already have grouped it
+            // with the previous plugin window.
+            builder = builder.with_visible(false);
+        }
         let icon = super::assets::window_icon(&self.config, &target_id.id)
             .or_else(super::icon::plugin_window);
         if let Some(icon) = icon {
@@ -441,7 +448,23 @@ impl Shell {
         let window = builder
             .build(target)
             .map_err(|error| format!("cannot create plugin window: {error}"))?;
+        #[cfg(windows)]
+        {
+            let program = super::relaunch::svc_entry().ok();
+            let icon =
+                super::assets::shortcut_icon(&self.config, &target_id.id, &self.client.state_dir)
+                    .or_else(|| super::icon::plugin_shortcut(&self.client.state_dir));
+            super::taskbar::apply(
+                &window,
+                &target_id.id,
+                &target_id.name,
+                program.as_deref(),
+                icon.as_deref(),
+            );
+        }
         let webview = build_plugin_webview(url, self.proxy.clone(), &window)?;
+        #[cfg(windows)]
+        window.set_visible(true);
         let window_id = window.id();
         self.window_plugins.insert(window_id, target_id.id.clone());
         self.plugins

@@ -30,6 +30,8 @@ mod relaunch;
 mod shell;
 mod shortcut;
 mod status;
+#[cfg(windows)]
+mod taskbar;
 mod tray;
 mod traycmd;
 mod watch;
