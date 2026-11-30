@@ -1,9 +1,10 @@
 //! Host-owned install jobs for catalog packages.
 //!
-//! One job owns the whole transaction: the store downloads (its internal
-//! `install` / `install_status` / `package_blob` tools), the host installs the
-//! handed-over file through the same `plugin.install` path the CLI uses, and
-//! the state the console polls is this job — not a second status in the store.
+//! One job owns the whole transaction: the store downloads into host temp
+//! (`download(kind="plugin")` / `download_status` / `download_cancel`), the host
+//! installs the handed-over file through the same `plugin.install` path the CLI
+//! uses, and the state the console polls is this job — not a second status in
+//! the store.
 //!
 //! The registry is bounded: one active job plus a few recent results. A
 //! restart loses in-memory jobs; the temp file is cleaned by the blob store's
@@ -294,9 +295,9 @@ fn update(job: &Arc<Mutex<Job>>, change: impl FnOnce(&mut Job)) {
     }
 }
 
-/// The transaction. Every exit path either hands the result to the store or
-/// releases the handover blob; a failure after `package_blob` must not leave the
-/// package pinned in the temp store.
+/// The transaction. Every exit path either clears the store's download job or
+/// removes the host-temp package; a failure after the download must not leave
+/// the file pinned in temp.
 fn run(
     config: &Config,
     job: &Arc<Mutex<Job>>,
@@ -313,25 +314,31 @@ fn run(
         job.phase = "downloading";
         job.message = "正在下载".to_string();
     });
-    let started =
-        payload(&tool_call(config, &store, "install", entry.clone()).map_err(JobError::Failed)?);
+    let started = payload(&tool_call(config, &store, "download", entry).map_err(JobError::Failed)?);
     apply_store_job(job, &started);
+    let mut downloaded_path = started
+        .get("path")
+        .and_then(Value::as_str)
+        .map(str::to_string);
 
     let deadline = Instant::now() + DOWNLOAD_TIMEOUT;
     loop {
         if cancelled(job) {
-            cancel_store(config, &store);
+            cancel_download(config, &store);
             return Err(JobError::Cancelled);
         }
         if Instant::now() > deadline {
-            cancel_store(config, &store);
+            cancel_download(config, &store);
             return Err(JobError::Failed("下载超时".to_string()));
         }
         let status = payload(
-            &tool_call(config, &store, "install_status", json!({})).map_err(JobError::Failed)?,
+            &tool_call(config, &store, "download_status", json!({})).map_err(JobError::Failed)?,
         );
         let store_job = status.get("job").cloned().unwrap_or(Value::Null);
         apply_store_job(job, &status);
+        if let Some(path) = status.get("path").and_then(Value::as_str) {
+            downloaded_path = Some(path.to_string());
+        }
         let phase = store_job.get("phase").and_then(Value::as_str).unwrap_or("");
         match phase {
             "ready" => break,
@@ -341,7 +348,7 @@ fn run(
                     .and_then(Value::as_str)
                     .unwrap_or("下载失败")
                     .to_string();
-                fail_store(config, &store, &message);
+                cancel_download(config, &store);
                 return Err(JobError::Failed(message));
             }
             _ => thread::sleep(POLL),
@@ -349,35 +356,23 @@ fn run(
     }
 
     if cancelled(job) {
-        cancel_store(config, &store);
+        cancel_download(config, &store);
         return Err(JobError::Cancelled);
     }
-    let handed = tool_call(config, &store, "package_blob", entry).map_err(|message| {
-        fail_store(config, &store, &message);
-        JobError::Failed(message)
+    let raw = downloaded_path.ok_or_else(|| {
+        cancel_download(config, &store);
+        JobError::Failed(format!("{} 下载完成但没有返回 path", store))
     })?;
-    let blob = handed
-        .pointer("/structuredContent/$blob")
-        .and_then(Value::as_str)
-        .ok_or_else(|| {
-            let message = format!("{} did not return a blob", store);
-            fail_store(config, &store, &message);
-            JobError::Failed(message)
-        })?;
-    // Own the handover from the moment the store names it: every exit path,
-    // including a panic, releases the temp blob.
-    let _handover = BlobGuard {
-        paths: config.paths.clone(),
-        id: blob.to_string(),
-    };
-    let path = match crate::platform::storage::locate(&config.paths, blob) {
+    let path = match host_temp_path(config, &raw) {
         Ok(path) => path,
-        Err(error) => {
-            let message = format!("locate blob {}: {}", blob, error);
-            fail_store(config, &store, &message);
+        Err(message) => {
+            cancel_download(config, &store);
             return Err(JobError::Failed(message));
         }
     };
+    // The package is ours from here: every exit path removes it, including a
+    // panic. The store's own cancel is called too, to clear its job slot.
+    let _package = TempFileGuard { path: path.clone() };
     update(job, |job| {
         job.phase = "installing";
         job.message = "正在安装".to_string();
@@ -393,36 +388,44 @@ fn run(
             "root": root.to_string_lossy(),
         }),
     );
-    let result = match installed {
-        Ok(_) => Ok(()),
-        Err(message) => Err(message),
-    };
-    match result {
-        Ok(()) => {
-            finish_store(config, &store, true, "安装完成");
-            Ok(())
-        }
-        Err(message) => {
-            fail_store(config, &store, &message);
-            Err(JobError::Failed(message))
-        }
+    cancel_download(config, &store);
+    installed.map(|_| ()).map_err(JobError::Failed)
+}
+
+/// The store must only hand the host a file inside its own temp directory.
+fn host_temp_path(config: &Config, raw: &str) -> Result<PathBuf, String> {
+    let temp = config
+        .paths
+        .temp_dir
+        .canonicalize()
+        .unwrap_or_else(|_| config.paths.temp_dir.clone());
+    let path = PathBuf::from(raw)
+        .canonicalize()
+        .map_err(|error| format!("download path {}: {}", raw, error))?;
+    if !path.starts_with(&temp) {
+        return Err(format!(
+            "download path {} is outside host temp {}",
+            path.display(),
+            temp.display()
+        ));
     }
+    Ok(path)
 }
 
-/// Release one host-temp blob when the transaction leaves, however it leaves.
-struct BlobGuard {
-    paths: Arc<crate::platform::paths::Paths>,
-    id: String,
+/// Remove one host-temp package when the transaction leaves, however it leaves.
+struct TempFileGuard {
+    path: PathBuf,
 }
 
-impl Drop for BlobGuard {
+impl Drop for TempFileGuard {
     fn drop(&mut self) {
-        crate::platform::storage::release_id(&self.paths, &self.id);
+        let _ = std::fs::remove_file(&self.path);
     }
 }
 
 fn entry_json(request: &Request) -> Value {
     json!({
+        "kind": "plugin",
         "name": request.name,
         "version": request.version,
         "platform": request.platform,
@@ -536,22 +539,10 @@ fn control(config: &Config, method: &str, params: Value) -> Result<Value, String
     Ok(response.result.unwrap_or(Value::Null))
 }
 
-fn cancel_store(config: &Config, store: &str) {
-    let _ = tool_call(config, store, "install_cancel", json!({}));
-    finish_store(config, store, false, "已取消");
-}
-
-fn fail_store(config: &Config, store: &str, message: &str) {
-    finish_store(config, store, false, message);
-}
-
-fn finish_store(config: &Config, store: &str, ok: bool, message: &str) {
-    let _ = tool_call(
-        config,
-        store,
-        "install_result",
-        json!({ "ok": ok, "message": message }),
-    );
+/// Clear the store's download slot and its target file. The host temp package
+/// is owned by `TempFileGuard`; this is only the store-side state.
+fn cancel_download(config: &Config, store: &str) {
+    let _ = tool_call(config, store, "download_cancel", json!({}));
 }
 
 fn now_secs() -> u64 {
