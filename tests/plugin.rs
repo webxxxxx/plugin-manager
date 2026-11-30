@@ -899,6 +899,73 @@ fn a_failed_replace_restores_the_old_version() {
     );
 }
 
+/// Windows refuses to rename a directory that a process still uses as its
+/// working directory, and the daemon spawns a plugin (and its hooks) with the
+/// version directory as cwd, so a core process that outlives the shell the
+/// stop waited for keeps the old tree locked. An upgrade must not depend on
+/// that rename (#389).
+#[cfg(windows)]
+#[test]
+fn a_running_old_version_does_not_fail_the_replace_install() {
+    let mut sandbox = Sandbox::new();
+    let key = SigningKey::from_bytes(&[31u8; 32]);
+    sandbox.write_key(&key);
+    let v1 = sandbox.write_package("demo-1.0.0.spk", &package_config(&key, "1.0.0", b"one"));
+    let v2 = sandbox.write_package("demo-1.1.0.spk", &package_config(&key, "1.1.0", b"two"));
+    sandbox.start_daemon();
+    sandbox.wait_for_daemon();
+    let install = sandbox.run_plugin(&["install", v1.to_str().expect("utf8")]);
+    assert_eq!(install.status.code(), Some(0), "{}", stderr(&install));
+
+    let plugin = sandbox.data.join("plugins").join("demo");
+    let system_root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string());
+    let mut holder = Command::new(Path::new(&system_root).join("System32").join("ping.exe"))
+        .args(["-n", "30", "127.0.0.1"])
+        .current_dir(plugin.join("1.0.0"))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("start a program inside the old version");
+    std::thread::sleep(Duration::from_millis(300));
+
+    let replace = sandbox.run_plugin(&[
+        "install",
+        v2.to_str().expect("utf8"),
+        "--strategy",
+        "replace",
+    ]);
+    let _ = holder.kill();
+    let _ = holder.wait();
+
+    assert_eq!(replace.status.code(), Some(0), "{}", stderr(&replace));
+    assert_eq!(
+        fs::read_to_string(plugin.join("current")).expect("current"),
+        "1.1.0"
+    );
+    assert!(plugin.join("1.1.0").is_dir());
+    assert!(
+        !fs::read_dir(&plugin)
+            .expect("plugin dir")
+            .flatten()
+            .any(|entry| entry.file_name().to_string_lossy().starts_with(".backup-")),
+        "a version change parks nothing"
+    );
+
+    // With the program gone the stale copy is prunable again: a leftover is a
+    // warning, never a failed upgrade.
+    let again = sandbox.run_plugin(&[
+        "install",
+        v2.to_str().expect("utf8"),
+        "--strategy",
+        "replace",
+    ]);
+    assert_eq!(again.status.code(), Some(0), "{}", stderr(&again));
+    assert!(
+        !plugin.join("1.0.0").exists(),
+        "the next install prunes the version the first one could not"
+    );
+}
+
 #[test]
 fn default_install_strategy_is_replace() {
     let mut sandbox = Sandbox::new();
