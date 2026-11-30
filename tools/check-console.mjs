@@ -582,12 +582,16 @@ const CHECKS = [
   },
   {
     id: "plugin-entry-opens-ui-or-config",
-    run(page) {
+    async run(page) {
       const entry = new Function("plugin", functionBody(page, "pluginEntry"));
       const describe = new Function("pluginEntry", "plugin", functionBody(page, "pluginTarget"));
-      const open = new Function(
+      // `openPluginEntry` awaits the start question, so it is compiled as an
+      // async function.
+      const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+      const open = new AsyncFunction(
         "openPluginUI",
         "openConfig",
+        "ensureStarted",
         "pluginEntry",
         "plugin",
         functionBody(page, "openPluginEntry"),
@@ -595,13 +599,21 @@ const CHECKS = [
       const calls = [];
       const openPluginUI = (plugin) => calls.push("ui:" + plugin.id);
       const openConfig = (id) => calls.push("config:" + id);
-      const tile = (plugin) => open(openPluginUI, openConfig, entry, plugin);
-      tile({ id: "both", hasUI: true, hasConfig: true });
-      tile({ id: "config", hasUI: false, hasConfig: true });
-      tile({ id: "none", hasUI: false, hasConfig: false });
-      tile({ id: "truthy", hasUI: "true", hasConfig: true });
-      // UI wins when both exist; only strict true counts; neither is a no-op.
-      if (calls.join(",") !== "ui:both,config:config,config:truthy") {
+      // The start step is its own entry: record that it ran, and let one plugin
+      // fail so the UI stays closed.
+      const ensureStarted = async (plugin) => {
+        calls.push("start:" + plugin.id);
+        return plugin.id !== "veto";
+      };
+      const tile = (plugin) => open(openPluginUI, openConfig, ensureStarted, entry, plugin);
+      await tile({ id: "both", hasUI: true, hasConfig: true });
+      await tile({ id: "veto", hasUI: true, hasConfig: true });
+      await tile({ id: "config", hasUI: false, hasConfig: true });
+      await tile({ id: "none", hasUI: false, hasConfig: false });
+      await tile({ id: "truthy", hasUI: "true", hasConfig: true });
+      // UI wins when both exist; only strict true counts; a failed start opens
+      // nothing.
+      if (calls.join(",") !== "start:both,ui:both,start:veto,config:config,config:truthy") {
         throw new Error("the tile must open the UI, then fall back to config: " + calls.join(","));
       }
       const ui = describe(entry, { id: "demo", hasUI: true, hasConfig: true });
@@ -634,6 +646,40 @@ const CHECKS = [
     },
     mutate(page) {
       return page.replace("strong.onclick = function () { openPluginEntry(plugin); };\n", "");
+    },
+  },
+  {
+    id: "stopped-ui-starts-before-opening",
+    run(page) {
+      const ensure = functionBody(page, "ensureStarted");
+      for (const needle of [
+        "serviceById(plugin.id)",
+        "current.state === 'starting'",
+        "current.state === 'stopping'",
+        "current.state === 'running'",
+        "/start",
+        "waitForPlugin(plugin.id, 60000)",
+      ]) {
+        if (!ensure.includes(needle)) {
+          throw new Error("opening a stopped plugin must start it and wait: " + needle);
+        }
+      }
+      if (ensure.includes("confirmAction")) {
+        throw new Error("opening a stopped plugin starts it without asking first");
+      }
+      const open = functionBody(page, "openPluginEntry");
+      for (const needle of [
+        "if (!(await ensureStarted(plugin))) return;",
+        "openPluginUI(plugin)",
+      ]) {
+        if (!open.includes(needle)) {
+          throw new Error("the row entry must start the plugin first: " + needle);
+        }
+      }
+      return "opening a stopped plugin starts it and goes straight in";
+    },
+    mutate(page) {
+      return page.replace("    if (!(await ensureStarted(plugin))) return;\n", "");
     },
   },
   {
@@ -892,11 +938,11 @@ const CHECKS = [
   },
 ];
 
-function runAll(page) {
+async function runAll(page) {
   const failures = [];
   for (const check of CHECKS) {
     try {
-      check.run(page);
+      await check.run(page);
     } catch (error) {
       failures.push(check.id + ": " + error.message);
     }
@@ -904,7 +950,7 @@ function runAll(page) {
   return failures;
 }
 
-function selfTest(page) {
+async function selfTest(page) {
   let failed = 0;
   for (const check of CHECKS) {
     const broken = check.mutate(page);
@@ -913,7 +959,7 @@ function selfTest(page) {
       failed += 1;
       continue;
     }
-    const caught = runAll(broken).some((line) => line.startsWith(check.id + ":"));
+    const caught = (await runAll(broken)).some((line) => line.startsWith(check.id + ":"));
     if (!caught) {
       console.error("selftest: " + check.id + " stays green on a broken page");
       failed += 1;
@@ -932,7 +978,7 @@ try {
 }
 
 if (process.argv.includes("--self-test")) {
-  const failures = selfTest(page);
+  const failures = await selfTest(page);
   if (failures > 0) {
     console.log("console: selftest FAILED (" + failures + " check(s) did not catch their mutation)");
     process.exit(1);
@@ -940,7 +986,7 @@ if (process.argv.includes("--self-test")) {
   console.log("console: selftest ok (" + CHECKS.length + " checks, every mutation caught)");
 }
 
-const failures = runAll(page);
+const failures = await runAll(page);
 for (const failure of failures) console.log("console: " + failure);
 if (failures.length > 0) {
   console.log("console: FAILED (" + failures.length + " violation(s))");

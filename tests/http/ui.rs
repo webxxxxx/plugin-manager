@@ -178,6 +178,17 @@ fn serves_the_embedded_console() {
             < html.find("rowActionButton({label:'导出'").unwrap_or(0),
         "the config action comes first in the row"
     );
+    // Opening a stopped plugin's page starts it first and only then opens it:
+    // the browser would otherwise load a page nothing answers. A shell request
+    // keeps the same automatic start (#388).
+    assert!(
+        html.contains("function ensureStarted")
+            && html.contains("if(!(await ensureStarted(plugin)))return;")
+            && html.contains("await waitForPlugin(plugin.id,60000)")
+            && html.contains("current.state==='starting'")
+            && html.contains("await openPluginUI(service)"),
+        "opening a stopped plugin starts it before the page opens"
+    );
     // A plugin page may ask its own window to close (same origin, that frame
     // only); the store's detail page uses it instead of going back (#374).
     assert!(

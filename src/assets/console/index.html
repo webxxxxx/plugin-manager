@@ -526,10 +526,67 @@ function pluginTarget(plugin) {
   return { entry: '', title: '没有可打开的界面或配置', label: name + ' 没有可打开的界面或配置' };
 }
 
-function openPluginEntry(plugin) {
+// A stopped plugin still has a page, but nothing answers on it yet: opening the
+// row's entry starts it first, the same way a desktop window does (#388). The
+// row's state can be stale, so the service is read again before deciding.
+async function ensureStarted(plugin) {
+  if (BUSY) return false;
+  const name = plugin.displayName || plugin.id;
+  let current;
+  try {
+    current = await serviceById(plugin.id);
+  } catch (error) {
+    toast('读取插件状态失败：' + error.message, 'err');
+    return false;
+  }
+  if (!current) {
+    toast('找不到插件 ' + plugin.id, 'err');
+    return false;
+  }
+  // `starting` and `stopping` are transitions, not resting states: wait them
+  // out, then decide from the settled state. Starting again while one is in
+  // flight would race it.
+  if (current.state === 'starting' || current.state === 'stopping') {
+    lock(true);
+    try {
+      toast(current.state === 'starting' ? '正在等待 ' + name + ' 启动…' : '正在等待 ' + name + ' 停止…');
+      const started = Date.now();
+      while (current.state === 'starting' || current.state === 'stopping') {
+        if (Date.now() - started >= 60000) throw new Error('等待插件状态超时');
+        await new Promise(function (resolve) { setTimeout(resolve, 500); });
+        current = await serviceById(plugin.id);
+        if (!current) throw new Error('找不到插件 ' + plugin.id);
+      }
+    } catch (error) {
+      toast('打开失败：' + error.message, 'err');
+      return false;
+    } finally {
+      lock(false);
+    }
+  }
+  if (current.state === 'running') return true;
+  lock(true);
+  try {
+    toast('正在启动 ' + name + '…');
+    await api('/api/v1/services/' + encodeURIComponent(plugin.id) + '/start', { method: 'POST' });
+    await waitForPlugin(plugin.id, 60000);
+    return true;
+  } catch (error) {
+    toast('启动失败：' + error.message, 'err');
+    return false;
+  } finally {
+    lock(false);
+  }
+}
+
+async function openPluginEntry(plugin) {
   const entry = pluginEntry(plugin);
-  if (entry === 'ui') openPluginUI(plugin);
-  else if (entry === 'config') openConfig(plugin.id);
+  if (entry === 'ui') {
+    if (!(await ensureStarted(plugin))) return;
+    openPluginUI(plugin);
+  } else if (entry === 'config') {
+    openConfig(plugin.id);
+  }
 }
 
 async function openPluginUI(plugin, query) {
