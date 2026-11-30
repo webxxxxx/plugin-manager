@@ -229,6 +229,9 @@ impl Icons {
 pub struct Tray {
     pub name: String,
     pub command: String,
+    /// Double-click action. Omitted means `svc ui --plugin <id>`.
+    #[serde(default, rename = "default")]
+    pub default: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

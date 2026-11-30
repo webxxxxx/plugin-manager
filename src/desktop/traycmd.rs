@@ -8,8 +8,8 @@ use std::process::{Command, Stdio};
 
 use super::plugins::TrayPlugin;
 
-pub(crate) fn run(plugin: &TrayPlugin) -> Result<(), String> {
-    let mut command = shell_command(&plugin.command);
+pub(crate) fn run(plugin: &TrayPlugin, line: &str) -> Result<(), String> {
+    let mut command = shell_command(line);
     command
         .current_dir(&plugin.dir)
         .env("SVCD_PLUGIN_ID", &plugin.id)
@@ -67,6 +67,7 @@ mod tests {
             id: "demo".into(),
             name: "Demo".into(),
             command: "echo hi".into(),
+            default: None,
             dir: PathBuf::from("D:/plugins/demo/1.0.0"),
         };
         // Build only; running a shell in a unit test would leave a process.

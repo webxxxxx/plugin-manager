@@ -32,6 +32,12 @@ pub(crate) fn plugin_window() -> Option<tao::window::Icon> {
     super::assets::decode_png_bytes(PLUGIN_PNG)
 }
 
+/// The fallback tray icon for a plugin without a usable manifest icon.
+pub(crate) fn plugin_tray() -> Option<tray_icon::Icon> {
+    let (rgba, width, height) = super::assets::decode_png_rgba(PLUGIN_PNG)?;
+    tray_icon::Icon::from_rgba(rgba, width, height).ok()
+}
+
 /// Write the host's default **plugin** shortcut icon into the private state
 /// directory and return its path. Windows wants `.ico`, macOS `.icns`, Linux
 /// `.png`.

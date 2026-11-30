@@ -249,6 +249,17 @@ fn check_tray(manifest: &Manifest) -> Result<(), ProblemError> {
     if tray.command.contains('\0') {
         return Err(Problem::Invalid.error("tray.command must not contain NUL"));
     }
+    if let Some(default) = &tray.default {
+        if default.trim().is_empty() {
+            return Err(Problem::Invalid.error("tray.default must not be empty"));
+        }
+        if default.chars().count() > 2048 {
+            return Err(Problem::Invalid.error("tray.default is longer than 2048 characters"));
+        }
+        if default.contains('\0') {
+            return Err(Problem::Invalid.error("tray.default must not contain NUL"));
+        }
+    }
     Ok(())
 }
 
@@ -726,6 +737,10 @@ mod tests {
             (
                 json!({"name": "x", "command": "a".repeat(2049)}),
                 "longer than 2048",
+            ),
+            (
+                json!({"name": "x", "command": "svc ui", "default": " "}),
+                "default must not be empty",
             ),
         ] {
             let parsed = manifest_with(json!({"tray": tray})).expect("manifest parses");

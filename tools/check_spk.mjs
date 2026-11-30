@@ -55,6 +55,7 @@ function selfTest() {
     ['outputSchema', base({ capabilities: [{ name: 'echo', inputSchema: {}, outputSchema: 1 }] }), 'bad outputSchema'],
     ['icon', base({ icons: { gif: 'payload/web/index.html' } }), 'unknown format'],
     ['tray name', base({ tray: { name: '', command: 'svc ui' } }), 'bad tray.name'],
+    ['tray default', base({ tray: { name: 'x', command: 'svc ui', default: ' ' } }), 'bad tray.default'],
     ['tray field', base({ tray: { name: 'x', command: 'svc ui', icon: 'x' } }), 'tray has unknown field'],
     ['ui entry', base({ ui: { type: 'web', entry: 'nope.html' } }), 'ui entry not in files'],
   ];
@@ -189,7 +190,7 @@ function manifestErrors(manifest, byName) {
     const tray = manifest.tray;
     must(tray && typeof tray === 'object' && !Array.isArray(tray), 'tray must be an object');
     if (tray && typeof tray === 'object' && !Array.isArray(tray)) {
-      for (const key of Object.keys(tray)) must(key === 'name' || key === 'command', 'tray has unknown field: ' + key);
+      for (const key of Object.keys(tray)) must(key === 'name' || key === 'command' || key === 'default', 'tray has unknown field: ' + key);
       must(
         typeof tray.name === 'string' && tray.name.trim().length > 0 &&
           Array.from(tray.name).length <= 64 && !/[\u0000-\u001f\u007f]/.test(tray.name),
@@ -199,6 +200,12 @@ function manifestErrors(manifest, byName) {
         typeof tray.command === 'string' && tray.command.trim().length > 0 &&
           Array.from(tray.command).length <= 2048 && !tray.command.includes('\0'),
         'bad tray.command (non-empty, <=2048 characters, no NUL)'
+      );
+      must(
+        tray.default === undefined ||
+          (typeof tray.default === 'string' && tray.default.trim().length > 0 &&
+            Array.from(tray.default).length <= 2048 && !tray.default.includes('\0')),
+        'bad tray.default (non-empty, <=2048 characters, no NUL)'
       );
     }
   }
