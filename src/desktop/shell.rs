@@ -1,8 +1,10 @@
 //! The wry/tao shell: main window, plugin windows and the tray icon.
 //!
-//! One process owns one tray and one window per plugin. The main window is the
-//! only webview with IPC enabled; a plugin page can therefore open URLs but
-//! cannot create shortcuts or quit the client.
+//! One process owns the svcd tray plus one tray icon per plugin with a tray
+//! menu, and one window per plugin. The main window is the only webview with
+//! IPC enabled; a plugin page can therefore open URLs but cannot create
+//! shortcuts or quit the client. `svc ui --plugin <id>` keeps both the main
+//! window and the svcd tray hidden until the plugin window opens.
 //!
 //! Closing a window never touches `svcd`. With a tray present the main window
 //! hides; "退出" exits this client only. Without a tray (unsupported desktop,
@@ -66,8 +68,8 @@ struct Shell {
     deadline: Option<Instant>,
     main: Option<MainWindow>,
     main_visible: bool,
-    /// `--plugin <id>` starts with the list visible (so a LAN login modal is
-    /// reachable); the list hides once the plugin window opens.
+    /// `--plugin <id>` starts with the main window hidden and only opens it
+    /// when the plugin path fails or a second `svc ui` asks for it.
     auto_hide_main: bool,
     plugins: HashMap<String, PluginWindow>,
     window_plugins: HashMap<WindowId, String>,
@@ -134,13 +136,17 @@ pub(crate) fn run(
     };
     let close_action = config.settings.close_action.unwrap_or(CloseAction::Tray);
     let tray_plugins = plugins::tray_plugins(&config);
-    let tray = tray::build(proxy.clone(), &tray_plugins, &config);
+    let mut tray = tray::build(proxy.clone(), &tray_plugins, &config);
     let started_with_plugin = plugin.is_some();
+    if started_with_plugin {
+        // The svcd icon belongs to `svc ui`; a plugin launch only exposes the
+        // plugin's own tray icons (if any).
+        if let Some(tray) = &mut tray {
+            tray.set_visible(false);
+        }
+    }
     let booting = base.is_err();
-    // Keep the list visible until the plugin window actually opens: in LAN
-    // mode its login modal lives in this window, and a hidden modal is
-    // unreachable.
-    let main = match build_main(&event_loop, &proxy, &base, true) {
+    let main = match build_main(&event_loop, &proxy, &base, !started_with_plugin) {
         Ok(main) => main,
         Err(error) => {
             report_status(
@@ -172,7 +178,7 @@ pub(crate) fn run(
         waiting_for_plugin: started_with_plugin,
         deadline,
         main: Some(main),
-        main_visible: true,
+        main_visible: !started_with_plugin,
         auto_hide_main: started_with_plugin,
         plugins: HashMap::new(),
         window_plugins: HashMap::new(),
@@ -207,7 +213,7 @@ pub(crate) fn run(
                 } else if let Some(id) = shell.remove_plugin_window(window_id) {
                     shell.closed_plugin(&id);
                     if should_exit(
-                        shell.tray_visible(),
+                        shell.tray_any_visible(),
                         shell.plugins.len(),
                         shell.main_visible,
                     ) {
@@ -307,6 +313,7 @@ impl Shell {
     }
 
     fn show_main(&mut self) {
+        self.auto_hide_main = false;
         if let Some(tray) = &mut self.tray {
             tray.set_visible(true);
         }
@@ -329,7 +336,8 @@ impl Shell {
         if !self.daemon_page {
             // The loading page finished; the console has not. Keep the
             // pending plugin (if any) until `BaseReady` loads the real page.
-            if !self.booting {
+            // A `--plugin` launch stays invisible on the loading page.
+            if !self.booting && !self.auto_hide_main {
                 self.show_main();
             }
             return;
@@ -411,7 +419,6 @@ impl Shell {
                 .load_url(url)
                 .map_err(|error| format!("cannot reload plugin page: {error}"))?;
             if let Some(tray) = &mut self.tray {
-                tray.set_visible(true);
                 tray.show_plugin(&target_id.id);
             }
             self.hide_main_after_plugin();
@@ -439,7 +446,6 @@ impl Shell {
         self.plugins
             .insert(target_id.id.clone(), PluginWindow { window, webview });
         if let Some(tray) = &mut self.tray {
-            tray.set_visible(true);
             tray.show_plugin(&target_id.id);
         }
         self.ensure_watch();

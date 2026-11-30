@@ -67,6 +67,12 @@ impl Tray {
         self.visible
     }
 
+    /// A plugin tray icon that can bring a window back, independent of the
+    /// svcd icon (which a `--plugin` launch keeps hidden).
+    pub(crate) fn has_visible_plugin(&self) -> bool {
+        self.plugins.values().any(|plugin| plugin.visible)
+    }
+
     pub(crate) fn set_visible(&mut self, visible: bool) {
         if self.visible == visible {
             return;

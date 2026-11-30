@@ -1,6 +1,5 @@
 //! Window close policy and tray commands.
 
-use super::super::tray;
 use super::super::traycmd;
 use super::Shell;
 use crate::platform::settings::CloseAction;
@@ -39,14 +38,18 @@ fn main_close(action: CloseAction) -> MainClose {
 }
 
 impl Shell {
-    pub(super) fn tray_visible(&self) -> bool {
-        self.tray.as_ref().is_some_and(tray::Tray::is_visible)
+    /// Any tray icon can bring a window back, including a plugin icon shown by
+    /// a `--plugin` launch where the svcd icon stays hidden.
+    pub(super) fn tray_any_visible(&self) -> bool {
+        self.tray
+            .as_ref()
+            .is_some_and(|tray| tray.is_visible() || tray.has_visible_plugin())
     }
 
     /// Apply `close_action` to the main window. Returns whether the client
     /// should stay alive; a false result exits the event loop.
     pub(super) fn close_main(&mut self) -> bool {
-        let has_surface = self.tray_visible() || !self.plugins.is_empty();
+        let has_surface = self.tray_any_visible() || !self.plugins.is_empty();
         if !has_surface {
             if self.close_action == CloseAction::Quit {
                 self.stop_daemon();
