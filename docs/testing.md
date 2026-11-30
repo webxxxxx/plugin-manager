@@ -153,6 +153,8 @@ node tools/check.mjs integration            # 每个 tests/*.rs 一个 cargo、�
 node tools/check.mjs full                   # 单测 8 线程，然后跑 integration；--parallel 才全并行
 node tools/check.mjs --selftest             # target 发现 + 空目录守卫的注入测试
 node tools/check.mjs fmt                    # rustfmt --check 全仓（CI guardrails 同款）
+python3 tools/check_workflows.py --selftest # 工作流 YAML 门的注入测试：坏 YAML 必须红
+python3 tools/check_workflows.py            # .github/workflows/*.yml 必须能解析（CI guardrails 同款）
 
 # 桌面壳（可选 gui feature）：默认/嵌入式构建不编译它
 cargo test --features gui --bin svcd desktop:: -- --test-threads=1
@@ -293,7 +295,7 @@ MCP SSE 的 handler 由 `cargo test --bin svcd server::mcp::progress` 覆盖：S
 | 工作流 | 触发 | 内容 |
 |---|---|---|
 | `test.yml` | PR / main（发布提交除外） | `cargo test`、`--no-default-features`、`.spk` smoke、`MEM_LEVEL` 三档 |
-| `test.yml` guardrails | PR / main（发布提交除外） | `tools/closed-tickets-merged.mjs --map 112`（已关闭子票必须有提交在 base） |
+| `test.yml` guardrails | PR / main（发布提交除外） | `dep-lint`、`rustfmt --check`、`size-lint`、`.github/workflows/*.yml` 解析（`tools/check_workflows.py`，先跑它的注入测试）、`closed-tickets-merged --map 112`（已关闭子票必须有提交在 base） |
 | `build.yml` | PR / main（发布提交除外）/ 手动；tag 时由 `release.yml` 复用 | 发布矩阵：5 个 Linux target（musl 静态 + glibc 2.35）、windows-msvc、macOS universal2，逐个校验产物、断言归档带不带桌面壳（`gui`，`tools/check_features.py`，`preflight` 先跑它的注入测试）后打包 |
 | `size.yml` | PR / 手动 / 每晚 | 三个嵌入式 target + Windows 的体积门（2 MB / 30 MB，基线 `ci/size-baseline.json`）；桌面行量 `--features gui` 构建；macOS 只在每晚跑 |
 | `release.yml` | tag `v*` | 复用 `build.yml` 的矩阵（仓库变量 `BUILD_MACOS=false` 时跳过 macOS 行，归档数从 7 变 6），发布归档与 `SHA256SUMS`，再通知插件镜像 |

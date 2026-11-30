@@ -51,7 +51,8 @@ jobs:
         # Windows is the platform this gate covers; Linux desktop needs the
         # webkit2gtk-4.1 dev package and is part of #42's packaging matrix.
         if: matrix.os == 'windows-latest'
-        run: cargo test --features gui --bin svcd desktop:: -- --test-threads=1
+        run: |
+          cargo test --features gui --bin svcd desktop:: -- --test-threads=1
       - name: Build for the sample .spk smoke test
         if: matrix.os == 'ubuntu-latest'
         run: cargo build
@@ -87,6 +88,13 @@ jobs:
         run: node tools/check.mjs fmt
       - name: Source size budget (size-lint)
         run: node tools/check.mjs size
+      - name: Workflow YAML parses
+        # The runner already carries PyYAML with yamllint; install only when
+        # the import fails so a normal run costs no network call.
+        run: |
+          python3 -c "import yaml" 2>/dev/null || python3 -m pip install --quiet --disable-pip-version-check pyyaml
+          python3 tools/check_workflows.py --selftest
+          python3 tools/check_workflows.py
       - name: Every closed #112 ticket has a commit on main
         env:
           GH_TOKEN: ${{ github.token }}
