@@ -69,7 +69,7 @@ pub(crate) fn detach(
     channel.wait(super::status::wait_timeout())
 }
 
-fn svc_entry() -> Result<PathBuf, String> {
+pub(crate) fn svc_entry() -> Result<PathBuf, String> {
     let current = std::env::current_exe()
         .map_err(|error| format!("cannot locate the running executable: {error}"))?;
     let candidate = current.with_file_name(format!("svc{}", std::env::consts::EXE_SUFFIX));
