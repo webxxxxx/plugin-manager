@@ -33,6 +33,8 @@ mod config;
 mod control;
 #[path = "http/install.rs"]
 mod install;
+#[path = "http/installs.rs"]
+mod installs;
 #[path = "http/lifecycle.rs"]
 mod lifecycle;
 #[path = "http/logs.rs"]

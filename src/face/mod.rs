@@ -28,6 +28,8 @@ pub mod export;
 pub mod fallback;
 #[cfg(feature = "http")]
 pub mod install;
+#[cfg(feature = "http")]
+pub mod install_job;
 pub mod mcp;
 pub mod mcp_tools;
 #[cfg(feature = "http")]

@@ -774,3 +774,87 @@ fn vendor_login_projects_the_document_value() {
         json!(true)
     );
 }
+
+#[test]
+fn install_jobs_route_rejects_bad_input_and_starts_empty() {
+    fn authorized(method: &str, path: &str, body: Vec<u8>) -> Request {
+        let mut request = request(method, path);
+        request.principal = AuthKind::Bearer;
+        request.headers = vec![("Content-Type".into(), "application/json".into())];
+        request.body = body;
+        request
+    }
+
+    fn response(face: &ApiFace, request: Request) -> Response {
+        let (slot, done) = CompletionSlot::new("install jobs test");
+        face.handle(request, done);
+        let Some(Exchange::Response(response)) = slot.take() else {
+            panic!("install jobs must answer in memory");
+        };
+        response
+    }
+
+    let face = face();
+    let listing = response(&face, authorized("GET", "/api/v1/installs", Vec::new()));
+    assert_eq!(listing.status, 200);
+    let body: Value = serde_json::from_slice(&listing.body).expect("json");
+    assert_eq!(body["jobs"], json!([]));
+
+    for (method, path) in [
+        ("GET", "/api/v1/installs/999"),
+        ("DELETE", "/api/v1/installs/999"),
+    ] {
+        let missing = response(&face, authorized(method, path, Vec::new()));
+        assert_eq!(missing.status, 404, "{method} {path}");
+    }
+
+    let empty = response(
+        &face,
+        authorized("POST", "/api/v1/installs", b"{}".to_vec()),
+    );
+    assert_eq!(empty.status, 400);
+
+    let zero = response(
+        &face,
+        authorized(
+            "POST",
+            "/api/v1/installs",
+            serde_json::to_vec(&json!({
+                "source": "catalog",
+                "id": "demo",
+                "name": "demo",
+                "version": "1.0.0",
+                "platform": crate::platform::target(),
+                "size": 0,
+            }))
+            .expect("json"),
+        ),
+    );
+    assert_eq!(zero.status, 400);
+
+    let refused = response(
+        &face,
+        authorized(
+            "POST",
+            "/api/v1/installs",
+            serde_json::to_vec(&json!({
+                "source": "catalog",
+                "id": "demo",
+                "name": "demo",
+                "version": "1.0.0",
+                "platform": crate::platform::target(),
+                "size": u64::MAX,
+            }))
+            .expect("json"),
+        ),
+    );
+    assert_eq!(
+        refused.status,
+        507,
+        "{}",
+        String::from_utf8_lossy(&refused.body)
+    );
+    let body: Value = serde_json::from_slice(&refused.body).expect("json");
+    assert_eq!(body["error"]["code"], "insufficient_space");
+    assert_eq!(body["error"]["data"]["need"], json!(u64::MAX));
+}
