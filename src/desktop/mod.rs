@@ -4,8 +4,9 @@
 //! client. It may *start* `svcd` when the user opens the desktop entry, but it
 //! never owns, stops or reconfigures the daemon: the started process is a
 //! separate detached process. A client process owns at most one main window,
-//! one tray icon and one window per open plugin, and a second `svc ui` hands
-//! its request to the first through [`instance`].
+//! one svcd tray icon plus one tray icon per plugin with `manifest.tray`, and
+//! one window per open plugin; a second `svc ui` hands its request to the
+//! first through [`instance`].
 //!
 //! The whole module is behind the `gui` feature. The dependency set (wry, tao,
 //! tray-icon) is optional for the same reason, so an embedded build does not

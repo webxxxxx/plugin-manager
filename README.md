@@ -166,7 +166,7 @@ svc ui shortcut remove meow
 ```
 
 - 一个用户一个客户端进程 + 一个托盘；再次运行只把 `show` / `open <id>` 转发给已有实例。
-- svcd 托盘右键为「打开」「退出」；插件声明 `tray: {name, command, default?}` 后有自己的托盘图标，右键菜单项点击执行 `command`，双击执行 `default`（省略时为 `svc ui --plugin <id>`）。托盘菜单只在右击时弹出。
+- `svc ui` 显示主窗口和 svcd 托盘；`svc ui --plugin <id>` 直接显示插件窗口，主窗口和 svcd 托盘保持隐藏。svcd 托盘右键为「打开」「退出」；插件声明 `tray: {name, command, default?}` 后有自己的托盘图标，右键菜单项点击执行 `command`，双击执行 `default`（省略时为 `svc ui --plugin <id>`）。托盘菜单只在右击时弹出。
 - `close_action` 配置关窗：`tray`/1 只关窗口保留托盘；`hide`/2 关窗口并移除托盘项；`quit`/3 连窗口、托盘和进程一起结束（插件停插件，主窗口停 svcd）。插件没有托盘菜单时 1/2 等效。
 - `svc stop <id>` 停止插件后，客户端会关闭该插件已经打开的独立窗口。
 - `svc ui` 默认分离并等待启动状态：成功打印 `svc ui: ready`（已有客户端时 `forwarded`）并返回 0；启动失败打印原因并返回 1；30 秒没有状态返回 3。`SVCD_UI_FOREGROUND=1` 让客户端留在前台（调试用）。

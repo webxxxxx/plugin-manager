@@ -36,9 +36,10 @@ Accepted（2026-11-30）。实现 #41；取代 #8 在桌面壳上选择 `webview
 - `svc stop <id>` 被接受后，客户端通过控制通道轮询发现该插件不再运行，关闭它的窗口。
 - `svc ui` 把自己分离到后台，但等待子进程的启动状态文件后再返回（就绪 / 转发 / 错误 /
   30 秒超时）；`SVCD_UI_FOREGROUND=1` 保留前台阻塞行为用于调试。
-- svcd 托盘右键固定「打开」「退出」；每个配置了 `manifest.tray` 的插件有独立托盘图标，
-  右键菜单项执行 `command`，双击执行 `default`（省略时 `svc ui --plugin <id>`）。菜单只在
-  右击时弹出。
+- `svc ui` 显示主窗口和 svcd 托盘；`svc ui --plugin <id>` 直接进入插件窗口，主窗口和 svcd
+  托盘保持隐藏，只显示插件窗口和插件自己的托盘图标。svcd 托盘右键固定「打开」「退出」；
+  每个配置了 `manifest.tray` 的插件有独立托盘图标，右键菜单项执行 `command`，双击执行
+  `default`（省略时 `svc ui --plugin <id>`）。菜单只在右击时弹出。
 - `close_action`（tray/1、hide/2、quit/3，默认 1）应用到主窗口和每个插件窗口；插件没有
   托盘菜单时 1/2 等效。插件 quit 停插件进程，主窗口 quit 停 svcd，Web 不再可达。
 - 快捷方式与插件窗口优先使用 manifest `icons`；只有 svg 时用 resvg 渲染成宿主格式

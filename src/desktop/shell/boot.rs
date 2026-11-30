@@ -20,6 +20,11 @@ impl Shell {
         self.finish_status(Report::Error {
             message: message.to_string(),
         });
+        // A hidden `--plugin` launch must not leave an invisible process when
+        // the plugin cannot open; show the console so the error is reachable.
+        if self.plugins.is_empty() && !self.main_visible {
+            self.show_main();
+        }
     }
 
     /// Start `svcd` without blocking the event loop. The worker sends exactly
