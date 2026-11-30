@@ -1151,6 +1151,8 @@ const CHECKS = [
       const detail = functionBody(page, "openCatalogDetail");
       for (const needle of [
         "catalog-detail-close",
+        "close.innerHTML",
+        "<svg viewBox=\"0 0 24 24\"",
         "aria-label', '关闭'",
         "close.onclick = function () { modal.remove(); };",
       ]) {
@@ -1159,13 +1161,45 @@ const CHECKS = [
         }
       }
       const css = page.slice(page.indexOf("  .catalog-detail-close {"), page.indexOf("  .catalog-markdown {"));
-      for (const needle of ["width:32px", "height:32px", "border-radius:8px", "color:var(--muted)"]) {
+      for (const needle of ["width:36px", "height:36px", "border-radius:8px", "color:var(--muted)"]) {
         if (!css.includes(needle)) throw new Error("the close X style drifted: " + needle);
       }
-      return "the catalog detail has a muted 32px X that closes the dialog";
+      if (!css.includes("width:16px") || !css.includes("height:16px")) {
+        throw new Error("the close X SVG is not 16px");
+      }
+      return "the catalog detail has a centered 36px SVG X that closes the dialog";
     },
     mutate(page) {
       return page.replace("close.onclick = function () { modal.remove(); };", "");
+    },
+  },
+  {
+    id: "catalog-detail-unavailable",
+    run(page) {
+      const detail = functionBody(page, "openCatalogDetail");
+      const summary = detail.indexOf("catalog-detail-summary");
+      const body = detail.indexOf("const body = document.createElement('div');");
+      if (summary < 0 || body < 0 || summary > body) {
+        throw new Error("the summary must render above the markdown body");
+      }
+      for (const needle of [
+        "variant.summary",
+        "detail.warning",
+        "!detail.markdown",
+        "body.hidden = true",
+        "console.warn",
+      ]) {
+        if (!detail.includes(needle)) {
+          throw new Error("a failed detail still renders or hides the wrong thing: " + needle);
+        }
+      }
+      if (detail.includes("warning.className") || detail.includes("panel.insertBefore(warning")) {
+        throw new Error("a detail failure still inserts a warning paragraph in the panel");
+      }
+      return "a failed detail is logged and hidden; its summary sits above the body";
+    },
+    mutate(page) {
+      return page.replaceAll("detail.warning", "false");
     },
   },
   {
