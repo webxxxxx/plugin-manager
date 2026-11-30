@@ -94,8 +94,19 @@ pub fn current_version() -> String {
     env!("CARGO_PKG_VERSION").to_string()
 }
 
+/// The request the store's `search(kind=core)` receives. `refresh` decides
+/// whether the store may answer from its fresh release cache or has to
+/// revalidate the listing.
+fn search_arguments(refresh: bool) -> Value {
+    json!({ "kind": "core", "refresh": refresh })
+}
+
 /// Ask the store which release this host should run.
-pub fn check(config: &Config) -> Result<Check, String> {
+///
+/// `refresh` asks the store to skip its fresh-cache shortcut and revalidate the
+/// release listing against the ETag. Self-upgrade passes `true`: a release
+/// published a moment ago must not be hidden by `release_cache_minutes`.
+pub fn check(config: &Config, refresh: bool) -> Result<Check, String> {
     if !store_installed(config)? {
         return Ok(Check {
             store: false,
@@ -107,7 +118,7 @@ pub fn check(config: &Config) -> Result<Check, String> {
         });
     }
     start_store(config)?;
-    let result = tool_call(config, STORE_SEARCH, json!({ "kind": "core" }))?;
+    let result = tool_call(config, STORE_SEARCH, search_arguments(refresh))?;
     let listing = payload(&result).ok_or_else(|| {
         format!(
             "{}: search(kind=core) returned no JSON listing (is the store up to date?)",
@@ -149,7 +160,7 @@ pub fn check(config: &Config) -> Result<Check, String> {
 /// blob materialization is part of the HTTP face.
 #[cfg(feature = "http")]
 pub fn apply_remote(config: &Config) -> Result<Applied, String> {
-    let check = check(config)?;
+    let check = check(config, true)?;
     if !check.store {
         return Err(format!(
             "{} is not installed: install it from the plugin store, or upgrade offline with `svcd upgrade --file <archive>`",
@@ -732,6 +743,15 @@ mod tests {
             "structuredContent": {"$blob": "abc", "size": 3}
         });
         assert!(payload(&blob).is_none());
+    }
+
+    #[test]
+    fn a_refresh_is_forwarded_to_the_store() {
+        assert_eq!(search_arguments(true)["kind"], "core");
+        assert_eq!(search_arguments(true)["refresh"], serde_json::json!(true));
+        // `apply_remote` and the CLI check pass true; the HTTP face defaults to
+        // true as well, so a published release is never hidden by the cache.
+        assert_eq!(search_arguments(false)["refresh"], serde_json::json!(false));
     }
 
     #[test]
