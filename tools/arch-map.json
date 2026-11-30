@@ -358,6 +358,7 @@
     "src/desktop/assets.rs": "desktop",
     "src/desktop/base.rs": "desktop",
     "src/desktop/bootstrap.rs": "desktop",
+    "src/desktop/foreground.rs": "desktop",
     "src/desktop/http.rs": "desktop",
     "src/desktop/icon.rs": "desktop",
     "src/desktop/instance.rs": "desktop",
