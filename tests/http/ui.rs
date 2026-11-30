@@ -157,16 +157,26 @@ fn serves_the_embedded_console() {
             && !html.contains(r#"<th scope="col">运行</th>"#),
         "the plugin list names the state column 状态"
     );
-    // Entering the app and its config live on the name/tile; the row only
-    // carries the three management actions, with no overflow menu (#370).
+    // Entering the app and its config are separate entries: the name/tile opens
+    // the app, and the row's first action opens the config — but only for a
+    // plugin that ships one (#370, #383). No overflow menu either way.
     assert!(
         !html.contains("rowActions")
             && !html.contains("rowmenu")
             && !html.contains("toggleRowMenu")
+            && html.contains(
+                "if(plugin.hasConfig===true){actionRow.appendChild(rowActionButton({label:'配置'"
+            )
             && html.contains("rowActionButton({label:'导出'")
             && html.contains("rowActionButton({label:'日志'")
             && html.contains("rowActionButton({label:'删除',danger:true"),
-        "the row keeps exactly export, logs and delete"
+        "the row carries config, export, logs and delete"
+    );
+    assert!(
+        html.find("rowActionButton({label:'配置'")
+            .unwrap_or(usize::MAX)
+            < html.find("rowActionButton({label:'导出'").unwrap_or(0),
+        "the config action comes first in the row"
     );
     // A plugin page may ask its own window to close (same origin, that frame
     // only); the store's detail page uses it instead of going back (#374).
@@ -201,12 +211,15 @@ fn serves_the_embedded_console() {
             && html.contains("candidate.id==='plugin-store'"),
         "the version links into the plugin store"
     );
-    // The config form uses the same window chrome as the plugin UI (#370).
+    // The window head carries only full screen and close, so the version detail
+    // keeps the same chrome as the plugin UI; the config entry is a row action
+    // now (#370, #383).
     assert!(
         html.contains("function openAppWindow")
             && html.contains("plugin-window-foot")
-            && html.contains("plugin-window-config"),
-        "the config form opens in the plugin window"
+            && !html.contains("plugin-window-config")
+            && html.contains("actions.appendChild(full);actions.appendChild(close)"),
+        "the plugin window head has no config button"
     );
     // The two boot labels are the same width: a three-character one next to a
     // four-character one left the column's right edge ragged (#367).
