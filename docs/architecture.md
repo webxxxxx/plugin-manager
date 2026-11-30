@@ -490,7 +490,7 @@ flowchart LR
 | 0034 插件配置 schema | `manage/model/config_schema` + `manage/ops/config_form` + `face/api/config` |
 | 0035 配置 schema v2 | `manage/model/config_schema/{tree,v2}` + `manage/ops/config_form` + `assets/console` |
 | 0036 桌面壳 wry + tao | `desktop/`（`gui` feature）+ 复用 `assets/console/index.html` 控制台 |
-| 0037 控制台 / 商店 / 安装/更新事务的 seam | `assets/console` + `face/api/{services,upgrade}` + `selfinstall/upgrade`（商店侧在 webxxxxx/plugins） |
+| 0037 控制台 / 商店 / 安装/更新事务的 seam | `assets/console` + `face/api/{services,upgrade,installs}` + `face/install_job` + `selfinstall/upgrade`（商店侧在 webxxxxx/plugins） |
 
 ## 15. 已定的命名与决策
 

@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
 
+use crate::face::install_job;
 use crate::kernel::schema::{MAX_PROTOCOL, MAX_SCHEMA};
 use crate::manage as plugin;
 use crate::platform::config::Config;
@@ -29,6 +30,7 @@ use super::routes::{self, Endpoint};
 
 mod config;
 mod disk;
+mod installs;
 mod logs;
 mod settings;
 mod upgrade;
@@ -117,6 +119,7 @@ macro_rules! api_json_routes {
 
 api_json_routes! {
     POST   "/api/v1/trust"                    => trust_add,
+    POST   "/api/v1/installs"                 => installs_create,
 }
 
 /// The historical 404-on-method-miss rows. Same line shape as `api_routes!`.
@@ -147,6 +150,9 @@ api_routes! {
     DELETE "/api/v1/trust/{key}"              => trust_remove,
     GET    "/api/v1/upgrade/check"            => upgrade_check,
     POST   "/api/v1/upgrade/apply"            => upgrade_apply,
+    GET    "/api/v1/installs"                 => installs_list,
+    GET    "/api/v1/installs/{job}"           => installs_get,
+    DELETE "/api/v1/installs/{job}"           => installs_cancel,
     GET    "/api/v1/settings"                 => settings,
     PUT    "/api/v1/settings"                 => settings_put,
     GET    "/api/v1/logs"                     => daemon_logs,
@@ -203,11 +209,16 @@ fn console_response(request: &Request) -> Response {
 pub struct ApiFace {
     config: Arc<Config>,
     lan: Arc<Mutex<Lan>>,
+    jobs: Arc<install_job::Jobs>,
 }
 
 impl ApiFace {
     pub fn new(config: Arc<Config>, lan: Arc<Mutex<Lan>>) -> ApiFace {
-        ApiFace { config, lan }
+        ApiFace {
+            config,
+            lan,
+            jobs: Arc::new(install_job::Jobs::new()),
+        }
     }
 
     fn rpc(&self, budget: &CallBudget, method: &str, params: Value) -> Result<Value, Response> {
