@@ -498,6 +498,7 @@
     "src/platform/config_edit.rs": "config_edit",
     "src/platform/config_file.rs": "config_file",
     "src/platform/host/acl.rs": "platform",
+    "src/platform/host/console.rs": "platform",
     "src/platform/host/cpu.rs": "platform",
     "src/platform/host/dirs.rs": "platform",
     "src/platform/host/mod.rs": "platform",
