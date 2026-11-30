@@ -55,7 +55,9 @@ pub(crate) fn run(args: &[String], usage: impl Fn()) -> i32 {
         };
     }
     if check {
-        return match crate::selfinstall::upgrade::check(&config) {
+        // An explicit check must see a release published a moment ago; the
+        // store's ETag makes the revalidation a free 304 when nothing changed.
+        return match crate::selfinstall::upgrade::check(&config, true) {
             Ok(found) => report_check(&found, json),
             Err(error) => {
                 eprintln!("svcd: upgrade check: {}", error);
