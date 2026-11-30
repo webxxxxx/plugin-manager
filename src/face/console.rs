@@ -80,7 +80,13 @@ pub(crate) fn find(url_path: &str) -> Option<&'static Asset> {
         return assets().iter().find(|asset| asset.path == "index.html");
     }
     let relative = url_path.strip_prefix("/assets/")?;
-    let relative = http::percent_decode(relative, false);
+    let mut relative = http::percent_decode(relative, false);
+    // The source tree calls the plugin placeholder
+    // `assets/console/default.svg`; accept that spelling as well as the URL
+    // the page uses (`/assets/default.svg`).
+    if relative == "console/default.svg" {
+        relative = "default.svg".into();
+    }
     if relative == "index.html" {
         return None;
     }
@@ -108,6 +114,12 @@ pub(crate) fn response(asset: &Asset, if_none_match: Option<&str>) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_plugin_placeholder_is_available_under_both_spellings() {
+        assert!(find("/assets/default.svg").is_some());
+        assert!(find("/assets/console/default.svg").is_some());
+    }
 
     #[test]
     fn identity_assets_are_served_without_content_encoding() {

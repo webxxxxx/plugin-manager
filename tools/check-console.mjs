@@ -135,7 +135,10 @@ const CHECKS = [
       return "the sheet keeps one height while the body scrolls";
     },
     mutate(page) {
-      return page.replace("height:min(720px,90vh); ", "");
+      return page.replace(
+        /\.modal \.panel\.sheet \{[^}]*?height:min\(720px,90vh\);/s,
+        ".modal .panel.sheet { display:flex; flex-direction:column; height:auto;",
+      );
     },
   },
   {
@@ -562,19 +565,19 @@ const CHECKS = [
     id: "plugin-icons-fall-back",
     run(page) {
       const body = functionBody(page, "render");
-      if (!body.includes("if (plugin.icon)")) {
-        throw new Error("a row must use the icon the host reports");
-      }
-      if (!body.includes("icon.src = plugin.icon")) {
-        throw new Error("the row must point the image at the host icon URL");
+      if (!body.includes("icon.src = plugin.icon || DEFAULT_PLUGIN_ICON")) {
+        throw new Error("a row must use the package icon or the default plugin icon");
       }
       if (!body.includes("icon.onerror") || !body.includes("icon.replaceWith(mark)")) {
         throw new Error("a missing icon must fall back to the letter tile");
       }
-      return "plugin rows use the package icon and keep the letter fallback";
+      return "plugin rows use the package/default icon and keep the letter fallback";
     },
     mutate(page) {
-      return page.replace("      icon.onerror = function () { icon.replaceWith(mark); };\n", "");
+      return page.replace(
+        "    icon.onerror = function () { icon.replaceWith(mark); };\n",
+        "",
+      );
     },
   },
   {
@@ -761,16 +764,40 @@ const CHECKS = [
     },
   },
   {
+    id: "close-action-options",
+    run(page) {
+      if (!page.includes("entry.key === 'close_action'")) {
+        throw new Error("close_action needs its own enum options");
+      }
+      for (const label of [
+        "'1 只关窗口（托盘保留）'",
+        "'2 关窗口并移除托盘'",
+        "'3 连同进程退出'",
+      ]) {
+        if (!page.includes(label)) {
+          throw new Error("close_action is missing its labelled option: " + label);
+        }
+      }
+      if (!page.includes("'tray', 'hide', 'quit'")) {
+        throw new Error("close_action options must be tray/hide/quit");
+      }
+      return "close_action shows its three labelled choices";
+    },
+    mutate(page) {
+      return page.replaceAll("entry.key === 'close_action'", "entry.key === 'not_close_action'");
+    },
+  },
+  {
     id: "plugin-opens-in-a-window",
     run(page) {
       if (page.includes("window.open(")) {
         throw new Error("the plugin UI must not open a new tab");
       }
       const open = functionBody(page, "openPluginUI");
-      if (!open.includes("showPluginWindow(plugin, body.url)")) {
+      if (!open.includes("showPluginWindow(plugin,") || !open.includes("body.url")) {
         throw new Error("打开 must hand the plugin URL to the console window");
       }
-      const view = functionBody(page, "showPluginWindow");
+      const view = functionBody(page, "showPluginWindow") + functionBody(page, "openAppWindow");
       for (const needle of [
         "plugin-window-close",
         "plugin-window-full",
@@ -786,8 +813,8 @@ const CHECKS = [
     },
     mutate(page) {
       return page.replace(
-        "showPluginWindow(plugin, body.url);",
-        "window.open(body.url, '_blank', 'noopener');",
+        "    showPluginWindow(plugin, query ? body.url + '?' + query : body.url);",
+        "    window.open(body.url, '_blank', 'noopener');",
       );
     },
   },

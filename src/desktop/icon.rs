@@ -10,30 +10,38 @@ use std::path::{Path, PathBuf};
 const SIZE: u32 = 32;
 const RGBA: &[u8] = include_bytes!("../assets/tray.rgba");
 const PNG: &[u8] = include_bytes!("../assets/default.png");
+
+const PLUGIN_PNG: &[u8] = include_bytes!("../assets/plugin-default.png");
 #[cfg(windows)]
-const ICO: &[u8] = include_bytes!("../assets/default.ico");
+const PLUGIN_ICO: &[u8] = include_bytes!("../assets/plugin-default.ico");
 #[cfg(target_os = "macos")]
-const ICNS: &[u8] = include_bytes!("../assets/default.icns");
+const PLUGIN_ICNS: &[u8] = include_bytes!("../assets/plugin-default.icns");
 
 pub(crate) fn tray() -> tray_icon::Icon {
     debug_assert_eq!(RGBA.len(), (SIZE * SIZE * 4) as usize);
     tray_icon::Icon::from_rgba(RGBA.to_vec(), SIZE, SIZE).expect("tray.rgba is 32x32 RGBA")
 }
 
-/// The main window, and any plugin window without a usable manifest icon.
+/// The main window and the tray mark: the svcd favicon.
 pub(crate) fn window() -> Option<tao::window::Icon> {
     super::assets::decode_png_bytes(PNG)
 }
 
-/// Write the host's default shortcut icon into the private state directory and
-/// return its path. Windows wants `.ico`, macOS `.icns`, Linux `.png`.
-pub(crate) fn shortcut(state_dir: &Path) -> Option<PathBuf> {
+/// A plugin window without a manifest icon: `/assets/console/default.svg`.
+pub(crate) fn plugin_window() -> Option<tao::window::Icon> {
+    super::assets::decode_png_bytes(PLUGIN_PNG)
+}
+
+/// Write the host's default **plugin** shortcut icon into the private state
+/// directory and return its path. Windows wants `.ico`, macOS `.icns`, Linux
+/// `.png`.
+pub(crate) fn plugin_shortcut(state_dir: &Path) -> Option<PathBuf> {
     #[cfg(windows)]
-    let (name, bytes) = ("svcd.ico", ICO);
+    let (name, bytes) = ("svcd-plugin.ico", PLUGIN_ICO);
     #[cfg(target_os = "macos")]
-    let (name, bytes) = ("svcd.icns", ICNS);
+    let (name, bytes) = ("svcd-plugin.icns", PLUGIN_ICNS);
     #[cfg(all(unix, not(target_os = "macos")))]
-    let (name, bytes) = ("svcd.png", PNG);
+    let (name, bytes) = ("svcd-plugin.png", PLUGIN_PNG);
     #[cfg(not(any(windows, unix)))]
     {
         let _ = state_dir;
@@ -59,9 +67,14 @@ mod tests {
     }
 
     #[test]
-    fn a_shortcut_icon_is_written_into_the_private_state_directory() {
+    fn a_plugin_shortcut_icon_is_written_into_the_private_state_directory() {
         let temp = TempDir::with_prefix("svcd-icon");
-        let path = super::shortcut(temp.path()).expect("icon");
+        let path = super::plugin_shortcut(temp.path()).expect("icon");
         assert!(path.is_file());
+    }
+
+    #[test]
+    fn the_plugin_default_window_icon_decodes() {
+        assert!(super::plugin_window().is_some());
     }
 }
