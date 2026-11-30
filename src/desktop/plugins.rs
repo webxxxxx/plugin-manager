@@ -15,7 +15,17 @@ pub(crate) struct TrayPlugin {
     pub(crate) id: String,
     pub(crate) name: String,
     pub(crate) command: String,
+    pub(crate) default: Option<String>,
     pub(crate) dir: PathBuf,
+}
+
+impl TrayPlugin {
+    /// Double-click action: the manifest's `default`, or `svc ui --plugin <id>`.
+    pub(crate) fn default_command(&self) -> String {
+        self.default
+            .clone()
+            .unwrap_or_else(|| format!("svc ui --plugin {}", self.id))
+    }
 }
 
 pub(crate) fn tray_plugins(config: &Config) -> Vec<TrayPlugin> {
@@ -40,6 +50,7 @@ pub(crate) fn tray_plugins(config: &Config) -> Vec<TrayPlugin> {
             id: found.id,
             name: tray.name,
             command: tray.command,
+            default: tray.default,
             dir: version_dir,
         });
     }
@@ -94,7 +105,24 @@ mod tests {
         assert_eq!(plugins[0].id, "meow");
         assert_eq!(plugins[0].name, "打开 meow");
         assert_eq!(plugins[0].command, "svc ui --plugin meow");
+        assert_eq!(plugins[0].default_command(), "svc ui --plugin meow");
         assert!(plugins[0].dir.ends_with("meow/1.0.0"));
+    }
+
+    #[test]
+    fn a_tray_default_overrides_the_double_click_action() {
+        let temp = TempDir::with_prefix("svcd-tray");
+        install(
+            temp.path(),
+            "demo",
+            serde_json::json!({
+                "name": "Demo",
+                "command": "svc start demo",
+                "default": "svc ui --plugin demo"
+            }),
+        );
+        let plugins = tray_plugins(&config(temp.path()));
+        assert_eq!(plugins[0].default_command(), "svc ui --plugin demo");
     }
 
     #[test]

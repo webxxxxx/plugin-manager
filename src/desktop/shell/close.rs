@@ -126,7 +126,17 @@ impl Shell {
         let Some(plugin) = self.tray_plugins.iter().find(|plugin| plugin.id == id) else {
             return;
         };
-        if let Err(error) = traycmd::run(plugin) {
+        if let Err(error) = traycmd::run(plugin, &plugin.command) {
+            self.toast(&error);
+        }
+    }
+
+    pub(super) fn run_tray_default(&mut self, id: &str) {
+        let Some(plugin) = self.tray_plugins.iter().find(|plugin| plugin.id == id) else {
+            return;
+        };
+        let command = plugin.default_command();
+        if let Err(error) = traycmd::run(plugin, &command) {
             self.toast(&error);
         }
     }

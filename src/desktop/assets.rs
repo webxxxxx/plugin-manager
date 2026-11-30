@@ -70,6 +70,23 @@ pub(crate) fn window_icon(config: &Config, id: &str) -> Option<tao::window::Icon
     None
 }
 
+/// The tray icon for one plugin, rendered from the same manifest icon sources
+/// as the window/shortcut. A missing or unreadable icon is the caller's cue to
+/// use the plugin-default mark.
+pub(crate) fn tray_icon(config: &Config, id: &str) -> Option<tray_icon::Icon> {
+    let icons = for_plugin(config, id)?;
+    let raster = if let Some(path) = icons.png.as_deref() {
+        png_raster(path)
+    } else if let Some(path) = icons.ico.as_deref() {
+        ico_raster(path)
+    } else if let Some(path) = icons.svg.as_deref() {
+        render_svg(path, 32)
+    } else {
+        None
+    }?;
+    tray_icon::Icon::from_rgba(raster.data, raster.width, raster.height).ok()
+}
+
 /// The shortcut icon for this host, rendered/cached when the manifest only
 /// carries an SVG (or a PNG on a host that wants ICO/ICNS).
 pub(crate) fn shortcut_icon(config: &Config, id: &str, state_dir: &Path) -> Option<PathBuf> {
@@ -125,8 +142,27 @@ fn raster(path: &Path, size: u32) -> Option<Raster> {
     }
 }
 
+fn ico_raster(path: &Path) -> Option<Raster> {
+    let bytes = std::fs::read(path).ok()?;
+    let directory = ico::IconDir::read(std::io::Cursor::new(bytes)).ok()?;
+    let entry = directory
+        .entries()
+        .iter()
+        .max_by_key(|entry| entry.width() * entry.height())?;
+    let image = entry.decode().ok()?;
+    Some(Raster {
+        data: image.rgba_data().to_vec(),
+        width: image.width(),
+        height: image.height(),
+    })
+}
+
 fn png_raster(path: &Path) -> Option<Raster> {
     let bytes = std::fs::read(path).ok()?;
+    decode_png_raster(&bytes)
+}
+
+fn decode_png_raster(bytes: &[u8]) -> Option<Raster> {
     let decoder = png::Decoder::new(std::io::Cursor::new(bytes));
     let mut reader = decoder.read_info().ok()?;
     let mut buffer = vec![0; reader.output_buffer_size()];
@@ -217,12 +253,13 @@ fn decode_png(path: &Path) -> Option<tao::window::Icon> {
 }
 
 pub(crate) fn decode_png_bytes(bytes: &[u8]) -> Option<tao::window::Icon> {
-    let decoder = png::Decoder::new(std::io::Cursor::new(bytes));
-    let mut reader = decoder.read_info().ok()?;
-    let mut buffer = vec![0; reader.output_buffer_size()];
-    let info = reader.next_frame(&mut buffer).ok()?;
-    buffer.truncate(info.buffer_size());
-    tao::window::Icon::from_rgba(buffer, info.width, info.height).ok()
+    let raster = decode_png_raster(bytes)?;
+    tao::window::Icon::from_rgba(raster.data, raster.width, raster.height).ok()
+}
+
+pub(crate) fn decode_png_rgba(bytes: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
+    let raster = decode_png_raster(bytes)?;
+    Some((raster.data, raster.width, raster.height))
 }
 
 fn decode_ico(path: &Path) -> Option<tao::window::Icon> {

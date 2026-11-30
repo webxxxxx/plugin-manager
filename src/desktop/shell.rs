@@ -134,7 +134,7 @@ pub(crate) fn run(
     };
     let close_action = config.settings.close_action.unwrap_or(CloseAction::Tray);
     let tray_plugins = plugins::tray_plugins(&config);
-    let tray = tray::build(proxy.clone(), &tray_plugins);
+    let tray = tray::build(proxy.clone(), &tray_plugins, &config);
     let started_with_plugin = plugin.is_some();
     let booting = base.is_err();
     // Keep the list visible until the plugin window actually opens: in LAN
@@ -228,7 +228,8 @@ pub(crate) fn run(
                     }
                     shell.show_main();
                 }
-                tray::Action::Plugin(id) => shell.run_tray_command(&id),
+                tray::Action::PluginMenu(id) => shell.run_tray_command(&id),
+                tray::Action::PluginDefault(id) => shell.run_tray_default(&id),
             },
             Event::UserEvent(UserEvent::Ipc(ipc)) => shell.ipc(ipc, target),
             Event::UserEvent(UserEvent::Instance(request)) => match request {

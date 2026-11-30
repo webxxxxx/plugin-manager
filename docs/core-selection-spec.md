@@ -170,7 +170,7 @@ JSON，`schema: 1`（唯一版本；旧线的 1/2/3 分级已合并，见 §1.8 
 | `capabilities` | array | 否 | `{name, desc, inputSchema, outputSchema?, hook?}`；name 插件内唯一，`svc.` 禁用；一个能力只有一种投递方式——`ready=notify` 走通道且不许声明 `hook`，`ready=exec`/`port` 没有通道，因此**每个**能力都必须带 `hook`（`{path, args?, env?, timeout?}`，包内相对且在 `files[]`）：每次 `tools/call` 起一次该动作，参数写 stdin，stdout 原文成为这次调用的文本结果（不做 JSON 校验，与通道那侧 handler 的 stdout 同形；空输出就是空文本），stderr 进 `<id>-hooks.log`，超过契约内联上限的结果算这次调用失败而不是截断；`outputSchema` 只做声明与 MCP 投影，不校验结果（省略 = 未声明，`{}` = 任意） |
 | `ui` | object | 否 | `{type: web / gui / headerless, entry?}`；`entry` 相对 `payload/web/`，默认 `index.html` |
 | `icons` | object | 否 | `{png?, ico?, icns?, svg?}`，值必须是 `files[]` 里的包内路径；每项 ≤1 MiB、合计 ≤2 MiB、按魔数校验；至少一项；未知键拒绝。桌面端会从 svg 渲染 Windows ico / macOS icns / 窗口 RGBA |
-| `tray` | object | 否 | `{name, command}`；桌面托盘显示 `name`，点击在插件版本目录执行 `command`（shell 命令，可启动后台进程，也可以是 `svc ui --plugin <id>`）；`name` ≤64 字符且无控制字符，`command` ≤2048 字符 |
+| `tray` | object | 否 | `{name, command, default?}`；桌面为插件建一个托盘图标，右键菜单项显示 `name` 并执行 `command`，双击执行 `default`（省略时 `svc ui --plugin <id>`）；`name` ≤64 字符且无控制字符，`command`/`default` ≤2048 字符 |
 | `files` | array | 是 | 除两个清单外的全部文件：`{path, size, sha256, mode}` |
 | `hooks` | object | 否 | `{postInstall?, preRemove?}`，指向 `hooks/` 内可执行 |
 | `config` | string | 否 | 配置模板在包内的相对路径，默认 `config/config`；必须在 `files[]` |
@@ -470,7 +470,7 @@ JSON，`schema: 1`（唯一版本；旧线的 1/2/3 分级已合并，见 §1.8 
   - daemon 不可达时，窗口先显示「正在启动 svcd…」加载页；后台异步执行安装目录里的 `svcd start`，等 loopback 可连后加载控制台。启动失败显示可读错误 + 重试，而不是空白页。
   - `svc ui --plugin <id>`：窗口立即出现；页面发现插件 stopped 时先 `POST /api/v1/services/{id}/start` 并轮询到 running，期间显示加载遮罩；插件未安装与未启动分开提示。启动完成后在独立窗口打开插件。
   - `svc ui` 默认把客户端分离到后台，但**等待 UI 就绪报告**后再返回：成功打印 `svc ui: ready`（或转发给已有客户端时的 `forwarded`）返回 0，失败打印原因返回 1，30 秒没有就绪报告返回 3。`SVCD_UI_FOREGROUND=1` 保留前台排除启动问题。
-  - 一个客户端进程 + 一个托盘 + 多窗口。托盘固定「打开」「退出」，其它菜单来自每个已安装插件的 `manifest.tray`（`name` + `command`）；点击在插件版本目录执行该 shell 命令。
+  - 一个客户端进程 + 多窗口。svcd 托盘右键为「打开」「退出」；每个配置了 `manifest.tray` 的插件有独立托盘图标，右键菜单项为 `name`，点击在插件版本目录执行 `command`。双击 svcd 托盘显示主窗口；双击插件托盘执行 `tray.default`，省略时执行 `svc ui --plugin <id>`。托盘菜单只在右击时弹出。
   - `close_action`（`tray`/1、`hide`/2、`quit`/3，默认 1）决定关窗：1 只关窗口保留托盘；2 关窗口并移除对应托盘项；3 连窗口、托盘和进程一起结束（插件窗口停插件，主窗口停 svcd，Web 不再可达）。插件没有 `tray` 菜单时 1 和 2 等效。托盘不可用时关最后一个窗口即退出客户端，不留后台进程。
   - 每用户单实例：`instance.lock`（`create_new` 原子仲裁；mtime 超过 5s 且 pid 已不在才视为陈旧）+ 私有 state 文件（`SVCD_UI_STATE_DIR` 可覆盖）+ loopback 转发；第二个 `svc ui`/快捷方式只发 `show` 或 `open <id>`，不新建托盘。`--plugin` 首启先显示控制台窗口，插件窗口打开后才隐藏，保证 LAN 登录框可达。
   - `svc stop <id>` 成功后，客户端通过控制通道轮询发现插件不再 running（含 `stopping`），关闭该插件的窗口；进程树仍由 supervisor 结束。

@@ -57,7 +57,7 @@ _Avoid_: svcd CLI、管理客户端
 _Avoid_: 桌面端 svcd、GUI daemon、第二个守护进程
 
 **托盘菜单（Tray menu）**:
-桌面客户端托盘里的条目：固定「打开」「退出」，其余来自已安装插件 manifest 的 `tray {name, command}`；点击执行命令。
+桌面客户端的托盘图标：svcd 自己的右键菜单固定「打开」「退出」；每个配置 manifest `tray {name, command, default?}` 的插件有自己的托盘图标，右键执行 `command`，双击执行 `default`（省略时 `svc ui --plugin <id>`）。
 _Avoid_: 插件自建托盘、系统通知区 API
 
 **关窗行为（Close action）**:
