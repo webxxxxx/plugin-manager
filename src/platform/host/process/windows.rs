@@ -68,10 +68,23 @@ pub(crate) fn adopt(child: &Child) -> Result<(), String> {
 }
 
 /// Services are adoptable: the job keeps them alive across a daemon restart.
-pub(crate) fn configure_service(_command: &mut Command) {}
+/// A supervised console program must not get its own console window: the
+/// daemon may be a GUI-subsystem image with no console to inherit, and Windows
+/// would otherwise create a visible window for every meow-style CLI plugin.
+fn no_window(command: &mut Command) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    command.creation_flags(CREATE_NO_WINDOW);
+}
+
+pub(crate) fn configure_service(command: &mut Command) {
+    no_window(command);
+}
 
 /// Hooks are not adopted: the daemon-wide job is their parent-death guard.
-pub(crate) fn configure_hook(_command: &mut Command) {}
+pub(crate) fn configure_hook(command: &mut Command) {
+    no_window(command);
+}
 
 /// Windows has no portable `/proc`; liveness of an adopted process is the
 /// tree guard's job (see `Slot::alive`).
