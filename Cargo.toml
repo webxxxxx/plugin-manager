@@ -39,9 +39,10 @@ dirs = { version = "7.0.0", optional = true }
 # Optional with the rest of the desktop shell.
 png = { version = "0.17", optional = true }
 ico = { version = "0.4", optional = true }
-# Render the manifest's optional SVG icon into the raster forms Windows
-# shortcuts and tao window icons need. No text shaping is required for icons.
-resvg = { version = "0.45", optional = true, default-features = false }
+# Render the manifest's optional SVG icon (shapes and text) into the raster
+# forms Windows shortcuts and tao window icons need. Raster image decoders are
+# left out; icons only need vector shapes and host fonts.
+resvg = { version = "0.45", optional = true, default-features = false, features = ["text", "system-fonts"] }
 
 [build-dependencies]
 # Compresses the embedded console at build time; rust_backend keeps the build
