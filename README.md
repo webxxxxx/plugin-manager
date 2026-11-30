@@ -162,11 +162,13 @@ svc start meow
 cargo build --release --features gui
 svc ui                      # 网页控制台 + 托盘（必要时先启动 svcd）
 svc ui --plugin meow        # 打开插件独立窗口；插件 stopped 时先启动
+svc ui shortcut add         # 给客户端自己建快捷方式（启动 svc ui，不带 --plugin）
 svc ui shortcut add meow    # 在该用户桌面创建快捷方式（启动上面的 --plugin）
-svc ui shortcut add --all   # 为所有带 UI 的插件创建
-svc ui shortcut list
+svc ui shortcut add --all   # 为所有带 UI 的插件创建（不含客户端）
+svc ui shortcut list        # 插件快捷方式与客户端快捷方式都列出
+svc ui shortcut remove      # 删除客户端快捷方式
 svc ui shortcut remove meow
-svc ui shortcut prune       # 清掉插件已卸载/没了 UI 的快捷方式（只删自己创建的文件）
+svc ui shortcut prune       # 清掉插件已卸载/没了 UI 的快捷方式（只删自己创建的文件，不碰客户端那条）
 ```
 
 - 一个用户一个客户端进程 + 一个托盘；再次运行只把 `show` / `open <id>` 转发给已有实例。
@@ -174,8 +176,8 @@ svc ui shortcut prune       # 清掉插件已卸载/没了 UI 的快捷方式（
 - `close_action` 配置关窗：`tray`/1 只关窗口保留托盘；`hide`/2 关窗口并移除托盘项；`quit`/3 连窗口、托盘和进程一起结束（插件停插件，主窗口停 svcd）。插件没有托盘菜单时 1/2 等效。
 - `svc stop <id>` 停止插件后，客户端会关闭该插件已经打开的独立窗口。
 - `svc ui` 默认分离并等待启动状态：成功打印 `svc ui: ready`（已有客户端时 `forwarded`）并返回 0；启动失败打印原因并返回 1；30 秒没有状态返回 3。`SVCD_UI_FOREGROUND=1` 让客户端留在前台（调试用）。
-- 快捷方式和插件窗口使用 manifest `icons`（Windows `.ico`、Linux png/svg、macOS `.icns`；只有 svg 时桌面端会自动渲染成 ico/icns/窗口图标）；没配置时用 `/assets/console/default.svg` 的插件占位图。svcd 主窗口和托盘使用 `favicon.svg`。
-- 快捷方式是**按需**创建的，由客户端写到当前用户桌面（`svc ui --plugin <id>`），不经过 root/System 的 daemon；文件名只用显示名，重名加 `(2)`，不再附加 plugin id；索引在用户数据目录，只清理自己创建的文件。
+- 快捷方式和插件窗口使用 manifest `icons`（Windows `.ico`、Linux png/svg、macOS `.icns`；只有 svg 时桌面端会自动渲染成 ico/icns/窗口图标）；没配置时用 `/assets/console/default.svg` 的插件占位图。svcd 主窗口、托盘和客户端自己的快捷方式使用 `favicon.svg` 的品牌标。
+- 快捷方式是**按需**创建的，由客户端写到当前用户桌面（插件的是 `svc ui --plugin <id>`，客户端自己那条是 `svc ui`），不经过 root/System 的 daemon；文件名只用显示名，重名加 `(2)`，不再附加 plugin id；索引在用户数据目录，只清理自己创建的文件。客户端那条单独记在索引的 `app` 字段里，`shortcut prune` 不会动它。
 - `SVCD_UI_STATE_DIR` / `SVCD_UI_DESKTOP_DIR` 可覆盖单实例状态目录与桌面目录（便携/测试用）；LAN 模式下 `svc ui shortcut ...` 需要 `SVCD_UI_PASSWORD`（Bearer，避免把密码放进 argv）。
 - 运行依赖：Windows 用系统 WebView2，macOS 用 WKWebView，Linux 需 `libwebkit2gtk-4.1-0`（构建期 `libwebkit2gtk-4.1-dev`）。Linux/macOS 的安装包与签名归 [#42](https://github.com/webxxxxx/plugin-manager/issues/42)；每个 GUI 插件自己的安装包与「未装 svcd 时自动安装」归 [plugin-store](https://github.com/webxxxxx/plugins/issues/33)。
 

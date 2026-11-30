@@ -7,8 +7,10 @@ use crate::kernel::registry::valid_id;
 
 pub(crate) const USAGE: &str = "\
 usage: svc ui [--plugin <id>]
+       svc ui shortcut add
        svc ui shortcut add <id>
        svc ui shortcut add --all
+       svc ui shortcut remove
        svc ui shortcut remove <id>
        svc ui shortcut prune
        svc ui shortcut list";
@@ -25,8 +27,12 @@ pub(crate) enum Action {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ShortcutAction {
+    /// The shortcut for the client itself: `svc ui` without a plugin.
+    AddApp,
     Add(String),
     AddAll,
+    /// Remove the client shortcut recorded by [`ShortcutAction::AddApp`].
+    RemoveApp,
     Remove(String),
     /// Drop the records whose plugin is gone or lost its UI, and delete the
     /// files this client created for them.
@@ -53,8 +59,10 @@ pub(crate) fn parse(args: &[String]) -> Result<Action, String> {
                 plugin: Some(plugin_id(id)?),
             })
         }
+        ["shortcut", "add"] => Ok(Action::Shortcut(ShortcutAction::AddApp)),
         ["shortcut", "add", "--all"] => Ok(Action::Shortcut(ShortcutAction::AddAll)),
         ["shortcut", "add", id] => Ok(Action::Shortcut(ShortcutAction::Add(plugin_id(id)?))),
+        ["shortcut", "remove"] => Ok(Action::Shortcut(ShortcutAction::RemoveApp)),
         ["shortcut", "remove", id] => Ok(Action::Shortcut(ShortcutAction::Remove(plugin_id(id)?))),
         ["shortcut", "prune"] => Ok(Action::Shortcut(ShortcutAction::Prune)),
         ["shortcut", "list"] => Ok(Action::Shortcut(ShortcutAction::List)),
@@ -101,6 +109,14 @@ mod tests {
     #[test]
     fn shortcut_verbs_are_explicit() {
         assert_eq!(
+            parse(&args(&["shortcut", "add"])).expect("add app"),
+            Action::Shortcut(ShortcutAction::AddApp)
+        );
+        assert_eq!(
+            parse(&args(&["shortcut", "remove"])).expect("remove app"),
+            Action::Shortcut(ShortcutAction::RemoveApp)
+        );
+        assert_eq!(
             parse(&args(&["shortcut", "add", "demo"])).expect("add"),
             Action::Shortcut(ShortcutAction::Add("demo".into()))
         );
@@ -129,8 +145,6 @@ mod tests {
             vec!["--plugin", "Demo"],
             vec!["--plugin", "../demo"],
             vec!["shortcut"],
-            vec!["shortcut", "add"],
-            vec!["shortcut", "remove"],
             vec!["shortcut", "prune", "extra"],
             vec!["shortcut", "add", "ok", "extra"],
             vec!["--wat"],

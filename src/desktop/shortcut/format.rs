@@ -50,25 +50,41 @@ fn desktop_entry(target: &Target, exe: &Path, icon: Option<&Path>) -> String {
     let icon = icon
         .map(|path| format!("Icon={}\\n", parse_desktop_name(&path.to_string_lossy())))
         .unwrap_or_default();
+    // The client's own entry runs `svc ui`; a plugin entry names its plugin.
+    // The `X-` key makes "ours" checkable when a record and the file disagree.
+    let (exec, marker) = if target.app {
+        ("ui".to_string(), "X-Svcd-App=1".to_string())
+    } else {
+        (
+            format!("ui --plugin {}", quote_exec(&target.id)),
+            format!("X-Svcd-Plugin-Id={}", quote_exec(&target.id)),
+        )
+    };
     format!(
         "[Desktop Entry]\n\
          Type=Application\n\
          Version=1.0\n\
          Name={name}\n\
          Comment=Open {name} in svcd\n\
-         Exec={exe} ui --plugin {id}\n\
+         Exec={exe} {exec}\n\
          {icon}Terminal=false\n\
          Categories=Utility;\n\
          StartupNotify=false\n\
-         X-Svcd-Plugin-Id={id}\n",
+         {marker}\n",
         name = parse_desktop_name(&target.name),
         exe = quote_exec(&exe.to_string_lossy()),
-        id = quote_exec(&target.id),
+        exec = exec,
+        marker = marker,
     )
 }
 
 #[cfg(any(target_os = "macos", test))]
 pub(super) fn macos_plist(target: &Target, icon: Option<&str>) -> String {
+    let bundle_id = if target.app {
+        "com.webxxxxx.svcd".to_string()
+    } else {
+        format!("com.webxxxxx.svcd.plugin.{}", xml_escape(&target.id))
+    };
     let icon = icon
         .map(|name| {
             format!(
@@ -84,7 +100,7 @@ pub(super) fn macos_plist(target: &Target, icon: Option<&str>) -> String {
 <dict>
   <key>CFBundleDevelopmentRegion</key><string>en</string>
   <key>CFBundleExecutable</key><string>launch</string>
-  <key>CFBundleIdentifier</key><string>com.webxxxxx.svcd.plugin.{}</string>
+  <key>CFBundleIdentifier</key><string>{}</string>
   <key>CFBundleName</key><string>{}</string>
   <key>CFBundleDisplayName</key><string>{}</string>
   <key>CFBundlePackageType</key><string>APPL</string>
@@ -94,7 +110,7 @@ pub(super) fn macos_plist(target: &Target, icon: Option<&str>) -> String {
 {}</dict>
 </plist>
 "#,
-        xml_escape(&target.id),
+        bundle_id,
         xml_escape(&target.name),
         xml_escape(&target.name),
         icon
@@ -103,6 +119,12 @@ pub(super) fn macos_plist(target: &Target, icon: Option<&str>) -> String {
 
 #[cfg(any(target_os = "macos", test))]
 fn macos_launcher(target: &Target, exe: &Path) -> String {
+    if target.app {
+        return format!(
+            "#!/bin/sh\nexec {} ui \"$@\"\n",
+            shell_quote(&exe.to_string_lossy())
+        );
+    }
     format!(
         "#!/bin/sh\nexec {} ui --plugin {} \"$@\"\n",
         shell_quote(&exe.to_string_lossy()),
@@ -154,7 +176,12 @@ pub(super) fn write_shortcut(
 ) -> Result<(), String> {
     let mut link = mslnk::ShellLink::new(exe)
         .map_err(|error| format!("cannot build a Windows shortcut: {error}"))?;
-    link.set_arguments(Some(format!("ui --plugin {}", target.id)));
+    let arguments = if target.app {
+        "ui".to_string()
+    } else {
+        format!("ui --plugin {}", target.id)
+    };
+    link.set_arguments(Some(arguments));
     link.set_working_dir(
         exe.parent()
             .map(|parent| parent.to_string_lossy().into_owned()),
@@ -314,6 +341,15 @@ mod tests {
         Target {
             id: id.into(),
             name: name.into(),
+            app: false,
+        }
+    }
+
+    fn app_target() -> Target {
+        Target {
+            id: "svc ui".into(),
+            name: "svcd 服务".into(),
+            app: true,
         }
     }
 
@@ -380,5 +416,23 @@ mod tests {
             1,
             "a missing file must not notify the shell"
         );
+    }
+
+    #[test]
+    fn the_client_entry_runs_ui_without_a_plugin() {
+        let entry = desktop_entry(&app_target(), Path::new("/opt/svcd/svc"), None);
+        assert!(entry.contains("Exec=\"/opt/svcd/svc\" ui\n"));
+        assert!(!entry.contains("--plugin"));
+        assert!(entry.contains("X-Svcd-App=1"));
+    }
+
+    #[test]
+    fn the_client_bundle_uses_the_brand_identifier() {
+        let plist = macos_plist(&app_target(), None);
+        assert!(plist.contains("<string>com.webxxxxx.svcd</string>"));
+        assert!(!plist.contains(".plugin."));
+        let launcher = macos_launcher(&app_target(), Path::new("/Applications/svcd/svc"));
+        assert!(launcher.contains("'/Applications/svcd/svc' ui \"$@\""));
+        assert!(!launcher.contains("--plugin"));
     }
 }

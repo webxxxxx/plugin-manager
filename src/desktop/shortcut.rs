@@ -1,4 +1,4 @@
-//! Per-plugin desktop shortcuts.
+//! Desktop shortcuts: one per plugin plus one for the client itself.
 //!
 //! The daemon installs plugins as root/System; it must not write into a
 //! particular user's desktop. The desktop client creates shortcuts on demand
@@ -6,14 +6,16 @@
 //! created in a per-user index so it can update or remove exactly its own
 //! files.
 //!
-//! Each shortcut launches the *same* installed binary:
+//! Each plugin shortcut launches the *same* installed binary:
 //!
 //! ```text
 //! svc ui --plugin <id>
 //! ```
 //!
-//! A running client receives that through [`super::instance`] and focuses or
-//! opens the plugin window instead of starting a second tray.
+//! The client's own shortcut (`svc ui shortcut add` without an id) runs
+//! `svc ui` with no plugin. Both forms go through [`super::instance`]: a
+//! running client focuses or opens the window instead of starting a second
+//! tray.
 
 mod format;
 mod prune;
@@ -30,10 +32,18 @@ use super::http;
 use super::paths::ClientPaths;
 use format::{extension, remove_path, write_shortcut, DeleteOutcome};
 
+/// The client shortcut's name, matching the main window and tray tooltip.
+const APP_NAME: &str = "svcd 服务";
+/// Listing label for the client shortcut; never a valid plugin id.
+const APP_ID: &str = "svc ui";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Target {
     pub(crate) id: String,
     pub(crate) name: String,
+    /// `true` for the client itself: the shortcut runs `svc ui`, not
+    /// `svc ui --plugin <id>`.
+    pub(crate) app: bool,
 }
 
 impl Target {
@@ -42,7 +52,19 @@ impl Target {
     pub(crate) fn new(id: impl Into<String>, name: Option<&str>) -> Target {
         let id = id.into();
         let name = name.unwrap_or(&id).chars().take(128).collect::<String>();
-        Target { id, name }
+        Target {
+            id,
+            name,
+            app: false,
+        }
+    }
+
+    fn app() -> Target {
+        Target {
+            id: APP_ID.into(),
+            name: APP_NAME.into(),
+            app: true,
+        }
     }
 }
 
@@ -65,6 +87,10 @@ struct ServiceSummary {
 struct Index {
     #[serde(default)]
     shortcuts: BTreeMap<String, Record>,
+    /// The client's own shortcut, kept out of `shortcuts` so reconciling the
+    /// plugin list (`prune`) can never delete it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    app: Option<Record>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -102,6 +128,8 @@ pub(crate) fn run(
 ) -> i32 {
     let result = match action {
         ShortcutAction::List => list(client).map_err(Failure::Failed),
+        ShortcutAction::AddApp => add_app(client),
+        ShortcutAction::RemoveApp => remove_app(client).map_err(Failure::Failed),
         ShortcutAction::Remove(id) => remove(&id, client).map_err(Failure::Failed),
         ShortcutAction::Prune => prune::prune(config, client),
         ShortcutAction::Add(id) => add_one(config, &id, client),
@@ -180,6 +208,26 @@ fn to_target(service: ServiceSummary) -> Target {
     Target::new(service.id, service.display_name.as_deref())
 }
 
+/// Create the shortcut for the client itself: `svc ui` with no plugin.
+fn add_app(client: &ClientPaths) -> Result<(), Failure> {
+    let icon = super::assets::app_shortcut(&client.state_dir);
+    let path = create_app(client, icon.as_deref()).map_err(Failure::Failed)?;
+    println!("created {}", path.display());
+    Ok(())
+}
+
+fn remove_app(client: &ClientPaths) -> Result<(), String> {
+    let removed = remove_app_in(client.desktop_dir()?, &index_path(client))?;
+    if removed {
+        println!("removed {APP_ID}");
+        Ok(())
+    } else {
+        Err(format!(
+            "no shortcut recorded for {APP_ID}; nothing was removed"
+        ))
+    }
+}
+
 pub(crate) fn create(
     target: &Target,
     client: &ClientPaths,
@@ -196,6 +244,48 @@ pub(crate) fn create(
     create_in(dir, &index_path, target, &exe, icon.or(fallback.as_deref()))
 }
 
+fn create_app(client: &ClientPaths, icon: Option<&Path>) -> Result<PathBuf, String> {
+    let dir = client.desktop_dir()?;
+    let index_path = index_path(client);
+    let exe = std::env::current_exe().map_err(|error| format!("cannot locate svc: {error}"))?;
+    create_app_in(dir, &index_path, &Target::app(), &exe, icon)
+}
+
+fn create_app_in(
+    dir: &Path,
+    index_path: &Path,
+    target: &Target,
+    exe: &Path,
+    icon: Option<&Path>,
+) -> Result<PathBuf, String> {
+    fs::create_dir_all(dir).map_err(|error| format!("cannot create {}: {error}", dir.display()))?;
+    let mut index = Index::load(index_path)?;
+    let file = pick_file(dir, &index, target, index.app.as_ref());
+    let path = dir.join(&file);
+    write_shortcut(&path, target, exe, icon)?;
+    let previous = index.app.replace(Record {
+        file: file.clone(),
+        name: target.name.clone(),
+    });
+    remove_stale_file(dir, previous, &file);
+    index.save(index_path)?;
+    Ok(path)
+}
+
+fn remove_app_in(dir: &Path, index_path: &Path) -> Result<bool, String> {
+    let mut index = Index::load(index_path)?;
+    let Some(record) = index.app.clone() else {
+        return Ok(false);
+    };
+    match remove_path(&dir.join(&record.file)) {
+        DeleteOutcome::Deleted | DeleteOutcome::Missing => {}
+        DeleteOutcome::Failed(error) => return Err(error),
+    }
+    index.app = None;
+    index.save(index_path)?;
+    Ok(true)
+}
+
 fn create_in(
     dir: &Path,
     index_path: &Path,
@@ -205,25 +295,17 @@ fn create_in(
 ) -> Result<PathBuf, String> {
     fs::create_dir_all(dir).map_err(|error| format!("cannot create {}: {error}", dir.display()))?;
     let mut index = Index::load(index_path)?;
-    let file = pick_file(dir, &index, target);
+    let file = pick_file(dir, &index, target, index.shortcuts.get(&target.id));
     let path = dir.join(&file);
     write_shortcut(&path, target, exe, icon)?;
-    if let Some(previous) = index.shortcuts.insert(
+    let previous = index.shortcuts.insert(
         target.id.clone(),
         Record {
             file: file.clone(),
             name: target.name.clone(),
         },
-    ) {
-        if previous.file != file {
-            if let DeleteOutcome::Failed(error) = remove_path(&dir.join(&previous.file)) {
-                // The new record already points at the new file; the old one
-                // is a leftover this client can no longer find. Say so rather
-                // than fail an add that otherwise worked.
-                eprintln!("svc ui shortcut: cannot remove the old shortcut: {error}");
-            }
-        }
-    }
+    );
+    remove_stale_file(dir, previous, &file);
     index.save(index_path)?;
     Ok(path)
 }
@@ -267,9 +349,18 @@ fn remove_record_in(dir: &Path, index_path: &Path, id: &str) -> Result<bool, Str
 fn list(client: &ClientPaths) -> Result<(), String> {
     let index = Index::load(&index_path(client))?;
     let dir = client.desktop_dir()?;
-    if index.shortcuts.is_empty() {
+    if index.shortcuts.is_empty() && index.app.is_none() {
         println!("no shortcuts");
         return Ok(());
+    }
+    if let Some(record) = &index.app {
+        let path = dir.join(&record.file);
+        println!(
+            "{APP_ID}\t{}\t{}{}",
+            record.name,
+            path.display(),
+            if path.exists() { "" } else { " (missing)" }
+        );
     }
     for (id, record) in &index.shortcuts {
         let path = dir.join(&record.file);
@@ -291,11 +382,11 @@ fn fetch_services(base: &base::Base, client: &ClientPaths) -> Result<Services, F
 /// The file a new shortcut gets: the sanitized display name, plus `(2)`, `(3)`
 /// on collisions. An old record is migrated to that name, so existing
 /// shortcuts lose the ` - <id>` suffix.
-fn pick_file(dir: &Path, index: &Index, target: &Target) -> String {
+fn pick_file(dir: &Path, index: &Index, target: &Target, current: Option<&Record>) -> String {
     let suffix = extension();
     let base = sanitized_stem(&target.name, &target.id);
     let desired = format!("{base}{suffix}");
-    if let Some(record) = index.shortcuts.get(&target.id) {
+    if let Some(record) = current {
         if record.file == desired {
             return desired;
         }
@@ -318,6 +409,26 @@ fn is_taken(dir: &Path, index: &Index, candidate: &str) -> bool {
             .shortcuts
             .values()
             .any(|record| record.file == candidate)
+        || index
+            .app
+            .as_ref()
+            .is_some_and(|record| record.file == candidate)
+}
+
+/// Delete the file a replaced record pointed at, when the name changed.
+fn remove_stale_file(dir: &Path, previous: Option<Record>, file: &str) {
+    let Some(previous) = previous else {
+        return;
+    };
+    if previous.file == file {
+        return;
+    }
+    if let DeleteOutcome::Failed(error) = remove_path(&dir.join(&previous.file)) {
+        // The new record already points at the new file; the old one is a
+        // leftover this client can no longer find. Say so rather than fail an
+        // add that otherwise worked.
+        eprintln!("svc ui shortcut: cannot remove the old shortcut: {error}");
+    }
 }
 
 fn sanitized_stem(name: &str, id: &str) -> String {
@@ -387,6 +498,15 @@ impl Index {
                 ));
             }
         }
+        if let Some(record) = &index.app {
+            if !valid_file(&record.file) {
+                return Err(format!(
+                    "{} records an unsafe file name for {APP_ID}: {:?}",
+                    path.display(),
+                    record.file
+                ));
+            }
+        }
         Ok(index)
     }
 
@@ -420,6 +540,7 @@ mod tests {
         Target {
             id: id.into(),
             name: name.into(),
+            app: false,
         }
     }
 
@@ -461,7 +582,12 @@ mod tests {
                 name: "Old Name".into(),
             },
         );
-        let picked = pick_file(Path::new("."), &index, &target("New Name", "demo"));
+        let picked = pick_file(
+            Path::new("."),
+            &index,
+            &target("New Name", "demo"),
+            index.shortcuts.get("demo"),
+        );
         assert_eq!(picked, format!("New Name{}", extension()));
     }
 
@@ -475,7 +601,12 @@ mod tests {
                 name: "Demo".into(),
             },
         );
-        let picked = pick_file(Path::new("."), &index, &target("Demo", "demo"));
+        let picked = pick_file(
+            Path::new("."),
+            &index,
+            &target("Demo", "demo"),
+            index.shortcuts.get("demo"),
+        );
         assert_eq!(picked, format!("Demo (2){}", extension()));
     }
 
@@ -489,7 +620,12 @@ mod tests {
                 name: "Demo".into(),
             },
         );
-        let picked = pick_file(Path::new("."), &index, &target("Demo", "demo"));
+        let picked = pick_file(
+            Path::new("."),
+            &index,
+            &target("Demo", "demo"),
+            index.shortcuts.get("demo"),
+        );
         assert_eq!(picked, format!("Demo{}", extension()));
     }
 
@@ -533,8 +669,63 @@ mod tests {
                 name: "演示".into(),
             },
         );
+        let index = Index {
+            app: Some(Record {
+                file: format!("svcd 服务{}", extension()),
+                name: "svcd 服务".into(),
+            }),
+            ..index
+        };
         let text = serde_json::to_string(&index).expect("encode");
         let back: Index = serde_json::from_str(&text).expect("decode");
         assert_eq!(back.shortcuts["demo"].name, "演示");
+        assert_eq!(
+            back.app.as_ref().map(|record| record.name.as_str()),
+            Some("svcd 服务")
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_client_shortcut_is_written_reused_and_removed() {
+        let scratch = crate::platform::test_support::TempDir::with_prefix("svcd-shortcut-app");
+        let dir = scratch.path();
+        let index = dir.join("shortcuts.json");
+        let exe = std::env::current_exe().expect("test exe");
+        let app = Target::app();
+        let path = create_app_in(dir, &index, &app, &exe, None).expect("create");
+        assert_eq!(
+            path.extension().and_then(|value| value.to_str()),
+            Some("lnk")
+        );
+        let again = create_app_in(dir, &index, &app, &exe, None).expect("idempotent");
+        assert_eq!(again, path);
+        let saved = std::fs::read_to_string(&index).expect("index");
+        assert!(saved.contains("\"app\""));
+        assert!(remove_app_in(dir, &index).expect("remove"));
+        assert!(!path.exists());
+        assert!(!remove_app_in(dir, &index).expect("already gone"));
+    }
+
+    #[test]
+    fn the_client_and_a_plugin_never_share_a_file_name() {
+        let index = Index {
+            app: Some(Record {
+                file: format!("svcd 服务{}", extension()),
+                name: "svcd 服务".into(),
+            }),
+            ..Default::default()
+        };
+        let picked = pick_file(Path::new("."), &index, &target("svcd 服务", "demo"), None);
+        assert_eq!(picked, format!("svcd 服务 (2){}", extension()));
+    }
+
+    #[test]
+    fn an_app_record_with_an_unsafe_file_is_rejected() {
+        let scratch =
+            crate::platform::test_support::TempDir::with_prefix("svcd-shortcut-app-index");
+        let path = scratch.path().join("shortcuts.json");
+        fs::write(&path, r#"{"app":{"file":"../evil","name":"svcd"}}"#).expect("write");
+        assert!(Index::load(&path).is_err());
     }
 }

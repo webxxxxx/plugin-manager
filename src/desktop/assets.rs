@@ -124,12 +124,32 @@ pub(crate) fn shortcut_icon(config: &Config, id: &str, state_dir: &Path) -> Opti
     }
 }
 
-/// The svcd brand icon for the main window's Windows taskbar identity. Windows
-/// only: other hosts do not use an AppUserModelID icon resource.
-#[cfg(windows)]
+/// The svcd brand icon for the main window's taskbar identity (Windows) and
+/// for the client's own desktop shortcut (all hosts): `.ico` on Windows, a
+/// generated `.icns` on macOS, `.png` on Linux.
 pub(crate) fn app_shortcut(state_dir: &Path) -> Option<PathBuf> {
-    const ICO: &[u8] = include_bytes!("../assets/default.ico");
-    write_cache_bytes(state_dir, "svcd", "ico", ICO)
+    #[cfg(windows)]
+    {
+        const ICO: &[u8] = include_bytes!("../assets/default.ico");
+        write_cache_bytes(state_dir, "svcd", "ico", ICO)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        const PNG: &[u8] = include_bytes!("../assets/default.png");
+        let source = write_cache_bytes(state_dir, "svcd-source", "png", PNG)?;
+        let rasters = shortcut_rasters(&source, &[16, 32, 64, 128, 256, 512])?;
+        write_cache_bytes(state_dir, "svcd", "icns", &icns_container(&rasters))
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        const PNG: &[u8] = include_bytes!("../assets/default.png");
+        write_cache_bytes(state_dir, "svcd", "png", PNG)
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        let _ = state_dir;
+        None
+    }
 }
 
 fn write_cache_bytes(state_dir: &Path, id: &str, extension: &str, bytes: &[u8]) -> Option<PathBuf> {
