@@ -1,7 +1,107 @@
-//! Replace install strategy: plan the space, move the old version aside when
-//! needed, and roll the layout and config back together on failure.
+//! Replace install strategy: plan the space, park the previous version only
+//! when the commit needs its name, and roll the layout and config back together
+//! on failure.
 
+use super::retry::{remove_locked, retry_locked};
 use super::*;
+
+/// Where the previous version went while the new one was committed.
+///
+/// A version change never needs the old directory moved: `ReplacePlan::Backup`
+/// already requires room for both copies, and parking the old tree frees no
+/// bytes (its bytes stay on the volume until the prune after the commit). So
+/// the old tree stays where it is and `remove_versions` prunes it afterwards.
+/// That is also what makes the upgrade survive Windows refusing to rename a
+/// directory a half-stopped plugin still uses as its working directory, or still
+/// has files open in (#389).
+enum OldCopy {
+    /// A first install: there is no previous version.
+    Absent,
+    /// The previous version stays put; a failure only rewrites `current`.
+    InPlace(String),
+    /// The previous version gave up its name and waits for the rollback.
+    Aside { version: String, dir: PathBuf },
+    /// No room for both copies: the previous version was deleted up front.
+    Deleted,
+}
+
+impl OldCopy {
+    /// Decide what the commit does with the installed version. The tree is
+    /// moved aside only when the incoming version reuses its directory name.
+    fn plan(
+        plugin_dir: &Path,
+        installed: Option<&str>,
+        incoming: &str,
+    ) -> Result<Self, ProblemError> {
+        let Some(installed) = installed else {
+            return Ok(OldCopy::Absent);
+        };
+        if installed != incoming {
+            return Ok(OldCopy::InPlace(installed.to_string()));
+        }
+        let old_dir = plugin_dir.join(installed);
+        let dir = plugin_dir.join(format!(".backup-{}.{}", installed, std::process::id()));
+        if dir.exists() {
+            remove_locked(&dir).map_err(|error| {
+                Problem::Internal.error(format!("remove {}: {}", dir.display(), error))
+            })?;
+        }
+        retry_locked(|| fs::rename(&old_dir, &dir)).map_err(|error| {
+            Problem::Invalid.error(format!("backup {}: {}", old_dir.display(), error))
+        })?;
+        Ok(OldCopy::Aside {
+            version: installed.to_string(),
+            dir,
+        })
+    }
+
+    /// Undo the commit's effect on the installed version, after the new one has
+    /// been removed.
+    fn restore(&self, plugin_dir: &Path) -> Vec<String> {
+        match self {
+            OldCopy::InPlace(version) => write_current(plugin_dir, version)
+                .err()
+                .map(|error| error.detail().to_string())
+                .into_iter()
+                .collect(),
+            OldCopy::Aside { version, dir } => {
+                let target = plugin_dir.join(version);
+                if let Err(error) = retry_locked(|| fs::rename(dir, &target)) {
+                    return vec![format!("restore {}: {}", target.display(), error)];
+                }
+                write_current(plugin_dir, version)
+                    .err()
+                    .map(|error| error.detail().to_string())
+                    .into_iter()
+                    .collect()
+            }
+            OldCopy::Absent | OldCopy::Deleted => {
+                // Neither copy is usable now, so the plugin must not look
+                // installed: without `current` the scan drops it.
+                match fs::remove_file(plugin_dir.join("current")) {
+                    Ok(()) => Vec::new(),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+                    Err(error) => vec![format!("remove current: {}", error)],
+                }
+            }
+        }
+    }
+
+    /// Drop the copy the commit kept for the rollback once the commit won.
+    fn dispose(self, id: &str) {
+        let OldCopy::Aside { dir, .. } = self else {
+            return;
+        };
+        if let Err(error) = fs::remove_dir_all(&dir) {
+            warn!(
+                "plugin {}: installed, but cannot remove backup {}: {}",
+                id,
+                dir.display(),
+                error
+            );
+        }
+    }
+}
 
 #[allow(clippy::too_many_arguments)] // The strategy split already carries every install input.
 pub(super) fn install_replace(
@@ -16,9 +116,8 @@ pub(super) fn install_replace(
 ) -> Result<Service, ProblemError> {
     let old_version =
         current_version(paths, id).filter(|version| plugin_dir.join(version).is_dir());
-    let old_dir = old_version.as_ref().map(|version| plugin_dir.join(version));
-    let old_size = match &old_dir {
-        Some(path) => Some(directory_size(path)?),
+    let old_size = match &old_version {
+        Some(version) => Some(directory_size(&plugin_dir.join(version))?),
         None => None,
     };
     let new_size = package.unpacked_size();
@@ -28,29 +127,23 @@ pub(super) fn install_replace(
         return Err(out_of_space(package, free, old_size));
     }
 
-    let backup = if plan == ReplacePlan::Backup {
-        let old_dir = old_dir.as_ref().expect("backup implies an old version");
-        let old_version = old_version.as_ref().expect("backup implies an old version");
-        let backup = plugin_dir.join(format!(".backup-{}.{}", old_version, std::process::id()));
-        if backup.exists() {
-            fs::remove_dir_all(&backup).map_err(|error| {
-                Problem::Internal.error(format!("remove {}: {}", backup.display(), error))
+    let old = if plan == ReplacePlan::Reclaim {
+        // Not even room for both copies: the old bytes have to go before the
+        // new ones are written, which trades the rollback copy for space.
+        if let Some(version) = &old_version {
+            let dir = plugin_dir.join(version);
+            remove_locked(&dir).map_err(|error| {
+                Problem::Internal.error(format!("remove {}: {}", dir.display(), error))
             })?;
         }
-        fs::rename(old_dir, &backup).map_err(|error| {
-            Problem::Invalid.error(format!("backup {}: {}", old_dir.display(), error))
-        })?;
-        Some(backup)
+        remove_current(plugin_dir);
+        OldCopy::Deleted
     } else {
-        if plan == ReplacePlan::Reclaim {
-            if let Some(old_dir) = &old_dir {
-                fs::remove_dir_all(old_dir).map_err(|error| {
-                    Problem::Internal.error(format!("remove {}: {}", old_dir.display(), error))
-                })?;
-            }
-            let _ = fs::remove_file(plugin_dir.join("current"));
-        }
-        None
+        OldCopy::plan(
+            plugin_dir,
+            old_version.as_deref(),
+            &package.manifest.version,
+        )?
     };
 
     let snapshot = ConfigSnapshot::capture(plugin_dir);
@@ -71,16 +164,7 @@ pub(super) fn install_replace(
 
     match result {
         Ok(service) => {
-            if let Some(backup) = backup {
-                if let Err(error) = fs::remove_dir_all(&backup) {
-                    warn!(
-                        "plugin {}: installed, but cannot remove backup {}: {}",
-                        id,
-                        backup.display(),
-                        error
-                    );
-                }
-            }
+            old.dispose(id);
             if let Err(error) = remove_versions(plugin_dir, &[&package.manifest.version, "data"]) {
                 warn!(
                     "plugin {}: installed, but cannot prune old versions: {}",
@@ -106,27 +190,7 @@ pub(super) fn install_replace(
                 }
             }
             rollback.extend(snapshot.restore(plugin_dir));
-            if let (Some(backup), Some(old_dir), Some(old_version)) =
-                (&backup, &old_dir, &old_version)
-            {
-                match fs::rename(backup, old_dir) {
-                    Ok(()) => {
-                        if let Err(restore) = write_current(plugin_dir, old_version) {
-                            rollback.push(restore.detail().to_string());
-                        }
-                    }
-                    Err(restore) => {
-                        rollback.push(format!("restore {}: {}", old_dir.display(), restore));
-                    }
-                }
-            } else if backup.is_none() {
-                let current = plugin_dir.join("current");
-                if let Err(remove) = fs::remove_file(&current) {
-                    if remove.kind() != std::io::ErrorKind::NotFound {
-                        rollback.push(format!("remove {}: {}", current.display(), remove));
-                    }
-                }
-            }
+            rollback.extend(old.restore(plugin_dir));
             if rollback.is_empty() {
                 Err(error)
             } else {
@@ -154,20 +218,7 @@ pub(super) fn install_replace_staged(
     let manifest = staged.manifest.clone();
     let old_version =
         current_version(paths, id).filter(|version| plugin_dir.join(version).is_dir());
-    let old_dir = old_version.as_ref().map(|version| plugin_dir.join(version));
-    let backup = old_version
-        .as_ref()
-        .map(|version| plugin_dir.join(format!(".backup-{}.{}", version, std::process::id())));
-    if let (Some(old_dir), Some(backup)) = (&old_dir, &backup) {
-        if backup.exists() {
-            fs::remove_dir_all(backup).map_err(|error| {
-                Problem::Internal.error(format!("remove {}: {}", backup.display(), error))
-            })?;
-        }
-        fs::rename(old_dir, backup).map_err(|error| {
-            Problem::Invalid.error(format!("backup {}: {}", old_dir.display(), error))
-        })?;
-    }
+    let old = OldCopy::plan(plugin_dir, old_version.as_deref(), &manifest.version)?;
     let enabled_existed = plugin_dir.join("enabled").exists();
     let result = (|| {
         let (version_dir, enabled) = commit_staged(staged, plugin_dir, was_installed)?;
@@ -178,9 +229,7 @@ pub(super) fn install_replace_staged(
     })();
     match result {
         Ok(service) => {
-            if let Some(backup) = backup {
-                let _ = fs::remove_dir_all(backup);
-            }
+            old.dispose(id);
             let _ = remove_versions(plugin_dir, &[&manifest.version, "data"]);
             Ok(service)
         }
@@ -190,13 +239,97 @@ pub(super) fn install_replace_staged(
             if !enabled_existed {
                 let _ = fs::remove_file(plugin_dir.join("enabled"));
             }
-            if let (Some(backup), Some(old_dir), Some(old_version)) =
-                (&backup, &old_dir, &old_version)
-            {
-                let _ = fs::rename(backup, old_dir);
-                let _ = write_current(plugin_dir, old_version);
+            let rollback = old.restore(plugin_dir);
+            if !rollback.is_empty() {
+                warn!(
+                    "plugin {}: install failed, rollback incomplete: {}",
+                    id,
+                    rollback.join("; ")
+                );
             }
             Err(error)
         }
+    }
+}
+
+/// A plugin whose previous version is gone must not keep a `current` that names
+/// it; the scan would read a version directory that is not there.
+fn remove_current(plugin_dir: &Path) {
+    let _ = fs::remove_file(plugin_dir.join("current"));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_plugin_dir(name: &str) -> PathBuf {
+        let root = crate::platform::test_support::temp_dir().join(format!(
+            "svcd-old-copy-{}-{}",
+            name,
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("1.0.0")).expect("version dir");
+        root
+    }
+
+    #[test]
+    fn a_version_change_leaves_the_installed_tree_alone() {
+        let plugin_dir = temp_plugin_dir("in-place");
+        let old = OldCopy::plan(&plugin_dir, Some("1.0.0"), "1.1.0").expect("plan");
+        assert!(matches!(&old, OldCopy::InPlace(version) if version == "1.0.0"));
+        assert!(
+            plugin_dir.join("1.0.0").is_dir(),
+            "the old tree must keep its name"
+        );
+        assert!(
+            !fs::read_dir(&plugin_dir)
+                .expect("plugin dir")
+                .flatten()
+                .any(|entry| entry.file_name().to_string_lossy().starts_with(".backup-")),
+            "a version change parks nothing"
+        );
+
+        // Rolling back a version change only rewrites the marker.
+        fs::write(plugin_dir.join("current"), "1.1.0").expect("current");
+        assert!(old.restore(&plugin_dir).is_empty());
+        assert_eq!(
+            fs::read_to_string(plugin_dir.join("current")).expect("current"),
+            "1.0.0"
+        );
+    }
+
+    #[test]
+    fn a_reinstall_parks_the_installed_tree_under_its_own_name() {
+        let plugin_dir = temp_plugin_dir("same-version");
+        let old = OldCopy::plan(&plugin_dir, Some("1.0.0"), "1.0.0").expect("plan");
+        let OldCopy::Aside { version, dir } = &old else {
+            panic!("a reused version name needs the tree parked");
+        };
+        assert_eq!(version, "1.0.0");
+        assert!(!plugin_dir.join("1.0.0").exists());
+        assert!(dir.is_dir(), "the parked tree stays on disk");
+
+        fs::write(plugin_dir.join("current"), "1.0.0").expect("current");
+        assert!(old.restore(&plugin_dir).is_empty());
+        assert!(
+            plugin_dir.join("1.0.0").is_dir(),
+            "the rollback moved it back"
+        );
+        assert!(!dir.exists(), "the parked tree is gone after the rollback");
+    }
+
+    #[test]
+    fn a_first_install_has_nothing_to_restore() {
+        let plugin_dir = temp_plugin_dir("fresh");
+        let old = OldCopy::plan(&plugin_dir, None, "1.1.0").expect("plan");
+        assert!(matches!(old, OldCopy::Absent));
+        fs::write(plugin_dir.join("current"), "1.1.0").expect("current");
+        assert!(old.restore(&plugin_dir).is_empty());
+        assert!(
+            !plugin_dir.join("current").exists(),
+            "a failed first install leaves no current"
+        );
+        let _ = fs::remove_dir_all(&plugin_dir);
     }
 }

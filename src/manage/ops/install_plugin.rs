@@ -19,11 +19,13 @@ use crate::platform::paths::Paths;
 
 mod keep_old;
 mod replace;
+mod retry;
 mod root;
 mod space;
 
 use keep_old::{install_keep_old, install_keep_old_staged};
 use replace::{install_replace, install_replace_staged};
+use retry::remove_locked;
 use space::{directory_size, free_space, out_of_space};
 
 /// What an installed plugin currently occupies on disk, for the install
@@ -142,11 +144,9 @@ fn commit_staged(
         )));
     }
     let version_dir = plugin_dir.join(&staged.manifest.version);
-    if version_dir.exists() {
-        fs::remove_dir_all(&version_dir).map_err(|error| {
-            Problem::Internal.error(format!("remove {}: {}", version_dir.display(), error))
-        })?;
-    }
+    remove_locked(&version_dir).map_err(|error| {
+        Problem::Internal.error(format!("remove {}: {}", version_dir.display(), error))
+    })?;
     fs::rename(&staged.root, &version_dir).map_err(|error| {
         Problem::Internal.error(format!(
             "rename {} -> {}: {}",
@@ -420,11 +420,9 @@ fn write_version(
     }
 
     let version_dir = plugin_dir.join(&package.manifest.version);
-    if version_dir.exists() {
-        fs::remove_dir_all(&version_dir).map_err(|error| {
-            Problem::Internal.error(format!("remove {}: {}", version_dir.display(), error))
-        })?;
-    }
+    remove_locked(&version_dir).map_err(|error| {
+        Problem::Internal.error(format!("remove {}: {}", version_dir.display(), error))
+    })?;
     fs::rename(&temp, &version_dir).map_err(|error| {
         Problem::Internal.error(format!("rename {}: {}", version_dir.display(), error))
     })?;

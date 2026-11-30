@@ -202,7 +202,7 @@ JSON，`schema: 1`（唯一版本；旧线的 1/2/3 分级已合并，见 §1.8 
 
 - 版本目录 `<data>/plugins/<id>/<version>/` 保留包内布局；`<id>/current` 是版本号文本、`<id>/enabled` 是标记。
 - **keep-old**（显式 `--strategy keep-old`）：新版本目录并存 → fsync → rename → 切 `current`；运行中的进程不热切，下次 start 用新版本；保留一份旧版本，`prune` 清非 current 且非运行中的版本。
-- **replace**（默认，所有安装入口）：验签 + 校验清单（不落盘）→ 停服务 → 检查 plugin 目录空间：`free >= new` 则把旧版原地改名为 `.backup-<version>.<pid>` → 解包 → 写 `current` → 复制 config 模板；成功删备份，失败还原旧版与 `current`；`free < new` 但 `free + old >= new` 则删旧后装新（失败无回滚）；都不够则拒绝。空间按解包后体积计算。
+- **replace**（默认，所有安装入口）：验签 + 校验清单（不落盘）→ 停服务 → 检查 plugin 目录空间：`free >= new` 则旧版本目录原地不动、新版本写进自己的版本目录（版本号相同时才把旧目录改名为 `.backup-<version>.<pid>` 让出目录名）→ 解包 → 写 `current` → 复制 config 模板；成功后删备份并尽力清理旧版本目录（清不掉只告警），失败则删新版本、还原旧版与 `current`；`free < new` 但 `free + old >= new` 则删旧后装新（失败无回滚）；都不够则拒绝。移动/删除旧目录这类操作对「进程刚退出仍占用」做有界重试（约 0.75s）。空间按解包后体积计算。
 - 空间不足自动降级为 `replace`；`install -` 只在 `replace` 下允许；降级需 `--allow-downgrade`；运行中的版本永不删；卸载默认保留 config/state，`--purge` 才清（并删除服务/安装钩子日志）。
 - 所有安装入口默认 `replace`；`--strategy keep-old` 显式保留。Web 控制台不提供策略选择。
 
