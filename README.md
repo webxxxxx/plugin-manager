@@ -32,7 +32,7 @@
 | 构建 | 目标 | 体积 |
 | --- | --- | ---: |
 | 全功能（默认 features） | `x86_64-unknown-linux-musl` | **2,073,568 B ≈ 2.0 MiB** |
-| 全功能 + 桌面壳（`--features gui`，桌面归档） | `x86_64-pc-windows-msvc` | 4,316,160 B ≈ 4.1 MiB（桌面预算 30 MB；基线见 [ci/size-baseline.json](ci/size-baseline.json)） |
+| 全功能 + 桌面壳（`--features gui`，桌面归档） | `x86_64-pc-windows-msvc` | 4,327,424 B ≈ 4.1 MiB（桌面预算 30 MB；基线见 [ci/size-baseline.json](ci/size-baseline.json)） |
 | 小内存设备 lean（如路由器，`--no-default-features`） | `x86_64-unknown-linux-musl` | **1,616,928 B ≈ 1.5 MiB** |
 
 小内存设备（如路由器）的取舍说清楚：lean 构建没有 HTTP 面（也就没有网页控制台、插件 UI、MCP HTTP），只保留 CLI + 监督 + 契约线；要远程管理就装全功能版，2.0 MiB 对 16 MB 的 rootfs 也只占 12%。
