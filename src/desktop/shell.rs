@@ -146,7 +146,8 @@ pub(crate) fn run(
         }
     }
     let booting = base.is_err();
-    let main = match build_main(&event_loop, &proxy, &base, !started_with_plugin) {
+    let main_visible = !started_with_plugin;
+    let main = match build_main(&event_loop, &proxy, &base) {
         Ok(main) => main,
         Err(error) => {
             report_status(
@@ -159,6 +160,20 @@ pub(crate) fn run(
             return super::EXIT_FAILURE;
         }
     };
+    #[cfg(windows)]
+    {
+        let program = super::relaunch::svc_entry().ok();
+        let icon = super::assets::app_shortcut(&client.state_dir);
+        super::taskbar::apply_main(
+            &main.window,
+            "svcd 服务",
+            program.as_deref(),
+            icon.as_deref(),
+        );
+    }
+    if main_visible {
+        main.window.set_visible(true);
+    }
     // A failed discovery is not a deadline problem: the background start owns
     // the window until it reports back.
     let deadline = if started_with_plugin && !booting {
@@ -178,7 +193,7 @@ pub(crate) fn run(
         waiting_for_plugin: started_with_plugin,
         deadline,
         main: Some(main),
-        main_visible: !started_with_plugin,
+        main_visible,
         auto_hide_main: started_with_plugin,
         plugins: HashMap::new(),
         window_plugins: HashMap::new(),
@@ -454,7 +469,7 @@ impl Shell {
             let icon =
                 super::assets::shortcut_icon(&self.config, &target_id.id, &self.client.state_dir)
                     .or_else(|| super::icon::plugin_shortcut(&self.client.state_dir));
-            super::taskbar::apply(
+            super::taskbar::apply_plugin(
                 &window,
                 &target_id.id,
                 &target_id.name,
