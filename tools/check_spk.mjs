@@ -54,6 +54,8 @@ function selfTest() {
     ['capability', base({ capabilities: [{ name: 'start', inputSchema: {} }] }), 'reserved for the lifecycle tool'],
     ['outputSchema', base({ capabilities: [{ name: 'echo', inputSchema: {}, outputSchema: 1 }] }), 'bad outputSchema'],
     ['icon', base({ icons: { gif: 'payload/web/index.html' } }), 'unknown format'],
+    ['tray name', base({ tray: { name: '', command: 'svc ui' } }), 'bad tray.name'],
+    ['tray field', base({ tray: { name: 'x', command: 'svc ui', icon: 'x' } }), 'tray has unknown field'],
     ['ui entry', base({ ui: { type: 'web', entry: 'nope.html' } }), 'ui entry not in files'],
   ];
   const failures = [];
@@ -182,6 +184,23 @@ function manifestErrors(manifest, byName) {
       must(entry.data.subarray(0, magic.length).equals(magic), 'icons.' + key + ' is not a ' + key + ' file');
     }
     must(total <= 2 * 1024 * 1024, 'icons total larger than 2 MiB');
+  }
+  if (manifest.tray !== undefined) {
+    const tray = manifest.tray;
+    must(tray && typeof tray === 'object' && !Array.isArray(tray), 'tray must be an object');
+    if (tray && typeof tray === 'object' && !Array.isArray(tray)) {
+      for (const key of Object.keys(tray)) must(key === 'name' || key === 'command', 'tray has unknown field: ' + key);
+      must(
+        typeof tray.name === 'string' && tray.name.trim().length > 0 &&
+          Array.from(tray.name).length <= 64 && !/[\u0000-\u001f\u007f]/.test(tray.name),
+        'bad tray.name (non-empty, <=64 characters, no control characters)'
+      );
+      must(
+        typeof tray.command === 'string' && tray.command.trim().length > 0 &&
+          Array.from(tray.command).length <= 2048 && !tray.command.includes('\0'),
+        'bad tray.command (non-empty, <=2048 characters, no NUL)'
+      );
+    }
   }
   const capNames = new Set();
   for (const c of manifest.capabilities || []) {

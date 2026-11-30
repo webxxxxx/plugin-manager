@@ -23,6 +23,11 @@ pub(crate) enum Ipc {
     Shortcuts {
         plugins: Vec<IpcPlugin>,
     },
+    /// The page could not start or open the requested plugin. This is the
+    /// failure half of `Open` for `svc ui --plugin`.
+    OpenFailed {
+        message: String,
+    },
     Retry,
 }
 

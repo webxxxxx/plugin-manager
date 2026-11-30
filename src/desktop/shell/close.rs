@@ -1,0 +1,154 @@
+//! Window close policy and tray commands.
+
+use super::super::tray;
+use super::super::traycmd;
+use super::Shell;
+use crate::platform::settings::CloseAction;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PluginClose {
+    /// Window only; the tray entry (if any) stays.
+    Keep,
+    /// Window and tray entry; no tray entry means the same as `Keep`.
+    HideTray,
+    /// Window, tray entry and the plugin process.
+    HideTrayAndStop,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MainClose {
+    KeepClient,
+    ExitClient,
+    ExitClientAndStopDaemon,
+}
+
+fn plugin_close(action: CloseAction) -> PluginClose {
+    match action {
+        CloseAction::Tray => PluginClose::Keep,
+        CloseAction::Hide => PluginClose::HideTray,
+        CloseAction::Quit => PluginClose::HideTrayAndStop,
+    }
+}
+
+fn main_close(action: CloseAction) -> MainClose {
+    match action {
+        CloseAction::Tray => MainClose::KeepClient,
+        CloseAction::Hide => MainClose::ExitClient,
+        CloseAction::Quit => MainClose::ExitClientAndStopDaemon,
+    }
+}
+
+impl Shell {
+    pub(super) fn tray_visible(&self) -> bool {
+        self.tray.as_ref().is_some_and(tray::Tray::is_visible)
+    }
+
+    /// Apply `close_action` to the main window. Returns whether the client
+    /// should stay alive; a false result exits the event loop.
+    pub(super) fn close_main(&mut self) -> bool {
+        let has_surface = self.tray_visible() || !self.plugins.is_empty();
+        if !has_surface {
+            if self.close_action == CloseAction::Quit {
+                self.stop_daemon();
+            }
+            return false;
+        }
+        if let Some(main) = &self.main {
+            main.window.set_visible(false);
+        }
+        self.main_visible = false;
+        match main_close(self.close_action) {
+            MainClose::KeepClient => true,
+            MainClose::ExitClient => {
+                if let Some(tray) = &mut self.tray {
+                    tray.set_visible(false);
+                }
+                false
+            }
+            MainClose::ExitClientAndStopDaemon => {
+                if let Some(tray) = &mut self.tray {
+                    tray.set_visible(false);
+                }
+                self.stop_daemon();
+                false
+            }
+        }
+    }
+
+    /// The close-button half of the plugin window policy. `Quit` also stops
+    /// the plugin process; `Hide` only removes its tray item.
+    pub(super) fn closed_plugin(&mut self, id: &str) {
+        match plugin_close(self.close_action) {
+            PluginClose::Keep => {}
+            PluginClose::HideTray => {
+                if let Some(tray) = &mut self.tray {
+                    tray.hide_plugin(id);
+                }
+            }
+            PluginClose::HideTrayAndStop => {
+                if let Some(tray) = &mut self.tray {
+                    tray.hide_plugin(id);
+                }
+                self.stop_plugin(id);
+            }
+        }
+    }
+
+    fn stop_plugin(&self, id: &str) {
+        let control = self.config.paths.control_dir().to_path_buf();
+        let id = id.to_string();
+        std::thread::spawn(move || {
+            match crate::wire::control::channel::request(
+                &control,
+                "svc.stop",
+                serde_json::json!({ "id": id }),
+            ) {
+                Ok(response) if response.error.is_none() => {}
+                Ok(response) => {
+                    let message = response
+                        .error
+                        .map(|error| error.message)
+                        .unwrap_or_default();
+                    eprintln!("svc ui: cannot stop {id}: {message}");
+                }
+                Err(error) => eprintln!("svc ui: cannot stop {id}: {error}"),
+            }
+        });
+    }
+
+    fn stop_daemon(&self) {
+        if let Err(error) = super::super::bootstrap::shutdown_daemon() {
+            eprintln!("svc ui: cannot stop svcd: {error}");
+        }
+    }
+
+    pub(super) fn run_tray_command(&mut self, id: &str) {
+        let Some(plugin) = self.tray_plugins.iter().find(|plugin| plugin.id == id) else {
+            return;
+        };
+        if let Err(error) = traycmd::run(plugin) {
+            self.toast(&error);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn close_actions_map_to_the_three_documented_effects() {
+        assert_eq!(plugin_close(CloseAction::Tray), PluginClose::Keep);
+        assert_eq!(plugin_close(CloseAction::Hide), PluginClose::HideTray);
+        assert_eq!(
+            plugin_close(CloseAction::Quit),
+            PluginClose::HideTrayAndStop
+        );
+        assert_eq!(main_close(CloseAction::Tray), MainClose::KeepClient);
+        assert_eq!(main_close(CloseAction::Hide), MainClose::ExitClient);
+        assert_eq!(
+            main_close(CloseAction::Quit),
+            MainClose::ExitClientAndStopDaemon
+        );
+    }
+}

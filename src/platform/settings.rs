@@ -167,6 +167,9 @@ pub struct Settings {
     /// the smallest root with room, which is what it did before the switch
     /// existed. Unset counts as on: the console offers the choice.
     pub manual_install_root: Option<bool>,
+    /// What closing a desktop window does. The client reads this at startup;
+    /// the daemon only parses and documents it. Default is `tray` (option 1).
+    pub close_action: Option<CloseAction>,
 }
 
 impl Settings {
@@ -194,8 +197,11 @@ impl Settings {
     }
 }
 
+mod close_action;
 mod env;
 mod values;
+
+pub use close_action::CloseAction;
 
 // Re-exported for the two readers that need it directly: the config tests and
 // the settings face (`face/api/settings.rs`, http only). Without the http
@@ -324,6 +330,20 @@ pub fn parse(text: &str, base: &Path) -> Result<Settings, String> {
             "manual_install_root" => {
                 settings.manual_install_root = Some(parse_bool(value).ok_or_else(|| {
                     format!("line {}: manual_install_root must be on or off", index)
+                })?)
+            }
+            "close_action" => {
+                settings.close_action = Some(CloseAction::parse(value).ok_or_else(|| {
+                    let names: Vec<&str> = CloseAction::ALL
+                        .iter()
+                        .map(|action| action.as_str())
+                        .collect();
+                    format!(
+                        "line {}: invalid close_action {:?} ({} | 1 | 2 | 3)",
+                        index + 1,
+                        value,
+                        names.join("|")
+                    )
                 })?)
             }
             "allow_insecure_install" => {
@@ -896,6 +916,24 @@ mod tests {
         assert_eq!(settings.control_timeout_secs, Some(30));
         assert_eq!(settings.default_timeout_ms, Some(45_000));
         assert_eq!(settings.max_timeout_ms, Some(450_000));
+    }
+
+    #[test]
+    fn close_action_accepts_names_and_the_documented_numbers() {
+        for (value, expected) in [
+            ("tray", CloseAction::Tray),
+            ("1", CloseAction::Tray),
+            ("hide", CloseAction::Hide),
+            ("2", CloseAction::Hide),
+            ("quit", CloseAction::Quit),
+            ("3", CloseAction::Quit),
+        ] {
+            let settings =
+                parse(&format!("close_action = {value}\n"), Path::new("/etc/svcd")).expect("parse");
+            assert_eq!(settings.close_action, Some(expected), "{value}");
+        }
+        let error = parse("close_action = nope\n", Path::new("/etc/svcd")).expect_err("invalid");
+        assert!(error.contains("tray|hide|quit"), "{error}");
     }
 
     #[test]

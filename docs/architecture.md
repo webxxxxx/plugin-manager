@@ -263,12 +263,18 @@ src/
   desktop/                    L5 对外面：`svc ui` 桌面客户端（`gui` feature）
     mod.rs                      `svc ui` 参数 → 分离客户端 / 打开窗口 / 快捷方式命令
     args.rs                     `--plugin`、`shortcut add|remove|list` 的语法
-    relaunch.rs                 把 GUI 客户端分离到后台，命令行立即返回
+    relaunch.rs                 把 GUI 客户端分离到后台，等待启动状态后返回
     shell.rs                    wry/tao 主窗口、插件窗口、托盘、单实例事件循环
+    shell/boot.rs               daemon 启动 worker、BaseReady 与启动状态
+    shell/close.rs              关窗策略、插件停止与托盘命令
     bootstrap.rs                daemon 未运行时异步执行 `svcd start` 并等待 loopback
+    status.rs                  父/子进程的一次性启动状态文件
+    plugins.rs                  从已安装 manifest 读托盘菜单
+    traycmd.rs                  托盘菜单命令的执行器
+    assets.rs                   manifest `icons` 的本地路径与 RGBA 解码
     watch.rs                    轮询控制通道，插件停止后关闭它的窗口
     instance.rs                 每用户单实例：instance.lock + 私有状态文件 + loopback 转发
-    shortcut.rs                 Windows `.lnk` / Linux `.desktop` / macOS `.app` + 索引
+    shortcut.rs                 Windows `.lnk` / Linux `.desktop` / macOS `.app` + 索引与图标
     base.rs  http.rs            daemon 端口发现与唯一的 loopback GET
     window.rs  native.rs        主/插件窗口构建、控制台隐藏、外部链接
     tray.rs  ipc.rs             托盘菜单枚举、主窗口 IPC 信封
@@ -277,6 +283,7 @@ src/
   platform/                   L0 平台：宿主资源与 OS 能力
     mod.rs
     paths.rs  config.rs  config_file.rs  log.rs  compat.rs
+    settings/  env.rs  values.rs  close_action.rs  配置键解析与环境覆盖
     locations.rs  插件位置索引（ADR-0030：多根下每个插件在哪个根上）
     host/  proc.rs  threads.rs  wake.rs  zerocopy.rs  notify.rs  signal.rs
     storage/  meta.rs  path.rs  upload.rs  part.rs  gc.rs    内容寻址存储（原 blob）
@@ -319,7 +326,7 @@ src/
 2. **同层领域模块之间只许「查」与「共享定义」，不许「替对方做」。** 监督可以读目录里有没有这个服务，不能替 manage 执行安装。
 3. **L4 不认识 L3 的领域概念；L5 不拥有连接。**
 4. **`platform` 可以持有技术资源及其回收，但不许出现领域概念；`kernel` 不许出现进程、socket、文件。**
-5. **客户端例外（`desktop`）**：`desktop` 是 L5 的桌面客户端入口，不服务外部请求；它只为「每用户一个 `svc ui`」持有一个 loopback 单实例监听、私有 state 与窗口资源，退出时释放。daemon 未运行时它可以通过安装目录里的 `svcd start` **拉起** daemon，但只发起启动、不接管其生命周期（daemon 仍是独立进程，客户端退出不影响它）。它不是服务器面，不改变前四条；除它之外 L5 仍不拥有连接。
+5. **客户端例外（`desktop`）**：`desktop` 是 L5 的桌面客户端入口，不服务外部请求；它只为「每用户一个 `svc ui`」持有一个 loopback 单实例监听、私有 state 与窗口资源，退出时释放。daemon 未运行时它可以通过安装目录里的 `svcd start` **拉起** daemon；`close_action = quit` 时主窗口关闭会请求 `svcd shutdown`。它只发起启动/停止请求、不接管 daemon 生命周期（daemon 仍是独立进程）。它不是服务器面，不改变前四条；除它之外 L5 仍不拥有连接。
 
 前四条由 `dep-lint` 守着（0 违规）；第 5 条是 `desktop` 客户端例外，见上，属于人工边界。下表记最近抓到的真实反例，用来证明规则不是空话：**修好一行就把它翻成「已修于 #N」**，表里可以全是已修。新反例只在实现或评审里自然碰到时补一行，不为填表去找。修过的几类重复已接成 `dep-lint` 的 V7「单点组装」：同一份组合在第二个函数里再拼一遍就红。
 

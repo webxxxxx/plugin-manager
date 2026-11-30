@@ -171,6 +171,7 @@ pub fn validate_manifest(manifest: &Manifest) -> Result<(), ProblemError> {
     }
     check_manifest_paths(manifest)?;
     check_icons(manifest)?;
+    check_tray(manifest)?;
     check_hooks(manifest)?;
     check_lifecycle(manifest)?;
     check_remain_after_exit(manifest, ready)?;
@@ -223,6 +224,34 @@ fn check_schema(manifest: &Manifest) -> Result<(), ProblemError> {
 /// Package icons: `icons` names one payload file per format. The size ceilings
 /// keep a package from smuggling a 100 MiB bitmap through the icon field; the
 /// bytes themselves are magic-checked where the payload is available.
+/// A tray entry is display text plus a shell command. Keep both bounded and
+/// free of control characters; the desktop client shows the name verbatim and
+/// never interprets it as markup.
+fn check_tray(manifest: &Manifest) -> Result<(), ProblemError> {
+    let Some(tray) = &manifest.tray else {
+        return Ok(());
+    };
+    if tray.name.trim().is_empty() {
+        return Err(Problem::Invalid.error("tray.name must not be empty"));
+    }
+    if tray.name.chars().count() > 64 {
+        return Err(Problem::Invalid.error("tray.name is longer than 64 characters"));
+    }
+    if tray.name.chars().any(char::is_control) {
+        return Err(Problem::Invalid.error("tray.name must not contain control characters"));
+    }
+    if tray.command.trim().is_empty() {
+        return Err(Problem::Invalid.error("tray.command must not be empty"));
+    }
+    if tray.command.chars().count() > 2048 {
+        return Err(Problem::Invalid.error("tray.command is longer than 2048 characters"));
+    }
+    if tray.command.contains('\0') {
+        return Err(Problem::Invalid.error("tray.command must not contain NUL"));
+    }
+    Ok(())
+}
+
 fn check_icons(manifest: &Manifest) -> Result<(), ProblemError> {
     let Some(icons) = &manifest.icons else {
         return Ok(());
@@ -665,6 +694,49 @@ mod tests {
         let parsed = manifest_with(same_file).expect("manifest parses");
         let error = validate_manifest(&parsed).expect_err("schema equals config");
         assert!(error.to_string().contains("separate file"), "{error}");
+    }
+
+    #[test]
+    fn a_tray_entry_carries_a_name_and_a_command() {
+        let parsed = manifest_with(json!({
+            "tray": {"name": "打开面板", "command": "svc ui --plugin demo"}
+        }))
+        .expect("tray parses");
+        let tray = parsed.tray.as_ref().expect("tray");
+        assert_eq!(tray.name, "打开面板");
+        assert_eq!(tray.command, "svc ui --plugin demo");
+        validate_manifest(&parsed).expect("valid tray");
+    }
+
+    #[test]
+    fn a_tray_entry_rejects_empty_or_unbounded_fields() {
+        for (tray, expected) in [
+            (
+                json!({"name": " ", "command": "svc ui"}),
+                "name must not be empty",
+            ),
+            (
+                json!({"name": "x", "command": " "}),
+                "command must not be empty",
+            ),
+            (
+                json!({"name": "x".repeat(65), "command": "svc ui"}),
+                "longer than 64",
+            ),
+            (
+                json!({"name": "x", "command": "a".repeat(2049)}),
+                "longer than 2048",
+            ),
+        ] {
+            let parsed = manifest_with(json!({"tray": tray})).expect("manifest parses");
+            let error = validate_manifest(&parsed).expect_err("invalid tray");
+            assert!(error.to_string().contains(expected), "{error}");
+        }
+        let unknown = manifest_with(json!({
+            "tray": {"name": "x", "command": "y", "icon": "z"}
+        }))
+        .expect_err("unknown tray field");
+        assert!(unknown.to_string().contains("unknown field"), "{unknown}");
     }
 
     #[test]

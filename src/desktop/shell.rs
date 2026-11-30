@@ -18,16 +18,21 @@ use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy, EventLoopWi
 use tao::window::{WindowBuilder, WindowId};
 
 use super::base::Base;
-use super::bootstrap;
 use super::instance::{self, Request as InstanceRequest};
 use super::ipc::{Ipc, IpcPlugin};
 use super::native;
 use super::page;
 use super::paths::ClientPaths;
+use super::plugins::{self, TrayPlugin};
 use super::shortcut::{self, Target};
+use super::status::{self, Report};
 use super::tray;
 use super::watch::Watch;
 use super::window::{build_main, build_plugin_webview, MainWindow, PluginWindow};
+use crate::platform::settings::CloseAction;
+
+mod boot;
+mod close;
 
 /// How long `--plugin <id>` may wait for the console page before the fallback
 /// page is shown with whatever discovery can report. A WebView that never
@@ -55,7 +60,9 @@ struct Shell {
     daemon_page: bool,
     page_ready: bool,
     pending_plugin: Option<String>,
-    shortcut_pending: bool,
+    /// `--plugin` has not produced its window yet; readiness is reported when
+    /// that window opens, not when the list page loads.
+    waiting_for_plugin: bool,
     deadline: Option<Instant>,
     main: Option<MainWindow>,
     main_visible: bool,
@@ -64,10 +71,13 @@ struct Shell {
     auto_hide_main: bool,
     plugins: HashMap<String, PluginWindow>,
     window_plugins: HashMap<WindowId, String>,
-    tray: Option<tray_icon::TrayIcon>,
+    tray: Option<tray::Tray>,
+    tray_plugins: Vec<TrayPlugin>,
+    close_action: CloseAction,
     proxy: EventLoopProxy<UserEvent>,
     instance: Option<instance::Guard>,
     watch: Option<Watch>,
+    status: Option<status::Channel>,
 }
 
 pub(crate) fn run(
@@ -75,6 +85,7 @@ pub(crate) fn run(
     config: crate::platform::config::Config,
     client: ClientPaths,
     plugin: Option<String>,
+    status: Option<status::Channel>,
 ) -> i32 {
     native::hide_console_if_own();
     let request = match &plugin {
@@ -82,8 +93,17 @@ pub(crate) fn run(
         None => InstanceRequest::Show,
     };
     let lock = match instance::claim(&request, &client.state_dir) {
-        instance::Claim::Forwarded => return super::EXIT_OK,
+        instance::Claim::Forwarded => {
+            report_status(&status, Report::Forwarded);
+            return super::EXIT_OK;
+        }
         instance::Claim::Busy(message) => {
+            report_status(
+                &status,
+                Report::Error {
+                    message: message.clone(),
+                },
+            );
             eprintln!("svc ui: {message}");
             return super::EXIT_FAILURE;
         }
@@ -102,11 +122,19 @@ pub(crate) fn run(
         Err(error) => {
             // Running without the lock would let the next launch become a
             // second owner; fail closed instead.
+            report_status(
+                &status,
+                Report::Error {
+                    message: format!("cannot start the client instance: {error}"),
+                },
+            );
             eprintln!("svc ui: cannot start the client instance: {error}");
             return super::EXIT_FAILURE;
         }
     };
-    let tray = tray::build(proxy.clone());
+    let close_action = config.settings.close_action.unwrap_or(CloseAction::Tray);
+    let tray_plugins = plugins::tray_plugins(&config);
+    let tray = tray::build(proxy.clone(), &tray_plugins);
     let started_with_plugin = plugin.is_some();
     let booting = base.is_err();
     // Keep the list visible until the plugin window actually opens: in LAN
@@ -115,6 +143,12 @@ pub(crate) fn run(
     let main = match build_main(&event_loop, &proxy, &base, true) {
         Ok(main) => main,
         Err(error) => {
+            report_status(
+                &status,
+                Report::Error {
+                    message: error.clone(),
+                },
+            );
             eprintln!("svc ui: {error}");
             return super::EXIT_FAILURE;
         }
@@ -135,7 +169,7 @@ pub(crate) fn run(
         daemon_page: !booting,
         page_ready: false,
         pending_plugin: plugin,
-        shortcut_pending: false,
+        waiting_for_plugin: started_with_plugin,
         deadline,
         main: Some(main),
         main_visible: true,
@@ -143,9 +177,12 @@ pub(crate) fn run(
         plugins: HashMap::new(),
         window_plugins: HashMap::new(),
         tray,
+        tray_plugins,
+        close_action,
         proxy,
         instance: Some(instance),
         watch: None,
+        status,
     };
     if booting {
         shell.begin_boot();
@@ -167,15 +204,16 @@ pub(crate) fn run(
                         shell.cleanup();
                         *control_flow = ControlFlow::Exit;
                     }
-                } else if shell.remove_plugin_window(window_id)
-                    && should_exit(
-                        shell.tray.is_some(),
+                } else if let Some(id) = shell.remove_plugin_window(window_id) {
+                    shell.closed_plugin(&id);
+                    if should_exit(
+                        shell.tray_visible(),
                         shell.plugins.len(),
                         shell.main_visible,
-                    )
-                {
-                    shell.cleanup();
-                    *control_flow = ControlFlow::Exit;
+                    ) {
+                        shell.cleanup();
+                        *control_flow = ControlFlow::Exit;
+                    }
                 }
             }
             Event::UserEvent(UserEvent::Menu(action)) => match action {
@@ -184,15 +222,13 @@ pub(crate) fn run(
                     *control_flow = ControlFlow::Exit;
                     return;
                 }
-                tray::Action::Show => shell.show_main(),
-                tray::Action::Shortcuts => {
-                    shell.show_main();
-                    if shell.page_ready && shell.daemon_page {
-                        shell.evaluate_main("window.svcdShortcutAll()");
-                    } else {
-                        shell.shortcut_pending = true;
+                tray::Action::Show => {
+                    if let Some(tray) = &mut shell.tray {
+                        tray.set_visible(true);
                     }
+                    shell.show_main();
                 }
+                tray::Action::Plugin(id) => shell.run_tray_command(&id),
             },
             Event::UserEvent(UserEvent::Ipc(ipc)) => shell.ipc(ipc, target),
             Event::UserEvent(UserEvent::Instance(request)) => match request {
@@ -215,6 +251,12 @@ pub(crate) fn run(
     })
 }
 
+fn report_status(channel: &Option<status::Channel>, report: Report) {
+    if let Some(channel) = channel {
+        channel.send(&report);
+    }
+}
+
 impl Shell {
     fn expired(&self) -> bool {
         self.deadline
@@ -229,73 +271,22 @@ impl Shell {
         }
     }
 
-    /// Start `svcd` without blocking the event loop. The worker sends exactly
-    /// one `BaseReady`; the window stays on the embedded loading page until it
-    /// arrives.
-    fn begin_boot(&mut self) {
-        if self.boot_started {
-            return;
-        }
-        self.booting = true;
-        self.boot_started = true;
-        let config = self.config.clone();
-        let proxy = self.proxy.clone();
-        std::thread::spawn(move || {
-            let result = bootstrap::start_and_wait(&config);
-            if let Err(error) = &result {
-                eprintln!("svc ui: cannot start svcd: {error}");
-            }
-            let _ = proxy.send_event(UserEvent::BaseReady(result));
-        });
-    }
-
-    fn base_ready(&mut self, result: Result<Base, String>) {
-        self.booting = false;
-        self.boot_started = false;
-        match result {
-            Ok(base) => {
-                self.base = Ok(base);
-                self.daemon_page = true;
-                self.page_ready = false;
-                self.navigate(&base.page_url());
-                if self.pending_plugin.is_some() {
-                    self.deadline = Some(Instant::now() + STARTUP_GRACE);
-                }
-            }
-            Err(error) => {
-                self.base = Err(error.clone());
-                self.daemon_page = false;
-                self.page_ready = true;
-                let html = page::unreachable(&error, None);
-                self.load_html(&html);
-                self.show_main();
-            }
-        }
-    }
-
-    fn navigate(&mut self, url: &str) {
-        if let Some(main) = &self.main {
-            if let Err(error) = main.webview.load_url(url) {
-                eprintln!("svc ui: cannot load {url}: {error}");
-            }
-        }
-    }
-
-    fn load_html(&mut self, html: &str) {
-        if let Some(main) = &self.main {
-            if let Err(error) = main.webview.load_html(html) {
-                eprintln!("svc ui: cannot show the fallback page: {error}");
-            }
-        }
-    }
-
     fn on_deadline(&mut self) {
         self.deadline = None;
-        if self.page_ready || self.booting {
+        if self.booting {
+            return;
+        }
+        if self.waiting_for_plugin {
+            self.waiting_for_plugin = false;
+            self.fail_status("插件窗口在 30 秒内没有打开");
+            return;
+        }
+        if self.page_ready {
             return;
         }
         // A main window whose page never loaded is a dead end: replace the
         // blank view with the retry page and show it.
+        self.fail_status("桌面页面在 30 秒内没有加载完成");
         if let Some(main) = &self.main {
             let attempted = self.base.as_ref().ok().map(|base| base.page_url());
             let html = page::unreachable("桌面页面在 30 秒内没有加载完成", attempted.as_deref());
@@ -315,6 +306,9 @@ impl Shell {
     }
 
     fn show_main(&mut self) {
+        if let Some(tray) = &mut self.tray {
+            tray.set_visible(true);
+        }
         if let Some(main) = &self.main {
             main.window.set_visible(true);
             main.window.set_focus();
@@ -322,27 +316,10 @@ impl Shell {
         }
     }
 
-    /// Closing the list window keeps the client alive while a tray or another
-    /// plugin window can still bring it back. Without either, it is the last
-    /// window and the client exits.
-    fn close_main(&mut self) -> bool {
-        if self.tray.is_some() || !self.plugins.is_empty() {
-            if let Some(main) = &self.main {
-                main.window.set_visible(false);
-            }
-            self.main_visible = false;
-            true
-        } else {
-            false
-        }
-    }
-
-    fn remove_plugin_window(&mut self, window_id: WindowId) -> bool {
-        let Some(id) = self.window_plugins.remove(&window_id) else {
-            return false;
-        };
+    fn remove_plugin_window(&mut self, window_id: WindowId) -> Option<String> {
+        let id = self.window_plugins.remove(&window_id)?;
         self.plugins.remove(&id);
-        true
+        Some(id)
     }
 
     fn page_loaded(&mut self) {
@@ -359,9 +336,8 @@ impl Shell {
         if let Some(id) = self.pending_plugin.take() {
             self.open_from_page(&id);
         }
-        if self.shortcut_pending {
-            self.shortcut_pending = false;
-            self.evaluate_main("window.svcdShortcutAll()");
+        if !self.waiting_for_plugin {
+            self.finish_status(Report::Ready);
         }
     }
 
@@ -382,6 +358,7 @@ impl Shell {
             Ipc::Open { id, url, title } => self.open_ipc(&id, &url, title.as_deref(), target),
             Ipc::Shortcut { id, name } => self.shortcut_one(&id, name.as_deref()),
             Ipc::Shortcuts { plugins } => self.shortcuts_many(&plugins),
+            Ipc::OpenFailed { message } => self.fail_status(&message),
         }
     }
 
@@ -393,10 +370,12 @@ impl Shell {
         target: &EventLoopWindowTarget<UserEvent>,
     ) {
         if !crate::kernel::registry::valid_id(id) || !valid_plugin_url(url) {
+            self.fail_status("插件窗口地址无效");
             self.open_result(false, "插件窗口地址无效");
             return;
         }
         let Ok(base) = &self.base else {
+            self.fail_status("svcd 不可达");
             self.open_result(false, "svcd 不可达");
             return;
         };
@@ -404,7 +383,10 @@ impl Shell {
         self.deadline = None;
         match self.open_plugin(target, Target::new(id, title), &base.url(url)) {
             Ok(()) => self.open_result(true, ""),
-            Err(error) => self.open_result(false, &error),
+            Err(error) => {
+                self.fail_status(&error);
+                self.open_result(false, &error);
+            }
         }
     }
 
@@ -427,13 +409,25 @@ impl Shell {
                 .webview
                 .load_url(url)
                 .map_err(|error| format!("cannot reload plugin page: {error}"))?;
+            if let Some(tray) = &mut self.tray {
+                tray.set_visible(true);
+                tray.show_plugin(&target_id.id);
+            }
             self.hide_main_after_plugin();
+            if self.waiting_for_plugin {
+                self.waiting_for_plugin = false;
+                self.finish_status(Report::Ready);
+            }
             return Ok(());
         }
-        let window = WindowBuilder::new()
+        let mut builder = WindowBuilder::new()
             .with_title(&target_id.name)
             .with_inner_size(LogicalSize::new(1120.0, 760.0))
-            .with_min_inner_size(LogicalSize::new(720.0, 480.0))
+            .with_min_inner_size(LogicalSize::new(720.0, 480.0));
+        if let Some(icon) = super::assets::window_icon(&self.config, &target_id.id) {
+            builder = builder.with_window_icon(Some(icon));
+        }
+        let window = builder
             .build(target)
             .map_err(|error| format!("cannot create plugin window: {error}"))?;
         let webview = build_plugin_webview(url, self.proxy.clone(), &window)?;
@@ -441,8 +435,16 @@ impl Shell {
         self.window_plugins.insert(window_id, target_id.id.clone());
         self.plugins
             .insert(target_id.id.clone(), PluginWindow { window, webview });
+        if let Some(tray) = &mut self.tray {
+            tray.set_visible(true);
+            tray.show_plugin(&target_id.id);
+        }
         self.ensure_watch();
         self.hide_main_after_plugin();
+        if self.waiting_for_plugin {
+            self.waiting_for_plugin = false;
+            self.finish_status(Report::Ready);
+        }
         Ok(())
     }
 
@@ -466,6 +468,9 @@ impl Shell {
             .cloned()
             .collect();
         for id in closing {
+            if let Some(tray) = &mut self.tray {
+                tray.hide_plugin(&id);
+            }
             self.close_plugin(&id);
         }
     }
@@ -518,7 +523,8 @@ impl Shell {
             return;
         }
         let target = Target::new(id, name);
-        match shortcut::create(&target, &self.client) {
+        let icon = shortcut::icon_for(&self.config, id);
+        match shortcut::create(&target, &self.client, icon.as_deref()) {
             Ok(path) => self.shortcut_result(true, &format!("已创建 {}", path.display())),
             Err(error) => self.shortcut_result(false, &error),
         }
@@ -537,7 +543,8 @@ impl Shell {
                 continue;
             }
             let target = Target::new(plugin.id.clone(), plugin.name.as_deref());
-            match shortcut::create(&target, &self.client) {
+            let icon = shortcut::icon_for(&self.config, &plugin.id);
+            match shortcut::create(&target, &self.client, icon.as_deref()) {
                 Ok(_) => created += 1,
                 Err(error) => {
                     eprintln!("svc ui: shortcut {}: {error}", plugin.id);

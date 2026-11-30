@@ -79,6 +79,10 @@ pub struct Manifest {
     /// (`png` / `ico` / `icns` / `svg`).
     #[serde(default)]
     pub icons: Option<Icons>,
+    /// One system-tray item the desktop client shows for this plugin.
+    /// Optional: a plugin without it has no tray entry.
+    #[serde(default)]
+    pub tray: Option<Tray>,
     #[serde(default)]
     pub files: Vec<FileEntry>,
     pub hooks: Option<Hooks>,
@@ -214,6 +218,17 @@ impl Icons {
         .into_iter()
         .filter_map(|(format, path)| path.map(|path| (format, path)))
     }
+}
+
+/// A plugin's tray entry: the label the user sees and the command the desktop
+/// client runs when it is clicked. The command is a shell command line, run
+/// from the installed version directory, so it can start a plugin UI or a
+/// background helper without the core knowing either shape.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Tray {
+    pub name: String,
+    pub command: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
