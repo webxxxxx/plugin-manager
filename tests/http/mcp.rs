@@ -229,6 +229,61 @@ fn http_mcp_stream_reports_an_unreachable_channel_as_an_sse_error() {
     }
 }
 
+/// One modern MCP request with the mirrored headers the transport requires.
+fn mcp_post(address: &str, method: &str, name: Option<&str>, params: Value) -> Value {
+    let mut params = params;
+    params["_meta"] = json!({
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientCapabilities": {}
+    });
+    let body = serde_json::to_vec(&json!({
+        "jsonrpc": "2.0",
+        "id": 21,
+        "method": method,
+        "params": params
+    }))
+    .expect("body");
+    let mut headers = vec![
+        ("Authorization", format!("Bearer {}", TEST_PASSWORD)),
+        ("Accept", "application/json".to_string()),
+        ("MCP-Protocol-Version", "2026-07-28".to_string()),
+        ("Mcp-Method", method.to_string()),
+    ];
+    if let Some(name) = name {
+        headers.push(("Mcp-Name", name.to_string()));
+    }
+    let headers: Vec<(&str, &str)> = headers
+        .iter()
+        .map(|(name, value)| (*name, value.as_str()))
+        .collect();
+    let response = raw_request_with(address, "POST", "/mcp", "application/json", &body, &headers);
+    assert_eq!(
+        response.status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&response.body)
+    );
+    json_body(&response)
+}
+
+/// `tools/call` with the name mirrored into `Mcp-Name`.
+fn mcp_call(address: &str, name: &str, arguments: Value) -> Value {
+    mcp_post(
+        address,
+        "tools/call",
+        Some(name),
+        json!({ "name": name, "arguments": arguments }),
+    )
+}
+
+/// The JSON payload inside a successful or failed tool result.
+fn tool_payload(response: &Value) -> Value {
+    let text = response["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no tool result text: {response}"));
+    serde_json::from_str(text).unwrap_or_else(|error| panic!("{error}: {text}"))
+}
+
 /// The daemon's management table rides in `tools/list`, and a management call
 /// is translated at the MCP face to its control method — the same code path
 /// the CLI uses, so the payload is identical (#420).
@@ -238,60 +293,9 @@ fn http_mcp_lists_and_calls_the_daemon_management_tools() {
     set_password(&sandbox, TEST_PASSWORD);
 
     let mcp = |method: &str, name: Option<&str>, params: Value| -> Value {
-        let mut params = params;
-        params["_meta"] = json!({
-            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-            "io.modelcontextprotocol/clientCapabilities": {}
-        });
-        let body = serde_json::to_vec(&json!({
-            "jsonrpc": "2.0",
-            "id": 21,
-            "method": method,
-            "params": params
-        }))
-        .expect("body");
-        let mut headers = vec![
-            ("Authorization", format!("Bearer {}", TEST_PASSWORD)),
-            ("Accept", "application/json".to_string()),
-            ("MCP-Protocol-Version", "2026-07-28".to_string()),
-            ("Mcp-Method", method.to_string()),
-        ];
-        if let Some(name) = name {
-            headers.push(("Mcp-Name", name.to_string()));
-        }
-        let headers: Vec<(&str, &str)> = headers
-            .iter()
-            .map(|(name, value)| (*name, value.as_str()))
-            .collect();
-        let response = raw_request_with(
-            &address,
-            "POST",
-            "/mcp",
-            "application/json",
-            &body,
-            &headers,
-        );
-        assert_eq!(
-            response.status,
-            200,
-            "{}",
-            String::from_utf8_lossy(&response.body)
-        );
-        json_body(&response)
+        mcp_post(&address, method, name, params)
     };
-    let tool_call = |name: &str, arguments: Value| -> Value {
-        mcp(
-            "tools/call",
-            Some(name),
-            json!({"name": name, "arguments": arguments}),
-        )
-    };
-    let tool_payload = |response: &Value| -> Value {
-        let text = response["result"]["content"][0]["text"]
-            .as_str()
-            .unwrap_or_else(|| panic!("no tool result text: {response}"));
-        serde_json::from_str(text).unwrap_or_else(|error| panic!("{error}: {text}"))
-    };
+    let tool_call = |name: &str, arguments: Value| -> Value { mcp_call(&address, name, arguments) };
 
     let listed = mcp("tools/list", None, json!({}));
     let names: Vec<&str> = listed["result"]["tools"]
@@ -340,4 +344,60 @@ fn http_mcp_lists_and_calls_the_daemon_management_tools() {
     let logs = tool_call("svcd.logs", json!({"lines": 5}));
     assert_eq!(logs["result"]["isError"], false, "{logs}");
     assert!(tool_payload(&logs)["text"].is_string(), "{logs}");
+}
+
+/// The plugin-only management verbs are part of the same `svcd.*` table and
+/// run through the manage layer, so the payload is the one the CLI prints
+/// (#425).
+#[test]
+fn http_mcp_calls_the_plugin_management_tools() {
+    let (sandbox, address) = daemon_with_web_event_plugin_conf(75, "");
+    set_password(&sandbox, TEST_PASSWORD);
+
+    let located = mcp_call(&address, "svcd.where", json!({"id": "demo"}));
+    let payload = tool_payload(&located);
+    assert_eq!(payload["installed"], true, "{payload}");
+    assert_eq!(payload["available"], true, "{payload}");
+
+    let written = mcp_call(
+        &address,
+        "svcd.config_write",
+        json!({"id": "demo", "text": "x=1\n"}),
+    );
+    assert_eq!(written["result"]["isError"], false, "{written}");
+
+    let config = mcp_call(&address, "svcd.config", json!({"id": "demo"}));
+    assert_eq!(tool_payload(&config)["text"], "x=1\n", "{config}");
+
+    // The package the sandbox installed is reproducible from the same key, so
+    // verify can run against a real signed .spk.
+    let package = web_event_plugin_bundle(&SigningKey::from_bytes(&[75; 32]), "demo");
+    let spk = sandbox.config.join("demo.spk");
+    fs::write(&spk, &package).expect("write package");
+    let verified = mcp_call(
+        &address,
+        "svcd.verify",
+        json!({"path": spk.to_string_lossy().to_string()}),
+    );
+    let payload = tool_payload(&verified);
+    assert_eq!(payload["ok"], true, "{payload}");
+    assert_eq!(payload["id"], "demo", "{payload}");
+
+    let out = sandbox.config.join("demo.spkb");
+    let exported = mcp_call(
+        &address,
+        "svcd.export",
+        json!({"id": "demo", "out": out.to_string_lossy().to_string()}),
+    );
+    assert_eq!(exported["result"]["isError"], false, "{exported}");
+    assert!(out.is_file(), "the export must land on disk");
+
+    let bogus = sandbox.config.join("not-a-package.txt");
+    fs::write(&bogus, b"hello").expect("write bogus");
+    let refused = mcp_call(
+        &address,
+        "svcd.verify",
+        json!({"path": bogus.to_string_lossy().to_string()}),
+    );
+    assert_eq!(refused["result"]["isError"], true, "{refused}");
 }

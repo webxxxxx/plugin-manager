@@ -90,8 +90,9 @@ pub struct AdminTool {
 
 /// Every management capability the MCP faces expose. Internal plumbing
 /// (`tools/list`, `tools/call`, `registry.version`, `plugin.install_staged`,
-/// `svcd.ping`) is deliberately absent: those are transport machinery, not
-/// operations a caller chooses.
+/// `plugin.import`, `plugin.bundle`, `svcd.ping`) is deliberately absent: those
+/// are transport machinery or authoring tools, not operations a caller chooses
+/// (ADR-0038 / ADR-0039).
 pub const ADMIN_TOOLS: &[AdminTool] = &[
     AdminTool {
         name: "svcd.services",
@@ -165,6 +166,36 @@ pub const ADMIN_TOOLS: &[AdminTool] = &[
         description: "Delete the daemon log, or one service's logs when `id` is given.",
         input_schema: r#"{"type":"object","properties":{"id":{"type":"string"}}}"#,
         method: "svc.logs.clear",
+    },
+    AdminTool {
+        name: "svcd.where",
+        description: "Locate a plugin's install root and report whether that volume is present.",
+        input_schema: r#"{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}"#,
+        method: "plugin.where",
+    },
+    AdminTool {
+        name: "svcd.config",
+        description: "Read a plugin's active config text.",
+        input_schema: r#"{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}"#,
+        method: "plugin.config",
+    },
+    AdminTool {
+        name: "svcd.config_write",
+        description: "Replace a plugin's config from inline text or a local file, or reset it to the packaged template. Exactly one of text, file, reset.",
+        input_schema: r#"{"type":"object","properties":{"id":{"type":"string"},"text":{"type":"string"},"file":{"type":"string"},"reset":{"type":"boolean"}},"required":["id"]}"#,
+        method: "plugin.config.write",
+    },
+    AdminTool {
+        name: "svcd.export",
+        description: "Write a plugin's .spkb backup, or just its config, to an absolute path.",
+        input_schema: r#"{"type":"object","properties":{"id":{"type":"string"},"configOnly":{"type":"boolean"},"out":{"type":"string"}},"required":["id","out"]}"#,
+        method: "plugin.export",
+    },
+    AdminTool {
+        name: "svcd.verify",
+        description: "Verify a .spk package and report its manifest, signature state and host match.",
+        input_schema: r#"{"type":"object","properties":{"path":{"type":"string"},"pubkey":{"type":"string"}},"required":["path"]}"#,
+        method: "plugin.verify",
     },
     AdminTool {
         name: "svcd.compat",
@@ -485,6 +516,9 @@ mod tests {
                     "id": "demo",
                     "path": "demo.spk",
                     "password": "p",
+                    "out": "demo.spkb",
+                    "pubkey": "release.pem",
+                    "text": "x=1",
                     "strategy": "replace"
                 }),
             };

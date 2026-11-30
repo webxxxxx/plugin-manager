@@ -224,6 +224,34 @@ impl Daemon {
                     Problem::Internal.error_data(),
                 ),
             },
+            control::Command::Where { service } => match self.plugin_where(&service) {
+                Ok(value) => rpc::ok(id, value),
+                Err(error) => problem_response(id, -32014, error),
+            },
+            control::Command::ConfigRead { service } => match self.plugin_config(&service) {
+                Ok(value) => rpc::ok(id, value),
+                Err(error) => problem_response(id, -32015, error),
+            },
+            control::Command::ConfigWrite { service, candidate } => {
+                match self.plugin_config_write(&service, candidate) {
+                    Ok(value) => rpc::ok(id, value),
+                    Err(error) => problem_response(id, -32016, error),
+                }
+            }
+            control::Command::Export {
+                service,
+                config_only,
+                out,
+            } => match self.plugin_export(&service, config_only, &out) {
+                Ok(value) => rpc::ok(id, value),
+                Err(error) => problem_response(id, -32017, error),
+            },
+            control::Command::Verify { path, pubkey } => {
+                match self.plugin_verify(&path, pubkey.as_deref()) {
+                    Ok(value) => rpc::ok(id, value),
+                    Err(error) => problem_response(id, -32019, error),
+                }
+            }
             control::Command::AuthPasswd { password } => match self.auth_passwd(&password) {
                 Ok(status) => rpc::ok(id, auth_json(&status)),
                 Err(error) => problem_response(id, -32008, error),

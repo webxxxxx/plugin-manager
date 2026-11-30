@@ -21,11 +21,9 @@ use crate::cli::client::{self, EXIT_OK, EXIT_SERVICE_ERROR, EXIT_USAGE};
 use crate::cli::status;
 use crate::kernel::projection::Status;
 use crate::kernel::registry::Kind;
-use crate::kernel::schema::{MAX_PROTOCOL, MAX_SCHEMA};
 use crate::manage as package;
 use crate::manage as plugin;
 use crate::manage::ops::transfer;
-use crate::platform::compat;
 use crate::platform::config::Config;
 use crate::wire::control::channel;
 

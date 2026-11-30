@@ -452,6 +452,7 @@
     "src/manage/check/interpreter.rs": "interpreter",
     "src/manage/check/mod.rs": "manage",
     "src/manage/check/plugin.rs": "plugin",
+    "src/manage/check/report.rs": "package",
     "src/manage/check/trust.rs": "trust",
     "src/manage/check/verify.rs": "package",
     "src/manage/check/verify/manifest.rs": "package",

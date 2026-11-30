@@ -1,3 +1,5 @@
+use serde_json::{json, Value};
+
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
@@ -344,6 +346,143 @@ impl Daemon {
         info!("plugin {} uninstalled", id);
         Ok(())
     }
+
+    /// `plugin where`: the root the index recorded and whether that volume is
+    /// there right now. An unknown id is an answer (`installed: false`), not an
+    /// error: the usual reason to ask is a plugin that is *not* loaded.
+    pub(super) fn plugin_where(&self, id: &str) -> Result<Value, ProblemError> {
+        if !crate::kernel::registry::valid_id(id) {
+            return Err(Problem::Invalid.error(format!("invalid plugin id: {}", id)));
+        }
+        let Some(root) = crate::platform::locations::root_of(&self.config.paths, id) else {
+            return Ok(json!({ "id": id, "installed": false }));
+        };
+        Ok(json!({
+            "id": id,
+            "installed": true,
+            "root": root.to_string_lossy(),
+            "available": crate::platform::locations::available(&root),
+            "version": plugin::current_version(&self.config.paths, id),
+        }))
+    }
+
+    /// `plugin editconfig --print`: the active config text.
+    pub(super) fn plugin_config(&self, id: &str) -> Result<Value, ProblemError> {
+        let Some(path) = plugin::active_config(&self.config.paths, id) else {
+            return Err(Problem::UnknownPlugin.error(format!("plugin {} has no config", id)));
+        };
+        let data = fs::read(&path).map_err(|error| {
+            Problem::Internal.error(format!("read {}: {}", path.display(), error))
+        })?;
+        let text = String::from_utf8(data)
+            .map_err(|_| Problem::Invalid.error(format!("plugin {} config is not UTF-8", id)))?;
+        Ok(json!({ "id": id, "text": text }))
+    }
+
+    /// `plugin editconfig` without the editor: replace the active config, or
+    /// reset it to the packaged template. Same lock and last-good semantics as
+    /// the HTTP config PUT.
+    pub(super) fn plugin_config_write(
+        &self,
+        id: &str,
+        candidate: control::ConfigCandidate,
+    ) -> Result<Value, ProblemError> {
+        let data = match candidate {
+            control::ConfigCandidate::Reset => plugin::config_template(&self.config.paths, id)
+                .map(|(data, _)| data)
+                .ok_or_else(|| {
+                    Problem::UnknownPlugin.error(format!("plugin {} has no config template", id))
+                })?,
+            control::ConfigCandidate::File(path) => read_config_file(&path)?,
+            control::ConfigCandidate::Text(text) => text,
+        };
+        let _guard = crate::manage::ops::config::config_lock();
+        let _lock = plugin::lock_config(&self.config.paths, id)?;
+        plugin::replace_config(&self.config.paths, id, &data, true)?;
+        Ok(json!({ "ok": true, "id": id, "bytes": data.len() }))
+    }
+
+    /// `plugin export`: write the `.spkb` backup (or the config text) to `out`.
+    pub(super) fn plugin_export(
+        &self,
+        id: &str,
+        config_only: bool,
+        out: &str,
+    ) -> Result<Value, ProblemError> {
+        let path = PathBuf::from(out);
+        if !path.is_absolute() {
+            return Err(Problem::Invalid.error("out must be an absolute path"));
+        }
+        let (version, data) = if config_only {
+            plugin::export_config(&self.config.paths, id)?
+        } else {
+            plugin::export_spkb(
+                &self.config.paths,
+                id,
+                self.config.settings.allow_insecure_install,
+            )?
+        };
+        plugin::write_private(&path, &data)?;
+        Ok(json!({
+            "id": id,
+            "version": version,
+            "path": path.to_string_lossy(),
+            "bytes": data.len(),
+            "configOnly": config_only,
+        }))
+    }
+
+    /// `plugin verify`: the same report `plugin verify --json` prints (#425).
+    pub(super) fn plugin_verify(
+        &self,
+        path: &str,
+        pubkey: Option<&str>,
+    ) -> Result<Value, ProblemError> {
+        let path = Path::new(path);
+        let metadata = fs::metadata(path).map_err(|error| {
+            Problem::Internal.error(format!("read {}: {}", path.display(), error))
+        })?;
+        if metadata.len() > package::MAX_PACKAGE_BYTES {
+            return Err(Problem::TooLarge.error(format!(
+                "package exceeds {} MiB",
+                package::MAX_PACKAGE_BYTES / (1024 * 1024)
+            )));
+        }
+        let bytes = fs::read(path).map_err(|error| {
+            Problem::Internal.error(format!("read {}: {}", path.display(), error))
+        })?;
+        let explicit_key = match pubkey {
+            Some(key) => Some(
+                fs::read(key)
+                    .map_err(|error| Problem::Internal.error(format!("read {}: {}", key, error)))?,
+            ),
+            None => None,
+        };
+        let inspection = package::inspect_bytes_with(
+            &bytes,
+            explicit_key.as_deref(),
+            &self.config.paths.trust_dir,
+        )?;
+        let host = package::verify_host(&self.config.paths, &inspection);
+        let file = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.display().to_string());
+        Ok(package::verify_json(&file, &bytes, &inspection, &host))
+    }
+}
+
+/// Read a config candidate from disk with the same 1 MiB ceiling the writer
+/// enforces, so an oversized file fails before it is copied.
+fn read_config_file(path: &Path) -> Result<Vec<u8>, ProblemError> {
+    const MAX_CONFIG: u64 = 1024 * 1024;
+    let metadata = fs::metadata(path)
+        .map_err(|error| Problem::Internal.error(format!("read {}: {}", path.display(), error)))?;
+    if metadata.len() > MAX_CONFIG {
+        return Err(Problem::TooLarge.error("config exceeds 1 MiB"));
+    }
+    fs::read(path)
+        .map_err(|error| Problem::Internal.error(format!("read {}: {}", path.display(), error)))
 }
 
 pub(super) fn cleanup_temp_payload(paths: &Paths, source: &Path) {

@@ -152,7 +152,7 @@ impl Endpoint {
             "svcd.ping" | "svcd.compat" | "svcd.reload" | "registry.tools" | "tools/list"
             | "registry.version" | "registry.call" | "tools/call" | "svc.list" | "services"
             | "svc.status" | "svc.start" | "svc.stop" | "svc.restart" | "svc.reload"
-            | "svc.logs" | "auth.status" => Endpoint::User,
+            | "svc.logs" | "plugin.where" | "plugin.config" | "auth.status" => Endpoint::User,
             _ => Endpoint::Admin,
         }
     }

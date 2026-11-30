@@ -471,6 +471,28 @@ fn the_read_endpoint_cannot_run_a_write_method() {
         "the unauthorized gate is a control-plane failure: {refused}"
     );
 
+    let refused = send_on(
+        &mut daemon,
+        channel::Endpoint::User,
+        "plugin.config.write",
+        json!({ "id": "nope", "text": "x=1" }),
+    );
+    assert_eq!(
+        refused["error"]["message"], "unauthorized",
+        "the read endpoint must not write a plugin config: {refused}"
+    );
+
+    let located = send_on(
+        &mut daemon,
+        channel::Endpoint::User,
+        "plugin.where",
+        json!({ "id": "nope" }),
+    );
+    assert_eq!(
+        located["result"]["installed"], false,
+        "the read endpoint may locate a plugin: {located}"
+    );
+
     let allowed = send_on(&mut daemon, channel::Endpoint::User, "svc.list", json!({}));
     assert!(
         allowed.get("error").is_none(),

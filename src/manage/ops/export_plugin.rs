@@ -111,3 +111,19 @@ pub(crate) fn remove_versions(directory: &Path, keep: &[&str]) -> Result<(), Pro
     }
     Ok(())
 }
+
+/// Write an exported artifact with the only permissions an artifact may have
+/// (0600 on Unix): it carries the plugin config and, for `.spkb`, a signed
+/// package. The CLI `plugin export` and the control method share this.
+pub fn write_private(path: &std::path::Path, data: &[u8]) -> Result<(), ProblemError> {
+    fs::write(path, data)
+        .map_err(|error| Problem::Internal.error(format!("write {}: {}", path.display(), error)))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).map_err(|error| {
+            Problem::Internal.error(format!("chmod {}: {}", path.display(), error))
+        })?;
+    }
+    Ok(())
+}

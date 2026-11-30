@@ -1,22 +1,6 @@
 use super::*;
 
-pub(super) struct VerifyHost {
-    pub(super) matches_host: bool,
-    pub(super) device: Option<String>,
-    pub(super) interpreter: Option<String>,
-}
-
-pub(super) fn verify_host(config: &Config, inspection: &package::Inspection) -> VerifyHost {
-    let host = compat::detect(&config.paths, MAX_SCHEMA, MAX_PROTOCOL);
-    VerifyHost {
-        matches_host: inspection.package.manifest.platform == host.platform,
-        device: host.device,
-        interpreter: crate::manage::prepare(&inspection.package)
-            .ok()
-            .flatten()
-            .map(|interpreter| interpreter.path),
-    }
-}
+pub(super) use crate::manage::{verify_host, verify_json};
 
 pub(super) fn verify_failure(file: &str, error: &str, json: bool) -> i32 {
     if json {
@@ -29,50 +13,6 @@ pub(super) fn verify_failure(file: &str, error: &str, json: bool) -> i32 {
         eprintln!("plugin: {}", error);
     }
     EXIT_SERVICE_ERROR
-}
-
-pub(super) fn verify_json(
-    file: &str,
-    bytes: &[u8],
-    inspection: &package::Inspection,
-    host: &VerifyHost,
-) -> Value {
-    let manifest = &inspection.package.manifest;
-    let mut signature = json!({
-        "state": inspection.signature.state,
-        "trusted": inspection.signature.trusted,
-    });
-    if let Some(key_id) = &inspection.signature.key_id {
-        signature["keyId"] = Value::String(key_id.clone());
-    }
-    json!({
-        "ok": true,
-        "file": file,
-        "id": manifest.id(),
-        "name": manifest.name,
-        "displayName": manifest.name,
-        "version": manifest.version,
-        "platform": manifest.platform,
-        "schema": manifest.schema,
-        "size": bytes.len(),
-        "sha256": package::hex_sha256(bytes),
-        "capabilities": manifest
-            .capabilities
-            .iter()
-            .map(|capability| capability.name.clone())
-            .collect::<Vec<_>>(),
-        "compat": match &manifest.compat {
-            Some(spec) => json!(spec.devices),
-            None => Value::Null,
-        },
-        "signature": signature,
-        "host": {
-            "matchesHost": host.matches_host,
-            "device": host.device,
-            "interpreter": host.interpreter,
-        },
-        "files": manifest.files.len(),
-    })
 }
 
 pub(super) fn file_name(path: &Path) -> String {

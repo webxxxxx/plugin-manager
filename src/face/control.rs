@@ -5,6 +5,8 @@
 //! all belong here; daemon.rs only runs the parsed command against the live
 //! services. Adding a method is one variant plus one handler arm.
 
+use std::path::PathBuf;
+
 use serde_json::{json, Value};
 
 use crate::kernel::contract::ProgressToken;
@@ -85,9 +87,44 @@ pub enum Command {
         lines: usize,
         level: Option<Level>,
     },
+    /// Where a plugin's install root is, and whether that volume is present.
+    Where {
+        service: String,
+    },
+    /// The active config text of one plugin.
+    ConfigRead {
+        service: String,
+    },
+    /// Replace one plugin's active config, or reset it to the packaged template.
+    ConfigWrite {
+        service: String,
+        candidate: ConfigCandidate,
+    },
+    /// Write a plugin's `.spkb` backup (or its config text) to `out`.
+    Export {
+        service: String,
+        config_only: bool,
+        out: String,
+    },
+    /// Verify a package file against this host's trust roots.
+    Verify {
+        path: String,
+        pubkey: Option<String>,
+    },
     /// Restart the daemon itself (user mode) or answer how to restart it.
     RestartDaemon,
     ToolCall(ToolCall),
+}
+
+/// The one source a `plugin.config.write` call chose.
+#[derive(Debug)]
+pub enum ConfigCandidate {
+    /// Inline bytes from `text`.
+    Text(Vec<u8>),
+    /// Bytes read from a local `file`.
+    File(PathBuf),
+    /// The packaged template (`reset`).
+    Reset,
 }
 
 /// A parsed plugin.install / plugin.install_staged request.
@@ -222,6 +259,31 @@ pub fn parse(request: rpc::Request) -> Result<Call, rpc::Response> {
                 level,
             }
         }
+        "plugin.where" => Command::Where {
+            service: required_service(id.clone(), params)?,
+        },
+        "plugin.config" => Command::ConfigRead {
+            service: required_service(id.clone(), params)?,
+        },
+        "plugin.config.write" => Command::ConfigWrite {
+            service: required_service(id.clone(), params)?,
+            candidate: config_candidate(id.clone(), params)?,
+        },
+        "plugin.export" => Command::Export {
+            service: required_service(id.clone(), params)?,
+            config_only: params
+                .get("configOnly")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            out: required_string(id.clone(), params, "out", "plugin.export requires out")?,
+        },
+        "plugin.verify" => Command::Verify {
+            path: required_string(id.clone(), params, "path", "plugin.verify requires path")?,
+            pubkey: params
+                .get("pubkey")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+        },
         "auth.passwd" => Command::AuthPasswd {
             password: params
                 .get("password")
@@ -249,6 +311,56 @@ fn required_service(id: Option<Value>, params: &Value) -> Result<String, rpc::Re
         .and_then(Value::as_str)
         .map(str::to_string)
         .ok_or_else(|| rpc::err_data(id, -32602, "missing id", Problem::Invalid.error_data()))
+}
+
+#[allow(clippy::result_large_err)] // The response is the wire value, not an allocation per request.
+fn required_string(
+    id: Option<Value>,
+    params: &Value,
+    key: &str,
+    message: &str,
+) -> Result<String, rpc::Response> {
+    params
+        .get(key)
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .ok_or_else(|| rpc::err_data(id, -32602, message, Problem::Invalid.error_data()))
+}
+
+/// `plugin.config.write` takes exactly one source. Zero or two is a parameter
+/// error, not a silent precedence order: an operator who passes both wants to
+/// know which one won.
+#[allow(clippy::result_large_err)] // The response is the wire value.
+fn config_candidate(id: Option<Value>, params: &Value) -> Result<ConfigCandidate, rpc::Response> {
+    let text = params
+        .get("text")
+        .and_then(Value::as_str)
+        .map(|text| text.as_bytes().to_vec());
+    let file = params
+        .get("file")
+        .and_then(Value::as_str)
+        .map(PathBuf::from);
+    let reset = params
+        .get("reset")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let chosen = [text.is_some(), file.is_some(), reset]
+        .iter()
+        .filter(|chosen| **chosen)
+        .count();
+    if chosen != 1 {
+        return Err(rpc::err_data(
+            id,
+            -32602,
+            "plugin.config.write takes exactly one of text, file, reset",
+            Problem::Invalid.error_data(),
+        ));
+    }
+    Ok(match (text, file, reset) {
+        (Some(text), _, _) => ConfigCandidate::Text(text),
+        (_, Some(file), _) => ConfigCandidate::File(file),
+        _ => ConfigCandidate::Reset,
+    })
 }
 
 /// plugin.install / plugin.install_staged share path/strategy/hooks. The
@@ -497,6 +609,92 @@ mod tests {
             assert_eq!(error.code, -32602);
             assert!(error.message.contains(needle), "{error:?}");
         }
+    }
+
+    #[test]
+    fn plugin_management_methods_parse() {
+        assert!(matches!(
+            command("plugin.where", json!({"id": "alpha"})),
+            Command::Where { ref service } if service == "alpha"
+        ));
+        assert!(matches!(
+            command("plugin.config", json!({"id": "alpha"})),
+            Command::ConfigRead { ref service } if service == "alpha"
+        ));
+
+        let Command::ConfigWrite { service, candidate } =
+            command("plugin.config.write", json!({"id": "alpha", "text": "a=1"}))
+        else {
+            panic!("plugin.config.write (text) did not parse");
+        };
+        assert_eq!(service, "alpha");
+        assert!(matches!(candidate, ConfigCandidate::Text(ref bytes) if bytes == b"a=1"));
+
+        let Command::ConfigWrite { candidate, .. } = command(
+            "plugin.config.write",
+            json!({"id": "alpha", "file": "/tmp/c"}),
+        ) else {
+            panic!("plugin.config.write (file) did not parse");
+        };
+        assert!(
+            matches!(candidate, ConfigCandidate::File(ref path) if path == &PathBuf::from("/tmp/c"))
+        );
+
+        let Command::ConfigWrite { candidate, .. } =
+            command("plugin.config.write", json!({"id": "alpha", "reset": true}))
+        else {
+            panic!("plugin.config.write (reset) did not parse");
+        };
+        assert!(matches!(candidate, ConfigCandidate::Reset));
+
+        for params in [
+            json!({"id": "alpha"}),
+            json!({"id": "alpha", "text": "x", "reset": true}),
+            json!({"id": "alpha", "text": "x", "file": "/tmp/c"}),
+        ] {
+            let error = call("plugin.config.write", params).unwrap_err();
+            assert_eq!(error.error.expect("error").code, -32602);
+        }
+
+        let Command::Export {
+            service,
+            config_only,
+            out,
+        } = command(
+            "plugin.export",
+            json!({"id": "alpha", "configOnly": true, "out": "/tmp/a.spkb"}),
+        )
+        else {
+            panic!("plugin.export did not parse");
+        };
+        assert_eq!(service, "alpha");
+        assert!(config_only);
+        assert_eq!(out, "/tmp/a.spkb");
+        assert_eq!(
+            call("plugin.export", json!({"id": "alpha"}))
+                .unwrap_err()
+                .error
+                .expect("error")
+                .code,
+            -32602
+        );
+
+        let Command::Verify { path, pubkey } = command(
+            "plugin.verify",
+            json!({"path": "/tmp/a.spk", "pubkey": "/tmp/k.pem"}),
+        ) else {
+            panic!("plugin.verify did not parse");
+        };
+        assert_eq!(path, "/tmp/a.spk");
+        assert_eq!(pubkey.as_deref(), Some("/tmp/k.pem"));
+        assert_eq!(
+            call("plugin.verify", json!({}))
+                .unwrap_err()
+                .error
+                .expect("error")
+                .code,
+            -32602
+        );
     }
 
     #[test]

@@ -3,5 +3,6 @@
 pub mod backup;
 pub mod interpreter;
 pub mod plugin;
+pub mod report;
 pub mod trust;
 pub mod verify;

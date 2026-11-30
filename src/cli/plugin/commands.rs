@@ -193,7 +193,7 @@ fn verify(config: &Config, path: &Path, json: bool, pubkey: Option<&Path>) -> i3
             Ok(inspection) => inspection,
             Err(error) => return verify_failure(&file, error.detail(), json),
         };
-    let host = verify_host(config, &inspection);
+    let host = verify_host(&config.paths, &inspection);
     if json {
         return match serde_json::to_string_pretty(&verify_json(&file, &bytes, &inspection, &host)) {
             Ok(text) => {
@@ -509,14 +509,7 @@ fn bundle_command(options: crate::manage::ops::bundle::Options) -> i32 {
 }
 
 fn write_private(path: &Path, data: &[u8]) -> Result<(), String> {
-    fs::write(path, data).map_err(|error| format!("write {}: {}", path.display(), error))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600))
-            .map_err(|error| format!("chmod {}: {}", path.display(), error))?;
-    }
-    Ok(())
+    plugin::write_private(path, data).map_err(|error| error.detail().to_string())
 }
 
 fn fetch_status(config: &Config, id: &str, probe: bool) -> Result<Status, i32> {
