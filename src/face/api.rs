@@ -265,6 +265,24 @@ impl ApiFace {
         }
     }
 
+    /// A store's control channel carries the download the host install job is
+    /// waiting on; stopping or restarting it mid-transfer would strand the
+    /// bytes. The job itself owns cleanup, so the service face refuses until
+    /// the job is done or cancelled.
+    fn store_install_guard(&self, id: &str) -> Option<Response> {
+        let job = self.jobs.busy_store(id)?;
+        Some(Response::json(
+            409,
+            &json!({
+                "error": {
+                    "code": "install_busy",
+                    "message": format!("{id} 正在执行安装任务 {job}，完成或取消后再操作"),
+                    "data": { "job": job },
+                }
+            }),
+        ))
+    }
+
     fn plugin_ui_token_rpc(&self, id: &str) -> Response {
         if crate::face::plugin_ui::web_assets_for(&self.config.paths, id).is_none() {
             if crate::kernel::registry::valid_id(id) {
@@ -437,14 +455,22 @@ impl ApiFace {
     }
 
     fn service_stop(&self, call: &ApiCall<'_>) -> Response {
-        self.service_action(call.budget(), "svc.stop", &call.param("id"))
+        let id = call.param("id");
+        if let Some(response) = self.store_install_guard(&id) {
+            return response;
+        }
+        self.service_action(call.budget(), "svc.stop", &id)
     }
 
     /// The same sequence `svc restart` runs (stop action, tree termination,
     /// start action, spawn, started action). A plugin's own page uses it after
     /// writing a config the process only reads at startup.
     fn service_restart(&self, call: &ApiCall<'_>) -> Response {
-        self.service_action(call.budget(), "svc.restart", &call.param("id"))
+        let id = call.param("id");
+        if let Some(response) = self.store_install_guard(&id) {
+            return response;
+        }
+        self.service_action(call.budget(), "svc.restart", &id)
     }
 
     fn service_enable(&self, call: &ApiCall<'_>) -> Response {

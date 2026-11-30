@@ -65,6 +65,25 @@
   .catalog-refresh:hover:not(:disabled) { color:var(--brand); border-color:#bfd0f4; background:#f7faff; }
   .catalog-refresh svg { width:15px; height:15px; display:block; }
   .catalog-refresh.busy svg { animation:spin .9s linear infinite; }
+  /* The install/update job lives on its own row under the catalog bar: a
+     one-line status among the search box and tabs made progress and cancel
+     compete with the controls that start the job. */
+  .install-job { display:flex; align-items:center; gap:12px; margin:12px 24px 0; padding:10px 12px; border:1px solid #d8e4fb; border-radius:11px; background:linear-gradient(180deg,#f8fbff,#fff); }
+  .install-job-mark { flex:none; width:30px; height:30px; display:grid; place-items:center; border-radius:9px; background:var(--brand-soft); color:var(--brand); }
+  .install-job-mark svg { display:block; width:16px; height:16px; }
+  .install-job-spinner { display:none; width:14px; height:14px; border:2px solid #c9d9f8; border-top-color:var(--brand); border-radius:50%; }
+  .install-job.installing .install-job-mark svg { display:none; }
+  .install-job.installing .install-job-spinner { display:block; animation:spin .8s linear infinite; }
+  .install-job-main { flex:1 1 auto; min-width:0; }
+  .install-job-line { display:flex; align-items:baseline; gap:8px; min-width:0; }
+  .install-job-name { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:13px; font-weight:600; }
+  .install-job-phase { flex:none; color:var(--muted); font-size:12px; }
+  .install-job-size { flex:none; margin-left:auto; color:var(--faint); font-size:11.5px; font-variant-numeric:tabular-nums; white-space:nowrap; }
+  .install-job-track { position:relative; height:6px; margin-top:7px; overflow:hidden; border-radius:999px; background:#e8eef9; }
+  .install-job-fill { display:block; width:0; height:100%; border-radius:inherit; background:linear-gradient(90deg,#4f86f7,var(--brand)); transition:width .18s ease; }
+  .install-job.indeterminate .install-job-fill { width:34%; animation:install-slide 1.15s ease-in-out infinite; }
+  .install-job-cancel { flex:none; height:30px; padding:0 12px; font-size:12px; }
+  @keyframes install-slide { 0% { transform:translateX(-115%); } 100% { transform:translateX(335%); } }
   .catalog-controls { margin-left:auto; display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
   .catalog-search { height:34px; width:220px; min-width:150px; max-width:38vw; border:1px solid #dbe2ec; border-radius:9px; padding:0 11px; font-size:13px; font-family:inherit; background:#fff; color:var(--text); }
   .catalog-search:focus { border-color:var(--brand); box-shadow:0 0 0 3px rgba(47,111,237,.12); outline:none; }
@@ -111,6 +130,7 @@
     .catalog-controls { margin-left:0; width:100%; }
     .catalog-search { flex:1 1 auto; width:auto; max-width:none; }
     .catalog-actions { justify-content:flex-start; }
+    .install-job { margin:10px 0 0; }
   }
   .app-foot { flex:none; display:flex; align-items:center; justify-content:space-between; gap:8px 18px; flex-wrap:wrap; padding:11px 24px; border-top:1px solid var(--line-soft); background:#fbfcfe; color:var(--muted); font-size:12px; }
   .app-foot a { color:var(--muted); text-decoration:none; }
@@ -154,6 +174,7 @@
   .tag.on { background:var(--ok-soft); color:var(--ok); border-color:#d2efdf; }
   .tag.off { background:#f4f6f9; color:#7c8797; border-color:#e8ecf2; }
   .tag.bad { background:var(--danger-soft); color:var(--danger); border-color:#f2cdcd; }
+  .tag.locked { cursor:not-allowed; filter:saturate(.55); opacity:.75; }
   .tag.auto.on { background:var(--brand-soft); color:#2b5cc9; border-color:#d8e3ff; }
   .tag.auto.off { background:#f7f8fa; color:#8b96a6; border-color:#e9edf3; }
   /* Both boot labels keep one width: a 3-character 「不自启」 next to a
@@ -465,7 +486,6 @@
         <p class="muted">管理本机插件：安装、启停、自启、配置、日志、导出。</p>
       </div>
       <div class="head-actions">
-        <button class="ghost" onclick="load()">刷新</button>
         <button class="ghost" onclick="logout()">退出</button>
         <span class="menu-wrap">
           <button class="ghost menu-btn" id="morebtn" onclick="toggleMore(event)" aria-haspopup="menu" aria-expanded="false" aria-label="更多操作" title="更多">⋮</button>
@@ -485,7 +505,7 @@
           <span class="count" id="count" hidden>0</span>
           <span class="list-sum" id="summary"></span>
         </div>
-        <button type="button" id="catalogRefresh" class="catalog-refresh" onclick="refreshCatalog()" title="刷新可用目录" aria-label="刷新可用目录" hidden>
+        <button type="button" id="catalogRefresh" class="catalog-refresh" onclick="refreshCurrentView()" title="刷新当前列表" aria-label="刷新当前列表">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
         </button>
         <div class="catalog-controls">
@@ -495,9 +515,25 @@
             <button type="button" id="availableTab" data-view="available" onclick="setView('available')" role="tab" aria-selected="false" hidden>可用</button>
           </div>
           <button type="button" class="ghost update-chip" id="updatesBtn" onclick="toggleUpdates()" hidden>待更新 <span class="count" id="updatesCount">0</span></button>
-          <span class="catalog-meta" id="jobStatus" hidden></span>
           <button type="button" onclick="pickInstall()">上传安装</button>
         </div>
+      </div>
+      <div class="install-job" id="installJob" hidden>
+        <div class="install-job-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v11"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>
+          <span class="install-job-spinner"></span>
+        </div>
+        <div class="install-job-main">
+          <div class="install-job-line">
+            <span class="install-job-name" id="installJobName"></span>
+            <span class="install-job-phase" id="installJobPhase" aria-live="polite"></span>
+            <span class="install-job-size" id="installJobSize"></span>
+          </div>
+          <div class="install-job-track" id="installJobTrack" role="progressbar" aria-label="安装进度" aria-valuemin="0" aria-valuemax="100">
+            <span class="install-job-fill" id="installJobFill"></span>
+          </div>
+        </div>
+        <button type="button" class="ghost install-job-cancel" id="installJobCancel" onclick="cancelInstallJob()">取消</button>
       </div>
       <div class="tablewrap" id="tablewrap">
         <table>
@@ -1111,6 +1147,7 @@ let HOST = { platform: '', device: '' };
 let STORE = null;
 let STORE_TOKEN = null;
 let INSTALL_JOB = null;
+let INSTALL_CANCELLING = false;
 let QUERY_TIMER = null;
 
 function render() {
@@ -1123,12 +1160,15 @@ function render() {
 
 function renderTabs(plugins) {
   const hasStore = STORE !== null;
+  const catalogView = VIEW === 'available' || UPDATE_ONLY;
   $('availableTab').hidden = !hasStore;
   $('updatesBtn').hidden = !hasStore;
-  $('catalogRefresh').hidden = !hasStore;
-  $('catalogRefresh').disabled = CATALOG_LOADING;
-  $('catalogRefresh').classList.toggle('busy', CATALOG_LOADING);
-  $('catalogRefresh').title = CATALOG_LOADING ? '正在刷新目录…' : '刷新可用目录';
+  const busy = catalogView && CATALOG_LOADING;
+  $('catalogRefresh').disabled = busy;
+  $('catalogRefresh').classList.toggle('busy', busy);
+  const label = UPDATE_ONLY ? '刷新待更新目录' : VIEW === 'available' ? '刷新可用目录' : '刷新已安装插件';
+  $('catalogRefresh').title = busy ? '正在刷新目录…' : label;
+  $('catalogRefresh').setAttribute('aria-label', label);
   $('installedTab').textContent = '已安装 ' + plugins.length;
   $('installedTab').classList.toggle('active', VIEW === 'installed');
   $('installedTab').setAttribute('aria-selected', VIEW === 'installed');
@@ -1159,6 +1199,24 @@ function setView(view) {
   UPDATE_ONLY = false;
   render();
   if (view === 'available' && !CATALOG) refreshCatalog();
+}
+
+// The circled refresh is the only refresh now: it reloads whatever list is on
+// screen. The installed list comes from `/api/v1/services`; the available and
+// pending-update lists both come from the store catalog.
+function refreshCurrentView() {
+  if (VIEW === 'installed' && !UPDATE_ONLY) {
+    const button = $('catalogRefresh');
+    if (button) {
+      button.disabled = true;
+      button.classList.add('busy');
+    }
+    Promise.resolve(load()).finally(function () {
+      renderTabs(LAST_PLUGINS || []);
+    });
+    return;
+  }
+  refreshCatalog();
 }
 
 function toggleUpdates() {
@@ -1277,12 +1335,15 @@ function renderInstalled(plugins) {
 
     const running = isUp(plugin.state);
     const bad = plugin.state === 'failed' || plugin.state === 'backoff';
+    const installLocked = Boolean(INSTALL_JOB && STORE && plugin.id === STORE.id && running);
     const state = document.createElement('td');
     const stateTag = document.createElement('span');
-    stateTag.className = 'tag click ' + (bad ? 'bad' : running ? 'on' : 'off');
+    stateTag.className = 'tag click ' + (bad ? 'bad' : running ? 'on' : 'off') + (installLocked ? ' locked' : '');
     stateTag.textContent = STATE_TEXT[plugin.state] || plugin.state;
-    stateTag.title = running ? '点击停止' : '点击启动';
-    stateTag.onclick = function () { act(running ? 'stop' : 'start', plugin.id); };
+    stateTag.title = installLocked ? '安装任务进行中，完成或取消后再停止插件商店' : running ? '点击停止' : '点击启动';
+    stateTag.onclick = installLocked
+      ? function () { toast('安装任务进行中，完成或取消后再停止插件商店', 'info'); }
+      : function () { act(running ? 'stop' : 'start', plugin.id); };
     state.appendChild(stateTag);
     tr.appendChild(state);
 
@@ -1576,18 +1637,113 @@ async function refreshCatalog() {
   }
 }
 
+const INSTALL_PHASE_TEXT = {
+  queued: '排队中',
+  downloading: '下载中',
+  installing: '安装中',
+  done: '已安装',
+  failed: '安装失败',
+  cancelled: '已取消'
+};
+
+function installJobPercent(job) {
+  if (job.phase === 'installing') return 100;
+  const total = Number(job.total);
+  if (!(total > 0)) return null;
+  const percent = Math.round((Number(job.downloaded) || 0) * 100 / total);
+  return Math.max(0, Math.min(100, percent));
+}
+
+function hideJob() {
+  INSTALL_CANCELLING = false;
+  const panel = $('installJob');
+  if (panel) panel.hidden = true;
+}
+
 function showJob(job) {
-  const element = $('jobStatus');
-  if (!element) return;
-  element.hidden = false;
-  let text = '排队中…';
-  if (job.phase === 'downloading') text = '下载中' + (job.percent != null ? ' ' + job.percent + '%' : '…');
-  else if (job.phase === 'installing') text = '安装中…';
-  else if (job.phase === 'done') text = '已安装';
-  else if (job.phase === 'failed') text = '安装失败';
-  else if (job.phase === 'cancelled') text = '已取消';
-  element.textContent = text;
-  element.title = (job.name || '') + ' ' + (job.version || '');
+  const panel = $('installJob');
+  if (!panel) return;
+  const phase = job.phase || 'queued';
+  panel.hidden = false;
+  panel.classList.toggle('installing', phase === 'installing');
+  const name = [job.name || job.plugin || '', job.version || ''].filter(Boolean).join(' ');
+  $('installJobName').textContent = name || '安装任务';
+  $('installJobPhase').textContent = INSTALL_PHASE_TEXT[phase] || '安装中';
+  const percent = installJobPercent(job);
+  const indeterminate = percent === null || phase === 'queued' || phase === 'installing';
+  panel.classList.toggle('indeterminate', indeterminate);
+  const track = $('installJobTrack');
+  const fill = $('installJobFill');
+  if (indeterminate) {
+    fill.style.width = '';
+    track.removeAttribute('aria-valuenow');
+    track.setAttribute('aria-valuetext', INSTALL_PHASE_TEXT[phase] || '安装中');
+  } else {
+    fill.style.width = percent + '%';
+    track.setAttribute('aria-valuenow', String(percent));
+    track.removeAttribute('aria-valuetext');
+  }
+  const size = [];
+  if (!indeterminate) size.push(percent + '%');
+  if (phase === 'installing') size.push('下载完成');
+  else if (Number(job.total) > 0) {
+    size.push(settingsBytesText(job.downloaded || 0) + ' / ' + settingsBytesText(job.total));
+  } else if (Number(job.downloaded) > 0) {
+    size.push(settingsBytesText(job.downloaded));
+  }
+  $('installJobSize').textContent = size.join(' · ');
+  const cancel = $('installJobCancel');
+  cancel.disabled = INSTALL_CANCELLING || phase === 'installing';
+  cancel.textContent = INSTALL_CANCELLING ? '正在取消…' : '取消';
+  cancel.title = phase === 'installing'
+    ? '安装已经交给宿主，无法取消'
+    : INSTALL_CANCELLING
+      ? '正在取消，等待宿主清理下载缓存'
+      : '取消安装并清理已下载的文件';
+  panel.title = name ? name + ' · ' + (INSTALL_PHASE_TEXT[phase] || '安装中') : '';
+}
+
+// DELETE only stops the transaction before the host hands the file to
+// plugin.install. The host clears its temp package and tells the store to drop
+// its transfer, so a cancelled job leaves no downloaded bytes behind.
+function cancelInstallJob() {
+  if (!INSTALL_JOB || INSTALL_CANCELLING || INSTALL_JOB.phase === 'installing') return;
+  const id = INSTALL_JOB.job;
+  if (!id) return;
+  INSTALL_CANCELLING = true;
+  showJob(INSTALL_JOB);
+  fetch('/api/v1/installs/' + encodeURIComponent(id), {
+    method: 'DELETE',
+    credentials: 'same-origin',
+    headers: authHeaders()
+  }).then(async function (response) {
+    if (response.status === 401) {
+      INSTALL_JOB = null;
+      hideJob();
+      sessionExpired();
+      return null;
+    }
+    if (response.status === 404) {
+      INSTALL_JOB = null;
+      hideJob();
+      toast('安装任务已结束', 'info');
+      load();
+      return null;
+    }
+    if (!response.ok) throw new Error(await errorText(response));
+    return response.json();
+  }).then(function (result) {
+    if (!result) return;
+    if (result.job) {
+      INSTALL_JOB = result.job;
+      showJob(result.job);
+    }
+  }).catch(function (error) {
+    INSTALL_CANCELLING = false;
+    if (!INSTALL_JOB) return;
+    showJob(INSTALL_JOB);
+    toast('取消失败：' + error.message, 'err');
+  });
 }
 
 // A page reload does not stop the daemon's job; pick the active one back up.
@@ -1598,8 +1754,10 @@ function resumeInstallJob() {
       return job.phase !== 'done' && job.phase !== 'failed' && job.phase !== 'cancelled';
     });
     if (!active) return;
+    INSTALL_CANCELLING = false;
     INSTALL_JOB = active;
     showJob(active);
+    render();
     pollJob(active.job);
   }).catch(function () {});
 }
@@ -1608,7 +1766,7 @@ function pollJob(id) {
   fetch('/api/v1/installs/' + id, { credentials: 'same-origin', headers: authHeaders() }).then(async function (response) {
     if (response.status === 401) {
       INSTALL_JOB = null;
-      $('jobStatus').hidden = true;
+      hideJob();
       sessionExpired();
       return null;
     }
@@ -1621,7 +1779,7 @@ function pollJob(id) {
     showJob(job);
     if (job.phase === 'done') {
       INSTALL_JOB = null;
-      $('jobStatus').hidden = true;
+      hideJob();
       toast('已安装 ' + job.name + ' ' + job.version, 'ok');
       load().then(function () {
         if (STORE) {
@@ -1632,16 +1790,18 @@ function pollJob(id) {
       return;
     }
     if (job.phase === 'failed' || job.phase === 'cancelled') {
+      const cancelled = job.phase === 'cancelled';
+      const name = [job.name || '', job.version || ''].filter(Boolean).join(' ');
       INSTALL_JOB = null;
-      $('jobStatus').hidden = true;
-      toast((job.phase === 'cancelled' ? '已取消：' : '安装失败：') + (job.error || job.message || ''), job.phase === 'cancelled' ? 'info' : 'err');
+      hideJob();
+      toast(cancelled ? '已取消 ' + name : '安装失败：' + (job.error || job.message || ''), cancelled ? 'info' : 'err');
       load();
       return;
     }
     setTimeout(function () { pollJob(id); }, 500);
   }).catch(function (error) {
     INSTALL_JOB = null;
-    $('jobStatus').hidden = true;
+    hideJob();
     toast('安装状态读取失败：' + error.message, 'err');
   });
 }
@@ -1682,13 +1842,15 @@ function installCatalog(row, variant) {
     throw new Error(refusal.message);
   }).then(function (result) {
     if (!result) return;
+    INSTALL_CANCELLING = false;
     INSTALL_JOB = result.job;
     showJob(result.job);
+    render();
     toast('开始安装 ' + (variant.display_name || variant.id) + ' ' + row.version, 'info');
     pollJob(result.job.job);
   }).catch(function (error) {
     INSTALL_JOB = null;
-    $('jobStatus').hidden = true;
+    hideJob();
     toast('安装失败：' + error.message, 'err');
   });
 }

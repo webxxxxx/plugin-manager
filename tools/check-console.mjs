@@ -1172,24 +1172,158 @@ const CHECKS = [
     id: "catalog-refresh-button",
     run(page) {
       const button = page.indexOf('id="catalogRefresh"');
-      if (button < 0 || !page.slice(button, button + 400).includes('onclick="refreshCatalog()"')) {
-        throw new Error("the catalog refresh icon is not wired");
+      if (button < 0 || !page.slice(button, button + 400).includes('onclick="refreshCurrentView()"')) {
+        throw new Error("the circled refresh icon is not wired to the current view");
       }
       if (button < page.indexOf('id="summary"') || button > page.indexOf('class="catalog-controls"')) {
         throw new Error("the refresh icon must sit between the catalog summary and the search/tabs");
       }
+      const head = page.slice(page.indexOf('class="head-actions"'), page.indexOf('<section class="card list-card"'));
+      if (head.includes('onclick="load()"')) {
+        throw new Error("the header refresh next to logout is still there");
+      }
       const tabs = functionBody(page, "renderTabs");
       for (const needle of [
-        "$('catalogRefresh').hidden = !hasStore",
-        "$('catalogRefresh').disabled = CATALOG_LOADING",
-        "classList.toggle('busy', CATALOG_LOADING)",
+        "const catalogView = VIEW === 'available' || UPDATE_ONLY",
+        "$('catalogRefresh').disabled = busy",
+        "classList.toggle('busy', busy)",
+        "'刷新已安装插件'",
+        "'刷新可用目录'",
+        "'刷新待更新目录'",
       ]) {
         if (!tabs.includes(needle)) throw new Error("the refresh icon state is not wired: " + needle);
       }
-      return "the catalog toolbar has a loading-aware refresh icon";
+      const refresh = functionBody(page, "refreshCurrentView");
+      for (const needle of [
+        "VIEW === 'installed' && !UPDATE_ONLY",
+        "load()",
+        "refreshCatalog()",
+      ]) {
+        if (!refresh.includes(needle)) throw new Error("the refresh does not follow the current view: " + needle);
+      }
+      return "the circled refresh reloads the installed list or the store catalog for the active tab";
     },
     mutate(page) {
-      return page.replace("$('catalogRefresh').hidden = !hasStore;", "");
+      return page.replace('onclick="refreshCurrentView()"', 'onclick="refreshCatalog()"');
+    },
+  },
+  {
+    id: "catalog-refresh-current-view",
+    async run(page) {
+      const api = new Function(
+        "VIEW",
+        "UPDATE_ONLY",
+        "load",
+        "refreshCatalog",
+        "renderTabs",
+        "LAST_PLUGINS",
+        "$",
+        "function refreshCurrentView() {" +
+          functionBody(page, "refreshCurrentView") +
+          "}\nreturn refreshCurrentView;",
+      );
+      const button = { disabled: false, classList: { add() {}, remove() {} } };
+      const calls = [];
+      const load = function () { calls.push("load"); return Promise.resolve(); };
+      const catalog = function () { calls.push("catalog"); };
+      const tabs = function () {};
+      const document = function () { return button; };
+      const run = async function (view, updates) {
+        calls.length = 0;
+        api(view, updates, load, catalog, tabs, [], document)();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        return calls.join(",");
+      };
+      if (await run("installed", false) !== "load") {
+        throw new Error("refreshing 已安装 must reload the installed list, not the catalog");
+      }
+      if (await run("available", false) !== "catalog") {
+        throw new Error("refreshing 可用 must reload the store catalog");
+      }
+      if (await run("installed", true) !== "catalog") {
+        throw new Error("refreshing 待更新 must reload the store catalog");
+      }
+      return "the circled refresh calls load() for 已安装 and refreshCatalog() for 可用/待更新";
+    },
+    mutate(page) {
+      return page.replace("VIEW === 'installed' && !UPDATE_ONLY", "false");
+    },
+  },
+  {
+    id: "install-job-progress-cancel",
+    run(page) {
+      const panel = page.indexOf('id="installJob"');
+      const bar = page.indexOf('class="catalog-bar"');
+      const table = page.indexOf('<div class="tablewrap"');
+      if (panel < 0 || panel < bar || panel > table) {
+        throw new Error("the install progress card must sit between the catalog bar and the table");
+      }
+      if (page.slice(bar, table).includes('id="jobStatus"')) {
+        throw new Error("the old toolbar status line is still in the catalog controls");
+      }
+      for (const id of [
+        "installJobName",
+        "installJobPhase",
+        "installJobSize",
+        "installJobTrack",
+        "installJobFill",
+        "installJobCancel",
+      ]) {
+        if (!page.includes('id="' + id + '"')) throw new Error("the progress card is missing " + id);
+      }
+      const show = functionBody(page, "showJob");
+      for (const needle of [
+        "installJobFill",
+        "aria-valuenow",
+        "installing",
+        "INSTALL_CANCELLING",
+        "settingsBytesText",
+      ]) {
+        if (!show.includes(needle)) throw new Error("the progress card does not render " + needle);
+      }
+      const cancel = functionBody(page, "cancelInstallJob");
+      for (const needle of [
+        "method: 'DELETE'",
+        "/api/v1/installs/",
+        "INSTALL_CANCELLING = true",
+        "hideJob()",
+      ]) {
+        if (!cancel.includes(needle)) throw new Error("cancel is not wired: " + needle);
+      }
+      const installed = functionBody(page, "renderInstalled");
+      for (const needle of [
+        "installLocked",
+        "plugin.id === STORE.id",
+        "完成或取消后再停止插件商店",
+      ]) {
+        if (!installed.includes(needle)) {
+          throw new Error("the store stop action is not held during a job: " + needle);
+        }
+      }
+      const locked = cssRule(page, ".tag.locked");
+      if (!locked || !/cursor:not-allowed/.test(locked)) {
+        throw new Error("a held stop action has no disabled cursor");
+      }
+      const card = cssRule(page, ".install-job");
+      if (!card || !/display:flex/.test(card) || !/margin:12px 24px 0/.test(card)) {
+        throw new Error("the progress card is not a full-width row under the toolbar");
+      }
+      const track = cssRule(page, ".install-job-track");
+      if (!track || !/height:6px/.test(track) || !/border-radius:999px/.test(track)) {
+        throw new Error("the progress track is not a slim rounded bar");
+      }
+      const moving = cssRule(page, ".install-job.indeterminate .install-job-fill");
+      if (!moving || !/animation:install-slide/.test(moving)) {
+        throw new Error("queued/installing progress has no indeterminate animation");
+      }
+      const mobile = mediaBlock(page, "max-width:720px");
+      if (!mobile || !/\.install-job \{ margin:10px 0 0; \}/.test(mobile)) {
+        throw new Error("the progress card does not align with phone cards");
+      }
+      return "install/update shows a progress card with a host-job cancel";
+    },
+    mutate(page) {
+      return page.replace("method: 'DELETE'", "method: 'GET'");
     },
   },
 ];

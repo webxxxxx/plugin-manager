@@ -176,6 +176,19 @@ impl Jobs {
         Some(job.to_json())
     }
 
+    /// The active job id when it is downloading through `store`. Stopping that
+    /// store would cut the control channel mid-transfer, so the service face
+    /// refuses the stop until the job finishes or is cancelled.
+    pub fn busy_store(&self, store: &str) -> Option<u64> {
+        let job = {
+            let registry = self.registry.lock().ok()?;
+            let active = registry.active?;
+            registry.jobs.get(&active).cloned()?
+        };
+        let job = job.lock().ok()?;
+        (job.store == store).then_some(job.id)
+    }
+
     fn complete(&self, id: u64) {
         let Ok(mut registry) = self.registry.lock() else {
             return;
@@ -325,10 +338,12 @@ fn run(
     loop {
         if cancelled(job) {
             cancel_download(config, &store);
+            discard_package(config, downloaded_path.as_deref());
             return Err(JobError::Cancelled);
         }
         if Instant::now() > deadline {
             cancel_download(config, &store);
+            discard_package(config, downloaded_path.as_deref());
             return Err(JobError::Failed("下载超时".to_string()));
         }
         let status = payload(
@@ -349,6 +364,7 @@ fn run(
                     .unwrap_or("下载失败")
                     .to_string();
                 cancel_download(config, &store);
+                discard_package(config, downloaded_path.as_deref());
                 return Err(JobError::Failed(message));
             }
             _ => thread::sleep(POLL),
@@ -357,6 +373,7 @@ fn run(
 
     if cancelled(job) {
         cancel_download(config, &store);
+        discard_package(config, downloaded_path.as_deref());
         return Err(JobError::Cancelled);
     }
     let raw = downloaded_path.ok_or_else(|| {
@@ -367,12 +384,19 @@ fn run(
         Ok(path) => path,
         Err(message) => {
             cancel_download(config, &store);
+            discard_package(config, Some(&raw));
             return Err(JobError::Failed(message));
         }
     };
     // The package is ours from here: every exit path removes it, including a
     // panic. The store's own cancel is called too, to clear its job slot.
     let _package = TempFileGuard { path: path.clone() };
+    // A delete that lands between the loop and `plugin.install` still wins; the
+    // guard above removes the file, and the store clears its slot.
+    if cancelled(job) {
+        cancel_download(config, &store);
+        return Err(JobError::Cancelled);
+    }
     update(job, |job| {
         job.phase = "installing";
         job.message = "正在安装".to_string();
@@ -410,6 +434,25 @@ fn host_temp_path(config: &Config, raw: &str) -> Result<PathBuf, String> {
         ));
     }
     Ok(path)
+}
+
+/// Drop the host-temp package when a job ends before `plugin.install` owns it.
+/// The store's `download_cancel` clears its transfer and cache; this is the
+/// host copy, so a cancel must not leave the `.spk` sitting in `temp_dir`.
+fn discard_package(config: &Config, raw: Option<&str>) {
+    let Some(raw) = raw else {
+        return;
+    };
+    let temp = config
+        .paths
+        .temp_dir
+        .canonicalize()
+        .unwrap_or_else(|_| config.paths.temp_dir.clone());
+    let path = PathBuf::from(raw);
+    let path = path.canonicalize().unwrap_or(path);
+    if path.starts_with(&temp) {
+        let _ = std::fs::remove_file(path);
+    }
 }
 
 /// Remove one host-temp package when the transaction leaves, however it leaves.
