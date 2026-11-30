@@ -1145,6 +1145,29 @@ const CHECKS = [
       );
     },
   },
+  {
+    id: "catalog-detail-close",
+    run(page) {
+      const detail = functionBody(page, "openCatalogDetail");
+      for (const needle of [
+        "catalog-detail-close",
+        "aria-label', '关闭'",
+        "close.onclick = function () { modal.remove(); };",
+      ]) {
+        if (!detail.includes(needle)) {
+          throw new Error("the detail close X is not wired: " + needle);
+        }
+      }
+      const css = page.slice(page.indexOf("  .catalog-detail-close {"), page.indexOf("  .catalog-markdown {"));
+      for (const needle of ["width:32px", "height:32px", "border-radius:8px", "color:var(--muted)"]) {
+        if (!css.includes(needle)) throw new Error("the close X style drifted: " + needle);
+      }
+      return "the catalog detail has a muted 32px X that closes the dialog";
+    },
+    mutate(page) {
+      return page.replace("close.onclick = function () { modal.remove(); };", "");
+    },
+  },
 ];
 
 function fakeDocument() {

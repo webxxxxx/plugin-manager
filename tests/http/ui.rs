@@ -225,6 +225,7 @@ fn serves_the_embedded_console() {
         html.contains("function catalogRenderMarkdown")
             && html.contains("catalog-detail-meta")
             && html.contains("catalog-detail-links")
+            && html.contains("catalog-detail-close")
             && html.contains("catalogIssuesUrl")
             && html.contains("问题反馈 ↗")
             && html.contains("发布者")
