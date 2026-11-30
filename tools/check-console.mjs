@@ -1117,6 +1117,34 @@ const CHECKS = [
       return page.replace("if (block.type === 'table') {", "if (false) {");
     },
   },
+  {
+    id: "catalog-counts-load-on-boot",
+    run(page) {
+      const load = functionBody(page, "load");
+      for (const needle of [
+        "refreshCatalog()",
+        "!CATALOG",
+        "!CATALOG_LOADING",
+        "!CATALOG_ERROR",
+      ]) {
+        if (!load.includes(needle)) {
+          throw new Error("boot does not load catalog counts: " + needle);
+        }
+      }
+      const tabs = functionBody(page, "renderTabs");
+      if (!tabs.includes("CATALOG ? rows.length : '—'") ||
+          !tabs.includes("CATALOG ? String(Object.keys(updates).length) : '—'")) {
+        throw new Error("the tab counts do not distinguish loaded from loading");
+      }
+      return "a refresh loads the catalog counts once, without a click";
+    },
+    mutate(page) {
+      return page.replace(
+        "if (STORE && !CATALOG && !CATALOG_LOADING && !CATALOG_ERROR) refreshCatalog();",
+        "",
+      );
+    },
+  },
 ];
 
 function fakeDocument() {
