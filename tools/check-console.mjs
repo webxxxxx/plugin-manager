@@ -1168,6 +1168,30 @@ const CHECKS = [
       return page.replace("close.onclick = function () { modal.remove(); };", "");
     },
   },
+  {
+    id: "catalog-refresh-button",
+    run(page) {
+      const button = page.indexOf('id="catalogRefresh"');
+      if (button < 0 || !page.slice(button, button + 400).includes('onclick="refreshCatalog()"')) {
+        throw new Error("the catalog refresh icon is not wired");
+      }
+      if (button < page.indexOf('id="summary"') || button > page.indexOf('class="catalog-controls"')) {
+        throw new Error("the refresh icon must sit between the catalog summary and the search/tabs");
+      }
+      const tabs = functionBody(page, "renderTabs");
+      for (const needle of [
+        "$('catalogRefresh').hidden = !hasStore",
+        "$('catalogRefresh').disabled = CATALOG_LOADING",
+        "classList.toggle('busy', CATALOG_LOADING)",
+      ]) {
+        if (!tabs.includes(needle)) throw new Error("the refresh icon state is not wired: " + needle);
+      }
+      return "the catalog toolbar has a loading-aware refresh icon";
+    },
+    mutate(page) {
+      return page.replace("$('catalogRefresh').hidden = !hasStore;", "");
+    },
+  },
 ];
 
 function fakeDocument() {
