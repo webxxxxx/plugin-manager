@@ -463,13 +463,16 @@ JSON，`schema: 1`（唯一版本；旧线的 1/2/3 分级已合并，见 §1.8 
 | Linux | deb + rpm | Ubuntu 22.04（universe）/ Debian 12 / Fedora 43+ / Arch | x86_64 先出（aarch64 后补） | libwebkit2gtk-4.1-0（声明依赖） | 仓库 GPG |
 
 - 系统级守护进程 + 专用组 `svcd`：安装器建组并把安装用户加入（Linux postinst 用 SUDO_USER、macOS pkg 取 console user、Windows MSI custom action 用 LogonUser；取不到则提示手动加组）。
-- GUI 入口 `svc ui`：客户端，**不是 daemon**；关窗不退 daemon。实现（#41，ADR-0036）：
+- GUI 入口 `svc ui`：客户端，**不是 daemon**；关窗不退 daemon。实现（#41、#378，ADR-0036）：
   - `gui` feature 内用 wry + tao + tray-icon；Windows 用 Evergreen WebView2，macOS 用 WKWebView，Linux 用 WebKitGTK。默认/嵌入式构建不编译这条路径。
-  - 主窗口显示本地服务列表（id/kind/state/版本/图标），点「打开」在**独立插件窗口**加载 `/plugin-ui/{id}/{token}/`；页面由 daemon 的 `/assets/desktop.html` 提供，token 由同源页面请求 `POST /api/v1/plugins/{id}/ui-token` 取得。
+  - 主窗口加载 daemon 的 `/`，内容与网页版控制台一致（服务列表、安装、启停、配置、日志、设置）；桌面差异只在 `window.ipc` 分支：插件 UI 在**独立插件窗口**打开，行内多一个「快捷方式」。插件页仍是 `/plugin-ui/{id}/{token}/`，token 由同源页面请求 `POST /api/v1/plugins/{id}/ui-token` 取得。
+  - daemon 不可达时，窗口先显示「正在启动 svcd…」加载页；后台异步执行安装目录里的 `svcd start`，等 loopback 可连后加载控制台。启动失败显示可读错误 + 重试，而不是空白页。
+  - `svc ui --plugin <id>`：窗口立即出现；页面发现插件 stopped 时先 `POST /api/v1/services/{id}/start` 并轮询到 running，期间显示加载遮罩；插件未安装与未启动分开提示。启动完成后在独立窗口打开插件。
+  - `svc ui` 默认把客户端分离到后台，命令行在窗口请求交出后立即返回；`SVCD_UI_FOREGROUND=1` 保留前台阻塞用于调试。
   - 一个客户端进程 + 一个托盘 + 多窗口；关主窗口只隐藏，托盘菜单可显示列表、为 UI 插件创建快捷方式、退出客户端。托盘不可用时关最后一个窗口即退出客户端，不留后台进程。
-  - 每用户单实例：`instance.lock`（`create_new` 原子仲裁；mtime 超过 5s 且 pid 已不在才视为陈旧）+ 私有 state 文件（`SVCD_UI_STATE_DIR` 可覆盖）+ loopback 转发；第二个 `svc ui`/快捷方式只发 `show` 或 `open <id>`，不新建托盘。`--plugin` 首启先显示列表窗口，插件窗口打开后才隐藏，保证 LAN 登录框可达。
+  - 每用户单实例：`instance.lock`（`create_new` 原子仲裁；mtime 超过 5s 且 pid 已不在才视为陈旧）+ 私有 state 文件（`SVCD_UI_STATE_DIR` 可覆盖）+ loopback 转发；第二个 `svc ui`/快捷方式只发 `show` 或 `open <id>`，不新建托盘。`--plugin` 首启先显示控制台窗口，插件窗口打开后才隐藏，保证 LAN 登录框可达。
+  - `svc stop <id>` 成功后，客户端通过控制通道轮询发现插件不再 running（含 `stopping`），关闭该插件的窗口；进程树仍由 supervisor 结束。
   - 快捷方式由**客户端按需**创建，不交给 root/System 的 daemon 写某个用户的桌面：`svc ui shortcut add <id>|--all`、`remove`、`list`；Windows `.lnk`、Linux `.desktop`、macOS `.app`，启动命令都是 `svc ui --plugin <id>`。索引在每用户 state 目录，只清理自己创建的文件；`SVCD_UI_DESKTOP_DIR` 可覆盖桌面目录。LAN 模式下 CLI 用 `SVCD_UI_PASSWORD` 发 Bearer（不进 argv）；窗口内按钮用 WebView 的登录 cookie，两条路都不把密码落盘。
-  - daemon 不可达时窗口显示可读的「svcd 没有在运行」+ 尝试地址 + 重试，而不是空白页。
 - 安装器建主入口快捷方式 / `.desktop` / `.app`；每个 GUI 插件的**独立安装包**与「未装 svcd 时自动安装」属于 plugin-store 的发行流水线（webxxxxx/plugins#33），不在核心 #42。
 - macOS：只有 pkg 能以 root 跑脚本装 LaunchDaemon；不用 SMAppService（绑 .app、CLI/无人值守更绕）；Info.plist `NSAllowsLocalNetworking`；spawn 子进程不需要额外 entitlement；插件是独立进程，不 dlopen 第三方 dylib；Apple Developer $99/年。
 - Windows：MSI 每机器安装（ALLUSERS=1 + ProgramFiles64Folder），WiX `ServiceInstall`/`ServiceControl` 注册 SCM；Burn bundle 带 WebView2 bootstrapper；不选 MSIX（包身份/按用户模型不贴每机器守护进程）、不选 NSIS（无 MSI 修复/卸载策略）；Win10 已 EOL，不写进支持矩阵；SmartScreen 是信誉制。
@@ -566,7 +569,7 @@ JSON，`schema: 1`（唯一版本；旧线的 1/2/3 分级已合并，见 §1.8 
 | C8 | **实现约束（已定 2026-11-17）** | Windows 命名管道默认 DACL 给 Everyone 读；#17/#19 要求组授权，不能吃默认值 | #15、#2 笔记 | 控制通道分两个端点（`svcd` / `svcd-admin`），各设一条显式 protected DACL：`svcd` = SYSTEM/Administrators 完全 + `svcd` 组读写，`svcd-admin` = 仅 SYSTEM/Administrators；不依赖默认值。配套删除 `svcd.token`，鉴权即端点 ACL（§3.1 / §6）。 |
 | C9 | **边界（已澄清）** | 30MB 只量核心二进制，安装包不计；#11/#16 的预算表容易让人以为含安装包 | #11、#16、#17 | 文档统一写「核心二进制」，安装包体积单列记录 |
 | C10 | **文档债** | #13 的正文/Answer 仍写 `arch`；#18 只在评论里回填；样张已同步但 schema 文档未重生 | #13、#18、#12 | 以本规格 §2.2 为准，重新生成 manifest schema 文档与样张说明 |
-| C11 | **已定（#41）** | `svc ui` 只定了「入口」，没定界面内容；桌面商城客户端在 Out of scope，核心 UI 显示什么没写 | #17、地图 Out of scope | **已定（2026-11-30，#41）**：v1 `svc ui` 只做「本地服务列表 + 打开插件 UI + 托盘 + 按需快捷方式」，不嵌商城、不做启停/配置/日志管理；商城与单插件安装包另立（plugin-store）。 |
+| C11 | **已定（#41/#378）** | `svc ui` 只定了「入口」，没定界面内容；桌面商城客户端在 Out of scope，核心 UI 显示什么没写 | #17、地图 Out of scope | **已定（2026-11-30，#41）**：v1 `svc ui` 只做「本地服务列表 + 打开插件 UI + 托盘 + 按需快捷方式」，不嵌商城、不做启停/配置/日志管理；商城与单插件安装包另立（plugin-store）。**#378 修正**：主窗口改为直接复用网页控制台（含安装/启停/配置/日志/设置），并自动拉起 svcd、按需启动插件、停止后关闭插件窗口。 |
 | C12 | **待定（低）** | OpenWrt 的「stable 两条线」还没 pin 具体版本；`targets.toml` 未落地 | #26 | 发布前 pin 版本并进 CI；EOL 即移出 |
 | C13 | **基线缺口** | 尺寸基线只有 musl x86_64 与 Windows x86_64；macOS arm64 / x86_64、Linux gnu 没有首跑数据 | #16 | CI 首跑后补 `ci/size-baseline.json` |
 | C14 | **语义澄清** | #15 说 `[auto]` 由 svcd 推断；#22 说 `[auto]` = enabled。两者可兼容，但文档要写死 | #15、#22 | 以 §5.2 为准：`[auto]` = svcd 推断的开机自启，不是插件自报，也不是重启策略 |
@@ -576,8 +579,8 @@ JSON，`schema: 1`（唯一版本；旧线的 1/2/3 分级已合并，见 §1.8 
 ### 仍未处理
 
 - **C2（推迟）**：桌面 Linux gnu、macOS x86_64、各平台安装包仍不在门禁里；30MB 目前只对 Windows 有意义。维护者 2026-11-12 决定往后放，实施打包流水线时再补。
-- **C11（未定）**：`svc ui` 的界面内容；C12 / C13 是低优先的版本 pin 与基线补齐。
-- C1 / C3 / C4 / C5 已在 2026-11-12 定；C6 / C7 / C8 / C9 / C10 / C14 / C15 已澄清或属实现约束。
+- **C12 / C13** 是低优先的版本 pin 与基线补齐。
+- C1 / C3 / C4 / C5 已在 2026-11-12 定；C6 / C7 / C8 / C9 / C10 / C11 / C14 / C15 已澄清或属实现约束。
 
 ## 14. 不在本规格
 
@@ -586,6 +589,7 @@ JSON，`schema: 1`（唯一版本；旧线的 1/2/3 分级已合并，见 §1.8 
 - TLS 终止、多用户/角色、配置加密、svcd 自升级——v1 不做；要做单开票。
 
 ## 15. 修订记录
+- 2026-11-30（#378）：`svc ui` 主窗口改为直接加载网页控制台 `/`；daemon 未运行时异步执行 `svcd start`，`--plugin` 在插件 stopped 时先启动并显示加载；`svc ui` 默认分离到后台并立即返回（`SVCD_UI_FOREGROUND=1` 保留前台调试）；`svc stop` 后客户端关闭该插件的窗口。C11 随之修正。
 - 2026-11-30（#41，ADR-0036）：桌面壳改为 wry + tao + tray-icon，放在可选 `gui` feature（默认与嵌入式构建不解析 WebView）。`svc ui` 交付服务列表窗口、插件独立窗口、系统托盘、每用户单实例与按需桌面快捷方式（`svc ui shortcut add|remove|list`）；关窗不退 daemon。GUI 插件的独立安装包与「未装 svcd 时自动安装」归 plugin-store（webxxxxx/plugins#33），核心 #42 只出官方安装包。
 - 2026-11-28（#342）：能力可以挂一次性动作。manifest `capabilities[].hook = {path, args?, env?, timeout?}`：宿主每次 `tools/call` 起一次该动作，参数写 stdin，stdout 原文是这次调用的文本结果（与通道那侧 handler 的 stdout 同形，不解析 JSON）；stderr 进 `<id>-hooks.log`。结果超过契约内联上限就是这次调用失败，不截断成更短的答案。一个能力只有一种投递方式——`ready=notify` 不许声明 `hook`，`ready=exec`/`port` 必须给每个能力声明 `hook`。这样「一个常驻进程 + 偶尔被调一次」的插件不必为了能力面再养一个通道 shell（ADR-0002 同日记了这条修订）。
 
@@ -634,6 +638,7 @@ JSON，`schema: 1`（唯一版本；旧线的 1/2/3 分级已合并，见 §1.8 
 | [#39](https://github.com/webxxxxx/plugin-manager/issues/39) | HTTP 配置/导入导出/日志 | #34 #35 #37 | 无 |
 | [#40](https://github.com/webxxxxx/plugin-manager/issues/40) | HTTP `/mcp` | #32 #38 | 已实现：modern-only `POST /mcp`、镜像头/Bearer/Origin/1 MiB 校验、与 stdio 共用 `serve_modern`；无 session/SSE |
 | [#41](https://github.com/webxxxxx/plugin-manager/issues/41) | 桌面 `svc ui` | #33 #37 | 已实现（2026-11-30）：`gui` feature 内 wry/tao 窗口 + 插件独立窗口 + 托盘 + 每用户单实例 + 按需快捷方式；Windows 实测，Linux/macOS 代码路径随 #42 打包验证 |
+| [#378](https://github.com/webxxxxx/plugin-manager/issues/378) | 桌面客户端跟随控制台/自动启动 | #41 | 已实现：主窗口加载 `/` 控制台；daemon/插件按需启动 + 加载态；`svc ui` 分离返回；停止插件后关闭窗口 |
 | [#42](https://github.com/webxxxxx/plugin-manager/issues/42) | 发行包与签名 | #41 | 无 |
 | [#43](https://github.com/webxxxxx/plugin-manager/issues/43) | 嵌入式发行 | #29 #33 | 无 |
 

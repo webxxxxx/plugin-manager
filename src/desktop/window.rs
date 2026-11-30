@@ -63,8 +63,11 @@ pub(crate) fn build_main(
             .with_ipc_handler(ipc)
             .with_on_page_load_handler(loaded)
             .with_new_window_req_handler(new_window),
+        // The shell starts the daemon in the background; the window must be
+        // visible before that finishes. A failure here is not an error card:
+        // it is the reason the spinner is up.
         Err(error) => WebViewBuilder::new()
-            .with_html(page::unreachable(error, None))
+            .with_html(page::starting(error))
             .with_ipc_handler(ipc)
             .with_on_page_load_handler(loaded)
             .with_new_window_req_handler(new_window),

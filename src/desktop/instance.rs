@@ -225,10 +225,7 @@ fn lock_is_stale(path: &Path) -> bool {
     }
     // mtime alone cannot tell a long-lived client from a crash: a live pid
     // keeps the lock even when it is hours old.
-    match read_lock_pid(path) {
-        Some(pid) if super::native::process_alive(pid) => false,
-        _ => true,
-    }
+    !matches!(read_lock_pid(path), Some(pid) if super::native::process_alive(pid))
 }
 
 fn read_lock_pid(path: &Path) -> Option<u32> {

@@ -18,6 +18,7 @@ use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy, EventLoopWi
 use tao::window::{WindowBuilder, WindowId};
 
 use super::base::Base;
+use super::bootstrap;
 use super::instance::{self, Request as InstanceRequest};
 use super::ipc::{Ipc, IpcPlugin};
 use super::native;
@@ -25,11 +26,12 @@ use super::page;
 use super::paths::ClientPaths;
 use super::shortcut::{self, Target};
 use super::tray;
+use super::watch::Watch;
 use super::window::{build_main, build_plugin_webview, MainWindow, PluginWindow};
 
-/// How long `--plugin <id>` may wait for the daemon page before the hidden main
-/// window is shown with whatever the page can report. A hidden WebView that
-/// never loads would otherwise leave the user with only a tray icon.
+/// How long `--plugin <id>` may wait for the console page before the fallback
+/// page is shown with whatever discovery can report. A WebView that never
+/// loads would otherwise leave the user with only a tray icon.
 const STARTUP_GRACE: Duration = Duration::from_secs(30);
 
 pub(super) enum UserEvent {
@@ -38,12 +40,18 @@ pub(super) enum UserEvent {
     Instance(InstanceRequest),
     PageLoaded,
     NewWindow(String),
+    /// The background daemon start finished (or failed).
+    BaseReady(Result<Base, String>),
+    /// Plugin ids the control channel no longer reports as running.
+    InactivePlugins(Vec<String>),
 }
 
 struct Shell {
     config: crate::platform::config::Config,
     client: ClientPaths,
     base: Result<Base, String>,
+    booting: bool,
+    boot_started: bool,
     daemon_page: bool,
     page_ready: bool,
     pending_plugin: Option<String>,
@@ -59,6 +67,7 @@ struct Shell {
     tray: Option<tray_icon::TrayIcon>,
     proxy: EventLoopProxy<UserEvent>,
     instance: Option<instance::Guard>,
+    watch: Option<Watch>,
 }
 
 pub(crate) fn run(
@@ -99,6 +108,7 @@ pub(crate) fn run(
     };
     let tray = tray::build(proxy.clone());
     let started_with_plugin = plugin.is_some();
+    let booting = base.is_err();
     // Keep the list visible until the plugin window actually opens: in LAN
     // mode its login modal lives in this window, and a hidden modal is
     // unreachable.
@@ -109,7 +119,9 @@ pub(crate) fn run(
             return super::EXIT_FAILURE;
         }
     };
-    let deadline = if started_with_plugin {
+    // A failed discovery is not a deadline problem: the background start owns
+    // the window until it reports back.
+    let deadline = if started_with_plugin && !booting {
         Some(Instant::now() + STARTUP_GRACE)
     } else {
         None
@@ -117,8 +129,10 @@ pub(crate) fn run(
     let mut shell = Shell {
         config,
         client,
-        daemon_page: base.is_ok(),
         base,
+        booting,
+        boot_started: false,
+        daemon_page: !booting,
         page_ready: false,
         pending_plugin: plugin,
         shortcut_pending: false,
@@ -131,7 +145,11 @@ pub(crate) fn run(
         tray,
         proxy,
         instance: Some(instance),
+        watch: None,
     };
+    if booting {
+        shell.begin_boot();
+    }
 
     event_loop.run(move |event, target, control_flow| {
         *control_flow = ControlFlow::Wait;
@@ -183,6 +201,8 @@ pub(crate) fn run(
             },
             Event::UserEvent(UserEvent::PageLoaded) => shell.page_loaded(),
             Event::UserEvent(UserEvent::NewWindow(url)) => shell.new_window(&url, target),
+            Event::UserEvent(UserEvent::BaseReady(result)) => shell.base_ready(result),
+            Event::UserEvent(UserEvent::InactivePlugins(ids)) => shell.inactive_plugins(&ids),
             Event::LoopDestroyed => {
                 shell.cleanup();
                 return;
@@ -209,13 +229,73 @@ impl Shell {
         }
     }
 
-    fn on_deadline(&mut self) {
-        self.deadline = None;
-        if self.page_ready {
+    /// Start `svcd` without blocking the event loop. The worker sends exactly
+    /// one `BaseReady`; the window stays on the embedded loading page until it
+    /// arrives.
+    fn begin_boot(&mut self) {
+        if self.boot_started {
             return;
         }
-        // A hidden main window whose page never loaded is a dead end: replace
-        // the blank view with the retry page and show it.
+        self.booting = true;
+        self.boot_started = true;
+        let config = self.config.clone();
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            let result = bootstrap::start_and_wait(&config);
+            if let Err(error) = &result {
+                eprintln!("svc ui: cannot start svcd: {error}");
+            }
+            let _ = proxy.send_event(UserEvent::BaseReady(result));
+        });
+    }
+
+    fn base_ready(&mut self, result: Result<Base, String>) {
+        self.booting = false;
+        self.boot_started = false;
+        match result {
+            Ok(base) => {
+                self.base = Ok(base);
+                self.daemon_page = true;
+                self.page_ready = false;
+                self.navigate(&base.page_url());
+                if self.pending_plugin.is_some() {
+                    self.deadline = Some(Instant::now() + STARTUP_GRACE);
+                }
+            }
+            Err(error) => {
+                self.base = Err(error.clone());
+                self.daemon_page = false;
+                self.page_ready = true;
+                let html = page::unreachable(&error, None);
+                self.load_html(&html);
+                self.show_main();
+            }
+        }
+    }
+
+    fn navigate(&mut self, url: &str) {
+        if let Some(main) = &self.main {
+            if let Err(error) = main.webview.load_url(url) {
+                eprintln!("svc ui: cannot load {url}: {error}");
+            }
+        }
+    }
+
+    fn load_html(&mut self, html: &str) {
+        if let Some(main) = &self.main {
+            if let Err(error) = main.webview.load_html(html) {
+                eprintln!("svc ui: cannot show the fallback page: {error}");
+            }
+        }
+    }
+
+    fn on_deadline(&mut self) {
+        self.deadline = None;
+        if self.page_ready || self.booting {
+            return;
+        }
+        // A main window whose page never loaded is a dead end: replace the
+        // blank view with the retry page and show it.
         if let Some(main) = &self.main {
             let attempted = self.base.as_ref().ok().map(|base| base.page_url());
             let html = page::unreachable("桌面页面在 30 秒内没有加载完成", attempted.as_deref());
@@ -228,6 +308,7 @@ impl Shell {
     }
 
     fn cleanup(&mut self) {
+        self.watch = None;
         if let Some(mut instance) = self.instance.take() {
             instance.cleanup();
         }
@@ -268,7 +349,11 @@ impl Shell {
         self.page_ready = true;
         self.deadline = None;
         if !self.daemon_page {
-            self.show_main();
+            // The loading page finished; the console has not. Keep the
+            // pending plugin (if any) until `BaseReady` loads the real page.
+            if !self.booting {
+                self.show_main();
+            }
             return;
         }
         if let Some(id) = self.pending_plugin.take() {
@@ -308,18 +393,25 @@ impl Shell {
         target: &EventLoopWindowTarget<UserEvent>,
     ) {
         if !crate::kernel::registry::valid_id(id) || !valid_plugin_url(url) {
-            self.toast("插件窗口地址无效");
+            self.open_result(false, "插件窗口地址无效");
             return;
         }
         let Ok(base) = &self.base else {
-            self.toast("svcd 不可达，无法打开插件");
+            self.open_result(false, "svcd 不可达");
             return;
         };
         self.pending_plugin = None;
         self.deadline = None;
-        if let Err(error) = self.open_plugin(target, Target::new(id, title), &base.url(url)) {
-            self.toast(&format!("无法打开插件窗口：{error}"));
+        match self.open_plugin(target, Target::new(id, title), &base.url(url)) {
+            Ok(()) => self.open_result(true, ""),
+            Err(error) => self.open_result(false, &error),
         }
+    }
+
+    fn open_result(&mut self, ok: bool, message: &str) {
+        let ok = if ok { "true" } else { "false" };
+        let message = js_string(message);
+        self.evaluate_main(&format!("window.svcdOpenResult({ok}, {message})"));
     }
 
     fn open_plugin(
@@ -349,8 +441,40 @@ impl Shell {
         self.window_plugins.insert(window_id, target_id.id.clone());
         self.plugins
             .insert(target_id.id.clone(), PluginWindow { window, webview });
+        self.ensure_watch();
         self.hide_main_after_plugin();
         Ok(())
+    }
+
+    /// One state watcher serves every open plugin window.
+    fn ensure_watch(&mut self) {
+        if self.watch.is_some() {
+            return;
+        }
+        let control = self.config.paths.control_dir().to_path_buf();
+        self.watch = Some(Watch::start(self.proxy.clone(), control));
+    }
+
+    fn inactive_plugins(&mut self, ids: &[String]) {
+        if ids.is_empty() {
+            return;
+        }
+        let closing: Vec<String> = self
+            .plugins
+            .keys()
+            .filter(|id| ids.iter().any(|inactive| inactive == *id))
+            .cloned()
+            .collect();
+        for id in closing {
+            self.close_plugin(&id);
+        }
+    }
+
+    fn close_plugin(&mut self, id: &str) {
+        if let Some(window) = self.plugins.remove(id) {
+            self.window_plugins.remove(&window.window.id());
+            // Dropping the tao window closes it; the WebView goes with it.
+        }
     }
 
     fn hide_main_after_plugin(&mut self) {
@@ -455,21 +579,22 @@ impl Shell {
     }
 
     fn retry(&mut self) {
-        let base = Base::discover(&self.config);
-        match base {
+        if self.booting {
+            return;
+        }
+        match Base::discover(&self.config) {
             Ok(base) => {
                 self.base = Ok(base);
                 self.daemon_page = true;
                 self.page_ready = false;
-                if let Some(main) = &self.main {
-                    if let Err(error) = main.webview.load_url(&base.page_url()) {
-                        eprintln!("svc ui: cannot load {}: {error}", base.page_url());
-                    }
-                }
+                self.navigate(&base.page_url());
             }
             Err(error) => {
-                let message = js_string(&error);
-                self.evaluate_main(&format!("window.svcdRetryResult({message})"));
+                self.base = Err(error.clone());
+                self.daemon_page = false;
+                self.page_ready = false;
+                self.load_html(&page::starting(&error));
+                self.begin_boot();
             }
         }
     }
