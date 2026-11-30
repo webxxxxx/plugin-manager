@@ -459,7 +459,16 @@
     td:nth-child(3)::before { content:'状态'; }
     td:nth-child(4)::before { content:'自启'; }
     td:nth-child(5)::before { content:none; }
+    /* The catalog table is not the installed one: columns 3/4 are 大小/平台,
+       and a platform triple has no spaces. Give each its own row and let it
+       wrap, otherwise the unbreakable triple widens the card past the phone. */
+    .tablewrap.catalog td:nth-child(3)::before { content:'大小'; }
+    .tablewrap.catalog td:nth-child(4)::before { content:'平台'; }
+    .tablewrap.catalog td:nth-child(3),
+    .tablewrap.catalog td:nth-child(4) { grid-column:1 / -1; }
+    .tablewrap.catalog td.catalog-meta { white-space:normal; overflow-wrap:anywhere; }
     td:nth-child(5) .actions { justify-content:flex-start; }
+    .modal { padding:12px; }
   }
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after { animation-duration:.001ms !important; transition-duration:.001ms !important; }
@@ -1186,6 +1195,10 @@ function renderTabs(plugins) {
     $('updatesBtn').classList.toggle('active', UPDATE_ONLY);
   }
   $('query').placeholder = VIEW === 'available' ? '搜索可安装…' : '搜索已安装…';
+  // The phone cards label their columns with ::before rules, so the table has
+  // to say which set of columns it is showing: 状态/自启 for the installed
+  // list, 大小/平台 for the catalog.
+  $('tablewrap').classList.toggle('catalog', VIEW === 'available');
   $('thead').innerHTML = VIEW === 'available'
     ? '<tr><th scope="col">插件</th><th scope="col">版本</th><th scope="col">大小</th><th scope="col">平台</th><th scope="col">操作</th></tr>'
     : '<tr><th scope="col">插件</th><th scope="col">版本</th><th scope="col">状态</th><th scope="col">自启</th><th scope="col">操作</th></tr>';
@@ -2247,8 +2260,11 @@ function openCatalogDetail(row, variant) {
   modal.className = 'modal';
   const panel = document.createElement('div');
   panel.className = 'panel';
-  panel.style.width = '680px';
-  panel.style.maxWidth = '92vw';
+  // 100% is the modal's content box, so the 24px (12px on a phone) padding is
+  // already paid for. 92vw was wider than the viewport once that padding was
+  // added, and the right edge — including the close X — got clipped.
+  panel.style.width = 'min(680px, 100%)';
+  panel.style.minWidth = '0';
   panel.style.position = 'relative';
 
   const close = document.createElement('button');
@@ -2270,6 +2286,9 @@ function openCatalogDetail(row, variant) {
   const facts = document.createElement('p');
   facts.className = 'muted';
   facts.style.margin = '0 0 10px';
+  // The platform triple is one long token; without a break point it can push
+  // the panel wider than its own box.
+  facts.style.overflowWrap = 'anywhere';
   facts.textContent = (variant.id || row.name) + ' · ' + row.version + ' · ' + row.platform +
     (variant.device ? ' · ' + variant.device : '') + (variant.size ? ' · ' + variant.size : '');
   panel.appendChild(facts);
