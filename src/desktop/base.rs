@@ -53,8 +53,10 @@ impl Base {
         format!("http://{}{}", self.addr, path)
     }
 
+    /// The console page. The desktop window is not a second, smaller UI: it
+    /// loads the same `/` the browser does.
     pub(crate) fn page_url(&self) -> String {
-        self.url("/assets/desktop.html")
+        self.url("/")
     }
 }
 
@@ -124,6 +126,6 @@ mod tests {
             base.url("/api/v1/services"),
             "http://127.0.0.1:8787/api/v1/services"
         );
-        assert_eq!(base.page_url(), "http://127.0.0.1:8787/assets/desktop.html");
+        assert_eq!(base.page_url(), "http://127.0.0.1:8787/");
     }
 }

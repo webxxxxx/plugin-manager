@@ -53,7 +53,7 @@ _Avoid_: 服务管理器进程、supervisor daemon
 _Avoid_: svcd CLI、管理客户端
 
 **桌面客户端（Desktop client）**:
-`svc ui` 启动的**每用户 GUI 客户端**（`gui` feature，ADR-0036）：显示本地服务列表、在独立窗口打开插件 UI、提供系统托盘与按需桌面快捷方式；它不拥有 daemon，关窗/退出只影响客户端，不停止 svcd。
+`svc ui` 启动的**每用户 GUI 客户端**（`gui` feature，ADR-0036）：主窗口就是网页控制台，在独立窗口打开插件 UI，提供系统托盘与按需桌面快捷方式；daemon 未运行时可以发起 `svcd start`，但不拥有其生命周期，关窗/退出只影响客户端，不停止 svcd。
 _Avoid_: 桌面端 svcd、GUI daemon、第二个守护进程
 
 **控制通道（Control channel）**:

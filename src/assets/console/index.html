@@ -176,6 +176,13 @@
   .plugin-window-body.raw .config-raw { flex:1 1 auto; min-height:0; height:auto; resize:none; }
   .plugin-window-loading { position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:10px; background:#f6f8fc; color:var(--muted); font-size:12.5px; transition:opacity .15s ease; }
   .plugin-window-loading .spin { width:26px; height:26px; border:3px solid #dbe6fb; border-top-color:var(--brand); border-radius:50%; animation:spin .9s linear infinite; }
+  /* Desktop-only: the native plugin window is opened by the shell, so the
+     console shows this overlay while the plugin is being started. */
+  .desktop-boot { position:fixed; inset:0; z-index:1200; display:flex; align-items:center; justify-content:center; padding:24px; background:rgba(17,24,39,.34); backdrop-filter:blur(2px); }
+  .desktop-boot-card { width:min(360px,100%); background:#fff; border-radius:16px; padding:24px 26px; box-shadow:var(--shadow-pop); text-align:center; }
+  .desktop-boot .spin { width:30px; height:30px; margin:0 auto 14px; border:3px solid #dbe6fb; border-top-color:var(--brand); border-radius:50%; animation:spin .9s linear infinite; }
+  .desktop-boot-title { font-size:16px; font-weight:650; margin-bottom:6px; }
+  .desktop-boot-detail { color:var(--muted); font-size:12.5px; min-height:18px; }
   .modal .panel { background:#fff; border-radius:14px; padding:18px; width:min(780px,100%); max-height:90vh; overflow:auto; box-shadow:var(--shadow-pop); }
   .modal textarea { width:100%; height:360px; font-family:var(--mono); font-size:12px; border:1px solid #dbe2ec; border-radius:8px; padding:10px; background:#fbfcfe; color:var(--text); }
   /* Schema-driven plugin config: one card per group, one row per field. The
@@ -497,6 +504,10 @@ const PLUGIN_CLOSE_ICON = '<svg width="18" height="18" viewBox="0 0 24 24" fill=
 // Only one plugin window exists at a time; this lets a second open close the
 // first cleanly (restoring the page scroll lock and its escape listener).
 let PLUGIN_WINDOW_CLOSE = null;
+// Desktop client state: the plugin requested by `svc ui --plugin`, and the
+// overlay that stays up while the shell starts it and creates its native window.
+let DESKTOP_PENDING_PLUGIN = null;
+let DESKTOP_BOOT = null;
 
 // The row tile is the row's primary entry: the plugin's own UI when it ships
 // one, otherwise its active config. Both missing means the tile is not a
@@ -523,12 +534,135 @@ function openPluginEntry(plugin) {
 
 async function openPluginUI(plugin, query) {
   if (BUSY) return;
+  // The desktop shell opens a real window per plugin (and starts a stopped
+  // plugin first); the browser console keeps its same-origin modal.
+  if (typeof window.ipc !== 'undefined') {
+    await openPluginNative(plugin, query);
+    return;
+  }
   lock(true);
   try {
     const body = await api('/api/v1/plugins/' + encodeURIComponent(plugin.id) + '/ui-token', { method: 'POST' });
     showPluginWindow(plugin, query ? body.url + '?' + query : body.url);
   } catch (error) {
     toast('打开失败：' + error.message, 'err');
+  } finally {
+    lock(false);
+  }
+}
+
+function desktopClient() {
+  return typeof window.ipc !== 'undefined';
+}
+
+function showDesktopBoot(plugin, text) {
+  if (!DESKTOP_BOOT) {
+    const overlay = document.createElement('div');
+    overlay.className = 'desktop-boot';
+    const card = document.createElement('div');
+    card.className = 'desktop-boot-card';
+    const spin = document.createElement('div');
+    spin.className = 'spin';
+    const title = document.createElement('div');
+    title.className = 'desktop-boot-title';
+    const detail = document.createElement('div');
+    detail.className = 'desktop-boot-detail';
+    card.appendChild(spin);
+    card.appendChild(title);
+    card.appendChild(detail);
+    overlay.appendChild(card);
+    document.body.appendChild(overlay);
+    DESKTOP_BOOT = { overlay: overlay, title: title, detail: detail, id: '' };
+  }
+  DESKTOP_BOOT.id = plugin.id;
+  DESKTOP_BOOT.title.textContent = '正在打开 ' + (plugin.displayName || plugin.id);
+  DESKTOP_BOOT.detail.textContent = text;
+}
+
+function setDesktopBoot(text) {
+  if (!desktopClient()) return;
+  if (DESKTOP_BOOT) DESKTOP_BOOT.detail.textContent = text;
+}
+
+function hideDesktopBoot() {
+  if (!DESKTOP_BOOT) return;
+  DESKTOP_BOOT.overlay.remove();
+  DESKTOP_BOOT = null;
+}
+
+async function serviceById(id) {
+  const data = await api('/api/v1/services');
+  return (data.services || []).filter(function (service) { return service.id === id; })[0] || null;
+}
+
+// A stopped plugin is started on demand. `starting` and `stopping` are
+// transitional, so the wait accepts only `running` and reports a failed state
+// immediately instead of polling for a minute.
+async function waitForPlugin(id, timeout) {
+  const started = Date.now();
+  for (;;) {
+    const service = await serviceById(id);
+    if (!service) throw new Error('找不到插件 ' + id);
+    if (service.state === 'running') return service;
+    if (service.state === 'failed' || service.state === 'backoff') {
+      throw new Error('插件启动失败（' + service.state + '）');
+    }
+    if (Date.now() - started >= timeout) {
+      throw new Error('插件启动超时（当前 ' + service.state + '）');
+    }
+    await new Promise(function (resolve) { setTimeout(resolve, 500); });
+  }
+}
+
+async function ensurePluginRunning(plugin) {
+  const id = plugin.id;
+  let current = await serviceById(id);
+  if (!current) throw new Error('找不到插件 ' + id);
+  if (current.hasUI !== true) throw new Error('插件 ' + id + ' 没有界面');
+  if (current.state === 'stopping') {
+    setDesktopBoot('正在停止旧实例…');
+    const started = Date.now();
+    while (current && current.state === 'stopping') {
+      if (Date.now() - started >= 60000) throw new Error('等待插件停止超时');
+      await new Promise(function (resolve) { setTimeout(resolve, 500); });
+      current = await serviceById(id);
+    }
+    if (!current) throw new Error('找不到插件 ' + id);
+  }
+  if (current.state !== 'running') {
+    setDesktopBoot('正在启动插件…');
+    await api('/api/v1/services/' + encodeURIComponent(id) + '/start', { method: 'POST' });
+    current = await waitForPlugin(id, 60000);
+  }
+  return current;
+}
+
+async function openPluginNative(plugin, query) {
+  lock(true);
+  showDesktopBoot(plugin, '正在检查插件状态…');
+  try {
+    const current = await ensurePluginRunning(plugin);
+    setDesktopBoot('正在打开插件界面…');
+    const body = await api('/api/v1/plugins/' + encodeURIComponent(current.id) + '/ui-token', { method: 'POST' });
+    const url = query ? body.url + '?' + query : body.url;
+    window.ipc.postMessage(JSON.stringify({
+      cmd: 'open',
+      id: current.id,
+      url: url,
+      title: current.displayName || current.id
+    }));
+    // The shell acknowledges with `svcdOpenResult`; this fallback only keeps a
+    // lost event from leaving the overlay up forever.
+    setTimeout(function () {
+      if (DESKTOP_BOOT && DESKTOP_BOOT.id === current.id) hideDesktopBoot();
+    }, 5000);
+  } catch (error) {
+    hideDesktopBoot();
+    if (String(error.message) === '需要登录') {
+      DESKTOP_PENDING_PLUGIN = { id: plugin.id, name: plugin.displayName || plugin.id };
+    } else {
+      toast('打开失败：' + error.message, 'err');
+    }
   } finally {
     lock(false);
   }
@@ -746,7 +880,14 @@ function sessionExpired() {
 function showMain() {
   $('login').classList.add('hidden');
   $('main').classList.remove('hidden');
-  load();
+  load().then(function () {
+    if (!DESKTOP_PENDING_PLUGIN) return;
+    const pending = DESKTOP_PENDING_PLUGIN;
+    DESKTOP_PENDING_PLUGIN = null;
+    const service = (LAST_PLUGINS || []).filter(function (item) { return item.id === pending.id; })[0];
+    if (service) openPluginUI(service);
+    else toast('找不到插件 ' + pending.id, true);
+  });
 }
 
 function boot() {
@@ -807,12 +948,14 @@ function isUp(state) {
 }
 
 function load() {
-  if (BUSY) return;
-  api('/api/v1/services').then(function (data) {
+  if (BUSY) return Promise.resolve();
+  return api('/api/v1/services').then(function (data) {
     const plugins = (data.services || []).filter(function (service) { return service.kind === 'plugin'; });
     render(plugins);
+    return plugins;
   }).catch(function (error) {
-    toast('加载失败：' + error.message, 'err');
+    if (String(error.message) !== '需要登录') toast('加载失败：' + error.message, 'err');
+    return [];
   });
 }
 
@@ -954,6 +1097,13 @@ function render(plugins) {
     const actions = document.createElement('td');
     const actionRow = document.createElement('div');
     actionRow.className = 'actions';
+    if (desktopClient() && plugin.hasUI === true) {
+      actionRow.appendChild(rowActionButton({
+        label: '快捷方式',
+        title: '在桌面创建这个插件的快捷方式',
+        run: function () { createShortcut(plugin.id, plugin.displayName || plugin.id); }
+      }));
+    }
     actionRow.appendChild(rowActionButton({
       label: '导出',
       title: '签名安装包 + 当前活动配置（.spkb）',
@@ -3184,6 +3334,71 @@ function exportPlugin(id, kind) {
   }).catch(function (error) {
     toast('导出失败：' + error.message, 'err');
   }).finally(function () { lock(false); });
+}
+
+// Desktop shell hooks. They are only reachable when the WebView injected
+// `window.ipc`; the browser console has no caller for them.
+window.svcdOpenPlugin = async function (id) {
+  try {
+    let plugins = LAST_PLUGINS || [];
+    let service = plugins.filter(function (item) { return item.id === id; })[0];
+    if (!service) {
+      plugins = await load();
+      service = plugins.filter(function (item) { return item.id === id; })[0];
+    }
+    if (!service) {
+      // The page is behind the LAN login modal; the shell will call this again
+      // after a successful login.
+      if (!$('login').classList.contains('hidden')) {
+        DESKTOP_PENDING_PLUGIN = { id: id, name: id };
+        return;
+      }
+      toast('找不到插件 ' + id, true);
+      return;
+    }
+    await openPluginUI(service);
+  } catch (error) {
+    if (String(error.message) === '需要登录') {
+      DESKTOP_PENDING_PLUGIN = { id: id, name: id };
+      return;
+    }
+    toast('打开插件失败：' + error.message, 'err');
+  }
+};
+
+window.svcdOpenResult = function (ok, message) {
+  hideDesktopBoot();
+  if (!ok) toast('打开插件窗口失败：' + message, 'err');
+};
+
+window.svcdShortcutAll = function () {
+  const plugins = (LAST_PLUGINS || []).filter(function (item) { return item.hasUI === true; });
+  if (!plugins.length) {
+    toast('没有带 UI 的插件', true);
+    return;
+  }
+  window.ipc.postMessage(JSON.stringify({
+    cmd: 'shortcuts',
+    plugins: plugins.map(function (item) {
+      return { id: item.id, name: item.displayName || item.id };
+    })
+  }));
+};
+
+window.svcdShortcutResult = function (ok, message) {
+  toast(message, !ok);
+};
+
+window.svcdToast = function (message) {
+  toast(message, false);
+};
+
+function createShortcut(id, name) {
+  if (!desktopClient()) {
+    toast('快捷方式只能在桌面客户端里创建', true);
+    return;
+  }
+  window.ipc.postMessage(JSON.stringify({ cmd: 'shortcut', id: id, name: name }));
 }
 
 // Enter in the password field logs in, the same way the button does: on a

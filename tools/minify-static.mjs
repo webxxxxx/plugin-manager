@@ -18,7 +18,6 @@ const ROOT = resolve(HERE, "..");
 
 const FILES = [
   ["src/assets/console/index.html", "src/assets/static/index.html"],
-  ["src/assets/console/desktop.html", "src/assets/static/desktop.html"],
   ["src/assets/console/favicon.svg", "src/assets/static/favicon.svg"],
 ];
 
