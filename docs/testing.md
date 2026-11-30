@@ -296,7 +296,7 @@ MCP SSE 的 handler 由 `cargo test --bin svcd server::mcp::progress` 覆盖：S
 | `test.yml` guardrails | PR / main（发布提交除外） | `tools/closed-tickets-merged.mjs --map 112`（已关闭子票必须有提交在 base） |
 | `build.yml` | PR / main（发布提交除外）/ 手动；tag 时由 `release.yml` 复用 | 发布矩阵：5 个 Linux target（musl 静态 + glibc 2.35）、windows-msvc、macOS universal2，逐个校验产物、断言归档带不带桌面壳（`gui`，`tools/check_features.py`，`preflight` 先跑它的注入测试）后打包 |
 | `size.yml` | PR / 手动 / 每晚 | 三个嵌入式 target + Windows 的体积门（2 MB / 30 MB，基线 `ci/size-baseline.json`）；桌面行量 `--features gui` 构建；macOS 只在每晚跑 |
-| `release.yml` | tag `v*` | 复用 `build.yml` 的矩阵，签名并发布归档，再更新插件列表 |
+| `release.yml` | tag `v*` | 复用 `build.yml` 的矩阵（仓库变量 `BUILD_MACOS=false` 时跳过 macOS 行，归档数从 7 变 6），发布归档与 `SHA256SUMS`，再通知插件镜像 |
 | `perf.yml` | 每周 / 手动 | `--perf`，上传报告与 JSON |
 | `compat.yml` | 每晚 / 手动 | `--compat`（Linux，34 条向量）；失败上传 `perf-report.md`、`perf-results.json` 与 daemon stderr |
 | Autobahn 文本全量 / WHATWG SSE（待接） | — | 文本全量需专用 echo 测试端点；SSE 表驱动向量尚无工作流 |
