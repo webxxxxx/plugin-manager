@@ -27,7 +27,9 @@ Accepted（2026-11-30）。实现 #41；取代 #8 在桌面壳上选择 `webview
   技术栈一致。
 - Windows 构建的 multicall 二进制用 GUI 子系统，避免快捷方式启动时闪控制台；从终端运行
   `svc`/`svcd` 时在 `main` 里 `AttachConsole(ATTACH_PARENT_PROCESS)`，只补缺失的
-  stdin/stdout/stderr，管道重定向的句柄保持不动。
+  stdin/stdout/stderr，管道重定向的句柄保持不动。daemon 启动的 supervised
+  service/hook 一律加 `CREATE_NO_WINDOW`，console 子系统的插件（如 meow）不会自己新建
+  可见控制台；它们的 stdio 仍走既有管道。
 - 整块桌面代码放在 `#[cfg(feature = "gui")]` 下；`gui` **不在 default features**，
   桌面安装包用 `--features gui` 构建。wry/tao/tray-icon 是可选依赖，默认与嵌入式构建
   根本不解析它们，满足「嵌入式不编译 WebView」。
