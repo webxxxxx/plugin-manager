@@ -74,6 +74,30 @@
   .catalog-desc { color:var(--muted); font-size:12px; margin-top:2px; max-width:46ch; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .catalog-actions { display:flex; align-items:center; justify-content:flex-end; gap:8px; }
   .catalog-actions button { height:30px; padding:0 11px; font-size:12px; }
+  .catalog-detail-meta { display:grid; grid-template-columns:auto minmax(0,1fr); gap:3px 10px; margin:0 0 10px; font-size:12.5px; }
+  .catalog-detail-meta dt { color:var(--muted); }
+  .catalog-detail-meta dd { margin:0; min-width:0; overflow-wrap:anywhere; }
+  .catalog-detail-links { display:flex; flex-wrap:wrap; gap:14px; margin:0 0 10px; font-size:12.5px; }
+  .catalog-detail-links a { color:var(--brand); text-decoration:none; }
+  .catalog-markdown { max-height:52vh; overflow:auto; background:#f7f9fc; border:1px solid var(--line); border-radius:9px; padding:14px 16px; margin:0 0 12px; font-size:13px; line-height:1.65; color:var(--text); }
+  .catalog-markdown h1, .catalog-markdown h2, .catalog-markdown h3, .catalog-markdown h4, .catalog-markdown h5, .catalog-markdown h6 { margin:.8em 0 .35em; line-height:1.3; }
+  .catalog-markdown h1 { font-size:18px; }
+  .catalog-markdown h2 { font-size:16px; }
+  .catalog-markdown h3 { font-size:14px; }
+  .catalog-markdown p { margin:.55em 0; }
+  .catalog-markdown pre { background:#fff; border:1px solid var(--line); border-radius:8px; padding:10px; overflow:auto; }
+  .catalog-markdown code { font-family:var(--mono); font-size:12px; background:#eef2f8; border-radius:4px; padding:1px 4px; }
+  .catalog-markdown pre code { background:transparent; padding:0; }
+  .catalog-markdown ul, .catalog-markdown ol { margin:.5em 0; padding-left:1.4em; }
+  .catalog-markdown blockquote { margin:.6em 0; padding:.2em 0 .2em 12px; border-left:3px solid #d4dce8; color:var(--muted); }
+  .catalog-markdown hr { border:0; border-top:1px solid var(--line); margin:1em 0; }
+  .catalog-markdown a { color:var(--brand); }
+  .catalog-markdown img { max-width:100%; height:auto; border-radius:8px; }
+  .markdown-table-wrap { overflow-x:auto; margin:10px 0; }
+  .markdown-table { width:100%; border-collapse:collapse; font-size:12.5px; }
+  .markdown-table th, .markdown-table td { border:1px solid var(--line); padding:6px 9px; text-align:left; vertical-align:top; }
+  .markdown-table th { background:#fff; font-weight:600; white-space:nowrap; }
+  .markdown-table tbody tr:nth-child(even) td { background:#fbfcfe; }
   .catalog-meta { color:var(--faint); font-size:12px; white-space:nowrap; }
   .catalog-loading { padding:28px 24px; color:var(--muted); font-size:13px; }
   @media (max-width:720px) {
@@ -1706,6 +1730,333 @@ function askToUninstallCatalog(refusal, retry) {
   document.body.appendChild(modal);
 }
 
+// The markdown comes from a vendor page: every string reaches the DOM through
+// textContent, raw HTML stays text, and links/images only survive as http(s).
+const CATALOG_MAX_LINES = 4000;
+const CATALOG_TABLE_SEPARATOR = /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)+\|?\s*$/;
+
+function catalogSafeHref(raw, baseUrl) {
+  if (!raw || typeof raw !== 'string') return null;
+  let url;
+  try {
+    url = new URL(raw, baseUrl || undefined);
+  } catch (_) {
+    return null;
+  }
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') return null;
+  return url.href;
+}
+
+function catalogIssuesUrl() {
+  for (let index = 0; index < arguments.length; index += 1) {
+    const href = catalogSafeHref(arguments[index]);
+    if (!href) continue;
+    let url;
+    try {
+      url = new URL(href);
+    } catch (_) {
+      continue;
+    }
+    if (url.hostname !== 'github.com' && url.hostname !== 'www.github.com') continue;
+    const parts = url.pathname.split('/').filter(Boolean);
+    if (parts.length < 2) continue;
+    return 'https://github.com/' + parts[0] + '/' + parts[1] + '/issues';
+  }
+  return null;
+}
+
+function catalogSafeImageSrc(raw, baseUrl) {
+  const href = catalogSafeHref(raw, baseUrl);
+  if (!href) return null;
+  return href.indexOf('https://') === 0 ? href : null;
+}
+
+function catalogSplitTableRow(line) {
+  const text = line.trim().replace(/^\|/, '').replace(/\|$/, '');
+  const cells = [];
+  let cell = '';
+  for (let index = 0; index < text.length; index += 1) {
+    const character = text[index];
+    if (character === '\\' && text[index + 1] === '|') {
+      cell += '|';
+      index += 1;
+      continue;
+    }
+    if (character === '|') {
+      cells.push(cell.trim());
+      cell = '';
+      continue;
+    }
+    cell += character;
+  }
+  cells.push(cell.trim());
+  return cells;
+}
+
+function catalogParseMarkdown(text) {
+  const lines = String(text == null ? '' : text).replace(/\r\n?/g, '\n').split('\n');
+  const truncated = lines.length > CATALOG_MAX_LINES;
+  const visible = truncated ? lines.slice(0, CATALOG_MAX_LINES) : lines;
+  const blocks = [];
+  let index = 0;
+
+  while (index < visible.length) {
+    const line = visible[index];
+
+    const fence = line.match(/^\s*(```|~~~)\s*([A-Za-z0-9_+-]*)\s*$/);
+    if (fence) {
+      const marker = fence[1];
+      const body = [];
+      index += 1;
+      while (index < visible.length && !visible[index].trim().startsWith(marker)) {
+        body.push(visible[index]);
+        index += 1;
+      }
+      if (index < visible.length) index += 1;
+      blocks.push({ type: 'code', text: body.join('\n') });
+      continue;
+    }
+
+    const heading = line.match(/^(#{1,6})\s+(.*)$/);
+    if (heading) {
+      blocks.push({ type: 'heading', level: heading[1].length, text: heading[2].trim() });
+      index += 1;
+      continue;
+    }
+
+    if (/^\s*([-*_])\1{2,}\s*$/.test(line)) {
+      blocks.push({ type: 'rule' });
+      index += 1;
+      continue;
+    }
+
+    if (/^\s*>\s?/.test(line)) {
+      const quote = [];
+      while (index < visible.length && /^\s*>\s?/.test(visible[index])) {
+        quote.push(visible[index].replace(/^\s*>\s?/, ''));
+        index += 1;
+      }
+      blocks.push({ type: 'quote', text: quote.join(' ') });
+      continue;
+    }
+
+    const item = line.match(/^\s*([-*+]|\d+[.)])\s+(.*)$/);
+    if (item) {
+      const ordered = /\d/.test(item[1]);
+      const items = [];
+      while (index < visible.length) {
+        const next = visible[index].match(/^\s*([-*+]|\d+[.)])\s+(.*)$/);
+        if (!next) break;
+        items.push(next[2].trim());
+        index += 1;
+      }
+      blocks.push({ type: 'list', ordered: ordered, items: items });
+      continue;
+    }
+
+    if (/^\s*\|/.test(line) && index + 1 < visible.length &&
+        CATALOG_TABLE_SEPARATOR.test(visible[index + 1])) {
+      const header = catalogSplitTableRow(line);
+      index += 2;
+      const rows = [];
+      while (index < visible.length && /^\s*\|/.test(visible[index])) {
+        rows.push(catalogSplitTableRow(visible[index]));
+        index += 1;
+      }
+      blocks.push({ type: 'table', header: header, rows: rows });
+      continue;
+    }
+
+    if (!line.trim()) {
+      index += 1;
+      continue;
+    }
+
+    const paragraph = [];
+    while (index < visible.length) {
+      const current = visible[index];
+      if (!current.trim()) break;
+      if (/^\s*(```|~~~)/.test(current)) break;
+      if (/^#{1,6}\s+/.test(current)) break;
+      if (/^\s*>\s?/.test(current)) break;
+      if (/^\s*([-*+]|\d+[.)])\s+/.test(current)) break;
+      if (/^\s*([-*_])\1{2,}\s*$/.test(current)) break;
+      paragraph.push(current.trim());
+      index += 1;
+    }
+    if (paragraph.length) blocks.push({ type: 'paragraph', text: paragraph.join(' ') });
+    if (index === 0) index += 1;
+  }
+
+  return { blocks: blocks, truncated: truncated };
+}
+
+const CATALOG_INLINE = /(!?\[[^\]]*\]\([^)\s]+\)|\*\*[^*]+\*\*|`[^`]+`|\*[^*]+\*)/g;
+
+function catalogAppendInline(parent, text, baseUrl) {
+  const pattern = new RegExp(CATALOG_INLINE.source, 'g');
+  let last = 0;
+  let match;
+  while ((match = pattern.exec(text)) !== null) {
+    if (match.index > last) {
+      parent.appendChild(document.createTextNode(text.slice(last, match.index)));
+    }
+    const token = match[0];
+    const image = token.match(/^!\[([^\]]*)\]\(([^)]+)\)$/);
+    if (image) {
+      const src = catalogSafeImageSrc(image[2], baseUrl);
+      if (src) {
+        const picture = document.createElement('img');
+        picture.className = 'markdown-image';
+        picture.src = src;
+        picture.alt = image[1];
+        picture.loading = 'lazy';
+        picture.referrerPolicy = 'no-referrer';
+        parent.appendChild(picture);
+      } else {
+        parent.appendChild(document.createTextNode(token));
+      }
+      last = pattern.lastIndex;
+      continue;
+    }
+    const link = token.match(/^\[([^\]]*)\]\(([^)]+)\)$/);
+    if (link) {
+      const href = catalogSafeHref(link[2], baseUrl);
+      if (href) {
+        const anchor = document.createElement('a');
+        anchor.href = href;
+        anchor.textContent = link[1];
+        anchor.target = '_blank';
+        anchor.rel = 'noopener noreferrer';
+        anchor.referrerPolicy = 'no-referrer';
+        parent.appendChild(anchor);
+      } else {
+        parent.appendChild(document.createTextNode(token));
+      }
+      last = pattern.lastIndex;
+      continue;
+    }
+    const bold = token.match(/^\*\*([^*]+)\*\*$/);
+    if (bold) {
+      const strong = document.createElement('strong');
+      catalogAppendInline(strong, bold[1], baseUrl);
+      parent.appendChild(strong);
+      last = pattern.lastIndex;
+      continue;
+    }
+    const code = token.match(/^`([^`]+)`$/);
+    if (code) {
+      const element = document.createElement('code');
+      element.textContent = code[1];
+      parent.appendChild(element);
+      last = pattern.lastIndex;
+      continue;
+    }
+    const italic = token.match(/^\*([^*]+)\*$/);
+    if (italic) {
+      const element = document.createElement('em');
+      catalogAppendInline(element, italic[1], baseUrl);
+      parent.appendChild(element);
+      last = pattern.lastIndex;
+      continue;
+    }
+    parent.appendChild(document.createTextNode(token));
+    last = pattern.lastIndex;
+  }
+  if (last < text.length) parent.appendChild(document.createTextNode(text.slice(last)));
+}
+
+function catalogRenderMarkdown(container, text, baseUrl) {
+  const parsed = catalogParseMarkdown(text);
+  container.replaceChildren();
+  for (const block of parsed.blocks) {
+    if (block.type === 'heading') {
+      const level = Math.min(6, Math.max(2, block.level + 1));
+      const heading = document.createElement('h' + level);
+      catalogAppendInline(heading, block.text, baseUrl);
+      container.appendChild(heading);
+    } else if (block.type === 'code') {
+      const pre = document.createElement('pre');
+      const code = document.createElement('code');
+      code.textContent = block.text;
+      pre.appendChild(code);
+      container.appendChild(pre);
+    } else if (block.type === 'list') {
+      const list = document.createElement(block.ordered ? 'ol' : 'ul');
+      for (const item of block.items) {
+        const li = document.createElement('li');
+        catalogAppendInline(li, item, baseUrl);
+        list.appendChild(li);
+      }
+      container.appendChild(list);
+    } else if (block.type === 'quote') {
+      const quote = document.createElement('blockquote');
+      catalogAppendInline(quote, block.text, baseUrl);
+      container.appendChild(quote);
+    } else if (block.type === 'table') {
+      const table = document.createElement('table');
+      table.className = 'markdown-table';
+      const head = document.createElement('thead');
+      const headRow = document.createElement('tr');
+      for (const cell of block.header) {
+        const th = document.createElement('th');
+        catalogAppendInline(th, cell, baseUrl);
+        headRow.appendChild(th);
+      }
+      head.appendChild(headRow);
+      table.appendChild(head);
+      const tbody = document.createElement('tbody');
+      for (const row of block.rows) {
+        const tr = document.createElement('tr');
+        for (const cell of row) {
+          const td = document.createElement('td');
+          catalogAppendInline(td, cell, baseUrl);
+          tr.appendChild(td);
+        }
+        tbody.appendChild(tr);
+      }
+      table.appendChild(tbody);
+      const wrap = document.createElement('div');
+      wrap.className = 'markdown-table-wrap';
+      wrap.appendChild(table);
+      container.appendChild(wrap);
+    } else if (block.type === 'rule') {
+      container.appendChild(document.createElement('hr'));
+    } else {
+      const paragraph = document.createElement('p');
+      catalogAppendInline(paragraph, block.text, baseUrl);
+      container.appendChild(paragraph);
+    }
+  }
+  if (parsed.truncated) {
+    const note = document.createElement('p');
+    note.className = 'muted';
+    note.textContent = '内容过长，已截断；打开原文查看完整内容。';
+    container.appendChild(note);
+  }
+}
+
+function catalogDetailLink(parent, raw, label) {
+  const href = catalogSafeHref(raw);
+  if (!href) return;
+  const anchor = document.createElement('a');
+  anchor.href = href;
+  anchor.target = '_blank';
+  anchor.rel = 'noopener noreferrer';
+  anchor.referrerPolicy = 'no-referrer';
+  anchor.textContent = label;
+  parent.appendChild(anchor);
+}
+
+function catalogDetailFact(parent, label, value) {
+  const term = document.createElement('dt');
+  term.textContent = label;
+  const detail = document.createElement('dd');
+  detail.appendChild(value);
+  parent.appendChild(term);
+  parent.appendChild(detail);
+}
+
 function openCatalogDetail(row, variant) {
   const display = variant.display_name || row.name;
   const modal = document.createElement('div');
@@ -1728,8 +2079,58 @@ function openCatalogDetail(row, variant) {
     (variant.device ? ' · ' + variant.device : '') + (variant.size ? ' · ' + variant.size : '');
   panel.appendChild(facts);
 
-  const body = document.createElement('pre');
-  body.style.cssText = 'max-height:52vh;overflow:auto;white-space:pre-wrap;word-break:break-word;background:#f7f9fc;border:1px solid var(--line);border-radius:9px;padding:12px;font:12px/1.55 var(--mono);margin:0 0 12px';
+  const meta = document.createElement('dl');
+  meta.className = 'catalog-detail-meta';
+  const author = variant.author || {};
+  const authorValue = document.createElement('span');
+  if (author.name) {
+    authorValue.textContent = author.name;
+    const authorLink = document.createElement('a');
+    const authorHref = catalogSafeHref(author.url);
+    if (authorHref) {
+      authorLink.href = authorHref;
+      authorLink.target = '_blank';
+      authorLink.rel = 'noopener noreferrer';
+      authorLink.textContent = '主页';
+      authorValue.appendChild(document.createTextNode(' · '));
+      authorValue.appendChild(authorLink);
+    }
+  } else {
+    authorValue.className = 'muted';
+    authorValue.textContent = '未署名';
+  }
+  catalogDetailFact(meta, '作者', authorValue);
+  if (variant.publisher && variant.publisher.name) {
+    const publisher = document.createElement('span');
+    publisher.textContent = variant.publisher.name;
+    if (variant.publisher.keyId) publisher.title = '签名 key: ' + variant.publisher.keyId;
+    const publisherHref = catalogSafeHref(variant.publisher.url);
+    if (publisherHref) {
+      const link = document.createElement('a');
+      link.href = publisherHref;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      link.textContent = '官网';
+      publisher.appendChild(document.createTextNode(' · '));
+      publisher.appendChild(link);
+    }
+    catalogDetailFact(meta, '发布者', publisher);
+  }
+  if (variant.license) {
+    const license = document.createElement('span');
+    license.textContent = variant.license;
+    catalogDetailFact(meta, '许可', license);
+  }
+  panel.appendChild(meta);
+
+  const links = document.createElement('div');
+  links.className = 'catalog-detail-links';
+  catalogDetailLink(links, variant.homepage, '项目主页 ↗');
+  catalogDetailLink(links, variant.issues_url || catalogIssuesUrl(variant.homepage, variant.url), '问题反馈 ↗');
+  if (links.childElementCount) panel.appendChild(links);
+
+  const body = document.createElement('div');
+  body.className = 'catalog-markdown';
   body.textContent = '加载详细说明…';
   panel.appendChild(body);
 
@@ -1753,19 +2154,20 @@ function openCatalogDetail(row, variant) {
     platform: row.platform,
     device: variant.device || undefined
   }).then(function (detail) {
-    body.textContent = (detail && detail.markdown) || (variant.summary || '没有详细说明。');
-    if (detail && (variant.homepage || detail.homepage)) {
-      const link = document.createElement('a');
-      link.href = variant.homepage || detail.homepage;
-      link.target = '_blank';
-      link.rel = 'noopener';
-      link.textContent = '项目主页 ↗';
-      link.style.display = 'inline-block';
-      link.style.marginTop = '8px';
-      panel.insertBefore(link, actions);
+    if (detail && detail.warning) {
+      const warning = document.createElement('p');
+      warning.className = 'muted';
+      warning.textContent = '详细说明来自最后一次成功的抓取；本次刷新失败：' + detail.warning;
+      panel.insertBefore(warning, body);
     }
+    const markdown = (detail && detail.markdown) || variant.summary || '没有详细说明。';
+    catalogRenderMarkdown(body, markdown, variant.detail_url || (detail && detail.url) || variant.homepage);
   }).catch(function (error) {
-    body.textContent = (variant.summary || '') + '\n\n详细说明加载失败：' + error.message;
+    catalogRenderMarkdown(body, variant.summary || '', variant.detail_url || variant.homepage);
+    const warning = document.createElement('p');
+    warning.className = 'muted';
+    warning.textContent = '详细说明加载失败：' + error.message;
+    panel.insertBefore(warning, body);
   });
 }
 
