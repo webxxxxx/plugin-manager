@@ -9,15 +9,15 @@ always build exactly the same targets with the same toolchain pins.
 
 ## Matrix
 
-| Platform | Target | Linked | Archive |
-| --- | --- | --- | --- |
-| Linux embedded | `x86_64-unknown-linux-musl` | static (static-pie) | `.tar.gz` |
-| Linux embedded | `aarch64-unknown-linux-musl` | static ET_EXEC | `.tar.gz` |
-| Linux embedded | `armv7-unknown-linux-musleabihf` | static ET_EXEC | `.tar.gz` |
-| Linux desktop | `x86_64-unknown-linux-gnu` | dynamic, glibc 2.35 floor | `.tar.gz` |
-| Linux desktop | `aarch64-unknown-linux-gnu` | dynamic, glibc 2.35 floor | `.tar.gz` |
-| Windows | `x86_64-pc-windows-msvc` | MSVC | `.zip` |
-| macOS | `universal2-apple-darwin` (arm64 + x86_64) | SDK 11.0 | `.tar.gz` |
+| Platform | Target | Linked | Features | Archive |
+| --- | --- | --- | --- | --- |
+| Linux embedded | `x86_64-unknown-linux-musl` | static (static-pie) | `http` | `.tar.gz` |
+| Linux embedded | `aarch64-unknown-linux-musl` | static ET_EXEC | `http` | `.tar.gz` |
+| Linux embedded | `armv7-unknown-linux-musleabihf` | static ET_EXEC | `http` | `.tar.gz` |
+| Linux desktop | `x86_64-unknown-linux-gnu` | dynamic, glibc 2.35 floor | `http` | `.tar.gz` |
+| Linux desktop | `aarch64-unknown-linux-gnu` | dynamic, glibc 2.35 floor | `http` | `.tar.gz` |
+| Windows | `x86_64-pc-windows-msvc` | MSVC | `http` + `gui` | `.zip` |
+| macOS | `universal2-apple-darwin` (arm64 + x86_64) | SDK 11.0 | `http` + `gui` | `.tar.gz` |
 
 Pins are deliberate; bump them together after testing:
 
@@ -29,6 +29,35 @@ Pins are deliberate; bump them together after testing:
 The gnu targets pass `--target <triple>.2.35` to cargo-zigbuild and the job
 asserts with `readelf` that no `GLIBC_*` symbol above 2.35 is required. Ubuntu
 22.04 ships glibc 2.35, so these binaries are the desktop baseline.
+
+## Features
+
+`gui` is not a default feature (ADR-0036): it pulls in wry/tao/tray-icon, so only
+the desktop packages opt in. Two rows ship it:
+
+- `x86_64-pc-windows-msvc` — WebView2 is a system component reached through COM,
+  so the archive gains no load-time dependency and the usage smoke test still
+  runs on a bare runner.
+- `universal2-apple-darwin` — WKWebView is part of the system, same reason. Both
+  slices are built with `gui` before `lipo`.
+
+The two `*-linux-gnu` rows are desktop-capable but still ship without the shell:
+the Linux shell links against WebKitGTK, which needs a sysroot for the target
+architecture in the build. That belongs to the installer matrix (#42), which will
+flip those rows to `--features gui`.
+
+"`--features gui` was on the command line" is not evidence the shell is in the
+file, so every row asserts the binary itself. `tools/check_features.py` greps for
+the headless notice that only the non-gui `svc ui` branch prints: the gui rows
+must not contain it, and the five Linux rows must still contain it — that is what
+keeps the shell out of the embedded builds. The checker's `--selftest` (run by
+`build.yml`'s preflight) proves it rejects both wrong builds, and the notice's
+wording is pinned by an integration test so a reword cannot silently pass.
+
+The desktop size gate measures these gui builds, not the default one: the 30 MB
+budget applies to the binary the archive actually ships. `ci/size-baseline.json`
+records the gui measurement; a drift warning there means the baseline is stale,
+not that the gate failed.
 
 ## Router targets
 
@@ -76,6 +105,14 @@ hardlinks are understood by GNU tar, bsdtar and BusyBox tar (OpenWrt's `tar`),
 so the archive extracts directly on the routers. They are **not** code-signed;
 Windows/macOS signing and notarization are part of #42.
 
+The layout does not change with `gui`: the console page, the icons and the tray
+assets are compiled into the binary, so a desktop archive holds the same six
+entries as an embedded one. What differs is the runtime prerequisite — Windows
+needs the Evergreen WebView2 runtime and macOS uses the system WKWebView (both
+are reached at window-open time, not at load time), while the Linux shell, when
+#42 lands it, links against `libwebkit2gtk-4.1-0` and must declare that
+dependency in the package metadata.
+
 ## Cutting a release
 
 1. Bump `version` in `Cargo.toml` (and `Cargo.lock` via `cargo check`).
@@ -109,10 +146,17 @@ policy does not cap it.
       --extra LICENSE --extra svcd.conf.example \
       --outdir dist
 
-On Windows use `cargo build --release --target x86_64-pc-windows-msvc` and
-`python`, on macOS build `aarch64-apple-darwin` + `x86_64-apple-darwin` and
-`lipo -create` them first. `tools/package_release.py` picks `.zip` whenever the
-target name contains `windows`, `.tar.gz` otherwise.
+On Windows use `cargo build --release --target x86_64-pc-windows-msvc --features gui`
+and `python`, on macOS build `aarch64-apple-darwin` + `x86_64-apple-darwin` with
+`--features gui` and `lipo -create` them first. `tools/package_release.py` picks
+`.zip` whenever the target name contains `windows`, `.tar.gz` otherwise.
+
+After building a desktop row, check what actually landed in the binary:
+
+    python3 tools/check_features.py --binary <path to svcd> --expect gui
+
+Use `--expect no-gui` for the embedded rows; the `--selftest` mode proves the
+checker rejects both wrong builds.
 
 ## Directory migration (0.2.x)
 
@@ -137,8 +181,10 @@ their config-directory-derived names.
 
 ## Deliberately out of scope
 
-- **Installers and signing** (deb/rpm, MSI, pkg + notarization) belong to #42,
-  which is blocked on the WebView work (#41).
+- **Installers and signing** (deb/rpm, MSI, pkg + notarization) belong to #42.
+- **The Linux desktop shell in these archives** — `--features gui` on the two
+  gnu rows needs a WebKitGTK sysroot for each architecture — also belongs to
+  #42, which declares `libwebkit2gtk-4.1-0` in the package metadata.
 - **Windows arm64** is not built; there is no mainstream server/desktop target
   for it yet and the MSVC ARM64 toolchain is not guaranteed on the runner.
 - **Embedded ipk/apk** belongs to #43.

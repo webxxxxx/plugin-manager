@@ -736,6 +736,25 @@ fn an_unrunnable_document_is_still_inspectable() {
     );
 }
 
+/// Pins the wording that `tools/check_features.py` looks for inside release
+/// archives. That notice is the only trace of "this build has no desktop
+/// shell", so rewording it has to fail here before it can silently turn the
+/// archive check green (a gui build replaces this branch and never contains
+/// it, which is what the release rows assert).
+#[test]
+#[cfg(not(feature = "gui"))]
+fn svc_ui_without_the_desktop_shell_prints_the_marker() {
+    let sandbox = Sandbox::new();
+    let output = sandbox.run(&["ui"]);
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    let notice = "svc: this build has no desktop UI; rebuild with --features gui";
+    assert!(
+        stderr(&output).lines().any(|line| line == notice),
+        "the headless build must print the marker line tools/check_features.py greps for:\n{}",
+        stderr(&output)
+    );
+}
+
 #[test]
 fn multicall_falls_back_to_copy_when_link_fails() {
     let root = support::sandbox_root("multicall-fallback");
