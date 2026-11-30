@@ -650,14 +650,14 @@ mod tests {
         let index = dir.join("shortcuts.json");
         let exe = std::env::current_exe().expect("test exe");
         let target = target("演示", "demo");
-        let path = create_in(&dir, &index, &target, &exe).expect("create");
+        let path = create_in(dir, &index, &target, &exe).expect("create");
         assert_eq!(
             path.extension().and_then(|value| value.to_str()),
             Some("lnk")
         );
         let bytes = std::fs::read(&path).expect("read lnk");
         assert_eq!(&bytes[..4], &[0x4c, 0x00, 0x00, 0x00], "Shell Link header");
-        let again = create_in(&dir, &index, &target, &exe).expect("idempotent");
+        let again = create_in(dir, &index, &target, &exe).expect("idempotent");
         assert_eq!(again, path);
         let index_text = std::fs::read_to_string(&index).expect("index");
         assert!(index_text.contains("\"demo\""));
