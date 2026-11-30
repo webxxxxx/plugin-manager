@@ -1,9 +1,18 @@
 //! Window close policy and tray commands.
 
+use std::time::{Duration, Instant};
+
 use super::super::tray;
 use super::super::traycmd;
 use super::Shell;
 use crate::platform::settings::CloseAction;
+use crate::wire::control::channel;
+
+/// A plugin stop is sent synchronously while the last window closes, so it must
+/// not inherit the daemon's full service-stop budget. The request is already on
+/// the control channel when this expires; the daemon continues the stop even
+/// after the client exits.
+const STOP_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PluginClose {
@@ -121,25 +130,29 @@ impl Shell {
     }
 
     fn stop_plugin(&self, id: &str) {
-        let control = self.config.paths.control_dir().to_path_buf();
-        let id = id.to_string();
-        std::thread::spawn(move || {
-            match crate::wire::control::channel::request(
-                &control,
-                "svc.stop",
-                serde_json::json!({ "id": id }),
-            ) {
-                Ok(response) if response.error.is_none() => {}
-                Ok(response) => {
-                    let message = response
-                        .error
-                        .map(|error| error.message)
-                        .unwrap_or_default();
-                    eprintln!("svc ui: cannot stop {id}: {message}");
-                }
-                Err(error) => eprintln!("svc ui: cannot stop {id}: {error}"),
+        let control = self.config.paths.control_dir();
+        // Synchronous on purpose. The close handler may immediately exit the
+        // client when this was the last plugin surface; a detached thread would
+        // be terminated before it could write `svc.stop`, leaving the plugin
+        // process running. The bound only covers a wedged daemon: once the
+        // request is written, the daemon owns the stop.
+        match channel::request_within(
+            control,
+            "svc.stop",
+            serde_json::json!({ "id": id }),
+            Instant::now() + STOP_TIMEOUT,
+            || false,
+        ) {
+            Ok(response) if response.error.is_none() => {}
+            Ok(response) => {
+                let message = response
+                    .error
+                    .map(|error| error.message)
+                    .unwrap_or_default();
+                eprintln!("svc ui: cannot stop {id}: {message}");
             }
-        });
+            Err(error) => eprintln!("svc ui: cannot stop {id}: {error}"),
+        }
     }
 
     fn stop_daemon(&self) {
