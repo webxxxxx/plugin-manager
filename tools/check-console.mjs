@@ -1058,7 +1058,100 @@ const CHECKS = [
       return page.replace("    resumeInstallJob();\n", "");
     },
   },
+  {
+    id: "catalog-detail-markdown-and-facts",
+    run(page) {
+      const detail = functionBody(page, "openCatalogDetail");
+      for (const needle of [
+        "catalogRenderMarkdown",
+        "catalog-detail-meta",
+        "catalogIssuesUrl",
+        "问题反馈 ↗",
+        "发布者",
+        "许可",
+      ]) {
+        if (!detail.includes(needle)) {
+          throw new Error("the catalog detail is missing " + needle);
+        }
+      }
+
+      const source = page.slice(
+        page.indexOf("const CATALOG_MAX_LINES"),
+        page.indexOf("function openCatalogDetail"),
+      );
+      const document = fakeDocument();
+      const api = new Function(
+        "document",
+        source + "\nreturn { catalogRenderMarkdown, catalogIssuesUrl, catalogSafeHref };",
+      )(document);
+      const root = document.createElement("div");
+      api.catalogRenderMarkdown(
+        root,
+        "# Title\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\n`code` **bold** [link](https://example.com)",
+        "https://example.com/readme",
+      );
+      const text = textOf(root);
+      for (const expected of ["Title", "A", "B", "1", "2", "code", "bold", "link"]) {
+        if (!text.includes(expected)) throw new Error("markdown lost " + expected);
+      }
+      const headings = findTag(root, "h2");
+      const tables = findTag(root, "table");
+      const strongs = findTag(root, "strong");
+      if (!headings.length || !tables.length || !strongs.length) {
+        throw new Error("markdown headings/table/inline are not rendered");
+      }
+      const links = findTag(root, "a")[0];
+      if (!links || links.href !== "https://example.com/") {
+        throw new Error("safe markdown link was not rendered");
+      }
+      if (api.catalogIssuesUrl("https://github.com/webxxxxx/plugins/tree/main/x") !==
+          "https://github.com/webxxxxx/plugins/issues") {
+        throw new Error("the GitHub issues link is not derived");
+      }
+      if (api.catalogSafeHref("javascript:alert(1)") !== null) {
+        throw new Error("a javascript: link survived");
+      }
+      return "the available detail renders markdown with author/publisher/issues facts";
+    },
+    mutate(page) {
+      return page.replace("if (block.type === 'table') {", "if (false) {");
+    },
+  },
 ];
+
+function fakeDocument() {
+  return {
+    createElement(tag) {
+      return {
+        tag: tag,
+        children: [],
+        className: "",
+        textContent: "",
+        href: "",
+        src: "",
+        appendChild(child) { this.children.push(child); return child; },
+        replaceChildren(...children) { this.children = children; },
+      };
+    },
+    createTextNode(text) {
+      return { tag: "#text", children: [], textContent: String(text) };
+    },
+  };
+}
+
+function findTag(node, tag, found) {
+  const result = found || [];
+  if (node.tag === tag) result.push(node);
+  for (const child of node.children || []) findTag(child, tag, result);
+  return result;
+}
+
+function textOf(node) {
+  if (node.children && node.children.length) {
+    return (node.textContent || "") + node.children.map(textOf).join("");
+  }
+  return node.textContent || "";
+}
 
 async function runAll(page) {
   const failures = [];

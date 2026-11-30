@@ -221,6 +221,16 @@ fn serves_the_embedded_console() {
             && html.contains("version-link"),
         "the catalog detail and update link are native"
     );
+    assert!(
+        html.contains("function catalogRenderMarkdown")
+            && html.contains("catalog-detail-meta")
+            && html.contains("catalog-detail-links")
+            && html.contains("catalogIssuesUrl")
+            && html.contains("问题反馈 ↗")
+            && html.contains("发布者")
+            && html.contains("许可"),
+        "the catalog detail renders markdown and shows author/publisher/issues facts"
+    );
     // The window head carries only full screen and close, so the version detail
     // keeps the same chrome as the plugin UI; the config entry is a row action
     // now (#370, #383).
