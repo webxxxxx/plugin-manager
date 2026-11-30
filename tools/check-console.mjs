@@ -741,6 +741,35 @@ const CHECKS = [
     },
   },
   {
+    id: "empty-art-uploads",
+    run(page) {
+      const empty = page.slice(page.indexOf('<div id="empty"'), page.indexOf('<footer class="app-foot"'));
+      for (const needle of [
+        'class="empty-art empty-art-button"',
+        'onclick="pickInstall()"',
+        'aria-label="上传安装插件"',
+        "点 + 或右上角的「上传安装」",
+      ]) {
+        if (!empty.includes(needle)) throw new Error("the empty + is not an upload button: " + needle);
+      }
+      if (empty.includes('aria-hidden="true"')) {
+        throw new Error("the upload + must expose its button label to screen readers");
+      }
+      const style = cssRule(page, ".empty-art-button");
+      if (!style || !/padding:0/.test(style) || !/background:transparent/.test(style) || !/cursor:pointer/.test(style)) {
+        throw new Error("the empty + does not look like the old tile");
+      }
+      const hover = cssRule(page, ".empty-art-button:hover:not(:disabled)");
+      if (!hover || !/border-color:var\(--brand\)/.test(hover) || !/color:var\(--brand\)/.test(hover)) {
+        throw new Error("the empty + has no hover feedback");
+      }
+      return "the empty + is a keyboard-focusable upload button with hover feedback";
+    },
+    mutate(page) {
+      return page.replace('class="empty-art empty-art-button"', 'class="empty-art"');
+    },
+  },
+  {
     id: "settings-head-is-bare",
     run(page) {
       for (const removed of ["svcd · 配置", "悬停参数旁的 ?", "sheet-kicker"]) {
