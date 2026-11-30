@@ -71,16 +71,19 @@ jobs:
           # `file`), not static-pie, to match the router firmware format.
           - target: x86_64-unknown-linux-musl
             glibc: ""
+            gui: false
             kind: static-any
             machine: "x86-64"
             emulator: ""
           - target: aarch64-unknown-linux-musl
             glibc: ""
+            gui: false
             kind: static
             machine: "ARM aarch64"
             emulator: "qemu-aarch64-static"
           - target: armv7-unknown-linux-musleabihf
             glibc: ""
+            gui: false
             kind: static
             machine: "ARM, EABI5"
             emulator: "qemu-arm-static"
@@ -88,11 +91,13 @@ jobs:
           # suffix pins the minimum glibc instead of inheriting Zig's default.
           - target: x86_64-unknown-linux-gnu
             glibc: "2.35"
+            gui: true
             kind: dynamic
             machine: "x86-64"
             emulator: ""
           - target: aarch64-unknown-linux-gnu
             glibc: "2.35"
+            gui: false
             kind: dynamic
             machine: "ARM aarch64"
             emulator: ""
@@ -100,6 +105,7 @@ jobs:
       TARGET: ${{ matrix.target }}
       GLIBC: ${{ matrix.glibc }}
       KIND: ${{ matrix.kind }}
+      GUI: ${{ matrix.gui }}
       MACHINE: ${{ matrix.machine }}
       EMULATOR: ${{ matrix.emulator }}
       RUSTFLAGS: --remap-path-prefix=${{ github.workspace }}=/build
@@ -116,6 +122,16 @@ jobs:
           version: 0.17.1
       - name: Install cargo-zigbuild
         run: cargo install cargo-zigbuild --version 0.24.1 --locked
+      - name: Install the desktop dev libraries
+        # Only the x86_64 gnu row carries the shell (wry + tao + tray-icon link
+        # WebKitGTK, GTK3 and the Ayatana appindicator). They are runtime
+        # dependencies of the shipped binary too, which is why that row also
+        # runs the usage smoke test below.
+        if: matrix.gui == true
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev
       - name: Build
         run: |
           set -euo pipefail
@@ -123,7 +139,12 @@ jobs:
           if [ -n "$GLIBC" ]; then
             zig_target="$TARGET.$GLIBC"
           fi
-          cargo zigbuild --locked --release --target "$zig_target"
+          features=""
+          if [ "$GUI" = "true" ]; then
+            features="--features gui"
+          fi
+          # shellcheck disable=SC2086
+          cargo zigbuild --locked --release --target "$zig_target" $features
       - name: Verify the binary
         run: |
           set -euo pipefail
@@ -183,19 +204,27 @@ jobs:
             fi
           fi
           stat -c '%n: %s B' "$binary"
-      - name: Assert the build has no desktop shell
-        # The glibc rows are the desktop-capable ones, but Linux gets the shell
-        # through the installer matrix (#42), not through this archive: every
-        # Linux row stays gui-free here so wry/tao never resolve. #42 flips the
-        # two gnu rows to `--expect gui` once the WebKitGTK sysroot lands.
-        run: python3 tools/check_features.py --binary "$BINARY" --expect no-gui
+      - name: Assert the desktop shell matches the row
+        # x86_64 gnu is the Linux desktop row and ships the shell (#42). Every
+        # other row must stay gui-free, which is what keeps wry/tao out of the
+        # embedded builds. aarch64 gnu needs an arm64 WebKitGTK sysroot; until
+        # that exists it stays headless, so the flag is per row, not per kind.
+        run: |
+          set -euo pipefail
+          expect="no-gui"
+          if [ "$GUI" = "true" ]; then
+            expect="gui"
+          fi
+          python3 tools/check_features.py --binary "$BINARY" --expect "$expect"
       - name: Install qemu-user-static
         if: matrix.emulator != ''
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends qemu-user-static
       - name: Smoke test
-        if: matrix.kind != 'dynamic'
+        # The gui row links WebKitGTK/GTK at load time, so running it here also
+        # proves the archive's runtime dependencies resolve on a clean host.
+        if: matrix.kind != 'dynamic' || matrix.gui == true
         run: |
           set +e
           if [ -n "$EMULATOR" ]; then
