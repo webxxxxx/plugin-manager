@@ -32,6 +32,22 @@ _Avoid_: 作者、厂商（「厂商」在 ADR-0032 里指设备厂商）
 manifest 里的 https 地址，网页商店抓取该 Markdown 后在详情页渲染；正文不写进清单，所以改文档不需要重打包。
 _Avoid_: 描述（`desc` 是一句话简介）
 
+**插件商店（Plugin store）**:
+普通插件 `plugin-store`（`webxxxxx/plugins`）：提供资源检索与下载——`search({kind})` / `detail` / `refresh` / `download({kind})`。`kind=plugin` 查 CI 生成的插件目录，`kind=core` 查 svcd 的发布资产；`download` 把包或资产落到 host temp。它拥有资源事实，不拥有已装生命周期，也不拥有安装状态；安装/更新由宿主 install job 做。见 [ADR-0037](docs/adr/0037-console-store-seam.md)。
+_Avoid_: 应用商城（暗示它是核心功能）、插件管理器（那是控制台）、安装器（它只下载，不安装）
+
+**资源事实（Resource fact）**:
+远端有哪些插件包/核心发布、哪个平台/设备能装、版本、详情与下载地址；由 `plugin-store` 从 CI 目录、GitHub Releases / 镜像读取并过滤。它和本机事实（`/api/v1/services`）是两个事实，不能互相替代。见 [ADR-0037](docs/adr/0037-console-store-seam.md)。
+_Avoid_: 插件列表（那是渲染结果）、目录事实（旧称，已统一为资源事实）
+
+**资源检索（Resource search）**:
+`plugin-store` 的 `search({kind:"plugin"|"core", ...})`：plugin 返回目录行，core 返回 svcd 发布清单（版本/资产/SHA256SUMS 名）。只返回清单，不安装、不判空间。见 [ADR-0037](docs/adr/0037-console-store-seam.md)。
+_Avoid_: 安装查询（检索不拥有安装状态）
+
+**资源下载（Resource download）**:
+`plugin-store` 的 `download({kind, ...})`：把目录里的 `.spk` 或 core 发布资产写到 host temp，交给宿主 install job / selfinstall。浏览器不取字节。见 [ADR-0037](docs/adr/0037-console-store-seam.md)。
+_Avoid_: package_blob（旧的浏览器交接，已删除）、安装（下载不是安装）
+
 **未签名安装（Insecure install）**:
 只由 `svcd.conf` 的 `allow_insecure_install` 控制的安装模式，默认关闭。开启后普通安装先严格验签，验签失败才降级接受未签名或未信任 key 的包；CLI/HTTP/Web 都没有逐次 `--insecure` 开关或勾选项。`files[]` 哈希与平台/hooks 校验不放宽；日志标注未验签，这样装的版本不能导出为签名 `.spk`。
 _Avoid_: 信任安装、跳过校验（默认路径不跳过）
@@ -55,6 +71,14 @@ _Avoid_: svcd CLI、管理客户端
 **桌面客户端（Desktop client）**:
 `svc ui` 启动的**每用户 GUI 客户端**（`gui` feature，ADR-0036）：主窗口就是网页控制台，在独立窗口打开插件 UI，提供系统托盘与按需桌面快捷方式；daemon 未运行时可以发起 `svcd start`，但不拥有其生命周期，关窗/退出只影响客户端，不停止 svcd。
 _Avoid_: 桌面端 svcd、GUI daemon、第二个守护进程
+
+**控制台（Web console）**:
+daemon 自托管的单页 `/`（可读源码 `src/assets/console/`，构建期嵌入 `src/assets/static/`）：管本机插件的已装清单、启停、自启、配置、日志、导入/导出、删除、信任与设置；并原生渲染「已安装 / 可用」两视图（「待更新」是已安装的过滤器，上传安装是动作）。它只读 `/api/v1/services` 作为本机事实，通过 store 的 `search(kind:"plugin")` / `detail` 取资源事实，不嵌商店页。见 [ADR-0037](docs/adr/0037-console-store-seam.md)。
+_Avoid_: 管理后台、商店页（商店是插件页，不是控制台）
+
+**本机事实（Local fact）**:
+这台机器上已安装的插件及其运行状态；唯一来源是 `GET /api/v1/services`，由控制台呈现。商店行上的「已安装 / 可升级」是它的派生显示，不是第二份 inventory。见 [ADR-0037](docs/adr/0037-console-store-seam.md)。
+_Avoid_: 插件列表（列表是渲染结果）、本地缓存（缓存不是事实源）
 
 **托盘菜单（Tray menu）**:
 桌面客户端的托盘图标：svcd 自己的右键菜单固定「打开」「退出」；每个配置 manifest `tray {name, command, default?}` 的插件有自己的托盘图标，右键执行 `command`，双击执行 `default`（省略时 `svc ui --plugin <id>`）。
@@ -106,6 +130,14 @@ _Avoid_: 单点登录、SSO（它只覆盖“进入控制台”，不是通用�
 **安装计划（Install plan）**:
 一组有序的宿主操作（写文件、跑命令、改 PATH）加上由它生成的服务定义文本；`--dry-run` 打印的和实际执行的是同一份。计划是输入的纯函数：同一份布局、探测结果与请求，输出逐字节相同；读环境、探文件、发命令都在执行侧。
 _Avoid_: 安装步骤脚本（计划不是脚本，由执行器逐条施加）
+
+**安装预检（Install precheck）**:
+宿主在创建 install job 前给出的 `verdict`：`fits`（现在能装）/ `needs_uninstall`（卸载旧版后能装）/ `blocked`（卸载后也装不下，或卷不可用），连同 `choices` 与 `need`/`installed`/`free`/`root`。判定在 `manage/ops/install_plugin/root.rs`，控制台与商店页只渲染，不自己比较数字。它回答目标根 + host temp；下载进度属于 install job。见 [ADR-0037](docs/adr/0037-console-store-seam.md)。
+_Avoid_: 安装计划（那是 selfinstall 的 `InstallPlan`）、空间检查（预检是完整判定，不只比数字）
+
+**安装作业（Install job）**:
+宿主 `/api/v1/installs` 的异步安装事务：`queued → downloading → verifying → installing → done/failed/cancelled`。下载由 `plugin-store.download` 落到 host temp，校验/空间/选根/落盘由宿主管线做；job 在 daemon 里，关页面不中断，daemon 重启后丢失。见 [ADR-0037](docs/adr/0037-console-store-seam.md)。
+_Avoid_: 安装计划（selfinstall 的 `InstallPlan`）、商店 job（store 只有下载进度，不是安装状态）
 
 **install_dir**:
 `svcd.conf` 里记录的安装前缀：`svcd --install --prefix <dir>` 会把 `<dir>` 写回这里；之后不带 `--prefix` 的重装和 `--uninstall` 都以它为准。它只在配置初始化时折算成三个根的默认值（`<dir>/config`、`<dir>/data`、`<dir>/logs`），显式根仍优先；运行期不再从它推路径。手工写在 conf 里也有效，`--prefix` 优先于它；未记录时走平台默认。
