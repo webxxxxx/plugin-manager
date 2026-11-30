@@ -196,6 +196,8 @@
   .empty { flex:1 1 auto; display:flex; flex-direction:column; align-items:center; justify-content:center; padding:56px 24px 60px; text-align:center; }
   .empty.hidden { display:none; }
   .empty-art { display:grid; place-items:center; width:46px; height:46px; margin:0 auto 12px; border:1px dashed #cbd5e3; border-radius:14px; color:#9aa8bc; font-size:24px; font-weight:300; line-height:1; }
+  .empty-art-button { padding:0; background:transparent; border-style:dashed; cursor:pointer; }
+  .empty-art-button:hover:not(:disabled) { background:var(--brand-soft); border-color:var(--brand); color:var(--brand); }
   .empty-title { margin:0 0 4px; font-size:14px; font-weight:600; }
   .empty .muted { margin:0; }
   #busymask { position:fixed; inset:0; background:rgba(244,246,250,.72); backdrop-filter:blur(2px); z-index:1150; display:none; align-items:center; justify-content:center; }
@@ -544,9 +546,9 @@
         </table>
       </div>
       <div id="empty" class="empty hidden">
-        <div class="empty-art" aria-hidden="true">+</div>
+        <button type="button" class="empty-art empty-art-button" onclick="pickInstall()" title="上传安装插件" aria-label="上传安装插件">+</button>
         <p class="empty-title" id="emptyTitle">还没有安装任何插件</p>
-        <p class="muted" id="emptyHint">点右上角的「上传安装」，选一个 .spk 包开始。</p>
+        <p class="muted" id="emptyHint">点 + 或右上角的「上传安装」，选一个 .spk 包开始。</p>
       </div>
       <footer class="app-foot">
         <span>svcd · <a href="https://github.com/webxxxxx/plugin-manager/blob/main/LICENSE" target="_blank" rel="noopener">Apache-2.0</a></span>

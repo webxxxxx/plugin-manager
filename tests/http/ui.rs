@@ -272,6 +272,10 @@ fn serves_the_embedded_console() {
         html.contains(".empty.hidden{display:none}"),
         "the empty state must hide when the list has rows"
     );
+    assert!(
+        html.contains("empty-art-button") && html.contains("aria-label=\"上传安装插件\""),
+        "the empty + opens the same upload picker as the toolbar"
+    );
     // The upload install asks which root when the switch is on and there is
     // more than one; the plugin store reads the same flag (#299).
     assert!(
