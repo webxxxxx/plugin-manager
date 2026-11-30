@@ -18,6 +18,7 @@ mod args;
 mod assets;
 mod base;
 mod bootstrap;
+mod foreground;
 mod http;
 mod icon;
 mod instance;
