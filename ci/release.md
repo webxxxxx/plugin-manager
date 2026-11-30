@@ -14,7 +14,7 @@ always build exactly the same targets with the same toolchain pins.
 | Linux embedded | `x86_64-unknown-linux-musl` | static (static-pie) | `http` | `.tar.gz` |
 | Linux embedded | `aarch64-unknown-linux-musl` | static ET_EXEC | `http` | `.tar.gz` |
 | Linux embedded | `armv7-unknown-linux-musleabihf` | static ET_EXEC | `http` | `.tar.gz` |
-| Linux desktop | `x86_64-unknown-linux-gnu` | dynamic, glibc 2.35 floor | `http` | `.tar.gz` |
+| Linux desktop | `x86_64-unknown-linux-gnu` | dynamic, glibc 2.35 floor | `http` + `gui` | `.tar.gz` |
 | Linux desktop | `aarch64-unknown-linux-gnu` | dynamic, glibc 2.35 floor | `http` | `.tar.gz` |
 | Windows | `x86_64-pc-windows-msvc` | MSVC | `http` + `gui` | `.zip` |
 | macOS | `universal2-apple-darwin` (arm64 + x86_64) | SDK 11.0 | `http` + `gui` | `.tar.gz` |
@@ -33,23 +33,30 @@ asserts with `readelf` that no `GLIBC_*` symbol above 2.35 is required. Ubuntu
 ## Features
 
 `gui` is not a default feature (ADR-0036): it pulls in wry/tao/tray-icon, so only
-the desktop packages opt in. Two rows ship it:
+the desktop packages opt in. Three rows ship it:
 
 - `x86_64-pc-windows-msvc` — WebView2 is a system component reached through COM,
   so the archive gains no load-time dependency and the usage smoke test still
   runs on a bare runner.
 - `universal2-apple-darwin` — WKWebView is part of the system, same reason. Both
   slices are built with `gui` before `lipo`.
+- `x86_64-unknown-linux-gnu` — the only row that links against external system
+  libraries (`libwebkit2gtk-4.1`, GTK3, the Ayatana appindicator), so the job
+  installs their `-dev` packages first. They are runtime dependencies of the
+  shipped binary too, which is why this row runs the usage smoke test: it proves
+  the archive's `DT_NEEDED` set resolves on a clean host. The glibc floor
+  assertion still covers this row — it checks the libc symbols our binary
+  imports, while the WebKitGTK/GTK symbols are resolved from the user's distro.
 
-The two `*-linux-gnu` rows are desktop-capable but still ship without the shell:
-the Linux shell links against WebKitGTK, which needs a sysroot for the target
-architecture in the build. That belongs to the installer matrix (#42), which will
-flip those rows to `--features gui`.
+`aarch64-unknown-linux-gnu` is desktop-capable but still ships without the shell:
+cross-linking WebKitGTK for arm64 from an x86_64 runner needs an arm64 sysroot
+that does not exist yet. It stays headless (and asserts it), so the shell cannot
+leak into a row that has not been proven.
 
 "`--features gui` was on the command line" is not evidence the shell is in the
 file, so every row asserts the binary itself. `tools/check_features.py` greps for
 the headless notice that only the non-gui `svc ui` branch prints: the gui rows
-must not contain it, and the five Linux rows must still contain it — that is what
+must not contain it, and the embedded rows must still contain it — that is what
 keeps the shell out of the embedded builds. The checker's `--selftest` (run by
 `build.yml`'s preflight) proves it rejects both wrong builds, and the notice's
 wording is pinned by an integration test so a reword cannot silently pass.
@@ -182,9 +189,9 @@ their config-directory-derived names.
 ## Deliberately out of scope
 
 - **Installers and signing** (deb/rpm, MSI, pkg + notarization) belong to #42.
-- **The Linux desktop shell in these archives** — `--features gui` on the two
-  gnu rows needs a WebKitGTK sysroot for each architecture — also belongs to
-  #42, which declares `libwebkit2gtk-4.1-0` in the package metadata.
+- **The aarch64 Linux desktop shell** — `--features gui` there needs an arm64
+  WebKitGTK sysroot on an x86_64 runner — is part of #42 as well; until it
+  exists the row ships headless and says so.
 - **Windows arm64** is not built; there is no mainstream server/desktop target
   for it yet and the MSVC ARM64 toolchain is not guaranteed on the runner.
 - **Embedded ipk/apk** belongs to #43.
