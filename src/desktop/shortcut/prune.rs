@@ -256,6 +256,7 @@ mod tests {
         Target {
             id: id.into(),
             name: name.into(),
+            app: false,
         }
     }
 
@@ -416,5 +417,33 @@ mod tests {
         assert_eq!(marker(&bundle, "demo"), Some(true));
         assert_eq!(marker(&bundle, "other"), Some(false));
         assert_eq!(probe(&bundle, "demo"), Probe::Ours);
+    }
+
+    #[test]
+    fn pruning_never_touches_the_client_shortcut() {
+        let mut index = Index {
+            app: Some(recorded("svcd 服务.lnk")),
+            ..Default::default()
+        };
+        let plan = plan_prune(Path::new("."), &index, &[], probe);
+        assert!(
+            plan.actions.is_empty(),
+            "the client shortcut is not a plugin record"
+        );
+        let applied = apply_plan(&mut index, Path::new("."), &plan, |_| {
+            DeleteOutcome::Deleted
+        });
+        assert!(!applied.changed, "nothing to reconcile");
+        assert!(index.app.is_some(), "the client record survives");
+    }
+
+    #[test]
+    fn an_empty_service_list_is_not_refused_for_the_client_shortcut_alone() {
+        let index = Index {
+            app: Some(recorded("svcd 服务.lnk")),
+            ..Default::default()
+        };
+        let empty = Services { services: vec![] };
+        assert!(refuse_empty(&empty, &index).is_ok());
     }
 }
