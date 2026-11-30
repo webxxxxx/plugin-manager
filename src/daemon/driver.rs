@@ -200,6 +200,30 @@ impl Daemon {
                 Ok(value) => rpc::ok(id, value),
                 Err(error) => problem_response(id, -32013, error),
             },
+            control::Command::LogsRead {
+                service,
+                lines,
+                level,
+            } => match crate::platform::log::tail_service(
+                &self.config.paths.logs_dir,
+                service.as_deref(),
+                lines,
+                level,
+            ) {
+                Ok(text) => rpc::ok(id, json!({ "text": text })),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => rpc::err_data(
+                    id,
+                    -32001,
+                    &format!("no log for {}", service.as_deref().unwrap_or("any service")),
+                    Problem::UnknownService.error_data(),
+                ),
+                Err(error) => rpc::err_data(
+                    id,
+                    -32000,
+                    &format!("cannot read logs: {}", error),
+                    Problem::Internal.error_data(),
+                ),
+            },
             control::Command::AuthPasswd { password } => match self.auth_passwd(&password) {
                 Ok(status) => rpc::ok(id, auth_json(&status)),
                 Err(error) => problem_response(id, -32008, error),

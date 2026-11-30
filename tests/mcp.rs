@@ -821,6 +821,68 @@ fn modern_bridge_discovers_lists_and_calls_tools() {
 }
 
 #[test]
+fn modern_bridge_calls_a_management_tool() {
+    let mut sandbox = Sandbox::new();
+    sandbox.start_daemon();
+    sandbox.wait_for_daemon();
+    sandbox.start_plugin();
+    let mut mcp = sandbox.spawn_mcp("admin");
+
+    let listed = mcp.request(1, "tools/list", modern_params(json!({})));
+    let names = tool_names(&listed["result"]["tools"]);
+    assert!(names.contains(&"svcd.services"), "{names:?}");
+
+    // A User-tier management method goes straight through the control channel.
+    let called = mcp.request(
+        2,
+        "tools/call",
+        modern_params(json!({"name": "svcd.services", "arguments": {}})),
+    );
+    let result = called.get("result").expect("services result");
+    assert_eq!(result["isError"], false, "{result}");
+    let text = result["content"][0]["text"].as_str().expect("text");
+    let payload: Value = serde_json::from_str(text).expect("services json");
+    assert!(
+        payload["services"]
+            .as_array()
+            .expect("services")
+            .iter()
+            .any(|service| service["summary"]["id"] == "demo"),
+        "{payload}"
+    );
+
+    // An Admin-tier method exercises the Admin endpoint, which the bridge
+    // reaches because it runs as the daemon's owner (#420).
+    let enabled = mcp.request(
+        3,
+        "tools/call",
+        modern_params(json!({"name": "svcd.enable", "arguments": {"id": "demo"}})),
+    );
+    let result = enabled.get("result").expect("enable result");
+    assert_eq!(result["isError"], false, "{result}");
+
+    // A management failure is an `isError` tool result, not a JSON-RPC error.
+    let missing = mcp.request(
+        4,
+        "tools/call",
+        modern_params(json!({"name": "svcd.describe", "arguments": {"id": "nope"}})),
+    );
+    let result = missing.get("result").expect("describe result");
+    assert_eq!(result["isError"], true, "{result}");
+    assert!(
+        result["content"][0]["text"]
+            .as_str()
+            .unwrap_or("")
+            .contains("unknown service"),
+        "{result}"
+    );
+    assert!(
+        result["_meta"]["io.svcd/call"].as_u64().is_some(),
+        "a failed management call names the call: {result}"
+    );
+}
+
+#[test]
 fn tools_call_forwards_plugin_progress() {
     let mut sandbox = Sandbox::new();
     sandbox.start_daemon();
@@ -895,7 +957,10 @@ fn legacy_bridge_initializes_and_notifies_list_changes() {
     let result = listed.get("result").expect("legacy list result");
     assert!(result.get("resultType").is_none());
     assert!(result.get("ttlMs").is_none());
-    let names = tool_names(&result["tools"]);
+    let names: Vec<&str> = tool_names(&result["tools"])
+        .into_iter()
+        .filter(|name| !name.starts_with("svcd."))
+        .collect();
     assert_eq!(names, vec!["demo.start", "svc.health", "svc.version"]);
 
     // Let the bridge take its first baseline poll before the list changes.
@@ -1188,7 +1253,10 @@ fn http_mcp_discovers_lists_and_calls_with_stdio_semantics() {
         None,
     );
     let after_stop = after_stop.json();
-    let names = tool_names(&after_stop["result"]["tools"]);
+    let names: Vec<&str> = tool_names(&after_stop["result"]["tools"])
+        .into_iter()
+        .filter(|name| !name.starts_with("svcd."))
+        .collect();
     assert_eq!(names, vec!["demo.start", "svc.health", "svc.version"]);
 
     // No modern client notification exists in the core protocol; a

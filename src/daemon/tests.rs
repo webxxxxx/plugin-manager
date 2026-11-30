@@ -21,6 +21,21 @@ use crate::kernel::registry::{Exec, Kind, Ready, Service, State};
 use crate::platform::clock::{Clock, Now};
 use crate::supervise::model::runtime::{self, Record};
 
+/// The service-derived tools, without the daemon's own `svcd.*` management
+/// table (#420). Tests that assert the service projection use this so the
+/// fixed management surface is not repeated in every expectation.
+fn service_tools(daemon: &mut Daemon, now: Now) -> Vec<serde_json::Value> {
+    daemon
+        .tool_list(now)
+        .into_iter()
+        .filter(|tool| {
+            !tool["name"]
+                .as_str()
+                .is_some_and(|name| name.starts_with("svcd."))
+        })
+        .collect()
+}
+
 fn capability(name: &str) -> KernelCapability {
     KernelCapability {
         name: CapabilityName::new(name),
@@ -662,7 +677,7 @@ fn a_live_plugin_routes_tool_calls_and_fails_them_on_a_crash() {
     assert_eq!(result["isError"], true);
     assert!(!daemon.host.is_live("plug", now()));
 
-    let tools = daemon.tool_list(now());
+    let tools = service_tools(&mut daemon, now());
     assert_eq!(tools.len(), 1);
     assert_eq!(tools[0]["name"], "plug.start");
 
@@ -783,7 +798,7 @@ fn tool_projection_follows_the_live_state() {
     let (_sender, receiver) = mpsc::channel();
     let mut daemon = Daemon::new(registry, receiver, None);
 
-    let tools = daemon.tool_list(now());
+    let tools = service_tools(&mut daemon, now());
     assert_eq!(tools.len(), 1);
     assert_eq!(tools[0]["name"], "plug.start");
 
@@ -794,7 +809,7 @@ fn tool_projection_follows_the_live_state() {
         .expect("slot")
         .machine
         .state = State::Running;
-    let tools = daemon.tool_list(now());
+    let tools = service_tools(&mut daemon, now());
     let names: Vec<&str> = tools
         .iter()
         .filter_map(|tool| tool["name"].as_str())
@@ -808,7 +823,7 @@ fn tool_projection_follows_the_live_state() {
         .expect("slot")
         .machine
         .state = State::Backoff;
-    assert_eq!(daemon.tool_list(now()).len(), 1);
+    assert_eq!(service_tools(&mut daemon, now()).len(), 1);
 }
 
 #[test]
@@ -853,7 +868,7 @@ fn an_eighty_plugin_catalog_is_returned_in_bounded_pages() {
             break;
         }
     }
-    assert_eq!(total, 80 * 21);
+    assert_eq!(total, 80 * 21 + crate::face::mcp_tools::ADMIN_TOOLS.len());
 }
 
 #[test]
@@ -874,11 +889,20 @@ fn tool_pages_are_stable_and_reject_stale_cursors() {
     );
     let cursor = first["next"].as_str().expect("next cursor").to_string();
 
-    let second = daemon
-        .tools_page(Some(&cursor), Some(2), now())
-        .expect("second page");
-    assert_eq!(second["tools"].as_array().expect("tools").len(), 1);
-    assert!(second.get("next").is_none());
+    // The daemon's own `svcd.*` table rides in the same projection, so walk
+    // the whole list instead of hard-coding one page boundary (#420).
+    let mut total = 2usize;
+    let mut cursor = Some(cursor);
+    while let Some(current) = cursor.take() {
+        let page = daemon
+            .tools_page(Some(&current), Some(2), now())
+            .expect("next page");
+        let tools = page["tools"].as_array().expect("tools");
+        assert!(tools.len() <= 2);
+        total += tools.len();
+        cursor = page["next"].as_str().map(str::to_string);
+    }
+    assert_eq!(total, 3 + crate::face::mcp_tools::ADMIN_TOOLS.len());
 
     let stale = daemon
         .tools_page(Some("bm90LWEtY3Vyc29y"), Some(2), now())
@@ -913,7 +937,7 @@ fn tools_list_and_unknown_tool_use_the_documented_codes() {
             .as_array()
             .expect("array")
             .len(),
-        1
+        1 + crate::face::mcp_tools::ADMIN_TOOLS.len()
     );
 
     let unknown = send(&mut daemon, "tools/call", json!({"name": "plug.nope"}));

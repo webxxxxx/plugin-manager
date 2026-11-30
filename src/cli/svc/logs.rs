@@ -4,7 +4,7 @@
 //! without the new timestamp/level shape passes through untouched.
 
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 use crate::cli::client::{EXIT_NOT_FOUND, EXIT_OK, EXIT_SERVICE_ERROR};
@@ -20,7 +20,7 @@ pub(super) fn show_logs(
     all: bool,
 ) -> i32 {
     if all {
-        return match merged_logs(&config.paths.logs_dir, lines, level) {
+        return match log::merged_tail(&config.paths.logs_dir, lines, level) {
             Ok(text) => {
                 print!("{}", text);
                 EXIT_OK
@@ -36,12 +36,8 @@ pub(super) fn show_logs(
         };
     }
     let id = id.expect("parse_logs requires an id unless --all is set");
-    let path = if id == "svcd" {
-        config.paths.logs_dir.join("svcd.log")
-    } else {
-        config.paths.logs_dir.join(format!("{}.log", id))
-    };
-    let tail = match log::tail(&path, lines) {
+    let path = log::service_log_path(&config.paths.logs_dir, id);
+    let tail = match log::tail_service(&config.paths.logs_dir, Some(id), lines, level) {
         Ok(tail) => tail,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             eprintln!("svc: no log for {}", id);
@@ -52,60 +48,12 @@ pub(super) fn show_logs(
             return EXIT_SERVICE_ERROR;
         }
     };
-    let tail = match level {
-        Some(threshold) => log::filter_text(&tail, threshold),
-        None => tail,
-    };
     print!("{}", tail);
     if follow {
         let offset = std::fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
         follow_log(&path, offset, level);
     }
     EXIT_OK
-}
-
-/// Merge every `<logs>/*.log` by the timestamp column. A per-file tail is
-/// taken first: a line older than the requested window in its own file cannot
-/// be in the global window either. Old-format lines have no time column and
-/// sort before timestamped ones, in file order.
-fn merged_logs(dir: &Path, lines: usize, level: Option<Level>) -> std::io::Result<String> {
-    if lines == 0 {
-        return Ok(String::new());
-    }
-    let mut paths: Vec<PathBuf> = Vec::new();
-    for entry in std::fs::read_dir(dir)? {
-        let path = entry?.path();
-        if path.extension().and_then(|extension| extension.to_str()) == Some("log") {
-            paths.push(path);
-        }
-    }
-    paths.sort();
-    let mut rows: Vec<(String, usize, String)> = Vec::new();
-    for (file_index, path) in paths.iter().enumerate() {
-        let Ok(text) = log::tail(path, lines) else {
-            continue;
-        };
-        for line in text.lines() {
-            if let Some(threshold) = level {
-                if !log::keep(line, threshold) {
-                    continue;
-                }
-            }
-            rows.push((
-                log::timestamp(line).unwrap_or("").to_string(),
-                file_index,
-                line.to_string(),
-            ));
-        }
-    }
-    rows.sort_by(|left, right| left.0.cmp(&right.0).then_with(|| left.1.cmp(&right.1)));
-    let start = rows.len().saturating_sub(lines);
-    let mut out = String::new();
-    for (_, _, line) in &rows[start..] {
-        out.push_str(line);
-        out.push('\n');
-    }
-    Ok(out)
 }
 
 fn follow_log(path: &Path, mut offset: u64, level: Option<Level>) -> ! {

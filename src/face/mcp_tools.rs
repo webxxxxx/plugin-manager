@@ -71,6 +71,154 @@ where
     out
 }
 
+/// One daemon management command exposed as an MCP tool (#420).
+///
+/// The table is the only place the MCP spelling of a management command lives:
+/// the daemon projects it into `tools/list`, and [`crate::face::mcp`] hands the
+/// call's arguments to the same control method the CLI and HTTP faces use. The
+/// namespace is `svcd.`, not `svc.`: `svc.` stays the builtin service's own
+/// contract surface, and `svc.start` would otherwise collide with the
+/// `<id>.start` lifecycle tool (#420).
+pub struct AdminTool {
+    pub name: &'static str,
+    pub description: &'static str,
+    /// JSON Schema, kept as a string so the table stays a `const`.
+    pub input_schema: &'static str,
+    /// The control-channel method the tool translates to.
+    pub method: &'static str,
+}
+
+/// Every management capability the MCP faces expose. Internal plumbing
+/// (`tools/list`, `tools/call`, `registry.version`, `plugin.install_staged`,
+/// `svcd.ping`) is deliberately absent: those are transport machinery, not
+/// operations a caller chooses.
+pub const ADMIN_TOOLS: &[AdminTool] = &[
+    AdminTool {
+        name: "svcd.services",
+        description: "List managed services with their live state and details.",
+        input_schema: r#"{"type":"object","properties":{}}"#,
+        method: "svc.list",
+    },
+    AdminTool {
+        name: "svcd.describe",
+        description:
+            "Describe one service: summary and details, optionally probing its status action.",
+        input_schema: r#"{"type":"object","properties":{"id":{"type":"string"},"probe":{"type":"boolean"}},"required":["id"]}"#,
+        method: "svc.status",
+    },
+    AdminTool {
+        name: "svcd.start",
+        description: "Start a service and wait for it to become ready.",
+        input_schema: r#"{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}"#,
+        method: "svc.start",
+    },
+    AdminTool {
+        name: "svcd.stop",
+        description: "Stop a service, politely first and then by force.",
+        input_schema: r#"{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}"#,
+        method: "svc.stop",
+    },
+    AdminTool {
+        name: "svcd.restart",
+        description: "Restart a service.",
+        input_schema: r#"{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}"#,
+        method: "svc.restart",
+    },
+    AdminTool {
+        name: "svcd.enable",
+        description: "Enable boot start for a service (`[auto]` in svc list).",
+        input_schema: r#"{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}"#,
+        method: "svc.enable",
+    },
+    AdminTool {
+        name: "svcd.disable",
+        description: "Disable boot start for a service.",
+        input_schema: r#"{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}"#,
+        method: "svc.disable",
+    },
+    AdminTool {
+        name: "svcd.reload",
+        description: "Reload service definitions from disk and reconcile the running set.",
+        input_schema: r#"{"type":"object","properties":{}}"#,
+        method: "svc.reload",
+    },
+    AdminTool {
+        name: "svcd.install",
+        description: "Install a signed .spk or .spkb package from a local path.",
+        input_schema: r#"{"type":"object","properties":{"path":{"type":"string"},"strategy":{"type":"string","enum":["replace","keep-old"]},"allowHooks":{"type":"boolean"},"root":{"type":"string"}},"required":["path"]}"#,
+        method: "plugin.install",
+    },
+    AdminTool {
+        name: "svcd.uninstall",
+        description: "Uninstall a plugin, optionally purging its data.",
+        input_schema: r#"{"type":"object","properties":{"id":{"type":"string"},"purge":{"type":"boolean"},"force":{"type":"boolean"}},"required":["id"]}"#,
+        method: "plugin.uninstall",
+    },
+    AdminTool {
+        name: "svcd.logs",
+        description: "Read a log tail. Omit `id` to merge every service log by timestamp.",
+        input_schema: r#"{"type":"object","properties":{"id":{"type":"string"},"lines":{"type":"integer","minimum":1,"maximum":1000},"level":{"type":"string","enum":["error","warn","info","debug","trace"]}}}"#,
+        method: "svc.logs",
+    },
+    AdminTool {
+        name: "svcd.logs_clear",
+        description: "Delete the daemon log, or one service's logs when `id` is given.",
+        input_schema: r#"{"type":"object","properties":{"id":{"type":"string"}}}"#,
+        method: "svc.logs.clear",
+    },
+    AdminTool {
+        name: "svcd.compat",
+        description: "Report the host platform and the schemas this daemon accepts.",
+        input_schema: r#"{"type":"object","properties":{}}"#,
+        method: "svcd.compat",
+    },
+    AdminTool {
+        name: "svcd.auth_status",
+        description: "Report LAN access state and whether a password is set.",
+        input_schema: r#"{"type":"object","properties":{}}"#,
+        method: "auth.status",
+    },
+    AdminTool {
+        name: "svcd.auth_password",
+        description:
+            "Set the LAN access password (an empty string clears it and stops the listener).",
+        input_schema: r#"{"type":"object","properties":{"password":{"type":"string"}},"required":["password"]}"#,
+        method: "auth.passwd",
+    },
+    AdminTool {
+        name: "svcd.restart_daemon",
+        description: "Restart svcd itself (user mode), or report how to restart it.",
+        input_schema: r#"{"type":"object","properties":{}}"#,
+        method: "svcd.restart",
+    },
+    AdminTool {
+        name: "svcd.shutdown",
+        description: "Stop svcd and every service it supervises.",
+        input_schema: r#"{"type":"object","properties":{}}"#,
+        method: "svcd.shutdown",
+    },
+];
+
+/// The management tool named `name`, if the daemon exposes one.
+pub fn admin_tool(name: &str) -> Option<&'static AdminTool> {
+    ADMIN_TOOLS.iter().find(|tool| tool.name == name)
+}
+
+/// Project the management table into `tools/list` entries.
+pub fn admin_tools() -> Vec<Value> {
+    ADMIN_TOOLS
+        .iter()
+        .map(|tool| {
+            json!({
+                "name": tool.name,
+                "description": tool.description,
+                "inputSchema": serde_json::from_str::<Value>(tool.input_schema)
+                    .expect("management tool schemas are JSON literals"),
+            })
+        })
+        .collect()
+}
+
 /// The `_meta` key that names the call a failed tool result belongs to (#347).
 /// Reverse-DNS, like every other key this server writes.
 pub(crate) const CALL_META: &str = "io.svcd/call";
@@ -306,6 +454,60 @@ mod tests {
             names,
             vec!["svc.health".to_string(), "svc.version".to_string()]
         );
+    }
+
+    #[test]
+    fn the_management_table_is_well_formed() {
+        let mut names: Vec<&str> = ADMIN_TOOLS.iter().map(|tool| tool.name).collect();
+        let seen = names.len();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), seen, "management tool names must be unique");
+
+        for tool in ADMIN_TOOLS {
+            assert!(
+                tool.name.starts_with("svcd."),
+                "{} escapes the daemon namespace",
+                tool.name
+            );
+            assert_eq!(
+                admin_tool(tool.name).map(|found| found.method),
+                Some(tool.method)
+            );
+            // A renamed or dropped control method must fail here, not at call
+            // time: the table and the wire parser are two spellings of one
+            // capability set.
+            let request = rpc::Request {
+                jsonrpc: "2.0".into(),
+                id: Some(json!(1)),
+                method: tool.method.into(),
+                params: json!({
+                    "id": "demo",
+                    "path": "demo.spk",
+                    "password": "p",
+                    "strategy": "replace"
+                }),
+            };
+            crate::face::control::parse(request)
+                .unwrap_or_else(|error| panic!("{} -> {}: {error:?}", tool.name, tool.method));
+            serde_json::from_str::<Value>(tool.input_schema)
+                .unwrap_or_else(|error| panic!("{} schema: {error}", tool.name));
+        }
+    }
+
+    #[test]
+    fn the_management_projection_carries_name_description_and_schema() {
+        let projected = admin_tools();
+        assert_eq!(projected.len(), ADMIN_TOOLS.len());
+
+        let services = projected
+            .iter()
+            .find(|tool| tool["name"] == "svcd.services")
+            .expect("svcd.services");
+        assert!(services["description"]
+            .as_str()
+            .is_some_and(|text| !text.is_empty()));
+        assert_eq!(services["inputSchema"]["type"], "object");
     }
 
     #[test]

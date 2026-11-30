@@ -10,7 +10,14 @@ use serde_json::{json, Value};
 use crate::kernel::contract::ProgressToken;
 use crate::kernel::failure::Problem;
 use crate::manage::Strategy;
+use crate::platform::log::Level;
 use crate::wire::message::rpc;
+
+/// `svc.logs` defaults, shared by the wire parser. The CLI uses the same 200
+/// for `--lines`; the ceiling keeps one tool call from hauling a whole log
+/// file into a model's context.
+const DEFAULT_LOG_LINES: usize = 200;
+const MAX_LOG_LINES: u64 = 1000;
 
 /// One parsed control request: the id the response must echo, plus the
 /// command to run. The wire spelling is gone by the time this value exists.
@@ -70,6 +77,13 @@ pub enum Command {
     /// Clear the daemon log (`None`) or one plugin's logs.
     LogsClear {
         service: Option<String>,
+    },
+    /// Read a log tail: one service's log, or every log merged when `service`
+    /// is `None` (#420). Read-only, so it stays on the User endpoint.
+    LogsRead {
+        service: Option<String>,
+        lines: usize,
+        level: Option<Level>,
     },
     /// Restart the daemon itself (user mode) or answer how to restart it.
     RestartDaemon,
@@ -176,6 +190,38 @@ pub fn parse(request: rpc::Request) -> Result<Call, rpc::Response> {
         "svc.logs.clear" => Command::LogsClear {
             service: params.get("id").and_then(Value::as_str).map(str::to_string),
         },
+        "svc.logs" => {
+            let level = match params.get("level").and_then(Value::as_str) {
+                Some(text) => Some(Level::parse(text).ok_or_else(|| {
+                    rpc::err_data(
+                        id.clone(),
+                        -32602,
+                        "unknown level",
+                        Problem::Invalid.error_data(),
+                    )
+                })?),
+                None => None,
+            };
+            let lines = match params.get("lines") {
+                Some(value) => value
+                    .as_u64()
+                    .filter(|lines| (1..=MAX_LOG_LINES).contains(lines))
+                    .ok_or_else(|| {
+                        rpc::err_data(
+                            id.clone(),
+                            -32602,
+                            "lines must be between 1 and 1000",
+                            Problem::Invalid.error_data(),
+                        )
+                    })? as usize,
+                None => DEFAULT_LOG_LINES,
+            };
+            Command::LogsRead {
+                service: params.get("id").and_then(Value::as_str).map(str::to_string),
+                lines,
+                level,
+            }
+        }
         "auth.passwd" => Command::AuthPasswd {
             password: params
                 .get("password")
@@ -413,6 +459,44 @@ mod tests {
                 force: false
             } if service == "alpha"
         ));
+    }
+
+    #[test]
+    fn log_tail_defaults_and_bounds() {
+        let Command::LogsRead {
+            service,
+            lines,
+            level,
+        } = command("svc.logs", json!({"id": "alpha"}))
+        else {
+            panic!("svc.logs did not parse");
+        };
+        assert_eq!(service.as_deref(), Some("alpha"));
+        assert_eq!(lines, DEFAULT_LOG_LINES);
+        assert_eq!(level, None);
+
+        let Command::LogsRead {
+            service,
+            lines,
+            level,
+        } = command("svc.logs", json!({"lines": 50, "level": "warn"}))
+        else {
+            panic!("svc.logs did not parse");
+        };
+        assert!(service.is_none(), "omitting id asks for the merged view");
+        assert_eq!(lines, 50);
+        assert_eq!(level, Some(Level::Warn));
+
+        for (params, needle) in [
+            (json!({"lines": 0}), "lines"),
+            (json!({"lines": 1001}), "lines"),
+            (json!({"level": "loud"}), "unknown level"),
+        ] {
+            let error = call("svc.logs", params).unwrap_err();
+            let error = error.error.expect("error");
+            assert_eq!(error.code, -32602);
+            assert!(error.message.contains(needle), "{error:?}");
+        }
     }
 
     #[test]

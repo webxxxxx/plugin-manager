@@ -1,5 +1,6 @@
 use crate::server::mcp::result::{
-    error_response, merge_meta, server_meta, tool_error_result, tool_result_object, SERVER_NAME,
+    error_response, merge_meta, result_value, server_meta, tool_error_result, tool_result_object,
+    SERVER_NAME,
 };
 use crate::server::mcp::session::{validate_meta, Served, MODERN_VERSION};
 use crate::wire::control::channel;
@@ -263,6 +264,13 @@ fn tools_call(
         .get("arguments")
         .cloned()
         .unwrap_or_else(|| json!({}));
+    // Management tools are the daemon's own surface, not a service's (#420):
+    // translate the MCP name to its control method here. The control channel
+    // then applies the endpoint tier, so a read-only local client cannot reach
+    // an Admin command through tools/call.
+    if let Some(tool) = crate::face::mcp_tools::admin_tool(name) {
+        return admin_call(config, id, era, name, tool, arguments);
+    }
     let progress_token = params
         .get("_meta")
         .and_then(|meta| meta.get("progressToken"))
@@ -308,6 +316,74 @@ fn tools_call(
             (rpc::ok(id, result), true)
         }
     }
+}
+
+/// One management tool call: translate the MCP name to its control method and
+/// let the control channel enforce the endpoint tier (the same ACL the CLI
+/// uses). The daemon never sees a `svcd.*` name, so `tools/call` keeps meaning
+/// "call a service capability".
+fn admin_call(
+    config: &Path,
+    id: Option<Value>,
+    era: Era,
+    name: &str,
+    tool: &crate::face::mcp_tools::AdminTool,
+    arguments: Value,
+) -> (rpc::Response, bool) {
+    let mut response = match channel::request(config, tool.method, arguments) {
+        Ok(response) => response,
+        // The admin endpoint refuses a read-only tier client. That is a tool
+        // error the caller can act on, not an unreachable daemon: keep the
+        // bridge alive so the same session still serves the tools it can use.
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+            let result = decorated(
+                era,
+                tool_error_result(&format!(
+                    "not authorized for {}: this client cannot reach the admin channel",
+                    name
+                )),
+            );
+            return (rpc::ok(id, result), false);
+        }
+        Err(error) => {
+            eprintln!("mcp: svcd unreachable: {}", error);
+            let result = decorated(
+                era,
+                tool_error_result(&format!("svcd unreachable: {}", error)),
+            );
+            return (rpc::ok(id, result), true);
+        }
+    };
+    let result = match response.error.take() {
+        Some(error) => {
+            let mut result = tool_error_result(&error.message);
+            // The control channel stamps every request with its call number
+            // (#343); surface it the same way a plugin failure does (#347), so
+            // the model can point a person at the svcd.log line.
+            if let Some(call) = error
+                .data
+                .as_ref()
+                .and_then(|data| data.get("call"))
+                .and_then(Value::as_u64)
+            {
+                let mut meta = serde_json::Map::new();
+                meta.insert(crate::face::mcp_tools::CALL_META.to_string(), json!(call));
+                merge_meta(&mut result, Value::Object(meta));
+            }
+            result
+        }
+        None => result_value(response.result.unwrap_or(Value::Null).to_string(), false),
+    };
+    (rpc::ok(id, decorated(era, result)), false)
+}
+
+/// The modern decoration a management tool result also owes the client.
+fn decorated(era: Era, mut result: Value) -> Value {
+    if era == Era::Modern {
+        result["resultType"] = json!("complete");
+        merge_meta(&mut result, server_meta());
+    }
+    result
 }
 
 impl Bridge {

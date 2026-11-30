@@ -16,7 +16,13 @@ use super::Daemon;
 
 impl Daemon {
     pub(super) fn tool_list(&self, now: Now) -> Vec<Value> {
-        mcp_tools::tools(&self.host.registry, |id| self.host.is_live(id, now))
+        let mut tools = mcp_tools::tools(&self.host.registry, |id| self.host.is_live(id, now));
+        // The daemon's own management surface is a fixed table, not a service
+        // contract (#420): `svcd.*` is projected from the control-channel
+        // method table, so a page is still cut from one stable snapshot.
+        tools.extend(mcp_tools::admin_tools());
+        tools.sort_by(|left, right| left["name"].as_str().cmp(&right["name"].as_str()));
+        tools
     }
 
     /// Invalidate the cached tool projection. The cache is keyed by the

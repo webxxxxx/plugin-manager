@@ -1104,6 +1104,7 @@ mod tests {
             ("Bad", "invalid plugin id"),
             ("", "invalid plugin id"),
             ("svc", "reserved"),
+            ("svcd", "reserved"),
         ] {
             let mut value: Value = serde_json::from_slice(&manifest).expect("json");
             value["id"] = json!(id);

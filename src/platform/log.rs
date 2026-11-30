@@ -579,6 +579,81 @@ pub fn tail(path: &Path, lines: usize) -> io::Result<String> {
     Ok(out)
 }
 
+/// The file one service's log writer targets (`svcd` is the daemon's own log).
+pub fn service_log_path(logs_dir: &Path, service: &str) -> PathBuf {
+    if service == "svcd" {
+        logs_dir.join("svcd.log")
+    } else {
+        logs_dir.join(format!("{}.log", service))
+    }
+}
+
+/// The tail `svc logs`, `svcd.logs` and `GET /api/v1/logs/{id}` project.
+///
+/// `service == None` merges every `*.log` in `logs_dir`; otherwise it reads
+/// `<service>.log` (`svcd` reads `svcd.log`, the daemon's own log). The naming
+/// rule lives here for the same reason as [`remove_log_files`]: the writers and
+/// every reader must agree on one file per source.
+pub fn tail_service(
+    logs_dir: &Path,
+    service: Option<&str>,
+    lines: usize,
+    level: Option<Level>,
+) -> io::Result<String> {
+    let Some(service) = service else {
+        return merged_tail(logs_dir, lines, level);
+    };
+    let tail = tail(&service_log_path(logs_dir, service), lines)?;
+    Ok(match level {
+        Some(threshold) => filter_text(&tail, threshold),
+        None => tail,
+    })
+}
+
+/// Merge every `*.log` in `logs_dir` by the timestamp column. A per-file tail
+/// is taken first: a line older than the requested window in its own file
+/// cannot be in the global window either. Old-format lines have no time column
+/// and sort before timestamped ones, in file order.
+pub fn merged_tail(logs_dir: &Path, lines: usize, level: Option<Level>) -> io::Result<String> {
+    if lines == 0 {
+        return Ok(String::new());
+    }
+    let mut paths: Vec<PathBuf> = Vec::new();
+    for entry in fs::read_dir(logs_dir)? {
+        let path = entry?.path();
+        if path.extension().and_then(|extension| extension.to_str()) == Some("log") {
+            paths.push(path);
+        }
+    }
+    paths.sort();
+    let mut rows: Vec<(String, usize, String)> = Vec::new();
+    for (file_index, path) in paths.iter().enumerate() {
+        let Ok(text) = tail(path, lines) else {
+            continue;
+        };
+        for line in text.lines() {
+            if let Some(threshold) = level {
+                if !keep(line, threshold) {
+                    continue;
+                }
+            }
+            rows.push((
+                timestamp(line).unwrap_or("").to_string(),
+                file_index,
+                line.to_string(),
+            ));
+        }
+    }
+    rows.sort_by(|left, right| left.0.cmp(&right.0).then_with(|| left.1.cmp(&right.1)));
+    let start = rows.len().saturating_sub(lines);
+    let mut out = String::new();
+    for (_, _, line) in &rows[start..] {
+        out.push_str(line);
+        out.push('\n');
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -741,6 +816,44 @@ mod tests {
         assert_eq!(tail(&path, 2).expect("tail"), "two\nthree\n");
         assert_eq!(tail(&path, 0).expect("tail"), "");
         assert!(tail(&dir.0.join("missing.log"), 2).is_err());
+    }
+
+    #[test]
+    fn tail_service_reads_one_file_and_merges_all_of_them() {
+        let dir = TempDir::new();
+        let alpha = [
+            format_line(1_700_000_000_000, Level::Info, "alpha", "one"),
+            format_line(1_700_000_002_000, Level::Error, "alpha", "bad"),
+        ];
+        fs::write(dir.0.join("alpha.log"), alpha.join("\n") + "\n").expect("alpha log");
+        fs::write(
+            dir.0.join("beta.log"),
+            format_line(1_700_000_001_000, Level::Info, "beta", "middle") + "\n",
+        )
+        .expect("beta log");
+
+        let alpha = tail_service(&dir.0, Some("alpha"), 10, None).expect("alpha tail");
+        assert!(alpha.contains("alpha one") && alpha.contains("alpha bad"));
+        assert!(!alpha.contains("middle"), "{alpha}");
+
+        // The merged view orders by the timestamp column, not by file name.
+        let merged = tail_service(&dir.0, None, 10, None).expect("merged tail");
+        let words: Vec<&str> = merged
+            .lines()
+            .filter_map(|line| line.split_whitespace().last())
+            .collect();
+        assert_eq!(words, vec!["one", "middle", "bad"]);
+
+        let errors = tail_service(&dir.0, None, 10, Some(Level::Error)).expect("errors");
+        assert_eq!(errors.lines().count(), 1, "{errors}");
+        assert!(errors.contains("bad"), "{errors}");
+
+        assert!(tail_service(&dir.0, Some("missing"), 10, None).is_err());
+        assert_eq!(
+            service_log_path(&dir.0, "svcd"),
+            dir.0.join("svcd.log"),
+            "svcd keeps its own log file name"
+        );
     }
 
     #[test]

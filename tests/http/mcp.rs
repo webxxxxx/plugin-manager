@@ -228,3 +228,116 @@ fn http_mcp_stream_reports_an_unreachable_channel_as_an_sse_error() {
         let _ = child.wait();
     }
 }
+
+/// The daemon's management table rides in `tools/list`, and a management call
+/// is translated at the MCP face to its control method — the same code path
+/// the CLI uses, so the payload is identical (#420).
+#[test]
+fn http_mcp_lists_and_calls_the_daemon_management_tools() {
+    let (sandbox, address) = daemon_with_web_event_plugin_conf(73, "");
+    set_password(&sandbox, TEST_PASSWORD);
+
+    let mcp = |method: &str, name: Option<&str>, params: Value| -> Value {
+        let mut params = params;
+        params["_meta"] = json!({
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientCapabilities": {}
+        });
+        let body = serde_json::to_vec(&json!({
+            "jsonrpc": "2.0",
+            "id": 21,
+            "method": method,
+            "params": params
+        }))
+        .expect("body");
+        let mut headers = vec![
+            ("Authorization", format!("Bearer {}", TEST_PASSWORD)),
+            ("Accept", "application/json".to_string()),
+            ("MCP-Protocol-Version", "2026-07-28".to_string()),
+            ("Mcp-Method", method.to_string()),
+        ];
+        if let Some(name) = name {
+            headers.push(("Mcp-Name", name.to_string()));
+        }
+        let headers: Vec<(&str, &str)> = headers
+            .iter()
+            .map(|(name, value)| (*name, value.as_str()))
+            .collect();
+        let response = raw_request_with(
+            &address,
+            "POST",
+            "/mcp",
+            "application/json",
+            &body,
+            &headers,
+        );
+        assert_eq!(
+            response.status,
+            200,
+            "{}",
+            String::from_utf8_lossy(&response.body)
+        );
+        json_body(&response)
+    };
+    let tool_call = |name: &str, arguments: Value| -> Value {
+        mcp(
+            "tools/call",
+            Some(name),
+            json!({"name": name, "arguments": arguments}),
+        )
+    };
+    let tool_payload = |response: &Value| -> Value {
+        let text = response["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or_else(|| panic!("no tool result text: {response}"));
+        serde_json::from_str(text).unwrap_or_else(|error| panic!("{error}: {text}"))
+    };
+
+    let listed = mcp("tools/list", None, json!({}));
+    let names: Vec<&str> = listed["result"]["tools"]
+        .as_array()
+        .expect("tools")
+        .iter()
+        .filter_map(|tool| tool["name"].as_str())
+        .collect();
+    assert!(names.contains(&"svcd.services"), "{names:?}");
+    assert!(names.contains(&"demo.status"), "{names:?}");
+
+    let services = tool_call("svcd.services", json!({}));
+    assert_eq!(services["result"]["isError"], false, "{services}");
+    let payload = tool_payload(&services);
+    assert!(
+        payload["services"]
+            .as_array()
+            .expect("services")
+            .iter()
+            .any(|service| service["summary"]["id"] == "demo"),
+        "{payload}"
+    );
+
+    let described = tool_call("svcd.describe", json!({"id": "demo"}));
+    let payload = tool_payload(&described);
+    assert_eq!(payload["summary"]["id"], "demo", "{payload}");
+
+    // A management failure is a tool error the model can act on, not a
+    // JSON-RPC error that kills the session.
+    let missing = tool_call("svcd.describe", json!({"id": "nope"}));
+    assert_eq!(missing["result"]["isError"], true, "{missing}");
+    assert!(
+        missing["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or("")
+            .contains("unknown service"),
+        "{missing}"
+    );
+    assert!(
+        missing["result"]["_meta"]["io.svcd/call"]
+            .as_u64()
+            .is_some(),
+        "a failed management call names the call: {missing}"
+    );
+
+    let logs = tool_call("svcd.logs", json!({"lines": 5}));
+    assert_eq!(logs["result"]["isError"], false, "{logs}");
+    assert!(tool_payload(&logs)["text"].is_string(), "{logs}");
+}

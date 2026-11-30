@@ -2,6 +2,15 @@
 
 use super::*;
 
+/// The service-derived tool names, without the daemon's fixed `svcd.*`
+/// management table (#420).
+fn service_tool_names(tools: &Value) -> Vec<String> {
+    tool_names(tools)
+        .into_iter()
+        .filter(|name| !name.starts_with("svcd."))
+        .collect()
+}
+
 #[test]
 fn services_version_start_and_stop() {
     let mut sandbox = Sandbox::new();
@@ -334,7 +343,7 @@ fn phase_end_to_end_install_start_mcp_config_logs_and_uninstall() {
     assert_eq!(stopped.status, 200, "{}", stopped.body);
     let listed = mcp_request(&address, &token, "tools/list", json!({}), None);
     assert_eq!(
-        tool_names(&listed.body["result"]["tools"]),
+        service_tool_names(&listed.body["result"]["tools"]),
         vec!["demo.start", "svc.health", "svc.version"]
     );
     let stdio_listed = sandbox.mcp_stdio(json!({
@@ -344,7 +353,7 @@ fn phase_end_to_end_install_start_mcp_config_logs_and_uninstall() {
         "params": {"_meta": modern_meta()},
     }));
     assert_eq!(
-        tool_names(&stdio_listed["result"]["tools"]),
+        service_tool_names(&stdio_listed["result"]["tools"]),
         vec!["demo.start", "svc.health", "svc.version"]
     );
 
@@ -362,7 +371,7 @@ fn phase_end_to_end_install_start_mcp_config_logs_and_uninstall() {
     let listed = mcp_request(&address, &token, "tools/list", json!({}), None);
     assert_eq!(listed.status, 200);
     assert_eq!(
-        tool_names(&listed.body["result"]["tools"]),
+        service_tool_names(&listed.body["result"]["tools"]),
         vec!["svc.health", "svc.version"]
     );
     let stdio_listed = sandbox.mcp_stdio(json!({
@@ -372,7 +381,7 @@ fn phase_end_to_end_install_start_mcp_config_logs_and_uninstall() {
         "params": {"_meta": modern_meta()},
     }));
     assert_eq!(
-        tool_names(&stdio_listed["result"]["tools"]),
+        service_tool_names(&stdio_listed["result"]["tools"]),
         vec!["svc.health", "svc.version"]
     );
 }

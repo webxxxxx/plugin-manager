@@ -175,7 +175,16 @@ impl crate::server::http::hooks::PreBodyRoutes for PreBodyFaces {
             password_hash.as_deref(),
             self.config.settings.mcp_streaming.unwrap_or(false),
         ) {
-            Ok(Some(call)) => Some(Ok(call)),
+            Ok(Some(call)) => {
+                // A management tool runs as its own control method, not as
+                // `registry.call`; the SSE stream only speaks the latter, so
+                // hand the call to the non-streaming MCP path (#420).
+                if crate::face::mcp_tools::admin_tool(&call.name).is_some() {
+                    None
+                } else {
+                    Some(Ok(call))
+                }
+            }
             Ok(None) => None,
             Err(response) => Some(Err(response)),
         }

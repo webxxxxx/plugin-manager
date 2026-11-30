@@ -123,9 +123,11 @@ fn check_identity(manifest: &Manifest) -> Result<(), ProblemError> {
             id
         )));
     }
-    if id == crate::kernel::registry::RESERVED_ID {
-        return Err(Problem::Invalid
-            .error("the built-in svc id is reserved and cannot be used as a plugin id"));
+    if crate::kernel::registry::is_reserved_id(id) {
+        return Err(Problem::Invalid.error(format!(
+            "id \"{}\" is reserved by the daemon and cannot be used as a plugin id",
+            id
+        )));
     }
     if !valid_display_name(&manifest.name) {
         return Err(Problem::Invalid.error(

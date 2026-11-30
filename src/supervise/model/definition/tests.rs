@@ -814,6 +814,23 @@ fn a_json_definition_wins_over_a_script_with_the_same_id() {
 }
 
 #[test]
+fn rejects_the_reserved_daemon_id() {
+    let id = crate::kernel::registry::RESERVED_DAEMON_ID;
+    let dir = TempDir::new();
+    write_definition(&dir, id, definition(id));
+
+    let loaded = load_services(
+        &services_dir(&dir),
+        &crate::platform::limits::test_default(),
+    );
+
+    assert!(loaded
+        .issues
+        .iter()
+        .any(|issue| issue.reason.contains("reserved")));
+}
+
+#[test]
 fn rejects_invalid_and_reserved_script_ids() {
     let dir = TempDir::new();
     write_script(&dir, &script_name("bad.name"), "");

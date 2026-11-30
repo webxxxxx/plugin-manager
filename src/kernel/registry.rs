@@ -20,6 +20,18 @@ pub use ready::{probe_address, ready_from, Ready, ReadyError};
 /// The built-in core service id; reserved against `services.d` definitions.
 pub const RESERVED_ID: &str = "svc";
 
+/// The daemon's own MCP management namespace (`svcd.*`, #420). It is reserved
+/// like [`RESERVED_ID`] because the management tools and a service's tools share
+/// one `tools/list`: a service named `svcd` would collide with `svcd.start`.
+pub const RESERVED_DAEMON_ID: &str = "svcd";
+
+/// Whether `id` names something the daemon owns rather than a manageable
+/// service. Both reserved ids are rejected by plugin manifests and by
+/// `services.d` definitions.
+pub fn is_reserved_id(id: &str) -> bool {
+    id == RESERVED_ID || id == RESERVED_DAEMON_ID
+}
+
 /// The service/plugin id charset. The identity ends up in directory names,
 /// file names, URL path segments and MCP tool names, so it stays ASCII and
 /// lower case.

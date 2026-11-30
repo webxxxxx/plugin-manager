@@ -182,8 +182,8 @@ fn load_scripts(
             Some(stem) => stem.to_string(),
             None => continue,
         };
-        if id == RESERVED_ID {
-            issues.push(fail(&id, format!("id \"{}\" is reserved", RESERVED_ID)));
+        if crate::kernel::registry::is_reserved_id(&id) {
+            issues.push(fail(&id, format!("id \"{}\" is reserved", id)));
             continue;
         }
         if !valid_id(&id) {
@@ -447,10 +447,10 @@ fn validate(
             definition.protocol
         ));
     }
-    if definition.id == RESERVED_ID {
+    if crate::kernel::registry::is_reserved_id(&definition.id) {
         return Err(format!(
-            "id \"{}\" is reserved for the built-in core service",
-            RESERVED_ID
+            "id \"{}\" is reserved for the daemon",
+            definition.id
         ));
     }
     if !valid_id(&definition.id) {
