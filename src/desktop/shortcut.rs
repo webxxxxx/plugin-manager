@@ -259,28 +259,26 @@ fn list(client: &ClientPaths) -> Result<(), String> {
     Ok(())
 }
 
-/// The file a new shortcut gets. An existing record keeps its name (renaming
-/// the plugin must not leave a stale file); a new one gets a sanitized display
-/// name and a collision suffix, never over an unrelated file.
+/// The file a new shortcut gets: the sanitized display name, plus `(2)`, `(3)`
+/// on collisions. An old record is migrated to that name, so existing
+/// shortcuts lose the ` - <id>` suffix.
 fn pick_file(dir: &Path, index: &Index, target: &Target) -> String {
-    if let Some(record) = index.shortcuts.get(&target.id) {
-        if valid_file(&record.file) {
-            return record.file.clone();
-        }
-    }
     let suffix = extension();
     let base = sanitized_stem(&target.name, &target.id);
-    let mut candidate = format!("{base}{suffix}");
-    if is_taken(dir, index, &candidate) {
-        candidate = format!("{base} - {}{suffix}", target.id);
+    let desired = format!("{base}{suffix}");
+    if let Some(record) = index.shortcuts.get(&target.id) {
+        if record.file == desired {
+            return desired;
+        }
     }
-    if is_taken(dir, index, &candidate) {
-        candidate = format!("{}{suffix}", target.id);
+    if !is_taken(dir, index, &desired) {
+        return desired;
     }
     let mut counter = 2;
+    let mut candidate = format!("{base} ({counter}){suffix}");
     while is_taken(dir, index, &candidate) {
-        candidate = format!("{base} - {} ({counter}){suffix}", target.id);
         counter += 1;
+        candidate = format!("{base} ({counter}){suffix}");
     }
     candidate
 }
@@ -668,21 +666,21 @@ mod tests {
     }
 
     #[test]
-    fn an_existing_record_keeps_its_file_even_when_the_display_name_changed() {
+    fn a_record_is_migrated_to_the_display_name() {
         let mut index = Index::default();
         index.shortcuts.insert(
             "demo".into(),
             Record {
-                file: "Old Name.lnk".into(),
+                file: format!("Old Name - demo{}", extension()),
                 name: "Old Name".into(),
             },
         );
         let picked = pick_file(Path::new("."), &index, &target("New Name", "demo"));
-        assert_eq!(picked, "Old Name.lnk");
+        assert_eq!(picked, format!("New Name{}", extension()));
     }
 
     #[test]
-    fn a_collision_gets_a_plugin_id_suffix() {
+    fn a_collision_gets_a_number_not_the_plugin_id() {
         let mut index = Index::default();
         index.shortcuts.insert(
             "other".into(),
@@ -692,7 +690,21 @@ mod tests {
             },
         );
         let picked = pick_file(Path::new("."), &index, &target("Demo", "demo"));
-        assert_eq!(picked, format!("Demo - demo{}", extension()));
+        assert_eq!(picked, format!("Demo (2){}", extension()));
+    }
+
+    #[test]
+    fn an_existing_display_name_file_is_reused() {
+        let mut index = Index::default();
+        index.shortcuts.insert(
+            "demo".into(),
+            Record {
+                file: format!("Demo{}", extension()),
+                name: "Demo".into(),
+            },
+        );
+        let picked = pick_file(Path::new("."), &index, &target("Demo", "demo"));
+        assert_eq!(picked, format!("Demo{}", extension()));
     }
 
     #[test]
