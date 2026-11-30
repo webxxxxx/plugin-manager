@@ -1070,6 +1070,11 @@ function load() {
     }) || null;
     if (!STORE && VIEW === 'available') VIEW = 'installed';
     render();
+    // A browser refresh clears CATALOG: fetch the store directory once so the
+    // 可用 / 待更新 counts do not sit at an em dash until a tab is clicked. A
+    // failed load records CATALOG_ERROR and is not retried by every load(); the
+    // user's next 可用 click can retry it.
+    if (STORE && !CATALOG && !CATALOG_LOADING && !CATALOG_ERROR) refreshCatalog();
     return plugins;
   }).catch(function (error) {
     if (String(error.message) !== '需要登录') toast('加载失败：' + error.message, 'err');
