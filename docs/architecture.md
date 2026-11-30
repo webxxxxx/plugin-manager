@@ -274,7 +274,9 @@ src/
     assets.rs                   manifest `icons` 的本地路径与 RGBA 解码
     watch.rs                    轮询控制通道，插件停止后关闭它的窗口
     instance.rs                 每用户单实例：instance.lock + 私有状态文件 + loopback 转发
-    shortcut.rs                 Windows `.lnk` / Linux `.desktop` / macOS `.app` + 索引与图标
+    shortcut.rs                 快捷方式命令、每用户索引、命名与图标入口
+    shortcut/format.rs          Windows `.lnk` / Linux `.desktop` / macOS `.app` 写出与外壳通知
+    shortcut/prune.rs           索引与 daemon 服务列表对账：probe、plan、apply
     base.rs  http.rs            daemon 端口发现与唯一的 loopback GET
     window.rs  native.rs        主/插件窗口构建、控制台隐藏、外部链接
     tray.rs  ipc.rs             托盘菜单枚举、主窗口 IPC 信封
