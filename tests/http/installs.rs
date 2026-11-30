@@ -204,7 +204,7 @@ fn wait_for(address: &str, job: u64, wanted: &[&str]) -> Value {
         assert_eq!(status.status, 200, "{:?}", status.body);
         let body = status.body;
         let phase = body["phase"].as_str().unwrap_or("");
-        if wanted.iter().any(|candidate| *candidate == phase) {
+        if wanted.contains(&phase) {
             return body;
         }
         if phase == "failed" || phase == "cancelled" {
@@ -258,8 +258,65 @@ fn install_job_rejects_a_second_start_while_one_is_running() {
 }
 
 #[test]
-fn install_job_can_be_cancelled_while_downloading() {
+fn install_job_blocks_stopping_its_store() {
     let (_sandbox, address, size) = scene();
+    let created = create(&address, size);
+    assert_eq!(created.status, 202, "{:?}", created.body);
+    let job = created.body["job"]["job"].as_u64().expect("job id");
+
+    std::thread::sleep(Duration::from_millis(100));
+    for action in ["stop", "restart"] {
+        let blocked = request(
+            &address,
+            "POST",
+            &format!("/api/v1/services/plugin-store/{action}"),
+            "",
+            b"",
+        );
+        assert_eq!(blocked.status, 409, "{action}: {:?}", blocked.body);
+        assert_eq!(blocked.body["error"]["code"], "install_busy", "{action}");
+        assert_eq!(blocked.body["error"]["data"]["job"], json!(job), "{action}");
+    }
+
+    let cancelled = request(
+        &address,
+        "DELETE",
+        &format!("/api/v1/installs/{job}"),
+        "",
+        b"",
+    );
+    assert_eq!(cancelled.status, 202, "{:?}", cancelled.body);
+    wait_for(&address, job, &["cancelled"]);
+
+    // The guard is only for the running job: once it is cancelled the store is
+    // free to stop (and its cleanup is already done). `finish` clears the
+    // registry's active slot just after publishing `cancelled`, so wait for
+    // that hand-off instead of assuming the first poll sees both.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let stopped = request(
+            &address,
+            "POST",
+            "/api/v1/services/plugin-store/stop",
+            "",
+            b"",
+        );
+        if stopped.status == 200 {
+            break;
+        }
+        assert_eq!(stopped.status, 409, "{:?}", stopped.body);
+        assert!(
+            Instant::now() < deadline,
+            "stop stayed blocked: {:?}",
+            stopped.body
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn install_job_can_be_cancelled_while_downloading() {
+    let (sandbox, address, size) = scene();
     let created = create(&address, size);
     assert_eq!(created.status, 202, "{:?}", created.body);
     let job = created.body["job"]["job"].as_u64().expect("job id");
@@ -277,4 +334,16 @@ fn install_job_can_be_cancelled_while_downloading() {
 
     let last = wait_for(&address, job, &["cancelled"]);
     assert_eq!(last["phase"], "cancelled", "{last}");
+    // The fake store says the transfer is gone but deliberately leaves the
+    // package it copied; the host must remove its own temp copy on cancel.
+    let package = sandbox
+        .data
+        .join("temp")
+        .join("incoming")
+        .join("demo-1.0.0.spk");
+    assert!(
+        !package.exists(),
+        "a cancelled job left its package in host temp: {}",
+        package.display()
+    );
 }

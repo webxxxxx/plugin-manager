@@ -205,6 +205,8 @@ fn serves_the_embedded_console() {
             && html.contains("function renderAvailable")
             && html.contains("function computeUpdates")
             && html.contains("function installCatalog")
+            && html.contains("function cancelInstallJob")
+            && html.contains("id=\"installJob\"")
             && html.contains("/api/v1/installs")
             && html.contains("id=\"availableTab\"")
             && html.contains("id=\"updatesBtn\""),
@@ -234,9 +236,10 @@ fn serves_the_embedded_console() {
     );
     assert!(
         html.contains("id=\"catalogRefresh\"")
-            && html.contains("onclick=\"refreshCatalog()\"")
-            && html.contains("刷新可用目录"),
-        "the catalog toolbar has a refresh icon"
+            && html.contains("onclick=\"refreshCurrentView()\"")
+            && html.contains("刷新已安装插件")
+            && !html.contains("onclick=\"load()\""),
+        "the circled refresh follows the active tab and replaced the header refresh"
     );
     // The window head carries only full screen and close, so the version detail
     // keeps the same chrome as the plugin UI; the config entry is a row action
