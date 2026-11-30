@@ -190,7 +190,7 @@ headers:
   Authorization: Bearer <密码>
 ```
 
-`tools/list` 里会出现每个服务的 `<id>.start`，以及插件自己声明的能力（如 `mcp-echo.echo`）。同一张表里还有 svcd 自己的管理工具：`svcd.services` / `svcd.describe` / `svcd.start|stop|restart|enable|disable` / `svcd.install|uninstall` / `svcd.logs` / `svcd.logs_clear` / `svcd.reload` / `svcd.compat` / `svcd.auth_status|auth_password` / `svcd.restart_daemon` / `svcd.shutdown`。它们与控制通道方法一一对应，参数和返回体原样透传；能不能执行取决于调用方的控制端点档位——stdio 桥跟 CLI 同档，HTTP `/mcp` 要带密码，和 `/api/v1` 一致（[ADR-0038](docs/adr/0038-management-tools-are-the-control-surface.md)）。
+`tools/list` 里会出现每个服务的 `<id>.start`，以及插件自己声明的能力（如 `mcp-echo.echo`）。同一张表里还有 svcd 自己的管理工具：`svcd.services` / `svcd.describe` / `svcd.start|stop|restart|enable|disable` / `svcd.install|uninstall` / `svcd.logs` / `svcd.logs_clear` / `svcd.reload` / `svcd.compat` / `svcd.auth_status|auth_password` / `svcd.restart_daemon` / `svcd.shutdown`，以及插件侧的 `svcd.where` / `svcd.config` / `svcd.config_write` / `svcd.export` / `svcd.verify`。它们与控制通道方法一一对应，参数和返回体原样透传；能不能执行取决于调用方的控制端点档位——stdio 桥跟 CLI 同档，HTTP `/mcp` 要带密码，和 `/api/v1` 一致（[ADR-0038](docs/adr/0038-management-tools-are-the-control-surface.md)）。
 
 ### 资源预算
 

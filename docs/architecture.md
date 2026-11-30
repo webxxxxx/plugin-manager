@@ -494,6 +494,7 @@ flowchart LR
 | 0036 桌面壳 wry + tao | `desktop/`（`gui` feature）+ 复用 `assets/console/index.html` 控制台 |
 | 0037 控制台 / 商店 / 安装/更新事务的 seam | `assets/console` + `face/api/{services,upgrade,installs}` + `face/install_job` + `selfinstall/upgrade`（商店侧在 webxxxxx/plugins） |
 | 0038 管理工具是控制面的投影 | `face/mcp_tools`（表）+ `face/mcp`（翻译）+ `daemon/tools`（并进 tools/list） |
+| 0039 插件管理动词进控制面 | `face/control`（方法）+ `daemon/plugins`（复用 manage）+ `manage/check/report`（verify 投影） |
 
 ## 15. 已定的命名与决策
 
