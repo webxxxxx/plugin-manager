@@ -424,7 +424,9 @@ impl Shell {
             .with_title(&target_id.name)
             .with_inner_size(LogicalSize::new(1120.0, 760.0))
             .with_min_inner_size(LogicalSize::new(720.0, 480.0));
-        if let Some(icon) = super::assets::window_icon(&self.config, &target_id.id) {
+        let icon =
+            super::assets::window_icon(&self.config, &target_id.id).or_else(super::icon::window);
+        if let Some(icon) = icon {
             builder = builder.with_window_icon(Some(icon));
         }
         let window = builder

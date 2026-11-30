@@ -185,7 +185,12 @@ pub(crate) fn create(
     let dir = client.desktop_dir()?;
     let index_path = index_path(client);
     let exe = std::env::current_exe().map_err(|error| format!("cannot locate svc: {error}"))?;
-    create_in(dir, &index_path, target, &exe, icon)
+    let fallback = if icon.is_none() {
+        super::icon::shortcut(&client.state_dir)
+    } else {
+        None
+    };
+    create_in(dir, &index_path, target, &exe, icon.or(fallback.as_deref()))
 }
 
 fn create_in(
