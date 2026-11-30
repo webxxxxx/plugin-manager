@@ -20,7 +20,7 @@ http = []
 # deliberately not in `default`: only desktop packages opt in, so an embedded
 # build never resolves wry/tao/tray-icon. `gui` implies `http` because the
 # shell loads the daemon-served page.
-gui = ["http", "dep:wry", "dep:tao", "dep:tray-icon", "dep:dirs", "dep:mslnk", "dep:png", "dep:ico"]
+gui = ["http", "dep:wry", "dep:tao", "dep:tray-icon", "dep:dirs", "dep:mslnk", "dep:png", "dep:ico", "dep:resvg"]
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
@@ -39,6 +39,9 @@ dirs = { version = "7.0.0", optional = true }
 # Optional with the rest of the desktop shell.
 png = { version = "0.17", optional = true }
 ico = { version = "0.4", optional = true }
+# Render the manifest's optional SVG icon into the raster forms Windows
+# shortcuts and tao window icons need. No text shaping is required for icons.
+resvg = { version = "0.45", optional = true, default-features = false }
 
 [build-dependencies]
 # Compresses the embedded console at build time; rust_backend keeps the build

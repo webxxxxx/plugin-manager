@@ -424,8 +424,8 @@ impl Shell {
             .with_title(&target_id.name)
             .with_inner_size(LogicalSize::new(1120.0, 760.0))
             .with_min_inner_size(LogicalSize::new(720.0, 480.0));
-        let icon =
-            super::assets::window_icon(&self.config, &target_id.id).or_else(super::icon::window);
+        let icon = super::assets::window_icon(&self.config, &target_id.id)
+            .or_else(super::icon::plugin_window);
         if let Some(icon) = icon {
             builder = builder.with_window_icon(Some(icon));
         }
@@ -525,7 +525,7 @@ impl Shell {
             return;
         }
         let target = Target::new(id, name);
-        let icon = shortcut::icon_for(&self.config, id);
+        let icon = shortcut::icon_for(&self.config, id, &self.client.state_dir);
         match shortcut::create(&target, &self.client, icon.as_deref()) {
             Ok(path) => self.shortcut_result(true, &format!("已创建 {}", path.display())),
             Err(error) => self.shortcut_result(false, &error),
@@ -545,7 +545,7 @@ impl Shell {
                 continue;
             }
             let target = Target::new(plugin.id.clone(), plugin.name.as_deref());
-            let icon = shortcut::icon_for(&self.config, &plugin.id);
+            let icon = shortcut::icon_for(&self.config, &plugin.id, &self.client.state_dir);
             match shortcut::create(&target, &self.client, icon.as_deref()) {
                 Ok(_) => created += 1,
                 Err(error) => {

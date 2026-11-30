@@ -499,6 +499,7 @@ function closeMore() {
 }
 
 const PLUGIN_EXPAND_ICON = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3H3v5"/><path d="M16 3h5v5"/><path d="M21 16v5h-5"/><path d="M3 16v5h5"/></svg>';
+const DEFAULT_PLUGIN_ICON = '/assets/default.svg';
 const PLUGIN_COLLAPSE_ICON = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8h5V3"/><path d="M21 8h-5V3"/><path d="M16 21v-5h5"/><path d="M8 21v-5H3"/></svg>';
 const PLUGIN_CLOSE_ICON = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12"/><path d="M18 6L6 18"/></svg>';
 // Only one plugin window exists at a time; this lets a second open close the
@@ -697,7 +698,7 @@ function openAppWindow(plugin, options) {
   head.className = 'plugin-window-head';
   const icon = document.createElement('img');
   icon.className = 'plugin-window-icon';
-  icon.src = plugin.icon || '/assets/favicon.svg';
+  icon.src = plugin.icon || DEFAULT_PLUGIN_ICON;
   icon.alt = '';
   head.appendChild(icon);
 
@@ -1015,19 +1016,15 @@ function render(plugins) {
     tile.setAttribute('aria-label', target.label);
     if (target.entry) tile.setAttribute('aria-haspopup', 'dialog');
     tile.onclick = function () { openPluginEntry(plugin); };
-    // The package's own icon when it ships one; the letter is the fallback,
-    // not a stand-in that hides a broken image.
-    if (plugin.icon) {
-      const icon = document.createElement('img');
-      icon.className = 'plugin-mark plugin-icon';
-      icon.src = plugin.icon;
-      icon.alt = '';
-      icon.loading = 'lazy';
-      icon.onerror = function () { icon.replaceWith(mark); };
-      tile.appendChild(icon);
-    } else {
-      tile.appendChild(mark);
-    }
+    // The package's own icon when it ships one; the console's default page
+    // mark otherwise. The letter stays as the broken-image fallback.
+    const icon = document.createElement('img');
+    icon.className = 'plugin-mark plugin-icon';
+    icon.src = plugin.icon || DEFAULT_PLUGIN_ICON;
+    icon.alt = '';
+    icon.loading = 'lazy';
+    icon.onerror = function () { icon.replaceWith(mark); };
+    tile.appendChild(icon);
     cell.appendChild(tile);
 
     const main = document.createElement('div');
@@ -2825,15 +2822,24 @@ function showSettingsModal(data) {
     } else if (entry.kind === 'enum') {
       const options = entry.key === 'workload'
         ? ['tiny', 'interactive', 'streaming']
-        : ['error', 'warn', 'info', 'debug', 'trace'];
+        : entry.key === 'close_action'
+          ? ['tray', 'hide', 'quit']
+          : ['error', 'warn', 'info', 'debug', 'trace'];
+      const labels = entry.key === 'close_action'
+        ? { tray: '1 只关窗口（托盘保留）', hide: '2 关窗口并移除托盘', quit: '3 连同进程退出' }
+        : {};
       const select = document.createElement('select');
       options.forEach(function (option) {
         const item = document.createElement('option');
         item.value = option;
-        item.textContent = option;
+        item.textContent = labels[option] || option;
         select.appendChild(item);
       });
-      select.value = entry.value || entry.effective || options[0];
+      let current = entry.value || entry.effective || options[0];
+      if (entry.key === 'close_action') {
+        current = { '1': 'tray', '2': 'hide', '3': 'quit' }[current] || current;
+      }
+      select.value = options.indexOf(current) === -1 ? options[0] : current;
       select.onchange = function () { mark(entry.key, select.value); };
       control.appendChild(select);
     } else if (entry.key === 'plugins_dir') {

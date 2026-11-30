@@ -129,7 +129,7 @@ fn add_one(
             "{id} has no web/gui UI; there is no page to open"
         )));
     }
-    let icon = icon_for(config, id);
+    let icon = icon_for(config, id, &client.state_dir);
     let path = create(&to_target(service), client, icon.as_deref()).map_err(Failure::Failed)?;
     println!("created {}", path.display());
     Ok(())
@@ -151,7 +151,7 @@ fn add_all(config: &crate::platform::config::Config, client: &ClientPaths) -> Re
     }
     let mut failures = Vec::new();
     for target in &targets {
-        let icon = icon_for(config, &target.id);
+        let icon = icon_for(config, &target.id, &client.state_dir);
         match create(target, client, icon.as_deref()) {
             Ok(path) => println!("{} -> {}", target.id, path.display()),
             Err(error) => {
@@ -186,7 +186,7 @@ pub(crate) fn create(
     let index_path = index_path(client);
     let exe = std::env::current_exe().map_err(|error| format!("cannot locate svc: {error}"))?;
     let fallback = if icon.is_none() {
-        super::icon::shortcut(&client.state_dir)
+        super::icon::plugin_shortcut(&client.state_dir)
     } else {
         None
     };
@@ -419,24 +419,12 @@ fn extension() -> &'static str {
 
 /// The icon a shortcut on this host can use. Windows `.lnk` needs an `.ico`;
 /// macOS wants `.icns`; Linux accepts the display preference (png/svg/ico).
-pub(crate) fn icon_for(config: &crate::platform::config::Config, id: &str) -> Option<PathBuf> {
-    let icons = super::assets::for_plugin(config, id)?;
-    #[cfg(windows)]
-    {
-        icons.ico
-    }
-    #[cfg(target_os = "macos")]
-    {
-        icons.icns
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        icons.display().map(Path::to_path_buf)
-    }
-    #[cfg(not(any(windows, unix)))]
-    {
-        None
-    }
+pub(crate) fn icon_for(
+    config: &crate::platform::config::Config,
+    id: &str,
+    state_dir: &Path,
+) -> Option<PathBuf> {
+    super::assets::shortcut_icon(config, id, state_dir)
 }
 
 #[cfg(windows)]

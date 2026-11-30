@@ -40,8 +40,9 @@ Accepted（2026-11-30）。实现 #41；取代 #8 在桌面壳上选择 `webview
   点击在插件版本目录执行 shell 命令。
 - `close_action`（tray/1、hide/2、quit/3，默认 1）应用到主窗口和每个插件窗口；插件没有
   托盘菜单时 1/2 等效。插件 quit 停插件进程，主窗口 quit 停 svcd，Web 不再可达。
-- 快捷方式、主窗口、插件窗口和托盘使用同一品牌图标：有 manifest `icons` 时用插件图标，
-  否则用 `favicon.svg` 渲染出的 svcd 图标（Windows ico、Linux png、macOS icns、托盘 32px RGBA）。
+- 快捷方式与插件窗口优先使用 manifest `icons`；只有 svg 时用 resvg 渲染成宿主格式
+  （Windows ico、macOS icns、窗口 RGBA）；没有图标时用 `assets/console/default.svg`
+  的插件占位图。主窗口与托盘使用 `favicon.svg` 的 svcd 品牌图（托盘为 32px RGBA）。
 - 每用户单实例用私有状态文件 + loopback 转发实现；第二个 `svc ui` 只负责「show」
   或「open <id>」，不新建托盘。
 - 快捷方式由客户端按需创建（列表按钮 / `svc ui shortcut add`），不交给 root/System 的
