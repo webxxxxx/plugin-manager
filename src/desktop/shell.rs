@@ -20,6 +20,7 @@ use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy, EventLoopWi
 use tao::window::{WindowBuilder, WindowId};
 
 use super::base::Base;
+use super::foreground;
 use super::instance::{self, Request as InstanceRequest};
 use super::ipc::{Ipc, IpcPlugin};
 use super::native;
@@ -244,18 +245,13 @@ pub(crate) fn run(
                         *control_flow = ControlFlow::Exit;
                     }
                 }
-                tray::Action::Show => {
-                    if let Some(tray) = &mut shell.tray {
-                        tray.set_visible(true);
-                    }
-                    shell.show_main();
-                }
+                tray::Action::Show => shell.bring_main_to_front(),
                 tray::Action::PluginMenu(id) => shell.run_tray_command(&id),
                 tray::Action::PluginDefault(id) => shell.run_tray_default(&id),
             },
             Event::UserEvent(UserEvent::Ipc(ipc)) => shell.ipc(ipc, target),
             Event::UserEvent(UserEvent::Instance(request)) => match request {
-                InstanceRequest::Show => shell.show_main(),
+                InstanceRequest::Show => shell.bring_main_to_front(),
                 InstanceRequest::Open(id) => shell.open_from_page(&id),
             },
             Event::UserEvent(UserEvent::PageLoaded) => shell.page_loaded(),
@@ -329,13 +325,28 @@ impl Shell {
     }
 
     fn show_main(&mut self) {
+        self.reveal_main(false);
+    }
+
+    /// A tray double-click or a second shortcut launch must also pull a
+    /// minimized window out of the taskbar: `set_focus` ignores minimized
+    /// windows, so a plain reveal would look like nothing happened.
+    fn bring_main_to_front(&mut self) {
+        self.reveal_main(true);
+    }
+
+    fn reveal_main(&mut self, restore_minimized: bool) {
         self.auto_hide_main = false;
         if let Some(tray) = &mut self.tray {
             tray.set_visible(true);
         }
         if let Some(main) = &self.main {
-            main.window.set_visible(true);
-            main.window.set_focus();
+            if restore_minimized {
+                foreground::bring_to_front(&main.window);
+            } else {
+                main.window.set_visible(true);
+                main.window.set_focus();
+            }
             self.main_visible = true;
         }
     }
@@ -429,8 +440,7 @@ impl Shell {
         url: &str,
     ) -> Result<(), String> {
         if let Some(existing) = self.plugins.get(&target_id.id) {
-            existing.window.set_visible(true);
-            existing.window.set_focus();
+            foreground::bring_to_front(&existing.window);
             existing
                 .webview
                 .load_url(url)
@@ -479,8 +489,7 @@ impl Shell {
             );
         }
         let webview = build_plugin_webview(url, self.proxy.clone(), &window)?;
-        #[cfg(windows)]
-        window.set_visible(true);
+        foreground::bring_to_front(&window);
         let window_id = window.id();
         self.window_plugins.insert(window_id, target_id.id.clone());
         self.plugins
