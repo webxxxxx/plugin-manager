@@ -2,6 +2,10 @@ name: size
 
 # The size gate runs for pull requests, nightly, and by hand. A merge into main
 # does not re-measure what the nightly already covers (#320).
+#
+# Desktop rows measure the `--features gui` build, because that is what the
+# release archive ships (ADR-0036); measuring the default build would put the
+# 30 MB budget on a binary nobody downloads (#412, cf. #322).
 on:
   pull_request:
   workflow_dispatch:
@@ -60,7 +64,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Build
-        run: cargo build --release
+        run: cargo build --release --features gui
       - name: Measure
         run: python tools/measure_size.py target/release/svcd.exe --target x86_64-pc-windows-msvc --limit 30000000 --baseline ci/size-baseline.json
       - uses: actions/upload-artifact@v4
@@ -82,7 +86,7 @@ jobs:
           targets: aarch64-apple-darwin
       - uses: Swatinem/rust-cache@v2
       - name: Build
-        run: cargo build --release --target aarch64-apple-darwin
+        run: cargo build --release --target aarch64-apple-darwin --features gui
       - name: Measure
         run: python3 tools/measure_size.py target/aarch64-apple-darwin/release/svcd --target aarch64-apple-darwin --limit 30000000 --baseline ci/size-baseline.json
       - uses: actions/upload-artifact@v4

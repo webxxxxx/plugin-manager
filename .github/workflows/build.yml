@@ -50,6 +50,12 @@ jobs:
             echo "::error::tag $GITHUB_REF_NAME does not match $expected from Cargo.toml"
             exit 1
           fi
+      - name: Feature marker checker (injection test)
+        # The matrix greps each archive for the headless desktop notice, so the
+        # checker has to prove it rejects both wrong builds before a red row is
+        # trusted. It runs here rather than in test.yml's guardrails job because
+        # that file has been invalid YAML since #41 (#413).
+        run: python3 tools/check_features.py --selftest
 
   linux:
     name: linux / ${{ matrix.target }}
@@ -177,6 +183,12 @@ jobs:
             fi
           fi
           stat -c '%n: %s B' "$binary"
+      - name: Assert the build has no desktop shell
+        # The glibc rows are the desktop-capable ones, but Linux gets the shell
+        # through the installer matrix (#42), not through this archive: every
+        # Linux row stays gui-free here so wry/tao never resolve. #42 flips the
+        # two gnu rows to `--expect gui` once the WebKitGTK sysroot lands.
+        run: python3 tools/check_features.py --binary "$BINARY" --expect no-gui
       - name: Install qemu-user-static
         if: matrix.emulator != ''
         run: |
@@ -231,7 +243,15 @@ jobs:
         with:
           key: release-x86_64-pc-windows-msvc
       - name: Build
-        run: cargo build --locked --release --target x86_64-pc-windows-msvc
+        # The desktop shell is opt-in (ADR-0036). Windows ships it: WebView2 is
+        # a system component reached through COM, so the archive gains no load
+        # time dependency and the usage smoke test below still runs.
+        run: cargo build --locked --release --target x86_64-pc-windows-msvc --features gui
+      - name: Assert the desktop shell is compiled in
+        # Cargo's invocation is not evidence of what ended up in the file: the
+        # checker greps the binary for the headless notice (see the file's
+        # header), which a gui build never contains.
+        run: python tools/check_features.py --binary "target\x86_64-pc-windows-msvc\release\svcd.exe" --expect gui
       - name: Smoke test
         run: |
           & "target\x86_64-pc-windows-msvc\release\svcd.exe" 2>$null
@@ -277,9 +297,9 @@ jobs:
         with:
           key: release-universal2-apple-darwin
       - name: Build arm64
-        run: cargo build --locked --release --target aarch64-apple-darwin
+        run: cargo build --locked --release --target aarch64-apple-darwin --features gui
       - name: Build x86_64
-        run: cargo build --locked --release --target x86_64-apple-darwin
+        run: cargo build --locked --release --target x86_64-apple-darwin --features gui
       - name: Smoke test the native slice
         run: |
           set +e
@@ -305,6 +325,13 @@ jobs:
             echo "::error::universal binary is missing an architecture"
             exit 1
           fi
+      - name: Assert the desktop shell is compiled in
+        # WKWebView is part of the system, so the archive needs no extra runtime
+        # for the shell. The check runs on the lipo output: either slice missing
+        # the gui feature would leave the headless notice in the fat binary.
+        run: |
+          set -euo pipefail
+          python3 tools/check_features.py --binary dist/stage/svcd --expect gui
       - name: Package
         run: |
           set -euo pipefail
