@@ -382,6 +382,7 @@ impl Shell {
             Ipc::Retry => self.retry(),
             Ipc::Open { id, url, title } => self.open_ipc(&id, &url, title.as_deref(), target),
             Ipc::Shortcut { id, name } => self.shortcut_one(&id, name.as_deref()),
+            Ipc::ShortcutRemove { id } => self.shortcut_remove(&id),
             Ipc::Shortcuts { plugins } => self.shortcuts_many(&plugins),
             Ipc::OpenFailed { message } => self.fail_status(&message),
         }
@@ -575,6 +576,18 @@ impl Shell {
         match shortcut::create(&target, &self.client, icon.as_deref()) {
             Ok(path) => self.shortcut_result(true, &format!("已创建 {}", path.display())),
             Err(error) => self.shortcut_result(false, &error),
+        }
+    }
+
+    /// The console deleted a plugin. There may be no shortcut, and that is not
+    /// an error; a failure to delete a recorded one only deserves a log line,
+    /// because the delete itself already succeeded.
+    fn shortcut_remove(&mut self, id: &str) {
+        if !crate::kernel::registry::valid_id(id) {
+            return;
+        }
+        if let Err(error) = shortcut::remove_record(&self.client, id) {
+            eprintln!("svc ui: shortcut remove {id}: {error}");
         }
     }
 

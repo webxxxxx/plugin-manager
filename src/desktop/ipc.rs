@@ -20,6 +20,13 @@ pub(crate) enum Ipc {
         #[serde(default)]
         name: Option<String>,
     },
+    /// The console deleted a plugin: drop the shortcut this client may have
+    /// made for it. Only the desktop client sends this — a plain browser has
+    /// no desktop to clean.
+    #[serde(rename = "shortcut-remove")]
+    ShortcutRemove {
+        id: String,
+    },
     Shortcuts {
         plugins: Vec<IpcPlugin>,
     },
@@ -36,4 +43,19 @@ pub(crate) struct IpcPlugin {
     pub(crate) id: String,
     #[serde(default)]
     pub(crate) name: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_console_can_ask_for_one_shortcut_to_be_removed() {
+        let ipc: Ipc =
+            serde_json::from_str(r#"{"cmd":"shortcut-remove","id":"demo"}"#).expect("ipc");
+        match ipc {
+            Ipc::ShortcutRemove { id } => assert_eq!(id, "demo"),
+            other => panic!("unexpected message: {other:?}"),
+        }
+    }
 }

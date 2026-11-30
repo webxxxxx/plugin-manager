@@ -2787,6 +2787,12 @@ async function removePlugin(id) {
   }).then(async function (response) {
     if (!response.ok) throw new Error(await errorText(response));
     toast('已删除 ' + id, 'ok');
+    if (desktopClient()) {
+      // The shortcut lives on this user's desktop, so only the desktop client
+      // can clean it; a plain browser has nothing to clean and the CLI's
+      // `svc ui shortcut prune` handles whatever is left later.
+      window.ipc.postMessage(JSON.stringify({ cmd: 'shortcut-remove', id: id }));
+    }
   }).catch(function (error) {
     toast('删除失败：' + error.message, 'err');
   }).finally(function () {
