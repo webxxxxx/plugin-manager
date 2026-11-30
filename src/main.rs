@@ -1,10 +1,3 @@
-// The desktop entry point is launched from Explorer, where a console-subsystem
-// image would flash a black window before `hide_console_if_own` can run. Build
-// the whole multicall family as a GUI image, and reattach the parent terminal
-// when a CLI command is actually run from one (see `main`). Unit tests stay on
-// the console subsystem so cargo's output is unchanged.
-#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
-
 // The five-entry family is the call-site contract for internal lines. Their
 // source column is always `svcd` (ADR-0022); a module path is not a column in
 // the file contract, so the macros do not fabricate a `target`.
@@ -58,8 +51,16 @@ mod supervise;
 mod wire;
 
 fn main() {
+    // The shortcut targets this console-subsystem image. Hide the console that
+    // Explorer created before doing any work; a terminal-launched CLI shares
+    // its console with the shell, so the process-list check leaves it alone.
     #[cfg(windows)]
-    crate::platform::host::console::attach_parent_console();
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == std::ffi::OsStr::new("ui"))
+    {
+        crate::platform::host::console::hide_console_if_own();
+    }
     #[cfg(windows)]
     if let Some(pid) = std::env::var("SVCD_UNINSTALL_PARENT")
         .ok()

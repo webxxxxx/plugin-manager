@@ -442,6 +442,10 @@ fn write_shortcut(
     link.set_name(Some(target.name.clone()));
     let icon = icon.unwrap_or(exe);
     link.set_icon_location(Some(icon.to_string_lossy().into_owned()));
+    // A shortcut launch owns its console. Start it minimized so Explorer does
+    // not paint a black box before `main` can call FreeConsole.
+    link.header_mut()
+        .set_show_command(mslnk::ShowCommand::ShowMinNoActive);
     link.create_lnk(path)
         .map_err(|error| format!("cannot write {}: {error}", path.display()))?;
     notify_shell(path);
