@@ -232,6 +232,12 @@ fn serves_the_embedded_console() {
             && html.contains("许可"),
         "the catalog detail renders markdown and shows author/publisher/issues facts"
     );
+    assert!(
+        html.contains("id=\"catalogRefresh\"")
+            && html.contains("onclick=\"refreshCatalog()\"")
+            && html.contains("刷新可用目录"),
+        "the catalog toolbar has a refresh icon"
+    );
     // The window head carries only full screen and close, so the version detail
     // keeps the same chrome as the plugin UI; the config entry is a row action
     // now (#370, #383).

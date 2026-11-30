@@ -61,6 +61,10 @@
   .install-hint { font-size:12px; }
   .catalog-bar { display:flex; align-items:center; gap:12px; padding:14px 24px; border-bottom:1px solid var(--line-soft); flex-wrap:wrap; }
   .catalog-bar .list-title { flex:none; }
+  .catalog-refresh { flex:none; width:30px; height:30px; padding:0; border:1px solid var(--line); border-radius:8px; background:#fff; color:var(--muted); }
+  .catalog-refresh:hover:not(:disabled) { color:var(--brand); border-color:#bfd0f4; background:#f7faff; }
+  .catalog-refresh svg { width:15px; height:15px; display:block; }
+  .catalog-refresh.busy svg { animation:spin .9s linear infinite; }
   .catalog-controls { margin-left:auto; display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
   .catalog-search { height:34px; width:220px; min-width:150px; max-width:38vw; border:1px solid #dbe2ec; border-radius:9px; padding:0 11px; font-size:13px; font-family:inherit; background:#fff; color:var(--text); }
   .catalog-search:focus { border-color:var(--brand); box-shadow:0 0 0 3px rgba(47,111,237,.12); outline:none; }
@@ -481,6 +485,9 @@
           <span class="count" id="count" hidden>0</span>
           <span class="list-sum" id="summary"></span>
         </div>
+        <button type="button" id="catalogRefresh" class="catalog-refresh" onclick="refreshCatalog()" title="刷新可用目录" aria-label="刷新可用目录" hidden>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+        </button>
         <div class="catalog-controls">
           <input class="catalog-search" id="query" type="search" placeholder="搜索已安装…" autocomplete="off" aria-label="搜索插件" oninput="scheduleQuery(this.value)">
           <div class="segmented" id="views" role="tablist">
@@ -1118,6 +1125,10 @@ function renderTabs(plugins) {
   const hasStore = STORE !== null;
   $('availableTab').hidden = !hasStore;
   $('updatesBtn').hidden = !hasStore;
+  $('catalogRefresh').hidden = !hasStore;
+  $('catalogRefresh').disabled = CATALOG_LOADING;
+  $('catalogRefresh').classList.toggle('busy', CATALOG_LOADING);
+  $('catalogRefresh').title = CATALOG_LOADING ? '正在刷新目录…' : '刷新可用目录';
   $('installedTab').textContent = '已安装 ' + plugins.length;
   $('installedTab').classList.toggle('active', VIEW === 'installed');
   $('installedTab').setAttribute('aria-selected', VIEW === 'installed');
