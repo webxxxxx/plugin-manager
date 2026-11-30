@@ -373,6 +373,8 @@
     "src/desktop/shell/boot.rs": "desktop",
     "src/desktop/shell/close.rs": "desktop",
     "src/desktop/shortcut.rs": "desktop",
+    "src/desktop/shortcut/format.rs": "desktop",
+    "src/desktop/shortcut/prune.rs": "desktop",
     "src/desktop/status.rs": "desktop",
     "src/desktop/taskbar.rs": "desktop",
     "src/desktop/tray.rs": "desktop",
