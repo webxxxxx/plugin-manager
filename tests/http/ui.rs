@@ -197,30 +197,29 @@ fn serves_the_embedded_console() {
             && html.contains("event.origin!==location.origin"),
         "plugin pages can ask their window to close"
     );
-    // The version opens the store's own window on that plugin's detail modal,
-    // and only while the store is running — a stopped store cannot answer
-    // (#377).
+    // The catalog is native: two exclusive views, a host-job install, and an
+    // update filter. No embedded store page and no cross-window handoff.
     assert!(
         !html.contains("embed=1")
-            && !html.contains("bare:true")
-            && html.contains(
-                "candidate.id==='plugin-store'&&candidate.hasUI===true&&candidate.state==='running'"
-            )
-            && html.contains("openPluginUI(store,'plugin='+encodeURIComponent(plugin.id))"),
-        "the version opens the store detail only while the store runs"
+            && !html.contains("svcd:installed")
+            && html.contains("function renderAvailable")
+            && html.contains("function computeUpdates")
+            && html.contains("function installCatalog")
+            && html.contains("/api/v1/installs")
+            && html.contains("id=\"availableTab\"")
+            && html.contains("id=\"updatesBtn\""),
+        "the console renders the catalog natively and installs through the host job"
     );
     assert!(
         html.contains("win.close();load()"),
         "closing through the message reloads the list"
     );
-    // The version opens the plugin's own page in the store, and is plain text
-    // when the store is not installed (#370).
     assert!(
-        html.contains("function openStoreDetail")
-            && html.contains("version-link")
-            && html.contains("'plugin='+encodeURIComponent(plugin.id)")
-            && html.contains("candidate.id==='plugin-store'"),
-        "the version links into the plugin store"
+        html.contains("function openCatalogDetail")
+            && html.contains("function storeRpc")
+            && html.contains("kind:'plugin'")
+            && html.contains("version-link"),
+        "the catalog detail and update link are native"
     );
     // The window head carries only full screen and close, so the version detail
     // keeps the same chrome as the plugin UI; the config entry is a row action

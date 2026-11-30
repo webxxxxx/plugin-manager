@@ -360,7 +360,7 @@ const CHECKS = [
   {
     id: "plugin-list-shows-root-index",
     run(page) {
-      const body = functionBody(page, "render");
+      const body = functionBody(page, "renderInstalled");
       if (!body.includes("where.textContent = plugin.id;")) {
         throw new Error("the line under a plugin name is its id plus its root number");
       }
@@ -475,6 +475,13 @@ const CHECKS = [
       if (/purge=true/.test(dialog)) {
         throw new Error("the uninstall must keep config/ and data/: no purge");
       }
+      const catalogDialog = functionBody(page, "askToUninstallCatalog");
+      if (!catalogDialog.includes("'DELETE'")) {
+        throw new Error("the catalog recovery must uninstall the old version");
+      }
+      if (/purge=true/.test(catalogDialog)) {
+        throw new Error("the catalog uninstall must keep config/ and data/: no purge");
+      }
       return "a 507 opens a dialog whose uninstall keeps the plugin's config";
     },
     mutate(page) {
@@ -564,7 +571,7 @@ const CHECKS = [
   {
     id: "plugin-icons-fall-back",
     run(page) {
-      const body = functionBody(page, "render");
+      const body = functionBody(page, "renderInstalled");
       if (!body.includes("icon.src = plugin.icon || DEFAULT_PLUGIN_ICON")) {
         throw new Error("a row must use the package icon or the default plugin icon");
       }
@@ -628,7 +635,7 @@ const CHECKS = [
       if (none.entry !== "" || none.label !== "Demo 没有可打开的界面或配置") {
         throw new Error("the empty target must be a no-op: " + JSON.stringify(none));
       }
-      const render = functionBody(page, "render");
+      const render = functionBody(page, "renderInstalled");
       for (const needle of [
         "plugin-mark-button",
         "const target = pluginTarget(plugin)",
@@ -934,6 +941,121 @@ const CHECKS = [
         "padding:14px 16px; background:var(--surface); border:1px solid var(--line);",
         "padding:14px 16px;",
       );
+    },
+  },
+  {
+    id: "catalog-two-exclusive-views",
+    run(page) {
+      const tabs = functionBody(page, "renderTabs");
+      for (const needle of [
+        "$('availableTab').hidden = !hasStore",
+        "$('updatesBtn').hidden = !hasStore",
+        "$('installedTab').classList.toggle('active', VIEW === 'installed')",
+      ]) {
+        if (!tabs.includes(needle)) throw new Error("the catalog tabs are not wired: " + needle);
+      }
+      const setView = functionBody(page, "setView");
+      if (!setView.includes("UPDATE_ONLY = false")) {
+        throw new Error("switching views must clear the update filter");
+      }
+      const toggle = functionBody(page, "toggleUpdates");
+      if (!toggle.includes("VIEW = 'installed'")) {
+        throw new Error("the update filter must stay on the installed view");
+      }
+      return "installed and available are exclusive; updates is a filter";
+    },
+    mutate(page) {
+      return page.replace("$('availableTab').hidden = !hasStore;", "$('availableTab').hidden = false;");
+    },
+  },
+  {
+    id: "catalog-install-uses-host-job",
+    run(page) {
+      const body = functionBody(page, "installCatalog");
+      for (const needle of [
+        "/api/v1/installs",
+        "source: 'catalog'",
+        "pollJob(result.job.job)",
+        "askToUninstallCatalog",
+      ]) {
+        if (!body.includes(needle)) throw new Error("catalog install is not the host job: " + needle);
+      }
+      return "catalog installs start the host install job and poll it";
+    },
+    mutate(page) {
+      return page.replace(
+        "fetch('/api/v1/installs', {",
+        "fetch('/api/v1/plugins', {",
+      );
+    },
+  },
+  {
+    id: "catalog-search-rpc",
+    run(page) {
+      const rpc = functionBody(page, "storeRpc");
+      for (const needle of ["tools/call", "name: tool", "'rpc'"]) {
+        if (!rpc.includes(needle)) throw new Error("the store RPC bridge is not wired: " + needle);
+      }
+      const catalog = functionBody(page, "refreshCatalog");
+      for (const needle of ["kind: 'plugin'", "scope: 'device'"]) {
+        if (!catalog.includes(needle)) throw new Error("the catalog search arguments drifted: " + needle);
+      }
+      return "the catalog uses the store's plugin search over the UI RPC bridge";
+    },
+    mutate(page) {
+      return page.replace("kind: 'plugin'", "kind: 'core'");
+    },
+  },
+  {
+    id: "catalog-update-join",
+    run(page) {
+      const updates = functionBody(page, "computeUpdates");
+      for (const needle of ["compareVersions(latest, plugin.version)", "pickVariant(entry.row, device)"]) {
+        if (!updates.includes(needle)) throw new Error("the update join is not wired: " + needle);
+      }
+      const installed = functionBody(page, "renderInstalled");
+      for (const needle of ["updates[plugin.id]", "installCatalog(update.row, update.variant)"]) {
+        if (!installed.includes(needle)) throw new Error("the update badge is not wired: " + needle);
+      }
+      return "updates join installed versions with catalog variants and install through the job";
+    },
+    mutate(page) {
+      return page.replace(
+        "if (compareVersions(latest, plugin.version) > 0) {",
+        "if (false) {",
+      );
+    },
+  },
+  {
+    id: "catalog-no-embed",
+    run(page) {
+      if (page.includes("embed=1") || page.includes("svcd:installed")) {
+        throw new Error("the console must not fall back to embedding the store page");
+      }
+      if (!page.includes("function renderAvailable")) {
+        throw new Error("the catalog view is missing");
+      }
+      return "the catalog is native; no embedded store page and no cross-window handoff";
+    },
+    mutate(page) {
+      return page.replace("<body>", "<body data-embed=\"embed=1\">");
+    },
+  },
+  {
+    id: "catalog-job-resume",
+    run(page) {
+      const resume = functionBody(page, "resumeInstallJob");
+      for (const needle of ["/api/v1/installs", "job.phase !== 'done'", "pollJob(active.job)"]) {
+        if (!resume.includes(needle)) throw new Error("the active job is not resumed: " + needle);
+      }
+      const main = functionBody(page, "showMain");
+      if (!main.includes("resumeInstallJob();")) {
+        throw new Error("showMain must pick the active install job back up");
+      }
+      return "a page reload resumes the daemon's active install job";
+    },
+    mutate(page) {
+      return page.replace("    resumeInstallJob();\n", "");
     },
   },
 ];
