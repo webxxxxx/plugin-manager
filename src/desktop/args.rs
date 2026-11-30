@@ -10,6 +10,7 @@ usage: svc ui [--plugin <id>]
        svc ui shortcut add <id>
        svc ui shortcut add --all
        svc ui shortcut remove <id>
+       svc ui shortcut prune
        svc ui shortcut list";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,6 +28,9 @@ pub(crate) enum ShortcutAction {
     Add(String),
     AddAll,
     Remove(String),
+    /// Drop the records whose plugin is gone or lost its UI, and delete the
+    /// files this client created for them.
+    Prune,
     List,
 }
 
@@ -52,6 +56,7 @@ pub(crate) fn parse(args: &[String]) -> Result<Action, String> {
         ["shortcut", "add", "--all"] => Ok(Action::Shortcut(ShortcutAction::AddAll)),
         ["shortcut", "add", id] => Ok(Action::Shortcut(ShortcutAction::Add(plugin_id(id)?))),
         ["shortcut", "remove", id] => Ok(Action::Shortcut(ShortcutAction::Remove(plugin_id(id)?))),
+        ["shortcut", "prune"] => Ok(Action::Shortcut(ShortcutAction::Prune)),
         ["shortcut", "list"] => Ok(Action::Shortcut(ShortcutAction::List)),
         _ => Err(USAGE.to_string()),
     }
@@ -108,6 +113,10 @@ mod tests {
             Action::Shortcut(ShortcutAction::Remove("demo".into()))
         );
         assert_eq!(
+            parse(&args(&["shortcut", "prune"])).expect("prune"),
+            Action::Shortcut(ShortcutAction::Prune)
+        );
+        assert_eq!(
             parse(&args(&["shortcut", "list"])).expect("list"),
             Action::Shortcut(ShortcutAction::List)
         );
@@ -122,6 +131,7 @@ mod tests {
             vec!["shortcut"],
             vec!["shortcut", "add"],
             vec!["shortcut", "remove"],
+            vec!["shortcut", "prune", "extra"],
             vec!["shortcut", "add", "ok", "extra"],
             vec!["--wat"],
         ] {

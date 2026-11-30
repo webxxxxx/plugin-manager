@@ -163,6 +163,7 @@ svc ui shortcut add meow    # 在该用户桌面创建快捷方式（启动上�
 svc ui shortcut add --all   # 为所有带 UI 的插件创建
 svc ui shortcut list
 svc ui shortcut remove meow
+svc ui shortcut prune       # 清掉插件已卸载/没了 UI 的快捷方式（只删自己创建的文件）
 ```
 
 - 一个用户一个客户端进程 + 一个托盘；再次运行只把 `show` / `open <id>` 转发给已有实例。

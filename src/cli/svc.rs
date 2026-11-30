@@ -764,7 +764,7 @@ fn usage() {
     eprintln!("       svc config tune [--write]");
     eprintln!("       svc ui [--plugin <id>]");
     eprintln!("       svc ui shortcut add <id> | --all");
-    eprintln!("       svc ui shortcut remove <id> | list");
+    eprintln!("       svc ui shortcut remove <id> | prune | list");
 }
 
 #[cfg(test)]
