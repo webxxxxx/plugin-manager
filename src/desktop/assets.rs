@@ -98,8 +98,8 @@ pub(crate) fn shortcut_icon(config: &Config, id: &str, state_dir: &Path) -> Opti
             return Some(path.to_path_buf());
         }
         let source = icons.png.as_deref().or(icons.svg.as_deref())?;
-        let raster = raster(source, 256)?;
-        write_cache_bytes(state_dir, id, "ico", &ico_container(&raster))
+        let rasters = shortcut_rasters(source, &[16, 24, 32, 48, 64, 128, 256])?;
+        write_cache_bytes(state_dir, id, "ico", &ico_container(&rasters))
     }
     #[cfg(target_os = "macos")]
     {
@@ -107,8 +107,8 @@ pub(crate) fn shortcut_icon(config: &Config, id: &str, state_dir: &Path) -> Opti
             return Some(path.to_path_buf());
         }
         let source = icons.png.as_deref().or(icons.svg.as_deref())?;
-        let raster = raster(source, 256)?;
-        write_cache_bytes(state_dir, id, "icns", &icns_container(&raster))
+        let rasters = shortcut_rasters(source, &[16, 32, 64, 128, 256, 512])?;
+        write_cache_bytes(state_dir, id, "icns", &icns_container(&rasters))
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
@@ -124,7 +124,10 @@ pub(crate) fn shortcut_icon(config: &Config, id: &str, state_dir: &Path) -> Opti
 fn write_cache_bytes(state_dir: &Path, id: &str, extension: &str, bytes: &[u8]) -> Option<PathBuf> {
     let dir = state_dir.join("icons");
     super::paths::create_private_dir(&dir).ok()?;
-    let path = dir.join(format!("{id}.{extension}"));
+    // Include the content hash: Explorer caches `.lnk` icons by icon path, so
+    // a fixed name keeps showing the old mark after an icon change.
+    let digest = crate::manage::hex_sha256(bytes);
+    let path = dir.join(format!("{id}-{}.{extension}", &digest[..12]));
     super::paths::replace_file(&path, bytes).ok()?;
     Some(path)
 }
@@ -139,11 +142,19 @@ struct Raster {
     height: u32,
 }
 
-fn raster(path: &Path, size: u32) -> Option<Raster> {
-    if path.extension().and_then(|ext| ext.to_str()) == Some("svg") {
-        render_svg(path, size)
+fn shortcut_rasters(source: &Path, sizes: &[u32]) -> Option<Vec<Raster>> {
+    if source.extension().and_then(|ext| ext.to_str()) == Some("svg") {
+        let rasters: Vec<Raster> = sizes
+            .iter()
+            .filter_map(|size| render_svg(source, *size))
+            .collect();
+        if rasters.is_empty() {
+            None
+        } else {
+            Some(rasters)
+        }
     } else {
-        png_raster(path)
+        Some(vec![png_raster(source)?])
     }
 }
 
@@ -206,23 +217,35 @@ fn render_svg(path: &Path, size: u32) -> Option<Raster> {
     })
 }
 
-fn ico_container(raster: &Raster) -> Vec<u8> {
-    let png = encode_png(raster);
-    let width = u8::try_from(raster.width).unwrap_or(0);
-    let height = u8::try_from(raster.height).unwrap_or(0);
-    let mut out = Vec::with_capacity(6 + 16 + png.len());
+fn ico_container(rasters: &[Raster]) -> Vec<u8> {
+    let pngs: Vec<Vec<u8>> = rasters.iter().map(encode_png).collect();
+    let mut offset = 6 + 16 * pngs.len() as u32;
+    let mut out = Vec::with_capacity(offset as usize + pngs.iter().map(Vec::len).sum::<usize>());
     out.extend_from_slice(&0u16.to_le_bytes());
     out.extend_from_slice(&1u16.to_le_bytes());
-    out.extend_from_slice(&1u16.to_le_bytes());
-    out.push(if raster.width == 256 { 0 } else { width });
-    out.push(if raster.height == 256 { 0 } else { height });
-    out.push(0);
-    out.push(0);
-    out.extend_from_slice(&1u16.to_le_bytes());
-    out.extend_from_slice(&32u16.to_le_bytes());
-    out.extend_from_slice(&(png.len() as u32).to_le_bytes());
-    out.extend_from_slice(&22u32.to_le_bytes());
-    out.extend_from_slice(&png);
+    out.extend_from_slice(&(pngs.len() as u16).to_le_bytes());
+    for (raster, png) in rasters.iter().zip(&pngs) {
+        out.push(if raster.width >= 256 {
+            0
+        } else {
+            raster.width as u8
+        });
+        out.push(if raster.height >= 256 {
+            0
+        } else {
+            raster.height as u8
+        });
+        out.push(0);
+        out.push(0);
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&32u16.to_le_bytes());
+        out.extend_from_slice(&(png.len() as u32).to_le_bytes());
+        out.extend_from_slice(&offset.to_le_bytes());
+        offset += png.len() as u32;
+    }
+    for png in pngs {
+        out.extend_from_slice(&png);
+    }
     out
 }
 
@@ -240,25 +263,28 @@ fn encode_png(raster: &Raster) -> Vec<u8> {
 }
 
 #[cfg(target_os = "macos")]
-fn icns_container(raster: &Raster) -> Vec<u8> {
-    let png = encode_png(raster);
-    let kind = match raster.width {
-        16 => b"icp4",
-        32 => b"icp5",
-        64 => b"icp6",
-        128 => b"ic07",
-        512 => b"ic09",
-        1024 => b"ic10",
-        _ => b"ic08",
-    };
-    let mut chunk = Vec::with_capacity(8 + png.len());
-    chunk.extend_from_slice(kind);
-    chunk.extend_from_slice(&((8 + png.len()) as u32).to_be_bytes());
-    chunk.extend_from_slice(&png);
-    let mut out = Vec::with_capacity(8 + chunk.len());
+fn icns_container(rasters: &[Raster]) -> Vec<u8> {
+    let mut body = Vec::new();
+    for raster in rasters {
+        let kind = match raster.width {
+            16 => b"icp4",
+            32 => b"icp5",
+            64 => b"icp6",
+            128 => b"ic07",
+            256 => b"ic08",
+            512 => b"ic09",
+            1024 => b"ic10",
+            _ => continue,
+        };
+        let png = encode_png(raster);
+        body.extend_from_slice(kind);
+        body.extend_from_slice(&((8 + png.len()) as u32).to_be_bytes());
+        body.extend_from_slice(&png);
+    }
+    let mut out = Vec::with_capacity(8 + body.len());
     out.extend_from_slice(b"icns");
-    out.extend_from_slice(&((8 + chunk.len()) as u32).to_be_bytes());
-    out.extend_from_slice(&chunk);
+    out.extend_from_slice(&((8 + body.len()) as u32).to_be_bytes());
+    out.extend_from_slice(&body);
     out
 }
 
@@ -374,6 +400,23 @@ mod tests {
         assert!(shortcut.is_file());
         #[cfg(windows)]
         assert_eq!(shortcut.extension().and_then(|e| e.to_str()), Some("ico"));
+    }
+
+    #[test]
+    fn a_shortcut_ico_carries_a_crisp_small_size() {
+        let rasters: Vec<Raster> = [16, 32, 256]
+            .into_iter()
+            .map(|size| Raster {
+                data: vec![0; (size * size * 4) as usize],
+                width: size,
+                height: size,
+            })
+            .collect();
+        let bytes = ico_container(&rasters);
+        assert_eq!(u16::from_le_bytes([bytes[4], bytes[5]]), 3);
+        assert_eq!(bytes[6], 16);
+        assert_eq!(bytes[22], 32);
+        assert_eq!(bytes[38], 0, "256 is encoded as zero");
     }
 
     #[test]

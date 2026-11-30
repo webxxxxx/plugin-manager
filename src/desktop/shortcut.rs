@@ -445,7 +445,31 @@ fn write_shortcut(
     let icon = icon.unwrap_or(exe);
     link.set_icon_location(Some(icon.to_string_lossy().into_owned()));
     link.create_lnk(path)
-        .map_err(|error| format!("cannot write {}: {error}", path.display()))
+        .map_err(|error| format!("cannot write {}: {error}", path.display()))?;
+    notify_shell(path);
+    notify_shell(icon);
+    Ok(())
+}
+
+#[cfg(windows)]
+fn notify_shell(path: &Path) {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::Shell::{SHChangeNotify, SHCNE_UPDATEITEM, SHCNF_PATHW};
+
+    let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+    wide.push(0);
+    // Explorer caches shortcut icons by path; without this it can keep the old
+    // mark after the .lnk or its .ico was rewritten.
+    // SAFETY: the buffer is NUL-terminated and outlives the synchronous call;
+    // SHChangeNotify only reads the path.
+    unsafe {
+        SHChangeNotify(
+            SHCNE_UPDATEITEM as i32,
+            SHCNF_PATHW,
+            wide.as_ptr() as *const std::ffi::c_void,
+            std::ptr::null(),
+        );
+    }
 }
 
 #[cfg(any(all(unix, not(target_os = "macos")), test))]
