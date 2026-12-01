@@ -81,9 +81,11 @@ pub(crate) fn dir_of(paths: &Paths, id: &str) -> PathBuf {
 // what the install checks need is the number, not the disk. Thread-local so
 // parallel tests each keep their own volume.
 #[cfg(test)]
+type TestFree = Box<dyn Fn(&Path) -> Option<u64>>;
+
+#[cfg(test)]
 thread_local! {
-    static TEST_FREE: std::cell::RefCell<Option<Box<dyn Fn(&Path) -> Option<u64>>>> =
-        std::cell::RefCell::new(None);
+    static TEST_FREE: std::cell::RefCell<Option<TestFree>> = std::cell::RefCell::new(None);
 }
 
 /// Answer [`free_bytes`] from `free` until `body` returns.
