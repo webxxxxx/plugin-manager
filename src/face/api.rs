@@ -176,6 +176,7 @@ api_quiet_routes! {
     POST   "/api/v1/services/{id}/disable"    => service_disable,
     DELETE "/api/v1/plugins/{id}"             => plugin_uninstall,
     GET    "/api/v1/plugins/{id}/icon"        => plugin_icon,
+    GET    "/api/v1/plugins/{id}/manifest"    => plugin_manifest,
     DELETE "/api/v1/blobs/{id}"               => blob_delete,
     DELETE "/api/v1/file/{id}"                => file_delete,
 }
@@ -487,6 +488,22 @@ impl ApiFace {
 
     fn plugin_icon(&self, call: &ApiCall<'_>) -> Response {
         self.plugin_icon_rpc(&call.param("id"))
+    }
+
+    /// `GET /api/v1/plugins/{id}/manifest`: the installed package's display
+    /// fields, so a plugin the store has never seen still opens a detail
+    /// dialog with its author, license, homepage and size (#447).
+    fn plugin_manifest(&self, call: &ApiCall<'_>) -> Response {
+        let id = call.param("id");
+        match crate::manage::manifest_view(&self.config.paths, &id) {
+            Some(view) => Response::json(200, &view)
+                .with_header("Cache-Control", "no-store"),
+            None => error_response(
+                404,
+                "not_found",
+                &format!("plugin {id} has no readable manifest"),
+            ),
+        }
     }
 
     /// `DELETE /api/v1/blobs/{id}`: release a transfer artifact instead of

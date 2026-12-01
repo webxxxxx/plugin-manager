@@ -161,6 +161,14 @@
   .catalog-detail-facts { margin:4px 0 0; font-size:12.5px; }
   .catalog-detail-links { margin:8px 0 0; gap:6px 16px; }
   .catalog-detail-meta { display:flex; flex-wrap:wrap; gap:8px; margin:0 0 12px; }
+  /* The installed line is a fact about this machine, not part of the store
+     entry, so it sits under the pills in muted text (#447). */
+  .catalog-detail-installed { margin:0 0 12px; color:var(--muted); font-size:12px; overflow-wrap:anywhere; }
+  .catalog-changelog-list { display:flex; flex-direction:column; gap:14px; }
+  .catalog-changelog-entry { border-left:2px solid var(--line-soft); padding:2px 0 2px 12px; }
+  .catalog-changelog-head { display:flex; align-items:baseline; gap:8px; margin-bottom:6px; }
+  .catalog-changelog-version { font-family:var(--mono); font-size:12.5px; font-weight:650; color:var(--text); }
+  .catalog-changelog-md { margin:0; max-height:none; overflow:visible; background:transparent; border:0; padding:0; }
   .catalog-fact { display:inline-flex; gap:6px; align-items:baseline; padding:3px 10px; border:1px solid var(--line); border-radius:999px; background:var(--bg); font-size:12.5px; }
   .catalog-fact-label { color:var(--muted); }
   .catalog-detail-actions { flex:none; display:flex; justify-content:flex-end; gap:8px; padding:12px 22px 14px; border-top:1px solid var(--line-soft); }
@@ -235,6 +243,11 @@
   td.version { font-family:var(--mono); font-size:12px; color:#5b6677; font-variant-numeric:tabular-nums; white-space:nowrap; }
   td.version .version-link { padding:0; height:auto; border:0; background:transparent; color:var(--brand); font-family:inherit; font-size:12px; font-variant-numeric:tabular-nums; }
   td.version .version-link:hover:not(:disabled) { background:transparent; border-color:transparent; color:var(--brand-strong); text-decoration:underline; }
+  /* The version is the second way into the detail dialog (#447). It reads as
+     text until hovered, so neither list grows another column of buttons. */
+  td.version .version-button { padding:0; height:auto; border:0; background:transparent; color:inherit; font-family:inherit; font-size:12px; font-variant-numeric:tabular-nums; border-radius:4px; }
+  td.version .version-button:hover:not(:disabled) { background:transparent; border-color:transparent; color:var(--brand); text-decoration:underline; }
+  td.version .version-button:active:not(:disabled) { transform:none; }
   .tag { display:inline-flex; align-items:center; gap:6px; padding:2px 9px; border-radius:999px; font-size:12px; line-height:18px; border:1px solid transparent; white-space:nowrap; }
   .tag::before { content:''; width:6px; height:6px; border-radius:50%; background:currentColor; opacity:.9; }
   .tag.on { background:var(--ok-soft); color:var(--ok); border-color:#d2efdf; }
@@ -1477,7 +1490,10 @@ function renderInstalled(plugins) {
 
     const version = document.createElement('td');
     version.className = 'version';
-    version.textContent = plugin.version || '';
+    if (plugin.version) {
+      version.appendChild(versionButton(plugin.version, function () { openInstalledDetail(plugin); },
+        '查看 ' + (plugin.displayName || plugin.id) + ' 的详情'));
+    }
     const update = updates[plugin.id];
     if (update && update.variant && update.variant.version) {
       const link = document.createElement('button');
@@ -1711,7 +1727,10 @@ function renderAvailable(plugins) {
 
     const version = document.createElement('td');
     version.className = 'version';
-    version.textContent = row.version || '';
+    if (row.version) {
+      version.appendChild(versionButton(row.version, function () { openCatalogDetail(row, variant); },
+        '查看 ' + display + ' 的详情'));
+    }
     tr.appendChild(version);
 
     const size = document.createElement('td');
@@ -2414,7 +2433,214 @@ function catalogDetailFact(parent, label, value) {
   parent.appendChild(item);
 }
 
-function openCatalogDetail(row, variant) {
+// The version cell opens the same dialog the 详情 button does. Keeping it a
+// button (not an anchor) means Enter/Space work without a href to fake.
+function versionButton(label, onclick, title) {
+  const node = document.createElement('button');
+  node.type = 'button';
+  node.className = 'version-button';
+  node.textContent = label;
+  node.title = title;
+  node.setAttribute('aria-label', title);
+  node.onclick = onclick;
+  return node;
+}
+
+// The catalog entry for an installed plugin, when the store knows it. The
+// dialog uses it for the README and the update action; a locally installed
+// .spk has none, and then the manifest is the only source of facts.
+function catalogEntryFor(id) {
+  if (!CATALOG) return null;
+  const rows = availableRows(LAST_PLUGINS || []);
+  for (let index = 0; index < rows.length; index += 1) {
+    const entry = rows[index];
+    if ((entry.variant.id || entry.row.name) === id) return entry;
+  }
+  return null;
+}
+
+// Installed plugins have no catalog row, so the dialog gets a catalog-shaped
+// object built from the package manifest (#447). `detail_url` stays null on
+// purpose: the README is fetched by the store, and without it the dialog only
+// shows a link to the manifest's own detailUrl.
+function installedVariant(plugin, manifest) {
+  manifest = manifest || {};
+  const author = manifest.author || null;
+  return {
+    id: plugin.id,
+    display_name: plugin.displayName || manifest.name || plugin.id,
+    icon_url: plugin.icon || null,
+    summary: manifest.desc || '',
+    author: author ? { name: author.name, url: author.url || null } : null,
+    license: manifest.license || null,
+    homepage: manifest.homepage || null,
+    detail_url: null,
+    link_url: manifest.detailUrl || null,
+    issues_url: null,
+    size: manifest.size ? settingsBytesText(manifest.size) : '',
+    device: null,
+    version: plugin.version
+  };
+}
+
+// Everything the host knows about an installed plugin, for the detail dialog.
+// The manifest is the only source of author/license/homepage/size, and it is a
+// local file, so this is one cheap request; a failure still opens the dialog
+// with what the service list carries.
+async function openInstalledDetail(plugin) {
+  let manifest = null;
+  try {
+    manifest = await api('/api/v1/plugins/' + encodeURIComponent(plugin.id) + '/manifest');
+  } catch (error) {
+    manifest = null;
+  }
+  const entry = catalogEntryFor(plugin.id);
+  if (entry) {
+    // The store's row carries the README; the update is only an action when the
+    // catalog is actually ahead of what is installed.
+    const updates = computeUpdates(LAST_PLUGINS || []);
+    openCatalogDetail(entry.row, entry.variant, { plugin: plugin, update: updates[plugin.id] || null });
+    return;
+  }
+  const variant = installedVariant(plugin, manifest);
+  const row = {
+    name: plugin.id,
+    version: plugin.version,
+    platform: (manifest && manifest.platform) || HOST.platform || ''
+  };
+  openCatalogDetail(row, variant, { plugin: plugin, manifest: manifest });
+}
+
+// What the installed plugin-store can do. The dialog only offers a section
+// when the store advertises the tool behind it, so an older store never
+// renders an empty shell (#447).
+let STORE_CAPS = null;
+async function storeCapabilities() {
+  if (STORE_CAPS) return STORE_CAPS;
+  STORE_CAPS = new Set();
+  if (!STORE) return STORE_CAPS;
+  try {
+    const manifest = await api('/api/v1/plugins/' + encodeURIComponent(STORE.id) + '/manifest');
+    (manifest.capabilities || []).forEach(function (capability) {
+      STORE_CAPS.add(capability.name);
+    });
+  } catch (error) {
+    STORE_CAPS = new Set();
+  }
+  return STORE_CAPS;
+}
+
+// The changelog is a store feature: without the plugin-store, or with one that
+// predates the `changelog` tool, there is nothing to show and no section.
+async function attachChangelog(container, name) {
+  if (!STORE) return;
+  const caps = await storeCapabilities();
+  if (!caps.has('changelog') || !container.isConnected) return;
+  container.appendChild(catalogChangelog(name));
+}
+
+function catalogChangelog(name) {
+  const changelogSection = document.createElement('section');
+  changelogSection.className = 'catalog-more catalog-changelog';
+  const toggle = document.createElement('button');
+  toggle.type = 'button';
+  toggle.className = 'catalog-more-toggle';
+  toggle.setAttribute('aria-expanded', 'false');
+  const icon = document.createElement('span');
+  icon.className = 'catalog-more-icon';
+  icon.setAttribute('aria-hidden', 'true');
+  icon.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 8v4l3 2"/><circle cx="12" cy="12" r="9"/></svg>';
+  const words = document.createElement('span');
+  words.className = 'catalog-more-text';
+  const title = document.createElement('span');
+  title.className = 'catalog-more-title';
+  title.textContent = '更新日志';
+  const sub = document.createElement('span');
+  sub.className = 'catalog-more-sub';
+  sub.textContent = '来自插件商店的发布记录';
+  words.append(title, sub);
+  const chevron = document.createElement('span');
+  chevron.className = 'catalog-more-chevron';
+  chevron.setAttribute('aria-hidden', 'true');
+  chevron.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>';
+  toggle.append(icon, words, chevron);
+  const body = document.createElement('div');
+  body.className = 'catalog-more-body';
+  body.hidden = true;
+  changelogSection.append(toggle, body);
+
+  let state = 'idle';
+  function note(message) {
+    const node = document.createElement('div');
+    node.className = 'catalog-more-note';
+    node.textContent = message;
+    return node;
+  }
+  function load() {
+    state = 'loading';
+    const status = document.createElement('div');
+    status.className = 'catalog-more-status';
+    status.setAttribute('role', 'status');
+    status.textContent = '正在加载更新日志…';
+    body.replaceChildren(status);
+    storeRpc('changelog', { name: name, limit: 20 }).then(function (reply) {
+      if (!changelogSection.isConnected) return;
+      const releases = (reply && (reply.releases || reply.items)) || [];
+      if (!releases.length) {
+        state = 'empty';
+        body.replaceChildren(note('插件商店还没有这个插件的发布记录。'));
+        return;
+      }
+      state = 'ready';
+      const list = document.createElement('div');
+      list.className = 'catalog-changelog-list';
+      releases.forEach(function (release) {
+        const item = document.createElement('section');
+        item.className = 'catalog-changelog-entry';
+        const head = document.createElement('div');
+        head.className = 'catalog-changelog-head';
+        const version = document.createElement('span');
+        version.className = 'catalog-changelog-version';
+        version.textContent = 'v' + release.version;
+        head.appendChild(version);
+        if (release.released) {
+          const when = document.createElement('span');
+          when.className = 'catalog-more-sub';
+          when.textContent = String(release.released).slice(0, 10);
+          head.appendChild(when);
+        }
+        item.appendChild(head);
+        const markdown = document.createElement('div');
+        markdown.className = 'catalog-markdown catalog-changelog-md';
+        catalogRenderMarkdown(markdown, release.notes || '', null);
+        item.appendChild(markdown);
+        list.appendChild(item);
+      });
+      body.replaceChildren(list);
+    }).catch(function (error) {
+      if (!changelogSection.isConnected) return;
+      state = 'failed';
+      body.replaceChildren(note('更新日志加载失败：' + error.message));
+    });
+  }
+  toggle.onclick = function () {
+    const open = changelogSection.dataset.open !== 'true';
+    changelogSection.dataset.open = open ? 'true' : 'false';
+    toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+    body.hidden = !open;
+    if (open && state === 'idle') load();
+  };
+  return changelogSection;
+}
+
+
+// One dialog for both lists (#447): a catalog row passes the store's row and
+// variant; an installed row passes the same shape plus `subject.plugin`, and
+// `subject.update` when the store also knows it.
+function openCatalogDetail(row, variant, subject) {
+  subject = subject || {};
+  const plugin = subject.plugin || null;
+  const update = subject.update || null;
   const display = variant.display_name || row.name;
   const modal = document.createElement('div');
   modal.className = 'modal';
@@ -2518,10 +2744,24 @@ function openCatalogDetail(row, variant) {
   }
   bodyScroll.appendChild(meta);
 
+  if (plugin) {
+    const installed = document.createElement('p');
+    installed.className = 'catalog-detail-installed';
+    const bits = ['已安装 v' + (plugin.version || '?')];
+    bits.push(isUp(plugin.state) ? '运行中' : '已停止');
+    if (plugin.installDir) bits.push(plugin.installDir);
+    installed.textContent = bits.join(' · ');
+    installed.title = plugin.installDir || '';
+    bodyScroll.appendChild(installed);
+  }
+
   const links = document.createElement('div');
   links.className = 'catalog-detail-links';
   catalogDetailLink(links, variant.homepage, '项目主页 ↗');
   catalogDetailLink(links, variant.issues_url || catalogIssuesUrl(variant.homepage, variant.url), '问题反馈 ↗');
+  // No store means no README fetch; the manifest's detailUrl becomes a plain
+  // outbound link instead of a section that could never load (#447).
+  catalogDetailLink(links, variant.link_url, '详细说明 ↗');
   if (links.childElementCount) text.appendChild(links);
   head.appendChild(text);
   panel.appendChild(head);
@@ -2536,14 +2776,36 @@ function openCatalogDetail(row, variant) {
   const more = catalogDetailMore(row, variant);
   if (more) bodyScroll.appendChild(more);
   panel.appendChild(bodyScroll);
+  if (STORE) attachChangelog(bodyScroll, variant.id || row.name);
 
   const actions = document.createElement('div');
   actions.className = 'catalog-detail-actions';
   actions.appendChild(button('关闭', 'ghost', function () { modal.remove(); }));
-  actions.appendChild(button('安装', '', function () {
-    modal.remove();
-    installCatalog(row, variant);
-  }));
+  if (plugin) {
+    if (plugin.hasUI) {
+      actions.appendChild(button('打开', 'ghost', function () {
+        modal.remove();
+        openPluginUI(plugin);
+      }));
+    }
+    if (plugin.hasConfig) {
+      actions.appendChild(button('配置', 'ghost', function () {
+        modal.remove();
+        openConfig(plugin.id);
+      }));
+    }
+  }
+  if (!plugin) {
+    actions.appendChild(button('安装', '', function () {
+      modal.remove();
+      installCatalog(row, variant);
+    }));
+  } else if (update) {
+    actions.appendChild(button('更新到 ' + update.variant.version, '', function () {
+      modal.remove();
+      installCatalog(update.row, update.variant);
+    }));
+  }
   panel.appendChild(actions);
   modal.onclick = function (event) { if (event.target === modal) modal.remove(); };
   modal.appendChild(panel);
