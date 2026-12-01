@@ -954,9 +954,9 @@ const CHECKS = [
         throw new Error("close_action needs its own enum options");
       }
       for (const label of [
-        "'1 只关窗口（托盘保留）'",
-        "'2 关窗口并移除托盘'",
-        "'3 连同进程退出'",
+        "'只关窗口（托盘保留）'",
+        "'关窗口并移除托盘'",
+        "'连同进程退出'",
       ]) {
         if (!page.includes(label)) {
           throw new Error("close_action is missing its labelled option: " + label);
@@ -965,10 +965,54 @@ const CHECKS = [
       if (!page.includes("'tray', 'hide', 'quit'")) {
         throw new Error("close_action options must be tray/hide/quit");
       }
-      return "close_action shows its three labelled choices";
+      if (/\btray: '\d/.test(page)) {
+        throw new Error("close_action labels must not repeat the legacy 1/2/3 prefixes");
+      }
+      return "close_action shows its three labelled choices without numbers";
     },
     mutate(page) {
-      return page.replaceAll("entry.key === 'close_action'", "entry.key === 'not_close_action'");
+      return page.replace(
+        "{ tray: '只关窗口（托盘保留）'",
+        "{ tray: '1 只关窗口（托盘保留）'",
+      );
+    },
+  },
+  {
+    id: "select-arrow-is-drawn",
+    run(page) {
+      for (const needle of [
+        "select { appearance:none;",
+        "padding-right:34px",
+        "background-position:right 12px center",
+        "background-image:url(\"data:image/svg+xml",
+        "d='M2 2.5 6 6.5l4-4'",
+      ]) {
+        if (!page.includes(needle)) {
+          throw new Error("the select must draw its own chevron: " + needle);
+        }
+      }
+      return "selects draw a chevron with a fixed gap from the border";
+    },
+    mutate(page) {
+      return page.replace("select { appearance:none;", "select {");
+    },
+  },
+  {
+    id: "enum-placeholder-aligns",
+    run(page) {
+      if (page.includes("empty.textContent = '（未设置）'")) {
+        throw new Error("the enum placeholder starts with a full-width paren, which indents it past every option");
+      }
+      if (!page.includes("empty.textContent = '未设置';")) {
+        throw new Error("the enum select needs its placeholder option");
+      }
+      return "the enum placeholder lines up with the real options";
+    },
+    mutate(page) {
+      return page.replace(
+        "empty.textContent = '未设置';",
+        "empty.textContent = '（未设置）';",
+      );
     },
   },
   {
