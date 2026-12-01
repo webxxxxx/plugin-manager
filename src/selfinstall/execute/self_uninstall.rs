@@ -119,6 +119,71 @@ fn schedule_delete_on_reboot(path: &Path) {
     }
 }
 
+/// End what is left of this install before its files are removed (#456).
+///
+/// `sc stop` is asynchronous and the desktop client may already have spawned a
+/// user-mode daemon again; either process keeps the install directory busy.
+/// Only images under `root` are touched, so uninstalling one prefix does not
+/// kill another install or a developer build.
+#[cfg(windows)]
+fn terminate_install_processes(root: &Path) {
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    };
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, TerminateProcess,
+        PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
+    };
+
+    let root = root.to_string_lossy().to_ascii_lowercase();
+    let me = std::process::id();
+    // SAFETY: The snapshot handle is created and closed in this function; the
+    // entry buffer is owned here and sized before the first call.
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if snapshot == INVALID_HANDLE_VALUE {
+        return;
+    }
+    // SAFETY: `PROCESSENTRY32W` is a plain Win32 struct; zero is a valid
+    // starting value and `dwSize` is set before the first call.
+    let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
+    entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+    // SAFETY: `entry` is sized above and `snapshot` is a live snapshot handle.
+    let mut more = unsafe { Process32FirstW(snapshot, &mut entry) } != 0;
+    while more {
+        let pid = entry.th32ProcessID;
+        if pid != me {
+            // SAFETY: `pid` comes from the snapshot; the handle is closed on
+            // every path and the buffer length is passed in `len`.
+            unsafe {
+                let handle = OpenProcess(
+                    PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE,
+                    0,
+                    pid,
+                );
+                if !handle.is_null() {
+                    let mut buffer = vec![0u16; 32768];
+                    let mut len = buffer.len() as u32;
+                    if QueryFullProcessImageNameW(handle, 0, buffer.as_mut_ptr(), &mut len) != 0 {
+                        let path = String::from_utf16_lossy(&buffer[..len as usize]);
+                        if path.to_ascii_lowercase().starts_with(&root) {
+                            let _ = TerminateProcess(handle, 1);
+                        }
+                    }
+                    CloseHandle(handle);
+                }
+            }
+        }
+        // SAFETY: Same owned entry buffer; the snapshot stays valid until closed.
+        more = unsafe { Process32NextW(snapshot, &mut entry) } != 0;
+    }
+    // SAFETY: The snapshot handle was created above and is not used after this.
+    unsafe {
+        CloseHandle(snapshot);
+    }
+}
+
 #[cfg(windows)]
 fn cleanup_current_uninstaller() {
     if std::env::var_os("SVCD_UNINSTALL_HELPER").is_none() {
@@ -344,14 +409,16 @@ pub fn self_uninstall(args: &[String], stop_daemon: &dyn Fn()) -> i32 {
     #[cfg(windows)]
     let child_args = helper_args(args, request.prefix.as_deref());
     #[cfg(windows)]
-    if crate::platform::paths::user_mode()
-        && !request.dry_run
-        && self_uninstall_current(&request)
-        && !current_is_uninstaller(&request)
-    {
-        if let Some(code) = spawn_dedicated_uninstaller(&request, &child_args) {
-            return code;
+    if !request.dry_run && self_uninstall_current(&request) && !current_is_uninstaller(&request) {
+        if crate::platform::paths::user_mode() {
+            if let Some(code) = spawn_dedicated_uninstaller(&request, &child_args) {
+                return code;
+            }
         }
+        // Even a system install runs the uninstaller from inside its own
+        // install directory, and Windows cannot delete a mapped image. The
+        // temp copy waits for this process (`SVCD_UNINSTALL_PARENT`) and then
+        // removes the original file (#456).
         return spawn_uninstall_helper(&child_args);
     }
     if crate::platform::paths::user_mode() {
@@ -401,6 +468,14 @@ pub fn self_uninstall(args: &[String], stop_daemon: &dyn Fn()) -> i32 {
         let _ = uninstall_service(&args);
         std::thread::sleep(std::time::Duration::from_secs(1));
     }
+    #[cfg(windows)]
+    {
+        // `sc stop` returns before the service process exits, and a running
+        // desktop client can spawn a user-mode daemon again; either one keeps
+        // the install directory busy (#456).
+        terminate_install_processes(&install_root);
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
 
     let current = std::env::current_exe().ok();
     for path in std::iter::once(target.clone())
@@ -438,5 +513,7 @@ pub fn self_uninstall(args: &[String], stop_daemon: &dyn Fn()) -> i32 {
     if !request.purge {
         println!("config/data/logs kept; use --purge to remove");
     }
+    #[cfg(windows)]
+    cleanup_current_uninstaller();
     EXIT_OK
 }
