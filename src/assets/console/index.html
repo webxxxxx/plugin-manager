@@ -1309,9 +1309,11 @@ let CATALOG_MORE_SEQ = 0;
 let HOST = { platform: '', device: '' };
 let STORE = null;
 let STORE_TOKEN = null;
-// Every store call is bounded; a stopped store otherwise holds the request
-// until the host's own budget expires and the UI sits on a spinner (#447).
-const STORE_CALL_TIMEOUT_MS = 15000;
+// Every store call is bounded; a stopped or wedged store otherwise holds the
+// request until the host's own budget expires and the UI sits on a spinner.
+// Five seconds is the operator's rule: past that the section says "try again"
+// instead of keeping a click hostage (#447).
+const STORE_CALL_TIMEOUT_MS = 5000;
 // One detail dialog at a time: a click during the open replaces the previous
 // dialog instead of stacking another (#447).
 let DETAIL_MODAL = null;
@@ -1809,7 +1811,7 @@ async function storeRpc(tool, args, retried) {
     });
   } catch (error) {
     if (error && error.name === 'AbortError') {
-      throw new Error('插件商店没有在 ' + Math.round(STORE_CALL_TIMEOUT_MS / 1000) + ' 秒内返回');
+      throw new Error('插件商店 ' + Math.round(STORE_CALL_TIMEOUT_MS / 1000) + ' 秒没有响应，请稍后再试');
     }
     throw error;
   } finally {

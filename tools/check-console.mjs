@@ -1912,6 +1912,12 @@ const CHECKS = [
     id: "store-calls-are-bounded",
     run(page) {
       const rpc = functionBody(page, "storeRpc");
+      if (!/const STORE_CALL_TIMEOUT_MS = 5000;/.test(page)) {
+        throw new Error("a store call must give up after five seconds, not keep the click hostage");
+      }
+      if (!rpc.includes("请稍后再试")) {
+        throw new Error("a timed-out store call must tell the reader to try again");
+      }
       for (const needle of ["AbortController", "STORE_CALL_TIMEOUT_MS", "controller.abort()", "AbortError"]) {
         if (!rpc.includes(needle)) {
           throw new Error("a store call must not hang the section that waits for it: " + needle);
