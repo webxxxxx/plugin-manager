@@ -36,3 +36,11 @@ Accepted（2026-12-01）。落地 #420。
 - `registry.call` 对 `svcd.*` 仍是未知工具；需要管理能力的客户端走 MCP 面（或直接调控制方法）。
 - 规格 §5.2 与 GLOSSARY 里旧的 `svc.list` / `svc.describe` 工具名改成 `svcd.services` / `svcd.describe`。
 - 管理工具把 CLI 已有的权限原样交给 LLM 客户端：prompt injection 能删插件、停服务、关 daemon。端点分档是唯一闸门，写操作没有额外的确认层——需要时再加只读开关或确认层，属于后续产品决定。
+
+## 修订（2026-12-01, #430）
+
+两处实现层面的决定，原文不动：
+
+- **一个日志上限**：`svc.logs`、CLI `--lines` 与 HTTP `lines` 统一为 `platform::log::MAX_TAIL_LINES = 2000`（原文写的 1..=1000 作废）。原文说「合并视图的投影从 CLI 下沉到 `platform/log`」，但 HTTP 面仍自己拼文件名、自己 tail；本次把 `face/api/logs.rs` 也切到共享的 `log::tail_log`，三处读同一份实现。`platform` 只保留 `log_file(dir, base)` / `tail_log(dir, base, …)` 这类按 base 名命名的纯函数，不再出现「服务」这个领域词。
+- **类型名与词表对齐**：工具表的类型从 `AdminTool` / `ADMIN_TOOLS` 改成 `ManagementTool` / `MANAGEMENT_TOOLS`——表里有 User 档工具，叫「admin」既不准确，也不符合 GLOSSARY 的「管理工具（Management tool）」。
+- **分档以 `Endpoint::for_method` 为准**：#420 票面把 `svcd.reload` / `svcd.compat` 标成 Admin，但这两个控制方法（`svc.reload` / `svcd.compat`）本来就在 User 档。原文写的是「控制通道已有的 `Endpoint::for_method` 分档继续生效」，所以以代码为准，票面那两行作废；工具表每条显式带 `tier`，并由测试断言它等于 `Endpoint::for_method(method)`，表与通道不能再悄悄分叉。

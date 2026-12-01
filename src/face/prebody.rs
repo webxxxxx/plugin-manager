@@ -179,7 +179,7 @@ impl crate::server::http::hooks::PreBodyRoutes for PreBodyFaces {
                 // A management tool runs as its own control method, not as
                 // `registry.call`; the SSE stream only speaks the latter, so
                 // hand the call to the non-streaming MCP path (#420).
-                if crate::face::mcp_tools::admin_tool(&call.name).is_some() {
+                if crate::face::mcp_tools::management_tool(&call.name).is_some() {
                     None
                 } else {
                     Some(Ok(call))

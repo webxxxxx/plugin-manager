@@ -324,7 +324,7 @@ fn parse_level(value: &str) -> Result<Level, ()> {
 
 fn parse_lines(value: &str) -> Result<usize, ()> {
     let lines = value.parse::<usize>().map_err(|_| ())?;
-    if lines > 2000 {
+    if lines > crate::platform::log::MAX_TAIL_LINES {
         return Err(());
     }
     Ok(lines)

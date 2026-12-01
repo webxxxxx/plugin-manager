@@ -500,7 +500,7 @@ flowchart TB
 
 | 线路 | 形状 | 约束 |
 | --- | --- | --- |
-| 控制线 | unix socket / 命名管道上的 JSON 行 | 方法集固定：`svcd.ping` / `svcd.compat` / `svcd.reload` / `registry.*` / `svc.list` / `svc.logs` / `tools.*` |
+| 控制线 | unix socket / 命名管道上的 JSON 行 | 方法集固定：`svcd.*` / `registry.*` / `svc.*` / `plugin.*` / `tools.*` |
 | 契约线 | 子进程 stdio 上的 NDJSON JSON-RPC 子集 | 没有握手、没有批处理；单帧上限 1 MiB |
 | 原始通道 | 二进制 WebSocket，帧内 `u32 len + u32 stream_id + payload` | 只给自家插件；订阅队列与在途预算都有上限 |
 

@@ -152,47 +152,10 @@ fn install(
 
 fn verify(config: &Config, path: &Path, json: bool, pubkey: Option<&Path>) -> i32 {
     let file = file_name(path);
-    if let Ok(metadata) = fs::metadata(path) {
-        if metadata.len() > package::MAX_PACKAGE_BYTES {
-            return verify_failure(
-                &file,
-                &format!(
-                    "package exceeds {} MiB",
-                    package::MAX_PACKAGE_BYTES / (1024 * 1024)
-                ),
-                json,
-            );
-        }
-    }
-    let bytes = match fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(error) => {
-            return verify_failure(
-                &file,
-                &format!("cannot read {}: {}", path.display(), error),
-                json,
-            )
-        }
+    let (bytes, inspection) = match plugin::inspect_file(&config.paths, path, pubkey) {
+        Ok(inspected) => inspected,
+        Err(error) => return verify_failure(&file, error.detail(), json),
     };
-    let explicit_key = match pubkey {
-        Some(key_path) => match fs::read(key_path) {
-            Ok(pem) => Some(pem),
-            Err(error) => {
-                return verify_failure(
-                    &file,
-                    &format!("cannot read {}: {}", key_path.display(), error),
-                    json,
-                )
-            }
-        },
-        None => None,
-    };
-    let inspection =
-        match package::inspect_bytes_with(&bytes, explicit_key.as_deref(), &config.paths.trust_dir)
-        {
-            Ok(inspection) => inspection,
-            Err(error) => return verify_failure(&file, error.detail(), json),
-        };
     let host = verify_host(&config.paths, &inspection);
     if json {
         return match serde_json::to_string_pretty(&verify_json(&file, &bytes, &inspection, &host)) {
@@ -268,7 +231,8 @@ fn where_is(config: &Config, id: &str, json: bool) -> i32 {
         eprintln!("plugin: invalid plugin id: {}", id);
         return EXIT_USAGE;
     }
-    let Some(root) = crate::platform::locations::root_of(&config.paths, id) else {
+    let location = plugin::locate(&config.paths, id);
+    let Some(root) = &location.root else {
         if json {
             println!("{}", json!({ "id": id, "installed": false }));
         } else {
@@ -276,29 +240,21 @@ fn where_is(config: &Config, id: &str, json: bool) -> i32 {
         }
         return EXIT_SERVICE_ERROR;
     };
-    let available = crate::platform::locations::available(&root);
-    let version = plugin::current_version(&config.paths, id);
     if json {
-        println!(
-            "{}",
-            json!({
-                "id": id,
-                "installed": true,
-                "root": root.to_string_lossy(),
-                "available": available,
-                "version": version,
-            })
-        );
+        println!("{}", location.to_json());
         return EXIT_OK;
     }
     println!("{}", id);
     println!("  root:      {}", root.display());
-    println!("  available: {}", if available { "yes" } else { "no" });
-    match version {
+    println!(
+        "  available: {}",
+        if location.available { "yes" } else { "no" }
+    );
+    match &location.version {
         Some(version) => println!("  version:   {}", version),
         None => println!("  version:   (unknown)"),
     }
-    if !available {
+    if !location.available {
         println!(
             "  the volume holding this root is not there; plug it back in, or `plugin uninstall --force {}` to forget the record",
             id
@@ -329,33 +285,13 @@ fn edit_config(config: &Config, id: &str, print: bool, file: Option<&Path>, rese
         eprintln!("plugin: {}", error);
         return EXIT_SERVICE_ERROR;
     }
-    let _lock = match plugin::lock_config(&config.paths, id) {
-        Ok(lock) => lock,
-        Err(error) => {
-            eprintln!("plugin: {}", error);
-            return EXIT_SERVICE_ERROR;
-        }
-    };
-
-    let candidate = if reset {
-        match plugin::config_template(&config.paths, id) {
-            Some((data, _)) => data,
-            None => {
-                eprintln!("plugin: {} has no config template", id);
-                return EXIT_SERVICE_ERROR;
-            }
-        }
+    let source = if reset {
+        plugin::ConfigSource::Reset
     } else if let Some(file) = file {
-        match read_config(file) {
-            Ok(data) => data,
-            Err(error) => {
-                eprintln!("plugin: {}", error);
-                return EXIT_SERVICE_ERROR;
-            }
-        }
+        plugin::ConfigSource::File(file.to_path_buf())
     } else {
         match edit_with_editor(config, id) {
-            Ok(data) => data,
+            Ok(data) => plugin::ConfigSource::Text(data),
             Err(error) => {
                 eprintln!("plugin: {}", error);
                 return EXIT_SERVICE_ERROR;
@@ -363,8 +299,8 @@ fn edit_config(config: &Config, id: &str, print: bool, file: Option<&Path>, rese
         }
     };
 
-    match plugin::replace_config(&config.paths, id, &candidate, true) {
-        Ok(()) => {
+    match plugin::replace_config_from(&config.paths, id, source) {
+        Ok(_) => {
             println!("config updated; restart the plugin to apply");
             EXIT_OK
         }
@@ -373,14 +309,6 @@ fn edit_config(config: &Config, id: &str, print: bool, file: Option<&Path>, rese
             EXIT_SERVICE_ERROR
         }
     }
-}
-
-fn read_config(path: &Path) -> Result<Vec<u8>, String> {
-    let data = fs::read(path).map_err(|error| format!("read {}: {}", path.display(), error))?;
-    if data.len() > 1024 * 1024 {
-        return Err("config exceeds 1 MiB".into());
-    }
-    Ok(data)
 }
 
 fn edit_with_editor(config: &Config, id: &str) -> Result<Vec<u8>, String> {

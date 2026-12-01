@@ -15,6 +15,7 @@ use crate::kernel::registry::{Kind, Registry};
 // `server/mcp/result.rs`（HTTP 会话那边也要用），它的模块注释点名了 face →
 // server 这个方向。face 里 api.rs 等也引 server，这条不是全局唯一。
 use crate::server::mcp::result::{merge_meta, result_value};
+use crate::wire::control::channel::Endpoint;
 use crate::wire::message::rpc;
 use serde_json::{json, Value};
 
@@ -79,13 +80,16 @@ where
 /// namespace is `svcd.`, not `svc.`: `svc.` stays the builtin service's own
 /// contract surface, and `svc.start` would otherwise collide with the
 /// `<id>.start` lifecycle tool (#420).
-pub struct AdminTool {
+pub struct ManagementTool {
     pub name: &'static str,
     pub description: &'static str,
     /// JSON Schema, kept as a string so the table stays a `const`.
     pub input_schema: &'static str,
     /// The control-channel method the tool translates to.
     pub method: &'static str,
+    /// The control endpoint the method lives on. `Endpoint::for_method` is
+    /// the authority; this field exists so the table can be tested against it.
+    pub tier: Endpoint,
 }
 
 /// Every management capability the MCP faces expose. Internal plumbing
@@ -93,157 +97,180 @@ pub struct AdminTool {
 /// `plugin.import`, `svcd.ping`) is deliberately absent: those are transport
 /// machinery or a client-side composition, not operations a caller chooses
 /// (ADR-0038 / ADR-0039).
-pub const ADMIN_TOOLS: &[AdminTool] = &[
-    AdminTool {
+pub const MANAGEMENT_TOOLS: &[ManagementTool] = &[
+    ManagementTool {
         name: "svcd.services",
         description: "List managed services with their live state and details.",
         input_schema: r#"{"type":"object","properties":{}}"#,
         method: "svc.list",
+        tier: Endpoint::User,
     },
-    AdminTool {
+    ManagementTool {
         name: "svcd.describe",
         description:
             "Describe one service: summary and details, optionally probing its status action.",
         input_schema: r#"{"type":"object","properties":{"id":{"type":"string"},"probe":{"type":"boolean"}},"required":["id"]}"#,
         method: "svc.status",
+        tier: Endpoint::User,
     },
-    AdminTool {
+    ManagementTool {
         name: "svcd.start",
         description: "Start a service and wait for it to become ready.",
         input_schema: r#"{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}"#,
         method: "svc.start",
+        tier: Endpoint::User,
     },
-    AdminTool {
+    ManagementTool {
         name: "svcd.stop",
         description: "Stop a service, politely first and then by force.",
         input_schema: r#"{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}"#,
         method: "svc.stop",
+        tier: Endpoint::User,
     },
-    AdminTool {
+    ManagementTool {
         name: "svcd.restart",
         description: "Restart a service.",
         input_schema: r#"{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}"#,
         method: "svc.restart",
+        tier: Endpoint::User,
     },
-    AdminTool {
+    ManagementTool {
         name: "svcd.enable",
         description: "Enable boot start for a service (`[auto]` in svc list).",
         input_schema: r#"{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}"#,
         method: "svc.enable",
+        tier: Endpoint::Admin,
     },
-    AdminTool {
+    ManagementTool {
         name: "svcd.disable",
         description: "Disable boot start for a service.",
         input_schema: r#"{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}"#,
         method: "svc.disable",
+        tier: Endpoint::Admin,
     },
-    AdminTool {
+    ManagementTool {
         name: "svcd.reload",
         description: "Reload service definitions from disk and reconcile the running set.",
         input_schema: r#"{"type":"object","properties":{}}"#,
         method: "svc.reload",
+        tier: Endpoint::User,
     },
-    AdminTool {
+    ManagementTool {
         name: "svcd.install",
         description: "Install a signed .spk or .spkb package from a local path.",
         input_schema: r#"{"type":"object","properties":{"path":{"type":"string"},"strategy":{"type":"string","enum":["replace","keep-old"]},"allowHooks":{"type":"boolean"},"root":{"type":"string"}},"required":["path"]}"#,
         method: "plugin.install",
+        tier: Endpoint::Admin,
     },
-    AdminTool {
+    ManagementTool {
         name: "svcd.uninstall",
         description: "Uninstall a plugin, optionally purging its data.",
         input_schema: r#"{"type":"object","properties":{"id":{"type":"string"},"purge":{"type":"boolean"},"force":{"type":"boolean"}},"required":["id"]}"#,
         method: "plugin.uninstall",
+        tier: Endpoint::Admin,
     },
-    AdminTool {
+    ManagementTool {
         name: "svcd.logs",
         description: "Read a log tail. Omit `id` to merge every service log by timestamp.",
-        input_schema: r#"{"type":"object","properties":{"id":{"type":"string"},"lines":{"type":"integer","minimum":1,"maximum":1000},"level":{"type":"string","enum":["error","warn","info","debug","trace"]}}}"#,
+        input_schema: r#"{"type":"object","properties":{"id":{"type":"string"},"lines":{"type":"integer","minimum":0,"maximum":2000},"level":{"type":"string","enum":["error","warn","info","debug","trace"]}}}"#,
         method: "svc.logs",
+        tier: Endpoint::User,
     },
-    AdminTool {
+    ManagementTool {
         name: "svcd.logs_clear",
         description: "Delete the daemon log, or one service's logs when `id` is given.",
         input_schema: r#"{"type":"object","properties":{"id":{"type":"string"}}}"#,
         method: "svc.logs.clear",
+        tier: Endpoint::Admin,
     },
-    AdminTool {
+    ManagementTool {
         name: "svcd.where",
         description: "Locate a plugin's install root and report whether that volume is present.",
         input_schema: r#"{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}"#,
         method: "plugin.where",
+        tier: Endpoint::User,
     },
-    AdminTool {
+    ManagementTool {
         name: "svcd.config",
         description: "Read a plugin's active config text.",
         input_schema: r#"{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}"#,
         method: "plugin.config",
+        tier: Endpoint::User,
     },
-    AdminTool {
+    ManagementTool {
         name: "svcd.config_write",
         description: "Replace a plugin's config from inline text or a local file, or reset it to the packaged template. Exactly one of text, file, reset.",
         input_schema: r#"{"type":"object","properties":{"id":{"type":"string"},"text":{"type":"string"},"file":{"type":"string"},"reset":{"type":"boolean"}},"required":["id"]}"#,
         method: "plugin.config.write",
+        tier: Endpoint::Admin,
     },
-    AdminTool {
+    ManagementTool {
         name: "svcd.export",
         description: "Write a plugin's .spkb backup, or just its config, to an absolute path.",
         input_schema: r#"{"type":"object","properties":{"id":{"type":"string"},"configOnly":{"type":"boolean"},"out":{"type":"string"}},"required":["id","out"]}"#,
         method: "plugin.export",
+        tier: Endpoint::Admin,
     },
-    AdminTool {
+    ManagementTool {
         name: "svcd.verify",
         description: "Verify a .spk package and report its manifest, signature state and host match.",
         input_schema: r#"{"type":"object","properties":{"path":{"type":"string"},"pubkey":{"type":"string"}},"required":["path"]}"#,
         method: "plugin.verify",
+        tier: Endpoint::Admin,
     },
-    AdminTool {
+    ManagementTool {
         name: "svcd.bundle",
         description: "Pack a local directory into a signed .spk. `dir`, `out` and `key` must be absolute paths; the key must live outside the bundle directory.",
         input_schema: r#"{"type":"object","properties":{"dir":{"type":"string"},"out":{"type":"string"},"key":{"type":"string"},"keyId":{"type":"string"},"id":{"type":"string"},"name":{"type":"string"},"version":{"type":"string"},"exec":{"type":"string"},"desc":{"type":"string"},"fromCore":{"type":"boolean"},"interpreter":{"type":"string"},"interpreterVersion":{"type":"string"},"interpreterArgs":{"type":"array","items":{"type":"string"}},"compat":{"type":"array","items":{"type":"string"}},"platform":{"type":"string"},"unsigned":{"type":"boolean"}},"required":["dir","out"]}"#,
         method: "plugin.bundle",
+        tier: Endpoint::Admin,
     },
-    AdminTool {
+    ManagementTool {
         name: "svcd.compat",
         description: "Report the host platform and the schemas this daemon accepts.",
         input_schema: r#"{"type":"object","properties":{}}"#,
         method: "svcd.compat",
+        tier: Endpoint::User,
     },
-    AdminTool {
+    ManagementTool {
         name: "svcd.auth_status",
         description: "Report LAN access state and whether a password is set.",
         input_schema: r#"{"type":"object","properties":{}}"#,
         method: "auth.status",
+        tier: Endpoint::User,
     },
-    AdminTool {
+    ManagementTool {
         name: "svcd.auth_password",
         description:
             "Set the LAN access password (an empty string clears it and stops the listener).",
         input_schema: r#"{"type":"object","properties":{"password":{"type":"string"}},"required":["password"]}"#,
         method: "auth.passwd",
+        tier: Endpoint::Admin,
     },
-    AdminTool {
+    ManagementTool {
         name: "svcd.restart_daemon",
         description: "Restart svcd itself (user mode), or report how to restart it.",
         input_schema: r#"{"type":"object","properties":{}}"#,
         method: "svcd.restart",
+        tier: Endpoint::Admin,
     },
-    AdminTool {
+    ManagementTool {
         name: "svcd.shutdown",
         description: "Stop svcd and every service it supervises.",
         input_schema: r#"{"type":"object","properties":{}}"#,
         method: "svcd.shutdown",
+        tier: Endpoint::Admin,
     },
 ];
 
 /// The management tool named `name`, if the daemon exposes one.
-pub fn admin_tool(name: &str) -> Option<&'static AdminTool> {
-    ADMIN_TOOLS.iter().find(|tool| tool.name == name)
+pub fn management_tool(name: &str) -> Option<&'static ManagementTool> {
+    MANAGEMENT_TOOLS.iter().find(|tool| tool.name == name)
 }
 
 /// Project the management table into `tools/list` entries.
-pub fn admin_tools() -> Vec<Value> {
-    ADMIN_TOOLS
+pub fn management_tools() -> Vec<Value> {
+    MANAGEMENT_TOOLS
         .iter()
         .map(|tool| {
             json!({
@@ -495,21 +522,27 @@ mod tests {
 
     #[test]
     fn the_management_table_is_well_formed() {
-        let mut names: Vec<&str> = ADMIN_TOOLS.iter().map(|tool| tool.name).collect();
+        let mut names: Vec<&str> = MANAGEMENT_TOOLS.iter().map(|tool| tool.name).collect();
         let seen = names.len();
         names.sort_unstable();
         names.dedup();
         assert_eq!(names.len(), seen, "management tool names must be unique");
 
-        for tool in ADMIN_TOOLS {
+        for tool in MANAGEMENT_TOOLS {
             assert!(
                 tool.name.starts_with("svcd."),
                 "{} escapes the daemon namespace",
                 tool.name
             );
             assert_eq!(
-                admin_tool(tool.name).map(|found| found.method),
+                management_tool(tool.name).map(|found| found.method),
                 Some(tool.method)
+            );
+            assert_eq!(
+                Endpoint::for_method(tool.method),
+                tool.tier,
+                "{} tier disagrees with the control channel",
+                tool.name
             );
             // A renamed or dropped control method must fail here, not at call
             // time: the table and the wire parser are two spellings of one
@@ -541,8 +574,8 @@ mod tests {
 
     #[test]
     fn the_management_projection_carries_name_description_and_schema() {
-        let projected = admin_tools();
-        assert_eq!(projected.len(), ADMIN_TOOLS.len());
+        let projected = management_tools();
+        assert_eq!(projected.len(), MANAGEMENT_TOOLS.len());
 
         let services = projected
             .iter()

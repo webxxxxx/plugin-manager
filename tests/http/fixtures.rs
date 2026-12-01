@@ -58,6 +58,15 @@ pub(crate) fn mcp_request(
     request_with(address, "POST", "/mcp", "application/json", &body, &headers)
 }
 
+/// The service-derived tool names, without the daemon's fixed `svcd.*`
+/// management table (#430).
+pub(crate) fn service_tool_names(tools: &Value) -> Vec<String> {
+    tool_names(tools)
+        .into_iter()
+        .filter(|name| !name.starts_with("svcd."))
+        .collect()
+}
+
 pub(crate) fn tool_names(tools: &Value) -> Vec<String> {
     tools
         .as_array()

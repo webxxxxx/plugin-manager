@@ -704,6 +704,15 @@ fn modern_params(params: Value) -> Value {
     params
 }
 
+/// The service-derived tool names, without the daemon's fixed `svcd.*`
+/// management table.
+fn service_tool_names(tools: &Value) -> Vec<&str> {
+    tool_names(tools)
+        .into_iter()
+        .filter(|name| !name.starts_with("svcd."))
+        .collect()
+}
+
 fn tool_names(tools: &Value) -> Vec<&str> {
     tools
         .as_array()
@@ -957,10 +966,7 @@ fn legacy_bridge_initializes_and_notifies_list_changes() {
     let result = listed.get("result").expect("legacy list result");
     assert!(result.get("resultType").is_none());
     assert!(result.get("ttlMs").is_none());
-    let names: Vec<&str> = tool_names(&result["tools"])
-        .into_iter()
-        .filter(|name| !name.starts_with("svcd."))
-        .collect();
+    let names = service_tool_names(&result["tools"]);
     assert_eq!(names, vec!["demo.start", "svc.health", "svc.version"]);
 
     // Let the bridge take its first baseline poll before the list changes.
@@ -1253,10 +1259,7 @@ fn http_mcp_discovers_lists_and_calls_with_stdio_semantics() {
         None,
     );
     let after_stop = after_stop.json();
-    let names: Vec<&str> = tool_names(&after_stop["result"]["tools"])
-        .into_iter()
-        .filter(|name| !name.starts_with("svcd."))
-        .collect();
+    let names = service_tool_names(&after_stop["result"]["tools"]);
     assert_eq!(names, vec!["demo.start", "svc.health", "svc.version"]);
 
     // No modern client notification exists in the core protocol; a
@@ -1462,4 +1465,49 @@ fn a_capability_hook_answers_tools_call() {
         log.contains("boom"),
         "the hook's stderr stays in the log:\n{log}"
     );
+}
+
+/// A read-only local client cannot reach an Admin-tier management tool through
+/// the bridge, and the refusal is a tool error rather than a dead session
+/// (#420, #430).
+#[cfg(unix)]
+#[test]
+fn a_read_only_client_cannot_call_an_admin_tool() {
+    use std::os::unix::fs::PermissionsExt;
+
+    // Root opens a 000-mode socket; the harness cannot express a read-only
+    // tier, so the test only proves anything as a normal user.
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    let mut sandbox = Sandbox::new();
+    sandbox.start_daemon();
+    sandbox.wait_for_daemon();
+    sandbox.start_plugin();
+
+    let admin = sandbox.data.join("run").join("svcd-admin.sock");
+    let original = fs::metadata(&admin).expect("admin socket").permissions();
+    fs::set_permissions(&admin, fs::Permissions::from_mode(0o000)).expect("chmod");
+
+    let mut mcp = sandbox.spawn_mcp("tier");
+    let called = mcp.request(
+        1,
+        "tools/call",
+        modern_params(json!({"name": "svcd.enable", "arguments": {"id": "demo"}})),
+    );
+    fs::set_permissions(&admin, original).expect("restore admin socket");
+
+    let result = called.get("result").expect("tool result");
+    assert_eq!(result["isError"], true, "{result}");
+    assert!(
+        result["content"][0]["text"]
+            .as_str()
+            .unwrap_or("")
+            .contains("not authorized"),
+        "{result}"
+    );
+
+    // The bridge is still alive: a User-tier request still works.
+    let listed = mcp.request(2, "tools/list", modern_params(json!({})));
+    assert!(listed.get("error").is_none(), "{listed}");
 }

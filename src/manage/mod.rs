@@ -12,7 +12,7 @@ pub(crate) mod test_support;
 
 pub use check::backup::{parse_backup, BackupRules};
 pub use check::plugin::*;
-pub use check::report::{verify_host, verify_json};
+pub use check::report::{inspect_file, verify_host, verify_json};
 pub use check::verify::*;
 #[cfg(feature = "http")]
 pub use model::backup::*;

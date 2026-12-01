@@ -204,7 +204,7 @@ impl Daemon {
                 service,
                 lines,
                 level,
-            } => match crate::platform::log::tail_service(
+            } => match crate::platform::log::tail_log(
                 &self.config.paths.logs_dir,
                 service.as_deref(),
                 lines,
@@ -224,7 +224,7 @@ impl Daemon {
                     Problem::Internal.error_data(),
                 ),
             },
-            control::Command::Where { service } => match self.plugin_where(&service) {
+            control::Command::Location { service } => match self.plugin_where(&service) {
                 Ok(value) => rpc::ok(id, value),
                 Err(error) => problem_response(id, -32014, error),
             },

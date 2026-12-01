@@ -11,6 +11,7 @@ use serde_json::{json, Value};
 
 use crate::kernel::contract::ProgressToken;
 use crate::kernel::failure::Problem;
+use crate::manage::ops::config::ConfigSource;
 use crate::manage::Strategy;
 use crate::platform::log::Level;
 use crate::wire::message::rpc;
@@ -19,7 +20,6 @@ use crate::wire::message::rpc;
 /// for `--lines`; the ceiling keeps one tool call from hauling a whole log
 /// file into a model's context.
 const DEFAULT_LOG_LINES: usize = 200;
-const MAX_LOG_LINES: u64 = 1000;
 
 /// One parsed control request: the id the response must echo, plus the
 /// command to run. The wire spelling is gone by the time this value exists.
@@ -88,7 +88,7 @@ pub enum Command {
         level: Option<Level>,
     },
     /// Where a plugin's install root is, and whether that volume is present.
-    Where {
+    Location {
         service: String,
     },
     /// The active config text of one plugin.
@@ -98,7 +98,7 @@ pub enum Command {
     /// Replace one plugin's active config, or reset it to the packaged template.
     ConfigWrite {
         service: String,
-        candidate: ConfigCandidate,
+        candidate: ConfigSource,
     },
     /// Write a plugin's `.spkb` backup (or its config text) to `out`.
     Export {
@@ -116,17 +116,6 @@ pub enum Command {
     /// Restart the daemon itself (user mode) or answer how to restart it.
     RestartDaemon,
     ToolCall(ToolCall),
-}
-
-/// The one source a `plugin.config.write` call chose.
-#[derive(Debug)]
-pub enum ConfigCandidate {
-    /// Inline bytes from `text`.
-    Text(Vec<u8>),
-    /// Bytes read from a local `file`.
-    File(PathBuf),
-    /// The packaged template (`reset`).
-    Reset,
 }
 
 /// A parsed plugin.install / plugin.install_staged request.
@@ -241,15 +230,16 @@ pub fn parse(request: rpc::Request) -> Result<Call, rpc::Response> {
                 })?),
                 None => None,
             };
+            let max = crate::platform::log::MAX_TAIL_LINES as u64;
             let lines = match params.get("lines") {
                 Some(value) => value
                     .as_u64()
-                    .filter(|lines| (1..=MAX_LOG_LINES).contains(lines))
+                    .filter(|lines| *lines <= max)
                     .ok_or_else(|| {
                         rpc::err_data(
                             id.clone(),
                             -32602,
-                            "lines must be between 1 and 1000",
+                            &format!("lines must be between 0 and {}", max),
                             Problem::Invalid.error_data(),
                         )
                     })? as usize,
@@ -261,7 +251,7 @@ pub fn parse(request: rpc::Request) -> Result<Call, rpc::Response> {
                 level,
             }
         }
-        "plugin.where" => Command::Where {
+        "plugin.where" => Command::Location {
             service: required_service(id.clone(), params)?,
         },
         "plugin.config" => Command::ConfigRead {
@@ -334,7 +324,7 @@ fn required_string(
 /// error, not a silent precedence order: an operator who passes both wants to
 /// know which one won.
 #[allow(clippy::result_large_err)] // The response is the wire value.
-fn config_candidate(id: Option<Value>, params: &Value) -> Result<ConfigCandidate, rpc::Response> {
+fn config_candidate(id: Option<Value>, params: &Value) -> Result<ConfigSource, rpc::Response> {
     let text = params
         .get("text")
         .and_then(Value::as_str)
@@ -360,9 +350,9 @@ fn config_candidate(id: Option<Value>, params: &Value) -> Result<ConfigCandidate
         ));
     }
     Ok(match (text, file, reset) {
-        (Some(text), _, _) => ConfigCandidate::Text(text),
-        (_, Some(file), _) => ConfigCandidate::File(file),
-        _ => ConfigCandidate::Reset,
+        (Some(text), _, _) => ConfigSource::Text(text),
+        (_, Some(file), _) => ConfigSource::File(file),
+        _ => ConfigSource::Reset,
     })
 }
 
@@ -700,9 +690,13 @@ mod tests {
         assert_eq!(lines, 50);
         assert_eq!(level, Some(Level::Warn));
 
+        let Command::LogsRead { lines, .. } = command("svc.logs", json!({"lines": 0})) else {
+            panic!("svc.logs with zero lines did not parse");
+        };
+        assert_eq!(lines, 0, "zero is a legal empty tail");
+
         for (params, needle) in [
-            (json!({"lines": 0}), "lines"),
-            (json!({"lines": 1001}), "lines"),
+            (json!({"lines": 2001}), "lines"),
             (json!({"level": "loud"}), "unknown level"),
         ] {
             let error = call("svc.logs", params).unwrap_err();
@@ -716,7 +710,7 @@ mod tests {
     fn plugin_management_methods_parse() {
         assert!(matches!(
             command("plugin.where", json!({"id": "alpha"})),
-            Command::Where { ref service } if service == "alpha"
+            Command::Location { ref service } if service == "alpha"
         ));
         assert!(matches!(
             command("plugin.config", json!({"id": "alpha"})),
@@ -729,7 +723,7 @@ mod tests {
             panic!("plugin.config.write (text) did not parse");
         };
         assert_eq!(service, "alpha");
-        assert!(matches!(candidate, ConfigCandidate::Text(ref bytes) if bytes == b"a=1"));
+        assert!(matches!(candidate, ConfigSource::Text(ref bytes) if bytes == b"a=1"));
 
         let Command::ConfigWrite { candidate, .. } = command(
             "plugin.config.write",
@@ -738,7 +732,7 @@ mod tests {
             panic!("plugin.config.write (file) did not parse");
         };
         assert!(
-            matches!(candidate, ConfigCandidate::File(ref path) if path == &PathBuf::from("/tmp/c"))
+            matches!(candidate, ConfigSource::File(ref path) if path == &PathBuf::from("/tmp/c"))
         );
 
         let Command::ConfigWrite { candidate, .. } =
@@ -746,7 +740,7 @@ mod tests {
         else {
             panic!("plugin.config.write (reset) did not parse");
         };
-        assert!(matches!(candidate, ConfigCandidate::Reset));
+        assert!(matches!(candidate, ConfigSource::Reset));
 
         for params in [
             json!({"id": "alpha"}),

@@ -157,6 +157,54 @@ pub fn replace_config(
     Ok(())
 }
 
+/// The one source a config write chose. The CLI, the HTTP PUT and the control
+/// method all resolve to this before taking the locks (#430).
+#[derive(Debug)]
+pub enum ConfigSource {
+    /// Bytes from the request body or an inline value.
+    Text(Vec<u8>),
+    /// Bytes from a local file.
+    File(std::path::PathBuf),
+    /// The packaged template.
+    Reset,
+}
+
+/// Resolve one candidate and replace the active config under both locks.
+/// Returns the bytes that were written.
+pub fn replace_config_from(
+    paths: &Paths,
+    id: &str,
+    source: ConfigSource,
+) -> Result<Vec<u8>, ProblemError> {
+    let data = match source {
+        ConfigSource::Reset => config_template(paths, id)
+            .map(|(data, _)| data)
+            .ok_or_else(|| {
+                Problem::UnknownPlugin.error(format!("plugin {} has no config template", id))
+            })?,
+        ConfigSource::File(path) => read_candidate(&path)?,
+        ConfigSource::Text(text) => text,
+    };
+    let _guard = config_lock();
+    let _lock = lock_config(paths, id)?;
+    replace_config(paths, id, &data, true)?;
+    Ok(data)
+}
+
+/// Read a candidate file with the same 1 MiB ceiling the writer enforces.
+fn read_candidate(path: &Path) -> Result<Vec<u8>, ProblemError> {
+    const MAX_CONFIG: u64 = 1024 * 1024;
+    let metadata = fs::metadata(path).map_err(|error| {
+        Problem::Invalid.error(format!("cannot read {}: {}", path.display(), error))
+    })?;
+    if metadata.len() > MAX_CONFIG {
+        return Err(Problem::TooLarge.error("config exceeds 1 MiB"));
+    }
+    fs::read(path).map_err(|error| {
+        Problem::Invalid.error(format!("cannot read {}: {}", path.display(), error))
+    })
+}
+
 pub(crate) fn write_hash(path: &Path, hash: &str) -> Result<(), ProblemError> {
     fs::write(path, hash)
         .map_err(|error| Problem::Internal.error(format!("write {}: {}", path.display(), error)))?;
@@ -234,6 +282,27 @@ mod tests {
             std::fs::read(active_config(paths(), "checked").expect("active")).expect("read"),
             b"good config"
         );
+    }
+
+    #[test]
+    fn replace_config_from_resolves_text_file_and_reset() {
+        make_plugin("sources", "templated", false);
+        let active = active_config(paths(), "sources").expect("active");
+
+        let written =
+            replace_config_from(paths(), "sources", ConfigSource::Text(b"inline".to_vec()))
+                .expect("text");
+        assert_eq!(written, b"inline");
+        assert_eq!(std::fs::read(&active).expect("read"), b"inline");
+
+        std::fs::create_dir_all(&paths().temp_dir).expect("temp dir");
+        let source = paths().temp_dir.join("config-source");
+        std::fs::write(&source, b"from file").expect("write source");
+        replace_config_from(paths(), "sources", ConfigSource::File(source)).expect("file");
+        assert_eq!(std::fs::read(&active).expect("read"), b"from file");
+
+        replace_config_from(paths(), "sources", ConfigSource::Reset).expect("reset");
+        assert_eq!(std::fs::read(&active).expect("read"), b"templated");
     }
 
     #[test]
