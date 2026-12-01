@@ -74,10 +74,12 @@ impl Selection {
     }
 }
 
-/// What a double-click runs: one menu item, or (legacy) a shell command line
-/// that need not be a menu entry.
+/// What a double-click runs: the plugin's own window, one menu item, or
+/// (legacy) a shell command line that need not be a menu entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum DefaultAction {
+    /// No `tray.default` and the plugin has a UI: open its window.
+    Open,
     Item(usize),
     Command(String),
 }
@@ -105,10 +107,11 @@ pub(crate) fn tray_plugins(config: &Config) -> Vec<TrayPlugin> {
         let Ok(manifest) = crate::manage::read_manifest(&version_dir) else {
             continue;
         };
+        let has_ui = manifest.ui.is_some();
         let Some(tray) = manifest.tray else {
             continue;
         };
-        let Some((items, default)) = menu(&tray, &found.id) else {
+        let Some((items, default)) = menu(&tray, &found.id, has_ui) else {
             eprintln!("svc ui: tray for {} is not renderable; skipped", found.id);
             continue;
         };
@@ -128,7 +131,7 @@ pub(crate) fn tray_plugins(config: &Config) -> Vec<TrayPlugin> {
 /// Project one manifest tray entry into menu items. `None` means the entry is
 /// malformed (install rejects it); the client skips the icon instead of
 /// showing a menu half of whose entries do nothing.
-fn menu(tray: &Tray, id: &str) -> Option<(Vec<Item>, DefaultAction)> {
+fn menu(tray: &Tray, id: &str, has_ui: bool) -> Option<(Vec<Item>, DefaultAction)> {
     if tray.name.trim().is_empty() {
         return None;
     }
@@ -172,12 +175,11 @@ fn menu(tray: &Tray, id: &str) -> Option<(Vec<Item>, DefaultAction)> {
     }
     let default = match &tray.default {
         Some(default) => DefaultAction::Item(items.iter().position(|item| &item.id == default)?),
-        None => DefaultAction::Item(
-            items
-                .iter()
-                .position(|item| matches!(&item.delivery, Delivery::Open))
-                .unwrap_or(0),
-        ),
+        // No default: a double-click opens the plugin's own window (web/gui
+        // plugins). A plugin without a UI has nothing to open, so it falls
+        // back to the first item.
+        None if has_ui => DefaultAction::Open,
+        None => DefaultAction::Item(0),
     };
     Some((items, default))
 }
@@ -188,11 +190,15 @@ mod tests {
     use crate::platform::test_support::TempDir;
 
     fn install(root: &std::path::Path, id: &str, tray: serde_json::Value) {
+        install_with_ui(root, id, tray, false);
+    }
+
+    fn install_with_ui(root: &std::path::Path, id: &str, tray: serde_json::Value, ui: bool) {
         let directory = root.join("data").join("plugins").join(id);
         let version = directory.join("1.0.0");
         std::fs::create_dir_all(&version).expect("version dir");
         std::fs::write(directory.join("current"), "1.0.0").expect("current");
-        let manifest = serde_json::json!({
+        let mut manifest = serde_json::json!({
             "schema": 1,
             "id": id,
             "name": id,
@@ -208,6 +214,12 @@ mod tests {
             ],
             "tray": tray
         });
+        if ui {
+            manifest["ui"] = serde_json::json!({"type": "web", "entry": "index.html"});
+            manifest["files"] = serde_json::json!([
+                {"path": "payload/web/index.html", "size": 3, "sha256": "00", "mode": 420}
+            ]);
+        }
         std::fs::write(
             version.join("manifest.json"),
             serde_json::to_vec(&manifest).expect("manifest"),
@@ -221,8 +233,12 @@ mod tests {
     }
 
     fn only_plugin(tray: serde_json::Value) -> TrayPlugin {
+        only_plugin_with_ui(tray, false)
+    }
+
+    fn only_plugin_with_ui(tray: serde_json::Value, ui: bool) -> TrayPlugin {
         let temp = TempDir::with_prefix("svcd-tray");
-        install(temp.path(), "demo", tray);
+        install_with_ui(temp.path(), "demo", tray, ui);
         let mut plugins = tray_plugins(&config(temp.path()));
         assert_eq!(plugins.len(), 1, "one tray plugin");
         plugins.remove(0)
@@ -365,24 +381,40 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_default_prefers_the_open_item_then_the_first() {
-        let with_open = only_plugin(serde_json::json!({
-            "name": "Demo",
-            "items": [
-                {"id": "go", "label": "Go", "call": "mode"},
-                {"id": "panel", "label": "面板", "action": "open"}
-            ]
-        }));
-        assert_eq!(with_open.default, DefaultAction::Item(1));
+    fn a_missing_default_opens_the_ui_and_falls_back_to_the_first_item() {
+        let with_ui = only_plugin_with_ui(
+            serde_json::json!({
+                "name": "Demo",
+                "items": [
+                    {"id": "go", "label": "Go", "call": "mode"},
+                    {"id": "quit", "label": "退出", "action": "stop"}
+                ]
+            }),
+            true,
+        );
+        assert_eq!(with_ui.default, DefaultAction::Open);
 
-        let without_open = only_plugin(serde_json::json!({
+        let explicit = only_plugin_with_ui(
+            serde_json::json!({
+                "name": "Demo",
+                "default": "go",
+                "items": [
+                    {"id": "go", "label": "Go", "call": "mode"},
+                    {"id": "quit", "label": "退出", "action": "stop"}
+                ]
+            }),
+            true,
+        );
+        assert_eq!(explicit.default, DefaultAction::Item(0));
+
+        let without_ui = only_plugin(serde_json::json!({
             "name": "Demo",
             "items": [
                 {"id": "go", "label": "Go", "call": "mode"},
                 {"id": "quit", "label": "退出", "action": "stop"}
             ]
         }));
-        assert_eq!(without_open.default, DefaultAction::Item(0));
+        assert_eq!(without_ui.default, DefaultAction::Item(0));
     }
 
     #[test]
