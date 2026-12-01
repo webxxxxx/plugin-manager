@@ -1930,6 +1930,25 @@ const CHECKS = [
     },
   },
   {
+    id: "detail-close-actually-removes-the-dialog",
+    run(page) {
+      const close = functionBody(page, "closeDetail");
+      if (!close.includes("modal.remove();")) {
+        throw new Error("closeDetail must remove the dialog, not call itself");
+      }
+      if (close.includes("closeDetail();")) {
+        throw new Error("closeDetail recurses: the X would throw and the dialog would stay open");
+      }
+      return "the detail close button removes the dialog";
+    },
+    mutate(page) {
+      return page.replace(
+        "  function closeDetail() {\n    if (DETAIL_MODAL === modal) DETAIL_MODAL = null;\n    modal.remove();",
+        "  function closeDetail() {\n    if (DETAIL_MODAL === modal) DETAIL_MODAL = null;\n    closeDetail();",
+      );
+    },
+  },
+  {
     id: "one-detail-dialog-at-a-time",
     run(page) {
       const detail = functionBody(page, "openCatalogDetail");

@@ -2716,7 +2716,7 @@ function openCatalogDetail(row, variant, subject) {
   DETAIL_MODAL = modal;
   function closeDetail() {
     if (DETAIL_MODAL === modal) DETAIL_MODAL = null;
-    closeDetail();
+    modal.remove();
   }
   modal.className = 'modal';
   const panel = document.createElement('div');
