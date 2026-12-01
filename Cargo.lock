@@ -2371,6 +2371,7 @@ dependencies = [
  "ed25519-dalek",
  "flate2",
  "getrandom",
+ "gtk",
  "ico",
  "libc",
  "mslnk",

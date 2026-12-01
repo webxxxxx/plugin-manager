@@ -43,6 +43,8 @@ pub(crate) fn build_main(
     let window = window_builder
         .build(target)
         .map_err(|error| format!("cannot create the main window: {error}"))?;
+    #[cfg(all(unix, not(target_os = "macos")))]
+    super::taskbar::apply_linux(&window, super::taskbar::LINUX_APP_CLASS);
     let ipc = {
         let proxy = proxy.clone();
         move |request: wry::http::Request<String>| {

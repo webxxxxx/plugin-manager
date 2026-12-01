@@ -1,14 +1,52 @@
 //! Per-window taskbar identity for plugin windows.
 //!
-//! Every plugin UI is created by the same `svc.exe` process. Without an
-//! explicit AppUserModelID Windows puts those windows in one taskbar group and
-//! the group borrows the process icon. Each plugin window therefore gets its
-//! own AUMID, display name, relaunch command and icon before it is shown; the
-//! shell then treats it as the plugin's own application for grouping, Alt+Tab
+//! Every plugin UI is created by the same `svc.exe` process. Windows decides
+//! grouping by AppUserModelID: without one, all plugin windows fall into one
+//! taskbar group that borrows the process icon. Linux decides it by
+//! `WM_CLASS`: every window of one `GtkApplication` shares the process class.
+//! Each plugin window therefore gets its own identity before it is shown, so
+//! the shell treats it as the plugin's own application for grouping, Alt+Tab
 //! and pinning.
 //!
-//! This is a Windows shell concept: other platforms keep one window per plugin
-//! and need no equivalent call.
+//! On Windows that identity is the AUMID plus display name, relaunch command
+//! and icon. On Linux it is a per-plugin class; the matching `.desktop` entry
+//! declares the same value as `StartupWMClass` (see `shortcut::format`). The
+//! class is only consulted by X11; Wayland derives the app id from the
+//! `GtkApplication`, so a Wayland compositor may still group the windows.
+
+/// The main window's `WM_CLASS`; its `.desktop` entry declares the same value
+/// as `StartupWMClass`.
+pub(crate) const LINUX_APP_CLASS: &str = "svcd";
+
+/// A plugin window's class. Stable per plugin id, so relaunches keep the same
+/// taskbar group and the same `.desktop` match.
+pub(crate) fn linux_class(id: &str) -> String {
+    format!("svcd-plugin-{id}")
+}
+
+/// Give a window its own X11 class before it is shown. Best effort: Wayland
+/// derives the app id from the process, so this is an X11 identity and a no-op
+/// under a Wayland compositor.
+#[cfg(all(unix, not(target_os = "macos")))]
+pub(crate) fn apply_linux(window: &tao::window::Window, class: &str) {
+    use gtk::glib::object::ObjectType;
+    use tao::platform::unix::WindowExtUnix;
+
+    let Ok(class) = std::ffi::CString::new(class) else {
+        return;
+    };
+    let gtk_window = window.gtk_window();
+    // SAFETY: `gtk_window` is the live GTK window tao owns for this `Window`;
+    // both strings are NUL-terminated and outlive the call; the call only sets
+    // X11 metadata before the window is mapped.
+    unsafe {
+        gtk::ffi::gtk_window_set_wmclass(
+            gtk_window.as_ptr() as *mut gtk::ffi::GtkWindow,
+            class.as_ptr(),
+            class.as_ptr(),
+        );
+    }
+}
 
 #[cfg(windows)]
 pub(crate) use imp::{apply_main, apply_plugin};
@@ -446,5 +484,17 @@ mod imp {
                 Some("svcd.plugin.plugin-store")
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_plugin_window_gets_its_own_linux_class() {
+        assert_eq!(linux_class("meow"), "svcd-plugin-meow");
+        assert_ne!(linux_class("meow"), linux_class("plugin-store"));
+        assert_eq!(LINUX_APP_CLASS, "svcd");
     }
 }

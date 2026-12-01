@@ -31,7 +31,7 @@ mod relaunch;
 mod shell;
 mod shortcut;
 mod status;
-#[cfg(windows)]
+#[cfg(any(windows, unix))]
 mod taskbar;
 mod tray;
 mod traycmd;

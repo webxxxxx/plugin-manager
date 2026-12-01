@@ -20,7 +20,7 @@ http = []
 # deliberately not in `default`: only desktop packages opt in, so an embedded
 # build never resolves wry/tao/tray-icon. `gui` implies `http` because the
 # shell loads the daemon-served page.
-gui = ["http", "dep:wry", "dep:tao", "dep:tray-icon", "dep:dirs", "dep:mslnk", "dep:png", "dep:ico", "dep:resvg"]
+gui = ["http", "dep:wry", "dep:tao", "dep:tray-icon", "dep:dirs", "dep:mslnk", "dep:png", "dep:ico", "dep:resvg", "dep:gtk"]
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
@@ -54,6 +54,11 @@ flate2 = { version = "1", default-features = false, features = ["rust_backend"] 
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+# Per-window `WM_CLASS` for the daemon-managed windows; tao already links GTK,
+# so this only exposes the FFI the taskbar identity needs.
+gtk = { version = "0.19", optional = true }
 
 [target.'cfg(windows)'.dependencies]
 # Writes the Windows `.lnk` container; pure Rust and Windows-only, so the

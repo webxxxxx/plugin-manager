@@ -60,6 +60,20 @@ fn desktop_entry(target: &Target, exe: &Path, icon: Option<&Path>) -> String {
             format!("X-Svcd-Plugin-Id={}", quote_exec(&target.id)),
         )
     };
+    // The dock matches a window to this entry by class; the window side sets
+    // WM_CLASS to the same value (see `taskbar::apply_linux`). Without it every
+    // plugin window is folded into the one `svcd` group.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let startup = format!(
+        "StartupWMClass={}\n",
+        if target.app {
+            crate::desktop::taskbar::LINUX_APP_CLASS.to_string()
+        } else {
+            crate::desktop::taskbar::linux_class(&target.id)
+        }
+    );
+    #[cfg(not(all(unix, not(target_os = "macos"))))]
+    let startup = String::new();
     format!(
         "[Desktop Entry]\n\
          Type=Application\n\
@@ -68,12 +82,13 @@ fn desktop_entry(target: &Target, exe: &Path, icon: Option<&Path>) -> String {
          Comment=Open {name} in svcd\n\
          Exec={exe} {exec}\n\
          {icon}Terminal=false\n\
-         Categories=Utility;\n\
+         {startup}Categories=Utility;\n\
          StartupNotify=false\n\
          {marker}\n",
         name = parse_desktop_name(&target.name),
         exe = quote_exec(&exe.to_string_lossy()),
         exec = exec,
+        startup = startup,
         marker = marker,
     )
 }
@@ -380,6 +395,17 @@ mod tests {
             "an Icon value must be the bare path, not a path plus an escape: {entry}"
         );
         assert!(entry.contains("Terminal=false"));
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn the_linux_entry_declares_the_window_class() {
+        let plugin = desktop_entry(&target("演示", "demo"), Path::new("/opt/svcd/svc"), None);
+        assert!(plugin
+            .lines()
+            .any(|line| line == "StartupWMClass=svcd-plugin-demo"));
+        let app = desktop_entry(&app_target(), Path::new("/opt/svcd/svc"), None);
+        assert!(app.lines().any(|line| line == "StartupWMClass=svcd"));
     }
 
     #[test]
