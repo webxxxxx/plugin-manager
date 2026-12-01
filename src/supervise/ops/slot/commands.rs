@@ -103,6 +103,11 @@ fn plugin_child_env(command: &mut Command, plugin_dir: &Path, paths: &Paths) {
         .env("SVCD_PLUGIN_DIR", plugin_dir)
         .env("SVCD_LOG_DIR", &paths.logs_dir)
         .env("SVCD_TEMP_DIR", &paths.temp_dir);
+    // The daemon can outlive the directory it was started from (an unpacked
+    // release tree removed after install). Every child would inherit that dead
+    // cwd and each `sh` would print `getcwd() failed`. The plugin root is
+    // stable for the life of the install; give the child that instead.
+    command.current_dir(plugin_dir);
 }
 
 /// A script payload is not executable on its own in every layout: the manifest

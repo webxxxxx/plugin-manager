@@ -117,4 +117,9 @@ fn a_plugin_child_learns_only_where_to_put_its_files() {
     );
     assert_eq!(env["SVCD_LOG_DIR"], paths.logs_dir.to_string_lossy());
     assert_eq!(env["SVCD_TEMP_DIR"], paths.temp_dir.to_string_lossy());
+    assert_eq!(
+        command.get_current_dir(),
+        Some(plugin_dir),
+        "a plugin child must not inherit a daemon cwd that may have been deleted"
+    );
 }
