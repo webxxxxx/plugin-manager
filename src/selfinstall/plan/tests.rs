@@ -363,6 +363,31 @@ fn scm_plan_uses_the_service_control_manager_commands() {
         }
         _ => unreachable!("matched run"),
     }
+    let sdset = find_run(&plan, &["sc", "sdset"]).expect("sc sdset");
+    match sdset {
+        Op::Run { argv, .. } => {
+            assert!(argv[3].contains("RPWP;;;IU"), "{argv:?}");
+        }
+        _ => unreachable!("matched run"),
+    }
+    let stop = find_run(&plan, &["sc", "stop"]).expect("sc stop");
+    match stop {
+        Op::Run { allow_codes, .. } => {
+            assert_eq!(allow_codes.as_deref(), Some(&[0, 1051, 1060, 1062][..]));
+        }
+        _ => unreachable!("matched run"),
+    }
+    let start_index = plan
+        .ops
+        .iter()
+        .position(|op| matches!(op, Op::Run { argv, .. } if argv == &["sc", "start", SCM_NAME]))
+        .expect("sc start");
+    let stop_index = plan
+        .ops
+        .iter()
+        .position(|op| matches!(op, Op::Run { argv, .. } if argv == &["sc", "stop", SCM_NAME]))
+        .expect("sc stop");
+    assert!(stop_index < start_index, "restart order");
     assert!(find_run(&plan, &["sc", "config"]).is_some());
     assert!(has_run(&plan, &["sc", "start", SCM_NAME]));
 

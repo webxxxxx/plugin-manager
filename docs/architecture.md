@@ -292,7 +292,7 @@ src/
     storage/  meta.rs  path.rs  upload.rs  part.rs  gc.rs    内容寻址存储（原 blob）
 
   selfinstall/                特例：宿主领域（注册服务、PATH、卸载器）
-    mod.rs  plan.rs  execute.rs  service_win.rs
+    mod.rs  plan.rs  plan/scm.rs  execute.rs  service_win.rs
     upgrade.rs               检查更新、下载/校验/解包（#264）；CLI 与 /api/v1/upgrade 共用
     upgrade/swap.rs          归档里的四个名字装进安装目录 + Windows 自替换与其 .old 残留（#440）
 ```

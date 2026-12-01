@@ -28,3 +28,8 @@ Accepted（2026-12-02），落地 #455；修订 ADR-0017 的访问模型。
 - 任何本地登录用户都能查询、启停服务、调用插件能力；停服务是本地 DoS 面，能力调用以 daemon 身份执行。Admin 档不受影响。
 - 远程仍不可用：Windows 命名管道需要网络登录（`Users` 不含网络登录），Unix 只在本机。
 - 安全边界从“svcd 组”变成“本地交互用户”；部署方若要收紧，仍可把 `Users` 从 DACL 去掉并继续用组（需要改代码/策略）。
+
+## 修订（2026-12-02, #457）
+
+- 服务的 SD（安装时 `sc sdset`）给 Interactive Users 增加 `RPWP`：普通用户可以直接 `sc start/stop svcd`，否则服务被停之后只有管理员能再拉起，客户端 bootstrap 也会失败。SYSTEM/Administrators 全权、SU 只读不变。
+- 安装/升级在 `sc config/start` 之前先 `sc stop`（允许未运行）：只替换文件而不重启进程时，旧 daemon 会带着旧代码和旧管道 ACL 继续跑，本次权限变更要等下一次真正重启才生效。
