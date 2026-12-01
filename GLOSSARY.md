@@ -85,7 +85,7 @@ _Avoid_: 管理后台、商店页（商店是插件页，不是控制台）
 _Avoid_: 插件列表（列表是渲染结果）、本地缓存（缓存不是事实源）
 
 **托盘菜单（Tray menu）**:
-桌面客户端的托盘图标：svcd 自己的右键菜单固定「打开」「退出」；每个配置 manifest `tray` 的插件有自己的托盘图标，菜单是一组**一级菜单项**。每项恰好一种投递：`call`（能力调用，经控制通道以 `tools/call` 送进运行中的插件进程；服务没跑时默认先 `tools/call "<id>.start"`）、`action`（客户端内置的 `open` / `stop`）、`command`（旧的 shell 行，逃生口）。同 `group` 的项是单选组，客户端记住每组最后一次**成功**的选择，重开菜单保持选中；`checked` 只是初始提示。声明 `tray.state` 时，客户端还会读插件回报的 `{"checked": {"<group>": "<item>"}}`（启动、动作成功后、每 30 秒）覆盖本地记忆，读不到就保持原样。`default` 指定双击执行的项；没有 `default` 时，有 `ui` 的插件双击打开主界面，没有 `ui` 则执行第一项；没有 `items` 的旧条目仍是单条 `command` + `default` shell 行。见 [ADR-0040](docs/adr/0040-tray-items-are-capability-calls.md)。
+桌面客户端的托盘图标：svcd 自己的右键菜单固定「打开」「退出」；每个配置 manifest `tray` 的插件有自己的托盘图标，菜单是一组**一级菜单项**。每项恰好一种投递：`call`（能力调用，经控制通道以 `tools/call` 送进运行中的插件进程；服务没跑时默认先 `tools/call "<id>.start"`）、`action`（客户端内置的 `open` / `stop`）、`command`（旧的 shell 行，逃生口）。同 `group` 的项是单选组，客户端记住每组最后一次**成功**的选择，重开菜单保持选中；`checked` 只是初始提示。声明 `tray.state` 时，客户端还会读插件回报的 `{"checked": {"<group>": "<item>"}}`（启动、动作成功后、每 30 秒）覆盖本地记忆，读不到就保持原样；插件页改完状态可以发一条 `{"type":"tray.state"}` IPC 让宿主立刻刷新，不必等轮询。`default` 指定双击执行的项；没有 `default` 时，有 `ui` 的插件双击打开主界面，没有 `ui` 则执行第一项；没有 `items` 的旧条目仍是单条 `command` + `default` shell 行。见 [ADR-0040](docs/adr/0040-tray-items-are-capability-calls.md)。
 _Avoid_: 插件自建托盘、系统通知区 API
 
 **关窗行为（Close action）**:

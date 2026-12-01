@@ -43,6 +43,9 @@ pub(crate) enum UserEvent {
         plugin: String,
         checked: Vec<(String, String)>,
     },
+    /// A plugin page changed state the tray mirrors: refresh that plugin's
+    /// `tray.state` now (#453).
+    TrayRefresh(String),
     /// Time to refresh every tray plugin that declares `tray.state`.
     TrayTick,
 }

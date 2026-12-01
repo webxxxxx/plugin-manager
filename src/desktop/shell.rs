@@ -259,6 +259,7 @@ pub(crate) fn run(
                 shell.tray_state(&plugin, &checked)
             }
             Event::UserEvent(UserEvent::TrayTick) => shell.refresh_tray_state(None),
+            Event::UserEvent(UserEvent::TrayRefresh(id)) => shell.refresh_tray_state(Some(&id)),
             Event::LoopDestroyed => {
                 shell.cleanup();
                 return;
@@ -496,7 +497,7 @@ impl Shell {
             // which `.desktop` icon) this window gets.
             super::taskbar::apply_linux(&window, &super::taskbar::linux_class(&target_id.id));
         }
-        let webview = build_plugin_webview(url, self.proxy.clone(), &window)?;
+        let webview = build_plugin_webview(url, &target_id.id, self.proxy.clone(), &window)?;
         foreground::bring_to_front(&window);
         let window_id = window.id();
         self.window_plugins.insert(window_id, target_id.id.clone());
