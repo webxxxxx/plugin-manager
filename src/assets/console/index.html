@@ -1741,16 +1741,16 @@ async function ensureStoreRunning() {
   return ensureStarted(STORE);
 }
 
-async function storeToken() {
-  if (STORE_TOKEN) return STORE_TOKEN;
+async function storeToken(fresh) {
+  if (STORE_TOKEN && fresh !== true) return STORE_TOKEN;
   if (!STORE) throw new Error('插件商店未安装');
   const body = await api('/api/v1/plugins/' + encodeURIComponent(STORE.id) + '/ui-token', { method: 'POST' });
   STORE_TOKEN = body.url;
   return STORE_TOKEN;
 }
 
-async function storeRpc(tool, args) {
-  const base = await storeToken();
+async function storeRpc(tool, args, retried) {
+  const base = await storeToken(retried === true);
   const path = (base.charAt(base.length - 1) === '/' ? base : base + '/') + 'rpc';
   const response = await fetch(path, {
     method: 'POST',
@@ -1758,9 +1758,15 @@ async function storeRpc(tool, args) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ jsonrpc: '2.0', id: Date.now(), method: 'tools/call', params: { name: tool, arguments: args } })
   });
+  // The daemon keeps plugin-UI tokens in its own map, so a restart (deploy,
+  // upgrade) or an evicted entry kills the token while the console session
+  // behind it is still valid. Asking for the password cannot fix that, and the
+  // cached token would keep failing after the login: mint a fresh one and retry
+  // once instead, which is what reloading the page used to do by hand (#446).
   if (response.status === 401) {
-    sessionExpired();
-    throw new Error('需要登录');
+    if (retried === true) throw new Error('插件商店不认这次页面令牌');
+    STORE_TOKEN = null;
+    return storeRpc(tool, args, true);
   }
   if (!response.ok) throw new Error('插件商店返回 HTTP ' + response.status);
   const message = await response.json();

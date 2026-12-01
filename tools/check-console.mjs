@@ -1182,6 +1182,73 @@ const CHECKS = [
     },
   },
   {
+    id: "store-token-recovers",
+    async run(page) {
+      const make = makeStoreRpc(page);
+      const calls = { mint: 0, rpc: 0, expired: 0 };
+      const api = async function () {
+        calls.mint += 1;
+        return { url: "/plugin-ui/plugin-store/token-" + calls.mint + "/" };
+      };
+      const sessionExpired = function () {
+        calls.expired += 1;
+      };
+      let stale = true;
+      const replies = function () {
+        calls.rpc += 1;
+        if (stale) {
+          stale = false;
+          return Promise.resolve({ status: 401, ok: false });
+        }
+        return Promise.resolve({
+          status: 200,
+          ok: true,
+          json: async function () {
+            return { result: { content: [{ text: '{"items":[]}' }] } };
+          },
+        });
+      };
+      const store = make(api, sessionExpired, replies, { id: "plugin-store", state: "running" }, null);
+      const first = await store.rpc("search", {});
+      if (calls.expired !== 0) {
+        throw new Error("a dead plugin token must not expire the console session");
+      }
+      if (calls.rpc !== 2 || calls.mint !== 2) {
+        throw new Error("the 401 must mint a fresh token and retry once (mints " + calls.mint + ", calls " + calls.rpc + ")");
+      }
+      if (!first || !Array.isArray(first.items)) {
+        throw new Error("the retried rpc must return the store payload");
+      }
+      await store.rpc("search", {});
+      if (calls.mint !== 2) {
+        throw new Error("the token minted by the retry must be reused");
+      }
+      const dead = make(api, sessionExpired, function () {
+        calls.rpc += 1;
+        return Promise.resolve({ status: 401, ok: false });
+      }, { id: "plugin-store", state: "running" }, null);
+      let message = "";
+      try {
+        await dead.rpc("search", {});
+      } catch (error) {
+        message = String(error.message);
+      }
+      if (!message.includes("页面令牌")) {
+        throw new Error("a token that stays rejected must surface as a plugin error, got: " + message);
+      }
+      if (calls.expired !== 0) {
+        throw new Error("a rejected plugin token must never bounce the user to the login screen");
+      }
+      return "a dead plugin token re-mints and retries instead of expiring the console session";
+    },
+    mutate(page) {
+      return page.replace(
+        "    return storeRpc(tool, args, true);",
+        "    sessionExpired();\n    throw new Error('需要登录');",
+      );
+    },
+  },
+  {
     id: "catalog-update-join",
     run(page) {
       const updates = functionBody(page, "computeUpdates");
@@ -2064,3 +2131,22 @@ if (failures.length > 0) {
   process.exit(1);
 }
 console.log("console: ok (" + CHECKS.length + " checks)");
+
+// storeRpc/storeToken read the page's module-level STORE/STORE_TOKEN, so the
+// factory hands them in as parameters: the retry's re-mint writes the closure
+// variable and the next call reads it back, exactly like the page does.
+function makeStoreRpc(page) {
+  const factory = new Function(
+    "api",
+    "sessionExpired",
+    "fetch",
+    "STORE",
+    "STORE_TOKEN",
+    "async function storeToken(fresh) {" + functionBody(page, "storeToken") + "}\n" +
+      "async function storeRpc(tool, args, retried) {" + functionBody(page, "storeRpc") + "}\n" +
+      "return { rpc: storeRpc, token: function () { return STORE_TOKEN; } };",
+  );
+  return function (api, sessionExpired, fetch, STORE, STORE_TOKEN) {
+    return factory(api, sessionExpired, fetch, STORE, STORE_TOKEN);
+  };
+}
