@@ -1909,6 +1909,34 @@ const CHECKS = [
     },
   },
   {
+    id: "changelog-failure-is-one-sentence",
+    run(page) {
+      const changelog = functionBody(page, "catalogChangelog");
+      if (changelog.includes("'更新日志加载失败：' + error.message")) {
+        throw new Error("the dialog must not print the mirror chain");
+      }
+      if (!changelog.includes("console.warn('更新日志加载失败：' + (error")) {
+        throw new Error("the raw failure belongs in the console, not the dialog");
+      }
+      if (!changelog.includes("body.replaceChildren(failedNote());")) {
+        throw new Error("a failed changelog must land on the shared retry row");
+      }
+      const helper = functionBody(page, "failedNote");
+      for (const needle of ["更新日志加载失败，请稍后再试", "button('重试'", "state = 'idle'", "load();"]) {
+        if (!helper.includes(needle)) {
+          throw new Error("the failed row needs a sentence and a retry: " + needle);
+        }
+      }
+      return "a failed changelog says one sentence and offers a retry";
+    },
+    mutate(page) {
+      return page.replace(
+        "      body.replaceChildren(failedNote());",
+        "      body.replaceChildren(note('更新日志加载失败：' + error.message));",
+      );
+    },
+  },
+  {
     id: "store-calls-are-bounded",
     run(page) {
       const rpc = functionBody(page, "storeRpc");

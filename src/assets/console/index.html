@@ -2644,6 +2644,19 @@ function catalogChangelog(name) {
     node.textContent = message;
     return node;
   }
+  function failedNote() {
+    const row = document.createElement('div');
+    row.className = 'catalog-more-error';
+    const label = document.createElement('span');
+    label.textContent = '更新日志加载失败，请稍后再试';
+    // One line on purpose: the README row's retry owns the two-line form,
+    // and a mutation target that matches both would test neither.
+    row.append(label, button('重试', 'ghost', function () {
+      state = 'idle'; load();
+    }));
+    return row;
+  }
+
   function load() {
     state = 'loading';
     const status = document.createElement('div');
@@ -2691,7 +2704,10 @@ function catalogChangelog(name) {
     }).catch(function (error) {
       if (!changelogSection.isConnected) return;
       state = 'failed';
-      body.replaceChildren(note('更新日志加载失败：' + error.message));
+      // The mirror chain produces a page of DNS/status chatter; the dialog
+      // gets one sentence and the console keeps the detail for debugging.
+      console.warn('更新日志加载失败：' + (error && error.message ? error.message : error));
+      body.replaceChildren(failedNote());
     });
   }
   toggle.onclick = function () {
