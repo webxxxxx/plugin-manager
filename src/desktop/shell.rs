@@ -459,11 +459,11 @@ impl Shell {
             .with_title(&target_id.name)
             .with_inner_size(LogicalSize::new(1120.0, 760.0))
             .with_min_inner_size(LogicalSize::new(720.0, 480.0));
-        #[cfg(windows)]
+        #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
         {
-            // The Windows taskbar identity must be in place before the window
-            // is first shown; otherwise the shell may already have grouped it
-            // with the previous plugin window.
+            // The taskbar identity must be in place before the window is first
+            // shown; otherwise the shell may already have grouped it with the
+            // previous plugin window.
             builder = builder.with_visible(false);
         }
         let icon = super::assets::window_icon(&self.config, &target_id.id)
@@ -487,6 +487,12 @@ impl Shell {
                 program.as_deref(),
                 icon.as_deref(),
             );
+        }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            // The class, not the webview, decides which taskbar group (and
+            // which `.desktop` icon) this window gets.
+            super::taskbar::apply_linux(&window, &super::taskbar::linux_class(&target_id.id));
         }
         let webview = build_plugin_webview(url, self.proxy.clone(), &window)?;
         foreground::bring_to_front(&window);
