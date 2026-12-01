@@ -425,9 +425,11 @@
     th, td { padding-left:18px; padding-right:18px; }
     th:first-child, td:first-child { padding-left:18px; }
     th:last-child, td:last-child { padding-right:18px; }
-    .page-head { flex-wrap:wrap; }
+    .page-head { flex-wrap:nowrap; }
     .brand-text { flex:1 1 0; }
-    .head-actions { width:100%; }
+    /* Keep the actions on the title row, pinned right, the way they sit on a
+       desktop header (#434). The text column takes what is left and wraps. */
+    .head-actions { margin-left:auto; }
   }
   @media (max-width:760px) {
     .wrap { padding:12px; }
