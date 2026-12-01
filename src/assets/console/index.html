@@ -191,7 +191,10 @@
   .plugin-mark-button:not(:disabled):hover .plugin-mark { box-shadow:0 0 0 3px rgba(47,111,237,.16); }
   .plugin-mark-button:disabled { opacity:1; cursor:default; }
   .plugin-mark-button:active:not(:disabled) { transform:none; }
-  .plugin-icon { object-fit:contain; background:#fff; padding:4px; border:1px solid var(--line); box-shadow:none; }
+  /* The same 34px tile the store list uses (#433): page-tinted background,
+     1px border, 9px radius and no inner padding, so an icon sits at the same
+     weight on both pages. */
+  .plugin-icon { object-fit:contain; background:var(--bg); padding:0; border:1px solid var(--line); border-radius:9px; box-shadow:none; }
   .plugin-main { min-width:0; }
   .plugin-name { font-size:13.5px; font-weight:600; line-height:1.35; }
   .plugin-name-link { display:block; width:auto; height:auto; padding:0; border:0; background:transparent; color:inherit; text-align:left; white-space:normal; }
@@ -638,7 +641,11 @@ function closeMore() {
 }
 
 const PLUGIN_EXPAND_ICON = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3H3v5"/><path d="M16 3h5v5"/><path d="M21 16v5h-5"/><path d="M3 16v5h5"/></svg>';
-const DEFAULT_PLUGIN_ICON = '/assets/default.svg';
+// The store's default icons (#433): the window illustration for a plugin with
+// a UI, the terminal one for a headless plugin. A missing image still falls
+// back to the plugin's first letter, never to a blank tile.
+const DEFAULT_UI_ICON = '/assets/default.svg';
+const DEFAULT_HEADLESS_ICON = '/assets/default-headless.svg';
 const PLUGIN_COLLAPSE_ICON = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8h5V3"/><path d="M21 8h-5V3"/><path d="M16 21v-5h5"/><path d="M8 21v-5H3"/></svg>';
 const PLUGIN_CLOSE_ICON = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12"/><path d="M18 6L6 18"/></svg>';
 // Only one plugin window exists at a time; this lets a second open close the
@@ -895,7 +902,7 @@ function openAppWindow(plugin, options) {
   head.className = 'plugin-window-head';
   const icon = document.createElement('img');
   icon.className = 'plugin-window-icon';
-  icon.src = plugin.icon || DEFAULT_PLUGIN_ICON;
+  icon.src = plugin.icon || DEFAULT_UI_ICON;
   icon.alt = '';
   head.appendChild(icon);
 
@@ -1133,6 +1140,14 @@ const MARK_COLORS = [
   ['#e8f6f8', '#146b7b'],
 ];
 
+// One rule for every icon in the console, matching the store list (#433): the
+// plugin's own icon when it has one, otherwise the UI or headless default from
+// the catalog's `has_ui`. An installed plugin uses the host's `hasUI`.
+function defaultPluginIcon(plugin) {
+  const hasUI = plugin && (plugin.has_ui === true || plugin.hasUI === true);
+  return hasUI ? DEFAULT_UI_ICON : DEFAULT_HEADLESS_ICON;
+}
+
 const STATE_TEXT = {
   running: '运行中', starting: '启动中', stopping: '停止中',
   stopped: '已停止', backoff: '退避重试', failed: '失败'
@@ -1323,13 +1338,15 @@ function renderInstalled(plugins) {
     tile.setAttribute('aria-label', target.label);
     if (target.entry) tile.setAttribute('aria-haspopup', 'dialog');
     tile.onclick = function () { openPluginEntry(plugin); };
-    // The package's own icon when it ships one; the console's default page
-    // mark otherwise. The letter stays as the broken-image fallback.
+    // The package's own icon when it ships one; otherwise the same default the
+    // store list picks for this plugin. The letter is only the broken-image
+    // last resort.
     const icon = document.createElement('img');
     icon.className = 'plugin-mark plugin-icon';
-    icon.src = plugin.icon || DEFAULT_PLUGIN_ICON;
+    icon.src = plugin.icon || defaultPluginIcon(plugin);
     icon.alt = '';
     icon.loading = 'lazy';
+    icon.referrerPolicy = 'no-referrer';
     icon.onerror = function () { icon.replaceWith(mark); };
     tile.appendChild(icon);
     cell.appendChild(tile);
@@ -1516,7 +1533,7 @@ function availableRows(plugins) {
   return rows;
 }
 
-function markNode(id, name, iconUrl) {
+function markNode(id, name, iconUrl, entry) {
   const mark = document.createElement('div');
   mark.className = 'plugin-mark';
   mark.textContent = (name || id || '?').trim().slice(0, 1).toUpperCase();
@@ -1525,12 +1542,15 @@ function markNode(id, name, iconUrl) {
   const color = MARK_COLORS[hash % MARK_COLORS.length];
   mark.style.setProperty('--mark-bg', color[0]);
   mark.style.setProperty('--mark-ink', color[1]);
-  if (!iconUrl) return mark;
+  // Same source order as the store list (#433): the catalog's own icon, then
+  // the UI/headless default. The tinted letter only stands in when the image
+  // itself fails.
   const image = document.createElement('img');
   image.className = 'plugin-mark plugin-icon';
-  image.src = iconUrl;
+  image.src = iconUrl || defaultPluginIcon(entry);
   image.alt = '';
   image.loading = 'lazy';
+  image.referrerPolicy = 'no-referrer';
   image.onerror = function () { image.replaceWith(mark); };
   return image;
 }
@@ -1569,7 +1589,7 @@ function renderAvailable(plugins) {
     const name = document.createElement('td');
     const cell = document.createElement('div');
     cell.className = 'plugin-cell';
-    cell.appendChild(markNode(id, display, variant.icon_url));
+    cell.appendChild(markNode(id, display, variant.icon_url, variant));
     const main = document.createElement('div');
     main.className = 'plugin-main';
     const strong = document.createElement('div');
