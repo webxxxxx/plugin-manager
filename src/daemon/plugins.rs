@@ -141,6 +141,12 @@ impl Daemon {
         let id = package.manifest.id().to_string();
         self.reject_core_service(&id, Some(&package.manifest.name))?;
 
+        // The package is in memory now: this is the one-shot copy the store
+        // downloaded into host temp, on the same volume as the plugin root by
+        // default. Keeping it across the space check asks for room for two
+        // copies and refuses an upgrade the upload path accepts (#432).
+        cleanup_temp_payload(&self.config.paths, Path::new(path));
+
         if self.host.is_running(&id) && strategy == Strategy::Replace {
             self.host.stop_service(&id, clock)?;
         }
