@@ -401,3 +401,61 @@ fn http_mcp_calls_the_plugin_management_tools() {
     );
     assert_eq!(refused["result"]["isError"], true, "{refused}");
 }
+
+/// `plugin bundle` is a manage-layer function, so the MCP tool packs the same
+/// artifact the CLI does; the result verifies with `svcd.verify` (#426).
+#[test]
+fn http_mcp_bundles_a_directory_into_a_signed_package() {
+    let (sandbox, address) = daemon_with_web_event_plugin_conf(79, "");
+    set_password(&sandbox, TEST_PASSWORD);
+
+    let key = SigningKey::from_bytes(&[79; 32]);
+    let key_path = sandbox.config.join("bundle.key");
+    fs::write(&key_path, pem_from_private(&key.to_bytes())).expect("key");
+
+    let source = sandbox.config.join("bundle-src");
+    let bin = source.join("payload").join("bin");
+    fs::create_dir_all(&bin).expect("bin");
+    fs::write(bin.join("tool"), b"#!/bin/sh\nexit 0\n").expect("payload");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(bin.join("tool"), fs::Permissions::from_mode(0o755)).expect("mode");
+    }
+
+    let out = sandbox.config.join("bundled.spk");
+    let bundled = mcp_call(
+        &address,
+        "svcd.bundle",
+        json!({
+            "dir": source.to_string_lossy().to_string(),
+            "out": out.to_string_lossy().to_string(),
+            "key": key_path.to_string_lossy().to_string(),
+            "id": "bundled",
+            "name": "bundled",
+            "version": "1.0.0",
+            "exec": "payload/bin/tool",
+            "desc": "bundle test"
+        }),
+    );
+    assert_eq!(bundled["result"]["isError"], false, "{bundled}");
+    assert!(out.is_file(), "the package must land on disk");
+
+    let verified = mcp_call(
+        &address,
+        "svcd.verify",
+        json!({"path": out.to_string_lossy().to_string()}),
+    );
+    let payload = tool_payload(&verified);
+    assert_eq!(payload["id"], "bundled", "{payload}");
+    assert_eq!(payload["version"], "1.0.0", "{payload}");
+    assert_eq!(payload["signature"]["trusted"], false, "{payload}");
+
+    // A relative directory is refused by the parser before anything is read.
+    let relative = mcp_call(
+        &address,
+        "svcd.bundle",
+        json!({"dir": "src", "out": out.to_string_lossy().to_string()}),
+    );
+    assert_eq!(relative["result"]["isError"], true, "{relative}");
+}

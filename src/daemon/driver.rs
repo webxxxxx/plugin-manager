@@ -252,6 +252,10 @@ impl Daemon {
                     Err(error) => problem_response(id, -32019, error),
                 }
             }
+            control::Command::Bundle(options) => match self.plugin_bundle(&options) {
+                Ok(value) => rpc::ok(id, value),
+                Err(error) => problem_response(id, -32018, error),
+            },
             control::Command::AuthPasswd { password } => match self.auth_passwd(&password) {
                 Ok(status) => rpc::ok(id, auth_json(&status)),
                 Err(error) => problem_response(id, -32008, error),

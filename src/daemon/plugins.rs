@@ -470,6 +470,18 @@ impl Daemon {
             .unwrap_or_else(|| path.display().to_string());
         Ok(package::verify_json(&file, &bytes, &inspection, &host))
     }
+
+    /// `plugin bundle`: pack a local directory into a signed `.spk`. The
+    /// manage-layer `bundle` already validates the key location and the
+    /// manifest inputs; this only projects the artifact.
+    pub(super) fn plugin_bundle(
+        &self,
+        options: &crate::manage::ops::bundle::Options,
+    ) -> Result<Value, ProblemError> {
+        let path = crate::manage::ops::bundle::bundle(options)?;
+        let bytes = fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
+        Ok(json!({ "path": path.to_string_lossy(), "bytes": bytes }))
+    }
 }
 
 /// Read a config candidate from disk with the same 1 MiB ceiling the writer

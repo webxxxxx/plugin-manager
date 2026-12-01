@@ -1482,6 +1482,23 @@ pub(crate) fn hex_sha256(bytes: &[u8]) -> String {
     out
 }
 
+pub(crate) fn pem_from_private(key: &[u8; 32]) -> Vec<u8> {
+    const PREFIX: [u8; 16] = [
+        0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04,
+        0x20,
+    ];
+    let mut der = PREFIX.to_vec();
+    der.extend_from_slice(key);
+    let body = BASE64.encode(der);
+    let mut pem = String::from("-----BEGIN PRIVATE KEY-----\n");
+    for chunk in body.as_bytes().chunks(48) {
+        pem.push_str(std::str::from_utf8(chunk).expect("base64"));
+        pem.push('\n');
+    }
+    pem.push_str("-----END PRIVATE KEY-----\n");
+    pem.into_bytes()
+}
+
 pub(crate) fn pem_from_public(key: &[u8; 32]) -> Vec<u8> {
     const PREFIX: [u8; 12] = [
         0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
