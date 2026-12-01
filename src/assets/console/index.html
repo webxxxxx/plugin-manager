@@ -2483,6 +2483,18 @@ function installedVariant(plugin, manifest) {
   };
 }
 
+// A click can beat the catalog fetch that decides whether the dialog gets the
+// store's README or a plain detailUrl link. Waiting for the in-flight load
+// keeps the first open complete; the loop is bounded so a blocked mirror still
+// opens the dialog with what the manifest has.
+async function waitForCatalog() {
+  for (let attempt = 0; attempt < 40; attempt += 1) {
+    if (CATALOG || CATALOG_ERROR || !STORE) return;
+    if (!CATALOG_LOADING) refreshCatalog();
+    await new Promise(function (resolve) { setTimeout(resolve, 120); });
+  }
+}
+
 // Everything the host knows about an installed plugin, for the detail dialog.
 // The manifest is the only source of author/license/homepage/size, and it is a
 // local file, so this is one cheap request; a failure still opens the dialog
@@ -2494,6 +2506,7 @@ async function openInstalledDetail(plugin) {
   } catch (error) {
     manifest = null;
   }
+  if (STORE && !CATALOG) await waitForCatalog();
   const entry = catalogEntryFor(plugin.id);
   if (entry) {
     // The store's row carries the README; the update is only an action when the

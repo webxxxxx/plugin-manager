@@ -1909,6 +1909,23 @@ const CHECKS = [
     },
   },
   {
+    id: "detail-waits-for-catalog",
+    run(page) {
+      const wait = functionBody(page, "waitForCatalog");
+      for (const needle of ["CATALOG || CATALOG_ERROR", "refreshCatalog();", "attempt < 40", "setTimeout(resolve, 120)"]) {
+        if (!wait.includes(needle)) throw new Error("the catalog wait is not bounded: " + needle);
+      }
+      const installed = functionBody(page, "openInstalledDetail");
+      if (!installed.includes("if (STORE && !CATALOG) await waitForCatalog();")) {
+        throw new Error("a click that beats the catalog load would fall back to a bare link");
+      }
+      return "opening an installed detail waits for the in-flight catalog";
+    },
+    mutate(page) {
+      return page.replace("  if (STORE && !CATALOG) await waitForCatalog();\n", "");
+    },
+  },
+  {
     id: "version-cell-opens-detail",
     run(page) {
       for (const render of ["renderInstalled", "renderAvailable"]) {
