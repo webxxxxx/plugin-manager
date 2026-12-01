@@ -1,6 +1,6 @@
 [package]
 name = "svcd"
-version = "0.1.60"
+version = "0.1.61"
 edition = "2021"
 description = "svcd core: service supervisor, registry and local CLI"
 
