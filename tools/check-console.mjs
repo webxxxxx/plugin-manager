@@ -1798,6 +1798,37 @@ const CHECKS = [
     },
   },
   {
+    id: "catalog-detail-store-layout",
+    run(page) {
+      const body = functionBody(page, "openCatalogDetail");
+      for (const needle of [
+        "catalog-detail-head",
+        "catalog-detail-icon",
+        "catalog-detail-title",
+        "text.appendChild(links);",
+        "panel.appendChild(head);",
+        "catalog-detail-actions",
+      ]) {
+        if (!body.includes(needle)) throw new Error("the detail lost its store-style head: " + needle);
+      }
+      const head = cssRule(page, ".catalog-detail-head");
+      if (!head || !/border-bottom:1px solid var\(--line-soft\)/.test(head)) {
+        throw new Error("the head has no rule under it");
+      }
+      const fact = cssRule(page, ".catalog-fact");
+      if (!fact || !/border-radius:999px/.test(fact)) {
+        throw new Error("author/publisher/license are not pills");
+      }
+      return "the detail mirrors the store layout: icon head, pill facts, fixed actions";
+    },
+    mutate(page) {
+      return page.replace(
+        "  if (links.childElementCount) text.appendChild(links);\n  head.appendChild(text);\n  panel.appendChild(head);",
+        "  if (links.childElementCount) text.appendChild(links);\n  head.appendChild(text);",
+      );
+    },
+  },
+  {
     id: "catalog-detail-single-scroll",
     run(page) {
       const body = functionBody(page, "openCatalogDetail");
