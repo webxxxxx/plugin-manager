@@ -252,8 +252,9 @@ pub(crate) fn run(
             Event::UserEvent(UserEvent::TrayResult {
                 plugin,
                 selected,
+                effect,
                 result,
-            }) => shell.tray_result(&plugin, selected.as_ref(), result),
+            }) => shell.tray_result(&plugin, selected.as_ref(), effect, result),
             Event::UserEvent(UserEvent::TrayState { plugin, checked }) => {
                 shell.tray_state(&plugin, &checked)
             }
@@ -411,6 +412,7 @@ impl Shell {
             self.open_result(false, "插件窗口地址无效");
             return;
         }
+        self.ensure_plugin_tray(id);
         let Ok(base) = &self.base else {
             self.fail_status("svcd 不可达");
             self.open_result(false, "svcd 不可达");

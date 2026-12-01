@@ -9,6 +9,16 @@ use crate::desktop::instance::Request as InstanceRequest;
 use crate::desktop::ipc::Ipc;
 use crate::desktop::tray;
 
+/// What a completed tray action does beyond reporting success.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TrayEffect {
+    None,
+    /// The item stopped the plugin: hide its icon and close its window.
+    Stop,
+    /// The item changed state the plugin's page shows: reload that page.
+    Reload,
+}
+
 pub(crate) enum UserEvent {
     Menu(tray::Action),
     Ipc(Ipc),
@@ -20,10 +30,12 @@ pub(crate) enum UserEvent {
     /// Plugin ids the control channel no longer reports as running.
     InactivePlugins(Vec<String>),
     /// A background tray action finished; `selected` names the radio-group
-    /// item to check when it succeeded (#449).
+    /// item to check when it succeeded, and `effect` is what the shell does
+    /// next (#449, #452).
     TrayResult {
         plugin: String,
         selected: Option<(String, String)>,
+        effect: TrayEffect,
         result: Result<(), String>,
     },
     /// One plugin's reported tray selection (#450).

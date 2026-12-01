@@ -97,35 +97,39 @@ pub(crate) struct TrayPlugin {
 
 pub(crate) fn tray_plugins(config: &Config) -> Vec<TrayPlugin> {
     let discovery = locations::discover(&config.paths.plugin_roots);
-    let mut plugins = Vec::new();
-    for found in discovery.found {
-        let directory = found.root.join(&found.id);
-        let Some(version) = crate::manage::current_version_at(&directory) else {
-            continue;
-        };
-        let version_dir = directory.join(version);
-        let Ok(manifest) = crate::manage::read_manifest(&version_dir) else {
-            continue;
-        };
-        let has_ui = manifest.ui.is_some();
-        let Some(tray) = manifest.tray else {
-            continue;
-        };
-        let Some((items, default)) = menu(&tray, &found.id, has_ui) else {
-            eprintln!("svc ui: tray for {} is not renderable; skipped", found.id);
-            continue;
-        };
-        plugins.push(TrayPlugin {
-            id: found.id,
-            name: tray.name,
-            items,
-            default,
-            state: tray.state,
-            dir: version_dir,
-        });
-    }
+    let mut plugins: Vec<TrayPlugin> = discovery.found.into_iter().filter_map(project).collect();
     plugins.sort_by(|left, right| left.id.cmp(&right.id));
     plugins
+}
+
+/// Re-read one installed plugin's tray entry. Used when a plugin window opens
+/// after the client started: the icon must exist even though the startup scan
+/// predates the install (#452).
+pub(crate) fn tray_plugin(config: &Config, id: &str) -> Option<TrayPlugin> {
+    let discovery = locations::discover(&config.paths.plugin_roots);
+    let found = discovery.found.into_iter().find(|found| found.id == id)?;
+    project(found)
+}
+
+fn project(found: locations::Found) -> Option<TrayPlugin> {
+    let directory = found.root.join(&found.id);
+    let version = crate::manage::current_version_at(&directory)?;
+    let version_dir = directory.join(version);
+    let manifest = crate::manage::read_manifest(&version_dir).ok()?;
+    let has_ui = manifest.ui.is_some();
+    let tray = manifest.tray?;
+    let Some((items, default)) = menu(&tray, &found.id, has_ui) else {
+        eprintln!("svc ui: tray for {} is not renderable; skipped", found.id);
+        return None;
+    };
+    Some(TrayPlugin {
+        id: found.id,
+        name: tray.name,
+        items,
+        default,
+        state: tray.state,
+        dir: version_dir,
+    })
 }
 
 /// Project one manifest tray entry into menu items. `None` means the entry is
@@ -415,6 +419,27 @@ mod tests {
             ]
         }));
         assert_eq!(without_ui.default, DefaultAction::Item(0));
+    }
+
+    #[test]
+    fn one_plugin_can_be_reloaded_by_id_for_a_late_window() {
+        let temp = TempDir::with_prefix("svcd-tray");
+        install(
+            temp.path(),
+            "demo",
+            serde_json::json!({
+                "name": "Demo",
+                "items": [{"id": "go", "label": "Go", "call": "mode"}]
+            }),
+        );
+        let config = config(temp.path());
+        let plugin = tray_plugin(&config, "demo").expect("demo has a tray");
+        assert_eq!(plugin.id, "demo");
+        assert_eq!(plugin.items.len(), 1);
+        assert!(tray_plugin(&config, "missing").is_none());
+
+        install(temp.path(), "plain", serde_json::Value::Null);
+        assert!(tray_plugin(&config, "plain").is_none());
     }
 
     #[test]

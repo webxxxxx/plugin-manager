@@ -121,6 +121,34 @@ impl Tray {
         }
     }
 
+    /// Build the icon for a plugin whose window opened after the client's
+    /// startup scan, or bring it back after a tray "退出" hid it (#452).
+    pub(crate) fn ensure_plugin(&mut self, plugin: &TrayPlugin, config: &Config) -> bool {
+        if let Some(existing) = self.plugins.get_mut(&plugin.id) {
+            if existing.visible {
+                return false;
+            }
+            if existing.icon.set_visible(true).is_ok() {
+                existing.visible = true;
+                return true;
+            }
+            return false;
+        }
+        let Some((icon, selection, checks)) = build_plugin(plugin, config) else {
+            return false;
+        };
+        self.plugins.insert(
+            plugin.id.clone(),
+            PluginTray {
+                icon,
+                visible: true,
+                selection,
+                checks,
+            },
+        );
+        true
+    }
+
     /// Select `item` in its radio group: its siblings are unchecked, so exactly
     /// one item of the group stays checked (#449).
     pub(crate) fn set_checked(&mut self, plugin: &str, group: &str, item: &str) {
@@ -191,6 +219,63 @@ impl Tray {
     }
 }
 
+/// Build one plugin's icon and menu. Split out of [`build`] so a plugin that
+/// appears after startup can get its icon when its window opens (#452).
+fn build_plugin(
+    plugin: &TrayPlugin,
+    config: &Config,
+) -> Option<(TrayIcon, Selection, Vec<CheckedItem>)> {
+    let icon = super::assets::tray_icon(config, &plugin.id).or_else(super::icon::plugin_tray)?;
+    let menu = Menu::new();
+    let mut selection = Selection::default();
+    selection.seed(&plugin.items);
+    let mut checks = Vec::new();
+    let mut previous_stop = false;
+    for (index, item) in plugin.items.iter().enumerate() {
+        let stop = matches!(&item.delivery, Delivery::Stop);
+        if stop && index > 0 && !previous_stop {
+            let _ = menu.append(&PredefinedMenuItem::separator());
+        }
+        previous_stop = stop;
+        let id = Action::PluginItem(plugin.id.clone(), index).menu_id();
+        match &item.group {
+            Some(group) => {
+                let entry = CheckMenuItem::with_id(
+                    id,
+                    &item.label,
+                    true,
+                    selection.is_checked(group, &item.id),
+                    None,
+                );
+                if menu.append(&entry).is_err() {
+                    continue;
+                }
+                checks.push(CheckedItem {
+                    group: group.clone(),
+                    item: item.id.clone(),
+                    handle: entry,
+                });
+            }
+            None => {
+                let entry = MenuItem::with_id(id, &item.label, true, None);
+                if menu.append(&entry).is_err() {
+                    continue;
+                }
+            }
+        }
+    }
+    let icon = tray_icon::TrayIconBuilder::new()
+        .with_id(format!("{PLUGIN_ID_PREFIX}{}", plugin.id))
+        .with_menu(Box::new(menu))
+        .with_menu_on_left_click(false)
+        .with_tooltip(&plugin.name)
+        .with_icon(icon)
+        .build()
+        .map_err(|error| eprintln!("svc ui: no tray icon for {}: {error}", plugin.id))
+        .ok()?;
+    Some((icon, selection, checks))
+}
+
 pub(crate) fn build(
     proxy: EventLoopProxy<UserEvent>,
     plugins: &[TrayPlugin],
@@ -217,69 +302,16 @@ pub(crate) fn build(
 
     let mut icons = HashMap::new();
     for plugin in plugins {
-        let Some(icon) =
-            super::assets::tray_icon(config, &plugin.id).or_else(super::icon::plugin_tray)
-        else {
-            continue;
-        };
-        let menu = Menu::new();
-        let mut selection = Selection::default();
-        selection.seed(&plugin.items);
-        let mut checks = Vec::new();
-        let mut previous_stop = false;
-        for (index, item) in plugin.items.iter().enumerate() {
-            let stop = matches!(&item.delivery, Delivery::Stop);
-            if stop && index > 0 && !previous_stop {
-                let _ = menu.append(&PredefinedMenuItem::separator());
-            }
-            previous_stop = stop;
-            let id = Action::PluginItem(plugin.id.clone(), index).menu_id();
-            match &item.group {
-                Some(group) => {
-                    let entry = CheckMenuItem::with_id(
-                        id,
-                        &item.label,
-                        true,
-                        selection.is_checked(group, &item.id),
-                        None,
-                    );
-                    if menu.append(&entry).is_err() {
-                        continue;
-                    }
-                    checks.push(CheckedItem {
-                        group: group.clone(),
-                        item: item.id.clone(),
-                        handle: entry,
-                    });
-                }
-                None => {
-                    let entry = MenuItem::with_id(id, &item.label, true, None);
-                    if menu.append(&entry).is_err() {
-                        continue;
-                    }
-                }
-            }
-        }
-        match tray_icon::TrayIconBuilder::new()
-            .with_id(format!("{PLUGIN_ID_PREFIX}{}", plugin.id))
-            .with_menu(Box::new(menu))
-            .with_menu_on_left_click(false)
-            .with_tooltip(&plugin.name)
-            .with_icon(icon)
-            .build()
-        {
-            Ok(icon) => {
-                icons.insert(
-                    plugin.id.clone(),
-                    PluginTray {
-                        icon,
-                        visible: true,
-                        selection,
-                        checks,
-                    },
-                );
-            }
-            Err(error) => eprintln!("svc ui: no tray icon for {}: {error}", plugin.id),
+        if let Some((icon, selection, checks)) = build_plugin(plugin, config) {
+            icons.insert(
+                plugin.id.clone(),
+                PluginTray {
+                    icon,
+                    visible: true,
+                    selection,
+                    checks,
+                },
+            );
         }
     }
 
