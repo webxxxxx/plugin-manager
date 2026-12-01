@@ -48,7 +48,7 @@ fn quote_exec(argument: &str) -> String {
 #[cfg(any(all(unix, not(target_os = "macos")), test))]
 fn desktop_entry(target: &Target, exe: &Path, icon: Option<&Path>) -> String {
     let icon = icon
-        .map(|path| format!("Icon={}\\n", parse_desktop_name(&path.to_string_lossy())))
+        .map(|path| format!("Icon={}\n", parse_desktop_name(&path.to_string_lossy())))
         .unwrap_or_default();
     // The client's own entry runs `svc ui`; a plugin entry names its plugin.
     // The `X-` key makes "ours" checkable when a record and the file disagree.
@@ -373,7 +373,12 @@ mod tests {
         assert!(entry.contains("Exec=\"/opt/svcd/svc\" ui --plugin \"demo\""));
         assert!(entry.contains("Name=演示"));
         assert!(entry.contains("X-Svcd-Plugin-Id=\"demo\""));
-        assert!(entry.contains("Icon=/opt/svcd/icons/demo.svg"));
+        assert!(
+            entry
+                .lines()
+                .any(|line| line == "Icon=/opt/svcd/icons/demo.svg"),
+            "an Icon value must be the bare path, not a path plus an escape: {entry}"
+        );
         assert!(entry.contains("Terminal=false"));
     }
 
