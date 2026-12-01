@@ -261,7 +261,7 @@ impl Shell {
         selected: Option<&(String, String)>,
         effect: TrayEffect,
         result: Result<(), String>,
-    ) {
+    ) -> bool {
         match result {
             Ok(()) => {
                 if let Some((group, item)) = selected {
@@ -275,7 +275,7 @@ impl Shell {
                             tray.hide_plugin(plugin);
                         }
                         self.close_plugin(plugin);
-                        return;
+                        return self.exit_now();
                     }
                     TrayEffect::Reload => self.reload_plugin_window(plugin),
                     TrayEffect::None => {}
@@ -284,9 +284,30 @@ impl Shell {
             }
             Err(error) => {
                 eprintln!("svc ui: tray {plugin}: {error}");
-                self.toast(&error);
+                if effect == TrayEffect::Stop {
+                    // The user asked to quit this surface. A daemon that cannot
+                    // confirm the stop (it may already be down) must not leave
+                    // the icon and window behind with no quit path (#454).
+                    if let Some(tray) = &mut self.tray {
+                        tray.hide_plugin(plugin);
+                    }
+                    self.close_plugin(plugin);
+                } else {
+                    self.toast(&error);
+                }
             }
         }
+        self.exit_now()
+    }
+
+    /// Whether the client has nothing left to show; the event loop exits on
+    /// true, the same rule a user window close uses.
+    fn exit_now(&self) -> bool {
+        should_exit(
+            self.tray_any_visible(),
+            self.plugins.len(),
+            self.main_visible,
+        )
     }
 
     fn reload_plugin_window(&mut self, plugin: &str) {
@@ -342,6 +363,17 @@ impl Shell {
         let message = js_string(message);
         self.evaluate_main(&format!("window.svcdToast({message})"));
     }
+}
+
+/// Whether nothing is left to keep the client alive.
+pub(super) fn should_exit(tray_present: bool, plugin_windows: usize, main_visible: bool) -> bool {
+    !tray_present && plugin_windows == 0 && !main_visible
+}
+
+/// The page may only ask the shell to load a same-daemon plugin UI URL; it may
+/// not hand it a scheme, a host, or `..`.
+pub(super) fn valid_plugin_url(url: &str) -> bool {
+    url.starts_with("/plugin-ui/") && !url.contains("..") && !url.contains("://")
 }
 
 #[cfg(test)]
