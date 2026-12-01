@@ -639,6 +639,7 @@
     "src/supervise/ops/slot/tests/spawn.rs": "slot",
     "src/supervise/ops/slot/tests/wire.rs": "slot",
     "src/selfinstall/upgrade.rs": "upgrade",
+    "src/selfinstall/upgrade/swap.rs": "upgrade",
     "src/wire/contract/mod.rs": "wire",
     "src/wire/contract/rawhub.rs": "rawhub",
     "src/wire/contract/rawhub/control.rs": "rawhub",
