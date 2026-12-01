@@ -9,7 +9,7 @@
 
 ![svcd 控制台：插件列表、运行状态、开机自启、日志 / 打开 / 导出 / 删除](docs/images/console.png)
 
-控制台是 daemon 自己托管的单页（`http://127.0.0.1:8787/`），不依赖 Node，也没有外部前端构建。可读源码在 `src/assets/console/`（`index.html` / `favicon.svg`）；改完手动运行 `node tools/minify-static.mjs`，它把压缩后的版本写进 `src/assets/static/`，`build.rs` 嵌入的就是后者。列表工具栏把「已安装 / 可用」分成互斥视图，「待更新」是已安装的过滤器；「可用」来自插件商店的 `search(kind="plugin")`，安装走宿主的 `/api/v1/installs`，浏览器不取安装包字节。
+控制台是 daemon 自己托管的单页（`http://127.0.0.1:8787/`），不依赖 Node，也没有外部前端构建。可读源码在 `src/assets/console/`（`index.html` / `favicon.svg`）；改完手动运行 `node tools/minify-static.mjs`，它把压缩后的版本写进 `src/assets/static/`，`build.rs` 嵌入的就是后者。列表工具栏把「已安装 / 可安装」分成互斥视图，「待更新」是已安装的过滤器；「可安装」来自插件商店的 `search(kind="plugin")`，安装走宿主的 `/api/v1/installs`，浏览器不取安装包字节。
 
 ## 能力
 

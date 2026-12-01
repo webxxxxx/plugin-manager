@@ -567,7 +567,7 @@ const CHECKS = [
       return "the list card fills the page down to a footer with the same gap";
     },
     mutate(page) {
-      return page.replace("  .list-card { flex:1 1 auto;", "  .list-card {");
+      return page.replace("  .app-shell .list-card { flex:1 1 auto;", "  .app-shell .list-card {");
     },
   },
   {
@@ -1359,7 +1359,7 @@ const CHECKS = [
         "$('catalogRefresh').disabled = busy",
         "classList.toggle('busy', busy)",
         "'刷新已安装插件'",
-        "'刷新可用目录'",
+        "'刷新可安装目录'",
         "'刷新待更新目录'",
       ]) {
         if (!tabs.includes(needle)) throw new Error("the refresh icon state is not wired: " + needle);
@@ -1650,6 +1650,119 @@ const CHECKS = [
       return page.replace(
         "    .head-actions { margin-left:auto; }",
         "    .head-actions { width:100%; }",
+      );
+    },
+  },
+  {
+    id: "single-panel-shell",
+    run(page) {
+      const shell = cssRule(page, ".app-shell");
+      if (!shell || !/background:var\(--surface\)/.test(shell) || !/border-radius/.test(shell)) {
+        throw new Error("the header and the list no longer share one panel");
+      }
+      const head = page.indexOf('class="page-head"');
+      const list = page.indexOf('<section class="card list-card">');
+      if (head < 0 || list < 0 || head > list || !page.slice(0, head).includes('<div class="app-shell">')) {
+        throw new Error("the page head must sit inside the app shell, above the list");
+      }
+      const inner = cssRule(page, ".app-shell .list-card");
+      if (!inner || !/border:0/.test(inner) || !/box-shadow:none/.test(inner)) {
+        throw new Error("the list card still draws its own frame inside the shell");
+      }
+      return "one rounded panel holds the header, the toolbar and the list";
+    },
+    mutate(page) {
+      return page.replace('    <div class="app-shell">\n', "");
+    },
+  },
+  {
+    id: "autostart-is-a-switch",
+    run(page) {
+      const body = functionBody(page, "renderInstalled");
+      for (const needle of [
+        "autoSwitch.className = 'switch'",
+        "setAttribute('role', 'switch')",
+        "setAttribute('aria-checked'",
+        "act(plugin.enabled ? 'disable' : 'enable', plugin.id)",
+      ]) {
+        if (!body.includes(needle)) throw new Error("the autostart switch is not wired: " + needle);
+      }
+      if (body.includes("tag click auto")) {
+        throw new Error("the text autostart tag is still in the row");
+      }
+      const css = cssRule(page, ".switch");
+      if (!css || !/border-radius:999px/.test(css)) {
+        throw new Error("the switch needs a pill track");
+      }
+      return "autostart is a switch that keeps calling enable/disable";
+    },
+    mutate(page) {
+      return page.replace("    autoSwitch.setAttribute('role', 'switch');\n", "");
+    },
+  },
+  {
+    id: "row-actions-are-icons",
+    run(page) {
+      const body = functionBody(page, "rowActionButton");
+      for (const needle of [
+        "el.className = 'action-icon'",
+        "ROW_ACTION_ICONS[item.icon]",
+        "el.setAttribute('aria-label', item.label)",
+      ]) {
+        if (!body.includes(needle)) throw new Error("a row action lost its icon/label: " + needle);
+      }
+      const render = functionBody(page, "renderInstalled");
+      for (const icon of ["config", "export", "logs", "remove"]) {
+        if (!render.includes("icon: '" + icon + "'")) {
+          throw new Error("the " + icon + " action is missing its icon");
+        }
+      }
+      return "row actions are icons with the same labels kept for screen readers";
+    },
+    mutate(page) {
+      return page.replace("  el.innerHTML = ROW_ACTION_ICONS[item.icon] || '';", "  el.innerHTML = item.label;");
+    },
+  },
+  {
+    id: "available-hides-plugin-id",
+    run(page) {
+      const available = functionBody(page, "renderAvailable");
+      if (available.includes("install-root")) {
+        throw new Error("a catalog row still prints the plugin id under its name");
+      }
+      if (!functionBody(page, "renderInstalled").includes("install-root")) {
+        throw new Error("an installed row lost its id/root line");
+      }
+      return "the catalog hides the id line; the installed list keeps it";
+    },
+    mutate(page) {
+      return page.replace(
+        "    if (variant.summary) {",
+        "    const where = document.createElement('div');\n    where.className = 'install-root';\n    where.textContent = id;\n    main.appendChild(where);\n    if (variant.summary) {",
+      );
+    },
+  },
+  {
+    id: "available-tab-says-可安装",
+    run(page) {
+      if (!functionBody(page, "renderTabs").includes("'可安装 '")) {
+        throw new Error("the catalog tab still counts 可用");
+      }
+      if (page.includes("'可用 '")) {
+        throw new Error("the old 可用 label is still rendered");
+      }
+      if (!page.includes("点「可安装」重试")) {
+        throw new Error("the retry hint still says 可用");
+      }
+      if (!/id="availableTab"[^>]*>可安装</.test(page)) {
+        throw new Error("the static tab markup still says 可用");
+      }
+      return "the catalog view is named 可安装 everywhere it is shown";
+    },
+    mutate(page) {
+      return page.replace(
+        "    $('availableTab').textContent = '可安装 ' + (CATALOG ? rows.length : '—');",
+        "    $('availableTab').textContent = '可用 ' + (CATALOG ? rows.length : '—');",
       );
     },
   },
