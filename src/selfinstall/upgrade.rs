@@ -1019,6 +1019,28 @@ mod tests {
         assert_eq!(main, b"main");
     }
 
+    /// The Windows zip ships the binary once and no alias (#427): a zip
+    /// cannot carry hard links, so `svcd.exe --install` makes those names
+    /// instead. The upgrade path has to accept that archive shape.
+    #[test]
+    fn an_archive_without_aliases_installs_every_entry_name() {
+        let temp = crate::platform::test_support::TempDir::with_prefix("svcd-upgrade");
+        let unpacked = temp.path().join("unpacked");
+        let dir = temp.path().join("install");
+        fs::create_dir_all(&unpacked).expect("unpacked");
+        fs::create_dir_all(&dir).expect("install dir");
+        let names = executable_names();
+        fs::write(unpacked.join(&names[0]), b"binary").expect("archive binary");
+
+        install_files(&dir, &unpacked).expect("install");
+
+        for name in &names {
+            let path = dir.join(name);
+            assert!(path.is_file(), "{} is missing", path.display());
+            assert_eq!(fs::read(&path).expect("read entry"), b"binary");
+        }
+    }
+
     /// The release archive's own shape: three names hard-linked to the binary.
     fn link_or_copy(from: &Path, to: &Path) {
         if fs::hard_link(from, to).is_err() {

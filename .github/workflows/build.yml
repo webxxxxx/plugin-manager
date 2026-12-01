@@ -69,6 +69,11 @@ jobs:
         # trusted. It runs here rather than in test.yml's guardrails job because
         # that file has been invalid YAML since #41 (#413).
         run: python3 tools/check_features.py --selftest
+      - name: Package layout checker (injection test)
+        # The Windows zip carries one binary and the tarballs carry three
+        # hard links; the packager's checker proves it rejects both wrong
+        # shapes before a package job's output is trusted (#427).
+        run: python3 tools/package_release.py --selftest
 
   linux:
     name: linux / ${{ matrix.target }}
@@ -315,6 +320,11 @@ jobs:
             --extra LICENSE `
             --extra svcd.conf.example `
             --outdir dist
+      - name: Assert the archive layout
+        # The zip holds `svcd.exe` once (#427); `svcd.exe --install` creates
+        # `svc.exe` / `plugin.exe` / `mcp.exe` in the install tree. Bound
+        # the entry set so packing four copies again fails here.
+        run: python tools/package_release.py --check-archive dist --target x86_64-pc-windows-msvc
       - uses: actions/upload-artifact@v7
         with:
           name: svcd-x86_64-pc-windows-msvc
