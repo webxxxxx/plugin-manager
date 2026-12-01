@@ -36,3 +36,9 @@ Accepted（2026-12-02）。落地 #449；扩展 [ADR-0036](0036-desktop-shell-is
 - 托盘动作与 MCP 工具是同一入口，同一能力不需要两套实现。
 - 手工/CLI 改模式后托盘选中态可能滞后，直到下一次托盘点击或清单的 `checked` 初值；这是已知边界。
 - 旧包不用改；新包在旧 daemon 上会因 `Tray` 的 `deny_unknown_fields` 在安装时报 `unknown field items`。
+
+## 修订（2026-12-02, #450）
+
+选中态不再只靠客户端记忆：`tray.state` 可选声明一条能力，客户端在 daemon ready、每次托盘动作成功后、以及每 30 秒轮询时读一次 `{"checked": {"<group>": "<item>"}}`（接受原始对象、`structuredContent.checked` 或 MCP `content[0].text`），校验 group/item 存在后覆盖 `Selection` 并重刷原生勾选。读失败（未运行、能力报错、解析失败）静默保持现状，不 toast；同一插件同一时间只有一条 in-flight 读，轮询会跳过忙的插件。
+
+仍然不做推送：插件没有反向通道，30 秒是刷新精度的上限；`checked` 保留为首次启动、第一次轮询回来之前的初值。

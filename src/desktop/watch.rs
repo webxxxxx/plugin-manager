@@ -22,6 +22,9 @@ use super::shell::UserEvent;
 use crate::wire::control::channel;
 
 const INTERVAL: Duration = Duration::from_secs(1);
+/// How many one-second polls between `tray.state` refreshes (#450). Slow on
+/// purpose: the tray is a UI surface, not a monitoring channel.
+const TRAY_REFRESH_POLLS: u32 = 30;
 
 pub(crate) struct Watch {
     stop: Arc<AtomicBool>,
@@ -33,6 +36,7 @@ impl Watch {
         let stop = Arc::new(AtomicBool::new(false));
         let thread_stop = Arc::clone(&stop);
         let thread = thread::spawn(move || {
+            let mut polls: u32 = 0;
             while !thread_stop.load(Ordering::Relaxed) {
                 thread::sleep(INTERVAL);
                 if thread_stop.load(Ordering::Relaxed) {
@@ -42,6 +46,11 @@ impl Watch {
                 if proxy
                     .send_event(UserEvent::InactivePlugins(inactive))
                     .is_err()
+                {
+                    break;
+                }
+                polls = polls.wrapping_add(1);
+                if polls % TRAY_REFRESH_POLLS == 0 && proxy.send_event(UserEvent::TrayTick).is_err()
                 {
                     break;
                 }

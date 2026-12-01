@@ -56,6 +56,7 @@ impl Shell {
                 self.daemon_page = true;
                 self.page_ready = false;
                 self.navigate(&base.page_url());
+                self.refresh_tray_state(None);
                 if self.pending_plugin.is_some() {
                     self.deadline = Some(Instant::now() + STARTUP_GRACE);
                 }

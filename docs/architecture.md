@@ -271,7 +271,7 @@ src/
     bootstrap.rs                daemon 未运行时异步执行 `svcd start` 并等待 loopback
     status.rs                  父/子进程的一次性启动状态文件
     plugins.rs                  从已安装 manifest 读托盘菜单与单选组
-    traycmd.rs                  托盘动作：能力调用计划、后台投递与 shell 逃生口
+    traycmd.rs                  托盘动作：能力调用计划、后台投递、状态轮询与 shell 逃生口
     assets.rs                   manifest `icons` 的本地路径与 RGBA 解码
     watch.rs                    轮询控制通道，插件停止后关闭它的窗口
     instance.rs                 每用户单实例：instance.lock + 私有状态文件 + loopback 转发

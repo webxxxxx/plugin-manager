@@ -145,6 +145,86 @@ where
     Ok(())
 }
 
+/// One read of a plugin's reported tray selection (#450).
+pub(crate) fn state_request(plugin: &str, capability: &str) -> Request {
+    Request {
+        method: "tools/call",
+        label: format!("{plugin}.{capability}"),
+        params: json!({
+            "name": format!("{plugin}.{capability}"),
+            "arguments": {},
+        }),
+        timeout: CALL_TIMEOUT,
+    }
+}
+
+/// Read the selection off the event loop; an unreachable daemon, a stopped
+/// plugin or a malformed answer all yield an empty list and change nothing.
+pub(crate) fn fetch_state<F>(control: PathBuf, request: Request, done: F)
+where
+    F: FnOnce(Vec<(String, String)>) + Send + 'static,
+{
+    std::thread::spawn(move || {
+        done(read_state(&control, &request));
+    });
+}
+
+fn read_state(control: &std::path::Path, request: &Request) -> Vec<(String, String)> {
+    let deadline = Instant::now() + request.timeout;
+    let Ok(response) = channel::request_within(
+        control,
+        request.method,
+        request.params.clone(),
+        deadline,
+        || false,
+    ) else {
+        return Vec::new();
+    };
+    if response.error.is_some() {
+        return Vec::new();
+    }
+    let Some(result) = response.result else {
+        return Vec::new();
+    };
+    if result.get("isError").and_then(Value::as_bool) == Some(true) {
+        return Vec::new();
+    }
+    decode_checked(&result)
+}
+
+/// `{"checked": {"<group>": "<item>"}}`, either as the raw result, under
+/// `structuredContent`, or as JSON text in the MCP tool result.
+fn decode_checked(result: &Value) -> Vec<(String, String)> {
+    let Some(checked) = checked_object(result) else {
+        return Vec::new();
+    };
+    checked
+        .into_iter()
+        .filter_map(|(group, item)| item.as_str().map(|item| (group, item.to_string())))
+        .collect()
+}
+
+fn checked_object(result: &Value) -> Option<serde_json::Map<String, Value>> {
+    if let Some(checked) = result.get("checked").and_then(Value::as_object) {
+        return Some(checked.clone());
+    }
+    if let Some(checked) = result
+        .get("structuredContent")
+        .and_then(|value| value.get("checked"))
+        .and_then(Value::as_object)
+    {
+        return Some(checked.clone());
+    }
+    let text = result
+        .get("content")
+        .and_then(Value::as_array)
+        .and_then(|content| content.first())
+        .and_then(|entry| entry.get("text"))
+        .and_then(Value::as_str)?;
+    let parsed: Value = serde_json::from_str(text).ok()?;
+    parsed.get("checked").and_then(Value::as_object).cloned()
+}
+
 /// A capability that answered with an MCP tool error (`isError`) is a failed
 /// click even though the JSON-RPC envelope was fine.
 fn tool_error(result: &Option<Value>) -> Option<String> {
@@ -190,6 +270,7 @@ mod tests {
             name: "Demo".into(),
             items: Vec::new(),
             default: crate::desktop::plugins::DefaultAction::Command("echo hi".into()),
+            state: None,
             dir: PathBuf::from("D:/plugins/demo/1.0.0"),
         };
         // Build only; running a shell in a unit test would leave a process.
@@ -257,6 +338,33 @@ mod tests {
         );
         assert_eq!(tool_error(&Some(json!({"isError": false}))), None);
         assert_eq!(tool_error(&None), None);
+    }
+
+    #[test]
+    fn a_state_request_asks_for_the_capability_with_empty_arguments() {
+        let request = state_request("wireguard", "tray_state");
+        assert_eq!(request.method, "tools/call");
+        assert_eq!(request.params["name"], "wireguard.tray_state");
+        assert_eq!(request.params["arguments"], json!({}));
+        assert_eq!(request.label, "wireguard.tray_state");
+    }
+
+    #[test]
+    fn a_state_answer_decodes_from_every_supported_shape() {
+        let pairs = vec![("mode".to_string(), "tun".to_string())];
+        for answer in [
+            json!({"checked": {"mode": "tun"}}),
+            json!({"structuredContent": {"checked": {"mode": "tun"}}}),
+            json!({"content": [{"type": "text", "text": "{\"checked\":{\"mode\":\"tun\"}}"}]}),
+        ] {
+            assert_eq!(decode_checked(&answer), pairs);
+        }
+        assert!(decode_checked(&json!({"checked": []})).is_empty());
+        assert!(decode_checked(&json!({"checked": {"mode": 3}})).is_empty());
+        assert!(
+            decode_checked(&json!({"content": [{"type": "text", "text": "not json"}]})).is_empty()
+        );
+        assert!(decode_checked(&json!({})).is_empty());
     }
 
     #[test]

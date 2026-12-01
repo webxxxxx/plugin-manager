@@ -26,4 +26,11 @@ pub(crate) enum UserEvent {
         selected: Option<(String, String)>,
         result: Result<(), String>,
     },
+    /// One plugin's reported tray selection (#450).
+    TrayState {
+        plugin: String,
+        checked: Vec<(String, String)>,
+    },
+    /// Time to refresh every tray plugin that declares `tray.state`.
+    TrayTick,
 }

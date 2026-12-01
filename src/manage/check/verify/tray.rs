@@ -22,6 +22,10 @@ pub(super) fn check_tray(manifest: &Manifest) -> Result<(), ProblemError> {
     };
     check_tray_text(&tray.name, "tray.name", 64)?;
     if tray.items.is_empty() {
+        if tray.state.is_some() {
+            return Err(Problem::Invalid
+                .error("tray.state needs tray.items with at least one grouped item"));
+        }
         let command = tray
             .command
             .as_deref()
@@ -70,6 +74,21 @@ pub(super) fn check_tray(manifest: &Manifest) -> Result<(), ProblemError> {
                 "tray group {} has more than one checked item: {} and {}",
                 group, first, item.id
             )));
+        }
+    }
+    if let Some(state) = &tray.state {
+        if !manifest
+            .capabilities
+            .iter()
+            .any(|capability| &capability.name == state)
+        {
+            return Err(Problem::Invalid.error(format!(
+                "tray.state calls an undeclared capability: {}",
+                state
+            )));
+        }
+        if !tray.items.iter().any(|item| item.group.is_some()) {
+            return Err(Problem::Invalid.error("tray.state needs at least one grouped item"));
         }
     }
     Ok(())
@@ -268,6 +287,80 @@ mod tests {
         }))
         .expect_err("unknown tray field");
         assert!(unknown.to_string().contains("unknown field"), "{unknown}");
+    }
+
+    #[test]
+    fn a_tray_state_must_be_a_declared_capability_on_a_grouped_menu() {
+        let valid = manifest_with(json!({
+            "capabilities": [
+                {"name": "mode", "desc": "d", "inputSchema": {}},
+                {"name": "tray_state", "desc": "d", "inputSchema": {}}
+            ],
+            "tray": {
+                "name": "WireGuard",
+                "state": "tray_state",
+                "items": [
+                    {"id": "off", "label": "关闭", "call": "mode", "group": "mode"},
+                    {"id": "tun", "label": "TUN", "call": "mode", "group": "mode"}
+                ]
+            }
+        }))
+        .expect("manifest parses");
+        validate_manifest(&valid).expect("declared state capability");
+
+        let undeclared = manifest_with(json!({
+            "capabilities": [{"name": "mode", "desc": "d", "inputSchema": {}}],
+            "tray": {
+                "name": "WireGuard",
+                "state": "tray_state",
+                "items": [
+                    {"id": "off", "label": "关闭", "call": "mode", "group": "mode"},
+                    {"id": "tun", "label": "TUN", "call": "mode", "group": "mode"}
+                ]
+            }
+        }))
+        .expect("manifest parses");
+        let error = validate_manifest(&undeclared).expect_err("undeclared state capability");
+        assert!(
+            error
+                .to_string()
+                .contains("tray.state calls an undeclared capability"),
+            "{error}"
+        );
+
+        let ungrouped = manifest_with(json!({
+            "capabilities": [
+                {"name": "mode", "desc": "d", "inputSchema": {}},
+                {"name": "tray_state", "desc": "d", "inputSchema": {}}
+            ],
+            "tray": {
+                "name": "WireGuard",
+                "state": "tray_state",
+                "items": [{"id": "go", "label": "Go", "call": "mode"}]
+            }
+        }))
+        .expect("manifest parses");
+        let error = validate_manifest(&ungrouped).expect_err("state without a group");
+        assert!(
+            error
+                .to_string()
+                .contains("tray.state needs at least one grouped item"),
+            "{error}"
+        );
+
+        let legacy = manifest_with(json!({
+            "tray": {
+                "name": "x",
+                "command": "svc ui",
+                "state": "tray_state"
+            }
+        }))
+        .expect("manifest parses");
+        let error = validate_manifest(&legacy).expect_err("state on the legacy entry");
+        assert!(
+            error.to_string().contains("tray.state needs tray.items"),
+            "{error}"
+        );
     }
 
     /// A tray menu with one declared capability, ready to take item overrides.
