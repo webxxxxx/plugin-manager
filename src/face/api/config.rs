@@ -46,13 +46,12 @@ impl ApiFace {
         if let Err(response) = self.require_plugin(budget, id) {
             return response;
         }
-        let _guard = plugin::config_lock();
-        let _lock = match plugin::lock_config(&self.config.paths, id) {
-            Ok(lock) => lock,
-            Err(error) => return problem_error_response(&error),
-        };
-        match plugin::replace_config(&self.config.paths, id, body, true) {
-            Ok(()) => Response::json(200, &json!({ "ok": true })),
+        match plugin::replace_config_from(
+            &self.config.paths,
+            id,
+            plugin::ConfigSource::Text(body.to_vec()),
+        ) {
+            Ok(_) => Response::json(200, &json!({ "ok": true })),
             Err(error) => problem_error_response(&error),
         }
     }
@@ -61,20 +60,8 @@ impl ApiFace {
         if let Err(response) = self.require_plugin(budget, id) {
             return response;
         }
-        let Some((template, _)) = plugin::config_template(&self.config.paths, id) else {
-            return error_response(
-                404,
-                "not_found",
-                &format!("plugin {} has no config template", id),
-            );
-        };
-        let _guard = plugin::config_lock();
-        let _lock = match plugin::lock_config(&self.config.paths, id) {
-            Ok(lock) => lock,
-            Err(error) => return problem_error_response(&error),
-        };
-        match plugin::replace_config(&self.config.paths, id, &template, true) {
-            Ok(()) => Response::json(200, &json!({ "ok": true })),
+        match plugin::replace_config_from(&self.config.paths, id, plugin::ConfigSource::Reset) {
+            Ok(_) => Response::json(200, &json!({ "ok": true })),
             Err(error) => problem_error_response(&error),
         }
     }

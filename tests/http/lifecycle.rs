@@ -2,15 +2,6 @@
 
 use super::*;
 
-/// The service-derived tool names, without the daemon's fixed `svcd.*`
-/// management table (#420).
-fn service_tool_names(tools: &Value) -> Vec<String> {
-    tool_names(tools)
-        .into_iter()
-        .filter(|name| !name.starts_with("svcd."))
-        .collect()
-}
-
 #[test]
 fn services_version_start_and_stop() {
     let mut sandbox = Sandbox::new();

@@ -579,31 +579,34 @@ pub fn tail(path: &Path, lines: usize) -> io::Result<String> {
     Ok(out)
 }
 
-/// The file one service's log writer targets (`svcd` is the daemon's own log).
-pub fn service_log_path(logs_dir: &Path, service: &str) -> PathBuf {
-    if service == "svcd" {
-        logs_dir.join("svcd.log")
-    } else {
-        logs_dir.join(format!("{}.log", service))
-    }
+/// The ceiling every log tail shares: the CLI `--lines`, the HTTP `lines`
+/// query and the control method `svc.logs` all clamp to it (#430). One
+/// capability must not carry two ceilings.
+pub const MAX_TAIL_LINES: usize = 2000;
+
+/// The file one log source writes: `<base>.log`. `base` is the writer's name;
+/// mapping an application concept to a base is the caller's job, because
+/// `platform` must not know domain nouns (architecture §2).
+pub fn log_file(logs_dir: &Path, base: &str) -> PathBuf {
+    logs_dir.join(format!("{}.log", base))
 }
 
 /// The tail `svc logs`, `svcd.logs` and `GET /api/v1/logs/{id}` project.
 ///
-/// `service == None` merges every `*.log` in `logs_dir`; otherwise it reads
-/// `<service>.log` (`svcd` reads `svcd.log`, the daemon's own log). The naming
-/// rule lives here for the same reason as [`remove_log_files`]: the writers and
-/// every reader must agree on one file per source.
-pub fn tail_service(
+/// `base == None` merges every `*.log` in `logs_dir`; otherwise it reads
+/// `<base>.log`. The file naming lives here for the same reason as
+/// [`remove_log_files`]: the writers and every reader must agree on one file
+/// per source.
+pub fn tail_log(
     logs_dir: &Path,
-    service: Option<&str>,
+    base: Option<&str>,
     lines: usize,
     level: Option<Level>,
 ) -> io::Result<String> {
-    let Some(service) = service else {
+    let Some(base) = base else {
         return merged_tail(logs_dir, lines, level);
     };
-    let tail = tail(&service_log_path(logs_dir, service), lines)?;
+    let tail = tail(&log_file(logs_dir, base), lines)?;
     Ok(match level {
         Some(threshold) => filter_text(&tail, threshold),
         None => tail,
@@ -819,7 +822,7 @@ mod tests {
     }
 
     #[test]
-    fn tail_service_reads_one_file_and_merges_all_of_them() {
+    fn tail_log_reads_one_file_and_merges_all_of_them() {
         let dir = TempDir::new();
         let alpha = [
             format_line(1_700_000_000_000, Level::Info, "alpha", "one"),
@@ -832,25 +835,25 @@ mod tests {
         )
         .expect("beta log");
 
-        let alpha = tail_service(&dir.0, Some("alpha"), 10, None).expect("alpha tail");
+        let alpha = tail_log(&dir.0, Some("alpha"), 10, None).expect("alpha tail");
         assert!(alpha.contains("alpha one") && alpha.contains("alpha bad"));
         assert!(!alpha.contains("middle"), "{alpha}");
 
         // The merged view orders by the timestamp column, not by file name.
-        let merged = tail_service(&dir.0, None, 10, None).expect("merged tail");
+        let merged = tail_log(&dir.0, None, 10, None).expect("merged tail");
         let words: Vec<&str> = merged
             .lines()
             .filter_map(|line| line.split_whitespace().last())
             .collect();
         assert_eq!(words, vec!["one", "middle", "bad"]);
 
-        let errors = tail_service(&dir.0, None, 10, Some(Level::Error)).expect("errors");
+        let errors = tail_log(&dir.0, None, 10, Some(Level::Error)).expect("errors");
         assert_eq!(errors.lines().count(), 1, "{errors}");
         assert!(errors.contains("bad"), "{errors}");
 
-        assert!(tail_service(&dir.0, Some("missing"), 10, None).is_err());
+        assert!(tail_log(&dir.0, Some("missing"), 10, None).is_err());
         assert_eq!(
-            service_log_path(&dir.0, "svcd"),
+            log_file(&dir.0, "svcd"),
             dir.0.join("svcd.log"),
             "svcd keeps its own log file name"
         );

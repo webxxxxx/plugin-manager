@@ -20,7 +20,7 @@ impl Daemon {
         // The daemon's own management surface is a fixed table, not a service
         // contract (#420): `svcd.*` is projected from the control-channel
         // method table, so a page is still cut from one stable snapshot.
-        tools.extend(mcp_tools::admin_tools());
+        tools.extend(mcp_tools::management_tools());
         tools.sort_by(|left, right| left["name"].as_str().cmp(&right["name"].as_str()));
         tools
     }

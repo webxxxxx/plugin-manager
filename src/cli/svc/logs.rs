@@ -36,8 +36,8 @@ pub(super) fn show_logs(
         };
     }
     let id = id.expect("parse_logs requires an id unless --all is set");
-    let path = log::service_log_path(&config.paths.logs_dir, id);
-    let tail = match log::tail_service(&config.paths.logs_dir, Some(id), lines, level) {
+    let path = log::log_file(&config.paths.logs_dir, id);
+    let tail = match log::tail_log(&config.paths.logs_dir, Some(id), lines, level) {
         Ok(tail) => tail,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             eprintln!("svc: no log for {}", id);

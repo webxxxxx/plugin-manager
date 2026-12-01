@@ -10,16 +10,19 @@ use super::*;
 impl ApiFace {
     /// Parse the `lines` / `level` query and tail one log file. The plugin and
     /// daemon routes share it, so the two surfaces cannot drift.
-    fn tail_log_rpc(&self, path: &std::path::Path, label: &str, query: &str) -> Response {
+    fn tail_log_rpc(&self, base: &str, query: &str) -> Response {
         let lines = match support::query_value(query, "lines") {
             None => 200,
             Some(value) => match value.parse::<usize>() {
-                Ok(lines) if lines <= 2000 => lines,
+                Ok(lines) if lines <= log::MAX_TAIL_LINES => lines,
                 _ => {
                     return error_response(
                         400,
                         "bad_request",
-                        "lines must be an integer between 0 and 2000",
+                        &format!(
+                            "lines must be an integer between 0 and {}",
+                            log::MAX_TAIL_LINES
+                        ),
                     )
                 }
             },
@@ -37,20 +40,14 @@ impl ApiFace {
                 }
             },
         };
-        match log::tail(path, lines) {
-            Ok(text) => {
-                let text = match level {
-                    Some(threshold) => log::filter_text(&text, threshold),
-                    None => text,
-                };
-                Response::new(
-                    200,
-                    "text/plain; charset=utf-8",
-                    cap_log(text, self.config.limits.log_max_bytes).into_bytes(),
-                )
-            }
+        match log::tail_log(&self.config.paths.logs_dir, Some(base), lines, level) {
+            Ok(text) => Response::new(
+                200,
+                "text/plain; charset=utf-8",
+                cap_log(text, self.config.limits.log_max_bytes).into_bytes(),
+            ),
             Err(cause) if cause.kind() == io::ErrorKind::NotFound => {
-                error_response(404, "not_found", &format!("no log for {}", label))
+                error_response(404, "not_found", &format!("no log for {}", base))
             }
             Err(cause) => error_response(500, "internal", &format!("cannot read log: {}", cause)),
         }
@@ -60,13 +57,11 @@ impl ApiFace {
         if let Err(response) = self.require_plugin(budget, id) {
             return response;
         }
-        let path = self.config.paths.logs_dir.join(format!("{}.log", id));
-        self.tail_log_rpc(&path, id, query)
+        self.tail_log_rpc(id, query)
     }
 
     fn daemon_logs_rpc(&self, query: &str) -> Response {
-        let path = self.config.paths.logs_dir.join("svcd.log");
-        self.tail_log_rpc(&path, "svcd", query)
+        self.tail_log_rpc("svcd", query)
     }
 
     /// Clear one log (plugin when `id` is set, the daemon log otherwise). The

@@ -7,13 +7,47 @@
 //! the platform layer, which is why it is a domain function rather than a
 //! presentation one.
 
+use std::fs;
+use std::path::Path;
+
 use serde_json::{json, Value};
 
+use crate::kernel::failure::{Problem, ProblemError};
 use crate::kernel::schema::{MAX_PROTOCOL, MAX_SCHEMA};
 use crate::platform::compat;
 use crate::platform::paths::Paths;
 
 use crate::manage::model::manifest::Inspection;
+
+/// Read, size-check and verify one package file. The CLI and the control
+/// method share this so the two error paths cannot drift (#430).
+pub fn inspect_file(
+    paths: &Paths,
+    path: &Path,
+    pubkey: Option<&Path>,
+) -> Result<(Vec<u8>, Inspection), ProblemError> {
+    let metadata = fs::metadata(path).map_err(|error| {
+        Problem::Invalid.error(format!("cannot read {}: {}", path.display(), error))
+    })?;
+    if metadata.len() > crate::manage::MAX_PACKAGE_BYTES {
+        return Err(Problem::TooLarge.error(format!(
+            "package exceeds {} MiB",
+            crate::manage::MAX_PACKAGE_BYTES / (1024 * 1024)
+        )));
+    }
+    let bytes = fs::read(path).map_err(|error| {
+        Problem::Invalid.error(format!("cannot read {}: {}", path.display(), error))
+    })?;
+    let explicit_key = match pubkey {
+        Some(key) => Some(fs::read(key).map_err(|error| {
+            Problem::Invalid.error(format!("cannot read {}: {}", key.display(), error))
+        })?),
+        None => None,
+    };
+    let inspection =
+        crate::manage::inspect_bytes_with(&bytes, explicit_key.as_deref(), &paths.trust_dir)?;
+    Ok((bytes, inspection))
+}
 
 /// The host facts a verify report carries.
 pub struct VerifyHost {

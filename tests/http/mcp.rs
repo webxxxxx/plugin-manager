@@ -369,6 +369,45 @@ fn http_mcp_calls_the_plugin_management_tools() {
     let config = mcp_call(&address, "svcd.config", json!({"id": "demo"}));
     assert_eq!(tool_payload(&config)["text"], "x=1\n", "{config}");
 
+    // The `file` candidate reads a local file; the `reset` candidate is covered
+    // by the manage-layer test that has a packaged template.
+    let source = sandbox.config.join("new-config");
+    fs::write(&source, b"y=2\n").expect("write config source");
+    let written = mcp_call(
+        &address,
+        "svcd.config_write",
+        json!({"id": "demo", "file": source.to_string_lossy().to_string()}),
+    );
+    assert_eq!(written["result"]["isError"], false, "{written}");
+    let config = mcp_call(&address, "svcd.config", json!({"id": "demo"}));
+    assert_eq!(tool_payload(&config)["text"], "y=2\n", "{config}");
+
+    // The describe payload is the CLI's `svc status --json` payload.
+    let described = mcp_call(&address, "svcd.describe", json!({"id": "demo"}));
+    let payload = tool_payload(&described);
+    let cli = sandbox.run_svc(&["status", "demo", "--json"]);
+    assert_eq!(
+        cli.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&cli.stderr)
+    );
+    let cli_payload: Value = serde_json::from_slice(&cli.stdout).expect("cli status json");
+    assert_eq!(
+        payload, cli_payload,
+        "MCP describe must match the CLI payload"
+    );
+
+    let missing = mcp_call(&address, "svcd.where", json!({"id": "nope"}));
+    assert_eq!(missing["result"]["isError"], true, "{missing}");
+    assert!(
+        missing["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or("")
+            .contains("unknown plugin"),
+        "{missing}"
+    );
+
     // The package the sandbox installed is reproducible from the same key, so
     // verify can run against a real signed .spk.
     let package = web_event_plugin_bundle(&SigningKey::from_bytes(&[75; 32]), "demo");
@@ -400,6 +439,11 @@ fn http_mcp_calls_the_plugin_management_tools() {
         json!({"path": bogus.to_string_lossy().to_string()}),
     );
     assert_eq!(refused["result"]["isError"], true, "{refused}");
+    // A failed verify keeps the CLI's `{ok:false,file,error}` report shape.
+    let payload = tool_payload(&refused);
+    assert_eq!(payload["ok"], false, "{payload}");
+    assert_eq!(payload["file"], "not-a-package.txt", "{payload}");
+    assert!(payload["error"].as_str().is_some(), "{payload}");
 }
 
 /// `plugin bundle` is a manage-layer function, so the MCP tool packs the same

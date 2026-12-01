@@ -268,8 +268,8 @@ fn tools_call(
     // translate the MCP name to its control method here. The control channel
     // then applies the endpoint tier, so a read-only local client cannot reach
     // an Admin command through tools/call.
-    if let Some(tool) = crate::face::mcp_tools::admin_tool(name) {
-        return admin_call(config, id, era, name, tool, arguments);
+    if let Some(tool) = crate::face::mcp_tools::management_tool(name) {
+        return management_call(config, id, era, name, tool, arguments);
     }
     let progress_token = params
         .get("_meta")
@@ -299,20 +299,18 @@ fn tools_call(
             if let Some(error) = response.error {
                 return (error_response(id, error), false);
             }
-            let mut result = tool_result_object(response.result.unwrap_or_else(|| json!({})));
-            if era == Era::Modern {
-                result["resultType"] = json!("complete");
-                merge_meta(&mut result, server_meta());
-            }
+            let result = decorated(
+                era,
+                tool_result_object(response.result.unwrap_or_else(|| json!({}))),
+            );
             (rpc::ok(id, result), false)
         }
         Err(error) => {
             eprintln!("mcp: svcd unreachable: {}", error);
-            let mut result = tool_error_result(&format!("svcd unreachable: {}", error));
-            if era == Era::Modern {
-                result["resultType"] = json!("complete");
-                merge_meta(&mut result, server_meta());
-            }
+            let result = decorated(
+                era,
+                tool_error_result(&format!("svcd unreachable: {}", error)),
+            );
             (rpc::ok(id, result), true)
         }
     }
@@ -322,14 +320,25 @@ fn tools_call(
 /// let the control channel enforce the endpoint tier (the same ACL the CLI
 /// uses). The daemon never sees a `svcd.*` name, so `tools/call` keeps meaning
 /// "call a service capability".
-fn admin_call(
+fn management_call(
     config: &Path,
     id: Option<Value>,
     era: Era,
     name: &str,
-    tool: &crate::face::mcp_tools::AdminTool,
+    tool: &crate::face::mcp_tools::ManagementTool,
     arguments: Value,
 ) -> (rpc::Response, bool) {
+    // `svcd.verify` failures carry the same `{ok:false,file,error}` shape the
+    // CLI's `plugin verify --json` prints (#425); everything else is a plain
+    // tool error.
+    let verify_path = if tool.name == "svcd.verify" {
+        arguments
+            .get("path")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+    } else {
+        None
+    };
     let mut response = match channel::request(config, tool.method, arguments) {
         Ok(response) => response,
         // The admin endpoint refuses a read-only tier client. That is a tool
@@ -339,8 +348,13 @@ fn admin_call(
             let result = decorated(
                 era,
                 tool_error_result(&format!(
-                    "not authorized for {}: this client cannot reach the admin channel",
-                    name
+                    "not authorized for {}: this client cannot reach the {} control endpoint",
+                    name,
+                    if tool.tier == channel::Endpoint::Admin {
+                        "admin"
+                    } else {
+                        "user"
+                    }
                 )),
             );
             return (rpc::ok(id, result), false);
@@ -356,7 +370,19 @@ fn admin_call(
     };
     let result = match response.error.take() {
         Some(error) => {
-            let mut result = tool_error_result(&error.message);
+            let mut result = match verify_path.as_deref() {
+                Some(path) => {
+                    let file = std::path::Path::new(path)
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| path.to_string());
+                    result_value(
+                        json!({ "ok": false, "file": file, "error": error.message }).to_string(),
+                        true,
+                    )
+                }
+                None => tool_error_result(&error.message),
+            };
             // The control channel stamps every request with its call number
             // (#343); surface it the same way a plugin failure does (#347), so
             // the model can point a person at the svcd.log line.

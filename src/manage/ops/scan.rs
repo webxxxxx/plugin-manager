@@ -1,7 +1,7 @@
 //! 扫描已安装插件：读清单、投影成 `Service`、解析解释器与平台文件。
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::kernel::contract::{Capability as KernelCapability, CapabilityName, Effect};
 use crate::kernel::failure::{Problem, ProblemError};
@@ -12,6 +12,45 @@ use crate::kernel::schema::{MAX_PROTOCOL, MAX_SCHEMA};
 use crate::manage as package;
 use crate::manage::check::interpreter;
 use crate::platform::paths::Paths;
+
+/// Where an installed plugin is, as one value the CLI and the control channel
+/// both print. `root == None` means the location index has no record — the
+/// caller decides whether that is an error (the CLI exits non-zero, the
+/// control method refuses).
+pub struct Location {
+    pub id: String,
+    pub root: Option<PathBuf>,
+    pub available: bool,
+    pub version: Option<String>,
+}
+
+impl Location {
+    /// `{id, root, available, version}`; `root` is `null` when unknown.
+    pub fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "id": self.id,
+            "installed": self.root.is_some(),
+            "root": self.root.as_ref().map(|root| root.to_string_lossy().to_string()),
+            "available": self.available,
+            "version": self.version,
+        })
+    }
+}
+
+/// Resolve one plugin's root and whether that volume is present. Read-only and
+/// offline-safe: it touches the location index and the volume, not the daemon.
+pub fn locate(paths: &Paths, id: &str) -> Location {
+    let root = crate::platform::locations::root_of(paths, id);
+    let available = root
+        .as_deref()
+        .is_some_and(crate::platform::locations::available);
+    Location {
+        id: id.to_string(),
+        root,
+        available,
+        version: crate::manage::model::layout::current_version(paths, id),
+    }
+}
 
 pub fn scan(
     paths: &Paths,

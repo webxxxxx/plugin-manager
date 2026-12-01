@@ -354,16 +354,11 @@ impl Daemon {
         if !crate::kernel::registry::valid_id(id) {
             return Err(Problem::Invalid.error(format!("invalid plugin id: {}", id)));
         }
-        let Some(root) = crate::platform::locations::root_of(&self.config.paths, id) else {
-            return Ok(json!({ "id": id, "installed": false }));
-        };
-        Ok(json!({
-            "id": id,
-            "installed": true,
-            "root": root.to_string_lossy(),
-            "available": crate::platform::locations::available(&root),
-            "version": plugin::current_version(&self.config.paths, id),
-        }))
+        let location = plugin::locate(&self.config.paths, id);
+        if location.root.is_none() {
+            return Err(Problem::UnknownPlugin.error(format!("unknown plugin: {}", id)));
+        }
+        Ok(location.to_json())
     }
 
     /// `plugin editconfig --print`: the active config text.
@@ -385,20 +380,9 @@ impl Daemon {
     pub(super) fn plugin_config_write(
         &self,
         id: &str,
-        candidate: control::ConfigCandidate,
+        source: plugin::ConfigSource,
     ) -> Result<Value, ProblemError> {
-        let data = match candidate {
-            control::ConfigCandidate::Reset => plugin::config_template(&self.config.paths, id)
-                .map(|(data, _)| data)
-                .ok_or_else(|| {
-                    Problem::UnknownPlugin.error(format!("plugin {} has no config template", id))
-                })?,
-            control::ConfigCandidate::File(path) => read_config_file(&path)?,
-            control::ConfigCandidate::Text(text) => text,
-        };
-        let _guard = crate::manage::ops::config::config_lock();
-        let _lock = plugin::lock_config(&self.config.paths, id)?;
-        plugin::replace_config(&self.config.paths, id, &data, true)?;
+        let data = plugin::replace_config_from(&self.config.paths, id, source)?;
         Ok(json!({ "ok": true, "id": id, "bytes": data.len() }))
     }
 
@@ -439,30 +423,8 @@ impl Daemon {
         pubkey: Option<&str>,
     ) -> Result<Value, ProblemError> {
         let path = Path::new(path);
-        let metadata = fs::metadata(path).map_err(|error| {
-            Problem::Internal.error(format!("read {}: {}", path.display(), error))
-        })?;
-        if metadata.len() > package::MAX_PACKAGE_BYTES {
-            return Err(Problem::TooLarge.error(format!(
-                "package exceeds {} MiB",
-                package::MAX_PACKAGE_BYTES / (1024 * 1024)
-            )));
-        }
-        let bytes = fs::read(path).map_err(|error| {
-            Problem::Internal.error(format!("read {}: {}", path.display(), error))
-        })?;
-        let explicit_key = match pubkey {
-            Some(key) => Some(
-                fs::read(key)
-                    .map_err(|error| Problem::Internal.error(format!("read {}: {}", key, error)))?,
-            ),
-            None => None,
-        };
-        let inspection = package::inspect_bytes_with(
-            &bytes,
-            explicit_key.as_deref(),
-            &self.config.paths.trust_dir,
-        )?;
+        let (bytes, inspection) =
+            package::inspect_file(&self.config.paths, path, pubkey.map(Path::new))?;
         let host = package::verify_host(&self.config.paths, &inspection);
         let file = path
             .file_name()
@@ -479,22 +441,13 @@ impl Daemon {
         options: &crate::manage::ops::bundle::Options,
     ) -> Result<Value, ProblemError> {
         let path = crate::manage::ops::bundle::bundle(options)?;
-        let bytes = fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
+        let bytes = fs::metadata(&path)
+            .map_err(|error| {
+                Problem::Internal.error(format!("stat {}: {}", path.display(), error))
+            })?
+            .len();
         Ok(json!({ "path": path.to_string_lossy(), "bytes": bytes }))
     }
-}
-
-/// Read a config candidate from disk with the same 1 MiB ceiling the writer
-/// enforces, so an oversized file fails before it is copied.
-fn read_config_file(path: &Path) -> Result<Vec<u8>, ProblemError> {
-    const MAX_CONFIG: u64 = 1024 * 1024;
-    let metadata = fs::metadata(path)
-        .map_err(|error| Problem::Internal.error(format!("read {}: {}", path.display(), error)))?;
-    if metadata.len() > MAX_CONFIG {
-        return Err(Problem::TooLarge.error("config exceeds 1 MiB"));
-    }
-    fs::read(path)
-        .map_err(|error| Problem::Internal.error(format!("read {}: {}", path.display(), error)))
 }
 
 pub(super) fn cleanup_temp_payload(paths: &Paths, source: &Path) {

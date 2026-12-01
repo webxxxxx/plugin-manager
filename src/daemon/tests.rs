@@ -489,8 +489,8 @@ fn the_read_endpoint_cannot_run_a_write_method() {
         json!({ "id": "nope" }),
     );
     assert_eq!(
-        located["result"]["installed"], false,
-        "the read endpoint may locate a plugin: {located}"
+        located["error"]["data"]["kind"], "unknown_plugin",
+        "the read endpoint may ask, and learns the plugin is missing: {located}"
     );
 
     let allowed = send_on(&mut daemon, channel::Endpoint::User, "svc.list", json!({}));
@@ -890,7 +890,10 @@ fn an_eighty_plugin_catalog_is_returned_in_bounded_pages() {
             break;
         }
     }
-    assert_eq!(total, 80 * 21 + crate::face::mcp_tools::ADMIN_TOOLS.len());
+    assert_eq!(
+        total,
+        80 * 21 + crate::face::mcp_tools::MANAGEMENT_TOOLS.len()
+    );
 }
 
 #[test]
@@ -924,7 +927,7 @@ fn tool_pages_are_stable_and_reject_stale_cursors() {
         total += tools.len();
         cursor = page["next"].as_str().map(str::to_string);
     }
-    assert_eq!(total, 3 + crate::face::mcp_tools::ADMIN_TOOLS.len());
+    assert_eq!(total, 3 + crate::face::mcp_tools::MANAGEMENT_TOOLS.len());
 
     let stale = daemon
         .tools_page(Some("bm90LWEtY3Vyc29y"), Some(2), now())
@@ -959,7 +962,7 @@ fn tools_list_and_unknown_tool_use_the_documented_codes() {
             .as_array()
             .expect("array")
             .len(),
-        1 + crate::face::mcp_tools::ADMIN_TOOLS.len()
+        1 + crate::face::mcp_tools::MANAGEMENT_TOOLS.len()
     );
 
     let unknown = send(&mut daemon, "tools/call", json!({"name": "plug.nope"}));
