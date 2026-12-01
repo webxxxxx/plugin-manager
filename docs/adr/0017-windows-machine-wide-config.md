@@ -16,7 +16,7 @@ SCM 服务以 LocalSystem 运行，`%USERPROFILE%` 是 `C:\Windows\System32\conf
 - 非 root / 非 Administrator 仍是 user mode，配置在 `%APPDATA%\svcd`；`SVCD_CONFIG_DIR` 与 `svcd.conf` 的 `config_dir` 仍可覆盖。
 - 系统模式的 `svcd.conf`、`trust.d`、`auth_passwd` 由服务和管理员 CLI 共用；默认路径落在 `is_machine_wide` 的机器级 tier，控制端点使用 shared / admin 两条 DACL。
 - 机器级目录（`config`、`services.d`、`plugins`）对 `svcd` 组只读：组可以检查配置和日志，但不能替换以 SYSTEM 运行的脚本或插件；读写只属于控制管道的 read endpoint。
-- 非提升的 CLI 不自动切换到机器级配置。连接失败且机器级配置存在时，`svc list/status` 提示用提升的终端，或加入 `svcd` 组走只读 tier。
+- 非提升的 CLI 不自动切换到机器级配置。连接失败且机器级配置存在时，`svc list/status` 提示用提升的终端；User 档本身对本地用户开放（见 [ADR-0041](0041-control-channel-user-endpoint-is-local-user-visible.md)）。
 - Linux `/etc/svcd` 与 macOS `/Library/Application Support/svcd/config` 不变。
 
 ## Consequences

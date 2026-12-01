@@ -497,6 +497,7 @@ flowchart LR
 | 0037 控制台 / 商店 / 安装/更新事务的 seam | `assets/console` + `face/api/{services,upgrade,installs}` + `face/install_job` + `selfinstall/upgrade`（商店侧在 webxxxxx/plugins） |
 | 0038 管理工具是控制面的投影 | `face/mcp_tools`（表）+ `face/mcp`（翻译）+ `daemon/tools`（并进 tools/list） |
 | 0039 插件管理动词进控制面 | `face/control`（方法）+ `daemon/plugins`（复用 manage）+ `manage/check/report`（verify 投影） |
+| 0041 控制通道 User 端点对本地用户开放 | `platform/host/acl`（Windows DACL）+ `wire/control/channel/platform`（Unix mode） |
 
 ## 15. 已定的命名与决策
 
