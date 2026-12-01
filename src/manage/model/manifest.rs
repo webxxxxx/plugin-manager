@@ -220,18 +220,72 @@ impl Icons {
     }
 }
 
-/// A plugin's tray entry: the label the user sees and the command the desktop
-/// client runs when it is clicked. The command is a shell command line, run
-/// from the installed version directory, so it can start a plugin UI or a
-/// background helper without the core knowing either shape.
+/// A plugin's tray entry: the tooltip text plus its right-click menu (one
+/// level, #449). Two shapes share the key: without `items` the entry is the
+/// legacy single shell-command item, and `default` is the double-click command
+/// line; with `items` every action is a flat menu item and `default` names one
+/// of them.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Tray {
     pub name: String,
-    pub command: String,
-    /// Double-click action. Omitted means `svc ui --plugin <id>`.
+    /// Legacy single item: without `items` this is the only menu entry and the
+    /// whole menu is one shell command. Rejected together with `items`.
+    #[serde(default)]
+    pub command: Option<String>,
+    /// Double-click action. Without `items` this is a shell command line
+    /// (omitted means `svc ui --plugin <id>`); with `items` it is an item id
+    /// (omitted means the `open` item, else the first item).
     #[serde(default, rename = "default")]
     pub default: Option<String>,
+    /// Flat menu items, shown top to bottom in declaration order.
+    #[serde(default)]
+    pub items: Vec<TrayItem>,
+}
+
+/// One flat tray menu item: display text plus exactly one delivery (#449).
+/// `call` runs a declared capability in the running plugin process; `action`
+/// is a built-in client verb; `command` is the legacy shell escape hatch.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TrayItem {
+    /// Stable identifier inside this menu; `tray.default` names it.
+    pub id: String,
+    pub label: String,
+    /// Capability name, delivered as `tools/call "<plugin>.<call>"`.
+    #[serde(default)]
+    pub call: Option<String>,
+    /// Arguments for `call`; must be a JSON object.
+    #[serde(default)]
+    pub args: Option<serde_json::Value>,
+    /// A built-in client action instead of a capability call.
+    #[serde(default)]
+    pub action: Option<TrayAction>,
+    /// Legacy escape hatch: a shell command line, run like `tray.command`.
+    #[serde(default)]
+    pub command: Option<String>,
+    /// Radio group: clicking this item selects it and unchecks its siblings
+    /// (#449). Built-in `action` items cannot join a group.
+    #[serde(default)]
+    pub group: Option<String>,
+    /// Initial selection of this item's group. A starting hint only: the
+    /// desktop client owns the live selection, the plugin does not report it.
+    #[serde(default)]
+    pub checked: Option<bool>,
+    /// `call` only: start the service first when it is not running. Defaults
+    /// to `true`; `false` makes a stopped plugin an error instead of a start.
+    #[serde(default)]
+    pub start: Option<bool>,
+}
+
+/// The built-in tray verbs the desktop client implements itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TrayAction {
+    /// Open the plugin's own window.
+    Open,
+    /// Stop the plugin service; never starts it.
+    Stop,
 }
 
 #[derive(Debug, Clone, Deserialize)]

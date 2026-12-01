@@ -1,17 +1,21 @@
 //! System tray icons: svcd plus one icon per plugin with a tray menu.
 //!
 //! Right-click opens the menu. Double-click is the default action: for svcd it
-//! shows the console; for a plugin it runs `manifest.tray.default`, or
-//! `svc ui --plugin <id>` when the manifest omits it.
+//! shows the console; for a plugin it runs the item named by `tray.default`, or
+//! `svc ui --plugin <id>` for the legacy single-command entry (#449).
+//!
+//! Grouped items are native check items. The client keeps the selection and
+//! unchecks the group's siblings itself: a native check item toggles on click
+//! and knows nothing about radio groups.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use tao::event_loop::EventLoopProxy;
-use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{TrayIcon, TrayIconEvent};
 
-use super::plugins::TrayPlugin;
+use super::plugins::{Delivery, Selection, TrayPlugin};
 use super::shell::UserEvent;
 use crate::platform::config::Config;
 
@@ -23,8 +27,8 @@ const PLUGIN_MENU_PREFIX: &str = "plugin-menu:";
 pub(crate) enum Action {
     Show,
     Quit,
-    /// A right-click menu item for a plugin.
-    PluginMenu(String),
+    /// A right-click menu item for a plugin: plugin id and item index.
+    PluginItem(String, usize),
     /// A plugin tray icon double-click.
     PluginDefault(String),
 }
@@ -34,7 +38,7 @@ impl Action {
         match self {
             Action::Show => "show".into(),
             Action::Quit => "quit".into(),
-            Action::PluginMenu(id) => format!("{PLUGIN_MENU_PREFIX}{id}"),
+            Action::PluginItem(id, index) => format!("{PLUGIN_MENU_PREFIX}{id}:{index}"),
             Action::PluginDefault(_) => String::new(),
         }
     }
@@ -43,17 +47,31 @@ impl Action {
         match id {
             "show" => Some(Action::Show),
             "quit" => Some(Action::Quit),
-            _ => id
-                .strip_prefix(PLUGIN_MENU_PREFIX)
-                .filter(|plugin| !plugin.is_empty())
-                .map(|plugin| Action::PluginMenu(plugin.to_string())),
+            _ => {
+                let rest = id.strip_prefix(PLUGIN_MENU_PREFIX)?;
+                let (plugin, index) = rest.rsplit_once(':')?;
+                if plugin.is_empty() {
+                    return None;
+                }
+                Some(Action::PluginItem(plugin.to_string(), index.parse().ok()?))
+            }
         }
     }
+}
+
+/// One native check item plus the group it belongs to.
+struct CheckedItem {
+    group: String,
+    item: String,
+    handle: CheckMenuItem,
 }
 
 struct PluginTray {
     icon: TrayIcon,
     visible: bool,
+    /// Which item each radio group currently has checked.
+    selection: Selection,
+    checks: Vec<CheckedItem>,
 }
 
 pub(crate) struct Tray {
@@ -99,6 +117,35 @@ impl Tray {
             }
         }
     }
+
+    /// Select `item` in its radio group: its siblings are unchecked, so exactly
+    /// one item of the group stays checked (#449).
+    pub(crate) fn set_checked(&mut self, plugin: &str, group: &str, item: &str) {
+        let Some(tray) = self.plugins.get_mut(plugin) else {
+            return;
+        };
+        tray.selection.select(group, item);
+        for checked in &tray.checks {
+            if checked.group == group {
+                checked.handle.set_checked(checked.item == item);
+            }
+        }
+    }
+
+    /// Push the remembered selection back onto the native items. A click is
+    /// processed after the native check item toggled itself, so the desktop
+    /// client re-asserts the group's real state (and restores it when the
+    /// action fails).
+    pub(crate) fn sync_checks(&mut self, plugin: &str) {
+        let Some(tray) = self.plugins.get_mut(plugin) else {
+            return;
+        };
+        for checked in &tray.checks {
+            checked
+                .handle
+                .set_checked(tray.selection.is_checked(&checked.group, &checked.item));
+        }
+    }
 }
 
 pub(crate) fn build(
@@ -133,14 +180,42 @@ pub(crate) fn build(
             continue;
         };
         let menu = Menu::new();
-        let item = MenuItem::with_id(
-            Action::PluginMenu(plugin.id.clone()).menu_id(),
-            &plugin.name,
-            true,
-            None,
-        );
-        if menu.append(&item).is_err() {
-            continue;
+        let mut selection = Selection::default();
+        selection.seed(&plugin.items);
+        let mut checks = Vec::new();
+        let mut previous_stop = false;
+        for (index, item) in plugin.items.iter().enumerate() {
+            let stop = matches!(&item.delivery, Delivery::Stop);
+            if stop && index > 0 && !previous_stop {
+                let _ = menu.append(&PredefinedMenuItem::separator());
+            }
+            previous_stop = stop;
+            let id = Action::PluginItem(plugin.id.clone(), index).menu_id();
+            match &item.group {
+                Some(group) => {
+                    let entry = CheckMenuItem::with_id(
+                        id,
+                        &item.label,
+                        true,
+                        selection.is_checked(group, &item.id),
+                        None,
+                    );
+                    if menu.append(&entry).is_err() {
+                        continue;
+                    }
+                    checks.push(CheckedItem {
+                        group: group.clone(),
+                        item: item.id.clone(),
+                        handle: entry,
+                    });
+                }
+                None => {
+                    let entry = MenuItem::with_id(id, &item.label, true, None);
+                    if menu.append(&entry).is_err() {
+                        continue;
+                    }
+                }
+            }
         }
         match tray_icon::TrayIconBuilder::new()
             .with_id(format!("{PLUGIN_ID_PREFIX}{}", plugin.id))
@@ -156,6 +231,8 @@ pub(crate) fn build(
                     PluginTray {
                         icon,
                         visible: true,
+                        selection,
+                        checks,
                     },
                 );
             }
@@ -200,7 +277,8 @@ mod tests {
         for action in [
             Action::Show,
             Action::Quit,
-            Action::PluginMenu("meow".into()),
+            Action::PluginItem("meow".into(), 0),
+            Action::PluginItem("meow".into(), 12),
         ] {
             assert_eq!(
                 Action::from_menu_id(&action.clone().menu_id()),
@@ -209,5 +287,8 @@ mod tests {
         }
         assert_eq!(Action::from_menu_id("unknown"), None);
         assert_eq!(Action::from_menu_id("plugin-menu:"), None);
+        assert_eq!(Action::from_menu_id("plugin-menu:meow"), None);
+        assert_eq!(Action::from_menu_id("plugin-menu:meow:x"), None);
+        assert_eq!(Action::from_menu_id("plugin-menu::0"), None);
     }
 }

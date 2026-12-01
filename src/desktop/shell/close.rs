@@ -2,9 +2,9 @@
 
 use std::time::{Duration, Instant};
 
-use super::super::tray;
-use super::super::traycmd;
-use super::Shell;
+use super::super::plugins::{DefaultAction, Delivery};
+use super::super::{tray, traycmd};
+use super::{Shell, UserEvent};
 use crate::platform::settings::CloseAction;
 use crate::wire::control::channel;
 
@@ -161,22 +161,89 @@ impl Shell {
         }
     }
 
-    pub(super) fn run_tray_command(&mut self, id: &str) {
-        let Some(plugin) = self.tray_plugins.iter().find(|plugin| plugin.id == id) else {
+    pub(super) fn run_tray_item(&mut self, id: &str, index: usize) {
+        let Some(plugin) = self
+            .tray_plugins
+            .iter()
+            .find(|plugin| plugin.id == id)
+            .cloned()
+        else {
             return;
         };
-        if let Err(error) = traycmd::run(plugin, &plugin.command) {
-            self.toast(&error);
+        let Some(item) = plugin.items.get(index).cloned() else {
+            return;
+        };
+        // A native check item toggles itself before the event reaches us; put
+        // the group back on its remembered pick first, then settle the new pick
+        // only if the action succeeds.
+        if let Some(tray) = &mut self.tray {
+            tray.sync_checks(id);
+        }
+        let selected = item.group.clone().map(|group| (group, item.id.clone()));
+        match &item.delivery {
+            Delivery::Open => {
+                self.open_from_page(id);
+                self.tray_result(id, selected.as_ref(), Ok(()));
+            }
+            Delivery::Command(line) => {
+                let result = traycmd::run(&plugin, line);
+                self.tray_result(id, selected.as_ref(), result);
+            }
+            Delivery::Call { .. } | Delivery::Stop => {
+                let requests = traycmd::plan(id, &item.delivery);
+                let control = self.config.paths.control_dir().to_path_buf();
+                let proxy = self.proxy.clone();
+                let plugin_id = id.to_string();
+                traycmd::dispatch(control, requests, move |result| {
+                    let _ = proxy.send_event(UserEvent::TrayResult {
+                        plugin: plugin_id,
+                        selected,
+                        result,
+                    });
+                });
+            }
         }
     }
 
     pub(super) fn run_tray_default(&mut self, id: &str) {
-        let Some(plugin) = self.tray_plugins.iter().find(|plugin| plugin.id == id) else {
+        let Some(plugin) = self
+            .tray_plugins
+            .iter()
+            .find(|plugin| plugin.id == id)
+            .cloned()
+        else {
             return;
         };
-        let command = plugin.default_command();
-        if let Err(error) = traycmd::run(plugin, &command) {
-            self.toast(&error);
+        match plugin.default.clone() {
+            DefaultAction::Item(index) => self.run_tray_item(id, index),
+            DefaultAction::Command(line) => {
+                if let Err(error) = traycmd::run(&plugin, &line) {
+                    self.toast(&error);
+                }
+            }
+        }
+    }
+
+    /// A background tray action finished: apply the radio selection on success
+    /// and report the failure otherwise.
+    pub(super) fn tray_result(
+        &mut self,
+        plugin: &str,
+        selected: Option<&(String, String)>,
+        result: Result<(), String>,
+    ) {
+        match result {
+            Ok(()) => {
+                if let Some((group, item)) = selected {
+                    if let Some(tray) = &mut self.tray {
+                        tray.set_checked(plugin, group, item);
+                    }
+                }
+            }
+            Err(error) => {
+                eprintln!("svc ui: tray {plugin}: {error}");
+                self.toast(&error);
+            }
         }
     }
 }

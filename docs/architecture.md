@@ -265,12 +265,13 @@ src/
     args.rs                     `--plugin`、`shortcut add|remove|list` 的语法
     relaunch.rs                 把 GUI 客户端分离到后台，等待启动状态后返回
     shell.rs                    wry/tao 主窗口、插件窗口、托盘、单实例事件循环
+    shell/event.rs              事件循环的 UserEvent（托盘、IPC、单实例、后台结果）
     shell/boot.rs               daemon 启动 worker、BaseReady 与启动状态
-    shell/close.rs              关窗策略、插件停止与托盘命令
+    shell/close.rs              关窗策略、插件停止与托盘动作派发
     bootstrap.rs                daemon 未运行时异步执行 `svcd start` 并等待 loopback
     status.rs                  父/子进程的一次性启动状态文件
-    plugins.rs                  从已安装 manifest 读托盘菜单
-    traycmd.rs                  托盘菜单命令的执行器
+    plugins.rs                  从已安装 manifest 读托盘菜单与单选组
+    traycmd.rs                  托盘动作：能力调用计划、后台投递与 shell 逃生口
     assets.rs                   manifest `icons` 的本地路径与 RGBA 解码
     watch.rs                    轮询控制通道，插件停止后关闭它的窗口
     instance.rs                 每用户单实例：instance.lock + 私有状态文件 + loopback 转发
