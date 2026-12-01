@@ -23,6 +23,30 @@ pub(crate) const EXIT_USAGE: i32 = 64;
 
 pub(crate) const SYSTEMD_UNIT: &str = "/etc/systemd/system/svcd.service";
 
+/// Local users may start/stop the daemon through polkit (#458), mirroring the
+/// Windows service DACL (#457).
+pub(crate) const POLKIT_RULE: &str = "/etc/polkit-1/rules.d/60-svcd.rules";
+
+const POLKIT_RULE_BODY: &str =
+    "// svcd: local desktop users may start/stop/restart the daemon, mirroring the\n\
+// Windows service DACL (ADR-0041). Remote sessions still need an admin.\n\
+polkit.addRule(function(action, subject) {\n\
+    if (action.id != \"org.freedesktop.systemd1.manage-units\") {\n\
+        return;\n\
+    }\n\
+    if (action.lookup(\"unit\") != \"svcd.service\") {\n\
+        return;\n\
+    }\n\
+    var verb = action.lookup(\"verb\");\n\
+    if (verb != \"start\" && verb != \"stop\" && verb != \"restart\") {\n\
+        return;\n\
+    }\n\
+    if (!subject.local || !subject.active) {\n\
+        return;\n\
+    }\n\
+    return polkit.Result.YES;\n\
+});\n";
+
 pub(crate) const LAUNCHD_LABEL: &str = "com.webxxxxx.svcd";
 
 pub(crate) const LAUNCHD_PLIST: &str = "/Library/LaunchDaemons/com.webxxxxx.svcd.plist";
@@ -380,6 +404,11 @@ pub(crate) fn systemd_install(layout: &Layout) -> Vec<Op> {
             path,
             needle: "Type=notify".into(),
         },
+        Op::WriteFile {
+            path: PathBuf::from(POLKIT_RULE),
+            content: POLKIT_RULE_BODY.into(),
+            mode: 0o644,
+        },
         run(&["systemctl", "daemon-reload"]),
         run(&["systemctl", "enable", "--now", "svcd"]),
     ]
@@ -390,6 +419,9 @@ pub(crate) fn systemd_uninstall() -> Vec<Op> {
         run_allowing(&["systemctl", "disable", "--now", "svcd"], &[0, 1, 3, 4, 5]),
         Op::RemoveFile {
             path: PathBuf::from(SYSTEMD_UNIT),
+        },
+        Op::RemoveFile {
+            path: PathBuf::from(POLKIT_RULE),
         },
         run(&["systemctl", "daemon-reload"]),
         run_allowing(&["systemctl", "reset-failed", "svcd"], &[0, 1, 3, 4, 5]),
