@@ -4,28 +4,91 @@
 //! through the daemon HTTP API: the tray must exist before the first page is
 //! loaded, and the same files are already on the local machine. The daemon is
 //! still the owner of install/uninstall; this is a read-only projection.
+//!
+//! Two manifest shapes reach here (#449): the legacy single `command` item, and
+//! a flat `items` menu whose entries call a capability, run a built-in action,
+//! or keep a shell command as the escape hatch.
 
 use std::path::PathBuf;
 
+use crate::manage::model::manifest::{Tray, TrayAction};
 use crate::platform::config::Config;
 use crate::platform::locations;
 
+/// How one menu entry reaches the plugin.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct TrayPlugin {
-    pub(crate) id: String,
-    pub(crate) name: String,
-    pub(crate) command: String,
-    pub(crate) default: Option<String>,
-    pub(crate) dir: PathBuf,
+pub(crate) enum Delivery {
+    /// Invoke a capability in the running plugin (`tools/call "<id>.<cap>"`),
+    /// starting the service first when `start` is set and it is not running.
+    Call {
+        capability: String,
+        args: serde_json::Value,
+        start: bool,
+    },
+    /// Stop the plugin service; never starts it.
+    Stop,
+    /// Open the plugin window in this client.
+    Open,
+    /// Legacy escape hatch: a shell command line, run like `tray.command`.
+    Command(String),
 }
 
-impl TrayPlugin {
-    /// Double-click action: the manifest's `default`, or `svc ui --plugin <id>`.
-    pub(crate) fn default_command(&self) -> String {
-        self.default
-            .clone()
-            .unwrap_or_else(|| format!("svc ui --plugin {}", self.id))
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Item {
+    pub id: String,
+    pub label: String,
+    pub delivery: Delivery,
+    /// Radio group name; `None` means the item is a plain action.
+    pub group: Option<String>,
+    /// The manifest's initial pick for the group.
+    pub checked: bool,
+}
+
+/// The radio-group selection the desktop client keeps for one plugin: the last
+/// successfully delivered item per group. Native menu items cannot be queried
+/// portably, so this map is the truth between menu rebuilds.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct Selection {
+    chosen: std::collections::BTreeMap<String, String>,
+}
+
+impl Selection {
+    pub(crate) fn is_checked(&self, group: &str, item: &str) -> bool {
+        self.chosen.get(group).is_some_and(|chosen| chosen == item)
     }
+
+    pub(crate) fn select(&mut self, group: &str, item: &str) {
+        self.chosen.insert(group.to_string(), item.to_string());
+    }
+
+    /// Seed from the manifest's `checked` hint: one initial pick per group.
+    pub(crate) fn seed(&mut self, items: &[Item]) {
+        for item in items {
+            if !item.checked {
+                continue;
+            }
+            if let Some(group) = &item.group {
+                self.chosen.insert(group.clone(), item.id.clone());
+            }
+        }
+    }
+}
+
+/// What a double-click runs: one menu item, or (legacy) a shell command line
+/// that need not be a menu entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum DefaultAction {
+    Item(usize),
+    Command(String),
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct TrayPlugin {
+    pub id: String,
+    pub name: String,
+    pub items: Vec<Item>,
+    pub default: DefaultAction,
+    pub dir: PathBuf,
 }
 
 pub(crate) fn tray_plugins(config: &Config) -> Vec<TrayPlugin> {
@@ -43,19 +106,77 @@ pub(crate) fn tray_plugins(config: &Config) -> Vec<TrayPlugin> {
         let Some(tray) = manifest.tray else {
             continue;
         };
-        if tray.name.trim().is_empty() || tray.command.trim().is_empty() {
+        let Some((items, default)) = menu(&tray, &found.id) else {
+            eprintln!("svc ui: tray for {} is not renderable; skipped", found.id);
             continue;
-        }
+        };
         plugins.push(TrayPlugin {
             id: found.id,
             name: tray.name,
-            command: tray.command,
-            default: tray.default,
+            items,
+            default,
             dir: version_dir,
         });
     }
     plugins.sort_by(|left, right| left.id.cmp(&right.id));
     plugins
+}
+
+/// Project one manifest tray entry into menu items. `None` means the entry is
+/// malformed (install rejects it); the client skips the icon instead of
+/// showing a menu half of whose entries do nothing.
+fn menu(tray: &Tray, id: &str) -> Option<(Vec<Item>, DefaultAction)> {
+    if tray.name.trim().is_empty() {
+        return None;
+    }
+    if tray.items.is_empty() {
+        let command = tray.command.as_ref()?;
+        let default = match &tray.default {
+            Some(line) => DefaultAction::Command(line.clone()),
+            None => DefaultAction::Command(format!("svc ui --plugin {id}")),
+        };
+        return Some((
+            vec![Item {
+                id: "open".to_string(),
+                label: tray.name.clone(),
+                delivery: Delivery::Command(command.clone()),
+                group: None,
+                checked: false,
+            }],
+            default,
+        ));
+    }
+    let mut items = Vec::with_capacity(tray.items.len());
+    for item in &tray.items {
+        let delivery = match (&item.call, item.action, &item.command) {
+            (Some(capability), None, None) => Delivery::Call {
+                capability: capability.clone(),
+                args: item.args.clone().unwrap_or_else(|| serde_json::json!({})),
+                start: item.start.unwrap_or(true),
+            },
+            (None, Some(TrayAction::Open), None) => Delivery::Open,
+            (None, Some(TrayAction::Stop), None) => Delivery::Stop,
+            (None, None, Some(line)) => Delivery::Command(line.clone()),
+            _ => return None,
+        };
+        items.push(Item {
+            id: item.id.clone(),
+            label: item.label.clone(),
+            delivery,
+            group: item.group.clone(),
+            checked: item.checked.unwrap_or(false),
+        });
+    }
+    let default = match &tray.default {
+        Some(default) => DefaultAction::Item(items.iter().position(|item| &item.id == default)?),
+        None => DefaultAction::Item(
+            items
+                .iter()
+                .position(|item| matches!(&item.delivery, Delivery::Open))
+                .unwrap_or(0),
+        ),
+    };
+    Some((items, default))
 }
 
 #[cfg(test)]
@@ -78,6 +199,9 @@ mod tests {
             "protocol": 1,
             "exec": {"path": "payload/bin/run"},
             "files": [],
+            "capabilities": [
+                {"name": "mode", "desc": "选模式", "inputSchema": {}}
+            ],
             "tray": tray
         });
         std::fs::write(
@@ -92,43 +216,172 @@ mod tests {
         Config::with_paths(crate::platform::settings::Settings::default(), None, paths)
     }
 
-    #[test]
-    fn a_manifest_tray_entry_becomes_a_tray_plugin() {
+    fn only_plugin(tray: serde_json::Value) -> TrayPlugin {
         let temp = TempDir::with_prefix("svcd-tray");
-        install(
-            temp.path(),
-            "meow",
-            serde_json::json!({"name": "打开 meow", "command": "svc ui --plugin meow"}),
-        );
-        let plugins = tray_plugins(&config(temp.path()));
-        assert_eq!(plugins.len(), 1);
-        assert_eq!(plugins[0].id, "meow");
-        assert_eq!(plugins[0].name, "打开 meow");
-        assert_eq!(plugins[0].command, "svc ui --plugin meow");
-        assert_eq!(plugins[0].default_command(), "svc ui --plugin meow");
-        assert!(plugins[0].dir.ends_with("meow/1.0.0"));
+        install(temp.path(), "demo", tray);
+        let mut plugins = tray_plugins(&config(temp.path()));
+        assert_eq!(plugins.len(), 1, "one tray plugin");
+        plugins.remove(0)
     }
 
     #[test]
-    fn a_tray_default_overrides_the_double_click_action() {
-        let temp = TempDir::with_prefix("svcd-tray");
-        install(
-            temp.path(),
-            "demo",
-            serde_json::json!({
-                "name": "Demo",
-                "command": "svc start demo",
-                "default": "svc ui --plugin demo"
-            }),
+    fn a_legacy_manifest_becomes_one_command_item() {
+        let plugin = only_plugin(serde_json::json!({
+            "name": "打开 meow",
+            "command": "svc ui --plugin demo"
+        }));
+        assert_eq!(plugin.name, "打开 meow");
+        assert_eq!(plugin.items.len(), 1);
+        assert_eq!(plugin.items[0].label, "打开 meow");
+        assert_eq!(
+            plugin.items[0].delivery,
+            Delivery::Command("svc ui --plugin demo".into())
         );
-        let plugins = tray_plugins(&config(temp.path()));
-        assert_eq!(plugins[0].default_command(), "svc ui --plugin demo");
+        assert_eq!(
+            plugin.default,
+            DefaultAction::Command("svc ui --plugin demo".into())
+        );
+        assert!(plugin.dir.ends_with("demo/1.0.0"));
+    }
+
+    #[test]
+    fn a_legacy_default_stays_a_double_click_command() {
+        let plugin = only_plugin(serde_json::json!({
+            "name": "Demo",
+            "command": "svc start demo",
+            "default": "svc ui --plugin demo"
+        }));
+        assert_eq!(
+            plugin.default,
+            DefaultAction::Command("svc ui --plugin demo".into())
+        );
+    }
+
+    #[test]
+    fn a_menu_projects_each_item_delivery() {
+        let plugin = only_plugin(serde_json::json!({
+            "name": "WireGuard",
+            "default": "tun",
+            "items": [
+                {"id": "off", "label": "关闭", "call": "mode", "args": {"mode": "off"}},
+                {"id": "tun", "label": "TUN", "call": "mode", "args": {"mode": "tun"}},
+                {"id": "panel", "label": "面板", "action": "open"},
+                {"id": "quit", "label": "退出", "action": "stop"},
+                {"id": "shell", "label": "Shell", "command": "svc ui --plugin demo"}
+            ]
+        }));
+        assert_eq!(plugin.items.len(), 5);
+        assert_eq!(
+            plugin.items[0].delivery,
+            Delivery::Call {
+                capability: "mode".into(),
+                args: serde_json::json!({"mode": "off"}),
+                start: true,
+            }
+        );
+        assert_eq!(plugin.items[2].delivery, Delivery::Open);
+        assert_eq!(plugin.items[3].delivery, Delivery::Stop);
+        assert_eq!(
+            plugin.items[4].delivery,
+            Delivery::Command("svc ui --plugin demo".into())
+        );
+        assert_eq!(plugin.default, DefaultAction::Item(1));
+    }
+
+    #[test]
+    fn a_call_item_starts_by_default_and_can_opt_out() {
+        let plugin = only_plugin(serde_json::json!({
+            "name": "Demo",
+            "items": [
+                {"id": "go", "label": "Go", "call": "mode"},
+                {"id": "later", "label": "Later", "call": "mode", "start": false}
+            ]
+        }));
+        assert_eq!(
+            plugin.items[0].delivery,
+            Delivery::Call {
+                capability: "mode".into(),
+                args: serde_json::json!({}),
+                start: true,
+            }
+        );
+        assert_eq!(
+            plugin.items[1].delivery,
+            Delivery::Call {
+                capability: "mode".into(),
+                args: serde_json::json!({}),
+                start: false,
+            }
+        );
+    }
+
+    #[test]
+    fn a_group_marks_its_initial_pick_and_selection_is_exclusive() {
+        let plugin = only_plugin(serde_json::json!({
+            "name": "WireGuard",
+            "items": [
+                {"id": "off", "label": "关闭", "call": "mode", "group": "mode", "checked": true},
+                {"id": "tun", "label": "TUN", "call": "mode", "group": "mode"},
+                {"id": "quit", "label": "退出", "action": "stop"}
+            ]
+        }));
+        assert_eq!(plugin.items[0].group.as_deref(), Some("mode"));
+        assert!(plugin.items[0].checked);
+        assert!(!plugin.items[1].checked);
+        assert_eq!(plugin.items[2].group, None);
+
+        let mut selection = Selection::default();
+        selection.seed(&plugin.items);
+        assert!(selection.is_checked("mode", "off"));
+        assert!(!selection.is_checked("mode", "tun"));
+
+        // One pick per group: selecting a sibling replaces the old pick.
+        selection.select("mode", "tun");
+        assert!(!selection.is_checked("mode", "off"));
+        assert!(selection.is_checked("mode", "tun"));
+    }
+
+    #[test]
+    fn a_missing_default_prefers_the_open_item_then_the_first() {
+        let with_open = only_plugin(serde_json::json!({
+            "name": "Demo",
+            "items": [
+                {"id": "go", "label": "Go", "call": "mode"},
+                {"id": "panel", "label": "面板", "action": "open"}
+            ]
+        }));
+        assert_eq!(with_open.default, DefaultAction::Item(1));
+
+        let without_open = only_plugin(serde_json::json!({
+            "name": "Demo",
+            "items": [
+                {"id": "go", "label": "Go", "call": "mode"},
+                {"id": "quit", "label": "退出", "action": "stop"}
+            ]
+        }));
+        assert_eq!(without_open.default, DefaultAction::Item(0));
     }
 
     #[test]
     fn plugins_without_a_tray_entry_are_skipped() {
         let temp = TempDir::with_prefix("svcd-tray");
         install(temp.path(), "plain", serde_json::Value::Null);
+        assert!(tray_plugins(&config(temp.path())).is_empty());
+    }
+
+    #[test]
+    fn an_unrenderable_menu_is_skipped() {
+        let temp = TempDir::with_prefix("svcd-tray");
+        install(
+            temp.path(),
+            "broken",
+            serde_json::json!({
+                "name": "Broken",
+                "items": [
+                    {"id": "both", "label": "Both", "call": "mode", "action": "stop"}
+                ]
+            }),
+        );
         assert!(tray_plugins(&config(temp.path())).is_empty());
     }
 }

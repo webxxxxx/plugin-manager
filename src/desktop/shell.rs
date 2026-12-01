@@ -36,23 +36,14 @@ use crate::platform::settings::CloseAction;
 
 mod boot;
 mod close;
+mod event;
 
 /// How long `--plugin <id>` may wait for the console page before the fallback
 /// page is shown with whatever discovery can report. A WebView that never
 /// loads would otherwise leave the user with only a tray icon.
 const STARTUP_GRACE: Duration = Duration::from_secs(30);
 
-pub(super) enum UserEvent {
-    Menu(tray::Action),
-    Ipc(Ipc),
-    Instance(InstanceRequest),
-    PageLoaded,
-    NewWindow(String),
-    /// The background daemon start finished (or failed).
-    BaseReady(Result<Base, String>),
-    /// Plugin ids the control channel no longer reports as running.
-    InactivePlugins(Vec<String>),
-}
+pub(super) use event::UserEvent;
 
 struct Shell {
     config: crate::platform::config::Config,
@@ -246,7 +237,7 @@ pub(crate) fn run(
                     }
                 }
                 tray::Action::Show => shell.bring_main_to_front(),
-                tray::Action::PluginMenu(id) => shell.run_tray_command(&id),
+                tray::Action::PluginItem(id, index) => shell.run_tray_item(&id, index),
                 tray::Action::PluginDefault(id) => shell.run_tray_default(&id),
             },
             Event::UserEvent(UserEvent::Ipc(ipc)) => shell.ipc(ipc, target),
@@ -258,6 +249,11 @@ pub(crate) fn run(
             Event::UserEvent(UserEvent::NewWindow(url)) => shell.new_window(&url, target),
             Event::UserEvent(UserEvent::BaseReady(result)) => shell.base_ready(result),
             Event::UserEvent(UserEvent::InactivePlugins(ids)) => shell.inactive_plugins(&ids),
+            Event::UserEvent(UserEvent::TrayResult {
+                plugin,
+                selected,
+                result,
+            }) => shell.tray_result(&plugin, selected.as_ref(), result),
             Event::LoopDestroyed => {
                 shell.cleanup();
                 return;

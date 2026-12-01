@@ -25,6 +25,7 @@ use crate::manage::model::ustar::Tar;
 mod manifest;
 mod signature;
 mod tar;
+mod tray;
 
 pub(crate) use manifest::{check_capability_delivery, check_platform, check_remain_after_exit};
 pub use manifest::{
