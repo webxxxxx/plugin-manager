@@ -183,14 +183,67 @@ svc ui shortcut prune       # 清掉插件已卸载/没了 UI 的快捷方式（
 
 ### 接入 MCP 客户端
 
+两种接法，看客户端支持什么：
+
 ```yaml
+# Streamable HTTP：多个客户端共用一个 daemon；和 /api/v1 一样要密码
 transport: streamable-http
 url: http://127.0.0.1:8787/mcp
 headers:
   Authorization: Bearer <密码>
 ```
 
-`tools/list` 里会出现每个服务的 `<id>.start`，以及插件自己声明的能力（如 `mcp-echo.echo`）。同一张表里还有 svcd 自己的管理工具：`svcd.services` / `svcd.describe` / `svcd.start|stop|restart|enable|disable` / `svcd.install|uninstall` / `svcd.logs` / `svcd.logs_clear` / `svcd.reload` / `svcd.compat` / `svcd.auth_status|auth_password` / `svcd.restart_daemon` / `svcd.shutdown`，以及插件侧的 `svcd.where` / `svcd.config` / `svcd.config_write` / `svcd.export` / `svcd.verify` / `svcd.bundle`。它们与控制通道方法一一对应，参数和返回体原样透传；能不能执行取决于调用方的控制端点档位——stdio 桥跟 CLI 同档，HTTP `/mcp` 要带密码，和 `/api/v1` 一致（[ADR-0038](docs/adr/0038-management-tools-are-the-control-surface.md)）。
+```json
+// stdio：一次一个客户端；`mcp` 是安装时硬链出来的入口，自己不拉起 svcd
+{"mcpServers": {"svcd": {"command": "mcp"}}}
+```
+
+`tools/list` 是一张表，三部分：
+
+1. 每个插件的 `<id>.start`——只有被监督的进程才会停在「死」上，所以只有它们需要拉起工具；
+2. 插件按契约声明的能力，名字是 `<id>.<capability>`（如 `mcp-echo.echo`），各自带 `inputSchema` 和可选的 `outputSchema`；
+3. svcd 自己的管理工具，固定 23 条，见下表。
+
+表按名字稳定排序，任何调用方看到同一张表（不按连接裁剪）；能不能执行由控制端点档位决定——stdio 桥按方法选端点，HTTP `/mcp` 在 daemon 进程内，和 `/api/v1` 一样凭密码拿到管理权（[ADR-0038](docs/adr/0038-management-tools-are-the-control-surface.md)）。
+
+#### 管理工具（`svcd.*`）
+
+每条工具就是一条控制方法，参数名和返回体原样透传，MCP 面只补 envelope。
+
+| 工具 | 控制方法 | 档位 | 参数 |
+| --- | --- | --- | --- |
+| `svcd.services` | `svc.list` | User | — |
+| `svcd.describe` | `svc.status` | User | `id`、`probe?`（顺带探一次状态动作） |
+| `svcd.start` | `svc.start` | User | `id` |
+| `svcd.stop` | `svc.stop` | User | `id`（先礼后兵） |
+| `svcd.restart` | `svc.restart` | User | `id` |
+| `svcd.enable` | `svc.enable` | Admin | `id`（`svc list` 里的 `[auto]`） |
+| `svcd.disable` | `svc.disable` | Admin | `id` |
+| `svcd.reload` | `svc.reload` | User | —（重读磁盘上的服务定义并对账） |
+| `svcd.logs` | `svc.logs` | User | `id?`（省略 = 按时间合并全部日志）、`lines?` 0..=2000、`level?` |
+| `svcd.logs_clear` | `svc.logs.clear` | Admin | `id?`（省略 = daemon 自己的日志） |
+| `svcd.install` | `plugin.install` | Admin | `path`（本地 `.spk`/`.spkb`）、`strategy?` `replace`\|`keep-old`、`allowHooks?`、`root?` |
+| `svcd.uninstall` | `plugin.uninstall` | Admin | `id`、`purge?`、`force?` |
+| `svcd.where` | `plugin.where` | User | `id`（未知 id 是错误，不是「没装」） |
+| `svcd.config` | `plugin.config` | User | `id`（返回当前生效的配置原文） |
+| `svcd.config_write` | `plugin.config.write` | Admin | `id`，加 `text` / `file` / `reset` 三选一 |
+| `svcd.export` | `plugin.export` | Admin | `id`、`out`（绝对路径）、`configOnly?` |
+| `svcd.verify` | `plugin.verify` | Admin | `path`、`pubkey?`（返回清单、签名状态、宿主匹配） |
+| `svcd.bundle` | `plugin.bundle` | Admin | `dir`、`out`、`key?` 三个绝对路径；`keyId?`、`id?`、`name?`、`version?`、`exec?`、`desc?`、`fromCore?`、`interpreter?`、`interpreterVersion?`、`interpreterArgs?`、`compat?`、`platform?`、`unsigned?` |
+| `svcd.compat` | `svcd.compat` | User | —（宿主平台 + 本 daemon 接受的 schema） |
+| `svcd.auth_status` | `auth.status` | User | —（LAN 访问状态、有没有设密码） |
+| `svcd.auth_password` | `auth.passwd` | Admin | `password`（空串 = 清密码并停监听） |
+| `svcd.restart_daemon` | `svcd.restart` | Admin | —（user mode 真的重启；否则告诉你怎么重启） |
+| `svcd.shutdown` | `svcd.shutdown` | Admin | —（连它监督的服务一起停） |
+
+几点行为：
+
+- **返回体不另造字段**：`svcd.services` 就是 `svc.list` 的 `{services:[…]}`，`svcd.describe` 就是 `svc.status` 的 `{summary,details}`，只是序列化成 `content[0].text`。
+- **失败是工具执行失败**（`isError: true` + 文本），模型可以自纠；失败时带 `_meta["io.svcd/call"]`（控制通道的调用序号），能对应上 `svcd.log` 里的那一行。`svcd.verify` 的失败体是 `{ok:false,file,error}`，与 `plugin verify --json` 同形。
+- **档位不够**时连控制端点都连不上，得到的是点名 `tool.tier` 的 PermissionDenied 工具错误，桥不退出——同一个会话里还能用它调得动的工具。
+- **`svcd.bundle` 不猜路径**：`dir` / `out` / `key` 必须绝对路径，`key` 还要在被打包目录之外。
+- **不暴露内部管线**：`tools/list`、`tools/call`、`registry.version`、`plugin.install_staged`、`plugin.import`、`svcd.ping` 不在表里——前几个是传输机制，`plugin.import` 是客户端侧的拼装（用 `svcd.install` + `svcd.config_write` 就能做完）（[ADR-0039](docs/adr/0039-plugin-verbs-on-the-control-surface.md)）。
+- **`svc` 与 `svcd` 是保留 id**：插件不能叫这两个名字，否则会撞 `<id>.<capability>` 和 `svcd.*` 工具名。
 
 ### 资源预算
 
@@ -490,7 +543,8 @@ flowchart TB
 | MCP | 401 / 403 / -32602 | ✅ | `http_mcp_requires_a_bearer_and_ignores_cookies`、`--compat` 三条 |
 | MCP | progress + SSE 流式回复 | ✅ | `tools_call_forwards_plugin_progress`、`server/mcp/progress.rs` |
 | MCP | 官方 SDK stdio | ✅ | `--compat` 实跑 PASS（legacy 桥） |
-| MCP | 官方 SDK Streamable HTTP † | ✅ | 审计时记 ❌（SDK era 不匹配）；现用 DSH 同款 `@modelcontextprotocol/client` 2.2.0 实测协商到 `2026-07-28`、列出 14 个工具 |
+| MCP | 官方 SDK Streamable HTTP † | ✅ | 审计时记 ❌（SDK era 不匹配）；现用 DSH 同款 `@modelcontextprotocol/client` 2.2.0 实测协商到 `2026-07-28`、列出 14 个工具（审计时的数；管理工具扩表后是 23 条 `svcd.*` 加动态的插件工具，见[接入 MCP 客户端](#接入-mcp-客户端)） |
+| MCP | `svcd.*` 管理工具表 | ✅ | `mcp_tools.rs` 单测断言每条 `tier == Endpoint::for_method(method)`；`http_mcp_lists_and_calls_the_daemon_management_tools`、`http_mcp_calls_the_plugin_management_tools`、`http_mcp_bundles_a_directory_into_a_signed_package`；只读档拒绝见 `a_read_only_client_cannot_call_an_admin_tool` |
 | MCP | 多版本协商 | 🟡 | 只实现 2026-07-28 |
 
 审计表里 🟡「请求行与 header 解析」的 MUST 级细节——header 名与冒号间的空白、obs-fold、缺失/重复/非法 Host、请求行多余 token、414——逐条依据见
