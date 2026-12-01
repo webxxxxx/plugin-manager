@@ -84,18 +84,44 @@ pub(crate) fn build_main(
     Ok(MainWindow { window, webview })
 }
 
-/// A plugin window has no IPC. It may open links, and every new-window request
-/// is routed back to the shell (which loads same-daemon `/plugin-ui/` URLs as
-/// windows and sends external URLs to the browser).
+/// A plugin window has no command IPC, but it may ask for one thing: after the
+/// page changes a state the tray mirrors, it posts `{"type":"tray.state"}` and
+/// the shell refreshes that plugin's tray immediately (#453). Everything else
+/// is ignored, like links are routed to the browser.
 pub(crate) fn build_plugin_webview(
     url: &str,
+    id: &str,
     proxy: EventLoopProxy<UserEvent>,
     window: &Window,
 ) -> Result<WebView, String> {
+    let ipc = {
+        let proxy = proxy.clone();
+        let id = id.to_string();
+        move |request: wry::http::Request<String>| {
+            if request.body().len() > 4 * 1024 || !wants_tray_refresh(request.body()) {
+                return;
+            }
+            let _ = proxy.send_event(UserEvent::TrayRefresh(id.clone()));
+        }
+    };
     let builder = WebViewBuilder::new()
         .with_url(url)
+        .with_ipc_handler(ipc)
         .with_new_window_req_handler(new_window_handler(proxy));
     build_webview(builder, window)
+}
+
+/// The one message a plugin page may send to the shell (#453).
+fn wants_tray_refresh(body: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .and_then(|value| {
+            value
+                .get("type")
+                .and_then(|kind| kind.as_str())
+                .map(str::to_string)
+        })
+        .is_some_and(|kind| kind == "tray.state")
 }
 
 fn new_window_handler(
@@ -129,5 +155,17 @@ pub(crate) fn build_webview(
         builder
             .build(window)
             .map_err(|error| format!("cannot create the webview: {error}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn only_the_tray_refresh_message_is_accepted_from_a_plugin_page() {
+        assert!(super::wants_tray_refresh(r#"{"type":"tray.state"}"#));
+        assert!(!super::wants_tray_refresh(r#"{"type":"other"}"#));
+        assert!(!super::wants_tray_refresh(r#"{"type":3}"#));
+        assert!(!super::wants_tray_refresh("not json"));
+        assert!(!super::wants_tray_refresh(""));
     }
 }
