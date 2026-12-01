@@ -96,14 +96,34 @@ and a separate target has to be added.
 
 ## Archive layout
 
-Each archive extracts to `svcd-<version>-<target>/`:
+Each archive extracts to `svcd-<version>-<target>/`. Unix archives hold the
+multicall binary once and the other three entry names as hard links (#304):
 
-    svcd[.exe]          the multicall binary
-    svc[.exe]           hardlink (copy in the zip) to svcd
-    plugin[.exe]        hardlink (copy in the zip) to svcd
-    mcp[.exe]           hardlink (copy in the zip) to svcd
+    svcd                the multicall binary
+    svc                 hard link to svcd
+    plugin              hard link to svcd
+    mcp                 hard link to svcd
     LICENSE
     svcd.conf.example
+
+The Windows zip holds the binary once, with no aliases (#427):
+
+    svcd.exe            the multicall binary
+    LICENSE
+    svcd.conf.example
+
+A zip cannot express hard links, so packing the aliases put four full copies
+of the same image in the download (8.7 MB instead of 2.2 MB for the 4.3 MB
+Windows binary). `svcd.exe --install` creates `svc.exe` / `plugin.exe` /
+`mcp.exe` in the install tree itself, and the upgrade path accepts an archive
+that carries no alias, so an install ends up with the same four names as on
+Unix; only a bare unpack directory has just `svcd.exe`.
+
+`python3 tools/package_release.py --check-archive dist --target <target>`
+asserts that shape: the Windows job runs it after packaging, and the
+`--selftest` run by `build.yml`'s preflight proves the checker rejects both
+wrong shapes (an alias copy inside the zip, a copied alias instead of a link
+in the tar).
 
 The tag release also publishes `SHA256SUMS` over every archive. Archives are
 deterministic: `tools/package_release.py` fixes entry metadata (mtime, uid/gid,
@@ -113,12 +133,12 @@ so the archive extracts directly on the routers. They are **not** code-signed;
 Windows/macOS signing and notarization are part of #42.
 
 The layout does not change with `gui`: the console page, the icons and the tray
-assets are compiled into the binary, so a desktop archive holds the same six
-entries as an embedded one. What differs is the runtime prerequisite — Windows
-needs the Evergreen WebView2 runtime and macOS uses the system WKWebView (both
-are reached at window-open time, not at load time), while the Linux shell, when
-#42 lands it, links against `libwebkit2gtk-4.1-0` and must declare that
-dependency in the package metadata.
+assets are compiled into the binary, so a desktop archive holds the same
+entries as an embedded one (six on Unix, three on Windows). What differs is the
+runtime prerequisite — Windows needs the Evergreen WebView2 runtime and macOS
+uses the system WKWebView (both are reached at window-open time, not at load
+time), while the Linux shell, when #42 lands it, links against
+`libwebkit2gtk-4.1-0` and must declare that dependency in the package metadata.
 
 ## Cutting a release
 
