@@ -8,13 +8,11 @@ with the licence and the config example, under a single top-level directory.
 Archives are deterministic (fixed entry metadata, no build timestamp) so the
 same binary produces the same bytes on every run.
 
-Unix targets are tar.gz with the aliases stored as hard links: one copy of the
-binary serves four names, which is what fits a small `/data` (#304).
-
-The Windows zip ships `svcd.exe` once (#427). A zip cannot express hard links,
-so an alias would be a second full copy of the same image; `svcd.exe --install`
-creates `svc.exe` / `plugin.exe` / `mcp.exe` in the install tree instead, and
-the upgrade path accepts an archive that carries no alias
+Every platform packs the same three entries: the binary (`svcd`, or `svcd.exe`
+on Windows), `svcd.conf.example` and `LICENSE` (#428). The alias names are
+created in the install tree by `svcd --install` — hard links on Unix, copies on
+Windows — so no archive carries them, and none carries four copies of the same
+image (#304). The upgrade path accepts an archive without aliases
 (`src/selfinstall/upgrade.rs`).
 
 Usage:
@@ -58,26 +56,20 @@ def chmod(path, mode):
 
 
 def stage(root, binary, extras, exe):
-    """Lay the archive tree out and return the executable entry names."""
+    """Lay the archive tree out and return the executable entry names.
+
+    Every platform ships the binary once (#428): `svc`, `plugin` and `mcp` are
+    created in the install tree by `svcd --install`, never in the archive.
+    """
     entry = "svcd" + exe
     staged = os.path.join(root, entry)
     shutil.copyfile(binary, staged)
     chmod(staged, 0o755)
-    # A zip has no hard links, so a Windows alias would be another full copy of
-    # the binary; `svcd.exe --install` creates those names itself (#427).
-    aliases = [] if exe else [alias + exe for alias in ALIASES]
-    for alias in aliases:
-        target = os.path.join(root, alias)
-        try:
-            os.link(staged, target)
-        except OSError:
-            shutil.copyfile(staged, target)
-        chmod(target, 0o755)
     for path in extras:
         copy = os.path.join(root, os.path.basename(path))
         shutil.copyfile(path, copy)
         chmod(copy, 0o644)
-    return {entry, *aliases}
+    return {entry}
 
 
 def ordered_names(root, exe):
@@ -173,49 +165,36 @@ def find_archive(path):
 
 
 def archive_entries(path):
-    """The archive's file entries as [(basename, is_hard_link)]."""
+    """The archive's file entry names."""
     if path.endswith(".zip"):
         with zipfile.ZipFile(path) as handle:
             return [
-                (os.path.basename(info.filename), False)
-                for info in handle.infolist()
-                if not info.is_dir()
+                os.path.basename(info.filename) for info in handle.infolist() if not info.is_dir()
             ]
     with tarfile.open(path, "r:gz") as handle:
         return [
-            (os.path.basename(member.name), member.islnk())
-            for member in handle.getmembers()
-            if not member.isdir()
+            os.path.basename(member.name) for member in handle.getmembers() if not member.isdir()
         ]
 
 
 def executable_entries(target):
-    """The executable entry names a release archive of `target` must hold."""
-    if "windows" in target:
-        return ["svcd.exe"]
-    return ["svcd"] + list(ALIASES)
+    """The executable entry a release archive of `target` must hold."""
+    return ["svcd.exe" if "windows" in target else "svcd"]
 
 
 def layout_problems(entries, target):
     """Why `entries` cannot be a release archive for `target` (empty = it can)."""
-    exe = ".exe" if "windows" in target else ""
-    names = [name for name, _ in entries]
-    linked = dict(entries)
     problems = []
     for name in executable_entries(target):
-        if name not in names:
+        if name not in entries:
             problems.append("missing entry: " + name)
     for alias in ALIASES:
-        name = alias + exe
-        if name not in names:
-            continue
-        if exe:
-            problems.append(
-                "{} is packed although the Windows archive ships one binary; "
-                "`svcd.exe --install` creates it".format(name)
-            )
-        elif not linked[name]:
-            problems.append("{} is not a hard link to svcd".format(name))
+        for name in (alias, alias + ".exe"):
+            if name in entries:
+                problems.append(
+                    "{} is packed although the archive ships the binary once; "
+                    "`svcd --install` creates it".format(name)
+                )
     return problems
 
 
@@ -227,7 +206,7 @@ def verify(archive, target):
         return 2
     entries = archive_entries(found)
     print("archive: " + found)
-    print("entries: " + ", ".join(name for name, _ in entries))
+    print("entries: " + ", ".join(entries))
     problems = layout_problems(entries, target)
     for problem in problems:
         print("error: " + problem, file=sys.stderr)
@@ -259,16 +238,15 @@ def selftest():
         again = build(binary, "x86_64-pc-windows-msvc", "0.0.0", [licence], os.path.join(temp, "again"))
         unix = build(binary, "x86_64-unknown-linux-musl", "0.0.0", [licence], os.path.join(temp, "unix"))
 
-        # `verify` must reject both shapes it exists to catch, not just accept
-        # the right one: an alias copy inside the Windows zip, and an alias
-        # that is a copy instead of a hard link in the tar.
-        alias_copy = os.path.join(temp, "alias-copy.zip")
-        with zipfile.ZipFile(alias_copy, "w") as zip_handle:
+        # `verify` must reject the shape it exists to catch, not just accept the
+        # right one: an archive that still carries an alias, on either platform.
+        alias_zip = os.path.join(temp, "alias.zip")
+        with zipfile.ZipFile(alias_zip, "w") as zip_handle:
             for name in ("svcd.exe", "svc.exe"):
                 zip_handle.writestr("svcd-0.0.0-x86_64-pc-windows-msvc/" + name, b"MZ")
-        expanded = os.path.join(temp, "expanded.tar.gz")
-        with tarfile.open(expanded, "w:gz") as tar_handle:
-            for name in executable_entries("x86_64-unknown-linux-musl"):
+        alias_tar = os.path.join(temp, "alias.tar.gz")
+        with tarfile.open(alias_tar, "w:gz") as tar_handle:
+            for name in ("svcd", "svc"):
                 info = tarfile.TarInfo("svcd-0.0.0-x86_64-unknown-linux-musl/" + name)
                 info.size = 2
                 tar_handle.addfile(info, io.BytesIO(b"hi"))
@@ -278,8 +256,8 @@ def selftest():
             ("unix tar passes the Unix layout", unix, "x86_64-unknown-linux-musl", 0),
             ("windows zip fails the Unix layout", windows, "x86_64-unknown-linux-musl", 1),
             ("unix tar fails the Windows layout", unix, "x86_64-pc-windows-msvc", 1),
-            ("a copied alias fails the Unix layout", expanded, "x86_64-unknown-linux-musl", 1),
-            ("an alias inside the Windows zip fails", alias_copy, "x86_64-pc-windows-msvc", 1),
+            ("an alias inside the Windows zip fails", alias_zip, "x86_64-pc-windows-msvc", 1),
+            ("an alias inside the Unix tar fails", alias_tar, "x86_64-unknown-linux-musl", 1),
             ("a missing archive is a usage error", os.path.join(temp, "absent.zip"), "x86_64-pc-windows-msvc", 2),
         ]
         for name, archive, target, want in cases:
@@ -351,7 +329,7 @@ def main(argv=None):
 
     archive = build(args.binary, args.target, args.version, extra_paths, args.outdir)
     print("archive: " + archive)
-    print("entries: " + ", ".join(sorted(name for name, _ in archive_entries(archive))))
+    print("entries: " + ", ".join(sorted(archive_entries(archive))))
     print("size:    {:,} B".format(os.path.getsize(archive)))
     print("sha256:  " + sha256(archive))
     return 0

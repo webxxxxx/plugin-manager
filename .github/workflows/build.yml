@@ -70,9 +70,9 @@ jobs:
         # that file has been invalid YAML since #41 (#413).
         run: python3 tools/check_features.py --selftest
       - name: Package layout checker (injection test)
-        # The Windows zip carries one binary and the tarballs carry three
-        # hard links; the packager's checker proves it rejects both wrong
-        # shapes before a package job's output is trusted (#427).
+        # Every archive carries one binary and no alias (#428); the packager's
+        # checker proves it rejects an archive that still has one before a
+        # package job's output is trusted.
         run: python3 tools/package_release.py --selftest
 
   linux:
@@ -266,6 +266,11 @@ jobs:
             --extra LICENSE \
             --extra svcd.conf.example \
             --outdir dist
+      - name: Assert the archive layout
+        # One binary, no aliases: `svc` / `plugin` / `mcp` come from a later
+        # `svcd --install` (#428). The check runs on the archive, not on the
+        # staging tree, so what ships is what gets bounded.
+        run: python3 tools/package_release.py --check-archive dist --target "$TARGET"
       - uses: actions/upload-artifact@v7
         with:
           name: svcd-${{ matrix.target }}
@@ -321,9 +326,8 @@ jobs:
             --extra svcd.conf.example `
             --outdir dist
       - name: Assert the archive layout
-        # The zip holds `svcd.exe` once (#427); `svcd.exe --install` creates
-        # `svc.exe` / `plugin.exe` / `mcp.exe` in the install tree. Bound
-        # the entry set so packing four copies again fails here.
+        # `svcd.exe` once and no aliases (#427, #428): `svcd.exe --install`
+        # creates `svc.exe` / `plugin.exe` / `mcp.exe` in the install tree.
         run: python tools/package_release.py --check-archive dist --target x86_64-pc-windows-msvc
       - uses: actions/upload-artifact@v7
         with:
@@ -398,6 +402,9 @@ jobs:
             --extra LICENSE \
             --extra svcd.conf.example \
             --outdir dist
+      - name: Assert the archive layout
+        # One binary, no aliases (#428); the aliases come from `svcd --install`.
+        run: python3 tools/package_release.py --check-archive dist --target universal2-apple-darwin
       - uses: actions/upload-artifact@v7
         with:
           name: svcd-universal2-apple-darwin
