@@ -1909,6 +1909,88 @@ const CHECKS = [
     },
   },
   {
+    id: "version-cell-opens-detail",
+    run(page) {
+      for (const render of ["renderInstalled", "renderAvailable"]) {
+        const body = functionBody(page, render);
+        if (!body.includes("versionButton(")) {
+          throw new Error(render + " must put the version behind the detail dialog");
+        }
+      }
+      const button = functionBody(page, "versionButton");
+      for (const needle of ["'version-button'", "aria-label", "node.onclick = onclick"]) {
+        if (!button.includes(needle)) throw new Error("the version button is not keyboard/AT ready: " + needle);
+      }
+      const styles = cssRule(page, "td.version .version-button");
+      if (!styles || !/border:0/.test(styles) || !/background:transparent/.test(styles)) {
+        throw new Error("the version button must read as text until hovered");
+      }
+      const installed = functionBody(page, "openInstalledDetail");
+      for (const needle of ["/manifest'", "catalogEntryFor(", "openCatalogDetail("]) {
+        if (!installed.includes(needle)) {
+          throw new Error("an installed row must open the detail from its manifest: " + needle);
+        }
+      }
+      return "both lists open the detail dialog from the version cell";
+    },
+    mutate(page) {
+      return page.replace(
+        "      version.appendChild(versionButton(plugin.version, function () { openInstalledDetail(plugin); },",
+        "      version.appendChild(document.createTextNode(plugin.version));\n      void (function () { openInstalledDetail(plugin); },",
+      );
+    },
+  },
+  {
+    id: "installed-detail-reads-the-manifest",
+    run(page) {
+      const variant = functionBody(page, "installedVariant");
+      for (const needle of ["detail_url: null", "link_url: manifest.detailUrl", "manifest.license", "manifest.author", "manifest.size"]) {
+        if (!variant.includes(needle)) {
+          throw new Error("the installed detail must build its facts from the manifest: " + needle);
+        }
+      }
+      const detail = functionBody(page, "openCatalogDetail");
+      if (!detail.includes("catalogDetailLink(links, variant.link_url, '详细说明 ↗')")) {
+        throw new Error("a plugin without the store must show detailUrl as a link");
+      }
+      for (const needle of ["已安装 v", "plugin.hasUI", "plugin.hasConfig", "update.variant.version"]) {
+        if (!detail.includes(needle)) {
+          throw new Error("the installed dialog is missing an action or fact: " + needle);
+        }
+      }
+      if (variant.includes("detail_url: manifest.detailUrl")) {
+        throw new Error("without the store the README row cannot fetch anything");
+      }
+      return "installed details come from the manifest, with detailUrl as a plain link";
+    },
+    mutate(page) {
+      return page.replace("    link_url: manifest.detailUrl || null,", "    link_url: null,");
+    },
+  },
+  {
+    id: "changelog-needs-the-store-tool",
+    run(page) {
+      const caps = functionBody(page, "storeCapabilities");
+      for (const needle of ["/manifest'", "capabilities", "STORE_CAPS.add(capability.name)"]) {
+        if (!caps.includes(needle)) throw new Error("the store capabilities are not read from its manifest: " + needle);
+      }
+      const attach = functionBody(page, "attachChangelog");
+      for (const needle of ["if (!STORE) return;", "caps.has('changelog')", "container.isConnected"]) {
+        if (!attach.includes(needle)) {
+          throw new Error("the changelog section must wait for the store tool: " + needle);
+        }
+      }
+      const detail = functionBody(page, "openCatalogDetail");
+      if (!detail.includes("if (STORE) attachChangelog(bodyScroll, variant.id || row.name);")) {
+        throw new Error("the changelog is not attached only when the store is installed");
+      }
+      return "the changelog appears only when the store advertises the tool";
+    },
+    mutate(page) {
+      return page.replace("  if (!caps.has('changelog') || !container.isConnected) return;", "  if (!container.isConnected) return;");
+    },
+  },
+  {
     id: "catalog-detail-store-layout",
     run(page) {
       const body = functionBody(page, "openCatalogDetail");

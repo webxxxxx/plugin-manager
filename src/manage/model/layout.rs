@@ -100,6 +100,48 @@ pub fn icon_asset(paths: &Paths, id: &str) -> Option<IconAsset> {
     path.is_file().then_some(IconAsset { path, mime })
 }
 
+/// The display half of an installed package's manifest, for the console's
+/// detail dialog (#447): everything the host knows about a plugin the store has
+/// never seen, minus the schemas the dialog does not render.
+///
+/// This is a *view*, not the manifest: `capabilities[].inputSchema` and
+/// `outputSchema` are whole JSON documents, and a page that shows names and
+/// descriptions has no use for them.
+#[cfg(feature = "http")]
+pub fn manifest_view(paths: &Paths, id: &str) -> Option<serde_json::Value> {
+    let version = current_version(paths, id)?;
+    let version_dir = plugin_dir(paths, id).join(version);
+    let manifest = read_manifest(&version_dir).ok()?;
+    let capabilities = manifest
+        .capabilities
+        .iter()
+        .map(|capability| {
+            serde_json::json!({
+                "name": capability.name,
+                "desc": capability.desc,
+            })
+        })
+        .collect::<Vec<_>>();
+    let size = manifest.files.iter().map(|file| file.size).sum::<u64>();
+    Some(serde_json::json!({
+        "id": manifest.id.clone().unwrap_or_else(|| id.to_string()),
+        "name": manifest.name,
+        "version": manifest.version,
+        "desc": manifest.desc,
+        "platform": manifest.platform,
+        "protocol": manifest.protocol,
+        "license": manifest.license,
+        "homepage": manifest.homepage,
+        "detailUrl": manifest.detail_url,
+        "author": manifest.author.as_ref().map(|author| serde_json::json!({
+            "name": author.name,
+            "url": author.url,
+        })),
+        "size": size,
+        "capabilities": capabilities,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -195,5 +237,75 @@ mod tests {
         let temp = TempDir::with_prefix("svcd-icon");
         let paths = installed(&temp, None);
         assert!(icon_asset(&paths, "demo").is_none());
+    }
+
+    /// A manifest carrying every field the detail dialog shows, including the
+    /// schemas it must not receive.
+    fn installed_for_detail(temp: &TempDir) -> Paths {
+        let paths = Paths::under(temp.path());
+        let directory = paths.default_plugin_root().join("demo");
+        let version_dir = directory.join("1.0.0");
+        std::fs::create_dir_all(&version_dir).expect("version dir");
+        let manifest = serde_json::json!({
+            "schema": 1,
+            "id": "demo",
+            "name": "演示插件",
+            "version": "1.0.0",
+            "desc": "把一句话说明白",
+            "platform": crate::platform::target(),
+            "protocol": 1,
+            "exec": {"path": "payload/bin/demo", "ready": "exec"},
+            "author": {"name": "webx", "url": "https://example.com/webx"},
+            "homepage": "https://example.com/demo",
+            "detailUrl": "https://example.com/demo/README.md",
+            "license": "Apache-2.0",
+            "capabilities": [{
+                "name": "status",
+                "desc": "报告当前状态",
+                "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}
+            }],
+            "files": [
+                {"path": "manifest.json", "size": 700, "sha256": "aa", "mode": 420},
+                {"path": "payload/bin/demo", "size": 300, "sha256": "bb", "mode": 493}
+            ]
+        });
+        std::fs::write(version_dir.join("manifest.json"), manifest.to_string()).expect("manifest");
+        std::fs::write(directory.join("current"), b"1.0.0\n").expect("current");
+        paths
+    }
+
+    #[test]
+    fn the_manifest_view_carries_the_fields_the_dialog_renders() {
+        let temp = TempDir::with_prefix("svcd-manifest");
+        let paths = installed_for_detail(&temp);
+        let view = manifest_view(&paths, "demo").expect("view");
+        assert_eq!(view["id"], "demo");
+        assert_eq!(view["name"], "演示插件");
+        assert_eq!(view["version"], "1.0.0");
+        assert_eq!(view["desc"], "把一句话说明白");
+        assert_eq!(view["license"], "Apache-2.0");
+        assert_eq!(view["homepage"], "https://example.com/demo");
+        assert_eq!(view["detailUrl"], "https://example.com/demo/README.md");
+        assert_eq!(view["author"]["name"], "webx");
+        assert_eq!(view["size"], 1000);
+        assert_eq!(view["capabilities"][0]["name"], "status");
+        assert_eq!(view["capabilities"][0]["desc"], "报告当前状态");
+    }
+
+    #[test]
+    fn the_manifest_view_drops_the_capability_schemas() {
+        let temp = TempDir::with_prefix("svcd-manifest");
+        let paths = installed_for_detail(&temp);
+        let view = manifest_view(&paths, "demo").expect("view");
+        let text = view.to_string();
+        assert!(!text.contains("inputSchema"), "{text}");
+        assert!(!text.contains("additionalProperties"), "{text}");
+    }
+
+    #[test]
+    fn an_uninstalled_plugin_has_no_manifest_view() {
+        let temp = TempDir::with_prefix("svcd-manifest");
+        let paths = Paths::under(temp.path());
+        assert!(manifest_view(&paths, "demo").is_none());
     }
 }
