@@ -1401,7 +1401,7 @@ const CHECKS = [
         "close.innerHTML",
         "<svg viewBox=\"0 0 24 24\"",
         "aria-label', '关闭'",
-        "close.onclick = function () { modal.remove(); };",
+        "close.onclick = function () { closeDetail(); };",
       ]) {
         if (!detail.includes(needle)) {
           throw new Error("the detail close X is not wired: " + needle);
@@ -1417,7 +1417,7 @@ const CHECKS = [
       return "the catalog detail has a centered 36px SVG X that closes the dialog";
     },
     mutate(page) {
-      return page.replace("close.onclick = function () { modal.remove(); };", "");
+      return page.replace("close.onclick = function () { closeDetail(); };", "");
     },
   },
   {
@@ -1909,13 +1909,56 @@ const CHECKS = [
     },
   },
   {
+    id: "store-calls-are-bounded",
+    run(page) {
+      const rpc = functionBody(page, "storeRpc");
+      for (const needle of ["AbortController", "STORE_CALL_TIMEOUT_MS", "controller.abort()", "AbortError"]) {
+        if (!rpc.includes(needle)) {
+          throw new Error("a store call must not hang the section that waits for it: " + needle);
+        }
+      }
+      const changelog = functionBody(page, "catalogChangelog");
+      const start = changelog.indexOf("ensureStoreRunning()");
+      const call = changelog.indexOf("storeRpc('changelog'");
+      if (start < 0 || call < 0 || start > call) {
+        throw new Error("the changelog must start the store before asking it for notes");
+      }
+      return "store calls time out, and the changelog starts the store first";
+    },
+    mutate(page) {
+      return page.replace("controller.abort();", "void 0;");
+    },
+  },
+  {
+    id: "one-detail-dialog-at-a-time",
+    run(page) {
+      const detail = functionBody(page, "openCatalogDetail");
+      for (const needle of ["if (DETAIL_MODAL) DETAIL_MODAL.remove();", "DETAIL_MODAL = modal;", "function closeDetail()"]) {
+        if (!detail.includes(needle)) {
+          throw new Error("a second open must replace the dialog, not stack one: " + needle);
+        }
+      }
+      if (detail.includes("modal.remove();\n  modal.onclick")) {
+        throw new Error("the dialog must close through closeDetail()");
+      }
+      const guard = functionBody(page, "openInstalledDetail");
+      if (!guard.includes("if (DETAIL_OPENING) return;")) {
+        throw new Error("a click during the open must be ignored");
+      }
+      return "the detail dialog is single-instance";
+    },
+    mutate(page) {
+      return page.replace("  if (DETAIL_MODAL) DETAIL_MODAL.remove();\n", "");
+    },
+  },
+  {
     id: "detail-waits-for-catalog",
     run(page) {
       const wait = functionBody(page, "waitForCatalog");
-      for (const needle of ["CATALOG || CATALOG_ERROR", "refreshCatalog();", "attempt < 40", "setTimeout(resolve, 120)"]) {
+      for (const needle of ["CATALOG || CATALOG_ERROR", "refreshCatalog();", "attempt < 8", "setTimeout(resolve, 120)"]) {
         if (!wait.includes(needle)) throw new Error("the catalog wait is not bounded: " + needle);
       }
-      const installed = functionBody(page, "openInstalledDetail");
+      const installed = functionBody(page, "openInstalledDetailNow");
       if (!installed.includes("if (STORE && !CATALOG) await waitForCatalog();")) {
         throw new Error("a click that beats the catalog load would fall back to a bare link");
       }
@@ -1969,7 +2012,13 @@ const CHECKS = [
       if (!styles || !/border:0/.test(styles) || !/background:transparent/.test(styles)) {
         throw new Error("the version button must read as text until hovered");
       }
-      const installed = functionBody(page, "openInstalledDetail");
+      const guard = functionBody(page, "openInstalledDetail");
+      for (const needle of ["if (DETAIL_OPENING) return;", "DETAIL_OPENING = true", "DETAIL_OPENING = false"]) {
+        if (!guard.includes(needle)) {
+          throw new Error("a double click must not stack dialogs: " + needle);
+        }
+      }
+      const installed = functionBody(page, "openInstalledDetailNow");
       for (const needle of ["/manifest'", "catalogEntryFor(", "openCatalogDetail("]) {
         if (!installed.includes(needle)) {
           throw new Error("an installed row must open the detail from its manifest: " + needle);
@@ -2286,11 +2335,12 @@ function makeStoreRpc(page) {
     "fetch",
     "STORE",
     "STORE_TOKEN",
+    "STORE_CALL_TIMEOUT_MS",
     "async function storeToken(fresh) {" + functionBody(page, "storeToken") + "}\n" +
       "async function storeRpc(tool, args, retried) {" + functionBody(page, "storeRpc") + "}\n" +
       "return { rpc: storeRpc, token: function () { return STORE_TOKEN; } };",
   );
   return function (api, sessionExpired, fetch, STORE, STORE_TOKEN) {
-    return factory(api, sessionExpired, fetch, STORE, STORE_TOKEN);
+    return factory(api, sessionExpired, fetch, STORE, STORE_TOKEN, 15000);
   };
 }

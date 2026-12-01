@@ -1309,6 +1309,13 @@ let CATALOG_MORE_SEQ = 0;
 let HOST = { platform: '', device: '' };
 let STORE = null;
 let STORE_TOKEN = null;
+// Every store call is bounded; a stopped store otherwise holds the request
+// until the host's own budget expires and the UI sits on a spinner (#447).
+const STORE_CALL_TIMEOUT_MS = 15000;
+// One detail dialog at a time: a click during the open replaces the previous
+// dialog instead of stacking another (#447).
+let DETAIL_MODAL = null;
+let DETAIL_OPENING = false;
 let INSTALL_JOB = null;
 let INSTALL_CANCELLING = false;
 let QUERY_TIMER = null;
@@ -1784,12 +1791,30 @@ async function storeToken(fresh) {
 async function storeRpc(tool, args, retried) {
   const base = await storeToken(retried === true);
   const path = (base.charAt(base.length - 1) === '/' ? base : base + '/') + 'rpc';
-  const response = await fetch(path, {
-    method: 'POST',
-    credentials: 'same-origin',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ jsonrpc: '2.0', id: Date.now(), method: 'tools/call', params: { name: tool, arguments: args } })
-  });
+  // A stopped store makes the host hold the call until its budget runs out, so
+  // a section that waits for it would sit on "正在加载…" for half a minute.
+  // Every store call is bounded here; the callers render the timeout.
+  const controller = typeof AbortController === 'function' ? new AbortController() : null;
+  const timer = controller
+    ? setTimeout(function () { controller.abort(); }, STORE_CALL_TIMEOUT_MS)
+    : null;
+  let response;
+  try {
+    response = await fetch(path, {
+      method: 'POST',
+      credentials: 'same-origin',
+      signal: controller ? controller.signal : undefined,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: Date.now(), method: 'tools/call', params: { name: tool, arguments: args } })
+    });
+  } catch (error) {
+    if (error && error.name === 'AbortError') {
+      throw new Error('插件商店没有在 ' + Math.round(STORE_CALL_TIMEOUT_MS / 1000) + ' 秒内返回');
+    }
+    throw error;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
   // The daemon keeps plugin-UI tokens in its own map, so a restart (deploy,
   // upgrade) or an evicted entry kills the token while the console session
   // behind it is still valid. Asking for the password cannot fix that, and the
@@ -2501,7 +2526,10 @@ function installedVariant(plugin, manifest) {
 // keeps the first open complete; the loop is bounded so a blocked mirror still
 // opens the dialog with what the manifest has.
 async function waitForCatalog() {
-  for (let attempt = 0; attempt < 40; attempt += 1) {
+  // Bounded on purpose: the dialog must open even when the catalog never
+  // arrives (store stopped, mirror blocked). A second of patience covers the
+  // in-flight fetch; anything longer is a stall, not a wait.
+  for (let attempt = 0; attempt < 8; attempt += 1) {
     if (CATALOG || CATALOG_ERROR || !STORE) return;
     if (!CATALOG_LOADING) refreshCatalog();
     await new Promise(function (resolve) { setTimeout(resolve, 120); });
@@ -2513,6 +2541,18 @@ async function waitForCatalog() {
 // local file, so this is one cheap request; a failure still opens the dialog
 // with what the service list carries.
 async function openInstalledDetail(plugin) {
+  // A double click must not stack dialogs: the first click owns the open, and
+  // the dialog itself replaces any earlier one (#447).
+  if (DETAIL_OPENING) return;
+  DETAIL_OPENING = true;
+  try {
+    await openInstalledDetailNow(plugin);
+  } finally {
+    DETAIL_OPENING = false;
+  }
+}
+
+async function openInstalledDetailNow(plugin) {
   let manifest = null;
   try {
     manifest = await api('/api/v1/plugins/' + encodeURIComponent(plugin.id) + '/manifest');
@@ -2609,7 +2649,10 @@ function catalogChangelog(name) {
     status.setAttribute('role', 'status');
     status.textContent = '正在加载更新日志…';
     body.replaceChildren(status);
-    storeRpc('changelog', { name: name, limit: 20 }).then(function (reply) {
+    ensureStoreRunning().then(function (running) {
+      if (!running) throw new Error('插件商店没有运行');
+      return storeRpc('changelog', { name: name, limit: 20 });
+    }).then(function (reply) {
       if (!changelogSection.isConnected) return;
       const releases = (reply && (reply.releases || reply.items)) || [];
       if (!releases.length) {
@@ -2668,7 +2711,13 @@ function openCatalogDetail(row, variant, subject) {
   const plugin = subject.plugin || null;
   const update = subject.update || null;
   const display = variant.display_name || row.name;
+  if (DETAIL_MODAL) DETAIL_MODAL.remove();
   const modal = document.createElement('div');
+  DETAIL_MODAL = modal;
+  function closeDetail() {
+    if (DETAIL_MODAL === modal) DETAIL_MODAL = null;
+    closeDetail();
+  }
   modal.className = 'modal';
   const panel = document.createElement('div');
   // 100% is the modal's content box, so the 24px (12px on a phone) padding is
@@ -2685,7 +2734,7 @@ function openCatalogDetail(row, variant, subject) {
   close.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12"/><path d="M18 6 6 18"/></svg>';
   close.title = '关闭';
   close.setAttribute('aria-label', '关闭');
-  close.onclick = function () { modal.remove(); };
+  close.onclick = function () { closeDetail(); };
   panel.appendChild(close);
 
   // The store's detail sets the shape (#444): the identity block is fixed, so
@@ -2796,21 +2845,21 @@ function openCatalogDetail(row, variant, subject) {
   if (!plugin || update) {
     const actions = document.createElement('div');
     actions.className = 'catalog-detail-actions';
-    actions.appendChild(button('关闭', 'ghost', function () { modal.remove(); }));
+    actions.appendChild(button('关闭', 'ghost', function () { closeDetail(); }));
     if (!plugin) {
       actions.appendChild(button('安装', '', function () {
-        modal.remove();
+        closeDetail();
         installCatalog(row, variant);
       }));
     } else {
       actions.appendChild(button('升级到 v' + update.variant.version, '', function () {
-        modal.remove();
+        closeDetail();
         installCatalog(update.row, update.variant);
       }));
     }
     panel.appendChild(actions);
   }
-  modal.onclick = function (event) { if (event.target === modal) modal.remove(); };
+  modal.onclick = function (event) { if (event.target === modal) closeDetail(); };
   modal.appendChild(panel);
   document.body.appendChild(modal);
 }
