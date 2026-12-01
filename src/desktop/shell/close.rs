@@ -2,8 +2,9 @@
 
 use std::time::{Duration, Instant};
 
-use super::super::plugins::{DefaultAction, Delivery};
+use super::super::plugins::{self, DefaultAction, Delivery};
 use super::super::{tray, traycmd};
+use super::event::TrayEffect;
 use super::{js_string, Shell, UserEvent};
 use crate::platform::settings::CloseAction;
 use crate::wire::control::channel;
@@ -161,6 +162,23 @@ impl Shell {
         }
     }
 
+    /// Make sure a plugin whose window is opening has its tray icon. The
+    /// startup scan cannot know about a plugin installed (or given a tray
+    /// entry) afterwards, and a second client only forwards its open request
+    /// to this process (#452).
+    pub(super) fn ensure_plugin_tray(&mut self, id: &str) {
+        let Some(plugin) = plugins::tray_plugin(&self.config, id) else {
+            return;
+        };
+        let Some(tray) = &mut self.tray else {
+            return;
+        };
+        tray.ensure_plugin(&plugin, &self.config);
+        if !self.tray_plugins.iter().any(|existing| existing.id == id) {
+            self.tray_plugins.push(plugin);
+        }
+    }
+
     pub(super) fn run_tray_item(&mut self, id: &str, index: usize) {
         let Some(plugin) = self
             .tray_plugins
@@ -180,14 +198,21 @@ impl Shell {
             tray.sync_checks(id);
         }
         let selected = item.group.clone().map(|group| (group, item.id.clone()));
+        let effect = match &item.delivery {
+            Delivery::Stop => TrayEffect::Stop,
+            // A grouped call changes a mode the plugin's own page renders;
+            // reloading it keeps the two surfaces in step.
+            Delivery::Call { .. } if item.group.is_some() => TrayEffect::Reload,
+            _ => TrayEffect::None,
+        };
         match &item.delivery {
             Delivery::Open => {
                 self.open_from_page(id);
-                self.tray_result(id, selected.as_ref(), Ok(()));
+                self.tray_result(id, selected.as_ref(), TrayEffect::None, Ok(()));
             }
             Delivery::Command(line) => {
                 let result = traycmd::run(&plugin, line);
-                self.tray_result(id, selected.as_ref(), result);
+                self.tray_result(id, selected.as_ref(), TrayEffect::None, result);
             }
             Delivery::Call { .. } | Delivery::Stop => {
                 let requests = traycmd::plan(id, &item.delivery);
@@ -198,6 +223,7 @@ impl Shell {
                     let _ = proxy.send_event(UserEvent::TrayResult {
                         plugin: plugin_id,
                         selected,
+                        effect,
                         result,
                     });
                 });
@@ -226,11 +252,14 @@ impl Shell {
     }
 
     /// A background tray action finished: apply the radio selection on success
-    /// and report the failure otherwise.
+    /// and report the failure otherwise. A successful `stop` closes the
+    /// plugin's window and hides its tray icon; a grouped call reloads the
+    /// plugin page so it renders the mode the tray just picked (#449, #452).
     pub(super) fn tray_result(
         &mut self,
         plugin: &str,
         selected: Option<&(String, String)>,
+        effect: TrayEffect,
         result: Result<(), String>,
     ) {
         match result {
@@ -240,12 +269,32 @@ impl Shell {
                         tray.set_checked(plugin, group, item);
                     }
                 }
+                match effect {
+                    TrayEffect::Stop => {
+                        if let Some(tray) = &mut self.tray {
+                            tray.hide_plugin(plugin);
+                        }
+                        self.close_plugin(plugin);
+                        return;
+                    }
+                    TrayEffect::Reload => self.reload_plugin_window(plugin),
+                    TrayEffect::None => {}
+                }
                 self.refresh_tray_state(Some(plugin));
             }
             Err(error) => {
                 eprintln!("svc ui: tray {plugin}: {error}");
                 self.toast(&error);
             }
+        }
+    }
+
+    fn reload_plugin_window(&mut self, plugin: &str) {
+        let Some(window) = self.plugins.get(plugin) else {
+            return;
+        };
+        if let Err(error) = window.webview.reload() {
+            eprintln!("svc ui: cannot reload {plugin}: {error}");
         }
     }
 
