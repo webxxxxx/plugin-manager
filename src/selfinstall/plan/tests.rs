@@ -260,6 +260,19 @@ fn systemd_unit_matches_the_contract() {
         assert!(unit.contains(needle), "missing {:?} in:\n{}", needle, unit);
     }
     assert_eq!(write_mode(&plan, &path), Some(0o644));
+
+    let rule_path = PathBuf::from(POLKIT_RULE);
+    let rule = written(&plan, &rule_path).expect("polkit rule is written");
+    for needle in [
+        "org.freedesktop.systemd1.manage-units",
+        "svcd.service",
+        "subject.local",
+        "polkit.Result.YES",
+    ] {
+        assert!(rule.contains(needle), "missing {:?} in:\n{}", needle, rule);
+    }
+    assert_eq!(write_mode(&plan, &rule_path), Some(0o644));
+
     assert!(has_run(&plan, &["systemctl", "daemon-reload"]));
     assert!(has_run(&plan, &["systemctl", "enable", "--now", "svcd"]));
 }
@@ -274,6 +287,10 @@ fn systemd_uninstall_reverses_install() {
         .ops
         .iter()
         .any(|op| matches!(op, Op::RemoveFile { path } if path == &PathBuf::from(SYSTEMD_UNIT))));
+    assert!(plan
+        .ops
+        .iter()
+        .any(|op| matches!(op, Op::RemoveFile { path } if path == &PathBuf::from(POLKIT_RULE))));
 }
 
 #[test]
