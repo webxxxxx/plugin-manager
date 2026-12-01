@@ -1092,7 +1092,7 @@ const CHECKS = [
     run(page) {
       const detail = functionBody(page, "openCatalogDetail");
       for (const needle of [
-        "catalogRenderMarkdown",
+        "catalogDetailMore(row, variant)",
         "catalog-detail-meta",
         "catalogIssuesUrl",
         "问题反馈 ↗",
@@ -1102,6 +1102,11 @@ const CHECKS = [
         if (!detail.includes(needle)) {
           throw new Error("the catalog detail is missing " + needle);
         }
+      }
+
+      const more = functionBody(page, "catalogDetailMore");
+      if (!more.includes("catalogRenderMarkdown")) {
+        throw new Error("the README row does not render markdown");
       }
 
       const source = page.slice(
@@ -1140,7 +1145,7 @@ const CHECKS = [
       if (api.catalogSafeHref("javascript:alert(1)") !== null) {
         throw new Error("a javascript: link survived");
       }
-      return "the available detail renders markdown with author/publisher/issues facts";
+      return "the detail renders facts at once and markdown from the closed README row";
     },
     mutate(page) {
       return page.replace("if (block.type === 'table') {", "if (false) {");
@@ -1207,28 +1212,29 @@ const CHECKS = [
     run(page) {
       const detail = functionBody(page, "openCatalogDetail");
       const summary = detail.indexOf("catalog-detail-summary");
-      const body = detail.indexOf("const body = document.createElement('div');");
-      if (summary < 0 || body < 0 || summary > body) {
-        throw new Error("the summary must render above the markdown body");
+      const row = detail.indexOf("catalogDetailMore(row, variant)");
+      if (summary < 0 || row < 0 || summary > row) {
+        throw new Error("the summary must render above the collapsed README row");
       }
+      const lazy = functionBody(page, "catalogDetailMore");
       for (const needle of [
-        "variant.summary",
         "detail.warning",
         "!detail.markdown",
-        "body.hidden = true",
+        "catalog-more-note",
+        "catalog-more-error",
         "console.warn",
       ]) {
-        if (!detail.includes(needle)) {
-          throw new Error("a failed detail still renders or hides the wrong thing: " + needle);
+        if (!lazy.includes(needle)) {
+          throw new Error("a failed README still renders or hides the wrong thing: " + needle);
         }
       }
       if (detail.includes("warning.className") || detail.includes("panel.insertBefore(warning")) {
-        throw new Error("a detail failure still inserts a warning paragraph in the panel");
+        throw new Error("a README failure still inserts a warning paragraph in the panel");
       }
-      return "a failed detail is logged and hidden; its summary sits above the body";
+      return "a failed README leaves a note or retry in its row; the summary sits above it";
     },
     mutate(page) {
-      return page.replaceAll("detail.warning", "false");
+      return page.replaceAll("catalog-more-note", "catalog-unknown-note");
     },
   },
   {
@@ -1420,6 +1426,83 @@ const CHECKS = [
     },
   },
   {
+    id: "catalog-detail-more-is-lazy",
+    async run(page) {
+      const source = functionBody(page, "catalogDetailMore");
+      const calls = [];
+      const document = fakeDocument();
+      const make = makeMoreFactory(source, document, (name, args) => {
+        calls.push(args);
+        return Promise.resolve({ markdown: "# 已加载", url: "https://example.com/readme" });
+      });
+      const section = make(
+        { name: "demo", version: "1.0.0", platform: "windows" },
+        { detail_url: "https://example.com/readme.md", device: "", homepage: "" },
+      );
+      if (calls.length !== 0) throw new Error("opening the detail already fetched the README");
+      const toggle = section.children[0];
+      const body = section.children[1];
+      if (toggle.getAttribute("aria-expanded") !== "false" || toggle.getAttribute("aria-controls") !== body.id) {
+        throw new Error("the README toggle is not a collapsed, described button");
+      }
+      if (body.hidden !== true) throw new Error("the README body starts visible");
+      toggle.onclick();
+      if (calls.length !== 1) throw new Error("opening the row did not fetch exactly once");
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      const content = body.children[1];
+      if (!String(content.textContent).includes("已加载")) {
+        throw new Error("the fetched README did not paint");
+      }
+      toggle.onclick();
+      toggle.onclick();
+      if (calls.length !== 1) throw new Error("reopening the same README fetched it again");
+      return "the README is fetched on the first open only, then cached";
+    },
+    mutate(page) {
+      return page.replace("  return section;\n}", "  load();\n  return section;\n}");
+    },
+  },
+  {
+    id: "catalog-detail-more-retries",
+    async run(page) {
+      const source = functionBody(page, "catalogDetailMore");
+      const calls = [];
+      const document = fakeDocument();
+      let attempt = 0;
+      const make = makeMoreFactory(source, document, (name, args) => {
+        calls.push(args);
+        attempt += 1;
+        if (attempt === 1) return Promise.reject(new Error("网络断了"));
+        return Promise.resolve({ markdown: "# 已加载", url: "https://example.com/readme" });
+      });
+      const section = make(
+        { name: "demo", version: "1.0.0", platform: "windows" },
+        { detail_url: "https://example.com/readme.md", device: "", homepage: "" },
+      );
+      section.children[0].onclick();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      const content = section.children[1].children[1];
+      const error = content.children[0];
+      if (!error || error.className !== "catalog-more-error") {
+        throw new Error("a failed README did not leave an inline error row");
+      }
+      const retry = error.children[1];
+      if (!retry || retry.textContent !== "重试") {
+        throw new Error("the failed README row has no retry button");
+      }
+      retry.onclick();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      if (calls.length !== 2) throw new Error("重试 did not ask the store again");
+      if (!String(content.textContent).includes("已加载")) {
+        throw new Error("the retried README did not paint");
+      }
+      return "a failed README stays inline and its retry refetches";
+    },
+    mutate(page) {
+      return page.replace("      state = 'idle';\n      load();", "      state = 'idle';");
+    },
+  },
+  {
     id: "catalog-detail-fits",
     run(page) {
       const body = functionBody(page, "openCatalogDetail");
@@ -1443,18 +1526,62 @@ const CHECKS = [
   },
 ];
 
+// The lazy README row only needs these five helpers from the page; the
+// factory keeps the check on the real catalogDetailMore body.
+function makeMoreFactory(source, document, storeRpc) {
+  const factory = new Function(
+    "document",
+    "storeRpc",
+    "catalogSafeHref",
+    "catalogDetailLink",
+    "button",
+    "catalogRenderMarkdown",
+    "CATALOG_DETAIL_CACHE",
+    "CATALOG_MORE_SEQ",
+    "function catalogDetailMore(row, variant) {" + source + "}\nreturn catalogDetailMore;",
+  );
+  return factory(
+    document,
+    storeRpc,
+    (raw) => (raw || null),
+    (parent) => parent,
+    (label, kind, onclick) => {
+      const node = document.createElement("button");
+      node.textContent = label;
+      node.onclick = onclick;
+      return node;
+    },
+    (container, markdown) => { container.textContent = markdown; },
+    new Map(),
+    0,
+  );
+}
+
 function fakeDocument() {
   return {
     createElement(tag) {
       return {
         tag: tag,
+        id: "",
         children: [],
         className: "",
         textContent: "",
         href: "",
         src: "",
+        hidden: false,
+        type: "",
+        title: "",
+        innerHTML: "",
+        dataset: {},
+        attributes: {},
+        isConnected: true,
+        setAttribute(name, value) { this.attributes[name] = String(value); },
+        getAttribute(name) { return this.attributes[name] === undefined ? null : this.attributes[name]; },
+        removeAttribute(name) { delete this.attributes[name]; },
+        append(...children) { this.children.push(...children); },
         appendChild(child) { this.children.push(child); return child; },
         replaceChildren(...children) { this.children = children; },
+        remove() { this.isConnected = false; },
       };
     },
     createTextNode(text) {

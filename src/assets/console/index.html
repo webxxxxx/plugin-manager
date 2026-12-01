@@ -103,6 +103,35 @@
   .catalog-detail-links { display:flex; flex-wrap:wrap; gap:14px; margin:0 0 10px; font-size:12.5px; }
   .catalog-detail-links a { color:var(--brand); text-decoration:none; }
   .catalog-detail-summary { margin:0 0 11px; color:var(--muted); font-size:13px; line-height:1.65; overflow-wrap:anywhere; }
+  /* The README is lazy (#431): a closed row inside the detail, opened on
+     demand, so the dialog never waits on a network fetch to be readable. */
+  .catalog-more { margin:0 0 12px; border:1px solid var(--line); border-radius:9px; background:#f7f9fc; overflow:hidden; }
+  .catalog-more-toggle { display:flex; align-items:center; gap:10px; width:100%; height:auto; padding:9px 12px; border:0; border-radius:0; background:transparent; color:var(--text); font:inherit; font-size:13px; text-align:left; white-space:normal; box-shadow:none; }
+  .catalog-more-toggle:hover:not(:disabled) { background:#eef4ff; color:var(--text); border-color:transparent; }
+  .catalog-more-toggle:active:not(:disabled) { transform:none; }
+  .catalog-more-toggle:focus-visible { outline:2px solid rgba(47,111,237,.45); outline-offset:-2px; }
+  .catalog-more-icon { display:inline-flex; align-items:center; justify-content:center; width:28px; height:28px; flex:none; border-radius:8px; background:var(--brand-soft); color:var(--brand); }
+  .catalog-more-icon svg { display:block; width:15px; height:15px; }
+  .catalog-more-text { display:flex; flex:1 1 auto; flex-direction:column; gap:1px; min-width:0; }
+  .catalog-more-title { font-size:13px; font-weight:600; }
+  .catalog-more-sub { font-size:11.5px; font-weight:400; color:var(--muted); }
+  .catalog-more-chevron { display:inline-flex; flex:none; color:var(--muted); transition:transform .18s ease; }
+  .catalog-more-chevron svg { display:block; width:15px; height:15px; }
+  .catalog-more[data-open="true"] .catalog-more-chevron { transform:rotate(180deg); }
+  .catalog-more-body { border-top:1px solid var(--line); background:#fff; padding:10px 12px 12px; }
+  .catalog-more-tools { display:flex; justify-content:flex-end; margin-bottom:8px; font-size:12px; }
+  .catalog-more-tools a { color:var(--brand); text-decoration:none; }
+  .catalog-more .catalog-markdown { margin:0; max-height:46vh; padding:0; background:transparent; border:0; border-radius:0; }
+  .catalog-more-status { color:var(--muted); font-size:12px; }
+  .catalog-more-skeleton { display:grid; gap:8px; margin-top:10px; }
+  .catalog-more-line { display:block; height:12px; border-radius:6px; background:linear-gradient(90deg,#e9eef6 20%,#f6f9fd 38%,#e9eef6 56%); background-size:300% 100%; animation:catalog-shimmer 1.3s ease-in-out infinite; }
+  .catalog-more-line:nth-child(2) { width:86%; }
+  .catalog-more-line:nth-child(3) { width:62%; }
+  @keyframes catalog-shimmer { from { background-position:100% 0; } to { background-position:0 0; } }
+  @media (prefers-reduced-motion: reduce) { .catalog-more-line { animation:none; } }
+  .catalog-more-error { display:flex; align-items:center; justify-content:space-between; gap:10px; color:var(--danger); font-size:12.5px; }
+  .catalog-more-error button { height:28px; padding:0 10px; font-size:12px; border-radius:7px; }
+  .catalog-more-note { color:var(--muted); font-size:12.5px; line-height:1.7; overflow-wrap:anywhere; }
   .catalog-detail-close { position:absolute; top:10px; right:10px; width:36px; height:36px; padding:0; border:1px solid transparent; border-radius:8px; background:transparent; color:var(--muted); font-size:0; line-height:1; cursor:pointer; }
   .catalog-detail-close svg { display:block; width:16px; height:16px; }
   .catalog-detail-close:hover { background:var(--bg); color:var(--text); border-color:transparent; }
@@ -1156,6 +1185,10 @@ let UPDATE_ONLY = false;
 let CATALOG = null;
 let CATALOG_ERROR = null;
 let CATALOG_LOADING = false;
+// README is lazy (#431): a detail opens from catalog data alone, and this is
+// the cache that keeps reopening the same release from fetching twice.
+const CATALOG_DETAIL_CACHE = new Map();
+let CATALOG_MORE_SEQ = 0;
 let HOST = { platform: '', device: '' };
 let STORE = null;
 let STORE_TOKEN = null;
@@ -2350,10 +2383,8 @@ function openCatalogDetail(row, variant) {
     panel.appendChild(summary);
   }
 
-  const body = document.createElement('div');
-  body.className = 'catalog-markdown';
-  body.textContent = '加载详细说明…';
-  panel.appendChild(body);
+  const more = catalogDetailMore(row, variant);
+  if (more) panel.appendChild(more);
 
   const actions = document.createElement('div');
   actions.className = 'row';
@@ -2368,27 +2399,150 @@ function openCatalogDetail(row, variant) {
   modal.onclick = function (event) { if (event.target === modal) modal.remove(); };
   modal.appendChild(panel);
   document.body.appendChild(modal);
+}
 
-  storeRpc('detail', {
-    name: row.name,
-    version: row.version,
-    platform: row.platform,
-    device: variant.device || undefined
-  }).then(function (detail) {
-    // The summary is already on screen. A failed, stale-only or empty detail
-    // fetch is a log line, not a second wall of text inside the panel.
-    if (!detail || detail.warning || !detail.markdown) {
-      body.hidden = true;
-      console.warn('详细说明不可用：' + (variant.detail_url || (detail && detail.url) || row.name) +
-        (detail && detail.warning ? '（' + detail.warning + '）' : ''));
+// The closed row that owns the README fetch. Everything it shows before the
+// first click comes from the catalog, so the dialog is complete without a
+// request; the row itself is a native button with aria-expanded/controls.
+function catalogDetailMore(row, variant) {
+  const source = catalogSafeHref(variant.detail_url);
+  if (!source) return null;
+
+  const section = document.createElement('section');
+  section.className = 'catalog-more';
+  section.dataset.open = 'false';
+  const bodyId = 'catalog-more-' + (++CATALOG_MORE_SEQ);
+
+  const toggle = document.createElement('button');
+  toggle.type = 'button';
+  toggle.className = 'catalog-more-toggle';
+  toggle.setAttribute('aria-expanded', 'false');
+  toggle.setAttribute('aria-controls', bodyId);
+
+  const icon = document.createElement('span');
+  icon.className = 'catalog-more-icon';
+  icon.setAttribute('aria-hidden', 'true');
+  icon.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/><path d="M9 12h6M9 16h4"/></svg>';
+
+  const words = document.createElement('span');
+  words.className = 'catalog-more-text';
+  const title = document.createElement('span');
+  title.className = 'catalog-more-title';
+  title.textContent = '详细说明';
+  const sub = document.createElement('span');
+  sub.className = 'catalog-more-sub';
+  sub.textContent = '来自插件主页';
+  words.append(title, sub);
+
+  const chevron = document.createElement('span');
+  chevron.className = 'catalog-more-chevron';
+  chevron.setAttribute('aria-hidden', 'true');
+  chevron.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>';
+
+  toggle.append(icon, words, chevron);
+
+  const body = document.createElement('div');
+  body.className = 'catalog-more-body';
+  body.id = bodyId;
+  body.hidden = true;
+  const tools = document.createElement('div');
+  tools.className = 'catalog-more-tools';
+  catalogDetailLink(tools, source, '原文 ↗');
+  const content = document.createElement('div');
+  content.className = 'catalog-markdown catalog-more-md';
+  body.append(tools, content);
+  section.append(toggle, body);
+
+  const key = [row.name, row.version, row.platform, variant.device || ''].join('\u0000');
+  let state = 'idle';
+
+  function note(message) {
+    const node = document.createElement('div');
+    node.className = 'catalog-more-note';
+    node.textContent = message;
+    return node;
+  }
+
+  function skeleton() {
+    const status = document.createElement('div');
+    status.className = 'catalog-more-status';
+    status.setAttribute('role', 'status');
+    status.textContent = '正在加载详细说明…';
+    const lines = document.createElement('div');
+    lines.className = 'catalog-more-skeleton';
+    lines.setAttribute('aria-hidden', 'true');
+    for (let index = 0; index < 3; index += 1) {
+      const line = document.createElement('span');
+      line.className = 'catalog-more-line';
+      lines.appendChild(line);
+    }
+    return [status, lines];
+  }
+
+  function failed(error) {
+    const rowNode = document.createElement('div');
+    rowNode.className = 'catalog-more-error';
+    const label = document.createElement('span');
+    label.textContent = '详细说明加载失败';
+    const retry = button('重试', 'ghost', function () {
+      state = 'idle';
+      load();
+    });
+    rowNode.append(label, retry);
+    rowNode.title = error && error.message ? error.message : String(error);
+    return rowNode;
+  }
+
+  function render(detail) {
+    catalogRenderMarkdown(content, detail.markdown, variant.detail_url || detail.url || variant.homepage);
+  }
+
+  function load() {
+    const cached = CATALOG_DETAIL_CACHE.get(key);
+    if (cached) {
+      state = 'ready';
+      render(cached);
       return;
     }
-    body.hidden = false;
-    catalogRenderMarkdown(body, detail.markdown, variant.detail_url || detail.url || variant.homepage);
-  }).catch(function (error) {
-    body.hidden = true;
-    console.warn('详细说明加载失败：' + error.message);
-  });
+    state = 'loading';
+    content.replaceChildren(...skeleton());
+    storeRpc('detail', {
+      name: row.name,
+      version: row.version,
+      platform: row.platform,
+      device: variant.device || undefined
+    }).then(function (detail) {
+      // The dialog may have been closed while the store was fetching; a late
+      // answer must not paint into a detached section or a newer detail.
+      if (!section.isConnected) return;
+      if (!detail || detail.warning || !detail.markdown) {
+        state = 'empty';
+        content.replaceChildren(note('详细说明暂不可用' +
+          (detail && detail.warning ? '：' + detail.warning : '') + '。'));
+        console.warn('详细说明不可用：' + (variant.detail_url || (detail && detail.url) || row.name) +
+          (detail && detail.warning ? '（' + detail.warning + '）' : ''));
+        return;
+      }
+      CATALOG_DETAIL_CACHE.set(key, detail);
+      state = 'ready';
+      render(detail);
+    }).catch(function (error) {
+      if (!section.isConnected) return;
+      state = 'failed';
+      content.replaceChildren(failed(error));
+      console.warn('详细说明加载失败：' + error.message);
+    });
+  }
+
+  toggle.onclick = function () {
+    const open = section.dataset.open !== 'true';
+    section.dataset.open = open ? 'true' : 'false';
+    toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+    body.hidden = !open;
+    if (open && state === 'idle') load();
+  };
+
+  return section;
 }
 
 function button(label, kind, onclick) {
