@@ -74,6 +74,30 @@ pub(crate) fn dir_of(paths: &Paths, id: &str) -> PathBuf {
         .join(id)
 }
 
+// A test volume: while one is set on this thread, [`free_bytes`] answers from
+// it instead of the disk.
+//
+// A space refusal is otherwise only reachable by filling a real volume, and
+// what the install checks need is the number, not the disk. Thread-local so
+// parallel tests each keep their own volume.
+#[cfg(test)]
+thread_local! {
+    static TEST_FREE: std::cell::RefCell<Option<Box<dyn Fn(&Path) -> Option<u64>>>> =
+        std::cell::RefCell::new(None);
+}
+
+/// Answer [`free_bytes`] from `free` until `body` returns.
+#[cfg(test)]
+pub(crate) fn with_free_bytes<R>(
+    free: impl Fn(&Path) -> Option<u64> + 'static,
+    body: impl FnOnce() -> R,
+) -> R {
+    TEST_FREE.with(|slot| *slot.borrow_mut() = Some(Box::new(free)));
+    let out = body();
+    TEST_FREE.with(|slot| *slot.borrow_mut() = None);
+    out
+}
+
 /// Free bytes on the volume that holds `root`, or `None` when the root is not
 /// there.
 ///
@@ -85,6 +109,11 @@ pub(crate) fn dir_of(paths: &Paths, id: &str) -> PathBuf {
 /// boot, so a first install still has a measurable root.
 pub(crate) fn free_bytes(root: &Path) -> Option<u64> {
     use crate::platform::resources::{Host, Machine};
+
+    #[cfg(test)]
+    if let Some(measured) = TEST_FREE.with(|slot| slot.borrow().as_ref().map(|free| free(root))) {
+        return measured;
+    }
 
     if !root.is_dir() {
         return None;

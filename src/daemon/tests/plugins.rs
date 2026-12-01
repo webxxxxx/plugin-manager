@@ -151,3 +151,56 @@ fn a_package_outside_temp_is_not_removed() {
     assert_error_kind(&response, -32006, "unsupported_platform");
     assert!(path.exists(), "a package outside temp is the caller's file");
 }
+
+/// #432: the store download and the plugin root share one volume by default
+/// (`<data>/temp`, `<data>/plugins`). The downloaded package is a one-shot
+/// input the install reads into memory before it checks space, so that copy
+/// must be released before the check. Counted, it demands room for two copies
+/// and refuses an upgrade that fits — the same package installs fine through
+/// the upload path, which stages straight into the root with no second copy.
+#[test]
+fn a_store_install_releases_its_download_before_measuring_room() {
+    let (_sender, receiver) = mpsc::channel();
+    let mut daemon = Daemon::new(
+        Registry::with_builtin(&crate::platform::limits::test_default()),
+        receiver,
+        None,
+    );
+    let paths = daemon.config.paths.clone();
+    std::fs::create_dir_all(&paths.temp_dir).expect("temp dir");
+    let payload = paths.temp_dir.join("43".repeat(16));
+    let bytes = crate::manage::test_support::test_signed_package("demo", crate::platform::target());
+    std::fs::write(&payload, &bytes).expect("write package");
+
+    let need = crate::manage::verify(&paths, &payload, true, false)
+        .expect("the fixture verifies")
+        .package
+        .unpacked_size();
+    let source = bytes.len() as u64;
+    assert!(source > 0, "the fixture needs bytes to release");
+
+    // A volume that holds the new tree only once the download is gone:
+    // its free bytes are `need - 1` while the package still sits in temp.
+    let base = need + source - 1;
+    let measured = payload.clone();
+    let response = crate::platform::locations::with_free_bytes(
+        move |_root| Some(base.saturating_sub(if measured.exists() { source } else { 0 })),
+        || {
+            send_on(
+                &mut daemon,
+                channel::Endpoint::Admin,
+                "plugin.install",
+                json!({
+                    "path": payload.to_string_lossy(),
+                    "strategy": "replace",
+                    "root": paths.default_plugin_root().to_string_lossy(),
+                }),
+            )
+        },
+    );
+    assert!(response["error"].is_null(), "{response}");
+    assert!(
+        !payload.exists(),
+        "the install must release the download before it measures room"
+    );
+}
