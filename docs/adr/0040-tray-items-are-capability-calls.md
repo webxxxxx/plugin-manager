@@ -19,7 +19,7 @@ Accepted（2026-12-02）。落地 #449；扩展 [ADR-0036](0036-desktop-shell-is
   没有 `items` 的旧条目行为完全不变（`command` 是唯一菜单项，`default` 是双击的 shell 行）。
 - **投递**：桌面客户端把 `call` 翻译成控制通道请求
   `tools/call {name: "<id>.<cap>", arguments: args}`，与 MCP 工具 `<id>.<cap>` 是同一份实现、同一套入参 schema。服务没跑时先发 `tools/call {name: "<id>.start"}`（`start: false` 可关掉），再投递；失败、超时、call id 日志都复用既有调用路径。
-- **默认**：`default` 指向 item id；省略时有 `open` 项用它，否则用第一项。双击走同一派发。
+- **默认**：`default` 指向 item id；省略时有 `ui` 的插件双击打开主界面，没有 `ui` 用第一项。双击走同一派发。
 - **分组**：`group` 是单选组，同组互斥。客户端用 `Selection` 记住每组最后一次**成功**投递的项，重开菜单仍选中；`checked: true` 只是初始提示，每组最多一个。原生 `CheckMenuItem` 会自己翻转，客户端在点击后先用记忆的选中态 `sync_checks` 复位，成功回调里再 `set_checked` 选中新项并清掉同组其他项；失败时不改选中。
 - **有界**：items ≤ 16；item id / group 限 `^[a-z][a-z0-9_-]{0,31}$`；label 1..64 字符、无控制字符；args 必须是对象且 ≤ 4 KiB；内置 `action` 不得进组。
 
@@ -42,3 +42,8 @@ Accepted（2026-12-02）。落地 #449；扩展 [ADR-0036](0036-desktop-shell-is
 选中态不再只靠客户端记忆：`tray.state` 可选声明一条能力，客户端在 daemon ready、每次托盘动作成功后、以及每 30 秒轮询时读一次 `{"checked": {"<group>": "<item>"}}`（接受原始对象、`structuredContent.checked` 或 MCP `content[0].text`），校验 group/item 存在后覆盖 `Selection` 并重刷原生勾选。读失败（未运行、能力报错、解析失败）静默保持现状，不 toast；同一插件同一时间只有一条 in-flight 读，轮询会跳过忙的插件。
 
 仍然不做推送：插件没有反向通道，30 秒是刷新精度的上限；`checked` 保留为首次启动、第一次轮询回来之前的初值。
+
+## 修订（2026-12-02, #451）
+
+`default` 省略时改为「有 `ui` 就双击打开主界面，没有 `ui` 才用第一项」（原来的「有 `open` 项用它」删除）。`open` 项仍然可以显式放进菜单，但双击不再优先找它。
+

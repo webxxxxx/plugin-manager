@@ -215,6 +215,7 @@ impl Shell {
             return;
         };
         match plugin.default.clone() {
+            DefaultAction::Open => self.open_from_page(id),
             DefaultAction::Item(index) => self.run_tray_item(id, index),
             DefaultAction::Command(line) => {
                 if let Err(error) = traycmd::run(&plugin, &line) {
