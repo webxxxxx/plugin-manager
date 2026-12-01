@@ -1680,7 +1680,7 @@ const CHECKS = [
     run(page) {
       const body = functionBody(page, "renderInstalled");
       for (const needle of [
-        "autoSwitch.className = 'switch'",
+        "autoSwitch.className = 'autostart-switch'",
         "setAttribute('role', 'switch')",
         "setAttribute('aria-checked'",
         "act(plugin.enabled ? 'disable' : 'enable', plugin.id)",
@@ -1690,7 +1690,7 @@ const CHECKS = [
       if (body.includes("tag click auto")) {
         throw new Error("the text autostart tag is still in the row");
       }
-      const css = cssRule(page, ".switch");
+      const css = cssRule(page, ".autostart-switch");
       if (!css || !/border-radius:999px/.test(css)) {
         throw new Error("the switch needs a pill track");
       }
