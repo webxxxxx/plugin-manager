@@ -20,6 +20,7 @@ const FILES = [
   ["src/assets/console/index.html", "src/assets/static/index.html"],
   ["src/assets/console/favicon.svg", "src/assets/static/favicon.svg"],
   ["src/assets/console/default.svg", "src/assets/static/default.svg"],
+  ["src/assets/console/default-headless.svg", "src/assets/static/default-headless.svg"],
 ];
 
 function minifyCss(css) {

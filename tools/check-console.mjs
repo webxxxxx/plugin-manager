@@ -9,13 +9,15 @@
 //! `--self-test` mutates a copy of the page once per check and proves the check
 //! goes red, then runs the real page and proves it comes back green. Any new
 //! check must add its own mutation there.
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 
 const DEFAULT_PAGE = "src/assets/console/index.html";
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 
 function readPage(path) {
   // The checkout is CRLF on Windows; every check here is a substring match, so
@@ -572,8 +574,8 @@ const CHECKS = [
     id: "plugin-icons-fall-back",
     run(page) {
       const body = functionBody(page, "renderInstalled");
-      if (!body.includes("icon.src = plugin.icon || DEFAULT_PLUGIN_ICON")) {
-        throw new Error("a row must use the package icon or the default plugin icon");
+      if (!body.includes("icon.src = plugin.icon || defaultPluginIcon(plugin)")) {
+        throw new Error("a row must use the package icon or the store's default icon");
       }
       if (!body.includes("icon.onerror") || !body.includes("icon.replaceWith(mark)")) {
         throw new Error("a missing icon must fall back to the letter tile");
@@ -584,6 +586,106 @@ const CHECKS = [
       return page.replace(
         "    icon.onerror = function () { icon.replaceWith(mark); };\n",
         "",
+      );
+    },
+  },
+  {
+    id: "plugin-icon-defaults-match-store",
+    run(page) {
+      const pick = makeDefaultIcon(page);
+      const cases = [
+        [{ has_ui: true }, "/assets/default.svg"],
+        [{ has_ui: false }, "/assets/default-headless.svg"],
+        [{}, "/assets/default-headless.svg"],
+        [{ hasUI: true }, "/assets/default.svg"],
+      ];
+      for (const [entry, want] of cases) {
+        const got = pick(entry);
+        if (got !== want) {
+          throw new Error(
+            "default icon for " + JSON.stringify(entry) + " is " + got + ", want " + want,
+          );
+        }
+      }
+      const mark = functionBody(page, "markNode");
+      if (!mark.includes("iconUrl || defaultPluginIcon(entry)")) {
+        throw new Error("a catalog row must fall back to the UI/headless default, not the letter");
+      }
+      if (mark.includes("if (!iconUrl) return mark")) {
+        throw new Error("a catalog row without icon_url still paints the letter first");
+      }
+      const css = cssRule(page, ".plugin-icon");
+      for (const needle of ["border-radius:9px", "padding:0", "background:var(--bg)"]) {
+        if (!css || !css.includes(needle)) {
+          throw new Error("the icon tile does not match the store's box: " + needle);
+        }
+      }
+      return "console icons pick the same UI/headless default and box as the store";
+    },
+    mutate(page) {
+      return page.replace(
+        "return hasUI ? DEFAULT_UI_ICON : DEFAULT_HEADLESS_ICON;",
+        "return DEFAULT_UI_ICON;",
+      );
+    },
+  },
+  {
+    id: "catalog-icons-use-store-default",
+    run(page) {
+      const document = fakeDocument();
+      const markNode = makeMarkNode(page, document);
+      const headless = markNode("sshfs", "SSHFS 挂载", null, { has_ui: false });
+      if (headless.tag !== "img" || headless.src !== "/assets/default-headless.svg") {
+        throw new Error("a headless row without an icon must paint the terminal default");
+      }
+      const withUI = markNode("demo", "Demo", null, { has_ui: true });
+      if (withUI.src !== "/assets/default.svg") {
+        throw new Error("a UI row without an icon must paint the window default");
+      }
+      const own = markNode("demo", "Demo", "https://example.com/icon.svg", { has_ui: false });
+      if (own.src !== "https://example.com/icon.svg") {
+        throw new Error("the catalog's own icon_url must win over the default");
+      }
+      if (own.referrerPolicy !== "no-referrer") {
+        throw new Error("a catalog icon must not leak the console URL as a referrer");
+      }
+      const broken = markNode("demo", "Demo", "https://example.com/gone.svg", {});
+      broken.onerror();
+      if (!broken.replacedWith || broken.replacedWith.className !== "plugin-mark") {
+        throw new Error("a broken icon must still fall back to the letter tile");
+      }
+      return "catalog rows use icon_url, then the store default, then the letter";
+    },
+    mutate(page) {
+      return page.replace(
+        "  image.src = iconUrl || defaultPluginIcon(entry);",
+        "  image.src = iconUrl;",
+      );
+    },
+  },
+  {
+    id: "console-assets-exist",
+    run(page) {
+      const referenced = new Set();
+      for (const match of page.matchAll(/['"](\/assets\/[^'"]+)['"]/g)) {
+        referenced.add(match[1]);
+      }
+      for (const url of referenced) {
+        const relative = url.slice("/assets/".length).split("?")[0];
+        const path = join(ROOT, "src/assets/static", relative);
+        if (!existsSync(path)) {
+          throw new Error("the page references a missing embedded asset: " + url);
+        }
+      }
+      if (!referenced.has("/assets/default-headless.svg")) {
+        throw new Error("the headless default is not part of the icon rule");
+      }
+      return "every /assets/ URL in the page is embedded under src/assets/static";
+    },
+    mutate(page) {
+      return page.replace(
+        "const DEFAULT_HEADLESS_ICON = '/assets/default-headless.svg';",
+        "const DEFAULT_HEADLESS_ICON = '/assets/nope.svg';",
       );
     },
   },
@@ -1557,6 +1659,25 @@ function makeMoreFactory(source, document, storeRpc) {
   );
 }
 
+function makeDefaultIcon(page) {
+  const factory = new Function(
+    "DEFAULT_UI_ICON",
+    "DEFAULT_HEADLESS_ICON",
+    "return function defaultPluginIcon(plugin) {" + functionBody(page, "defaultPluginIcon") + "};",
+  );
+  return factory("/assets/default.svg", "/assets/default-headless.svg");
+}
+
+function makeMarkNode(page, document) {
+  const factory = new Function(
+    "document",
+    "defaultPluginIcon",
+    "MARK_COLORS",
+    "return function markNode(id, name, iconUrl, entry) {" + functionBody(page, "markNode") + "};",
+  );
+  return factory(document, makeDefaultIcon(page), [["#eef2f9", "#5c6b82"]]);
+}
+
 function fakeDocument() {
   return {
     createElement(tag) {
@@ -1575,9 +1696,14 @@ function fakeDocument() {
         dataset: {},
         attributes: {},
         isConnected: true,
+        style: {
+          values: {},
+          setProperty(name, value) { this.values[name] = value; },
+        },
         setAttribute(name, value) { this.attributes[name] = String(value); },
         getAttribute(name) { return this.attributes[name] === undefined ? null : this.attributes[name]; },
         removeAttribute(name) { delete this.attributes[name]; },
+        replaceWith(node) { this.replacedWith = node; this.isConnected = false; },
         append(...children) { this.children.push(...children); },
         appendChild(child) { this.children.push(child); return child; },
         replaceChildren(...children) { this.children = children; },
