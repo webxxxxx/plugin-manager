@@ -144,6 +144,12 @@
   .catalog-detail-close { position:absolute; top:10px; right:10px; width:36px; height:36px; padding:0; border:1px solid transparent; border-radius:8px; background:transparent; color:var(--muted); font-size:0; line-height:1; cursor:pointer; }
   .catalog-detail-close svg { display:block; width:16px; height:16px; }
   .catalog-detail-close:hover { background:var(--bg); color:var(--text); border-color:transparent; }
+  /* One scroll region: the title, the actions and the close X stay put while
+     the body (meta + README) scrolls; the README no longer opens a second
+     scrollbar inside a scrolling panel (#443). */
+  .modal .panel.catalog-detail { display:flex; flex-direction:column; max-height:min(88vh, 780px); overflow:hidden; }
+  .catalog-detail-body { flex:1 1 auto; min-height:0; overflow-y:auto; overscroll-behavior:contain; padding-right:2px; }
+  .catalog-detail-body .catalog-markdown { max-height:none; overflow:visible; }
   .catalog-markdown { max-height:52vh; overflow:auto; background:#f7f9fc; border:1px solid var(--line); border-radius:9px; padding:14px 16px; margin:0 0 12px; font-size:13px; line-height:1.65; color:var(--text); }
   .catalog-markdown h1, .catalog-markdown h2, .catalog-markdown h3, .catalog-markdown h4, .catalog-markdown h5, .catalog-markdown h6 { margin:.8em 0 .35em; line-height:1.3; }
   .catalog-markdown h1 { font-size:18px; }
@@ -392,8 +398,9 @@
   .switch .switch-state { font-size:12px; color:var(--muted); min-width:2.4em; }
   .password-pair { display:flex; gap:8px; flex-wrap:wrap; width:100%; }
   .password-pair input { flex:1 1 150px; min-width:0; }
-  /* Plugin roots are a list, not one path: a row per root, `x` per row. */
-  .roots { display:flex; flex-direction:column; gap:5px; width:100%; }
+  /* Plugin roots are a list, not one path: one card per root with its state
+     and one icon button, then the add field on its own row (#442). */
+  .roots { display:flex; flex-direction:column; gap:6px; width:100%; }
   .root-row, .root-add { display:flex; align-items:center; gap:6px; min-width:0; }
   .root-row .root-row-path { flex:1 1 auto; min-width:0; font-size:13px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .root-row .roots-note { flex:none; font-size:11px; color:var(--muted); }
@@ -401,6 +408,21 @@
   .root-row button:disabled { opacity:.45; cursor:not-allowed; }
   .root-add { margin-top:2px; }
   .root-add input[type=text] { flex:1 1 auto; min-width:0; }
+  .root-editor .root-row { gap:10px; padding:7px 9px; border:1px solid var(--line); border-radius:9px; background:#fbfcfe; }
+  .root-editor .root-icon { flex:none; display:grid; place-items:center; width:28px; height:28px; border-radius:8px; background:var(--brand-soft); color:var(--brand); }
+  .root-editor .root-icon svg { display:block; width:15px; height:15px; }
+  .root-editor .root-row-path { font-family:var(--mono); font-size:12px; color:#3c4757; }
+  .root-editor .roots-note { padding:2px 8px; border-radius:999px; background:#eef2f8; }
+  .root-editor .root-flag { color:var(--brand); background:var(--brand-soft); }
+  .root-editor .root-remove { display:grid; place-items:center; width:28px; padding:0; border:1px solid transparent; border-radius:7px; background:transparent; color:#8b96a6; }
+  .root-editor .root-remove:hover:not(:disabled) { background:var(--danger-soft); border-color:#f1d3d3; color:var(--danger); }
+  .root-editor .root-remove svg { display:block; width:14px; height:14px; }
+  .root-editor .root-add { gap:8px; }
+  .root-editor .root-add-field { position:relative; display:flex; align-items:center; flex:1 1 auto; min-width:0; }
+  .root-editor .root-add-icon { position:absolute; left:10px; display:block; width:15px; height:15px; color:#8b96a6; pointer-events:none; }
+  .root-editor .root-add input[type=text] { width:100%; padding-left:33px; }
+  .root-editor .root-add-btn { display:inline-flex; align-items:center; gap:5px; height:34px; padding:0 12px; }
+  .root-editor .root-add-btn svg { display:block; width:14px; height:14px; }
   .help { flex:none; width:17px; height:17px; padding:0; border:1px solid #c7d0da; border-radius:50%; background:#fff; color:#7b8794; font-size:11px; line-height:1; cursor:help; }
   .help:hover, .help:focus-visible { border-color:var(--brand); color:var(--brand); }
   .about-card { display:flex; flex-direction:column; gap:18px; padding:20px; }
@@ -694,6 +716,10 @@ const ROW_ACTION_ICONS = {
   logs: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M8 13h8"/><path d="M8 17h8"/></svg>',
   remove: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>'
 };
+
+const ROOT_FOLDER_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>';
+const ROOT_ADD_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M12 11v6"/><path d="M9 14h6"/></svg>';
+const ROOT_REMOVE_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12"/><path d="M18 6 6 18"/></svg>';
 
 const PLUGIN_COLLAPSE_ICON = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8h5V3"/><path d="M21 8h-5V3"/><path d="M16 21v-5h5"/><path d="M8 21v-5H3"/></svg>';
 const PLUGIN_CLOSE_ICON = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12"/><path d="M18 6L6 18"/></svg>';
@@ -2371,6 +2397,7 @@ function openCatalogDetail(row, variant) {
   // 100% is the modal's content box, so the 24px (12px on a phone) padding is
   // already paid for. 92vw was wider than the viewport once that padding was
   // added, and the right edge — including the close X — got clipped.
+  panel.className = 'panel catalog-detail';
   panel.style.width = 'min(680px, 100%)';
   panel.style.minWidth = '0';
   panel.style.position = 'relative';
@@ -2400,6 +2427,9 @@ function openCatalogDetail(row, variant) {
   facts.textContent = (variant.id || row.name) + ' · ' + row.version + ' · ' + row.platform +
     (variant.device ? ' · ' + variant.device : '') + (variant.size ? ' · ' + variant.size : '');
   panel.appendChild(facts);
+
+  const bodyScroll = document.createElement('div');
+  bodyScroll.className = 'catalog-detail-body';
 
   const meta = document.createElement('dl');
   meta.className = 'catalog-detail-meta';
@@ -2443,23 +2473,24 @@ function openCatalogDetail(row, variant) {
     license.textContent = variant.license;
     catalogDetailFact(meta, '许可', license);
   }
-  panel.appendChild(meta);
+  bodyScroll.appendChild(meta);
 
   const links = document.createElement('div');
   links.className = 'catalog-detail-links';
   catalogDetailLink(links, variant.homepage, '项目主页 ↗');
   catalogDetailLink(links, variant.issues_url || catalogIssuesUrl(variant.homepage, variant.url), '问题反馈 ↗');
-  if (links.childElementCount) panel.appendChild(links);
+  if (links.childElementCount) bodyScroll.appendChild(links);
 
   if (variant.summary) {
     const summary = document.createElement('p');
     summary.className = 'catalog-detail-summary';
     summary.textContent = variant.summary;
-    panel.appendChild(summary);
+    bodyScroll.appendChild(summary);
   }
 
   const more = catalogDetailMore(row, variant);
-  if (more) panel.appendChild(more);
+  if (more) bodyScroll.appendChild(more);
+  panel.appendChild(bodyScroll);
 
   const actions = document.createElement('div');
   actions.className = 'row';
@@ -4007,7 +4038,7 @@ function showLogsModal(target, text) {
 // plugins cannot be removed; the host refuses the same removal server-side.
 function pluginRootsField(entry, mark, unmark) {
   const wrap = document.createElement('div');
-  wrap.className = 'roots';
+  wrap.className = 'roots root-editor';
   const rows = [];
   const roots = Array.isArray(entry.roots) ? entry.roots : [];
   const initial = roots
@@ -4021,15 +4052,27 @@ function pluginRootsField(entry, mark, unmark) {
     else mark(entry.key, joined);
   }
 
-  function addRow(path, plugins, locked) {
+  function addRow(path, plugins, locked, isDefault) {
     const row = document.createElement('div');
     row.className = 'root-row';
+
+    const icon = document.createElement('span');
+    icon.className = 'root-icon';
+    icon.innerHTML = ROOT_FOLDER_ICON;
+    row.appendChild(icon);
 
     const text = document.createElement('span');
     text.className = 'root-row-path';
     text.textContent = path;
     text.title = path;
     row.appendChild(text);
+
+    if (isDefault) {
+      const flag = document.createElement('span');
+      flag.className = 'roots-note root-flag';
+      flag.textContent = '默认';
+      row.appendChild(flag);
+    }
 
     if (plugins > 0) {
       const note = document.createElement('span');
@@ -4039,13 +4082,18 @@ function pluginRootsField(entry, mark, unmark) {
     }
 
     const item = { row: row, path: path };
-    const remove = button('x', 'ghost', function () {
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'root-remove';
+    remove.innerHTML = ROOT_REMOVE_ICON;
+    remove.setAttribute('aria-label', '删除根 ' + path);
+    remove.onclick = function () {
       if (locked) return;
       const at = rows.indexOf(item);
       if (at >= 0) rows.splice(at, 1);
       row.remove();
       sync();
-    });
+    };
     remove.title = locked
       ? (plugins > 0 ? '还有插件在这个根上，先移走或卸载' : '宿主自己的根，不能删')
       : '不再使用这个根';
@@ -4063,16 +4111,23 @@ function pluginRootsField(entry, mark, unmark) {
     const plugins = Number(root.plugins || 0);
     // The default root is the host's own: dropping it would silently change
     // where an install lands when nothing is configured.
-    addRow(path, plugins, Boolean(root.default) || plugins > 0);
+    addRow(path, plugins, Boolean(root.default) || plugins > 0, Boolean(root.default));
   });
 
   // A typed path becomes a row when it is added, and from then on it is a path
   // like any other. Nothing half-typed can reach the document.
   const draft = document.createElement('div');
   draft.className = 'root-add';
+  const field = document.createElement('span');
+  field.className = 'root-add-field';
+  const addIcon = document.createElement('span');
+  addIcon.className = 'root-add-icon';
+  addIcon.innerHTML = ROOT_ADD_ICON;
   const input = document.createElement('input');
   input.type = 'text';
   input.placeholder = '/mnt/sd/svcd/plugins';
+  field.appendChild(addIcon);
+  field.appendChild(input);
   const add = button('+ 新增根', 'ghost', function () {
     const path = input.value.trim();
     if (!path) return;
@@ -4090,7 +4145,8 @@ function pluginRootsField(entry, mark, unmark) {
       add.click();
     }
   };
-  draft.appendChild(input);
+  add.className = 'ghost root-add-btn';
+  draft.appendChild(field);
   draft.appendChild(add);
   wrap.appendChild(draft);
   return wrap;

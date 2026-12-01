@@ -1766,6 +1766,70 @@ const CHECKS = [
       );
     },
   },
+  {
+    id: "roots-editor-tidy",    run(page) {
+      const body = functionBody(page, "pluginRootsField");
+      for (const needle of [
+        "ROOT_FOLDER_ICON",
+        "root-icon",
+        "root-remove",
+        "root-add-field",
+        "row.appendChild(icon);",
+      ]) {
+        if (!body.includes(needle)) throw new Error("the roots editor lost " + needle);
+      }
+      if (!body.includes("remove.setAttribute('aria-label', '删除根 ' + path)")) {
+        throw new Error("the icon remove button has no accessible name");
+      }
+      const row = cssRule(page, ".root-editor .root-row");
+      if (!row || !/border:1px solid var\(--line\)/.test(row) || !/border-radius/.test(row)) {
+        throw new Error("a root row is not a card any more");
+      }
+      if (!cssRule(page, ".root-editor .root-icon") || !cssRule(page, ".root-editor .root-remove")) {
+        throw new Error("the root icon or the remove button lost its style");
+      }
+      if (!cssRule(page, ".root-editor .root-add-field")) {
+        throw new Error("the add field is not aligned with the rows");
+      }
+      return "each root is a card with a folder icon and an icon remove button; the add field has its own row";
+    },
+    mutate(page) {
+      return page.replace("    row.appendChild(icon);\n", "");
+    },
+  },
+  {
+    id: "catalog-detail-single-scroll",
+    run(page) {
+      const body = functionBody(page, "openCatalogDetail");
+      if (!body.includes("'panel catalog-detail'")) {
+        throw new Error("the detail panel lost its layout class");
+      }
+      for (const needle of [
+        "bodyScroll.className = 'catalog-detail-body'",
+        "bodyScroll.appendChild(meta);",
+        "bodyScroll.appendChild(more);",
+        "panel.appendChild(bodyScroll);",
+      ]) {
+        if (!body.includes(needle)) throw new Error("the detail body is not the one scroll region: " + needle);
+      }
+      const panel = cssRule(page, ".modal .panel.catalog-detail");
+      if (!panel || !/display:flex/.test(panel) || !/overflow:hidden/.test(panel)) {
+        throw new Error("the panel itself can still scroll");
+      }
+      const scroll = cssRule(page, ".catalog-detail-body");
+      if (!scroll || !/overflow-y:auto/.test(scroll)) {
+        throw new Error("the body does not scroll");
+      }
+      const markdown = cssRule(page, ".catalog-detail-body .catalog-markdown");
+      if (!markdown || !/max-height:none/.test(markdown) || !/overflow:visible/.test(markdown)) {
+        throw new Error("the README still opens a second scrollbar");
+      }
+      return "the detail keeps one scroll region between a fixed head and actions";
+    },
+    mutate(page) {
+      return page.replace("  panel.appendChild(bodyScroll);\n", "");
+    },
+  },
 ];
 
 // The lazy README row only needs these five helpers from the page; the
