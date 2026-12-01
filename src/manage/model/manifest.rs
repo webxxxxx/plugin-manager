@@ -238,6 +238,11 @@ pub struct Tray {
     /// (omitted means the `open` item, else the first item).
     #[serde(default, rename = "default")]
     pub default: Option<String>,
+    /// Optional capability that reports the live radio selection, as
+    /// `{"checked": {"<group>": "<item id>"}}` (#450). The desktop client
+    /// refreshes it on start, after a tray action and on a slow timer.
+    #[serde(default)]
+    pub state: Option<String>,
     /// Flat menu items, shown top to bottom in declaration order.
     #[serde(default)]
     pub items: Vec<TrayItem>,

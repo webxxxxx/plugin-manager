@@ -88,6 +88,8 @@ pub(crate) struct TrayPlugin {
     pub name: String,
     pub items: Vec<Item>,
     pub default: DefaultAction,
+    /// Capability that reports the live radio selection (#450).
+    pub state: Option<String>,
     pub dir: PathBuf,
 }
 
@@ -115,6 +117,7 @@ pub(crate) fn tray_plugins(config: &Config) -> Vec<TrayPlugin> {
             name: tray.name,
             items,
             default,
+            state: tray.state,
             dir: version_dir,
         });
     }
@@ -200,7 +203,8 @@ mod tests {
             "exec": {"path": "payload/bin/run"},
             "files": [],
             "capabilities": [
-                {"name": "mode", "desc": "选模式", "inputSchema": {}}
+                {"name": "mode", "desc": "选模式", "inputSchema": {}},
+                {"name": "tray_state", "desc": "当前模式", "inputSchema": {}}
             ],
             "tray": tray
         });
@@ -339,6 +343,25 @@ mod tests {
         selection.select("mode", "tun");
         assert!(!selection.is_checked("mode", "off"));
         assert!(selection.is_checked("mode", "tun"));
+    }
+
+    #[test]
+    fn a_menu_can_declare_the_capability_that_reports_its_selection() {
+        let plugin = only_plugin(serde_json::json!({
+            "name": "WireGuard",
+            "state": "tray_state",
+            "items": [
+                {"id": "off", "label": "关闭", "call": "mode", "group": "mode"},
+                {"id": "tun", "label": "TUN", "call": "mode", "group": "mode"}
+            ]
+        }));
+        assert_eq!(plugin.state.as_deref(), Some("tray_state"));
+
+        let legacy = only_plugin(serde_json::json!({
+            "name": "Demo",
+            "command": "svc ui --plugin demo"
+        }));
+        assert_eq!(legacy.state, None);
     }
 
     #[test]

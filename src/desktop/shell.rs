@@ -254,6 +254,10 @@ pub(crate) fn run(
                 selected,
                 result,
             }) => shell.tray_result(&plugin, selected.as_ref(), result),
+            Event::UserEvent(UserEvent::TrayState { plugin, checked }) => {
+                shell.tray_state(&plugin, &checked)
+            }
+            Event::UserEvent(UserEvent::TrayTick) => shell.refresh_tray_state(None),
             Event::LoopDestroyed => {
                 shell.cleanup();
                 return;
@@ -642,11 +646,6 @@ impl Shell {
         let ok = if ok { "true" } else { "false" };
         let message = js_string(message);
         self.evaluate_main(&format!("window.svcdShortcutResult({ok}, {message})"));
-    }
-
-    fn toast(&mut self, message: &str) {
-        let message = js_string(message);
-        self.evaluate_main(&format!("window.svcdToast({message})"));
     }
 
     fn evaluate_main(&mut self, script: &str) {

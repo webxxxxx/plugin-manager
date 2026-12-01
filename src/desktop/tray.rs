@@ -8,7 +8,7 @@
 //! unchecks the group's siblings itself: a native check item toggles on click
 //! and knows nothing about radio groups.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use tao::event_loop::EventLoopProxy;
@@ -78,6 +78,9 @@ pub(crate) struct Tray {
     svcd: TrayIcon,
     plugins: HashMap<String, PluginTray>,
     visible: bool,
+    /// Plugins with a `tray.state` read in flight; the timer skips them so
+    /// refreshes cannot pile up on a slow plugin (#450).
+    state_busy: HashSet<String>,
 }
 
 impl Tray {
@@ -132,6 +135,19 @@ impl Tray {
         }
     }
 
+    /// Whether a `tray.state` read for this plugin is still in flight.
+    pub(crate) fn state_pending(&self, plugin: &str) -> bool {
+        self.state_busy.contains(plugin)
+    }
+
+    pub(crate) fn begin_state(&mut self, plugin: &str) {
+        self.state_busy.insert(plugin.to_string());
+    }
+
+    pub(crate) fn end_state(&mut self, plugin: &str) {
+        self.state_busy.remove(plugin);
+    }
+
     /// Push the remembered selection back onto the native items. A click is
     /// processed after the native check item toggled itself, so the desktop
     /// client re-asserts the group's real state (and restores it when the
@@ -144,6 +160,33 @@ impl Tray {
             checked
                 .handle
                 .set_checked(tray.selection.is_checked(&checked.group, &checked.item));
+        }
+    }
+
+    /// Apply a plugin-reported selection (#450): only groups and items that
+    /// exist in this menu are taken, and every other group keeps its state.
+    pub(crate) fn apply_state(&mut self, plugin: &str, checked: &[(String, String)]) {
+        let Some(tray) = self.plugins.get_mut(plugin) else {
+            return;
+        };
+        let mut touched = false;
+        for (group, item) in checked {
+            if tray
+                .checks
+                .iter()
+                .any(|entry| &entry.group == group && &entry.item == item)
+            {
+                tray.selection.select(group, item);
+                touched = true;
+            }
+        }
+        if !touched {
+            return;
+        }
+        for entry in &tray.checks {
+            entry
+                .handle
+                .set_checked(tray.selection.is_checked(&entry.group, &entry.item));
         }
     }
 }
@@ -265,6 +308,7 @@ pub(crate) fn build(
         svcd,
         plugins: icons,
         visible: true,
+        state_busy: HashSet::new(),
     })
 }
 

@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use super::super::plugins::{DefaultAction, Delivery};
 use super::super::{tray, traycmd};
-use super::{Shell, UserEvent};
+use super::{js_string, Shell, UserEvent};
 use crate::platform::settings::CloseAction;
 use crate::wire::control::channel;
 
@@ -239,12 +239,58 @@ impl Shell {
                         tray.set_checked(plugin, group, item);
                     }
                 }
+                self.refresh_tray_state(Some(plugin));
             }
             Err(error) => {
                 eprintln!("svc ui: tray {plugin}: {error}");
                 self.toast(&error);
             }
         }
+    }
+
+    /// Read the live tray selection from every plugin that declares
+    /// `tray.state`; `only` narrows it to one plugin. One request per plugin at
+    /// a time: a slow plugin is skipped, not queued (#450).
+    pub(super) fn refresh_tray_state(&mut self, only: Option<&str>) {
+        let Some(tray) = self.tray.as_mut() else {
+            return;
+        };
+        let control = self.config.paths.control_dir().to_path_buf();
+        let targets: Vec<(String, String)> = self
+            .tray_plugins
+            .iter()
+            .filter(|plugin| only.is_none_or(|id| id == plugin.id))
+            .filter(|plugin| !tray.state_pending(&plugin.id))
+            .filter_map(|plugin| {
+                plugin
+                    .state
+                    .as_ref()
+                    .map(|capability| (plugin.id.clone(), capability.clone()))
+            })
+            .collect();
+        for (plugin, capability) in targets {
+            tray.begin_state(&plugin);
+            let request = traycmd::state_request(&plugin, &capability);
+            let proxy = self.proxy.clone();
+            traycmd::fetch_state(control.clone(), request, move |checked| {
+                let _ = proxy.send_event(UserEvent::TrayState { plugin, checked });
+            });
+        }
+    }
+
+    /// A plugin answered the `tray.state` read: apply it and free its slot.
+    pub(super) fn tray_state(&mut self, plugin: &str, checked: &[(String, String)]) {
+        if let Some(tray) = &mut self.tray {
+            tray.end_state(plugin);
+            tray.apply_state(plugin, checked);
+        }
+    }
+
+    /// Show a short message in the main page when it exists; a tray-only client
+    /// has no visible surface, so callers also log.
+    pub(super) fn toast(&mut self, message: &str) {
+        let message = js_string(message);
+        self.evaluate_main(&format!("window.svcdToast({message})"));
     }
 }
 
