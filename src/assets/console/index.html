@@ -1702,11 +1702,27 @@ function renderAvailable(plugins) {
     const name = document.createElement('td');
     const cell = document.createElement('div');
     cell.className = 'plugin-cell';
-    cell.appendChild(markNode(id, display, variant.icon_url, variant));
+    // The icon and the name are the row's primary target in the catalog: both
+    // open the detail dialog, the same one 详情 and the version number do
+    // (#447). The installed list keeps them pointing at the plugin's own entry.
+    const tile = document.createElement('button');
+    tile.type = 'button';
+    tile.className = 'plugin-mark-button';
+    tile.title = '查看 ' + display + ' 的详情';
+    tile.setAttribute('aria-label', '查看 ' + display + ' 的详情');
+    tile.setAttribute('aria-haspopup', 'dialog');
+    tile.onclick = function () { openCatalogDetail(row, variant); };
+    tile.appendChild(markNode(id, display, variant.icon_url, variant));
+    cell.appendChild(tile);
     const main = document.createElement('div');
     main.className = 'plugin-main';
-    const strong = document.createElement('div');
-    strong.className = 'plugin-name';
+    const strong = document.createElement('button');
+    strong.type = 'button';
+    strong.className = 'plugin-name plugin-name-link';
+    strong.title = '查看 ' + display + ' 的详情';
+    strong.setAttribute('aria-label', '查看 ' + display + ' 的详情');
+    strong.setAttribute('aria-haspopup', 'dialog');
+    strong.onclick = function () { openCatalogDetail(row, variant); };
     strong.textContent = display;
     main.appendChild(strong);
     // The catalog row already names the plugin; its internal id under the name

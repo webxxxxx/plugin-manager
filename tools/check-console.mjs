@@ -1926,6 +1926,33 @@ const CHECKS = [
     },
   },
   {
+    id: "catalog-cell-opens-detail",
+    run(page) {
+      const body = functionBody(page, "renderAvailable");
+      for (const needle of [
+        "'plugin-mark-button'",
+        "tile.onclick = function () { openCatalogDetail(row, variant); };",
+        "'plugin-name plugin-name-link'",
+        "strong.onclick = function () { openCatalogDetail(row, variant); };",
+      ]) {
+        if (!body.includes(needle)) {
+          throw new Error("the catalog icon and name must open the detail: " + needle);
+        }
+      }
+      const tiles = body.split("openCatalogDetail(row, variant)").length - 1;
+      if (tiles < 3) {
+        throw new Error("the icon, the name and 详情 must all open the same dialog");
+      }
+      return "the catalog row's icon and name open the detail dialog";
+    },
+    mutate(page) {
+      return page.replace(
+        "    tile.onclick = function () { openCatalogDetail(row, variant); };\n",
+        "",
+      );
+    },
+  },
+  {
     id: "version-cell-opens-detail",
     run(page) {
       for (const render of ["renderInstalled", "renderAvailable"]) {
