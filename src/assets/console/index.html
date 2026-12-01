@@ -2451,12 +2451,12 @@ function versionButton(label, onclick, title) {
 // .spk has none, and then the manifest is the only source of facts.
 function catalogEntryFor(id) {
   if (!CATALOG) return null;
-  const rows = availableRows(LAST_PLUGINS || []);
-  for (let index = 0; index < rows.length; index += 1) {
-    const entry = rows[index];
-    if ((entry.variant.id || entry.row.name) === id) return entry;
-  }
-  return null;
+  // The full index, not availableRows: that one hides the plugins that are
+  // already installed, which is exactly the case this dialog is for.
+  const entry = catalogIndex()[id];
+  if (!entry) return null;
+  const variant = pickVariant(entry.row, HOST.device || '') || entry.variant;
+  return variant ? { row: entry.row, variant: variant } : null;
 }
 
 // Installed plugins have no catalog row, so the dialog gets a catalog-shaped

@@ -1948,12 +1948,21 @@ const CHECKS = [
           throw new Error("an installed row must open the detail from its manifest: " + needle);
         }
       }
+      const lookup = functionBody(page, "catalogEntryFor");
+      for (const needle of ["catalogIndex()[id]", "pickVariant("]) {
+        if (!lookup.includes(needle)) {
+          throw new Error("the catalog lookup must see installed plugins too: " + needle);
+        }
+      }
+      if (lookup.includes("availableRows(")) {
+        throw new Error("availableRows hides installed plugins, so it cannot answer for one");
+      }
       return "both lists open the detail dialog from the version cell";
     },
     mutate(page) {
       return page.replace(
-        "      version.appendChild(versionButton(plugin.version, function () { openInstalledDetail(plugin); },",
-        "      version.appendChild(document.createTextNode(plugin.version));\n      void (function () { openInstalledDetail(plugin); },",
+        "  const entry = catalogIndex()[id];",
+        "  const entry = availableRows(LAST_PLUGINS || []).filter(function (row) { return row.row.name === id; })[0] || null;",
       );
     },
   },
