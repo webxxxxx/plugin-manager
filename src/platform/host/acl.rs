@@ -70,13 +70,15 @@ unsafe impl Send for Acl {}
 unsafe impl Sync for Acl {}
 
 impl Acl {
-    /// System mode, read endpoint: SYSTEM / Administrators full, `svcd` read and
-    /// write.
+    /// System mode, user endpoint: SYSTEM / Administrators full, every local
+    /// user read and write, and the `svcd` group kept for older deployments
+    /// (#455). The Admin endpoint stays [`admin_only`].
     pub(crate) fn shared(inherit: bool) -> io::Result<Self> {
         Self::build(
             &[
                 (Trustee::Name("SYSTEM"), FULL),
                 (Trustee::Name("Administrators"), FULL),
+                (Trustee::Name("Users"), READ_WRITE),
                 (Trustee::Name(GROUP), READ_WRITE),
             ],
             inherit,

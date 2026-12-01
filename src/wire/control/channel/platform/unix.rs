@@ -75,8 +75,8 @@ impl Listener {
             let _ = fs::remove_file(&path);
         }
         let listener = UnixListener::bind(&path)?;
-        // The socket's mode is the authorization: the `svcd` group may drive the
-        // read endpoint, only root may open the admin one.
+        // The socket's mode is the authorization: every local user may drive
+        // the user endpoint, only root may open the admin one (#455).
         fs::set_permissions(&path, fs::Permissions::from_mode(endpoint.mode()))?;
         Ok(Listener(listener))
     }
@@ -90,11 +90,11 @@ impl Endpoint {
         }
     }
 
-    /// 0660 lets the `svcd` group drive lifecycle; the admin endpoint stays
+    /// 0666 lets every local user drive lifecycle; the admin endpoint stays
     /// root-only at 0600.
     fn mode(self) -> u32 {
         match self {
-            Endpoint::User => 0o660,
+            Endpoint::User => 0o666,
             Endpoint::Admin => 0o600,
         }
     }
@@ -203,14 +203,14 @@ mod tests {
         directory
     }
 
-    /// The socket mode is the authorization: the group drives the read
+    /// The socket mode is the authorization: local users drive the user
     /// endpoint, only root opens the admin one.
     #[test]
     fn each_endpoint_gets_its_own_mode() {
         let config = config_dir("socket");
         let user = Platform::bind(&config, Endpoint::User).expect("bind user");
         let admin = Platform::bind(&config, Endpoint::Admin).expect("bind admin");
-        for (name, expected) in [("svcd.sock", 0o660), ("svcd-admin.sock", 0o600)] {
+        for (name, expected) in [("svcd.sock", 0o666), ("svcd-admin.sock", 0o600)] {
             let path = config.join(name);
             let mode = fs::metadata(&path).expect("metadata").permissions().mode() & 0o777;
             assert_eq!(mode, expected, "{name} mode: {mode:o}");

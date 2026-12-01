@@ -93,7 +93,7 @@ _Avoid_: 插件自建托盘、系统通知区 API
 _Avoid_: 关窗即退出（只有 3 是）
 
 **控制通道（Control channel）**:
-CLI / MCP / plugin 与 svcd 之间的本地 NDJSON 通道：Unix 走 UDS，Windows 走命名管道；服务端 bind、客户端 connect、连接池与 token 权限由 `ControlChannel` 平台 seam 收口（#143）。与 HTTP / MCP HTTP 面区分。
+CLI / MCP / plugin 与 svcd 之间的本地 NDJSON 通道：Unix 走 UDS，Windows 走命名管道；服务端 bind、客户端 connect、连接池与 token 权限由 `ControlChannel` 平台 seam 收口（#143）。User 端点对本地用户开放（普通用户开箱可用），Admin 端点仅管理员；daemon 侧仍按端点拒绝越档方法。见 [ADR-0041](docs/adr/0041-control-channel-user-endpoint-is-local-user-visible.md)。与 HTTP / MCP HTTP 面区分。
 _Avoid_: IPC（那是插件 stdio 与控制通道的统称）、管理端口
 
 **plugin**:

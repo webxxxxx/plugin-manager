@@ -40,7 +40,7 @@ Windows：
 
 `SVCD_CONFIG_DIR`、`SVCD_DATA_DIR`、`SVCD_LOG_DIR` 仍可覆盖。
 
-系统模式（管理员安装）使用 `%ProgramData%\svcd\config`，由 LocalSystem 服务和提升的 CLI 共用；上表的 `%APPDATA%\svcd` 只属于当前用户的 user mode 实例。两者互不可见，`svc list` 管理系统服务需要提升的终端，或加入 `svcd` 组走只读档。
+系统模式（管理员安装）使用 `%ProgramData%\svcd\config`，由 LocalSystem 服务和提升的 CLI 共用；上表的 `%APPDATA%\svcd` 只属于当前用户的 user mode 实例。两者互不可见。系统服务的 User 档（查询、启停、能力调用）对本地用户开放，普通用户直接 `svc list` / 桌面托盘即可；安装、卸载、配置写入、导出这些 Admin 档仍需提升的终端。
 
 ## 安装与启动
 
