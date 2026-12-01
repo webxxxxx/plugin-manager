@@ -167,6 +167,82 @@ fn write_cache_bytes(state_dir: &Path, id: &str, extension: &str, bytes: &[u8]) 
 /// icon; the database is immutable after startup.
 static FONTS: OnceLock<Arc<resvg::usvg::fontdb::Database>> = OnceLock::new();
 
+fn font_database() -> Arc<resvg::usvg::fontdb::Database> {
+    FONTS
+        .get_or_init(|| {
+            let mut database = resvg::usvg::fontdb::Database::new();
+            database.load_system_fonts();
+            install_generic_families(&mut database);
+            Arc::new(database)
+        })
+        .clone()
+}
+
+/// fontdb defaults its generic families to Windows names (`Arial`, `Times New
+/// Roman`). A Linux host rarely has those, and usvg's last-resort fallback is
+/// `serif`, so a `<text>` whose CSS families are Windows names resolves to no
+/// face at all and is dropped: the plugin-store icon renders its bag but loses
+/// the "spk" word. Point every generic family at a face the host actually has.
+fn install_generic_families(database: &mut resvg::usvg::fontdb::Database) {
+    let available: Vec<String> = database
+        .faces()
+        .flat_map(|face| face.families.iter().map(|(name, _)| name.clone()))
+        .collect();
+    if let Some(name) = choose_family(
+        &available,
+        &[
+            "Noto Sans",
+            "DejaVu Sans",
+            "Liberation Sans",
+            "FreeSans",
+            "Noto Sans CJK SC",
+            "WenQuanYi Micro Hei",
+            "Droid Sans",
+        ],
+    ) {
+        database.set_sans_serif_family(name.clone());
+        database.set_cursive_family(name.clone());
+        database.set_fantasy_family(name);
+    }
+    if let Some(name) = choose_family(
+        &available,
+        &[
+            "Noto Serif",
+            "DejaVu Serif",
+            "Liberation Serif",
+            "FreeSerif",
+        ],
+    ) {
+        database.set_serif_family(name);
+    }
+    if let Some(name) = choose_family(
+        &available,
+        &[
+            "Noto Sans Mono",
+            "DejaVu Sans Mono",
+            "Liberation Mono",
+            "FreeMono",
+        ],
+    ) {
+        database.set_monospace_family(name);
+    }
+}
+
+/// The first preferred family that exists, named exactly as the database
+/// spells it; the first available family when none of the preferences does;
+/// `None` only when the database is empty.
+fn choose_family(available: &[String], preferred: &[&str]) -> Option<String> {
+    for want in preferred {
+        if let Some(found) = available
+            .iter()
+            .find(|name| name.eq_ignore_ascii_case(want))
+        {
+            return Some(found.clone());
+        }
+    }
+    available.first().cloned()
+}
+
 struct Raster {
     data: Vec<u8>,
     width: u32,
@@ -224,13 +300,9 @@ fn decode_png_raster(bytes: &[u8]) -> Option<Raster> {
 
 fn render_svg(path: &Path, size: u32) -> Option<Raster> {
     let bytes = std::fs::read(path).ok()?;
-    let fonts = FONTS.get_or_init(|| {
-        let mut database = resvg::usvg::fontdb::Database::new();
-        database.load_system_fonts();
-        Arc::new(database)
-    });
+    let fonts = font_database();
     let options = resvg::usvg::Options {
-        fontdb: Arc::clone(fonts),
+        fontdb: Arc::clone(&fonts),
         ..resvg::usvg::Options::default()
     };
     let tree = resvg::usvg::Tree::from_data(&bytes, &options).ok()?;
@@ -457,6 +529,22 @@ mod tests {
         assert_eq!(bytes[6], 16);
         assert_eq!(bytes[22], 32);
         assert_eq!(bytes[38], 0, "256 is encoded as zero");
+    }
+
+    #[test]
+    fn generic_font_families_prefer_a_host_font() {
+        let available = vec!["DejaVu Sans".to_string(), "Liberation Serif".to_string()];
+        assert_eq!(
+            choose_family(&available, &["Noto Sans", "dejavu sans"]).as_deref(),
+            Some("DejaVu Sans"),
+            "a case-insensitive hit keeps the database spelling"
+        );
+        assert_eq!(
+            choose_family(&available, &["Segoe UI"]).as_deref(),
+            Some("DejaVu Sans"),
+            "no preferred family must not drop text on hosts without the Windows names"
+        );
+        assert_eq!(choose_family(&[], &["Noto Sans"]), None);
     }
 
     #[test]
