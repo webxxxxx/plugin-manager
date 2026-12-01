@@ -161,9 +161,6 @@
   .catalog-detail-facts { margin:4px 0 0; font-size:12.5px; }
   .catalog-detail-links { margin:8px 0 0; gap:6px 16px; }
   .catalog-detail-meta { display:flex; flex-wrap:wrap; gap:8px; margin:0 0 12px; }
-  /* The installed line is a fact about this machine, not part of the store
-     entry, so it sits under the pills in muted text (#447). */
-  .catalog-detail-installed { margin:0 0 12px; color:var(--muted); font-size:12px; overflow-wrap:anywhere; }
   .catalog-changelog-list { display:flex; flex-direction:column; gap:14px; }
   .catalog-changelog-entry { border-left:2px solid var(--line-soft); padding:2px 0 2px 12px; }
   .catalog-changelog-head { display:flex; align-items:baseline; gap:8px; margin-bottom:6px; }
@@ -2757,17 +2754,6 @@ function openCatalogDetail(row, variant, subject) {
   }
   bodyScroll.appendChild(meta);
 
-  if (plugin) {
-    const installed = document.createElement('p');
-    installed.className = 'catalog-detail-installed';
-    const bits = ['已安装 v' + (plugin.version || '?')];
-    bits.push(isUp(plugin.state) ? '运行中' : '已停止');
-    if (plugin.installDir) bits.push(plugin.installDir);
-    installed.textContent = bits.join(' · ');
-    installed.title = plugin.installDir || '';
-    bodyScroll.appendChild(installed);
-  }
-
   const links = document.createElement('div');
   links.className = 'catalog-detail-links';
   catalogDetailLink(links, variant.homepage, '项目主页 ↗');
@@ -2791,35 +2777,23 @@ function openCatalogDetail(row, variant, subject) {
   panel.appendChild(bodyScroll);
   if (STORE) attachChangelog(bodyScroll, variant.id || row.name);
 
-  const actions = document.createElement('div');
-  actions.className = 'catalog-detail-actions';
-  actions.appendChild(button('关闭', 'ghost', function () { modal.remove(); }));
-  if (plugin) {
-    if (plugin.hasUI) {
-      actions.appendChild(button('打开', 'ghost', function () {
+  if (!plugin || update) {
+    const actions = document.createElement('div');
+    actions.className = 'catalog-detail-actions';
+    actions.appendChild(button('关闭', 'ghost', function () { modal.remove(); }));
+    if (!plugin) {
+      actions.appendChild(button('安装', '', function () {
         modal.remove();
-        openPluginUI(plugin);
+        installCatalog(row, variant);
+      }));
+    } else {
+      actions.appendChild(button('升级到 v' + update.variant.version, '', function () {
+        modal.remove();
+        installCatalog(update.row, update.variant);
       }));
     }
-    if (plugin.hasConfig) {
-      actions.appendChild(button('配置', 'ghost', function () {
-        modal.remove();
-        openConfig(plugin.id);
-      }));
-    }
+    panel.appendChild(actions);
   }
-  if (!plugin) {
-    actions.appendChild(button('安装', '', function () {
-      modal.remove();
-      installCatalog(row, variant);
-    }));
-  } else if (update) {
-    actions.appendChild(button('更新到 ' + update.variant.version, '', function () {
-      modal.remove();
-      installCatalog(update.row, update.variant);
-    }));
-  }
-  panel.appendChild(actions);
   modal.onclick = function (event) { if (event.target === modal) modal.remove(); };
   modal.appendChild(panel);
   document.body.appendChild(modal);

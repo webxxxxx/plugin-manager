@@ -1979,9 +1979,18 @@ const CHECKS = [
       if (!detail.includes("catalogDetailLink(links, variant.link_url, '详细说明 ↗')")) {
         throw new Error("a plugin without the store must show detailUrl as a link");
       }
-      for (const needle of ["已安装 v", "plugin.hasUI", "plugin.hasConfig", "update.variant.version"]) {
-        if (!detail.includes(needle)) {
-          throw new Error("the installed dialog is missing an action or fact: " + needle);
+      if (!detail.includes("if (!plugin || update) {")) {
+        throw new Error("the action bar must appear only to install or upgrade, not on an up-to-date plugin");
+      }
+      if (!detail.includes("'升级到 v'")) {
+        throw new Error("an outdated plugin needs an upgrade button");
+      }
+      if (detail.includes("catalog-detail-installed")) {
+        throw new Error("the installed facts line belongs to the list, not the dialog");
+      }
+      for (const needle of ["'打开'", "openConfig(plugin.id)", "plugin.hasUI"]) {
+        if (detail.includes(needle)) {
+          throw new Error("the dialog must not repeat the row actions: " + needle);
         }
       }
       if (variant.includes("detail_url: manifest.detailUrl")) {
@@ -1990,7 +1999,7 @@ const CHECKS = [
       return "installed details come from the manifest, with detailUrl as a plain link";
     },
     mutate(page) {
-      return page.replace("    link_url: manifest.detailUrl || null,", "    link_url: null,");
+      return page.replace("  if (!plugin || update) {", "  if (true) {");
     },
   },
   {
