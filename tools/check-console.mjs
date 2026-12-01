@@ -1626,6 +1626,33 @@ const CHECKS = [
       );
     },
   },
+  {
+    id: "mobile-header-actions-right",
+    run(page) {
+      const mobile = mediaBlock(page, "max-width:900px");
+      if (!mobile) throw new Error("no tablet breakpoint");
+      if (!/\.page-head \{ flex-wrap:nowrap; \}/.test(mobile)) {
+        throw new Error("the header still sends the actions to their own row");
+      }
+      if (!/\.head-actions \{ margin-left:auto; \}/.test(mobile)) {
+        throw new Error("the header actions are not pinned to the right edge");
+      }
+      if (/\.head-actions \{ width:100%; \}/.test(mobile)) {
+        throw new Error("a full-width actions row reads as a left-aligned block");
+      }
+      const css = cssRule(page, ".head-actions");
+      if (!css || !css.includes("flex:none")) {
+        throw new Error("the actions can be squeezed under the title");
+      }
+      return "on narrow screens 退出 and 更多 stay on the title row, pinned right";
+    },
+    mutate(page) {
+      return page.replace(
+        "    .head-actions { margin-left:auto; }",
+        "    .head-actions { width:100%; }",
+      );
+    },
+  },
 ];
 
 // The lazy README row only needs these five helpers from the page; the
