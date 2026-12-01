@@ -111,6 +111,8 @@ pub enum Command {
         path: String,
         pubkey: Option<String>,
     },
+    /// Pack a local directory into a signed `.spk` (the `plugin bundle` verb).
+    Bundle(Box<crate::manage::ops::bundle::Options>),
     /// Restart the daemon itself (user mode) or answer how to restart it.
     RestartDaemon,
     ToolCall(ToolCall),
@@ -284,6 +286,7 @@ pub fn parse(request: rpc::Request) -> Result<Call, rpc::Response> {
                 .and_then(Value::as_str)
                 .map(str::to_string),
         },
+        "plugin.bundle" => Command::Bundle(Box::new(bundle_options(id.clone(), params)?)),
         "auth.passwd" => Command::AuthPasswd {
             password: params
                 .get("password")
@@ -361,6 +364,104 @@ fn config_candidate(id: Option<Value>, params: &Value) -> Result<ConfigCandidate
         (_, Some(file), _) => ConfigCandidate::File(file),
         _ => ConfigCandidate::Reset,
     })
+}
+
+/// `plugin.bundle` takes absolute paths only: the daemon's working directory
+/// is not the caller's, so a relative `dir` / `out` / `key` would land
+/// somewhere nobody chose.
+#[allow(clippy::result_large_err)] // The response is the wire value.
+fn bundle_options(
+    id: Option<Value>,
+    params: &Value,
+) -> Result<crate::manage::ops::bundle::Options, rpc::Response> {
+    let dir = absolute_path(
+        id.clone(),
+        "dir",
+        required_string(id.clone(), params, "dir", "plugin.bundle requires dir")?,
+    )?;
+    let out = absolute_path(
+        id.clone(),
+        "out",
+        required_string(id.clone(), params, "out", "plugin.bundle requires out")?,
+    )?;
+    let key = match params.get("key").and_then(Value::as_str) {
+        Some(key) => Some(absolute_path(id.clone(), "key", key.to_string())?),
+        None => None,
+    };
+    Ok(crate::manage::ops::bundle::Options {
+        dir,
+        out: Some(out),
+        key,
+        key_id: optional_string(params, "keyId"),
+        id: optional_string(params, "id"),
+        name: optional_string(params, "name"),
+        version: optional_string(params, "version"),
+        exec: optional_string(params, "exec"),
+        desc: optional_string(params, "desc"),
+        from_core: params
+            .get("fromCore")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        interpreter: optional_string(params, "interpreter"),
+        interpreter_version: optional_string(params, "interpreterVersion"),
+        interpreter_args: string_array(id.clone(), params, "interpreterArgs")?,
+        compat: string_array(id.clone(), params, "compat")?,
+        platform: optional_string(params, "platform"),
+        unsigned: params
+            .get("unsigned")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+    })
+}
+
+fn optional_string(params: &Value, key: &str) -> Option<String> {
+    params.get(key).and_then(Value::as_str).map(str::to_string)
+}
+
+#[allow(clippy::result_large_err)] // The response is the wire value.
+fn absolute_path(id: Option<Value>, field: &str, value: String) -> Result<PathBuf, rpc::Response> {
+    let path = PathBuf::from(value);
+    if !path.is_absolute() {
+        return Err(rpc::err_data(
+            id,
+            -32602,
+            &format!("{} must be an absolute path", field),
+            Problem::Invalid.error_data(),
+        ));
+    }
+    Ok(path)
+}
+
+#[allow(clippy::result_large_err)] // The response is the wire value.
+fn string_array(
+    id: Option<Value>,
+    params: &Value,
+    key: &str,
+) -> Result<Vec<String>, rpc::Response> {
+    let Some(value) = params.get(key) else {
+        return Ok(Vec::new());
+    };
+    let Some(values) = value.as_array() else {
+        return Err(rpc::err_data(
+            id,
+            -32602,
+            &format!("{} must be an array of strings", key),
+            Problem::Invalid.error_data(),
+        ));
+    };
+    let mut out = Vec::with_capacity(values.len());
+    for value in values {
+        let Some(text) = value.as_str() else {
+            return Err(rpc::err_data(
+                id.clone(),
+                -32602,
+                &format!("{} must be an array of strings", key),
+                Problem::Invalid.error_data(),
+            ));
+        };
+        out.push(text.to_string());
+    }
+    Ok(out)
 }
 
 /// plugin.install / plugin.install_staged share path/strategy/hooks. The
@@ -695,6 +796,64 @@ mod tests {
                 .code,
             -32602
         );
+    }
+
+    #[test]
+    fn bundle_requires_absolute_paths_and_parses_every_option() {
+        let base = std::env::temp_dir();
+        let dir = base.join("svcd-bundle-src");
+        let out = base.join("demo.spk");
+        let key = base.join("demo.key");
+        let Command::Bundle(options) = command(
+            "plugin.bundle",
+            json!({
+                "dir": dir.to_string_lossy().to_string(),
+                "out": out.to_string_lossy().to_string(),
+                "key": key.to_string_lossy().to_string(),
+                "keyId": "release",
+                "id": "demo",
+                "name": "Demo",
+                "version": "1.0.0",
+                "exec": "payload/bin/demo",
+                "desc": "demo",
+                "fromCore": true,
+                "interpreter": "python3",
+                "interpreterVersion": ">=3.8",
+                "interpreterArgs": ["-u"],
+                "compat": ["sr6110"],
+                "platform": "x86_64-unknown-linux-musl",
+            }),
+        ) else {
+            panic!("plugin.bundle did not parse");
+        };
+        assert_eq!(options.dir, dir);
+        assert_eq!(options.out.as_deref(), Some(out.as_path()));
+        assert_eq!(options.key.as_deref(), Some(key.as_path()));
+        assert_eq!(options.key_id.as_deref(), Some("release"));
+        assert_eq!(options.id.as_deref(), Some("demo"));
+        assert_eq!(options.name.as_deref(), Some("Demo"));
+        assert_eq!(options.version.as_deref(), Some("1.0.0"));
+        assert_eq!(options.exec.as_deref(), Some("payload/bin/demo"));
+        assert!(options.from_core);
+        assert_eq!(options.interpreter.as_deref(), Some("python3"));
+        assert_eq!(options.interpreter_args, vec!["-u".to_string()]);
+        assert_eq!(options.compat, vec!["sr6110".to_string()]);
+        assert_eq!(
+            options.platform.as_deref(),
+            Some("x86_64-unknown-linux-musl")
+        );
+        assert!(!options.unsigned);
+
+        for params in [
+            json!({"out": out.to_string_lossy().to_string()}),
+            json!({"dir": "src", "out": out.to_string_lossy().to_string()}),
+            json!({"dir": dir.to_string_lossy().to_string(), "out": "demo.spk"}),
+            json!({"dir": dir.to_string_lossy().to_string(), "out": out.to_string_lossy().to_string(), "key": "k.pem"}),
+            json!({"dir": dir.to_string_lossy().to_string(), "out": out.to_string_lossy().to_string(), "interpreterArgs": "x"}),
+        ] {
+            let error = call("plugin.bundle", params).unwrap_err();
+            assert_eq!(error.error.expect("error").code, -32602);
+        }
     }
 
     #[test]

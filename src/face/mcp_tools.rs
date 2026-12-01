@@ -90,8 +90,8 @@ pub struct AdminTool {
 
 /// Every management capability the MCP faces expose. Internal plumbing
 /// (`tools/list`, `tools/call`, `registry.version`, `plugin.install_staged`,
-/// `plugin.import`, `plugin.bundle`, `svcd.ping`) is deliberately absent: those
-/// are transport machinery or authoring tools, not operations a caller chooses
+/// `plugin.import`, `svcd.ping`) is deliberately absent: those are transport
+/// machinery or a client-side composition, not operations a caller chooses
 /// (ADR-0038 / ADR-0039).
 pub const ADMIN_TOOLS: &[AdminTool] = &[
     AdminTool {
@@ -196,6 +196,12 @@ pub const ADMIN_TOOLS: &[AdminTool] = &[
         description: "Verify a .spk package and report its manifest, signature state and host match.",
         input_schema: r#"{"type":"object","properties":{"path":{"type":"string"},"pubkey":{"type":"string"}},"required":["path"]}"#,
         method: "plugin.verify",
+    },
+    AdminTool {
+        name: "svcd.bundle",
+        description: "Pack a local directory into a signed .spk. `dir`, `out` and `key` must be absolute paths; the key must live outside the bundle directory.",
+        input_schema: r#"{"type":"object","properties":{"dir":{"type":"string"},"out":{"type":"string"},"key":{"type":"string"},"keyId":{"type":"string"},"id":{"type":"string"},"name":{"type":"string"},"version":{"type":"string"},"exec":{"type":"string"},"desc":{"type":"string"},"fromCore":{"type":"boolean"},"interpreter":{"type":"string"},"interpreterVersion":{"type":"string"},"interpreterArgs":{"type":"array","items":{"type":"string"}},"compat":{"type":"array","items":{"type":"string"}},"platform":{"type":"string"},"unsigned":{"type":"boolean"}},"required":["dir","out"]}"#,
+        method: "plugin.bundle",
     },
     AdminTool {
         name: "svcd.compat",
@@ -512,15 +518,19 @@ mod tests {
                 jsonrpc: "2.0".into(),
                 id: Some(json!(1)),
                 method: tool.method.into(),
-                params: json!({
-                    "id": "demo",
-                    "path": "demo.spk",
-                    "password": "p",
-                    "out": "demo.spkb",
-                    "pubkey": "release.pem",
-                    "text": "x=1",
-                    "strategy": "replace"
-                }),
+                params: {
+                    let base = std::env::temp_dir().join("svcd-mcp-table");
+                    json!({
+                        "id": "demo",
+                        "path": "demo.spk",
+                        "password": "p",
+                        "dir": base.join("src").to_string_lossy().to_string(),
+                        "out": base.join("demo.spkb").to_string_lossy().to_string(),
+                        "pubkey": "release.pem",
+                        "text": "x=1",
+                        "strategy": "replace"
+                    })
+                },
             };
             crate::face::control::parse(request)
                 .unwrap_or_else(|error| panic!("{} -> {}: {error:?}", tool.name, tool.method));
