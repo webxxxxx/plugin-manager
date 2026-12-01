@@ -96,45 +96,38 @@ and a separate target has to be added.
 
 ## Archive layout
 
-Each archive extracts to `svcd-<version>-<target>/`. Unix archives hold the
-multicall binary once and the other three entry names as hard links (#304):
+Every archive extracts to `svcd-<version>-<target>/` and holds the same three
+entries (#428):
 
-    svcd                the multicall binary
-    svc                 hard link to svcd
-    plugin              hard link to svcd
-    mcp                 hard link to svcd
-    LICENSE
+    svcd[.exe]          the multicall binary
     svcd.conf.example
-
-The Windows zip holds the binary once, with no aliases (#427):
-
-    svcd.exe            the multicall binary
     LICENSE
-    svcd.conf.example
 
-A zip cannot express hard links, so packing the aliases put four full copies
-of the same image in the download (8.7 MB instead of 2.2 MB for the 4.3 MB
-Windows binary). `svcd.exe --install` creates `svc.exe` / `plugin.exe` /
-`mcp.exe` in the install tree itself, and the upgrade path accepts an archive
-that carries no alias, so an install ends up with the same four names as on
-Unix; only a bare unpack directory has just `svcd.exe`.
+The `svc` / `plugin` / `mcp` entry names are **not** in the archive. `svcd
+--install` creates them in the install tree — hard links on Unix, copies on
+Windows — so an install still ends up with all four names while the download
+carries one copy of the binary (2.2 MB instead of 8.7 MB for the 4.3 MB
+Windows binary). A bare unpack directory therefore has just `svcd`
+(`svcd.exe` on Windows) until it is installed.
+
+`LICENSE` stays in the archive on purpose: the crates are Apache-2.0, and
+§4(a) requires a copy of the licence to travel with the binary.
 
 `python3 tools/package_release.py --check-archive dist --target <target>`
-asserts that shape: the Windows job runs it after packaging, and the
-`--selftest` run by `build.yml`'s preflight proves the checker rejects both
-wrong shapes (an alias copy inside the zip, a copied alias instead of a link
-in the tar).
+asserts that shape: all three package jobs run it after packaging, and the
+`--selftest` run by `build.yml`'s preflight proves the checker rejects an
+archive that still carries an alias, on either platform.
 
 The tag release also publishes `SHA256SUMS` over every archive. Archives are
 deterministic: `tools/package_release.py` fixes entry metadata (mtime, uid/gid,
-modes) so rebuilding the same binary produces the same bytes. The Unix
-hardlinks are understood by GNU tar, bsdtar and BusyBox tar (OpenWrt's `tar`),
-so the archive extracts directly on the routers. They are **not** code-signed;
-Windows/macOS signing and notarization are part of #42.
+modes) so rebuilding the same binary produces the same bytes. The tarballs use
+only plain entries, so GNU tar, bsdtar and BusyBox tar (OpenWrt's `tar`) all
+extract them and the archive unpacks directly on the routers. They are **not**
+code-signed; Windows/macOS signing and notarization are part of #42.
 
 The layout does not change with `gui`: the console page, the icons and the tray
 assets are compiled into the binary, so a desktop archive holds the same
-entries as an embedded one (six on Unix, three on Windows). What differs is the
+entries as an embedded one (three, on every platform). What differs is the
 runtime prerequisite — Windows needs the Evergreen WebView2 runtime and macOS
 uses the system WKWebView (both are reached at window-open time, not at load
 time), while the Linux shell, when #42 lands it, links against
