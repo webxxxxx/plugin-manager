@@ -110,7 +110,11 @@
   .catalog-detail-meta dt { color:var(--muted); }
   .catalog-detail-meta dd { margin:0; min-width:0; overflow-wrap:anywhere; }
   .catalog-detail-links { display:flex; flex-wrap:wrap; gap:14px; margin:0 0 10px; font-size:12.5px; }
-  .catalog-detail-links a { color:var(--brand); text-decoration:none; }
+  /* One link colour in the detail: the header links set it, pills and README
+     links follow. Underline only on hover, so a pill's label stays a word and
+     still reads as a link (#473). */
+  .catalog-detail a, .catalog-detail a:visited { color:var(--brand); text-decoration:none; }
+  .catalog-detail a:hover { color:var(--brand-strong); text-decoration:underline; }
   .catalog-detail-summary { margin:0 0 11px; color:var(--muted); font-size:13px; line-height:1.65; overflow-wrap:anywhere; }
   /* The README is lazy (#431): a closed row inside the detail, opened on
      demand, so the dialog never waits on a network fetch to be readable. */
@@ -129,7 +133,7 @@
   .catalog-more[data-open="true"] .catalog-more-chevron { transform:rotate(180deg); }
   .catalog-more-body { border-top:1px solid var(--line); background:#fff; padding:10px 12px 12px; }
   .catalog-more-tools { display:flex; justify-content:flex-end; margin-bottom:8px; font-size:12px; }
-  .catalog-more-tools a { color:var(--brand); text-decoration:none; }
+  .catalog-more-tools a { text-decoration:none; }
   .catalog-more .catalog-markdown { margin:0; max-height:46vh; padding:0; background:transparent; border:0; border-radius:0; }
   .catalog-more-status { color:var(--muted); font-size:12px; }
   .catalog-more-skeleton { display:grid; gap:8px; margin-top:10px; }
