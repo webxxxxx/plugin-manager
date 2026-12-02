@@ -80,6 +80,16 @@ pub(crate) fn build_main(
             .with_on_page_load_handler(loaded)
             .with_new_window_req_handler(new_window),
     };
+    // The console is an application window, not a browsing surface: the
+    // WebView2 menu (back, refresh, save as) over a plugin row is noise. This
+    // is the shell's setting, so the browser console keeps its menu, and
+    // plugin windows keep theirs because a plugin page may rely on one (#476).
+    #[cfg(windows)]
+    let webview = {
+        use wry::WebViewBuilderExtWindows;
+        build_webview(builder.with_default_context_menus(false), &window)?
+    };
+    #[cfg(not(windows))]
     let webview = build_webview(builder, &window)?;
     Ok(MainWindow { window, webview })
 }
