@@ -31,11 +31,8 @@
      sections are separated by hairlines instead of card edges (#441). */
   .app-shell { flex:1 1 auto; display:flex; flex-direction:column; min-height:0; margin-bottom:0; padding:0; overflow:hidden; background:var(--surface); border:1px solid var(--line); border-radius:16px; box-shadow:var(--shadow-card); }
   .app-shell .list-card { flex:1 1 auto; display:flex; flex-direction:column; min-height:0; margin:0; padding:0; border:0; border-radius:0; background:transparent; box-shadow:none; }
-  .icon-btn { width:40px; height:40px; padding:0; border:1px solid #e0e7f2; border-radius:11px; background:#fff; color:#5b6677; }
-  .icon-btn:hover:not(:disabled) { background:#f2f7ff; border-color:#c6d7f6; color:var(--brand); }
   .icon-btn svg { width:18px; height:18px; display:block; }
   .row { display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
-  .grow { flex:1; }
   button { display:inline-flex; align-items:center; justify-content:center; border:1px solid var(--brand); background:var(--brand); color:#fff; height:34px; padding:0 15px; border-radius:9px; cursor:pointer; font-size:13px; font-family:inherit; line-height:1; white-space:nowrap; transition:background-color .15s ease,border-color .15s ease,color .15s ease,box-shadow .15s ease,transform .06s ease; }
   button:hover:not(:disabled) { background:var(--brand-strong); border-color:var(--brand-strong); }
   button:active:not(:disabled) { transform:translateY(1px); }
@@ -59,13 +56,10 @@
   #login .row .muted { margin:0; }
   #login input { flex:1 1 180px; min-width:0; }
   .list-card { flex:1 1 auto; display:flex; flex-direction:column; padding:0; overflow:hidden; margin-bottom:0; }
-  .list-head { display:flex; align-items:center; gap:16px; padding:16px 24px; border-bottom:1px solid var(--line-soft); }
   .list-title { display:flex; align-items:center; gap:9px; min-width:0; }
   .list-title h2 { margin:0; font-size:17px; font-weight:700; letter-spacing:0; }
   .count { display:inline-flex; align-items:center; justify-content:center; min-width:22px; height:22px; padding:0 7px; border-radius:999px; background:#edf3ff; color:var(--brand); font-size:11.5px; font-weight:700; }
   .list-sum { color:var(--muted); font-size:12.5px; white-space:nowrap; }
-  .list-tools { margin-left:auto; display:flex; align-items:center; gap:14px; }
-  .install-hint { font-size:12px; }
   .catalog-bar { display:flex; align-items:center; gap:12px; padding:16px 28px; border-bottom:1px solid var(--line-soft); flex-wrap:wrap; }
   .catalog-bar .list-title { flex:none; }
   .catalog-refresh { flex:none; width:36px; height:36px; padding:0; border:1px solid #e0e7f2; border-radius:10px; background:#fff; color:var(--muted); }
@@ -106,10 +100,10 @@
   .catalog-desc { color:var(--muted); font-size:12px; margin-top:2px; max-width:46ch; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .catalog-actions { display:flex; align-items:center; justify-content:flex-end; gap:8px; }
   .catalog-actions button { height:30px; padding:0 11px; font-size:12px; }
-  .catalog-detail-meta { display:grid; grid-template-columns:auto minmax(0,1fr); gap:3px 10px; margin:0 0 10px; font-size:12.5px; }
+  .catalog-detail-meta { display:flex; flex-wrap:wrap; gap:8px; margin:0 0 12px; font-size:12.5px; }
   .catalog-detail-meta dt { color:var(--muted); }
   .catalog-detail-meta dd { margin:0; min-width:0; overflow-wrap:anywhere; }
-  .catalog-detail-links { display:flex; flex-wrap:wrap; gap:14px; margin:0 0 10px; font-size:12.5px; }
+  .catalog-detail-links { display:flex; flex-wrap:wrap; gap:6px 16px; margin:8px 0 0; font-size:12.5px; }
   /* One link colour in the detail: the header links set it, pills and README
      links follow. Underline only on hover, so a pill's label stays a word and
      still reads as a link (#473). */
@@ -166,8 +160,6 @@
   .catalog-detail-text { flex:1 1 auto; min-width:0; padding-right:40px; }
   .catalog-detail-title { margin:0; font-size:20px; font-weight:700; letter-spacing:-.01em; line-height:1.3; }
   .catalog-detail-facts { margin:4px 0 0; font-size:12.5px; }
-  .catalog-detail-links { margin:8px 0 0; gap:6px 16px; }
-  .catalog-detail-meta { display:flex; flex-wrap:wrap; gap:8px; margin:0 0 12px; }
   .catalog-changelog-list { display:flex; flex-direction:column; gap:14px; }
   .catalog-changelog-entry { border-left:2px solid var(--line-soft); padding:2px 0 2px 12px; }
   .catalog-changelog-head { display:flex; align-items:baseline; gap:8px; margin-bottom:6px; }
@@ -196,7 +188,6 @@
   .markdown-table th { background:#fff; font-weight:600; white-space:nowrap; }
   .markdown-table tbody tr:nth-child(even) td { background:#fbfcfe; }
   .catalog-meta { color:var(--faint); font-size:12px; white-space:nowrap; }
-  .catalog-loading { padding:28px 24px; color:var(--muted); font-size:13px; }
   @media (max-width:720px) {
     .catalog-bar { padding:12px 16px; }
     .catalog-controls { margin-left:0; width:100%; }
@@ -301,6 +292,12 @@
   .action-icon.is-danger:hover:not(:disabled) { background:var(--danger-soft); border-color:#f1d3d3; color:var(--danger); }
   .action-icon svg { width:17px; height:17px; display:block; }
   .modal { position:fixed; inset:0; background:rgba(17,24,39,.42); backdrop-filter:blur(2px); display:flex; align-items:center; justify-content:center; z-index:1100; padding:24px; }
+  /* Every small dialog is the same frame: caption, hint, body, action row.
+     openDialog() builds it, so these four rules own the spacing (#475). */
+  .dialog-title { margin:0 0 6px; font-size:16px; letter-spacing:-.01em; }
+  .dialog-hint { margin:0 0 10px; color:var(--muted); font-size:12.5px; line-height:1.6; }
+  .dialog-body { min-width:0; }
+  .dialog-actions { display:flex; justify-content:flex-end; gap:8px; margin-top:12px; }
   /* A destructive action asks in the console's own dialog, not the browser's
      modal: the button order, wording and colour stay under our control. */
   .modal .panel.confirm { width:min(430px,100%); padding:22px; }
@@ -335,7 +332,6 @@
   .plugin-window-body.form { display:block; overflow:auto; padding:16px 18px 18px; }
   .plugin-window-foot { flex:none; display:flex; align-items:center; justify-content:flex-end; gap:8px; padding:11px 16px; border-top:1px solid var(--line); background:#fff; }
   .plugin-window-foot:empty { display:none; }
-  .config-hint { margin:0 0 12px; color:var(--muted); font-size:12px; line-height:1.6; }
   .config-raw { width:100%; height:min(420px,60vh); font-family:var(--mono); font-size:12px; line-height:1.55; border:1px solid #dbe2ec; border-radius:8px; padding:10px; background:#fbfcfe; color:var(--text); resize:vertical; }
   .plugin-window-body.raw { display:flex; flex-direction:column; gap:10px; overflow:hidden; }
   .plugin-window-body.raw .config-raw { flex:1 1 auto; min-height:0; height:auto; resize:none; }
@@ -506,8 +502,6 @@
     .wrap { padding:20px 16px; }
     .card { padding:16px 18px; }
     .list-card { padding:0; }
-    .list-head { padding:14px 18px; }
-    .install-hint { display:none; }
     th, td { padding-left:18px; padding-right:18px; }
     th:first-child, td:first-child { padding-left:18px; }
     th:last-child, td:last-child { padding-right:18px; }
@@ -528,7 +522,7 @@
     /* A phone drops the desk-side explanation and the format/field-count line:
        they cost two rows above and below the fields. The footer status stays,
        because save progress and validation errors arrive in it. */
-    .config-hint, .config-meta { display:none; }
+    .config-meta { display:none; }
     .plugin-window-foot { padding:10px 12px; }
     .sheet-tabs { padding-left:19px; padding-right:19px; }
     .setting { grid-template-columns:1fr; gap:6px; padding:11px 13px; }
@@ -543,13 +537,10 @@
     .trust-head { flex-wrap:wrap; }
     .trust-head button { width:100%; }
     .list-card { padding:0; }
-    .list-head { padding:12px 14px; flex-wrap:wrap; }
     .plugin-view { padding:0; }
     .plugin-window, .plugin-window.config { width:100%; height:100%; max-height:none; border-radius:0; }
     .plugin-window-head { padding:8px 8px 8px 12px; }
     .plugin-window-icon { width:26px; height:26px; }
-    .list-tools { width:100%; }
-    .list-tools button { width:100%; }
     .app-shell { background:transparent; border:0; border-radius:0; box-shadow:none; overflow:visible; }
     .page-head { padding:16px; background:var(--surface); border:1px solid var(--line); border-radius:var(--radius); box-shadow:var(--shadow-card); margin-bottom:10px; }
     .brand-mark { width:44px; height:44px; border-radius:12px; }
@@ -563,7 +554,6 @@
        separate cards read as independent items instead of rows on one sheet.
        The list shell drops its own frame so the cards sit on the page. */
     .list-card { background:transparent; border:0; border-radius:0; box-shadow:none; overflow:visible; }
-    .list-head { background:var(--surface); border:1px solid var(--line); border-radius:var(--radius); box-shadow:var(--shadow-card); margin-bottom:10px; }
     .app-foot { background:transparent; border-top:0; padding:12px 4px 0; }
     .empty { flex:0 0 auto; background:var(--surface); border:1px solid var(--line); border-radius:var(--radius); box-shadow:var(--shadow-card); padding:44px 20px; }
     .tablewrap { overflow:visible; padding-bottom:10px; }
@@ -2115,22 +2105,6 @@ function installCatalog(row, variant) {
 
 function askToUninstallCatalog(refusal, retry) {
   const plan = spaceRecovery(refusal.data);
-  const modal = document.createElement('div');
-  modal.className = 'modal';
-  const panel = document.createElement('div');
-  panel.className = 'panel';
-  panel.style.width = '520px';
-  panel.style.maxWidth = '92vw';
-
-  const title = document.createElement('h1');
-  title.textContent = '空间不足';
-  title.style.fontSize = '16px';
-  title.style.margin = '0 0 6px';
-  panel.appendChild(title);
-
-  const hint = document.createElement('p');
-  hint.className = 'muted';
-  hint.style.margin = '0 0 10px';
   let text = '这个包装不下：需要 ' + settingsBytesText(plan.need) + '。';
   if (plan.installed > 0) {
     text += '已安装的 ' + plan.id + ' 占 ' + settingsBytesText(plan.installed) +
@@ -2138,18 +2112,15 @@ function askToUninstallCatalog(refusal, retry) {
   } else {
     text += '请先腾出空间。';
   }
-  hint.textContent = text;
-  panel.appendChild(hint);
-
-  const actions = document.createElement('div');
-  actions.className = 'row';
-  actions.style.justifyContent = 'flex-end';
-  actions.style.gap = '8px';
-  actions.style.marginTop = '12px';
-  actions.appendChild(button('取消', 'ghost', function () { modal.remove(); }));
+  const dialog = openDialog({
+    width: '520px',
+    title: '空间不足',
+    hint: text,
+    actions: [button('取消', 'ghost', function () { dialog.close(); })]
+  });
   if (plan.canUninstall) {
-    actions.appendChild(button('卸载旧版并安装', '', function () {
-      modal.remove();
+    dialog.actions.appendChild(button('卸载旧版并安装', '', function () {
+      dialog.close();
       fetch('/api/v1/plugins/' + encodeURIComponent(plan.id), {
         method: 'DELETE',
         credentials: 'same-origin',
@@ -2162,10 +2133,6 @@ function askToUninstallCatalog(refusal, retry) {
       });
     }));
   }
-  panel.appendChild(actions);
-  modal.onclick = function (event) { if (event.target === modal) modal.remove(); };
-  modal.appendChild(panel);
-  document.body.appendChild(modal);
 }
 
 // The markdown comes from a vendor page: every string reaches the DOM through
@@ -3059,6 +3026,63 @@ function button(label, kind, onclick) {
   return el;
 }
 
+// One shell for the console's small dialogs: the modal, the panel, the caption,
+// the hint, the action row, outside-click and Escape. A dialog supplies its
+// body and buttons instead of rebuilding the frame each time (#475).
+function openDialog(options) {
+  options = options || {};
+  const modal = document.createElement('div');
+  modal.className = 'modal';
+  const panel = document.createElement('div');
+  panel.className = 'panel' + (options.className ? ' ' + options.className : '');
+  if (options.width) {
+    panel.style.width = options.width;
+    panel.style.maxWidth = options.maxWidth || '92vw';
+  }
+  if (options.role) {
+    panel.setAttribute('role', options.role);
+    panel.setAttribute('aria-modal', 'true');
+  }
+  if (options.label) panel.setAttribute('aria-label', options.label);
+  modal.appendChild(panel);
+  if (options.title) {
+    const title = document.createElement('h1');
+    title.className = 'dialog-title';
+    title.textContent = options.title;
+    panel.appendChild(title);
+  }
+  if (options.hint) {
+    const hint = document.createElement('p');
+    hint.className = 'dialog-hint';
+    hint.textContent = options.hint;
+    panel.appendChild(hint);
+  }
+  const body = document.createElement('div');
+  body.className = 'dialog-body';
+  panel.appendChild(body);
+  const actions = document.createElement('div');
+  actions.className = 'dialog-actions';
+  panel.appendChild(actions);
+  let closed = false;
+  function close() {
+    if (closed) return;
+    closed = true;
+    document.removeEventListener('keydown', onKey);
+    modal.remove();
+    if (options.onClose) options.onClose();
+  }
+  function onKey(event) {
+    if (event.key !== 'Escape') return;
+    event.preventDefault();
+    close();
+  }
+  document.addEventListener('keydown', onKey);
+  modal.onclick = function (event) { if (event.target === modal) close(); };
+  document.body.appendChild(modal);
+  if (options.focus && options.focus.focus) options.focus.focus();
+  return { modal: modal, panel: panel, body: body, actions: actions, close: close };
+}
+
 function rowActionButton(item) {
   const el = document.createElement('button');
   el.type = 'button';
@@ -3128,25 +3152,12 @@ function install() {
 // offered but disabled, so the reason is visible instead of coming back as a
 // 507 after the upload.
 function chooseInstallRoot(file, roots) {
-  const modal = document.createElement('div');
-  modal.className = 'modal';
-  const panel = document.createElement('div');
-  panel.className = 'panel';
-  panel.style.width = '520px';
-  panel.style.maxWidth = '92vw';
-
-  const title = document.createElement('h1');
-  title.textContent = '装到哪个插件根？';
-  title.style.fontSize = '16px';
-  title.style.margin = '0 0 6px';
-  panel.appendChild(title);
-
-  const hint = document.createElement('p');
-  hint.className = 'muted';
-  hint.style.margin = '0 0 10px';
-  hint.textContent = '包 ' + file.name + '（' + settingsBytesText(file.size) +
-    '）。默认选中宿主本来会选的那个根；可以在设置里关掉“手动选择安装位置”。';
-  panel.appendChild(hint);
+  const dialog = openDialog({
+    width: '520px',
+    title: '装到哪个插件根？',
+    hint: '包 ' + file.name + '（' + settingsBytesText(file.size) +
+      '）。默认选中宿主本来会选的那个根；可以在设置里关掉“手动选择安装位置”。'
+  });
 
   const fits = roots.filter(function (root) {
     return root.freeBytes === null || root.freeBytes >= file.size;
@@ -3184,28 +3195,16 @@ function chooseInstallRoot(file, roots) {
     row.appendChild(note);
     list.appendChild(row);
   });
-  panel.appendChild(list);
+  dialog.body.appendChild(list);
 
-  const actions = document.createElement('div');
-  actions.className = 'row';
-  actions.style.justifyContent = 'flex-end';
-  actions.style.gap = '8px';
-  actions.style.marginTop = '12px';
-  const cancel = button('取消', 'ghost', function () {
-    modal.remove();
+  dialog.actions.appendChild(button('取消', 'ghost', function () {
+    dialog.close();
     $('file').value = '';
-  });
-  const confirm = button('安装到这个根', '', function () {
-    modal.remove();
+  }));
+  dialog.actions.appendChild(button('安装到这个根', '', function () {
+    dialog.close();
     uploadInstall(file, false, chosen);
-  });
-  actions.appendChild(cancel);
-  actions.appendChild(confirm);
-  panel.appendChild(actions);
-
-  modal.onclick = function (event) { if (event.target === modal) cancel.onclick(); };
-  modal.appendChild(panel);
-  document.body.appendChild(modal);
+  }));
 }
 
 function uploadInstall(file, backup, root) {
@@ -3580,10 +3579,6 @@ function showConfigModal(id, text, note) {
 }
 
 // --- schema form ---------------------------------------------------------
-
-function configHas(object, key) {
-  return Object.prototype.hasOwnProperty.call(object, key);
-}
 
 function configValueAt(values, path) {
   let current = values;
@@ -5186,37 +5181,24 @@ function openUpgrade() {
 }
 
 function showUpgradeModal(data) {
-  const modal = document.createElement('div');
-  modal.className = 'modal';
-  const panel = document.createElement('div');
-  panel.className = 'panel';
-  panel.style.width = '460px';
-  panel.style.maxWidth = '90vw';
-  const title = document.createElement('h1');
-  title.textContent = '检查更新';
-  title.style.fontSize = '16px';
-  title.style.margin = '0 0 10px';
-  panel.appendChild(title);
-
+  let timer = null;
+  const dialog = openDialog({
+    width: '460px',
+    maxWidth: '90vw',
+    title: '检查更新',
+    onClose: function () {
+      if (timer) { clearInterval(timer); timer = null; }
+    }
+  });
   const status = document.createElement('p');
+  status.className = 'dialog-hint';
   if (!data.store) {
     status.textContent = '没有安装 plugin-store，无法在线检查更新。先安装插件商店，或用 `svcd upgrade --file <归档>` 离线升级。';
   } else {
     status.textContent = '当前 svcd ' + data.current + ' → 最新 ' + (data.latest || '未知') +
       (data.newer ? '（有新版本）' : (data.latest === data.current ? '（已是最新）' : '（当前比线上新，可降级）'));
   }
-  panel.appendChild(status);
-
-  const actions = document.createElement('div');
-  actions.className = 'row';
-  actions.style.justifyContent = 'flex-end';
-  actions.style.gap = '8px';
-  actions.style.marginTop = '12px';
-  let timer = null;
-  function close() {
-    if (timer) { clearInterval(timer); timer = null; }
-    modal.remove();
-  }
+  dialog.body.appendChild(status);
   if (data.store && data.newer) {
     const apply = button('升级并重启', '', function () {
       apply.disabled = true;
@@ -5227,7 +5209,7 @@ function showUpgradeModal(data) {
         headers: authHeaders()
       }).then(async function (response) {
         if (response.status === 401) {
-          close();
+          dialog.close();
           sessionExpired();
           return null;
         }
@@ -5236,7 +5218,7 @@ function showUpgradeModal(data) {
       }).then(function (result) {
         if (!result) return;
         if (!result.restarting) {
-          status.textContent = result.hint || '已升级，重启 daemon 后生效'; 
+          status.textContent = result.hint || '已升级，重启 daemon 后生效';
           return;
         }
         status.textContent = '正在重启…新版本 ' + result.version;
@@ -5247,7 +5229,7 @@ function showUpgradeModal(data) {
               if (response.status === 401) {
                 // An upgrade restart can drop the session just like a
                 // settings restart; stop instead of answering 401 every 500ms.
-                close();
+                dialog.close();
                 sessionExpired();
                 return null;
               }
@@ -5272,13 +5254,9 @@ function showUpgradeModal(data) {
         status.textContent = '升级失败：' + error.message;
       });
     });
-    actions.appendChild(apply);
+    dialog.actions.appendChild(apply);
   }
-  actions.appendChild(button('关闭', 'ghost', close));
-  modal.onclick = function (event) { if (event.target === modal) close(); };
-  panel.appendChild(actions);
-  modal.appendChild(panel);
-  document.body.appendChild(modal);
+  dialog.actions.appendChild(button('关闭', 'ghost', function () { dialog.close(); }));
 }
 
 function exportPlugin(id, kind) {

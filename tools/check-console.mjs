@@ -923,6 +923,37 @@ const CHECKS = [
     },
   },
   {
+    id: "dialogs-share-one-shell",
+    run(page) {
+      const shell = functionBody(page, "openDialog");
+      for (const needle of [
+        "className = 'modal'",
+        "className = 'dialog-actions'",
+        "'Escape'",
+        "event.target === modal",
+        "options.onClose",
+      ]) {
+        if (!shell.includes(needle)) throw new Error("the dialog shell lost " + needle);
+      }
+      for (const name of ["askToUninstallCatalog", "chooseInstallRoot", "showUpgradeModal"]) {
+        const body = functionBody(page, name);
+        if (!body.includes("openDialog({")) {
+          throw new Error(name + " still rebuilds the modal frame by hand");
+        }
+        if (/modal\.className = 'modal'/.test(body)) {
+          throw new Error(name + " still creates its own modal element");
+        }
+        if (!body.includes("dialog.close()")) {
+          throw new Error(name + " must close through the shared shell");
+        }
+      }
+      return "small dialogs reuse the openDialog shell instead of rebuilding it";
+    },
+    mutate(page) {
+      return page.replace("function openDialog(options) {", "function openDialogFrame(options) {");
+    },
+  },
+  {
     id: "destructive-actions-use-a-dialog",
     run(page) {
       if (!page.includes("function confirmAction")) {
