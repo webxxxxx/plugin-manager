@@ -2457,6 +2457,77 @@ const CHECKS = [
       return page.replace("  panel.appendChild(bodyScroll);\n", "");
     },
   },
+  {
+    id: "toolbar-fits-three-digit-counts",
+    run(page) {
+      const bar = cssRule(page, ".catalog-bar");
+      if (!bar) throw new Error("the catalog bar lost its rule");
+      if (/flex-wrap:wrap/.test(bar)) {
+        throw new Error(
+          "the toolbar wraps, so a third digit in the tab counts pushes the search box onto its own line",
+        );
+      }
+      const search = cssRule(page, ".catalog-search");
+      if (!search || !/width:100%/.test(search) || /max-width:36vw/.test(search)) {
+        throw new Error("the search input keeps a fixed width of its own instead of the box's");
+      }
+      const box = cssRule(page, ".search-box");
+      for (const needle of ["flex:0 1 340px", "min-width:120px"]) {
+        if (!box || !box.includes(needle)) throw new Error("the search box cannot shrink: " + needle);
+      }
+      for (const [selector, what] of [
+        [".segmented", "the tab group"],
+        [".catalog-upload", "the upload button"],
+      ]) {
+        const rule = cssRule(page, selector);
+        if (!rule || !/flex:none/.test(rule)) {
+          throw new Error(what + " can shrink, so its labels wrap instead of the search box");
+        }
+      }
+      const sum = cssRule(page, ".list-sum");
+      if (!sum || !/text-overflow:ellipsis/.test(sum)) {
+        throw new Error("a long summary pushes the controls instead of ellipsising");
+      }
+      const phone = lastRule(page, ".catalog-bar");
+      if (!phone || !/flex-wrap:wrap/.test(phone)) {
+        throw new Error("the phone layout lost its stacked toolbar");
+      }
+      return "the toolbar holds one row: the search box shrinks, the summary ellipsises, tabs and buttons keep their width";
+    },
+    mutate(page) {
+      return page.replace(
+        "gap:12px; padding:16px 28px; border-bottom:1px solid var(--line-soft); }",
+        "gap:12px; padding:16px 28px; border-bottom:1px solid var(--line-soft); flex-wrap:wrap; }",
+      );
+    },
+  },
+  {
+    id: "desktop-shell-fills-the-window",
+    run(page) {
+      const head = page.slice(0, page.indexOf("<style>"));
+      if (!/document\.documentElement\.classList\.add\('desktop'\)/.test(head)) {
+        throw new Error("the desktop shell is not marked before the first paint");
+      }
+      if (!/typeof window\.ipc !== 'undefined'/.test(head)) {
+        throw new Error("the desktop marker has to come from the shell's ipc handle, not the user agent");
+      }
+      const wrap = cssRule(page, "html.desktop .wrap");
+      if (!wrap || !/max-width:none/.test(wrap) || !/padding:0/.test(wrap)) {
+        throw new Error("the desktop page keeps the browser's inset margin");
+      }
+      const shell = cssRule(page, "html.desktop .app-shell");
+      if (!shell || !/border:0/.test(shell) || !/border-radius:0/.test(shell)) {
+        throw new Error("the desktop shell draws a rounded card inside the window instead of on its edge");
+      }
+      return "the desktop window fills its frame: no page margin, no rounded shell border";
+    },
+    mutate(page) {
+      return page.replace(
+        "html.desktop .wrap { max-width:none; padding:0; }",
+        "html.desktop .wrap { max-width:none; }",
+      );
+    },
+  },
 ];
 
 // The lazy README row only needs these five helpers from the page; the

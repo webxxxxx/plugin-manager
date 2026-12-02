@@ -116,12 +116,22 @@ function minifyJs(js) {
 
 function minifyHtml(source) {
   let html = source.replace(/\r\n?/g, "\n");
-  const style = /<style>([\s\S]*?)<\/style>/.exec(html);
-  const script = /<script>([\s\S]*?)<\/script>/.exec(html);
-  if (!style) throw new Error("index.html has no <style> block");
-  if (!script) throw new Error("index.html has no <script> block");
-  html = html.replace(style[0], () => "<style>" + minifyCss(style[1]) + "</style>");
-  html = html.replace(script[0], () => "<script>" + minifyJs(script[1]) + "</script>");
+  // Every block, not just the first: the page has a small head script (the
+  // desktop marker) ahead of the main one, and minifying only the first block
+  // would leave the whole page unminified without failing anywhere. A tag the
+  // patterns below do not cover would ship unminified the same way, so refuse
+  // anything but a plain `<script>`/`<style>`.
+  for (const tag of ["script", "style"]) {
+    const any = (html.match(new RegExp("<" + tag + "\\b[^>]*>", "g")) || []).length;
+    const plain = (html.match(new RegExp("<" + tag + ">", "g")) || []).length;
+    if (any !== plain) {
+      throw new Error(`index.html has a <${tag}> with attributes; teach the minifier to handle it`);
+    }
+    if (plain === 0) throw new Error(`index.html has no <${tag}> block`);
+  }
+  html = html
+    .replace(/<style>([\s\S]*?)<\/style>/g, (_, css) => "<style>" + minifyCss(css) + "</style>")
+    .replace(/<script>([\s\S]*?)<\/script>/g, (_, js) => "<script>" + minifyJs(js) + "</script>");
   html = html
     .replace(/<!--[\s\S]*?-->/g, "")
     .replace(/>\s+</g, "><")

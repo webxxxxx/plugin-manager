@@ -6,6 +6,10 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="icon" type="image/svg+xml" href="/assets/favicon.svg">
 <title>svcd 控制台</title>
+<!-- The desktop shell injects window.ipc before any page script runs. Marking
+     the root here, in the head, lets the desktop layout fill the window from
+     the first paint instead of flashing the browser's inset page frame (#476). -->
+<script>if (typeof window.ipc !== 'undefined') document.documentElement.classList.add('desktop');</script>
 <style>
   :root {
     --bg:#f4f6fa; --surface:#fff; --line:#e5e9f0; --line-soft:#eef1f6;
@@ -31,6 +35,12 @@
      sections are separated by hairlines instead of card edges (#441). */
   .app-shell { flex:1 1 auto; display:flex; flex-direction:column; min-height:0; margin-bottom:0; padding:0; overflow:hidden; background:var(--surface); border:1px solid var(--line); border-radius:16px; box-shadow:var(--shadow-card); }
   .app-shell .list-card { flex:1 1 auto; display:flex; flex-direction:column; min-height:0; margin:0; padding:0; border:0; border-radius:0; background:transparent; box-shadow:none; }
+  /* In the desktop window the window itself is the frame, so the page margin
+     and the shell's rounded border are dropped: the card's hairline sits on the
+     window edge instead of an inset card floating on a coloured page (#476).
+     The browser console keeps the inset card. */
+  html.desktop .wrap { max-width:none; padding:0; }
+  html.desktop .app-shell { border:0; border-radius:0; box-shadow:none; }
   .icon-btn svg { width:18px; height:18px; display:block; }
   .row { display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
   button { display:inline-flex; align-items:center; justify-content:center; border:1px solid var(--brand); background:var(--brand); color:#fff; height:34px; padding:0 15px; border-radius:9px; cursor:pointer; font-size:13px; font-family:inherit; line-height:1; white-space:nowrap; transition:background-color .15s ease,border-color .15s ease,color .15s ease,box-shadow .15s ease,transform .06s ease; }
@@ -57,11 +67,17 @@
   #login input { flex:1 1 180px; min-width:0; }
   .list-card { flex:1 1 auto; display:flex; flex-direction:column; padding:0; overflow:hidden; margin-bottom:0; }
   .list-title { display:flex; align-items:center; gap:9px; min-width:0; }
-  .list-title h2 { margin:0; font-size:17px; font-weight:700; letter-spacing:0; }
+  .list-title h2, .list-title .count { flex:none; }
+  .list-title h2 { margin:0; font-size:17px; font-weight:700; letter-spacing:0; white-space:nowrap; }
   .count { display:inline-flex; align-items:center; justify-content:center; min-width:22px; height:22px; padding:0 7px; border-radius:999px; background:#edf3ff; color:var(--brand); font-size:11.5px; font-weight:700; }
-  .list-sum { color:var(--muted); font-size:12.5px; white-space:nowrap; }
-  .catalog-bar { display:flex; align-items:center; gap:12px; padding:16px 28px; border-bottom:1px solid var(--line-soft); flex-wrap:wrap; }
-  .catalog-bar .list-title { flex:none; }
+  .list-sum { flex:0 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; color:var(--muted); font-size:12.5px; white-space:nowrap; }
+  /* One row on a desktop: the toolbar never wraps, so the three tab counts can
+     reach three digits without pushing the search box and the refresh button
+     onto separate lines (#476). The search box is the only item that gives up
+     width; the summary ellipsises behind it, buttons and tabs stay whole. The
+     phone layout below 760px turns wrapping back on. */
+  .catalog-bar { display:flex; align-items:center; gap:12px; padding:16px 28px; border-bottom:1px solid var(--line-soft); }
+  .catalog-bar .list-title { flex:0 1 auto; min-width:0; }
   .catalog-refresh { flex:none; width:36px; height:36px; padding:0; border:1px solid #e0e7f2; border-radius:10px; background:#fff; color:var(--muted); }
   .catalog-refresh:hover:not(:disabled) { color:var(--brand); border-color:#bfd0f4; background:#f7faff; }
   .catalog-refresh svg { width:15px; height:15px; display:block; }
@@ -85,17 +101,17 @@
   .install-job.indeterminate .install-job-fill { width:34%; animation:install-slide 1.15s ease-in-out infinite; }
   .install-job-cancel { flex:none; height:30px; padding:0 12px; font-size:12px; }
   @keyframes install-slide { 0% { transform:translateX(-115%); } 100% { transform:translateX(335%); } }
-  .catalog-controls { margin-left:auto; display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
-  .search-box { position:relative; display:flex; align-items:center; }
+  .catalog-controls { flex:0 1 auto; min-width:0; flex-wrap:nowrap; margin-left:auto; display:flex; align-items:center; gap:10px; }
+  .search-box { position:relative; display:flex; align-items:center; width:340px; flex:0 1 340px; min-width:120px; }
   .catalog-search-icon { position:absolute; left:12px; width:16px; height:16px; color:#8b96a6; pointer-events:none; }
-  .catalog-search { height:40px; width:340px; min-width:180px; max-width:36vw; border:1px solid #dfe6f1; border-radius:10px; padding:0 12px 0 36px; font-size:13px; font-family:inherit; background:#fff; color:var(--text); }
+  .catalog-search { height:40px; width:100%; min-width:0; border:1px solid #dfe6f1; border-radius:10px; padding:0 12px 0 36px; font-size:13px; font-family:inherit; background:#fff; color:var(--text); }
   .catalog-search:focus { border-color:var(--brand); box-shadow:0 0 0 3px rgba(47,111,237,.12); outline:none; }
-  .segmented { display:inline-flex; align-items:center; gap:2px; padding:4px; border:1px solid #e6ecf7; background:#f2f5fb; border-radius:12px; }
+  .segmented { flex:none; display:inline-flex; align-items:center; gap:2px; padding:4px; border:1px solid #e6ecf7; background:#f2f5fb; border-radius:12px; }
   .segmented button { height:32px; padding:0 14px; border:0; border-radius:9px; background:transparent; color:#64708a; font-size:13px; font-weight:600; box-shadow:none; }
   .segmented button:hover:not(:disabled) { background:transparent; color:var(--brand); }
   .segmented button.active { background:#fff; color:var(--brand); box-shadow:0 1px 3px rgba(16,24,40,.12); }
   .segmented .count { min-width:0; height:auto; padding:0; margin-left:5px; background:transparent; color:#8b96a6; font-size:12px; font-weight:600; }
-  .catalog-upload { display:inline-flex; align-items:center; gap:7px; height:40px; padding:0 16px; border-radius:10px; font-size:13px; font-weight:600; box-shadow:0 6px 14px -8px rgba(47,111,237,.8); }
+  .catalog-upload { flex:none; white-space:nowrap; display:inline-flex; align-items:center; gap:7px; height:40px; padding:0 16px; border-radius:10px; font-size:13px; font-weight:600; box-shadow:0 6px 14px -8px rgba(47,111,237,.8); }
   .catalog-upload svg { width:16px; height:16px; display:block; }
   .catalog-desc { color:var(--muted); font-size:12px; margin-top:2px; max-width:46ch; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .catalog-actions { display:flex; align-items:center; justify-content:flex-end; gap:8px; }
@@ -545,7 +561,7 @@
     .page-head { padding:16px; background:var(--surface); border:1px solid var(--line); border-radius:var(--radius); box-shadow:var(--shadow-card); margin-bottom:10px; }
     .brand-mark { width:44px; height:44px; border-radius:12px; }
     .brand-text h1 { font-size:20px; }
-    .catalog-bar { margin-bottom:10px; padding:12px 14px; background:var(--surface); border:1px solid var(--line); border-radius:var(--radius); box-shadow:var(--shadow-card); }
+    .catalog-bar { flex-wrap:wrap; margin-bottom:10px; padding:12px 14px; background:var(--surface); border:1px solid var(--line); border-radius:var(--radius); box-shadow:var(--shadow-card); }
     .catalog-controls { margin-left:0; width:100%; }
     .search-box { flex:1 1 100%; width:100%; }
     .catalog-search { width:100%; max-width:none; }
