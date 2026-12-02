@@ -80,18 +80,35 @@ impl Listener {
                 "svcd control pipe is already in use",
             ));
         }
-        let acl = Arc::new(endpoint_acl(config, endpoint)?);
+        let acl = Arc::new(endpoint_acl(endpoint)?);
         Ok(Listener { name, acl })
     }
 }
 
-fn endpoint_acl(config: &Path, endpoint: Endpoint) -> io::Result<Acl> {
-    if !crate::platform::host::acl::is_machine_wide(config) {
-        return Acl::private(false);
+/// Which DACL a newly bound endpoint gets. The install mode decides, not the
+/// config path: a system install may live outside `%ProgramData%` (#460).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AclKind {
+    Private,
+    Shared,
+    AdminOnly,
+}
+
+fn acl_kind(user_mode: bool, endpoint: Endpoint) -> AclKind {
+    if user_mode {
+        return AclKind::Private;
     }
     match endpoint {
-        Endpoint::User => Acl::shared(false),
-        Endpoint::Admin => Acl::admin_only(false),
+        Endpoint::User => AclKind::Shared,
+        Endpoint::Admin => AclKind::AdminOnly,
+    }
+}
+
+fn endpoint_acl(endpoint: Endpoint) -> io::Result<Acl> {
+    match acl_kind(crate::platform::paths::user_mode(), endpoint) {
+        AclKind::Private => Acl::private(false),
+        AclKind::Shared => Acl::shared(false),
+        AclKind::AdminOnly => Acl::admin_only(false),
     }
 }
 
@@ -392,4 +409,19 @@ fn pipe_name(config: &Path, endpoint: Endpoint) -> String {
 
 fn wide(value: &str) -> Vec<u16> {
     OsStr::new(value).encode_wide().chain(Some(0)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_install_mode_decides_the_acl_not_the_config_path() {
+        // A system install with a custom prefix (`d:\svcd\config`) must still
+        // share the user endpoint; only a user-mode daemon is private (#460).
+        assert_eq!(acl_kind(false, Endpoint::User), AclKind::Shared);
+        assert_eq!(acl_kind(false, Endpoint::Admin), AclKind::AdminOnly);
+        assert_eq!(acl_kind(true, Endpoint::User), AclKind::Private);
+        assert_eq!(acl_kind(true, Endpoint::Admin), AclKind::Private);
+    }
 }
