@@ -108,11 +108,9 @@ pub fn config_check(paths: &Paths, id: &str, candidate: &Path) -> Result<(), Pro
                     use std::io::Read;
                     let _ = handle.read_to_string(&mut stderr);
                 }
-                return Err(Problem::Conflict.error(format!(
-                    "configCheck failed ({}): {}",
-                    status,
-                    stderr.trim()
-                )));
+                return Err(
+                    Problem::Conflict.error(super::config_report::explain(&stderr, candidate))
+                );
             }
             Ok(None) => {}
             Err(error) => return Err(Problem::Conflict.error(format!("configCheck: {}", error))),
@@ -120,7 +118,7 @@ pub fn config_check(paths: &Paths, id: &str, candidate: &Path) -> Result<(), Pro
         if started.elapsed() > Duration::from_secs(10) {
             let _ = child.kill();
             let _ = child.wait();
-            return Err(Problem::Conflict.error("configCheck timed out after 10s"));
+            return Err(Problem::Conflict.error("配置校验超时：插件 10 秒内没有返回"));
         }
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -276,7 +274,7 @@ mod tests {
         make_plugin("checked", "old", true);
         replace_config(paths(), "checked", b"good config", true).expect("good");
         let error = replace_config(paths(), "checked", b"bad config", true).expect_err("bad");
-        assert!(error.detail().contains("configCheck"), "{error}");
+        assert!(error.detail().contains("配置校验未通过"), "{error}");
         assert_eq!(error.problem, Problem::Conflict);
         assert_eq!(
             std::fs::read(active_config(paths(), "checked").expect("active")).expect("read"),
