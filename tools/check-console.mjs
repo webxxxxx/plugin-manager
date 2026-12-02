@@ -1909,6 +1909,93 @@ const CHECKS = [
     },
   },
   {
+    id: "roots-add-row-stays-last",
+    run(page) {
+      const body = functionBody(page, "pluginRootsField");
+      if (!body.includes("let draft = null;")) {
+        throw new Error("the add field needs a handle before the first row is built");
+      }
+      if (!body.includes("if (draft) wrap.insertBefore(row, draft);")) {
+        throw new Error(
+          "a row appended after the add field would put the add field in the middle of the list",
+        );
+      }
+      if (/\\n    wrap\\.appendChild\\(row\\);/.test(body)) {
+        throw new Error("addRow still appends past the add field");
+      }
+      const icon = cssRule(page, ".root-editor .root-add-icon") || "";
+      if (!/left:17px/.test(icon)) {
+        throw new Error("the add field's icon is not on the rows' icon column");
+      }
+      const input = cssRule(page, ".root-editor .root-add input[type=text]") || "";
+      if (!/padding-left:38px/.test(input)) {
+        throw new Error("the add field's text would run under its icon");
+      }
+      return "the add field is always the last row, with its icon on the rows' icon column";
+    },
+    mutate(page) {
+      return page.replace(
+        "    if (draft) wrap.insertBefore(row, draft);\n    else wrap.appendChild(row);",
+        "    wrap.appendChild(row);",
+      );
+    },
+  },
+  {
+    id: "config-form-drops-the-runbook",
+    run(page) {
+      for (const stale of [
+        "保存后会跑插件的 configCheck",
+        "必填项和类型先在本地校验",
+      ]) {
+        if (page.includes(stale)) {
+          throw new Error("the config dialog still opens with a runbook paragraph: " + stale);
+        }
+      }
+      const body = functionBody(page, "showConfigFormModal");
+      if (!body.includes("win.body.appendChild(sections);")) {
+        throw new Error("the form lost its field container");
+      }
+      if (body.includes("config-hint")) {
+        throw new Error("the form still spends height on a hint above the fields");
+      }
+      return "the config form opens straight on the fields";
+    },
+    mutate(page) {
+      return page.replace(
+        "  const fields = Array.isArray(schema.fields) ? schema.fields : [];\n  const state = {",
+        "  const hint = document.createElement('p');\n  hint.className = 'config-hint';\n  hint.textContent = '保存后会跑插件的 configCheck'; \n  win.body.appendChild(hint);\n  const fields = Array.isArray(schema.fields) ? schema.fields : [];\n  const state = {",
+      );
+    },
+  },
+  {
+    id: "raw-editor-drops-its-notes",
+    run(page) {
+      for (const stale of ["正在直接编辑原文", "带走当前配置", "安装包”仍使用签名时的模板"]) {
+        if (page.includes(stale)) {
+          throw new Error("the raw editor still carries a note nobody asked for: " + stale);
+        }
+      }
+      const body = functionBody(page, "showConfigModal");
+      if (!body.includes("win.body.appendChild(area);")) {
+        throw new Error("the raw editor lost its textarea");
+      }
+      if (/exportHint/.test(body)) {
+        throw new Error("the raw editor still appends a trailing hint under the textarea");
+      }
+      const area = cssRule(page, ".plugin-window-body.raw .config-raw") || "";
+      if (!/flex:1 1 auto/.test(area)) {
+        throw new Error("the textarea must take the rest of the window");
+      }
+      return "the raw editor is one hint, one textarea that fills the window";
+    },
+    mutate(page) {
+      return page.replace(
+        "  win.body.appendChild(area);",
+        "  win.body.appendChild(area);\n  const exportHint = document.createElement('p');\n  exportHint.textContent = '这里保存的是活动配置'; \n  win.body.appendChild(exportHint);",
+      );
+    },
+  },
+  {
     id: "changelog-failure-is-one-sentence",
     run(page) {
       const changelog = functionBody(page, "catalogChangelog");

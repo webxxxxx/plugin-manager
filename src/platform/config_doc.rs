@@ -587,9 +587,9 @@ pub const CONF_KEYS: &[ConfKey] = &[
         label: "关窗行为",
         group: Group::Desktop,
         kind: Kind::Enum,
-        default: "tray（1：只关窗口，托盘保留）",
-        doc: "桌面客户端关闭窗口时做什么：tray/1 只关窗口并保留托盘；hide/2 关窗口并移除托盘项；quit/3 连窗口、托盘和进程一起结束（插件停止插件，主窗口停止 svcd）。插件没有配托盘菜单时 1 和 2 等效。",
-        recommend: "默认 tray/1；要让关窗等于退出时用 quit/3。",
+        default: "只关窗口（托盘保留）",
+        doc: "桌面客户端关闭窗口时做什么：只关窗口并保留托盘；关窗口并移除托盘项；连窗口、托盘和进程一起结束（插件停止插件，主窗口停止 svcd）。插件没有配托盘菜单时前两种等效。",
+        recommend: "默认只关窗口并保留托盘；要让关窗等于退出时选“连同进程退出”。",
         editable_in_console: true,
         needs_restart: true,
     },
@@ -912,5 +912,28 @@ mod tests {
         let extra: Vec<&&str> = rows.iter().filter(|key| !table.contains(**key)).collect();
         assert!(missing.is_empty(), "README table is missing: {missing:?}");
         assert!(extra.is_empty(), "README table has unknown keys: {extra:?}");
+    }
+
+    /// The console shows the close-window choices as labels, never as the
+    /// legacy `tray/1`, `hide/2`, `quit/3` codes; the `?` tip must not drag
+    /// those numbers back in (#467).
+    #[test]
+    fn the_close_window_tip_has_no_legacy_numbers() {
+        let entry = CONF_KEYS
+            .iter()
+            .find(|entry| entry.key == "close_action")
+            .expect("close_action stays in the table");
+        for text in [entry.default, entry.doc, entry.recommend] {
+            for code in ["tray", "hide", "quit"] {
+                assert!(
+                    !text.contains(&format!("{code}/")),
+                    "{text:?} still spells the legacy value {code}/…"
+                );
+            }
+            assert!(
+                !text.chars().any(|character| character.is_ascii_digit()),
+                "{text:?} still carries a number"
+            );
+        }
     }
 }

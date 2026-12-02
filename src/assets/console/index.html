@@ -446,8 +446,12 @@
   .root-editor .root-remove svg { display:block; width:14px; height:14px; }
   .root-editor .root-add { gap:8px; }
   .root-editor .root-add-field { position:relative; display:flex; align-items:center; flex:1 1 auto; min-width:0; }
-  .root-editor .root-add-icon { position:absolute; left:10px; display:block; width:15px; height:15px; color:#8b96a6; pointer-events:none; }
-  .root-editor .root-add input[type=text] { width:100%; padding-left:33px; }
+  /* The add field's icon sits on the same vertical line as the folder icons of
+     the rows above: their 28px box starts at 9px inside a 1px border, so its
+     centre is 24px from the card edge; a 15px glyph centred there starts at
+     16px. */
+  .root-editor .root-add-icon { position:absolute; top:50%; left:17px; transform:translateY(-50%); display:block; width:15px; height:15px; color:#8b96a6; pointer-events:none; }
+  .root-editor .root-add input[type=text] { width:100%; padding-left:38px; }
   .root-editor .root-add-btn { display:inline-flex; align-items:center; gap:5px; height:34px; padding:0 12px; }
   .root-editor .root-add-btn svg { display:block; width:14px; height:14px; }
   .help { flex:none; width:17px; height:17px; padding:0; border:1px solid #c7d0da; border-radius:50%; background:#fff; color:#7b8794; font-size:11px; line-height:1; cursor:help; }
@@ -3533,12 +3537,10 @@ function showConfigModal(id, text, note) {
   const area = document.createElement('textarea');
   area.className = 'config-raw';
   area.value = text;
-  const exportHint = document.createElement('p');
-  exportHint.className = 'config-hint';
-  exportHint.textContent = '这里保存的是活动配置；“安装包”仍使用签名时的模板，带走当前配置请用“导出备份”。';
+  // The textarea takes every pixel the window has left: no trailing note eats
+  // the height the editor is for (#467).
   win.body.appendChild(hint);
   win.body.appendChild(area);
-  win.body.appendChild(exportHint);
   const cancel = button('取消', 'ghost', function () { win.close(); });
   const save = button('保存', '', function () {
     if (BUSY) return;
@@ -4084,11 +4086,9 @@ function configRenderFields(container, fields, basePath, readers, state, rerende
 
 function showConfigFormModal(id, data) {
   const schema = data.schema || {};
+  // No runbook paragraph on top: the fields are the point, and a sentence about
+  // configCheck/last-good only pushed them down (#467).
   const win = openAppWindow(pluginById(id) || { id: id }, { form: true, label: ' 配置' });
-  const hint = document.createElement('p');
-  hint.className = 'config-hint';
-  hint.textContent = '保存后会跑插件的 configCheck；失败会保留 last-good。必填项和类型先在本地校验，服务端再校验一次。';
-  win.body.appendChild(hint);
 
   const fields = Array.isArray(schema.fields) ? schema.fields : [];
   const state = {
@@ -4144,7 +4144,7 @@ function showConfigFormModal(id, data) {
   }
   const raw = button('原文', 'ghost', function () {
     win.close();
-    openRawConfig(id, '正在直接编辑原文；保存走原有 text/plain 端点。');
+    openRawConfig(id);
   });
   const cancel = button('取消', 'ghost', function () { win.close(); });
   const save = button('保存', '', async function () {
@@ -4415,6 +4415,9 @@ function pluginRootsField(entry, mark, unmark) {
   const wrap = document.createElement('div');
   wrap.className = 'roots root-editor';
   const rows = [];
+  // The add field is created after the first rows, yet it must stay the last
+  // thing in the list: every row is inserted before it (null until it exists).
+  let draft = null;
   const roots = Array.isArray(entry.roots) ? entry.roots : [];
   const initial = roots
     .map(function (root) { return String(root.path || '').trim(); })
@@ -4475,7 +4478,8 @@ function pluginRootsField(entry, mark, unmark) {
     remove.disabled = locked;
     row.appendChild(remove);
 
-    wrap.appendChild(row);
+    if (draft) wrap.insertBefore(row, draft);
+    else wrap.appendChild(row);
     rows.push(item);
     return item;
   }
@@ -4490,8 +4494,10 @@ function pluginRootsField(entry, mark, unmark) {
   });
 
   // A typed path becomes a row when it is added, and from then on it is a path
-  // like any other. Nothing half-typed can reach the document.
-  const draft = document.createElement('div');
+  // like any other. Nothing half-typed can reach the document. The field is
+  // appended once and every row lands above it, so the input stays at the end
+  // of the list no matter where the root came from (#467).
+  draft = document.createElement('div');
   draft.className = 'root-add';
   const field = document.createElement('span');
   field.className = 'root-add-field';
