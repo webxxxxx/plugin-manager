@@ -2170,6 +2170,34 @@ const CHECKS = [
     },
   },
   {
+    id: "detail-links-share-one-colour",
+    run(page) {
+      const rule = page.includes(
+        ".catalog-detail a, .catalog-detail a:visited { color:var(--brand); text-decoration:none; }",
+      );
+      if (!rule) {
+        throw new Error(
+          "every detail link (header, pills, README) must share the header's brand blue",
+        );
+      }
+      // A pill link used to be an unstyled anchor: browser default blue with an
+      // underline, next to a blue-without-underline header link (#473).
+      if (!page.includes(".catalog-detail a:hover { color:var(--brand-strong); text-decoration:underline; }")) {
+        throw new Error("a detail link needs a hover state, or it does not look clickable");
+      }
+      if (!page.includes("catalogDetailFact(meta, '作者'") || !page.includes("catalog-fact")) {
+        throw new Error("the facts pills must stay inside the detail");
+      }
+      return "detail links share one colour and one hover state";
+    },
+    mutate(page) {
+      return page.replace(
+        "  .catalog-detail a, .catalog-detail a:visited { color:var(--brand); text-decoration:none; }",
+        "  .catalog-detail-links a { color:var(--brand); text-decoration:none; }",
+      );
+    },
+  },
+  {
     id: "catalog-cell-opens-detail",
     run(page) {
       const body = functionBody(page, "renderAvailable");
