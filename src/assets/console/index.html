@@ -451,7 +451,9 @@
      centre is 24px from the card edge; a 15px glyph centred there starts at
      16px. */
   .root-editor .root-add-icon { position:absolute; top:50%; left:17px; transform:translateY(-50%); display:block; width:15px; height:15px; color:#8b96a6; pointer-events:none; }
-  .root-editor .root-add input[type=text] { width:100%; padding-left:38px; }
+  /* Text starts where a row's path starts: 1px border + 47px = the row's
+     1px border + 9px padding + 28px icon + 10px gap. */
+  .root-editor .root-add input[type=text] { width:100%; padding-left:47px; }
   .root-editor .root-add-btn { display:inline-flex; align-items:center; gap:5px; height:34px; padding:0 12px; }
   .root-editor .root-add-btn svg { display:block; width:14px; height:14px; }
   .help { flex:none; width:17px; height:17px; padding:0; border:1px solid #c7d0da; border-radius:50%; background:#fff; color:#7b8794; font-size:11px; line-height:1; cursor:help; }
