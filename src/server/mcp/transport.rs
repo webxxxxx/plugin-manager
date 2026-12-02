@@ -26,11 +26,15 @@ pub struct Request<'a> {
 
 /// `POST /mcp`. `serve` is the face's MCP endpoint projection; `password_hash`
 /// is the configured `auth_passwd`, and `None` means no Bearer value can match,
-/// so the endpoint stays closed.
+/// so the endpoint stays closed. `require_auth` is the LAN state's bind-derived
+/// switch: a loopback listener admits the local machine without a credential,
+/// exactly like `/api/v1` (ADR-0010), so the two local HTTP faces cannot
+/// disagree about who is local.
 pub fn handle(
     serve: &dyn Fn(&rpc::Request) -> Served,
     request: &Request<'_>,
     password_hash: Option<&str>,
+    require_auth: bool,
 ) -> Vec<u8> {
     if request.method != "POST" {
         return http::method_not_allowed("POST");
@@ -38,7 +42,7 @@ pub fn handle(
     if !http::same_origin(request.headers) {
         return http::json_error(403, "forbidden", "cross-origin calls are not allowed");
     }
-    if let Err(response) = authorize(request.headers, password_hash) {
+    if let Err(response) = authorize(request.headers, password_hash, require_auth) {
         return response;
     }
     let headers = request.headers;
@@ -93,10 +97,12 @@ pub struct StreamingCall {
 
 /// Validate the same transport contract as `handle`, then decide whether this
 /// request should stream. `Ok(None)` means the caller should use the normal
-/// one-JSON response path.
+/// one-JSON response path. `require_auth` is the same bind-derived LAN switch
+/// `handle` takes; a loopback listener admits without a credential.
 pub fn prepare_streaming(
     request: &Request<'_>,
     password_hash: Option<&str>,
+    require_auth: bool,
     prefer_streaming: bool,
 ) -> Result<Option<StreamingCall>, Vec<u8>> {
     if request.method != "POST" {
@@ -109,7 +115,7 @@ pub fn prepare_streaming(
             "cross-origin calls are not allowed",
         ));
     }
-    authorize(request.headers, password_hash)?;
+    authorize(request.headers, password_hash, require_auth)?;
     if !stream_requested(
         http::header(request.headers, "accept").unwrap_or(""),
         prefer_streaming,
@@ -277,7 +283,19 @@ fn decode_mcp_name(value: &str) -> String {
 
 /// Bearer only. Cookies are deliberately not consulted: `/mcp` has no CSRF
 /// surface because a browser never attaches an Authorization header.
-fn authorize(headers: &[(String, String)], password_hash: Option<&str>) -> Result<(), Vec<u8>> {
+/// The Bearer gate, skipped entirely when the listener admits the local
+/// machine. `require_auth == false` is the LAN state's bind-derived rule
+/// (ADR-0010): a loopback listener is reached by the same local users
+/// `/api/v1` already admits without a session, so demanding a second,
+/// MCP-only credential here would make the two local faces disagree.
+fn authorize(
+    headers: &[(String, String)],
+    password_hash: Option<&str>,
+    require_auth: bool,
+) -> Result<(), Vec<u8>> {
+    if !require_auth {
+        return Ok(());
+    }
     let Some(value) = http::header(headers, "authorization") else {
         return Err(unauthorized("Bearer password required"));
     };
@@ -349,7 +367,7 @@ mod tests {
         let password = "mcp-cache-probe-password";
         let hash = crate::platform::auth::hash_password(password).expect("hash");
         let headers = [("authorization".to_string(), format!("Bearer {}", password))];
-        assert!(authorize(&headers, Some(&hash)).is_ok());
+        assert!(authorize(&headers, Some(&hash), true).is_ok());
         assert!(
             crate::platform::auth::credential_is_cached(password, &hash),
             "an authorized MCP request must verify through the cache"
@@ -364,11 +382,36 @@ mod tests {
             "authorization".to_string(),
             "Bearer not-the-password".to_string(),
         )];
-        assert!(authorize(&headers, Some(&hash)).is_err());
+        assert!(authorize(&headers, Some(&hash), true).is_err());
         assert!(!crate::platform::auth::credential_is_cached(
             "not-the-password",
             &hash
         ));
+    }
+
+    #[test]
+    fn a_loopback_listener_asks_for_no_bearer() {
+        // ADR-0010: auth follows the bind. A loopback listener is the local
+        // machine, which `/api/v1` already admits without a session; `/mcp`
+        // must not be the one HTTP face that disagrees.
+        let hash = crate::platform::auth::hash_password("local-password").expect("hash");
+        assert!(authorize(&[], Some(&hash), false).is_ok());
+        assert!(authorize(&[], None, false).is_ok());
+        assert!(
+            !crate::platform::auth::credential_is_cached("", &hash),
+            "the local bypass must not stuff the verify cache"
+        );
+    }
+
+    #[test]
+    fn a_cookie_is_not_a_bearer() {
+        // The MCP surface stays outside the browser's cookie/CSRF model, so a
+        // management session proves nothing here when auth is required.
+        let headers = [(
+            "cookie".to_string(),
+            "svcd_session=management-session".to_string(),
+        )];
+        assert!(authorize(&headers, None, true).is_err());
     }
 
     #[test]

@@ -34,10 +34,16 @@ pub(crate) fn respond(config: &Config, request: &HttpRequest, lan: &Arc<Mutex<La
         .map(|(path, _)| path)
         .unwrap_or(request.path.as_str());
     if path == "/mcp" {
-        // Bearer-only and outside the cookie/session policy on purpose: the
-        // MCP surface must not share the browser's CSRF model (see #40).
-        let password_hash = match lan.lock() {
-            Ok(state) => state.password_hash().map(str::to_string),
+        // Outside the cookie/session policy on purpose: the MCP surface must
+        // not share the browser's CSRF model (see #40). Whether a credential is
+        // required at all is the LAN state's bind-derived rule (ADR-0010), the
+        // same one `/api/v1` uses, so a loopback listener admits the local
+        // machine without a Bearer (#463).
+        let (password_hash, require_auth) = match lan.lock() {
+            Ok(state) => (
+                state.password_hash().map(str::to_string),
+                state.require_auth,
+            ),
             Err(_) => return error(500, "internal", "auth state unavailable"),
         };
         return crate::server::mcp::transport::handle(
@@ -48,6 +54,7 @@ pub(crate) fn respond(config: &Config, request: &HttpRequest, lan: &Arc<Mutex<La
                 body: &request.body,
             },
             password_hash.as_deref(),
+            require_auth,
         );
     }
 

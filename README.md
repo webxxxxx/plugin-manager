@@ -186,11 +186,12 @@ svc ui shortcut prune       # 清掉插件已卸载/没了 UI 的快捷方式（
 两种接法，看客户端支持什么：
 
 ```yaml
-# Streamable HTTP：多个客户端共用一个 daemon；和 /api/v1 一样要密码
+# Streamable HTTP：多个客户端共用一个 daemon。与 /api/v1 同一套准入：
+# 回环监听免登录，只有对局域网开放（bind 非回环）时才要 Bearer 密码
 transport: streamable-http
 url: http://127.0.0.1:8787/mcp
 headers:
-  Authorization: Bearer <密码>
+  Authorization: Bearer <密码>   # 仅 bind 非回环时需要
 ```
 
 ```json
@@ -204,7 +205,10 @@ headers:
 2. 插件按契约声明的能力，名字是 `<id>.<capability>`（如 `mcp-echo.echo`），各自带 `inputSchema` 和可选的 `outputSchema`；
 3. svcd 自己的管理工具，固定 23 条，见下表。
 
-表按名字稳定排序，任何调用方看到同一张表（不按连接裁剪）；能不能执行由控制端点档位决定——stdio 桥按方法选端点，HTTP `/mcp` 在 daemon 进程内，和 `/api/v1` 一样凭密码拿到管理权（[ADR-0038](docs/adr/0038-management-tools-are-the-control-surface.md)）。
+表按名字稳定排序，任何调用方看到同一张表（不按连接裁剪）。能不能执行分两条准入路，和调用方是不是管理员无关：
+
+- **HTTP `/mcp`**：与 `/api/v1` 同一个 S9 准入，判据只有 `bind`——回环监听时本地任何进程都免登录，所以回环上的 HTTP 客户端拿到的是 daemon 权限（23 条全档，system 安装下等于 SYSTEM 权限）；`bind` 非回环时按密码校验 Bearer。
+- **stdio 桥**：走控制通道端点，按方法分 User / Admin 档（[ADR-0041](docs/adr/0041-admin-endpoint-requires-elevation.md)、[ADR-0038](docs/adr/0038-management-tools-are-the-control-surface.md)）。user 模式安装（daemon 跑在你自己的账户下）两条端点都是 private，所以也是全档；system 安装下普通用户只到 User 档，要全档就改用回环 HTTP 接法。
 
 #### 管理工具（`svcd.*`）
 
@@ -241,6 +245,7 @@ headers:
 - **返回体不另造字段**：`svcd.services` 就是 `svc.list` 的 `{services:[…]}`，`svcd.describe` 就是 `svc.status` 的 `{summary,details}`，只是序列化成 `content[0].text`。
 - **失败是工具执行失败**（`isError: true` + 文本），模型可以自纠；失败时带 `_meta["io.svcd/call"]`（控制通道的调用序号），能对应上 `svcd.log` 里的那一行。`svcd.verify` 的失败体是 `{ok:false,file,error}`，与 `plugin verify --json` 同形。
 - **档位不够**时连控制端点都连不上，得到的是点名 `tool.tier` 的 PermissionDenied 工具错误，桥不退出——同一个会话里还能用它调得动的工具。
+- **换接法能换档**：表里的 User/Admin 是控制通道端点档位；HTTP `/mcp` 不走这条路（它在 daemon 进程内按方法请求控制通道）。所以 system 安装下普通用户用 stdio 只有 User 档，换成回环 HTTP 就是 daemon 权限、23 条全可用；远程 HTTP 仍要 Bearer 密码。
 - **`svcd.bundle` 不猜路径**：`dir` / `out` / `key` 必须绝对路径，`key` 还要在被打包目录之外。
 - **不暴露内部管线**：`tools/list`、`tools/call`、`registry.version`、`plugin.install_staged`、`plugin.import`、`svcd.ping` 不在表里——前几个是传输机制，`plugin.import` 是客户端侧的拼装（用 `svcd.install` + `svcd.config_write` 就能做完）（[ADR-0039](docs/adr/0039-plugin-verbs-on-the-control-surface.md)）。
 - **`svc` 与 `svcd` 是保留 id**：插件不能叫这两个名字，否则会撞 `<id>.<capability>` 和 `svcd.*` 工具名。

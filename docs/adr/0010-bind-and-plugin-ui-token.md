@@ -17,3 +17,8 @@
 - 非 loopback 无密码时服务实际仍只监听 loopback；`auth status` 会同时显示 requested 和 effective bind。
 - 插件 UI URL 带一次性会话 token；token 泄露（例如用户分享 URL）能访问该插件 UI 直到过期。token 1 小时过期，daemon 重启后全部失效。
 - token 只解决“URL id 被信任”和“无 token 的跨插件调用”；它仍是同源浏览器模型，恶意同源 JS 的隔离需要独立 origin 或 sandbox iframe。
+
+## 修订（2026-12-02, #463）
+
+- **`/mcp` 也遵守「认证由 bind 推导」**：原文讲的是 HTTP 面整体，但 `/mcp` 的实现一直自己无条件要 Bearer（`server/mcp/transport.rs` 的 `authorize`），回环监听上也回 401。本次把 `/mcp` 接到同一个 S9 准入：`Lan::require_auth` 为假（回环监听）时不要求任何凭证，为真时保持 Bearer 校验。现在 `/api/v1` 与 `/mcp` 对「谁算本机」只有一个答案。
+- **代价照旧是 loopback 信任的代价**：回环监听下，本机任意进程都能调 `/mcp` 的 23 条管理工具（system 安装即 daemon 的 SYSTEM 权限）。这不是新增面——`/api/v1` 早已如此；本次只是让 `/mcp` 与它一致，并把这个结论写下来。

@@ -1103,27 +1103,22 @@ fn modern_bridge_paginates_tools_with_a_stable_cursor() {
 }
 
 #[test]
-fn http_mcp_requires_a_bearer_and_ignores_cookies() {
+fn http_mcp_follows_the_loopback_admission_rule() {
     let (_sandbox, address, token) = http_sandbox(true);
 
     let body = modern_request(1, "server/discover", json!({}));
     let headers = mcp_headers("server/discover", "2026-07-28", None);
 
-    let missing = http(&address, "POST", "/mcp", &body, &headers);
-    assert_eq!(missing.status, 401, "{:?}", missing.body);
-    assert_eq!(missing.header("www-authenticate"), Some("Bearer"));
+    // The sandbox binds loopback and sets an `auth_passwd`; the LAN state still
+    // requires no credential there (ADR-0010), so `/mcp` admits the local
+    // machine exactly like `/api/v1` does (#463). This is what makes a local
+    // agent able to use the full `svcd.*` table without a password.
+    let open = http(&address, "POST", "/mcp", &body, &headers);
+    assert_eq!(open.status, 200, "{:?}", open.body);
+    assert_eq!(open.json()["result"]["resultType"], "complete");
 
-    let wrong = http(
-        &address,
-        "POST",
-        "/mcp",
-        &body,
-        &authorized(headers.clone(), "not-the-token"),
-    );
-    assert_eq!(wrong.status, 403, "{:?}", wrong.body);
-
-    // A valid management session cookie must not authenticate /mcp: the MCP
-    // surface takes Bearer only, so it has no cookie/CSRF surface.
+    // The cookie still proves nothing here, and a Bearer is still accepted when
+    // one is offered (remote clients keep using it).
     let login_body = serde_json::to_vec(&json!({ "password": token })).expect("login body");
     let login = http(
         &address,
@@ -1140,7 +1135,23 @@ fn http_mcp_requires_a_bearer_and_ignores_cookies() {
         format!("svcd_session={}", session_cookie),
     ));
     let cookie_only = http(&address, "POST", "/mcp", &body, &cookie_headers);
-    assert_eq!(cookie_only.status, 401, "{:?}", cookie_only.body);
+    assert_eq!(cookie_only.status, 200, "{:?}", cookie_only.body);
+
+    let with_bearer = http(
+        &address,
+        "POST",
+        "/mcp",
+        &body,
+        &authorized(headers.clone(), &token),
+    );
+    assert_eq!(with_bearer.status, 200, "{:?}", with_bearer.body);
+
+    // Cross-origin browser requests stay refused before admission, and the
+    // method contract is untouched.
+    let mut cross_origin = headers.clone();
+    cross_origin.push(("Origin".to_string(), "http://evil.example".to_string()));
+    let forbidden = http(&address, "POST", "/mcp", &body, &cross_origin);
+    assert_eq!(forbidden.status, 403, "{:?}", forbidden.body);
 
     let get = http(&address, "GET", "/mcp", b"", &[]);
     assert_eq!(get.status, 405);

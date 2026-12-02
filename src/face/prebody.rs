@@ -162,10 +162,21 @@ impl crate::server::http::hooks::PreBodyRoutes for PreBodyFaces {
         if path != "/mcp" {
             return None;
         }
-        let password_hash = lan
-            .lock()
-            .ok()
-            .and_then(|state| state.password_hash().map(str::to_string));
+        let (password_hash, require_auth) = match lan.lock() {
+            Ok(state) => (
+                state.password_hash().map(str::to_string),
+                state.require_auth,
+            ),
+            // A poisoned LAN state cannot say whether the caller is local, so
+            // it fails closed instead of silently admitting the request.
+            Err(_) => {
+                return Some(Err(http::json_error(
+                    500,
+                    "internal",
+                    "auth state unavailable",
+                )))
+            }
+        };
         match crate::server::mcp::transport::prepare_streaming(
             &crate::server::mcp::transport::Request {
                 method: &request.method,
@@ -173,6 +184,7 @@ impl crate::server::http::hooks::PreBodyRoutes for PreBodyFaces {
                 body: &request.body,
             },
             password_hash.as_deref(),
+            require_auth,
             self.config.settings.mcp_streaming.unwrap_or(false),
         ) {
             Ok(Some(call)) => {

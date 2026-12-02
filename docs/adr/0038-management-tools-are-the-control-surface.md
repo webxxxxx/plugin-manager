@@ -44,3 +44,7 @@ Accepted（2026-12-01）。落地 #420。
 - **一个日志上限**：`svc.logs`、CLI `--lines` 与 HTTP `lines` 统一为 `platform::log::MAX_TAIL_LINES = 2000`（原文写的 1..=1000 作废）。原文说「合并视图的投影从 CLI 下沉到 `platform/log`」，但 HTTP 面仍自己拼文件名、自己 tail；本次把 `face/api/logs.rs` 也切到共享的 `log::tail_log`，三处读同一份实现。`platform` 只保留 `log_file(dir, base)` / `tail_log(dir, base, …)` 这类按 base 名命名的纯函数，不再出现「服务」这个领域词。
 - **类型名与词表对齐**：工具表的类型从 `AdminTool` / `ADMIN_TOOLS` 改成 `ManagementTool` / `MANAGEMENT_TOOLS`——表里有 User 档工具，叫「admin」既不准确，也不符合 GLOSSARY 的「管理工具（Management tool）」。
 - **分档以 `Endpoint::for_method` 为准**：#420 票面把 `svcd.reload` / `svcd.compat` 标成 Admin，但这两个控制方法（`svc.reload` / `svcd.compat`）本来就在 User 档。原文写的是「控制通道已有的 `Endpoint::for_method` 分档继续生效」，所以以代码为准，票面那两行作废；工具表每条显式带 `tier`，并由测试断言它等于 `Endpoint::for_method(method)`，表与通道不能再悄悄分叉。
+
+## 修订（2026-12-02, #463）
+
+- **HTTP `/mcp` 的准入与 `/api/v1` 是同一条**：原文说「HTTP `/mcp` 在 daemon 进程内请求，天然拥有 daemon 的权限，这与 `/api/v1` 用密码得到的管理权一致」。但 `/api/v1` 按 ADR-0010 在回环监听上免登录，`/mcp` 却无条件要 Bearer，两者并不一致。现在 `/mcp` 用同一个 `Lan::require_auth`：回环免登录，非回环要密码。因此 system 安装下普通用户也能用回环 HTTP 拿到全量 23 条；stdio 桥仍按控制端点分档（ADR-0041）。
