@@ -2170,6 +2170,38 @@ const CHECKS = [
     },
   },
   {
+    id: "component-hover-beats-the-global-button",
+    run(page) {
+      // The global `button:hover:not(:disabled)` is (0,2,1); a component rule
+      // without :not(:disabled) is (0,2,0) and loses, so the chrome button gets
+      // a filled brand background it never asked for (#474).
+      const close = cssRule(page, ".catalog-detail-close:hover:not(:disabled)") || "";
+      if (!/background:var\(--bg\)/.test(close)) {
+        throw new Error("the detail close button must keep its quiet hover");
+      }
+      if (page.includes(".catalog-detail-close:hover {")) {
+        throw new Error("a bare .catalog-detail-close:hover loses to the global button hover");
+      }
+      if (
+        !page.includes(
+          ".help:hover:not(:disabled), .help:focus-visible { border-color:var(--brand); color:var(--brand); }",
+        )
+      ) {
+        throw new Error("the help button must keep its outline hover");
+      }
+      if (!page.includes(".menu button:hover:not(:disabled)")) {
+        throw new Error("the menu items must not depend on rule order to beat the global hover");
+      }
+      return "chrome buttons keep their own hover instead of the global filled button";
+    },
+    mutate(page) {
+      return page.replace(
+        ".catalog-detail-close:hover:not(:disabled) { background:var(--bg);",
+        ".catalog-detail-close:hover { background:var(--bg);",
+      );
+    },
+  },
+  {
     id: "detail-links-share-one-colour",
     run(page) {
       const rule = page.includes(
