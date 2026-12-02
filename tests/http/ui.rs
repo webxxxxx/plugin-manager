@@ -169,7 +169,7 @@ fn serves_the_embedded_console() {
             )
             && html.contains("rowActionButton({label:'导出'")
             && html.contains("rowActionButton({label:'日志'")
-            && html.contains("rowActionButton({label:'删除',danger:true"),
+            && html.contains("rowActionButton({label:'删除',icon:'remove',danger:true"),
         "the row carries config, export, logs and delete"
     );
     assert!(
