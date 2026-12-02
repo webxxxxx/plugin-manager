@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::kernel::failure::{Problem, ProblemError};
-use crate::manage::model::manifest::{Manifest, TrayAction, TrayItem};
+use crate::manage::model::manifest::{Manifest, TrayAction, TrayDelivery, TrayItem};
 
 /// A flat menu, and item arguments that stay a detail rather than a second
 /// payload channel.
@@ -102,50 +102,53 @@ fn check_tray_item(manifest: &Manifest, item: &TrayItem) -> Result<(), ProblemEr
         )));
     }
     check_tray_text(&item.label, &format!("tray item {} label", item.id), 64)?;
-    let deliveries = usize::from(item.call.is_some())
-        + usize::from(item.action.is_some())
-        + usize::from(item.command.is_some());
-    if deliveries != 1 {
+    let Some(delivery) = item.delivery() else {
         return Err(Problem::Invalid.error(format!(
             "tray item {} needs exactly one of call, action or command",
             item.id
         )));
-    }
-    if item.args.is_some() && item.call.is_none() {
-        return Err(Problem::Invalid.error(format!(
-            "tray item {} args is only valid with call",
-            item.id
-        )));
-    }
-    if item.start.is_some() && item.call.is_none() {
-        return Err(Problem::Invalid.error(format!(
-            "tray item {} start is only valid with call",
-            item.id
-        )));
-    }
-    if let Some(call) = &item.call {
-        if !manifest
-            .capabilities
-            .iter()
-            .any(|capability| &capability.name == call)
-        {
-            return Err(Problem::Invalid.error(format!(
-                "tray item {} calls an undeclared capability: {}",
-                item.id, call
-            )));
-        }
-        if let Some(args) = &item.args {
-            if !args.is_object() {
-                return Err(Problem::Invalid
-                    .error(format!("tray item {} args must be a JSON object", item.id)));
-            }
-            let size = serde_json::to_vec(args)
-                .map(|bytes| bytes.len())
-                .unwrap_or(usize::MAX);
-            if size > MAX_TRAY_ARGS_BYTES {
+    };
+    match delivery {
+        TrayDelivery::Call {
+            capability, args, ..
+        } => {
+            if !manifest
+                .capabilities
+                .iter()
+                .any(|declared| declared.name == capability)
+            {
                 return Err(Problem::Invalid.error(format!(
-                    "tray item {} args is larger than {} bytes",
-                    item.id, MAX_TRAY_ARGS_BYTES
+                    "tray item {} calls an undeclared capability: {}",
+                    item.id, capability
+                )));
+            }
+            if let Some(args) = args {
+                if !args.is_object() {
+                    return Err(Problem::Invalid
+                        .error(format!("tray item {} args must be a JSON object", item.id)));
+                }
+                let size = serde_json::to_vec(args)
+                    .map(|bytes| bytes.len())
+                    .unwrap_or(usize::MAX);
+                if size > MAX_TRAY_ARGS_BYTES {
+                    return Err(Problem::Invalid.error(format!(
+                        "tray item {} args is larger than {} bytes",
+                        item.id, MAX_TRAY_ARGS_BYTES
+                    )));
+                }
+            }
+        }
+        TrayDelivery::Action(_) | TrayDelivery::Command(_) => {
+            if item.args.is_some() {
+                return Err(Problem::Invalid.error(format!(
+                    "tray item {} args is only valid with call",
+                    item.id
+                )));
+            }
+            if item.start.is_some() {
+                return Err(Problem::Invalid.error(format!(
+                    "tray item {} start is only valid with call",
+                    item.id
                 )));
             }
         }

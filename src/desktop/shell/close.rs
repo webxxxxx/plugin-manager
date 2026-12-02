@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use super::super::plugins::{self, DefaultAction, Delivery};
+use super::super::plugins::{self, Checked, DefaultAction, Delivery};
 use super::super::{tray, traycmd};
 use super::event::TrayEffect;
 use super::{js_string, Shell, UserEvent};
@@ -174,21 +174,29 @@ impl Shell {
             return;
         };
         tray.ensure_plugin(&plugin, &self.config);
-        if !self.tray_plugins.iter().any(|existing| existing.id == id) {
-            self.tray_plugins.push(plugin);
+        match self
+            .tray_plugins
+            .iter_mut()
+            .find(|existing| existing.id == id)
+        {
+            Some(existing) => *existing = plugin,
+            None => self.tray_plugins.push(plugin),
         }
     }
 
     pub(super) fn run_tray_item(&mut self, id: &str, index: usize) {
-        let Some(plugin) = self
+        let Some((item, dir)) = self
             .tray_plugins
             .iter()
             .find(|plugin| plugin.id == id)
-            .cloned()
+            .and_then(|plugin| {
+                plugin
+                    .items
+                    .get(index)
+                    .cloned()
+                    .map(|item| (item, plugin.dir.clone()))
+            })
         else {
-            return;
-        };
-        let Some(item) = plugin.items.get(index).cloned() else {
             return;
         };
         // A native check item toggles itself before the event reaches us; put
@@ -197,7 +205,24 @@ impl Shell {
         if let Some(tray) = &mut self.tray {
             tray.sync_checks(id);
         }
-        let selected = item.group.clone().map(|group| (group, item.id.clone()));
+        // A slow daemon must not let repeated clicks pile up workers (#459).
+        // Open and command are client-local and finish synchronously.
+        if matches!(item.delivery, Delivery::Call { .. } | Delivery::Stop) {
+            if self
+                .tray
+                .as_ref()
+                .is_some_and(|tray| tray.action_pending(id))
+            {
+                return;
+            }
+            if let Some(tray) = &mut self.tray {
+                tray.begin_action(id);
+            }
+        }
+        let selected = item.group.clone().map(|group| Checked {
+            group,
+            item: item.id.clone(),
+        });
         let effect = match &item.delivery {
             Delivery::Stop => TrayEffect::Stop,
             // A grouped call changes a mode the plugin's own page renders;
@@ -211,7 +236,7 @@ impl Shell {
                 self.tray_result(id, selected.as_ref(), TrayEffect::None, Ok(()));
             }
             Delivery::Command(line) => {
-                let result = traycmd::run(&plugin, line);
+                let result = traycmd::run(&dir, id, line);
                 self.tray_result(id, selected.as_ref(), TrayEffect::None, result);
             }
             Delivery::Call { .. } | Delivery::Stop => {
@@ -232,19 +257,19 @@ impl Shell {
     }
 
     pub(super) fn run_tray_default(&mut self, id: &str) {
-        let Some(plugin) = self
+        let Some((default, dir)) = self
             .tray_plugins
             .iter()
             .find(|plugin| plugin.id == id)
-            .cloned()
+            .map(|plugin| (plugin.default.clone(), plugin.dir.clone()))
         else {
             return;
         };
-        match plugin.default.clone() {
+        match default {
             DefaultAction::Open => self.open_from_page(id),
             DefaultAction::Item(index) => self.run_tray_item(id, index),
             DefaultAction::Command(line) => {
-                if let Err(error) = traycmd::run(&plugin, &line) {
+                if let Err(error) = traycmd::run(&dir, id, &line) {
                     self.toast(&error);
                 }
             }
@@ -258,15 +283,18 @@ impl Shell {
     pub(super) fn tray_result(
         &mut self,
         plugin: &str,
-        selected: Option<&(String, String)>,
+        selected: Option<&Checked>,
         effect: TrayEffect,
         result: Result<(), String>,
     ) -> bool {
+        if let Some(tray) = &mut self.tray {
+            tray.end_action(plugin);
+        }
         match result {
             Ok(()) => {
-                if let Some((group, item)) = selected {
+                if let Some(checked) = selected {
                     if let Some(tray) = &mut self.tray {
-                        tray.set_checked(plugin, group, item);
+                        tray.set_checked(plugin, checked);
                     }
                 }
                 match effect {
@@ -341,7 +369,12 @@ impl Shell {
             .collect();
         for (plugin, capability) in targets {
             tray.begin_state(&plugin);
-            let request = traycmd::state_request(&plugin, &capability);
+            let request = traycmd::Request::call(
+                &plugin,
+                &capability,
+                serde_json::json!({}),
+                traycmd::CALL_TIMEOUT,
+            );
             let proxy = self.proxy.clone();
             traycmd::fetch_state(control.clone(), request, move |checked| {
                 let _ = proxy.send_event(UserEvent::TrayState { plugin, checked });
@@ -350,7 +383,7 @@ impl Shell {
     }
 
     /// A plugin answered the `tray.state` read: apply it and free its slot.
-    pub(super) fn tray_state(&mut self, plugin: &str, checked: &[(String, String)]) {
+    pub(super) fn tray_state(&mut self, plugin: &str, checked: &[Checked]) {
         if let Some(tray) = &mut self.tray {
             tray.end_state(plugin);
             tray.apply_state(plugin, checked);
@@ -368,12 +401,6 @@ impl Shell {
 /// Whether nothing is left to keep the client alive.
 pub(super) fn should_exit(tray_present: bool, plugin_windows: usize, main_visible: bool) -> bool {
     !tray_present && plugin_windows == 0 && !main_visible
-}
-
-/// The page may only ask the shell to load a same-daemon plugin UI URL; it may
-/// not hand it a scheme, a host, or `..`.
-pub(super) fn valid_plugin_url(url: &str) -> bool {
-    url.starts_with("/plugin-ui/") && !url.contains("..") && !url.contains("://")
 }
 
 #[cfg(test)]

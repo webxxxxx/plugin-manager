@@ -119,6 +119,18 @@ fn schedule_delete_on_reboot(path: &Path) {
     }
 }
 
+/// Whether `path` is an image **inside** `root`. Both sides are compared
+/// case-insensitively (Windows paths may use either separator); a sibling such
+/// as `…\svcd-dev` is not inside `…\svcd`.
+#[cfg(any(windows, test))]
+fn is_under(root: &str, path: &str) -> bool {
+    let root = root.trim_end_matches(['\\', '/']).to_ascii_lowercase();
+    let path = path.to_ascii_lowercase();
+    path.len() > root.len()
+        && path.starts_with(&root)
+        && matches!(path.as_bytes().get(root.len()), Some(b'\\' | b'/'))
+}
+
 /// End what is left of this install before its files are removed (#456).
 ///
 /// `sc stop` is asynchronous and the desktop client may already have spawned a
@@ -137,7 +149,7 @@ fn terminate_install_processes(root: &Path) {
         PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
     };
 
-    let root = root.to_string_lossy().to_ascii_lowercase();
+    let root = root.to_string_lossy().into_owned();
     let me = std::process::id();
     // SAFETY: The snapshot handle is created and closed in this function; the
     // entry buffer is owned here and sized before the first call.
@@ -167,7 +179,7 @@ fn terminate_install_processes(root: &Path) {
                     let mut len = buffer.len() as u32;
                     if QueryFullProcessImageNameW(handle, 0, buffer.as_mut_ptr(), &mut len) != 0 {
                         let path = String::from_utf16_lossy(&buffer[..len as usize]);
-                        if path.to_ascii_lowercase().starts_with(&root) {
+                        if is_under(&root, &path) {
                             let _ = TerminateProcess(handle, 1);
                         }
                     }
@@ -309,6 +321,11 @@ fn self_uninstall_user(
     // what it needs done instead of reaching up into the daemon itself (§6).
     stop_daemon();
     std::thread::sleep(std::time::Duration::from_millis(500));
+    // A desktop client left running would keep `svc.exe` mapped and can spawn
+    // a user-mode daemon again; clear both before dropping the files (#456,
+    // #459).
+    #[cfg(windows)]
+    terminate_install_processes(&install_root);
     for name in std::iter::once(target_name).chain(alias_names()) {
         let path = install_root.join(name);
         if !path.exists() {
@@ -516,4 +533,23 @@ pub fn self_uninstall(args: &[String], stop_daemon: &dyn Fn()) -> i32 {
     #[cfg(windows)]
     cleanup_current_uninstaller();
     EXIT_OK
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_under;
+
+    /// #459: the uninstaller must not kill a sibling prefix (`…\svcd-dev`)
+    /// while still matching every image below its own root.
+    #[test]
+    fn an_image_inside_the_root_is_matched_but_a_sibling_prefix_is_not() {
+        assert!(is_under(r"C:\svcd", r"C:\svcd\svc.exe"));
+        assert!(is_under(r"C:\svcd\", r"C:\svcd\svc.exe"));
+        assert!(!is_under(r"C:\svcd", r"C:\svcd-dev\svc.exe"));
+        assert!(!is_under(r"C:\svcd", r"C:\svcd"));
+        assert!(is_under(r"C:\SVCD", r"c:\svcd\svc.exe"));
+        assert!(is_under("/opt/svcd", "/opt/svcd/bin/svcd"));
+        assert!(!is_under("/opt/svcd", "/opt/svcd-other/bin/svcd"));
+        assert!(!is_under("/opt/svcd", "/opt/svcd"));
+    }
 }
