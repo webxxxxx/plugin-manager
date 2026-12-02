@@ -174,8 +174,13 @@ impl Shell {
             return;
         };
         tray.ensure_plugin(&plugin, &self.config);
-        if !self.tray_plugins.iter().any(|existing| existing.id == id) {
-            self.tray_plugins.push(plugin);
+        match self
+            .tray_plugins
+            .iter_mut()
+            .find(|existing| existing.id == id)
+        {
+            Some(existing) => *existing = plugin,
+            None => self.tray_plugins.push(plugin),
         }
     }
 
@@ -196,6 +201,20 @@ impl Shell {
         // only if the action succeeds.
         if let Some(tray) = &mut self.tray {
             tray.sync_checks(id);
+        }
+        // A slow daemon must not let repeated clicks pile up workers (#459).
+        // Open and command are client-local and finish synchronously.
+        if matches!(item.delivery, Delivery::Call { .. } | Delivery::Stop) {
+            if self
+                .tray
+                .as_ref()
+                .is_some_and(|tray| tray.action_pending(id))
+            {
+                return;
+            }
+            if let Some(tray) = &mut self.tray {
+                tray.begin_action(id);
+            }
         }
         let selected = item.group.clone().map(|group| (group, item.id.clone()));
         let effect = match &item.delivery {
@@ -262,6 +281,9 @@ impl Shell {
         effect: TrayEffect,
         result: Result<(), String>,
     ) -> bool {
+        if let Some(tray) = &mut self.tray {
+            tray.end_action(plugin);
+        }
         match result {
             Ok(()) => {
                 if let Some((group, item)) = selected {

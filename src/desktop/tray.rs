@@ -66,21 +66,59 @@ struct CheckedItem {
     handle: CheckMenuItem,
 }
 
+impl PluginTray {
+    /// Push the remembered selection onto the native items.
+    fn sync(&self) {
+        for entry in &self.checks {
+            entry
+                .handle
+                .set_checked(self.selection.is_checked(&entry.group, &entry.item));
+        }
+    }
+}
+
+/// Plugins with a request in flight; a second request for the same plugin is
+/// skipped instead of piling up a worker (#450, #459).
+#[derive(Default)]
+struct Busy(HashSet<String>);
+
+impl Busy {
+    fn pending(&self, plugin: &str) -> bool {
+        self.0.contains(plugin)
+    }
+
+    fn begin(&mut self, plugin: &str) {
+        self.0.insert(plugin.to_string());
+    }
+
+    fn end(&mut self, plugin: &str) {
+        self.0.remove(plugin);
+    }
+}
+
 struct PluginTray {
     icon: TrayIcon,
     visible: bool,
     /// Which item each radio group currently has checked.
     selection: Selection,
     checks: Vec<CheckedItem>,
+    /// What the icon was built from; a reinstalled manifest with other items
+    /// must rebuild the menu instead of keeping the stale one (#459).
+    signature: String,
 }
 
 pub(crate) struct Tray {
     svcd: TrayIcon,
     plugins: HashMap<String, PluginTray>,
     visible: bool,
-    /// Plugins with a `tray.state` read in flight; the timer skips them so
-    /// refreshes cannot pile up on a slow plugin (#450).
-    state_busy: HashSet<String>,
+    /// A `tray.state` read is in flight; the timer skips the plugin (#450).
+    state_busy: Busy,
+    /// A tray action is in flight; a repeated click is ignored (#459).
+    action_busy: Busy,
+}
+
+fn signature(plugin: &TrayPlugin) -> String {
+    format!("{:?}", plugin.items)
 }
 
 impl Tray {
@@ -124,16 +162,22 @@ impl Tray {
     /// Build the icon for a plugin whose window opened after the client's
     /// startup scan, or bring it back after a tray "退出" hid it (#452).
     pub(crate) fn ensure_plugin(&mut self, plugin: &TrayPlugin, config: &Config) -> bool {
+        let current = signature(plugin);
         if let Some(existing) = self.plugins.get_mut(&plugin.id) {
-            if existing.visible {
+            if existing.signature == current {
+                if existing.visible {
+                    return false;
+                }
+                if existing.icon.set_visible(true).is_ok() {
+                    existing.visible = true;
+                    return true;
+                }
                 return false;
             }
-            if existing.icon.set_visible(true).is_ok() {
-                existing.visible = true;
-                return true;
-            }
-            return false;
         }
+        // The manifest changed (or this is the first icon): build the new menu
+        // and replace the old icon wholesale, so it never disagrees with the
+        // stored item list.
         let Some((icon, selection, checks)) = build_plugin(plugin, config) else {
             return false;
         };
@@ -144,6 +188,7 @@ impl Tray {
                 visible: true,
                 selection,
                 checks,
+                signature: current,
             },
         );
         true
@@ -165,15 +210,28 @@ impl Tray {
 
     /// Whether a `tray.state` read for this plugin is still in flight.
     pub(crate) fn state_pending(&self, plugin: &str) -> bool {
-        self.state_busy.contains(plugin)
+        self.state_busy.pending(plugin)
     }
 
     pub(crate) fn begin_state(&mut self, plugin: &str) {
-        self.state_busy.insert(plugin.to_string());
+        self.state_busy.begin(plugin);
     }
 
     pub(crate) fn end_state(&mut self, plugin: &str) {
-        self.state_busy.remove(plugin);
+        self.state_busy.end(plugin);
+    }
+
+    /// Whether a tray action for this plugin is already running (#459).
+    pub(crate) fn action_pending(&self, plugin: &str) -> bool {
+        self.action_busy.pending(plugin)
+    }
+
+    pub(crate) fn begin_action(&mut self, plugin: &str) {
+        self.action_busy.begin(plugin);
+    }
+
+    pub(crate) fn end_action(&mut self, plugin: &str) {
+        self.action_busy.end(plugin);
     }
 
     /// Push the remembered selection back onto the native items. A click is
@@ -181,13 +239,8 @@ impl Tray {
     /// client re-asserts the group's real state (and restores it when the
     /// action fails).
     pub(crate) fn sync_checks(&mut self, plugin: &str) {
-        let Some(tray) = self.plugins.get_mut(plugin) else {
-            return;
-        };
-        for checked in &tray.checks {
-            checked
-                .handle
-                .set_checked(tray.selection.is_checked(&checked.group, &checked.item));
+        if let Some(tray) = self.plugins.get(plugin) {
+            tray.sync();
         }
     }
 
@@ -211,11 +264,7 @@ impl Tray {
         if !touched {
             return;
         }
-        for entry in &tray.checks {
-            entry
-                .handle
-                .set_checked(tray.selection.is_checked(&entry.group, &entry.item));
-        }
+        tray.sync();
     }
 }
 
@@ -310,6 +359,7 @@ pub(crate) fn build(
                     visible: true,
                     selection,
                     checks,
+                    signature: signature(plugin),
                 },
             );
         }
@@ -340,7 +390,8 @@ pub(crate) fn build(
         svcd,
         plugins: icons,
         visible: true,
-        state_busy: HashSet::new(),
+        state_busy: Busy::default(),
+        action_busy: Busy::default(),
     })
 }
 

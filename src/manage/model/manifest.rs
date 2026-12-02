@@ -235,7 +235,8 @@ pub struct Tray {
     pub command: Option<String>,
     /// Double-click action. Without `items` this is a shell command line
     /// (omitted means `svc ui --plugin <id>`); with `items` it is an item id
-    /// (omitted means the `open` item, else the first item).
+    /// (omitted opens the plugin window when it has a UI, otherwise the first
+    /// item, #451).
     #[serde(default, rename = "default")]
     pub default: Option<String>,
     /// Optional capability that reports the live radio selection, as
@@ -273,8 +274,8 @@ pub struct TrayItem {
     /// (#449). Built-in `action` items cannot join a group.
     #[serde(default)]
     pub group: Option<String>,
-    /// Initial selection of this item's group. A starting hint only: the
-    /// desktop client owns the live selection, the plugin does not report it.
+    /// Initial selection of this item's group. The live selection reported by
+    /// the tray `state` capability overrides it (#449, #450).
     #[serde(default)]
     pub checked: Option<bool>,
     /// `call` only: start the service first when it is not running. Defaults
