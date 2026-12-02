@@ -155,6 +155,12 @@
   .catalog-more-error { display:flex; align-items:center; justify-content:space-between; gap:10px; color:var(--danger); font-size:12.5px; }
   .catalog-more-error button { height:28px; padding:0 10px; font-size:12px; border-radius:7px; }
   .catalog-more-note { color:var(--muted); font-size:12.5px; line-height:1.7; overflow-wrap:anywhere; }
+  /* svcd's own notes sit inside the check-update dialog (#479): the row loads
+     on click like the detail page's, and the dialog grows past the viewport
+     instead of pushing its buttons off screen. */
+  .upgrade-changelog { margin-top:12px; }
+  .upgrade-changelog .catalog-more { margin:0; }
+  .upgrade-changelog .catalog-more-body { max-height:42vh; overflow:auto; }
   .catalog-detail-close { position:absolute; top:10px; right:10px; width:36px; height:36px; padding:0; border:1px solid transparent; border-radius:8px; background:transparent; color:var(--muted); font-size:0; line-height:1; cursor:pointer; }
   .catalog-detail-close svg { display:block; width:16px; height:16px; }
   /* :not(:disabled) is not decoration: the global button:hover:not(:disabled)
@@ -2591,17 +2597,26 @@ async function openInstalledDetailNow(plugin) {
 // when the store advertises the tool behind it, so an older store never
 // renders an empty shell (#447).
 let STORE_CAPS = null;
+// The changelog tool also serves svcd's own notes once its input schema
+// carries `kind: core`; an older store only knows the plugin document.
+let STORE_CHANGELOG_KINDS = new Set();
 async function storeCapabilities() {
   if (STORE_CAPS) return STORE_CAPS;
   STORE_CAPS = new Set();
+  STORE_CHANGELOG_KINDS = new Set();
   if (!STORE) return STORE_CAPS;
   try {
     const manifest = await api('/api/v1/plugins/' + encodeURIComponent(STORE.id) + '/manifest');
     (manifest.capabilities || []).forEach(function (capability) {
       STORE_CAPS.add(capability.name);
+      if (capability.name !== 'changelog') return;
+      const properties = (capability.inputSchema && capability.inputSchema.properties) || {};
+      const kinds = (properties.kind && properties.kind.enum) || [];
+      kinds.forEach(function (kind) { STORE_CHANGELOG_KINDS.add(kind); });
     });
   } catch (error) {
     STORE_CAPS = new Set();
+    STORE_CHANGELOG_KINDS = new Set();
   }
   return STORE_CAPS;
 }
@@ -2612,10 +2627,28 @@ async function attachChangelog(container, name) {
   if (!STORE) return;
   const caps = await storeCapabilities();
   if (!caps.has('changelog') || !container.isConnected) return;
-  container.appendChild(catalogChangelog(name));
+  container.appendChild(catalogChangelog({ name: name }));
 }
 
-function catalogChangelog(name) {
+// svcd's own changelog in the check-update dialog. Same rule: a store that
+// predates `kind=core` leaves the dialog as it is, with no empty shell.
+async function attachCoreChangelog(container) {
+  if (!STORE) return;
+  const caps = await storeCapabilities();
+  if (!caps.has('changelog') || !STORE_CHANGELOG_KINDS.has('core') || !container.isConnected) return;
+  container.appendChild(catalogChangelog({
+    kind: 'core',
+    title: '更新日志',
+    sub: '来自 svcd 的发布记录'
+  }));
+}
+
+function catalogChangelog(options) {
+  // Callers used to pass the plugin id; keep that shape working while svcd's
+  // own notes pass `{kind: 'core'}`, which addresses a different document.
+  options = typeof options === 'string' ? { name: options } : (options || {});
+  const kind = options.kind === 'core' ? 'core' : 'plugin';
+  const name = options.name || '';
   const changelogSection = document.createElement('section');
   changelogSection.className = 'catalog-more catalog-changelog';
   const toggle = document.createElement('button');
@@ -2630,10 +2663,10 @@ function catalogChangelog(name) {
   words.className = 'catalog-more-text';
   const title = document.createElement('span');
   title.className = 'catalog-more-title';
-  title.textContent = '更新日志';
+  title.textContent = options.title || '更新日志';
   const sub = document.createElement('span');
   sub.className = 'catalog-more-sub';
-  sub.textContent = '来自插件商店的发布记录';
+  sub.textContent = options.sub || '来自插件商店的发布记录';
   words.append(title, sub);
   const chevron = document.createElement('span');
   chevron.className = 'catalog-more-chevron';
@@ -2674,13 +2707,15 @@ function catalogChangelog(name) {
     body.replaceChildren(status);
     ensureStoreRunning().then(function (running) {
       if (!running) throw new Error('插件商店没有运行');
-      return storeRpc('changelog', { name: name, limit: 20 });
+      return storeRpc('changelog', kind === 'core' ? { kind: 'core', limit: 20 } : { name: name, limit: 20 });
     }).then(function (reply) {
       if (!changelogSection.isConnected) return;
       const releases = (reply && (reply.releases || reply.items)) || [];
       if (!releases.length) {
         state = 'empty';
-        body.replaceChildren(note('插件商店还没有这个插件的发布记录。'));
+        body.replaceChildren(note(kind === 'core'
+          ? '还没有 svcd 的发布记录。'
+          : '插件商店还没有这个插件的发布记录。'));
         return;
       }
       state = 'ready';
@@ -5215,6 +5250,14 @@ function showUpgradeModal(data) {
       (data.newer ? '（有新版本）' : (data.latest === data.current ? '（已是最新）' : '（当前比线上新，可降级）'));
   }
   dialog.body.appendChild(status);
+  if (data.store) {
+    // The notes row loads only when expanded, exactly like the detail page's
+    // section; the dialog itself stays a version comparison.
+    const changelog = document.createElement('div');
+    changelog.className = 'upgrade-changelog';
+    dialog.body.appendChild(changelog);
+    attachCoreChangelog(changelog);
+  }
   if (data.store && data.newer) {
     const apply = button('升级并重启', '', function () {
       apply.disabled = true;
