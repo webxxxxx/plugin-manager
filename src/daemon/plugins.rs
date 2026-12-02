@@ -75,9 +75,13 @@ impl Daemon {
         signature_verified: bool,
         service: Service,
         still_running: bool,
+        was_running: bool,
         clock: &Clock,
     ) -> Result<Status, ProblemError> {
         self.host.install(service, still_running)?;
+        if was_running && !still_running {
+            self.restart_after_install(call, id, clock);
+        }
         self.bump_catalog();
         info!(
             "call={} {}",
@@ -87,6 +91,27 @@ impl Daemon {
         self.host.status_for_id(id, clock.now()).ok_or_else(|| {
             ProblemError::new(Problem::UnknownPlugin, format!("unknown plugin: {}", id))
         })
+    }
+
+    /// Put a plugin back the way the operator had it. A replace install stops
+    /// the process to swap the files, so the same plugin has to be running when
+    /// the upgrade returns: autostart (`enabled`) only covers daemon boot, and
+    /// without this the plugin stays stopped until someone starts it by hand
+    /// (#477).
+    ///
+    /// A failed start is a warning, not a failed install: the new files are
+    /// committed, and the returned status reports the plugin's real state.
+    fn restart_after_install(&mut self, call: CallId, id: &str, clock: &Clock) {
+        match self.host.start_service(id, clock) {
+            Ok(_) => info!(
+                "call={} plugin {}: started again after the upgrade",
+                call, id
+            ),
+            Err(error) => warn!(
+                "call={} plugin {}: installed, but could not start it again: {}",
+                call, id, error
+            ),
+        }
     }
 
     /// Install one package the caller staged on disk.
@@ -147,7 +172,10 @@ impl Daemon {
         // copies and refuses an upgrade the upload path accepts (#432).
         cleanup_temp_payload(&self.config.paths, Path::new(path));
 
-        if self.host.is_running(&id) && strategy == Strategy::Replace {
+        // Read before the stop: a replace install has to put a running plugin
+        // back on its feet once the files are swapped (#477).
+        let was_running = self.host.is_running(&id);
+        if was_running && strategy == Strategy::Replace {
             self.host.stop_service(&id, clock)?;
         }
         let still_running = self.host.is_running(&id);
@@ -205,6 +233,7 @@ impl Daemon {
             signature_verified,
             service,
             still_running,
+            was_running,
             clock,
         )
     }
@@ -278,7 +307,10 @@ impl Daemon {
         let host_interpreter = plugin::prepare_staged(&staged, allow_hooks)?;
         let signature_verified = staged.signature_verified;
 
-        if self.host.is_running(&id) && strategy == Strategy::Replace {
+        // Read before the stop: a replace install has to put a running plugin
+        // back on its feet once the files are swapped (#477).
+        let was_running = self.host.is_running(&id);
+        if was_running && strategy == Strategy::Replace {
             self.host.stop_service(&id, clock)?;
         }
         let still_running = self.host.is_running(&id);
@@ -306,6 +338,7 @@ impl Daemon {
             signature_verified,
             service,
             still_running,
+            was_running,
             clock,
         )
     }

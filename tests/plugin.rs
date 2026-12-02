@@ -1058,7 +1058,7 @@ fn rejects_a_plugin_id_that_belongs_to_a_core_service() {
 }
 
 #[test]
-fn running_upgrade_keeps_old_until_restart_and_replace_stops_first() {
+fn running_upgrade_keeps_old_until_restart_and_replace_restarts_it() {
     let mut sandbox = Sandbox::new();
     let key = SigningKey::from_bytes(&[12u8; 32]);
     sandbox.write_key(&key);
@@ -1113,8 +1113,40 @@ fn running_upgrade_keeps_old_until_restart_and_replace_stops_first() {
     ]);
     assert_eq!(replace.status.code(), Some(0), "{}", stderr(&replace));
     assert!(!plugin.join("1.0.0").is_dir());
-    let stopped = sandbox.run_plugin(&["status", "demo", "--json"]);
-    assert_eq!(json(&stopped)["summary"]["state"], "stopped");
+    // Replace stops the process to swap the files, and puts it back: a plugin
+    // the operator was running must still be running when the upgrade returns
+    // (#477).
+    let restarted = sandbox.wait_for_state("demo", "running", Duration::from_secs(10));
+    assert_eq!(restarted["summary"]["version"], "1.1.0", "{restarted}");
+}
+
+/// The restart after a replace install follows the process that was there, not
+/// autostart: a plugin the operator left stopped stays stopped, even though a
+/// fresh install is `enabled` (#477).
+#[test]
+fn a_stopped_plugin_stays_stopped_after_replace() {
+    let mut sandbox = Sandbox::new();
+    let key = SigningKey::from_bytes(&[13u8; 32]);
+    sandbox.write_key(&key);
+    let v1 = sandbox.write_package("demo-1.0.0.spk", &package(&key, "1.0.0"));
+    let v2 = sandbox.write_package("demo-1.1.0.spk", &package(&key, "1.1.0"));
+    sandbox.start_daemon();
+    sandbox.wait_for_daemon();
+    let install = sandbox.run_plugin(&["install", v1.to_str().expect("utf8")]);
+    assert_eq!(install.status.code(), Some(0), "{}", stderr(&install));
+    let before = sandbox.run_plugin(&["status", "demo", "--json"]);
+    assert_eq!(json(&before)["summary"]["state"], "stopped");
+
+    let replace = sandbox.run_plugin(&[
+        "install",
+        v2.to_str().expect("utf8"),
+        "--strategy",
+        "replace",
+    ]);
+    assert_eq!(replace.status.code(), Some(0), "{}", stderr(&replace));
+    std::thread::sleep(Duration::from_millis(500));
+    let after = sandbox.run_plugin(&["status", "demo", "--json"]);
+    assert_eq!(json(&after)["summary"]["state"], "stopped");
 }
 
 #[test]
