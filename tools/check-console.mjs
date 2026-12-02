@@ -1972,7 +1972,12 @@ const CHECKS = [
   {
     id: "raw-editor-drops-its-notes",
     run(page) {
-      for (const stale of ["正在直接编辑原文", "带走当前配置", "安装包”仍使用签名时的模板"]) {
+      for (const stale of [
+        "正在直接编辑原文",
+        "带走当前配置",
+        "安装包”仍使用签名时的模板",
+        "保存后需要重启插件才生效",
+      ]) {
         if (page.includes(stale)) {
           throw new Error("the raw editor still carries a note nobody asked for: " + stale);
         }
@@ -1981,19 +1986,43 @@ const CHECKS = [
       if (!body.includes("win.body.appendChild(area);")) {
         throw new Error("the raw editor lost its textarea");
       }
-      if (/exportHint/.test(body)) {
-        throw new Error("the raw editor still appends a trailing hint under the textarea");
+      if (/exportHint/.test(body) || body.includes("config-hint")) {
+        throw new Error("the raw editor still puts a hint around the textarea");
       }
       const area = cssRule(page, ".plugin-window-body.raw .config-raw") || "";
       if (!/flex:1 1 auto/.test(area)) {
         throw new Error("the textarea must take the rest of the window");
       }
-      return "the raw editor is one hint, one textarea that fills the window";
+      return "the raw editor is one textarea that fills the window";
     },
     mutate(page) {
       return page.replace(
         "  win.body.appendChild(area);",
-        "  win.body.appendChild(area);\n  const exportHint = document.createElement('p');\n  exportHint.textContent = '这里保存的是活动配置'; \n  win.body.appendChild(exportHint);",
+        "  const hint = document.createElement('p');\n  hint.className = 'config-hint';\n  hint.textContent = '保存后需要重启插件才生效'; \n  win.body.appendChild(hint);\n  win.body.appendChild(area);",
+      );
+    },
+  },
+  {
+    id: "config-saves-say-restart",
+    run(page) {
+      if (!page.includes("const CONFIG_SAVED_TOAST = '配置已保存，重启插件后生效';")) {
+        throw new Error("a saved config must tell the user it needs a restart");
+      }
+      const used = (page.match(/toast\(CONFIG_SAVED_TOAST, 'ok'\);/g) || []).length;
+      if (used !== 2) {
+        throw new Error(
+          "both save paths (form and raw) must use the one restart sentence, found " + used,
+        );
+      }
+      if (page.includes("toast('配置已保存'")) {
+        throw new Error("a save path still says the old bare sentence");
+      }
+      return "both config editors save with the same restart sentence";
+    },
+    mutate(page) {
+      return page.replace(
+        "      win.close();\n      toast(CONFIG_SAVED_TOAST, 'ok');",
+        "      win.close();\n      toast('配置已保存', 'ok');",
       );
     },
   },
