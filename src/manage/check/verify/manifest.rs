@@ -12,8 +12,20 @@ pub(crate) const MAX_ICON_BYTES: u64 = 1024 * 1024;
 pub(crate) const MAX_ICONS_TOTAL_BYTES: u64 = 2 * 1024 * 1024;
 
 pub fn parse_manifest(bytes: &[u8]) -> Result<Manifest, ProblemError> {
-    let m: Manifest =
+    let value: serde_json::Value =
         serde_json::from_slice(bytes).map_err(|error| Problem::Invalid.error(error.to_string()))?;
+    preflight(&value)?;
+    let m: Manifest = serde_json::from_value(value).map_err(|error| {
+        // A data error (unknown field, wrong shape) is also what a manifest
+        // written for a newer svcd looks like to this build; adding the hint
+        // here keeps the original serde detail first (#462).
+        let hint = if error.classify() == serde_json::error::Category::Data {
+            " — if this package was built for a newer svcd, upgrade svcd first"
+        } else {
+            ""
+        };
+        Problem::Invalid.error(format!("{error}{hint}"))
+    })?;
     check_schema(&m)?;
     check_identity(&m)?;
     if m.protocol == 0 || m.protocol > MAX_PROTOCOL {
@@ -25,6 +37,55 @@ pub fn parse_manifest(bytes: &[u8]) -> Result<Manifest, ProblemError> {
     check_version(&m.version)?;
     check_attribution(&m)?;
     Ok(m)
+}
+
+/// The compatibility contract (#462): read the fields that decide whether this
+/// daemon can understand the manifest **before** deserializing it, so a newer
+/// schema or a higher `minSvcd` reports "upgrade svcd" instead of the serde
+/// error for the first field this build cannot parse.
+fn preflight(value: &serde_json::Value) -> Result<(), ProblemError> {
+    if let Some(schema) = value.get("schema").and_then(serde_json::Value::as_u64) {
+        if schema > u64::from(MAX_SCHEMA) {
+            return Err(Problem::Invalid.error(format!(
+                "plugin manifest schema {schema} needs a newer svcd; this daemon reads schema \
+                 {MAX_SCHEMA} — upgrade svcd first"
+            )));
+        }
+    }
+    let Some(min) = value.get("minSvcd").and_then(serde_json::Value::as_str) else {
+        return Ok(());
+    };
+    if !valid_version(min) {
+        return Err(Problem::Invalid.error(format!("minSvcd is not semver: {min}")));
+    }
+    if compare_versions(min, env!("CARGO_PKG_VERSION")) > 0 {
+        return Err(Problem::Invalid.error(format!(
+            "plugin requires svcd >= {min}; this daemon is {} — upgrade svcd first",
+            env!("CARGO_PKG_VERSION")
+        )));
+    }
+    Ok(())
+}
+
+fn compare_versions(left: &str, right: &str) -> i8 {
+    for (left, right) in left.split('.').zip(right.split('.')) {
+        let (Ok(a), Ok(b)) = (left.parse::<u64>(), right.parse::<u64>()) else {
+            return 0;
+        };
+        if a != b {
+            return if a > b { 1 } else { -1 };
+        }
+    }
+    0
+}
+
+fn check_min_svcd(manifest: &Manifest) -> Result<(), ProblemError> {
+    if let Some(min) = &manifest.min_svcd {
+        if !valid_version(min) {
+            return Err(Problem::Invalid.error(format!("minSvcd is not semver: {min}")));
+        }
+    }
+    Ok(())
 }
 
 /// Attribution fields the store displays. They are optional, but a present
@@ -165,6 +226,7 @@ fn check_version(value: &str) -> Result<(), ProblemError> {
 /// this before writing so authoring mistakes fail early.
 pub fn validate_manifest(manifest: &Manifest) -> Result<(), ProblemError> {
     check_schema(manifest)?;
+    check_min_svcd(manifest)?;
     check_attribution(manifest)?;
     let ready = check_ready(manifest)?;
     check_capabilities_with_exec(manifest)?;
@@ -638,6 +700,39 @@ mod tests {
             .expect("object")
             .extend(extra.as_object().expect("object").clone());
         parse_manifest(&serde_json::to_vec(&manifest).expect("json"))
+    }
+
+    /// #462: a plugin written for a newer host says so in the manifest; the
+    /// preflight must answer with the upgrade instruction, not a serde error.
+    #[test]
+    fn a_plugin_may_require_a_newer_host() {
+        let error = manifest_with(json!({"minSvcd": "99.0.0"})).expect_err("newer host");
+        assert!(error.to_string().contains("upgrade svcd first"), "{error}");
+
+        let parsed = manifest_with(json!({"minSvcd": "0.0.1"})).expect("older requirement");
+        assert_eq!(parsed.min_svcd.as_deref(), Some("0.0.1"));
+
+        let parsed =
+            manifest_with(json!({"minSvcd": env!("CARGO_PKG_VERSION")})).expect("current host");
+        assert_eq!(parsed.min_svcd.as_deref(), Some(env!("CARGO_PKG_VERSION")));
+
+        let error = manifest_with(json!({"minSvcd": "1.2"})).expect_err("bad format");
+        assert!(error.to_string().contains("not semver"), "{error}");
+    }
+
+    /// A schema bump or an unknown manifest key means the package was written
+    /// for a newer svcd; both paths must point at the host upgrade.
+    #[test]
+    fn a_newer_schema_and_an_unknown_field_tell_the_user_to_upgrade() {
+        let error = manifest_with(json!({"schema": 2})).expect_err("newer schema");
+        assert!(error.to_string().contains("upgrade svcd first"), "{error}");
+
+        let error = manifest_with(json!({
+            "tray": {"name": "x", "command": "y", "future": 1}
+        }))
+        .expect_err("unknown tray field");
+        assert!(error.to_string().contains("unknown field"), "{error}");
+        assert!(error.to_string().contains("upgrade svcd first"), "{error}");
     }
 
     #[test]

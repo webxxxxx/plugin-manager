@@ -84,6 +84,10 @@ _Avoid_: 管理后台、商店页（商店是插件页，不是控制台）
 这台机器上已安装的插件及其运行状态；唯一来源是 `GET /api/v1/services`，由控制台呈现。商店行上的「已安装 / 可升级」是它的派生显示，不是第二份 inventory。见 [ADR-0037](docs/adr/0037-console-store-seam.md)。
 _Avoid_: 插件列表（列表是渲染结果）、本地缓存（缓存不是事实源）
 
+**minSvcd**:
+清单声明的宿主最低版本（`x.y.z`）。用到新版 svcd 才有的清单特征（如 `tray.items`）时必须把它提到引入该特征的版本；宿主在解析清单前检查，版本不够会报 “upgrade svcd first”，而不是裸的 `unknown field`。见 [ADR-0042](docs/adr/0042-plugin-declares-a-minimum-host.md)。
+_Avoid_: 兼容版本、requires
+
 **托盘菜单（Tray menu）**:
 桌面客户端的托盘图标：svcd 自己的右键菜单固定「打开」「退出」；每个配置 manifest `tray` 的插件有自己的托盘图标，菜单是一组**一级菜单项**。每项恰好一种投递：`call`（能力调用，经控制通道以 `tools/call` 送进运行中的插件进程；服务没跑时默认先 `tools/call "<id>.start"`）、`action`（客户端内置的 `open` / `stop`）、`command`（旧的 shell 行，逃生口）。同 `group` 的项是单选组，客户端记住每组最后一次**成功**的选择，重开菜单保持选中；`checked` 只是初始提示。声明 `tray.state` 时，客户端还会读插件回报的 `{"checked": {"<group>": "<item>"}}`（启动、动作成功后、每 30 秒）覆盖本地记忆，读不到就保持原样；插件页改完状态可以发一条 `{"type":"tray.state"}` IPC 让宿主立刻刷新，不必等轮询。`default` 指定双击执行的项；没有 `default` 时，有 `ui` 的插件双击打开主界面，没有 `ui` 则执行第一项；没有 `items` 的旧条目仍是单条 `command` + `default` shell 行。客户端启动时只建自己那条快捷方式对应的托盘：`svc ui` 无插件托盘，`--plugin <id>` 只建该插件；其它插件窗口打开时按需补建。见 [ADR-0040](docs/adr/0040-tray-items-are-capability-calls.md)。
 _Avoid_: 插件自建托盘、系统通知区 API
