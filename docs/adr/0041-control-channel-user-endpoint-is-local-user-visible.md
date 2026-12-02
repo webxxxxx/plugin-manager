@@ -37,3 +37,7 @@ Accepted（2026-12-02），落地 #455；修订 ADR-0017 的访问模型。
 ## 修订（2026-12-02, #458）
 
 - Linux：systemd 安装写 `/etc/polkit-1/rules.d/60-svcd.rules`，只对**本机活动会话**（`subject.local && subject.active`）放行 `svcd.service` 的 `start` / `stop` / `restart`；远程会话仍要管理员。卸载删除这条规则。对应 Windows 服务 SD 里的 `RPWP;;;IU`。
+
+## 修订（2026-12-02, #460）
+
+控制端点的 DACL 由**安装模式**决定，不再看 config 是否在 `%ProgramData%\svcd` 下：user mode（`user_mode()` 为真）→ private；system mode → User 用 shared、Admin 用 admin-only。自定义 prefix 的系统安装（例如 `d:\svcd\config`）以前会落到 private，`Users` ACE 永远不生效；现在与默认 prefix 一致。
