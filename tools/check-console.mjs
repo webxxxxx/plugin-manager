@@ -1928,8 +1928,10 @@ const CHECKS = [
         throw new Error("the add field's icon is not on the rows' icon column");
       }
       const input = cssRule(page, ".root-editor .root-add input[type=text]") || "";
-      if (!/padding-left:38px/.test(input)) {
-        throw new Error("the add field's text would run under its icon");
+      if (!/padding-left:47px/.test(input)) {
+        throw new Error(
+          "the add field's text must start where the rows' paths start (1px border + 47px)",
+        );
       }
       return "the add field is always the last row, with its icon on the rows' icon column";
     },
