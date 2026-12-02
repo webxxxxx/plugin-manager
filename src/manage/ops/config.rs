@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use crate::kernel::failure::{Problem, ProblemError};
 use crate::kernel::layout::plugin_dir;
 use crate::manage as package;
+use crate::manage::model::config_schema::{self, ConfigSchema};
 use crate::manage::model::layout::current_version;
 use crate::manage::ops::scan::read_manifest;
 use crate::platform::paths::Paths;
@@ -64,7 +65,7 @@ pub fn config_check(paths: &Paths, id: &str, candidate: &Path) -> Result<(), Pro
     };
     let version_dir = plugin_dir(paths, id).join(&version);
     let manifest = read_manifest(&version_dir)?;
-    let Some(check) = manifest.config_check else {
+    let Some(check) = manifest.config_check.as_ref() else {
         return Ok(());
     };
     crate::kernel::layout::check_path(&check.path)?;
@@ -108,9 +109,12 @@ pub fn config_check(paths: &Paths, id: &str, candidate: &Path) -> Result<(), Pro
                     use std::io::Read;
                     let _ = handle.read_to_string(&mut stderr);
                 }
-                return Err(
-                    Problem::Conflict.error(super::config_report::explain(&stderr, candidate))
-                );
+                let schema = schema_for(&version_dir, &manifest);
+                return Err(Problem::Conflict.error(super::config_report::explain(
+                    &stderr,
+                    candidate,
+                    schema.as_ref(),
+                )));
             }
             Ok(None) => {}
             Err(error) => return Err(Problem::Conflict.error(format!("configCheck: {}", error))),
@@ -122,6 +126,15 @@ pub fn config_check(paths: &Paths, id: &str, candidate: &Path) -> Result<(), Pro
         }
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+/// The package own configSchema, when it ships one. Only used to put human
+/// labels on a refusal: a schema that does not parse must never turn a config
+/// write into a different failure, so every error means "no labels".
+fn schema_for(version_dir: &Path, manifest: &package::Manifest) -> Option<ConfigSchema> {
+    let path = config_schema::schema_path(manifest, |file| version_dir.join(file).is_file())?;
+    let bytes = fs::read(version_dir.join(&path)).ok()?;
+    config_schema::parse_schema(&bytes).ok()
 }
 
 pub fn replace_config(
