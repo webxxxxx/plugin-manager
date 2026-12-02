@@ -129,7 +129,7 @@ pub(crate) fn run(
         }
     };
     let close_action = config.settings.close_action.unwrap_or(CloseAction::Tray);
-    let tray_plugins = plugins::tray_plugins(&config);
+    let tray_plugins = plugins::startup_plugins(&config, plugin.as_deref());
     let mut tray = tray::build(proxy.clone(), &tray_plugins, &config);
     let started_with_plugin = plugin.is_some();
     if started_with_plugin {
