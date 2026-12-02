@@ -15,7 +15,7 @@ use tao::event_loop::EventLoopProxy;
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{TrayIcon, TrayIconEvent};
 
-use super::plugins::{Delivery, Selection, TrayPlugin};
+use super::plugins::{Checked, Delivery, Selection, TrayPlugin};
 use super::shell::UserEvent;
 use crate::platform::config::Config;
 
@@ -196,14 +196,14 @@ impl Tray {
 
     /// Select `item` in its radio group: its siblings are unchecked, so exactly
     /// one item of the group stays checked (#449).
-    pub(crate) fn set_checked(&mut self, plugin: &str, group: &str, item: &str) {
+    pub(crate) fn set_checked(&mut self, plugin: &str, checked: &Checked) {
         let Some(tray) = self.plugins.get_mut(plugin) else {
             return;
         };
-        tray.selection.select(group, item);
-        for checked in &tray.checks {
-            if checked.group == group {
-                checked.handle.set_checked(checked.item == item);
+        tray.selection.select(&checked.group, &checked.item);
+        for entry in &tray.checks {
+            if entry.group == checked.group {
+                entry.handle.set_checked(entry.item == checked.item);
             }
         }
     }
@@ -246,18 +246,18 @@ impl Tray {
 
     /// Apply a plugin-reported selection (#450): only groups and items that
     /// exist in this menu are taken, and every other group keeps its state.
-    pub(crate) fn apply_state(&mut self, plugin: &str, checked: &[(String, String)]) {
+    pub(crate) fn apply_state(&mut self, plugin: &str, checked: &[Checked]) {
         let Some(tray) = self.plugins.get_mut(plugin) else {
             return;
         };
         let mut touched = false;
-        for (group, item) in checked {
+        for checked in checked {
             if tray
                 .checks
                 .iter()
-                .any(|entry| &entry.group == group && &entry.item == item)
+                .any(|entry| entry.group == checked.group && entry.item == checked.item)
             {
-                tray.selection.select(group, item);
+                tray.selection.select(&checked.group, &checked.item);
                 touched = true;
             }
         }
@@ -417,5 +417,20 @@ mod tests {
         assert_eq!(Action::from_menu_id("plugin-menu:meow"), None);
         assert_eq!(Action::from_menu_id("plugin-menu:meow:x"), None);
         assert_eq!(Action::from_menu_id("plugin-menu::0"), None);
+    }
+}
+
+#[cfg(test)]
+mod busy_tests {
+    use super::Busy;
+
+    #[test]
+    fn a_second_request_is_skipped_while_one_is_in_flight() {
+        let mut busy = Busy::default();
+        assert!(!busy.pending("meow"));
+        busy.begin("meow");
+        assert!(busy.pending("meow"));
+        busy.end("meow");
+        assert!(!busy.pending("meow"));
     }
 }

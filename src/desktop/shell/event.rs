@@ -7,6 +7,7 @@
 use crate::desktop::base::Base;
 use crate::desktop::instance::Request as InstanceRequest;
 use crate::desktop::ipc::Ipc;
+use crate::desktop::plugins::Checked;
 use crate::desktop::tray;
 
 /// What a completed tray action does beyond reporting success.
@@ -34,14 +35,14 @@ pub(crate) enum UserEvent {
     /// next (#449, #452).
     TrayResult {
         plugin: String,
-        selected: Option<(String, String)>,
+        selected: Option<Checked>,
         effect: TrayEffect,
         result: Result<(), String>,
     },
     /// One plugin's reported tray selection (#450).
     TrayState {
         plugin: String,
-        checked: Vec<(String, String)>,
+        checked: Vec<Checked>,
     },
     /// A plugin page changed state the tray mirrors: refresh that plugin's
     /// `tray.state` now (#453).

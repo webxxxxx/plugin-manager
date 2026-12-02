@@ -284,6 +284,36 @@ pub struct TrayItem {
     pub start: Option<bool>,
 }
 
+/// Which single delivery an item declares (#449). Install-time validation and
+/// the desktop projection both read it through [`TrayItem::delivery`], so the
+/// two cannot drift on what "exactly one of call, action or command" means.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TrayDelivery<'a> {
+    Call {
+        capability: &'a str,
+        args: Option<&'a serde_json::Value>,
+        start: bool,
+    },
+    Action(TrayAction),
+    Command(&'a str),
+}
+
+impl TrayItem {
+    /// The item's one delivery, or `None` when it declares zero or several.
+    pub(crate) fn delivery(&self) -> Option<TrayDelivery<'_>> {
+        match (self.call.as_deref(), self.action, self.command.as_deref()) {
+            (Some(capability), None, None) => Some(TrayDelivery::Call {
+                capability,
+                args: self.args.as_ref(),
+                start: self.start.unwrap_or(true),
+            }),
+            (None, Some(action), None) => Some(TrayDelivery::Action(action)),
+            (None, None, Some(command)) => Some(TrayDelivery::Command(command)),
+            _ => None,
+        }
+    }
+}
+
 /// The built-in tray verbs the desktop client implements itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -372,4 +402,48 @@ pub struct SignatureInfo {
 pub struct Inspection {
     pub package: Package,
     pub signature: SignatureInfo,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item(call: Option<&str>, action: Option<TrayAction>, command: Option<&str>) -> TrayItem {
+        TrayItem {
+            id: "a".into(),
+            label: "A".into(),
+            call: call.map(str::to_string),
+            args: None,
+            action,
+            command: command.map(str::to_string),
+            group: None,
+            checked: None,
+            start: None,
+        }
+    }
+
+    /// #459: install-time validation and the desktop projection read the same
+    /// predicate, so `None` means "zero or several deliveries" for both.
+    #[test]
+    fn an_item_has_exactly_one_delivery() {
+        assert!(matches!(
+            item(Some("mode"), None, None).delivery(),
+            Some(TrayDelivery::Call { start: true, .. })
+        ));
+        assert!(matches!(
+            item(None, Some(TrayAction::Stop), None).delivery(),
+            Some(TrayDelivery::Action(TrayAction::Stop))
+        ));
+        assert!(matches!(
+            item(None, None, Some("svc ui")).delivery(),
+            Some(TrayDelivery::Command("svc ui"))
+        ));
+        assert!(item(None, None, None).delivery().is_none());
+        assert!(item(Some("mode"), Some(TrayAction::Stop), None)
+            .delivery()
+            .is_none());
+        assert!(item(Some("mode"), None, Some("svc ui"))
+            .delivery()
+            .is_none());
+    }
 }

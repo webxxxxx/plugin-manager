@@ -11,7 +11,7 @@
 
 use std::path::PathBuf;
 
-use crate::manage::model::manifest::{Tray, TrayAction};
+use crate::manage::model::manifest::{Tray, TrayAction, TrayDelivery};
 use crate::platform::config::Config;
 use crate::platform::locations;
 
@@ -42,6 +42,13 @@ pub(crate) struct Item {
     pub group: Option<String>,
     /// The manifest's initial pick for the group.
     pub checked: bool,
+}
+
+/// One group/item pair: a radio selection or a reported `tray.state` entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Checked {
+    pub group: String,
+    pub item: String,
 }
 
 /// The radio-group selection the desktop client keeps for one plugin: the last
@@ -158,16 +165,19 @@ fn menu(tray: &Tray, id: &str, has_ui: bool) -> Option<(Vec<Item>, DefaultAction
     }
     let mut items = Vec::with_capacity(tray.items.len());
     for item in &tray.items {
-        let delivery = match (&item.call, item.action, &item.command) {
-            (Some(capability), None, None) => Delivery::Call {
-                capability: capability.clone(),
-                args: item.args.clone().unwrap_or_else(|| serde_json::json!({})),
-                start: item.start.unwrap_or(true),
+        let delivery = match item.delivery()? {
+            TrayDelivery::Call {
+                capability,
+                args,
+                start,
+            } => Delivery::Call {
+                capability: capability.to_string(),
+                args: args.cloned().unwrap_or_else(|| serde_json::json!({})),
+                start,
             },
-            (None, Some(TrayAction::Open), None) => Delivery::Open,
-            (None, Some(TrayAction::Stop), None) => Delivery::Stop,
-            (None, None, Some(line)) => Delivery::Command(line.clone()),
-            _ => return None,
+            TrayDelivery::Action(TrayAction::Open) => Delivery::Open,
+            TrayDelivery::Action(TrayAction::Stop) => Delivery::Stop,
+            TrayDelivery::Command(line) => Delivery::Command(line.to_string()),
         };
         items.push(Item {
             id: item.id.clone(),

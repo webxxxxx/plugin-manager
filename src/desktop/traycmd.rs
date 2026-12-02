@@ -11,13 +11,13 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-use super::plugins::{Delivery, TrayPlugin};
+use super::plugins::{Checked, Delivery};
 use crate::wire::control::channel;
 
 /// The longest a click waits for a stopped plugin to start, and for one
 /// capability call to answer.
 const START_TIMEOUT: Duration = Duration::from_secs(45);
-const CALL_TIMEOUT: Duration = Duration::from_secs(30);
+pub(crate) const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// One daemon request a tray item needs, in order.
 pub(crate) struct Request {
@@ -29,12 +29,27 @@ pub(crate) struct Request {
     pub(crate) timeout: Duration,
 }
 
-pub(crate) fn run(plugin: &TrayPlugin, line: &str) -> Result<(), String> {
+impl Request {
+    /// One `tools/call` for `<plugin>.<capability>`.
+    pub(crate) fn call(plugin: &str, capability: &str, args: Value, timeout: Duration) -> Request {
+        Request {
+            method: "tools/call",
+            label: format!("{plugin}.{capability}"),
+            params: json!({
+                "name": format!("{plugin}.{capability}"),
+                "arguments": args,
+            }),
+            timeout,
+        }
+    }
+}
+
+pub(crate) fn run(dir: &std::path::Path, id: &str, line: &str) -> Result<(), String> {
     let mut command = shell_command(line);
     command
-        .current_dir(&plugin.dir)
-        .env("SVCD_PLUGIN_ID", &plugin.id)
-        .env("SVCD_PLUGIN_DIR", &plugin.dir)
+        .current_dir(dir)
+        .env("SVCD_PLUGIN_ID", id)
+        .env("SVCD_PLUGIN_DIR", dir)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -74,22 +89,14 @@ pub(crate) fn plan(plugin: &str, delivery: &Delivery) -> Vec<Request> {
         } => {
             let mut requests = Vec::with_capacity(2);
             if *start {
-                requests.push(Request {
-                    method: "tools/call",
-                    label: format!("{plugin}.start"),
-                    params: json!({"name": format!("{plugin}.start"), "arguments": {}}),
-                    timeout: START_TIMEOUT,
-                });
+                requests.push(Request::call(plugin, "start", json!({}), START_TIMEOUT));
             }
-            requests.push(Request {
-                method: "tools/call",
-                label: format!("{plugin}.{capability}"),
-                params: json!({
-                    "name": format!("{plugin}.{capability}"),
-                    "arguments": args,
-                }),
-                timeout: CALL_TIMEOUT,
-            });
+            requests.push(Request::call(
+                plugin,
+                capability,
+                args.clone(),
+                CALL_TIMEOUT,
+            ));
             requests
         }
         Delivery::Stop => vec![Request {
@@ -109,26 +116,31 @@ where
     F: FnOnce(Result<(), String>) + Send + 'static,
 {
     std::thread::spawn(move || {
-        let result = run_plan(requests, |request| {
-            let deadline = Instant::now() + request.timeout;
-            let response = channel::request_within(
-                &control,
-                request.method,
-                request.params.clone(),
-                deadline,
-                || false,
-            )
-            .map_err(|error| error.to_string())?;
-            if let Some(error) = response.error {
-                return Err(error.message);
-            }
-            if let Some(message) = tool_error(&response.result) {
-                return Err(message);
-            }
-            Ok(())
-        });
+        let result = run_plan(requests, |request| call(&control, request).map(|_| ()));
         done(result);
     });
+}
+
+/// One daemon request with the error handling every tray path shares: channel
+/// failure, JSON-RPC error, and an MCP `isError` answer are all `Err`.
+fn call(control: &std::path::Path, request: &Request) -> Result<Value, String> {
+    let deadline = Instant::now() + request.timeout;
+    let response = channel::request_within(
+        control,
+        request.method,
+        request.params.clone(),
+        deadline,
+        || false,
+    )
+    .map_err(|error| error.to_string())?;
+    if let Some(error) = response.error {
+        return Err(error.message);
+    }
+    let result = response.result.unwrap_or(Value::Null);
+    if let Some(message) = tool_error(&result) {
+        return Err(message);
+    }
+    Ok(result)
 }
 
 /// Send the requests in order and stop at the first failure, prefixing the
@@ -145,62 +157,38 @@ where
     Ok(())
 }
 
-/// One read of a plugin's reported tray selection (#450).
-pub(crate) fn state_request(plugin: &str, capability: &str) -> Request {
-    Request {
-        method: "tools/call",
-        label: format!("{plugin}.{capability}"),
-        params: json!({
-            "name": format!("{plugin}.{capability}"),
-            "arguments": {},
-        }),
-        timeout: CALL_TIMEOUT,
-    }
-}
-
 /// Read the selection off the event loop; an unreachable daemon, a stopped
 /// plugin or a malformed answer all yield an empty list and change nothing.
 pub(crate) fn fetch_state<F>(control: PathBuf, request: Request, done: F)
 where
-    F: FnOnce(Vec<(String, String)>) + Send + 'static,
+    F: FnOnce(Vec<Checked>) + Send + 'static,
 {
     std::thread::spawn(move || {
         done(read_state(&control, &request));
     });
 }
 
-fn read_state(control: &std::path::Path, request: &Request) -> Vec<(String, String)> {
-    let deadline = Instant::now() + request.timeout;
-    let Ok(response) = channel::request_within(
-        control,
-        request.method,
-        request.params.clone(),
-        deadline,
-        || false,
-    ) else {
+fn read_state(control: &std::path::Path, request: &Request) -> Vec<Checked> {
+    let Ok(result) = call(control, request) else {
         return Vec::new();
     };
-    if response.error.is_some() {
-        return Vec::new();
-    }
-    let Some(result) = response.result else {
-        return Vec::new();
-    };
-    if result.get("isError").and_then(Value::as_bool) == Some(true) {
-        return Vec::new();
-    }
     decode_checked(&result)
 }
 
 /// `{"checked": {"<group>": "<item>"}}`, either as the raw result, under
 /// `structuredContent`, or as JSON text in the MCP tool result.
-fn decode_checked(result: &Value) -> Vec<(String, String)> {
+fn decode_checked(result: &Value) -> Vec<Checked> {
     let Some(checked) = checked_object(result) else {
         return Vec::new();
     };
     checked
         .into_iter()
-        .filter_map(|(group, item)| item.as_str().map(|item| (group, item.to_string())))
+        .filter_map(|(group, item)| {
+            item.as_str().map(|item| Checked {
+                group,
+                item: item.to_string(),
+            })
+        })
         .collect()
 }
 
@@ -227,8 +215,7 @@ fn checked_object(result: &Value) -> Option<serde_json::Map<String, Value>> {
 
 /// A capability that answered with an MCP tool error (`isError`) is a failed
 /// click even though the JSON-RPC envelope was fine.
-fn tool_error(result: &Option<Value>) -> Option<String> {
-    let result = result.as_ref()?;
+fn tool_error(result: &Value) -> Option<String> {
     if result.get("isError").and_then(Value::as_bool) != Some(true) {
         return None;
     }
@@ -264,19 +251,12 @@ mod tests {
     use std::path::PathBuf;
 
     #[test]
-    fn a_tray_command_keeps_the_plugin_identity_and_directory() {
-        let plugin = TrayPlugin {
-            id: "demo".into(),
-            name: "Demo".into(),
-            items: Vec::new(),
-            default: crate::desktop::plugins::DefaultAction::Command("echo hi".into()),
-            state: None,
-            dir: PathBuf::from("D:/plugins/demo/1.0.0"),
-        };
+    fn a_tray_command_runs_in_the_plugin_directory() {
         // Build only; running a shell in a unit test would leave a process.
+        let dir = PathBuf::from("D:/plugins/demo/1.0.0");
         let mut command = shell_command("echo hi");
-        command.current_dir(&plugin.dir);
-        assert_eq!(command.get_current_dir(), Some(plugin.dir.as_path()));
+        command.current_dir(&dir);
+        assert_eq!(command.get_current_dir(), Some(dir.as_path()));
     }
 
     #[test]
@@ -330,19 +310,19 @@ mod tests {
     #[test]
     fn a_tool_error_is_a_failed_click() {
         assert_eq!(
-            tool_error(&Some(json!({
+            tool_error(&json!({
                 "isError": true,
                 "content": [{"type": "text", "text": "unknown capability nope"}]
-            }))),
+            })),
             Some("unknown capability nope".to_string())
         );
-        assert_eq!(tool_error(&Some(json!({"isError": false}))), None);
-        assert_eq!(tool_error(&None), None);
+        assert_eq!(tool_error(&json!({"isError": false})), None);
+        assert_eq!(tool_error(&json!({})), None);
     }
 
     #[test]
-    fn a_state_request_asks_for_the_capability_with_empty_arguments() {
-        let request = state_request("wireguard", "tray_state");
+    fn a_call_request_names_the_capability_and_keeps_its_arguments() {
+        let request = Request::call("wireguard", "tray_state", json!({}), CALL_TIMEOUT);
         assert_eq!(request.method, "tools/call");
         assert_eq!(request.params["name"], "wireguard.tray_state");
         assert_eq!(request.params["arguments"], json!({}));
@@ -351,7 +331,10 @@ mod tests {
 
     #[test]
     fn a_state_answer_decodes_from_every_supported_shape() {
-        let pairs = vec![("mode".to_string(), "tun".to_string())];
+        let pairs = vec![Checked {
+            group: "mode".to_string(),
+            item: "tun".to_string(),
+        }];
         for answer in [
             json!({"checked": {"mode": "tun"}}),
             json!({"structuredContent": {"checked": {"mode": "tun"}}}),

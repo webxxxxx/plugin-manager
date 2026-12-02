@@ -12,9 +12,6 @@ mod scm;
 
 pub(crate) use scm::{scm_install, scm_uninstall, SCM_NAME};
 
-#[cfg(test)]
-pub(crate) use scm::SCM_GROUP;
-
 pub(crate) const EXIT_OK: i32 = 0;
 
 pub(crate) const EXIT_ERROR: i32 = 1;

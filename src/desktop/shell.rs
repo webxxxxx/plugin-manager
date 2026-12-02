@@ -38,7 +38,7 @@ mod boot;
 mod close;
 mod event;
 
-use self::close::{should_exit, valid_plugin_url};
+use self::close::should_exit;
 
 /// How long `--plugin <id>` may wait for the console page before the fallback
 /// page is shown with whatever discovery can report. A WebView that never
@@ -687,9 +687,11 @@ impl Shell {
     }
 }
 
-/// Without a tray, the client exits only when no window (list or plugin) can
-/// bring it back. A visible list window keeps the process alive while plugin
-/// windows close; a hidden list window does not.
+/// The page may only ask the shell to load a same-daemon plugin UI URL; it may
+/// not hand it a scheme, a host, or `..`.
+fn valid_plugin_url(url: &str) -> bool {
+    url.starts_with("/plugin-ui/") && !url.contains("..") && !url.contains("://")
+}
 
 fn js_string(value: &str) -> String {
     serde_json::to_string(value).unwrap_or_else(|_| "\"\"".into())
