@@ -70,9 +70,10 @@ unsafe impl Send for Acl {}
 unsafe impl Sync for Acl {}
 
 impl Acl {
-    /// System mode, user endpoint: SYSTEM / Administrators full, every local
-    /// user read and write, and the `svcd` group kept for older deployments
-    /// (#455). The Admin endpoint stays [`admin_only`].
+    /// System mode, control endpoints: SYSTEM / Administrators full, every
+    /// local user read and write, and the `svcd` group kept for older
+    /// deployments (#455, ADR-0043). Both endpoints share this DACL now; the
+    /// tier split is dispatch, not authorization.
     pub(crate) fn shared(inherit: bool) -> io::Result<Self> {
         Self::build(
             &[
@@ -84,17 +85,6 @@ impl Acl {
             inherit,
         )
         .map_err(missing_group)
-    }
-
-    /// System mode, admin endpoint: SYSTEM / Administrators only.
-    pub(crate) fn admin_only(inherit: bool) -> io::Result<Self> {
-        Self::build(
-            &[
-                (Trustee::Name("SYSTEM"), FULL),
-                (Trustee::Name("Administrators"), FULL),
-            ],
-            inherit,
-        )
     }
 
     /// System mode, machine-wide directories: SYSTEM / Administrators full,
@@ -361,8 +351,8 @@ mod tests {
     }
 
     #[test]
-    fn the_admin_acl_needs_no_group_lookup() {
-        let acl = Acl::admin_only(false).expect("admin acl");
+    fn the_shared_acl_needs_no_group_lookup() {
+        let acl = Acl::shared(false).expect("shared acl");
         let attributes = acl.attributes();
         assert!(!attributes.lpSecurityDescriptor.is_null());
         assert_eq!(

@@ -41,3 +41,8 @@ Accepted（2026-12-02），落地 #455；修订 ADR-0017 的访问模型。
 ## 修订（2026-12-02, #460）
 
 控制端点的 DACL 由**安装模式**决定，不再看 config 是否在 `%ProgramData%\svcd` 下：user mode（`user_mode()` 为真）→ private；system mode → User 用 shared、Admin 用 admin-only。自定义 prefix 的系统安装（例如 `d:\svcd\config`）以前会落到 private，`Users` ACE 永远不生效；现在与默认 prefix 一致。
+
+## 修订（2026-12-02, #464）
+
+- **Admin 端点也对本地用户开放**：原文写「Admin 档只接受 Admin 端点，管理员之外仍不可用」。实际上这没有阻止任何本地能力——回环 HTTP（ADR-0010）与 `/mcp`（#463）早就把同样的管理权限给了同一个本地用户，只是控制通道还在按要求提权，造成「换个传输方式少 12 条工具」。现在两个控制端点用同一个 DACL / socket 模式（Windows `Acl::shared`，Unix `0666`），端点的作用收窄为分派。见 [ADR-0043](0043-local-authority-is-not-split-by-endpoint.md)。
+- 原文的代价清单因此更新：本地用户能做的事从「查询、启停、能力调用」扩展到「安装、卸载、配置写、导出」——在 system 安装下等于以 daemon 的身份执行代码。这条代价在 ADR-0043 的 Consequences 里写全，并作为产品决定而非实现缺陷记录。

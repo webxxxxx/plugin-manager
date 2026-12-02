@@ -90,13 +90,11 @@ impl Endpoint {
         }
     }
 
-    /// 0666 lets every local user drive lifecycle; the admin endpoint stays
-    /// root-only at 0600.
+    /// 0666 on both endpoints: local authority is not split by endpoint
+    /// (ADR-0043), so the socket a client picks cannot change which methods it
+    /// may run. The daemon still refuses an admin method on the user endpoint.
     fn mode(self) -> u32 {
-        match self {
-            Endpoint::User => 0o666,
-            Endpoint::Admin => 0o600,
-        }
+        0o666
     }
 }
 
@@ -203,14 +201,14 @@ mod tests {
         directory
     }
 
-    /// The socket mode is the authorization: local users drive the user
-    /// endpoint, only root opens the admin one.
+    /// Both endpoints are local-user visible: the mode is the same, so a client
+    /// cannot gain or lose methods by choosing a socket (ADR-0043).
     #[test]
-    fn each_endpoint_gets_its_own_mode() {
+    fn both_endpoints_get_the_same_mode() {
         let config = config_dir("socket");
         let user = Platform::bind(&config, Endpoint::User).expect("bind user");
         let admin = Platform::bind(&config, Endpoint::Admin).expect("bind admin");
-        for (name, expected) in [("svcd.sock", 0o666), ("svcd-admin.sock", 0o600)] {
+        for (name, expected) in [("svcd.sock", 0o666), ("svcd-admin.sock", 0o666)] {
             let path = config.join(name);
             let mode = fs::metadata(&path).expect("metadata").permissions().mode() & 0o777;
             assert_eq!(mode, expected, "{name} mode: {mode:o}");

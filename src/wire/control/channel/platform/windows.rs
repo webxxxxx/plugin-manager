@@ -87,20 +87,22 @@ impl Listener {
 
 /// Which DACL a newly bound endpoint gets. The install mode decides, not the
 /// config path: a system install may live outside `%ProgramData%` (#460).
+///
+/// Both endpoints share one DACL: local authority is not split by endpoint
+/// (ADR-0043). The endpoint a request travels on still decides dispatch and the
+/// daemon still refuses an admin method on the user endpoint, but who may
+/// connect is the same local-user rule everywhere.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AclKind {
     Private,
     Shared,
-    AdminOnly,
 }
 
-fn acl_kind(user_mode: bool, endpoint: Endpoint) -> AclKind {
+fn acl_kind(user_mode: bool, _endpoint: Endpoint) -> AclKind {
     if user_mode {
-        return AclKind::Private;
-    }
-    match endpoint {
-        Endpoint::User => AclKind::Shared,
-        Endpoint::Admin => AclKind::AdminOnly,
+        AclKind::Private
+    } else {
+        AclKind::Shared
     }
 }
 
@@ -108,7 +110,6 @@ fn endpoint_acl(endpoint: Endpoint) -> io::Result<Acl> {
     match acl_kind(crate::platform::paths::user_mode(), endpoint) {
         AclKind::Private => Acl::private(false),
         AclKind::Shared => Acl::shared(false),
-        AclKind::AdminOnly => Acl::admin_only(false),
     }
 }
 
@@ -417,10 +418,11 @@ mod tests {
 
     #[test]
     fn the_install_mode_decides_the_acl_not_the_config_path() {
-        // A system install with a custom prefix (`d:\svcd\config`) must still
-        // share the user endpoint; only a user-mode daemon is private (#460).
+        // A system install with a custom prefix (`d:\svcd\config`) shares both
+        // endpoints with local users; only a user-mode daemon is private (#460,
+        // ADR-0043).
         assert_eq!(acl_kind(false, Endpoint::User), AclKind::Shared);
-        assert_eq!(acl_kind(false, Endpoint::Admin), AclKind::AdminOnly);
+        assert_eq!(acl_kind(false, Endpoint::Admin), AclKind::Shared);
         assert_eq!(acl_kind(true, Endpoint::User), AclKind::Private);
         assert_eq!(acl_kind(true, Endpoint::Admin), AclKind::Private);
     }

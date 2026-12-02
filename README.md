@@ -208,7 +208,7 @@ headers:
 表按名字稳定排序，任何调用方看到同一张表（不按连接裁剪）。能不能执行分两条准入路，和调用方是不是管理员无关：
 
 - **HTTP `/mcp`**：与 `/api/v1` 同一个 S9 准入，判据只有 `bind`——回环监听时本地任何进程都免登录，所以回环上的 HTTP 客户端拿到的是 daemon 权限（23 条全档，system 安装下等于 SYSTEM 权限）；`bind` 非回环时按密码校验 Bearer。
-- **stdio 桥**：走控制通道端点，按方法分 User / Admin 档（[ADR-0041](docs/adr/0041-admin-endpoint-requires-elevation.md)、[ADR-0038](docs/adr/0038-management-tools-are-the-control-surface.md)）。user 模式安装（daemon 跑在你自己的账户下）两条端点都是 private，所以也是全档；system 安装下普通用户只到 User 档，要全档就改用回环 HTTP 接法。
+- **stdio 桥**：走控制通道端点，按方法分 User / Admin 档（[ADR-0038](docs/adr/0038-management-tools-are-the-control-surface.md)）；两个端点都对本地用户开放（[ADR-0043](docs/adr/0043-local-authority-is-not-split-by-endpoint.md)），所以 system 安装下普通用户同样是 23 条全档——端点只决定方法怎么分派，不决定谁能用。user 模式安装只有 daemon 的所有者能连，效果一样是全档。
 
 #### 管理工具（`svcd.*`）
 
@@ -245,7 +245,7 @@ headers:
 - **返回体不另造字段**：`svcd.services` 就是 `svc.list` 的 `{services:[…]}`，`svcd.describe` 就是 `svc.status` 的 `{summary,details}`，只是序列化成 `content[0].text`。
 - **失败是工具执行失败**（`isError: true` + 文本），模型可以自纠；失败时带 `_meta["io.svcd/call"]`（控制通道的调用序号），能对应上 `svcd.log` 里的那一行。`svcd.verify` 的失败体是 `{ok:false,file,error}`，与 `plugin verify --json` 同形。
 - **档位不够**时连控制端点都连不上，得到的是点名 `tool.tier` 的 PermissionDenied 工具错误，桥不退出——同一个会话里还能用它调得动的工具。
-- **换接法能换档**：表里的 User/Admin 是控制通道端点档位；HTTP `/mcp` 不走这条路（它在 daemon 进程内按方法请求控制通道）。所以 system 安装下普通用户用 stdio 只有 User 档，换成回环 HTTP 就是 daemon 权限、23 条全可用；远程 HTTP 仍要 Bearer 密码。
+- **换接法不换档**：表里的 User/Admin 是控制通道的**分派**档位，不是权限闸门——两个端点对本地用户同样开放（[ADR-0043](docs/adr/0043-local-authority-is-not-split-by-endpoint.md)），回环 HTTP `/mcp` 也免登录。所以 stdio、回环 HTTP、`svc` 命令行在本地都是 23 条全档；远程 HTTP 仍要 Bearer 密码。
 - **`svcd.bundle` 不猜路径**：`dir` / `out` / `key` 必须绝对路径，`key` 还要在被打包目录之外。
 - **不暴露内部管线**：`tools/list`、`tools/call`、`registry.version`、`plugin.install_staged`、`plugin.import`、`svcd.ping` 不在表里——前几个是传输机制，`plugin.import` 是客户端侧的拼装（用 `svcd.install` + `svcd.config_write` 就能做完）（[ADR-0039](docs/adr/0039-plugin-verbs-on-the-control-surface.md)）。
 - **`svc` 与 `svcd` 是保留 id**：插件不能叫这两个名字，否则会撞 `<id>.<capability>` 和 `svcd.*` 工具名。
@@ -549,7 +549,7 @@ flowchart TB
 | MCP | progress + SSE 流式回复 | ✅ | `tools_call_forwards_plugin_progress`、`server/mcp/progress.rs` |
 | MCP | 官方 SDK stdio | ✅ | `--compat` 实跑 PASS（legacy 桥） |
 | MCP | 官方 SDK Streamable HTTP † | ✅ | 审计时记 ❌（SDK era 不匹配）；现用 DSH 同款 `@modelcontextprotocol/client` 2.2.0 实测协商到 `2026-07-28`、列出 14 个工具（审计时的数；管理工具扩表后是 23 条 `svcd.*` 加动态的插件工具，见[接入 MCP 客户端](#接入-mcp-客户端)） |
-| MCP | `svcd.*` 管理工具表 | ✅ | `mcp_tools.rs` 单测断言每条 `tier == Endpoint::for_method(method)`；`http_mcp_lists_and_calls_the_daemon_management_tools`、`http_mcp_calls_the_plugin_management_tools`、`http_mcp_bundles_a_directory_into_a_signed_package`；只读档拒绝见 `a_read_only_client_cannot_call_an_admin_tool` |
+| MCP | `svcd.*` 管理工具表 | ✅ | `mcp_tools.rs` 单测断言每条 `tier == Endpoint::for_method(method)`；`http_mcp_lists_and_calls_the_daemon_management_tools`、`http_mcp_calls_the_plugin_management_tools`、`http_mcp_bundles_a_directory_into_a_signed_package`；Admin 端点够不着时是工具错误而不是断会话，见 `an_unreachable_admin_endpoint_is_a_tool_error` |
 | MCP | 多版本协商 | 🟡 | 只实现 2026-07-28 |
 
 审计表里 🟡「请求行与 header 解析」的 MUST 级细节——header 名与冒号间的空白、obs-fold、缺失/重复/非法 Host、请求行多余 token、414——逐条依据见

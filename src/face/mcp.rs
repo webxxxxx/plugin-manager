@@ -341,9 +341,10 @@ fn management_call(
     };
     let mut response = match channel::request(config, tool.method, arguments) {
         Ok(response) => response,
-        // The admin endpoint refuses a read-only tier client. That is a tool
-        // error the caller can act on, not an unreachable daemon: keep the
-        // bridge alive so the same session still serves the tools it can use.
+        // An unreachable admin endpoint — another user's user-mode daemon, a
+        // closed socket, or a host policy — is a tool error the caller can act
+        // on, not an unreachable daemon: keep the bridge alive so the same
+        // session still serves the tools it can reach.
         Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
             let result = decorated(
                 era,

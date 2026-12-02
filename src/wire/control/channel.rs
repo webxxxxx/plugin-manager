@@ -133,14 +133,16 @@ pub(crate) trait ControlStream: Read + Write + Send + 'static {
 
 /// Which control endpoint a request or connection belongs to.
 ///
-/// The split is enforced twice: the OS checks the endpoint's ACL when a client
-/// connects, and the daemon checks the tier again so a connection can never
-/// carry a method its endpoint was not granted (§6).
+/// The endpoint still decides where a method is dispatched, and the daemon
+/// checks the tier again so a connection can never carry a method its endpoint
+/// was not granted (§6). What it no longer decides is *who* may connect: both
+/// endpoints admit the local machine (ADR-0043), exactly like `/api/v1` and
+/// `/mcp`, so the transport a client picks cannot change which tools it gets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Endpoint {
-    /// Read + lifecycle: the `svcd` socket/pipe, reachable by the `svcd` group.
+    /// Read + lifecycle: the `svcd` socket/pipe.
     User,
-    /// Write: the `svcd-admin` socket/pipe, reachable by root/Administrators.
+    /// Write: the `svcd-admin` socket/pipe.
     Admin,
 }
 

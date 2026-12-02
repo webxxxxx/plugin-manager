@@ -860,8 +860,10 @@ fn modern_bridge_calls_a_management_tool() {
         "{payload}"
     );
 
-    // An Admin-tier method exercises the Admin endpoint, which the bridge
-    // reaches because it runs as the daemon's owner (#420).
+    // An Admin-tier method exercises the Admin endpoint. Both endpoints admit
+    // local users (ADR-0043), so an unelevated client reaches it too: this is
+    // what makes the full table usable no matter which transport the client
+    // picked (#464).
     let enabled = mcp.request(
         3,
         "tools/call",
@@ -1478,16 +1480,16 @@ fn a_capability_hook_answers_tools_call() {
     );
 }
 
-/// A read-only local client cannot reach an Admin-tier management tool through
-/// the bridge, and the refusal is a tool error rather than a dead session
-/// (#420, #430).
+/// When the Admin endpoint is unreachable, an Admin-tier management call is a
+/// tool error rather than a dead session, and the bridge keeps serving the
+/// tools it can still reach (#420, #430).
 #[cfg(unix)]
 #[test]
-fn a_read_only_client_cannot_call_an_admin_tool() {
+fn an_unreachable_admin_endpoint_is_a_tool_error() {
     use std::os::unix::fs::PermissionsExt;
 
-    // Root opens a 000-mode socket; the harness cannot express a read-only
-    // tier, so the test only proves anything as a normal user.
+    // Root opens a 000-mode socket regardless of mode bits; the test only
+    // proves anything as a normal user.
     if unsafe { libc::geteuid() } == 0 {
         return;
     }
