@@ -59,3 +59,7 @@ Accepted（2026-12-02）。落地 #449；扩展 [ADR-0036](0036-desktop-shell-is
 - **`action: open` 需要 `manifest.ui`**：`verify/tray.rs` 在安装时拒绝没有 `ui` 的 `open` 项。显式 `open` 项没有可打开的页面，运行期只能静默失败；提前拒绝比让用户点了没反应好。`default` 省略时的回退规则（#451）不受影响。
 - **分组 `call` 成功后 reload 插件窗口**：托盘改了模式，插件自己的页面通常按旧状态渲染；reload 让两个面同步（#452）。代价是页面状态丢失，所以只对分组项做。
 - **`call` 的 start 请求无条件发**：daemon 的 `plugin.start` 对运行中的服务是 no-op（`start_layer` 跳过 Running），所以「先 start 再投递」与「只在没跑时 start」观察等价；服务启动失败时点击如实报 start 失败。
+
+## 修订（2026-12-02, #461）
+
+客户端启动时的托盘范围按启动方式收窄：`svc ui`（svcd 快捷方式）只建 svcd 图标；`svc ui --plugin <id>` 只建该插件的图标。插件窗口打开时由 `ensure_plugin_tray` 按需补建。此前启动扫描会建出所有已安装插件的托盘，导致 svcd 快捷方式带出 meow 的图标。

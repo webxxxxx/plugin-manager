@@ -102,11 +102,15 @@ pub(crate) struct TrayPlugin {
     pub dir: PathBuf,
 }
 
-pub(crate) fn tray_plugins(config: &Config) -> Vec<TrayPlugin> {
-    let discovery = locations::discover(&config.paths.plugin_roots);
-    let mut plugins: Vec<TrayPlugin> = discovery.found.into_iter().filter_map(project).collect();
-    plugins.sort_by(|left, right| left.id.cmp(&right.id));
-    plugins
+/// Which plugin trays a freshly started client creates: none for `svc ui`
+/// (the svcd icon is the only tray), and only the launched plugin for
+/// `svc ui --plugin <id>`. A plugin's tray appears when its window opens
+/// (`ensure_plugin_tray`), so the two shortcuts stay separate (#461).
+pub(crate) fn startup_plugins(config: &Config, plugin: Option<&str>) -> Vec<TrayPlugin> {
+    match plugin {
+        Some(id) => tray_plugin(config, id).into_iter().collect(),
+        None => Vec::new(),
+    }
 }
 
 /// Re-read one installed plugin's tray entry. Used when a plugin window opens
@@ -253,9 +257,7 @@ mod tests {
     fn only_plugin_with_ui(tray: serde_json::Value, ui: bool) -> TrayPlugin {
         let temp = TempDir::with_prefix("svcd-tray");
         install_with_ui(temp.path(), "demo", tray, ui);
-        let mut plugins = tray_plugins(&config(temp.path()));
-        assert_eq!(plugins.len(), 1, "one tray plugin");
-        plugins.remove(0)
+        tray_plugin(&config(temp.path()), "demo").expect("one tray plugin")
     }
 
     #[test]
@@ -456,7 +458,24 @@ mod tests {
     fn plugins_without_a_tray_entry_are_skipped() {
         let temp = TempDir::with_prefix("svcd-tray");
         install(temp.path(), "plain", serde_json::Value::Null);
-        assert!(tray_plugins(&config(temp.path())).is_empty());
+        assert!(tray_plugin(&config(temp.path()), "plain").is_none());
+    }
+
+    #[test]
+    fn only_the_launched_plugin_gets_a_tray_at_startup() {
+        let temp = TempDir::with_prefix("svcd-tray");
+        let tray = serde_json::json!({
+            "name": "Demo",
+            "items": [{"id": "go", "label": "Go", "call": "mode"}]
+        });
+        install(temp.path(), "demo", tray.clone());
+        install(temp.path(), "other", tray);
+        let config = config(temp.path());
+        assert!(startup_plugins(&config, None).is_empty());
+        let only = startup_plugins(&config, Some("demo"));
+        assert_eq!(only.len(), 1);
+        assert_eq!(only[0].id, "demo");
+        assert!(startup_plugins(&config, Some("missing")).is_empty());
     }
 
     #[test]
@@ -472,6 +491,6 @@ mod tests {
                 ]
             }),
         );
-        assert!(tray_plugins(&config(temp.path())).is_empty());
+        assert!(tray_plugin(&config(temp.path()), "broken").is_none());
     }
 }
