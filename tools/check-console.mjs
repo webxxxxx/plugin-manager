@@ -1943,6 +1943,36 @@ const CHECKS = [
     },
   },
   {
+    id: "config-sections-are-groups",
+    run(page) {
+      const body = functionBody(page, "configSection");
+      if (!body.includes("? 'config-section config-section-framed'")) {
+        throw new Error(
+          "a titled section must be framed, or its caption floats between two cards",
+        );
+      }
+      if (!body.includes(": 'config-section';")) {
+        throw new Error("an untitled section must stay unframed instead of drawing an empty panel");
+      }
+      const framed = cssRule(page, ".config-section-framed") || "";
+      for (const needle of ["padding:", "border:1px solid", "border-radius", "background:"]) {
+        if (!framed.includes(needle)) {
+          throw new Error("the framed section lost " + needle);
+        }
+      }
+      if (!/\.config-section-framed \.config-array-item/.test(page)) {
+        throw new Error("the array cards inside a panel must lose their own shadow");
+      }
+      return "a titled config section is one panel holding its caption and cards";
+    },
+    mutate(page) {
+      return page.replace(
+        "  section.className = title || description\n    ? 'config-section config-section-framed'\n    : 'config-section';",
+        "  section.className = 'config-section';",
+      );
+    },
+  },
+  {
     id: "config-form-drops-the-runbook",
     run(page) {
       for (const stale of [
