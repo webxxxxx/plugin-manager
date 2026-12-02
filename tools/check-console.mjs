@@ -2394,6 +2394,38 @@ const CHECKS = [
     },
   },
   {
+    id: "upgrade-dialog-has-svcd-changelog",
+    run(page) {
+      const dialog = functionBody(page, "showUpgradeModal");
+      for (const needle of ["attachCoreChangelog(changelog)", "if (data.store) {", "dialog.body.appendChild(changelog);"]) {
+        if (!dialog.includes(needle)) {
+          throw new Error("the check-update dialog must offer svcd's notes: " + needle);
+        }
+      }
+      const attach = functionBody(page, "attachCoreChangelog");
+      for (const needle of [
+        "if (!STORE) return;",
+        "caps.has('changelog')",
+        "STORE_CHANGELOG_KINDS.has('core')",
+        "container.isConnected",
+      ]) {
+        if (!attach.includes(needle)) {
+          throw new Error("svcd's notes need the store tool with kind=core: " + needle);
+        }
+      }
+      const changelog = functionBody(page, "catalogChangelog");
+      for (const needle of ["kind === 'core'", "{ kind: 'core', limit: 20 }", "{ name: name, limit: 20 }"]) {
+        if (!changelog.includes(needle)) {
+          throw new Error("the changelog must ask for the right document: " + needle);
+        }
+      }
+      return "the check-update dialog offers svcd's notes through the store";
+    },
+    mutate(page) {
+      return page.replace("    attachCoreChangelog(changelog);", "    void 0;");
+    },
+  },
+  {
     id: "catalog-detail-store-layout",
     run(page) {
       const body = functionBody(page, "openCatalogDetail");
