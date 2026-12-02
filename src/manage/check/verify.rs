@@ -897,13 +897,24 @@ mod tests {
     fn rejects_a_package_with_another_schema_version() {
         let (bytes, _) = script_manifest();
         let base: Value = serde_json::from_slice(&bytes).expect("json");
-        for schema in [0, 2, 3] {
+        let mut value = base.clone();
+        value["schema"] = json!(0);
+        let bytes = serde_json::to_vec(&value).expect("json");
+        let error = parse_manifest(&bytes).expect_err("old schema");
+        assert!(
+            error.detail().contains("repack with `plugin bundle`"),
+            "schema 0: {error}"
+        );
+
+        // A schema this build is too old to read means the package expects a
+        // newer svcd; the hint must say so instead of asking for a repack (#462).
+        for schema in [2, 3] {
             let mut value = base.clone();
             value["schema"] = json!(schema);
             let bytes = serde_json::to_vec(&value).expect("json");
-            let error = parse_manifest(&bytes).expect_err("schema gate");
+            let error = parse_manifest(&bytes).expect_err("newer schema");
             assert!(
-                error.detail().contains("repack with `plugin bundle`"),
+                error.detail().contains("upgrade svcd first"),
                 "schema {schema}: {error}"
             );
         }

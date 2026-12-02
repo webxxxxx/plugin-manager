@@ -21,6 +21,12 @@ pub enum SignatureCheck {
 #[derive(Debug, Clone, Deserialize)]
 pub struct Manifest {
     pub schema: u32,
+    /// Minimum svcd version this manifest is written for (`x.y.z`). A host
+    /// older than this must upgrade svcd before installing the plugin; the
+    /// preflight in [`crate::manage::parse_manifest`] reads it from the raw
+    /// JSON and fails with an actionable message (#462).
+    #[serde(default, rename = "minSvcd")]
+    pub min_svcd: Option<String>,
     /// Plugin identity: the directory name, log file name, `/plugin-ui/` segment
     /// and `<id>.<cap>` tool prefix. Structurally optional only so a package
     /// without it fails with a repack hint instead of a bare serde error;
