@@ -1,0 +1,884 @@
+//! Load-time parsing and the second validation phase.
+//!
+//! `parse` is pure: it takes the `flow` value from one definition and returns a
+//! typed, validated `Flow` (or one `flow.*` error). `resolve` runs after the
+//! registry is assembled (plugins included): it checks that every target exists,
+//! derives `Service.deps`, and rejects self references and flow dependency
+//! cycles. Both phases run at boot and on every `svc reload`.
+
+mod budget;
+mod dag;
+mod error;
+pub(crate) mod expr;
+mod mapping;
+mod scope;
+
+#[cfg(test)]
+mod tests;
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde_json::{Map, Value};
+
+use crate::kernel::contract::{Capability, CapabilityName, Effect};
+use crate::kernel::registry::{Carrier, Registry, Service};
+use crate::orchestrate::model::{Entry, Expr, Flow, Join, Limits, Loop, Step, Target};
+
+pub use error::{Code, Error};
+
+use self::budget::{
+    Budget, MAX_LOOP_ITEMS, MAX_NEEDS, MAX_PARALLEL_STEPS, MAX_RUNS_PER_FLOW, MAX_STEPS,
+};
+use self::scope::Scope;
+
+/// Fields that belong to a later ticket. `null` is the same as absent; anything
+/// else is a load error instead of a silently ignored key (491 §6).
+const RESERVED: [&str; 3] = ["triggers", "on_complete", "on_error"];
+const FLOW_FIELDS: [&str; 4] = ["const", "steps", "capability", "limits"];
+const STEP_FIELDS: [&str; 10] = [
+    "id", "needs", "target", "input", "output", "join", "when", "loop", "timeout", "retry",
+];
+
+/// One flow the resolver removed from the registry.
+#[derive(Debug)]
+pub struct ResolveIssue {
+    pub id: String,
+    pub error: Error,
+}
+
+/// Parse and statically validate one `flow` section.
+pub fn parse(value: &Value, limits: &crate::platform::limits::Limits) -> Result<Flow, Error> {
+    let object = value
+        .as_object()
+        .ok_or_else(|| Error::schema("flow must be a JSON object"))?;
+
+    for (key, value) in object {
+        if RESERVED.contains(&key.as_str()) {
+            if !value.is_null() {
+                return Err(Error::new(
+                    Code::Reserved,
+                    format!("flow.{key} is reserved for a later ticket and must be absent or null"),
+                ));
+            }
+            continue;
+        }
+        if !FLOW_FIELDS.contains(&key.as_str()) {
+            return Err(Error::schema(format!("unknown flow field \"{key}\"")));
+        }
+    }
+
+    let consts = parse_consts(object.get("const"))?;
+    let flow_limits = parse_limits(object.get("limits"))?;
+    let raw = parse_steps(object.get("steps"))?;
+    let graph = dag::build(&raw)?;
+
+    let mut steps = Vec::with_capacity(raw.len());
+    for step in raw {
+        steps.push(parse_step(
+            step,
+            &graph.ancestors,
+            &consts,
+            limits.max_timeout,
+        )?);
+    }
+
+    let capability = parse_capability(object.get("capability"), &steps)?;
+    Ok(Flow {
+        consts,
+        steps,
+        capability,
+        limits: flow_limits,
+    })
+}
+
+fn parse_consts(value: Option<&Value>) -> Result<BTreeMap<String, Value>, Error> {
+    let Some(value) = value.filter(|value| !value.is_null()) else {
+        return Ok(BTreeMap::new());
+    };
+    let object = value
+        .as_object()
+        .ok_or_else(|| Error::schema("flow.const must be an object of literal values"))?;
+    let mut consts = BTreeMap::new();
+    for (name, value) in object {
+        if !mapping::valid_const_name(name) {
+            return Err(Error::map(format!(
+                "const name \"{name}\" is invalid; expected [a-z0-9][a-z0-9_-]{{0,63}}"
+            )));
+        }
+        consts.insert(name.clone(), value.clone());
+    }
+    Ok(consts)
+}
+
+fn parse_limits(value: Option<&Value>) -> Result<Limits, Error> {
+    let Some(value) = value.filter(|value| !value.is_null()) else {
+        return Ok(Limits::default());
+    };
+    let object = value
+        .as_object()
+        .ok_or_else(|| Error::schema("flow.limits must be an object"))?;
+    for key in object.keys() {
+        if key != "max_runs" && key != "max_parallel_steps" {
+            return Err(Error::schema(format!(
+                "unknown flow.limits field \"{key}\""
+            )));
+        }
+    }
+    Ok(Limits {
+        max_runs: bound(
+            object.get("max_runs"),
+            "flow.limits.max_runs",
+            MAX_RUNS_PER_FLOW,
+        )?,
+        max_parallel_steps: bound(
+            object.get("max_parallel_steps"),
+            "flow.limits.max_parallel_steps",
+            MAX_PARALLEL_STEPS,
+        )?,
+    })
+}
+
+/// `1..=max`, or `None` when absent/null.
+fn bound(value: Option<&Value>, field: &str, max: u32) -> Result<Option<u32>, Error> {
+    let Some(value) = value.filter(|value| !value.is_null()) else {
+        return Ok(None);
+    };
+    let Some(number) = value.as_u64() else {
+        return Err(Error::limit(format!("{field} must be a positive integer")));
+    };
+    if number < 1 || number > u64::from(max) {
+        return Err(Error::limit(format!(
+            "{field} must be between 1 and {max}, got {number}"
+        )));
+    }
+    Ok(Some(number as u32))
+}
+
+struct RawStep {
+    id: String,
+    needs: Vec<String>,
+    target: Target,
+    input: Value,
+    output: Option<Value>,
+    join: Join,
+    when: Option<Value>,
+    loop_: Option<RawLoop>,
+    timeout_secs: Option<u64>,
+}
+
+struct RawLoop {
+    over: Value,
+    max: u32,
+    filter: Option<Value>,
+}
+
+fn parse_steps(value: Option<&Value>) -> Result<Vec<RawStep>, Error> {
+    let Some(value) = value else {
+        return Err(Error::new(Code::Steps, "flow.steps is required"));
+    };
+    let array = value
+        .as_array()
+        .ok_or_else(|| Error::schema("flow.steps must be an array"))?;
+    if array.is_empty() {
+        return Err(Error::new(Code::Steps, "flow.steps must not be empty"));
+    }
+    if array.len() > MAX_STEPS {
+        return Err(Error::limit(format!(
+            "flow.steps has {} steps; the limit is {MAX_STEPS}",
+            array.len()
+        )));
+    }
+    let mut steps = Vec::with_capacity(array.len());
+    for value in array {
+        steps.push(parse_raw_step(value)?);
+    }
+    Ok(steps)
+}
+
+fn parse_raw_step(value: &Value) -> Result<RawStep, Error> {
+    let object = value
+        .as_object()
+        .ok_or_else(|| Error::schema("every step must be an object"))?;
+    for (key, value) in object {
+        if !STEP_FIELDS.contains(&key.as_str()) {
+            return Err(Error::schema(format!("unknown step field \"{key}\"")));
+        }
+        if key == "retry" && !value.is_null() {
+            return Err(Error::new(
+                Code::Reserved,
+                "steps[].retry is reserved for a later ticket; the target contract's retry policy is the only one in v1",
+            ));
+        }
+    }
+
+    let id = object
+        .get("id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| Error::schema("every step needs a string \"id\""))?
+        .to_string();
+    if !crate::kernel::registry::valid_id(&id) {
+        return Err(Error::new(
+            Code::Steps,
+            format!("step id \"{id}\" is invalid; expected [a-z0-9][a-z0-9_-]{{0,63}}"),
+        ));
+    }
+
+    let needs = match object.get("needs") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(items)) => {
+            let mut needs = Vec::with_capacity(items.len());
+            for item in items {
+                let Some(need) = item.as_str() else {
+                    return Err(Error::schema("steps[].needs must be an array of step ids"));
+                };
+                needs.push(need.to_string());
+            }
+            needs
+        }
+        Some(_) => return Err(Error::schema("steps[].needs must be an array of step ids")),
+    };
+    if needs.len() > MAX_NEEDS {
+        return Err(Error::limit(format!(
+            "step \"{id}\" has {} needs; the limit is {MAX_NEEDS}",
+            needs.len()
+        )));
+    }
+
+    let target = parse_target(
+        object
+            .get("target")
+            .and_then(Value::as_str)
+            .ok_or_else(|| Error::target(format!("step \"{id}\" needs a string \"target\"")))?,
+    )?;
+
+    let input = match object.get("input") {
+        None | Some(Value::Null) => Value::Object(Map::new()),
+        Some(value) => value.clone(),
+    };
+    let output = match object.get("output") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(value.clone()),
+    };
+    let join = match object.get("join") {
+        None | Some(Value::Null) => Join::AllSuccess,
+        Some(value) => parse_join(value, needs.len(), &id)?,
+    };
+    let when = match object.get("when") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(value.clone()),
+    };
+    let loop_ = match object.get("loop") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(parse_loop(value, &id)?),
+    };
+    let timeout_secs = match object.get("timeout") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(value.as_u64().ok_or_else(|| {
+            Error::schema(format!(
+                "step \"{id}\": timeout must be a whole number of seconds"
+            ))
+        })?),
+    };
+    Ok(RawStep {
+        id,
+        needs,
+        target,
+        input,
+        output,
+        join,
+        when,
+        loop_,
+        timeout_secs,
+    })
+}
+
+fn parse_target(target: &str) -> Result<Target, Error> {
+    let Some((service, capability)) = target.split_once('.') else {
+        return Err(Error::target(format!(
+            "target \"{target}\" must be \"<service>.<capability>\""
+        )));
+    };
+    if !crate::kernel::registry::valid_id(service) || capability.is_empty() {
+        return Err(Error::target(format!(
+            "target \"{target}\" must be a valid service id and a non-empty capability"
+        )));
+    }
+    Ok(Target {
+        service: service.to_string(),
+        capability: capability.to_string(),
+    })
+}
+
+fn parse_join(value: &Value, inputs: usize, id: &str) -> Result<Join, Error> {
+    let object = value
+        .as_object()
+        .ok_or_else(|| Error::new(Code::Join, format!("step \"{id}\": join must be an object")))?;
+    for key in object.keys() {
+        if key != "mode" && key != "count" {
+            return Err(Error::new(
+                Code::Join,
+                format!("step \"{id}\": unknown join field \"{key}\""),
+            ));
+        }
+    }
+    let Some(mode) = object.get("mode").and_then(Value::as_str) else {
+        return Err(Error::new(
+            Code::Join,
+            format!("step \"{id}\": join.mode is required"),
+        ));
+    };
+    let count = object.get("count").filter(|value| !value.is_null());
+    match mode {
+        "all_success" | "any_success" | "best_effort" => {
+            if count.is_some() {
+                return Err(Error::new(
+                    Code::Join,
+                    format!("step \"{id}\": join.count is only valid with mode \"quorum\""),
+                ));
+            }
+            Ok(match mode {
+                "all_success" => Join::AllSuccess,
+                "any_success" => Join::AnySuccess,
+                _ => Join::BestEffort,
+            })
+        }
+        "quorum" => {
+            let Some(count) = count.and_then(Value::as_u64) else {
+                return Err(Error::new(
+                    Code::Join,
+                    format!("step \"{id}\": quorum needs an integer join.count"),
+                ));
+            };
+            if count < 1 || count as usize > inputs {
+                return Err(Error::new(
+                    Code::Join,
+                    format!(
+                        "step \"{id}\": quorum count {count} must be between 1 and the {inputs} incoming edge(s)"
+                    ),
+                ));
+            }
+            Ok(Join::Quorum(count as u32))
+        }
+        other => Err(Error::new(
+            Code::Join,
+            format!("step \"{id}\": unknown join mode \"{other}\""),
+        )),
+    }
+}
+
+fn parse_loop(value: &Value, id: &str) -> Result<RawLoop, Error> {
+    let object = value
+        .as_object()
+        .ok_or_else(|| Error::new(Code::Loop, format!("step \"{id}\": loop must be an object")))?;
+    for key in object.keys() {
+        if !matches!(key.as_str(), "over" | "max" | "filter") {
+            return Err(Error::new(
+                Code::Loop,
+                format!("step \"{id}\": unknown loop field \"{key}\""),
+            ));
+        }
+    }
+    let over = object
+        .get("over")
+        .filter(|value| !value.is_null())
+        .ok_or_else(|| Error::new(Code::Loop, format!("step \"{id}\": loop.over is required")))?
+        .clone();
+    let max = object
+        .get("max")
+        .filter(|value| !value.is_null())
+        .and_then(Value::as_u64)
+        .ok_or_else(|| {
+            Error::new(
+                Code::Loop,
+                format!("step \"{id}\": loop.max is required and must be an integer"),
+            )
+        })?;
+    if max < 1 || max > u64::from(MAX_LOOP_ITEMS) {
+        return Err(Error::new(
+            Code::Loop,
+            format!("step \"{id}\": loop.max must be between 1 and {MAX_LOOP_ITEMS}, got {max}"),
+        ));
+    }
+    let filter = match object.get("filter") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(value.clone()),
+    };
+    Ok(RawLoop {
+        over,
+        max: max as u32,
+        filter,
+    })
+}
+
+fn parse_step(
+    raw: RawStep,
+    ancestors: &BTreeMap<String, BTreeSet<String>>,
+    consts: &BTreeMap<String, Value>,
+    max_timeout: std::time::Duration,
+) -> Result<Step, Error> {
+    let empty = BTreeSet::new();
+    let base = Scope {
+        ancestors: ancestors.get(&raw.id).unwrap_or(&empty),
+        consts,
+        reply: false,
+        item: false,
+    };
+
+    let when = match raw.when {
+        None => None,
+        Some(value) => {
+            let mut budget = Budget::expression();
+            let parsed = expr::parse(&value, &base, &mut budget)?;
+            require_bool(&parsed, "when")?;
+            Some(parsed)
+        }
+    };
+
+    let loop_ = match raw.loop_ {
+        None => None,
+        Some(raw_loop) => {
+            let mut budget = Budget::expression();
+            let over = expr::parse(&raw_loop.over, &base, &mut budget)?;
+            require_array(&over, "loop.over")?;
+            check_iteration_length(&over, consts, raw_loop.max)?;
+            let filter = match raw_loop.filter {
+                None => None,
+                Some(value) => {
+                    let scope = Scope { item: true, ..base };
+                    let mut budget = Budget::expression();
+                    let parsed = expr::parse(&value, &scope, &mut budget)?;
+                    require_bool(&parsed, "loop.filter")?;
+                    Some(parsed)
+                }
+            };
+            Some(Loop {
+                over,
+                max: raw_loop.max,
+                filter,
+            })
+        }
+    };
+
+    let item = loop_.is_some();
+    let input = {
+        let scope = Scope { item, ..base };
+        let mut budget = Budget::mapping();
+        parse_mapping(&raw.input, &scope, &mut budget, "input")?
+    };
+    let output = match raw.output {
+        None => None,
+        Some(value) => {
+            let scope = Scope {
+                item,
+                reply: true,
+                ..base
+            };
+            let mut budget = Budget::mapping();
+            Some(parse_mapping(&value, &scope, &mut budget, "output")?)
+        }
+    };
+
+    if let Some(seconds) = raw.timeout_secs {
+        let max = max_timeout.as_secs();
+        if seconds < 1 || seconds > max {
+            return Err(Error::limit(format!(
+                "step \"{}\": timeout {seconds}s must be between 1 and {max}s",
+                raw.id
+            )));
+        }
+    }
+
+    Ok(Step {
+        id: raw.id,
+        needs: raw.needs,
+        target: raw.target,
+        input,
+        output,
+        join: raw.join,
+        when,
+        loop_,
+        timeout_secs: raw.timeout_secs,
+    })
+}
+
+fn parse_mapping(
+    value: &Value,
+    scope: &Scope,
+    budget: &mut Budget,
+    what: &str,
+) -> Result<Expr, Error> {
+    let Some(object) = value.as_object() else {
+        return Err(Error::map(format!("{what} must be an object mapping")));
+    };
+    if object.keys().any(|key| key.starts_with('$')) {
+        return Err(Error::map(format!(
+            "{what} must be an object mapping; an operator object is a value, not a mapping"
+        )));
+    }
+    expr::parse(value, scope, budget)
+}
+
+fn require_bool(parsed: &Expr, what: &str) -> Result<(), Error> {
+    match parsed {
+        Expr::Scalar(Value::Bool(_)) => Ok(()),
+        Expr::Scalar(_) | Expr::Array(_) | Expr::Object(_) => Err(Error::expr(format!(
+            "{what} must produce a boolean, but the literal is {}",
+            literal_kind(parsed).unwrap_or("a literal")
+        ))),
+        _ => Ok(()),
+    }
+}
+
+fn require_array(parsed: &Expr, what: &str) -> Result<(), Error> {
+    match parsed {
+        Expr::Array(_) => Ok(()),
+        Expr::Scalar(_) | Expr::Object(_) => Err(Error::new(
+            Code::Loop,
+            format!(
+                "{what} must produce an array, but the literal is {}",
+                literal_kind(parsed).unwrap_or("a literal")
+            ),
+        )),
+        _ => Ok(()),
+    }
+}
+
+fn literal_kind(parsed: &Expr) -> Option<&'static str> {
+    match parsed {
+        Expr::Scalar(Value::Null) => Some("null"),
+        Expr::Scalar(Value::Bool(_)) => Some("boolean"),
+        Expr::Scalar(Value::Number(_)) => Some("number"),
+        Expr::Scalar(Value::String(_)) => Some("string"),
+        Expr::Array(_) => Some("array"),
+        Expr::Object(_) => Some("object"),
+        _ => None,
+    }
+}
+
+/// A literal `over` or a direct `/const/<array>` can be measured now, before
+/// any call; `loop.max` is the iteration budget (488 §3).
+fn check_iteration_length(
+    over: &Expr,
+    consts: &BTreeMap<String, Value>,
+    max: u32,
+) -> Result<(), Error> {
+    let length = match over {
+        Expr::Array(items) => Some(items.len()),
+        Expr::From { pointer } => pointer
+            .strip_prefix("/const/")
+            .filter(|name| !name.contains('/'))
+            .and_then(|name| consts.get(name))
+            .and_then(Value::as_array)
+            .map(Vec::len),
+        _ => None,
+    };
+    if let Some(length) = length {
+        if length > max as usize {
+            return Err(Error::new(
+                Code::Loop,
+                format!(
+                    "loop.over produces {length} item(s), above loop.max {max}; the check runs before any call"
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn parse_capability(value: Option<&Value>, steps: &[Step]) -> Result<Option<Entry>, Error> {
+    let Some(value) = value.filter(|value| !value.is_null()) else {
+        return Ok(None);
+    };
+    let object = value
+        .as_object()
+        .ok_or_else(|| Error::new(Code::Capability, "flow.capability must be an object"))?;
+    for key in object.keys() {
+        if !matches!(
+            key.as_str(),
+            "name" | "desc" | "inputSchema" | "output" | "effect" | "idempotent"
+        ) {
+            return Err(Error::new(
+                Code::Capability,
+                format!("unknown capability field \"{key}\""),
+            ));
+        }
+    }
+    let name = object
+        .get("name")
+        .and_then(Value::as_str)
+        .ok_or_else(|| Error::new(Code::Capability, "capability.name is required"))?;
+    if name.is_empty() {
+        return Err(Error::new(
+            Code::Capability,
+            "capability name must not be empty",
+        ));
+    }
+    if name.starts_with("svc.") {
+        return Err(Error::new(
+            Code::Capability,
+            format!("capability may not use the svc. prefix: {name}"),
+        ));
+    }
+    if name == "start" {
+        return Err(Error::new(
+            Code::Capability,
+            "capability name \"start\" is reserved for the lifecycle tool",
+        ));
+    }
+    let desc = object
+        .get("desc")
+        .and_then(Value::as_str)
+        .ok_or_else(|| Error::new(Code::Capability, "capability.desc is required"))?;
+    let input_schema = match object.get("inputSchema").filter(|value| !value.is_null()) {
+        None => serde_json::json!({"type": "object"}),
+        Some(value) if value.is_object() => value.clone(),
+        Some(_) => {
+            return Err(Error::new(
+                Code::Capability,
+                "capability.inputSchema must be an object",
+            ))
+        }
+    };
+    let output = object
+        .get("output")
+        .and_then(Value::as_str)
+        .ok_or_else(|| Error::new(Code::Capability, "capability.output is required"))?;
+    if !steps.iter().any(|step| step.id == output) {
+        return Err(Error::new(
+            Code::Capability,
+            format!("capability.output names unknown step \"{output}\""),
+        ));
+    }
+    let effect = match object.get("effect").and_then(Value::as_str) {
+        Some("read") => Effect::Read,
+        Some("write") => Effect::Write,
+        Some(other) => {
+            return Err(Error::new(
+                Code::Capability,
+                format!("capability.effect must be \"read\" or \"write\", got \"{other}\""),
+            ))
+        }
+        None => {
+            return Err(Error::new(
+                Code::Capability,
+                "capability.effect is required (read or write)",
+            ))
+        }
+    };
+    let idempotent = object
+        .get("idempotent")
+        .and_then(Value::as_bool)
+        .ok_or_else(|| {
+            Error::new(
+                Code::Capability,
+                "capability.idempotent is required and must be a boolean",
+            )
+        })?;
+    Ok(Some(Entry {
+        name: name.to_string(),
+        desc: desc.to_string(),
+        input_schema,
+        output: output.to_string(),
+        effect,
+        idempotent,
+    }))
+}
+
+fn is_flow(service: &Service) -> bool {
+    service
+        .impl_ref
+        .as_ref()
+        .is_some_and(|reference| reference.tag == crate::kernel::registry::COMPOSITE_TAG)
+}
+
+/// Second phase: check targets, derive dependencies, reject cycles.
+///
+/// Callers run this after the registry is assembled (plugins included). Every
+/// rejected flow is removed from the registry so one bad definition cannot hide
+/// the others; the returned issues carry the service id, and the loader adds the
+/// file name.
+pub fn resolve(
+    registry: &mut Registry,
+    limits: &crate::platform::limits::Limits,
+) -> Vec<ResolveIssue> {
+    let mut issues = Vec::new();
+    let initial: Vec<String> = registry
+        .managed_values()
+        .filter(|service| is_flow(service))
+        .map(|service| service.id.clone())
+        .collect();
+    if initial.is_empty() {
+        return issues;
+    }
+
+    // Each pass either removes at least one flow or stops, so the bound is the
+    // number of flows that existed when the phase started.
+    let mut passes = 0;
+    loop {
+        passes += 1;
+        if passes > initial.len() {
+            break;
+        }
+        let mut removed = false;
+
+        for id in &initial {
+            let Some(service) = registry.get(id).cloned() else {
+                continue;
+            };
+            let binding = service
+                .impl_ref
+                .as_ref()
+                .map(|reference| reference.binding.clone())
+                .unwrap_or(Value::Null);
+            let flow = match parse(&binding, limits) {
+                Ok(flow) => flow,
+                Err(error) => {
+                    registry.remove(id);
+                    issues.push(ResolveIssue {
+                        id: id.clone(),
+                        error,
+                    });
+                    removed = true;
+                    continue;
+                }
+            };
+            if let Err(error) = check_targets(id, &flow, registry) {
+                registry.remove(id);
+                issues.push(ResolveIssue {
+                    id: id.clone(),
+                    error,
+                });
+                removed = true;
+                continue;
+            }
+            let mut updated = service;
+            updated.deps = flow.deps();
+            if let Err(reason) = registry.replace(updated) {
+                registry.remove(id);
+                issues.push(ResolveIssue {
+                    id: id.clone(),
+                    error: Error::schema(reason),
+                });
+                removed = true;
+            }
+        }
+
+        if removed {
+            continue;
+        }
+
+        let Some(cycle) = registry.find_cycle() else {
+            break;
+        };
+        let members: Vec<String> = cycle
+            .iter()
+            .filter(|id| registry.get(id).is_some_and(is_flow))
+            .cloned()
+            .collect();
+        if members.is_empty() {
+            break;
+        }
+        let path = format!("{} -> {}", cycle.join(" -> "), cycle[0]);
+        for id in members {
+            registry.remove(&id);
+            issues.push(ResolveIssue {
+                id,
+                error: Error::new(Code::Edge, format!("flow dependency cycle: {path}")),
+            });
+        }
+    }
+    issues
+}
+
+fn check_targets(id: &str, flow: &Flow, registry: &Registry) -> Result<(), Error> {
+    for step in &flow.steps {
+        if step.target.service == id {
+            return Err(Error::target(format!(
+                "step \"{}\" targets its own flow \"{id}\"; a flow may call a capability, not itself",
+                step.id
+            )));
+        }
+        let Some(target) = registry.get(&step.target.service) else {
+            return Err(Error::target(format!(
+                "step \"{}\" targets unknown service \"{}\"",
+                step.id, step.target.service
+            )));
+        };
+        if target
+            .contract
+            .capability(&CapabilityName::new(step.target.capability.clone()))
+            .is_none()
+        {
+            return Err(Error::target(format!(
+                "step \"{}\" targets unknown capability \"{}\" on service \"{}\"",
+                step.id, step.target.capability, step.target.service
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Build the contract's only capability from an entrance, if the flow has one.
+pub(crate) fn entrance_capability(entry: &Entry) -> Capability {
+    Capability {
+        name: CapabilityName::new(entry.name.clone()),
+        desc: entry.desc.clone(),
+        input_schema: Some(entry.input_schema.clone()),
+        output_schema: None,
+        effect: entry.effect,
+        idempotent: entry.idempotent,
+    }
+}
+
+/// Build the `Core` service for one validated flow definition.
+pub(crate) fn service_for(
+    id: String,
+    version: String,
+    desc: String,
+    flow_value: Value,
+    flow: &Flow,
+    limits: &crate::platform::limits::Limits,
+) -> Service {
+    let capabilities = flow
+        .capability
+        .as_ref()
+        .map(|entry| vec![entrance_capability(entry)])
+        .unwrap_or_default();
+    let contract = crate::kernel::registry::contract_for(
+        &id,
+        &version,
+        capabilities,
+        Carrier::Launcher,
+        limits,
+    );
+    Service {
+        id,
+        kind: crate::kernel::registry::Kind::Core,
+        version,
+        protocol: 1,
+        desc,
+        display_name: None,
+        deps: flow.deps(),
+        contract,
+        impl_ref: Some(crate::kernel::contract::ImplRef {
+            tag: crate::kernel::registry::COMPOSITE_TAG.to_string(),
+            binding: flow_value,
+        }),
+        exec: None,
+        lifecycle: None,
+        capability_hooks: Default::default(),
+        enabled: true,
+        restart: crate::kernel::registry::Restart::Never,
+        remain_after_exit: false,
+        compat: None,
+        state: crate::kernel::registry::State::Stopped,
+        pid: None,
+        since: None,
+        ready_since: None,
+        next_at: None,
+        failures: 0,
+        last_exit: None,
+        config: None,
+        install_dir: None,
+    }
+}

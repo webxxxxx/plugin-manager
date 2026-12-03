@@ -58,7 +58,7 @@ impl Supervisor {
     /// definitions that disappeared are stopped and forgotten. Shared by
     /// `svc reload`, the periodic rescan, and boot recovery.
     pub(crate) fn reconcile_definitions(&mut self, clock: &Clock) -> Result<Value, ProblemError> {
-        let loaded =
+        let mut loaded =
             definition::load_services(&self.config.paths.services_dir, &self.config.limits);
         for issue in &loaded.issues {
             warn!("reload: warning: {}", issue);
@@ -67,9 +67,27 @@ impl Supervisor {
         for warning in warnings {
             warn!("reload: plugin: {}", warning);
         }
-        // Core definitions win; an installed plugin still lands in `desired` so
-        // the stale sweep below does not unregister it on every reload.
-        let desired = reconcile::merge_desired(loaded.registry.managed_values().cloned(), plugins);
+        // Core definitions win; a plugin only fills an id no core file declared.
+        for service in plugins {
+            if loaded.registry.get(&service.id).is_some() {
+                continue;
+            }
+            if let Err(error) = loaded.registry.insert(service) {
+                warn!("reload: plugin: {}", error);
+            }
+        }
+        // Flow targets may live in a plugin, so the second phase runs after the
+        // merge; a rejected flow is dropped and its dependants fail their own
+        // target check in the next pass.
+        for issue in definition::resolve_flow_services(
+            &mut loaded.registry,
+            &loaded.sources,
+            &self.config.limits,
+        ) {
+            warn!("reload: warning: {}", issue);
+        }
+        let desired =
+            reconcile::merge_desired(loaded.registry.managed_values().cloned(), Vec::new());
 
         let mut removed = Vec::new();
         let stale = reconcile::stale_ids(

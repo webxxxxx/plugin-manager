@@ -25,6 +25,12 @@ pub const RESERVED_ID: &str = "svc";
 /// one `tools/list`: a service named `svcd` would collide with `svcd.start`.
 pub const RESERVED_DAEMON_ID: &str = "svcd";
 
+/// The launcher tag a flow service carries (#497). The loader registers the
+/// service with this tag; #498 registers the launcher that answers calls, so
+/// until then a call fails with `ImplementationError` ("no launcher is
+/// registered for tag \"composite\"").
+pub const COMPOSITE_TAG: &str = "composite";
+
 /// Whether `id` names something the daemon owns rather than a manageable
 /// service. Both reserved ids are rejected by plugin manifests and by
 /// `services.d` definitions.

@@ -44,6 +44,8 @@ mod desktop;
 mod face;
 mod kernel;
 mod manage;
+#[cfg(feature = "orchestrate")]
+mod orchestrate;
 mod platform;
 mod selfinstall;
 mod server;

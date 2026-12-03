@@ -12,10 +12,15 @@ unused_must_use = "deny"
 undocumented_unsafe_blocks = "warn"
 
 [features]
-default = ["http"]
+default = ["http", "orchestrate"]
 # HTTP management API, embedded console, plugin web UI, LAN auth and MCP HTTP.
 # Disable for a small embedded supervisor: `--no-default-features`.
 http = []
+# Flow orchestration (#497): parse and validate `flow` services, and (from #498
+# on) schedule them. It deliberately does not depend on `http`: an embedded
+# supervisor can serve flows through the control channel without the web face,
+# and the lean build leaves the whole domain out.
+orchestrate = []
 # `svc ui`: the desktop WebView shell, tray icon and desktop shortcuts. It is
 # deliberately not in `default`: only desktop packages opt in, so an embedded
 # build never resolves wry/tao/tray-icon. `gui` implies `http` because the

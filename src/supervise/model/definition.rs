@@ -29,9 +29,16 @@ impl fmt::Display for LoadIssue {
     }
 }
 
+mod flow;
+mod scripts;
+
 pub struct Loaded {
     pub registry: Registry,
     pub issues: Vec<LoadIssue>,
+    /// The file that declared each id, when a file declared it. The flow
+    /// resolver runs after plugins are merged and still needs the file name
+    /// for its `LoadIssue`.
+    pub sources: BTreeMap<String, Option<String>>,
 }
 
 /// Load the built-in `svc` plus `services.d/*.json`. A rejected definition is
@@ -47,7 +54,11 @@ pub fn load_services(services_dir: &Path, limits: &crate::platform::limits::Limi
     let entries = match fs::read_dir(services_dir) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Loaded { registry, issues };
+            return Loaded {
+                registry,
+                issues,
+                sources: BTreeMap::new(),
+            };
         }
         Err(error) => {
             issues.push(LoadIssue {
@@ -55,7 +66,11 @@ pub fn load_services(services_dir: &Path, limits: &crate::platform::limits::Limi
                 id: String::new(),
                 reason: format!("cannot read services.d: {}", error),
             });
-            return Loaded { registry, issues };
+            return Loaded {
+                registry,
+                issues,
+                sources: BTreeMap::new(),
+            };
         }
     };
 
@@ -93,7 +108,7 @@ pub fn load_services(services_dir: &Path, limits: &crate::platform::limits::Limi
         }
     }
 
-    load_scripts(services_dir, &mut registry, &mut issues, &sources, limits);
+    scripts::load_scripts(services_dir, &mut registry, &mut issues, &sources, limits);
 
     // A cycle is rejected at load, as the spec requires, but only the services
     // that participate in it are dropped. Removing each cycle terminates.
@@ -103,215 +118,40 @@ pub fn load_services(services_dir: &Path, limits: &crate::platform::limits::Limi
         }
         let path = format!("{} -> {}", cycle.join(" -> "), cycle[0]);
         for id in cycle {
+            let is_flow = registry
+                .get(&id)
+                .and_then(|service| service.impl_ref.as_ref())
+                .is_some_and(|reference| reference.tag == crate::kernel::registry::COMPOSITE_TAG);
             registry.remove(&id);
             issues.push(LoadIssue {
                 file: sources.get(&id).cloned().flatten(),
                 id,
-                reason: format!("dependency cycle: {}", path),
+                // A flow cycle is reported with the stable flow code; a plain
+                // service cycle keeps the historical wording.
+                reason: if is_flow {
+                    format!("flow.edge: flow dependency cycle: {}", path)
+                } else {
+                    format!("dependency cycle: {}", path)
+                },
             });
         }
     }
 
-    Loaded { registry, issues }
+    Loaded {
+        registry,
+        issues,
+        sources,
+    }
 }
 
-/// Drop-in scripts live next to the JSON definitions: `<id>.sh` on Unix;
-/// `<id>.bat`, `<id>.cmd` or `<id>.ps1` on Windows. The script receives the
-/// action as its first argument and is treated as a supervised core service.
-fn load_scripts(
-    dir: &Path,
+/// Second phase for flow definitions: run after the registry is assembled
+/// (`services.d` files plus plugins) and before it is handed to the supervisor.
+pub fn resolve_flow_services(
     registry: &mut Registry,
-    issues: &mut Vec<LoadIssue>,
     sources: &BTreeMap<String, Option<String>>,
     limits: &crate::platform::limits::Limits,
-) {
-    let entries = match fs::read_dir(dir) {
-        Ok(entries) => entries,
-        Err(error) => {
-            issues.push(LoadIssue {
-                file: None,
-                id: String::new(),
-                reason: format!("cannot read scripts: {}", error),
-            });
-            return;
-        }
-    };
-    let mut files: Vec<PathBuf> = entries
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| {
-            path.extension()
-                .and_then(|extension| extension.to_str())
-                .map(|extension| {
-                    crate::kernel::script::extension_supported(&extension.to_ascii_lowercase())
-                })
-                .unwrap_or(false)
-        })
-        .collect();
-    files.sort();
-
-    for path in files {
-        let file = path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .map(str::to_string);
-        let fail = |id: &str, reason: String| LoadIssue {
-            file: file.clone(),
-            id: id.to_string(),
-            reason,
-        };
-        let metadata = match fs::symlink_metadata(&path) {
-            Ok(metadata) => metadata,
-            Err(error) => {
-                issues.push(fail("", format!("cannot read script: {}", error)));
-                continue;
-            }
-        };
-        if metadata.file_type().is_symlink() {
-            let stem = path
-                .file_stem()
-                .map(|stem| stem.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            issues.push(fail(&stem, "script must not be a symlink".into()));
-            continue;
-        }
-        if !metadata.is_file() {
-            continue;
-        }
-        let id = match path.file_stem().and_then(|stem| stem.to_str()) {
-            Some(stem) => stem.to_string(),
-            None => continue,
-        };
-        if crate::kernel::registry::is_reserved_id(&id) {
-            issues.push(fail(&id, format!("id \"{}\" is reserved", id)));
-            continue;
-        }
-        if !valid_id(&id) {
-            issues.push(fail(
-                &id,
-                format!(
-                    "id \"{}\" is invalid; expected [a-z0-9][a-z0-9_-]{{0,63}}",
-                    id
-                ),
-            ));
-            continue;
-        }
-        if let Some(source) = sources.get(&id).and_then(|file| file.clone()) {
-            issues.push(fail(
-                &id,
-                format!("id already defined by services.d/{}", source),
-            ));
-            continue;
-        }
-        if registry.get(&id).is_some() {
-            issues.push(fail(&id, "id already defined by another service".into()));
-            continue;
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            if metadata.permissions().mode() & 0o111 == 0 {
-                issues.push(fail(&id, "script must be executable".into()));
-                continue;
-            }
-        }
-
-        let extension = path
-            .extension()
-            .and_then(|extension| extension.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        let contents = match fs::read(&path) {
-            Ok(contents) => contents,
-            Err(error) => {
-                issues.push(fail(&id, format!("cannot read script: {}", error)));
-                continue;
-            }
-        };
-        let declarations = crate::kernel::script::declared_actions(
-            &String::from_utf8_lossy(&contents),
-            &extension,
-        );
-        let restart = crate::kernel::script::declared_restart(
-            &String::from_utf8_lossy(&contents),
-            &extension,
-        );
-        // Shell convention: anything that is not `RESTART=always` treats a
-        // clean exit as "done" and keeps reporting running (RemainAfterExit).
-        let remain_after_exit = restart != Restart::Always;
-
-        let path_text = path.to_string_lossy().to_string();
-        let hook = |action: &str, timeout_ms: u64| Hook {
-            path: path_text.clone(),
-            args: vec![action.to_string()],
-            env: BTreeMap::new(),
-            timeout_ms,
-            interpreter: None,
-        };
-        // A script's start action is not a preparation step: it is the process
-        // itself, so it becomes the `exec` arguments (#323). `stop` runs after
-        // that process is gone.
-        let lifecycle = if declarations.stop || declarations.status {
-            Some(Lifecycle {
-                start: None,
-                started: None,
-                stop: declarations.stop.then(|| hook("stop", 10_000)),
-                status: declarations.status.then(|| hook("status", 5_000)),
-            })
-        } else {
-            None
-        };
-        let enabled = !dir.join(format!("{}.disabled", id)).exists();
-        let contract = crate::kernel::registry::contract_for(
-            &id,
-            "1.0.0",
-            Vec::new(),
-            crate::kernel::registry::Carrier::Slot,
-            limits,
-        );
-        let service = Service {
-            id: id.clone(),
-            kind: Kind::Core,
-            version: "1.0.0".into(),
-            protocol: 1,
-            desc: format!("script service: {}", file.clone().unwrap_or_default()),
-            display_name: None,
-            deps: Vec::new(),
-            contract,
-            impl_ref: None,
-            exec: Some(Exec {
-                path: path_text.clone(),
-                // Only an implemented start is called with the action argument;
-                // otherwise svcd executes the script from the top.
-                args: if declarations.start {
-                    vec!["start".into()]
-                } else {
-                    Vec::new()
-                },
-                env: BTreeMap::new(),
-                ready: Ready::Exec,
-                interpreter: None,
-            }),
-            lifecycle,
-            capability_hooks: Default::default(),
-            enabled,
-            restart,
-            remain_after_exit,
-            compat: None,
-            state: State::Stopped,
-            pid: None,
-            since: None,
-            ready_since: None,
-            next_at: None,
-            failures: 0,
-            last_exit: None,
-            config: None,
-            install_dir: None,
-        };
-        if let Err(reason) = registry.insert(service) {
-            issues.push(fail(&id, reason));
-        }
-    }
+) -> Vec<LoadIssue> {
+    flow::resolve_flow_services(registry, sources, limits)
 }
 
 fn load_one(path: &Path, limits: &crate::platform::limits::Limits) -> Result<Service, LoadIssue> {
@@ -378,10 +218,17 @@ struct CoreDefinition {
     id: String,
     version: String,
     desc: String,
-    protocol: u32,
-    exec: ExecDefinition,
+    /// Required with `exec`; a flow definition must not carry it (#497).
     #[serde(default)]
-    dependencies: Vec<String>,
+    protocol: Option<u32>,
+    /// Exactly one of `exec` / `flow` (#497).
+    #[serde(default)]
+    exec: Option<ExecDefinition>,
+    #[serde(default)]
+    flow: Option<Value>,
+    /// Only for `exec`; a flow derives its dependencies from step targets.
+    #[serde(default)]
+    dependencies: Option<Vec<String>>,
     #[serde(default)]
     lifecycle: Option<LifecycleDefinition>,
     /// Crash-restart policy; `enabled` (the `.disabled` marker) stays the boot
@@ -391,7 +238,7 @@ struct CoreDefinition {
     /// Keep `running` after a clean exit (one-shot service). Core JSON services
     /// must opt in; drop-in shell scripts inherit the shell convention.
     #[serde(default)]
-    remain_after_exit: bool,
+    remain_after_exit: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -432,19 +279,13 @@ struct ExecDefinition {
 }
 
 fn validate(
-    definition: CoreDefinition,
+    mut definition: CoreDefinition,
     limits: &crate::platform::limits::Limits,
 ) -> Result<Service, String> {
     if definition.schema != 1 {
         return Err(format!(
             "unsupported schema {} (expected 1)",
             definition.schema
-        ));
-    }
-    if definition.protocol != 1 {
-        return Err(format!(
-            "unsupported protocol {} (expected 1)",
-            definition.protocol
         ));
     }
     if crate::kernel::registry::is_reserved_id(&definition.id) {
@@ -466,12 +307,31 @@ fn validate(
         return Err("desc must not be empty".into());
     }
 
-    let exec_path = Path::new(&definition.exec.path);
+    match (definition.exec.take(), definition.flow.take()) {
+        (Some(exec), None) => validate_exec(definition, exec, limits),
+        (None, Some(flow)) => flow::validate_flow(definition, flow, limits),
+        _ => Err(format!(
+            "{}a definition declares exactly one of exec or flow",
+            FLOW_FORBIDDEN
+        )),
+    }
+}
+
+fn validate_exec(
+    definition: CoreDefinition,
+    exec: ExecDefinition,
+    limits: &crate::platform::limits::Limits,
+) -> Result<Service, String> {
+    let protocol = definition
+        .protocol
+        .ok_or_else(|| "missing field protocol".to_string())?;
+    if protocol != 1 {
+        return Err(format!("unsupported protocol {} (expected 1)", protocol));
+    }
+
+    let exec_path = Path::new(&exec.path);
     if !exec_path.is_absolute() {
-        return Err(format!(
-            "exec.path must be absolute: \"{}\"",
-            definition.exec.path
-        ));
+        return Err(format!("exec.path must be absolute: \"{}\"", exec.path));
     }
     #[cfg(windows)]
     {
@@ -482,15 +342,15 @@ fn validate(
         if !matches!(extension.as_deref(), Some("exe" | "cmd" | "bat")) {
             return Err(format!(
                 "exec.path must end with .exe, .cmd or .bat on Windows: \"{}\"",
-                definition.exec.path
+                exec.path
             ));
         }
     }
 
     let ready = crate::kernel::registry::ready_from(
-        definition.exec.ready.as_deref(),
-        definition.exec.port,
-        definition.exec.probe_addr.as_deref(),
+        exec.ready.as_deref(),
+        exec.port,
+        exec.probe_addr.as_deref(),
     )
     .map_err(|error| error.to_string())?;
     // One shared rule with the plugin manifest check: a channel peer and a
@@ -500,10 +360,9 @@ fn validate(
         .lifecycle
         .as_ref()
         .is_some_and(|lifecycle| lifecycle.started.is_some());
-    if definition.remain_after_exit {
-        if let Some(reason) =
-            crate::kernel::peer::one_shot_conflict(ready, definition.protocol, started)
-        {
+    let remain_after_exit = definition.remain_after_exit.unwrap_or(false);
+    if remain_after_exit {
+        if let Some(reason) = crate::kernel::peer::one_shot_conflict(ready, protocol, started) {
             return Err(reason.into());
         }
     }
@@ -554,7 +413,8 @@ fn validate(
         None => None,
     };
 
-    for dep in &definition.dependencies {
+    let dependencies = definition.dependencies.unwrap_or_default();
+    for dep in &dependencies {
         if !valid_id(dep) {
             return Err(format!("dependency \"{}\" is not a valid service id", dep));
         }
@@ -571,16 +431,16 @@ fn validate(
         id: definition.id,
         kind: Kind::Core,
         version: definition.version,
-        protocol: definition.protocol,
+        protocol,
         desc: definition.desc,
         display_name: None,
-        deps: definition.dependencies,
+        deps: dependencies,
         contract,
         impl_ref: None,
         exec: Some(Exec {
-            path: definition.exec.path,
-            args: definition.exec.args,
-            env: definition.exec.env,
+            path: exec.path,
+            args: exec.args,
+            env: exec.env,
             ready,
             interpreter: None,
         }),
@@ -590,7 +450,7 @@ fn validate(
         // enable/disable override belongs to the lifecycle work (#29).
         enabled: true,
         restart: definition.restart.unwrap_or_default(),
-        remain_after_exit: definition.remain_after_exit,
+        remain_after_exit,
         compat: None,
         state: State::Stopped,
         pid: None,
@@ -603,6 +463,10 @@ fn validate(
         install_dir: None,
     })
 }
+
+/// Prefix shared with `orchestrate::Error::forbidden`; the lean build cannot
+/// name that type, and the code must stay stable either way.
+const FLOW_FORBIDDEN: &str = "flow.forbidden: ";
 
 fn convert_hook(
     definition: HookDefinition,

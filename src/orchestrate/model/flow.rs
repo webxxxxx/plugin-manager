@@ -1,0 +1,69 @@
+//! The flow section of a `services.d/<id>.json` definition.
+
+use std::collections::BTreeMap;
+
+use serde_json::Value;
+
+use crate::kernel::contract::Effect;
+
+use super::step::Step;
+
+/// The optional synchronous entrance (491 §5).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Entry {
+    pub name: String,
+    pub desc: String,
+    /// Declared only; the kernel does not validate arguments against it.
+    pub input_schema: Value,
+    /// The step whose mapped output is the capability reply.
+    pub output: String,
+    pub effect: Effect,
+    pub idempotent: bool,
+}
+
+/// Per-flow overrides of the global executor defaults (490 §1). `None` means
+/// "use the configured `flow_runs_per_flow` / `flow_parallel_steps`"; the
+/// executor resolves them, the loader only bounds them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Limits {
+    pub max_runs: Option<u32>,
+    pub max_parallel_steps: Option<u32>,
+}
+
+/// A validated flow graph.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Flow {
+    /// Literal constants; never evaluated, so a `$` key inside one is data.
+    pub consts: BTreeMap<String, Value>,
+    pub steps: Vec<Step>,
+    pub capability: Option<Entry>,
+    pub limits: Limits,
+}
+
+impl Flow {
+    /// Unique target service ids, in first-use order.
+    ///
+    /// The two reserved ids name daemon-owned services that are always running;
+    /// they are callable but must not become start-order dependencies.
+    pub fn deps(&self) -> Vec<String> {
+        let mut seen = std::collections::BTreeSet::new();
+        let mut deps = Vec::new();
+        for step in &self.steps {
+            let service = &step.target.service;
+            if crate::kernel::registry::is_reserved_id(service) {
+                continue;
+            }
+            if seen.insert(service.clone()) {
+                deps.push(service.clone());
+            }
+        }
+        deps
+    }
+
+    /// The entrance step lookup the executor will use; #497 only builds the
+    /// model.
+    #[allow(dead_code)]
+    pub fn step(&self, id: &str) -> Option<&Step> {
+        self.steps.iter().find(|step| step.id == id)
+    }
+}
