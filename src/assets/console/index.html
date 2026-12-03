@@ -549,12 +549,13 @@
     .sheet-tabs { padding-left:19px; padding-right:19px; }
     .setting { grid-template-columns:1fr; gap:6px; padding:11px 13px; }
     /* One column on a phone: the label sits above its control, and the array
-       item header keeps its buttons on a second line instead of squeezing the
-       title out of the card. */
+       item header wraps only when the title and its buttons cannot share a
+       row. A forced 100% basis put 删除 on a line of its own even next to a
+       short "探测 1", wasting the row. */
     .config-field { grid-template-columns:1fr; gap:5px; padding:11px 13px; }
     .config-field-label { padding-top:0; }
     .config-array-head { flex-wrap:wrap; }
-    .config-array-head .config-field-name { flex:1 1 100%; }
+    .config-array-head .config-field-name { flex:1 1 auto; }
     .about-links { grid-template-columns:1fr; }
     .trust-head { flex-wrap:wrap; }
     .trust-head button { width:100%; }
