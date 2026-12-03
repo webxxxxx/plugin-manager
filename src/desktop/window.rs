@@ -9,7 +9,7 @@ use tao::event_loop::{EventLoopProxy, EventLoopWindowTarget};
 use tao::window::{Window, WindowBuilder};
 use wry::{NewWindowResponse, PageLoadEvent, WebView, WebViewBuilder};
 
-use super::base::Base;
+use super::base::{Base, Unavailable};
 use super::icon;
 use super::ipc::Ipc;
 use super::page;
@@ -45,7 +45,7 @@ impl PluginWindow {
 pub(crate) fn build_main(
     target: &EventLoopWindowTarget<UserEvent>,
     proxy: &EventLoopProxy<UserEvent>,
-    base: &Result<Base, String>,
+    base: &Result<Base, Unavailable>,
 ) -> Result<MainWindow, String> {
     let mut window_builder = WindowBuilder::new()
         .with_title("svcd 服务")
@@ -89,10 +89,10 @@ pub(crate) fn build_main(
             .with_on_page_load_handler(loaded)
             .with_new_window_req_handler(new_window),
         // The shell starts the daemon in the background; the window must be
-        // visible before that finishes. A failure here is not an error card:
-        // it is the reason the spinner is up.
-        Err(error) => WebViewBuilder::new()
-            .with_html(page::starting(error))
+        // visible before that finishes. Nothing listening is the state this
+        // card exists for, so only a failure waiting cannot fix is shown.
+        Err(unavailable) => WebViewBuilder::new()
+            .with_html(page::starting(unavailable.starting_detail()))
             .with_ipc_handler(ipc)
             .with_on_page_load_handler(loaded)
             .with_new_window_req_handler(new_window),

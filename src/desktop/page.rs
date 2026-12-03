@@ -10,10 +10,15 @@ pub(crate) const RETRY_IPC: &str = r#"{"cmd":"retry"}"#;
 
 /// Shown in the main window while `svcd` is being started in the background.
 ///
-/// The error is the discovery result that triggered the start; it is useful
-/// when the automatic start also fails, so it stays visible below the spinner.
-pub(crate) fn starting(error: &str) -> String {
-    let error = escape(error);
+/// `detail` is the discovery result the caller wants to show under the spinner;
+/// starting the daemon is itself the fix for "nothing is listening", so the
+/// normal launch passes `None` and the card stays a loading state. A failure
+/// the client cannot wait out (no known port) keeps its line here, and a start
+/// that never finishes lands on [`unreachable`] with the full error.
+pub(crate) fn starting(detail: Option<&str>) -> String {
+    let detail = detail
+        .map(|text| format!("<pre>{}</pre>", escape(text)))
+        .unwrap_or_default();
     format!(
         r#"<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -31,7 +36,7 @@ pre{{white-space:pre-wrap;word-break:break-word;background:#f7f9fc;color:#5b6575
 <div class="spin"></div>
 <h1>正在启动 svcd…</h1>
 <p>桌面客户端正在启动本机的 svcd 服务。第一次启动会创建配置并注册插件，可能需要几秒。</p>
-<pre>{error}</pre>
+{detail}
 </main></body></html>"#
     )
 }
@@ -102,11 +107,17 @@ mod tests {
 
     #[test]
     fn the_starting_page_is_a_loading_state_not_an_error_card() {
-        let page = starting("connection refused");
+        let page = starting(None);
         assert!(page.contains("正在启动 svcd"));
-        assert!(page.contains("connection refused"));
         assert!(page.contains("spin"));
+        assert!(!page.contains("<pre>"));
         assert!(!page.contains("重试启动"));
+    }
+
+    #[test]
+    fn a_starting_page_keeps_a_detail_it_cannot_wait_out() {
+        let page = starting(Some("svcd HTTP port is not known"));
+        assert!(page.contains("<pre>svcd HTTP port is not known</pre>"));
     }
 
     #[test]

@@ -19,7 +19,7 @@ use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy, EventLoopWindowTarget};
 use tao::window::{WindowBuilder, WindowId};
 
-use super::base::Base;
+use super::base::{Base, Unavailable};
 use super::foreground;
 use super::instance::{self, Request as InstanceRequest};
 use super::ipc::{Ipc, IpcPlugin};
@@ -77,7 +77,7 @@ struct Shell {
 }
 
 pub(crate) fn run(
-    base: Result<Base, String>,
+    base: Result<Base, Unavailable>,
     config: crate::platform::config::Config,
     client: ClientPaths,
     plugin: Option<String>,
@@ -154,6 +154,9 @@ pub(crate) fn run(
             return super::EXIT_FAILURE;
         }
     };
+    // Past the window the shell only needs the text: the card above already
+    // decided what a launch may present (#502).
+    let base = base.map_err(|unavailable| unavailable.to_string());
     #[cfg(windows)]
     {
         let program = super::relaunch::svc_entry().ok();
@@ -680,11 +683,12 @@ impl Shell {
                 self.page_ready = false;
                 self.navigate(&base.page_url());
             }
-            Err(error) => {
-                self.base = Err(error.clone());
+            Err(unavailable) => {
+                let card = page::starting(unavailable.starting_detail());
+                self.base = Err(unavailable.to_string());
                 self.daemon_page = false;
                 self.page_ready = false;
-                self.load_html(&page::starting(&error));
+                self.load_html(&card);
                 self.begin_boot();
             }
         }
