@@ -374,6 +374,7 @@
     "src/desktop/native.rs": "desktop",
     "src/desktop/page.rs": "desktop",
     "src/desktop/paths.rs": "desktop",
+    "src/desktop/plugin_open.rs": "desktop",
     "src/desktop/plugins.rs": "desktop",
     "src/desktop/relaunch.rs": "desktop",
     "src/desktop/shell.rs": "desktop",
