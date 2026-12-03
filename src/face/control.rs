@@ -151,6 +151,25 @@ pub enum Command {
         id: String,
         force: bool,
     },
+    /// Continue a finished run from its checkpoint (#518).
+    #[cfg(feature = "orchestrate")]
+    FlowResume {
+        run: String,
+        from: Option<String>,
+        force: bool,
+    },
+    /// The checkpoints currently on disk (#518).
+    #[cfg(feature = "orchestrate")]
+    FlowCheckpoints {
+        flow: Option<String>,
+    },
+    /// Remove finished checkpoints by flow/age/all (#518).
+    #[cfg(feature = "orchestrate")]
+    FlowCheckpointClean {
+        flow: Option<String>,
+        older_than_days: Option<u32>,
+        all: bool,
+    },
     /// List the flow definitions the daemon is running (#501).
     #[cfg(feature = "orchestrate")]
     FlowList,
@@ -839,6 +858,49 @@ mod tests {
         };
         assert!(flow.is_none() && state.is_none() && limit.is_none());
 
+        let Command::FlowResume { run, from, force } = command(
+            "flow.resume",
+            json!({"id": "r-1", "from": "second", "force": true}),
+        ) else {
+            panic!("flow.resume did not parse");
+        };
+        assert_eq!(run, "r-1");
+        assert_eq!(from.as_deref(), Some("second"));
+        assert!(force);
+        let Command::FlowResume { from, force, .. } = command("flow.resume", json!({"id": "r-1"}))
+        else {
+            panic!("flow.resume without options did not parse");
+        };
+        assert!(from.is_none() && !force);
+
+        let Command::FlowCheckpoints { flow } =
+            command("flow.checkpoints", json!({"flow": "digest"}))
+        else {
+            panic!("flow.checkpoints did not parse");
+        };
+        assert_eq!(flow.as_deref(), Some("digest"));
+
+        let Command::FlowCheckpointClean {
+            flow,
+            older_than_days,
+            all,
+        } = command(
+            "flow.checkpoint.clean",
+            json!({"flow": "digest", "older_than_days": 7}),
+        )
+        else {
+            panic!("flow.checkpoint.clean did not parse");
+        };
+        assert_eq!(flow.as_deref(), Some("digest"));
+        assert_eq!(older_than_days, Some(7));
+        assert!(!all);
+        let Command::FlowCheckpointClean { all, .. } =
+            command("flow.checkpoint.clean", json!({"all": true}))
+        else {
+            panic!("flow.checkpoint.clean all did not parse");
+        };
+        assert!(all);
+
         for (method, params, needle) in [
             (
                 "flow.validate",
@@ -851,6 +913,17 @@ mod tests {
                 "definition object",
             ),
             ("flow.delete", json!({}), "requires id"),
+            ("flow.resume", json!({}), "requires id"),
+            (
+                "flow.checkpoint.clean",
+                json!({}),
+                "needs older_than_days or all",
+            ),
+            (
+                "flow.checkpoint.clean",
+                json!({"older_than_days": 0}),
+                "older_than_days",
+            ),
             ("flow.logs", json!({"lines": 2001}), "lines"),
             ("flow.logs", json!({"level": "loud"}), "unknown level"),
             (

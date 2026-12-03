@@ -282,6 +282,40 @@ impl Daemon {
                 }
             }
             #[cfg(feature = "orchestrate")]
+            control::Command::FlowResume { run, from, force } => {
+                match crate::supervise::ops::flow_admin::resume(
+                    &mut self.host,
+                    &mut self.engine,
+                    clock,
+                    &run,
+                    from.as_deref(),
+                    force,
+                ) {
+                    Ok(value) => rpc::ok(id, value),
+                    Err(error) => problem_response(id, -32023, error),
+                }
+            }
+            #[cfg(feature = "orchestrate")]
+            control::Command::FlowCheckpoints { flow } => rpc::ok(
+                id,
+                crate::supervise::ops::flow_admin::checkpoints(&self.host, flow.as_deref()),
+            ),
+            #[cfg(feature = "orchestrate")]
+            control::Command::FlowCheckpointClean {
+                flow,
+                older_than_days,
+                all,
+            } => match crate::supervise::ops::flow_admin::clean_checkpoints(
+                &self.host,
+                clock,
+                flow.as_deref(),
+                older_than_days,
+                all,
+            ) {
+                Ok(value) => rpc::ok(id, value),
+                Err(error) => problem_response(id, -32023, error),
+            },
+            #[cfg(feature = "orchestrate")]
             control::Command::FlowRun { run } => match self.engine.get(&run) {
                 Some(record) => rpc::ok(id, json!(record)),
                 None => rpc::err_data(
