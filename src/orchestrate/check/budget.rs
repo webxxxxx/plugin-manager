@@ -19,9 +19,7 @@ pub(crate) const MAX_LOOP_ITEMS: u32 = 1000;
 pub(crate) const MAX_RUNS_PER_FLOW: u32 = 16;
 /// Upper bound for `flow.limits.max_parallel_steps`.
 pub(crate) const MAX_PARALLEL_STEPS: u32 = 64;
-/// Triggers per flow. Reserved for #499: `flow.triggers` is a load error today,
-/// so the constant is here for the ticket that fills the slot.
-#[allow(dead_code)]
+/// Triggers per flow.
 pub(crate) const MAX_TRIGGERS: usize = 8;
 
 use super::error::{Code, Error};

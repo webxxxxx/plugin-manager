@@ -30,6 +30,9 @@ impl Daemon {
             // through the supervisor, never around it.
             #[cfg(feature = "orchestrate")]
             {
+                // Reconcile flow definitions first (boot/reload/rescan), then
+                // let the engine fire the triggers that are now due.
+                self.sync_flows(clock);
                 let mut calls = super::flow::HostCalls {
                     host: &mut self.host,
                     paths: &self.config.paths,
@@ -152,13 +155,22 @@ impl Daemon {
                 }
             }
             control::Command::Version => rpc::ok(id, json!({ "version": self.catalog.version() })),
-            control::Command::List => rpc::ok(id, json!({"services": self.host.statuses(now)})),
+            control::Command::List => {
+                let mut statuses = self.host.statuses(now);
+                #[cfg(feature = "orchestrate")]
+                for status in &mut statuses {
+                    self.overlay_flow_status(status, now);
+                }
+                rpc::ok(id, json!({"services": statuses}))
+            }
             control::Command::Status { service, probe } => {
                 match self.host.status_for_id(&service, now) {
                     Some(mut status) => {
                         if probe {
                             self.host.probe_status(&service, &mut status);
                         }
+                        #[cfg(feature = "orchestrate")]
+                        self.overlay_flow_status(&mut status, now);
                         rpc::ok(id, status_json(status))
                     }
                     None => rpc::err_data(
@@ -170,12 +182,24 @@ impl Daemon {
                 }
             }
             control::Command::Start { service } => {
+                #[cfg(feature = "orchestrate")]
+                if self.is_flow_service(&service) {
+                    return status_response(id, -32003, self.flow_start(&service, clock));
+                }
                 status_response(id, -32003, self.host.start_service(&service, clock))
             }
             control::Command::Stop { service } => {
+                #[cfg(feature = "orchestrate")]
+                if self.is_flow_service(&service) {
+                    return status_response(id, -32004, self.flow_stop(&service, clock));
+                }
                 status_response(id, -32004, self.host.stop_service(&service, clock))
             }
             control::Command::Restart { service } => {
+                #[cfg(feature = "orchestrate")]
+                if self.is_flow_service(&service) {
+                    return status_response(id, -32010, self.flow_restart(&service, clock));
+                }
                 status_response(id, -32010, self.host.restart_service(&service, clock))
             }
             control::Command::Enable { service } => {
@@ -209,8 +233,19 @@ impl Daemon {
                     )
                 }
             }
+            #[cfg(feature = "orchestrate")]
+            control::Command::FlowTrigger { flow, input } => {
+                match self.flow_trigger(&flow, input, clock) {
+                    Ok(value) => rpc::ok(id, value),
+                    Err(error) => problem_response(id, -32003, error),
+                }
+            }
             control::Command::Reload => match self.host.reload(clock) {
-                Ok(summary) => rpc::ok(id, summary),
+                Ok(summary) => {
+                    #[cfg(feature = "orchestrate")]
+                    self.sync_flows(clock);
+                    rpc::ok(id, summary)
+                }
                 Err(error) => problem_response(id, -32009, error),
             },
             control::Command::Install(install) => match self.install_plugin(install, call, clock) {

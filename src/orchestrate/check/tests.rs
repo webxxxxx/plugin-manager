@@ -86,7 +86,7 @@ fn accepts_literal_mappings_and_an_implicit_input() {
 
 #[test]
 fn reserved_fields_fail_closed_but_null_is_absent() {
-    for field in ["triggers", "on_complete", "on_error"] {
+    for field in ["on_complete", "on_error"] {
         let mut value = minimal();
         value[field] = json!([]);
         assert_eq!(code(&value), Code::Reserved, "{field}");
@@ -543,4 +543,76 @@ fn resolve_fails_dependants_of_a_removed_flow() {
     assert_eq!(issues.len(), 2, "{issues:?}");
     assert!(registry.get("broken").is_none());
     assert!(registry.get("dependent").is_none());
+}
+
+#[test]
+fn triggers_parse_interval_and_cron() {
+    let value = json!({
+        "steps": [step("ping", "svc.version")],
+        "triggers": [
+            {"id": "every-minute", "kind": "interval", "every_secs": 60},
+            {"id": "nightly", "kind": "cron", "expr": "0 2 * * *", "tz": "+08:00"}
+        ]
+    });
+    let parsed = parse(&value).expect("valid triggers");
+    assert_eq!(parsed.triggers.len(), 2);
+    assert_eq!(parsed.triggers[0].id, "every-minute");
+    assert_eq!(parsed.triggers[0].spec.kind(), "interval");
+    assert_eq!(parsed.triggers[1].spec.kind(), "cron");
+    // An absent or null array is zero triggers.
+    parse(&minimal()).expect("absent");
+    let mut value = minimal();
+    value["triggers"] = Value::Null;
+    parse(&value).expect("null is absent");
+    let mut value = minimal();
+    value["triggers"] = json!([]);
+    parse(&value).expect("empty is allowed");
+}
+
+#[test]
+fn trigger_errors_use_flow_trigger() {
+    let cases = [
+        json!({"id": "t", "kind": "weekly", "every_secs": 60}),
+        json!({"id": "t", "kind": "interval"}),
+        json!({"id": "t", "kind": "interval", "every_secs": 0}),
+        json!({"id": "t", "kind": "interval", "every_secs": 604_801}),
+        json!({"id": "t", "kind": "interval", "every_secs": "60"}),
+        json!({"id": "t", "kind": "interval", "every_secs": 60, "expr": "* * * * *"}),
+        json!({"id": "t", "kind": "cron"}),
+        json!({"id": "t", "kind": "cron", "expr": "* * * * * *"}),
+        json!({"id": "t", "kind": "cron", "expr": "0 0 30 2 *"}),
+        json!({"id": "t", "kind": "cron", "expr": "0 2 * * *", "tz": "+15:00"}),
+        json!({"id": "t", "kind": "cron", "expr": "0 2 * * *", "tz": "Asia/Shanghai"}),
+        json!({"kind": "interval", "every_secs": 60}),
+        json!({"id": "Bad", "kind": "interval", "every_secs": 60}),
+        json!({"id": "t", "kind": "interval", "every_secs": 60, "extra": 1}),
+    ];
+    for trigger in cases {
+        let mut value = minimal();
+        value["triggers"] = json!([trigger.clone()]);
+        assert_eq!(code(&value), Code::Trigger, "{trigger}");
+    }
+    let mut value = minimal();
+    value["triggers"] = json!([
+        {"id": "t", "kind": "interval", "every_secs": 60},
+        {"id": "t", "kind": "interval", "every_secs": 120}
+    ]);
+    assert_eq!(code(&value), Code::Trigger, "duplicate id");
+
+    let mut value = minimal();
+    let mut triggers = Vec::new();
+    for index in 0..9 {
+        triggers.push(json!({"id": format!("t{index}"), "kind": "interval", "every_secs": 60}));
+    }
+    value["triggers"] = json!(triggers);
+    assert_eq!(code(&value), Code::Limit, "more than eight triggers");
+}
+
+#[test]
+fn a_six_field_or_unknown_macro_is_a_trigger_error() {
+    for expr in ["0 0 0 * * *", "@reboot"] {
+        let mut value = minimal();
+        value["triggers"] = json!([{"id": "t", "kind": "cron", "expr": expr}]);
+        assert_eq!(code(&value), Code::Trigger, "{expr}");
+    }
 }

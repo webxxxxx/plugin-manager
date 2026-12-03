@@ -1,0 +1,293 @@
+//! Trigger scheduling: arm, fire on the daemon tick, disarm (#499).
+//!
+//! The schedule is in memory only. A daemon restart or a reload re-arms from
+//! the definition, the first fire follows the new plan, and a missed fire is not
+//! caught up. A due trigger whose previous run is still queued or running is
+//! skipped and written to "flows.log"; different triggers, manual calls and
+//! capability calls never skip each other.
+
+use serde_json::Value;
+
+use crate::kernel::failure::Failure;
+use crate::orchestrate::model::run::{RunState, Trigger};
+use crate::orchestrate::model::{Flow, TriggerSpec};
+use crate::platform::clock::{Clock, Now};
+
+use super::{log_line, Engine};
+
+/// One armed trigger, with its next fire on the engine's monotonic timeline.
+pub(super) struct Armed {
+    pub(super) id: String,
+    pub(super) spec: TriggerSpec,
+    pub(super) next_at_ms: u64,
+    pub(super) last_run: Option<u64>,
+}
+
+/// The installed triggers of one running flow, plus the admission snapshot the
+/// queued runs were built from.
+pub(super) struct Schedule {
+    pub(super) flow: Flow,
+    pub(super) binding: Value,
+    pub(super) triggers: Vec<Armed>,
+}
+
+/// The status projection of one trigger.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TriggerView {
+    pub id: String,
+    pub kind: &'static str,
+    pub next_at: Option<u64>,
+    pub last_run: Option<u64>,
+}
+
+impl Engine {
+    /// Install (or reinstall) the triggers of one flow. A changed definition
+    /// keeps running runs on their admission snapshot but cancels the queued
+    /// runs built from the old one.
+    pub fn arm(&mut self, id: &str, flow: Flow, binding: Value, now: Now, clock: &Clock) {
+        let changed = self
+            .schedules
+            .get(id)
+            .map(|old| old.binding != binding)
+            .unwrap_or(false);
+        if changed {
+            self.cancel_queued_of(id, clock);
+        }
+        let triggers = flow
+            .triggers
+            .iter()
+            .map(|trigger| Armed {
+                id: trigger.id.clone(),
+                spec: trigger.spec.clone(),
+                next_at_ms: first_fire(&trigger.spec, now),
+                last_run: None,
+            })
+            .collect();
+        self.schedules.insert(
+            id.to_string(),
+            Schedule {
+                flow,
+                binding,
+                triggers,
+            },
+        );
+    }
+
+    /// Remove the triggers of one flow and cancel its queued and running runs
+    /// (a stop). Returns whether the flow was armed.
+    pub fn disarm(&mut self, id: &str, clock: &Clock) -> bool {
+        let was_armed = self.schedules.remove(id).is_some();
+        let ids: Vec<String> = self
+            .runs
+            .iter()
+            .filter(|(_, run)| run.record.flow == id)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for run in ids {
+            self.cancel(&run, clock);
+        }
+        was_armed
+    }
+
+    pub fn armed_binding(&self, id: &str) -> Option<&Value> {
+        self.schedules.get(id).map(|schedule| &schedule.binding)
+    }
+
+    pub fn armed_ids(&self) -> Vec<String> {
+        self.schedules.keys().cloned().collect()
+    }
+
+    /// The nearest trigger deadline, in milliseconds from "now".
+    pub fn next_trigger_wait(&self, now: Now) -> Option<u64> {
+        self.schedules
+            .values()
+            .flat_map(|schedule| schedule.triggers.iter())
+            .map(|armed| armed.next_at_ms.saturating_sub(now.mono_ms))
+            .min()
+    }
+
+    /// One status view per armed trigger, with epoch-second times.
+    pub fn trigger_views(&self, id: &str, now: Now) -> Option<Vec<TriggerView>> {
+        let schedule = self.schedules.get(id)?;
+        Some(
+            schedule
+                .triggers
+                .iter()
+                .map(|armed| TriggerView {
+                    id: armed.id.clone(),
+                    kind: armed.spec.kind(),
+                    next_at: Some(epoch_at(now, armed.next_at_ms)),
+                    last_run: armed.last_run,
+                })
+                .collect(),
+        )
+    }
+
+    /// Create one manual run. The run is queued; the caller reports queued and
+    /// the engine admits it on a later tick.
+    pub fn submit_manual(
+        &mut self,
+        service: &str,
+        flow: Flow,
+        binding: Value,
+        input: Value,
+        clock: &Clock,
+    ) -> Result<String, Failure> {
+        self.submit(
+            service.to_string(),
+            flow,
+            binding,
+            input,
+            Trigger::Manual {
+                source: "manual".into(),
+            },
+            None,
+            clock,
+        )
+    }
+
+    /// Fire every trigger whose deadline has passed. Called once per engine
+    /// tick, after step completions and before admission.
+    pub(super) fn fire_triggers(&mut self, now: Now, clock: &Clock) {
+        let mut due = Vec::new();
+        for (flow_id, schedule) in &self.schedules {
+            for (index, armed) in schedule.triggers.iter().enumerate() {
+                if armed.next_at_ms <= now.mono_ms {
+                    due.push((flow_id.clone(), index));
+                }
+            }
+        }
+        for (flow_id, index) in due {
+            let Some(schedule) = self.schedules.get(&flow_id) else {
+                continue;
+            };
+            let Some(armed) = schedule.triggers.get(index) else {
+                continue;
+            };
+            let trigger_id = armed.id.clone();
+            let spec = armed.spec.clone();
+            let flow = schedule.flow.clone();
+            let binding = schedule.binding.clone();
+            let record = Trigger::Timer {
+                schedule: trigger_id.clone(),
+            };
+            let mut started = false;
+            let overlap = self
+                .runs
+                .values()
+                .any(|run| run.record.flow == flow_id && run.record.trigger == record);
+            if overlap {
+                log_line(
+                    &mut self.log,
+                    clock.epoch_ms(),
+                    &format!(
+                        "trigger {trigger_id} on {flow_id} skipped: the previous run is still active"
+                    ),
+                );
+            } else {
+                match self.submit(
+                    flow_id.clone(),
+                    flow,
+                    binding,
+                    Value::Object(Default::default()),
+                    record,
+                    None,
+                    clock,
+                ) {
+                    Ok(run) => {
+                        started = true;
+                        log_line(
+                            &mut self.log,
+                            clock.epoch_ms(),
+                            &format!("trigger {trigger_id} on {flow_id} queued run {run}"),
+                        );
+                    }
+                    Err(error) => log_line(
+                        &mut self.log,
+                        clock.epoch_ms(),
+                        &format!(
+                            "trigger {trigger_id} on {flow_id} dropped: {}",
+                            error.detail
+                        ),
+                    ),
+                }
+            }
+            if let Some(armed) = self
+                .schedules
+                .get_mut(&flow_id)
+                .and_then(|schedule| schedule.triggers.get_mut(index))
+            {
+                armed.next_at_ms = next_fire(&spec, now);
+                if started {
+                    armed.last_run = Some(now.epoch_secs);
+                }
+            }
+        }
+    }
+
+    fn cancel_queued_of(&mut self, flow_id: &str, clock: &Clock) {
+        let ids: Vec<String> = self
+            .runs
+            .iter()
+            .filter(|(_, run)| run.record.flow == flow_id && run.record.state == RunState::Queued)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in ids {
+            self.cancel(&id, clock);
+        }
+    }
+}
+
+/// The first fire of a freshly armed trigger: one full interval later for an
+/// interval, the next matching wall-clock minute for cron.
+fn first_fire(spec: &TriggerSpec, now: Now) -> u64 {
+    match spec {
+        TriggerSpec::Interval { every_secs } => now.mono_ms.saturating_add(every_secs * 1000),
+        TriggerSpec::Cron(cron) => match cron.next_after(now.epoch_secs) {
+            Some(epoch) => mono_at(now, epoch),
+            // The loader rejected an expression with no next fire; keep the
+            // trigger armed but far enough away that a broken definition cannot
+            // spin the event loop.
+            None => now.mono_ms.saturating_add(8 * 366 * 86_400 * 1000),
+        },
+    }
+}
+
+fn next_fire(spec: &TriggerSpec, now: Now) -> u64 {
+    // No catch-up: a missed deadline re-bases on "now".
+    first_fire(spec, now)
+}
+
+fn mono_at(now: Now, epoch_secs: u64) -> u64 {
+    now.mono_ms.saturating_add(
+        epoch_secs
+            .saturating_sub(now.epoch_secs)
+            .saturating_mul(1000),
+    )
+}
+
+fn epoch_at(now: Now, mono_ms: u64) -> u64 {
+    now.epoch_secs
+        .saturating_add(mono_ms.saturating_sub(now.mono_ms) / 1000)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn interval_fires_one_full_interval_after_arming() {
+        let now = Now::at(10_000, 1_700_000_000);
+        let spec = TriggerSpec::Interval { every_secs: 60 };
+        assert_eq!(first_fire(&spec, now), 70_000);
+    }
+
+    #[test]
+    fn an_epoch_in_the_future_extends_the_monotonic_timeline() {
+        let now = Now::at(10_000, 1_700_000_000);
+        assert_eq!(mono_at(now, 1_700_000_100), 110_000);
+        assert_eq!(epoch_at(now, 110_000), 1_700_000_100);
+        // A due deadline projects as the current second instead of wrapping.
+        assert_eq!(epoch_at(now, 5_000), 1_700_000_000);
+    }
+}

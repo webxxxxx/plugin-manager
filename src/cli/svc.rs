@@ -14,7 +14,10 @@ use crate::platform::log::Level;
 use crate::platform::settings;
 use crate::wire::control::channel;
 
+#[cfg(feature = "orchestrate")]
+mod flow;
 mod logs;
+mod parse;
 mod ui;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,6 +88,15 @@ enum Command {
     Ui {
         args: Vec<String>,
     },
+    /// `svc flow run <flow> --input <json>` (#499).
+    #[cfg(feature = "orchestrate")]
+    FlowRun {
+        flow: String,
+        input: Value,
+    },
+    /// `svc flow list`: the engine's active runs plus the recent ring.
+    #[cfg(feature = "orchestrate")]
+    FlowList,
 }
 
 pub fn run(args: Vec<String>) -> i32 {
@@ -120,6 +132,10 @@ pub fn run(args: Vec<String>) -> i32 {
         Command::Resources { json } => resources_command(&config, json),
         Command::ConfigTune { write } => config_tune(&config, write),
         Command::Ui { args } => ui::command(&config, &args),
+        #[cfg(feature = "orchestrate")]
+        Command::FlowRun { flow, input } => flow::run(&config, &flow, input),
+        #[cfg(feature = "orchestrate")]
+        Command::FlowList => flow::list(&config),
     }
 }
 
@@ -176,158 +192,19 @@ fn parse(args: &[String]) -> Result<Command, ()> {
                 id: args[1].clone(),
             })
         }
-        "logs" => parse_logs(&args[1..]),
-        "compat" => parse_compat(&args[1..]),
+        "logs" => parse::logs(&args[1..]),
+        "compat" => parse::compat(&args[1..]),
         "reload" if args.len() == 1 => Ok(Command::Reload),
-        "auth" | "lan" => parse_auth(&args[1..]),
-        "trust" => parse_trust(&args[1..]),
-        "config" => parse_config(&args[1..]),
+        "auth" | "lan" => parse::auth(&args[1..]),
+        "trust" => parse::trust(&args[1..]),
+        "config" => parse::config(&args[1..]),
         "ui" => Ok(Command::Ui {
             args: args[1..].to_vec(),
         }),
+        #[cfg(feature = "orchestrate")]
+        "flow" => flow::parse(&args[1..]),
         _ => Err(()),
     }
-}
-
-fn parse_config(args: &[String]) -> Result<Command, ()> {
-    match args {
-        [action] if action == "tune" => Ok(Command::ConfigTune { write: false }),
-        [action, flag] if action == "tune" && flag == "--write" => {
-            Ok(Command::ConfigTune { write: true })
-        }
-        _ => Err(()),
-    }
-}
-
-fn parse_trust(args: &[String]) -> Result<Command, ()> {
-    let action = match args {
-        [action] if action == "list" => TrustAction::List,
-        [action, path] if action == "add" && !path.starts_with('-') => {
-            TrustAction::Add(PathBuf::from(path))
-        }
-        [action, id] if action == "remove" && !id.starts_with('-') => {
-            TrustAction::Remove(id.clone())
-        }
-        _ => return Err(()),
-    };
-    Ok(Command::Trust { action })
-}
-
-fn parse_auth(args: &[String]) -> Result<Command, ()> {
-    match args {
-        [action] if action == "status" => Ok(Command::Auth {
-            action: AuthAction::Status,
-        }),
-        [action, password]
-            if action == "passwd" && !password.is_empty() && !password.starts_with('-') =>
-        {
-            Ok(Command::Auth {
-                action: AuthAction::Passwd(password.clone()),
-            })
-        }
-        _ => Err(()),
-    }
-}
-
-fn parse_compat(args: &[String]) -> Result<Command, ()> {
-    let Some(first) = args.first().map(String::as_str) else {
-        return Ok(Command::Compat { json: false });
-    };
-    if first == "--json" {
-        return if args.len() == 1 {
-            Ok(Command::Compat { json: true })
-        } else {
-            Err(())
-        };
-    }
-    if first != "init" {
-        return Err(());
-    }
-    let mut device = None;
-    let mut dry_run = false;
-    let mut index = 1;
-    while index < args.len() {
-        match args[index].as_str() {
-            "--device" => {
-                index += 1;
-                let value = args.get(index).ok_or(())?;
-                device = Some(value.clone());
-            }
-            "--dry-run" => dry_run = true,
-            other => {
-                if let Some(value) = other.strip_prefix("--device=") {
-                    if value.is_empty() {
-                        return Err(());
-                    }
-                    device = Some(value.to_string());
-                } else {
-                    return Err(());
-                }
-            }
-        }
-        index += 1;
-    }
-    device
-        .map(|device| Command::CompatInit { device, dry_run })
-        .ok_or(())
-}
-
-fn parse_logs(args: &[String]) -> Result<Command, ()> {
-    let mut id = None;
-    let mut follow = false;
-    let mut lines = 200usize;
-    let mut level = None;
-    let mut all = false;
-    let mut index = 0;
-    while index < args.len() {
-        let arg = &args[index];
-        if arg == "--follow" || arg == "-f" {
-            follow = true;
-        } else if arg == "--all" {
-            all = true;
-        } else if arg == "--lines" {
-            index += 1;
-            let value = args.get(index).ok_or(())?;
-            lines = parse_lines(value)?;
-        } else if let Some(value) = arg.strip_prefix("--lines=") {
-            lines = parse_lines(value)?;
-        } else if arg == "--level" {
-            index += 1;
-            level = Some(parse_level(args.get(index).ok_or(())?)?);
-        } else if let Some(value) = arg.strip_prefix("--level=") {
-            level = Some(parse_level(value)?);
-        } else if arg.starts_with('-') || id.is_some() {
-            return Err(());
-        } else {
-            id = Some(arg.clone());
-        }
-        index += 1;
-    }
-    if all && (id.is_some() || follow) {
-        return Err(());
-    }
-    if !all && id.is_none() {
-        return Err(());
-    }
-    Ok(Command::Logs {
-        id,
-        follow,
-        lines,
-        level,
-        all,
-    })
-}
-
-fn parse_level(value: &str) -> Result<Level, ()> {
-    Level::parse(value).ok_or(())
-}
-
-fn parse_lines(value: &str) -> Result<usize, ()> {
-    let lines = value.parse::<usize>().map_err(|_| ())?;
-    if lines > crate::platform::log::MAX_TAIL_LINES {
-        return Err(());
-    }
-    Ok(lines)
 }
 
 /// `svc list` reads live state only. It used to fall back to reading
@@ -765,6 +642,11 @@ fn usage() {
     eprintln!("       svc ui [--plugin <id>]");
     eprintln!("       svc ui shortcut add <id> | --all");
     eprintln!("       svc ui shortcut remove <id> | prune | list");
+    #[cfg(feature = "orchestrate")]
+    {
+        eprintln!("       svc flow run <flow> --input <json>");
+        eprintln!("       svc flow list");
+    }
 }
 
 #[cfg(test)]
@@ -970,6 +852,41 @@ mod tests {
         assert!(parse(&args(&["trust", "add"])).is_err());
         assert!(parse(&args(&["trust", "add", "--key-id"])).is_err());
         assert!(parse(&args(&["trust", "bogus"])).is_err());
+    }
+
+    #[cfg(feature = "orchestrate")]
+    #[test]
+    fn parses_flow_run_and_list() {
+        assert_eq!(
+            parse(&args(&["flow", "list"])).expect("flow list"),
+            Command::FlowList
+        );
+        assert_eq!(
+            parse(&args(&["flow", "run", "digest"])).expect("flow run"),
+            Command::FlowRun {
+                flow: "digest".into(),
+                input: json!({})
+            }
+        );
+        assert_eq!(
+            parse(&args(&["flow", "run", "digest", "--input", "{\"a\":1}"])).expect("flow input"),
+            Command::FlowRun {
+                flow: "digest".into(),
+                input: json!({"a": 1})
+            }
+        );
+        assert_eq!(
+            parse(&args(&["flow", "run", "digest", "--input={\"b\":2}"])).expect("flow input eq"),
+            Command::FlowRun {
+                flow: "digest".into(),
+                input: json!({"b": 2})
+            }
+        );
+        // Input must be a JSON object and the flow id is required.
+        assert!(parse(&args(&["flow", "run"])).is_err());
+        assert!(parse(&args(&["flow", "run", "d", "--input", "[]"])).is_err());
+        assert!(parse(&args(&["flow", "run", "d", "--input", "oops"])).is_err());
+        assert!(parse(&args(&["flow", "bogus"])).is_err());
     }
 
     #[test]

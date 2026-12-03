@@ -445,7 +445,6 @@ fn assert_error_kind(response: &Value, code: i32, kind: &str) {
     assert_eq!(response["error"]["code"], code, "{response}");
     assert_eq!(response["error"]["data"]["kind"], kind, "{response}");
 }
-
 /// §6: the read endpoint may drive lifecycle, never a write method.
 #[test]
 fn the_read_endpoint_cannot_run_a_write_method() {
@@ -1722,6 +1721,7 @@ fn a_remain_after_exit_one_shot_keeps_running_after_start() {
     assert_eq!(status["result"]["summary"]["state"], "running", "{status}");
     assert!(status["result"]["summary"]["pid"].is_null(), "{status}");
 }
-
 mod call;
+#[cfg(feature = "orchestrate")]
+mod flow;
 mod plugins;

@@ -491,3 +491,188 @@ fn a_step_deadline_fails_the_step_with_timeout() {
     assert_eq!(record.state, RunState::Failed);
     assert_eq!(record.steps[0].class.as_deref(), Some("timeout"));
 }
+
+impl Harness {
+    fn arm(&mut self, id: &str, flow: Value) {
+        let parsed = crate::orchestrate::parse(&flow, &crate::platform::limits::test_default())
+            .expect("valid flow");
+        self.fake.binding = Some(flow.clone());
+        self.engine.arm(id, parsed, flow, self.now, &self.clock);
+    }
+
+    fn advance(&mut self, secs: u64) {
+        self.now = Now::at(self.now.mono_ms + secs * 1000, self.now.epoch_secs + secs);
+    }
+
+    fn flow_log(&self) -> String {
+        std::fs::read_to_string(self._dir.0.join("logs").join("flows.log")).unwrap_or_default()
+    }
+}
+
+fn timer_flow(triggers: Value) -> Value {
+    json!({
+        "steps": [step("run", "a.get")],
+        "triggers": triggers
+    })
+}
+
+#[test]
+fn an_interval_trigger_fires_one_interval_after_arming() {
+    let mut harness = Harness::new(settings());
+    harness.fake = Fake::default().with_target("a.get", Effect::Read, true);
+    harness.arm(
+        "f",
+        timer_flow(json!([{"id": "t", "kind": "interval", "every_secs": 60}])),
+    );
+    harness.tick();
+    assert!(harness.engine.list().is_empty(), "not due yet");
+    harness.advance(60);
+    harness.tick();
+    let records = harness.engine.list();
+    assert_eq!(records.len(), 1, "{records:?}");
+    assert_eq!(
+        records[0].trigger,
+        Trigger::Timer {
+            schedule: "t".into()
+        }
+    );
+    assert_eq!(records[0].flow, "f");
+    let view = harness
+        .engine
+        .trigger_views("f", harness.now)
+        .expect("armed");
+    assert_eq!(view[0].last_run, Some(harness.now.epoch_secs));
+}
+
+#[test]
+fn a_due_trigger_skips_while_its_previous_run_is_active() {
+    let mut harness = Harness::new(settings());
+    harness.fake = Fake::default().with_target("a.get", Effect::Read, true);
+    harness.arm(
+        "f",
+        timer_flow(json!([{"id": "t", "kind": "interval", "every_secs": 60}])),
+    );
+    harness.advance(60);
+    harness.tick();
+    assert_eq!(harness.engine.list().len(), 1);
+    assert_eq!(harness.fake.calls.len(), 1, "the run is active");
+    harness.advance(60);
+    harness.tick();
+    assert_eq!(
+        harness.engine.list().len(),
+        1,
+        "the overlapping fire is skipped"
+    );
+    assert!(
+        harness.flow_log().contains("skipped"),
+        "{}",
+        harness.flow_log()
+    );
+}
+
+#[test]
+fn different_triggers_do_not_skip_each_other() {
+    let mut harness = Harness::new(settings());
+    harness.fake = Fake::default().with_target("a.get", Effect::Read, true);
+    harness.arm(
+        "f",
+        timer_flow(json!([
+            {"id": "a", "kind": "interval", "every_secs": 60},
+            {"id": "b", "kind": "interval", "every_secs": 60}
+        ])),
+    );
+    harness.advance(60);
+    harness.tick();
+    let records = harness.engine.list();
+    assert_eq!(records.len(), 2, "{records:?}");
+    let mut schedules: Vec<&str> = records
+        .iter()
+        .filter_map(|record| match &record.trigger {
+            Trigger::Timer { schedule } => Some(schedule.as_str()),
+            _ => None,
+        })
+        .collect();
+    schedules.sort_unstable();
+    assert_eq!(schedules, vec!["a", "b"]);
+}
+
+#[test]
+fn a_reload_rearms_to_the_new_plan_without_firing_at_the_old_deadline() {
+    let mut harness = Harness::new(settings());
+    harness.fake = Fake::default().with_target("a.get", Effect::Read, true);
+    let flow = timer_flow(json!([{"id": "t", "kind": "interval", "every_secs": 60}]));
+    harness.arm("f", flow.clone());
+    harness.advance(30);
+    harness.arm("f", flow);
+    harness.advance(30);
+    harness.tick();
+    assert!(
+        harness.engine.list().is_empty(),
+        "first plan deadline is gone"
+    );
+    harness.advance(60);
+    harness.tick();
+    assert_eq!(harness.engine.list().len(), 1);
+}
+
+#[test]
+fn stopping_a_flow_disarms_and_cancels_queued_and_running_runs() {
+    let mut harness = Harness::new(settings());
+    harness.fake = Fake::default().with_target("a.get", Effect::Read, true);
+    harness.arm(
+        "f",
+        timer_flow(json!([{"id": "t", "kind": "interval", "every_secs": 60}])),
+    );
+    harness.advance(60);
+    harness.tick();
+    let running = harness.engine.list()[0].id.clone();
+    assert!(harness.engine.disarm("f", &harness.clock));
+    assert!(harness.engine.trigger_views("f", harness.now).is_none());
+    let record = harness.engine.get(&running).expect("record");
+    assert_eq!(record.state, RunState::Cancelled);
+    // A queued manual run for the same flow is cancelled too.
+    let queued = harness
+        .engine
+        .submit_manual(
+            "f",
+            crate::orchestrate::parse(
+                &timer_flow(json!([{"id": "t", "kind": "interval", "every_secs": 60}])),
+                &crate::platform::limits::test_default(),
+            )
+            .expect("flow"),
+            json!({}),
+            json!({}),
+            &harness.clock,
+        )
+        .expect("queued");
+    harness.engine.disarm("f", &harness.clock);
+    assert_eq!(
+        harness.engine.get(&queued).expect("record").state,
+        RunState::Cancelled
+    );
+}
+
+#[test]
+fn a_full_queue_drops_a_timer_fire_instead_of_backpressuring() {
+    let mut harness = Harness::new(Settings {
+        flow_queue: Some(1),
+        ..settings()
+    });
+    harness.fake = Fake::default().with_target("a.get", Effect::Read, true);
+    let flow = timer_flow(json!([{"id": "t", "kind": "interval", "every_secs": 60}]));
+    harness.arm("f", flow);
+    // Fill the single queue slot with a manual run.
+    harness.submit(
+        "f",
+        timer_flow(json!([{"id": "t", "kind": "interval", "every_secs": 60}])),
+        json!({}),
+        json!({}),
+    );
+    harness.advance(60);
+    harness.tick();
+    assert!(
+        harness.flow_log().contains("dropped"),
+        "{}",
+        harness.flow_log()
+    );
+}

@@ -129,6 +129,12 @@ pub enum Command {
     FlowCancel {
         run: String,
     },
+    /// Start one manual flow run (#499).
+    #[cfg(feature = "orchestrate")]
+    FlowTrigger {
+        flow: String,
+        input: Value,
+    },
 }
 
 /// A parsed plugin.install / plugin.install_staged request.
@@ -274,6 +280,23 @@ pub fn parse(request: rpc::Request) -> Result<Call, rpc::Response> {
         "flow.cancel" => Command::FlowCancel {
             run: required_string(id.clone(), params, "id", "flow.cancel requires id")?,
         },
+        #[cfg(feature = "orchestrate")]
+        "flow.trigger" => {
+            let flow = required_string(id.clone(), params, "flow", "flow.trigger requires flow")?;
+            let input = match params.get("input") {
+                None | Some(Value::Null) => json!({}),
+                Some(value) if value.is_object() => value.clone(),
+                Some(_) => {
+                    return Err(rpc::err_data(
+                        id,
+                        -32602,
+                        "flow.trigger input must be a JSON object",
+                        Problem::Invalid.error_data(),
+                    ))
+                }
+            };
+            Command::FlowTrigger { flow, input }
+        }
         "plugin.where" => Command::Location {
             service: required_service(id.clone(), params)?,
         },

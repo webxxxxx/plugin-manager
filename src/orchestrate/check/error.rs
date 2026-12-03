@@ -36,6 +36,9 @@ pub enum Code {
     Expr,
     /// Loop shape, missing `max`, or a bounds violation.
     Loop,
+    /// Trigger shape, an unknown kind/field, a bad interval/cron/tz, or an
+    /// expression that can never fire.
+    Trigger,
 }
 
 impl Code {
@@ -53,6 +56,7 @@ impl Code {
             Code::Limit => "flow.limit",
             Code::Expr => "flow.expr",
             Code::Loop => "flow.loop",
+            Code::Trigger => "flow.trigger",
         }
     }
 }
@@ -95,6 +99,10 @@ impl Error {
 
     pub fn target(detail: impl Into<String>) -> Error {
         Error::new(Code::Target, detail)
+    }
+
+    pub fn trigger(detail: impl Into<String>) -> Error {
+        Error::new(Code::Trigger, detail)
     }
 }
 

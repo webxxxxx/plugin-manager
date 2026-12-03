@@ -103,6 +103,38 @@ impl Supervisor {
         self.registry.get(id)
     }
 
+    /// Mark a launcher-backed composite service (a flow) running or stopped.
+    /// A flow has no slot: its lifecycle flag and its timers belong to the
+    /// engine, but the registry's state field is the one status projects.
+    pub(crate) fn set_flow_state(&mut self, id: &str, running: bool, epoch_secs: u64) {
+        if let Some(service) = self.registry.get_mut(id) {
+            if running {
+                service.state = State::Running;
+                service.pid = None;
+                service.since = Some(epoch_secs);
+                service.ready_since = Some(epoch_secs);
+                service.next_at = None;
+                service.failures = 0;
+            } else {
+                service.state = State::Stopped;
+                service.pid = None;
+                service.since = None;
+                service.ready_since = None;
+                service.next_at = None;
+            }
+        }
+        self.catalog_dirty = true;
+    }
+
+    /// Whether the registry marks this launcher-backed service running. Slots
+    /// keep their own machine; this is the flow/composite facet.
+    pub(crate) fn marked_running(&self, id: &str) -> bool {
+        self.registry
+            .get(id)
+            .map(|service| service.state == State::Running)
+            .unwrap_or(false)
+    }
+
     pub(crate) fn is_running(&self, id: &str) -> bool {
         self.slots
             .get(id)
