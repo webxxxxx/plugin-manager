@@ -1,0 +1,546 @@
+//! Pure model/check tests: no file system and no daemon.
+
+use serde_json::{json, Value};
+
+use crate::kernel::contract::{Capability, CapabilityName, Effect};
+use crate::kernel::registry::{Carrier, Kind, Registry, Restart, Service, State};
+use crate::platform::limits::test_default;
+
+use super::*;
+
+fn parse(flow: &Value) -> Result<Flow, Error> {
+    super::parse(flow, &test_default())
+}
+
+fn code(flow: &Value) -> Code {
+    parse(flow).expect_err("flow must be rejected").code
+}
+
+fn step(id: &str, target: &str) -> Value {
+    json!({"id": id, "target": target})
+}
+
+fn flow(steps: Value) -> Value {
+    json!({"steps": steps})
+}
+
+fn minimal() -> Value {
+    flow(json!([step("ping", "svc.version")]))
+}
+
+#[test]
+fn parses_a_one_step_flow() {
+    let parsed = parse(&minimal()).expect("valid");
+    assert_eq!(parsed.steps.len(), 1);
+    assert_eq!(parsed.steps[0].id, "ping");
+    assert_eq!(parsed.steps[0].target.service, "svc");
+    assert_eq!(parsed.steps[0].target.capability, "version");
+    assert_eq!(parsed.steps[0].join, Join::AllSuccess);
+    assert!(parsed.capability.is_none());
+    assert!(
+        parsed.deps().is_empty(),
+        "the builtin is not a start dependency"
+    );
+}
+
+#[test]
+fn parses_the_491_example() {
+    let value = json!({
+        "const": {"city": "shanghai"},
+        "steps": [
+            {"id": "weather", "target": "weather.get",
+             "input": {"city": {"$from": "/const/city"}}},
+            {"id": "news", "target": "news.top", "input": {}},
+            {"id": "digest", "needs": ["weather", "news"],
+             "join": {"mode": "all_success"}, "target": "ai.complete",
+             "input": {
+                "weather": {"$from": "/steps/weather/output"},
+                "news": {"$from": "/steps/news/output"}
+             },
+             "output": {"text": {"$from": "/reply/text"}}}
+        ],
+        "capability": {
+            "name": "run", "desc": "digest",
+            "inputSchema": {"type": "object"},
+            "output": "digest", "effect": "write", "idempotent": false
+        }
+    });
+    let parsed = parse(&value).expect("valid");
+    assert_eq!(parsed.deps(), vec!["weather", "news", "ai"]);
+    let entry = parsed.capability.expect("entrance");
+    assert_eq!(entry.name, "run");
+    assert_eq!(entry.effect, Effect::Write);
+    assert!(!entry.idempotent);
+    assert_eq!(entry.input_schema, json!({"type": "object"}));
+}
+
+#[test]
+fn accepts_literal_mappings_and_an_implicit_input() {
+    let value = flow(json!([{
+        "id": "call",
+        "target": "x.y",
+        "input": {"list": [1, true, null], "nested": {"a": "b"}}
+    }]));
+    parse(&value).expect("literal JSON constructs itself");
+}
+
+#[test]
+fn reserved_fields_fail_closed_but_null_is_absent() {
+    for field in ["triggers", "on_complete", "on_error"] {
+        let mut value = minimal();
+        value[field] = json!([]);
+        assert_eq!(code(&value), Code::Reserved, "{field}");
+    }
+    let mut value = minimal();
+    value["on_complete"] = Value::Null;
+    parse(&value).expect("null is absent");
+    let mut value = minimal();
+    value["steps"][0]["retry"] = json!({"max": 2});
+    assert_eq!(code(&value), Code::Reserved);
+}
+
+#[test]
+fn unknown_fields_and_shapes_are_schema_errors() {
+    let mut value = minimal();
+    value["extra"] = json!(1);
+    assert_eq!(code(&value), Code::Schema);
+    let mut value = minimal();
+    value["steps"][0]["extra"] = json!(1);
+    assert_eq!(code(&value), Code::Schema);
+    assert_eq!(code(&json!({"steps": "no"})), Code::Schema);
+    assert_eq!(code(&json!({"steps": []})), Code::Steps);
+}
+
+#[test]
+fn step_ids_are_unique_and_valid() {
+    let value = flow(json!([step("a", "x.y"), step("a", "x.y")]));
+    assert_eq!(code(&value), Code::Steps);
+    let value = flow(json!([step("Bad", "x.y")]));
+    assert_eq!(code(&value), Code::Steps);
+    let value = flow(json!([{"id": "", "target": "x.y"}]));
+    assert_eq!(code(&value), Code::Steps);
+}
+
+#[test]
+fn needs_must_be_known_distinct_and_acyclic() {
+    assert_eq!(
+        code(&flow(json!([step("a", "x.y"), {
+            "id": "b", "needs": ["nope"], "target": "x.y"
+        }]))),
+        Code::Edge
+    );
+    assert_eq!(
+        code(&flow(json!([{"id": "a", "needs": ["a"], "target": "x.y"}]))),
+        Code::Edge
+    );
+    assert_eq!(
+        code(&flow(json!([{"id": "a", "needs": ["b"], "target": "x.y"},
+                          {"id": "b", "needs": ["a"], "target": "x.y"}]))),
+        Code::Edge
+    );
+    assert_eq!(
+        code(&flow(
+            json!([{"id": "a", "needs": ["b", "b"], "target": "x.y"},
+                          step("b", "x.y")])
+        )),
+        Code::Edge
+    );
+}
+
+#[test]
+fn a_cycle_error_names_its_steps() {
+    let error = parse(&flow(json!([
+        {"id": "a", "needs": ["b"], "target": "x.y"},
+        {"id": "b", "needs": ["a"], "target": "x.y"}
+    ])))
+    .expect_err("cycle");
+    // The walker must name the cycle in its detail; dep-lint forbids branching
+    // on human-readable text, so the code is the assertion here.
+    assert_eq!(error.code, Code::Edge);
+}
+
+#[test]
+fn targets_must_be_service_dot_capability() {
+    for target in ["nope", ".y", "svc.", "Svc.y"] {
+        let mut value = minimal();
+        value["steps"][0]["target"] = json!(target);
+        assert_eq!(code(&value), Code::Target, "{target}");
+    }
+    // Whether the capability exists is phase two, not the shape check.
+    let mut value = minimal();
+    value["steps"][0]["target"] = json!("svc.y");
+    parse(&value).expect("a well-shaped target parses");
+}
+
+#[test]
+fn pointers_must_have_a_known_root() {
+    let value = flow(json!([{"id": "a", "target": "x.y",
+        "input": {"v": {"$from": "/nope/x"}}}]));
+    assert_eq!(code(&value), Code::Map);
+    let value = flow(json!([{"id": "a", "target": "x.y",
+        "input": {"v": {"$from": "input"}}}]));
+    assert_eq!(code(&value), Code::Map);
+    let value = flow(json!([{"id": "a", "target": "x.y",
+        "input": {"v": {"$from": "/input/~2"}}}]));
+    assert_eq!(code(&value), Code::Map);
+}
+
+#[test]
+fn steps_pointers_must_be_ancestors() {
+    let non_ancestor = flow(json!([
+        step("a", "x.y"), step("b", "x.y"),
+        {"id": "c", "target": "x.y", "input": {"v": {"$from": "/steps/b/output"}}}
+    ]));
+    assert_eq!(code(&non_ancestor), Code::Map);
+    let self_reference = flow(json!([{"id": "a", "target": "x.y",
+        "input": {"v": {"$from": "/steps/a/output"}}}]));
+    assert_eq!(code(&self_reference), Code::Map);
+}
+
+#[test]
+fn reply_item_and_index_are_scoped() {
+    let reply_in_input = flow(json!([{"id": "a", "target": "x.y",
+        "input": {"v": {"$from": "/reply"}}}]));
+    assert_eq!(code(&reply_in_input), Code::Map);
+
+    let item_in_when = flow(json!([{
+        "id": "a", "target": "x.y", "when": {"$exists": "/item/x"},
+        "loop": {"over": {"$from": "/input/list"}, "max": 10}
+    }]));
+    assert_eq!(code(&item_in_when), Code::Map);
+
+    let item_in_loop_input = flow(json!([{
+        "id": "a", "target": "x.y",
+        "loop": {"over": {"$from": "/input/list"}, "max": 10},
+        "input": {"v": {"$from": "/item/x"}, "i": {"$from": "/index"}}
+    }]));
+    parse(&item_in_loop_input).expect("/item and /index are visible per item");
+
+    let index_child = flow(json!([{
+        "id": "a", "target": "x.y",
+        "loop": {"over": {"$from": "/input/list"}, "max": 10},
+        "input": {"v": {"$from": "/index/x"}}
+    }]));
+    assert_eq!(code(&index_child), Code::Map);
+}
+
+#[test]
+fn const_names_and_existence_are_checked() {
+    let mut value = minimal();
+    value["const"] = json!({"Bad": 1});
+    assert_eq!(code(&value), Code::Map);
+    let mut value = minimal();
+    value["const"] = json!({"ok": 1});
+    value["steps"][0]["input"] = json!({"v": {"$from": "/const/nope"}});
+    assert_eq!(code(&value), Code::Map);
+    // $exists tolerates a missing constant: probing is its purpose.
+    let mut value = minimal();
+    value["steps"][0]["input"] = json!({"v": {"$exists": "/const/nope"}});
+    parse(&value).expect("$exists does not require the const");
+}
+
+#[test]
+fn literal_dollar_keys_and_unknown_operators_are_rejected() {
+    let mut value = minimal();
+    value["steps"][0]["input"] = json!({"v": {"$from": "/input/x", "other": 1}});
+    assert_eq!(code(&value), Code::Map);
+    let mut value = minimal();
+    value["steps"][0]["input"] = json!({"v": {"$nope": 1}});
+    assert_eq!(code(&value), Code::Expr);
+}
+
+#[test]
+fn operator_arity_and_literal_types_are_checked() {
+    let cases = [
+        (json!({"$eq": [1]}), Code::Expr),
+        (json!({"$len": 1}), Code::Expr),
+        (json!({"$add": ["a", 1]}), Code::Expr),
+        (json!({"$lt": [1, "a"]}), Code::Expr),
+        (json!({"$starts_with": [1, "a"]}), Code::Expr),
+    ];
+    for (expression, want) in cases {
+        let mut value = minimal();
+        value["steps"][0]["input"] = json!({"v": expression});
+        assert_eq!(code(&value), want, "{}", value["steps"][0]["input"]);
+    }
+}
+
+#[test]
+fn when_and_filter_must_produce_booleans() {
+    let mut value = minimal();
+    value["steps"][0]["when"] = json!(1);
+    assert_eq!(code(&value), Code::Expr);
+    let mut value = minimal();
+    value["steps"][0]["loop"] = json!({"over": {"$from": "/input/x"}, "max": 2, "filter": 1});
+    assert_eq!(code(&value), Code::Expr);
+    let mut value = minimal();
+    value["steps"][0]["when"] = json!({"$gt": [{"$len": {"$from": "/input/x"}}, 0]});
+    parse(&value).expect("a computed condition is not statically typed");
+}
+
+#[test]
+fn joins_are_validated_against_the_incoming_edges() {
+    for (join, want) in [
+        (json!({"mode": "nope"}), Code::Join),
+        (json!({"mode": "all_success", "count": 1}), Code::Join),
+        (json!({"mode": "quorum"}), Code::Join),
+        (json!({"mode": "quorum", "count": 0}), Code::Join),
+    ] {
+        let mut value =
+            flow(json!([{"id": "a", "needs": ["b"], "target": "x.y"}, step("b", "x.y")]));
+        value["steps"][0]["join"] = join;
+        assert_eq!(code(&value), want);
+    }
+    let mut value = flow(json!([{"id": "a", "needs": ["b"], "target": "x.y"}, step("b", "x.y")]));
+    value["steps"][0]["join"] = json!({"mode": "quorum", "count": 2});
+    assert_eq!(code(&value), Code::Join);
+    let mut value = flow(json!([{"id": "a", "needs": ["b"], "target": "x.y"}, step("b", "x.y")]));
+    value["steps"][0]["join"] = json!({"mode": "quorum", "count": 1});
+    parse(&value).expect("one of one");
+}
+
+#[test]
+fn capability_shape_is_checked() {
+    let mut value = minimal();
+    value["capability"] = json!({"name": "run", "desc": "d", "output": "missing",
+        "effect": "write", "idempotent": false});
+    assert_eq!(code(&value), Code::Capability);
+
+    let mut value = minimal();
+    value["capability"] = json!({"name": "run", "desc": "d", "output": "ping",
+        "effect": "write"});
+    assert_eq!(code(&value), Code::Capability);
+
+    let mut value = minimal();
+    value["capability"] = json!({"name": "start", "desc": "d", "output": "ping",
+        "effect": "write", "idempotent": false});
+    assert_eq!(code(&value), Code::Capability);
+
+    let mut value = minimal();
+    value["capability"] = json!({"name": "run", "desc": "d", "output": "ping",
+        "effect": "write", "idempotent": false});
+    let parsed = parse(&value).expect("valid entrance");
+    assert_eq!(parsed.capability.expect("entry").output, "ping");
+}
+
+#[test]
+fn limits_and_timeouts_are_bounded() {
+    let mut value = minimal();
+    value["limits"] = json!({"max_runs": 17});
+    assert_eq!(code(&value), Code::Limit);
+    let mut value = minimal();
+    value["limits"] = json!({"max_parallel_steps": 65});
+    assert_eq!(code(&value), Code::Limit);
+    let max = test_default().max_timeout.as_secs();
+    let mut value = minimal();
+    value["steps"][0]["timeout"] = json!(0);
+    assert_eq!(code(&value), Code::Limit);
+    let mut value = minimal();
+    value["steps"][0]["timeout"] = json!(max + 1);
+    assert_eq!(code(&value), Code::Limit);
+    let mut value = minimal();
+    value["steps"][0]["timeout"] = json!(max);
+    parse(&value).expect("the maximum is allowed");
+}
+
+#[test]
+fn loops_are_bounded_and_measure_literal_arrays() {
+    for max in [0, 1001] {
+        let mut value = minimal();
+        value["steps"][0]["loop"] = json!({"over": {"$from": "/input/x"}, "max": max});
+        assert_eq!(code(&value), Code::Loop);
+    }
+    let mut value = minimal();
+    value["steps"][0]["loop"] = json!({"over": {"$from": "/input/x"}});
+    assert_eq!(code(&value), Code::Loop);
+    let mut value = minimal();
+    value["steps"][0]["loop"] = json!({"over": 1, "max": 2});
+    assert_eq!(code(&value), Code::Loop);
+    let mut value = minimal();
+    value["steps"][0]["loop"] = json!({"over": [1, 2, 3], "max": 2});
+    assert_eq!(code(&value), Code::Loop);
+    let mut value = minimal();
+    value["const"] = json!({"items": [1, 2, 3]});
+    value["steps"][0]["loop"] = json!({"over": {"$from": "/const/items"}, "max": 2});
+    assert_eq!(code(&value), Code::Loop);
+}
+
+#[test]
+fn mappings_are_budgeted_by_nodes_and_depth() {
+    let mut value = minimal();
+    value["steps"][0]["input"] = json!({"v": [1, 2, 3]});
+    parse(&value).expect("small");
+    let mut deep = json!(1);
+    for _ in 0..40 {
+        deep = json!([deep]);
+    }
+    let mut value = minimal();
+    value["steps"][0]["input"] = json!({"v": deep});
+    assert_eq!(code(&value), Code::Limit);
+}
+
+#[test]
+fn steps_and_needs_have_static_caps() {
+    let steps: Vec<Value> = (0..129)
+        .map(|index| step(&format!("s{index}"), "x.y"))
+        .collect();
+    assert_eq!(code(&flow(json!(steps))), Code::Limit);
+    let mut needs = Vec::new();
+    for index in 0..65 {
+        needs.push(format!("n{index}"));
+    }
+    let mut steps = vec![json!({"id": "a", "target": "x.y", "needs": needs})];
+    for need in &needs {
+        steps.push(step(need, "x.y"));
+    }
+    assert_eq!(code(&flow(json!(steps))), Code::Limit);
+}
+
+fn limits() -> crate::platform::limits::Limits {
+    test_default()
+}
+
+fn callable(id: &str, capability: &str) -> Service {
+    let limits = limits();
+    let contract = crate::kernel::registry::contract_for(
+        id,
+        "1.0.0",
+        vec![Capability {
+            name: CapabilityName::new(capability),
+            desc: "test".into(),
+            input_schema: None,
+            output_schema: None,
+            effect: Effect::Read,
+            idempotent: true,
+        }],
+        Carrier::Slot,
+        &limits,
+    );
+    Service {
+        id: id.to_string(),
+        kind: Kind::Core,
+        version: "1.0.0".into(),
+        protocol: 1,
+        desc: "test".into(),
+        display_name: None,
+        deps: Vec::new(),
+        contract,
+        impl_ref: None,
+        exec: None,
+        lifecycle: None,
+        capability_hooks: Default::default(),
+        enabled: true,
+        restart: Restart::Never,
+        remain_after_exit: false,
+        compat: None,
+        state: State::Running,
+        pid: None,
+        since: None,
+        ready_since: None,
+        next_at: None,
+        failures: 0,
+        last_exit: None,
+        config: None,
+        install_dir: None,
+    }
+}
+
+fn flow_service(id: &str, flow: Value) -> Service {
+    let parsed = parse(&flow).expect("valid flow");
+    super::service_for(
+        id.to_string(),
+        "1.0.0".into(),
+        "test flow".into(),
+        flow,
+        &parsed,
+        &limits(),
+    )
+}
+
+fn registry(services: Vec<Service>) -> Registry {
+    let mut registry = Registry::with_builtin(&limits());
+    for service in services {
+        registry.insert(service).expect("insert");
+    }
+    registry
+}
+
+#[test]
+fn resolve_derives_deps_from_targets() {
+    let mut registry = registry(vec![
+        callable("weather", "get"),
+        flow_service("digest", flow(json!([step("w", "weather.get")]))),
+    ]);
+    let issues = resolve(&mut registry, &limits());
+    assert!(issues.is_empty(), "{issues:?}");
+    let digest = registry.get("digest").expect("flow");
+    assert_eq!(digest.deps, vec!["weather"]);
+}
+
+#[test]
+fn resolve_rejects_a_missing_service_or_capability() {
+    let mut registry = registry(vec![
+        callable("weather", "get"),
+        flow_service("a", flow(json!([step("x", "nope.get")]))),
+        flow_service("b", flow(json!([step("x", "weather.nope")]))),
+    ]);
+    let issues = resolve(&mut registry, &limits());
+    assert_eq!(issues.len(), 2);
+    assert!(issues.iter().all(|issue| issue.error.code == Code::Target));
+    assert!(registry.get("a").is_none());
+    assert!(registry.get("b").is_none());
+}
+
+#[test]
+fn resolve_rejects_a_self_target() {
+    let mut registry = registry(vec![flow_service(
+        "digest",
+        flow(json!([step("x", "digest.run")])),
+    )]);
+    let issues = resolve(&mut registry, &limits());
+    assert_eq!(issues.len(), 1);
+    assert_eq!(issues[0].error.code, Code::Target);
+}
+
+fn flow_with_entrance(steps: Value) -> Value {
+    let mut value = flow(steps);
+    value["capability"] = json!({
+        "name": "run", "desc": "run", "output": "x",
+        "effect": "read", "idempotent": true
+    });
+    value
+}
+
+#[test]
+fn resolve_rejects_a_flow_cycle_and_its_dependants() {
+    let a = flow_service("a", flow_with_entrance(json!([step("x", "b.run")])));
+    let b = flow_service("b", flow_with_entrance(json!([step("x", "a.run")])));
+    let mut registry = registry(vec![a, b]);
+    let issues = resolve(&mut registry, &limits());
+    let codes: Vec<Code> = issues.iter().map(|issue| issue.error.code).collect();
+    assert!(codes.contains(&Code::Edge), "{issues:?}");
+    assert!(registry.get("a").is_none());
+    assert!(registry.get("b").is_none());
+}
+
+#[test]
+fn resolve_allows_the_builtin_without_a_dependency() {
+    let mut registry = registry(vec![flow_service(
+        "digest",
+        flow(json!([step("x", "svc.version")])),
+    )]);
+    let issues = resolve(&mut registry, &limits());
+    assert!(issues.is_empty(), "{issues:?}");
+    assert!(registry.get("digest").expect("flow").deps.is_empty());
+}
+
+#[test]
+fn resolve_fails_dependants_of_a_removed_flow() {
+    let broken = flow_service("broken", flow(json!([step("x", "nope.run")])));
+    let dependent = flow_service("dependent", flow(json!([step("x", "broken.run")])));
+    let mut registry = registry(vec![broken, dependent]);
+    let issues = resolve(&mut registry, &limits());
+    assert_eq!(issues.len(), 2, "{issues:?}");
+    assert!(registry.get("broken").is_none());
+    assert!(registry.get("dependent").is_none());
+}

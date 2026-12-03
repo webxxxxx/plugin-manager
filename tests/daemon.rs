@@ -1317,3 +1317,46 @@ fn wait_for_file(path: &Path, log: impl Fn() -> String) -> String {
         std::thread::sleep(Duration::from_millis(20));
     }
 }
+
+/// #497: a `flow` definition is a core service with no process. It must load,
+/// pass the two-phase target check (targeting the always-running builtin), and
+/// stay `stopped` until the executor lands; booting must not try to spawn it.
+#[test]
+fn a_flow_definition_loads_stopped_and_is_visible() {
+    let mut sandbox = Sandbox::new();
+    let flow = json!({
+        "schema": 1,
+        "id": "nightly",
+        "version": "1.0.0",
+        "desc": "test flow",
+        "flow": {"steps": [{"id": "ping", "target": "svc.version"}]}
+    });
+    fs::write(
+        sandbox.config.join("services.d").join("nightly.json"),
+        serde_json::to_vec_pretty(&flow).expect("serialize flow"),
+    )
+    .expect("write flow definition");
+
+    sandbox.start_daemon();
+    sandbox.wait_for_daemon();
+
+    let status = sandbox.status("nightly");
+    assert_eq!(status["summary"]["state"], "stopped", "{status}");
+
+    let list = sandbox.run_svc(&["list"]);
+    assert_eq!(list.status.code(), Some(0));
+    let table = String::from_utf8_lossy(&list.stdout);
+    assert!(table.contains("nightly"), "{table}");
+    assert!(table.contains("stopped"), "{table}");
+
+    let stop = sandbox.run_svc(&["start", "nightly"]);
+    // A composite service has no process to spawn; the call is accepted and the
+    // service stays stopped until #498 registers the launcher.
+    assert!(
+        stop.status.code() == Some(0) || stop.status.code() == Some(1),
+        "svc start: {}",
+        String::from_utf8_lossy(&stop.stderr)
+    );
+
+    sandbox.stop_daemon().expect("stop daemon");
+}

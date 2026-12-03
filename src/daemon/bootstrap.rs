@@ -175,6 +175,15 @@ pub fn run(conf: Option<PathBuf>) -> i32 {
         }
     }
 
+    // Second phase for flow definitions: targets may live in a plugin that was
+    // only just scanned, and a flow cycle is only visible once every file (and
+    // plugin) is in the registry. Rejected flows are dropped individually.
+    let flow_issues =
+        definition::resolve_flow_services(&mut loaded.registry, &loaded.sources, &config.limits);
+    for issue in &flow_issues {
+        warn!("warning: {}", issue);
+    }
+
     // The supervisor's pending management queue depth is derived with the rest
     // of the backpressure limits, so a full queue is the same visible busy
     // signal on every budget.

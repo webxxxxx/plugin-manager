@@ -16,6 +16,7 @@
 | 能力 | 做什么 | 入口 |
 | --- | --- | --- |
 | 监督 | 启停、崩溃重启与退避、开机自启、daemon 重启后接管、依赖先启动 | `svc start/stop/enable/disable/status` |
+| 编排（骨架） | 同一份 `services.d/<id>.json` 里用 `flow` 代替 `exec`：步骤图、`needs` 依赖、输入输出映射与 0/1 能力入口，加载期两阶段校验；执行器/触发器/通知在 #498–#500 | `services.d/*.json` |
 | 包管理 | 签名 `.spk` 的安装、校验、导出、卸载；信任根管理；包内配置与 hooks | `plugin install/verify/export/uninstall`、`svc trust` |
 | 控制面 | JSON HTTP API、内嵌网页控制台、MCP（Streamable HTTP + stdio）、命令行 | `http://127.0.0.1:8787`、`/mcp`、`mcp` |
 | 插件 UI | `/plugin-ui/{id}/{token}/` 托管插件的静态页面，并把 SSE / WebSocket 桥到插件进程 | 控制台「打开」按钮 |
@@ -35,7 +36,17 @@
 | 全功能 + 桌面壳（`--features gui`，桌面归档） | `x86_64-pc-windows-msvc` | 4,327,424 B ≈ 4.1 MiB（桌面预算 30 MB；基线见 [ci/size-baseline.json](ci/size-baseline.json)） |
 | 小内存设备 lean（如路由器，`--no-default-features`） | `x86_64-unknown-linux-musl` | **1,616,928 B ≈ 1.5 MiB** |
 
-小内存设备（如路由器）的取舍说清楚：lean 构建没有 HTTP 面（也就没有网页控制台、插件 UI、MCP HTTP），只保留 CLI + 监督 + 契约线；要远程管理就装全功能版，2.0 MiB 对 16 MB 的 rootfs 也只占 12%。
+小内存设备（如路由器）的取舍说清楚：lean 构建没有 HTTP 面（也就没有网页控制台、插件 UI、MCP HTTP），也没有编排（读到 `flow` 定义会给出明确的拒绝原因），只保留 CLI + 监督 + 契约线；要远程管理就装全功能版，2.0 MiB 对 16 MB 的 rootfs 也只占 12%。
+
+默认 features 是 `http` + `orchestrate`；桌面壳 `gui` 是独立 opt-in，不隐含编排。三种组合分别可编译：
+
+```sh
+cargo build --release --no-default-features --features http         # 只带 HTTP 面
+cargo build --release --no-default-features --features orchestrate  # 只带编排（控制通道可用）
+node tools/check.mjs features                                       # 一次编译默认/lean/http/orchestrate（Windows 另加 gui）
+```
+
+构建产物里的特性用 `tools/check_features.py --expect gui|no-gui|orchestrate|no-orchestrate` 断言，入口标记由单元测试钉住。
 
 ## 快速开始
 
