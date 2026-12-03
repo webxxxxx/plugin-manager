@@ -16,10 +16,11 @@ fn expression(
     item: bool,
 ) -> Expr {
     let scope = scope::Scope {
-        ancestors,
+        steps: ancestors,
         consts,
         reply,
         item,
+        run: false,
     };
     let mut budget = Budget::expression();
     parse_expr(&value, &scope, &mut budget).expect("expression must parse")
@@ -42,6 +43,7 @@ fn evaluate_with(
             input,
             consts,
             steps: &steps,
+            run: None,
             reply,
             item,
             index,
@@ -279,6 +281,7 @@ fn steps_expose_status_class_and_output_by_state() {
         input: &input,
         consts: &consts,
         steps: &steps,
+        run: None,
         reply: None,
         item: None,
         index: None,
@@ -326,6 +329,7 @@ fn reply_item_and_index_are_scoped_values() {
         input: &input,
         consts: &consts,
         steps: &steps,
+        run: None,
         reply: Some(&reply),
         item: Some(&item),
         index: Some(4),
@@ -376,4 +380,64 @@ fn constants_are_literal_values_reachable_by_pointer() {
     )
     .expect("eval");
     assert_eq!(value, json!({"a": "shanghai", "b": 2}));
+}
+
+#[test]
+fn a_notification_scope_reads_run_and_guards_missing_paths() {
+    let consts = BTreeMap::new();
+    let steps = BTreeMap::new();
+    let ids = BTreeSet::new();
+    let parse_scope = scope::Scope {
+        steps: &ids,
+        consts: &consts,
+        reply: false,
+        item: false,
+        run: true,
+    };
+    let run = json!({"id": "r-1", "state": "failed", "error": {"class": "timeout"}});
+    let value = json!({
+        "id": {"$from": "/run/id"},
+        "class": {"$default": [{"$from": "/run/error/class"}, "none"]},
+        "missing_detail": {"$default": [{"$from": "/run/error/detail"}, "none"]},
+        "has_error": {"$exists": "/run/error"}
+    });
+    let mut budget = Budget::mapping();
+    let expr = parse_expr(&value, &parse_scope, &mut budget).expect("mapping");
+    let evaluated = evaluate(
+        &expr,
+        &Scope {
+            input: &Value::Null,
+            consts: &consts,
+            steps: &steps,
+            run: Some(&run),
+            reply: None,
+            item: None,
+            index: None,
+        },
+    )
+    .expect("eval");
+    assert_eq!(
+        evaluated,
+        json!({
+            "id": "r-1",
+            "class": "timeout",
+            "missing_detail": "none",
+            "has_error": true
+        })
+    );
+
+    // Outside a notification /run is not a readable root.
+    let mut budget = Budget::mapping();
+    assert!(parse_expr(
+        &json!({"v": {"$from": "/run/id"}}),
+        &scope::Scope {
+            steps: &ids,
+            consts: &consts,
+            reply: false,
+            item: false,
+            run: false,
+        },
+        &mut budget,
+    )
+    .is_err());
 }

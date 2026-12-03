@@ -86,17 +86,98 @@ fn accepts_literal_mappings_and_an_implicit_input() {
 
 #[test]
 fn reserved_fields_fail_closed_but_null_is_absent() {
-    for field in ["on_complete", "on_error"] {
-        let mut value = minimal();
-        value[field] = json!([]);
-        assert_eq!(code(&value), Code::Reserved, "{field}");
-    }
-    let mut value = minimal();
-    value["on_complete"] = Value::Null;
-    parse(&value).expect("null is absent");
     let mut value = minimal();
     value["steps"][0]["retry"] = json!({"max": 2});
     assert_eq!(code(&value), Code::Reserved);
+    let mut value = minimal();
+    value["on_complete"] = Value::Null;
+    parse(&value).expect("null is absent");
+}
+
+#[test]
+fn notification_hooks_parse_with_run_and_any_step() {
+    let mut value = flow(json!([step("ping", "x.y"), step("after", "x.y")]));
+    value["on_complete"] = json!({
+        "target": "mailer.send",
+        "input": {
+            "run": {"$from": "/run/id"},
+            "state": {"$from": "/run/state"},
+            "result": {"$from": "/run/result"},
+            "later": {"$from": "/steps/after/output"},
+            "missing": {"$default": [{"$from": "/run/error/class"}, "none"]}
+        }
+    });
+    value["on_error"] = json!({"target": "mailer.send"});
+    let parsed = parse(&value).expect("valid hooks");
+    let complete = parsed.on_complete.expect("on_complete");
+    assert_eq!(complete.target.service, "mailer");
+    assert_eq!(complete.target.capability, "send");
+    assert!(parsed.on_error.is_some());
+
+    // `null` is the same as absent for either hook.
+    value["on_complete"] = Value::Null;
+    let parsed = parse(&value).expect("null is absent");
+    assert!(parsed.on_complete.is_none());
+    assert!(parsed.on_error.is_some());
+}
+
+#[test]
+fn notification_errors_use_flow_notify() {
+    for hook in [
+        json!({"target": "mailer.send", "extra": 1}),
+        json!({"target": "mailer"}),
+        json!({"target": ".send"}),
+        json!({"target": "mailer."}),
+        json!({"input": {}}),
+        json!("mailer.send"),
+    ] {
+        let mut value = minimal();
+        value["on_complete"] = hook.clone();
+        assert_eq!(code(&value), Code::Notify, "{hook}");
+    }
+    // /run exists only in a notification; /reply and /item stay out.
+    for pointer in ["/reply/text", "/item/x", "/index"] {
+        let mut value = minimal();
+        value["on_complete"] = json!({"target": "mailer.send", "input": {"v": {"$from": pointer}}});
+        assert_eq!(code(&value), Code::Map, "{pointer}");
+    }
+    let mut value = flow(json!([step("ping", "x.y")]));
+    value["steps"][0]["input"] = json!({"v": {"$from": "/run/id"}});
+    assert_eq!(code(&value), Code::Map, "a step cannot read /run");
+}
+
+#[test]
+fn notification_targets_must_be_plugin_capabilities() {
+    let hook = json!({"target": "mailer.send"});
+
+    // A core service is not a plugin target.
+    let mut core = flow(json!([step("ping", "svc.version")]));
+    core["on_complete"] = hook.clone();
+    let mut core_registry = registry(vec![
+        callable("mailer", "send"),
+        flow_service("digest", core),
+    ]);
+    let issues = resolve(&mut core_registry, &limits());
+    assert_eq!(issues.len(), 1, "{issues:?}");
+    assert_eq!(issues[0].error.code, Code::Notify);
+    assert!(core_registry.get("digest").is_none());
+
+    // A plugin without the named capability is rejected too.
+    let mut missing = flow(json!([step("ping", "svc.version")]));
+    missing["on_complete"] = json!({"target": "mailer.nope"});
+    let mut missing_registry = registry(vec![
+        plugin("mailer", "send"),
+        flow_service("digest", missing),
+    ]);
+    let issues = resolve(&mut missing_registry, &limits());
+    assert_eq!(issues.len(), 1, "{issues:?}");
+    assert_eq!(issues[0].error.code, Code::Notify);
+
+    // A plugin capability resolves.
+    let mut ok = flow(json!([step("ping", "svc.version")]));
+    ok["on_complete"] = hook;
+    let mut ok_registry = registry(vec![plugin("mailer", "send"), flow_service("digest", ok)]);
+    assert!(resolve(&mut ok_registry, &limits()).is_empty());
 }
 
 #[test]
@@ -443,6 +524,12 @@ fn callable(id: &str, capability: &str) -> Service {
         config: None,
         install_dir: None,
     }
+}
+
+fn plugin(id: &str, capability: &str) -> Service {
+    let mut service = callable(id, capability);
+    service.kind = Kind::Plugin;
+    service
 }
 
 fn flow_service(id: &str, flow: Value) -> Service {

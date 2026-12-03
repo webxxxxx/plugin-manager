@@ -29,6 +29,8 @@ pub struct Scope<'a> {
     pub input: &'a Value,
     pub consts: &'a BTreeMap<String, Value>,
     pub steps: &'a BTreeMap<String, StepView<'a>>,
+    /// The `/run` object; `None` outside a completion notification.
+    pub run: Option<&'a Value>,
     pub reply: Option<&'a Value>,
     pub item: Option<&'a Value>,
     pub index: Option<usize>,
@@ -469,6 +471,12 @@ fn resolve<'a>(pointer: &str, scope: &Scope<'a>) -> Result<Resolved<'a>, EvalErr
                 EvalError::missing(format!("\"{pointer}\": unknown step \"{id}\""))
             })?;
             steps_member(pointer, view, &rest[1..])
+        }
+        "run" => {
+            let value = scope.run.ok_or_else(|| {
+                EvalError::missing(format!("\"{pointer}\": /run is not in scope"))
+            })?;
+            walk(value, rest).map(Resolved::Borrowed)
         }
         "reply" => {
             let value = scope.reply.ok_or_else(|| {
