@@ -731,7 +731,7 @@ fn unix_user_install_stays_in_the_profile_and_uninstall_removes_it() {
         printed
     );
     assert!(install_root.join("svcd").is_file());
-    for alias in ["svc", "plugin", "mcp"] {
+    for alias in ["svc", "plugin", "mcp", "flow"] {
         assert!(
             install_root.join(alias).is_file(),
             "alias {} missing",
@@ -759,7 +759,7 @@ fn unix_user_install_stays_in_the_profile_and_uninstall_removes_it() {
     });
     assert_eq!(removed.status.code(), Some(0), "{}", stderr(&removed));
     assert!(!install_root.join("svcd").exists(), "binary left behind");
-    for alias in ["svc", "plugin", "mcp"] {
+    for alias in ["svc", "plugin", "mcp", "flow"] {
         assert!(
             !install_root.join(alias).exists(),
             "alias {} left behind",
@@ -814,6 +814,7 @@ fn windows_user_install_stays_in_localappdata_and_uninstall_removes_it() {
         "svc.exe",
         "plugin.exe",
         "mcp.exe",
+        "flow.exe",
         "uninstall.exe",
     ] {
         assert!(
@@ -841,6 +842,7 @@ fn windows_user_install_stays_in_localappdata_and_uninstall_removes_it() {
         "svc.exe",
         "plugin.exe",
         "mcp.exe",
+        "flow.exe",
         "uninstall.exe",
     ] {
         assert!(
@@ -944,7 +946,7 @@ fn self_install_copies_aliases_and_uninstalls_without_touching_the_host() {
     }
     let exe = if cfg!(windows) { "svcd.exe" } else { "svcd" };
     assert!(prefix.join(exe).is_file());
-    for alias in ["svc", "plugin", "mcp"] {
+    for alias in ["svc", "plugin", "mcp", "flow"] {
         let name = if cfg!(windows) {
             format!("{}.exe", alias)
         } else {
@@ -1199,9 +1201,9 @@ fn executable_name() -> &'static str {
 
 fn alias_file_names() -> Vec<&'static str> {
     if cfg!(windows) {
-        vec!["svc.exe", "plugin.exe", "mcp.exe"]
+        vec!["svc.exe", "plugin.exe", "mcp.exe", "flow.exe"]
     } else {
-        vec!["svc", "plugin", "mcp"]
+        vec!["svc", "plugin", "mcp", "flow"]
     }
 }
 

@@ -733,9 +733,9 @@ pub(crate) fn parse_request(action: Action, args: &[String]) -> Result<Request, 
 
 pub(crate) fn alias_names() -> Vec<&'static str> {
     if cfg!(windows) {
-        vec!["svc.exe", "plugin.exe", "mcp.exe"]
+        vec!["svc.exe", "plugin.exe", "mcp.exe", "flow.exe"]
     } else {
-        vec!["svc", "plugin", "mcp"]
+        vec!["svc", "plugin", "mcp", "flow"]
     }
 }
 

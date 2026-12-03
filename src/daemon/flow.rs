@@ -100,7 +100,6 @@ impl StepCalls for HostCalls<'_> {
     }
 }
 
-
 /// Project a slot reply, which is an MCP tools/call result, to the capability
 /// value. Only slots take this path: a launcher already answers with a value.
 fn step_value(value: Value) -> Result<Value, Failure> {
@@ -166,7 +165,8 @@ mod tests {
 
     #[test]
     fn a_text_block_carrying_json_becomes_the_value() {
-        let result = json!({"content":[{"type":"text","text":"{\"items\":[1,2]}"}],"isError":false});
+        let result =
+            json!({"content":[{"type":"text","text":"{\"items\":[1,2]}"}],"isError":false});
         assert_eq!(step_value(result).expect("value"), json!({"items":[1,2]}));
     }
 

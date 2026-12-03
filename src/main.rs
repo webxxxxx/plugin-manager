@@ -84,6 +84,7 @@ fn main() {
     let code = match name {
         "svc" => cli::svc::run(std::env::args().skip(1).collect()),
         "plugin" => cli::plugin::run(std::env::args().skip(1).collect()),
+        "flow" => cli::flow::run(std::env::args().skip(1).collect()),
         "mcp" => face::mcp::run_stdio(),
         "uninstall" => {
             let mut args: Vec<String> = std::env::args().skip(1).collect();

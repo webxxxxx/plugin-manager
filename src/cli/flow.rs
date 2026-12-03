@@ -1,0 +1,746 @@
+//! The `flow` entry: every orchestration operation over the control surface.
+//!
+//! One subcommand maps to one control method (ADR-0038): the CLI parses
+//! arguments and renders the reply, while the daemon owns every rule about
+//! flows. `svc flow` is gone; the verbs live here, beside `svc` / `plugin` /
+//! `mcp`.
+
+#[cfg(feature = "orchestrate")]
+pub use orchestrated::run;
+
+#[cfg(not(feature = "orchestrate"))]
+pub fn run(_args: Vec<String>) -> i32 {
+    eprintln!("flow: this build has no orchestration; rebuild with the `orchestrate` feature");
+    crate::cli::client::EXIT_USAGE
+}
+
+#[cfg(feature = "orchestrate")]
+mod orchestrated {
+    use std::io::Read;
+
+    use serde_json::{json, Value};
+
+    use crate::cli::client::{self, EXIT_OK, EXIT_SERVICE_ERROR, EXIT_USAGE};
+    use crate::cli::svc::explain_unreachable;
+    use crate::orchestrate::model::run::Trigger;
+    use crate::platform::config::Config;
+    use crate::platform::log::{Level, MAX_TAIL_LINES};
+    use crate::wire::control::channel;
+
+    /// The daemon refuses a larger `flow.runs` limit; rejecting it here keeps a
+    /// typo a usage error instead of a control round trip.
+    const MAX_RUN_FILTER: usize = 1000;
+
+    #[derive(Debug, PartialEq, Eq)]
+    enum Command {
+        List,
+        Runs {
+            flow: Option<String>,
+            state: Option<String>,
+            limit: Option<usize>,
+        },
+        Show {
+            run: String,
+        },
+        Trigger {
+            flow: String,
+            input: Value,
+        },
+        Cancel {
+            run: String,
+        },
+        Validate {
+            path: String,
+        },
+        Targets {
+            service: Option<String>,
+        },
+        Logs {
+            lines: Option<usize>,
+            level: Option<Level>,
+        },
+        Upsert {
+            path: String,
+        },
+        Delete {
+            id: String,
+            force: bool,
+        },
+    }
+
+    pub fn run(args: Vec<String>) -> i32 {
+        let command = match parse(&args) {
+            Ok(command) => command,
+            Err(()) => {
+                usage();
+                return EXIT_USAGE;
+            }
+        };
+        let Some(config) = Config::inspect_or_report("flow") else {
+            return EXIT_SERVICE_ERROR;
+        };
+        match command {
+            Command::List => list(&config),
+            Command::Runs { flow, state, limit } => {
+                runs(&config, flow.as_deref(), state.as_deref(), limit)
+            }
+            Command::Show { run } => show(&config, &run),
+            Command::Trigger { flow, input } => trigger(&config, &flow, input),
+            Command::Cancel { run } => cancel(&config, &run),
+            Command::Validate { path } => validate(&config, &path),
+            Command::Targets { service } => targets(&config, service.as_deref()),
+            Command::Logs { lines, level } => logs(&config, lines, level),
+            Command::Upsert { path } => upsert(&config, &path),
+            Command::Delete { id, force } => delete(&config, &id, force),
+        }
+    }
+
+    fn parse(args: &[String]) -> Result<Command, ()> {
+        match args.first().map(String::as_str) {
+            Some("list") if args.len() == 1 => Ok(Command::List),
+            Some("runs") => parse_runs(&args[1..]),
+            Some("show") => one_id(&args[1..]).map(|run| Command::Show { run }),
+            Some("trigger") => parse_trigger(&args[1..]),
+            Some("cancel") => one_id(&args[1..]).map(|run| Command::Cancel { run }),
+            Some("validate") => one_file(&args[1..]).map(|path| Command::Validate { path }),
+            Some("targets") => parse_targets(&args[1..]),
+            Some("logs") => parse_logs(&args[1..]),
+            Some("upsert") => one_file(&args[1..]).map(|path| Command::Upsert { path }),
+            Some("delete") => parse_delete(&args[1..]),
+            _ => Err(()),
+        }
+    }
+
+    fn one_id(args: &[String]) -> Result<String, ()> {
+        match args {
+            [value] if !value.is_empty() && !value.starts_with('-') => Ok(value.clone()),
+            _ => Err(()),
+        }
+    }
+
+    fn one_file(args: &[String]) -> Result<String, ()> {
+        match args {
+            [value] if value == "-" || (!value.is_empty() && !value.starts_with('-')) => {
+                Ok(value.clone())
+            }
+            _ => Err(()),
+        }
+    }
+
+    fn non_empty(value: &str) -> Result<String, ()> {
+        if value.is_empty() {
+            Err(())
+        } else {
+            Ok(value.to_string())
+        }
+    }
+
+    fn next_value<'a>(args: &'a [String], index: &mut usize) -> Result<&'a str, ()> {
+        *index += 1;
+        args.get(*index).map(String::as_str).ok_or(())
+    }
+
+    fn parse_runs(args: &[String]) -> Result<Command, ()> {
+        let mut flow = None;
+        let mut state = None;
+        let mut limit = None;
+        let mut index = 0;
+        while index < args.len() {
+            let arg = &args[index];
+            if arg == "--flow" {
+                flow = Some(non_empty(next_value(args, &mut index)?)?);
+            } else if let Some(value) = arg.strip_prefix("--flow=") {
+                flow = Some(non_empty(value)?);
+            } else if arg == "--state" {
+                state = Some(non_empty(next_value(args, &mut index)?)?);
+            } else if let Some(value) = arg.strip_prefix("--state=") {
+                state = Some(non_empty(value)?);
+            } else if arg == "--limit" {
+                limit = Some(limit_arg(next_value(args, &mut index)?)?);
+            } else if let Some(value) = arg.strip_prefix("--limit=") {
+                limit = Some(limit_arg(value)?);
+            } else {
+                return Err(());
+            }
+            index += 1;
+        }
+        Ok(Command::Runs { flow, state, limit })
+    }
+
+    fn limit_arg(value: &str) -> Result<usize, ()> {
+        let limit = value.parse::<usize>().map_err(|_| ())?;
+        if !(1..=MAX_RUN_FILTER).contains(&limit) {
+            return Err(());
+        }
+        Ok(limit)
+    }
+
+    fn parse_trigger(args: &[String]) -> Result<Command, ()> {
+        let mut flow = None;
+        let mut input = None;
+        let mut index = 0;
+        while index < args.len() {
+            let arg = &args[index];
+            if arg == "--input" {
+                input = Some(input_arg(next_value(args, &mut index)?)?);
+            } else if let Some(value) = arg.strip_prefix("--input=") {
+                input = Some(input_arg(value)?);
+            } else if arg.starts_with('-') || flow.is_some() {
+                return Err(());
+            } else {
+                flow = Some(arg.clone());
+            }
+            index += 1;
+        }
+        Ok(Command::Trigger {
+            flow: flow.ok_or(())?,
+            input: input.unwrap_or_else(|| json!({})),
+        })
+    }
+
+    fn input_arg(value: &str) -> Result<Value, ()> {
+        let parsed: Value = serde_json::from_str(value).map_err(|_| ())?;
+        if parsed.is_object() {
+            Ok(parsed)
+        } else {
+            Err(())
+        }
+    }
+
+    fn parse_targets(args: &[String]) -> Result<Command, ()> {
+        match args {
+            [] => Ok(Command::Targets { service: None }),
+            [service] if !service.is_empty() && !service.starts_with('-') => Ok(Command::Targets {
+                service: Some(service.clone()),
+            }),
+            _ => Err(()),
+        }
+    }
+
+    fn parse_logs(args: &[String]) -> Result<Command, ()> {
+        let mut lines = None;
+        let mut level = None;
+        let mut index = 0;
+        while index < args.len() {
+            let arg = &args[index];
+            if arg == "--lines" {
+                lines = Some(lines_arg(next_value(args, &mut index)?)?);
+            } else if let Some(value) = arg.strip_prefix("--lines=") {
+                lines = Some(lines_arg(value)?);
+            } else if arg == "--level" {
+                level = Some(level_arg(next_value(args, &mut index)?)?);
+            } else if let Some(value) = arg.strip_prefix("--level=") {
+                level = Some(level_arg(value)?);
+            } else {
+                return Err(());
+            }
+            index += 1;
+        }
+        Ok(Command::Logs { lines, level })
+    }
+
+    fn lines_arg(value: &str) -> Result<usize, ()> {
+        let lines = value.parse::<usize>().map_err(|_| ())?;
+        if lines > MAX_TAIL_LINES {
+            return Err(());
+        }
+        Ok(lines)
+    }
+
+    fn level_arg(value: &str) -> Result<Level, ()> {
+        Level::parse(value).ok_or(())
+    }
+
+    fn parse_delete(args: &[String]) -> Result<Command, ()> {
+        let mut id = None;
+        let mut force = false;
+        for arg in args {
+            if arg == "--force" {
+                force = true;
+            } else if arg.starts_with('-') || id.is_some() {
+                return Err(());
+            } else {
+                id = Some(arg.clone());
+            }
+        }
+        Ok(Command::Delete {
+            id: id.ok_or(())?,
+            force,
+        })
+    }
+
+    fn usage() {
+        eprintln!("usage: flow <command>");
+        eprintln!("       flow list");
+        eprintln!(
+            "       flow runs [--flow <id>] [--state queued|running|succeeded|failed|cancelled] [--limit N]"
+        );
+        eprintln!("       flow show <run>");
+        eprintln!("       flow trigger <flow> [--input <json>]");
+        eprintln!("       flow cancel <run>");
+        eprintln!("       flow validate <file|->");
+        eprintln!("       flow targets [service]");
+        eprintln!("       flow logs [--lines N] [--level L]");
+        eprintln!("       flow upsert <file|->");
+        eprintln!("       flow delete <id> [--force]");
+    }
+
+    fn request(config: &Config, method: &str, params: Value) -> Result<Value, i32> {
+        let response =
+            channel::request(config.paths.control_dir(), method, params).map_err(|error| {
+                explain_unreachable(config, "flow");
+                client::unreachable(&error, "flow")
+            })?;
+        if let Some(error) = response.error {
+            client::report_error("flow", &error);
+            return Err(EXIT_SERVICE_ERROR);
+        }
+        Ok(response.result.unwrap_or(Value::Null))
+    }
+
+    fn list(config: &Config) -> i32 {
+        let result = match request(config, "flow.list", json!({})) {
+            Ok(result) => result,
+            Err(code) => return code,
+        };
+        let Some(flows) = result.get("flows").and_then(Value::as_array) else {
+            eprintln!("flow: the daemon returned no flow list");
+            return EXIT_SERVICE_ERROR;
+        };
+        if flows.is_empty() {
+            println!("no flows");
+            return EXIT_OK;
+        }
+        println!("ID\tSTATE\tENTRY\tTRIGGERS\tNEXT");
+        for flow in flows {
+            let entry = flow
+                .pointer("/entry/name")
+                .and_then(Value::as_str)
+                .unwrap_or("-");
+            let triggers = flow
+                .get("triggers")
+                .and_then(Value::as_array)
+                .map(|items| items.iter().map(trigger_view).collect::<Vec<_>>())
+                .unwrap_or_default();
+            let triggers = if triggers.is_empty() {
+                "-".to_string()
+            } else {
+                triggers.join(",")
+            };
+            let next = flow
+                .get("next_at")
+                .and_then(Value::as_u64)
+                .map(|next| next.to_string())
+                .unwrap_or_else(|| "-".into());
+            println!(
+                "{}\t{}\t{}\t{}\t{}",
+                text(flow, "id"),
+                text(flow, "state"),
+                entry,
+                triggers,
+                next
+            );
+        }
+        EXIT_OK
+    }
+
+    fn trigger_view(value: &Value) -> String {
+        let id = value.get("id").and_then(Value::as_str).unwrap_or("-");
+        let kind = value.get("kind").and_then(Value::as_str).unwrap_or("-");
+        format!("{id}:{kind}")
+    }
+
+    fn runs(config: &Config, flow: Option<&str>, state: Option<&str>, limit: Option<usize>) -> i32 {
+        let mut params = json!({});
+        if let Some(flow) = flow {
+            params["flow"] = json!(flow);
+        }
+        if let Some(state) = state {
+            params["state"] = json!(state);
+        }
+        if let Some(limit) = limit {
+            params["limit"] = json!(limit);
+        }
+        let result = match request(config, "flow.runs", params) {
+            Ok(result) => result,
+            Err(code) => return code,
+        };
+        let Some(runs) = result.get("runs").and_then(Value::as_array) else {
+            eprintln!("flow: the daemon returned no run list");
+            return EXIT_SERVICE_ERROR;
+        };
+        if runs.is_empty() {
+            println!("no flow runs");
+            return EXIT_OK;
+        }
+        println!("RUN\tFLOW\tSTATE\tTRIGGER\tQUEUED");
+        for run in runs {
+            println!(
+                "{}\t{}\t{}\t{}\t{}",
+                text(run, "id"),
+                text(run, "flow"),
+                text(run, "state"),
+                trigger_label(run),
+                text(run, "queued_at")
+            );
+        }
+        EXIT_OK
+    }
+
+    fn trigger_label(run: &Value) -> String {
+        let Some(value) = run.get("trigger") else {
+            return "-".into();
+        };
+        let Ok(trigger) = serde_json::from_value::<Trigger>(value.clone()) else {
+            return "-".into();
+        };
+        match trigger {
+            Trigger::Timer { schedule } => format!("timer:{schedule}"),
+            Trigger::Manual { source } => format!("manual:{source}"),
+            Trigger::Capability { call } => call
+                .map(|call| format!("capability:{call}"))
+                .unwrap_or_else(|| "capability".into()),
+        }
+    }
+
+    fn show(config: &Config, run: &str) -> i32 {
+        let result = match request(config, "flow.run", json!({ "id": run })) {
+            Ok(result) => result,
+            Err(code) => return code,
+        };
+        match serde_json::to_string_pretty(&result) {
+            Ok(rendered) => {
+                println!("{rendered}");
+                EXIT_OK
+            }
+            Err(error) => {
+                eprintln!("flow: cannot encode the run record: {error}");
+                EXIT_SERVICE_ERROR
+            }
+        }
+    }
+
+    fn trigger(config: &Config, flow: &str, input: Value) -> i32 {
+        let result = match request(
+            config,
+            "flow.trigger",
+            json!({ "flow": flow, "input": input }),
+        ) {
+            Ok(result) => result,
+            Err(code) => return code,
+        };
+        println!("{} {}", text(&result, "run_id"), text(&result, "state"));
+        EXIT_OK
+    }
+
+    fn cancel(config: &Config, run: &str) -> i32 {
+        let result = match request(config, "flow.cancel", json!({ "id": run })) {
+            Ok(result) => result,
+            Err(code) => return code,
+        };
+        if result.get("cancelled").and_then(Value::as_bool) == Some(true) {
+            println!("cancelled");
+            EXIT_OK
+        } else {
+            eprintln!("flow: the daemon did not cancel the run");
+            EXIT_SERVICE_ERROR
+        }
+    }
+
+    fn validate(config: &Config, path: &str) -> i32 {
+        let definition = match read_definition(path) {
+            Ok(definition) => definition,
+            Err(code) => return code,
+        };
+        let result = match request(config, "flow.validate", json!({ "definition": definition })) {
+            Ok(result) => result,
+            Err(code) => return code,
+        };
+        print_validation(&result)
+    }
+
+    fn upsert(config: &Config, path: &str) -> i32 {
+        let definition = match read_definition(path) {
+            Ok(definition) => definition,
+            Err(code) => return code,
+        };
+        let result = match request(config, "flow.upsert", json!({ "definition": definition })) {
+            Ok(result) => result,
+            Err(code) => return code,
+        };
+        let replaced = result
+            .get("replaced")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        println!(
+            "{} {} {}",
+            text(&result, "id"),
+            if replaced { "replaced" } else { "added" },
+            text(&result, "path")
+        );
+        EXIT_OK
+    }
+
+    fn delete(config: &Config, id: &str, force: bool) -> i32 {
+        let result = match request(config, "flow.delete", json!({ "id": id, "force": force })) {
+            Ok(result) => result,
+            Err(code) => return code,
+        };
+        println!("deleted {}", text(&result, "id"));
+        EXIT_OK
+    }
+
+    fn targets(config: &Config, service: Option<&str>) -> i32 {
+        let params = match service {
+            Some(service) => json!({ "service": service }),
+            None => json!({}),
+        };
+        let result = match request(config, "flow.targets", params) {
+            Ok(result) => result,
+            Err(code) => return code,
+        };
+        let Some(targets) = result.get("targets").and_then(Value::as_array) else {
+            eprintln!("flow: the daemon returned no target list");
+            return EXIT_SERVICE_ERROR;
+        };
+        if targets.is_empty() {
+            println!("no targets");
+            return EXIT_OK;
+        }
+        println!("SERVICE\tCAPABILITY\tKIND\tEFFECT\tIDEMPOTENT\tSTATE\tDESC");
+        for target in targets {
+            let idempotent = target
+                .get("idempotent")
+                .and_then(Value::as_bool)
+                .map(|value| value.to_string())
+                .unwrap_or_else(|| "-".into());
+            println!(
+                "{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                text(target, "service"),
+                text(target, "capability"),
+                text(target, "kind"),
+                text(target, "effect"),
+                idempotent,
+                text(target, "state"),
+                text(target, "desc")
+            );
+        }
+        EXIT_OK
+    }
+
+    fn logs(config: &Config, lines: Option<usize>, level: Option<Level>) -> i32 {
+        let mut params = json!({});
+        if let Some(lines) = lines {
+            params["lines"] = json!(lines);
+        }
+        if let Some(level) = level {
+            params["level"] = json!(level_name(level));
+        }
+        let result = match request(config, "flow.logs", params) {
+            Ok(result) => result,
+            Err(code) => return code,
+        };
+        let text = result.get("text").and_then(Value::as_str).unwrap_or("");
+        print!("{text}");
+        if !text.is_empty() && !text.ends_with('\n') {
+            println!();
+        }
+        EXIT_OK
+    }
+
+    fn level_name(level: Level) -> &'static str {
+        match level {
+            Level::Error => "error",
+            Level::Warn => "warn",
+            Level::Info => "info",
+            Level::Debug => "debug",
+            Level::Trace => "trace",
+        }
+    }
+
+    fn print_validation(result: &Value) -> i32 {
+        let ok = result.get("ok").and_then(Value::as_bool).unwrap_or(false);
+        if ok {
+            println!("ok");
+            return EXIT_OK;
+        }
+        if let Some(issues) = result.get("issues").and_then(Value::as_array) {
+            for issue in issues {
+                println!("{}: {}", text(issue, "code"), text(issue, "detail"));
+            }
+        }
+        EXIT_SERVICE_ERROR
+    }
+
+    fn read_definition(path: &str) -> Result<Value, i32> {
+        let text = if path == "-" {
+            let mut text = String::new();
+            if let Err(error) = std::io::stdin().read_to_string(&mut text) {
+                eprintln!("flow: read stdin: {error}");
+                return Err(EXIT_USAGE);
+            }
+            text
+        } else {
+            match std::fs::read_to_string(path) {
+                Ok(text) => text,
+                Err(error) => {
+                    eprintln!("flow: read {path}: {error}");
+                    return Err(EXIT_USAGE);
+                }
+            }
+        };
+        let value: Value = match serde_json::from_str(&text) {
+            Ok(value) => value,
+            Err(error) => {
+                eprintln!("flow: {path}: {error}");
+                return Err(EXIT_USAGE);
+            }
+        };
+        if !value.is_object() {
+            eprintln!("flow: the definition must be a JSON object");
+            return Err(EXIT_USAGE);
+        }
+        Ok(value)
+    }
+
+    fn text<'a>(value: &'a Value, key: &str) -> &'a str {
+        value.get(key).and_then(Value::as_str).unwrap_or("-")
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn args(values: &[&str]) -> Vec<String> {
+            values.iter().map(|value| value.to_string()).collect()
+        }
+
+        #[test]
+        fn parses_every_subcommand() {
+            assert_eq!(parse(&args(&["list"])).expect("list"), Command::List);
+            assert_eq!(
+                parse(&args(&["runs"])).expect("runs"),
+                Command::Runs {
+                    flow: None,
+                    state: None,
+                    limit: None
+                }
+            );
+            assert_eq!(
+                parse(&args(&[
+                    "runs", "--flow", "digest", "--state", "failed", "--limit", "5"
+                ]))
+                .expect("filters"),
+                Command::Runs {
+                    flow: Some("digest".into()),
+                    state: Some("failed".into()),
+                    limit: Some(5)
+                }
+            );
+            assert_eq!(
+                parse(&args(&["show", "r-1"])).expect("show"),
+                Command::Show { run: "r-1".into() }
+            );
+            assert_eq!(
+                parse(&args(&["trigger", "digest"])).expect("trigger"),
+                Command::Trigger {
+                    flow: "digest".into(),
+                    input: json!({})
+                }
+            );
+            assert_eq!(
+                parse(&args(&["trigger", "digest", "--input={\"a\":1}"])).expect("input"),
+                Command::Trigger {
+                    flow: "digest".into(),
+                    input: json!({"a": 1})
+                }
+            );
+            assert_eq!(
+                parse(&args(&["cancel", "r-1"])).expect("cancel"),
+                Command::Cancel { run: "r-1".into() }
+            );
+            assert_eq!(
+                parse(&args(&["validate", "-"])).expect("stdin"),
+                Command::Validate { path: "-".into() }
+            );
+            assert_eq!(
+                parse(&args(&["targets"])).expect("targets"),
+                Command::Targets { service: None }
+            );
+            assert_eq!(
+                parse(&args(&["targets", "plugin-store"])).expect("one target"),
+                Command::Targets {
+                    service: Some("plugin-store".into())
+                }
+            );
+            assert_eq!(
+                parse(&args(&["logs", "--lines", "10", "--level", "warn"])).expect("logs"),
+                Command::Logs {
+                    lines: Some(10),
+                    level: Some(Level::Warn)
+                }
+            );
+            assert_eq!(
+                parse(&args(&["upsert", "flow.json"])).expect("upsert"),
+                Command::Upsert {
+                    path: "flow.json".into()
+                }
+            );
+            assert_eq!(
+                parse(&args(&["delete", "digest", "--force"])).expect("delete"),
+                Command::Delete {
+                    id: "digest".into(),
+                    force: true
+                }
+            );
+        }
+
+        #[test]
+        fn a_timer_trigger_names_its_schedule() {
+            assert_eq!(
+                trigger_label(&json!({"trigger": {"kind": "timer", "schedule": "nightly"}})),
+                "timer:nightly"
+            );
+        }
+
+        #[test]
+        fn a_manual_trigger_names_its_source() {
+            assert_eq!(
+                trigger_label(&json!({"trigger": {"kind": "manual", "source": "manual"}})),
+                "manual:manual"
+            );
+        }
+
+        #[test]
+        fn a_capability_trigger_names_the_call() {
+            assert_eq!(
+                trigger_label(&json!({"trigger": {"kind": "capability", "call": 7}})),
+                "capability:7"
+            );
+        }
+
+        #[test]
+        fn rejects_bad_arguments() {
+            for values in [
+                vec![],
+                vec!["nope"],
+                vec!["list", "extra"],
+                vec!["show"],
+                vec!["show", "-x"],
+                vec!["trigger"],
+                vec!["trigger", "d", "--input", "[]"],
+                vec!["trigger", "d", "--input", "oops"],
+                vec!["runs", "--limit", "0"],
+                vec!["runs", "--limit", "1001"],
+                vec!["runs", "--state"],
+                vec!["logs", "--lines", "2001"],
+                vec!["logs", "--level", "loud"],
+                vec!["delete"],
+                vec!["delete", "d", "--nope"],
+                vec!["validate", "a", "b"],
+            ] {
+                assert!(parse(&args(&values)).is_err(), "{values:?}");
+            }
+        }
+    }
+}
