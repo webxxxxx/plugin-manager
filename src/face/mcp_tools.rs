@@ -276,8 +276,8 @@ pub const FLOW_TOOLS: &[ManagementTool] = &[
     },
     ManagementTool {
         name: "svcd.flow_runs",
-        description: "List flow runs: active runs plus the recent ring.",
-        input_schema: r#"{"type":"object","properties":{}}"#,
+        description: "List flow runs: active runs plus the recent ring; filter by flow, state and limit.",
+        input_schema: r#"{"type":"object","properties":{"flow":{"type":"string"},"state":{"type":"string","enum":["queued","running","succeeded","failed","cancelled"]},"limit":{"type":"integer","minimum":1,"maximum":1000}}}"#,
         method: "flow.runs",
         tier: Endpoint::User,
     },
@@ -301,6 +301,41 @@ pub const FLOW_TOOLS: &[ManagementTool] = &[
         input_schema: r#"{"type":"object","properties":{"flow":{"type":"string"},"input":{"type":"object"}},"required":["flow"]}"#,
         method: "flow.trigger",
         tier: Endpoint::User,
+    },
+    ManagementTool {
+        name: "svcd.flow_validate",
+        description: "Validate a flow definition without writing it; returns ok plus every flow.<code> issue.",
+        input_schema: r#"{"type":"object","properties":{"definition":{"type":"object"}},"required":["definition"]}"#,
+        method: "flow.validate",
+        tier: Endpoint::User,
+    },
+    ManagementTool {
+        name: "svcd.flow_targets",
+        description: "List the step targets a flow may call, with effect, idempotency and input schemas.",
+        input_schema: r#"{"type":"object","properties":{"service":{"type":"string"}}}"#,
+        method: "flow.targets",
+        tier: Endpoint::User,
+    },
+    ManagementTool {
+        name: "svcd.flow_logs",
+        description: "Tail the engine log (flows.log): schedule, steps and completion notifications.",
+        input_schema: r#"{"type":"object","properties":{"lines":{"type":"integer","minimum":0,"maximum":2000},"level":{"type":"string","enum":["error","warn","info","debug","trace"]}}}"#,
+        method: "flow.logs",
+        tier: Endpoint::User,
+    },
+    ManagementTool {
+        name: "svcd.flow_upsert",
+        description: "Write a flow definition into services.d and reload; the previous definition comes back if the loader rejects it.",
+        input_schema: r#"{"type":"object","properties":{"definition":{"type":"object"}},"required":["definition"]}"#,
+        method: "flow.upsert",
+        tier: Endpoint::Admin,
+    },
+    ManagementTool {
+        name: "svcd.flow_delete",
+        description: "Delete a flow definition from services.d and reload; force cancels its active runs first.",
+        input_schema: r#"{"type":"object","properties":{"id":{"type":"string"},"force":{"type":"boolean"}},"required":["id"]}"#,
+        method: "flow.delete",
+        tier: Endpoint::Admin,
     },
 ];
 
@@ -615,7 +650,8 @@ mod tests {
                         "pubkey": "release.pem",
                         "text": "x=1",
                         "strategy": "replace",
-                        "flow": "demo"
+                        "flow": "demo",
+                        "definition": {}
                     })
                 },
             };

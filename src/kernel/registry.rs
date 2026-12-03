@@ -417,7 +417,11 @@ fn duplicate_message(id: &str, display_name: &Option<String>, existing: &Service
     )
 }
 
-#[derive(Default)]
+/// The loaded services, keyed by id. `Clone` exists for management methods that
+/// must validate a candidate definition without mutating the live registry
+/// (`flow.validate` / `flow.upsert`, #508): the clone runs the loader's own
+/// resolve pass, so validation and load cannot drift.
+#[derive(Clone, Default)]
 pub struct Registry {
     services: BTreeMap<String, Service>,
 }

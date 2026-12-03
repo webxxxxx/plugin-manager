@@ -26,6 +26,8 @@ pub mod control;
 pub mod export;
 #[cfg(feature = "http")]
 pub mod fallback;
+#[cfg(feature = "orchestrate")]
+pub mod flow_control;
 #[cfg(feature = "http")]
 pub mod install;
 #[cfg(feature = "http")]

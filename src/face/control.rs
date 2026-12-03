@@ -116,9 +116,41 @@ pub enum Command {
     /// Restart the daemon itself (user mode) or answer how to restart it.
     RestartDaemon,
     ToolCall(ToolCall),
-    /// List the flow runs the engine knows (active plus recent).
+    /// List the flow runs the engine knows (active plus recent). The optional
+    /// filters narrow the ring without paging it (#508).
     #[cfg(feature = "orchestrate")]
-    FlowRuns,
+    FlowRuns {
+        flow: Option<String>,
+        state: Option<String>,
+        limit: Option<usize>,
+    },
+    /// Validate one candidate flow definition without writing it (#508).
+    #[cfg(feature = "orchestrate")]
+    FlowValidate {
+        definition: Value,
+    },
+    /// The step targets a flow definition may name (#508).
+    #[cfg(feature = "orchestrate")]
+    FlowTargets {
+        service: Option<String>,
+    },
+    /// The engine's own log, `flows.log` (#508).
+    #[cfg(feature = "orchestrate")]
+    FlowLogs {
+        lines: usize,
+        level: Option<Level>,
+    },
+    /// Write one flow definition into `services.d` and reload (#508).
+    #[cfg(feature = "orchestrate")]
+    FlowUpsert {
+        definition: Value,
+    },
+    /// Delete one flow definition and reload (#508).
+    #[cfg(feature = "orchestrate")]
+    FlowDelete {
+        id: String,
+        force: bool,
+    },
     /// List the flow definitions the daemon is running (#501).
     #[cfg(feature = "orchestrate")]
     FlowList,
@@ -241,32 +273,7 @@ pub fn parse(request: rpc::Request) -> Result<Call, rpc::Response> {
             service: params.get("id").and_then(Value::as_str).map(str::to_string),
         },
         "svc.logs" => {
-            let level = match params.get("level").and_then(Value::as_str) {
-                Some(text) => Some(Level::parse(text).ok_or_else(|| {
-                    rpc::err_data(
-                        id.clone(),
-                        -32602,
-                        "unknown level",
-                        Problem::Invalid.error_data(),
-                    )
-                })?),
-                None => None,
-            };
-            let max = crate::platform::log::MAX_TAIL_LINES as u64;
-            let lines = match params.get("lines") {
-                Some(value) => value
-                    .as_u64()
-                    .filter(|lines| *lines <= max)
-                    .ok_or_else(|| {
-                        rpc::err_data(
-                            id.clone(),
-                            -32602,
-                            &format!("lines must be between 0 and {}", max),
-                            Problem::Invalid.error_data(),
-                        )
-                    })? as usize,
-                None => DEFAULT_LOG_LINES,
-            };
+            let (lines, level) = log_tail(id.clone(), params)?;
             Command::LogsRead {
                 service: params.get("id").and_then(Value::as_str).map(str::to_string),
                 lines,
@@ -274,33 +281,8 @@ pub fn parse(request: rpc::Request) -> Result<Call, rpc::Response> {
             }
         }
         #[cfg(feature = "orchestrate")]
-        "flow.list" => Command::FlowList,
-        #[cfg(feature = "orchestrate")]
-        "flow.runs" => Command::FlowRuns,
-        #[cfg(feature = "orchestrate")]
-        "flow.run" => Command::FlowRun {
-            run: required_string(id.clone(), params, "id", "flow.run requires id")?,
-        },
-        #[cfg(feature = "orchestrate")]
-        "flow.cancel" => Command::FlowCancel {
-            run: required_string(id.clone(), params, "id", "flow.cancel requires id")?,
-        },
-        #[cfg(feature = "orchestrate")]
-        "flow.trigger" => {
-            let flow = required_string(id.clone(), params, "flow", "flow.trigger requires flow")?;
-            let input = match params.get("input") {
-                None | Some(Value::Null) => json!({}),
-                Some(value) if value.is_object() => value.clone(),
-                Some(_) => {
-                    return Err(rpc::err_data(
-                        id,
-                        -32602,
-                        "flow.trigger input must be a JSON object",
-                        Problem::Invalid.error_data(),
-                    ))
-                }
-            };
-            Command::FlowTrigger { flow, input }
+        method if method.starts_with("flow.") => {
+            crate::face::flow_control::parse(method, id.clone(), params)?
         }
         "plugin.where" => Command::Location {
             service: required_service(id.clone(), params)?,
@@ -358,7 +340,7 @@ fn required_service(id: Option<Value>, params: &Value) -> Result<String, rpc::Re
 }
 
 #[allow(clippy::result_large_err)] // The response is the wire value, not an allocation per request.
-fn required_string(
+pub(crate) fn required_string(
     id: Option<Value>,
     params: &Value,
     key: &str,
@@ -457,6 +439,42 @@ fn bundle_options(
 
 fn optional_string(params: &Value, key: &str) -> Option<String> {
     params.get(key).and_then(Value::as_str).map(str::to_string)
+}
+
+/// `svc.logs` and `flow.logs` share the tail parameters: `lines` in
+/// `0..=MAX_TAIL_LINES` and a known `level`.
+#[allow(clippy::result_large_err)] // The response is the wire value.
+pub(crate) fn log_tail(
+    id: Option<Value>,
+    params: &Value,
+) -> Result<(usize, Option<Level>), rpc::Response> {
+    let level = match params.get("level").and_then(Value::as_str) {
+        Some(text) => Some(Level::parse(text).ok_or_else(|| {
+            rpc::err_data(
+                id.clone(),
+                -32602,
+                "unknown level",
+                Problem::Invalid.error_data(),
+            )
+        })?),
+        None => None,
+    };
+    let max = crate::platform::log::MAX_TAIL_LINES as u64;
+    let lines = match params.get("lines") {
+        Some(value) => value
+            .as_u64()
+            .filter(|lines| *lines <= max)
+            .ok_or_else(|| {
+                rpc::err_data(
+                    id,
+                    -32602,
+                    &format!("lines must be between 0 and {}", max),
+                    Problem::Invalid.error_data(),
+                )
+            })? as usize,
+        None => DEFAULT_LOG_LINES,
+    };
+    Ok((lines, level))
 }
 
 #[allow(clippy::result_large_err)] // The response is the wire value.
@@ -754,6 +772,99 @@ mod tests {
             let error = error.error.expect("error");
             assert_eq!(error.code, -32602);
             assert!(error.message.contains(needle), "{error:?}");
+        }
+    }
+
+    #[test]
+    fn flow_authoring_methods_parse() {
+        let definition = json!({
+            "schema": 1,
+            "id": "digest",
+            "version": "1.0.0",
+            "desc": "nightly digest",
+            "flow": {"steps": [{"id": "ping", "target": "svc.version"}]}
+        });
+
+        let Command::FlowValidate { definition: parsed } =
+            command("flow.validate", json!({"definition": definition}))
+        else {
+            panic!("flow.validate did not parse");
+        };
+        assert_eq!(parsed["id"], "digest");
+
+        let Command::FlowUpsert { definition: parsed } =
+            command("flow.upsert", json!({"definition": definition}))
+        else {
+            panic!("flow.upsert did not parse");
+        };
+        assert_eq!(parsed["id"], "digest");
+
+        let Command::FlowTargets { service } = command("flow.targets", json!({"service": "plug"}))
+        else {
+            panic!("flow.targets did not parse");
+        };
+        assert_eq!(service.as_deref(), Some("plug"));
+        let Command::FlowTargets { service } = command("flow.targets", json!({})) else {
+            panic!("flow.targets without a filter did not parse");
+        };
+        assert!(service.is_none());
+
+        let Command::FlowLogs { lines, level } =
+            command("flow.logs", json!({"lines": 10, "level": "info"}))
+        else {
+            panic!("flow.logs did not parse");
+        };
+        assert_eq!(lines, 10);
+        assert_eq!(level, Some(Level::Info));
+
+        let Command::FlowDelete { id, force } =
+            command("flow.delete", json!({"id": "digest", "force": true}))
+        else {
+            panic!("flow.delete did not parse");
+        };
+        assert_eq!(id, "digest");
+        assert!(force);
+
+        let Command::FlowRuns { flow, state, limit } = command(
+            "flow.runs",
+            json!({"flow": "digest", "state": "running", "limit": 5}),
+        ) else {
+            panic!("flow.runs did not parse");
+        };
+        assert_eq!(flow.as_deref(), Some("digest"));
+        assert_eq!(state.as_deref(), Some("running"));
+        assert_eq!(limit, Some(5));
+        let Command::FlowRuns { flow, state, limit } = command("flow.runs", json!({})) else {
+            panic!("flow.runs without filters did not parse");
+        };
+        assert!(flow.is_none() && state.is_none() && limit.is_none());
+
+        for (method, params, needle) in [
+            (
+                "flow.validate",
+                json!({"definition": "text"}),
+                "definition object",
+            ),
+            (
+                "flow.upsert",
+                json!({"definition": []}),
+                "definition object",
+            ),
+            ("flow.delete", json!({}), "requires id"),
+            ("flow.logs", json!({"lines": 2001}), "lines"),
+            ("flow.logs", json!({"level": "loud"}), "unknown level"),
+            (
+                "flow.runs",
+                json!({"state": "done"}),
+                "state must be one of",
+            ),
+            ("flow.runs", json!({"limit": 0}), "limit must be between"),
+            ("flow.runs", json!({"limit": 1001}), "limit must be between"),
+        ] {
+            let error = call(method, params).unwrap_err();
+            let error = error.error.expect("error");
+            assert_eq!(error.code, -32602, "{method}: {error:?}");
+            assert!(error.message.contains(needle), "{method}: {error:?}");
         }
     }
 

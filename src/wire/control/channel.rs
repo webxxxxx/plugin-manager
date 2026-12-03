@@ -155,7 +155,8 @@ impl Endpoint {
             | "registry.version" | "registry.call" | "tools/call" | "svc.list" | "services"
             | "svc.status" | "svc.start" | "svc.stop" | "svc.restart" | "svc.reload"
             | "svc.logs" | "plugin.where" | "plugin.config" | "auth.status" | "flow.list"
-            | "flow.runs" | "flow.run" | "flow.cancel" | "flow.trigger" => Endpoint::User,
+            | "flow.runs" | "flow.run" | "flow.cancel" | "flow.trigger" | "flow.validate"
+            | "flow.targets" | "flow.logs" => Endpoint::User,
             _ => Endpoint::Admin,
         }
     }
