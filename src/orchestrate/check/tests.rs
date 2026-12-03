@@ -703,3 +703,74 @@ fn a_six_field_or_unknown_macro_is_a_trigger_error() {
         assert_eq!(code(&value), Code::Trigger, "{expr}");
     }
 }
+
+#[test]
+fn map_and_filter_bind_item_inside_and_bound_the_literal_collection() {
+    let mut value = minimal();
+    value["steps"][0]["output"] = json!({
+        "rows": {"$map": [[{"name": "a"}], {"name": {"$from": "/item/name"}}]}
+    });
+    parse(&value).expect("a literal map with an item projection");
+
+    let mut value = minimal();
+    value["steps"][0]["output"] = json!({
+        "rows": {"$filter": [[1, 2], {"$lt": [{"$from": "/item"}, {"$from": "/index"}]}]}
+    });
+    parse(&value).expect("a filter sees item and index");
+
+    for expression in [
+        json!({"$map": [1, 2]}),
+        json!({"$filter": [[1], 1]}),
+        json!({"$map": [[1]]}),
+    ] {
+        let mut value = minimal();
+        value["steps"][0]["input"] = json!({"v": expression});
+        assert_eq!(code(&value), Code::Expr);
+    }
+
+    let mut value = minimal();
+    value["steps"][0]["input"] = json!({"v": {"$from": "/item"}});
+    assert_eq!(code(&value), Code::Map);
+
+    let mut value = minimal();
+    let items = Value::Array((0..1001).map(|n| json!(n)).collect());
+    value["steps"][0]["input"] = json!({"v": {"$map": [items, {"$from": "/item"}]}});
+    assert_eq!(code(&value), Code::Expr);
+}
+
+#[test]
+fn the_store_missing_flow_parses_and_resolves_against_a_store() {
+    let flow = json!({
+        "steps": [{
+            "id": "catalog", "target": "plugin-store.search",
+            "input": {"kind": "plugin", "page": 1},
+            "output": {"rows": {"$map": [
+                {"$filter": [
+                    {"$from": "/reply/items"},
+                    {"$not": {"$in": [
+                        {"$from": "/item/name"},
+                        {"$default": [{"$from": "/input/installed"}, []]}
+                    ]}}
+                ]},
+                {"name": {"$from": "/item/name"},
+                 "version": {"$from": "/item/version"},
+                 "platform": {"$from": "/item/platform"}}
+            ]}}
+        }],
+        "capability": {
+            "name": "missing", "desc": "uninstalled plugins", "output": "catalog",
+            "inputSchema": {"type": "object", "properties": {
+                "installed": {"type": "array", "items": {"type": "string"}}
+            }},
+            "effect": "read", "idempotent": true
+        }
+    });
+    let mut registry = registry(vec![
+        plugin("plugin-store", "search"),
+        flow_service("store-missing", flow),
+    ]);
+    let issues = resolve(&mut registry, &limits());
+    assert!(issues.is_empty(), "{issues:?}");
+    let service = registry.get("store-missing").expect("flow");
+    assert_eq!(service.deps, vec!["plugin-store"]);
+}

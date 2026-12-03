@@ -189,4 +189,16 @@ pub enum Expr {
         value: Box<Expr>,
         fallback: Box<Expr>,
     },
+    /// {"$map": [over, each]}: one output element per input element, with
+    /// /item and /index bound to that element inside each.
+    Map {
+        over: Box<Expr>,
+        each: Box<Expr>,
+    },
+    /// {"$filter": [over, predicate]}: the input elements whose predicate is
+    /// true, in order.
+    Filter {
+        over: Box<Expr>,
+        predicate: Box<Expr>,
+    },
 }

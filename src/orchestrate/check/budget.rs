@@ -15,6 +15,8 @@ pub(crate) const MAX_EXPR_NODES: usize = 2048;
 pub(crate) const MAX_EXPR_DEPTH: usize = 32;
 /// Items one loop may iterate.
 pub(crate) const MAX_LOOP_ITEMS: u32 = 1000;
+/// Items one $map/$filter may walk in one expression.
+pub(crate) const MAX_MAP_ITEMS: usize = 1000;
 /// Upper bound for `flow.limits.max_runs`.
 pub(crate) const MAX_RUNS_PER_FLOW: u32 = 16;
 /// Upper bound for `flow.limits.max_parallel_steps`.

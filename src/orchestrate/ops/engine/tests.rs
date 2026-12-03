@@ -1144,3 +1144,34 @@ fn a_full_queue_drops_a_timer_fire_instead_of_backpressuring() {
         harness.flow_log()
     );
 }
+
+#[test]
+fn map_and_filter_shape_the_entry_output_without_extra_calls() {
+    let mut harness = Harness::new(settings());
+    harness.fake = Fake::default().with_target("svc.version", Effect::Read, true);
+    let flow = json!({
+        "steps": [{
+            "id": "run", "target": "svc.version",
+            "output": {"rows": {"$map": [
+                {"$filter": [
+                    [{"name":"a","on":true},{"name":"b","on":false},{"name":"c","on":true}],
+                    {"$from": "/item/on"}
+                ]},
+                {"$from": "/item/name"}
+            ]}}
+        }],
+        "capability": {"name": "run", "desc": "d", "output": "run",
+                       "effect": "read", "idempotent": true}
+    });
+    let id = harness.submit("shaper", flow, json!({}), Value::Null);
+    harness.tick();
+    assert_eq!(harness.fake.calls.len(), 1, "one call for the whole map");
+    harness.fake.complete(json!({}));
+    harness.tick();
+    match harness.reply() {
+        Ok(Reply::Value(value)) => assert_eq!(value, json!({"rows": ["a", "c"]})),
+        other => panic!("unexpected reply: {other:?}"),
+    }
+    let record = harness.engine.get(&id).expect("record");
+    assert_eq!(record.state, RunState::Succeeded);
+}

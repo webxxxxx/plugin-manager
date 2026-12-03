@@ -104,7 +104,7 @@ pub(crate) fn check_pointer(pointer: &str, scope: &Scope, lookup: Lookup) -> Res
                 Ok(())
             } else {
                 Err(Error::map(format!(
-                    "\"{}\": /item is only visible inside a loop's per-item expressions",
+                    "\"{}\": /item is only visible inside a loop, $map or $filter per-item expression",
                     pointer
                 )))
             }
@@ -112,7 +112,7 @@ pub(crate) fn check_pointer(pointer: &str, scope: &Scope, lookup: Lookup) -> Res
         "index" => {
             if !scope.item {
                 return Err(Error::map(format!(
-                    "\"{}\": /index is only visible inside a loop's per-item expressions",
+                    "\"{}\": /index is only visible inside a loop, $map or $filter per-item expression",
                     pointer
                 )));
             }
