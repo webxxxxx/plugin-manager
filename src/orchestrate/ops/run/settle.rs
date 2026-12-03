@@ -53,7 +53,16 @@ impl ActiveRun {
         }
         record.class = Some(failure.class.as_str().to_string());
         record.loop_ = loop_summary;
-        let _ = (clock, env);
+        let error = RunError {
+            class: failure.class.as_str().to_string(),
+            detail: failure.detail.clone(),
+        };
+        if self.checkpoint {
+            self.persist_step(id, StepState::Failed, Some(error), now_ms, env);
+        } else {
+            self.persist_failure(Some((id, &error)), now_ms, env);
+        }
+        let _ = clock;
     }
 
     pub(crate) fn loop_item_succeeded(
@@ -147,6 +156,7 @@ impl ActiveRun {
         record.truncated = truncated;
         record.blob = blob;
         record.loop_ = loop_summary;
+        self.persist_step(id, StepState::Succeeded, None, now_ms, env);
         if self.bytes > MAX_RUN_BYTES {
             self.failed_budget(env, clock.epoch_ms(), "run output bytes budget exceeded");
         }

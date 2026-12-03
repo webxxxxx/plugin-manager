@@ -90,6 +90,7 @@ impl ActiveRun {
         self.end_outcome = Some(Err(failure.clone()));
         self.set_notification(now_ms);
         save(&self.record, env);
+        self.persist_failure(None, now_ms, env);
         log_line(
             env.log,
             now_ms,

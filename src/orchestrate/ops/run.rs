@@ -22,6 +22,7 @@ use crate::platform::clock::{iso8601, Clock, Now};
 use crate::platform::log::LogSink;
 
 use super::calls::{StepCalls, StepDone, TargetFacts};
+use super::checkpoint::{CheckpointMeta, CheckpointStore, StepCheckpoint};
 use super::eval::{evaluate, evaluate_bool, EvalError, Scope, StepView};
 use super::log_line;
 use super::store::FileStore;
@@ -36,6 +37,7 @@ const MAX_LOOP_FAILURES: usize = 32;
 
 pub(crate) struct RunEnv<'a> {
     pub store: &'a FileStore,
+    pub checkpoints: &'a CheckpointStore,
     pub log: &'a mut Option<LogSink>,
     pub done: Sender<StepDone>,
 }
@@ -62,6 +64,12 @@ struct StepRun {
     class: Option<String>,
     detail: Option<String>,
     output: Option<Value>,
+    /// The mapped argument tree computed at dispatch; a checkpoint keeps it
+    /// before the daemon resolves blob refs.
+    current_input: Option<Value>,
+    /// A resume pins the failing/selected step's stored input so a retry or a
+    /// changed mapping cannot alter what the step receives.
+    fixed_input: Option<Value>,
     when_checked: bool,
     loop_state: Option<LoopState>,
     current_item: Option<Value>,
@@ -85,6 +93,11 @@ pub(crate) struct ActiveRun {
     pub(crate) service: String,
     pub(crate) input: Value,
     pub(crate) reply: Option<ReplySink>,
+    /// The flow opted into per-step checkpointing (flow.checkpoint or the
+    /// global default).
+    checkpoint: bool,
+    checkpoint_written: bool,
+    failure_checkpointed: bool,
     steps: BTreeMap<String, StepRun>,
     order: Vec<String>,
     parallel_steps: usize,
@@ -112,6 +125,7 @@ impl ActiveRun {
         reply: Option<ReplySink>,
         now_ms: u64,
         parallel_steps: u32,
+        checkpoint: bool,
     ) -> ActiveRun {
         let input_bytes = serde_json::to_vec(&input)
             .map(|bytes| bytes.len())
@@ -171,6 +185,8 @@ impl ActiveRun {
                     class: None,
                     detail: None,
                     output: None,
+                    current_input: None,
+                    fixed_input: None,
                     when_checked: false,
                     loop_state: None,
                     current_item: None,
@@ -192,6 +208,9 @@ impl ActiveRun {
                 .max_parallel_steps
                 .unwrap_or(parallel_steps)
                 .max(1) as usize,
+            checkpoint,
+            checkpoint_written: false,
+            failure_checkpointed: false,
             in_flight: 0,
             budget_steps: 0,
             bytes: 0,
@@ -443,12 +462,15 @@ impl ActiveRun {
             );
             return;
         }
-        let input = match self.eval_value(&step.input, item.as_ref(), index) {
-            Ok(value) => value,
-            Err(error) => {
-                self.settle_failed(id, eval_failure(error), clock.epoch_ms(), clock, env);
-                return;
-            }
+        let input = match self.steps.get(id).and_then(|step| step.fixed_input.clone()) {
+            Some(input) => input,
+            None => match self.eval_value(&step.input, item.as_ref(), index) {
+                Ok(value) => value,
+                Err(error) => {
+                    self.settle_failed(id, eval_failure(error), clock.epoch_ms(), clock, env);
+                    return;
+                }
+            },
         };
         let timeout = step
             .timeout_secs
@@ -461,6 +483,7 @@ impl ActiveRun {
             state.attempts += 1;
             state.item_attempts += 1;
             state.state = StepState::Running;
+            state.current_input = Some(input.clone());
             state.current_item = item;
             state.current_index = index;
             state.retry_at_ms = None;
@@ -553,6 +576,119 @@ impl ActiveRun {
                 step.retry_at_ms = None;
             }
         }
+    }
+
+    /// Persist one step when the flow enabled per-step checkpointing. A failed
+    /// write is logged and never fails the run.
+    fn persist_step(
+        &mut self,
+        id: &str,
+        state: StepState,
+        error: Option<RunError>,
+        now_ms: u64,
+        env: &mut RunEnv,
+    ) {
+        if !self.checkpoint {
+            return;
+        }
+        let Some(step) = self.steps.get(id) else {
+            return;
+        };
+        let checkpoint = StepCheckpoint {
+            id: id.to_string(),
+            state,
+            input: step.current_input.clone().unwrap_or(Value::Null),
+            output: step.output.clone(),
+            error,
+            loop_: step.loop_state.as_ref().map(settle::loop_record),
+        };
+        if let Err(error) = env
+            .checkpoints
+            .save_step(&self.service, &self.record.id, &checkpoint)
+        {
+            log_line(
+                env.log,
+                now_ms,
+                &format!(
+                    "run {} checkpoint {id} write failed: {error}",
+                    self.record.id
+                ),
+            );
+        }
+        self.checkpoint_written = true;
+    }
+
+    /// Persist the failure checkpoint when the flow did not enable per-step
+    /// checkpointing: every completed output plus the failed step's input.
+    fn persist_failure(
+        &mut self,
+        failed: Option<(&str, &RunError)>,
+        now_ms: u64,
+        env: &mut RunEnv,
+    ) {
+        if self.checkpoint || self.failure_checkpointed {
+            return;
+        }
+        self.failure_checkpointed = true;
+        let meta = self.checkpoint_meta("failure");
+        if let Err(error) = env.checkpoints.save_meta(&meta) {
+            log_line(
+                env.log,
+                now_ms,
+                &format!(
+                    "run {} checkpoint meta write failed: {error}",
+                    self.record.id
+                ),
+            );
+            return;
+        }
+        let failed_id = failed.map(|(id, _)| id.to_string());
+        for (id, step) in &self.steps {
+            if step.state != StepState::Succeeded && Some(id) != failed_id.as_ref() {
+                continue;
+            }
+            let checkpoint = StepCheckpoint {
+                id: id.clone(),
+                state: step.state,
+                input: step.current_input.clone().unwrap_or(Value::Null),
+                output: step.output.clone(),
+                error: failed.and_then(|(failed, error)| (failed == id).then(|| error.clone())),
+                loop_: step.loop_state.as_ref().map(settle::loop_record),
+            };
+            if let Err(error) =
+                env.checkpoints
+                    .save_step(&self.service, &self.record.id, &checkpoint)
+            {
+                log_line(
+                    env.log,
+                    now_ms,
+                    &format!(
+                        "run {} checkpoint {id} write failed: {error}",
+                        self.record.id
+                    ),
+                );
+            }
+        }
+        self.checkpoint_written = true;
+    }
+
+    fn checkpoint_meta(&self, mode: &str) -> CheckpointMeta {
+        CheckpointMeta {
+            schema: 1,
+            run: self.record.id.clone(),
+            flow: self.service.clone(),
+            binding: self.binding.clone(),
+            input: self.input.clone(),
+            mode: mode.to_string(),
+            resumed_from: self.record.resumed_from.clone(),
+            resumed_step: None,
+            queued_at: self.record.queued_at.clone(),
+            finished_at: None,
+        }
+    }
+
+    pub(crate) fn checkpoint_written(&self) -> bool {
+        self.checkpoint_written
     }
 
     fn fail_step(&mut self, id: &str, failure: Failure, now: Now, clock: &Clock, env: &mut RunEnv) {

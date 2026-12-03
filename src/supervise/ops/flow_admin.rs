@@ -293,6 +293,7 @@ pub(crate) fn delete(
     fs::remove_file(&path).map_err(|error| {
         Problem::Internal.error(format!("cannot remove {}: {error}", path.display()))
     })?;
+    engine.remove_flow_checkpoints(id);
     let marker = dir.join(format!("{id}.disabled"));
     match fs::remove_file(&marker) {
         Ok(()) => {}

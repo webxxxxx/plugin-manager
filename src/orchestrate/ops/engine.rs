@@ -26,6 +26,7 @@ use crate::platform::log::LogSink;
 use crate::platform::settings::FlowSettings;
 
 use super::calls::{StepCalls, StepDone};
+use super::checkpoint::{CheckpointMeta, CheckpointStore};
 use super::log_line;
 use super::notify::Notifier;
 use super::run::{ActiveRun, RunEnd, RunEnv};
@@ -173,6 +174,7 @@ impl Wire for CompositeWire {
 pub struct Engine {
     settings: FlowSettings,
     store: FileStore,
+    checkpoints: CheckpointStore,
     ring: Ring,
     log: Option<LogSink>,
     boot_ms: u64,
@@ -203,6 +205,13 @@ impl Engine {
                 keep_days: settings.runs_keep_days,
             },
         );
+        let checkpoints = CheckpointStore::new(
+            &config.paths.data_dir,
+            StoreLimits {
+                runs_max: settings.checkpoint_max,
+                keep_days: settings.checkpoint_keep_days,
+            },
+        );
         let ring = Ring::new(128, 2 * 1024 * 1024);
         let log = LogSink::open(&config.paths.logs_dir, "flows", &config.limits).ok();
         let (inbound_tx, inbound_rx) = std::sync::mpsc::channel();
@@ -210,6 +219,7 @@ impl Engine {
         Engine {
             settings,
             store,
+            checkpoints,
             ring,
             log,
             boot_ms,
@@ -227,6 +237,43 @@ impl Engine {
             schedules: BTreeMap::new(),
             notifier: Notifier::new(),
         }
+    }
+
+    /// Write one run's resume marker. Best-effort: a failed checkpoint write
+    /// never fails a run.
+    fn save_checkpoint_meta(&mut self, run: &ActiveRun, mode: &str, clock: &Clock) {
+        let meta = CheckpointMeta {
+            schema: 1,
+            run: run.record.id.clone(),
+            flow: run.service.clone(),
+            binding: run.binding.clone(),
+            input: run.input.clone(),
+            mode: mode.to_string(),
+            resumed_from: run.record.resumed_from.clone(),
+            resumed_step: None,
+            queued_at: run.record.queued_at.clone(),
+            finished_at: None,
+        };
+        if let Err(error) = self.checkpoints.save_meta(&meta) {
+            log_line(
+                &mut self.log,
+                clock.epoch_ms(),
+                &format!(
+                    "run {} checkpoint meta write failed: {error}",
+                    run.record.id
+                ),
+            );
+        }
+    }
+
+    /// flow.delete cascade: drop every checkpoint owned by one flow.
+    pub fn remove_flow_checkpoints(&self, flow: &str) -> usize {
+        usize::from(self.checkpoints.remove_flow(flow).is_ok())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn checkpoints_root(&self) -> &std::path::Path {
+        self.checkpoints.root()
     }
 
     pub fn handle(&self) -> EngineHandle {
@@ -321,6 +368,14 @@ impl Engine {
                     &format!("run store GC removed {removed} file(s)"),
                 );
             }
+            let removed_checkpoints = self.checkpoints.gc(clock.epoch_ms());
+            if removed_checkpoints > 0 {
+                log_line(
+                    &mut self.log,
+                    clock.epoch_ms(),
+                    &format!("checkpoint GC removed {removed_checkpoints} run(s)"),
+                );
+            }
             self.next_gc_ms = now.mono_ms + 3_600_000;
         }
     }
@@ -348,6 +403,7 @@ impl Engine {
             return;
         }
         let id = self.next_id();
+        let checkpoint = enqueue.flow.checkpoint.unwrap_or(self.settings.checkpoint);
         let run = ActiveRun::new(
             id.clone(),
             enqueue.service,
@@ -358,7 +414,11 @@ impl Engine {
             enqueue.done,
             clock.epoch_ms(),
             self.settings.parallel_steps,
+            checkpoint,
         );
+        if checkpoint {
+            self.save_checkpoint_meta(&run, "each", clock);
+        }
         if let Err(error) = self.store.save(&run.record) {
             log_line(
                 &mut self.log,
@@ -377,6 +437,7 @@ impl Engine {
                 Ok(done) => {
                     let mut env = RunEnv {
                         store: &self.store,
+                        checkpoints: &self.checkpoints,
                         log: &mut self.log,
                         done: self.done_tx.clone(),
                     };
@@ -446,6 +507,7 @@ impl Engine {
             if binding_changed {
                 let mut env = RunEnv {
                     store: &self.store,
+                    checkpoints: &self.checkpoints,
                     log: &mut self.log,
                     done: self.done_tx.clone(),
                 };
@@ -459,6 +521,7 @@ impl Engine {
             }
             let mut env = RunEnv {
                 store: &self.store,
+                checkpoints: &self.checkpoints,
                 log: &mut self.log,
                 done: self.done_tx.clone(),
             };
@@ -490,6 +553,7 @@ impl Engine {
         let end = {
             let mut env = RunEnv {
                 store: &self.store,
+                checkpoints: &self.checkpoints,
                 log: &mut self.log,
                 done: self.done_tx.clone(),
             };
@@ -508,6 +572,20 @@ impl Engine {
         if let RunEnd::Finished(outcome) = end {
             if let Some(done) = run.reply.take() {
                 done(outcome);
+            }
+        }
+        if run.checkpoint_written() {
+            if let Some(finished) = run.record.finished_at.clone() {
+                if let Err(error) =
+                    self.checkpoints
+                        .mark_finished(&run.record.flow, &run.record.id, &finished)
+                {
+                    log_line(
+                        &mut self.log,
+                        clock.epoch_ms(),
+                        &format!("run {} checkpoint finish failed: {error}", run.record.id),
+                    );
+                }
             }
         }
         self.ring.push(run.record.clone());
@@ -591,6 +669,7 @@ impl Engine {
             ));
         }
         let id = self.next_id();
+        let checkpoint = flow.checkpoint.unwrap_or(self.settings.checkpoint);
         let run = ActiveRun::new(
             id.clone(),
             service,
@@ -601,7 +680,11 @@ impl Engine {
             reply,
             clock.epoch_ms(),
             self.settings.parallel_steps,
+            checkpoint,
         );
+        if checkpoint {
+            self.save_checkpoint_meta(&run, "each", clock);
+        }
         if let Err(error) = self.store.save(&run.record) {
             log_line(
                 &mut self.log,
@@ -633,6 +716,7 @@ impl Engine {
         }
         let mut env = RunEnv {
             store: &self.store,
+            checkpoints: &self.checkpoints,
             log: &mut self.log,
             done: self.done_tx.clone(),
         };
