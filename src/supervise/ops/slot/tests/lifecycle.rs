@@ -294,20 +294,11 @@ fn a_failed_start_action_reports_start_failed_to_the_stop_hook() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_second_stop_request_keeps_the_first_tree_snapshot() {
-    use std::os::unix::process::CommandExt;
-    use std::process::{Command, Stdio};
-
     let mut slot = slot();
-    let mut leader = Command::new("sh")
-        .arg("-c")
-        .arg("setsid sleep 30 >/dev/null 2>&1 & wait")
-        // Its own group, like a supervised service: the group signal below has
-        // to reach the leader and miss the child that left that group.
-        .process_group(0)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("spawn the leader");
+    // The helper returns only after the child has left the leader's group with
+    // its own `setsid`: snapshotting earlier would catch it between `fork` and
+    // `setsid`, where the first group signal kills it as if it never left (#507).
+    let mut leader = crate::platform::test_support::escaped_leader();
     let pid = leader.id();
     slot.machine.pid = Some(pid);
 
