@@ -140,6 +140,12 @@ pub(crate) fn run(
         }
     }
     let booting = base.is_err();
+    if booting {
+        // Start the daemon before the first WebView exists. A cold WebView
+        // creation is the slower half, so the daemon is already up by the time
+        // the shell can use it (#505).
+        boot::spawn_boot(&config, proxy.clone());
+    }
     let main_visible = !started_with_plugin;
     let main = match build_main(&event_loop, &proxy, &base) {
         Ok(main) => main,
@@ -183,7 +189,7 @@ pub(crate) fn run(
         client,
         base,
         booting,
-        boot_started: false,
+        boot_started: booting,
         daemon_page: !booting,
         page_ready: false,
         pending_plugin: plugin,
@@ -202,9 +208,6 @@ pub(crate) fn run(
         watch: None,
         status,
     };
-    if booting {
-        shell.begin_boot();
-    }
 
     event_loop.run(move |event, target, control_flow| {
         *control_flow = ControlFlow::Wait;
@@ -251,7 +254,7 @@ pub(crate) fn run(
                 InstanceRequest::Show => shell.bring_main_to_front(),
                 InstanceRequest::Open(id) => shell.open_from_page(&id),
             },
-            Event::UserEvent(UserEvent::PageLoaded) => shell.page_loaded(),
+            Event::UserEvent(UserEvent::PageLoaded(url)) => shell.page_loaded(&url),
             Event::UserEvent(UserEvent::NewWindow(url)) => shell.new_window(&url, target),
             Event::UserEvent(UserEvent::BaseReady(result)) => shell.base_ready(result),
             Event::UserEvent(UserEvent::InactivePlugins(ids)) => shell.inactive_plugins(&ids),
@@ -369,18 +372,17 @@ impl Shell {
         Some(id)
     }
 
-    fn page_loaded(&mut self) {
-        self.page_ready = true;
-        self.deadline = None;
-        if !self.daemon_page {
-            // The loading page finished; the console has not. Keep the
-            // pending plugin (if any) until `BaseReady` loads the real page.
-            // A `--plugin` launch stays invisible on the loading page.
-            if !self.booting && !self.auto_hide_main {
-                self.show_main();
-            }
+    fn page_loaded(&mut self, url: &str) {
+        // `load_html` also reports a finished load. The embedded cards are not
+        // the console: a daemon that came up before the card finished loading
+        // used to make the card's load look like "the console is ready", so the
+        // plugin was opened against a page with no `window.svcdOpenPlugin`
+        // (#505). Only the daemon's own origin counts.
+        if !is_daemon_page(&self.base, url) {
             return;
         }
+        self.page_ready = true;
+        self.deadline = None;
         if let Some(id) = self.pending_plugin.take() {
             self.open_from_page(&id);
         }
@@ -696,6 +698,16 @@ impl Shell {
     }
 }
 
+/// Whether a finished page load belongs to the daemon's console. The shell's
+/// own embedded cards go through `load_html`, which reports a load too; those
+/// are not the console (#505).
+fn is_daemon_page(base: &Result<Base, String>, url: &str) -> bool {
+    match base {
+        Ok(base) => url.starts_with(&format!("http://{}/", base.addr)),
+        Err(_) => false,
+    }
+}
+
 /// The page may only ask the shell to load a same-daemon plugin UI URL; it may
 /// not hand it a scheme, a host, or `..`.
 fn valid_plugin_url(url: &str) -> bool {
@@ -716,6 +728,24 @@ mod tests {
         assert!(!valid_plugin_url("https://example.com/"));
         assert!(!valid_plugin_url("/plugin-ui/../etc/passwd"));
         assert!(!valid_plugin_url("//evil/plugin-ui/demo/"));
+    }
+
+    #[test]
+    fn only_the_daemons_console_counts_as_a_loaded_page() {
+        let base = Ok(Base {
+            addr: "127.0.0.1:8787".parse().expect("addr"),
+        });
+        assert!(is_daemon_page(&base, "http://127.0.0.1:8787/"));
+        assert!(is_daemon_page(&base, "http://127.0.0.1:8787/login"));
+        assert!(!is_daemon_page(&base, "about:blank"), "the starting card");
+        assert!(
+            !is_daemon_page(&base, "http://127.0.0.1:8788/"),
+            "another daemon"
+        );
+        assert!(!is_daemon_page(
+            &Err("down".into()),
+            "http://127.0.0.1:8787/"
+        ));
     }
 
     #[test]

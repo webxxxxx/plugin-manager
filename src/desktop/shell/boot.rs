@@ -36,15 +36,7 @@ impl Shell {
         }
         self.booting = true;
         self.boot_started = true;
-        let config = self.config.clone();
-        let proxy = self.proxy.clone();
-        std::thread::spawn(move || {
-            let result = bootstrap::start_and_wait(&config);
-            if let Err(error) = &result {
-                eprintln!("svc ui: cannot start svcd: {error}");
-            }
-            let _ = proxy.send_event(UserEvent::BaseReady(result));
-        });
+        spawn_boot(&self.config, self.proxy.clone());
     }
 
     pub(super) fn base_ready(&mut self, result: Result<Base, String>) {
@@ -88,4 +80,22 @@ impl Shell {
             }
         }
     }
+}
+
+/// Start the daemon on its own thread. Kept apart from [`Shell::begin_boot`] so
+/// `shell::run` can start it *before* building the first WebView: creating a
+/// cold WebView takes longer than starting `svcd`, and the two do not depend on
+/// each other (#505).
+pub(super) fn spawn_boot(
+    config: &crate::platform::config::Config,
+    proxy: tao::event_loop::EventLoopProxy<UserEvent>,
+) {
+    let config = config.clone();
+    std::thread::spawn(move || {
+        let result = bootstrap::start_and_wait(&config);
+        if let Err(error) = &result {
+            eprintln!("svc ui: cannot start svcd: {error}");
+        }
+        let _ = proxy.send_event(UserEvent::BaseReady(result));
+    });
 }

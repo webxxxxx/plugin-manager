@@ -487,7 +487,7 @@ mod tests {
     use std::io::Write;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
     type Listener = <Platform as ControlChannel>::Listener;
 
@@ -522,6 +522,33 @@ mod tests {
     fn the_host_control_channel_implements_the_seam() {
         fn assert_channel<C: ControlChannel>() {}
         assert_channel::<Platform>();
+    }
+
+    /// A stopped daemon is the ordinary state before `svc ui` starts one, and
+    /// the cold launch probes it before spawning the daemon (#505). The probe
+    /// may cover the accept loop's between-connection gap, but it must not cost
+    /// the old fixed second on every cold command.
+    #[test]
+    fn a_stopped_daemon_is_reported_without_waiting() {
+        let config = config_dir("stopped");
+
+        let started = Instant::now();
+        let error = match connect(&config, Endpoint::User) {
+            Ok(_) => panic!("connect succeeded without a listening daemon"),
+            Err(error) => error,
+        };
+        let elapsed = started.elapsed();
+
+        assert!(
+            elapsed < Duration::from_millis(400),
+            "connecting to a stopped daemon waited {elapsed:?}"
+        );
+        assert_eq!(
+            error.kind(),
+            io::ErrorKind::NotFound,
+            "a missing endpoint is a stopped daemon: {error}"
+        );
+        let _ = fs::remove_dir_all(&config);
     }
 
     /// §6: the group tier reads and drives lifecycle; every other method is
