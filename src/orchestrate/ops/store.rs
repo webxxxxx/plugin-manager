@@ -162,10 +162,11 @@ impl FileStore {
                 None => {
                     if let Ok(metadata) = entry.metadata() {
                         if let Ok(modified) = metadata.modified() {
-                            let age_ms = modified
-                                .elapsed()
-                                .map(|elapsed| elapsed.as_millis() as u64)
+                            let mtime_ms = modified
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .map(|duration| duration.as_millis() as u64)
                                 .unwrap_or(0);
+                            let age_ms = now_ms.saturating_sub(mtime_ms);
                             if age_ms > u64::from(self.limits.keep_days) * 86_400_000 {
                                 removed += usize::from(fs::remove_file(&path).is_ok());
                             }
@@ -205,6 +206,11 @@ impl Ring {
         let size = serde_json::to_vec(&record)
             .map(|bytes| bytes.len())
             .unwrap_or(0);
+        if size > self.max_bytes {
+            // A single record above the byte cap stays out instead of evicting
+            // every smaller record.
+            return;
+        }
         self.bytes = self.bytes.saturating_add(size);
         self.records.push_back(record);
         while self.records.len() > self.max_records

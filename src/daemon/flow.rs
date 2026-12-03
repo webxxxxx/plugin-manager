@@ -18,6 +18,7 @@ use crate::supervise::ops::invoke::{self, Outcome};
 
 pub(super) struct HostCalls<'a> {
     pub host: &'a mut Supervisor,
+    pub paths: &'a crate::platform::paths::Paths,
 }
 
 impl StepCalls for HostCalls<'_> {
@@ -50,6 +51,14 @@ impl StepCalls for HostCalls<'_> {
         timeout: Duration,
         done: ReplySink,
     ) -> Result<CancelToken, Failure> {
+        let mut arguments = arguments;
+        if let Err(error) = crate::platform::storage::resolve_args(self.paths, &mut arguments) {
+            return Err(Failure::new(
+                Class::ImplementationError,
+                Retry::Never,
+                format!("cannot resolve step argument: {error}"),
+            ));
+        }
         let Some(target) = self.host.registry.get(service).cloned() else {
             return Err(Failure::new(
                 Class::NotRunning,

@@ -3,6 +3,38 @@
 use super::*;
 
 impl ActiveRun {
+    pub(crate) fn is_finished(&self) -> bool {
+        self.finished
+    }
+
+    /// Take the terminal outcome of a run that finished inside `apply_done`
+    /// (budget failure); the engine finishes it without another `advance`.
+    pub(crate) fn take_end(&mut self) -> RunEnd {
+        match self.end_outcome.take() {
+            Some(outcome) => RunEnd::Finished(outcome),
+            None => RunEnd::Continue,
+        }
+    }
+
+    /// Milliseconds until the next step deadline or retry, capped at the loop's
+    /// poll interval so an idle engine does not spin.
+    pub(crate) fn next_delay_ms(&self, now_ms: u64) -> u64 {
+        let mut delay = 50u64;
+        for step in self.steps.values() {
+            if step.state == StepState::Running {
+                if let Some(deadline) = step.deadline_ms {
+                    delay = delay.min(deadline.saturating_sub(now_ms));
+                }
+            }
+            if step.state == StepState::Pending {
+                if let Some(retry) = step.retry_at_ms {
+                    delay = delay.min(retry.saturating_sub(now_ms));
+                }
+            }
+        }
+        delay
+    }
+
     pub(crate) fn failed_budget(&mut self, env: &mut RunEnv, now_ms: u64, detail: &str) {
         let failure = Failure::new(Class::ImplementationError, Retry::Never, detail.to_string());
         self.fail_run_with(failure, now_ms, env);
@@ -53,6 +85,10 @@ impl ActiveRun {
             .values()
             .any(|step| matches!(step.state, StepState::Failed | StepState::Skipped));
         self.finished = true;
+        self.end_outcome = Some(Err(failure.clone()));
+        self.record.notification = Some(Notification {
+            state: NotificationState::Pending,
+        });
         save(&self.record, env);
         log_line(
             env.log,
@@ -161,6 +197,9 @@ impl ActiveRun {
         self.record.state = state;
         self.record.partial = partial;
         self.record.finished_at = Some(iso8601(now_ms));
+        self.record.notification = Some(Notification {
+            state: NotificationState::Pending,
+        });
         self.finished = true;
         save(&self.record, env);
         log_line(
@@ -198,6 +237,9 @@ impl ActiveRun {
         }
         self.record.state = RunState::Cancelled;
         self.record.finished_at = Some(iso8601(now_ms));
+        self.record.notification = Some(Notification {
+            state: NotificationState::Pending,
+        });
         self.finished = true;
         self.cancelled = true;
         save(&self.record, env);

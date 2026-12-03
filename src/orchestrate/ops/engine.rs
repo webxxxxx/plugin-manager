@@ -238,7 +238,9 @@ impl Engine {
                 &format!("run {id} marked failed: daemon restarted"),
             );
         }
-        for record in self.store.scan() {
+        // `scan` is newest-first; push oldest-first so the ring's front is
+        // evicted and its tail holds the newest records.
+        for record in self.store.scan().into_iter().rev() {
             if record.state.is_finished() {
                 self.ring.push(record);
             }
@@ -344,6 +346,20 @@ impl Engine {
                 }
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => break,
+            }
+        }
+        // A completion can fail the run itself (budget): such a run never
+        // reaches `advance` again, so finish it here instead of leaking it.
+        let finished: Vec<String> = self
+            .runs
+            .iter()
+            .filter(|(_, run)| run.is_finished())
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in finished {
+            if let Some(mut run) = self.runs.remove(&id) {
+                let end = run.take_end();
+                self.finish_run(run, end);
             }
         }
     }
@@ -504,6 +520,9 @@ impl Engine {
         log_line(&mut self.log, clock.epoch_ms(), &format!("run {id} queued"));
         self.runs.insert(id.clone(), run);
         self.queue.push_back(id.clone());
+        // Keep the admission counter (used by composite Wire::call) counting this
+        // queued run too; admit/cancel decrement it.
+        self.queued.fetch_add(1, Ordering::SeqCst);
         Ok(id)
     }
 

@@ -32,6 +32,7 @@ impl Daemon {
             {
                 let mut calls = super::flow::HostCalls {
                     host: &mut self.host,
+                    paths: &self.config.paths,
                 };
                 self.engine.tick(now, clock, &mut calls);
             }
