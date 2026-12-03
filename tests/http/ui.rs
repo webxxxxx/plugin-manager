@@ -109,7 +109,7 @@ fn serves_the_embedded_console() {
         html.contains("function pluginRootsField")
             && html.contains("root-row-path")
             && html.contains("remove.disabled=locked")
-            && !html.contains("input.readOnly"),
+            && html.contains("text.textContent=path"),
         "plugins_dir must render the list editor, not editable rows"
     );
     assert!(
@@ -252,11 +252,14 @@ fn serves_the_embedded_console() {
             && html.contains("actions.appendChild(full);actions.appendChild(close)"),
         "the plugin window head has no config button"
     );
-    // The two boot labels are the same width: a three-character one next to a
-    // four-character one left the column's right edge ragged (#367).
+    // The autostart cell is a switch now, not one of two text labels: the
+    // three- and four-character boot tags it replaced left the column's right
+    // edge ragged, and the pill keeps every row aligned (#367, #441).
     assert!(
-        html.contains(".tag.auto{justify-content:center;min-width:calc(4em + 32px)}"),
-        "both boot tags keep one width"
+        html.contains("autoSwitch.className='autostart-switch'")
+            && html.contains("autoSwitch.setAttribute('role','switch')")
+            && !html.contains("tag click auto"),
+        "the autostart cell is a switch, not a boot tag"
     );
     // On a phone the card's icon sits on the same left edge as the labels
     // below it (#367).
@@ -286,15 +289,14 @@ fn serves_the_embedded_console() {
         html.contains("['来源'"),
         "settings dialog keeps provenance in the hover tip"
     );
-    // The config window drops the explanation and the format/field-count line
-    // on a phone, while the footer status stays: save errors land in it (#368).
+    // The config window drops the format/field-count line on a phone, while the
+    // footer status stays: save errors land in it (#368, #470, #475).
     assert!(
-        html.contains("hint.className='config-hint'")
-            && html.contains("meta.className='config-meta'")
-            && html.contains(".config-hint,.config-meta{display:none}")
+        html.contains("meta.className='config-meta'")
+            && html.contains(".config-meta{display:none}")
             && html.contains("foot.appendChild(meta)")
             && html.contains("meta.hidden=Boolean(text)"),
-        "the config window hides its hint and meta line on a phone"
+        "the config window hides its meta line on a phone"
     );
     // The raw editor fills the window body and keeps its buttons on the right;
     // the schema form is still preferred whenever the package declares one.
