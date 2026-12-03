@@ -1,0 +1,459 @@
+//! The authoring side of orchestration (#508): validate a candidate flow
+//! definition, list the step targets a definition may call, and install or
+//! delete a definition in `services.d`.
+//!
+//! The runtime operations (roster, runs, run, cancel, trigger) live in
+//! [`super::flow`]. This file only owns the definition lifecycle, and it is the
+//! one place that writes a flow definition: the management face parses, the
+//! daemon dispatches, and `Supervisor::reload` re-reads the file through the
+//! same loader as boot, so "accepted here" and "accepted at boot" cannot drift.
+//!
+//! Everything here is `orchestrate`-gated: a lean build has no `flow` field to
+//! validate and no composite service to delete.
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use serde_json::{json, Value};
+
+use crate::kernel::contract::Effect;
+use crate::kernel::failure::{Problem, ProblemError};
+use crate::kernel::registry::{Kind, Service, COMPOSITE_TAG};
+use crate::orchestrate::model::RunRecord;
+use crate::orchestrate::ops::engine::Engine;
+use crate::platform::clock::Clock;
+use crate::supervise::model::definition;
+
+use super::host::Supervisor;
+
+/// One rejected definition, projected for `flow.validate`'s result.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Issue {
+    /// `flow.schema`, `flow.target`, … or `definition` for the document-level
+    /// checks that run before the flow is parsed.
+    pub code: String,
+    pub detail: String,
+}
+
+/// What `validate` learned about one candidate definition.
+pub(crate) struct Validation {
+    /// The parsed service, present only when the candidate would load.
+    pub service: Option<Service>,
+    /// Every issue the load would report. A definition can be well-formed and
+    /// still disturb another flow (a cycle), so `ok` requires both.
+    pub issues: Vec<Issue>,
+}
+
+impl Validation {
+    pub(crate) fn ok(&self) -> bool {
+        self.service.is_some() && self.issues.is_empty()
+    }
+}
+
+/// Validate one definition against the live registry without touching disk.
+///
+/// The candidate is inserted into a **clone** of the registry and the loader's
+/// own resolve pass runs on that clone: target existence, self references,
+/// dependency cycles and the derived `deps` all come from the production code
+/// path instead of a copy of it.
+pub(crate) fn validate(host: &Supervisor, value: &Value) -> Validation {
+    let limits = &host.config.limits;
+    let service = match definition::parse_definition(value, "", limits) {
+        Ok(service) => service,
+        Err(error) => {
+            return Validation {
+                service: None,
+                issues: vec![project(&error.reason)],
+            }
+        }
+    };
+    if let Some(existing) = host.registry.get(&service.id) {
+        if !is_composite(existing) {
+            return Validation {
+                service: None,
+                issues: vec![Issue {
+                    code: "definition".into(),
+                    detail: format!(
+                        "id \"{}\" already belongs to a {} service",
+                        service.id,
+                        existing.kind.as_str()
+                    ),
+                }],
+            };
+        }
+    }
+    let mut scratch = host.registry.clone();
+    scratch.remove(&service.id);
+    if let Err(reason) = scratch.insert(service.clone()) {
+        return Validation {
+            service: None,
+            issues: vec![Issue {
+                code: "definition".into(),
+                detail: reason,
+            }],
+        };
+    }
+    let resolved = crate::orchestrate::resolve(&mut scratch, limits);
+    let issues: Vec<Issue> = resolved
+        .iter()
+        .map(|issue| Issue {
+            code: issue.error.code.as_str().to_string(),
+            detail: issue.error.detail.clone(),
+        })
+        .collect();
+    let survived = scratch.get(&service.id).is_some();
+    Validation {
+        service: survived.then_some(service),
+        issues,
+    }
+}
+
+/// The `flow.validate` result: `ok` plus every issue, so a caller can iterate
+/// on a definition without treating a rejection as a transport error.
+pub(crate) fn validation_json(validation: &Validation) -> Value {
+    json!({
+        "ok": validation.ok(),
+        "issues": validation
+            .issues
+            .iter()
+            .map(|issue| json!({"code": issue.code, "detail": issue.detail}))
+            .collect::<Vec<_>>(),
+    })
+}
+
+/// The step targets a flow definition may name: every callable capability with
+/// the facts a step needs (effect, idempotency and the input schema). Composite
+/// services are included because a flow may call another flow's entrance, and
+/// the builtin `svc` because its `health` / `version` are step calls like any
+/// other (the loader's target check only asks whether the capability exists).
+pub(crate) fn targets(host: &Supervisor, only: Option<&str>) -> Value {
+    let mut rows = Vec::new();
+    for service in host.registry.values() {
+        if only.is_some_and(|only| only != service.id.as_str()) {
+            continue;
+        }
+        // The capability surface, not the kind, decides what is callable: a
+        // plugin, a composite's entrance and the builtin `svc` all carry
+        // capabilities, and the engine's step call reaches all three.
+        for capability in service.contract.surface() {
+            let mut row = json!({
+                "service": service.id,
+                "capability": capability.name.as_str(),
+                "desc": capability.desc,
+                "effect": effect_str(capability.effect),
+                "idempotent": capability.idempotent,
+                "state": service.state.as_str(),
+                "kind": if service.kind == Kind::Plugin {
+                    "plugin"
+                } else if is_composite(service) {
+                    "flow"
+                } else {
+                    "core"
+                },
+            });
+            if let Some(input) = &capability.input_schema {
+                row["inputSchema"] = input.clone();
+            }
+            if let Some(output) = &capability.output_schema {
+                row["outputSchema"] = output.clone();
+            }
+            rows.push(row);
+        }
+    }
+    rows.sort_by(|left, right| {
+        (left["service"].as_str(), left["capability"].as_str())
+            .cmp(&(right["service"].as_str(), right["capability"].as_str()))
+    });
+    json!({ "targets": rows })
+}
+
+/// `flow.runs` with the optional filters a roster of runs needs: one flow, one
+/// state, and a cap. The engine's order (active first, then the recent ring) is
+/// preserved; the cap applies after the filters.
+pub(crate) fn runs(
+    engine: &Engine,
+    flow: Option<&str>,
+    state: Option<&str>,
+    limit: Option<usize>,
+) -> Value {
+    let mut records: Vec<RunRecord> = engine
+        .list()
+        .into_iter()
+        .filter(|record| flow.is_none_or(|flow| record.flow == flow))
+        .filter(|record| state.is_none_or(|state| record.state.as_str() == state))
+        .collect();
+    if let Some(limit) = limit {
+        records.truncate(limit);
+    }
+    json!({ "runs": records })
+}
+
+/// One definition written to `services.d`.
+pub(crate) struct Applied {
+    pub id: String,
+    pub replaced: bool,
+    pub path: String,
+}
+
+/// Validate, write, reload and verify one flow definition.
+///
+/// A failing upsert never leaves an unloadable file behind: the previous bytes
+/// (or the absence of the file) are restored and the daemon reloaded again.
+pub(crate) fn upsert(
+    host: &mut Supervisor,
+    engine: &mut Engine,
+    clock: &Clock,
+    value: &Value,
+) -> Result<Applied, ProblemError> {
+    let validation = validate(host, value);
+    if !validation.ok() {
+        return Err(Problem::Invalid.error(issues_text(&validation.issues)));
+    }
+    let service = validation.service.expect("ok() implies a parsed service");
+    let id = service.id.clone();
+    let dir = host.config.paths.services_dir.clone();
+    let target = dir.join(format!("{id}.json"));
+    let existing = find_definition(&dir, &id).map_err(|error| {
+        Problem::Internal.error(format!("cannot scan {}: {error}", dir.display()))
+    })?;
+    if let Some((path, document)) = &existing {
+        if path != &target {
+            return Err(Problem::Conflict.error(format!(
+                "flow \"{id}\" is already defined in {}",
+                display_name(path)
+            )));
+        }
+        if !is_flow_document(document) {
+            return Err(
+                Problem::Conflict.error(format!("{} is not a flow definition", display_name(path)))
+            );
+        }
+    }
+    let bytes = definition_bytes(value)
+        .map_err(|error| Problem::Invalid.error(format!("cannot encode definition: {error}")))?;
+    if let Err(error) = fs::create_dir_all(&dir) {
+        return Err(Problem::Internal.error(format!("cannot create {}: {error}", dir.display())));
+    }
+    if let Err(error) = write_atomic(&target, &bytes) {
+        return Err(Problem::Invalid.error(format!("cannot write {}: {error}", target.display())));
+    }
+    if let Err(error) = reload(host, engine, clock) {
+        rollback(&target, existing.as_ref(), host, engine, clock);
+        return Err(error);
+    }
+    if !super::flow::is_flow(host, &id) {
+        rollback(&target, existing.as_ref(), host, engine, clock);
+        return Err(Problem::Invalid.error(format!(
+            "the daemon rejected \"{id}\" after writing it; the previous definition was restored"
+        )));
+    }
+    Ok(Applied {
+        id,
+        replaced: existing.is_some(),
+        path: target.display().to_string(),
+    })
+}
+
+/// Remove one flow definition and its `.disabled` marker, then reload.
+///
+/// A flow with queued or running runs is a conflict unless `force`; forcing
+/// stops the flow first, which cancels those runs through the engine.
+pub(crate) fn delete(
+    host: &mut Supervisor,
+    engine: &mut Engine,
+    clock: &Clock,
+    id: &str,
+    force: bool,
+) -> Result<Value, ProblemError> {
+    let dir = host.config.paths.services_dir.clone();
+    let Some((path, document)) = find_definition(&dir, id).map_err(|error| {
+        Problem::Internal.error(format!("cannot scan {}: {error}", dir.display()))
+    })?
+    else {
+        return Err(Problem::UnknownService.error(format!("no definition file for flow \"{id}\"")));
+    };
+    if !is_flow_document(&document) {
+        return Err(
+            Problem::Conflict.error(format!("{} is not a flow definition", display_name(&path)))
+        );
+    }
+    let active = engine
+        .list()
+        .iter()
+        .any(|record| record.flow == id && !record.state.is_finished());
+    if active {
+        if !force {
+            return Err(Problem::Conflict.error(format!(
+                "flow \"{id}\" has queued or running runs; pass force to cancel them"
+            )));
+        }
+        super::flow::stop(host, engine, id, clock)?;
+    }
+    fs::remove_file(&path).map_err(|error| {
+        Problem::Internal.error(format!("cannot remove {}: {error}", path.display()))
+    })?;
+    let marker = dir.join(format!("{id}.disabled"));
+    match fs::remove_file(&marker) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => warn!("flow.delete: cannot remove {}: {}", marker.display(), error),
+    }
+    reload(host, engine, clock)?;
+    Ok(json!({ "id": id, "deleted": true }))
+}
+
+/// Rebuild the registry from disk and reinstall the armed triggers. This is the
+/// same pair `svc reload` runs, so an upsert picks up exactly what a reload
+/// would.
+fn reload(host: &mut Supervisor, engine: &mut Engine, clock: &Clock) -> Result<(), ProblemError> {
+    host.reload(clock)?;
+    super::flow::sync(host, engine, clock);
+    Ok(())
+}
+
+/// Restore the pre-upsert state: the old bytes when a definition existed,
+/// removal when it did not.
+fn rollback(
+    target: &Path,
+    existing: Option<&(PathBuf, Value)>,
+    host: &mut Supervisor,
+    engine: &mut Engine,
+    clock: &Clock,
+) {
+    let result = match existing {
+        Some((path, document)) => definition_bytes(document)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+            .and_then(|bytes| write_atomic(path, &bytes)),
+        None => fs::remove_file(target),
+    };
+    if let Err(error) = result {
+        warn!(
+            "flow.upsert: cannot roll back {}: {}",
+            target.display(),
+            error
+        );
+    }
+    if let Err(error) = reload(host, engine, clock) {
+        warn!(
+            "flow.upsert: reload after rollback failed: {}",
+            error.detail()
+        );
+    }
+}
+
+/// The file that declares `id`, with its parsed document. The loader treats the
+/// JSON id as authoritative, so the file name alone is not enough.
+fn find_definition(dir: &Path, id: &str) -> io::Result<Option<(PathBuf, Value)>> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let mut files: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("json"))
+        .collect();
+    files.sort();
+    for path in files {
+        let Ok(bytes) = fs::read(&path) else {
+            continue;
+        };
+        let Ok(document) = serde_json::from_slice::<Value>(&bytes) else {
+            continue;
+        };
+        if document.get("id").and_then(Value::as_str) == Some(id) {
+            return Ok(Some((path, document)));
+        }
+    }
+    Ok(None)
+}
+
+/// Write `bytes` through a sibling temporary file and a rename, refusing to
+/// replace a symlink: an id is validated to a path-safe charset, and this is
+/// the second half of that guarantee.
+fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "refusing to replace a symlink",
+            ));
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("definition.json");
+    let temporary = path.with_file_name(format!(".{name}.tmp-{}", std::process::id()));
+    fs::write(&temporary, bytes)?;
+    if let Err(error) = fs::rename(&temporary, path) {
+        let _ = fs::remove_file(&temporary);
+        return Err(error);
+    }
+    Ok(())
+}
+
+fn definition_bytes(value: &Value) -> Result<Vec<u8>, serde_json::Error> {
+    let mut bytes = serde_json::to_vec_pretty(value)?;
+    bytes.push(b'\n');
+    Ok(bytes)
+}
+
+fn is_composite(service: &Service) -> bool {
+    service
+        .impl_ref
+        .as_ref()
+        .is_some_and(|reference| reference.tag == COMPOSITE_TAG)
+}
+
+/// A definition this module may overwrite or delete: it declares a flow and no
+/// process. Anything else belongs to a plugin install or to an operator's exec
+/// service and stays off-limits.
+fn is_flow_document(value: &Value) -> bool {
+    value
+        .as_object()
+        .is_some_and(|object| object.contains_key("flow") && !object.contains_key("exec"))
+}
+
+fn display_name(path: &Path) -> String {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .map(|name| format!("services.d/{name}"))
+        .unwrap_or_else(|| path.display().to_string())
+}
+
+fn effect_str(effect: Effect) -> &'static str {
+    match effect {
+        Effect::Pure => "pure",
+        Effect::Read => "read",
+        Effect::Write => "write",
+    }
+}
+
+/// Project one loader reason onto `{code, detail}`. Flow errors are already
+/// `flow.<code>: <detail>`; everything else is a document-level rejection.
+fn project(reason: &str) -> Issue {
+    match reason.split_once(": ") {
+        Some((code, detail)) if code.starts_with("flow.") => Issue {
+            code: code.to_string(),
+            detail: detail.to_string(),
+        },
+        _ => Issue {
+            code: "definition".to_string(),
+            detail: reason.to_string(),
+        },
+    }
+}
+
+fn issues_text(issues: &[Issue]) -> String {
+    issues
+        .iter()
+        .map(|issue| format!("{}: {}", issue.code, issue.detail))
+        .collect::<Vec<_>>()
+        .join("; ")
+}

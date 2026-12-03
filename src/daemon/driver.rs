@@ -208,7 +208,79 @@ impl Daemon {
                 crate::supervise::ops::flow::list(&self.host, &self.engine, clock.now()),
             ),
             #[cfg(feature = "orchestrate")]
-            control::Command::FlowRuns => rpc::ok(id, json!({ "runs": self.engine.list() })),
+            control::Command::FlowRuns { flow, state, limit } => rpc::ok(
+                id,
+                crate::supervise::ops::flow_admin::runs(
+                    &self.engine,
+                    flow.as_deref(),
+                    state.as_deref(),
+                    limit,
+                ),
+            ),
+            #[cfg(feature = "orchestrate")]
+            control::Command::FlowValidate { definition } => rpc::ok(
+                id,
+                crate::supervise::ops::flow_admin::validation_json(
+                    &crate::supervise::ops::flow_admin::validate(&self.host, &definition),
+                ),
+            ),
+            #[cfg(feature = "orchestrate")]
+            control::Command::FlowTargets { service } => rpc::ok(
+                id,
+                crate::supervise::ops::flow_admin::targets(&self.host, service.as_deref()),
+            ),
+            #[cfg(feature = "orchestrate")]
+            control::Command::FlowLogs { lines, level } => match crate::platform::log::tail_log(
+                &self.config.paths.logs_dir,
+                Some("flows"),
+                lines,
+                level,
+            ) {
+                Ok(text) => rpc::ok(id, json!({ "text": text })),
+                // The engine writes `flows.log` lazily: no file yet is an
+                // empty tail, not an unknown service.
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    rpc::ok(id, json!({ "text": "" }))
+                }
+                Err(error) => rpc::err_data(
+                    id,
+                    -32000,
+                    &format!("cannot read flows.log: {}", error),
+                    Problem::Internal.error_data(),
+                ),
+            },
+            #[cfg(feature = "orchestrate")]
+            control::Command::FlowUpsert { definition } => {
+                match crate::supervise::ops::flow_admin::upsert(
+                    &mut self.host,
+                    &mut self.engine,
+                    clock,
+                    &definition,
+                ) {
+                    Ok(applied) => rpc::ok(
+                        id,
+                        json!({
+                            "id": applied.id,
+                            "replaced": applied.replaced,
+                            "path": applied.path,
+                        }),
+                    ),
+                    Err(error) => problem_response(id, -32023, error),
+                }
+            }
+            #[cfg(feature = "orchestrate")]
+            control::Command::FlowDelete { id: flow, force } => {
+                match crate::supervise::ops::flow_admin::delete(
+                    &mut self.host,
+                    &mut self.engine,
+                    clock,
+                    &flow,
+                    force,
+                ) {
+                    Ok(value) => rpc::ok(id, value),
+                    Err(error) => problem_response(id, -32023, error),
+                }
+            }
             #[cfg(feature = "orchestrate")]
             control::Command::FlowRun { run } => match self.engine.get(&run) {
                 Some(record) => rpc::ok(id, json!(record)),

@@ -1,0 +1,151 @@
+//! The control-channel parser for the orchestration methods (#498, #508).
+//!
+//! Split out of `control.rs` so that file stays inside its size budget, and so
+//! the flow method set has one home beside its MCP table row. The caller
+//! matched the `flow.` prefix; an unknown suffix here is the same `-32601` the
+//! main parser's default arm returns.
+
+use serde_json::{json, Value};
+
+use crate::kernel::failure::Problem;
+use crate::wire::message::rpc;
+
+use super::control::{log_tail, required_string, Command};
+
+/// Parse one `flow.*` request.
+#[allow(clippy::result_large_err)] // The response is the wire value, not an allocation per request.
+pub(crate) fn parse(
+    method: &str,
+    id: Option<Value>,
+    params: &Value,
+) -> Result<Command, rpc::Response> {
+    match method {
+        "flow.list" => Ok(Command::FlowList),
+        "flow.runs" => Ok(Command::FlowRuns {
+            flow: optional_string(params, "flow"),
+            state: run_state(id.clone(), params)?,
+            limit: run_limit(id.clone(), params)?,
+        }),
+        "flow.run" => Ok(Command::FlowRun {
+            run: required_string(id, params, "id", "flow.run requires id")?,
+        }),
+        "flow.cancel" => Ok(Command::FlowCancel {
+            run: required_string(id, params, "id", "flow.cancel requires id")?,
+        }),
+        "flow.trigger" => {
+            let flow = required_string(id.clone(), params, "flow", "flow.trigger requires flow")?;
+            let input = match params.get("input") {
+                None | Some(Value::Null) => json!({}),
+                Some(value) if value.is_object() => value.clone(),
+                Some(_) => {
+                    return Err(rpc::err_data(
+                        id,
+                        -32602,
+                        "flow.trigger input must be a JSON object",
+                        Problem::Invalid.error_data(),
+                    ))
+                }
+            };
+            Ok(Command::FlowTrigger { flow, input })
+        }
+        "flow.validate" => Ok(Command::FlowValidate {
+            definition: required_object(
+                id,
+                params,
+                "definition",
+                "flow.validate requires a definition object",
+            )?,
+        }),
+        "flow.targets" => Ok(Command::FlowTargets {
+            service: optional_string(params, "service"),
+        }),
+        "flow.logs" => {
+            let (lines, level) = log_tail(id, params)?;
+            Ok(Command::FlowLogs { lines, level })
+        }
+        "flow.upsert" => Ok(Command::FlowUpsert {
+            definition: required_object(
+                id,
+                params,
+                "definition",
+                "flow.upsert requires a definition object",
+            )?,
+        }),
+        "flow.delete" => Ok(Command::FlowDelete {
+            id: required_string(id.clone(), params, "id", "flow.delete requires id")?,
+            force: params
+                .get("force")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        }),
+        _ => Err(rpc::err_data(
+            id,
+            -32601,
+            "method not found",
+            Problem::Invalid.error_data(),
+        )),
+    }
+}
+
+fn optional_string(params: &Value, key: &str) -> Option<String> {
+    params.get(key).and_then(Value::as_str).map(str::to_string)
+}
+
+#[allow(clippy::result_large_err)] // The response is the wire value, not an allocation per request.
+fn required_object(
+    id: Option<Value>,
+    params: &Value,
+    key: &str,
+    message: &str,
+) -> Result<Value, rpc::Response> {
+    match params.get(key) {
+        Some(value) if value.is_object() => Ok(value.clone()),
+        _ => Err(rpc::err_data(
+            id,
+            -32602,
+            message,
+            Problem::Invalid.error_data(),
+        )),
+    }
+}
+
+/// The five run states `flow.runs` may filter on. An unknown state is a
+/// parameter error, not an empty result that reads as "no runs".
+const RUN_STATES: [&str; 5] = ["queued", "running", "succeeded", "failed", "cancelled"];
+
+#[allow(clippy::result_large_err)] // The response is the wire value.
+fn run_state(id: Option<Value>, params: &Value) -> Result<Option<String>, rpc::Response> {
+    match params.get("state") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(state)) if RUN_STATES.contains(&state.as_str()) => {
+            Ok(Some(state.clone()))
+        }
+        Some(_) => Err(rpc::err_data(
+            id,
+            -32602,
+            &format!("state must be one of {}", RUN_STATES.join(", ")),
+            Problem::Invalid.error_data(),
+        )),
+    }
+}
+
+const MAX_RUN_FILTER: u64 = 1000;
+
+#[allow(clippy::result_large_err)] // The response is the wire value.
+fn run_limit(id: Option<Value>, params: &Value) -> Result<Option<usize>, rpc::Response> {
+    match params.get("limit") {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => match value
+            .as_u64()
+            .filter(|limit| (1..=MAX_RUN_FILTER).contains(limit))
+        {
+            Some(limit) => Ok(Some(limit as usize)),
+            None => Err(rpc::err_data(
+                id,
+                -32602,
+                &format!("limit must be between 1 and {}", MAX_RUN_FILTER),
+                Problem::Invalid.error_data(),
+            )),
+        },
+    }
+}

@@ -401,3 +401,266 @@ fn flow_list_projects_state_triggers_and_the_entry() {
     assert_eq!(listed["result"]["flows"][1]["triggers"], json!([]));
     assert!(listed["result"]["flows"][1]["next_at"].is_null());
 }
+
+#[cfg(feature = "orchestrate")]
+fn definition(id: &str, target: &str) -> serde_json::Value {
+    json!({
+        "schema": 1,
+        "id": id,
+        "version": "1.0.0",
+        "desc": "test flow",
+        "flow": {"steps": [{"id": "ping", "target": target}]}
+    })
+}
+
+#[cfg(feature = "orchestrate")]
+fn builtin_daemon() -> (Daemon, crate::platform::test_support::TempDir) {
+    daemon_with_settings(
+        Registry::with_builtin(&crate::platform::limits::test_default()),
+        Default::default(),
+    )
+}
+
+#[cfg(feature = "orchestrate")]
+#[test]
+fn flow_validate_reports_loader_codes_without_writing() {
+    let (mut daemon, _dir) = builtin_daemon();
+
+    let good = send_on(
+        &mut daemon,
+        channel::Endpoint::User,
+        "flow.validate",
+        json!({"definition": definition("digest", "svc.version")}),
+    );
+    assert_eq!(good["result"]["ok"], true, "{good}");
+    assert_eq!(good["result"]["issues"], json!([]), "{good}");
+
+    let bad = send_on(
+        &mut daemon,
+        channel::Endpoint::User,
+        "flow.validate",
+        json!({"definition": definition("digest", "ghost.fetch")}),
+    );
+    assert_eq!(bad["result"]["ok"], false, "{bad}");
+    assert_eq!(bad["result"]["issues"][0]["code"], "flow.target", "{bad}");
+    assert!(
+        bad["result"]["issues"][0]["detail"]
+            .as_str()
+            .is_some_and(|detail| detail.contains("ghost")),
+        "{bad}"
+    );
+
+    // A definition that would parse but targets its own flow is a target error,
+    // and validation is a dry run: nothing landed in services.d.
+    let own = send_on(
+        &mut daemon,
+        channel::Endpoint::User,
+        "flow.validate",
+        json!({"definition": definition("digest", "digest")}),
+    );
+    assert_eq!(own["result"]["ok"], false, "{own}");
+    assert_eq!(own["result"]["issues"][0]["code"], "flow.target", "{own}");
+    assert!(!daemon
+        .config
+        .paths
+        .services_dir
+        .join("digest.json")
+        .exists());
+}
+
+#[cfg(feature = "orchestrate")]
+#[test]
+fn flow_upsert_installs_a_definition_and_delete_removes_it() {
+    let (mut daemon, _dir) = builtin_daemon();
+    let path = daemon.config.paths.services_dir.join("digest.json");
+
+    let installed = send_on(
+        &mut daemon,
+        channel::Endpoint::Admin,
+        "flow.upsert",
+        json!({"definition": definition("digest", "svc.version")}),
+    );
+    assert!(installed.get("error").is_none(), "{installed}");
+    assert_eq!(installed["result"]["id"], "digest");
+    assert_eq!(installed["result"]["replaced"], false);
+    assert!(path.exists(), "the definition must land in services.d");
+
+    let listed = send_on(&mut daemon, channel::Endpoint::User, "flow.list", json!({}));
+    assert_eq!(listed["result"]["flows"][0]["id"], "digest", "{listed}");
+
+    // The second write reports the replacement, and delete removes the file.
+    let again = send_on(
+        &mut daemon,
+        channel::Endpoint::Admin,
+        "flow.upsert",
+        json!({"definition": definition("digest", "svc.version")}),
+    );
+    assert_eq!(again["result"]["replaced"], true, "{again}");
+
+    let removed = send_on(
+        &mut daemon,
+        channel::Endpoint::Admin,
+        "flow.delete",
+        json!({"id": "digest"}),
+    );
+    assert_eq!(removed["result"]["deleted"], true, "{removed}");
+    assert!(!path.exists());
+    let listed = send_on(&mut daemon, channel::Endpoint::User, "flow.list", json!({}));
+    assert_eq!(listed["result"]["flows"], json!([]), "{listed}");
+}
+
+#[cfg(feature = "orchestrate")]
+#[test]
+fn flow_upsert_refuses_to_overwrite_a_non_flow_file() {
+    let (mut daemon, _dir) = builtin_daemon();
+    let dir = daemon.config.paths.services_dir.clone();
+    std::fs::create_dir_all(&dir).expect("services.d");
+    let existing = json!({
+        "schema": 1,
+        "id": "proc",
+        "version": "1.0.0",
+        "desc": "a process service",
+        "protocol": 1,
+        "exec": {"path": std::env::temp_dir().join("proc").to_string_lossy()}
+    });
+    std::fs::write(
+        dir.join("proc.json"),
+        serde_json::to_vec(&existing).expect("json"),
+    )
+    .expect("write");
+
+    let refused = send_on(
+        &mut daemon,
+        channel::Endpoint::Admin,
+        "flow.upsert",
+        json!({"definition": definition("proc", "svc.version")}),
+    );
+    assert_error_kind(&refused, -32023, "conflict");
+    let kept = std::fs::read_to_string(dir.join("proc.json")).expect("read");
+    assert!(
+        kept.contains("\"exec\""),
+        "the exec definition must survive"
+    );
+}
+
+#[cfg(feature = "orchestrate")]
+#[test]
+fn flow_targets_lists_callable_capabilities() {
+    let (mut daemon, _dir) = daemon_with_settings(
+        registry(vec![plugin("stream", &["push", "status"])]),
+        Default::default(),
+    );
+
+    let listed = send_on(
+        &mut daemon,
+        channel::Endpoint::User,
+        "flow.targets",
+        json!({}),
+    );
+    let rows = listed["result"]["targets"].as_array().expect("targets");
+    assert_eq!(rows.len(), 2, "{listed}");
+    let push = rows
+        .iter()
+        .find(|row| row["capability"] == "push")
+        .expect("push");
+    assert_eq!(push["service"], "stream");
+    assert_eq!(push["kind"], "plugin");
+    assert_eq!(push["effect"], "write");
+    assert_eq!(push["idempotent"], false);
+    assert!(push["inputSchema"].is_object(), "{push}");
+
+    let filtered = send_on(
+        &mut daemon,
+        channel::Endpoint::User,
+        "flow.targets",
+        json!({"service": "stream"}),
+    );
+    assert_eq!(filtered["result"]["targets"].as_array().unwrap().len(), 2);
+    let none = send_on(
+        &mut daemon,
+        channel::Endpoint::User,
+        "flow.targets",
+        json!({"service": "nope"}),
+    );
+    assert_eq!(none["result"]["targets"], json!([]));
+}
+
+#[cfg(feature = "orchestrate")]
+#[test]
+fn flow_logs_is_an_empty_tail_before_the_engine_writes() {
+    let (mut daemon, _dir) = builtin_daemon();
+    let tail = send_on(
+        &mut daemon,
+        channel::Endpoint::User,
+        "flow.logs",
+        json!({"lines": 20}),
+    );
+    assert!(tail.get("error").is_none(), "{tail}");
+    assert_eq!(tail["result"]["text"], "");
+}
+
+#[cfg(feature = "orchestrate")]
+#[test]
+fn flow_runs_filters_by_flow_and_state() {
+    let (mut daemon, _dir) = builtin_daemon();
+    let installed = send_on(
+        &mut daemon,
+        channel::Endpoint::Admin,
+        "flow.upsert",
+        json!({"definition": definition("digest", "svc.version")}),
+    );
+    assert!(installed.get("error").is_none(), "{installed}");
+    let triggered = send_on(
+        &mut daemon,
+        channel::Endpoint::User,
+        "flow.trigger",
+        json!({"flow": "digest"}),
+    );
+    assert!(triggered["result"]["run_id"].is_string(), "{triggered}");
+
+    let count =
+        |response: &serde_json::Value| response["result"]["runs"].as_array().expect("runs").len();
+    let all = send_on(&mut daemon, channel::Endpoint::User, "flow.runs", json!({}));
+    assert_eq!(count(&all), 1, "{all}");
+    let mine = send_on(
+        &mut daemon,
+        channel::Endpoint::User,
+        "flow.runs",
+        json!({"flow": "digest", "state": "queued"}),
+    );
+    assert_eq!(count(&mine), 1, "{mine}");
+    let other = send_on(
+        &mut daemon,
+        channel::Endpoint::User,
+        "flow.runs",
+        json!({"flow": "other"}),
+    );
+    assert_eq!(count(&other), 0, "{other}");
+    let capped = send_on(
+        &mut daemon,
+        channel::Endpoint::User,
+        "flow.runs",
+        json!({"limit": 1}),
+    );
+    assert_eq!(count(&capped), 1, "{capped}");
+}
+
+#[cfg(feature = "orchestrate")]
+#[test]
+fn flow_targets_includes_the_builtin_surface() {
+    // A step may call `svc.version`; the target listing says so, tagged as core.
+    let (mut daemon, _dir) = builtin_daemon();
+    let listed = send_on(
+        &mut daemon,
+        channel::Endpoint::User,
+        "flow.targets",
+        json!({"service": "svc"}),
+    );
+    let rows = listed["result"]["targets"].as_array().expect("targets");
+    let version = rows
+        .iter()
+        .find(|row| row["capability"] == "version")
+        .expect("svc.version");
+    assert_eq!(version["kind"], "core");
+    assert_eq!(version["service"], "svc");
+}

@@ -174,15 +174,43 @@ fn load_one(path: &Path, limits: &crate::platform::limits::Limits) -> Result<Ser
         fs::read(path).map_err(|error| fail(&stem, format!("cannot read file: {}", error)))?;
     let value: Value = serde_json::from_slice(&bytes)
         .map_err(|error| fail(&stem, format!("invalid JSON: {}", error)))?;
-    let object = value
-        .as_object()
-        .ok_or_else(|| fail(&stem, "definition must be a JSON object".into()))?;
+    parse_definition(&value, &stem, limits).map_err(|error| LoadIssue {
+        file,
+        id: error.id,
+        reason: error.reason,
+    })
+}
 
+/// One rejected definition document, before it is attached to a file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DefinitionError {
+    pub id: String,
+    pub reason: String,
+}
+
+/// Turn one definition document into a `Service` without touching disk. The
+/// loader and the management face's `flow.validate` / `flow.upsert` share this
+/// path (#508), so a definition accepted there is exactly what `services.d`
+/// would accept. `stem` is the file stem: it only fills in a missing `id`, the
+/// JSON id stays authoritative.
+pub fn parse_definition(
+    value: &Value,
+    stem: &str,
+    limits: &crate::platform::limits::Limits,
+) -> Result<Service, DefinitionError> {
+    let object = value.as_object().ok_or_else(|| DefinitionError {
+        id: stem.to_string(),
+        reason: "definition must be a JSON object".into(),
+    })?;
     let id = object
         .get("id")
         .and_then(Value::as_str)
-        .unwrap_or(&stem)
+        .unwrap_or(stem)
         .to_string();
+    let fail = |reason: String| DefinitionError {
+        id: id.clone(),
+        reason,
+    };
     const SPK_ONLY: [&str; 5] = ["platform", "files", "hooks", "config", "ui"];
     let forbidden: Vec<&str> = SPK_ONLY
         .iter()
@@ -190,26 +218,22 @@ fn load_one(path: &Path, limits: &crate::platform::limits::Limits) -> Result<Ser
         .filter(|field| object.contains_key(*field))
         .collect();
     if !forbidden.is_empty() {
-        return Err(fail(
-            &id,
-            format!(
-                ".spk-only field(s) not allowed in a core definition: {}",
-                forbidden.join(", ")
-            ),
-        ));
+        return Err(fail(format!(
+            ".spk-only field(s) not allowed in a core definition: {}",
+            forbidden.join(", ")
+        )));
     }
     if object.contains_key("capabilities") {
         return Err(fail(
-            &id,
             "core services do not declare capabilities; tools/call is plugin-only".into(),
         ));
     }
 
-    let definition: CoreDefinition = serde_json::from_value(value)
-        .map_err(|error| fail(&id, format!("invalid definition: {}", error)))?;
+    let definition: CoreDefinition = serde_json::from_value(value.clone())
+        .map_err(|error| fail(format!("invalid definition: {}", error)))?;
     // The JSON id is authoritative; the file name is only the conventional
     // `<id>.json` location. This is what catches two files claiming one id.
-    validate(definition, limits).map_err(|reason| fail(&id, reason))
+    validate(definition, limits).map_err(fail)
 }
 
 #[derive(Deserialize)]
