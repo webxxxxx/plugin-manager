@@ -202,6 +202,16 @@ pub fn generated(settings: &Settings) -> String {
          # static_root = /srv/www/public\n\
          temp_retention_secs = 7200\n\
          temp_cleanup_interval_secs = 300\n\
+         # Orchestration executor: global concurrent runs (1..64), queued\n\
+         # runs (1..1024), per-flow / per-run defaults, the run-record store\n\
+         # and its retention. `db` is refused at startup in this version.\n\
+         # flow_max_runs = 4\n\
+         # flow_queue = 64\n\
+         # flow_runs_per_flow = 1\n\
+         # flow_parallel_steps = 8\n\
+         # flow_runs_store = file\n\
+         # flow_runs_max = 1000\n\
+         # flow_runs_keep_days = 7\n\
          # Derived, read-only layout:\n\
          #   services.d = {services}\n\
          #   trust.d    = {trust}\n\

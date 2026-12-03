@@ -1,0 +1,208 @@
+//! Step settlement: success, failure, skip and the record update.
+
+use super::*;
+
+impl ActiveRun {
+    pub(crate) fn settle_failed(
+        &mut self,
+        id: &str,
+        failure: Failure,
+        now_ms: u64,
+        clock: &Clock,
+        env: &mut RunEnv,
+    ) {
+        let (record_index, attempts, started_ms, started_at, loop_summary) = {
+            let Some(step) = self.steps.get_mut(id) else {
+                return;
+            };
+            step.state = StepState::Failed;
+            step.class = Some(failure.class.as_str().to_string());
+            step.detail = Some(failure.detail.clone());
+            step.last_failure = Some(failure.clone());
+            step.deadline_ms = None;
+            step.token = None;
+            if let Some(state) = step.loop_state.as_mut() {
+                state.failed += 1;
+                if let Some(index) = step.current_index {
+                    if state.failures.len() < MAX_LOOP_FAILURES {
+                        state.failures.push(LoopFailure {
+                            index: index as u32,
+                            class: failure.class.as_str().to_string(),
+                        });
+                    }
+                }
+            }
+            (
+                step.record_index,
+                step.attempts,
+                step.started_ms,
+                step.started_at.clone(),
+                step.loop_state.as_ref().map(loop_record),
+            )
+        };
+        let record = &mut self.record.steps[record_index];
+        record.state = StepState::Failed;
+        record.attempts = attempts;
+        record.started_at = started_at;
+        record.finished_at = Some(iso8601(now_ms));
+        if let Some(start) = started_ms {
+            record.duration_ms = Some(now_ms.saturating_sub(start));
+        }
+        record.class = Some(failure.class.as_str().to_string());
+        record.loop_ = loop_summary;
+        let _ = (clock, env);
+    }
+
+    pub(crate) fn loop_item_succeeded(
+        &mut self,
+        id: &str,
+        reply: Value,
+        now: Now,
+        clock: &Clock,
+        env: &mut RunEnv,
+    ) {
+        let Some(step) = self.flow.step(id).cloned() else {
+            return;
+        };
+        let (item, index) = self
+            .steps
+            .get(id)
+            .map(|step| (step.current_item.clone(), step.current_index))
+            .unwrap_or((None, None));
+        let output = match step.output.as_ref() {
+            None => reply.clone(),
+            Some(mapping) => match self.eval_output(mapping, &reply, item.as_ref(), index) {
+                Ok(value) => value,
+                Err(error) => {
+                    self.fail_step(id, eval_failure(error), now, clock, env);
+                    return;
+                }
+            },
+        };
+        if let Some(state) = self
+            .steps
+            .get_mut(id)
+            .and_then(|step| step.loop_state.as_mut())
+        {
+            state.outputs.push(output);
+            state.succeeded += 1;
+            state.next += 1;
+        }
+        if let Some(step) = self.steps.get_mut(id) {
+            step.state = StepState::Pending;
+            step.current_item = None;
+            step.current_index = None;
+            step.deadline_ms = None;
+            step.token = None;
+        }
+    }
+
+    pub(crate) fn succeed_step(
+        &mut self,
+        id: &str,
+        output: Value,
+        now_ms: u64,
+        clock: &Clock,
+        env: &mut RunEnv,
+    ) {
+        let bytes = serde_json::to_vec(&output)
+            .map(|bytes| bytes.len())
+            .unwrap_or(0);
+        self.bytes = self.bytes.saturating_add(bytes);
+        let (record_index, attempts, started_ms, started_at, loop_summary) = {
+            let Some(step) = self.steps.get_mut(id) else {
+                return;
+            };
+            step.state = StepState::Succeeded;
+            step.output = Some(output.clone());
+            step.retry_at_ms = None;
+            step.deadline_ms = None;
+            step.token = None;
+            step.current_item = None;
+            step.current_index = None;
+            let loop_summary = step.loop_state.as_ref().map(loop_record);
+            (
+                step.record_index,
+                step.attempts,
+                step.started_ms,
+                step.started_at.clone(),
+                loop_summary,
+            )
+        };
+        let (preview, truncated, blob) = preview(&output);
+        let record = &mut self.record.steps[record_index];
+        record.state = StepState::Succeeded;
+        record.attempts = attempts;
+        record.started_at = started_at;
+        record.finished_at = Some(iso8601(now_ms));
+        if let Some(start) = started_ms {
+            record.duration_ms = Some(now_ms.saturating_sub(start));
+        }
+        record.output_bytes = Some(bytes);
+        record.output_preview = Some(preview);
+        record.truncated = truncated;
+        record.blob = blob;
+        record.loop_ = loop_summary;
+        if self.bytes > MAX_RUN_BYTES {
+            self.failed_budget(env, clock.epoch_ms(), "run output bytes budget exceeded");
+        }
+    }
+
+    pub(crate) fn settle_skipped(
+        &mut self,
+        id: &str,
+        reason: SkipReason,
+        now_ms: u64,
+        env: &mut RunEnv,
+    ) {
+        let (record_index, started_at, started_ms, attempts) = {
+            let Some(step) = self.steps.get_mut(id) else {
+                return;
+            };
+            step.state = StepState::Skipped;
+            step.deadline_ms = None;
+            step.token = None;
+            (
+                step.record_index,
+                step.started_at.clone(),
+                step.started_ms,
+                step.attempts,
+            )
+        };
+        let record = &mut self.record.steps[record_index];
+        record.state = StepState::Skipped;
+        record.skip_reason = Some(reason);
+        record.attempts = attempts;
+        record.started_at = started_at;
+        record.finished_at = Some(iso8601(now_ms));
+        if let Some(start) = started_ms {
+            record.duration_ms = Some(now_ms.saturating_sub(start));
+        }
+        let _ = env;
+    }
+}
+
+pub(super) fn loop_record(state: &LoopState) -> LoopRecord {
+    LoopRecord {
+        total: state.items.len() as u32,
+        filtered: state.filtered,
+        succeeded: state.succeeded,
+        failed: state.failed,
+        failures: state.failures.clone(),
+    }
+}
+
+pub(super) fn preview(value: &Value) -> (String, bool, Option<String>) {
+    let text = serde_json::to_string(value).unwrap_or_else(|_| "null".into());
+    let truncated = text.len() > PREVIEW_BYTES;
+    let mut end = PREVIEW_BYTES.min(text.len());
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    let blob = value
+        .as_object()
+        .and_then(|object| object.get("$blob"))
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    (text[..end].to_string(), truncated, blob)
+}

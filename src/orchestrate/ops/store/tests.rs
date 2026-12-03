@@ -1,0 +1,253 @@
+//! File store and ring tests. Temp dirs only; no daemon.
+
+use super::*;
+use crate::orchestrate::model::run::{
+    RunError, RunState, SkipReason, StepRecord, StepState, Trigger,
+};
+use crate::platform::test_support::TempDir;
+
+const DAY_MS: u64 = 86_400_000;
+
+fn record(id: &str, state: RunState, queued_at: &str) -> RunRecord {
+    RunRecord {
+        schema: 1,
+        id: id.to_string(),
+        flow: "digest".into(),
+        trigger: Trigger::Capability { call: Some(7) },
+        state,
+        partial: false,
+        input_bytes: 12,
+        queued_at: queued_at.to_string(),
+        started_at: None,
+        finished_at: None,
+        steps: vec![StepRecord {
+            id: "run".into(),
+            target: "svc.version".into(),
+            state: StepState::Succeeded,
+            attempts: 1,
+            started_at: None,
+            finished_at: None,
+            duration_ms: Some(3),
+            class: None,
+            skip_reason: None,
+            output_bytes: Some(20),
+            output_preview: Some("{\"ok\":true}".into()),
+            truncated: false,
+            blob: None,
+            loop_: None,
+        }],
+        error: None,
+        notification: None,
+    }
+}
+
+fn finished(id: &str, finished_at: &str) -> RunRecord {
+    let mut record = record(id, RunState::Succeeded, finished_at);
+    record.finished_at = Some(finished_at.to_string());
+    record
+}
+
+fn store(dir: &TempDir, runs_max: usize, keep_days: u32) -> FileStore {
+    FileStore::new(
+        &dir.0,
+        StoreLimits {
+            runs_max,
+            keep_days,
+        },
+    )
+}
+
+#[test]
+fn a_record_round_trips_through_the_file() {
+    let dir = TempDir::new();
+    let store = store(&dir, 10, 7);
+    let mut record = record("r-1-2-3", RunState::Failed, "2026-12-03T10:00:00.000Z");
+    record.error = Some(RunError {
+        class: "timeout".into(),
+        detail: "step run timed out".into(),
+    });
+    record.steps[0].state = StepState::Skipped;
+    record.steps[0].skip_reason = Some(SkipReason::When);
+    store.save(&record).expect("save");
+
+    let loaded = store.load("r-1-2-3").expect("load");
+    assert_eq!(loaded, record);
+    assert!(store.root().ends_with("flow-runs"));
+}
+
+#[test]
+fn the_same_run_rewrites_its_record() {
+    let dir = TempDir::new();
+    let store = store(&dir, 10, 7);
+    let mut record = record("r-1-2-3", RunState::Queued, "2026-12-03T10:00:00.000Z");
+    store.save(&record).expect("queued");
+    record.state = RunState::Running;
+    record.started_at = Some("2026-12-03T10:00:01.000Z".into());
+    store.save(&record).expect("running");
+    record.state = RunState::Succeeded;
+    store.save(&record).expect("succeeded");
+    let loaded = store.load("r-1-2-3").expect("load");
+    assert_eq!(loaded.state, RunState::Succeeded);
+    assert_eq!(
+        loaded.started_at.as_deref(),
+        Some("2026-12-03T10:00:01.000Z")
+    );
+}
+
+#[test]
+fn scan_lists_the_newest_queue_first() {
+    let dir = TempDir::new();
+    let store = store(&dir, 10, 7);
+    store
+        .save(&record("r-a", RunState::Queued, "2026-12-03T10:00:00.000Z"))
+        .expect("a");
+    store
+        .save(&record("r-b", RunState::Queued, "2026-12-03T11:00:00.000Z"))
+        .expect("b");
+    let scanned = store.scan();
+    assert_eq!(
+        scanned
+            .iter()
+            .map(|record| record.id.as_str())
+            .collect::<Vec<_>>(),
+        ["r-b", "r-a"]
+    );
+}
+
+#[test]
+fn startup_repair_fails_queued_and_running_records() {
+    let dir = TempDir::new();
+    let store = store(&dir, 10, 7);
+    store
+        .save(&record("r-q", RunState::Queued, "2026-12-03T10:00:00.000Z"))
+        .expect("queued");
+    store
+        .save(&record(
+            "r-r",
+            RunState::Running,
+            "2026-12-03T10:00:01.000Z",
+        ))
+        .expect("running");
+    store
+        .save(&finished("r-done", "2026-12-03T10:00:02.000Z"))
+        .expect("done");
+
+    let repaired = store.mark_interrupted("2026-12-03T12:00:00.000Z");
+    assert_eq!(repaired.len(), 2);
+    for id in ["r-q", "r-r"] {
+        let record = store.load(id).expect("repaired");
+        assert_eq!(record.state, RunState::Failed);
+        assert_eq!(
+            record.finished_at.as_deref(),
+            Some("2026-12-03T12:00:00.000Z")
+        );
+        assert_eq!(record.error.expect("error").detail, "daemon restarted");
+    }
+    assert_eq!(
+        store.load("r-done").expect("done").state,
+        RunState::Succeeded
+    );
+}
+
+#[test]
+fn gc_keeps_the_newest_count_and_skips_active_records() {
+    let dir = TempDir::new();
+    let store = store(&dir, 2, 365);
+    for (index, day) in [1, 2, 3, 4, 5].iter().enumerate() {
+        store
+            .save(&finished(
+                &format!("r-{index}"),
+                &format!("1970-01-{:02}T00:00:00.000Z", day),
+            ))
+            .expect("finished");
+    }
+    store
+        .save(&record(
+            "r-active",
+            RunState::Running,
+            "1970-01-01T00:00:00.000Z",
+        ))
+        .expect("active");
+
+    let removed = store.gc(40 * DAY_MS);
+    assert_eq!(removed, 3);
+    let ids: Vec<String> = store.scan().into_iter().map(|record| record.id).collect();
+    assert!(ids.contains(&"r-active".to_string()));
+    assert!(ids.contains(&"r-4".to_string()));
+    assert!(ids.contains(&"r-3".to_string()));
+}
+
+#[test]
+fn gc_removes_finished_records_older_than_the_keep_window() {
+    let dir = TempDir::new();
+    let store = store(&dir, 10, 3);
+    store
+        .save(&finished("r-old", "1970-01-01T00:00:00.000Z"))
+        .expect("old");
+    store
+        .save(&finished("r-new", "1970-01-09T00:00:00.000Z"))
+        .expect("new");
+    let removed = store.gc(10 * DAY_MS);
+    assert_eq!(removed, 1);
+    assert!(store.load("r-old").is_err());
+    assert!(store.load("r-new").is_ok());
+}
+
+#[test]
+fn run_ids_cannot_escape_the_directory() {
+    let dir = TempDir::new();
+    let store = store(&dir, 10, 7);
+    for id in ["../escape", "a/b", "a\\b", "", ".."] {
+        let mut record = record("x", RunState::Queued, "2026-12-03T10:00:00.000Z");
+        record.id = id.to_string();
+        assert!(store.save(&record).is_err(), "{id:?} must be rejected");
+    }
+}
+
+#[test]
+fn the_ring_bounds_count_and_bytes() {
+    let mut ring = Ring::new(3, 100_000);
+    for index in 0..5 {
+        ring.push(record(
+            &format!("r-{index}"),
+            RunState::Succeeded,
+            "2026-12-03T10:00:00.000Z",
+        ));
+    }
+    assert_eq!(ring.len(), 3);
+    assert_eq!(
+        ring.iter()
+            .map(|record| record.id.as_str())
+            .collect::<Vec<_>>(),
+        ["r-2", "r-3", "r-4"]
+    );
+
+    let mut tiny = Ring::new(128, 10);
+    tiny.push(record(
+        "r-big",
+        RunState::Succeeded,
+        "2026-12-03T10:00:00.000Z",
+    ));
+    assert_eq!(tiny.len(), 0, "a record over the byte cap stays out");
+}
+
+#[cfg(unix)]
+#[test]
+fn records_are_private_to_the_service_user() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TempDir::new();
+    let store = store(&dir, 10, 7);
+    store
+        .save(&record(
+            "r-1-2-3",
+            RunState::Queued,
+            "2026-12-03T10:00:00.000Z",
+        ))
+        .expect("save");
+    let mode = std::fs::metadata(store.root().join("r-1-2-3.json"))
+        .expect("metadata")
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(mode, 0o640);
+}

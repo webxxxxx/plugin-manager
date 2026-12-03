@@ -12,5 +12,6 @@
 
 pub mod check;
 pub mod model;
+pub mod ops;
 
 pub use check::{parse, resolve};

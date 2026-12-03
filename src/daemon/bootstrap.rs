@@ -56,6 +56,12 @@ pub fn run(conf: Option<PathBuf>) -> i32 {
     // from the value `ensure_conf` just materialized keeps the first start on
     // the same roots as every later start (ADR-0023).
     let config = Arc::new(preloaded.rebind(settings, Some(config_path.clone())));
+    // #490: the database backend is a config value and an enum branch only.
+    // Refuse it at startup instead of quietly writing files under a `db` value.
+    if config.settings.flow().store == crate::platform::settings::FlowStore::Db {
+        eprintln!("svcd: flow_runs_store = db is not implemented in this version; use file");
+        return 1;
+    }
     // One clock for the whole run: the log writer keeps a copy for its time
     // column, the supervisor loop keeps the `Now` pairs (ADR-0022).
     let clock = Clock::boot();
@@ -261,6 +267,7 @@ pub fn run(conf: Option<PathBuf>) -> i32 {
         raw_hub.clone(),
         config.clone(),
         bus,
+        clock.epoch_ms(),
     );
     daemon.host.set_raw_hub(raw_hub.clone());
     daemon.host.set_wake(wake);
@@ -282,6 +289,10 @@ pub fn run(conf: Option<PathBuf>) -> i32 {
     }
     daemon.host.adopt_runtime(clock.now());
     daemon.host.sweep_runtime_records();
+    // Repair interrupted run files and seed the management ring before the
+    // loop starts (`queued`/`running` files cannot be resumed, #490).
+    #[cfg(feature = "orchestrate")]
+    daemon.engine.restore(&clock);
     crate::platform::host::signal::install();
     daemon.host.start_enabled(&clock);
     daemon.event_loop(&clock);

@@ -1,0 +1,207 @@
+//! Run records: the serialized shape of one flow execution (#490).
+
+use serde::{Deserialize, Serialize};
+
+/// A run's lifecycle. `partial` is a flag on the record, not a state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RunState {
+    Queued,
+    Running,
+    Succeeded,
+    Failed,
+    Cancelled,
+}
+
+impl RunState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RunState::Queued => "queued",
+            RunState::Running => "running",
+            RunState::Succeeded => "succeeded",
+            RunState::Failed => "failed",
+            RunState::Cancelled => "cancelled",
+        }
+    }
+
+    pub fn is_finished(self) -> bool {
+        matches!(
+            self,
+            RunState::Succeeded | RunState::Failed | RunState::Cancelled
+        )
+    }
+}
+
+/// One step's state. `skipped` is not a failure class; it is a graph decision.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StepState {
+    Pending,
+    Running,
+    Succeeded,
+    Failed,
+    Skipped,
+    Cancelled,
+}
+
+impl StepState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            StepState::Pending => "pending",
+            StepState::Running => "running",
+            StepState::Succeeded => "succeeded",
+            StepState::Failed => "failed",
+            StepState::Skipped => "skipped",
+            StepState::Cancelled => "cancelled",
+        }
+    }
+
+    /// A step whose outcome no longer changes. `pending`/`running` are the only
+    /// states a scheduler may still act on.
+    pub fn is_settled(self) -> bool {
+        !matches!(self, StepState::Pending | StepState::Running)
+    }
+}
+
+/// What started a run. 487 fills the manual/timer variants; 498 already records
+/// the shape so the file format does not change when triggers land.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum Trigger {
+    Capability {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        call: Option<u64>,
+    },
+    Manual {
+        source: String,
+    },
+    Timer {
+        schedule: String,
+    },
+}
+
+impl Trigger {
+    /// The wire name; triggers (#499) record it in the run list.
+    #[allow(dead_code)]
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Trigger::Capability { .. } => "capability",
+            Trigger::Manual { .. } => "manual",
+            Trigger::Timer { .. } => "timer",
+        }
+    }
+}
+
+/// Why a step was skipped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SkipReason {
+    /// The step's `when` evaluated to false.
+    When,
+    /// The fan-in policy did not admit the step.
+    Join,
+    /// The run was cancelled before the step started.
+    Cancel,
+}
+
+/// The `notification` slot (#486). 498 writes `pending`/null; 500 fills it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NotificationState {
+    Pending,
+    Succeeded,
+    Failed,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Notification {
+    pub state: NotificationState,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunError {
+    pub class: String,
+    pub detail: String,
+}
+
+/// `loop` aggregate for one looped step (490 §5): counts plus the first 32
+/// item failures.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LoopRecord {
+    pub total: u32,
+    pub filtered: u32,
+    pub succeeded: u32,
+    pub failed: u32,
+    pub failures: Vec<LoopFailure>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LoopFailure {
+    pub index: u32,
+    pub class: String,
+}
+
+/// One step in a run record. The full output is never persisted: only its byte
+/// count, the first 8 KiB, and the `$blob` id when the value is one.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StepRecord {
+    pub id: String,
+    pub target: String,
+    pub state: StepState,
+    pub attempts: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub class: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skip_reason: Option<SkipReason>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_bytes: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_preview: Option<String>,
+    #[serde(default)]
+    pub truncated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blob: Option<String>,
+    #[serde(default, rename = "loop", skip_serializing_if = "Option::is_none")]
+    pub loop_: Option<LoopRecord>,
+}
+
+/// The persisted run record, schema 1.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RunRecord {
+    pub schema: u32,
+    pub id: String,
+    pub flow: String,
+    pub trigger: Trigger,
+    pub state: RunState,
+    #[serde(default)]
+    pub partial: bool,
+    #[serde(default)]
+    pub input_bytes: usize,
+    pub queued_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_at: Option<String>,
+    #[serde(default)]
+    pub steps: Vec<StepRecord>,
+    #[serde(default)]
+    pub error: Option<RunError>,
+    #[serde(default)]
+    pub notification: Option<Notification>,
+}
+
+impl RunRecord {
+    /// The step a `flow.run` detail view shows; absent id means the record is
+    /// malformed. A run always has at least one step (the loader rejected an
+    /// empty `steps` array).
+    #[allow(dead_code)] // the run-detail projection reads it
+    pub fn step(&self, id: &str) -> Option<&StepRecord> {
+        self.steps.iter().find(|step| step.id == id)
+    }
+}

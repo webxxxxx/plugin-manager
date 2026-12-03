@@ -740,7 +740,7 @@ fn a_root_that_still_holds_plugins_cannot_be_dropped() {
 #[test]
 fn every_bool_key_projects_a_boolean_value() {
     let config = test_config("settings-effective-bools");
-    for entry in crate::platform::config_doc::CONF_KEYS {
+    for entry in crate::platform::config_doc::conf_keys() {
         if entry.kind != crate::platform::config_doc::Kind::Bool {
             continue;
         }

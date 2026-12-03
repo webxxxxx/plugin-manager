@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::OnceLock;
 
-use crate::platform::clock::{civil_from_days, Clock};
+use crate::platform::clock::Clock;
 
 /// Anything that holds the single supervisor loop longer than this is logged.
 /// The loop is serial, so one slow phase delays every other caller; the 30 s
@@ -414,21 +414,7 @@ fn truncate_message(message: &str) -> std::borrow::Cow<'_, str> {
 
 /// `YYYY-MM-DDTHH:MM:SS.mmmZ` from epoch milliseconds.
 fn stamp(epoch_ms: u64) -> String {
-    let seconds = epoch_ms / 1000;
-    let millis = epoch_ms % 1000;
-    let days = (seconds / 86_400) as i64;
-    let rest = seconds % 86_400;
-    let (year, month, day) = civil_from_days(days);
-    format!(
-        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z",
-        year,
-        month,
-        day,
-        rest / 3600,
-        (rest % 3600) / 60,
-        rest % 60,
-        millis
-    )
+    crate::platform::clock::iso8601(epoch_ms)
 }
 
 /// The composition root's clock, kept here for writers created after

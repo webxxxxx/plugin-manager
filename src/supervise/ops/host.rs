@@ -349,6 +349,20 @@ impl Supervisor {
         }
     }
 
+    /// Register one more launcher after construction. Assembly calls this once
+    /// the flow engine (which owns the tag) exists; the `Arc` is still uniquely
+    /// held at that point.
+    #[cfg(feature = "orchestrate")]
+    pub(crate) fn register_launcher(
+        &mut self,
+        tag: impl Into<String>,
+        launcher: Box<dyn crate::kernel::contract::Launcher>,
+    ) {
+        if let Some(launchers) = Arc::get_mut(&mut self.launchers) {
+            launchers.register(tag, launcher);
+        }
+    }
+
     pub(crate) fn set_wake(&mut self, wake: Arc<Wake>) {
         self.wake = wake.clone();
         self.factory.set_wake(wake.clone());

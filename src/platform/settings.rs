@@ -58,6 +58,20 @@ pub struct Settings {
     /// for `services.d` at boot. The key is still parsed so an old document
     /// boots, but the bootstrap warns and ignores the value.
     pub boot_scan_wait_ms: Option<u64>,
+    /// Global concurrent flow runs, 1..64 (#490). Requires a restart.
+    pub flow_max_runs: Option<usize>,
+    /// Global queued flow runs, 1..1024; a full queue answers Busy.
+    pub flow_queue: Option<usize>,
+    /// Default concurrent runs per flow, 1..16; `flow.limits` overrides.
+    pub flow_runs_per_flow: Option<u32>,
+    /// Default steps in flight per run, 1..64; `flow.limits` overrides.
+    pub flow_parallel_steps: Option<u32>,
+    /// `file` is the only implemented store; `db` is parsed and refused at boot.
+    pub flow_runs_store: Option<FlowStore>,
+    /// Finished run files kept on disk, 1..10000.
+    pub flow_runs_max: Option<usize>,
+    /// Finished run files older than this, 1..365 days.
+    pub flow_runs_keep_days: Option<u32>,
     /// Per-service log directory. Empty/absent uses the platform or
     /// `install_dir/logs` default.
     pub logs_dir: Option<PathBuf>,
@@ -199,14 +213,13 @@ impl Settings {
 
 mod close_action;
 mod env;
+mod flow;
 mod values;
 
 pub use close_action::CloseAction;
+#[cfg_attr(not(feature = "orchestrate"), allow(unused_imports))]
+pub use flow::{FlowSettings, FlowStore};
 
-// Re-exported for the two readers that need it directly: the config tests and
-// the settings face (`face/api/settings.rs`, http only). Without the http
-// feature nothing outside the tests uses it, and an unconditional re-export
-// warns under `--no-default-features`.
 #[cfg(any(test, feature = "http"))]
 pub use values::parse_byte_size;
 use values::{parse_bool, parse_u64, parse_usize, strip_comment};
@@ -414,6 +427,8 @@ pub fn parse(text: &str, base: &Path) -> Result<Settings, String> {
                 // an old document bootable. The bootstrap warns and ignores it.
                 settings.boot_scan_wait_ms = Some(parse_u64(value, "boot_scan_wait_ms", index)?)
             }
+            _ if flow::is_key(key) => flow::parse(&mut settings, key, value, index)
+                .expect("flow::is_key guarantees a flow parse arm")?,
             "logs_dir" => settings.logs_dir = Some(resolve(base, value)),
             "log_max_bytes" => {
                 settings.log_max_bytes = Some(parse_u64(value, "log_max_bytes", index)?)
@@ -1134,3 +1149,7 @@ fn block(begin: &str, end: &str, body: &str) -> String {
 
 #[cfg(test)]
 mod document_tests;
+
+#[cfg(test)]
+#[cfg(test)]
+mod flow_tests;

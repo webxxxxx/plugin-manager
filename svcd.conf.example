@@ -131,6 +131,23 @@ bind = 127.0.0.1:8787
 # `SVCD_RESCAN_INTERVAL_MS` env var still overrides it at startup.
 # rescan_interval_ms = 5000
 
+# Orchestration executor (#490). Every value requires a restart.
+# `flow_max_runs` is the hard global cap on concurrent runs; `flow_queue` bounds
+# the queued runs (a full queue answers busy). Per-flow defaults are
+# `flow_runs_per_flow` and `flow_parallel_steps`; a definition's `flow.limits`
+# may raise them, but `flow_max_runs` still caps the total.
+# `flow_runs_store` is `file` (run records under <data>/flow-runs/); `db` is
+# parsed and refused at startup until the database backend exists.
+# Finished records are pruned to `flow_runs_max` files and
+# `flow_runs_keep_days` days.
+# flow_max_runs = 4
+# flow_queue = 64
+# flow_runs_per_flow = 1
+# flow_parallel_steps = 8
+# flow_runs_store = file
+# flow_runs_max = 1000
+# flow_runs_keep_days = 7
+
 # Logs. `logs_dir` is one of the three roots above; the platform default is
 # used only when the file does not name it.
 # `log_max_bytes` is the rotation threshold for one file; `log_rotations` is

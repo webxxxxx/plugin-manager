@@ -263,15 +263,54 @@ pub const MANAGEMENT_TOOLS: &[ManagementTool] = &[
     },
 ];
 
+/// Flow tools (#498). They are split from the main table so a lean build does
+/// not list a method its control parser does not have.
+#[cfg(feature = "orchestrate")]
+pub const FLOW_TOOLS: &[ManagementTool] = &[
+    ManagementTool {
+        name: "svcd.flow_runs",
+        description: "List flow runs: active runs plus the recent ring.",
+        input_schema: r#"{"type":"object","properties":{}}"#,
+        method: "flow.runs",
+        tier: Endpoint::User,
+    },
+    ManagementTool {
+        name: "svcd.flow_run",
+        description: "Show one flow run record by id.",
+        input_schema: r#"{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}"#,
+        method: "flow.run",
+        tier: Endpoint::User,
+    },
+    ManagementTool {
+        name: "svcd.flow_cancel",
+        description: "Cancel a queued or running flow run.",
+        input_schema: r#"{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}"#,
+        method: "flow.cancel",
+        tier: Endpoint::User,
+    },
+];
+
+#[cfg(not(feature = "orchestrate"))]
+pub const FLOW_TOOLS: &[ManagementTool] = &[];
+
+fn all_management_tools() -> impl Iterator<Item = &'static ManagementTool> {
+    MANAGEMENT_TOOLS.iter().chain(FLOW_TOOLS)
+}
+
+/// The size of the projected management table, for the tools/list page math.
+#[cfg(test)]
+pub fn management_tool_count() -> usize {
+    all_management_tools().count()
+}
+
 /// The management tool named `name`, if the daemon exposes one.
 pub fn management_tool(name: &str) -> Option<&'static ManagementTool> {
-    MANAGEMENT_TOOLS.iter().find(|tool| tool.name == name)
+    all_management_tools().find(|tool| tool.name == name)
 }
 
 /// Project the management table into `tools/list` entries.
 pub fn management_tools() -> Vec<Value> {
-    MANAGEMENT_TOOLS
-        .iter()
+    all_management_tools()
         .map(|tool| {
             json!({
                 "name": tool.name,
@@ -575,7 +614,7 @@ mod tests {
     #[test]
     fn the_management_projection_carries_name_description_and_schema() {
         let projected = management_tools();
-        assert_eq!(projected.len(), MANAGEMENT_TOOLS.len());
+        assert_eq!(projected.len(), management_tool_count());
 
         let services = projected
             .iter()

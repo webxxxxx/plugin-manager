@@ -153,6 +153,7 @@ node tools/check.mjs integration            # 每个 tests/*.rs 一个 cargo、�
 node tools/check.mjs full                   # 单测 8 线程，然后跑 integration；--parallel 才全并行
 node tools/check.mjs no-default             # 只编 --no-default-features 的 bin，警告预算 0
 node tools/check.mjs features               # 编译矩阵：default / lean / http / orchestrate（Windows 另加 gui）
+node tools/check.mjs test orchestrate::      # 编排模型/求值/调度器/file store 单测（#497/#498）
 node tools/check.mjs --selftest             # target 发现 + 空目录 + feature 矩阵的注入测试
 node tools/check.mjs fmt                    # rustfmt --check 全仓（CI guardrails 同款）
 python3 tools/check_workflows.py --selftest # 工作流 YAML 门的注入测试：坏 YAML 必须红
@@ -305,7 +306,7 @@ MCP SSE 的 handler 由 `cargo test --bin svcd server::mcp::progress` 覆盖：S
 | `test.yml` | PR / main（发布提交除外） | `cargo test`、`--no-default-features`、feature 矩阵（`node tools/check.mjs features`）、构建产物的 `orchestrate`/`no-orchestrate` 与 `gui`/`no-gui` 标记断言、`.spk` smoke、`MEM_LEVEL` 三档 |
 | `test.yml` guardrails | PR / main（发布提交除外） | `dep-lint`、`rustfmt --check`、`size-lint`、`.github/workflows/*.yml` 解析（`tools/check_workflows.py`，先跑它的注入测试）、`closed-tickets-merged --map 112`（已关闭子票必须有提交在 base） |
 | `build.yml` | PR / main（发布提交除外）/ 手动；tag 时由 `release.yml` 复用 | 发布矩阵：5 个 Linux target（musl 静态 + glibc 2.35）、windows-msvc、macOS universal2，逐个校验产物、断言归档带不带桌面壳与编排（`gui` / `orchestrate`，`tools/check_features.py`，`preflight` 先跑它的注入测试）后打包；打包完 `tools/package_release.py --check-archive` 再断言归档只有 `svcd[.exe]`、`svcd.conf.example`、`LICENSE` 三个条目（`--selftest` 同样在 `preflight`） |
-| `size.yml` | PR / 手动 / 每晚 | 三个嵌入式 target + Windows 的体积门（2 MB / 30 MB，基线 `ci/size-baseline.json`）；桌面行量 `--features gui` 构建；macOS 只在每晚跑 |
+| `size.yml` | PR / 手动 / 每晚 | 三个嵌入式 target + Windows 的体积门（2 MB / 30 MB，基线 `ci/size-baseline.json`）；测量前断言行内含 `orchestrate`（默认 features）；桌面行量 `--features gui` 构建；macOS 只在每晚跑 |
 | `release.yml` | tag `v*` | 复用 `build.yml` 的矩阵（仓库变量 `BUILD_MACOS=false` 时跳过 macOS 行，归档数从 7 变 6），发布归档与 `SHA256SUMS`，再通知插件镜像 |
 | `perf.yml` | 每周 / 手动 | `--perf`，上传报告与 JSON |
 | `compat.yml` | 每晚 / 手动 | `--compat`（Linux，34 条向量）；失败上传 `perf-report.md`、`perf-results.json` 与 daemon stderr |

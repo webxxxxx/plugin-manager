@@ -1,0 +1,109 @@
+//! The orchestration executor's settings (#490): types, defaults and parsing.
+
+use super::values::parse_range;
+use super::Settings;
+
+/// Where finished run records live. `Db` is parsed so a config that asks for it
+/// is rejected at startup instead of silently falling back; #490 leaves the
+/// database backend to a later ticket.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FlowStore {
+    #[default]
+    File,
+    Db,
+}
+
+impl FlowStore {
+    pub fn parse(value: &str) -> Option<FlowStore> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "file" => Some(FlowStore::File),
+            "db" => Some(FlowStore::Db),
+            _ => None,
+        }
+    }
+}
+
+/// The resolved executor bounds plus the per-flow defaults (#490 section 1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FlowSettings {
+    /// Global concurrent runs (hard cap).
+    pub max_runs: usize,
+    /// Global queued runs; a full queue answers Busy.
+    pub queue: usize,
+    /// Default per-flow concurrent runs; a flow's limits.max_runs overrides.
+    pub runs_per_flow: u32,
+    /// Default steps in flight per run; a flow's limits override.
+    pub parallel_steps: u32,
+    pub store: FlowStore,
+    /// Finished run files kept on disk.
+    pub runs_max: usize,
+    /// Finished run files older than this are removed.
+    pub runs_keep_days: u32,
+}
+
+impl Settings {
+    /// The orchestration executor's bounds (#490). Parsing already rejected
+    /// out-of-range values, so this only fills the defaults.
+    pub fn flow(&self) -> FlowSettings {
+        FlowSettings {
+            max_runs: self.flow_max_runs.unwrap_or(4),
+            queue: self.flow_queue.unwrap_or(64),
+            runs_per_flow: self.flow_runs_per_flow.unwrap_or(1),
+            parallel_steps: self.flow_parallel_steps.unwrap_or(8),
+            store: self.flow_runs_store.unwrap_or(FlowStore::File),
+            runs_max: self.flow_runs_max.unwrap_or(1_000),
+            runs_keep_days: self.flow_runs_keep_days.unwrap_or(7),
+        }
+    }
+}
+
+/// Whether the parser should hand this key to the flow parser.
+pub(super) fn is_key(key: &str) -> bool {
+    matches!(
+        key,
+        "flow_max_runs"
+            | "flow_queue"
+            | "flow_runs_per_flow"
+            | "flow_parallel_steps"
+            | "flow_runs_store"
+            | "flow_runs_max"
+            | "flow_runs_keep_days"
+    )
+}
+
+/// Parse one flow key; `None` means "not mine". Every value is range-checked,
+/// including the store name, so a typo is a startup error.
+pub(super) fn parse(
+    settings: &mut Settings,
+    key: &str,
+    value: &str,
+    index: usize,
+) -> Option<Result<(), String>> {
+    let result: Result<(), String> = match key {
+        "flow_max_runs" => parse_range(value, key, index, 1, 64)
+            .map(|value| settings.flow_max_runs = Some(value as usize)),
+        "flow_queue" => parse_range(value, key, index, 1, 1024)
+            .map(|value| settings.flow_queue = Some(value as usize)),
+        "flow_runs_per_flow" => parse_range(value, key, index, 1, 16)
+            .map(|value| settings.flow_runs_per_flow = Some(value as u32)),
+        "flow_parallel_steps" => parse_range(value, key, index, 1, 64)
+            .map(|value| settings.flow_parallel_steps = Some(value as u32)),
+        "flow_runs_store" => match FlowStore::parse(value) {
+            Some(store) => {
+                settings.flow_runs_store = Some(store);
+                Ok(())
+            }
+            None => Err(format!(
+                "line {}: invalid flow_runs_store {:?} (file|db)",
+                index + 1,
+                value
+            )),
+        },
+        "flow_runs_max" => parse_range(value, key, index, 1, 10_000)
+            .map(|value| settings.flow_runs_max = Some(value as usize)),
+        "flow_runs_keep_days" => parse_range(value, key, index, 1, 365)
+            .map(|value| settings.flow_runs_keep_days = Some(value as u32)),
+        _ => return None,
+    };
+    Some(result)
+}

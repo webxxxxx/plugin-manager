@@ -6,12 +6,12 @@
 //! derives `Service.deps`, and rejects self references and flow dependency
 //! cycles. Both phases run at boot and on every `svc reload`.
 
-mod budget;
+pub(crate) mod budget;
 mod dag;
 mod error;
 pub(crate) mod expr;
-mod mapping;
-mod scope;
+pub(crate) mod mapping;
+pub(crate) mod scope;
 
 #[cfg(test)]
 mod tests;

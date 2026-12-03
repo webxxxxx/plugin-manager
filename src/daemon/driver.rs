@@ -25,6 +25,16 @@ impl Daemon {
             let disconnected = self.drain(clock);
             let now = clock.now();
             self.host.tick(now, clock);
+            // The engine runs after the supervisor pump so step completions
+            // fired by that pump are already in its queue. Step calls go back
+            // through the supervisor, never around it.
+            #[cfg(feature = "orchestrate")]
+            {
+                let mut calls = super::flow::HostCalls {
+                    host: &mut self.host,
+                };
+                self.engine.tick(now, clock, &mut calls);
+            }
             self.sync_catalog();
             self.shutdown |= crate::platform::host::signal::requested();
             if self.shutdown || disconnected {
@@ -33,8 +43,21 @@ impl Daemon {
             // Management requests and plugin stdout wake this immediately; the
             // bounded wait is only for shutdown and timer deadlines. A timer
             // that comes due sooner shortens the wait.
-            self.host.wait_for_work(self.host.next_wait(now));
+            let wait = {
+                let host_wait = self.host.next_wait(now);
+                #[cfg(feature = "orchestrate")]
+                {
+                    host_wait.min(self.engine.next_wait(now))
+                }
+                #[cfg(not(feature = "orchestrate"))]
+                {
+                    host_wait
+                }
+            };
+            self.host.wait_for_work(wait);
         }
+        #[cfg(feature = "orchestrate")]
+        self.engine.shutdown(clock);
         self.host.stop_all(clock);
     }
 
@@ -159,6 +182,31 @@ impl Daemon {
             }
             control::Command::Disable { service } => {
                 status_response(id, -32005, self.host.set_enabled(&service, false, clock))
+            }
+            #[cfg(feature = "orchestrate")]
+            control::Command::FlowRuns => rpc::ok(id, json!({ "runs": self.engine.list() })),
+            #[cfg(feature = "orchestrate")]
+            control::Command::FlowRun { run } => match self.engine.get(&run) {
+                Some(record) => rpc::ok(id, json!(record)),
+                None => rpc::err_data(
+                    id,
+                    -32001,
+                    &format!("unknown run: {}", run),
+                    Problem::UnknownService.error_data(),
+                ),
+            },
+            #[cfg(feature = "orchestrate")]
+            control::Command::FlowCancel { run } => {
+                if self.engine.cancel(&run, clock) {
+                    rpc::ok(id, json!({ "cancelled": true }))
+                } else {
+                    rpc::err_data(
+                        id,
+                        -32001,
+                        &format!("unknown run: {}", run),
+                        Problem::UnknownService.error_data(),
+                    )
+                }
             }
             control::Command::Reload => match self.host.reload(clock) {
                 Ok(summary) => rpc::ok(id, summary),

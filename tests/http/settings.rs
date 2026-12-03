@@ -97,11 +97,10 @@ fn settings_get_reports_values_sources_and_metadata() {
     let response = request(&address, "GET", "/api/v1/settings", "", b"");
     assert_eq!(response.status, 200, "{:?}", response.body);
     let keys = response.body["keys"].as_array().expect("keys");
-    // 59 live keys; `config_doc`'s own guard keeps the table honest, this pins
-    // that the route projects all of them (57 since `manual_install_root` was
-    // added beside the root list (#299), 58 since `vendor_login`, 59 since
-    // `close_action`).
-    assert_eq!(keys.len(), 59, "the screen shows every documented key");
+    // Live keys; `config_doc`'s own guard keeps the table honest, this pins
+    // that the route projects all of them (59 through `close_action`, 66 after
+    // the seven flow executor keys in #498).
+    assert_eq!(keys.len(), 66, "the screen shows every documented key");
     let by_key = |key: &str| {
         keys.iter()
             .find(|entry| entry["key"] == key)
