@@ -258,7 +258,7 @@ src/
     install/         upload.rs  install_flow.rs  import_flow.rs  backup.rs（#235）
 
   cli/                        L5 对外面：命令行
-    mod.rs  svc.rs  plugin.rs  status.rs  upgrade.rs  svcd.rs
+    mod.rs  svc.rs  plugin.rs  flow.rs  status.rs  upgrade.rs  svcd.rs
 
   desktop/                    L5 对外面：`svc ui` 桌面客户端（`gui` feature）
     mod.rs                      `svc ui` 参数 → 分离客户端 / 打开窗口 / 快捷方式命令
