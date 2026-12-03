@@ -2672,6 +2672,24 @@ const CHECKS = [
     },
   },
   {
+    id: "flow-state-tag-is-the-lifecycle",
+    run(page) {
+      const row = functionBody(page, "flowRow");
+      for (const needle of ["classList.add('click')", "actFlow(", "? 'stop' : 'start'"]) {
+        if (!row.includes(needle)) {
+          throw new Error("the flow state tag lost its start/stop action: " + needle);
+        }
+      }
+      if (!functionBody(page, "actFlow").includes("/api/v1/services/")) {
+        throw new Error("the flow lifecycle call does not go through the service routes");
+      }
+      return "the flow row's state tag starts and stops the flow";
+    },
+    mutate(page) {
+      return page.replace("  stateTag.classList.add('click');\n", "");
+    },
+  },
+  {
     id: "flow-table-scrolls-on-a-phone",
     run(page) {
       const block = mediaBlock(page, "max-width:760px");

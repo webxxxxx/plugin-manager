@@ -1,9 +1,11 @@
 //! Orchestration routes (#501): the 编排 page reads the flow roster and the
 //! run records, queues one manual run and cancels a run.
 //!
-//! Kept out of `api.rs` because that file is at its line budget; the methods are
-//! still inherent on [`ApiFace`], so the route table in the parent module names
-//! them like every other handler.
+//! The five rows live in this file rather than in the macro tables of
+//! `api.rs`: that file is at its line budget, and the rows are data. `ROUTES`
+//! and `HANDLERS` are declared next to each other so a route and its handler
+//! cannot drift apart, and `route_defs()` / `handler_for` chain them into the
+//! one table like every macro-declared row.
 //!
 //! A build without the `orchestrate` feature keeps the routes and answers 404.
 //! The console probes `GET /api/v1/flows` and hides the tab when the daemon has
@@ -11,12 +13,8 @@
 
 use super::*;
 
-/// The 编排 routes and their handlers live here rather than in `api.rs`: that
-/// file is at its line budget, and these five rows are data, not dispatch
-/// logic. `route_defs()` chains them and the handler lookup falls back to
-/// them, so the wiring is the same one table (#501).
 pub(super) static ROUTES: &[routes::ApiRouteDef] = &[
-    routes::ApiRouteDef::api("GET", "/api/v1/flows", "flow_roster", false),
+    routes::ApiRouteDef::api("GET", "/api/v1/flows", "flow_list", false),
     routes::ApiRouteDef::api("GET", "/api/v1/runs", "flow_runs", false),
     routes::ApiRouteDef::api("GET", "/api/v1/runs/{id}", "flow_run", false),
     routes::ApiRouteDef::api("POST", "/api/v1/runs/{id}/cancel", "flow_cancel", false),
@@ -24,92 +22,75 @@ pub(super) static ROUTES: &[routes::ApiRouteDef] = &[
 ];
 
 pub(super) static HANDLERS: &[(&str, HandlerKind)] = &[
-    ("flow_roster", HandlerKind::Response(ApiFace::flow_roster)),
+    ("flow_list", HandlerKind::Response(ApiFace::flow_list)),
     ("flow_runs", HandlerKind::Response(ApiFace::flow_runs)),
     ("flow_run", HandlerKind::Response(ApiFace::flow_run)),
     ("flow_trigger", HandlerKind::Response(ApiFace::flow_trigger)),
     ("flow_cancel", HandlerKind::Response(ApiFace::flow_cancel)),
 ];
 
+#[cfg(feature = "orchestrate")]
 impl ApiFace {
     /// `GET /api/v1/flows`: the roster the 编排 tab lists (state, triggers,
     /// entry). One call per refresh instead of a status request per service.
-    pub(super) fn flow_roster(&self, call: &ApiCall<'_>) -> Response {
-        #[cfg(feature = "orchestrate")]
-        {
-            flow_rpc(self, call, "flow.list", json!({}))
-        }
-        #[cfg(not(feature = "orchestrate"))]
-        {
-            let _ = call;
-            no_orchestration()
-        }
+    pub(super) fn flow_list(&self, call: &ApiCall<'_>) -> Response {
+        flow_rpc(self, call, "flow.list", json!({}))
     }
 
     /// `GET /api/v1/runs`: active runs plus the recent ring (`flow.runs`).
     pub(super) fn flow_runs(&self, call: &ApiCall<'_>) -> Response {
-        #[cfg(feature = "orchestrate")]
-        {
-            flow_rpc(self, call, "flow.runs", json!({}))
-        }
-        #[cfg(not(feature = "orchestrate"))]
-        {
-            let _ = call;
-            no_orchestration()
-        }
+        flow_rpc(self, call, "flow.runs", json!({}))
     }
 
     /// `GET /api/v1/runs/{id}`: one record, including the steps the drawer
     /// renders. An unknown id is the daemon's 404, not an empty record.
     pub(super) fn flow_run(&self, call: &ApiCall<'_>) -> Response {
-        #[cfg(feature = "orchestrate")]
-        {
-            flow_rpc(self, call, "flow.run", json!({ "id": call.param("id") }))
-        }
-        #[cfg(not(feature = "orchestrate"))]
-        {
-            let _ = call;
-            no_orchestration()
-        }
+        flow_rpc(self, call, "flow.run", json!({ "id": call.param("id") }))
     }
 
     /// `POST /api/v1/flows/{id}/trigger`: queue one manual run. The body is
     /// `{"input": {...}}`; an absent body queues an empty object. A full queue
     /// comes back as the daemon's conflict, which the console shows as-is.
     pub(super) fn flow_trigger(&self, call: &ApiCall<'_>) -> Response {
-        #[cfg(feature = "orchestrate")]
-        {
-            let input = match trigger_input(call.body()) {
-                Ok(input) => input,
-                Err(response) => return response,
-            };
-            flow_rpc(
-                self,
-                call,
-                "flow.trigger",
-                json!({ "flow": call.param("id"), "input": input }),
-            )
-        }
-        #[cfg(not(feature = "orchestrate"))]
-        {
-            let _ = call;
-            no_orchestration()
-        }
+        let input = match trigger_input(call.body()) {
+            Ok(input) => input,
+            Err(response) => return response,
+        };
+        flow_rpc(
+            self,
+            call,
+            "flow.trigger",
+            json!({ "flow": call.param("id"), "input": input }),
+        )
     }
 
-    /// `POST /api/v1/runs/{id}/cancel`: ask the engine to cancel. A finished
-    /// run is not cancelled: the engine answers `cancelled: false` through the
-    /// same 404 the unknown id gets, so the console refreshes and says so.
+    /// `POST /api/v1/runs/{id}/cancel`: ask the engine to cancel a queued or
+    /// running run. The engine only cancels runs it still holds, so a run that
+    /// finished just before the click is the daemon's 404 and the console
+    /// refreshes instead of claiming it stopped something.
     pub(super) fn flow_cancel(&self, call: &ApiCall<'_>) -> Response {
-        #[cfg(feature = "orchestrate")]
-        {
-            flow_rpc(self, call, "flow.cancel", json!({ "id": call.param("id") }))
-        }
-        #[cfg(not(feature = "orchestrate"))]
-        {
-            let _ = call;
-            no_orchestration()
-        }
+        flow_rpc(self, call, "flow.cancel", json!({ "id": call.param("id") }))
+    }
+}
+
+/// A build without orchestration keeps the routes and answers 404, which is
+/// what the console's probe reads to hide the tab.
+#[cfg(not(feature = "orchestrate"))]
+impl ApiFace {
+    pub(super) fn flow_list(&self, call: &ApiCall<'_>) -> Response {
+        absent(call)
+    }
+    pub(super) fn flow_runs(&self, call: &ApiCall<'_>) -> Response {
+        absent(call)
+    }
+    pub(super) fn flow_run(&self, call: &ApiCall<'_>) -> Response {
+        absent(call)
+    }
+    pub(super) fn flow_trigger(&self, call: &ApiCall<'_>) -> Response {
+        absent(call)
+    }
+    pub(super) fn flow_cancel(&self, call: &ApiCall<'_>) -> Response {
+        absent(call)
     }
 }
 
@@ -148,9 +129,7 @@ fn bad_request(message: &str) -> Response {
     error_response(400, "bad_request", message)
 }
 
-/// The answer when the daemon was built without orchestration: the page is not
-/// there, so the console hides its tab instead of showing an empty list.
 #[cfg(not(feature = "orchestrate"))]
-fn no_orchestration() -> Response {
+fn absent(_call: &ApiCall<'_>) -> Response {
     error_response(404, "not_found", "this build has no orchestration")
 }

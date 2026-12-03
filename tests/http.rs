@@ -4,6 +4,7 @@
 mod checks;
 #[path = "http/fixtures.rs"]
 mod fixtures;
+#[cfg(feature = "orchestrate")]
 #[path = "http/flows.rs"]
 mod flows;
 #[path = "http/harness.rs"]

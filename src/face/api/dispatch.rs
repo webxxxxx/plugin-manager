@@ -1,6 +1,6 @@
 //! Handler and console-asset lookup, split out of `api.rs` so that file stays
-//! inside its size budget. The route tables stay next to the macro that builds
-//! them.
+//! inside its size budget. Most route tables sit next to the macro that builds
+//! them; the orchestration rows keep theirs beside their handlers.
 
 use super::{
     console, error_response, http, orchestrate, HandlerKind, Request, Response, API_CLAIM_HANDLERS,

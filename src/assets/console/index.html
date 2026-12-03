@@ -844,7 +844,7 @@
           </div>
           <div class="tablewrap flows" id="flowTableWrap">
             <table>
-              <thead id="flowThead"><tr><th scope="col">流</th><th scope="col">状态</th><th scope="col">触发器</th><th scope="col">最近 run</th><th scope="col">操作</th></tr></thead>
+              <thead><tr><th scope="col">流</th><th scope="col">状态</th><th scope="col">触发器</th><th scope="col">最近 run</th><th scope="col">操作</th></tr></thead>
               <tbody id="flowRows"></tbody>
             </table>
           </div>
@@ -5765,8 +5765,18 @@ function flowRow(flow) {
 
   const status = flowEl('td');
   const tags = flowEl('div', 'flow-tags');
-  tags.appendChild(flowTag(flow.state, flow.state === 'running' ? 'on' : 'off'));
-  tags.appendChild(flowTag(flow.enabled ? 'enabled' : 'disabled', flow.enabled ? 'on' : 'off'));
+  // Start/stop belongs to the flow row (#485): the composite service keeps its
+  // lifecycle here, and the plugin list never mixes flows in with plugins.
+  const stateTag = flowTag(STATE_TEXT[flow.state] || flow.state, flow.state === 'running' ? 'on' : 'off');
+  const running = flow.state === 'running';
+  stateTag.classList.add('click');
+  stateTag.title = running ? '点击停止' : '点击启动';
+  stateTag.onclick = function (event) {
+    event.stopPropagation();
+    actFlow(flow.id, running ? 'stop' : 'start');
+  };
+  tags.appendChild(stateTag);
+  tags.appendChild(flowTag(flow.enabled ? '已启用' : '已停用', flow.enabled ? 'on' : 'off'));
   tags.appendChild(flowEl('span', 'tag ' + (flow.entry ? 'on' : 'off'), flow.entry ? '1 入口' : '0 入口'));
   status.appendChild(tags);
 
@@ -5810,6 +5820,20 @@ function flowRow(flow) {
   tr.appendChild(last);
   tr.appendChild(actions);
   return tr;
+}
+
+function actFlow(id, kind) {
+  if (BUSY) return;
+  lock(true);
+  const label = kind === 'start' ? '启动' : '停止';
+  api('/api/v1/services/' + encodeURIComponent(id) + '/' + kind, { method: 'POST' }).then(function () {
+    toast(label + ' ' + id + ' 成功', 'ok');
+  }).catch(function (error) {
+    toast(label + ' ' + id + ' 失败：' + error.message, 'err');
+  }).finally(function () {
+    lock(false);
+    refreshFlows();
+  });
 }
 
 function selectFlow(id) {
@@ -5988,8 +6012,46 @@ function cancelRun(id) {
   });
 }
 
-function triggerControl(field, required) {
+function triggerControl(field, required, name) {
   const type = field.type;
+  if (Array.isArray(field.enum) && field.enum.length) {
+    // A declared enum is a choice, and the value must keep its JSON type:
+    // the option carries the index, not the stringified value.
+    const options = field.enum.slice();
+    const select = flowEl('select');
+    const blank = flowEl('option', '', '（不设置）');
+    blank.value = '';
+    select.appendChild(blank);
+    options.forEach(function (value, index) {
+      const option = flowEl('option', '', String(value));
+      option.value = String(index);
+      select.appendChild(option);
+    });
+    return {
+      node: select,
+      read: function () { return select.value === '' ? undefined : options[Number(select.value)]; }
+    };
+  }
+  if (type === 'object' || type === 'array') {
+    const area = flowEl('textarea', 'trigger-json');
+    area.value = type === 'array' ? '[]' : '{}';
+    area.spellcheck = false;
+    return {
+      node: area,
+      read: function () {
+        let parsed;
+        try {
+          parsed = JSON.parse(area.value);
+        } catch (_) {
+          throw new Error(name + ' 不是合法 JSON');
+        }
+        if (type === 'array' ? !Array.isArray(parsed) : (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))) {
+          throw new Error(name + ' 需要一个 ' + (type === 'array' ? 'JSON 数组' : 'JSON 对象'));
+        }
+        return parsed;
+      }
+    };
+  }
   if (type === 'boolean') {
     const input = flowEl('input');
     input.type = 'checkbox';
@@ -6058,7 +6120,7 @@ function triggerFields(schema) {
     const isRequired = required.indexOf(name) >= 0;
     const label = flowEl('label');
     label.appendChild(flowEl('span', '', name + (isRequired ? ' *' : '')));
-    const control = triggerControl(field, isRequired);
+    const control = triggerControl(field, isRequired, name);
     label.appendChild(control.node);
     readers.push({ name: name, required: isRequired, control: control });
     node.appendChild(label);

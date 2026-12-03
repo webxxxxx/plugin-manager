@@ -3,17 +3,22 @@
 use super::*;
 
 #[cfg(feature = "orchestrate")]
-fn flow_service(id: &str, flow: serde_json::Value) -> Service {
+fn flow_service_with(id: &str, desc: &str, flow: serde_json::Value) -> Service {
     let limits = crate::platform::limits::test_default();
     let parsed = crate::orchestrate::parse(&flow, &limits).expect("valid flow");
     crate::orchestrate::check::service_for(
         id.to_string(),
         "1.0.0".into(),
-        "test flow".into(),
+        desc.into(),
         flow,
         &parsed,
         &limits,
     )
+}
+
+#[cfg(feature = "orchestrate")]
+fn flow_service(id: &str, flow: serde_json::Value) -> Service {
+    flow_service_with(id, "test flow", flow)
 }
 
 #[cfg(feature = "orchestrate")]
@@ -339,23 +344,17 @@ fn starting_a_running_flow_does_not_reset_its_first_fire() {
 
 #[cfg(feature = "orchestrate")]
 fn entry_flow(id: &str, desc: &str) -> Service {
-    let limits = crate::platform::limits::test_default();
-    let flow = json!({
-        "steps": [{"id": "ping", "target": "svc.version"}],
-        "capability": {
-            "name": "digest", "desc": "d", "output": "ping",
-            "inputSchema": {"type": "object", "properties": {"city": {"type": "string"}}},
-            "effect": "read", "idempotent": true
-        }
-    });
-    let parsed = crate::orchestrate::parse(&flow, &limits).expect("valid flow");
-    crate::orchestrate::check::service_for(
-        id.to_string(),
-        "1.0.0".into(),
-        desc.into(),
-        flow,
-        &parsed,
-        &limits,
+    flow_service_with(
+        id,
+        desc,
+        json!({
+            "steps": [{"id": "ping", "target": "svc.version"}],
+            "capability": {
+                "name": "digest", "desc": "d", "output": "ping",
+                "inputSchema": {"type": "object", "properties": {"city": {"type": "string"}}},
+                "effect": "read", "idempotent": true
+            }
+        }),
     )
 }
 

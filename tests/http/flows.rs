@@ -1,5 +1,10 @@
 //! Orchestration routes (#501): the console's roster, run records, manual
 //! trigger and cancel.
+//!
+//! The module is cfg-gated by `tests/http.rs`: an http-only build has no
+//! orchestration, so these routes legitimately answer 404 and the tests would
+//! measure the gate instead of the behavior.
+#![cfg(feature = "orchestrate")]
 
 use super::*;
 
@@ -22,8 +27,11 @@ fn flow_definition(id: &str, desc: &str, entry: Option<Value>) -> Value {
 
 fn write_flow(sandbox: &Sandbox, id: &str, desc: &str, entry: Option<Value>) {
     let path = sandbox.config.join("services.d").join(format!("{id}.json"));
-    fs::write(path, serde_json::to_vec(&flow_definition(id, desc, entry)).expect("definition"))
-        .expect("write flow definition");
+    fs::write(
+        path,
+        serde_json::to_vec(&flow_definition(id, desc, entry)).expect("definition"),
+    )
+    .expect("write flow definition");
 }
 
 fn digest_entry() -> Value {
@@ -37,27 +45,29 @@ fn digest_entry() -> Value {
     })
 }
 
+fn roster_has(address: &str, id: &str, state: &str) -> bool {
+    let roster = request(address, "GET", "/api/v1/flows", "", b"");
+    roster.status == 200
+        && roster.body["flows"]
+            .as_array()
+            .and_then(|flows| flows.iter().find(|flow| flow["id"] == id))
+            .map(|flow| flow["state"] == state)
+            .unwrap_or(false)
+}
+
 /// The roster is a control-plane projection: boot starts an enabled flow, so
 /// the page can show `running` without asking the flow itself.
-fn wait_for_state(address: &str, id: &str, state: &str) {
-    let deadline = Instant::now() + Duration::from_secs(20);
-    let mut last = Value::Null;
-    while Instant::now() < deadline {
-        let roster = request(address, "GET", "/api/v1/flows", "", b"");
-        if roster.status == 200 {
-            last = roster.body.clone();
-            let runner = roster.body["flows"]
-                .as_array()
-                .and_then(|flows| flows.iter().find(|flow| flow["id"] == id))
-                .map(|flow| flow["state"] == state)
-                .unwrap_or(false);
-            if runner {
-                return;
-            }
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    panic!("flow {id} never reached {state}: {last}");
+fn wait_for_state(sandbox: &Sandbox, address: &str, id: &str, state: &str) {
+    wait_until_within(
+        sandbox,
+        &format!("flow {id} never reached {state}"),
+        Duration::from_secs(20),
+        || roster_has(address, id, state),
+        || {
+            let roster = request(address, "GET", "/api/v1/flows", "", b"");
+            format!("last roster: {}", roster.body)
+        },
+    );
 }
 
 #[test]
@@ -67,7 +77,7 @@ fn the_roster_lists_flows_with_their_entry_and_triggers() {
     write_flow(&sandbox, "sweep", "只看触发器", None);
     sandbox.start_daemon();
     let address = sandbox.wait_for_http();
-    wait_for_state(&address, "digest", "running");
+    wait_for_state(&sandbox, &address, "digest", "running");
 
     let roster = request(&address, "GET", "/api/v1/flows", "", b"");
     assert_eq!(roster.status, 200, "{}", roster.body);
@@ -84,7 +94,11 @@ fn the_roster_lists_flows_with_their_entry_and_triggers() {
     );
     assert_eq!(flows[0]["triggers"][0]["id"], "every-hour");
     assert_eq!(flows[0]["triggers"][0]["kind"], "interval");
-    assert!(flows[0]["triggers"][0]["next_at"].is_u64(), "{}", roster.body);
+    assert!(
+        flows[0]["triggers"][0]["next_at"].is_u64(),
+        "{}",
+        roster.body
+    );
     assert!(flows[0]["next_at"].is_u64(), "{}", roster.body);
 
     assert_eq!(flows[1]["id"], "sweep");
@@ -107,7 +121,7 @@ fn a_manual_trigger_queues_a_run_and_the_record_reports_its_steps() {
     write_flow(&sandbox, "digest", "汇总一周", Some(digest_entry()));
     sandbox.start_daemon();
     let address = sandbox.wait_for_http();
-    wait_for_state(&address, "digest", "running");
+    wait_for_state(&sandbox, &address, "digest", "running");
 
     let queued = request(
         &address,
@@ -130,18 +144,23 @@ fn a_manual_trigger_queues_a_run_and_the_record_reports_its_steps() {
     assert_eq!(record["flow"], "digest");
     assert_eq!(record["trigger"]["kind"], "manual");
 
-    let deadline = Instant::now() + Duration::from_secs(20);
-    let mut detail = Value::Null;
-    while Instant::now() < deadline {
-        let response = request(&address, "GET", &format!("/api/v1/runs/{run}"), "", b"");
-        assert_eq!(response.status, 200, "{}", response.body);
-        detail = response.body;
-        let state = detail["state"].as_str().unwrap_or_default();
-        if state != "queued" && state != "running" {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    let detail_url = format!("/api/v1/runs/{run}");
+    wait_until_within(
+        &sandbox,
+        &format!("run {run} never finished"),
+        Duration::from_secs(20),
+        || {
+            let response = request(&address, "GET", &detail_url, "", b"");
+            !matches!(response.body["state"].as_str(), Some("queued" | "running"))
+        },
+        || {
+            let response = request(&address, "GET", &detail_url, "", b"");
+            format!("last record: {}", response.body)
+        },
+    );
+    let finished = request(&address, "GET", &detail_url, "", b"");
+    assert_eq!(finished.status, 200, "{}", finished.body);
+    let detail = finished.body;
     assert_eq!(detail["state"], "succeeded", "{detail}");
     assert_eq!(detail["steps"][0]["id"], "ping");
     assert_eq!(detail["steps"][0]["state"], "succeeded", "{detail}");
@@ -154,7 +173,7 @@ fn unknown_flows_runs_and_bad_input_are_refused() {
     write_flow(&sandbox, "digest", "汇总一周", Some(digest_entry()));
     sandbox.start_daemon();
     let address = sandbox.wait_for_http();
-    wait_for_state(&address, "digest", "running");
+    wait_for_state(&sandbox, &address, "digest", "running");
 
     let missing_flow = request(
         &address,
