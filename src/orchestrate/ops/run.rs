@@ -23,13 +23,14 @@ use crate::platform::log::LogSink;
 
 use super::calls::{StepCalls, StepDone, TargetFacts};
 use super::eval::{evaluate, evaluate_bool, EvalError, Scope, StepView};
+use super::log_line;
 use super::store::FileStore;
 
 /// The static bounds from 490 §4. They guard one run, not the definition.
 const MAX_RUN_STEPS: u32 = 1024;
 const MAX_RUN_BYTES: usize = 8 * 1024 * 1024;
-const MAX_ATTEMPTS: u32 = 3;
-const MAX_BACKOFF_MS: u64 = 5_000;
+pub(super) const MAX_ATTEMPTS: u32 = 3;
+pub(super) const MAX_BACKOFF_MS: u64 = 5_000;
 const PREVIEW_BYTES: usize = 8 * 1024;
 const MAX_LOOP_FAILURES: usize = 32;
 
@@ -93,6 +94,7 @@ pub(crate) struct ActiveRun {
     finished: bool,
     cancelled: bool,
     end_outcome: Option<Result<Reply, Failure>>,
+    queued_ms: u64,
     started_ms: Option<u64>,
 }
 
@@ -195,6 +197,7 @@ impl ActiveRun {
             finished: false,
             cancelled: false,
             end_outcome: None,
+            queued_ms: now_ms,
             started_ms: None,
         }
     }
@@ -496,11 +499,11 @@ impl ActiveRun {
                     state.deadline_ms = Some(clock.now().mono_ms + timeout.as_millis() as u64);
                 }
             }
-            Err(failure) => {
+            Err(error) => {
                 if let Some(state) = self.steps.get_mut(id) {
                     state.deadline_ms = None;
                 }
-                self.fail_step(id, failure, clock.now(), clock, env);
+                self.fail_step(id, error.into_failure(), clock.now(), clock, env);
             }
         }
     }
@@ -561,11 +564,7 @@ impl ActiveRun {
                 && (facts.effect == crate::kernel::contract::Effect::Read || facts.idempotent)
         });
         if safe && step.item_attempts < MAX_ATTEMPTS && !self.cancelled {
-            let backoff = match failure.retry {
-                Retry::After(delay) => delay.as_millis() as u64,
-                Retry::Never | Retry::Now => 0,
-            }
-            .min(MAX_BACKOFF_MS);
+            let backoff = backoff_ms(&failure);
             if let Some(step) = self.steps.get_mut(id) {
                 step.state = StepState::Pending;
                 step.retry_at_ms = Some(now.mono_ms + backoff);
@@ -593,6 +592,7 @@ impl ActiveRun {
             input: &self.input,
             consts: &self.flow.consts,
             steps: &views,
+            run: None,
             reply: None,
             item,
             index,
@@ -611,6 +611,7 @@ impl ActiveRun {
             input: &self.input,
             consts: &self.flow.consts,
             steps: &views,
+            run: None,
             reply: None,
             item,
             index,
@@ -634,6 +635,7 @@ impl ActiveRun {
             input: &self.input,
             consts: &self.flow.consts,
             steps: &views,
+            run: None,
             reply: Some(reply),
             item,
             index,
@@ -672,12 +674,32 @@ fn save(record: &RunRecord, env: &mut RunEnv) {
     }
 }
 
-fn log_line(log: &mut Option<LogSink>, epoch_ms: u64, message: &str) {
-    if let Some(sink) = log.as_mut() {
-        let _ = sink.line(&format!("{} {}", iso8601(epoch_ms), message));
+/// Backoff for a retryable failure, clamped to the five-second cap. One
+/// mapping for step retries and completion notifications (#486 §3).
+pub(super) fn backoff_ms(failure: &Failure) -> u64 {
+    match failure.retry {
+        Retry::After(delay) => (delay.as_millis() as u64).min(MAX_BACKOFF_MS),
+        Retry::Never | Retry::Now => 0,
     }
 }
 
 mod end;
 mod loops;
 mod settle;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retry_backoff_is_capped_at_five_seconds() {
+        let after = Failure::new(
+            Class::Timeout,
+            Retry::After(Duration::from_secs(60)),
+            "slow",
+        );
+        assert_eq!(backoff_ms(&after), MAX_BACKOFF_MS);
+        let never = Failure::new(Class::ImplementationError, Retry::Never, "no");
+        assert_eq!(backoff_ms(&never), 0);
+    }
+}

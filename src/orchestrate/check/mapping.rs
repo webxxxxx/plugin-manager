@@ -71,13 +71,23 @@ pub(crate) fn check_pointer(pointer: &str, scope: &Scope, lookup: Lookup) -> Res
                     pointer
                 )));
             };
-            if !scope.ancestors.contains(id) {
+            if !scope.steps.contains(id) {
                 return Err(Error::map(format!(
-                    "\"{}\": step \"{}\" is not an ancestor of this step; only a transitive needs edge is readable",
+                    "\"{}\": step \"{}\" is not readable here; a step reads its transitive needs and a notification reads any step",
                     pointer, id
                 )));
             }
             Ok(())
+        }
+        "run" => {
+            if scope.run {
+                Ok(())
+            } else {
+                Err(Error::map(format!(
+                    "\"{}\": /run is only visible in a completion notification",
+                    pointer
+                )))
+            }
         }
         "reply" => {
             if scope.reply {
@@ -115,7 +125,7 @@ pub(crate) fn check_pointer(pointer: &str, scope: &Scope, lookup: Lookup) -> Res
             Ok(())
         }
         other => Err(Error::map(format!(
-            "\"{}\": unknown pointer root \"{}\"; expected input, const, steps, reply, item or index",
+            "\"{}\": unknown pointer root \"{}\"; expected input, const, steps, run, reply, item or index",
             pointer, other
         ))),
     }

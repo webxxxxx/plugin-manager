@@ -7,7 +7,9 @@ use serde_json::Value;
 use crate::kernel::contract::Effect;
 
 use super::cron::Cron;
-use super::step::Step;
+use super::expr::Expr;
+use super::run::{NotificationKind, RunState};
+use super::step::{Step, Target};
 
 /// The optional synchronous entrance (491 §5).
 #[derive(Clone, Debug, PartialEq)]
@@ -57,6 +59,15 @@ impl TriggerSpec {
     }
 }
 
+/// One completion notification (#486): a plugin capability called after the
+/// run reaches its terminal state. The input is the same closed mapping tree a
+/// step uses, with `/run` added to its scope.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Notify {
+    pub target: Target,
+    pub input: Expr,
+}
+
 /// A validated flow graph.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Flow {
@@ -66,6 +77,8 @@ pub struct Flow {
     pub capability: Option<Entry>,
     pub limits: Limits,
     pub triggers: Vec<FlowTrigger>,
+    pub on_complete: Option<Notify>,
+    pub on_error: Option<Notify>,
 }
 
 impl Flow {
@@ -93,5 +106,21 @@ impl Flow {
     #[allow(dead_code)]
     pub fn step(&self, id: &str) -> Option<&Step> {
         self.steps.iter().find(|step| step.id == id)
+    }
+
+    /// The notification a terminal state selects (#486): success runs
+    /// `on_complete`, every other terminal state runs `on_error`.
+    pub fn notify_for(&self, state: RunState) -> Option<(&Notify, NotificationKind)> {
+        match state {
+            RunState::Succeeded => self
+                .on_complete
+                .as_ref()
+                .map(|notify| (notify, NotificationKind::Complete)),
+            RunState::Failed | RunState::Cancelled => self
+                .on_error
+                .as_ref()
+                .map(|notify| (notify, NotificationKind::Error)),
+            RunState::Queued | RunState::Running => None,
+        }
     }
 }

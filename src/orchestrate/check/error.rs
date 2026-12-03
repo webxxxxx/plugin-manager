@@ -5,7 +5,7 @@
 
 use std::fmt;
 
-/// The stable code set. `flow.notify` and `flow.trigger` are added by #499/#500.
+/// The stable code set. #499 added `flow.trigger`; #500 adds `flow.notify`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Code {
     /// JSON shape or field type is wrong.
@@ -39,6 +39,9 @@ pub enum Code {
     /// Trigger shape, an unknown kind/field, a bad interval/cron/tz, or an
     /// expression that can never fire.
     Trigger,
+    /// Completion-notification shape, an unknown field, or a target that is not
+    /// a plugin capability.
+    Notify,
 }
 
 impl Code {
@@ -57,6 +60,7 @@ impl Code {
             Code::Expr => "flow.expr",
             Code::Loop => "flow.loop",
             Code::Trigger => "flow.trigger",
+            Code::Notify => "flow.notify",
         }
     }
 }
@@ -103,6 +107,10 @@ impl Error {
 
     pub fn trigger(detail: impl Into<String>) -> Error {
         Error::new(Code::Trigger, detail)
+    }
+
+    pub fn notify(detail: impl Into<String>) -> Error {
+        Error::new(Code::Notify, detail)
     }
 }
 

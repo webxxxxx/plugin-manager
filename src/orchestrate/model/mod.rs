@@ -9,6 +9,6 @@ pub mod step;
 
 pub use expr::Expr;
 pub use fanin::Join;
-pub use flow::{Entry, Flow, FlowTrigger, Limits, TriggerSpec};
+pub use flow::{Entry, Flow, FlowTrigger, Limits, Notify, TriggerSpec};
 pub use run::{RunRecord, RunState};
 pub use step::{Loop, Step, Target};

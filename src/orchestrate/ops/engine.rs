@@ -18,7 +18,7 @@ use crate::kernel::contract::{
     Contract, Control, ImplRef, Invocation, Launcher, ReplySink, Settled, Wire,
 };
 use crate::kernel::failure::{Class, Failure, Rejection, Retry};
-use crate::orchestrate::model::run::Trigger;
+use crate::orchestrate::model::run::{NotificationState, Trigger};
 use crate::orchestrate::model::Flow;
 use crate::platform::clock::{iso8601, Clock, Now};
 use crate::platform::config::Config;
@@ -26,6 +26,8 @@ use crate::platform::log::LogSink;
 use crate::platform::settings::FlowSettings;
 
 use super::calls::{StepCalls, StepDone};
+use super::log_line;
+use super::notify::Notifier;
 use super::run::{ActiveRun, RunEnd, RunEnv};
 use super::store::{FileStore, Ring, StoreLimits};
 
@@ -187,6 +189,8 @@ pub struct Engine {
     next_gc_ms: u64,
     /// Armed timer triggers, keyed by flow service id. In memory only.
     schedules: BTreeMap<String, Schedule>,
+    /// Terminal-run notifications waiting for a call or a retry (#486).
+    notifier: Notifier,
 }
 
 impl Engine {
@@ -221,6 +225,7 @@ impl Engine {
             done_rx,
             next_gc_ms: 0,
             schedules: BTreeMap::new(),
+            notifier: Notifier::new(),
         }
     }
 
@@ -245,6 +250,15 @@ impl Engine {
                 &format!("run {id} marked failed: daemon restarted"),
             );
         }
+        // A pending notification has no sender after a restart: mark it failed
+        // and never resend (#486 §5). The run's terminal state is untouched.
+        for id in self.store.fail_pending_notifications(&iso8601(now_ms)) {
+            log_line(
+                &mut self.log,
+                now_ms,
+                &format!("run {id} notification marked failed: daemon restarted"),
+            );
+        }
         // `scan` is newest-first; push oldest-first so the ring's front is
         // evicted and its tail holds the newest records.
         for record in self.store.scan().into_iter().rev() {
@@ -264,6 +278,9 @@ impl Engine {
         if let Some(trigger) = self.next_trigger_wait(now) {
             wait = wait.min(trigger);
         }
+        if let Some(notification) = self.notifier.next_wait(now) {
+            wait = wait.min(notification);
+        }
         Duration::from_millis(wait.min(50))
     }
 
@@ -272,6 +289,8 @@ impl Engine {
     pub fn tick(&mut self, now: Now, clock: &Clock, calls: &mut dyn StepCalls) {
         self.drain_inbound(clock);
         self.apply_completions(now, clock);
+        self.notifier
+            .drain(now, clock, &self.store, &mut self.ring, &mut self.log);
         self.fire_triggers(now, clock);
         self.admit(now, clock, calls);
         let ids: Vec<String> = self
@@ -283,6 +302,16 @@ impl Engine {
         for id in ids {
             self.tick_run(&id, now, clock, calls);
         }
+        // Runs that finished in this pass have their notification queued; the
+        // call starts in the same tick, after the reply was already delivered.
+        self.notifier.dispatch(
+            now,
+            clock,
+            calls,
+            &self.store,
+            &mut self.ring,
+            &mut self.log,
+        );
         if now.mono_ms >= self.next_gc_ms {
             let removed = self.store.gc(clock.epoch_ms());
             if removed > 0 {
@@ -370,12 +399,12 @@ impl Engine {
         for id in finished {
             if let Some(mut run) = self.runs.remove(&id) {
                 let end = run.take_end();
-                self.finish_run(run, end);
+                self.finish_run(run, end, now, clock);
             }
         }
     }
 
-    fn admit(&mut self, _now: Now, clock: &Clock, calls: &mut dyn StepCalls) {
+    fn admit(&mut self, now: Now, clock: &Clock, calls: &mut dyn StepCalls) {
         let mut running_total = self
             .runs
             .values()
@@ -425,7 +454,7 @@ impl Engine {
                     &mut env,
                     "flow definition changed before start",
                 );
-                self.finish_run(run, end);
+                self.finish_run(run, end, now, clock);
                 continue;
             }
             let mut env = RunEnv {
@@ -467,19 +496,71 @@ impl Engine {
             run.advance(now, clock, &mut env, calls)
         };
         if matches!(end, RunEnd::Finished(_)) {
-            self.finish_run(run, end);
+            self.finish_run(run, end, now, clock);
         } else {
             self.runs.insert(id.to_string(), run);
         }
     }
 
-    fn finish_run(&mut self, mut run: ActiveRun, end: RunEnd) {
+    fn finish_run(&mut self, mut run: ActiveRun, end: RunEnd, now: Now, clock: &Clock) {
+        // The capability caller is answered first; the notification starts
+        // after it and never makes the caller wait (#486 §1).
         if let RunEnd::Finished(outcome) = end {
             if let Some(done) = run.reply.take() {
                 done(outcome);
             }
         }
         self.ring.push(run.record.clone());
+        self.enqueue_notification(&run, now, clock);
+    }
+
+    /// Evaluate the matching hook while the run still holds every step output,
+    /// then queue the call. An input that cannot be evaluated settles the
+    /// notification failed; the run state does not change.
+    fn enqueue_notification(&mut self, run: &ActiveRun, now: Now, clock: &Clock) {
+        let Some(notification) = run.record.notification.as_ref() else {
+            return;
+        };
+        if notification.state != NotificationState::Pending {
+            return;
+        }
+        let Some((notify, _)) = run.flow.notify_for(run.record.state) else {
+            return;
+        };
+        let service = notify.target.service.clone();
+        let capability = notify.target.capability.clone();
+        match run.notification_args(clock.epoch_ms()) {
+            Some(Ok(args)) => {
+                self.notifier.enqueue(
+                    run.record.id.clone(),
+                    service,
+                    capability,
+                    args,
+                    now.mono_ms,
+                );
+            }
+            Some(Err(error)) => {
+                log_line(
+                    &mut self.log,
+                    clock.epoch_ms(),
+                    &format!(
+                        "run {} notification input failed: {}",
+                        run.record.id, error.detail
+                    ),
+                );
+                super::notify::settle_failed(
+                    &self.store,
+                    &mut self.ring,
+                    &mut self.log,
+                    &run.record.id,
+                    Some("implementation_error".into()),
+                    None,
+                    error.detail,
+                    clock.epoch_ms(),
+                );
+            }
+            None => {}
+        }
     }
 
     fn next_id(&mut self) -> String {
@@ -556,7 +637,7 @@ impl Engine {
             done: self.done_tx.clone(),
         };
         let end = run.cancel(clock.epoch_ms(), &mut env, "run cancelled");
-        self.finish_run(run, end);
+        self.finish_run(run, end, clock.now(), clock);
         true
     }
 
@@ -566,6 +647,15 @@ impl Engine {
         for id in ids {
             self.cancel(&id, clock);
         }
+        // Terminal runs cancelled above queued their notifications; no sender
+        // can outlive the loop, so everything still pending is failed here.
+        self.notifier.fail_all(
+            "daemon stopped",
+            clock,
+            &self.store,
+            &mut self.ring,
+            &mut self.log,
+        );
     }
 
     /// The management view: active runs plus the ring, newest first.
@@ -591,9 +681,3 @@ impl Engine {
 
 #[cfg(test)]
 mod tests;
-
-fn log_line(log: &mut Option<LogSink>, epoch_ms: u64, message: &str) {
-    if let Some(sink) = log.as_mut() {
-        let _ = sink.line(&format!("{} {}", iso8601(epoch_ms), message));
-    }
-}

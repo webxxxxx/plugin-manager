@@ -1,5 +1,7 @@
 //! Run termination: budget failure, final classification and cancellation.
 
+use serde_json::{json, Map};
+
 use super::*;
 
 impl ActiveRun {
@@ -86,9 +88,7 @@ impl ActiveRun {
             .any(|step| matches!(step.state, StepState::Failed | StepState::Skipped));
         self.finished = true;
         self.end_outcome = Some(Err(failure.clone()));
-        self.record.notification = Some(Notification {
-            state: NotificationState::Pending,
-        });
+        self.set_notification(now_ms);
         save(&self.record, env);
         log_line(
             env.log,
@@ -197,9 +197,7 @@ impl ActiveRun {
         self.record.state = state;
         self.record.partial = partial;
         self.record.finished_at = Some(iso8601(now_ms));
-        self.record.notification = Some(Notification {
-            state: NotificationState::Pending,
-        });
+        self.set_notification(now_ms);
         self.finished = true;
         save(&self.record, env);
         log_line(
@@ -213,6 +211,118 @@ impl ActiveRun {
             ),
         );
         RunEnd::Finished(outcome)
+    }
+
+    /// The notification record for a terminal run: `pending` when the flow
+    /// declares the matching hook, absent otherwise (#486).
+    fn set_notification(&mut self, now_ms: u64) {
+        let Some((notify, kind)) = self.flow.notify_for(self.record.state) else {
+            self.record.notification = None;
+            return;
+        };
+        self.record.notification = Some(Notification {
+            kind,
+            target: format!("{}.{}", notify.target.service, notify.target.capability),
+            state: NotificationState::Pending,
+            attempts: 0,
+            class: None,
+            rejection: None,
+            detail: None,
+            started_at: iso8601(now_ms),
+            finished_at: None,
+            output_bytes: None,
+        });
+    }
+
+    /// Evaluate the hook's input after the terminal state is set. The run still
+    /// holds every full step output here; the file record only has previews.
+    pub(crate) fn notification_args(&self, now_ms: u64) -> Option<Result<Value, EvalError>> {
+        let (notify, _) = self.flow.notify_for(self.record.state)?;
+        let run = self.run_scope(now_ms);
+        let views = self.views();
+        let scope = Scope {
+            input: &self.input,
+            consts: &self.flow.consts,
+            steps: &views,
+            run: Some(&run),
+            reply: None,
+            item: None,
+            index: None,
+        };
+        Some(evaluate(&notify.input, &scope))
+    }
+
+    /// The `/run` value the notification mapping reads (#486 §4). Times are
+    /// epoch seconds; the result is the full entry output, with its 8 KiB
+    /// preview and byte count next to it.
+    fn run_scope(&self, now_ms: u64) -> Value {
+        let mut run = Map::new();
+        run.insert("id".into(), Value::String(self.record.id.clone()));
+        run.insert("flow".into(), Value::String(self.record.flow.clone()));
+        run.insert(
+            "state".into(),
+            Value::String(self.record.state.as_str().into()),
+        );
+        run.insert("partial".into(), Value::Bool(self.record.partial));
+        if let Ok(trigger) = serde_json::to_value(&self.record.trigger) {
+            run.insert("trigger".into(), trigger);
+        }
+        run.insert("queued_at".into(), json!(self.queued_ms / 1000));
+        if let Some(started) = self.started_ms {
+            run.insert("started_at".into(), json!(started / 1000));
+        }
+        run.insert("finished_at".into(), json!(now_ms / 1000));
+        if let Some(entry) = self.flow.capability.as_ref() {
+            if let Some(step) = self.steps.get(&entry.output) {
+                if let Some(output) = step
+                    .output
+                    .as_ref()
+                    .filter(|_| step.state == StepState::Succeeded)
+                {
+                    let (preview, _, _) = super::settle::preview(output);
+                    run.insert("result".into(), output.clone());
+                    run.insert(
+                        "result_bytes".into(),
+                        json!(serde_json::to_vec(output)
+                            .map(|bytes| bytes.len())
+                            .unwrap_or(0)),
+                    );
+                    run.insert("result_preview".into(), Value::String(preview));
+                }
+            }
+        }
+        // A cancelled run has no record error (#490) but the hook still sees
+        // `/run/error.class = cancelled` (#486 §1).
+        let error = match self.record.error.as_ref() {
+            Some(error) => Some((error.class.as_str(), error.detail.as_str())),
+            None if self.record.state == RunState::Cancelled => {
+                Some(("cancelled", "run cancelled"))
+            }
+            None => None,
+        };
+        if let Some((class, detail)) = error {
+            run.insert("error".into(), json!({"class": class, "detail": detail}));
+        }
+        let steps: Vec<Value> = self
+            .record
+            .steps
+            .iter()
+            .map(|step| {
+                let mut object = Map::new();
+                object.insert("id".into(), Value::String(step.id.clone()));
+                object.insert("state".into(), Value::String(step.state.as_str().into()));
+                if let Some(class) = step.class.as_ref() {
+                    object.insert("class".into(), Value::String(class.clone()));
+                }
+                object.insert("attempts".into(), json!(step.attempts));
+                if let Some(duration) = step.duration_ms {
+                    object.insert("duration_ms".into(), json!(duration));
+                }
+                Value::Object(object)
+            })
+            .collect();
+        run.insert("steps".into(), Value::Array(steps));
+        Value::Object(run)
     }
 
     pub(crate) fn cancel(&mut self, now_ms: u64, env: &mut RunEnv, detail: &str) -> RunEnd {
@@ -236,10 +346,12 @@ impl ActiveRun {
             }
         }
         self.record.state = RunState::Cancelled;
+        self.record.partial = self
+            .steps
+            .values()
+            .any(|step| matches!(step.state, StepState::Failed | StepState::Skipped));
         self.record.finished_at = Some(iso8601(now_ms));
-        self.record.notification = Some(Notification {
-            state: NotificationState::Pending,
-        });
+        self.set_notification(now_ms);
         self.finished = true;
         self.cancelled = true;
         save(&self.record, env);
