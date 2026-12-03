@@ -94,10 +94,6 @@ struct Daemon {
     /// The flow executor (#498): queue, per-flow caps, run records.
     #[cfg(feature = "orchestrate")]
     pub(crate) engine: crate::orchestrate::ops::engine::Engine,
-    /// Flow ids already seen by a reconcile pass (#499). A newly loaded enabled
-    /// flow starts once; a manually stopped flow stays stopped on reload.
-    #[cfg(feature = "orchestrate")]
-    pub(crate) flow_known: std::collections::BTreeSet<String>,
 }
 
 impl Daemon {
@@ -181,8 +177,6 @@ impl Daemon {
             bus,
             #[cfg(feature = "orchestrate")]
             engine,
-            #[cfg(feature = "orchestrate")]
-            flow_known: std::collections::BTreeSet::new(),
         }
     }
 

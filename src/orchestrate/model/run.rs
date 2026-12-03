@@ -80,18 +80,6 @@ pub enum Trigger {
     },
 }
 
-impl Trigger {
-    /// The wire name; triggers (#499) record it in the run list.
-    #[allow(dead_code)]
-    pub fn kind(&self) -> &'static str {
-        match self {
-            Trigger::Capability { .. } => "capability",
-            Trigger::Manual { .. } => "manual",
-            Trigger::Timer { .. } => "timer",
-        }
-    }
-}
-
 /// Why a step was skipped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

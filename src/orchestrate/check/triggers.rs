@@ -7,15 +7,13 @@
 
 use std::collections::BTreeSet;
 
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::orchestrate::model::cron;
 use crate::orchestrate::model::{FlowTrigger, TriggerSpec};
 
-use super::budget::MAX_TRIGGERS;
+use super::budget::{MAX_INTERVAL_SECS, MAX_TRIGGERS};
 use super::error::Error;
-
-const MAX_INTERVAL_SECS: u64 = 604_800;
 
 const INTERVAL_FIELDS: [&str; 3] = ["id", "kind", "every_secs"];
 const CRON_FIELDS: [&str; 4] = ["id", "kind", "expr", "tz"];
@@ -65,15 +63,37 @@ fn parse_one(value: &Value, index: usize) -> Result<FlowTrigger, Error> {
         .get("kind")
         .and_then(Value::as_str)
         .ok_or_else(|| Error::trigger(format!("trigger \"{id}\" needs a string \"kind\"")))?;
-    let allowed: &[&str] = match kind {
-        "interval" => &INTERVAL_FIELDS,
-        "cron" => &CRON_FIELDS,
+    let spec = match kind {
+        "interval" => {
+            check_fields(id, object, kind, &INTERVAL_FIELDS)?;
+            TriggerSpec::Interval {
+                every_secs: parse_interval(id, object.get("every_secs"))?,
+            }
+        }
+        "cron" => {
+            check_fields(id, object, kind, &CRON_FIELDS)?;
+            TriggerSpec::Cron(parse_cron(id, object)?)
+        }
         other => {
             return Err(Error::trigger(format!(
                 "trigger \"{id}\" has unknown kind \"{other}\"; expected interval or cron"
             )))
         }
     };
+    Ok(FlowTrigger {
+        id: id.to_string(),
+        spec,
+    })
+}
+
+/// Reject keys the selected kind does not own, so a typo is a load error and
+/// not a silently ignored field.
+fn check_fields(
+    id: &str,
+    object: &Map<String, Value>,
+    kind: &str,
+    allowed: &[&str],
+) -> Result<(), Error> {
     for key in object.keys() {
         if !allowed.contains(&key.as_str()) {
             return Err(Error::trigger(format!(
@@ -81,35 +101,29 @@ fn parse_one(value: &Value, index: usize) -> Result<FlowTrigger, Error> {
             )));
         }
     }
-    let spec = match kind {
-        "interval" => TriggerSpec::Interval {
-            every_secs: parse_interval(id, object.get("every_secs"))?,
-        },
-        "cron" => {
-            let expr = object.get("expr").and_then(Value::as_str).ok_or_else(|| {
-                Error::trigger(format!("trigger \"{id}\" needs a string \"expr\""))
-            })?;
-            let tz = match object.get("tz") {
-                None | Some(Value::Null) => None,
-                Some(value) => Some(value.as_str().ok_or_else(|| {
-                    Error::trigger(format!("trigger \"{id}\": \"tz\" must be a string"))
-                })?),
-            };
-            let parsed = cron::parse(expr, tz)
-                .map_err(|detail| Error::trigger(format!("trigger \"{id}\": {detail}")))?;
-            if parsed.next_after(0).is_none() {
-                return Err(Error::trigger(format!(
-                    "trigger \"{id}\": cron expression can never fire within eight years"
-                )));
-            }
-            TriggerSpec::Cron(parsed)
-        }
-        _ => unreachable!("kind was matched above"),
-    };
-    Ok(FlowTrigger {
-        id: id.to_string(),
-        spec,
-    })
+    Ok(())
+}
+
+fn parse_cron(id: &str, object: &Map<String, Value>) -> Result<cron::Cron, Error> {
+    let expr = object
+        .get("expr")
+        .and_then(Value::as_str)
+        .ok_or_else(|| Error::trigger(format!("trigger \"{id}\" needs a string \"expr\"")))?;
+    let tz =
+        match object.get("tz") {
+            None | Some(Value::Null) => None,
+            Some(value) => Some(value.as_str().ok_or_else(|| {
+                Error::trigger(format!("trigger \"{id}\": \"tz\" must be a string"))
+            })?),
+        };
+    let parsed = cron::parse(expr, tz)
+        .map_err(|detail| Error::trigger(format!("trigger \"{id}\": {detail}")))?;
+    if parsed.next_after(0).is_none() {
+        return Err(Error::trigger(format!(
+            "trigger \"{id}\": cron expression can never fire within eight years"
+        )));
+    }
+    Ok(parsed)
 }
 
 fn parse_interval(id: &str, value: Option<&Value>) -> Result<u64, Error> {

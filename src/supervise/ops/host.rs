@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -48,6 +48,10 @@ pub(crate) struct Supervisor {
     stdio: crate::wire::contract::stdio::Target,
     /// Set whenever the registry projection changed; compose drains it.
     pub(crate) catalog_dirty: bool,
+    /// Flow ids already seen by a reconcile pass (#499). A newly loaded enabled
+    /// flow starts once; a manually stopped flow stays stopped on reload.
+    #[cfg(feature = "orchestrate")]
+    pub(crate) flow_known: BTreeSet<String>,
     pub(crate) reactor: Option<Arc<Reactor>>,
     /// One place that turns a definition into a slot.
     pub(crate) factory: SlotFactory,
@@ -94,6 +98,8 @@ impl Supervisor {
             wake,
             stdio: crate::wire::contract::stdio::Target::threaded(),
             catalog_dirty: false,
+            #[cfg(feature = "orchestrate")]
+            flow_known: BTreeSet::new(),
             reactor: None,
             factory,
         }
