@@ -9,13 +9,14 @@
 //   node tools/check.mjs size             src/**/*.rs 文件行数预算（size-lint.mjs）
 //   node tools/check.mjs guardrail        tools/check_spk.mjs --self-test + tools/check-console.mjs --self-test（校验器注入测试）
 //   node tools/check.mjs no-default       cargo check --no-default-features --bin svcd
+//   node tools/check.mjs features         compile the feature matrix (default/lean/http/orchestrate[/gui])
 //   node tools/check.mjs cross [target]   cargo check --target <target> --all-targets
 //   node tools/check.mjs linux [filter]   Windows 宿主：在 WSL2 里跑 Linux 全量（或一个 filter）
 //   node tools/check.mjs test <filter>    cargo test <filter> --no-fail-fast -- --test-threads=1
 //   node tools/check.mjs integration      all tests/*.rs, one cap per target (CI's integration step)
 //   node tools/check.mjs full             unit parallel, then `integration`
 //   ... --parallel                        drop the serial knob for every target (one-off debugging)
-//   node tools/check.mjs --selftest       discovery + empty-target-dir guard injection test
+//   node tools/check.mjs --selftest       discovery, empty-target-dir and feature-matrix guard injection tests
 //
 // `cross` exists because a Windows host never compiles `cfg(unix)` code:
 // a green `quick`/`full` says nothing about the Linux build (#139).
@@ -249,6 +250,34 @@ function runSteps(steps, run) {
   return 0;
 }
 
+/// One compile-only row of the feature matrix. `gui` is only added on a host
+/// that can link the desktop shell: Windows here, and Linux needs WebKitGTK.
+function featureCombos(platform) {
+  const combos = [
+    { name: "default", args: [] },
+    { name: "lean", args: ["--no-default-features"] },
+    { name: "http-only", args: ["--no-default-features", "--features", "http"] },
+    { name: "orchestrate-only", args: ["--no-default-features", "--features", "orchestrate"] },
+  ];
+  if (platform === "win32") combos.push({ name: "gui", args: ["--features", "gui"] });
+  return combos;
+}
+
+/// Run every combo once and return the exit codes in order. Split from the
+/// tier so `--selftest` can inject a failing runner: the matrix must go red on
+/// a broken row before a green matrix is trusted.
+function runFeatureCombos(combos, run) {
+  return combos.map((combo) => run(combo.args));
+}
+
+/// The first combo whose exit code is non-zero, or `null` when all passed.
+function failedCombo(combos, statuses) {
+  for (let index = 0; index < combos.length; index += 1) {
+    if (statuses[index] !== 0) return combos[index].name;
+  }
+  return null;
+}
+
 /// Run every integration target in its own cargo invocation.
 function runIntegration() {
   const steps = integrationSteps();
@@ -280,7 +309,20 @@ function selftest() {
       rejected = true;
     }
     if (!rejected) throw new Error("an empty tests dir was accepted");
-    console.log("selftest: ok (discovery, empty-dir guard)");
+    // Injection test for the feature matrix: one red row must fail the guard,
+    // and the name it reports must be the failing row.
+    const combos = featureCombos("linux");
+    if (failedCombo(combos, combos.map(() => 0)) !== null) {
+      throw new Error("a fully green feature matrix was reported as red");
+    }
+    const statuses = runFeatureCombos(combos, (args) =>
+      args.includes("orchestrate") ? 1 : 0,
+    );
+    const failed = failedCombo(combos, statuses);
+    if (failed !== "orchestrate-only") {
+      throw new Error("a red orchestrate row was not reported: " + failed);
+    }
+    console.log("selftest: ok (discovery, empty-dir guard, feature matrix)");
     return 0;
   } catch (error) {
     console.error("selftest: FAILED " + error.message);
@@ -416,7 +458,7 @@ if (tier === "linux") {
 }
 
 if (tier === "--help" || tier === "-h") {
-  console.log("usage: node tools/check.mjs quick|lint|no-default|fmt|size|cross [target]|linux [filter]|full|test <filter>");
+  console.log("usage: node tools/check.mjs quick|lint|no-default|features|fmt|size|cross [target]|linux [filter]|full|test <filter>");
   process.exit(0);
 }
 
@@ -548,6 +590,32 @@ if (tier === "guardrail") {
   process.exit(status);
 }
 
+if (tier === "features") {
+  const combos = featureCombos(process.platform);
+  const results = [];
+  for (const combo of combos) {
+    const flags = combo.args.join(" ");
+    console.log(`check: features: ${combo.name} (cargo check --bin svcd ${flags})`);
+    const result = cargo(
+      ["check", "--bin", "svcd", "--message-format", "short", ...combo.args],
+      COMPILE_TIMEOUT_MS,
+    );
+    if (timedOut(result)) {
+      reportTimeout(result);
+      process.exit(124);
+    }
+    results.push(result);
+    if (result.status !== 0) console.log(failureTail(result));
+  }
+  const failed = failedCombo(combos, results.map((result) => result.status ?? 1));
+  if (failed) {
+    console.log(`check: FAILED (feature ${failed})`);
+    process.exit(1);
+  }
+  console.log(`check: ok (features; ${combos.length} combos)`);
+  process.exit(0);
+}
+
 if (tier === "no-default") {
   console.log("check: running cargo check --no-default-features --bin svcd");
   const result = cargo(
@@ -634,6 +702,6 @@ if (tier === "test" || tier === "full" || tier === "integration") {
 console.error(
   "check: unknown tier " +
     tier +
-    "; use quick|no-default|cross [target]|linux [filter]|integration|full [--parallel]|test <filter> [--parallel]",
+    "; use quick|no-default|features|cross [target]|linux [filter]|integration|full [--parallel]|test <filter> [--parallel]",
 );
 process.exit(2);

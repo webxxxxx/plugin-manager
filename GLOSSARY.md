@@ -364,6 +364,26 @@ _Avoid_: 端口探活、健康检查（那是 status/probe 的事）
 一组步骤及其依赖关系，加上每步的输入输出映射；它是一份可被包装成服务的编排定义。
 _Avoid_: 工作流、pipeline；也不要拿「编排」当名词用——编排是动作，流是定义
 
+**步骤（Step）**:
+流图里的一个节点：目标 `<service>.<capability>`、输入映射、可选输出映射、`needs` 与 `join`（以及 `when` / `loop`）。步骤 id 进 JSON Pointer，charset 与 service id 相同。
+_Avoid_: 节点、任务、stage
+
+**入口（Entrance）**:
+流对外的 0/1 个同步能力。有入口的流可被 `tools/call` 调用，没有入口的流只能被触发器启动。
+_Avoid_: 端口、endpoint
+
+**映射（Mapping）**:
+用值文法构造的输入/输出对象；引用写作 `{"$from": "<RFC 6901 JSON Pointer>"}`，根固定为 `/input`、`/const/<name>`、`/steps/<id>`（输出映射另有 `/reply`）。
+_Avoid_: 模板、绑定
+
+**条件（Condition）**:
+step 的布尔守卫；false 让该步 skipped，求值失败让该步 failed。
+_Avoid_: 分支节点（v1 没有分支节点）、if 节点
+
+**循环（Loop）**:
+对数组的串行 for-each，项数受 `loop.max` 约束；循环体是单个 step。
+_Avoid_: 迭代器、foreach 节点、批处理
+
 **复合服务（Composite service）**:
 用一条流实现的服务。对监督、注册表与各个对外面来说，它与普通服务没有区别，因此可以被再次组合。
 _Avoid_: 复合插件（会被误读成一种新的 `kind`）
