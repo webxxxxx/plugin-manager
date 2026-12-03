@@ -42,6 +42,34 @@ impl PluginWindow {
     }
 }
 
+/// Every desktop window is an application surface, not a browsing surface: the
+/// right-click menu over a service row (WebView2's back/refresh/save-as, or the
+/// page's own menu) is noise (#503).
+///
+/// The listener is installed from a document-start script in the capture phase,
+/// so a page's own handler cannot swallow the event first, and
+/// `for_main_frame_only(false)` reaches every sub-frame (the console's plugin
+/// iframes). Windows also switches off WebView2's native menu in
+/// [`window_policy`]; this script is what covers macOS and Linux, where the
+/// builder has no such flag.
+const NO_CONTEXT_MENU: &str = r#"
+document.addEventListener('contextmenu', function (event) {
+  event.preventDefault();
+}, true);
+"#;
+
+/// The policy every desktop window shares. Both the main window and each plugin
+/// window go through here, so a new window cannot quietly keep the menu (#503).
+fn window_policy(builder: WebViewBuilder<'_>) -> WebViewBuilder<'_> {
+    let builder = builder.with_initialization_script_for_main_only(NO_CONTEXT_MENU, false);
+    #[cfg(windows)]
+    let builder = {
+        use wry::WebViewBuilderExtWindows;
+        builder.with_default_context_menus(false)
+    };
+    builder
+}
+
 pub(crate) fn build_main(
     target: &EventLoopWindowTarget<UserEvent>,
     proxy: &EventLoopProxy<UserEvent>,
@@ -98,16 +126,10 @@ pub(crate) fn build_main(
             .with_new_window_req_handler(new_window),
     };
     // The console is an application window, not a browsing surface: the
-    // WebView2 menu (back, refresh, save as) over a plugin row is noise. This
-    // is the shell's setting, so the browser console keeps its menu, and
-    // plugin windows keep theirs because a plugin page may rely on one (#476).
-    #[cfg(windows)]
-    let webview = {
-        use wry::WebViewBuilderExtWindows;
-        build_webview(builder.with_default_context_menus(false), &window)?
-    };
-    #[cfg(not(windows))]
-    let webview = build_webview(builder, &window)?;
+    // WebView2 menu (back, refresh, save as) over a plugin row is noise, and so
+    // is any page menu. Both window kinds take the same policy (#503); the
+    // browser console keeps its own menu because it is not built here.
+    let webview = build_webview(window_policy(builder), &window)?;
     Ok(MainWindow { window, webview })
 }
 
@@ -135,7 +157,7 @@ pub(crate) fn build_plugin_webview(
         .with_url(url)
         .with_ipc_handler(ipc)
         .with_new_window_req_handler(new_window_handler(proxy));
-    build_webview(builder, window)
+    build_webview(window_policy(builder), window)
 }
 
 /// The one message a plugin page may send to the shell (#453).
@@ -187,6 +209,17 @@ pub(crate) fn build_webview(
 
 #[cfg(test)]
 mod tests {
+    /// The policy is a build flag plus this script; nothing about it is
+    /// observable without a live WebView, so the test pins the two halves that
+    /// a future edit could quietly drop: the capture phase (a page's own
+    /// handler must not run first) and `preventDefault` itself.
+    #[test]
+    fn the_context_menu_policy_removes_the_right_click_menu() {
+        assert!(super::NO_CONTEXT_MENU.contains("'contextmenu'"));
+        assert!(super::NO_CONTEXT_MENU.contains("event.preventDefault()"));
+        assert!(super::NO_CONTEXT_MENU.trim_end().ends_with("}, true);"));
+    }
+
     #[test]
     fn only_the_tray_refresh_message_is_accepted_from_a_plugin_page() {
         assert!(super::wants_tray_refresh(r#"{"type":"tray.state"}"#));
