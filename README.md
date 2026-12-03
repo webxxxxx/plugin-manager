@@ -9,14 +9,16 @@
 
 ![svcd 控制台：已安装 / 可安装 / 待更新三个视图，插件列表与运行状态、开机自启开关，以及配置 / 更新 / 日志 / 删除图标操作](docs/images/console.png)
 
-控制台是 daemon 自己托管的单页（`http://127.0.0.1:8787/`），不依赖 Node，也没有外部前端构建。可读源码在 `src/assets/console/`（`index.html` / `favicon.svg`）；改完手动运行 `node tools/minify-static.mjs`，它把压缩后的版本写进 `src/assets/static/`，`build.rs` 嵌入的就是后者。列表工具栏把「已安装 / 可安装」分成互斥视图，「待更新」是已安装的过滤器；「可安装」来自插件商店的 `search(kind="plugin")`，安装走宿主的 `/api/v1/installs`，浏览器不取安装包字节。
+控制台是 daemon 自己托管的单页（`http://127.0.0.1:8787/`），不依赖 Node，也没有外部前端构建。可读源码在 `src/assets/console/`（`index.html` / `favicon.svg`）；改完手动运行 `node tools/minify-static.mjs`，它把压缩后的版本写进 `src/assets/static/`，`build.rs` 嵌入的就是后者。列表工具栏把「已安装 / 可安装」分成互斥视图，「待更新」是已安装的过滤器；「可安装」来自插件商店的 `search(kind="plugin")`，安装走宿主的 `/api/v1/installs`，浏览器不取安装包字节。顶层的「编排」页与「插件」并列：流列表给出状态、触发器、入口与最近一次 run，点一行在右侧抽屉里看时间线、loop 汇总和通知结果，行内「手动触发」按入口的 `inputSchema` 生成字段（0 入口给自由 JSON）后异步排队。这一页只在 `/api/v1/flows` 有应答时出现——不带 `orchestrate` 的构建答 404，入口就隐藏。
+
+![控制台「编排」页：左边流列表（状态 / 触发器 / 最近 run），右边 run 抽屉给出时间线与通知结果](docs/images/orchestration-console.png)
 
 ## 能力
 
 | 能力 | 做什么 | 入口 |
 | --- | --- | --- |
 | 监督 | 启停、崩溃重启与退避、开机自启、daemon 重启后接管、依赖先启动 | `svc start/stop/enable/disable/status` |
-| 编排 | 同一份 `services.d/<id>.json` 里用 `flow` 代替 `exec`：步骤图、`needs` 依赖、输入输出映射与 0/1 能力入口；加载期两阶段校验，执行器在 daemon 事件循环里调度（串行/并行、join、when、loop、契约重试、run 记录）；触发器/通知/控制台在 #499–#501 | `services.d/*.json`、`flow.runs`/`flow.run`/`flow.cancel`、`svcd.flow_*` |
+| 编排 | 同一份 `services.d/<id>.json` 里用 `flow` 代替 `exec`：步骤图、`needs` 依赖、输入输出映射与 0/1 能力入口；加载期两阶段校验，执行器在 daemon 事件循环里调度（串行/并行、join、when、loop、契约重试、run 记录）；触发器/通知/控制台在 #499–#501 | `services.d/*.json`、`flow.list`/`flow.runs`/`flow.run`/`flow.cancel`/`flow.trigger`、`svcd.flow_*` |
 | 包管理 | 签名 `.spk` 的安装、校验、导出、卸载；信任根管理；包内配置与 hooks | `plugin install/verify/export/uninstall`、`svc trust` |
 | 控制面 | JSON HTTP API、内嵌网页控制台、MCP（Streamable HTTP + stdio）、命令行 | `http://127.0.0.1:8787`、`/mcp`、`mcp` |
 | 插件 UI | `/plugin-ui/{id}/{token}/` 托管插件的静态页面，并把 SSE / WebSocket 桥到插件进程 | 控制台「打开」按钮 |
@@ -48,7 +50,7 @@ node tools/check.mjs features                                       # 一次编�
 
 构建产物里的特性用 `tools/check_features.py --expect gui|no-gui|orchestrate|no-orchestrate` 断言，入口标记由单元测试钉住。
 
-编排的执行器跟着 daemon 的事件循环跑（不另起线程）：一条流被能力调用或触发器入队后，按 DAG 发步骤、按契约重试，结束写一条 run 记录（`<data>/flow-runs/<run-id>.json`）和一行 `flows.log`。管理面用 `flow.runs`（列表）、`flow.run`（单条）、`flow.cancel`（取消）；MCP 里对应 `svcd.flow_runs` / `svcd.flow_run` / `svcd.flow_cancel`。并发、队列与保留策略见上面的编排配置表。
+编排的执行器跟着 daemon 的事件循环跑（不另起线程）：一条流被能力调用或触发器入队后，按 DAG 发步骤、按契约重试，结束写一条 run 记录（`<data>/flow-runs/<run-id>.json`）和一行 `flows.log`。管理面用 `flow.list`（流清单：状态、触发器、入口）、`flow.runs`（列表）、`flow.run`（单条）、`flow.cancel`（取消）与 `flow.trigger`（手动触发）；MCP 里对应 `svcd.flow_list` / `svcd.flow_runs` / `svcd.flow_run` / `svcd.flow_cancel` / `svcd.flow_trigger`，网页控制台的「编排」页读 `/api/v1/flows`、`/api/v1/runs`，写 `/api/v1/flows/{id}/trigger` 和 `/api/v1/runs/{id}/cancel`——都是同一条控制面的投影。并发、队列与保留策略见上面的编排配置表。
 
 ## 快速开始
 
