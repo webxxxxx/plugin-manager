@@ -243,7 +243,7 @@ src/
 
   face/                       L5 对外面：端点与投影
     mod.rs
-    api.rs           /api/v1；处理函数按域拆在同目录（api/{config,settings,logs,installs,dispatch,orchestrate}）
+    api.rs           /api/v1；处理函数按域拆在同目录（api/{config,disk,dispatch,installs,logs,orchestrate,settings,tests,upgrade}）
     plugin_ui.rs     /plugin-ui 静态资源与实时路由的入口（#115/#122）
     static_site.rs   /static 静态站点：配置根、目录重定向、点文件与越界拒绝
     asset.rs         静态资源文件的 sans-IO 响应（ETag/304、file send；plugin UI 与 static 共用）

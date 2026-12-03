@@ -218,12 +218,12 @@ headers:
 
 1. 每个插件的 `<id>.start`——只有被监督的进程才会停在「死」上，所以只有它们需要拉起工具；
 2. 插件按契约声明的能力，名字是 `<id>.<capability>`（如 `mcp-echo.echo`），各自带 `inputSchema` 和可选的 `outputSchema`；
-3. svcd 自己的管理工具，固定 23 条，见下表。
+3. svcd 自己的管理工具，固定 23 条，另加 5 条编排工具（只在 `orchestrate` 构建里出现），见下表。
 
 表按名字稳定排序，任何调用方看到同一张表（不按连接裁剪）。能不能执行分两条准入路，和调用方是不是管理员无关：
 
-- **HTTP `/mcp`**：与 `/api/v1` 同一个 S9 准入，判据只有 `bind`——回环监听时本地任何进程都免登录，所以回环上的 HTTP 客户端拿到的是 daemon 权限（23 条全档，system 安装下等于 SYSTEM 权限）；`bind` 非回环时按密码校验 Bearer。
-- **stdio 桥**：走控制通道端点，按方法分 User / Admin 档（[ADR-0038](docs/adr/0038-management-tools-are-the-control-surface.md)）；两个端点都对本地用户开放（[ADR-0043](docs/adr/0043-local-authority-is-not-split-by-endpoint.md)），所以 system 安装下普通用户同样是 23 条全档——端点只决定方法怎么分派，不决定谁能用。user 模式安装只有 daemon 的所有者能连，效果一样是全档。
+- **HTTP `/mcp`**：与 `/api/v1` 同一个 S9 准入，判据只有 `bind`——回环监听时本地任何进程都免登录，所以回环上的 HTTP 客户端拿到的是 daemon 权限（28 条全档，system 安装下等于 SYSTEM 权限）；`bind` 非回环时按密码校验 Bearer。
+- **stdio 桥**：走控制通道端点，按方法分 User / Admin 档（[ADR-0038](docs/adr/0038-management-tools-are-the-control-surface.md)）；两个端点都对本地用户开放（[ADR-0043](docs/adr/0043-local-authority-is-not-split-by-endpoint.md)），所以 system 安装下普通用户同样是 28 条全档——端点只决定方法怎么分派，不决定谁能用。user 模式安装只有 daemon 的所有者能连，效果一样是全档。
 
 #### 管理工具（`svcd.*`）
 
@@ -254,13 +254,18 @@ headers:
 | `svcd.auth_password` | `auth.passwd` | Admin | `password`（空串 = 清密码并停监听） |
 | `svcd.restart_daemon` | `svcd.restart` | Admin | —（user mode 真的重启；否则告诉你怎么重启） |
 | `svcd.shutdown` | `svcd.shutdown` | Admin | —（连它监督的服务一起停） |
+| `svcd.flow_list` | `flow.list` | User | —（流清单：状态、触发器、入口；只有 `orchestrate` 构建里有） |
+| `svcd.flow_runs` | `flow.runs` | User | —（活动 run + 最近的环形记录） |
+| `svcd.flow_run` | `flow.run` | User | `id` |
+| `svcd.flow_cancel` | `flow.cancel` | User | `id` |
+| `svcd.flow_trigger` | `flow.trigger` | User | `flow`、`input?`（JSON 对象） |
 
 几点行为：
 
 - **返回体不另造字段**：`svcd.services` 就是 `svc.list` 的 `{services:[…]}`，`svcd.describe` 就是 `svc.status` 的 `{summary,details}`，只是序列化成 `content[0].text`。
 - **失败是工具执行失败**（`isError: true` + 文本），模型可以自纠；失败时带 `_meta["io.svcd/call"]`（控制通道的调用序号），能对应上 `svcd.log` 里的那一行。`svcd.verify` 的失败体是 `{ok:false,file,error}`，与 `plugin verify --json` 同形。
 - **档位不够**时连控制端点都连不上，得到的是点名 `tool.tier` 的 PermissionDenied 工具错误，桥不退出——同一个会话里还能用它调得动的工具。
-- **换接法不换档**：表里的 User/Admin 是控制通道的**分派**档位，不是权限闸门——两个端点对本地用户同样开放（[ADR-0043](docs/adr/0043-local-authority-is-not-split-by-endpoint.md)），回环 HTTP `/mcp` 也免登录。所以 stdio、回环 HTTP、`svc` 命令行在本地都是 23 条全档；远程 HTTP 仍要 Bearer 密码。
+- **换接法不换档**：表里的 User/Admin 是控制通道的**分派**档位，不是权限闸门——两个端点对本地用户同样开放（[ADR-0043](docs/adr/0043-local-authority-is-not-split-by-endpoint.md)），回环 HTTP `/mcp` 也免登录。所以 stdio、回环 HTTP、`svc` 命令行在本地都是 28 条全档；远程 HTTP 仍要 Bearer 密码。
 - **`svcd.bundle` 不猜路径**：`dir` / `out` / `key` 必须绝对路径，`key` 还要在被打包目录之外。
 - **不暴露内部管线**：`tools/list`、`tools/call`、`registry.version`、`plugin.install_staged`、`plugin.import`、`svcd.ping` 不在表里——前几个是传输机制，`plugin.import` 是客户端侧的拼装（用 `svcd.install` + `svcd.config_write` 就能做完）（[ADR-0039](docs/adr/0039-plugin-verbs-on-the-control-surface.md)）。
 - **`svc` 与 `svcd` 是保留 id**：插件不能叫这两个名字，否则会撞 `<id>.<capability>` 和 `svcd.*` 工具名。
@@ -575,7 +580,7 @@ flowchart TB
 | MCP | 401 / 403 / -32602 | ✅ | `http_mcp_requires_a_bearer_and_ignores_cookies`、`--compat` 三条 |
 | MCP | progress + SSE 流式回复 | ✅ | `tools_call_forwards_plugin_progress`、`server/mcp/progress.rs` |
 | MCP | 官方 SDK stdio | ✅ | `--compat` 实跑 PASS（legacy 桥） |
-| MCP | 官方 SDK Streamable HTTP † | ✅ | 审计时记 ❌（SDK era 不匹配）；现用 DSH 同款 `@modelcontextprotocol/client` 2.2.0 实测协商到 `2026-07-28`、列出 14 个工具（审计时的数；管理工具扩表后是 23 条 `svcd.*` 加动态的插件工具，见[接入 MCP 客户端](#接入-mcp-客户端)） |
+| MCP | 官方 SDK Streamable HTTP † | ✅ | 审计时记 ❌（SDK era 不匹配）；现用 DSH 同款 `@modelcontextprotocol/client` 2.2.0 实测协商到 `2026-07-28`、列出 14 个工具（审计时的数；管理工具扩表后是 28 条 `svcd.*`（`orchestrate` 构建；lean / http-only 是 23 条）加动态的插件工具，见[接入 MCP 客户端](#接入-mcp-客户端)） |
 | MCP | `svcd.*` 管理工具表 | ✅ | `mcp_tools.rs` 单测断言每条 `tier == Endpoint::for_method(method)`；`http_mcp_lists_and_calls_the_daemon_management_tools`、`http_mcp_calls_the_plugin_management_tools`、`http_mcp_bundles_a_directory_into_a_signed_package`；Admin 端点够不着时是工具错误而不是断会话，见 `an_unreachable_admin_endpoint_is_a_tool_error` |
 | MCP | 多版本协商 | 🟡 | 只实现 2026-07-28 |
 
