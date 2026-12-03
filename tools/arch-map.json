@@ -380,6 +380,7 @@
     "src/desktop/shell.rs": "desktop",
     "src/desktop/shell/boot.rs": "desktop",
     "src/desktop/shell/close.rs": "desktop",
+    "src/desktop/shell/open.rs": "desktop",
     "src/desktop/shell/event.rs": "desktop",
     "src/desktop/shell/support.rs": "desktop",
     "src/desktop/shortcut.rs": "desktop",
