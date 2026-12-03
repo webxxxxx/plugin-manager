@@ -2524,12 +2524,22 @@ const CHECKS = [
       if (!phone || !/flex-wrap:wrap/.test(phone)) {
         throw new Error("the phone layout lost its stacked toolbar");
       }
-      return "the toolbar holds one row: the search box shrinks, the summary ellipsises, tabs and buttons keep their width";
+      const controls = cssRule(page, ".catalog-controls");
+      if (!controls || !/flex-wrap:nowrap/.test(controls)) {
+        throw new Error("the controls wrap before the search box has given up its width");
+      }
+      const phoneControls = lastRule(page, ".catalog-controls");
+      if (!phoneControls || !/flex-wrap:wrap/.test(phoneControls)) {
+        throw new Error(
+          "the phone toolbar cannot stack: the search box, tabs and upload button run past the card and widen the page",
+        );
+      }
+      return "the toolbar holds one row: the search box shrinks, the summary ellipsises, tabs and buttons keep their width; a phone stacks the controls";
     },
     mutate(page) {
       return page.replace(
-        "gap:12px; padding:16px 28px; border-bottom:1px solid var(--line-soft); }",
-        "gap:12px; padding:16px 28px; border-bottom:1px solid var(--line-soft); flex-wrap:wrap; }",
+        "    .catalog-controls { flex-wrap:wrap; margin-left:0; width:100%; }",
+        "    .catalog-controls { margin-left:0; width:100%; }",
       );
     },
   },
