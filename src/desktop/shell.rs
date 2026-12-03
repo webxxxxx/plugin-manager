@@ -11,13 +11,12 @@
 //! failed indicator) closing the last window exits the client instead of
 //! leaving an invisible process behind.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::time::{Duration, Instant};
 
-use tao::dpi::LogicalSize;
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy, EventLoopWindowTarget};
-use tao::window::{WindowBuilder, WindowId};
+use tao::window::WindowId;
 
 use super::base::{Base, Unavailable};
 use super::foreground;
@@ -31,16 +30,17 @@ use super::shortcut::{self, Target};
 use super::status::{self, Report};
 use super::tray;
 use super::watch::Watch;
-use super::window::{build_main, build_plugin_webview, MainWindow, PluginWindow};
+use super::window::{build_main, InitialPage, MainWindow, PluginWindow};
 use crate::platform::settings::CloseAction;
 
 mod boot;
 mod close;
 mod event;
+mod open;
 mod support;
 
 use self::close::should_exit;
-use self::support::{is_daemon_page, js_string, report_status, valid_plugin_url};
+use self::support::{is_daemon_page, js_string, report_status};
 
 /// How long `--plugin <id>` may wait for the console page before the fallback
 /// page is shown with whatever discovery can report. A WebView that never
@@ -57,6 +57,12 @@ struct Shell {
     boot_started: bool,
     daemon_page: bool,
     page_ready: bool,
+    /// The main webview has been navigated to the console. A `--plugin` launch
+    /// starts blank, and a cold start begins on the loading card, so the console
+    /// is loaded on first demand or as soon as the daemon is up (#506).
+    console_loaded: bool,
+    /// Plugin ids whose direct resolution is running on a worker thread.
+    resolving: BTreeSet<String>,
     pending_plugin: Option<String>,
     /// `--plugin` has not produced its window yet; readiness is reported when
     /// that window opens, not when the list page loads.
@@ -64,6 +70,9 @@ struct Shell {
     deadline: Option<Instant>,
     main: Option<MainWindow>,
     main_visible: bool,
+    /// The main window is (or was asked to be) on screen, so it needs the
+    /// console page even when the launch itself only wanted a plugin window.
+    wants_main: bool,
     /// `--plugin <id>` starts with the main window hidden and only opens it
     /// when the plugin path fails or a second `svc ui` asks for it.
     auto_hide_main: bool,
@@ -149,7 +158,14 @@ pub(crate) fn run(
         boot::spawn_boot(&config, proxy.clone());
     }
     let main_visible = !started_with_plugin;
-    let main = match build_main(&event_loop, &proxy, &base) {
+    // A plugin launch opens its own window; the console would only make that
+    // window wait for a page nobody sees (#506).
+    let initial = if started_with_plugin {
+        InitialPage::Blank
+    } else {
+        InitialPage::Console
+    };
+    let main = match build_main(&event_loop, &proxy, &base, initial) {
         Ok(main) => main,
         Err(error) => {
             report_status(
@@ -194,11 +210,14 @@ pub(crate) fn run(
         boot_started: booting,
         daemon_page: !booting,
         page_ready: false,
+        console_loaded: !booting && !started_with_plugin,
+        resolving: BTreeSet::new(),
         pending_plugin: plugin,
         waiting_for_plugin: started_with_plugin,
         deadline,
         main: Some(main),
         main_visible,
+        wants_main: main_visible,
         auto_hide_main: started_with_plugin,
         plugins: HashMap::new(),
         window_plugins: HashMap::new(),
@@ -210,6 +229,9 @@ pub(crate) fn run(
         watch: None,
         status,
     };
+    // With a daemon already up, a `--plugin` launch resolves now; while it boots
+    // the id waits for `BaseReady` (#506).
+    shell.open_pending();
 
     event_loop.run(move |event, target, control_flow| {
         *control_flow = ControlFlow::Wait;
@@ -254,11 +276,14 @@ pub(crate) fn run(
             Event::UserEvent(UserEvent::Ipc(ipc)) => shell.ipc(ipc, target),
             Event::UserEvent(UserEvent::Instance(request)) => match request {
                 InstanceRequest::Show => shell.bring_main_to_front(),
-                InstanceRequest::Open(id) => shell.open_from_page(&id),
+                InstanceRequest::Open(id) => shell.open_by_id(&id),
             },
             Event::UserEvent(UserEvent::PageLoaded(url)) => shell.page_loaded(&url),
             Event::UserEvent(UserEvent::NewWindow(url)) => shell.new_window(&url, target),
             Event::UserEvent(UserEvent::BaseReady(result)) => shell.base_ready(result),
+            Event::UserEvent(UserEvent::PluginReady { id, result }) => {
+                shell.plugin_ready(&id, result, target)
+            }
             Event::UserEvent(UserEvent::InactivePlugins(ids)) => shell.inactive_plugins(&ids),
             Event::UserEvent(UserEvent::TrayResult {
                 plugin,
@@ -348,6 +373,8 @@ impl Shell {
 
     fn reveal_main(&mut self, restore_minimized: bool) {
         self.auto_hide_main = false;
+        self.wants_main = true;
+        self.ensure_main_page();
         if let Some(tray) = &mut self.tray {
             tray.set_visible(true);
         }
@@ -387,17 +414,6 @@ impl Shell {
         }
     }
 
-    fn open_from_page(&mut self, id: &str) {
-        if self.page_ready && self.daemon_page {
-            let id = js_string(id);
-            self.evaluate_main(&format!("window.svcdOpenPlugin({id})"));
-        } else {
-            self.pending_plugin = Some(id.to_string());
-            self.deadline
-                .get_or_insert_with(|| Instant::now() + STARTUP_GRACE);
-        }
-    }
-
     fn ipc(&mut self, ipc: Ipc, target: &EventLoopWindowTarget<UserEvent>) {
         match ipc {
             Ipc::Retry => self.retry(),
@@ -407,120 +423,6 @@ impl Shell {
             Ipc::Shortcuts { plugins } => self.shortcuts_many(&plugins),
             Ipc::OpenFailed { message } => self.fail_status(&message),
         }
-    }
-
-    fn open_ipc(
-        &mut self,
-        id: &str,
-        url: &str,
-        title: Option<&str>,
-        target: &EventLoopWindowTarget<UserEvent>,
-    ) {
-        if !crate::kernel::registry::valid_id(id) || !valid_plugin_url(url) {
-            self.fail_status("插件窗口地址无效");
-            self.open_result(false, "插件窗口地址无效");
-            return;
-        }
-        self.ensure_plugin_tray(id);
-        let Ok(base) = &self.base else {
-            self.fail_status("svcd 不可达");
-            self.open_result(false, "svcd 不可达");
-            return;
-        };
-        self.pending_plugin = None;
-        self.deadline = None;
-        match self.open_plugin(target, Target::new(id, title), &base.url(url)) {
-            Ok(()) => self.open_result(true, ""),
-            Err(error) => {
-                self.fail_status(&error);
-                self.open_result(false, &error);
-            }
-        }
-    }
-
-    fn open_result(&mut self, ok: bool, message: &str) {
-        let ok = if ok { "true" } else { "false" };
-        let message = js_string(message);
-        self.evaluate_main(&format!("window.svcdOpenResult({ok}, {message})"));
-    }
-
-    fn open_plugin(
-        &mut self,
-        target: &EventLoopWindowTarget<UserEvent>,
-        target_id: Target,
-        url: &str,
-    ) -> Result<(), String> {
-        if let Some(existing) = self.plugins.get(&target_id.id) {
-            foreground::bring_to_front(&existing.window);
-            existing
-                .webview
-                .load_url(url)
-                .map_err(|error| format!("cannot reload plugin page: {error}"))?;
-            if let Some(tray) = &mut self.tray {
-                tray.show_plugin(&target_id.id);
-            }
-            self.hide_main_after_plugin();
-            if self.waiting_for_plugin {
-                self.waiting_for_plugin = false;
-                self.finish_status(Report::Ready);
-            }
-            return Ok(());
-        }
-        let mut builder = WindowBuilder::new()
-            .with_title(&target_id.name)
-            .with_inner_size(LogicalSize::new(1120.0, 760.0))
-            .with_min_inner_size(LogicalSize::new(720.0, 480.0));
-        #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
-        {
-            // The taskbar identity must be in place before the window is first
-            // shown; otherwise the shell may already have grouped it with the
-            // previous plugin window.
-            builder = builder.with_visible(false);
-        }
-        let icon = super::assets::window_icon(&self.config, &target_id.id)
-            .or_else(super::icon::plugin_window);
-        if let Some(icon) = icon {
-            builder = builder.with_window_icon(Some(icon));
-        }
-        let window = builder
-            .build(target)
-            .map_err(|error| format!("cannot create plugin window: {error}"))?;
-        #[cfg(windows)]
-        {
-            let program = super::relaunch::svc_entry().ok();
-            let icon =
-                super::assets::shortcut_icon(&self.config, &target_id.id, &self.client.state_dir)
-                    .or_else(|| super::icon::plugin_shortcut(&self.client.state_dir));
-            super::taskbar::apply_plugin(
-                &window,
-                &target_id.id,
-                &target_id.name,
-                program.as_deref(),
-                icon.as_deref(),
-            );
-        }
-        #[cfg(all(unix, not(target_os = "macos")))]
-        {
-            // The class, not the webview, decides which taskbar group (and
-            // which `.desktop` icon) this window gets.
-            super::taskbar::apply_linux(&window, &super::taskbar::linux_class(&target_id.id));
-        }
-        let webview = build_plugin_webview(url, &target_id.id, self.proxy.clone(), &window)?;
-        foreground::bring_to_front(&window);
-        let window_id = window.id();
-        self.window_plugins.insert(window_id, target_id.id.clone());
-        self.plugins
-            .insert(target_id.id.clone(), PluginWindow { window, webview });
-        if let Some(tray) = &mut self.tray {
-            tray.show_plugin(&target_id.id);
-        }
-        self.ensure_watch();
-        self.hide_main_after_plugin();
-        if self.waiting_for_plugin {
-            self.waiting_for_plugin = false;
-            self.finish_status(Report::Ready);
-        }
-        Ok(())
     }
 
     /// One state watcher serves every open plugin window.
@@ -696,6 +598,7 @@ impl Shell {
 
 #[cfg(test)]
 mod tests {
+    use super::support::valid_plugin_url;
     use super::*;
 
     #[test]

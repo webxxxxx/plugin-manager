@@ -20,6 +20,17 @@ pub(crate) struct MainWindow {
     pub(crate) webview: WebView,
 }
 
+/// What the main webview shows first.
+///
+/// A `--plugin` launch opens its own window; loading the console behind it would
+/// make the plugin window wait for a page nobody sees (#506). The console is
+/// loaded lazily, when the user actually asks for the main window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum InitialPage {
+    Console,
+    Blank,
+}
+
 pub(crate) struct PluginWindow {
     pub(crate) window: Window,
     pub(crate) webview: WebView,
@@ -74,6 +85,7 @@ pub(crate) fn build_main(
     target: &EventLoopWindowTarget<UserEvent>,
     proxy: &EventLoopProxy<UserEvent>,
     base: &Result<Base, Unavailable>,
+    initial: InitialPage,
 ) -> Result<MainWindow, String> {
     let mut window_builder = WindowBuilder::new()
         .with_title("svcd 服务")
@@ -110,8 +122,13 @@ pub(crate) fn build_main(
         }
     };
     let new_window = new_window_handler(proxy.clone());
-    let builder = match base {
-        Ok(base) => WebViewBuilder::new()
+    let builder = match (initial, base) {
+        // `--plugin`: no page until the user asks for the console (#506).
+        (InitialPage::Blank, _) => WebViewBuilder::new()
+            .with_ipc_handler(ipc)
+            .with_on_page_load_handler(loaded)
+            .with_new_window_req_handler(new_window),
+        (InitialPage::Console, Ok(base)) => WebViewBuilder::new()
             .with_url(base.page_url())
             .with_ipc_handler(ipc)
             .with_on_page_load_handler(loaded)
@@ -119,7 +136,7 @@ pub(crate) fn build_main(
         // The shell starts the daemon in the background; the window must be
         // visible before that finishes. Nothing listening is the state this
         // card exists for, so only a failure waiting cannot fix is shown.
-        Err(unavailable) => WebViewBuilder::new()
+        (InitialPage::Console, Err(unavailable)) => WebViewBuilder::new()
             .with_html(page::starting(unavailable.starting_detail()))
             .with_ipc_handler(ipc)
             .with_on_page_load_handler(loaded)

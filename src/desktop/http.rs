@@ -43,13 +43,32 @@ pub(crate) fn get(
     path: &str,
     password: Option<&str>,
 ) -> Result<(u16, Vec<u8>), String> {
-    let request = request_text(base, path, password)?;
+    request(base, "GET", path, password)
+}
+
+/// POST with an empty body. Every action the desktop client asks the daemon for
+/// (start a plugin, mint a UI token) takes its arguments in the path (#506).
+pub(crate) fn post(
+    base: &Base,
+    path: &str,
+    password: Option<&str>,
+) -> Result<(u16, Vec<u8>), String> {
+    request(base, "POST", path, password)
+}
+
+fn request(
+    base: &Base,
+    method: &str,
+    path: &str,
+    password: Option<&str>,
+) -> Result<(u16, Vec<u8>), String> {
+    let request_text = request_text(base, method, path, password)?;
     let mut stream = TcpStream::connect_timeout(&base.addr, TIMEOUT)
         .map_err(|error| format!("cannot connect to svcd at {}: {error}", base.addr))?;
     let _ = stream.set_read_timeout(Some(TIMEOUT));
     let _ = stream.set_write_timeout(Some(TIMEOUT));
     stream
-        .write_all(request.as_bytes())
+        .write_all(request_text.as_bytes())
         .map_err(|error| format!("cannot send request to svcd: {error}"))?;
     let mut response = Vec::new();
     stream
@@ -59,10 +78,15 @@ pub(crate) fn get(
     parse_response(&response)
 }
 
-/// Build one loopback GET. A LAN bind still requires a password on loopback;
+/// Build one loopback request. A LAN bind still requires a password on loopback;
 /// the CLI shortcut commands take it from `SVCD_UI_PASSWORD` (never argv, so it
 /// does not appear in the process list).
-fn request_text(base: &Base, path: &str, password: Option<&str>) -> Result<String, String> {
+fn request_text(
+    base: &Base,
+    method: &str,
+    path: &str,
+    password: Option<&str>,
+) -> Result<String, String> {
     if !path.starts_with('/') {
         return Err(format!("refusing a relative HTTP path {path:?}"));
     }
@@ -75,8 +99,14 @@ fn request_text(base: &Base, path: &str, password: Option<&str>) -> Result<Strin
         }
         None => String::new(),
     };
+    // A POST always carries an (empty) body, so its length has to be declared.
+    let body = if method == "GET" {
+        String::new()
+    } else {
+        "Content-Length: 0\r\n".to_string()
+    };
     Ok(format!(
-        "GET {path} HTTP/1.1\r\nHost: {}\r\nAccept: application/json\r\n{authorization}Connection: close\r\n\r\n",
+        "{method} {path} HTTP/1.1\r\nHost: {}\r\nAccept: application/json\r\n{authorization}{body}Connection: close\r\n\r\n",
         base.addr
     ))
 }
@@ -180,11 +210,26 @@ mod tests {
         let base = Base {
             addr: "127.0.0.1:8787".parse().expect("addr"),
         };
-        let plain = request_text(&base, "/api/v1/services", None).expect("plain");
+        let plain = request_text(&base, "GET", "/api/v1/services", None).expect("plain");
         assert!(plain.contains("GET /api/v1/services HTTP/1.1\r\n"));
         assert!(!plain.contains("Authorization:"));
-        let authenticated = request_text(&base, "/api/v1/services", Some("secret")).expect("auth");
+        let authenticated =
+            request_text(&base, "GET", "/api/v1/services", Some("secret")).expect("auth");
         assert!(authenticated.contains("Authorization: Bearer secret\r\n"));
-        assert!(request_text(&base, "/api/v1/services", Some("a\r\nb")).is_err());
+        assert!(request_text(&base, "GET", "/api/v1/services", Some("a\r\nb")).is_err());
+    }
+
+    /// A POST always carries a body, even when it is empty; a GET does not.
+    #[test]
+    fn a_post_declares_an_empty_body() {
+        let base = Base {
+            addr: "127.0.0.1:8787".parse().expect("addr"),
+        };
+        let post =
+            request_text(&base, "POST", "/api/v1/plugins/demo/ui-token", None).expect("post");
+        assert!(post.starts_with("POST /api/v1/plugins/demo/ui-token HTTP/1.1\r\n"));
+        assert!(post.contains("\r\nContent-Length: 0\r\n"), "{post}");
+        let get = request_text(&base, "GET", "/api/v1/services", None).expect("get");
+        assert!(!get.contains("Content-Length"), "{get}");
     }
 }

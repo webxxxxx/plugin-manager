@@ -7,6 +7,7 @@
 use crate::desktop::base::Base;
 use crate::desktop::instance::Request as InstanceRequest;
 use crate::desktop::ipc::Ipc;
+use crate::desktop::plugin_open::Open as PluginOpen;
 use crate::desktop::plugins::Checked;
 use crate::desktop::tray;
 
@@ -30,6 +31,12 @@ pub(crate) enum UserEvent {
     NewWindow(String),
     /// The background daemon start finished (or failed).
     BaseReady(Result<Base, String>),
+    /// The direct `--plugin` resolver finished, or decided the console has to
+    /// take over (#506).
+    PluginReady {
+        id: String,
+        result: PluginOpen,
+    },
     /// Plugin ids the control channel no longer reports as running.
     InactivePlugins(Vec<String>),
     /// A background tray action finished; `selected` names the radio-group

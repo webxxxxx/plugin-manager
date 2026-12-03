@@ -26,6 +26,7 @@ mod ipc;
 mod native;
 mod page;
 mod paths;
+mod plugin_open;
 mod plugins;
 mod relaunch;
 mod shell;
