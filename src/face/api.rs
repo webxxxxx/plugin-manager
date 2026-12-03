@@ -30,10 +30,13 @@ use super::routes::{self, Endpoint};
 
 mod config;
 mod disk;
+mod dispatch;
 mod installs;
 mod logs;
 mod settings;
 mod upgrade;
+
+use self::dispatch::{console_response, handler_for};
 
 use super::blob;
 use super::console;
@@ -187,23 +190,6 @@ pub(crate) fn route_defs() -> impl Iterator<Item = &'static crate::face::routes:
         .iter()
         .chain(API_JSON_ROUTES)
         .chain(API_QUIET_ROUTES)
-}
-
-fn handler_for(name: &str) -> Option<HandlerKind> {
-    API_CLAIM_HANDLERS
-        .iter()
-        .chain(API_JSON_HANDLERS)
-        .chain(API_QUIET_HANDLERS)
-        .find(|(candidate, _)| *candidate == name)
-        .map(|(_, handler)| *handler)
-}
-
-/// The console page and its tab icon share one embedded-asset table.
-fn console_response(request: &Request) -> Response {
-    match console::find(request.path_only()) {
-        Some(asset) => console::response(asset, http::header(&request.headers, "if-none-match")),
-        None => error_response(404, "not_found", "console asset not found"),
-    }
 }
 
 /// The management API face.
@@ -496,8 +482,7 @@ impl ApiFace {
     fn plugin_manifest(&self, call: &ApiCall<'_>) -> Response {
         let id = call.param("id");
         match crate::manage::manifest_view(&self.config.paths, &id) {
-            Some(view) => Response::json(200, &view)
-                .with_header("Cache-Control", "no-store"),
+            Some(view) => Response::json(200, &view).with_header("Cache-Control", "no-store"),
             None => error_response(
                 404,
                 "not_found",
