@@ -858,3 +858,60 @@ fn install_jobs_route_rejects_bad_input_and_starts_empty() {
     assert_eq!(body["error"]["code"], "insufficient_space");
     assert_eq!(body["error"]["data"]["need"], json!(u64::MAX));
 }
+
+#[test]
+fn orchestration_routes_are_registered_with_the_console_contract() {
+    let face = face();
+    for (method, path) in [
+        ("GET", "/api/v1/flows"),
+        ("GET", "/api/v1/runs"),
+        ("GET", "/api/v1/runs/r-1"),
+    ] {
+        let route = face
+            .route(method, path)
+            .unwrap_or_else(|| panic!("{method} {path} is not routed"));
+        assert_eq!(route.dispatch, Dispatch::Blocking, "{method} {path}");
+        assert_eq!(route.body, BodyPolicy::Empty, "{method} {path}");
+    }
+    let cancel = face
+        .route("POST", "/api/v1/runs/r-1/cancel")
+        .expect("cancel route");
+    assert_eq!(cancel.body, BodyPolicy::Empty);
+    // The trigger carries the input object in the body, so the server buffers
+    // it before the handler sees it.
+    let trigger = face
+        .route("POST", "/api/v1/flows/demo/trigger")
+        .expect("trigger route");
+    assert!(matches!(trigger.body, BodyPolicy::Buffered { .. }));
+}
+
+/// The console hides its 编排 tab when `GET /api/v1/flows` answers 404, so an
+/// http-only build must answer 404 instead of dropping the route (a routing
+/// hole would be a 404 too, but the method miss would be a 405).
+#[cfg(not(feature = "orchestrate"))]
+#[test]
+fn orchestration_routes_answer_404_without_the_feature() {
+    let face = face();
+    for (method, path) in [
+        ("GET", "/api/v1/flows"),
+        ("GET", "/api/v1/runs"),
+        ("GET", "/api/v1/runs/r-1"),
+        ("POST", "/api/v1/runs/r-1/cancel"),
+        ("POST", "/api/v1/flows/demo/trigger"),
+    ] {
+        let route = face
+            .route(method, path)
+            .unwrap_or_else(|| panic!("{method} {path} is not routed"));
+        let exchange = dispatch_blocking_now(
+            &face,
+            &route,
+            request(method, path),
+            face.config.limits.control_timeout,
+        )
+        .unwrap_or_else(|error| panic!("{method} {path}: {error:?}"));
+        let Exchange::Response(response) = exchange else {
+            panic!("{method} {path} must answer with a memory response");
+        };
+        assert_eq!(response.status, 404, "{method} {path}");
+    }
+}

@@ -1,9 +1,9 @@
 //! Handler and console-asset lookup, split out of `api.rs` so that file stays
-//! inside its size budget. The route tables stay next to the macro that builds
-//! them.
+//! inside its size budget. Most route tables sit next to the macro that builds
+//! them; the orchestration rows keep theirs beside their handlers.
 
 use super::{
-    console, error_response, http, HandlerKind, Request, Response, API_CLAIM_HANDLERS,
+    console, error_response, http, orchestrate, HandlerKind, Request, Response, API_CLAIM_HANDLERS,
     API_JSON_HANDLERS, API_QUIET_HANDLERS,
 };
 
@@ -12,6 +12,7 @@ pub(super) fn handler_for(name: &str) -> Option<HandlerKind> {
         .iter()
         .chain(API_JSON_HANDLERS)
         .chain(API_QUIET_HANDLERS)
+        .chain(orchestrate::HANDLERS)
         .find(|(candidate, _)| *candidate == name)
         .map(|(_, handler)| *handler)
 }

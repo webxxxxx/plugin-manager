@@ -203,6 +203,11 @@ impl Daemon {
                 status_response(id, -32005, self.host.set_enabled(&service, false, clock))
             }
             #[cfg(feature = "orchestrate")]
+            control::Command::FlowList => rpc::ok(
+                id,
+                crate::supervise::ops::flow::list(&self.host, &self.engine, clock.now()),
+            ),
+            #[cfg(feature = "orchestrate")]
             control::Command::FlowRuns => rpc::ok(id, json!({ "runs": self.engine.list() })),
             #[cfg(feature = "orchestrate")]
             control::Command::FlowRun { run } => match self.engine.get(&run) {

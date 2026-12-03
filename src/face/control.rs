@@ -119,6 +119,9 @@ pub enum Command {
     /// List the flow runs the engine knows (active plus recent).
     #[cfg(feature = "orchestrate")]
     FlowRuns,
+    /// List the flow definitions the daemon is running (#501).
+    #[cfg(feature = "orchestrate")]
+    FlowList,
     /// One run record by id.
     #[cfg(feature = "orchestrate")]
     FlowRun {
@@ -270,6 +273,8 @@ pub fn parse(request: rpc::Request) -> Result<Call, rpc::Response> {
                 level,
             }
         }
+        #[cfg(feature = "orchestrate")]
+        "flow.list" => Command::FlowList,
         #[cfg(feature = "orchestrate")]
         "flow.runs" => Command::FlowRuns,
         #[cfg(feature = "orchestrate")]

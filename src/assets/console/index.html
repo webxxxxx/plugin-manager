@@ -35,6 +35,9 @@
      sections are separated by hairlines instead of card edges (#441). */
   .app-shell { flex:1 1 auto; display:flex; flex-direction:column; min-height:0; margin-bottom:0; padding:0; overflow:hidden; background:var(--surface); border:1px solid var(--line); border-radius:16px; box-shadow:var(--shadow-card); }
   .app-shell .list-card { flex:1 1 auto; display:flex; flex-direction:column; min-height:0; margin:0; padding:0; border:0; border-radius:0; background:transparent; box-shadow:none; }
+  /* The shell's own display:flex outranks the generic .hidden rule, so the page
+     switch needs its own hidden state. */
+  .app-shell .list-card.hidden { display:none; }
   /* In the desktop window the window itself is the frame, so the page margin
      and the shell's rounded border are dropped: the card's hairline sits on the
      window edge instead of an inset card floating on a coloured page (#476).
@@ -520,6 +523,84 @@
   #tip .tip-key { font-family:var(--mono); color:#9dc2ff; margin-bottom:2px; word-break:break-all; }
   #tip .tip-line { margin-top:3px; }
   #tip .tip-tag { color:#a9b8cf; }
+  /* ---- 编排 page (#501) ------------------------------------------------
+     The tab strip sits above the list so 插件 and 编排 are two pages of one
+     shell. It is hidden until the daemon answers /api/v1/flows: a build
+     without orchestration has no page, and the tab must not be there. */
+  .topbar { flex:none; display:flex; align-items:center; gap:12px; padding:12px 28px 0; }
+  .topbar .segmented { background:#f4f6fb; }
+  .orchestration { flex:1 1 auto; display:flex; flex-direction:column; min-height:0; }
+  .orchestration.hidden { display:none; }
+  .flow-error { flex:none; margin:14px 24px 0; padding:10px 12px; border:1px solid #f0cfcf; border-radius:10px; background:var(--danger-soft); color:#8f2f2f; font-size:12.5px; overflow-wrap:anywhere; }
+  .flow-layout { flex:1 1 auto; display:grid; grid-template-columns:minmax(0,1fr); gap:16px; min-height:0; padding:16px 24px 20px; align-items:start; }
+  .flow-layout.has-drawer { grid-template-columns:minmax(0,1fr) 320px; }
+  .flow-list-card { display:flex; flex-direction:column; min-width:0; margin:0; padding:0; overflow:hidden; }
+  .tablewrap.flows { max-height:calc(100vh - 250px); }
+  /* Five columns share the card with the drawer, so this table gives up the
+     list's 720px floor and tightens its cells instead of scrolling sideways:
+     the row actions must stay reachable while the drawer is open. */
+  .tablewrap.flows table { min-width:0; }
+  .flow-list-card th, .flow-list-card td { padding:12px 10px; }
+  .flow-list-card td:first-child, .flow-list-card th:first-child { padding-left:18px; }
+  .flow-list-card td:last-child, .flow-list-card th:last-child { padding-right:18px; }
+  .flow-id { font-weight:650; font-size:14px; }
+  .flow-desc { color:var(--muted); font-size:12px; margin-top:2px; max-width:42ch; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .flow-cell { min-width:0; }
+  .flow-tags { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
+  .flow-triggers { display:flex; align-items:center; gap:4px; flex-wrap:wrap; }
+  .trig { display:inline-flex; align-items:center; height:22px; padding:0 6px; border:1px solid var(--line); border-radius:7px; font-family:var(--mono); font-size:11px; color:#41506a; background:#fbfcfe; white-space:nowrap; }
+  .flow-run { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
+  .flow-run .muted { font-size:11.5px; }
+  .flow-actions { display:flex; gap:6px; justify-content:flex-end; flex-wrap:wrap; }
+  .flow-actions button { height:30px; padding:0 9px; font-size:11.5px; }
+  .drawer { min-width:0; margin:0; padding:16px 18px; position:sticky; top:16px; max-height:calc(100vh - 140px); overflow:auto; }
+  .drawer.hidden { display:none; }
+  .drawer-head { display:flex; align-items:center; gap:8px; margin-bottom:10px; }
+  .drawer-head strong { font-size:14px; }
+  .drawer-head .muted { margin-left:auto; font-size:11.5px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .run-title { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
+  .run-id { font-family:var(--mono); font-size:13px; font-weight:650; overflow-wrap:anywhere; }
+  .run-meta { display:grid; grid-template-columns:1fr 1fr; gap:6px 12px; margin:12px 0; padding:10px 12px; background:#fafbfe; border:1px solid var(--line-soft); border-radius:10px; }
+  .run-meta dt { color:var(--faint); font-size:11px; }
+  .run-meta dd { margin:2px 0 0; font-size:12px; overflow-wrap:anywhere; }
+  .timeline { position:relative; margin:8px 0 4px; padding-left:18px; }
+  .timeline::before { content:''; position:absolute; left:5px; top:6px; bottom:8px; width:1px; background:var(--line); }
+  .step { position:relative; padding:0 0 14px 12px; }
+  .step:last-child { padding-bottom:4px; }
+  .step .dot { position:absolute; left:-18px; top:5px; width:10px; height:10px; border-radius:50%; background:#9aa8bc; border:2px solid #fff; box-shadow:0 0 0 1px var(--line); }
+  .step.ok .dot { background:var(--ok); }
+  .step.bad .dot { background:var(--danger); }
+  .step.warn .dot { background:#d79b1c; }
+  .step-line { display:flex; align-items:baseline; gap:6px; flex-wrap:nowrap; }
+  .step-line strong { flex:none; font-size:13px; }
+  .step-time { margin-left:auto; color:var(--faint); font-size:11.5px; font-variant-numeric:tabular-nums; }
+  .step-meta { color:var(--muted); font-size:11.5px; margin-top:2px; overflow-wrap:anywhere; }
+  .preview { margin-top:6px; padding:6px 9px; border:1px solid var(--line-soft); border-radius:8px; background:#fafbfe; font-family:var(--mono); font-size:11.5px; color:#41506a; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .preview.bad { background:var(--danger-soft); border-color:#f0cfcf; color:#8f2f2f; white-space:normal; }
+  .loop { margin-top:7px; border:1px dashed #d7dfec; border-radius:9px; padding:6px 10px; background:#fcfdff; }
+  .loop summary { cursor:pointer; color:#3c5a91; font-size:12px; font-weight:600; }
+  .loop-items { width:100%; margin-top:6px; border-collapse:collapse; }
+  .loop-items th, .loop-items td { padding:3px 6px; border:0; font-size:11px; }
+  .notice-row { display:flex; align-items:center; gap:7px; flex-wrap:wrap; margin-top:10px; padding:8px 11px; border-radius:10px; border:1px solid var(--line-soft); background:#fafbfe; font-size:12px; }
+  .notice-row.ok { border-color:#cde9d9; background:var(--ok-soft); }
+  .notice-row.bad { border-color:#f0cfcf; background:var(--danger-soft); }
+  .run-empty { padding:18px 4px; color:var(--muted); font-size:12.5px; }
+  /* Below a laptop width the five-column table and a drawer cannot share one
+     row without the row actions scrolling out of reach; the drawer moves under
+     the list instead of squeezing the table (#501). */
+  @media (max-width:1024px) {
+    .flow-layout.has-drawer { grid-template-columns:minmax(0,1fr); }
+    .drawer { position:static; max-height:none; }
+  }
+  .tag.warn { background:#fff8e6; color:#9a6700; border-color:#ead9a6; }
+  .trigger-fields { display:flex; flex-direction:column; gap:9px; margin:2px 0 0; }
+  .trigger-fields label { display:flex; flex-direction:column; gap:4px; font-size:12px; color:var(--muted); }
+  .trigger-fields label .req { color:var(--danger); }
+  .trigger-fields input[type=text], .trigger-fields input[type=number] { width:100%; }
+  .trigger-fields label.check { flex-direction:row; align-items:center; gap:6px; font-size:12.5px; color:var(--text); }
+  .trigger-json { width:100%; height:180px; font-family:var(--mono); font-size:12px; border:1px solid #dbe2ec; border-radius:8px; padding:10px; background:#fbfcfe; color:var(--text); }
+  .dialog-error { margin:8px 0 0; color:var(--danger); font-size:12.5px; overflow-wrap:anywhere; }
+  .trigger-result { margin-top:10px; padding:9px 11px; border-radius:9px; background:var(--ok-soft); border:1px solid #cde9d9; color:#14663f; font-size:12.5px; overflow-wrap:anywhere; }
   @media (max-width:900px) {
     .wrap { padding:20px 16px; }
     .card { padding:16px 18px; }
@@ -610,6 +691,24 @@
     .tablewrap.catalog td:nth-child(4) { grid-column:1 / -1; }
     .tablewrap.catalog td.catalog-meta { white-space:normal; overflow-wrap:anywhere; }
     td:nth-child(5) .actions { justify-content:flex-start; }
+    .topbar { padding:10px 12px 0; }
+    .orchestration { min-height:0; }
+    .flow-error { margin:12px 14px 0; }
+    .flow-layout, .flow-layout.has-drawer { grid-template-columns:1fr; padding:12px 14px 16px; }
+    .drawer, .drawer.hidden { position:static; max-height:none; }
+    .flow-layout .flow-list-card { background:var(--surface); border:1px solid var(--line); border-radius:var(--radius); box-shadow:var(--shadow-card); }
+    /* The flow table keeps its columns and scrolls sideways on a phone: a card
+       per flow would hide which column a value belongs to, and these five
+       columns stay comparable only side by side (#501). */
+    .tablewrap.flows { overflow-x:auto; padding-bottom:0; max-height:none; }
+    .tablewrap.flows table { display:table; min-width:660px; }
+    .tablewrap.flows thead { display:table-header-group; }
+    .tablewrap.flows tbody { display:table-row-group; }
+    .tablewrap.flows tr { display:table-row; padding:0; background:transparent; border:0; border-radius:0; box-shadow:none; }
+    .tablewrap.flows th, .tablewrap.flows td { display:table-cell; }
+    .tablewrap.flows td:first-child, .tablewrap.flows td:nth-child(2) { grid-column:auto; }
+    .tablewrap.flows td + td::before { content:none; }
+    .flow-actions { justify-content:flex-start; }
     .modal { padding:12px; }
   }
   @media (prefers-reduced-motion: reduce) {
@@ -658,7 +757,14 @@
         </div>
       </div>
 
-    <section class="card list-card">
+      <nav class="topbar" id="topbar" hidden aria-label="页面">
+        <div class="segmented" role="tablist">
+          <button type="button" id="pagePlugins" data-page="plugins" class="active" onclick="setPage('plugins')" role="tab" aria-selected="true">插件 <span class="count" id="pagePluginsCount">0</span></button>
+          <button type="button" id="pageFlows" data-page="flows" onclick="setPage('flows')" role="tab" aria-selected="false">编排 <span class="count" id="pageFlowsCount">0</span></button>
+        </div>
+      </nav>
+
+    <section class="card list-card" id="pluginPage">
       <div class="catalog-bar">
         <div class="list-title">
           <h2>插件</h2>
@@ -720,6 +826,39 @@
       </footer>
       <input type="file" id="file" accept=".spk,.spkb" class="hidden">
       <input type="file" id="trustfile" accept=".pub" class="hidden">
+    </section>
+
+    <section class="orchestration hidden" id="flowPage">
+      <div class="flow-error" id="flowError" hidden></div>
+      <div class="flow-layout" id="flowLayout">
+        <div class="card flow-list-card">
+          <div class="catalog-bar">
+            <div class="list-title">
+              <h2>编排</h2>
+              <span class="count" id="flowCount" hidden>0</span>
+              <span class="list-sum" id="flowSummary"></span>
+            </div>
+            <button type="button" id="flowRefresh" class="catalog-refresh" onclick="refreshFlows()" title="刷新编排" aria-label="刷新编排">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+            </button>
+          </div>
+          <div class="tablewrap flows" id="flowTableWrap">
+            <table>
+              <thead><tr><th scope="col">流</th><th scope="col">状态</th><th scope="col">触发器</th><th scope="col">最近 run</th><th scope="col">操作</th></tr></thead>
+              <tbody id="flowRows"></tbody>
+            </table>
+          </div>
+          <div id="flowEmpty" class="empty hidden">
+            <div class="empty-art" aria-hidden="true">∅</div>
+            <p class="empty-title">还没有编排流</p>
+            <p class="muted">在 services.d 里加一条 flow 定义，reload 之后就会出现在这里。</p>
+          </div>
+        </div>
+        <aside class="card drawer hidden" id="runDrawer" aria-label="run 详情">
+          <div class="drawer-head"><strong>run 详情</strong><span class="muted" id="drawerHint"></span></div>
+          <div id="runDetail"></div>
+        </aside>
+      </div>
     </section>
     </div>
   </div>
@@ -1218,6 +1357,7 @@ function showMain() {
   $('login').classList.add('hidden');
   $('main').classList.remove('hidden');
   load().then(function () {
+    probeOrchestration();
     resumeInstallJob();
     if (!DESKTOP_PENDING_PLUGIN) return;
     const pending = DESKTOP_PENDING_PLUGIN;
@@ -1366,6 +1506,7 @@ function render() {
   renderTabs(plugins);
   if (VIEW === 'available') renderAvailable(plugins);
   else renderInstalled(plugins);
+  renderTopbar();
 }
 
 function renderTabs(plugins) {
@@ -5412,6 +5553,662 @@ function createShortcut(id, name) {
     return;
   }
   window.ipc.postMessage(JSON.stringify({ cmd: 'shortcut', id: id, name: name }));
+}
+
+// ---- 编排 page (#501) ----------------------------------------------------
+// Two pages share the shell: the plugin list and the orchestration table. The
+// 编排 tab is hidden until the daemon answers GET /api/v1/flows — a build
+// without the orchestrate feature keeps the route and answers 404, and a page
+// nobody can use must not be offered. Every value here comes from the control
+// plane (the roster plus the run records); nothing is invented to fill a card.
+let PAGE = 'plugins';
+let FLOW_AVAILABLE = null;
+let FLOW_ROSTER = [];
+let FLOW_RUNS = [];
+let FLOW_LOADED = false;
+let FLOW_LOADING = false;
+let FLOW_ERROR = null;
+let FLOW_TIMER = null;
+let SELECTED_FLOW = null;
+let SELECTED_RUN = null;
+let SELECTED_DETAIL = null;
+const FLOW_POLL_MS = 2000;
+const RUN_TAG = { queued:'warn', running:'on', succeeded:'on', failed:'bad', cancelled:'off' };
+const STEP_DOT = { succeeded:'ok', failed:'bad', running:'warn', pending:'off', skipped:'off', cancelled:'off' };
+const STEP_TAG = { succeeded:'on', failed:'bad', running:'warn', pending:'off', skipped:'off', cancelled:'off' };
+
+function flowEl(tag, className, text) {
+  const el = document.createElement(tag);
+  if (className) el.className = className;
+  if (text !== undefined && text !== null) el.textContent = text;
+  return el;
+}
+
+function flowTag(text, kind) {
+  return flowEl('span', 'tag ' + (kind || 'off'), text);
+}
+
+function flowTime(iso) {
+  if (!iso) return '--';
+  const date = new Date(iso);
+  if (isNaN(date.getTime())) return '--';
+  return date.toLocaleTimeString([], { hour12: false }) + '.' + String(date.getMilliseconds()).padStart(3, '0');
+}
+
+function flowAgo(iso) {
+  if (!iso) return '';
+  const date = new Date(iso);
+  if (isNaN(date.getTime())) return '';
+  const seconds = Math.max(0, Math.round((Date.now() - date.getTime()) / 1000));
+  if (seconds < 5) return '刚刚';
+  if (seconds < 60) return seconds + ' 秒前';
+  if (seconds < 3600) return Math.round(seconds / 60) + ' 分钟前';
+  if (seconds < 86400) return Math.round(seconds / 3600) + ' 小时前';
+  return Math.round(seconds / 86400) + ' 天前';
+}
+
+function flowDuration(run) {
+  if (!run || !run.started_at) return '--';
+  const start = new Date(run.started_at).getTime();
+  const end = run.finished_at ? new Date(run.finished_at).getTime() : Date.now();
+  if (isNaN(start) || isNaN(end) || end < start) return '--';
+  const ms = end - start;
+  return ms < 1000 ? ms + 'ms' : (ms / 1000).toFixed(1) + 's';
+}
+
+function flowById(id) {
+  return (FLOW_ROSTER || []).filter(function (flow) { return flow.id === id; })[0] || null;
+}
+
+function runsForFlow(id) {
+  return (FLOW_RUNS || []).filter(function (run) { return run.flow === id; })
+    .sort(function (left, right) { return String(right.queued_at).localeCompare(String(left.queued_at)); });
+}
+
+function latestRun(id) {
+  return runsForFlow(id)[0] || null;
+}
+
+function triggerLabel(trigger) {
+  if (!trigger) return '--';
+  if (trigger.kind === 'timer') return '定时 · ' + trigger.schedule;
+  if (trigger.kind === 'manual') return '手动' + (trigger.source && trigger.source !== 'manual' ? ' · ' + trigger.source : '');
+  if (trigger.kind === 'capability') return '能力调用' + (trigger.call ? ' #' + trigger.call : '');
+  return String(trigger.kind || '--');
+}
+
+function probeOrchestration() {
+  if (FLOW_AVAILABLE !== null) return Promise.resolve(FLOW_AVAILABLE);
+  return fetch('/api/v1/flows', { credentials: 'same-origin', headers: authHeaders() }).then(function (response) {
+    if (response.status === 404) {
+      FLOW_AVAILABLE = false;
+      renderTopbar();
+      return false;
+    }
+    FLOW_AVAILABLE = true;
+    if (!response.ok) { renderTopbar(); return true; }
+    return response.json().then(function (data) {
+      // The roster is enough to show the tab and its count; the runs load with
+      // the page, so the probe must not mark the page as loaded.
+      FLOW_ROSTER = data.flows || [];
+      renderTopbar();
+      return true;
+    });
+  }).catch(function () {
+    // The console itself is broken when the daemon is unreachable; keeping the
+    // tab lets the page show the load error instead of an empty shell.
+    FLOW_AVAILABLE = true;
+    renderTopbar();
+    return true;
+  });
+}
+
+function renderTopbar() {
+  const bar = $('topbar');
+  if (!bar) return;
+  bar.hidden = FLOW_AVAILABLE !== true;
+  $('pagePluginsCount').textContent = String((LAST_PLUGINS || []).length);
+  $('pageFlowsCount').textContent = String((FLOW_ROSTER || []).length);
+  const flows = PAGE === 'flows';
+  $('pagePlugins').classList.toggle('active', !flows);
+  $('pageFlows').classList.toggle('active', flows);
+  $('pagePlugins').setAttribute('aria-selected', String(!flows));
+  $('pageFlows').setAttribute('aria-selected', String(flows));
+}
+
+function setPage(page) {
+  if (page === 'flows' && FLOW_AVAILABLE !== true) return;
+  PAGE = page;
+  $('pluginPage').classList.toggle('hidden', page !== 'plugins');
+  $('flowPage').classList.toggle('hidden', page !== 'flows');
+  renderTopbar();
+  if (page === 'flows') {
+    startFlowPoll();
+    if (!FLOW_LOADED) refreshFlows();
+    else renderFlows();
+  } else {
+    stopFlowPoll();
+  }
+}
+
+function refreshFlows() {
+  if (FLOW_LOADING) return Promise.resolve();
+  FLOW_LOADING = true;
+  const button = $('flowRefresh');
+  if (button) {
+    button.disabled = true;
+    button.classList.add('busy');
+  }
+  return Promise.all([
+    api('/api/v1/flows'),
+    api('/api/v1/runs')
+  ]).then(function (result) {
+    FLOW_ROSTER = result[0].flows || [];
+    FLOW_RUNS = result[1].runs || [];
+    FLOW_LOADED = true;
+    FLOW_ERROR = null;
+    // A row selected before the first roster landed has no run id yet; the
+    // list that just arrived is the first chance to fill the drawer.
+    if (SELECTED_FLOW && !SELECTED_RUN) {
+      const latest = latestRun(SELECTED_FLOW);
+      if (latest) {
+        SELECTED_RUN = latest.id;
+        SELECTED_DETAIL = latest;
+      }
+    }
+    renderFlows();
+  }).catch(function (error) {
+    if (String(error.message) !== '需要登录') {
+      FLOW_ERROR = error.message;
+      renderFlows();
+    }
+  }).finally(function () {
+    FLOW_LOADING = false;
+    if (button) {
+      button.disabled = false;
+      button.classList.remove('busy');
+    }
+  });
+}
+
+function renderFlows() {
+  if (!$('flowRows')) return;
+  const flows = FLOW_ROSTER || [];
+  $('flowError').hidden = !FLOW_ERROR;
+  $('flowError').textContent = FLOW_ERROR ? '加载编排失败：' + FLOW_ERROR : '';
+  $('flowCount').textContent = String(flows.length);
+  $('flowCount').hidden = flows.length === 0;
+  const running = flows.filter(function (flow) { return flow.state === 'running'; }).length;
+  $('flowSummary').textContent = flows.length === 0 ? '' : running + ' 个运行中';
+  if (SELECTED_FLOW && !flows.some(function (flow) { return flow.id === SELECTED_FLOW; })) {
+    SELECTED_FLOW = null;
+    SELECTED_RUN = null;
+    SELECTED_DETAIL = null;
+  }
+  const rows = $('flowRows');
+  rows.textContent = '';
+  flows.forEach(function (flow) { rows.appendChild(flowRow(flow)); });
+  $('flowEmpty').classList.toggle('hidden', flows.length > 0);
+  $('flowTableWrap').classList.toggle('hidden', flows.length === 0);
+  renderDrawer();
+  renderTopbar();
+}
+
+function flowRow(flow) {
+  const tr = flowEl('tr');
+  if (flow.id === SELECTED_FLOW) tr.classList.add('selected');
+  tr.onclick = function () { selectFlow(flow.id); };
+
+  const name = flowEl('td', 'flow-cell');
+  name.appendChild(flowEl('div', 'flow-id', flow.id));
+  if (flow.desc) name.appendChild(flowEl('div', 'flow-desc', flow.desc));
+
+  const status = flowEl('td');
+  const tags = flowEl('div', 'flow-tags');
+  // Start/stop belongs to the flow row (#485): the composite service keeps its
+  // lifecycle here, and the plugin list never mixes flows in with plugins.
+  const stateTag = flowTag(STATE_TEXT[flow.state] || flow.state, flow.state === 'running' ? 'on' : 'off');
+  const running = flow.state === 'running';
+  stateTag.classList.add('click');
+  stateTag.title = running ? '点击停止' : '点击启动';
+  stateTag.onclick = function (event) {
+    event.stopPropagation();
+    actFlow(flow.id, running ? 'stop' : 'start');
+  };
+  tags.appendChild(stateTag);
+  tags.appendChild(flowTag(flow.enabled ? '已启用' : '已停用', flow.enabled ? 'on' : 'off'));
+  tags.appendChild(flowEl('span', 'tag ' + (flow.entry ? 'on' : 'off'), flow.entry ? '1 入口' : '0 入口'));
+  status.appendChild(tags);
+
+  const triggers = flowEl('td', 'flow-triggers');
+  if ((flow.triggers || []).length) {
+    flow.triggers.forEach(function (entry) {
+      triggers.appendChild(flowEl('span', 'trig', entry.kind + ' · ' + entry.id));
+    });
+  } else {
+    triggers.appendChild(flowEl('span', 'muted', flow.state === 'running' ? '无自动触发器' : '未武装'));
+  }
+
+  const last = flowEl('td');
+  const run = latestRun(flow.id);
+  const line = flowEl('div', 'flow-run');
+  if (run) {
+    line.appendChild(flowTag(run.state, RUN_TAG[run.state] || 'off'));
+    if (run.partial) line.appendChild(flowTag('partial', 'warn'));
+    line.appendChild(flowEl('span', 'muted', flowDuration(run) + ' · ' + flowAgo(run.finished_at || run.queued_at)));
+  } else {
+    line.appendChild(flowEl('span', 'muted', '还没有 run'));
+  }
+  last.appendChild(line);
+
+  const actions = flowEl('td');
+  const box = flowEl('div', 'flow-actions');
+  const trigger = flowEl('button', 'ghost', '手动触发');
+  trigger.type = 'button';
+  trigger.onclick = function (event) { event.stopPropagation(); openTrigger(flow.id); };
+  box.appendChild(trigger);
+  const detail = flowEl('button', 'ghost', 'run 详情');
+  detail.type = 'button';
+  detail.disabled = !run;
+  detail.onclick = function (event) { event.stopPropagation(); selectFlow(flow.id); };
+  box.appendChild(detail);
+  actions.appendChild(box);
+
+  tr.appendChild(name);
+  tr.appendChild(status);
+  tr.appendChild(triggers);
+  tr.appendChild(last);
+  tr.appendChild(actions);
+  return tr;
+}
+
+function actFlow(id, kind) {
+  if (BUSY) return;
+  lock(true);
+  const label = kind === 'start' ? '启动' : '停止';
+  api('/api/v1/services/' + encodeURIComponent(id) + '/' + kind, { method: 'POST' }).then(function () {
+    toast(label + ' ' + id + ' 成功', 'ok');
+  }).catch(function (error) {
+    toast(label + ' ' + id + ' 失败：' + error.message, 'err');
+  }).finally(function () {
+    lock(false);
+    refreshFlows();
+  });
+}
+
+function selectFlow(id) {
+  SELECTED_FLOW = id;
+  const run = latestRun(id);
+  SELECTED_RUN = run ? run.id : null;
+  SELECTED_DETAIL = run;
+  renderFlows();
+  if (SELECTED_RUN) loadRunDetail(SELECTED_RUN);
+}
+
+function loadRunDetail(id) {
+  api('/api/v1/runs/' + encodeURIComponent(id)).then(function (record) {
+    if (SELECTED_RUN !== id) return;
+    SELECTED_DETAIL = record;
+    renderDrawer();
+  }).catch(function (error) {
+    if (String(error.message) !== '需要登录') toast('run 详情加载失败：' + error.message, 'err');
+  });
+}
+
+function renderDrawer() {
+  const drawer = $('runDrawer');
+  if (!drawer) return;
+  const body = $('runDetail');
+  body.textContent = '';
+  const flow = SELECTED_FLOW ? flowById(SELECTED_FLOW) : null;
+  drawer.classList.toggle('hidden', !SELECTED_FLOW);
+  $('flowLayout').classList.toggle('has-drawer', Boolean(SELECTED_FLOW));
+  $('drawerHint').textContent = flow ? flow.id : '';
+  if (!SELECTED_FLOW) return;
+  const run = SELECTED_DETAIL && SELECTED_DETAIL.flow === SELECTED_FLOW ? SELECTED_DETAIL : null;
+  if (!run) {
+    body.appendChild(flowEl('p', 'run-empty', '这个流还没有 run。点「手动触发」排一个。'));
+    return;
+  }
+  body.appendChild(runHead(run));
+  body.appendChild(runMeta(run));
+  if (run.error) body.appendChild(flowEl('div', 'preview bad', run.error.class + '：' + run.error.detail));
+  if ((run.steps || []).length) body.appendChild(runTimeline(run.steps));
+  if (run.notification) body.appendChild(notificationRow(run.notification));
+}
+
+function runHead(run) {
+  const box = flowEl('div', 'run-title');
+  box.appendChild(flowEl('span', 'run-id', run.id));
+  box.appendChild(flowTag(run.state, RUN_TAG[run.state] || 'off'));
+  if (run.partial) box.appendChild(flowTag('partial', 'warn'));
+  if (run.state === 'queued' || run.state === 'running') {
+    const cancel = flowEl('button', 'ghost', '取消');
+    cancel.type = 'button';
+    cancel.style.marginLeft = 'auto';
+    cancel.onclick = function () { cancelRun(run.id); };
+    box.appendChild(cancel);
+  }
+  return box;
+}
+
+function runMeta(run) {
+  const grid = flowEl('dl', 'run-meta');
+  function fact(label, value) {
+    const cell = flowEl('div');
+    cell.appendChild(flowEl('dt', '', label));
+    cell.appendChild(flowEl('dd', '', value));
+    grid.appendChild(cell);
+  }
+  fact('触发器', triggerLabel(run.trigger));
+  fact('排队', flowTime(run.queued_at));
+  fact('开始', flowTime(run.started_at));
+  fact('结束', flowTime(run.finished_at));
+  fact('输入', String(run.input_bytes || 0) + ' B');
+  return grid;
+}
+
+function runTimeline(steps) {
+  const list = flowEl('div', 'timeline');
+  steps.forEach(function (step) { list.appendChild(stepRow(step)); });
+  return list;
+}
+
+function stepRow(step) {
+  const row = flowEl('div', 'step ' + (STEP_DOT[step.state] || 'off'));
+  row.appendChild(flowEl('span', 'dot'));
+  const main = flowEl('div', 'step-main');
+  const line = flowEl('div', 'step-line');
+  line.appendChild(flowEl('strong', '', step.id));
+  line.appendChild(flowTag(step.state, STEP_TAG[step.state] || 'off'));
+  line.appendChild(flowEl('span', 'step-time', step.duration_ms === undefined || step.duration_ms === null ? '--' : step.duration_ms + 'ms'));
+  main.appendChild(line);
+  // The target sits on the meta line: beside the name it ellipsised to
+  // `svc.versi…` inside the 320px drawer, and the target is the one thing a
+  // reader needs whole.
+  const meta = [step.target];
+  meta.push('attempts ' + (step.attempts || 0));
+  if (step.output_bytes !== undefined) meta.push('输出 ' + step.output_bytes + ' B');
+  if (step.class) meta.push('类别 ' + step.class);
+  if (step.skip_reason) meta.push('跳过：' + step.skip_reason);
+  main.appendChild(flowEl('div', 'step-meta', meta.join(' · ')));
+  if (step.output_preview) {
+    main.appendChild(flowEl('div', 'preview' + (step.state === 'failed' ? ' bad' : ''), step.output_preview));
+  }
+  if (step.loop) main.appendChild(loopBlock(step.loop));
+  row.appendChild(main);
+  return row;
+}
+
+function loopBlock(record) {
+  const details = flowEl('details', 'loop');
+  const summary = flowEl('summary', '', '逐项 · ' + record.total + ' 项 / 过滤 ' + record.filtered + ' / 成功 ' + record.succeeded + ' / 失败 ' + record.failed);
+  details.appendChild(summary);
+  const table = flowEl('table', 'loop-items');
+  const head = flowEl('thead');
+  const headRow = flowEl('tr');
+  ['#', '类别'].forEach(function (label) { headRow.appendChild(flowEl('th', '', label)); });
+  head.appendChild(headRow);
+  table.appendChild(head);
+  const body = flowEl('tbody');
+  (record.failures || []).forEach(function (failure) {
+    const tr = flowEl('tr');
+    tr.appendChild(flowEl('td', '', String(failure.index)));
+    tr.appendChild(flowEl('td', '', failure.class));
+    body.appendChild(tr);
+  });
+  table.appendChild(body);
+  details.appendChild(table);
+  return details;
+}
+
+function notificationRow(notification) {
+  const kind = notification.state === 'succeeded' ? 'ok' : notification.state === 'failed' ? 'bad' : 'warn';
+  const row = flowEl('div', 'notice-row ' + kind);
+  row.appendChild(flowEl('strong', '', '通知 ' + (notification.target || '--')));
+  row.appendChild(flowTag(notification.state, kind));
+  const bits = [];
+  if (notification.attempts) bits.push(notification.attempts + ' 次');
+  if (notification.class) bits.push(notification.class);
+  if (notification.rejection) bits.push(notification.rejection);
+  if (notification.detail) bits.push(notification.detail);
+  if (bits.length) row.appendChild(flowEl('span', 'muted', bits.join(' · ')));
+  return row;
+}
+
+async function flowPost(path, body) {
+  const options = {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: authHeaders()
+  };
+  // Only the trigger carries a body; `/cancel` is a bodyless POST, and the
+  // route refuses a declared body it does not read.
+  if (body !== undefined) {
+    options.headers = authHeaders({ 'Content-Type': 'application/json' });
+    options.body = JSON.stringify(body);
+  }
+  const response = await fetch(path, options);
+  if (response.status === 401) {
+    showLogin();
+    throw new Error('需要登录');
+  }
+  if (!response.ok) {
+    const refusal = await refusalOf(response);
+    refusal.status = response.status;
+    throw refusal;
+  }
+  return response.json();
+}
+
+function cancelRun(id) {
+  flowPost('/api/v1/runs/' + encodeURIComponent(id) + '/cancel').then(function () {
+    toast('已请求取消 ' + id, 'ok');
+    refreshFlows().then(function () { loadRunDetail(id); });
+  }).catch(function (error) {
+    if (String(error.message) === '需要登录') return;
+    toast('取消失败：' + error.message, 'err');
+    refreshFlows();
+  });
+}
+
+function triggerControl(field, required, name) {
+  const type = field.type;
+  if (Array.isArray(field.enum) && field.enum.length) {
+    // A declared enum is a choice, and the value must keep its JSON type:
+    // the option carries the index, not the stringified value.
+    const options = field.enum.slice();
+    const select = flowEl('select');
+    const blank = flowEl('option', '', '（不设置）');
+    blank.value = '';
+    select.appendChild(blank);
+    options.forEach(function (value, index) {
+      const option = flowEl('option', '', String(value));
+      option.value = String(index);
+      select.appendChild(option);
+    });
+    return {
+      node: select,
+      read: function () { return select.value === '' ? undefined : options[Number(select.value)]; }
+    };
+  }
+  if (type === 'object' || type === 'array') {
+    const area = flowEl('textarea', 'trigger-json');
+    area.value = type === 'array' ? '[]' : '{}';
+    area.spellcheck = false;
+    return {
+      node: area,
+      read: function () {
+        let parsed;
+        try {
+          parsed = JSON.parse(area.value);
+        } catch (_) {
+          throw new Error(name + ' 不是合法 JSON');
+        }
+        if (type === 'array' ? !Array.isArray(parsed) : (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))) {
+          throw new Error(name + ' 需要一个 ' + (type === 'array' ? 'JSON 数组' : 'JSON 对象'));
+        }
+        return parsed;
+      }
+    };
+  }
+  if (type === 'boolean') {
+    const input = flowEl('input');
+    input.type = 'checkbox';
+    return {
+      node: input,
+      read: function () { return input.checked ? true : (required ? false : undefined); }
+    };
+  }
+  if (type === 'number' || type === 'integer') {
+    const input = flowEl('input');
+    input.type = 'number';
+    if (type === 'integer') input.step = '1';
+    return {
+      node: input,
+      read: function () {
+        const text = input.value.trim();
+        if (!text) return undefined;
+        const value = Number(text);
+        if (!isFinite(value) || (type === 'integer' && !Number.isInteger(value))) throw new Error('需要一个' + (type === 'integer' ? '整数' : '数字'));
+        return value;
+      }
+    };
+  }
+  const input = flowEl('input');
+  input.type = 'text';
+  return {
+    node: input,
+    read: function () {
+      const text = input.value;
+      return text.trim() ? text : undefined;
+    }
+  };
+}
+
+// The trigger form follows the entry's inputSchema: object properties become
+// typed fields, anything else (a 0-entry flow, or a capability without a
+// schema) is one JSON box. Nothing is prefilled with sample data.
+function triggerFields(schema) {
+  const node = flowEl('div', 'trigger-fields');
+  const properties = schema && schema.properties && typeof schema.properties === 'object' ? schema.properties : null;
+  const required = schema && Array.isArray(schema.required) ? schema.required : [];
+  if (!properties || Object.keys(properties).length === 0) {
+    const label = flowEl('label', '', '输入（JSON 对象）');
+    const area = flowEl('textarea', 'trigger-json');
+    area.value = '{}';
+    area.spellcheck = false;
+    label.appendChild(area);
+    node.appendChild(label);
+    return {
+      node: node,
+      read: function () {
+        let parsed;
+        try {
+          parsed = JSON.parse(area.value);
+        } catch (_) {
+          throw new Error('输入不是合法 JSON');
+        }
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('输入必须是一个 JSON 对象');
+        return parsed;
+      }
+    };
+  }
+  const readers = [];
+  Object.keys(properties).forEach(function (name) {
+    const field = properties[name] || {};
+    const isRequired = required.indexOf(name) >= 0;
+    const label = flowEl('label');
+    label.appendChild(flowEl('span', '', name + (isRequired ? ' *' : '')));
+    const control = triggerControl(field, isRequired, name);
+    label.appendChild(control.node);
+    readers.push({ name: name, required: isRequired, control: control });
+    node.appendChild(label);
+  });
+  return {
+    node: node,
+    read: function () {
+      const input = {};
+      readers.forEach(function (reader) {
+        const value = reader.control.read();
+        if (value === undefined) {
+          if (reader.required) throw new Error(reader.name + ' 是必填项');
+          return;
+        }
+        input[reader.name] = value;
+      });
+      return input;
+    }
+  };
+}
+
+function openTrigger(flowId) {
+  const flow = flowById(flowId);
+  if (!flow) return;
+  const dialog = openDialog({
+    className: 'trigger-dialog',
+    title: '手动触发 · ' + flowId,
+    hint: flow.entry ? '字段来自能力入口的 inputSchema；确认后异步排队，进度看列表和详情。' : '这个流没有能力入口，输入是一段自由 JSON。'
+  });
+  const fields = triggerFields(flow.entry ? flow.entry.inputSchema : null);
+  dialog.body.appendChild(fields.node);
+  const errorBox = flowEl('p', 'dialog-error');
+  errorBox.hidden = true;
+  dialog.body.appendChild(errorBox);
+  const result = flowEl('div', 'trigger-result');
+  result.hidden = true;
+  dialog.body.appendChild(result);
+  const cancel = button('取消', 'ghost', function () { dialog.close(); });
+  const submit = button('触发', '', null);
+  submit.onclick = function () {
+    errorBox.hidden = true;
+    let input;
+    try {
+      input = fields.read();
+    } catch (error) {
+      errorBox.textContent = error.message;
+      errorBox.hidden = false;
+      return;
+    }
+    submit.disabled = true;
+    cancel.disabled = true;
+    flowPost('/api/v1/flows/' + encodeURIComponent(flow.id) + '/trigger', { input: input }).then(function (reply) {
+      result.hidden = false;
+      result.textContent = '已排队 ' + reply.run_id + '（' + reply.state + '）';
+      submit.hidden = true;
+      cancel.disabled = false;
+      toast('已排队 ' + reply.run_id, 'ok');
+      SELECTED_FLOW = flow.id;
+      SELECTED_RUN = reply.run_id;
+      SELECTED_DETAIL = null;
+      return refreshFlows().then(function () { loadRunDetail(reply.run_id); });
+    }).catch(function (error) {
+      if (String(error.message) === '需要登录') return;
+      errorBox.hidden = false;
+      errorBox.textContent = error && error.status === 409 ? '队列已满：' + error.message : '触发失败：' + error.message;
+      submit.disabled = false;
+      cancel.disabled = false;
+    });
+  };
+  dialog.actions.appendChild(cancel);
+  dialog.actions.appendChild(submit);
+}
+
+function startFlowPoll() {
+  if (FLOW_TIMER) return;
+  FLOW_TIMER = setInterval(pollFlows, FLOW_POLL_MS);
+}
+
+function stopFlowPoll() {
+  if (!FLOW_TIMER) return;
+  clearInterval(FLOW_TIMER);
+  FLOW_TIMER = null;
+}
+
+function pollFlows() {
+  if (document.hidden || FLOW_LOADING || PAGE !== 'flows') return;
+  refreshFlows();
+  if (SELECTED_RUN) loadRunDetail(SELECTED_RUN);
 }
 
 // Enter in the password field logs in, the same way the button does: on a

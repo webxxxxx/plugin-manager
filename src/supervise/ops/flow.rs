@@ -117,6 +117,48 @@ pub(crate) fn trigger(
     }
 }
 
+/// The orchestration roster (#501): every composite service with the facts the
+/// console's 编排 page lists. The rows come from the registry and the armed
+/// triggers from the engine, so the page shows what the daemon is running
+/// instead of re-reading `services.d` from another process.
+pub(crate) fn list(host: &Supervisor, engine: &Engine, now: Now) -> Value {
+    let mut flows = Vec::new();
+    for service in host.registry.managed_values() {
+        let Some(reference) = service.impl_ref.as_ref() else {
+            continue;
+        };
+        if reference.tag != COMPOSITE_TAG {
+            continue;
+        }
+        let triggers = engine.trigger_views(&service.id, now).unwrap_or_default();
+        let next_at = triggers.iter().filter_map(|trigger| trigger.next_at).min();
+        // A flow has at most one capability: its entrance. Zero entries means
+        // the flow is only started by a trigger or by hand.
+        let entry = service.contract.surface().first().map(|capability| {
+            serde_json::json!({
+                "name": capability.name.as_str(),
+                "inputSchema": capability.input_schema,
+            })
+        });
+        flows.push((
+            service.id.clone(),
+            serde_json::json!({
+                "id": service.id,
+                "desc": service.desc,
+                "state": service.state.as_str(),
+                "enabled": service.enabled,
+                "entry": entry,
+                "next_at": next_at,
+                "triggers": triggers,
+            }),
+        ));
+    }
+    flows.sort_by(|left, right| left.0.cmp(&right.0));
+    serde_json::json!({
+        "flows": flows.into_iter().map(|(_, row)| row).collect::<Vec<_>>(),
+    })
+}
+
 /// Project the armed triggers into one status value. A stopped flow carries no
 /// triggers and no next_at.
 pub(crate) fn overlay(engine: &Engine, status: &mut Status, now: Now) {
