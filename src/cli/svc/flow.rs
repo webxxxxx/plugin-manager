@@ -5,7 +5,8 @@
 
 use serde_json::{json, Value};
 
-use crate::cli::client::{self, EXIT_DAEMON_UNREACHABLE, EXIT_OK, EXIT_SERVICE_ERROR};
+use crate::cli::client::{self, EXIT_OK, EXIT_SERVICE_ERROR};
+use crate::orchestrate::model::run::Trigger;
 use crate::platform::config::Config;
 use crate::wire::control::channel;
 
@@ -53,98 +54,78 @@ fn input_arg(value: &str) -> Result<Value, ()> {
 }
 
 pub(super) fn run(config: &Config, flow: &str, input: Value) -> i32 {
-    let request = serde_json::json!({ "flow": flow, "input": input });
-    match channel::request(config.paths.control_dir(), "flow.trigger", request) {
-        Ok(response) => {
-            if let Some(error) = response.error {
-                client::report_error("svc flow", &error);
-                return EXIT_SERVICE_ERROR;
-            }
-            let result = response.result.unwrap_or(Value::Null);
-            let run = result.get("run_id").and_then(Value::as_str).unwrap_or("?");
-            let state = result.get("state").and_then(Value::as_str).unwrap_or("?");
-            println!("{run} {state}");
-            EXIT_OK
-        }
-        Err(error) => {
-            eprintln!("svc: svcd unreachable: {}", error);
-            explain_unreachable(config);
-            EXIT_DAEMON_UNREACHABLE
-        }
-    }
+    let params = serde_json::json!({ "flow": flow, "input": input });
+    let result = match request(config, "flow.trigger", params) {
+        Ok(result) => result,
+        Err(code) => return code,
+    };
+    let run = result.get("run_id").and_then(Value::as_str).unwrap_or("?");
+    let state = result.get("state").and_then(Value::as_str).unwrap_or("?");
+    println!("{run} {state}");
+    EXIT_OK
 }
 
 pub(super) fn list(config: &Config) -> i32 {
-    match channel::request(
-        config.paths.control_dir(),
-        "flow.runs",
-        serde_json::json!({}),
-    ) {
-        Ok(response) => {
-            if let Some(error) = response.error {
-                client::report_error("svc flow", &error);
-                return EXIT_SERVICE_ERROR;
-            }
-            let runs = response
-                .result
-                .and_then(|result| result.get("runs").cloned())
-                .unwrap_or(Value::Null);
-            let Some(runs) = runs.as_array() else {
-                eprintln!("svc flow: the daemon returned no run list");
-                return EXIT_SERVICE_ERROR;
-            };
-            if runs.is_empty() {
-                println!("no flow runs");
-                return EXIT_OK;
-            }
-            println!("RUN\tFLOW\tSTATE\tTRIGGER\tQUEUED");
-            for run in runs {
-                println!(
-                    "{}\t{}\t{}\t{}\t{}",
-                    text(run, "id"),
-                    text(run, "flow"),
-                    text(run, "state"),
-                    trigger(run),
-                    text(run, "queued_at")
-                );
-            }
-            EXIT_OK
-        }
-        Err(error) => {
-            eprintln!("svc: svcd unreachable: {}", error);
-            explain_unreachable(config);
-            EXIT_DAEMON_UNREACHABLE
-        }
+    let result = match request(config, "flow.runs", serde_json::json!({})) {
+        Ok(result) => result,
+        Err(code) => return code,
+    };
+    let Some(runs) = result.get("runs").and_then(Value::as_array) else {
+        eprintln!("svc flow: the daemon returned no run list");
+        return EXIT_SERVICE_ERROR;
+    };
+    if runs.is_empty() {
+        println!("no flow runs");
+        return EXIT_OK;
     }
+    println!("RUN\tFLOW\tSTATE\tTRIGGER\tQUEUED");
+    for run in runs {
+        println!(
+            "{}\t{}\t{}\t{}\t{}",
+            text(run, "id"),
+            text(run, "flow"),
+            text(run, "state"),
+            trigger(run),
+            text(run, "queued_at")
+        );
+    }
+    EXIT_OK
+}
+
+/// One flow request. Transport errors, daemon errors and a missing result all
+/// turn into the shared exit codes here so each verb only renders its payload.
+fn request(config: &Config, method: &str, params: Value) -> Result<Value, i32> {
+    let response =
+        channel::request(config.paths.control_dir(), method, params).map_err(|error| {
+            explain_unreachable(config);
+            client::unreachable(&error, "svc")
+        })?;
+    if let Some(error) = response.error {
+        client::report_error("svc flow", &error);
+        return Err(EXIT_SERVICE_ERROR);
+    }
+    Ok(response.result.unwrap_or(Value::Null))
 }
 
 fn text<'a>(run: &'a Value, key: &'a str) -> &'a str {
     run.get(key).and_then(Value::as_str).unwrap_or("-")
 }
 
+/// Render the run record's trigger through the model enum instead of
+/// re-deriving its kind strings from raw JSON.
 fn trigger(run: &Value) -> String {
-    let Some(trigger) = run.get("trigger") else {
+    let Some(value) = run.get("trigger") else {
         return "-".into();
     };
-    let kind = trigger.get("kind").and_then(Value::as_str).unwrap_or("-");
-    match kind {
-        "timer" => format!(
-            "timer:{}",
-            trigger
-                .get("schedule")
-                .and_then(Value::as_str)
-                .unwrap_or("?")
-        ),
-        "capability" => trigger
-            .get("call")
-            .and_then(Value::as_u64)
+    let Ok(trigger) = serde_json::from_value::<Trigger>(value.clone()) else {
+        return "-".into();
+    };
+    match trigger {
+        Trigger::Timer { schedule } => format!("timer:{schedule}"),
+        Trigger::Manual { source } => format!("manual:{source}"),
+        Trigger::Capability { call } => call
             .map(|call| format!("capability:{call}"))
             .unwrap_or_else(|| "capability".into()),
-        "manual" => format!(
-            "manual:{}",
-            trigger.get("source").and_then(Value::as_str).unwrap_or("?")
-        ),
-        _ => kind.into(),
     }
 }
 

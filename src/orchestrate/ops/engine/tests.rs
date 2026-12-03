@@ -600,19 +600,43 @@ fn different_triggers_do_not_skip_each_other() {
 fn a_reload_rearms_to_the_new_plan_without_firing_at_the_old_deadline() {
     let mut harness = Harness::new(settings());
     harness.fake = Fake::default().with_target("a.get", Effect::Read, true);
-    let flow = timer_flow(json!([{"id": "t", "kind": "interval", "every_secs": 60}]));
-    harness.arm("f", flow.clone());
+    harness.arm(
+        "f",
+        timer_flow(json!([{"id": "t", "kind": "interval", "every_secs": 60}])),
+    );
     harness.advance(30);
-    harness.arm("f", flow);
+    let changed = timer_flow(json!([{"id": "t", "kind": "interval", "every_secs": 120}]));
+    harness.arm("f", changed.clone());
+    assert_eq!(harness.engine.armed_binding("f"), Some(&changed));
     harness.advance(30);
     harness.tick();
     assert!(
         harness.engine.list().is_empty(),
-        "first plan deadline is gone"
+        "the old plan's deadline is gone"
     );
-    harness.advance(60);
+    harness.advance(90);
     harness.tick();
-    assert_eq!(harness.engine.list().len(), 1);
+    assert_eq!(harness.engine.list().len(), 1, "the new deadline fires");
+}
+
+#[test]
+fn next_trigger_wait_reports_the_nearest_deadline() {
+    let mut harness = Harness::new(settings());
+    harness.arm(
+        "a",
+        timer_flow(json!([{"id": "fast", "kind": "interval", "every_secs": 60}])),
+    );
+    harness.arm(
+        "b",
+        timer_flow(json!([{"id": "slow", "kind": "interval", "every_secs": 300}])),
+    );
+    assert_eq!(harness.engine.next_trigger_wait(harness.now), Some(60_000));
+    harness.advance(30);
+    assert_eq!(harness.engine.next_trigger_wait(harness.now), Some(30_000));
+    harness.engine.disarm("a", &harness.clock);
+    assert_eq!(harness.engine.next_trigger_wait(harness.now), Some(270_000));
+    harness.engine.disarm("b", &harness.clock);
+    assert_eq!(harness.engine.next_trigger_wait(harness.now), None);
 }
 
 #[test]
