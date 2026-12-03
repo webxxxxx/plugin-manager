@@ -16,7 +16,7 @@
 | 能力 | 做什么 | 入口 |
 | --- | --- | --- |
 | 监督 | 启停、崩溃重启与退避、开机自启、daemon 重启后接管、依赖先启动 | `svc start/stop/enable/disable/status` |
-| 编排（骨架） | 同一份 `services.d/<id>.json` 里用 `flow` 代替 `exec`：步骤图、`needs` 依赖、输入输出映射与 0/1 能力入口，加载期两阶段校验；执行器/触发器/通知在 #498–#500 | `services.d/*.json` |
+| 编排 | 同一份 `services.d/<id>.json` 里用 `flow` 代替 `exec`：步骤图、`needs` 依赖、输入输出映射与 0/1 能力入口；加载期两阶段校验，执行器在 daemon 事件循环里调度（串行/并行、join、when、loop、契约重试、run 记录）；触发器/通知/控制台在 #499–#501 | `services.d/*.json`、`flow.runs`/`flow.run`/`flow.cancel`、`svcd.flow_*` |
 | 包管理 | 签名 `.spk` 的安装、校验、导出、卸载；信任根管理；包内配置与 hooks | `plugin install/verify/export/uninstall`、`svc trust` |
 | 控制面 | JSON HTTP API、内嵌网页控制台、MCP（Streamable HTTP + stdio）、命令行 | `http://127.0.0.1:8787`、`/mcp`、`mcp` |
 | 插件 UI | `/plugin-ui/{id}/{token}/` 托管插件的静态页面，并把 SSE / WebSocket 桥到插件进程 | 控制台「打开」按钮 |
@@ -47,6 +47,8 @@ node tools/check.mjs features                                       # 一次编�
 ```
 
 构建产物里的特性用 `tools/check_features.py --expect gui|no-gui|orchestrate|no-orchestrate` 断言，入口标记由单元测试钉住。
+
+编排的执行器跟着 daemon 的事件循环跑（不另起线程）：一条流被能力调用或触发器入队后，按 DAG 发步骤、按契约重试，结束写一条 run 记录（`<data>/flow-runs/<run-id>.json`）和一行 `flows.log`。管理面用 `flow.runs`（列表）、`flow.run`（单条）、`flow.cancel`（取消）；MCP 里对应 `svcd.flow_runs` / `svcd.flow_run` / `svcd.flow_cancel`。并发、队列与保留策略见上面的编排配置表。
 
 ## 快速开始
 
@@ -346,6 +348,18 @@ cpu_budget_percent = 90             # 软闸 + cgroup / Job Object 硬限
 | 键 | 默认 | 干什么 | 改完怎么生效 |
 | --- | --- | --- | --- |
 | `rescan_interval_ms` | 5000 毫秒（0 = 不周期重扫） | 监督循环比对 services.d 指纹并收敛的周期；`svc reload` 仍可手动触发。 | 重启 daemon |
+
+#### 编排
+
+| 键 | 默认 | 干什么 | 改完怎么生效 |
+| --- | --- | --- | --- |
+| `flow_max_runs` | 4（1..64） | 所有流同时运行的 run 总数硬顶；每流上限之外再受它约束。 | 重启 daemon |
+| `flow_queue` | 64（1..1024） | 排队等并发名额的 run 数；满了能力调用返回 busy，定时触发丢弃。 | 重启 daemon |
+| `flow_runs_per_flow` | 1（1..16） | 同一条流默认允许几个 run 同时跑；流里的 `flow.limits.max_runs` 可覆盖。 | 重启 daemon |
+| `flow_parallel_steps` | 8（1..64） | 一个 run 里同时发出去的步骤调用数；流里的 `flow.limits.max_parallel_steps` 可覆盖。 | 重启 daemon |
+| `flow_runs_store` | file（db 未实现） | run 记录的落盘方式。v1 只实现 file：`<data>/flow-runs/<run-id>.json`。 | 重启 daemon |
+| `flow_runs_max` | 1000（1..10000） | 磁盘上最多保留多少个已结束的 run 文件；启动与每小时按最旧删除。 | 重启 daemon |
+| `flow_runs_keep_days` | 7（1..365） | 已结束的 run 文件最多保留几天；queued/running 不删。 | 重启 daemon |
 
 #### 安全
 

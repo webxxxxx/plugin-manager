@@ -37,8 +37,7 @@ impl ApiFace {
             .lock()
             .ok()
             .map(|state| state.status().bind.to_string());
-        let keys: Vec<Value> = crate::platform::config_doc::CONF_KEYS
-            .iter()
+        let keys: Vec<Value> = crate::platform::config_doc::conf_keys()
             .map(|entry| {
                 let env = self.config.env.get(entry.key).cloned();
                 let source = if env.is_some() {
@@ -102,9 +101,8 @@ impl ApiFace {
         let mut unset = Vec::new();
         let mut saved = BTreeSet::new();
         for (key, value) in values {
-            let Some(entry) = crate::platform::config_doc::CONF_KEYS
-                .iter()
-                .find(|entry| entry.key == key)
+            let Some(entry) =
+                crate::platform::config_doc::conf_keys().find(|entry| entry.key == key)
             else {
                 return error_response(400, "bad_request", &format!("unknown key: {}", key));
             };
@@ -346,6 +344,16 @@ pub(super) fn effective(
         // shows the name the document uses.
         "log_level" => json!(limits.log_level.as_str().trim().to_ascii_lowercase()),
         "rescan_interval_ms" => json!(settings.rescan_interval_ms()),
+        "flow_max_runs" => json!(settings.flow().max_runs),
+        "flow_queue" => json!(settings.flow().queue),
+        "flow_runs_per_flow" => json!(settings.flow().runs_per_flow),
+        "flow_parallel_steps" => json!(settings.flow().parallel_steps),
+        "flow_runs_store" => json!(match settings.flow().store {
+            crate::platform::settings::FlowStore::File => "file",
+            crate::platform::settings::FlowStore::Db => "db",
+        }),
+        "flow_runs_max" => json!(settings.flow().runs_max),
+        "flow_runs_keep_days" => json!(settings.flow().runs_keep_days),
         "temp_retention_secs" => json!(settings.temp_retention().as_secs()),
         "temp_cleanup_interval_secs" => json!(settings.temp_cleanup_interval().as_secs()),
         "bind" => json!(bind),

@@ -3,9 +3,11 @@
 pub mod expr;
 pub mod fanin;
 pub mod flow;
+pub mod run;
 pub mod step;
 
 pub use expr::Expr;
 pub use fanin::Join;
 pub use flow::{Entry, Flow, Limits};
+pub use run::{RunRecord, RunState};
 pub use step::{Loop, Step, Target};

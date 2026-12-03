@@ -388,6 +388,18 @@ _Avoid_: 迭代器、foreach 节点、批处理
 用一条流实现的服务。对监督、注册表与各个对外面来说，它与普通服务没有区别，因此可以被再次组合。
 _Avoid_: 复合插件（会被误读成一种新的 `kind`）
 
+**运行（Run）**:
+一条流的一次执行，身份是 `r-<boot_ms>-<pid>-<seq>`；状态 queued → running → succeeded/failed/cancelled，`partial` 是记录标志而不是终态。
+_Avoid_: 任务、job、实例
+
+**运行记录（Run record）**:
+一次 run 的落盘形状（schema 1，`<data>/flow-runs/<run-id>.json`）：trigger、时间、步骤状态与输出预览（前 8 KiB）、错误与通知槽。内存 ring 只是最近记录的缓存。
+_Avoid_: 日志（`flows.log` 是审计线）、checkpoint
+
+**运行预算（Run budget）**:
+一次 run 允许消耗的步骤调用数（1024）与输出字节数（8 MiB）；与定义期的静态上限、循环的 `loop.max` 是三层。
+_Avoid_: 限流、配额
+
 **触发器（Trigger）**:
 让一条流在某个时刻或某个事件上运行的规则（定时、事件、手动）。
 _Avoid_: 定时任务、cron、调度

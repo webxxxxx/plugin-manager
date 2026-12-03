@@ -169,25 +169,20 @@ impl Daemon {
         // worker can name the request in their log lines (#348).
         invocation.trace = Some(call.to_string());
 
-        let builtin_done = projected_done(
-            reply.clone(),
-            id.clone(),
-            call,
-            mcp_tools::project_builtin_outcome,
-        );
-        let slot_done = projected_done(
-            reply.clone(),
-            id.clone(),
-            call,
-            mcp_tools::project_slot_outcome,
-        );
+        // The carrier is known before the call, so one sink can carry its
+        // projection; the slot path also keeps the caller's progress channel.
+        let project = if service.impl_ref.is_some() {
+            mcp_tools::project_builtin_outcome
+        } else {
+            mcp_tools::project_slot_outcome
+        };
+        let done = projected_done(reply.clone(), id.clone(), call, project);
         match invoke::call(
             &mut self.host,
             &service,
             invocation,
-            &reply,
-            builtin_done,
-            slot_done,
+            Some(reply.clone()),
+            done,
         ) {
             Outcome::Started => {}
             Outcome::NoRuntime => send(

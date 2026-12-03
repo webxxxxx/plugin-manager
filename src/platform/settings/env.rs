@@ -23,6 +23,13 @@ pub(crate) const ENV_KEYS: &[&str] = &[
     "temp_retention_secs",
     "temp_cleanup_interval_secs",
     "rescan_interval_ms",
+    "flow_max_runs",
+    "flow_queue",
+    "flow_runs_per_flow",
+    "flow_parallel_steps",
+    "flow_runs_store",
+    "flow_runs_max",
+    "flow_runs_keep_days",
     // Removed from behavior (ADR-0005 amendment); kept so an existing
     // environment cannot turn an unknown key into a startup error.
     "boot_scan_wait_ms",

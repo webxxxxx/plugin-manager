@@ -28,6 +28,8 @@ pub use shutdown::{shutdown, shutdown_quiet};
 mod assembly;
 mod bootstrap;
 mod driver;
+#[cfg(feature = "orchestrate")]
+mod flow;
 mod plugins;
 mod shutdown;
 mod tools;
@@ -89,6 +91,9 @@ struct Daemon {
     /// surface publishes to it (#326).
     #[cfg(feature = "http")]
     pub(crate) bus: Arc<EventBus>,
+    /// The flow executor (#498): queue, per-flow caps, run records.
+    #[cfg(feature = "orchestrate")]
+    pub(crate) engine: crate::orchestrate::ops::engine::Engine,
 }
 
 impl Daemon {
@@ -112,6 +117,7 @@ impl Daemon {
                 paths
             },
         ));
+        let boot_ms = crate::platform::clock::Clock::boot().epoch_ms();
         Self::new_with_raw(
             registry,
             rx,
@@ -119,6 +125,7 @@ impl Daemon {
             crate::wire::contract::rawhub::RawHub::new(config.limits.clone()),
             config,
             Arc::new(EventBus::new()),
+            boot_ms,
         )
     }
 
@@ -129,7 +136,10 @@ impl Daemon {
         raw_hub: Arc<crate::wire::contract::rawhub::RawHub>,
         config: Arc<Config>,
         bus: Arc<EventBus>,
+        boot_ms: u64,
     ) -> Self {
+        #[cfg(not(feature = "orchestrate"))]
+        let _ = boot_ms;
         #[cfg(not(feature = "http"))]
         let _ = &bus;
         let notifier: Notifier = {
@@ -144,7 +154,17 @@ impl Daemon {
                 }
             })
         };
+        #[cfg(feature = "orchestrate")]
+        let engine = crate::orchestrate::ops::engine::Engine::new(&config, boot_ms);
+        #[cfg(feature = "orchestrate")]
+        let mut host = Supervisor::new(config.clone(), registry, raw_hub, notifier);
+        #[cfg(not(feature = "orchestrate"))]
         let host = Supervisor::new(config.clone(), registry, raw_hub, notifier);
+        #[cfg(feature = "orchestrate")]
+        host.register_launcher(
+            crate::kernel::registry::COMPOSITE_TAG,
+            engine.handle().launcher(),
+        );
         Daemon {
             config,
             host,
@@ -155,6 +175,8 @@ impl Daemon {
             catalog: crate::face::catalog::Catalog::new(),
             #[cfg(feature = "http")]
             bus,
+            #[cfg(feature = "orchestrate")]
+            engine,
         }
     }
 

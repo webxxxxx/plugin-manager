@@ -116,6 +116,19 @@ pub enum Command {
     /// Restart the daemon itself (user mode) or answer how to restart it.
     RestartDaemon,
     ToolCall(ToolCall),
+    /// List the flow runs the engine knows (active plus recent).
+    #[cfg(feature = "orchestrate")]
+    FlowRuns,
+    /// One run record by id.
+    #[cfg(feature = "orchestrate")]
+    FlowRun {
+        run: String,
+    },
+    /// Cancel a queued or running run.
+    #[cfg(feature = "orchestrate")]
+    FlowCancel {
+        run: String,
+    },
 }
 
 /// A parsed plugin.install / plugin.install_staged request.
@@ -251,6 +264,16 @@ pub fn parse(request: rpc::Request) -> Result<Call, rpc::Response> {
                 level,
             }
         }
+        #[cfg(feature = "orchestrate")]
+        "flow.runs" => Command::FlowRuns,
+        #[cfg(feature = "orchestrate")]
+        "flow.run" => Command::FlowRun {
+            run: required_string(id.clone(), params, "id", "flow.run requires id")?,
+        },
+        #[cfg(feature = "orchestrate")]
+        "flow.cancel" => Command::FlowCancel {
+            run: required_string(id.clone(), params, "id", "flow.cancel requires id")?,
+        },
         "plugin.where" => Command::Location {
             service: required_service(id.clone(), params)?,
         },

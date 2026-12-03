@@ -122,7 +122,10 @@ pub(crate) fn check_pointer(pointer: &str, scope: &Scope, lookup: Lookup) -> Res
 }
 
 /// Split a pointer into unescaped tokens. `~` must be followed by `0` or `1`.
-fn tokens(pointer: &str) -> Result<Vec<String>, Error> {
+///
+/// The runtime evaluator shares this split so a pointer is tokenized exactly
+/// one way; load-time validation already proved it well-formed.
+pub(crate) fn tokens(pointer: &str) -> Result<Vec<String>, Error> {
     if !pointer.starts_with('/') {
         return Err(Error::map(format!(
             "\"{}\": a JSON Pointer must start with '/'",

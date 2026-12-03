@@ -102,6 +102,28 @@ impl Clock {
     }
 }
 
+/// `YYYY-MM-DDTHH:MM:SS.mmmZ` from epoch milliseconds.
+///
+/// The log stamp, the HTTP date codec and the flow run records all need one
+/// ISO-8601 spelling, so the formatter lives on the time seam.
+pub(crate) fn iso8601(epoch_ms: u64) -> String {
+    let seconds = epoch_ms / 1000;
+    let millis = epoch_ms % 1000;
+    let days = (seconds / 86_400) as i64;
+    let rest = seconds % 86_400;
+    let (year, month, day) = civil_from_days(days);
+    format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z",
+        year,
+        month,
+        day,
+        rest / 3600,
+        (rest % 3600) / 60,
+        rest % 60,
+        millis
+    )
+}
+
 /// Howard Hinnant's `civil_from_days`: days since 1970-01-01 to `(year, month, day)`.
 ///
 /// The log stamp and the HTTP date codec need the same conversion, so it lives on

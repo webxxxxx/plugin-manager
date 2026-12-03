@@ -16,9 +16,15 @@
 // compiles the table but no endpoint reads it, so the allow stays scoped to
 // `not(feature = "http")` instead of becoming crate-wide.
 
+mod flow;
 mod model;
 
 pub use model::{ConfKey, Group, Kind};
+
+/// Every row, in README order: the main table then the orchestration rows.
+pub fn conf_keys() -> impl Iterator<Item = &'static ConfKey> {
+    CONF_KEYS.iter().chain(flow::FLOW_KEYS.iter())
+}
 /// `svcd.conf` 的全部 live 键，按分组与阅读顺序排列。
 pub const CONF_KEYS: &[ConfKey] = &[
     ConfKey {
@@ -692,7 +698,7 @@ mod tests {
     const README: &str = include_str!("../../README.md");
 
     fn table_keys() -> BTreeSet<&'static str> {
-        CONF_KEYS.iter().map(|entry| entry.key).collect()
+        conf_keys().map(|entry| entry.key).collect()
     }
 
     /// Every key the example file documents, commented out or not: a line whose
@@ -718,6 +724,7 @@ mod tests {
             ("workload", _) => "interactive",
             ("log_level", _) => "info",
             ("close_action", _) => "tray",
+            ("flow_runs_store", _) => "file",
             (_, Kind::Enum) => unreachable!("every enum key is listed above"),
             (_, Kind::Bytes) => "1048576",
             (_, Kind::Seconds) => "60",
@@ -760,12 +767,16 @@ mod tests {
     fn derived_detail_keys_are_read_only() {
         // #263: budget-derived detail (max_*, queue sizes, stacks, raw in-flight
         // budgets) is shown in the settings screen but never editable there.
-        for entry in CONF_KEYS {
+        for entry in conf_keys() {
             // `max_package_bytes` is a policy cap the operator may raise (a
             // package over it can never be installed), not detail derived from
             // the memory budget (#290).
-            let derived = (entry.key.starts_with("max_") && entry.key != "max_package_bytes")
-                || entry.key.ends_with("_queue")
+            // Two policy caps are operator choices, not budget-derived detail:
+            // a package over `max_package_bytes` can never be installed (#290),
+            // and `flow_queue` is the orchestration queue bound (#490).
+            let policy_cap = matches!(entry.key, "max_package_bytes" | "flow_queue");
+            let derived = (entry.key.starts_with("max_") && !policy_cap)
+                || (entry.key.ends_with("_queue") && !policy_cap)
                 || entry.key.ends_with("_stack_bytes")
                 || entry.key.starts_with("ws_inflight_");
             if derived {
@@ -781,7 +792,7 @@ mod tests {
     #[test]
     fn every_key_has_a_unique_chinese_label() {
         let mut labels = BTreeSet::new();
-        for entry in CONF_KEYS {
+        for entry in conf_keys() {
             assert!(
                 !entry.label.trim().is_empty(),
                 "{} has no console label",
@@ -807,7 +818,7 @@ mod tests {
 
     #[test]
     fn every_tabled_key_parses() {
-        for entry in CONF_KEYS {
+        for entry in conf_keys() {
             parse_one(entry.key, entry.kind)
                 .unwrap_or_else(|error| panic!("{} = ... does not parse: {error}", entry.key));
         }
@@ -869,7 +880,7 @@ mod tests {
             "install_dir",
         ];
         let editable_roots = ["plugins_dir", "static_root"];
-        for entry in CONF_KEYS {
+        for entry in conf_keys() {
             if entry.kind == Kind::Path {
                 assert!(
                     roots.contains(&entry.key),

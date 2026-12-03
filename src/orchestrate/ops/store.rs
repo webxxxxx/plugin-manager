@@ -1,0 +1,238 @@
+//! File-backed run records and the in-memory ring (#490 §5).
+//!
+//! One run is one file under `<data>/flow-runs/<run-id>.json`, written after a
+//! temp file and a rename so a crash never leaves half a record. The ring keeps
+//! the newest records in memory for the management face; the files stay the
+//! historical source.
+
+use std::collections::VecDeque;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use crate::orchestrate::model::run::{RunRecord, RunState};
+use crate::platform::clock::iso8601;
+
+/// Retention bounds from `flow_runs_max` / `flow_runs_keep_days`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StoreLimits {
+    pub runs_max: usize,
+    pub keep_days: u32,
+}
+
+/// The file store. Every method is best-effort at the caller's boundary: a
+/// failed write is logged and never fails a run (#490).
+pub struct FileStore {
+    root: PathBuf,
+    limits: StoreLimits,
+}
+
+impl FileStore {
+    pub fn new(data_dir: &Path, limits: StoreLimits) -> FileStore {
+        FileStore {
+            root: data_dir.join("flow-runs"),
+            limits,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    fn path(&self, id: &str) -> io::Result<PathBuf> {
+        if id.is_empty()
+            || id.contains('/')
+            || id.contains('\\')
+            || id == "."
+            || id == ".."
+            || id.contains("..")
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("invalid run id \"{id}\""),
+            ));
+        }
+        Ok(self.root.join(format!("{id}.json")))
+    }
+
+    /// Write one record: temp file, 0640, then rename over the target.
+    pub fn save(&self, record: &RunRecord) -> io::Result<()> {
+        fs::create_dir_all(&self.root)?;
+        let path = self.path(&record.id)?;
+        let tmp = self.root.join(format!(".{}.tmp", record.id));
+        let bytes = serde_json::to_vec_pretty(record)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        fs::write(&tmp, &bytes)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o640));
+        }
+        #[cfg(windows)]
+        if path.exists() {
+            // A rename over an existing file fails on Windows; the run id is
+            // unique per run, so this is only the queued→running→finished
+            // rewrite of the same record.
+            fs::remove_file(&path)?;
+        }
+        match fs::rename(&tmp, &path) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                let _ = fs::remove_file(&tmp);
+                Err(error)
+            }
+        }
+    }
+
+    pub fn load(&self, id: &str) -> io::Result<RunRecord> {
+        let path = self.path(id)?;
+        let bytes = fs::read(path)?;
+        serde_json::from_slice(&bytes).map_err(|error| {
+            io::Error::new(io::ErrorKind::InvalidData, format!("run {id}: {error}"))
+        })
+    }
+
+    /// Every readable record, newest file first by `queued_at`.
+    pub fn scan(&self) -> Vec<RunRecord> {
+        let Ok(entries) = fs::read_dir(&self.root) else {
+            return Vec::new();
+        };
+        let mut records: Vec<RunRecord> = entries
+            .flatten()
+            .filter(|entry| entry.path().extension().and_then(|ext| ext.to_str()) == Some("json"))
+            .filter_map(|entry| {
+                let bytes = fs::read(entry.path()).ok()?;
+                serde_json::from_slice(&bytes).ok()
+            })
+            .collect();
+        records.sort_by(|left, right| right.queued_at.cmp(&left.queued_at));
+        records
+    }
+
+    /// Startup repair: a queued/running record cannot be resumed, so it becomes
+    /// failed with the documented detail. Returns the repaired ids.
+    pub fn mark_interrupted(&self, finished_at: &str) -> Vec<String> {
+        let mut repaired = Vec::new();
+        for mut record in self.scan() {
+            if !matches!(record.state, RunState::Queued | RunState::Running) {
+                continue;
+            }
+            record.state = RunState::Failed;
+            record.finished_at = Some(finished_at.to_string());
+            record.error = Some(crate::orchestrate::model::run::RunError {
+                class: "implementation_error".into(),
+                detail: "daemon restarted".into(),
+            });
+            if self.save(&record).is_ok() {
+                repaired.push(record.id);
+            }
+        }
+        repaired
+    }
+
+    /// Prune finished records by age and count. Queued/running files are never
+    /// removed; an unreadable file is removed once it is older than the keep
+    /// window. Returns how many files were removed.
+    pub fn gc(&self, now_ms: u64) -> usize {
+        let Ok(entries) = fs::read_dir(&self.root) else {
+            return 0;
+        };
+        let cutoff = iso8601(now_ms.saturating_sub(u64::from(self.limits.keep_days) * 86_400_000));
+        let mut finished: Vec<(String, PathBuf)> = Vec::new();
+        let mut removed = 0;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+                continue;
+            }
+            let parsed = fs::read(&path)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<RunRecord>(&bytes).ok());
+            match parsed {
+                Some(record) if record.state.is_finished() => {
+                    let stamp = record.finished_at.clone().unwrap_or_default();
+                    if stamp < cutoff {
+                        removed += usize::from(fs::remove_file(&path).is_ok());
+                    } else {
+                        finished.push((stamp, path));
+                    }
+                }
+                Some(_) => {}
+                None => {
+                    if let Ok(metadata) = entry.metadata() {
+                        if let Ok(modified) = metadata.modified() {
+                            let age_ms = modified
+                                .elapsed()
+                                .map(|elapsed| elapsed.as_millis() as u64)
+                                .unwrap_or(0);
+                            if age_ms > u64::from(self.limits.keep_days) * 86_400_000 {
+                                removed += usize::from(fs::remove_file(&path).is_ok());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        finished.sort_by(|left, right| left.0.cmp(&right.0));
+        while finished.len() > self.limits.runs_max {
+            let (_, path) = finished.remove(0);
+            removed += usize::from(fs::remove_file(&path).is_ok());
+        }
+        removed
+    }
+}
+
+/// The newest finished records, bounded by count and bytes (128 / 2 MiB).
+pub struct Ring {
+    records: VecDeque<RunRecord>,
+    bytes: usize,
+    max_records: usize,
+    max_bytes: usize,
+}
+
+impl Ring {
+    pub fn new(max_records: usize, max_bytes: usize) -> Ring {
+        Ring {
+            records: VecDeque::new(),
+            bytes: 0,
+            max_records,
+            max_bytes,
+        }
+    }
+
+    pub fn push(&mut self, record: RunRecord) {
+        let size = serde_json::to_vec(&record)
+            .map(|bytes| bytes.len())
+            .unwrap_or(0);
+        self.bytes = self.bytes.saturating_add(size);
+        self.records.push_back(record);
+        while self.records.len() > self.max_records
+            || (self.bytes > self.max_bytes && self.records.len() > 1)
+        {
+            if let Some(dropped) = self.records.pop_front() {
+                let size = serde_json::to_vec(&dropped)
+                    .map(|bytes| bytes.len())
+                    .unwrap_or(0);
+                self.bytes = self.bytes.saturating_sub(size);
+            }
+        }
+        if self.bytes > self.max_bytes {
+            // A single record above the byte cap stays out of the ring.
+            self.records.clear();
+            self.bytes = 0;
+        }
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &RunRecord> {
+        self.records.iter()
+    }
+
+    #[cfg(test)]
+    pub fn len(&self) -> usize {
+        self.records.len()
+    }
+}
+
+#[cfg(test)]
+mod tests;
