@@ -21,6 +21,54 @@ pub(crate) fn temp_dir() -> std::path::PathBuf {
     base
 }
 
+/// A leader in its own process group with one child that has already left that
+/// group with `setsid`.
+///
+/// The child writes a readiness file after its own `setsid` and before it
+/// execs the long sleep. Waiting for that file is the point: a snapshot taken
+/// after this call returns can no longer catch the child between `fork` and
+/// `setsid`, where the leader's group signal would kill it as if it had never
+/// left (#507). The file is removed before returning.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn escaped_leader() -> std::process::Child {
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_nanos();
+    let ready = temp_dir().join(format!(
+        "svcd-setsid-{}-{}.ready",
+        std::process::id(),
+        nanos
+    ));
+    let leader = Command::new("sh")
+        .arg("-c")
+        .arg(
+            "setsid sh -c 'echo ready > \"$SVCD_TEST_READY\"; exec sleep 30' \
+             >/dev/null 2>&1 & wait",
+        )
+        // Its own group, like a supervised service: the group signal has to
+        // reach the leader and miss the child that left that group.
+        .process_group(0)
+        .env("SVCD_TEST_READY", &ready)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn the leader");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !ready.exists() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the escaped child never left the leader group"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let _ = std::fs::remove_file(&ready);
+    leader
+}
+
 /// A directory set under `root` whose plugin roots are exactly `roots`.
 ///
 /// `Paths::under` derives the other names; creating `data_dir` is what the

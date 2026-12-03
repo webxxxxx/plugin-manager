@@ -295,7 +295,6 @@ mod tests {
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
-    use std::os::unix::process::CommandExt;
     use std::process::{Child, Command, Stdio};
     use std::time::{Duration, Instant};
 
@@ -305,7 +304,7 @@ mod tests {
     /// lets a stop take it along.
     #[test]
     fn a_setsid_child_escapes_the_group_and_the_snapshot_kills_it() {
-        let mut leader = spawn_leader();
+        let mut leader = crate::platform::test_support::escaped_leader();
         let pid = leader.id();
         let snapshot = wait_for_descendant(pid);
         let (child, _) = snapshot[0];
@@ -331,7 +330,7 @@ mod tests {
     /// than signalled: here the recorded start time is deliberately wrong.
     #[test]
     fn a_recycled_pid_is_not_signalled() {
-        let mut leader = spawn_leader();
+        let mut leader = crate::platform::test_support::escaped_leader();
         let snapshot = wait_for_descendant(leader.id());
         let (child, _) = snapshot[0];
         let stale: Vec<super::Descendant> = vec![(child, 0)];
@@ -379,17 +378,6 @@ mod tests {
             return false;
         };
         matches!(rest.chars().next(), Some('Z') | Some('X'))
-    }
-
-    fn spawn_leader() -> Child {
-        Command::new("sh")
-            .arg("-c")
-            .arg("setsid sleep 30 >/dev/null 2>&1 & wait")
-            .process_group(0)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("spawn the leader")
     }
 
     fn wait_for_descendant(pid: u32) -> Vec<super::Descendant> {
