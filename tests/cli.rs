@@ -769,3 +769,30 @@ fn multicall_falls_back_to_copy_when_link_fails() {
         fs::read(source).expect("read source binary")
     );
 }
+
+#[test]
+fn flow_without_a_subcommand_prints_usage() {
+    let sandbox = Sandbox::new();
+    let output = sandbox.run_as("flow", &[]);
+    assert_eq!(output.status.code(), Some(64));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("usage: flow"), "{stderr}");
+    assert!(stderr.contains("flow trigger"), "{stderr}");
+    assert!(stderr.contains("flow upsert"), "{stderr}");
+}
+
+#[test]
+fn flow_reports_an_unreachable_daemon() {
+    let sandbox = Sandbox::new();
+    let output = sandbox.run_as("flow", &["list"]);
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("unreachable"), "{stderr}");
+}
+
+#[test]
+fn svc_flow_is_gone() {
+    let sandbox = Sandbox::new();
+    let output = sandbox.run_as("svc", &["flow", "list"]);
+    assert_eq!(output.status.code(), Some(64));
+}

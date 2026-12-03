@@ -14,8 +14,6 @@ use crate::platform::log::Level;
 use crate::platform::settings;
 use crate::wire::control::channel;
 
-#[cfg(feature = "orchestrate")]
-mod flow;
 mod logs;
 mod parse;
 mod ui;
@@ -88,15 +86,6 @@ enum Command {
     Ui {
         args: Vec<String>,
     },
-    /// `svc flow run <flow> --input <json>` (#499).
-    #[cfg(feature = "orchestrate")]
-    FlowRun {
-        flow: String,
-        input: Value,
-    },
-    /// `svc flow list`: the engine's active runs plus the recent ring.
-    #[cfg(feature = "orchestrate")]
-    FlowList,
 }
 
 pub fn run(args: Vec<String>) -> i32 {
@@ -132,10 +121,6 @@ pub fn run(args: Vec<String>) -> i32 {
         Command::Resources { json } => resources_command(&config, json),
         Command::ConfigTune { write } => config_tune(&config, write),
         Command::Ui { args } => ui::command(&config, &args),
-        #[cfg(feature = "orchestrate")]
-        Command::FlowRun { flow, input } => flow::run(&config, &flow, input),
-        #[cfg(feature = "orchestrate")]
-        Command::FlowList => flow::list(&config),
     }
 }
 
@@ -201,8 +186,6 @@ fn parse(args: &[String]) -> Result<Command, ()> {
         "ui" => Ok(Command::Ui {
             args: args[1..].to_vec(),
         }),
-        #[cfg(feature = "orchestrate")]
-        "flow" => flow::parse(&args[1..]),
         _ => Err(()),
     }
 }
@@ -219,7 +202,7 @@ fn list(config: &Config) -> i32 {
         }
         Err(ListError::Unreachable(error)) => {
             eprintln!("svc: svcd unreachable: {}", error);
-            explain_unreachable(config);
+            explain_unreachable(config, "svc");
             EXIT_DAEMON_UNREACHABLE
         }
         Err(ListError::Daemon(message)) => {
@@ -234,7 +217,7 @@ fn list(config: &Config) -> i32 {
 /// The pipe ACL is the real gate (Administrators only become effective after
 /// elevation; the `svcd` group is the read-only tier), so point at that instead
 /// of leaving "pipe is not available" unexplained.
-fn explain_unreachable(config: &Config) {
+pub(crate) fn explain_unreachable(config: &Config, label: &str) {
     if std::env::var_os("SVCD_CONFIG_DIR").is_some() {
         return;
     }
@@ -244,12 +227,12 @@ fn explain_unreachable(config: &Config) {
     }
     if cfg!(windows) {
         eprintln!(
-            "svc: hint: a machine-wide svcd is installed at {}; run this command from an elevated terminal, or add your account to the \"svcd\" group for read-only commands",
+            "{label}: hint: a machine-wide svcd is installed at {}; run this command from an elevated terminal, or add your account to the \"svcd\" group for read-only commands",
             machine.display()
         );
     } else {
         eprintln!(
-            "svc: hint: a machine-wide svcd is installed at {}; run this command as root",
+            "{label}: hint: a machine-wide svcd is installed at {}; run this command as root",
             machine.display()
         );
     }
@@ -293,7 +276,7 @@ fn show_status(config: &Config, id: &str, json: bool) -> i32 {
         Ok(status) => client::print_status(status, json, "svc"),
         Err(code) => {
             if code == EXIT_DAEMON_UNREACHABLE {
-                explain_unreachable(config);
+                explain_unreachable(config, "svc");
             }
             code
         }
@@ -312,7 +295,7 @@ fn daemon_command(config: &Config, verb: DaemonVerb, id: &str) -> i32 {
         Ok(status) => client::print_status(status, false, "svc"),
         Err(code) => {
             if code == EXIT_DAEMON_UNREACHABLE {
-                explain_unreachable(config);
+                explain_unreachable(config, "svc");
             }
             code
         }
@@ -642,11 +625,6 @@ fn usage() {
     eprintln!("       svc ui [--plugin <id>]");
     eprintln!("       svc ui shortcut add <id> | --all");
     eprintln!("       svc ui shortcut remove <id> | prune | list");
-    #[cfg(feature = "orchestrate")]
-    {
-        eprintln!("       svc flow run <flow> --input <json>");
-        eprintln!("       svc flow list");
-    }
 }
 
 #[cfg(test)]
@@ -852,41 +830,6 @@ mod tests {
         assert!(parse(&args(&["trust", "add"])).is_err());
         assert!(parse(&args(&["trust", "add", "--key-id"])).is_err());
         assert!(parse(&args(&["trust", "bogus"])).is_err());
-    }
-
-    #[cfg(feature = "orchestrate")]
-    #[test]
-    fn parses_flow_run_and_list() {
-        assert_eq!(
-            parse(&args(&["flow", "list"])).expect("flow list"),
-            Command::FlowList
-        );
-        assert_eq!(
-            parse(&args(&["flow", "run", "digest"])).expect("flow run"),
-            Command::FlowRun {
-                flow: "digest".into(),
-                input: json!({})
-            }
-        );
-        assert_eq!(
-            parse(&args(&["flow", "run", "digest", "--input", "{\"a\":1}"])).expect("flow input"),
-            Command::FlowRun {
-                flow: "digest".into(),
-                input: json!({"a": 1})
-            }
-        );
-        assert_eq!(
-            parse(&args(&["flow", "run", "digest", "--input={\"b\":2}"])).expect("flow input eq"),
-            Command::FlowRun {
-                flow: "digest".into(),
-                input: json!({"b": 2})
-            }
-        );
-        // Input must be a JSON object and the flow id is required.
-        assert!(parse(&args(&["flow", "run"])).is_err());
-        assert!(parse(&args(&["flow", "run", "d", "--input", "[]"])).is_err());
-        assert!(parse(&args(&["flow", "run", "d", "--input", "oops"])).is_err());
-        assert!(parse(&args(&["flow", "bogus"])).is_err());
     }
 
     #[test]

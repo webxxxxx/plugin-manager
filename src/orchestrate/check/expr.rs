@@ -10,8 +10,8 @@ use crate::orchestrate::model::expr::{ArithmeticOp, CompareOp, Expr, LogicOp, Me
 use super::budget::{Budget, MAX_MAP_ITEMS};
 use super::error::Error;
 use super::mapping::{check_pointer, Lookup};
-use super::scope::Scope;
 use super::require_bool;
+use super::scope::Scope;
 
 /// Parse one value tree. `budget` is created by the caller so a mapping and a
 /// condition get separate node/depth budgets.
