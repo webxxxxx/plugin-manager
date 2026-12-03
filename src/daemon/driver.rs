@@ -32,7 +32,7 @@ impl Daemon {
             {
                 // Reconcile flow definitions first (boot/reload/rescan), then
                 // let the engine fire the triggers that are now due.
-                self.sync_flows(clock);
+                crate::supervise::ops::flow::sync(&mut self.host, &mut self.engine, clock);
                 let mut calls = super::flow::HostCalls {
                     host: &mut self.host,
                     paths: &self.config.paths,
@@ -159,7 +159,7 @@ impl Daemon {
                 let mut statuses = self.host.statuses(now);
                 #[cfg(feature = "orchestrate")]
                 for status in &mut statuses {
-                    self.overlay_flow_status(status, now);
+                    crate::supervise::ops::flow::overlay(&self.engine, status, now);
                 }
                 rpc::ok(id, json!({"services": statuses}))
             }
@@ -170,7 +170,7 @@ impl Daemon {
                             self.host.probe_status(&service, &mut status);
                         }
                         #[cfg(feature = "orchestrate")]
-                        self.overlay_flow_status(&mut status, now);
+                        crate::supervise::ops::flow::overlay(&self.engine, &mut status, now);
                         rpc::ok(id, status_json(status))
                     }
                     None => rpc::err_data(
@@ -181,27 +181,21 @@ impl Daemon {
                     ),
                 }
             }
-            control::Command::Start { service } => {
-                #[cfg(feature = "orchestrate")]
-                if self.is_flow_service(&service) {
-                    return status_response(id, -32003, self.flow_start(&service, clock));
-                }
-                status_response(id, -32003, self.host.start_service(&service, clock))
-            }
-            control::Command::Stop { service } => {
-                #[cfg(feature = "orchestrate")]
-                if self.is_flow_service(&service) {
-                    return status_response(id, -32004, self.flow_stop(&service, clock));
-                }
-                status_response(id, -32004, self.host.stop_service(&service, clock))
-            }
-            control::Command::Restart { service } => {
-                #[cfg(feature = "orchestrate")]
-                if self.is_flow_service(&service) {
-                    return status_response(id, -32010, self.flow_restart(&service, clock));
-                }
-                status_response(id, -32010, self.host.restart_service(&service, clock))
-            }
+            control::Command::Start { service } => status_response(
+                id,
+                -32003,
+                self.service_action(ServiceOp::Start, &service, clock),
+            ),
+            control::Command::Stop { service } => status_response(
+                id,
+                -32004,
+                self.service_action(ServiceOp::Stop, &service, clock),
+            ),
+            control::Command::Restart { service } => status_response(
+                id,
+                -32010,
+                self.service_action(ServiceOp::Restart, &service, clock),
+            ),
             control::Command::Enable { service } => {
                 status_response(id, -32005, self.host.set_enabled(&service, true, clock))
             }
@@ -235,7 +229,13 @@ impl Daemon {
             }
             #[cfg(feature = "orchestrate")]
             control::Command::FlowTrigger { flow, input } => {
-                match self.flow_trigger(&flow, input, clock) {
+                match crate::supervise::ops::flow::trigger(
+                    &mut self.host,
+                    &mut self.engine,
+                    &flow,
+                    input,
+                    clock,
+                ) {
                     Ok(value) => rpc::ok(id, value),
                     Err(error) => problem_response(id, -32003, error),
                 }
@@ -243,7 +243,7 @@ impl Daemon {
             control::Command::Reload => match self.host.reload(clock) {
                 Ok(summary) => {
                     #[cfg(feature = "orchestrate")]
-                    self.sync_flows(clock);
+                    crate::supervise::ops::flow::sync(&mut self.host, &mut self.engine, clock);
                     rpc::ok(id, summary)
                 }
                 Err(error) => problem_response(id, -32009, error),
@@ -450,6 +450,42 @@ impl Daemon {
             Problem::Internal,
             "HTTP API is disabled in this build",
         ))
+    }
+}
+
+/// One lifecycle verb a service id can take. Composite (flow) services go to
+/// the flow lifecycle; slot-backed services go to the supervisor.
+#[derive(Clone, Copy)]
+enum ServiceOp {
+    Start,
+    Stop,
+    Restart,
+}
+
+impl Daemon {
+    /// One service lifecycle verb. The flow/slot split lives here so the three
+    /// request arms stay one line each.
+    fn service_action(
+        &mut self,
+        op: ServiceOp,
+        service: &str,
+        clock: &Clock,
+    ) -> Result<Status, ProblemError> {
+        #[cfg(feature = "orchestrate")]
+        if crate::supervise::ops::flow::is_flow(&self.host, service) {
+            use crate::supervise::ops::flow;
+            let (host, engine) = (&mut self.host, &mut self.engine);
+            return match op {
+                ServiceOp::Start => flow::start(host, engine, service, clock),
+                ServiceOp::Stop => flow::stop(host, engine, service, clock),
+                ServiceOp::Restart => flow::restart(host, engine, service, clock),
+            };
+        }
+        match op {
+            ServiceOp::Start => self.host.start_service(service, clock),
+            ServiceOp::Stop => self.host.stop_service(service, clock),
+            ServiceOp::Restart => self.host.restart_service(service, clock),
+        }
     }
 }
 

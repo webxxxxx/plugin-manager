@@ -299,7 +299,7 @@ pub fn run(conf: Option<PathBuf>) -> i32 {
     // skips them; the flow engine installs their triggers and marks them
     // Running here.
     #[cfg(feature = "orchestrate")]
-    daemon.sync_flows(&clock);
+    crate::supervise::ops::flow::sync(&mut daemon.host, &mut daemon.engine, &clock);
     daemon.event_loop(&clock);
     // The supervisor loop has returned and no reply can arrive after this
     // point. The server loop drains queued control replies before the process
