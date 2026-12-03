@@ -568,7 +568,7 @@ mod tests {
 
     #[test]
     fn the_management_table_is_well_formed() {
-        let mut names: Vec<&str> = MANAGEMENT_TOOLS.iter().map(|tool| tool.name).collect();
+        let mut names: Vec<&str> = all_management_tools().map(|tool| tool.name).collect();
         let seen = names.len();
         names.sort_unstable();
         names.dedup();

@@ -2,9 +2,9 @@
 //!
 //! v1 deliberately has no IANA time zones and no DST: a trigger carries a fixed
 //! offset ("+HH:MM" / "-HH:MM", UTC by default), so "next fire" is a pure
-//! function of epoch seconds. The parser validates one expression at load and
-//! computes the next matching minute with an eight-year bound; an expression
-//! that never matches (February 30) is rejected instead of firing forever.
+//! function of epoch seconds. The parser computes the next matching minute with
+//! an eight-year bound; the load-time trigger validator rejects an expression
+//! that never matches inside it (February 30) instead of firing forever.
 //!
 //! No dependency is added: the field parser and the civil-date conversion are
 //! here, next to the schedule they serve.
@@ -17,11 +17,12 @@ pub struct Cron {
     days: Vec<u32>,
     months: Vec<u32>,
     weekdays: Vec<u32>,
-    /// POSIX's DOM/DOW "or" only applies when both fields are restricted; a
-    /// field that starts with "*" (including "*/2") is unrestricted, matching
-    /// Vixie cron.
-    dom_restricted: bool,
-    dow_restricted: bool,
+    /// Vixie's star flags: true when the field starts with "*" (including
+    /// "*/2"). When either flag is set the two day fields are ANDed; only two
+    /// non-star fields fall back to POSIX's "or". A stepped field still selects
+    /// its values, so "*/2" keeps filtering the days.
+    dom_star: bool,
+    dow_star: bool,
     /// Seconds east of UTC, in -12:00..=+14:00.
     offset_secs: i32,
 }
@@ -70,14 +71,13 @@ impl Cron {
     fn day_matches(&self, day: u32, weekday: u32) -> bool {
         let dom = self.days.contains(&day);
         let dow = self.weekdays.contains(&weekday);
-        if self.dom_restricted && self.dow_restricted {
-            dom || dow
-        } else if self.dom_restricted {
-            dom
-        } else if self.dow_restricted {
-            dow
+        if self.dom_star || self.dow_star {
+            // A starred field is "every value" only after its step is applied;
+            // ANDing keeps "*/2" or "1" in force (Vixie cron's rule, which also
+            // makes two starred fields mean every day).
+            dom && dow
         } else {
-            true
+            dom || dow
         }
     }
 }
@@ -96,9 +96,9 @@ pub fn parse(expr: &str, tz: Option<&str>) -> Result<Cron, String> {
     }
     let (minutes, _) = parse_field(fields[0], 0, 59, None, "minute")?;
     let (hours, _) = parse_field(fields[1], 0, 23, None, "hour")?;
-    let (days, dom_restricted) = parse_field(fields[2], 1, 31, None, "day of month")?;
+    let (days, dom_star) = parse_field(fields[2], 1, 31, None, "day of month")?;
     let (months, _) = parse_field(fields[3], 1, 12, Some(MONTHS), "month")?;
-    let (weekdays, dow_restricted) = parse_field(fields[4], 0, 7, Some(WEEKDAYS), "day of week")?;
+    let (weekdays, dow_star) = parse_field(fields[4], 0, 7, Some(WEEKDAYS), "day of week")?;
     if minutes.is_empty()
         || hours.is_empty()
         || days.is_empty()
@@ -122,8 +122,8 @@ pub fn parse(expr: &str, tz: Option<&str>) -> Result<Cron, String> {
         days,
         months,
         weekdays,
-        dom_restricted,
-        dow_restricted,
+        dom_star,
+        dow_star,
         offset_secs,
     })
 }
@@ -157,10 +157,10 @@ fn macro_expand(expr: &str) -> Result<String, String> {
     let lower = expr.to_ascii_lowercase();
     let replacement = match lower.as_str() {
         "@hourly" => "0 * * * *",
-        "@daily" | "@midnight" => "0 0 * * *",
+        "@daily" => "0 0 * * *",
         "@weekly" => "0 0 * * 0",
         "@monthly" => "0 0 1 * *",
-        "@yearly" | "@annually" => "0 0 1 1 *",
+        "@yearly" => "0 0 1 1 *",
         _ if lower.starts_with('@') => return Err(format!("unknown cron macro \"{expr}\"")),
         _ => return Ok(expr.to_string()),
     };
@@ -206,7 +206,7 @@ fn parse_field(
     names: Option<&[(&str, u32)]>,
     what: &str,
 ) -> Result<(Vec<u32>, bool), String> {
-    let restricted = !text.starts_with('*');
+    let star = text.starts_with('*');
     let mut values = Vec::new();
     for item in text.split(',') {
         if item.is_empty() {
@@ -253,7 +253,7 @@ fn parse_field(
     }
     values.sort_unstable();
     values.dedup();
-    Ok((values, restricted))
+    Ok((values, star))
 }
 
 fn field_value(text: &str, names: Option<&[(&str, u32)]>, what: &str) -> Result<u32, String> {
@@ -402,6 +402,36 @@ mod tests {
         // With a wildcard DOW, only the DOM matters.
         let firsts = utc("0 0 1 * *");
         assert_eq!(firsts.next_after(NEW_YEAR_2024), Some(1_706_745_600));
+    }
+
+    #[test]
+    fn a_stepped_day_of_month_still_filters_days() {
+        // Vixie keeps the star flag for "*/2", so the two day fields are ANDed
+        // and the step selects odd days instead of becoming "every day".
+        let cron = utc("0 0 */2 * *");
+        // 2024-01-01 is odd but its 00:00 has passed; the next match is
+        // 2024-01-03.
+        let first = cron.next_after(NEW_YEAR_2024).expect("odd day");
+        assert_eq!(first, NEW_YEAR_2024 + 2 * 86_400);
+        assert_eq!(cron.next_after(first), Some(first + 2 * 86_400));
+    }
+
+    #[test]
+    fn a_stepped_day_of_week_still_filters_days() {
+        // Every other weekday from Sunday: Sunday, Tuesday, Thursday, Saturday.
+        // 2024-01-02 is a Tuesday.
+        let cron = utc("0 0 * * */2");
+        assert_eq!(cron.next_after(NEW_YEAR_2024), Some(NEW_YEAR_2024 + 86_400));
+    }
+
+    #[test]
+    fn a_stepped_dom_and_a_restricted_dow_are_anded() {
+        // Odd days that are also Mondays: 2024-01-15.
+        let cron = utc("0 0 */2 * 1");
+        assert_eq!(
+            cron.next_after(NEW_YEAR_2024),
+            Some(NEW_YEAR_2024 + 14 * 86_400)
+        );
     }
 
     #[test]

@@ -21,6 +21,8 @@ pub(crate) const MAX_RUNS_PER_FLOW: u32 = 16;
 pub(crate) const MAX_PARALLEL_STEPS: u32 = 64;
 /// Triggers per flow.
 pub(crate) const MAX_TRIGGERS: usize = 8;
+/// Longest interval trigger, in seconds (one week).
+pub(crate) const MAX_INTERVAL_SECS: u64 = 604_800;
 
 use super::error::{Code, Error};
 

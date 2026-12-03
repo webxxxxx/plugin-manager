@@ -2,6 +2,8 @@
 
 pub mod builtin_adapter;
 pub mod factory;
+#[cfg(feature = "orchestrate")]
+pub mod flow;
 pub mod hook;
 pub mod hook_proc;
 pub mod host;

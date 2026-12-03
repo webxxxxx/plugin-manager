@@ -109,7 +109,7 @@ fn an_enabled_flow_boot_starts_but_a_manually_stopped_one_stays_stopped() {
         disabled
     }]);
     let (mut daemon, _dir) = daemon_with_settings(registry, Default::default());
-    daemon.sync_flows(&clock());
+    crate::supervise::ops::flow::sync(&mut daemon.host, &mut daemon.engine, &clock());
     assert!(daemon.host.marked_running("enabled"));
     assert!(!daemon.host.marked_running("disabled"));
 
@@ -121,11 +121,11 @@ fn an_enabled_flow_boot_starts_but_a_manually_stopped_one_stays_stopped() {
     );
     assert_eq!(stopped["result"]["summary"]["state"], "stopped");
     // A later reconcile pass must not resurrect a manually stopped flow.
-    daemon.sync_flows(&clock());
+    crate::supervise::ops::flow::sync(&mut daemon.host, &mut daemon.engine, &clock());
     assert!(!daemon.host.marked_running("enabled"));
     // Removing the definition disarms it too.
     daemon.host.registry.remove("enabled");
-    daemon.sync_flows(&clock());
+    crate::supervise::ops::flow::sync(&mut daemon.host, &mut daemon.engine, &clock());
     assert!(daemon
         .engine
         .trigger_views("enabled", clock().now())
@@ -262,7 +262,7 @@ fn a_zero_entry_flow_is_visible_but_has_no_tools_and_a_stopped_entry_flow_is_not
 fn a_reload_rearms_a_changed_definition_and_cancels_its_queued_runs() {
     let registry = registry(vec![flow_service("digest", interval_flow())]);
     let (mut daemon, _dir) = daemon_with_settings(registry, Default::default());
-    daemon.sync_flows(&clock());
+    crate::supervise::ops::flow::sync(&mut daemon.host, &mut daemon.engine, &clock());
     assert!(daemon.host.marked_running("digest"));
     let queued = send_on(
         &mut daemon,
@@ -289,7 +289,7 @@ fn a_reload_rearms_a_changed_definition_and_cancels_its_queued_runs() {
         .as_mut()
         .expect("carrier")
         .binding = changed.clone();
-    daemon.sync_flows(&clock());
+    crate::supervise::ops::flow::sync(&mut daemon.host, &mut daemon.engine, &clock());
 
     assert_eq!(
         daemon.engine.armed_binding("digest"),
@@ -311,4 +311,28 @@ fn a_reload_rearms_a_changed_definition_and_cancels_its_queued_runs() {
     assert_eq!(status["result"]["details"]["triggers"][0]["id"], "changed");
     assert_eq!(status["result"]["details"]["triggers"][0]["kind"], "cron");
     assert!(status["result"]["details"]["next_at"].is_u64(), "{status}");
+}
+
+#[cfg(feature = "orchestrate")]
+#[test]
+fn starting_a_running_flow_does_not_reset_its_first_fire() {
+    let registry = registry(vec![flow_service("digest", interval_flow())]);
+    let (mut daemon, _dir) = daemon_with_settings(registry, Default::default());
+    // The wall clock is fixed but the monotonic half keeps running, so a
+    // second start that re-armed would move the deadline back to a full
+    // interval from now instead of keeping the countdown.
+    let clock = crate::platform::clock::Clock::fixed(1_700_000_000_000);
+    crate::supervise::ops::flow::start(&mut daemon.host, &mut daemon.engine, "digest", &clock)
+        .expect("started");
+    assert!(daemon.host.marked_running("digest"));
+    let before = daemon.engine.next_trigger_wait(clock.now()).expect("armed");
+    std::thread::sleep(std::time::Duration::from_millis(250));
+    crate::supervise::ops::flow::start(&mut daemon.host, &mut daemon.engine, "digest", &clock)
+        .expect("started");
+    assert!(daemon.host.marked_running("digest"));
+    let after = daemon.engine.next_trigger_wait(clock.now()).expect("armed");
+    assert!(
+        after + 100 < before,
+        "a second start must not reset the first fire: {before} -> {after}"
+    );
 }

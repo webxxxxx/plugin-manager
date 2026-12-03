@@ -9,6 +9,7 @@
 use serde_json::Value;
 
 use crate::kernel::failure::Failure;
+use crate::kernel::projection::TriggerStatus;
 use crate::orchestrate::model::run::{RunState, Trigger};
 use crate::orchestrate::model::{Flow, TriggerSpec};
 use crate::platform::clock::{Clock, Now};
@@ -29,15 +30,6 @@ pub(super) struct Schedule {
     pub(super) flow: Flow,
     pub(super) binding: Value,
     pub(super) triggers: Vec<Armed>,
-}
-
-/// The status projection of one trigger.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TriggerView {
-    pub id: String,
-    pub kind: &'static str,
-    pub next_at: Option<u64>,
-    pub last_run: Option<u64>,
 }
 
 impl Engine {
@@ -107,15 +99,15 @@ impl Engine {
     }
 
     /// One status view per armed trigger, with epoch-second times.
-    pub fn trigger_views(&self, id: &str, now: Now) -> Option<Vec<TriggerView>> {
+    pub fn trigger_views(&self, id: &str, now: Now) -> Option<Vec<TriggerStatus>> {
         let schedule = self.schedules.get(id)?;
         Some(
             schedule
                 .triggers
                 .iter()
-                .map(|armed| TriggerView {
+                .map(|armed| TriggerStatus {
                     id: armed.id.clone(),
-                    kind: armed.spec.kind(),
+                    kind: armed.spec.kind().to_string(),
                     next_at: Some(epoch_at(now, armed.next_at_ms)),
                     last_run: armed.last_run,
                 })
@@ -217,7 +209,8 @@ impl Engine {
                 .get_mut(&flow_id)
                 .and_then(|schedule| schedule.triggers.get_mut(index))
             {
-                armed.next_at_ms = next_fire(&spec, now);
+                // No catch-up: the next deadline re-bases on "now".
+                armed.next_at_ms = first_fire(&spec, now);
                 if started {
                     armed.last_run = Some(now.epoch_secs);
                 }
@@ -253,11 +246,6 @@ fn first_fire(spec: &TriggerSpec, now: Now) -> u64 {
     }
 }
 
-fn next_fire(spec: &TriggerSpec, now: Now) -> u64 {
-    // No catch-up: a missed deadline re-bases on "now".
-    first_fire(spec, now)
-}
-
 fn mono_at(now: Now, epoch_secs: u64) -> u64 {
     now.mono_ms.saturating_add(
         epoch_secs
@@ -280,6 +268,16 @@ mod tests {
         let now = Now::at(10_000, 1_700_000_000);
         let spec = TriggerSpec::Interval { every_secs: 60 };
         assert_eq!(first_fire(&spec, now), 70_000);
+    }
+
+    #[test]
+    fn a_cron_first_fire_is_the_next_matching_minute() {
+        let now = Now::at(10_000, 1_700_000_000);
+        let cron =
+            crate::orchestrate::model::cron::parse("*/15 * * * *", None).expect("valid cron");
+        let spec = TriggerSpec::Cron(cron);
+        // 1_700_000_000 is 22:13:20Z; the next quarter hour is 100 s away.
+        assert_eq!(first_fire(&spec, now), 110_000);
     }
 
     #[test]
