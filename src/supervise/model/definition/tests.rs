@@ -1073,26 +1073,6 @@ fn a_flow_rejects_an_invalid_trigger() {
     assert!(loaded.registry.get("demo").is_none());
 }
 
-#[test]
-fn a_flow_still_rejects_a_reserved_field() {
-    let dir = TempDir::new();
-    let mut body = flow_definition("demo");
-    body["flow"]["on_complete"] = json!({});
-    write_definition(&dir, "demo", body);
-
-    let loaded = load_services(
-        &services_dir(&dir),
-        &crate::platform::limits::test_default(),
-    );
-
-    assert_eq!(loaded.issues.len(), 1);
-    assert!(
-        loaded.issues[0].reason.contains("flow.reserved"),
-        "{}",
-        loaded.issues[0].reason
-    );
-}
-
 #[cfg(feature = "orchestrate")]
 #[test]
 fn a_flow_target_may_be_added_after_the_files_load() {

@@ -8,8 +8,11 @@ use serde_json::{json, Value};
 
 use super::*;
 use crate::kernel::contract::{CancelToken, Effect, Reply, ReplySink};
-use crate::orchestrate::model::run::{RunState, SkipReason, StepState, Trigger};
-use crate::orchestrate::ops::calls::TargetFacts;
+use crate::kernel::failure::Rejection;
+use crate::orchestrate::model::run::{
+    NotificationKind, NotificationState, RunState, SkipReason, StepState, Trigger,
+};
+use crate::orchestrate::ops::calls::{CallError, TargetFacts};
 use crate::platform::config::Config;
 use crate::platform::paths::Paths;
 use crate::platform::settings::Settings;
@@ -27,6 +30,7 @@ struct Fake {
     effects: BTreeMap<String, TargetFacts>,
     binding: Option<Value>,
     fail_next: Option<Failure>,
+    reject_next: Option<Rejection>,
 }
 
 impl Fake {
@@ -71,9 +75,12 @@ impl StepCalls for Fake {
         arguments: Value,
         _timeout: Duration,
         done: ReplySink,
-    ) -> Result<CancelToken, Failure> {
+    ) -> Result<CancelToken, CallError> {
+        if let Some(rejection) = self.reject_next.take() {
+            return Err(CallError::Rejected(rejection));
+        }
         if let Some(failure) = self.fail_next.take() {
-            return Err(failure);
+            return Err(CallError::Failure(failure));
         }
         let _ = service;
         self.calls.push(Call {
@@ -637,6 +644,347 @@ fn next_trigger_wait_reports_the_nearest_deadline() {
     assert_eq!(harness.engine.next_trigger_wait(harness.now), Some(270_000));
     harness.engine.disarm("b", &harness.clock);
     assert_eq!(harness.engine.next_trigger_wait(harness.now), None);
+}
+
+#[test]
+fn on_complete_receives_the_run_scope_and_rewrites_the_record() {
+    let mut harness = Harness::new(settings());
+    harness.fake = Fake::default()
+        .with_target("a.get", Effect::Read, true)
+        .with_target("mailer.send", Effect::Read, true);
+    let flow = json!({
+        "capability": {"name": "run", "desc": "d", "output": "run",
+                       "effect": "read", "idempotent": true},
+        "steps": [step("run", "a.get")],
+        "on_complete": {"target": "mailer.send", "input": {
+            "id": {"$from": "/run/id"},
+            "state": {"$from": "/run/state"},
+            "result": {"$from": "/run/result"},
+            "bytes": {"$from": "/run/result_bytes"},
+            "preview": {"$from": "/run/result_preview"},
+            "output": {"$from": "/steps/run/output"}
+        }}
+    });
+    let id = harness.submit("f", flow, json!({}), Value::Null);
+    harness.tick();
+    harness.fake.complete(json!({"ok": 1}));
+    harness.tick();
+    match harness.reply() {
+        Ok(Reply::Value(value)) => assert_eq!(value, json!({"ok": 1})),
+        other => panic!("unexpected reply: {other:?}"),
+    }
+    assert_eq!(
+        harness.fake.calls.len(),
+        1,
+        "the notification is dispatched after the caller's reply"
+    );
+    let arguments = harness.fake.calls[0].arguments.clone();
+    assert_eq!(arguments["id"], json!(id));
+    assert_eq!(arguments["state"], json!("succeeded"));
+    assert_eq!(arguments["result"], json!({"ok": 1}));
+    assert_eq!(arguments["output"], json!({"ok": 1}));
+    assert_eq!(
+        arguments["bytes"],
+        json!(serde_json::to_vec(&json!({"ok": 1})).expect("bytes").len())
+    );
+    assert_eq!(arguments["preview"], json!("{\"ok\":1}"));
+
+    harness.fake.complete(json!({"delivered": true}));
+    harness.tick();
+    let record = harness.engine.get(&id).expect("record");
+    assert_eq!(record.state, RunState::Succeeded);
+    let notification = record.notification.expect("notification");
+    assert_eq!(notification.kind, NotificationKind::Complete);
+    assert_eq!(notification.target, "mailer.send");
+    assert_eq!(notification.state, NotificationState::Succeeded);
+    assert_eq!(notification.attempts, 1);
+    assert!(notification.finished_at.is_some());
+    assert_eq!(
+        notification.output_bytes,
+        Some(
+            serde_json::to_vec(&json!({"delivered": true}))
+                .expect("bytes")
+                .len()
+        )
+    );
+}
+
+#[test]
+fn a_run_without_a_hook_has_no_notification() {
+    let mut harness = Harness::new(settings());
+    harness.fake = Fake::default().with_target("a.get", Effect::Read, true);
+    let id = harness.submit("f", timer_flow(json!([])), json!({}), Value::Null);
+    harness.tick();
+    harness.fake.complete(json!({}));
+    harness.tick();
+    let _ = harness.reply();
+    assert!(harness
+        .engine
+        .get(&id)
+        .expect("record")
+        .notification
+        .is_none());
+}
+
+#[test]
+fn a_failed_run_notifies_on_error_and_keeps_the_terminal_state() {
+    let mut harness = Harness::new(settings());
+    harness.fake = Fake::default()
+        .with_target("a.get", Effect::Read, true)
+        .with_target("mailer.send", Effect::Read, true);
+    let flow = json!({
+        "steps": [step("run", "a.get")],
+        "on_error": {"target": "mailer.send", "input": {
+            "class": {"$from": "/run/error/class"},
+            "detail": {"$default": [{"$from": "/run/error/detail"}, "none"]}
+        }}
+    });
+    let id = harness.submit("f", flow, json!({}), Value::Null);
+    harness.tick();
+    harness.fake.fail(Failure::new(
+        Class::ImplementationError,
+        Retry::Never,
+        "boom",
+    ));
+    harness.tick();
+    assert!(harness.reply().is_err());
+    assert_eq!(harness.fake.calls.len(), 1);
+    assert_eq!(harness.fake.calls[0].capability, "send");
+    assert_eq!(
+        harness.fake.calls[0].arguments["class"],
+        json!("implementation_error")
+    );
+    assert_eq!(harness.fake.calls[0].arguments["detail"], json!("boom"));
+
+    harness.fake.complete(json!({}));
+    harness.tick();
+    let record = harness.engine.get(&id).expect("record");
+    assert_eq!(record.state, RunState::Failed, "the run stays failed");
+    let notification = record.notification.expect("notification");
+    assert_eq!(notification.kind, NotificationKind::Error);
+    assert_eq!(notification.state, NotificationState::Succeeded);
+}
+
+#[test]
+fn a_safe_notification_retries_three_times_with_backoff() {
+    let mut harness = Harness::new(settings());
+    harness.fake = Fake::default()
+        .with_target("a.get", Effect::Read, true)
+        .with_target("mailer.send", Effect::Read, true);
+    let flow = json!({
+        "steps": [step("run", "a.get")],
+        "on_complete": {"target": "mailer.send"}
+    });
+    let id = harness.submit("f", flow, json!({}), Value::Null);
+    harness.tick();
+    harness.fake.complete(json!({}));
+    harness.fake.fail_next = Some(Failure::new(
+        Class::Timeout,
+        Retry::After(Duration::from_secs(1)),
+        "mail busy",
+    ));
+    harness.tick();
+    let _ = harness.reply();
+    for attempt in 1..=2 {
+        let notification = harness
+            .engine
+            .get(&id)
+            .expect("record")
+            .notification
+            .expect("notification");
+        assert_eq!(notification.attempts, attempt, "attempt {attempt}");
+        assert_eq!(notification.state, NotificationState::Pending);
+        harness.advance(1);
+        harness.fake.fail_next = Some(Failure::new(
+            Class::Timeout,
+            Retry::After(Duration::from_secs(1)),
+            "mail busy",
+        ));
+        harness.tick();
+    }
+    let notification = harness
+        .engine
+        .get(&id)
+        .expect("record")
+        .notification
+        .expect("notification");
+    assert_eq!(
+        notification.attempts, 3,
+        "three attempts including the first"
+    );
+    assert_eq!(notification.state, NotificationState::Failed);
+    assert_eq!(notification.class.as_deref(), Some("timeout"));
+}
+
+#[test]
+fn a_non_idempotent_write_notification_is_attempted_once() {
+    let mut harness = Harness::new(settings());
+    harness.fake = Fake::default()
+        .with_target("a.get", Effect::Read, true)
+        .with_target("mailer.send", Effect::Write, false);
+    let flow = json!({
+        "steps": [step("run", "a.get")],
+        "on_complete": {"target": "mailer.send"}
+    });
+    let id = harness.submit("f", flow, json!({}), Value::Null);
+    harness.tick();
+    harness.fake.complete(json!({}));
+    harness.fake.fail_next = Some(Failure::new(
+        Class::Timeout,
+        Retry::After(Duration::from_secs(1)),
+        "mail busy",
+    ));
+    harness.tick();
+    let _ = harness.reply();
+    harness.advance(5);
+    harness.tick();
+    let notification = harness
+        .engine
+        .get(&id)
+        .expect("record")
+        .notification
+        .expect("notification");
+    assert_eq!(notification.attempts, 1);
+    assert_eq!(notification.state, NotificationState::Failed);
+    assert!(
+        harness.flow_log().contains("notification failed"),
+        "{}",
+        harness.flow_log()
+    );
+}
+
+#[test]
+fn a_rejected_notification_records_the_rejection_code_not_a_class() {
+    let mut harness = Harness::new(settings());
+    harness.fake = Fake::default()
+        .with_target("a.get", Effect::Read, true)
+        .with_target("mailer.send", Effect::Read, true);
+    let flow = json!({
+        "steps": [step("run", "a.get")],
+        "on_complete": {"target": "mailer.send"}
+    });
+    let id = harness.submit("f", flow, json!({}), Value::Null);
+    harness.tick();
+    harness.fake.complete(json!({}));
+    harness.fake.reject_next = Some(Rejection::BadArguments {
+        detail: "arguments too large".into(),
+    });
+    harness.tick();
+    let _ = harness.reply();
+    let notification = harness
+        .engine
+        .get(&id)
+        .expect("record")
+        .notification
+        .expect("notification");
+    assert_eq!(notification.state, NotificationState::Failed);
+    assert_eq!(notification.rejection.as_deref(), Some("bad_arguments"));
+    assert_eq!(notification.class, None);
+    assert_eq!(notification.attempts, 0, "a rejection was never attempted");
+}
+
+#[test]
+fn a_cancelled_run_notifies_on_error_with_the_cancelled_class() {
+    let mut harness = Harness::new(settings());
+    harness.fake = Fake::default()
+        .with_target("a.get", Effect::Read, true)
+        .with_target("mailer.send", Effect::Read, true);
+    let flow = json!({
+        "steps": [step("run", "a.get")],
+        "on_error": {"target": "mailer.send", "input": {
+            "class": {"$from": "/run/error/class"},
+            "state": {"$from": "/run/state"}
+        }}
+    });
+    let id = harness.submit("f", flow, json!({}), Value::Null);
+    harness.tick();
+    assert!(harness.engine.cancel(&id, &harness.clock));
+    // The cancelled step's call is already dead; only the notification remains.
+    harness.fake.calls.clear();
+    harness.advance(1);
+    harness.tick();
+    assert_eq!(harness.fake.calls.len(), 1, "the on_error call");
+    assert_eq!(harness.fake.calls[0].capability, "send");
+    assert_eq!(harness.fake.calls[0].arguments["class"], json!("cancelled"));
+    assert_eq!(harness.fake.calls[0].arguments["state"], json!("cancelled"));
+
+    harness.fake.complete(json!({}));
+    harness.tick();
+    let record = harness.engine.get(&id).expect("record");
+    assert_eq!(record.state, RunState::Cancelled);
+    assert_eq!(
+        record.notification.expect("notification").state,
+        NotificationState::Succeeded
+    );
+}
+
+#[test]
+fn a_notification_reads_a_step_output_beyond_the_record_preview() {
+    let mut harness = Harness::new(settings());
+    harness.fake = Fake::default()
+        .with_target("a.get", Effect::Read, true)
+        .with_target("mailer.send", Effect::Read, true);
+    let flow = json!({
+        "steps": [step("run", "a.get")],
+        "on_complete": {"target": "mailer.send", "input": {
+            "output": {"$from": "/steps/run/output"}
+        }}
+    });
+    let id = harness.submit("f", flow, json!({}), Value::Null);
+    harness.tick();
+    let big = "x".repeat(9 * 1024);
+    harness.fake.complete(json!(big.clone()));
+    harness.tick();
+    let _ = harness.reply();
+    assert_eq!(harness.fake.calls.len(), 1);
+    assert_eq!(
+        harness.fake.calls[0].arguments["output"],
+        json!(big),
+        "the hook reads the full output, not the 8 KiB record preview"
+    );
+    harness.fake.complete(json!({}));
+    harness.tick();
+    let record = harness.engine.get(&id).expect("record");
+    assert!(
+        record.steps[0].truncated,
+        "the file record still keeps only the preview"
+    );
+}
+
+#[test]
+fn a_partial_success_still_notifies_on_complete() {
+    let mut harness = Harness::new(settings());
+    harness.fake = Fake::default()
+        .with_target("a.get", Effect::Read, true)
+        .with_target("b.get", Effect::Read, true)
+        .with_target("mailer.send", Effect::Read, true);
+    let flow = json!({
+        "capability": {"name": "run", "desc": "d", "output": "run",
+                       "effect": "read", "idempotent": true},
+        "steps": [
+            step("run", "a.get"),
+            {"id": "optional", "target": "b.get", "when": false}
+        ],
+        "on_complete": {"target": "mailer.send", "input": {
+            "state": {"$from": "/run/state"},
+            "partial": {"$from": "/run/partial"}
+        }}
+    });
+    let id = harness.submit("f", flow, json!({}), Value::Null);
+    harness.tick();
+    assert_eq!(harness.fake.calls.len(), 1, "the skipped step never calls");
+    harness.fake.complete(json!({"ok": 1}));
+    harness.tick();
+    let _ = harness.reply();
+    assert_eq!(harness.fake.calls.len(), 1, "the notification call");
+    assert_eq!(harness.fake.calls[0].capability, "send");
+    assert_eq!(harness.fake.calls[0].arguments["state"], json!("succeeded"));
+    assert_eq!(harness.fake.calls[0].arguments["partial"], json!(true));
+    harness.fake.complete(json!({}));
+    harness.tick();
+    let record = harness.engine.get(&id).expect("record");
+    assert_eq!(record.state, RunState::Succeeded);
+    assert!(record.partial);
 }
 
 #[test]

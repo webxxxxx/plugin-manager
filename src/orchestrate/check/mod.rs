@@ -11,6 +11,7 @@ mod dag;
 mod error;
 pub(crate) mod expr;
 pub(crate) mod mapping;
+mod notify;
 pub(crate) mod scope;
 mod triggers;
 
@@ -32,10 +33,17 @@ use self::budget::{
 };
 use self::scope::Scope;
 
-/// Fields that belong to a later ticket. `null` is the same as absent; anything
-/// else is a load error instead of a silently ignored key (491 §6).
-const RESERVED: [&str; 2] = ["on_complete", "on_error"];
-const FLOW_FIELDS: [&str; 5] = ["const", "steps", "capability", "limits", "triggers"];
+/// Fields a flow may declare. A key outside this set is a load error instead of
+/// a silently ignored field (491 §6).
+const FLOW_FIELDS: [&str; 7] = [
+    "const",
+    "steps",
+    "capability",
+    "limits",
+    "triggers",
+    "on_complete",
+    "on_error",
+];
 const STEP_FIELDS: [&str; 10] = [
     "id", "needs", "target", "input", "output", "join", "when", "loop", "timeout", "retry",
 ];
@@ -53,16 +61,7 @@ pub fn parse(value: &Value, limits: &crate::platform::limits::Limits) -> Result<
         .as_object()
         .ok_or_else(|| Error::schema("flow must be a JSON object"))?;
 
-    for (key, value) in object {
-        if RESERVED.contains(&key.as_str()) {
-            if !value.is_null() {
-                return Err(Error::new(
-                    Code::Reserved,
-                    format!("flow.{key} is reserved for a later ticket and must be absent or null"),
-                ));
-            }
-            continue;
-        }
+    for key in object.keys() {
         if !FLOW_FIELDS.contains(&key.as_str()) {
             return Err(Error::schema(format!("unknown flow field \"{key}\"")));
         }
@@ -85,12 +84,17 @@ pub fn parse(value: &Value, limits: &crate::platform::limits::Limits) -> Result<
 
     let capability = parse_capability(object.get("capability"), &steps)?;
     let triggers = triggers::parse(object.get("triggers"))?;
+    let step_ids: BTreeSet<String> = steps.iter().map(|step| step.id.clone()).collect();
+    let on_complete = notify::parse(object.get("on_complete"), "on_complete", &step_ids, &consts)?;
+    let on_error = notify::parse(object.get("on_error"), "on_error", &step_ids, &consts)?;
     Ok(Flow {
         consts,
         steps,
         capability,
         limits: flow_limits,
         triggers,
+        on_complete,
+        on_error,
     })
 }
 
@@ -421,10 +425,11 @@ fn parse_step(
 ) -> Result<Step, Error> {
     let empty = BTreeSet::new();
     let base = Scope {
-        ancestors: ancestors.get(&raw.id).unwrap_or(&empty),
+        steps: ancestors.get(&raw.id).unwrap_or(&empty),
         consts,
         reply: false,
         item: false,
+        run: false,
     };
 
     let when = match raw.when {
@@ -815,6 +820,36 @@ fn check_targets(id: &str, flow: &Flow, registry: &Registry) -> Result<(), Error
             return Err(Error::target(format!(
                 "step \"{}\" targets unknown capability \"{}\" on service \"{}\"",
                 step.id, step.target.capability, step.target.service
+            )));
+        }
+    }
+    for (field, notify) in [
+        ("on_complete", flow.on_complete.as_ref()),
+        ("on_error", flow.on_error.as_ref()),
+    ] {
+        let Some(notify) = notify else {
+            continue;
+        };
+        let Some(target) = registry.get(&notify.target.service) else {
+            return Err(Error::notify(format!(
+                "flow.{field} targets unknown service \"{}\"",
+                notify.target.service
+            )));
+        };
+        if target.kind != crate::kernel::registry::Kind::Plugin {
+            return Err(Error::notify(format!(
+                "flow.{field} targets \"{}\", which is not a plugin; a notification may only call a plugin capability",
+                notify.target.service
+            )));
+        }
+        if target
+            .contract
+            .capability(&CapabilityName::new(notify.target.capability.clone()))
+            .is_none()
+        {
+            return Err(Error::notify(format!(
+                "flow.{field} targets unknown capability \"{}\" on plugin \"{}\"",
+                notify.target.capability, notify.target.service
             )));
         }
     }

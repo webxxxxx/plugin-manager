@@ -93,6 +93,7 @@ pub(crate) struct ActiveRun {
     finished: bool,
     cancelled: bool,
     end_outcome: Option<Result<Reply, Failure>>,
+    queued_ms: u64,
     started_ms: Option<u64>,
 }
 
@@ -195,6 +196,7 @@ impl ActiveRun {
             finished: false,
             cancelled: false,
             end_outcome: None,
+            queued_ms: now_ms,
             started_ms: None,
         }
     }
@@ -496,11 +498,11 @@ impl ActiveRun {
                     state.deadline_ms = Some(clock.now().mono_ms + timeout.as_millis() as u64);
                 }
             }
-            Err(failure) => {
+            Err(error) => {
                 if let Some(state) = self.steps.get_mut(id) {
                     state.deadline_ms = None;
                 }
-                self.fail_step(id, failure, clock.now(), clock, env);
+                self.fail_step(id, error.into_failure(), clock.now(), clock, env);
             }
         }
     }
@@ -593,6 +595,7 @@ impl ActiveRun {
             input: &self.input,
             consts: &self.flow.consts,
             steps: &views,
+            run: None,
             reply: None,
             item,
             index,
@@ -611,6 +614,7 @@ impl ActiveRun {
             input: &self.input,
             consts: &self.flow.consts,
             steps: &views,
+            run: None,
             reply: None,
             item,
             index,
@@ -634,6 +638,7 @@ impl ActiveRun {
             input: &self.input,
             consts: &self.flow.consts,
             steps: &views,
+            run: None,
             reply: Some(reply),
             item,
             index,

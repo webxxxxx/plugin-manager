@@ -8,5 +8,6 @@
 pub mod calls;
 pub mod engine;
 pub mod eval;
+mod notify;
 pub mod run;
 pub mod store;

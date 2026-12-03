@@ -2,7 +2,8 @@
 
 use super::*;
 use crate::orchestrate::model::run::{
-    RunError, RunState, SkipReason, StepRecord, StepState, Trigger,
+    Notification, NotificationKind, NotificationState, RunError, RunState, SkipReason, StepRecord,
+    StepState, Trigger,
 };
 use crate::platform::test_support::TempDir;
 
@@ -250,4 +251,68 @@ fn records_are_private_to_the_service_user() {
         .mode()
         & 0o777;
     assert_eq!(mode, 0o640);
+}
+
+#[test]
+fn startup_marks_a_pending_notification_failed_without_touching_the_run() {
+    let dir = TempDir::new();
+    let store = store(&dir, 10, 7);
+    let mut record = finished("r-1-2-3", "2026-12-03T10:00:00.000Z");
+    record.state = RunState::Failed;
+    record.notification = Some(Notification {
+        kind: NotificationKind::Error,
+        target: "mailer.send".into(),
+        state: NotificationState::Pending,
+        attempts: 1,
+        class: Some("timeout".into()),
+        rejection: None,
+        detail: None,
+        started_at: "2026-12-03T10:00:00.000Z".into(),
+        finished_at: None,
+        output_bytes: None,
+    });
+    store.save(&record).expect("save");
+
+    let repaired = store.fail_pending_notifications("2026-12-03T11:00:00.000Z");
+    assert_eq!(repaired, vec!["r-1-2-3".to_string()]);
+    let loaded = store.load("r-1-2-3").expect("load");
+    assert_eq!(loaded.state, RunState::Failed, "the run state is untouched");
+    let notification = loaded.notification.expect("notification");
+    assert_eq!(notification.state, NotificationState::Failed);
+    assert_eq!(notification.detail.as_deref(), Some("daemon restarted"));
+    assert_eq!(
+        notification.finished_at.as_deref(),
+        Some("2026-12-03T11:00:00.000Z")
+    );
+}
+
+#[test]
+fn ring_replace_rewrites_one_record_in_place() {
+    let mut ring = Ring::new(4, 1_000_000);
+    ring.push(finished("a", "2026-12-03T10:00:00.000Z"));
+    let mut second = finished("b", "2026-12-03T10:00:01.000Z");
+    second.notification = Some(Notification {
+        kind: NotificationKind::Complete,
+        target: "mailer.send".into(),
+        state: NotificationState::Pending,
+        attempts: 1,
+        class: None,
+        rejection: None,
+        detail: None,
+        started_at: "2026-12-03T10:00:01.000Z".into(),
+        finished_at: None,
+        output_bytes: None,
+    });
+    ring.push(second.clone());
+
+    let mut updated = second;
+    updated.notification.as_mut().expect("notification").state = NotificationState::Succeeded;
+    ring.replace(updated);
+
+    assert_eq!(ring.len(), 2);
+    let held = ring.get("b").expect("record");
+    assert_eq!(
+        held.notification.as_ref().expect("notification").state,
+        NotificationState::Succeeded
+    );
 }

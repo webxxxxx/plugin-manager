@@ -10,7 +10,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::orchestrate::model::run::{RunRecord, RunState};
+use crate::orchestrate::model::run::{NotificationState, RunRecord, RunState};
 use crate::platform::clock::iso8601;
 
 /// Retention bounds from `flow_runs_max` / `flow_runs_keep_days`.
@@ -131,6 +131,28 @@ impl FileStore {
         repaired
     }
 
+    /// Startup repair for the notification slot: a `pending` notification has
+    /// no sender left, so it becomes `failed` with the documented detail. The
+    /// run's terminal state does not change. Returns the repaired ids.
+    pub fn fail_pending_notifications(&self, finished_at: &str) -> Vec<String> {
+        let mut repaired = Vec::new();
+        for mut record in self.scan() {
+            let Some(notification) = record.notification.as_mut() else {
+                continue;
+            };
+            if notification.state != NotificationState::Pending {
+                continue;
+            }
+            notification.state = NotificationState::Failed;
+            notification.detail = Some("daemon restarted".into());
+            notification.finished_at = Some(finished_at.to_string());
+            if self.save(&record).is_ok() {
+                repaired.push(record.id);
+            }
+        }
+        repaired
+    }
+
     /// Prune finished records by age and count. Queued/running files are never
     /// removed; an unreadable file is removed once it is older than the keep
     /// window. Returns how many files were removed.
@@ -234,10 +256,44 @@ impl Ring {
         self.records.iter()
     }
 
+    pub fn get(&self, id: &str) -> Option<&RunRecord> {
+        self.records.iter().find(|record| record.id == id)
+    }
+
+    /// Replace one record in place, or push it when it is not in the ring. The
+    /// byte accounting is recomputed over the (bounded) deque, which is cheaper
+    /// to keep right than to patch incrementally.
+    pub fn replace(&mut self, record: RunRecord) {
+        let Some(slot) = self.records.iter_mut().find(|held| held.id == record.id) else {
+            self.push(record);
+            return;
+        };
+        *slot = record;
+        self.bytes = self.records.iter().map(record_bytes).sum();
+        while self.records.len() > self.max_records
+            || (self.bytes > self.max_bytes && self.records.len() > 1)
+        {
+            let Some(dropped) = self.records.pop_front() else {
+                break;
+            };
+            self.bytes = self.bytes.saturating_sub(record_bytes(&dropped));
+        }
+        if self.bytes > self.max_bytes {
+            self.records.clear();
+            self.bytes = 0;
+        }
+    }
+
     #[cfg(test)]
     pub fn len(&self) -> usize {
         self.records.len()
     }
+}
+
+fn record_bytes(record: &RunRecord) -> usize {
+    serde_json::to_vec(record)
+        .map(|bytes| bytes.len())
+        .unwrap_or(0)
 }
 
 #[cfg(test)]

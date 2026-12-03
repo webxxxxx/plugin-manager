@@ -15,7 +15,7 @@ use serde_json::Value;
 use crate::kernel::contract::{CancelToken, CapabilityName, Invocation, ReplySink};
 use crate::kernel::failure::{Class, Failure, Retry};
 use crate::kernel::registry::COMPOSITE_TAG;
-use crate::orchestrate::ops::calls::{StepCalls, TargetFacts};
+use crate::orchestrate::ops::calls::{CallError, StepCalls, TargetFacts};
 use crate::supervise::ops::host::Supervisor;
 use crate::supervise::ops::invoke::{self, Outcome};
 
@@ -53,37 +53,35 @@ impl StepCalls for HostCalls<'_> {
         arguments: Value,
         timeout: Duration,
         done: ReplySink,
-    ) -> Result<CancelToken, Failure> {
+    ) -> Result<CancelToken, CallError> {
         let mut arguments = arguments;
         if let Err(error) = crate::platform::storage::resolve_args(self.paths, &mut arguments) {
-            return Err(Failure::new(
+            return Err(CallError::Failure(Failure::new(
                 Class::ImplementationError,
                 Retry::Never,
                 format!("cannot resolve step argument: {error}"),
-            ));
+            )));
         }
         let Some(target) = self.host.registry.get(service).cloned() else {
-            return Err(Failure::new(
+            return Err(CallError::Failure(Failure::new(
                 Class::NotRunning,
                 Retry::After(Duration::from_secs(1)),
                 format!("target service \"{service}\" is gone"),
-            ));
+            )));
         };
         let invocation = Invocation::new(capability, arguments, timeout);
         let token = invocation.cancel.clone();
         match invoke::call(self.host, &target, invocation, None, done) {
             Outcome::Started => Ok(token),
-            Outcome::NoRuntime => Err(Failure::new(
+            Outcome::NoRuntime => Err(CallError::Failure(Failure::new(
                 Class::NotRunning,
                 Retry::After(Duration::from_secs(1)),
                 format!("service \"{service}\" has no runtime"),
-            )),
-            Outcome::BuiltinFailed(failure) | Outcome::SlotFailed(failure) => Err(failure),
-            Outcome::Rejected(rejection) => Err(Failure::new(
-                Class::ImplementationError,
-                Retry::Never,
-                format!("target rejected the step: {}", rejection.as_str()),
-            )),
+            ))),
+            Outcome::BuiltinFailed(failure) | Outcome::SlotFailed(failure) => {
+                Err(CallError::Failure(failure))
+            }
+            Outcome::Rejected(rejection) => Err(CallError::Rejected(rejection)),
         }
     }
 }
