@@ -43,8 +43,11 @@ bind = 127.0.0.1:8787
 # window: tray/1 closes the window and keeps its tray entry; hide/2 closes the
 # window and removes that entry; quit/3 closes the window and ends the process
 # behind it (a plugin for plugin windows, svcd for the main window), so its web
-# UI is no longer reachable. A plugin without a tray entry behaves the same for
-# 1 and 2. Default: tray. The desktop client reads this key again at every
+# UI is no longer reachable. Closing the main window while a plugin window is
+# still open keeps that window and its process alive: hide/2 and quit/3 only
+# close the main window and remove the svcd tray entry, and quit/3 stops svcd
+# once the last window closes. A plugin without a tray entry behaves the same
+# for 1 and 2. Default: tray. The desktop client reads this key again at every
 # close, so saving it in the console applies to the next window without
 # restarting the client.
 # close_action = tray

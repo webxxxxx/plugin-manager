@@ -29,6 +29,9 @@ enum PluginClose {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MainClose {
     KeepClient,
+    /// Remove the svcd tray entry but stay alive for the plugin windows that
+    /// are still open (#504).
+    HideTrayAndKeepClient,
     ExitClient,
     ExitClientAndStopDaemon,
 }
@@ -45,6 +48,13 @@ fn svcd_quit_keeps_client(plugin_windows: usize, plugin_tray: bool) -> bool {
     plugin_windows > 0 || plugin_tray
 }
 
+/// `quit` ends svcd as well, but only once the client has no surface left; the
+/// main window may have closed while a plugin window kept the client alive
+/// (#504).
+fn quit_on_last_close(action: CloseAction) -> bool {
+    action == CloseAction::Quit
+}
+
 /// The close policy the console last saved.
 ///
 /// Saving a setting restarts the daemon, not this client, so a value read once
@@ -57,7 +67,21 @@ fn close_action_at(path: Option<&Path>, startup: CloseAction) -> CloseAction {
         .unwrap_or(startup)
 }
 
-fn main_close(action: CloseAction) -> MainClose {
+/// What closing the main window does.
+///
+/// A plugin window is its own surface with its own process behind it: closing
+/// the main window must not take it down. `quit` therefore degrades to `hide`
+/// while one is open — the svcd tray entry goes, the client stays for the
+/// plugin window, and the daemon is not stopped (#504). The client still exits
+/// once the last window closes, and that last close is where `quit` stops the
+/// daemon (see [`Shell::stop_daemon_on_exit`]).
+fn main_close(action: CloseAction, plugin_windows: usize) -> MainClose {
+    if plugin_windows > 0 {
+        return match action {
+            CloseAction::Tray => MainClose::KeepClient,
+            CloseAction::Hide | CloseAction::Quit => MainClose::HideTrayAndKeepClient,
+        };
+    }
     match action {
         CloseAction::Tray => MainClose::KeepClient,
         CloseAction::Hide => MainClose::ExitClient,
@@ -113,8 +137,14 @@ impl Shell {
             main.window.set_visible(false);
         }
         self.main_visible = false;
-        match main_close(action) {
+        match main_close(action, self.plugins.len()) {
             MainClose::KeepClient => true,
+            MainClose::HideTrayAndKeepClient => {
+                if let Some(tray) = &mut self.tray {
+                    tray.set_visible(false);
+                }
+                true
+            }
             MainClose::ExitClient => {
                 if let Some(tray) = &mut self.tray {
                     tray.set_visible(false);
@@ -358,6 +388,15 @@ impl Shell {
         )
     }
 
+    /// The client is exiting because its last surface closed. `quit` promised
+    /// to end svcd too; that promise lands here when the main window went first
+    /// and a plugin window kept the client alive for a while (#504).
+    pub(super) fn stop_daemon_on_exit(&self) {
+        if quit_on_last_close(self.current_close_action()) {
+            self.stop_daemon();
+        }
+    }
+
     fn reload_plugin_window(&mut self, plugin: &str) {
         let Some(window) = self.plugins.get(plugin) else {
             return;
@@ -479,11 +518,38 @@ mod tests {
             plugin_close(CloseAction::Quit),
             PluginClose::HideTrayAndStop
         );
-        assert_eq!(main_close(CloseAction::Tray), MainClose::KeepClient);
-        assert_eq!(main_close(CloseAction::Hide), MainClose::ExitClient);
+        assert_eq!(main_close(CloseAction::Tray, 0), MainClose::KeepClient);
+        assert_eq!(main_close(CloseAction::Hide, 0), MainClose::ExitClient);
         assert_eq!(
-            main_close(CloseAction::Quit),
+            main_close(CloseAction::Quit, 0),
             MainClose::ExitClientAndStopDaemon
+        );
+    }
+
+    #[test]
+    fn only_quit_ends_the_daemon_when_the_last_window_closes() {
+        assert!(quit_on_last_close(CloseAction::Quit));
+        assert!(!quit_on_last_close(CloseAction::Hide));
+        assert!(!quit_on_last_close(CloseAction::Tray));
+    }
+
+    /// #504: closing the main window while a plugin window is open must not
+    /// exit the client (which drops every window it owns) nor stop the daemon
+    /// (which stops the plugin behind that window).
+    #[test]
+    fn a_main_window_close_leaves_open_plugin_windows_alone() {
+        assert_eq!(main_close(CloseAction::Tray, 1), MainClose::KeepClient);
+        assert_eq!(
+            main_close(CloseAction::Hide, 1),
+            MainClose::HideTrayAndKeepClient
+        );
+        assert_eq!(
+            main_close(CloseAction::Quit, 1),
+            MainClose::HideTrayAndKeepClient
+        );
+        assert_eq!(
+            main_close(CloseAction::Quit, 2),
+            MainClose::HideTrayAndKeepClient
         );
     }
 }
