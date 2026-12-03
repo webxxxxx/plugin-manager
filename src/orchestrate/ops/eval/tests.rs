@@ -441,3 +441,54 @@ fn a_notification_scope_reads_run_and_guards_missing_paths() {
     )
     .is_err());
 }
+
+#[test]
+fn map_projects_and_filter_keeps_matches() {
+    let value = json!({
+        "names": {"$map": [
+            {"$filter": [
+                [{"name": "a", "on": true}, {"name": "b", "on": false}, {"name": "c", "on": true}],
+                {"$from": "/item/on"}
+            ]},
+            {"$from": "/item/name"}
+        ]}
+    });
+    assert_eq!(ok(value), json!({"names": ["a", "c"]}));
+}
+
+#[test]
+fn nested_maps_shadow_the_outer_item_and_map_binds_index() {
+    let value = json!({
+        "pairs": {"$map": [
+            [[1, 2], [3]],
+            {"$map": [{"$from": "/item"}, {"$add": [{"$from": "/item"}, 10]}]}
+        ]},
+        "indexes": {"$map": [[10, 20], {"$from": "/index"}]}
+    });
+    assert_eq!(
+        ok(value),
+        json!({"pairs": [[11, 12], [13]], "indexes": [0, 1]})
+    );
+}
+
+#[test]
+fn map_and_filter_reject_non_arrays_and_non_bool_predicates() {
+    assert_eq!(
+        with_input(
+            json!({"$map": [{"$from": "/input/x"}, {"$from": "/item"}]}),
+            json!({"x": 3})
+        )
+        .expect_err("non-array operand")
+        .kind,
+        EvalErrorKind::TypeMismatch
+    );
+    assert_eq!(
+        with_input(
+            json!({"$filter": [{"$from": "/input/x"}, {"$from": "/item"}]}),
+            json!({"x": [1]})
+        )
+        .expect_err("non-bool predicate")
+        .kind,
+        EvalErrorKind::TypeMismatch
+    );
+}

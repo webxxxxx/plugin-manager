@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 
 use serde_json::{json, Map, Number, Value};
 
+use crate::orchestrate::check::budget::MAX_MAP_ITEMS;
 use crate::orchestrate::check::mapping;
 use crate::orchestrate::model::expr::{ArithmeticOp, CompareOp, Expr, LogicOp, MembershipOp};
 use crate::orchestrate::model::run::StepState;
@@ -25,6 +26,7 @@ pub struct StepView<'a> {
 
 /// One evaluation scope. `/reply`, `/item` and `/index` are `None` outside
 /// the contexts that may see them.
+#[derive(Clone, Copy)]
 pub struct Scope<'a> {
     pub input: &'a Value,
     pub consts: &'a BTreeMap<String, Value>,
@@ -125,6 +127,29 @@ pub fn evaluate_bool(expr: &Expr, scope: &Scope) -> Result<bool, EvalError> {
     })
 }
 
+/// The array operand of $map/$filter, bound by the same item ceiling a loop
+/// uses; the scan budget stops nested collections from multiplying.
+fn collection<'a>(
+    name: &str,
+    value: &'a Value,
+    budget: &mut Budget,
+) -> Result<&'a [Value], EvalError> {
+    let Value::Array(items) = value else {
+        return Err(EvalError::type_mismatch(format!(
+            "{name} needs an array, got {}",
+            kind(value)
+        )));
+    };
+    budget.scan(items.len())?;
+    if items.len() > MAX_MAP_ITEMS {
+        return Err(EvalError::evaluation(format!(
+            "{name} produced {} items, above the {MAX_MAP_ITEMS} limit",
+            items.len()
+        )));
+    }
+    Ok(items)
+}
+
 fn eval(expr: &Expr, scope: &Scope, budget: &mut Budget) -> Result<Value, EvalError> {
     match expr {
         Expr::Scalar(value) => Ok(value.clone()),
@@ -197,6 +222,43 @@ fn eval(expr: &Expr, scope: &Scope, budget: &mut Budget) -> Result<Value, EvalEr
             Err(error) if error.kind == EvalErrorKind::MissingPath => eval(fallback, scope, budget),
             Err(error) => Err(error),
         },
+        Expr::Map { over, each } => {
+            let over = eval(over, scope, budget)?;
+            let items = collection("$map", &over, budget)?;
+            let mut out = Vec::with_capacity(items.len());
+            for (index, item) in items.iter().enumerate() {
+                let inner = Scope {
+                    item: Some(item),
+                    index: Some(index),
+                    ..*scope
+                };
+                out.push(eval(each, &inner, budget)?);
+            }
+            Ok(Value::Array(out))
+        }
+        Expr::Filter { over, predicate } => {
+            let over = eval(over, scope, budget)?;
+            let items = collection("$filter", &over, budget)?;
+            let mut out = Vec::new();
+            for (index, item) in items.iter().enumerate() {
+                let inner = Scope {
+                    item: Some(item),
+                    index: Some(index),
+                    ..*scope
+                };
+                let keep = eval(predicate, &inner, budget)?;
+                let Some(keep) = keep.as_bool() else {
+                    return Err(EvalError::type_mismatch(format!(
+                        "$filter needs a boolean predicate, got {}",
+                        kind(&keep)
+                    )));
+                };
+                if keep {
+                    out.push(item.clone());
+                }
+            }
+            Ok(Value::Array(out))
+        }
     }
 }
 

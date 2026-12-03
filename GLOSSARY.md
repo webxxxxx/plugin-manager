@@ -365,7 +365,7 @@ _Avoid_: 端口探活、健康检查（那是 status/probe 的事）
 _Avoid_: 工作流、pipeline；也不要拿「编排」当名词用——编排是动作，流是定义
 
 **步骤（Step）**:
-流图里的一个节点：目标 `<service>.<capability>`、输入映射、可选输出映射、`needs` 与 `join`（以及 `when` / `loop`）。步骤 id 进 JSON Pointer，charset 与 service id 相同。
+流图里的一个节点：目标 `<service>.<capability>`、输入映射、可选输出映射、`needs` 与 `join`（以及 `when` / `loop`）。步骤 id 进 JSON Pointer，charset 与 service id 相同。步骤的 `/reply` 是能力值：内置与复合入口直接给值，插件的 MCP 工具结果由 daemon 投影（`structuredContent` 优先、单 text 按 JSON、`isError` 即失败）。
 _Avoid_: 节点、任务、stage
 
 **入口（Entrance）**:
@@ -373,7 +373,7 @@ _Avoid_: 节点、任务、stage
 _Avoid_: 端口、endpoint
 
 **映射（Mapping）**:
-用值文法构造的输入/输出对象；引用写作 `{"$from": "<RFC 6901 JSON Pointer>"}`，根固定为 `/input`、`/const/<name>`、`/steps/<id>`（输出映射另有 `/reply`）。
+用值文法构造的输入/输出对象；引用写作 `{"$from": "<RFC 6901 JSON Pointer>"}`，根固定为 `/input`、`/const/<name>`、`/steps/<id>`（输出映射另有 `/reply`）。`$map` / `$filter` 在数组上逐项求值，`/item` 与 `/index` 只在它们的逐项表达式里可见。
 _Avoid_: 模板、绑定
 
 **条件（Condition）**:

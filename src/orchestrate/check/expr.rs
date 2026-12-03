@@ -7,10 +7,11 @@ use serde_json::{Map, Value};
 
 use crate::orchestrate::model::expr::{ArithmeticOp, CompareOp, Expr, LogicOp, MembershipOp};
 
-use super::budget::Budget;
+use super::budget::{Budget, MAX_MAP_ITEMS};
 use super::error::Error;
 use super::mapping::{check_pointer, Lookup};
 use super::scope::Scope;
+use super::require_bool;
 
 /// Parse one value tree. `budget` is created by the caller so a mapping and a
 /// condition get separate node/depth budgets.
@@ -160,8 +161,31 @@ fn operator(name: &str, value: &Value, scope: &Scope, budget: &mut Budget) -> Re
                 fallback: Box::new(fallback),
             })
         }
+        "$map" => {
+            let [over, each] = pair(name, value)?;
+            let over = parse(over, scope, budget)?;
+            array_operand(name, &over)?;
+            let inner = Scope { item: true, ..*scope };
+            let each = parse(each, &inner, budget)?;
+            Ok(Expr::Map {
+                over: Box::new(over),
+                each: Box::new(each),
+            })
+        }
+        "$filter" => {
+            let [over, predicate] = pair(name, value)?;
+            let over = parse(over, scope, budget)?;
+            array_operand(name, &over)?;
+            let inner = Scope { item: true, ..*scope };
+            let predicate = parse(predicate, &inner, budget)?;
+            require_bool(&predicate, "$filter")?;
+            Ok(Expr::Filter {
+                over: Box::new(over),
+                predicate: Box::new(predicate),
+            })
+        }
         other => Err(Error::expr(format!(
-            "unknown operator \"{}\"; v1 operators are $from, $exists, $eq/$ne/$lt/$le/$gt/$ge, $in, $contains, $starts_with, $ends_with, $len, $and/$or/$not, $add/$sub/$mul/$div/$mod, $if and $default",
+            "unknown operator \"{}\"; v1 operators are $from, $exists, $eq/$ne/$lt/$le/$gt/$ge, $in, $contains, $starts_with, $ends_with, $len, $and/$or/$not, $add/$sub/$mul/$div/$mod, $if, $default, $map and $filter",
             other
         ))),
     }
@@ -177,6 +201,28 @@ fn pointer(name: &str, value: &Value, scope: &Scope, lookup: Lookup) -> Result<S
     };
     check_pointer(pointer, scope, lookup)?;
     Ok(pointer.to_string())
+}
+
+/// A literal operand must be an array (a computed one is checked at run time),
+/// and a literal above the collection cap is a load error, the same way a
+/// literal loop.over is measured before any call.
+fn array_operand(name: &str, parsed: &Expr) -> Result<(), Error> {
+    match parsed {
+        Expr::Array(items) => {
+            if items.len() > MAX_MAP_ITEMS {
+                return Err(Error::expr(format!(
+                    "{name} has {} items; the limit is {MAX_MAP_ITEMS}",
+                    items.len()
+                )));
+            }
+            Ok(())
+        }
+        Expr::Scalar(_) | Expr::Object(_) => Err(Error::expr(format!(
+            "{name} needs an array operand, but the literal is {}",
+            literal_kind(parsed).unwrap_or("a literal")
+        ))),
+        _ => Ok(()),
+    }
 }
 
 fn pair<'a>(name: &str, value: &'a Value) -> Result<[&'a Value; 2], Error> {
