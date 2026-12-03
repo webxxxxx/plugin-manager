@@ -14,7 +14,7 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, RawHandle};
 use std::path::Path;
 use std::sync::mpsc::SyncSender;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::Storage::FileSystem::CreateFileW;
 use windows_sys::Win32::System::Pipes::{
@@ -40,6 +40,16 @@ const OPEN_EXISTING: u32 = 3;
 const ERROR_FILE_NOT_FOUND: u32 = 2;
 const ERROR_BROKEN_PIPE: u32 = 109;
 const ERROR_PIPE_BUSY: u32 = 231;
+/// How long a client waits for the control pipe to exist or free up. The
+/// Windows accept loop only keeps an instance alive while it waits for a
+/// connection, so a missing pipe is a stopped daemon *or* the gap between two
+/// connections; a short grace separates the two without making every probe of a
+/// stopped daemon pay the old fixed second (#505).
+const CONNECT_WAIT: Duration = Duration::from_millis(100);
+/// Re-check period for a missing pipe. `WaitNamedPipeW` handles the busy case.
+const CONNECT_POLL: Duration = Duration::from_millis(10);
+/// How long one `WaitNamedPipeW` waits for a busy instance to free up.
+const BUSY_WAIT_MS: u32 = 50;
 const ERROR_PIPE_CONNECTED: u32 = 535;
 const ERROR_PIPE_NOT_CONNECTED: u32 = 233;
 
@@ -267,7 +277,8 @@ impl ControlChannel for Platform {
 
     fn connect(config: &Path, endpoint: Endpoint) -> io::Result<Self::Stream> {
         let name = wide(&pipe_name(config, endpoint));
-        for _ in 0..50 {
+        let started = Instant::now();
+        loop {
             // SAFETY: The pipe handle is owned by the listener or stream and stays valid for the duration of the call.
             let handle = unsafe {
                 CreateFileW(
@@ -287,17 +298,37 @@ impl ControlChannel for Platform {
             }
             // SAFETY: The pipe handle is owned by the listener or stream and stays valid for the duration of the call.
             let error = unsafe { GetLastError() };
-            if error != ERROR_PIPE_BUSY && error != ERROR_FILE_NOT_FOUND {
-                return Err(io::Error::from_raw_os_error(error as i32));
+            match error {
+                // The pipe name only exists while an instance waits for a
+                // connection, and the accept thread recreates it between
+                // connections. A missing pipe is therefore either a stopped
+                // daemon or that momentary gap: give it a short grace, not the
+                // old fixed second that every probe of a stopped daemon paid
+                // (#505).
+                ERROR_FILE_NOT_FOUND | ERROR_PIPE_BUSY => {
+                    let busy = error == ERROR_PIPE_BUSY;
+                    if started.elapsed() >= CONNECT_WAIT {
+                        return Err(if busy {
+                            io::Error::new(io::ErrorKind::TimedOut, "svcd control pipe is busy")
+                        } else {
+                            io::Error::new(
+                                io::ErrorKind::NotFound,
+                                "svcd is not running: its control pipe does not exist",
+                            )
+                        });
+                    }
+                    if busy {
+                        // A pipe exists and every instance is busy: wait for
+                        // one to free up instead of polling blindly.
+                        // SAFETY: The pipe handle is owned by the listener or stream and stays valid for the duration of the call.
+                        unsafe { WaitNamedPipeW(name.as_ptr(), BUSY_WAIT_MS) };
+                    } else {
+                        std::thread::sleep(CONNECT_POLL);
+                    }
+                }
+                other => return Err(io::Error::from_raw_os_error(other as i32)),
             }
-            // SAFETY: The pipe handle is owned by the listener or stream and stays valid for the duration of the call.
-            unsafe { WaitNamedPipeW(name.as_ptr(), 100) };
-            std::thread::sleep(Duration::from_millis(20));
         }
-        Err(io::Error::new(
-            io::ErrorKind::TimedOut,
-            "svcd control pipe is not available",
-        ))
     }
 
     fn remove_socket(_config: &Path) {
