@@ -372,6 +372,9 @@ cpu_budget_percent = 90             # 软闸 + cgroup / Job Object 硬限
 | `flow_runs_store` | file（db 未实现） | run 记录的落盘方式。v1 只实现 file：`<data>/flow-runs/<run-id>.json`。 | 重启 daemon |
 | `flow_runs_max` | 1000（1..10000） | 磁盘上最多保留多少个已结束的 run 文件；启动与每小时按最旧删除。 | 重启 daemon |
 | `flow_runs_keep_days` | 7（1..365） | 已结束的 run 文件最多保留几天；queued/running 不删。 | 重启 daemon |
+| `flow_checkpoint` | off | 流的默认 checkpoint 开关；流里的 `checkpoint` 覆盖；开启后每步落盘，可跨重启恢复。 | 重启 daemon |
+| `flow_checkpoint_max` | 64（1..10000） | 最多保留多少个带 checkpoint 的 run。 | 重启 daemon |
+| `flow_checkpoint_keep_days` | 7（1..365，缺省跟随 `flow_runs_keep_days`） | checkpoint 目录最多保留几天。 | 重启 daemon |
 
 #### 安全
 
