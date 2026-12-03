@@ -295,23 +295,13 @@ fn a_failed_start_action_reports_start_failed_to_the_stop_hook() {
 #[test]
 fn a_second_stop_request_keeps_the_first_tree_snapshot() {
     let mut slot = slot();
-    // The helper returns only after the child has left the leader's group with
-    // its own `setsid`: snapshotting earlier would catch it between `fork` and
-    // `setsid`, where the first group signal kills it as if it never left (#507).
-    let mut leader = crate::platform::test_support::escaped_leader();
+    // The helper returns only after the child has left the leader's group (#507).
+    let (mut leader, _) = crate::platform::test_support::escaped_leader();
     let pid = leader.id();
     slot.machine.pid = Some(pid);
-
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        slot.capture_tree();
-        if !slot.descendants.is_empty() {
-            break;
-        }
-        assert!(Instant::now() < deadline, "no descendant appeared");
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    slot.capture_tree();
     let captured = slot.descendants.len();
+    assert!(captured > 0, "the capture must see the escaped child");
     assert!(slot.tree_alive(), "the setsid child keeps the tree alive");
 
     // The leader dies first, exactly what the first stop's kill does; the
