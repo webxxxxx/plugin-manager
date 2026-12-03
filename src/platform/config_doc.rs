@@ -588,7 +588,7 @@ pub const CONF_KEYS: &[ConfKey] = &[
         group: Group::Desktop,
         kind: Kind::Enum,
         default: "只关窗口（托盘保留）",
-        doc: "桌面客户端关闭窗口时做什么：只关窗口并保留托盘；关窗口并移除托盘项；连窗口、托盘和进程一起结束（插件停止插件，主窗口停止 svcd）。插件没有配托盘菜单时前两种等效。",
+        doc: "桌面客户端关闭窗口时做什么：只关窗口并保留托盘；关窗口并移除托盘项；连窗口、托盘和进程一起结束（插件停止插件，主窗口停止 svcd）。插件没有配托盘菜单时前两种等效。保存后下一次关窗即生效。",
         recommend: "默认只关窗口并保留托盘；要让关窗等于退出时选“连同进程退出”。",
         editable_in_console: true,
         needs_restart: true,

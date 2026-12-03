@@ -153,8 +153,12 @@ impl Tray {
 
     pub(crate) fn hide_plugin(&mut self, id: &str) {
         if let Some(plugin) = self.plugins.get_mut(id) {
-            if plugin.visible && plugin.icon.set_visible(false).is_ok() {
-                plugin.visible = false;
+            // No `visible` shortcut: the flag and Explorer's icon can fall out
+            // of step, and a close that promises "remove the tray entry" must
+            // try the removal even then (#481).
+            match plugin.icon.set_visible(false) {
+                Ok(()) => plugin.visible = false,
+                Err(error) => eprintln!("svc ui: cannot hide {id}'s tray icon: {error}"),
             }
         }
     }
