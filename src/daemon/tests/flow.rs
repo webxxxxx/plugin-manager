@@ -336,3 +336,69 @@ fn starting_a_running_flow_does_not_reset_its_first_fire() {
         "a second start must not reset the first fire: {before} -> {after}"
     );
 }
+
+#[cfg(feature = "orchestrate")]
+fn entry_flow(id: &str, desc: &str) -> Service {
+    let limits = crate::platform::limits::test_default();
+    let flow = json!({
+        "steps": [{"id": "ping", "target": "svc.version"}],
+        "capability": {
+            "name": "digest", "desc": "d", "output": "ping",
+            "inputSchema": {"type": "object", "properties": {"city": {"type": "string"}}},
+            "effect": "read", "idempotent": true
+        }
+    });
+    let parsed = crate::orchestrate::parse(&flow, &limits).expect("valid flow");
+    crate::orchestrate::check::service_for(
+        id.to_string(),
+        "1.0.0".into(),
+        desc.into(),
+        flow,
+        &parsed,
+        &limits,
+    )
+}
+
+#[cfg(feature = "orchestrate")]
+#[test]
+fn flow_list_projects_state_triggers_and_the_entry() {
+    let registry = registry(vec![
+        entry_flow("digest", "汇总一周"),
+        flow_service("sweep", interval_flow()),
+    ]);
+    let (mut daemon, _dir) = daemon_with_settings(registry, Default::default());
+    crate::supervise::ops::flow::sync(&mut daemon.host, &mut daemon.engine, &clock());
+
+    let listed = send_on(&mut daemon, channel::Endpoint::User, "flow.list", json!({}));
+    assert!(listed.get("error").is_none(), "{listed}");
+    let flows = listed["result"]["flows"].as_array().expect("flows");
+    assert_eq!(flows.len(), 2, "{listed}");
+    // Rows are sorted by id, so the console's table has a stable order.
+    assert_eq!(flows[0]["id"], "digest");
+    assert_eq!(flows[0]["desc"], "汇总一周");
+    assert_eq!(flows[0]["state"], "running");
+    assert_eq!(flows[0]["entry"]["name"], "digest");
+    assert_eq!(
+        flows[0]["entry"]["inputSchema"]["properties"]["city"]["type"],
+        "string"
+    );
+    // A flow without a capability has no entry and cannot be called.
+    assert_eq!(flows[0]["triggers"], json!([]));
+    assert_eq!(flows[1]["id"], "sweep");
+    assert!(flows[1]["entry"].is_null(), "{listed}");
+    assert_eq!(flows[1]["triggers"][0]["id"], "every-minute");
+    assert!(flows[1]["next_at"].is_u64(), "{listed}");
+
+    // Stopping clears the armed triggers but keeps the row and its entry.
+    let stopped = send_on(
+        &mut daemon,
+        channel::Endpoint::User,
+        "svc.stop",
+        json!({"id": "sweep"}),
+    );
+    assert_eq!(stopped["result"]["summary"]["state"], "stopped");
+    let listed = send_on(&mut daemon, channel::Endpoint::User, "flow.list", json!({}));
+    assert_eq!(listed["result"]["flows"][1]["state"], "stopped");
+    assert_eq!(listed["result"]["flows"][1]["triggers"], json!([]));
+    assert!(listed["result"]["flows"][1]["next_at"].is_null());
+}

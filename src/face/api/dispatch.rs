@@ -3,7 +3,7 @@
 //! them.
 
 use super::{
-    console, error_response, http, HandlerKind, Request, Response, API_CLAIM_HANDLERS,
+    console, error_response, http, orchestrate, HandlerKind, Request, Response, API_CLAIM_HANDLERS,
     API_JSON_HANDLERS, API_QUIET_HANDLERS,
 };
 
@@ -12,6 +12,7 @@ pub(super) fn handler_for(name: &str) -> Option<HandlerKind> {
         .iter()
         .chain(API_JSON_HANDLERS)
         .chain(API_QUIET_HANDLERS)
+        .chain(orchestrate::HANDLERS)
         .find(|(candidate, _)| *candidate == name)
         .map(|(_, handler)| *handler)
 }

@@ -261,6 +261,20 @@ fn serves_the_embedded_console() {
             && !html.contains("tag click auto"),
         "the autostart cell is a switch, not a boot tag"
     );
+    // The 编排 tab is a page of the same shell (#501): hidden until
+    // /api/v1/flows answers, it lists the roster, opens the run drawer and
+    // queues a manual run; a build without orchestration answers 404 and the
+    // tab stays hidden.
+    assert!(
+        html.contains("id=\"pageFlows\"")
+            && html.contains("id=\"flowPage\"")
+            && html.contains("id=\"runDrawer\"")
+            && html.contains("function probeOrchestration")
+            && html.contains("/api/v1/flows")
+            && html.contains("/api/v1/runs")
+            && html.contains("function openTrigger"),
+        "the console lists flows, runs and the manual trigger"
+    );
     // On a phone the card's icon sits on the same left edge as the labels
     // below it (#367).
     assert!(

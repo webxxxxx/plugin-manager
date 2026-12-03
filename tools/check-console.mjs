@@ -1803,7 +1803,7 @@ const CHECKS = [
         throw new Error("the header and the list no longer share one panel");
       }
       const head = page.indexOf('class="page-head"');
-      const list = page.indexOf('<section class="card list-card">');
+      const list = page.indexOf('<section class="card list-card"');
       if (head < 0 || list < 0 || head > list || !page.slice(0, head).includes('<div class="app-shell">')) {
         throw new Error("the page head must sit inside the app shell, above the list");
       }
@@ -2590,6 +2590,109 @@ const CHECKS = [
       return page.replace(
         "html.desktop .wrap { max-width:none; padding:0; }",
         "html.desktop .wrap { max-width:none; }",
+      );
+    },
+  },
+  {
+    id: "orchestration-tab-is-gated",
+    run(page) {
+      if (!/<nav class="topbar" id="topbar" hidden/.test(page)) {
+        throw new Error("the 编排 tab is not hidden until the daemon admits it");
+      }
+      if (!/<button[^>]*id="pageFlows"[^>]*onclick="setPage\('flows'\)"/.test(page)) {
+        throw new Error("the 编排 tab does not open the flows page");
+      }
+      const probe = functionBody(page, "probeOrchestration");
+      if (!probe.includes("'/api/v1/flows'")) {
+        throw new Error("the tab is shown without asking the daemon whether it has orchestration");
+      }
+      if (!/status === 404/.test(probe) || !/FLOW_AVAILABLE = false/.test(probe)) {
+        throw new Error("a 404 must hide the tab instead of showing an empty page");
+      }
+      if (!functionBody(page, "setPage").includes("FLOW_AVAILABLE !== true")) {
+        throw new Error("the flows page opens even when the daemon has no orchestration");
+      }
+      return "the 编排 tab appears only after /api/v1/flows answers; a 404 keeps it hidden";
+    },
+    mutate(page) {
+      return page.replace(
+        "  return fetch('/api/v1/flows', { credentials: 'same-origin'",
+        "  return fetch('/api/v1/services', { credentials: 'same-origin'",
+      );
+    },
+  },
+  {
+    id: "run-drawer-renders-the-timeline",
+    run(page) {
+      const timeline = functionBody(page, "runTimeline");
+      if (!timeline.includes("timeline") || !timeline.includes("stepRow")) {
+        throw new Error("the drawer does not build a timeline of steps");
+      }
+      const step = functionBody(page, "stepRow");
+      for (const needle of ["'step ' +", "'dot'", "step.attempts", "duration_ms", "output_preview"]) {
+        if (!step.includes(needle)) throw new Error("a step row lost its " + needle);
+      }
+      const loop = functionBody(page, "loopBlock");
+      for (const needle of ["details", "failures", "filtered", "succeeded"]) {
+        if (!loop.includes(needle)) throw new Error("the loop block lost its " + needle);
+      }
+      if (!functionBody(page, "notificationRow").includes("notification.state")) {
+        throw new Error("the notification row is not projected");
+      }
+      return "the drawer shows every step with duration, attempts, class and preview, loop details and the notification";
+    },
+    mutate(page) {
+      return page.replace("  row.appendChild(flowEl('span', 'dot'));\n", "");
+    },
+  },
+  {
+    id: "trigger-form-follows-the-schema",
+    run(page) {
+      const fields = functionBody(page, "triggerFields");
+      if (!fields.includes("schema.properties") || !fields.includes("schema.required")) {
+        throw new Error("the trigger form ignores the entry's inputSchema");
+      }
+      if (!fields.includes("JSON.parse(area.value)")) {
+        throw new Error("a flow without fields has no JSON input path");
+      }
+      const open = functionBody(page, "openTrigger");
+      if (!open.includes("/api/v1/flows/") || !open.includes("'/trigger'")) {
+        throw new Error("the dialog does not queue the run through the flow route");
+      }
+      if (!open.includes("status === 409")) {
+        throw new Error("a full queue is not reported as a conflict");
+      }
+      return "the trigger dialog builds its fields from inputSchema, falls back to JSON, and posts to the flow route";
+    },
+    mutate(page) {
+      return page.replace(
+        "  const required = schema && Array.isArray(schema.required) ? schema.required : [];",
+        "  const required = [];",
+      );
+    },
+  },
+  {
+    id: "flow-table-scrolls-on-a-phone",
+    run(page) {
+      const block = mediaBlock(page, "max-width:760px");
+      if (!block || !block.includes(".tablewrap.flows")) {
+        throw new Error("the flow table has no phone layout of its own");
+      }
+      if (!/\.tablewrap\.flows[^}]*overflow-x:auto/.test(block)) {
+        throw new Error("the flow table cannot scroll sideways on a phone");
+      }
+      if (!/\.tablewrap\.flows table[^}]*min-width:660px/.test(block)) {
+        throw new Error("the flow columns squeeze instead of keeping one width");
+      }
+      if (!/\.tablewrap\.flows td \+ td::before[^}]*content:none/.test(block)) {
+        throw new Error("the plugin card labels leak into the flow table");
+      }
+      return "a phone scrolls the flow table sideways instead of turning the rows into plugin cards";
+    },
+    mutate(page) {
+      return page.replace(
+        "    .tablewrap.flows table { display:table; min-width:660px; }",
+        "    .tablewrap.flows table { display:table; }",
       );
     },
   },

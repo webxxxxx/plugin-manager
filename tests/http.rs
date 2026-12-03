@@ -4,6 +4,8 @@
 mod checks;
 #[path = "http/fixtures.rs"]
 mod fixtures;
+#[path = "http/flows.rs"]
+mod flows;
 #[path = "http/harness.rs"]
 mod harness;
 #[path = "http/scenarios.rs"]
