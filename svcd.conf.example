@@ -150,6 +150,12 @@ bind = 127.0.0.1:8787
 # flow_runs_store = file
 # flow_runs_max = 1000
 # flow_runs_keep_days = 7
+# Checkpoint/resume: off unless a flow sets `checkpoint: true`; kept runs
+# bounded by `flow_checkpoint_max` and `flow_checkpoint_keep_days`
+# (default: flow_runs_keep_days).
+# flow_checkpoint = off
+# flow_checkpoint_max = 64
+# flow_checkpoint_keep_days = 7
 
 # Logs. `logs_dir` is one of the three roots above; the platform default is
 # used only when the file does not name it.

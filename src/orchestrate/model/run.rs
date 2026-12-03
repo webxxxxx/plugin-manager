@@ -210,6 +210,9 @@ pub struct RunRecord {
     pub error: Option<RunError>,
     #[serde(default)]
     pub notification: Option<Notification>,
+    /// The run this one continues from; absent for a fresh run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resumed_from: Option<String>,
 }
 
 impl RunRecord {

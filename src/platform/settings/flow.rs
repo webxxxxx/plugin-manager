@@ -1,6 +1,6 @@
 //! The orchestration executor's settings (#490): types, defaults and parsing.
 
-use super::values::parse_range;
+use super::values::{parse_bool, parse_range};
 use super::Settings;
 
 /// Where finished run records live. `Db` is parsed so a config that asks for it
@@ -39,6 +39,12 @@ pub struct FlowSettings {
     pub runs_max: usize,
     /// Finished run files older than this are removed.
     pub runs_keep_days: u32,
+    /// Global default for flows that do not set \`checkpoint\`.
+    pub checkpoint: bool,
+    /// Checkpointed runs kept on disk.
+    pub checkpoint_max: usize,
+    /// Checkpoint directories older than this are removed.
+    pub checkpoint_keep_days: u32,
 }
 
 impl Settings {
@@ -53,6 +59,11 @@ impl Settings {
             store: self.flow_runs_store.unwrap_or(FlowStore::File),
             runs_max: self.flow_runs_max.unwrap_or(1_000),
             runs_keep_days: self.flow_runs_keep_days.unwrap_or(7),
+            checkpoint: self.flow_checkpoint.unwrap_or(false),
+            checkpoint_max: self.flow_checkpoint_max.unwrap_or(64),
+            checkpoint_keep_days: self
+                .flow_checkpoint_keep_days
+                .unwrap_or_else(|| self.flow_runs_keep_days.unwrap_or(7)),
         }
     }
 }
@@ -68,6 +79,9 @@ pub(super) fn is_key(key: &str) -> bool {
             | "flow_runs_store"
             | "flow_runs_max"
             | "flow_runs_keep_days"
+            | "flow_checkpoint"
+            | "flow_checkpoint_max"
+            | "flow_checkpoint_keep_days"
     )
 }
 
@@ -103,6 +117,21 @@ pub(super) fn parse(
             .map(|value| settings.flow_runs_max = Some(value as usize)),
         "flow_runs_keep_days" => parse_range(value, key, index, 1, 365)
             .map(|value| settings.flow_runs_keep_days = Some(value as u32)),
+        "flow_checkpoint" => match parse_bool(value) {
+            Some(value) => {
+                settings.flow_checkpoint = Some(value);
+                Ok(())
+            }
+            None => Err(format!(
+                "line {}: invalid flow_checkpoint {:?} (on|off)",
+                index + 1,
+                value
+            )),
+        },
+        "flow_checkpoint_max" => parse_range(value, key, index, 1, 10_000)
+            .map(|value| settings.flow_checkpoint_max = Some(value as usize)),
+        "flow_checkpoint_keep_days" => parse_range(value, key, index, 1, 365)
+            .map(|value| settings.flow_checkpoint_keep_days = Some(value as u32)),
         _ => return None,
     };
     Some(result)

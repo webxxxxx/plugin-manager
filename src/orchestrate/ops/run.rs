@@ -150,6 +150,7 @@ impl ActiveRun {
             steps,
             error: None,
             notification: None,
+            resumed_from: None,
         };
         let mut map = BTreeMap::new();
         for (index, step) in flow.steps.iter().enumerate() {

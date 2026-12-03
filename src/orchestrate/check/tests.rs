@@ -29,6 +29,21 @@ fn minimal() -> Value {
 }
 
 #[test]
+fn parses_the_checkpoint_opt_in() {
+    let mut value = minimal();
+    value["checkpoint"] = json!(true);
+    assert_eq!(parse(&value).expect("checkpoint").checkpoint, Some(true));
+
+    let mut value = minimal();
+    value["checkpoint"] = json!(null);
+    assert_eq!(parse(&value).expect("null checkpoint").checkpoint, None);
+
+    let mut value = minimal();
+    value["checkpoint"] = json!("yes");
+    assert_eq!(code(&value), Code::Schema);
+}
+
+#[test]
 fn parses_a_one_step_flow() {
     let parsed = parse(&minimal()).expect("valid");
     assert_eq!(parsed.steps.len(), 1);

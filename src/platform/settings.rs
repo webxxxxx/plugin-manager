@@ -72,6 +72,12 @@ pub struct Settings {
     pub flow_runs_max: Option<usize>,
     /// Finished run files older than this, 1..365 days.
     pub flow_runs_keep_days: Option<u32>,
+    /// Global checkpoint default; a flow's \`checkpoint\` overrides it.
+    pub flow_checkpoint: Option<bool>,
+    /// Checkpointed runs kept on disk, 1..10000.
+    pub flow_checkpoint_max: Option<usize>,
+    /// Checkpoint directories older than this, 1..365 days.
+    pub flow_checkpoint_keep_days: Option<u32>,
     /// Per-service log directory. Empty/absent uses the platform or
     /// `install_dir/logs` default.
     pub logs_dir: Option<PathBuf>,
