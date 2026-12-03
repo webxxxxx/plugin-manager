@@ -72,7 +72,8 @@ pub(super) fn prune(
     config: &crate::platform::config::Config,
     client: &ClientPaths,
 ) -> Result<(), Failure> {
-    let base = base::Base::discover(config).map_err(Failure::Unreachable)?;
+    let base =
+        base::Base::discover(config).map_err(|error| Failure::Unreachable(error.to_string()))?;
     let services = fetch_services(&base, client)?;
     let dir = client.desktop_dir().map_err(Failure::Failed)?;
     let index_path = index_path(client);

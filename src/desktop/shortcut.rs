@@ -149,7 +149,8 @@ fn add_one(
     id: &str,
     client: &ClientPaths,
 ) -> Result<(), Failure> {
-    let base = base::Base::discover(config).map_err(Failure::Unreachable)?;
+    let base =
+        base::Base::discover(config).map_err(|error| Failure::Unreachable(error.to_string()))?;
     let services = fetch_services(&base, client)?;
     let service = services
         .services
@@ -168,7 +169,8 @@ fn add_one(
 }
 
 fn add_all(config: &crate::platform::config::Config, client: &ClientPaths) -> Result<(), Failure> {
-    let base = base::Base::discover(config).map_err(Failure::Unreachable)?;
+    let base =
+        base::Base::discover(config).map_err(|error| Failure::Unreachable(error.to_string()))?;
     let services = fetch_services(&base, client)?;
     let targets: Vec<Target> = services
         .services
