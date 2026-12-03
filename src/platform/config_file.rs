@@ -226,7 +226,9 @@ pub fn generated(settings: &Settings) -> String {
          # smallest root with room (off). Upload and the plugin store share it.\n\
          # manual_install_root = on\n\
          # Desktop close-window behaviour: tray/1 keeps the tray entry, hide/2\n\
-         # removes it, quit/3 also ends the process behind the window.\n\
+         # removes it, quit/3 also ends the process behind the window. A main\n\
+         # window closed while a plugin window is open keeps that window and\n\
+         # its process; quit/3 stops svcd once the last window closes.\n\
          # close_action = tray\n\
          # Optional resource limits. On every start svcd derives a memory\n\
          # budget from this machine (free memory, the cgroup v2 limit, CPU\n\

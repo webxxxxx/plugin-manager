@@ -229,6 +229,7 @@ pub(crate) fn run(
                         shell.plugins.len(),
                         shell.main_visible,
                     ) {
+                        shell.stop_daemon_on_exit();
                         shell.cleanup();
                         *control_flow = ControlFlow::Exit;
                     }
