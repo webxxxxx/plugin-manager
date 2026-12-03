@@ -988,6 +988,102 @@ fn a_partial_success_still_notifies_on_complete() {
 }
 
 #[test]
+fn a_gone_notification_target_settles_failed() {
+    let mut harness = Harness::new(settings());
+    harness.fake = Fake::default().with_target("a.get", Effect::Read, true);
+    let flow = json!({
+        "steps": [step("run", "a.get")],
+        "on_complete": {"target": "missing.send"}
+    });
+    let id = harness.submit("f", flow, json!({}), Value::Null);
+    harness.tick();
+    harness.fake.complete(json!({}));
+    harness.tick();
+    let _ = harness.reply();
+    let notification = harness
+        .engine
+        .get(&id)
+        .expect("record")
+        .notification
+        .expect("notification");
+    assert_eq!(notification.state, NotificationState::Failed);
+    assert!(
+        notification
+            .detail
+            .as_deref()
+            .is_some_and(|detail| detail.contains("is gone")),
+        "{notification:?}"
+    );
+    assert_eq!(notification.attempts, 0);
+}
+
+#[test]
+fn an_input_evaluation_failure_settles_the_notification_failed() {
+    let mut harness = Harness::new(settings());
+    harness.fake = Fake::default()
+        .with_target("a.get", Effect::Read, true)
+        .with_target("mailer.send", Effect::Read, true);
+    let flow = json!({
+        "steps": [step("run", "a.get")],
+        "on_complete": {"target": "mailer.send", "input": {
+            "v": {"$from": "/run/does-not-exist"}
+        }}
+    });
+    let id = harness.submit("f", flow, json!({}), Value::Null);
+    harness.tick();
+    harness.fake.complete(json!({}));
+    harness.tick();
+    let _ = harness.reply();
+    let record = harness.engine.get(&id).expect("record");
+    assert_eq!(
+        record.state,
+        RunState::Succeeded,
+        "the run state is untouched"
+    );
+    let notification = record.notification.expect("notification");
+    assert_eq!(notification.state, NotificationState::Failed);
+    assert_eq!(notification.class.as_deref(), Some("implementation_error"));
+    assert!(
+        notification
+            .detail
+            .as_deref()
+            .is_some_and(|detail| detail.contains("does-not-exist")),
+        "{notification:?}"
+    );
+    assert_eq!(notification.attempts, 0);
+    assert!(harness.fake.calls.is_empty(), "no call was attempted");
+}
+
+#[test]
+fn a_shutdown_marks_an_in_flight_notification_failed() {
+    let mut harness = Harness::new(settings());
+    harness.fake = Fake::default()
+        .with_target("a.get", Effect::Read, true)
+        .with_target("mailer.send", Effect::Read, true);
+    let flow = json!({
+        "steps": [step("run", "a.get")],
+        "on_complete": {"target": "mailer.send"}
+    });
+    let id = harness.submit("f", flow, json!({}), Value::Null);
+    harness.tick();
+    harness.fake.complete(json!({}));
+    harness.tick();
+    let _ = harness.reply();
+    assert_eq!(harness.fake.calls.len(), 1, "the notification is in flight");
+
+    harness.engine.shutdown(&harness.clock);
+    let record = harness.engine.get(&id).expect("record");
+    assert_eq!(
+        record.state,
+        RunState::Succeeded,
+        "the run state is untouched"
+    );
+    let notification = record.notification.expect("notification");
+    assert_eq!(notification.state, NotificationState::Failed);
+    assert_eq!(notification.detail.as_deref(), Some("daemon stopped"));
+}
+
+#[test]
 fn stopping_a_flow_disarms_and_cancels_queued_and_running_runs() {
     let mut harness = Harness::new(settings());
     harness.fake = Fake::default().with_target("a.get", Effect::Read, true);

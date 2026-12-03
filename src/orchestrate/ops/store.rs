@@ -262,8 +262,14 @@ impl Ring {
 
     /// Replace one record in place, or push it when it is not in the ring. The
     /// byte accounting is recomputed over the (bounded) deque, which is cheaper
-    /// to keep right than to patch incrementally.
+    /// to keep right than to patch incrementally. An over-cap record is kept
+    /// out, exactly like `push`, instead of evicting every smaller record.
     pub fn replace(&mut self, record: RunRecord) {
+        if record_bytes(&record) > self.max_bytes {
+            self.records.retain(|held| held.id != record.id);
+            self.bytes = self.records.iter().map(record_bytes).sum();
+            return;
+        }
         let Some(slot) = self.records.iter_mut().find(|held| held.id == record.id) else {
             self.push(record);
             return;
@@ -277,10 +283,6 @@ impl Ring {
                 break;
             };
             self.bytes = self.bytes.saturating_sub(record_bytes(&dropped));
-        }
-        if self.bytes > self.max_bytes {
-            self.records.clear();
-            self.bytes = 0;
         }
     }
 

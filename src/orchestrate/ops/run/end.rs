@@ -346,6 +346,10 @@ impl ActiveRun {
             }
         }
         self.record.state = RunState::Cancelled;
+        self.record.partial = self
+            .steps
+            .values()
+            .any(|step| matches!(step.state, StepState::Failed | StepState::Skipped));
         self.record.finished_at = Some(iso8601(now_ms));
         self.set_notification(now_ms);
         self.finished = true;

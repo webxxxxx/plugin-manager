@@ -26,6 +26,7 @@ use crate::platform::log::LogSink;
 use crate::platform::settings::FlowSettings;
 
 use super::calls::{StepCalls, StepDone};
+use super::log_line;
 use super::notify::Notifier;
 use super::run::{ActiveRun, RunEnd, RunEnv};
 use super::store::{FileStore, Ring, StoreLimits};
@@ -680,9 +681,3 @@ impl Engine {
 
 #[cfg(test)]
 mod tests;
-
-fn log_line(log: &mut Option<LogSink>, epoch_ms: u64, message: &str) {
-    if let Some(sink) = log.as_mut() {
-        let _ = sink.line(&format!("{} {}", iso8601(epoch_ms), message));
-    }
-}

@@ -1075,6 +1075,30 @@ fn a_flow_rejects_an_invalid_trigger() {
 
 #[cfg(feature = "orchestrate")]
 #[test]
+fn a_flow_notification_target_must_exist_after_the_plugin_scan() {
+    let dir = TempDir::new();
+    let mut body = flow_definition("demo");
+    body["flow"]["on_complete"] = json!({"target": "mailer.send"});
+    write_definition(&dir, "demo", body);
+    let mut loaded = load_services(
+        &services_dir(&dir),
+        &crate::platform::limits::test_default(),
+    );
+    let issues = resolve_flow_services(
+        &mut loaded.registry,
+        &loaded.sources,
+        &crate::platform::limits::test_default(),
+    );
+    assert_eq!(issues.len(), 1, "{issues:?}");
+    assert!(
+        issues[0].reason.contains("flow.notify"),
+        "{}",
+        issues[0].reason
+    );
+}
+
+#[cfg(feature = "orchestrate")]
+#[test]
 fn a_flow_target_may_be_added_after_the_files_load() {
     let dir = TempDir::new();
     let mut body = flow_definition("digest");

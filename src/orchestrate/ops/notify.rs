@@ -8,23 +8,19 @@
 
 use std::collections::BTreeMap;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError};
-use std::time::Duration;
 
 use serde_json::Value;
 
 use crate::kernel::contract::{Effect, Reply, ReplySink};
-use crate::kernel::failure::{Failure, Retry, RetryShape};
+use crate::kernel::failure::{Failure, RetryShape};
 use crate::orchestrate::model::run::{Notification, NotificationState};
 use crate::platform::clock::{iso8601, Clock, Now};
 use crate::platform::log::LogSink;
 
 use super::calls::{CallError, StepCalls};
+use super::log_line;
+use super::run::{backoff_ms, MAX_ATTEMPTS};
 use super::store::{FileStore, Ring};
-
-/// Three attempts including the first (#486 §3).
-const MAX_ATTEMPTS: u32 = 3;
-/// The retry backoff never exceeds five seconds.
-const MAX_BACKOFF: Duration = Duration::from_secs(5);
 
 struct Pending {
     run: String,
@@ -34,7 +30,6 @@ struct Pending {
     attempts: u32,
     next_at_ms: u64,
     safe_retry: bool,
-    timeout: Duration,
 }
 
 struct Done {
@@ -81,7 +76,6 @@ impl Notifier {
                 attempts: 0,
                 next_at_ms: now_ms,
                 safe_retry: false,
-                timeout: Duration::from_secs(30),
             },
         );
     }
@@ -132,7 +126,7 @@ impl Notifier {
                 continue;
             };
             pending.safe_retry = facts.effect == Effect::Read || facts.idempotent;
-            pending.timeout = facts.default_timeout;
+            let timeout = facts.default_timeout;
             let tx = self.tx.clone();
             let run_id = run.clone();
             let done: ReplySink = Box::new(move |outcome| {
@@ -142,13 +136,7 @@ impl Notifier {
                 });
             });
             let args = pending.args.clone();
-            match calls.invoke(
-                &pending.service,
-                &pending.capability,
-                args,
-                pending.timeout,
-                done,
-            ) {
+            match calls.invoke(&pending.service, &pending.capability, args, timeout, done) {
                 Ok(_token) => {
                     pending.attempts += 1;
                     // The completion removes it from the pending map; until then
@@ -272,23 +260,19 @@ impl Notifier {
             );
             return;
         }
-        let delay = match failure.retry {
-            Retry::After(delay) => delay.min(MAX_BACKOFF),
-            Retry::Now | Retry::Never => Duration::ZERO,
-        };
+        let backoff = backoff_ms(&failure);
         log_line(
             log,
             clock.epoch_ms(),
             &format!(
-                "run {} notification attempt {} failed class={} retrying in {}ms",
+                "run {} notification attempt {} failed class={} retrying in {backoff}ms",
                 pending.run,
                 pending.attempts,
-                failure.class.as_str(),
-                delay.as_millis()
+                failure.class.as_str()
             ),
         );
         let mut next = pending;
-        next.next_at_ms = now.mono_ms + delay.as_millis() as u64;
+        next.next_at_ms = now.mono_ms + backoff;
         self.pending.insert(next.run.clone(), next);
     }
 }
@@ -362,6 +346,7 @@ fn update_record(
     now_ms: u64,
     mutate: impl FnOnce(&mut Notification),
 ) {
+    let held = ring.get(run).is_some();
     let record = ring.get(run).cloned().or_else(|| store.load(run).ok());
     let Some(mut record) = record else {
         log_line(
@@ -382,11 +367,8 @@ fn update_record(
             &format!("run {run} notification record write failed: {error}"),
         );
     }
-    ring.replace(record);
-}
-
-fn log_line(log: &mut Option<LogSink>, epoch_ms: u64, message: &str) {
-    if let Some(sink) = log.as_mut() {
-        let _ = sink.line(&format!("{} {}", iso8601(epoch_ms), message));
+    if held {
+        // An evicted record stays evicted: only the file carries the update.
+        ring.replace(record);
     }
 }
