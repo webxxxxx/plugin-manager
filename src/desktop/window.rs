@@ -25,6 +25,23 @@ pub(crate) struct PluginWindow {
     pub(crate) webview: WebView,
 }
 
+impl PluginWindow {
+    /// Take the window off the screen, then tear it down.
+    ///
+    /// `tao`'s `Window::drop` only posts its destroy message: the native window
+    /// stays on screen until the event loop comes back to that message, while
+    /// `wry`'s `WebView::drop` tears the page down immediately. Dropping the
+    /// window as-is therefore leaves an empty frame behind for as long as the
+    /// close path keeps the loop busy, and the plugin stop request on that path
+    /// may take seconds. Hiding first runs inline on the event loop thread, so
+    /// the frame and its page leave the screen in the same frame; the posted
+    /// destroy still finishes the job (#496).
+    pub(crate) fn close(self) {
+        self.window.set_visible(false);
+        drop(self);
+    }
+}
+
 pub(crate) fn build_main(
     target: &EventLoopWindowTarget<UserEvent>,
     proxy: &EventLoopProxy<UserEvent>,

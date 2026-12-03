@@ -361,7 +361,7 @@ impl Shell {
 
     fn remove_plugin_window(&mut self, window_id: WindowId) -> Option<String> {
         let id = self.window_plugins.remove(&window_id)?;
-        self.plugins.remove(&id);
+        self.close_plugin(&id);
         Some(id)
     }
 
@@ -548,11 +548,15 @@ impl Shell {
         }
     }
 
+    /// Every teardown of a plugin window comes through here — the user's close
+    /// button, a stopped plugin, a failed tray action — so the frame leaves the
+    /// screen in the same frame as its page (#496).
     fn close_plugin(&mut self, id: &str) {
-        if let Some(window) = self.plugins.remove(id) {
-            self.window_plugins.remove(&window.window.id());
-            // Dropping the tao window closes it; the WebView goes with it.
-        }
+        let Some(window) = self.plugins.remove(id) else {
+            return;
+        };
+        self.window_plugins.remove(&window.window.id());
+        window.close();
     }
 
     fn hide_main_after_plugin(&mut self) {
