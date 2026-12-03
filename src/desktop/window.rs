@@ -103,9 +103,9 @@ pub(crate) fn build_main(
     };
     let loaded = {
         let proxy = proxy.clone();
-        move |event: PageLoadEvent, _url: String| {
+        move |event: PageLoadEvent, url: String| {
             if matches!(event, PageLoadEvent::Finished) {
-                let _ = proxy.send_event(UserEvent::PageLoaded);
+                let _ = proxy.send_event(UserEvent::PageLoaded(url));
             }
         }
     };
