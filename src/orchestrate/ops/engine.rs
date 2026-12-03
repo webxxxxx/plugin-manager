@@ -29,6 +29,10 @@ use super::calls::{StepCalls, StepDone};
 use super::run::{ActiveRun, RunEnd, RunEnv};
 use super::store::{FileStore, Ring, StoreLimits};
 
+mod trigger;
+
+use trigger::Schedule;
+
 /// A composite call waiting for the engine's next tick.
 pub struct Enqueue {
     pub service: String,
@@ -181,6 +185,8 @@ pub struct Engine {
     done_tx: Sender<StepDone>,
     done_rx: Receiver<StepDone>,
     next_gc_ms: u64,
+    /// Armed timer triggers, keyed by flow service id. In memory only.
+    schedules: BTreeMap<String, Schedule>,
 }
 
 impl Engine {
@@ -214,6 +220,7 @@ impl Engine {
             done_tx,
             done_rx,
             next_gc_ms: 0,
+            schedules: BTreeMap::new(),
         }
     }
 
@@ -254,6 +261,9 @@ impl Engine {
             wait = wait.min(run.next_delay_ms(now.mono_ms));
         }
         wait = wait.min(self.next_gc_ms.saturating_sub(now.mono_ms));
+        if let Some(trigger) = self.next_trigger_wait(now) {
+            wait = wait.min(trigger);
+        }
         Duration::from_millis(wait.min(50))
     }
 
@@ -262,6 +272,7 @@ impl Engine {
     pub fn tick(&mut self, now: Now, clock: &Clock, calls: &mut dyn StepCalls) {
         self.drain_inbound(clock);
         self.apply_completions(now, clock);
+        self.fire_triggers(now, clock);
         self.admit(now, clock, calls);
         let ids: Vec<String> = self
             .runs

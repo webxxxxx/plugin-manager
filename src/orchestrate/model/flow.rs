@@ -6,6 +6,7 @@ use serde_json::Value;
 
 use crate::kernel::contract::Effect;
 
+use super::cron::Cron;
 use super::step::Step;
 
 /// The optional synchronous entrance (491 §5).
@@ -30,6 +31,32 @@ pub struct Limits {
     pub max_parallel_steps: Option<u32>,
 }
 
+/// One declared timer (#499). Manual triggers are not modeled here: they are
+/// always available and never carry state.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FlowTrigger {
+    pub id: String,
+    pub spec: TriggerSpec,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum TriggerSpec {
+    /// Fire every N seconds, first fire one interval after arming.
+    Interval { every_secs: u64 },
+    /// A parsed 5-field POSIX expression with a fixed offset.
+    Cron(Cron),
+}
+
+impl TriggerSpec {
+    /// The wire name used by run records and service status.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            TriggerSpec::Interval { .. } => "interval",
+            TriggerSpec::Cron(cron) => cron.kind(),
+        }
+    }
+}
+
 /// A validated flow graph.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Flow {
@@ -38,6 +65,7 @@ pub struct Flow {
     pub steps: Vec<Step>,
     pub capability: Option<Entry>,
     pub limits: Limits,
+    pub triggers: Vec<FlowTrigger>,
 }
 
 impl Flow {

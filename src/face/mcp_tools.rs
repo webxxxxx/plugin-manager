@@ -288,6 +288,13 @@ pub const FLOW_TOOLS: &[ManagementTool] = &[
         method: "flow.cancel",
         tier: Endpoint::User,
     },
+    ManagementTool {
+        name: "svcd.flow_trigger",
+        description: "Create one manual flow run; returns its run id and state.",
+        input_schema: r#"{"type":"object","properties":{"flow":{"type":"string"},"input":{"type":"object"}},"required":["flow"]}"#,
+        method: "flow.trigger",
+        tier: Endpoint::User,
+    },
 ];
 
 #[cfg(not(feature = "orchestrate"))]
@@ -567,7 +574,7 @@ mod tests {
         names.dedup();
         assert_eq!(names.len(), seen, "management tool names must be unique");
 
-        for tool in MANAGEMENT_TOOLS {
+        for tool in all_management_tools() {
             assert!(
                 tool.name.starts_with("svcd."),
                 "{} escapes the daemon namespace",
@@ -600,7 +607,8 @@ mod tests {
                         "out": base.join("demo.spkb").to_string_lossy().to_string(),
                         "pubkey": "release.pem",
                         "text": "x=1",
-                        "strategy": "replace"
+                        "strategy": "replace",
+                        "flow": "demo"
                     })
                 },
             };

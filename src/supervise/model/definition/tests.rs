@@ -1053,10 +1053,31 @@ fn a_flow_may_not_carry_process_fields() {
 }
 
 #[test]
-fn a_flow_rejects_a_reserved_field() {
+fn a_flow_rejects_an_invalid_trigger() {
     let dir = TempDir::new();
     let mut body = flow_definition("demo");
-    body["flow"]["triggers"] = json!([{"interval": 60}]);
+    body["flow"]["triggers"] = json!([{"kind": "interval", "every_secs": 60}]);
+    write_definition(&dir, "demo", body);
+
+    let loaded = load_services(
+        &services_dir(&dir),
+        &crate::platform::limits::test_default(),
+    );
+
+    assert_eq!(loaded.issues.len(), 1);
+    assert!(
+        loaded.issues[0].reason.contains("flow.trigger"),
+        "{}",
+        loaded.issues[0].reason
+    );
+    assert!(loaded.registry.get("demo").is_none());
+}
+
+#[test]
+fn a_flow_still_rejects_a_reserved_field() {
+    let dir = TempDir::new();
+    let mut body = flow_definition("demo");
+    body["flow"]["on_complete"] = json!({});
     write_definition(&dir, "demo", body);
 
     let loaded = load_services(
@@ -1070,7 +1091,6 @@ fn a_flow_rejects_a_reserved_field() {
         "{}",
         loaded.issues[0].reason
     );
-    assert!(loaded.registry.get("demo").is_none());
 }
 
 #[cfg(feature = "orchestrate")]

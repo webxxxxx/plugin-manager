@@ -295,6 +295,11 @@ pub fn run(conf: Option<PathBuf>) -> i32 {
     daemon.engine.restore(&clock);
     crate::platform::host::signal::install();
     daemon.host.start_enabled(&clock);
+    // Composite services have no slot, so the supervisor's boot-start pass
+    // skips them; the flow engine installs their triggers and marks them
+    // Running here.
+    #[cfg(feature = "orchestrate")]
+    daemon.sync_flows(&clock);
     daemon.event_loop(&clock);
     // The supervisor loop has returned and no reply can arrive after this
     // point. The server loop drains queued control replies before the process

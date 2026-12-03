@@ -155,7 +155,7 @@ impl Endpoint {
             | "registry.version" | "registry.call" | "tools/call" | "svc.list" | "services"
             | "svc.status" | "svc.start" | "svc.stop" | "svc.restart" | "svc.reload"
             | "svc.logs" | "plugin.where" | "plugin.config" | "auth.status" | "flow.runs"
-            | "flow.run" | "flow.cancel" => Endpoint::User,
+            | "flow.run" | "flow.cancel" | "flow.trigger" => Endpoint::User,
             _ => Endpoint::Admin,
         }
     }
@@ -537,6 +537,7 @@ mod tests {
             "svc.restart",
             "registry.tools",
             "registry.call",
+            "flow.trigger",
         ] {
             assert_eq!(Endpoint::for_method(method), Endpoint::User, "{method}");
         }

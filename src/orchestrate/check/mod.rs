@@ -12,6 +12,7 @@ mod error;
 pub(crate) mod expr;
 pub(crate) mod mapping;
 pub(crate) mod scope;
+mod triggers;
 
 #[cfg(test)]
 mod tests;
@@ -33,8 +34,8 @@ use self::scope::Scope;
 
 /// Fields that belong to a later ticket. `null` is the same as absent; anything
 /// else is a load error instead of a silently ignored key (491 §6).
-const RESERVED: [&str; 3] = ["triggers", "on_complete", "on_error"];
-const FLOW_FIELDS: [&str; 4] = ["const", "steps", "capability", "limits"];
+const RESERVED: [&str; 2] = ["on_complete", "on_error"];
+const FLOW_FIELDS: [&str; 5] = ["const", "steps", "capability", "limits", "triggers"];
 const STEP_FIELDS: [&str; 10] = [
     "id", "needs", "target", "input", "output", "join", "when", "loop", "timeout", "retry",
 ];
@@ -83,11 +84,13 @@ pub fn parse(value: &Value, limits: &crate::platform::limits::Limits) -> Result<
     }
 
     let capability = parse_capability(object.get("capability"), &steps)?;
+    let triggers = triggers::parse(object.get("triggers"))?;
     Ok(Flow {
         consts,
         steps,
         capability,
         limits: flow_limits,
+        triggers,
     })
 }
 

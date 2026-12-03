@@ -1318,18 +1318,21 @@ fn wait_for_file(path: &Path, log: impl Fn() -> String) -> String {
     }
 }
 
-/// #497: a `flow` definition is a core service with no process. It must load,
-/// pass the two-phase target check (targeting the always-running builtin), and
-/// stay `stopped` until the executor lands; booting must not try to spawn it.
+/// #499: a `flow` definition loads stopped, passes the two-phase target check
+/// (targeting the always-running builtin), and an enabled flow boots through
+/// the engine. Stopping it disarms the triggers; starting it arms them again.
 #[test]
-fn a_flow_definition_loads_stopped_and_is_visible() {
+fn a_flow_definition_boots_running_and_is_visible() {
     let mut sandbox = Sandbox::new();
     let flow = json!({
         "schema": 1,
         "id": "nightly",
         "version": "1.0.0",
         "desc": "test flow",
-        "flow": {"steps": [{"id": "ping", "target": "svc.version"}]}
+        "flow": {
+            "steps": [{"id": "ping", "target": "svc.version"}],
+            "triggers": [{"id": "every", "kind": "interval", "every_secs": 60}]
+        }
     });
     fs::write(
         sandbox.config.join("services.d").join("nightly.json"),
@@ -1340,23 +1343,56 @@ fn a_flow_definition_loads_stopped_and_is_visible() {
     sandbox.start_daemon();
     sandbox.wait_for_daemon();
 
+    // Enabled flows boot-start through the engine; no process is spawned.
     let status = sandbox.status("nightly");
-    assert_eq!(status["summary"]["state"], "stopped", "{status}");
+    assert_eq!(status["summary"]["state"], "running", "{status}");
+    assert!(status["summary"]["pid"].is_null(), "{status}");
+    assert_eq!(status["details"]["triggers"][0]["id"], "every", "{status}");
+    assert!(status["details"]["next_at"].is_u64(), "{status}");
 
     let list = sandbox.run_svc(&["list"]);
     assert_eq!(list.status.code(), Some(0));
     let table = String::from_utf8_lossy(&list.stdout);
     assert!(table.contains("nightly"), "{table}");
-    assert!(table.contains("stopped"), "{table}");
+    assert!(table.contains("running"), "{table}");
 
-    let stop = sandbox.run_svc(&["start", "nightly"]);
-    // A composite service has no process to spawn; the call is accepted and the
-    // service stays stopped until #498 registers the launcher.
-    assert!(
-        stop.status.code() == Some(0) || stop.status.code() == Some(1),
-        "svc start: {}",
-        String::from_utf8_lossy(&stop.stderr)
+    let stopped = sandbox.run_svc(&["stop", "nightly"]);
+    assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
+    let status = sandbox.status("nightly");
+    assert_eq!(status["summary"]["state"], "stopped", "{status}");
+    assert!(status["details"]["next_at"].is_null(), "{status}");
+
+    let started = sandbox.run_svc(&["start", "nightly"]);
+    assert_eq!(started.status.code(), Some(0), "{started:?}");
+    let status = sandbox.status("nightly");
+    assert_eq!(status["summary"]["state"], "running", "{status}");
+
+    // A daemon restart re-arms from the definition (no persisted timer state).
+    sandbox.stop_daemon().expect("stop daemon");
+    sandbox.start_daemon();
+    sandbox.wait_for_daemon();
+    let status = sandbox.status("nightly");
+    assert_eq!(status["summary"]["state"], "running", "{status}");
+    assert_eq!(status["details"]["triggers"][0]["id"], "every", "{status}");
+    assert!(status["details"]["next_at"].is_u64(), "{status}");
+
+    // `svc reload` reinstalls a changed definition and re-arms its plan.
+    let mut changed = flow.clone();
+    changed["flow"]["triggers"][0] = json!({"id": "changed", "kind": "cron", "expr": "0 2 * * *"});
+    fs::write(
+        sandbox.config.join("services.d").join("nightly.json"),
+        serde_json::to_vec_pretty(&changed).expect("serialize flow"),
+    )
+    .expect("rewrite flow definition");
+    let reloaded = sandbox.run_svc(&["reload"]);
+    assert_eq!(reloaded.status.code(), Some(0), "{reloaded:?}");
+    let status = sandbox.status("nightly");
+    assert_eq!(status["summary"]["state"], "running", "{status}");
+    assert_eq!(
+        status["details"]["triggers"][0]["id"], "changed",
+        "{status}"
     );
+    assert_eq!(status["details"]["triggers"][0]["kind"], "cron", "{status}");
 
     sandbox.stop_daemon().expect("stop daemon");
 }
