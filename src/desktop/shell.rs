@@ -37,8 +37,10 @@ use crate::platform::settings::CloseAction;
 mod boot;
 mod close;
 mod event;
+mod support;
 
 use self::close::should_exit;
+use self::support::{is_daemon_page, js_string, report_status, valid_plugin_url};
 
 /// How long `--plugin <id>` may wait for the console page before the fallback
 /// page is shown with whatever discovery can report. A WebView that never
@@ -283,12 +285,6 @@ pub(crate) fn run(
             *control_flow = shell.wait_plan();
         }
     })
-}
-
-fn report_status(channel: &Option<status::Channel>, report: Report) {
-    if let Some(channel) = channel {
-        channel.send(&report);
-    }
 }
 
 impl Shell {
@@ -696,26 +692,6 @@ impl Shell {
             }
         }
     }
-}
-
-/// Whether a finished page load belongs to the daemon's console. The shell's
-/// own embedded cards go through `load_html`, which reports a load too; those
-/// are not the console (#505).
-fn is_daemon_page(base: &Result<Base, String>, url: &str) -> bool {
-    match base {
-        Ok(base) => url.starts_with(&format!("http://{}/", base.addr)),
-        Err(_) => false,
-    }
-}
-
-/// The page may only ask the shell to load a same-daemon plugin UI URL; it may
-/// not hand it a scheme, a host, or `..`.
-fn valid_plugin_url(url: &str) -> bool {
-    url.starts_with("/plugin-ui/") && !url.contains("..") && !url.contains("://")
-}
-
-fn js_string(value: &str) -> String {
-    serde_json::to_string(value).unwrap_or_else(|_| "\"\"".into())
 }
 
 #[cfg(test)]

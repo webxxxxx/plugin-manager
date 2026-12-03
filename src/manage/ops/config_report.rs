@@ -359,7 +359,7 @@ fn strip_after<'a>(text: &'a str, marker: &str) -> Option<&'a str> {
     text.find(marker).map(|at| &text[at + marker.len()..])
 }
 
-fn before<'a>(text: &'a str, marker: char) -> &'a str {
+fn before(text: &str, marker: char) -> &str {
     text.split(marker).next().unwrap_or(text).trim()
 }
 
