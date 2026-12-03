@@ -268,6 +268,13 @@ pub const MANAGEMENT_TOOLS: &[ManagementTool] = &[
 #[cfg(feature = "orchestrate")]
 pub const FLOW_TOOLS: &[ManagementTool] = &[
     ManagementTool {
+        name: "svcd.flow_list",
+        description: "List the flow definitions the daemon runs: state, triggers and entry.",
+        input_schema: r#"{"type":"object","properties":{}}"#,
+        method: "flow.list",
+        tier: Endpoint::User,
+    },
+    ManagementTool {
         name: "svcd.flow_runs",
         description: "List flow runs: active runs plus the recent ring.",
         input_schema: r#"{"type":"object","properties":{}}"#,

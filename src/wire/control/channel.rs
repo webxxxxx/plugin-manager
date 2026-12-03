@@ -154,8 +154,8 @@ impl Endpoint {
             "svcd.ping" | "svcd.compat" | "svcd.reload" | "registry.tools" | "tools/list"
             | "registry.version" | "registry.call" | "tools/call" | "svc.list" | "services"
             | "svc.status" | "svc.start" | "svc.stop" | "svc.restart" | "svc.reload"
-            | "svc.logs" | "plugin.where" | "plugin.config" | "auth.status" | "flow.runs"
-            | "flow.run" | "flow.cancel" | "flow.trigger" => Endpoint::User,
+            | "svc.logs" | "plugin.where" | "plugin.config" | "auth.status" | "flow.list"
+            | "flow.runs" | "flow.run" | "flow.cancel" | "flow.trigger" => Endpoint::User,
             _ => Endpoint::Admin,
         }
     }

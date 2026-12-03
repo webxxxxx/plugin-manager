@@ -409,6 +409,7 @@
     "src/face/asset.rs": "face",
     "src/face/api/installs.rs": "face",
     "src/face/api/logs.rs": "face",
+    "src/face/api/orchestrate.rs": "face",
     "src/face/api/dispatch.rs": "face",
     "src/face/api/disk.rs": "face",
     "src/face/api/tests.rs": "face",
