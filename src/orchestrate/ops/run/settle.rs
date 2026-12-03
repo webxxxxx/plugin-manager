@@ -17,7 +17,10 @@ impl ActiveRun {
             };
             step.state = StepState::Failed;
             step.class = Some(failure.class.as_str().to_string());
-            step.detail = Some(failure.detail.clone());
+            step.detail = Some(match step.current_index {
+                Some(index) => format!("item {index}: {}", failure.detail),
+                None => failure.detail.clone(),
+            });
             step.last_failure = Some(failure.clone());
             step.deadline_ms = None;
             step.token = None;
@@ -89,6 +92,7 @@ impl ActiveRun {
             state.next += 1;
         }
         if let Some(step) = self.steps.get_mut(id) {
+            step.item_attempts = 0;
             step.state = StepState::Pending;
             step.current_item = None;
             step.current_index = None;

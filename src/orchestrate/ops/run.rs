@@ -13,8 +13,8 @@ use serde_json::Value;
 use crate::kernel::contract::{CancelToken, Reply, ReplySink};
 use crate::kernel::failure::{Class, Failure, Retry, RetryShape};
 use crate::orchestrate::model::run::{
-    LoopFailure, LoopRecord, RunError, RunRecord, RunState, SkipReason, StepRecord, StepState,
-    Trigger,
+    LoopFailure, LoopRecord, Notification, NotificationState, RunError, RunRecord, RunState,
+    SkipReason, StepRecord, StepState, Trigger,
 };
 use crate::orchestrate::model::step::Step;
 use crate::orchestrate::model::Join;
@@ -49,6 +49,8 @@ struct StepRun {
     record_index: usize,
     state: StepState,
     attempts: u32,
+    /// Attempts for the current loop item; reset when the item succeeds.
+    item_attempts: u32,
     facts: Option<TargetFacts>,
     token: Option<CancelToken>,
     deadline_ms: Option<u64>,
@@ -90,6 +92,7 @@ pub(crate) struct ActiveRun {
     bytes: usize,
     finished: bool,
     cancelled: bool,
+    end_outcome: Option<Result<Reply, Failure>>,
     started_ms: Option<u64>,
 }
 
@@ -154,6 +157,7 @@ impl ActiveRun {
                     record_index: index,
                     state: StepState::Pending,
                     attempts: 0,
+                    item_attempts: 0,
                     facts: None,
                     token: None,
                     deadline_ms: None,
@@ -190,6 +194,7 @@ impl ActiveRun {
             bytes: 0,
             finished: false,
             cancelled: false,
+            end_outcome: None,
             started_ms: None,
         }
     }
@@ -261,7 +266,7 @@ impl ActiveRun {
         calls: &mut dyn StepCalls,
     ) -> RunEnd {
         if self.finished || self.cancelled {
-            return RunEnd::Continue;
+            return self.take_end();
         }
         let now_ms = clock.epoch_ms();
         self.expire_deadlines(now.mono_ms, now_ms, clock, env);
@@ -298,7 +303,7 @@ impl ActiveRun {
             }
         }
         if self.finished {
-            return RunEnd::Continue;
+            return self.take_end();
         }
         if self.all_settled() {
             return self.finalize(now, clock, env);
@@ -310,25 +315,6 @@ impl ActiveRun {
         // The per-flow run limit is applied by the engine; this is the per-run
         // step cap (flow.limits.max_parallel_steps or the configured default).
         self.parallel_steps
-    }
-
-    /// Milliseconds until the next step deadline or retry, capped at the loop's
-    /// poll interval so an idle engine does not spin.
-    pub(crate) fn next_delay_ms(&self, now_ms: u64) -> u64 {
-        let mut delay = 50u64;
-        for step in self.steps.values() {
-            if step.state == StepState::Running {
-                if let Some(deadline) = step.deadline_ms {
-                    delay = delay.min(deadline.saturating_sub(now_ms));
-                }
-            }
-            if step.state == StepState::Pending {
-                if let Some(retry) = step.retry_at_ms {
-                    delay = delay.min(retry.saturating_sub(now_ms));
-                }
-            }
-        }
-        delay
     }
 
     fn needs_settled(&self, id: &str) -> bool {
@@ -469,6 +455,7 @@ impl ActiveRun {
                 return;
             };
             state.attempts += 1;
+            state.item_attempts += 1;
             state.state = StepState::Running;
             state.current_item = item;
             state.current_index = index;
@@ -573,7 +560,7 @@ impl ActiveRun {
             failure.retry.shape() == RetryShape::Retryable
                 && (facts.effect == crate::kernel::contract::Effect::Read || facts.idempotent)
         });
-        if safe && step.attempts < MAX_ATTEMPTS && !self.cancelled {
+        if safe && step.item_attempts < MAX_ATTEMPTS && !self.cancelled {
             let backoff = match failure.retry {
                 Retry::After(delay) => delay.as_millis() as u64,
                 Retry::Never | Retry::Now => 0,

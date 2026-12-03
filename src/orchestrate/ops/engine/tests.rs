@@ -298,9 +298,9 @@ fn a_safe_failure_is_retried_three_times_then_fails() {
         harness.tick();
         assert_eq!(harness.fake.calls.len(), 1, "attempt {attempt}");
         harness.fake.fail(Failure::new(
-            crate::kernel::failure::Class::Busy,
+            crate::kernel::failure::Class::Timeout,
             crate::kernel::failure::Retry::After(Duration::from_millis(10)),
-            "busy",
+            "timed out",
         ));
         // The next tick applies the completion and schedules the backoff; time
         // must pass after that tick for the retry to become due.
@@ -406,4 +406,88 @@ fn the_composite_wire_queues_and_replies_through_the_engine() {
         Ok(Reply::Value(value)) => assert_eq!(value, json!({"ok": 1})),
         other => panic!("unexpected reply: {other:?}"),
     }
+}
+
+#[test]
+fn a_full_queue_answers_busy() {
+    let mut harness = Harness::new(Settings {
+        flow_queue: Some(1),
+        ..settings()
+    });
+    harness.fake = Fake::default().with_target("a.get", Effect::Read, true);
+    let flow = json!({"steps": [step("run", "a.get")]});
+    let binding = json!({"steps": [step("run", "a.get")]});
+    let parsed =
+        crate::orchestrate::parse(&flow, &crate::platform::limits::test_default()).expect("flow");
+    let first = harness.engine.submit(
+        "f".into(),
+        parsed.clone(),
+        binding.clone(),
+        Value::Null,
+        Trigger::Manual { source: "t".into() },
+        None,
+        &harness.clock,
+    );
+    assert!(first.is_ok());
+    let second = harness.engine.submit(
+        "f".into(),
+        parsed,
+        binding,
+        Value::Null,
+        Trigger::Manual { source: "t".into() },
+        None,
+        &harness.clock,
+    );
+    assert!(matches!(second, Err(failure) if failure.class == crate::kernel::failure::Class::Busy));
+}
+
+#[test]
+fn an_output_budget_failure_ends_the_run_and_replies() {
+    let mut harness = Harness::new(settings());
+    harness.fake = Fake::default().with_target("a.get", Effect::Read, true);
+    let flow = json!({
+        "steps": [step("run", "a.get")],
+        "capability": {"name": "run", "desc": "d", "output": "run",
+                       "effect": "read", "idempotent": true}
+    });
+    harness.submit(
+        "f",
+        flow,
+        json!({"steps": [step("run", "a.get")]}),
+        Value::Null,
+    );
+    harness.tick();
+    harness.fake.complete(json!("x".repeat(9 * 1024 * 1024)));
+    harness.tick();
+    match harness.reply() {
+        Err(failure) => assert_eq!(
+            failure.class,
+            crate::kernel::failure::Class::ImplementationError
+        ),
+        other => panic!("budget failure must reply: {other:?}"),
+    }
+    let record = harness.engine.list().into_iter().next().expect("record");
+    assert_eq!(record.state, RunState::Failed);
+    assert!(record.error.is_some());
+}
+
+#[test]
+fn a_step_deadline_fails_the_step_with_timeout() {
+    let mut harness = Harness::new(settings());
+    harness.fake = Fake::default().with_target("a.get", Effect::Write, false);
+    let flow = json!({"steps": [{"id": "run", "target": "a.get", "timeout": 1}]});
+    harness.submit(
+        "f",
+        flow,
+        json!({"steps": [step("run", "a.get")]}),
+        Value::Null,
+    );
+    harness.tick();
+    assert_eq!(harness.fake.calls.len(), 1);
+    // Let the deadline pass; the carrier never completes.
+    harness.now = Now::at(harness.now.mono_ms + 2_000, harness.now.epoch_secs);
+    harness.tick();
+    let record = harness.engine.list().into_iter().next().expect("record");
+    assert_eq!(record.state, RunState::Failed);
+    assert_eq!(record.steps[0].class.as_deref(), Some("timeout"));
 }
