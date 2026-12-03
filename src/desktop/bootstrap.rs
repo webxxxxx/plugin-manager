@@ -101,7 +101,7 @@ fn wait_for_base(config: &Config, timeout: Duration) -> Result<Base, String> {
     loop {
         let last = match Base::discover(config) {
             Ok(base) => return Ok(base),
-            Err(error) => error,
+            Err(error) => error.to_string(),
         };
         if Instant::now() >= deadline {
             return Err(last);
