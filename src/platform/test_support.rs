@@ -21,29 +21,48 @@ pub(crate) fn temp_dir() -> std::path::PathBuf {
     base
 }
 
+/// A unique name under [`temp_dir`] for `prefix`.
+///
+/// The process id separates two test binaries, the clock separates runs, and
+/// the counter separates two tests that start in the same nanosecond — the
+/// last one is what keeps parallel tests off each other's files.
+pub(crate) fn temp_name(prefix: &str) -> std::path::PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    temp_dir().join(format!(
+        "svcd-{}-{}-{}-{}",
+        prefix,
+        std::process::id(),
+        nanos,
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ))
+}
+
 /// A leader in its own process group with one child that has already left that
-/// group with `setsid`.
+/// group with `setsid`, plus the snapshot that found it.
 ///
 /// The child writes a readiness file after its own `setsid` and before it
 /// execs the long sleep. Waiting for that file is the point: a snapshot taken
 /// after this call returns can no longer catch the child between `fork` and
 /// `setsid`, where the leader's group signal would kill it as if it had never
-/// left (#507). The file is removed before returning.
-#[cfg(all(test, target_os = "linux"))]
-pub(crate) fn escaped_leader() -> std::process::Child {
+/// left (#507). The marker is removed before returning; a failed wait tears the
+/// leader and its child down before panicking.
+#[cfg(target_os = "linux")]
+pub(crate) fn escaped_leader() -> (
+    std::process::Child,
+    Vec<crate::platform::host::process::Descendant>,
+) {
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
 
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("clock")
-        .as_nanos();
-    let ready = temp_dir().join(format!(
-        "svcd-setsid-{}-{}.ready",
-        std::process::id(),
-        nanos
-    ));
-    let leader = Command::new("sh")
+    let ready = temp_name("setsid-ready");
+    let mut leader = Command::new("sh")
         .arg("-c")
         .arg(
             "setsid sh -c 'echo ready > \"$SVCD_TEST_READY\"; exec sleep 30' \
@@ -54,19 +73,55 @@ pub(crate) fn escaped_leader() -> std::process::Child {
         .process_group(0)
         .env("SVCD_TEST_READY", &ready)
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
         .expect("spawn the leader");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     while !ready.exists() {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the escaped child never left the leader group"
-        );
+        if std::time::Instant::now() >= deadline {
+            let stderr = tear_down(&mut leader, &ready);
+            panic!("the escaped child never left the leader group: {stderr}");
+        }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     let _ = std::fs::remove_file(&ready);
-    leader
+    let pid = leader.id();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let snapshot = crate::platform::host::process::descendants(pid);
+        if !snapshot.is_empty() {
+            return (leader, snapshot);
+        }
+        if std::time::Instant::now() >= deadline {
+            let stderr = tear_down(&mut leader, &ready);
+            panic!("the escaped child is not under the leader: {stderr}");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+/// Best-effort cleanup for a failed [`escaped_leader`]: kill the leader's group
+/// and any child still under it, reap it, drop the marker, and return what the
+/// leader wrote to stderr.
+#[cfg(target_os = "linux")]
+fn tear_down(leader: &mut std::process::Child, ready: &std::path::Path) -> String {
+    use std::io::Read;
+
+    let snapshot = crate::platform::host::process::descendants(leader.id());
+    crate::platform::host::process::kill_now(leader);
+    crate::platform::host::process::kill_descendants(&snapshot);
+    let _ = leader.wait();
+    let _ = std::fs::remove_file(ready);
+    let mut stderr = String::new();
+    if let Some(stream) = leader.stderr.as_mut() {
+        let _ = stream.read_to_string(&mut stderr);
+    }
+    let stderr = stderr.trim();
+    if stderr.is_empty() {
+        "no stderr".to_string()
+    } else {
+        stderr.to_string()
+    }
 }
 
 /// A directory set under `root` whose plugin roots are exactly `roots`.
@@ -88,21 +143,7 @@ pub(crate) fn paths_with_roots(
 /// The tree is deliberately not created: the tests that need files create the
 /// directories they touch, and nothing here reads the process environment.
 pub(crate) fn config(tag: &str) -> std::sync::Arc<crate::platform::config::Config> {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let root = temp_dir().join(format!(
-        "svcd-{}-{}-{}-{}",
-        tag,
-        std::process::id(),
-        nanos,
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
+    let root = temp_name(tag);
     std::sync::Arc::new(crate::platform::config::Config::with_paths(
         crate::platform::settings::Settings::default(),
         None,
@@ -120,21 +161,7 @@ impl TempDir {
     }
 
     pub(crate) fn with_prefix(prefix: &str) -> Self {
-        use std::sync::atomic::{AtomicU64, Ordering};
-        use std::time::{SystemTime, UNIX_EPOCH};
-
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        let path = temp_dir().join(format!(
-            "svcd-{}-{}-{}-{}",
-            prefix,
-            std::process::id(),
-            nanos,
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
+        let path = temp_name(prefix);
         std::fs::create_dir_all(&path).expect("create temp dir");
         TempDir(path)
     }
@@ -159,14 +186,5 @@ pub(crate) fn limits() -> std::sync::Arc<crate::platform::limits::Limits> {
 /// A unique directory set for one test module. `prefix` keeps concurrent test
 /// binaries from sharing a tree under the same temp root.
 pub(crate) fn paths(prefix: &str) -> crate::platform::paths::Paths {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    crate::platform::paths::Paths::under(&temp_dir().join(format!(
-        "svcd-{}-{}-{}",
-        prefix,
-        std::process::id(),
-        nanos
-    )))
+    crate::platform::paths::Paths::under(&temp_name(prefix))
 }

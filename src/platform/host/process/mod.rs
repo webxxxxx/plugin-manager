@@ -304,9 +304,8 @@ mod tests {
     /// lets a stop take it along.
     #[test]
     fn a_setsid_child_escapes_the_group_and_the_snapshot_kills_it() {
-        let mut leader = crate::platform::test_support::escaped_leader();
+        let (mut leader, snapshot) = crate::platform::test_support::escaped_leader();
         let pid = leader.id();
-        let snapshot = wait_for_descendant(pid);
         let (child, _) = snapshot[0];
         assert!(super::alive(child), "the setsid child is running");
 
@@ -330,8 +329,7 @@ mod tests {
     /// than signalled: here the recorded start time is deliberately wrong.
     #[test]
     fn a_recycled_pid_is_not_signalled() {
-        let mut leader = crate::platform::test_support::escaped_leader();
-        let snapshot = wait_for_descendant(leader.id());
+        let (mut leader, snapshot) = crate::platform::test_support::escaped_leader();
         let (child, _) = snapshot[0];
         let stale: Vec<super::Descendant> = vec![(child, 0)];
         super::kill_descendants(&stale);
@@ -378,18 +376,6 @@ mod tests {
             return false;
         };
         matches!(rest.chars().next(), Some('Z') | Some('X'))
-    }
-
-    fn wait_for_descendant(pid: u32) -> Vec<super::Descendant> {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            let found = super::descendants(pid);
-            if !found.is_empty() {
-                return found;
-            }
-            assert!(Instant::now() < deadline, "no descendant appeared");
-            std::thread::sleep(Duration::from_millis(20));
-        }
     }
 
     fn wait_for(child: &mut Child, millis: u64) -> bool {
