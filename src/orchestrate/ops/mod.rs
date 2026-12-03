@@ -9,6 +9,7 @@ use crate::platform::clock::iso8601;
 use crate::platform::log::LogSink;
 
 pub mod calls;
+pub mod checkpoint;
 pub mod engine;
 pub mod eval;
 mod notify;
