@@ -11,7 +11,7 @@
 //! failed indicator) closing the last window exits the client instead of
 //! leaving an invisible process behind.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::time::{Duration, Instant};
 
 use tao::dpi::LogicalSize;
@@ -26,12 +26,13 @@ use super::ipc::{Ipc, IpcPlugin};
 use super::native;
 use super::page;
 use super::paths::ClientPaths;
+use super::plugin_open::{self, Open as PluginOpen};
 use super::plugins::{self, TrayPlugin};
 use super::shortcut::{self, Target};
 use super::status::{self, Report};
 use super::tray;
 use super::watch::Watch;
-use super::window::{build_main, build_plugin_webview, MainWindow, PluginWindow};
+use super::window::{build_main, build_plugin_webview, InitialPage, MainWindow, PluginWindow};
 use crate::platform::settings::CloseAction;
 
 mod boot;
@@ -55,6 +56,12 @@ struct Shell {
     boot_started: bool,
     daemon_page: bool,
     page_ready: bool,
+    /// The main webview has been navigated to the console. A `--plugin` launch
+    /// starts blank, and a cold start begins on the loading card, so the console
+    /// is loaded on first demand or as soon as the daemon is up (#506).
+    console_loaded: bool,
+    /// Plugin ids whose direct resolution is running on a worker thread.
+    resolving: BTreeSet<String>,
     pending_plugin: Option<String>,
     /// `--plugin` has not produced its window yet; readiness is reported when
     /// that window opens, not when the list page loads.
@@ -62,6 +69,9 @@ struct Shell {
     deadline: Option<Instant>,
     main: Option<MainWindow>,
     main_visible: bool,
+    /// The main window is (or was asked to be) on screen, so it needs the
+    /// console page even when the launch itself only wanted a plugin window.
+    wants_main: bool,
     /// `--plugin <id>` starts with the main window hidden and only opens it
     /// when the plugin path fails or a second `svc ui` asks for it.
     auto_hide_main: bool,
@@ -147,7 +157,14 @@ pub(crate) fn run(
         boot::spawn_boot(&config, proxy.clone());
     }
     let main_visible = !started_with_plugin;
-    let main = match build_main(&event_loop, &proxy, &base) {
+    // A plugin launch opens its own window; the console would only make that
+    // window wait for a page nobody sees (#506).
+    let initial = if started_with_plugin {
+        InitialPage::Blank
+    } else {
+        InitialPage::Console
+    };
+    let main = match build_main(&event_loop, &proxy, &base, initial) {
         Ok(main) => main,
         Err(error) => {
             report_status(
@@ -192,11 +209,14 @@ pub(crate) fn run(
         boot_started: booting,
         daemon_page: !booting,
         page_ready: false,
+        console_loaded: !booting && !started_with_plugin,
+        resolving: BTreeSet::new(),
         pending_plugin: plugin,
         waiting_for_plugin: started_with_plugin,
         deadline,
         main: Some(main),
         main_visible,
+        wants_main: main_visible,
         auto_hide_main: started_with_plugin,
         plugins: HashMap::new(),
         window_plugins: HashMap::new(),
@@ -208,6 +228,9 @@ pub(crate) fn run(
         watch: None,
         status,
     };
+    // With a daemon already up, a `--plugin` launch resolves now; while it boots
+    // the id waits for `BaseReady` (#506).
+    shell.open_pending();
 
     event_loop.run(move |event, target, control_flow| {
         *control_flow = ControlFlow::Wait;
@@ -252,11 +275,14 @@ pub(crate) fn run(
             Event::UserEvent(UserEvent::Ipc(ipc)) => shell.ipc(ipc, target),
             Event::UserEvent(UserEvent::Instance(request)) => match request {
                 InstanceRequest::Show => shell.bring_main_to_front(),
-                InstanceRequest::Open(id) => shell.open_from_page(&id),
+                InstanceRequest::Open(id) => shell.open_by_id(&id),
             },
             Event::UserEvent(UserEvent::PageLoaded(url)) => shell.page_loaded(&url),
             Event::UserEvent(UserEvent::NewWindow(url)) => shell.new_window(&url, target),
             Event::UserEvent(UserEvent::BaseReady(result)) => shell.base_ready(result),
+            Event::UserEvent(UserEvent::PluginReady { id, result }) => {
+                shell.plugin_ready(&id, result, target)
+            }
             Event::UserEvent(UserEvent::InactivePlugins(ids)) => shell.inactive_plugins(&ids),
             Event::UserEvent(UserEvent::TrayResult {
                 plugin,
@@ -352,6 +378,8 @@ impl Shell {
 
     fn reveal_main(&mut self, restore_minimized: bool) {
         self.auto_hide_main = false;
+        self.wants_main = true;
+        self.ensure_main_page();
         if let Some(tray) = &mut self.tray {
             tray.set_visible(true);
         }
@@ -399,6 +427,83 @@ impl Shell {
             self.pending_plugin = Some(id.to_string());
             self.deadline
                 .get_or_insert_with(|| Instant::now() + STARTUP_GRACE);
+        }
+    }
+
+    /// Open a plugin by id without the console page (#506). The daemon API work
+    /// runs on a worker thread; the event loop only receives the answer.
+    fn open_by_id(&mut self, id: &str) {
+        if !crate::kernel::registry::valid_id(id) {
+            self.fail_status("插件 id 无效");
+            return;
+        }
+        let Ok(base) = &self.base else {
+            // The daemon is still booting; `BaseReady` picks this up.
+            self.pending_plugin = Some(id.to_string());
+            return;
+        };
+        if !self.resolving.insert(id.to_string()) {
+            return;
+        }
+        let base = *base;
+        let proxy = self.proxy.clone();
+        let id = id.to_string();
+        std::thread::spawn(move || {
+            let result = plugin_open::resolve(&base, &id);
+            let _ = proxy.send_event(UserEvent::PluginReady { id, result });
+        });
+    }
+
+    /// A `--plugin` launch opens as soon as a daemon is known.
+    fn open_pending(&mut self) {
+        if self.base.is_ok() {
+            if let Some(id) = self.pending_plugin.take() {
+                self.open_by_id(&id);
+            }
+        }
+    }
+
+    fn plugin_ready(
+        &mut self,
+        id: &str,
+        result: PluginOpen,
+        target: &EventLoopWindowTarget<UserEvent>,
+    ) {
+        self.resolving.remove(id);
+        match result {
+            PluginOpen::Ready { url, title } => {
+                if self.base.is_err() {
+                    self.fail_status("svcd 不可达");
+                    return;
+                }
+                self.ensure_plugin_tray(id);
+                self.pending_plugin = None;
+                self.deadline = None;
+                if let Err(error) = self.open_plugin(target, Target::new(id, Some(&title)), &url) {
+                    self.fail_status(&error);
+                }
+            }
+            PluginOpen::Fallback(reason) => self.fallback_to_console(id, &reason),
+        }
+    }
+
+    /// The console owns login and the error messages, so anything the direct
+    /// path cannot decide lands there (#506).
+    fn fallback_to_console(&mut self, id: &str, reason: &str) {
+        eprintln!("svc ui: opening {id} in the console: {reason}");
+        self.ensure_main_page();
+        self.open_from_page(id);
+    }
+
+    /// Load the console the first time a path needs it. A `--plugin` launch never
+    /// shows the main window, so its page costs nothing until then (#506).
+    fn ensure_main_page(&mut self) {
+        if self.console_loaded {
+            return;
+        }
+        if let Ok(base) = &self.base {
+            let url = base.page_url();
+            self.navigate(&url);
         }
     }
 

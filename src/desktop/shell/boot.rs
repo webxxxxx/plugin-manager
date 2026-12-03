@@ -47,11 +47,18 @@ impl Shell {
                 self.base = Ok(base);
                 self.daemon_page = true;
                 self.page_ready = false;
-                self.navigate(&base.page_url());
-                self.refresh_tray_state(None);
                 if self.pending_plugin.is_some() {
+                    // `--plugin`: resolve and open the window; the console page
+                    // is not on the path (#506).
                     self.deadline = Some(Instant::now() + STARTUP_GRACE);
+                    self.open_pending();
                 }
+                // A plugin launch that was asked for its main window (tray
+                // "显示", a second `svc ui`) still gets the console page.
+                if self.wants_main {
+                    self.ensure_main_page();
+                }
+                self.refresh_tray_state(None);
             }
             Err(error) => {
                 self.base = Err(error.clone());
@@ -66,6 +73,10 @@ impl Shell {
     }
 
     pub(super) fn navigate(&mut self, url: &str) {
+        // The main window has the console from here on; a plugin launch that
+        // never navigates stays blank until something asks for it (#506).
+        self.console_loaded = true;
+        self.page_ready = false;
         if let Some(main) = &self.main {
             if let Err(error) = main.webview.load_url(url) {
                 eprintln!("svc ui: cannot load {url}: {error}");
