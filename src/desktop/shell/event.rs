@@ -24,7 +24,9 @@ pub(crate) enum UserEvent {
     Menu(tray::Action),
     Ipc(Ipc),
     Instance(InstanceRequest),
-    PageLoaded,
+    /// A document in the main webview finished loading, with its URL: the
+    /// shell's own embedded cards load too, and they are not the console (#505).
+    PageLoaded(String),
     NewWindow(String),
     /// The background daemon start finished (or failed).
     BaseReady(Result<Base, String>),

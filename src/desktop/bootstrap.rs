@@ -18,7 +18,11 @@ use crate::platform::config::Config;
 
 const START_TIMEOUT: Duration = Duration::from_secs(30);
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(20);
-const POLL_INTERVAL: Duration = Duration::from_millis(250);
+/// How often the launcher's exit and the loopback port are re-checked. Both
+/// checks are cheap local probes (one `try_wait`, one `connect`), and the
+/// daemon is usually up within tens of milliseconds, so a coarse poll was pure
+/// added latency on every cold launch (#505).
+const POLL_INTERVAL: Duration = Duration::from_millis(25);
 
 /// Make sure a daemon is reachable, starting the installed `svcd` if needed.
 ///
