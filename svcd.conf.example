@@ -44,7 +44,9 @@ bind = 127.0.0.1:8787
 # window and removes that entry; quit/3 closes the window and ends the process
 # behind it (a plugin for plugin windows, svcd for the main window), so its web
 # UI is no longer reachable. A plugin without a tray entry behaves the same for
-# 1 and 2. Default: tray.
+# 1 and 2. Default: tray. The desktop client reads this key again at every
+# close, so saving it in the console applies to the next window without
+# restarting the client.
 # close_action = tray
 #
 # The three roots. Everything else derives from them:

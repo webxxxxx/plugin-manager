@@ -47,7 +47,8 @@ Accepted（2026-11-30）。实现 #41；取代 #8 在桌面壳上选择 `webview
   客户端。每个配置了 `manifest.tray` 的插件有独立托盘图标，右键菜单项执行 `command`，
   双击执行 `default`（省略时 `svc ui --plugin <id>`）。菜单只在右击时弹出。
 - `close_action`（tray/1、hide/2、quit/3，默认 1）应用到主窗口和每个插件窗口；插件没有
-  托盘菜单时 1/2 等效。插件 quit 停插件进程，主窗口 quit 停 svcd，Web 不再可达。
+  托盘菜单时 1/2 等效。插件 quit 停插件进程，主窗口 quit 停 svcd，Web 不再可达。客户端
+  每次关窗都重读该键，所以在控制台保存后下一次关窗就生效，不需要重启客户端。
 - 快捷方式与插件窗口优先使用 manifest `icons`；只有 svg 时用 resvg 渲染成宿主格式
   （Windows ico、macOS icns、窗口 RGBA）；没有图标时用 `assets/console/default.svg`
   的插件占位图。主窗口与托盘使用 `favicon.svg` 的 svcd 品牌图（托盘为 32px RGBA）。

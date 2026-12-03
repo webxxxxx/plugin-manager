@@ -1,5 +1,6 @@
 //! Window close policy and tray commands.
 
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use super::super::plugins::{self, Checked, DefaultAction, Delivery};
@@ -44,6 +45,18 @@ fn svcd_quit_keeps_client(plugin_windows: usize, plugin_tray: bool) -> bool {
     plugin_windows > 0 || plugin_tray
 }
 
+/// The close policy the console last saved.
+///
+/// Saving a setting restarts the daemon, not this client, so a value read once
+/// at startup would keep the old behavior until the user logs out (#481). The
+/// document is small; re-reading it at close time is what makes the setting
+/// take effect on the next window close.
+fn close_action_at(path: Option<&Path>, startup: CloseAction) -> CloseAction {
+    path.and_then(|path| crate::platform::settings::load(Some(path)).ok())
+        .and_then(|(settings, _)| settings.close_action)
+        .unwrap_or(startup)
+}
+
 fn main_close(action: CloseAction) -> MainClose {
     match action {
         CloseAction::Tray => MainClose::KeepClient,
@@ -79,12 +92,19 @@ impl Shell {
         svcd_quit_keeps_client(self.plugins.len(), plugin_tray)
     }
 
+    /// The close policy in force right now: the file may have changed since
+    /// this client started (#481).
+    fn current_close_action(&self) -> CloseAction {
+        close_action_at(self.config.settings_path.as_deref(), self.close_action)
+    }
+
     /// Apply `close_action` to the main window. Returns whether the client
     /// should stay alive; a false result exits the event loop.
     pub(super) fn close_main(&mut self) -> bool {
+        let action = self.current_close_action();
         let has_surface = self.tray_any_visible() || !self.plugins.is_empty();
         if !has_surface {
-            if self.close_action == CloseAction::Quit {
+            if action == CloseAction::Quit {
                 self.stop_daemon();
             }
             return false;
@@ -93,7 +113,7 @@ impl Shell {
             main.window.set_visible(false);
         }
         self.main_visible = false;
-        match main_close(self.close_action) {
+        match main_close(action) {
             MainClose::KeepClient => true,
             MainClose::ExitClient => {
                 if let Some(tray) = &mut self.tray {
@@ -114,7 +134,7 @@ impl Shell {
     /// The close-button half of the plugin window policy. `Quit` also stops
     /// the plugin process; `Hide` only removes its tray item.
     pub(super) fn closed_plugin(&mut self, id: &str) {
-        match plugin_close(self.close_action) {
+        match plugin_close(self.current_close_action()) {
             PluginClose::Keep => {}
             PluginClose::HideTray => {
                 if let Some(tray) = &mut self.tray {
@@ -414,6 +434,42 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_saved_close_action_applies_to_the_next_close() {
+        use crate::platform::test_support::TempDir;
+        let temp = TempDir::with_prefix("svcd-close-action");
+        let path = temp.path().join("svcd.conf");
+        std::fs::write(&path, "close_action = tray\n").expect("write");
+        assert_eq!(
+            close_action_at(Some(&path), CloseAction::Quit),
+            CloseAction::Tray
+        );
+        // The console writes the same file while this client keeps running.
+        std::fs::write(&path, "close_action = hide\n").expect("write");
+        assert_eq!(
+            close_action_at(Some(&path), CloseAction::Tray),
+            CloseAction::Hide
+        );
+    }
+
+    #[test]
+    fn a_missing_or_broken_document_keeps_the_startup_value() {
+        use crate::platform::test_support::TempDir;
+        let temp = TempDir::with_prefix("svcd-close-action");
+        assert_eq!(close_action_at(None, CloseAction::Hide), CloseAction::Hide);
+        let absent = temp.path().join("absent.conf");
+        assert_eq!(
+            close_action_at(Some(&absent), CloseAction::Hide),
+            CloseAction::Hide
+        );
+        let broken = temp.path().join("broken.conf");
+        std::fs::write(&broken, "close_action = nope\n").expect("write");
+        assert_eq!(
+            close_action_at(Some(&broken), CloseAction::Hide),
+            CloseAction::Hide
+        );
+    }
 
     #[test]
     fn close_actions_map_to_the_three_documented_effects() {
