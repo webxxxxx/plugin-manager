@@ -4,7 +4,7 @@
 //! between admission and the terminal state. Step calls only leave through
 //! `StepCalls`, so the scheduler can be tested with a scripted caller.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::mpsc::Sender;
 use std::time::Duration;
 
@@ -22,7 +22,7 @@ use crate::platform::clock::{iso8601, Clock, Now};
 use crate::platform::log::LogSink;
 
 use super::calls::{StepCalls, StepDone, TargetFacts};
-use super::checkpoint::{CheckpointMeta, CheckpointStore, StepCheckpoint};
+use super::checkpoint::{Checkpoint, CheckpointMeta, CheckpointStore, StepCheckpoint};
 use super::eval::{evaluate, evaluate_bool, EvalError, Scope, StepView};
 use super::log_line;
 use super::store::FileStore;
@@ -98,6 +98,7 @@ pub(crate) struct ActiveRun {
     checkpoint: bool,
     checkpoint_written: bool,
     failure_checkpointed: bool,
+    pub(crate) resumed_step: Option<String>,
     steps: BTreeMap<String, StepRun>,
     order: Vec<String>,
     parallel_steps: usize,
@@ -148,6 +149,7 @@ impl ActiveRun {
                 truncated: false,
                 blob: None,
                 loop_: None,
+                resumed: false,
             })
             .collect();
         let record = RunRecord {
@@ -211,6 +213,7 @@ impl ActiveRun {
             checkpoint,
             checkpoint_written: false,
             failure_checkpointed: false,
+            resumed_step: None,
             in_flight: 0,
             budget_steps: 0,
             bytes: 0,
@@ -578,6 +581,67 @@ impl ActiveRun {
         }
     }
 
+    /// Seed a resumed run: the failed/selected step keeps its stored input,
+    /// completed ancestors are inherited as succeeded, and every step downstream
+    /// of the resume point starts pending again.
+    pub(crate) fn seed_resume(&mut self, checkpoint: &Checkpoint, from: &str) {
+        self.resumed_step = Some(from.to_string());
+        let mut downstream: BTreeSet<String> = BTreeSet::new();
+        downstream.insert(from.to_string());
+        loop {
+            let mut changed = false;
+            for step in &self.flow.steps {
+                if downstream.contains(&step.id) {
+                    continue;
+                }
+                if step.needs.iter().any(|need| downstream.contains(need)) {
+                    downstream.insert(step.id.clone());
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        let order = self.order.clone();
+        for id in order {
+            let cp = checkpoint.steps.get(&id);
+            if id == from {
+                if let (Some(cp), Some(step)) = (cp, self.steps.get_mut(&id)) {
+                    step.fixed_input = Some(cp.input.clone());
+                }
+                continue;
+            }
+            if downstream.contains(&id) {
+                continue;
+            }
+            let Some(cp) = cp else {
+                continue;
+            };
+            if cp.state != StepState::Succeeded {
+                continue;
+            }
+            let output = cp.output.clone().unwrap_or(Value::Null);
+            let bytes = serde_json::to_vec(&output)
+                .map(|bytes| bytes.len())
+                .unwrap_or(0);
+            let (preview, truncated, blob) = settle::preview(&output);
+            let (Some(step), record) = (self.steps.get_mut(&id), &mut self.record.steps) else {
+                continue;
+            };
+            step.state = StepState::Succeeded;
+            step.output = cp.output.clone();
+            let record = &mut record[step.record_index];
+            record.state = StepState::Succeeded;
+            record.resumed = true;
+            record.output_bytes = Some(bytes);
+            record.output_preview = Some(preview);
+            record.truncated = truncated;
+            record.blob = blob;
+            record.loop_ = cp.loop_.clone();
+        }
+    }
+
     /// Persist one step when the flow enabled per-step checkpointing. A failed
     /// write is logged and never fails the run.
     fn persist_step(
@@ -681,7 +745,7 @@ impl ActiveRun {
             input: self.input.clone(),
             mode: mode.to_string(),
             resumed_from: self.record.resumed_from.clone(),
-            resumed_step: None,
+            resumed_step: self.resumed_step.clone(),
             queued_at: self.record.queued_at.clone(),
             finished_at: None,
         }

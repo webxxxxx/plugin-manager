@@ -1232,3 +1232,57 @@ fn checkpoint_off_writes_the_failed_step_and_completed_outputs() {
     assert!(second.contains("\"state\": \"failed\""), "{second}");
     assert!(second.contains("\"input\""), "{second}");
 }
+
+#[test]
+fn resume_seeds_completed_steps_and_pins_the_failed_input() {
+    let mut harness = Harness::new(settings());
+    harness.fake = Fake::default().with_target("svc.version", Effect::Read, true);
+    let flow = json!({
+        "steps": [
+            {"id": "first", "target": "svc.version", "output": {"v": {"$from": "/reply/v"}}},
+            {"id": "second", "target": "svc.version", "needs": ["first"],
+             "input": {"v": {"$from": "/steps/first/output/v"}}}
+        ]
+    });
+    let id = harness.submit("digest", flow.clone(), json!({}), Value::Null);
+    harness.tick();
+    harness.fake.complete(json!({"v": 1}));
+    harness.tick();
+    assert_eq!(harness.fake.calls.len(), 1);
+    harness.fake.fail(Failure::new(
+        Class::ImplementationError,
+        Retry::Never,
+        "boom",
+    ));
+    harness.tick();
+
+    let checkpoint = harness
+        .engine
+        .load_checkpoint("digest", &id)
+        .expect("checkpoint");
+    let parsed =
+        crate::orchestrate::parse(&flow, &crate::platform::limits::test_default()).expect("flow");
+    harness.fake.binding = Some(json!({}));
+    let resumed = harness
+        .engine
+        .resume(
+            "digest".into(),
+            parsed,
+            json!({}),
+            checkpoint,
+            "second",
+            &harness.clock,
+        )
+        .expect("resume");
+    harness.tick();
+    assert_eq!(harness.fake.calls.len(), 1, "only the resumed step runs");
+    assert_eq!(harness.fake.calls[0].arguments, json!({"v": 1}));
+    harness.fake.complete(json!({"v": 2}));
+    harness.tick();
+
+    let record = harness.engine.get(&resumed).expect("record");
+    assert_eq!(record.state, RunState::Succeeded);
+    assert_eq!(record.resumed_from.as_deref(), Some(id.as_str()));
+    assert!(record.steps[0].resumed, "the completed step is inherited");
+    assert_eq!(record.steps[1].state, StepState::Succeeded);
+}
