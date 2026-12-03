@@ -102,11 +102,13 @@ pub fn icon_asset(paths: &Paths, id: &str) -> Option<IconAsset> {
 
 /// The display half of an installed package's manifest, for the console's
 /// detail dialog (#447): everything the host knows about a plugin the store has
-/// never seen, minus the schemas the dialog does not render.
+/// never seen.
 ///
-/// This is a *view*, not the manifest: `capabilities[].inputSchema` and
-/// `outputSchema` are whole JSON documents, and a page that shows names and
-/// descriptions has no use for them.
+/// This is a *view*, not the manifest: `capabilities[].outputSchema` is the
+/// whole output document and the dialogs do not render it. `inputSchema` stays
+/// because the console reads it to gate features on what the package actually
+/// accepts — the check-update dialog only asks the store for svcd's own
+/// changelog when `changelog` declares `kind: core` (#479).
 #[cfg(feature = "http")]
 pub fn manifest_view(paths: &Paths, id: &str) -> Option<serde_json::Value> {
     let version = current_version(paths, id)?;
@@ -119,6 +121,7 @@ pub fn manifest_view(paths: &Paths, id: &str) -> Option<serde_json::Value> {
             serde_json::json!({
                 "name": capability.name,
                 "desc": capability.desc,
+                "inputSchema": capability.input_schema,
             })
         })
         .collect::<Vec<_>>();
@@ -262,7 +265,8 @@ mod tests {
             "capabilities": [{
                 "name": "status",
                 "desc": "报告当前状态",
-                "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}
+                "inputSchema": {"type": "object", "properties": {"kind": {"enum": ["plugin", "core"]}}, "additionalProperties": false},
+                "outputSchema": {"type": "object", "properties": {"ok": {"type": "boolean"}}}
             }],
             "files": [
                 {"path": "manifest.json", "size": 700, "sha256": "aa", "mode": 420},
@@ -290,16 +294,23 @@ mod tests {
         assert_eq!(view["size"], 1000);
         assert_eq!(view["capabilities"][0]["name"], "status");
         assert_eq!(view["capabilities"][0]["desc"], "报告当前状态");
+        assert_eq!(
+            view["capabilities"][0]["inputSchema"]["properties"]["kind"]["enum"],
+            serde_json::json!(["plugin", "core"])
+        );
     }
 
+    /// The console gates the check-update dialog's changelog row on this:
+    /// dropping `inputSchema` made every store look like it only knew
+    /// `kind: plugin`, so svcd's notes never rendered (#479).
     #[test]
-    fn the_manifest_view_drops_the_capability_schemas() {
+    fn the_manifest_view_keeps_the_input_schema_but_drops_the_output_schema() {
         let temp = TempDir::with_prefix("svcd-manifest");
         let paths = installed_for_detail(&temp);
         let view = manifest_view(&paths, "demo").expect("view");
         let text = view.to_string();
-        assert!(!text.contains("inputSchema"), "{text}");
-        assert!(!text.contains("additionalProperties"), "{text}");
+        assert!(text.contains("inputSchema"), "{text}");
+        assert!(!text.contains("outputSchema"), "{text}");
     }
 
     #[test]
