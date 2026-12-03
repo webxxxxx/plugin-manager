@@ -2031,6 +2031,29 @@ const CHECKS = [
     },
   },
   {
+    id: "array-row-keeps-its-buttons-on-the-title-line",
+    run(page) {
+      const head = lastRule(page, ".config-array-head");
+      if (!head || !/flex-wrap:wrap/.test(head)) {
+        throw new Error("a phone cannot let a long array title push its buttons to a second line");
+      }
+      const name = lastRule(page, ".config-array-head .config-field-name");
+      if (!name || !/flex:1 1 auto/.test(name)) {
+        throw new Error("the array title takes a whole line even when it would fit beside 上移/下移/删除");
+      }
+      if (/flex:1 1 100%/.test(name)) {
+        throw new Error("a 100% basis forces 删除 onto its own line next to a short title");
+      }
+      return "the array title and its buttons share a row; a long title wraps them first";
+    },
+    mutate(page) {
+      return page.replace(
+        "    .config-array-head .config-field-name { flex:1 1 auto; }",
+        "    .config-array-head .config-field-name { flex:1 1 100%; }",
+      );
+    },
+  },
+  {
     id: "raw-editor-drops-its-notes",
     run(page) {
       for (const stale of [
