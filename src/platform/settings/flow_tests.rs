@@ -28,7 +28,7 @@ fn flow_executor_keys_use_their_documented_ranges() {
     assert_eq!(flow.max_bytes_per_run, 16_777_216);
     assert_eq!(flow.max_run_secs, 600);
 
-    // `flow_max_run_secs = 0` is legal and means "no wall-clock limit".
+    // `flow_max_run_secs = 0` 合法，表示不限墙钟。
     let unlimited = parse("flow_max_run_secs = 0\n", Path::new(".")).expect("parse");
     assert_eq!(unlimited.flow().max_run_secs, 0);
 

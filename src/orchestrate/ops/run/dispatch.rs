@@ -29,7 +29,7 @@ impl ActiveRun {
                     Class::ImplementationError,
                     Retry::Never,
                     format!(
-                        "run budget exceeded: more than {} step calls",
+                        "run budget exceeded: flow_max_steps_per_run = {} step calls",
                         env.budget.max_steps
                     ),
                 ),

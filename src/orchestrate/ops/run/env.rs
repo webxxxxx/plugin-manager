@@ -11,29 +11,18 @@ use crate::orchestrate::ops::checkpoint::CheckpointStore;
 use crate::orchestrate::ops::store::FileStore;
 use crate::platform::log::LogSink;
 
-/// The static bounds from 490 §4. They guard one record, not the definition.
+/// 记录侧的静态上限：管一条记录的形状，不管定义。
 pub(super) const PREVIEW_BYTES: usize = 8 * 1024;
 pub(super) const MAX_LOOP_FAILURES: usize = 32;
 
-/// One run's own budgets, copied from the boot settings (#578). The defaults
-/// mirror 490's table (1024 calls, 8 MiB); `flow_max_run_secs = 0` disables the
-/// wall-clock limit.
+/// 一个 run 的预算，启动时从 settings 固化（#578）。默认值只存在于
+/// `FlowSettings` 一处；`flow_max_run_secs = 0` 表示不限墙钟。
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct RunBudget {
     pub max_steps: u32,
     pub max_bytes: usize,
-    /// `None` when the wall-clock limit is off.
+    /// 关掉墙钟上限时为 `None`。
     pub timeout: Option<std::time::Duration>,
-}
-
-impl Default for RunBudget {
-    fn default() -> RunBudget {
-        RunBudget {
-            max_steps: 1024,
-            max_bytes: 8 * 1024 * 1024,
-            timeout: None,
-        }
-    }
 }
 
 pub(crate) struct RunEnv<'a> {
@@ -44,7 +33,7 @@ pub(crate) struct RunEnv<'a> {
     pub events: SyncSender<StepEventMsg>,
     /// Bytes currently in the engine's event queue; the sink's byte budget.
     pub queue_bytes: Arc<AtomicUsize>,
-    /// This run's step/byte/wall-clock budgets (#578).
+    /// 这个 run 的步数/字节/墙钟预算（#578）。
     pub budget: RunBudget,
 }
 

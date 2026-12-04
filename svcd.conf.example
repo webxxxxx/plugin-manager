@@ -166,9 +166,8 @@ bind = 127.0.0.1:8787
 # flow_checkpoint = off
 # flow_checkpoint_max = 64
 # flow_checkpoint_keep_days = 7
-# One run's own budgets: step calls (1..100000), accumulated output bytes
-# (1..1 GiB), and wall-clock seconds (0 = no limit, up to 86400). Exceeding
-# the step or byte budget fails the run; the wall-clock limit cancels it.
+# 单个 run 自己的预算：目标调用次数（1..100000）、累计输出字节（1..1 GiB）、
+# 墙钟秒数（0 = 不限，最大 86400）。步数或字节超限判 run failed，墙钟超时按取消处理。
 # flow_max_steps_per_run = 1024
 # flow_max_bytes_per_run = 8388608
 # flow_max_run_secs = 0

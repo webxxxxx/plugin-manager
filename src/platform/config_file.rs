@@ -218,8 +218,9 @@ pub fn generated(settings: &Settings) -> String {
          # flow_checkpoint = off\n\
          # flow_checkpoint_max = 64\n\
          # flow_checkpoint_keep_days = 7\n\
-         # One run's own budgets: step calls (1..100000), accumulated\n\
-         # output bytes (1..1 GiB), and wall-clock seconds (0 = no limit).\n\
+         # 单个 run 自己的预算：目标调用次数（1..100000）、累计输出字节\n\
+         # （1..1 GiB）、墙钟秒数（0 = 不限，最大 86400）；步数或字节超限判 failed，\n\
+         # 墙钟超时按取消处理。\n\
          # flow_max_steps_per_run = 1024\n\
          # flow_max_bytes_per_run = 8388608\n\
          # flow_max_run_secs = 0\n\

@@ -537,7 +537,8 @@ fn parse_step(
         None => None,
         Some(value) => {
             let mut budget = Budget::expression();
-            let parsed = expr::parse(&value, &base, &mut budget)?;
+            let parsed =
+                expr::parse(&value, &base, &mut budget).map_err(|error| in_step(&raw.id, error))?;
             require_bool(&parsed, "when")?;
             Some(parsed)
         }
@@ -548,7 +549,8 @@ fn parse_step(
         None => None,
         Some(raw_loop) => {
             let mut budget = Budget::expression();
-            let over = expr::parse(&raw_loop.over, &base, &mut budget)?;
+            let over = expr::parse(&raw_loop.over, &base, &mut budget)
+                .map_err(|error| in_step(&raw.id, error))?;
             require_array(&over, "loop.over")?;
             check_iteration_length(&over, consts, raw_loop.max)?;
             let filter = match raw_loop.filter {
@@ -556,7 +558,8 @@ fn parse_step(
                 Some(value) => {
                     let scope = Scope { item: true, ..base };
                     let mut budget = Budget::expression();
-                    let parsed = expr::parse(&value, &scope, &mut budget)?;
+                    let parsed = expr::parse(&value, &scope, &mut budget)
+                        .map_err(|error| in_step(&raw.id, error))?;
                     require_bool(&parsed, "loop.filter")?;
                     Some(parsed)
                 }
@@ -573,7 +576,8 @@ fn parse_step(
     let input = {
         let scope = Scope { item, ..base };
         let mut budget = Budget::mapping();
-        parse_mapping(&raw.input, &scope, &mut budget, "input")?
+        parse_mapping(&raw.input, &scope, &mut budget, "input")
+            .map_err(|error| in_step(&raw.id, error))?
     };
     let output = match raw.output {
         None => None,
@@ -584,7 +588,10 @@ fn parse_step(
                 ..base
             };
             let mut budget = Budget::mapping();
-            Some(parse_mapping(&value, &scope, &mut budget, "output")?)
+            Some(
+                parse_mapping(&value, &scope, &mut budget, "output")
+                    .map_err(|error| in_step(&raw.id, error))?,
+            )
         }
     };
 
@@ -615,6 +622,12 @@ fn parse_step(
         timeout_secs: raw.timeout_secs,
         stream,
     })
+}
+
+/// 把表达式/映射的错误挂到所属 step 上：解析器本身拿不到 step id（#577），
+/// 而 `flow.expr: $flatten takes ...` 单独看不知道是哪个 step 的。
+fn in_step(id: &str, error: Error) -> Error {
+    Error::new(error.code, format!("step \"{id}\": {}", error.detail))
 }
 
 /// Build one validated `stream` policy. The bounds are static so a bad

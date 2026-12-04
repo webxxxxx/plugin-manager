@@ -176,7 +176,7 @@ impl ActiveRun {
                 env,
                 clock.epoch_ms(),
                 &format!(
-                    "run output bytes budget exceeded ({} bytes)",
+                    "run output bytes budget exceeded: flow_max_bytes_per_run = {} bytes",
                     env.budget.max_bytes
                 ),
             );

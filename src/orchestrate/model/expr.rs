@@ -173,8 +173,8 @@ pub enum Expr {
     },
     /// `{"$len": <expr>}`; the operand must evaluate to an array or a string.
     Len(Box<Expr>),
-    /// `{"$flatten": <expr>}`: one level of flattening. The operand must
-    /// evaluate to an array of arrays; every element must be an array.
+    /// `{"$flatten": <expr>}`：拍平一层。操作数必须是「数组的数组」，
+    /// 每个元素都必须是数组。
     Flatten(Box<Expr>),
     Arithmetic {
         op: ArithmeticOp,

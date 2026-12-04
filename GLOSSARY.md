@@ -385,7 +385,7 @@ _Avoid_: 工作目录（那是 `script.run` 的 cwd）、沙箱根
 _Avoid_: 端口、endpoint
 
 **映射（Mapping）**:
-用值文法构造的输入/输出对象；引用写作 `{"$from": "<RFC 6901 JSON Pointer>"}`，根固定为 `/input`、`/const/<name>`、`/steps/<id>`（输出映射另有 `/reply`）。`$map` / `$filter` 在数组上逐项求值，`/item` 与 `/index` 只在它们的逐项表达式里可见。`$flatten` 把「数组的数组」拍平一层（元素必须是数组，不是就失败），`$len` 取数组或字符串的长度。例：两级扇出后的 `{"$flatten": [{"$from": "/steps/scenes/output"}]}` 把「每章一个场景数组」摊成「一个场景数组」，下游 loop 才能按单个场景迭代。
+用值文法构造的输入/输出对象；引用写作 `{"$from": "<RFC 6901 JSON Pointer>"}`，根固定为 `/input`、`/const/<name>`、`/steps/<id>`（输出映射另有 `/reply`）。`$map` / `$filter` 在数组上逐项求值，`/item` 与 `/index` 只在它们的逐项表达式里可见。`$flatten` 把「数组的数组」拍平一层（元素必须是数组，不是就失败）：`scenes` 步骤对每个章节 loop 一次后，输出是「每章一个场景数组」，`{"$flatten": [{"$from": "/steps/scenes/output"}]}` 才把它摊成一个场景数组，下游 loop 才能按单个场景迭代。
 _Avoid_: 模板、绑定
 
 **条件（Condition）**:
@@ -409,7 +409,7 @@ _Avoid_: 任务、job、实例
 _Avoid_: 日志（`flows.log` 是审计线）、checkpoint
 
 **运行预算（Run budget）**:
-一次 run 允许消耗的步骤调用数（1024）与输出字节数（8 MiB）；与定义期的静态上限、循环的 `loop.max` 是三层。
+一次 run 允许消耗的步骤调用数、输出字节数与墙钟秒数。默认 1024 次调用 / 8 MiB / 不限，分别由 `flow_max_steps_per_run` / `flow_max_bytes_per_run` / `flow_max_run_secs` 配置（#578）；与定义期的静态上限、循环的 `loop.max` 是三层。
 _Avoid_: 限流、配额
 
 **触发器（Trigger）**:

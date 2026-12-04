@@ -94,7 +94,7 @@ impl EngineHandle {
 /// The engine itself.
 pub struct Engine {
     settings: FlowSettings,
-    /// The per-run budgets derived from the boot settings (#578).
+    /// 启动时从 settings 固化的每-run 预算（#578）。
     budget: RunBudget,
     store: FileStore,
     checkpoints: CheckpointStore,

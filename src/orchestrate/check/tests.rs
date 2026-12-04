@@ -760,6 +760,11 @@ fn flatten_checks_literal_shape_and_bound() {
     value["steps"][0]["input"] = json!({"v": {"$flatten": [[1, 2], [3]]}});
     parse(&value).expect("a literal array of arrays");
 
+    // 空操作数合法：结果是空数组。
+    let mut value = minimal();
+    value["steps"][0]["input"] = json!({"v": {"$flatten": []}});
+    parse(&value).expect("an empty operand");
+
     for expression in [
         json!({"$flatten": 1}),
         json!({"$flatten": [1, 2]}),
@@ -770,21 +775,30 @@ fn flatten_checks_literal_shape_and_bound() {
         assert_eq!(code(&value), Code::Expr, "{}", value["steps"][0]["input"]);
     }
 
-    // A computed operand is only checked at run time.
+    // 计算出来的操作数只到运行期才检查。
     let mut value = minimal();
     value["steps"][0]["input"] = json!({"v": {"$flatten": {"$from": "/input/x"}}});
     parse(&value).expect("a computed operand");
 
-    // A literal array whose elements are computed stays unknown at load time.
+    // 字面量数组里混着计算元素时，形状同样留到运行期。
     let mut value = minimal();
     value["steps"][0]["input"] = json!({"v": {"$flatten": [{"$from": "/input/x"}]}});
     parse(&value).expect("a computed element");
 
-    // The flattened literal count is bounded by the collection cap.
+    // 拍平后的字面量条目数受 collection 上限约束。
     let mut value = minimal();
     let rows = Value::Array((0..1001).map(|n| json!([n])).collect());
     value["steps"][0]["input"] = json!({"v": {"$flatten": rows}});
     assert_eq!(code(&value), Code::Expr);
+
+    // 表达式错误要带 step id（#577 验收）。
+    let mut value = minimal();
+    value["steps"][0]["input"] = json!({"v": {"$flatten": 1}});
+    let error = parse(&value).expect_err("non-array operand");
+    assert!(
+        format!("{error}").contains("step \"ping\""),
+        "the error must name the step: {error}"
+    );
 }
 
 #[test]

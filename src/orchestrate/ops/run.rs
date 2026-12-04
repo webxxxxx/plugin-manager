@@ -319,13 +319,17 @@ impl ActiveRun {
             return self.take_end();
         }
         let now_ms = clock.epoch_ms();
-        // The wall-clock budget cancels the run the same way `flow.cancel`
-        // does, so a stuck run cannot hold a concurrency slot forever (#578).
+        // 墙钟预算走与 `flow.cancel` 相同的取消路径：卡死的 run 不能一直占着
+        // 并发槽（#578）。
         if let Some(timeout) = env.budget.timeout {
             if self.start_mono_ms.is_some_and(|start| {
                 now.mono_ms.saturating_sub(start) >= timeout.as_millis() as u64
             }) {
-                return self.cancel(now_ms, env, "run exceeded flow_max_run_secs");
+                return self.cancel(
+                    now_ms,
+                    env,
+                    &format!("run exceeded flow_max_run_secs = {}s", timeout.as_secs()),
+                );
             }
         }
         self.expire_deadlines(now.mono_ms, now_ms, clock, env);
