@@ -17,7 +17,7 @@ use serde_json::Value;
 use crate::kernel::contract::{Launcher, ReplySink};
 // The engine's test modules (and their `use super::*`) build failures through
 // these names; production code only needs them in `launcher`.
-#[cfg_attr(not(test), allow(unused_imports))]
+#[cfg(test)]
 use crate::kernel::failure::{Class, Failure, Retry};
 use crate::orchestrate::model::run::{NotificationState, Trigger};
 use crate::orchestrate::model::Flow;

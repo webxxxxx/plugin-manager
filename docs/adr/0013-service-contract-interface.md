@@ -35,3 +35,7 @@
 不替代 `done`；没有消费者时传 `None`，管理面仍走原控制通道的 progress 投影。能力面增加
 `stream: bool`（默认 false）声明这个能力会在调用期间投递事件；v1 只有内置流能力会置真，
 事件 schema 留给后续。
+
+（#524 补充：事件通道本身永不判失败——记录有损、可截断；**step 的 `stream` 策略**
+是另一回事，collect 超限或 fold 表达式出错会让该 step 以 `ImplementationError` /
+`Never` 失败。事件仍不改变调用的完成语义。）

@@ -261,7 +261,7 @@ impl ActiveRun {
         match done.outcome {
             Ok(value) if is_loop => self.loop_item_succeeded(&done.step, value, now, clock, env),
             Ok(value) => {
-                let value = match self.take_stream(&done.step) {
+                let value = match self.take_stream_value(&done.step) {
                     None => value,
                     Some(Ok(value)) => value,
                     Some(Err(failure)) => {
@@ -289,6 +289,13 @@ impl ActiveRun {
                 self.succeed_step(&done.step, output, now_ms, clock, env);
             }
             Err(failure) => {
+                // A deterministic stream failure (overflow, bad fold
+                // expression) outranks the call failure: retrying would only
+                // reproduce it.
+                let failure = match self.take_stream_value(&done.step) {
+                    Some(Err(stream_failure)) => stream_failure,
+                    _ => failure,
+                };
                 self.fail_step(&done.step, failure, now, clock, env);
             }
         }

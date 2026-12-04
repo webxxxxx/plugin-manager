@@ -13,6 +13,10 @@ use crate::orchestrate::ops::eval::{evaluate, Scope};
 
 use super::*;
 
+/// A fold's accumulator is one value; the inline limit keeps a concatenating
+/// fold from growing without a ceiling.
+const MAX_STREAM_VALUE_BYTES: usize = 1024 * 1024;
+
 /// Per-attempt accumulator shared between the event sink and the run.
 #[derive(Clone)]
 pub(crate) struct StreamState {
@@ -57,8 +61,15 @@ impl StreamState {
                 let bytes = serde_json::to_vec(&data)
                     .map(|bytes| bytes.len())
                     .unwrap_or(usize::MAX);
+                // The JSON array adds two brackets and one comma per item
+                // already stored, so the framed size is what must fit.
+                let framed = inner
+                    .bytes
+                    .saturating_add(bytes)
+                    .saturating_add(inner.items.len())
+                    .saturating_add(2);
                 if inner.items.len() >= inner.policy.max_events as usize
-                    || inner.bytes.saturating_add(bytes) > inner.policy.max_bytes
+                    || framed > inner.policy.max_bytes
                 {
                     inner.failure = Some(exceeded(&inner.policy));
                     return;
@@ -76,7 +87,7 @@ impl StreamState {
                 let empty_steps: BTreeMap<String, crate::orchestrate::ops::eval::StepView> =
                     BTreeMap::new();
                 let null = Value::Null;
-                let chunk_scope = Scope {
+                let base = Scope {
                     input: &null,
                     consts: &empty_consts,
                     steps: &empty_steps,
@@ -84,8 +95,13 @@ impl StreamState {
                     reply: None,
                     item: None,
                     index: None,
+                    acc: None,
+                    chunk: None,
+                };
+                let chunk_scope = Scope {
                     acc: inner.acc.as_ref(),
                     chunk: Some(&data),
+                    ..base
                 };
                 let chunk = match evaluate(&fold.chunk, &chunk_scope) {
                     Ok(value) => value,
@@ -95,15 +111,9 @@ impl StreamState {
                     }
                 };
                 let acc_scope = Scope {
-                    input: &null,
-                    consts: &empty_consts,
-                    steps: &empty_steps,
-                    run: None,
-                    reply: None,
-                    item: None,
-                    index: None,
                     acc: inner.acc.as_ref(),
                     chunk: Some(&chunk),
+                    ..base
                 };
                 let next = match evaluate(&fold.acc, &acc_scope) {
                     Ok(value) => value,
@@ -112,6 +122,17 @@ impl StreamState {
                         return;
                     }
                 };
+                let bytes = serde_json::to_vec(&next)
+                    .map(|bytes| bytes.len())
+                    .unwrap_or(usize::MAX);
+                if bytes > MAX_STREAM_VALUE_BYTES {
+                    inner.failure = Some(Failure::new(
+                        Class::ImplementationError,
+                        Retry::Never,
+                        format!("stream.fold accumulator exceeded {MAX_STREAM_VALUE_BYTES} bytes"),
+                    ));
+                    return;
+                }
                 inner.acc = Some(next);
             }
         }
@@ -153,7 +174,7 @@ fn fold_failure(error: &crate::orchestrate::ops::eval::EvalError) -> Failure {
 
 impl ActiveRun {
     /// Take the settled attempt's accumulator, if the step declared a stream.
-    pub(super) fn take_stream(&mut self, id: &str) -> Option<Result<Value, Failure>> {
+    pub(super) fn take_stream_value(&mut self, id: &str) -> Option<Result<Value, Failure>> {
         self.steps
             .get_mut(id)?
             .stream

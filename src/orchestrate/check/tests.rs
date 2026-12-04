@@ -866,7 +866,17 @@ fn stream_limits_are_positive_and_bounded() {
 fn a_stream_step_cannot_be_looped() {
     let mut value = streamed(json!({}));
     value["steps"][0]["loop"] = json!({"over": [1, 2], "max": 2});
-    assert_eq!(code(&value), Code::Limit);
+    assert_eq!(code(&value), Code::Schema);
+}
+
+#[test]
+fn fold_rejects_collect_caps() {
+    for stream in [
+        json!({"mode": "fold", "max_events": 2, "fold": {"acc": {"$from": "/acc"}, "chunk": {"$from": "/chunk"}}}),
+        json!({"mode": "fold", "max_bytes": 10, "fold": {"acc": {"$from": "/acc"}, "chunk": {"$from": "/chunk"}}}),
+    ] {
+        assert_eq!(code(&streamed(stream.clone())), Code::Schema, "{stream}");
+    }
 }
 
 #[test]

@@ -79,13 +79,14 @@ pub fn parse(value: &Value, limits: &crate::platform::limits::Limits) -> Result<
     let graph = dag::build(&raw)?;
 
     let mut steps = Vec::with_capacity(raw.len());
+    let max_inline = crate::kernel::contract::Limits::default().max_inline;
     for step in raw {
         steps.push(parse_step(
             step,
             &graph.ancestors,
             &consts,
             limits.max_timeout,
-            crate::kernel::contract::Limits::default().max_inline,
+            max_inline,
         )?);
     }
 
@@ -625,7 +626,7 @@ fn build_stream(
     max_inline: usize,
 ) -> Result<Stream, Error> {
     if has_loop {
-        return Err(Error::limit(format!(
+        return Err(Error::schema(format!(
             "step \"{id}\": stream is not supported on a looped step"
         )));
     }
@@ -638,6 +639,11 @@ fn build_stream(
             )))
         }
     };
+    if mode == StreamMode::Fold && (raw.max_events.is_some() || raw.max_bytes.is_some()) {
+        return Err(Error::schema(format!(
+            "step \"{id}\": fold has no event or byte cap; bound it with the step timeout"
+        )));
+    }
     let max_events = match raw.max_events.as_ref() {
         None => 4096,
         Some(value) => {

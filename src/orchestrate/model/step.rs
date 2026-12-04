@@ -39,10 +39,10 @@ pub enum StreamMode {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Stream {
     pub mode: StreamMode,
-    /// Collect: accepted event count cap (default 4096).
+    /// Collect: accepted event count cap (default 4096); fold rejects it.
     pub max_events: u32,
-    /// Collect: accepted payload byte cap; defaults to and never exceeds the
-    /// inline limit.
+    /// Collect: framed array byte cap; defaults to and never exceeds the
+    /// inline limit. Fold rejects it.
     pub max_bytes: usize,
     /// Fold: the two expressions; `None` for collect.
     pub fold: Option<Fold>,
@@ -52,9 +52,12 @@ pub struct Stream {
 /// previous accumulator. `/acc` and `/chunk` are the only roots visible.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Fold {
-    /// Initialised to null, then `acc = eval(acc, {/acc, /chunk})`.
+    /// `acc = eval(acc, {/acc, /chunk})`. `/acc` is absent before the first
+    /// event, so `$default` can supply the initial value; the result is capped
+    /// at the 1 MiB inline limit.
     pub acc: Expr,
-    /// `chunk = eval(chunk, {/acc, /chunk: raw event})` for each data event.
+    /// `chunk = eval(chunk, {/acc, /chunk: raw event})` for each data event;
+    /// the `acc` expression then sees the mapped chunk as `/chunk`.
     pub chunk: Expr,
 }
 

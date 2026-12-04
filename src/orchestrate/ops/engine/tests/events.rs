@@ -520,3 +520,102 @@ fn a_fold_expression_error_fails_the_step() {
         Some("implementation_error")
     );
 }
+
+#[test]
+fn a_timed_out_stream_step_keeps_its_events_but_discards_the_accumulator() {
+    let mut harness = Harness::new(settings());
+    harness.fake = Fake::default().with_target("a.put", Effect::Write, false);
+    let flow = json!({
+        "steps": [{"id": "run", "target": "a.put",
+                   "stream": {"mode": "collect"}}],
+        "capability": {"name": "run", "desc": "d", "output": "run",
+                       "effect": "write", "idempotent": false}
+    });
+    let id = harness.submit("digest", flow, json!({}), Value::Null);
+    harness.tick();
+    emit(&harness.fake, EventKind::Data, json!({"half": true}));
+    harness.now = Now::at(31_000, 1_700_000_000);
+    harness.tick();
+
+    let record = harness.engine.get(&id).expect("record");
+    assert_eq!(record.state, RunState::Failed);
+    assert_eq!(record.steps[0].state, StepState::Failed);
+    assert_eq!(record.steps[0].class.as_deref(), Some("timeout"));
+    assert_eq!(record.steps[0].events.len(), 1);
+}
+
+#[test]
+fn a_cancelled_stream_step_discards_the_accumulator() {
+    let mut harness = Harness::new(settings());
+    harness.fake = Fake::default().with_target("svc.version", Effect::Read, true);
+    let id = harness.submit(
+        "digest",
+        streaming_flow(json!({"mode": "collect"})),
+        json!({}),
+        Value::Null,
+    );
+    harness.tick();
+    emit(&harness.fake, EventKind::Data, json!({"n": 0}));
+    harness.tick();
+    assert!(harness.engine.cancel(&id, &harness.clock));
+
+    let record = harness.engine.get(&id).expect("record");
+    assert_eq!(record.state, RunState::Cancelled);
+    assert_eq!(record.steps[0].state, StepState::Cancelled);
+    assert_eq!(record.steps[0].events.len(), 1);
+}
+
+#[test]
+fn a_stream_overflow_outranks_a_retryable_call_failure() {
+    let mut harness = Harness::new(settings());
+    harness.fake = Fake::default().with_target("svc.version", Effect::Read, true);
+    let flow = streaming_flow(json!({"mode": "collect", "max_events": 2}));
+    let id = harness.submit("digest", flow, json!({}), Value::Null);
+    harness.tick();
+    emit_many(&harness.fake, EventKind::Data, 3);
+    harness.fake.fail(Failure::new(
+        Class::NotRunning,
+        Retry::After(Duration::from_secs(1)),
+        "try again",
+    ));
+    harness.tick();
+
+    let record = harness.engine.get(&id).expect("record");
+    assert_eq!(record.state, RunState::Failed);
+    assert_eq!(
+        record.steps[0].attempts, 1,
+        "a deterministic stream failure is not retried"
+    );
+    assert_eq!(
+        record.steps[0].class.as_deref(),
+        Some("implementation_error")
+    );
+}
+
+#[test]
+fn a_fold_accumulator_over_one_mib_fails_the_step() {
+    let mut harness = Harness::new(settings());
+    harness.fake = Fake::default().with_target("svc.version", Effect::Read, true);
+    let stream = json!({
+        "mode": "fold",
+        "fold": {
+            "chunk": {"$from": "/chunk"},
+            "acc": {"$from": "/chunk"}
+        }
+    });
+    let id = harness.submit("digest", streaming_flow(stream), json!({}), Value::Null);
+    harness.tick();
+    emit(
+        &harness.fake,
+        EventKind::Data,
+        json!("x".repeat(1024 * 1024 + 1)),
+    );
+    harness.fake.complete(json!({"ignored": true}));
+    harness.tick();
+
+    let record = harness.engine.get(&id).expect("record");
+    assert_eq!(
+        record.steps[0].class.as_deref(),
+        Some("implementation_error")
+    );
+}
