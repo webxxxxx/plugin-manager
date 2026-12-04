@@ -162,6 +162,9 @@ bind = 127.0.0.1:8787
 # Absolute programs the builtin script capability may execute, comma or
 # semicolon separated. Empty (the default) leaves the capability disabled.
 # flow_script_allow = /usr/bin/python3
+# Hosts the builtin url capability may reach, comma or semicolon separated.
+# Empty (the default) leaves the capability disabled; https only.
+# flow_url_allow = api.example.com
 
 # Logs. `logs_dir` is one of the three roots above; the platform default is
 # used only when the file does not name it.

@@ -731,6 +731,7 @@ mod tests {
             (_, Kind::Count) => "16",
             (_, Kind::Bool) => "on",
             (_, Kind::SocketAddr) => "127.0.0.1:8787",
+            ("flow_url_allow", _) => "api.example.com",
             ("flow_script_allow", _) => {
                 if cfg!(windows) {
                     "C:\\svcd-config-doc"
@@ -894,12 +895,14 @@ mod tests {
             "install_dir",
             "flow_file_roots",
             "flow_script_allow",
+            "flow_url_allow",
         ];
         let editable_roots = [
             "plugins_dir",
             "static_root",
             "flow_file_roots",
             "flow_script_allow",
+            "flow_url_allow",
         ];
         for entry in conf_keys() {
             if entry.kind == Kind::Path {

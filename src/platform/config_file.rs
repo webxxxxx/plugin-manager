@@ -222,6 +222,8 @@ pub fn generated(settings: &Settings) -> String {
          # flow_file_roots = /srv/svcd/files\n\
          # Absolute programs the builtin script capability may execute; empty = disabled.\n\
          # flow_script_allow = /usr/bin/python3\n\
+         # Hosts the builtin url capability may reach; https only; empty = disabled.\n\
+         # flow_url_allow = api.example.com\n\
          # Derived, read-only layout:\n\
          #   services.d = {services}\n\
          #   trust.d    = {trust}\n\

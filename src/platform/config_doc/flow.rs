@@ -126,6 +126,17 @@ pub(super) const FLOW_KEYS: &[ConfKey] = &[
         needs_restart: true,
     },
     ConfKey {
+        key: "flow_url_allow",
+        label: "url 主机白名单",
+        group: Group::Flow,
+        kind: Kind::Path,
+        default: "未设（能力不可用）",
+        doc: "内置 url 能力允许访问的主机（可带端口），逗号/分号分隔；空 = 能力不可用。",
+        recommend: "只列确需访问的 API 主机；https-only，跨主机重定向也会被拒。",
+        editable_in_console: true,
+        needs_restart: true,
+    },
+    ConfKey {
         key: "flow_checkpoint_keep_days",
         label: "checkpoint 保留天数",
         group: Group::Flow,
