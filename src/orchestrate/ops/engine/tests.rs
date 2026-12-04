@@ -30,6 +30,7 @@ struct Call {
 #[derive(Default)]
 struct Fake {
     calls: Vec<Call>,
+    version: Option<String>,
     effects: BTreeMap<String, TargetFacts>,
     binding: Option<Value>,
     fail_next: Option<Failure>,
@@ -77,6 +78,10 @@ impl StepCalls for Fake {
 
     fn binding(&self, _service: &str) -> Option<Value> {
         self.binding.clone()
+    }
+
+    fn version(&self, _service: &str) -> Option<String> {
+        self.version.clone()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1601,26 +1606,65 @@ fn a_cached_step_reuses_the_first_run_output() {
 }
 
 #[test]
-fn a_cached_step_misses_when_the_binding_changes() {
+fn a_cached_step_misses_when_the_service_version_changes() {
     let mut harness = Harness::new(settings());
     harness.fake = Fake::default().with_target("a.get", Effect::Read, true);
+    harness.fake.version = Some("1.0.0".into());
     let flow = json!({"steps": [{"id": "one", "target": "a.get", "cache": true}]});
-    harness.submit("f", flow.clone(), json!({"version": 1}), Value::Null);
+    harness.submit("f", flow.clone(), json!({}), Value::Null);
     harness.tick();
     harness.fake.complete(json!({"v": 1}));
     harness.tick();
-    let id = harness.submit("f", flow, json!({"version": 2}), Value::Null);
+
+    harness.fake.version = Some("1.1.0".into());
+    let id = harness.submit("f", flow, json!({}), Value::Null);
     harness.tick();
     assert_eq!(
         harness.fake.calls.len(),
         1,
-        "an upgraded binding must not reuse the old output"
+        "an upgraded service must not reuse the old output"
     );
     harness.fake.complete(json!({"v": 2}));
     harness.tick();
     let record = harness.engine.get(&id).expect("record");
     assert_eq!(record.state, RunState::Succeeded);
     assert!(!record.steps[0].cached);
+}
+
+#[test]
+fn a_cache_hit_does_not_release_a_live_target_slot() {
+    let mut settings = settings();
+    let mut limits = std::collections::BTreeMap::new();
+    limits.insert("a".to_string(), 1);
+    settings.flow_target_concurrency = Some(limits);
+    let mut harness = Harness::new(settings);
+    harness.fake = Fake::default().with_target("a.get", Effect::Read, true);
+    // 第一次只跑 b，把它的缓存条目建好。
+    let warm = json!({"steps": [{"id": "b", "target": "a.get", "cache": true}]});
+    harness.submit("f", warm, json!({}), Value::Null);
+    harness.tick();
+    harness.fake.complete(json!({"v": 1}));
+    harness.tick();
+    assert!(harness.engine.target_in_flight().is_empty());
+
+    // 第二次 a 真调用占住唯一名额，b 命中：命中不能把 a 的名额释放掉。
+    let flow = json!({"steps": [
+        {"id": "a", "target": "a.get"},
+        {"id": "b", "target": "a.get", "cache": true}
+    ]});
+    let id = harness.submit("f", flow, json!({}), Value::Null);
+    harness.tick();
+    assert_eq!(
+        harness.engine.target_in_flight().get("a"),
+        Some(&1),
+        "the hit must not release the live call's slot"
+    );
+    harness.fake.complete(json!({"v": 2}));
+    harness.tick();
+    let record = harness.engine.get(&id).expect("record");
+    assert_eq!(record.state, RunState::Succeeded);
+    assert!(record.steps[1].cached);
+    assert!(harness.engine.target_in_flight().is_empty());
 }
 
 #[test]

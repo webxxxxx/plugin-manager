@@ -325,8 +325,11 @@ impl ActiveRun {
             if !live {
                 return;
             }
-            if let Some(service) = &service {
-                release_target(env, service);
+            if !done.cached {
+                if let Some(service) = &service {
+                    release_target(env, service);
+                }
+                self.in_flight = self.in_flight.saturating_sub(1);
             }
             if let Some(state) = self
                 .steps
@@ -337,18 +340,10 @@ impl ActiveRun {
                 state.tokens.remove(&index);
                 state.deadlines.remove(&index);
             }
-            self.in_flight = self.in_flight.saturating_sub(1);
             match done.outcome {
                 Ok(value) => {
                     if let Some(key) = &done.cache_key {
-                        if let Err(error) = env.cache.put(key, &value) {
-                            log_line(
-                                env.log,
-                                now_ms,
-                                Level::Warn,
-                                &format!("flow-cache write failed: {error}"),
-                            );
-                        }
+                        store_cache(env, now_ms, key, &value);
                     }
                     self.loop_item_succeeded(&done.step, index, value, now, clock, env);
                 }
@@ -359,15 +354,19 @@ impl ActiveRun {
         if step.state != StepState::Running || step.attempts != done.attempt {
             return;
         }
-        if let Some(service) = &service {
-            release_target(env, service);
+        if !done.cached {
+            if let Some(service) = &service {
+                release_target(env, service);
+            }
         }
         let Some(step) = self.steps.get_mut(&done.step) else {
             return;
         };
         step.token = None;
         step.deadline_ms = None;
-        self.in_flight = self.in_flight.saturating_sub(1);
+        if !done.cached {
+            self.in_flight = self.in_flight.saturating_sub(1);
+        }
         if self
             .steps
             .get(&done.step)
@@ -384,14 +383,7 @@ impl ActiveRun {
         match done.outcome {
             Ok(value) => {
                 if let Some(key) = &done.cache_key {
-                    if let Err(error) = env.cache.put(key, &value) {
-                        log_line(
-                            env.log,
-                            now_ms,
-                            Level::Warn,
-                            &format!("flow-cache write failed: {error}"),
-                        );
-                    }
+                    store_cache(env, now_ms, key, &value);
                 }
                 let value = match self.take_stream_value(&done.step) {
                     None => value,
@@ -1028,6 +1020,25 @@ impl ActiveRun {
 
 fn eval_failure(error: EvalError) -> Failure {
     Failure::new(Class::ImplementationError, Retry::Never, error.detail)
+}
+
+/// 写一条缓存；失败与「值太大跳过」都只记日志，绝不影响 step（#594）。
+fn store_cache(env: &mut RunEnv, now_ms: u64, key: &str, value: &Value) {
+    match env.cache.put(key, value) {
+        Ok(true) => {}
+        Ok(false) => log_line(
+            env.log,
+            now_ms,
+            Level::Warn,
+            "flow-cache entry skipped: value is larger than the cache limit",
+        ),
+        Err(error) => log_line(
+            env.log,
+            now_ms,
+            Level::Warn,
+            &format!("flow-cache write failed: {error}"),
+        ),
+    }
 }
 
 fn save(record: &RunRecord, env: &mut RunEnv) {

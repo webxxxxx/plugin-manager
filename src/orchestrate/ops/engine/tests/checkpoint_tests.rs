@@ -85,6 +85,64 @@ fn checkpoint_off_writes_the_failed_step_and_completed_outputs() {
 }
 
 #[test]
+fn a_succeeded_run_can_rerun_from_a_chosen_step() {
+    let mut harness = Harness::new(settings());
+    harness.fake = Fake::default().with_target("svc.version", Effect::Read, true);
+    let flow = json!({
+        "checkpoint": true,
+        "steps": [
+            {"id": "first", "target": "svc.version", "output": {"v": {"$from": "/reply/v"}}},
+            {"id": "second", "target": "svc.version", "needs": ["first"],
+             "input": {"v": {"$from": "/steps/first/output/v"}}}
+        ]
+    });
+    let id = harness.submit("digest", flow.clone(), json!({}), Value::Null);
+    harness.tick();
+    harness.fake.complete(json!({"v": 1}));
+    harness.tick();
+    harness.fake.complete(json!({"v": 2}));
+    harness.tick();
+    assert_eq!(
+        harness.engine.get(&id).expect("record").state,
+        RunState::Succeeded
+    );
+
+    let checkpoint = harness
+        .engine
+        .load_checkpoint("digest", &id)
+        .expect("checkpoint");
+    let parsed =
+        crate::orchestrate::parse(&flow, &crate::platform::limits::test_default()).expect("flow");
+    harness.fake.binding = Some(json!({}));
+    let calls_before = harness.fake.calls.len();
+    let resumed = harness
+        .engine
+        .resume(
+            "digest".into(),
+            parsed,
+            json!({}),
+            checkpoint,
+            "second",
+            true,
+            &harness.clock,
+        )
+        .expect("resume a succeeded run");
+    harness.tick();
+    assert_eq!(
+        harness.fake.calls.len(),
+        calls_before + 1,
+        "only the rerun step calls; the upstream is reused"
+    );
+    assert_eq!(harness.fake.calls[calls_before].arguments, json!({"v": 1}));
+    harness.fake.complete(json!({"v": 3}));
+    harness.tick();
+    let record = harness.engine.get(&resumed).expect("record");
+    assert_eq!(record.state, RunState::Succeeded);
+    assert_eq!(record.resumed_step.as_deref(), Some("second"));
+    assert!(record.steps[0].resumed, "the upstream step is inherited");
+}
+
+#[test]
 fn resume_seeds_completed_steps_and_pins_the_failed_input() {
     let mut harness = Harness::new(settings());
     harness.fake = Fake::default().with_target("svc.version", Effect::Read, true);

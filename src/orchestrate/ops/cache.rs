@@ -28,9 +28,8 @@ impl CacheStore {
         }
     }
 
-    /// 键 = sha256(target, 解析后的输入, 服务 binding)。binding 里含插件的
-    /// 安装信息，所以升级后不会命中旧值。
-    pub fn key(service: &str, capability: &str, input: &Value, binding: Option<&Value>) -> String {
+    /// 键 = sha256(target, 解析后的输入, 目标契约版本)；版本变了就不命中。
+    pub fn key(service: &str, capability: &str, input: &Value, version: Option<&str>) -> String {
         let mut hasher = Sha256::new();
         hasher.update(service.as_bytes());
         hasher.update([0]);
@@ -38,8 +37,8 @@ impl CacheStore {
         hasher.update([0]);
         hasher.update(serde_json::to_vec(input).unwrap_or_default());
         hasher.update([0]);
-        if let Some(binding) = binding {
-            hasher.update(serde_json::to_vec(binding).unwrap_or_default());
+        if let Some(version) = version {
+            hasher.update(version.as_bytes());
         }
         let digest = hasher.finalize();
         let mut key = String::with_capacity(64);
@@ -150,24 +149,44 @@ mod tests {
     }
 
     #[test]
-    fn the_key_covers_target_input_and_binding() {
-        let base = CacheStore::key("svc", "get", &json!({"x": 1}), Some(&json!({"v": 1})));
+    fn the_key_covers_target_input_and_version() {
+        let base = CacheStore::key("svc", "get", &json!({"x": 1}), Some("1.0.0"));
         assert_ne!(
             base,
-            CacheStore::key("svc", "get", &json!({"x": 2}), Some(&json!({"v": 1})))
+            CacheStore::key("svc", "get", &json!({"x": 2}), Some("1.0.0"))
         );
         assert_ne!(
             base,
-            CacheStore::key("svc", "get", &json!({"x": 1}), Some(&json!({"v": 2})))
+            CacheStore::key("svc", "get", &json!({"x": 1}), Some("1.1.0"))
         );
         assert_ne!(
             base,
-            CacheStore::key("svc", "put", &json!({"x": 1}), Some(&json!({"v": 1})))
+            CacheStore::key("svc", "put", &json!({"x": 1}), Some("1.0.0"))
         );
         assert_eq!(
             base,
-            CacheStore::key("svc", "get", &json!({"x": 1}), Some(&json!({"v": 1})))
+            CacheStore::key("svc", "get", &json!({"x": 1}), Some("1.0.0"))
         );
+    }
+
+    #[test]
+    fn a_hit_touches_the_entry_so_lru_keeps_it() {
+        let dir = crate::platform::test_support::TempDir::new();
+        let store = store(dir.path(), 2);
+        let a = CacheStore::key("svc", "get", &json!({"n": 1}), None);
+        let b = CacheStore::key("svc", "get", &json!({"n": 2}), None);
+        let c = CacheStore::key("svc", "get", &json!({"n": 3}), None);
+        store.put(&a, &json!(1)).expect("put a");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        store.put(&b, &json!(2)).expect("put b");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        // 命中 a 会 touch 它的 mtime，于是淘汰的是 b。
+        assert_eq!(store.get(&a), Some(json!(1)));
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        store.put(&c, &json!(3)).expect("put c");
+        assert_eq!(store.get(&a), Some(json!(1)), "the touched entry survives");
+        assert_eq!(store.get(&b), None, "the untouched entry is evicted");
+        assert_eq!(store.get(&c), Some(json!(3)));
     }
 
     #[test]
