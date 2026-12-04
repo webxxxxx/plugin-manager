@@ -530,23 +530,13 @@
      without orchestration has no page, and the tab must not be there. */
   .topbar { flex:none; display:flex; align-items:center; gap:12px; padding:12px 28px 0; }
   .topbar .segmented { background:#f4f6fb; }
-  .orchestration { flex:1 1 auto; display:flex; flex-direction:column; min-height:0; }
-  .orchestration.hidden { display:none; }
-  .flow-error { flex:none; margin:14px 24px 0; padding:10px 12px; border:1px solid #f0cfcf; border-radius:10px; background:var(--danger-soft); color:#8f2f2f; font-size:12.5px; overflow-wrap:anywhere; }
-  .flow-layout { flex:1 1 auto; display:grid; grid-template-columns:minmax(0,1fr); gap:16px; min-height:0; padding:16px 24px 20px; align-items:start; }
-  .flow-list-card { display:flex; flex-direction:column; min-width:0; margin:0; padding:0; overflow:hidden; }
-  .tablewrap.flows { max-height:calc(100vh - 250px); }
+  .flow-error { flex:none; margin:14px 28px 0; padding:10px 12px; border:1px solid #f0cfcf; border-radius:10px; background:var(--danger-soft); color:#8f2f2f; font-size:12.5px; overflow-wrap:anywhere; }
   /* The table gives up the list's 720px floor and tightens its cells instead
      of scrolling sideways: the row actions must stay reachable. */
   .tablewrap.flows table { min-width:0; }
-  .flow-list-card th, .flow-list-card td { padding:12px 10px; }
-  .flow-list-card td:first-child, .flow-list-card th:first-child { padding-left:18px; }
-  .flow-list-card td:last-child, .flow-list-card th:last-child { padding-right:18px; }
-  .flow-log-btn { height:30px; padding:0 10px; font-size:12px; }
-  .flow-search { width:260px; flex:0 1 260px; }
-  .flow-add { height:30px; padding:0 11px; font-size:12px; }
+  .flow-log-btn { height:40px; padding:0 14px; font-size:13px; font-weight:600; }
   .flow-add-wrap .menu { right:0; }
-  .flow-name { display:block; max-width:42ch; padding:0; border:0; background:none; color:var(--text); font-weight:650; font-size:14px; text-align:left; cursor:pointer; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .flow-name { display:block; max-width:42ch; padding:0; border:0; background:none; color:var(--text); font-weight:650; font-size:15px; text-align:left; cursor:pointer; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .flow-name:hover { color:var(--brand); text-decoration:underline; }
   .flow-desc { color:var(--muted); font-size:12px; margin-top:2px; max-width:42ch; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .flow-cell { min-width:0; }
@@ -559,8 +549,9 @@
   .trig-add:hover { border-color:var(--brand); color:var(--brand); background:#f7faff; }
   .flow-run { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
   .flow-run .muted { font-size:11.5px; }
-  .flow-actions { display:flex; gap:6px; justify-content:flex-end; flex-wrap:wrap; }
-  .flow-actions button { height:30px; padding:0 9px; font-size:11.5px; }
+  /* The two icon actions always fit one line; nowrap also stops the table's
+     auto layout from sizing the column for a single button and stacking them. */
+  .flow-actions { display:flex; gap:6px; justify-content:flex-end; flex-wrap:nowrap; }
   .run-title { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
   .run-id { font-family:var(--mono); font-size:13px; font-weight:650; overflow-wrap:anywhere; }
   .run-meta { display:grid; grid-template-columns:1fr 1fr; gap:6px 12px; margin:12px 0; padding:10px 12px; background:#fafbfe; border:1px solid var(--line-soft); border-radius:10px; }
@@ -578,8 +569,8 @@
   .step-line strong { flex:none; font-size:13px; }
   .step-time { margin-left:auto; color:var(--faint); font-size:11.5px; font-variant-numeric:tabular-nums; }
   .step-meta { color:var(--muted); font-size:11.5px; margin-top:2px; overflow-wrap:anywhere; }
-  .preview { margin-top:6px; padding:6px 9px; border:1px solid var(--line-soft); border-radius:8px; background:#fafbfe; font-family:var(--mono); font-size:11.5px; color:#41506a; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-  .preview.bad { background:var(--danger-soft); border-color:#f0cfcf; color:#8f2f2f; white-space:normal; }
+  .preview { margin-top:6px; padding:6px 9px; border:1px solid var(--line-soft); border-radius:8px; background:#fafbfe; font-family:var(--mono); font-size:11.5px; color:#41506a; white-space:pre-wrap; overflow-wrap:anywhere; }
+  .preview.bad { background:var(--danger-soft); border-color:#f0cfcf; color:#8f2f2f; }
   .loop { margin-top:7px; border:1px dashed #d7dfec; border-radius:9px; padding:6px 10px; background:#fcfdff; }
   .loop summary { cursor:pointer; color:#3c5a91; font-size:12px; font-weight:600; }
   .loop-items { width:100%; margin-top:6px; border-collapse:collapse; }
@@ -589,7 +580,12 @@
   .notice-row.bad { border-color:#f0cfcf; background:var(--danger-soft); }
   .run-empty { padding:18px 4px; color:var(--muted); font-size:12.5px; }
   .run-note { margin:0 0 10px; padding:8px 10px; border:1px solid #ead9a6; border-radius:9px; background:#fff8e6; color:#7d5600; font-size:12px; }
-  .run-dialog .dialog-body { max-height:calc(100vh - 220px); overflow-y:auto; padding-right:4px; }
+  /* Only the run detail's body scrolls: the dialog frame keeps the title, the
+     hint and the action row in place, and the bottom output is never clipped by
+     a second scrollbar on the panel (#538). */
+  .modal .panel.run-dialog { display:flex; flex-direction:column; overflow:hidden; }
+  .run-dialog .dialog-title, .run-dialog .dialog-hint, .run-dialog .dialog-actions { flex:none; }
+  .run-dialog .dialog-body { flex:1 1 auto; min-height:0; overflow-y:auto; padding-right:4px; }
   .flow-definition-dialog .dialog-body, .trigger-dialog .dialog-body { min-width:0; }
   .flow-source { width:100%; height:min(56vh,520px); box-sizing:border-box; font-family:var(--mono); font-size:12px; line-height:1.55; border:1px solid #dbe2ec; border-radius:8px; padding:10px; background:#fbfcfe; color:var(--text); resize:vertical; }
   .tag.warn { background:#fff8e6; color:#9a6700; border-color:#ead9a6; }
@@ -692,10 +688,7 @@
     .tablewrap.catalog td.catalog-meta { white-space:normal; overflow-wrap:anywhere; }
     td:nth-child(5) .actions { justify-content:flex-start; }
     .topbar { padding:10px 12px 0; }
-    .orchestration { min-height:0; }
     .flow-error { margin:12px 14px 0; }
-    .flow-layout { grid-template-columns:1fr; padding:12px 14px 16px; }
-    .flow-layout .flow-list-card { background:var(--surface); border:1px solid var(--line); border-radius:var(--radius); box-shadow:var(--shadow-card); }
     /* The flow table keeps its columns and scrolls sideways on a phone: a card
        per flow would hide which column a value belongs to, and these five
        columns stay comparable only side by side (#501). */
@@ -817,57 +810,58 @@
         <p class="empty-title" id="emptyTitle">还没有安装任何插件</p>
         <p class="muted" id="emptyHint">点 + 或右上角的「上传安装」，选一个 .spk 包开始。</p>
       </div>
-      <footer class="app-foot">
-        <span>svcd · <a href="https://github.com/webxxxxx/plugin-manager/blob/main/LICENSE" target="_blank" rel="noopener">Apache-2.0</a></span>
-        <span class="foot-links">
-          <a href="https://github.com/webxxxxx/plugin-manager" target="_blank" rel="noopener">开源项目 <span aria-hidden="true">↗</span></a>
-        </span>
-      </footer>
       <input type="file" id="file" accept=".spk,.spkb" class="hidden">
       <input type="file" id="trustfile" accept=".pub" class="hidden">
       <input type="file" id="flowFile" accept=".json,application/json" class="hidden">
     </section>
 
-    <section class="orchestration hidden" id="flowPage">
+    <section class="card list-card hidden" id="flowPage">
       <div class="flow-error" id="flowError" hidden></div>
-      <div class="flow-layout" id="flowLayout">
-        <div class="card flow-list-card">
-          <div class="catalog-bar">
-            <div class="list-title">
-              <h2>编排</h2>
-              <span class="count" id="flowCount" hidden>0</span>
-              <span class="list-sum" id="flowSummary"></span>
-            </div>
-            <div class="search-box flow-search">
-              <svg class="catalog-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-              <input class="catalog-search" id="flowQuery" type="search" placeholder="搜索编排…" autocomplete="off" aria-label="搜索编排" oninput="setFlowQuery(this.value)">
-            </div>
-            <span class="menu-wrap flow-add-wrap">
-              <button type="button" id="flowAdd" class="ghost flow-add" onclick="toggleFlowAdd(event)" aria-haspopup="menu" aria-expanded="false">添加</button>
-              <div class="menu hidden" id="flowAddMenu" role="menu">
-                <button role="menuitem" onclick="pickFlowFile()">上传</button>
-                <button role="menuitem" onclick="openFlowCompose()">录入</button>
-              </div>
-            </span>
-            <button type="button" id="flowLogs" class="flow-log-btn" onclick="openFlowLogs()" title="查看编排日志" aria-label="查看编排日志">日志</button>
-            <button type="button" id="flowRefresh" class="catalog-refresh" onclick="refreshFlows()" title="刷新编排" aria-label="刷新编排">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+      <div class="catalog-bar">
+        <div class="list-title">
+          <h2>编排</h2>
+          <span class="count" id="flowCount" hidden>0</span>
+          <span class="list-sum" id="flowSummary"></span>
+        </div>
+        <button type="button" id="flowRefresh" class="catalog-refresh" onclick="refreshFlows()" title="刷新编排" aria-label="刷新编排">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+        </button>
+        <div class="catalog-controls">
+          <div class="search-box">
+            <svg class="catalog-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+            <input class="catalog-search" id="flowQuery" type="search" placeholder="搜索编排…" autocomplete="off" aria-label="搜索编排" oninput="setFlowQuery(this.value)">
+          </div>
+          <button type="button" id="flowLogs" class="ghost flow-log-btn" onclick="openFlowLogs()" title="查看编排日志" aria-label="查看编排日志">日志</button>
+          <span class="menu-wrap flow-add-wrap">
+            <button type="button" id="flowAdd" class="catalog-upload" onclick="toggleFlowAdd(event)" aria-haspopup="menu" aria-expanded="false">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
+              添加
             </button>
-          </div>
-          <div class="tablewrap flows" id="flowTableWrap">
-            <table>
-              <thead><tr><th scope="col">流</th><th scope="col">状态</th><th scope="col">触发器</th><th scope="col">最近 run</th><th scope="col">操作</th></tr></thead>
-              <tbody id="flowRows"></tbody>
-            </table>
-          </div>
-          <div id="flowEmpty" class="empty hidden">
-            <div class="empty-art" aria-hidden="true">∅</div>
-            <p class="empty-title">还没有编排流</p>
-            <p class="muted">在 services.d 里加一条 flow 定义，reload 之后就会出现在这里。</p>
-          </div>
+            <div class="menu hidden" id="flowAddMenu" role="menu">
+              <button role="menuitem" onclick="pickFlowFile()">上传</button>
+              <button role="menuitem" onclick="openFlowCompose()">录入</button>
+            </div>
+          </span>
         </div>
       </div>
+      <div class="tablewrap flows" id="flowTableWrap">
+        <table>
+          <thead><tr><th scope="col">流</th><th scope="col">状态</th><th scope="col">触发器</th><th scope="col">运行状态</th><th scope="col">操作</th></tr></thead>
+          <tbody id="flowRows"></tbody>
+        </table>
+      </div>
+      <div id="flowEmpty" class="empty hidden">
+        <div class="empty-art" aria-hidden="true">∅</div>
+        <p class="empty-title">还没有编排流</p>
+        <p class="muted">在 services.d 里加一条 flow 定义，reload 之后就会出现在这里。</p>
+      </div>
     </section>
+    <footer class="app-foot">
+      <span>svcd · <a href="https://github.com/webxxxxx/plugin-manager/blob/main/LICENSE" target="_blank" rel="noopener">Apache-2.0</a></span>
+      <span class="foot-links">
+        <a href="https://github.com/webxxxxx/plugin-manager" target="_blank" rel="noopener">开源项目 <span aria-hidden="true">↗</span></a>
+      </span>
+    </footer>
     </div>
   </div>
 </div>
@@ -922,7 +916,10 @@ const ROW_ACTION_ICONS = {
   shortcut: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><path d="M15 3h6v6"/><path d="M10 14 21 3"/></svg>',
   export: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>',
   logs: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M8 13h8"/><path d="M8 17h8"/></svg>',
-  remove: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>'
+  remove: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>',
+  // Flow rows keep the plugin row's icon-only action column (#538).
+  play: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>',
+  detail: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>'
 };
 
 const ROOT_FOLDER_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>';
@@ -5939,13 +5936,13 @@ function flowRow(flow) {
   const armed = {};
   (flow.triggers || []).forEach(function (entry) { armed[entry.id] = entry; });
   if (!declared.length) {
-    triggers.appendChild(flowEl('span', 'muted', flow.state === 'running' ? '无自动触发器' : '未武装'));
+    triggers.appendChild(flowEl('span', 'muted', '无自动触发器'));
   }
   declared.forEach(function (entry) {
     const chip = flowEl('button', 'trig', entry.kind + ' · ' + entry.id);
     chip.type = 'button';
     const next = armed[entry.id] && armed[entry.id].next_at;
-    chip.title = '点击修改触发器 ' + entry.id + (next ? ' · 下次 ' + flowTime(next) : ' · 未武装');
+    chip.title = '点击修改触发器 ' + entry.id + (next ? ' · 下次 ' + flowTime(next) : '');
     chip.onclick = function () { openTriggerEditor(flow.id, entry.id); };
     triggers.appendChild(chip);
   });
@@ -5962,21 +5959,25 @@ function flowRow(flow) {
     line.appendChild(runStateTag(run));
     line.appendChild(flowEl('span', 'muted', flowDuration(run) + ' · ' + flowAgo(run.finished_at || run.queued_at)));
   } else {
-    line.appendChild(flowEl('span', 'muted', '还没有 run'));
+    line.appendChild(flowEl('span', 'muted', '还没有运行'));
   }
   last.appendChild(line);
 
   const actions = flowEl('td');
   const box = flowEl('div', 'flow-actions');
-  const trigger = flowEl('button', 'ghost', '执行一次');
-  trigger.type = 'button';
-  trigger.onclick = function () { openTrigger(flow.id); };
-  box.appendChild(trigger);
-  const detail = flowEl('button', 'ghost', 'run 详情');
-  detail.type = 'button';
-  detail.disabled = !run;
-  detail.onclick = function () { openRunDetail(flow.id, run.id); };
-  box.appendChild(detail);
+  box.appendChild(rowActionButton({
+    icon: 'play',
+    label: '执行一次 ' + flow.id,
+    title: '执行一次',
+    run: function () { openTrigger(flow.id); }
+  }));
+  box.appendChild(rowActionButton({
+    icon: 'detail',
+    label: '运行详情 ' + flow.id,
+    title: '运行详情',
+    disabled: !run,
+    run: function () { openRunDetail(flow.id, run.id); }
+  }));
   actions.appendChild(box);
 
   tr.appendChild(name);
@@ -6315,7 +6316,7 @@ function openRunDetail(flowId, runId) {
     let handle;
     handle = openDialog({
       className: 'run-dialog',
-      title: 'run 详情',
+      title: '运行详情',
       hint: flowId + ' · ' + runId,
       width: 'min(760px, 94vw)',
       onClose: function () {
@@ -6326,7 +6327,7 @@ function openRunDetail(flowId, runId) {
     renderRunDetail(record);
     handle.actions.appendChild(button('关闭', 'ghost', function () { handle.close(); }));
   }).catch(function (error) {
-    if (String(error.message) !== '需要登录') toast('run 详情加载失败：' + error.message, 'err');
+    if (String(error.message) !== '需要登录') toast('运行详情加载失败：' + error.message, 'err');
   });
 }
 
@@ -6355,7 +6356,7 @@ function refreshRunDialog() {
     if (String(error.message) === '需要登录') return;
     if (RUN_DIALOG && RUN_DIALOG.id === id) {
       RUN_DIALOG.dialog.close();
-      toast('run 详情刷新失败：' + error.message, 'err');
+      toast('运行详情刷新失败：' + error.message, 'err');
     }
   });
 }
