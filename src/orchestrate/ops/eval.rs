@@ -36,7 +36,7 @@ pub struct Scope<'a> {
     pub reply: Option<&'a Value>,
     pub item: Option<&'a Value>,
     pub index: Option<usize>,
-    /// The previous accumulator; only a fold's `acc`/`chunk` expressions see it.
+    /// 上一轮累加值；`$reduce.each` 与 fold 的表达式能看到它。
     pub acc: Option<&'a Value>,
     /// The current chunk (raw event in `chunk`, mapped chunk in `acc`).
     pub chunk: Option<&'a Value>,

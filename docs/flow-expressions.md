@@ -1,6 +1,6 @@
 # 表达式算子
 
-flow 的输入/输出映射与 `when`/`loop`/`repeat`/`$reduce` 的条件都走同一套值文法：
+flow 的输入/输出映射、`when`、`loop.filter`、`repeat.until`、`$reduce.each` 都走同一套值文法：
 `{"$from": "<JSON Pointer>"}` 引用，其余 JSON 是字面量。**算子集是封闭的**，
 求值严格（不做隐式类型转换）；这里只列 v1 的全部算子，新增算子要先改
 `src/orchestrate/check/expr.rs` 的清单与本文档。
@@ -18,8 +18,8 @@ flow 的输入/输出映射与 `when`/`loop`/`repeat`/`$reduce` 的条件都走�
 | `$len` | `x` | 数组项数或字符串字符数 | `flow.expr` | `TypeMismatch` |
 | `$flatten` | `x` | 拍平一层（元素必须是数组） | 字面量元素类型与项数，`flow.expr` | `TypeMismatch` |
 | `$concat` | `[a, b, ...]`（≥2） | 全部 string，按序拼接 | 元数与字面量类型，`flow.expr` | `TypeMismatch` |
-| `$join` | `[array, sep]` | 全 string 数组按 `sep` 连接；空数组 → `""` | 形状与字面量类型，`flow.expr` | `TypeMismatch` |
-| `$reduce` | `[over, init, each]` | 对数组折叠；`each` 可见 `/acc`、`/item`、`/index` | 元数、`over` 字面量类型/项数（>1000 → `flow.limit`） | `Evaluation`（detail 带 item 下标或 acc 超限） |
+| `$join` | `[array, sep]` | 全 string 数组按 `sep` 连接；空数组 → `""` | 形状、字面量类型、字面量数组 >1000 项，`flow.expr` | `TypeMismatch`；计算数组 >1000 → `Evaluation` |
+| `$reduce` | `[over, init, each]` | 对数组折叠；`each` 可见 `/acc`、`/item`、`/index`（以及 `/input`/`/const`/`/steps`） | 元数、`over` 字面量类型/项数（>1000 → `flow.limit`） | `TypeMismatch`（`over` 非数组）；`Evaluation`（item 出错、acc 超限）→ step 以 `implementation_error` 失败 |
 | `$and/$or/$not` | `[a, b, ...]` / `x` | 布尔 | `flow.expr` | `TypeMismatch` |
 | `$add/$sub/$mul/$div/$mod` | `[a, b]` | 数值 | `flow.expr` | `TypeMismatch`/除零 |
 | `$if` | `[condition, then, else]` | 惰性 | `flow.expr` | 条件非布尔 |
@@ -34,8 +34,9 @@ flow 的输入/输出映射与 `when`/`loop`/`repeat`/`$reduce` 的条件都走�
 
 - `over` 是字面量数组且超过 1000 项 → 加载期 `flow.limit`；计算出来的数组在运行期按
   同一上限判 `Evaluation`。
-- 每一轮的新 `acc` 序列化后不得超过 **1 MiB**（与 `stream.fold` 的 acc 上限一致，
-  镜像 `MAX_REDUCE_ACC_BYTES`）；超限是 `ImplementationError`/`Never`，不重试。
+- 每一轮的新 `acc`（包括 `init`）序列化后不得超过 **1 MiB**（与 `stream.fold` 的
+  acc 上限一致，镜像 `MAX_REDUCE_ACC_BYTES`）；超限让 step 以
+  `implementation_error`/`Never` 失败，不重试。
 - `each` 出错时 detail 带 `item <index>`，便于定位是哪一项炸的。
 - 与 `stream.fold` 的分工：`$reduce` 折叠**值**（数组 → 值），`stream.fold` 折叠
   **事件流**（data 事件 → 值）；两者共享 `/acc` 语义，但作用域互不相同。
