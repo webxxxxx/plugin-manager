@@ -1,10 +1,10 @@
 //! The builtin url capability (#520).
 //!
-//! There is no host allowlist: every HTTPS target is reachable (loopback HTTP
-//! is admitted in tests so the client path can be exercised without a local
-//! CA), redirects are followed one hop at a time with the scheme re-checked,
-//! and the response body is capped. No credentials are sent and no proxy is
-//! used.
+//! There is no host allowlist: every HTTPS target is reachable (loopback is
+//! also accepted over plain HTTP/WS, because those bytes stay on the host and
+//! svcd's own plugin UI is plain HTTP), redirects are followed one hop at a
+//! time with the scheme re-checked, and the response body is capped. No
+//! credentials are sent and no proxy is used.
 //!
 //! The streaming capabilities url.sse and url.ws live in builtin_stream
 //! (#521); they reuse the same target policy and add their own connection

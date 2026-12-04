@@ -203,7 +203,7 @@ fn a_real_sse_step_records_its_events() {
 }
 
 #[test]
-fn a_stream_target_must_be_wss_outside_the_loopback_seam() {
+fn a_stream_target_must_be_wss_off_loopback() {
     let error = target(
         &json!({"url": "ws://api.example.com/socket"}),
         Scheme::WebSocket,
@@ -218,8 +218,39 @@ fn a_stream_target_must_be_wss_outside_the_loopback_seam() {
 }
 
 #[test]
-fn https_is_the_only_stream_scheme() {
+fn https_is_the_only_stream_scheme_off_loopback() {
     let error = target(&json!({"url": "http://api.example.com"}), Scheme::Https).expect_err("http");
+    assert_eq!(error.class, Class::ImplementationError);
+}
+
+/// A flow has to reach svcd's own plugin UI, which is plain HTTP/WS; loopback
+/// is allowed without TLS, while everything else keeps the secure scheme.
+#[test]
+fn loopback_stream_targets_may_stay_plaintext() {
+    for url in [
+        "http://127.0.0.1:8787/events",
+        "http://127.0.0.2:8787/events",
+        "http://[::1]:8787/events",
+        "http://localhost:8787/events",
+    ] {
+        target(&json!({"url": url}), Scheme::Https).expect(url);
+    }
+    for url in [
+        "ws://127.0.0.1:8787/ws",
+        "ws://[::1]:8787/ws",
+        "ws://localhost:8787/ws",
+    ] {
+        target(&json!({"url": url}), Scheme::WebSocket).expect(url);
+    }
+}
+
+#[test]
+fn loopback_targets_still_refuse_credentials() {
+    let error = target(
+        &json!({"url": "http://user:pass@127.0.0.1:8787/events"}),
+        Scheme::Https,
+    )
+    .expect_err("credentials");
     assert_eq!(error.class, Class::ImplementationError);
 }
 
