@@ -17,7 +17,7 @@ use crate::server::auth::lan::LanStatus;
 use crate::wire::control::channel;
 use crate::wire::message::rpc;
 
-use super::{blocking, watchdog, Daemon};
+use super::{blocking, pending, watchdog, Daemon};
 
 impl Daemon {
     /// 控制台快照：有订阅者且状态可能变了才构建；最多 250ms 一次，避免
@@ -41,6 +41,7 @@ impl Daemon {
 
     pub(super) fn event_loop(&mut self, clock: &Clock) {
         loop {
+            self.drain_completions(clock);
             self.watchdog.beat(watchdog::Phase::Drain);
             let disconnected = self.drain(clock);
             let now = clock.now();
@@ -95,10 +96,25 @@ impl Daemon {
             self.watchdog.beat(watchdog::Phase::Idle);
             self.host.wait_for_work(wait);
         }
+        // 还没回包的异步命令：daemon 要退出，先给每个连接一个终止帧，再把
+        // 已完成但还没消费的结果清掉（连接已断，结果只用于释放资源）。
+        for (call, entry) in self.pending.drain() {
+            let response = problem_response(
+                entry.id,
+                -32000,
+                Problem::Internal.error("daemon is shutting down"),
+            );
+            entry.reply.send(rpc::to_line(&stamp_call(response, call)));
+            super::plugins::cleanup_temp_payload(
+                &self.config.paths,
+                std::path::Path::new(&entry.install.path),
+            );
+        }
         #[cfg(feature = "flow")]
         self.engine.shutdown(clock);
         self.host.stop_all(clock);
         self.blocking.shutdown();
+        self.drain_completions(clock);
     }
 
     /// Handle every queued management request, then report whether the control
@@ -151,6 +167,14 @@ impl Daemon {
             }
         };
         let control::Call { id, command } = parsed;
+        // install 分两段（#554）：池里 verify+解包，循环里 commit 与 stop/start。
+        let command = match command {
+            control::Command::Install(install) => {
+                self.begin_install(install, call, id, incoming.reply);
+                return;
+            }
+            other => other,
+        };
         // 纯 I/O 命令整体搬进宿主阻塞池（#551）：日志 tail、配置读写、
         // verify/bundle/export 不需要 Supervisor/Engine，worker 跑完直接回包。
         let command = match blocking::Job::from_command(command, self.config.clone()) {
@@ -161,9 +185,14 @@ impl Daemon {
                     call,
                     id,
                 };
-                match self.blocking.submit(work) {
+                match self.blocking.submit(blocking::HostTask::Reply(work)) {
                     Ok(()) => {}
-                    Err((busy, work)) => {
+                    Err((busy, task)) => {
+                        // The only task submitted here is a Reply, so the pool
+                        // hands the same Work back and the reply is still ours.
+                        let blocking::HostTask::Reply(work) = task else {
+                            unreachable!("only Reply tasks are submitted here")
+                        };
                         let response = blocking::busy_response(busy, work.id);
                         work.reply
                             .send(rpc::to_line(&stamp_call(response, work.call)));
@@ -186,6 +215,183 @@ impl Daemon {
         }
         self.sync_catalog();
         log::note_slow(&format!("request {} call={}", method, call), started);
+    }
+
+    /// 池完成的结果回到循环，推进 pending 的下一段；超时的先回 timeout。
+    pub(super) fn drain_completions(&mut self, clock: &Clock) {
+        for (call, entry) in self.pending.expire(Instant::now()) {
+            let response = problem_response(
+                entry.id,
+                -32006,
+                Problem::Timeout.error("install timed out waiting for the host pool"),
+            );
+            entry.reply.send(rpc::to_line(&stamp_call(response, call)));
+            super::plugins::cleanup_temp_payload(
+                &self.config.paths,
+                std::path::Path::new(&entry.install.path),
+            );
+        }
+        while let Some(completion) = self.pending.try_completion() {
+            match completion {
+                pending::Completion::InstallVerified { call, outcome } => {
+                    self.advance_install_verified(call, outcome, clock);
+                }
+                pending::Completion::InstallCommitted { call, outcome } => {
+                    self.advance_install_committed(call, outcome, clock);
+                }
+            }
+        }
+    }
+
+    /// verify 完成：核心 id 检查、必要时停旧版本，然后把落盘交给池第二段。
+    fn advance_install_verified(
+        &mut self,
+        call: CallId,
+        outcome: Result<pending::VerifiedInstall, ProblemError>,
+        clock: &Clock,
+    ) {
+        let Some(mut entry) = self.pending.remove(call) else {
+            return;
+        };
+        let verified = match outcome {
+            Ok(verified) => verified,
+            Err(error) => {
+                let response = problem_response(entry.id, -32006, error);
+                entry.reply.send(rpc::to_line(&stamp_call(response, call)));
+                super::plugins::cleanup_temp_payload(
+                    &self.config.paths,
+                    std::path::Path::new(&entry.install.path),
+                );
+                return;
+            }
+        };
+        let id = verified.package.manifest.id().to_string();
+        let version = verified.package.manifest.version.clone();
+        let name = verified.package.manifest.name.clone();
+        let signature_verified = verified.signature_verified;
+        if let Err(error) = self.reject_core_service(&id, Some(&name)) {
+            let response = problem_response(entry.id, -32006, error);
+            entry.reply.send(rpc::to_line(&stamp_call(response, call)));
+            super::plugins::cleanup_temp_payload(
+                &self.config.paths,
+                std::path::Path::new(&entry.install.path),
+            );
+            return;
+        }
+        // The payload is already verified and in memory; the temp copy has
+        // served its purpose (#286/#432).
+        super::plugins::cleanup_temp_payload(
+            &self.config.paths,
+            std::path::Path::new(&entry.install.path),
+        );
+        let was_running = self.host.is_running(&id);
+        if was_running && entry.install.strategy == crate::manage::Strategy::Replace {
+            if let Err(error) = self.host.stop_service(&id, clock) {
+                let response = problem_response(entry.id, -32006, error);
+                entry.reply.send(rpc::to_line(&stamp_call(response, call)));
+                return;
+            }
+        }
+        let still_running = self.host.is_running(&id);
+        let task = blocking::HostTask::InstallCommit {
+            call,
+            config: self.config.clone(),
+            install: entry.install.clone(),
+            verified,
+            still_running,
+        };
+        match self.blocking.submit(task) {
+            Ok(()) => {
+                entry.commit = Some(pending::InstallCommit {
+                    version,
+                    was_running,
+                    still_running,
+                    signature_verified,
+                });
+                self.pending.insert(call, entry);
+            }
+            Err((busy, _)) => {
+                let response = blocking::busy_response(busy, entry.id);
+                entry.reply.send(rpc::to_line(&stamp_call(response, call)));
+            }
+        }
+    }
+
+    /// 落盘完成：起服务、回包。Service 已经在注册表里，错误只剩 start 本身。
+    fn advance_install_committed(
+        &mut self,
+        call: CallId,
+        outcome: Result<crate::kernel::registry::Service, ProblemError>,
+        clock: &Clock,
+    ) {
+        let Some(entry) = self.pending.remove(call) else {
+            return;
+        };
+        let response = match (outcome, entry.commit.as_ref()) {
+            (Ok(service), Some(commit)) => {
+                let id = service.id.as_str().to_string();
+                match self.finish_install(
+                    call,
+                    &id,
+                    &commit.version,
+                    commit.signature_verified,
+                    service,
+                    commit.still_running,
+                    commit.was_running,
+                    clock,
+                ) {
+                    Ok(status) => rpc::ok(entry.id, status_json(status)),
+                    Err(error) => problem_response(entry.id, -32006, error),
+                }
+            }
+            (Ok(_), None) => problem_response(
+                entry.id,
+                -32000,
+                Problem::Internal.error("install commit completed without its state"),
+            ),
+            (Err(error), _) => problem_response(entry.id, -32006, error),
+        };
+        super::plugins::cleanup_temp_payload(
+            &self.config.paths,
+            std::path::Path::new(&entry.install.path),
+        );
+        entry.reply.send(rpc::to_line(&stamp_call(response, call)));
+    }
+
+    /// install 的第一段：登记 pending，把 verify 交给宿主池。
+    fn begin_install(
+        &mut self,
+        install: control::Install,
+        call: CallId,
+        id: Option<Value>,
+        reply: channel::Reply,
+    ) {
+        let source = install.path.clone();
+        let task = blocking::HostTask::InstallVerify {
+            call,
+            config: self.config.clone(),
+            install: install.clone(),
+        };
+        match self.blocking.submit(task) {
+            Ok(()) => self.pending.insert(
+                call,
+                pending::PendingInstall {
+                    reply,
+                    id,
+                    install,
+                    deadline: Instant::now() + pending::INSTALL_DEADLINE,
+                    commit: None,
+                },
+            ),
+            Err((busy, _)) => {
+                let response = blocking::busy_response(busy, id);
+                reply.send(rpc::to_line(&stamp_call(response, call)));
+                super::plugins::cleanup_temp_payload(
+                    &self.config.paths,
+                    std::path::Path::new(&source),
+                );
+            }
+        }
     }
 
     pub(super) fn dispatch(

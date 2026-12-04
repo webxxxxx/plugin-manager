@@ -207,7 +207,7 @@ pub enum Command {
 }
 
 /// A parsed plugin.install / plugin.install_staged request.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Install {
     pub path: String,
     pub strategy: Strategy,

@@ -1280,3 +1280,60 @@ fn a_plugin_on_an_unavailable_root_is_a_conflict_not_a_missing_plugin() {
         "force must leave the volume alone"
     );
 }
+
+/// #554：install 的 verify + 解包在宿主池里跑，install 在途时管理面仍要快。
+/// 旧实现把整包校验/解包放在事件循环上，下面这段时间会被卡住。
+#[test]
+fn a_slow_install_does_not_stall_the_management_plane() {
+    let mut sandbox = Sandbox::new();
+    let key = SigningKey::from_bytes(&[61u8; 32]);
+    fs::write(
+        sandbox.trust.join("test.pub"),
+        pem_from_public(&key.verifying_key().to_bytes()),
+    )
+    .expect("trust key");
+
+    let (manifest, mut files) = plugin_parts("biginstall", "1.0.0", None, false);
+    files.push((
+        "payload/big.bin".to_string(),
+        vec![0x5a; 96 * 1024 * 1024],
+        0o644,
+    ));
+    let package = signed_package(&key, manifest, &files);
+    let package_path = sandbox.root.join("biginstall.spk");
+    fs::write(&package_path, package).expect("write package");
+    let package_text = package_path.to_string_lossy().into_owned();
+
+    sandbox.start_daemon();
+    let address = sandbox.wait_for_http();
+
+    let mut child =
+        sandbox.spawn_plugin(&["install", package_text.as_str(), "--strategy", "replace"]);
+    let mut worst = Duration::ZERO;
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    loop {
+        if let Some(status) = child.try_wait().expect("install wait") {
+            assert!(status.success(), "install failed: {status}");
+            break;
+        }
+        let started = std::time::Instant::now();
+        let listed = request(&address, "GET", "/api/v1/services", "", b"");
+        worst = worst.max(started.elapsed());
+        assert_eq!(listed.status, 200, "{}", listed.body);
+        assert!(
+            std::time::Instant::now() < deadline,
+            "install never finished; worst management wait {worst:?}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        worst < Duration::from_millis(300),
+        "a management request waited {worst:?} while install was in flight"
+    );
+    let listed = request(&address, "GET", "/api/v1/services", "", b"");
+    assert!(
+        listed.body.to_string().contains("biginstall"),
+        "the plugin must be installed: {}",
+        listed.body
+    );
+}
