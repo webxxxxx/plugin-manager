@@ -5595,6 +5595,13 @@ const FLOW_POLL_MS = 2000;
 const RUN_TAG = { queued:'warn', running:'on', succeeded:'on', partial:'warn', failed:'bad', cancelled:'off' };
 const STEP_DOT = { succeeded:'ok', failed:'bad', running:'warn', pending:'off', skipped:'off', cancelled:'off' };
 const STEP_TAG = { succeeded:'on', failed:'bad', running:'warn', pending:'off', skipped:'off', cancelled:'off' };
+// The record keeps the wire states in English; the console speaks Chinese.
+const RUN_STATE_TEXT = {
+  queued: '排队中', running: '运行中', succeeded: '成功', partial: '部分成功', failed: '失败', cancelled: '已取消'
+};
+const STEP_STATE_TEXT = {
+  succeeded: '成功', failed: '失败', running: '运行中', pending: '等待', skipped: '跳过', cancelled: '已取消'
+};
 
 function flowEl(tag, className, text) {
   const el = document.createElement(tag);
@@ -5675,7 +5682,7 @@ function runFailures(run) {
 
 function runStateTag(run) {
   const state = runDisplayState(run);
-  const tag = flowTag(state, RUN_TAG[state] || 'off');
+  const tag = flowTag(RUN_STATE_TEXT[state] || state, RUN_TAG[state] || 'off');
   if (state === 'partial') {
     const counts = runFailures(run);
     tag.title = '入口步骤成功，另有 ' + counts.failed + ' 个步骤失败、' + counts.skipped + ' 个跳过';
@@ -6403,14 +6410,14 @@ function stepRow(step) {
   const main = flowEl('div', 'step-main');
   const line = flowEl('div', 'step-line');
   line.appendChild(flowEl('strong', '', step.id));
-  line.appendChild(flowTag(step.state, STEP_TAG[step.state] || 'off'));
+  line.appendChild(flowTag(STEP_STATE_TEXT[step.state] || step.state, STEP_TAG[step.state] || 'off'));
   line.appendChild(flowEl('span', 'step-time', step.duration_ms === undefined || step.duration_ms === null ? '--' : step.duration_ms + 'ms'));
   main.appendChild(line);
   // The target sits on the meta line: beside the name it ellipsised to
   // `svc.versi…` inside the run dialog, and the target is the one thing a
   // reader needs whole.
   const meta = [step.target];
-  meta.push('attempts ' + (step.attempts || 0));
+  meta.push('尝试 ' + (step.attempts || 0) + ' 次');
   if (step.output_bytes !== undefined) meta.push('输出 ' + step.output_bytes + ' B');
   if (step.class) meta.push('类别 ' + step.class);
   if (step.skip_reason) meta.push('跳过：' + step.skip_reason);
@@ -6449,7 +6456,7 @@ function notificationRow(notification) {
   const kind = notification.state === 'succeeded' ? 'ok' : notification.state === 'failed' ? 'bad' : 'warn';
   const row = flowEl('div', 'notice-row ' + kind);
   row.appendChild(flowEl('strong', '', '通知 ' + (notification.target || '--')));
-  row.appendChild(flowTag(notification.state, kind));
+  row.appendChild(flowTag(RUN_STATE_TEXT[notification.state] || notification.state, kind));
   const bits = [];
   if (notification.attempts) bits.push(notification.attempts + ' 次');
   if (notification.class) bits.push(notification.class);

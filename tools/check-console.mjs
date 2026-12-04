@@ -2763,6 +2763,29 @@ const CHECKS = [
     },
   },
   {
+    id: "flow-state-labels-are-chinese",
+    run(page) {
+      const run = functionBody(page, "runStateTag");
+      if (!run.includes("RUN_STATE_TEXT[state]")) {
+        throw new Error("the run state tag prints the wire state instead of Chinese");
+      }
+      const step = functionBody(page, "stepRow");
+      for (const needle of ["STEP_STATE_TEXT[step.state]", "'尝试 '", " 次"]) {
+        if (!step.includes(needle)) throw new Error("the step row lost its Chinese state text: " + needle);
+      }
+      if (!functionBody(page, "notificationRow").includes("RUN_STATE_TEXT[notification.state]")) {
+        throw new Error("the notification prints the wire state instead of Chinese");
+      }
+      for (const label of ["排队中", "部分成功", "已取消", "跳过", "尝试 "]) {
+        if (!page.includes(label)) throw new Error("the console has no Chinese label " + label);
+      }
+      return "run, step and notification states read in Chinese";
+    },
+    mutate(page) {
+      return page.replace("RUN_STATE_TEXT[state]", "state");
+    },
+  },
+  {
     id: "run-dialog-scrolls-only-the-body",
     run(page) {
       const panel = cssRule(page, ".modal .panel.run-dialog");
