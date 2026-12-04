@@ -17,6 +17,8 @@ use crate::kernel::failure::{Failure, Rejection};
 
 #[cfg(feature = "orchestrate")]
 use super::builtin_file;
+#[cfg(feature = "orchestrate")]
+use super::builtin_script;
 
 /// 内置 adapter 的装配入口：\`tag=builtin\`。
 pub struct BuiltinLauncher;
@@ -32,6 +34,8 @@ impl Launcher for BuiltinLauncher {
 pub struct BuiltinWire {
     contract: Contract,
     roots: Vec<PathBuf>,
+    script_allow: Vec<PathBuf>,
+    script_root: Option<PathBuf>,
     running: Arc<AtomicBool>,
     forced_failure: Option<crate::kernel::failure::Class>,
 }
@@ -39,13 +43,20 @@ pub struct BuiltinWire {
 impl BuiltinWire {
     #[cfg(test)]
     pub fn new(contract: Contract) -> BuiltinWire {
-        BuiltinWire::with_roots(contract, Vec::new())
+        BuiltinWire::with_policy(contract, Vec::new(), Vec::new(), None)
     }
 
-    fn with_roots(contract: Contract, roots: Vec<PathBuf>) -> BuiltinWire {
+    fn with_policy(
+        contract: Contract,
+        roots: Vec<PathBuf>,
+        script_allow: Vec<PathBuf>,
+        script_root: Option<PathBuf>,
+    ) -> BuiltinWire {
         BuiltinWire {
             contract,
             roots,
+            script_allow,
+            script_root,
             running: Arc::new(AtomicBool::new(true)),
             forced_failure: None,
         }
@@ -66,7 +77,24 @@ impl BuiltinWire {
                     .collect()
             })
             .unwrap_or_default();
-        BuiltinWire::with_roots(contract.clone(), roots)
+        let script_allow = spec
+            .binding
+            .get("allow")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(PathBuf::from)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let script_root = spec
+            .binding
+            .get("root")
+            .and_then(Value::as_str)
+            .map(PathBuf::from);
+        BuiltinWire::with_policy(contract.clone(), roots, script_allow, script_root)
     }
 
     #[cfg(test)]
@@ -75,10 +103,27 @@ impl BuiltinWire {
         self
     }
 
-    fn value(&self, capability: &str, arguments: &Value) -> Result<Value, Failure> {
+    fn value(
+        &self,
+        capability: &str,
+        arguments: &Value,
+        timeout: std::time::Duration,
+        cancel: &crate::kernel::contract::CancelToken,
+    ) -> Result<Value, Failure> {
         #[cfg(feature = "orchestrate")]
         if self.contract.id.as_str() == "file" {
             return builtin_file::dispatch(&self.roots, capability, arguments);
+        }
+        #[cfg(feature = "orchestrate")]
+        if self.contract.id.as_str() == "script" {
+            return builtin_script::dispatch(
+                &self.script_allow,
+                self.script_root.as_deref(),
+                capability,
+                arguments,
+                timeout,
+                cancel,
+            );
         }
         match capability {
             "version" => Ok(json!({ "version": env!("CARGO_PKG_VERSION") })),
@@ -131,7 +176,12 @@ impl Wire for BuiltinWire {
             )));
             return Ok(());
         }
-        let value = self.value(invocation.capability.as_str(), &invocation.arguments);
+        let value = self.value(
+            invocation.capability.as_str(),
+            &invocation.arguments,
+            invocation.timeout,
+            &invocation.cancel,
+        );
         done(value.map(Reply::Value));
         Ok(())
     }

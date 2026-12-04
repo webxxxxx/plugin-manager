@@ -366,6 +366,9 @@ const SEAM_RULES = [
       "src/supervise/ops/slot/call_hook.rs",
       // reactor 的测试 fixture 自建管道。
       "src/wire/contract/reactor.rs",
+      // builtin script.run（#522）捕获任意程序的一次性 stdout/stderr；stdio seam
+      // 描述的是受监督服务通道，不覆盖这种一次性输出。
+      "src/supervise/ops/builtin_script.rs",
     ],
     hint: "调用方问 src/wire/contract/stdio 要管道（Plan::notify / exec / hook / stop_hook）；新调用方要么改走 seam，要么登记到 allow 并说明理由。",
   },

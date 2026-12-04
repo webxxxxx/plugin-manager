@@ -35,8 +35,12 @@ pub const COMPOSITE_TAG: &str = "composite";
 /// Whether `id` names something the daemon owns rather than a manageable
 /// service. Both reserved ids are rejected by plugin manifests and by
 /// `services.d` definitions.
+pub const RESERVED_BUILTIN_IDS: &[&str] = &["file", "script", "url"];
+
 pub fn is_reserved_id(id: &str) -> bool {
-    id == RESERVED_ID || id == RESERVED_DAEMON_ID
+    id == RESERVED_ID
+        || id == RESERVED_DAEMON_ID
+        || (cfg!(feature = "orchestrate") && RESERVED_BUILTIN_IDS.contains(&id))
 }
 
 /// The service/plugin id charset. The identity ends up in directory names,
@@ -380,6 +384,10 @@ impl Registry {
         registry
             .insert(Service::builtin_file(limits))
             .expect("the built-in file id is inserted exactly once");
+        #[cfg(feature = "orchestrate")]
+        registry
+            .insert(Service::builtin_script(limits))
+            .expect("the built-in script id is inserted exactly once");
         registry
     }
 
@@ -391,6 +399,17 @@ impl Registry {
         if let Some(service) = self.services.get_mut("file") {
             if let Some(spec) = service.impl_ref.as_mut() {
                 spec.binding = json!({ "roots": roots });
+            }
+        }
+        let allow = config
+            .settings
+            .flow_script_allow
+            .clone()
+            .unwrap_or_default();
+        let root = config.paths.data_dir.join("flow-scripts");
+        if let Some(service) = self.services.get_mut("script") {
+            if let Some(spec) = service.impl_ref.as_mut() {
+                spec.binding = json!({ "allow": allow, "root": root });
             }
         }
     }

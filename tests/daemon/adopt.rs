@@ -115,7 +115,7 @@ fn a_runtime_record_for_a_deleted_definition_is_dropped_on_start() {
 fn abrupt_svcd_exit_reaps_children_and_restart_starts_one_instance() {
     let mut sandbox = Sandbox::new();
     sandbox.write_core_json("core");
-    sandbox.write_stop_script("script");
+    sandbox.write_stop_script("worker");
     let package = sandbox.write_plugin_package("plug");
     sandbox.start_daemon();
     sandbox.install_plugin("plug", &package);
@@ -128,7 +128,7 @@ fn abrupt_svcd_exit_reaps_children_and_restart_starts_one_instance() {
     );
 
     let core = ProcessInstance::capture(sandbox.running_pid("core"));
-    let script = ProcessInstance::capture(sandbox.running_pid("script"));
+    let script = ProcessInstance::capture(sandbox.running_pid("worker"));
     let plugin = ProcessInstance::capture(sandbox.running_pid("plug"));
 
     sandbox.force_kill_daemon();
@@ -140,7 +140,7 @@ fn abrupt_svcd_exit_reaps_children_and_restart_starts_one_instance() {
     );
 
     sandbox.start_daemon();
-    for (id, old) in [("core", core), ("script", script), ("plug", plugin)] {
+    for (id, old) in [("core", core), ("worker", script), ("plug", plugin)] {
         let status = sandbox.wait_for_restart(id, old, Duration::from_secs(15));
         let current =
             ProcessInstance::capture(status["summary"]["pid"].as_u64().unwrap_or(0) as u32);
@@ -164,7 +164,7 @@ fn abrupt_svcd_exit_reaps_children_and_restart_starts_one_instance() {
     }
 
     sandbox.stop_service("core");
-    sandbox.stop_service("script");
+    sandbox.stop_service("worker");
     sandbox.stop_service("plug");
 }
 
@@ -174,9 +174,9 @@ fn abrupt_svcd_exit_reaps_children_and_restart_starts_one_instance() {
 #[test]
 fn a_restarted_daemon_adopts_an_exec_ready_service() {
     let mut sandbox = Sandbox::new();
-    sandbox.write_stop_script("script");
+    sandbox.write_stop_script("worker");
     sandbox.start_daemon_ready();
-    let adopted = ProcessInstance::capture(sandbox.running_pid("script"));
+    let adopted = ProcessInstance::capture(sandbox.running_pid("worker"));
 
     sandbox.force_kill_daemon();
     wait_until(
@@ -186,7 +186,7 @@ fn a_restarted_daemon_adopts_an_exec_ready_service() {
     );
 
     sandbox.start_daemon_ready();
-    let status = sandbox.wait_for_state("script", "running", Duration::from_secs(15));
+    let status = sandbox.wait_for_state("worker", "running", Duration::from_secs(15));
     assert_eq!(
         status["summary"]["pid"].as_u64(),
         Some(adopted.pid as u64),
@@ -195,7 +195,7 @@ fn a_restarted_daemon_adopts_an_exec_ready_service() {
         status
     );
     assert_eq!(status["details"]["failures"], 0, "{status}");
-    sandbox.stop_service("script");
+    sandbox.stop_service("worker");
 }
 
 /// A record from another boot must never be adopted: pid numbers restart and a
@@ -204,16 +204,16 @@ fn a_restarted_daemon_adopts_an_exec_ready_service() {
 #[test]
 fn a_runtime_record_from_another_boot_is_ignored() {
     let mut sandbox = Sandbox::new();
-    sandbox.write_stop_script("script");
+    sandbox.write_stop_script("worker");
     sandbox.start_daemon_ready();
-    let stale = ProcessInstance::capture(sandbox.running_pid("script"));
+    let stale = ProcessInstance::capture(sandbox.running_pid("worker"));
     sandbox.shutdown();
 
     // Leave a record as if the previous daemon had written it before a reboot.
     let run_dir = sandbox.data.join("run");
     fs::create_dir_all(&run_dir).expect("run dir");
     fs::write(
-        run_dir.join("script.json"),
+        run_dir.join("worker.json"),
         serde_json::to_vec(&json!({
             "boot": "an-older-boot",
             "state": "running",
@@ -224,12 +224,12 @@ fn a_runtime_record_from_another_boot_is_ignored() {
     .expect("rewrite record");
 
     sandbox.start_daemon_ready();
-    let status = sandbox.wait_for_state("script", "running", Duration::from_secs(15));
+    let status = sandbox.wait_for_state("worker", "running", Duration::from_secs(15));
     let current = ProcessInstance::capture(status["summary"]["pid"].as_u64().expect("pid") as u32);
     assert!(
         stale.is_replaced_by(current),
         "a record from another boot must not be adopted: {}",
         status
     );
-    sandbox.stop_service("script");
+    sandbox.stop_service("worker");
 }

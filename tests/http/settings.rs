@@ -100,8 +100,8 @@ fn settings_get_reports_values_sources_and_metadata() {
     // Live keys; `config_doc`'s own guard keeps the table honest, this pins
     // that the route projects all of them (59 through `close_action`, 66 after
     // the seven flow executor keys in #498, 69 after the three checkpoint keys in #518,
-    // 70 after flow_file_roots in #519).
-    assert_eq!(keys.len(), 70, "the screen shows every documented key");
+    // 70 after flow_file_roots in #519, 71 after flow_script_allow in #522).
+    assert_eq!(keys.len(), 71, "the screen shows every documented key");
     let by_key = |key: &str| {
         keys.iter()
             .find(|entry| entry["key"] == key)

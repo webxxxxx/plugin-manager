@@ -340,6 +340,7 @@ fn phase_end_to_end_install_start_mcp_config_logs_and_uninstall() {
             "file.list",
             "file.read",
             "file.write",
+            "script.run",
             "svc.health",
             "svc.version",
         ]
@@ -357,6 +358,7 @@ fn phase_end_to_end_install_start_mcp_config_logs_and_uninstall() {
             "file.list",
             "file.read",
             "file.write",
+            "script.run",
             "svc.health",
             "svc.version",
         ]
@@ -381,6 +383,7 @@ fn phase_end_to_end_install_start_mcp_config_logs_and_uninstall() {
             "file.list",
             "file.read",
             "file.write",
+            "script.run",
             "svc.health",
             "svc.version",
         ]
@@ -397,6 +400,7 @@ fn phase_end_to_end_install_start_mcp_config_logs_and_uninstall() {
             "file.list",
             "file.read",
             "file.write",
+            "script.run",
             "svc.health",
             "svc.version",
         ]
