@@ -494,6 +494,7 @@ impl ActiveRun {
             let now = Now {
                 mono_ms: now_ms,
                 epoch_secs: now_epoch_ms / 1000,
+                epoch_frac_ms: (now_epoch_ms % 1000) as u16,
             };
             self.fail_step(&id, failure, now, clock, env);
         }

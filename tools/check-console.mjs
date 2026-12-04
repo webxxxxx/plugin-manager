@@ -2369,6 +2369,34 @@ const CHECKS = [
     },
   },
   {
+    id: "unchanged-snapshots-do-not-rebuild-the-list",
+    run(page) {
+      for (const [name, key] of [
+        ["applyServicesSnapshot", "SERVICES_SNAPSHOT"],
+        ["applyFlowsSnapshot", "FLOWS_SNAPSHOT"],
+      ]) {
+        const body = functionBody(page, name);
+        if (!body.includes("JSON.stringify")) {
+          throw new Error(name + " compares nothing, so a repeated snapshot still rebuilds the table");
+        }
+        const guard = body.indexOf("if (key === " + key + ") return;");
+        if (guard < 0) {
+          throw new Error(name + " does not return on an unchanged payload");
+        }
+        if (body.indexOf(key + " = key;") < guard) {
+          throw new Error(name + " records the key before it compares it");
+        }
+      }
+      return "a snapshot that repeats the last payload does not rebuild either list";
+    },
+    mutate(page) {
+      return page.replace(
+        "if (key === SERVICES_SNAPSHOT) return;",
+        "if (false) return;",
+      );
+    },
+  },
+  {
     id: "detail-close-actually-removes-the-dialog",
     run(page) {
       const close = functionBody(page, "closeDetail");

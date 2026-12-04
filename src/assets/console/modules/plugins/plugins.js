@@ -26,8 +26,14 @@ function load() {
 }
 
 // #558：事件流推来安装列表；保留当前筛选/视图，只更新数据源。
+// #561：快照可能因为别的字段（例如 runs）变化而重发；内容没变就不要整表
+// 重建——mousedown 与 mouseup 之间换掉按钮会把 click 吞掉。
 function applyServicesSnapshot(services) {
-  const plugins = (services || []).filter(function (service) {
+  const payload = services || [];
+  const key = JSON.stringify(payload);
+  if (key === SERVICES_SNAPSHOT) return;
+  SERVICES_SNAPSHOT = key;
+  const plugins = payload.filter(function (service) {
     return service.kind === 'plugin';
   });
   LAST_PLUGINS = plugins;
@@ -48,6 +54,8 @@ function renderSummary(plugins) {
 // The last list stays around so a phone turning across the breakpoint can be
 // re-rendered into the other action layout without another request.
 let LAST_PLUGINS = null;
+// 上一份 services 快照的 key；相同的快照不重渲染（#561）。
+let SERVICES_SNAPSHOT = null;
 let VIEW = 'installed';
 let QUERY = '';
 let UPDATE_ONLY = false;
