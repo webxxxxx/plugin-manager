@@ -28,8 +28,6 @@ pub enum Code {
     Join,
     /// Bad or missing entrance capability fields.
     Capability,
-    /// A field reserved for a later ticket was set.
-    Reserved,
     /// A static bound was exceeded.
     Limit,
     /// Expression operator, arity, or a known literal with the wrong type.
@@ -55,7 +53,6 @@ impl Code {
             Code::Map => "flow.map",
             Code::Join => "flow.join",
             Code::Capability => "flow.capability",
-            Code::Reserved => "flow.reserved",
             Code::Limit => "flow.limit",
             Code::Expr => "flow.expr",
             Code::Loop => "flow.loop",
