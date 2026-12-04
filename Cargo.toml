@@ -19,8 +19,9 @@ http = []
 # Flow orchestration (#497): parse and validate `flow` services, and (from #498
 # on) schedule them. It deliberately does not depend on `http`: an embedded
 # supervisor can serve flows through the control channel without the web face,
-# and the lean build leaves the whole domain out.
-orchestrate = []
+# and the lean build leaves the whole domain out. url is the first
+# third-party dependency of this feature: ureq 2 with rustls + webpki-roots.
+orchestrate = ["dep:ureq", "dep:url"]
 # `svc ui`: the desktop WebView shell, tray icon and desktop shortcuts. It is
 # deliberately not in `default`: only desktop packages opt in, so an embedded
 # build never resolves wry/tao/tray-icon. `gui` implies `http` because the
@@ -28,6 +29,8 @@ orchestrate = []
 gui = ["http", "dep:wry", "dep:tao", "dep:tray-icon", "dep:dirs", "dep:mslnk", "dep:png", "dep:ico", "dep:resvg", "dep:gtk"]
 
 [dependencies]
+ureq = { version = "2", optional = true }
+url = { version = "2", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 ed25519-dalek = "2"

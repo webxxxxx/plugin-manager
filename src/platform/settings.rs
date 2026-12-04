@@ -77,8 +77,8 @@ pub struct Settings {
     pub flow_checkpoint_keep_days: Option<u32>,
     pub flow_file_roots: Option<Vec<PathBuf>>,
     pub flow_script_allow: Option<Vec<PathBuf>>,
-    /// Per-service log directory. Empty/absent uses the platform or
-    /// `install_dir/logs` default.
+    pub flow_url_allow: Option<Vec<String>>,
+    /// Per-service log directory; empty uses the platform default.
     pub logs_dir: Option<PathBuf>,
     /// Optional read-only static site root. When set, the daemon serves files
     /// under this directory at `/static/`. Relative values resolve against the

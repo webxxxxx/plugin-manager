@@ -721,6 +721,9 @@ mod tests {
             &crate::platform::limits::test_default(),
         );
         assert_eq!(category(&service), "file");
+        let url =
+            crate::kernel::registry::Service::builtin_url(&crate::platform::limits::test_default());
+        assert_eq!(category(&url), "url");
     }
 
     #[test]

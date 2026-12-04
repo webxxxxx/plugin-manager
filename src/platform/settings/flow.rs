@@ -86,6 +86,7 @@ pub(super) fn is_key(key: &str) -> bool {
             | "flow_checkpoint_keep_days"
             | "flow_file_roots"
             | "flow_script_allow"
+            | "flow_url_allow"
     )
 }
 
@@ -142,6 +143,9 @@ pub(super) fn parse(
         "flow_script_allow" => {
             parse_paths(key, value, index).map(|allow| settings.flow_script_allow = Some(allow))
         }
+        "flow_url_allow" => {
+            parse_hosts(key, value, index).map(|allow| settings.flow_url_allow = Some(allow))
+        }
         _ => return None,
     };
     Some(result)
@@ -166,4 +170,37 @@ fn parse_paths(key: &str, value: &str, index: usize) -> Result<Vec<PathBuf>, Str
         roots.push(root);
     }
     Ok(roots)
+}
+
+/// Hosts (optionally host:port) the builtin url capability may reach.
+fn parse_hosts(key: &str, value: &str, index: usize) -> Result<Vec<String>, String> {
+    let mut hosts = Vec::new();
+    for part in value.split([',', ';']) {
+        let part = part.trim().to_ascii_lowercase();
+        if part.is_empty() {
+            continue;
+        }
+        if part.contains('/')
+            || part.contains('@')
+            || part.contains(' ')
+            || part.contains("://")
+            || part.starts_with(':')
+            || part.ends_with(':')
+        {
+            return Err(format!(
+                "line {}: {key} entries must be host[:port], got {part}",
+                index + 1
+            ));
+        }
+        if let Some((host, port)) = part.rsplit_once(':') {
+            if host.is_empty() || port.parse::<u16>().is_err() {
+                return Err(format!(
+                    "line {}: {key} port must be 1..65535, got {part}",
+                    index + 1
+                ));
+            }
+        }
+        hosts.push(part);
+    }
+    Ok(hosts)
 }

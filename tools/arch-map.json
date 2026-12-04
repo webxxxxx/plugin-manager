@@ -684,6 +684,7 @@
     "src/supervise/ops/builtin_adapter.rs": "builtin_adapter",
     "src/supervise/ops/builtin_file.rs": "builtin_adapter",
     "src/supervise/ops/builtin_script.rs": "builtin_adapter",
+    "src/supervise/ops/builtin_url.rs": "builtin_adapter",
     "src/supervise/ops/factory.rs": "supervise",
     "src/supervise/ops/flow.rs": "supervise",
     "src/supervise/ops/flow_admin.rs": "supervise",
