@@ -8,6 +8,8 @@ use std::sync::Arc;
 use std::sync::Mutex;
 
 #[cfg(feature = "http")]
+use crate::face::console_events::ConsoleHub;
+#[cfg(feature = "http")]
 use crate::face::fallback::respond;
 #[cfg(feature = "http")]
 use crate::face::prebody::PreBodyFaces;
@@ -46,6 +48,7 @@ pub(super) fn spawn_http(
     raw_hub: Arc<crate::wire::contract::rawhub::RawHub>,
     control: crate::wire::control::channel::ControlBinding,
     bus: Arc<EventBus>,
+    console: Arc<ConsoleHub>,
     budget: crate::server::http::budget::StreamBudget,
 ) -> std::io::Result<Arc<Api>> {
     let configured = config.settings.bind;
@@ -103,8 +106,11 @@ pub(super) fn spawn_http(
 
     let lan = Arc::new(Mutex::new(state));
     let fallback_config = config.clone();
-    let face: Arc<dyn crate::server::http::Face> =
-        Arc::new(crate::face::api::ApiFace::new(config.clone(), lan.clone()));
+    let face: Arc<dyn crate::server::http::Face> = Arc::new(crate::face::api::ApiFace::new(
+        config.clone(),
+        lan.clone(),
+        console.clone(),
+    ));
     let routes: Arc<dyn crate::server::http::hooks::PreBodyRoutes> = Arc::new(PreBodyFaces {
         config: config.clone(),
         bus: bus.clone(),
@@ -150,7 +156,10 @@ pub(super) fn spawn_http(
         fallback,
         control,
         budget,
-        install_bus_wake: Some(Arc::new(move |wake| bus.set_wake(wake))),
+        install_bus_wake: Some(Arc::new(move |wake| {
+            bus.set_wake(wake.clone());
+            console.set_wake(wake);
+        })),
         governor,
     })?;
     Ok(Arc::new(Api { lan, driver }))

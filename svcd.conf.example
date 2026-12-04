@@ -309,8 +309,10 @@ bind = 127.0.0.1:8787
 #
 # max_streams caps long-lived and transfer streams: SSE, WebSocket, raw
 # WebSocket, MCP SSE, blob/file upload and download, export, import and install.
-# One-shot static assets served for a plugin UI page are exempt, so a page with
-# more assets than max_streams still loads. stream_buffer_bytes bounds one
+# The console event bus (`GET /api/v1/events`) is not charged here: it has its
+# own counter bounded by max_subscriptions. One-shot static assets served for a
+# plugin UI page are exempt, so a page with more assets than max_streams still
+# loads. stream_buffer_bytes bounds one
 # handler's output buffer; a slow reader stops input at that high-water mark
 # instead of growing memory.
 #
@@ -381,6 +383,8 @@ bind = 127.0.0.1:8787
 # max_connections_per_ip = 32
 # max_subscriptions = 16
 # max_subscribers_per_plugin = 16
+# max_subscriptions also bounds the console event bus (`GET /api/v1/events`);
+# those connections do not consume max_streams.
 # http_idle_timeout_secs = 60
 # max_package_bytes = 67108864
 # transfer_timeout_secs = 120

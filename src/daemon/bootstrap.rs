@@ -215,6 +215,7 @@ pub fn run(conf: Option<PathBuf>) -> i32 {
     // The driver picks itself inside `server::http::entry`; the composition
     // root only hands over the control plumbing it owns.
     let bus = Arc::new(EventBus::new());
+    let console = Arc::new(crate::face::console_events::ConsoleHub::new());
     #[cfg(feature = "http")]
     let stream_budget = crate::server::http::budget::StreamBudget::new();
     #[cfg(feature = "http")]
@@ -223,6 +224,7 @@ pub fn run(conf: Option<PathBuf>) -> i32 {
         raw_hub.clone(),
         control,
         bus.clone(),
+        console.clone(),
         stream_budget,
     ) {
         Ok(api) => Some(api),
@@ -267,6 +269,7 @@ pub fn run(conf: Option<PathBuf>) -> i32 {
         raw_hub.clone(),
         config.clone(),
         bus,
+        console,
         clock.epoch_ms(),
     );
     daemon.host.set_raw_hub(raw_hub.clone());

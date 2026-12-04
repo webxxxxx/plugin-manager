@@ -60,7 +60,11 @@ impl StreamDriver {
         max_streams: usize,
         limits: std::sync::Arc<crate::platform::limits::Limits>,
     ) -> StreamAdmission {
-        match budget.acquire(handler.stream_class(), max_streams) {
+        match budget.acquire(
+            handler.stream_class(),
+            max_streams,
+            limits.max_subscriptions,
+        ) {
             Ok(permit) => StreamAdmission::Admitted(StreamDriver::new(handler, permit, limits)),
             Err(Busy) => StreamAdmission::Busy,
         }

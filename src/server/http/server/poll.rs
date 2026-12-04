@@ -135,10 +135,11 @@ impl ConnectionOps for Server {
                     // Reserve the long-lived slot before starting the plugin
                     // call: a full budget must refuse the request without a
                     // side effect on the service.
-                    let Ok(Some(permit)) = self
-                        .budget
-                        .acquire(StreamClass::LongLived, self.config.limits.max_streams)
-                    else {
+                    let Ok(Some(permit)) = self.budget.acquire(
+                        StreamClass::LongLived,
+                        self.config.limits.max_streams,
+                        self.config.limits.max_subscriptions,
+                    ) else {
                         write_response(
                             connection,
                             crate::server::http::stream_busy_response(),

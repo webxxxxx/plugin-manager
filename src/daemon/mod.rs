@@ -7,6 +7,7 @@ use serde_json::Value;
 
 #[cfg(not(feature = "http"))]
 type Api = ();
+use crate::face::console_events::ConsoleHub;
 use crate::face::uichannel::EventBus;
 use crate::kernel::call::CallId;
 use crate::kernel::registry::Registry;
@@ -28,6 +29,8 @@ pub use shutdown::{shutdown, shutdown_quiet};
 mod assembly;
 mod blocking;
 mod bootstrap;
+#[cfg(feature = "http")]
+mod console_events;
 mod driver;
 #[cfg(feature = "flow")]
 mod flow;
@@ -93,6 +96,9 @@ struct Daemon {
     /// surface publishes to it (#326).
     #[cfg(feature = "http")]
     pub(crate) bus: Arc<EventBus>,
+    /// 控制台的 host → client 快照总线（#557）。事件循环发布，SSE 面订阅。
+    #[cfg_attr(not(feature = "http"), allow(dead_code))]
+    pub(crate) console: Arc<ConsoleHub>,
     /// The flow executor (#498): queue, per-flow caps, run records.
     #[cfg(feature = "flow")]
     pub(crate) engine: crate::orchestrate::ops::engine::Engine,
@@ -100,6 +106,9 @@ struct Daemon {
     pub(crate) blocking: blocking::BoundedPool<blocking::Work>,
     /// 事件循环心跳与卡顿看门狗（#551）。
     pub(crate) watchdog: watchdog::Watchdog,
+    /// 下一次允许发布控制台快照的 monotonic 毫秒；合并写入、不逐循环重建。
+    #[cfg_attr(not(feature = "http"), allow(dead_code))]
+    pub(crate) next_console_at: u64,
 }
 
 impl Daemon {
@@ -131,6 +140,7 @@ impl Daemon {
             crate::wire::contract::rawhub::RawHub::new(config.limits.clone()),
             config,
             Arc::new(EventBus::new()),
+            Arc::new(ConsoleHub::new()),
             boot_ms,
         )
     }
@@ -142,6 +152,7 @@ impl Daemon {
         raw_hub: Arc<crate::wire::contract::rawhub::RawHub>,
         config: Arc<Config>,
         bus: Arc<EventBus>,
+        console: Arc<ConsoleHub>,
         boot_ms: u64,
     ) -> Self {
         #[cfg(not(feature = "flow"))]
@@ -184,10 +195,12 @@ impl Daemon {
             catalog: crate::face::catalog::Catalog::new(),
             #[cfg(feature = "http")]
             bus,
+            console,
             #[cfg(feature = "flow")]
             engine,
             blocking,
             watchdog,
+            next_console_at: 0,
         }
     }
 

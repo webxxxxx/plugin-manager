@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
 
+use crate::face::console_events::{ConsoleHub, ConsoleSse};
 use crate::face::install_job;
 use crate::kernel::schema::{MAX_PROTOCOL, MAX_SCHEMA};
 use crate::manage as plugin;
@@ -199,14 +200,18 @@ pub struct ApiFace {
     config: Arc<Config>,
     lan: Arc<Mutex<Lan>>,
     jobs: Arc<install_job::Jobs>,
+    /// The console's host → client snapshot bus. The daemon publishes; the
+    /// `/api/v1/events` handler subscribes.
+    console: Arc<ConsoleHub>,
 }
 
 impl ApiFace {
-    pub fn new(config: Arc<Config>, lan: Arc<Mutex<Lan>>) -> ApiFace {
+    pub fn new(config: Arc<Config>, lan: Arc<Mutex<Lan>>, console: Arc<ConsoleHub>) -> ApiFace {
         ApiFace {
             config,
             lan,
             jobs: Arc::new(install_job::Jobs::new()),
+            console,
         }
     }
 
@@ -640,6 +645,11 @@ impl Face for ApiFace {
                     &request,
                     target,
                     self.config.paths.clone(),
+                ))));
+            }
+            Endpoint::ConsoleEvents => {
+                done.complete(Exchange::Stream(Box::new(ConsoleSse::new(
+                    self.console.subscribe(),
                 ))));
             }
             Endpoint::Login => {

@@ -1029,3 +1029,79 @@ fn a_parallel_failed_branch_is_effect_gated_by_the_resume() {
     );
     assert_eq!(resumed.status, 200, "{}", resumed.body);
 }
+
+/// 读 SSE 事件直到缓冲区里出现 `needle`。chunked 头和 JSON 可能被拆开读，
+/// 所以在累计的原始字节上查找；超时直接失败。
+fn read_event(stream: &mut TcpStream, needle: &str) -> String {
+    let mut bytes = Vec::new();
+    let mut buf = [0u8; 8192];
+    for _ in 0..64 {
+        match stream.read(&mut buf) {
+            Ok(0) => panic!("event stream closed before {needle}"),
+            Ok(n) => {
+                bytes.extend_from_slice(&buf[..n]);
+                let text = String::from_utf8_lossy(&bytes).into_owned();
+                if text.contains(needle) && text.contains("\n\n") {
+                    return text;
+                }
+            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) =>
+            {
+                panic!(
+                    "no event containing {needle}: {}",
+                    String::from_utf8_lossy(&bytes)
+                );
+            }
+            Err(error) => panic!("read event: {error}"),
+        }
+    }
+    panic!("no event containing {needle}");
+}
+
+/// #557：全局事件流先推一份快照，状态变化后再推新版本。
+#[test]
+fn the_console_event_stream_pushes_a_snapshot_and_an_update() {
+    let mut sandbox = Sandbox::new();
+    write_flow(&sandbox, "digest", "汇总一周", Some(digest_entry()));
+    sandbox.start_daemon();
+    let address = sandbox.wait_for_http();
+    wait_for_state(&sandbox, &address, "digest", "running");
+
+    let mut events = TcpStream::connect(&address).expect("connect events");
+    events
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("timeout");
+    events
+        .write_all(
+            b"GET /api/v1/events HTTP/1.1\r\nHost: localhost\r\nAccept: text/event-stream\r\n\r\n",
+        )
+        .expect("write head");
+    let (status, headers) = read_response_head(&mut events);
+    assert_eq!(status, 200);
+    assert!(
+        headers.iter().any(|(name, value)| {
+            name.eq_ignore_ascii_case("content-type") && value == "text/event-stream"
+        }),
+        "{headers:?}"
+    );
+    let first = read_event(&mut events, "event: snapshot");
+    assert!(first.contains("\"services\""), "{first}");
+    assert!(first.contains("\"flows\""), "{first}");
+    assert!(first.contains("digest"), "{first}");
+
+    let queued = request(
+        &address,
+        "POST",
+        "/api/v1/flows/digest/trigger",
+        "application/json",
+        br#"{}"#,
+    );
+    assert_eq!(queued.status, 200, "{}", queued.body);
+    let run = queued.body["run_id"].as_str().expect("run id").to_string();
+    let update = read_event(&mut events, &format!("\"{run}\""));
+    assert!(update.contains("\"runs\""), "{update}");
+}
