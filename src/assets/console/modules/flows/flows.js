@@ -15,6 +15,7 @@ let FLOW_QUERY = '';
 let RUN_DIALOG = null;
 let RUN_TIMER = null;
 let RUN_HISTORY = null;
+let HISTORY_RUNS = null;
 const RUN_TAG = { queued:'warn', running:'on', succeeded:'on', partial:'warn', failed:'bad', cancelled:'off' };
 const STEP_DOT = { succeeded:'ok', failed:'bad', running:'warn', pending:'off', skipped:'off', cancelled:'off', interrupted:'warn' };
 const STEP_TAG = { succeeded:'on', failed:'bad', running:'warn', pending:'off', skipped:'off', cancelled:'off', interrupted:'warn' };
@@ -73,6 +74,12 @@ function flowById(id) {
 
 function runsForFlow(id) {
   return (FLOW_RUNS || []).filter(function (run) { return run.flow === id; })
+    .sort(function (left, right) { return String(right.queued_at).localeCompare(String(left.queued_at)); });
+}
+
+// 事件流里的 runs 只含每流最新 + 活跃；历史弹框自己拉全量，不能互相覆盖。
+function historyRunsForFlow(id) {
+  return (HISTORY_RUNS || FLOW_RUNS || []).filter(function (run) { return run.flow === id; })
     .sort(function (left, right) { return String(right.queued_at).localeCompare(String(left.queued_at)); });
 }
 
@@ -211,7 +218,14 @@ function applyFlowsSnapshot(flows, runs) {
   FLOW_LOADED = true;
   FLOW_ERROR = null;
   if (PAGE === 'flows') renderFlows();
-  if (RUN_HISTORY) renderRunHistory();
+  if (RUN_HISTORY) {
+    // 快照只带每流最新 + 活跃；已经拉到的历史不能被它缩掉，按 id 合并。
+    const byId = {};
+    (HISTORY_RUNS || []).forEach(function (run) { byId[run.id] = run; });
+    (runs || []).forEach(function (run) { byId[run.id] = run; });
+    HISTORY_RUNS = Object.keys(byId).map(function (id) { return byId[id]; });
+    renderRunHistory();
+  }
 }
 
 function renderFlows() {
@@ -789,7 +803,10 @@ function openRunHistory(flowId) {
     hint: '按时间倒序；删除只移除记录，运行中的记录不能删。',
     width: 'min(780px, 94vw)',
     onClose: function () {
-      if (RUN_HISTORY && RUN_HISTORY.dialog === handle) RUN_HISTORY = null;
+      if (RUN_HISTORY && RUN_HISTORY.dialog === handle) {
+        RUN_HISTORY = null;
+        HISTORY_RUNS = null;
+      }
     }
   });
   const box = flowEl('div', 'run-history');
@@ -801,7 +818,7 @@ function openRunHistory(flowId) {
   renderRunHistory();
   api('/api/v1/runs').then(function (data) {
     if (!RUN_HISTORY || RUN_HISTORY.dialog !== handle) return;
-    FLOW_RUNS = data.runs || FLOW_RUNS;
+    HISTORY_RUNS = data.runs || [];
     renderRunHistory();
   }).catch(function (error) {
     if (String(error.message) !== '需要登录') toast('运行记录加载失败：' + error.message, 'err');
@@ -811,7 +828,7 @@ function openRunHistory(flowId) {
 function renderRunHistory() {
   if (!RUN_HISTORY) return;
   const state = RUN_HISTORY;
-  const runs = runsForFlow(state.flow);
+  const runs = historyRunsForFlow(state.flow);
   const finished = runs.filter(function (run) { return run.state !== 'queued' && run.state !== 'running'; }).length;
   state.clear.disabled = finished === 0;
   state.clear.title = finished ? '清空已结束的运行记录' : '没有可清空的运行记录';
@@ -865,6 +882,7 @@ function deleteRun(flowId, run) {
     lock(true);
     return api('/api/v1/runs/' + encodeURIComponent(run.id), { method: 'DELETE' }).then(function () {
       FLOW_RUNS = (FLOW_RUNS || []).filter(function (item) { return item.id !== run.id; });
+      HISTORY_RUNS = (HISTORY_RUNS || []).filter(function (item) { return item.id !== run.id; });
       toast('已删除运行记录 ' + run.id, 'ok');
       renderRunHistory();
       refreshFlows();
@@ -878,7 +896,7 @@ function deleteRun(flowId, run) {
 
 function clearRuns(flowId) {
   if (BUSY) return;
-  const runs = runsForFlow(flowId);
+  const runs = historyRunsForFlow(flowId);
   const finished = runs.filter(function (run) { return run.state !== 'queued' && run.state !== 'running'; }).length;
   if (!finished) {
     toast('没有可清空的运行记录', 'info');
@@ -898,6 +916,7 @@ function clearRuns(flowId) {
       })
       .then(function (data) {
         FLOW_RUNS = data.runs || [];
+        HISTORY_RUNS = data.runs || [];
         renderRunHistory();
         refreshFlows();
       })

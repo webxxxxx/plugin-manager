@@ -116,7 +116,14 @@ impl ConsoleHub {
     }
 
     fn unsubscribe(&self) {
-        self.subscribers.fetch_sub(1, Ordering::AcqRel);
+        if self.subscribers.fetch_sub(1, Ordering::AcqRel) == 1 {
+            // 最后一个订阅者离开后不再保留快照；新订阅者会唤醒 daemon 在合并
+            // 窗口内重建。锁内复查一次，避免把刚加入的订阅者的快照清掉。
+            let mut latest = self.latest.lock().expect("console snapshot");
+            if self.subscribers.load(Ordering::Acquire) == 0 {
+                *latest = None;
+            }
+        }
     }
 
     fn wake(&self) {
@@ -329,6 +336,30 @@ mod tests {
         );
         drop(subscription);
         assert!(!hub.has_subscribers());
+    }
+
+    #[test]
+    fn the_last_subscriber_drops_the_snapshot() {
+        let hub = Arc::new(ConsoleHub::new());
+        hub.publish(json!({"services": []}));
+        assert!(hub.snapshot().is_some());
+        let first = hub.subscribe();
+        let second = hub.subscribe();
+        drop(first);
+        assert!(
+            hub.snapshot().is_some(),
+            "another subscriber still holds the snapshot"
+        );
+        drop(second);
+        assert!(hub.snapshot().is_none(), "the last subscriber clears it");
+
+        let mut fresh = hub.subscribe();
+        assert!(
+            fresh.poll().is_none(),
+            "the new subscriber waits for a rebuild"
+        );
+        hub.publish(json!({"services": [{"id": "a"}]}));
+        assert!(fresh.poll().is_some());
     }
 
     #[test]
