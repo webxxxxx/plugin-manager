@@ -2,10 +2,10 @@
 //!
 //! 重命令不再在事件循环里一次做完：循环登记一条 pending，把可以离开状态的
 //! 阶段交给宿主阻塞池，池用 `Completion` 回到循环，再由 `tick` 推进下一段。
-//! 循环全程不 sleep；每段完成后都由同一条 `drain_completions` 推进。
+//! 生命周期类命令没有池阶段，只由 `advance` 在每次循环里检查状态机。
 //!
-//! 加一个新命令：在 [`Completion`] 加一个阶段、在 [`PendingCommands`] 里放它的
-//! 状态、在 `Daemon::drain_completions` 里写该阶段的下一条边。
+//! 加一个新命令：在 [`Command`] 加一个变体、在 [`PendingCommands`] 里放它的
+//! 状态、在 `Daemon::advance_lifecycles` / `drain_completions` 里写下一步。
 
 use std::collections::BTreeMap;
 use std::sync::mpsc::Receiver;
@@ -18,6 +18,7 @@ use crate::kernel::call::CallId;
 use crate::kernel::failure::ProblemError;
 use crate::kernel::registry::{Interpreter, Service};
 use crate::manage::Package;
+use crate::supervise::ops::lifecycle::{StartPlan, StopPlan};
 use crate::wire::control::channel::Reply;
 
 /// 池里完成、需要回到循环继续的那一段结果。
@@ -50,19 +51,57 @@ pub(super) struct InstallCommit {
     pub(super) signature_verified: bool,
 }
 
-/// 一条等待完成的 install。
+/// install 的 pending 状态。
 pub(super) struct PendingInstall {
-    pub(super) reply: Reply,
-    pub(super) id: Option<Value>,
     pub(super) install: control::Install,
-    pub(super) deadline: Instant,
     /// 已经提交给池的第二段；`None` 表示还在 verify。
     pub(super) commit: Option<InstallCommit>,
 }
 
-/// 所有 in-flight 命令。表很小（每个 install 一条），用 BTreeMap 保持确定性。
+/// restart 的两段。
+pub(super) enum RestartPhase {
+    Stopping(StopPlan),
+    Starting(StartPlan),
+}
+
+/// 一条 in-flight 命令。
+pub(super) enum Command {
+    Install(PendingInstall),
+    Start {
+        plan: StartPlan,
+    },
+    Stop {
+        plan: StopPlan,
+    },
+    Restart {
+        service: String,
+        phase: RestartPhase,
+    },
+}
+
+impl Command {
+    /// 该命令失败时控制通道使用的错误码。
+    pub(super) fn error_code(&self) -> i32 {
+        match self {
+            Command::Install(_) => -32006,
+            Command::Start { .. } => -32003,
+            Command::Stop { .. } => -32004,
+            Command::Restart { .. } => -32010,
+        }
+    }
+}
+
+/// 一条等待完成的命令。
+pub(super) struct PendingEntry {
+    pub(super) reply: Reply,
+    pub(super) id: Option<Value>,
+    pub(super) deadline: Instant,
+    pub(super) command: Command,
+}
+
+/// 所有 in-flight 命令。表很小，用 BTreeMap 保持确定性。
 pub(super) struct PendingCommands {
-    entries: BTreeMap<CallId, PendingInstall>,
+    entries: BTreeMap<CallId, PendingEntry>,
     completions: Receiver<Completion>,
 }
 
@@ -74,11 +113,11 @@ impl PendingCommands {
         }
     }
 
-    pub(super) fn insert(&mut self, call: CallId, pending: PendingInstall) {
+    pub(super) fn insert(&mut self, call: CallId, pending: PendingEntry) {
         self.entries.insert(call, pending);
     }
 
-    pub(super) fn remove(&mut self, call: CallId) -> Option<PendingInstall> {
+    pub(super) fn remove(&mut self, call: CallId) -> Option<PendingEntry> {
         self.entries.remove(&call)
     }
 
@@ -86,8 +125,17 @@ impl PendingCommands {
         self.completions.try_recv().ok()
     }
 
-    /// 超过 deadline 的条目（安装的池阶段丢了或卡死时不能永远不回包）。
-    pub(super) fn expire(&mut self, now: Instant) -> Vec<(CallId, PendingInstall)> {
+    /// 还需要由 `advance_lifecycles` 检查的条目。
+    pub(super) fn lifecycle_calls(&self) -> Vec<CallId> {
+        self.entries
+            .iter()
+            .filter(|(_, entry)| !matches!(entry.command, Command::Install(_)))
+            .map(|(call, _)| *call)
+            .collect()
+    }
+
+    /// 超过 deadline 的条目（池阶段丢了或状态机一直不 settle）。
+    pub(super) fn expire(&mut self, now: Instant) -> Vec<(CallId, PendingEntry)> {
         let expired: Vec<CallId> = self
             .entries
             .iter()
@@ -101,7 +149,7 @@ impl PendingCommands {
     }
 
     /// daemon 退出时把还没回包的都取出来；调用方逐个回失败，避免连接悬着。
-    pub(super) fn drain(&mut self) -> Vec<(CallId, PendingInstall)> {
+    pub(super) fn drain(&mut self) -> Vec<(CallId, PendingEntry)> {
         std::mem::take(&mut self.entries).into_iter().collect()
     }
 }
@@ -126,14 +174,16 @@ mod tests {
         }
     }
 
-    fn entry(deadline: Instant) -> PendingInstall {
+    fn entry(deadline: Instant) -> PendingEntry {
         let (sender, _receiver) = std::sync::mpsc::channel();
-        PendingInstall {
+        PendingEntry {
             reply: Reply::plain(sender),
             id: None,
-            install: install("demo.spk"),
             deadline,
-            commit: None,
+            command: Command::Install(PendingInstall {
+                install: install("demo.spk"),
+                commit: None,
+            }),
         }
     }
 

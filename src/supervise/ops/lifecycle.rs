@@ -14,12 +14,44 @@ use crate::supervise::check::stop_reason::StopReason;
 use crate::supervise::model::supervisor::{self, Event};
 use crate::supervise::ops::host::Supervisor;
 
+/// 一次异步 start 的进度：按依赖层推进，层内等 settled。
+pub(crate) struct StartPlan {
+    pub(crate) id: String,
+    pub(crate) layers: Vec<Vec<String>>,
+    pub(crate) next: usize,
+    pub(crate) deadline: u64,
+    pub(crate) pending: Vec<String>,
+}
+
+/// 一次异步 stop 的进度。
+pub(crate) struct StopPlan {
+    pub(crate) id: String,
+    pub(crate) deadline: u64,
+    pub(crate) done: bool,
+}
+
 impl Supervisor {
     pub(crate) fn start_service(
         &mut self,
         id: &str,
         clock: &Clock,
     ) -> Result<Status, ProblemError> {
+        let mut plan = self.start_service_begin(id, clock)?;
+        loop {
+            if let Some(status) = self.start_service_advance(&mut plan, clock)? {
+                return Ok(status);
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// 异步 start 的起点：检查与状态机事件在这里，等待交给 advance。
+    /// 这样事件循环把等待放进 pending 表，不再自带 20 ms 轮询。
+    pub(crate) fn start_service_begin(
+        &mut self,
+        id: &str,
+        clock: &Clock,
+    ) -> Result<StartPlan, ProblemError> {
         if self.registry.get(id).is_none() {
             return Err(ProblemError::new(
                 Problem::UnknownService,
@@ -27,7 +59,13 @@ impl Supervisor {
             ));
         }
         if id == RESERVED_ID {
-            return Ok(self.status_for_id(id, clock.now()).expect("builtin"));
+            return Ok(StartPlan {
+                id: id.to_string(),
+                layers: Vec::new(),
+                next: 0,
+                deadline: 0,
+                pending: Vec::new(),
+            });
         }
         // A restricted package must never start on a host it does not support,
         // even if the marker changed after it was installed.
@@ -101,14 +139,51 @@ impl Supervisor {
                 _ => {}
             }
         }
-        for layer in layers {
-            let deadline = self.start_deadline(clock, layer.iter().map(String::as_str));
-            self.start_layer(&layer, deadline, clock)?;
-        }
+        let mut plan = StartPlan {
+            id: id.to_string(),
+            layers,
+            next: 0,
+            deadline: 0,
+            pending: Vec::new(),
+        };
+        self.start_plan_next(&mut plan, clock)?;
+        Ok(plan)
+    }
 
-        self.status_for_id(id, clock.now()).ok_or_else(|| {
-            ProblemError::new(Problem::UnknownService, format!("unknown service: {}", id))
-        })
+    fn start_plan_next(&mut self, plan: &mut StartPlan, clock: &Clock) -> Result<(), ProblemError> {
+        if plan.next >= plan.layers.len() {
+            return Ok(());
+        }
+        let layer = plan.layers[plan.next].clone();
+        let deadline = self.start_deadline(clock, layer.iter().map(String::as_str));
+        let pending = self.start_layer_begin(&layer, clock)?;
+        plan.deadline = deadline;
+        plan.pending = pending;
+        plan.next += 1;
+        Ok(())
+    }
+
+    /// 推进一次；返回 `Some(status)` 表示全部层 settled，`None` 表示还要等。
+    pub(crate) fn start_service_advance(
+        &mut self,
+        plan: &mut StartPlan,
+        clock: &Clock,
+    ) -> Result<Option<Status>, ProblemError> {
+        loop {
+            if !self.start_layer_advance(&plan.pending, plan.deadline, clock)? {
+                return Ok(None);
+            }
+            if plan.next >= plan.layers.len() {
+                let status = self.status_for_id(&plan.id, clock.now()).ok_or_else(|| {
+                    ProblemError::new(
+                        Problem::UnknownService,
+                        format!("unknown service: {}", plan.id),
+                    )
+                })?;
+                return Ok(Some(status));
+            }
+            self.start_plan_next(plan, clock)?;
+        }
     }
 
     pub(crate) fn start_layer(
@@ -117,15 +192,25 @@ impl Supervisor {
         deadline: u64,
         clock: &Clock,
     ) -> Result<(), ProblemError> {
+        let pending = self.start_layer_begin(ids, clock)?;
+        while !self.start_layer_advance(&pending, deadline, clock)? {
+            thread::sleep(Duration::from_millis(20));
+        }
+        Ok(())
+    }
+
+    /// 下发 Start 事件并返回本层真正要等的 id（已在 Running 的被跳过）。
+    fn start_layer_begin(
+        &mut self,
+        ids: &[String],
+        clock: &Clock,
+    ) -> Result<Vec<String>, ProblemError> {
         let pending: Vec<String> = ids
             .iter()
             .filter(|id| self.slots.contains_key(*id))
             .filter(|id| self.slots[*id].machine.state != State::Running)
             .cloned()
             .collect();
-        if pending.is_empty() {
-            return Ok(());
-        }
         for id in &pending {
             if self.slots[id].machine.state == State::Stopping {
                 return Err(ProblemError::new(
@@ -145,87 +230,85 @@ impl Supervisor {
                 .expect("slot")
                 .apply(Event::Start, now);
         }
+        Ok(pending)
+    }
 
-        loop {
-            self.pump(clock.now());
-            let mut all_settled = true;
-            for id in &pending {
-                // A post-ready or preparation action failed: report the reason
-                // now instead of waiting out the whole window.
-                if let Some(failure) = self
-                    .slots
-                    .get_mut(id)
-                    .and_then(|slot| slot.take_start_failure())
-                {
-                    error!("{}: the start failed: {}", id, failure.reason);
-                    // A window that ran out is the documented 504; a failed
-                    // action or spawn is a 500 that carries the same detail.
-                    let problem = if failure.timeout {
-                        Problem::Timeout
-                    } else {
-                        Problem::Internal
-                    };
-                    return Err(ProblemError::new(
-                        problem,
-                        format!("service {} failed to start: {}", id, failure.reason),
-                    ));
-                }
-                let slot = &self.slots[id];
-                let state = slot.machine.state;
-                match start::start_step(state, slot.is_channel_peer()) {
-                    start::Step::Settled => {}
-                    start::Step::Finished => {
-                        // It reached ready and then exited cleanly before this
-                        // pass looked (`ready: exec` one-shots do exactly that).
-                        // Waiting for Running burns the whole window and reports
-                        // a timeout for a start that did succeed.
-                        info!("{}: exited cleanly during start; the start is complete", id);
-                    }
-                    start::Step::Waiting => all_settled = false,
-                    start::Step::Failed => {
-                        return Err(ProblemError::new(
-                            Problem::Internal,
-                            format!("service {} failed to start", id),
-                        ));
-                    }
-                    start::Step::ChannelLost => {
-                        // It answered ready and then left. The channel callers
-                        // depend on is gone, so this start produced nothing
-                        // usable even though the exit itself was clean.
-                        let code = slot
-                            .machine
-                            .last_exit
-                            .map(|code| code.to_string())
-                            .unwrap_or_else(|| "unknown".into());
-                        error!(
-                            "{}: exited during start (exit code {}); the start failed",
-                            id, code
-                        );
-                        return Err(ProblemError::new(
-                            Problem::Internal,
-                            format!("service {} exited during start (exit code {})", id, code),
-                        ));
-                    }
-                }
-            }
-            if all_settled {
-                return Ok(());
-            }
-            if clock.now().mono_ms >= deadline {
-                for id in &pending {
-                    error!(
-                        "{}: start timed out waiting for ready ({})",
-                        id,
-                        self.slots[id].handshake_snapshot()
-                    );
-                }
+    /// 一次 pump + 本层 settled 判定；`false` 表示还在等。
+    fn start_layer_advance(
+        &mut self,
+        pending: &[String],
+        deadline: u64,
+        clock: &Clock,
+    ) -> Result<bool, ProblemError> {
+        self.pump(clock.now());
+        let mut all_settled = true;
+        for id in pending {
+            // A post-ready or preparation action failed: report the reason
+            // now instead of waiting out the whole window.
+            if let Some(failure) = self
+                .slots
+                .get_mut(id)
+                .and_then(|slot| slot.take_start_failure())
+            {
+                error!("{}: the start failed: {}", id, failure.reason);
+                let problem = if failure.timeout {
+                    Problem::Timeout
+                } else {
+                    Problem::Internal
+                };
                 return Err(ProblemError::new(
-                    Problem::Timeout,
-                    format!("start timed out: {}", pending.join(", ")),
+                    problem,
+                    format!("service {} failed to start: {}", id, failure.reason),
                 ));
             }
-            thread::sleep(Duration::from_millis(20));
+            let slot = &self.slots[id];
+            let state = slot.machine.state;
+            match start::start_step(state, slot.is_channel_peer()) {
+                start::Step::Settled => {}
+                start::Step::Finished => {
+                    info!("{}: exited cleanly during start; the start is complete", id);
+                }
+                start::Step::Waiting => all_settled = false,
+                start::Step::Failed => {
+                    return Err(ProblemError::new(
+                        Problem::Internal,
+                        format!("service {} failed to start", id),
+                    ));
+                }
+                start::Step::ChannelLost => {
+                    let code = slot
+                        .machine
+                        .last_exit
+                        .map(|code| code.to_string())
+                        .unwrap_or_else(|| "unknown".into());
+                    error!(
+                        "{}: exited during start (exit code {}); the start failed",
+                        id, code
+                    );
+                    return Err(ProblemError::new(
+                        Problem::Internal,
+                        format!("service {} exited during start (exit code {})", id, code),
+                    ));
+                }
+            }
         }
+        if all_settled {
+            return Ok(true);
+        }
+        if clock.now().mono_ms >= deadline {
+            for id in pending {
+                error!(
+                    "{}: start timed out waiting for ready ({})",
+                    id,
+                    self.slots[id].handshake_snapshot()
+                );
+            }
+            return Err(ProblemError::new(
+                Problem::Timeout,
+                format!("start timed out: {}", pending.join(", ")),
+            ));
+        }
+        Ok(false)
     }
 
     pub(crate) fn set_enabled(
@@ -347,7 +430,12 @@ impl Supervisor {
         stop_action_budget(self.registry.get(id))
     }
 
-    pub(crate) fn stop_service(&mut self, id: &str, clock: &Clock) -> Result<Status, ProblemError> {
+    /// 异步 stop 的起点：请求停止并算出窗口；等待交给 advance。
+    pub(crate) fn stop_service_begin(
+        &mut self,
+        id: &str,
+        clock: &Clock,
+    ) -> Result<StopPlan, ProblemError> {
         if self.registry.get(id).is_none() {
             return Err(ProblemError::new(
                 Problem::UnknownService,
@@ -355,12 +443,17 @@ impl Supervisor {
             ));
         }
         if id == RESERVED_ID {
-            return Ok(self.status_for_id(id, clock.now()).expect("builtin"));
+            return Ok(StopPlan {
+                id: id.to_string(),
+                deadline: 0,
+                done: true,
+            });
         }
         let Some(state) = self.slots.get(id).map(|slot| slot.machine.state) else {
-            return self.status_for_id(id, clock.now()).ok_or_else(|| {
-                ProblemError::new(Problem::UnknownService, format!("unknown service: {}", id))
-            });
+            return Err(ProblemError::new(
+                Problem::UnknownService,
+                format!("unknown service: {}", id),
+            ));
         };
 
         let now = clock.now();
@@ -368,40 +461,68 @@ impl Supervisor {
             .get_mut(id)
             .expect("slot")
             .request_stop(now.mono_ms, StopReason::Stop);
-        if matches!(state, State::Stopped | State::Failed) {
-            return self.status_for_id(id, clock.now()).ok_or_else(|| {
-                ProblemError::new(Problem::UnknownService, format!("unknown service: {}", id))
-            });
-        }
-        let deadline = now
-            .mono_ms
-            .saturating_add(supervisor::STOP_TIMEOUT_MS)
-            .saturating_add(supervisor::KILL_TIMEOUT_MS)
-            .saturating_add(self.stop_action_budget(id))
-            .saturating_add(1_000);
-        loop {
+        let done = matches!(state, State::Stopped | State::Failed);
+        let deadline = if done {
+            0
+        } else {
+            now.mono_ms
+                .saturating_add(supervisor::STOP_TIMEOUT_MS)
+                .saturating_add(supervisor::KILL_TIMEOUT_MS)
+                .saturating_add(self.stop_action_budget(id))
+                .saturating_add(1_000)
+        };
+        Ok(StopPlan {
+            id: id.to_string(),
+            deadline,
+            done,
+        })
+    }
+
+    /// 推进一次 stop；`None` 表示还在等，`Some(status)` 表示已停止。
+    pub(crate) fn stop_service_advance(
+        &mut self,
+        plan: &mut StopPlan,
+        clock: &Clock,
+    ) -> Result<Option<Status>, ProblemError> {
+        if !plan.done {
             self.pump(clock.now());
-            match self.slots[id].machine.state {
-                State::Stopped => break,
+            match self.slots[&plan.id].machine.state {
+                State::Stopped => plan.done = true,
                 State::Failed => {
                     return Err(ProblemError::new(
                         Problem::Internal,
-                        format!("service {} did not stop", id),
+                        format!("service {} did not stop", plan.id),
                     ))
                 }
                 _ => {}
             }
-            if clock.now().mono_ms >= deadline {
-                return Err(ProblemError::new(
-                    Problem::Timeout,
-                    format!("stop timed out: {}", id),
-                ));
+            if !plan.done {
+                if clock.now().mono_ms >= plan.deadline {
+                    return Err(ProblemError::new(
+                        Problem::Timeout,
+                        format!("stop timed out: {}", plan.id),
+                    ));
+                }
+                return Ok(None);
+            }
+        }
+        let status = self.status_for_id(&plan.id, clock.now()).ok_or_else(|| {
+            ProblemError::new(
+                Problem::UnknownService,
+                format!("unknown service: {}", plan.id),
+            )
+        })?;
+        Ok(Some(status))
+    }
+
+    pub(crate) fn stop_service(&mut self, id: &str, clock: &Clock) -> Result<Status, ProblemError> {
+        let mut plan = self.stop_service_begin(id, clock)?;
+        loop {
+            if let Some(status) = self.stop_service_advance(&mut plan, clock)? {
+                return Ok(status);
             }
             thread::sleep(Duration::from_millis(20));
         }
-        self.status_for_id(id, clock.now()).ok_or_else(|| {
-            ProblemError::new(Problem::UnknownService, format!("unknown service: {}", id))
-        })
     }
 
     pub(crate) fn stop_all(&mut self, clock: &Clock) {
