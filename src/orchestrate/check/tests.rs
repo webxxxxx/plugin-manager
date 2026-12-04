@@ -829,6 +829,57 @@ fn flow_with_entrance(steps: Value) -> Value {
     value
 }
 
+fn chain_flow(next: &str) -> Value {
+    json!({
+        "steps": [{"id": "run", "target": next}],
+        "capability": {"name": "run", "desc": "d", "output": "run",
+                       "effect": "read", "idempotent": true}
+    })
+}
+
+#[test]
+fn resolve_accepts_a_chain_of_eight_and_rejects_nine() {
+    let mut services = vec![callable("leaf", "get")];
+    for n in 0..9 {
+        let target = if n == 8 {
+            "leaf.get".to_string()
+        } else {
+            format!("f{}.run", n + 1)
+        };
+        services.push(flow_service(&format!("f{n}"), chain_flow(&target)));
+    }
+    let mut ok_registry = registry(services);
+    let issues = resolve(&mut ok_registry, &limits());
+    assert!(issues.is_empty(), "depth 8 must pass: {issues:?}");
+
+    // 再来一层：f0 -> ... -> f9，深度 9 被拒，detail 带链。
+    let mut services = vec![callable("leaf", "get")];
+    for n in 0..10 {
+        let target = if n == 9 {
+            "leaf.get".to_string()
+        } else {
+            format!("f{}.run", n + 1)
+        };
+        services.push(flow_service(&format!("f{n}"), chain_flow(&target)));
+    }
+    let mut deep_registry = registry(services);
+    let issues = resolve(&mut deep_registry, &limits());
+    assert_eq!(issues.len(), 1, "{issues:?}");
+    assert_eq!(issues[0].error.code, Code::Limit);
+    assert!(
+        issues[0].error.detail.contains("9"),
+        "{}",
+        issues[0].error.detail
+    );
+    assert!(
+        issues[0].error.detail.contains("f0 -> f1"),
+        "{}",
+        issues[0].error.detail
+    );
+    assert!(deep_registry.get("f0").is_none());
+    assert!(deep_registry.get("f1").is_some());
+}
+
 #[test]
 fn resolve_rejects_a_flow_cycle_and_its_dependants() {
     let a = flow_service("a", flow_with_entrance(json!([step("x", "b.run")])));

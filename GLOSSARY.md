@@ -237,7 +237,7 @@ _Avoid_: 审批流、审批节点、断点
 _Avoid_: 子图、内联子流程、嵌套 flow 语法
 
 **子运行（Child run）**:
-被父 run 的一个 step 调起来的 run。终态与父 step 的关系见 [docs/flow-subflows.md](docs/flow-subflows.md) 的失败表；子 run 被取消不反推父 run 状态。
+被父 run 的一个 step 调起来的 run。终态与父 step 的关系见 [docs/flow-subflows.md](docs/flow-subflows.md) 的失败表；子 run 被取消不反推父 run 状态。子 run 不计入 `flow_max_runs`（只数根 run），但仍受队列与每流上限约束；调用链静态深度上限 8 见 [ADR-0044](docs/adr/0044-subflow-admission-and-depth.md)。
 _Avoid_: 子任务、子作业
 
 **步骤缓存（Step cache）**:

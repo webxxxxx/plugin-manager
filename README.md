@@ -377,7 +377,7 @@ cpu_budget_percent = 90             # 软闸 + cgroup / Job Object 硬限
 
 | 键 | 默认 | 干什么 | 改完怎么生效 |
 | --- | --- | --- | --- |
-| `flow_max_runs` | 4（1..64） | 所有流同时运行的 run 总数硬顶；每流上限之外再受它约束。 | 重启 daemon |
+| `flow_max_runs` | 4（1..64） | 并发**根** run 数的硬顶（子流调用产生的子 run 不计入）；每流上限之外再受它约束。 | 重启 daemon |
 | `flow_queue` | 64（1..1024） | 排队等并发名额的 run 数；满了能力调用返回 busy，定时触发丢弃。 | 重启 daemon |
 | `flow_runs_per_flow` | 1（1..16） | 同一条流默认允许几个 run 同时跑；流里的 `flow.limits.max_runs` 可覆盖。 | 重启 daemon |
 | `flow_parallel_steps` | 8（1..64） | 一个 run 里同时发出去的步骤调用数；流里的 `flow.limits.max_parallel_steps` 可覆盖。 | 重启 daemon |
