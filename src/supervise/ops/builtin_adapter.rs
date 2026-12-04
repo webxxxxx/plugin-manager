@@ -34,6 +34,10 @@ pub struct BuiltinWire {
     roots: Vec<PathBuf>,
     running: Arc<AtomicBool>,
     forced_failure: Option<crate::kernel::failure::Class>,
+    /// Test-only: emit this many data events before answering, to prove the
+    /// sink reaches a builtin implementation without spawning a process.
+    #[cfg(test)]
+    emit: Option<usize>,
 }
 
 impl BuiltinWire {
@@ -48,6 +52,8 @@ impl BuiltinWire {
             roots,
             running: Arc::new(AtomicBool::new(true)),
             forced_failure: None,
+            #[cfg(test)]
+            emit: None,
         }
     }
 
@@ -75,7 +81,31 @@ impl BuiltinWire {
         self
     }
 
-    fn value(&self, capability: &str, arguments: &Value) -> Result<Value, Failure> {
+    #[cfg(test)]
+    pub fn emitting(mut self, count: usize) -> BuiltinWire {
+        self.emit = Some(count);
+        self
+    }
+
+    fn value(
+        &self,
+        capability: &str,
+        arguments: &Value,
+        events: Option<&EventSink>,
+    ) -> Result<Value, Failure> {
+        #[cfg(test)]
+        if let Some(count) = self.emit {
+            if let Some(events) = events {
+                for index in 0..count {
+                    events(crate::kernel::contract::Event {
+                        kind: crate::kernel::contract::EventKind::Data,
+                        data: json!({ "n": index }),
+                    });
+                }
+            }
+            return Ok(json!({ "emitted": count }));
+        }
+        let _ = events;
         #[cfg(feature = "orchestrate")]
         if self.contract.id.as_str() == "file" {
             return builtin_file::dispatch(&self.roots, capability, arguments);
@@ -138,7 +168,11 @@ impl Wire for BuiltinWire {
             )));
             return Ok(());
         }
-        let value = self.value(invocation.capability.as_str(), &invocation.arguments);
+        let value = self.value(
+            invocation.capability.as_str(),
+            &invocation.arguments,
+            events.as_ref(),
+        );
         done(value.map(Reply::Value));
         Ok(())
     }
@@ -167,7 +201,8 @@ mod tests {
     use super::*;
     use crate::kernel::conformance::{assert_conforming, sample_contract};
     use crate::kernel::contract::{
-        Capability, CapabilityName, Control, Effect, Instance, Limits, Obligations, ServiceId,
+        Capability, CapabilityName, Control, Effect, EventKind, Instance, Limits, Obligations,
+        ServiceId,
     };
     use crate::kernel::failure::Class;
     use crate::kernel::registry::Service;
@@ -234,6 +269,45 @@ mod tests {
     }
 
     #[test]
+    fn a_builtin_emits_events_through_the_sink_and_answers_with_one_value() {
+        let contract = contract();
+        let mut instance = Instance::new(
+            contract.clone(),
+            Box::new(BuiltinWire::new(contract).emitting(3)),
+        )
+        .expect("valid contract");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let events: crate::kernel::contract::EventSink = Box::new(move |event| {
+            let _ = tx.send(event);
+        });
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        instance
+            .call(
+                Invocation::new("status", json!({}), std::time::Duration::from_secs(1)),
+                Some(events),
+                Box::new(move |outcome| {
+                    let _ = done_tx.send(outcome);
+                }),
+            )
+            .expect("dispatch");
+
+        let mut seen = Vec::new();
+        while let Ok(event) = rx.try_recv() {
+            seen.push(event);
+        }
+        assert_eq!(seen.len(), 3);
+        assert!(seen.iter().all(|event| event.kind == EventKind::Data));
+        assert_eq!(seen[2].data, json!({"n": 2}));
+        match done_rx
+            .recv_timeout(std::time::Duration::from_secs(1))
+            .expect("done")
+        {
+            Ok(Reply::Value(value)) => assert_eq!(value["emitted"], 3),
+            other => panic!("unexpected outcome: {other:?}"),
+        }
+    }
+
+    #[test]
     fn the_svc_tag_is_registered_at_the_test_assembly_point() {
         let mut launchers = crate::kernel::contract::Launchers::default();
         launchers.register("builtin", Box::new(BuiltinLauncher));
@@ -253,6 +327,7 @@ mod tests {
     fn the_builtin_reports_version_and_health_by_capability_name() {
         let capability = |name: &str| Capability {
             name: CapabilityName::new(name),
+            stream: false,
             desc: String::new(),
             input_schema: None,
             output_schema: None,
@@ -296,6 +371,7 @@ mod tests {
     fn a_declared_but_unimplemented_capability_is_an_implementation_error() {
         let capability = Capability {
             name: CapabilityName::new("missing"),
+            stream: false,
             desc: String::new(),
             input_schema: None,
             output_schema: None,
