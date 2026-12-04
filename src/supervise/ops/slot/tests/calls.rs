@@ -3,6 +3,7 @@
 
 use super::super::calls::CallError;
 use super::*;
+use crate::kernel::contract::EventKind;
 
 #[test]
 fn the_slot_handle_reports_degraded_health() {
@@ -36,6 +37,33 @@ fn notifications_are_forwarded_to_the_face_sink() {
         .expect("notification");
     assert_eq!(method, "notifications/message");
     assert_eq!(params["data"], "hello");
+}
+
+#[test]
+fn a_progress_notification_reaches_the_event_sink() {
+    let mut slot = slot();
+    let (tx, rx) = mpsc::channel();
+    let events: EventSink = Box::new(move |event| {
+        let _ = tx.send(event);
+    });
+    slot.pending.insert(
+        9,
+        PendingCall {
+            capability: "echo".into(),
+            deadline: u64::MAX,
+            progress_token: Some("t1".into()),
+            trace: None,
+            client: None,
+            events: Some(events),
+            sink: Box::new(|_| {}),
+        },
+    );
+    let params = json!({"progressToken": "t1", "progress": 1, "total": 3});
+    slot.handle_notification("notifications/progress", Some(&params));
+
+    let event = rx.try_recv().expect("event");
+    assert_eq!(event.kind, EventKind::Progress);
+    assert_eq!(event.data, params);
 }
 
 #[test]
