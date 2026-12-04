@@ -171,8 +171,15 @@ impl ActiveRun {
         record.loop_ = loop_summary;
         self.copy_event_tally(id);
         self.persist_step(id, StepState::Succeeded, None, now_ms, env);
-        if self.bytes > MAX_RUN_BYTES {
-            self.failed_budget(env, clock.epoch_ms(), "run output bytes budget exceeded");
+        if self.bytes > env.budget.max_bytes {
+            self.failed_budget(
+                env,
+                clock.epoch_ms(),
+                &format!(
+                    "run output bytes budget exceeded ({} bytes)",
+                    env.budget.max_bytes
+                ),
+            );
         }
     }
 

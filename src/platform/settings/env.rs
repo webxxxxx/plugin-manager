@@ -33,6 +33,9 @@ pub(crate) const ENV_KEYS: &[&str] = &[
     "flow_checkpoint",
     "flow_checkpoint_max",
     "flow_checkpoint_keep_days",
+    "flow_max_steps_per_run",
+    "flow_max_bytes_per_run",
+    "flow_max_run_secs",
     "file_roots",
     "script_allow",
     // Removed from behavior (ADR-0005 amendment); kept so an existing

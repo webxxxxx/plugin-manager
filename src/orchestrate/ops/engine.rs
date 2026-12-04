@@ -32,7 +32,7 @@ use super::calls::{StepCalls, StepDone, StepEventMsg, EVENT_QUEUE};
 use super::checkpoint::CheckpointStore;
 use super::log_line;
 use super::notify::Notifier;
-use super::run::{ActiveRun, RunEnd, RunEnv};
+use super::run::{ActiveRun, RunBudget, RunEnd, RunEnv};
 use super::store::{FileStore, Ring, StoreLimits};
 
 mod admit;
@@ -94,6 +94,8 @@ impl EngineHandle {
 /// The engine itself.
 pub struct Engine {
     settings: FlowSettings,
+    /// The per-run budgets derived from the boot settings (#578).
+    budget: RunBudget,
     store: FileStore,
     checkpoints: CheckpointStore,
     ring: Ring,
@@ -146,8 +148,15 @@ impl Engine {
         let (inbound_tx, inbound_rx) = std::sync::mpsc::channel();
         let (done_tx, done_rx) = std::sync::mpsc::channel();
         let (event_tx, event_rx) = std::sync::mpsc::sync_channel(EVENT_QUEUE);
+        let budget = RunBudget {
+            max_steps: settings.max_steps_per_run,
+            max_bytes: settings.max_bytes_per_run,
+            timeout: (settings.max_run_secs > 0)
+                .then(|| std::time::Duration::from_secs(u64::from(settings.max_run_secs))),
+        };
         Engine {
             settings,
+            budget,
             store,
             checkpoints,
             ring,
@@ -379,6 +388,7 @@ impl Engine {
                         done: self.done_tx.clone(),
                         events: self.event_tx.clone(),
                         queue_bytes: self.event_queue_bytes.clone(),
+                        budget: self.budget,
                     };
                     if let Some(run) = self.runs.get_mut(&done.run) {
                         run.apply_done(done, now, clock, &mut env);
@@ -451,6 +461,7 @@ impl Engine {
                     done: self.done_tx.clone(),
                     events: self.event_tx.clone(),
                     queue_bytes: self.event_queue_bytes.clone(),
+                    budget: self.budget,
                 };
                 let end = run.cancel(
                     clock.epoch_ms(),
@@ -467,8 +478,9 @@ impl Engine {
                 done: self.done_tx.clone(),
                 events: self.event_tx.clone(),
                 queue_bytes: self.event_queue_bytes.clone(),
+                budget: self.budget,
             };
-            run.mark_started(clock.epoch_ms(), &mut env);
+            run.mark_started(clock.epoch_ms(), now.mono_ms, &mut env);
             log_line(
                 &mut self.log,
                 clock.epoch_ms(),
@@ -502,6 +514,7 @@ impl Engine {
                 done: self.done_tx.clone(),
                 events: self.event_tx.clone(),
                 queue_bytes: self.event_queue_bytes.clone(),
+                budget: self.budget,
             };
             run.advance(now, clock, &mut env, calls)
         };
@@ -619,6 +632,7 @@ impl Engine {
             done: self.done_tx.clone(),
             events: self.event_tx.clone(),
             queue_bytes: self.event_queue_bytes.clone(),
+            budget: self.budget,
         };
         let end = run.cancel(clock.epoch_ms(), &mut env, "run cancelled");
         self.finish_run(run, end, clock.now(), clock);

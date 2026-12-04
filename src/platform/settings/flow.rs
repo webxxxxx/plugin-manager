@@ -45,6 +45,12 @@ pub struct FlowSettings {
     pub checkpoint_max: usize,
     /// Checkpoint directories older than this are removed.
     pub checkpoint_keep_days: u32,
+    /// Steps one run may dispatch before it fails (default 1024, #578).
+    pub max_steps_per_run: u32,
+    /// Output bytes one run may accumulate (default 8 MiB, #578).
+    pub max_bytes_per_run: usize,
+    /// Wall-clock limit for one run; 0 = no limit (#578).
+    pub max_run_secs: u32,
 }
 
 impl Settings {
@@ -64,6 +70,9 @@ impl Settings {
             checkpoint_keep_days: self
                 .flow_checkpoint_keep_days
                 .unwrap_or_else(|| self.flow_runs_keep_days.unwrap_or(7)),
+            max_steps_per_run: self.flow_max_steps_per_run.unwrap_or(1024),
+            max_bytes_per_run: self.flow_max_bytes_per_run.unwrap_or(8 * 1024 * 1024),
+            max_run_secs: self.flow_max_run_secs.unwrap_or(0),
         }
     }
 }
@@ -82,6 +91,9 @@ pub(super) fn is_key(key: &str) -> bool {
             | "flow_checkpoint"
             | "flow_checkpoint_max"
             | "flow_checkpoint_keep_days"
+            | "flow_max_steps_per_run"
+            | "flow_max_bytes_per_run"
+            | "flow_max_run_secs"
     )
 }
 
@@ -132,6 +144,12 @@ pub(super) fn parse(
             .map(|value| settings.flow_checkpoint_max = Some(value as usize)),
         "flow_checkpoint_keep_days" => parse_range(value, key, index, 1, 365)
             .map(|value| settings.flow_checkpoint_keep_days = Some(value as u32)),
+        "flow_max_steps_per_run" => parse_range(value, key, index, 1, 100_000)
+            .map(|value| settings.flow_max_steps_per_run = Some(value as u32)),
+        "flow_max_bytes_per_run" => parse_range(value, key, index, 1, 1_073_741_824)
+            .map(|value| settings.flow_max_bytes_per_run = Some(value as usize)),
+        "flow_max_run_secs" => parse_range(value, key, index, 0, 86_400)
+            .map(|value| settings.flow_max_run_secs = Some(value as u32)),
         _ => return None,
     };
     Some(result)
