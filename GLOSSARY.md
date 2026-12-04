@@ -385,7 +385,7 @@ _Avoid_: 工作目录（那是 `script.run` 的 cwd）、沙箱根
 _Avoid_: 端口、endpoint
 
 **映射（Mapping）**:
-用值文法构造的输入/输出对象；引用写作 `{"$from": "<RFC 6901 JSON Pointer>"}`，根固定为 `/input`、`/const/<name>`、`/steps/<id>`（输出映射另有 `/reply`）。`$map` / `$filter` 在数组上逐项求值，`/item` 与 `/index` 只在它们的逐项表达式里可见。
+用值文法构造的输入/输出对象；引用写作 `{"$from": "<RFC 6901 JSON Pointer>"}`，根固定为 `/input`、`/const/<name>`、`/steps/<id>`（输出映射另有 `/reply`）。`$map` / `$filter` 在数组上逐项求值，`/item` 与 `/index` 只在它们的逐项表达式里可见。`$flatten` 把「数组的数组」拍平一层（元素必须是数组，不是就失败），`$len` 取数组或字符串的长度。例：两级扇出后的 `{"$flatten": [{"$from": "/steps/scenes/output"}]}` 把「每章一个场景数组」摊成「一个场景数组」，下游 loop 才能按单个场景迭代。
 _Avoid_: 模板、绑定
 
 **条件（Condition）**:

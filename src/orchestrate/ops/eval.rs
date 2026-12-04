@@ -198,6 +198,27 @@ fn eval(expr: &Expr, scope: &Scope, budget: &mut Budget) -> Result<Value, EvalEr
             };
             Ok(json!(length))
         }
+        Expr::Flatten(operand) => {
+            let value = eval(operand, scope, budget)?;
+            let items = collection("$flatten", &value, budget)?;
+            let mut out = Vec::new();
+            for item in items {
+                let Value::Array(inner) = item else {
+                    return Err(EvalError::type_mismatch(format!(
+                        "$flatten takes an array of arrays, got an element of {}",
+                        kind(item)
+                    )));
+                };
+                budget.scan(inner.len())?;
+                if out.len().saturating_add(inner.len()) > MAX_MAP_ITEMS {
+                    return Err(EvalError::evaluation(format!(
+                        "$flatten produced more than {MAX_MAP_ITEMS} items"
+                    )));
+                }
+                out.extend(inner.iter().cloned());
+            }
+            Ok(Value::Array(out))
+        }
         Expr::Arithmetic { op, left, right } => {
             let left = number(eval(left, scope, budget)?, op.name())?;
             let right = number(eval(right, scope, budget)?, op.name())?;
