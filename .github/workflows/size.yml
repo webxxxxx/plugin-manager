@@ -44,7 +44,7 @@ jobs:
       - name: Assert orchestration is in the measured build
         # The 2 MB budget is for the default features; a lean build would be
         # smaller but would not be what a release ships.
-        run: python3 tools/check_features.py --binary "target/${{ matrix.target }}/release/svcd" --expect orchestrate
+        run: python3 tools/check_features.py --binary "target/${{ matrix.target }}/release/svcd" --expect flow
       - name: Measure
         run: |
           python3 tools/measure_size.py \
@@ -72,7 +72,7 @@ jobs:
       - name: Assert the measured build carries both features
         run: |
           python tools/check_features.py --binary target/release/svcd.exe --expect gui
-          python tools/check_features.py --binary target/release/svcd.exe --expect orchestrate
+          python tools/check_features.py --binary target/release/svcd.exe --expect flow
       - name: Measure
         run: python tools/measure_size.py target/release/svcd.exe --target x86_64-pc-windows-msvc --limit 30000000 --baseline ci/size-baseline.json
       - uses: actions/upload-artifact@v4
@@ -98,7 +98,7 @@ jobs:
       - name: Assert the measured build carries both features
         run: |
           python3 tools/check_features.py --binary target/aarch64-apple-darwin/release/svcd --expect gui
-          python3 tools/check_features.py --binary target/aarch64-apple-darwin/release/svcd --expect orchestrate
+          python3 tools/check_features.py --binary target/aarch64-apple-darwin/release/svcd --expect flow
       - name: Measure
         run: python3 tools/measure_size.py target/aarch64-apple-darwin/release/svcd --target aarch64-apple-darwin --limit 30000000 --baseline ci/size-baseline.json
       - uses: actions/upload-artifact@v4

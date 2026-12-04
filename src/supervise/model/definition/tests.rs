@@ -922,7 +922,7 @@ fn flow_definition(id: &str) -> Value {
     })
 }
 
-#[cfg(feature = "orchestrate")]
+#[cfg(feature = "flow")]
 fn flow_with_capability(id: &str, target: &str) -> Value {
     json!({
         "schema": 1,
@@ -939,10 +939,10 @@ fn flow_with_capability(id: &str, target: &str) -> Value {
     })
 }
 
-#[cfg(feature = "orchestrate")]
+#[cfg(feature = "flow")]
 use crate::kernel::contract::{Capability, CapabilityName, Effect};
 
-#[cfg(feature = "orchestrate")]
+#[cfg(feature = "flow")]
 fn service_with_capability(id: &str, capability: &str) -> Service {
     let limits = crate::platform::limits::test_default();
     let contract = crate::kernel::registry::contract_for(
@@ -968,7 +968,7 @@ fn service_with_capability(id: &str, capability: &str) -> Service {
     service
 }
 
-#[cfg(feature = "orchestrate")]
+#[cfg(feature = "flow")]
 #[test]
 fn loads_a_flow_as_a_core_service_without_exec() {
     let dir = TempDir::new();
@@ -1072,7 +1072,7 @@ fn a_flow_rejects_an_invalid_trigger() {
     assert!(loaded.registry.get("demo").is_none());
 }
 
-#[cfg(feature = "orchestrate")]
+#[cfg(feature = "flow")]
 #[test]
 fn a_flow_notification_target_must_exist_after_the_plugin_scan() {
     let dir = TempDir::new();
@@ -1096,7 +1096,7 @@ fn a_flow_notification_target_must_exist_after_the_plugin_scan() {
     );
 }
 
-#[cfg(feature = "orchestrate")]
+#[cfg(feature = "flow")]
 #[test]
 fn a_flow_target_may_be_added_after_the_files_load() {
     let dir = TempDir::new();
@@ -1126,7 +1126,7 @@ fn a_flow_target_may_be_added_after_the_files_load() {
     );
 }
 
-#[cfg(feature = "orchestrate")]
+#[cfg(feature = "flow")]
 #[test]
 fn a_flow_with_a_missing_target_is_removed_with_the_file_name() {
     let dir = TempDir::new();
@@ -1154,7 +1154,7 @@ fn a_flow_with_a_missing_target_is_removed_with_the_file_name() {
     assert!(loaded.registry.get("digest").is_none());
 }
 
-#[cfg(feature = "orchestrate")]
+#[cfg(feature = "flow")]
 #[test]
 fn a_flow_cycle_between_files_is_rejected() {
     let dir = TempDir::new();
@@ -1176,7 +1176,7 @@ fn a_flow_cycle_between_files_is_rejected() {
     assert!(loaded.registry.get("b").is_none());
 }
 
-#[cfg(not(feature = "orchestrate"))]
+#[cfg(not(feature = "flow"))]
 #[test]
 fn a_lean_build_rejects_flow_definitions_with_the_marker() {
     let dir = TempDir::new();

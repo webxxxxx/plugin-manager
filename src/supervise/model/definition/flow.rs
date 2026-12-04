@@ -35,7 +35,7 @@ pub(super) fn validate_flow(
         ));
     }
 
-    #[cfg(feature = "orchestrate")]
+    #[cfg(feature = "flow")]
     {
         let parsed = crate::orchestrate::parse(&flow, limits).map_err(|error| error.to_string())?;
         Ok(crate::orchestrate::check::service_for(
@@ -47,18 +47,18 @@ pub(super) fn validate_flow(
             limits,
         ))
     }
-    #[cfg(not(feature = "orchestrate"))]
+    #[cfg(not(feature = "flow"))]
     {
         let _ = (definition, flow, limits);
-        Err(NO_ORCHESTRATE.to_string())
+        Err(NO_FLOW.to_string())
     }
 }
 
 /// Kept in sync with `tools/check_features.py`. The lean build compiles this
 /// message and never the `orchestrate` module, so its presence is the marker.
-#[cfg(not(feature = "orchestrate"))]
-const NO_ORCHESTRATE: &str =
-    "flow definitions need the orchestrate build feature; this build has no orchestration";
+#[cfg(not(feature = "flow"))]
+const NO_FLOW: &str =
+    "flow definitions need the flow build feature; this build has no orchestration";
 
 /// Second phase for flow definitions: run after the registry is assembled
 /// (`services.d` files plus plugins) and before it is handed to the supervisor.
@@ -70,7 +70,7 @@ pub(super) fn resolve_flow_services(
     sources: &BTreeMap<String, Option<String>>,
     limits: &crate::platform::limits::Limits,
 ) -> Vec<LoadIssue> {
-    #[cfg(feature = "orchestrate")]
+    #[cfg(feature = "flow")]
     {
         crate::orchestrate::resolve(registry, limits)
             .into_iter()
@@ -81,7 +81,7 @@ pub(super) fn resolve_flow_services(
             })
             .collect()
     }
-    #[cfg(not(feature = "orchestrate"))]
+    #[cfg(not(feature = "flow"))]
     {
         let _ = (registry, sources, limits);
         Vec::new()

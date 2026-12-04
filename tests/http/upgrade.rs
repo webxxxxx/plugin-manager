@@ -97,6 +97,13 @@ fn version_reports_the_build() {
     );
     assert!(text.contains("protocol 3"), "{text}");
     assert!(text.contains("svcd "), "{text}");
+    assert!(text.contains("features "), "{text}");
+    if cfg!(feature = "flow") {
+        assert!(text.contains("flow"), "{text}");
+    }
+    if cfg!(feature = "http") {
+        assert!(text.contains("http"), "{text}");
+    }
 }
 
 #[test]

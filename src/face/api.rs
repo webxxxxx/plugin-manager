@@ -427,6 +427,7 @@ impl ApiFace {
                 "version": env!("CARGO_PKG_VERSION"),
                 "protocol": 1,
                 "platform": crate::platform::target(),
+                "features": crate::platform::features::enabled().collect::<Vec<_>>(),
             }),
         )
     }

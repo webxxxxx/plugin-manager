@@ -236,7 +236,7 @@ jobs:
           python3 tools/check_features.py --binary "$BINARY" --expect "$expect"
           # Every release row is built with default features, so it must carry
           # orchestration; the lean rows are exercised in test.yml.
-          python3 tools/check_features.py --binary "$BINARY" --expect orchestrate
+          python3 tools/check_features.py --binary "$BINARY" --expect flow
       - name: Install qemu-user-static
         if: matrix.emulator != ''
         run: |
@@ -308,7 +308,7 @@ jobs:
         # header), which a gui build never contains.
         run: |
           python tools/check_features.py --binary "target\x86_64-pc-windows-msvc\release\svcd.exe" --expect gui
-          python tools/check_features.py --binary "target\x86_64-pc-windows-msvc\release\svcd.exe" --expect orchestrate
+          python tools/check_features.py --binary "target\x86_64-pc-windows-msvc\release\svcd.exe" --expect flow
       - name: Smoke test
         run: |
           & "target\x86_64-pc-windows-msvc\release\svcd.exe" 2>$null
@@ -397,7 +397,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 tools/check_features.py --binary dist/stage/svcd --expect gui
-          python3 tools/check_features.py --binary dist/stage/svcd --expect orchestrate
+          python3 tools/check_features.py --binary dist/stage/svcd --expect flow
       - name: Package
         run: |
           set -euo pipefail

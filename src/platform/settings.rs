@@ -222,7 +222,7 @@ mod flow;
 mod values;
 
 pub use close_action::CloseAction;
-#[cfg_attr(not(feature = "orchestrate"), allow(unused_imports))]
+#[cfg_attr(not(feature = "flow"), allow(unused_imports))]
 pub use flow::{FlowSettings, FlowStore};
 
 #[cfg(any(test, feature = "http"))]

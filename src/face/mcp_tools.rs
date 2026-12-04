@@ -265,7 +265,7 @@ pub const MANAGEMENT_TOOLS: &[ManagementTool] = &[
 
 /// Flow tools (#498). They are split from the main table so a lean build does
 /// not list a method its control parser does not have.
-#[cfg(feature = "orchestrate")]
+#[cfg(feature = "flow")]
 pub const FLOW_TOOLS: &[ManagementTool] = &[
     ManagementTool {
         name: "svcd.flow_list",
@@ -360,7 +360,7 @@ pub const FLOW_TOOLS: &[ManagementTool] = &[
     },
 ];
 
-#[cfg(not(feature = "orchestrate"))]
+#[cfg(not(feature = "flow"))]
 pub const FLOW_TOOLS: &[ManagementTool] = &[];
 
 fn all_management_tools() -> impl Iterator<Item = &'static ManagementTool> {

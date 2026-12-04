@@ -83,13 +83,18 @@ impl Applied {
     }
 }
 
-/// `svcd <version> (<target>, protocol <n>)`.
+/// `svcd <version> (<target>, protocol <n>, features <names>)`.
+///
+/// The feature list is what this binary was compiled with, not what the Cargo
+/// invocation asked for; a lean build says `features none` instead of looking
+/// identical to the default one.
 pub fn version_line() -> String {
     format!(
-        "svcd {} ({}, protocol {})",
+        "svcd {} ({}, protocol {}, features {})",
         env!("CARGO_PKG_VERSION"),
         crate::platform::target(),
-        crate::kernel::schema::MAX_PROTOCOL
+        crate::kernel::schema::MAX_PROTOCOL,
+        crate::platform::features::enabled_list()
     )
 }
 
@@ -673,6 +678,8 @@ mod tests {
         assert!(line.starts_with("svcd "));
         assert!(line.contains(env!("CARGO_PKG_VERSION")));
         assert!(line.contains(crate::platform::target()));
+        let features = format!("features {})", crate::platform::features::enabled_list());
+        assert!(line.ends_with(&features), "version line: {line}");
     }
 
     #[test]

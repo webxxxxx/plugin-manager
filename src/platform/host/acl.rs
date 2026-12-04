@@ -333,7 +333,7 @@ pub(crate) fn harden_directories(paths: &crate::platform::paths::Paths) -> std::
     // Checkpoints hold resolved step inputs (secrets included), so the tree is
     // owner-only rather than shared-read (#516/#525). Lean builds have no
     // orchestrate store, so the directory is not created there.
-    #[cfg(feature = "orchestrate")]
+    #[cfg(feature = "flow")]
     {
         let checkpoints = paths.data_dir.join("flow-checkpoints");
         std::fs::create_dir_all(&checkpoints)?;

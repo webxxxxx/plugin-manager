@@ -98,11 +98,28 @@ fn settings_get_reports_values_sources_and_metadata() {
     assert_eq!(response.status, 200, "{:?}", response.body);
     let keys = response.body["keys"].as_array().expect("keys");
     // Live keys; `config_doc`'s own guard keeps the table honest, this pins
-    // that the route projects all of them (59 through `close_action`, 66 after
-    // the seven flow executor keys in #498, 69 after the three checkpoint keys in #518,
-    // 70 after flow_file_roots in #519, 71 after flow_script_allow in #522,
-    // 72 after flow_url_allow in #520).
-    assert_eq!(keys.len(), 72, "the screen shows every documented key");
+    // that the route projects every key the build can actually apply. The
+    // 编排 group (13 keys, #490/#518/#519/#520/#522) follows `orchestrate` and
+    // 桌面 (`close_action`) follows `gui`, so an http-only build shows neither
+    // — the console derives one tab per group from this payload.
+    let optional = if cfg!(feature = "flow") { 13 } else { 0 };
+    let desktop = if cfg!(feature = "gui") { 1 } else { 0 };
+    assert_eq!(
+        keys.len(),
+        58 + optional + desktop,
+        "the screen shows every documented key its build can apply"
+    );
+    assert_eq!(
+        keys.iter()
+            .any(|entry| entry["key"].as_str().unwrap_or("").starts_with("flow_")),
+        cfg!(feature = "flow"),
+        "the 编排 tab follows the orchestrate feature"
+    );
+    assert_eq!(
+        keys.iter().any(|entry| entry["key"] == "close_action"),
+        cfg!(feature = "gui"),
+        "the 桌面 tab follows the gui feature"
+    );
     let by_key = |key: &str| {
         keys.iter()
             .find(|entry| entry["key"] == key)

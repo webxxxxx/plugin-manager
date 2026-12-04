@@ -28,7 +28,7 @@ impl Daemon {
             // The engine runs after the supervisor pump so step completions
             // fired by that pump are already in its queue. Step calls go back
             // through the supervisor, never around it.
-            #[cfg(feature = "orchestrate")]
+            #[cfg(feature = "flow")]
             {
                 // Reconcile flow definitions first (boot/reload/rescan), then
                 // let the engine fire the triggers that are now due.
@@ -49,18 +49,18 @@ impl Daemon {
             // that comes due sooner shortens the wait.
             let wait = {
                 let host_wait = self.host.next_wait(now);
-                #[cfg(feature = "orchestrate")]
+                #[cfg(feature = "flow")]
                 {
                     host_wait.min(self.engine.next_wait(now))
                 }
-                #[cfg(not(feature = "orchestrate"))]
+                #[cfg(not(feature = "flow"))]
                 {
                     host_wait
                 }
             };
             self.host.wait_for_work(wait);
         }
-        #[cfg(feature = "orchestrate")]
+        #[cfg(feature = "flow")]
         self.engine.shutdown(clock);
         self.host.stop_all(clock);
     }
@@ -157,7 +157,7 @@ impl Daemon {
             control::Command::Version => rpc::ok(id, json!({ "version": self.catalog.version() })),
             control::Command::List => {
                 let mut statuses = self.host.statuses(now);
-                #[cfg(feature = "orchestrate")]
+                #[cfg(feature = "flow")]
                 for status in &mut statuses {
                     crate::supervise::ops::flow::overlay(&self.engine, status, now);
                 }
@@ -169,7 +169,7 @@ impl Daemon {
                         if probe {
                             self.host.probe_status(&service, &mut status);
                         }
-                        #[cfg(feature = "orchestrate")]
+                        #[cfg(feature = "flow")]
                         crate::supervise::ops::flow::overlay(&self.engine, &mut status, now);
                         rpc::ok(id, status_json(status))
                     }
@@ -202,12 +202,12 @@ impl Daemon {
             control::Command::Disable { service } => {
                 status_response(id, -32005, self.host.set_enabled(&service, false, clock))
             }
-            #[cfg(feature = "orchestrate")]
+            #[cfg(feature = "flow")]
             control::Command::FlowList => rpc::ok(
                 id,
                 crate::supervise::ops::flow::list(&self.host, &self.engine, clock.now()),
             ),
-            #[cfg(feature = "orchestrate")]
+            #[cfg(feature = "flow")]
             control::Command::FlowRuns { flow, state, limit } => rpc::ok(
                 id,
                 crate::supervise::ops::flow_admin::runs(
@@ -217,19 +217,19 @@ impl Daemon {
                     limit,
                 ),
             ),
-            #[cfg(feature = "orchestrate")]
+            #[cfg(feature = "flow")]
             control::Command::FlowValidate { definition } => rpc::ok(
                 id,
                 crate::supervise::ops::flow_admin::validation_json(
                     &crate::supervise::ops::flow_admin::validate(&self.host, &definition),
                 ),
             ),
-            #[cfg(feature = "orchestrate")]
+            #[cfg(feature = "flow")]
             control::Command::FlowTargets { service } => rpc::ok(
                 id,
                 crate::supervise::ops::flow_admin::targets(&self.host, service.as_deref()),
             ),
-            #[cfg(feature = "orchestrate")]
+            #[cfg(feature = "flow")]
             control::Command::FlowLogs { lines, level } => match crate::platform::log::tail_log(
                 &self.config.paths.logs_dir,
                 Some("flows"),
@@ -249,7 +249,7 @@ impl Daemon {
                     Problem::Internal.error_data(),
                 ),
             },
-            #[cfg(feature = "orchestrate")]
+            #[cfg(feature = "flow")]
             control::Command::FlowUpsert { definition } => {
                 match crate::supervise::ops::flow_admin::upsert(
                     &mut self.host,
@@ -268,7 +268,7 @@ impl Daemon {
                     Err(error) => problem_response(id, -32023, error),
                 }
             }
-            #[cfg(feature = "orchestrate")]
+            #[cfg(feature = "flow")]
             control::Command::FlowDelete { id: flow, force } => {
                 match crate::supervise::ops::flow_admin::delete(
                     &mut self.host,
@@ -281,7 +281,7 @@ impl Daemon {
                     Err(error) => problem_response(id, -32023, error),
                 }
             }
-            #[cfg(feature = "orchestrate")]
+            #[cfg(feature = "flow")]
             control::Command::FlowResume { run, from, force } => {
                 match crate::supervise::ops::flow_admin::resume(
                     &mut self.host,
@@ -295,12 +295,12 @@ impl Daemon {
                     Err(error) => problem_response(id, -32023, error),
                 }
             }
-            #[cfg(feature = "orchestrate")]
+            #[cfg(feature = "flow")]
             control::Command::FlowCheckpoints { flow } => rpc::ok(
                 id,
                 crate::supervise::ops::flow_admin::checkpoints(&self.host, flow.as_deref()),
             ),
-            #[cfg(feature = "orchestrate")]
+            #[cfg(feature = "flow")]
             control::Command::FlowCheckpointClean {
                 flow,
                 older_than_days,
@@ -315,7 +315,7 @@ impl Daemon {
                 Ok(value) => rpc::ok(id, value),
                 Err(error) => problem_response(id, -32023, error),
             },
-            #[cfg(feature = "orchestrate")]
+            #[cfg(feature = "flow")]
             control::Command::FlowRun { run } => match self.engine.get(&run) {
                 Some(record) => rpc::ok(id, json!(record)),
                 None => rpc::err_data(
@@ -325,7 +325,7 @@ impl Daemon {
                     Problem::UnknownService.error_data(),
                 ),
             },
-            #[cfg(feature = "orchestrate")]
+            #[cfg(feature = "flow")]
             control::Command::FlowCancel { run } => {
                 if self.engine.cancel(&run, clock) {
                     rpc::ok(id, json!({ "cancelled": true }))
@@ -338,7 +338,7 @@ impl Daemon {
                     )
                 }
             }
-            #[cfg(feature = "orchestrate")]
+            #[cfg(feature = "flow")]
             control::Command::FlowTrigger { flow, input } => {
                 match crate::supervise::ops::flow::trigger(
                     &mut self.host,
@@ -353,7 +353,7 @@ impl Daemon {
             }
             control::Command::Reload => match self.host.reload(clock) {
                 Ok(summary) => {
-                    #[cfg(feature = "orchestrate")]
+                    #[cfg(feature = "flow")]
                     crate::supervise::ops::flow::sync(&mut self.host, &mut self.engine, clock);
                     rpc::ok(id, summary)
                 }
@@ -582,7 +582,7 @@ impl Daemon {
         service: &str,
         clock: &Clock,
     ) -> Result<Status, ProblemError> {
-        #[cfg(feature = "orchestrate")]
+        #[cfg(feature = "flow")]
         if crate::supervise::ops::flow::is_flow(&self.host, service) {
             use crate::supervise::ops::flow;
             let (host, engine) = (&mut self.host, &mut self.engine);

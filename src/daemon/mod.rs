@@ -28,7 +28,7 @@ pub use shutdown::{shutdown, shutdown_quiet};
 mod assembly;
 mod bootstrap;
 mod driver;
-#[cfg(feature = "orchestrate")]
+#[cfg(feature = "flow")]
 mod flow;
 mod plugins;
 mod shutdown;
@@ -92,7 +92,7 @@ struct Daemon {
     #[cfg(feature = "http")]
     pub(crate) bus: Arc<EventBus>,
     /// The flow executor (#498): queue, per-flow caps, run records.
-    #[cfg(feature = "orchestrate")]
+    #[cfg(feature = "flow")]
     pub(crate) engine: crate::orchestrate::ops::engine::Engine,
 }
 
@@ -138,7 +138,7 @@ impl Daemon {
         bus: Arc<EventBus>,
         boot_ms: u64,
     ) -> Self {
-        #[cfg(not(feature = "orchestrate"))]
+        #[cfg(not(feature = "flow"))]
         let _ = boot_ms;
         #[cfg(not(feature = "http"))]
         let _ = &bus;
@@ -154,13 +154,13 @@ impl Daemon {
                 }
             })
         };
-        #[cfg(feature = "orchestrate")]
+        #[cfg(feature = "flow")]
         let engine = crate::orchestrate::ops::engine::Engine::new(&config, boot_ms);
-        #[cfg(feature = "orchestrate")]
+        #[cfg(feature = "flow")]
         let mut host = Supervisor::new(config.clone(), registry, raw_hub, notifier);
-        #[cfg(not(feature = "orchestrate"))]
+        #[cfg(not(feature = "flow"))]
         let host = Supervisor::new(config.clone(), registry, raw_hub, notifier);
-        #[cfg(feature = "orchestrate")]
+        #[cfg(feature = "flow")]
         host.register_launcher(
             crate::kernel::registry::COMPOSITE_TAG,
             engine.handle().launcher(),
@@ -175,7 +175,7 @@ impl Daemon {
             catalog: crate::face::catalog::Catalog::new(),
             #[cfg(feature = "http")]
             bus,
-            #[cfg(feature = "orchestrate")]
+            #[cfg(feature = "flow")]
             engine,
         }
     }

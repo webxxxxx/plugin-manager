@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
-#[cfg(feature = "orchestrate")]
+#[cfg(feature = "flow")]
 use serde_json::json;
 
 use crate::kernel::contract::{
@@ -40,7 +40,7 @@ pub const RESERVED_BUILTIN_IDS: &[&str] = &["file", "script", "url"];
 pub fn is_reserved_id(id: &str) -> bool {
     id == RESERVED_ID
         || id == RESERVED_DAEMON_ID
-        || (cfg!(feature = "orchestrate") && RESERVED_BUILTIN_IDS.contains(&id))
+        || (cfg!(feature = "flow") && RESERVED_BUILTIN_IDS.contains(&id))
 }
 
 /// The service/plugin id charset. The identity ends up in directory names,
@@ -380,15 +380,15 @@ impl Registry {
         registry
             .insert(Service::builtin_svc(limits))
             .expect("the built-in svc id is inserted exactly once");
-        #[cfg(feature = "orchestrate")]
+        #[cfg(feature = "flow")]
         registry
             .insert(Service::builtin_file(limits))
             .expect("the built-in file id is inserted exactly once");
-        #[cfg(feature = "orchestrate")]
+        #[cfg(feature = "flow")]
         registry
             .insert(Service::builtin_script(limits))
             .expect("the built-in script id is inserted exactly once");
-        #[cfg(feature = "orchestrate")]
+        #[cfg(feature = "flow")]
         registry
             .insert(Service::builtin_url(limits))
             .expect("the built-in url id is inserted exactly once");
@@ -397,7 +397,7 @@ impl Registry {
 
     /// Bind the builtin capabilities to their runtime policy (the data dir is
     /// not part of a service definition). Called by the supervisor's reload.
-    #[cfg(feature = "orchestrate")]
+    #[cfg(feature = "flow")]
     pub fn configure_builtins(&mut self, config: &crate::platform::config::Config) {
         let roots = config.settings.flow_file_roots.clone().unwrap_or_default();
         if let Some(service) = self.services.get_mut("file") {
