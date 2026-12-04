@@ -845,7 +845,10 @@ const CHECKS = [
   {
     id: "empty-art-uploads",
     run(page) {
-      const empty = page.slice(page.indexOf('<div id="empty"'), page.indexOf('<footer class="app-foot"'));
+      // The footer is shared by the 插件 and 编排 pages, so it sits outside the
+      // plugin section; the empty state ends at the section boundary (#538).
+      const start = page.indexOf('<div id="empty"');
+      const empty = page.slice(start, page.indexOf("</section>", start));
       for (const needle of [
         'class="empty-art empty-art-button"',
         'onclick="pickInstall()"',
@@ -993,8 +996,8 @@ const CHECKS = [
           throw new Error("close_action is missing its labelled option: " + label);
         }
       }
-      if (!page.includes("'tray', 'hide', 'quit'")) {
-        throw new Error("close_action options must be tray/hide/quit");
+      if (!page.includes("'1': 'tray', '2': 'hide', '3': 'quit'")) {
+        throw new Error("close_action options must map to tray/hide/quit");
       }
       if (/\btray: '\d/.test(page)) {
         throw new Error("close_action labels must not repeat the legacy 1/2/3 prefixes");
@@ -2675,7 +2678,7 @@ const CHECKS = [
     id: "flow-state-tag-is-the-lifecycle",
     run(page) {
       const row = functionBody(page, "flowRow");
-      for (const needle of ["classList.add('click')", "actFlow(", "? 'stop' : 'start'"]) {
+      for (const needle of ["stateTag.classList.add('click')", "actFlow(", "? 'stop' : 'start'"]) {
         if (!row.includes(needle)) {
           throw new Error("the flow state tag lost its start/stop action: " + needle);
         }
@@ -2711,6 +2714,75 @@ const CHECKS = [
       return page.replace(
         "    .tablewrap.flows table { display:table; min-width:660px; }",
         "    .tablewrap.flows table { display:table; }",
+      );
+    },
+  },
+  {
+    id: "flow-page-matches-the-plugin-list",
+    run(page) {
+      if (!/<section class="card list-card hidden" id="flowPage">/.test(page)) {
+        throw new Error("the flow page is not the plugin page's list card");
+      }
+      const summary = page.indexOf('id="flowSummary"');
+      const controls = page.indexOf('class="catalog-controls"', summary);
+      if (summary < 0 || controls < 0) {
+        throw new Error("the flow toolbar is not split into title and controls");
+      }
+      if (!page.slice(summary, controls).includes('id="flowRefresh"')) {
+        throw new Error("the refresh icon must sit between the flow summary and the search/actions");
+      }
+      const tools = page.slice(controls, page.indexOf('id="flowTableWrap"', controls));
+      for (const needle of [
+        'id="flowQuery"',
+        'class="ghost flow-log-btn"',
+        'class="catalog-upload"',
+        'id="flowAdd"',
+      ]) {
+        if (!tools.includes(needle)) throw new Error("the flow toolbar lost its " + needle);
+      }
+      if (page.includes("flow-layout") || page.includes("flow-list-card")) {
+        throw new Error("the flow list still draws its own card inside the shell");
+      }
+      for (const stale of ["未武装", "最近 run", "run 详情"]) {
+        if (page.includes(stale)) throw new Error("the flow page still says " + stale);
+      }
+      if (!page.includes("运行状态") || !page.includes("运行详情")) {
+        throw new Error("the flow page did not adopt the new run terms");
+      }
+      const row = functionBody(page, "flowRow");
+      for (const needle of ["rowActionButton(", "icon: 'play'", "icon: 'detail'"]) {
+        if (!row.includes(needle)) throw new Error("the flow action column is not icon-only: " + needle);
+      }
+      return "the flow page uses the plugin list card, toolbar, terms and icon actions";
+    },
+    mutate(page) {
+      return page.replace(
+        'class="card list-card hidden" id="flowPage"',
+        'class="orchestration hidden" id="flowPage"',
+      );
+    },
+  },
+  {
+    id: "run-dialog-scrolls-only-the-body",
+    run(page) {
+      const panel = cssRule(page, ".modal .panel.run-dialog");
+      if (!panel || !/display:\s*flex/.test(panel) || !/overflow:\s*hidden/.test(panel)) {
+        throw new Error("the run dialog keeps its own outer scrollbar");
+      }
+      const body = cssRule(page, ".run-dialog .dialog-body");
+      if (!body || !/flex:1 1 auto/.test(body) || !/overflow-y:auto/.test(body) || /max-height/.test(body)) {
+        throw new Error("the run dialog body is not the only scrolling region");
+      }
+      const preview = cssRule(page, ".preview");
+      if (!preview || !/white-space:pre-wrap/.test(preview) || /text-overflow/.test(preview)) {
+        throw new Error("a step result is still ellipsised instead of shown whole");
+      }
+      return "only the run dialog body scrolls and the step result wraps in full";
+    },
+    mutate(page) {
+      return page.replace(
+        "  .preview { margin-top:6px;",
+        "  .preview { text-overflow:ellipsis; white-space:nowrap; margin-top:6px;",
       );
     },
   },
