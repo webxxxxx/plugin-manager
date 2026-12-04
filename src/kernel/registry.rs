@@ -677,7 +677,10 @@ mod tests {
             .expect("file service");
         assert_eq!(spec.binding["roots"][0].as_str(), temp.to_str());
         assert_eq!(spec.binding["roots"][1].as_str(), extra_file.to_str());
-        assert_eq!(spec.binding["data"].as_str(), Some(data.to_string_lossy().as_ref()));
+        assert_eq!(
+            spec.binding["data"].as_str(),
+            Some(data.to_string_lossy().as_ref())
+        );
         let script = registry
             .get("script")
             .and_then(|service| service.impl_ref.as_ref())
