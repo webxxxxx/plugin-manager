@@ -3254,8 +3254,18 @@ const CHECKS = [
         functionBody(page, name);
       }
       const render = functionBody(page, "renderRunHistory");
-      for (const needle of ["runsForFlow", "runStateTag", "rowActionButton", "icon: 'detail'", "icon: 'remove'", "disabled: active"]) {
+      for (const needle of ["historyRunsForFlow", "runStateTag", "rowActionButton", "icon: 'detail'", "icon: 'remove'", "disabled: active"]) {
         if (!render.includes(needle)) throw new Error("the run history row lost " + needle);
+      }
+      const snapshot = functionBody(page, "applyFlowsSnapshot");
+      for (const needle of ["HISTORY_RUNS", "byId"]) {
+        if (!snapshot.includes(needle)) {
+          throw new Error("the snapshot can shrink an open run history: " + needle);
+        }
+      }
+      const open = functionBody(page, "openRunHistory");
+      if (!open.includes("HISTORY_RUNS = data.runs")) {
+        throw new Error("the history dialog does not keep its own full run list");
       }
       const del = functionBody(page, "deleteRun");
       for (const needle of ["confirmAction(", "method: 'DELETE'", "/api/v1/runs/"]) {
