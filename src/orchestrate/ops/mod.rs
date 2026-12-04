@@ -13,6 +13,7 @@ pub mod checkpoint;
 pub mod engine;
 pub mod eval;
 mod notify;
+pub mod resume;
 pub mod run;
 pub mod store;
 

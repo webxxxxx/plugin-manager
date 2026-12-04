@@ -139,3 +139,66 @@ fn resume_seeds_completed_steps_and_pins_the_failed_input() {
     assert!(record.steps[0].resumed, "the completed step is inherited");
     assert_eq!(record.steps[1].state, StepState::Succeeded);
 }
+
+#[test]
+fn resume_from_one_parallel_branch_reruns_the_failed_sibling() {
+    let mut harness = Harness::new(settings());
+    harness.fake = Fake::default().with_target("svc.version", Effect::Read, true);
+    let flow = json!({
+        "checkpoint": true,
+        "steps": [
+            {"id": "start", "target": "svc.version", "output": {"v": {"$from": "/reply/v"}}},
+            {"id": "left", "target": "svc.version", "needs": ["start"]},
+            {"id": "right", "target": "svc.version", "needs": ["start"]}
+        ]
+    });
+    let id = harness.submit("digest", flow.clone(), json!({}), Value::Null);
+    harness.tick();
+    harness.fake.complete(json!({"v": 1}));
+    harness.tick();
+    assert_eq!(harness.fake.calls.len(), 2, "both branches dispatch");
+    harness.fake.fail(Failure::new(
+        Class::ImplementationError,
+        Retry::Never,
+        "left boom",
+    ));
+    harness.tick();
+    harness.fake.fail(Failure::new(
+        Class::ImplementationError,
+        Retry::Never,
+        "right boom",
+    ));
+    harness.tick();
+    assert_eq!(
+        harness.engine.get(&id).expect("record").state,
+        RunState::Failed
+    );
+
+    let checkpoint = harness
+        .engine
+        .load_checkpoint("digest", &id)
+        .expect("checkpoint");
+    let parsed =
+        crate::orchestrate::parse(&flow, &crate::platform::limits::test_default()).expect("flow");
+    harness.fake.binding = Some(json!({}));
+    let resumed = harness
+        .engine
+        .resume(
+            "digest".into(),
+            parsed,
+            json!({}),
+            checkpoint,
+            "left",
+            false,
+            &harness.clock,
+        )
+        .expect("resume");
+    harness.tick();
+    assert_eq!(
+        harness.fake.calls.len(),
+        2,
+        "left and the failed sibling right both run"
+    );
+    let record = harness.engine.get(&resumed).expect("record");
+    assert!(record.steps[0].resumed, "start is inherited");
+}
