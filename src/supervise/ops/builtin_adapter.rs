@@ -140,6 +140,12 @@ impl BuiltinWire {
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// 会阻塞调用线程的内建能力：url 的非流式方法、file、script。
+    /// `svc` 的 version/health/status 只读内存，保持同步即可。
+    fn blocks_the_caller(&self) -> bool {
+        matches!(self.contract.id.as_str(), "url" | "file" | "script")
+    }
+
     fn value(
         &self,
         caller: Option<&Caller>,
@@ -325,6 +331,65 @@ impl Wire for BuiltinWire {
             }
             return Ok(());
         }
+        // 同步能力也不能占着事件循环：#549 里一个 62 秒的 url.get 把管理面、
+        // 看门狗和 step deadline 一起卡住。与流式分支同一个 seam：call 立刻
+        // 返回，结果由 done 交付，晚到的结果由引擎按已 settled 的 step 忽略。
+        if self.blocks_the_caller() {
+            let worker = BuiltinWire {
+                contract: self.contract.clone(),
+                roots: self.roots.clone(),
+                script_cwd: self.script_cwd.clone(),
+                data_dir: self.data_dir.clone(),
+                running: self.running.clone(),
+                forced_failure: self.forced_failure,
+                #[cfg(test)]
+                emit: self.emit,
+            };
+            let capability = invocation.capability.as_str().to_string();
+            let arguments = invocation.arguments;
+            let timeout = invocation.timeout;
+            let cancel = invocation.cancel;
+            let caller = invocation.caller;
+            let done = std::sync::Arc::new(std::sync::Mutex::new(Some(done)));
+            let worker_done = done.clone();
+            let spawned = std::thread::Builder::new()
+                .name(format!("builtin-{capability}"))
+                .spawn(move || {
+                    let done = worker_done
+                        .lock()
+                        .expect("builtin done slot")
+                        .take()
+                        .expect("builtin done once");
+                    let value = if !worker.running.load(Ordering::SeqCst) {
+                        Err(Failure::new(
+                            crate::kernel::failure::Class::NotRunning,
+                            crate::kernel::failure::Retry::After(std::time::Duration::from_secs(1)),
+                            "builtin service is stopped",
+                        ))
+                    } else {
+                        worker.value(
+                            caller.as_ref(),
+                            &capability,
+                            &arguments,
+                            events.as_ref(),
+                            timeout,
+                            &cancel,
+                        )
+                    };
+                    done(value.map(Reply::Value));
+                });
+            if let Err(error) = spawned {
+                if let Some(done) = done.lock().expect("builtin done slot").take() {
+                    done(Err(Failure::new(
+                        crate::kernel::failure::Class::ImplementationError,
+                        crate::kernel::failure::Retry::Never,
+                        format!("cannot start the builtin worker: {error}"),
+                    )));
+                }
+            }
+            return Ok(());
+        }
+
         let value = self.value(
             invocation.caller.as_ref(),
             invocation.capability.as_str(),
@@ -381,6 +446,58 @@ mod tests {
             Box::new(BuiltinWire::new(contract()).forced_failure(class)),
         )
         .expect("valid contract")
+    }
+
+    #[test]
+    fn a_blocking_builtin_call_returns_before_the_call_finishes() {
+        // 只 accept、不回包的监听器：url.get 会一直等到自己的 timeout。
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listener");
+        let port = listener.local_addr().expect("addr").port();
+        let server = std::thread::spawn(move || {
+            let (socket, _) = listener.accept().expect("accept");
+            std::thread::sleep(std::time::Duration::from_millis(900));
+            drop(socket);
+        });
+
+        let service = Service::builtin_url(&crate::platform::limits::test_default());
+        let mut instance = Instance::new(
+            service.contract.clone(),
+            Box::new(BuiltinWire::from_ref(
+                &service.contract,
+                service.impl_ref.as_ref().expect("spec"),
+            )),
+        )
+        .expect("valid contract");
+
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let started = std::time::Instant::now();
+        instance
+            .call(
+                Invocation::new(
+                    "get",
+                    json!({"url": format!("http://127.0.0.1:{port}/"), "timeout_ms": 500}),
+                    std::time::Duration::from_secs(2),
+                ),
+                None,
+                Box::new(move |outcome| {
+                    let _ = sender.send(outcome);
+                }),
+            )
+            .expect("accepted");
+        let blocked = started.elapsed();
+        assert!(
+            blocked < std::time::Duration::from_millis(100),
+            "call must not block the caller: {blocked:?}"
+        );
+
+        let outcome = receiver
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("the result arrives later");
+        assert!(
+            matches!(&outcome, Err(failure) if failure.class == Class::Timeout),
+            "a hanging response must time out: {outcome:?}"
+        );
+        server.join().expect("server");
     }
 
     #[test]
@@ -584,10 +701,7 @@ mod tests {
         let data = dir.0.join("data");
         let caller_root = data.join("flows").join("demo").join("data");
         std::fs::create_dir_all(&caller_root).expect("caller root");
-        let name = source
-            .file_name()
-            .expect("shell file name")
-            .to_os_string();
+        let name = source.file_name().expect("shell file name").to_os_string();
         let program = caller_root.join(name);
         std::fs::copy(&source, &program).expect("copy shell");
         #[cfg(unix)]
@@ -655,7 +769,11 @@ mod tests {
             failure.class,
             crate::kernel::failure::Class::MissingDependency
         );
-        assert!(failure.detail.contains("flow feature"), "{}", failure.detail);
+        assert!(
+            failure.detail.contains("flow feature"),
+            "{}",
+            failure.detail
+        );
     }
 
     #[test]

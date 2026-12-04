@@ -176,6 +176,83 @@ fn a_manual_trigger_queues_a_run_and_the_record_reports_its_steps() {
     assert!(detail["finished_at"].is_string(), "{detail}");
 }
 
+/// 慢内建步骤不能再卡住管理面（#549）：daemon 在事件循环里同步跑 `url.get`
+/// 时，控制台的 `GET /api/v1/flows` 会和 step 一起挂住，运行详情框因此弹不出来。
+#[test]
+fn a_slow_builtin_step_does_not_stall_the_management_plane() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listener");
+    let port = listener.local_addr().expect("addr").port();
+    let server = std::thread::spawn(move || {
+        let (socket, _) = listener.accept().expect("accept");
+        std::thread::sleep(Duration::from_secs(2));
+        drop(socket);
+    });
+
+    let mut sandbox = Sandbox::new();
+    let path = sandbox.config.join("services.d").join("slow.json");
+    let flow = json!({
+        "schema": 1,
+        "id": "slow",
+        "version": "1.0.0",
+        "desc": "慢步骤",
+        "flow": {
+            "steps": [{
+                "id": "hang",
+                "target": "url.get",
+                "timeout": 1,
+                "input": {
+                    "url": format!("http://127.0.0.1:{port}/"),
+                    "timeout_ms": 1500
+                }
+            }]
+        }
+    });
+    fs::write(path, serde_json::to_vec(&flow).expect("definition")).expect("write flow definition");
+    sandbox.start_daemon();
+    let address = sandbox.wait_for_http();
+    wait_for_state(&sandbox, &address, "slow", "running");
+
+    let queued = request(
+        &address,
+        "POST",
+        "/api/v1/flows/slow/trigger",
+        "application/json",
+        br#"{}"#,
+    );
+    assert_eq!(queued.status, 200, "{}", queued.body);
+    let run = queued.body["run_id"].as_str().expect("run id").to_string();
+    let detail_url = format!("/api/v1/runs/{run}");
+
+    // 每轮都走两次管理请求：roster 与 run detail。慢步骤在途时任何一次都不能
+    // 等它；等到 run 结束为止，记录最坏的一次。
+    let mut worst = Duration::ZERO;
+    let deadline = std::time::Instant::now() + Duration::from_secs(8);
+    let finished = loop {
+        let started = std::time::Instant::now();
+        let roster = request(&address, "GET", "/api/v1/flows", "", b"");
+        worst = worst.max(started.elapsed());
+        assert_eq!(roster.status, 200, "{}", roster.body);
+        let started = std::time::Instant::now();
+        let detail = request(&address, "GET", &detail_url, "", b"").body;
+        worst = worst.max(started.elapsed());
+        if !matches!(detail["state"].as_str(), Some("queued" | "running")) {
+            break detail;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "run {run} never finished; worst management wait {worst:?}; last: {detail}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert!(
+        worst < Duration::from_millis(1000),
+        "a management request waited for the slow step: {worst:?}"
+    );
+    assert_eq!(finished["steps"][0]["state"], "failed", "{finished}");
+    assert_eq!(finished["steps"][0]["class"], "timeout", "{finished}");
+    server.join().expect("server");
+}
+
 /// 控制台目前只能看到失败步骤的类别；真正能指导修复的是 detail。
 /// 记录里两者都要有，成功步骤不得残留旧 detail。
 #[test]
