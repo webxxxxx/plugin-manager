@@ -249,6 +249,7 @@ impl Wire for BuiltinWire {
         // free (supervision, management drain and flow.cancel all run there) by
         // letting the stream worker own the blocking read loop; the completion
         // callback is the seam that already allows an asynchronous carrier.
+        #[cfg(feature = "flow")]
         if self.contract.id.as_str() == "url"
             && matches!(invocation.capability.as_str(), "sse" | "ws")
         {
