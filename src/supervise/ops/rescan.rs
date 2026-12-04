@@ -15,6 +15,15 @@ use crate::supervise::model::definition;
 use crate::supervise::model::runtime::{self};
 use crate::supervise::ops::host::Supervisor;
 
+/// 一次 reload 的扫描结果：定义已 merge 好，还没停/启任何服务。
+pub(crate) struct ReloadPlan {
+    pub(crate) desired: BTreeMap<String, Service>,
+    /// 还在跑的 stale 服务：调用方先停，再调 `reload_remove`。
+    pub(crate) stops: Vec<String>,
+    /// 已经移除的 stale（原本就不活跃，begin 里直接清掉）。
+    pub(crate) removed: Vec<String>,
+}
+
 impl Supervisor {
     /// Re-scan `services.d` plus the plugin store and reconcile the registry.
     /// Running services keep running (a changed exec applies at the next start);
@@ -47,17 +56,19 @@ impl Supervisor {
         }
     }
 
+    /// daemon 在每次 tick 后取走一次 rescan 请求。
+    pub(crate) fn take_rescan_request(&mut self) -> bool {
+        std::mem::take(&mut self.rescan_requested)
+    }
+
     pub(crate) fn reload(&mut self, clock: &Clock) -> Result<Value, ProblemError> {
         let summary = self.reconcile_definitions(clock)?;
         self.services_fingerprint = services_fingerprint(&self.config.paths.services_dir);
         Ok(summary)
     }
 
-    /// Re-scan `services.d` plus the plugin store and reconcile the registry.
-    /// Running services keep running (a changed exec applies at the next start);
-    /// definitions that disappeared are stopped and forgotten. Shared by
-    /// `svc reload`, the periodic rescan, and boot recovery.
-    pub(crate) fn reconcile_definitions(&mut self, clock: &Clock) -> Result<Value, ProblemError> {
+    /// 扫描 `services.d` 与插件根并算 desired/stale；不等待任何进程。
+    pub(crate) fn reload_begin(&mut self) -> Result<ReloadPlan, ProblemError> {
         let mut loaded =
             definition::load_services(&self.config.paths.services_dir, &self.config.limits);
         for issue in &loaded.issues {
@@ -89,37 +100,57 @@ impl Supervisor {
         }
         let desired =
             reconcile::merge_desired(loaded.registry.managed_values().cloned(), Vec::new());
-
-        let mut removed = Vec::new();
         let stale = reconcile::stale_ids(
             self.registry
                 .managed_values()
                 .map(|service| service.id.as_str()),
             &desired,
         );
+        let mut plan = ReloadPlan {
+            desired,
+            stops: Vec::new(),
+            removed: Vec::new(),
+        };
         for id in stale {
-            let active = self
-                .slots
-                .get(&id)
-                .map(|slot| {
-                    matches!(
-                        slot.machine.state,
-                        State::Starting | State::Running | State::Stopping | State::Backoff
-                    )
-                })
-                .unwrap_or(false);
-            if active {
-                let _ = self.stop_service(&id, clock);
+            if self.reload_active(&id) {
+                plan.stops.push(id);
+            } else {
+                self.reload_remove(&id);
+                plan.removed.push(id);
             }
-            self.slots.remove(&id);
-            self.registry.remove(&id);
-            runtime::remove(&id, &self.config.paths);
-            self.persisted.remove(&id);
-            info!("reload: removed {}", id);
-            removed.push(id);
         }
+        Ok(plan)
+    }
 
-        let (added, updated) = self.apply_definitions(desired);
+    fn reload_active(&self, id: &str) -> bool {
+        self.slots
+            .get(id)
+            .map(|slot| {
+                matches!(
+                    slot.machine.state,
+                    State::Starting | State::Running | State::Stopping | State::Backoff
+                )
+            })
+            .unwrap_or(false)
+    }
+
+    /// 一个 stale 服务已停：从槽、注册表、运行记录里移除。
+    pub(crate) fn reload_remove(&mut self, id: &str) {
+        self.slots.remove(id);
+        self.registry.remove(id);
+        runtime::remove(id, &self.config.paths);
+        self.persisted.remove(id);
+        info!("reload: removed {}", id);
+    }
+
+    pub(crate) fn reconcile_definitions(&mut self, clock: &Clock) -> Result<Value, ProblemError> {
+        let mut plan = self.reload_begin()?;
+        for id in plan.stops.clone() {
+            let _ = self.stop_service(&id, clock);
+            self.reload_remove(&id);
+            plan.removed.push(id);
+        }
+        let (added, updated) = self.apply_definitions(plan.desired);
 
         // Only definitions that appeared *now* are started: a reload must not
         // resurrect services the operator stopped, nor retry Failed ones.
@@ -137,7 +168,7 @@ impl Supervisor {
         }
         self.sweep_runtime_records();
         self.catalog_dirty = true;
-        Ok(json!({ "added": added, "removed": removed, "updated": updated }))
+        Ok(json!({ "added": added, "removed": plan.removed, "updated": updated }))
     }
 
     /// One reconcile pass over the desired definitions: register new services and
