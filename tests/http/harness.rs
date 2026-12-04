@@ -120,6 +120,17 @@ impl Sandbox {
         command.output().expect("run svc")
     }
 
+    /// Spawn the `plugin` entry (`plugin install ...`) without waiting.
+    pub(crate) fn spawn_plugin(&self, args: &[&str]) -> Child {
+        let mut command = Command::new(&self.plugin);
+        command.args(args);
+        self.env(&mut command);
+        command
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        command.spawn().expect("spawn plugin")
+    }
+
     pub(crate) fn start_daemon(&mut self) {
         self.start_daemon_with_bind("127.0.0.1:0");
     }

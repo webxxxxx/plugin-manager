@@ -12,6 +12,7 @@
 use std::collections::VecDeque;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{SyncSender, TrySendError};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 
@@ -19,13 +20,15 @@ use serde_json::{json, Value};
 
 use crate::face::control::Command;
 use crate::kernel::call::CallId;
-use crate::kernel::failure::Problem;
+use crate::kernel::failure::{Problem, ProblemError};
 use crate::manage::ops::bundle::Options;
 use crate::manage::ops::config::ConfigSource;
 use crate::platform::config::Config;
 use crate::platform::log::{self, Level};
 use crate::wire::control::channel::Reply;
 use crate::wire::message::rpc;
+
+use super::pending::{Completion, VerifiedInstall};
 
 /// 队列上限。和 server 的阻塞池同一个数量级：背压要能被调用方看见，而不是
 /// 让长任务在内存里排队。
@@ -337,9 +340,135 @@ fn worker<T: Send + 'static>(
     }
 }
 
-/// 宿主池：固定队列上限，任务执行 `Job::run` 并把结果写回控制通道。
-pub(super) fn pool(threads: usize) -> BoundedPool<Work> {
-    BoundedPool::new(threads, QUEUE_CAPACITY, run_work)
+/// 池任务：纯 I/O 命令直接回包；异步命令的一段把结果送回事件循环。
+pub(super) enum HostTask {
+    Reply(Work),
+    InstallVerify {
+        call: CallId,
+        config: Arc<Config>,
+        install: crate::face::control::Install,
+    },
+    InstallCommit {
+        call: CallId,
+        config: Arc<Config>,
+        install: crate::face::control::Install,
+        verified: VerifiedInstall,
+        still_running: bool,
+    },
+}
+
+/// 宿主池：固定队列上限，任务分派到 `run_host`。
+pub(super) fn pool(threads: usize, completions: SyncSender<Completion>) -> BoundedPool<HostTask> {
+    let completions = Arc::new(Mutex::new(completions));
+    BoundedPool::new(threads, QUEUE_CAPACITY, move |task| {
+        run_host(task, &completions)
+    })
+}
+
+fn run_host(task: HostTask, completions: &Mutex<SyncSender<Completion>>) {
+    match task {
+        HostTask::Reply(work) => run_work(work),
+        HostTask::InstallVerify {
+            call,
+            config,
+            install,
+        } => {
+            let outcome = catch_unwind(AssertUnwindSafe(|| verify_install(&config, &install)))
+                .unwrap_or_else(
+                    |_| Err(Problem::Internal.error("the install verify job panicked")),
+                );
+            send_completion(completions, Completion::InstallVerified { call, outcome });
+        }
+        HostTask::InstallCommit {
+            call,
+            config,
+            install,
+            verified,
+            still_running,
+        } => {
+            let outcome = catch_unwind(AssertUnwindSafe(|| {
+                commit_install(&config, &install, verified, still_running)
+            }))
+            .unwrap_or_else(|_| Err(Problem::Internal.error("the install commit job panicked")));
+            send_completion(completions, Completion::InstallCommitted { call, outcome });
+        }
+    }
+}
+
+fn send_completion(completions: &Mutex<SyncSender<Completion>>, completion: Completion) {
+    // 队列满说明循环长期没抽完成；这一条会由 pending deadline 回 timeout。
+    match completions
+        .lock()
+        .expect("completion sender")
+        .try_send(completion)
+    {
+        Ok(()) | Err(TrySendError::Full(_)) | Err(TrySendError::Disconnected(_)) => {}
+    }
+}
+
+/// install 第一段：签名、文件表、平台、hooks 策略与解释器。没有任何副作用，
+/// 整包读进内存后交给第二段，第二段不再读盘。
+fn verify_install(
+    config: &Config,
+    install: &crate::face::control::Install,
+) -> Result<VerifiedInstall, ProblemError> {
+    let verified = crate::manage::verify(
+        &config.paths,
+        std::path::Path::new(&install.path),
+        config.settings.allow_insecure_install,
+        install.allow_hooks,
+    )?;
+    Ok(VerifiedInstall {
+        package: verified.package,
+        signature_verified: verified.signature_verified,
+        interpreter: verified.interpreter,
+    })
+}
+
+/// install 第二段：落盘与 post-install hooks。保留旧同步路径的空间检查与
+/// keep-old → replace 回退，所以换到 worker 不改变小卷上的行为。
+fn commit_install(
+    config: &Config,
+    install: &crate::face::control::Install,
+    verified: VerifiedInstall,
+    still_running: bool,
+) -> Result<crate::kernel::registry::Service, ProblemError> {
+    let paths = &config.paths;
+    let limits = &config.limits;
+    let requested_root = install.root.as_deref().map(std::path::Path::new);
+    let mut poll = || {};
+    let mut hooks = crate::supervise::ops::hook::Runner::new(paths, limits, &mut poll);
+    let result = crate::manage::install_package(
+        paths,
+        limits,
+        &verified.package,
+        install.strategy,
+        install.allow_hooks,
+        verified.interpreter.clone(),
+        requested_root,
+        &mut hooks,
+    );
+    match result {
+        Ok(service) => Ok(service),
+        Err(crate::manage::InstallFailure::OutOfSpace(_error))
+            if install.strategy == crate::manage::Strategy::KeepOld && !still_running =>
+        {
+            // The package fits only after the old versions go: same fallback
+            // the synchronous path has always had (#432).
+            crate::manage::install_package(
+                paths,
+                limits,
+                &verified.package,
+                crate::manage::Strategy::Replace,
+                install.allow_hooks,
+                verified.interpreter,
+                requested_root,
+                &mut hooks,
+            )
+            .map_err(crate::manage::InstallFailure::into_problem)
+        }
+        Err(failure) => Err(failure.into_problem()),
+    }
 }
 
 fn run_work(work: Work) {

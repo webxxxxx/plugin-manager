@@ -1,0 +1,164 @@
+//! 异步命令的 pending 表与完成队列（#554）。
+//!
+//! 重命令不再在事件循环里一次做完：循环登记一条 pending，把可以离开状态的
+//! 阶段交给宿主阻塞池，池用 `Completion` 回到循环，再由 `tick` 推进下一段。
+//! 循环全程不 sleep；每段完成后都由同一条 `drain_completions` 推进。
+//!
+//! 加一个新命令：在 [`Completion`] 加一个阶段、在 [`PendingCommands`] 里放它的
+//! 状态、在 `Daemon::drain_completions` 里写该阶段的下一条边。
+
+use std::collections::BTreeMap;
+use std::sync::mpsc::Receiver;
+use std::time::{Duration, Instant};
+
+use serde_json::Value;
+
+use crate::face::control;
+use crate::kernel::call::CallId;
+use crate::kernel::failure::ProblemError;
+use crate::kernel::registry::{Interpreter, Service};
+use crate::manage::Package;
+use crate::wire::control::channel::Reply;
+
+/// 池里完成、需要回到循环继续的那一段结果。
+pub(super) enum Completion {
+    /// install 的 verify：签名、文件表、平台、hooks 策略、解释器。
+    InstallVerified {
+        call: CallId,
+        outcome: Result<VerifiedInstall, ProblemError>,
+    },
+    /// install 的落盘 + hooks：纯文件系统，不碰 Supervisor。
+    InstallCommitted {
+        call: CallId,
+        outcome: Result<Service, ProblemError>,
+    },
+}
+
+/// verify 通过后的包与解释器；整个包已在内存里，落盘阶段不再读盘。
+pub(super) struct VerifiedInstall {
+    pub(super) package: Package,
+    pub(super) signature_verified: bool,
+    pub(super) interpreter: Option<Interpreter>,
+}
+
+/// install 第二段需要的、由第一段和循环决定的事实。
+pub(super) struct InstallCommit {
+    pub(super) version: String,
+    pub(super) was_running: bool,
+    pub(super) still_running: bool,
+    pub(super) signature_verified: bool,
+}
+
+/// 一条等待完成的 install。
+pub(super) struct PendingInstall {
+    pub(super) reply: Reply,
+    pub(super) id: Option<Value>,
+    pub(super) install: control::Install,
+    pub(super) deadline: Instant,
+    /// 已经提交给池的第二段；`None` 表示还在 verify。
+    pub(super) commit: Option<InstallCommit>,
+}
+
+/// 所有 in-flight 命令。表很小（每个 install 一条），用 BTreeMap 保持确定性。
+pub(super) struct PendingCommands {
+    entries: BTreeMap<CallId, PendingInstall>,
+    completions: Receiver<Completion>,
+}
+
+impl PendingCommands {
+    pub(super) fn new(completions: Receiver<Completion>) -> PendingCommands {
+        PendingCommands {
+            entries: BTreeMap::new(),
+            completions,
+        }
+    }
+
+    pub(super) fn insert(&mut self, call: CallId, pending: PendingInstall) {
+        self.entries.insert(call, pending);
+    }
+
+    pub(super) fn remove(&mut self, call: CallId) -> Option<PendingInstall> {
+        self.entries.remove(&call)
+    }
+
+    pub(super) fn try_completion(&self) -> Option<Completion> {
+        self.completions.try_recv().ok()
+    }
+
+    /// 超过 deadline 的条目（安装的池阶段丢了或卡死时不能永远不回包）。
+    pub(super) fn expire(&mut self, now: Instant) -> Vec<(CallId, PendingInstall)> {
+        let expired: Vec<CallId> = self
+            .entries
+            .iter()
+            .filter(|(_, pending)| pending.deadline <= now)
+            .map(|(call, _)| *call)
+            .collect();
+        expired
+            .into_iter()
+            .filter_map(|call| self.entries.remove(&call).map(|pending| (call, pending)))
+            .collect()
+    }
+
+    /// daemon 退出时把还没回包的都取出来；调用方逐个回失败，避免连接悬着。
+    pub(super) fn drain(&mut self) -> Vec<(CallId, PendingInstall)> {
+        std::mem::take(&mut self.entries).into_iter().collect()
+    }
+}
+
+/// install 从提交到池完成的上限。与 HTTP 的 control timeout 分开：安装可以
+/// 合理超过一个管理路由的预算，但不能无限挂着。
+pub(super) const INSTALL_DEADLINE: Duration = Duration::from_secs(15 * 60);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::manage::Strategy;
+
+    fn install(path: &str) -> control::Install {
+        control::Install {
+            path: path.to_string(),
+            strategy: Strategy::Replace,
+            allow_hooks: false,
+            expected_id: None,
+            expected_version: None,
+            root: None,
+        }
+    }
+
+    fn entry(deadline: Instant) -> PendingInstall {
+        let (sender, _receiver) = std::sync::mpsc::channel();
+        PendingInstall {
+            reply: Reply::plain(sender),
+            id: None,
+            install: install("demo.spk"),
+            deadline,
+            commit: None,
+        }
+    }
+
+    #[test]
+    fn expire_only_removes_entries_past_their_deadline() {
+        let (_sender, receiver) = std::sync::mpsc::channel();
+        let mut pending = PendingCommands::new(receiver);
+        let now = Instant::now();
+        pending.insert(CallId::FIRST, entry(now + Duration::from_secs(60)));
+        pending.insert(CallId::FIRST.next(), entry(now - Duration::from_secs(1)));
+
+        let expired = pending.expire(now);
+        assert_eq!(expired.len(), 1);
+        assert_eq!(expired[0].0, CallId::FIRST.next());
+        assert!(pending.remove(CallId::FIRST).is_some());
+        assert!(pending.remove(CallId::FIRST.next()).is_none());
+    }
+
+    #[test]
+    fn drain_hands_every_pending_entry_back() {
+        let (_sender, receiver) = std::sync::mpsc::channel();
+        let mut pending = PendingCommands::new(receiver);
+        let now = Instant::now();
+        pending.insert(CallId::FIRST, entry(now));
+        pending.insert(CallId::FIRST.next(), entry(now));
+        assert_eq!(pending.drain().len(), 2);
+        assert!(pending.drain().is_empty());
+    }
+}
