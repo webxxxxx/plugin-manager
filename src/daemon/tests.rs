@@ -437,8 +437,15 @@ fn send_on(
             reply: crate::wire::control::channel::Reply::plain(sender),
         },
     );
-    let line = receiver.recv().expect("reply");
-    serde_json::from_str(&line).expect("response")
+    // install 现在是两段（#554）：池完成的结果要由循环的 drain 推进；测试没有
+    // 真事件循环，所以这里替它抽完成队列。
+    loop {
+        match receiver.recv_timeout(Duration::from_millis(10)) {
+            Ok(line) => return serde_json::from_str(&line).expect("response"),
+            Err(mpsc::RecvTimeoutError::Timeout) => daemon.drain_completions(&clock()),
+            Err(mpsc::RecvTimeoutError::Disconnected) => panic!("control reply lost"),
+        }
+    }
 }
 
 /// 纯 I/O 命令由宿主阻塞池回答（#551）：回包从 worker 线程发出，事件循环

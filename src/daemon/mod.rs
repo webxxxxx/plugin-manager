@@ -31,6 +31,7 @@ mod bootstrap;
 mod driver;
 #[cfg(feature = "flow")]
 mod flow;
+mod pending;
 mod plugins;
 mod shutdown;
 mod tools;
@@ -96,8 +97,10 @@ struct Daemon {
     /// The flow executor (#498): queue, per-flow caps, run records.
     #[cfg(feature = "flow")]
     pub(crate) engine: crate::orchestrate::ops::engine::Engine,
-    /// 宿主自己的有界阻塞池（#551）：只收不碰 `Supervisor` / `Engine` 的纯活。
-    pub(crate) blocking: blocking::BoundedPool<blocking::Work>,
+    /// 宿主自己的有界阻塞池（#551）：纯 I/O 命令与异步命令的池阶段。
+    pub(crate) blocking: blocking::BoundedPool<blocking::HostTask>,
+    /// 异步命令的 pending 表（#554）：池完成结果在这里推进下一段。
+    pub(crate) pending: pending::PendingCommands,
     /// 事件循环心跳与卡顿看门狗（#551）。
     pub(crate) watchdog: watchdog::Watchdog,
 }
@@ -172,7 +175,10 @@ impl Daemon {
             engine.handle().launcher(),
         );
         // 宿主阻塞池：默认 2 个 worker，队列上限由池自己钉住；空闲时停在 condvar 上。
-        let blocking = blocking::pool(config.settings.host_blocking_threads());
+        let (completion_tx, completion_rx) =
+            std::sync::mpsc::sync_channel(blocking::QUEUE_CAPACITY);
+        let blocking = blocking::pool(config.settings.host_blocking_threads(), completion_tx);
+        let pending = pending::PendingCommands::new(completion_rx);
         let watchdog = watchdog::Watchdog::new();
         Daemon {
             config,
@@ -187,6 +193,7 @@ impl Daemon {
             #[cfg(feature = "flow")]
             engine,
             blocking,
+            pending,
             watchdog,
         }
     }
