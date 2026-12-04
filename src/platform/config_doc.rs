@@ -119,6 +119,17 @@ pub const CONF_KEYS: &[ConfKey] = &[
         needs_restart: true,
     },
     ConfKey {
+        key: "host_blocking_threads",
+        label: "宿主阻塞线程数",
+        group: Group::Resources,
+        kind: Kind::Count,
+        default: "2，1..8",
+        doc: "daemon 自己的阻塞池：日志 tail、插件配置读写、verify/bundle/export 等纯 I/O；空闲常驻，不自动销毁。",
+        recommend: "默认即可。",
+        editable_in_console: true,
+        needs_restart: true,
+    },
+    ConfKey {
         key: "blocking_queue",
         label: "阻塞队列长度",
         group: Group::Resources,
@@ -739,6 +750,7 @@ mod tests {
             ("log_level", _) => "info",
             ("close_action", _) => "tray",
             ("flow_runs_store", _) => "file",
+            ("host_blocking_threads", _) => "2",
             (_, Kind::Enum) => unreachable!("every enum key is listed above"),
             (_, Kind::Bytes) => "1048576",
             (_, Kind::Seconds) => "60",
@@ -916,12 +928,7 @@ mod tests {
             "file_roots",
             "script_allow",
         ];
-        let editable_roots = [
-            "plugins_dir",
-            "static_root",
-            "file_roots",
-            "script_allow",
-        ];
+        let editable_roots = ["plugins_dir", "static_root", "file_roots", "script_allow"];
         for entry in conf_keys() {
             if entry.kind == Kind::Path {
                 assert!(

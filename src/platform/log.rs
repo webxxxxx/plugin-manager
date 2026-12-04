@@ -9,7 +9,7 @@ use crate::platform::clock::Clock;
 /// Anything that holds the single supervisor loop longer than this is logged.
 /// The loop is serial, so one slow phase delays every other caller; the 30 s
 /// management deadline then shows up as a 504 far from the real cause.
-const SLOW_LOOP_MS: u64 = 1_000;
+const SLOW_LOOP_MS: u64 = 100;
 
 /// One message's byte budget in a log line. A longer message is cut on a UTF-8
 /// boundary and marked with the number of bytes dropped; the log source keeps
