@@ -24,7 +24,7 @@ function act(kind, id) {
     toast(label + ' ' + id + ' 失败：' + error.message, 'err');
   }).finally(function () {
     lock(false);
-    load();
+    refreshAfterAction();
   });
 }
 
@@ -157,7 +157,7 @@ function uploadInstall(file, backup, root) {
   }).finally(function () {
     $('file').value = '';
     lock(false);
-    load();
+    refreshAfterAction();
   });
 }
 
@@ -407,7 +407,7 @@ async function removePlugin(id) {
     toast('删除失败：' + error.message, 'err');
   }).finally(function () {
     lock(false);
-    load();
+    refreshAfterAction();
   });
 }
 

@@ -1259,6 +1259,54 @@ fn read_snapshot_frame(socket: &mut std::net::TcpStream, needle: &str) -> Value 
     panic!("no snapshot containing {needle}");
 }
 
+/// 读到满足 `predicate` 的 `snapshot` 帧；跳过心跳 ping/pong。
+fn read_snapshot_until(
+    socket: &mut std::net::TcpStream,
+    predicate: impl Fn(&Value) -> bool,
+) -> Value {
+    for _ in 0..32 {
+        let (opcode, payload) = ws_read(socket);
+        if opcode != 0x1 {
+            continue;
+        }
+        let value: Value = serde_json::from_slice(&payload).expect("ws json");
+        if value["type"] == "snapshot" && predicate(&value) {
+            return value;
+        }
+    }
+    panic!("no matching snapshot");
+}
+
+fn service_state(snapshot: &Value, id: &str) -> String {
+    snapshot["snapshot"]["services"]
+        .as_array()
+        .and_then(|services| services.iter().find(|service| service["id"] == id))
+        .and_then(|service| service["state"].as_str())
+        .unwrap_or("missing")
+        .to_string()
+}
+
+/// #566：插件列表第一次用查询，之后状态变化只靠同一条通道推。这里证明
+/// “启动一个停止的服务”会在 WS 上推出一帧 state=running 的新快照。
+#[test]
+fn the_console_websocket_pushes_a_service_state_change() {
+    let (mut sandbox, address) = web_ui_sandbox(64);
+    let (mut socket, status, head) =
+        ws_handshake_admitted(&mut sandbox, &address, "/api/v1/ws", &[]);
+    assert_eq!(status, 101, "{head}");
+    read_snapshot_until(&mut socket, |snapshot| {
+        service_state(snapshot, "demo") == "stopped"
+    });
+
+    let started = request(&address, "POST", "/api/v1/services/demo/start", "", b"");
+    assert_eq!(started.status, 200, "{}", started.body);
+
+    let update = read_snapshot_until(&mut socket, |snapshot| {
+        service_state(snapshot, "demo") == "running"
+    });
+    assert_eq!(service_state(&update, "demo"), "running");
+}
+
 /// #561：空闲时不能每秒重发快照。旧实现把 epoch 与单调时间分别取整，同一个
 /// `since` 在一秒内交替成 T / T+1，hub 的去重失效；控制台于是每秒整表重建，
 /// 行按钮的 click 在 mousedown 与 mouseup 之间被换掉。

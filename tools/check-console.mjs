@@ -2961,6 +2961,30 @@ const CHECKS = [
     },
   },
   {
+    id: "actions-refresh-through-the-console-channel",
+    run(page) {
+      if (!page.includes("function consoleChannelLive")) {
+        throw new Error("the console lost its channel-liveness helper");
+      }
+      if (!page.includes("function refreshAfterAction")) {
+        throw new Error("the console lost its post-action refresh helper");
+      }
+      for (const fn of ["act", "uploadInstall", "removePlugin"]) {
+        const body = functionBody(page, fn);
+        if (body.includes("load();")) {
+          throw new Error(fn + " still re-queries the plugin list after the action");
+        }
+        if (!body.includes("refreshAfterAction();")) {
+          throw new Error(fn + " does not refresh through the console channel");
+        }
+      }
+      return "actions refresh through the live channel; a query is only the first load or the disconnected fallback";
+    },
+    mutate(page) {
+      return page.replace("refreshAfterAction();", "load();");
+    },
+  },
+  {
     id: "failed-step-shows-its-detail",
     run(page) {
       const step = functionBody(page, "stepRow");
