@@ -162,6 +162,14 @@ impl Daemon {
                 self.begin_lifecycle(ServiceOp::Restart, service, call, id, incoming.reply, clock);
                 return;
             }
+            control::Command::Uninstall {
+                service,
+                purge,
+                force,
+            } => {
+                self.begin_uninstall(service, purge, force, call, id, incoming.reply, clock);
+                return;
+            }
             other => other,
         };
         // 纯 I/O 命令整体搬进宿主阻塞池（#551）：日志 tail、配置读写、
@@ -237,6 +245,9 @@ impl Daemon {
                 pending::Completion::InstallCommitted { call, outcome } => {
                     self.advance_install_committed(call, outcome, clock);
                 }
+                pending::Completion::UninstallRemoved { call, outcome } => {
+                    self.advance_uninstall_removed(call, outcome);
+                }
             }
         }
     }
@@ -247,6 +258,32 @@ impl Daemon {
             let Some(mut entry) = self.pending.remove(call) else {
                 continue;
             };
+            if let pending::Command::Uninstall(state) = &mut entry.command {
+                let mut submit = false;
+                let mut failure = None;
+                match &mut state.phase {
+                    pending::UninstallPhase::Stopping(plan) => {
+                        match self.host.stop_service_advance(plan, clock) {
+                            Ok(Some(_)) => {
+                                state.phase = pending::UninstallPhase::Removing;
+                                submit = true;
+                            }
+                            Ok(None) => {}
+                            Err(error) => failure = Some(error),
+                        }
+                    }
+                    pending::UninstallPhase::Removing => {}
+                }
+                if let Some(error) = failure {
+                    let response = problem_response(entry.id, -32007, error);
+                    entry.reply.send(rpc::to_line(&stamp_call(response, call)));
+                } else if submit {
+                    self.submit_uninstall(call, entry);
+                } else {
+                    self.pending.insert(call, entry);
+                }
+                continue;
+            }
             let code = pending::Command::error_code(&entry.command);
             let outcome: Option<Result<Status, ProblemError>> = match &mut entry.command {
                 pending::Command::Start { plan } => {
@@ -286,6 +323,9 @@ impl Daemon {
                     }
                 },
                 pending::Command::Install(_) => None,
+                // Uninstall is fully handled above and continued; this arm
+                // only keeps the match exhaustive.
+                pending::Command::Uninstall(_) => None,
             };
             match outcome {
                 Some(Ok(status)) => {
@@ -431,6 +471,109 @@ impl Daemon {
             std::path::Path::new(&state.install.path),
         );
         entry.reply.send(rpc::to_line(&stamp_call(response, call)));
+    }
+
+    fn advance_uninstall_removed(&mut self, call: CallId, outcome: Result<(), ProblemError>) {
+        let Some(entry) = self.pending.remove(call) else {
+            return;
+        };
+        let pending::Command::Uninstall(state) = entry.command else {
+            self.pending.insert(call, entry);
+            return;
+        };
+        let response = match outcome {
+            Ok(()) => {
+                self.host.forget(&state.id);
+                self.bump_catalog();
+                if state.purge {
+                    crate::manage::remove_logs(&self.config.paths, &state.id);
+                    #[cfg(feature = "http")]
+                    self.bus.forget(&state.id);
+                }
+                log::record(
+                    log::Level::Info,
+                    &format!("plugin {} uninstalled", state.id),
+                );
+                rpc::ok(entry.id, json!({ "ok": true }))
+            }
+            Err(error) => problem_response(entry.id, -32007, error),
+        };
+        entry.reply.send(rpc::to_line(&stamp_call(response, call)));
+    }
+
+    /// 把 uninstall 的 hooks + 删树交给宿主池。
+    fn submit_uninstall(&mut self, call: CallId, mut entry: pending::PendingEntry) {
+        let pending::Command::Uninstall(state) = &mut entry.command else {
+            self.pending.insert(call, entry);
+            return;
+        };
+        let task = blocking::HostTask::UninstallRemove {
+            call,
+            config: self.config.clone(),
+            id: state.id.clone(),
+            purge: state.purge,
+            force: state.force,
+        };
+        match self.blocking.submit(task) {
+            Ok(()) => self.pending.insert(call, entry),
+            Err((busy, _)) => {
+                let response = blocking::busy_response(busy, entry.id);
+                entry.reply.send(rpc::to_line(&stamp_call(response, call)));
+            }
+        }
+    }
+
+    /// uninstall 的入口：先停（若在跑），再把 hooks + 删树交给池。
+    fn begin_uninstall(
+        &mut self,
+        service: String,
+        purge: bool,
+        force: bool,
+        call: CallId,
+        id: Option<Value>,
+        reply: channel::Reply,
+        clock: &Clock,
+    ) {
+        if let Some(kind) = self.host.registry.get(&service).map(|entry| entry.kind) {
+            if kind != crate::kernel::registry::Kind::Plugin {
+                let response = problem_response(
+                    id,
+                    -32007,
+                    Problem::NotAPlugin.error(format!("not a plugin: {}", service)),
+                );
+                reply.send(rpc::to_line(&stamp_call(response, call)));
+                return;
+            }
+        }
+        let phase = if self.host.is_running(&service) {
+            match self.host.stop_service_begin(&service, clock) {
+                Ok(plan) => pending::UninstallPhase::Stopping(plan),
+                Err(error) => {
+                    let response = problem_response(id, -32007, error);
+                    reply.send(rpc::to_line(&stamp_call(response, call)));
+                    return;
+                }
+            }
+        } else {
+            pending::UninstallPhase::Removing
+        };
+        let submit_now = matches!(phase, pending::UninstallPhase::Removing);
+        let entry = pending::PendingEntry {
+            reply,
+            id,
+            deadline: Instant::now() + pending::INSTALL_DEADLINE,
+            command: pending::Command::Uninstall(pending::PendingUninstall {
+                id: service,
+                purge,
+                force,
+                phase,
+            }),
+        };
+        if submit_now {
+            self.submit_uninstall(call, entry);
+        } else {
+            self.pending.insert(call, entry);
+        }
     }
 
     /// install 的第一段：登记 pending，把 verify 交给宿主池。

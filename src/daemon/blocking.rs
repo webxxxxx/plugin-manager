@@ -356,6 +356,13 @@ pub(super) enum HostTask {
         verified: VerifiedInstall,
         still_running: bool,
     },
+    UninstallRemove {
+        call: CallId,
+        config: Arc<Config>,
+        id: String,
+        purge: bool,
+        force: bool,
+    },
 }
 
 /// 宿主池：固定队列上限，任务分派到 `run_host`。
@@ -379,6 +386,25 @@ fn run_host(task: HostTask, completions: &Mutex<SyncSender<Completion>>) {
                     |_| Err(Problem::Internal.error("the install verify job panicked")),
                 );
             send_completion(completions, Completion::InstallVerified { call, outcome });
+        }
+        HostTask::UninstallRemove {
+            call,
+            config,
+            id,
+            purge,
+            force,
+        } => {
+            let outcome = catch_unwind(AssertUnwindSafe(|| {
+                let mut poll = || {};
+                let mut hooks = crate::supervise::ops::hook::Runner::new(
+                    &config.paths,
+                    &config.limits,
+                    &mut poll,
+                );
+                crate::manage::uninstall(&config.paths, &id, purge, force, &mut hooks)
+            }))
+            .unwrap_or_else(|_| Err(Problem::Internal.error("the uninstall job panicked")));
+            send_completion(completions, Completion::UninstallRemoved { call, outcome });
         }
         HostTask::InstallCommit {
             call,

@@ -34,6 +34,11 @@ pub(super) enum Completion {
         call: CallId,
         outcome: Result<Service, ProblemError>,
     },
+    /// uninstall 的 hooks + 删树：纯文件系统，不碰 Supervisor。
+    UninstallRemoved {
+        call: CallId,
+        outcome: Result<(), ProblemError>,
+    },
 }
 
 /// verify 通过后的包与解释器；整个包已在内存里，落盘阶段不再读盘。
@@ -58,6 +63,20 @@ pub(super) struct PendingInstall {
     pub(super) commit: Option<InstallCommit>,
 }
 
+/// uninstall 的两段。
+pub(super) enum UninstallPhase {
+    Stopping(StopPlan),
+    Removing,
+}
+
+/// uninstall 的 pending 状态。
+pub(super) struct PendingUninstall {
+    pub(super) id: String,
+    pub(super) purge: bool,
+    pub(super) force: bool,
+    pub(super) phase: UninstallPhase,
+}
+
 /// restart 的两段。
 pub(super) enum RestartPhase {
     Stopping(StopPlan),
@@ -77,6 +96,7 @@ pub(super) enum Command {
         service: String,
         phase: RestartPhase,
     },
+    Uninstall(PendingUninstall),
 }
 
 impl Command {
@@ -87,6 +107,7 @@ impl Command {
             Command::Start { .. } => -32003,
             Command::Stop { .. } => -32004,
             Command::Restart { .. } => -32010,
+            Command::Uninstall(_) => -32007,
         }
     }
 }
