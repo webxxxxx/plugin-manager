@@ -268,6 +268,9 @@ pub fn generated(settings: &Settings) -> String {
          # threads on both hosts: the supervisor loop (which also polls\n\
          # plugin stdio), the server loop and these two workers. Raising the\n\
          # value is an operator choice.\n\
+         # watchdog = on | off (default: off at the tiny shape, on otherwise).\n\
+         # The sampler reads the loop heartbeat every 200 ms and logs the stuck\n\
+         # phase after 1 s without a beat; off removes that thread entirely.\n\
          # max_body_bytes = 8388608 / 67108864 / 536870912\n\
          # max_json_body_bytes = 65536 / 262144 / 1048576\n\
          # max_complete_body_bytes = 65536 / 1048576 / 2097152\n\

@@ -47,6 +47,7 @@ pub(crate) const ENV_KEYS: &[&str] = &[
     "io_stack_bytes",
     "blocking_threads",
     "host_blocking_threads",
+    "watchdog",
     "blocking_queue",
     "mcp_streaming",
     "max_body_bytes",

@@ -375,7 +375,7 @@ fn resources_command(config: &Config, json: bool) -> i32 {
 /// `svc config tune` prints (or writes) the configuration this machine
 /// suggests: one key per line with its derivation in the trailing comment.
 fn config_tune(config: &Config, write: bool) -> i32 {
-    let mut body = tune::config_text(&config.limits, &config.resources);
+    let mut body = tune::config_text(&config.limits, &config.resources, &config.settings);
     if let Some(reason) = &config.resources.refusal {
         // Writing this block does not by itself make the document runnable: the
         // terms in the message are what must change.

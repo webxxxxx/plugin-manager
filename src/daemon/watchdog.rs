@@ -15,6 +15,10 @@ const SAMPLE: Duration = Duration::from_millis(200);
 const WARN_MS: u64 = 1_000;
 /// 超过 5 s 用 error：这已经是用户可感知的冻结。
 const ERROR_MS: u64 = 5_000;
+/// 采样线程的栈。与 `svcd-cpu` 采样线程同尺寸（governor 里也是 64 KiB）：
+/// 这条线程只在卡顿时拼一行日志，不会跑到插件代码。Windows 的栈保留按
+/// 64 KiB 粒度分配，写 96 KiB 反而会取整成 128 KiB。
+const STACK_BYTES: usize = 64 * 1024;
 
 /// 事件循环进入的阶段。看门狗用它回答"卡在哪一段"。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -94,42 +98,65 @@ impl Heartbeat {
     }
 }
 
-/// 采样线程的持有者。停止只置 flag，不 join：测试里反复建 Daemon，join 会把
+/// 采样线程的持有者。关闭时整个 `Running` 都不存在：不分配心跳、不分配停止
+/// 标志，`beat` 直接返回。停止只置 flag，不 join：测试里反复建 Daemon，join 会把
 /// 每个用例拖慢 200 ms；线程在下一个采样点自行退出。
 pub(crate) struct Watchdog {
+    running: Option<Running>,
+}
+
+struct Running {
     heartbeat: Arc<Heartbeat>,
     stop: Arc<AtomicBool>,
+    /// spawn 失败时为 None；此时心跳照写，只是没人采样。
     handle: Option<JoinHandle<()>>,
 }
 
 impl Watchdog {
-    pub(crate) fn new() -> Watchdog {
+    /// 建看门狗。`enabled == false`（tiny 默认，或显式 `watchdog = off`）时
+    /// 不 spawn 采样线程，也不建心跳：没有读者，写它只是白付两次原子操作。
+    pub(crate) fn new(enabled: bool) -> Watchdog {
+        if !enabled {
+            return Watchdog { running: None };
+        }
         let heartbeat = Heartbeat::new();
         let stop = Arc::new(AtomicBool::new(false));
         let thread_heartbeat = heartbeat.clone();
         let thread_stop = stop.clone();
         let handle = thread::Builder::new()
             .name("svcd-loop-watchdog".into())
+            .stack_size(STACK_BYTES)
             .spawn(move || sample(thread_heartbeat, thread_stop))
             .ok();
         Watchdog {
-            heartbeat,
-            stop,
-            handle,
+            running: Some(Running {
+                heartbeat,
+                stop,
+                handle,
+            }),
         }
     }
 
-    /// 事件循环进入一个阶段。一次原子写，不用锁。
+    /// 事件循环进入一个阶段。关闭时是空操作，开启时一次原子写。
     pub(crate) fn beat(&self, phase: Phase) {
-        self.heartbeat.beat(phase);
+        if let Some(running) = &self.running {
+            running.heartbeat.beat(phase);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_running(&self) -> bool {
+        self.running.is_some()
     }
 }
 
 impl Drop for Watchdog {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Release);
-        // 不 join：线程最多再睡一个采样周期，自己退出。
-        drop(self.handle.take());
+        if let Some(running) = self.running.as_mut() {
+            running.stop.store(true, Ordering::Release);
+            // 不 join：线程最多再睡一个采样周期，自己退出。
+            drop(running.handle.take());
+        }
     }
 }
 
@@ -212,6 +239,15 @@ fn log_error(message: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_disabled_watchdog_spawns_no_sampler_and_beats_nothing() {
+        let off = Watchdog::new(false);
+        assert!(!off.is_running());
+        // 关闭时没有心跳对象，`beat` 必须是空操作而不是 panic。
+        off.beat(Phase::EngineTick);
+        assert!(Watchdog::new(true).is_running());
+    }
 
     #[test]
     fn the_stall_thresholds_are_ordered() {
