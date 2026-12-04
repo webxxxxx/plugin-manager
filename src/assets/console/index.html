@@ -585,6 +585,16 @@
   .notice-row.bad { border-color:#f0cfcf; background:var(--danger-soft); }
   .run-empty { padding:18px 4px; color:var(--muted); font-size:12.5px; }
   .run-note { margin:12px 0 10px; padding:8px 10px; border:1px solid #ead9a6; border-radius:9px; background:#fff8e6; color:#7d5600; font-size:12px; }
+  .run-history { display:flex; flex-direction:column; gap:6px; }
+  .run-history-head, .run-history-row { display:grid; grid-template-columns:96px minmax(0,1fr) 80px minmax(0,1fr) auto; align-items:center; gap:10px; }
+  .run-history-head { padding:0 10px 2px; color:var(--faint); font-size:11px; }
+  .run-history-row { padding:7px 10px; border:1px solid var(--line-soft); border-radius:9px; background:#fafbfe; }
+  .run-history-time { color:var(--muted); font-family:var(--mono); font-size:11.5px; white-space:nowrap; }
+  .run-history-actions { display:flex; align-items:center; gap:2px; justify-content:flex-end; }
+  .run-history-actions .action-icon { width:28px; height:28px; }
+  .run-history-actions .action-icon svg { width:15px; height:15px; }
+  .run-history-empty { padding:18px 8px; color:var(--muted); font-size:12.5px; text-align:center; }
+  .run-history-dialog .dialog-body { max-height:60vh; overflow-y:auto; padding-right:4px; }
   /* Only the run detail's body scrolls: the dialog frame keeps the title, the
      hint and the action row in place, and the bottom output is never clipped by
      a second scrollbar on the panel (#538). */
@@ -601,7 +611,6 @@
   .trigger-fields label.check { flex-direction:row; align-items:center; gap:6px; font-size:12.5px; color:var(--text); }
   .trigger-json { width:100%; height:180px; font-family:var(--mono); font-size:12px; border:1px solid #dbe2ec; border-radius:8px; padding:10px; background:#fbfcfe; color:var(--text); }
   .dialog-error { margin:8px 0 0; color:var(--danger); font-size:12.5px; overflow-wrap:anywhere; }
-  .trigger-result { margin-top:10px; padding:9px 11px; border-radius:9px; background:var(--ok-soft); border:1px solid #cde9d9; color:#14663f; font-size:12.5px; overflow-wrap:anywhere; }
   @media (max-width:900px) {
     .wrap { padding:20px 16px; }
     .card { padding:16px 18px; }
@@ -924,7 +933,8 @@ const ROW_ACTION_ICONS = {
   remove: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>',
   // Flow rows keep the plugin row's icon-only action column (#538).
   play: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>',
-  detail: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>'
+  detail: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>',
+  history: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/></svg>'
 };
 
 const ROOT_FOLDER_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>';
@@ -5596,6 +5606,7 @@ let FLOW_ERROR = null;
 let FLOW_QUERY = '';
 let FLOW_TIMER = null;
 let RUN_DIALOG = null;
+let RUN_HISTORY = null;
 const FLOW_POLL_MS = 2000;
 const RUN_TAG = { queued:'warn', running:'on', succeeded:'on', partial:'warn', failed:'bad', cancelled:'off' };
 const STEP_DOT = { succeeded:'ok', failed:'bad', running:'warn', pending:'off', skipped:'off', cancelled:'off' };
@@ -5985,11 +5996,10 @@ function flowRow(flow) {
     run: function () { openTrigger(flow.id); }
   }));
   box.appendChild(rowActionButton({
-    icon: 'detail',
-    label: '运行详情 ' + flow.id,
-    title: '运行详情',
-    disabled: !run,
-    run: function () { openRunDetail(flow.id, run.id); }
+    icon: 'history',
+    label: '运行记录 ' + flow.id,
+    title: '运行记录',
+    run: function () { openRunHistory(flow.id); }
   }));
   box.appendChild(rowActionButton({
     icon: 'remove',
@@ -6353,6 +6363,136 @@ function openTriggerEditor(flowId, triggerId) {
   });
 }
 
+function openRunHistory(flowId) {
+  if (RUN_HISTORY) RUN_HISTORY.dialog.close();
+  let handle;
+  handle = openDialog({
+    className: 'run-history-dialog',
+    title: '运行记录 · ' + flowId,
+    hint: '按时间倒序；删除只移除记录，运行中的记录不能删。',
+    width: 'min(780px, 94vw)',
+    onClose: function () {
+      if (RUN_HISTORY && RUN_HISTORY.dialog === handle) RUN_HISTORY = null;
+    }
+  });
+  const box = flowEl('div', 'run-history');
+  handle.body.appendChild(box);
+  const clear = button('清空', 'danger', function () { clearRuns(flowId); });
+  handle.actions.appendChild(clear);
+  handle.actions.appendChild(button('关闭', 'ghost', function () { handle.close(); }));
+  RUN_HISTORY = { flow: flowId, dialog: handle, box: box, clear: clear };
+  renderRunHistory();
+  api('/api/v1/runs').then(function (data) {
+    if (!RUN_HISTORY || RUN_HISTORY.dialog !== handle) return;
+    FLOW_RUNS = data.runs || FLOW_RUNS;
+    renderRunHistory();
+  }).catch(function (error) {
+    if (String(error.message) !== '需要登录') toast('运行记录加载失败：' + error.message, 'err');
+  });
+}
+
+function renderRunHistory() {
+  if (!RUN_HISTORY) return;
+  const state = RUN_HISTORY;
+  const runs = runsForFlow(state.flow);
+  const finished = runs.filter(function (run) { return run.state !== 'queued' && run.state !== 'running'; }).length;
+  state.clear.disabled = finished === 0;
+  state.clear.title = finished ? '清空已结束的运行记录' : '没有可清空的运行记录';
+  state.box.textContent = '';
+  if (runs.length === 0) {
+    state.box.appendChild(flowEl('p', 'run-history-empty', '这个流还没有运行记录。'));
+    return;
+  }
+  const head = flowEl('div', 'run-history-head');
+  ['状态', '排队', '耗时', '触发器', '操作'].forEach(function (label) {
+    head.appendChild(flowEl('span', '', label));
+  });
+  state.box.appendChild(head);
+  runs.forEach(function (run) {
+    const row = flowEl('div', 'run-history-row');
+    const tagBox = flowEl('span');
+    tagBox.appendChild(runStateTag(run));
+    row.appendChild(tagBox);
+    row.appendChild(flowEl('span', 'run-history-time', flowTime(run.queued_at)));
+    row.appendChild(flowEl('span', 'run-history-time', flowDuration(run)));
+    row.appendChild(flowEl('span', 'muted', triggerLabel(run.trigger)));
+    const actions = flowEl('span', 'run-history-actions');
+    actions.appendChild(rowActionButton({
+      icon: 'detail',
+      label: '查看运行详情 ' + run.id,
+      title: '查看详情',
+      run: function () { openRunDetail(state.flow, run.id); }
+    }));
+    const active = run.state === 'queued' || run.state === 'running';
+    actions.appendChild(rowActionButton({
+      icon: 'remove',
+      danger: true,
+      label: '删除运行记录 ' + run.id,
+      title: active ? '运行中不可删除' : '删除记录',
+      disabled: active,
+      run: function () { deleteRun(state.flow, run); }
+    }));
+    row.appendChild(actions);
+    state.box.appendChild(row);
+  });
+}
+
+function deleteRun(flowId, run) {
+  if (BUSY) return;
+  confirmAction({
+    title: '删除运行记录',
+    message: '删除运行记录 ' + run.id + '？只移除记录，不影响流定义。',
+    confirmLabel: '删除'
+  }).then(function (ok) {
+    if (!ok) return;
+    lock(true);
+    return api('/api/v1/runs/' + encodeURIComponent(run.id), { method: 'DELETE' }).then(function () {
+      FLOW_RUNS = (FLOW_RUNS || []).filter(function (item) { return item.id !== run.id; });
+      toast('已删除运行记录 ' + run.id, 'ok');
+      renderRunHistory();
+      refreshFlows();
+    }).catch(function (error) {
+      if (String(error.message) !== '需要登录') toast('删除运行记录失败：' + error.message, 'err');
+    }).finally(function () {
+      lock(false);
+    });
+  });
+}
+
+function clearRuns(flowId) {
+  if (BUSY) return;
+  const runs = runsForFlow(flowId);
+  const finished = runs.filter(function (run) { return run.state !== 'queued' && run.state !== 'running'; }).length;
+  if (!finished) {
+    toast('没有可清空的运行记录', 'info');
+    return;
+  }
+  confirmAction({
+    title: '清空运行记录',
+    message: '删除 ' + flowId + ' 的全部已结束运行记录（' + finished + ' 条）？运行中的记录会保留。',
+    confirmLabel: '清空'
+  }).then(function (ok) {
+    if (!ok) return;
+    lock(true);
+    return api('/api/v1/flows/' + encodeURIComponent(flowId) + '/runs', { method: 'DELETE' })
+      .then(function (reply) {
+        toast('已清空 ' + Number(reply.removed || 0) + ' 条运行记录', 'ok');
+        return api('/api/v1/runs');
+      })
+      .then(function (data) {
+        FLOW_RUNS = data.runs || [];
+        renderRunHistory();
+        refreshFlows();
+      })
+      .catch(function (error) {
+        if (String(error.message) !== '需要登录') toast('清空运行记录失败：' + error.message, 'err');
+      })
+      .finally(function () {
+        lock(false);
+      });
+  });
+}
+
 function openRunDetail(flowId, runId) {
   api('/api/v1/runs/' + encodeURIComponent(runId)).then(function (record) {
     if (RUN_DIALOG) RUN_DIALOG.dialog.close();
@@ -6681,9 +6821,6 @@ function openTrigger(flowId) {
   const errorBox = flowEl('p', 'dialog-error');
   errorBox.hidden = true;
   dialog.body.appendChild(errorBox);
-  const result = flowEl('div', 'trigger-result');
-  result.hidden = true;
-  dialog.body.appendChild(result);
   const cancel = button('取消', 'ghost', function () { dialog.close(); });
   const submit = button('执行', '', null);
   submit.onclick = function () {
@@ -6699,12 +6836,14 @@ function openTrigger(flowId) {
     submit.disabled = true;
     cancel.disabled = true;
     flowPost('/api/v1/flows/' + encodeURIComponent(flow.id) + '/trigger', { input: input }).then(function (reply) {
-      result.hidden = false;
-      result.textContent = '已排队 ' + reply.run_id + '（' + reply.state + '）';
-      submit.hidden = true;
-      cancel.disabled = false;
+      // The trigger POST already returned the run id; the record exists as
+      // queued, so open its detail now instead of waiting for the roster refresh
+      // (#543). Closing the trigger dialog first keeps it from sitting behind
+      // the detail and reappearing when the detail closes.
+      dialog.close();
       toast('已排队 ' + reply.run_id, 'ok');
-      return refreshFlows().then(function () { openRunDetail(flow.id, reply.run_id); });
+      openRunDetail(flow.id, reply.run_id);
+      refreshFlows();
     }).catch(function (error) {
       if (String(error.message) === '需要登录') return;
       errorBox.hidden = false;

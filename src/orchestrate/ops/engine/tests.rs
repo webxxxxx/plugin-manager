@@ -201,6 +201,60 @@ fn one_step_flow_dispatches_and_replies_with_the_entry_output() {
 }
 
 #[test]
+fn a_finished_run_can_be_deleted_but_an_active_one_cannot() {
+    let mut harness = Harness::new(settings());
+    harness.fake = Fake::default().with_target("svc.version", Effect::Read, true);
+    let flow = json!({"steps": [{"id": "run", "target": "svc.version"}]});
+    let id = harness.submit("digest", flow, json!({}), Value::Null);
+
+    assert!(
+        harness.engine.delete_run(&id).is_err(),
+        "a queued run is still owned by the engine"
+    );
+    harness.tick();
+    harness.fake.complete(json!({"text": "ok"}));
+    harness.tick();
+
+    harness.engine.delete_run(&id).expect("delete finished run");
+    assert!(harness.engine.get(&id).is_none());
+    assert!(harness.engine.delete_run(&id).is_err(), "already gone");
+}
+
+#[test]
+fn clear_runs_deletes_only_finished_records_of_that_flow() {
+    let mut harness = Harness::new(settings());
+    harness.fake = Fake::default().with_target("svc.version", Effect::Read, true);
+    let flow = json!({"steps": [{"id": "run", "target": "svc.version"}]});
+    let mut run = |service: &str| {
+        let id = harness.submit(service, flow.clone(), json!({}), Value::Null);
+        harness.tick();
+        harness.fake.complete(json!({"text": "ok"}));
+        harness.tick();
+        id
+    };
+    let first = run("digest");
+    let second = run("digest");
+    let other = run("other");
+
+    assert_eq!(harness.engine.clear_runs("digest").expect("clear"), 2);
+    assert!(harness.engine.get(&first).is_none());
+    assert!(harness.engine.get(&second).is_none());
+    assert!(harness.engine.get(&other).is_some(), "another flow stays");
+    assert_eq!(
+        harness.engine.clear_runs("digest").expect("second clear"),
+        0
+    );
+
+    let active = harness.submit("digest", flow.clone(), json!({}), Value::Null);
+    assert_eq!(
+        harness.engine.clear_runs("digest").expect("active clear"),
+        0,
+        "a queued record is still owned by the engine"
+    );
+    assert!(harness.engine.get(&active).is_some());
+}
+
+#[test]
 fn two_independent_steps_run_before_their_join() {
     let mut harness = Harness::new(settings());
     harness.fake = Fake::default()

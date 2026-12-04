@@ -309,6 +309,20 @@ pub const FLOW_TOOLS: &[ManagementTool] = &[
         tier: Endpoint::User,
     },
     ManagementTool {
+        name: "svcd.flow_run_delete",
+        description: "Delete one finished flow run record; an active run is a conflict.",
+        input_schema: r#"{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}"#,
+        method: "flow.run.delete",
+        tier: Endpoint::Admin,
+    },
+    ManagementTool {
+        name: "svcd.flow_runs_clear",
+        description: "Delete every finished run record of one flow; active runs stay.",
+        input_schema: r#"{"type":"object","properties":{"flow":{"type":"string"}},"required":["flow"]}"#,
+        method: "flow.runs.clear",
+        tier: Endpoint::Admin,
+    },
+    ManagementTool {
         name: "svcd.flow_cancel",
         description: "Cancel a queued or running flow run.",
         input_schema: r#"{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}"#,
