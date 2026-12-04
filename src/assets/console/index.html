@@ -5942,9 +5942,6 @@ function flowRow(flow) {
   const declared = Array.isArray(flow.declared_triggers) ? flow.declared_triggers : (flow.triggers || []);
   const armed = {};
   (flow.triggers || []).forEach(function (entry) { armed[entry.id] = entry; });
-  if (!declared.length) {
-    triggers.appendChild(flowEl('span', 'muted', '无自动触发器'));
-  }
   declared.forEach(function (entry) {
     const chip = flowEl('button', 'trig', entry.kind + ' · ' + entry.id);
     chip.type = 'button';

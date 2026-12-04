@@ -2789,6 +2789,25 @@ const CHECKS = [
     },
   },
   {
+    id: "flow-trigger-column-omits-empty-placeholder",
+    run(page) {
+      const row = functionBody(page, "flowRow");
+      if (row.includes("无自动触发器")) {
+        throw new Error("a flow without triggers still writes an empty placeholder");
+      }
+      if (!row.includes("triggers.appendChild(addTrigger);")) {
+        throw new Error("the flow row lost its add-trigger button");
+      }
+      return "a flow without triggers only shows the add button";
+    },
+    mutate(page) {
+      return page.replace(
+        "  triggers.appendChild(addTrigger);",
+        "  triggers.appendChild(flowEl('span', 'muted', '无自动触发器'));   triggers.appendChild(addTrigger);",
+      );
+    },
+  },
+  {
     id: "run-dialog-scrolls-only-the-body",
     run(page) {
       const panel = cssRule(page, ".modal .panel.run-dialog");
