@@ -51,6 +51,11 @@ pub trait StepCalls {
     /// The flow service's current binding, to detect a definition change before
     /// a queued run starts.
     fn binding(&self, service: &str) -> Option<Value>;
+    /// 目标服务的契约版本；进缓存键，升级后不命中旧值（#594）。
+    /// 默认 `None`（测试替身可以不给）。
+    fn version(&self, _service: &str) -> Option<String> {
+        None
+    }
     /// Submit one call. `Err` never reached the carrier. `events` is `Some` for
     /// a flow step: the carrier must deliver events there instead of a
     /// control-channel reply. `flow` is the calling flow's service id; the
@@ -77,6 +82,8 @@ pub struct StepDone {
     pub item: Option<usize>,
     /// 这次调用可以写入的缓存键（#594）；None = 不缓存。
     pub cache_key: Option<String>,
+    /// 这次完成来自缓存命中：没有真实调用，不释放名额、不减 in-flight（#594）。
+    pub cached: bool,
     pub outcome: Result<Value, Failure>,
 }
 

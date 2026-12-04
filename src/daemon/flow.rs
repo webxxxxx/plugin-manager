@@ -39,6 +39,13 @@ impl StepCalls for HostCalls<'_> {
         })
     }
 
+    fn version(&self, service: &str) -> Option<String> {
+        self.host
+            .registry
+            .get(service)
+            .map(|service| service.contract.version.clone())
+    }
+
     fn binding(&self, service: &str) -> Option<Value> {
         self.host
             .registry

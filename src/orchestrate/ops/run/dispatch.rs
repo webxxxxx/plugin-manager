@@ -26,25 +26,6 @@ impl ActiveRun {
         if self.finished {
             return false;
         }
-        // 每 target 名额（#585）：满了就不派发，step 留在 Pending。
-        if target_blocked(env, &step.target.service) {
-            return false;
-        }
-        if self.budget_steps >= env.budget.max_steps {
-            self.fail_run(
-                Failure::new(
-                    Class::ImplementationError,
-                    Retry::Never,
-                    format!(
-                        "run budget exceeded: flow_max_steps_per_run = {} step calls",
-                        env.budget.max_steps
-                    ),
-                ),
-                clock.epoch_ms(),
-                env,
-            );
-            return true;
-        }
         let input = match self.steps.get(id).and_then(|step| step.fixed_input.clone()) {
             Some(input) => input,
             None => match self.eval_value(&step.input, item.as_ref(), index) {
@@ -64,20 +45,39 @@ impl ActiveRun {
         // 步骤缓存（#594）：只对只读、无 stream 的步骤生效；命中就当一次
         // 本地完成走正常结算（输出映射、loop item、记录都不变）。
         let cache_key = if step.cache && step.stream.is_none() {
-            let binding = calls.binding(&step.target.service);
+            let version = calls.version(&step.target.service);
             Some(crate::orchestrate::ops::cache::CacheStore::key(
                 &step.target.service,
                 &step.target.capability,
                 &input,
-                binding.as_ref(),
+                version.as_deref(),
             ))
         } else {
             None
         };
         if let Some(key) = &cache_key {
             if let Some(reply) = env.cache.get(key) {
-                return self.dispatch_cache_hit(id, step, index, reply, now, clock, env);
+                return self.dispatch_cache_hit(id, index, input, reply, now, clock, env);
             }
+        }
+        // 以下才是真实调用：先过每 target 名额（#585），再查 run 预算。
+        if target_blocked(env, &step.target.service) {
+            return false;
+        }
+        if self.budget_steps >= env.budget.max_steps {
+            self.fail_run(
+                Failure::new(
+                    Class::ImplementationError,
+                    Retry::Never,
+                    format!(
+                        "run budget exceeded: flow_max_steps_per_run = {} step calls",
+                        env.budget.max_steps
+                    ),
+                ),
+                clock.epoch_ms(),
+                env,
+            );
+            return true;
         }
         let timeout = step
             .timeout_secs
@@ -117,7 +117,6 @@ impl ActiveRun {
                     let Some(loop_state) = state.loop_state.as_mut() else {
                         return false;
                     };
-                    loop_state.attempts[index] += 1;
                     loop_state.status[index] = LoopItemStatus::Inflight;
                     loop_state.inflight.insert(index);
                     loop_state.retry_at[index] = None;
@@ -206,6 +205,7 @@ impl ActiveRun {
                 attempt,
                 item: index,
                 cache_key: cache_key.clone(),
+                cached: false,
                 outcome,
             });
         });
@@ -263,22 +263,21 @@ impl ActiveRun {
     fn dispatch_cache_hit(
         &mut self,
         id: &str,
-        step: &Step,
         index: Option<usize>,
+        input: Value,
         reply: Value,
         now: Now,
         clock: &Clock,
         env: &mut RunEnv,
     ) -> bool {
-        let _ = step;
+        // 命中不派发：不占 target 名额、不耗预算、不增加 attempts（记录里是 0）。
         let attempt = {
             let Some(state) = self.steps.get_mut(id) else {
                 return false;
             };
-            state.attempts += 1;
-            state.item_attempts += 1;
             state.state = StepState::Running;
             state.cached = true;
+            state.current_input = Some(input);
             state.retry_at_ms = None;
             if state.started_ms.is_none() {
                 state.started_ms = Some(clock.epoch_ms());
@@ -290,7 +289,6 @@ impl ActiveRun {
                     let Some(loop_state) = state.loop_state.as_mut() else {
                         return false;
                     };
-                    loop_state.attempts[index] += 1;
                     loop_state.status[index] = LoopItemStatus::Inflight;
                     loop_state.inflight.insert(index);
                     loop_state.retry_at[index] = None;
@@ -306,6 +304,7 @@ impl ActiveRun {
                 attempt,
                 item: index,
                 cache_key: None,
+                cached: true,
                 outcome: Ok(reply),
             },
             now,
