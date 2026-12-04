@@ -2827,6 +2827,22 @@ const CHECKS = [
     },
   },
   {
+    id: "flow-triggers-stack-one-per-line",
+    run(page) {
+      const strip = cssRule(page, ".flow-triggers");
+      if (!strip || !/flex-direction:\s*column/.test(strip)) {
+        throw new Error("multiple triggers still share one line");
+      }
+      return "each trigger takes its own line inside the column";
+    },
+    mutate(page) {
+      return page.replace(
+        "  .flow-triggers { display:flex; flex-direction:column;",
+        "  .flow-triggers { display:flex; flex-direction:row;",
+      );
+    },
+  },
+  {
     id: "flow-name-hover-and-delete",
     run(page) {
       const hover = cssRule(page, ".flow-name:hover:not(:disabled)");
