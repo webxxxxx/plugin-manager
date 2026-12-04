@@ -567,7 +567,7 @@ fn rollback(
 
 /// The file that declares `id`, with its parsed document. The loader treats the
 /// JSON id as authoritative, so the file name alone is not enough.
-fn find_definition(dir: &Path, id: &str) -> io::Result<Option<(PathBuf, Value)>> {
+pub(super) fn find_definition(dir: &Path, id: &str) -> io::Result<Option<(PathBuf, Value)>> {
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -637,13 +637,13 @@ fn is_composite(service: &Service) -> bool {
 /// A definition this module may overwrite or delete: it declares a flow and no
 /// process. Anything else belongs to a plugin install or to an operator's exec
 /// service and stays off-limits.
-fn is_flow_document(value: &Value) -> bool {
+pub(super) fn is_flow_document(value: &Value) -> bool {
     value
         .as_object()
         .is_some_and(|object| object.contains_key("flow") && !object.contains_key("exec"))
 }
 
-fn display_name(path: &Path) -> String {
+pub(super) fn display_name(path: &Path) -> String {
     path.file_name()
         .and_then(|name| name.to_str())
         .map(|name| format!("services.d/{name}"))

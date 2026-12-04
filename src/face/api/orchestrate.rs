@@ -15,6 +15,18 @@ use super::*;
 
 pub(super) static ROUTES: &[routes::ApiRouteDef] = &[
     routes::ApiRouteDef::api("GET", "/api/v1/flows", "flow_list", false),
+    routes::ApiRouteDef::api("GET", "/api/v1/flows/logs", "flow_logs", false),
+    routes::ApiRouteDef::api(
+        "GET",
+        "/api/v1/flows/{id}/definition",
+        "flow_definition",
+        false,
+    ),
+    routes::ApiRouteDef::json(
+        "PUT",
+        "/api/v1/flows/{id}/definition",
+        "flow_definition_put",
+    ),
     routes::ApiRouteDef::api("GET", "/api/v1/runs", "flow_runs", false),
     routes::ApiRouteDef::api("GET", "/api/v1/runs/{id}", "flow_run", false),
     routes::ApiRouteDef::api("POST", "/api/v1/runs/{id}/cancel", "flow_cancel", false),
@@ -23,6 +35,15 @@ pub(super) static ROUTES: &[routes::ApiRouteDef] = &[
 
 pub(super) static HANDLERS: &[(&str, HandlerKind)] = &[
     ("flow_list", HandlerKind::Response(ApiFace::flow_list)),
+    ("flow_logs", HandlerKind::Response(ApiFace::flow_logs)),
+    (
+        "flow_definition",
+        HandlerKind::Response(ApiFace::flow_definition),
+    ),
+    (
+        "flow_definition_put",
+        HandlerKind::Response(ApiFace::flow_definition_put),
+    ),
     ("flow_runs", HandlerKind::Response(ApiFace::flow_runs)),
     ("flow_run", HandlerKind::Response(ApiFace::flow_run)),
     ("flow_trigger", HandlerKind::Response(ApiFace::flow_trigger)),
@@ -35,6 +56,44 @@ impl ApiFace {
     /// entry). One call per refresh instead of a status request per service.
     pub(super) fn flow_list(&self, call: &ApiCall<'_>) -> Response {
         flow_rpc(self, call, "flow.list", json!({}))
+    }
+
+    /// `GET /api/v1/flows/logs`: the engine's `flows.log` tail as plain text,
+    /// with the same `lines` / `level` query as the other log endpoints. The
+    /// console's log viewer opens it from the 编排 header (#536).
+    pub(super) fn flow_logs(&self, call: &ApiCall<'_>) -> Response {
+        self.tail_log_rpc("flows", call.query())
+    }
+
+    /// `GET /api/v1/flows/{id}/definition`: the stored document, for the
+    /// console's definition editor (#536). Unknown or non-flow ids are the
+    /// daemon's 404/409, not an invented empty document.
+    pub(super) fn flow_definition(&self, call: &ApiCall<'_>) -> Response {
+        flow_rpc(self, call, "flow.get", json!({ "id": call.param("id") }))
+    }
+
+    /// `PUT /api/v1/flows/{id}/definition`: replace the stored document. The
+    /// body is the definition itself; its id must match the path so a typo
+    /// cannot land under a different flow. The daemon's upsert validates and
+    /// reloads, and puts the previous bytes back if the loader rejects it.
+    pub(super) fn flow_definition_put(&self, call: &ApiCall<'_>) -> Response {
+        let id = call.param("id");
+        let definition: Value = match serde_json::from_slice(call.body()) {
+            Ok(value) => value,
+            Err(_) => return bad_request("the body must be a JSON flow definition"),
+        };
+        if !definition.is_object() {
+            return bad_request("the body must be a JSON flow definition");
+        }
+        if definition.get("id").and_then(Value::as_str) != Some(id.as_str()) {
+            return bad_request("the definition id must match the path");
+        }
+        flow_rpc(
+            self,
+            call,
+            "flow.upsert",
+            json!({ "definition": definition }),
+        )
     }
 
     /// `GET /api/v1/runs`: active runs plus the recent ring (`flow.runs`).
@@ -78,6 +137,15 @@ impl ApiFace {
 #[cfg(not(feature = "flow"))]
 impl ApiFace {
     pub(super) fn flow_list(&self, call: &ApiCall<'_>) -> Response {
+        absent(call)
+    }
+    pub(super) fn flow_logs(&self, call: &ApiCall<'_>) -> Response {
+        absent(call)
+    }
+    pub(super) fn flow_definition(&self, call: &ApiCall<'_>) -> Response {
+        absent(call)
+    }
+    pub(super) fn flow_definition_put(&self, call: &ApiCall<'_>) -> Response {
         absent(call)
     }
     pub(super) fn flow_runs(&self, call: &ApiCall<'_>) -> Response {

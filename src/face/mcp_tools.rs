@@ -288,6 +288,13 @@ pub const FLOW_TOOLS: &[ManagementTool] = &[
         tier: Endpoint::User,
     },
     ManagementTool {
+        name: "svcd.flow_get",
+        description: "Show one stored flow definition and its file, for editing.",
+        input_schema: r#"{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}"#,
+        method: "flow.get",
+        tier: Endpoint::User,
+    },
+    ManagementTool {
         name: "svcd.flow_runs",
         description: "List flow runs: active runs plus the recent ring; filter by flow, state and limit.",
         input_schema: r#"{"type":"object","properties":{"flow":{"type":"string"},"state":{"type":"string","enum":["queued","running","succeeded","failed","cancelled"]},"limit":{"type":"integer","minimum":1,"maximum":1000}}}"#,

@@ -2,6 +2,8 @@
 
 use super::*;
 
+mod flow_definition;
+
 #[cfg(feature = "flow")]
 fn flow_service_with(id: &str, desc: &str, flow: serde_json::Value) -> Service {
     let limits = crate::platform::limits::test_default();
@@ -340,9 +342,7 @@ fn a_reload_rearms_a_changed_definition_and_cancels_its_queued_runs() {
 fn starting_a_running_flow_does_not_reset_its_first_fire() {
     let registry = registry(vec![flow_service("digest", interval_flow())]);
     let (mut daemon, _dir) = daemon_with_settings(registry, Default::default());
-    // The wall clock is fixed but the monotonic half keeps running, so a
-    // second start that re-armed would move the deadline back to a full
-    // interval from now instead of keeping the countdown.
+    // A second start must keep the countdown, not reset the deadline.
     let clock = crate::platform::clock::Clock::fixed(1_700_000_000_000);
     crate::supervise::ops::flow::start(&mut daemon.host, &mut daemon.engine, "digest", &clock)
         .expect("started");
@@ -467,8 +467,7 @@ fn flow_validate_reports_loader_codes_without_writing() {
         "{bad}"
     );
 
-    // A definition that would parse but targets its own flow is a target error,
-    // and validation is a dry run: nothing landed in services.d.
+    // A self-target is a target error; validation writes nothing.
     let own = send_on(
         &mut daemon,
         channel::Endpoint::User,

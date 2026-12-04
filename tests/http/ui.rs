@@ -262,18 +262,34 @@ fn serves_the_embedded_console() {
         "the autostart cell is a switch, not a boot tag"
     );
     // The 编排 tab is a page of the same shell (#501): hidden until
-    // /api/v1/flows answers, it lists the roster, opens the run drawer and
-    // queues a manual run; a build without orchestration answers 404 and the
-    // tab stays hidden.
+    // /api/v1/flows answers, it lists the roster, edits a definition in a
+    // dialog and opens the run detail in a dialog; the row itself is not a
+    // click target (#536).
     assert!(
         html.contains("id=\"pageFlows\"")
             && html.contains("id=\"flowPage\"")
-            && html.contains("id=\"runDrawer\"")
             && html.contains("function probeOrchestration")
             && html.contains("/api/v1/flows")
             && html.contains("/api/v1/runs")
-            && html.contains("function openTrigger"),
-        "the console lists flows, runs and the manual trigger"
+            && html.contains("function openDefinition")
+            && html.contains("/definition")
+            && html.contains("function openRunDetail")
+            && html.contains("function openTriggerEditor")
+            && html.contains("function openTrigger")
+            && html.contains("执行一次")
+            && html.contains("function openFlowLogs")
+            && html.contains("/api/v1/flows/logs")
+            && html.contains("function syncFlowPoll")
+            && html.contains("id=\"flowQuery\"")
+            && html.contains("function setFlowQuery")
+            && html.contains("id=\"flowAdd\"")
+            && html.contains("id=\"flowAddMenu\"")
+            && html.contains("function openFlowCompose")
+            && html.contains("function pickFlowFile")
+            && html.contains("declared_triggers")
+            && !html.contains("1 入口")
+            && !html.contains("tr.onclick"),
+        "the console lists flows, edits definitions and opens runs in dialogs"
     );
     // On a phone the card's icon sits on the same left edge as the labels
     // below it (#367).

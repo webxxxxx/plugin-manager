@@ -12,6 +12,8 @@ pub mod factory;
 pub mod flow;
 #[cfg(feature = "flow")]
 pub mod flow_admin;
+#[cfg(feature = "flow")]
+pub mod flow_definition;
 pub mod hook;
 pub mod hook_proc;
 pub mod host;
