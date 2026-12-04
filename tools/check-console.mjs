@@ -1,22 +1,23 @@
-//! Contract checks for the readable console source (`src/assets/console/index.html`).
+//! 拼装后的控制台页面契约检查。
 //!
-//! There is no browser or DOM library in this repo, so the settings sheet's
-//! structure is checked at the source level: the tab strip must exist, every
-//! group must become its own page, and switching a tab must only toggle classes
-//! (#297). Rebuilding on switch would drop unsaved edits, which is exactly the
-//! failure those last two checks guard.
+//! 可读源码是薄壳（`src/assets/console/index.html`）加上
+//! `src/assets/console/console.manifest.json` 里按顺序列出的模块；检查跑在
+//! 这些模块拼成的页面上，所以规则或函数放在哪个模块都能被检查到。
 //!
-//! `--self-test` mutates a copy of the page once per check and proves the check
-//! goes red, then runs the real page and proves it comes back green. Any new
-//! check must add its own mutation there.
+//! 仓库里没有浏览器或 DOM 库，设置面板的结构在源码层检查：标签条必须存在，
+//! 每个分组各自成为一页，切换标签只能切 class（#297）。切换时重建会丢未保存
+//! 的修改，这正是最后两条检查守的失败。
+//!
+//! `--self-test` 对页面副本逐条注入坏改动，证明检查会变红，再跑真实页面证明
+//! 恢复绿色。新增检查必须同时补自己的注入。
 import { existsSync, readFileSync } from "node:fs";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
+import { assembleConsole } from "./assemble-console.mjs";
 
-const DEFAULT_PAGE = "src/assets/console/index.html";
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 
 function readPage(path) {
@@ -3107,12 +3108,17 @@ async function selfTest(page) {
   return failed;
 }
 
-const pagePath = process.env.SVCD_CONSOLE_PAGE || DEFAULT_PAGE;
+const pagePath = process.env.SVCD_CONSOLE_PAGE;
 let page;
 try {
-  page = readPage(pagePath);
+  page = pagePath ? readPage(pagePath) : assembleConsole();
 } catch (error) {
-  console.error("console: cannot read " + pagePath + ": " + error.message);
+  console.error(
+    "console: cannot " +
+      (pagePath ? "read " + pagePath : "assemble src/assets/console") +
+      ": " +
+      error.message,
+  );
   process.exit(2);
 }
 

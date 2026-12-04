@@ -1,0 +1,325 @@
+function load() {
+  if (BUSY) return Promise.resolve();
+  return Promise.all([
+    api('/api/v1/services'),
+    api('/api/v1/compat').catch(function () { return {}; })
+  ]).then(function (result) {
+    const data = result[0];
+    HOST = result[1] || {};
+    const plugins = (data.services || []).filter(function (service) { return service.kind === 'plugin'; });
+    LAST_PLUGINS = plugins;
+    STORE = plugins.find(function (candidate) {
+      return candidate.id === 'plugin-store' && candidate.hasUI === true;
+    }) || null;
+    if (!STORE && VIEW === 'available') VIEW = 'installed';
+    render();
+    // A browser refresh clears CATALOG: fetch the store directory once so the
+    // 可安装 / 待更新 counts do not sit at an em dash until a tab is clicked. A
+    // failed load records CATALOG_ERROR and is not retried by every load(); the
+    // user's next 可安装 click can retry it.
+    if (STORE && !CATALOG && !CATALOG_LOADING && !CATALOG_ERROR) refreshCatalog();
+    return plugins;
+  }).catch(function (error) {
+    if (String(error.message) !== '需要登录') toast('加载失败：' + error.message, 'err');
+    return [];
+  });
+}
+
+function renderSummary(plugins) {
+  const running = plugins.filter(function (plugin) { return plugin.state === 'running'; }).length;
+  $('count').textContent = String(plugins.length);
+  $('count').hidden = plugins.length === 0;
+  $('summary').textContent = plugins.length === 0 ? '' : running + ' 个运行中';
+}
+
+// The last list stays around so a phone turning across the breakpoint can be
+// re-rendered into the other action layout without another request.
+let LAST_PLUGINS = null;
+let VIEW = 'installed';
+let QUERY = '';
+let UPDATE_ONLY = false;
+let CATALOG = null;
+let CATALOG_ERROR = null;
+let CATALOG_LOADING = false;
+// README is lazy (#431): a detail opens from catalog data alone, and this is
+// the cache that keeps reopening the same release from fetching twice.
+const CATALOG_DETAIL_CACHE = new Map();
+let CATALOG_MORE_SEQ = 0;
+let HOST = { platform: '', device: '' };
+let STORE = null;
+let STORE_TOKEN = null;
+// Every store call is bounded; a stopped or wedged store otherwise holds the
+// request until the host's own budget expires and the UI sits on a spinner.
+// Five seconds is the operator's rule: past that the section says "try again"
+// instead of keeping a click hostage (#447).
+const STORE_CALL_TIMEOUT_MS = 5000;
+// A saved config only reaches the running plugin after a restart; both editors
+// say so with the same words instead of putting a paragraph above the fields
+// (#470).
+const CONFIG_SAVED_TOAST = '配置已保存，重启插件后生效';
+// One detail dialog at a time: a click during the open replaces the previous
+// dialog instead of stacking another (#447).
+let DETAIL_MODAL = null;
+let DETAIL_OPENING = false;
+let INSTALL_JOB = null;
+let INSTALL_CANCELLING = false;
+let QUERY_TIMER = null;
+
+function render() {
+  const plugins = LAST_PLUGINS || [];
+  if (!STORE && VIEW === 'available') VIEW = 'installed';
+  renderTabs(plugins);
+  if (VIEW === 'available') renderAvailable(plugins);
+  else renderInstalled(plugins);
+  renderTopbar();
+}
+
+function renderTabs(plugins) {
+  const hasStore = STORE !== null;
+  const catalogView = VIEW === 'available' || UPDATE_ONLY;
+  $('availableTab').hidden = !hasStore;
+  $('updatesBtn').hidden = !hasStore;
+  const busy = catalogView && CATALOG_LOADING;
+  $('catalogRefresh').disabled = busy;
+  $('catalogRefresh').classList.toggle('busy', busy);
+  const label = UPDATE_ONLY ? '刷新待更新目录' : VIEW === 'available' ? '刷新可安装目录' : '刷新已安装插件';
+  $('catalogRefresh').title = busy ? '正在刷新目录…' : label;
+  $('catalogRefresh').setAttribute('aria-label', label);
+  $('installedTab').textContent = '已安装 ' + plugins.length;
+  $('installedTab').classList.toggle('active', VIEW === 'installed');
+  $('installedTab').setAttribute('aria-selected', VIEW === 'installed');
+  $('availableTab').classList.toggle('active', VIEW === 'available');
+  $('availableTab').setAttribute('aria-selected', VIEW === 'available');
+  if (hasStore) {
+    const rows = availableRows(plugins);
+    $('availableTab').textContent = '可安装 ' + (CATALOG ? rows.length : '—');
+    const updates = computeUpdates(plugins);
+    $('updatesCount').textContent = CATALOG ? String(Object.keys(updates).length) : '—';
+    $('updatesBtn').classList.toggle('active', UPDATE_ONLY);
+  }
+  $('query').placeholder = VIEW === 'available' ? '搜索可安装…' : '搜索已安装…';
+  // The phone cards label their columns with ::before rules, so the table has
+  // to say which set of columns it is showing: 状态/自启 for the installed
+  // list, 大小/平台 for the catalog.
+  $('tablewrap').classList.toggle('catalog', VIEW === 'available');
+  $('thead').innerHTML = VIEW === 'available'
+    ? '<tr><th scope="col">插件</th><th scope="col">版本</th><th scope="col">大小</th><th scope="col">平台</th><th scope="col">操作</th></tr>'
+    : '<tr><th scope="col">插件</th><th scope="col">版本</th><th scope="col">状态</th><th scope="col">自启</th><th scope="col">操作</th></tr>';
+}
+
+function scheduleQuery(value) {
+  QUERY = value;
+  clearTimeout(QUERY_TIMER);
+  QUERY_TIMER = setTimeout(function () { render(); }, 200);
+}
+
+function setView(view) {
+  if (view === 'available' && !STORE) return;
+  VIEW = view;
+  UPDATE_ONLY = false;
+  render();
+  if (view === 'available' && !CATALOG) refreshCatalog();
+}
+
+// The circled refresh is the only refresh now: it reloads whatever list is on
+// screen. The installed list comes from `/api/v1/services`; the available and
+// pending-update lists both come from the store catalog.
+function refreshCurrentView() {
+  if (VIEW === 'installed' && !UPDATE_ONLY) {
+    const button = $('catalogRefresh');
+    if (button) {
+      button.disabled = true;
+      button.classList.add('busy');
+    }
+    Promise.resolve(load()).finally(function () {
+      renderTabs(LAST_PLUGINS || []);
+    });
+    return;
+  }
+  refreshCatalog();
+}
+
+function toggleUpdates() {
+  if (!STORE) return;
+  UPDATE_ONLY = !UPDATE_ONLY;
+  if (UPDATE_ONLY) VIEW = 'installed';
+  render();
+  if (UPDATE_ONLY && !CATALOG) refreshCatalog();
+}
+
+function renderInstalled(plugins) {
+  LAST_PLUGINS = plugins;
+  const updates = computeUpdates(plugins);
+  const needle = QUERY.trim().toLowerCase();
+  const visible = plugins.filter(function (plugin) {
+    if (UPDATE_ONLY && !updates[plugin.id]) return false;
+    if (!needle) return true;
+    return (plugin.id + ' ' + (plugin.displayName || '')).toLowerCase().indexOf(needle) >= 0;
+  });
+  const rows = $('rows');
+  rows.innerHTML = '';
+  $('empty').classList.toggle('hidden', visible.length > 0);
+  $('tablewrap').classList.toggle('hidden', visible.length === 0);
+  if (visible.length === 0) {
+    $('emptyTitle').textContent = UPDATE_ONLY ? '没有待更新的插件' : (needle ? '没有匹配的插件' : '还没有安装任何插件');
+    $('emptyHint').textContent = UPDATE_ONLY ? '所有插件都是最新版本；点「待更新」取消过滤。' : (needle ? '换个关键词试试。' : '点右上角的「上传安装」，选一个 .spk 包开始。');
+  }
+  renderSummary(plugins);
+  visible.forEach(function (plugin) {
+    const tr = document.createElement('tr');
+
+    const name = document.createElement('td');
+    const cell = document.createElement('div');
+    cell.className = 'plugin-cell';
+    // The tint comes from the id, so a plugin keeps the same colour between
+    // reloads; the letter is its own mark, not a stand-in for an icon it lacks.
+    const mark = document.createElement('div');
+    mark.className = 'plugin-mark';
+    mark.textContent = (plugin.displayName || plugin.id).trim().slice(0, 1).toUpperCase();
+    let hash = 0;
+    for (const unit of plugin.id) hash = (hash * 31 + unit.codePointAt(0)) % 997;
+    const markColor = MARK_COLORS[hash % MARK_COLORS.length];
+    mark.style.setProperty('--mark-bg', markColor[0]);
+    mark.style.setProperty('--mark-ink', markColor[1]);
+    // The tile carries the row's primary action: the plugin UI when it has one,
+    // the config as the fallback. With neither it is disabled, so a click is a
+    // no-op instead of a toast about a page that does not exist.
+    const tile = document.createElement('button');
+    tile.type = 'button';
+    tile.className = 'plugin-mark-button';
+    const target = pluginTarget(plugin);
+    tile.disabled = !target.entry;
+    tile.title = target.title;
+    tile.setAttribute('aria-label', target.label);
+    if (target.entry) tile.setAttribute('aria-haspopup', 'dialog');
+    tile.onclick = function () { openPluginEntry(plugin); };
+    // The package's own icon when it ships one; otherwise the same default the
+    // store list picks for this plugin. The letter is only the broken-image
+    // last resort.
+    const icon = document.createElement('img');
+    icon.className = 'plugin-mark plugin-icon';
+    icon.src = plugin.icon || defaultPluginIcon(plugin);
+    icon.alt = '';
+    icon.loading = 'lazy';
+    icon.referrerPolicy = 'no-referrer';
+    icon.onerror = function () { icon.replaceWith(mark); };
+    tile.appendChild(icon);
+    cell.appendChild(tile);
+
+    const main = document.createElement('div');
+    main.className = 'plugin-main';
+    // The name is the same entry as the tile: one row, one primary target.
+    const strong = document.createElement(target.entry ? 'button' : 'div');
+    strong.className = 'plugin-name' + (target.entry ? ' plugin-name-link' : '');
+    if (target.entry) {
+      strong.type = 'button';
+      strong.title = target.title;
+      strong.setAttribute('aria-label', target.label);
+      strong.setAttribute('aria-haspopup', 'dialog');
+      strong.onclick = function () { openPluginEntry(plugin); };
+    }
+    strong.textContent = plugin.displayName || plugin.id;
+    main.appendChild(strong);
+    // The second line is the id plus the plugin root it sits on: the number is
+    // its position in the configured root list (1-based, the order the settings
+    // page shows). The full path is long enough to ruin a row, so it only shows
+    // up in the tip.
+    const where = document.createElement('div');
+    where.className = 'install-root';
+    where.textContent = plugin.id;
+    const badge = document.createElement('span');
+    badge.className = 'root-index';
+    badge.textContent = plugin.installRootIndex ? String(plugin.installRootIndex) : '';
+    badge.hidden = !plugin.installRootIndex;
+    where.appendChild(badge);
+    if (plugin.installDir) where.title = '安装位置：' + plugin.installDir;
+    main.appendChild(where);
+    cell.appendChild(main);
+    name.appendChild(cell);
+    tr.appendChild(name);
+
+    const version = document.createElement('td');
+    version.className = 'version';
+    if (plugin.version) {
+      version.appendChild(versionButton(plugin.version, function () { openInstalledDetail(plugin); },
+        '查看 ' + (plugin.displayName || plugin.id) + ' 的详情'));
+    }
+    const update = updates[plugin.id];
+    if (update && update.variant && update.variant.version) {
+      const link = document.createElement('button');
+      link.type = 'button';
+      link.className = 'version-link';
+      link.textContent = '→ ' + update.variant.version;
+      link.title = '更新到 ' + update.variant.version;
+      link.setAttribute('aria-label', '更新 ' + (plugin.displayName || plugin.id) + ' 到 ' + update.variant.version);
+      link.onclick = function () { installCatalog(update.row, update.variant); };
+      version.appendChild(document.createTextNode(' '));
+      version.appendChild(link);
+    }
+    tr.appendChild(version);
+
+    const running = isUp(plugin.state);
+    const bad = plugin.state === 'failed' || plugin.state === 'backoff';
+    const installLocked = Boolean(INSTALL_JOB && STORE && plugin.id === STORE.id && running);
+    const state = document.createElement('td');
+    const stateTag = document.createElement('span');
+    stateTag.className = 'tag click ' + (bad ? 'bad' : running ? 'on' : 'off') + (installLocked ? ' locked' : '');
+    stateTag.textContent = STATE_TEXT[plugin.state] || plugin.state;
+    stateTag.title = installLocked ? '安装任务进行中，完成或取消后再停止插件商店' : running ? '点击停止' : '点击启动';
+    stateTag.onclick = installLocked
+      ? function () { toast('安装任务进行中，完成或取消后再停止插件商店', 'info'); }
+      : function () { act(running ? 'stop' : 'start', plugin.id); };
+    state.appendChild(stateTag);
+    tr.appendChild(state);
+
+    // The switch fills from the left when it is on; the click is the same
+    // enable/disable call the text tag used to make (#441).
+    const auto = document.createElement('td');
+    const autoSwitch = document.createElement('button');
+    autoSwitch.type = 'button';
+    autoSwitch.className = 'autostart-switch' + (plugin.enabled ? ' on' : '');
+    autoSwitch.setAttribute('role', 'switch');
+    autoSwitch.setAttribute('aria-checked', String(Boolean(plugin.enabled)));
+    autoSwitch.setAttribute('aria-label', '开机自启：' + (plugin.enabled ? '开' : '关'));
+    autoSwitch.title = plugin.enabled ? '点击关闭自启' : '点击开启自启';
+    autoSwitch.onclick = function () { act(plugin.enabled ? 'disable' : 'enable', plugin.id); };
+    auto.appendChild(autoSwitch);
+    tr.appendChild(auto);
+
+    // Entering the app belongs to the name/tile (#370). Its config is a
+    // management action, first in the row, and only for a plugin that ships one
+    // (#383).
+    const actions = document.createElement('td');
+    const actionRow = document.createElement('div');
+    actionRow.className = 'actions';
+    if (plugin.hasConfig === true) {
+      actionRow.appendChild(rowActionButton({
+        label: '配置',
+        icon: 'config',
+        title: '编辑这个插件的配置',
+        run: function () { openConfig(plugin.id); }
+      }));
+    }
+    if (desktopClient() && plugin.hasUI === true) {
+      actionRow.appendChild(rowActionButton({
+        label: '快捷方式',
+        icon: 'shortcut',
+        title: '在桌面创建这个插件的快捷方式',
+        run: function () { createShortcut(plugin.id, plugin.displayName || plugin.id); }
+      }));
+    }
+    actionRow.appendChild(rowActionButton({
+      label: '导出',
+      icon: 'export',
+      title: '签名安装包 + 当前活动配置（.spkb）',
+      run: function () { exportPlugin(plugin.id, 'backup'); }
+    }));
+    actionRow.appendChild(rowActionButton({ label: '日志', icon: 'logs', title: '查看这个插件的日志', run: function () { openLogs(plugin.id); } }));
+    actionRow.appendChild(rowActionButton({ label: '删除', icon: 'remove', danger: true, title: '卸载这个插件', run: function () { removePlugin(plugin.id); } }));
+    actions.appendChild(actionRow);
+    tr.appendChild(actions);
+
+    rows.appendChild(tr);
+  });
+}
+

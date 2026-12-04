@@ -1,0 +1,47 @@
+<div id="busymask"><div id="waitspin"></div></div>
+<div id="toasts"></div>
+<div id="tip" role="tooltip" hidden></div>
+<div class="wrap">
+  <div id="login" class="card hidden">
+    <img class="brand-mark" src="/assets/favicon.svg" alt="" width="44" height="44">
+    <h1>svcd 控制台</h1>
+    <p class="muted">输入 `svc lan passwd` 设置的密码（默认 loopback 无需登录，直接打开即可）。</p>
+    <div class="row">
+      <input id="pass" type="password" placeholder="密码">
+      <button onclick="login()">登录</button>
+      <span id="loginMsg" class="muted"></span>
+    </div>
+  </div>
+
+  <div id="main" class="hidden">
+    <div class="app-shell">
+      <div class="page-head">
+        <img class="brand-mark" src="/assets/favicon.svg" alt="" width="54" height="54">
+        <div class="brand-text">
+          <h1>svcd 控制台</h1>
+          <p class="muted">管理本机插件：安装、启停、自启、配置、日志、导出。</p>
+        </div>
+        <div class="head-actions">
+          <button class="icon-btn" onclick="logout()" aria-label="退出登录" title="退出登录">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/></svg>
+          </button>
+          <span class="menu-wrap">
+            <button class="icon-btn menu-btn" id="morebtn" onclick="toggleMore(event)" aria-haspopup="menu" aria-expanded="false" aria-label="更多操作" title="更多">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="5" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="12" cy="19" r="1"/></svg>
+            </button>
+            <div class="menu hidden" id="moremenu" role="menu">
+              <button role="menuitem" onclick="openSettings()">设置</button>
+              <button role="menuitem" onclick="openUpgrade()">检查更新</button>
+              <button role="menuitem" onclick="openDaemonLogs()">查看日志</button>
+            </div>
+          </span>
+        </div>
+      </div>
+
+      <nav class="topbar" id="topbar" hidden aria-label="页面">
+        <div class="segmented" role="tablist">
+          <button type="button" id="pagePlugins" data-page="plugins" class="active" onclick="setPage('plugins')" role="tab" aria-selected="true">插件 <span class="count" id="pagePluginsCount">0</span></button>
+          <button type="button" id="pageFlows" data-page="flows" onclick="setPage('flows')" role="tab" aria-selected="false">编排 <span class="count" id="pageFlowsCount">0</span></button>
+        </div>
+      </nav>
+

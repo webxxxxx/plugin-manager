@@ -1,0 +1,35 @@
+// Enter in the password field logs in, the same way the button does: on a
+// phone the keyboard covers the button, and this is the only field on the page.
+$('pass').addEventListener('keydown', function (event) {
+  if (event.key !== 'Enter') return;
+  event.preventDefault();
+  login();
+});
+$('file').addEventListener('change', install);
+$('trustfile').addEventListener('change', addTrust);
+$('flowFile').addEventListener('change', function () {
+  const file = this.files[0];
+  this.value = '';
+  uploadFlowFile(file);
+});
+document.addEventListener('click', function (event) {
+  if (!event.target.closest('.menu-wrap')) closeMore();
+  if (!event.target.closest('.flow-add-wrap')) closeFlowAdd();
+  if (!event.target.closest('.help')) hideSettingsTip();
+});
+document.addEventListener('keydown', function (event) {
+  if (event.key === 'Escape') {
+    closeMore();
+    closeFlowAdd();
+    hideSettingsTip();
+  }
+});
+document.addEventListener('visibilitychange', function () {
+  if (document.hidden) {
+    stopFlowPoll();
+    return;
+  }
+  if (PAGE === 'flows') refreshFlows();
+});
+window.addEventListener('scroll', hideSettingsTip, true);
+boot();

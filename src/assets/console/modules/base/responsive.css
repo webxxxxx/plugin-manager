@@ -1,0 +1,109 @@
+@media (max-width:900px) {
+  .wrap { padding:20px 16px; }
+  .card { padding:16px 18px; }
+  .list-card { padding:0; }
+  th, td { padding-left:18px; padding-right:18px; }
+  th:first-child, td:first-child { padding-left:18px; }
+  th:last-child, td:last-child { padding-right:18px; }
+  .page-head { flex-wrap:nowrap; }
+  .brand-text { flex:1 1 0; }
+  .catalog-bar { padding:14px 18px; }
+  /* Keep the actions on the title row, pinned right, the way they sit on a
+     desktop header (#434). The text column takes what is left and wraps. */
+  .head-actions { margin-left:auto; }
+}
+@media (max-width:760px) {
+  .wrap { padding:12px; }
+  h1 { font-size:18px; }
+  .card { padding:12px 14px; }
+  #toasts { left:8px; right:8px; transform:none; align-items:stretch; }
+  .toast { max-width:none; min-width:0; }
+  .sheet .sheet-head, .sheet .sheet-body, .sheet .sheet-foot { padding-left:19px; padding-right:19px; }
+  /* A phone drops the desk-side explanation and the format/field-count line:
+     they cost two rows above and below the fields. The footer status stays,
+     because save progress and validation errors arrive in it. */
+  .config-meta { display:none; }
+  .plugin-window-foot { padding:10px 12px; }
+  .sheet-tabs { padding-left:19px; padding-right:19px; }
+  .setting { grid-template-columns:1fr; gap:6px; padding:11px 13px; }
+  /* One column on a phone: the label sits above its control, and the array
+     item header wraps only when the title and its buttons cannot share a
+     row. A forced 100% basis put 删除 on a line of its own even next to a
+     short "探测 1", wasting the row. */
+  .config-field { grid-template-columns:1fr; gap:5px; padding:11px 13px; }
+  .config-field-label { padding-top:0; }
+  .config-array-head { flex-wrap:wrap; }
+  .config-array-head .config-field-name { flex:1 1 auto; }
+  .about-links { grid-template-columns:1fr; }
+  .trust-head { flex-wrap:wrap; }
+  .trust-head button { width:100%; }
+  .list-card { padding:0; }
+  .plugin-view { padding:0; }
+  .plugin-window, .plugin-window.config { width:100%; height:100%; max-height:none; border-radius:0; }
+  .plugin-window-head { padding:8px 8px 8px 12px; }
+  .plugin-window-icon { width:26px; height:26px; }
+  .app-shell { background:transparent; border:0; border-radius:0; box-shadow:none; overflow:visible; }
+  .page-head { padding:16px; background:var(--surface); border:1px solid var(--line); border-radius:var(--radius); box-shadow:var(--shadow-card); margin-bottom:10px; }
+  .brand-mark { width:44px; height:44px; border-radius:12px; }
+  .brand-text h1 { font-size:20px; }
+  .catalog-bar { flex-wrap:wrap; margin-bottom:10px; padding:12px 14px; background:var(--surface); border:1px solid var(--line); border-radius:var(--radius); box-shadow:var(--shadow-card); }
+  .catalog-controls { flex-wrap:wrap; margin-left:0; width:100%; }
+  .search-box { flex:1 1 100%; width:100%; }
+  .catalog-search { width:100%; max-width:none; }
+  .catalog-upload { flex:1 1 auto; }
+  /* One plugin, one card: the five-column table does not fit a phone, and
+     separate cards read as independent items instead of rows on one sheet.
+     The list shell drops its own frame so the cards sit on the page. */
+  .list-card { background:transparent; border:0; border-radius:0; box-shadow:none; overflow:visible; }
+  .app-foot { background:transparent; border-top:0; padding:12px 4px 0; }
+  .empty { flex:0 0 auto; background:var(--surface); border:1px solid var(--line); border-radius:var(--radius); box-shadow:var(--shadow-card); padding:44px 20px; }
+  .tablewrap { overflow:visible; padding-bottom:10px; }
+  .tablewrap table, .tablewrap tbody, .tablewrap tr, .tablewrap td { display:block; width:auto; min-width:0; }
+  .tablewrap thead { display:none; }
+  .tablewrap tbody { display:flex; flex-direction:column; gap:10px; }
+  .tablewrap tbody tr { display:grid; grid-template-columns:1fr 1fr; gap:8px 12px; padding:14px 16px; background:var(--surface); border:1px solid var(--line); border-radius:var(--radius); box-shadow:var(--shadow-card); }
+  tbody tr:hover { background:var(--surface); }
+  td { border:0; padding:0; }
+  /* The 900px rule keeps 18px on the first cell so a table row starts away
+     from the card edge; on a card the icon must sit on the same left edge as
+     the 版本/状态/自启 labels below it. */
+  .tablewrap td:first-child { padding:0; }
+  .tablewrap td:first-child { grid-column:1 / -1; }
+  .tablewrap td:nth-child(2) { grid-column:1 / -1; }
+  .tablewrap td:nth-child(3) { grid-column:1; }
+  .tablewrap td:nth-child(4) { grid-column:2; }
+  .tablewrap td:nth-child(5) { grid-column:1 / -1; }
+  .tablewrap td + td { display:flex; align-items:center; gap:8px; }
+  .tablewrap td + td::before { color:var(--muted); font-size:12px; flex:0 0 auto; }
+  td:nth-child(2)::before { content:'版本'; }
+  td:nth-child(3)::before { content:'状态'; }
+  td:nth-child(4)::before { content:'自启'; }
+  td:nth-child(5)::before { content:none; }
+  /* The catalog table is not the installed one: columns 3/4 are 大小/平台,
+     and a platform triple has no spaces. Give each its own row and let it
+     wrap, otherwise the unbreakable triple widens the card past the phone. */
+  .tablewrap.catalog td:nth-child(3)::before { content:'大小'; }
+  .tablewrap.catalog td:nth-child(4)::before { content:'平台'; }
+  .tablewrap.catalog td:nth-child(3),
+  .tablewrap.catalog td:nth-child(4) { grid-column:1 / -1; }
+  .tablewrap.catalog td.catalog-meta { white-space:normal; overflow-wrap:anywhere; }
+  td:nth-child(5) .actions { justify-content:flex-start; }
+  .topbar { padding:10px 12px 0; }
+  .flow-error { margin:12px 14px 0; }
+  /* The flow table keeps its columns and scrolls sideways on a phone: a card
+     per flow would hide which column a value belongs to, and these five
+     columns stay comparable only side by side (#501). */
+  .tablewrap.flows { overflow-x:auto; padding-bottom:0; max-height:none; }
+  .tablewrap.flows table { display:table; min-width:660px; }
+  .tablewrap.flows thead { display:table-header-group; }
+  .tablewrap.flows tbody { display:table-row-group; }
+  .tablewrap.flows tr { display:table-row; padding:0; background:transparent; border:0; border-radius:0; box-shadow:none; }
+  .tablewrap.flows th, .tablewrap.flows td { display:table-cell; }
+  .tablewrap.flows td:first-child, .tablewrap.flows td:nth-child(2) { grid-column:auto; }
+  .tablewrap.flows td + td::before { content:none; }
+  .flow-actions { justify-content:flex-start; }
+  .modal { padding:12px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration:.001ms !important; transition-duration:.001ms !important; }
+}

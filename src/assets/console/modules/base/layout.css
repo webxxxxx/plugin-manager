@@ -1,0 +1,37 @@
+/* One panel holds the header, the toolbar, the list and the footer; the
+   sections are separated by hairlines instead of card edges (#441). */
+.app-shell { flex:1 1 auto; display:flex; flex-direction:column; min-height:0; margin-bottom:0; padding:0; overflow:hidden; background:var(--surface); border:1px solid var(--line); border-radius:16px; box-shadow:var(--shadow-card); }
+.app-shell .list-card { flex:1 1 auto; display:flex; flex-direction:column; min-height:0; margin:0; padding:0; border:0; border-radius:0; background:transparent; box-shadow:none; }
+/* The shell's own display:flex outranks the generic .hidden rule, so the page
+   switch needs its own hidden state. */
+.app-shell .list-card.hidden { display:none; }
+/* In the desktop window the window itself is the frame, so the page margin
+   and the shell's rounded border are dropped: the card's hairline sits on the
+   window edge instead of an inset card floating on a coloured page (#476).
+   The browser console keeps the inset card. */
+html.desktop .wrap { max-width:none; padding:0; }
+html.desktop .app-shell { border:0; border-radius:0; box-shadow:none; }
+.icon-btn svg { width:18px; height:18px; display:block; }
+.row { display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
+button { display:inline-flex; align-items:center; justify-content:center; border:1px solid var(--brand); background:var(--brand); color:#fff; height:34px; padding:0 15px; border-radius:9px; cursor:pointer; font-size:13px; font-family:inherit; line-height:1; white-space:nowrap; transition:background-color .15s ease,border-color .15s ease,color .15s ease,box-shadow .15s ease,transform .06s ease; }
+button:hover:not(:disabled) { background:var(--brand-strong); border-color:var(--brand-strong); }
+button:active:not(:disabled) { transform:translateY(1px); }
+button.ghost { background:#fff; color:#3c4757; border-color:#dce2ec; }
+button.ghost:hover:not(:disabled) { background:#f4f8ff; border-color:#b9caf3; color:var(--brand); }
+button.danger { background:transparent; color:var(--danger); border-color:#eec9c9; }
+button.danger:hover:not(:disabled) { background:var(--danger-soft); border-color:#e2a6a6; color:#b23434; }
+button:disabled { opacity:.45; cursor:not-allowed; }
+button:focus-visible, input:focus-visible, select:focus-visible { outline:2px solid rgba(47,111,237,.45); outline-offset:2px; }
+.page-head { display:flex; align-items:center; gap:16px; padding:22px 28px; border-bottom:1px solid var(--line-soft); }
+.brand-mark { flex:none; width:54px; height:54px; border-radius:15px; box-shadow:0 10px 22px -12px rgba(30,136,229,.8); }
+.brand-text { flex:1 1 auto; min-width:0; }
+.brand-text h1 { font-size:25px; font-weight:700; letter-spacing:-.02em; margin:0 0 4px; }
+.brand-text .muted { margin:0; font-size:13px; }
+.head-actions { flex:none; display:flex; align-items:center; gap:8px; }
+#login { max-width:420px; margin:56px auto; padding:28px; }
+#login .brand-mark { display:block; margin-bottom:14px; }
+#login h1 { font-size:20px; margin:0 0 8px; }
+#login .muted { margin:0 0 18px; line-height:1.6; }
+#login .row { gap:8px; }
+#login .row .muted { margin:0; }
+#login input { flex:1 1 180px; min-width:0; }

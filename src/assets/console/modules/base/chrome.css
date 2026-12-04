@@ -1,0 +1,24 @@
+.app-foot { flex:none; display:flex; align-items:center; justify-content:space-between; gap:8px 18px; flex-wrap:wrap; padding:13px 28px; border-top:1px solid var(--line-soft); background:#fff; color:var(--muted); font-size:12.5px; }
+.app-foot a { color:var(--muted); text-decoration:none; }
+.app-foot a:hover { color:var(--brand); }
+.app-foot .foot-links { display:flex; align-items:center; gap:14px; }
+.menu-wrap { position:relative; display:inline-flex; }
+.menu-btn { width:40px; height:40px; padding:0; font-size:0; line-height:1; }
+button#morebtn { border-color:#e0e7f2; background:#fff; color:#5b6676; }
+button#morebtn:hover:not(:disabled) { background:#f2f7ff; border-color:#c6d7f6; color:var(--text); }
+.menu { position:absolute; right:0; top:calc(100% + 8px); min-width:168px; background:#fff; border:1px solid var(--line); border-radius:10px; box-shadow:var(--shadow-pop); padding:6px; z-index:1001; }
+.menu button { display:block; width:100%; height:auto; text-align:left; border:0; background:#fff; color:var(--text); padding:8px 10px; border-radius:7px; font-size:13px; }
+.menu button:hover:not(:disabled) { background:#f3f6fc; color:var(--brand); }
+input[type=password], input[type=text], input[type=number], select { height:34px; border:1px solid #dbe2ec; border-radius:9px; padding:0 11px; font-size:13px; font-family:inherit; background:#fff; color:var(--text); }
+input[type=password]:focus, input[type=text]:focus, input[type=number]:focus, select:focus { border-color:var(--brand); box-shadow:0 0 0 3px rgba(47,111,237,.12); outline:none; }
+/* The native arrow sits ~5px off the border and reads as clipped; a drawn
+   chevron keeps a fixed gap and matches the stroked icons the list uses. */
+select { appearance:none; -webkit-appearance:none; padding-right:34px; background-image:url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8' fill='none' stroke='%2364748b' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2 2.5 6 6.5l4-4'/%3E%3C/svg%3E"); background-repeat:no-repeat; background-position:right 12px center; }
+table { width:100%; border-collapse:collapse; }
+th, td { text-align:left; padding:14px 24px; border-bottom:1px solid #f0f4fa; font-size:13.5px; vertical-align:middle; }
+th { color:#7d8797; font-weight:600; font-size:12px; letter-spacing:.02em; background:transparent; border-bottom:1px solid var(--line-soft); padding-top:12px; padding-bottom:12px; white-space:nowrap; }
+th:first-child, td:first-child { padding-left:28px; }
+th:last-child, td:last-child { padding-right:28px; text-align:right; }
+tbody tr { transition:background-color .12s ease; }
+tbody tr:hover { background:#f8faff; }
+tbody tr:last-child td { border-bottom:0; }

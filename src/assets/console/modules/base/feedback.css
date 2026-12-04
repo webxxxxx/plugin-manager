@@ -1,0 +1,71 @@
+#busymask { position:fixed; inset:0; background:rgba(244,246,250,.72); backdrop-filter:blur(2px); z-index:1150; display:none; align-items:center; justify-content:center; }
+#busymask.show { display:flex; }
+#waitspin { width:38px; height:38px; border:3px solid #dbe6fb; border-top-color:var(--brand); border-radius:50%; animation:spin .9s linear infinite; }
+@keyframes spin { to { transform:rotate(360deg); } }
+#toasts { position:fixed; top:20px; left:50%; transform:translateX(-50%); z-index:1300; display:flex; flex-direction:column; gap:8px; align-items:center; pointer-events:none; }
+.toast { pointer-events:auto; min-width:240px; max-width:min(560px,calc(100vw - 32px)); padding:11px 16px 11px 14px; border-radius:11px; font-size:13px; line-height:1.5; color:#26303c; background:#fff; border:1px solid var(--line); border-left:3px solid var(--brand); box-shadow:0 12px 34px -10px rgba(16,24,40,.28); cursor:pointer; white-space:pre-wrap; word-break:break-word; animation:toast-in .18s ease-out; }
+.toast.err { border-left-color:var(--danger); }
+.toast.ok { border-left-color:#22a95e; }
+.toast.info { border-left-color:var(--brand); }
+@keyframes toast-in { from { opacity:0; transform:translateY(-6px); } to { opacity:1; transform:none; } }
+.actions { display:flex; gap:6px; flex-wrap:wrap; justify-content:flex-end; }
+.action-icon { width:34px; height:34px; padding:0; border:1px solid transparent; border-radius:9px; background:transparent; color:#8b96a6; }
+.action-icon:hover:not(:disabled) { background:#eef4ff; border-color:#dbe7ff; color:var(--brand); }
+.action-icon.is-danger { border-color:transparent; background:transparent; color:#c95858; }
+.action-icon.is-danger:hover:not(:disabled) { background:var(--danger-soft); border-color:#f1d3d3; color:var(--danger); }
+.action-icon svg { width:17px; height:17px; display:block; }
+.modal { position:fixed; inset:0; background:rgba(17,24,39,.42); backdrop-filter:blur(2px); display:flex; align-items:center; justify-content:center; z-index:1100; padding:24px; }
+/* Every small dialog is the same frame: caption, hint, body, action row.
+   openDialog() builds it, so these four rules own the spacing (#475). */
+.dialog-title { margin:0 0 6px; font-size:16px; letter-spacing:-.01em; }
+.dialog-hint { margin:0 0 10px; color:var(--muted); font-size:12.5px; line-height:1.6; }
+.dialog-body { min-width:0; }
+.dialog-actions { display:flex; justify-content:flex-end; gap:8px; margin-top:12px; }
+/* A destructive action asks in the console's own dialog, not the browser's
+   modal: the button order, wording and colour stay under our control. */
+.modal .panel.confirm { width:min(430px,100%); padding:22px; }
+.confirm-head { display:flex; align-items:flex-start; gap:12px; }
+.confirm-mark { flex:none; width:38px; height:38px; border-radius:11px; display:grid; place-items:center; background:var(--danger-soft); color:var(--danger); font-size:19px; font-weight:700; }
+.confirm-mark.neutral { background:var(--brand-soft); color:var(--brand); }
+.confirm-head h2 { margin:0 0 6px; font-size:16px; letter-spacing:-.01em; }
+.confirm-message { margin:0; color:var(--muted); font-size:13px; line-height:1.65; overflow-wrap:anywhere; }
+.confirm-actions { display:flex; justify-content:flex-end; gap:8px; margin-top:20px; }
+/* The plugin UI does not leave the console: it opens in a window with its own
+   close and full-screen controls, above the list. */
+.plugin-view { position:fixed; inset:0; z-index:1120; display:flex; align-items:center; justify-content:center; padding:24px; background:rgba(17,24,39,.46); backdrop-filter:blur(2px); }
+.plugin-window { display:flex; flex-direction:column; width:min(1180px,100%); height:min(820px,92vh); max-height:92vh; overflow:hidden; background:#fff; border-radius:14px; box-shadow:var(--shadow-pop); }
+/* A config form needs a panel, not the plugin canvas: same chrome, a
+   smaller box (#373). */
+.plugin-window.config { width:min(920px,100%); height:min(720px,90vh); }
+.plugin-window.full { width:100%; height:100%; max-height:none; border-radius:0; }
+.plugin-view.full { padding:0; }
+.plugin-window-head { flex:none; display:flex; align-items:center; gap:10px; min-width:0; padding:10px 10px 10px 16px; border-bottom:1px solid var(--line); background:#fff; }
+.plugin-window-icon { flex:none; width:30px; height:30px; border-radius:9px; object-fit:contain; background:#f4f7fb; border:1px solid var(--line); padding:3px; }
+.plugin-window-title { min-width:0; flex:1 1 auto; }
+.plugin-window-title h2 { margin:0; font-size:14px; font-weight:650; line-height:1.35; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.plugin-window-title .muted { margin:1px 0 0; font-size:11.5px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.plugin-window-actions { flex:none; display:flex; align-items:center; gap:4px; }
+.icon-btn { width:32px; height:32px; padding:0; border:1px solid transparent; background:transparent; color:#5b6676; border-radius:8px; }
+.icon-btn:hover:not(:disabled) { background:#eef2f9; border-color:transparent; color:var(--text); }
+.plugin-window-close:hover:not(:disabled) { background:var(--danger-soft); color:var(--danger); }
+.plugin-window-body { position:relative; flex:1 1 auto; min-height:0; display:flex; background:#f6f8fc; }
+.plugin-window-frame { flex:1 1 auto; width:100%; height:100%; border:0; background:#fff; }
+/* The config form shares the plugin window; only its body layout and its
+   footer differ (#370). */
+.plugin-window-body.form { display:block; overflow:auto; padding:16px 18px 18px; }
+.plugin-window-foot { flex:none; display:flex; align-items:center; justify-content:flex-end; gap:8px; padding:11px 16px; border-top:1px solid var(--line); background:#fff; }
+.plugin-window-foot:empty { display:none; }
+.config-raw { width:100%; height:min(420px,60vh); font-family:var(--mono); font-size:12px; line-height:1.55; border:1px solid #dbe2ec; border-radius:8px; padding:10px; background:#fbfcfe; color:var(--text); resize:vertical; }
+.plugin-window-body.raw { display:flex; flex-direction:column; gap:10px; overflow:hidden; }
+.plugin-window-body.raw .config-raw { flex:1 1 auto; min-height:0; height:auto; resize:none; }
+.plugin-window-loading { position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:10px; background:#f6f8fc; color:var(--muted); font-size:12.5px; transition:opacity .15s ease; }
+.plugin-window-loading .spin { width:26px; height:26px; border:3px solid #dbe6fb; border-top-color:var(--brand); border-radius:50%; animation:spin .9s linear infinite; }
+/* Desktop-only: the native plugin window is opened by the shell, so the
+   console shows this overlay while the plugin is being started. */
+.desktop-boot { position:fixed; inset:0; z-index:1200; display:flex; align-items:center; justify-content:center; padding:24px; background:rgba(17,24,39,.34); backdrop-filter:blur(2px); }
+.desktop-boot-card { width:min(360px,100%); background:#fff; border-radius:16px; padding:24px 26px; box-shadow:var(--shadow-pop); text-align:center; }
+.desktop-boot .spin { width:30px; height:30px; margin:0 auto 14px; border:3px solid #dbe6fb; border-top-color:var(--brand); border-radius:50%; animation:spin .9s linear infinite; }
+.desktop-boot-title { font-size:16px; font-weight:650; margin-bottom:6px; }
+.desktop-boot-detail { color:var(--muted); font-size:12.5px; min-height:18px; }
+.modal .panel { background:#fff; border-radius:14px; padding:18px; width:min(780px,100%); max-height:90vh; overflow:auto; box-shadow:var(--shadow-pop); }
+.modal textarea { width:100%; height:360px; font-family:var(--mono); font-size:12px; border:1px solid #dbe2ec; border-radius:8px; padding:10px; background:#fbfcfe; color:var(--text); }

@@ -1,0 +1,56 @@
+.plugin-cell { display:flex; align-items:center; gap:13px; min-width:0; }
+.plugin-mark { flex:none; width:34px; height:34px; border-radius:9px; display:flex; align-items:center; justify-content:center; font-size:15px; font-weight:700; background:var(--mark-bg,#eef2f9); color:var(--mark-ink,#5c6b82); box-shadow:inset 0 0 0 1px rgba(16,24,40,.05); }
+.plugin-mark-button { flex:none; display:flex; padding:0; border:0; background:transparent; height:auto; border-radius:10px; }
+.plugin-mark-button:hover:not(:disabled) { background:transparent; border-color:transparent; }
+.plugin-mark-button:not(:disabled):hover .plugin-mark { box-shadow:0 0 0 3px rgba(47,111,237,.16); }
+.plugin-mark-button:disabled { opacity:1; cursor:default; }
+.plugin-mark-button:active:not(:disabled) { transform:none; }
+/* The same 34px tile the store list uses (#433): page-tinted background,
+   1px border, 9px radius and no inner padding, so an icon sits at the same
+   weight on both pages. */
+.plugin-icon { object-fit:contain; background:var(--bg); padding:0; border:1px solid var(--line); border-radius:9px; box-shadow:none; }
+.plugin-main { min-width:0; }
+.plugin-name { font-size:15px; font-weight:650; line-height:1.35; }
+.plugin-name-link { display:block; width:auto; height:auto; padding:0; border:0; background:transparent; color:inherit; text-align:left; white-space:normal; }
+.plugin-name-link:hover:not(:disabled) { background:transparent; border-color:transparent; color:var(--brand); }
+.plugin-name-link:active:not(:disabled) { transform:none; }
+td.version { font-family:var(--mono); font-size:12px; color:#5b6677; font-variant-numeric:tabular-nums; white-space:nowrap; }
+td.version .version-link { padding:0; height:auto; border:0; background:transparent; color:var(--brand); font-family:inherit; font-size:12px; font-variant-numeric:tabular-nums; }
+td.version .version-link:hover:not(:disabled) { background:transparent; border-color:transparent; color:var(--brand-strong); text-decoration:underline; }
+/* The version is the second way into the detail dialog (#447). It reads as
+   text until hovered, so neither list grows another column of buttons. */
+td.version .version-button { padding:0; height:auto; border:0; background:transparent; color:inherit; font-family:inherit; font-size:12px; font-variant-numeric:tabular-nums; border-radius:4px; }
+td.version .version-button:hover:not(:disabled) { background:transparent; border-color:transparent; color:var(--brand); text-decoration:underline; }
+td.version .version-button:active:not(:disabled) { transform:none; }
+.tag { display:inline-flex; align-items:center; gap:6px; padding:2px 9px; border-radius:999px; font-size:12px; line-height:18px; border:1px solid transparent; white-space:nowrap; }
+.tag::before { content:''; width:6px; height:6px; border-radius:50%; background:currentColor; opacity:.9; }
+.tag.on { background:var(--ok-soft); color:var(--ok); border-color:#d2efdf; }
+.tag.off { background:#f4f6f9; color:#7c8797; border-color:#e8ecf2; }
+.tag.bad { background:var(--danger-soft); color:var(--danger); border-color:#f2cdcd; }
+.tag.locked { cursor:not-allowed; filter:saturate(.55); opacity:.75; }
+/* Autostart is a switch, not a second status chip: one glance reads it as a
+   setting, and the fill carries the state without a label (#441). */
+.autostart-switch { position:relative; flex:none; width:38px; height:22px; padding:0; border:0; border-radius:999px; background:#e2e7f0; cursor:pointer; transition:background-color .16s ease, box-shadow .15s ease; }
+.autostart-switch::after { content:''; position:absolute; top:3px; left:3px; width:16px; height:16px; border-radius:50%; background:#fff; box-shadow:0 1px 3px rgba(16,24,40,.28); transition:transform .16s ease; }
+.autostart-switch.on { background:var(--brand); }
+.autostart-switch.on::after { transform:translateX(16px); }
+.autostart-switch:hover:not(:disabled) { box-shadow:0 0 0 3px rgba(47,111,237,.14); }
+.autostart-switch:focus-visible { outline:2px solid rgba(47,111,237,.45); outline-offset:2px; }
+.autostart-switch:disabled { opacity:.5; cursor:not-allowed; }
+.tag.click { cursor:pointer; user-select:none; transition:box-shadow .15s ease; }
+.tag.click:hover { box-shadow:0 0 0 3px rgba(47,111,237,.1); }
+.muted { color:var(--muted); font-size:12px; }
+label.check { display:flex; align-items:center; gap:4px; font-size:12px; color:var(--muted); white-space:nowrap; }
+label.check input { margin:0; }
+.hidden { display:none; }
+.tablewrap { width:100%; flex:1 1 auto; overflow-x:auto; -webkit-overflow-scrolling:touch; }
+.tablewrap table { min-width:720px; }
+.install-root { display:flex; align-items:center; gap:5px; font-family:var(--mono); font-size:11.5px; line-height:1.4; color:var(--muted); overflow-wrap:anywhere; }
+.root-index { font-family:inherit; font-size:10px; line-height:14px; min-width:14px; padding:0 3px; text-align:center; border-radius:4px; background:#eef2f8; color:#66717f; }
+.empty { flex:1 1 auto; display:flex; flex-direction:column; align-items:center; justify-content:center; padding:56px 24px 60px; text-align:center; }
+.empty.hidden { display:none; }
+.empty-art { display:grid; place-items:center; width:46px; height:46px; margin:0 auto 12px; border:1px dashed #cbd5e3; border-radius:14px; color:#9aa8bc; font-size:24px; font-weight:300; line-height:1; }
+.empty-art-button { padding:0; background:transparent; border-style:dashed; cursor:pointer; }
+.empty-art-button:hover:not(:disabled) { background:var(--brand-soft); border-color:var(--brand); color:var(--brand); }
+.empty-title { margin:0 0 4px; font-size:14px; font-weight:600; }
+.empty .muted { margin:0; }
