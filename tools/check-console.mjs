@@ -1194,8 +1194,8 @@ const CHECKS = [
     },
     mutate(page) {
       return page.replace(
-        "fetch('/api/v1/installs', {",
-        "fetch('/api/v1/plugins', {",
+        "boundedFetch('/api/v1/installs', {",
+        "boundedFetch('/api/v1/plugins', {",
       );
     },
   },
@@ -2166,7 +2166,139 @@ const CHECKS = [
       return "store calls time out, and the changelog starts the store first";
     },
     mutate(page) {
-      return page.replace("controller.abort();", "void 0;");
+      return page.replace(
+        "setTimeout(function () { controller.abort(); }, STORE_CALL_TIMEOUT_MS)",
+        "setTimeout(function () { void 0; }, STORE_CALL_TIMEOUT_MS)",
+      );
+    },
+  },
+  {
+    id: "management-requests-are-bounded",
+    async run(page) {
+      if (!/const API_TIMEOUT_MS = 15000;/.test(page)) {
+        throw new Error("a management request must give up after fifteen seconds, not keep the click hostage");
+      }
+      const bounded = functionBody(page, "boundedFetch");
+      for (const needle of [
+        "AbortController",
+        "setTimeout",
+        "controller.abort()",
+        "clearTimeout",
+        "AbortError",
+        "apiTimeoutError(path)",
+      ]) {
+        if (!bounded.includes(needle)) {
+          throw new Error("boundedFetch cannot end a hung request: " + needle);
+        }
+      }
+      if (!functionBody(page, "apiTimeoutError").includes("error.timeout = true")) {
+        throw new Error("a timeout must carry its own marker, not just a message another path could match");
+      }
+      for (const name of ["api", "flowPost"]) {
+        const body = functionBody(page, name);
+        if (!body.includes("boundedFetch(")) {
+          throw new Error(name + " bypasses the deadline, so a silent daemon still freezes the page");
+        }
+        const guard = body.indexOf("status === 401");
+        const login = body.indexOf("showLogin(");
+        const all = (body.match(/showLogin\(/g) || []).length;
+        if (all !== 1 || guard < 0 || login < guard) {
+          throw new Error(name + " raises the login card outside its 401 branch; a timeout must not look like a dead session");
+        }
+      }
+      // Every request goes through the deadline. The plugin store keeps its own
+      // tighter five-second AbortController, so its raw fetch is the only
+      // exemption besides the helper itself.
+      const raw = (page.match(/[^A-Za-z]fetch\(/g) || []).length;
+      const inside = function (name) {
+        return (functionBody(page, name).match(/[^A-Za-z]fetch\(/g) || []).length;
+      };
+      const allowed = inside("boundedFetch") + inside("storeRpc");
+      if (raw !== allowed) {
+        throw new Error(
+          "a request still calls fetch directly (" + raw + " raw call(s), " + allowed + " inside boundedFetch/storeRpc): route it through boundedFetch",
+        );
+      }
+      // A daemon that accepts the connection and never answers is the #550
+      // field report: the call must reject as a timeout, not hang, and must not
+      // bounce the operator to the login card.
+      const calls = { login: 0, signal: null };
+      const hung = function (path, options) {
+        calls.signal = options.signal;
+        const abort = new Error("aborted");
+        abort.name = "AbortError";
+        if (options.signal.aborted) return Promise.reject(abort);
+        return new Promise(function (_resolve, reject) {
+          options.signal.addEventListener("abort", function () { reject(abort); });
+        });
+      };
+      const request = makeBoundedApi(page)(hung, { showLogin: function () { calls.login += 1; } });
+      let failure = null;
+      try {
+        await request("/api/v1/runs");
+      } catch (error) {
+        failure = error;
+      }
+      if (!failure || failure.timeout !== true) {
+        throw new Error("a request that never gets an answer must reject as a timeout, got: " + (failure && failure.message));
+      }
+      if (!failure.message.includes("/api/v1/runs") || !failure.message.includes("15 秒")) {
+        throw new Error("a timeout must name the request and the deadline: " + failure.message);
+      }
+      if (calls.login !== 0) {
+        throw new Error("a timeout raised the login card; the daemon answered nothing, the session is not the problem");
+      }
+      if (!calls.signal) throw new Error("the request was never given an abort signal");
+      const denied = makeBoundedApi(page)(
+        function () {
+          return Promise.resolve({ status: 401, ok: false, json: async function () { return {}; } });
+        },
+        { showLogin: function () { calls.login += 1; } },
+      );
+      let refusal = null;
+      try {
+        await denied("/api/v1/runs");
+      } catch (error) {
+        refusal = error;
+      }
+      if (!refusal || refusal.message !== "需要登录" || calls.login !== 1) {
+        throw new Error("a 401 must still raise the login card after the other calls became bounded");
+      }
+      return "every management request is bounded, times out with its own message, and only a 401 asks for a login";
+    },
+    mutate(page) {
+      return page.replace(
+        "const response = await boundedFetch(path, Object.assign({ credentials: 'same-origin' }, options, {",
+        "const response = await fetch(path, Object.assign({ credentials: 'same-origin' }, options, {",
+      );
+    },
+  },
+  {
+    id: "trigger-buttons-recover",
+    run(page) {
+      const open = functionBody(page, "openTrigger");
+      for (const needle of ["submit.disabled = true", "cancel.disabled = true", "flowPost("]) {
+        if (!open.includes(needle)) {
+          throw new Error("the trigger dialog no longer binds its buttons to the POST: " + needle);
+        }
+      }
+      const at = open.lastIndexOf(".finally(");
+      if (at < 0) {
+        throw new Error("the trigger POST has no failure path that always runs");
+      }
+      const recovery = open.slice(at);
+      for (const needle of ["submit.disabled = false", "cancel.disabled = false"]) {
+        if (!recovery.includes(needle)) {
+          throw new Error("a failed or timed-out trigger leaves the dialog disabled: " + needle);
+        }
+      }
+      return "a trigger that fails or times out gives 执行 and 取消 back";
+    },
+    mutate(page) {
+      return page.replace(
+        "    }).finally(function () {\n      // A refused",
+        "    }).catch(function () {\n      // A refused",
+      );
     },
   },
   {
@@ -2620,8 +2752,8 @@ const CHECKS = [
     },
     mutate(page) {
       return page.replace(
-        "  return fetch('/api/v1/flows', { credentials: 'same-origin'",
-        "  return fetch('/api/v1/services', { credentials: 'same-origin'",
+        "  return boundedFetch('/api/v1/flows', { credentials: 'same-origin'",
+        "  return boundedFetch('/api/v1/services', { credentials: 'same-origin'",
       );
     },
   },
@@ -3157,6 +3289,38 @@ if (failures.length > 0) {
   process.exit(1);
 }
 console.log("console: ok (" + CHECKS.length + " checks)");
+
+// boundedFetch/api read only their parameters, so a factory hands in a fake
+// fetch and a timer that fires the deadline at once: the timeout path runs
+// without waiting fifteen seconds for it.
+function makeBoundedApi(page) {
+  const factory = new Function(
+    "fetch",
+    "setTimeout",
+    "clearTimeout",
+    "AbortController",
+    "API_TIMEOUT_MS",
+    "authHeaders",
+    "showLogin",
+    "errorText",
+    "function apiTimeoutError(path) {" + functionBody(page, "apiTimeoutError") + "}\n" +
+      "async function boundedFetch(path, options) {" + functionBody(page, "boundedFetch") + "}\n" +
+      "async function api(path, options) {" + functionBody(page, "api") + "}\n" +
+      "return api;",
+  );
+  return function (fetch, hooks) {
+    return factory(
+      fetch,
+      function (callback) { callback(); },
+      function () {},
+      AbortController,
+      15000,
+      function (extra) { return Object.assign({ "X-Svcd-Csrf": "1" }, extra || {}); },
+      hooks.showLogin,
+      async function (response) { return "HTTP " + response.status; },
+    );
+  };
+}
 
 // storeRpc/storeToken read the page's module-level STORE/STORE_TOKEN, so the
 // factory hands them in as parameters: the retry's re-mint writes the closure

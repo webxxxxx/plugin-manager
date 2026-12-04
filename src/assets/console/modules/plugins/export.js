@@ -5,7 +5,7 @@ function exportPlugin(id, kind) {
   const path = backup
     ? '/api/v1/export/' + encodeURIComponent(id)
     : '/api/v1/export/' + encodeURIComponent(id) + '/spk';
-  fetch(path, { credentials: 'same-origin', headers: authHeaders() }).then(async function (response) {
+  boundedFetch(path, { credentials: 'same-origin', headers: authHeaders() }).then(async function (response) {
     if (!response.ok) throw new Error(await errorText(response));
     const blob = await response.blob();
     const disposition = response.headers.get('Content-Disposition') || '';

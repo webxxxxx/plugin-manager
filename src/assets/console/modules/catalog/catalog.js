@@ -364,7 +364,7 @@ function cancelInstallJob() {
   if (!id) return;
   INSTALL_CANCELLING = true;
   showJob(INSTALL_JOB);
-  fetch('/api/v1/installs/' + encodeURIComponent(id), {
+  boundedFetch('/api/v1/installs/' + encodeURIComponent(id), {
     method: 'DELETE',
     credentials: 'same-origin',
     headers: authHeaders()
@@ -415,7 +415,7 @@ function resumeInstallJob() {
 }
 
 function pollJob(id) {
-  fetch('/api/v1/installs/' + id, { credentials: 'same-origin', headers: authHeaders() }).then(async function (response) {
+  boundedFetch('/api/v1/installs/' + id, { credentials: 'same-origin', headers: authHeaders() }).then(async function (response) {
     if (response.status === 401) {
       INSTALL_JOB = null;
       hideJob();
@@ -479,7 +479,7 @@ function installCatalog(row, variant) {
     size: size
   };
   if (variant.device) body.device = variant.device;
-  fetch('/api/v1/installs', {
+  boundedFetch('/api/v1/installs', {
     method: 'POST',
     credentials: 'same-origin',
     headers: authHeaders({ 'Content-Type': 'application/json' }),
@@ -525,7 +525,7 @@ function askToUninstallCatalog(refusal, retry) {
   if (plan.canUninstall) {
     dialog.actions.appendChild(button('卸载旧版并安装', '', function () {
       dialog.close();
-      fetch('/api/v1/plugins/' + encodeURIComponent(plan.id), {
+      boundedFetch('/api/v1/plugins/' + encodeURIComponent(plan.id), {
         method: 'DELETE',
         credentials: 'same-origin',
         headers: authHeaders()

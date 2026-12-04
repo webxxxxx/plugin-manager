@@ -654,7 +654,7 @@ function showSettingsModal(data) {
   body.appendChild(aboutPage);
   pages[aboutGroup] = aboutPage;
 
-  fetch('/api/v1/version', { credentials: 'same-origin', headers: authHeaders() })
+  boundedFetch('/api/v1/version', { credentials: 'same-origin', headers: authHeaders() })
     .then(function (response) { return response.ok ? response.json() : null; })
     .then(function (value) {
       aboutVersion.textContent = value && value.version ? 'v' + value.version : '版本未知';
@@ -683,7 +683,7 @@ function showSettingsModal(data) {
     stopPolling();
     restartTimer = setInterval(function () {
       elapsed += 500;
-      fetch('/api/v1/version', { credentials: 'same-origin', headers: authHeaders() })
+      boundedFetch('/api/v1/version', { credentials: 'same-origin', headers: authHeaders() })
         .then(function (response) {
           if (response.status === 401) {
             // The restart applied a new password: this session is gone. Stop
@@ -718,7 +718,7 @@ function showSettingsModal(data) {
       return;
     }
     save.disabled = true;
-    fetch('/api/v1/settings', {
+    boundedFetch('/api/v1/settings', {
       method: 'PUT',
       credentials: 'same-origin',
       headers: authHeaders({ 'Content-Type': 'application/json' }),
@@ -795,7 +795,7 @@ function showUpgradeModal(data) {
     const apply = button('升级并重启', '', function () {
       apply.disabled = true;
       status.textContent = '正在下载并校验升级包…';
-      fetch('/api/v1/upgrade/apply', {
+      boundedFetch('/api/v1/upgrade/apply', {
         method: 'POST',
         credentials: 'same-origin',
         headers: authHeaders()
@@ -816,7 +816,7 @@ function showUpgradeModal(data) {
         status.textContent = '正在重启…新版本 ' + result.version;
         const started = Date.now();
         timer = setInterval(function () {
-          fetch('/api/v1/version', { credentials: 'same-origin', headers: authHeaders() })
+          boundedFetch('/api/v1/version', { credentials: 'same-origin', headers: authHeaders() })
             .then(function (response) {
               if (response.status === 401) {
                 // An upgrade restart can drop the session just like a

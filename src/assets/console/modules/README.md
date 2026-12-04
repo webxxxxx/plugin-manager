@@ -6,7 +6,7 @@
 
 | 模块 | 负责 |
 | --- | --- |
-| `base/` | 变量、外壳布局、共享列表框架、页脚/菜单/表单、弹框、toast、日志框、断点样式；共享 JS（API/登录/图标）、桌面窗口与启动遮罩、启动接线 |
+| `base/` | 变量、外壳布局、共享列表框架、页脚/菜单/表单、弹框、toast、日志框、断点样式；共享 JS（带超时的请求、登录、图标）、桌面窗口与启动遮罩、启动接线 |
 | `plugins/` | 已安装插件页、列表与行操作、上传/安装、配置表单、日志、导出/快捷方式 |
 | `catalog/` | 可安装/待更新视图的渲染、store RPC、详情弹框、README/changelog Markdown |
 | `flows/` | 编排页、流行、定义/触发器编辑器、运行记录与运行详情 |
@@ -20,6 +20,16 @@
 - 两个页面共用的工具栏标记在各自的页面片段里，`catalog/` 只负责视图渲染与详情。
 - 手机断点集中在 `base/responsive.css`，保持原文件中所有断点规则的先后顺序。
 - 脚本按原文件顺序拼装：`base/core.js` 最先，`base/boot.js` 最后；`base/ui.js` 只有函数声明，靠提升在任意位置可用。
+
+## 请求超时
+
+控制台的每个请求都要有客户端截止时间：daemon 不响应时（升级中、被慢步骤占住、网络卡住），不能把发起请求的按钮永远留在 `disabled`。
+
+- `base/core.js` 的 `boundedFetch` 用 `AbortController` 给请求加 `API_TIMEOUT_MS`（15 s）；所有 `fetch` 都走它，唯一例外是插件商店的 `storeRpc`，它自带更紧的 5 s 截止。
+- 超时 reject 一个 `error.timeout = true` 的错误，消息里带请求路径与秒数；它不算「需要登录」，只有 401 才会弹登录框。
+- 会禁用按钮的操作必须在失败/超时后把按钮恢复（触发对话框用的是 `finally`）。
+
+`check-console.mjs` 的 `management-requests-are-bounded` / `trigger-buttons-recover` 守住这两条；新增直接 `fetch` 会变红。
 
 ## 本地预览
 
