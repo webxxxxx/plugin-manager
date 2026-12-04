@@ -10,7 +10,7 @@ use super::*;
 impl ApiFace {
     /// Parse the `lines` / `level` query and tail one log file. The plugin and
     /// daemon routes share it, so the two surfaces cannot drift.
-    fn tail_log_rpc(&self, base: &str, query: &str) -> Response {
+    pub(super) fn tail_log_rpc(&self, base: &str, query: &str) -> Response {
         let lines = match support::query_value(query, "lines") {
             None => 200,
             Some(value) => match value.parse::<usize>() {

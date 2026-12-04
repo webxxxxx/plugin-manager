@@ -112,6 +112,11 @@ fn the_roster_lists_flows_with_their_entry_and_triggers() {
     let sweep = &roster.body["flows"][1];
     assert_eq!(sweep["state"], "stopped", "{}", roster.body);
     assert_eq!(sweep["triggers"], json!([]), "{}", roster.body);
+    assert_eq!(
+        sweep["declared_triggers"][0]["id"], "every-hour",
+        "the editor still sees the declared trigger while stopped: {}",
+        roster.body
+    );
     assert!(sweep["next_at"].is_null(), "{}", roster.body);
 }
 
@@ -207,4 +212,127 @@ fn unknown_flows_runs_and_bad_input_are_refused() {
         br#"[1,2]"#,
     );
     assert_eq!(not_object.status, 400, "{}", not_object.body);
+}
+
+/// The console editor reads the whole document and writes it back through the
+/// same upsert path the CLI uses (#536).
+#[test]
+fn a_flow_definition_can_be_read_and_replaced() {
+    let mut sandbox = Sandbox::new();
+    write_flow(&sandbox, "digest", "汇总一周", Some(digest_entry()));
+    sandbox.start_daemon();
+    let address = sandbox.wait_for_http();
+    wait_for_state(&sandbox, &address, "digest", "running");
+
+    let read = request(&address, "GET", "/api/v1/flows/digest/definition", "", b"");
+    assert_eq!(read.status, 200, "{}", read.body);
+    assert_eq!(read.body["id"], "digest");
+    assert_eq!(read.body["file"], "services.d/digest.json");
+    assert_eq!(read.body["definition"]["id"], "digest", "{}", read.body);
+    assert_eq!(
+        read.body["definition"]["flow"]["steps"][0]["target"],
+        "svc.version"
+    );
+
+    let mut updated = read.body["definition"].clone();
+    updated["desc"] = json!("改过的描述");
+    let saved = request(
+        &address,
+        "PUT",
+        "/api/v1/flows/digest/definition",
+        "application/json",
+        &serde_json::to_vec(&updated).expect("json"),
+    );
+    assert_eq!(saved.status, 200, "{}", saved.body);
+    assert_eq!(saved.body["replaced"], true, "{}", saved.body);
+    let roster = request(&address, "GET", "/api/v1/flows", "", b"");
+    assert_eq!(roster.body["flows"][0]["desc"], "改过的描述");
+
+    // Upload-a-new-flow is the same write: the id in the document selects the
+    // target file, so the console can PUT a definition it has never read.
+    let mut uploaded = updated.clone();
+    uploaded["id"] = json!("uploaded");
+    uploaded["desc"] = json!("上传的流");
+    let created = request(
+        &address,
+        "PUT",
+        "/api/v1/flows/uploaded/definition",
+        "application/json",
+        &serde_json::to_vec(&uploaded).expect("json"),
+    );
+    assert_eq!(created.status, 200, "{}", created.body);
+    assert_eq!(created.body["replaced"], false, "{}", created.body);
+    let roster = request(&address, "GET", "/api/v1/flows", "", b"");
+    assert!(
+        roster.body["flows"]
+            .as_array()
+            .expect("flows")
+            .iter()
+            .any(|flow| flow["id"] == "uploaded" && flow["desc"] == "上传的流"),
+        "{}",
+        roster.body
+    );
+
+    // The path is authoritative: a body naming another flow must not land.
+    let mut wrong = updated.clone();
+    wrong["id"] = json!("other");
+    let refused = request(
+        &address,
+        "PUT",
+        "/api/v1/flows/digest/definition",
+        "application/json",
+        &serde_json::to_vec(&wrong).expect("json"),
+    );
+    assert_eq!(refused.status, 400, "{}", refused.body);
+    let missing = request(&address, "GET", "/api/v1/flows/nope/definition", "", b"");
+    assert_eq!(missing.status, 404, "{}", missing.body);
+}
+
+/// `flows.log` is served as plain text for the console's log viewer, sharing
+/// the `lines` / `level` query with the daemon and plugin log endpoints (#536).
+#[test]
+fn the_engine_log_is_served_to_the_console() {
+    let mut sandbox = Sandbox::new();
+    write_flow(&sandbox, "digest", "汇总一周", Some(digest_entry()));
+    sandbox.start_daemon();
+    let address = sandbox.wait_for_http();
+    wait_for_state(&sandbox, &address, "digest", "running");
+    let queued = request(
+        &address,
+        "POST",
+        "/api/v1/flows/digest/trigger",
+        "application/json",
+        br#"{"input":{"city":"shanghai"}}"#,
+    );
+    assert_eq!(queued.status, 200, "{}", queued.body);
+    let run = queued.body["run_id"].as_str().expect("run id").to_string();
+    let detail_url = format!("/api/v1/runs/{run}");
+    wait_until_within(
+        &sandbox,
+        &format!("run {run} never finished"),
+        Duration::from_secs(20),
+        || {
+            let response = request(&address, "GET", &detail_url, "", b"");
+            !matches!(response.body["state"].as_str(), Some("queued" | "running"))
+        },
+        || {
+            format!(
+                "last run: {}",
+                request(&address, "GET", &detail_url, "", b"").body
+            )
+        },
+    );
+    let logs = raw_request(&address, "GET", "/api/v1/flows/logs?lines=50", "", b"");
+    assert_eq!(logs.status, 200, "{:?}", logs.headers);
+    assert_eq!(
+        raw_header_values(&logs, "content-type"),
+        vec!["text/plain; charset=utf-8"]
+    );
+    let text = String::from_utf8(logs.body).expect("utf-8 log");
+    assert!(
+        text.contains("run "),
+        "the engine log should hold the run: {text}"
+    );
+    let bad_level = raw_request(&address, "GET", "/api/v1/flows/logs?level=loud", "", b"");
+    assert_eq!(bad_level.status, 400, "{:?}", bad_level.headers);
 }

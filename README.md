@@ -9,16 +9,16 @@
 
 ![svcd 控制台：已安装 / 可安装 / 待更新三个视图，插件列表与运行状态、开机自启开关，以及配置 / 更新 / 日志 / 删除图标操作](docs/images/console.png)
 
-控制台是 daemon 自己托管的单页（`http://127.0.0.1:8787/`），不依赖 Node，也没有外部前端构建。可读源码在 `src/assets/console/`（`index.html` / `favicon.svg`）；改完手动运行 `node tools/minify-static.mjs`，它把压缩后的版本写进 `src/assets/static/`，`build.rs` 嵌入的就是后者。列表工具栏把「已安装 / 可安装」分成互斥视图，「待更新」是已安装的过滤器；「可安装」来自插件商店的 `search(kind="plugin")`，安装走宿主的 `/api/v1/installs`，浏览器不取安装包字节。顶层的「编排」页与「插件」并列：流列表给出状态、触发器、入口与最近一次 run，点一行在右侧抽屉里看时间线、loop 汇总和通知结果，行内「手动触发」按入口的 `inputSchema` 生成字段（0 入口给自由 JSON）后异步排队。这一页只在 `/api/v1/flows` 有应答时出现——不带 `flow` 的构建答 404，入口就隐藏。
+控制台是 daemon 自己托管的单页（`http://127.0.0.1:8787/`），不依赖 Node，也没有外部前端构建。可读源码在 `src/assets/console/`（`index.html` / `favicon.svg`）；改完手动运行 `node tools/minify-static.mjs`，它把压缩后的版本写进 `src/assets/static/`，`build.rs` 嵌入的就是后者。列表工具栏把「已安装 / 可安装」分成互斥视图，「待更新」是已安装的过滤器；「可安装」来自插件商店的 `search(kind="plugin")`，安装走宿主的 `/api/v1/installs`，浏览器不取安装包字节。顶层的「编排」页与「插件」并列：流列表给出状态、触发器、入口与最近一次 run；点流名称在弹框里查看并编辑完整定义，点触发器 chip（或「+ 触发器」）增删改 interval/cron，行内「执行一次」按入口的 `inputSchema` 生成字段（0 入口给自由 JSON）后异步排队，「run 详情」在弹框里看时间线、loop 汇总和通知结果，表头「日志」打开 `flows.log` 的 tail；表头还有按 id/描述/触发器过滤的搜索框，以及「添加」菜单：上传 JSON 文件，或录入一份新定义后保存。这一页只在 `/api/v1/flows` 有应答时出现——不带 `flow` 的构建答 404，入口就隐藏。
 
-![控制台「编排」页：左边流列表（状态 / 触发器 / 最近 run），右边 run 抽屉给出时间线与通知结果](docs/images/orchestration-console.png)
+![控制台「编排」页：左边流列表（状态 / 触发器 / 最近 run），点流名称或 run 详情打开弹框，给出定义编辑与时间线](docs/images/orchestration-console.png)
 
 ## 能力
 
 | 能力 | 做什么 | 入口 |
 | --- | --- | --- |
 | 监督 | 启停、崩溃重启与退避、开机自启、daemon 重启后接管、依赖先启动 | `svc start/stop/enable/disable/status` |
-| 编排 | 同一份 `services.d/<id>.json` 里用 `flow` 代替 `exec`：步骤图、`needs` 依赖、输入输出映射与 0/1 能力入口；加载期两阶段校验，执行器在 daemon 事件循环里调度（串行/并行、join、when、loop、契约重试、run 记录）；触发器/通知/控制台在 #499–#501 | `services.d/*.json`、`flow.list`/`flow.runs`/`flow.run`/`flow.cancel`/`flow.trigger`/`flow.resume`/`flow.checkpoints`、`svcd.flow_*` |
+| 编排 | 同一份 `services.d/<id>.json` 里用 `flow` 代替 `exec`：步骤图、`needs` 依赖、输入输出映射与 0/1 能力入口；加载期两阶段校验，执行器在 daemon 事件循环里调度（串行/并行、join、when、loop、契约重试、run 记录）；触发器/通知/控制台在 #499–#501 | `services.d/*.json`、`flow.list`/`flow.get`/`flow.runs`/`flow.run`/`flow.cancel`/`flow.trigger`/`flow.resume`/`flow.checkpoints`、`svcd.flow_*` |
 | 包管理 | 签名 `.spk` 的安装、校验、导出、卸载；信任根管理；包内配置与 hooks | `plugin install/verify/export/uninstall`、`svc trust` |
 | 控制面 | JSON HTTP API、内嵌网页控制台、MCP（Streamable HTTP + stdio）、命令行 | `http://127.0.0.1:8787`、`/mcp`、`mcp` |
 | 插件 UI | `/plugin-ui/{id}/{token}/` 托管插件的静态页面，并把 SSE / WebSocket 桥到插件进程 | 控制台「打开」按钮 |
@@ -257,6 +257,7 @@ headers:
 | `svcd.restart_daemon` | `svcd.restart` | Admin | —（user mode 真的重启；否则告诉你怎么重启） |
 | `svcd.shutdown` | `svcd.shutdown` | Admin | —（连它监督的服务一起停） |
 | `svcd.flow_list` | `flow.list` | User | —（流清单：状态、触发器、入口；只有 `flow` 构建里有） |
+| `svcd.flow_get` | `flow.get` | User | `id`（返回 `{id, file, definition}`，供编辑器读取完整定义） |
 | `svcd.flow_runs` | `flow.runs` | User | `flow?`、`state?`（queued\|running\|succeeded\|failed\|cancelled）、`limit?` 1..=1000（活动 run + 最近的环形记录，先过滤再截断） |
 | `svcd.flow_run` | `flow.run` | User | `id` |
 | `svcd.flow_cancel` | `flow.cancel` | User | `id` |

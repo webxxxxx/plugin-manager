@@ -534,31 +534,33 @@
   .orchestration.hidden { display:none; }
   .flow-error { flex:none; margin:14px 24px 0; padding:10px 12px; border:1px solid #f0cfcf; border-radius:10px; background:var(--danger-soft); color:#8f2f2f; font-size:12.5px; overflow-wrap:anywhere; }
   .flow-layout { flex:1 1 auto; display:grid; grid-template-columns:minmax(0,1fr); gap:16px; min-height:0; padding:16px 24px 20px; align-items:start; }
-  .flow-layout.has-drawer { grid-template-columns:minmax(0,1fr) 320px; }
   .flow-list-card { display:flex; flex-direction:column; min-width:0; margin:0; padding:0; overflow:hidden; }
   .tablewrap.flows { max-height:calc(100vh - 250px); }
-  /* Five columns share the card with the drawer, so this table gives up the
-     list's 720px floor and tightens its cells instead of scrolling sideways:
-     the row actions must stay reachable while the drawer is open. */
+  /* The table gives up the list's 720px floor and tightens its cells instead
+     of scrolling sideways: the row actions must stay reachable. */
   .tablewrap.flows table { min-width:0; }
   .flow-list-card th, .flow-list-card td { padding:12px 10px; }
   .flow-list-card td:first-child, .flow-list-card th:first-child { padding-left:18px; }
   .flow-list-card td:last-child, .flow-list-card th:last-child { padding-right:18px; }
-  .flow-id { font-weight:650; font-size:14px; }
+  .flow-log-btn { height:30px; padding:0 10px; font-size:12px; }
+  .flow-search { width:260px; flex:0 1 260px; }
+  .flow-add { height:30px; padding:0 11px; font-size:12px; }
+  .flow-add-wrap .menu { right:0; }
+  .flow-name { display:block; max-width:42ch; padding:0; border:0; background:none; color:var(--text); font-weight:650; font-size:14px; text-align:left; cursor:pointer; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .flow-name:hover { color:var(--brand); text-decoration:underline; }
   .flow-desc { color:var(--muted); font-size:12px; margin-top:2px; max-width:42ch; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .flow-cell { min-width:0; }
   .flow-tags { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
   .flow-triggers { display:flex; align-items:center; gap:4px; flex-wrap:wrap; }
   .trig { display:inline-flex; align-items:center; height:22px; padding:0 6px; border:1px solid var(--line); border-radius:7px; font-family:var(--mono); font-size:11px; color:#41506a; background:#fbfcfe; white-space:nowrap; }
+  button.trig { cursor:pointer; }
+  button.trig:hover { border-color:#bfd0f4; background:#f7faff; color:var(--brand); }
+  .trig-add { height:22px; padding:0 7px; border:1px dashed #c9d4e5; border-radius:7px; background:#fff; color:#5b6b82; font-size:11px; cursor:pointer; }
+  .trig-add:hover { border-color:var(--brand); color:var(--brand); background:#f7faff; }
   .flow-run { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
   .flow-run .muted { font-size:11.5px; }
   .flow-actions { display:flex; gap:6px; justify-content:flex-end; flex-wrap:wrap; }
   .flow-actions button { height:30px; padding:0 9px; font-size:11.5px; }
-  .drawer { min-width:0; margin:0; padding:16px 18px; position:sticky; top:16px; max-height:calc(100vh - 140px); overflow:auto; }
-  .drawer.hidden { display:none; }
-  .drawer-head { display:flex; align-items:center; gap:8px; margin-bottom:10px; }
-  .drawer-head strong { font-size:14px; }
-  .drawer-head .muted { margin-left:auto; font-size:11.5px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .run-title { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
   .run-id { font-family:var(--mono); font-size:13px; font-weight:650; overflow-wrap:anywhere; }
   .run-meta { display:grid; grid-template-columns:1fr 1fr; gap:6px 12px; margin:12px 0; padding:10px 12px; background:#fafbfe; border:1px solid var(--line-soft); border-radius:10px; }
@@ -586,13 +588,10 @@
   .notice-row.ok { border-color:#cde9d9; background:var(--ok-soft); }
   .notice-row.bad { border-color:#f0cfcf; background:var(--danger-soft); }
   .run-empty { padding:18px 4px; color:var(--muted); font-size:12.5px; }
-  /* Below a laptop width the five-column table and a drawer cannot share one
-     row without the row actions scrolling out of reach; the drawer moves under
-     the list instead of squeezing the table (#501). */
-  @media (max-width:1024px) {
-    .flow-layout.has-drawer { grid-template-columns:minmax(0,1fr); }
-    .drawer { position:static; max-height:none; }
-  }
+  .run-note { margin:0 0 10px; padding:8px 10px; border:1px solid #ead9a6; border-radius:9px; background:#fff8e6; color:#7d5600; font-size:12px; }
+  .run-dialog .dialog-body { max-height:calc(100vh - 220px); overflow-y:auto; padding-right:4px; }
+  .flow-definition-dialog .dialog-body, .trigger-dialog .dialog-body { min-width:0; }
+  .flow-source { width:100%; height:min(56vh,520px); box-sizing:border-box; font-family:var(--mono); font-size:12px; line-height:1.55; border:1px solid #dbe2ec; border-radius:8px; padding:10px; background:#fbfcfe; color:var(--text); resize:vertical; }
   .tag.warn { background:#fff8e6; color:#9a6700; border-color:#ead9a6; }
   .trigger-fields { display:flex; flex-direction:column; gap:9px; margin:2px 0 0; }
   .trigger-fields label { display:flex; flex-direction:column; gap:4px; font-size:12px; color:var(--muted); }
@@ -695,8 +694,7 @@
     .topbar { padding:10px 12px 0; }
     .orchestration { min-height:0; }
     .flow-error { margin:12px 14px 0; }
-    .flow-layout, .flow-layout.has-drawer { grid-template-columns:1fr; padding:12px 14px 16px; }
-    .drawer, .drawer.hidden { position:static; max-height:none; }
+    .flow-layout { grid-template-columns:1fr; padding:12px 14px 16px; }
     .flow-layout .flow-list-card { background:var(--surface); border:1px solid var(--line); border-radius:var(--radius); box-shadow:var(--shadow-card); }
     /* The flow table keeps its columns and scrolls sideways on a phone: a card
        per flow would hide which column a value belongs to, and these five
@@ -827,6 +825,7 @@
       </footer>
       <input type="file" id="file" accept=".spk,.spkb" class="hidden">
       <input type="file" id="trustfile" accept=".pub" class="hidden">
+      <input type="file" id="flowFile" accept=".json,application/json" class="hidden">
     </section>
 
     <section class="orchestration hidden" id="flowPage">
@@ -839,6 +838,18 @@
               <span class="count" id="flowCount" hidden>0</span>
               <span class="list-sum" id="flowSummary"></span>
             </div>
+            <div class="search-box flow-search">
+              <svg class="catalog-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+              <input class="catalog-search" id="flowQuery" type="search" placeholder="搜索编排…" autocomplete="off" aria-label="搜索编排" oninput="setFlowQuery(this.value)">
+            </div>
+            <span class="menu-wrap flow-add-wrap">
+              <button type="button" id="flowAdd" class="ghost flow-add" onclick="toggleFlowAdd(event)" aria-haspopup="menu" aria-expanded="false">添加</button>
+              <div class="menu hidden" id="flowAddMenu" role="menu">
+                <button role="menuitem" onclick="pickFlowFile()">上传</button>
+                <button role="menuitem" onclick="openFlowCompose()">录入</button>
+              </div>
+            </span>
+            <button type="button" id="flowLogs" class="flow-log-btn" onclick="openFlowLogs()" title="查看编排日志" aria-label="查看编排日志">日志</button>
             <button type="button" id="flowRefresh" class="catalog-refresh" onclick="refreshFlows()" title="刷新编排" aria-label="刷新编排">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
             </button>
@@ -855,10 +866,6 @@
             <p class="muted">在 services.d 里加一条 flow 定义，reload 之后就会出现在这里。</p>
           </div>
         </div>
-        <aside class="card drawer hidden" id="runDrawer" aria-label="run 详情">
-          <div class="drawer-head"><strong>run 详情</strong><span class="muted" id="drawerHint"></span></div>
-          <div id="runDetail"></div>
-        </aside>
       </div>
     </section>
     </div>
@@ -4454,14 +4461,20 @@ function openDaemonLogs() {
   loadLogs({ kind: 'daemon' });
 }
 
+function openFlowLogs() {
+  loadLogs({ kind: 'flow' });
+}
+
 function logName(target) {
-  return target.kind === 'daemon' ? 'svcd' : target.id;
+  if (target.kind === 'daemon') return 'svcd';
+  if (target.kind === 'flow') return '编排';
+  return target.id;
 }
 
 function logUrl(target) {
-  return target.kind === 'daemon'
-    ? '/api/v1/logs'
-    : '/api/v1/logs/' + encodeURIComponent(target.id);
+  if (target.kind === 'daemon') return '/api/v1/logs';
+  if (target.kind === 'flow') return '/api/v1/flows/logs';
+  return '/api/v1/logs/' + encodeURIComponent(target.id);
 }
 
 function loadLogs(target) {
@@ -5578,12 +5591,11 @@ let FLOW_RUNS = [];
 let FLOW_LOADED = false;
 let FLOW_LOADING = false;
 let FLOW_ERROR = null;
+let FLOW_QUERY = '';
 let FLOW_TIMER = null;
-let SELECTED_FLOW = null;
-let SELECTED_RUN = null;
-let SELECTED_DETAIL = null;
+let RUN_DIALOG = null;
 const FLOW_POLL_MS = 2000;
-const RUN_TAG = { queued:'warn', running:'on', succeeded:'on', failed:'bad', cancelled:'off' };
+const RUN_TAG = { queued:'warn', running:'on', succeeded:'on', partial:'warn', failed:'bad', cancelled:'off' };
 const STEP_DOT = { succeeded:'ok', failed:'bad', running:'warn', pending:'off', skipped:'off', cancelled:'off' };
 const STEP_TAG = { succeeded:'on', failed:'bad', running:'warn', pending:'off', skipped:'off', cancelled:'off' };
 
@@ -5645,6 +5657,33 @@ function triggerLabel(trigger) {
   if (trigger.kind === 'manual') return '手动' + (trigger.source && trigger.source !== 'manual' ? ' · ' + trigger.source : '');
   if (trigger.kind === 'capability') return '能力调用' + (trigger.call ? ' #' + trigger.call : '');
   return String(trigger.kind || '--');
+}
+
+// `partial` is a record flag, not a persisted state: the entrance step
+// succeeded while other steps failed or were skipped. Showing the green
+// `succeeded` badge first would read as a clean run, so the display state
+// promotes `partial` over it (#536).
+function runDisplayState(run) {
+  if (!run) return '';
+  return run.partial && run.state === 'succeeded' ? 'partial' : run.state;
+}
+
+function runFailures(run) {
+  const steps = (run && run.steps) || [];
+  return {
+    failed: steps.filter(function (step) { return step.state === 'failed'; }).length,
+    skipped: steps.filter(function (step) { return step.state === 'skipped'; }).length
+  };
+}
+
+function runStateTag(run) {
+  const state = runDisplayState(run);
+  const tag = flowTag(state, RUN_TAG[state] || 'off');
+  if (state === 'partial') {
+    const counts = runFailures(run);
+    tag.title = '入口步骤成功，另有 ' + counts.failed + ' 个步骤失败、' + counts.skipped + ' 个跳过';
+  }
+  return tag;
 }
 
 function probeOrchestration() {
@@ -5717,20 +5756,16 @@ function refreshFlows() {
     FLOW_RUNS = result[1].runs || [];
     FLOW_LOADED = true;
     FLOW_ERROR = null;
-    // A row selected before the first roster landed has no run id yet; the
-    // list that just arrived is the first chance to fill the drawer.
-    if (SELECTED_FLOW && !SELECTED_RUN) {
-      const latest = latestRun(SELECTED_FLOW);
-      if (latest) {
-        SELECTED_RUN = latest.id;
-        SELECTED_DETAIL = latest;
-      }
-    }
     renderFlows();
   }).catch(function (error) {
+    // Do not leave the 2s timer running against a daemon that just refused
+    // the request: a 401 or a network error would become the very loop this
+    // page avoids. A manual refresh (or coming back to the tab) restarts it.
+    stopFlowPoll();
     if (String(error.message) !== '需要登录') {
       FLOW_ERROR = error.message;
       renderFlows();
+      stopFlowPoll();
     }
   }).finally(function () {
     FLOW_LOADING = false;
@@ -5743,34 +5778,141 @@ function refreshFlows() {
 
 function renderFlows() {
   if (!$('flowRows')) return;
-  const flows = FLOW_ROSTER || [];
+  const all = FLOW_ROSTER || [];
+  const query = FLOW_QUERY.trim().toLowerCase();
+  const flows = query ? all.filter(flowMatches) : all;
   $('flowError').hidden = !FLOW_ERROR;
   $('flowError').textContent = FLOW_ERROR ? '加载编排失败：' + FLOW_ERROR : '';
   $('flowCount').textContent = String(flows.length);
   $('flowCount').hidden = flows.length === 0;
   const running = flows.filter(function (flow) { return flow.state === 'running'; }).length;
-  $('flowSummary').textContent = flows.length === 0 ? '' : running + ' 个运行中';
-  if (SELECTED_FLOW && !flows.some(function (flow) { return flow.id === SELECTED_FLOW; })) {
-    SELECTED_FLOW = null;
-    SELECTED_RUN = null;
-    SELECTED_DETAIL = null;
-  }
+  $('flowSummary').textContent = all.length === 0 ? ''
+    : (query ? flows.length + '/' + all.length + ' · ' : '') + running + ' 个运行中';
   const rows = $('flowRows');
   rows.textContent = '';
   flows.forEach(function (flow) { rows.appendChild(flowRow(flow)); });
+  const emptyTitle = $('flowEmpty').querySelector('.empty-title');
+  const emptyHint = $('flowEmpty').querySelector('.muted');
+  if (all.length && !flows.length) {
+    emptyTitle.textContent = '没有匹配的流';
+    emptyHint.textContent = '换个关键词，或清空搜索。';
+  } else {
+    emptyTitle.textContent = '还没有编排流';
+    emptyHint.textContent = '在 services.d 里加一条 flow 定义，reload 之后就会出现在这里。';
+  }
   $('flowEmpty').classList.toggle('hidden', flows.length > 0);
   $('flowTableWrap').classList.toggle('hidden', flows.length === 0);
-  renderDrawer();
   renderTopbar();
+  syncFlowPoll();
+}
+
+function flowMatches(flow) {
+  const query = FLOW_QUERY.trim().toLowerCase();
+  if (!query) return true;
+  const triggers = (flow.declared_triggers || []).map(function (trigger) {
+    return trigger.id + ' ' + trigger.kind;
+  }).join(' ');
+  return (flow.id + ' ' + (flow.desc || '') + ' ' + triggers).toLowerCase().indexOf(query) >= 0;
+}
+
+function setFlowQuery(value) {
+  FLOW_QUERY = value || '';
+  renderFlows();
+}
+
+function toggleFlowAdd(event) {
+  if (event) event.stopPropagation();
+  const menu = $('flowAddMenu');
+  const open = menu.classList.contains('hidden');
+  menu.classList.toggle('hidden', !open);
+  $('flowAdd').setAttribute('aria-expanded', String(open));
+}
+
+function closeFlowAdd() {
+  const menu = $('flowAddMenu');
+  if (!menu || menu.classList.contains('hidden')) return;
+  menu.classList.add('hidden');
+  $('flowAdd').setAttribute('aria-expanded', 'false');
+}
+
+function pickFlowFile() {
+  closeFlowAdd();
+  if (BUSY) return;
+  $('flowFile').click();
+}
+
+function openFlowCompose() {
+  closeFlowAdd();
+  if (BUSY) return;
+  showDefinitionEditor('', flowDefinitionTemplate(), null, true);
+}
+
+function uploadFlowFile(file) {
+  if (!file) return;
+  if (file.size > 1024 * 1024) {
+    toast('流定义文件不能超过 1 MB', 'err');
+    return;
+  }
+  const reader = new FileReader();
+  reader.onload = function () {
+    let definition;
+    try {
+      definition = JSON.parse(String(reader.result));
+    } catch (error) {
+      toast('JSON 解析失败：' + error.message, 'err');
+      return;
+    }
+    if (!definition || typeof definition !== 'object' || Array.isArray(definition)) {
+      toast('流定义必须是一个 JSON 对象', 'err');
+      return;
+    }
+    const id = definition.id;
+    if (typeof id !== 'string' || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(id)) {
+      toast('流定义缺少合法 id', 'err');
+      return;
+    }
+    const save = function () { saveUploadedFlow(id, definition); };
+    if (flowById(id)) {
+      confirmAction({
+        title: '替换流定义',
+        message: '已存在流「' + id + '」，用上传的定义替换它？',
+        confirmLabel: '替换'
+      }).then(function (ok) { if (ok) save(); });
+    } else {
+      save();
+    }
+  };
+  reader.onerror = function () { toast('读取文件失败', 'err'); };
+  reader.readAsText(file, 'utf-8');
+}
+
+function saveUploadedFlow(id, definition) {
+  lock(true);
+  api(flowDefinitionUrl(id), {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(definition)
+  }).then(function (result) {
+    toast('已' + (result && result.replaced ? '更新' : '上传') + '流定义 ' + id, 'ok');
+    FLOW_QUERY = '';
+    if ($('flowQuery')) $('flowQuery').value = '';
+    return refreshFlows();
+  }).catch(function (error) {
+    if (String(error.message) !== '需要登录') toast('上传失败：' + error.message, 'err');
+  }).finally(function () {
+    lock(false);
+  });
 }
 
 function flowRow(flow) {
   const tr = flowEl('tr');
-  if (flow.id === SELECTED_FLOW) tr.classList.add('selected');
-  tr.onclick = function () { selectFlow(flow.id); };
 
   const name = flowEl('td', 'flow-cell');
-  name.appendChild(flowEl('div', 'flow-id', flow.id));
+  const nameButton = flowEl('button', 'flow-name', flow.id);
+  nameButton.type = 'button';
+  nameButton.title = '查看并编辑流定义';
+  nameButton.onclick = function () { openDefinition(flow.id); };
+  name.appendChild(nameButton);
   if (flow.desc) name.appendChild(flowEl('div', 'flow-desc', flow.desc));
 
   const status = flowEl('td');
@@ -5781,30 +5923,43 @@ function flowRow(flow) {
   const running = flow.state === 'running';
   stateTag.classList.add('click');
   stateTag.title = running ? '点击停止' : '点击启动';
-  stateTag.onclick = function (event) {
-    event.stopPropagation();
-    actFlow(flow.id, running ? 'stop' : 'start');
-  };
+  stateTag.onclick = function () { actFlow(flow.id, running ? 'stop' : 'start'); };
   tags.appendChild(stateTag);
-  tags.appendChild(flowTag(flow.enabled ? '已启用' : '已停用', flow.enabled ? 'on' : 'off'));
-  tags.appendChild(flowEl('span', 'tag ' + (flow.entry ? 'on' : 'off'), flow.entry ? '1 入口' : '0 入口'));
+  const enabledTag = flowTag(flow.enabled ? '已启用' : '已停用', flow.enabled ? 'on' : 'off');
+  enabledTag.classList.add('click');
+  enabledTag.title = flow.enabled ? '点击停用（不再随 daemon 启动）' : '点击启用（随 daemon 启动）';
+  enabledTag.onclick = function () { actFlow(flow.id, flow.enabled ? 'disable' : 'enable'); };
+  tags.appendChild(enabledTag);
   status.appendChild(tags);
 
   const triggers = flowEl('td', 'flow-triggers');
-  if ((flow.triggers || []).length) {
-    flow.triggers.forEach(function (entry) {
-      triggers.appendChild(flowEl('span', 'trig', entry.kind + ' · ' + entry.id));
-    });
-  } else {
+  // A stopped flow has no armed triggers, but its definition still declares
+  // them; the declared list is what the editor opens, so show that (#536).
+  const declared = Array.isArray(flow.declared_triggers) ? flow.declared_triggers : (flow.triggers || []);
+  const armed = {};
+  (flow.triggers || []).forEach(function (entry) { armed[entry.id] = entry; });
+  if (!declared.length) {
     triggers.appendChild(flowEl('span', 'muted', flow.state === 'running' ? '无自动触发器' : '未武装'));
   }
+  declared.forEach(function (entry) {
+    const chip = flowEl('button', 'trig', entry.kind + ' · ' + entry.id);
+    chip.type = 'button';
+    const next = armed[entry.id] && armed[entry.id].next_at;
+    chip.title = '点击修改触发器 ' + entry.id + (next ? ' · 下次 ' + flowTime(next) : ' · 未武装');
+    chip.onclick = function () { openTriggerEditor(flow.id, entry.id); };
+    triggers.appendChild(chip);
+  });
+  const addTrigger = flowEl('button', 'trig-add', '+ 触发器');
+  addTrigger.type = 'button';
+  addTrigger.title = '添加触发器';
+  addTrigger.onclick = function () { openTriggerEditor(flow.id, null); };
+  triggers.appendChild(addTrigger);
 
   const last = flowEl('td');
   const run = latestRun(flow.id);
   const line = flowEl('div', 'flow-run');
   if (run) {
-    line.appendChild(flowTag(run.state, RUN_TAG[run.state] || 'off'));
-    if (run.partial) line.appendChild(flowTag('partial', 'warn'));
+    line.appendChild(runStateTag(run));
     line.appendChild(flowEl('span', 'muted', flowDuration(run) + ' · ' + flowAgo(run.finished_at || run.queued_at)));
   } else {
     line.appendChild(flowEl('span', 'muted', '还没有 run'));
@@ -5813,14 +5968,14 @@ function flowRow(flow) {
 
   const actions = flowEl('td');
   const box = flowEl('div', 'flow-actions');
-  const trigger = flowEl('button', 'ghost', '手动触发');
+  const trigger = flowEl('button', 'ghost', '执行一次');
   trigger.type = 'button';
-  trigger.onclick = function (event) { event.stopPropagation(); openTrigger(flow.id); };
+  trigger.onclick = function () { openTrigger(flow.id); };
   box.appendChild(trigger);
   const detail = flowEl('button', 'ghost', 'run 详情');
   detail.type = 'button';
   detail.disabled = !run;
-  detail.onclick = function (event) { event.stopPropagation(); selectFlow(flow.id); };
+  detail.onclick = function () { openRunDetail(flow.id, run.id); };
   box.appendChild(detail);
   actions.appendChild(box);
 
@@ -5835,7 +5990,7 @@ function flowRow(flow) {
 function actFlow(id, kind) {
   if (BUSY) return;
   lock(true);
-  const label = kind === 'start' ? '启动' : '停止';
+  const label = kind === 'start' ? '启动' : kind === 'stop' ? '停止' : kind === 'enable' ? '启用' : '停用';
   api('/api/v1/services/' + encodeURIComponent(id) + '/' + kind, { method: 'POST' }).then(function () {
     toast(label + ' ' + id + ' 成功', 'ok');
   }).catch(function (error) {
@@ -5846,52 +6001,369 @@ function actFlow(id, kind) {
   });
 }
 
-function selectFlow(id) {
-  SELECTED_FLOW = id;
-  const run = latestRun(id);
-  SELECTED_RUN = run ? run.id : null;
-  SELECTED_DETAIL = run;
-  renderFlows();
-  if (SELECTED_RUN) loadRunDetail(SELECTED_RUN);
+function flowDefinitionUrl(id) {
+  return '/api/v1/flows/' + encodeURIComponent(id) + '/definition';
 }
 
-function loadRunDetail(id) {
-  api('/api/v1/runs/' + encodeURIComponent(id)).then(function (record) {
-    if (SELECTED_RUN !== id) return;
-    SELECTED_DETAIL = record;
-    renderDrawer();
+function openDefinition(flowId) {
+  api(flowDefinitionUrl(flowId)).then(function (record) {
+    showDefinitionEditor(flowId, record.definition, record.file, false);
+  }).catch(function (error) {
+    if (String(error.message) !== '需要登录') toast('流定义加载失败：' + error.message, 'err');
+  });
+}
+
+function flowDefinitionTemplate() {
+  return {
+    schema: 1,
+    id: '',
+    version: '1.0.0',
+    desc: '',
+    flow: {
+      steps: [{ id: 'health', target: 'svc.health', timeout: 10 }],
+      capability: {
+        name: 'run',
+        output: 'health',
+        effect: 'read',
+        idempotent: true
+      }
+    }
+  };
+}
+
+function showDefinitionEditor(flowId, definition, file, isNew) {
+  const dialog = openDialog({
+    className: 'flow-definition-dialog',
+    title: isNew ? '添加流定义' : '流定义 · ' + flowId,
+    hint: isNew
+      ? '填写 id 后保存；新建会写入 services.d/<id>.json 并 reload。'
+      : '保存后立即 reload；正在运行的流会改用新定义。' + (file ? ' 文件：' + file : ''),
+    width: 'min(780px, 94vw)'
+  });
+  const source = document.createElement('textarea');
+  source.className = 'flow-source';
+  source.spellcheck = false;
+  source.value = JSON.stringify(definition, null, 2);
+  dialog.body.appendChild(source);
+  const errorBox = flowEl('p', 'dialog-error');
+  errorBox.hidden = true;
+  dialog.body.appendChild(errorBox);
+  const cancel = button('取消', 'ghost', function () { dialog.close(); });
+  const format = button('格式化', 'ghost', function () {
+    errorBox.hidden = true;
+    try {
+      source.value = JSON.stringify(JSON.parse(source.value), null, 2);
+    } catch (error) {
+      errorBox.textContent = 'JSON 解析失败：' + error.message;
+      errorBox.hidden = false;
+    }
+  });
+  const save = button('保存', '', null);
+  save.onclick = function () {
+    errorBox.hidden = true;
+    let parsed;
+    try {
+      parsed = JSON.parse(source.value);
+    } catch (error) {
+      errorBox.textContent = 'JSON 解析失败：' + error.message;
+      errorBox.hidden = false;
+      return;
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      errorBox.textContent = '流定义必须是一个 JSON 对象';
+      errorBox.hidden = false;
+      return;
+    }
+    if (typeof parsed.id !== 'string' || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(parsed.id)) {
+      errorBox.textContent = '定义里的 id 只能是小写字母、数字、_ 或 -，1–64 位';
+      errorBox.hidden = false;
+      return;
+    }
+    if (!isNew && parsed.id !== flowId) {
+      errorBox.textContent = '定义里的 id 必须是 ' + flowId;
+      errorBox.hidden = false;
+      return;
+    }
+    const targetId = parsed.id;
+    const write = function () {
+      save.disabled = true;
+      cancel.disabled = true;
+      format.disabled = true;
+      api(flowDefinitionUrl(targetId), {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(parsed)
+      }).then(function () {
+        toast((isNew ? '已添加' : '已保存') + '流定义 ' + targetId, 'ok');
+        dialog.close();
+        if (isNew) {
+          FLOW_QUERY = '';
+          if ($('flowQuery')) $('flowQuery').value = '';
+        }
+        refreshFlows();
+      }).catch(function (error) {
+        if (String(error.message) === '需要登录') return;
+        errorBox.textContent = '保存失败：' + error.message;
+        errorBox.hidden = false;
+        save.disabled = false;
+        cancel.disabled = false;
+        format.disabled = false;
+      });
+    };
+    if (isNew && flowById(targetId)) {
+      confirmAction({
+        title: '替换流定义',
+        message: '已存在流「' + targetId + '」，用这份定义替换它？',
+        confirmLabel: '替换'
+      }).then(function (ok) { if (ok) write(); });
+    } else {
+      write();
+    }
+  };
+  dialog.actions.appendChild(format);
+  dialog.actions.appendChild(cancel);
+  dialog.actions.appendChild(save);
+}
+
+function triggerFieldLabel(text, control) {
+  const label = flowEl('label');
+  label.appendChild(flowEl('span', '', text));
+  label.appendChild(control);
+  return label;
+}
+
+function openTriggerEditor(flowId, triggerId) {
+  api(flowDefinitionUrl(flowId)).then(function (record) {
+    const definition = record.definition || {};
+    const flow = definition.flow || {};
+    const list = Array.isArray(flow.triggers) ? flow.triggers.slice() : [];
+    const index = triggerId === null ? -1 : list.findIndex(function (item) { return item.id === triggerId; });
+    if (triggerId !== null && index < 0) {
+      toast('触发器已不存在，刷新后再试', 'err');
+      return;
+    }
+    const editing = index >= 0;
+    const current = editing ? list[index] : { id: '', kind: 'interval', every_secs: 3600 };
+    const currentFlow = flowById(flowId);
+    const dialog = openDialog({
+      className: 'trigger-dialog',
+      title: (editing ? '修改触发器 · ' : '添加触发器 · ') + flowId,
+      hint: 'interval 按秒循环，cron 用五段表达式加可选时区；保存后立即 reload。'
+        + (currentFlow && currentFlow.state !== 'running' ? ' 流当前已停止，启动后才会按触发器执行。' : '')
+    });
+    const form = flowEl('div', 'trigger-fields');
+    const idInput = document.createElement('input');
+    idInput.type = 'text';
+    idInput.value = current.id || '';
+    idInput.placeholder = '例如 every-hour';
+    const kindSelect = document.createElement('select');
+    ['interval', 'cron'].forEach(function (kind) {
+      const option = document.createElement('option');
+      option.value = kind;
+      option.textContent = kind;
+      kindSelect.appendChild(option);
+    });
+    kindSelect.value = current.kind === 'cron' ? 'cron' : 'interval';
+    const every = document.createElement('input');
+    every.type = 'number';
+    every.min = '1';
+    every.max = '604800';
+    every.value = String(current.every_secs || 3600);
+    const expr = document.createElement('input');
+    expr.type = 'text';
+    expr.value = current.expr || '';
+    expr.placeholder = '0 3 * * *';
+    const tz = document.createElement('input');
+    tz.type = 'text';
+    tz.value = current.tz || '';
+    tz.placeholder = '+08:00（可空）';
+    const intervalLabel = triggerFieldLabel('间隔秒数（1–604800）', every);
+    const exprLabel = triggerFieldLabel('cron 表达式', expr);
+    const tzLabel = triggerFieldLabel('时区', tz);
+    form.appendChild(triggerFieldLabel('id', idInput));
+    form.appendChild(triggerFieldLabel('类型', kindSelect));
+    form.appendChild(intervalLabel);
+    form.appendChild(exprLabel);
+    form.appendChild(tzLabel);
+    function syncKind() {
+      const cron = kindSelect.value === 'cron';
+      intervalLabel.style.display = cron ? 'none' : '';
+      exprLabel.style.display = cron ? '' : 'none';
+      tzLabel.style.display = cron ? '' : 'none';
+    }
+    kindSelect.onchange = syncKind;
+    syncKind();
+    dialog.body.appendChild(form);
+    const errorBox = flowEl('p', 'dialog-error');
+    errorBox.hidden = true;
+    dialog.body.appendChild(errorBox);
+    const fail = function (message) {
+      errorBox.textContent = message;
+      errorBox.hidden = false;
+    };
+    function readDraft() {
+      const id = idInput.value.trim();
+      if (!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(id)) throw new Error('id 只能是小写字母、数字、_ 或 -，1–64 位');
+      const draft = { id: id, kind: kindSelect.value };
+      if (draft.kind === 'interval') {
+        const secs = Number(every.value);
+        if (!Number.isInteger(secs) || secs < 1 || secs > 604800) throw new Error('间隔秒数必须是 1–604800 的整数');
+        draft.every_secs = secs;
+      } else {
+        const expression = expr.value.trim();
+        if (!expression) throw new Error('cron 表达式不能为空');
+        draft.expr = expression;
+        const zone = tz.value.trim();
+        if (zone) draft.tz = zone;
+      }
+      return draft;
+    }
+    function saveDraft(draft, done, failed) {
+      // Read the definition again before writing: the trigger edit is one
+      // field of the document, and a stale copy would drop other edits.
+      api(flowDefinitionUrl(flowId)).then(function (latest) {
+        const latestDefinition = latest.definition || {};
+        latestDefinition.flow = latestDefinition.flow || {};
+        const next = Array.isArray(latestDefinition.flow.triggers) ? latestDefinition.flow.triggers.slice() : [];
+        if (editing) {
+          const at = next.findIndex(function (item) { return item.id === triggerId; });
+          if (at < 0) throw new Error('触发器已被其他人删除，刷新后再试');
+          next[at] = draft;
+        } else {
+          if (next.some(function (item) { return item.id === draft.id; })) {
+            throw new Error('触发器 id 重复：' + draft.id);
+          }
+          next.push(draft);
+        }
+        latestDefinition.flow.triggers = next;
+        return api(flowDefinitionUrl(flowId), {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(latestDefinition)
+        });
+      }).then(function () {
+        done();
+      }).catch(function (error) {
+        if (String(error.message) === '需要登录') return;
+        fail('保存失败：' + error.message);
+        failed();
+      });
+    }
+    const cancel = button('取消', 'ghost', function () { dialog.close(); });
+    const save = button('保存', '', null);
+    save.onclick = function () {
+      errorBox.hidden = true;
+      let draft;
+      try {
+        draft = readDraft();
+      } catch (error) {
+        fail(error.message);
+        return;
+      }
+      save.disabled = true;
+      cancel.disabled = true;
+      saveDraft(draft, function () {
+        toast('已保存触发器 ' + draft.id, 'ok');
+        dialog.close();
+        refreshFlows();
+      }, function () {
+        save.disabled = false;
+        cancel.disabled = false;
+      });
+    };
+    if (editing) {
+      const remove = button('删除', 'danger', function () {
+        confirmAction({
+          title: '删除触发器',
+          message: '从 ' + flowId + ' 的定义中删除触发器「' + triggerId + '」？',
+          confirmLabel: '删除'
+        }).then(function (ok) {
+          if (!ok) return;
+          api(flowDefinitionUrl(flowId)).then(function (latest) {
+            const latestDefinition = latest.definition || {};
+            const next = latestDefinition.flow && Array.isArray(latestDefinition.flow.triggers)
+              ? latestDefinition.flow.triggers.filter(function (item) { return item.id !== triggerId; })
+              : [];
+            latestDefinition.flow = latestDefinition.flow || {};
+            latestDefinition.flow.triggers = next;
+            return api(flowDefinitionUrl(flowId), {
+              method: 'PUT',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(latestDefinition)
+            });
+          }).then(function () {
+            toast('已删除触发器 ' + triggerId, 'ok');
+            dialog.close();
+            refreshFlows();
+          }).catch(function (error) {
+            if (String(error.message) !== '需要登录') fail('删除失败：' + error.message);
+          });
+        });
+      });
+      dialog.actions.appendChild(remove);
+    }
+    dialog.actions.appendChild(cancel);
+    dialog.actions.appendChild(save);
+  }).catch(function (error) {
+    if (String(error.message) !== '需要登录') toast('触发器加载失败：' + error.message, 'err');
+  });
+}
+
+function openRunDetail(flowId, runId) {
+  api('/api/v1/runs/' + encodeURIComponent(runId)).then(function (record) {
+    if (RUN_DIALOG) RUN_DIALOG.dialog.close();
+    let handle;
+    handle = openDialog({
+      className: 'run-dialog',
+      title: 'run 详情',
+      hint: flowId + ' · ' + runId,
+      width: 'min(760px, 94vw)',
+      onClose: function () {
+        if (RUN_DIALOG && RUN_DIALOG.dialog === handle) RUN_DIALOG = null;
+      }
+    });
+    RUN_DIALOG = { id: runId, dialog: handle };
+    renderRunDetail(record);
+    handle.actions.appendChild(button('关闭', 'ghost', function () { handle.close(); }));
   }).catch(function (error) {
     if (String(error.message) !== '需要登录') toast('run 详情加载失败：' + error.message, 'err');
   });
 }
 
-function renderDrawer() {
-  const drawer = $('runDrawer');
-  if (!drawer) return;
-  const body = $('runDetail');
+function renderRunDetail(run) {
+  if (!RUN_DIALOG) return;
+  RUN_DIALOG.active = run.state === 'queued' || run.state === 'running';
+  const body = RUN_DIALOG.dialog.body;
   body.textContent = '';
-  const flow = SELECTED_FLOW ? flowById(SELECTED_FLOW) : null;
-  drawer.classList.toggle('hidden', !SELECTED_FLOW);
-  $('flowLayout').classList.toggle('has-drawer', Boolean(SELECTED_FLOW));
-  $('drawerHint').textContent = flow ? flow.id : '';
-  if (!SELECTED_FLOW) return;
-  const run = SELECTED_DETAIL && SELECTED_DETAIL.flow === SELECTED_FLOW ? SELECTED_DETAIL : null;
-  if (!run) {
-    body.appendChild(flowEl('p', 'run-empty', '这个流还没有 run。点「手动触发」排一个。'));
-    return;
-  }
   body.appendChild(runHead(run));
+  if (runDisplayState(run) === 'partial') {
+    const counts = runFailures(run);
+    body.appendChild(flowEl('p', 'run-note', '入口步骤成功；另有 ' + counts.failed + ' 个步骤失败、' + counts.skipped + ' 个跳过，因此不是完整成功。'));
+  }
   body.appendChild(runMeta(run));
   if (run.error) body.appendChild(flowEl('div', 'preview bad', run.error.class + '：' + run.error.detail));
   if ((run.steps || []).length) body.appendChild(runTimeline(run.steps));
   if (run.notification) body.appendChild(notificationRow(run.notification));
 }
 
+function refreshRunDialog() {
+  if (!RUN_DIALOG || !RUN_DIALOG.active) return;
+  const id = RUN_DIALOG.id;
+  api('/api/v1/runs/' + encodeURIComponent(id)).then(function (record) {
+    if (RUN_DIALOG && RUN_DIALOG.id === id) renderRunDetail(record);
+  }).catch(function (error) {
+    if (String(error.message) === '需要登录') return;
+    if (RUN_DIALOG && RUN_DIALOG.id === id) {
+      RUN_DIALOG.dialog.close();
+      toast('run 详情刷新失败：' + error.message, 'err');
+    }
+  });
+}
+
 function runHead(run) {
   const box = flowEl('div', 'run-title');
   box.appendChild(flowEl('span', 'run-id', run.id));
-  box.appendChild(flowTag(run.state, RUN_TAG[run.state] || 'off'));
-  if (run.partial) box.appendChild(flowTag('partial', 'warn'));
+  box.appendChild(runStateTag(run));
   if (run.state === 'queued' || run.state === 'running') {
     const cancel = flowEl('button', 'ghost', '取消');
     cancel.type = 'button';
@@ -5934,7 +6406,7 @@ function stepRow(step) {
   line.appendChild(flowEl('span', 'step-time', step.duration_ms === undefined || step.duration_ms === null ? '--' : step.duration_ms + 'ms'));
   main.appendChild(line);
   // The target sits on the meta line: beside the name it ellipsised to
-  // `svc.versi…` inside the 320px drawer, and the target is the one thing a
+  // `svc.versi…` inside the run dialog, and the target is the one thing a
   // reader needs whole.
   const meta = [step.target];
   meta.push('attempts ' + (step.attempts || 0));
@@ -6014,7 +6486,7 @@ async function flowPost(path, body) {
 function cancelRun(id) {
   flowPost('/api/v1/runs/' + encodeURIComponent(id) + '/cancel').then(function () {
     toast('已请求取消 ' + id, 'ok');
-    refreshFlows().then(function () { loadRunDetail(id); });
+    refreshFlows().then(function () { refreshRunDialog(); });
   }).catch(function (error) {
     if (String(error.message) === '需要登录') return;
     toast('取消失败：' + error.message, 'err');
@@ -6157,7 +6629,7 @@ function openTrigger(flowId) {
   if (!flow) return;
   const dialog = openDialog({
     className: 'trigger-dialog',
-    title: '手动触发 · ' + flowId,
+    title: '执行一次 · ' + flowId,
     hint: flow.entry ? '字段来自能力入口的 inputSchema；确认后异步排队，进度看列表和详情。' : '这个流没有能力入口，输入是一段自由 JSON。'
   });
   const fields = triggerFields(flow.entry ? flow.entry.inputSchema : null);
@@ -6169,7 +6641,7 @@ function openTrigger(flowId) {
   result.hidden = true;
   dialog.body.appendChild(result);
   const cancel = button('取消', 'ghost', function () { dialog.close(); });
-  const submit = button('触发', '', null);
+  const submit = button('执行', '', null);
   submit.onclick = function () {
     errorBox.hidden = true;
     let input;
@@ -6188,10 +6660,7 @@ function openTrigger(flowId) {
       submit.hidden = true;
       cancel.disabled = false;
       toast('已排队 ' + reply.run_id, 'ok');
-      SELECTED_FLOW = flow.id;
-      SELECTED_RUN = reply.run_id;
-      SELECTED_DETAIL = null;
-      return refreshFlows().then(function () { loadRunDetail(reply.run_id); });
+      return refreshFlows().then(function () { openRunDetail(flow.id, reply.run_id); });
     }).catch(function (error) {
       if (String(error.message) === '需要登录') return;
       errorBox.hidden = false;
@@ -6215,10 +6684,28 @@ function stopFlowPoll() {
   FLOW_TIMER = null;
 }
 
+// The page has no push channel: it asks for a roster + runs. Polling is only
+// useful while something can change — an active run or a running flow. A
+// stopped flow with a finished run is a static page, and a 2s loop against it
+// was exactly the "循环请求" the console showed (#536). Opening the page or
+// coming back to the tab refreshes once; the interval restarts only when the
+// data says there is work in flight.
+function flowPollActive() {
+  if ((FLOW_RUNS || []).some(function (run) { return run.state === 'queued' || run.state === 'running'; })) return true;
+  return (FLOW_ROSTER || []).some(function (flow) {
+    return flow.state === 'running' || flow.state === 'starting' || flow.state === 'stopping';
+  });
+}
+
+function syncFlowPoll() {
+  if (PAGE === 'flows' && !document.hidden && flowPollActive()) startFlowPoll();
+  else stopFlowPoll();
+}
+
 function pollFlows() {
   if (document.hidden || FLOW_LOADING || PAGE !== 'flows') return;
   refreshFlows();
-  if (SELECTED_RUN) loadRunDetail(SELECTED_RUN);
+  refreshRunDialog();
 }
 
 // Enter in the password field logs in, the same way the button does: on a
@@ -6230,15 +6717,29 @@ $('pass').addEventListener('keydown', function (event) {
 });
 $('file').addEventListener('change', install);
 $('trustfile').addEventListener('change', addTrust);
+$('flowFile').addEventListener('change', function () {
+  const file = this.files[0];
+  this.value = '';
+  uploadFlowFile(file);
+});
 document.addEventListener('click', function (event) {
   if (!event.target.closest('.menu-wrap')) closeMore();
+  if (!event.target.closest('.flow-add-wrap')) closeFlowAdd();
   if (!event.target.closest('.help')) hideSettingsTip();
 });
 document.addEventListener('keydown', function (event) {
   if (event.key === 'Escape') {
     closeMore();
+    closeFlowAdd();
     hideSettingsTip();
   }
+});
+document.addEventListener('visibilitychange', function () {
+  if (document.hidden) {
+    stopFlowPoll();
+    return;
+  }
+  if (PAGE === 'flows') refreshFlows();
 });
 window.addEventListener('scroll', hideSettingsTip, true);
 boot();

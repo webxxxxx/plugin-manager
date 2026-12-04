@@ -21,6 +21,9 @@ pub(crate) fn parse(
 ) -> Result<Command, rpc::Response> {
     match method {
         "flow.list" => Ok(Command::FlowList),
+        "flow.get" => Ok(Command::FlowGet {
+            flow: required_string(id, params, "id", "flow.get requires id")?,
+        }),
         "flow.runs" => Ok(Command::FlowRuns {
             flow: optional_string(params, "flow"),
             state: run_state(id.clone(), params)?,

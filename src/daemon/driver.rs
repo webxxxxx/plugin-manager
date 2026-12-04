@@ -208,6 +208,13 @@ impl Daemon {
                 crate::supervise::ops::flow::list(&self.host, &self.engine, clock.now()),
             ),
             #[cfg(feature = "flow")]
+            control::Command::FlowGet { flow } => {
+                match crate::supervise::ops::flow_definition::definition(&self.host, &flow) {
+                    Ok(value) => rpc::ok(id, value),
+                    Err(error) => problem_response(id, -32023, error),
+                }
+            }
+            #[cfg(feature = "flow")]
             control::Command::FlowRuns { flow, state, limit } => rpc::ok(
                 id,
                 crate::supervise::ops::flow_admin::runs(

@@ -173,6 +173,11 @@ pub enum Command {
     /// List the flow definitions the daemon is running (#501).
     #[cfg(feature = "flow")]
     FlowList,
+    /// One stored flow definition, for the console editor (#536).
+    #[cfg(feature = "flow")]
+    FlowGet {
+        flow: String,
+    },
     /// One run record by id.
     #[cfg(feature = "flow")]
     FlowRun {

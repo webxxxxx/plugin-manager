@@ -132,6 +132,14 @@ pub(crate) fn list(host: &Supervisor, engine: &Engine, now: Now) -> Value {
         }
         let triggers = engine.trigger_views(&service.id, now).unwrap_or_default();
         let next_at = triggers.iter().filter_map(|trigger| trigger.next_at).min();
+        // A stopped flow has no armed triggers, but the console still needs the
+        // declared list to edit them; it is part of the same definition.
+        let declared = reference
+            .binding
+            .get("triggers")
+            .filter(|value| value.is_array())
+            .cloned()
+            .unwrap_or_else(|| serde_json::json!([]));
         // A flow has at most one capability: its entrance. Zero entries means
         // the flow is only started by a trigger or by hand.
         let entry = service.contract.surface().first().map(|capability| {
@@ -150,6 +158,7 @@ pub(crate) fn list(host: &Supervisor, engine: &Engine, now: Now) -> Value {
                 "entry": entry,
                 "next_at": next_at,
                 "triggers": triggers,
+                "declared_triggers": declared,
             }),
         ));
     }
