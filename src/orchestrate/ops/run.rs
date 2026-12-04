@@ -43,6 +43,8 @@ struct StepRun {
     gate_approved: bool,
     /// 条件循环的运行态（#592）：已完成轮数与下一轮时间。
     repeat_state: Option<RepeatState>,
+    /// 这次输出命中了步骤缓存（#594）。
+    cached: bool,
     facts: Option<TargetFacts>,
     token: Option<CancelToken>,
     deadline_ms: Option<u64>,
@@ -173,6 +175,7 @@ impl ActiveRun {
             .map(|step| StepRecord {
                 queue_ms: None,
                 repeat_: None,
+                cached: false,
                 id: step.id.clone(),
                 target: format!("{}.{}", step.target.service, step.target.capability),
                 state: StepState::Pending,
@@ -229,6 +232,7 @@ impl ActiveRun {
                     ready_ms: None,
                     gate_approved: false,
                     repeat_state: None,
+                    cached: false,
                     facts: None,
                     token: None,
                     deadline_ms: None,
@@ -335,7 +339,19 @@ impl ActiveRun {
             }
             self.in_flight = self.in_flight.saturating_sub(1);
             match done.outcome {
-                Ok(value) => self.loop_item_succeeded(&done.step, index, value, now, clock, env),
+                Ok(value) => {
+                    if let Some(key) = &done.cache_key {
+                        if let Err(error) = env.cache.put(key, &value) {
+                            log_line(
+                                env.log,
+                                now_ms,
+                                Level::Warn,
+                                &format!("flow-cache write failed: {error}"),
+                            );
+                        }
+                    }
+                    self.loop_item_succeeded(&done.step, index, value, now, clock, env);
+                }
                 Err(failure) => self.fail_loop_item(&done.step, index, failure, now, clock, env),
             }
             return;
@@ -367,6 +383,16 @@ impl ActiveRun {
         }
         match done.outcome {
             Ok(value) => {
+                if let Some(key) = &done.cache_key {
+                    if let Err(error) = env.cache.put(key, &value) {
+                        log_line(
+                            env.log,
+                            now_ms,
+                            Level::Warn,
+                            &format!("flow-cache write failed: {error}"),
+                        );
+                    }
+                }
                 let value = match self.take_stream_value(&done.step) {
                     None => value,
                     Some(Ok(value)) => value,

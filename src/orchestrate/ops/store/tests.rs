@@ -61,6 +61,7 @@ fn record(id: &str, state: RunState, queued_at: &str) -> RunRecord {
         approve_note: None,
         approvals: Vec::new(),
         steps: vec![StepRecord {
+            cached: false,
             repeat_: None,
             queue_ms: None,
             id: "run".into(),

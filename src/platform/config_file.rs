@@ -231,6 +231,8 @@ pub fn generated(settings: &Settings) -> String {
          # flow_target_concurrency = \n\
          # 人工闸门（step 的 gate: true）最多等多久批准，0 = 不限。\n\
          # flow_pause_timeout_secs = 0\n\
+         # 只读步骤缓存（step 的 cache: true）条目上限，超限按最久未用淘汰。\n\
+         # flow_cache_max = 10000\n\
          # Derived, read-only layout:\n\
          #   services.d = {services}\n\
          #   trust.d    = {trust}\n\

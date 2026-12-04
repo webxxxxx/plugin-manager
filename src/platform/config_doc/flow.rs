@@ -181,6 +181,17 @@ pub(super) const FLOW_KEYS: &[ConfKey] = &[
         needs_restart: true,
     },
     ConfKey {
+        key: "flow_cache_max",
+        label: "步骤缓存条数上限",
+        group: Group::Flow,
+        kind: Kind::Count,
+        default: "10000（1..1000000）",
+        doc: "只读步骤的缓存条目上限；超限按最久未用淘汰，条目丢了只影响命中率。",
+        recommend: "默认 10000；缓存目录随条目增长，按磁盘水位调。",
+        editable_in_console: true,
+        needs_restart: true,
+    },
+    ConfKey {
         key: "flow_target_concurrency",
         label: "每 target 并发名额",
         group: Group::Flow,

@@ -87,6 +87,8 @@ pub struct Settings {
     pub flow_target_concurrency: Option<BTreeMap<String, u32>>,
     /// 闸门最多等多久 `flow.approve`，0..=86400；0 = 不限（#591）。
     pub flow_pause_timeout_secs: Option<u32>,
+    /// 步骤缓存最多保留多少条，1..=1_000_000，默认 10000（#594）。
+    pub flow_cache_max: Option<u32>,
     pub file_roots: Option<Vec<PathBuf>>,
     pub script_allow: Option<Vec<PathBuf>>,
     /// Per-service log directory; empty uses the platform default.

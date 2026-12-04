@@ -48,6 +48,8 @@ pub(crate) struct RunEnv<'a> {
     pub target_in_flight: &'a mut std::collections::BTreeMap<String, u32>,
     /// 每 target 名额上限（#585）；缺省 = 不限。
     pub target_limits: &'a std::collections::BTreeMap<String, u32>,
+    /// 步骤级缓存（#594）；advisor，读写失败只记日志。
+    pub cache: &'a super::super::cache::CacheStore,
 }
 
 /// What `advance` decided for the engine.

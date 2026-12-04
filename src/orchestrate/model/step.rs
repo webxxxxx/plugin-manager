@@ -109,6 +109,8 @@ pub struct Step {
     pub gate: bool,
     /// 条件循环（#592）：同一个能力重复调用到 `until` 成立。
     pub repeat: Option<Repeat>,
+    /// 参与步骤级缓存（#594）；只允许 `effect: Read` 的能力。
+    pub cache: bool,
 }
 
 /// `repeat` 条件循环（#592）：每轮结算后求值 `until`，真则停；轮数到

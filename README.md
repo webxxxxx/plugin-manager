@@ -394,6 +394,7 @@ cpu_budget_percent = 90             # 软闸 + cgroup / Job Object 硬限
 | `flow_retry_backoff_max_ms` | 5000（0..30000，毫秒） | 重试退避的硬上限：类别建议值与 step 的 `retry.backoff_ms` 都会被夹到它以下。 | 重启 daemon |
 | `flow_target_concurrency` | 未设置（不限）；例 `svc:4,other:8` | 按 target 服务计的进程级在途调用上限；超限的 step 留在 Pending，不占并行槽、不失败；未知服务允许先配。 | 重启 daemon |
 | `flow_pause_timeout_secs` | 0（0..86400，0 = 不限） | 一条 run 在 `gate: true` 的 step 前最多等多久 `flow.approve`；超时按取消处理。 | 重启 daemon |
+| `flow_cache_max` | 10000（1..1000000） | 只读步骤缓存（`cache: true`）的条目上限；超限按最久未用淘汰，条目丢了只影响命中率。 | 重启 daemon |
 
 #### 安全
 

@@ -67,6 +67,7 @@ impl ActiveRun {
         record.detail = detail;
         record.loop_ = loop_summary;
         record.repeat_ = repeat_summary;
+        record.cached = false;
         self.copy_event_tally(id);
         let error = RunError {
             class: failure.class.as_str().to_string(),
@@ -134,7 +135,7 @@ impl ActiveRun {
             .map(|bytes| bytes.len())
             .unwrap_or(0);
         self.bytes = self.bytes.saturating_add(bytes);
-        let (record_index, attempts, started_ms, started_at, loop_summary, repeat_summary) = {
+        let (record_index, attempts, started_ms, started_at, loop_summary, repeat_summary, cached) = {
             let Some(step) = self.steps.get_mut(id) else {
                 return;
             };
@@ -153,6 +154,7 @@ impl ActiveRun {
                 step.started_at.clone(),
                 loop_summary,
                 repeat_summary,
+                step.cached,
             )
         };
         let (preview, truncated, blob) = preview(&output);
@@ -171,6 +173,7 @@ impl ActiveRun {
         record.detail = None;
         record.loop_ = loop_summary;
         record.repeat_ = repeat_summary;
+        record.cached = cached;
         self.copy_event_tally(id);
         self.persist_step(id, StepState::Succeeded, None, now_ms, env);
         if self.bytes > env.budget.max_bytes {

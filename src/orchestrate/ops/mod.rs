@@ -7,6 +7,7 @@
 
 use crate::platform::log::{format_line, Level, LogSink};
 
+pub mod cache;
 pub mod calls;
 pub mod checkpoint;
 pub mod engine;

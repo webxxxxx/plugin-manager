@@ -62,6 +62,8 @@ pub struct FlowSettings {
     pub target_concurrency: BTreeMap<String, u32>,
     /// 人工闸门最多等多久；0 = 不限（#591）。
     pub pause_timeout_secs: u32,
+    /// 步骤缓存条目上限（#594）。
+    pub cache_max: usize,
 }
 
 impl Settings {
@@ -88,6 +90,7 @@ impl Settings {
             retry_backoff_max_ms: u64::from(self.flow_retry_backoff_max_ms.unwrap_or(5000)),
             target_concurrency: self.flow_target_concurrency.clone().unwrap_or_default(),
             pause_timeout_secs: self.flow_pause_timeout_secs.unwrap_or(0),
+            cache_max: self.flow_cache_max.unwrap_or(10_000) as usize,
         }
     }
 }
@@ -113,6 +116,7 @@ pub(super) fn is_key(key: &str) -> bool {
             | "flow_retry_backoff_max_ms"
             | "flow_target_concurrency"
             | "flow_pause_timeout_secs"
+            | "flow_cache_max"
     )
 }
 
@@ -177,6 +181,8 @@ pub(super) fn parse(
             .map(|map| settings.flow_target_concurrency = Some(map)),
         "flow_pause_timeout_secs" => parse_range(value, key, index, 0, 86_400)
             .map(|value| settings.flow_pause_timeout_secs = Some(value as u32)),
+        "flow_cache_max" => parse_range(value, key, index, 1, 1_000_000)
+            .map(|value| settings.flow_cache_max = Some(value as u32)),
         _ => return None,
     };
     Some(result)

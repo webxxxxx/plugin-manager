@@ -49,9 +49,9 @@ const FLOW_FIELDS: [&str; 8] = [
     "on_complete",
     "on_error",
 ];
-const STEP_FIELDS: [&str; 14] = [
+const STEP_FIELDS: [&str; 15] = [
     "id", "needs", "target", "input", "output", "join", "when", "loop", "timeout", "retry",
-    "stream", "on_error", "gate", "repeat",
+    "stream", "on_error", "gate", "repeat", "cache",
 ];
 
 /// One flow the resolver removed from the registry.
@@ -209,6 +209,7 @@ struct RawStep {
     retry: Option<RetryPolicy>,
     on_error: OnError,
     repeat: Option<RawRepeat>,
+    cache: bool,
 }
 
 struct RawRepeat {
@@ -364,6 +365,12 @@ fn parse_raw_step(value: &Value) -> Result<RawStep, Error> {
             }
         },
     };
+    let cache = match object.get("cache") {
+        None | Some(Value::Null) => false,
+        Some(value) => value
+            .as_bool()
+            .ok_or_else(|| Error::schema(format!("step \"{id}\": cache must be a boolean")))?,
+    };
     let repeat = match object.get("repeat") {
         None | Some(Value::Null) => None,
         Some(value) => Some(parse_repeat(value, &id)?),
@@ -383,6 +390,7 @@ fn parse_raw_step(value: &Value) -> Result<RawStep, Error> {
         retry,
         on_error,
         repeat,
+        cache,
     })
 }
 
@@ -822,11 +830,11 @@ fn parse_step(
     let repeat = match raw.repeat {
         None => None,
         Some(raw_repeat) => {
-            if has_loop || raw.stream.is_some() {
+            if has_loop || raw.stream.is_some() || raw.cache {
                 return Err(Error::new(
                     Code::Loop,
                     format!(
-                        "step \"{}\": repeat cannot be combined with loop or stream",
+                        "step \"{}\": repeat cannot be combined with loop, stream or cache",
                         raw.id
                     ),
                 ));
@@ -861,6 +869,12 @@ fn parse_step(
         None => None,
         Some(raw_stream) => Some(build_stream(raw_stream, &raw.id, has_loop, max_inline)?),
     };
+    if raw.cache && stream.is_some() {
+        return Err(Error::schema(format!(
+            "step \"{}\": cache cannot be combined with stream",
+            raw.id
+        )));
+    }
 
     Ok(Step {
         id: raw.id,
@@ -877,6 +891,7 @@ fn parse_step(
         retry: raw.retry,
         on_error: raw.on_error,
         repeat,
+        cache: raw.cache,
     })
 }
 
@@ -1287,14 +1302,19 @@ fn check_targets(id: &str, flow: &Flow, registry: &Registry) -> Result<(), Error
                 step.id, step.target.service
             )));
         };
-        if target
+        let Some(capability) = target
             .contract
             .capability(&CapabilityName::new(step.target.capability.clone()))
-            .is_none()
-        {
+        else {
             return Err(Error::target(format!(
                 "step \"{}\" targets unknown capability \"{}\" on service \"{}\"",
                 step.id, step.target.capability, step.target.service
+            )));
+        };
+        if step.cache && capability.effect != Effect::Read {
+            return Err(Error::target(format!(
+                "step \"{}\": cache is only allowed on read capabilities ({} is a write)",
+                step.id, step.target.capability
             )));
         }
     }

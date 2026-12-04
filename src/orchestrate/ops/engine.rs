@@ -100,6 +100,8 @@ pub struct Engine {
     retry: RetryLimits,
     /// 每 target 的进程级在途名额上限（#585）；空 = 不限。
     target_limits: std::collections::BTreeMap<String, u32>,
+    /// 步骤级缓存（#594）。
+    cache: crate::orchestrate::ops::cache::CacheStore,
     /// 人工闸门的等待上限；`None` = 不限（#591）。
     pause_timeout: Option<std::time::Duration>,
     /// 当前在途计数，只由在途调用持有（#585）。
@@ -167,6 +169,10 @@ impl Engine {
             backoff_max_ms: settings.retry_backoff_max_ms,
         };
         let target_limits = settings.target_concurrency.clone();
+        let cache = crate::orchestrate::ops::cache::CacheStore::new(
+            &config.paths.data_dir,
+            settings.cache_max,
+        );
         let pause_timeout = (settings.pause_timeout_secs > 0)
             .then(|| std::time::Duration::from_secs(u64::from(settings.pause_timeout_secs)));
         Engine {
@@ -174,6 +180,7 @@ impl Engine {
             budget,
             retry,
             target_limits,
+            cache,
             pause_timeout,
             target_in_flight: std::collections::BTreeMap::new(),
             store,
@@ -321,6 +328,7 @@ impl Engine {
             retry: self.retry,
             target_in_flight: &mut self.target_in_flight,
             target_limits: &self.target_limits,
+            cache: &self.cache,
         };
         let approved = run.approve(note, now, clock, &mut env);
         let state = run.record.state.as_str();
@@ -351,6 +359,7 @@ impl Engine {
                 retry: self.retry,
                 target_in_flight: &mut self.target_in_flight,
                 target_limits: &self.target_limits,
+                cache: &self.cache,
             };
             run.expire_deadlines(now.mono_ms, clock.epoch_ms(), clock, &mut env);
             if run.finished {
@@ -392,6 +401,7 @@ impl Engine {
                 retry: self.retry,
                 target_in_flight: &mut self.target_in_flight,
                 target_limits: &self.target_limits,
+                cache: &self.cache,
             };
             let end = run.cancel(clock.epoch_ms(), &mut env, "pause timed out");
             self.finish_run(run, end, now, clock);
@@ -538,6 +548,7 @@ impl Engine {
                         retry: self.retry,
                         target_in_flight: &mut self.target_in_flight,
                         target_limits: &self.target_limits,
+                        cache: &self.cache,
                     };
                     if let Some(run) = self.runs.get_mut(&done.run) {
                         run.apply_done(done, now, clock, &mut env);
@@ -614,6 +625,7 @@ impl Engine {
                     retry: self.retry,
                     target_in_flight: &mut self.target_in_flight,
                     target_limits: &self.target_limits,
+                    cache: &self.cache,
                 };
                 let end = run.cancel(
                     clock.epoch_ms(),
@@ -634,6 +646,7 @@ impl Engine {
                 retry: self.retry,
                 target_in_flight: &mut self.target_in_flight,
                 target_limits: &self.target_limits,
+                cache: &self.cache,
             };
             run.mark_started(clock.epoch_ms(), now.mono_ms, &mut env);
             log_line(
@@ -673,6 +686,7 @@ impl Engine {
                 retry: self.retry,
                 target_in_flight: &mut self.target_in_flight,
                 target_limits: &self.target_limits,
+                cache: &self.cache,
             };
             run.advance(now, clock, &mut env, calls)
         };
@@ -794,6 +808,7 @@ impl Engine {
             retry: self.retry,
             target_in_flight: &mut self.target_in_flight,
             target_limits: &self.target_limits,
+            cache: &self.cache,
         };
         let end = run.cancel(clock.epoch_ms(), &mut env, "run cancelled");
         self.finish_run(run, end, clock.now(), clock);
