@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<!-- Readable source. After editing, run node tools/minify-static.mjs; build.rs embeds the .min copy. -->
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" type="image/svg+xml" href="favicon.svg">
+<title>svcd 控制台</title>
+<!-- The desktop shell injects window.ipc before any page script runs. Marking
+     the root here, in the head, lets the desktop layout fill the window from
+     the first paint instead of flashing the browser's inset page frame (#476). -->
+<script>if (typeof window.ipc !== 'undefined') document.documentElement.classList.add('desktop');</script>
+<!-- 本地预览：由 node tools/assemble-console.mjs --preview 生成，勿直接改；CSS/JS 走相对路径，数据由 preview/mock.js 提供。 -->
+<link rel="stylesheet" href="modules/base/tokens.css">
+<link rel="stylesheet" href="modules/base/layout.css">
+<link rel="stylesheet" href="modules/base/list-shell.css">
+<link rel="stylesheet" href="modules/catalog/catalog.css">
+<link rel="stylesheet" href="modules/base/chrome.css">
+<link rel="stylesheet" href="modules/plugins/list.css">
+<link rel="stylesheet" href="modules/base/feedback.css">
+<link rel="stylesheet" href="modules/plugins/config.css">
+<link rel="stylesheet" href="modules/base/logs.css">
+<link rel="stylesheet" href="modules/settings/settings.css">
+<link rel="stylesheet" href="modules/flows/flows.css">
+<link rel="stylesheet" href="modules/base/responsive.css">
+</head>
+<body>
+<div id="busymask"><div id="waitspin"></div></div>
+<div id="toasts"></div>
+<div id="tip" role="tooltip" hidden></div>
+<div class="wrap">
+  <div id="login" class="card hidden">
+    <img class="brand-mark" src="favicon.svg" alt="" width="44" height="44">
+    <h1>svcd 控制台</h1>
+    <p class="muted">输入 `svc lan passwd` 设置的密码（默认 loopback 无需登录，直接打开即可）。</p>
+    <div class="row">
+      <input id="pass" type="password" placeholder="密码">
+      <button onclick="login()">登录</button>
+      <span id="loginMsg" class="muted"></span>
+    </div>
+  </div>
+
+  <div id="main" class="hidden">
+    <div class="app-shell">
+      <div class="page-head">
+        <img class="brand-mark" src="favicon.svg" alt="" width="54" height="54">
+        <div class="brand-text">
+          <h1>svcd 控制台</h1>
+          <p class="muted">管理本机插件：安装、启停、自启、配置、日志、导出。</p>
+        </div>
+        <div class="head-actions">
+          <button class="icon-btn" onclick="logout()" aria-label="退出登录" title="退出登录">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/></svg>
+          </button>
+          <span class="menu-wrap">
+            <button class="icon-btn menu-btn" id="morebtn" onclick="toggleMore(event)" aria-haspopup="menu" aria-expanded="false" aria-label="更多操作" title="更多">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="5" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="12" cy="19" r="1"/></svg>
+            </button>
+            <div class="menu hidden" id="moremenu" role="menu">
+              <button role="menuitem" onclick="openSettings()">设置</button>
+              <button role="menuitem" onclick="openUpgrade()">检查更新</button>
+              <button role="menuitem" onclick="openDaemonLogs()">查看日志</button>
+            </div>
+          </span>
+        </div>
+      </div>
+
+      <nav class="topbar" id="topbar" hidden aria-label="页面">
+        <div class="segmented" role="tablist">
+          <button type="button" id="pagePlugins" data-page="plugins" class="active" onclick="setPage('plugins')" role="tab" aria-selected="true">插件 <span class="count" id="pagePluginsCount">0</span></button>
+          <button type="button" id="pageFlows" data-page="flows" onclick="setPage('flows')" role="tab" aria-selected="false">编排 <span class="count" id="pageFlowsCount">0</span></button>
+        </div>
+      </nav>
+
+    <section class="card list-card" id="pluginPage">
+      <div class="catalog-bar">
+        <div class="list-title">
+          <h2>插件</h2>
+          <span class="count" id="count" hidden>0</span>
+          <span class="list-sum" id="summary"></span>
+        </div>
+        <button type="button" id="catalogRefresh" class="catalog-refresh" onclick="refreshCurrentView()" title="刷新当前列表" aria-label="刷新当前列表">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+        </button>
+        <div class="catalog-controls">
+          <div class="search-box">
+            <svg class="catalog-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+            <input class="catalog-search" id="query" type="search" placeholder="搜索已安装…" autocomplete="off" aria-label="搜索插件" oninput="scheduleQuery(this.value)">
+          </div>
+          <div class="segmented" id="views" role="tablist">
+            <button type="button" id="installedTab" data-view="installed" class="active" onclick="setView('installed')" role="tab" aria-selected="true">已安装</button>
+            <button type="button" id="availableTab" data-view="available" onclick="setView('available')" role="tab" aria-selected="false" hidden>可安装</button>
+            <button type="button" id="updatesBtn" onclick="toggleUpdates()" hidden>待更新 <span class="count" id="updatesCount">0</span></button>
+          </div>
+          <button type="button" class="catalog-upload" onclick="pickInstall()">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16V4"/><path d="m7 9 5-5 5 5"/><path d="M5 20h14"/></svg>
+            上传安装
+          </button>
+        </div>
+      </div>
+      <div class="install-job" id="installJob" hidden>
+        <div class="install-job-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v11"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>
+          <span class="install-job-spinner"></span>
+        </div>
+        <div class="install-job-main">
+          <div class="install-job-line">
+            <span class="install-job-name" id="installJobName"></span>
+            <span class="install-job-phase" id="installJobPhase" aria-live="polite"></span>
+            <span class="install-job-size" id="installJobSize"></span>
+          </div>
+          <div class="install-job-track" id="installJobTrack" role="progressbar" aria-label="安装进度" aria-valuemin="0" aria-valuemax="100">
+            <span class="install-job-fill" id="installJobFill"></span>
+          </div>
+        </div>
+        <button type="button" class="ghost install-job-cancel" id="installJobCancel" onclick="cancelInstallJob()">取消</button>
+      </div>
+      <div class="tablewrap" id="tablewrap">
+        <table>
+          <thead id="thead"><tr><th scope="col">插件</th><th scope="col">版本</th><th scope="col">状态</th><th scope="col">自启</th><th scope="col">操作</th></tr></thead>
+          <tbody id="rows"></tbody>
+        </table>
+      </div>
+      <div id="empty" class="empty hidden">
+        <button type="button" class="empty-art empty-art-button" onclick="pickInstall()" title="上传安装插件" aria-label="上传安装插件">+</button>
+        <p class="empty-title" id="emptyTitle">还没有安装任何插件</p>
+        <p class="muted" id="emptyHint">点 + 或右上角的「上传安装」，选一个 .spk 包开始。</p>
+      </div>
+      <input type="file" id="file" accept=".spk,.spkb" class="hidden">
+      <input type="file" id="trustfile" accept=".pub" class="hidden">
+      <input type="file" id="flowFile" accept=".json,application/json" class="hidden">
+    </section>
+
+    <section class="card list-card hidden" id="flowPage">
+      <div class="flow-error" id="flowError" hidden></div>
+      <div class="catalog-bar">
+        <div class="list-title">
+          <h2>编排</h2>
+          <span class="count" id="flowCount" hidden>0</span>
+          <span class="list-sum" id="flowSummary"></span>
+        </div>
+        <button type="button" id="flowRefresh" class="catalog-refresh" onclick="refreshFlows()" title="刷新编排" aria-label="刷新编排">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+        </button>
+        <div class="catalog-controls">
+          <div class="search-box">
+            <svg class="catalog-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+            <input class="catalog-search" id="flowQuery" type="search" placeholder="搜索编排…" autocomplete="off" aria-label="搜索编排" oninput="setFlowQuery(this.value)">
+          </div>
+          <button type="button" id="flowLogs" class="ghost flow-log-btn" onclick="openFlowLogs()" title="查看编排日志" aria-label="查看编排日志">日志</button>
+          <span class="menu-wrap flow-add-wrap">
+            <button type="button" id="flowAdd" class="catalog-upload" onclick="toggleFlowAdd(event)" aria-haspopup="menu" aria-expanded="false">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
+              添加
+            </button>
+            <div class="menu hidden" id="flowAddMenu" role="menu">
+              <button role="menuitem" onclick="pickFlowFile()">上传</button>
+              <button role="menuitem" onclick="openFlowCompose()">录入</button>
+            </div>
+          </span>
+        </div>
+      </div>
+      <div class="tablewrap flows" id="flowTableWrap">
+        <table>
+          <thead><tr><th scope="col">流名称</th><th scope="col">状态</th><th scope="col">触发器</th><th scope="col">运行状态</th><th scope="col">操作</th></tr></thead>
+          <tbody id="flowRows"></tbody>
+        </table>
+      </div>
+      <div id="flowEmpty" class="empty hidden">
+        <div class="empty-art" aria-hidden="true">∅</div>
+        <p class="empty-title">还没有编排流</p>
+        <p class="muted">在 services.d 里加一条 flow 定义，reload 之后就会出现在这里。</p>
+      </div>
+    </section>
+    <footer class="app-foot">
+      <span>svcd · <a href="https://github.com/webxxxxx/plugin-manager/blob/main/LICENSE" target="_blank" rel="noopener">Apache-2.0</a></span>
+      <span class="foot-links">
+        <a href="https://github.com/webxxxxx/plugin-manager" target="_blank" rel="noopener">开源项目 <span aria-hidden="true">↗</span></a>
+      </span>
+    </footer>
+    </div>
+  </div>
+</div>
+<script src="preview/mock.js"></script>
+<script src="modules/base/core.js"></script>
+<script src="modules/plugins/plugins.js"></script>
+<script src="modules/catalog/catalog.js"></script>
+<script src="modules/base/ui.js"></script>
+<script src="modules/plugins/actions.js"></script>
+<script src="modules/settings/settings.js"></script>
+<script src="modules/plugins/export.js"></script>
+<script src="modules/flows/flows.js"></script>
+<script src="modules/base/boot.js"></script>
+</body>
+</html>

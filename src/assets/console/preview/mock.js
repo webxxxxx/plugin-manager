@@ -1,0 +1,187 @@
+// 本地预览用的 mock：只在 file:// 或 ?preview=1 下生效。
+// 生产页不会加载这个文件，所以这里可以返回任意示例数据。
+(function () {
+  const preview = location.protocol === "file:" || new URLSearchParams(location.search).has("preview");
+  if (!preview) return;
+
+  // 某些浏览器在 file:// 下访问 sessionStorage 会抛错，而 core.js 第一行就会
+  // 用到它；这里换成一个内存实现，避免预览页在第一步就停住。
+  try {
+    window.sessionStorage.getItem("__preview__");
+  } catch (_) {
+    const memory = new Map();
+    try {
+      Object.defineProperty(window, "sessionStorage", {
+        configurable: true,
+        value: {
+          getItem: (key) => (memory.has(String(key)) ? memory.get(String(key)) : null),
+          setItem: (key, value) => memory.set(String(key), String(value)),
+          removeItem: (key) => memory.delete(String(key)),
+          clear: () => memory.clear(),
+        },
+      });
+    } catch (_) {}
+  }
+
+  const now = Date.now();
+  const iso = (offset) => new Date(now + offset).toISOString();
+
+  const services = [
+    {
+      id: "hello-world",
+      kind: "plugin",
+      displayName: "Hello World",
+      version: "0.3.0",
+      state: "running",
+      enabled: true,
+      hasUI: true,
+      hasConfig: true,
+      installRootIndex: 1,
+      installDir: "C:\\Users\\demo\\plugins\\hello-world",
+    },
+    {
+      id: "log-tail",
+      kind: "plugin",
+      displayName: "日志尾巴",
+      version: "1.0.1",
+      state: "stopped",
+      enabled: false,
+      hasUI: false,
+      hasConfig: false,
+      installRootIndex: 1,
+      installDir: "C:\\Users\\demo\\plugins\\log-tail",
+    },
+    {
+      id: "echo-tool",
+      kind: "plugin",
+      displayName: "Echo Tool",
+      version: "2.1.0",
+      state: "running",
+      enabled: true,
+      hasUI: false,
+      hasConfig: true,
+      installRootIndex: 2,
+      installDir: "D:\\plugins\\echo-tool",
+    },
+  ];
+
+  const flows = [
+    {
+      id: "daily-report",
+      desc: "每天汇总插件日志并生成报告",
+      state: "running",
+      enabled: true,
+      declared_triggers: [{ id: "every-morning", kind: "cron", expr: "0 8 * * *" }],
+      triggers: [{ id: "every-morning", kind: "cron", next_at: iso(3600 * 1000) }],
+    },
+    {
+      id: "health-check",
+      desc: "每 5 分钟探测插件健康状态",
+      state: "stopped",
+      enabled: false,
+      declared_triggers: [{ id: "every-5m", kind: "interval", every_secs: 300 }],
+      triggers: [],
+    },
+  ];
+
+  const runs = [
+    {
+      id: "run-20261204-081500",
+      flow: "daily-report",
+      state: "succeeded",
+      queued_at: iso(-180000),
+      started_at: iso(-179000),
+      finished_at: iso(-176000),
+      trigger: { kind: "cron", id: "every-morning" },
+      steps: [
+        { id: "main", state: "succeeded", started_at: iso(-179000), finished_at: iso(-176000) },
+      ],
+    },
+    {
+      id: "run-20261204-080000",
+      flow: "daily-report",
+      state: "failed",
+      queued_at: iso(-3600000),
+      started_at: iso(-3595000),
+      finished_at: iso(-3590000),
+      trigger: { kind: "cron", id: "every-morning" },
+      steps: [{ id: "main", state: "failed", error: "上游插件超时" }],
+    },
+  ];
+
+  const definition = (id, desc, triggers) => ({
+    definition: {
+      schema: 1,
+      id,
+      version: "1.0.0",
+      desc,
+      flow: {
+        steps: [{ id: "main", target: "svc.health", timeout: 10 }],
+        triggers,
+      },
+    },
+    file: "services.d/" + id + ".json",
+  });
+
+  const definitions = {
+    "/api/v1/flows/daily-report/definition": definition(
+      "daily-report",
+      "每天汇总插件日志并生成报告",
+      [{ id: "every-morning", kind: "cron", expr: "0 8 * * *" }],
+    ),
+    "/api/v1/flows/health-check/definition": definition(
+      "health-check",
+      "每 5 分钟探测插件健康状态",
+      [{ id: "every-5m", kind: "interval", every_secs: 300 }],
+    ),
+  };
+
+  const json = (body, status) =>
+    Promise.resolve(
+      new Response(JSON.stringify(body), {
+        status: status || 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+
+  const pathOf = (input) => {
+    const raw = typeof input === "string" ? input : (input && input.url) || String(input);
+    const cut = raw.split(/[?#]/)[0];
+    // file:// 下以 /api/... 开头的相对路径交给浏览器会被解析成 /D:/api/...，
+    // 这里直接保留代码里写的路径。
+    if (/^\/[A-Za-z]:\//.test(cut)) return cut.slice(2);
+    if (cut.startsWith("/")) return cut;
+    try {
+      return new URL(cut, location.href).pathname;
+    } catch (_) {
+      return cut;
+    }
+  };
+
+  window.fetch = function (input) {
+    const path = pathOf(input);
+    if (path === "/api/v1/services") return json({ services });
+    if (path === "/api/v1/compat") return json({ platform: "windows", device: "desktop" });
+    if (path === "/api/v1/flows") return json({ flows });
+    if (path === "/api/v1/runs") return json({ runs });
+    if (path === "/api/v1/installs") return json({ jobs: [] });
+    if (definitions[path]) return json(definitions[path]);
+    return json({ error: { code: "not_found", message: "本地预览没有 mock 这个接口：" + path } }, 404);
+  };
+
+  const badge = document.createElement("div");
+  badge.textContent = "本地预览 · 示例数据";
+  badge.style.cssText =
+    "position:fixed;right:12px;bottom:12px;z-index:1400;padding:5px 10px;border-radius:999px;" +
+    "background:#1f2d4d;color:#eef4ff;font:12px/1.5 system-ui,sans-serif;opacity:.88;pointer-events:none;";
+  document.body.appendChild(badge);
+
+  window.addEventListener("error", function (event) {
+    badge.textContent = "预览脚本错误：" + (event.message || "未知");
+    badge.style.background = "#b23434";
+  });
+  window.addEventListener("unhandledrejection", function (event) {
+    badge.textContent = "预览脚本错误：" + String((event.reason && event.reason.message) || event.reason);
+    badge.style.background = "#b23434";
+  });
+})();
