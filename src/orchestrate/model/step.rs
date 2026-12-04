@@ -25,6 +25,42 @@ pub struct Loop {
     pub filter: Option<Expr>,
 }
 
+/// How a step turns its event stream into the single output value (#524).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StreamMode {
+    /// Accumulate every data event into an array (default).
+    Collect,
+    /// Fold each data event through the two expressions.
+    Fold,
+}
+
+/// A step's `stream` policy. Omitted entirely means "record events, keep the
+/// call's reply as the output" — the pre-#524 behaviour.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Stream {
+    pub mode: StreamMode,
+    /// Collect: accepted event count cap (default 4096); fold rejects it.
+    pub max_events: u32,
+    /// Collect: framed array byte cap; defaults to and never exceeds the
+    /// inline limit. Fold rejects it.
+    pub max_bytes: usize,
+    /// Fold: the two expressions; `None` for collect.
+    pub fold: Option<Fold>,
+}
+
+/// The fold pair: `chunk` maps one raw event, `acc` combines it with the
+/// previous accumulator. `/acc` and `/chunk` are the only roots visible.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Fold {
+    /// `acc = eval(acc, {/acc, /chunk})`. `/acc` is absent before the first
+    /// event, so `$default` can supply the initial value; the result is capped
+    /// at the 1 MiB inline limit.
+    pub acc: Expr,
+    /// `chunk = eval(chunk, {/acc, /chunk: raw event})` for each data event;
+    /// the `acc` expression then sees the mapped chunk as `/chunk`.
+    pub chunk: Expr,
+}
+
 /// One step. The executor (#498) reads every field; the skeleton builds them so
 /// a reload can hand the same validated model to the scheduler.
 #[allow(dead_code)]
@@ -46,4 +82,6 @@ pub struct Step {
     pub loop_: Option<Loop>,
     /// Per-call timeout in seconds, bounded by the platform `max_timeout`.
     pub timeout_secs: Option<u64>,
+    /// How to turn the call's event stream into the output value (#524).
+    pub stream: Option<Stream>,
 }

@@ -42,7 +42,14 @@ pub(crate) fn check_pointer(pointer: &str, scope: &Scope, lookup: Lookup) -> Res
         )));
     };
     match root.as_str() {
-        "input" => Ok(()),
+        "input" => {
+            if scope.acc || scope.chunk {
+                return Err(Error::map(format!(
+                    "\"{pointer}\": /input is not in scope in a fold expression"
+                )));
+            }
+            Ok(())
+        }
         "const" => {
             let Some(name) = rest.first() else {
                 return Err(Error::map(format!(
@@ -78,6 +85,24 @@ pub(crate) fn check_pointer(pointer: &str, scope: &Scope, lookup: Lookup) -> Res
                 )));
             }
             Ok(())
+        }
+        "acc" => {
+            if scope.acc {
+                Ok(())
+            } else {
+                Err(Error::map(format!(
+                    "\"{pointer}\": /acc is only visible in a fold expression"
+                )))
+            }
+        }
+        "chunk" => {
+            if scope.chunk {
+                Ok(())
+            } else {
+                Err(Error::map(format!(
+                    "\"{pointer}\": /chunk is only visible in a fold expression"
+                )))
+            }
         }
         "run" => {
             if scope.run {

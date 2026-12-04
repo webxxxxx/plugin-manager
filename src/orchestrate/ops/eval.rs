@@ -36,6 +36,10 @@ pub struct Scope<'a> {
     pub reply: Option<&'a Value>,
     pub item: Option<&'a Value>,
     pub index: Option<usize>,
+    /// The previous accumulator; only a fold's `acc`/`chunk` expressions see it.
+    pub acc: Option<&'a Value>,
+    /// The current chunk (raw event in `chunk`, mapped chunk in `acc`).
+    pub chunk: Option<&'a Value>,
 }
 
 /// A value reachable from the scope: borrowed when it already lives there,
@@ -543,6 +547,18 @@ fn resolve<'a>(pointer: &str, scope: &Scope<'a>) -> Result<Resolved<'a>, EvalErr
         "reply" => {
             let value = scope.reply.ok_or_else(|| {
                 EvalError::missing(format!("\"{pointer}\": /reply is not in scope"))
+            })?;
+            walk(value, rest).map(Resolved::Borrowed)
+        }
+        "acc" => {
+            let value = scope.acc.ok_or_else(|| {
+                EvalError::missing(format!("\"{pointer}\": /acc is not in scope"))
+            })?;
+            walk(value, rest).map(Resolved::Borrowed)
+        }
+        "chunk" => {
+            let value = scope.chunk.ok_or_else(|| {
+                EvalError::missing(format!("\"{pointer}\": /chunk is not in scope"))
             })?;
             walk(value, rest).map(Resolved::Borrowed)
         }

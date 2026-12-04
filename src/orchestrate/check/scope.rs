@@ -17,6 +17,10 @@ pub(crate) struct Scope<'a> {
     pub(crate) consts: &'a BTreeMap<String, Value>,
     pub(crate) reply: bool,
     pub(crate) item: bool,
+    /// `/acc` is only visible inside a fold's `acc`/`chunk` expression.
+    pub(crate) acc: bool,
+    /// `/chunk` is only visible inside a fold's `acc`/`chunk` expression.
+    pub(crate) chunk: bool,
     /// `/run` is only visible to a completion notification.
     pub(crate) run: bool,
 }
