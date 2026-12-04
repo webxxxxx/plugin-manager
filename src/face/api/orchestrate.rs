@@ -30,6 +30,13 @@ pub(super) static ROUTES: &[routes::ApiRouteDef] = &[
     routes::ApiRouteDef::api("DELETE", "/api/v1/flows/{id}", "flow_delete", false),
     routes::ApiRouteDef::api("GET", "/api/v1/runs", "flow_runs", false),
     routes::ApiRouteDef::api("GET", "/api/v1/runs/{id}", "flow_run", false),
+    routes::ApiRouteDef::api("DELETE", "/api/v1/runs/{id}", "flow_run_delete", false),
+    routes::ApiRouteDef::api(
+        "DELETE",
+        "/api/v1/flows/{id}/runs",
+        "flow_runs_clear",
+        false,
+    ),
     routes::ApiRouteDef::api("POST", "/api/v1/runs/{id}/cancel", "flow_cancel", false),
     routes::ApiRouteDef::json("POST", "/api/v1/flows/{id}/trigger", "flow_trigger"),
 ];
@@ -48,6 +55,14 @@ pub(super) static HANDLERS: &[(&str, HandlerKind)] = &[
     ("flow_delete", HandlerKind::Response(ApiFace::flow_delete)),
     ("flow_runs", HandlerKind::Response(ApiFace::flow_runs)),
     ("flow_run", HandlerKind::Response(ApiFace::flow_run)),
+    (
+        "flow_run_delete",
+        HandlerKind::Response(ApiFace::flow_run_delete),
+    ),
+    (
+        "flow_runs_clear",
+        HandlerKind::Response(ApiFace::flow_runs_clear),
+    ),
     ("flow_trigger", HandlerKind::Response(ApiFace::flow_trigger)),
     ("flow_cancel", HandlerKind::Response(ApiFace::flow_cancel)),
 ];
@@ -122,6 +137,28 @@ impl ApiFace {
         flow_rpc(self, call, "flow.run", json!({ "id": call.param("id") }))
     }
 
+    /// `DELETE /api/v1/runs/{id}`: remove one finished record. The engine
+    /// refuses a queued/running run, which is the console's disabled delete.
+    pub(super) fn flow_run_delete(&self, call: &ApiCall<'_>) -> Response {
+        flow_rpc(
+            self,
+            call,
+            "flow.run.delete",
+            json!({ "id": call.param("id") }),
+        )
+    }
+
+    /// `DELETE /api/v1/flows/{id}/runs`: clear the finished records of one
+    /// flow. Active runs stay, because the engine still owns their records.
+    pub(super) fn flow_runs_clear(&self, call: &ApiCall<'_>) -> Response {
+        flow_rpc(
+            self,
+            call,
+            "flow.runs.clear",
+            json!({ "flow": call.param("id") }),
+        )
+    }
+
     /// `POST /api/v1/flows/{id}/trigger`: queue one manual run. The body is
     /// `{"input": {...}}`; an absent body queues an empty object. A full queue
     /// comes back as the daemon's conflict, which the console shows as-is.
@@ -170,6 +207,12 @@ impl ApiFace {
         absent(call)
     }
     pub(super) fn flow_run(&self, call: &ApiCall<'_>) -> Response {
+        absent(call)
+    }
+    pub(super) fn flow_run_delete(&self, call: &ApiCall<'_>) -> Response {
+        absent(call)
+    }
+    pub(super) fn flow_runs_clear(&self, call: &ApiCall<'_>) -> Response {
         absent(call)
     }
     pub(super) fn flow_trigger(&self, call: &ApiCall<'_>) -> Response {

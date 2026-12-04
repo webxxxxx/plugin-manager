@@ -172,6 +172,76 @@ fn a_manual_trigger_queues_a_run_and_the_record_reports_its_steps() {
     assert!(detail["finished_at"].is_string(), "{detail}");
 }
 
+/// The console's run history: one record can be removed, and clearing a flow
+/// removes the rest of its finished records without touching other flows.
+#[test]
+fn run_records_can_be_deleted_one_by_one_or_cleared_by_flow() {
+    let mut sandbox = Sandbox::new();
+    write_flow(&sandbox, "digest", "汇总一周", Some(digest_entry()));
+    sandbox.start_daemon();
+    let address = sandbox.wait_for_http();
+    wait_for_state(&sandbox, &address, "digest", "running");
+
+    let first = trigger_and_finish(&sandbox, &address, "digest");
+    let second = trigger_and_finish(&sandbox, &address, "digest");
+
+    let deleted = request(
+        &address,
+        "DELETE",
+        &format!("/api/v1/runs/{first}"),
+        "",
+        b"",
+    );
+    assert_eq!(deleted.status, 200, "{}", deleted.body);
+    assert_eq!(deleted.body["deleted"], true, "{}", deleted.body);
+    let gone = request(&address, "GET", &format!("/api/v1/runs/{first}"), "", b"");
+    assert_eq!(gone.status, 404, "{}", gone.body);
+    let kept = request(&address, "GET", &format!("/api/v1/runs/{second}"), "", b"");
+    assert_eq!(kept.status, 200, "{}", kept.body);
+
+    let cleared = request(&address, "DELETE", "/api/v1/flows/digest/runs", "", b"");
+    assert_eq!(cleared.status, 200, "{}", cleared.body);
+    assert!(
+        cleared.body["removed"].as_u64().unwrap_or(0) >= 1,
+        "{}",
+        cleared.body
+    );
+    let gone = request(&address, "GET", &format!("/api/v1/runs/{second}"), "", b"");
+    assert_eq!(gone.status, 404, "{}", gone.body);
+
+    let missing = request(&address, "DELETE", "/api/v1/runs/r-nope", "", b"");
+    assert_eq!(missing.status, 404, "{}", missing.body);
+}
+
+/// Queue one manual run and wait for its terminal record. The caller gets the
+/// id so a delete test can target one of several runs.
+fn trigger_and_finish(sandbox: &Sandbox, address: &str, flow: &str) -> String {
+    let queued = request(
+        address,
+        "POST",
+        &format!("/api/v1/flows/{flow}/trigger"),
+        "application/json",
+        br#"{"input":{"city":"shanghai"}}"#,
+    );
+    assert_eq!(queued.status, 200, "{}", queued.body);
+    let run = queued.body["run_id"].as_str().expect("run id").to_string();
+    let detail_url = format!("/api/v1/runs/{run}");
+    wait_until_within(
+        sandbox,
+        &format!("run {run} never finished"),
+        Duration::from_secs(20),
+        || {
+            let response = request(address, "GET", &detail_url, "", b"");
+            !matches!(response.body["state"].as_str(), Some("queued" | "running"))
+        },
+        || {
+            let response = request(address, "GET", &detail_url, "", b"");
+            format!("last record: {}", response.body)
+        },
+    );
+    run
+}
+
 #[test]
 fn unknown_flows_runs_and_bad_input_are_refused() {
     let mut sandbox = Sandbox::new();
