@@ -49,9 +49,9 @@ const FLOW_FIELDS: [&str; 8] = [
     "on_complete",
     "on_error",
 ];
-const STEP_FIELDS: [&str; 12] = [
+const STEP_FIELDS: [&str; 13] = [
     "id", "needs", "target", "input", "output", "join", "when", "loop", "timeout", "retry",
-    "stream", "on_error",
+    "stream", "on_error", "gate",
 ];
 
 /// One flow the resolver removed from the registry.
@@ -196,6 +196,7 @@ fn bound(value: Option<&Value>, field: &str, max: u32) -> Result<Option<u32>, Er
 
 struct RawStep {
     id: String,
+    gate: bool,
     needs: Vec<String>,
     target: Target,
     input: Value,
@@ -338,6 +339,12 @@ fn parse_raw_step(value: &Value) -> Result<RawStep, Error> {
         None | Some(Value::Null) => None,
         Some(value) => Some(parse_step_retry(value, &id)?),
     };
+    let gate = match object.get("gate") {
+        None | Some(Value::Null) => false,
+        Some(value) => value
+            .as_bool()
+            .ok_or_else(|| Error::schema(format!("step \"{id}\": gate must be a boolean")))?,
+    };
     let on_error = match object.get("on_error") {
         None | Some(Value::Null) => OnError::Fail,
         Some(value) => match value.as_str() {
@@ -352,6 +359,7 @@ fn parse_raw_step(value: &Value) -> Result<RawStep, Error> {
     };
     Ok(RawStep {
         id,
+        gate,
         needs,
         target,
         input,
@@ -751,6 +759,7 @@ fn parse_step(
 
     Ok(Step {
         id: raw.id,
+        gate: raw.gate,
         needs: raw.needs,
         target: raw.target,
         input,

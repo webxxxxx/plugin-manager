@@ -39,6 +39,8 @@ struct StepRun {
     item_attempts: u32,
     /// When the step first became ready to run (#585): the queue clock base.
     ready_ms: Option<u64>,
+    /// A gated step was approved once; it will not pause again（#591）.
+    gate_approved: bool,
     facts: Option<TargetFacts>,
     token: Option<CancelToken>,
     deadline_ms: Option<u64>,
@@ -128,6 +130,8 @@ pub(crate) struct ActiveRun {
     event_bytes: usize,
     finished: bool,
     cancelled: bool,
+    /// 进入 Paused 的单调时刻，用于批准后把暂停时长从墙钟预算里扣掉（#591）。
+    pub(crate) paused_mono_ms: Option<u64>,
     end_outcome: Option<Result<Reply, Failure>>,
     queued_ms: u64,
     started_ms: Option<u64>,
@@ -196,6 +200,10 @@ impl ActiveRun {
             notification: None,
             resumed_from: None,
             resumed_force: false,
+            gate_step: None,
+            paused_at: None,
+            approved_at: None,
+            approve_note: None,
         };
         let mut map = BTreeMap::new();
         for (index, step) in flow.steps.iter().enumerate() {
@@ -207,6 +215,7 @@ impl ActiveRun {
                     attempts: 0,
                     item_attempts: 0,
                     ready_ms: None,
+                    gate_approved: false,
                     facts: None,
                     token: None,
                     deadline_ms: None,
@@ -254,6 +263,7 @@ impl ActiveRun {
             event_bytes: 0,
             finished: false,
             cancelled: false,
+            paused_mono_ms: None,
             end_outcome: None,
             queued_ms: now_ms,
             started_ms: None,
@@ -400,10 +410,14 @@ impl ActiveRun {
             return RunEnd::Continue;
         }
         self.wake_retries(now.mono_ms);
+        // 闸门暂停后不再调度：这一趟到此为止（#591）。
+        if self.record.state != RunState::Running {
+            return RunEnd::Continue;
+        }
         loop {
             let mut changed = false;
             for id in self.order.clone() {
-                if self.finished {
+                if self.finished || self.record.state != RunState::Running {
                     break;
                 }
                 let (step_state, ready, retry_at, facts, looped) = {
@@ -485,9 +499,8 @@ impl ActiveRun {
         })
     }
 
-    /// Returns whether this pass made progress; a step blocked by a target
-    /// slot stays Pending and reports `false` so `advance` stops spinning
-    /// (#585).
+    /// 返回这一趟是否有进展；被 target 名额挡住的步骤留在 Pending 并返回
+    /// `false`，让 `advance` 停止空转（#585）。
     fn schedule(
         &mut self,
         id: &str,
@@ -539,6 +552,12 @@ impl ActiveRun {
         };
         if let Some(step) = self.steps.get_mut(id) {
             step.facts = Some(facts);
+        }
+        // 人工闸门（#591）：派发这一步之前暂停整条 run，批准后只放过一次。
+        let approved = self.steps.get(id).is_some_and(|state| state.gate_approved);
+        if step.gate && !approved {
+            self.pause(id, now, clock, env);
+            return true;
         }
         if step.loop_.is_some() {
             self.schedule_loop(id, &step, facts, now, clock, env, calls);
@@ -708,6 +727,42 @@ impl ActiveRun {
         self.settle_failed(id, failure, now_ms, clock, env);
     }
 
+    /// 在派发 `id` 之前把整条 run 停进 `Paused`（#591）。
+    pub(crate) fn pause(&mut self, id: &str, now: Now, clock: &Clock, env: &mut RunEnv) {
+        self.record.state = RunState::Paused;
+        self.record.gate_step = Some(id.to_string());
+        self.record.paused_at = Some(iso8601(clock.epoch_ms()));
+        self.paused_mono_ms = Some(now.mono_ms);
+        save(&self.record, env);
+    }
+
+    /// 批准当前闸门：回到 Running，并把暂停时长从墙钟预算里扣掉（#591）。
+    pub(crate) fn approve(
+        &mut self,
+        note: Option<String>,
+        now: Now,
+        clock: &Clock,
+        env: &mut RunEnv,
+    ) -> bool {
+        if self.record.state != RunState::Paused {
+            return false;
+        }
+        if let (Some(start), Some(paused)) = (self.start_mono_ms, self.paused_mono_ms) {
+            self.start_mono_ms = Some(start + now.mono_ms.saturating_sub(paused));
+        }
+        if let Some(gate) = self.record.gate_step.clone() {
+            if let Some(step) = self.steps.get_mut(&gate) {
+                step.gate_approved = true;
+            }
+        }
+        self.record.state = RunState::Running;
+        self.record.approved_at = Some(iso8601(clock.epoch_ms()));
+        self.record.approve_note = note;
+        self.record.paused_at = None;
+        save(&self.record, env);
+        true
+    }
+
     fn all_settled(&self) -> bool {
         self.steps.values().all(|step| step.state.is_settled())
     }
@@ -814,8 +869,8 @@ fn save(record: &RunRecord, env: &mut RunEnv) {
 
 /// Backoff for a retryable failure, clamped to the five-second cap. One
 /// mapping for step retries and completion notifications (#486 §3).
-/// The class's suggested backoff, uncapped: the step's hard cap
-/// (`flow_retry_backoff_max_ms`) is applied by [`retry_backoff`] (#584).
+/// 类别建议的退避值，不在这里夹帽：步骤的硬帽（`flow_retry_backoff_max_ms`）
+/// 由 [`retry_backoff`] 统一施加（#584）。
 pub(super) fn class_backoff(failure: &Failure) -> u64 {
     match failure.retry {
         Retry::After(delay) => delay.as_millis() as u64,
@@ -823,7 +878,7 @@ pub(super) fn class_backoff(failure: &Failure) -> u64 {
     }
 }
 
-/// The notification retry keeps its own 5s ceiling.
+/// 通知重试沿用自己的 5s 上限；步骤重试走 [`retry_backoff`]（#584）。
 pub(super) fn backoff_ms(failure: &Failure) -> u64 {
     class_backoff(failure).min(MAX_BACKOFF_MS)
 }

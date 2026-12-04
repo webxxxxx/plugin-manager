@@ -226,6 +226,9 @@ pub fn generated(settings: &Settings) -> String {
          # flow_max_run_secs = 0\n\
          # flow_retry_attempts = 3\n\
          # flow_retry_backoff_max_ms = 5000\n\
+         # 每 target 服务计的进程级在途名额（逗号分隔的 <service>:<count>；\n\
+         # 不写 = 不限）：超限的 step 留在 Pending，不占并行槽、不失败。\n\
+         # flow_target_concurrency = \n\
          # Derived, read-only layout:\n\
          #   services.d = {services}\n\
          #   trust.d    = {trust}\n\

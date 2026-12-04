@@ -94,7 +94,8 @@ impl ActiveRun {
         let step_parallel = loop_def.parallel.max(1) as usize;
         let run_limit = self.parallel_limit();
         loop {
-            if self.in_flight >= run_limit {
+            // 预算耗尽/被取消时 dispatch 会让 run 结束：别再填 item（#587 修复）。
+            if self.finished || self.in_flight >= run_limit {
                 break;
             }
             let Some((index, item)) = self.next_loop_item(id, now.mono_ms, step_parallel, env)
@@ -291,6 +292,7 @@ impl ActiveRun {
                     state.failures.push(LoopFailure {
                         index: index as u32,
                         class,
+                        detail: failure.detail.clone(),
                     });
                 }
             }

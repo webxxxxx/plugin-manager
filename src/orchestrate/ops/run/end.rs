@@ -134,6 +134,10 @@ impl ActiveRun {
                     step.id != *entry_id
                         && self.steps.get(&step.id).is_some_and(|state| {
                             matches!(state.state, StepState::Failed | StepState::Skipped)
+                                || state
+                                    .loop_state
+                                    .as_ref()
+                                    .is_some_and(|loop_state| loop_state.failed > 0)
                         })
                 });
                 match entry_state {

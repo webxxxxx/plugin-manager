@@ -132,6 +132,10 @@ mod tests {
             notification: None,
             resumed_from: None,
             resumed_force: false,
+            gate_step: None,
+            paused_at: None,
+            approved_at: None,
+            approve_note: None,
         }
     }
 

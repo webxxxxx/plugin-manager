@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 pub enum RunState {
     Queued,
     Running,
+    /// 人工闸门前停住：不占运行名额、墙钟暂停，等 `flow.approve`（#591）。
+    Paused,
     Succeeded,
     Failed,
     Cancelled,
@@ -18,6 +20,7 @@ impl RunState {
         match self {
             RunState::Queued => "queued",
             RunState::Running => "running",
+            RunState::Paused => "paused",
             RunState::Succeeded => "succeeded",
             RunState::Failed => "failed",
             RunState::Cancelled => "cancelled",
@@ -163,6 +166,9 @@ fn default_parallel() -> u32 {
 pub struct LoopFailure {
     pub index: u32,
     pub class: String,
+    /// 失败的可读原因；旧记录没有该字段时为空（#587）。
+    #[serde(default)]
+    pub detail: String,
 }
 
 /// One event recorded while a step's call was in flight (#523).
@@ -266,6 +272,15 @@ pub struct RunRecord {
     /// The resume was forced past the effect gate.
     #[serde(default)]
     pub resumed_force: bool,
+    /// 人工闸门：暂停于哪一步、什么时候批准、批准备注（#591）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gate_step: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paused_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approve_note: Option<String>,
 }
 
 impl RunRecord {

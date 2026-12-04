@@ -31,9 +31,9 @@ pub struct Loop {
     pub max_failures: u32,
 }
 
-/// A step's failure policy (#587): `fail` (default) ends the run's success
-/// unless the step is downstream of a tolerant join; `continue` still records
-/// the step as Failed but never fails the run because of it.
+/// 步骤的失败策略（#587）：`fail`（默认）让失败的步骤把整条 run 判为 failed；
+/// `continue` 仍把步骤记为 Failed、输出仍缺席、下游 join 仍按 Failed 判，
+/// 但这条失败不再让 run 失败（`partial` 为 true）。入口步骤不允许 `continue`。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum OnError {
     #[default]
@@ -105,6 +105,8 @@ pub struct Step {
     pub retry: Option<RetryPolicy>,
     /// Failure policy (#587); the entry step may not use `continue`.
     pub on_error: OnError,
+    /// 人工闸门（#591）：派发这一步之前整条 run 暂停，等 `flow.approve`。
+    pub gate: bool,
 }
 
 /// `steps[].retry` (#584): `attempts` 1..=10, `backoff_ms` 0..=30000.

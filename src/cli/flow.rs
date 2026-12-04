@@ -68,6 +68,10 @@ mod orchestrated {
             id: String,
             force: bool,
         },
+        Approve {
+            run: String,
+            note: Option<String>,
+        },
         Resume {
             run: String,
             from: Option<String>,
@@ -107,6 +111,7 @@ mod orchestrated {
             Command::Logs { lines, level } => logs(&config, lines, level),
             Command::Upsert { path } => upsert(&config, &path),
             Command::Delete { id, force } => delete(&config, &id, force),
+            Command::Approve { run, note } => approve(&config, &run, note),
             Command::Resume { run, from, force } => {
                 checkpoint::resume(&config, &run, from.as_deref(), force)
             }
@@ -117,6 +122,30 @@ mod orchestrated {
                 all,
             } => checkpoint::clean_checkpoints(&config, flow.as_deref(), older_than_days, all),
         }
+    }
+
+    /// `flow approve <run> [--note <text>]`（#591）。
+    fn parse_approve(args: &[String]) -> Result<Command, ()> {
+        let mut run = None;
+        let mut note = None;
+        let mut index = 0;
+        while index < args.len() {
+            let arg = &args[index];
+            if arg == "--note" {
+                note = Some(non_empty(next_value(args, &mut index)?)?);
+            } else if let Some(value) = arg.strip_prefix("--note=") {
+                note = Some(non_empty(value)?);
+            } else if arg.starts_with('-') || run.is_some() {
+                return Err(());
+            } else {
+                run = Some(arg.clone());
+            }
+            index += 1;
+        }
+        Ok(Command::Approve {
+            run: run.ok_or(())?,
+            note,
+        })
     }
 
     fn parse(args: &[String]) -> Result<Command, ()> {
@@ -131,6 +160,7 @@ mod orchestrated {
             Some("logs") => parse_logs(&args[1..]),
             Some("upsert") => one_file(&args[1..]).map(|path| Command::Upsert { path }),
             Some("delete") => parse_delete(&args[1..]),
+            Some("approve") => parse_approve(&args[1..]),
             Some("resume") => checkpoint::parse_resume(&args[1..]),
             Some("checkpoints") => checkpoint::parse_checkpoints(&args[1..]),
             Some("checkpoint") => checkpoint::parse_checkpoint(&args[1..]),
@@ -300,7 +330,7 @@ mod orchestrated {
         eprintln!("usage: flow <command>");
         eprintln!("       flow list");
         eprintln!(
-            "       flow runs [--flow <id>] [--state queued|running|succeeded|failed|cancelled] [--limit N]"
+            "       flow runs [--flow <id>] [--state queued|running|paused|succeeded|failed|cancelled] [--limit N]"
         );
         eprintln!("       flow show <run>");
         eprintln!("       flow trigger <flow> [--input <json>]");
@@ -310,9 +340,23 @@ mod orchestrated {
         eprintln!("       flow logs [--lines N] [--level L]");
         eprintln!("       flow upsert <file|->");
         eprintln!("       flow delete <id> [--force]");
+        eprintln!("       flow approve <run> [--note <text>]");
         eprintln!("       flow resume <run> [--from <step>] [--force]");
         eprintln!("       flow checkpoints [--flow <id>]");
         eprintln!("       flow checkpoint clean [--flow <id>] [--older-than N] [--all]");
+    }
+
+    fn approve(config: &Config, run: &str, note: Option<String>) -> i32 {
+        let mut params = json!({ "id": run });
+        if let Some(note) = note {
+            params["note"] = json!(note);
+        }
+        let result = match request(config, "flow.approve", params) {
+            Ok(result) => result,
+            Err(code) => return code,
+        };
+        println!("{} {}", text(&result, "run"), text(&result, "state"));
+        EXIT_OK
     }
 
     fn request(config: &Config, method: &str, params: Value) -> Result<Value, i32> {
@@ -724,6 +768,13 @@ mod orchestrated {
                 }
             );
             assert_eq!(
+                parse(&args(&["approve", "r-1", "--note", "looks good"])).expect("approve"),
+                Command::Approve {
+                    run: "r-1".into(),
+                    note: Some("looks good".into())
+                }
+            );
+            assert_eq!(
                 parse(&args(&["resume", "r-1", "--from", "second", "--force"])).expect("resume"),
                 Command::Resume {
                     run: "r-1".into(),
@@ -806,6 +857,7 @@ mod orchestrated {
                 vec!["delete"],
                 vec!["delete", "d", "--nope"],
                 vec!["validate", "a", "b"],
+                vec!["approve"],
                 vec!["resume"],
                 vec!["checkpoint"],
                 vec!["checkpoint", "clean"],

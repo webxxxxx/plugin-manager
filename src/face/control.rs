@@ -155,6 +155,12 @@ pub enum Command {
         id: String,
         force: bool,
     },
+    /// Approve a paused run's human gate (#591).
+    #[cfg(feature = "flow")]
+    FlowApprove {
+        run: String,
+        note: Option<String>,
+    },
     /// Continue a finished run from its checkpoint (#518).
     #[cfg(feature = "flow")]
     FlowResume {

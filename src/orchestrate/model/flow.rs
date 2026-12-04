@@ -122,7 +122,7 @@ impl Flow {
                 .on_error
                 .as_ref()
                 .map(|notify| (notify, NotificationKind::Error)),
-            RunState::Queued | RunState::Running => None,
+            RunState::Queued | RunState::Running | RunState::Paused => None,
         }
     }
 }

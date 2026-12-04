@@ -39,6 +39,7 @@ pub(crate) const ENV_KEYS: &[&str] = &[
     "flow_retry_attempts",
     "flow_retry_backoff_max_ms",
     "flow_target_concurrency",
+    "flow_pause_timeout_secs",
     "file_roots",
     "script_allow",
     // Removed from behavior (ADR-0005 amendment); kept so an existing
