@@ -39,15 +39,18 @@ pub(crate) fn dispatch(
             "url capability is not configured: set flow_url_allow",
         ));
     }
-    if capability == "sse" || capability == "ws" {
-        return match capability {
-            "sse" => super::builtin_stream::sse::dispatch(
+    match capability {
+        "sse" => {
+            return super::builtin_stream::sse::dispatch(
                 allow, arguments, timeout, cancel, limits, events,
-            ),
-            _ => super::builtin_stream::ws::dispatch(
+            )
+        }
+        "ws" => {
+            return super::builtin_stream::ws::dispatch(
                 allow, arguments, timeout, cancel, limits, events,
-            ),
-        };
+            )
+        }
+        _ => {}
     }
     let mut url = super::builtin_stream::http::target(
         allow,
@@ -98,7 +101,11 @@ pub(crate) fn dispatch(
                 "url request was cancelled",
             ));
         }
-        check(&url, allow)?;
+        super::builtin_stream::http::check_url(
+            &url,
+            allow,
+            super::builtin_stream::http::Scheme::Https,
+        )?;
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             return Err(Failure::new(
@@ -139,10 +146,6 @@ fn result(url: &Url, status: u16, bytes: &[u8], truncated: bool) -> Value {
         "bytes": bytes.len(),
         "truncated": truncated,
     })
-}
-
-fn check(url: &Url, allow: &[String]) -> Result<(), Failure> {
-    super::builtin_stream::http::check_url(url, allow, super::builtin_stream::http::Scheme::Https)
 }
 
 fn execute(
@@ -237,6 +240,7 @@ fn unavailable(detail: impl Into<String>) -> Failure {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::supervise::ops::builtin_stream::http;
     use std::io::{Read, Write};
     use std::net::TcpListener;
     use std::thread::JoinHandle;
@@ -315,10 +319,22 @@ ok",
     #[test]
     fn https_and_the_allowlist_are_checked_without_network() {
         let url = Url::parse("https://api.example.com/x").expect("url");
-        assert!(check(&url, &["api.example.com".to_string()]).is_ok());
-        assert!(check(&url, &["other.example.com".to_string()]).is_err());
-        let http = Url::parse("http://api.example.com").expect("url");
-        assert!(check(&http, &["api.example.com".to_string()]).is_err());
+        assert!(
+            http::check_url(&url, &["api.example.com".to_string()], http::Scheme::Https).is_ok()
+        );
+        assert!(http::check_url(
+            &url,
+            &["other.example.com".to_string()],
+            http::Scheme::Https
+        )
+        .is_err());
+        let plain = Url::parse("http://api.example.com").expect("url");
+        assert!(http::check_url(
+            &plain,
+            &["api.example.com".to_string()],
+            http::Scheme::Https
+        )
+        .is_err());
     }
 
     #[test]

@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 use crate::kernel::contract::{CancelToken, Event, EventKind, EventSink, Limits};
 use crate::kernel::failure::Failure;
 
-use super::http::{self, Conn, Deadline, NetError, Scheme};
+use super::http::{self, failure, Conn, Deadline, NetError, Scheme};
 
 const DEFAULT_MAX_MESSAGES: usize = 256;
 const MAX_MESSAGES: usize = 65_536;
@@ -76,8 +76,7 @@ pub(crate) fn dispatch(
     } else {
         None
     };
-    let mut messages = 0usize;
-    let mut bytes = 0usize;
+    let mut tally = Tally::default();
     let mut fragments: Option<Vec<u8>> = None;
     reset_idle(&mut conn, idle);
     loop {
@@ -85,7 +84,11 @@ pub(crate) fn dispatch(
             Ok(frame) => frame,
             Err(NetError::Idle) => {
                 close(&mut conn, 1000, "idle", cancel);
-                return Ok(summary(messages, bytes, sent, "idle", None));
+                return Ok(summary(tally.messages, tally.bytes, sent, "idle", None));
+            }
+            Err(NetError::TooLarge) => {
+                close(&mut conn, 1009, "limit", cancel);
+                return Ok(summary(tally.messages, tally.bytes, sent, "limit", None));
             }
             Err(error) => return Err(error.into_failure()),
         };
@@ -94,11 +97,11 @@ pub(crate) fn dispatch(
             OP_PING => write_frame(&mut conn, OP_PONG, &frame.payload, true, cancel)?,
             OP_PONG => {}
             OP_CLOSE => {
+                let code = close_code(&frame.payload)?;
                 if !frame.payload.is_empty() {
                     let _ = write_frame(&mut conn, OP_CLOSE, &frame.payload, true, cancel);
                 }
-                let code = close_code(&frame.payload)?;
-                return Ok(summary(messages, bytes, sent, "peer", code));
+                return Ok(summary(tally.messages, tally.bytes, sent, "peer", code));
             }
             OP_TEXT | OP_BINARY => {
                 if frame.opcode == OP_BINARY {
@@ -113,16 +116,9 @@ pub(crate) fn dispatch(
                     .into_failure());
                 }
                 if frame.fin {
-                    if deliver(
-                        &frame.payload,
-                        events,
-                        max_messages,
-                        max_bytes,
-                        &mut messages,
-                        &mut bytes,
-                    )? {
+                    if deliver(&frame.payload, events, max_messages, max_bytes, &mut tally)? {
                         close(&mut conn, 1000, "limit", cancel);
-                        return Ok(summary(messages, bytes, sent, "limit", None));
+                        return Ok(summary(tally.messages, tally.bytes, sent, "limit", None));
                     }
                 } else {
                     fragments = Some(frame.payload);
@@ -142,16 +138,9 @@ pub(crate) fn dispatch(
                 }
                 buffer.extend_from_slice(&frame.payload);
                 if frame.fin {
-                    if deliver(
-                        &buffer,
-                        events,
-                        max_messages,
-                        max_bytes,
-                        &mut messages,
-                        &mut bytes,
-                    )? {
+                    if deliver(&buffer, events, max_messages, max_bytes, &mut tally)? {
                         close(&mut conn, 1000, "limit", cancel);
-                        return Ok(summary(messages, bytes, sent, "limit", None));
+                        return Ok(summary(tally.messages, tally.bytes, sent, "limit", None));
                     }
                 } else {
                     fragments = Some(buffer);
@@ -168,6 +157,13 @@ pub(crate) fn dispatch(
     }
 }
 
+/// The two per-session counters travel together.
+#[derive(Default)]
+struct Tally {
+    messages: usize,
+    bytes: usize,
+}
+
 /// Deliver one complete text message. Returns the limit summary kind when the
 /// cap stops the session before this message is emitted.
 fn deliver(
@@ -175,12 +171,11 @@ fn deliver(
     events: Option<&EventSink>,
     max_messages: usize,
     max_bytes: usize,
-    messages: &mut usize,
-    bytes: &mut usize,
+    tally: &mut Tally,
 ) -> Result<bool, Failure> {
     let text = std::str::from_utf8(payload)
         .map_err(|_| failure("url.ws received a text frame that is not UTF-8"))?;
-    if *messages >= max_messages || bytes.saturating_add(text.len()) > max_bytes {
+    if tally.messages >= max_messages || tally.bytes.saturating_add(text.len()) > max_bytes {
         return Ok(true);
     }
     if let Some(sink) = events {
@@ -189,9 +184,9 @@ fn deliver(
             data: json!({ "text": text }),
         });
     }
-    *messages += 1;
-    *bytes = bytes.saturating_add(text.len());
-    Ok(*messages >= max_messages)
+    tally.messages += 1;
+    tally.bytes = tally.bytes.saturating_add(text.len());
+    Ok(tally.messages >= max_messages)
 }
 
 fn reset_idle(conn: &mut Conn, idle: Option<Duration>) {
@@ -336,10 +331,8 @@ fn read_frame(conn: &mut Conn, cancel: &CancelToken, max_bytes: usize) -> Result
             ));
         }
     }
-    if length > max_bytes as u64 {
-        return Err(NetError::Protocol(
-            "websocket frame is larger than max_bytes".into(),
-        ));
+    if opcode < 8 && length > max_bytes as u64 {
+        return Err(NetError::TooLarge);
     }
     let mut payload = vec![0u8; length as usize];
     conn.read_exact(&mut payload, cancel)?;
@@ -386,23 +379,28 @@ fn close(conn: &mut Conn, code: u16, reason: &str, cancel: &CancelToken) {
     let _ = write_frame(conn, OP_CLOSE, &payload, true, cancel);
 }
 
+fn valid_close_code(code: u16) -> bool {
+    ((1000..=1014).contains(&code) && !(1004..=1006).contains(&code))
+        || (3000..=4999).contains(&code)
+}
+
 fn close_code(payload: &[u8]) -> Result<Option<u16>, Failure> {
     match payload.len() {
         0 => Ok(None),
         1 => Err(failure("websocket close frame has a one-byte payload")),
         _ => {
             let code = u16::from_be_bytes([payload[0], payload[1]]);
+            if !valid_close_code(code) {
+                return Err(failure(
+                    "websocket close frame carries a reserved status code",
+                ));
+            }
             if std::str::from_utf8(&payload[2..]).is_err() {
                 return Err(failure("websocket close reason is not UTF-8"));
             }
             Ok(Some(code))
         }
     }
-}
-
-fn failure(detail: impl Into<String>) -> Failure {
-    use crate::kernel::failure::{Class, Retry};
-    Failure::new(Class::ImplementationError, Retry::Never, detail.into())
 }
 
 #[cfg(test)]

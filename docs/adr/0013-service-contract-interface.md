@@ -45,7 +45,9 @@
 `url.sse` / `url.ws` 是 `stream: true` 的首批真实生产者。能力在调用期间通过
 `events` 投递 `EventKind::Data`（SSE 每个事件、WS 每个文本消息），`done` 仍只给一个
 有界摘要（事件数/字节数、结束原因；SSE 另带 `last_event_id`，WS 另带 `close_code`）。
-SSE 的重连是显式的 `reconnect` 次数并用 `Last-Event-ID` 续接；WS 在一次调用内连接、发送
-`send` 列表并接收文本帧。data 事件的形状：SSE 是 `{event, id, data}`，WS 文本是
-`{text}`；重连进度是 `{reconnect, last_event_id}`。二进制帧不伪装成 JSON 事件（仍走
-`$blob`），由调用失败显式报告；两者都不做重定向，也不改变「事件永不把调用判失败」的边界。
+SSE 的重连是显式的 `reconnect` 次数并用 `Last-Event-ID` 续接；WS 是一次调用内的有界会话
+（连接、发送 `send` 列表、接收文本帧），不是拆成 `ws_send` / `ws_recv` 的一元半能力；
+跨调用的会话句柄不在 v1 边界内。data 事件的形状：SSE 是 `{event, id, data}`，WS 文本是
+`{text}`；重连进度是 `{reconnect, last_event_id}`。二进制帧不伪装成 JSON 事件：
+`url.ws` 收到二进制帧直接以调用失败报告（v1 没有 blob 出口，`$blob` 仍是一元值路径）；
+两者都不做重定向，也不改变「事件永不把调用判失败」的边界。

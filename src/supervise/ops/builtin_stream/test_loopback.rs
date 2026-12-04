@@ -5,13 +5,33 @@
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::sync::mpsc;
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 
+use crate::kernel::contract::{Event, EventSink};
+
 const READ_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Capture the call event sink for assertions.
+pub(crate) fn capture() -> (EventSink, mpsc::Receiver<Event>) {
+    let (sender, receiver) = mpsc::channel();
+    let sink: EventSink = Box::new(move |event| {
+        let _ = sender.send(event);
+    });
+    (sink, receiver)
+}
+
+pub(crate) fn drain(receiver: &mpsc::Receiver<Event>) -> Vec<Event> {
+    receiver.try_iter().collect()
+}
+
+pub(crate) fn allow(port: u16) -> Vec<String> {
+    vec![format!("127.0.0.1:{port}")]
+}
 
 #[derive(Debug, Clone)]
 pub(crate) struct Request {

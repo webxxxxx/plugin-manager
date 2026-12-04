@@ -1,29 +1,13 @@
-use std::sync::mpsc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::json;
 
 use super::*;
-use crate::kernel::contract::{CancelToken, Event, EventSink, Limits};
+use crate::kernel::contract::{CancelToken, Limits};
 use crate::kernel::failure::Class;
 use crate::supervise::ops::builtin_stream::test_loopback as server;
-
-fn capture() -> (EventSink, mpsc::Receiver<Event>) {
-    let (sender, receiver) = mpsc::channel();
-    let sink: EventSink = Box::new(move |event| {
-        let _ = sender.send(event);
-    });
-    (sink, receiver)
-}
-
-fn drain(receiver: &mpsc::Receiver<Event>) -> Vec<Event> {
-    receiver.try_iter().collect()
-}
-
-fn allow(port: u16) -> Vec<String> {
-    vec![format!("127.0.0.1:{port}")]
-}
+use crate::supervise::ops::builtin_stream::test_loopback::{allow, capture, drain};
 
 #[test]
 fn chunked_events_keep_their_name_id_and_multiline_data() {
@@ -409,7 +393,7 @@ fn a_wrong_content_type_is_a_failure() {
 }
 
 #[test]
-fn invalid_utf8_is_a_failure() {
+fn invalid_utf8_is_replaced_without_ending_the_stream() {
     let server = server::serve(1, |_index, socket, _request| {
         server::write_head(
             socket,
@@ -423,7 +407,38 @@ fn invalid_utf8_is_a_failure() {
         server::end_chunks(socket);
     });
     let port = server.port;
-    let error = dispatch(
+    let (sink, receiver) = capture();
+    let value = dispatch(
+        &allow(port),
+        &json!({"url": format!("http://127.0.0.1:{port}/")}),
+        Duration::from_secs(5),
+        &CancelToken::default(),
+        &Limits::default(),
+        Some(&sink),
+    )
+    .expect("lossy utf8");
+    server.join();
+    assert_eq!(value["events"], 1);
+    assert_eq!(drain(&receiver)[0].data["data"], "\u{FFFD}");
+}
+
+#[test]
+fn cr_only_line_endings_are_accepted() {
+    let body = b"data: one\r\r";
+    let length = body.len().to_string();
+    let server = server::serve(1, move |_index, socket, _request| {
+        server::write_head(
+            socket,
+            "200 OK",
+            &[
+                ("Content-Type", "text/event-stream"),
+                ("Content-Length", length.as_str()),
+            ],
+        );
+        std::io::Write::write_all(socket, body).expect("body");
+    });
+    let port = server.port;
+    let value = dispatch(
         &allow(port),
         &json!({"url": format!("http://127.0.0.1:{port}/")}),
         Duration::from_secs(5),
@@ -431,9 +446,86 @@ fn invalid_utf8_is_a_failure() {
         &Limits::default(),
         None,
     )
-    .expect_err("utf8");
+    .expect("cr only");
     server.join();
-    assert_eq!(error.class, Class::ImplementationError);
+    assert_eq!(value["events"], 1);
+    assert_eq!(value["closed"], "eof");
+}
+
+#[test]
+fn a_leading_bom_split_across_chunks_is_ignored() {
+    let server = server::serve(1, |_index, socket, _request| {
+        server::write_head(
+            socket,
+            "200 OK",
+            &[
+                ("Content-Type", "text/event-stream"),
+                ("Transfer-Encoding", "chunked"),
+            ],
+        );
+        for piece in [&b"\xef"[..], b"\xbb", b"\xbfdata: hi\n\n"] {
+            server::write_chunk(socket, piece);
+        }
+        server::end_chunks(socket);
+    });
+    let port = server.port;
+    let (sink, receiver) = capture();
+    let value = dispatch(
+        &allow(port),
+        &json!({"url": format!("http://127.0.0.1:{port}/")}),
+        Duration::from_secs(5),
+        &CancelToken::default(),
+        &Limits::default(),
+        Some(&sink),
+    )
+    .expect("bom");
+    server.join();
+    assert_eq!(value["events"], 1);
+    assert_eq!(drain(&receiver)[0].data["data"], "hi");
+}
+
+#[test]
+fn a_partial_event_does_not_leak_into_the_reconnect() {
+    let server = server::serve(2, |index, socket, _request| {
+        server::write_head(
+            socket,
+            "200 OK",
+            &[
+                ("Content-Type", "text/event-stream"),
+                ("Transfer-Encoding", "chunked"),
+            ],
+        );
+        match index {
+            0 => server::write_chunk(socket, b"id: 1\ndata: first\n"),
+            _ => server::write_chunk(socket, b"id: 2\ndata: second\n\n"),
+        }
+        server::end_chunks(socket);
+    });
+    let port = server.port;
+    let (sink, receiver) = capture();
+    let value = dispatch(
+        &allow(port),
+        &json!({
+            "url": format!("http://127.0.0.1:{port}/"),
+            "reconnect": 1,
+            "retry_ms": 10
+        }),
+        Duration::from_secs(5),
+        &CancelToken::default(),
+        &Limits::default(),
+        Some(&sink),
+    )
+    .expect("reconnect");
+    server.join();
+    assert_eq!(value["events"], 1);
+    assert_eq!(value["last_event_id"], "2");
+    let events = drain(&receiver);
+    let data: Vec<_> = events
+        .iter()
+        .filter(|event| event.kind == crate::kernel::contract::EventKind::Data)
+        .collect();
+    assert_eq!(data.len(), 1);
+    assert_eq!(data[0].data["data"], "second");
 }
 
 #[test]

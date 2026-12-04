@@ -35,6 +35,7 @@ pub(crate) enum NetError {
     Idle,
     Timeout,
     Cancelled,
+    TooLarge,
     Io(String),
     Protocol(String),
 }
@@ -60,6 +61,11 @@ impl NetError {
             NetError::Cancelled => {
                 Failure::new(Class::Cancelled, Retry::Never, "url stream was cancelled")
             }
+            NetError::TooLarge => Failure::new(
+                Class::ImplementationError,
+                Retry::Never,
+                "url stream frame is larger than the configured cap",
+            ),
             NetError::Io(detail) => Failure::new(
                 Class::ImplementationError,
                 Retry::Never,
@@ -81,6 +87,7 @@ impl std::fmt::Display for NetError {
             NetError::Idle => write!(formatter, "stream idle"),
             NetError::Timeout => write!(formatter, "stream timed out"),
             NetError::Cancelled => write!(formatter, "stream cancelled"),
+            NetError::TooLarge => write!(formatter, "stream frame too large"),
             NetError::Io(detail) => write!(formatter, "I/O error: {detail}"),
             NetError::Protocol(detail) => write!(formatter, "protocol error: {detail}"),
         }

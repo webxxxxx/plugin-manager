@@ -5,6 +5,10 @@
 //! result is a bounded summary. Reconnects are opt-in (reconnect), bounded by
 //! the call deadline, and resume with Last-Event-ID. A server 3xx is refused:
 //! stream endpoints have no redirect policy in v1.
+//!
+//! Framing follows WHATWG HTML section 9.2: LF, CRLF and lone CR terminate a
+//! line; a leading UTF-8 BOM is ignored; invalid UTF-8 is replaced with U+FFFD
+//! instead of ending the stream.
 
 use std::time::Duration;
 
@@ -19,6 +23,7 @@ const DEFAULT_MAX_EVENTS: usize = 1024;
 const MAX_EVENTS: usize = 65_536;
 const DEFAULT_RETRY_MS: u64 = 1000;
 const MAX_RETRY_MS: u64 = 30_000;
+const BOM: [u8; 3] = [0xEF, 0xBB, 0xBF];
 
 pub(crate) fn dispatch(
     allow: &[String],
@@ -52,8 +57,8 @@ pub(crate) fn dispatch(
         .transpose()?;
     let initial_id = match arguments.get("last_event_id") {
         Some(Value::String(id)) => {
-            if id.contains('\r') || id.contains('\n') {
-                return Err(failure("last_event_id must not contain CR or LF"));
+            if id.contains('\r') || id.contains('\n') || id.contains('\0') {
+                return Err(failure("last_event_id must not contain CR, LF or NUL"));
             }
             Some(id.clone())
         }
@@ -77,6 +82,7 @@ pub(crate) fn dispatch(
         let mut response = match opened {
             Ok(response) => response,
             Err(error) if attempts < reconnects && recoverable(&error) => {
+                parser.reset_connection();
                 attempts += 1;
                 progress(events, attempts, id.as_deref());
                 deadline.sleep(cancel, delay(retry_argument, retry, attempts))?;
@@ -88,12 +94,39 @@ pub(crate) fn dispatch(
         let mut transport: Option<String> = None;
         loop {
             let read = match response.read_body(&mut buffer, cancel) {
-                Ok(0) => break,
-                Ok(read) => read,
-                Err(NetError::Eof) => break,
-                Err(error @ (NetError::Timeout | NetError::Cancelled | NetError::Idle)) => {
-                    return Err(error.into_failure())
+                Ok(0) => {
+                    if finish(
+                        &mut parser,
+                        max_events,
+                        max_bytes,
+                        &mut emitted,
+                        &mut bytes,
+                        events,
+                    )? {
+                        return Ok(summary(emitted, bytes, attempts, parser.last_id(), "limit"));
+                    }
+                    break;
                 }
+                Ok(read) => read,
+                Err(NetError::Eof) => {
+                    if finish(
+                        &mut parser,
+                        max_events,
+                        max_bytes,
+                        &mut emitted,
+                        &mut bytes,
+                        events,
+                    )? {
+                        return Ok(summary(emitted, bytes, attempts, parser.last_id(), "limit"));
+                    }
+                    break;
+                }
+                Err(
+                    error @ (NetError::Timeout
+                    | NetError::Cancelled
+                    | NetError::Idle
+                    | NetError::TooLarge),
+                ) => return Err(error.into_failure()),
                 Err(NetError::Io(detail)) => {
                     transport = Some(detail);
                     break;
@@ -103,32 +136,18 @@ pub(crate) fn dispatch(
                 }
             };
             let mut parsed = Vec::new();
-            if let Err(error) = parser.push(&buffer[..read], &mut parsed) {
-                return match error {
-                    ParseError::TooLarge => {
-                        Ok(summary(emitted, bytes, attempts, parser.last_id(), "limit"))
-                    }
-                    ParseError::Invalid(detail) => Err(NetError::Protocol(detail).into_failure()),
-                };
+            if let Err(ParseError::TooLarge) = parser.push(&buffer[..read], &mut parsed) {
+                return Ok(summary(emitted, bytes, attempts, parser.last_id(), "limit"));
             }
-            for event in parsed {
-                let event_bytes =
-                    event.data.len() + event.event.len() + event.id.as_deref().map_or(0, str::len);
-                if emitted >= max_events || bytes.saturating_add(event_bytes) > max_bytes {
-                    return Ok(summary(emitted, bytes, attempts, parser.last_id(), "limit"));
-                }
-                emitted += 1;
-                bytes = bytes.saturating_add(event_bytes);
-                if let Some(sink) = events {
-                    sink(Event {
-                        kind: EventKind::Data,
-                        data: json!({
-                            "event": event.event,
-                            "id": event.id,
-                            "data": event.data,
-                        }),
-                    });
-                }
+            if emit(
+                parsed,
+                max_events,
+                max_bytes,
+                &mut emitted,
+                &mut bytes,
+                events,
+            ) {
+                return Ok(summary(emitted, bytes, attempts, parser.last_id(), "limit"));
             }
             if let Some(hint) = parser.retry() {
                 retry = Some(hint);
@@ -140,6 +159,7 @@ pub(crate) fn dispatch(
         }
         if let Some(detail) = transport {
             if attempts < reconnects {
+                parser.reset_connection();
                 attempts += 1;
                 progress(events, attempts, id.as_deref());
                 deadline.sleep(cancel, delay(retry_argument, retry, attempts))?;
@@ -148,6 +168,7 @@ pub(crate) fn dispatch(
             return Err(NetError::Io(detail).into_failure());
         }
         if attempts < reconnects {
+            parser.reset_connection();
             attempts += 1;
             progress(events, attempts, id.as_deref());
             deadline.sleep(cancel, delay(retry_argument, retry, attempts))?;
@@ -155,6 +176,55 @@ pub(crate) fn dispatch(
         }
         return Ok(summary(emitted, bytes, attempts, parser.last_id(), "eof"));
     }
+}
+
+/// Process the events an EOF-terminated parser still holds, then report
+/// whether the call hit its cap.
+fn finish(
+    parser: &mut SseParser,
+    max_events: usize,
+    max_bytes: usize,
+    emitted: &mut usize,
+    bytes: &mut usize,
+    events: Option<&EventSink>,
+) -> Result<bool, Failure> {
+    let mut parsed = Vec::new();
+    if let Err(ParseError::TooLarge) = parser.finish(&mut parsed) {
+        return Ok(true);
+    }
+    Ok(emit(parsed, max_events, max_bytes, emitted, bytes, events))
+}
+
+/// Emit parsed events until the cap; true means the cap stopped the stream
+/// before the next event was delivered.
+fn emit(
+    parsed: Vec<ParsedEvent>,
+    max_events: usize,
+    max_bytes: usize,
+    emitted: &mut usize,
+    bytes: &mut usize,
+    events: Option<&EventSink>,
+) -> bool {
+    for event in parsed {
+        let event_bytes =
+            event.data.len() + event.event.len() + event.id.as_deref().map_or(0, str::len);
+        if *emitted >= max_events || bytes.saturating_add(event_bytes) > max_bytes {
+            return true;
+        }
+        *emitted += 1;
+        *bytes = bytes.saturating_add(event_bytes);
+        if let Some(sink) = events {
+            sink(Event {
+                kind: EventKind::Data,
+                data: json!({
+                    "event": event.event,
+                    "id": event.id,
+                    "data": event.data,
+                }),
+            });
+        }
+    }
+    false
 }
 
 fn open(
@@ -241,11 +311,10 @@ pub(crate) struct ParsedEvent {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ParseError {
     TooLarge,
-    Invalid(String),
 }
 
-/// Incremental SSE parser. It accepts \n and \r\n line ends, keeps an
-/// incomplete line for the next chunk, and dispatches only on a blank line.
+/// Incremental SSE parser. It accepts LF, CRLF and lone CR line ends, ignores
+/// one leading BOM, and replaces invalid UTF-8 with U+FFFD.
 pub(crate) struct SseParser {
     line: Vec<u8>,
     data: String,
@@ -253,6 +322,9 @@ pub(crate) struct SseParser {
     last_id: Option<String>,
     retry: Option<u64>,
     max_event_bytes: usize,
+    pending_cr: bool,
+    bom_len: usize,
+    started: bool,
 }
 
 impl SseParser {
@@ -264,6 +336,9 @@ impl SseParser {
             last_id,
             retry: None,
             max_event_bytes,
+            pending_cr: false,
+            bom_len: 0,
+            started: false,
         }
     }
 
@@ -275,29 +350,90 @@ impl SseParser {
         self.retry
     }
 
+    /// Drop the framing state of a connection that ended; the last event id
+    /// and the server retry hint survive for the next attempt.
+    pub(crate) fn reset_connection(&mut self) {
+        self.line.clear();
+        self.data.clear();
+        self.event.clear();
+        self.pending_cr = false;
+        self.bom_len = 0;
+        self.started = false;
+    }
+
     pub(crate) fn push(
         &mut self,
         bytes: &[u8],
         out: &mut Vec<ParsedEvent>,
     ) -> Result<(), ParseError> {
-        for byte in bytes {
-            if *byte == b'\n' {
-                let line = std::mem::take(&mut self.line);
-                self.line(&line, out)?;
-            } else {
-                self.line.push(*byte);
-                if self.line.len() > self.max_event_bytes.saturating_add(16) {
-                    return Err(ParseError::TooLarge);
+        for &byte in bytes {
+            if !self.started {
+                if byte == BOM[self.bom_len] {
+                    self.bom_len += 1;
+                    if self.bom_len == BOM.len() {
+                        self.started = true;
+                        self.bom_len = 0;
+                    }
+                    continue;
                 }
+                self.started = true;
+                let prefix = BOM[..self.bom_len].to_vec();
+                self.bom_len = 0;
+                for prefix_byte in prefix {
+                    self.byte(prefix_byte, out)?;
+                }
+            }
+            self.byte(byte, out)?;
+        }
+        Ok(())
+    }
+
+    /// Flush a lone CR that ended the stream and any partial BOM prefix.
+    pub(crate) fn finish(&mut self, out: &mut Vec<ParsedEvent>) -> Result<(), ParseError> {
+        if !self.started {
+            self.started = true;
+            let prefix = BOM[..self.bom_len].to_vec();
+            self.bom_len = 0;
+            for prefix_byte in prefix {
+                self.byte(prefix_byte, out)?;
+            }
+        }
+        if self.pending_cr {
+            self.pending_cr = false;
+            self.end_line(out)?;
+        }
+        Ok(())
+    }
+
+    fn byte(&mut self, byte: u8, out: &mut Vec<ParsedEvent>) -> Result<(), ParseError> {
+        if self.pending_cr {
+            self.pending_cr = false;
+            if byte == b'\n' {
+                self.end_line(out)?;
+                return Ok(());
+            }
+            self.end_line(out)?;
+        }
+        if byte == b'\r' {
+            self.pending_cr = true;
+        } else if byte == b'\n' {
+            self.end_line(out)?;
+        } else {
+            self.line.push(byte);
+            if self.line.len() > self.max_event_bytes.saturating_add(16) {
+                return Err(ParseError::TooLarge);
             }
         }
         Ok(())
     }
 
-    fn line(&mut self, bytes: &[u8], out: &mut Vec<ParsedEvent>) -> Result<(), ParseError> {
-        let line = bytes.strip_suffix(b"\r").unwrap_or(bytes);
-        let line = std::str::from_utf8(line)
-            .map_err(|_| ParseError::Invalid("SSE line is not UTF-8".into()))?;
+    fn end_line(&mut self, out: &mut Vec<ParsedEvent>) -> Result<(), ParseError> {
+        let line = std::mem::take(&mut self.line);
+        self.process_line(&line, out)
+    }
+
+    fn process_line(&mut self, bytes: &[u8], out: &mut Vec<ParsedEvent>) -> Result<(), ParseError> {
+        let line = String::from_utf8_lossy(bytes);
         if line.is_empty() {
             if self.data.is_empty() {
                 self.event.clear();
@@ -321,7 +457,7 @@ impl SseParser {
         if line.starts_with(':') {
             return Ok(());
         }
-        let (field, value) = line.split_once(':').unwrap_or((line, ""));
+        let (field, value) = line.split_once(':').unwrap_or((&line, ""));
         let value = value.strip_prefix(' ').unwrap_or(value);
         match field {
             "data" => {

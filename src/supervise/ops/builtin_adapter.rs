@@ -245,6 +245,57 @@ impl Wire for BuiltinWire {
             )));
             return Ok(());
         }
+        // A stream lives far longer than one engine tick. Keep the daemon loop
+        // free (supervision, management drain and flow.cancel all run there) by
+        // letting the stream worker own the blocking read loop; the completion
+        // callback is the seam that already allows an asynchronous carrier.
+        if self.contract.id.as_str() == "url"
+            && matches!(invocation.capability.as_str(), "sse" | "ws")
+        {
+            let hosts = self.url_hosts.clone();
+            let limits = self.contract.limits;
+            let capability = invocation.capability.as_str().to_string();
+            let running = self.running.clone();
+            let done = std::sync::Arc::new(std::sync::Mutex::new(Some(done)));
+            let worker_done = done.clone();
+            let spawned = std::thread::Builder::new()
+                .name(format!("url-stream-{capability}"))
+                .spawn(move || {
+                    let done = worker_done
+                        .lock()
+                        .expect("stream done slot")
+                        .take()
+                        .expect("stream done once");
+                    let value = if !running.load(Ordering::SeqCst) {
+                        Err(Failure::new(
+                            crate::kernel::failure::Class::NotRunning,
+                            crate::kernel::failure::Retry::After(std::time::Duration::from_secs(1)),
+                            "builtin service is stopped",
+                        ))
+                    } else {
+                        builtin_url::dispatch(
+                            &hosts,
+                            &capability,
+                            &invocation.arguments,
+                            invocation.timeout,
+                            &invocation.cancel,
+                            &limits,
+                            events.as_ref(),
+                        )
+                    };
+                    done(value.map(Reply::Value));
+                });
+            if let Err(error) = spawned {
+                if let Some(done) = done.lock().expect("stream done slot").take() {
+                    done(Err(Failure::new(
+                        crate::kernel::failure::Class::ImplementationError,
+                        crate::kernel::failure::Retry::Never,
+                        format!("cannot start the stream worker: {error}"),
+                    )));
+                }
+            }
+            return Ok(());
+        }
         let value = self.value(
             invocation.capability.as_str(),
             &invocation.arguments,

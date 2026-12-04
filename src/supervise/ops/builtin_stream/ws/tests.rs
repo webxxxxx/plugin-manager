@@ -1,29 +1,13 @@
-use std::sync::mpsc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::json;
 
 use super::*;
-use crate::kernel::contract::{CancelToken, Event, EventKind, EventSink, Limits};
+use crate::kernel::contract::{CancelToken, EventKind, Limits};
 use crate::kernel::failure::Class;
 use crate::supervise::ops::builtin_stream::test_loopback as server;
-
-fn capture() -> (EventSink, mpsc::Receiver<Event>) {
-    let (sender, receiver) = mpsc::channel();
-    let sink: EventSink = Box::new(move |event| {
-        let _ = sender.send(event);
-    });
-    (sink, receiver)
-}
-
-fn drain(receiver: &mpsc::Receiver<Event>) -> Vec<Event> {
-    receiver.try_iter().collect()
-}
-
-fn allow(port: u16) -> Vec<String> {
-    vec![format!("127.0.0.1:{port}")]
-}
+use crate::supervise::ops::builtin_stream::test_loopback::{allow, capture, drain};
 
 #[test]
 fn a_text_frame_becomes_a_data_event_and_peer_close_ends_the_session() {
@@ -88,6 +72,27 @@ fn send_messages_are_written_before_receiving() {
     assert_eq!(value["sent"], 2);
     assert_eq!(value["messages"], 1);
     assert_eq!(value["closed"], "peer");
+}
+
+#[test]
+fn max_bytes_stops_before_an_oversized_message() {
+    let server = server::serve(1, |_index, socket, request| {
+        assert!(server::accept_websocket(socket, &request));
+        server::write_frame(socket, 0x1, b"abcdef", true);
+    });
+    let port = server.port;
+    let value = dispatch(
+        &allow(port),
+        &json!({"url": format!("ws://127.0.0.1:{port}/"), "max_bytes": 3}),
+        Duration::from_secs(5),
+        &CancelToken::default(),
+        &Limits::default(),
+        None,
+    )
+    .expect("ws");
+    server.join();
+    assert_eq!(value["messages"], 0);
+    assert_eq!(value["closed"], "limit");
 }
 
 #[test]
@@ -186,6 +191,27 @@ fn a_binary_frame_is_refused() {
         None,
     )
     .expect_err("binary");
+    server.join();
+    assert_eq!(error.class, Class::ImplementationError);
+}
+
+#[test]
+fn a_reserved_close_code_is_refused() {
+    let server = server::serve(1, |_index, socket, request| {
+        assert!(server::accept_websocket(socket, &request));
+        // 1006 is reserved and must not appear on the wire.
+        server::write_frame(socket, 0x8, &[0x03, 0xee], true);
+    });
+    let port = server.port;
+    let error = dispatch(
+        &allow(port),
+        &json!({"url": format!("ws://127.0.0.1:{port}/")}),
+        Duration::from_secs(5),
+        &CancelToken::default(),
+        &Limits::default(),
+        None,
+    )
+    .expect_err("reserved close code");
     server.join();
     assert_eq!(error.class, Class::ImplementationError);
 }
