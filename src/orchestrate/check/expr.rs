@@ -175,6 +175,107 @@ fn operator(name: &str, value: &Value, scope: &Scope, budget: &mut Budget) -> Re
             }
             Ok(Expr::Flatten(Box::new(operand)))
         }
+        "$concat" => {
+            let Some(items) = value.as_array() else {
+                return Err(Error::expr(format!(
+                    "$concat takes an array of at least two strings, got {}",
+                    literal_kind(&Expr::Scalar(value.clone())).unwrap_or("a non-array")
+                )));
+            };
+            if items.len() < 2 {
+                return Err(Error::expr(format!(
+                    "$concat takes at least two operands, got {}",
+                    items.len()
+                )));
+            }
+            let mut operands = Vec::with_capacity(items.len());
+            for item in items {
+                let parsed = parse(item, scope, budget)?;
+                if let Some(kind) = literal_kind(&parsed) {
+                    if kind != "string" {
+                        return Err(Error::expr(format!(
+                            "$concat takes strings, but an operand is a {kind} literal"
+                        )));
+                    }
+                }
+                operands.push(parsed);
+            }
+            Ok(Expr::Concat(operands))
+        }
+        "$join" => {
+            let [array, sep] = pair(name, value)?;
+            let array = parse(array, scope, budget)?;
+            let sep = parse(sep, scope, budget)?;
+            if let Some(kind) = literal_kind(&sep) {
+                if kind != "string" {
+                    return Err(Error::expr(format!(
+                        "$join takes a string separator, but the separator is a {kind} literal"
+                    )));
+                }
+            }
+            if let Expr::Array(items) = &array {
+                if items.len() > MAX_MAP_ITEMS {
+                    return Err(Error::expr(format!(
+                        "$join has {} items; the limit is {MAX_MAP_ITEMS}",
+                        items.len()
+                    )));
+                }
+                for item in items {
+                    if let Some(kind) = literal_kind(item) {
+                        if kind != "string" {
+                            return Err(Error::expr(format!(
+                                "$join takes an array of strings, but an element is a {kind} literal"
+                            )));
+                        }
+                    }
+                }
+            } else if let Some(kind) = literal_kind(&array) {
+                if kind != "array" {
+                    return Err(Error::expr(format!(
+                        "$join takes an array as its first operand, but it is a {kind} literal"
+                    )));
+                }
+            }
+            Ok(Expr::Join {
+                array: Box::new(array),
+                sep: Box::new(sep),
+            })
+        }
+        "$reduce" => {
+            let Some(items) = value.as_array() else {
+                return Err(Error::expr(
+                    "$reduce takes [over, init, each]".to_string(),
+                ));
+            };
+            if items.len() != 3 {
+                return Err(Error::expr(format!(
+                    "$reduce takes exactly three operands [over, init, each], got {}",
+                    items.len()
+                )));
+            }
+            let over = parse(&items[0], scope, budget)?;
+            if let Expr::Array(literal) = &over {
+                if literal.len() > MAX_MAP_ITEMS {
+                    return Err(Error::limit(format!(
+                        "$reduce.over has {} items; the limit is {MAX_MAP_ITEMS}",
+                        literal.len()
+                    )));
+                }
+            }
+            array_operand("$reduce.over", &over)?;
+            let init = parse(&items[1], scope, budget)?;
+            let inner = Scope {
+                item: true,
+                acc: true,
+                ..*scope
+            };
+            let each = parse(&items[2], &inner, budget)?;
+            Ok(Expr::Reduce {
+                over: Box::new(over),
+                init: Box::new(init),
+                each: Box::new(each),
+            })
+        }
         "$if" => {
             let items = array(name, value, 3)?;
             let condition = parse(&items[0], scope, budget)?;
@@ -220,7 +321,7 @@ fn operator(name: &str, value: &Value, scope: &Scope, budget: &mut Budget) -> Re
             })
         }
         other => Err(Error::expr(format!(
-            "unknown operator \"{}\"; v1 operators are $from, $exists, $eq/$ne/$lt/$le/$gt/$ge, $in, $contains, $starts_with, $ends_with, $len, $flatten, $and/$or/$not, $add/$sub/$mul/$div/$mod, $if, $default, $map and $filter",
+            "unknown operator \"{}\"; v1 operators are $from, $exists, $eq/$ne/$lt/$le/$gt/$ge, $in, $contains, $starts_with, $ends_with, $len, $flatten, $concat, $join, $reduce, $and/$or/$not, $add/$sub/$mul/$div/$mod, $if, $default, $map and $filter",
             other
         ))),
     }

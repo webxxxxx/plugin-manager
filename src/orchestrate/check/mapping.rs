@@ -43,7 +43,8 @@ pub(crate) fn check_pointer(pointer: &str, scope: &Scope, lookup: Lookup) -> Res
     };
     match root.as_str() {
         "input" => {
-            if scope.acc || scope.chunk {
+            // 只有 stream.fold 的表达式看不到 /input；`$reduce` 的 each 仍可读。
+            if scope.chunk {
                 return Err(Error::map(format!(
                     "\"{pointer}\": /input is not in scope in a fold expression"
                 )));
