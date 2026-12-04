@@ -42,6 +42,8 @@ impl Engine {
             clock.epoch_ms(),
             self.settings.parallel_steps,
             checkpoint,
+            enqueue.parent,
+            enqueue.cancel,
         );
         if checkpoint {
             self.save_checkpoint_meta(&run, "each", clock);
@@ -95,6 +97,8 @@ impl Engine {
             clock.epoch_ms(),
             self.settings.parallel_steps,
             checkpoint,
+            None,
+            None,
         );
         if checkpoint {
             self.save_checkpoint_meta(&run, "each", clock);

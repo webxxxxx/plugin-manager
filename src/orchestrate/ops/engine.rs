@@ -51,6 +51,10 @@ pub struct Enqueue {
     pub input: Value,
     pub trigger: Trigger,
     pub done: Option<ReplySink>,
+    /// 父 run / 父 step（#589）；顶层 run 为 None。
+    pub parent: Option<crate::kernel::contract::ParentRef>,
+    /// 父 step 的取消 token：父取消/超时会让子 run 走取消路径（#589）。
+    pub cancel: Option<crate::kernel::contract::CancelToken>,
 }
 
 /// The handle the launcher keeps: admission is an atomic so `Wire::call` can

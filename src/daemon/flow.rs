@@ -64,6 +64,7 @@ impl StepCalls for HostCalls<'_> {
         arguments: Value,
         timeout: Duration,
         events: Option<EventSink>,
+        parent: Option<crate::kernel::contract::ParentRef>,
         done: ReplySink,
     ) -> Result<CancelToken, CallError> {
         let mut arguments = arguments;
@@ -81,8 +82,11 @@ impl StepCalls for HostCalls<'_> {
                 format!("target service \"{service}\" is gone"),
             )));
         };
-        let invocation = Invocation::new(capability, arguments, timeout)
+        let mut invocation = Invocation::new(capability, arguments, timeout)
             .with_caller(crate::kernel::contract::Caller::Flow(flow.to_string()));
+        if let Some(parent) = parent {
+            invocation = invocation.with_parent(parent);
+        }
         let token = invocation.cancel.clone();
         // A slot is a plugin: its reply is an MCP tools/call result, not the
         // capability value. Launchers (builtin svc, composite entrance) already

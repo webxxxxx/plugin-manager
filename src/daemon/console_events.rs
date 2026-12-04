@@ -133,6 +133,8 @@ mod tests {
             resumed_from: None,
             resumed_step: None,
             resumed_force: false,
+            parent_run: None,
+            parent_step: None,
             gate_step: None,
             paused_at: None,
             approved_at: None,

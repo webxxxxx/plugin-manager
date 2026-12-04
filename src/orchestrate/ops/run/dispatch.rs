@@ -209,6 +209,10 @@ impl ActiveRun {
                 outcome,
             });
         });
+        let parent = crate::kernel::contract::ParentRef {
+            run: self.record.id.clone(),
+            step: id.to_string(),
+        };
         match calls.invoke(
             &self.record.flow,
             &step.target.service,
@@ -216,6 +220,7 @@ impl ActiveRun {
             input,
             timeout,
             Some(events),
+            Some(parent),
             done,
         ) {
             Ok(token) => {

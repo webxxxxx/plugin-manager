@@ -332,6 +332,14 @@ impl ProgressToken {
     }
 }
 
+/// 子流的父引用：父 run 与父 step（#589）。只用于记录与取消传播，
+/// 不进表达式面。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParentRef {
+    pub run: String,
+    pub step: String,
+}
+
 /// 谁发起了这次调用。
 ///
 /// 流和插件各有自己的数据目录，builtin 用它决定默认根；外部调用（MCP /
@@ -382,6 +390,8 @@ pub struct Invocation {
     /// 号。它只停在宿主内部——插件帧的 `params._meta` 仍然只有 progressToken。
     pub trace: Option<String>,
     pub cancel: CancelToken,
+    /// 父 run / 父 step；只有复合服务调用（子流）会填（#589）。
+    pub parent: Option<ParentRef>,
 }
 
 impl Invocation {
@@ -396,6 +406,7 @@ impl Invocation {
             progress: None,
             trace: None,
             cancel: CancelToken::default(),
+            parent: None,
         }
     }
 
@@ -403,6 +414,12 @@ impl Invocation {
     #[cfg_attr(not(feature = "flow"), allow(dead_code))]
     pub fn with_caller(mut self, caller: Caller) -> Invocation {
         self.caller = Some(caller);
+        self
+    }
+
+    /// 标记这次调用是父 run 的哪一步发起的（#589）。
+    pub fn with_parent(mut self, parent: ParentRef) -> Invocation {
+        self.parent = Some(parent);
         self
     }
 
