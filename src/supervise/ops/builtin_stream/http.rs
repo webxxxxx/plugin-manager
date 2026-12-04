@@ -162,8 +162,35 @@ pub(crate) fn target(arguments: &Value, scheme: Scheme) -> Result<Url, Failure> 
     Ok(url)
 }
 
-/// The per-URL half of the policy: scheme and credentials. The redirect path
-/// calls it again for every hop.
+/// 非流式 HTTP 的目标校验（#546）：`url.get` / `head` / `post` / `put` 同时接受
+/// 明文 `http` 与 `https`。流式能力仍走 [`target`]，非 loopback 只收 `https` / `wss`。
+pub(crate) fn http_target(arguments: &Value) -> Result<Url, Failure> {
+    let raw = arguments
+        .get("url")
+        .and_then(Value::as_str)
+        .ok_or_else(|| failure("url must be a string"))?;
+    let url = Url::parse(raw).map_err(|error| failure(format!("invalid url: {error}")))?;
+    check_http_url(&url)?;
+    Ok(url)
+}
+
+/// 非流式目标的逐跳校验：scheme 只允许 `http` / `https`，仍然拒绝凭据与空 host。
+/// 重定向的每一跳也调用它。
+pub(crate) fn check_http_url(url: &Url) -> Result<(), Failure> {
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(failure("url must be http or https"));
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(failure("url must not carry credentials"));
+    }
+    if url.host_str().is_none() {
+        return Err(failure("url has no host"));
+    }
+    Ok(())
+}
+
+/// 流式目标（`url.sse` / `url.ws`）的逐 URL 校验：scheme 与凭据。非 loopback
+/// 只收 `https` / `wss`，loopback 允许明文。
 pub(crate) fn check_url(url: &Url, scheme: Scheme) -> Result<(), Failure> {
     let (secure, insecure, label) = match scheme {
         Scheme::Https => ("https", "http", "https"),

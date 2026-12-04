@@ -169,7 +169,67 @@ fn a_manual_trigger_queues_a_run_and_the_record_reports_its_steps() {
     assert_eq!(detail["state"], "succeeded", "{detail}");
     assert_eq!(detail["steps"][0]["id"], "ping");
     assert_eq!(detail["steps"][0]["state"], "succeeded", "{detail}");
+    assert!(
+        detail["steps"][0].get("detail").is_none(),
+        "a step that did not fail carries no failure detail: {detail}"
+    );
     assert!(detail["finished_at"].is_string(), "{detail}");
+}
+
+/// 控制台目前只能看到失败步骤的类别；真正能指导修复的是 detail。
+/// 记录里两者都要有，成功步骤不得残留旧 detail。
+#[test]
+fn a_failed_step_reports_its_detail_in_the_run_record() {
+    let mut sandbox = Sandbox::new();
+    let path = sandbox.config.join("services.d").join("broken.json");
+    let flow = json!({
+        "schema": 1,
+        "id": "broken",
+        "version": "1.0.0",
+        "desc": "失败步骤",
+        "flow": {
+            "steps": [{"id": "boom", "target": "file.read", "input": {"path": "missing.txt"}}]
+        }
+    });
+    fs::write(path, serde_json::to_vec(&flow).expect("definition")).expect("write flow definition");
+    sandbox.start_daemon();
+    let address = sandbox.wait_for_http();
+    wait_for_state(&sandbox, &address, "broken", "running");
+
+    let queued = request(
+        &address,
+        "POST",
+        "/api/v1/flows/broken/trigger",
+        "application/json",
+        br#"{}"#,
+    );
+    assert_eq!(queued.status, 200, "{}", queued.body);
+    let run = queued.body["run_id"].as_str().expect("run id").to_string();
+    let detail_url = format!("/api/v1/runs/{run}");
+    wait_until_within(
+        &sandbox,
+        &format!("run {run} never finished"),
+        Duration::from_secs(20),
+        || {
+            let response = request(&address, "GET", &detail_url, "", b"");
+            !matches!(response.body["state"].as_str(), Some("queued" | "running"))
+        },
+        || {
+            let response = request(&address, "GET", &detail_url, "", b"");
+            format!("last record: {}", response.body)
+        },
+    );
+
+    let detail = request(&address, "GET", &detail_url, "", b"").body;
+    assert_eq!(detail["state"], "failed", "{detail}");
+    assert_eq!(detail["steps"][0]["state"], "failed", "{detail}");
+    assert_eq!(detail["steps"][0]["class"], "implementation_error");
+    assert!(
+        detail["steps"][0]["detail"]
+            .as_str()
+            .is_some_and(|text| text.contains("file not found under any root: missing.txt")),
+        "the run record must carry the failure detail: {detail}"
+    );
 }
 
 /// The console's run history: one record can be removed, and clearing a flow

@@ -27,6 +27,22 @@ fn a_pre_523_step_record_loads_with_empty_event_defaults() {
     assert_eq!(record.events_dropped, 0);
 }
 
+#[test]
+fn a_pre_546_step_record_loads_without_a_failure_detail() {
+    let record: StepRecord = serde_json::from_value(json!({
+        "id": "run",
+        "target": "url.get",
+        "state": "failed",
+        "attempts": 1,
+        "class": "implementation_error",
+        "truncated": false,
+        "resumed": false
+    }))
+    .expect("a record written before step detail was added");
+
+    assert_eq!(record.detail, None);
+}
+
 fn record(id: &str, state: RunState, queued_at: &str) -> RunRecord {
     RunRecord {
         schema: 1,
@@ -48,6 +64,7 @@ fn record(id: &str, state: RunState, queued_at: &str) -> RunRecord {
             finished_at: None,
             duration_ms: Some(3),
             class: None,
+            detail: None,
             skip_reason: None,
             output_bytes: Some(20),
             output_preview: Some("{\"ok\":true}".into()),

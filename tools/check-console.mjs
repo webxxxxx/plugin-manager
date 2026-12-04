@@ -2650,6 +2650,25 @@ const CHECKS = [
     },
   },
   {
+    id: "failed-step-shows-its-detail",
+    run(page) {
+      const step = functionBody(page, "stepRow");
+      if (!step.includes("step.detail")) {
+        throw new Error("失败步骤没有显示 detail，排查时只能看到类别");
+      }
+      if (!/flowEl\([^)]*step\.detail/.test(step)) {
+        throw new Error("detail 必须经 flowEl 当文本渲染，不能拼进 HTML");
+      }
+      return "失败步骤在运行详情里显示失败原因";
+    },
+    mutate(page) {
+      return page.replace(
+        "  if (step.detail) main.appendChild(flowEl('div', 'preview bad', step.detail));\n",
+        "",
+      );
+    },
+  },
+  {
     id: "trigger-form-follows-the-schema",
     run(page) {
       const fields = functionBody(page, "triggerFields");

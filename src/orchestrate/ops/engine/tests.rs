@@ -383,6 +383,61 @@ fn a_safe_failure_is_retried_three_times_then_fails() {
 }
 
 #[test]
+fn a_failed_step_keeps_its_failure_detail() {
+    let mut harness = Harness::new(settings());
+    harness.fake = Fake::default().with_target("a.get", Effect::Read, true);
+    harness.submit(
+        "f",
+        json!({"steps": [step("run", "a.get")]}),
+        json!({}),
+        Value::Null,
+    );
+    harness.tick();
+    harness.fake.fail(Failure::new(
+        crate::kernel::failure::Class::ImplementationError,
+        crate::kernel::failure::Retry::Never,
+        "file not found under any root: missing.txt",
+    ));
+    harness.tick();
+    let record = harness.engine.list().into_iter().next().expect("record");
+    assert_eq!(record.state, RunState::Failed);
+    assert_eq!(
+        record.steps[0].detail.as_deref(),
+        Some("file not found under any root: missing.txt"),
+        "the record must carry the failure detail, not only its class"
+    );
+}
+
+#[test]
+fn a_retry_that_succeeds_drops_the_old_failure_detail() {
+    let mut harness = Harness::new(settings());
+    harness.fake = Fake::default().with_target("a.get", Effect::Read, true);
+    harness.submit(
+        "f",
+        json!({"steps": [step("run", "a.get")]}),
+        json!({}),
+        Value::Null,
+    );
+    harness.tick();
+    harness.fake.fail(Failure::new(
+        crate::kernel::failure::Class::Timeout,
+        crate::kernel::failure::Retry::After(Duration::from_millis(10)),
+        "timed out",
+    ));
+    harness.tick();
+    harness.now = Now::at(harness.now.mono_ms + 100, harness.now.epoch_secs);
+    harness.tick();
+    harness.fake.complete(json!({"ok": true}));
+    harness.tick();
+    let record = harness.engine.list().into_iter().next().expect("record");
+    assert_eq!(record.state, RunState::Succeeded);
+    assert_eq!(
+        record.steps[0].detail, None,
+        "a step that succeeded on retry must not keep the earlier failure detail"
+    );
+}
+
+#[test]
 fn cancelling_a_queued_run_replies_cancelled() {
     let mut harness = Harness::new(settings());
     harness.fake = Fake::default().with_target("a.get", Effect::Read, true);
