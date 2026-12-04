@@ -26,7 +26,7 @@
 | 目标 | 需要的配置 | 说明 |
 | --- | --- | --- |
 | `svc.version` / `svc.health` | 无 | 始终可用 |
-| `url.*` | 无 | 不限制主机；https-only（测试里的 loopback http 例外） |
+| `url.*` | 无 | 不限制主机；非 loopback 要求 https/wss，loopback 允许明文 http/ws |
 | `script.run` | 默认：调用方数据目录 + `<data>/temp`；`script_allow` 追加 | 程序必须在允许根之下（或等于某个配置项）；目录条目允许其下所有程序 |
 | `file.*` | 默认：调用方数据目录 + `<data>/temp`；`file_roots` 追加 | 流用 `<data>/flows/<flowId>/data`，外部调用用 `<data>/temp` 加配置项 |
 
@@ -34,6 +34,11 @@
 路径、`sample-stream-two-ways` 的 SSE/WS 地址都是**占位地址**：换成你自己的地址即可，
 url 能力不再有主机白名单。装好后可以用 `flow targets` 核对目标能力是否存在、入参
 schema 是什么。
+
+只想在本地跑通 `sample-stream-two-ways`，可以装 `samples/spk-tests/stream-panel`
+（同时提供 SSE 与 WS），把两个地址换成
+`http://127.0.0.1:8787/plugin-ui/stream-panel/<token>/events` 与 `.../ws`；token 由
+`POST /api/v1/plugins/stream-panel/ui-token` 现签（1 小时有效）。
 
 `sample-script-report` 用 `/bin/sh -c` 演示；默认允许根是调用方数据目录与 `<data>/temp`，
 `/bin` 不在其中，需要在 `script_allow` 里追加 `/bin` 或具体程序。生产环境应指向

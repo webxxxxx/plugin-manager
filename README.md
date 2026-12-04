@@ -660,7 +660,7 @@ cd plugins/wireguard && plugin-tools build   # 构建 + 打包；不带 --key �
 | [webxxxxx/plugins](https://github.com/webxxxxx/plugins) | 插件模板、四语言 SDK、`plugin-tools`、四份样例 |
 | [plugins/plugin-store](https://github.com/webxxxxx/plugins/tree/main/plugins/plugin-store) | 初版插件商店：读发布表、平台过滤、下载后交给宿主安装 |
 | [docs/plugins.md](https://github.com/webxxxxx/plugins/blob/main/docs/plugins.md) | 插件下载列表，CI 生成，只列每平台最新稳定版 |
-| [samples/spk-tests/](samples/spk-tests/README.md) | 五个 WSL 冒烟包：依赖、MCP、WS、SSE |
+| [samples/spk-tests/](samples/spk-tests/README.md) | 六个 WSL 冒烟包：依赖、MCP、WS、SSE、SSE+WS 同包 |
 | [samples/flows/](samples/flows/README.md) | 内置服务的流样例：每个内置服务一条，另加并行汇合、循环、流式与定时流水线 |
 
 ## 测试
@@ -669,7 +669,7 @@ cd plugins/wireguard && plugin-tools build   # 构建 + 打包；不带 --key �
 node tools/check.mjs quick           # 编译门
 node tools/check.mjs lint            # clippy -D warnings
 node tools/check.mjs linux           # WSL 内 cargo test 全量
-python3 tools/spk_smoke.py --binary target/debug/svcd   # 安装真实 .spk 并跑五组检查
+python3 tools/spk_smoke.py --binary target/debug/svcd   # 安装真实 .spk 并跑六组检查
 ```
 
 ## License

@@ -336,3 +336,192 @@ fn the_engine_log_is_served_to_the_console() {
     let bad_level = raw_request(&address, "GET", "/api/v1/flows/logs?level=loud", "", b"");
     assert_eq!(bad_level.status, 400, "{:?}", bad_level.headers);
 }
+
+/// #537: a flow folds the same plugin UI streams a browser uses. The steps
+/// target `/plugin-ui/stream-panel/{token}/events` and `/ws`; the SSE step
+/// replays one published notification, and the WS step records the
+/// notification and the reply to its `tools/call`.
+#[test]
+fn a_flow_folds_the_plugin_ui_sse_and_ws_streams() {
+    let mut sandbox = Sandbox::new();
+    sandbox.allow_insecure_install();
+    let key = SigningKey::from_bytes(&[0x5d; 32]);
+    fs::write(
+        sandbox.trust.join("test.pub"),
+        pem_from_public(&key.verifying_key().to_bytes()),
+    )
+    .expect("trust key");
+    let package = web_event_plugin_bundle(&key, "stream-panel");
+    sandbox.start_daemon();
+    let address = sandbox.wait_for_http();
+    let installed = request(
+        &address,
+        "POST",
+        "/api/v1/plugins",
+        "application/octet-stream",
+        &package,
+    );
+    assert_eq!(installed.status, 200, "{}", installed.body);
+    let started = request(
+        &address,
+        "POST",
+        "/api/v1/services/stream-panel/start",
+        "",
+        b"",
+    );
+    assert_eq!(started.status, 200, "{}", started.body);
+
+    // A browser gets this token from the console; the flow test mints the same
+    // one and embeds the resulting URLs in the definition.
+    let minted = request(
+        &address,
+        "POST",
+        "/api/v1/plugins/stream-panel/ui-token",
+        "",
+        b"",
+    );
+    assert_eq!(minted.status, 200, "{}", minted.body);
+    let token = minted.body["token"].as_str().expect("ui token");
+    let base = format!("http://{address}/plugin-ui/stream-panel/{token}");
+    assert!(minted.body["url"]
+        .as_str()
+        .unwrap_or("")
+        .starts_with("/plugin-ui/"));
+    let definition = json!({
+        "schema": 1,
+        "id": "stream-probe",
+        "version": "1.0.0",
+        "desc": "fold the plugin UI streams",
+        "flow": {
+            "const": {
+                "sse_url": format!("{base}/events"),
+                "ws_url": format!("{}/ws", base.replacen("http://", "ws://", 1))
+            },
+            "steps": [
+                {"id": "emit", "target": "stream-panel.status", "timeout": 10, "input": {}},
+                {
+                    "id": "sse",
+                    "target": "url.sse",
+                    "needs": ["emit"],
+                    "timeout": 10,
+                    "input": {
+                        "url": {"$from": "/const/sse_url"},
+                        "last_event_id": "0",
+                        "max_events": 1,
+                        "timeout_ms": 5000
+                    }
+                },
+                {
+                    "id": "ws",
+                    "target": "url.ws",
+                    "needs": ["emit"],
+                    "timeout": 10,
+                    "input": {
+                        "url": {"$from": "/const/ws_url"},
+                        "max_messages": 2,
+                        "timeout_ms": 5000,
+                        "send": [r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"status","arguments":{}}}"#]
+                    }
+                }
+            ],
+            "capability": {
+                "name": "run",
+                "desc": "read both plugin UI streams",
+                "output": "ws",
+                "inputSchema": {"type": "object", "properties": {}},
+                "effect": "read",
+                "idempotent": true
+            }
+        }
+    });
+    let written = request(
+        &address,
+        "PUT",
+        "/api/v1/flows/stream-probe/definition",
+        "application/json",
+        &serde_json::to_vec(&definition).expect("json"),
+    );
+    assert_eq!(written.status, 200, "{}", written.body);
+    wait_until_within(
+        &sandbox,
+        "the uploaded flow never appeared in the roster",
+        Duration::from_secs(10),
+        || {
+            let roster = request(&address, "GET", "/api/v1/flows", "", b"");
+            roster.body["flows"]
+                .as_array()
+                .is_some_and(|flows| flows.iter().any(|flow| flow["id"] == "stream-probe"))
+        },
+        || {
+            request(&address, "GET", "/api/v1/flows", "", b"")
+                .body
+                .to_string()
+        },
+    );
+
+    let queued = request(
+        &address,
+        "POST",
+        "/api/v1/flows/stream-probe/trigger",
+        "application/json",
+        b"{}",
+    );
+    assert_eq!(queued.status, 200, "{}", queued.body);
+    let run = queued.body["run_id"].as_str().expect("run id").to_string();
+    let detail_url = format!("/api/v1/runs/{run}");
+    wait_until_within(
+        &sandbox,
+        &format!("run {run} never finished"),
+        Duration::from_secs(20),
+        || {
+            let response = request(&address, "GET", &detail_url, "", b"");
+            !matches!(response.body["state"].as_str(), Some("queued" | "running"))
+        },
+        || {
+            format!(
+                "last run: {}",
+                request(&address, "GET", &detail_url, "", b"").body
+            )
+        },
+    );
+    let finished = request(&address, "GET", &detail_url, "", b"");
+    assert_eq!(finished.status, 200, "{}", finished.body);
+    let detail = finished.body;
+    assert_eq!(detail["state"], "succeeded", "{detail}");
+    let steps = detail["steps"].as_array().expect("steps");
+    let sse = steps
+        .iter()
+        .find(|step| step["id"] == "sse")
+        .unwrap_or_else(|| panic!("the SSE step is missing: {detail}"));
+    assert_eq!(sse["state"], "succeeded", "{sse}");
+    let events = sse["events"].as_array().expect("sse events");
+    assert!(
+        !events.is_empty(),
+        "the SSE step recorded no data event: {sse}"
+    );
+    assert!(
+        events.iter().any(|event| event["kind"] == "data"
+            && event["data"]
+                .as_str()
+                .is_some_and(|data| data.contains("pong-event"))),
+        "the SSE event never reached the run record: {sse}"
+    );
+    let ws = steps
+        .iter()
+        .find(|step| step["id"] == "ws")
+        .unwrap_or_else(|| panic!("the WS step is missing: {detail}"));
+    assert_eq!(ws["state"], "succeeded", "{ws}");
+    let messages = ws["events"].as_array().expect("ws events");
+    assert!(
+        messages.iter().any(|event| event["data"]
+            .as_str()
+            .is_some_and(|data| data.contains("notifications/message"))),
+        "the plugin notification never reached the WS step: {ws}"
+    );
+    assert!(
+        messages.iter().any(|event| event["data"]
+            .as_str()
+            .is_some_and(|data| data.contains("pong"))),
+        "the tools/call reply never reached the WS step: {ws}"
+    );
+}
