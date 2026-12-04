@@ -16,6 +16,7 @@ use serde_json::Value;
 use crate::face::control;
 use crate::kernel::call::CallId;
 use crate::kernel::failure::ProblemError;
+use crate::kernel::projection::Status;
 use crate::kernel::registry::{Interpreter, Service};
 use crate::manage::Package;
 use crate::supervise::ops::lifecycle::{StartPlan, StopPlan};
@@ -110,6 +111,12 @@ pub(super) enum Command {
     },
     Uninstall(PendingUninstall),
     Reload(PendingReload),
+    /// install 落盘后把旧版本再起回来（失败只告警）。
+    InstallStart {
+        id: String,
+        plan: StartPlan,
+        fallback: Status,
+    },
 }
 
 impl Command {
@@ -122,6 +129,7 @@ impl Command {
             Command::Restart { .. } => -32010,
             Command::Uninstall(_) => -32007,
             Command::Reload(_) => -32009,
+            Command::InstallStart { .. } => -32006,
         }
     }
 }

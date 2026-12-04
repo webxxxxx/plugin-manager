@@ -400,6 +400,35 @@ impl Daemon {
                 }
                 continue;
             }
+            if let pending::Command::InstallStart { id, plan, fallback } = &mut entry.command {
+                let mut response = None;
+                match self.host.start_service_advance(plan, clock) {
+                    Ok(Some(_)) => {
+                        let status = self
+                            .host
+                            .status_for_id(id, clock.now())
+                            .unwrap_or_else(|| fallback.clone());
+                        response = Some(rpc::ok(entry.id.clone(), status_json(status)));
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        warn!(
+                            "call={} plugin {}: installed, but could not start it again: {}",
+                            call,
+                            id,
+                            error.detail()
+                        );
+                        response = Some(rpc::ok(entry.id.clone(), status_json(fallback.clone())));
+                    }
+                }
+                match response {
+                    Some(response) => {
+                        entry.reply.send(rpc::to_line(&stamp_call(response, call)));
+                    }
+                    None => self.pending.insert(call, entry),
+                }
+                continue;
+            }
             let code = pending::Command::error_code(&entry.command);
             let outcome: Option<Result<Status, ProblemError>> = match &mut entry.command {
                 pending::Command::Start { plan } => {
@@ -445,6 +474,7 @@ impl Daemon {
                 // Reload is fully handled above and continued; this arm only
                 // keeps the match exhaustive.
                 pending::Command::Reload(_) => None,
+                pending::Command::InstallStart { .. } => None,
             };
             match outcome {
                 Some(Ok(status)) => {
@@ -548,7 +578,7 @@ impl Daemon {
         outcome: Result<crate::kernel::registry::Service, ProblemError>,
         clock: &Clock,
     ) {
-        let Some(entry) = self.pending.remove(call) else {
+        let Some(mut entry) = self.pending.remove(call) else {
             return;
         };
         let pending::Command::Install(state) = entry.command else {
@@ -558,7 +588,7 @@ impl Daemon {
         let response = match (outcome, state.commit.as_ref()) {
             (Ok(service), Some(commit)) => {
                 let id = service.id.as_str().to_string();
-                match self.finish_install(
+                match self.finish_install_begin(
                     call,
                     &id,
                     &commit.version,
@@ -568,7 +598,16 @@ impl Daemon {
                     commit.was_running,
                     clock,
                 ) {
-                    Ok(status) => rpc::ok(entry.id, status_json(status)),
+                    Ok((status, Some(plan))) => {
+                        entry.command = pending::Command::InstallStart {
+                            id,
+                            plan,
+                            fallback: status,
+                        };
+                        self.pending.insert(call, entry);
+                        return;
+                    }
+                    Ok((status, None)) => rpc::ok(entry.id, status_json(status)),
                     Err(error) => {
                         warn!("call={} install failed: {}", call, error.detail());
                         problem_response(entry.id, -32006, error)
