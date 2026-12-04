@@ -90,12 +90,12 @@ pub(crate) fn escaped_leader() -> (
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     let _ = std::fs::remove_file(&ready);
-    let _ = std::fs::remove_file(&stderr_path);
     let pid = leader.id();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     loop {
         let snapshot = crate::platform::host::process::descendants(pid);
         if !snapshot.is_empty() {
+            let _ = std::fs::remove_file(&stderr_path);
             return (leader, snapshot);
         }
         if std::time::Instant::now() >= deadline {
