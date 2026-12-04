@@ -68,14 +68,37 @@ struct StepRun {
     stream: Option<stream::StreamState>,
 }
 
+/// One loop item's lifecycle (#582). A filtered item never dispatches; a
+/// failed item becomes `Pending` again while its retry is due.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LoopItemStatus {
+    Pending,
+    Inflight,
+    Done,
+    Filtered,
+}
+
 struct LoopState {
     items: Vec<Value>,
-    next: usize,
+    /// The step's declared concurrency, recorded in the loop summary.
+    parallel: u32,
+    /// Per-item status, indexed like `items` (#582).
+    status: Vec<LoopItemStatus>,
+    /// Per-item output, filled when the item succeeds; `None` until then.
+    outputs: Vec<Option<Value>>,
+    /// Dispatches per item; drives the per-item retry budget.
+    attempts: Vec<u32>,
+    /// Earliest retry time (monotonic ms) for a failed-but-retryable item.
+    retry_at: Vec<Option<u64>>,
+    /// Items currently awaiting a completion.
+    inflight: std::collections::BTreeSet<usize>,
+    /// Per-item deadlines and cancel tokens, only for in-flight items.
+    deadlines: BTreeMap<usize, u64>,
+    tokens: BTreeMap<usize, CancelToken>,
     filtered: u32,
     succeeded: u32,
     failed: u32,
     failures: Vec<LoopFailure>,
-    outputs: Vec<Value>,
 }
 
 pub(crate) struct ActiveRun {
@@ -255,18 +278,43 @@ impl ActiveRun {
             return;
         }
         let now_ms = clock.epoch_ms();
-        let Some(step) = self.steps.get_mut(&done.step) else {
+        let Some(step) = self.steps.get(&done.step) else {
             return;
         };
+        if let Some(index) = done.item {
+            let live = step.loop_state.as_ref().is_some_and(|state| {
+                matches!(state.status.get(index), Some(LoopItemStatus::Inflight))
+                    && state.attempts.get(index).copied() == Some(done.attempt)
+            });
+            if !live {
+                return;
+            }
+            if let Some(state) = self
+                .steps
+                .get_mut(&done.step)
+                .and_then(|step| step.loop_state.as_mut())
+            {
+                state.inflight.remove(&index);
+                state.tokens.remove(&index);
+                state.deadlines.remove(&index);
+            }
+            self.in_flight = self.in_flight.saturating_sub(1);
+            match done.outcome {
+                Ok(value) => self.loop_item_succeeded(&done.step, index, value, now, clock, env),
+                Err(failure) => self.fail_loop_item(&done.step, index, failure, now, clock, env),
+            }
+            return;
+        }
         if step.state != StepState::Running || step.attempts != done.attempt {
             return;
         }
-        let is_loop = step.loop_state.is_some();
+        let Some(step) = self.steps.get_mut(&done.step) else {
+            return;
+        };
         step.token = None;
         step.deadline_ms = None;
         self.in_flight = self.in_flight.saturating_sub(1);
         match done.outcome {
-            Ok(value) if is_loop => self.loop_item_succeeded(&done.step, value, now, clock, env),
             Ok(value) => {
                 let value = match self.take_stream_value(&done.step) {
                     None => value,
@@ -346,7 +394,10 @@ impl ActiveRun {
                 let Some(step) = self.steps.get(&id) else {
                     continue;
                 };
-                if step.state != StepState::Pending {
+                // A running loop tops up its in-flight items on every pass
+                // (#582); a pending step starts.
+                let top_up = step.state == StepState::Running && step.loop_state.is_some();
+                if step.state != StepState::Pending && !top_up {
                     continue;
                 }
                 if step.retry_at_ms.is_some_and(|at| at > now.mono_ms) {
@@ -358,8 +409,20 @@ impl ActiveRun {
                 if self.in_flight >= self.parallel_limit() {
                     continue;
                 }
-                self.schedule(&id, now, clock, env, calls);
-                changed = true;
+                if top_up {
+                    let Some(facts) = step.facts else {
+                        continue;
+                    };
+                    let Some(step_def) = self.flow.step(&id).cloned() else {
+                        continue;
+                    };
+                    let before = self.in_flight;
+                    self.schedule_loop(&id, &step_def, facts, now, clock, env, calls);
+                    changed |= self.in_flight > before;
+                } else {
+                    self.schedule(&id, now, clock, env, calls);
+                    changed = true;
+                }
             }
             if !changed || self.finished {
                 break;
@@ -485,35 +548,77 @@ impl ActiveRun {
         clock: &Clock,
         env: &mut RunEnv,
     ) {
-        let expired: Vec<String> = self
-            .steps
-            .iter()
-            .filter(|(_, step)| {
-                step.state == StepState::Running
-                    && step.deadline_ms.is_some_and(|deadline| deadline <= now_ms)
-            })
-            .map(|(id, _)| id.clone())
-            .collect();
-        for id in expired {
-            if let Some(step) = self.steps.get_mut(&id) {
-                if let Some(token) = step.token.take() {
-                    token.cancel();
-                }
-                step.deadline_ms = None;
-                step.token = None;
+        // A one-shot step has one deadline; a loop step has one per in-flight
+        // item (#582). The item index rides along so the failure can name it.
+        let mut expired: Vec<(String, Option<usize>)> = Vec::new();
+        for (id, step) in &self.steps {
+            if step.state != StepState::Running {
+                continue;
             }
-            self.in_flight = self.in_flight.saturating_sub(1);
-            let failure = Failure::new(
-                Class::Timeout,
-                Retry::After(Duration::from_secs(1)),
-                "step timed out",
-            );
+            match step.loop_state.as_ref() {
+                Some(state) => {
+                    for (index, deadline) in &state.deadlines {
+                        if *deadline <= now_ms {
+                            expired.push((id.clone(), Some(*index)));
+                        }
+                    }
+                }
+                None => {
+                    if step.deadline_ms.is_some_and(|deadline| deadline <= now_ms) {
+                        expired.push((id.clone(), None));
+                    }
+                }
+            }
+        }
+        for (id, item) in expired {
             let now = Now {
                 mono_ms: now_ms,
                 epoch_secs: now_epoch_ms / 1000,
                 epoch_frac_ms: (now_epoch_ms % 1000) as u16,
             };
-            self.fail_step(&id, failure, now, clock, env);
+            let failure = Failure::new(
+                Class::Timeout,
+                Retry::After(Duration::from_secs(1)),
+                "step timed out",
+            );
+            match item {
+                Some(index) => {
+                    let live = self
+                        .steps
+                        .get(&id)
+                        .and_then(|step| step.loop_state.as_ref())
+                        .is_some_and(|state| {
+                            matches!(state.status.get(index), Some(LoopItemStatus::Inflight))
+                        });
+                    if !live {
+                        continue;
+                    }
+                    if let Some(state) = self
+                        .steps
+                        .get_mut(&id)
+                        .and_then(|step| step.loop_state.as_mut())
+                    {
+                        if let Some(token) = state.tokens.remove(&index) {
+                            token.cancel();
+                        }
+                        state.deadlines.remove(&index);
+                        state.inflight.remove(&index);
+                    }
+                    self.in_flight = self.in_flight.saturating_sub(1);
+                    self.fail_loop_item(&id, index, failure, now, clock, env);
+                }
+                None => {
+                    if let Some(step) = self.steps.get_mut(&id) {
+                        if let Some(token) = step.token.take() {
+                            token.cancel();
+                        }
+                        step.deadline_ms = None;
+                        step.token = None;
+                    }
+                    self.in_flight = self.in_flight.saturating_sub(1);
+                    self.fail_step(&id, failure, now, clock, env);
+                }
+            }
         }
     }
 

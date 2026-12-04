@@ -73,6 +73,8 @@ pub struct StepDone {
     pub run: String,
     pub step: String,
     pub attempt: u32,
+    /// The loop item this completion belongs to; `None` for a one-shot step.
+    pub item: Option<usize>,
     pub outcome: Result<Value, Failure>,
 }
 

@@ -15,6 +15,8 @@ pub(crate) const MAX_EXPR_NODES: usize = 2048;
 pub(crate) const MAX_EXPR_DEPTH: usize = 32;
 /// Items one loop may iterate.
 pub(crate) const MAX_LOOP_ITEMS: u32 = 1000;
+/// Items one loop may have in flight at once (#582).
+pub(crate) const MAX_LOOP_PARALLEL: u32 = 64;
 /// Hard ceiling for a stream step's `max_events` (the default is 4096).
 pub(crate) const MAX_STREAM_EVENTS: u32 = 65_536;
 /// Items one $map/$filter may walk in one expression.

@@ -1,4 +1,10 @@
-//! Loop scheduling: serial for-each, per-item filter, fail-fast (488 §3).
+//! Loop scheduling: bounded concurrent for-each (#582), per-item filter and
+//! retries, fail-fast on a permanent item failure.
+//!
+//! Concurrency is a step-internal detail: the step keeps one record, one
+//! `loop_` summary and one output array ordered by item index. Items are
+//! dispatched up to `loop.parallel`, capped by the run's remaining
+//! `flow_parallel_steps` slots; every dispatched item counts as one call.
 
 use super::*;
 
@@ -62,51 +68,53 @@ impl ActiveRun {
                 );
                 return;
             }
+            let items = items.clone();
+            let len = items.len();
             if let Some(state) = self.steps.get_mut(id) {
                 state.loop_state = Some(LoopState {
-                    items: items.clone(),
-                    next: 0,
+                    items,
+                    parallel: loop_def.parallel,
+                    status: vec![LoopItemStatus::Pending; len],
+                    outputs: vec![None; len],
+                    attempts: vec![0; len],
+                    retry_at: vec![None; len],
+                    inflight: std::collections::BTreeSet::new(),
+                    deadlines: BTreeMap::new(),
+                    tokens: BTreeMap::new(),
                     filtered: 0,
                     succeeded: 0,
                     failed: 0,
                     failures: Vec::new(),
-                    outputs: Vec::new(),
                 });
             }
         }
+
+        // Fill up to the step's own concurrency and the run's remaining slots.
+        let step_parallel = loop_def.parallel.max(1) as usize;
+        let run_limit = self.parallel_limit();
         loop {
-            let (index, item) = {
-                let Some(step) = self.steps.get(id) else {
-                    return;
-                };
-                let Some(state) = step.loop_state.as_ref() else {
-                    return;
-                };
-                if state.next >= state.items.len() {
-                    let outputs = self
-                        .steps
-                        .get(id)
-                        .and_then(|step| step.loop_state.as_ref())
-                        .map(|state| state.outputs.clone())
-                        .unwrap_or_default();
-                    self.succeed_step(id, Value::Array(outputs), now.mono_ms, clock, env);
-                    return;
-                }
-                (state.next, state.items[state.next].clone())
+            if self.in_flight >= run_limit {
+                break;
+            }
+            let Some((index, item)) = self.next_loop_item(id, now.mono_ms, step_parallel) else {
+                break;
             };
             if let Some(filter) = loop_def.filter.as_ref() {
                 match self.eval_bool(filter, Some(&item), Some(index)) {
                     Ok(true) => {}
                     Ok(false) => {
-                        if let Some(step) = self.steps.get_mut(id) {
-                            if let Some(state) = step.loop_state.as_mut() {
-                                state.filtered += 1;
-                                state.next += 1;
-                            }
+                        self.mark_loop_item(id, index, LoopItemStatus::Filtered);
+                        if let Some(state) = self
+                            .steps
+                            .get_mut(id)
+                            .and_then(|step| step.loop_state.as_mut())
+                        {
+                            state.filtered += 1;
                         }
                         continue;
                     }
                     Err(error) => {
+                        self.cancel_loop_inflight(id);
                         self.settle_failed(id, eval_failure(error), clock.epoch_ms(), clock, env);
                         return;
                     }
@@ -123,7 +131,133 @@ impl ActiveRun {
                 env,
                 calls,
             );
+        }
+
+        self.finish_loop_if_settled(id, now, clock, env);
+    }
+
+    /// The lowest pending item whose retry is due, if the step still has a
+    /// free in-flight slot.
+    fn next_loop_item(
+        &self,
+        id: &str,
+        now_ms: u64,
+        step_parallel: usize,
+    ) -> Option<(usize, Value)> {
+        let state = self.steps.get(id)?.loop_state.as_ref()?;
+        if state.inflight.len() >= step_parallel {
+            return None;
+        }
+        let index = state
+            .status
+            .iter()
+            .enumerate()
+            .position(|(index, status)| {
+                *status == LoopItemStatus::Pending
+                    && state.retry_at[index].is_none_or(|at| at <= now_ms)
+            })?;
+        Some((index, state.items[index].clone()))
+    }
+
+    fn mark_loop_item(&mut self, id: &str, index: usize, status: LoopItemStatus) {
+        if let Some(state) = self
+            .steps
+            .get_mut(id)
+            .and_then(|step| step.loop_state.as_mut())
+        {
+            state.status[index] = status;
+        }
+    }
+
+    /// Settle the step once every item is done or filtered and nothing is in
+    /// flight. Outputs keep item order; filtered items are omitted.
+    fn finish_loop_if_settled(&mut self, id: &str, now: Now, clock: &Clock, env: &mut RunEnv) {
+        let Some(state) = self.steps.get(id).and_then(|step| step.loop_state.as_ref()) else {
+            return;
+        };
+        if !state.inflight.is_empty()
+            || state
+                .status
+                .iter()
+                .any(|status| *status == LoopItemStatus::Pending)
+        {
             return;
         }
+        let outputs: Vec<Value> = state
+            .status
+            .iter()
+            .enumerate()
+            .filter(|(_, status)| **status == LoopItemStatus::Done)
+            .map(|(index, _)| state.outputs[index].clone().unwrap_or(Value::Null))
+            .collect();
+        self.succeed_step(id, Value::Array(outputs), now.mono_ms, clock, env);
+    }
+
+    /// A loop item failed permanently: cancel the siblings in flight and fail
+    /// the whole step (fail-fast, 488 §3).
+    pub(super) fn fail_loop_item(
+        &mut self,
+        id: &str,
+        index: usize,
+        failure: Failure,
+        now: Now,
+        clock: &Clock,
+        env: &mut RunEnv,
+    ) {
+        let now_ms = clock.epoch_ms();
+        let attempts = self
+            .steps
+            .get(id)
+            .and_then(|step| step.loop_state.as_ref())
+            .and_then(|state| state.attempts.get(index).copied())
+            .unwrap_or(0);
+        let safe = self.steps.get(id).is_some_and(|step| {
+            step.facts.is_some_and(|facts| {
+                failure.retry.shape() == RetryShape::Retryable
+                    && (facts.effect == crate::kernel::contract::Effect::Read || facts.idempotent)
+            })
+        });
+        if safe && attempts < MAX_ATTEMPTS && !self.cancelled {
+            let backoff = backoff_ms(&failure);
+            if let Some(state) = self
+                .steps
+                .get_mut(id)
+                .and_then(|step| step.loop_state.as_mut())
+            {
+                state.status[index] = LoopItemStatus::Pending;
+                state.retry_at[index] = Some(now.mono_ms + backoff);
+            }
+            return;
+        }
+        self.cancel_loop_inflight(id);
+        if let Some(step) = self.steps.get_mut(id) {
+            step.current_index = Some(index);
+        }
+        self.settle_failed(id, failure, now_ms, clock, env);
+    }
+
+    /// Cancel every in-flight item of a loop step and release their slots.
+    pub(super) fn cancel_loop_inflight(&mut self, id: &str) {
+        let Some(state) = self
+            .steps
+            .get_mut(id)
+            .and_then(|step| step.loop_state.as_mut())
+        else {
+            return;
+        };
+        let tokens: Vec<CancelToken> = state.tokens.values().cloned().collect();
+        for token in tokens {
+            token.cancel();
+        }
+        // A late completion from a cancelled item must be dropped: the status
+        // check in `apply_done` is what makes it stale.
+        for index in state.inflight.iter() {
+            state.status[*index] = LoopItemStatus::Pending;
+        }
+        let released = state.inflight.len();
+        state.inflight.clear();
+        state.tokens.clear();
+        state.deadlines.clear();
+        self.in_flight = self.in_flight.saturating_sub(released);
     }
 }

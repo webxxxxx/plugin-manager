@@ -393,7 +393,7 @@ step 的布尔守卫；false 让该步 skipped，求值失败让该步 failed。
 _Avoid_: 分支节点（v1 没有分支节点）、if 节点
 
 **循环（Loop）**:
-对数组的串行 for-each，项数受 `loop.max` 约束；循环体是单个 step。
+对数组的 for-each，项数受 `loop.max` 约束；循环体是单个 step。`loop.parallel`（1..=64，默认 1）决定同时在途的 item 数：大于 1 时各 item 的完成顺序不定，输出仍按 item 顺序；每个 item 计入 `flow_parallel_steps` 与 run 预算，单项失败按 `retry` 重试、重试耗尽才 fail-fast 取消其余在途 item。`parallel > 1` 时副作用的发生顺序不再等于 item 顺序。
 _Avoid_: 迭代器、foreach 节点、批处理
 
 **复合服务（Composite service）**:

@@ -11,7 +11,7 @@ pub struct Target {
     pub capability: String,
 }
 
-/// The serial array for-each attached to a step (488 §3).
+/// The array for-each attached to a step (488 §3; 并发见 #582).
 ///
 /// The executor (#498) reads these fields; #497 only builds and validates them.
 #[allow(dead_code)]
@@ -23,6 +23,9 @@ pub struct Loop {
     pub max: u32,
     /// Optional per-item predicate; `/item` and `/index` are visible here.
     pub filter: Option<Expr>,
+    /// Items in flight at once, `1..=64`，默认 1（#571 的决议）：
+    /// 超过 1 时副作用的发生顺序不再等于 item 顺序。
+    pub parallel: u32,
 }
 
 /// How a step turns its event stream into the single output value (#524).
