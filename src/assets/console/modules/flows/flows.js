@@ -12,10 +12,9 @@ let FLOW_LOADED = false;
 let FLOW_LOADING = false;
 let FLOW_ERROR = null;
 let FLOW_QUERY = '';
-let FLOW_TIMER = null;
 let RUN_DIALOG = null;
+let RUN_TIMER = null;
 let RUN_HISTORY = null;
-const FLOW_POLL_MS = 2000;
 const RUN_TAG = { queued:'warn', running:'on', succeeded:'on', partial:'warn', failed:'bad', cancelled:'off' };
 const STEP_DOT = { succeeded:'ok', failed:'bad', running:'warn', pending:'off', skipped:'off', cancelled:'off', interrupted:'warn' };
 const STEP_TAG = { succeeded:'on', failed:'bad', running:'warn', pending:'off', skipped:'off', cancelled:'off', interrupted:'warn' };
@@ -100,9 +99,16 @@ function runDisplayState(run) {
 
 function runFailures(run) {
   const steps = (run && run.steps) || [];
+  if (steps.length) {
+    return {
+      failed: steps.filter(function (step) { return step.state === 'failed'; }).length,
+      skipped: steps.filter(function (step) { return step.state === 'skipped'; }).length
+    };
+  }
+  // 事件流里的 run 是摘要，只带 failed_steps / skipped_steps 计数。
   return {
-    failed: steps.filter(function (step) { return step.state === 'failed'; }).length,
-    skipped: steps.filter(function (step) { return step.state === 'skipped'; }).length
+    failed: (run && run.failed_steps) || 0,
+    skipped: (run && run.skipped_steps) || 0
   };
 }
 
@@ -162,11 +168,8 @@ function setPage(page) {
   $('flowPage').classList.toggle('hidden', page !== 'flows');
   renderTopbar();
   if (page === 'flows') {
-    startFlowPoll();
     if (!FLOW_LOADED) refreshFlows();
     else renderFlows();
-  } else {
-    stopFlowPoll();
   }
 }
 
@@ -188,14 +191,9 @@ function refreshFlows() {
     FLOW_ERROR = null;
     renderFlows();
   }).catch(function (error) {
-    // Do not leave the 2s timer running against a daemon that just refused
-    // the request: a 401 or a network error would become the very loop this
-    // page avoids. A manual refresh (or coming back to the tab) restarts it.
-    stopFlowPoll();
     if (String(error.message) !== '需要登录') {
       FLOW_ERROR = error.message;
       renderFlows();
-      stopFlowPoll();
     }
   }).finally(function () {
     FLOW_LOADING = false;
@@ -204,6 +202,16 @@ function refreshFlows() {
       button.classList.remove('busy');
     }
   });
+}
+
+// #558：事件流推来的是整个列表快照；只覆盖数据源，不重建打开中的弹框。
+function applyFlowsSnapshot(flows, runs) {
+  FLOW_ROSTER = flows || [];
+  FLOW_RUNS = runs || [];
+  FLOW_LOADED = true;
+  FLOW_ERROR = null;
+  if (PAGE === 'flows') renderFlows();
+  if (RUN_HISTORY) renderRunHistory();
 }
 
 function renderFlows() {
@@ -233,7 +241,6 @@ function renderFlows() {
   $('flowEmpty').classList.toggle('hidden', flows.length > 0);
   $('flowTableWrap').classList.toggle('hidden', flows.length === 0);
   renderTopbar();
-  syncFlowPoll();
 }
 
 function flowMatches(flow) {
@@ -913,11 +920,13 @@ function openRunDetail(flowId, runId) {
       hint: flowId + ' · ' + runId,
       width: 'min(760px, 94vw)',
       onClose: function () {
+        stopRunPoll();
         if (RUN_DIALOG && RUN_DIALOG.dialog === handle) RUN_DIALOG = null;
       }
     });
     RUN_DIALOG = { id: runId, dialog: handle };
     renderRunDetail(record);
+    if (RUN_DIALOG.active) startRunPoll();
     handle.actions.appendChild(button('关闭', 'ghost', function () { handle.close(); }));
   }).catch(function (error) {
     if (String(error.message) !== '需要登录') toast('运行详情加载失败：' + error.message, 'err');
@@ -927,6 +936,7 @@ function openRunDetail(flowId, runId) {
 function renderRunDetail(run) {
   if (!RUN_DIALOG) return;
   RUN_DIALOG.active = run.state === 'queued' || run.state === 'running';
+  if (!RUN_DIALOG.active) stopRunPoll();
   const body = RUN_DIALOG.dialog.body;
   body.textContent = '';
   body.appendChild(runHead(run));
@@ -941,7 +951,10 @@ function renderRunDetail(run) {
 }
 
 function refreshRunDialog() {
-  if (!RUN_DIALOG || !RUN_DIALOG.active) return;
+  if (!RUN_DIALOG || !RUN_DIALOG.active) {
+    stopRunPoll();
+    return;
+  }
   const id = RUN_DIALOG.id;
   api('/api/v1/runs/' + encodeURIComponent(id)).then(function (record) {
     if (RUN_DIALOG && RUN_DIALOG.id === id) renderRunDetail(record);
@@ -949,6 +962,7 @@ function refreshRunDialog() {
     if (String(error.message) === '需要登录') return;
     if (RUN_DIALOG && RUN_DIALOG.id === id) {
       RUN_DIALOG.dialog.close();
+      stopRunPoll();
       toast('运行详情刷新失败：' + error.message, 'err');
     }
   });
@@ -1359,38 +1373,16 @@ function openTrigger(flowId) {
   dialog.actions.appendChild(submit);
 }
 
-function startFlowPoll() {
-  if (FLOW_TIMER) return;
-  FLOW_TIMER = setInterval(pollFlows, FLOW_POLL_MS);
+// 运行详情只在 queued/running 时刷新；进入终态后 renderRunDetail 停止定时器。
+function startRunPoll() {
+  if (RUN_TIMER) return;
+  RUN_TIMER = setInterval(refreshRunDialog, 2000);
 }
 
-function stopFlowPoll() {
-  if (!FLOW_TIMER) return;
-  clearInterval(FLOW_TIMER);
-  FLOW_TIMER = null;
+function stopRunPoll() {
+  if (!RUN_TIMER) return;
+  clearInterval(RUN_TIMER);
+  RUN_TIMER = null;
 }
 
-// The page has no push channel: it asks for a roster + runs. Polling is only
-// useful while something can change — an active run or a running flow. A
-// stopped flow with a finished run is a static page, and a 2s loop against it
-// was exactly the "循环请求" the console showed (#536). Opening the page or
-// coming back to the tab refreshes once; the interval restarts only when the
-// data says there is work in flight.
-function flowPollActive() {
-  if ((FLOW_RUNS || []).some(function (run) { return run.state === 'queued' || run.state === 'running'; })) return true;
-  return (FLOW_ROSTER || []).some(function (flow) {
-    return flow.state === 'running' || flow.state === 'starting' || flow.state === 'stopping';
-  });
-}
-
-function syncFlowPoll() {
-  if (PAGE === 'flows' && !document.hidden && flowPollActive()) startFlowPoll();
-  else stopFlowPoll();
-}
-
-function pollFlows() {
-  if (document.hidden || FLOW_LOADING || PAGE !== 'flows') return;
-  refreshFlows();
-  refreshRunDialog();
-}
 

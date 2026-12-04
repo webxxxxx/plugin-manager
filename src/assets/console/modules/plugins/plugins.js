@@ -25,6 +25,19 @@ function load() {
   });
 }
 
+// #558：事件流推来安装列表；保留当前筛选/视图，只更新数据源。
+function applyServicesSnapshot(services) {
+  const plugins = (services || []).filter(function (service) {
+    return service.kind === 'plugin';
+  });
+  LAST_PLUGINS = plugins;
+  STORE = plugins.find(function (candidate) {
+    return candidate.id === 'plugin-store' && candidate.hasUI === true;
+  }) || null;
+  if (!STORE && VIEW === 'available') VIEW = 'installed';
+  if (PAGE === 'plugins') render();
+}
+
 function renderSummary(plugins) {
   const running = plugins.filter(function (plugin) { return plugin.state === 'running'; }).length;
   $('count').textContent = String(plugins.length);
