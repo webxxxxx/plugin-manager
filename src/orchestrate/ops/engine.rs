@@ -32,7 +32,7 @@ use super::calls::{StepCalls, StepDone, StepEventMsg, EVENT_QUEUE};
 use super::checkpoint::CheckpointStore;
 use super::log_line;
 use super::notify::Notifier;
-use super::run::{ActiveRun, RunBudget, RunEnd, RunEnv};
+use super::run::{ActiveRun, RetryLimits, RunBudget, RunEnd, RunEnv};
 use super::store::{FileStore, Ring, StoreLimits};
 
 mod admit;
@@ -96,6 +96,8 @@ pub struct Engine {
     settings: FlowSettings,
     /// 启动时从 settings 固化的每-run 预算（#578）。
     budget: RunBudget,
+    /// 启动时从 settings 固化的重试上限（#584）。
+    retry: RetryLimits,
     store: FileStore,
     checkpoints: CheckpointStore,
     ring: Ring,
@@ -154,9 +156,14 @@ impl Engine {
             timeout: (settings.max_run_secs > 0)
                 .then(|| std::time::Duration::from_secs(u64::from(settings.max_run_secs))),
         };
+        let retry = RetryLimits {
+            attempts: settings.retry_attempts,
+            backoff_max_ms: settings.retry_backoff_max_ms,
+        };
         Engine {
             settings,
             budget,
+            retry,
             store,
             checkpoints,
             ring,
@@ -389,6 +396,7 @@ impl Engine {
                         events: self.event_tx.clone(),
                         queue_bytes: self.event_queue_bytes.clone(),
                         budget: self.budget,
+                        retry: self.retry,
                     };
                     if let Some(run) = self.runs.get_mut(&done.run) {
                         run.apply_done(done, now, clock, &mut env);
@@ -462,6 +470,7 @@ impl Engine {
                     events: self.event_tx.clone(),
                     queue_bytes: self.event_queue_bytes.clone(),
                     budget: self.budget,
+                    retry: self.retry,
                 };
                 let end = run.cancel(
                     clock.epoch_ms(),
@@ -479,6 +488,7 @@ impl Engine {
                 events: self.event_tx.clone(),
                 queue_bytes: self.event_queue_bytes.clone(),
                 budget: self.budget,
+                retry: self.retry,
             };
             run.mark_started(clock.epoch_ms(), now.mono_ms, &mut env);
             log_line(
@@ -515,6 +525,7 @@ impl Engine {
                 events: self.event_tx.clone(),
                 queue_bytes: self.event_queue_bytes.clone(),
                 budget: self.budget,
+                retry: self.retry,
             };
             run.advance(now, clock, &mut env, calls)
         };
@@ -633,6 +644,7 @@ impl Engine {
             events: self.event_tx.clone(),
             queue_bytes: self.event_queue_bytes.clone(),
             budget: self.budget,
+            retry: self.retry,
         };
         let end = run.cancel(clock.epoch_ms(), &mut env, "run cancelled");
         self.finish_run(run, end, clock.now(), clock);

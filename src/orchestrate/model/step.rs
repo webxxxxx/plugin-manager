@@ -87,4 +87,14 @@ pub struct Step {
     pub timeout_secs: Option<u64>,
     /// How to turn the call's event stream into the output value (#524).
     pub stream: Option<Stream>,
+    /// Per-step retry override (#584): attempts and backoff only. The failure
+    /// class still decides eligibility and the safety gate still applies.
+    pub retry: Option<RetryPolicy>,
+}
+
+/// `steps[].retry` (#584): `attempts` 1..=10, `backoff_ms` 0..=30000.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RetryPolicy {
+    pub attempts: Option<u8>,
+    pub backoff_ms: Option<u64>,
 }

@@ -171,6 +171,8 @@ bind = 127.0.0.1:8787
 # flow_max_steps_per_run = 1024
 # flow_max_bytes_per_run = 8388608
 # flow_max_run_secs = 0
+# flow_retry_attempts = 3
+# flow_retry_backoff_max_ms = 5000
 
 # Logs. `logs_dir` is one of the three roots above; the platform default is
 # used only when the file does not name it.

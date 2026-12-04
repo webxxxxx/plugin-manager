@@ -51,6 +51,11 @@ pub struct FlowSettings {
     pub max_bytes_per_run: usize,
     /// Wall-clock limit for one run; 0 = no limit (#578).
     pub max_run_secs: u32,
+    /// Attempts per step when the step does not override them (#584). Stream
+    /// steps default to 1 regardless.
+    pub retry_attempts: u32,
+    /// Hard cap on a retry backoff in milliseconds (#584).
+    pub retry_backoff_max_ms: u64,
 }
 
 impl Settings {
@@ -73,6 +78,8 @@ impl Settings {
             max_steps_per_run: self.flow_max_steps_per_run.unwrap_or(1024),
             max_bytes_per_run: self.flow_max_bytes_per_run.unwrap_or(8 * 1024 * 1024),
             max_run_secs: self.flow_max_run_secs.unwrap_or(0),
+            retry_attempts: self.flow_retry_attempts.unwrap_or(3),
+            retry_backoff_max_ms: u64::from(self.flow_retry_backoff_max_ms.unwrap_or(5000)),
         }
     }
 }
@@ -94,6 +101,8 @@ pub(super) fn is_key(key: &str) -> bool {
             | "flow_max_steps_per_run"
             | "flow_max_bytes_per_run"
             | "flow_max_run_secs"
+            | "flow_retry_attempts"
+            | "flow_retry_backoff_max_ms"
     )
 }
 
@@ -150,6 +159,10 @@ pub(super) fn parse(
             .map(|value| settings.flow_max_bytes_per_run = Some(value as usize)),
         "flow_max_run_secs" => parse_range(value, key, index, 0, 86_400)
             .map(|value| settings.flow_max_run_secs = Some(value as u32)),
+        "flow_retry_attempts" => parse_range(value, key, index, 1, 10)
+            .map(|value| settings.flow_retry_attempts = Some(value as u32)),
+        "flow_retry_backoff_max_ms" => parse_range(value, key, index, 0, 30_000)
+            .map(|value| settings.flow_retry_backoff_max_ms = Some(value as u32)),
         _ => return None,
     };
     Some(result)

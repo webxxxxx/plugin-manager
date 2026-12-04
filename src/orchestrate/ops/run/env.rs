@@ -25,6 +25,13 @@ pub(crate) struct RunBudget {
     pub timeout: Option<std::time::Duration>,
 }
 
+/// 重试上限，启动时从 settings 固化（#584）。默认值只存在于 `FlowSettings`。
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct RetryLimits {
+    pub attempts: u32,
+    pub backoff_max_ms: u64,
+}
+
 pub(crate) struct RunEnv<'a> {
     pub store: &'a FileStore,
     pub checkpoints: &'a CheckpointStore,
@@ -35,6 +42,8 @@ pub(crate) struct RunEnv<'a> {
     pub queue_bytes: Arc<AtomicUsize>,
     /// 这个 run 的步数/字节/墙钟预算（#578）。
     pub budget: RunBudget,
+    /// 全局重试次数与退避硬帽（#584）。
+    pub retry: RetryLimits,
 }
 
 /// What `advance` decided for the engine.

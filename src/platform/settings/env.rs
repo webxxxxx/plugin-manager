@@ -36,6 +36,8 @@ pub(crate) const ENV_KEYS: &[&str] = &[
     "flow_max_steps_per_run",
     "flow_max_bytes_per_run",
     "flow_max_run_secs",
+    "flow_retry_attempts",
+    "flow_retry_backoff_max_ms",
     "file_roots",
     "script_allow",
     // Removed from behavior (ADR-0005 amendment); kept so an existing

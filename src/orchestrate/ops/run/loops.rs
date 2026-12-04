@@ -205,20 +205,31 @@ impl ActiveRun {
         env: &mut RunEnv,
     ) {
         let now_ms = clock.epoch_ms();
-        let attempts = self
-            .steps
-            .get(id)
-            .and_then(|step| step.loop_state.as_ref())
-            .and_then(|state| state.attempts.get(index).copied())
-            .unwrap_or(0);
-        let safe = self.steps.get(id).is_some_and(|step| {
-            step.facts.is_some_and(|facts| {
-                failure.retry.shape() == RetryShape::Retryable
-                    && (facts.effect == crate::kernel::contract::Effect::Read || facts.idempotent)
-            })
-        });
-        if safe && attempts < MAX_ATTEMPTS && !self.cancelled {
-            let backoff = backoff_ms(&failure);
+        let (attempts, limit, backoff, safe) = {
+            let attempts = self
+                .steps
+                .get(id)
+                .and_then(|step| step.loop_state.as_ref())
+                .and_then(|state| state.attempts.get(index).copied())
+                .unwrap_or(0);
+            let safe = self.steps.get(id).is_some_and(|step| {
+                step.facts.is_some_and(|facts| {
+                    failure.retry.shape() == RetryShape::Retryable
+                        && (facts.effect == crate::kernel::contract::Effect::Read
+                            || facts.idempotent)
+                })
+            });
+            let Some(definition) = self.flow.step(id) else {
+                return;
+            };
+            (
+                attempts,
+                effective_attempts(definition, env.retry),
+                retry_backoff(&failure, definition, env.retry),
+                safe,
+            )
+        };
+        if safe && attempts < limit && !self.cancelled {
             if let Some(state) = self
                 .steps
                 .get_mut(id)

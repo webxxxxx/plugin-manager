@@ -25,7 +25,7 @@ use serde_json::{Map, Value};
 use crate::kernel::contract::{Capability, CapabilityName, Effect};
 use crate::kernel::registry::{Carrier, Registry, Service};
 use crate::orchestrate::model::{
-    Entry, Expr, Flow, Fold, Join, Limits, Loop, Step, Stream, StreamMode, Target,
+    Entry, Expr, Flow, Fold, Join, Limits, Loop, RetryPolicy, Step, Stream, StreamMode, Target,
 };
 
 pub use error::{Code, Error};
@@ -189,6 +189,7 @@ struct RawStep {
     loop_: Option<RawLoop>,
     timeout_secs: Option<u64>,
     stream: Option<RawStream>,
+    retry: Option<RetryPolicy>,
 }
 
 struct RawStream {
@@ -237,15 +238,9 @@ fn parse_raw_step(value: &Value) -> Result<RawStep, Error> {
     let object = value
         .as_object()
         .ok_or_else(|| Error::schema("every step must be an object"))?;
-    for (key, value) in object {
+    for key in object.keys() {
         if !STEP_FIELDS.contains(&key.as_str()) {
             return Err(Error::schema(format!("unknown step field \"{key}\"")));
-        }
-        if key == "retry" && !value.is_null() {
-            return Err(Error::new(
-                Code::Reserved,
-                "steps[].retry is reserved for a later ticket; the target contract's retry policy is the only one in v1",
-            ));
         }
     }
 
@@ -321,6 +316,10 @@ fn parse_raw_step(value: &Value) -> Result<RawStep, Error> {
         None | Some(Value::Null) => None,
         Some(value) => Some(parse_raw_stream(value, &id)?),
     };
+    let retry = match object.get("retry") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(parse_step_retry(value, &id)?),
+    };
     Ok(RawStep {
         id,
         needs,
@@ -332,6 +331,67 @@ fn parse_raw_step(value: &Value) -> Result<RawStep, Error> {
         loop_,
         timeout_secs,
         stream,
+        retry,
+    })
+}
+
+/// `steps[].retry` (#584): attempts 1..=10, backoff_ms 0..=30000; both
+/// optional. It only narrows or widens the count/backoff — the failure class
+/// still decides eligibility and the safety gate still applies.
+fn parse_step_retry(value: &Value, id: &str) -> Result<RetryPolicy, Error> {
+    let object = value.as_object().ok_or_else(|| {
+        Error::new(
+            Code::Schema,
+            format!("step \"{id}\": retry must be an object"),
+        )
+    })?;
+    for key in object.keys() {
+        if !matches!(key.as_str(), "attempts" | "backoff_ms") {
+            return Err(Error::new(
+                Code::Schema,
+                format!("step \"{id}\": unknown retry field \"{key}\""),
+            ));
+        }
+    }
+    let attempts = match object.get("attempts") {
+        None | Some(Value::Null) => None,
+        Some(value) => {
+            let number = value.as_u64().ok_or_else(|| {
+                Error::new(
+                    Code::Schema,
+                    format!("step \"{id}\": retry.attempts must be an integer"),
+                )
+            })?;
+            if !(1..=10).contains(&number) {
+                return Err(Error::new(
+                    Code::Schema,
+                    format!("step \"{id}\": retry.attempts must be between 1 and 10, got {number}"),
+                ));
+            }
+            Some(number as u8)
+        }
+    };
+    let backoff_ms = match object.get("backoff_ms") {
+        None | Some(Value::Null) => None,
+        Some(value) => {
+            let number = value.as_u64().ok_or_else(|| {
+                Error::new(
+                    Code::Schema,
+                    format!("step \"{id}\": retry.backoff_ms must be an integer"),
+                )
+            })?;
+            if number > 30_000 {
+                return Err(Error::new(
+                    Code::Schema,
+                    format!("step \"{id}\": retry.backoff_ms must be at most 30000, got {number}"),
+                ));
+            }
+            Some(number)
+        }
+    };
+    Ok(RetryPolicy {
+        attempts,
+        backoff_ms,
     })
 }
 
@@ -644,6 +704,7 @@ fn parse_step(
         loop_,
         timeout_secs: raw.timeout_secs,
         stream,
+        retry: raw.retry,
     })
 }
 
