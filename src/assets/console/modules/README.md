@@ -21,6 +21,20 @@
 - 手机断点集中在 `base/responsive.css`，保持原文件中所有断点规则的先后顺序。
 - 脚本按原文件顺序拼装：`base/core.js` 最先，`base/boot.js` 最后；`base/ui.js` 只有函数声明，靠提升在任意位置可用。
 
+## 本地预览
+
+想直接用浏览器打开看布局，运行：
+
+```sh
+node tools/assemble-console.mjs --preview
+```
+
+然后打开 `../preview.html`。它用相对路径 `<link>` / `<script src>` 引用这里的模块文件，不经过拼装；`../preview/mock.js` 在 `file://`（或带 `?preview=1`）下把 `/api/v1/services`、`/api/v1/flows`、`/api/v1/runs` 等接口换成示例数据。没有 mock 时 `boot()` 会因 `fetch` 失败停在登录页。
+
+- 改 CSS/JS 后刷新即可；改 body 片段或 `console.manifest.json` 顺序后要重跑 `--preview`。
+- mock 只覆盖首屏列表、编排列表/运行记录和流定义；配置/安装/删除等写操作会提示“未 mock”。
+- 生产页仍由 `minify-static` 生成单资产，不会加载 `preview/mock.js`。
+
 改完任一模块后：
 
 ```sh
