@@ -1,7 +1,8 @@
 //! Orchestration routes (#501): the 编排 page reads the flow roster and the
-//! run records, queues one manual run and cancels a run.
+//! run records, queues one manual run, cancels a run and resumes a finished
+//! run from its checkpoint (#518).
 //!
-//! The five rows live in this file rather than in the macro tables of
+//! The rows live in this file rather than in the macro tables of
 //! `api.rs`: that file is at its line budget, and the rows are data. `ROUTES`
 //! and `HANDLERS` are declared next to each other so a route and its handler
 //! cannot drift apart, and `route_defs()` / `handler_for` chain them into the
@@ -38,6 +39,7 @@ pub(super) static ROUTES: &[routes::ApiRouteDef] = &[
         false,
     ),
     routes::ApiRouteDef::api("POST", "/api/v1/runs/{id}/cancel", "flow_cancel", false),
+    routes::ApiRouteDef::json("POST", "/api/v1/runs/{id}/resume", "flow_resume"),
     routes::ApiRouteDef::json("POST", "/api/v1/flows/{id}/trigger", "flow_trigger"),
 ];
 
@@ -65,6 +67,7 @@ pub(super) static HANDLERS: &[(&str, HandlerKind)] = &[
     ),
     ("flow_trigger", HandlerKind::Response(ApiFace::flow_trigger)),
     ("flow_cancel", HandlerKind::Response(ApiFace::flow_cancel)),
+    ("flow_resume", HandlerKind::Response(ApiFace::flow_resume)),
 ];
 
 #[cfg(feature = "flow")]
@@ -182,6 +185,21 @@ impl ApiFace {
     pub(super) fn flow_cancel(&self, call: &ApiCall<'_>) -> Response {
         flow_rpc(self, call, "flow.cancel", json!({ "id": call.param("id") }))
     }
+
+    /// `POST /api/v1/runs/{id}/resume`: continue a finished run from a step
+    /// checkpoint (#518). `from` chooses the step; without it the daemon picks
+    /// the failed/interrupted one. `force` is the non-idempotent-write gate.
+    pub(super) fn flow_resume(&self, call: &ApiCall<'_>) -> Response {
+        let (from, force) = match resume_options(call.body()) {
+            Ok(options) => options,
+            Err(response) => return response,
+        };
+        let mut params = json!({ "id": call.param("id"), "force": force });
+        if let Some(from) = from {
+            params["from"] = json!(from);
+        }
+        flow_rpc(self, call, "flow.resume", params)
+    }
 }
 
 /// A build without orchestration keeps the routes and answers 404, which is
@@ -221,6 +239,9 @@ impl ApiFace {
     pub(super) fn flow_cancel(&self, call: &ApiCall<'_>) -> Response {
         absent(call)
     }
+    pub(super) fn flow_resume(&self, call: &ApiCall<'_>) -> Response {
+        absent(call)
+    }
 }
 
 /// One control round trip, rendered the same way the other management routes
@@ -251,6 +272,33 @@ fn trigger_input(body: &[u8]) -> Result<Value, Response> {
         Some(Value::Object(_)) => Ok(parsed["input"].clone()),
         Some(_) => Err(bad_request("input must be a JSON object")),
     }
+}
+
+/// The resume body: `{"from": "<step>", "force": true}`. Both keys are
+/// optional; without `from` the daemon resumes at the failed/interrupted step.
+#[cfg(feature = "flow")]
+fn resume_options(body: &[u8]) -> Result<(Option<String>, bool), Response> {
+    if body.is_empty() {
+        return Ok((None, false));
+    }
+    let parsed: Value = match serde_json::from_slice(body) {
+        Ok(parsed) => parsed,
+        Err(_) => return Err(bad_request("the body must be JSON")),
+    };
+    if !parsed.is_object() {
+        return Err(bad_request("the body must be a JSON object"));
+    }
+    let from = match parsed.get("from") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(step)) if !step.is_empty() => Some(step.clone()),
+        Some(_) => return Err(bad_request("from must be a non-empty step id")),
+    };
+    let force = match parsed.get("force") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(force)) => *force,
+        Some(_) => return Err(bad_request("force must be a boolean")),
+    };
+    Ok((from, force))
 }
 
 #[cfg(feature = "flow")]

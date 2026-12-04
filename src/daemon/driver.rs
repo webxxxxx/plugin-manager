@@ -324,7 +324,23 @@ impl Daemon {
             },
             #[cfg(feature = "flow")]
             control::Command::FlowRun { run } => match self.engine.get(&run) {
-                Some(record) => rpc::ok(id, json!(record)),
+                Some(record) => {
+                    // The console may offer a per-step retry only when the run
+                    // kept a per-step checkpoint; expose the marker without
+                    // changing the persisted RunRecord schema.
+                    let checkpoint =
+                        self.engine
+                            .load_checkpoint(&record.flow, &record.id)
+                            .map(|checkpoint| {
+                                json!({
+                                    "mode": checkpoint.meta.mode,
+                                    "steps": checkpoint.steps.keys().cloned().collect::<Vec<_>>(),
+                                })
+                            });
+                    let mut value = json!(record);
+                    value["checkpoint"] = checkpoint.unwrap_or(Value::Null);
+                    rpc::ok(id, value)
+                }
                 None => rpc::err_data(
                     id,
                     -32001,

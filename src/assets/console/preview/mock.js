@@ -105,9 +105,22 @@
       started_at: iso(-3595000),
       finished_at: iso(-3590000),
       trigger: { kind: "cron", id: "every-morning" },
+      checkpoint: { mode: "each", steps: ["main"] },
       steps: [{ id: "main", state: "failed", error: "上游插件超时" }],
     },
   ];
+
+  const resumedRun = {
+    id: "run-preview-resume",
+    flow: "daily-report",
+    state: "running",
+    resumed_from: "run-20261204-080000",
+    queued_at: iso(-1000),
+    started_at: iso(-900),
+    trigger: { kind: "manual", source: "resume:run-20261204-080000" },
+    checkpoint: { mode: "each", steps: ["main"] },
+    steps: [{ id: "main", state: "pending" }],
+  };
 
   const definition = (id, desc, triggers) => ({
     definition: {
@@ -165,6 +178,21 @@
     if (path === "/api/v1/flows") return json({ flows });
     if (path === "/api/v1/runs") return json({ runs });
     if (path === "/api/v1/installs") return json({ jobs: [] });
+    const resumeMatch = path.match(/^\/api\/v1\/runs\/([^/]+)\/resume$/);
+    if (resumeMatch) {
+      return json({
+        run_id: resumedRun.id,
+        resumed_from: decodeURIComponent(resumeMatch[1]),
+      });
+    }
+    const runMatch = path.match(/^\/api\/v1\/runs\/([^/]+)$/);
+    if (runMatch) {
+      const id = decodeURIComponent(runMatch[1]);
+      const run = id === resumedRun.id ? resumedRun : runs.find((item) => item.id === id);
+      return run
+        ? json(run)
+        : json({ error: { code: "not_found", message: "本地预览没有这条 run：" + id } }, 404);
+    }
     if (definitions[path]) return json(definitions[path]);
     return json({ error: { code: "not_found", message: "本地预览没有 mock 这个接口：" + path } }, 404);
   };
