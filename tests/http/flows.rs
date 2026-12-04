@@ -189,6 +189,9 @@ fn unknown_flows_runs_and_bad_input_are_refused() {
     );
     assert_eq!(missing_flow.status, 404, "{}", missing_flow.body);
 
+    let missing_delete = request(&address, "DELETE", "/api/v1/flows/nope?force=1", "", b"");
+    assert_eq!(missing_delete.status, 404, "{}", missing_delete.body);
+
     let missing_run = request(&address, "GET", "/api/v1/runs/r-nope", "", b"");
     assert_eq!(missing_run.status, 404, "{}", missing_run.body);
 
@@ -286,6 +289,41 @@ fn a_flow_definition_can_be_read_and_replaced() {
     assert_eq!(refused.status, 400, "{}", refused.body);
     let missing = request(&address, "GET", "/api/v1/flows/nope/definition", "", b"");
     assert_eq!(missing.status, 404, "{}", missing.body);
+}
+
+/// The console's row delete removes the definition through the same
+/// `flow.delete` control method the CLI uses; `force=1` is the confirm the
+/// console already collected, so a running flow is stopped and its runs are
+/// cancelled instead of leaving a file behind (#542).
+#[test]
+fn a_flow_definition_can_be_deleted_through_the_console() {
+    let mut sandbox = Sandbox::new();
+    write_flow(&sandbox, "digest", "汇总一周", Some(digest_entry()));
+    sandbox.start_daemon();
+    let address = sandbox.wait_for_http();
+    wait_for_state(&sandbox, &address, "digest", "running");
+
+    let deleted = request(&address, "DELETE", "/api/v1/flows/digest?force=1", "", b"");
+    assert_eq!(deleted.status, 200, "{}", deleted.body);
+    assert_eq!(deleted.body["deleted"], true, "{}", deleted.body);
+    assert!(
+        !sandbox
+            .config
+            .join("services.d")
+            .join("digest.json")
+            .exists(),
+        "the definition file is removed"
+    );
+    let roster = request(&address, "GET", "/api/v1/flows", "", b"");
+    assert!(
+        roster.body["flows"]
+            .as_array()
+            .expect("flows")
+            .iter()
+            .all(|flow| flow["id"] != "digest"),
+        "{}",
+        roster.body
+    );
 }
 
 /// `flows.log` is served as plain text for the console's log viewer, sharing
