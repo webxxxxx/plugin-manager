@@ -11,7 +11,6 @@
 //! Everything here is `orchestrate`-gated: a lean build has no `flow` field to
 //! validate and no composite service to delete.
 
-use std::collections::BTreeSet;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -25,6 +24,7 @@ use crate::orchestrate::model::run::StepState;
 use crate::orchestrate::model::RunRecord;
 use crate::orchestrate::ops::checkpoint::CheckpointStore;
 use crate::orchestrate::ops::engine::Engine;
+use crate::orchestrate::ops::resume::rerun_steps;
 use crate::orchestrate::ops::store::StoreLimits;
 use crate::platform::clock::Clock;
 use crate::supervise::model::definition;
@@ -463,7 +463,7 @@ pub(crate) fn resume(
             "step {step} is a non-idempotent write; pass force to resume"
         )));
     }
-    for id in affected_steps(&flow, &step) {
+    for id in rerun_steps(&flow, &checkpoint, &step) {
         if id == step {
             continue;
         }
@@ -471,7 +471,7 @@ pub(crate) fn resume(
             .steps
             .iter()
             .find(|definition| definition.id == id)
-            .expect("affected steps come from the flow");
+            .expect("rerun steps come from the flow");
         if let Some(step_checkpoint) = checkpoint.steps.get(&id) {
             if holds_stream(&step_checkpoint.input) {
                 return Err(Problem::Conflict.error(format!(
@@ -496,7 +496,7 @@ pub(crate) fn resume(
         };
         if capability.effect == Effect::Write && !capability.idempotent && !force {
             return Err(Problem::Conflict.error(format!(
-                "step {id} downstream is a non-idempotent write; pass force to resume"
+                "step {id} can be re-run by this resume and is a non-idempotent write; pass force to resume"
             )));
         }
     }
@@ -504,28 +504,6 @@ pub(crate) fn resume(
         .resume(flow_id, flow, binding, checkpoint, &step, force, clock)
         .map_err(|failure| Problem::Internal.error(failure.detail))?;
     Ok(json!({ "run_id": resumed, "resumed_from": run }))
-}
-
-/// The resume point plus every step transitively downstream of it.
-fn affected_steps(flow: &crate::orchestrate::model::Flow, from: &str) -> BTreeSet<String> {
-    let mut affected = BTreeSet::new();
-    affected.insert(from.to_string());
-    loop {
-        let mut changed = false;
-        for step in &flow.steps {
-            if affected.contains(&step.id) {
-                continue;
-            }
-            if step.needs.iter().any(|need| affected.contains(need)) {
-                affected.insert(step.id.clone());
-                changed = true;
-            }
-        }
-        if !changed {
-            break;
-        }
-    }
-    affected
 }
 
 /// A checkpointed input must not hold an ephemeral stream handle.
@@ -709,24 +687,6 @@ fn issues_text(issues: &[Issue]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn affected_steps_follow_needs_transitively() {
-        let flow = crate::orchestrate::parse(
-            &serde_json::json!({
-                "steps": [
-                    {"id": "a", "target": "svc.version"},
-                    {"id": "b", "target": "svc.version", "needs": ["a"]},
-                    {"id": "c", "target": "svc.version", "needs": ["b"]},
-                    {"id": "other", "target": "svc.version"}
-                ]
-            }),
-            &crate::platform::limits::test_default(),
-        )
-        .expect("flow");
-        let affected: Vec<String> = affected_steps(&flow, "b").into_iter().collect();
-        assert_eq!(affected, vec!["b".to_string(), "c".to_string()]);
-    }
 
     #[test]
     fn the_file_builtin_is_categorized_as_file() {
