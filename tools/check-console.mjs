@@ -2753,7 +2753,7 @@ const CHECKS = [
         throw new Error("the first flow column is not named 流名称");
       }
       const row = functionBody(page, "flowRow");
-      for (const needle of ["rowActionButton(", "icon: 'play'", "icon: 'detail'", "icon: 'remove'", "danger: true"]) {
+      for (const needle of ["rowActionButton(", "icon: 'play'", "icon: 'history'", "icon: 'remove'", "danger: true", "openRunHistory(flow.id)"]) {
         if (!row.includes(needle)) throw new Error("the flow action column is not icon-only: " + needle);
       }
       return "the flow page uses the plugin list card, toolbar, terms and icon actions";
@@ -2922,6 +2922,54 @@ const CHECKS = [
       return page.replace(
         "  .run-note { margin:12px 0 10px; padding:",
         "  .run-note { margin:0 0 10px; padding:",
+      );
+    },
+  },
+  {
+    id: "manual-trigger-opens-detail-immediately",
+    run(page) {
+      const trigger = functionBody(page, "openTrigger");
+      const close = trigger.indexOf("dialog.close();");
+      const open = trigger.indexOf("openRunDetail(flow.id, reply.run_id);");
+      if (close < 0 || open < 0 || close > open) {
+        throw new Error("the trigger dialog must close before the run detail opens");
+      }
+      if (/refreshFlows\(\)\.then\(function \(\) \{/.test(trigger)) {
+        throw new Error("the run detail still waits for the roster refresh");
+      }
+      return "a successful trigger closes the dialog and opens the run detail at once";
+    },
+    mutate(page) {
+      return page.replace(
+        "      openRunDetail(flow.id, reply.run_id);",
+        "      refreshFlows().then(function () { openRunDetail(flow.id, reply.run_id); });",
+      );
+    },
+  },
+  {
+    id: "run-history-dialog-wires-view-delete-and-clear",
+    run(page) {
+      for (const name of ["openRunHistory", "renderRunHistory", "deleteRun", "clearRuns"]) {
+        functionBody(page, name);
+      }
+      const render = functionBody(page, "renderRunHistory");
+      for (const needle of ["runsForFlow", "runStateTag", "rowActionButton", "icon: 'detail'", "icon: 'remove'", "disabled: active"]) {
+        if (!render.includes(needle)) throw new Error("the run history row lost " + needle);
+      }
+      const del = functionBody(page, "deleteRun");
+      for (const needle of ["confirmAction(", "method: 'DELETE'", "/api/v1/runs/"]) {
+        if (!del.includes(needle)) throw new Error("the run delete is not wired: " + needle);
+      }
+      const clear = functionBody(page, "clearRuns");
+      for (const needle of ["confirmAction(", "method: 'DELETE'", "/runs", "removed"]) {
+        if (!clear.includes(needle)) throw new Error("the run clear is not wired: " + needle);
+      }
+      return "run history renders every record with view/delete and a confirmed clear";
+    },
+    mutate(page) {
+      return page.replace(
+        "function openRunHistory(flowId) {",
+        "function openRunHistoryRenamed(flowId) {",
       );
     },
   },
