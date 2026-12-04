@@ -459,6 +459,29 @@ fn plugin_web_ui_requires_a_session_when_lan_is_enabled() {
     assert_eq!(after_logout.status, 401);
 }
 
+/// #564：WebSocket 不受同源策略约束，跨站页面也能连 `ws://127.0.0.1`；
+/// 所以控制台通道必须自己校验 `Origin`，而不是像 SSE 那样依赖浏览器。
+#[test]
+fn the_console_websocket_rejects_cross_origin_browsers() {
+    let (mut sandbox, address) = web_ui_sandbox(62);
+
+    let evil = ws_handshake(&address, "/api/v1/ws", &[("Origin", "http://evil")]);
+    assert_eq!(evil.1, 403, "{}", evil.2);
+
+    let origin = format!("http://{}", address);
+    let good = ws_handshake(&address, "/api/v1/ws", &[("Origin", origin.as_str())]);
+    assert_eq!(good.1, 101, "{}", good.2);
+
+    // 非浏览器客户端不带 Origin，不是 CSRF 通道，照常放行。
+    let plain = ws_handshake(&address, "/api/v1/ws", &[]);
+    assert_eq!(plain.1, 101, "{}", plain.2);
+
+    // 开了 LAN 鉴权后，未认证的握手和 SSE 一样被拒。
+    let (address, _password) = enable_auth(&mut sandbox);
+    let denied = ws_handshake(&address, "/api/v1/ws", &[]);
+    assert_eq!(denied.1, 401, "{}", denied.2);
+}
+
 #[test]
 fn plugin_ui_streams_require_lan_auth_and_same_origin() {
     let (mut sandbox, _) = daemon_with_web_event_plugin(53);

@@ -526,7 +526,7 @@ async function api(path, options) {
 function showLogin() {
   $('login').classList.remove('hidden');
   $('main').classList.add('hidden');
-  closeConsoleEvents();
+  closeConsoleChannel();
   stopEventFallback();
 }
 
@@ -541,7 +541,7 @@ function sessionExpired() {
 function showMain() {
   $('login').classList.add('hidden');
   $('main').classList.remove('hidden');
-  connectConsoleEvents();
+  connectConsole();
   load().then(function () {
     probeOrchestration();
     resumeInstallJob();
@@ -556,14 +556,131 @@ function showMain() {
 
 const CONSOLE_PREVIEW = location.protocol === 'file:' ||
   new URLSearchParams(location.search).has('preview');
+// 一个标签页只有一条 host → client 实时通道（#564）：优先 WebSocket
+// `/api/v1/ws`，插件、编排、运行列表都由它推送；连续三次没连稳才退回
+// SSE `/api/v1/events`。两条通道读同一个 ConsoleHub，快照结构一致。
+let CONSOLE_CHANNEL = null;
 let CONSOLE_EVENTS = null;
+let CONSOLE_TRANSPORT = 'ws';
 let CONSOLE_RETRY = 0;
 let CONSOLE_RETRY_TIMER = null;
 let CONSOLE_FALLBACK_TIMER = null;
+let CONSOLE_PING_TIMER = null;
+let CONSOLE_WATCHDOG = null;
+let CONSOLE_WS_FAILURES = 0;
+let CONSOLE_WS_OPENED_AT = 0;
 
-// 一个标签页只开一条 host → client 事件流；快照更新插件/编排/运行列表。
-// 断线按 3s/10s/30s 退避重连，期间退回 10s 慢轮询，代理拦掉 SSE 时页面
-// 不会完全停更。file:// 预览没有 daemon，直接用 mock 数据。
+function connectConsole() {
+  if (CONSOLE_PREVIEW) return;
+  if (CONSOLE_CHANNEL || CONSOLE_EVENTS) return;
+  if (CONSOLE_TRANSPORT === 'ws' && typeof WebSocket !== 'undefined') {
+    connectConsoleWs();
+    return;
+  }
+  connectConsoleEvents();
+}
+
+function consoleBackoff() {
+  const delay = CONSOLE_RETRY === 0 ? 3000 : CONSOLE_RETRY === 1 ? 10000 : 30000;
+  CONSOLE_RETRY = Math.min(CONSOLE_RETRY + 1, 2);
+  return delay;
+}
+
+// WS 的关闭是浏览器事件，没有 EventSource 的自动重连：这里自己按
+// 3s/10s/30s 退避。打开不到 5 秒就断算一次失败，三次后退回 SSE。
+function connectConsoleWs() {
+  const scheme = location.protocol === 'https:' ? 'wss://' : 'ws://';
+  let socket;
+  try {
+    socket = new WebSocket(scheme + location.host + '/api/v1/ws');
+  } catch (_) {
+    CONSOLE_WS_FAILURES += 1;
+    fallbackToSse();
+    return;
+  }
+  CONSOLE_CHANNEL = socket;
+  CONSOLE_WS_OPENED_AT = 0;
+  socket.onopen = function () {
+    CONSOLE_RETRY = 0;
+    CONSOLE_WS_OPENED_AT = Date.now();
+    stopEventFallback();
+    startConsolePing();
+  };
+  socket.onmessage = function (event) {
+    let message;
+    try {
+      message = JSON.parse(event.data);
+    } catch (_) {
+      return;
+    }
+    armConsoleWatchdog();
+    if (message.type === 'snapshot' && message.snapshot) {
+      applyConsoleSnapshot(message.snapshot);
+    }
+  };
+  socket.onclose = function () {
+    stopConsolePing();
+    clearConsoleWatchdog();
+    if (CONSOLE_CHANNEL !== socket) return;
+    CONSOLE_CHANNEL = null;
+    if (!CONSOLE_WS_OPENED_AT || Date.now() - CONSOLE_WS_OPENED_AT < 5000) {
+      CONSOLE_WS_FAILURES += 1;
+    } else {
+      CONSOLE_WS_FAILURES = 0;
+    }
+    startEventFallback();
+    if (CONSOLE_WS_FAILURES >= 3) {
+      fallbackToSse();
+      return;
+    }
+    CONSOLE_RETRY_TIMER = setTimeout(connectConsole, consoleBackoff());
+  };
+  socket.onerror = function () {
+    try {
+      socket.close();
+    } catch (_) {}
+  };
+}
+
+function fallbackToSse() {
+  CONSOLE_TRANSPORT = 'sse';
+  CONSOLE_CHANNEL = null;
+  connectConsoleEvents();
+}
+
+// 服务端每 30s 发一次 WS ping，浏览器的 pong 是协议层回的，JS 看不到；
+// 客户端自己每 25s 发一条 ping，拿到 pong 才重置 75s 看门狗。
+function startConsolePing() {
+  stopConsolePing();
+  armConsoleWatchdog();
+  CONSOLE_PING_TIMER = setInterval(function () {
+    if (!CONSOLE_CHANNEL || CONSOLE_CHANNEL.readyState !== 1) return;
+    CONSOLE_CHANNEL.send('{"type":"ping"}');
+  }, 25000);
+}
+
+function stopConsolePing() {
+  if (!CONSOLE_PING_TIMER) return;
+  clearInterval(CONSOLE_PING_TIMER);
+  CONSOLE_PING_TIMER = null;
+}
+
+function armConsoleWatchdog() {
+  clearConsoleWatchdog();
+  CONSOLE_WATCHDOG = setTimeout(function () {
+    if (!CONSOLE_CHANNEL) return;
+    try {
+      CONSOLE_CHANNEL.close();
+    } catch (_) {}
+  }, 75000);
+}
+
+function clearConsoleWatchdog() {
+  if (!CONSOLE_WATCHDOG) return;
+  clearTimeout(CONSOLE_WATCHDOG);
+  CONSOLE_WATCHDOG = null;
+}
+
 function connectConsoleEvents() {
   if (CONSOLE_PREVIEW || typeof EventSource === 'undefined') return;
   if (CONSOLE_EVENTS) return;
@@ -585,10 +702,25 @@ function connectConsoleEvents() {
   source.onerror = function () {
     closeConsoleEvents();
     startEventFallback();
-    const delay = CONSOLE_RETRY === 0 ? 3000 : CONSOLE_RETRY === 1 ? 10000 : 30000;
-    CONSOLE_RETRY = Math.min(CONSOLE_RETRY + 1, 2);
-    CONSOLE_RETRY_TIMER = setTimeout(connectConsoleEvents, delay);
+    CONSOLE_RETRY_TIMER = setTimeout(connectConsoleEvents, consoleBackoff());
   };
+}
+
+function closeConsoleChannel() {
+  if (CONSOLE_RETRY_TIMER) {
+    clearTimeout(CONSOLE_RETRY_TIMER);
+    CONSOLE_RETRY_TIMER = null;
+  }
+  stopConsolePing();
+  clearConsoleWatchdog();
+  const socket = CONSOLE_CHANNEL;
+  CONSOLE_CHANNEL = null;
+  if (socket) {
+    try {
+      socket.close();
+    } catch (_) {}
+  }
+  closeConsoleEvents();
 }
 
 function closeConsoleEvents() {

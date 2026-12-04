@@ -2921,16 +2921,18 @@ const CHECKS = [
     },
   },
   {
-    id: "one-console-event-stream-updates-the-lists",
+    id: "one-console-channel-updates-the-lists",
     run(page) {
       for (const needle of [
-        "new EventSource('/api/v1/events')",
-        "addEventListener('snapshot'",
+        "new WebSocket(",
+        "'/api/v1/ws'",
+        "type === 'snapshot'",
         "applyConsoleSnapshot",
         "startEventFallback",
+        "new EventSource('/api/v1/events')",
       ]) {
         if (!page.includes(needle)) {
-          throw new Error("the console lost its global event stream: " + needle);
+          throw new Error("the console lost its global realtime channel: " + needle);
         }
       }
       if (/FLOW_TIMER|FLOW_POLL_MS|pollFlows/.test(page)) {
@@ -2952,10 +2954,10 @@ const CHECKS = [
       if (!detail.includes("RUN_DIALOG.active") || !detail.includes("stopRunPoll")) {
         throw new Error("the run detail still polls after it reached a terminal state");
       }
-      return "one EventSource drives the plugin, flow and run lists; polling is only a fallback";
+      return "one WebSocket drives the plugin, flow and run lists; SSE is only the fallback";
     },
     mutate(page) {
-      return page.replace("new EventSource('/api/v1/events')", "null");
+      return page.replace("new WebSocket(", "null");
     },
   },
   {

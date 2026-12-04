@@ -22,6 +22,7 @@ pub mod catalog;
 #[cfg(feature = "http")]
 pub mod console;
 pub mod console_events;
+pub mod console_ws;
 pub mod control;
 #[cfg(feature = "http")]
 pub mod export;
@@ -54,3 +55,7 @@ pub mod uichannel;
 pub mod vendor_login;
 #[cfg(feature = "http")]
 pub mod webui;
+
+/// WebSocket 帧的排队与写出，控制台与插件 UI 共用（#564）。
+#[cfg(feature = "http")]
+pub mod ws_frame;
