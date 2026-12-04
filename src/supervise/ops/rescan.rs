@@ -76,7 +76,8 @@ impl Supervisor {
                 warn!("reload: plugin: {}", error);
             }
         }
-        loaded.registry.configure_builtins(&self.config);
+        #[cfg(feature = "orchestrate")]
+        self.registry.configure_builtins(&self.config);
         // Flow targets may live in a plugin, so the second phase runs after the
         // merge; a rejected flow is dropped and its dependants fail their own
         // target check in the next pass.

@@ -635,6 +635,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_file_builtin_is_categorized_as_file() {
+        let service = crate::kernel::registry::Service::builtin_file(
+            &crate::platform::limits::test_default(),
+        );
+        assert_eq!(category(&service), "file");
+    }
+
+    #[test]
     fn stream_inputs_are_detected_at_any_depth() {
         assert!(holds_stream(&json!({"$stream": "handle"})));
         assert!(holds_stream(&json!({"a": [{"b": {"$stream": "handle"}}]})));

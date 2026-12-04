@@ -15,6 +15,7 @@ use crate::kernel::contract::{
 };
 use crate::kernel::failure::{Failure, Rejection};
 
+#[cfg(feature = "orchestrate")]
 use super::builtin_file;
 
 /// 内置 adapter 的装配入口：\`tag=builtin\`。
@@ -75,6 +76,7 @@ impl BuiltinWire {
     }
 
     fn value(&self, capability: &str, arguments: &Value) -> Result<Value, Failure> {
+        #[cfg(feature = "orchestrate")]
         if self.contract.id.as_str() == "file" {
             return builtin_file::dispatch(&self.roots, capability, arguments);
         }

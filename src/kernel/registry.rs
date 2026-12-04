@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "orchestrate")]
 use serde_json::json;
 
 use crate::kernel::contract::{
@@ -493,7 +494,12 @@ impl Registry {
     /// The services svcd supervises. The built-in `svc` is svcd itself, so it is
     /// not part of the list projection.
     pub fn managed_values(&self) -> impl Iterator<Item = &Service> {
-        self.values().filter(|service| service.id != RESERVED_ID)
+        self.values().filter(|service| {
+            service
+                .impl_ref
+                .as_ref()
+                .is_none_or(|spec| spec.tag != "builtin")
+        })
     }
 
     /// One cycle path (without the repeated head), used to reject definitions at
@@ -617,6 +623,27 @@ mod tests {
     use super::*;
     use crate::kernel::contract::{CapabilityName, Effect};
     use serde_json::json;
+
+    #[test]
+    fn configure_builtins_binds_the_file_roots() {
+        let dir = crate::platform::test_support::TempDir::new();
+        let root = dir.0.join("files");
+        let config = crate::platform::config::Config::with_paths(
+            crate::platform::settings::Settings {
+                flow_file_roots: Some(vec![root.clone()]),
+                ..Default::default()
+            },
+            None,
+            crate::platform::paths::Paths::under(&dir.0),
+        );
+        let mut registry = Registry::with_builtin(&crate::platform::limits::test_default());
+        registry.configure_builtins(&config);
+        let spec = registry
+            .get("file")
+            .and_then(|service| service.impl_ref.as_ref())
+            .expect("file service");
+        assert_eq!(spec.binding["roots"][0].as_str(), root.to_str());
+    }
 
     #[test]
     fn text_and_json_share_the_lowercase_names() {

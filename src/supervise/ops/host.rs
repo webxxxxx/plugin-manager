@@ -60,10 +60,12 @@ pub(crate) struct Supervisor {
 impl Supervisor {
     pub(crate) fn new(
         config: Arc<Config>,
-        registry: Registry,
+        mut registry: Registry,
         raw_hub: Arc<crate::wire::contract::rawhub::RawHub>,
         notifier: Notifier,
     ) -> Self {
+        #[cfg(feature = "orchestrate")]
+        registry.configure_builtins(&config);
         let wake = Arc::new(Wake::new());
         let factory = SlotFactory::new(config.clone(), wake.clone(), raw_hub, notifier);
         let mut slots = BTreeMap::new();
@@ -543,7 +545,8 @@ impl Supervisor {
 
     pub(crate) fn statuses(&self, now: Now) -> Vec<Status> {
         self.registry
-            .managed_values()
+            .values()
+            .filter(|service| !crate::kernel::registry::is_reserved_id(&service.id))
             .map(|service| self.status_for(service, now))
             .collect()
     }

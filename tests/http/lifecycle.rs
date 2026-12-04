@@ -335,7 +335,14 @@ fn phase_end_to_end_install_start_mcp_config_logs_and_uninstall() {
     let listed = mcp_request(&address, &token, "tools/list", json!({}), None);
     assert_eq!(
         service_tool_names(&listed.body["result"]["tools"]),
-        vec!["demo.start", "svc.health", "svc.version"]
+        vec![
+            "demo.start",
+            "file.list",
+            "file.read",
+            "file.write",
+            "svc.health",
+            "svc.version",
+        ]
     );
     let stdio_listed = sandbox.mcp_stdio(json!({
         "jsonrpc": "2.0",
@@ -345,7 +352,14 @@ fn phase_end_to_end_install_start_mcp_config_logs_and_uninstall() {
     }));
     assert_eq!(
         service_tool_names(&stdio_listed["result"]["tools"]),
-        vec!["demo.start", "svc.health", "svc.version"]
+        vec![
+            "demo.start",
+            "file.list",
+            "file.read",
+            "file.write",
+            "svc.health",
+            "svc.version",
+        ]
     );
 
     // Uninstall removes the service from every surface.
@@ -363,7 +377,13 @@ fn phase_end_to_end_install_start_mcp_config_logs_and_uninstall() {
     assert_eq!(listed.status, 200);
     assert_eq!(
         service_tool_names(&listed.body["result"]["tools"]),
-        vec!["svc.health", "svc.version"]
+        vec![
+            "file.list",
+            "file.read",
+            "file.write",
+            "svc.health",
+            "svc.version",
+        ]
     );
     let stdio_listed = sandbox.mcp_stdio(json!({
         "jsonrpc": "2.0",
@@ -373,7 +393,13 @@ fn phase_end_to_end_install_start_mcp_config_logs_and_uninstall() {
     }));
     assert_eq!(
         service_tool_names(&stdio_listed["result"]["tools"]),
-        vec!["svc.health", "svc.version"]
+        vec![
+            "file.list",
+            "file.read",
+            "file.write",
+            "svc.health",
+            "svc.version",
+        ]
     );
 }
 

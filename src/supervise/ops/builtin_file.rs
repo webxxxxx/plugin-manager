@@ -7,6 +7,7 @@
 
 use std::fs;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::{json, Value};
 
@@ -15,13 +16,15 @@ use crate::kernel::failure::{Class, Failure, Retry};
 const MAX_TEXT_BYTES: u64 = 1024 * 1024;
 const MAX_ENTRIES: usize = 1024;
 
+static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
 pub(crate) fn dispatch(
     roots: &[PathBuf],
     capability: &str,
     arguments: &Value,
 ) -> Result<Value, Failure> {
     if roots.is_empty() {
-        return Err(failure(
+        return Err(unavailable(
             "file capability is not configured: set flow_file_roots",
         ));
     }
@@ -35,6 +38,10 @@ pub(crate) fn dispatch(
 
 fn failure(detail: impl Into<String>) -> Failure {
     Failure::new(Class::ImplementationError, Retry::Never, detail.into())
+}
+
+fn unavailable(detail: impl Into<String>) -> Failure {
+    Failure::new(Class::MissingDependency, Retry::Never, detail.into())
 }
 
 fn relative_path(arguments: &Value) -> Result<PathBuf, Failure> {
@@ -55,7 +62,10 @@ fn relative_path(arguments: &Value) -> Result<PathBuf, Failure> {
     Ok(path.to_path_buf())
 }
 
+/// Try every root in order. A root that trips the escape/symlink gate is
+/// remembered but does not hide a later root that holds the same relative path.
 fn existing(roots: &[PathBuf], relative: &Path) -> Result<PathBuf, Failure> {
+    let mut denied = None;
     for root in roots {
         let Ok(canonical_root) = fs::canonicalize(root) else {
             continue;
@@ -66,23 +76,28 @@ fn existing(roots: &[PathBuf], relative: &Path) -> Result<PathBuf, Failure> {
             .map(|metadata| metadata.file_type().is_symlink())
             .unwrap_or(false)
         {
-            return Err(failure("symlink targets are not readable"));
+            denied = Some(failure("symlink targets are not readable"));
+            continue;
         }
         let Ok(canonical) = fs::canonicalize(&candidate) else {
             continue;
         };
         if !canonical.starts_with(&canonical_root) {
-            return Err(failure(format!(
+            denied = Some(failure(format!(
                 "path escapes the file root: {}",
                 relative.display()
             )));
+            continue;
         }
         return Ok(canonical);
     }
-    Err(failure(format!(
-        "file not found under any root: {}",
-        relative.display()
-    )))
+    match denied {
+        Some(error) => Err(error),
+        None => Err(failure(format!(
+            "file not found under any root: {}",
+            relative.display()
+        ))),
+    }
 }
 
 fn writable(roots: &[PathBuf], relative: &Path) -> Result<PathBuf, Failure> {
@@ -93,6 +108,7 @@ fn writable(roots: &[PathBuf], relative: &Path) -> Result<PathBuf, Failure> {
     let name = relative
         .file_name()
         .ok_or_else(|| failure("path must name a file"))?;
+    let mut denied = None;
     for root in roots {
         let Ok(canonical_root) = fs::canonicalize(root) else {
             continue;
@@ -101,10 +117,11 @@ fn writable(roots: &[PathBuf], relative: &Path) -> Result<PathBuf, Failure> {
             continue;
         };
         if !canonical_parent.starts_with(&canonical_root) {
-            return Err(failure(format!(
+            denied = Some(failure(format!(
                 "path escapes the file root: {}",
                 relative.display()
             )));
+            continue;
         }
         let target = canonical_parent.join(name);
         if target
@@ -112,14 +129,18 @@ fn writable(roots: &[PathBuf], relative: &Path) -> Result<PathBuf, Failure> {
             .map(|metadata| metadata.file_type().is_symlink())
             .unwrap_or(false)
         {
-            return Err(failure("refusing to write through a symlink"));
+            denied = Some(failure("refusing to write through a symlink"));
+            continue;
         }
         return Ok(target);
     }
-    Err(failure(format!(
-        "parent directory not found under any root: {}",
-        relative.display()
-    )))
+    match denied {
+        Some(error) => Err(error),
+        None => Err(failure(format!(
+            "parent directory not found under any root: {}",
+            relative.display()
+        ))),
+    }
 }
 
 fn read(roots: &[PathBuf], arguments: &Value) -> Result<Value, Failure> {
@@ -142,6 +163,49 @@ fn read(roots: &[PathBuf], arguments: &Value) -> Result<Value, Failure> {
     }))
 }
 
+/// Create a fresh temp file next to the target with create_new (O_EXCL): a
+/// pre-planted symlink at the temp name is never followed. The file is 0600
+/// before any content is written and synced before the rename.
+fn write_tmp(target: &Path, text: &str) -> Result<PathBuf, Failure> {
+    let name = target
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| failure("path must name a UTF-8 file"))?;
+    for _ in 0..8 {
+        let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let candidate = target.with_file_name(format!(".{name}.{}-{seq}.tmp", std::process::id()));
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(mut file) => {
+                let written = write_all_private(&mut file, text);
+                if let Err(error) = written {
+                    drop(file);
+                    let _ = fs::remove_file(&candidate);
+                    return Err(failure(format!("write failed: {error}")));
+                }
+                return Ok(candidate);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(failure(format!("cannot create a temporary file: {error}"))),
+        }
+    }
+    Err(failure("cannot create a unique temporary file"))
+}
+
+fn write_all_private(file: &mut fs::File, text: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    file.write_all(text.as_bytes())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+    }
+    file.sync_all()
+}
+
 fn write(roots: &[PathBuf], arguments: &Value) -> Result<Value, Failure> {
     let relative = relative_path(arguments)?;
     let text = arguments
@@ -152,17 +216,7 @@ fn write(roots: &[PathBuf], arguments: &Value) -> Result<Value, Failure> {
         return Err(failure("text is larger than 1 MiB"));
     }
     let target = writable(roots, &relative)?;
-    let name = target
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or_else(|| failure("path must name a UTF-8 file"))?;
-    let tmp = target.with_file_name(format!(".{name}.tmp"));
-    fs::write(&tmp, text.as_bytes()).map_err(|error| failure(format!("write failed: {error}")))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
-    }
+    let tmp = write_tmp(&target, text)?;
     #[cfg(windows)]
     if target.exists() {
         let _ = fs::remove_file(&target);
@@ -273,13 +327,26 @@ mod tests {
     }
 
     #[test]
+    fn a_later_root_still_answers_when_an_earlier_root_denies() {
+        let dir = TempDir::new();
+        let first = dir.0.join("first");
+        let second = dir.0.join("second");
+        fs::create_dir_all(&first).expect("first");
+        fs::create_dir_all(&second).expect("second");
+        fs::write(second.join("a.txt"), "from second").expect("file");
+        let value = read(&[first, second], &json!({"path": "a.txt"})).expect("second root");
+        assert_eq!(value["text"], "from second");
+    }
+
+    #[test]
     fn an_empty_root_list_disables_the_capability() {
         let error = dispatch(&[], "read", &json!({"path": "a"})).expect_err("disabled");
+        assert_eq!(error.class, Class::MissingDependency);
         assert!(error.detail.contains("flow_file_roots"), "{}", error.detail);
     }
 
     #[test]
-    fn large_text_is_refused() {
+    fn large_text_is_refused_on_write_and_read() {
         let dir = TempDir::new();
         let root = root(&dir);
         let text = "x".repeat((MAX_TEXT_BYTES + 1) as usize);
@@ -288,6 +355,12 @@ mod tests {
             &json!({"path": "big.txt", "text": text})
         )
         .is_err());
+        fs::write(
+            root.join("big.txt"),
+            vec![b'x'; (MAX_TEXT_BYTES + 1) as usize],
+        )
+        .expect("big file");
+        assert!(read(std::slice::from_ref(&root), &json!({"path": "big.txt"})).is_err());
     }
 
     #[cfg(unix)]

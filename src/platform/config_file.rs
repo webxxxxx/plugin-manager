@@ -218,6 +218,8 @@ pub fn generated(settings: &Settings) -> String {
          # flow_checkpoint = off\n\
          # flow_checkpoint_max = 64\n\
          # flow_checkpoint_keep_days = 7\n\
+         # Absolute roots for the builtin file capability; empty = disabled.\n\
+         # flow_file_roots = /srv/svcd/files\n\
          # Derived, read-only layout:\n\
          #   services.d = {services}\n\
          #   trust.d    = {trust}\n\
