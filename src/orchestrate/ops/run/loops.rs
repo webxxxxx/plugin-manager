@@ -6,6 +6,7 @@
 //! dispatched up to `loop.parallel`, capped by the run's remaining
 //! `flow_parallel_steps` slots; every dispatched item counts as one call.
 
+use super::dispatch::target_blocked;
 use super::*;
 
 impl ActiveRun {
@@ -96,7 +97,8 @@ impl ActiveRun {
             if self.in_flight >= run_limit {
                 break;
             }
-            let Some((index, item)) = self.next_loop_item(id, now.mono_ms, step_parallel) else {
+            let Some((index, item)) = self.next_loop_item(id, now.mono_ms, step_parallel, env)
+            else {
                 break;
             };
             if let Some(filter) = loop_def.filter.as_ref() {
@@ -114,13 +116,13 @@ impl ActiveRun {
                         continue;
                     }
                     Err(error) => {
-                        self.cancel_loop_inflight(id);
+                        self.cancel_loop_inflight(id, env);
                         self.settle_failed(id, eval_failure(error), clock.epoch_ms(), clock, env);
                         return;
                     }
                 }
             }
-            self.dispatch(
+            let dispatched = self.dispatch(
                 id,
                 step,
                 facts,
@@ -131,6 +133,9 @@ impl ActiveRun {
                 env,
                 calls,
             );
+            if !dispatched {
+                break;
+            }
         }
 
         self.finish_loop_if_settled(id, now, clock, env);
@@ -143,9 +148,18 @@ impl ActiveRun {
         id: &str,
         now_ms: u64,
         step_parallel: usize,
+        env: &RunEnv,
     ) -> Option<(usize, Value)> {
         let state = self.steps.get(id)?.loop_state.as_ref()?;
         if state.inflight.len() >= step_parallel {
+            return None;
+        }
+        // 每 target 名额（#585）：满了就停在这里，item 保持 Pending。
+        let service = self
+            .flow
+            .step(id)
+            .map(|step| step.target.service.as_str())?;
+        if target_blocked(env, service) {
             return None;
         }
         let index = state
@@ -282,7 +296,7 @@ impl ActiveRun {
             }
             return;
         }
-        self.cancel_loop_inflight(id);
+        self.cancel_loop_inflight(id, env);
         if let Some(step) = self.steps.get_mut(id) {
             step.current_index = Some(index);
         }
@@ -291,17 +305,22 @@ impl ActiveRun {
 
     /// Cancel every in-flight call of one step: its own token, plus every
     /// loop item token (#582). Releases the matching in-flight slots.
-    pub(super) fn cancel_step_calls(&mut self, id: &str) {
+    pub(super) fn cancel_step_calls(&mut self, id: &str, env: &mut RunEnv) {
+        let service = self.flow.step(id).map(|step| step.target.service.clone());
         let token = self.steps.get_mut(id).and_then(|step| step.token.take());
         if let Some(token) = token {
             token.cancel();
             self.in_flight = self.in_flight.saturating_sub(1);
+            if let Some(service) = &service {
+                release_target(env, service);
+            }
         }
-        self.cancel_loop_inflight(id);
+        self.cancel_loop_inflight(id, env);
     }
 
     /// Cancel every in-flight item of a loop step and release their slots.
-    pub(super) fn cancel_loop_inflight(&mut self, id: &str) {
+    pub(super) fn cancel_loop_inflight(&mut self, id: &str, env: &mut RunEnv) {
+        let service = self.flow.step(id).map(|step| step.target.service.clone());
         let Some(state) = self
             .steps
             .get_mut(id)
@@ -312,6 +331,9 @@ impl ActiveRun {
         let tokens: Vec<CancelToken> = state.tokens.values().cloned().collect();
         for token in tokens {
             token.cancel();
+            if let Some(service) = &service {
+                release_target(env, service);
+            }
         }
         // A late completion from a cancelled item must be dropped: the status
         // check in `apply_done` is what makes it stale.

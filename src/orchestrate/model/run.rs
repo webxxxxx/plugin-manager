@@ -232,6 +232,9 @@ pub struct StepRecord {
     /// Inherited from a checkpoint instead of running again.
     #[serde(default)]
     pub resumed: bool,
+    /// 首次就绪 → 首次派发的等待毫秒数（#585）；不含重试退避。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue_ms: Option<u64>,
 }
 
 /// The persisted run record, schema 1.

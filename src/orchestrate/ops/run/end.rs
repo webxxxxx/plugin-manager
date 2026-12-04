@@ -67,7 +67,7 @@ impl ActiveRun {
             .map(|(id, _)| id.clone())
             .collect();
         for id in running {
-            self.cancel_step_calls(&id);
+            self.cancel_step_calls(&id, env);
             if let Some(step) = self.steps.get_mut(&id) {
                 step.state = StepState::Cancelled;
                 step.deadline_ms = None;
@@ -378,7 +378,7 @@ impl ActiveRun {
             .map(|(id, _)| id.clone())
             .collect();
         for id in targets {
-            self.cancel_step_calls(&id);
+            self.cancel_step_calls(&id, env);
             if let Some(step) = self.steps.get_mut(&id) {
                 step.state = StepState::Cancelled;
                 step.deadline_ms = None;

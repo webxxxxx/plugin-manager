@@ -98,6 +98,10 @@ pub struct Engine {
     budget: RunBudget,
     /// 启动时从 settings 固化的重试上限（#584）。
     retry: RetryLimits,
+    /// 每 target 的进程级在途名额上限（#585）；空 = 不限。
+    target_limits: std::collections::BTreeMap<String, u32>,
+    /// 当前在途计数，只由在途调用持有（#585）。
+    target_in_flight: std::collections::BTreeMap<String, u32>,
     store: FileStore,
     checkpoints: CheckpointStore,
     ring: Ring,
@@ -160,10 +164,13 @@ impl Engine {
             attempts: settings.retry_attempts,
             backoff_max_ms: settings.retry_backoff_max_ms,
         };
+        let target_limits = settings.target_concurrency.clone();
         Engine {
             settings,
             budget,
             retry,
+            target_limits,
+            target_in_flight: std::collections::BTreeMap::new(),
             store,
             checkpoints,
             ring,
@@ -265,6 +272,12 @@ impl Engine {
             );
         }
         Ok(removed)
+    }
+
+    /// Test accessor for the process-wide in-flight counters (#585).
+    #[cfg(test)]
+    pub fn target_in_flight(&self) -> &std::collections::BTreeMap<String, u32> {
+        &self.target_in_flight
     }
 
     pub fn next_wait(&self, now: Now) -> Duration {
@@ -397,6 +410,8 @@ impl Engine {
                         queue_bytes: self.event_queue_bytes.clone(),
                         budget: self.budget,
                         retry: self.retry,
+                        target_in_flight: &mut self.target_in_flight,
+                        target_limits: &self.target_limits,
                     };
                     if let Some(run) = self.runs.get_mut(&done.run) {
                         run.apply_done(done, now, clock, &mut env);
@@ -471,6 +486,8 @@ impl Engine {
                     queue_bytes: self.event_queue_bytes.clone(),
                     budget: self.budget,
                     retry: self.retry,
+                    target_in_flight: &mut self.target_in_flight,
+                    target_limits: &self.target_limits,
                 };
                 let end = run.cancel(
                     clock.epoch_ms(),
@@ -489,6 +506,8 @@ impl Engine {
                 queue_bytes: self.event_queue_bytes.clone(),
                 budget: self.budget,
                 retry: self.retry,
+                target_in_flight: &mut self.target_in_flight,
+                target_limits: &self.target_limits,
             };
             run.mark_started(clock.epoch_ms(), now.mono_ms, &mut env);
             log_line(
@@ -526,6 +545,8 @@ impl Engine {
                 queue_bytes: self.event_queue_bytes.clone(),
                 budget: self.budget,
                 retry: self.retry,
+                target_in_flight: &mut self.target_in_flight,
+                target_limits: &self.target_limits,
             };
             run.advance(now, clock, &mut env, calls)
         };
@@ -645,6 +666,8 @@ impl Engine {
             queue_bytes: self.event_queue_bytes.clone(),
             budget: self.budget,
             retry: self.retry,
+            target_in_flight: &mut self.target_in_flight,
+            target_limits: &self.target_limits,
         };
         let end = run.cancel(clock.epoch_ms(), &mut env, "run cancelled");
         self.finish_run(run, end, clock.now(), clock);

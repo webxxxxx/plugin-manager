@@ -44,6 +44,10 @@ pub(crate) struct RunEnv<'a> {
     pub budget: RunBudget,
     /// 全局重试次数与退避硬帽（#584）。
     pub retry: RetryLimits,
+    /// 进程级每 target 在途计数（#585）：派发前占用，结算/取消时释放。
+    pub target_in_flight: &'a mut std::collections::BTreeMap<String, u32>,
+    /// 每 target 名额上限（#585）；缺省 = 不限。
+    pub target_limits: &'a std::collections::BTreeMap<String, u32>,
 }
 
 /// What `advance` decided for the engine.
