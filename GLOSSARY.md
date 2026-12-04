@@ -200,7 +200,7 @@ _Avoid_: 请求 id（那是 JSON-RPC 的 `id`，由客户端决定）、trace id
 _Avoid_: 返回值、回调函数
 
 **事件（Event）**:
-一次调用期间、`done` 之前投递的进度或数据块（`EventKind` 为 `progress` / `data`）。它不替代结果：结果仍由 `Reply` 一次性交付。flow step 通过 `Wire::call` 的 `events` sink 接收，按 `(step, attempt)` 记进 run 记录（有界、可截断、记录路径永不判失败）；管理面仍用原控制通道的 progress 投影。step 声明的 `stream` 策略（collect/fold）可以把数据事件折成单值，超限或表达式错误按 step 失败处理（#524）。见 [ADR-0013](docs/adr/0013-service-contract-interface.md)。
+一次调用期间、`done` 之前投递的进度或数据块（`EventKind` 为 `progress` / `data`）。它不替代结果：结果仍由 `Reply` 一次性交付。flow step 通过 `Wire::call` 的 `events` sink 接收，按 `(step, attempt)` 记进 run 记录（有界、可截断、记录路径永不判失败）；管理面仍用原控制通道的 progress 投影。step 声明的 `stream` 策略（collect/fold）可以把数据事件折成单值，超限或表达式错误按 step 失败处理（#524）。首批真实生产者是 `url.sse` / `url.ws`（#521）。见 [ADR-0013](docs/adr/0013-service-contract-interface.md)。
 _Avoid_: 日志事件、流式回复（那是把无界流塞进 `Reply`；collect/fold 折成单值）
 
 **内存预算（Memory budget）**:

@@ -172,6 +172,7 @@ impl BuiltinWire {
                 timeout,
                 cancel,
                 &self.contract.limits,
+                events,
             );
         }
         #[cfg(feature = "orchestrate")]
@@ -383,6 +384,30 @@ mod tests {
             Ok(Reply::Value(value)) => assert_eq!(value["emitted"], 3),
             other => panic!("unexpected outcome: {other:?}"),
         }
+    }
+
+    #[test]
+    fn the_url_service_declares_its_stream_capabilities() {
+        let service = Service::builtin_url(&crate::platform::limits::test_default());
+        let sse = service
+            .contract
+            .capability(&CapabilityName::new("sse"))
+            .expect("sse");
+        assert!(sse.stream);
+        assert_eq!(sse.effect, Effect::Read);
+        assert!(sse.idempotent);
+        let ws = service
+            .contract
+            .capability(&CapabilityName::new("ws"))
+            .expect("ws");
+        assert!(ws.stream);
+        assert_eq!(ws.effect, Effect::Write);
+        assert!(!ws.idempotent);
+        let get = service
+            .contract
+            .capability(&CapabilityName::new("get"))
+            .expect("get");
+        assert!(!get.stream);
     }
 
     #[test]
