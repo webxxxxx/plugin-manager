@@ -22,7 +22,7 @@ use crate::wire::control::channel;
 use crate::wire::message::rpc;
 use crate::wire::ws::frame;
 
-use super::frame::{write_queued, PendingFrame, QueuedWrite};
+use crate::face::ws_frame::{write_queued, PendingFrame, QueuedWrite};
 
 const WS_PING: Duration = Duration::from_secs(30);
 const POLL: Duration = Duration::from_millis(100);

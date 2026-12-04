@@ -13,7 +13,9 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
 
+use crate::face::asset::AssetStream;
 use crate::face::console_events::{ConsoleHub, ConsoleSse};
+use crate::face::console_ws::ConsoleWs;
 use crate::face::install_job;
 use crate::kernel::schema::{MAX_PROTOCOL, MAX_SCHEMA};
 use crate::manage as plugin;
@@ -212,6 +214,49 @@ impl ApiFace {
             lan,
             jobs: Arc::new(install_job::Jobs::new()),
             console,
+        }
+    }
+
+    /// `/api/v1/ws`：控制台唯一的实时通道（#564）。
+    ///
+    /// 拒绝必须在返回流之前做完，否则浏览器只会看到一条被关掉的 WebSocket。
+    /// 与 SSE 不同，WebSocket 不受同源策略约束：跨站页面也能直接连
+    /// `ws://127.0.0.1:8787`，所以这里无条件校验 `Origin`（非浏览器客户端不带
+    /// 这个头，不构成 CSRF 通道）。
+    fn console_ws(&self, request: &Request) -> Exchange {
+        if http::header(&request.headers, "origin").is_some()
+            && !http::same_origin(&request.headers)
+        {
+            return Exchange::Stream(Box::new(AssetStream::error(
+                403,
+                "forbidden",
+                "cross-origin WebSocket calls are not allowed",
+            )));
+        }
+        if request.principal == AuthKind::Cookie
+            && http::header(&request.headers, "origin").is_none()
+        {
+            return Exchange::Stream(Box::new(AssetStream::error(
+                403,
+                "forbidden",
+                "Origin is required for cookie-authenticated WebSocket calls",
+            )));
+        }
+        match crate::wire::ws::accept::ws_accept(&request.headers) {
+            Ok(accept) => {
+                Exchange::Stream(Box::new(ConsoleWs::new(accept, self.console.subscribe())))
+            }
+            Err(message) => Exchange::Stream(Box::new(AssetStream::response(
+                http::response_with_headers(
+                    426,
+                    "text/plain; charset=utf-8",
+                    &[
+                        ("Upgrade".to_string(), "websocket".to_string()),
+                        ("Sec-WebSocket-Version".to_string(), "13".to_string()),
+                    ],
+                    message.as_bytes(),
+                ),
+            ))),
         }
     }
 
@@ -651,6 +696,9 @@ impl Face for ApiFace {
                 done.complete(Exchange::Stream(Box::new(ConsoleSse::new(
                     self.console.subscribe(),
                 ))));
+            }
+            Endpoint::ConsoleWs => {
+                done.complete(self.console_ws(&request));
             }
             Endpoint::Login => {
                 done.complete(Exchange::Response(self.login(&request)));

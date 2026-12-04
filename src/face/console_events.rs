@@ -38,11 +38,21 @@ const CHUNK_OVERHEAD: usize = 10 + 4;
 /// 发布者在有新快照时唤唤醒服务器 loop（沿用 `uichannel` 的 wake 约定）。
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
 
-/// 一份快照的版本与已经框好的 SSE 字节。
+/// 一份已发布的快照：版本、带 `version` 的完整 JSON，以及已经框好的 SSE 字节。
+///
+/// 两种传输共用同一份值：SSE 写 `sse`，WebSocket 写 `json`（#564）。
+pub struct Snapshot {
+    pub version: u64,
+    /// 完整快照 JSON（含 `version` 字段），供 WebSocket 直接下发。
+    pub json: Arc<String>,
+    /// `/api/v1/events` 的 `event: snapshot` 帧。
+    sse: Arc<Vec<u8>>,
+}
+
+/// 最新发布：快照与语义指纹。指纹只用于去重，不发给客户端。
 struct Published {
-    version: u64,
-    json: String,
-    event: Arc<Vec<u8>>,
+    snapshot: Arc<Snapshot>,
+    fingerprint: String,
 }
 
 pub struct ConsoleHub {
@@ -99,29 +109,35 @@ impl ConsoleHub {
         let mut latest = self.latest.lock().expect("console snapshot");
         if latest
             .as_ref()
-            .is_some_and(|published| published.json == fingerprint)
+            .is_some_and(|published| published.fingerprint == fingerprint)
         {
             return;
         }
-        let version = latest.as_ref().map_or(1, |published| published.version + 1);
+        let version = latest
+            .as_ref()
+            .map_or(1, |published| published.snapshot.version + 1);
         let mut value = value;
         value["version"] = json!(version);
         let json = value.to_string();
-        *latest = Some(Published {
+        let snapshot = Arc::new(Snapshot {
             version,
-            json: fingerprint,
-            event: Arc::new(frame(version, &json)),
+            sse: Arc::new(sse_frame(version, &json)),
+            json: Arc::new(json),
+        });
+        *latest = Some(Published {
+            snapshot,
+            fingerprint,
         });
         drop(latest);
         self.wake();
     }
 
-    fn snapshot(&self) -> Option<(u64, Arc<Vec<u8>>)> {
+    fn snapshot(&self) -> Option<Arc<Snapshot>> {
         self.latest
             .lock()
             .expect("console snapshot")
             .as_ref()
-            .map(|published| (published.version, published.event.clone()))
+            .map(|published| published.snapshot.clone())
     }
 
     fn unsubscribe(&self) {
@@ -149,13 +165,13 @@ pub struct Subscription {
 
 impl Subscription {
     /// 取比当前游标新的一版；版本跳跃时直接给最新版。
-    pub fn poll(&mut self) -> Option<Arc<Vec<u8>>> {
-        let (version, event) = self.hub.snapshot()?;
-        if version <= self.cursor {
+    pub fn poll(&mut self) -> Option<Arc<Snapshot>> {
+        let snapshot = self.hub.snapshot()?;
+        if snapshot.version <= self.cursor {
             return None;
         }
-        self.cursor = version;
-        Some(event)
+        self.cursor = snapshot.version;
+        Some(snapshot)
     }
 }
 
@@ -185,7 +201,7 @@ fn stable_fingerprint(value: &Value) -> String {
     stable.to_string()
 }
 
-fn frame(version: u64, json: &str) -> Vec<u8> {
+fn sse_frame(version: u64, json: &str) -> Vec<u8> {
     format!("event: snapshot\ndata: {json}\nid: {version}\n\n").into_bytes()
 }
 
@@ -265,8 +281,8 @@ impl ConsoleSse {
                     return self.wait(StreamAction::NeedWrite, now);
                 }
             }
-            if let Some(event) = self.subscription.poll() {
-                self.pending = Some((event, 0));
+            if let Some(snapshot) = self.subscription.poll() {
+                self.pending = Some((snapshot.sse.clone(), 0));
                 continue;
             }
             if self.heartbeat.elapsed() >= HEARTBEAT {
@@ -334,11 +350,11 @@ mod tests {
 
         hub.publish(json!({"services": []}));
         let first = subscription.poll().expect("first snapshot");
-        assert!(String::from_utf8_lossy(&first).contains("\"services\""));
+        assert!(first.json.contains("\"services\""));
 
         hub.publish(json!({"services": [{"id": "a"}]}));
         let second = subscription.poll().expect("second snapshot");
-        assert!(String::from_utf8_lossy(&second).contains("\"id\":\"a\""));
+        assert!(second.json.contains("\"id\":\"a\""));
         assert!(
             subscription.poll().is_none(),
             "no new version after the latest"

@@ -35,6 +35,8 @@ pub(crate) enum Endpoint {
     Logout,
     /// `/api/v1/events`: the console's host → client SSE snapshot bus (#557).
     ConsoleEvents,
+    /// `/api/v1/ws`: the console's single realtime WebSocket channel (#564).
+    ConsoleWs,
     /// A macro-declared API route, identified by its handler name.
     Api(&'static str),
     /// A macro-declared pre-body route, identified by its handler name.
@@ -660,6 +662,16 @@ static MANUAL_SPECS: &[RouteSpec] = &[
         Owner::Api,
         GET,
         Pattern::Exact(&["/api/v1/events"]),
+        Body::Streamed,
+        Run::Inline,
+        false,
+        0,
+    ),
+    row(
+        Endpoint::ConsoleWs,
+        Owner::Api,
+        GET,
+        Pattern::Exact(&["/api/v1/ws"]),
         Body::Streamed,
         Run::Inline,
         false,

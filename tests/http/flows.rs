@@ -1203,6 +1203,62 @@ fn the_console_event_stream_pushes_a_snapshot_and_an_update() {
     assert!(update.contains("\"runs\""), "{update}");
 }
 
+/// #564：控制台的全局 WebSocket 通道。首帧是完整快照，状态变化再推一帧；
+/// 客户端发的 ping 由服务端用 pong 回答。
+#[test]
+fn the_console_websocket_pushes_a_snapshot_and_an_update() {
+    let mut sandbox = Sandbox::new();
+    write_flow(&sandbox, "digest", "汇总一周", Some(digest_entry()));
+    sandbox.start_daemon();
+    let address = sandbox.wait_for_http();
+    wait_for_state(&sandbox, &address, "digest", "running");
+
+    let (mut socket, status, head) =
+        ws_handshake_admitted(&mut sandbox, &address, "/api/v1/ws", &[]);
+    assert_eq!(status, 101, "{head}");
+
+    let first = read_snapshot_frame(&mut socket, "digest");
+    assert_eq!(first["type"], "snapshot");
+    assert!(first["snapshot"]["services"].is_array(), "{first}");
+    assert!(first["snapshot"]["flows"].is_array(), "{first}");
+
+    ws_send(&mut socket, 0x1, br#"{"type":"ping"}"#);
+    let (opcode, payload) = ws_read(&mut socket);
+    assert_eq!(opcode, 0x1);
+    assert_eq!(
+        String::from_utf8_lossy(&payload),
+        "{\"type\":\"pong\"}",
+        "the console channel answers ping"
+    );
+
+    let queued = request(
+        &address,
+        "POST",
+        "/api/v1/flows/digest/trigger",
+        "application/json",
+        br#"{}"#,
+    );
+    assert_eq!(queued.status, 200, "{}", queued.body);
+    let run = queued.body["run_id"].as_str().expect("run id").to_string();
+    let update = read_snapshot_frame(&mut socket, &run);
+    assert!(update["snapshot"]["runs"].is_array(), "{update}");
+}
+
+/// 读到第一帧 `snapshot` 且包含 `needle` 为止；跳过心跳 ping/pong。
+fn read_snapshot_frame(socket: &mut std::net::TcpStream, needle: &str) -> Value {
+    for _ in 0..16 {
+        let (opcode, payload) = ws_read(socket);
+        if opcode != 0x1 {
+            continue;
+        }
+        let value: Value = serde_json::from_slice(&payload).expect("ws json");
+        if value["type"] == "snapshot" && String::from_utf8_lossy(&payload).contains(needle) {
+            return value;
+        }
+    }
+    panic!("no snapshot containing {needle}");
+}
+
 /// #561：空闲时不能每秒重发快照。旧实现把 epoch 与单调时间分别取整，同一个
 /// `since` 在一秒内交替成 T / T+1，hub 的去重失效；控制台于是每秒整表重建，
 /// 行按钮的 click 在 mousedown 与 mouseup 之间被换掉。

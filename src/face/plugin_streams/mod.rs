@@ -10,7 +10,6 @@
 //! availability); the server resolved the transport principal before the face
 //! ran.
 
-mod frame;
 pub mod raw;
 pub mod sse;
 pub mod ws;
