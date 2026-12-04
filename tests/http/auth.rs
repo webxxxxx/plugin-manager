@@ -96,8 +96,6 @@ fn password_auth_bearer_cookie_csrf() {
     let denied_version = request(&address, "GET", "/api/v1/version", "", b"");
     assert_eq!(denied_version.status, 401);
     assert_eq!(denied_version.body["error"]["code"], "unauthorized");
-    let denied_events = request(&address, "GET", "/api/v1/events", "", b"");
-    assert_eq!(denied_events.status, 401);
 
     // An export is a streamed face route now, but it is not a public route:
     // authentication still happens before any archive work.

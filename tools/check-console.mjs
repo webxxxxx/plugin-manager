@@ -2929,11 +2929,13 @@ const CHECKS = [
         "type === 'snapshot'",
         "applyConsoleSnapshot",
         "startEventFallback",
-        "new EventSource('/api/v1/events')",
       ]) {
         if (!page.includes(needle)) {
           throw new Error("the console lost its global realtime channel: " + needle);
         }
+      }
+      if (/EventSource|\/api\/v1\/events/.test(page)) {
+        throw new Error("the console still carries the SSE fallback channel");
       }
       if (/FLOW_TIMER|FLOW_POLL_MS|pollFlows/.test(page)) {
         throw new Error("the flows page still has its 2s polling loop");

@@ -294,7 +294,7 @@ fn serves_the_embedded_console() {
             && html.contains("function connectConsole")
             && html.contains("new WebSocket(")
             && html.contains("'/api/v1/ws'")
-            && html.contains("new EventSource('/api/v1/events')")
+            && !html.contains("EventSource")
             && html.contains("function applyFlowsSnapshot")
             && html.contains("function applyServicesSnapshot")
             && html.contains("function applyConsoleSnapshot")
