@@ -21,6 +21,7 @@ use crate::manage::Package;
 use crate::wire::control::channel::Reply;
 
 /// 池里完成、需要回到循环继续的那一段结果。
+#[allow(clippy::large_enum_variant)] // 每个 in-flight 安装才有一条，值在通道里只走一次；boxing 只为每次完成多一次分配。
 pub(super) enum Completion {
     /// install 的 verify：签名、文件表、平台、hooks 策略、解释器。
     InstallVerified {

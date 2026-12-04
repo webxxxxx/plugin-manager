@@ -194,6 +194,10 @@ impl Daemon {
     /// 池完成的结果回到循环，推进 pending 的下一段；超时的先回 timeout。
     pub(super) fn drain_completions(&mut self, clock: &Clock) {
         for (call, entry) in self.pending.expire(Instant::now()) {
+            warn!(
+                "call={} install failed: install timed out waiting for the host pool",
+                call
+            );
             let response = problem_response(
                 entry.id,
                 -32006,
@@ -230,6 +234,7 @@ impl Daemon {
         let verified = match outcome {
             Ok(verified) => verified,
             Err(error) => {
+                warn!("call={} install failed: {}", call, error.detail());
                 let response = problem_response(entry.id, -32006, error);
                 entry.reply.send(rpc::to_line(&stamp_call(response, call)));
                 super::plugins::cleanup_temp_payload(
@@ -244,6 +249,7 @@ impl Daemon {
         let name = verified.package.manifest.name.clone();
         let signature_verified = verified.signature_verified;
         if let Err(error) = self.reject_core_service(&id, Some(&name)) {
+            warn!("call={} install failed: {}", call, error.detail());
             let response = problem_response(entry.id, -32006, error);
             entry.reply.send(rpc::to_line(&stamp_call(response, call)));
             super::plugins::cleanup_temp_payload(
@@ -261,6 +267,7 @@ impl Daemon {
         let was_running = self.host.is_running(&id);
         if was_running && entry.install.strategy == crate::manage::Strategy::Replace {
             if let Err(error) = self.host.stop_service(&id, clock) {
+                warn!("call={} install failed: {}", call, error.detail());
                 let response = problem_response(entry.id, -32006, error);
                 entry.reply.send(rpc::to_line(&stamp_call(response, call)));
                 return;
@@ -315,7 +322,10 @@ impl Daemon {
                     clock,
                 ) {
                     Ok(status) => rpc::ok(entry.id, status_json(status)),
-                    Err(error) => problem_response(entry.id, -32006, error),
+                    Err(error) => {
+                        warn!("call={} install failed: {}", call, error.detail());
+                        problem_response(entry.id, -32006, error)
+                    }
                 }
             }
             (Ok(_), None) => problem_response(
@@ -323,7 +333,10 @@ impl Daemon {
                 -32000,
                 Problem::Internal.error("install commit completed without its state"),
             ),
-            (Err(error), _) => problem_response(entry.id, -32006, error),
+            (Err(error), _) => {
+                warn!("call={} install failed: {}", call, error.detail());
+                problem_response(entry.id, -32006, error)
+            }
         };
         super::plugins::cleanup_temp_payload(
             &self.config.paths,
