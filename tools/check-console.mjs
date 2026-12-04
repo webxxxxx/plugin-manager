@@ -2843,6 +2843,22 @@ const CHECKS = [
     },
   },
   {
+    id: "trigger-add-hover-is-quiet",
+    run(page) {
+      const add = cssRule(page, ".trig-add:hover:not(:disabled)");
+      if (!add || !/background:\s*#f7faff/.test(add) || !/color:\s*var\(--brand\)/.test(add)) {
+        throw new Error("the add-trigger button still inherits the primary button hover fill");
+      }
+      if (page.includes(".trig-add:hover {")) {
+        throw new Error("the bare add-trigger hover rule is back");
+      }
+      return "the add-trigger button hovers with the quiet tint, not the primary fill";
+    },
+    mutate(page) {
+      return page.replace(".trig-add:hover:not(:disabled) {", ".trig-add:hover {");
+    },
+  },
+  {
     id: "flow-name-hover-and-delete",
     run(page) {
       const hover = cssRule(page, ".flow-name:hover:not(:disabled)");
