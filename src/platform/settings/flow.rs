@@ -60,6 +60,8 @@ pub struct FlowSettings {
     pub retry_backoff_max_ms: u64,
     /// Per-target in-flight limits, process-wide (#585); empty = unlimited.
     pub target_concurrency: BTreeMap<String, u32>,
+    /// 人工闸门最多等多久；0 = 不限（#591）。
+    pub pause_timeout_secs: u32,
 }
 
 impl Settings {
@@ -85,6 +87,7 @@ impl Settings {
             retry_attempts: self.flow_retry_attempts.unwrap_or(3),
             retry_backoff_max_ms: u64::from(self.flow_retry_backoff_max_ms.unwrap_or(5000)),
             target_concurrency: self.flow_target_concurrency.clone().unwrap_or_default(),
+            pause_timeout_secs: self.flow_pause_timeout_secs.unwrap_or(0),
         }
     }
 }
@@ -109,6 +112,7 @@ pub(super) fn is_key(key: &str) -> bool {
             | "flow_retry_attempts"
             | "flow_retry_backoff_max_ms"
             | "flow_target_concurrency"
+            | "flow_pause_timeout_secs"
     )
 }
 
@@ -171,6 +175,8 @@ pub(super) fn parse(
             .map(|value| settings.flow_retry_backoff_max_ms = Some(value as u32)),
         "flow_target_concurrency" => parse_target_concurrency(value, index)
             .map(|map| settings.flow_target_concurrency = Some(map)),
+        "flow_pause_timeout_secs" => parse_range(value, key, index, 0, 86_400)
+            .map(|value| settings.flow_pause_timeout_secs = Some(value as u32)),
         _ => return None,
     };
     Some(result)

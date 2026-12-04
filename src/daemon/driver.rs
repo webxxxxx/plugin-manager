@@ -1239,6 +1239,17 @@ impl Daemon {
                 ),
             },
             #[cfg(feature = "flow")]
+            control::Command::FlowApprove { run, note } => {
+                match self.engine.approve(&run, note, now, clock) {
+                    Some(value) => rpc::ok(id, value),
+                    None => problem_response(
+                        id,
+                        -32023,
+                        Problem::Invalid.error("run is not paused at a gate"),
+                    ),
+                }
+            }
+            #[cfg(feature = "flow")]
             control::Command::FlowResume { run, from, force } => {
                 match crate::supervise::ops::flow_admin::resume(
                     &mut self.host,

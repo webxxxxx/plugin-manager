@@ -55,6 +55,10 @@ fn record(id: &str, state: RunState, queued_at: &str) -> RunRecord {
         queued_at: queued_at.to_string(),
         started_at: None,
         finished_at: None,
+        gate_step: None,
+        paused_at: None,
+        approved_at: None,
+        approve_note: None,
         steps: vec![StepRecord {
             queue_ms: None,
             id: "run".into(),
@@ -172,12 +176,15 @@ fn startup_repair_fails_queued_and_running_records() {
         ))
         .expect("running");
     store
+        .save(&record("r-p", RunState::Paused, "2026-12-03T10:00:01.500Z"))
+        .expect("paused");
+    store
         .save(&finished("r-done", "2026-12-03T10:00:02.000Z"))
         .expect("done");
 
     let repaired = store.mark_interrupted("2026-12-03T12:00:00.000Z");
-    assert_eq!(repaired.len(), 2);
-    for id in ["r-q", "r-r"] {
+    assert_eq!(repaired.len(), 3);
+    for id in ["r-q", "r-r", "r-p"] {
         let record = store.load(id).expect("repaired");
         assert_eq!(record.state, RunState::Failed);
         assert_eq!(

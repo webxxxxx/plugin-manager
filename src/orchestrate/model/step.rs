@@ -105,6 +105,8 @@ pub struct Step {
     pub retry: Option<RetryPolicy>,
     /// Failure policy (#587); the entry step may not use `continue`.
     pub on_error: OnError,
+    /// 人工闸门（#591）：派发这一步之前整条 run 暂停，等 `flow.approve`。
+    pub gate: bool,
 }
 
 /// `steps[].retry` (#584): `attempts` 1..=10, `backoff_ms` 0..=30000.

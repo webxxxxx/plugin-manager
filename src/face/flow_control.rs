@@ -88,6 +88,22 @@ pub(crate) fn parse(
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
         }),
+        "flow.approve" => Ok(Command::FlowApprove {
+            run: params
+                .get("id")
+                .or_else(|| params.get("run"))
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .ok_or_else(|| {
+                    rpc::err_data(
+                        id.clone(),
+                        -32602,
+                        "flow.approve requires id or run",
+                        Problem::Invalid.error_data(),
+                    )
+                })?,
+            note: optional_string(params, "note"),
+        }),
         "flow.resume" => Ok(Command::FlowResume {
             run: params
                 .get("id")

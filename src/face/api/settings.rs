@@ -369,6 +369,7 @@ pub(super) fn effective(
         "flow_max_run_secs" => json!(settings.flow().max_run_secs),
         "flow_retry_attempts" => json!(settings.flow().retry_attempts),
         "flow_retry_backoff_max_ms" => json!(settings.flow().retry_backoff_max_ms),
+        "flow_pause_timeout_secs" => json!(settings.flow().pause_timeout_secs),
         "flow_target_concurrency" => json!(settings
             .flow()
             .target_concurrency

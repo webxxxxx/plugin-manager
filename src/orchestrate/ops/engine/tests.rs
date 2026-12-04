@@ -1124,6 +1124,162 @@ fn cancelling_a_run_releases_target_slots() {
 }
 
 #[test]
+fn a_gate_pauses_the_run_until_approved() {
+    let mut harness = Harness::new(settings());
+    harness.fake = Fake::default().with_target("a.get", Effect::Read, true);
+    let flow = json!({"steps": [{"id": "one", "target": "a.get", "gate": true}]});
+    let id = harness.submit("f", flow, json!({}), Value::Null);
+    harness.tick();
+    assert!(harness.fake.calls.is_empty(), "the gate stops the dispatch");
+    let record = harness.engine.get(&id).expect("record");
+    assert_eq!(record.state, RunState::Paused);
+    assert_eq!(record.gate_step.as_deref(), Some("one"));
+    assert!(harness
+        .engine
+        .approve(&id, Some("ok".into()), harness.now, &harness.clock)
+        .is_some());
+    harness.tick();
+    assert_eq!(harness.fake.calls.len(), 1, "approval resumes the dispatch");
+    harness.fake.complete(json!("done"));
+    harness.tick();
+    let record = harness.engine.get(&id).expect("record");
+    assert_eq!(record.state, RunState::Succeeded);
+    assert_eq!(record.approve_note.as_deref(), Some("ok"));
+    assert!(record.approved_at.is_some());
+}
+
+#[test]
+fn a_paused_run_does_not_hold_a_run_slot() {
+    let mut settings = settings();
+    settings.flow_max_runs = Some(1);
+    let mut harness = Harness::new(settings);
+    harness.fake = Fake::default().with_target("a.get", Effect::Read, true);
+    let gated = json!({"steps": [{"id": "one", "target": "a.get", "gate": true}]});
+    let plain = json!({"steps": [{"id": "other", "target": "a.get"}]});
+    harness.submit("f1", gated, json!({}), Value::Null);
+    harness.submit("f2", plain, json!({}), Value::Null);
+    // First pass pauses f1; the next admission sees the freed slot.
+    harness.tick();
+    harness.tick();
+    assert_eq!(
+        harness.fake.calls.len(),
+        1,
+        "the paused run does not hold the only slot"
+    );
+    let states: Vec<RunState> = harness.engine.list().iter().map(|run| run.state).collect();
+    assert!(states.contains(&RunState::Paused));
+}
+
+#[test]
+fn a_pause_timeout_cancels_the_run() {
+    let mut settings = settings();
+    settings.flow_pause_timeout_secs = Some(1);
+    let mut harness = Harness::new(settings);
+    harness.fake = Fake::default().with_target("a.get", Effect::Read, true);
+    let flow = json!({"steps": [{"id": "one", "target": "a.get", "gate": true}]});
+    let id = harness.submit("f", flow, json!({}), Value::Null);
+    harness.tick();
+    assert_eq!(
+        harness.engine.get(&id).expect("record").state,
+        RunState::Paused
+    );
+    harness.now = Now::at(harness.now.mono_ms + 1_500, harness.now.epoch_secs + 1);
+    harness.tick();
+    let record = harness.engine.get(&id).expect("record");
+    assert_eq!(record.state, RunState::Cancelled);
+    assert!(record.finished_at.is_some());
+}
+
+#[test]
+fn approving_a_run_that_is_not_paused_is_rejected() {
+    let mut harness = Harness::new(settings());
+    harness.fake = Fake::default().with_target("a.get", Effect::Read, true);
+    let flow = json!({"steps": [{"id": "one", "target": "a.get"}]});
+    let id = harness.submit("f", flow, json!({}), Value::Null);
+    harness.tick();
+    assert!(harness
+        .engine
+        .approve(&id, None, harness.now, &harness.clock)
+        .is_none());
+    assert!(harness
+        .engine
+        .approve("missing", None, harness.now, &harness.clock)
+        .is_none());
+}
+
+#[test]
+fn every_gate_pauses_once() {
+    let mut harness = Harness::new(settings());
+    harness.fake = Fake::default().with_target("a.get", Effect::Read, true);
+    let flow = json!({"steps": [
+        {"id": "one", "target": "a.get", "gate": true},
+        {"id": "two", "target": "a.get", "needs": ["one"], "gate": true}
+    ]});
+    let id = harness.submit("f", flow, json!({}), Value::Null);
+    harness.tick();
+    assert_eq!(
+        harness
+            .engine
+            .get(&id)
+            .expect("record")
+            .gate_step
+            .as_deref(),
+        Some("one")
+    );
+    harness
+        .engine
+        .approve(&id, None, harness.now, &harness.clock);
+    harness.tick();
+    harness.fake.complete(json!("ok"));
+    harness.tick();
+    let record = harness.engine.get(&id).expect("record");
+    assert_eq!(record.state, RunState::Paused);
+    assert_eq!(record.gate_step.as_deref(), Some("two"));
+    harness
+        .engine
+        .approve(&id, None, harness.now, &harness.clock);
+    harness.tick();
+    harness.fake.complete(json!("ok"));
+    harness.tick();
+    assert_eq!(
+        harness.engine.get(&id).expect("record").state,
+        RunState::Succeeded
+    );
+}
+
+#[test]
+fn pause_time_does_not_count_against_the_wall_clock() {
+    let mut settings = settings();
+    settings.flow_max_run_secs = Some(1);
+    let mut harness = Harness::new(settings);
+    harness.fake = Fake::default().with_target("a.get", Effect::Read, true);
+    let flow = json!({"steps": [{"id": "one", "target": "a.get", "gate": true}]});
+    let id = harness.submit("f", flow, json!({}), Value::Null);
+    harness.tick();
+    assert_eq!(
+        harness.engine.get(&id).expect("record").state,
+        RunState::Paused
+    );
+    harness.now = Now::at(harness.now.mono_ms + 5_000, harness.now.epoch_secs + 5);
+    harness.tick();
+    assert_eq!(
+        harness.engine.get(&id).expect("record").state,
+        RunState::Paused,
+        "a paused run is never wall-clock cancelled"
+    );
+    harness
+        .engine
+        .approve(&id, None, harness.now, &harness.clock);
+    harness.tick();
+    harness.fake.complete(json!("ok"));
+    harness.tick();
+    assert_eq!(
+        harness.engine.get(&id).expect("record").state,
+        RunState::Succeeded
+    );
+}
+
+#[test]
 fn an_unsafe_retryable_failure_is_not_retried() {
     let mut harness = Harness::new(settings());
     harness.fake = Fake::default().with_target("a.get", Effect::Write, false);

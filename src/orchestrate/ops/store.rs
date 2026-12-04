@@ -126,7 +126,10 @@ impl FileStore {
     pub fn mark_interrupted(&self, finished_at: &str) -> Vec<String> {
         let mut repaired = Vec::new();
         for mut record in self.scan() {
-            if !matches!(record.state, RunState::Queued | RunState::Running) {
+            if !matches!(
+                record.state,
+                RunState::Queued | RunState::Running | RunState::Paused
+            ) {
                 continue;
             }
             record.state = RunState::Failed;

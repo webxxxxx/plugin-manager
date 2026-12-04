@@ -100,6 +100,8 @@ pub struct Engine {
     retry: RetryLimits,
     /// 每 target 的进程级在途名额上限（#585）；空 = 不限。
     target_limits: std::collections::BTreeMap<String, u32>,
+    /// 人工闸门的等待上限；`None` = 不限（#591）。
+    pause_timeout: Option<std::time::Duration>,
     /// 当前在途计数，只由在途调用持有（#585）。
     target_in_flight: std::collections::BTreeMap<String, u32>,
     store: FileStore,
@@ -165,11 +167,14 @@ impl Engine {
             backoff_max_ms: settings.retry_backoff_max_ms,
         };
         let target_limits = settings.target_concurrency.clone();
+        let pause_timeout = (settings.pause_timeout_secs > 0)
+            .then(|| std::time::Duration::from_secs(u64::from(settings.pause_timeout_secs)));
         Engine {
             settings,
             budget,
             retry,
             target_limits,
+            pause_timeout,
             target_in_flight: std::collections::BTreeMap::new(),
             store,
             checkpoints,
@@ -274,6 +279,76 @@ impl Engine {
         Ok(removed)
     }
 
+    /// 批准一条暂停中的 run（#591）。未暂停或不存在返回 `None`。
+    pub fn approve(
+        &mut self,
+        id: &str,
+        note: Option<String>,
+        now: Now,
+        clock: &Clock,
+    ) -> Option<Value> {
+        let Some(mut run) = self.runs.remove(id) else {
+            return None;
+        };
+        if run.record.state != crate::orchestrate::model::RunState::Paused {
+            self.runs.insert(id.to_string(), run);
+            return None;
+        }
+        let mut env = RunEnv {
+            store: &self.store,
+            checkpoints: &self.checkpoints,
+            log: &mut self.log,
+            done: self.done_tx.clone(),
+            events: self.event_tx.clone(),
+            queue_bytes: self.event_queue_bytes.clone(),
+            budget: self.budget,
+            retry: self.retry,
+            target_in_flight: &mut self.target_in_flight,
+            target_limits: &self.target_limits,
+        };
+        let approved = run.approve(note, now, clock, &mut env);
+        let state = run.record.state.as_str();
+        self.runs.insert(id.to_string(), run);
+        approved.then(|| serde_json::json!({"run": id, "state": state}))
+    }
+
+    /// 暂停超时：把等太久的闸门按取消处理（#591）。
+    fn expire_pauses(&mut self, now: Now, clock: &Clock) {
+        let Some(timeout) = self.pause_timeout else {
+            return;
+        };
+        let ids: Vec<String> = self
+            .runs
+            .iter()
+            .filter(|(_, run)| {
+                run.record.state == crate::orchestrate::model::RunState::Paused
+                    && run.paused_mono_ms.is_some_and(|paused| {
+                        now.mono_ms.saturating_sub(paused) >= timeout.as_millis() as u64
+                    })
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in ids {
+            let Some(mut run) = self.runs.remove(&id) else {
+                continue;
+            };
+            let mut env = RunEnv {
+                store: &self.store,
+                checkpoints: &self.checkpoints,
+                log: &mut self.log,
+                done: self.done_tx.clone(),
+                events: self.event_tx.clone(),
+                queue_bytes: self.event_queue_bytes.clone(),
+                budget: self.budget,
+                retry: self.retry,
+                target_in_flight: &mut self.target_in_flight,
+                target_limits: &self.target_limits,
+            };
+            let end = run.cancel(clock.epoch_ms(), &mut env, "pause timed out");
+            self.finish_run(run, end, now, clock);
+        }
+    }
+
     /// Test accessor for the process-wide in-flight counters (#585).
     #[cfg(test)]
     pub fn target_in_flight(&self) -> &std::collections::BTreeMap<String, u32> {
@@ -304,6 +379,7 @@ impl Engine {
         // the attempt is still Running.
         self.apply_events(now);
         self.apply_completions(now, clock);
+        self.expire_pauses(now, clock);
         self.notifier
             .drain(now, clock, &self.store, &mut self.ring, &mut self.log);
         self.fire_triggers(now, clock);

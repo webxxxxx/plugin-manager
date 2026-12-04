@@ -170,6 +170,17 @@ pub(super) const FLOW_KEYS: &[ConfKey] = &[
         needs_restart: true,
     },
     ConfKey {
+        key: "flow_pause_timeout_secs",
+        label: "人工闸门等待上限",
+        group: Group::Flow,
+        kind: Kind::Seconds,
+        default: "0（0..86400；0 = 不限）",
+        doc: "一条 run 在 `gate: true` 的 step 前最多等多久 `flow.approve`；超时按取消处理。",
+        recommend: "默认 0；人工评审通常几小时内，设一个上限防止忘记的 run 永远挂着。",
+        editable_in_console: true,
+        needs_restart: true,
+    },
+    ConfKey {
         key: "flow_target_concurrency",
         label: "每 target 并发名额",
         group: Group::Flow,
