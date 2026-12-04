@@ -175,7 +175,7 @@ sequenceDiagram
     D-->>C: tools/call result
 ```
 
-daemon 只递交调用，不等待；slot 事件循环在完成/超时时调用 `done`，所以慢插件占 pending 表而不是线程。progress 走原客户端通道，最终结果走 `done`。
+daemon 只递交调用，不等待；slot 事件循环在完成/超时时调用 `done`，所以慢插件占 pending 表而不是线程。progress 走原客户端通道，最终结果走 `done`。flow step 没有控制通道：它把 `EventSink` 交给 `Wire::call`，事件按 `(step, attempt)` 记进 run 记录，结果仍是单值（#523）。
 
 ## 5. 目录
 

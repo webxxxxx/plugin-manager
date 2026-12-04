@@ -199,6 +199,10 @@ _Avoid_: 请求 id（那是 JSON-RPC 的 `id`，由客户端决定）、trace id
 一次调用的结果交付：成功或失败都通过它一次性送出；调用入口只同步表达「没被尝试」的拒绝，不等待实现完成。
 _Avoid_: 返回值、回调函数
 
+**事件（Event）**:
+一次调用期间、`done` 之前投递的进度或数据块（`EventKind` 为 `progress` / `data`）。它不替代结果：结果仍由 `Reply` 一次性交付。flow step 通过 `Wire::call` 的 `events` sink 接收，按 `(step, attempt)` 记进 run 记录（有界、可截断、永不判失败）；管理面仍用原控制通道的 progress 投影。见 [ADR-0013](docs/adr/0013-service-contract-interface.md)。
+_Avoid_: 日志事件、流式回复（那是把事件塞进 `Reply`）
+
 **内存预算（Memory budget）**:
 svcd 每次启动从本机推导出的**进程峰值内存上限**：`auto` 取可用内存（打 25% 折扣）、容器 cgroup v2 额度、编译期上限三者最小，再受 64 MiB 下限约束并向下量化到固定台阶；显式 `mem_budget_bytes` 写多少就是多少，只受编译期上限约束，不做下限抬升与量化。与调用信封里的「调用预算」不是同一个词：调用预算是一次调用的时间与限流额度，内存预算属于整个进程。`MEM_LEVEL=low|middle|high` 只做它的天花板（128 MiB / 512 MiB / 8 GiB），不再为任何单个键选默认值；`high` 是 8 GiB 而不是 2 GiB，因为 `auto` 是可用内存的 25%，2 GiB 的上限会让 ≥8 GiB 可用内存的机器上 `auto` 饱和、预算不再跟着机器走（ADR-0026 修订三）。显式尺寸也可以写成百分比：`mem_budget_percent = 1..100` 取同一个探测输入的份额，与 `mem_budget_bytes` 互斥。见 [ADR-0026](docs/adr/0026-the-memory-budget-is-the-truth.md)。
 探测的每一项都可以被 `svcd.conf` 的 `probe_*` 键取代：写了的项以配置为准，且不再读 OS（`0` 表示未知）。
