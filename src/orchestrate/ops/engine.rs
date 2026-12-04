@@ -340,6 +340,47 @@ impl Engine {
         approved.then(|| serde_json::json!({"run": id, "state": state}))
     }
 
+    /// 父 step 的 token 已触发时，取消它的子 run——queued / paused / running
+    /// 都算（#589）：queued 不必等准入，paused 不必等批准。
+    fn expire_child_cancels(&mut self, now: Now, clock: &Clock) {
+        use crate::orchestrate::model::RunState;
+        let ids: Vec<String> = self
+            .runs
+            .iter()
+            .filter(|(_, run)| {
+                matches!(
+                    run.record.state,
+                    RunState::Queued | RunState::Paused | RunState::Running
+                ) && run.parent_cancelled()
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in ids {
+            let Some(mut run) = self.runs.remove(&id) else {
+                continue;
+            };
+            if run.record.state == RunState::Queued {
+                self.queue.retain(|queued| queued != &id);
+                self.queued.fetch_sub(1, Ordering::SeqCst);
+            }
+            let mut env = RunEnv {
+                store: &self.store,
+                checkpoints: &self.checkpoints,
+                log: &mut self.log,
+                done: self.done_tx.clone(),
+                events: self.event_tx.clone(),
+                queue_bytes: self.event_queue_bytes.clone(),
+                budget: self.budget,
+                retry: self.retry,
+                target_in_flight: &mut self.target_in_flight,
+                target_limits: &self.target_limits,
+                cache: &self.cache,
+            };
+            let end = run.cancel(clock.epoch_ms(), &mut env, "parent run cancelled");
+            self.finish_run(run, end, now, clock);
+        }
+    }
+
     /// 暂停中的 run 不再派发，但已派发的调用仍要按自己的 deadline 结算（#591）。
     fn tick_paused_runs(&mut self, now: Now, clock: &Clock) {
         let ids: Vec<String> = self
@@ -443,6 +484,7 @@ impl Engine {
         self.apply_events(now);
         self.apply_completions(now, clock);
         self.expire_pauses(now, clock);
+        self.expire_child_cancels(now, clock);
         self.tick_paused_runs(now, clock);
         self.notifier
             .drain(now, clock, &self.store, &mut self.ring, &mut self.log);
@@ -814,7 +856,8 @@ impl Engine {
             target_limits: &self.target_limits,
             cache: &self.cache,
         };
-        let end = run.cancel(clock.epoch_ms(), &mut env, "run cancelled");
+        let detail = format!("run {id} cancelled");
+        let end = run.cancel(clock.epoch_ms(), &mut env, &detail);
         self.finish_run(run, end, clock.now(), clock);
         true
     }

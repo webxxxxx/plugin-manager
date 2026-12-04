@@ -263,6 +263,14 @@ fn eval(expr: &Expr, scope: &Scope, budget: &mut Budget) -> Result<Value, EvalEr
             let over = eval(over, scope, budget)?;
             let items = collection("$reduce", &over, budget)?;
             let mut acc = eval(init, scope, budget)?;
+            let init_bytes = serde_json::to_vec(&acc)
+                .map(|bytes| bytes.len())
+                .unwrap_or(usize::MAX);
+            if init_bytes > MAX_REDUCE_ACC_BYTES {
+                return Err(EvalError::evaluation(format!(
+                    "$reduce init is {init_bytes} bytes, above the {MAX_REDUCE_ACC_BYTES} limit"
+                )));
+            }
             for (index, item) in items.iter().enumerate() {
                 let inner = Scope {
                     item: Some(item),

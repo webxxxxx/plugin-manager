@@ -25,14 +25,17 @@ step 就**调用一条子流**。复合服务在注册表与调用面上和普�
 | succeeded | succeeded，output = 子 run 的 reply |
 | succeeded + `partial` | succeeded（partial 不向上传播） |
 | failed | failed，class/detail 继承子 run 的失败 |
-| cancelled（父取消/父 step 超时） | cancelled 沿父的取消路径，父 run 也 cancelled |
-| cancelled（外部 `flow stop`） | failed(class=Cancelled)，**不**级联取消父 run；`best_effort` 分支仍能跑 |
+| cancelled（父 run 取消） | cancelled 沿父的取消路径，父 run 也 cancelled |
+| cancelled（父 step 超时） | 子 run cancelled；父 step 记 Timeout，父 run 按失败处理（不因超时被取消） |
+| cancelled（外部 `flow stop`） | failed(class=Cancelled)，detail 带子 run id，**不**级联取消父 run；`best_effort` 分支仍能跑 |
 
 ## 取消
 
 - 父 run 取消（客户端、`flow stop A`、预算/墙钟）→ 父 step 的在飞 token 取消
   → 子 run 的 `parent_cancel` 触发 → 子 run 走同一条 `cancel()`，detail 为
   「parent run cancelled」；更深层级用同一路径级联。
+- **queued / paused 的子 run 也会被取消**：取消检查在每轮 tick 的准入与暂停
+  处理之前跑，不需要等准入或等批准。
 - 父 step 超时同样取消子 run：超时取消的正是派发时交给子流的 token。
 - 子 run 被取消**不**反推父 run 状态。
 

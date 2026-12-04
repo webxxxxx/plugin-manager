@@ -78,7 +78,10 @@ impl Wire for CompositeWire {
             trigger: Trigger::Capability { call },
             done: Some(done),
             parent: invocation.parent.clone(),
-            cancel: Some(invocation.cancel.clone()),
+            cancel: invocation
+                .parent
+                .as_ref()
+                .map(|_| invocation.cancel.clone()),
         };
         match self.handle.tx.send(enqueue) {
             Ok(()) => {}
