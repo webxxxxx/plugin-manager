@@ -661,6 +661,7 @@
     "src/orchestrate/ops/notify.rs": "orchestrate",
     "src/orchestrate/ops/calls.rs": "orchestrate",
     "src/orchestrate/ops/checkpoint.rs": "orchestrate",
+    "src/orchestrate/ops/resume.rs": "orchestrate",
     "src/orchestrate/ops/eval.rs": "orchestrate",
     "src/orchestrate/ops/eval/tests.rs": "orchestrate",
     "src/orchestrate/ops/run.rs": "orchestrate",
