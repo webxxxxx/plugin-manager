@@ -47,7 +47,10 @@ impl Daemon {
             let disconnected = self.drain(clock);
             let now = clock.now();
             self.watchdog.beat(watchdog::Phase::HostTick);
-            self.host.tick(now, clock);
+            self.host.tick(now);
+            if self.host.take_rescan_request() {
+                self.begin_reload_internal();
+            }
             if self.host.take_rescan_request() {
                 self.begin_reload_internal();
             }
@@ -740,7 +743,7 @@ impl Daemon {
         let response = match (outcome, state.commit.as_ref()) {
             (Ok(service), Some(commit)) => {
                 let id = service.id.as_str().to_string();
-                match self.finish_install_begin(
+                match self.finish_install(
                     call,
                     &id,
                     &commit.version,
@@ -748,6 +751,7 @@ impl Daemon {
                     service,
                     commit.still_running,
                     commit.was_running,
+                    true,
                     clock,
                 ) {
                     Ok((status, Some(plan))) => {
@@ -1175,21 +1179,6 @@ impl Daemon {
                     ),
                 }
             }
-            control::Command::Start { service } => status_response(
-                id,
-                -32003,
-                self.service_action(ServiceOp::Start, &service, clock),
-            ),
-            control::Command::Stop { service } => status_response(
-                id,
-                -32004,
-                self.service_action(ServiceOp::Stop, &service, clock),
-            ),
-            control::Command::Restart { service } => status_response(
-                id,
-                -32010,
-                self.service_action(ServiceOp::Restart, &service, clock),
-            ),
             control::Command::Enable { service } => {
                 status_response(id, -32005, self.host.set_enabled(&service, true, clock))
             }
@@ -1249,38 +1238,6 @@ impl Daemon {
                     Problem::Internal.error(format!("clear flows.log: {}", error)),
                 ),
             },
-            #[cfg(feature = "flow")]
-            control::Command::FlowUpsert { definition } => {
-                match crate::supervise::ops::flow_admin::upsert(
-                    &mut self.host,
-                    &mut self.engine,
-                    clock,
-                    &definition,
-                ) {
-                    Ok(applied) => rpc::ok(
-                        id,
-                        json!({
-                            "id": applied.id,
-                            "replaced": applied.replaced,
-                            "path": applied.path,
-                        }),
-                    ),
-                    Err(error) => problem_response(id, -32023, error),
-                }
-            }
-            #[cfg(feature = "flow")]
-            control::Command::FlowDelete { id: flow, force } => {
-                match crate::supervise::ops::flow_admin::delete(
-                    &mut self.host,
-                    &mut self.engine,
-                    clock,
-                    &flow,
-                    force,
-                ) {
-                    Ok(value) => rpc::ok(id, value),
-                    Err(error) => problem_response(id, -32023, error),
-                }
-            }
             #[cfg(feature = "flow")]
             control::Command::FlowResume { run, from, force } => {
                 match crate::supervise::ops::flow_admin::resume(
@@ -1386,21 +1343,6 @@ impl Daemon {
                     Err(error) => problem_response(id, -32003, error),
                 }
             }
-            control::Command::Reload => match self.host.reload(clock) {
-                Ok(summary) => {
-                    #[cfg(feature = "flow")]
-                    crate::supervise::ops::flow::sync(&mut self.host, &mut self.engine, clock);
-                    rpc::ok(id, summary)
-                }
-                Err(error) => problem_response(id, -32009, error),
-            },
-            control::Command::Install(install) => match self.install_plugin(install, call, clock) {
-                Ok(status) => rpc::ok(id, status_json(status)),
-                Err(error) => {
-                    warn!("call={} install failed: {}", call, error.detail());
-                    problem_response(id, -32006, error)
-                }
-            },
             control::Command::InstallStaged(install) => {
                 match self.install_staged(install, call, clock) {
                     Ok(status) => rpc::ok(id, status_json(status)),
@@ -1410,14 +1352,6 @@ impl Daemon {
                     }
                 }
             }
-            control::Command::Uninstall {
-                service,
-                purge,
-                force,
-            } => match self.uninstall_plugin(&service, purge, force, clock) {
-                Ok(()) => rpc::ok(id, json!({ "ok": true })),
-                Err(error) => problem_response(id, -32007, error),
-            },
             control::Command::AuthStatus => match self.auth_status() {
                 Ok(status) => rpc::ok(id, auth_json(&status)),
                 Err(error) => problem_response(id, -32008, error),
@@ -1486,6 +1420,13 @@ impl Daemon {
                 -32603,
                 "tools/call needs a control reply sink",
                 Problem::Internal.error_data(),
+            ),
+            // 状态类命令在 handle 里已被 pending 拦截；直调 dispatch 时
+            // 说明接线漏了，明确报错而不是给出错误的状态。
+            _command => problem_response(
+                id,
+                -32000,
+                Problem::Internal.error("command was not routed by handle"),
             ),
         }
     }
@@ -1595,33 +1536,6 @@ enum ServiceOp {
     Start,
     Stop,
     Restart,
-}
-
-impl Daemon {
-    /// One service lifecycle verb. The flow/slot split lives here so the three
-    /// request arms stay one line each.
-    fn service_action(
-        &mut self,
-        op: ServiceOp,
-        service: &str,
-        clock: &Clock,
-    ) -> Result<Status, ProblemError> {
-        #[cfg(feature = "flow")]
-        if crate::supervise::ops::flow::is_flow(&self.host, service) {
-            use crate::supervise::ops::flow;
-            let (host, engine) = (&mut self.host, &mut self.engine);
-            return match op {
-                ServiceOp::Start => flow::start(host, engine, service, clock),
-                ServiceOp::Stop => flow::stop(host, engine, service, clock),
-                ServiceOp::Restart => flow::restart(host, engine, service, clock),
-            };
-        }
-        match op {
-            ServiceOp::Start => self.host.start_service(service, clock),
-            ServiceOp::Stop => self.host.stop_service(service, clock),
-            ServiceOp::Restart => self.host.restart_service(service, clock),
-        }
-    }
 }
 
 pub(super) fn status_response(

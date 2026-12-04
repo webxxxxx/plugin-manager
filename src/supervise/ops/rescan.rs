@@ -2,14 +2,9 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
-use serde_json::json;
-
-use serde_json::Value;
-
 use crate::kernel::failure::ProblemError;
 use crate::kernel::registry::{Service, State};
 use crate::manage as plugin;
-use crate::platform::clock::Clock;
 use crate::supervise::check::reconcile;
 use crate::supervise::model::definition;
 use crate::supervise::model::runtime::{self};
@@ -33,38 +28,18 @@ impl Supervisor {
     /// Reconcile when `services.d` changed since the last scan: a definition
     /// dropped in while the daemon runs starts (if enabled), a deleted one is
     /// stopped and forgotten. This mirrors the shell `svcd` poll loop.
-    pub(crate) fn rescan_if_changed(&mut self, clock: &Clock) {
+    pub(crate) fn rescan_if_changed(&mut self) {
         let fingerprint = services_fingerprint(&self.config.paths.services_dir);
         if fingerprint == self.services_fingerprint {
             return;
         }
         self.services_fingerprint = fingerprint;
-        match self.reconcile_definitions(clock) {
-            Ok(summary) => {
-                let changed = ["added", "removed", "updated"].iter().any(|key| {
-                    summary
-                        .get(key)
-                        .and_then(Value::as_array)
-                        .map(|items| !items.is_empty())
-                        .unwrap_or(false)
-                });
-                if changed {
-                    info!("rescan: {}", summary);
-                }
-            }
-            Err(error) => error!("rescan failed: {}", error),
-        }
+        self.rescan_requested = true;
     }
 
     /// daemon 在每次 tick 后取走一次 rescan 请求。
     pub(crate) fn take_rescan_request(&mut self) -> bool {
         std::mem::take(&mut self.rescan_requested)
-    }
-
-    pub(crate) fn reload(&mut self, clock: &Clock) -> Result<Value, ProblemError> {
-        let summary = self.reconcile_definitions(clock)?;
-        self.services_fingerprint = services_fingerprint(&self.config.paths.services_dir);
-        Ok(summary)
     }
 
     /// 扫描 `services.d` 与插件根并算 desired/stale；不等待任何进程。
@@ -141,34 +116,6 @@ impl Supervisor {
         runtime::remove(id, &self.config.paths);
         self.persisted.remove(id);
         info!("reload: removed {}", id);
-    }
-
-    pub(crate) fn reconcile_definitions(&mut self, clock: &Clock) -> Result<Value, ProblemError> {
-        let mut plan = self.reload_begin()?;
-        for id in plan.stops.clone() {
-            let _ = self.stop_service(&id, clock);
-            self.reload_remove(&id);
-            plan.removed.push(id);
-        }
-        let (added, updated) = self.apply_definitions(plan.desired);
-
-        // Only definitions that appeared *now* are started: a reload must not
-        // resurrect services the operator stopped, nor retry Failed ones.
-        for id in &added {
-            let enabled = self
-                .registry
-                .get(id)
-                .map(|service| service.enabled)
-                .unwrap_or(false);
-            if enabled {
-                if let Err(error) = self.start_service(id, clock) {
-                    error!("reload: cannot start {}: {}", id, error);
-                }
-            }
-        }
-        self.sweep_runtime_records();
-        self.catalog_dirty = true;
-        Ok(json!({ "added": added, "removed": plan.removed, "updated": updated }))
     }
 
     /// One reconcile pass over the desired definitions: register new services and

@@ -495,14 +495,14 @@ impl Supervisor {
     /// the periodic timers. Everything reads the same `now` snapshot, so a pass
     /// cannot mix two clock reads. The clock is only needed because a due rescan
     /// reconciles by blocking on start / stop.
-    pub(crate) fn tick(&mut self, now: Now, clock: &Clock) {
+    pub(crate) fn tick(&mut self, now: Now) {
         let started = Instant::now();
         self.pump(now);
         log::note_slow("pump", started);
         if self.rescan_interval_ms > 0 && now.mono_ms >= self.next_rescan_ms {
             self.next_rescan_ms = now.mono_ms.saturating_add(self.rescan_interval_ms);
             let started = Instant::now();
-            self.rescan_if_changed(clock);
+            self.rescan_if_changed();
             log::note_slow("rescan", started);
         }
         if self.temp_cleanup_interval_ms > 0 && now.mono_ms >= self.next_temp_cleanup_ms {
