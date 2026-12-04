@@ -33,6 +33,9 @@ impl Drop for StreamPermit {
 #[derive(Clone)]
 pub struct StreamBudget {
     active: Arc<AtomicUsize>,
+    /// The console event bus has its own counter: a tab's SSE must not take a
+    /// download slot, and many downloads must not lock the console out.
+    bus: Arc<AtomicUsize>,
 }
 
 impl StreamBudget {
@@ -41,21 +44,38 @@ impl StreamBudget {
     pub fn new() -> StreamBudget {
         StreamBudget {
             active: Arc::new(AtomicUsize::new(0)),
+            bus: Arc::new(AtomicUsize::new(0)),
         }
     }
 
     /// `Ok(None)` for an exempt one-shot response; `Err(Busy)` when the cap
     /// is already reached.
-    pub fn acquire(&self, class: StreamClass, limit: usize) -> Result<Option<StreamPermit>, Busy> {
+    /// `limit` is `max_streams`; `bus_limit` is the console event bus's own
+    /// bound (`max_subscriptions`). A one-shot response takes neither.
+    pub fn acquire(
+        &self,
+        class: StreamClass,
+        limit: usize,
+        bus_limit: usize,
+    ) -> Result<Option<StreamPermit>, Busy> {
         if class == StreamClass::OneShot {
             return Ok(None);
         }
-        let mut current = self.active.load(Ordering::Acquire);
+        let counter = match class {
+            StreamClass::OneShot => return Ok(None),
+            StreamClass::LongLived => &self.active,
+            StreamClass::EventBus => &self.bus,
+        };
+        let limit = match class {
+            StreamClass::EventBus => bus_limit,
+            _ => limit,
+        };
+        let mut current = counter.load(Ordering::Acquire);
         loop {
             if current >= limit {
                 return Err(Busy);
             }
-            match self.active.compare_exchange_weak(
+            match counter.compare_exchange_weak(
                 current,
                 current + 1,
                 Ordering::AcqRel,
@@ -63,7 +83,7 @@ impl StreamBudget {
             ) {
                 Ok(_) => {
                     return Ok(Some(StreamPermit {
-                        active: self.active.clone(),
+                        active: counter.clone(),
                     }))
                 }
                 Err(actual) => current = actual,
@@ -86,35 +106,54 @@ mod tests {
     fn a_one_shot_response_never_consumes_the_long_lived_cap() {
         let budget = StreamBudget::new();
         let held = budget
-            .acquire(StreamClass::LongLived, 1)
+            .acquire(StreamClass::LongLived, 1, 1)
             .expect("the first long-lived stream fits")
             .expect("a long-lived stream holds a slot");
-        assert!(budget.acquire(StreamClass::LongLived, 1).is_err());
-        assert!(matches!(budget.acquire(StreamClass::OneShot, 1), Ok(None)));
+        assert!(budget.acquire(StreamClass::LongLived, 1, 1).is_err());
+        assert!(matches!(
+            budget.acquire(StreamClass::OneShot, 1, 1),
+            Ok(None)
+        ));
         drop(held);
-        assert!(budget.acquire(StreamClass::LongLived, 1).is_ok());
+        assert!(budget.acquire(StreamClass::LongLived, 1, 1).is_ok());
+    }
+
+    #[test]
+    fn the_event_bus_has_its_own_cap() {
+        let budget = StreamBudget::new();
+        let bus = budget
+            .acquire(StreamClass::EventBus, 1, 1)
+            .expect("event bus fits")
+            .expect("a slot is held");
+        assert!(budget.acquire(StreamClass::EventBus, 1, 1).is_err());
+        assert!(
+            budget.acquire(StreamClass::LongLived, 1, 1).is_ok(),
+            "max_streams is independent of the event bus cap"
+        );
+        drop(bus);
+        assert!(budget.acquire(StreamClass::EventBus, 1, 1).is_ok());
     }
 
     #[test]
     fn a_long_lived_permit_is_released_exactly_once() {
         let budget = StreamBudget::new();
         let first = budget
-            .acquire(StreamClass::LongLived, 2)
+            .acquire(StreamClass::LongLived, 2, 1)
             .expect("fits")
             .expect("holds a slot");
         let second = budget
-            .acquire(StreamClass::LongLived, 2)
+            .acquire(StreamClass::LongLived, 2, 1)
             .expect("fits")
             .expect("holds a slot");
-        assert!(budget.acquire(StreamClass::LongLived, 2).is_err());
+        assert!(budget.acquire(StreamClass::LongLived, 2, 1).is_err());
         drop(first);
         let third = budget
-            .acquire(StreamClass::LongLived, 2)
+            .acquire(StreamClass::LongLived, 2, 1)
             .expect("fits")
             .expect("holds a slot");
         drop(second);
         drop(third);
-        assert!(budget.acquire(StreamClass::LongLived, 1).is_ok());
+        assert!(budget.acquire(StreamClass::LongLived, 1, 1).is_ok());
     }
 
     #[test]
@@ -122,12 +161,12 @@ mod tests {
         let first = StreamBudget::new();
         let second = StreamBudget::new();
         let held = first
-            .acquire(StreamClass::LongLived, 1)
+            .acquire(StreamClass::LongLived, 1, 1)
             .expect("first fits")
             .expect("holds");
-        assert!(first.acquire(StreamClass::LongLived, 1).is_err());
+        assert!(first.acquire(StreamClass::LongLived, 1, 1).is_err());
         assert!(
-            second.acquire(StreamClass::LongLived, 1).is_ok(),
+            second.acquire(StreamClass::LongLived, 1, 1).is_ok(),
             "a second budget must not see the first budget's permit"
         );
         drop(held);

@@ -18,7 +18,7 @@ fn lan() -> Arc<Mutex<Lan>> {
 }
 
 fn face() -> ApiFace {
-    ApiFace::new(test_config("face-unit"), lan())
+    ApiFace::new(test_config("face-unit"), lan(), Arc::new(ConsoleHub::new()))
 }
 
 fn face_with_password() -> ApiFace {
@@ -27,6 +27,7 @@ fn face_with_password() -> ApiFace {
     ApiFace::new(
         test_config("face-unit"),
         Arc::new(Mutex::new(Lan::new(bind, bind, true, Some(hash)))),
+        Arc::new(ConsoleHub::new()),
     )
 }
 
@@ -579,7 +580,7 @@ fn a_plugin_icon_is_projected_and_served_from_the_installed_package() {
     .expect("summary");
     assert_eq!(summary["icon"], "/api/v1/plugins/demo/icon");
 
-    let face = ApiFace::new(config.clone(), lan());
+    let face = ApiFace::new(config.clone(), lan(), Arc::new(ConsoleHub::new()));
     let response = face.plugin_icon_rpc("demo");
     assert_eq!(response.status, 200);
     assert_eq!(response.content_type, "image/svg+xml");
@@ -657,7 +658,11 @@ fn a_public_face_route_skips_transport_auth() {
 
     let bind = "127.0.0.1:0".parse().expect("bind");
     let lan = Arc::new(Mutex::new(Lan::new(bind, bind, true, Some("hash".into()))));
-    let face = ApiFace::new(test_config("face-unit"), lan.clone());
+    let face = ApiFace::new(
+        test_config("face-unit"),
+        lan.clone(),
+        Arc::new(ConsoleHub::new()),
+    );
 
     assert!(face.route("POST", "/login").expect("route").public);
     let login = http::Head {

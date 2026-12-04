@@ -174,6 +174,10 @@ pub enum StreamClass {
     /// A long-lived or transfer handler (SSE, WebSocket, upload, download)
     /// that is bounded by `max_streams`.
     LongLived,
+    /// The console's host → client event bus. It has its own bounded counter
+    /// (`max_subscriptions`) so it does not compete with downloads or plugin
+    /// UI streams for `max_streams`, while still being bounded.
+    EventBus,
 }
 
 /// A sans-IO state machine.

@@ -20,6 +20,25 @@ use crate::wire::message::rpc;
 use super::{blocking, pending, watchdog, Daemon};
 
 impl Daemon {
+    /// 控制台快照：有订阅者且状态可能变了才构建；最多 250ms 一次，避免
+    /// 每个事件循环迭代都做一遍投影。发布去重由 hub 负责。
+    #[cfg(feature = "http")]
+    fn publish_console(&mut self, now: crate::platform::clock::Now, _clock: &Clock) {
+        if !self.console.has_subscribers() {
+            return;
+        }
+        if now.mono_ms < self.next_console_at {
+            return;
+        }
+        self.next_console_at = now.mono_ms.saturating_add(250);
+        #[cfg(feature = "flow")]
+        let snapshot =
+            crate::daemon::console_events::snapshot(&self.host, &self.engine, now, &self.config);
+        #[cfg(not(feature = "flow"))]
+        let snapshot = crate::daemon::console_events::snapshot(&self.host, now, &self.config);
+        self.console.publish(snapshot);
+    }
+
     pub(super) fn event_loop(&mut self, clock: &Clock) {
         loop {
             self.drain_completions(clock);
@@ -52,6 +71,8 @@ impl Daemon {
                 self.engine.tick(now, clock, &mut calls);
                 log::note_slow("engine tick", started);
             }
+            #[cfg(feature = "http")]
+            self.publish_console(now, clock);
             self.sync_catalog();
             self.shutdown |= crate::platform::host::signal::requested();
             if self.shutdown || disconnected {
@@ -63,13 +84,18 @@ impl Daemon {
             let wait = {
                 let host_wait = self.host.next_wait(now);
                 #[cfg(feature = "flow")]
-                {
-                    host_wait.min(self.engine.next_wait(now))
-                }
+                let wait = host_wait.min(self.engine.next_wait(now));
                 #[cfg(not(feature = "flow"))]
-                {
-                    host_wait
-                }
+                let wait = host_wait;
+                // 有控制台订阅者时，循环至少每 250ms 醒一次，让新订阅者拿到
+                // 首份快照、状态变化在合并窗口内发出；没有订阅者时按原定时器。
+                #[cfg(feature = "http")]
+                let wait = if self.console.has_subscribers() {
+                    wait.min(std::time::Duration::from_millis(250))
+                } else {
+                    wait
+                };
+                wait
             };
             self.watchdog.beat(watchdog::Phase::Idle);
             self.host.wait_for_work(wait);
