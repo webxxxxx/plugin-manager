@@ -5,6 +5,7 @@
 //! `StepCalls`, so the scheduler can be tested with a scripted caller.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::Value;
@@ -19,12 +20,12 @@ use crate::orchestrate::model::step::Step;
 use crate::orchestrate::model::Join;
 use crate::platform::clock::{iso8601, Clock, Now};
 
-use super::calls::{StepCalls, StepDone, TargetFacts};
+use super::calls::{EventTally, StepCalls, StepDone, TargetFacts};
 use super::eval::{evaluate, evaluate_bool, EvalError, Scope, StepView};
 use super::log_line;
 
 pub(crate) use env::{RunEnd, RunEnv};
-use env::{MAX_LOOP_FAILURES, MAX_RUN_BYTES, MAX_RUN_STEPS, PREVIEW_BYTES};
+use env::{MAX_LOOP_FAILURES, MAX_RUN_BYTES, PREVIEW_BYTES};
 pub(super) const MAX_ATTEMPTS: u32 = 3;
 pub(super) const MAX_BACKOFF_MS: u64 = 5_000;
 
@@ -38,6 +39,8 @@ struct StepRun {
     token: Option<CancelToken>,
     deadline_ms: Option<u64>,
     started_ms: Option<u64>,
+    /// Monotonic dispatch time; `at_ms` on an event is relative to this.
+    started_mono_ms: Option<u64>,
     started_at: Option<String>,
     retry_at_ms: Option<u64>,
     last_failure: Option<Failure>,
@@ -54,6 +57,10 @@ struct StepRun {
     loop_state: Option<LoopState>,
     current_item: Option<Value>,
     current_index: Option<usize>,
+    /// Shared with the call's event sink; read into the record at settle.
+    tally: Arc<EventTally>,
+    /// Monotonic per step across attempts, stamped by the engine on receipt.
+    event_seq: u32,
 }
 
 struct LoopState {
@@ -85,6 +92,8 @@ pub(crate) struct ActiveRun {
     in_flight: usize,
     budget_steps: u32,
     bytes: usize,
+    /// Accepted event payload bytes for this run (the record budget).
+    event_bytes: usize,
     finished: bool,
     cancelled: bool,
     end_outcome: Option<Result<Reply, Failure>>,
@@ -128,6 +137,9 @@ impl ActiveRun {
                 output_preview: None,
                 truncated: false,
                 blob: None,
+                events: Vec::new(),
+                events_truncated: false,
+                events_dropped: 0,
                 loop_: None,
                 resumed: false,
             })
@@ -161,6 +173,7 @@ impl ActiveRun {
                     token: None,
                     deadline_ms: None,
                     started_ms: None,
+                    started_mono_ms: None,
                     started_at: None,
                     retry_at_ms: None,
                     last_failure: None,
@@ -173,6 +186,8 @@ impl ActiveRun {
                     loop_state: None,
                     current_item: None,
                     current_index: None,
+                    tally: Arc::new(EventTally::default()),
+                    event_seq: 0,
                 },
             );
         }
@@ -197,6 +212,7 @@ impl ActiveRun {
             in_flight: 0,
             budget_steps: 0,
             bytes: 0,
+            event_bytes: 0,
             finished: false,
             cancelled: false,
             end_outcome: None,
@@ -390,7 +406,7 @@ impl ActiveRun {
         if step.loop_.is_some() {
             self.schedule_loop(id, &step, facts, now, clock, env, calls);
         } else {
-            self.dispatch(id, &step, facts, None, None, clock, env, calls);
+            self.dispatch(id, &step, facts, None, None, now, clock, env, calls);
         }
     }
 
@@ -419,101 +435,6 @@ impl ActiveRun {
 
     fn when_checked(&self, id: &str) -> bool {
         self.steps.get(id).is_some_and(|step| step.when_checked)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn dispatch(
-        &mut self,
-        id: &str,
-        step: &Step,
-        facts: TargetFacts,
-        item: Option<Value>,
-        index: Option<usize>,
-        clock: &Clock,
-        env: &mut RunEnv,
-        calls: &mut dyn StepCalls,
-    ) {
-        if self.budget_steps >= MAX_RUN_STEPS {
-            self.fail_run(
-                Failure::new(
-                    Class::ImplementationError,
-                    Retry::Never,
-                    format!("run budget exceeded: more than {MAX_RUN_STEPS} step calls"),
-                ),
-                clock.epoch_ms(),
-                env,
-            );
-            return;
-        }
-        let input = match self.steps.get(id).and_then(|step| step.fixed_input.clone()) {
-            Some(input) => input,
-            None => match self.eval_value(&step.input, item.as_ref(), index) {
-                Ok(value) => value,
-                Err(error) => {
-                    self.settle_failed(id, eval_failure(error), clock.epoch_ms(), clock, env);
-                    return;
-                }
-            },
-        };
-        let timeout = step
-            .timeout_secs
-            .map(Duration::from_secs)
-            .unwrap_or(facts.default_timeout);
-        let attempt = {
-            let Some(state) = self.steps.get_mut(id) else {
-                return;
-            };
-            state.attempts += 1;
-            state.item_attempts += 1;
-            state.state = StepState::Running;
-            state.current_input = Some(input.clone());
-            state.current_item = item;
-            state.current_index = index;
-            state.retry_at_ms = None;
-            if state.started_ms.is_none() {
-                state.started_ms = Some(clock.epoch_ms());
-                state.started_at = Some(iso8601(clock.epoch_ms()));
-            }
-            state.attempts
-        };
-        self.budget_steps += 1;
-        let run_id = self.record.id.clone();
-        let step_id = id.to_string();
-        let tx = env.done.clone();
-        let done: ReplySink = Box::new(move |outcome| {
-            let outcome = match outcome {
-                Ok(Reply::Value(value)) => Ok(value),
-                Err(failure) => Err(failure),
-            };
-            let _ = tx.send(StepDone {
-                run: run_id,
-                step: step_id,
-                attempt,
-                outcome,
-            });
-        });
-        match calls.invoke(
-            &step.target.service,
-            &step.target.capability,
-            input,
-            timeout,
-            None,
-            done,
-        ) {
-            Ok(token) => {
-                self.in_flight += 1;
-                if let Some(state) = self.steps.get_mut(id) {
-                    state.token = Some(token);
-                    state.deadline_ms = Some(clock.now().mono_ms + timeout.as_millis() as u64);
-                }
-            }
-            Err(error) => {
-                if let Some(state) = self.steps.get_mut(id) {
-                    state.deadline_ms = None;
-                }
-                self.fail_step(id, error.into_failure(), clock.now(), clock, env);
-            }
-        }
     }
 
     fn expire_deadlines(
@@ -692,8 +613,10 @@ pub(super) fn backoff_ms(failure: &Failure) -> u64 {
 }
 
 mod checkpoint;
+mod dispatch;
 mod end;
 mod env;
+mod events;
 mod loops;
 mod settle;
 

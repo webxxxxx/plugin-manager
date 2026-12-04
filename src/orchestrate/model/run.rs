@@ -157,6 +157,30 @@ pub struct LoopFailure {
     pub class: String,
 }
 
+/// One event recorded while a step's call was in flight (#523).
+///
+/// `data` is the event payload as JSON text, truncated to the same 8 KiB
+/// preview the step output uses; `bytes` is the full payload length. `seq` and
+/// `at_ms` are stamped by the engine when it accepts the event (relative to the
+/// step's first dispatch), never by the producer.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StepEvent {
+    pub seq: u32,
+    pub attempt: u32,
+    pub at_ms: u64,
+    pub kind: String,
+    pub data: String,
+    pub bytes: usize,
+}
+
+fn is_zero(value: &u32) -> bool {
+    *value == 0
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 /// One step in a run record. The full output is never persisted: only its byte
 /// count, the first 8 KiB, and the `$blob` id when the value is one.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -183,6 +207,14 @@ pub struct StepRecord {
     pub truncated: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blob: Option<String>,
+    /// The bounded events this step recorded; empty entries are omitted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub events: Vec<StepEvent>,
+    /// Events that did not fit the per-step or per-run budget were dropped.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub events_truncated: bool,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub events_dropped: u32,
     #[serde(default, rename = "loop", skip_serializing_if = "Option::is_none")]
     pub loop_: Option<LoopRecord>,
     /// Inherited from a checkpoint instead of running again.

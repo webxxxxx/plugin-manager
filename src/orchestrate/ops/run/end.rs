@@ -82,6 +82,7 @@ impl ActiveRun {
             detail: failure.detail.clone(),
         });
         self.record.finished_at = Some(iso8601(now_ms));
+        self.copy_event_tallies();
         self.record.partial = self
             .steps
             .values()
@@ -326,6 +327,17 @@ impl ActiveRun {
         Value::Object(run)
     }
 
+    /// Copy each step's drop tally into its record. Called on every termination
+    /// path, including cancellation, so a dropped event is never silently lost
+    /// from the record's accounting.
+    fn copy_event_tallies(&mut self) {
+        for step in self.steps.values() {
+            let record = &mut self.record.steps[step.record_index];
+            record.events_truncated = step.tally.truncated();
+            record.events_dropped = step.tally.dropped();
+        }
+    }
+
     pub(crate) fn cancel(&mut self, now_ms: u64, env: &mut RunEnv, detail: &str) -> RunEnd {
         if self.finished {
             return RunEnd::Continue;
@@ -352,6 +364,7 @@ impl ActiveRun {
             .values()
             .any(|step| matches!(step.state, StepState::Failed | StepState::Skipped));
         self.record.finished_at = Some(iso8601(now_ms));
+        self.copy_event_tallies();
         self.set_notification(now_ms);
         self.finished = true;
         self.cancelled = true;

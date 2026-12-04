@@ -1,10 +1,10 @@
 //! The run call environment and terminal outcome (#518 split).
 
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::{Sender, SyncSender};
 
 use crate::kernel::contract::Reply;
 use crate::kernel::failure::Failure;
-use crate::orchestrate::ops::calls::StepDone;
+use crate::orchestrate::ops::calls::{StepDone, StepEventMsg};
 use crate::orchestrate::ops::checkpoint::CheckpointStore;
 use crate::orchestrate::ops::store::FileStore;
 use crate::platform::log::LogSink;
@@ -20,6 +20,7 @@ pub(crate) struct RunEnv<'a> {
     pub checkpoints: &'a CheckpointStore,
     pub log: &'a mut Option<LogSink>,
     pub done: Sender<StepDone>,
+    pub events: SyncSender<StepEventMsg>,
 }
 
 /// What `advance` decided for the engine.

@@ -5,11 +5,12 @@
 //! orchestrate domain never imports supervise — that would close a module cycle
 //! with the loader, which already calls into orchestrate.
 
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Duration;
 
 use serde_json::Value;
 
-use crate::kernel::contract::{CancelToken, EventSink, ReplySink};
+use crate::kernel::contract::{CancelToken, EventKind, EventSink, ReplySink};
 use crate::kernel::failure::{Class, Failure, Rejection, Retry};
 
 /// Contract facts for one step target. The engine reads them at dispatch and
@@ -70,4 +71,48 @@ pub struct StepDone {
     pub step: String,
     pub attempt: u32,
     pub outcome: Result<Value, Failure>,
+}
+
+/// Event bounds (#523). The record is observability: overflow truncates and
+/// counts, it never fails the step. The queue is bounded too, so a producer
+/// that outruns the engine cannot grow memory without bound.
+pub(crate) const EVENT_QUEUE: usize = 1024;
+pub(crate) const MAX_EVENT_BYTES: usize = 64 * 1024;
+pub(crate) const MAX_STEP_EVENTS: usize = 256;
+pub(crate) const MAX_STEP_EVENT_BYTES: usize = 64 * 1024;
+pub(crate) const MAX_RUN_EVENT_BYTES: usize = 256 * 1024;
+
+/// One event in flight from a carrier to the engine. The payload is serialized
+/// once by the sink, so the queue is bounded by bytes rather than by JSON
+/// values, and the engine only parses what it records.
+pub struct StepEventMsg {
+    pub run: String,
+    pub step: String,
+    pub attempt: u32,
+    pub kind: EventKind,
+    pub json: String,
+    pub bytes: usize,
+}
+
+/// Per-step drop tally shared between the sink (producer thread) and the record
+/// (engine thread). A dropped event is never a call failure.
+#[derive(Default)]
+pub struct EventTally {
+    dropped: AtomicU32,
+    truncated: AtomicBool,
+}
+
+impl EventTally {
+    pub(crate) fn drop_one(&self) {
+        self.dropped.fetch_add(1, Ordering::Relaxed);
+        self.truncated.store(true, Ordering::Relaxed);
+    }
+
+    pub(crate) fn dropped(&self) -> u32 {
+        self.dropped.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn truncated(&self) -> bool {
+        self.truncated.load(Ordering::Relaxed)
+    }
 }

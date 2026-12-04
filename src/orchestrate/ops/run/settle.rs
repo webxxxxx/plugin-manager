@@ -53,6 +53,10 @@ impl ActiveRun {
         }
         record.class = Some(failure.class.as_str().to_string());
         record.loop_ = loop_summary;
+        if let Some(step) = self.steps.get(id) {
+            record.events_truncated = step.tally.truncated();
+            record.events_dropped = step.tally.dropped();
+        }
         let error = RunError {
             class: failure.class.as_str().to_string(),
             detail: failure.detail.clone(),
@@ -156,6 +160,10 @@ impl ActiveRun {
         record.truncated = truncated;
         record.blob = blob;
         record.loop_ = loop_summary;
+        if let Some(step) = self.steps.get(id) {
+            record.events_truncated = step.tally.truncated();
+            record.events_dropped = step.tally.dropped();
+        }
         self.persist_step(id, StepState::Succeeded, None, now_ms, env);
         if self.bytes > MAX_RUN_BYTES {
             self.failed_budget(env, clock.epoch_ms(), "run output bytes budget exceeded");
@@ -209,14 +217,23 @@ pub(super) fn loop_record(state: &LoopState) -> LoopRecord {
 pub(super) fn preview(value: &Value) -> (String, bool, Option<String>) {
     let text = serde_json::to_string(value).unwrap_or_else(|_| "null".into());
     let truncated = text.len() > PREVIEW_BYTES;
-    let mut end = PREVIEW_BYTES.min(text.len());
-    while end > 0 && !text.is_char_boundary(end) {
-        end -= 1;
-    }
     let blob = value
         .as_object()
         .and_then(|object| object.get("$blob"))
         .and_then(Value::as_str)
         .map(str::to_string);
-    (text[..end].to_string(), truncated, blob)
+    (preview_text(&text), truncated, blob)
+}
+
+/// The first 8 KiB of a UTF-8 text, cut on a char boundary. Shared by the step
+/// output preview and the event record (#523), so both truncate the same way.
+pub(super) fn preview_text(text: &str) -> String {
+    if text.len() <= PREVIEW_BYTES {
+        return text.to_string();
+    }
+    let mut end = PREVIEW_BYTES;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text[..end].to_string()
 }
