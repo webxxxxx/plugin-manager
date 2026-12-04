@@ -562,6 +562,49 @@ fn repeat_is_validated_and_excludes_loop_and_stream() {
 }
 
 #[test]
+fn concat_join_and_reduce_are_validated() {
+    let parse_input = |input: Value| {
+        let mut value = minimal();
+        value["steps"][0]["input"] = input;
+        value
+    };
+    for input in [
+        json!({"v": {"$concat": ["a"]}}),
+        json!({"v": {"$concat": ["a", 1]}}),
+        json!({"v": {"$join": [["a"], 1]}}),
+        json!({"v": {"$join": ["a", "-"]}}),
+        json!({"v": {"$join": [["a", 1], "-"]}}),
+        json!({"v": {"$reduce": [[1], 0]}}),
+        json!({"v": {"$reduce": ["x", 0, {"$from": "/acc"}]}}),
+        json!({"v": {"$reduce": [[1], 0, {"$from": "/acc"}, 1]}}),
+    ] {
+        assert_eq!(code(&parse_input(input.clone())), Code::Expr, "{input}");
+    }
+    let big: Vec<Value> = (0..1001).map(|n| json!(n)).collect();
+    assert_eq!(
+        code(&parse_input(
+            json!({"v": {"$reduce": [big, 0, {"$from": "/acc"}]}})
+        )),
+        Code::Limit
+    );
+    // 错误带 step id。
+    let mut value = minimal();
+    value["steps"][0]["input"] = json!({"v": {"$concat": ["a", 1]}});
+    let error = parse(&value).expect_err("bad concat");
+    assert!(error.detail.contains("step \"ping\""), "{}", error.detail);
+
+    for input in [
+        json!({"v": {"$concat": ["a", {"$from": "/input/x"}]}}),
+        json!({"v": {"$join": [{"$from": "/input/list"}, "-"]}}),
+        json!({"v": {"$reduce": [{"$from": "/input/list"}, 0,
+            {"$add": [{"$from": "/acc"}, {"$from": "/item"}]}]}}),
+    ] {
+        parse(&parse_input(input.clone()))
+            .unwrap_or_else(|error| panic!("{input} must parse: {}", error.detail));
+    }
+}
+
+#[test]
 fn loop_parallel_is_bounded() {
     for parallel in [0, 65] {
         let mut value = minimal();

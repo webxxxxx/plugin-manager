@@ -568,3 +568,117 @@ fn map_and_filter_reject_non_arrays_and_non_bool_predicates() {
         EvalErrorKind::TypeMismatch
     );
 }
+
+#[test]
+fn concat_joins_strings_and_rejects_non_strings() {
+    assert_eq!(
+        with_input(
+            json!({"$concat": ["a", {"$from": "/input/x"}]}),
+            json!({"x": "b"})
+        )
+        .expect("eval"),
+        json!("ab")
+    );
+    assert_eq!(
+        with_input(
+            json!({"$concat": ["a", {"$from": "/input/x"}]}),
+            json!({"x": 1})
+        )
+        .expect_err("non-string operand")
+        .kind,
+        EvalErrorKind::TypeMismatch
+    );
+}
+
+#[test]
+fn join_uses_the_separator_and_handles_empty_arrays() {
+    assert_eq!(
+        with_input(
+            json!({"$join": [{"$from": "/input/list"}, "-"]}),
+            json!({"list": ["a", "b", "c"]})
+        )
+        .expect("eval"),
+        json!("a-b-c")
+    );
+    assert_eq!(
+        with_input(
+            json!({"$join": [{"$from": "/input/list"}, ", "]}),
+            json!({"list": []})
+        )
+        .expect("eval"),
+        json!("")
+    );
+    assert_eq!(
+        with_input(
+            json!({"$join": [{"$from": "/input/list"}, "-"]}),
+            json!({"list": ["a", 2]})
+        )
+        .expect_err("non-string element")
+        .kind,
+        EvalErrorKind::TypeMismatch
+    );
+}
+
+#[test]
+fn reduce_folds_with_acc_item_and_index() {
+    assert_eq!(
+        with_input(
+            json!({"$reduce": [{"$from": "/input/list"}, 0,
+                {"$add": [{"$from": "/acc"}, {"$from": "/item"}]}]}),
+            json!({"list": [1, 2, 3]})
+        )
+        .expect("eval"),
+        json!(6)
+    );
+    assert_eq!(
+        with_input(
+            json!({"$reduce": [{"$from": "/input/list"}, "",
+                {"$concat": [{"$from": "/acc"}, {"$from": "/item"}]}]}),
+            json!({"list": ["a", "b"]})
+        )
+        .expect("eval"),
+        json!("ab")
+    );
+    assert_eq!(
+        with_input(
+            json!({"$reduce": [{"$from": "/input/list"}, "init",
+                {"$from": "/item"}]}),
+            json!({"list": []})
+        )
+        .expect("eval"),
+        json!("init")
+    );
+    // 嵌套：内层的 /acc /item /index 遮蔽外层。
+    assert_eq!(
+        with_input(
+            json!({"$reduce": [{"$from": "/input/list"}, 0,
+                {"$add": [{"$from": "/acc"},
+                    {"$reduce": [{"$from": "/input/list"}, 0,
+                        {"$add": [{"$from": "/acc"}, {"$from": "/index"}]}]}]}]}),
+            json!({"list": [1, 2]})
+        )
+        .expect("eval"),
+        json!(2)
+    );
+}
+
+#[test]
+fn reduce_reports_the_item_index_and_the_acc_ceiling() {
+    let error = with_input(
+        json!({"$reduce": [{"$from": "/input/list"}, 0,
+            {"$add": [{"$from": "/acc"}, {"$from": "/item"}]}]}),
+        json!({"list": [1, "boom"]}),
+    )
+    .expect_err("item error");
+    assert!(error.detail.contains("item 1"), "{}", error.detail);
+
+    let big = "x".repeat(1024 * 1024 + 1);
+    let error = with_input(
+        json!({"$reduce": [{"$from": "/input/list"}, "",
+            {"$concat": [{"$from": "/acc"}, {"$from": "/input/big"}]}]}),
+        json!({"list": [1], "big": big}),
+    )
+    .expect_err("acc ceiling");
+    assert_eq!(error.kind, EvalErrorKind::Evaluation);
+    assert!(error.detail.contains("accumulator"), "{}", error.detail);
+}

@@ -176,6 +176,20 @@ pub enum Expr {
     /// `{"$flatten": <expr>}`：拍平一层。操作数必须是「数组的数组」，
     /// 每个元素都必须是数组。
     Flatten(Box<Expr>),
+    /// `{"$concat": [a, b, ...]}`：≥2 个字符串按序拼接（#588）。
+    Concat(Vec<Expr>),
+    /// `{"$join": [array, sep]}`：全字符串数组按 `sep` 连接（#588）。
+    Join {
+        array: Box<Expr>,
+        sep: Box<Expr>,
+    },
+    /// `{"$reduce": [over, init, each]}`：对数组折叠（#588）；`each` 可见
+    /// `/acc`、`/item`、`/index`，返回值作为新 `/acc`。
+    Reduce {
+        over: Box<Expr>,
+        init: Box<Expr>,
+        each: Box<Expr>,
+    },
     Arithmetic {
         op: ArithmeticOp,
         left: Box<Expr>,

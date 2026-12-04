@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 
 use serde_json::{json, Map, Number, Value};
 
-use crate::orchestrate::check::budget::MAX_MAP_ITEMS;
+use crate::orchestrate::check::budget::{MAX_MAP_ITEMS, MAX_REDUCE_ACC_BYTES};
 use crate::orchestrate::check::mapping;
 use crate::orchestrate::model::expr::{ArithmeticOp, CompareOp, Expr, LogicOp, MembershipOp};
 use crate::orchestrate::model::run::StepState;
@@ -218,6 +218,77 @@ fn eval(expr: &Expr, scope: &Scope, budget: &mut Budget) -> Result<Value, EvalEr
                 out.extend(inner.iter().cloned());
             }
             Ok(Value::Array(out))
+        }
+        Expr::Concat(operands) => {
+            let mut out = String::new();
+            for operand in operands {
+                let value = eval(operand, scope, budget)?;
+                match value {
+                    Value::String(text) => out.push_str(&text),
+                    other => {
+                        return Err(EvalError::type_mismatch(format!(
+                            "$concat takes strings, got {}",
+                            kind(&other)
+                        )))
+                    }
+                }
+            }
+            Ok(Value::String(out))
+        }
+        Expr::Join { array, sep } => {
+            let array = eval(array, scope, budget)?;
+            let sep = eval(sep, scope, budget)?;
+            let Value::String(sep) = sep else {
+                return Err(EvalError::type_mismatch(format!(
+                    "$join takes a string separator, got {}",
+                    kind(&sep)
+                )));
+            };
+            let items = collection("$join", &array, budget)?;
+            let mut parts: Vec<&str> = Vec::with_capacity(items.len());
+            for item in items {
+                match item {
+                    Value::String(text) => parts.push(text),
+                    other => {
+                        return Err(EvalError::type_mismatch(format!(
+                            "$join takes an array of strings, got an element of {}",
+                            kind(other)
+                        )))
+                    }
+                }
+            }
+            Ok(Value::String(parts.join(&sep)))
+        }
+        Expr::Reduce { over, init, each } => {
+            let over = eval(over, scope, budget)?;
+            let items = collection("$reduce", &over, budget)?;
+            let mut acc = eval(init, scope, budget)?;
+            for (index, item) in items.iter().enumerate() {
+                let inner = Scope {
+                    item: Some(item),
+                    index: Some(index),
+                    acc: Some(&acc),
+                    ..*scope
+                };
+                acc = match eval(each, &inner, budget) {
+                    Ok(value) => value,
+                    Err(error) => {
+                        return Err(EvalError::evaluation(format!(
+                            "$reduce failed at item {index}: {}",
+                            error.detail
+                        )))
+                    }
+                };
+                let bytes = serde_json::to_vec(&acc)
+                    .map(|bytes| bytes.len())
+                    .unwrap_or(usize::MAX);
+                if bytes > MAX_REDUCE_ACC_BYTES {
+                    return Err(EvalError::evaluation(format!(
+                        "$reduce accumulator is {bytes} bytes, above the {MAX_REDUCE_ACC_BYTES} limit"
+                    )));
+                }
+            }
+            Ok(acc)
         }
         Expr::Arithmetic { op, left, right } => {
             let left = number(eval(left, scope, budget)?, op.name())?;
