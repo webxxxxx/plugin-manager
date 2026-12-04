@@ -556,28 +556,24 @@ function showMain() {
 
 const CONSOLE_PREVIEW = location.protocol === 'file:' ||
   new URLSearchParams(location.search).has('preview');
-// 一个标签页只有一条 host → client 实时通道（#564）：优先 WebSocket
-// `/api/v1/ws`，插件、编排、运行列表都由它推送；连续三次没连稳才退回
-// SSE `/api/v1/events`。两条通道读同一个 ConsoleHub，快照结构一致。
+// 一个标签页只有一条 host → client 实时通道：`/api/v1/ws` 推插件、编排、
+// 运行列表（#567 删掉了 SSE 回退）。连不上时按 3s/10s/30s 退避重连，
+// 断开期间用 10s 慢轮询兜底，不再有第二条事件流。
 let CONSOLE_CHANNEL = null;
-let CONSOLE_EVENTS = null;
-let CONSOLE_TRANSPORT = 'ws';
 let CONSOLE_RETRY = 0;
 let CONSOLE_RETRY_TIMER = null;
 let CONSOLE_FALLBACK_TIMER = null;
 let CONSOLE_PING_TIMER = null;
 let CONSOLE_WATCHDOG = null;
-let CONSOLE_WS_FAILURES = 0;
-let CONSOLE_WS_OPENED_AT = 0;
 
 function connectConsole() {
   if (CONSOLE_PREVIEW) return;
-  if (CONSOLE_CHANNEL || CONSOLE_EVENTS) return;
-  if (CONSOLE_TRANSPORT === 'ws' && typeof WebSocket !== 'undefined') {
-    connectConsoleWs();
+  if (CONSOLE_CHANNEL) return;
+  if (typeof WebSocket === 'undefined') {
+    startEventFallback();
     return;
   }
-  connectConsoleEvents();
+  connectConsoleWs();
 }
 
 function consoleBackoff() {
@@ -586,23 +582,21 @@ function consoleBackoff() {
   return delay;
 }
 
-// WS 的关闭是浏览器事件，没有 EventSource 的自动重连：这里自己按
-// 3s/10s/30s 退避。打开不到 5 秒就断算一次失败，三次后退回 SSE。
+// WS 的关闭是浏览器事件，没有自动重连：这里自己按 3s/10s/30s 退避；
+// 断开期间由 10s 慢轮询兜底，连接恢复后停掉轮询。
 function connectConsoleWs() {
   const scheme = location.protocol === 'https:' ? 'wss://' : 'ws://';
   let socket;
   try {
     socket = new WebSocket(scheme + location.host + '/api/v1/ws');
   } catch (_) {
-    CONSOLE_WS_FAILURES += 1;
-    fallbackToSse();
+    startEventFallback();
+    CONSOLE_RETRY_TIMER = setTimeout(connectConsole, consoleBackoff());
     return;
   }
   CONSOLE_CHANNEL = socket;
-  CONSOLE_WS_OPENED_AT = 0;
   socket.onopen = function () {
     CONSOLE_RETRY = 0;
-    CONSOLE_WS_OPENED_AT = Date.now();
     stopEventFallback();
     startConsolePing();
   };
@@ -623,16 +617,7 @@ function connectConsoleWs() {
     clearConsoleWatchdog();
     if (CONSOLE_CHANNEL !== socket) return;
     CONSOLE_CHANNEL = null;
-    if (!CONSOLE_WS_OPENED_AT || Date.now() - CONSOLE_WS_OPENED_AT < 5000) {
-      CONSOLE_WS_FAILURES += 1;
-    } else {
-      CONSOLE_WS_FAILURES = 0;
-    }
     startEventFallback();
-    if (CONSOLE_WS_FAILURES >= 3) {
-      fallbackToSse();
-      return;
-    }
     CONSOLE_RETRY_TIMER = setTimeout(connectConsole, consoleBackoff());
   };
   socket.onerror = function () {
@@ -640,12 +625,6 @@ function connectConsoleWs() {
       socket.close();
     } catch (_) {}
   };
-}
-
-function fallbackToSse() {
-  CONSOLE_TRANSPORT = 'sse';
-  CONSOLE_CHANNEL = null;
-  connectConsoleEvents();
 }
 
 // 服务端每 30s 发一次 WS ping，浏览器的 pong 是协议层回的，JS 看不到；
@@ -681,31 +660,6 @@ function clearConsoleWatchdog() {
   CONSOLE_WATCHDOG = null;
 }
 
-function connectConsoleEvents() {
-  if (CONSOLE_PREVIEW || typeof EventSource === 'undefined') return;
-  if (CONSOLE_EVENTS) return;
-  const source = new EventSource('/api/v1/events');
-  CONSOLE_EVENTS = source;
-  source.onopen = function () {
-    CONSOLE_RETRY = 0;
-    stopEventFallback();
-  };
-  source.addEventListener('snapshot', function (event) {
-    let snapshot;
-    try {
-      snapshot = JSON.parse(event.data);
-    } catch (_) {
-      return;
-    }
-    applyConsoleSnapshot(snapshot);
-  });
-  source.onerror = function () {
-    closeConsoleEvents();
-    startEventFallback();
-    CONSOLE_RETRY_TIMER = setTimeout(connectConsoleEvents, consoleBackoff());
-  };
-}
-
 function closeConsoleChannel() {
   if (CONSOLE_RETRY_TIMER) {
     clearTimeout(CONSOLE_RETRY_TIMER);
@@ -720,24 +674,12 @@ function closeConsoleChannel() {
       socket.close();
     } catch (_) {}
   }
-  closeConsoleEvents();
-}
-
-function closeConsoleEvents() {
-  if (CONSOLE_RETRY_TIMER) {
-    clearTimeout(CONSOLE_RETRY_TIMER);
-    CONSOLE_RETRY_TIMER = null;
-  }
-  if (!CONSOLE_EVENTS) return;
-  CONSOLE_EVENTS.close();
-  CONSOLE_EVENTS = null;
 }
 
 // 列表只有一条更新路径：首次 `load()` 查询，之后靠同一条通道推快照（#566）。
 // 动作成功后通道在线就不回查；只有通道断开时才退回一次查询。
 function consoleChannelLive() {
-  if (CONSOLE_CHANNEL && CONSOLE_CHANNEL.readyState === 1) return true;
-  return CONSOLE_EVENTS !== null;
+  return CONSOLE_CHANNEL !== null && CONSOLE_CHANNEL.readyState === 1;
 }
 
 function refreshAfterAction() {

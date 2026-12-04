@@ -245,7 +245,7 @@ pub const CONF_KEYS: &[ConfKey] = &[
         group: Group::Resources,
         kind: Kind::Count,
         default: "64/128/256",
-        doc: "整个 daemon 的订阅数上限（每个订阅只花一个游标）；同时充当控制台实时通道（/api/v1/ws，SSE 回退 /api/v1/events）的连接上限。",
+        doc: "整个 daemon 的订阅数上限（每个订阅只花一个游标）；同时充当控制台实时通道（/api/v1/ws）的连接上限。",
         recommend: "默认即可。",
         editable_in_console: false,
         needs_restart: true,
