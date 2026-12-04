@@ -2782,6 +2782,35 @@ const CHECKS = [
     },
   },
   {
+    id: "failed-step-retries-only-from-a-checkpoint",
+    run(page) {
+      const can = functionBody(page, "canRetryStep");
+      for (const needle of ["run.checkpoint.mode !== 'each'", "step.state !== 'failed'", "run.checkpoint.steps"]) {
+        if (!can.includes(needle)) {
+          throw new Error("the retry gate lost its " + needle + ": a step without a per-step checkpoint must not offer a retry");
+        }
+      }
+      const step = functionBody(page, "stepRow");
+      if (!step.includes("canRetryStep(run, step)") || !step.includes("'step-retry'")) {
+        throw new Error("a failed step does not render the checkpoint retry action");
+      }
+      if (!functionBody(page, "renderRunDetail").includes("runTimeline(run)")) {
+        throw new Error("the run detail does not pass the checkpoint marker into the timeline");
+      }
+      const resume = functionBody(page, "resumeRun");
+      for (const needle of ["'/resume'", "force: force", "non-idempotent write", "openRunDetail"]) {
+        if (!resume.includes(needle)) {
+          throw new Error("the retry action lost its " + needle);
+        }
+      }
+      if (!cssRule(page, ".step-retry")) throw new Error("the retry icon has no style");
+      return "a failed step offers a retry only when its run kept a per-step checkpoint";
+    },
+    mutate(page) {
+      return page.replace("run.checkpoint.mode !== 'each'", "false");
+    },
+  },
+  {
     id: "failed-step-shows-its-detail",
     run(page) {
       const step = functionBody(page, "stepRow");
