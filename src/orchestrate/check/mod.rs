@@ -25,7 +25,8 @@ use serde_json::{Map, Value};
 use crate::kernel::contract::{Capability, CapabilityName, Effect};
 use crate::kernel::registry::{Carrier, Registry, Service};
 use crate::orchestrate::model::{
-    Entry, Expr, Flow, Fold, Join, Limits, Loop, RetryPolicy, Step, Stream, StreamMode, Target,
+    Entry, Expr, Flow, Fold, Join, Limits, Loop, OnError, RetryPolicy, Step, Stream, StreamMode,
+    Target,
 };
 
 pub use error::{Code, Error};
@@ -48,9 +49,9 @@ const FLOW_FIELDS: [&str; 8] = [
     "on_complete",
     "on_error",
 ];
-const STEP_FIELDS: [&str; 11] = [
+const STEP_FIELDS: [&str; 12] = [
     "id", "needs", "target", "input", "output", "join", "when", "loop", "timeout", "retry",
-    "stream",
+    "stream", "on_error",
 ];
 
 /// One flow the resolver removed from the registry.
@@ -91,6 +92,21 @@ pub fn parse(value: &Value, limits: &crate::platform::limits::Limits) -> Result<
     }
 
     let capability = parse_capability(object.get("capability"), &steps)?;
+    // The entry step's output is the flow's answer: its failure cannot be
+    // tolerated (#587), so `continue` on it is a load error.
+    if let Some(entry) = capability.as_ref() {
+        if let Some(step) = steps.iter().find(|step| step.id == entry.output) {
+            if step.on_error == OnError::Continue {
+                return Err(Error::new(
+                    Code::Steps,
+                    format!(
+                        "entry step \"{}\" may not use on_error: continue; the entry's failure is the run's answer",
+                        step.id
+                    ),
+                ));
+            }
+        }
+    }
     let triggers = triggers::parse(object.get("triggers"))?;
     let step_ids: BTreeSet<String> = steps.iter().map(|step| step.id.clone()).collect();
     let on_complete = notify::parse(object.get("on_complete"), "on_complete", &step_ids, &consts)?;
@@ -190,6 +206,7 @@ struct RawStep {
     timeout_secs: Option<u64>,
     stream: Option<RawStream>,
     retry: Option<RetryPolicy>,
+    on_error: OnError,
 }
 
 struct RawStream {
@@ -209,6 +226,7 @@ struct RawLoop {
     max: u32,
     filter: Option<Value>,
     parallel: u32,
+    max_failures: u32,
 }
 
 fn parse_steps(value: Option<&Value>) -> Result<Vec<RawStep>, Error> {
@@ -320,6 +338,18 @@ fn parse_raw_step(value: &Value) -> Result<RawStep, Error> {
         None | Some(Value::Null) => None,
         Some(value) => Some(parse_step_retry(value, &id)?),
     };
+    let on_error = match object.get("on_error") {
+        None | Some(Value::Null) => OnError::Fail,
+        Some(value) => match value.as_str() {
+            Some("fail") => OnError::Fail,
+            Some("continue") => OnError::Continue,
+            _ => {
+                return Err(Error::schema(format!(
+                    "step \"{id}\": on_error must be \"fail\" or \"continue\""
+                )))
+            }
+        },
+    };
     Ok(RawStep {
         id,
         needs,
@@ -332,6 +362,7 @@ fn parse_raw_step(value: &Value) -> Result<RawStep, Error> {
         timeout_secs,
         stream,
         retry,
+        on_error,
     })
 }
 
@@ -537,7 +568,10 @@ fn parse_loop(value: &Value, id: &str) -> Result<RawLoop, Error> {
         .as_object()
         .ok_or_else(|| Error::new(Code::Loop, format!("step \"{id}\": loop must be an object")))?;
     for key in object.keys() {
-        if !matches!(key.as_str(), "over" | "max" | "filter" | "parallel") {
+        if !matches!(
+            key.as_str(),
+            "over" | "max" | "filter" | "parallel" | "max_failures"
+        ) {
             return Err(Error::new(
                 Code::Loop,
                 format!("step \"{id}\": unknown loop field \"{key}\""),
@@ -589,11 +623,32 @@ fn parse_loop(value: &Value, id: &str) -> Result<RawLoop, Error> {
             number as u32
         }
     };
+    let max_failures = match object.get("max_failures") {
+        None | Some(Value::Null) => 0,
+        Some(value) => {
+            let number = value.as_u64().ok_or_else(|| {
+                Error::new(
+                    Code::Loop,
+                    format!("step \"{id}\": loop.max_failures must be an integer, got {value}"),
+                )
+            })?;
+            if number > max {
+                return Err(Error::new(
+                    Code::Loop,
+                    format!(
+                        "step \"{id}\": loop.max_failures must be between 0 and loop.max ({max}), got {number}"
+                    ),
+                ));
+            }
+            number as u32
+        }
+    };
     Ok(RawLoop {
         over,
         max: max as u32,
         filter,
         parallel,
+        max_failures,
     })
 }
 
@@ -651,6 +706,7 @@ fn parse_step(
                 max: raw_loop.max,
                 filter,
                 parallel: raw_loop.parallel,
+                max_failures: raw_loop.max_failures,
             })
         }
     };
@@ -705,6 +761,7 @@ fn parse_step(
         timeout_secs: raw.timeout_secs,
         stream,
         retry: raw.retry,
+        on_error: raw.on_error,
     })
 }
 

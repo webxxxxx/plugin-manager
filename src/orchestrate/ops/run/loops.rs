@@ -187,8 +187,15 @@ impl ActiveRun {
             .status
             .iter()
             .enumerate()
-            .filter(|(_, status)| **status == LoopItemStatus::Done)
-            .map(|(index, _)| state.outputs[index].clone().unwrap_or(Value::Null))
+            .filter_map(|(index, status)| match status {
+                LoopItemStatus::Done => Some(state.outputs[index].clone().unwrap_or(Value::Null)),
+                // Tolerated failures keep their slot so downstream indexes
+                // stay aligned; filtered items are omitted entirely (#587).
+                LoopItemStatus::Failed => Some(Value::Null),
+                LoopItemStatus::Pending | LoopItemStatus::Inflight | LoopItemStatus::Filtered => {
+                    None
+                }
+            })
             .collect();
         self.succeed_step(id, Value::Array(outputs), now.mono_ms, clock, env);
     }
@@ -240,11 +247,57 @@ impl ActiveRun {
             }
             return;
         }
+        // #587: a tolerated failure keeps its null slot and the siblings keep
+        // running; only exceeding `max_failures` fails the whole step.
+        let (max_failures, failed) = {
+            let max_failures = self
+                .flow
+                .step(id)
+                .and_then(|definition| definition.loop_.as_ref())
+                .map(|loop_def| loop_def.max_failures)
+                .unwrap_or(0);
+            let failed = self
+                .steps
+                .get(id)
+                .and_then(|step| step.loop_state.as_ref())
+                .map(|state| state.failed)
+                .unwrap_or(0);
+            (max_failures, failed)
+        };
+        if failed < max_failures {
+            let class = failure.class.as_str().to_string();
+            if let Some(state) = self
+                .steps
+                .get_mut(id)
+                .and_then(|step| step.loop_state.as_mut())
+            {
+                state.status[index] = LoopItemStatus::Failed;
+                state.failed += 1;
+                if state.failures.len() < MAX_LOOP_FAILURES {
+                    state.failures.push(LoopFailure {
+                        index: index as u32,
+                        class,
+                    });
+                }
+            }
+            return;
+        }
         self.cancel_loop_inflight(id);
         if let Some(step) = self.steps.get_mut(id) {
             step.current_index = Some(index);
         }
         self.settle_failed(id, failure, now_ms, clock, env);
+    }
+
+    /// Cancel every in-flight call of one step: its own token, plus every
+    /// loop item token (#582). Releases the matching in-flight slots.
+    pub(super) fn cancel_step_calls(&mut self, id: &str) {
+        let token = self.steps.get_mut(id).and_then(|step| step.token.take());
+        if let Some(token) = token {
+            token.cancel();
+            self.in_flight = self.in_flight.saturating_sub(1);
+        }
+        self.cancel_loop_inflight(id);
     }
 
     /// Cancel every in-flight item of a loop step and release their slots.

@@ -485,6 +485,34 @@ fn step_retry_ranges_are_checked_at_load() {
 }
 
 #[test]
+fn step_on_error_is_validated_and_the_entry_may_not_continue() {
+    let mut value = minimal();
+    value["steps"][0]["on_error"] = json!("skip");
+    assert_eq!(code(&value), Code::Schema);
+    let mut value = minimal();
+    value["steps"][0]["on_error"] = json!("continue");
+    parse(&value).expect("a non-entry step may continue");
+    let mut value = minimal();
+    value["capability"] = json!({"name": "run", "desc": "d", "output": "ping",
+        "effect": "write", "idempotent": false});
+    value["steps"][0]["on_error"] = json!("continue");
+    assert_eq!(code(&value), Code::Steps);
+}
+
+#[test]
+fn loop_max_failures_is_bounded_by_loop_max() {
+    for max_failures in [json!(3), json!(-1), json!("two")] {
+        let mut value = minimal();
+        value["steps"][0]["loop"] =
+            json!({"over": {"$from": "/input/x"}, "max": 2, "max_failures": max_failures});
+        assert_eq!(code(&value), Code::Loop);
+    }
+    let mut value = minimal();
+    value["steps"][0]["loop"] = json!({"over": {"$from": "/input/x"}, "max": 2, "max_failures": 2});
+    parse(&value).expect("max_failures = max is allowed");
+}
+
+#[test]
 fn loop_parallel_is_bounded() {
     for parallel in [0, 65] {
         let mut value = minimal();

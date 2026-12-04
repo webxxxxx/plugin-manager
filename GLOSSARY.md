@@ -228,6 +228,10 @@ _Avoid_: 内存估算、容量模型、OOM 防护
 一次调用失败的种类，至少区分「暂不可用（可重试）」「永久失败」「依赖缺失」「预算或限流」「被取消」。编排据此决定重试、跳过还是中止；各个对外面据此投影成状态码或退出码。
 _Avoid_: 错误码、错误信息、异常
 
+**失败策略（Failure policy）**:
+step 的 `on_error`：`fail`（默认）让失败按 join 与 run 终态传播；`continue` 仍把 step 记为 Failed、输出仍缺席、下游 join 仍按 Failed 判，但**不再让 run 因此失败**（`partial` 为 true）；入口 step 不能用 `continue`。loop 的 `max_failures` 是同一策略在 item 级的形态：容忍的失败在输出里占 null 位，超过上限才让 step 失败。
+_Avoid_: 忽略错误、吞异常、可选步骤
+
 **重试（Retry）**:
 编排对可重试失败类别的有限重放。资格由类别决定（`Retry::Never` 不重放），安全门强制（只有 `Read` 或幂等写才自动重试）；生效次数 = step 的 `retry.attempts` > stream 的默认 1 > 全局 `flow_retry_attempts`（默认 3）；退避 = 类别建议值 → step 的 `retry.backoff_ms` 覆盖 → 全局 `flow_retry_backoff_max_ms` 夹帽（默认 5000ms）。每次重试都算一次 run 预算与一次 `attempts`。
 _Avoid_: 自动恢复、补偿、重排
@@ -397,7 +401,7 @@ step 的布尔守卫；false 让该步 skipped，求值失败让该步 failed。
 _Avoid_: 分支节点（v1 没有分支节点）、if 节点
 
 **循环（Loop）**:
-对数组的 for-each，项数受 `loop.max` 约束；循环体是单个 step。`loop.parallel`（1..=64，默认 1）决定同时在途的 item 数：大于 1 时各 item 的完成顺序不定，输出仍按 item 顺序；每个 item 计入 `flow_parallel_steps` 与 run 预算，单项失败按 `retry` 重试、重试耗尽才 fail-fast 取消其余在途 item。`parallel > 1` 时副作用的发生顺序不再等于 item 顺序。
+对数组的 for-each，项数受 `loop.max` 约束；循环体是单个 step。`loop.parallel`（1..=64，默认 1）决定同时在途的 item 数：大于 1 时各 item 的完成顺序不定，输出仍按 item 顺序；每个 item 计入 `flow_parallel_steps` 与 run 预算，单项失败按 `retry` 重试、重试耗尽才计入失败。`loop.max_failures`（0..=max，默认 0 = fail-fast）容忍少量 item 永久失败：容忍的失败在输出里占 null 位，失败数超过上限才 fail-fast 取消其余在途 item。`parallel > 1` 时副作用的发生顺序不再等于 item 顺序。
 _Avoid_: 迭代器、foreach 节点、批处理
 
 **复合服务（Composite service）**:
