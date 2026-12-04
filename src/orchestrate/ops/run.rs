@@ -19,6 +19,7 @@ use crate::orchestrate::model::run::{
 use crate::orchestrate::model::step::Step;
 use crate::orchestrate::model::Join;
 use crate::platform::clock::{iso8601, Clock, Now};
+use crate::platform::log::Level;
 
 use super::calls::{EventTally, StepCalls, StepDone, TargetFacts};
 use super::eval::{evaluate, evaluate_bool, EvalError, Scope, StepView};
@@ -237,6 +238,7 @@ impl ActiveRun {
             log_line(
                 env.log,
                 now_ms,
+                Level::Error,
                 &format!("run {} record write failed: {}", self.record.id, error),
             );
         }
@@ -626,6 +628,7 @@ fn save(record: &RunRecord, env: &mut RunEnv) {
         log_line(
             env.log,
             0,
+            Level::Error,
             &format!("run {} record write failed: {}", record.id, error),
         );
     }

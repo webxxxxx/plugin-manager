@@ -144,7 +144,10 @@ flow targets  url                  # 看能力是否声明 stream 与入参 sche
 
 `flow.validate` / `flow.upsert` 的 `detail` 会指出是 schema（字段形状）、`Limit`（数值越界）
 还是 `Map`（fold 读到了不许读的根）问题；运行时失败看 `flow show` 的 step `class` 与
-`flows.log`。
+`flows.log`。`flows.log` 与其它日志共用 [ADR-0022](adr/0022-log-lines-carry-time-level-and-source.md)
+的行契约：`<RFC3339 毫秒> <LEVEL> <source> <message>`，source 为 `flows`。因此
+`svc logs --all` 的合并排序、控制台日志弹框的级别筛选都同样适用；老的无级别行仍按原样
+透出，不参与过滤。
 
 可加载的完整定义见 [samples/flows](../samples/flows/README.md)；其中
 `sample-stream-two-ways` 同时用了 `url.sse` 的 fold 与 collect、以及 `url.ws` 的 collect。

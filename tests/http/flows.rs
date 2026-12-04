@@ -729,6 +729,26 @@ fn the_engine_log_is_served_to_the_console() {
         text.contains("run "),
         "the engine log should hold the run: {text}"
     );
+    // #559: every flows.log line carries the shared level column, so the
+    // console's level filter narrows the tail instead of passing everything.
+    assert!(
+        text.contains(" INFO  flows run "),
+        "the engine log must use ADR-0022's line shape: {text}"
+    );
+    let info = raw_request(&address, "GET", "/api/v1/flows/logs?level=info", "", b"");
+    assert_eq!(info.status, 200, "{:?}", info.headers);
+    let info = String::from_utf8_lossy(&info.body).into_owned();
+    assert!(
+        info.contains(&format!("run {run} started")),
+        "INFO keeps the run start: {info}"
+    );
+    let errors = raw_request(&address, "GET", "/api/v1/flows/logs?level=error", "", b"");
+    assert_eq!(errors.status, 200, "{:?}", errors.headers);
+    let errors = String::from_utf8_lossy(&errors.body).into_owned();
+    assert!(
+        !errors.contains(&format!("run {run}")),
+        "ERROR must drop the INFO run lines: {errors}"
+    );
     let bad_level = raw_request(&address, "GET", "/api/v1/flows/logs?level=loud", "", b"");
     assert_eq!(bad_level.status, 400, "{:?}", bad_level.headers);
 }

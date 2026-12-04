@@ -2,6 +2,8 @@
 
 use serde_json::{json, Map};
 
+use crate::platform::log::Level;
+
 use super::*;
 
 impl ActiveRun {
@@ -97,6 +99,7 @@ impl ActiveRun {
         log_line(
             env.log,
             now_ms,
+            Level::Error,
             &format!(
                 "run {} failed class={} detail={}",
                 self.record.id,
@@ -204,9 +207,15 @@ impl ActiveRun {
         self.set_notification(now_ms);
         self.finished = true;
         save(&self.record, env);
+        let level = if state == RunState::Failed {
+            Level::Error
+        } else {
+            Level::Info
+        };
         log_line(
             env.log,
             now_ms,
+            level,
             &format!(
                 "run {} {} partial={}",
                 self.record.id,
@@ -376,6 +385,7 @@ impl ActiveRun {
         log_line(
             env.log,
             now_ms,
+            Level::Info,
             &format!("run {} cancelled: {}", self.record.id, detail),
         );
         RunEnd::Finished(Err(Failure::new(
