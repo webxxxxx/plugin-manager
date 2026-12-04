@@ -2174,7 +2174,7 @@ const CHECKS = [
   },
   {
     id: "management-requests-are-bounded",
-    async run(page) {
+    run(page) {
       if (!/const API_TIMEOUT_MS = 15000;/.test(page)) {
         throw new Error("a management request must give up after fifteen seconds, not keep the click hostage");
       }
@@ -2185,11 +2185,16 @@ const CHECKS = [
         "controller.abort()",
         "clearTimeout",
         "AbortError",
-        "apiTimeoutError(path)",
+        "apiTimeoutError(path, deadline)",
       ]) {
         if (!bounded.includes(needle)) {
           throw new Error("boundedFetch cannot end a hung request: " + needle);
         }
+      }
+      // 响应体也在同一条截止里：只守到响应头的话，先回 headers 再卡住的 daemon
+      // 一样会把按钮冻住。
+      if (!bounded.includes("read ? await read(response) : response")) {
+        throw new Error("boundedFetch stops the clock at the headers; a stalled body must time out too");
       }
       if (!functionBody(page, "apiTimeoutError").includes("error.timeout = true")) {
         throw new Error("a timeout must carry its own marker, not just a message another path could match");
@@ -2199,6 +2204,9 @@ const CHECKS = [
         if (!body.includes("boundedFetch(")) {
           throw new Error(name + " bypasses the deadline, so a silent daemon still freezes the page");
         }
+        if (!body.includes("async function (response)")) {
+          throw new Error(name + " reads the body after the deadline is gone; a stalled body still freezes the page");
+        }
         const guard = body.indexOf("status === 401");
         const login = body.indexOf("showLogin(");
         const all = (body.match(/showLogin\(/g) || []).length;
@@ -2206,9 +2214,8 @@ const CHECKS = [
           throw new Error(name + " raises the login card outside its 401 branch; a timeout must not look like a dead session");
         }
       }
-      // Every request goes through the deadline. The plugin store keeps its own
-      // tighter five-second AbortController, so its raw fetch is the only
-      // exemption besides the helper itself.
+      // 每个请求都要过这条截止。插件商店的 storeRpc 自带更紧的 5 秒
+      // AbortController，所以它那处直接 fetch 是唯一的例外（helper 自己之外）。
       const raw = (page.match(/[^A-Za-z]fetch\(/g) || []).length;
       const inside = function (name) {
         return (functionBody(page, name).match(/[^A-Za-z]fetch\(/g) || []).length;
@@ -2219,17 +2226,30 @@ const CHECKS = [
           "a request still calls fetch directly (" + raw + " raw call(s), " + allowed + " inside boundedFetch/storeRpc): route it through boundedFetch",
         );
       }
-      // A daemon that accepts the connection and never answers is the #550
-      // field report: the call must reject as a timeout, not hang, and must not
-      // bounce the operator to the login card.
+      return "每个管理请求都走同一条截止，连响应体也不例外";
+    },
+    mutate(page) {
+      return page.replace(
+        "return boundedFetch(path, Object.assign({ credentials: 'same-origin' }, options, {",
+        "return fetch(path, Object.assign({ credentials: 'same-origin' }, options, {",
+      );
+    },
+  },
+  {
+    id: "timeouts-are-not-a-dead-session",
+    async run(page) {
       const calls = { login: 0, signal: null };
+      const abortError = function () {
+        const error = new Error("aborted");
+        error.name = "AbortError";
+        return error;
+      };
+      // 1) 连响应头都不回的 daemon：截止一到就 reject 成超时，不是一直挂。
       const hung = function (path, options) {
         calls.signal = options.signal;
-        const abort = new Error("aborted");
-        abort.name = "AbortError";
-        if (options.signal.aborted) return Promise.reject(abort);
+        if (options.signal.aborted) return Promise.reject(abortError());
         return new Promise(function (_resolve, reject) {
-          options.signal.addEventListener("abort", function () { reject(abort); });
+          options.signal.addEventListener("abort", function () { reject(abortError()); });
         });
       };
       const request = makeBoundedApi(page)(hung, { showLogin: function () { calls.login += 1; } });
@@ -2249,6 +2269,42 @@ const CHECKS = [
         throw new Error("a timeout raised the login card; the daemon answered nothing, the session is not the problem");
       }
       if (!calls.signal) throw new Error("the request was never given an abort signal");
+      // 2) 先回响应头再卡住 body 的 daemon：同样要在截止内 reject。计时器用真
+      // 定时器（晚一拍）来模拟「fetch 已 resolve、body 还挂着」。
+      const stalled = makeBoundedApi(page)(
+        function (path, options) {
+          return Promise.resolve({
+            status: 200,
+            ok: true,
+            json: function () {
+              if (options.signal.aborted) return Promise.reject(abortError());
+              return new Promise(function (_resolve, reject) {
+                options.signal.addEventListener("abort", function () { reject(abortError()); });
+              });
+            },
+          });
+        },
+        { showLogin: function () { calls.login += 1; } },
+        function (callback) { setTimeout(callback, 10); },
+      );
+      let guard = null;
+      const hangGuard = new Promise(function (resolve) {
+        guard = setTimeout(function () { resolve(new Error("the stalled body never rejected")); }, 500);
+      });
+      let bodyFailure = null;
+      try {
+        bodyFailure = await Promise.race([
+          stalled("/api/v1/flows").then(function () { return null; }, function (error) { return error; }),
+          hangGuard,
+        ]);
+      } finally {
+        clearTimeout(guard);
+      }
+      if (!bodyFailure || bodyFailure.timeout !== true) {
+        throw new Error("a body that stalls after the headers must time out too, got: " + (bodyFailure && bodyFailure.message));
+      }
+      if (calls.login !== 0) throw new Error("a stalled body raised the login card");
+      // 3) 401 仍然要弹登录框：超时和会话失效必须分得开。
       const denied = makeBoundedApi(page)(
         function () {
           return Promise.resolve({ status: 401, ok: false, json: async function () { return {}; } });
@@ -2264,13 +2320,22 @@ const CHECKS = [
       if (!refusal || refusal.message !== "需要登录" || calls.login !== 1) {
         throw new Error("a 401 must still raise the login card after the other calls became bounded");
       }
-      return "every management request is bounded, times out with its own message, and only a 401 asks for a login";
+      // 4) 启动探针超时也不能弹登录框：那时 daemon 只是没应答。
+      const boot = functionBody(page, "boot");
+      // 只看 catch 段：then 里的 401 分支本来就会弹登录框。
+      const tail = boot.slice(boot.indexOf(".catch("));
+      const timeoutAt = tail.indexOf("error.timeout");
+      const showAt = tail.indexOf("showLogin()");
+      if (timeoutAt < 0 || showAt < 0 || timeoutAt > showAt) {
+        throw new Error("boot treats a timeout as a dead session and raises the login card");
+      }
+      if (!tail.slice(timeoutAt, showAt).includes("toast(")) {
+        throw new Error("a boot timeout hides the daemon problem instead of reporting it");
+      }
+      return "超时 reject 成带标记的错误，不弹登录框；401 才弹，卡住的 body 也一样";
     },
     mutate(page) {
-      return page.replace(
-        "const response = await boundedFetch(path, Object.assign({ credentials: 'same-origin' }, options, {",
-        "const response = await fetch(path, Object.assign({ credentials: 'same-origin' }, options, {",
-      );
+      return page.replace("error.timeout = true;", "error.timeout = false;");
     },
   },
   {
@@ -2282,7 +2347,9 @@ const CHECKS = [
           throw new Error("the trigger dialog no longer binds its buttons to the POST: " + needle);
         }
       }
-      const at = open.lastIndexOf(".finally(");
+      // 只认紧跟在 flowPost 之后的那条 finally：后面再加别的 finally 也不能让
+      // 这条断言变空。
+      const at = open.indexOf(".finally(", open.indexOf("flowPost("));
       if (at < 0) {
         throw new Error("the trigger POST has no failure path that always runs");
       }
@@ -2296,8 +2363,8 @@ const CHECKS = [
     },
     mutate(page) {
       return page.replace(
-        "    }).finally(function () {\n      // A refused",
-        "    }).catch(function () {\n      // A refused",
+        "    }).finally(function () {\n      // 被拒绝、连不上或超时的 daemon",
+        "    }).catch(function () {\n      // 被拒绝、连不上或超时的 daemon",
       );
     },
   },
@@ -3319,9 +3386,8 @@ if (failures.length > 0) {
 }
 console.log("console: ok (" + CHECKS.length + " checks)");
 
-// boundedFetch/api read only their parameters, so a factory hands in a fake
-// fetch and a timer that fires the deadline at once: the timeout path runs
-// without waiting fifteen seconds for it.
+// boundedFetch/api 只读自己的参数，所以这里用工厂把假 fetch 和计时器传进去：
+// 截止时间可以立刻到点（或晚一拍），不必真等十五秒。
 function makeBoundedApi(page) {
   const factory = new Function(
     "fetch",
@@ -3332,15 +3398,15 @@ function makeBoundedApi(page) {
     "authHeaders",
     "showLogin",
     "errorText",
-    "function apiTimeoutError(path) {" + functionBody(page, "apiTimeoutError") + "}\n" +
-      "async function boundedFetch(path, options) {" + functionBody(page, "boundedFetch") + "}\n" +
+    "function apiTimeoutError(path, deadline) {" + functionBody(page, "apiTimeoutError") + "}\n" +
+      "async function boundedFetch(path, options, read) {" + functionBody(page, "boundedFetch") + "}\n" +
       "async function api(path, options) {" + functionBody(page, "api") + "}\n" +
       "return api;",
   );
-  return function (fetch, hooks) {
+  return function (fetch, hooks, timer) {
     return factory(
       fetch,
-      function (callback) { callback(); },
+      timer || function (callback) { callback(); },
       function () {},
       AbortController,
       15000,

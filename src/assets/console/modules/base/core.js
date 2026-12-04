@@ -465,38 +465,44 @@ async function refusalOf(response) {
   return refusal;
 }
 
-// Every request the console makes is bounded (#550): a daemon that stops
-// answering (upgrading, held by a slow step, a stuck network) must not leave
-// the click that started it waiting forever with its buttons still disabled.
-// The deadline ends at the response headers: a handler that never answers never
-// sends any, while a response body already open is not cut mid-stream.
+// 控制台的每个请求都有截止时间（#550）：daemon 不响应时（升级中、被慢步骤
+// 占住、网络卡住），发起请求的那个按钮不能永远留在 disabled 上干等。
 const API_TIMEOUT_MS = 15000;
+// 少数路由本来就比一次管理调用跑得久：安装包上传要把整个包体传完，升级的
+// check/apply 会去下载并校验新包。给它们一条更长的截止，而不是让 15 秒把一次
+// 正常的升级判成失败（daemon 那边其实还在继续）。
+const API_LONG_TIMEOUT_MS = 120000;
 
-function apiTimeoutError(path) {
+function apiTimeoutError(path, deadline) {
   const error = new Error(
-    '请求超时：' + path + ' 在 ' + Math.round(API_TIMEOUT_MS / 1000) + ' 秒内没有响应，请稍后重试'
+    '请求超时：' + path + ' 在 ' + Math.round(deadline / 1000) + ' 秒内没有响应，请稍后重试'
   );
-  // Only a 401 raises the login card. A timeout is a daemon problem, so it
-  // carries its own marker and must never be mistaken for a dead session.
+  // 只有 401 才允许弹登录框。超时是 daemon 的问题，带自己的标记，不能被当成
+  // 会话失效。
   error.timeout = true;
   return error;
 }
 
-// `fetch` with a deadline. Returns the same Response, so each caller keeps its
-// own status handling; the only new failure is the timeout error above. A
-// browser without AbortController keeps the old unbounded call rather than
-// pretending to be bounded.
-async function boundedFetch(path, options) {
+// 带截止时间的 `fetch`。返回同一个 Response，调用方各自保留自己的状态处理；
+// 新增的失败只有上面的超时错误。`options.timeout` 可覆盖默认截止（毫秒）。
+// 传了 `read` 时，响应体的读取也落在同一条截止里：先回头再卡住的响应体，
+// 和根本不回头的 handler 一样会把按钮冻住。
+async function boundedFetch(path, options, read) {
   options = options || {};
-  // A caller that brings its own signal owns its deadline (the plugin store
-  // keeps a tighter 5 s one); replacing it here would silently lengthen it.
-  if (options.signal || typeof AbortController !== 'function') return fetch(path, options);
+  const deadline = options.timeout || API_TIMEOUT_MS;
+  if (typeof AbortController !== 'function') {
+    const response = await fetch(path, options);
+    return read ? read(response) : response;
+  }
   const controller = new AbortController();
-  const timer = setTimeout(function () { controller.abort(); }, API_TIMEOUT_MS);
+  const timer = setTimeout(function () { controller.abort(); }, deadline);
+  const init = Object.assign({}, options, { signal: controller.signal });
+  delete init.timeout;
   try {
-    return await fetch(path, Object.assign({}, options, { signal: controller.signal }));
+    const response = await fetch(path, init);
+    return read ? await read(response) : response;
   } catch (error) {
-    if (error && error.name === 'AbortError') throw apiTimeoutError(path);
+    if (error && error.name === 'AbortError') throw apiTimeoutError(path, deadline);
     throw error;
   } finally {
     clearTimeout(timer);
@@ -505,15 +511,16 @@ async function boundedFetch(path, options) {
 
 async function api(path, options) {
   options = options || {};
-  const response = await boundedFetch(path, Object.assign({ credentials: 'same-origin' }, options, {
+  return boundedFetch(path, Object.assign({ credentials: 'same-origin' }, options, {
     headers: authHeaders(options.headers)
-  }));
-  if (response.status === 401) {
-    showLogin();
-    throw new Error('需要登录');
-  }
-  if (!response.ok) throw new Error(await errorText(response));
-  return response.json();
+  }), async function (response) {
+    if (response.status === 401) {
+      showLogin();
+      throw new Error('需要登录');
+    }
+    if (!response.ok) throw new Error(await errorText(response));
+    return response.json();
+  });
 }
 
 function showLogin() {
@@ -550,10 +557,12 @@ function boot() {
     if (RETURN_TO) { location.href = RETURN_TO; return; }
     showMain();
   }).catch(function (error) {
-    // Before the console has a screen, the login card is the only place to
-    // report a daemon that never answered; say what happened instead of
-    // pretending the password is wrong (#550).
-    if (error && error.timeout) $('loginMsg').textContent = error.message;
+    // 超时不是会话失效：daemon 没应答时不能把人丢到登录框（#550）。启动探针
+    // 之前还没有主界面，只能用 toast 说明。
+    if (error && error.timeout) {
+      toast(error.message, 'err');
+      return;
+    }
     showLogin();
   });
 }

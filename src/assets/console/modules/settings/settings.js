@@ -755,7 +755,7 @@ function openUpgrade() {
   if (BUSY) return;
   closeMore();
   lock(true);
-  api('/api/v1/upgrade/check').then(function (data) {
+  api('/api/v1/upgrade/check', { timeout: API_LONG_TIMEOUT_MS }).then(function (data) {
     lock(false);
     showUpgradeModal(data);
   }).catch(function (error) {
@@ -798,7 +798,9 @@ function showUpgradeModal(data) {
       boundedFetch('/api/v1/upgrade/apply', {
         method: 'POST',
         credentials: 'same-origin',
-        headers: authHeaders()
+        headers: authHeaders(),
+        // 下载并校验新包可能比一次管理调用久；15 秒会把正常的升级判成失败。
+        timeout: API_LONG_TIMEOUT_MS
       }).then(async function (response) {
         if (response.status === 401) {
           dialog.close();
