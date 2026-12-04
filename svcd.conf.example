@@ -292,10 +292,20 @@ bind = 127.0.0.1:8787
 # #551 起 daemon 自己也有一个固定大小的阻塞池，只跑不碰 Supervisor/Engine
 # 的纯 I/O：日志 tail、插件配置读写、verify/bundle/export。worker 空闲时停在
 # condvar 上（不占 CPU），不做空闲销毁；只在 daemon 退出时关闭。
-# `host_blocking_threads` defaults to 2 and is clamped to 1..8. Requires a
-# daemon restart.
+# `host_blocking_threads` defaults to 2 (1 at the tiny shape) and is clamped
+# to 1..8. Requires a daemon restart.
 #
 # host_blocking_threads = 2
+#
+# The watchdog sampler is the one thread that watches the event loop: it reads
+# the heartbeat every 200 ms and logs the stuck phase when the loop has not
+# beaten for 1 s (warn) or 5 s (error). It prints nothing while the loop is
+# healthy and costs one idle thread.
+# `watchdog` defaults to off at the tiny shape and on otherwise. Writing `on`
+# keeps the sampler on a small device; `off` removes it everywhere.
+# Requires a daemon restart.
+#
+# watchdog = on
 #
 # control_timeout_secs bounds one management route's control-channel round
 # trip. A supervisor that does not answer within it releases the blocking

@@ -12,13 +12,14 @@ use serde_json::Value;
 
 use crate::platform::limits::{describe_snapshot, Limits, ResourceReport};
 use crate::platform::resources::bytes_text;
+use crate::platform::settings::Settings;
 
 /// The delimiters of the block `svc config tune --write` owns.
 pub const BLOCK_BEGIN: &str = "# BEGIN svcd config tune";
 pub const BLOCK_END: &str = "# END svcd config tune";
 
 /// The recommended configuration as a `svcd.conf` fragment.
-pub fn config_text(limits: &Limits, report: &ResourceReport) -> String {
+pub fn config_text(limits: &Limits, report: &ResourceReport, settings: &Settings) -> String {
     let budget = report.budget_bytes();
     let workload = report.workload.as_str();
     let mut out = String::new();
@@ -47,6 +48,15 @@ pub fn config_text(limits: &Limits, report: &ResourceReport) -> String {
         "workload",
         workload,
         "tiny below 512 MiB, interactive below 2 GiB, else streaming",
+    ));
+    out.push_str(&text_line(
+        "watchdog",
+        if settings.watchdog_enabled(report.workload) {
+            "on"
+        } else {
+            "off"
+        },
+        "tiny defaults off; on keeps the 200 ms stall sampler",
     ));
     out.push_str(&count_line(
         "mem_budget_bytes",
@@ -290,7 +300,7 @@ mod tests {
             "logs_dir must not be a probe root"
         );
 
-        let tuned = config_text(&config.limits, &config.resources);
+        let tuned = config_text(&config.limits, &config.resources, &config.settings);
         assert!(tuned.contains("# temp volume:"), "{tuned}");
         let status = resources_text(
             &config.resources.to_json(),
@@ -302,13 +312,15 @@ mod tests {
 
     #[test]
     fn the_tuning_output_names_the_chain_from_the_machine_to_each_key() {
-        let (limits, report) = derived(machine(), Settings::default());
-        let text = config_text(&limits, &report);
+        let settings = Settings::default();
+        let (limits, report) = derived(machine(), settings.clone());
+        let text = config_text(&limits, &report, &settings);
 
         assert!(text.contains("# machine: free memory 4.0 GiB, 50% of 8.0 GiB total, 4 cpus"));
         assert!(text.contains("memory budget: 1.0 GiB usable"));
         assert!(text.contains("# workload: interactive (derived)"));
         assert!(text.contains("workload = interactive"));
+        assert!(text.contains("watchdog = on"));
         assert!(text.contains(&format!("mem_budget_bytes = {}", 1024 * 1024 * 1024)));
         assert!(text.contains(&format!("max_connections = {}", limits.max_connections)));
         assert!(text.contains("% of the 1.0 GiB budget"));
@@ -320,8 +332,9 @@ mod tests {
     fn the_tuning_output_names_the_cpu_budget_and_the_blocking_queue() {
         // Both keys were added after the first version of this output; naming
         // them here keeps the block complete as new limits land.
-        let (limits, report) = derived(machine(), Settings::default());
-        let text = config_text(&limits, &report);
+        let settings = Settings::default();
+        let (limits, report) = derived(machine(), settings.clone());
+        let text = config_text(&limits, &report, &settings);
         assert!(
             text.contains(&format!(
                 "cpu_budget_percent = {}",
@@ -339,12 +352,14 @@ mod tests {
     fn the_tuning_output_parses_as_a_real_document() {
         // The trailing comment must be part of the format, not something the
         // operator has to strip before the file loads.
-        let (limits, report) = derived(machine(), Settings::default());
-        let text = config_text(&limits, &report);
+        let settings = Settings::default();
+        let (limits, report) = derived(machine(), settings.clone());
+        let text = config_text(&limits, &report, &settings);
         let parsed = settings::parse(&text, std::path::Path::new("/etc/svcd"))
             .expect("tune output must load as svcd.conf");
 
         assert_eq!(parsed.workload, Some(Workload::Interactive));
+        assert_eq!(parsed.watchdog, Some(true));
         assert_eq!(parsed.mem_budget_bytes, Some(limits_budget(&report)));
         assert_eq!(parsed.max_connections, Some(limits.max_connections));
         assert_eq!(parsed.pending_queue, Some(limits.pending_queue));
@@ -358,8 +373,9 @@ mod tests {
     fn writing_the_output_back_reproduces_the_same_limits() {
         // A tuned config that names every key must derive the same limits the
         // running process has: "写入后运行时以 svcd.conf 为准" has to be true.
-        let (limits, report) = derived(machine(), Settings::default());
-        let text = config_text(&limits, &report);
+        let settings = Settings::default();
+        let (limits, report) = derived(machine(), settings.clone());
+        let text = config_text(&limits, &report, &settings);
         let parsed = settings::parse(&text, std::path::Path::new("/etc/svcd")).expect("parse");
         let again = derive_with(&parsed, &ResourceProfile::default());
 
