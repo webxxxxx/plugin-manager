@@ -40,7 +40,7 @@ function install() {
   // A backup is not a package: it always goes back where it came from, so the
   // root question only applies to `.spk` (#299).
   lock(true);
-  fetch('/api/v1/disk', { credentials: 'same-origin', headers: authHeaders() })
+  boundedFetch('/api/v1/disk', { credentials: 'same-origin', headers: authHeaders() })
     .then(async function (response) {
       if (!response.ok) throw new Error(await errorText(response));
       return response.json();
@@ -127,7 +127,7 @@ function uploadInstall(file, backup, root) {
     ? '/api/v1/import?force=true'
     : '/api/v1/plugins' + (root ? '?root=' + encodeURIComponent(root) : '');
   lock(true);
-  fetch(path, {
+  boundedFetch(path, {
     method: 'POST',
     credentials: 'same-origin',
     headers: authHeaders({ 'Content-Type': 'application/octet-stream' }),
@@ -241,7 +241,7 @@ function askToUninstall(refusal, file, root, backup) {
     actions.appendChild(button('卸载旧版并安装', '', function () {
       modal.remove();
       lock(true);
-      fetch('/api/v1/plugins/' + encodeURIComponent(plan.id), {
+      boundedFetch('/api/v1/plugins/' + encodeURIComponent(plan.id), {
         method: 'DELETE',
         credentials: 'same-origin',
         headers: authHeaders()
@@ -333,7 +333,7 @@ function addTrust() {
     return;
   }
   lock(true);
-  fetch('/api/v1/trust?key_id=' + encodeURIComponent(keyId), {
+  boundedFetch('/api/v1/trust?key_id=' + encodeURIComponent(keyId), {
     method: 'POST',
     credentials: 'same-origin',
     headers: authHeaders({ 'Content-Type': 'application/octet-stream' }),
@@ -362,7 +362,7 @@ async function removeTrust(keyId, refresh) {
   });
   if (!go) return;
   lock(true);
-  fetch('/api/v1/trust/' + encodeURIComponent(keyId), {
+  boundedFetch('/api/v1/trust/' + encodeURIComponent(keyId), {
     method: 'DELETE',
     credentials: 'same-origin',
     headers: authHeaders()
@@ -388,7 +388,7 @@ async function removePlugin(id) {
   });
   if (!go) return;
   lock(true);
-  fetch('/api/v1/plugins/' + encodeURIComponent(id) + '?purge=true', {
+  boundedFetch('/api/v1/plugins/' + encodeURIComponent(id) + '?purge=true', {
     method: 'DELETE',
     credentials: 'same-origin',
     headers: authHeaders()
@@ -412,7 +412,7 @@ async function removePlugin(id) {
 function openConfig(id) {
   if (BUSY) return;
   lock(true);
-  fetch('/api/v1/config/' + encodeURIComponent(id) + '/form', {
+  boundedFetch('/api/v1/config/' + encodeURIComponent(id) + '/form', {
     credentials: 'same-origin',
     headers: authHeaders()
   }).then(async function (response) {
@@ -434,7 +434,7 @@ function openConfig(id) {
 function openRawConfig(id, note) {
   if (BUSY) return;
   lock(true);
-  fetch('/api/v1/config/' + encodeURIComponent(id), {
+  boundedFetch('/api/v1/config/' + encodeURIComponent(id), {
     cache: 'no-store',
     credentials: 'same-origin',
     headers: authHeaders({ Accept: 'text/plain' })
@@ -476,7 +476,7 @@ function showConfigModal(id, text, note) {
   const save = button('保存', '', function () {
     if (BUSY) return;
     lock(true);
-    fetch('/api/v1/config/' + encodeURIComponent(id), {
+    boundedFetch('/api/v1/config/' + encodeURIComponent(id), {
       method: 'PUT',
       credentials: 'same-origin',
       headers: authHeaders({ 'Content-Type': 'text/plain' }),
@@ -1129,7 +1129,7 @@ function showConfigFormModal(id, data) {
     save.disabled = true;
     say('保存中…');
     try {
-      const response = await fetch('/api/v1/config/' + encodeURIComponent(id) + '/form', {
+      const response = await boundedFetch('/api/v1/config/' + encodeURIComponent(id) + '/form', {
         method: 'PUT',
         credentials: 'same-origin',
         headers: authHeaders({ 'Content-Type': 'application/json' }),
@@ -1194,7 +1194,7 @@ function logUrl(target) {
 function loadLogs(target) {
   if (BUSY) return;
   lock(true);
-  fetch(logUrl(target) + '?lines=200', { credentials: 'same-origin', headers: authHeaders() }).then(async function (response) {
+  boundedFetch(logUrl(target) + '?lines=200', { credentials: 'same-origin', headers: authHeaders() }).then(async function (response) {
     if (response.status === 404) throw new Error('还没有日志');
     if (!response.ok) throw new Error(await errorText(response));
     return response.text();
@@ -1262,7 +1262,7 @@ function showLogsModal(target, text) {
   }
   async function refresh() {
     try {
-      const response = await fetch(currentUrl(), { credentials: 'same-origin', headers: authHeaders() });
+      const response = await boundedFetch(currentUrl(), { credentials: 'same-origin', headers: authHeaders() });
       if (response.status === 401) { stop(); showLogin(); return; }
       if (response.status === 404) { pre.textContent = '还没有日志'; return; }
       if (!response.ok) throw new Error(await errorText(response));
@@ -1303,7 +1303,7 @@ function showLogsModal(target, text) {
     clear.textContent = '清空';
     clear.classList.remove('danger');
     clear.classList.add('ghost');
-    fetch(logUrl(target), { method: 'DELETE', credentials: 'same-origin', headers: authHeaders() })
+    boundedFetch(logUrl(target), { method: 'DELETE', credentials: 'same-origin', headers: authHeaders() })
       .then(async function (response) {
         if (response.status === 404) throw new Error('没有可清空的日志');
         if (!response.ok) throw new Error(await errorText(response));

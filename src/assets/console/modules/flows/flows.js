@@ -117,7 +117,7 @@ function runStateTag(run) {
 
 function probeOrchestration() {
   if (FLOW_AVAILABLE !== null) return Promise.resolve(FLOW_AVAILABLE);
-  return fetch('/api/v1/flows', { credentials: 'same-origin', headers: authHeaders() }).then(function (response) {
+  return boundedFetch('/api/v1/flows', { credentials: 'same-origin', headers: authHeaders() }).then(function (response) {
     if (response.status === 404) {
       FLOW_AVAILABLE = false;
       renderTopbar();
@@ -1087,7 +1087,7 @@ async function flowPost(path, body) {
     options.headers = authHeaders({ 'Content-Type': 'application/json' });
     options.body = JSON.stringify(body);
   }
-  const response = await fetch(path, options);
+  const response = await boundedFetch(path, options);
   if (response.status === 401) {
     showLogin();
     throw new Error('需要登录');
@@ -1322,6 +1322,10 @@ function openTrigger(flowId) {
       if (String(error.message) === '需要登录') return;
       errorBox.hidden = false;
       errorBox.textContent = error && error.status === 409 ? '队列已满：' + error.message : '触发失败：' + error.message;
+    }).finally(function () {
+      // A refused, unreachable or timed-out daemon must give the buttons back
+      // (#550): the dialog is still open on every failure path, and a disabled
+      // 执行 button would leave the operator with no way to retry.
       submit.disabled = false;
       cancel.disabled = false;
     });

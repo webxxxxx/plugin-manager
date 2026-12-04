@@ -465,9 +465,47 @@ async function refusalOf(response) {
   return refusal;
 }
 
+// Every request the console makes is bounded (#550): a daemon that stops
+// answering (upgrading, held by a slow step, a stuck network) must not leave
+// the click that started it waiting forever with its buttons still disabled.
+// The deadline ends at the response headers: a handler that never answers never
+// sends any, while a response body already open is not cut mid-stream.
+const API_TIMEOUT_MS = 15000;
+
+function apiTimeoutError(path) {
+  const error = new Error(
+    '请求超时：' + path + ' 在 ' + Math.round(API_TIMEOUT_MS / 1000) + ' 秒内没有响应，请稍后重试'
+  );
+  // Only a 401 raises the login card. A timeout is a daemon problem, so it
+  // carries its own marker and must never be mistaken for a dead session.
+  error.timeout = true;
+  return error;
+}
+
+// `fetch` with a deadline. Returns the same Response, so each caller keeps its
+// own status handling; the only new failure is the timeout error above. A
+// browser without AbortController keeps the old unbounded call rather than
+// pretending to be bounded.
+async function boundedFetch(path, options) {
+  options = options || {};
+  // A caller that brings its own signal owns its deadline (the plugin store
+  // keeps a tighter 5 s one); replacing it here would silently lengthen it.
+  if (options.signal || typeof AbortController !== 'function') return fetch(path, options);
+  const controller = new AbortController();
+  const timer = setTimeout(function () { controller.abort(); }, API_TIMEOUT_MS);
+  try {
+    return await fetch(path, Object.assign({}, options, { signal: controller.signal }));
+  } catch (error) {
+    if (error && error.name === 'AbortError') throw apiTimeoutError(path);
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function api(path, options) {
   options = options || {};
-  const response = await fetch(path, Object.assign({ credentials: 'same-origin' }, options, {
+  const response = await boundedFetch(path, Object.assign({ credentials: 'same-origin' }, options, {
     headers: authHeaders(options.headers)
   }));
   if (response.status === 401) {
@@ -507,18 +545,24 @@ function showMain() {
 }
 
 function boot() {
-  fetch('/api/v1/services', { credentials: 'same-origin', headers: authHeaders() }).then(function (response) {
+  boundedFetch('/api/v1/services', { credentials: 'same-origin', headers: authHeaders() }).then(function (response) {
     if (response.status === 401) { showLogin(); return; }
     if (RETURN_TO) { location.href = RETURN_TO; return; }
     showMain();
-  }).catch(function () { showLogin(); });
+  }).catch(function (error) {
+    // Before the console has a screen, the login card is the only place to
+    // report a daemon that never answered; say what happened instead of
+    // pretending the password is wrong (#550).
+    if (error && error.timeout) $('loginMsg').textContent = error.message;
+    showLogin();
+  });
 }
 
 async function login() {
   const password = $('pass').value;
   if (!password) { $('loginMsg').textContent = '请输入密码'; return; }
   try {
-    const response = await fetch('/login', {
+    const response = await boundedFetch('/login', {
       method: 'POST',
       credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
@@ -536,7 +580,7 @@ async function login() {
 
 async function logout() {
   try {
-    await fetch('/logout', {
+    await boundedFetch('/logout', {
       method: 'POST',
       credentials: 'same-origin',
       headers: { 'X-Svcd-Csrf': '1' }
