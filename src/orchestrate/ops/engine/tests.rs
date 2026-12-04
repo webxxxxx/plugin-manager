@@ -2001,6 +2001,132 @@ fn a_cancelled_parent_token_cancels_the_child_run() {
 }
 
 #[test]
+fn a_child_run_starts_while_the_root_limit_is_full() {
+    use crate::kernel::contract::{Invocation, ParentRef};
+
+    let mut settings = settings();
+    settings.flow_max_runs = Some(1);
+    let mut harness = Harness::new(settings);
+    harness.fake = Fake::default().with_target("a.get", Effect::Read, true);
+    let root = harness.submit(
+        "root",
+        json!({"steps": [{"id": "one", "target": "a.get"}]}),
+        json!({}),
+        Value::Null,
+    );
+    harness.tick();
+    assert_eq!(harness.fake.calls.len(), 1, "the root holds the only slot");
+
+    let mut wire = child_wire(&mut harness);
+    let invocation =
+        Invocation::new("run", json!({}), Duration::from_secs(5)).with_parent(ParentRef {
+            run: root,
+            step: "one".into(),
+        });
+    let slot = harness.reply.clone();
+    let done: ReplySink = Box::new(move |outcome| {
+        *slot.lock().expect("reply slot") = Some(outcome);
+    });
+    wire.call(invocation, None, done).expect("queued");
+    harness.tick();
+    assert_eq!(
+        harness.fake.calls.len(),
+        2,
+        "a child run is not blocked by flow_max_runs"
+    );
+    let child = harness
+        .engine
+        .list()
+        .into_iter()
+        .find(|run| run.parent_run.is_some())
+        .expect("child record");
+    assert_eq!(child.state, RunState::Running);
+}
+
+#[test]
+fn a_second_root_run_waits_for_the_root_limit() {
+    let mut settings = settings();
+    settings.flow_max_runs = Some(1);
+    let mut harness = Harness::new(settings);
+    harness.fake = Fake::default().with_target("a.get", Effect::Read, true);
+    let flow = json!({"steps": [{"id": "one", "target": "a.get"}]});
+    harness.submit("f", flow.clone(), json!({}), Value::Null);
+    harness.submit("g", flow, json!({}), Value::Null);
+    harness.tick();
+    let runs = harness.engine.list();
+    assert_eq!(
+        runs.iter()
+            .filter(|run| run.state == RunState::Running)
+            .count(),
+        1,
+        "{runs:?}"
+    );
+    assert_eq!(
+        runs.iter()
+            .filter(|run| run.state == RunState::Queued)
+            .count(),
+        1,
+        "{runs:?}"
+    );
+    assert_eq!(harness.fake.calls.len(), 1);
+}
+
+#[test]
+fn two_parents_calling_the_same_child_flow_serialize() {
+    use crate::kernel::contract::{Invocation, ParentRef};
+
+    let mut settings = settings();
+    settings.flow_runs_per_flow = Some(1);
+    let mut harness = Harness::new(settings);
+    harness.fake = Fake::default().with_target("a.get", Effect::Read, true);
+    let mut first = child_wire(&mut harness);
+    let mut second = child_wire(&mut harness);
+    let slot = harness.reply.clone();
+    let done: ReplySink = Box::new(move |outcome| {
+        *slot.lock().expect("reply slot") = Some(outcome);
+    });
+    let other_slot: Arc<Mutex<Option<Result<Reply, Failure>>>> = Arc::new(Mutex::new(None));
+    let other = other_slot.clone();
+    let second_done: ReplySink = Box::new(move |outcome| {
+        *other.lock().expect("reply slot") = Some(outcome);
+    });
+    let parent = |step: &str| {
+        Invocation::new("run", json!({}), Duration::from_secs(5)).with_parent(ParentRef {
+            run: "parent".into(),
+            step: step.into(),
+        })
+    };
+    first.call(parent("one"), None, done).expect("queued");
+    second
+        .call(parent("two"), None, second_done)
+        .expect("queued");
+    harness.tick();
+    assert_eq!(
+        harness.fake.calls.len(),
+        1,
+        "runs_per_flow=1 serializes children"
+    );
+    let runs = harness.engine.list();
+    assert_eq!(
+        runs.iter()
+            .filter(|run| run.state == RunState::Queued)
+            .count(),
+        1,
+        "{runs:?}"
+    );
+    harness.fake.complete(json!({"ok": 1}));
+    // 第一轮结算并移除，下一轮准入放行第二个子 run。
+    harness.tick();
+    harness.tick();
+    let runs = harness.engine.list();
+    assert_eq!(
+        harness.fake.calls.len(),
+        1,
+        "the second child starts after the first finishes: {runs:?}"
+    );
+}
+
+#[test]
 fn a_paused_child_is_cancelled_by_its_parent() {
     use crate::kernel::contract::{Invocation, ParentRef};
 

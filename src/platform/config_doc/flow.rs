@@ -10,7 +10,7 @@ pub(super) const FLOW_KEYS: &[ConfKey] = &[
         group: Group::Flow,
         kind: Kind::Count,
         default: "4（1..64）",
-        doc: "所有流同时运行的 run 总数硬顶；每流上限之外再受它约束。",
+        doc: "并发根 run 数的硬顶；子流产生的子 run 不计入，但仍受队列与每流上限约束。",
         recommend: "默认 4；小设备降到 1-2，跑批机器再上调。",
         editable_in_console: true,
         needs_restart: true,

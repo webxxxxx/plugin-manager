@@ -1285,7 +1285,55 @@ pub fn resolve(
             });
         }
     }
+    // 环删完之后再算静态深度：沿「step.target 是另一条 flow」的边取最长链，
+    // 超过上限的 flow 逐条移除并报 flow.limit，detail 带链（#590）。
+    loop {
+        let mut worst: Option<(String, Vec<String>)> = None;
+        for id in registry
+            .managed_values()
+            .filter(|service| is_flow(service))
+            .map(|service| service.id.clone())
+        {
+            let chain = longest_chain(registry, &id);
+            if chain.len().saturating_sub(1) > budget::MAX_FLOW_DEPTH {
+                worst = Some((id, chain));
+                break;
+            }
+        }
+        let Some((id, chain)) = worst else {
+            break;
+        };
+        registry.remove(&id);
+        issues.push(ResolveIssue {
+            id: id.clone(),
+            error: Error::limit(format!(
+                "flow call depth {} exceeds {}: {}",
+                chain.len() - 1,
+                budget::MAX_FLOW_DEPTH,
+                chain.join(" -> ")
+            )),
+        });
+    }
     issues
+}
+
+/// 从 `id` 出发的最长「调用另一条 flow」链（含自身）。环已在调用方删掉。
+fn longest_chain(registry: &Registry, id: &str) -> Vec<String> {
+    let mut best = vec![id.to_string()];
+    let Some(service) = registry.get(id) else {
+        return best;
+    };
+    for dep in &service.deps {
+        if !registry.get(dep).is_some_and(is_flow) {
+            continue;
+        }
+        let mut chain = vec![id.to_string()];
+        chain.extend(longest_chain(registry, dep));
+        if chain.len() > best.len() {
+            best = chain;
+        }
+    }
+    best
 }
 
 fn check_targets(id: &str, flow: &Flow, registry: &Registry) -> Result<(), Error> {

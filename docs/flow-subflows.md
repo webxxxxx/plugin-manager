@@ -39,12 +39,23 @@ step 就**调用一条子流**。复合服务在注册表与调用面上和普�
 - 父 step 超时同样取消子 run：超时取消的正是派发时交给子流的 token。
 - 子 run 被取消**不**反推父 run 状态。
 
-## 预算与并发
+## 预算、准入与深度
 
 子 run 有自己的 `flow_max_steps_per_run` / `flow_max_bytes_per_run` /
 `flow_max_run_secs` 预算，不消耗父 run 的步数预算；`flow_parallel_steps` 是
-每 run 的，父子的并行槽互不占用。跨 run 的准入（`flow_max_runs` 是否数
-子 run、静态深度上限）见准入票（#590）。
+每 run 的，父子的并行槽互不占用。
+
+准入：
+
+| 约束 | 根 run | 子 run |
+|---|---|---|
+| `flow_max_runs` | 计入 | **不**计入 |
+| `flow_queue` | 排队 | 排队（满队列回 `busy`，可重试） |
+| `flow_runs_per_flow` / `flow.limits.max_runs` | 计入 | 计入（同一子流被多个父并发调用会串行） |
+
+静态深度：加载期沿「step.target 是另一条 flow」的边算最长链（根 = 0 条边），
+超过 `MAX_FLOW_DEPTH = 8` 的 flow 以 `flow.limit` 拒绝，detail 带链。决策与
+取舍见 [ADR-0044](adr/0044-subflow-admission-and-depth.md)。
 
 ## 重试与 loop
 

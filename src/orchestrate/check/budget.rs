@@ -21,6 +21,8 @@ pub(crate) const MAX_LOOP_PARALLEL: u32 = 64;
 pub(crate) const MAX_STREAM_EVENTS: u32 = 65_536;
 /// Items one $map/$filter may walk in one expression.
 pub(crate) const MAX_MAP_ITEMS: usize = 1000;
+/// 子流调用链的静态深度上限（根 = 0 条边，#590）。
+pub(crate) const MAX_FLOW_DEPTH: usize = 8;
 /// `$reduce` 每轮 acc 的序列化上限（#588，镜像 stream.fold 的 1 MiB）。
 pub(crate) const MAX_REDUCE_ACC_BYTES: usize = 1024 * 1024;
 /// Upper bound for `flow.limits.max_runs`.
