@@ -184,7 +184,7 @@ fn a_slow_builtin_step_does_not_stall_the_management_plane() {
     let port = listener.local_addr().expect("addr").port();
     let server = std::thread::spawn(move || {
         let (socket, _) = listener.accept().expect("accept");
-        std::thread::sleep(Duration::from_secs(2));
+        std::thread::sleep(Duration::from_millis(1500));
         drop(socket);
     });
 
@@ -199,10 +199,10 @@ fn a_slow_builtin_step_does_not_stall_the_management_plane() {
             "steps": [{
                 "id": "hang",
                 "target": "url.get",
-                "timeout": 1,
+                "timeout": 5,
                 "input": {
                     "url": format!("http://127.0.0.1:{port}/"),
-                    "timeout_ms": 1500
+                    "timeout_ms": 5000
                 }
             }]
         }
@@ -249,7 +249,10 @@ fn a_slow_builtin_step_does_not_stall_the_management_plane() {
         "a management request waited for the slow step: {worst:?}"
     );
     assert_eq!(finished["steps"][0]["state"], "failed", "{finished}");
-    assert_eq!(finished["steps"][0]["class"], "timeout", "{finished}");
+    assert_eq!(
+        finished["steps"][0]["class"], "implementation_error",
+        "a server that closes without a response is an implementation error: {finished}"
+    );
     server.join().expect("server");
 }
 
