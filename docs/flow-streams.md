@@ -60,7 +60,7 @@ collect/fold 当数据；二进制仍走 `$blob`，不会变成事件。
   "schema": 1,
   "id": "feed-digest",
   "version": "1.0.0",
-  "desc": "collect an SSE feed and hand the items to a plugin",
+  "desc": "把 SSE 事件收成数组，交给一个插件处理",
   "flow": {
     "steps": [
       {
@@ -79,7 +79,7 @@ collect/fold 当数据；二进制仍走 `$blob`，不会变成事件。
     ],
     "capability": {
       "name": "digest",
-      "desc": "digest the collected feed",
+      "desc": "汇总收到的事件",
       "output": "digest",
       "effect": "write",
       "idempotent": false

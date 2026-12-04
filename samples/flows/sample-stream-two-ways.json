@@ -2,7 +2,7 @@
   "schema": 1,
   "id": "sample-stream-two-ways",
   "version": "1.0.0",
-  "desc": "builtin url streams: fold SSE data into one number, collect SSE events and WS messages, digest all three",
+  "desc": "实时事件流：SSE 数据折叠成计数、收集 SSE 事件与 WS 消息，最后汇总",
   "flow": {
     "const": {
       "sse_url": "https://example.com/events",
@@ -101,7 +101,7 @@
     ],
     "capability": {
       "name": "digest",
-      "desc": "sum an SSE feed and digest collected SSE events and WS messages",
+      "desc": "订阅 SSE 与 WebSocket，汇总事件计数与消息内容",
       "output": "digest",
       "effect": "read",
       "idempotent": false

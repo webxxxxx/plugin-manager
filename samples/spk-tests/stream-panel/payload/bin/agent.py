@@ -1,18 +1,20 @@
 #!/usr/bin/env python3
-"""stream-panel: one plugin, both plugin UI streams.
+"""stream-panel: 实时事件流示例（机房温度）。
 
-The page opens `/plugin-ui/stream-panel/events` with EventSource and
+Every second the ticker publishes one temperature reading for "机房 A". The
+page opens `/plugin-ui/stream-panel/events` with EventSource and
 `/plugin-ui/stream-panel/ws` with a WebSocket; svcd mirrors every
-`notifications/*` frame written here to both. The ticker publishes once per
-second, so either stream shows liveness without a request; `tools/call`
-requests arrive over the WebSocket (or `POST /rpc`) and answer on the same
-transport.
+`notifications/*` frame written here to both, so the same reading shows up on
+either stream. `tools/call` requests arrive over the WebSocket (or `POST /rpc`)
+and answer on the same transport.
 """
 import json
 import os
 import sys
 import threading
 import time
+
+ROOM = "机房 A"
 
 write_lock = threading.Lock()
 started = time.time()
@@ -50,6 +52,11 @@ def fail(request_id, code, message):
     send({"jsonrpc": "2.0", "id": request_id, "error": {"code": code, "message": message}})
 
 
+def temperature(tick):
+    """A deterministic 21.0–23.4 °C reading so the demo data is reproducible."""
+    return round(21.0 + (tick % 7) * 0.4, 1)
+
+
 def ticker():
     global tick
     while True:
@@ -61,6 +68,8 @@ def ticker():
             {
                 "kind": "tick",
                 "tick": current,
+                "room": ROOM,
+                "temperature_c": temperature(current),
                 "ts": int(time.time() * 1000),
                 "uptime_s": round(time.time() - started, 1),
             }
@@ -97,6 +106,8 @@ def handle(request):
             json.dumps(
                 {
                     "service": "stream-panel",
+                    "room": ROOM,
+                    "temperature_c": temperature(tick),
                     "pid": os.getpid(),
                     "tick": tick,
                     "uptime_s": round(time.time() - started, 1),
@@ -111,6 +122,7 @@ def handle(request):
         notify(
             {
                 "kind": "emit",
+                "room": ROOM,
                 "text": text,
                 "tick": tick,
                 "ts": int(time.time() * 1000),

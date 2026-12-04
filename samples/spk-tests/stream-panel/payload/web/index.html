@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>stream-panel · SSE + WebSocket</title>
+<title>stream-panel · 实时事件流（机房温度）</title>
 <style>
   :root {
     color-scheme: dark;
@@ -63,13 +63,13 @@
 <body>
 <header>
   <div>
-    <h1>stream-panel <span style="color:var(--muted);font-weight:400">/ SSE + WebSocket</span></h1>
+    <h1>stream-panel <span style="color:var(--muted);font-weight:400">/ 实时事件流（机房温度）</span></h1>
     <p class="sub">
-      svcd 把同一个插件的 <code>notifications/*</code> 同时送到
-      <code>/plugin-ui/stream-panel/events</code>（EventSource）与
-      <code>/plugin-ui/stream-panel/ws</code>（WebSocket）。SSE 重连带
-      <code>Last-Event-ID</code> 会先补发错过的事件；WS 还能在同一连接上发
-      <code>tools/call</code>。
+      这个插件每秒推送一条「机房 A」的温度读数。svcd 把同一批
+      <code>notifications/*</code> 同时送到 <code>/plugin-ui/stream-panel/events</code>
+      （EventSource）与 <code>/plugin-ui/stream-panel/ws</code>（WebSocket），所以两条流应该
+      看到同样的数字。SSE 重连带 <code>Last-Event-ID</code> 会先补发错过的事件；WS 还能在
+      同一连接上发 <code>tools/call</code>。
     </p>
   </div>
   <div class="badges">
@@ -79,15 +79,15 @@
 </header>
 
 <div class="toolbar">
-  <input id="text" type="text" value="hello from the page" aria-label="通知文本">
-  <button class="primary" id="emit">发通知</button>
+  <input id="text" type="text" value="机房 A 温度偏高" aria-label="事件内容">
+  <button class="primary" id="emit">推送一条事件</button>
   <button id="reconnect">重连两条流</button>
   <button id="clear">清空日志</button>
 </div>
 
 <div class="panel">
   <div class="panel-head">
-    <span>两条流的合并日志</span>
+    <span>两条流的合并日志（同一批事件）</span>
     <span id="counts">SSE 0 · WS 0</span>
   </div>
   <ul id="log"></ul>

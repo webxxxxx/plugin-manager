@@ -2,7 +2,7 @@
   "schema": 1,
   "id": "sample-script-report",
   "version": "1.0.0",
-  "desc": "builtin script: run one allowlisted program, follow up only on exit 0, summarize both calls",
+  "desc": "运行外部脚本：按退出码决定是否继续，并汇总两次调用的结果",
   "flow": {
     "const": {
       "program": "/bin/sh",
@@ -78,7 +78,7 @@
     ],
     "capability": {
       "name": "report",
-      "desc": "run one allowlisted program and summarize its exit",
+      "desc": "运行一个白名单程序，按退出码决定继续还是收口",
       "output": "summary",
       "effect": "write",
       "idempotent": false,

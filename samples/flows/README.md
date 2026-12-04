@@ -1,19 +1,36 @@
 # Flow 样例
 
 这里是一组可直接 `flow validate` / `flow upsert` 的流定义（`services.d/<id>.json` 的
-`flow` 文件）。文件名就是流 id；四个内置服务各有一条样例，其后是若干组合样例：
+`flow` 文件）。每个文件对应一个**常见场景**，同时覆盖一类流能力；文件名就是流 id。
+场景里的 `example.com` 是占位地址，换成你自己的地址即可。
 
-| 文件 | 流 id | 覆盖点 |
+## 常用场景速查
+
+| 你想做什么 | 从哪个样例开始 |
+| --- | --- |
+| 看 svcd 自身是否正常 | `sample-svc-probe` |
+| 检查一个网址能不能打开 | `sample-url-fetch` |
+| 同时检查多个站点，按严格度判定 | `sample-fanout-quorum` |
+| 跑一个外部脚本并看退出码 | `sample-script-report` |
+| 生成一份文件再读回来校验 | `sample-file-roundtrip` |
+| 批量处理目录里的文本文件 | `sample-loop-files` |
+| 接实时 SSE / WebSocket 并汇总 | `sample-stream-two-ways` |
+| 每天定时出一份报告 | `sample-nightly-pipeline` |
+| 查表达式怎么写 | `sample-operators` |
+
+## 样例一览
+
+| 文件 | 场景 | 覆盖点 |
 | --- | --- | --- |
-| `sample-svc-probe.json` | `sample-svc-probe` | `svc.version` / `svc.health` 并行、`join`、`when`、`$default` / `$exists` / `$len` |
-| `sample-url-fetch.json` | `sample-url-fetch` | `url.head` → 条件 `url.get`、`/input` 带缺省值、入口能力、失败后仍能收口的 `best_effort` |
-| `sample-script-report.json` | `sample-script-report` | `script.run` 链式调用、按退出码 `when` 门控、`$in` / `$starts_with` |
-| `sample-file-roundtrip.json` | `sample-file-roundtrip` | `file.write` → `file.read` → `file.list`、`$map`、`$contains` |
-| `sample-fanout-quorum.json` | `sample-fanout-quorum` | 三路并行、`all_success` / `quorum` / `any_success` 三种汇合并存、`best_effort` 报告、`$filter` / `$add` / `$if` |
-| `sample-loop-files.json` | `sample-loop-files` | `loop` + `filter`、`/item` 与 `/index`、逐项输出映射、`$mul` / `$mod` |
-| `sample-stream-two-ways.json` | `sample-stream-two-ways` | `url.sse` 的 `fold` 与 `collect`、`url.ws` 的 `collect`、`/acc` 的 `$default` 初值 |
-| `sample-nightly-pipeline.json` | `sample-nightly-pipeline` | `triggers`（interval + cron）、`checkpoint`、`limits`、循环读文件后写报告并校验 |
-| `sample-operators.json` | `sample-operators` | 一个输出映射里跑一遍 v1 的全部表达式算子 |
+| `sample-svc-probe.json` | 服务自检 | `svc.version` / `svc.health` 并行、`join`、`when`、`$default` / `$exists` / `$len` |
+| `sample-url-fetch.json` | 网站可用性检查 | `url.head` → 条件 `url.get`、`/input` 带缺省值、入口能力、失败后仍能收口的 `best_effort` |
+| `sample-script-report.json` | 运行外部脚本 | `script.run` 链式调用、按退出码 `when` 门控、`$in` / `$starts_with` |
+| `sample-file-roundtrip.json` | 生成并校验文件 | `file.write` → `file.read` → `file.list`、`$map`、`$contains` |
+| `sample-fanout-quorum.json` | 多站点巡检 | 三路并行、`all_success` / `quorum` / `any_success` 三种汇合并存、`best_effort` 报告、`$filter` / `$add` / `$if` |
+| `sample-loop-files.json` | 批量处理目录 | `loop` + `filter`、`/item` 与 `/index`、逐项输出映射、`$mul` / `$mod` |
+| `sample-stream-two-ways.json` | 实时事件流 | `url.sse` 的 `fold` 与 `collect`、`url.ws` 的 `collect`、`/acc` 的 `$default` 初值 |
+| `sample-nightly-pipeline.json` | 每日报告流水线 | `triggers`（interval + cron）、`checkpoint`、`limits`、循环读文件后写报告并校验 |
+| `sample-operators.json` | 表达式速查（参考） | 一个输出映射里跑一遍 v1 的全部表达式算子 |
 
 `flow validate` 只做**静态**校验（schema、图、映射、目标能力是否存在），不检查目标
 运行时是否可用；目标服务的运行期限制（默认根、文件是否存在、网络）要真正跑一次才知道。
@@ -82,15 +99,16 @@ flow delete sample-svc-probe
 
 `flow upsert` 失败会回滚到原文件并重新加载，不会留下一条装不上的定义。
 
-## 阅读顺序
+## 按场景读
 
-1. `sample-svc-probe`：最小闭环——两个无依赖步骤并行，第三个步骤等两者都成功。
-2. `sample-operators`：值文法速查。先看它，再看别的样例里的表达式。
-3. `sample-url-fetch` / `sample-script-report` / `sample-file-roundtrip`：每个内置服务
-   的惯用写法，包括条件门控和失败收口。
-4. `sample-fanout-quorum`：并行扇出 + 三种汇合策略同时挂在同一组分支上。
-5. `sample-loop-files` / `sample-stream-two-ways`：逐项执行与流式折叠。
-6. `sample-nightly-pipeline`：把触发器、checkpoint、循环和读写串成一条定时流水线。
+1. 先看 `sample-svc-probe`：最小闭环——两个无依赖步骤并行，第三个步骤等两者都成功。
+2. 要写表达式，先翻 `sample-operators`，再回来看其它样例里的映射。
+3. 网站检查、跑脚本、生成文件：`sample-url-fetch` / `sample-script-report` /
+   `sample-file-roundtrip`，每个都带条件门控和失败收口。
+4. 多路并行与“严格/过半/任意”判定看 `sample-fanout-quorum`；批量目录看
+   `sample-loop-files`。
+5. 实时流看 `sample-stream-two-ways`；把触发器、checkpoint、循环和读写串成一条
+   每日流水线看 `sample-nightly-pipeline`。
 
 ## 语义要点
 

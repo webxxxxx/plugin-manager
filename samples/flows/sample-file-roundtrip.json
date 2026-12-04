@@ -2,7 +2,7 @@
   "schema": 1,
   "id": "sample-file-roundtrip",
   "version": "1.0.0",
-  "desc": "builtin file: write a file, read it back, list the root and compose the round trip",
+  "desc": "生成并校验文件：写一份日报、读回内容、列出目录确认",
   "flow": {
     "const": {
       "path": "sample-roundtrip.txt",
@@ -58,7 +58,7 @@
     ],
     "capability": {
       "name": "roundtrip",
-      "desc": "write, read back and list one file under a configured root",
+      "desc": "在允许的根目录里写文件、读回并列出，确认生成结果",
       "output": "list",
       "effect": "write",
       "idempotent": false

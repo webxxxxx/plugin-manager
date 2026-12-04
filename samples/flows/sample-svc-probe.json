@@ -2,7 +2,7 @@
   "schema": 1,
   "id": "sample-svc-probe",
   "version": "1.0.0",
-  "desc": "builtin svc: version and health in parallel, one barrier that composes both replies",
+  "desc": "服务自检：并行读取版本与健康状态，合成一份巡检结果",
   "flow": {
     "const": {
       "label": "svc-probe",
@@ -60,7 +60,7 @@
     ],
     "capability": {
       "name": "probe",
-      "desc": "report the daemon version and health",
+      "desc": "检查 svcd 自身是否正常：并行取版本与健康，返回巡检结果",
       "output": "report",
       "effect": "read",
       "idempotent": true,

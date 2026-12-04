@@ -2,7 +2,7 @@
   "schema": 1,
   "id": "sample-fanout-quorum",
   "version": "1.0.0",
-  "desc": "three parallel url.get calls fanned in under all_success, quorum and any_success, then a best-effort report",
+  "desc": "多站点巡检：三路并行检查，分别按「全部成功 / 过半 / 任意一个」汇合，再出报告",
   "flow": {
     "limits": {"max_parallel_steps": 3},
     "const": {
@@ -177,7 +177,7 @@
     ],
     "capability": {
       "name": "quorum",
-      "desc": "fan out three HTTP GETs and report which fan-in policies admitted",
+      "desc": "并行检查三个站点，对比严格/过半/任意三种判定",
       "output": "report",
       "effect": "read",
       "idempotent": true
