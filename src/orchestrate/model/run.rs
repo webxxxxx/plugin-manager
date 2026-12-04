@@ -163,6 +163,11 @@ fn default_parallel() -> u32 {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepeatRecord {
+    pub rounds: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LoopFailure {
     pub index: u32,
     pub class: String,
@@ -238,6 +243,9 @@ pub struct StepRecord {
     /// Inherited from a checkpoint instead of running again.
     #[serde(default)]
     pub resumed: bool,
+    /// 条件循环的轮数汇总（#592）；非 repeat step 为 None。
+    #[serde(default, rename = "repeat", skip_serializing_if = "Option::is_none")]
+    pub repeat_: Option<RepeatRecord>,
     /// 首次就绪 → 首次派发的等待毫秒数（#585）；不含重试退避。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queue_ms: Option<u64>,

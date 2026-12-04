@@ -20,7 +20,7 @@ impl ActiveRun {
         clock: &Clock,
         env: &mut RunEnv,
     ) {
-        let (record_index, attempts, started_ms, started_at, loop_summary, detail) = {
+        let (record_index, attempts, started_ms, started_at, loop_summary, repeat_summary, detail) = {
             let Some(step) = self.steps.get_mut(id) else {
                 return;
             };
@@ -51,6 +51,7 @@ impl ActiveRun {
                 step.started_ms,
                 step.started_at.clone(),
                 step.loop_state.as_ref().map(loop_record),
+                step.repeat_state.as_ref().map(repeat_record),
                 step.detail.clone(),
             )
         };
@@ -65,6 +66,7 @@ impl ActiveRun {
         record.class = Some(failure.class.as_str().to_string());
         record.detail = detail;
         record.loop_ = loop_summary;
+        record.repeat_ = repeat_summary;
         self.copy_event_tally(id);
         let error = RunError {
             class: failure.class.as_str().to_string(),
@@ -132,7 +134,7 @@ impl ActiveRun {
             .map(|bytes| bytes.len())
             .unwrap_or(0);
         self.bytes = self.bytes.saturating_add(bytes);
-        let (record_index, attempts, started_ms, started_at, loop_summary) = {
+        let (record_index, attempts, started_ms, started_at, loop_summary, repeat_summary) = {
             let Some(step) = self.steps.get_mut(id) else {
                 return;
             };
@@ -143,12 +145,14 @@ impl ActiveRun {
             step.token = None;
             step.current_index = None;
             let loop_summary = step.loop_state.as_ref().map(loop_record);
+            let repeat_summary = step.repeat_state.as_ref().map(repeat_record);
             (
                 step.record_index,
                 step.attempts,
                 step.started_ms,
                 step.started_at.clone(),
                 loop_summary,
+                repeat_summary,
             )
         };
         let (preview, truncated, blob) = preview(&output);
@@ -166,6 +170,7 @@ impl ActiveRun {
         record.blob = blob;
         record.detail = None;
         record.loop_ = loop_summary;
+        record.repeat_ = repeat_summary;
         self.copy_event_tally(id);
         self.persist_step(id, StepState::Succeeded, None, now_ms, env);
         if self.bytes > env.budget.max_bytes {
@@ -212,6 +217,12 @@ impl ActiveRun {
             record.duration_ms = Some(now_ms.saturating_sub(start));
         }
         let _ = env;
+    }
+}
+
+pub(super) fn repeat_record(state: &RepeatState) -> RepeatRecord {
+    RepeatRecord {
+        rounds: state.rounds,
     }
 }
 

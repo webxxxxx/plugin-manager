@@ -69,6 +69,13 @@ impl ActiveRun {
             let Some(state) = self.steps.get_mut(id) else {
                 return false;
             };
+            // 第一轮 repeat：先建运行态，完成回调才知道要走 repeat 路径（#592）。
+            if step.repeat.is_some() && state.repeat_state.is_none() {
+                state.repeat_state = Some(RepeatState {
+                    rounds: 0,
+                    next_at_ms: None,
+                });
+            }
             // queue_ms: first time this step leaves the ready queue (#585).
             let record_index = state.record_index;
             if self.record.steps[record_index].queue_ms.is_none() {

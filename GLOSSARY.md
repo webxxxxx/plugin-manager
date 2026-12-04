@@ -412,6 +412,10 @@ _Avoid_: 分支节点（v1 没有分支节点）、if 节点
 对数组的 for-each，项数受 `loop.max` 约束；循环体是单个 step。`loop.parallel`（1..=64，默认 1）决定同时在途的 item 数：大于 1 时各 item 的完成顺序不定，输出仍按 item 顺序；每个 item 计入 `flow_parallel_steps` 与 run 预算，单项失败按 `retry` 重试、重试耗尽才计入失败。`loop.max_failures`（0..=max，默认 0 = fail-fast）容忍少量 item 永久失败：容忍的失败在输出里占 null 位，失败数超过上限才 fail-fast 取消其余在途 item。`parallel > 1` 时副作用的发生顺序不再等于 item 顺序。
 _Avoid_: 迭代器、foreach 节点、批处理
 
+**条件循环（Repeat）**:
+step 的 `repeat`：同一个能力重复调用，每轮结算后求值 `until`（`/reply` 可见），真则停；输出是最后一轮的 reply，`max`（1..=1000）是轮数上限，到上限仍不成立判 `ImplementationError`；`interval_ms`（0..=60000）是两轮之间的等待。循环体只能是这一个 step，不能与 `loop` / `stream` 同用。
+_Avoid_: while、until 循环、轮询节点
+
 **复合服务（Composite service）**:
 用一条流实现的服务。对监督、注册表与各个对外面来说，它与普通服务没有区别，因此可以被再次组合。
 _Avoid_: 复合插件（会被误读成一种新的 `kind`）

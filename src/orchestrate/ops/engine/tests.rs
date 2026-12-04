@@ -1381,6 +1381,114 @@ fn a_failed_loop_item_still_consumes_the_step_budget() {
     }
 }
 
+fn repeat_until(rounds: Value) -> Value {
+    json!({"max": 5, "until": {"$eq": [{"$from": "/reply/done"}, true]}})
+}
+
+#[test]
+fn a_repeat_stops_on_the_first_round_when_until_holds() {
+    let mut harness = Harness::new(settings());
+    harness.fake = Fake::default().with_target("a.get", Effect::Read, true);
+    let flow = json!({"steps": [{"id": "poll", "target": "a.get",
+                                 "repeat": repeat_until(json!(true))}]});
+    harness.submit("f", flow, json!({}), Value::Null);
+    harness.tick();
+    assert_eq!(harness.fake.calls.len(), 1);
+    harness.fake.complete(json!({"done": true, "n": 1}));
+    harness.tick();
+    let record = harness.engine.list().into_iter().next().expect("record");
+    assert_eq!(record.state, RunState::Succeeded);
+    assert_eq!(
+        record.steps[0].output_preview.as_deref(),
+        Some("{\"done\":true,\"n\":1}")
+    );
+    assert_eq!(record.steps[0].repeat_.as_ref().expect("repeat").rounds, 1);
+}
+
+#[test]
+fn a_repeat_returns_the_last_reply() {
+    let mut harness = Harness::new(settings());
+    harness.fake = Fake::default().with_target("a.get", Effect::Read, true);
+    let flow = json!({"steps": [{"id": "poll", "target": "a.get",
+                                 "repeat": repeat_until(json!(true))}]});
+    harness.submit("f", flow, json!({}), Value::Null);
+    for round in 1..=3 {
+        harness.tick();
+        assert_eq!(harness.fake.calls.len(), 1, "round {round}");
+        let done = round == 3;
+        harness.fake.complete(json!({"done": done, "n": round}));
+    }
+    harness.tick();
+    let record = harness.engine.list().into_iter().next().expect("record");
+    assert_eq!(record.state, RunState::Succeeded);
+    assert_eq!(
+        record.steps[0].output_preview.as_deref(),
+        Some("{\"done\":true,\"n\":3}")
+    );
+    assert_eq!(record.steps[0].repeat_.as_ref().expect("repeat").rounds, 3);
+}
+
+#[test]
+fn a_repeat_fails_when_until_never_holds() {
+    let mut harness = Harness::new(settings());
+    harness.fake = Fake::default().with_target("a.get", Effect::Read, true);
+    let flow = json!({"steps": [{"id": "poll", "target": "a.get",
+                                 "repeat": {"max": 2,
+                                            "until": {"$eq": [{"$from": "/reply/done"}, true]}}}]});
+    harness.submit("f", flow, json!({}), Value::Null);
+    for _ in 0..2 {
+        harness.tick();
+        harness.fake.complete(json!({"done": false}));
+    }
+    harness.tick();
+    let record = harness.engine.list().into_iter().next().expect("record");
+    assert_eq!(record.state, RunState::Failed);
+    assert!(
+        record.steps[0]
+            .detail
+            .as_deref()
+            .is_some_and(|detail| detail.contains("repeat.until")),
+        "detail names the exhausted condition: {:?}",
+        record.steps[0].detail
+    );
+    assert_eq!(record.steps[0].repeat_.as_ref().expect("repeat").rounds, 2);
+}
+
+#[test]
+fn a_repeat_waits_interval_ms_between_rounds() {
+    let mut harness = Harness::new(settings());
+    harness.fake = Fake::default().with_target("a.get", Effect::Read, true);
+    let flow = json!({"steps": [{"id": "poll", "target": "a.get",
+                                 "repeat": {"max": 5, "interval_ms": 1000,
+                                            "until": {"$eq": [{"$from": "/reply/done"}, true]}}}]});
+    harness.submit("f", flow, json!({}), Value::Null);
+    harness.tick();
+    harness.fake.complete(json!({"done": false}));
+    harness.tick();
+    assert!(
+        harness.fake.calls.is_empty(),
+        "the interval holds the next round"
+    );
+    harness.now = Now::at(harness.now.mono_ms + 1_001, harness.now.epoch_secs + 1);
+    harness.tick();
+    assert_eq!(
+        harness.fake.calls.len(),
+        1,
+        "the next round starts after the interval"
+    );
+    harness.fake.complete(json!({"done": true}));
+    harness.tick();
+    assert_eq!(
+        harness
+            .engine
+            .list()
+            .into_iter()
+            .next()
+            .expect("record")
+            .state,
+        RunState::Succeeded
+    );
+}
 
 #[test]
 fn an_unsafe_retryable_failure_is_not_retried() {

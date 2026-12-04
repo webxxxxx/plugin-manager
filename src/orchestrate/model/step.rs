@@ -107,6 +107,17 @@ pub struct Step {
     pub on_error: OnError,
     /// 人工闸门（#591）：派发这一步之前整条 run 暂停，等 `flow.approve`。
     pub gate: bool,
+    /// 条件循环（#592）：同一个能力重复调用到 `until` 成立。
+    pub repeat: Option<Repeat>,
+}
+
+/// `repeat` 条件循环（#592）：每轮结算后求值 `until`，真则停；轮数到
+/// `max` 仍不成立判 `ImplementationError`。输出是最后一轮的 reply。
+#[derive(Clone, Debug, PartialEq)]
+pub struct Repeat {
+    pub max: u32,
+    pub until: Expr,
+    pub interval_ms: u64,
 }
 
 /// `steps[].retry` (#584): `attempts` 1..=10, `backoff_ms` 0..=30000.

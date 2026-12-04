@@ -25,8 +25,8 @@ use serde_json::{Map, Value};
 use crate::kernel::contract::{Capability, CapabilityName, Effect};
 use crate::kernel::registry::{Carrier, Registry, Service};
 use crate::orchestrate::model::{
-    Entry, Expr, Flow, Fold, Join, Limits, Loop, OnError, RetryPolicy, Step, Stream, StreamMode,
-    Target,
+    Entry, Expr, Flow, Fold, Join, Limits, Loop, OnError, Repeat, RetryPolicy, Step, Stream,
+    StreamMode, Target,
 };
 
 pub use error::{Code, Error};
@@ -49,9 +49,9 @@ const FLOW_FIELDS: [&str; 8] = [
     "on_complete",
     "on_error",
 ];
-const STEP_FIELDS: [&str; 13] = [
+const STEP_FIELDS: [&str; 14] = [
     "id", "needs", "target", "input", "output", "join", "when", "loop", "timeout", "retry",
-    "stream", "on_error", "gate",
+    "stream", "on_error", "gate", "repeat",
 ];
 
 /// One flow the resolver removed from the registry.
@@ -208,6 +208,13 @@ struct RawStep {
     stream: Option<RawStream>,
     retry: Option<RetryPolicy>,
     on_error: OnError,
+    repeat: Option<RawRepeat>,
+}
+
+struct RawRepeat {
+    max: u32,
+    until: Value,
+    interval_ms: u64,
 }
 
 struct RawStream {
@@ -357,6 +364,10 @@ fn parse_raw_step(value: &Value) -> Result<RawStep, Error> {
             }
         },
     };
+    let repeat = match object.get("repeat") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(parse_repeat(value, &id)?),
+    };
     Ok(RawStep {
         id,
         gate,
@@ -371,6 +382,72 @@ fn parse_raw_step(value: &Value) -> Result<RawStep, Error> {
         stream,
         retry,
         on_error,
+        repeat,
+    })
+}
+
+/// `repeat`（#592）：`max` 1..=1000、`until` 必填、`interval_ms` 0..=60000。
+fn parse_repeat(value: &Value, id: &str) -> Result<RawRepeat, Error> {
+    let object = value.as_object().ok_or_else(|| {
+        Error::new(
+            Code::Loop,
+            format!("step \"{id}\": repeat must be an object"),
+        )
+    })?;
+    for key in object.keys() {
+        if !matches!(key.as_str(), "max" | "until" | "interval_ms") {
+            return Err(Error::new(
+                Code::Loop,
+                format!("step \"{id}\": unknown repeat field \"{key}\""),
+            ));
+        }
+    }
+    let max = object.get("max").and_then(Value::as_u64).ok_or_else(|| {
+        Error::new(
+            Code::Loop,
+            format!("step \"{id}\": repeat.max is required and must be an integer"),
+        )
+    })?;
+    if max < 1 || max > 1000 {
+        return Err(Error::new(
+            Code::Loop,
+            format!("step \"{id}\": repeat.max must be between 1 and 1000, got {max}"),
+        ));
+    }
+    let until = object
+        .get("until")
+        .filter(|value| !value.is_null())
+        .ok_or_else(|| {
+            Error::new(
+                Code::Loop,
+                format!("step \"{id}\": repeat.until is required"),
+            )
+        })?
+        .clone();
+    let interval_ms = match object.get("interval_ms") {
+        None | Some(Value::Null) => 0,
+        Some(value) => {
+            let number = value.as_u64().ok_or_else(|| {
+                Error::new(
+                    Code::Loop,
+                    format!("step \"{id}\": repeat.interval_ms must be an integer, got {value}"),
+                )
+            })?;
+            if number > 60_000 {
+                return Err(Error::new(
+                    Code::Loop,
+                    format!(
+                        "step \"{id}\": repeat.interval_ms must be at most 60000, got {number}"
+                    ),
+                ));
+            }
+            number
+        }
+    };
+    Ok(RawRepeat {
+        max: max as u32,
+        until,
+        interval_ms,
     })
 }
 
@@ -742,6 +819,34 @@ fn parse_step(
         }
     };
 
+    let repeat = match raw.repeat {
+        None => None,
+        Some(raw_repeat) => {
+            if has_loop || raw.stream.is_some() {
+                return Err(Error::new(
+                    Code::Loop,
+                    format!(
+                        "step \"{}\": repeat cannot be combined with loop or stream",
+                        raw.id
+                    ),
+                ));
+            }
+            let scope = Scope {
+                reply: true,
+                ..base
+            };
+            let mut budget = Budget::expression();
+            let until = expr::parse(&raw_repeat.until, &scope, &mut budget)
+                .map_err(|error| in_step(&raw.id, error))?;
+            require_bool(&until, "repeat.until")?;
+            Some(Repeat {
+                max: raw_repeat.max,
+                until,
+                interval_ms: raw_repeat.interval_ms,
+            })
+        }
+    };
+
     if let Some(seconds) = raw.timeout_secs {
         let max = max_timeout.as_secs();
         if seconds < 1 || seconds > max {
@@ -771,6 +876,7 @@ fn parse_step(
         stream,
         retry: raw.retry,
         on_error: raw.on_error,
+        repeat,
     })
 }
 
