@@ -410,6 +410,10 @@ pub enum EventKind {
     /// MCP 的 `notifications/progress`：`progress` / `total` / `message`。
     Progress,
     /// 生产者产生的一个数据块；内置流能力用它投递流内容。
+    ///
+    /// 真实生产者是 #521 的 `url.sse` / `url.ws`；在那之前只有测试 builtin
+    /// 构造它，所以非测试构建暂不把它当活代码。
+    #[cfg_attr(not(test), allow(dead_code))]
     Data,
 }
 
