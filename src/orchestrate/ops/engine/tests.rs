@@ -21,6 +21,7 @@ use crate::platform::test_support::TempDir;
 struct Call {
     capability: String,
     arguments: Value,
+    events: Option<crate::kernel::contract::EventSink>,
     done: ReplySink,
 }
 
@@ -74,6 +75,7 @@ impl StepCalls for Fake {
         capability: &str,
         arguments: Value,
         _timeout: Duration,
+        events: Option<crate::kernel::contract::EventSink>,
         done: ReplySink,
     ) -> Result<CancelToken, CallError> {
         if let Some(rejection) = self.reject_next.take() {
@@ -86,6 +88,7 @@ impl StepCalls for Fake {
         self.calls.push(Call {
             capability: capability.to_string(),
             arguments,
+            events,
             done,
         });
         Ok(CancelToken::default())
@@ -376,6 +379,7 @@ fn the_composite_wire_queues_and_replies_through_the_engine() {
         "1.0.0",
         vec![Capability {
             name: CapabilityName::new("run"),
+            stream: false,
             desc: "d".into(),
             input_schema: None,
             output_schema: None,
@@ -402,6 +406,7 @@ fn the_composite_wire_queues_and_replies_through_the_engine() {
     harness.fake.binding = Some(flow);
     wire.call(
         Invocation::new("run", json!({"in": 1}), Duration::from_secs(5)),
+        None,
         done,
     )
     .expect("queued");
@@ -1177,3 +1182,4 @@ fn map_and_filter_shape_the_entry_output_without_extra_calls() {
 }
 
 mod checkpoint_tests;
+mod events;

@@ -7,6 +7,7 @@
 
 use std::sync::mpsc::Receiver;
 
+use crate::kernel::contract::{Event as CallEvent, EventKind};
 use crate::wire::message::ipc::{FrameError, FrameEvent};
 
 use super::*;
@@ -272,6 +273,12 @@ impl Slot {
                 {
                     if let Some(client) = &pending.client {
                         client.send(line.clone());
+                    }
+                    if let Some(events) = &pending.events {
+                        events(CallEvent {
+                            kind: EventKind::Progress,
+                            data: params.cloned().unwrap_or(Value::Null),
+                        });
                     }
                 }
             }

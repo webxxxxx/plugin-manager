@@ -11,7 +11,7 @@ use serde_json::Value;
 
 #[cfg(test)]
 use crate::kernel::contract::Reply;
-use crate::kernel::contract::{Control, Invocation, ReplySink, Settled, Wire};
+use crate::kernel::contract::{Control, EventSink, Invocation, ReplySink, Settled, Wire};
 use crate::kernel::failure::{Class, Failure, Rejection, Retry};
 use crate::platform::host::wake::Wake;
 
@@ -30,8 +30,11 @@ pub(crate) struct SlotHandle {
 pub(super) struct SlotRequest {
     pub(super) invocation: Invocation,
     /// Progress still goes straight to the caller's channel; the final response
-    /// goes through `done`.
+    /// goes through `done`. Flow steps pass `None` here and use `events`.
     pub(super) client: Option<crate::wire::control::channel::Reply>,
+    /// Events for a caller that does not own a control-channel reply (a flow
+    /// step). `None` on the management face.
+    pub(super) events: Option<EventSink>,
     pub(super) done: ReplySink,
 }
 
@@ -42,11 +45,13 @@ impl SlotHandle {
         &self,
         invocation: Invocation,
         client: Option<crate::wire::control::channel::Reply>,
+        events: Option<EventSink>,
         done: ReplySink,
     ) -> Result<(), (Failure, ReplySink)> {
         let request = SlotRequest {
             invocation,
             client,
+            events,
             done,
         };
         match self.requests.try_send(request) {
@@ -128,7 +133,12 @@ impl SlotHandle {
 }
 
 impl Wire for SlotWire {
-    fn call(&mut self, invocation: Invocation, done: ReplySink) -> Result<(), Rejection> {
+    fn call(
+        &mut self,
+        invocation: Invocation,
+        events: Option<EventSink>,
+        done: ReplySink,
+    ) -> Result<(), Rejection> {
         // 内核对「取消后不得返回 Ok」的承诺必须在这一层兑现：submit 之后就没有
         // 取消通道了（事件循环的 deadline 只覆盖超时），一个已取消的调用一旦进槽
         // 就会被真正执行，还可能以 Ok 回到调用方。
@@ -140,7 +150,10 @@ impl Wire for SlotWire {
             )));
             return Ok(());
         }
-        if let Err((failure, done)) = self.handle.submit(invocation, self.client.clone(), done) {
+        if let Err((failure, done)) =
+            self.handle
+                .submit(invocation, self.client.clone(), events, done)
+        {
             done(Err(failure));
         }
         Ok(())

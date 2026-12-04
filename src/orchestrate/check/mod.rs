@@ -871,6 +871,7 @@ fn check_targets(id: &str, flow: &Flow, registry: &Registry) -> Result<(), Error
 pub(crate) fn entrance_capability(entry: &Entry) -> Capability {
     Capability {
         name: CapabilityName::new(entry.name.clone()),
+        stream: false,
         desc: entry.desc.clone(),
         input_schema: Some(entry.input_schema.clone()),
         output_schema: None,

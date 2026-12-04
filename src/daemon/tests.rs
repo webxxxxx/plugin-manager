@@ -39,6 +39,7 @@ fn service_tools(daemon: &mut Daemon, now: Now) -> Vec<serde_json::Value> {
 fn capability(name: &str) -> KernelCapability {
     KernelCapability {
         name: CapabilityName::new(name),
+        stream: false,
         desc: format!("{} description", name),
         input_schema: Some(json!({"type": "object"})),
         output_schema: None,

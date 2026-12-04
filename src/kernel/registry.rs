@@ -712,6 +712,7 @@ mod tests {
     fn a_contract_carries_the_carrier_effect_and_failure_set() {
         let cap = KernelCapability {
             name: CapabilityName::new("run"),
+            stream: false,
             desc: "run it".into(),
             input_schema: None,
             output_schema: None,
@@ -737,6 +738,7 @@ mod tests {
 
         let read_cap = KernelCapability {
             effect: Effect::Read,
+            stream: false,
             idempotent: true,
             ..cap
         };

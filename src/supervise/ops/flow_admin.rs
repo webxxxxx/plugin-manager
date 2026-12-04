@@ -147,6 +147,7 @@ pub(crate) fn targets(host: &Supervisor, only: Option<&str>) -> Value {
                 "desc": capability.desc,
                 "effect": effect_str(capability.effect),
                 "idempotent": capability.idempotent,
+                "stream": capability.stream,
                 "state": service.state.as_str(),
                 "kind": if service.kind == Kind::Plugin {
                     "plugin"

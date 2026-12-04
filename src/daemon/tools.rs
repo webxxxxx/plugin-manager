@@ -182,6 +182,7 @@ impl Daemon {
             &service,
             invocation,
             Some(reply.clone()),
+            None,
             done,
         ) {
             Outcome::Started => {}

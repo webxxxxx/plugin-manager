@@ -12,7 +12,9 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use crate::kernel::contract::{CancelToken, CapabilityName, Invocation, Reply, ReplySink};
+use crate::kernel::contract::{
+    CancelToken, CapabilityName, EventSink, Invocation, Reply, ReplySink,
+};
 use crate::kernel::failure::{Class, Failure, Retry};
 use crate::kernel::registry::COMPOSITE_TAG;
 use crate::orchestrate::ops::calls::{CallError, StepCalls, TargetFacts};
@@ -52,6 +54,7 @@ impl StepCalls for HostCalls<'_> {
         capability: &str,
         arguments: Value,
         timeout: Duration,
+        events: Option<EventSink>,
         done: ReplySink,
     ) -> Result<CancelToken, CallError> {
         let mut arguments = arguments;
@@ -85,7 +88,7 @@ impl StepCalls for HostCalls<'_> {
         } else {
             done
         };
-        match invoke::call(self.host, &target, invocation, None, done) {
+        match invoke::call(self.host, &target, invocation, None, events, done) {
             Outcome::Started => Ok(token),
             Outcome::NoRuntime => Err(CallError::Failure(Failure::new(
                 Class::NotRunning,

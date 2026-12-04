@@ -112,7 +112,17 @@ impl ActiveRun {
                     }
                 }
             }
-            self.dispatch(id, step, facts, Some(item), Some(index), clock, env, calls);
+            self.dispatch(
+                id,
+                step,
+                facts,
+                Some(item),
+                Some(index),
+                now,
+                clock,
+                env,
+                calls,
+            );
             return;
         }
     }

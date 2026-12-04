@@ -22,6 +22,23 @@ fn flow_service(id: &str, flow: serde_json::Value) -> Service {
 }
 
 #[cfg(feature = "orchestrate")]
+fn streaming_plugin(id: &str) -> Service {
+    let mut cap = capability("events");
+    cap.stream = true;
+    Service {
+        kind: Kind::Plugin,
+        contract: crate::kernel::registry::contract_for(
+            id,
+            "1.0.0",
+            vec![cap],
+            crate::kernel::registry::Carrier::Slot,
+            &crate::platform::limits::test_default(),
+        ),
+        ..service(id, &[])
+    }
+}
+
+#[cfg(feature = "orchestrate")]
 fn daemon_with_settings(
     registry: Registry,
     settings: crate::platform::settings::Settings,
@@ -547,7 +564,10 @@ fn flow_upsert_refuses_to_overwrite_a_non_flow_file() {
 #[test]
 fn flow_targets_lists_callable_capabilities() {
     let (mut daemon, _dir) = daemon_with_settings(
-        registry(vec![plugin("stream", &["push", "status"])]),
+        registry(vec![
+            plugin("stream", &["push", "status"]),
+            streaming_plugin("sse"),
+        ]),
         Default::default(),
     );
 
@@ -558,7 +578,7 @@ fn flow_targets_lists_callable_capabilities() {
         json!({}),
     );
     let rows = listed["result"]["targets"].as_array().expect("targets");
-    assert_eq!(rows.len(), 2, "{listed}");
+    assert_eq!(rows.len(), 3, "{listed}");
     let push = rows
         .iter()
         .find(|row| row["capability"] == "push")
@@ -567,7 +587,15 @@ fn flow_targets_lists_callable_capabilities() {
     assert_eq!(push["kind"], "plugin");
     assert_eq!(push["effect"], "write");
     assert_eq!(push["idempotent"], false);
+    assert_eq!(push["stream"], false);
     assert!(push["inputSchema"].is_object(), "{push}");
+
+    let events = rows
+        .iter()
+        .find(|row| row["capability"] == "events")
+        .expect("events");
+    assert_eq!(events["service"], "sse");
+    assert_eq!(events["stream"], true, "{events}");
 
     let filtered = send_on(
         &mut daemon,

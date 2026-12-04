@@ -1,0 +1,157 @@
+//! Step dispatch: build the completion and event sinks, then one call out.
+//!
+//! Kept beside `run` so the file stays inside the source budget.
+
+use std::sync::atomic::Ordering;
+
+use super::env::MAX_RUN_STEPS;
+use super::*;
+use crate::kernel::contract::{Event, EventSink};
+use crate::orchestrate::ops::calls::{StepEventMsg, MAX_EVENT_QUEUE_BYTES, MAX_SINGLE_EVENT_BYTES};
+
+impl ActiveRun {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn dispatch(
+        &mut self,
+        id: &str,
+        step: &Step,
+        facts: TargetFacts,
+        item: Option<Value>,
+        index: Option<usize>,
+        now: Now,
+        clock: &Clock,
+        env: &mut RunEnv,
+        calls: &mut dyn StepCalls,
+    ) {
+        if self.budget_steps >= MAX_RUN_STEPS {
+            self.fail_run(
+                Failure::new(
+                    Class::ImplementationError,
+                    Retry::Never,
+                    format!("run budget exceeded: more than {MAX_RUN_STEPS} step calls"),
+                ),
+                clock.epoch_ms(),
+                env,
+            );
+            return;
+        }
+        let input = match self.steps.get(id).and_then(|step| step.fixed_input.clone()) {
+            Some(input) => input,
+            None => match self.eval_value(&step.input, item.as_ref(), index) {
+                Ok(value) => value,
+                Err(error) => {
+                    self.settle_failed(id, eval_failure(error), clock.epoch_ms(), clock, env);
+                    return;
+                }
+            },
+        };
+        let timeout = step
+            .timeout_secs
+            .map(Duration::from_secs)
+            .unwrap_or(facts.default_timeout);
+        let attempt = {
+            let Some(state) = self.steps.get_mut(id) else {
+                return;
+            };
+            state.attempts += 1;
+            state.item_attempts += 1;
+            state.state = StepState::Running;
+            state.current_input = Some(input.clone());
+            state.current_item = item;
+            state.current_index = index;
+            state.retry_at_ms = None;
+            if state.started_ms.is_none() {
+                state.started_ms = Some(clock.epoch_ms());
+                state.started_mono_ms = Some(now.mono_ms);
+                state.started_at = Some(iso8601(clock.epoch_ms()));
+            }
+            state.attempts
+        };
+        self.persist_step(id, StepState::Running, None, clock.epoch_ms(), env);
+        self.budget_steps += 1;
+        let run_id = self.record.id.clone();
+        let step_id = id.to_string();
+        let tx = env.done.clone();
+        let tally = self
+            .steps
+            .get(id)
+            .map(|step| step.tally.clone())
+            .expect("a dispatched step is known");
+        let event_tx = env.events.clone();
+        let queue_bytes = env.queue_bytes.clone();
+        let event_run = self.record.id.clone();
+        let event_step = id.to_string();
+        let events: EventSink = Box::new(move |event: Event| {
+            let json = match serde_json::to_string(&event.data) {
+                Ok(json) => json,
+                Err(_) => {
+                    tally.drop_one();
+                    return;
+                }
+            };
+            let bytes = json.len();
+            // One event over the step budget can never fit; the byte budget
+            // keeps the in-flight queue small even when every event is near
+            // the per-event cap. A failed send (engine behind) is dropped with
+            // a count: the record is lossy and must never block the producer.
+            if bytes > MAX_SINGLE_EVENT_BYTES {
+                tally.drop_one();
+                return;
+            }
+            let queued = queue_bytes.fetch_add(bytes, Ordering::Relaxed) + bytes;
+            if queued > MAX_EVENT_QUEUE_BYTES {
+                queue_bytes.fetch_sub(bytes, Ordering::Relaxed);
+                tally.drop_one();
+                return;
+            }
+            if event_tx
+                .try_send(StepEventMsg {
+                    run: event_run.clone(),
+                    step: event_step.clone(),
+                    attempt,
+                    kind: event.kind,
+                    json,
+                    bytes,
+                })
+                .is_err()
+            {
+                queue_bytes.fetch_sub(bytes, Ordering::Relaxed);
+                tally.drop_one();
+            }
+        });
+        let done: ReplySink = Box::new(move |outcome| {
+            let outcome = match outcome {
+                Ok(Reply::Value(value)) => Ok(value),
+                Err(failure) => Err(failure),
+            };
+            let _ = tx.send(StepDone {
+                run: run_id,
+                step: step_id,
+                attempt,
+                outcome,
+            });
+        });
+        match calls.invoke(
+            &step.target.service,
+            &step.target.capability,
+            input,
+            timeout,
+            Some(events),
+            done,
+        ) {
+            Ok(token) => {
+                self.in_flight += 1;
+                if let Some(state) = self.steps.get_mut(id) {
+                    state.token = Some(token);
+                    state.deadline_ms = Some(clock.now().mono_ms + timeout.as_millis() as u64);
+                }
+            }
+            Err(error) => {
+                if let Some(state) = self.steps.get_mut(id) {
+                    state.deadline_ms = None;
+                }
+                self.fail_step(id, error.into_failure(), clock.now(), clock, env);
+            }
+        }
+    }
+}

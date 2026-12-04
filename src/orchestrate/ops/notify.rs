@@ -136,7 +136,14 @@ impl Notifier {
                 });
             });
             let args = pending.args.clone();
-            match calls.invoke(&pending.service, &pending.capability, args, timeout, done) {
+            match calls.invoke(
+                &pending.service,
+                &pending.capability,
+                args,
+                timeout,
+                None,
+                done,
+            ) {
                 Ok(_token) => {
                     pending.attempts += 1;
                     // The completion removes it from the pending map; until then

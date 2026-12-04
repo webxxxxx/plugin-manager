@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, Sender, TryRecvError};
+use std::sync::mpsc::{Receiver, Sender, SyncSender, TryRecvError};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -25,7 +25,7 @@ use crate::platform::config::Config;
 use crate::platform::log::LogSink;
 use crate::platform::settings::FlowSettings;
 
-use super::calls::{StepCalls, StepDone};
+use super::calls::{StepCalls, StepDone, StepEventMsg, EVENT_QUEUE};
 use super::checkpoint::CheckpointStore;
 use super::log_line;
 use super::notify::Notifier;
@@ -107,7 +107,12 @@ struct CompositeWire {
 }
 
 impl Wire for CompositeWire {
-    fn call(&mut self, invocation: Invocation, done: ReplySink) -> Result<(), Rejection> {
+    fn call(
+        &mut self,
+        invocation: Invocation,
+        _events: Option<crate::kernel::contract::EventSink>,
+        done: ReplySink,
+    ) -> Result<(), Rejection> {
         if invocation.cancel.is_cancelled() {
             done(Err(Failure::new(
                 Class::Cancelled,
@@ -190,6 +195,10 @@ pub struct Engine {
     inbound_rx: Receiver<Enqueue>,
     done_tx: Sender<StepDone>,
     done_rx: Receiver<StepDone>,
+    event_tx: SyncSender<StepEventMsg>,
+    event_rx: Receiver<StepEventMsg>,
+    /// Bytes in flight in `event_tx`; the sink's byte budget.
+    event_queue_bytes: Arc<AtomicUsize>,
     next_gc_ms: u64,
     /// Armed timer triggers, keyed by flow service id. In memory only.
     schedules: BTreeMap<String, Schedule>,
@@ -218,6 +227,7 @@ impl Engine {
         let log = LogSink::open(&config.paths.logs_dir, "flows", &config.limits).ok();
         let (inbound_tx, inbound_rx) = std::sync::mpsc::channel();
         let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let (event_tx, event_rx) = std::sync::mpsc::sync_channel(EVENT_QUEUE);
         Engine {
             settings,
             store,
@@ -235,6 +245,9 @@ impl Engine {
             inbound_rx,
             done_tx,
             done_rx,
+            event_tx,
+            event_rx,
+            event_queue_bytes: Arc::new(AtomicUsize::new(0)),
             next_gc_ms: 0,
             schedules: BTreeMap::new(),
             notifier: Notifier::new(),
@@ -308,6 +321,10 @@ impl Engine {
     /// pump so step completions are already in the queue.
     pub fn tick(&mut self, now: Now, clock: &Clock, calls: &mut dyn StepCalls) {
         self.drain_inbound(clock);
+        // Events are accepted before completions: a synchronous carrier emits
+        // then completes in the same dispatch, and the events must land while
+        // the attempt is still Running.
+        self.apply_events(now);
         self.apply_completions(now, clock);
         self.notifier
             .drain(now, clock, &self.store, &mut self.ring, &mut self.log);
@@ -383,6 +400,22 @@ impl Engine {
         }
     }
 
+    fn apply_events(&mut self, now: Now) {
+        loop {
+            match self.event_rx.try_recv() {
+                Ok(event) => {
+                    self.event_queue_bytes
+                        .fetch_sub(event.bytes, Ordering::Relaxed);
+                    if let Some(run) = self.runs.get_mut(&event.run) {
+                        run.apply_event(event, now);
+                    }
+                }
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => break,
+            }
+        }
+    }
+
     fn apply_completions(&mut self, now: Now, clock: &Clock) {
         loop {
             match self.done_rx.try_recv() {
@@ -392,6 +425,8 @@ impl Engine {
                         checkpoints: &self.checkpoints,
                         log: &mut self.log,
                         done: self.done_tx.clone(),
+                        events: self.event_tx.clone(),
+                        queue_bytes: self.event_queue_bytes.clone(),
                     };
                     if let Some(run) = self.runs.get_mut(&done.run) {
                         run.apply_done(done, now, clock, &mut env);
@@ -462,6 +497,8 @@ impl Engine {
                     checkpoints: &self.checkpoints,
                     log: &mut self.log,
                     done: self.done_tx.clone(),
+                    events: self.event_tx.clone(),
+                    queue_bytes: self.event_queue_bytes.clone(),
                 };
                 let end = run.cancel(
                     clock.epoch_ms(),
@@ -476,6 +513,8 @@ impl Engine {
                 checkpoints: &self.checkpoints,
                 log: &mut self.log,
                 done: self.done_tx.clone(),
+                events: self.event_tx.clone(),
+                queue_bytes: self.event_queue_bytes.clone(),
             };
             run.mark_started(clock.epoch_ms(), &mut env);
             log_line(
@@ -508,6 +547,8 @@ impl Engine {
                 checkpoints: &self.checkpoints,
                 log: &mut self.log,
                 done: self.done_tx.clone(),
+                events: self.event_tx.clone(),
+                queue_bytes: self.event_queue_bytes.clone(),
             };
             run.advance(now, clock, &mut env, calls)
         };
@@ -620,6 +661,8 @@ impl Engine {
             checkpoints: &self.checkpoints,
             log: &mut self.log,
             done: self.done_tx.clone(),
+            events: self.event_tx.clone(),
+            queue_bytes: self.event_queue_bytes.clone(),
         };
         let end = run.cancel(clock.epoch_ms(), &mut env, "run cancelled");
         self.finish_run(run, end, clock.now(), clock);

@@ -77,7 +77,12 @@ impl Default for MemoryWire {
 }
 
 impl Wire for MemoryWire {
-    fn call(&mut self, invocation: Invocation, done: ReplySink) -> Result<(), Rejection> {
+    fn call(
+        &mut self,
+        invocation: Invocation,
+        _events: Option<crate::kernel::contract::EventSink>,
+        done: ReplySink,
+    ) -> Result<(), Rejection> {
         let outcome = if invocation.cancel.is_cancelled() && self.honor_cancel {
             Err(Failure::new(Class::Cancelled, Retry::Never, "cancelled"))
         } else if !self.running {

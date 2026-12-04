@@ -69,6 +69,9 @@ pub struct Capability {
     pub effect: Effect,
     /// 同一 `idempotency` 键重复调用是否等价于一次（决定能不能自动重试）。
     pub idempotent: bool,
+    /// 这项能力在调用期间会投递事件（#523）。v1 只声明真假，事件 schema
+    /// 留给后续；编辑器据此画 stream 端口。
+    pub stream: bool,
 }
 
 /// 健康探测方式。默认 `ExitOnly`：进程退出即不健康，不需要实现作答。
@@ -391,11 +394,53 @@ impl Invocation {
 /// 一次调用的完成回调。实现可以在 `call` 返回后调用它，也可以同步调用。
 pub type ReplySink = Box<dyn FnOnce(Result<Reply, Failure>) + Send + 'static>;
 
+/// 调用期间的一个事件：进度通知或一个数据块。
+///
+/// 结果仍由 [`Reply`] 交付；事件只描述「调用进行到哪了 / 又产生了什么」，
+/// 不替代最终结果。没有消费者时调用方传 `None`，实现不产生事件。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Event {
+    pub kind: EventKind,
+    pub data: Value,
+}
+
+/// 事件的种类。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EventKind {
+    /// MCP 的 `notifications/progress`：`progress` / `total` / `message`。
+    Progress,
+    /// 生产者产生的一个数据块；内置流能力用它投递流内容。
+    ///
+    /// 真实生产者是 #521 的 `url.sse` / `url.ws`；在那之前只有测试 builtin
+    /// 构造它，所以非测试构建暂不把它当活代码。
+    #[cfg_attr(not(test), allow(dead_code))]
+    Data,
+}
+
+impl EventKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            EventKind::Progress => "progress",
+            EventKind::Data => "data",
+        }
+    }
+}
+
+/// 一次调用的事件投递回调。与 `done` 同层：实现可以在 `call` 返回后继续投递，
+/// 直到 `done` 触发。没有消费者时传 `None`。
+pub type EventSink = Box<dyn Fn(Event) + Send + 'static>;
+
 /// 运行实现唯一需要实现的两个入口。
 pub trait Wire {
     /// 开始一次调用。返回 `Err(Rejection)` 表示调用没有被尝试；失败通过
-    /// `done` 交付，因为实现可能在另一个线程/事件循环上完成。
-    fn call(&mut self, invocation: Invocation, done: ReplySink) -> Result<(), Rejection>;
+    /// `done` 交付，因为实现可能在另一个线程/事件循环上完成。事件通过
+    /// `events` 投递，可以在 `done` 之前任意时刻调用。
+    fn call(
+        &mut self,
+        invocation: Invocation,
+        events: Option<EventSink>,
+        done: ReplySink,
+    ) -> Result<(), Rejection>;
     /// 生产还没有驱动这个入口（见 [`Control`]）；`conformance` 用它断言实现
     /// 是「自己拥有生命周期」还是「委托给别人」。
     #[cfg_attr(not(test), allow(dead_code))]
@@ -417,8 +462,13 @@ impl Instance {
 
     /// 调用。三种情况**不会**到达实现：能力不在能力面、参数超内联上限、
     /// timeout 为零——它们返回 [`Rejection`]，不带失败类别。结果（成功或失败）
-    /// 一律通过 `done` 交付，因为实现可能是异步的。
-    pub fn call(&mut self, mut invocation: Invocation, done: ReplySink) -> Result<(), Rejection> {
+    /// 一律通过 `done` 交付，因为实现可能是异步的；事件通过 `events` 投递。
+    pub fn call(
+        &mut self,
+        mut invocation: Invocation,
+        events: Option<EventSink>,
+        done: ReplySink,
+    ) -> Result<(), Rejection> {
         if self.contract.capability(&invocation.capability).is_none() {
             return Err(Rejection::UnknownCapability {
                 capability: invocation.capability.as_str().to_string(),
@@ -460,7 +510,7 @@ impl Instance {
             };
             done(outcome);
         });
-        self.wire.call(invocation, done)
+        self.wire.call(invocation, events, done)
     }
 
     /// Test-only blocking adapter over [`Instance::call`]. Production paths must
@@ -471,6 +521,7 @@ impl Instance {
         let (tx, rx) = std::sync::mpsc::channel();
         self.call(
             invocation,
+            None,
             Box::new(move |outcome| {
                 let _ = tx.send(outcome);
             }),
@@ -591,7 +642,12 @@ mod tests {
     }
 
     impl Wire for RecordingWire {
-        fn call(&mut self, invocation: Invocation, done: ReplySink) -> Result<(), Rejection> {
+        fn call(
+            &mut self,
+            invocation: Invocation,
+            _events: Option<EventSink>,
+            done: ReplySink,
+        ) -> Result<(), Rejection> {
             self.calls.fetch_add(1, Ordering::SeqCst);
             *self.last_timeout.lock().expect("timeout slot") = Some(invocation.timeout);
             done(Ok(Reply::Value(self.reply.clone())));
@@ -609,6 +665,7 @@ mod tests {
             "1.0.0",
             vec![Capability {
                 name: CapabilityName::new("status"),
+                stream: false,
                 desc: "sample".into(),
                 input_schema: None,
                 output_schema: None,
@@ -637,6 +694,7 @@ mod tests {
     fn surface_is_sorted_so_projections_are_stable() {
         let capability = |name: &str| Capability {
             name: CapabilityName::new(name),
+            stream: false,
             desc: String::new(),
             input_schema: None,
             output_schema: None,

@@ -5,11 +5,12 @@
 //! orchestrate domain never imports supervise — that would close a module cycle
 //! with the loader, which already calls into orchestrate.
 
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use serde_json::Value;
 
-use crate::kernel::contract::{CancelToken, ReplySink};
+use crate::kernel::contract::{CancelToken, EventKind, EventSink, ReplySink};
 use crate::kernel::failure::{Class, Failure, Rejection, Retry};
 
 /// Contract facts for one step target. The engine reads them at dispatch and
@@ -50,13 +51,16 @@ pub trait StepCalls {
     /// The flow service's current binding, to detect a definition change before
     /// a queued run starts.
     fn binding(&self, service: &str) -> Option<Value>;
-    /// Submit one call. `Err` never reached the carrier.
+    /// Submit one call. `Err` never reached the carrier. `events` is `Some` for
+    /// a flow step: the carrier must deliver events there instead of a
+    /// control-channel reply.
     fn invoke(
         &mut self,
         service: &str,
         capability: &str,
         arguments: Value,
         timeout: Duration,
+        events: Option<EventSink>,
         done: ReplySink,
     ) -> Result<CancelToken, CallError>;
 }
@@ -67,4 +71,50 @@ pub struct StepDone {
     pub step: String,
     pub attempt: u32,
     pub outcome: Result<Value, Failure>,
+}
+
+/// Event bounds (#523). The record is observability: overflow truncates and
+/// counts, it never fails the step.
+pub(crate) const EVENT_QUEUE: usize = 1024;
+/// One event larger than this can never fit the per-step record budget.
+pub(crate) const MAX_SINGLE_EVENT_BYTES: usize = 64 * 1024;
+/// In-flight bytes across the queue: the message bound above alone would allow
+/// `EVENT_QUEUE * MAX_SINGLE_EVENT_BYTES` of memory (64 MiB), so the sink also
+/// holds a byte budget and drops with a count when it is full.
+pub(crate) const MAX_EVENT_QUEUE_BYTES: usize = 1024 * 1024;
+pub(crate) const MAX_STEP_EVENTS: usize = 256;
+pub(crate) const MAX_STEP_EVENT_BYTES: usize = 64 * 1024;
+pub(crate) const MAX_RUN_EVENT_BYTES: usize = 256 * 1024;
+
+/// One event in flight from a carrier to the engine. The payload is serialized
+/// once by the sink, so the queue is bounded by bytes rather than by JSON
+/// values, and the engine only parses what it records.
+pub struct StepEventMsg {
+    pub run: String,
+    pub step: String,
+    pub attempt: u32,
+    pub kind: EventKind,
+    pub json: String,
+    pub bytes: usize,
+}
+
+/// Per-step drop tally shared between the sink (producer thread) and the record
+/// (engine thread). A dropped event is never a call failure.
+#[derive(Default)]
+pub struct EventTally {
+    dropped: AtomicU32,
+}
+
+impl EventTally {
+    pub(crate) fn drop_one(&self) {
+        self.dropped.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn dropped(&self) -> u32 {
+        self.dropped.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn truncated(&self) -> bool {
+        self.dropped() > 0
+    }
 }

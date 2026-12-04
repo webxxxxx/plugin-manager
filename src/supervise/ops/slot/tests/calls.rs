@@ -3,6 +3,7 @@
 
 use super::super::calls::CallError;
 use super::*;
+use crate::kernel::contract::EventKind;
 
 #[test]
 fn the_slot_handle_reports_degraded_health() {
@@ -39,6 +40,33 @@ fn notifications_are_forwarded_to_the_face_sink() {
 }
 
 #[test]
+fn a_progress_notification_reaches_the_event_sink() {
+    let mut slot = slot();
+    let (tx, rx) = mpsc::channel();
+    let events: EventSink = Box::new(move |event| {
+        let _ = tx.send(event);
+    });
+    slot.pending.insert(
+        9,
+        PendingCall {
+            capability: "echo".into(),
+            deadline: u64::MAX,
+            progress_token: Some("t1".into()),
+            trace: None,
+            client: None,
+            events: Some(events),
+            sink: Box::new(|_| {}),
+        },
+    );
+    let params = json!({"progressToken": "t1", "progress": 1, "total": 3});
+    slot.handle_notification("notifications/progress", Some(&params));
+
+    let event = rx.try_recv().expect("event");
+    assert_eq!(event.kind, EventKind::Progress);
+    assert_eq!(event.data, params);
+}
+
+#[test]
 fn in_flight_calls_are_capped_at_sixty_four() {
     let mut slot = slot();
     slot.machine.state = State::Running;
@@ -71,12 +99,14 @@ fn a_full_call_queue_reports_busy() {
             .submit(
                 Invocation::new("echo", json!({}), Duration::from_secs(1)),
                 None,
+                None,
                 Box::new(|_: Result<Reply, Failure>| {}),
             )
             .unwrap_or_else(|_| panic!("the queue must accept a call"));
     }
     let (failure, _done) = match handle.submit(
         Invocation::new("echo", json!({}), Duration::from_secs(1)),
+        None,
         None,
         Box::new(|_: Result<Reply, Failure>| {}),
     ) {
@@ -99,6 +129,7 @@ fn a_timed_out_completion_sink_is_called() {
             progress_token: None,
             trace: Some("7".into()),
             client: None,
+            events: None,
             sink: Box::new(move |outcome| {
                 let _ = tx.send(outcome);
             }),
@@ -121,6 +152,7 @@ fn dropping_a_slot_fails_a_queued_call() {
     handle
         .submit(
             Invocation::new("echo", json!({}), Duration::from_secs(1)),
+            None,
             None,
             Box::new(move |outcome| {
                 let _ = tx.send(outcome);
@@ -354,6 +386,7 @@ fn a_cancelled_call_never_reaches_the_slot() {
     let (tx, rx) = mpsc::channel();
     wire.call(
         invocation,
+        None,
         Box::new(move |outcome| {
             let _ = tx.send(outcome);
         }),
@@ -388,6 +421,7 @@ fn a_call_returns_before_the_slot_answers() {
     let started = Instant::now();
     wire.call(
         Invocation::new("echo", json!({}), Duration::from_secs(1)),
+        None,
         Box::new(move |outcome| {
             let _ = tx.send(outcome);
         }),
