@@ -75,6 +75,8 @@ pub struct StepDone {
     pub attempt: u32,
     /// The loop item this completion belongs to; `None` for a one-shot step.
     pub item: Option<usize>,
+    /// 这次调用可以写入的缓存键（#594）；None = 不缓存。
+    pub cache_key: Option<String>,
     pub outcome: Result<Value, Failure>,
 }
 

@@ -513,6 +513,26 @@ fn loop_max_failures_is_bounded_by_loop_max() {
 }
 
 #[test]
+fn cache_is_boolean_and_excludes_stream_and_repeat() {
+    let mut value = minimal();
+    value["steps"][0]["cache"] = json!("yes");
+    assert_eq!(code(&value), Code::Schema);
+    let mut value = minimal();
+    value["steps"][0]["cache"] = json!(true);
+    parse(&value).expect("cache is a real field");
+
+    let mut value = minimal();
+    value["steps"][0]["cache"] = json!(true);
+    value["steps"][0]["stream"] = json!({"mode": "collect"});
+    assert_eq!(code(&value), Code::Schema);
+
+    let mut value = minimal();
+    value["steps"][0]["cache"] = json!(true);
+    value["steps"][0]["repeat"] = json!({"max": 3, "until": {"$eq": [1, 1]}});
+    assert_eq!(code(&value), Code::Loop);
+}
+
+#[test]
 fn repeat_is_validated_and_excludes_loop_and_stream() {
     for repeat in [
         json!({"max": 0, "until": {"$eq": [1, 1]}}),
@@ -642,6 +662,57 @@ fn plugin(id: &str, capability: &str) -> Service {
     let mut service = callable(id, capability);
     service.kind = Kind::Plugin;
     service
+}
+
+fn writer(id: &str, capability: &str) -> Service {
+    let limits = limits();
+    let contract = crate::kernel::registry::contract_for(
+        id,
+        "1.0.0",
+        vec![Capability {
+            name: CapabilityName::new(capability),
+            stream: false,
+            desc: "test".into(),
+            input_schema: None,
+            output_schema: None,
+            effect: Effect::Write,
+            idempotent: false,
+        }],
+        Carrier::Slot,
+        &limits,
+    );
+    let mut service = callable(id, capability);
+    service.contract = contract;
+    service
+}
+
+#[test]
+fn resolve_rejects_cache_on_a_write_capability() {
+    let mut registry = registry(vec![
+        writer("writer", "put"),
+        flow_service(
+            "digest",
+            flow(json!([{"id": "w", "target": "writer.put", "cache": true}])),
+        ),
+    ]);
+    let issues = resolve(&mut registry, &limits());
+    assert_eq!(issues.len(), 1, "{issues:?}");
+    assert_eq!(issues[0].error.code, Code::Target);
+    assert!(issues[0].error.detail.contains("cache is only allowed"));
+    assert!(registry.get("digest").is_none());
+}
+
+#[test]
+fn resolve_allows_cache_on_a_read_capability() {
+    let mut registry = registry(vec![
+        callable("weather", "get"),
+        flow_service(
+            "digest",
+            flow(json!([{"id": "w", "target": "weather.get", "cache": true}])),
+        ),
+    ]);
+    let issues = resolve(&mut registry, &limits());
+    assert!(issues.is_empty(), "{issues:?}");
 }
 
 fn flow_service(id: &str, flow: Value) -> Service {

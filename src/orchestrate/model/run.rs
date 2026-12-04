@@ -246,6 +246,9 @@ pub struct StepRecord {
     /// 条件循环的轮数汇总（#592）；非 repeat step 为 None。
     #[serde(default, rename = "repeat", skip_serializing_if = "Option::is_none")]
     pub repeat_: Option<RepeatRecord>,
+    /// 这次输出来自缓存而不是调用（#594）。
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub cached: bool,
     /// 首次就绪 → 首次派发的等待毫秒数（#585）；不含重试退避。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queue_ms: Option<u64>,
