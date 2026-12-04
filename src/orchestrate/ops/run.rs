@@ -25,8 +25,8 @@ use super::calls::{EventTally, StepCalls, StepDone, TargetFacts};
 use super::eval::{evaluate, evaluate_bool, EvalError, Scope, StepView};
 use super::log_line;
 
-pub(crate) use env::{RunEnd, RunEnv};
-use env::{MAX_LOOP_FAILURES, MAX_RUN_BYTES, PREVIEW_BYTES};
+pub(crate) use env::{RunBudget, RunEnd, RunEnv};
+use env::{MAX_LOOP_FAILURES, PREVIEW_BYTES};
 pub(super) const MAX_ATTEMPTS: u32 = 3;
 pub(super) const MAX_BACKOFF_MS: u64 = 5_000;
 
@@ -104,6 +104,8 @@ pub(crate) struct ActiveRun {
     end_outcome: Option<Result<Reply, Failure>>,
     queued_ms: u64,
     started_ms: Option<u64>,
+    /// Monotonic start, for the wall-clock budget (`flow_max_run_secs`).
+    start_mono_ms: Option<u64>,
 }
 
 impl ActiveRun {
@@ -227,13 +229,15 @@ impl ActiveRun {
             end_outcome: None,
             queued_ms: now_ms,
             started_ms: None,
+            start_mono_ms: None,
         }
     }
 
-    pub(crate) fn mark_started(&mut self, now_ms: u64, env: &mut RunEnv) {
+    pub(crate) fn mark_started(&mut self, now_ms: u64, mono_ms: u64, env: &mut RunEnv) {
         self.record.state = RunState::Running;
         self.record.started_at = Some(iso8601(now_ms));
         self.started_ms = Some(now_ms);
+        self.start_mono_ms = Some(mono_ms);
         if let Err(error) = env.store.save(&self.record) {
             log_line(
                 env.log,
@@ -315,6 +319,15 @@ impl ActiveRun {
             return self.take_end();
         }
         let now_ms = clock.epoch_ms();
+        // The wall-clock budget cancels the run the same way `flow.cancel`
+        // does, so a stuck run cannot hold a concurrency slot forever (#578).
+        if let Some(timeout) = env.budget.timeout {
+            if self.start_mono_ms.is_some_and(|start| {
+                now.mono_ms.saturating_sub(start) >= timeout.as_millis() as u64
+            }) {
+                return self.cancel(now_ms, env, "run exceeded flow_max_run_secs");
+            }
+        }
         self.expire_deadlines(now.mono_ms, now_ms, clock, env);
         if self.finished {
             return RunEnd::Continue;

@@ -166,6 +166,12 @@ bind = 127.0.0.1:8787
 # flow_checkpoint = off
 # flow_checkpoint_max = 64
 # flow_checkpoint_keep_days = 7
+# One run's own budgets: step calls (1..100000), accumulated output bytes
+# (1..1 GiB), and wall-clock seconds (0 = no limit, up to 86400). Exceeding
+# the step or byte budget fails the run; the wall-clock limit cancels it.
+# flow_max_steps_per_run = 1024
+# flow_max_bytes_per_run = 8388608
+# flow_max_run_secs = 0
 
 # Logs. `logs_dir` is one of the three roots above; the platform default is
 # used only when the file does not name it.

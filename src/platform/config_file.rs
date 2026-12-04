@@ -218,6 +218,11 @@ pub fn generated(settings: &Settings) -> String {
          # flow_checkpoint = off\n\
          # flow_checkpoint_max = 64\n\
          # flow_checkpoint_keep_days = 7\n\
+         # One run's own budgets: step calls (1..100000), accumulated\n\
+         # output bytes (1..1 GiB), and wall-clock seconds (0 = no limit).\n\
+         # flow_max_steps_per_run = 1024\n\
+         # flow_max_bytes_per_run = 8388608\n\
+         # flow_max_run_secs = 0\n\
          # Derived, read-only layout:\n\
          #   services.d = {services}\n\
          #   trust.d    = {trust}\n\

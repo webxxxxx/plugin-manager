@@ -72,6 +72,12 @@ pub struct Settings {
     pub flow_checkpoint: Option<bool>,
     pub flow_checkpoint_max: Option<usize>,
     pub flow_checkpoint_keep_days: Option<u32>,
+    /// Steps one run may dispatch, 1..100000 (#578).
+    pub flow_max_steps_per_run: Option<u32>,
+    /// Output bytes one run may accumulate, 1..=1 GiB (#578).
+    pub flow_max_bytes_per_run: Option<usize>,
+    /// Wall-clock limit for one run in seconds, 0..=86400; 0 = no limit (#578).
+    pub flow_max_run_secs: Option<u32>,
     pub file_roots: Option<Vec<PathBuf>>,
     pub script_allow: Option<Vec<PathBuf>>,
     /// Per-service log directory; empty uses the platform default.

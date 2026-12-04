@@ -201,6 +201,65 @@ fn one_step_flow_dispatches_and_replies_with_the_entry_output() {
 }
 
 #[test]
+fn a_configured_step_budget_ends_the_run() {
+    let mut settings = settings();
+    settings.flow_max_steps_per_run = Some(1);
+    let mut harness = Harness::new(settings);
+    harness.fake = Fake::default().with_target("a.get", Effect::Read, true);
+    let flow = json!({
+        "steps": [
+            {"id": "one", "target": "a.get"},
+            {"id": "two", "target": "a.get", "needs": ["one"]}
+        ]
+    });
+    harness.submit("f", flow, json!({}), Value::Null);
+    harness.tick();
+    harness.fake.complete(json!("ok"));
+    harness.tick();
+    match harness.reply() {
+        Err(failure) => {
+            assert_eq!(
+                failure.class,
+                crate::kernel::failure::Class::ImplementationError
+            );
+        }
+        other => panic!("budget failure must reply: {other:?}"),
+    }
+    assert!(
+        harness.fake.calls.is_empty(),
+        "the step past the budget must never be dispatched"
+    );
+    let record = harness.engine.list().into_iter().next().expect("record");
+    assert_eq!(record.state, RunState::Failed);
+}
+
+#[test]
+fn a_configured_wall_clock_budget_cancels_the_run() {
+    let mut settings = settings();
+    settings.flow_max_run_secs = Some(1);
+    let mut harness = Harness::new(settings);
+    harness.fake = Fake::default().with_target("a.get", Effect::Read, true);
+    let id = harness.submit(
+        "f",
+        json!({"steps": [step("run", "a.get")]}),
+        json!({}),
+        Value::Null,
+    );
+    harness.tick();
+    assert_eq!(harness.fake.calls.len(), 1, "the step is in flight");
+    harness.advance(2);
+    harness.tick();
+    match harness.reply() {
+        Err(failure) => assert_eq!(failure.class, crate::kernel::failure::Class::Cancelled),
+        other => panic!("the wall-clock budget must cancel: {other:?}"),
+    }
+    assert_eq!(
+        harness.engine.get(&id).expect("record").state,
+        RunState::Cancelled
+    );
+}
+
+#[test]
 fn a_finished_run_can_be_deleted_but_an_active_one_cannot() {
     let mut harness = Harness::new(settings());
     harness.fake = Fake::default().with_target("svc.version", Effect::Read, true);

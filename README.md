@@ -386,6 +386,9 @@ cpu_budget_percent = 90             # 软闸 + cgroup / Job Object 硬限
 | `flow_checkpoint` | off | 流的默认 checkpoint 开关；流里的 `checkpoint` 覆盖；开启后每步落盘，可跨重启恢复。 | 重启 daemon |
 | `flow_checkpoint_max` | 64（1..10000） | 最多保留多少个带 checkpoint 的 run。 | 重启 daemon |
 | `flow_checkpoint_keep_days` | 7（1..365，缺省跟随 `flow_runs_keep_days`） | checkpoint 目录最多保留几天；run 记录被淘汰时其 checkpoint 级联删除，所以实际窗口还受 `flow_runs_max`/`flow_runs_keep_days` 约束。 | 重启 daemon |
+| `flow_max_steps_per_run` | 1024（1..100000） | 一个 run 最多发起多少次目标调用（每次尝试算一次）；超过即该 run 失败，detail 带预算。 | 重启 daemon |
+| `flow_max_bytes_per_run` | 8388608（1..1073741824） | 一个 run 所有步骤输出累计的字节上限；超过即该 run 失败，detail 带预算。 | 重启 daemon |
+| `flow_max_run_secs` | 0（0..86400，0 = 不限） | 一个 run 从 started 起最多跑多少秒；超时按取消处理（与 `flow.cancel` 同一路径），已完成的步骤保留。 | 重启 daemon |
 
 #### 安全
 

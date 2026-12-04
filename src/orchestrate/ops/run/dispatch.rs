@@ -4,7 +4,6 @@
 
 use std::sync::atomic::Ordering;
 
-use super::env::MAX_RUN_STEPS;
 use super::stream::StreamState;
 use super::*;
 use crate::kernel::contract::{Event, EventKind, EventSink};
@@ -24,12 +23,15 @@ impl ActiveRun {
         env: &mut RunEnv,
         calls: &mut dyn StepCalls,
     ) {
-        if self.budget_steps >= MAX_RUN_STEPS {
+        if self.budget_steps >= env.budget.max_steps {
             self.fail_run(
                 Failure::new(
                     Class::ImplementationError,
                     Retry::Never,
-                    format!("run budget exceeded: more than {MAX_RUN_STEPS} step calls"),
+                    format!(
+                        "run budget exceeded: more than {} step calls",
+                        env.budget.max_steps
+                    ),
                 ),
                 clock.epoch_ms(),
                 env,
