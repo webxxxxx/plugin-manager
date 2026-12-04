@@ -663,6 +663,18 @@ fn reduce_folds_with_acc_item_and_index() {
 }
 
 #[test]
+fn a_computed_reduce_over_above_1000_items_is_rejected_at_runtime() {
+    let list: Vec<Value> = (0..1001).map(|n| json!(n)).collect();
+    let error = with_input(
+        json!({"$reduce": [{"$from": "/input/list"}, 0, {"$from": "/acc"}]}),
+        json!({"list": list}),
+    )
+    .expect_err("oversized computed over");
+    assert_eq!(error.kind, EvalErrorKind::Evaluation);
+    assert!(error.detail.contains("1000"), "{}", error.detail);
+}
+
+#[test]
 fn reduce_checks_the_init_size_even_with_an_empty_array() {
     let big = "x".repeat(1024 * 1024 + 1);
     let error = with_input(

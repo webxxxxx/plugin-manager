@@ -92,7 +92,7 @@ pub(crate) fn check_pointer(pointer: &str, scope: &Scope, lookup: Lookup) -> Res
                 Ok(())
             } else {
                 Err(Error::map(format!(
-                    "\"{pointer}\": /acc is only visible in a fold expression"
+                    "\"{pointer}\": /acc is only visible in $reduce.each or a fold expression"
                 )))
             }
         }
@@ -130,7 +130,7 @@ pub(crate) fn check_pointer(pointer: &str, scope: &Scope, lookup: Lookup) -> Res
                 Ok(())
             } else {
                 Err(Error::map(format!(
-                    "\"{}\": /item is only visible inside a loop, $map or $filter per-item expression",
+                    "\"{}\": /item is only visible inside a loop, $map, $filter or $reduce per-item expression",
                     pointer
                 )))
             }
@@ -138,7 +138,7 @@ pub(crate) fn check_pointer(pointer: &str, scope: &Scope, lookup: Lookup) -> Res
         "index" => {
             if !scope.item {
                 return Err(Error::map(format!(
-                    "\"{}\": /index is only visible inside a loop, $map or $filter per-item expression",
+                    "\"{}\": /index is only visible inside a loop, $map, $filter or $reduce per-item expression",
                     pointer
                 )));
             }

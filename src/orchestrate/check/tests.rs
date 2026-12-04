@@ -569,6 +569,7 @@ fn concat_join_and_reduce_are_validated() {
         value
     };
     for input in [
+        json!({"v": {"$concat": []}}),
         json!({"v": {"$concat": ["a"]}}),
         json!({"v": {"$concat": ["a", 1]}}),
         json!({"v": {"$join": [["a"], 1]}}),
@@ -581,6 +582,10 @@ fn concat_join_and_reduce_are_validated() {
         assert_eq!(code(&parse_input(input.clone())), Code::Expr, "{input}");
     }
     let big: Vec<Value> = (0..1001).map(|n| json!(n)).collect();
+    assert_eq!(
+        code(&parse_input(json!({"v": {"$join": [big, "-"]}}))),
+        Code::Expr
+    );
     assert_eq!(
         code(&parse_input(
             json!({"v": {"$reduce": [big, 0, {"$from": "/acc"}]}})

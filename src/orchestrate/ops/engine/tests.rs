@@ -1704,6 +1704,33 @@ fn a_cached_loop_reuses_each_item() {
 }
 
 #[test]
+fn a_reduce_over_limit_fails_the_step_as_implementation_error() {
+    let mut harness = Harness::new(settings());
+    harness.fake = Fake::default().with_target("a.get", Effect::Read, true);
+    let numbers: Vec<Value> = (0..1001).map(|n| json!(n)).collect();
+    let flow = json!({
+        "const": {"numbers": numbers},
+        "steps": [{"id": "one", "target": "a.get",
+                   "input": {"sum": {"$reduce": [{"$from": "/const/numbers"}, 0,
+                                                 {"$add": [{"$from": "/acc"}, {"$from": "/item"}]}]}}}]
+    });
+    harness.submit("f", flow, json!({}), Value::Null);
+    harness.tick();
+    assert!(harness.fake.calls.is_empty(), "the step never dispatches");
+    let record = harness.engine.list().into_iter().next().expect("record");
+    assert_eq!(record.state, RunState::Failed);
+    assert_eq!(record.steps[0].state, StepState::Failed);
+    assert_eq!(
+        record.steps[0].class.as_deref(),
+        Some("implementation_error")
+    );
+    assert_eq!(
+        record.steps[0].attempts, 0,
+        "an input error is never retried"
+    );
+}
+
+#[test]
 fn an_unsafe_retryable_failure_is_not_retried() {
     let mut harness = Harness::new(settings());
     harness.fake = Fake::default().with_target("a.get", Effect::Write, false);

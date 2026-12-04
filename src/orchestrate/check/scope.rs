@@ -3,8 +3,8 @@
 //! The scope is fixed while a step or notification is parsed: `steps` is the
 //! set of readable step ids (the `needs` closure for a step, every step for a
 //! notification), `/run` exists only in a notification mapping, `/reply`
-//! exists only in an output mapping, and `/item`/`/index` exist only inside a
-//! loop's per-item expressions (488 §2).
+//! exists only in an output mapping, and `/item`/`/index` 只在逐项表达式
+//! （loop、`$map`/`$filter`、`$reduce.each`）里可见（488 §2、#588）。
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -17,7 +17,7 @@ pub(crate) struct Scope<'a> {
     pub(crate) consts: &'a BTreeMap<String, Value>,
     pub(crate) reply: bool,
     pub(crate) item: bool,
-    /// `/acc` is only visible inside a fold's `acc`/`chunk` expression.
+    /// `/acc` 只在 `$reduce.each` 或 fold 的表达式里可见。
     pub(crate) acc: bool,
     /// `/chunk` is only visible inside a fold's `acc`/`chunk` expression.
     pub(crate) chunk: bool,
