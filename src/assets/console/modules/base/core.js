@@ -733,6 +733,18 @@ function closeConsoleEvents() {
   CONSOLE_EVENTS = null;
 }
 
+// 列表只有一条更新路径：首次 `load()` 查询，之后靠同一条通道推快照（#566）。
+// 动作成功后通道在线就不回查；只有通道断开时才退回一次查询。
+function consoleChannelLive() {
+  if (CONSOLE_CHANNEL && CONSOLE_CHANNEL.readyState === 1) return true;
+  return CONSOLE_EVENTS !== null;
+}
+
+function refreshAfterAction() {
+  if (consoleChannelLive()) return;
+  load();
+}
+
 function applyConsoleSnapshot(snapshot) {
   if (snapshot.services && typeof applyServicesSnapshot === 'function') {
     applyServicesSnapshot(snapshot.services);
