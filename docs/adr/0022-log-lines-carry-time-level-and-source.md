@@ -23,7 +23,7 @@ Accepted（2026-11-18）。细化 `docs/architecture.md` §5 的 `platform/log`�
 
   `LEVEL` 定宽 5（`ERROR` / `WARN ` / `INFO ` / `DEBUG` / `TRACE`），`source` 取 `svcd`、`plugin:<id>`、`hook:<id>` 之一，其余是消息。消息内的 CR/LF 替换为字面 `\n`，保证「一行 = 一条记录」。不做 JSON lines。
 - **级别**：五级，默认 `INFO`；配置键 `log_level`，大小写不敏感，非法值按配置错误硬错（与现有 parser 一致）。过滤在**写侧**：低于阈值的记录不落盘；读取侧的 `--level` 只做展示过滤，默认关闭，默认输出逐字节不变。
-- **时间**：`LogSink` 持有组合根构造的 `Clock` 副本，每行写入时取一次墙钟毫秒；`Clock` 增加 `epoch_ms()`，`Now` 不变。这是对 ADR-0020 的两处修正：`Clock` 从「只有一个动作」变为带一个投影、`Clock` 变成 `Copy`。理由是日志时间戳属于 I/O 元数据，不参与任何状态判定；而让 109 处调用点各自传 `Now`，会把一个格式化细节变成全仓签名变更，插件读线程与钩子线程里也根本没有 `now`。
+- **时间**：`LogSink` 持有组合根构造的 `Clock` 副本，每行写入时取一次墙钟毫秒；`Clock` 增加 `epoch_ms()`，`Now` 不变。（`Now` 的字段后来增加了 `epoch_frac_ms`，见 ADR-0020 的 Clarification；这里说的是 `Clock` 的职责不变。）这是对 ADR-0020 的两处修正：`Clock` 从「只有一个动作」变为带一个投影、`Clock` 变成 `Copy`。理由是日志时间戳属于 I/O 元数据，不参与任何状态判定；而让 109 处调用点各自传 `Now`，会把一个格式化细节变成全仓签名变更，插件读线程与钩子线程里也根本没有 `now`。
 - **超长行**：`LogSink` 写入前把单行截到 8 KiB（按 UTF-8 边界）并追加 `…(truncated N bytes)`。reactor 的 64 KiB `MAX_LOG_LINE` 保留给帧与 raw；**日志源不再允许因长度被关闭**。
 - **文件布局不变**：`svcd.log`、`<id>.log`、`<id>-hooks.log` 各自保留；「一次看全」由读取侧的 `svc logs --all` 合并排序，不改写入布局。
 - **轮转**：`log_max_bytes` 配置优先，未配置时默认 64 KiB；`log_rotations` 默认 3。`core-selection-spec` §5.4 的 1 MiB 改为 64 KiB（配置仍可覆盖）。
