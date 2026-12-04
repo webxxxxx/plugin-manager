@@ -1,6 +1,6 @@
 # WSL sample `.spk` packages
 
-Five small signed packages used to exercise the surfaces a WSL install depends
+Six small signed packages used to exercise the surfaces a WSL install depends
 on. Sources live here; `plugin bundle` turns each directory into a signed
 `.spk` whose `platform` is the target of the svcd binary that ran the bundle
 (so a binary built inside WSL accepts the result).
@@ -12,6 +12,7 @@ on. Sources live here; `plugin bundle` turns each directory into a signed
 | `mcp-echo/` | `mcp-echo` | `echo` / `add` / `status` capabilities on `POST /mcp` and the stdio `mcp` bridge |
 | `ws-panel/` | `ws-panel` | WebSocket downlink + `tools/call` uplink, with a live web UI |
 | `sse-panel/` | `sse-panel` | SSE downlink + `POST /rpc` uplink, with `Last-Event-ID` replay in the UI |
+| `stream-panel/` | `stream-panel` | one package for both: SSE and WebSocket downlink + `tools/call` uplink, with a page that opens both |
 
 All payloads are Python 3 scripts (`interpreter: python3 >= 3.8`), so WSL only
 needs `python3`; there is no native build step per package.
@@ -69,6 +70,9 @@ The harness creates a throwaway config/data/log tree, trusts
    `GET /ws` without the Upgrade header is rejected with 426.
 4. **SSE** — `/plugin-ui/sse-panel/events` events with ids, `POST /rpc` uplink,
    and a reconnect with `Last-Event-ID` replaying what was missed.
+5. **Combined** — `/plugin-ui/stream-panel/events` and `/ws` on the same
+   package: one SSE event with an id, one WS tick, and a `tools/call status`
+   answered over the socket.
 
 It exits non-zero if a check fails and writes `target/spk-smoke.md` plus
 `target/spk-smoke.json`. Pass `--keep` to keep the generated config tree.
@@ -86,6 +90,9 @@ python3 tools/spk_smoke.py --binary target/debug/svcd --serve --port 18787
 - `http://127.0.0.1:18787/plugin-ui/sse-panel/` — live `EventSource` stream;
   press **Disconnect**, **Burst 5**, then **Replay missed (Last-Event-ID)** to
   watch the daemon replay the gap.
+- `http://127.0.0.1:18787/plugin-ui/stream-panel/` — both streams on one page:
+  SSE and WebSocket events interleave in one log, and **发通知** round-trips
+  through the socket.
 
 If Windows cannot reach the WSL loopback address, use `--serve --lan`; the UI
 then asks for the smoke password (`spk-smoke`) and the printed URL uses the WSL

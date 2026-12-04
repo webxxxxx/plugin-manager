@@ -1,0 +1,52 @@
+{
+  "schema": 1,
+  "id": "stream-panel",
+  "protocol": 1,
+  "name": "SSE + WebSocket 面板",
+  "version": "1.0.0",
+  "platform": "x86_64-unknown-linux-gnu",
+  "desc": "One package for both plugin UI streams: SSE downlink + WebSocket downlink/uplink",
+  "exec": {
+    "path": "payload/bin/agent.py",
+    "ready": "notify"
+  },
+  "interpreter": {
+    "name": "python3",
+    "version": ">=3.8"
+  },
+  "capabilities": [
+    {
+      "name": "status",
+      "desc": "Report the tick counter and uptime",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "emit",
+      "desc": "Broadcast one custom notification to both UI streams",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "Text carried by the notification"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "additionalProperties": false
+      }
+    }
+  ],
+  "ui": {
+    "type": "web",
+    "entry": "index.html"
+  },
+  "icons": {
+    "png": "payload/web/icon.png"
+  }
+}

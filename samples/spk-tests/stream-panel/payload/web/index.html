@@ -1,0 +1,248 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>stream-panel · SSE + WebSocket</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #0b0f16;
+    --panel: #121924;
+    --line: #243044;
+    --text: #dce6f2;
+    --muted: #7f92a8;
+    --ok: #46e08a;
+    --bad: #ff7b7b;
+    --warn: #ffc861;
+    --sse: #63a4ff;
+    --ws: #c084fc;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 28px;
+    font: 14px/1.55 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+    background: radial-gradient(1200px 600px at 10% -10%, #16304d 0%, var(--bg) 55%);
+    color: var(--text); min-height: 100vh;
+  }
+  header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+  h1 { margin: 0; font-size: 22px; letter-spacing: .2px; }
+  .sub { margin: 4px 0 0; color: var(--muted); max-width: 760px; }
+  .badges { display: flex; gap: 8px; flex-wrap: wrap; }
+  .badge { display: inline-flex; align-items: center; gap: 8px; padding: 8px 14px; border-radius: 999px; border: 1px solid var(--line); background: #0e1420; font-weight: 600; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--warn); }
+  .badge.ok .dot { background: var(--ok); }
+  .badge.bad .dot { background: var(--bad); }
+  .toolbar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 20px 0 12px; }
+  input[type=text] {
+    flex: 1 1 240px; min-width: 200px; padding: 9px 12px; border-radius: 8px;
+    border: 1px solid var(--line); background: #0b111b; color: var(--text); font: inherit;
+  }
+  button {
+    border: 1px solid var(--line); border-radius: 8px; background: #182233; color: var(--text);
+    padding: 9px 13px; font: 600 13px/1 inherit; cursor: pointer;
+  }
+  button:hover { background: #223049; }
+  button.primary { background: var(--sse); border-color: var(--sse); color: #061222; }
+  .panel { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); overflow: hidden; }
+  .panel-head { display: flex; justify-content: space-between; align-items: center; padding: 10px 14px; border-bottom: 1px solid var(--line); color: var(--muted); font-size: 12px; }
+  #log { list-style: none; margin: 0; padding: 8px 0; height: 420px; overflow: auto; font: 12.5px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; }
+  #log li { padding: 5px 14px; border-left: 3px solid transparent; white-space: pre-wrap; word-break: break-word; }
+  #log li .when { color: #5f7186; margin-right: 8px; }
+  #log li .src { display: inline-block; min-width: 32px; font-weight: 700; margin-right: 8px; }
+  #log li.sse { border-left-color: var(--sse); }
+  #log li.sse .src { color: var(--sse); }
+  #log li.ws { border-left-color: var(--ws); }
+  #log li.ws .src { color: var(--ws); }
+  #log li.sys { border-left-color: var(--warn); color: var(--muted); }
+  #log li.err { border-left-color: var(--bad); color: var(--bad); }
+  code { background: #0b111b; border: 1px solid var(--line); border-radius: 5px; padding: 1px 6px; }
+  footer { margin-top: 10px; color: var(--muted); font-size: 12px; }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>stream-panel <span style="color:var(--muted);font-weight:400">/ SSE + WebSocket</span></h1>
+    <p class="sub">
+      svcd 把同一个插件的 <code>notifications/*</code> 同时送到
+      <code>/plugin-ui/stream-panel/events</code>（EventSource）与
+      <code>/plugin-ui/stream-panel/ws</code>（WebSocket）。SSE 重连带
+      <code>Last-Event-ID</code> 会先补发错过的事件；WS 还能在同一连接上发
+      <code>tools/call</code>。
+    </p>
+  </div>
+  <div class="badges">
+    <div id="sse-badge" class="badge"><span class="dot"></span><span id="sse-state">SSE 连接中…</span></div>
+    <div id="ws-badge" class="badge"><span class="dot"></span><span id="ws-state">WS 连接中…</span></div>
+  </div>
+</header>
+
+<div class="toolbar">
+  <input id="text" type="text" value="hello from the page" aria-label="通知文本">
+  <button class="primary" id="emit">发通知</button>
+  <button id="reconnect">重连两条流</button>
+  <button id="clear">清空日志</button>
+</div>
+
+<div class="panel">
+  <div class="panel-head">
+    <span>两条流的合并日志</span>
+    <span id="counts">SSE 0 · WS 0</span>
+  </div>
+  <ul id="log"></ul>
+</div>
+
+<footer>
+  页面不自己起监听：SSE/WS 都由 svcd 的插件 UI 通道桥到插件进程。
+</footer>
+
+<script>
+(function () {
+  var base = document.baseURI;
+  var log = document.getElementById('log');
+  var sseBadge = document.getElementById('sse-badge');
+  var wsBadge = document.getElementById('ws-badge');
+  var sseState = document.getElementById('sse-state');
+  var wsState = document.getElementById('ws-state');
+  var counts = document.getElementById('counts');
+  var input = document.getElementById('text');
+  var sseCount = 0;
+  var wsCount = 0;
+  var sse = null;
+  var ws = null;
+  var lastEventId = null;
+
+  function stamp() {
+    return new Date().toLocaleTimeString();
+  }
+
+  function write(source, text, kind) {
+    var item = document.createElement('li');
+    item.className = (kind || source || 'sys');
+    var when = document.createElement('span');
+    when.className = 'when';
+    when.textContent = stamp();
+    var src = document.createElement('span');
+    src.className = 'src';
+    src.textContent = source ? source.toUpperCase() : 'SYS';
+    item.appendChild(when);
+    item.appendChild(src);
+    item.appendChild(document.createTextNode(text));
+    log.appendChild(item);
+    while (log.children.length > 500) {
+      log.removeChild(log.firstChild);
+    }
+    log.scrollTop = log.scrollHeight;
+  }
+
+  function setSse(state, ok) {
+    sseState.textContent = state;
+    sseBadge.className = 'badge' + (ok ? ' ok' : ' bad');
+  }
+
+  function setWs(state, ok) {
+    wsState.textContent = state;
+    wsBadge.className = 'badge' + (ok ? ' ok' : ' bad');
+  }
+
+  function updateCounts() {
+    counts.textContent = 'SSE ' + sseCount + ' · WS ' + wsCount;
+  }
+
+  function closeSse() {
+    if (sse) {
+      sse.close();
+      sse = null;
+    }
+  }
+
+  function closeWs() {
+    if (ws) {
+      ws.close();
+      ws = null;
+    }
+  }
+
+  function connectSse() {
+    closeSse();
+    setSse('SSE 连接中…', false);
+    var url = new URL('events', base);
+    // EventSource resends the last id as the Last-Event-ID header on its own
+    // reconnect; the daemon replays what was missed from its per-plugin ring.
+    sse = new EventSource(url);
+    sse.onopen = function () {
+      setSse('SSE 已连接', true);
+      write('sys', 'EventSource open: ' + url.pathname);
+    };
+    sse.onmessage = function (event) {
+      sseCount += 1;
+      if (event.lastEventId) {
+        lastEventId = event.lastEventId;
+      }
+      updateCounts();
+      write('sse', 'id=' + (event.lastEventId || '-') + ' ' + event.data);
+    };
+    sse.onerror = function () {
+      setSse('SSE 断开（浏览器会自动重连）', false);
+      write('err', 'EventSource error; the browser reconnects on its own');
+    };
+  }
+
+  function connectWs() {
+    closeWs();
+    setWs('WS 连接中…', false);
+    var url = new URL('ws', base);
+    url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    ws = new WebSocket(url);
+    ws.onopen = function () {
+      setWs('WS 已连接', true);
+      write('sys', 'WebSocket open: ' + url.pathname);
+    };
+    ws.onmessage = function (event) {
+      wsCount += 1;
+      updateCounts();
+      write('ws', event.data);
+    };
+    ws.onclose = function (event) {
+      setWs('WS 已关闭 (' + event.code + ')', false);
+      write('err', 'WebSocket closed: ' + event.code);
+    };
+    ws.onerror = function () {
+      setWs('WS 错误', false);
+    };
+  }
+
+  function call(capability, args, id) {
+    if (!ws || ws.readyState !== WebSocket.OPEN) {
+      write('err', 'WebSocket is not open; use 重连两条流');
+      return;
+    }
+    ws.send(JSON.stringify({
+      jsonrpc: '2.0',
+      id: id,
+      method: 'tools/call',
+      params: { name: capability, arguments: args }
+    }));
+  }
+
+  document.getElementById('emit').addEventListener('click', function () {
+    call('emit', { text: input.value || 'hello' }, 1);
+  });
+
+  document.getElementById('reconnect').addEventListener('click', function () {
+    write('sys', 'reconnecting both streams');
+    connectSse();
+    connectWs();
+  });
+
+  document.getElementById('clear').addEventListener('click', function () {
+    log.textContent = '';
+  });
+
+  connectSse();
+  connectWs();
+})();
+</script>
+</body>
+</html>
