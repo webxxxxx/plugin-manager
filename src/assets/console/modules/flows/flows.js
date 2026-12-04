@@ -997,9 +997,8 @@ function stepRow(step) {
   line.appendChild(flowTag(STEP_STATE_TEXT[step.state] || step.state, STEP_TAG[step.state] || 'off'));
   line.appendChild(flowEl('span', 'step-time', step.duration_ms === undefined || step.duration_ms === null ? '--' : step.duration_ms + 'ms'));
   main.appendChild(line);
-  // The target sits on the meta line: beside the name it ellipsised to
-  // `svc.versi…` inside the run dialog, and the target is the one thing a
-  // reader needs whole.
+  // target 放在 meta 行：放在名字旁边时，在运行详情里会被截成
+  // `svc.versi…`，而 target 是唯一需要完整显示的信息。
   const meta = [step.target];
   meta.push('尝试 ' + (step.attempts || 0) + ' 次');
   if (step.output_bytes !== undefined) meta.push('输出 ' + step.output_bytes + ' B');
@@ -1009,6 +1008,7 @@ function stepRow(step) {
   if (step.output_preview) {
     main.appendChild(flowEl('div', 'preview' + (step.state === 'failed' ? ' bad' : ''), step.output_preview));
   }
+  if (step.detail) main.appendChild(flowEl('div', 'preview bad', step.detail));
   if (step.loop) main.appendChild(loopBlock(step.loop));
   row.appendChild(main);
   return row;

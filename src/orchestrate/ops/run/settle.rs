@@ -20,7 +20,7 @@ impl ActiveRun {
         clock: &Clock,
         env: &mut RunEnv,
     ) {
-        let (record_index, attempts, started_ms, started_at, loop_summary) = {
+        let (record_index, attempts, started_ms, started_at, loop_summary, detail) = {
             let Some(step) = self.steps.get_mut(id) else {
                 return;
             };
@@ -50,6 +50,7 @@ impl ActiveRun {
                 step.started_ms,
                 step.started_at.clone(),
                 step.loop_state.as_ref().map(loop_record),
+                step.detail.clone(),
             )
         };
         let record = &mut self.record.steps[record_index];
@@ -61,6 +62,7 @@ impl ActiveRun {
             record.duration_ms = Some(now_ms.saturating_sub(start));
         }
         record.class = Some(failure.class.as_str().to_string());
+        record.detail = detail;
         record.loop_ = loop_summary;
         self.copy_event_tally(id);
         let error = RunError {
@@ -165,6 +167,7 @@ impl ActiveRun {
         record.output_preview = Some(preview);
         record.truncated = truncated;
         record.blob = blob;
+        record.detail = None;
         record.loop_ = loop_summary;
         self.copy_event_tally(id);
         self.persist_step(id, StepState::Succeeded, None, now_ms, env);
@@ -197,6 +200,7 @@ impl ActiveRun {
         let record = &mut self.record.steps[record_index];
         record.state = StepState::Skipped;
         record.skip_reason = Some(reason);
+        record.detail = None;
         record.attempts = attempts;
         record.started_at = started_at;
         record.finished_at = Some(iso8601(now_ms));

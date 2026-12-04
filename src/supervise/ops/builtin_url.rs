@@ -1,18 +1,14 @@
-//! The builtin url capability (#520).
+//! builtin url 能力（#520）。
 //!
-//! There is no host allowlist: every HTTPS target is reachable (loopback is
-//! also accepted over plain HTTP/WS, because those bytes stay on the host and
-//! svcd's own plugin UI is plain HTTP), redirects are followed one hop at a
-//! time with the scheme re-checked, and the response body is capped. No
-//! credentials are sent and no proxy is used.
+//! 没有 host 白名单：`http` 与 `https` 目标都可达（#546 起 `url.get` 也接受明文
+//! http；流式能力仍只收 https/wss，loopback 例外），重定向逐跳跟随并重新校验
+//! scheme，响应体有上限。不发送凭据，也不走代理。
 //!
-//! The streaming capabilities url.sse and url.ws live in builtin_stream
-//! (#521); they reuse the same target policy and add their own connection
-//! lifecycle.
+//! 流式能力 url.sse 与 url.ws 在 builtin_stream（#521），复用同一套目标策略，
+//! 另有各自的连接生命周期。
 //!
-//! TLS is rustls with the webpki-roots bundle (static Mozilla roots): the
-//! daemon does not read the OS trust store, so private CAs and system-local
-//! distrust are out of scope for v1.
+//! TLS 走 rustls + webpki-roots 内置根（静态 Mozilla 根）：daemon 不读系统信任库，
+//! 私有 CA 与系统本地的不信任不在 v1 范围内。
 
 use std::io::Read;
 use std::time::{Duration, Instant};
@@ -36,21 +32,14 @@ pub(crate) fn dispatch(
 ) -> Result<Value, Failure> {
     match capability {
         "sse" => {
-            return super::builtin_stream::sse::dispatch(
-                arguments, timeout, cancel, limits, events,
-            )
+            return super::builtin_stream::sse::dispatch(arguments, timeout, cancel, limits, events)
         }
         "ws" => {
-            return super::builtin_stream::ws::dispatch(
-                arguments, timeout, cancel, limits, events,
-            )
+            return super::builtin_stream::ws::dispatch(arguments, timeout, cancel, limits, events)
         }
         _ => {}
     }
-    let mut url = super::builtin_stream::http::target(
-        arguments,
-        super::builtin_stream::http::Scheme::Https,
-    )?;
+    let mut url = super::builtin_stream::http::http_target(arguments)?;
     let (mut method, mut body) = match capability {
         "get" => ("GET", None),
         "head" => ("HEAD", None),
@@ -95,10 +84,7 @@ pub(crate) fn dispatch(
                 "url request was cancelled",
             ));
         }
-        super::builtin_stream::http::check_url(
-            &url,
-            super::builtin_stream::http::Scheme::Https,
-        )?;
+        super::builtin_stream::http::check_http_url(&url)?;
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             return Err(Failure::new(
@@ -302,7 +288,7 @@ ok",
     }
 
     #[test]
-    fn https_is_checked_without_network() {
+    fn stream_https_is_checked_without_network() {
         let url = Url::parse("https://api.example.com/x").expect("url");
         assert!(http::check_url(&url, http::Scheme::Https).is_ok());
         let plain = Url::parse("http://api.example.com").expect("url");
@@ -326,17 +312,17 @@ ok",
     }
 
     #[test]
-    fn http_outside_test_loopback_is_refused() {
-        let error = dispatch(
-            "get",
-            &json!({"url": "http://example.com"}),
-            Duration::from_secs(1),
-            &CancelToken::default(),
-            &Limits::default(),
-            None,
-        )
-        .expect_err("scheme");
-        assert!(error.detail.contains("https"), "{}", error.detail);
+    fn http_outside_test_loopback_is_accepted_by_policy() {
+        // #546：非流式的 url.get 接受明文 http；流式能力仍然只收 https/wss。
+        let target =
+            http::http_target(&json!({"url": "http://api.example.com"})).expect("plain http");
+        assert_eq!(target.scheme(), "http");
+        assert!(
+            http::http_target(&json!({"url": "ftp://api.example.com"})).is_err(),
+            "only http and https are accepted"
+        );
+        assert!(http::http_target(&json!({"url": "http://user:pass@api.example.com"})).is_err());
+        assert!(http::http_target(&json!({"url": "http://"})).is_err());
     }
 
     #[test]

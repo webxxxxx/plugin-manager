@@ -197,6 +197,10 @@ pub struct StepRecord {
     pub duration_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub class: Option<String>,
+    /// 失败的可读原因，供控制台排查。
+    /// 旧记录没有该字段时为 `None`；未失败的步骤也不写，重试成功的步骤不会残留上一次的 detail。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skip_reason: Option<SkipReason>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
