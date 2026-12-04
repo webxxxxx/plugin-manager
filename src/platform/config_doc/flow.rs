@@ -185,7 +185,7 @@ pub(super) const FLOW_KEYS: &[ConfKey] = &[
         label: "每 target 并发名额",
         group: Group::Flow,
         kind: Kind::Text,
-        default: "空（不限）；例：svc:4,other:8",
+        default: "未设置（不限）；例：svc:4,other:8",
         doc: "按 target 服务计的进程级在途调用上限，逗号分隔的 <service>:<count> 列表；超限的 step 留在 Pending，不占并行槽、不失败；重启生效。",
         recommend: "默认不限；只对少数昂贵或限流的上游设名额，条数与数值都别太大。",
         editable_in_console: true,

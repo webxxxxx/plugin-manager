@@ -166,6 +166,9 @@ fn default_parallel() -> u32 {
 pub struct LoopFailure {
     pub index: u32,
     pub class: String,
+    /// 失败的可读原因；旧记录没有该字段时为空（#587）。
+    #[serde(default)]
+    pub detail: String,
 }
 
 /// One event recorded while a step's call was in flight (#523).

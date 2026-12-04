@@ -60,6 +60,10 @@ fn target_concurrency_parses_a_service_list() {
     assert_eq!(flow.target_concurrency.get("svc"), Some(&4));
     assert_eq!(flow.target_concurrency.get("other"), Some(&8));
 
+    // 未设置 = 不限；显式空值是配置错误（与其余键同口径）。
+    assert!(Settings::default().flow().target_concurrency.is_empty());
+    assert!(parse("flow_target_concurrency =\n", Path::new(".")).is_err());
+
     // Unknown services are allowed: a config can land before the install.
     let settings = parse(
         "flow_target_concurrency = not-installed:2\n",
@@ -76,7 +80,6 @@ fn target_concurrency_parses_a_service_list() {
         "flow_target_concurrency = svc",
         "flow_target_concurrency = svc:4,svc:8",
         "flow_target_concurrency = a.b:4",
-        "flow_target_concurrency = ,",
     ] {
         assert!(
             parse(line, Path::new(".")).is_err(),

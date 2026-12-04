@@ -499,9 +499,8 @@ impl ActiveRun {
         })
     }
 
-    /// Returns whether this pass made progress; a step blocked by a target
-    /// slot stays Pending and reports `false` so `advance` stops spinning
-    /// (#585).
+    /// 返回这一趟是否有进展；被 target 名额挡住的步骤留在 Pending 并返回
+    /// `false`，让 `advance` 停止空转（#585）。
     fn schedule(
         &mut self,
         id: &str,
@@ -870,8 +869,8 @@ fn save(record: &RunRecord, env: &mut RunEnv) {
 
 /// Backoff for a retryable failure, clamped to the five-second cap. One
 /// mapping for step retries and completion notifications (#486 §3).
-/// The class's suggested backoff, uncapped: the step's hard cap
-/// (`flow_retry_backoff_max_ms`) is applied by [`retry_backoff`] (#584).
+/// 类别建议的退避值，不在这里夹帽：步骤的硬帽（`flow_retry_backoff_max_ms`）
+/// 由 [`retry_backoff`] 统一施加（#584）。
 pub(super) fn class_backoff(failure: &Failure) -> u64 {
     match failure.retry {
         Retry::After(delay) => delay.as_millis() as u64,
@@ -879,7 +878,7 @@ pub(super) fn class_backoff(failure: &Failure) -> u64 {
     }
 }
 
-/// The notification retry keeps its own 5s ceiling.
+/// 通知重试沿用自己的 5s 上限；步骤重试走 [`retry_backoff`]（#584）。
 pub(super) fn backoff_ms(failure: &Failure) -> u64 {
     class_backoff(failure).min(MAX_BACKOFF_MS)
 }

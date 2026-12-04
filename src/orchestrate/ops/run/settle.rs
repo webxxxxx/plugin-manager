@@ -40,6 +40,7 @@ impl ActiveRun {
                         state.failures.push(LoopFailure {
                             index: index as u32,
                             class: failure.class.as_str().to_string(),
+                            detail: failure.detail.clone(),
                         });
                     }
                 }

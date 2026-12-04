@@ -23,6 +23,9 @@ impl ActiveRun {
         env: &mut RunEnv,
         calls: &mut dyn StepCalls,
     ) -> bool {
+        if self.finished {
+            return false;
+        }
         // 每 target 名额（#585）：满了就不派发，step 留在 Pending。
         if target_blocked(env, &step.target.service) {
             return false;
@@ -230,8 +233,7 @@ impl ActiveRun {
     }
 }
 
-/// Whether the process-wide in-flight count for `service` reached its limit
-/// (#585). Missing entries are unlimited.
+/// 该服务进程级的在途计数是否已达上限（#585）；没有条目的服务不限。
 pub(super) fn target_blocked(env: &RunEnv, service: &str) -> bool {
     env.target_limits
         .get(service)
@@ -244,8 +246,7 @@ fn acquire_target(env: &mut RunEnv, service: &str) {
     }
 }
 
-/// Release one slot; a count that reaches zero leaves the table so an idle
-/// engine reports an empty table.
+/// 释放一个名额；计数归零时把条目移出表，空闲的引擎报告空表。
 pub(super) fn release_target(env: &mut RunEnv, service: &str) {
     let Some(count) = env.target_in_flight.get_mut(service) else {
         return;

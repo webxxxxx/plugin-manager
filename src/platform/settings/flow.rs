@@ -191,11 +191,9 @@ fn parse_target_concurrency(value: &str, index: usize) -> Result<BTreeMap<String
         .map(str::trim)
         .filter(|entry| !entry.is_empty())
         .collect();
+    // 空值 = 不限（与 file_roots 等列表键同口径）。
     if entries.is_empty() {
-        return Err(format!(
-            "line {}: flow_target_concurrency needs at least one <service>:<count> entry",
-            index + 1
-        ));
+        return Ok(map);
     }
     if entries.len() > 64 {
         return Err(format!(

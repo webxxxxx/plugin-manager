@@ -1280,6 +1280,109 @@ fn pause_time_does_not_count_against_the_wall_clock() {
 }
 
 #[test]
+fn a_tolerated_loop_failure_marks_a_capability_flow_partial() {
+    let mut harness = Harness::new(settings());
+    harness.fake = Fake::default().with_target("a.get", Effect::Read, true);
+    let flow = json!({
+        "const": {"items": [1, 2]},
+        "steps": [
+            {"id": "each", "target": "a.get",
+             "loop": {"over": {"$from": "/const/items"}, "max": 2, "parallel": 2,
+                      "max_failures": 1}},
+            {"id": "done", "target": "a.get", "needs": ["each"], "output": {"ok": true}}
+        ],
+        "capability": {"name": "run", "desc": "d", "output": "done",
+                       "effect": "read", "idempotent": true}
+    });
+    harness.submit("f", flow, json!({}), Value::Null);
+    harness.tick();
+    assert_eq!(harness.fake.calls.len(), 2, "both items in flight");
+    harness.fake.fail_at(
+        0,
+        Failure::new(
+            crate::kernel::failure::Class::ImplementationError,
+            crate::kernel::failure::Retry::Never,
+            "bad item",
+        ),
+    );
+    harness.tick();
+    harness.fake.complete_at(0, json!("ok"));
+    harness.tick();
+    harness.fake.complete_at(0, json!("ok"));
+    harness.tick();
+    let record = harness.engine.list().into_iter().next().expect("record");
+    assert_eq!(record.state, RunState::Succeeded);
+    assert!(
+        record.partial,
+        "a tolerated loop failure is visible on a capability flow too"
+    );
+}
+
+#[test]
+fn a_continue_step_failure_reaches_a_best_effort_join_as_failed() {
+    let mut harness = Harness::new(settings());
+    harness.fake = Fake::default().with_target("a.get", Effect::Read, true);
+    let flow = json!({"steps": [
+        {"id": "bad", "target": "a.get", "on_error": "continue"},
+        {"id": "after", "target": "a.get", "needs": ["bad"],
+         "join": {"mode": "best_effort"},
+         "input": {"seen": {"$default": [{"$from": "/steps/bad/output"}, "missing"]}}}
+    ]});
+    harness.submit("f", flow, json!({}), Value::Null);
+    harness.tick();
+    harness.fake.fail(Failure::new(
+        crate::kernel::failure::Class::ImplementationError,
+        crate::kernel::failure::Retry::Never,
+        "nope",
+    ));
+    harness.tick();
+    assert_eq!(harness.fake.calls.len(), 1, "best_effort still runs");
+    assert_eq!(harness.fake.calls[0].arguments, json!({"seen": "missing"}));
+    harness.fake.complete(json!("ok"));
+    harness.tick();
+    let record = harness.engine.list().into_iter().next().expect("record");
+    assert_eq!(record.state, RunState::Succeeded);
+    assert!(record.partial);
+    assert_eq!(record.steps[0].state, StepState::Failed);
+    assert_eq!(record.steps[1].state, StepState::Succeeded);
+}
+
+#[test]
+fn a_failed_loop_item_still_consumes_the_step_budget() {
+    let mut settings = settings();
+    settings.flow_max_steps_per_run = Some(2);
+    let mut harness = Harness::new(settings);
+    harness.fake = Fake::default().with_target("a.get", Effect::Read, true);
+    let flow = json!({
+        "const": {"items": [1, 2, 3]},
+        "steps": [{
+            "id": "each", "target": "a.get",
+            "loop": {"over": {"$from": "/const/items"}, "max": 3, "max_failures": 3}
+        }]
+    });
+    harness.submit("f", flow, json!({}), Value::Null);
+    harness.tick();
+    harness.fake.fail(Failure::new(
+        crate::kernel::failure::Class::ImplementationError,
+        crate::kernel::failure::Retry::Never,
+        "bad item",
+    ));
+    harness.tick();
+    harness.fake.complete(json!("ok"));
+    harness.tick();
+    harness.tick();
+    match harness.reply() {
+        Err(failure) => assert!(
+            failure.detail.contains("flow_max_steps_per_run"),
+            "the failed item consumed one step call: {}",
+            failure.detail
+        ),
+        other => panic!("unexpected reply: {other:?}"),
+    }
+}
+
+
+#[test]
 fn an_unsafe_retryable_failure_is_not_retried() {
     let mut harness = Harness::new(settings());
     harness.fake = Fake::default().with_target("a.get", Effect::Write, false);
