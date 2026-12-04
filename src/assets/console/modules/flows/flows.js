@@ -26,6 +26,7 @@ const RUN_STATE_TEXT = {
 const STEP_STATE_TEXT = {
   succeeded: '成功', failed: '失败', running: '运行中', pending: '等待', skipped: '跳过', cancelled: '已取消'
 };
+const STEP_RETRY_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>';
 
 function flowEl(tag, className, text) {
   const el = document.createElement(tag);
@@ -934,7 +935,7 @@ function renderRunDetail(run) {
   }
   body.appendChild(runMeta(run));
   if (run.error) body.appendChild(flowEl('div', 'preview bad', run.error.class + '：' + run.error.detail));
-  if ((run.steps || []).length) body.appendChild(runTimeline(run.steps));
+  if ((run.steps || []).length) body.appendChild(runTimeline(run));
   if (run.notification) body.appendChild(notificationRow(run.notification));
 }
 
@@ -975,6 +976,8 @@ function runMeta(run) {
     grid.appendChild(cell);
   }
   fact('触发器', triggerLabel(run.trigger));
+  if (run.resumed_from) fact('重试自', run.resumed_from);
+  fact('checkpoint', !run.checkpoint ? '无' : run.checkpoint.mode === 'each' ? '按步' : '仅失败步');
   fact('排队', flowTime(run.queued_at));
   fact('开始', flowTime(run.started_at));
   fact('结束', flowTime(run.finished_at));
@@ -982,19 +985,40 @@ function runMeta(run) {
   return grid;
 }
 
-function runTimeline(steps) {
+function runTimeline(run) {
   const list = flowEl('div', 'timeline');
-  steps.forEach(function (step) { list.appendChild(stepRow(step)); });
+  (run.steps || []).forEach(function (step) { list.appendChild(stepRow(run, step)); });
   return list;
 }
 
-function stepRow(step) {
+/// A step can be retried only from a per-step checkpoint: the daemon's
+/// `flow.resume` refuses a chosen step unless the run was checkpointed with
+/// `mode: "each"` (flow.checkpoint / the global default). The run-detail
+/// projection exposes that marker, so the icon never promises a retry the
+/// daemon would reject.
+function canRetryStep(run, step) {
+  if (!run || !run.checkpoint || run.checkpoint.mode !== 'each') return false;
+  if (run.state === 'queued' || run.state === 'running') return false;
+  if (step.state !== 'failed') return false;
+  return (run.checkpoint.steps || []).indexOf(step.id) >= 0;
+}
+
+function stepRow(run, step) {
   const row = flowEl('div', 'step ' + (STEP_DOT[step.state] || 'off'));
   row.appendChild(flowEl('span', 'dot'));
   const main = flowEl('div', 'step-main');
   const line = flowEl('div', 'step-line');
   line.appendChild(flowEl('strong', '', step.id));
   line.appendChild(flowTag(STEP_STATE_TEXT[step.state] || step.state, STEP_TAG[step.state] || 'off'));
+  if (canRetryStep(run, step)) {
+    const retry = flowEl('button', 'step-retry');
+    retry.type = 'button';
+    retry.title = '从 checkpoint 重试这一步';
+    retry.setAttribute('aria-label', '重试步骤 ' + step.id);
+    retry.innerHTML = STEP_RETRY_ICON;
+    retry.onclick = function () { retryStep(run, step); };
+    line.appendChild(retry);
+  }
   line.appendChild(flowEl('span', 'step-time', step.duration_ms === undefined || step.duration_ms === null ? '--' : step.duration_ms + 'ms'));
   main.appendChild(line);
   // target 放在 meta 行：放在名字旁边时，在运行详情里会被截成
@@ -1004,6 +1028,7 @@ function stepRow(step) {
   if (step.output_bytes !== undefined) meta.push('输出 ' + step.output_bytes + ' B');
   if (step.class) meta.push('类别 ' + step.class);
   if (step.skip_reason) meta.push('跳过：' + step.skip_reason);
+  if (step.resumed) meta.push('沿用 checkpoint');
   main.appendChild(flowEl('div', 'step-meta', meta.join(' · ')));
   if (step.output_preview) {
     main.appendChild(flowEl('div', 'preview' + (step.state === 'failed' ? ' bad' : ''), step.output_preview));
@@ -1084,6 +1109,47 @@ function cancelRun(id) {
     toast('取消失败：' + error.message, 'err');
     refreshFlows();
   });
+}
+
+function retryStep(run, step) {
+  if (BUSY) return;
+  confirmAction({
+    title: '重试步骤',
+    message: '从 checkpoint 重试步骤 ' + step.id + '？已完成的步骤沿用记录，该步骤及其后续步骤重新执行。',
+    confirmLabel: '重试',
+    danger: false
+  }).then(function (ok) {
+    if (ok) resumeRun(run, step, false);
+  });
+}
+
+function resumeRun(run, step, force) {
+  lock(true);
+  return flowPost('/api/v1/runs/' + encodeURIComponent(run.id) + '/resume', { from: step.id, force: force })
+    .then(function (reply) {
+      if (!reply || !reply.run_id) throw new Error('daemon 没有返回新的 run id');
+      toast('已从步骤 ' + step.id + ' 重试，新 run ' + reply.run_id, 'ok');
+      return refreshFlows().then(function () { openRunDetail(run.flow, reply.run_id); });
+    })
+    .catch(function (error) {
+      if (String(error.message) === '需要登录') return;
+      // The daemon refuses a non-idempotent write without `force`; that is a
+      // real repeat risk, so the second confirmation says so instead of
+      // silently forcing it.
+      if (!force && error.status === 409 && /non-idempotent write/i.test(error.message)) {
+        return confirmAction({
+          title: '重试写操作',
+          message: '步骤 ' + step.id + ' 是非幂等写；重试可能重复执行。确认仍然重试？',
+          confirmLabel: '仍然重试'
+        }).then(function (ok) {
+          if (ok) return resumeRun(run, step, true);
+        });
+      }
+      toast('重试失败：' + error.message, 'err');
+    })
+    .finally(function () {
+      lock(false);
+    });
 }
 
 function triggerControl(field, required, name) {

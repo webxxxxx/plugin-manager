@@ -46,6 +46,10 @@ button.trig:hover { border-color:#bfd0f4; background:#f7faff; color:var(--brand)
 .step.warn .dot { background:#d79b1c; }
 .step-line { display:flex; align-items:baseline; gap:6px; flex-wrap:nowrap; }
 .step-line strong { flex:none; font-size:13px; }
+.step-retry { flex:none; width:24px; height:24px; padding:0; border:1px solid transparent; border-radius:7px; background:transparent; color:var(--muted); align-self:center; }
+.step-retry:hover:not(:disabled) { background:#eef4ff; border-color:#dbe7ff; color:var(--brand); }
+.step-retry svg { display:block; width:14px; height:14px; }
+.step-retry:focus-visible { outline:2px solid rgba(47,111,237,.45); outline-offset:2px; }
 .step-time { margin-left:auto; color:var(--faint); font-size:11.5px; font-variant-numeric:tabular-nums; }
 .step-meta { color:var(--muted); font-size:11.5px; margin-top:2px; overflow-wrap:anywhere; }
 .preview { margin-top:6px; padding:6px 9px; border:1px solid var(--line-soft); border-radius:8px; background:#fafbfe; font-family:var(--mono); font-size:11.5px; color:#41506a; white-space:pre-wrap; overflow-wrap:anywhere; }

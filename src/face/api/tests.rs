@@ -911,12 +911,17 @@ fn orchestration_routes_are_registered_with_the_console_contract() {
         ("GET", "/api/v1/runs"),
         ("GET", "/api/v1/runs/r-1"),
         ("DELETE", "/api/v1/runs/r-1"),
+        ("POST", "/api/v1/runs/r-1/resume"),
     ] {
         let route = face
             .route(method, path)
             .unwrap_or_else(|| panic!("{method} {path} is not routed"));
         assert_eq!(route.dispatch, Dispatch::Blocking, "{method} {path}");
-        assert_eq!(route.body, BodyPolicy::Empty, "{method} {path}");
+        if method == "POST" && path == "/api/v1/runs/r-1/resume" {
+            assert!(matches!(route.body, BodyPolicy::Buffered { .. }));
+        } else {
+            assert_eq!(route.body, BodyPolicy::Empty, "{method} {path}");
+        }
     }
     let cancel = face
         .route("POST", "/api/v1/runs/r-1/cancel")
@@ -945,6 +950,7 @@ fn orchestration_routes_answer_404_without_the_feature() {
         ("GET", "/api/v1/runs/r-1"),
         ("DELETE", "/api/v1/runs/r-1"),
         ("POST", "/api/v1/runs/r-1/cancel"),
+        ("POST", "/api/v1/runs/r-1/resume"),
         ("POST", "/api/v1/flows/demo/trigger"),
     ] {
         let route = face

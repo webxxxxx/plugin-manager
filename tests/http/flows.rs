@@ -303,12 +303,144 @@ fn a_failed_step_reports_its_detail_in_the_run_record() {
     let detail = request(&address, "GET", &detail_url, "", b"").body;
     assert_eq!(detail["state"], "failed", "{detail}");
     assert_eq!(detail["steps"][0]["state"], "failed", "{detail}");
+    assert_eq!(
+        detail["checkpoint"]["mode"], "failure",
+        "a flow without per-step checkpoint keeps only the failure checkpoint: {detail}"
+    );
+    let refused = request(
+        &address,
+        "POST",
+        &format!("/api/v1/runs/{run}/resume"),
+        "application/json",
+        br#"{"from":"boom"}"#,
+    );
+    assert_eq!(refused.status, 409, "{}", refused.body);
+    assert!(
+        refused.body["error"]["message"]
+            .as_str()
+            .is_some_and(|text| text.contains("checkpoint")),
+        "choosing a step requires per-step checkpoint: {}",
+        refused.body
+    );
     assert_eq!(detail["steps"][0]["class"], "implementation_error");
     assert!(
         detail["steps"][0]["detail"]
             .as_str()
             .is_some_and(|text| text.contains("file not found under any root: missing.txt")),
         "the run record must carry the failure detail: {detail}"
+    );
+}
+
+/// #518 的 checkpoint 在控制台里的重试入口：失败的 run 从失败步骤 resume，
+/// 已完成的祖先沿用 checkpoint，失败步及其后续步骤重新执行。
+#[test]
+fn a_checkpointed_failed_run_can_resume_from_the_failed_step() {
+    let mut sandbox = Sandbox::new();
+    let path = sandbox.config.join("services.d").join("resume.json");
+    let flow = json!({
+        "schema": 1,
+        "id": "resume",
+        "version": "1.0.0",
+        "desc": "checkpoint 重试",
+        "flow": {
+            "checkpoint": true,
+            "steps": [
+                {"id": "first", "target": "svc.version"},
+                {
+                    "id": "second",
+                    "target": "file.read",
+                    "needs": ["first"],
+                    "input": {"path": "missing.txt"}
+                }
+            ]
+        }
+    });
+    fs::write(path, serde_json::to_vec(&flow).expect("definition")).expect("write flow definition");
+    sandbox.start_daemon();
+    let address = sandbox.wait_for_http();
+    wait_for_state(&sandbox, &address, "resume", "running");
+
+    let queued = request(
+        &address,
+        "POST",
+        "/api/v1/flows/resume/trigger",
+        "application/json",
+        br#"{}"#,
+    );
+    assert_eq!(queued.status, 200, "{}", queued.body);
+    let run = queued.body["run_id"].as_str().expect("run id").to_string();
+    let detail_url = format!("/api/v1/runs/{run}");
+    wait_until_within(
+        &sandbox,
+        &format!("run {run} never failed"),
+        Duration::from_secs(20),
+        || {
+            let response = request(&address, "GET", &detail_url, "", b"");
+            response.body["state"] == "failed"
+        },
+        || {
+            format!(
+                "last run: {}",
+                request(&address, "GET", &detail_url, "", b"").body
+            )
+        },
+    );
+    let detail = request(&address, "GET", &detail_url, "", b"").body;
+    assert_eq!(detail["checkpoint"]["mode"], "each", "{detail}");
+    let steps = detail["checkpoint"]["steps"]
+        .as_array()
+        .expect("checkpoint steps");
+    assert!(steps.iter().any(|step| step == "first"), "{detail}");
+    assert!(steps.iter().any(|step| step == "second"), "{detail}");
+
+    let resumed = request(
+        &address,
+        "POST",
+        &format!("/api/v1/runs/{run}/resume"),
+        "application/json",
+        br#"{"from":"second"}"#,
+    );
+    assert_eq!(resumed.status, 200, "{}", resumed.body);
+    let resumed_id = resumed.body["run_id"]
+        .as_str()
+        .expect("resumed run id")
+        .to_string();
+    assert_ne!(resumed_id, run);
+    assert_eq!(resumed.body["resumed_from"], run.as_str());
+
+    let resumed_url = format!("/api/v1/runs/{resumed_id}");
+    wait_until_within(
+        &sandbox,
+        &format!("resumed run {resumed_id} never finished"),
+        Duration::from_secs(20),
+        || {
+            let response = request(&address, "GET", &resumed_url, "", b"");
+            !matches!(response.body["state"].as_str(), Some("queued" | "running"))
+        },
+        || {
+            format!(
+                "last resumed run: {}",
+                request(&address, "GET", &resumed_url, "", b"").body
+            )
+        },
+    );
+    let resumed_detail = request(&address, "GET", &resumed_url, "", b"").body;
+    assert_eq!(resumed_detail["resumed_from"], run.as_str());
+    assert_eq!(
+        resumed_detail["steps"][0]["id"], "first",
+        "{resumed_detail}"
+    );
+    assert_eq!(
+        resumed_detail["steps"][0]["resumed"], true,
+        "the completed ancestor is inherited: {resumed_detail}"
+    );
+    assert_eq!(
+        resumed_detail["steps"][1]["id"], "second",
+        "{resumed_detail}"
+    );
+    assert_eq!(
+        resumed_detail["steps"][1]["state"], "failed",
+        "the resumed step runs again: {resumed_detail}"
     );
 }
 
