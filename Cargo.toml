@@ -19,11 +19,11 @@ http = []
 # Flow orchestration (#497): parse and validate `flow` services, and (from #498
 # on) schedule them. It deliberately does not depend on `http`: an embedded
 # supervisor can serve flows through the control channel without the web face,
-# and the lean build leaves the whole domain out. url is the first
-# third-party dependency of this feature: ureq 2 with rustls + webpki-roots.
-# The feature is called `flow`; the domain module keeps its architecture name,
-# `orchestrate/` (#527).
-flow = ["dep:ureq", "dep:url"]
+# and the lean build leaves the whole domain out. The feature is called
+# `flow`; the domain module keeps its architecture name, `orchestrate/`
+# (#527). Its third-party dependencies are ureq 2 for plain HTTPS, rustls +
+# webpki-roots for the streaming client, and sha1 for the WebSocket handshake.
+flow = ["dep:ureq", "dep:url", "dep:rustls", "dep:webpki-roots", "dep:sha1"]
 # `svc ui`: the desktop WebView shell, tray icon and desktop shortcuts. It is
 # deliberately not in `default`: only desktop packages opt in, so an embedded
 # build never resolves wry/tao/tray-icon. `gui` implies `http` because the
@@ -33,6 +33,13 @@ gui = ["http", "dep:wry", "dep:tao", "dep:tray-icon", "dep:dirs", "dep:mslnk", "
 [dependencies]
 ureq = { version = "2", optional = true }
 url = { version = "2", optional = true }
+# Streaming url capabilities (#521): the SSE/WebSocket client needs its own
+# TLS connection. Same rustls/ring and webpki-roots build as ureq, so the
+# direct dependency does not add a second TLS stack.
+rustls = { version = "0.23", optional = true, default-features = false, features = ["ring", "std", "tls12", "logging"] }
+webpki-roots = { version = "0.26", optional = true }
+# WebSocket handshake (RFC 6455 Sec-WebSocket-Accept).
+sha1 = { version = "0.10", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 ed25519-dalek = "2"
@@ -61,6 +68,9 @@ flate2 = { version = "1", default-features = false, features = ["rust_backend"] 
 
 [dev-dependencies]
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+# A throwaway self-signed certificate for the loopback WSS/HTTPS tests; test
+# only, so it never enters the release binary.
+rcgen = { version = "0.13", default-features = false, features = ["ring", "pem"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

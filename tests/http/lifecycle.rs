@@ -347,6 +347,8 @@ fn phase_end_to_end_install_start_mcp_config_logs_and_uninstall() {
             "url.head",
             "url.post",
             "url.put",
+            "url.sse",
+            "url.ws",
         ]
     );
     let stdio_listed = sandbox.mcp_stdio(json!({
@@ -369,6 +371,8 @@ fn phase_end_to_end_install_start_mcp_config_logs_and_uninstall() {
             "url.head",
             "url.post",
             "url.put",
+            "url.sse",
+            "url.ws",
         ]
     );
 
@@ -398,6 +402,8 @@ fn phase_end_to_end_install_start_mcp_config_logs_and_uninstall() {
             "url.head",
             "url.post",
             "url.put",
+            "url.sse",
+            "url.ws",
         ]
     );
     let stdio_listed = sandbox.mcp_stdio(json!({
@@ -419,6 +425,8 @@ fn phase_end_to_end_install_start_mcp_config_logs_and_uninstall() {
             "url.head",
             "url.post",
             "url.put",
+            "url.sse",
+            "url.ws",
         ]
     );
 }

@@ -6,6 +6,8 @@ pub mod builtin_file;
 #[cfg(feature = "flow")]
 pub mod builtin_script;
 #[cfg(feature = "flow")]
+pub mod builtin_stream;
+#[cfg(feature = "flow")]
 pub mod builtin_url;
 pub mod factory;
 #[cfg(feature = "flow")]

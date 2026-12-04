@@ -637,6 +637,8 @@ mod tests {
                 "url.head".to_string(),
                 "url.post".to_string(),
                 "url.put".to_string(),
+                "url.sse".to_string(),
+                "url.ws".to_string(),
             ]
         );
     }

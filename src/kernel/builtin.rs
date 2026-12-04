@@ -112,6 +112,47 @@ impl Service {
                 effect: Effect::Write,
                 idempotent: false,
             },
+            KernelCapability {
+                name: CapabilityName::new("sse"),
+                stream: true,
+                desc: "HTTPS Server-Sent Events subscription".into(),
+                input_schema: Some(json!({
+                    "type": "object",
+                    "properties": {
+                        "url": {"type": "string"},
+                        "timeout_ms": {"type": "integer"},
+                        "max_events": {"type": "integer"},
+                        "max_bytes": {"type": "integer"},
+                        "last_event_id": {"type": "string"},
+                        "reconnect": {"type": "integer"},
+                        "retry_ms": {"type": "integer"}
+                    },
+                    "required": ["url"]
+                })),
+                output_schema: None,
+                effect: Effect::Read,
+                idempotent: true,
+            },
+            KernelCapability {
+                name: CapabilityName::new("ws"),
+                stream: true,
+                desc: "WebSocket session (send text, stream inbound text)".into(),
+                input_schema: Some(json!({
+                    "type": "object",
+                    "properties": {
+                        "url": {"type": "string"},
+                        "send": {"type": "array", "items": {"type": "string"}},
+                        "timeout_ms": {"type": "integer"},
+                        "max_messages": {"type": "integer"},
+                        "max_bytes": {"type": "integer"},
+                        "idle_timeout_ms": {"type": "integer"}
+                    },
+                    "required": ["url"]
+                })),
+                output_schema: None,
+                effect: Effect::Write,
+                idempotent: false,
+            },
         ];
         builtin_service(
             "url",

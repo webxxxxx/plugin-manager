@@ -172,6 +172,7 @@ impl BuiltinWire {
                 timeout,
                 cancel,
                 &self.contract.limits,
+                events,
             );
         }
         #[cfg(feature = "flow")]
@@ -242,6 +243,58 @@ impl Wire for BuiltinWire {
                 crate::kernel::failure::Retry::After(std::time::Duration::from_secs(1)),
                 "builtin service is stopped",
             )));
+            return Ok(());
+        }
+        // A stream lives far longer than one engine tick. Keep the daemon loop
+        // free (supervision, management drain and flow.cancel all run there) by
+        // letting the stream worker own the blocking read loop; the completion
+        // callback is the seam that already allows an asynchronous carrier.
+        #[cfg(feature = "flow")]
+        if self.contract.id.as_str() == "url"
+            && matches!(invocation.capability.as_str(), "sse" | "ws")
+        {
+            let hosts = self.url_hosts.clone();
+            let limits = self.contract.limits;
+            let capability = invocation.capability.as_str().to_string();
+            let running = self.running.clone();
+            let done = std::sync::Arc::new(std::sync::Mutex::new(Some(done)));
+            let worker_done = done.clone();
+            let spawned = std::thread::Builder::new()
+                .name(format!("url-stream-{capability}"))
+                .spawn(move || {
+                    let done = worker_done
+                        .lock()
+                        .expect("stream done slot")
+                        .take()
+                        .expect("stream done once");
+                    let value = if !running.load(Ordering::SeqCst) {
+                        Err(Failure::new(
+                            crate::kernel::failure::Class::NotRunning,
+                            crate::kernel::failure::Retry::After(std::time::Duration::from_secs(1)),
+                            "builtin service is stopped",
+                        ))
+                    } else {
+                        builtin_url::dispatch(
+                            &hosts,
+                            &capability,
+                            &invocation.arguments,
+                            invocation.timeout,
+                            &invocation.cancel,
+                            &limits,
+                            events.as_ref(),
+                        )
+                    };
+                    done(value.map(Reply::Value));
+                });
+            if let Err(error) = spawned {
+                if let Some(done) = done.lock().expect("stream done slot").take() {
+                    done(Err(Failure::new(
+                        crate::kernel::failure::Class::ImplementationError,
+                        crate::kernel::failure::Retry::Never,
+                        format!("cannot start the stream worker: {error}"),
+                    )));
+                }
+            }
             return Ok(());
         }
         let value = self.value(
@@ -383,6 +436,30 @@ mod tests {
             Ok(Reply::Value(value)) => assert_eq!(value["emitted"], 3),
             other => panic!("unexpected outcome: {other:?}"),
         }
+    }
+
+    #[test]
+    fn the_url_service_declares_its_stream_capabilities() {
+        let service = Service::builtin_url(&crate::platform::limits::test_default());
+        let sse = service
+            .contract
+            .capability(&CapabilityName::new("sse"))
+            .expect("sse");
+        assert!(sse.stream);
+        assert_eq!(sse.effect, Effect::Read);
+        assert!(sse.idempotent);
+        let ws = service
+            .contract
+            .capability(&CapabilityName::new("ws"))
+            .expect("ws");
+        assert!(ws.stream);
+        assert_eq!(ws.effect, Effect::Write);
+        assert!(!ws.idempotent);
+        let get = service
+            .contract
+            .capability(&CapabilityName::new("get"))
+            .expect("get");
+        assert!(!get.stream);
     }
 
     #[test]

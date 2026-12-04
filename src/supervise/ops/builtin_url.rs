@@ -5,6 +5,10 @@
 //! CA), redirects are followed one hop at a time with the same check, and the
 //! response body is capped. No credentials are sent and no proxy is used.
 //!
+//! The streaming capabilities url.sse and url.ws live in builtin_stream
+//! (#521); they reuse the same target policy and add their own connection
+//! lifecycle.
+//!
 //! TLS is rustls with the webpki-roots bundle (static Mozilla roots): the
 //! daemon does not read the OS trust store, so private CAs and system-local
 //! distrust are out of scope for v1.
@@ -15,7 +19,7 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 use url::Url;
 
-use crate::kernel::contract::{CancelToken, Limits};
+use crate::kernel::contract::{CancelToken, EventSink, Limits};
 use crate::kernel::failure::{Class, Failure, Retry};
 
 const MAX_BODY: usize = 1024 * 1024;
@@ -28,17 +32,31 @@ pub(crate) fn dispatch(
     timeout: Duration,
     cancel: &CancelToken,
     limits: &Limits,
+    events: Option<&EventSink>,
 ) -> Result<Value, Failure> {
     if allow.is_empty() {
         return Err(unavailable(
             "url capability is not configured: set flow_url_allow",
         ));
     }
-    let raw_url = arguments
-        .get("url")
-        .and_then(Value::as_str)
-        .ok_or_else(|| failure("url must be a string"))?;
-    let mut url = Url::parse(raw_url).map_err(|error| failure(format!("invalid url: {error}")))?;
+    match capability {
+        "sse" => {
+            return super::builtin_stream::sse::dispatch(
+                allow, arguments, timeout, cancel, limits, events,
+            )
+        }
+        "ws" => {
+            return super::builtin_stream::ws::dispatch(
+                allow, arguments, timeout, cancel, limits, events,
+            )
+        }
+        _ => {}
+    }
+    let mut url = super::builtin_stream::http::target(
+        allow,
+        arguments,
+        super::builtin_stream::http::Scheme::Https,
+    )?;
     let (mut method, mut body) = match capability {
         "get" => ("GET", None),
         "head" => ("HEAD", None),
@@ -83,7 +101,11 @@ pub(crate) fn dispatch(
                 "url request was cancelled",
             ));
         }
-        check(&url, allow)?;
+        super::builtin_stream::http::check_url(
+            &url,
+            allow,
+            super::builtin_stream::http::Scheme::Https,
+        )?;
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             return Err(Failure::new(
@@ -124,35 +146,6 @@ fn result(url: &Url, status: u16, bytes: &[u8], truncated: bool) -> Value {
         "bytes": bytes.len(),
         "truncated": truncated,
     })
-}
-
-fn check(url: &Url, allow: &[String]) -> Result<(), Failure> {
-    let https = url.scheme() == "https";
-    let loopback_http = cfg!(test) && url.scheme() == "http" && is_loopback(url);
-    if !https && !loopback_http {
-        return Err(failure("url must be https"));
-    }
-    if !url.username().is_empty() || url.password().is_some() {
-        return Err(failure("url must not carry credentials"));
-    }
-    let Some(host) = url.host_str() else {
-        return Err(failure("url has no host"));
-    };
-    let host_port = match url.port_or_known_default() {
-        Some(port) => format!("{host}:{port}"),
-        None => host.to_string(),
-    };
-    if allow
-        .iter()
-        .any(|entry| entry == host || entry == &host_port)
-    {
-        return Ok(());
-    }
-    Err(failure(format!("host {host} is not in flow_url_allow")))
-}
-
-fn is_loopback(url: &Url) -> bool {
-    matches!(url.host_str(), Some("127.0.0.1" | "::1" | "localhost"))
 }
 
 fn execute(
@@ -247,6 +240,7 @@ fn unavailable(detail: impl Into<String>) -> Failure {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::supervise::ops::builtin_stream::http;
     use std::io::{Read, Write};
     use std::net::TcpListener;
     use std::thread::JoinHandle;
@@ -325,10 +319,22 @@ ok",
     #[test]
     fn https_and_the_allowlist_are_checked_without_network() {
         let url = Url::parse("https://api.example.com/x").expect("url");
-        assert!(check(&url, &["api.example.com".to_string()]).is_ok());
-        assert!(check(&url, &["other.example.com".to_string()]).is_err());
-        let http = Url::parse("http://api.example.com").expect("url");
-        assert!(check(&http, &["api.example.com".to_string()]).is_err());
+        assert!(
+            http::check_url(&url, &["api.example.com".to_string()], http::Scheme::Https).is_ok()
+        );
+        assert!(http::check_url(
+            &url,
+            &["other.example.com".to_string()],
+            http::Scheme::Https
+        )
+        .is_err());
+        let plain = Url::parse("http://api.example.com").expect("url");
+        assert!(http::check_url(
+            &plain,
+            &["api.example.com".to_string()],
+            http::Scheme::Https
+        )
+        .is_err());
     }
 
     #[test]
@@ -342,6 +348,7 @@ ok",
             Duration::from_secs(1),
             &token,
             &Limits::default(),
+            None,
         )
         .expect_err("cancelled");
         assert_eq!(error.class, Class::Cancelled);
@@ -356,6 +363,7 @@ ok",
             Duration::from_secs(1),
             &CancelToken::default(),
             &Limits::default(),
+            None,
         )
         .expect_err("disabled");
         assert_eq!(error.class, Class::MissingDependency);
@@ -370,6 +378,7 @@ ok",
             Duration::from_secs(1),
             &CancelToken::default(),
             &Limits::default(),
+            None,
         )
         .expect_err("host");
         assert!(error.detail.contains("flow_url_allow"), "{}", error.detail);
@@ -384,6 +393,7 @@ ok",
             Duration::from_secs(1),
             &CancelToken::default(),
             &Limits::default(),
+            None,
         )
         .expect_err("scheme");
         assert!(error.detail.contains("https"), "{}", error.detail);
@@ -401,6 +411,7 @@ ok",
             Duration::from_secs(5),
             &CancelToken::default(),
             &Limits::default(),
+            None,
         )
         .expect("get");
         handle.join().expect("server");
@@ -421,6 +432,7 @@ ok",
             Duration::from_secs(5),
             &CancelToken::default(),
             &Limits::default(),
+            None,
         )
         .expect("redirect");
         handle.join().expect("server");
@@ -440,6 +452,7 @@ ok",
             Duration::from_secs(5),
             &CancelToken::default(),
             &Limits::default(),
+            None,
         )
         .expect_err("cross-host redirect");
         handle.join().expect("server");
@@ -456,6 +469,7 @@ ok",
             Duration::from_secs(1),
             &CancelToken::default(),
             &Limits::default(),
+            None,
         )
         .expect_err("userinfo");
         drop(handle);
@@ -481,6 +495,7 @@ ok",
             Duration::from_secs(5),
             &CancelToken::default(),
             &Limits::default(),
+            None,
         )
         .expect("caps");
         handle.join().expect("server");
@@ -500,6 +515,7 @@ ok",
             Duration::from_secs(5),
             &CancelToken::default(),
             &Limits::default(),
+            None,
         )
         .expect_err("timeout");
         drop(handle);
@@ -518,6 +534,7 @@ ok",
             Duration::from_secs(5),
             &CancelToken::default(),
             &Limits::default(),
+            None,
         )
         .expect("post");
         handle.join().expect("server");
