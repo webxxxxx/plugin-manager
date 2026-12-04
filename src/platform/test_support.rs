@@ -62,6 +62,11 @@ pub(crate) fn escaped_leader() -> (
     use std::process::{Command, Stdio};
 
     let ready = temp_name("setsid-ready");
+    // Capture the leader's stderr in a file rather than a pipe: the pipe is
+    // only read on failure, and the stdio seam owns pipes (#523 unblocks the
+    // dep-lint V5 check that #507 regressed).
+    let stderr_path = temp_name("setsid-stderr");
+    let stderr_file = std::fs::File::create(&stderr_path).expect("stderr file");
     let mut leader = Command::new("sh")
         .arg("-c")
         .arg(
@@ -73,18 +78,19 @@ pub(crate) fn escaped_leader() -> (
         .process_group(0)
         .env("SVCD_TEST_READY", &ready)
         .stdout(Stdio::null())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::from(stderr_file))
         .spawn()
         .expect("spawn the leader");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     while !ready.exists() {
         if std::time::Instant::now() >= deadline {
-            let stderr = tear_down(&mut leader, &ready);
+            let stderr = tear_down(&mut leader, &ready, &stderr_path);
             panic!("the escaped child never left the leader group: {stderr}");
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     let _ = std::fs::remove_file(&ready);
+    let _ = std::fs::remove_file(&stderr_path);
     let pid = leader.id();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     loop {
@@ -93,7 +99,7 @@ pub(crate) fn escaped_leader() -> (
             return (leader, snapshot);
         }
         if std::time::Instant::now() >= deadline {
-            let stderr = tear_down(&mut leader, &ready);
+            let stderr = tear_down(&mut leader, &ready, &stderr_path);
             panic!("the escaped child is not under the leader: {stderr}");
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
@@ -104,7 +110,11 @@ pub(crate) fn escaped_leader() -> (
 /// and any child still under it, reap it, drop the marker, and return what the
 /// leader wrote to stderr.
 #[cfg(target_os = "linux")]
-fn tear_down(leader: &mut std::process::Child, ready: &std::path::Path) -> String {
+fn tear_down(
+    leader: &mut std::process::Child,
+    ready: &std::path::Path,
+    stderr_path: &std::path::Path,
+) -> String {
     use std::io::Read;
 
     let snapshot = crate::platform::host::process::descendants(leader.id());
@@ -113,9 +123,10 @@ fn tear_down(leader: &mut std::process::Child, ready: &std::path::Path) -> Strin
     let _ = leader.wait();
     let _ = std::fs::remove_file(ready);
     let mut stderr = String::new();
-    if let Some(stream) = leader.stderr.as_mut() {
-        let _ = stream.read_to_string(&mut stderr);
+    if let Ok(mut file) = std::fs::File::open(stderr_path) {
+        let _ = file.read_to_string(&mut stderr);
     }
+    let _ = std::fs::remove_file(stderr_path);
     let stderr = stderr.trim();
     if stderr.is_empty() {
         "no stderr".to_string()
