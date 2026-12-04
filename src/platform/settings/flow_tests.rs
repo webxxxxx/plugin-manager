@@ -85,3 +85,25 @@ fn script_allow_requires_absolute_programs() {
         .expect_err("relative program is rejected");
     assert!(error.contains("absolute"), "{error}");
 }
+
+#[test]
+fn url_allow_is_a_host_list() {
+    let settings = super::parse(
+        "flow_url_allow = api.example.com, 127.0.0.1:8080\n",
+        std::path::Path::new("."),
+    )
+    .expect("hosts");
+    assert_eq!(
+        settings.flow_url_allow,
+        Some(vec![
+            "api.example.com".to_string(),
+            "127.0.0.1:8080".to_string()
+        ])
+    );
+    let error = super::parse(
+        "flow_url_allow = https://api.example.com\n",
+        std::path::Path::new("."),
+    )
+    .expect_err("scheme is rejected");
+    assert!(error.contains("host"), "{error}");
+}

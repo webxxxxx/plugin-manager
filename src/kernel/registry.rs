@@ -35,7 +35,7 @@ pub const COMPOSITE_TAG: &str = "composite";
 /// Whether `id` names something the daemon owns rather than a manageable
 /// service. Reserved ids (svc, svcd, builtin file/script) are rejected by
 /// `services.d` definitions.
-pub const RESERVED_BUILTIN_IDS: &[&str] = &["file", "script"];
+pub const RESERVED_BUILTIN_IDS: &[&str] = &["file", "script", "url"];
 
 pub fn is_reserved_id(id: &str) -> bool {
     id == RESERVED_ID
@@ -388,6 +388,10 @@ impl Registry {
         registry
             .insert(Service::builtin_script(limits))
             .expect("the built-in script id is inserted exactly once");
+        #[cfg(feature = "orchestrate")]
+        registry
+            .insert(Service::builtin_url(limits))
+            .expect("the built-in url id is inserted exactly once");
         registry
     }
 
@@ -410,6 +414,12 @@ impl Registry {
         if let Some(service) = self.services.get_mut("script") {
             if let Some(spec) = service.impl_ref.as_mut() {
                 spec.binding = json!({ "allow": allow, "root": root });
+            }
+        }
+        let hosts = config.settings.flow_url_allow.clone().unwrap_or_default();
+        if let Some(service) = self.services.get_mut("url") {
+            if let Some(spec) = service.impl_ref.as_mut() {
+                spec.binding = json!({ "hosts": hosts });
             }
         }
     }
@@ -652,6 +662,7 @@ mod tests {
             crate::platform::settings::Settings {
                 flow_file_roots: Some(vec![root.clone()]),
                 flow_script_allow: Some(scripts.clone()),
+                flow_url_allow: Some(vec!["api.example.com".into()]),
                 ..Default::default()
             },
             None,

@@ -5,6 +5,8 @@ pub mod builtin_adapter;
 pub mod builtin_file;
 #[cfg(feature = "orchestrate")]
 pub mod builtin_script;
+#[cfg(feature = "orchestrate")]
+pub mod builtin_url;
 pub mod factory;
 #[cfg(feature = "orchestrate")]
 pub mod flow;

@@ -276,7 +276,7 @@ headers:
 - **换接法不换档**：表里的 User/Admin 是控制通道的**分派**档位，不是权限闸门——两个端点对本地用户同样开放（[ADR-0043](docs/adr/0043-local-authority-is-not-split-by-endpoint.md)），回环 HTTP `/mcp` 也免登录。所以 stdio、回环 HTTP、`svc` 命令行在本地都是 36 条全档；远程 HTTP 仍要 Bearer 密码。
 - **`svcd.bundle` 不猜路径**：`dir` / `out` / `key` 必须绝对路径，`key` 还要在被打包目录之外。
 - **不暴露内部管线**：`tools/list`、`tools/call`、`registry.version`、`plugin.install_staged`、`plugin.import`、`svcd.ping` 不在表里——前几个是传输机制，`plugin.import` 是客户端侧的拼装（用 `svcd.install` + `svcd.config_write` 就能做完）（[ADR-0039](docs/adr/0039-plugin-verbs-on-the-control-surface.md)）。
-- **`svc` 与 `svcd` 是保留 id**：插件不能叫这两个名字，否则会撞 `<id>.<capability>` 和 `svcd.*` 工具名；`orchestrate` 构建里 `file` / `script` 也是保留 id（`url` 随 #520）。
+- **`svc` 与 `svcd` 是保留 id**：插件不能叫这两个名字，否则会撞 `<id>.<capability>` 和 `svcd.*` 工具名；`orchestrate` 构建里 `file` / `script` / `url` 也是保留 id。
 
 ### 资源预算
 
@@ -380,6 +380,7 @@ cpu_budget_percent = 90             # 软闸 + cgroup / Job Object 硬限
 | `flow_checkpoint_keep_days` | 7（1..365，缺省跟随 `flow_runs_keep_days`） | checkpoint 目录最多保留几天；run 记录被淘汰时其 checkpoint 级联删除，所以实际窗口还受 `flow_runs_max`/`flow_runs_keep_days` 约束。 | 重启 daemon |
 | `flow_file_roots` | 未设（能力不可用） | 内置 file 能力可访问的绝对根目录，逗号/分号分隔；空 = 不可用。 | 重启 daemon |
 | `flow_script_allow` | 未设（能力不可用） | 内置 script 能力允许执行的程序绝对路径，逗号/分号分隔；空 = 不可用。 | 重启 daemon |
+| `flow_url_allow` | 未设（能力不可用） | 内置 url 能力允许访问的主机（可带端口），逗号/分号分隔；空 = 不可用。 | 重启 daemon |
 
 #### 安全
 

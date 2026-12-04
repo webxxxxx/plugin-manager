@@ -343,6 +343,10 @@ fn phase_end_to_end_install_start_mcp_config_logs_and_uninstall() {
             "script.run",
             "svc.health",
             "svc.version",
+            "url.get",
+            "url.head",
+            "url.post",
+            "url.put",
         ]
     );
     let stdio_listed = sandbox.mcp_stdio(json!({
@@ -361,6 +365,10 @@ fn phase_end_to_end_install_start_mcp_config_logs_and_uninstall() {
             "script.run",
             "svc.health",
             "svc.version",
+            "url.get",
+            "url.head",
+            "url.post",
+            "url.put",
         ]
     );
 
@@ -386,6 +394,10 @@ fn phase_end_to_end_install_start_mcp_config_logs_and_uninstall() {
             "script.run",
             "svc.health",
             "svc.version",
+            "url.get",
+            "url.head",
+            "url.post",
+            "url.put",
         ]
     );
     let stdio_listed = sandbox.mcp_stdio(json!({
@@ -403,6 +415,10 @@ fn phase_end_to_end_install_start_mcp_config_logs_and_uninstall() {
             "script.run",
             "svc.health",
             "svc.version",
+            "url.get",
+            "url.head",
+            "url.post",
+            "url.put",
         ]
     );
 }

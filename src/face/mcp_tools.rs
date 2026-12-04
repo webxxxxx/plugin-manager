@@ -632,6 +632,10 @@ mod tests {
                 "script.run".to_string(),
                 "svc.health".to_string(),
                 "svc.version".to_string(),
+                "url.get".to_string(),
+                "url.head".to_string(),
+                "url.post".to_string(),
+                "url.put".to_string(),
             ]
         );
     }

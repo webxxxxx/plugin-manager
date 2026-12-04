@@ -19,6 +19,8 @@ use crate::kernel::failure::{Failure, Rejection};
 use super::builtin_file;
 #[cfg(feature = "orchestrate")]
 use super::builtin_script;
+#[cfg(feature = "orchestrate")]
+use super::builtin_url;
 
 /// 内置 adapter 的装配入口：\`tag=builtin\`。
 pub struct BuiltinLauncher;
@@ -36,6 +38,7 @@ pub struct BuiltinWire {
     roots: Vec<PathBuf>,
     script_allow: Vec<PathBuf>,
     script_root: Option<PathBuf>,
+    url_hosts: Vec<String>,
     running: Arc<AtomicBool>,
     forced_failure: Option<crate::kernel::failure::Class>,
 }
@@ -43,7 +46,7 @@ pub struct BuiltinWire {
 impl BuiltinWire {
     #[cfg(test)]
     pub fn new(contract: Contract) -> BuiltinWire {
-        BuiltinWire::with_policy(contract, Vec::new(), Vec::new(), None)
+        BuiltinWire::with_policy(contract, Vec::new(), Vec::new(), None, Vec::new())
     }
 
     fn with_policy(
@@ -51,12 +54,14 @@ impl BuiltinWire {
         roots: Vec<PathBuf>,
         script_allow: Vec<PathBuf>,
         script_root: Option<PathBuf>,
+        url_hosts: Vec<String>,
     ) -> BuiltinWire {
         BuiltinWire {
             contract,
             roots,
             script_allow,
             script_root,
+            url_hosts,
             running: Arc::new(AtomicBool::new(true)),
             forced_failure: None,
         }
@@ -94,7 +99,25 @@ impl BuiltinWire {
             .get("root")
             .and_then(Value::as_str)
             .map(PathBuf::from);
-        BuiltinWire::with_policy(contract.clone(), roots, script_allow, script_root)
+        let url_hosts = spec
+            .binding
+            .get("hosts")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        BuiltinWire::with_policy(
+            contract.clone(),
+            roots,
+            script_allow,
+            script_root,
+            url_hosts,
+        )
     }
 
     #[cfg(test)]
@@ -113,6 +136,16 @@ impl BuiltinWire {
         #[cfg(feature = "orchestrate")]
         if self.contract.id.as_str() == "file" {
             return builtin_file::dispatch(&self.roots, capability, arguments);
+        }
+        #[cfg(feature = "orchestrate")]
+        if self.contract.id.as_str() == "url" {
+            return builtin_url::dispatch(
+                &self.url_hosts,
+                capability,
+                arguments,
+                timeout,
+                &self.contract.limits,
+            );
         }
         #[cfg(feature = "orchestrate")]
         if self.contract.id.as_str() == "script" {

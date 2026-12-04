@@ -43,6 +43,79 @@ impl Service {
         )
     }
 
+    /// The in-process url service (#520). The host allowlist is bound by the
+    /// supervisor at reload.
+    #[cfg(feature = "orchestrate")]
+    pub fn builtin_url(limits: &Limits) -> Service {
+        let caps = vec![
+            KernelCapability {
+                name: CapabilityName::new("get"),
+                desc: "HTTPS GET".into(),
+                input_schema: Some(json!({
+                    "type": "object",
+                    "properties": {"url": {"type": "string"}, "timeout_ms": {"type": "integer"}},
+                    "required": ["url"]
+                })),
+                output_schema: None,
+                effect: Effect::Read,
+                idempotent: true,
+            },
+            KernelCapability {
+                name: CapabilityName::new("head"),
+                desc: "HTTPS HEAD".into(),
+                input_schema: Some(json!({
+                    "type": "object",
+                    "properties": {"url": {"type": "string"}, "timeout_ms": {"type": "integer"}},
+                    "required": ["url"]
+                })),
+                output_schema: None,
+                effect: Effect::Read,
+                idempotent: true,
+            },
+            KernelCapability {
+                name: CapabilityName::new("post"),
+                desc: "HTTPS POST".into(),
+                input_schema: Some(json!({
+                    "type": "object",
+                    "properties": {
+                        "url": {"type": "string"},
+                        "body": {"type": "string"},
+                        "content_type": {"type": "string"},
+                        "timeout_ms": {"type": "integer"}
+                    },
+                    "required": ["url"]
+                })),
+                output_schema: None,
+                effect: Effect::Write,
+                idempotent: false,
+            },
+            KernelCapability {
+                name: CapabilityName::new("put"),
+                desc: "HTTPS PUT".into(),
+                input_schema: Some(json!({
+                    "type": "object",
+                    "properties": {
+                        "url": {"type": "string"},
+                        "body": {"type": "string"},
+                        "content_type": {"type": "string"},
+                        "timeout_ms": {"type": "integer"}
+                    },
+                    "required": ["url"]
+                })),
+                output_schema: None,
+                effect: Effect::Write,
+                idempotent: false,
+            },
+        ];
+        builtin_service(
+            "url",
+            "builtin url capabilities",
+            json!({"hosts": []}),
+            caps,
+            limits,
+        )
+    }
+
     /// The in-process script service (#522). The allowlist and the working
     /// directory are bound by the supervisor at reload.
     #[cfg(feature = "orchestrate")]
