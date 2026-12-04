@@ -976,6 +976,7 @@ fn legacy_bridge_initializes_and_notifies_list_changes() {
             "file.list",
             "file.read",
             "file.write",
+            "script.run",
             "svc.health",
             "svc.version",
         ]
@@ -1290,6 +1291,7 @@ fn http_mcp_discovers_lists_and_calls_with_stdio_semantics() {
             "file.list",
             "file.read",
             "file.write",
+            "script.run",
             "svc.health",
             "svc.version",
         ]

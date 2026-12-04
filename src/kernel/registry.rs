@@ -33,10 +33,14 @@ pub const RESERVED_DAEMON_ID: &str = "svcd";
 pub const COMPOSITE_TAG: &str = "composite";
 
 /// Whether `id` names something the daemon owns rather than a manageable
-/// service. Both reserved ids are rejected by plugin manifests and by
+/// service. Reserved ids (svc, svcd, builtin file/script) are rejected by
 /// `services.d` definitions.
+pub const RESERVED_BUILTIN_IDS: &[&str] = &["file", "script"];
+
 pub fn is_reserved_id(id: &str) -> bool {
-    id == RESERVED_ID || id == RESERVED_DAEMON_ID
+    id == RESERVED_ID
+        || id == RESERVED_DAEMON_ID
+        || (cfg!(feature = "orchestrate") && RESERVED_BUILTIN_IDS.contains(&id))
 }
 
 /// The service/plugin id charset. The identity ends up in directory names,
@@ -380,6 +384,10 @@ impl Registry {
         registry
             .insert(Service::builtin_file(limits))
             .expect("the built-in file id is inserted exactly once");
+        #[cfg(feature = "orchestrate")]
+        registry
+            .insert(Service::builtin_script(limits))
+            .expect("the built-in script id is inserted exactly once");
         registry
     }
 
@@ -391,6 +399,17 @@ impl Registry {
         if let Some(service) = self.services.get_mut("file") {
             if let Some(spec) = service.impl_ref.as_mut() {
                 spec.binding = json!({ "roots": roots });
+            }
+        }
+        let allow = config
+            .settings
+            .flow_script_allow
+            .clone()
+            .unwrap_or_default();
+        let root = config.paths.data_dir.join("flow-scripts");
+        if let Some(service) = self.services.get_mut("script") {
+            if let Some(spec) = service.impl_ref.as_mut() {
+                spec.binding = json!({ "allow": allow, "root": root });
             }
         }
     }
@@ -628,9 +647,11 @@ mod tests {
     fn configure_builtins_binds_the_file_roots() {
         let dir = crate::platform::test_support::TempDir::new();
         let root = dir.0.join("files");
+        let scripts = vec![dir.0.join("python3")];
         let config = crate::platform::config::Config::with_paths(
             crate::platform::settings::Settings {
                 flow_file_roots: Some(vec![root.clone()]),
+                flow_script_allow: Some(scripts.clone()),
                 ..Default::default()
             },
             None,
@@ -643,6 +664,22 @@ mod tests {
             .and_then(|service| service.impl_ref.as_ref())
             .expect("file service");
         assert_eq!(spec.binding["roots"][0].as_str(), root.to_str());
+        let script = registry
+            .get("script")
+            .and_then(|service| service.impl_ref.as_ref())
+            .expect("script service");
+        assert_eq!(script.binding["allow"][0].as_str(), scripts[0].to_str());
+        assert_eq!(
+            script.binding["root"].as_str(),
+            Some(
+                config
+                    .paths
+                    .data_dir
+                    .join("flow-scripts")
+                    .to_string_lossy()
+                    .as_ref()
+            )
+        );
     }
 
     #[test]

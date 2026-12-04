@@ -159,6 +159,9 @@ bind = 127.0.0.1:8787
 # Absolute roots the builtin file capability may touch, comma or semicolon
 # separated. Empty (the default) leaves the capability disabled.
 # flow_file_roots = /srv/svcd/files
+# Absolute programs the builtin script capability may execute, comma or
+# semicolon separated. Empty (the default) leaves the capability disabled.
+# flow_script_allow = /usr/bin/python3
 
 # Logs. `logs_dir` is one of the three roots above; the platform default is
 # used only when the file does not name it.

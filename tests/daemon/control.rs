@@ -37,15 +37,15 @@ fn a_graceful_shutdown_runs_the_stop_action() {
     let mut sandbox = Sandbox::new();
     let marker = sandbox.root.join("shutdown-stop.txt");
     let hook = sandbox.write_hook_script("shutdown-stop", &marker);
-    sandbox.write_core_json("script");
-    let path = sandbox.config.join("services.d").join("script.json");
+    sandbox.write_core_json("worker");
+    let path = sandbox.config.join("services.d").join("worker.json");
     let mut value: Value =
         serde_json::from_slice(&fs::read(&path).expect("definition")).expect("json");
     value["lifecycle"] = json!({"stop": {"path": hook.to_string_lossy(), "args": []}});
     fs::write(&path, serde_json::to_vec_pretty(&value).expect("json")).expect("write definition");
 
     sandbox.start_daemon();
-    sandbox.running_pid("script");
+    sandbox.running_pid("worker");
     sandbox.shutdown();
 
     wait_until("the shutdown cleanup", Duration::from_secs(10), || {
