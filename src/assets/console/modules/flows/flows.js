@@ -17,14 +17,15 @@ let RUN_DIALOG = null;
 let RUN_HISTORY = null;
 const FLOW_POLL_MS = 2000;
 const RUN_TAG = { queued:'warn', running:'on', succeeded:'on', partial:'warn', failed:'bad', cancelled:'off' };
-const STEP_DOT = { succeeded:'ok', failed:'bad', running:'warn', pending:'off', skipped:'off', cancelled:'off' };
-const STEP_TAG = { succeeded:'on', failed:'bad', running:'warn', pending:'off', skipped:'off', cancelled:'off' };
+const STEP_DOT = { succeeded:'ok', failed:'bad', running:'warn', pending:'off', skipped:'off', cancelled:'off', interrupted:'warn' };
+const STEP_TAG = { succeeded:'on', failed:'bad', running:'warn', pending:'off', skipped:'off', cancelled:'off', interrupted:'warn' };
 // The record keeps the wire states in English; the console speaks Chinese.
 const RUN_STATE_TEXT = {
   queued: '排队中', running: '运行中', succeeded: '成功', partial: '部分成功', failed: '失败', cancelled: '已取消'
 };
 const STEP_STATE_TEXT = {
-  succeeded: '成功', failed: '失败', running: '运行中', pending: '等待', skipped: '跳过', cancelled: '已取消'
+  succeeded: '成功', failed: '失败', running: '运行中', pending: '等待', skipped: '跳过', cancelled: '已取消',
+  interrupted: '中断'
 };
 const STEP_RETRY_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>';
 
@@ -991,25 +992,39 @@ function runTimeline(run) {
   return list;
 }
 
-/// A step can be retried only from a per-step checkpoint: the daemon's
-/// `flow.resume` refuses a chosen step unless the run was checkpointed with
-/// `mode: "each"` (flow.checkpoint / the global default). The run-detail
-/// projection exposes that marker, so the icon never promises a retry the
-/// daemon would reject.
+// 重试入口由 daemon 的 run-detail `retry` 计划决定（#556）：checkpoint 状态、
+// 会重跑的步骤和非幂等写都在计划里，控制台不再用 checkpoint.mode / 步骤状态
+// 重新推导一遍。
+function retryPlanFor(run, step) {
+  if (!run || !run.retry || !run.retry.eligible) return null;
+  const plans = run.retry.steps || [];
+  for (let i = 0; i < plans.length; i++) {
+    if (plans[i].id === step.id && !plans[i].reason) return plans[i];
+  }
+  return null;
+}
+
 function canRetryStep(run, step) {
-  if (!run || !run.checkpoint || run.checkpoint.mode !== 'each') return false;
-  if (run.state === 'queued' || run.state === 'running') return false;
-  if (step.state !== 'failed') return false;
-  return (run.checkpoint.steps || []).indexOf(step.id) >= 0;
+  return !!retryPlanFor(run, step);
+}
+
+// run 记录只在结束时落盘；重启中断的 run，步骤记录仍是 pending，而 checkpoint
+// 里是 running。计划说它可以恢复，时间线就按“中断”显示。
+function stepShownState(run, step) {
+  if ((step.state === 'pending' || step.state === 'running') && retryPlanFor(run, step)) {
+    return 'interrupted';
+  }
+  return step.state;
 }
 
 function stepRow(run, step) {
-  const row = flowEl('div', 'step ' + (STEP_DOT[step.state] || 'off'));
+  const shown = stepShownState(run, step);
+  const row = flowEl('div', 'step ' + (STEP_DOT[shown] || 'off'));
   row.appendChild(flowEl('span', 'dot'));
   const main = flowEl('div', 'step-main');
   const line = flowEl('div', 'step-line');
   line.appendChild(flowEl('strong', '', step.id));
-  line.appendChild(flowTag(STEP_STATE_TEXT[step.state] || step.state, STEP_TAG[step.state] || 'off'));
+  line.appendChild(flowTag(STEP_STATE_TEXT[shown] || shown, STEP_TAG[shown] || 'off'));
   if (canRetryStep(run, step)) {
     const retry = flowEl('button', 'step-retry');
     retry.type = 'button';
@@ -1114,13 +1129,23 @@ function cancelRun(id) {
 
 function retryStep(run, step) {
   if (BUSY) return;
+  const plan = retryPlanFor(run, step);
+  if (!plan) return;
+  const rerun = plan.rerun && plan.rerun.length ? plan.rerun : [step.id];
+  const force = plan.force || [];
+  // 并行 DAG 里“重试这一步”会连未完成的分支一起重跑；计划把完整集合列出来，
+  // 需要 force 的非幂等写也在同一次确认里说清，不再先撞 409 再问一遍。
+  let message = '从 checkpoint 从步骤 ' + step.id + ' 继续？将重跑：' + rerun.join('、') + '。';
+  if (force.length) {
+    message += '其中 ' + force.join('、') + ' 是非幂等写，会再次执行。';
+  }
   confirmAction({
     title: '重试步骤',
-    message: '从 checkpoint 重试步骤 ' + step.id + '？已完成的步骤沿用记录，该步骤及其后续步骤重新执行。',
-    confirmLabel: '重试',
-    danger: false
+    message: message,
+    confirmLabel: force.length ? '仍然重试' : '重试',
+    danger: force.length > 0
   }).then(function (ok) {
-    if (ok) resumeRun(run, step, false);
+    if (ok) resumeRun(run, step, force.length > 0);
   });
 }
 

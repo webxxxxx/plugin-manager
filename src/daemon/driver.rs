@@ -371,6 +371,11 @@ impl Daemon {
                             });
                     let mut value = json!(record);
                     value["checkpoint"] = checkpoint.unwrap_or(Value::Null);
+                    value["retry"] = crate::supervise::ops::flow_admin::retry_projection(
+                        &self.host,
+                        &self.engine,
+                        &run,
+                    );
                     rpc::ok(id, value)
                 }
                 None => rpc::err_data(

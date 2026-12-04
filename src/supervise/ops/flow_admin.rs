@@ -11,7 +11,6 @@
 //! Everything here is `orchestrate`-gated: a lean build has no `flow` field to
 //! validate and no composite service to delete.
 
-use std::collections::BTreeSet;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -25,6 +24,7 @@ use crate::orchestrate::model::run::StepState;
 use crate::orchestrate::model::RunRecord;
 use crate::orchestrate::ops::checkpoint::CheckpointStore;
 use crate::orchestrate::ops::engine::Engine;
+use crate::orchestrate::ops::resume::{holds_stream, rerun_steps, retry_plan, StepFacts};
 use crate::orchestrate::ops::store::StoreLimits;
 use crate::platform::clock::Clock;
 use crate::supervise::model::definition;
@@ -463,7 +463,7 @@ pub(crate) fn resume(
             "step {step} is a non-idempotent write; pass force to resume"
         )));
     }
-    for id in affected_steps(&flow, &step) {
+    for id in rerun_steps(&flow, &checkpoint, &step) {
         if id == step {
             continue;
         }
@@ -471,7 +471,7 @@ pub(crate) fn resume(
             .steps
             .iter()
             .find(|definition| definition.id == id)
-            .expect("affected steps come from the flow");
+            .expect("rerun steps come from the flow");
         if let Some(step_checkpoint) = checkpoint.steps.get(&id) {
             if holds_stream(&step_checkpoint.input) {
                 return Err(Problem::Conflict.error(format!(
@@ -496,7 +496,7 @@ pub(crate) fn resume(
         };
         if capability.effect == Effect::Write && !capability.idempotent && !force {
             return Err(Problem::Conflict.error(format!(
-                "step {id} downstream is a non-idempotent write; pass force to resume"
+                "step {id} can be re-run by this resume and is a non-idempotent write; pass force to resume"
             )));
         }
     }
@@ -506,37 +506,78 @@ pub(crate) fn resume(
     Ok(json!({ "run_id": resumed, "resumed_from": run }))
 }
 
-/// The resume point plus every step transitively downstream of it.
-fn affected_steps(flow: &crate::orchestrate::model::Flow, from: &str) -> BTreeSet<String> {
-    let mut affected = BTreeSet::new();
-    affected.insert(from.to_string());
-    loop {
-        let mut changed = false;
-        for step in &flow.steps {
-            if affected.contains(&step.id) {
-                continue;
-            }
-            if step.needs.iter().any(|need| affected.contains(need)) {
-                affected.insert(step.id.clone());
-                changed = true;
-            }
-        }
-        if !changed {
-            break;
-        }
+/// `flow.run` 附带的只读 `retry` 投影（#556）。它不会失败：run、flow 或
+/// checkpoint 解析不了时返回 `eligible: false` 和原因，运行详情照常渲染。
+pub(crate) fn retry_projection(host: &Supervisor, engine: &Engine, run: &str) -> Value {
+    let Some(record) = engine.get(run) else {
+        return retry_off(format!("unknown run: {run}"));
+    };
+    if !record.state.is_finished() {
+        return retry_off("run is still active".to_string());
     }
-    affected
+    let Some(service) = host.registry.get(&record.flow) else {
+        return retry_off(format!("unknown flow: {}", record.flow));
+    };
+    let Some(binding) = service
+        .impl_ref
+        .as_ref()
+        .filter(|reference| reference.tag == COMPOSITE_TAG)
+        .map(|reference| reference.binding.clone())
+    else {
+        return retry_off(format!("{} is not a flow", record.flow));
+    };
+    let Ok(flow) = crate::orchestrate::parse(&binding, &host.config.limits) else {
+        return retry_off("the flow definition no longer parses".to_string());
+    };
+    let Some(checkpoint) = engine.load_checkpoint(&record.flow, run) else {
+        return retry_off(format!("run {run} has no checkpoint"));
+    };
+    let plan = retry_plan(
+        &flow,
+        &checkpoint,
+        record.state,
+        checkpoint.meta.binding == binding,
+        |id| {
+            let definition = flow
+                .steps
+                .iter()
+                .find(|step| step.id == id)
+                .ok_or_else(|| format!("step {id} is not in flow {}", record.flow))?;
+            let Some(target) = host.registry.get(&definition.target.service) else {
+                return Err(format!(
+                    "step {id} targets unknown service {}",
+                    definition.target.service
+                ));
+            };
+            let Some(capability) = target
+                .contract
+                .capability(&CapabilityName::new(definition.target.capability.clone()))
+            else {
+                return Err(format!(
+                    "step {id} targets unknown capability {}",
+                    definition.target.capability
+                ));
+            };
+            Ok(StepFacts {
+                effect: capability.effect,
+                idempotent: capability.idempotent,
+            })
+        },
+    );
+    json!({
+        "eligible": plan.eligible,
+        "reason": plan.reason,
+        "steps": plan.steps.iter().map(|step| json!({
+            "id": step.id,
+            "rerun": step.rerun,
+            "force": step.force,
+            "reason": step.reason,
+        })).collect::<Vec<_>>(),
+    })
 }
 
-/// A checkpointed input must not hold an ephemeral stream handle.
-fn holds_stream(value: &Value) -> bool {
-    match value {
-        Value::Object(fields) => {
-            fields.contains_key("$stream") || fields.values().any(holds_stream)
-        }
-        Value::Array(items) => items.iter().any(holds_stream),
-        _ => false,
-    }
+fn retry_off(reason: String) -> Value {
+    json!({ "eligible": false, "reason": reason, "steps": [] })
 }
 
 /// Rebuild the registry from disk and reinstall the armed triggers. This is the
@@ -711,24 +752,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn affected_steps_follow_needs_transitively() {
-        let flow = crate::orchestrate::parse(
-            &serde_json::json!({
-                "steps": [
-                    {"id": "a", "target": "svc.version"},
-                    {"id": "b", "target": "svc.version", "needs": ["a"]},
-                    {"id": "c", "target": "svc.version", "needs": ["b"]},
-                    {"id": "other", "target": "svc.version"}
-                ]
-            }),
-            &crate::platform::limits::test_default(),
-        )
-        .expect("flow");
-        let affected: Vec<String> = affected_steps(&flow, "b").into_iter().collect();
-        assert_eq!(affected, vec!["b".to_string(), "c".to_string()]);
-    }
-
-    #[test]
     fn the_file_builtin_is_categorized_as_file() {
         let service = crate::kernel::registry::Service::builtin_file(
             &crate::platform::limits::test_default(),
@@ -737,14 +760,6 @@ mod tests {
         let url =
             crate::kernel::registry::Service::builtin_url(&crate::platform::limits::test_default());
         assert_eq!(category(&url), "url");
-    }
-
-    #[test]
-    fn stream_inputs_are_detected_at_any_depth() {
-        assert!(holds_stream(&json!({"$stream": "handle"})));
-        assert!(holds_stream(&json!({"a": [{"b": {"$stream": "handle"}}]})));
-        assert!(!holds_stream(&json!({"a": "$stream"})));
-        assert!(!holds_stream(&json!({"a": 1})));
     }
 
     /// The samples under `samples/flows` are documentation that must stay

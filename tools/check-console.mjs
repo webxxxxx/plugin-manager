@@ -2849,20 +2849,35 @@ const CHECKS = [
     },
   },
   {
-    id: "failed-step-retries-only-from-a-checkpoint",
+    id: "retry-entry-comes-from-the-daemon-plan",
     run(page) {
-      const can = functionBody(page, "canRetryStep");
-      for (const needle of ["run.checkpoint.mode !== 'each'", "step.state !== 'failed'", "run.checkpoint.steps"]) {
-        if (!can.includes(needle)) {
-          throw new Error("the retry gate lost its " + needle + ": a step without a per-step checkpoint must not offer a retry");
+      const plan = functionBody(page, "retryPlanFor");
+      for (const needle of ["run.retry", "run.retry.eligible", "plans[i].reason"]) {
+        if (!plan.includes(needle)) {
+          throw new Error("the retry gate lost its " + needle + ": the console must render the daemon's retry plan, not re-derive it");
         }
+      }
+      if (!functionBody(page, "canRetryStep").includes("retryPlanFor(run, step)")) {
+        throw new Error("canRetryStep bypasses the daemon's retry plan");
       }
       const step = functionBody(page, "stepRow");
       if (!step.includes("canRetryStep(run, step)") || !step.includes("'step-retry'")) {
-        throw new Error("a failed step does not render the checkpoint retry action");
+        throw new Error("a planned step does not render the checkpoint retry action");
+      }
+      if (!step.includes("stepShownState(run, step)")) {
+        throw new Error("an interrupted step is not shown as such");
+      }
+      if (!functionBody(page, "stepShownState").includes("'interrupted'")) {
+        throw new Error("the interrupted step state is gone");
       }
       if (!functionBody(page, "renderRunDetail").includes("runTimeline(run)")) {
-        throw new Error("the run detail does not pass the checkpoint marker into the timeline");
+        throw new Error("the run detail does not pass the retry plan into the timeline");
+      }
+      const retry = functionBody(page, "retryStep");
+      for (const needle of ["plan.rerun", "plan.force", "非幂等写", "force.length > 0"]) {
+        if (!retry.includes(needle)) {
+          throw new Error("the retry confirmation lost its " + needle);
+        }
       }
       const resume = functionBody(page, "resumeRun");
       for (const needle of ["'/resume'", "force: force", "non-idempotent write", "openRunDetail"]) {
@@ -2871,10 +2886,10 @@ const CHECKS = [
         }
       }
       if (!cssRule(page, ".step-retry")) throw new Error("the retry icon has no style");
-      return "a failed step offers a retry only when its run kept a per-step checkpoint";
+      return "the retry entry renders the daemon's plan, including interrupted steps and the full re-run set";
     },
     mutate(page) {
-      return page.replace("run.checkpoint.mode !== 'each'", "false");
+      return page.replace("run.retry.eligible", "true");
     },
   },
   {
@@ -3021,13 +3036,13 @@ const CHECKS = [
         throw new Error("the run state tag prints the wire state instead of Chinese");
       }
       const step = functionBody(page, "stepRow");
-      for (const needle of ["STEP_STATE_TEXT[step.state]", "'尝试 '", " 次"]) {
+      for (const needle of ["STEP_STATE_TEXT[shown]", "'尝试 '", " 次"]) {
         if (!step.includes(needle)) throw new Error("the step row lost its Chinese state text: " + needle);
       }
       if (!functionBody(page, "notificationRow").includes("RUN_STATE_TEXT[notification.state]")) {
         throw new Error("the notification prints the wire state instead of Chinese");
       }
-      for (const label of ["排队中", "部分成功", "已取消", "跳过", "尝试 "]) {
+      for (const label of ["排队中", "部分成功", "已取消", "跳过", "中断", "尝试 "]) {
         if (!page.includes(label)) throw new Error("the console has no Chinese label " + label);
       }
       return "run, step and notification states read in Chinese";

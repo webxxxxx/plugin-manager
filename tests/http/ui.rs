@@ -278,6 +278,8 @@ fn serves_the_embedded_console() {
             && html.contains("function openRunDetail")
             && html.contains("openRunDetail(flow.id")
             && html.contains("function canRetryStep")
+            && html.contains("function retryPlanFor")
+            && html.contains("run.retry")
             && html.contains("function retryStep")
             && html.contains("/resume")
             && html.contains("step-retry")

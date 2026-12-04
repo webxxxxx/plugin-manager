@@ -307,6 +307,14 @@ fn a_failed_step_reports_its_detail_in_the_run_record() {
         detail["checkpoint"]["mode"], "failure",
         "a flow without per-step checkpoint keeps only the failure checkpoint: {detail}"
     );
+    assert_eq!(detail["retry"]["eligible"], false, "{detail}");
+    assert_eq!(detail["retry"]["steps"], json!([]), "{detail}");
+    assert!(
+        detail["retry"]["reason"]
+            .as_str()
+            .is_some_and(|text| text.contains("per-step checkpoint")),
+        "the retry projection says why it is off: {detail}"
+    );
     let refused = request(
         &address,
         "POST",
@@ -392,6 +400,14 @@ fn a_checkpointed_failed_run_can_resume_from_the_failed_step() {
         .expect("checkpoint steps");
     assert!(steps.iter().any(|step| step == "first"), "{detail}");
     assert!(steps.iter().any(|step| step == "second"), "{detail}");
+    let retry = &detail["retry"];
+    assert_eq!(retry["eligible"], true, "{detail}");
+    let planned = retry["steps"].as_array().expect("retry steps");
+    assert_eq!(planned.len(), 1, "{detail}");
+    assert_eq!(planned[0]["id"], "second", "{detail}");
+    assert_eq!(planned[0]["rerun"], json!(["second"]), "{detail}");
+    assert_eq!(planned[0]["force"], json!([]), "{detail}");
+    assert!(planned[0]["reason"].is_null(), "{detail}");
 
     let resumed = request(
         &address,
@@ -981,4 +997,112 @@ fn a_flow_folds_the_plugin_ui_sse_and_ws_streams() {
             .is_some_and(|data| data.contains("pong"))),
         "the tools/call reply never reached the WS step: {ws}"
     );
+}
+
+/// #555：并行分支里另一个失败步也会被 resume 重跑，effect 门必须覆盖它。
+/// `left` 是幂等读（失败），`right` 是非幂等写（失败）；从 `left` resume
+/// 不带 force 应 409（`right` 也会重跑），带 force 才创建新 run。
+#[test]
+fn a_parallel_failed_branch_is_effect_gated_by_the_resume() {
+    let mut sandbox = Sandbox::new();
+    let path = sandbox.config.join("services.d").join("parallel.json");
+    let flow = json!({
+        "schema": 1,
+        "id": "parallel",
+        "version": "1.0.0",
+        "desc": "并行重试门",
+        "flow": {
+            "checkpoint": true,
+            "steps": [
+                {"id": "first", "target": "svc.version"},
+                {"id": "left", "target": "file.read", "needs": ["first"],
+                 "input": {"path": "missing.txt"}},
+                {"id": "right", "target": "file.write", "needs": ["first"],
+                 "input": {"path": "escape/right.txt", "text": "right"}}
+            ]
+        }
+    });
+    fs::write(path, serde_json::to_vec(&flow).expect("definition")).expect("write flow definition");
+    sandbox.start_daemon();
+    let address = sandbox.wait_for_http();
+    wait_for_state(&sandbox, &address, "parallel", "running");
+
+    let queued = request(
+        &address,
+        "POST",
+        "/api/v1/flows/parallel/trigger",
+        "application/json",
+        br#"{}"#,
+    );
+    assert_eq!(queued.status, 200, "{}", queued.body);
+    let run = queued.body["run_id"].as_str().expect("run id").to_string();
+    let detail_url = format!("/api/v1/runs/{run}");
+    wait_until_within(
+        &sandbox,
+        &format!("run {run} never failed"),
+        Duration::from_secs(20),
+        || {
+            let response = request(&address, "GET", &detail_url, "", b"");
+            response.body["state"] == "failed"
+        },
+        || {
+            format!(
+                "last run: {}",
+                request(&address, "GET", &detail_url, "", b"").body
+            )
+        },
+    );
+    let detail = request(&address, "GET", &detail_url, "", b"").body;
+    assert_eq!(detail["checkpoint"]["mode"], "each", "{detail}");
+    let failed: Vec<&str> = detail["steps"]
+        .as_array()
+        .expect("steps")
+        .iter()
+        .filter(|step| step["state"] == "failed")
+        .filter_map(|step| step["id"].as_str())
+        .collect();
+    assert!(
+        failed.contains(&"left") && failed.contains(&"right"),
+        "both branches failed: {detail}"
+    );
+    let retry = &detail["retry"];
+    assert_eq!(retry["eligible"], true, "{detail}");
+    let planned: Vec<&str> = retry["steps"]
+        .as_array()
+        .expect("retry steps")
+        .iter()
+        .filter_map(|step| step["id"].as_str())
+        .collect();
+    assert_eq!(planned, vec!["left", "right"], "{detail}");
+    assert_eq!(
+        retry["steps"][0]["rerun"],
+        json!(["left", "right"]),
+        "{detail}"
+    );
+    assert_eq!(retry["steps"][0]["force"], json!(["right"]), "{detail}");
+    assert_eq!(retry["steps"][1]["force"], json!(["right"]), "{detail}");
+
+    let refused = request(
+        &address,
+        "POST",
+        &format!("/api/v1/runs/{run}/resume"),
+        "application/json",
+        br#"{"from":"left"}"#,
+    );
+    assert_eq!(refused.status, 409, "{}", refused.body);
+    let message = refused.body.to_string();
+    assert!(message.contains("non-idempotent write"), "{message}");
+    assert!(
+        message.contains("right"),
+        "the re-run sibling is named: {message}"
+    );
+
+    let resumed = request(
+        &address,
+        "POST",
+        &format!("/api/v1/runs/{run}/resume"),
+        "application/json",
+        br#"{"from":"left","force":true}"#,
+    );
+    assert_eq!(resumed.status, 200, "{}", resumed.body);
 }

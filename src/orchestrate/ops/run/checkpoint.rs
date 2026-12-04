@@ -1,38 +1,21 @@
 //! Checkpoint persistence and resume seeding for one run (#518).
 
-use std::collections::BTreeSet;
-
 use serde_json::Value;
 
 use crate::orchestrate::model::run::{RunError, StepState};
 use crate::orchestrate::ops::checkpoint::{Checkpoint, CheckpointMeta, StepCheckpoint};
 use crate::orchestrate::ops::log_line;
+use crate::orchestrate::ops::resume;
 
 use super::{settle, ActiveRun, RunEnv};
 
 impl ActiveRun {
     /// Seed a resumed run: the failed/selected step keeps its stored input,
-    /// completed ancestors are inherited as succeeded, and every step downstream
-    /// of the resume point starts pending again.
+    /// completed steps outside the rerun set are inherited as succeeded, and
+    /// every step in the shared rerun set starts pending again.
     pub(crate) fn seed_resume(&mut self, checkpoint: &Checkpoint, from: &str) {
         self.resumed_step = Some(from.to_string());
-        let mut downstream: BTreeSet<String> = BTreeSet::new();
-        downstream.insert(from.to_string());
-        loop {
-            let mut changed = false;
-            for step in &self.flow.steps {
-                if downstream.contains(&step.id) {
-                    continue;
-                }
-                if step.needs.iter().any(|need| downstream.contains(need)) {
-                    downstream.insert(step.id.clone());
-                    changed = true;
-                }
-            }
-            if !changed {
-                break;
-            }
-        }
+        let rerun = resume::rerun_steps(&self.flow, checkpoint, from);
         let order = self.order.clone();
         for id in order {
             let cp = checkpoint.steps.get(&id);
@@ -42,15 +25,12 @@ impl ActiveRun {
                 }
                 continue;
             }
-            if downstream.contains(&id) {
+            if rerun.contains(&id) {
                 continue;
             }
             let Some(cp) = cp else {
                 continue;
             };
-            if cp.state != StepState::Succeeded {
-                continue;
-            }
             let output = cp.output.clone().unwrap_or(Value::Null);
             let bytes = serde_json::to_vec(&output)
                 .map(|bytes| bytes.len())
