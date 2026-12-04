@@ -131,7 +131,9 @@ function uploadInstall(file, backup, root) {
     method: 'POST',
     credentials: 'same-origin',
     headers: authHeaders({ 'Content-Type': 'application/octet-stream' }),
-    body: file
+    body: file,
+    // 整个包体都在请求体里；包大或链路慢时 15 秒不够一次正常上传。
+    timeout: API_LONG_TIMEOUT_MS
   }).then(async function (response) {
     if (response.ok) return response.json();
     const refusal = await refusalOf(response);

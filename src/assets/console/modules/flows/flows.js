@@ -1087,17 +1087,18 @@ async function flowPost(path, body) {
     options.headers = authHeaders({ 'Content-Type': 'application/json' });
     options.body = JSON.stringify(body);
   }
-  const response = await boundedFetch(path, options);
-  if (response.status === 401) {
-    showLogin();
-    throw new Error('需要登录');
-  }
-  if (!response.ok) {
-    const refusal = await refusalOf(response);
-    refusal.status = response.status;
-    throw refusal;
-  }
-  return response.json();
+  return boundedFetch(path, options, async function (response) {
+    if (response.status === 401) {
+      showLogin();
+      throw new Error('需要登录');
+    }
+    if (!response.ok) {
+      const refusal = await refusalOf(response);
+      refusal.status = response.status;
+      throw refusal;
+    }
+    return response.json();
+  });
 }
 
 function cancelRun(id) {
@@ -1323,9 +1324,8 @@ function openTrigger(flowId) {
       errorBox.hidden = false;
       errorBox.textContent = error && error.status === 409 ? '队列已满：' + error.message : '触发失败：' + error.message;
     }).finally(function () {
-      // A refused, unreachable or timed-out daemon must give the buttons back
-      // (#550): the dialog is still open on every failure path, and a disabled
-      // 执行 button would leave the operator with no way to retry.
+      // 被拒绝、连不上或超时的 daemon 都必须把按钮还回来（#550）：失败时对话框
+      // 还开着，一个一直 disabled 的「执行」会让人没法重试。
       submit.disabled = false;
       cancel.disabled = false;
     });
