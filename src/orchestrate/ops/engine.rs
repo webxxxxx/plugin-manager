@@ -25,7 +25,7 @@ use crate::orchestrate::model::run::{NotificationState, Trigger};
 use crate::orchestrate::model::Flow;
 use crate::platform::clock::{iso8601, Clock, Now};
 use crate::platform::config::Config;
-use crate::platform::log::LogSink;
+use crate::platform::log::{Level, LogSink};
 use crate::platform::settings::FlowSettings;
 
 use super::calls::{StepCalls, StepDone, StepEventMsg, EVENT_QUEUE};
@@ -192,6 +192,7 @@ impl Engine {
             log_line(
                 &mut self.log,
                 now_ms,
+                Level::Warn,
                 &format!("{repaired_checkpoints} checkpoint(s) marked interrupted"),
             );
         }
@@ -199,6 +200,7 @@ impl Engine {
             log_line(
                 &mut self.log,
                 now_ms,
+                Level::Warn,
                 &format!("run {id} marked failed: daemon restarted"),
             );
         }
@@ -208,6 +210,7 @@ impl Engine {
             log_line(
                 &mut self.log,
                 now_ms,
+                Level::Warn,
                 &format!("run {id} notification marked failed: daemon restarted"),
             );
         }
@@ -241,6 +244,7 @@ impl Engine {
             log_line(
                 &mut self.log,
                 clock.epoch_ms(),
+                Level::Info,
                 &format!("logs cleared: flows ({} files)", removed),
             );
         }
@@ -300,6 +304,7 @@ impl Engine {
                 log_line(
                     &mut self.log,
                     clock.epoch_ms(),
+                    Level::Debug,
                     &format!("run store GC removed {removed} file(s)"),
                 );
             }
@@ -320,6 +325,7 @@ impl Engine {
                 log_line(
                     &mut self.log,
                     clock.epoch_ms(),
+                    Level::Debug,
                     &format!("checkpoint GC removed {orphans} orphan(s)"),
                 );
             }
@@ -328,6 +334,7 @@ impl Engine {
                 log_line(
                     &mut self.log,
                     clock.epoch_ms(),
+                    Level::Debug,
                     &format!("checkpoint GC removed {removed_checkpoints} run(s)"),
                 );
             }
@@ -465,6 +472,7 @@ impl Engine {
             log_line(
                 &mut self.log,
                 clock.epoch_ms(),
+                Level::Info,
                 &format!("run {id} started flow={}", run.record.flow),
             );
             running_total += 1;
@@ -521,6 +529,7 @@ impl Engine {
                     log_line(
                         &mut self.log,
                         clock.epoch_ms(),
+                        Level::Warn,
                         &format!("run {} checkpoint finish failed: {error}", run.record.id),
                     );
                 }
@@ -560,6 +569,7 @@ impl Engine {
                 log_line(
                     &mut self.log,
                     clock.epoch_ms(),
+                    Level::Warn,
                     &format!(
                         "run {} notification input failed: {}",
                         run.record.id, error.detail

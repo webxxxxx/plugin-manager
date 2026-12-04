@@ -12,6 +12,7 @@ use crate::orchestrate::model::Flow;
 use crate::orchestrate::ops::log_line;
 use crate::orchestrate::ops::run::ActiveRun;
 use crate::platform::clock::Clock;
+use crate::platform::log::Level;
 
 use super::{Engine, Enqueue};
 
@@ -49,10 +50,16 @@ impl Engine {
             log_line(
                 &mut self.log,
                 clock.epoch_ms(),
+                Level::Error,
                 &format!("run {id} record write failed: {error}"),
             );
         }
-        log_line(&mut self.log, clock.epoch_ms(), &format!("run {id} queued"));
+        log_line(
+            &mut self.log,
+            clock.epoch_ms(),
+            Level::Info,
+            &format!("run {id} queued"),
+        );
         self.runs.insert(id.clone(), run);
         self.queue.push_back(id);
     }
@@ -96,10 +103,16 @@ impl Engine {
             log_line(
                 &mut self.log,
                 clock.epoch_ms(),
+                Level::Error,
                 &format!("run {id} record write failed: {error}"),
             );
         }
-        log_line(&mut self.log, clock.epoch_ms(), &format!("run {id} queued"));
+        log_line(
+            &mut self.log,
+            clock.epoch_ms(),
+            Level::Info,
+            &format!("run {id} queued"),
+        );
         self.runs.insert(id.clone(), run);
         self.queue.push_back(id.clone());
         // Keep the admission counter (used by composite Wire::call) counting this

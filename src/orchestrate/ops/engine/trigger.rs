@@ -13,6 +13,7 @@ use crate::kernel::projection::TriggerStatus;
 use crate::orchestrate::model::run::{RunState, Trigger};
 use crate::orchestrate::model::{Flow, TriggerSpec};
 use crate::platform::clock::{Clock, Now};
+use crate::platform::log::Level;
 
 use super::{log_line, Engine};
 
@@ -172,6 +173,7 @@ impl Engine {
                 log_line(
                     &mut self.log,
                     clock.epoch_ms(),
+                    Level::Warn,
                     &format!(
                         "trigger {trigger_id} on {flow_id} skipped: the previous run is still active"
                     ),
@@ -191,12 +193,14 @@ impl Engine {
                         log_line(
                             &mut self.log,
                             clock.epoch_ms(),
+                            Level::Info,
                             &format!("trigger {trigger_id} on {flow_id} queued run {run}"),
                         );
                     }
                     Err(error) => log_line(
                         &mut self.log,
                         clock.epoch_ms(),
+                        Level::Warn,
                         &format!(
                             "trigger {trigger_id} on {flow_id} dropped: {}",
                             error.detail

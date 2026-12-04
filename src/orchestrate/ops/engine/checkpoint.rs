@@ -14,6 +14,7 @@ use crate::orchestrate::ops::checkpoint::{Checkpoint, CheckpointMeta};
 use crate::orchestrate::ops::log_line;
 use crate::orchestrate::ops::run::ActiveRun;
 use crate::platform::clock::Clock;
+use crate::platform::log::Level;
 
 use super::Engine;
 
@@ -38,6 +39,7 @@ impl Engine {
             log_line(
                 &mut self.log,
                 clock.epoch_ms(),
+                Level::Error,
                 &format!(
                     "run {} checkpoint meta write failed: {error}",
                     run.record.id
@@ -108,12 +110,14 @@ impl Engine {
             log_line(
                 &mut self.log,
                 clock.epoch_ms(),
+                Level::Error,
                 &format!("run {id} record write failed: {error}"),
             );
         }
         log_line(
             &mut self.log,
             clock.epoch_ms(),
+            Level::Info,
             &format!(
                 "run {id} resumed from {source} at {from}{}",
                 if force { " (forced)" } else { "" }

@@ -5,8 +5,7 @@
 //! through the `StepCalls` seam, whose implementation lives in `daemon` so the
 //! orchestrate domain never imports supervise (no module cycle).
 
-use crate::platform::clock::iso8601;
-use crate::platform::log::LogSink;
+use crate::platform::log::{format_line, Level, LogSink};
 
 pub mod calls;
 pub mod checkpoint;
@@ -17,10 +16,38 @@ pub mod resume;
 pub mod run;
 pub mod store;
 
-/// One flows.log line: ISO stamp plus the engine's message. Steps, the engine
-/// and completion notifications share this spelling.
-pub(super) fn log_line(log: &mut Option<LogSink>, epoch_ms: u64, message: &str) {
+/// One `flows.log` line: the shared `<stamp> <LEVEL> <source> <message>` shape
+/// (ADR-0022) with source `flows`. Steps, the engine and completion
+/// notifications share this spelling, so `GET /api/v1/flows/logs?level=...`
+/// filters this file the same way it filters `svcd.log`. The line still goes
+/// straight to the sink: `flows.log` is a run journal, so a configured
+/// `log_level` must not drop run events from it.
+pub(super) fn log_line(log: &mut Option<LogSink>, epoch_ms: u64, level: Level, message: &str) {
     if let Some(sink) = log.as_mut() {
-        let _ = sink.line(&format!("{} {}", iso8601(epoch_ms), message));
+        let _ = sink.line(&format_line(epoch_ms, level, "flows", message));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::platform::test_support::TempDir;
+
+    /// `flows.log` must use ADR-0022's line shape, otherwise the reader sees
+    /// an "old" line and the console's level filter passes everything (#559).
+    #[test]
+    fn log_lines_carry_a_level_the_reader_can_filter() {
+        let dir = TempDir::new();
+        let mut log =
+            Some(LogSink::open_with(&dir.0, "flows", 64 * 1024, 3, true).expect("open flows log"));
+        log_line(&mut log, 1_700_000_000_000, Level::Info, "run r-1 started");
+        log_line(&mut log, 1_700_000_000_001, Level::Error, "run r-1 failed");
+        let all = crate::platform::log::tail_log(&dir.0, Some("flows"), 10, None).expect("tail");
+        assert!(all.contains(" INFO  flows run r-1 started"), "{all}");
+        assert!(all.contains(" ERROR flows run r-1 failed"), "{all}");
+        let errors = crate::platform::log::tail_log(&dir.0, Some("flows"), 10, Some(Level::Error))
+            .expect("tail");
+        assert_eq!(errors.lines().count(), 1, "{errors}");
+        assert!(errors.contains("run r-1 failed"), "{errors}");
     }
 }

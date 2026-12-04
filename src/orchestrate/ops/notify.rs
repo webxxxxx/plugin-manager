@@ -15,7 +15,7 @@ use crate::kernel::contract::{Effect, Reply, ReplySink};
 use crate::kernel::failure::{Failure, RetryShape};
 use crate::orchestrate::model::run::{Notification, NotificationState};
 use crate::platform::clock::{iso8601, Clock, Now};
-use crate::platform::log::LogSink;
+use crate::platform::log::{Level, LogSink};
 
 use super::calls::{CallError, StepCalls};
 use super::log_line;
@@ -160,6 +160,7 @@ impl Notifier {
                     log_line(
                         log,
                         clock.epoch_ms(),
+                        Level::Info,
                         &format!(
                             "run {run} notification -> {}.{} attempt {}",
                             pending.service, pending.capability, pending.attempts
@@ -276,6 +277,7 @@ impl Notifier {
         log_line(
             log,
             clock.epoch_ms(),
+            Level::Warn,
             &format!(
                 "run {} notification attempt {} failed class={} retrying in {backoff}ms",
                 pending.run,
@@ -315,6 +317,7 @@ fn settle_succeeded(
     log_line(
         log,
         finished_at,
+        Level::Info,
         &format!(
             "run {} notification -> {}.{} succeeded attempts={}",
             pending.run, pending.service, pending.capability, pending.attempts
@@ -344,6 +347,7 @@ pub(super) fn settle_failed(
     log_line(
         log,
         finished_at,
+        Level::Error,
         &format!("run {run} notification failed: {reason}"),
     );
 }
@@ -364,6 +368,7 @@ fn update_record(
         log_line(
             log,
             now_ms,
+            Level::Warn,
             &format!("run {run} notification record is gone"),
         );
         return;
@@ -376,6 +381,7 @@ fn update_record(
         log_line(
             log,
             now_ms,
+            Level::Error,
             &format!("run {run} notification record write failed: {error}"),
         );
     }
