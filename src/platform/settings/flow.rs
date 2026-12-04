@@ -1,5 +1,7 @@
 //! The orchestration executor's settings (#490): types, defaults and parsing.
 
+use std::path::PathBuf;
+
 use super::values::{parse_bool, parse_range};
 use super::Settings;
 
@@ -82,6 +84,7 @@ pub(super) fn is_key(key: &str) -> bool {
             | "flow_checkpoint"
             | "flow_checkpoint_max"
             | "flow_checkpoint_keep_days"
+            | "flow_file_roots"
     )
 }
 
@@ -132,7 +135,31 @@ pub(super) fn parse(
             .map(|value| settings.flow_checkpoint_max = Some(value as usize)),
         "flow_checkpoint_keep_days" => parse_range(value, key, index, 1, 365)
             .map(|value| settings.flow_checkpoint_keep_days = Some(value as u32)),
+        "flow_file_roots" => {
+            parse_roots(value, index).map(|roots| settings.flow_file_roots = Some(roots))
+        }
         _ => return None,
     };
     Some(result)
+}
+
+/// Comma/semicolon-separated absolute roots. An empty value means "no roots":
+/// the file capability stays disabled rather than defaulting to a broad path.
+fn parse_roots(value: &str, index: usize) -> Result<Vec<PathBuf>, String> {
+    let mut roots = Vec::new();
+    for part in value.split([',', ';']) {
+        let part = part.trim();
+        if part.is_empty() {
+            continue;
+        }
+        let root = PathBuf::from(part);
+        if !root.is_absolute() {
+            return Err(format!(
+                "line {}: flow_file_roots entries must be absolute: {part}",
+                index + 1
+            ));
+        }
+        roots.push(root);
+    }
+    Ok(roots)
 }

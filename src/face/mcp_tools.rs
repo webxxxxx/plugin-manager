@@ -625,7 +625,13 @@ mod tests {
 
         assert_eq!(
             names,
-            vec!["svc.health".to_string(), "svc.version".to_string()]
+            vec![
+                "file.list".to_string(),
+                "file.read".to_string(),
+                "file.write".to_string(),
+                "svc.health".to_string(),
+                "svc.version".to_string(),
+            ]
         );
     }
 

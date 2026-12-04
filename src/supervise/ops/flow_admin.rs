@@ -154,6 +154,7 @@ pub(crate) fn targets(host: &Supervisor, only: Option<&str>) -> Value {
                 } else {
                     "core"
                 },
+                "category": category(service),
             });
             if let Some(input) = &capability.input_schema {
                 row["inputSchema"] = input.clone();
@@ -584,6 +585,18 @@ fn display_name(path: &Path) -> String {
         .and_then(|name| name.to_str())
         .map(|name| format!("services.d/{name}"))
         .unwrap_or_else(|| path.display().to_string())
+}
+
+/// The editor groups targets by the capability domain, not by carrier kind.
+fn category(service: &crate::kernel::registry::Service) -> &'static str {
+    match service.id.as_str() {
+        "file" => "file",
+        "script" => "script",
+        "url" => "url",
+        _ if service.kind == Kind::Plugin => "plugin",
+        _ if is_composite(service) => "flow",
+        _ => "core",
+    }
 }
 
 fn effect_str(effect: Effect) -> &'static str {

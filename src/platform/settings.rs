@@ -72,10 +72,11 @@ pub struct Settings {
     pub flow_runs_max: Option<usize>,
     /// Finished run files older than this, 1..365 days.
     pub flow_runs_keep_days: Option<u32>,
-    /// Checkpoint default and retention (1..10000 runs, 1..365 days).
+    /// Checkpoint default/retention and the builtin file roots; empty = disabled.
     pub flow_checkpoint: Option<bool>,
     pub flow_checkpoint_max: Option<usize>,
     pub flow_checkpoint_keep_days: Option<u32>,
+    pub flow_file_roots: Option<Vec<PathBuf>>,
     /// Per-service log directory. Empty/absent uses the platform or
     /// `install_dir/logs` default.
     pub logs_dir: Option<PathBuf>,
@@ -697,7 +698,6 @@ pub fn update_value(path: &Path, key: &str, value: &str) -> Result<(), String> {
     }
     Ok(())
 }
-
 #[cfg(test)]
 mod tests {
 

@@ -1,0 +1,143 @@
+//! Builtin service definitions (#519).
+//!
+//! Inherent impls live outside registry so the registry file stays inside the
+//! source budget; the contract and the service literal are still the same ones
+//! the registry's own tests exercise.
+
+use serde_json::{json, Value};
+
+use super::contract::{Capability as KernelCapability, CapabilityName, Effect, ImplRef};
+use super::registry::{contract_for, Carrier, Kind, Restart, Service, State, RESERVED_ID};
+use crate::platform::limits::Limits;
+
+impl Service {
+    /// The in-process core service. It is always running and never enters the
+    /// supervisor state machine. It is launcher-backed, so its contract uses the
+    /// launcher failure set and default obligations: there is no supervised
+    /// process to drive hooks or probes.
+    pub fn builtin_svc(limits: &Limits) -> Service {
+        let caps = vec![
+            KernelCapability {
+                name: CapabilityName::new("version"),
+                desc: "svcd version".into(),
+                input_schema: Some(json!({"type": "object", "properties": {}})),
+                output_schema: None,
+                effect: Effect::Read,
+                idempotent: true,
+            },
+            KernelCapability {
+                name: CapabilityName::new("health"),
+                desc: "svcd health".into(),
+                input_schema: Some(json!({"type": "object", "properties": {}})),
+                output_schema: None,
+                effect: Effect::Read,
+                idempotent: true,
+            },
+        ];
+        builtin_service(
+            RESERVED_ID,
+            "core service management",
+            json!({}),
+            caps,
+            limits,
+        )
+    }
+
+    /// The in-process file service (#519). Roots are bound by the supervisor
+    /// at reload from flow_file_roots; an empty list disables every call.
+    #[cfg(feature = "orchestrate")]
+    pub fn builtin_file(limits: &Limits) -> Service {
+        let caps = vec![
+            KernelCapability {
+                name: CapabilityName::new("list"),
+                desc: "List a directory under a configured file root".into(),
+                input_schema: Some(json!({
+                    "type": "object",
+                    "properties": {"path": {"type": "string"}}
+                })),
+                output_schema: None,
+                effect: Effect::Read,
+                idempotent: true,
+            },
+            KernelCapability {
+                name: CapabilityName::new("read"),
+                desc: "Read a UTF-8 file under a configured file root".into(),
+                input_schema: Some(json!({
+                    "type": "object",
+                    "properties": {"path": {"type": "string"}},
+                    "required": ["path"]
+                })),
+                output_schema: None,
+                effect: Effect::Read,
+                idempotent: true,
+            },
+            KernelCapability {
+                name: CapabilityName::new("write"),
+                desc: "Write a UTF-8 file under a configured file root".into(),
+                input_schema: Some(json!({
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string"},
+                        "text": {"type": "string"}
+                    },
+                    "required": ["path", "text"]
+                })),
+                output_schema: None,
+                effect: Effect::Write,
+                idempotent: false,
+            },
+        ];
+        builtin_service(
+            "file",
+            "builtin file capabilities",
+            json!({"roots": []}),
+            caps,
+            limits,
+        )
+    }
+}
+
+fn builtin_service(
+    id: &str,
+    desc: &str,
+    binding: Value,
+    caps: Vec<KernelCapability>,
+    limits: &Limits,
+) -> Service {
+    Service {
+        id: id.into(),
+        kind: Kind::Core,
+        version: env!("CARGO_PKG_VERSION").into(),
+        protocol: 1,
+        desc: desc.into(),
+        display_name: None,
+        deps: Vec::new(),
+        contract: contract_for(
+            id,
+            env!("CARGO_PKG_VERSION"),
+            caps,
+            Carrier::Launcher,
+            limits,
+        ),
+        impl_ref: Some(ImplRef {
+            tag: "builtin".into(),
+            binding,
+        }),
+        exec: None,
+        lifecycle: None,
+        capability_hooks: Default::default(),
+        enabled: true,
+        restart: Restart::Never,
+        remain_after_exit: false,
+        compat: None,
+        state: State::Running,
+        pid: None,
+        since: None,
+        ready_since: None,
+        next_at: None,
+        failures: 0,
+        last_exit: None,
+        config: None,
+        install_dir: None,
+    }
+}

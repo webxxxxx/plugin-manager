@@ -104,6 +104,17 @@ pub(super) const FLOW_KEYS: &[ConfKey] = &[
         needs_restart: true,
     },
     ConfKey {
+        key: "flow_file_roots",
+        label: "file 能力根目录",
+        group: Group::Flow,
+        kind: Kind::Path,
+        default: "未设（能力不可用）",
+        doc: "内置 file 能力可访问的绝对根目录，逗号或分号分隔；空 = 能力不可用。",
+        recommend: "只放流程需要读写的目录；不要指向 / 或用户主目录。",
+        editable_in_console: true,
+        needs_restart: true,
+    },
+    ConfKey {
         key: "flow_checkpoint_keep_days",
         label: "checkpoint 保留天数",
         group: Group::Flow,

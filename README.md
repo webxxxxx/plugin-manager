@@ -378,6 +378,7 @@ cpu_budget_percent = 90             # 软闸 + cgroup / Job Object 硬限
 | `flow_checkpoint` | off | 流的默认 checkpoint 开关；流里的 `checkpoint` 覆盖；开启后每步落盘，可跨重启恢复。 | 重启 daemon |
 | `flow_checkpoint_max` | 64（1..10000） | 最多保留多少个带 checkpoint 的 run。 | 重启 daemon |
 | `flow_checkpoint_keep_days` | 7（1..365，缺省跟随 `flow_runs_keep_days`） | checkpoint 目录最多保留几天。 | 重启 daemon |
+| `flow_file_roots` | 未设（能力不可用） | 内置 file 能力可访问的绝对根目录，逗号/分号分隔；空 = 不可用。 | 重启 daemon |
 
 #### 安全
 

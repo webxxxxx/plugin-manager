@@ -156,6 +156,9 @@ bind = 127.0.0.1:8787
 # flow_checkpoint = off
 # flow_checkpoint_max = 64
 # flow_checkpoint_keep_days = 7
+# Absolute roots the builtin file capability may touch, comma or semicolon
+# separated. Empty (the default) leaves the capability disabled.
+# flow_file_roots = /srv/svcd/files
 
 # Logs. `logs_dir` is one of the three roots above; the platform default is
 # used only when the file does not name it.

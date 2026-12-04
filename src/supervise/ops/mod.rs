@@ -1,6 +1,8 @@
 //! 监督真正干活的部分：起进程、写文件、重启与探针。
 
 pub mod builtin_adapter;
+#[cfg(feature = "orchestrate")]
+pub mod builtin_file;
 pub mod factory;
 #[cfg(feature = "orchestrate")]
 pub mod flow;

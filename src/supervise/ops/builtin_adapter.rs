@@ -4,6 +4,7 @@
 //! 可用位；\`call\` 直接返回结果。这样 \`svc\` 也能和插件一样被 \`Instance\` 调用，
 //! 而不需要一条特殊路径。
 
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -14,12 +15,14 @@ use crate::kernel::contract::{
 };
 use crate::kernel::failure::{Failure, Rejection};
 
+use super::builtin_file;
+
 /// 内置 adapter 的装配入口：\`tag=builtin\`。
 pub struct BuiltinLauncher;
 
 impl Launcher for BuiltinLauncher {
-    fn launch(&self, contract: &Contract, _spec: &ImplRef) -> Result<Box<dyn Wire>, Failure> {
-        Ok(Box::new(BuiltinWire::new(contract.clone())))
+    fn launch(&self, contract: &Contract, spec: &ImplRef) -> Result<Box<dyn Wire>, Failure> {
+        Ok(Box::new(BuiltinWire::from_ref(contract, spec)))
     }
 }
 
@@ -27,17 +30,42 @@ impl Launcher for BuiltinLauncher {
 /// 具体投影仍由调用方决定。
 pub struct BuiltinWire {
     contract: Contract,
+    roots: Vec<PathBuf>,
     running: Arc<AtomicBool>,
     forced_failure: Option<crate::kernel::failure::Class>,
 }
 
 impl BuiltinWire {
+    #[cfg(test)]
     pub fn new(contract: Contract) -> BuiltinWire {
+        BuiltinWire::with_roots(contract, Vec::new())
+    }
+
+    fn with_roots(contract: Contract, roots: Vec<PathBuf>) -> BuiltinWire {
         BuiltinWire {
             contract,
+            roots,
             running: Arc::new(AtomicBool::new(true)),
             forced_failure: None,
         }
+    }
+
+    /// The launcher entry: the service spec carries the runtime roots the
+    /// supervisor bound at reload.
+    pub fn from_ref(contract: &Contract, spec: &ImplRef) -> BuiltinWire {
+        let roots = spec
+            .binding
+            .get("roots")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(PathBuf::from)
+                    .collect()
+            })
+            .unwrap_or_default();
+        BuiltinWire::with_roots(contract.clone(), roots)
     }
 
     #[cfg(test)]
@@ -46,7 +74,10 @@ impl BuiltinWire {
         self
     }
 
-    fn value(&self, capability: &str) -> Result<Value, Failure> {
+    fn value(&self, capability: &str, arguments: &Value) -> Result<Value, Failure> {
+        if self.contract.id.as_str() == "file" {
+            return builtin_file::dispatch(&self.roots, capability, arguments);
+        }
         match capability {
             "version" => Ok(json!({ "version": env!("CARGO_PKG_VERSION") })),
             "health" => Ok(json!({ "state": "ready" })),
@@ -98,7 +129,7 @@ impl Wire for BuiltinWire {
             )));
             return Ok(());
         }
-        let value = self.value(invocation.capability.as_str());
+        let value = self.value(invocation.capability.as_str(), &invocation.arguments);
         done(value.map(Reply::Value));
         Ok(())
     }
@@ -130,6 +161,7 @@ mod tests {
         Capability, CapabilityName, Control, Effect, Instance, Limits, Obligations, ServiceId,
     };
     use crate::kernel::failure::Class;
+    use crate::kernel::registry::Service;
 
     fn contract() -> Contract {
         sample_contract(Limits::default())
@@ -145,6 +177,46 @@ mod tests {
             Box::new(BuiltinWire::new(contract()).forced_failure(class)),
         )
         .expect("valid contract")
+    }
+
+    #[test]
+    fn the_file_builtin_writes_and_reads_through_its_bound_roots() {
+        let dir = crate::platform::test_support::TempDir::new();
+        let root = dir.0.join("files");
+        std::fs::create_dir_all(&root).expect("root");
+        let mut service = Service::builtin_file(&crate::platform::limits::test_default());
+        if let Some(spec) = service.impl_ref.as_mut() {
+            spec.binding = json!({"roots": [root]});
+        }
+        let mut instance = Instance::new(
+            service.contract.clone(),
+            Box::new(BuiltinWire::from_ref(
+                &service.contract,
+                service.impl_ref.as_ref().expect("spec"),
+            )),
+        )
+        .expect("valid contract");
+
+        match instance
+            .call_blocking(Invocation::new(
+                "write",
+                json!({"path": "a.txt", "text": "hi"}),
+                std::time::Duration::from_secs(1),
+            ))
+            .expect("write")
+        {
+            Reply::Value(value) => assert_eq!(value["bytes"], 2),
+        }
+        match instance
+            .call_blocking(Invocation::new(
+                "read",
+                json!({"path": "a.txt"}),
+                std::time::Duration::from_secs(1),
+            ))
+            .expect("read")
+        {
+            Reply::Value(value) => assert_eq!(value["text"], "hi"),
+        }
     }
 
     #[test]
