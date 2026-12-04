@@ -2,7 +2,7 @@
   "schema": 1,
   "id": "sample-operators",
   "version": "1.0.0",
-  "desc": "reference: every v1 expression operator in one output mapping",
+  "desc": "表达式速查：在一个输出映射里跑一遍 v1 的全部算子",
   "flow": {
     "const": {
       "n": 7,
@@ -74,7 +74,7 @@
     ],
     "capability": {
       "name": "operators",
-      "desc": "evaluate every expression operator once",
+      "desc": "在一个输出里演示 v1 的全部表达式算子",
       "output": "matrix",
       "effect": "read",
       "idempotent": true

@@ -2,7 +2,7 @@
   "schema": 1,
   "id": "sample-loop-files",
   "version": "1.0.0",
-  "desc": "builtin file: list a root, read every .txt entry through a filtered serial loop, summarize the run",
+  "desc": "批量处理：遍历目录里的 .txt 文件逐个读取，汇总成一份清单",
   "flow": {
     "const": {
       "dir": ".",
@@ -87,7 +87,7 @@
     ],
     "capability": {
       "name": "sweep",
-      "desc": "read every .txt entry of a file root through one serial loop",
+      "desc": "串行遍历根目录下的 .txt 文件，汇总成一份清单",
       "output": "summary",
       "effect": "read",
       "idempotent": true

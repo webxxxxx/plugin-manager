@@ -12,7 +12,7 @@ on. Sources live here; `plugin bundle` turns each directory into a signed
 | `mcp-echo/` | `mcp-echo` | `echo` / `add` / `status` capabilities on `POST /mcp` and the stdio `mcp` bridge |
 | `ws-panel/` | `ws-panel` | WebSocket downlink + `tools/call` uplink, with a live web UI |
 | `sse-panel/` | `sse-panel` | SSE downlink + `POST /rpc` uplink, with `Last-Event-ID` replay in the UI |
-| `stream-panel/` | `stream-panel` | one package for both: SSE and WebSocket downlink + `tools/call` uplink, with a page that opens both |
+| `stream-panel/` | `stream-panel` | 实时事件流示例：每秒一条机房温度读数，同一个包同时提供 SSE 与 WebSocket，页面同时开两条流 |
 
 All payloads are Python 3 scripts (`interpreter: python3 >= 3.8`), so WSL only
 needs `python3`; there is no native build step per package.

@@ -5,7 +5,7 @@
   "name": "SSE + WebSocket 面板",
   "version": "1.0.0",
   "platform": "x86_64-unknown-linux-gnu",
-  "desc": "One package for both plugin UI streams: SSE downlink + WebSocket downlink/uplink",
+  "desc": "实时事件流示例：每秒推送一条机房温度读数，同一个页面同时展示 SSE 与 WebSocket",
   "exec": {
     "path": "payload/bin/agent.py",
     "ready": "notify"
@@ -17,7 +17,7 @@
   "capabilities": [
     {
       "name": "status",
-      "desc": "Report the tick counter and uptime",
+      "desc": "查看当前事件序号、机房温度与运行时长",
       "inputSchema": {
         "type": "object",
         "properties": {},
@@ -26,13 +26,13 @@
     },
     {
       "name": "emit",
-      "desc": "Broadcast one custom notification to both UI streams",
+      "desc": "手动推送一条事件，两条流都能收到",
       "inputSchema": {
         "type": "object",
         "properties": {
           "text": {
             "type": "string",
-            "description": "Text carried by the notification"
+            "description": "事件内容"
           }
         },
         "required": [
