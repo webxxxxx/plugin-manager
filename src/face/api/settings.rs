@@ -69,6 +69,10 @@ impl ApiFace {
                         // plugins (#298).
                         row["roots"] = json!(plugin_root_rows(&self.config.paths));
                     }
+                    if entry.kind == crate::platform::config_doc::Kind::Enum {
+                        row["options"] =
+                            json!(crate::platform::config_doc::enum_options(entry.key));
+                    }
                     row
                 })
                 .collect();

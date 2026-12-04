@@ -376,6 +376,10 @@ _Avoid_: 节点、任务、stage
 step 把调用期间收到的 data 事件折成单值的两种 `stream.mode`：`collect` 收集成有界数组；`fold` 用 `/acc` 与 `/chunk` 两个表达式归约。省略 `stream` 时只记录事件、不改输出。边界、失败口径与示例见 [docs/flow-streams.md](docs/flow-streams.md)。
 _Avoid_: 收集模式 / 聚合模式（用 `stream.mode`）
 
+**调用方数据目录（Caller data directory）**:
+builtin `file` / `script` 在没有配置时的默认根：流调用是 `<data>/flows/<flowId>/data`，插件调用是 `<data>/plugins/<pluginId>/data`（插件→builtin 反向调用尚未开放）。首次调用时创建，删除流或卸载插件不清理。外部调用（MCP / CLI / API）没有这个目录，只有 `<data>/temp` 与 `file_roots` / `script_allow` 的追加项。
+_Avoid_: 工作目录（那是 `script.run` 的 cwd）、沙箱根
+
 **入口（Entrance）**:
 流对外的 0/1 个同步能力。有入口的流可被 `tools/call` 调用，没有入口的流只能被触发器启动。
 _Avoid_: 端口、endpoint

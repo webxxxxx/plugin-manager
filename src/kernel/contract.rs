@@ -332,6 +332,28 @@ impl ProgressToken {
     }
 }
 
+/// 谁发起了这次调用。
+///
+/// 流和插件各有自己的数据目录，builtin 用它决定默认根；外部调用（MCP /
+/// CLI / API）没有身份，只按配置追加的根授权。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Caller {
+    #[cfg_attr(not(feature = "flow"), allow(dead_code))]
+    Flow(String),
+    /// Plugin→builtin calls do not exist yet; the variant keeps the permission
+    /// model ready for that path.
+    #[allow(dead_code)]
+    Plugin(String),
+}
+
+impl Caller {
+    pub fn id(&self) -> &str {
+        match self {
+            Caller::Flow(id) | Caller::Plugin(id) => id,
+        }
+    }
+}
+
 /// 一次调用：能力名、参数、期限 / 预算，以及可选的幂等键、进度 token 与 trace。
 #[derive(Debug, Clone)]
 pub struct Invocation {
@@ -339,6 +361,8 @@ pub struct Invocation {
     pub arguments: Value,
     /// 调用方给的时限预算；内核到点即判 [`Class::Timeout`]，实现不得延长。
     pub timeout: Duration,
+    /// 调用方身份；builtin 用它选默认数据根。
+    pub caller: Option<Caller>,
     /// 调用方愿意为这次调用花的资源上限；内核只透传。
     ///
     /// 只有内核自己的单测读写它；生产还没有按预算裁事的执行器。
@@ -366,12 +390,20 @@ impl Invocation {
             capability: CapabilityName::new(capability),
             arguments,
             timeout,
+            caller: None,
             budget: Budget::default(),
             idempotency: None,
             progress: None,
             trace: None,
             cancel: CancelToken::default(),
         }
+    }
+
+    /// 标记这次调用来自某条流或某个插件；内置能力据此给默认数据根。
+    #[cfg_attr(not(feature = "flow"), allow(dead_code))]
+    pub fn with_caller(mut self, caller: Caller) -> Invocation {
+        self.caller = Some(caller);
+        self
     }
 
     /// 设置预算。只有内核单测用它（`invocation_carries_budget_and_progress`）；

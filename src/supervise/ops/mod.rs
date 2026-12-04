@@ -1,9 +1,7 @@
 //! 监督真正干活的部分：起进程、写文件、重启与探针。
 
 pub mod builtin_adapter;
-#[cfg(feature = "flow")]
 pub mod builtin_file;
-#[cfg(feature = "flow")]
 pub mod builtin_script;
 #[cfg(feature = "flow")]
 pub mod builtin_stream;

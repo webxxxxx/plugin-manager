@@ -53,9 +53,12 @@ pub trait StepCalls {
     fn binding(&self, service: &str) -> Option<Value>;
     /// Submit one call. `Err` never reached the carrier. `events` is `Some` for
     /// a flow step: the carrier must deliver events there instead of a
-    /// control-channel reply.
+    /// control-channel reply. `flow` is the calling flow's service id; the
+    /// carrier records it as the caller so builtins can pick a data root.
+    #[allow(clippy::too_many_arguments)]
     fn invoke(
         &mut self,
+        flow: &str,
         service: &str,
         capability: &str,
         arguments: Value,

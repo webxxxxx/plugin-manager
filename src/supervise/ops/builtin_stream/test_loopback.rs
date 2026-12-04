@@ -29,10 +29,6 @@ pub(crate) fn drain(receiver: &mpsc::Receiver<Event>) -> Vec<Event> {
     receiver.try_iter().collect()
 }
 
-pub(crate) fn allow(port: u16) -> Vec<String> {
-    vec![format!("127.0.0.1:{port}")]
-}
-
 #[derive(Debug, Clone)]
 pub(crate) struct Request {
     pub method: String,

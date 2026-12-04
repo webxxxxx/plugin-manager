@@ -1,9 +1,10 @@
 //! The builtin url capability (#520).
 //!
-//! Only hosts in flow_url_allow are reachable, only over HTTPS (loopback HTTP
+//! There is no host allowlist: every HTTPS target is reachable (loopback HTTP
 //! is admitted in tests so the client path can be exercised without a local
-//! CA), redirects are followed one hop at a time with the same check, and the
-//! response body is capped. No credentials are sent and no proxy is used.
+//! CA), redirects are followed one hop at a time with the scheme re-checked,
+//! and the response body is capped. No credentials are sent and no proxy is
+//! used.
 //!
 //! The streaming capabilities url.sse and url.ws live in builtin_stream
 //! (#521); they reuse the same target policy and add their own connection
@@ -26,7 +27,6 @@ const MAX_BODY: usize = 1024 * 1024;
 const MAX_REDIRECTS: usize = 5;
 
 pub(crate) fn dispatch(
-    allow: &[String],
     capability: &str,
     arguments: &Value,
     timeout: Duration,
@@ -34,26 +34,20 @@ pub(crate) fn dispatch(
     limits: &Limits,
     events: Option<&EventSink>,
 ) -> Result<Value, Failure> {
-    if allow.is_empty() {
-        return Err(unavailable(
-            "url capability is not configured: set flow_url_allow",
-        ));
-    }
     match capability {
         "sse" => {
             return super::builtin_stream::sse::dispatch(
-                allow, arguments, timeout, cancel, limits, events,
+                arguments, timeout, cancel, limits, events,
             )
         }
         "ws" => {
             return super::builtin_stream::ws::dispatch(
-                allow, arguments, timeout, cancel, limits, events,
+                arguments, timeout, cancel, limits, events,
             )
         }
         _ => {}
     }
     let mut url = super::builtin_stream::http::target(
-        allow,
         arguments,
         super::builtin_stream::http::Scheme::Https,
     )?;
@@ -103,7 +97,6 @@ pub(crate) fn dispatch(
         }
         super::builtin_stream::http::check_url(
             &url,
-            allow,
             super::builtin_stream::http::Scheme::Https,
         )?;
         let remaining = deadline.saturating_duration_since(Instant::now());
@@ -233,10 +226,6 @@ fn failure(detail: impl Into<String>) -> Failure {
     Failure::new(Class::ImplementationError, Retry::Never, detail.into())
 }
 
-fn unavailable(detail: impl Into<String>) -> Failure {
-    Failure::new(Class::MissingDependency, Retry::Never, detail.into())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -312,29 +301,12 @@ ok",
         (port, handle)
     }
 
-    fn allow(port: u16) -> Vec<String> {
-        vec![format!("127.0.0.1:{port}")]
-    }
-
     #[test]
-    fn https_and_the_allowlist_are_checked_without_network() {
+    fn https_is_checked_without_network() {
         let url = Url::parse("https://api.example.com/x").expect("url");
-        assert!(
-            http::check_url(&url, &["api.example.com".to_string()], http::Scheme::Https).is_ok()
-        );
-        assert!(http::check_url(
-            &url,
-            &["other.example.com".to_string()],
-            http::Scheme::Https
-        )
-        .is_err());
+        assert!(http::check_url(&url, http::Scheme::Https).is_ok());
         let plain = Url::parse("http://api.example.com").expect("url");
-        assert!(http::check_url(
-            &plain,
-            &["api.example.com".to_string()],
-            http::Scheme::Https
-        )
-        .is_err());
+        assert!(http::check_url(&plain, http::Scheme::Https).is_err());
     }
 
     #[test]
@@ -342,7 +314,6 @@ ok",
         let token = CancelToken::default();
         token.cancel();
         let error = dispatch(
-            &["api.example.com".to_string()],
             "get",
             &json!({"url": "https://api.example.com"}),
             Duration::from_secs(1),
@@ -355,39 +326,8 @@ ok",
     }
 
     #[test]
-    fn an_empty_allowlist_disables_the_capability() {
-        let error = dispatch(
-            &[],
-            "get",
-            &json!({"url": "https://example.com"}),
-            Duration::from_secs(1),
-            &CancelToken::default(),
-            &Limits::default(),
-            None,
-        )
-        .expect_err("disabled");
-        assert_eq!(error.class, Class::MissingDependency);
-    }
-
-    #[test]
-    fn a_host_outside_the_allowlist_is_refused() {
-        let error = dispatch(
-            &["api.example.com".to_string()],
-            "get",
-            &json!({"url": "https://other.example.com"}),
-            Duration::from_secs(1),
-            &CancelToken::default(),
-            &Limits::default(),
-            None,
-        )
-        .expect_err("host");
-        assert!(error.detail.contains("flow_url_allow"), "{}", error.detail);
-    }
-
-    #[test]
     fn http_outside_test_loopback_is_refused() {
         let error = dispatch(
-            &["example.com".to_string()],
             "get",
             &json!({"url": "http://example.com"}),
             Duration::from_secs(1),
@@ -405,7 +345,6 @@ ok",
             "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
         ]);
         let value = dispatch(
-            &allow(port),
             "get",
             &json!({"url": format!("http://127.0.0.1:{port}/")}),
             Duration::from_secs(5),
@@ -426,7 +365,6 @@ ok",
             "HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\ndone",
         ]);
         let value = dispatch(
-            &allow(port),
             "get",
             &json!({"url": format!("http://127.0.0.1:{port}/")}),
             Duration::from_secs(5),
@@ -441,29 +379,9 @@ ok",
     }
 
     #[test]
-    fn a_cross_host_redirect_is_refused() {
-        let (port, handle) = serve(vec![
-            "HTTP/1.1 302 Found\r\nLocation: http://localhost/next\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-        ]);
-        let error = dispatch(
-            &allow(port),
-            "get",
-            &json!({"url": format!("http://127.0.0.1:{port}/")}),
-            Duration::from_secs(5),
-            &CancelToken::default(),
-            &Limits::default(),
-            None,
-        )
-        .expect_err("cross-host redirect");
-        handle.join().expect("server");
-        assert!(error.detail.contains("flow_url_allow"), "{}", error.detail);
-    }
-
-    #[test]
     fn credentials_in_the_url_are_refused() {
         let (port, handle) = serve(Vec::new());
         let error = dispatch(
-            &allow(port),
             "get",
             &json!({"url": format!("http://user:pass@127.0.0.1:{port}/")}),
             Duration::from_secs(1),
@@ -489,7 +407,6 @@ ok",
         );
         let (port, handle) = serve(vec![response]);
         let value = dispatch(
-            &allow(port),
             "get",
             &json!({"url": format!("http://127.0.0.1:{port}/")}),
             Duration::from_secs(5),
@@ -509,7 +426,6 @@ ok",
     fn a_slow_response_times_out() {
         let (port, handle) = slow_server(Duration::from_secs(2));
         let error = dispatch(
-            &allow(port),
             "get",
             &json!({"url": format!("http://127.0.0.1:{port}/"), "timeout_ms": 100}),
             Duration::from_secs(5),
@@ -528,7 +444,6 @@ ok",
             "HTTP/1.1 201 Created\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
         ]);
         let value = dispatch(
-            &allow(port),
             "post",
             &json!({"url": format!("http://127.0.0.1:{port}/"), "body": "hello"}),
             Duration::from_secs(5),

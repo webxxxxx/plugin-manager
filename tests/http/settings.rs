@@ -99,14 +99,15 @@ fn settings_get_reports_values_sources_and_metadata() {
     let keys = response.body["keys"].as_array().expect("keys");
     // Live keys; `config_doc`'s own guard keeps the table honest, this pins
     // that the route projects every key the build can actually apply. The
-    // 编排 group (13 keys, #490/#518/#519/#520/#522) follows `orchestrate` and
+    // 编排 group (10 keys, #490/#518/#519/#520/#522) follows `orchestrate` and
     // 桌面 (`close_action`) follows `gui`, so an http-only build shows neither
-    // — the console derives one tab per group from this payload.
-    let optional = if cfg!(feature = "flow") { 13 } else { 0 };
+    // — the console derives one tab per group from this payload. The builtin
+    // `file` / `script` allowlists sit in 安全 and are always present.
+    let optional = if cfg!(feature = "flow") { 10 } else { 0 };
     let desktop = if cfg!(feature = "gui") { 1 } else { 0 };
     assert_eq!(
         keys.len(),
-        58 + optional + desktop,
+        60 + optional + desktop,
         "the screen shows every documented key its build can apply"
     );
     assert_eq!(
@@ -130,6 +131,13 @@ fn settings_get_reports_values_sources_and_metadata() {
     assert_eq!(log_level["source"], "file");
     assert_eq!(log_level["value"], "info");
     assert_eq!(log_level["kind"], "enum");
+    assert_eq!(
+        log_level["options"],
+        json!(["error", "warn", "info", "debug", "trace"])
+    );
+    if cfg!(feature = "flow") {
+        assert_eq!(by_key("flow_runs_store")["options"], json!(["file"]));
+    }
     assert_eq!(log_level["editable"], true);
     assert_eq!(log_level["label"], "日志级别");
     assert!(log_level["doc"].as_str().unwrap_or("").contains("级别"));

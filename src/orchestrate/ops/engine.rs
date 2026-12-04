@@ -516,6 +516,7 @@ impl Engine {
             Some(Ok(args)) => {
                 self.notifier.enqueue(
                     run.record.id.clone(),
+                    run.record.flow.clone(),
                     service,
                     capability,
                     args,

@@ -149,6 +149,7 @@ impl ActiveRun {
             });
         });
         match calls.invoke(
+            &self.record.flow,
             &step.target.service,
             &step.target.capability,
             input,

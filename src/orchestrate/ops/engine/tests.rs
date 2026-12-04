@@ -19,6 +19,7 @@ use crate::platform::settings::Settings;
 use crate::platform::test_support::TempDir;
 
 struct Call {
+    flow: String,
     capability: String,
     arguments: Value,
     events: Option<crate::kernel::contract::EventSink>,
@@ -69,8 +70,10 @@ impl StepCalls for Fake {
         self.binding.clone()
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn invoke(
         &mut self,
+        flow: &str,
         service: &str,
         capability: &str,
         arguments: Value,
@@ -86,6 +89,7 @@ impl StepCalls for Fake {
         }
         let _ = service;
         self.calls.push(Call {
+            flow: flow.to_string(),
             capability: capability.to_string(),
             arguments,
             events,
@@ -178,6 +182,7 @@ fn one_step_flow_dispatches_and_replies_with_the_entry_output() {
     let id = harness.submit("digest", flow, json!({}), json!({"in": true}));
     harness.tick();
     assert_eq!(harness.fake.calls.len(), 1);
+    assert_eq!(harness.fake.calls[0].flow, "digest");
     assert_eq!(harness.fake.calls[0].capability, "version");
     assert_eq!(harness.fake.calls[0].arguments, json!({"x": 1}));
     harness.fake.complete(json!({"text": "hello", "other": 1}));

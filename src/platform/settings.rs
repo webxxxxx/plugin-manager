@@ -54,9 +54,6 @@ pub struct Settings {
     /// reconciles. Milliseconds; `0` disables the periodic rescan. Default:
     /// 5000.
     pub rescan_interval_ms: Option<u64>,
-    /// Removed on 2026-11-22 (ADR-0005 amendment): the daemon no longer waits
-    /// for `services.d` at boot. The key is still parsed so an old document
-    /// boots, but the bootstrap warns and ignores the value.
     pub boot_scan_wait_ms: Option<u64>,
     /// Global concurrent flow runs, 1..64 (#490). Requires a restart.
     pub flow_max_runs: Option<usize>,
@@ -75,9 +72,8 @@ pub struct Settings {
     pub flow_checkpoint: Option<bool>,
     pub flow_checkpoint_max: Option<usize>,
     pub flow_checkpoint_keep_days: Option<u32>,
-    pub flow_file_roots: Option<Vec<PathBuf>>,
-    pub flow_script_allow: Option<Vec<PathBuf>>,
-    pub flow_url_allow: Option<Vec<String>>,
+    pub file_roots: Option<Vec<PathBuf>>,
+    pub script_allow: Option<Vec<PathBuf>>,
     /// Per-service log directory; empty uses the platform default.
     pub logs_dir: Option<PathBuf>,
     /// Optional read-only static site root. When set, the daemon serves files
@@ -216,6 +212,7 @@ impl Settings {
     }
 }
 
+mod builtin;
 mod close_action;
 mod env;
 mod flow;
@@ -432,6 +429,8 @@ pub fn parse(text: &str, base: &Path) -> Result<Settings, String> {
                 // an old document bootable. The bootstrap warns and ignores it.
                 settings.boot_scan_wait_ms = Some(parse_u64(value, "boot_scan_wait_ms", index)?)
             }
+            _ if builtin::is_key(key) => builtin::parse(&mut settings, key, value, index)
+                .expect("builtin::is_key guarantees a builtin parse arm")?,
             _ if flow::is_key(key) => flow::parse(&mut settings, key, value, index)
                 .expect("flow::is_key guarantees a flow parse arm")?,
             "logs_dir" => settings.logs_dir = Some(resolve(base, value)),
@@ -1155,5 +1154,7 @@ fn block(begin: &str, end: &str, body: &str) -> String {
 mod document_tests;
 
 #[cfg(test)]
+mod builtin_tests;
+
 #[cfg(test)]
 mod flow_tests;

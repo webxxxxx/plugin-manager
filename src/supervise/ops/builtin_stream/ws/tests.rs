@@ -7,7 +7,7 @@ use super::*;
 use crate::kernel::contract::{CancelToken, EventKind, Limits};
 use crate::kernel::failure::Class;
 use crate::supervise::ops::builtin_stream::test_loopback as server;
-use crate::supervise::ops::builtin_stream::test_loopback::{allow, capture, drain};
+use crate::supervise::ops::builtin_stream::test_loopback::{capture, drain};
 
 #[test]
 fn a_text_frame_becomes_a_data_event_and_peer_close_ends_the_session() {
@@ -22,7 +22,6 @@ fn a_text_frame_becomes_a_data_event_and_peer_close_ends_the_session() {
     let port = server.port;
     let (sink, receiver) = capture();
     let value = dispatch(
-        &allow(port),
         &json!({"url": format!("ws://127.0.0.1:{port}/socket")}),
         Duration::from_secs(5),
         &CancelToken::default(),
@@ -57,7 +56,6 @@ fn send_messages_are_written_before_receiving() {
     });
     let port = server.port;
     let value = dispatch(
-        &allow(port),
         &json!({
             "url": format!("ws://127.0.0.1:{port}/"),
             "send": ["a", "b"]
@@ -82,7 +80,6 @@ fn max_bytes_stops_before_an_oversized_message() {
     });
     let port = server.port;
     let value = dispatch(
-        &allow(port),
         &json!({"url": format!("ws://127.0.0.1:{port}/"), "max_bytes": 3}),
         Duration::from_secs(5),
         &CancelToken::default(),
@@ -112,7 +109,6 @@ fn max_messages_stops_the_session_with_a_close_frame() {
     let port = server.port;
     let (sink, receiver) = capture();
     let value = dispatch(
-        &allow(port),
         &json!({"url": format!("ws://127.0.0.1:{port}/"), "max_messages": 2}),
         Duration::from_secs(5),
         &CancelToken::default(),
@@ -139,7 +135,6 @@ fn a_ping_is_answered_with_a_pong() {
     });
     let port = server.port;
     let value = dispatch(
-        &allow(port),
         &json!({"url": format!("ws://127.0.0.1:{port}/")}),
         Duration::from_secs(5),
         &CancelToken::default(),
@@ -162,7 +157,6 @@ fn fragmented_text_is_assembled_before_delivery() {
     let port = server.port;
     let (sink, receiver) = capture();
     let value = dispatch(
-        &allow(port),
         &json!({"url": format!("ws://127.0.0.1:{port}/")}),
         Duration::from_secs(5),
         &CancelToken::default(),
@@ -183,7 +177,6 @@ fn a_binary_frame_is_refused() {
     });
     let port = server.port;
     let error = dispatch(
-        &allow(port),
         &json!({"url": format!("ws://127.0.0.1:{port}/")}),
         Duration::from_secs(5),
         &CancelToken::default(),
@@ -204,7 +197,6 @@ fn a_reserved_close_code_is_refused() {
     });
     let port = server.port;
     let error = dispatch(
-        &allow(port),
         &json!({"url": format!("ws://127.0.0.1:{port}/")}),
         Duration::from_secs(5),
         &CancelToken::default(),
@@ -231,7 +223,6 @@ fn a_wrong_accept_key_is_refused() {
     });
     let port = server.port;
     let error = dispatch(
-        &allow(port),
         &json!({"url": format!("ws://127.0.0.1:{port}/")}),
         Duration::from_secs(5),
         &CancelToken::default(),
@@ -256,7 +247,6 @@ fn a_silent_session_goes_idle() {
     });
     let port = server.port;
     let value = dispatch(
-        &allow(port),
         &json!({
             "url": format!("ws://127.0.0.1:{port}/"),
             "idle_timeout_ms": 100
@@ -285,7 +275,6 @@ fn a_silent_session_times_out() {
     });
     let port = server.port;
     let error = dispatch(
-        &allow(port),
         &json!({"url": format!("ws://127.0.0.1:{port}/"), "timeout_ms": 100}),
         Duration::from_secs(5),
         &CancelToken::default(),
@@ -318,7 +307,6 @@ fn cancellation_ends_the_session_quickly() {
     });
     let started = Instant::now();
     let error = dispatch(
-        &allow(port),
         &json!({"url": format!("ws://127.0.0.1:{port}/")}),
         Duration::from_secs(5),
         &token,

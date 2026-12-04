@@ -24,6 +24,8 @@ use super::store::{FileStore, Ring};
 
 struct Pending {
     run: String,
+    /// The flow that owns this notification; the caller identity for builtins.
+    flow: String,
     service: String,
     capability: String,
     args: Value,
@@ -61,6 +63,7 @@ impl Notifier {
     pub(super) fn enqueue(
         &mut self,
         run: String,
+        flow: String,
         service: String,
         capability: String,
         args: Value,
@@ -70,6 +73,7 @@ impl Notifier {
             run.clone(),
             Pending {
                 run,
+                flow,
                 service,
                 capability,
                 args,
@@ -137,6 +141,7 @@ impl Notifier {
             });
             let args = pending.args.clone();
             match calls.invoke(
+                &pending.flow,
                 &pending.service,
                 &pending.capability,
                 args,

@@ -1,4 +1,6 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
+#[cfg(feature = "flow")]
+use std::collections::BTreeSet;
 use std::fs;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -64,7 +66,6 @@ impl Supervisor {
         raw_hub: Arc<crate::wire::contract::rawhub::RawHub>,
         notifier: Notifier,
     ) -> Self {
-        #[cfg(feature = "flow")]
         registry.configure_builtins(&config);
         let wake = Arc::new(Wake::new());
         let factory = SlotFactory::new(config.clone(), wake.clone(), raw_hub, notifier);

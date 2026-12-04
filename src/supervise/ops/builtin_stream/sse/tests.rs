@@ -7,7 +7,7 @@ use super::*;
 use crate::kernel::contract::{CancelToken, Limits};
 use crate::kernel::failure::Class;
 use crate::supervise::ops::builtin_stream::test_loopback as server;
-use crate::supervise::ops::builtin_stream::test_loopback::{allow, capture, drain};
+use crate::supervise::ops::builtin_stream::test_loopback::{capture, drain};
 
 #[test]
 fn chunked_events_keep_their_name_id_and_multiline_data() {
@@ -30,7 +30,6 @@ fn chunked_events_keep_their_name_id_and_multiline_data() {
     let port = server.port;
     let (sink, receiver) = capture();
     let value = dispatch(
-        &allow(port),
         &json!({"url": format!("http://127.0.0.1:{port}/events")}),
         Duration::from_secs(5),
         &CancelToken::default(),
@@ -67,7 +66,6 @@ fn a_query_only_url_uses_an_origin_form_path() {
     });
     let port = server.port;
     let value = dispatch(
-        &allow(port),
         &json!({"url": format!("http://127.0.0.1:{port}?x=1")}),
         Duration::from_secs(5),
         &CancelToken::default(),
@@ -109,7 +107,6 @@ fn a_chunk_header_split_across_reads_does_not_spin() {
     let port = server.port;
     let (sink, receiver) = capture();
     let value = dispatch(
-        &allow(port),
         &json!({"url": format!("http://127.0.0.1:{port}/")}),
         Duration::from_secs(5),
         &CancelToken::default(),
@@ -139,7 +136,6 @@ fn a_content_length_body_is_read_to_eof() {
     });
     let port = server.port;
     let value = dispatch(
-        &allow(port),
         &json!({"url": format!("http://127.0.0.1:{port}/")}),
         Duration::from_secs(5),
         &CancelToken::default(),
@@ -175,7 +171,6 @@ fn max_events_stops_the_stream_with_a_limit_summary() {
     let port = server.port;
     let (sink, receiver) = capture();
     let value = dispatch(
-        &allow(port),
         &json!({"url": format!("http://127.0.0.1:{port}/"), "max_events": 2}),
         Duration::from_secs(5),
         &CancelToken::default(),
@@ -206,7 +201,6 @@ fn max_bytes_stops_before_an_oversized_event() {
     });
     let port = server.port;
     let value = dispatch(
-        &allow(port),
         &json!({"url": format!("http://127.0.0.1:{port}/"), "max_bytes": 5}),
         Duration::from_secs(5),
         &CancelToken::default(),
@@ -247,7 +241,6 @@ fn cancellation_ends_the_call_quickly() {
     });
     let started = Instant::now();
     let error = dispatch(
-        &allow(port),
         &json!({"url": format!("http://127.0.0.1:{port}/")}),
         Duration::from_secs(5),
         &token,
@@ -281,7 +274,6 @@ fn a_silent_stream_times_out() {
     });
     let port = server.port;
     let error = dispatch(
-        &allow(port),
         &json!({"url": format!("http://127.0.0.1:{port}/"), "timeout_ms": 100}),
         Duration::from_secs(5),
         &CancelToken::default(),
@@ -319,7 +311,6 @@ fn reconnect_resumes_with_the_last_event_id() {
     let port = server.port;
     let (sink, receiver) = capture();
     let value = dispatch(
-        &allow(port),
         &json!({
             "url": format!("http://127.0.0.1:{port}/"),
             "reconnect": 1,
@@ -354,7 +345,6 @@ fn a_non_200_response_is_a_failure() {
     });
     let port = server.port;
     let error = dispatch(
-        &allow(port),
         &json!({"url": format!("http://127.0.0.1:{port}/")}),
         Duration::from_secs(5),
         &CancelToken::default(),
@@ -380,7 +370,6 @@ fn a_wrong_content_type_is_a_failure() {
     });
     let port = server.port;
     let error = dispatch(
-        &allow(port),
         &json!({"url": format!("http://127.0.0.1:{port}/")}),
         Duration::from_secs(5),
         &CancelToken::default(),
@@ -409,7 +398,6 @@ fn invalid_utf8_is_replaced_without_ending_the_stream() {
     let port = server.port;
     let (sink, receiver) = capture();
     let value = dispatch(
-        &allow(port),
         &json!({"url": format!("http://127.0.0.1:{port}/")}),
         Duration::from_secs(5),
         &CancelToken::default(),
@@ -439,7 +427,6 @@ fn cr_only_line_endings_are_accepted() {
     });
     let port = server.port;
     let value = dispatch(
-        &allow(port),
         &json!({"url": format!("http://127.0.0.1:{port}/")}),
         Duration::from_secs(5),
         &CancelToken::default(),
@@ -471,7 +458,6 @@ fn a_leading_bom_split_across_chunks_is_ignored() {
     let port = server.port;
     let (sink, receiver) = capture();
     let value = dispatch(
-        &allow(port),
         &json!({"url": format!("http://127.0.0.1:{port}/")}),
         Duration::from_secs(5),
         &CancelToken::default(),
@@ -504,7 +490,6 @@ fn a_partial_event_does_not_leak_into_the_reconnect() {
     let port = server.port;
     let (sink, receiver) = capture();
     let value = dispatch(
-        &allow(port),
         &json!({
             "url": format!("http://127.0.0.1:{port}/"),
             "reconnect": 1,
@@ -546,7 +531,6 @@ fn https_loopback_uses_the_rustls_client() {
     http::trust_for_test(server.certificate.clone());
     let port = server.port;
     let value = dispatch(
-        &[format!("localhost:{port}")],
         &json!({"url": format!("https://localhost:{port}/events")}),
         Duration::from_secs(5),
         &CancelToken::default(),

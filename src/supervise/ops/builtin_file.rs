@@ -1,7 +1,10 @@
 //! The builtin file capability (#519).
 //!
-//! Roots come from flow_file_roots; an empty list keeps the capability
-//! disabled. A path is relative to one root, canonicalized against it, and a
+//! Roots are bound by the supervisor as `<data>/temp` plus configured extras;
+//! the caller's own data directory (`<data>/flows/<flowId>/data` or
+//! `<data>/plugins/<pluginId>/data`) is added per call. Every path is resolved
+//! under a root; an empty list only exists in a direct construction and keeps
+//! the capability disabled. A path is relative to one root, canonicalized against it, and a
 //! final symlink is refused. The root itself is operator-owned; this gate is
 //! the same canonicalize + prefix shape the plugin UI uses.
 
@@ -25,7 +28,7 @@ pub(crate) fn dispatch(
 ) -> Result<Value, Failure> {
     if roots.is_empty() {
         return Err(unavailable(
-            "file capability is not configured: set flow_file_roots",
+            "file capability has no roots: set file_roots",
         ));
     }
     match capability {
@@ -342,7 +345,7 @@ mod tests {
     fn an_empty_root_list_disables_the_capability() {
         let error = dispatch(&[], "read", &json!({"path": "a"})).expect_err("disabled");
         assert_eq!(error.class, Class::MissingDependency);
-        assert!(error.detail.contains("flow_file_roots"), "{}", error.detail);
+        assert!(error.detail.contains("file_roots"), "{}", error.detail);
     }
 
     #[test]

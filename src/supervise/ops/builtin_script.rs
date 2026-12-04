@@ -1,6 +1,8 @@
 //! The builtin script capability (#522).
 //!
-//! A program is executed only when its canonical path is in flow_script_allow.
+//! A program is executed only when its canonical path is inside one of the
+//! allowed roots: the caller's data directory, `<data>/temp`, and any configured
+//! `script_allow` entry. An entry may also name one exact program.
 //! There is no shell: the caller passes the argv vector directly. The child
 //! runs under the host's tree guard, its environment is scrubbed to PATH (and
 //! SYSTEMROOT on Windows), stdout/stderr go to capped temp files, and
@@ -27,7 +29,7 @@ static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn dispatch(
-    allow: &[PathBuf],
+    roots: &[PathBuf],
     root: Option<&Path>,
     capability: &str,
     arguments: &Value,
@@ -38,9 +40,9 @@ pub(crate) fn dispatch(
     if capability != "run" {
         return Err(failure(format!("script has no capability {capability}")));
     }
-    if allow.is_empty() {
+    if roots.is_empty() {
         return Err(unavailable(
-            "script capability is not configured: set flow_script_allow",
+            "script capability has no allowed roots: set script_allow",
         ));
     }
     let program = arguments
@@ -53,13 +55,15 @@ pub(crate) fn dispatch(
     }
     let program = fs::canonicalize(&program)
         .map_err(|error| failure(format!("program is not accessible: {error}")))?;
-    let allowed = allow.iter().any(|candidate| {
+    let allowed = roots.iter().any(|candidate| {
         fs::canonicalize(candidate)
-            .map(|candidate| candidate == program)
+            .map(|candidate| program.starts_with(&candidate))
             .unwrap_or(false)
     });
     if !allowed {
-        return Err(failure("program is not in flow_script_allow"));
+        return Err(failure(
+            "program is outside the allowed script roots (the caller data directory, <data>/temp and script_allow)",
+        ));
     }
     #[cfg(windows)]
     if program
@@ -347,7 +351,7 @@ mod tests {
         )
         .expect_err("unlisted");
         assert!(
-            error.detail.contains("flow_script_allow"),
+            error.detail.contains("script_allow"),
             "{}",
             error.detail
         );
@@ -361,6 +365,26 @@ mod tests {
         fs::create_dir_all(&root).expect("root");
         let value = dispatch(
             std::slice::from_ref(&program),
+            Some(&root),
+            "run",
+            &json!({"program": program.to_string_lossy(), "args": args}),
+            Duration::from_secs(20),
+            &CancelToken::default(),
+            &limits(),
+        )
+        .expect("run");
+        assert_eq!(value["code"], 0, "{value}");
+    }
+
+    #[test]
+    fn a_program_under_an_allowed_directory_runs() {
+        let (program, args) = shell("exit 0");
+        let parent = program.parent().expect("program has a parent").to_path_buf();
+        let dir = TempDir::new();
+        let root = dir.0.join("scripts");
+        fs::create_dir_all(&root).expect("root");
+        let value = dispatch(
+            std::slice::from_ref(&parent),
             Some(&root),
             "run",
             &json!({"program": program.to_string_lossy(), "args": args}),

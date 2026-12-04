@@ -118,6 +118,16 @@ bind = 127.0.0.1:8787
 #   svc lan passwd <password>
 # auth_passwd = pbkdf2-sha256$10000$...
 
+# Attachment roots for the builtin file capability, comma or semicolon
+# separated. A flow call adds <data>/flows/<flowId>/data, a plugin call adds
+# <data>/plugins/<pluginId>/data (reverse call not open yet), and every caller
+# gets <data>/temp; this list adds to them.
+# file_roots = /srv/svcd/files
+# Attachment programs or directories for the builtin script capability, comma
+# or semicolon separated. Defaults follow file's caller data directory, plus
+# <data>/temp; a directory entry allows every program under it.
+# script_allow = /usr/local/bin/flow-tools
+
 # Transient plugin data (blob arguments/results) lives in <data>/temp. It is
 # derived, not configured; upload staging and status hooks use the same tree.
 # Files older than temp_retention_secs are deleted; 0 disables the cleanup
@@ -156,15 +166,6 @@ bind = 127.0.0.1:8787
 # flow_checkpoint = off
 # flow_checkpoint_max = 64
 # flow_checkpoint_keep_days = 7
-# Absolute roots the builtin file capability may touch, comma or semicolon
-# separated. Empty (the default) leaves the capability disabled.
-# flow_file_roots = /srv/svcd/files
-# Absolute programs the builtin script capability may execute, comma or
-# semicolon separated. Empty (the default) leaves the capability disabled.
-# flow_script_allow = /usr/bin/python3
-# Hosts the builtin url capability may reach, comma or semicolon separated.
-# Empty (the default) leaves the capability disabled; https only.
-# flow_url_allow = api.example.com
 
 # Logs. `logs_dir` is one of the three roots above; the platform default is
 # used only when the file does not name it.

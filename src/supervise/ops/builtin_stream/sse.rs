@@ -26,14 +26,13 @@ const MAX_RETRY_MS: u64 = 30_000;
 const BOM: [u8; 3] = [0xEF, 0xBB, 0xBF];
 
 pub(crate) fn dispatch(
-    allow: &[String],
     arguments: &Value,
     timeout: Duration,
     cancel: &CancelToken,
     limits: &Limits,
     events: Option<&EventSink>,
 ) -> Result<Value, Failure> {
-    let url = http::target(allow, arguments, Scheme::Https)?;
+    let url = http::target(arguments, Scheme::Https)?;
     let max_events = http::integer_arg(arguments, "max_events", DEFAULT_MAX_EVENTS, 1, MAX_EVENTS)?;
     let max_bytes = http::integer_arg(
         arguments,

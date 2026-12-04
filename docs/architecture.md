@@ -301,7 +301,7 @@ src/
 
 `orchestrate/` 已有 #497 的 `model/`、`check/` 与 #498 的 `ops/`（表达式求值、调度器、file run store、composite launcher）；#499 加触发器，#500 加完成通知，#518 加 checkpoint/resume 与清理；`cluster/` 仍不建：**目录在第一个文件出现时创建**，不建空壳。
 
-构建特性（#494）：`flow` 是独立 feature，默认与 `http` 一起开；`gui` 只加桌面壳，不隐含编排；`--no-default-features` 的 lean 构建既没有 HTTP 面也没有编排，读到 `flow` 定义时给出明确拒绝原因而不是静默接受。`node tools/check.mjs features` 编译默认 / lean / http-only / flow-only（Windows 再加 gui），`tools/check_features.py --expect flow|no-flow` 读构建产物里的标记，矩阵与标记互补。运行时视图在 `platform/features.rs`（#527）：`svcd version` 打印它，`/api/v1/version` 以 `features` 数组返回它，设置页按它隐藏未编译特性的分组（`编排` → `flow`，`桌面` → `gui`）。
+构建特性（#494）：`flow` 是独立 feature，默认与 `http` 一起开；`gui` 只加桌面壳，不隐含编排；`--no-default-features` 的 lean 构建既没有 HTTP 面也没有编排，读到 `flow` 定义时给出明确拒绝原因而不是静默接受。builtin `file` / `script` 不依赖 `flow`，lean 构建同样注册并用 `<data>/temp` + 配置追加绑定（调用方数据目录按调用时加）；`url` 服务始终注册，但整个 HTTP/TLS 客户端跟随 `flow`：lean 构建的 `tools/list` 不暴露 `url.*`，直接调用返回 `missing_dependency`（消息点名需要 `flow` feature）。`node tools/check.mjs features` 编译默认 / lean / http-only / flow-only（Windows 再加 gui），`tools/check_features.py --expect flow|no-flow` 读构建产物里的标记，矩阵与标记互补。运行时视图在 `platform/features.rs`（#527）：`svcd version` 打印它，`/api/v1/version` 以 `features` 数组返回它，设置页按它隐藏未编译特性的分组（`编排` → `flow`，`桌面` → `gui`）。
 
 `platform/storage` 是内容寻址存储（原 `blob.rs`）：上传会话、分片、过期回收。它和 `log` 的文件轮转同类——都是技术资源，所以归平台，不归领域。领域侧只需要契约能表达「这个大参数是 `$blob` 引用」。
 

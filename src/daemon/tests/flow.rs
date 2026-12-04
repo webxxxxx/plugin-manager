@@ -513,7 +513,9 @@ fn flow_upsert_installs_a_definition_and_delete_removes_it() {
         json!({"definition": definition("digest", "svc.version")}),
     );
     assert_eq!(again["result"]["replaced"], true, "{again}");
-
+    let data = daemon.config.paths.data_dir.join("flows/digest/data");
+    std::fs::create_dir_all(&data).expect("flow data");
+    std::fs::write(data.join("keep.txt"), "keep").expect("data file");
     let removed = send_on(
         &mut daemon,
         channel::Endpoint::Admin,
@@ -522,6 +524,7 @@ fn flow_upsert_installs_a_definition_and_delete_removes_it() {
     );
     assert_eq!(removed["result"]["deleted"], true, "{removed}");
     assert!(!path.exists());
+    assert!(data.join("keep.txt").exists(), "flow.delete keeps caller data");
     let listed = send_on(&mut daemon, channel::Endpoint::User, "flow.list", json!({}));
     assert_eq!(listed["result"]["flows"], json!([]), "{listed}");
 }

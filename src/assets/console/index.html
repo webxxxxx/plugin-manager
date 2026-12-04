@@ -4970,11 +4970,10 @@ function showSettingsModal(data) {
     } else if (entry.kind === 'bool') {
       control.appendChild(settingsSwitch(entry, mark, unmark));
     } else if (entry.kind === 'enum') {
-      const options = entry.key === 'workload'
-        ? ['tiny', 'interactive', 'streaming']
-        : entry.key === 'close_action'
-          ? ['tray', 'hide', 'quit']
-          : ['error', 'warn', 'info', 'debug', 'trace'];
+      // The server owns the choices: a key the console does not know about
+      // must not inherit another key's list (flow_runs_store once fell back to
+      // the log levels).
+      const options = Array.isArray(entry.options) ? entry.options : [];
       const labels = entry.key === 'close_action'
         ? { tray: '只关窗口（托盘保留）', hide: '关窗口并移除托盘', quit: '连同进程退出' }
         : {};

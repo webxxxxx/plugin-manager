@@ -218,12 +218,6 @@ pub fn generated(settings: &Settings) -> String {
          # flow_checkpoint = off\n\
          # flow_checkpoint_max = 64\n\
          # flow_checkpoint_keep_days = 7\n\
-         # Absolute roots for the builtin file capability; empty = disabled.\n\
-         # flow_file_roots = /srv/svcd/files\n\
-         # Absolute programs the builtin script capability may execute; empty = disabled.\n\
-         # flow_script_allow = /usr/bin/python3\n\
-         # Hosts the builtin url capability may reach; https only; empty = disabled.\n\
-         # flow_url_allow = api.example.com\n\
          # Derived, read-only layout:\n\
          #   services.d = {services}\n\
          #   trust.d    = {trust}\n\
@@ -330,7 +324,11 @@ pub fn generated(settings: &Settings) -> String {
          # static assets are exempt, so a page with more assets still loads.\n\
          # stream_buffer_bytes bounds one handler's output buffer.\n\
          # Set the web/API password with: svc lan passwd <password>\n\
-         # auth_passwd = pbkdf2-sha256$...\n",
+         # auth_passwd = pbkdf2-sha256$...\n\
+         # Builtin capability allowlists. Callers already get their data\n\
+         # directory and <data>/temp; this adds extra roots or programs.\n\
+         # file_roots = /srv/svcd/files\n\
+         # script_allow = /usr/local/bin/flow-tools\n",
         config_dir = config_dir.display(),
         data_dir = data_dir.display(),
         logs_dir = logs_dir.display(),

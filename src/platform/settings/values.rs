@@ -4,6 +4,8 @@
 //! shapes (bools, byte sizes, numbers) and the trailing-comment rule, so the
 //! parser and the console's "edit one key" path agree on what a value is.
 
+use std::path::PathBuf;
+
 /// A trailing `# ...` comment is allowed after a value when the hash is
 /// preceded by whitespace. `svc config tune` writes the derivation on the same
 /// line, and a hand-edited file may do the same.
@@ -50,6 +52,26 @@ pub(super) fn parse_u64(value: &str, key: &str, index: usize) -> Result<u64, Str
     value
         .parse::<u64>()
         .map_err(|_| format!("line {}: invalid {} {:?}", index + 1, key, value))
+}
+
+/// Comma/semicolon-separated absolute paths. Empty entries are dropped.
+pub(super) fn parse_paths(key: &str, value: &str, index: usize) -> Result<Vec<PathBuf>, String> {
+    let mut paths = Vec::new();
+    for part in value.split([',', ';']) {
+        let part = part.trim();
+        if part.is_empty() {
+            continue;
+        }
+        let path = PathBuf::from(part);
+        if !path.is_absolute() {
+            return Err(format!(
+                "line {}: {key} entries must be absolute: {part}",
+                index + 1
+            ));
+        }
+        paths.push(path);
+    }
+    Ok(paths)
 }
 
 pub(super) fn parse_usize(value: &str, key: &str, index: usize) -> Result<usize, String> {

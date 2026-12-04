@@ -31,14 +31,13 @@ const OP_PING: u8 = 0x9;
 const OP_PONG: u8 = 0xA;
 
 pub(crate) fn dispatch(
-    allow: &[String],
     arguments: &Value,
     timeout: Duration,
     cancel: &CancelToken,
     limits: &Limits,
     events: Option<&EventSink>,
 ) -> Result<Value, Failure> {
-    let url = http::target(allow, arguments, Scheme::WebSocket)?;
+    let url = http::target(arguments, Scheme::WebSocket)?;
     let max_messages = http::integer_arg(
         arguments,
         "max_messages",

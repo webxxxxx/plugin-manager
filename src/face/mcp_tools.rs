@@ -19,6 +19,19 @@ use crate::wire::control::channel::Endpoint;
 use crate::wire::message::rpc;
 use serde_json::{json, Value};
 
+/// Whether this service's implementation is compiled into the build. The
+/// `url` service is always registered, but its whole HTTP/TLS client follows
+/// the `flow` feature; a lean build must not advertise tools that can only
+/// fail.
+fn compiled(service: &str) -> bool {
+    #[cfg(not(feature = "flow"))]
+    if service == "url" {
+        return false;
+    }
+    let _ = service;
+    true
+}
+
 /// Project the current plugin tool surface.
 ///
 /// The daemon supplies the live predicate because the registry snapshot alone
@@ -32,10 +45,10 @@ where
     // The capability surface, not the kind, decides whether a service exposes
     // tools: the builtin `svc` is a core service with tools. Only plugins get a
     // `<id>.start` tool, because only a supervised process can be dead.
-    for svc in reg
-        .values()
-        .filter(|svc| svc.kind == Kind::Plugin || !svc.contract.surface().is_empty())
-    {
+    for svc in reg.values().filter(|svc| {
+        compiled(svc.id.as_str())
+            && (svc.kind == Kind::Plugin || !svc.contract.surface().is_empty())
+    }) {
         let live = is_live(&svc.id);
         if svc.kind == Kind::Plugin || !live {
             out.push(json!({
@@ -624,23 +637,26 @@ mod tests {
 
         let names = names(&tools(&registry, |_| true));
 
-        assert_eq!(
-            names,
-            vec![
-                "file.list".to_string(),
-                "file.read".to_string(),
-                "file.write".to_string(),
-                "script.run".to_string(),
-                "svc.health".to_string(),
-                "svc.version".to_string(),
+        let mut expected = vec![
+            "file.list".to_string(),
+            "file.read".to_string(),
+            "file.write".to_string(),
+            "script.run".to_string(),
+            "svc.health".to_string(),
+            "svc.version".to_string(),
+        ];
+        if cfg!(feature = "flow") {
+            expected.extend([
                 "url.get".to_string(),
                 "url.head".to_string(),
                 "url.post".to_string(),
                 "url.put".to_string(),
                 "url.sse".to_string(),
                 "url.ws".to_string(),
-            ]
-        );
+            ]);
+        }
+        expected.sort();
+        assert_eq!(names, expected);
     }
 
     #[test]

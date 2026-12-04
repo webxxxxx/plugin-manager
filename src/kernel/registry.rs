@@ -1,7 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
-#[cfg(feature = "flow")]
 use serde_json::json;
 
 use crate::kernel::contract::{
@@ -380,15 +379,12 @@ impl Registry {
         registry
             .insert(Service::builtin_svc(limits))
             .expect("the built-in svc id is inserted exactly once");
-        #[cfg(feature = "flow")]
         registry
             .insert(Service::builtin_file(limits))
             .expect("the built-in file id is inserted exactly once");
-        #[cfg(feature = "flow")]
         registry
             .insert(Service::builtin_script(limits))
             .expect("the built-in script id is inserted exactly once");
-        #[cfg(feature = "flow")]
         registry
             .insert(Service::builtin_url(limits))
             .expect("the built-in url id is inserted exactly once");
@@ -397,29 +393,32 @@ impl Registry {
 
     /// Bind the builtin capabilities to their runtime policy (the data dir is
     /// not part of a service definition). Called by the supervisor's reload.
-    #[cfg(feature = "flow")]
     pub fn configure_builtins(&mut self, config: &crate::platform::config::Config) {
-        let roots = config.settings.flow_file_roots.clone().unwrap_or_default();
+        // The binding carries the global default (`<data>/temp`) and the
+        // configured extras. A flow or plugin caller adds its own data
+        // directory at call time; an external caller gets temp plus extras.
+        let temp = config.paths.temp_dir.clone();
+        let data_dir = config.paths.data_dir.to_string_lossy().to_string();
+        let mut roots = vec![temp.clone()];
+        for root in config.settings.file_roots.clone().unwrap_or_default() {
+            if !roots.contains(&root) {
+                roots.push(root);
+            }
+        }
         if let Some(service) = self.services.get_mut("file") {
             if let Some(spec) = service.impl_ref.as_mut() {
-                spec.binding = json!({ "roots": roots });
+                spec.binding = json!({ "roots": roots, "data": data_dir });
             }
         }
-        let allow = config
-            .settings
-            .flow_script_allow
-            .clone()
-            .unwrap_or_default();
-        let root = config.paths.data_dir.join("flow-scripts");
+        let mut script_roots = vec![temp.clone()];
+        for path in config.settings.script_allow.clone().unwrap_or_default() {
+            if !script_roots.contains(&path) {
+                script_roots.push(path);
+            }
+        }
         if let Some(service) = self.services.get_mut("script") {
             if let Some(spec) = service.impl_ref.as_mut() {
-                spec.binding = json!({ "allow": allow, "root": root });
-            }
-        }
-        let hosts = config.settings.flow_url_allow.clone().unwrap_or_default();
-        if let Some(service) = self.services.get_mut("url") {
-            if let Some(spec) = service.impl_ref.as_mut() {
-                spec.binding = json!({ "hosts": hosts });
+                spec.binding = json!({ "roots": script_roots, "data": data_dir, "cwd": temp });
             }
         }
     }
@@ -654,19 +653,21 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn configure_builtins_binds_the_file_roots() {
+    fn configure_builtins_binds_temp_configured_roots_and_the_data_dir() {
         let dir = crate::platform::test_support::TempDir::new();
-        let root = dir.0.join("files");
-        let scripts = vec![dir.0.join("python3")];
+        let extra_file = dir.0.join("files");
+        let extra_script = dir.0.join("python3");
+        let paths = crate::platform::paths::Paths::under(&dir.0);
+        let temp = paths.temp_dir.clone();
+        let data = paths.data_dir.clone();
         let config = crate::platform::config::Config::with_paths(
             crate::platform::settings::Settings {
-                flow_file_roots: Some(vec![root.clone()]),
-                flow_script_allow: Some(scripts.clone()),
-                flow_url_allow: Some(vec!["api.example.com".into()]),
+                file_roots: Some(vec![extra_file.clone()]),
+                script_allow: Some(vec![extra_script.clone()]),
                 ..Default::default()
             },
             None,
-            crate::platform::paths::Paths::under(&dir.0),
+            paths,
         );
         let mut registry = Registry::with_builtin(&crate::platform::limits::test_default());
         registry.configure_builtins(&config);
@@ -674,23 +675,21 @@ mod tests {
             .get("file")
             .and_then(|service| service.impl_ref.as_ref())
             .expect("file service");
-        assert_eq!(spec.binding["roots"][0].as_str(), root.to_str());
+        assert_eq!(spec.binding["roots"][0].as_str(), temp.to_str());
+        assert_eq!(spec.binding["roots"][1].as_str(), extra_file.to_str());
+        assert_eq!(spec.binding["data"].as_str(), Some(data.to_string_lossy().as_ref()));
         let script = registry
             .get("script")
             .and_then(|service| service.impl_ref.as_ref())
             .expect("script service");
-        assert_eq!(script.binding["allow"][0].as_str(), scripts[0].to_str());
-        assert_eq!(
-            script.binding["root"].as_str(),
-            Some(
-                config
-                    .paths
-                    .data_dir
-                    .join("flow-scripts")
-                    .to_string_lossy()
-                    .as_ref()
-            )
-        );
+        assert_eq!(script.binding["roots"][0].as_str(), temp.to_str());
+        assert_eq!(script.binding["roots"][1].as_str(), extra_script.to_str());
+        assert_eq!(script.binding["cwd"].as_str(), temp.to_str());
+        let url = registry
+            .get("url")
+            .and_then(|service| service.impl_ref.as_ref())
+            .expect("url service");
+        assert!(url.binding.get("hosts").is_none());
     }
 
     #[test]

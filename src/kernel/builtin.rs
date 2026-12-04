@@ -45,9 +45,10 @@ impl Service {
         )
     }
 
-    /// The in-process url service (#520). The host allowlist is bound by the
-    /// supervisor at reload.
-    #[cfg(feature = "flow")]
+    /// The in-process url service (#520). The capability surface is always
+    /// declared, but the whole HTTP/TLS client lives behind the `flow` feature,
+    /// so a lean build answers `missing_dependency` instead of hiding the
+    /// service.
     pub fn builtin_url(limits: &Limits) -> Service {
         let caps = vec![
             KernelCapability {
@@ -157,15 +158,15 @@ impl Service {
         builtin_service(
             "url",
             "builtin url capabilities",
-            json!({"hosts": []}),
+            json!({}),
             caps,
             limits,
         )
     }
 
-    /// The in-process script service (#522). The allowlist and the working
-    /// directory are bound by the supervisor at reload.
-    #[cfg(feature = "flow")]
+    /// The in-process script service (#522). The allowed roots (caller data
+    /// directory, `<data>/temp` and configured extras) and the working directory
+    /// are bound by the supervisor at reload.
     pub fn builtin_script(limits: &Limits) -> Service {
         let caps = vec![KernelCapability {
             name: CapabilityName::new("run"),
@@ -193,9 +194,8 @@ impl Service {
         )
     }
 
-    /// The in-process file service (#519). Roots are bound by the supervisor
-    /// at reload from flow_file_roots; an empty list disables every call.
-    #[cfg(feature = "flow")]
+    /// The in-process file service (#519). The supervisor binds `<data>/temp`
+    /// plus the configured extras; the caller's data directory is added per call.
     pub fn builtin_file(limits: &Limits) -> Service {
         let caps = vec![
             KernelCapability {

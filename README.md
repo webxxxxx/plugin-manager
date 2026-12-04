@@ -52,7 +52,7 @@ node tools/check.mjs features                                       # 一次编�
 
 `svcd version` 把构建带上的特性打在构建行里（如 `svcd 0.1.91 (x86_64-unknown-linux-musl, protocol 3, features flow,http)`；lean 构建是 `features none`），`GET /api/v1/version` 以 `features` 数组返回同一份列表。控制台设置页按它隐藏未编译特性的分组：`编排` 跟 `flow`，`桌面` 跟 `gui`，所以 http-only 构建不会再显示改了也不生效的 tab。
 
-编排的执行器跟着 daemon 的事件循环跑（不另起线程）：一条流被能力调用或触发器入队后，按 DAG 发步骤、按契约重试，结束写一条 run 记录（`<data>/flow-runs/<run-id>.json`）和一行 `flows.log`。步骤的 `/reply` 是**能力值**：内置 `svc` 与复合入口直接给 JSON；插件的 MCP 工具结果由 daemon 投影——`structuredContent` 优先（blob 的 `$blob` 引用就在这里），单个 text 块能解析成 JSON 就给对象、否则给字符串，多块保留为 `{"content":[…]}`，`isError:true` 让该步失败；SSE 进度与 raw 流不进步骤，字节走 `$blob`。映射支持 `$map` / `$filter`（逐项绑定 `/item` 与 `/index`），过滤与重排不必再借 `loop`。管理面用 `flow.list`（流清单：状态、触发器、入口）、`flow.runs`（可过滤的列表）、`flow.run`（单条）、`flow.cancel`（取消）、`flow.trigger`（手动触发）、`flow.logs`（读 `flows.log`）、`flow.validate`（不写盘地跑加载器两段校验）、`flow.targets`（可作 step 目标的能力及其 schema）、`flow.upsert` / `flow.delete`（写/删 `services.d/<id>.json` 并 reload）、`flow.resume`（从 checkpoint 新 run）、`flow.checkpoints`（列出盘上 checkpoint）、`flow.checkpoint.clean`（按流/天数/全部清理）；checkpoint 默认关闭（全局 `flow_checkpoint`，每流 `flow.checkpoint` 覆盖）：on 每步落盘、off 只在失败时落盘；命令行是 `flow list|runs|show|trigger|cancel|validate|targets|logs|upsert|delete|resume|checkpoints` 与 `flow checkpoint clean`（`svc flow` 已删）；MCP 里对应 `svcd.flow_*` 同名工具；网页控制台的「编排」页读 `/api/v1/flows`、`/api/v1/runs`，写 `/api/v1/flows/{id}/trigger` 和 `/api/v1/runs/{id}/cancel`——都是同一条控制面的投影。内置 url 的 HTTPS 用 ureq 2 + rustls + webpki-roots（静态 Mozilla 根，不读 OS 根或私有 CA）；主机受 `flow_url_allow` 约束。并发、队列与保留策略见上面的编排配置表。步骤在调用期间收到 data 事件时，可用 `stream` 把它折成单值（默认 `collect`，`fold` 可选）；内置 url 的 HTTPS 用 ureq 2 + rustls + webpki-roots（静态 Mozilla 根，不读 OS 根或私有 CA）；`url.sse` 与 `url.ws` 复用同一套 rustls 配置（每个流各自建连），SSE 按事件投递、WS 在一次调用里完成发送与接收；主机受 `flow_url_allow` 约束。配置、边界与完整示例见 [docs/flow-streams.md](docs/flow-streams.md)。
+编排的执行器跟着 daemon 的事件循环跑（不另起线程）：一条流被能力调用或触发器入队后，按 DAG 发步骤、按契约重试，结束写一条 run 记录（`<data>/flow-runs/<run-id>.json`）和一行 `flows.log`。步骤的 `/reply` 是**能力值**：内置 `svc` 与复合入口直接给 JSON；插件的 MCP 工具结果由 daemon 投影——`structuredContent` 优先（blob 的 `$blob` 引用就在这里），单个 text 块能解析成 JSON 就给对象、否则给字符串，多块保留为 `{"content":[…]}`，`isError:true` 让该步失败；SSE 进度与 raw 流不进步骤，字节走 `$blob`。映射支持 `$map` / `$filter`（逐项绑定 `/item` 与 `/index`），过滤与重排不必再借 `loop`。管理面用 `flow.list`（流清单：状态、触发器、入口）、`flow.runs`（可过滤的列表）、`flow.run`（单条）、`flow.cancel`（取消）、`flow.trigger`（手动触发）、`flow.logs`（读 `flows.log`）、`flow.validate`（不写盘地跑加载器两段校验）、`flow.targets`（可作 step 目标的能力及其 schema）、`flow.upsert` / `flow.delete`（写/删 `services.d/<id>.json` 并 reload）、`flow.resume`（从 checkpoint 新 run）、`flow.checkpoints`（列出盘上 checkpoint）、`flow.checkpoint.clean`（按流/天数/全部清理）；checkpoint 默认关闭（全局 `flow_checkpoint`，每流 `flow.checkpoint` 覆盖）：on 每步落盘、off 只在失败时落盘；命令行是 `flow list|runs|show|trigger|cancel|validate|targets|logs|upsert|delete|resume|checkpoints` 与 `flow checkpoint clean`（`svc flow` 已删）；MCP 里对应 `svcd.flow_*` 同名工具；网页控制台的「编排」页读 `/api/v1/flows`、`/api/v1/runs`，写 `/api/v1/flows/{id}/trigger` 和 `/api/v1/runs/{id}/cancel`——都是同一条控制面的投影。内置 url 的 HTTPS 用 ureq 2 + rustls + webpki-roots（静态 Mozilla 根，不读 OS 根或私有 CA）；主机不受白名单约束。并发、队列与保留策略见上面的编排配置表。步骤在调用期间收到 data 事件时，可用 `stream` 把它折成单值（默认 `collect`，`fold` 可选）；内置 url 的 HTTPS 用 ureq 2 + rustls + webpki-roots（静态 Mozilla 根，不读 OS 根或私有 CA）；`url.sse` 与 `url.ws` 复用同一套 rustls 配置（每个流各自建连），SSE 按事件投递、WS 在一次调用里完成发送与接收；主机不受白名单约束。配置、边界与完整示例见 [docs/flow-streams.md](docs/flow-streams.md)。
 
 ## 快速开始
 
@@ -380,14 +380,13 @@ cpu_budget_percent = 90             # 软闸 + cgroup / Job Object 硬限
 | `flow_checkpoint` | off | 流的默认 checkpoint 开关；流里的 `checkpoint` 覆盖；开启后每步落盘，可跨重启恢复。 | 重启 daemon |
 | `flow_checkpoint_max` | 64（1..10000） | 最多保留多少个带 checkpoint 的 run。 | 重启 daemon |
 | `flow_checkpoint_keep_days` | 7（1..365，缺省跟随 `flow_runs_keep_days`） | checkpoint 目录最多保留几天；run 记录被淘汰时其 checkpoint 级联删除，所以实际窗口还受 `flow_runs_max`/`flow_runs_keep_days` 约束。 | 重启 daemon |
-| `flow_file_roots` | 未设（能力不可用） | 内置 file 能力可访问的绝对根目录，逗号/分号分隔；空 = 不可用。 | 重启 daemon |
-| `flow_script_allow` | 未设（能力不可用） | 内置 script 能力允许执行的程序绝对路径，逗号/分号分隔；空 = 不可用。 | 重启 daemon |
-| `flow_url_allow` | 未设（能力不可用） | 内置 url 能力（GET/HEAD/POST/PUT/SSE/WS）允许访问的主机（可带端口），逗号/分号分隔；空 = 不可用。 | 重启 daemon |
 
 #### 安全
 
 | 键 | 默认 | 干什么 | 改完怎么生效 |
 | --- | --- | --- | --- |
+| `file_roots` | 调用方数据目录 + `<data>/temp` + 本项追加 | 内置 file 能力的附加根目录，逗号/分号分隔的绝对路径；流默认用 `<data>/flows/<flowId>/data`，插件默认用 `<data>/plugins/<pluginId>/data`（反向调用尚未开放），全局默认 `<data>/temp`，外部调用用 `<data>/temp` 加本项。 | 重启 daemon |
+| `script_allow` | 调用方数据目录 + `<data>/temp` + 本项追加 | 内置 script 能力的附加程序或目录，逗号/分号分隔的绝对路径；目录下的程序都可执行；默认根同 file。 | 重启 daemon |
 | `auth_passwd` | 未设（用 `svc lan passwd` 设置） | 网页/API 的口令哈希。永远不要写明文。 | `svc lan passwd` 立即生效 |
 | `allow_insecure_install` | off | 允许安装验签失败时降级接受未签名包；开启后也允许导出未签名的包。 | 重启 daemon |
 | `vendor_login` | off | 同主机厂商后台（:80）已登录时，用浏览器里的厂商会话换 svcd 会话（`POST /vendor-login`），控制台不再要求密码；开着时能访问 :8787 的非浏览器客户端可伪造请求头拿到管理员会话。 | 重启 daemon |
@@ -661,6 +660,7 @@ cd plugins/wireguard && plugin-tools build   # 构建 + 打包；不带 --key �
 | [plugins/plugin-store](https://github.com/webxxxxx/plugins/tree/main/plugins/plugin-store) | 初版插件商店：读发布表、平台过滤、下载后交给宿主安装 |
 | [docs/plugins.md](https://github.com/webxxxxx/plugins/blob/main/docs/plugins.md) | 插件下载列表，CI 生成，只列每平台最新稳定版 |
 | [samples/spk-tests/](samples/spk-tests/README.md) | 五个 WSL 冒烟包：依赖、MCP、WS、SSE |
+| [samples/flows/](samples/flows/README.md) | 内置服务的流样例：每个内置服务一条，另加并行汇合、循环、流式与定时流水线 |
 
 ## 测试
 

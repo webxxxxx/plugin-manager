@@ -48,8 +48,10 @@ impl StepCalls for HostCalls<'_> {
             .map(|reference| reference.binding.clone())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn invoke(
         &mut self,
+        flow: &str,
         service: &str,
         capability: &str,
         arguments: Value,
@@ -72,7 +74,8 @@ impl StepCalls for HostCalls<'_> {
                 format!("target service \"{service}\" is gone"),
             )));
         };
-        let invocation = Invocation::new(capability, arguments, timeout);
+        let invocation = Invocation::new(capability, arguments, timeout)
+            .with_caller(crate::kernel::contract::Caller::Flow(flow.to_string()));
         let token = invocation.cancel.clone();
         // A slot is a plugin: its reply is an MCP tools/call result, not the
         // capability value. Launchers (builtin svc, composite entrance) already

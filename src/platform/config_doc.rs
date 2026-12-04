@@ -16,14 +16,20 @@
 // compiles the table but no endpoint reads it, so the allow stays scoped to
 // `not(feature = "http")` instead of becoming crate-wide.
 
+mod builtin;
 mod flow;
 mod model;
 
-pub use model::{ConfKey, Group, Kind};
+#[cfg_attr(not(feature = "http"), allow(unused_imports))]
+pub use model::{enum_options, ConfKey, Group, Kind};
 
-/// Every row, in README order: the main table then the orchestration rows.
+/// Every row, in README order: the main table, the builtin capability rows,
+/// then the orchestration rows.
 pub fn conf_keys() -> impl Iterator<Item = &'static ConfKey> {
-    CONF_KEYS.iter().chain(flow::FLOW_KEYS.iter())
+    CONF_KEYS
+        .iter()
+        .chain(builtin::BUILTIN_KEYS.iter())
+        .chain(flow::FLOW_KEYS.iter())
 }
 
 /// 设置面能显示的键：属于未编译特性的分组整组消失，所以控制台不会画出
@@ -32,6 +38,7 @@ pub fn conf_keys() -> impl Iterator<Item = &'static ConfKey> {
 pub fn visible_keys(enabled: impl Fn(&str) -> bool) -> impl Iterator<Item = &'static ConfKey> {
     conf_keys().filter(move |entry| entry.group.feature().is_none_or(&enabled))
 }
+
 /// `svcd.conf` 的全部 live 键，按分组与阅读顺序排列。
 pub const CONF_KEYS: &[ConfKey] = &[
     ConfKey {
@@ -738,22 +745,13 @@ mod tests {
             (_, Kind::Count) => "16",
             (_, Kind::Bool) => "on",
             (_, Kind::SocketAddr) => "127.0.0.1:8787",
-            ("flow_url_allow", _) => "api.example.com",
-            ("flow_script_allow", _) => {
+            (_, Kind::Path) => {
                 if cfg!(windows) {
                     "C:\\svcd-config-doc"
                 } else {
                     "/tmp/svcd-config-doc"
                 }
             }
-            ("flow_file_roots", _) => {
-                if cfg!(windows) {
-                    "C:\\svcd-config-doc"
-                } else {
-                    "/tmp/svcd-config-doc"
-                }
-            }
-            (_, Kind::Path) => "/tmp/svcd-config-doc",
             (_, Kind::PasswordHash) => "pbkdf2-sha256$10000$c2FsdA==$aGFzaA==",
         }
     }
@@ -847,6 +845,21 @@ mod tests {
     }
 
     #[test]
+    fn every_enum_key_has_options() {
+        for entry in conf_keys() {
+            if entry.kind != Kind::Enum {
+                continue;
+            }
+            assert!(
+                !enum_options(entry.key).is_empty(),
+                "{} is an enum with no console options",
+                entry.key
+            );
+        }
+        assert_eq!(enum_options("flow_runs_store"), &["file"]);
+    }
+
+    #[test]
     fn the_example_documents_every_key_and_nothing_else() {
         let mut documented = example_keys();
         // The example still lists the removed path keys so an operator can map
@@ -900,16 +913,14 @@ mod tests {
             "logs_dir",
             "static_root",
             "install_dir",
-            "flow_file_roots",
-            "flow_script_allow",
-            "flow_url_allow",
+            "file_roots",
+            "script_allow",
         ];
         let editable_roots = [
             "plugins_dir",
             "static_root",
-            "flow_file_roots",
-            "flow_script_allow",
-            "flow_url_allow",
+            "file_roots",
+            "script_allow",
         ];
         for entry in conf_keys() {
             if entry.kind == Kind::Path {

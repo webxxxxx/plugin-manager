@@ -69,6 +69,21 @@ impl Kind {
     }
 }
 
+/// The choices a console `enum` control offers for one key. Kept beside the
+/// value kinds so a new enum key cannot silently inherit another key's list:
+/// an empty result is a missing entry, and the table test rejects it.
+pub fn enum_options(key: &str) -> &'static [&'static str] {
+    match key {
+        "workload" => &["tiny", "interactive", "streaming"],
+        "log_level" => &["error", "warn", "info", "debug", "trace"],
+        "close_action" => &["tray", "hide", "quit"],
+        // `db` is parsed but refused at startup, so the console offers what a
+        // running daemon can actually use.
+        "flow_runs_store" => &["file"],
+        _ => &[],
+    }
+}
+
 /// 一行配置项元数据。
 #[derive(Debug, Clone, Copy)]
 pub struct ConfKey {

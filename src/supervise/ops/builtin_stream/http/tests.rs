@@ -2,7 +2,6 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use serde_json::json;
-use url::Url;
 
 use super::*;
 use crate::kernel::contract::{CancelToken, Contract, EventSink, Instance, Invocation, ReplySink};
@@ -20,10 +19,6 @@ use crate::supervise::ops::builtin_adapter::BuiltinWire;
 
 use super::super::test_loopback as server;
 
-fn allow(host: &str) -> Vec<String> {
-    vec![host.to_string()]
-}
-
 #[test]
 fn a_stream_call_returns_before_the_stream_finishes() {
     let loopback = server::serve(1, |_index, socket, _request| {
@@ -38,10 +33,7 @@ fn a_stream_call_returns_before_the_stream_finishes() {
         server::wait_for_close(socket);
     });
     let port = loopback.port;
-    let mut service = Service::builtin_url(&crate::platform::limits::test_default());
-    if let Some(spec) = service.impl_ref.as_mut() {
-        spec.binding = json!({"hosts": [format!("127.0.0.1:{port}")]});
-    }
+    let service = Service::builtin_url(&crate::platform::limits::test_default());
     let contract = service.contract.clone();
     let mut instance = Instance::new(
         contract.clone(),
@@ -113,8 +105,10 @@ fn a_real_sse_step_records_its_events() {
             Some(json!({}))
         }
 
+        #[allow(clippy::too_many_arguments)]
         fn invoke(
             &mut self,
+            _flow: &str,
             _service: &str,
             capability: &str,
             arguments: Value,
@@ -144,10 +138,7 @@ fn a_real_sse_step_records_its_events() {
         server::end_chunks(socket);
     });
     let port = loopback.port;
-    let mut service = Service::builtin_url(&crate::platform::limits::test_default());
-    if let Some(spec) = service.impl_ref.as_mut() {
-        spec.binding = json!({"hosts": [format!("127.0.0.1:{port}")]});
-    }
+    let service = Service::builtin_url(&crate::platform::limits::test_default());
     let contract = service.contract.clone();
     let instance = Instance::new(
         contract.clone(),
@@ -212,27 +203,14 @@ fn a_real_sse_step_records_its_events() {
 }
 
 #[test]
-fn an_empty_allowlist_is_a_missing_dependency() {
-    let error = target(
-        &[],
-        &json!({"url": "https://api.example.com"}),
-        Scheme::Https,
-    )
-    .expect_err("disabled");
-    assert_eq!(error.class, Class::MissingDependency);
-}
-
-#[test]
 fn a_stream_target_must_be_wss_outside_the_loopback_seam() {
     let error = target(
-        &allow("api.example.com"),
         &json!({"url": "ws://api.example.com/socket"}),
         Scheme::WebSocket,
     )
     .expect_err("ws");
     assert_eq!(error.class, Class::ImplementationError);
     target(
-        &allow("api.example.com"),
         &json!({"url": "wss://api.example.com/socket"}),
         Scheme::WebSocket,
     )
@@ -241,31 +219,17 @@ fn a_stream_target_must_be_wss_outside_the_loopback_seam() {
 
 #[test]
 fn https_is_the_only_stream_scheme() {
-    let error = target(
-        &allow("api.example.com"),
-        &json!({"url": "http://api.example.com"}),
-        Scheme::Https,
-    )
-    .expect_err("http");
+    let error = target(&json!({"url": "http://api.example.com"}), Scheme::Https).expect_err("http");
     assert_eq!(error.class, Class::ImplementationError);
 }
 
 #[test]
-fn credentials_and_unknown_hosts_are_refused() {
+fn credentials_are_refused() {
     let error = target(
-        &allow("api.example.com"),
         &json!({"url": "https://user:pass@api.example.com"}),
         Scheme::Https,
     )
     .expect_err("credentials");
-    assert_eq!(error.class, Class::ImplementationError);
-
-    let error = target(
-        &allow("api.example.com"),
-        &json!({"url": "https://other.example.com"}),
-        Scheme::Https,
-    )
-    .expect_err("host");
     assert_eq!(error.class, Class::ImplementationError);
 }
 
@@ -307,11 +271,4 @@ fn a_response_head_is_parsed_case_insensitively() {
     assert_eq!(head.header("content-type"), Some("text/event-stream"));
     assert_eq!(head.header("X-TEST"), Some("one"));
     assert!(parse_head(b"NOT HTTP\r\n\r\n").is_err());
-}
-
-#[test]
-fn check_url_accepts_a_port_specific_allowlist_entry() {
-    let url = Url::parse("https://api.example.com:8443/x").expect("url");
-    check_url(&url, &allow("api.example.com:8443"), Scheme::Https).expect("port match");
-    assert!(check_url(&url, &allow("api.example.com:9443"), Scheme::Https).is_err());
 }

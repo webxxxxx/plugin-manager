@@ -148,28 +148,21 @@ pub(crate) enum Scheme {
     WebSocket,
 }
 
-/// Parse and policy-check a stream target. The same allowlist as url.get
-/// applies; an empty list means the capability is unavailable.
-pub(crate) fn target(allow: &[String], arguments: &Value, scheme: Scheme) -> Result<Url, Failure> {
-    if allow.is_empty() {
-        return Err(Failure::new(
-            Class::MissingDependency,
-            Retry::Never,
-            "url capability is not configured: set flow_url_allow",
-        ));
-    }
+/// Parse and policy-check a stream target. There is no host allowlist; the
+/// scheme and the credential rule are the whole policy.
+pub(crate) fn target(arguments: &Value, scheme: Scheme) -> Result<Url, Failure> {
     let raw = arguments
         .get("url")
         .and_then(Value::as_str)
         .ok_or_else(|| failure("url must be a string"))?;
     let url = Url::parse(raw).map_err(|error| failure(format!("invalid url: {error}")))?;
-    check_url(&url, allow, scheme)?;
+    check_url(&url, scheme)?;
     Ok(url)
 }
 
-/// The per-URL half of the policy: scheme, credentials, and allowlist. The
-/// redirect path calls it again for every hop.
-pub(crate) fn check_url(url: &Url, allow: &[String], scheme: Scheme) -> Result<(), Failure> {
+/// The per-URL half of the policy: scheme and credentials. The redirect path
+/// calls it again for every hop.
+pub(crate) fn check_url(url: &Url, scheme: Scheme) -> Result<(), Failure> {
     let (secure, insecure, label) = match scheme {
         Scheme::Https => ("https", "http", "https"),
         Scheme::WebSocket => ("wss", "ws", "wss"),
@@ -181,20 +174,10 @@ pub(crate) fn check_url(url: &Url, allow: &[String], scheme: Scheme) -> Result<(
     if !url.username().is_empty() || url.password().is_some() {
         return Err(failure("url must not carry credentials"));
     }
-    let Some(host) = url.host_str() else {
+    if url.host_str().is_none() {
         return Err(failure("url has no host"));
-    };
-    let host_port = match url.port_or_known_default() {
-        Some(port) => format!("{host}:{port}"),
-        None => host.to_string(),
-    };
-    if allow
-        .iter()
-        .any(|entry| entry == host || entry == &host_port)
-    {
-        return Ok(());
     }
-    Err(failure(format!("host {host} is not in flow_url_allow")))
+    Ok(())
 }
 
 fn is_loopback(url: &Url) -> bool {
