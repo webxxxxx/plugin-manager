@@ -36,9 +36,17 @@ url 能力不再有主机白名单。装好后可以用 `flow targets` 核对目
 schema 是什么。
 
 只想在本地跑通 `sample-stream-two-ways`，可以装 `samples/spk-tests/stream-panel`
-（同时提供 SSE 与 WS），把两个地址换成
-`http://127.0.0.1:8787/plugin-ui/stream-panel/<token>/events` 与 `.../ws`；token 由
-`POST /api/v1/plugins/stream-panel/ui-token` 现签（1 小时有效）。
+（同时提供 SSE 与 WS）。插件 UI 地址带 1 小时有效的 token，不能写进仓库样例，用工具现生成：
+
+```sh
+node tools/flow_stream_local.mjs            # 生成 <config>/services.d/stream-panel-flow.json
+node tools/flow_stream_local.mjs --upsert   # 再交给 flow upsert 热加载
+```
+
+它从运行中的 svcd 读 `run/http.port`、`POST /api/v1/plugins/stream-panel/ui-token`，把
+`sse_url` / `ws_url` 填成 `/plugin-ui/stream-panel/<token>/events|ws`。daemon 不在默认位置时
+用 `--address host:port`（或 `--data-dir`）；LAN 开启时加 `--password`。token 过期后重跑
+即可；仓库里的 `sample-stream-two-ways.json` 始终保持占位地址。
 
 `sample-script-report` 用 `/bin/sh -c` 演示；默认允许根是调用方数据目录与 `<data>/temp`，
 `/bin` 不在其中，需要在 `script_allow` 里追加 `/bin` 或具体程序。生产环境应指向
