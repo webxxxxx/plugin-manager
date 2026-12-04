@@ -75,8 +75,13 @@ impl ConsoleHub {
     }
 
     /// 注册一个只读最新值的订阅者。新订阅者会唤醒 daemon 补一份快照。
+    ///
+    /// 清掉旧快照是必要的：`since` / `next_at` 不参与去重，新连接如果直接
+    /// 拿到上一次语义变化时的帧，这两个时间会停在几秒/几分钟前。清掉后
+    /// daemon 会在合并窗口内重建并发送一份带当前时间的快照。
     pub fn subscribe(self: &Arc<Self>) -> Subscription {
         self.subscribers.fetch_add(1, Ordering::AcqRel);
+        *self.latest.lock().expect("console snapshot") = None;
         self.wake();
         Subscription {
             hub: self.clone(),
@@ -84,13 +89,17 @@ impl ConsoleHub {
         }
     }
 
-    /// 发布一份快照。内容相同就不递增版本、不发送；`version` 由 hub 注入。
+    /// 发布一份快照。只有语义状态变化才递增版本、发送；`version` 由 hub 注入。
+    ///
+    /// `since` / `next_at` 是 `Now` 的整数秒换算，跨秒相位会 ±1 抖动；它们不
+    /// 是列表状态，不能因此唤醒所有订阅者。指纹里去掉这两个字段，完整帧仍
+    /// 带最新值，下一次真实变化一起更新。
     pub fn publish(&self, value: Value) {
-        let body = value.to_string();
+        let fingerprint = stable_fingerprint(&value);
         let mut latest = self.latest.lock().expect("console snapshot");
         if latest
             .as_ref()
-            .is_some_and(|published| published.json == body)
+            .is_some_and(|published| published.json == fingerprint)
         {
             return;
         }
@@ -100,7 +109,7 @@ impl ConsoleHub {
         let json = value.to_string();
         *latest = Some(Published {
             version,
-            json: body,
+            json: fingerprint,
             event: Arc::new(frame(version, &json)),
         });
         drop(latest);
@@ -154,6 +163,26 @@ impl Drop for Subscription {
     fn drop(&mut self) {
         self.hub.unsubscribe();
     }
+}
+
+/// 去掉纯时间换算抖动字段后的指纹；其余字段（state/pid/last_run/…）原样保留。
+fn stable_fingerprint(value: &Value) -> String {
+    let mut stable = value.clone();
+    if let Some(services) = stable.get_mut("services").and_then(Value::as_array_mut) {
+        for service in services {
+            if let Some(object) = service.as_object_mut() {
+                object.remove("since");
+            }
+        }
+    }
+    if let Some(flows) = stable.get_mut("flows").and_then(Value::as_array_mut) {
+        for flow in flows {
+            if let Some(object) = flow.as_object_mut() {
+                object.remove("next_at");
+            }
+        }
+    }
+    stable.to_string()
 }
 
 fn frame(version: u64, json: &str) -> Vec<u8> {
@@ -341,10 +370,10 @@ mod tests {
     #[test]
     fn the_last_subscriber_drops_the_snapshot() {
         let hub = Arc::new(ConsoleHub::new());
-        hub.publish(json!({"services": []}));
-        assert!(hub.snapshot().is_some());
         let first = hub.subscribe();
         let second = hub.subscribe();
+        hub.publish(json!({"services": []}));
+        assert!(hub.snapshot().is_some());
         drop(first);
         assert!(
             hub.snapshot().is_some(),
@@ -363,10 +392,62 @@ mod tests {
     }
 
     #[test]
+    fn time_only_changes_do_not_publish() {
+        let hub = Arc::new(ConsoleHub::new());
+        let mut subscription = hub.subscribe();
+        hub.publish(json!({
+            "services": [{"id": "a", "state": "running", "since": 1}],
+            "flows": [],
+        }));
+        assert!(subscription.poll().is_some());
+
+        hub.publish(json!({
+            "services": [{"id": "a", "state": "running", "since": 2}],
+            "flows": [],
+        }));
+        assert!(
+            subscription.poll().is_none(),
+            "a since tick alone must not wake subscribers"
+        );
+
+        hub.publish(json!({
+            "services": [{"id": "a", "state": "stopped", "since": 3}],
+            "flows": [],
+        }));
+        assert!(
+            subscription.poll().is_some(),
+            "a real state change still publishes"
+        );
+    }
+
+    #[test]
+    fn a_flow_next_at_tick_alone_does_not_publish() {
+        let hub = Arc::new(ConsoleHub::new());
+        let mut subscription = hub.subscribe();
+        hub.publish(json!({
+            "services": [],
+            "flows": [{"id": "f", "state": "running", "next_at": 10, "last_run": null}],
+        }));
+        assert!(subscription.poll().is_some());
+
+        hub.publish(json!({
+            "services": [],
+            "flows": [{"id": "f", "state": "running", "next_at": 11, "last_run": null}],
+        }));
+        assert!(subscription.poll().is_none(), "next_at jitter only");
+
+        hub.publish(json!({
+            "services": [],
+            "flows": [{"id": "f", "state": "running", "next_at": 11, "last_run": 12}],
+        }));
+        assert!(subscription.poll().is_some(), "a fired trigger publishes");
+    }
+
+    #[test]
     fn the_handler_writes_the_head_and_the_snapshot() {
         let hub = Arc::new(ConsoleHub::new());
-        hub.publish(json!({"services": [], "flows": [], "runs": []}));
         let mut stream = ConsoleSse::new(hub.subscribe());
+        hub.publish(json!({"services": [], "flows": [], "runs": []}));
         let bytes = drive(&mut stream, 64 * 1024, 8);
         let text = String::from_utf8_lossy(&bytes);
         assert!(text.starts_with("HTTP/1.1 200 OK\r\n"), "{text}");
