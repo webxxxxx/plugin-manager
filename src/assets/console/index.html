@@ -542,7 +542,10 @@
   .flow-desc { color:var(--muted); font-size:12px; margin-top:2px; max-width:42ch; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .flow-cell { min-width:0; }
   .flow-tags { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
-  .flow-triggers { display:flex; align-items:center; gap:4px; flex-wrap:wrap; }
+  /* One trigger per line: chips have different widths, and a row of them made
+     the column read as a single value. The td's vertical-align still centers
+     the whole stack (#542). */
+  .flow-triggers { display:flex; flex-direction:column; align-items:flex-start; gap:4px; }
   .trig { display:inline-flex; align-items:center; height:22px; padding:0 6px; border:1px solid var(--line); border-radius:7px; font-family:var(--mono); font-size:11px; color:#41506a; background:#fbfcfe; white-space:nowrap; }
   button.trig { cursor:pointer; }
   button.trig:hover { border-color:#bfd0f4; background:#f7faff; color:var(--brand); }
