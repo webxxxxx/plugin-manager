@@ -13,8 +13,8 @@ use serde_json::Value;
 use crate::kernel::contract::{CancelToken, Reply, ReplySink};
 use crate::kernel::failure::{Class, Failure, Retry, RetryShape};
 use crate::orchestrate::model::run::{
-    LoopFailure, LoopRecord, Notification, NotificationState, RunError, RunRecord, RunState,
-    SkipReason, StepRecord, StepState, Trigger,
+    LoopFailure, LoopRecord, Notification, NotificationState, RepeatRecord, RunError, RunRecord,
+    RunState, SkipReason, StepRecord, StepState, Trigger,
 };
 use crate::orchestrate::model::step::{OnError, Step};
 use crate::orchestrate::model::Join;
@@ -41,6 +41,8 @@ struct StepRun {
     ready_ms: Option<u64>,
     /// A gated step was approved once; it will not pause again（#591）.
     gate_approved: bool,
+    /// 条件循环的运行态（#592）：已完成轮数与下一轮时间。
+    repeat_state: Option<RepeatState>,
     facts: Option<TargetFacts>,
     token: Option<CancelToken>,
     deadline_ms: Option<u64>,
@@ -82,6 +84,13 @@ enum LoopItemStatus {
     /// 永久失败但被 `loop.max_failures` 容忍：输出里占 null 位（#587）。
     Failed,
     Filtered,
+}
+
+struct RepeatState {
+    /// 已完成（已求值 until）的轮数。
+    rounds: u32,
+    /// 下一轮最早派发的单调毫秒时间；`None` = 立即。
+    next_at_ms: Option<u64>,
 }
 
 struct LoopState {
@@ -163,6 +172,7 @@ impl ActiveRun {
             .iter()
             .map(|step| StepRecord {
                 queue_ms: None,
+                repeat_: None,
                 id: step.id.clone(),
                 target: format!("{}.{}", step.target.service, step.target.capability),
                 state: StepState::Pending,
@@ -216,6 +226,7 @@ impl ActiveRun {
                     item_attempts: 0,
                     ready_ms: None,
                     gate_approved: false,
+                    repeat_state: None,
                     facts: None,
                     token: None,
                     deadline_ms: None,
@@ -339,6 +350,19 @@ impl ActiveRun {
         step.token = None;
         step.deadline_ms = None;
         self.in_flight = self.in_flight.saturating_sub(1);
+        if self
+            .steps
+            .get(&done.step)
+            .is_some_and(|state| state.repeat_state.is_some())
+        {
+            match done.outcome {
+                Ok(value) => self.repeat_round_done(&done.step, value, now, clock, env),
+                Err(failure) => {
+                    self.fail_step(&done.step, failure, now, clock, env);
+                }
+            }
+            return;
+        }
         match done.outcome {
             Ok(value) => {
                 let value = match self.take_stream_value(&done.step) {
@@ -563,6 +587,16 @@ impl ActiveRun {
             self.schedule_loop(id, &step, facts, now, clock, env, calls);
             return true;
         }
+        if step.repeat.is_some() {
+            let ready = self
+                .steps
+                .get(id)
+                .and_then(|state| state.repeat_state.as_ref())
+                .is_none_or(|state| state.next_at_ms.is_none_or(|at| at <= now.mono_ms));
+            if !ready {
+                return false;
+            }
+        }
         self.dispatch(id, &step, facts, None, None, now, clock, env, calls)
     }
 
@@ -727,6 +761,83 @@ impl ActiveRun {
         self.settle_failed(id, failure, now_ms, clock, env);
     }
 
+    /// 一轮 repeat 完成：求值 until，决定继续、成功或超限失败（#592）。
+    fn repeat_round_done(
+        &mut self,
+        id: &str,
+        reply: Value,
+        now: Now,
+        clock: &Clock,
+        env: &mut RunEnv,
+    ) {
+        let Some(step) = self.flow.step(id).cloned() else {
+            return;
+        };
+        let Some(repeat) = step.repeat.as_ref() else {
+            return;
+        };
+        let done = match self.eval_reply_bool(&repeat.until, &reply) {
+            Ok(done) => done,
+            Err(error) => {
+                self.settle_failed(id, eval_failure(error), clock.epoch_ms(), clock, env);
+                return;
+            }
+        };
+        let rounds = self
+            .steps
+            .get(id)
+            .and_then(|state| state.repeat_state.as_ref())
+            .map(|state| state.rounds + 1)
+            .unwrap_or(1);
+        if done {
+            let output = match step.output.as_ref() {
+                None => reply,
+                Some(mapping) => match self.eval_output(mapping, &reply, None, None) {
+                    Ok(output) => output,
+                    Err(error) => {
+                        self.settle_failed(id, eval_failure(error), clock.epoch_ms(), clock, env);
+                        return;
+                    }
+                },
+            };
+            if let Some(state) = self.steps.get_mut(id) {
+                if let Some(repeat_state) = state.repeat_state.as_mut() {
+                    repeat_state.rounds = rounds;
+                }
+            }
+            self.succeed_step(id, output, clock.epoch_ms(), clock, env);
+            return;
+        }
+        if rounds >= repeat.max {
+            if let Some(state) = self.steps.get_mut(id) {
+                if let Some(repeat_state) = state.repeat_state.as_mut() {
+                    repeat_state.rounds = rounds;
+                }
+            }
+            self.settle_failed(
+                id,
+                Failure::new(
+                    Class::ImplementationError,
+                    Retry::Never,
+                    format!("repeat.until still false after {rounds} rounds"),
+                ),
+                clock.epoch_ms(),
+                clock,
+                env,
+            );
+            return;
+        }
+        if let Some(state) = self.steps.get_mut(id) {
+            state.state = StepState::Pending;
+            state.token = None;
+            state.deadline_ms = None;
+            if let Some(repeat_state) = state.repeat_state.as_mut() {
+                repeat_state.rounds = rounds;
+                repeat_state.next_at_ms = Some(now.mono_ms + repeat.interval_ms);
+            }
+        }
+    }
+
     /// 在派发 `id` 之前把整条 run 停进 `Paused`（#591）。
     pub(crate) fn pause(&mut self, id: &str, now: Now, clock: &Clock, env: &mut RunEnv) {
         self.record.state = RunState::Paused;
@@ -803,6 +914,27 @@ impl ActiveRun {
             reply: None,
             item,
             index,
+            acc: None,
+            chunk: None,
+        };
+        evaluate_bool(expr, &scope)
+    }
+
+    /// `repeat.until` 的求值：`/reply` 可见（#592）。
+    fn eval_reply_bool(
+        &self,
+        expr: &crate::orchestrate::model::Expr,
+        reply: &Value,
+    ) -> Result<bool, EvalError> {
+        let views = self.views();
+        let scope = Scope {
+            input: &self.input,
+            consts: &self.flow.consts,
+            steps: &views,
+            run: None,
+            reply: Some(reply),
+            item: None,
+            index: None,
             acc: None,
             chunk: None,
         };

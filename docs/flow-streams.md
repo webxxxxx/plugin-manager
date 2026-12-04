@@ -40,7 +40,7 @@ collect/fold 当数据；二进制仍走 `$blob`，不会变成事件。
 - **`fold` 必须给 `acc` 和 `chunk`**，并且不接受 `max_events` / `max_bytes`。fold 不按事件
   条数设限，长度由 step 的 `timeout` 或取消来约束。
 - **`collect` 不接受 `fold`**。
-- **`stream` 不能与 `loop` 同用**：逐 item 的输出与 step 级数组的语义没有定义，加载期直接拒绝。
+- **`stream` 不能与 `loop` / `repeat` 同用**：逐 item / 逐轮的输出与 step 级数组的语义没有定义，加载期直接拒绝。
 - fold 表达式只读 `/acc` 和 `/chunk`；`/input`、`/steps`、`/const`、`/reply`、`/run`、`/item`
   在加载期就报 `Map` 错误。
 - collect 溢出（条数或**含括号/逗号的数组字节**）、fold 表达式出错、fold 的 acc 序列化超过
@@ -162,6 +162,7 @@ flow targets  url                  # 看能力是否声明 stream 与入参 sche
 | `Schema`：`fold is only valid ...` | 加载期 | `collect` 带了 `fold` |
 | `Schema`：`fold has no event or byte cap` | 加载期 | fold 不接受 `max_events` / `max_bytes` |
 | `Schema`：`stream is not supported on a looped step` | 加载期 | `stream` 与 `loop` 同用 |
+| `flow.loop`：`repeat cannot be combined with loop or stream` | 加载期 | `repeat` 与 `loop` / `stream` 同用 |
 | `Map`：`/input is not in scope in a fold expression` 等 | 加载期 | fold 只读 `/acc` / `/chunk` |
 | `Limit`：`max_events` / `max_bytes` 越界 | 加载期 | 见上面的范围 |
 | step `implementation_error` / `never` | 运行期 | collect 超限、fold 表达式错误、fold acc 超 1 MiB |

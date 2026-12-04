@@ -513,6 +513,35 @@ fn loop_max_failures_is_bounded_by_loop_max() {
 }
 
 #[test]
+fn repeat_is_validated_and_excludes_loop_and_stream() {
+    for repeat in [
+        json!({"max": 0, "until": {"$eq": [1, 1]}}),
+        json!({"max": 1001, "until": {"$eq": [1, 1]}}),
+        json!({"max": 3, "until": {"$eq": [1, 1]}, "interval_ms": 60_001}),
+        json!({"max": 3, "until": {"$eq": [1, 1]}, "nope": 1}),
+        json!({"max": 3}),
+    ] {
+        let mut value = minimal();
+        value["steps"][0]["repeat"] = repeat.clone();
+        assert_eq!(code(&value), Code::Loop, "repeat {repeat} must be rejected");
+    }
+    let mut value = minimal();
+    value["steps"][0]["repeat"] = json!({"max": 3,
+        "until": {"$eq": [{"$from": "/reply/done"}, true]}});
+    parse(&value).expect("until sees /reply");
+
+    let mut value = minimal();
+    value["steps"][0]["repeat"] = json!({"max": 3, "until": {"$eq": [1, 1]}});
+    value["steps"][0]["loop"] = json!({"over": {"$from": "/input/x"}, "max": 2});
+    assert_eq!(code(&value), Code::Loop, "repeat + loop is rejected");
+
+    let mut value = minimal();
+    value["steps"][0]["repeat"] = json!({"max": 3, "until": {"$eq": [1, 1]}});
+    value["steps"][0]["stream"] = json!({"mode": "collect"});
+    assert_eq!(code(&value), Code::Loop, "repeat + stream is rejected");
+}
+
+#[test]
 fn loop_parallel_is_bounded() {
     for parallel in [0, 65] {
         let mut value = minimal();
