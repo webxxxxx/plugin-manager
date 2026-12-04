@@ -2893,6 +2893,44 @@ const CHECKS = [
     },
   },
   {
+    id: "one-console-event-stream-updates-the-lists",
+    run(page) {
+      for (const needle of [
+        "new EventSource('/api/v1/events')",
+        "addEventListener('snapshot'",
+        "applyConsoleSnapshot",
+        "startEventFallback",
+      ]) {
+        if (!page.includes(needle)) {
+          throw new Error("the console lost its global event stream: " + needle);
+        }
+      }
+      if (/FLOW_TIMER|FLOW_POLL_MS|pollFlows/.test(page)) {
+        throw new Error("the flows page still has its 2s polling loop");
+      }
+      const flows = functionBody(page, "applyFlowsSnapshot");
+      for (const needle of ["FLOW_ROSTER", "FLOW_RUNS", "renderRunHistory"]) {
+        if (!flows.includes(needle)) {
+          throw new Error("the flows snapshot does not update " + needle);
+        }
+      }
+      const plugins = functionBody(page, "applyServicesSnapshot");
+      for (const needle of ["LAST_PLUGINS", "render()"]) {
+        if (!plugins.includes(needle)) {
+          throw new Error("the services snapshot does not update " + needle);
+        }
+      }
+      const detail = functionBody(page, "refreshRunDialog");
+      if (!detail.includes("RUN_DIALOG.active") || !detail.includes("stopRunPoll")) {
+        throw new Error("the run detail still polls after it reached a terminal state");
+      }
+      return "one EventSource drives the plugin, flow and run lists; polling is only a fallback";
+    },
+    mutate(page) {
+      return page.replace("new EventSource('/api/v1/events')", "null");
+    },
+  },
+  {
     id: "failed-step-shows-its-detail",
     run(page) {
       const step = functionBody(page, "stepRow");

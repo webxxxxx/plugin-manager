@@ -526,6 +526,8 @@ async function api(path, options) {
 function showLogin() {
   $('login').classList.remove('hidden');
   $('main').classList.add('hidden');
+  closeConsoleEvents();
+  stopEventFallback();
 }
 
 // A changed password (settings) or a restart that drops the session (upgrade)
@@ -539,6 +541,7 @@ function sessionExpired() {
 function showMain() {
   $('login').classList.add('hidden');
   $('main').classList.remove('hidden');
+  connectConsoleEvents();
   load().then(function () {
     probeOrchestration();
     resumeInstallJob();
@@ -549,6 +552,76 @@ function showMain() {
     if (service) openPluginUI(service);
     else toast('找不到插件 ' + pending.id, true);
   });
+}
+
+const CONSOLE_PREVIEW = location.protocol === 'file:' ||
+  new URLSearchParams(location.search).has('preview');
+let CONSOLE_EVENTS = null;
+let CONSOLE_RETRY = 0;
+let CONSOLE_RETRY_TIMER = null;
+let CONSOLE_FALLBACK_TIMER = null;
+
+// 一个标签页只开一条 host → client 事件流；快照更新插件/编排/运行列表。
+// 断线按 3s/10s/30s 退避重连，期间退回 10s 慢轮询，代理拦掉 SSE 时页面
+// 不会完全停更。file:// 预览没有 daemon，直接用 mock 数据。
+function connectConsoleEvents() {
+  if (CONSOLE_PREVIEW || typeof EventSource === 'undefined') return;
+  if (CONSOLE_EVENTS) return;
+  const source = new EventSource('/api/v1/events');
+  CONSOLE_EVENTS = source;
+  source.onopen = function () {
+    CONSOLE_RETRY = 0;
+    stopEventFallback();
+  };
+  source.addEventListener('snapshot', function (event) {
+    let snapshot;
+    try {
+      snapshot = JSON.parse(event.data);
+    } catch (_) {
+      return;
+    }
+    applyConsoleSnapshot(snapshot);
+  });
+  source.onerror = function () {
+    closeConsoleEvents();
+    startEventFallback();
+    const delay = CONSOLE_RETRY === 0 ? 3000 : CONSOLE_RETRY === 1 ? 10000 : 30000;
+    CONSOLE_RETRY = Math.min(CONSOLE_RETRY + 1, 2);
+    CONSOLE_RETRY_TIMER = setTimeout(connectConsoleEvents, delay);
+  };
+}
+
+function closeConsoleEvents() {
+  if (CONSOLE_RETRY_TIMER) {
+    clearTimeout(CONSOLE_RETRY_TIMER);
+    CONSOLE_RETRY_TIMER = null;
+  }
+  if (!CONSOLE_EVENTS) return;
+  CONSOLE_EVENTS.close();
+  CONSOLE_EVENTS = null;
+}
+
+function applyConsoleSnapshot(snapshot) {
+  if (snapshot.services && typeof applyServicesSnapshot === 'function') {
+    applyServicesSnapshot(snapshot.services);
+  }
+  if (typeof applyFlowsSnapshot === 'function') {
+    applyFlowsSnapshot(snapshot.flows || [], snapshot.runs || []);
+  }
+}
+
+function startEventFallback() {
+  if (CONSOLE_FALLBACK_TIMER) return;
+  CONSOLE_FALLBACK_TIMER = setInterval(function () {
+    if (PAGE === 'flows') refreshFlows();
+    else if (PAGE === 'plugins') load();
+  }, 10000);
+}
+
+function stopEventFallback() {
+  if (!CONSOLE_FALLBACK_TIMER) return;
+  clearInterval(CONSOLE_FALLBACK_TIMER);
+  CONSOLE_FALLBACK_TIMER = null;
 }
 
 function boot() {
