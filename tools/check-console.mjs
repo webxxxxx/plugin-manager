@@ -2753,7 +2753,7 @@ const CHECKS = [
         throw new Error("the first flow column is not named 流名称");
       }
       const row = functionBody(page, "flowRow");
-      for (const needle of ["rowActionButton(", "icon: 'play'", "icon: 'detail'"]) {
+      for (const needle of ["rowActionButton(", "icon: 'play'", "icon: 'detail'", "icon: 'remove'", "danger: true"]) {
         if (!row.includes(needle)) throw new Error("the flow action column is not icon-only: " + needle);
       }
       return "the flow page uses the plugin list card, toolbar, terms and icon actions";
@@ -2795,16 +2795,55 @@ const CHECKS = [
       if (row.includes("无自动触发器")) {
         throw new Error("a flow without triggers still writes an empty placeholder");
       }
-      if (!row.includes("triggers.appendChild(addTrigger);")) {
+      if (!row.includes("triggerList.appendChild(addTrigger);")) {
         throw new Error("the flow row lost its add-trigger button");
       }
       return "a flow without triggers only shows the add button";
     },
     mutate(page) {
       return page.replace(
-        "  triggers.appendChild(addTrigger);",
-        "  triggers.appendChild(flowEl('span', 'muted', '无自动触发器'));   triggers.appendChild(addTrigger);",
+        "  triggerList.appendChild(addTrigger);",
+        "  triggerList.appendChild(flowEl('span', 'muted', '无自动触发器'));   triggerList.appendChild(addTrigger);",
       );
+    },
+  },
+  {
+    id: "flow-trigger-cell-keeps-table-layout",
+    run(page) {
+      const row = functionBody(page, "flowRow");
+      if (!row.includes("const triggers = flowEl('td');")) {
+        throw new Error("the trigger cell stopped being a table cell");
+      }
+      if (!row.includes("flowEl('div', 'flow-triggers')") || !row.includes("triggers.appendChild(triggerList);")) {
+        throw new Error("the trigger strip is not the cell's flex child");
+      }
+      return "the trigger strip lives inside a real td, so vertical-align centers it";
+    },
+    mutate(page) {
+      return page.replace(
+        "const triggers = flowEl('td');",
+        "const triggers = flowEl('td', 'flow-triggers');",
+      );
+    },
+  },
+  {
+    id: "flow-name-hover-and-delete",
+    run(page) {
+      const hover = cssRule(page, ".flow-name:hover:not(:disabled)");
+      if (!hover || !/background:\s*none/.test(hover) || !/text-decoration:\s*underline/.test(hover)) {
+        throw new Error("the flow name still inherits the primary button's hover fill");
+      }
+      if (page.includes(".flow-name:hover {")) {
+        throw new Error("the bare flow-name hover rule is back");
+      }
+      const del = functionBody(page, "deleteFlow");
+      for (const needle of ["confirmAction(", "'?force=1'", "{ method: 'DELETE' }"]) {
+        if (!del.includes(needle)) throw new Error("the row delete is not wired: " + needle);
+      }
+      return "the name only underlines on hover and the row deletes through the confirmed API call";
+    },
+    mutate(page) {
+      return page.replace(".flow-name:hover:not(:disabled) {", ".flow-name:hover {");
     },
   },
   {
@@ -2828,6 +2867,29 @@ const CHECKS = [
       return page.replace(
         "  .preview { margin-top:6px;",
         "  .preview { text-overflow:ellipsis; white-space:nowrap; margin-top:6px;",
+      );
+    },
+  },
+  {
+    id: "run-partial-note-has-space-and-no-verdict",
+    run(page) {
+      const note = cssRule(page, ".run-note");
+      if (!note || !/margin:\s*12px 0 10px/.test(note)) {
+        throw new Error("the partial note is still cramped under the yellow state tag");
+      }
+      const detail = functionBody(page, "renderRunDetail");
+      if (detail.includes("因此不是完整成功")) {
+        throw new Error("the partial note still repeats the verdict in words");
+      }
+      if (!detail.includes("个步骤失败、") || !detail.includes("个跳过。")) {
+        throw new Error("the partial note lost its failure/skip counts");
+      }
+      return "the partial note has breathing room and states only the counts";
+    },
+    mutate(page) {
+      return page.replace(
+        "  .run-note { margin:12px 0 10px; padding:",
+        "  .run-note { margin:0 0 10px; padding:",
       );
     },
   },
