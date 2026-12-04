@@ -16,6 +16,16 @@ pub enum Group {
 }
 
 impl Group {
+    /// 这个分组属于哪个可选构建特性；`None` 表示分组在能显示设置面的构建里
+    /// 都存在。设置页只给带上了特性的构建显示对应 tab。
+    pub fn feature(self) -> Option<&'static str> {
+        match self {
+            Group::Flow => Some(crate::platform::features::FLOW),
+            Group::Desktop => Some(crate::platform::features::GUI),
+            _ => None,
+        }
+    }
+
     pub fn title(self) -> &'static str {
         match self {
             Group::Resources => "资源与形状",

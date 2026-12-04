@@ -45,7 +45,7 @@ jobs:
         # The tier discovers tests/*.rs itself; no second hardcoded list.
         run: node tools/check.mjs integration
       - name: Feature combinations
-        # Compiles default / lean / http-only / orchestrate-only (Windows adds
+        # Compiles default / lean / http-only / flow-only (Windows adds
         # gui). The tier's --selftest runs from `full` and proves the guard
         # reports a red row.
         run: node tools/check.mjs features
@@ -54,7 +54,7 @@ jobs:
         run: |
           cargo build --no-default-features
           python3 tools/check_features.py --binary target/debug/svcd --expect no-gui
-          python3 tools/check_features.py --binary target/debug/svcd --expect no-orchestrate
+          python3 tools/check_features.py --binary target/debug/svcd --expect no-flow
       - name: Desktop shell tests (gui)
         # Windows is the platform this gate covers; Linux desktop needs the
         # webkit2gtk-4.1 dev package and is part of #42's packaging matrix.
@@ -67,7 +67,7 @@ jobs:
           cargo build
           # Cargo's invocation is not evidence: the default build must carry
           # orchestration and must not resolve the desktop shell.
-          python3 tools/check_features.py --binary target/debug/svcd --expect orchestrate
+          python3 tools/check_features.py --binary target/debug/svcd --expect flow
           python3 tools/check_features.py --binary target/debug/svcd --expect no-gui
       - name: Sample .spk smoke (dependencies, MCP, WebSocket, SSE)
         if: matrix.os == 'ubuntu-latest'

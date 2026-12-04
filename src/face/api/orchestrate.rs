@@ -29,7 +29,7 @@ pub(super) static HANDLERS: &[(&str, HandlerKind)] = &[
     ("flow_cancel", HandlerKind::Response(ApiFace::flow_cancel)),
 ];
 
-#[cfg(feature = "orchestrate")]
+#[cfg(feature = "flow")]
 impl ApiFace {
     /// `GET /api/v1/flows`: the roster the 编排 tab lists (state, triggers,
     /// entry). One call per refresh instead of a status request per service.
@@ -75,7 +75,7 @@ impl ApiFace {
 
 /// A build without orchestration keeps the routes and answers 404, which is
 /// what the console's probe reads to hide the tab.
-#[cfg(not(feature = "orchestrate"))]
+#[cfg(not(feature = "flow"))]
 impl ApiFace {
     pub(super) fn flow_list(&self, call: &ApiCall<'_>) -> Response {
         absent(call)
@@ -96,7 +96,7 @@ impl ApiFace {
 
 /// One control round trip, rendered the same way the other management routes
 /// render theirs: 200 + the daemon's result, or the daemon's error status.
-#[cfg(feature = "orchestrate")]
+#[cfg(feature = "flow")]
 fn flow_rpc(face: &ApiFace, call: &ApiCall<'_>, method: &str, params: Value) -> Response {
     match face.rpc(call.budget(), method, params) {
         Ok(value) => Response::json(200, &value),
@@ -105,7 +105,7 @@ fn flow_rpc(face: &ApiFace, call: &ApiCall<'_>, method: &str, params: Value) -> 
 }
 
 /// The manual-run body: `{"input": {...}}`, or nothing for `{}`.
-#[cfg(feature = "orchestrate")]
+#[cfg(feature = "flow")]
 fn trigger_input(body: &[u8]) -> Result<Value, Response> {
     if body.is_empty() {
         return Ok(json!({}));
@@ -124,12 +124,12 @@ fn trigger_input(body: &[u8]) -> Result<Value, Response> {
     }
 }
 
-#[cfg(feature = "orchestrate")]
+#[cfg(feature = "flow")]
 fn bad_request(message: &str) -> Response {
     error_response(400, "bad_request", message)
 }
 
-#[cfg(not(feature = "orchestrate"))]
+#[cfg(not(feature = "flow"))]
 fn absent(_call: &ApiCall<'_>) -> Response {
     error_response(404, "not_found", "this build has no orchestration")
 }

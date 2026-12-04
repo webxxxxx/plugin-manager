@@ -25,6 +25,13 @@ pub use model::{ConfKey, Group, Kind};
 pub fn conf_keys() -> impl Iterator<Item = &'static ConfKey> {
     CONF_KEYS.iter().chain(flow::FLOW_KEYS.iter())
 }
+
+/// 设置面能显示的键：属于未编译特性的分组整组消失，所以控制台不会画出
+/// 一个改了也不生效的 tab。`enabled` 由 [`crate::platform::features::is_enabled`]
+/// 提供；单测用注入的谓词覆盖两种构建。
+pub fn visible_keys(enabled: impl Fn(&str) -> bool) -> impl Iterator<Item = &'static ConfKey> {
+    conf_keys().filter(move |entry| entry.group.feature().is_none_or(&enabled))
+}
 /// `svcd.conf` 的全部 live 键，按分组与阅读顺序排列。
 pub const CONF_KEYS: &[ConfKey] = &[
     ConfKey {
@@ -970,5 +977,42 @@ mod tests {
                 "{text:?} still carries a number"
             );
         }
+    }
+
+    /// 设置面按特性收窄：注入的谓词恒 true 时一行不少；恒 false 时只掉
+    /// 属于可选特性的分组，其余分组原样保留。
+    #[test]
+    fn a_group_drops_with_the_feature_it_belongs_to() {
+        let all: Vec<&str> = conf_keys().map(|entry| entry.key).collect();
+        let every: Vec<&str> = visible_keys(|_| true).map(|entry| entry.key).collect();
+        assert_eq!(every, all, "带全部特性的构建一行不少");
+
+        let optional: Vec<&str> = conf_keys()
+            .filter(|entry| entry.group.feature().is_some())
+            .map(|entry| entry.key)
+            .collect();
+        assert_eq!(
+            optional.len(),
+            flow::FLOW_KEYS.len() + 1,
+            "只有编排与桌面整组挂在特性上"
+        );
+
+        let none: Vec<&str> = visible_keys(|_| false).map(|entry| entry.key).collect();
+        assert_eq!(none.len(), all.len() - optional.len());
+        for key in optional {
+            assert!(!none.contains(&key), "{key} 属于未开启的特性，不该出现");
+        }
+    }
+
+    /// 真实构建里，可见分组与 `Cargo.toml` 的特性一一对应：http-only 构建
+    /// 没有「编排」，非 gui 构建没有「桌面」。
+    #[test]
+    fn the_build_shows_only_groups_it_compiles() {
+        let flow = visible_keys(crate::platform::features::is_enabled)
+            .any(|entry| entry.group == Group::Flow);
+        let desktop = visible_keys(crate::platform::features::is_enabled)
+            .any(|entry| entry.group == Group::Desktop);
+        assert_eq!(flow, cfg!(feature = "flow"));
+        assert_eq!(desktop, cfg!(feature = "gui"));
     }
 }

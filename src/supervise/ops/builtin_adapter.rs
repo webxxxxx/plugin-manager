@@ -15,11 +15,11 @@ use crate::kernel::contract::{
 };
 use crate::kernel::failure::{Failure, Rejection};
 
-#[cfg(feature = "orchestrate")]
+#[cfg(feature = "flow")]
 use super::builtin_file;
-#[cfg(feature = "orchestrate")]
+#[cfg(feature = "flow")]
 use super::builtin_script;
-#[cfg(feature = "orchestrate")]
+#[cfg(feature = "flow")]
 use super::builtin_url;
 
 /// 内置 adapter 的装配入口：\`tag=builtin\`。
@@ -159,11 +159,11 @@ impl BuiltinWire {
             return Ok(json!({ "emitted": count }));
         }
         let _ = events;
-        #[cfg(feature = "orchestrate")]
+        #[cfg(feature = "flow")]
         if self.contract.id.as_str() == "file" {
             return builtin_file::dispatch(&self.roots, capability, arguments);
         }
-        #[cfg(feature = "orchestrate")]
+        #[cfg(feature = "flow")]
         if self.contract.id.as_str() == "url" {
             return builtin_url::dispatch(
                 &self.url_hosts,
@@ -175,7 +175,7 @@ impl BuiltinWire {
                 events,
             );
         }
-        #[cfg(feature = "orchestrate")]
+        #[cfg(feature = "flow")]
         if self.contract.id.as_str() == "script" {
             return builtin_script::dispatch(
                 &self.script_allow,

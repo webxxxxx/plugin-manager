@@ -9,7 +9,7 @@
 
 ![svcd 控制台：已安装 / 可安装 / 待更新三个视图，插件列表与运行状态、开机自启开关，以及配置 / 更新 / 日志 / 删除图标操作](docs/images/console.png)
 
-控制台是 daemon 自己托管的单页（`http://127.0.0.1:8787/`），不依赖 Node，也没有外部前端构建。可读源码在 `src/assets/console/`（`index.html` / `favicon.svg`）；改完手动运行 `node tools/minify-static.mjs`，它把压缩后的版本写进 `src/assets/static/`，`build.rs` 嵌入的就是后者。列表工具栏把「已安装 / 可安装」分成互斥视图，「待更新」是已安装的过滤器；「可安装」来自插件商店的 `search(kind="plugin")`，安装走宿主的 `/api/v1/installs`，浏览器不取安装包字节。顶层的「编排」页与「插件」并列：流列表给出状态、触发器、入口与最近一次 run，点一行在右侧抽屉里看时间线、loop 汇总和通知结果，行内「手动触发」按入口的 `inputSchema` 生成字段（0 入口给自由 JSON）后异步排队。这一页只在 `/api/v1/flows` 有应答时出现——不带 `orchestrate` 的构建答 404，入口就隐藏。
+控制台是 daemon 自己托管的单页（`http://127.0.0.1:8787/`），不依赖 Node，也没有外部前端构建。可读源码在 `src/assets/console/`（`index.html` / `favicon.svg`）；改完手动运行 `node tools/minify-static.mjs`，它把压缩后的版本写进 `src/assets/static/`，`build.rs` 嵌入的就是后者。列表工具栏把「已安装 / 可安装」分成互斥视图，「待更新」是已安装的过滤器；「可安装」来自插件商店的 `search(kind="plugin")`，安装走宿主的 `/api/v1/installs`，浏览器不取安装包字节。顶层的「编排」页与「插件」并列：流列表给出状态、触发器、入口与最近一次 run，点一行在右侧抽屉里看时间线、loop 汇总和通知结果，行内「手动触发」按入口的 `inputSchema` 生成字段（0 入口给自由 JSON）后异步排队。这一页只在 `/api/v1/flows` 有应答时出现——不带 `flow` 的构建答 404，入口就隐藏。
 
 ![控制台「编排」页：左边流列表（状态 / 触发器 / 最近 run），右边 run 抽屉给出时间线与通知结果](docs/images/orchestration-console.png)
 
@@ -40,15 +40,17 @@
 
 小内存设备（如路由器）的取舍说清楚：lean 构建没有 HTTP 面（也就没有网页控制台、插件 UI、MCP HTTP），也没有编排（读到 `flow` 定义会给出明确的拒绝原因），只保留 CLI + 监督 + 契约线；要远程管理就装全功能版，2.0 MiB 对 16 MB 的 rootfs 也只占 12%。
 
-默认 features 是 `http` + `orchestrate`；桌面壳 `gui` 是独立 opt-in，不隐含编排。三种组合分别可编译：
+默认 features 是 `http` + `flow`；桌面壳 `gui` 是独立 opt-in，不隐含编排。三种组合分别可编译：
 
 ```sh
 cargo build --release --no-default-features --features http         # 只带 HTTP 面
-cargo build --release --no-default-features --features orchestrate  # 只带编排（控制通道可用）
-node tools/check.mjs features                                       # 一次编译默认/lean/http/orchestrate（Windows 另加 gui）
+cargo build --release --no-default-features --features flow  # 只带编排（控制通道可用）
+node tools/check.mjs features                                       # 一次编译默认/lean/http/flow（Windows 另加 gui）
 ```
 
-构建产物里的特性用 `tools/check_features.py --expect gui|no-gui|orchestrate|no-orchestrate` 断言，入口标记由单元测试钉住。
+构建产物里的特性用 `tools/check_features.py --expect gui|no-gui|flow|no-flow` 断言，入口标记由单元测试钉住。
+
+`svcd version` 把构建带上的特性打在构建行里（如 `svcd 0.1.91 (x86_64-unknown-linux-musl, protocol 3, features flow,http)`；lean 构建是 `features none`），`GET /api/v1/version` 以 `features` 数组返回同一份列表。控制台设置页按它隐藏未编译特性的分组：`编排` 跟 `flow`，`桌面` 跟 `gui`，所以 http-only 构建不会再显示改了也不生效的 tab。
 
 编排的执行器跟着 daemon 的事件循环跑（不另起线程）：一条流被能力调用或触发器入队后，按 DAG 发步骤、按契约重试，结束写一条 run 记录（`<data>/flow-runs/<run-id>.json`）和一行 `flows.log`。步骤的 `/reply` 是**能力值**：内置 `svc` 与复合入口直接给 JSON；插件的 MCP 工具结果由 daemon 投影——`structuredContent` 优先（blob 的 `$blob` 引用就在这里），单个 text 块能解析成 JSON 就给对象、否则给字符串，多块保留为 `{"content":[…]}`，`isError:true` 让该步失败；SSE 进度与 raw 流不进步骤，字节走 `$blob`。映射支持 `$map` / `$filter`（逐项绑定 `/item` 与 `/index`），过滤与重排不必再借 `loop`。管理面用 `flow.list`（流清单：状态、触发器、入口）、`flow.runs`（可过滤的列表）、`flow.run`（单条）、`flow.cancel`（取消）、`flow.trigger`（手动触发）、`flow.logs`（读 `flows.log`）、`flow.validate`（不写盘地跑加载器两段校验）、`flow.targets`（可作 step 目标的能力及其 schema）、`flow.upsert` / `flow.delete`（写/删 `services.d/<id>.json` 并 reload）、`flow.resume`（从 checkpoint 新 run）、`flow.checkpoints`（列出盘上 checkpoint）、`flow.checkpoint.clean`（按流/天数/全部清理）；checkpoint 默认关闭（全局 `flow_checkpoint`，每流 `flow.checkpoint` 覆盖）：on 每步落盘、off 只在失败时落盘；命令行是 `flow list|runs|show|trigger|cancel|validate|targets|logs|upsert|delete|resume|checkpoints` 与 `flow checkpoint clean`（`svc flow` 已删）；MCP 里对应 `svcd.flow_*` 同名工具；网页控制台的「编排」页读 `/api/v1/flows`、`/api/v1/runs`，写 `/api/v1/flows/{id}/trigger` 和 `/api/v1/runs/{id}/cancel`——都是同一条控制面的投影。内置 url 的 HTTPS 用 ureq 2 + rustls + webpki-roots（静态 Mozilla 根，不读 OS 根或私有 CA）；主机受 `flow_url_allow` 约束。并发、队列与保留策略见上面的编排配置表。步骤在调用期间收到 data 事件时，可用 `stream` 把它折成单值（默认 `collect`，`fold` 可选）；内置 url 的 HTTPS 用 ureq 2 + rustls + webpki-roots（静态 Mozilla 根，不读 OS 根或私有 CA）；`url.sse` 与 `url.ws` 复用同一套 rustls 配置（每个流各自建连），SSE 按事件投递、WS 在一次调用里完成发送与接收；主机受 `flow_url_allow` 约束。配置、边界与完整示例见 [docs/flow-streams.md](docs/flow-streams.md)。
 
@@ -218,7 +220,7 @@ headers:
 
 1. 每个插件的 `<id>.start`——只有被监督的进程才会停在「死」上，所以只有它们需要拉起工具；
 2. 插件按契约声明的能力，名字是 `<id>.<capability>`（如 `mcp-echo.echo`），各自带 `inputSchema` 和可选的 `outputSchema`；
-3. svcd 自己的管理工具，固定 23 条，另加 13 条编排工具（只在 `orchestrate` 构建里出现），见下表。
+3. svcd 自己的管理工具，固定 23 条，另加 13 条编排工具（只在 `flow` 构建里出现），见下表。
 
 表按名字稳定排序，任何调用方看到同一张表（不按连接裁剪）。能不能执行分两条准入路，和调用方是不是管理员无关：
 
@@ -254,7 +256,7 @@ headers:
 | `svcd.auth_password` | `auth.passwd` | Admin | `password`（空串 = 清密码并停监听） |
 | `svcd.restart_daemon` | `svcd.restart` | Admin | —（user mode 真的重启；否则告诉你怎么重启） |
 | `svcd.shutdown` | `svcd.shutdown` | Admin | —（连它监督的服务一起停） |
-| `svcd.flow_list` | `flow.list` | User | —（流清单：状态、触发器、入口；只有 `orchestrate` 构建里有） |
+| `svcd.flow_list` | `flow.list` | User | —（流清单：状态、触发器、入口；只有 `flow` 构建里有） |
 | `svcd.flow_runs` | `flow.runs` | User | `flow?`、`state?`（queued\|running\|succeeded\|failed\|cancelled）、`limit?` 1..=1000（活动 run + 最近的环形记录，先过滤再截断） |
 | `svcd.flow_run` | `flow.run` | User | `id` |
 | `svcd.flow_cancel` | `flow.cancel` | User | `id` |
@@ -276,7 +278,7 @@ headers:
 - **换接法不换档**：表里的 User/Admin 是控制通道的**分派**档位，不是权限闸门——两个端点对本地用户同样开放（[ADR-0043](docs/adr/0043-local-authority-is-not-split-by-endpoint.md)），回环 HTTP `/mcp` 也免登录。所以 stdio、回环 HTTP、`svc` 命令行在本地都是 36 条全档；远程 HTTP 仍要 Bearer 密码。
 - **`svcd.bundle` 不猜路径**：`dir` / `out` / `key` 必须绝对路径，`key` 还要在被打包目录之外。
 - **不暴露内部管线**：`tools/list`、`tools/call`、`registry.version`、`plugin.install_staged`、`plugin.import`、`svcd.ping` 不在表里——前几个是传输机制，`plugin.import` 是客户端侧的拼装（用 `svcd.install` + `svcd.config_write` 就能做完）（[ADR-0039](docs/adr/0039-plugin-verbs-on-the-control-surface.md)）。
-- **`svc` 与 `svcd` 是保留 id**：插件不能叫这两个名字，否则会撞 `<id>.<capability>` 和 `svcd.*` 工具名；`orchestrate` 构建里 `file` / `script` / `url` 也是保留 id。
+- **`svc` 与 `svcd` 是保留 id**：插件不能叫这两个名字，否则会撞 `<id>.<capability>` 和 `svcd.*` 工具名；`flow` 构建里 `file` / `script` / `url` 也是保留 id。
 
 ### 资源预算
 
@@ -594,7 +596,7 @@ flowchart TB
 | MCP | 401 / 403 / -32602 | ✅ | `http_mcp_requires_a_bearer_and_ignores_cookies`、`--compat` 三条 |
 | MCP | progress + SSE 流式回复 | ✅ | `tools_call_forwards_plugin_progress`、`server/mcp/progress.rs` |
 | MCP | 官方 SDK stdio | ✅ | `--compat` 实跑 PASS（legacy 桥） |
-| MCP | 官方 SDK Streamable HTTP † | ✅ | 审计时记 ❌（SDK era 不匹配）；现用 DSH 同款 `@modelcontextprotocol/client` 2.2.0 实测协商到 `2026-07-28`、列出 14 个工具（审计时的数；管理工具扩表后是 36 条 `svcd.*`（`orchestrate` 构建；lean / http-only 是 23 条）加动态的插件工具，见[接入 MCP 客户端](#接入-mcp-客户端)） |
+| MCP | 官方 SDK Streamable HTTP † | ✅ | 审计时记 ❌（SDK era 不匹配）；现用 DSH 同款 `@modelcontextprotocol/client` 2.2.0 实测协商到 `2026-07-28`、列出 14 个工具（审计时的数；管理工具扩表后是 36 条 `svcd.*`（`flow` 构建；lean / http-only 是 23 条）加动态的插件工具，见[接入 MCP 客户端](#接入-mcp-客户端)） |
 | MCP | `svcd.*` 管理工具表 | ✅ | `mcp_tools.rs` 单测断言每条 `tier == Endpoint::for_method(method)`；`http_mcp_lists_and_calls_the_daemon_management_tools`、`http_mcp_calls_the_plugin_management_tools`、`http_mcp_bundles_a_directory_into_a_signed_package`；Admin 端点够不着时是工具错误而不是断会话，见 `an_unreachable_admin_endpoint_is_a_tool_error` |
 | MCP | 多版本协商 | 🟡 | 只实现 2026-07-28 |
 

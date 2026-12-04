@@ -501,6 +501,7 @@
   .about-head .muted { margin:2px 0 0; }
   .about-version { display:inline-flex; align-items:center; margin-top:5px; padding:1px 8px; border-radius:999px; background:var(--brand-soft); color:var(--brand); font-size:11.5px; font-weight:650; }
   .about-desc { margin:0; color:var(--muted); font-size:12.5px; line-height:1.7; }
+  .about-features { margin:0; color:var(--muted); font-size:12.5px; line-height:1.7; }
   .about-links { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
   .about-link { display:flex; align-items:center; justify-content:space-between; gap:10px; min-width:0; padding:10px 12px; border:1px solid var(--line); border-radius:9px; color:var(--text); font-size:13px; text-decoration:none; transition:border-color .15s ease, background-color .15s ease, color .15s ease; }
   .about-link:hover { border-color:#bfd0f4; background:#f7faff; color:var(--brand); }
@@ -5227,6 +5228,13 @@ function showSettingsModal(data) {
   aboutHead.appendChild(aboutText);
   about.appendChild(aboutHead);
 
+  // The build's optional features, straight from /api/v1/version. The settings
+  // tabs already follow them; this line answers "what can this binary do?".
+  const aboutFeatures = document.createElement('p');
+  aboutFeatures.className = 'about-features';
+  aboutFeatures.hidden = true;
+  about.appendChild(aboutFeatures);
+
   const aboutDesc = document.createElement('p');
   aboutDesc.className = 'about-desc';
   aboutDesc.textContent = '在一台机器上安装、启停、配置和导出插件；插件页面、日志与配置都由它托管。';
@@ -5270,6 +5278,9 @@ function showSettingsModal(data) {
     .then(function (response) { return response.ok ? response.json() : null; })
     .then(function (value) {
       aboutVersion.textContent = value && value.version ? 'v' + value.version : '版本未知';
+      const features = value && Array.isArray(value.features) ? value.features : [];
+      aboutFeatures.textContent = '构建特性：' + (features.length ? features.join('、') : 'none');
+      aboutFeatures.hidden = false;
     })
     .catch(function () { aboutVersion.textContent = '版本未知'; });
 

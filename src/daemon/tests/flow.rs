@@ -2,7 +2,7 @@
 
 use super::*;
 
-#[cfg(feature = "orchestrate")]
+#[cfg(feature = "flow")]
 fn flow_service_with(id: &str, desc: &str, flow: serde_json::Value) -> Service {
     let limits = crate::platform::limits::test_default();
     let parsed = crate::orchestrate::parse(&flow, &limits).expect("valid flow");
@@ -16,12 +16,12 @@ fn flow_service_with(id: &str, desc: &str, flow: serde_json::Value) -> Service {
     )
 }
 
-#[cfg(feature = "orchestrate")]
+#[cfg(feature = "flow")]
 fn flow_service(id: &str, flow: serde_json::Value) -> Service {
     flow_service_with(id, "test flow", flow)
 }
 
-#[cfg(feature = "orchestrate")]
+#[cfg(feature = "flow")]
 fn streaming_plugin(id: &str) -> Service {
     let mut cap = capability("events");
     cap.stream = true;
@@ -38,7 +38,7 @@ fn streaming_plugin(id: &str) -> Service {
     }
 }
 
-#[cfg(feature = "orchestrate")]
+#[cfg(feature = "flow")]
 fn daemon_with_settings(
     registry: Registry,
     settings: crate::platform::settings::Settings,
@@ -63,7 +63,7 @@ fn daemon_with_settings(
     (daemon, dir)
 }
 
-#[cfg(feature = "orchestrate")]
+#[cfg(feature = "flow")]
 fn interval_flow() -> serde_json::Value {
     json!({
         "steps": [{"id": "ping", "target": "svc.version"}],
@@ -71,7 +71,7 @@ fn interval_flow() -> serde_json::Value {
     })
 }
 
-#[cfg(feature = "orchestrate")]
+#[cfg(feature = "flow")]
 #[test]
 fn a_flow_starts_stops_and_restarts_through_the_engine() {
     let registry = registry(vec![flow_service("digest", interval_flow())]);
@@ -122,7 +122,7 @@ fn a_flow_starts_stops_and_restarts_through_the_engine() {
     );
 }
 
-#[cfg(feature = "orchestrate")]
+#[cfg(feature = "flow")]
 #[test]
 fn an_enabled_flow_boot_starts_but_a_manually_stopped_one_stays_stopped() {
     let registry = registry(vec![flow_service("enabled", interval_flow()), {
@@ -154,7 +154,7 @@ fn an_enabled_flow_boot_starts_but_a_manually_stopped_one_stays_stopped() {
         .is_none());
 }
 
-#[cfg(feature = "orchestrate")]
+#[cfg(feature = "flow")]
 #[test]
 fn flow_trigger_creates_a_manual_run_and_reports_a_full_queue_as_conflict() {
     let registry = registry(vec![flow_service("digest", interval_flow())]);
@@ -210,7 +210,7 @@ fn flow_trigger_creates_a_manual_run_and_reports_a_full_queue_as_conflict() {
     assert_eq!(invalid["error"]["code"], -32602, "{invalid}");
 }
 
-#[cfg(feature = "orchestrate")]
+#[cfg(feature = "flow")]
 #[test]
 fn a_zero_entry_flow_is_visible_but_has_no_tools_and_a_stopped_entry_flow_is_not_callable() {
     let zero = flow_service("zero", interval_flow());
@@ -279,7 +279,7 @@ fn a_zero_entry_flow_is_visible_but_has_no_tools_and_a_stopped_entry_flow_is_not
     assert!(names.contains(&"one.run".to_string()), "{names:?}");
 }
 
-#[cfg(feature = "orchestrate")]
+#[cfg(feature = "flow")]
 #[test]
 fn a_reload_rearms_a_changed_definition_and_cancels_its_queued_runs() {
     let registry = registry(vec![flow_service("digest", interval_flow())]);
@@ -335,7 +335,7 @@ fn a_reload_rearms_a_changed_definition_and_cancels_its_queued_runs() {
     assert!(status["result"]["details"]["next_at"].is_u64(), "{status}");
 }
 
-#[cfg(feature = "orchestrate")]
+#[cfg(feature = "flow")]
 #[test]
 fn starting_a_running_flow_does_not_reset_its_first_fire() {
     let registry = registry(vec![flow_service("digest", interval_flow())]);
@@ -359,7 +359,7 @@ fn starting_a_running_flow_does_not_reset_its_first_fire() {
     );
 }
 
-#[cfg(feature = "orchestrate")]
+#[cfg(feature = "flow")]
 fn entry_flow(id: &str, desc: &str) -> Service {
     flow_service_with(
         id,
@@ -375,7 +375,7 @@ fn entry_flow(id: &str, desc: &str) -> Service {
     )
 }
 
-#[cfg(feature = "orchestrate")]
+#[cfg(feature = "flow")]
 #[test]
 fn flow_list_projects_state_triggers_and_the_entry() {
     let registry = registry(vec![
@@ -419,7 +419,7 @@ fn flow_list_projects_state_triggers_and_the_entry() {
     assert!(listed["result"]["flows"][1]["next_at"].is_null());
 }
 
-#[cfg(feature = "orchestrate")]
+#[cfg(feature = "flow")]
 fn definition(id: &str, target: &str) -> serde_json::Value {
     json!({
         "schema": 1,
@@ -430,7 +430,7 @@ fn definition(id: &str, target: &str) -> serde_json::Value {
     })
 }
 
-#[cfg(feature = "orchestrate")]
+#[cfg(feature = "flow")]
 fn builtin_daemon() -> (Daemon, crate::platform::test_support::TempDir) {
     daemon_with_settings(
         Registry::with_builtin(&crate::platform::limits::test_default()),
@@ -438,7 +438,7 @@ fn builtin_daemon() -> (Daemon, crate::platform::test_support::TempDir) {
     )
 }
 
-#[cfg(feature = "orchestrate")]
+#[cfg(feature = "flow")]
 #[test]
 fn flow_validate_reports_loader_codes_without_writing() {
     let (mut daemon, _dir) = builtin_daemon();
@@ -485,7 +485,7 @@ fn flow_validate_reports_loader_codes_without_writing() {
         .exists());
 }
 
-#[cfg(feature = "orchestrate")]
+#[cfg(feature = "flow")]
 #[test]
 fn flow_upsert_installs_a_definition_and_delete_removes_it() {
     let (mut daemon, _dir) = builtin_daemon();
@@ -526,7 +526,7 @@ fn flow_upsert_installs_a_definition_and_delete_removes_it() {
     assert_eq!(listed["result"]["flows"], json!([]), "{listed}");
 }
 
-#[cfg(feature = "orchestrate")]
+#[cfg(feature = "flow")]
 #[test]
 fn flow_upsert_refuses_to_overwrite_a_non_flow_file() {
     let (mut daemon, _dir) = builtin_daemon();
@@ -560,7 +560,7 @@ fn flow_upsert_refuses_to_overwrite_a_non_flow_file() {
     );
 }
 
-#[cfg(feature = "orchestrate")]
+#[cfg(feature = "flow")]
 #[test]
 fn flow_targets_lists_callable_capabilities() {
     let (mut daemon, _dir) = daemon_with_settings(
@@ -613,7 +613,7 @@ fn flow_targets_lists_callable_capabilities() {
     assert_eq!(none["result"]["targets"], json!([]));
 }
 
-#[cfg(feature = "orchestrate")]
+#[cfg(feature = "flow")]
 #[test]
 fn flow_logs_is_an_empty_tail_before_the_engine_writes() {
     let (mut daemon, _dir) = builtin_daemon();
@@ -627,7 +627,7 @@ fn flow_logs_is_an_empty_tail_before_the_engine_writes() {
     assert_eq!(tail["result"]["text"], "");
 }
 
-#[cfg(feature = "orchestrate")]
+#[cfg(feature = "flow")]
 #[test]
 fn flow_runs_filters_by_flow_and_state() {
     let (mut daemon, _dir) = builtin_daemon();
@@ -673,7 +673,7 @@ fn flow_runs_filters_by_flow_and_state() {
     assert_eq!(count(&capped), 1, "{capped}");
 }
 
-#[cfg(feature = "orchestrate")]
+#[cfg(feature = "flow")]
 #[test]
 fn flow_targets_includes_the_builtin_surface() {
     // A step may call `svc.version`; the target listing says so, tagged as core.

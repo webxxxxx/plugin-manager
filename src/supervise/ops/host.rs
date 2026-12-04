@@ -50,7 +50,7 @@ pub(crate) struct Supervisor {
     pub(crate) catalog_dirty: bool,
     /// Flow ids already seen by a reconcile pass (#499). A newly loaded enabled
     /// flow starts once; a manually stopped flow stays stopped on reload.
-    #[cfg(feature = "orchestrate")]
+    #[cfg(feature = "flow")]
     pub(crate) flow_known: BTreeSet<String>,
     pub(crate) reactor: Option<Arc<Reactor>>,
     /// One place that turns a definition into a slot.
@@ -64,7 +64,7 @@ impl Supervisor {
         raw_hub: Arc<crate::wire::contract::rawhub::RawHub>,
         notifier: Notifier,
     ) -> Self {
-        #[cfg(feature = "orchestrate")]
+        #[cfg(feature = "flow")]
         registry.configure_builtins(&config);
         let wake = Arc::new(Wake::new());
         let factory = SlotFactory::new(config.clone(), wake.clone(), raw_hub, notifier);
@@ -100,7 +100,7 @@ impl Supervisor {
             wake,
             stdio: crate::wire::contract::stdio::Target::threaded(),
             catalog_dirty: false,
-            #[cfg(feature = "orchestrate")]
+            #[cfg(feature = "flow")]
             flow_known: BTreeSet::new(),
             reactor: None,
             factory,
@@ -392,7 +392,7 @@ impl Supervisor {
     /// Register one more launcher after construction. Assembly calls this once
     /// the flow engine (which owns the tag) exists; the `Arc` is still uniquely
     /// held at that point.
-    #[cfg(feature = "orchestrate")]
+    #[cfg(feature = "flow")]
     pub(crate) fn register_launcher(
         &mut self,
         tag: impl Into<String>,

@@ -37,40 +37,41 @@ impl ApiFace {
             .lock()
             .ok()
             .map(|state| state.status().bind.to_string());
-        let keys: Vec<Value> = crate::platform::config_doc::conf_keys()
-            .map(|entry| {
-                let env = self.config.env.get(entry.key).cloned();
-                let source = if env.is_some() {
-                    "env"
-                } else if file.contains_key(entry.key) {
-                    "file"
-                } else {
-                    "derived"
-                };
-                let value = env.or_else(|| file.get(entry.key).cloned());
-                let mut row = json!({
-                    "key": entry.key,
-                    "label": entry.label,
-                    "group": entry.group.title(),
-                    "kind": entry.kind.code(),
-                    "default": entry.default,
-                    "doc": entry.doc,
-                    "recommend": entry.recommend,
-                    "editable": entry.editable_in_console,
-                    "needsRestart": entry.needs_restart,
-                    "source": source,
-                    "value": value,
-                    "effective": effective(&self.config, entry.key, bind.as_deref()),
-                });
-                if entry.key == "plugins_dir" {
-                    // The row editor needs facts about every root, not just the
-                    // list: which one is the default and which ones already hold
-                    // plugins (#298).
-                    row["roots"] = json!(plugin_root_rows(&self.config.paths));
-                }
-                row
-            })
-            .collect();
+        let keys: Vec<Value> =
+            crate::platform::config_doc::visible_keys(crate::platform::features::is_enabled)
+                .map(|entry| {
+                    let env = self.config.env.get(entry.key).cloned();
+                    let source = if env.is_some() {
+                        "env"
+                    } else if file.contains_key(entry.key) {
+                        "file"
+                    } else {
+                        "derived"
+                    };
+                    let value = env.or_else(|| file.get(entry.key).cloned());
+                    let mut row = json!({
+                        "key": entry.key,
+                        "label": entry.label,
+                        "group": entry.group.title(),
+                        "kind": entry.kind.code(),
+                        "default": entry.default,
+                        "doc": entry.doc,
+                        "recommend": entry.recommend,
+                        "editable": entry.editable_in_console,
+                        "needsRestart": entry.needs_restart,
+                        "source": source,
+                        "value": value,
+                        "effective": effective(&self.config, entry.key, bind.as_deref()),
+                    });
+                    if entry.key == "plugins_dir" {
+                        // The row editor needs facts about every root, not just the
+                        // list: which one is the default and which ones already hold
+                        // plugins (#298).
+                        row["roots"] = json!(plugin_root_rows(&self.config.paths));
+                    }
+                    row
+                })
+                .collect();
         Response::json(
             200,
             &json!({

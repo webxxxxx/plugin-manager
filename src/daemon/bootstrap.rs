@@ -291,14 +291,14 @@ pub fn run(conf: Option<PathBuf>) -> i32 {
     daemon.host.sweep_runtime_records();
     // Repair interrupted run files and seed the management ring before the
     // loop starts (`queued`/`running` files cannot be resumed, #490).
-    #[cfg(feature = "orchestrate")]
+    #[cfg(feature = "flow")]
     daemon.engine.restore(&clock);
     crate::platform::host::signal::install();
     daemon.host.start_enabled(&clock);
     // Composite services have no slot, so the supervisor's boot-start pass
     // skips them; the flow engine installs their triggers and marks them
     // Running here.
-    #[cfg(feature = "orchestrate")]
+    #[cfg(feature = "flow")]
     crate::supervise::ops::flow::sync(&mut daemon.host, &mut daemon.engine, &clock);
     daemon.event_loop(&clock);
     // The supervisor loop has returned and no reply can arrive after this
