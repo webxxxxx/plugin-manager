@@ -369,8 +369,12 @@ _Avoid_: 端口探活、健康检查（那是 status/probe 的事）
 _Avoid_: 工作流、pipeline；也不要拿「编排」当名词用——编排是动作，流是定义
 
 **步骤（Step）**:
-流图里的一个节点：目标 `<service>.<capability>`、输入映射、可选输出映射、`needs` 与 `join`（以及 `when` / `loop`）。步骤 id 进 JSON Pointer，charset 与 service id 相同。步骤的 `/reply` 是能力值：内置与复合入口直接给值，插件的 MCP 工具结果由 daemon 投影（`structuredContent` 优先、单 text 按 JSON、`isError` 即失败）。
+流图里的一个节点：目标 `<service>.<capability>`、输入映射、可选输出映射、`needs` 与 `join`（以及 `when` / `loop`）。步骤 id 进 JSON Pointer，charset 与 service id 相同。步骤的 `/reply` 是能力值：内置与复合入口直接给值，插件的 MCP 工具结果由 daemon 投影（`structuredContent` 优先、单 text 按 JSON、`isError` 即失败）。步骤的 data 事件策略（`stream`）见 [docs/flow-streams.md](docs/flow-streams.md)。
 _Avoid_: 节点、任务、stage
+
+**collect / fold**:
+step 把调用期间收到的 data 事件折成单值的两种 `stream.mode`：`collect` 收集成有界数组；`fold` 用 `/acc` 与 `/chunk` 两个表达式归约。省略 `stream` 时只记录事件、不改输出。边界、失败口径与示例见 [docs/flow-streams.md](docs/flow-streams.md)。
+_Avoid_: 收集模式 / 聚合模式（用 `stream.mode`）
 
 **入口（Entrance）**:
 流对外的 0/1 个同步能力。有入口的流可被 `tools/call` 调用，没有入口的流只能被触发器启动。
