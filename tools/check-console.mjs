@@ -2749,6 +2749,9 @@ const CHECKS = [
       if (!page.includes("运行状态") || !page.includes("运行详情")) {
         throw new Error("the flow page did not adopt the new run terms");
       }
+      if (!page.includes('<th scope="col">流名称</th>') || page.includes('<th scope="col">流</th>')) {
+        throw new Error("the first flow column is not named 流名称");
+      }
       const row = functionBody(page, "flowRow");
       for (const needle of ["rowActionButton(", "icon: 'play'", "icon: 'detail'"]) {
         if (!row.includes(needle)) throw new Error("the flow action column is not icon-only: " + needle);
