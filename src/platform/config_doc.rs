@@ -731,6 +731,13 @@ mod tests {
             (_, Kind::Count) => "16",
             (_, Kind::Bool) => "on",
             (_, Kind::SocketAddr) => "127.0.0.1:8787",
+            ("flow_file_roots", _) => {
+                if cfg!(windows) {
+                    "C:\\svcd-config-doc"
+                } else {
+                    "/tmp/svcd-config-doc"
+                }
+            }
             (_, Kind::Path) => "/tmp/svcd-config-doc",
             (_, Kind::PasswordHash) => "pbkdf2-sha256$10000$c2FsdA==$aGFzaA==",
         }
@@ -878,8 +885,9 @@ mod tests {
             "logs_dir",
             "static_root",
             "install_dir",
+            "flow_file_roots",
         ];
-        let editable_roots = ["plugins_dir", "static_root"];
+        let editable_roots = ["plugins_dir", "static_root", "flow_file_roots"];
         for entry in conf_keys() {
             if entry.kind == Kind::Path {
                 assert!(

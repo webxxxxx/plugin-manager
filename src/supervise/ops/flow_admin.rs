@@ -154,6 +154,7 @@ pub(crate) fn targets(host: &Supervisor, only: Option<&str>) -> Value {
                 } else {
                     "core"
                 },
+                "category": category(service),
             });
             if let Some(input) = &capability.input_schema {
                 row["inputSchema"] = input.clone();
@@ -586,6 +587,18 @@ fn display_name(path: &Path) -> String {
         .unwrap_or_else(|| path.display().to_string())
 }
 
+/// The editor groups targets by the capability domain, not by carrier kind.
+fn category(service: &crate::kernel::registry::Service) -> &'static str {
+    match service.id.as_str() {
+        "file" => "file",
+        "script" => "script",
+        "url" => "url",
+        _ if service.kind == Kind::Plugin => "plugin",
+        _ if is_composite(service) => "flow",
+        _ => "core",
+    }
+}
+
 fn effect_str(effect: Effect) -> &'static str {
     match effect {
         Effect::Pure => "pure",
@@ -620,6 +633,14 @@ fn issues_text(issues: &[Issue]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_file_builtin_is_categorized_as_file() {
+        let service = crate::kernel::registry::Service::builtin_file(
+            &crate::platform::limits::test_default(),
+        );
+        assert_eq!(category(&service), "file");
+    }
 
     #[test]
     fn stream_inputs_are_detected_at_any_depth() {

@@ -969,7 +969,17 @@ fn legacy_bridge_initializes_and_notifies_list_changes() {
     assert!(result.get("resultType").is_none());
     assert!(result.get("ttlMs").is_none());
     let names = service_tool_names(&result["tools"]);
-    assert_eq!(names, vec!["demo.start", "svc.health", "svc.version"]);
+    assert_eq!(
+        names,
+        vec![
+            "demo.start",
+            "file.list",
+            "file.read",
+            "file.write",
+            "svc.health",
+            "svc.version",
+        ]
+    );
 
     // Let the bridge take its first baseline poll before the list changes.
     std::thread::sleep(Duration::from_millis(1500));
@@ -1273,7 +1283,17 @@ fn http_mcp_discovers_lists_and_calls_with_stdio_semantics() {
     );
     let after_stop = after_stop.json();
     let names = service_tool_names(&after_stop["result"]["tools"]);
-    assert_eq!(names, vec!["demo.start", "svc.health", "svc.version"]);
+    assert_eq!(
+        names,
+        vec![
+            "demo.start",
+            "file.list",
+            "file.read",
+            "file.write",
+            "svc.health",
+            "svc.version",
+        ]
+    );
 
     // No modern client notification exists in the core protocol; a
     // notification POST is still accepted with an empty 202.
