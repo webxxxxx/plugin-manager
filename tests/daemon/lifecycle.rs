@@ -1100,9 +1100,9 @@ fn state_matrix_for_core_json_service() {
 #[test]
 fn state_matrix_for_script_service() {
     let mut sandbox = Sandbox::new();
-    sandbox.write_stop_script("script");
+    sandbox.write_stop_script("worker");
     sandbox.start_daemon_ready();
-    assert_state_matrix(&sandbox, "script", "core", true);
+    assert_state_matrix(&sandbox, "worker", "core", true);
 }
 
 #[test]
@@ -1134,9 +1134,9 @@ fn crash_restart_for_core_json_service() {
 #[test]
 fn crash_restart_for_script_service() {
     let mut sandbox = Sandbox::new();
-    sandbox.write_stop_script("script");
+    sandbox.write_stop_script("worker");
     sandbox.start_daemon();
-    assert_crash_restart(&sandbox, "script");
+    assert_crash_restart(&sandbox, "worker");
 }
 
 #[test]
@@ -1222,7 +1222,7 @@ fn a_never_policy_service_stops_without_restarting() {
 fn graceful_svcd_restart_boots_enabled_services_and_skips_disabled() {
     let mut sandbox = Sandbox::new();
     sandbox.write_core_json("core");
-    sandbox.write_stop_script("script");
+    sandbox.write_stop_script("worker");
     sandbox.write_core_json("off");
     fs::write(sandbox.config.join("services.d").join("off.disabled"), b"")
         .expect("disabled marker");
@@ -1240,7 +1240,7 @@ fn graceful_svcd_restart_boots_enabled_services_and_skips_disabled() {
     );
 
     let mut instances = Vec::new();
-    for id in ["core", "script", "plug"] {
+    for id in ["core", "worker", "plug"] {
         instances.push(ProcessInstance::capture(sandbox.running_pid(id)));
     }
 
@@ -1254,7 +1254,7 @@ fn graceful_svcd_restart_boots_enabled_services_and_skips_disabled() {
     }
 
     sandbox.start_daemon_ready();
-    for id in ["core", "script", "plug"] {
+    for id in ["core", "worker", "plug"] {
         let status = sandbox.wait_for_state(id, "running", Duration::from_secs(15));
         assert!(
             status["summary"]["pid"].as_u64().unwrap_or(0) > 0,

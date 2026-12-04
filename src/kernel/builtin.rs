@@ -45,6 +45,36 @@ impl Service {
         )
     }
 
+    /// The in-process script service (#522). The allowlist and the working
+    /// directory are bound by the supervisor at reload.
+    #[cfg(feature = "orchestrate")]
+    pub fn builtin_script(limits: &Limits) -> Service {
+        let caps = vec![KernelCapability {
+            name: CapabilityName::new("run"),
+            stream: false,
+            desc: "Run an allowlisted program without a shell".into(),
+            input_schema: Some(json!({
+                "type": "object",
+                "properties": {
+                    "program": {"type": "string"},
+                    "args": {"type": "array", "items": {"type": "string"}},
+                    "timeout_ms": {"type": "integer"}
+                },
+                "required": ["program"]
+            })),
+            output_schema: None,
+            effect: Effect::Write,
+            idempotent: false,
+        }];
+        builtin_service(
+            "script",
+            "builtin script capabilities",
+            json!({"allow": [], "root": null}),
+            caps,
+            limits,
+        )
+    }
+
     /// The in-process file service (#519). Roots are bound by the supervisor
     /// at reload from flow_file_roots; an empty list disables every call.
     #[cfg(feature = "orchestrate")]

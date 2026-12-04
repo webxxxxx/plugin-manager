@@ -115,6 +115,17 @@ pub(super) const FLOW_KEYS: &[ConfKey] = &[
         needs_restart: true,
     },
     ConfKey {
+        key: "flow_script_allow",
+        label: "script 程序白名单",
+        group: Group::Flow,
+        kind: Kind::Path,
+        default: "未设（能力不可用）",
+        doc: "内置 script 能力允许执行的程序绝对路径，逗号或分号分隔；空 = 能力不可用。",
+        recommend: "只列确有需要的解释器/可执行文件；脚本参数仍由流作者控制。",
+        editable_in_console: true,
+        needs_restart: true,
+    },
+    ConfKey {
         key: "flow_checkpoint_keep_days",
         label: "checkpoint 保留天数",
         group: Group::Flow,

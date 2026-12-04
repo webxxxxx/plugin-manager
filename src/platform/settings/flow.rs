@@ -85,6 +85,7 @@ pub(super) fn is_key(key: &str) -> bool {
             | "flow_checkpoint_max"
             | "flow_checkpoint_keep_days"
             | "flow_file_roots"
+            | "flow_script_allow"
     )
 }
 
@@ -136,7 +137,10 @@ pub(super) fn parse(
         "flow_checkpoint_keep_days" => parse_range(value, key, index, 1, 365)
             .map(|value| settings.flow_checkpoint_keep_days = Some(value as u32)),
         "flow_file_roots" => {
-            parse_roots(value, index).map(|roots| settings.flow_file_roots = Some(roots))
+            parse_paths(key, value, index).map(|roots| settings.flow_file_roots = Some(roots))
+        }
+        "flow_script_allow" => {
+            parse_paths(key, value, index).map(|allow| settings.flow_script_allow = Some(allow))
         }
         _ => return None,
     };
@@ -145,7 +149,7 @@ pub(super) fn parse(
 
 /// Comma/semicolon-separated absolute roots. An empty value means "no roots":
 /// the file capability stays disabled rather than defaulting to a broad path.
-fn parse_roots(value: &str, index: usize) -> Result<Vec<PathBuf>, String> {
+fn parse_paths(key: &str, value: &str, index: usize) -> Result<Vec<PathBuf>, String> {
     let mut roots = Vec::new();
     for part in value.split([',', ';']) {
         let part = part.trim();
@@ -155,7 +159,7 @@ fn parse_roots(value: &str, index: usize) -> Result<Vec<PathBuf>, String> {
         let root = PathBuf::from(part);
         if !root.is_absolute() {
             return Err(format!(
-                "line {}: flow_file_roots entries must be absolute: {part}",
+                "line {}: {key} entries must be absolute: {part}",
                 index + 1
             ));
         }

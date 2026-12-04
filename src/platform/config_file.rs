@@ -220,6 +220,8 @@ pub fn generated(settings: &Settings) -> String {
          # flow_checkpoint_keep_days = 7\n\
          # Absolute roots for the builtin file capability; empty = disabled.\n\
          # flow_file_roots = /srv/svcd/files\n\
+         # Absolute programs the builtin script capability may execute; empty = disabled.\n\
+         # flow_script_allow = /usr/bin/python3\n\
          # Derived, read-only layout:\n\
          #   services.d = {services}\n\
          #   trust.d    = {trust}\n\

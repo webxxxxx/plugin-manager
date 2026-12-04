@@ -145,9 +145,9 @@ fn a_missing_services_dir_still_loads_the_builtin() {
     );
 
     assert!(loaded.issues.is_empty());
-    assert_eq!(loaded.registry.values().count(), 2);
+    assert_eq!(loaded.registry.values().count(), 3);
     assert!(loaded.registry.get(RESERVED_ID).is_some());
-    assert!(loaded.registry.get("file").is_some());
+    assert!(loaded.registry.get("file").is_some() && loaded.registry.get("script").is_some());
 }
 #[test]
 fn a_disabled_marker_turns_off_enabled() {
@@ -224,7 +224,7 @@ fn rejects_the_reserved_svc_id() {
         &crate::platform::limits::test_default(),
     );
 
-    assert_eq!(loaded.registry.values().count(), 2);
+    assert_eq!(loaded.registry.values().count(), 3);
     assert_eq!(
         loaded.registry.get(RESERVED_ID).expect("builtin").state,
         State::Running
