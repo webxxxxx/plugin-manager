@@ -185,12 +185,14 @@ impl Daemon {
             crate::kernel::registry::COMPOSITE_TAG,
             engine.handle().launcher(),
         );
-        // 宿主阻塞池：默认 2 个 worker，队列上限由池自己钉住；空闲时停在 condvar 上。
+        // 宿主阻塞池：tiny 一条、其余两条 worker，队列上限由池自己钉住；空闲时停在 condvar 上。
         let (completion_tx, completion_rx) =
             std::sync::mpsc::sync_channel(blocking::QUEUE_CAPACITY);
-        let blocking = blocking::pool(config.settings.host_blocking_threads(), completion_tx);
+        let workload = config.resources.workload;
+        let blocking =
+            blocking::pool(config.settings.host_blocking_threads(workload), completion_tx);
         let pending = pending::PendingCommands::new(completion_rx);
-        let watchdog = watchdog::Watchdog::new();
+        let watchdog = watchdog::Watchdog::new(config.settings.watchdog_enabled(workload));
         Daemon {
             config,
             host,

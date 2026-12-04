@@ -95,8 +95,11 @@ pub struct Settings {
     /// Worker threads for the blocking face pool. Default: 2, clamped 2..8.
     pub blocking_threads: Option<usize>,
     /// 宿主阻塞池的 worker 数（#551）：只跑不碰 Supervisor/Engine 的纯 I/O。
-    /// 默认 2，clamp 1..8；worker 空闲常驻，不做空闲销毁。
+    /// 默认 tiny 1 条、其余 2 条，clamp 1..8；worker 空闲常驻，不做空闲销毁。
     pub host_blocking_threads: Option<usize>,
+    /// 看门狗采样线程（#551）：`on`/`off`。默认 tiny 关、其余开；关掉就
+    /// 不 spawn 这条线程，事件循环的心跳照写，只是没人采样。
+    pub watchdog: Option<bool>,
     /// Runtime overrides/caps for the HTTP surface. All values are bytes or
     /// counts; `limits` clamps them to a safe range.
     pub max_body_bytes: Option<u64>,
@@ -201,9 +204,22 @@ impl Settings {
             temp_free_disk: self.probe_temp_free_disk,
         }
     }
-    /// 宿主阻塞池的 worker 数：默认 2，clamp 1..8。
-    pub fn host_blocking_threads(&self) -> usize {
-        self.host_blocking_threads.unwrap_or(2).clamp(1, 8)
+    /// 宿主阻塞池的 worker 数：默认 tiny 1 条、其余 2 条，clamp 1..8。
+    ///
+    /// 形状参数必须传进来：默认值跟 mini 设备省一条常驻线程，而 shape
+    /// 只在派生阶段才知道（`Resources::workload`）。
+    pub fn host_blocking_threads(&self, workload: Workload) -> usize {
+        let default = match workload {
+            Workload::Tiny => 1,
+            Workload::Interactive | Workload::Streaming => 2,
+        };
+        self.host_blocking_threads.unwrap_or(default).clamp(1, 8)
+    }
+
+    /// 看门狗采样线程是否启动：tiny 默认关（小设备上那条 200 ms 的采样线程
+    /// 换不来诊断价值），其余形状默认开；显式的 `watchdog = on|off` 一律优先。
+    pub fn watchdog_enabled(&self, workload: Workload) -> bool {
+        self.watchdog.unwrap_or(workload != Workload::Tiny)
     }
 
     pub fn temp_retention(&self) -> std::time::Duration {
@@ -487,6 +503,15 @@ pub fn parse(text: &str, base: &Path) -> Result<Settings, String> {
                 let threads = parse_usize(value, "host_blocking_threads", index)?;
                 // 与 README / 示例一致：超出 1..8 的值被 clamp，而不是拒绝启动。
                 settings.host_blocking_threads = Some(threads.clamp(1, 8));
+            }
+            "watchdog" => {
+                settings.watchdog = Some(parse_bool(value).ok_or_else(|| {
+                    format!(
+                        "line {}: watchdog must be on or off, got {:?}",
+                        index + 1,
+                        value
+                    )
+                })?)
             }
             "mcp_streaming" => {
                 settings.mcp_streaming =
@@ -892,13 +917,36 @@ mod tests {
         let _ = fs::remove_dir_all(&directory);
     }
     #[test]
-    fn host_blocking_threads_is_clamped() {
+    fn host_blocking_threads_is_one_on_tiny_and_clamped() {
         let base = Path::new("/etc/svcd");
+        let default = Settings::default();
+        assert_eq!(default.host_blocking_threads(Workload::Tiny), 1);
+        assert_eq!(default.host_blocking_threads(Workload::Interactive), 2);
+        assert_eq!(default.host_blocking_threads(Workload::Streaming), 2);
+
         let low = parse("host_blocking_threads = 0\n", base).expect("zero parses");
-        assert_eq!(low.host_blocking_threads(), 1);
+        assert_eq!(low.host_blocking_threads(Workload::Tiny), 1);
         let high = parse("host_blocking_threads = 9\n", base).expect("nine parses");
-        assert_eq!(high.host_blocking_threads(), 8);
-        assert_eq!(Settings::default().host_blocking_threads(), 2);
+        assert_eq!(high.host_blocking_threads(Workload::Streaming), 8);
+        let explicit = parse("host_blocking_threads = 4\n", base).expect("four parses");
+        assert_eq!(explicit.host_blocking_threads(Workload::Tiny), 4);
+    }
+
+    #[test]
+    fn the_watchdog_is_off_on_tiny_and_on_everywhere_else_unless_stated() {
+        let base = Path::new("/etc/svcd");
+        let default = Settings::default();
+        assert!(!default.watchdog_enabled(Workload::Tiny));
+        assert!(default.watchdog_enabled(Workload::Interactive));
+        assert!(default.watchdog_enabled(Workload::Streaming));
+
+        let on = parse("watchdog = on\n", base).expect("on parses");
+        assert!(on.watchdog_enabled(Workload::Tiny));
+        let off = parse("watchdog = off\n", base).expect("off parses");
+        assert!(!off.watchdog_enabled(Workload::Streaming));
+
+        let error = parse("watchdog = maybe\n", base).expect_err("maybe is refused");
+        assert!(error.contains("watchdog"), "{error}");
     }
 
     #[test]
@@ -942,7 +990,7 @@ mod tests {
         assert_eq!(settings.io_stack_bytes, Some(65536));
         assert_eq!(settings.blocking_threads, Some(4));
         assert_eq!(settings.host_blocking_threads, Some(4));
-        assert_eq!(settings.host_blocking_threads(), 4);
+        assert_eq!(settings.host_blocking_threads(Workload::Tiny), 4);
         assert_eq!(settings.max_connections, Some(32));
         assert_eq!(settings.max_connections_per_ip, Some(8));
         assert_eq!(settings.max_subscriptions, Some(4));
