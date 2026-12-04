@@ -150,9 +150,8 @@ fn operator(name: &str, value: &Value, scope: &Scope, budget: &mut Budget) -> Re
                     )));
                 }
             }
-            // A literal operand can be checked now: every literal element must
-            // itself be an array, and the flattened count must stay under the
-            // collection cap. A computed element stays unknown until run time.
+            // 字面量操作数现在就能查：每个字面量元素必须本身是数组，拍平后的
+            // 条目数不能超过 collection 上限。计算出来的元素留到运行期判。
             if let Expr::Array(items) = &operand {
                 let mut total = 0usize;
                 for item in items {

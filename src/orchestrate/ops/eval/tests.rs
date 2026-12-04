@@ -500,6 +500,25 @@ fn flatten_caps_the_result() {
 }
 
 #[test]
+fn flatten_composes_with_map_and_filter() {
+    // `$map`/`$filter` 的产物是「数组的数组」，`$flatten` 正好把它们摊开。
+    let value = json!({
+        "mapped": {"$flatten": {"$map": [
+            [[1, 2], [3]],
+            {"$from": "/item"}
+        ]}},
+        "filtered": {"$flatten": {"$filter": [
+            [[1], [2, 3], []],
+            {"$gt": [{"$len": {"$from": "/item"}}, 0]}
+        ]}}
+    });
+    assert_eq!(
+        ok(value),
+        json!({"mapped": [1, 2, 3], "filtered": [1, 2, 3]})
+    );
+}
+
+#[test]
 fn map_projects_and_filter_keeps_matches() {
     let value = json!({
         "names": {"$map": [

@@ -201,6 +201,55 @@ fn one_step_flow_dispatches_and_replies_with_the_entry_output() {
 }
 
 #[test]
+fn a_configured_bytes_budget_ends_the_run() {
+    let mut settings = settings();
+    settings.flow_max_bytes_per_run = Some(1);
+    let mut harness = Harness::new(settings);
+    harness.fake = Fake::default().with_target("a.get", Effect::Read, true);
+    harness.submit(
+        "f",
+        json!({"steps": [step("run", "a.get")]}),
+        json!({}),
+        Value::Null,
+    );
+    harness.tick();
+    harness.fake.complete(json!("too big"));
+    harness.tick();
+    match harness.reply() {
+        Err(failure) => assert_eq!(
+            failure.class,
+            crate::kernel::failure::Class::ImplementationError
+        ),
+        other => panic!("bytes budget must fail the run: {other:?}"),
+    }
+    let record = harness.engine.list().into_iter().next().expect("record");
+    assert_eq!(record.state, RunState::Failed);
+}
+
+#[test]
+fn a_zero_wall_clock_budget_never_cancels() {
+    let mut settings = settings();
+    settings.flow_max_run_secs = Some(0);
+    let mut harness = Harness::new(settings);
+    harness.fake = Fake::default().with_target("a.get", Effect::Read, true);
+    let id = harness.submit(
+        "f",
+        json!({"steps": [step("run", "a.get")]}),
+        json!({}),
+        Value::Null,
+    );
+    harness.tick();
+    harness.advance(3_600);
+    harness.tick();
+    assert_eq!(
+        harness.engine.get(&id).expect("record").state,
+        RunState::Running,
+        "0 means no wall-clock limit"
+    );
+    assert_eq!(harness.fake.calls.len(), 1, "the step is still in flight");
+}
+
+#[test]
 fn a_configured_step_budget_ends_the_run() {
     let mut settings = settings();
     settings.flow_max_steps_per_run = Some(1);
