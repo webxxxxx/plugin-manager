@@ -14,7 +14,18 @@ impl ActiveRun {
         let Some(step) = self.steps.get(&event.step) else {
             return;
         };
-        if step.state != StepState::Running || step.attempts != event.attempt {
+        // A loop item reports its own per-item attempt (#582); a one-shot step
+        // reports the step attempt. Accept the event when either names a live
+        // dispatch, and drop it once that dispatch has settled or retried.
+        let live = step.state == StepState::Running
+            && (step.attempts == event.attempt
+                || step.loop_state.as_ref().is_some_and(|state| {
+                    state
+                        .inflight
+                        .iter()
+                        .any(|index| state.attempts[*index] == event.attempt)
+                }));
+        if !live {
             return;
         }
         let record_index = step.record_index;

@@ -17,6 +17,31 @@ fn emit_many(fake: &Fake, kind: EventKind, count: usize) {
 }
 
 #[test]
+fn events_from_every_loop_item_are_recorded() {
+    let mut harness = Harness::new(settings());
+    harness.fake = Fake::default().with_target("svc.version", Effect::Read, true);
+    let flow = json!({
+        "const": {"items": [1, 2]},
+        "steps": [{"id": "run", "target": "svc.version",
+                   "loop": {"over": {"$from": "/const/items"}, "max": 2}}]
+    });
+    let id = harness.submit("digest", flow, json!({}), Value::Null);
+    harness.tick();
+    emit(&harness.fake, EventKind::Data, json!({"n": 1}));
+    harness.fake.complete(json!("ok"));
+    harness.tick();
+    emit(&harness.fake, EventKind::Data, json!({"n": 2}));
+    harness.fake.complete(json!("ok"));
+    harness.tick();
+    let record = harness.engine.get(&id).expect("record");
+    assert_eq!(
+        record.steps[0].events.len(),
+        2,
+        "one event per loop item, not just the first"
+    );
+}
+
+#[test]
 fn events_are_recorded_in_order_and_do_not_change_the_output() {
     let mut harness = Harness::new(settings());
     harness.fake = Fake::default().with_target("svc.version", Effect::Read, true);

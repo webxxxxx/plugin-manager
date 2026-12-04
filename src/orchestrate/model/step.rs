@@ -26,6 +26,19 @@ pub struct Loop {
     /// Items in flight at once, `1..=64`，默认 1（#571 的决议）：
     /// 超过 1 时副作用的发生顺序不再等于 item 顺序。
     pub parallel: u32,
+    /// 容忍多少个 item 永久失败，`0..=max`，默认 0 = fail-fast（#587）。
+    /// 失败 item 在输出里占 null 位；超过上限才让整个 step 失败。
+    pub max_failures: u32,
+}
+
+/// A step's failure policy (#587): `fail` (default) ends the run's success
+/// unless the step is downstream of a tolerant join; `continue` still records
+/// the step as Failed but never fails the run because of it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OnError {
+    #[default]
+    Fail,
+    Continue,
 }
 
 /// How a step turns its event stream into the single output value (#524).
@@ -90,6 +103,8 @@ pub struct Step {
     /// Per-step retry override (#584): attempts and backoff only. The failure
     /// class still decides eligibility and the safety gate still applies.
     pub retry: Option<RetryPolicy>,
+    /// Failure policy (#587); the entry step may not use `continue`.
+    pub on_error: OnError,
 }
 
 /// `steps[].retry` (#584): `attempts` 1..=10, `backoff_ms` 0..=30000.

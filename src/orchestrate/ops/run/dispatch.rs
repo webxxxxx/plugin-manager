@@ -43,6 +43,12 @@ impl ActiveRun {
             None => match self.eval_value(&step.input, item.as_ref(), index) {
                 Ok(value) => value,
                 Err(error) => {
+                    // A loop item's failure must cancel its siblings and name
+                    // the item that triggered it (#582 review).
+                    self.cancel_loop_inflight(id);
+                    if let Some(state) = self.steps.get_mut(id) {
+                        state.current_index = index;
+                    }
                     self.settle_failed(id, eval_failure(error), clock.epoch_ms(), clock, env);
                     return;
                 }
@@ -60,7 +66,6 @@ impl ActiveRun {
             state.item_attempts += 1;
             state.state = StepState::Running;
             state.current_input = Some(input.clone());
-            state.current_item = item.clone();
             state.current_index = index;
             state.retry_at_ms = None;
             if state.started_ms.is_none() {

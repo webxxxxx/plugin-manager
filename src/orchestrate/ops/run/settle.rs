@@ -82,7 +82,7 @@ impl ActiveRun {
         id: &str,
         index: usize,
         reply: Value,
-        now: Now,
+        _now: Now,
         clock: &Clock,
         env: &mut RunEnv,
     ) {
@@ -100,6 +100,9 @@ impl ActiveRun {
                 Ok(value) => value,
                 Err(error) => {
                     self.cancel_loop_inflight(id);
+                    if let Some(state) = self.steps.get_mut(id) {
+                        state.current_index = Some(index);
+                    }
                     self.settle_failed(id, eval_failure(error), clock.epoch_ms(), clock, env);
                     return;
                 }
@@ -114,7 +117,6 @@ impl ActiveRun {
             state.outputs[index] = Some(output);
             state.succeeded += 1;
         }
-        let _ = (now, env);
     }
 
     pub(crate) fn succeed_step(
@@ -138,7 +140,6 @@ impl ActiveRun {
             step.retry_at_ms = None;
             step.deadline_ms = None;
             step.token = None;
-            step.current_item = None;
             step.current_index = None;
             let loop_summary = step.loop_state.as_ref().map(loop_record);
             (

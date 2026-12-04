@@ -16,7 +16,7 @@ use crate::orchestrate::model::run::{
     LoopFailure, LoopRecord, Notification, NotificationState, RunError, RunRecord, RunState,
     SkipReason, StepRecord, StepState, Trigger,
 };
-use crate::orchestrate::model::step::Step;
+use crate::orchestrate::model::step::{OnError, Step};
 use crate::orchestrate::model::Join;
 use crate::platform::clock::{iso8601, Clock, Now};
 use crate::platform::log::Level;
@@ -56,7 +56,6 @@ struct StepRun {
     fixed_input: Option<Value>,
     when_checked: bool,
     loop_state: Option<LoopState>,
-    current_item: Option<Value>,
     current_index: Option<usize>,
     /// Shared with the call's event sink; read into the record at settle.
     tally: Arc<EventTally>,
@@ -75,6 +74,8 @@ enum LoopItemStatus {
     Pending,
     Inflight,
     Done,
+    /// 永久失败但被 `loop.max_failures` 容忍：输出里占 null 位（#587）。
+    Failed,
     Filtered,
 }
 
@@ -216,7 +217,6 @@ impl ActiveRun {
                     fixed_input: None,
                     when_checked: false,
                     loop_state: None,
-                    current_item: None,
                     current_index: None,
                     tally: Arc::new(EventTally::default()),
                     event_seq: 0,
@@ -774,11 +774,18 @@ fn save(record: &RunRecord, env: &mut RunEnv) {
 
 /// Backoff for a retryable failure, clamped to the five-second cap. One
 /// mapping for step retries and completion notifications (#486 §3).
-pub(super) fn backoff_ms(failure: &Failure) -> u64 {
+/// The class's suggested backoff, uncapped: the step's hard cap
+/// (`flow_retry_backoff_max_ms`) is applied by [`retry_backoff`] (#584).
+pub(super) fn class_backoff(failure: &Failure) -> u64 {
     match failure.retry {
-        Retry::After(delay) => (delay.as_millis() as u64).min(MAX_BACKOFF_MS),
+        Retry::After(delay) => delay.as_millis() as u64,
         Retry::Never | Retry::Now => 0,
     }
+}
+
+/// The notification retry keeps its own 5s ceiling.
+pub(super) fn backoff_ms(failure: &Failure) -> u64 {
+    class_backoff(failure).min(MAX_BACKOFF_MS)
 }
 
 /// 生效的重试次数（#584）：显式 `retry.attempts` > stream 的 1 > 全局
@@ -800,7 +807,7 @@ pub(super) fn retry_backoff(failure: &Failure, step: &Step, limits: RetryLimits)
         .retry
         .as_ref()
         .and_then(|retry| retry.backoff_ms)
-        .unwrap_or_else(|| backoff_ms(failure));
+        .unwrap_or_else(|| class_backoff(failure));
     base.min(limits.backoff_max_ms)
 }
 

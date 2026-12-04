@@ -149,11 +149,11 @@ pub(super) const FLOW_KEYS: &[ConfKey] = &[
     },
     ConfKey {
         key: "flow_retry_attempts",
-        label: "每步重试次数",
+        label: "每步尝试次数",
         group: Group::Flow,
         kind: Kind::Count,
         default: "3（1..10）",
-        doc: "普通步骤的默认重试次数；step 的 `retry.attempts` 覆盖它，声明了 `stream` 的步骤默认 1 且不受此键影响。",
+        doc: "普通步骤的默认尝试次数（含首次，`1` = 不重试）；step 的 `retry.attempts` 覆盖它，声明了 `stream` 的步骤默认 1 且不受此键影响。",
         recommend: "默认 3；只有明确知道上游按次计费且慢时再调低，调高会放大一次故障的成本。",
         editable_in_console: true,
         needs_restart: true,

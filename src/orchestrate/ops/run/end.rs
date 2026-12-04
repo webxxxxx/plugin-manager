@@ -20,14 +20,22 @@ impl ActiveRun {
         }
     }
 
-    /// Milliseconds until the next step deadline or retry, capped at the loop's
-    /// poll interval so an idle engine does not spin.
+    /// Milliseconds until the next step (or loop item) deadline or retry,
+    /// capped at the loop's poll interval so an idle engine does not spin.
     pub(crate) fn next_delay_ms(&self, now_ms: u64) -> u64 {
         let mut delay = 50u64;
         for step in self.steps.values() {
             if step.state == StepState::Running {
                 if let Some(deadline) = step.deadline_ms {
                     delay = delay.min(deadline.saturating_sub(now_ms));
+                }
+                if let Some(state) = step.loop_state.as_ref() {
+                    for deadline in state.deadlines.values() {
+                        delay = delay.min(deadline.saturating_sub(now_ms));
+                    }
+                    for retry in state.retry_at.iter().flatten() {
+                        delay = delay.min(retry.saturating_sub(now_ms));
+                    }
                 }
             }
             if step.state == StepState::Pending {
@@ -52,23 +60,23 @@ impl ActiveRun {
         if self.finished {
             return;
         }
+        let running: Vec<String> = self
+            .steps
+            .iter()
+            .filter(|(_, step)| step.state == StepState::Running)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in running {
+            self.cancel_step_calls(&id);
+            if let Some(step) = self.steps.get_mut(&id) {
+                step.state = StepState::Cancelled;
+                step.deadline_ms = None;
+            }
+        }
         for step in self.steps.values_mut() {
-            match step.state {
-                StepState::Running => {
-                    if let Some(token) = step.token.take() {
-                        token.cancel();
-                    }
-                    step.state = StepState::Cancelled;
-                    step.deadline_ms = None;
-                }
-                StepState::Pending => {
-                    step.state = StepState::Cancelled;
-                    step.deadline_ms = None;
-                }
-                StepState::Succeeded
-                | StepState::Failed
-                | StepState::Skipped
-                | StepState::Cancelled => {}
+            if step.state == StepState::Pending {
+                step.state = StepState::Cancelled;
+                step.deadline_ms = None;
             }
         }
         for record in &mut self.record.steps {
@@ -177,16 +185,24 @@ impl ActiveRun {
                 }
             }
             None => {
-                partial = self
-                    .steps
-                    .values()
-                    .any(|step| step.state == StepState::Skipped);
-                match self
-                    .steps
-                    .values()
-                    .find(|step| step.state == StepState::Failed)
-                {
-                    Some(step) => {
+                // A `continue` failure is recorded but never fails the run
+                // (#587); tolerated loop failures still mark the run partial.
+                partial = self.steps.values().any(|step| {
+                    step.state == StepState::Skipped
+                        || step.state == StepState::Failed
+                        || step
+                            .loop_state
+                            .as_ref()
+                            .is_some_and(|state| state.failed > 0)
+                });
+                match self.steps.iter().find(|(id, step)| {
+                    step.state == StepState::Failed
+                        && self
+                            .flow
+                            .step(id)
+                            .is_none_or(|definition| definition.on_error == OnError::Fail)
+                }) {
+                    Some((_, step)) => {
                         let failure = step.last_failure.clone().unwrap_or_else(|| {
                             Failure::new(Class::ImplementationError, Retry::Never, "step failed")
                         });
@@ -355,11 +371,15 @@ impl ActiveRun {
         if self.finished {
             return RunEnd::Continue;
         }
-        for step in self.steps.values_mut() {
-            if matches!(step.state, StepState::Running | StepState::Pending) {
-                if let Some(token) = step.token.take() {
-                    token.cancel();
-                }
+        let targets: Vec<String> = self
+            .steps
+            .iter()
+            .filter(|(_, step)| matches!(step.state, StepState::Running | StepState::Pending))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in targets {
+            self.cancel_step_calls(&id);
+            if let Some(step) = self.steps.get_mut(&id) {
                 step.state = StepState::Cancelled;
                 step.deadline_ms = None;
             }

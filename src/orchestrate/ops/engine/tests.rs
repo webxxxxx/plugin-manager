@@ -837,6 +837,192 @@ fn a_retry_consumes_the_run_step_budget() {
 }
 
 #[test]
+fn a_continue_step_failure_does_not_fail_the_run() {
+    let mut harness = Harness::new(settings());
+    harness.fake = Fake::default().with_target("a.get", Effect::Read, true);
+    let flow = json!({"steps": [{"id": "opt", "target": "a.get", "on_error": "continue"}]});
+    harness.submit("f", flow, json!({}), Value::Null);
+    harness.tick();
+    harness.fake.fail(Failure::new(
+        crate::kernel::failure::Class::ImplementationError,
+        crate::kernel::failure::Retry::Never,
+        "nope",
+    ));
+    harness.tick();
+    let record = harness.engine.list().into_iter().next().expect("record");
+    assert_eq!(record.state, RunState::Succeeded);
+    assert!(
+        record.partial,
+        "a tolerated failure still marks the run partial"
+    );
+    assert_eq!(record.steps[0].state, StepState::Failed);
+}
+
+#[test]
+fn a_loop_tolerates_max_failures_and_keeps_null_slots() {
+    let mut harness = Harness::new(settings());
+    harness.fake = Fake::default().with_target("a.get", Effect::Read, true);
+    let flow = json!({
+        "const": {"items": [1, 2, 3]},
+        "steps": [{
+            "id": "each", "target": "a.get",
+            "loop": {"over": {"$from": "/const/items"}, "max": 3, "parallel": 3,
+                     "max_failures": 2}
+        }]
+    });
+    harness.submit("f", flow, json!({}), Value::Null);
+    harness.tick();
+    assert_eq!(harness.fake.calls.len(), 3);
+    harness.fake.fail_at(
+        1,
+        Failure::new(
+            crate::kernel::failure::Class::ImplementationError,
+            crate::kernel::failure::Retry::Never,
+            "bad item",
+        ),
+    );
+    harness.tick();
+    harness.fake.complete_at(0, json!("ok"));
+    harness.tick();
+    harness.fake.complete_at(0, json!("ok"));
+    harness.tick();
+    let record = harness.engine.list().into_iter().next().expect("record");
+    assert_eq!(record.state, RunState::Succeeded);
+    assert!(
+        record.partial,
+        "a tolerated loop failure marks the run partial"
+    );
+    let loop_record = record.steps[0].loop_.as_ref().expect("loop record");
+    assert_eq!(loop_record.failed, 1);
+    assert_eq!(loop_record.succeeded, 2);
+    assert_eq!(
+        record.steps[0].output_preview.as_deref(),
+        Some("[\"ok\",null,\"ok\"]")
+    );
+}
+
+#[test]
+fn a_loop_fails_when_max_failures_is_exceeded() {
+    let mut harness = Harness::new(settings());
+    harness.fake = Fake::default().with_target("a.get", Effect::Read, true);
+    let flow = json!({
+        "const": {"items": [1, 2, 3]},
+        "steps": [{
+            "id": "each", "target": "a.get",
+            "loop": {"over": {"$from": "/const/items"}, "max": 3, "parallel": 3,
+                     "max_failures": 1}
+        }]
+    });
+    harness.submit("f", flow, json!({}), Value::Null);
+    harness.tick();
+    assert_eq!(harness.fake.calls.len(), 3);
+    let failure = Failure::new(
+        crate::kernel::failure::Class::ImplementationError,
+        crate::kernel::failure::Retry::Never,
+        "bad item",
+    );
+    harness.fake.fail_at(0, failure.clone());
+    harness.tick();
+    harness.fake.fail_at(0, failure);
+    harness.tick();
+    let record = harness.engine.list().into_iter().next().expect("record");
+    assert_eq!(record.state, RunState::Failed);
+    assert_eq!(
+        record.steps[0].loop_.as_ref().expect("loop record").failed,
+        2
+    );
+    assert_eq!(harness.fake.calls.len(), 1, "the last sibling is cancelled");
+}
+
+#[test]
+fn a_loop_item_deadline_retries_that_item_only() {
+    let mut harness = Harness::new(settings());
+    harness.fake = Fake::default().with_target("a.get", Effect::Read, true);
+    let flow = json!({
+        "const": {"items": [1, 2]},
+        "steps": [{
+            "id": "each", "target": "a.get", "timeout": 1,
+            "loop": {"over": {"$from": "/const/items"}, "max": 2, "parallel": 2}
+        }]
+    });
+    harness.submit("f", flow, json!({}), Value::Null);
+    harness.tick();
+    assert_eq!(harness.fake.calls.len(), 2);
+    harness.now = Now::at(harness.now.mono_ms + 1_500, harness.now.epoch_secs);
+    harness.tick();
+    assert!(
+        harness
+            .fake
+            .calls
+            .iter()
+            .all(|call| call.token.is_cancelled()),
+        "both items hit their own deadline"
+    );
+    harness.now = Now::at(harness.now.mono_ms + 1_000, harness.now.epoch_secs);
+    harness.tick();
+    assert_eq!(
+        harness.fake.calls.len(),
+        4,
+        "each timed-out item is retried once its backoff passes"
+    );
+}
+
+#[test]
+fn a_loop_filter_omits_items_and_keeps_the_rest_in_order() {
+    let mut harness = Harness::new(settings());
+    harness.fake = Fake::default().with_target("a.get", Effect::Read, true);
+    let flow = json!({
+        "const": {"items": [1, 2, 3, 4]},
+        "steps": [{
+            "id": "each", "target": "a.get",
+            "loop": {"over": {"$from": "/const/items"}, "max": 4, "parallel": 4,
+                     "filter": {"$gt": [{"$from": "/item"}, 2]}}
+        }]
+    });
+    harness.submit("f", flow, json!({}), Value::Null);
+    harness.tick();
+    assert_eq!(harness.fake.calls.len(), 2, "only 3 and 4 pass the filter");
+    harness.fake.complete_at(0, json!("ok"));
+    harness.tick();
+    harness.fake.complete_at(0, json!("ok"));
+    harness.tick();
+    let record = harness.engine.list().into_iter().next().expect("record");
+    assert_eq!(record.state, RunState::Succeeded);
+    assert_eq!(
+        record.steps[0].output_preview.as_deref(),
+        Some("[\"ok\",\"ok\"]")
+    );
+    assert_eq!(record.steps[0].loop_.as_ref().expect("loop").filtered, 2);
+}
+
+#[test]
+fn a_run_cancel_cancels_in_flight_loop_items() {
+    let mut harness = Harness::new(settings());
+    harness.fake = Fake::default().with_target("a.get", Effect::Read, true);
+    let flow = json!({
+        "const": {"items": [1, 2, 3]},
+        "steps": [{
+            "id": "each", "target": "a.get",
+            "loop": {"over": {"$from": "/const/items"}, "max": 3, "parallel": 3}
+        }]
+    });
+    let id = harness.submit("f", flow, json!({}), Value::Null);
+    harness.tick();
+    assert_eq!(harness.fake.calls.len(), 3);
+    assert!(harness.engine.cancel(&id, &harness.clock));
+    assert!(
+        harness
+            .fake
+            .calls
+            .iter()
+            .all(|call| call.token.is_cancelled()),
+        "run cancel fires every in-flight item token"
+    );
+    let record = harness.engine.list().into_iter().next().expect("record");
+    assert_eq!(record.state, RunState::Cancelled);
+}
+
+#[test]
 fn an_unsafe_retryable_failure_is_not_retried() {
     let mut harness = Harness::new(settings());
     harness.fake = Fake::default().with_target("a.get", Effect::Write, false);
