@@ -6,7 +6,7 @@ Run this inside WSL (or any Linux with python3) against a Linux build of svcd:
     cargo build --release
     python3 tools/spk_smoke.py --binary target/release/svcd
 
-The script bundles the five packages under `samples/spk-tests/` with
+The script bundles the six packages under `samples/spk-tests/` with
 `plugin bundle`, installs them into a throwaway config/data tree, and checks:
 
   1. package dependencies  — dep-app refuses to start without dep-base, then
@@ -14,10 +14,11 @@ The script bundles the five packages under `samples/spk-tests/` with
   2. MCP                   — modern Streamable HTTP plus the dual-era stdio bridge
   3. WebSocket             — handshake, tools/call, notifications, ping/pong, close
   4. SSE                   — EventSource-style stream plus Last-Event-ID replay
+  5. Combined              — one package, both UI streams on the same plugin
 
 The WebSocket and SSE packages ship a web UI, served by svcd at
-`/plugin-ui/ws-panel/` and `/plugin-ui/sse-panel/`; the report prints the URLs
-so a browser can watch the live effect.
+`/plugin-ui/ws-panel/`, `/plugin-ui/sse-panel/` and `/plugin-ui/stream-panel/`;
+the report prints the URLs so a browser can watch the live effect.
 
 Only the Python standard library is used, so this runs on a bare Debian WSL.
 """
@@ -36,7 +37,7 @@ import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SOURCES = os.path.join(ROOT, "samples", "spk-tests")
-PACKAGES = ["dep-base", "dep-app", "mcp-echo", "ws-panel", "sse-panel"]
+PACKAGES = ["dep-base", "dep-app", "mcp-echo", "ws-panel", "sse-panel", "stream-panel"]
 PASSWORD = "spk-smoke"
 MCP_VERSION = "2026-07-28"
 
@@ -990,6 +991,75 @@ class Smoke:
         report.check("SSE stream + POST /rpc uplink", stream_and_rpc)
         report.check("SSE Last-Event-ID replay", replay_after_reconnect)
 
+    def check_stream_panel(self, report):
+        """#537: one package, both plugin UI streams."""
+
+        def install_and_start():
+            self.install("stream-panel")
+            self.start("stream-panel")
+            require(self.service_state("stream-panel") == "running", "stream-panel is not running")
+            return "one package, running"
+
+        def ui_page():
+            base = self.ui_base("stream-panel")
+            status, headers, text = self.http.text(base)
+            require(status == 200, "stream-panel UI status %d" % status)
+            require("new EventSource(" in text, "UI page does not open an EventSource")
+            require("new WebSocket(" in text, "UI page does not open a WebSocket")
+            require("Last-Event-ID" in text, "UI page does not mention Last-Event-ID")
+            return "GET %s 200 (%d B)" % (base, len(text.encode("utf-8")))
+
+        def both_streams():
+            base = self.ui_base("stream-panel")
+            stream = SseClient(self.port, base + "events")
+            client = WsClient(self.port, base + "ws")
+            try:
+                event = stream.next_event()
+                require(event["id"] is not None, "SSE event has no id: %r" % event)
+                require(event["event"] == "message", "SSE event name is %r" % event["event"])
+                payload = json.loads(event["data"])
+                require(payload.get("method") == "notifications/message", "unexpected SSE payload: %r" % payload)
+
+                tick_seen = False
+                deadline = time.time() + 8
+                while time.time() < deadline and not tick_seen:
+                    message = client.next_message()
+                    require("__close__" not in message, "WebSocket closed early: %r" % message)
+                    data = message.get("params", {}).get("data") if message.get("method") == "notifications/message" else None
+                    if isinstance(data, dict) and data.get("kind") == "tick":
+                        tick_seen = True
+                require(tick_seen, "no tick notification arrived over WebSocket")
+
+                client.send_frame(
+                    0x1,
+                    json.dumps(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": 21,
+                            "method": "tools/call",
+                            "params": {"name": "status", "arguments": {}},
+                        }
+                    ),
+                )
+                response = None
+                deadline = time.time() + 8
+                while time.time() < deadline and response is None:
+                    message = client.next_message()
+                    require("__close__" not in message, "WebSocket closed early: %r" % message)
+                    if message.get("id") == 21:
+                        response = message
+                require(response is not None, "no response to tools/call status over WebSocket")
+                service = json.loads(tool_text(response)).get("service")
+                require(service == "stream-panel", "unexpected status payload: %r" % response)
+                return "SSE id=%s + WS tick/status on one package" % event["id"]
+            finally:
+                stream.close()
+                client.close()
+
+        report.check("install and start stream-panel", install_and_start)
+        report.check("stream-panel web UI opens both streams", ui_page)
+        report.check("SSE + WS on the same package", both_streams)
+
     # ---------------------------------------------------------------- teardown
     def shutdown(self):
         if self.daemon is None:
@@ -1026,14 +1096,16 @@ def parse_args(argv):
 
 
 def run_checks(smoke, report):
-    print("\n[1/4] package dependencies")
+    print("\n[1/5] package dependencies")
     smoke.check_dependencies(report)
-    print("\n[2/4] MCP")
+    print("\n[2/5] MCP")
     smoke.check_mcp(report)
-    print("\n[3/4] WebSocket")
+    print("\n[3/5] WebSocket")
     smoke.check_websocket(report)
-    print("\n[4/4] SSE")
+    print("\n[4/5] SSE")
     smoke.check_sse(report)
+    print("\n[5/5] combined SSE + WebSocket")
+    smoke.check_stream_panel(report)
 
 
 def serve(smoke, args):
@@ -1044,11 +1116,13 @@ def serve(smoke, args):
     smoke.start("mcp-echo")
     smoke.start("ws-panel")
     smoke.start("sse-panel")
+    smoke.start("stream-panel")
 
     host = "127.0.0.1" if not args.lan else wsl_address()
     print("\nserving the samples on port %d — Ctrl+C to stop" % smoke.port)
-    print("  ws-panel  http://%s:%d%s" % (host, smoke.port, smoke.ui_base("ws-panel")))
-    print("  sse-panel http://%s:%d%s" % (host, smoke.port, smoke.ui_base("sse-panel")))
+    print("  ws-panel     http://%s:%d%s" % (host, smoke.port, smoke.ui_base("ws-panel")))
+    print("  sse-panel    http://%s:%d%s" % (host, smoke.port, smoke.ui_base("sse-panel")))
+    print("  stream-panel http://%s:%d%s" % (host, smoke.port, smoke.ui_base("stream-panel")))
     print("  svcd UI   http://%s:%d/" % (host, smoke.port))
     if args.lan:
         print("  LAN auth is on; log in with password: %s" % PASSWORD)

@@ -14,6 +14,11 @@
 会因目标不存在被拒，所以下面的 `url.sse` 示例在那之前只是示意。把 `target` 换成你实际
 安装的、声明了 `stream: true` 的能力即可。
 
+这两个目标的 URL 在非 loopback 上必须是 `https` / `wss`；loopback
+（`127.0.0.1`、`::1`、`localhost`）允许明文 `http` / `ws`，因此流可以直接消费 svcd
+自己的插件 UI 通道（`/plugin-ui/{id}/{token}/events|ws`，token 由
+`POST /api/v1/plugins/{id}/ui-token` 现签；见 `samples/spk-tests/stream-panel`）。
+
 MCP 的 `notifications/progress` 是 `EventKind::Progress`，只进 run 记录，不会被
 collect/fold 当数据；二进制仍走 `$blob`，不会变成事件。
 

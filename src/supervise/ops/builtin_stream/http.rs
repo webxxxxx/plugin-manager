@@ -14,7 +14,7 @@ use std::net::{TcpStream, ToSocketAddrs};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
-use url::Url;
+use url::{Host, Url};
 
 use crate::kernel::contract::{CancelToken, Limits};
 use crate::kernel::failure::{Class, Failure, Retry};
@@ -149,7 +149,9 @@ pub(crate) enum Scheme {
 }
 
 /// Parse and policy-check a stream target. There is no host allowlist; the
-/// scheme and the credential rule are the whole policy.
+/// scheme and the credential rule are the whole policy. Loopback may stay
+/// plaintext: those bytes never leave the host, and svcd's own plugin UI
+/// (`/plugin-ui/{id}/{token}/events|ws`) is plain HTTP/WS.
 pub(crate) fn target(arguments: &Value, scheme: Scheme) -> Result<Url, Failure> {
     let raw = arguments
         .get("url")
@@ -167,8 +169,8 @@ pub(crate) fn check_url(url: &Url, scheme: Scheme) -> Result<(), Failure> {
         Scheme::Https => ("https", "http", "https"),
         Scheme::WebSocket => ("wss", "ws", "wss"),
     };
-    let loopback_http = cfg!(test) && url.scheme() == insecure && is_loopback(url);
-    if url.scheme() != secure && !loopback_http {
+    let loopback_plain = url.scheme() == insecure && is_loopback(url);
+    if url.scheme() != secure && !loopback_plain {
         return Err(failure(format!("url must be {label}")));
     }
     if !url.username().is_empty() || url.password().is_some() {
@@ -181,7 +183,12 @@ pub(crate) fn check_url(url: &Url, scheme: Scheme) -> Result<(), Failure> {
 }
 
 fn is_loopback(url: &Url) -> bool {
-    matches!(url.host_str(), Some("127.0.0.1" | "::1" | "localhost"))
+    match url.host() {
+        Some(Host::Ipv4(address)) => address.is_loopback(),
+        Some(Host::Ipv6(address)) => address.is_loopback(),
+        Some(Host::Domain("localhost")) => true,
+        _ => false,
+    }
 }
 
 /// The invocation's effective deadline: the caller's timeout_ms, the
