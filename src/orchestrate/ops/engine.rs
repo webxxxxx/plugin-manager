@@ -107,7 +107,12 @@ struct CompositeWire {
 }
 
 impl Wire for CompositeWire {
-    fn call(&mut self, invocation: Invocation, done: ReplySink) -> Result<(), Rejection> {
+    fn call(
+        &mut self,
+        invocation: Invocation,
+        _events: Option<crate::kernel::contract::EventSink>,
+        done: ReplySink,
+    ) -> Result<(), Rejection> {
         if invocation.cancel.is_cancelled() {
             done(Err(Failure::new(
                 Class::Cancelled,

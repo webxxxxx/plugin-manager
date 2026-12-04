@@ -11,7 +11,7 @@ use std::sync::Arc;
 use serde_json::{json, Value};
 
 use crate::kernel::contract::{
-    Contract, Control, ImplRef, Invocation, Launcher, Reply, ReplySink, Settled, Wire,
+    Contract, Control, EventSink, ImplRef, Invocation, Launcher, Reply, ReplySink, Settled, Wire,
 };
 use crate::kernel::failure::{Failure, Rejection};
 
@@ -95,7 +95,14 @@ impl BuiltinWire {
 }
 
 impl Wire for BuiltinWire {
-    fn call(&mut self, invocation: Invocation, done: ReplySink) -> Result<(), Rejection> {
+    fn call(
+        &mut self,
+        invocation: Invocation,
+        events: Option<EventSink>,
+        done: ReplySink,
+    ) -> Result<(), Rejection> {
+        // The streaming capabilities (#521) take the sink; the sync ones ignore it.
+        let _ = events;
         if let Some(class) = self.forced_failure {
             done(Err(Failure::new(
                 class,

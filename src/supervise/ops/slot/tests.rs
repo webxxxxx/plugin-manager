@@ -63,6 +63,7 @@ fn queue(slot: &mut Slot, id: u64, deadline: u64) -> Receiver<String> {
             progress_token: None,
             trace: None,
             client: Some(crate::wire::control::channel::Reply::plain(tx.clone())),
+            events: None,
             sink: test_reply_sink(
                 crate::wire::control::channel::Reply::plain(tx),
                 Some(json!(100 + id)),

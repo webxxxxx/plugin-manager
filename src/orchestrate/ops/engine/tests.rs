@@ -74,6 +74,7 @@ impl StepCalls for Fake {
         capability: &str,
         arguments: Value,
         _timeout: Duration,
+        _events: Option<crate::kernel::contract::EventSink>,
         done: ReplySink,
     ) -> Result<CancelToken, CallError> {
         if let Some(rejection) = self.reject_next.take() {
@@ -402,6 +403,7 @@ fn the_composite_wire_queues_and_replies_through_the_engine() {
     harness.fake.binding = Some(flow);
     wire.call(
         Invocation::new("run", json!({"in": 1}), Duration::from_secs(5)),
+        None,
         done,
     )
     .expect("queued");

@@ -86,9 +86,13 @@ impl Slot {
     pub(super) fn drain_requests(&mut self, now: u64) {
         while let Ok(request) = self.request_rx.try_recv() {
             let mut sink = Some(request.done);
-            if let Err(error) =
-                self.request_invocation_sink(request.invocation, now, request.client, &mut sink)
-            {
+            if let Err(error) = self.request_invocation_sink(
+                request.invocation,
+                now,
+                request.client,
+                request.events,
+                &mut sink,
+            ) {
                 if let Some(sink) = sink.take() {
                     self.finish_sink(sink, Err(call_error_failure(error)));
                 }
@@ -129,7 +133,7 @@ impl Slot {
     ) -> Result<(), CallError> {
         let client = Some(reply.clone());
         let mut sink = Some(test_reply_sink(reply, external_id));
-        self.request_invocation_sink(invocation, now, client, &mut sink)
+        self.request_invocation_sink(invocation, now, client, None, &mut sink)
     }
 
     pub(super) fn request_invocation_sink(
@@ -137,6 +141,7 @@ impl Slot {
         invocation: Invocation,
         now: u64,
         client: Option<crate::wire::control::channel::Reply>,
+        events: Option<EventSink>,
         sink: &mut Option<ReplySink>,
     ) -> Result<(), CallError> {
         if let Some(contract) = &self.contract {
@@ -227,6 +232,7 @@ impl Slot {
                     .map(|token| token.as_str().to_string()),
                 trace: invocation.trace,
                 client,
+                events,
                 sink: sink.take().expect("call sink must be present"),
             },
         );
@@ -331,6 +337,9 @@ pub(super) struct PendingCall {
     pub(super) trace: Option<String>,
     /// Progress notifications go here while the call is in flight.
     pub(super) client: Option<crate::wire::control::channel::Reply>,
+    /// The same progress notifications as typed events, for a caller that does
+    /// not own a control-channel reply (a flow step).
+    pub(super) events: Option<EventSink>,
     /// Final result, delivered to the caller's completion sink. The slot does
     /// not encode it: the face that owns the protocol supplied the sink.
     pub(super) sink: ReplySink,

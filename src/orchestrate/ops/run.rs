@@ -497,6 +497,7 @@ impl ActiveRun {
             &step.target.capability,
             input,
             timeout,
+            None,
             done,
         ) {
             Ok(token) => {

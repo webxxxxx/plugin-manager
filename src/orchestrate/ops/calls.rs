@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use crate::kernel::contract::{CancelToken, ReplySink};
+use crate::kernel::contract::{CancelToken, EventSink, ReplySink};
 use crate::kernel::failure::{Class, Failure, Rejection, Retry};
 
 /// Contract facts for one step target. The engine reads them at dispatch and
@@ -50,13 +50,16 @@ pub trait StepCalls {
     /// The flow service's current binding, to detect a definition change before
     /// a queued run starts.
     fn binding(&self, service: &str) -> Option<Value>;
-    /// Submit one call. `Err` never reached the carrier.
+    /// Submit one call. `Err` never reached the carrier. `events` is `Some` for
+    /// a flow step: the carrier must deliver events there instead of a
+    /// control-channel reply.
     fn invoke(
         &mut self,
         service: &str,
         capability: &str,
         arguments: Value,
         timeout: Duration,
+        events: Option<EventSink>,
         done: ReplySink,
     ) -> Result<CancelToken, CallError>;
 }

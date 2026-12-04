@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 
 #[cfg(test)]
 use crate::kernel::contract::ProgressToken;
-use crate::kernel::contract::{Contract, Invocation, Reply, ReplySink, Settled};
+use crate::kernel::contract::{Contract, EventSink, Invocation, Reply, ReplySink, Settled};
 use crate::kernel::failure::{Class, Failure, Rejection, Retry};
 use crate::kernel::registry::{Exec, Hook, Lifecycle, Ready, Restart, State};
 use crate::platform::host::wake::Wake;

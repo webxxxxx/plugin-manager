@@ -71,12 +71,14 @@ fn a_full_call_queue_reports_busy() {
             .submit(
                 Invocation::new("echo", json!({}), Duration::from_secs(1)),
                 None,
+                None,
                 Box::new(|_: Result<Reply, Failure>| {}),
             )
             .unwrap_or_else(|_| panic!("the queue must accept a call"));
     }
     let (failure, _done) = match handle.submit(
         Invocation::new("echo", json!({}), Duration::from_secs(1)),
+        None,
         None,
         Box::new(|_: Result<Reply, Failure>| {}),
     ) {
@@ -99,6 +101,7 @@ fn a_timed_out_completion_sink_is_called() {
             progress_token: None,
             trace: Some("7".into()),
             client: None,
+            events: None,
             sink: Box::new(move |outcome| {
                 let _ = tx.send(outcome);
             }),
@@ -121,6 +124,7 @@ fn dropping_a_slot_fails_a_queued_call() {
     handle
         .submit(
             Invocation::new("echo", json!({}), Duration::from_secs(1)),
+            None,
             None,
             Box::new(move |outcome| {
                 let _ = tx.send(outcome);
@@ -354,6 +358,7 @@ fn a_cancelled_call_never_reaches_the_slot() {
     let (tx, rx) = mpsc::channel();
     wire.call(
         invocation,
+        None,
         Box::new(move |outcome| {
             let _ = tx.send(outcome);
         }),
@@ -388,6 +393,7 @@ fn a_call_returns_before_the_slot_answers() {
     let started = Instant::now();
     wire.call(
         Invocation::new("echo", json!({}), Duration::from_secs(1)),
+        None,
         Box::new(move |outcome| {
             let _ = tx.send(outcome);
         }),
