@@ -457,6 +457,49 @@ fn a_notification_scope_reads_run_and_guards_missing_paths() {
 }
 
 #[test]
+fn flatten_joins_one_level_and_keeps_order() {
+    let value = json!({
+        "flat": {"$flatten": [["a", "b"], [], ["c"]]},
+        "dynamic": {"$flatten": [{"$from": "/input/a"}, {"$from": "/input/b"}]}
+    });
+    let input = json!({"a": [1, 2], "b": [3]});
+    assert_eq!(
+        with_input(value, input).expect("flatten"),
+        json!({"flat": ["a", "b", "c"], "dynamic": [1, 2, 3]})
+    );
+}
+
+#[test]
+fn flatten_rejects_non_arrays_and_non_array_elements() {
+    assert_eq!(
+        with_input(json!({"$flatten": {"$from": "/input/x"}}), json!({"x": 3}))
+            .expect_err("non-array operand")
+            .kind,
+        EvalErrorKind::TypeMismatch
+    );
+    assert_eq!(
+        with_input(
+            json!({"$flatten": [{"$from": "/input/x"}]}),
+            json!({"x": 1})
+        )
+        .expect_err("non-array element")
+        .kind,
+        EvalErrorKind::TypeMismatch
+    );
+}
+
+#[test]
+fn flatten_caps_the_result() {
+    let inner: Vec<Value> = (0..1001).map(|n| json!(n)).collect();
+    let error = with_input(
+        json!({"$flatten": [{"$from": "/input/x"}]}),
+        json!({"x": inner}),
+    )
+    .expect_err("above the collection cap");
+    assert_eq!(error.kind, EvalErrorKind::Evaluation);
+}
+
+#[test]
 fn map_projects_and_filter_keeps_matches() {
     let value = json!({
         "names": {"$map": [

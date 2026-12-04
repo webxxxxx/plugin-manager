@@ -755,6 +755,39 @@ fn map_and_filter_bind_item_inside_and_bound_the_literal_collection() {
 }
 
 #[test]
+fn flatten_checks_literal_shape_and_bound() {
+    let mut value = minimal();
+    value["steps"][0]["input"] = json!({"v": {"$flatten": [[1, 2], [3]]}});
+    parse(&value).expect("a literal array of arrays");
+
+    for expression in [
+        json!({"$flatten": 1}),
+        json!({"$flatten": [1, 2]}),
+        json!({"$flatten": [[1], 2]}),
+    ] {
+        let mut value = minimal();
+        value["steps"][0]["input"] = json!({"v": expression});
+        assert_eq!(code(&value), Code::Expr, "{}", value["steps"][0]["input"]);
+    }
+
+    // A computed operand is only checked at run time.
+    let mut value = minimal();
+    value["steps"][0]["input"] = json!({"v": {"$flatten": {"$from": "/input/x"}}});
+    parse(&value).expect("a computed operand");
+
+    // A literal array whose elements are computed stays unknown at load time.
+    let mut value = minimal();
+    value["steps"][0]["input"] = json!({"v": {"$flatten": [{"$from": "/input/x"}]}});
+    parse(&value).expect("a computed element");
+
+    // The flattened literal count is bounded by the collection cap.
+    let mut value = minimal();
+    let rows = Value::Array((0..1001).map(|n| json!([n])).collect());
+    value["steps"][0]["input"] = json!({"v": {"$flatten": rows}});
+    assert_eq!(code(&value), Code::Expr);
+}
+
+#[test]
 fn the_store_missing_flow_parses_and_resolves_against_a_store() {
     let flow = json!({
         "steps": [{

@@ -140,6 +140,42 @@ fn operator(name: &str, value: &Value, scope: &Scope, budget: &mut Budget) -> Re
             }
             Ok(Expr::Len(Box::new(operand)))
         }
+        "$flatten" => {
+            let operand = parse(value, scope, budget)?;
+            if let Some(kind) = literal_kind(&operand) {
+                if kind != "array" {
+                    return Err(Error::expr(format!(
+                        "$flatten takes an array of arrays, not a {} literal",
+                        kind
+                    )));
+                }
+            }
+            // A literal operand can be checked now: every literal element must
+            // itself be an array, and the flattened count must stay under the
+            // collection cap. A computed element stays unknown until run time.
+            if let Expr::Array(items) = &operand {
+                let mut total = 0usize;
+                for item in items {
+                    match item {
+                        Expr::Array(inner) => total = total.saturating_add(inner.len()),
+                        other => {
+                            if let Some(kind) = literal_kind(other) {
+                                return Err(Error::expr(format!(
+                                    "$flatten takes an array of arrays; the element is a {} literal",
+                                    kind
+                                )));
+                            }
+                        }
+                    }
+                }
+                if total > MAX_MAP_ITEMS {
+                    return Err(Error::expr(format!(
+                        "$flatten would produce {total} items, above the {MAX_MAP_ITEMS} limit"
+                    )));
+                }
+            }
+            Ok(Expr::Flatten(Box::new(operand)))
+        }
         "$if" => {
             let items = array(name, value, 3)?;
             let condition = parse(&items[0], scope, budget)?;
@@ -185,7 +221,7 @@ fn operator(name: &str, value: &Value, scope: &Scope, budget: &mut Budget) -> Re
             })
         }
         other => Err(Error::expr(format!(
-            "unknown operator \"{}\"; v1 operators are $from, $exists, $eq/$ne/$lt/$le/$gt/$ge, $in, $contains, $starts_with, $ends_with, $len, $and/$or/$not, $add/$sub/$mul/$div/$mod, $if, $default, $map and $filter",
+            "unknown operator \"{}\"; v1 operators are $from, $exists, $eq/$ne/$lt/$le/$gt/$ge, $in, $contains, $starts_with, $ends_with, $len, $flatten, $and/$or/$not, $add/$sub/$mul/$div/$mod, $if, $default, $map and $filter",
             other
         ))),
     }
