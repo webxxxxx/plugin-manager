@@ -176,14 +176,11 @@ fn control_channel_rejects_an_admin_method_on_the_user_endpoint() {
     );
 }
 
-/// A stuck supervisor must not pin a blocking worker or an HTTP connection.
-/// Two concurrent management calls hit their control deadline (504, not the
-/// queue-full 503), and the daemon serves requests again once the stop hook
-/// returns. The hook runs on the supervisor loop, so both calls queue behind
-/// the same stall; without a deadline they would occupy both workers for the
-/// whole hook.
+/// #554：stop 现在是 pending 命令，stop hook 不再占事件循环。stop 请求本身
+/// 仍会在 control_timeout 到点回 504；同时在 hook 期间发出的管理请求必须立刻
+/// 200，而不是排在同一次停摆后面。hook 结束后 daemon 继续服务。
 #[test]
-fn a_stuck_supervisor_answers_504_and_the_worker_recovers() {
+fn a_slow_stop_no_longer_stalls_management_requests() {
     let mut sandbox = Sandbox::new();
     sandbox.allow_insecure_install_with("control_timeout_secs = 1\n");
     sandbox.write_core();
@@ -279,15 +276,16 @@ fn a_stuck_supervisor_answers_504_and_the_worker_recovers() {
         "a stuck supervisor is a timeout, not a busy queue: {}",
         stop_response.body
     );
-    assert_eq!(list_response.status, 504, "{}", list_response.body);
+    assert_eq!(list_response.status, 200, "{}", list_response.body);
     assert_eq!(stop_response.body["error"]["code"], "timeout");
-    assert_eq!(list_response.body["error"]["code"], "timeout");
-    for elapsed in [stop_elapsed, list_elapsed] {
-        assert!(
-            elapsed < Duration::from_millis(2200),
-            "control_timeout_secs must release the worker before the hook returns, took {elapsed:?}"
-        );
-    }
+    assert!(
+        stop_elapsed < Duration::from_millis(2200),
+        "control_timeout_secs must release the stop worker before the hook returns, took {stop_elapsed:?}"
+    );
+    assert!(
+        list_elapsed < Duration::from_millis(500),
+        "a slow stop must not stall another management request, took {list_elapsed:?}"
+    );
 
     // Once the hook returns, the workers are free and normal requests resume.
     wait_until_within(
