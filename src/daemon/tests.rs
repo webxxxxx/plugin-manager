@@ -441,6 +441,24 @@ fn send_on(
     serde_json::from_str(&line).expect("response")
 }
 
+/// 纯 I/O 命令由宿主阻塞池回答（#551）：回包从 worker 线程发出，事件循环
+/// 不再等文件读完。这里用"没有这个日志"的稳定错误验证回包路径没变。
+#[test]
+fn a_pure_io_command_is_answered_by_the_host_pool() {
+    let (_sender, receiver) = mpsc::channel();
+    let mut daemon = Daemon::new(Registry::new(), receiver, None);
+    let reply = send(&mut daemon, "svc.logs", json!({"id": "nope"}));
+    let line = reply
+        .recv_timeout(Duration::from_secs(2))
+        .expect("the pool answers the control call");
+    let response: serde_json::Value = serde_json::from_str(&line).expect("response");
+    assert_eq!(response["error"]["code"], -32001, "{response}");
+    assert_eq!(
+        response["error"]["data"]["kind"], "unknown_service",
+        "{response}"
+    );
+}
+
 /// Assert one management error's JSON-RPC code and structured kind.
 fn assert_error_kind(response: &Value, code: i32, kind: &str) {
     assert_eq!(response["error"]["code"], code, "{response}");

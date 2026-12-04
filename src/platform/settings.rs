@@ -94,6 +94,9 @@ pub struct Settings {
     pub io_stack_bytes: Option<usize>,
     /// Worker threads for the blocking face pool. Default: 2, clamped 2..8.
     pub blocking_threads: Option<usize>,
+    /// 宿主阻塞池的 worker 数（#551）：只跑不碰 Supervisor/Engine 的纯 I/O。
+    /// 默认 2，clamp 1..8；worker 空闲常驻，不做空闲销毁。
+    pub host_blocking_threads: Option<usize>,
     /// Runtime overrides/caps for the HTTP surface. All values are bytes or
     /// counts; `limits` clamps them to a safe range.
     pub max_body_bytes: Option<u64>,
@@ -198,6 +201,11 @@ impl Settings {
             temp_free_disk: self.probe_temp_free_disk,
         }
     }
+    /// 宿主阻塞池的 worker 数：默认 2，clamp 1..8。
+    pub fn host_blocking_threads(&self) -> usize {
+        self.host_blocking_threads.unwrap_or(2).clamp(1, 8)
+    }
+
     pub fn temp_retention(&self) -> std::time::Duration {
         std::time::Duration::from_secs(self.temp_retention_secs.unwrap_or(2 * 60 * 60))
     }
@@ -474,6 +482,11 @@ pub fn parse(text: &str, base: &Path) -> Result<Settings, String> {
             }
             "blocking_threads" => {
                 settings.blocking_threads = Some(parse_usize(value, "blocking_threads", index)?)
+            }
+            "host_blocking_threads" => {
+                let threads = parse_usize(value, "host_blocking_threads", index)?;
+                // 与 README / 示例一致：超出 1..8 的值被 clamp，而不是拒绝启动。
+                settings.host_blocking_threads = Some(threads.clamp(1, 8));
             }
             "mcp_streaming" => {
                 settings.mcp_streaming =
@@ -879,6 +892,16 @@ mod tests {
         let _ = fs::remove_dir_all(&directory);
     }
     #[test]
+    fn host_blocking_threads_is_clamped() {
+        let base = Path::new("/etc/svcd");
+        let low = parse("host_blocking_threads = 0\n", base).expect("zero parses");
+        assert_eq!(low.host_blocking_threads(), 1);
+        let high = parse("host_blocking_threads = 9\n", base).expect("nine parses");
+        assert_eq!(high.host_blocking_threads(), 8);
+        assert_eq!(Settings::default().host_blocking_threads(), 2);
+    }
+
+    #[test]
     fn parses_runtime_limit_and_log_keys() {
         let settings = parse(
             "logs_dir = logs\n\
@@ -905,7 +928,7 @@ mod tests {
              transfer_timeout_secs = 120\n\
              control_timeout_secs = 30\n\
              default_timeout = 45000\n\
-             max_timeout = 450000\n",
+             max_timeout = 450000\nhost_blocking_threads = 4\n",
             Path::new("/etc/svcd"),
         )
         .expect("parse");
@@ -918,6 +941,8 @@ mod tests {
         assert_eq!(settings.request_stack_bytes, Some(131072));
         assert_eq!(settings.io_stack_bytes, Some(65536));
         assert_eq!(settings.blocking_threads, Some(4));
+        assert_eq!(settings.host_blocking_threads, Some(4));
+        assert_eq!(settings.host_blocking_threads(), 4);
         assert_eq!(settings.max_connections, Some(32));
         assert_eq!(settings.max_connections_per_ip, Some(8));
         assert_eq!(settings.max_subscriptions, Some(4));

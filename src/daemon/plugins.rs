@@ -12,6 +12,7 @@ use crate::manage as package;
 use crate::manage as plugin;
 use crate::manage::Strategy;
 use crate::platform::clock::Clock;
+use crate::platform::config::Config;
 use crate::platform::paths::Paths;
 
 use super::Daemon;
@@ -399,94 +400,81 @@ impl Daemon {
         }
         Ok(location.to_json())
     }
+}
 
-    /// `plugin editconfig --print`: the active config text.
-    pub(super) fn plugin_config(&self, id: &str) -> Result<Value, ProblemError> {
-        let Some(path) = plugin::active_config(&self.config.paths, id) else {
-            return Err(Problem::UnknownPlugin.error(format!("plugin {} has no config", id)));
-        };
-        let data = fs::read(&path).map_err(|error| {
-            Problem::Internal.error(format!("read {}: {}", path.display(), error))
-        })?;
-        let text = String::from_utf8(data)
-            .map_err(|_| Problem::Invalid.error(format!("plugin {} config is not UTF-8", id)))?;
-        Ok(json!({ "id": id, "text": text }))
-    }
+/// 纯 I/O：读一个插件当前生效的配置文本。宿主阻塞池直接调它（#551）。
+pub(super) fn read_config_text(config: &Config, id: &str) -> Result<Value, ProblemError> {
+    let Some(path) = plugin::active_config(&config.paths, id) else {
+        return Err(Problem::UnknownPlugin.error(format!("plugin {} has no config", id)));
+    };
+    let data = fs::read(&path)
+        .map_err(|error| Problem::Internal.error(format!("read {}: {}", path.display(), error)))?;
+    let text = String::from_utf8(data)
+        .map_err(|_| Problem::Invalid.error(format!("plugin {} config is not UTF-8", id)))?;
+    Ok(json!({ "id": id, "text": text }))
+}
 
-    /// `plugin editconfig` without the editor: replace the active config, or
-    /// reset it to the packaged template. Same lock and last-good semantics as
-    /// the HTTP config PUT.
-    pub(super) fn plugin_config_write(
-        &self,
-        id: &str,
-        source: plugin::ConfigSource,
-    ) -> Result<Value, ProblemError> {
-        let data = plugin::replace_config_from(&self.config.paths, id, source)?;
-        Ok(json!({ "ok": true, "id": id, "bytes": data.len() }))
-    }
+/// 纯 I/O：替换一个插件当前生效的配置（与 HTTP config PUT 同一把锁）。
+pub(super) fn write_config_text(
+    config: &Config,
+    id: &str,
+    source: plugin::ConfigSource,
+) -> Result<Value, ProblemError> {
+    let data = plugin::replace_config_from(&config.paths, id, source)?;
+    Ok(json!({ "ok": true, "id": id, "bytes": data.len() }))
+}
 
-    /// `plugin export`: write the `.spkb` backup (or the config text) to `out`.
-    pub(super) fn plugin_export(
-        &self,
-        id: &str,
-        config_only: bool,
-        out: &str,
-    ) -> Result<Value, ProblemError> {
-        let path = PathBuf::from(out);
-        if !path.is_absolute() {
-            return Err(Problem::Invalid.error("out must be an absolute path"));
-        }
-        let (version, data) = if config_only {
-            plugin::export_config(&self.config.paths, id)?
-        } else {
-            plugin::export_spkb(
-                &self.config.paths,
-                id,
-                self.config.settings.allow_insecure_install,
-            )?
-        };
-        plugin::write_private(&path, &data)?;
-        Ok(json!({
-            "id": id,
-            "version": version,
-            "path": path.to_string_lossy(),
-            "bytes": data.len(),
-            "configOnly": config_only,
-        }))
+/// 纯 I/O：把一个插件导出成 `.spkb`（或只导出配置文本）。
+pub(super) fn export_plugin(
+    config: &Config,
+    id: &str,
+    config_only: bool,
+    out: &str,
+) -> Result<Value, ProblemError> {
+    let path = PathBuf::from(out);
+    if !path.is_absolute() {
+        return Err(Problem::Invalid.error("out must be an absolute path"));
     }
+    let (version, data) = if config_only {
+        plugin::export_config(&config.paths, id)?
+    } else {
+        plugin::export_spkb(&config.paths, id, config.settings.allow_insecure_install)?
+    };
+    plugin::write_private(&path, &data)?;
+    Ok(json!({
+        "id": id,
+        "version": version,
+        "path": path.to_string_lossy(),
+        "bytes": data.len(),
+        "configOnly": config_only,
+    }))
+}
 
-    /// `plugin verify`: the same report `plugin verify --json` prints (#425).
-    pub(super) fn plugin_verify(
-        &self,
-        path: &str,
-        pubkey: Option<&str>,
-    ) -> Result<Value, ProblemError> {
-        let path = Path::new(path);
-        let (bytes, inspection) =
-            package::inspect_file(&self.config.paths, path, pubkey.map(Path::new))?;
-        let host = package::verify_host(&self.config.paths, &inspection);
-        let file = path
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| path.display().to_string());
-        Ok(package::verify_json(&file, &bytes, &inspection, &host))
-    }
+/// 纯 I/O：按本机信任根校验一个包文件。
+pub(super) fn verify_package(
+    config: &Config,
+    path: &str,
+    pubkey: Option<&str>,
+) -> Result<Value, ProblemError> {
+    let path = Path::new(path);
+    let (bytes, inspection) = package::inspect_file(&config.paths, path, pubkey.map(Path::new))?;
+    let host = package::verify_host(&config.paths, &inspection);
+    let file = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string());
+    Ok(package::verify_json(&file, &bytes, &inspection, &host))
+}
 
-    /// `plugin bundle`: pack a local directory into a signed `.spk`. The
-    /// manage-layer `bundle` already validates the key location and the
-    /// manifest inputs; this only projects the artifact.
-    pub(super) fn plugin_bundle(
-        &self,
-        options: &crate::manage::ops::bundle::Options,
-    ) -> Result<Value, ProblemError> {
-        let path = crate::manage::ops::bundle::bundle(options)?;
-        let bytes = fs::metadata(&path)
-            .map_err(|error| {
-                Problem::Internal.error(format!("stat {}: {}", path.display(), error))
-            })?
-            .len();
-        Ok(json!({ "path": path.to_string_lossy(), "bytes": bytes }))
-    }
+/// 纯 I/O：把一个目录打包成签名 `.spk`。
+pub(super) fn bundle_plugin(
+    options: &crate::manage::ops::bundle::Options,
+) -> Result<Value, ProblemError> {
+    let path = crate::manage::ops::bundle::bundle(options)?;
+    let bytes = fs::metadata(&path)
+        .map_err(|error| Problem::Internal.error(format!("stat {}: {}", path.display(), error)))?
+        .len();
+    Ok(json!({ "path": path.to_string_lossy(), "bytes": bytes }))
 }
 
 pub(super) fn cleanup_temp_payload(paths: &Paths, source: &Path) {
