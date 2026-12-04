@@ -91,6 +91,38 @@ pub(super) struct PendingReload {
     pub(super) applied: bool,
 }
 
+impl PendingReload {
+    pub(super) fn from_plan(plan: crate::supervise::ops::rescan::ReloadPlan) -> PendingReload {
+        PendingReload {
+            desired: plan.desired,
+            stops: plan.stops,
+            stop: None,
+            removed: plan.removed,
+            starts: Vec::new(),
+            start: None,
+            added: Vec::new(),
+            updated: Vec::new(),
+            applied: false,
+        }
+    }
+}
+
+#[cfg(feature = "flow")]
+pub(super) enum FlowPhase {
+    UpsertReload(
+        PendingReload,
+        crate::supervise::ops::flow_admin::PreparedUpsert,
+    ),
+    UpsertRollback(PendingReload, ProblemError),
+    DeleteReload(PendingReload),
+}
+
+#[cfg(feature = "flow")]
+pub(super) struct PendingFlow {
+    pub(super) id: String,
+    pub(super) phase: FlowPhase,
+}
+
 pub(super) enum RestartPhase {
     Stopping(StopPlan),
     Starting(StartPlan),
@@ -117,6 +149,10 @@ pub(super) enum Command {
         plan: StartPlan,
         fallback: Status,
     },
+    #[cfg(feature = "flow")]
+    FlowUpsert(PendingFlow),
+    #[cfg(feature = "flow")]
+    FlowDelete(PendingFlow),
 }
 
 impl Command {
@@ -130,6 +166,8 @@ impl Command {
             Command::Uninstall(_) => -32007,
             Command::Reload(_) => -32009,
             Command::InstallStart { .. } => -32006,
+            #[cfg(feature = "flow")]
+            Command::FlowUpsert(_) | Command::FlowDelete(_) => -32023,
         }
     }
 }
