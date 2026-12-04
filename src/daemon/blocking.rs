@@ -418,7 +418,7 @@ mod tests {
     fn a_panicking_task_does_not_kill_the_worker() {
         let (done_tx, done_rx) = mpsc::channel();
         let mut pool = BoundedPool::new(1, 4, move |task: TestTask| task());
-        accept(pool.submit(Box::new(|| panic!("boom")) as TestTask));
+        accept(pool.submit(Box::new(|| -> () { panic!("boom") }) as TestTask));
         let done_tx = std::sync::Mutex::new(done_tx);
         accept(pool.submit(Box::new(move || {
             done_tx.lock().unwrap().send(()).ok();

@@ -335,11 +335,10 @@ fn a_finished_record_can_be_removed_from_the_file_store() {
         .save(&finished("r-1-2-3", "2026-12-03T10:00:00.000Z"))
         .expect("save");
 
-    assert_eq!(store.remove("r-1-2-3").expect("remove"), true);
+    assert!(store.remove("r-1-2-3").expect("remove"));
     assert!(store.load("r-1-2-3").is_err(), "the file is gone");
-    assert_eq!(
-        store.remove("r-1-2-3").expect("second remove"),
-        false,
+    assert!(
+        !store.remove("r-1-2-3").expect("second remove"),
         "a missing file is not an error"
     );
 }
