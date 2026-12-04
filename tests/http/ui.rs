@@ -273,6 +273,8 @@ fn serves_the_embedded_console() {
             && html.contains("/api/v1/runs")
             && html.contains("function openDefinition")
             && html.contains("/definition")
+            && html.contains("function deleteFlow")
+            && html.contains("?force=1")
             && html.contains("function openRunDetail")
             && html.contains("function openTriggerEditor")
             && html.contains("function openTrigger")

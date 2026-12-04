@@ -27,6 +27,7 @@ pub(super) static ROUTES: &[routes::ApiRouteDef] = &[
         "/api/v1/flows/{id}/definition",
         "flow_definition_put",
     ),
+    routes::ApiRouteDef::api("DELETE", "/api/v1/flows/{id}", "flow_delete", false),
     routes::ApiRouteDef::api("GET", "/api/v1/runs", "flow_runs", false),
     routes::ApiRouteDef::api("GET", "/api/v1/runs/{id}", "flow_run", false),
     routes::ApiRouteDef::api("POST", "/api/v1/runs/{id}/cancel", "flow_cancel", false),
@@ -44,6 +45,7 @@ pub(super) static HANDLERS: &[(&str, HandlerKind)] = &[
         "flow_definition_put",
         HandlerKind::Response(ApiFace::flow_definition_put),
     ),
+    ("flow_delete", HandlerKind::Response(ApiFace::flow_delete)),
     ("flow_runs", HandlerKind::Response(ApiFace::flow_runs)),
     ("flow_run", HandlerKind::Response(ApiFace::flow_run)),
     ("flow_trigger", HandlerKind::Response(ApiFace::flow_trigger)),
@@ -93,6 +95,19 @@ impl ApiFace {
             call,
             "flow.upsert",
             json!({ "definition": definition }),
+        )
+    }
+
+    /// `DELETE /api/v1/flows/{id}`: remove the stored definition. The console
+    /// sends `force=1` after its own confirmation, which also cancels queued or
+    /// running runs; a caller that omits it gets the daemon's conflict instead.
+    pub(super) fn flow_delete(&self, call: &ApiCall<'_>) -> Response {
+        let force = support::query_bool(call.query(), "force").unwrap_or(false);
+        flow_rpc(
+            self,
+            call,
+            "flow.delete",
+            json!({ "id": call.param("id"), "force": force }),
         )
     }
 
@@ -146,6 +161,9 @@ impl ApiFace {
         absent(call)
     }
     pub(super) fn flow_definition_put(&self, call: &ApiCall<'_>) -> Response {
+        absent(call)
+    }
+    pub(super) fn flow_delete(&self, call: &ApiCall<'_>) -> Response {
         absent(call)
     }
     pub(super) fn flow_runs(&self, call: &ApiCall<'_>) -> Response {

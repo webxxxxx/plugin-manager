@@ -537,7 +537,8 @@
   .flow-log-btn { height:40px; padding:0 14px; font-size:13px; font-weight:600; }
   .flow-add-wrap .menu { right:0; }
   .flow-name { display:block; max-width:42ch; padding:0; border:0; background:none; color:var(--text); font-weight:650; font-size:15px; text-align:left; cursor:pointer; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-  .flow-name:hover { color:var(--brand); text-decoration:underline; }
+  .flow-name:hover:not(:disabled) { background:none; border-color:transparent; color:var(--brand); text-decoration:underline; }
+  .flow-name:active:not(:disabled) { transform:none; }
   .flow-desc { color:var(--muted); font-size:12px; margin-top:2px; max-width:42ch; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .flow-cell { min-width:0; }
   .flow-tags { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
@@ -579,7 +580,7 @@
   .notice-row.ok { border-color:#cde9d9; background:var(--ok-soft); }
   .notice-row.bad { border-color:#f0cfcf; background:var(--danger-soft); }
   .run-empty { padding:18px 4px; color:var(--muted); font-size:12.5px; }
-  .run-note { margin:0 0 10px; padding:8px 10px; border:1px solid #ead9a6; border-radius:9px; background:#fff8e6; color:#7d5600; font-size:12px; }
+  .run-note { margin:12px 0 10px; padding:8px 10px; border:1px solid #ead9a6; border-radius:9px; background:#fff8e6; color:#7d5600; font-size:12px; }
   /* Only the run detail's body scrolls: the dialog frame keeps the title, the
      hint and the action row in place, and the bottom output is never clipped by
      a second scrollbar on the panel (#538). */
@@ -5936,7 +5937,10 @@ function flowRow(flow) {
   tags.appendChild(enabledTag);
   status.appendChild(tags);
 
-  const triggers = flowEl('td', 'flow-triggers');
+  // The cell stays a real td so `vertical-align:middle` centers the strip; the
+  // flex container handles the chips and the add button (#542).
+  const triggers = flowEl('td');
+  const triggerList = flowEl('div', 'flow-triggers');
   // A stopped flow has no armed triggers, but its definition still declares
   // them; the declared list is what the editor opens, so show that (#536).
   const declared = Array.isArray(flow.declared_triggers) ? flow.declared_triggers : (flow.triggers || []);
@@ -5948,13 +5952,14 @@ function flowRow(flow) {
     const next = armed[entry.id] && armed[entry.id].next_at;
     chip.title = '点击修改触发器 ' + entry.id + (next ? ' · 下次 ' + flowTime(next) : '');
     chip.onclick = function () { openTriggerEditor(flow.id, entry.id); };
-    triggers.appendChild(chip);
+    triggerList.appendChild(chip);
   });
   const addTrigger = flowEl('button', 'trig-add', '+ 触发器');
   addTrigger.type = 'button';
   addTrigger.title = '添加触发器';
   addTrigger.onclick = function () { openTriggerEditor(flow.id, null); };
-  triggers.appendChild(addTrigger);
+  triggerList.appendChild(addTrigger);
+  triggers.appendChild(triggerList);
 
   const last = flowEl('td');
   const run = latestRun(flow.id);
@@ -5982,6 +5987,13 @@ function flowRow(flow) {
     disabled: !run,
     run: function () { openRunDetail(flow.id, run.id); }
   }));
+  box.appendChild(rowActionButton({
+    icon: 'remove',
+    danger: true,
+    label: '删除 ' + flow.id,
+    title: '删除',
+    run: function () { deleteFlow(flow); }
+  }));
   actions.appendChild(box);
 
   tr.appendChild(name);
@@ -6003,6 +6015,29 @@ function actFlow(id, kind) {
   }).finally(function () {
     lock(false);
     refreshFlows();
+  });
+}
+
+function deleteFlow(flow) {
+  if (BUSY) return;
+  confirmAction({
+    title: '删除流',
+    message: '删除 ' + flow.id + ' 的定义文件？正在运行的 run 会被取消，且不可恢复。',
+    confirmLabel: '删除'
+  }).then(function (ok) {
+    if (!ok) return;
+    lock(true);
+    return api('/api/v1/flows/' + encodeURIComponent(flow.id) + '?force=1', { method: 'DELETE' })
+      .then(function () {
+        toast('已删除 ' + flow.id, 'ok');
+        return refreshFlows();
+      })
+      .catch(function (error) {
+        if (String(error.message) !== '需要登录') toast('删除失败：' + error.message, 'err');
+      })
+      .finally(function () {
+        lock(false);
+      });
   });
 }
 
@@ -6343,7 +6378,7 @@ function renderRunDetail(run) {
   body.appendChild(runHead(run));
   if (runDisplayState(run) === 'partial') {
     const counts = runFailures(run);
-    body.appendChild(flowEl('p', 'run-note', '入口步骤成功；另有 ' + counts.failed + ' 个步骤失败、' + counts.skipped + ' 个跳过，因此不是完整成功。'));
+    body.appendChild(flowEl('p', 'run-note', '入口步骤成功；另有 ' + counts.failed + ' 个步骤失败、' + counts.skipped + ' 个跳过。'));
   }
   body.appendChild(runMeta(run));
   if (run.error) body.appendChild(flowEl('div', 'preview bad', run.error.class + '：' + run.error.detail));
