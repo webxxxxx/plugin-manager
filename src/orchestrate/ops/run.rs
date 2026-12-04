@@ -923,6 +923,13 @@ impl ActiveRun {
         true
     }
 
+    /// 父 step 的取消 token 是否已触发（#589）。
+    pub(crate) fn parent_cancelled(&self) -> bool {
+        self.parent_cancel
+            .as_ref()
+            .is_some_and(|cancel| cancel.is_cancelled())
+    }
+
     fn all_settled(&self) -> bool {
         self.steps.values().all(|step| step.state.is_settled())
     }

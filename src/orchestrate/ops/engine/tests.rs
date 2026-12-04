@@ -30,6 +30,7 @@ struct Call {
 #[derive(Default)]
 struct Fake {
     calls: Vec<Call>,
+    last_parent: Option<crate::kernel::contract::ParentRef>,
     version: Option<String>,
     effects: BTreeMap<String, TargetFacts>,
     binding: Option<Value>,
@@ -93,9 +94,10 @@ impl StepCalls for Fake {
         arguments: Value,
         _timeout: Duration,
         events: Option<crate::kernel::contract::EventSink>,
-        _parent: Option<crate::kernel::contract::ParentRef>,
+        parent: Option<crate::kernel::contract::ParentRef>,
         done: ReplySink,
     ) -> Result<CancelToken, CallError> {
+        self.last_parent = parent;
         if let Some(rejection) = self.reject_next.take() {
             return Err(CallError::Rejected(rejection));
         }
@@ -1843,14 +1845,20 @@ fn a_changed_definition_cancels_a_queued_run() {
 }
 
 fn child_wire(harness: &mut Harness) -> Box<dyn crate::kernel::contract::Wire> {
+    child_wire_with(
+        harness,
+        json!({
+            "steps": [step("run", "a.get")],
+            "capability": {"name": "run", "desc": "d", "output": "run",
+                           "effect": "read", "idempotent": true}
+        }),
+    )
+}
+
+fn child_wire_with(harness: &mut Harness, flow: Value) -> Box<dyn crate::kernel::contract::Wire> {
     use crate::kernel::contract::{Capability, CapabilityName, ImplRef};
     use crate::kernel::registry::Carrier;
 
-    let flow = json!({
-        "steps": [step("run", "a.get")],
-        "capability": {"name": "run", "desc": "d", "output": "run",
-                       "effect": "read", "idempotent": true}
-    });
     let contract = crate::kernel::registry::contract_for(
         "child",
         "1.0.0",
@@ -1878,6 +1886,18 @@ fn child_wire(harness: &mut Harness) -> Box<dyn crate::kernel::contract::Wire> {
         .expect("launch");
     harness.fake.binding = Some(flow);
     wire
+}
+
+#[test]
+fn dispatch_passes_the_parent_run_and_step_to_the_carrier() {
+    let mut harness = Harness::new(settings());
+    harness.fake = Fake::default().with_target("a.get", Effect::Read, true);
+    let flow = json!({"steps": [{"id": "one", "target": "a.get"}]});
+    let id = harness.submit("f", flow, json!({}), Value::Null);
+    harness.tick();
+    let parent = harness.fake.last_parent.clone().expect("parent ref");
+    assert_eq!(parent.run, id);
+    assert_eq!(parent.step, "one");
 }
 
 #[test]
@@ -1946,6 +1966,168 @@ fn a_cancelled_parent_token_cancels_the_child_run() {
             assert!(
                 failure.detail.contains("parent run cancelled"),
                 "{}",
+                failure.detail
+            );
+        }
+        other => panic!("unexpected reply: {other:?}"),
+    }
+}
+
+#[test]
+fn a_paused_child_is_cancelled_by_its_parent() {
+    use crate::kernel::contract::{Invocation, ParentRef};
+
+    let mut harness = Harness::new(settings());
+    harness.fake = Fake::default().with_target("a.get", Effect::Read, true);
+    let mut wire = child_wire_with(
+        &mut harness,
+        json!({
+            "steps": [{"id": "run", "target": "a.get", "gate": true}],
+            "capability": {"name": "run", "desc": "d", "output": "run",
+                           "effect": "read", "idempotent": true}
+        }),
+    );
+    let invocation =
+        Invocation::new("run", json!({}), Duration::from_secs(5)).with_parent(ParentRef {
+            run: "parent-1".into(),
+            step: "call-child".into(),
+        });
+    let cancel = invocation.cancel.clone();
+    let slot = harness.reply.clone();
+    let done: ReplySink = Box::new(move |outcome| {
+        *slot.lock().expect("reply slot") = Some(outcome);
+    });
+    wire.call(invocation, None, done).expect("queued");
+    harness.tick();
+    let child = harness
+        .engine
+        .list()
+        .into_iter()
+        .find(|run| run.parent_run.is_some())
+        .expect("child record");
+    assert_eq!(child.state, RunState::Paused);
+    cancel.cancel();
+    harness.tick();
+    let child = harness
+        .engine
+        .list()
+        .into_iter()
+        .find(|run| run.parent_run.is_some())
+        .expect("child record");
+    assert_eq!(child.state, RunState::Cancelled);
+}
+
+#[test]
+fn a_queued_child_is_cancelled_before_admission() {
+    use crate::kernel::contract::{Invocation, ParentRef};
+
+    let mut settings = settings();
+    settings.flow_max_runs = Some(1);
+    let mut harness = Harness::new(settings);
+    harness.fake = Fake::default().with_target("a.get", Effect::Read, true);
+    // 第一个子 run 占住唯一名额。
+    let mut first = child_wire(&mut harness);
+    let mut second = child_wire(&mut harness);
+    let slot = harness.reply.clone();
+    let done: ReplySink = Box::new(move |outcome| {
+        *slot.lock().expect("reply slot") = Some(outcome);
+    });
+    let other_slot: Arc<Mutex<Option<Result<Reply, Failure>>>> = Arc::new(Mutex::new(None));
+    let other = other_slot.clone();
+    let second_done: ReplySink = Box::new(move |outcome| {
+        *other.lock().expect("reply slot") = Some(outcome);
+    });
+    let parent = ParentRef {
+        run: "parent-1".into(),
+        step: "call-child".into(),
+    };
+    let first_invocation =
+        Invocation::new("run", json!({}), Duration::from_secs(5)).with_parent(parent.clone());
+    let second_invocation =
+        Invocation::new("run", json!({}), Duration::from_secs(5)).with_parent(parent);
+    let second_cancel = second_invocation.cancel.clone();
+    first.call(first_invocation, None, done).expect("queued");
+    second
+        .call(second_invocation, None, second_done)
+        .expect("queued");
+    harness.tick();
+    // 让第一个子 run 的调用保持 in-flight，第二个还排在队列里。
+    assert_eq!(harness.fake.calls.len(), 1);
+    second_cancel.cancel();
+    harness.tick();
+    let runs = harness.engine.list();
+    assert!(
+        runs.iter()
+            .any(|run| run.state == RunState::Cancelled && run.parent_run.is_some()),
+        "{runs:?}"
+    );
+}
+
+#[test]
+fn a_child_failure_reaches_the_parent_verbatim() {
+    let mut harness = Harness::new(settings());
+    harness.fake = Fake::default().with_target("a.get", Effect::Read, true);
+    let mut wire = child_wire(&mut harness);
+    let slot = harness.reply.clone();
+    let done: ReplySink = Box::new(move |outcome| {
+        *slot.lock().expect("reply slot") = Some(outcome);
+    });
+    wire.call(
+        crate::kernel::contract::Invocation::new("run", json!({}), Duration::from_secs(5)),
+        None,
+        done,
+    )
+    .expect("queued");
+    harness.tick();
+    harness.fake.fail(Failure::new(
+        crate::kernel::failure::Class::ImplementationError,
+        crate::kernel::failure::Retry::Never,
+        "boom",
+    ));
+    harness.tick();
+    match harness.reply() {
+        Err(failure) => {
+            assert_eq!(
+                failure.class,
+                crate::kernel::failure::Class::ImplementationError
+            );
+            assert_eq!(failure.detail, "boom");
+        }
+        other => panic!("unexpected reply: {other:?}"),
+    }
+}
+
+#[test]
+fn stopping_a_child_names_it_in_the_parent_failure() {
+    let mut harness = Harness::new(settings());
+    harness.fake = Fake::default().with_target("a.get", Effect::Read, true);
+    let mut wire = child_wire(&mut harness);
+    let slot = harness.reply.clone();
+    let done: ReplySink = Box::new(move |outcome| {
+        *slot.lock().expect("reply slot") = Some(outcome);
+    });
+    wire.call(
+        crate::kernel::contract::Invocation::new("run", json!({}), Duration::from_secs(5)),
+        None,
+        done,
+    )
+    .expect("queued");
+    harness.tick();
+    let child_id = harness
+        .engine
+        .list()
+        .into_iter()
+        .next()
+        .expect("child record")
+        .id;
+    assert!(harness.engine.cancel(&child_id, &harness.clock));
+    harness.tick();
+    match harness.reply() {
+        Err(failure) => {
+            assert_eq!(failure.class, crate::kernel::failure::Class::Cancelled);
+            assert!(
+                failure.detail.contains(&child_id),
+                "the parent step names the stopped child: {}",
                 failure.detail
             );
         }

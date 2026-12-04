@@ -390,7 +390,7 @@ pub struct Invocation {
     /// 号。它只停在宿主内部——插件帧的 `params._meta` 仍然只有 progressToken。
     pub trace: Option<String>,
     pub cancel: CancelToken,
-    /// 父 run / 父 step；只有复合服务调用（子流）会填（#589）。
+    /// 父 run / 父 step；每个 step 调用都会填，只有复合服务（子流）会用到（#589）。
     pub parent: Option<ParentRef>,
 }
 

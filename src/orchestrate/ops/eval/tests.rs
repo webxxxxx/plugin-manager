@@ -663,6 +663,19 @@ fn reduce_folds_with_acc_item_and_index() {
 }
 
 #[test]
+fn reduce_checks_the_init_size_even_with_an_empty_array() {
+    let big = "x".repeat(1024 * 1024 + 1);
+    let error = with_input(
+        json!({"$reduce": [{"$from": "/input/list"}, {"$from": "/input/big"},
+            {"$from": "/acc"}]}),
+        json!({"list": [], "big": big}),
+    )
+    .expect_err("oversized init");
+    assert_eq!(error.kind, EvalErrorKind::Evaluation);
+    assert!(error.detail.contains("init"), "{}", error.detail);
+}
+
+#[test]
 fn reduce_reports_the_item_index_and_the_acc_ceiling() {
     let error = with_input(
         json!({"$reduce": [{"$from": "/input/list"}, 0,
