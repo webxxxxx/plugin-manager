@@ -264,9 +264,9 @@ headers:
 | `svcd.flow_logs` | `flow.logs` | User | `lines?` 0..=2000、`level?`（读 `flows.log`；还没写过时返回空文本） |
 | `svcd.flow_upsert` | `flow.upsert` | Admin | `definition`（校验后写 `services.d/<id>.json` 并 reload；加载器仍拒绝时回滚旧文件） |
 | `svcd.flow_delete` | `flow.delete` | Admin | `id`、`force?`（有 queued/running run 时缺省是 conflict；`force` 先停流再删） |
-| `svcd.flow_resume` | `flow.resume` | User | `id`、`from?`、`force?`（从 checkpoint 新 run；非幂等 write 需 force） |
+| `svcd.flow_resume` | `flow.resume` | User | `id` / `run`、`from?`、`force?`（从 checkpoint 新 run；非幂等 write 需 force） |
 | `svcd.flow_checkpoints` | `flow.checkpoints` | User | `flow?`（列出盘上的 checkpoint） |
-| `svcd.flow_checkpoint_clean` | `flow.checkpoint.clean` | Admin | `flow?`、`older_than_days?`、`all?`（至少一个过滤） |
+| `svcd.flow_checkpoint_clean` | `flow.checkpoint.clean` | Admin | `flow?`、`older_than_days?` / `older_than?`、`all?`（至少一个过滤） |
 
 几点行为：
 
@@ -377,7 +377,7 @@ cpu_budget_percent = 90             # 软闸 + cgroup / Job Object 硬限
 | `flow_runs_keep_days` | 7（1..365） | 已结束的 run 文件最多保留几天；queued/running 不删。 | 重启 daemon |
 | `flow_checkpoint` | off | 流的默认 checkpoint 开关；流里的 `checkpoint` 覆盖；开启后每步落盘，可跨重启恢复。 | 重启 daemon |
 | `flow_checkpoint_max` | 64（1..10000） | 最多保留多少个带 checkpoint 的 run。 | 重启 daemon |
-| `flow_checkpoint_keep_days` | 7（1..365，缺省跟随 `flow_runs_keep_days`） | checkpoint 目录最多保留几天。 | 重启 daemon |
+| `flow_checkpoint_keep_days` | 7（1..365，缺省跟随 `flow_runs_keep_days`） | checkpoint 目录最多保留几天；run 记录被淘汰时其 checkpoint 级联删除，所以实际窗口还受 `flow_runs_max`/`flow_runs_keep_days` 约束。 | 重启 daemon |
 | `flow_file_roots` | 未设（能力不可用） | 内置 file 能力可访问的绝对根目录，逗号/分号分隔；空 = 不可用。 | 重启 daemon |
 | `flow_script_allow` | 未设（能力不可用） | 内置 script 能力允许执行的程序绝对路径，逗号/分号分隔；空 = 不可用。 | 重启 daemon |
 

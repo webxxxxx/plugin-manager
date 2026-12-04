@@ -216,6 +216,9 @@ pub struct RunRecord {
     /// The run this one continues from; absent for a fresh run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resumed_from: Option<String>,
+    /// The resume was forced past the effect gate.
+    #[serde(default)]
+    pub resumed_force: bool,
 }
 
 impl RunRecord {

@@ -11,6 +11,7 @@
 //! Everything here is `orchestrate`-gated: a lean build has no `flow` field to
 //! validate and no composite service to delete.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -411,9 +412,11 @@ pub(crate) fn resume(
         None => checkpoint
             .steps
             .values()
-            .find(|step| step.state == StepState::Failed)
+            .find(|step| matches!(step.state, StepState::Failed | StepState::Running))
             .map(|step| step.id.clone())
-            .ok_or_else(|| Problem::Conflict.error(format!("run {run} has no failed step")))?,
+            .ok_or_else(|| {
+                Problem::Conflict.error(format!("run {run} has no failed or interrupted step"))
+            })?,
     };
     let Some(definition) = flow.steps.iter().find(|definition| definition.id == step) else {
         return Err(Problem::Invalid.error(format!("step {step} is not in flow {flow_id}")));
@@ -446,10 +449,69 @@ pub(crate) fn resume(
             "step {step} is a non-idempotent write; pass force to resume"
         )));
     }
+    for id in affected_steps(&flow, &step) {
+        if id == step {
+            continue;
+        }
+        let definition = flow
+            .steps
+            .iter()
+            .find(|definition| definition.id == id)
+            .expect("affected steps come from the flow");
+        if let Some(step_checkpoint) = checkpoint.steps.get(&id) {
+            if holds_stream(&step_checkpoint.input) {
+                return Err(Problem::Conflict.error(format!(
+                    "step {id} has a $stream input; it cannot be resumed"
+                )));
+            }
+        }
+        let Some(target) = host.registry.get(&definition.target.service) else {
+            return Err(Problem::UnknownService.error(format!(
+                "step {id} targets unknown service {}",
+                definition.target.service
+            )));
+        };
+        let Some(capability) = target
+            .contract
+            .capability(&CapabilityName::new(definition.target.capability.clone()))
+        else {
+            return Err(Problem::UnknownService.error(format!(
+                "step {id} targets unknown capability {}",
+                definition.target.capability
+            )));
+        };
+        if capability.effect == Effect::Write && !capability.idempotent && !force {
+            return Err(Problem::Conflict.error(format!(
+                "step {id} downstream is a non-idempotent write; pass force to resume"
+            )));
+        }
+    }
     let resumed = engine
-        .resume(flow_id, flow, binding, checkpoint, &step, clock)
+        .resume(flow_id, flow, binding, checkpoint, &step, force, clock)
         .map_err(|failure| Problem::Internal.error(failure.detail))?;
     Ok(json!({ "run_id": resumed, "resumed_from": run }))
+}
+
+/// The resume point plus every step transitively downstream of it.
+fn affected_steps(flow: &crate::orchestrate::model::Flow, from: &str) -> BTreeSet<String> {
+    let mut affected = BTreeSet::new();
+    affected.insert(from.to_string());
+    loop {
+        let mut changed = false;
+        for step in &flow.steps {
+            if affected.contains(&step.id) {
+                continue;
+            }
+            if step.needs.iter().any(|need| affected.contains(need)) {
+                affected.insert(step.id.clone());
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    affected
 }
 
 /// A checkpointed input must not hold an ephemeral stream handle.
@@ -633,6 +695,24 @@ fn issues_text(issues: &[Issue]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn affected_steps_follow_needs_transitively() {
+        let flow = crate::orchestrate::parse(
+            &serde_json::json!({
+                "steps": [
+                    {"id": "a", "target": "svc.version"},
+                    {"id": "b", "target": "svc.version", "needs": ["a"]},
+                    {"id": "c", "target": "svc.version", "needs": ["b"]},
+                    {"id": "other", "target": "svc.version"}
+                ]
+            }),
+            &crate::platform::limits::test_default(),
+        )
+        .expect("flow");
+        let affected: Vec<String> = affected_steps(&flow, "b").into_iter().collect();
+        assert_eq!(affected, vec!["b".to_string(), "c".to_string()]);
+    }
 
     #[test]
     fn the_file_builtin_is_categorized_as_file() {

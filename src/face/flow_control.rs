@@ -79,7 +79,19 @@ pub(crate) fn parse(
                 .unwrap_or(false),
         }),
         "flow.resume" => Ok(Command::FlowResume {
-            run: required_string(id.clone(), params, "id", "flow.resume requires id")?,
+            run: params
+                .get("id")
+                .or_else(|| params.get("run"))
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .ok_or_else(|| {
+                    rpc::err_data(
+                        id.clone(),
+                        -32602,
+                        "flow.resume requires id or run",
+                        Problem::Invalid.error_data(),
+                    )
+                })?,
             from: optional_string(params, "from"),
             force: params
                 .get("force")
@@ -121,7 +133,10 @@ fn optional_string(params: &Value, key: &str) -> Option<String> {
 
 #[allow(clippy::result_large_err)] // The response is the wire value.
 fn optional_days(id: Option<Value>, params: &Value) -> Result<Option<u32>, rpc::Response> {
-    match params.get("older_than_days") {
+    match params
+        .get("older_than_days")
+        .or_else(|| params.get("older_than"))
+    {
         None | Some(Value::Null) => Ok(None),
         Some(value) => match value.as_u64().filter(|days| (1..=365).contains(days)) {
             Some(days) => Ok(Some(days as u32)),

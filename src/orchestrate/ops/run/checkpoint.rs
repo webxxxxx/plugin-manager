@@ -176,6 +176,7 @@ impl ActiveRun {
             mode: mode.to_string(),
             resumed_from: self.record.resumed_from.clone(),
             resumed_step: self.resumed_step.clone(),
+            resumed_force: self.record.resumed_force,
             queued_at: self.record.queued_at.clone(),
             finished_at: None,
         }
