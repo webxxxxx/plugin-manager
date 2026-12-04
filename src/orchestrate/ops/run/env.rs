@@ -1,6 +1,8 @@
 //! The run call environment and terminal outcome (#518 split).
 
+use std::sync::atomic::AtomicUsize;
 use std::sync::mpsc::{Sender, SyncSender};
+use std::sync::Arc;
 
 use crate::kernel::contract::Reply;
 use crate::kernel::failure::Failure;
@@ -21,6 +23,8 @@ pub(crate) struct RunEnv<'a> {
     pub log: &'a mut Option<LogSink>,
     pub done: Sender<StepDone>,
     pub events: SyncSender<StepEventMsg>,
+    /// Bytes currently in the engine's event queue; the sink's byte budget.
+    pub queue_bytes: Arc<AtomicUsize>,
 }
 
 /// What `advance` decided for the engine.

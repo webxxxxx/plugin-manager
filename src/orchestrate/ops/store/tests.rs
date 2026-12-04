@@ -6,8 +6,26 @@ use crate::orchestrate::model::run::{
     StepState, Trigger,
 };
 use crate::platform::test_support::TempDir;
+use serde_json::json;
 
 const DAY_MS: u64 = 86_400_000;
+
+#[test]
+fn a_pre_523_step_record_loads_with_empty_event_defaults() {
+    let record: StepRecord = serde_json::from_value(json!({
+        "id": "run",
+        "target": "svc.version",
+        "state": "succeeded",
+        "attempts": 1,
+        "truncated": false,
+        "resumed": false
+    }))
+    .expect("a record written before events were added");
+
+    assert!(record.events.is_empty());
+    assert!(!record.events_truncated);
+    assert_eq!(record.events_dropped, 0);
+}
 
 fn record(id: &str, state: RunState, queued_at: &str) -> RunRecord {
     RunRecord {

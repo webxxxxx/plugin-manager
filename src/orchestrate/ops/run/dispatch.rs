@@ -2,10 +2,12 @@
 //!
 //! Kept beside `run` so the file stays inside the source budget.
 
+use std::sync::atomic::Ordering;
+
 use super::env::MAX_RUN_STEPS;
 use super::*;
 use crate::kernel::contract::{Event, EventSink};
-use crate::orchestrate::ops::calls::{StepEventMsg, MAX_EVENT_BYTES};
+use crate::orchestrate::ops::calls::{StepEventMsg, MAX_EVENT_QUEUE_BYTES, MAX_SINGLE_EVENT_BYTES};
 
 impl ActiveRun {
     #[allow(clippy::too_many_arguments)]
@@ -75,6 +77,7 @@ impl ActiveRun {
             .map(|step| step.tally.clone())
             .expect("a dispatched step is known");
         let event_tx = env.events.clone();
+        let queue_bytes = env.queue_bytes.clone();
         let event_run = self.record.id.clone();
         let event_step = id.to_string();
         let events: EventSink = Box::new(move |event: Event| {
@@ -86,21 +89,32 @@ impl ActiveRun {
                 }
             };
             let bytes = json.len();
-            // One event over the step budget can never fit, and a failed send
-            // (engine behind) is dropped with a count: the record is lossy and
-            // must never block the producer.
-            if bytes > MAX_EVENT_BYTES
-                || event_tx
-                    .try_send(StepEventMsg {
-                        run: event_run.clone(),
-                        step: event_step.clone(),
-                        attempt,
-                        kind: event.kind,
-                        json,
-                        bytes,
-                    })
-                    .is_err()
+            // One event over the step budget can never fit; the byte budget
+            // keeps the in-flight queue small even when every event is near
+            // the per-event cap. A failed send (engine behind) is dropped with
+            // a count: the record is lossy and must never block the producer.
+            if bytes > MAX_SINGLE_EVENT_BYTES {
+                tally.drop_one();
+                return;
+            }
+            let queued = queue_bytes.fetch_add(bytes, Ordering::Relaxed) + bytes;
+            if queued > MAX_EVENT_QUEUE_BYTES {
+                queue_bytes.fetch_sub(bytes, Ordering::Relaxed);
+                tally.drop_one();
+                return;
+            }
+            if event_tx
+                .try_send(StepEventMsg {
+                    run: event_run.clone(),
+                    step: event_step.clone(),
+                    attempt,
+                    kind: event.kind,
+                    json,
+                    bytes,
+                })
+                .is_err()
             {
+                queue_bytes.fetch_sub(bytes, Ordering::Relaxed);
                 tally.drop_one();
             }
         });

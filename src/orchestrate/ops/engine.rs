@@ -197,6 +197,8 @@ pub struct Engine {
     done_rx: Receiver<StepDone>,
     event_tx: SyncSender<StepEventMsg>,
     event_rx: Receiver<StepEventMsg>,
+    /// Bytes in flight in `event_tx`; the sink's byte budget.
+    event_queue_bytes: Arc<AtomicUsize>,
     next_gc_ms: u64,
     /// Armed timer triggers, keyed by flow service id. In memory only.
     schedules: BTreeMap<String, Schedule>,
@@ -245,6 +247,7 @@ impl Engine {
             done_rx,
             event_tx,
             event_rx,
+            event_queue_bytes: Arc::new(AtomicUsize::new(0)),
             next_gc_ms: 0,
             schedules: BTreeMap::new(),
             notifier: Notifier::new(),
@@ -373,6 +376,8 @@ impl Engine {
         loop {
             match self.event_rx.try_recv() {
                 Ok(event) => {
+                    self.event_queue_bytes
+                        .fetch_sub(event.bytes, Ordering::Relaxed);
                     if let Some(run) = self.runs.get_mut(&event.run) {
                         run.apply_event(event, now);
                     }
@@ -393,6 +398,7 @@ impl Engine {
                         log: &mut self.log,
                         done: self.done_tx.clone(),
                         events: self.event_tx.clone(),
+                        queue_bytes: self.event_queue_bytes.clone(),
                     };
                     if let Some(run) = self.runs.get_mut(&done.run) {
                         run.apply_done(done, now, clock, &mut env);
@@ -464,6 +470,7 @@ impl Engine {
                     log: &mut self.log,
                     done: self.done_tx.clone(),
                     events: self.event_tx.clone(),
+                    queue_bytes: self.event_queue_bytes.clone(),
                 };
                 let end = run.cancel(
                     clock.epoch_ms(),
@@ -479,6 +486,7 @@ impl Engine {
                 log: &mut self.log,
                 done: self.done_tx.clone(),
                 events: self.event_tx.clone(),
+                queue_bytes: self.event_queue_bytes.clone(),
             };
             run.mark_started(clock.epoch_ms(), &mut env);
             log_line(
@@ -512,6 +520,7 @@ impl Engine {
                 log: &mut self.log,
                 done: self.done_tx.clone(),
                 events: self.event_tx.clone(),
+                queue_bytes: self.event_queue_bytes.clone(),
             };
             run.advance(now, clock, &mut env, calls)
         };
@@ -625,6 +634,7 @@ impl Engine {
             log: &mut self.log,
             done: self.done_tx.clone(),
             events: self.event_tx.clone(),
+            queue_bytes: self.event_queue_bytes.clone(),
         };
         let end = run.cancel(clock.epoch_ms(), &mut env, "run cancelled");
         self.finish_run(run, end, clock.now(), clock);

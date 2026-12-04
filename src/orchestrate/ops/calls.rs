@@ -5,7 +5,7 @@
 //! orchestrate domain never imports supervise — that would close a module cycle
 //! with the loader, which already calls into orchestrate.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use serde_json::Value;
@@ -74,10 +74,14 @@ pub struct StepDone {
 }
 
 /// Event bounds (#523). The record is observability: overflow truncates and
-/// counts, it never fails the step. The queue is bounded too, so a producer
-/// that outruns the engine cannot grow memory without bound.
+/// counts, it never fails the step.
 pub(crate) const EVENT_QUEUE: usize = 1024;
-pub(crate) const MAX_EVENT_BYTES: usize = 64 * 1024;
+/// One event larger than this can never fit the per-step record budget.
+pub(crate) const MAX_SINGLE_EVENT_BYTES: usize = 64 * 1024;
+/// In-flight bytes across the queue: the message bound above alone would allow
+/// `EVENT_QUEUE * MAX_SINGLE_EVENT_BYTES` of memory (64 MiB), so the sink also
+/// holds a byte budget and drops with a count when it is full.
+pub(crate) const MAX_EVENT_QUEUE_BYTES: usize = 1024 * 1024;
 pub(crate) const MAX_STEP_EVENTS: usize = 256;
 pub(crate) const MAX_STEP_EVENT_BYTES: usize = 64 * 1024;
 pub(crate) const MAX_RUN_EVENT_BYTES: usize = 256 * 1024;
@@ -99,13 +103,11 @@ pub struct StepEventMsg {
 #[derive(Default)]
 pub struct EventTally {
     dropped: AtomicU32,
-    truncated: AtomicBool,
 }
 
 impl EventTally {
     pub(crate) fn drop_one(&self) {
         self.dropped.fetch_add(1, Ordering::Relaxed);
-        self.truncated.store(true, Ordering::Relaxed);
     }
 
     pub(crate) fn dropped(&self) -> u32 {
@@ -113,6 +115,6 @@ impl EventTally {
     }
 
     pub(crate) fn truncated(&self) -> bool {
-        self.truncated.load(Ordering::Relaxed)
+        self.dropped() > 0
     }
 }

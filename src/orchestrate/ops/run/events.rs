@@ -18,12 +18,8 @@ impl ActiveRun {
             return;
         }
         let record_index = step.record_index;
-        let (seq, started_mono_ms) = (step.event_seq, step.started_mono_ms);
-        let step_bytes: usize = self.record.steps[record_index]
-            .events
-            .iter()
-            .map(|event| event.bytes)
-            .sum();
+        let (seq, started_mono_ms, step_bytes) =
+            (step.event_seq, step.started_mono_ms, step.event_bytes);
         let full = self.record.steps[record_index].events.len() >= MAX_STEP_EVENTS
             || step_bytes.saturating_add(event.bytes) > MAX_STEP_EVENT_BYTES
             || self.event_bytes.saturating_add(event.bytes) > MAX_RUN_EVENT_BYTES;
@@ -47,6 +43,7 @@ impl ActiveRun {
         self.event_bytes = self.event_bytes.saturating_add(event.bytes);
         if let Some(step) = self.steps.get_mut(&event.step) {
             step.event_seq += 1;
+            step.event_bytes = step.event_bytes.saturating_add(event.bytes);
         }
     }
 }

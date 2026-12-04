@@ -122,8 +122,13 @@ fn a_burst_of_events_never_blocks_a_synchronous_carrier() {
     let id = harness.submit("digest", flow, json!({}), Value::Null);
     harness.tick();
     // The sink uses try_send: if it blocked, this test would hang with nothing
-    // draining the queue.
+    // draining the queue. The elapsed assertion is the explicit timeout.
+    let started = std::time::Instant::now();
     emit_many(&harness.fake, EventKind::Data, 5000);
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(2),
+        "the event sink must not block the carrier"
+    );
     harness.fake.complete(json!({"ok": 1}));
     harness.tick();
 
@@ -252,6 +257,39 @@ fn a_timed_out_step_keeps_the_events_it_already_sent() {
     assert_eq!(record.steps[0].state, StepState::Failed);
     assert_eq!(record.steps[0].class.as_deref(), Some("timeout"));
     assert_eq!(record.steps[0].events.len(), 1);
+}
+
+#[test]
+fn the_step_event_cap_counts_across_retries() {
+    let mut harness = Harness::new(settings());
+    harness.fake = Fake::default().with_target("svc.version", Effect::Read, true);
+    let flow = json!({
+        "steps": [{"id": "run", "target": "svc.version"}],
+        "capability": {"name": "run", "desc": "d", "output": "run",
+                       "effect": "read", "idempotent": true}
+    });
+    let id = harness.submit("digest", flow, json!({}), Value::Null);
+    harness.tick();
+    emit_many(&harness.fake, EventKind::Data, 200);
+    harness.fake.fail(Failure::new(
+        Class::NotRunning,
+        Retry::After(Duration::from_secs(1)),
+        "try again",
+    ));
+    harness.tick();
+    harness.now = Now::at(1_001, 1_700_000_000);
+    harness.tick();
+    emit_many(&harness.fake, EventKind::Data, 100);
+    harness.tick();
+    harness.fake.complete(json!({"ok": 1}));
+    harness.tick();
+
+    let record = harness.engine.get(&id).expect("record");
+    assert_eq!(record.steps[0].attempts, 2);
+    let events = &record.steps[0].events;
+    assert_eq!(events.len(), 256, "the cap is per step, not per attempt");
+    assert_eq!(events[255].attempt, 2);
+    assert_eq!(record.steps[0].events_dropped, 44);
 }
 
 #[test]

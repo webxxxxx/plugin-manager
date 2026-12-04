@@ -3,6 +3,15 @@
 use super::*;
 
 impl ActiveRun {
+    /// Mirror one step's drop tally into its record. Called at every settle so
+    /// dropped events are visible even when the record itself is truncated.
+    pub(super) fn copy_event_tally(&mut self, id: &str) {
+        if let Some(step) = self.steps.get(id) {
+            let record = &mut self.record.steps[step.record_index];
+            record.events_truncated = step.tally.truncated();
+            record.events_dropped = step.tally.dropped();
+        }
+    }
     pub(crate) fn settle_failed(
         &mut self,
         id: &str,
@@ -53,10 +62,7 @@ impl ActiveRun {
         }
         record.class = Some(failure.class.as_str().to_string());
         record.loop_ = loop_summary;
-        if let Some(step) = self.steps.get(id) {
-            record.events_truncated = step.tally.truncated();
-            record.events_dropped = step.tally.dropped();
-        }
+        self.copy_event_tally(id);
         let error = RunError {
             class: failure.class.as_str().to_string(),
             detail: failure.detail.clone(),
@@ -160,10 +166,7 @@ impl ActiveRun {
         record.truncated = truncated;
         record.blob = blob;
         record.loop_ = loop_summary;
-        if let Some(step) = self.steps.get(id) {
-            record.events_truncated = step.tally.truncated();
-            record.events_dropped = step.tally.dropped();
-        }
+        self.copy_event_tally(id);
         self.persist_step(id, StepState::Succeeded, None, now_ms, env);
         if self.bytes > MAX_RUN_BYTES {
             self.failed_budget(env, clock.epoch_ms(), "run output bytes budget exceeded");

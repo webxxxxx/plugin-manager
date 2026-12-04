@@ -61,6 +61,8 @@ struct StepRun {
     tally: Arc<EventTally>,
     /// Monotonic per step across attempts, stamped by the engine on receipt.
     event_seq: u32,
+    /// Accepted payload bytes for this step, mirroring `record.events`.
+    event_bytes: usize,
 }
 
 struct LoopState {
@@ -188,6 +190,7 @@ impl ActiveRun {
                     current_index: None,
                     tally: Arc::new(EventTally::default()),
                     event_seq: 0,
+                    event_bytes: 0,
                 },
             );
         }
