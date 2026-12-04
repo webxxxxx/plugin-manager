@@ -906,6 +906,8 @@ fn orchestration_routes_are_registered_with_the_console_contract() {
     let face = face();
     for (method, path) in [
         ("GET", "/api/v1/flows"),
+        ("GET", "/api/v1/flows/logs"),
+        ("DELETE", "/api/v1/flows/logs"),
         ("DELETE", "/api/v1/flows/demo"),
         ("DELETE", "/api/v1/flows/demo/runs"),
         ("GET", "/api/v1/runs"),
@@ -944,6 +946,8 @@ fn orchestration_routes_answer_404_without_the_feature() {
     let face = face();
     for (method, path) in [
         ("GET", "/api/v1/flows"),
+        ("GET", "/api/v1/flows/logs"),
+        ("DELETE", "/api/v1/flows/logs"),
         ("DELETE", "/api/v1/flows/demo"),
         ("DELETE", "/api/v1/flows/demo/runs"),
         ("GET", "/api/v1/runs"),

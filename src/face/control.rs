@@ -140,6 +140,10 @@ pub enum Command {
         lines: usize,
         level: Option<Level>,
     },
+    /// Clear the engine's own log (#553). Admin-only: it is a delete, and the
+    /// method tier fails closed onto the admin endpoint.
+    #[cfg(feature = "flow")]
+    FlowLogsClear,
     /// Write one flow definition into `services.d` and reload (#508).
     #[cfg(feature = "flow")]
     FlowUpsert {
@@ -850,6 +854,10 @@ mod tests {
         };
         assert_eq!(lines, 10);
         assert_eq!(level, Some(Level::Info));
+
+        let Command::FlowLogsClear = command("flow.logs.clear", json!({})) else {
+            panic!("flow.logs.clear did not parse");
+        };
 
         let Command::FlowDelete { id, force } =
             command("flow.delete", json!({"id": "digest", "force": true}))

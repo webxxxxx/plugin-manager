@@ -72,6 +72,7 @@ pub(crate) fn parse(
             let (lines, level) = log_tail(id, params)?;
             Ok(Command::FlowLogs { lines, level })
         }
+        "flow.logs.clear" => Ok(Command::FlowLogsClear),
         "flow.upsert" => Ok(Command::FlowUpsert {
             definition: required_object(
                 id,

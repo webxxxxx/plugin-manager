@@ -257,6 +257,15 @@ impl Daemon {
                 ),
             },
             #[cfg(feature = "flow")]
+            control::Command::FlowLogsClear => match self.engine.clear_log(clock) {
+                Ok(files) => rpc::ok(id, json!({ "cleared": "flows", "files": files })),
+                Err(error) => problem_response(
+                    id,
+                    -32013,
+                    Problem::Internal.error(format!("clear flows.log: {}", error)),
+                ),
+            },
+            #[cfg(feature = "flow")]
             control::Command::FlowUpsert { definition } => {
                 match crate::supervise::ops::flow_admin::upsert(
                     &mut self.host,

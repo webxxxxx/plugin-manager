@@ -578,6 +578,7 @@ mod tests {
             "svc.disable",
             "auth.passwd",
             "svcd.shutdown",
+            "flow.logs.clear",
             "an.unknown.method",
         ] {
             assert_eq!(Endpoint::for_method(method), Endpoint::Admin, "{method}");
