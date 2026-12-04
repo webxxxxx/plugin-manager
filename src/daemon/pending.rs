@@ -78,6 +78,18 @@ pub(super) struct PendingUninstall {
 }
 
 /// restart 的两段。
+pub(super) struct PendingReload {
+    pub(super) desired: BTreeMap<String, Service>,
+    pub(super) stops: Vec<String>,
+    pub(super) stop: Option<StopPlan>,
+    pub(super) removed: Vec<String>,
+    pub(super) starts: Vec<String>,
+    pub(super) start: Option<StartPlan>,
+    pub(super) added: Vec<String>,
+    pub(super) updated: Vec<String>,
+    pub(super) applied: bool,
+}
+
 pub(super) enum RestartPhase {
     Stopping(StopPlan),
     Starting(StartPlan),
@@ -97,6 +109,7 @@ pub(super) enum Command {
         phase: RestartPhase,
     },
     Uninstall(PendingUninstall),
+    Reload(PendingReload),
 }
 
 impl Command {
@@ -108,6 +121,7 @@ impl Command {
             Command::Stop { .. } => -32004,
             Command::Restart { .. } => -32010,
             Command::Uninstall(_) => -32007,
+            Command::Reload(_) => -32009,
         }
     }
 }
@@ -136,6 +150,10 @@ impl PendingCommands {
 
     pub(super) fn insert(&mut self, call: CallId, pending: PendingEntry) {
         self.entries.insert(call, pending);
+    }
+
+    pub(super) fn contains(&self, call: CallId) -> bool {
+        self.entries.contains_key(&call)
     }
 
     pub(super) fn remove(&mut self, call: CallId) -> Option<PendingEntry> {

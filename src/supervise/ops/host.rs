@@ -39,6 +39,8 @@ pub(crate) struct Supervisor {
     boot_id: Option<String>,
     /// Cheap fingerprint of services.d; a change triggers a reconcile.
     pub(crate) services_fingerprint: Vec<(String, u64, u64)>,
+    /// periodic rescan 只登记请求，由 daemon 的 pending 表执行。
+    pub(crate) rescan_requested: bool,
     pub(crate) next_rescan_ms: u64,
     pub(crate) rescan_interval_ms: u64,
     /// Temp-file retention and the supervisor's own cleanup cadence.
@@ -93,6 +95,7 @@ impl Supervisor {
             persisted: BTreeMap::new(),
             boot_id: crate::platform::host::process::boot_id(),
             services_fingerprint,
+            rescan_requested: false,
             rescan_interval_ms,
             next_rescan_ms: rescan_interval_ms,
             temp_retention,
