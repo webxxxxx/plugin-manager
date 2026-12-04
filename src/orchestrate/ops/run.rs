@@ -24,6 +24,7 @@ use crate::platform::log::Level;
 use super::calls::{EventTally, StepCalls, StepDone, TargetFacts};
 use super::eval::{evaluate, evaluate_bool, EvalError, Scope, StepView};
 use super::log_line;
+use dispatch::release_target;
 
 pub(crate) use env::{RetryLimits, RunBudget, RunEnd, RunEnv};
 use env::{MAX_LOOP_FAILURES, PREVIEW_BYTES};
@@ -36,6 +37,8 @@ struct StepRun {
     attempts: u32,
     /// Attempts for the current loop item; reset when the item succeeds.
     item_attempts: u32,
+    /// When the step first became ready to run (#585): the queue clock base.
+    ready_ms: Option<u64>,
     facts: Option<TargetFacts>,
     token: Option<CancelToken>,
     deadline_ms: Option<u64>,
@@ -155,6 +158,7 @@ impl ActiveRun {
             .steps
             .iter()
             .map(|step| StepRecord {
+                queue_ms: None,
                 id: step.id.clone(),
                 target: format!("{}.{}", step.target.service, step.target.capability),
                 state: StepState::Pending,
@@ -202,6 +206,7 @@ impl ActiveRun {
                     state: StepState::Pending,
                     attempts: 0,
                     item_attempts: 0,
+                    ready_ms: None,
                     facts: None,
                     token: None,
                     deadline_ms: None,
@@ -278,6 +283,10 @@ impl ActiveRun {
             return;
         }
         let now_ms = clock.epoch_ms();
+        let service = self
+            .flow
+            .step(&done.step)
+            .map(|step| step.target.service.clone());
         let Some(step) = self.steps.get(&done.step) else {
             return;
         };
@@ -288,6 +297,9 @@ impl ActiveRun {
             });
             if !live {
                 return;
+            }
+            if let Some(service) = &service {
+                release_target(env, service);
             }
             if let Some(state) = self
                 .steps
@@ -307,6 +319,9 @@ impl ActiveRun {
         }
         if step.state != StepState::Running || step.attempts != done.attempt {
             return;
+        }
+        if let Some(service) = &service {
+            release_target(env, service);
         }
         let Some(step) = self.steps.get_mut(&done.step) else {
             return;
@@ -391,26 +406,42 @@ impl ActiveRun {
                 if self.finished {
                     break;
                 }
-                let Some(step) = self.steps.get(&id) else {
-                    continue;
+                let (step_state, ready, retry_at, facts, looped) = {
+                    let Some(step) = self.steps.get(&id) else {
+                        continue;
+                    };
+                    (
+                        step.state,
+                        step.ready_ms,
+                        step.retry_at_ms,
+                        step.facts,
+                        step.loop_state.is_some(),
+                    )
                 };
                 // A running loop tops up its in-flight items on every pass
                 // (#582); a pending step starts.
-                let top_up = step.state == StepState::Running && step.loop_state.is_some();
-                if step.state != StepState::Pending && !top_up {
+                let top_up = step_state == StepState::Running && looped;
+                if step_state != StepState::Pending && !top_up {
                     continue;
                 }
-                if step.retry_at_ms.is_some_and(|at| at > now.mono_ms) {
+                if retry_at.is_some_and(|at| at > now.mono_ms) {
                     continue;
                 }
                 if !self.needs_settled(&id) {
                     continue;
                 }
+                // First time this step is ready to run: start its queue clock
+                // (#585). Retry backoff does not restart it.
+                if step_state == StepState::Pending && ready.is_none() {
+                    if let Some(state) = self.steps.get_mut(&id) {
+                        state.ready_ms = Some(now.mono_ms);
+                    }
+                }
                 if self.in_flight >= self.parallel_limit() {
                     continue;
                 }
                 if top_up {
-                    let Some(facts) = step.facts else {
+                    let Some(facts) = facts else {
                         continue;
                     };
                     let Some(step_def) = self.flow.step(&id).cloned() else {
@@ -420,8 +451,7 @@ impl ActiveRun {
                     self.schedule_loop(&id, &step_def, facts, now, clock, env, calls);
                     changed |= self.in_flight > before;
                 } else {
-                    self.schedule(&id, now, clock, env, calls);
-                    changed = true;
+                    changed |= self.schedule(&id, now, clock, env, calls);
                 }
             }
             if !changed || self.finished {
@@ -455,6 +485,9 @@ impl ActiveRun {
         })
     }
 
+    /// Returns whether this pass made progress; a step blocked by a target
+    /// slot stays Pending and reports `false` so `advance` stops spinning
+    /// (#585).
     fn schedule(
         &mut self,
         id: &str,
@@ -462,14 +495,14 @@ impl ActiveRun {
         clock: &Clock,
         env: &mut RunEnv,
         calls: &mut dyn StepCalls,
-    ) {
+    ) -> bool {
         let Some(step) = self.flow.step(id).cloned() else {
-            return;
+            return false;
         };
         let join = self.join_admits(&step);
         if !join {
             self.settle_skipped(id, SkipReason::Join, clock.epoch_ms(), env);
-            return;
+            return true;
         }
         if !self.when_checked(id) {
             let checked = match step.when.as_ref() {
@@ -484,11 +517,11 @@ impl ActiveRun {
                 }
                 Ok(false) => {
                     self.settle_skipped(id, SkipReason::When, clock.epoch_ms(), env);
-                    return;
+                    return true;
                 }
                 Err(error) => {
                     self.settle_failed(id, eval_failure(error), clock.epoch_ms(), clock, env);
-                    return;
+                    return true;
                 }
             }
         }
@@ -502,16 +535,16 @@ impl ActiveRun {
                 ),
             );
             self.settle_failed(id, failure, clock.epoch_ms(), clock, env);
-            return;
+            return true;
         };
         if let Some(step) = self.steps.get_mut(id) {
             step.facts = Some(facts);
         }
         if step.loop_.is_some() {
             self.schedule_loop(id, &step, facts, now, clock, env, calls);
-        } else {
-            self.dispatch(id, &step, facts, None, None, now, clock, env, calls);
+            return true;
         }
+        self.dispatch(id, &step, facts, None, None, now, clock, env, calls)
     }
 
     fn join_admits(&self, step: &Step) -> bool {
@@ -581,6 +614,7 @@ impl ActiveRun {
                 Retry::After(Duration::from_secs(1)),
                 "step timed out",
             );
+            let service = self.flow.step(&id).map(|step| step.target.service.clone());
             match item {
                 Some(index) => {
                     let live = self
@@ -604,6 +638,9 @@ impl ActiveRun {
                         state.deadlines.remove(&index);
                         state.inflight.remove(&index);
                     }
+                    if let Some(service) = &service {
+                        release_target(env, service);
+                    }
                     self.in_flight = self.in_flight.saturating_sub(1);
                     self.fail_loop_item(&id, index, failure, now, clock, env);
                 }
@@ -614,6 +651,9 @@ impl ActiveRun {
                         }
                         step.deadline_ms = None;
                         step.token = None;
+                    }
+                    if let Some(service) = &service {
+                        release_target(env, service);
                     }
                     self.in_flight = self.in_flight.saturating_sub(1);
                     self.fail_step(&id, failure, now, clock, env);

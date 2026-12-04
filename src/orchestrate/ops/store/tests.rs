@@ -56,6 +56,7 @@ fn record(id: &str, state: RunState, queued_at: &str) -> RunRecord {
         started_at: None,
         finished_at: None,
         steps: vec![StepRecord {
+            queue_ms: None,
             id: "run".into(),
             target: "svc.version".into(),
             state: StepState::Succeeded,

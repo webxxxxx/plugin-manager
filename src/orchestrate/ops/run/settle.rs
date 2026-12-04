@@ -99,7 +99,7 @@ impl ActiveRun {
             Some(mapping) => match self.eval_output(mapping, &reply, item.as_ref(), Some(index)) {
                 Ok(value) => value,
                 Err(error) => {
-                    self.cancel_loop_inflight(id);
+                    self.cancel_loop_inflight(id, env);
                     if let Some(state) = self.steps.get_mut(id) {
                         state.current_index = Some(index);
                     }

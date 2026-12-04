@@ -12,6 +12,7 @@
 //! once when the document is loaded. The environment wins over the file; an
 //! empty variable means "not set".
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -82,6 +83,8 @@ pub struct Settings {
     pub flow_retry_attempts: Option<u32>,
     /// Hard cap on a step's retry backoff, 0..=30000 ms, default 5000 (#584).
     pub flow_retry_backoff_max_ms: Option<u32>,
+    /// Per-target in-flight limits, `<service>:<count>` list (#585); empty = no limit.
+    pub flow_target_concurrency: Option<BTreeMap<String, u32>>,
     pub file_roots: Option<Vec<PathBuf>>,
     pub script_allow: Option<Vec<PathBuf>>,
     /// Per-service log directory; empty uses the platform default.

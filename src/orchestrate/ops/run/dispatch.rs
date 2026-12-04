@@ -22,7 +22,11 @@ impl ActiveRun {
         clock: &Clock,
         env: &mut RunEnv,
         calls: &mut dyn StepCalls,
-    ) {
+    ) -> bool {
+        // 每 target 名额（#585）：满了就不派发，step 留在 Pending。
+        if target_blocked(env, &step.target.service) {
+            return false;
+        }
         if self.budget_steps >= env.budget.max_steps {
             self.fail_run(
                 Failure::new(
@@ -36,7 +40,7 @@ impl ActiveRun {
                 clock.epoch_ms(),
                 env,
             );
-            return;
+            return true;
         }
         let input = match self.steps.get(id).and_then(|step| step.fixed_input.clone()) {
             Some(input) => input,
@@ -45,12 +49,12 @@ impl ActiveRun {
                 Err(error) => {
                     // A loop item's failure must cancel its siblings and name
                     // the item that triggered it (#582 review).
-                    self.cancel_loop_inflight(id);
+                    self.cancel_loop_inflight(id, env);
                     if let Some(state) = self.steps.get_mut(id) {
                         state.current_index = index;
                     }
                     self.settle_failed(id, eval_failure(error), clock.epoch_ms(), clock, env);
-                    return;
+                    return true;
                 }
             },
         };
@@ -60,8 +64,15 @@ impl ActiveRun {
             .unwrap_or(facts.default_timeout);
         let attempt = {
             let Some(state) = self.steps.get_mut(id) else {
-                return;
+                return false;
             };
+            // queue_ms: first time this step leaves the ready queue (#585).
+            let record_index = state.record_index;
+            if self.record.steps[record_index].queue_ms.is_none() {
+                let ready = state.ready_ms;
+                self.record.steps[record_index].queue_ms =
+                    Some(ready.map_or(0, |ready| now.mono_ms.saturating_sub(ready)));
+            }
             state.attempts += 1;
             state.item_attempts += 1;
             state.state = StepState::Running;
@@ -76,7 +87,7 @@ impl ActiveRun {
             match index {
                 Some(index) => {
                     let Some(loop_state) = state.loop_state.as_mut() else {
-                        return;
+                        return false;
                     };
                     loop_state.attempts[index] += 1;
                     loop_state.status[index] = LoopItemStatus::Inflight;
@@ -155,6 +166,7 @@ impl ActiveRun {
                 tally.drop_one();
             }
         });
+        acquire_target(env, &step.target.service);
         let done: ReplySink = Box::new(move |outcome| {
             let outcome = match outcome {
                 Ok(Reply::Value(value)) => Ok(value),
@@ -195,6 +207,7 @@ impl ActiveRun {
                 }
             }
             Err(error) => {
+                release_target(env, &step.target.service);
                 let failure = error.into_failure();
                 if let Some(index) = index {
                     if let Some(state) = self
@@ -213,5 +226,33 @@ impl ActiveRun {
                 }
             }
         }
+        true
+    }
+}
+
+/// Whether the process-wide in-flight count for `service` reached its limit
+/// (#585). Missing entries are unlimited.
+pub(super) fn target_blocked(env: &RunEnv, service: &str) -> bool {
+    env.target_limits
+        .get(service)
+        .is_some_and(|limit| env.target_in_flight.get(service).copied().unwrap_or(0) >= *limit)
+}
+
+fn acquire_target(env: &mut RunEnv, service: &str) {
+    if env.target_limits.contains_key(service) {
+        *env.target_in_flight.entry(service.to_string()).or_insert(0) += 1;
+    }
+}
+
+/// Release one slot; a count that reaches zero leaves the table so an idle
+/// engine reports an empty table.
+pub(super) fn release_target(env: &mut RunEnv, service: &str) {
+    let Some(count) = env.target_in_flight.get_mut(service) else {
+        return;
+    };
+    if *count <= 1 {
+        env.target_in_flight.remove(service);
+    } else {
+        *count -= 1;
     }
 }

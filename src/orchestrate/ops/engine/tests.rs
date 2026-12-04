@@ -1023,6 +1023,107 @@ fn a_run_cancel_cancels_in_flight_loop_items() {
 }
 
 #[test]
+fn a_target_limit_blocks_dispatch_and_releases_on_completion() {
+    let mut settings = settings();
+    let mut limits = std::collections::BTreeMap::new();
+    limits.insert("a".to_string(), 1);
+    settings.flow_target_concurrency = Some(limits);
+    let mut harness = Harness::new(settings);
+    harness.fake = Fake::default().with_target("a.get", Effect::Read, true);
+    let flow = json!({"steps": [
+        {"id": "one", "target": "a.get"},
+        {"id": "two", "target": "a.get"},
+        {"id": "three", "target": "a.get"}
+    ]});
+    harness.submit("f", flow, json!({}), Value::Null);
+    harness.tick();
+    assert_eq!(harness.fake.calls.len(), 1, "only one slot is available");
+    assert_eq!(harness.engine.target_in_flight().get("a"), Some(&1));
+    harness.fake.complete(json!("ok"));
+    harness.now = Now::at(harness.now.mono_ms + 5, harness.now.epoch_secs);
+    harness.tick();
+    assert_eq!(harness.fake.calls.len(), 1, "the next step takes the slot");
+    assert_eq!(harness.engine.target_in_flight().get("a"), Some(&1));
+    let record = harness.engine.list().into_iter().next().expect("record");
+    assert_eq!(record.steps[0].queue_ms, Some(0), "unblocked at t=0");
+    assert_eq!(record.steps[1].queue_ms, Some(5), "waited for the slot");
+}
+
+#[test]
+fn a_limited_step_does_not_consume_a_parallel_slot() {
+    let mut settings = settings();
+    settings.flow_parallel_steps = Some(2);
+    let mut limits = std::collections::BTreeMap::new();
+    limits.insert("a".to_string(), 1);
+    settings.flow_target_concurrency = Some(limits);
+    let mut harness = Harness::new(settings);
+    harness.fake = Fake::default()
+        .with_target("a.get", Effect::Read, true)
+        .with_target("b.get", Effect::Read, true);
+    let flow = json!({"steps": [
+        {"id": "one", "target": "a.get"},
+        {"id": "two", "target": "a.get"},
+        {"id": "other", "target": "b.get"}
+    ]});
+    harness.submit("f", flow, json!({}), Value::Null);
+    harness.tick();
+    let targets: Vec<&str> = harness
+        .fake
+        .calls
+        .iter()
+        .map(|call| call.capability.as_str())
+        .collect();
+    assert_eq!(
+        targets,
+        vec!["get", "get"],
+        "the limited step waits, so another target's step gets the second slot"
+    );
+    assert_eq!(harness.fake.calls.len(), 2, "both parallel slots are used");
+}
+
+#[test]
+fn a_loop_item_passes_the_target_gate() {
+    let mut settings = settings();
+    let mut limits = std::collections::BTreeMap::new();
+    limits.insert("a".to_string(), 1);
+    settings.flow_target_concurrency = Some(limits);
+    let mut harness = Harness::new(settings);
+    harness.fake = Fake::default().with_target("a.get", Effect::Read, true);
+    let flow = json!({
+        "const": {"items": [1, 2, 3]},
+        "steps": [{
+            "id": "each", "target": "a.get",
+            "loop": {"over": {"$from": "/const/items"}, "max": 3, "parallel": 3}
+        }]
+    });
+    harness.submit("f", flow, json!({}), Value::Null);
+    harness.tick();
+    assert_eq!(harness.fake.calls.len(), 1, "one item holds the only slot");
+    harness.fake.complete(json!("ok"));
+    harness.tick();
+    assert_eq!(harness.fake.calls.len(), 1, "the next item takes the slot");
+}
+
+#[test]
+fn cancelling_a_run_releases_target_slots() {
+    let mut settings = settings();
+    let mut limits = std::collections::BTreeMap::new();
+    limits.insert("a".to_string(), 1);
+    settings.flow_target_concurrency = Some(limits);
+    let mut harness = Harness::new(settings);
+    harness.fake = Fake::default().with_target("a.get", Effect::Read, true);
+    let flow = json!({"steps": [{"id": "one", "target": "a.get"}]});
+    let id = harness.submit("f", flow, json!({}), Value::Null);
+    harness.tick();
+    assert_eq!(harness.engine.target_in_flight().get("a"), Some(&1));
+    assert!(harness.engine.cancel(&id, &harness.clock));
+    assert!(
+        harness.engine.target_in_flight().is_empty(),
+        "cancel releases the target slot"
+    );
+}
+
+#[test]
 fn an_unsafe_retryable_failure_is_not_retried() {
     let mut harness = Harness::new(settings());
     harness.fake = Fake::default().with_target("a.get", Effect::Write, false);

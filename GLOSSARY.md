@@ -228,6 +228,10 @@ _Avoid_: 内存估算、容量模型、OOM 防护
 一次调用失败的种类，至少区分「暂不可用（可重试）」「永久失败」「依赖缺失」「预算或限流」「被取消」。编排据此决定重试、跳过还是中止；各个对外面据此投影成状态码或退出码。
 _Avoid_: 错误码、错误信息、异常
 
+**target 名额（Target slot）**:
+按 target 服务计的进程级在途调用上限（`flow_target_concurrency = svc:4,other:8`，默认不限）。名额只由在途调用持有：满了就不派发，step 留在 Pending、不占 `flow_parallel_steps`、不失败；完成/超时/取消时释放。等待者不持名额，所以跨 target 不会成环。
+_Avoid_: 限流、速率限制、并发池
+
 **失败策略（Failure policy）**:
 step 的 `on_error`：`fail`（默认）让失败按 join 与 run 终态传播；`continue` 仍把 step 记为 Failed、输出仍缺席、下游 join 仍按 Failed 判，但**不再让 run 因此失败**（`partial` 为 true）；入口 step 不能用 `continue`。loop 的 `max_failures` 是同一策略在 item 级的形态：容忍的失败在输出里占 null 位，超过上限才让 step 失败。
 _Avoid_: 忽略错误、吞异常、可选步骤

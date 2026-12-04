@@ -46,6 +46,50 @@ fn flow_executor_keys_use_their_documented_ranges() {
     assert_eq!(defaults.max_steps_per_run, 1024);
     assert_eq!(defaults.max_bytes_per_run, 8 * 1024 * 1024);
     assert_eq!(defaults.max_run_secs, 0);
+    assert!(
+        defaults.target_concurrency.is_empty(),
+        "no limits by default"
+    );
+}
+
+#[test]
+fn target_concurrency_parses_a_service_list() {
+    let settings =
+        parse("flow_target_concurrency = svc:4, other:8\n", Path::new(".")).expect("parse");
+    let flow = settings.flow();
+    assert_eq!(flow.target_concurrency.get("svc"), Some(&4));
+    assert_eq!(flow.target_concurrency.get("other"), Some(&8));
+
+    // Unknown services are allowed: a config can land before the install.
+    let settings = parse(
+        "flow_target_concurrency = not-installed:2\n",
+        Path::new("."),
+    )
+    .expect("unknown service ids are accepted");
+    assert_eq!(
+        settings.flow().target_concurrency.get("not-installed"),
+        Some(&2)
+    );
+
+    for line in [
+        "flow_target_concurrency = svc:0",
+        "flow_target_concurrency = svc",
+        "flow_target_concurrency = svc:4,svc:8",
+        "flow_target_concurrency = a.b:4",
+        "flow_target_concurrency = ,",
+    ] {
+        assert!(
+            parse(line, Path::new(".")).is_err(),
+            "{line} must be rejected"
+        );
+    }
+}
+
+#[test]
+fn target_concurrency_rejects_more_than_64_entries() {
+    let entries: Vec<String> = (0..65).map(|index| format!("s{index}:1")).collect();
+    let line = format!("flow_target_concurrency = {}\n", entries.join(","));
+    assert!(parse(&line, Path::new(".")).is_err());
 }
 
 #[test]

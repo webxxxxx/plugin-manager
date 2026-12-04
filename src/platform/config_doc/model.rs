@@ -44,6 +44,8 @@ impl Group {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Enum,
+    /// 自由文本：控制台给一个输入框，不猜格式。
+    Text,
     Bytes,
     Seconds,
     Count,
@@ -58,6 +60,7 @@ impl Kind {
     pub fn code(self) -> &'static str {
         match self {
             Kind::Enum => "enum",
+            Kind::Text => "text",
             Kind::Bytes => "bytes",
             Kind::Seconds => "seconds",
             Kind::Count => "count",

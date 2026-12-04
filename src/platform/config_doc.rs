@@ -763,6 +763,7 @@ mod tests {
             ("flow_runs_store", _) => "file",
             ("host_blocking_threads", _) => "2",
             ("flow_retry_attempts", _) => "3",
+            ("flow_target_concurrency", _) => "svc:4",
             (_, Kind::Enum) => unreachable!("every enum key is listed above"),
             (_, Kind::Bytes) => "1048576",
             (_, Kind::Seconds) => "60",
@@ -777,6 +778,7 @@ mod tests {
                 }
             }
             (_, Kind::PasswordHash) => "pbkdf2-sha256$10000$c2FsdA==$aGFzaA==",
+            (_, Kind::Text) => "text",
         }
     }
 

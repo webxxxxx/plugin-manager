@@ -1,5 +1,7 @@
 //! The orchestration executor's settings (#490): types, defaults and parsing.
 
+use std::collections::BTreeMap;
+
 use super::values::{parse_bool, parse_range};
 use super::Settings;
 
@@ -24,7 +26,7 @@ impl FlowStore {
 }
 
 /// The resolved executor bounds plus the per-flow defaults (#490 section 1).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FlowSettings {
     /// Global concurrent runs (hard cap).
     pub max_runs: usize,
@@ -56,6 +58,8 @@ pub struct FlowSettings {
     pub retry_attempts: u32,
     /// Hard cap on a retry backoff in milliseconds (#584).
     pub retry_backoff_max_ms: u64,
+    /// Per-target in-flight limits, process-wide (#585); empty = unlimited.
+    pub target_concurrency: BTreeMap<String, u32>,
 }
 
 impl Settings {
@@ -80,6 +84,7 @@ impl Settings {
             max_run_secs: self.flow_max_run_secs.unwrap_or(0),
             retry_attempts: self.flow_retry_attempts.unwrap_or(3),
             retry_backoff_max_ms: u64::from(self.flow_retry_backoff_max_ms.unwrap_or(5000)),
+            target_concurrency: self.flow_target_concurrency.clone().unwrap_or_default(),
         }
     }
 }
@@ -103,6 +108,7 @@ pub(super) fn is_key(key: &str) -> bool {
             | "flow_max_run_secs"
             | "flow_retry_attempts"
             | "flow_retry_backoff_max_ms"
+            | "flow_target_concurrency"
     )
 }
 
@@ -163,7 +169,73 @@ pub(super) fn parse(
             .map(|value| settings.flow_retry_attempts = Some(value as u32)),
         "flow_retry_backoff_max_ms" => parse_range(value, key, index, 0, 30_000)
             .map(|value| settings.flow_retry_backoff_max_ms = Some(value as u32)),
+        "flow_target_concurrency" => parse_target_concurrency(value, index)
+            .map(|map| settings.flow_target_concurrency = Some(map)),
         _ => return None,
     };
     Some(result)
+}
+
+/// `svc:4,other:8` (#585). Empty means "no limits"; unknown services are
+/// allowed so a config can land before the service is installed.
+fn parse_target_concurrency(value: &str, index: usize) -> Result<BTreeMap<String, u32>, String> {
+    let mut map = BTreeMap::new();
+    let entries: Vec<&str> = value
+        .split(',')
+        .map(str::trim)
+        .filter(|entry| !entry.is_empty())
+        .collect();
+    if entries.is_empty() {
+        return Err(format!(
+            "line {}: flow_target_concurrency needs at least one <service>:<count> entry",
+            index + 1
+        ));
+    }
+    if entries.len() > 64 {
+        return Err(format!(
+            "line {}: flow_target_concurrency accepts at most 64 entries, got {}",
+            index + 1,
+            entries.len()
+        ));
+    }
+    for entry in entries {
+        let Some((service, count)) = entry.split_once(':') else {
+            return Err(format!(
+                "line {}: flow_target_concurrency entry {:?} must be <service>:<count>",
+                index + 1,
+                entry
+            ));
+        };
+        let service = service.trim();
+        let count = count.trim();
+        if !crate::kernel::registry::valid_id(service) {
+            return Err(format!(
+                "line {}: flow_target_concurrency has an invalid service id {:?}",
+                index + 1,
+                service
+            ));
+        }
+        let count: u32 = count.parse().map_err(|_| {
+            format!(
+                "line {}: flow_target_concurrency entry {:?} needs a positive count",
+                index + 1,
+                entry
+            )
+        })?;
+        if count == 0 {
+            return Err(format!(
+                "line {}: flow_target_concurrency entry {:?} needs a positive count",
+                index + 1,
+                entry
+            ));
+        }
+        if map.insert(service.to_string(), count).is_some() {
+            return Err(format!(
+                "line {}: flow_target_concurrency lists {:?} twice",
+                index + 1,
+                service
+            ));
+        }
+    }
+    Ok(map)
 }
