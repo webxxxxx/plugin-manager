@@ -33,7 +33,7 @@ This repo is single-context: one `GLOSSARY.md` at the repo root and ADRs in `doc
 - **跨平台测试**：行为测试必须平台中立；`/proc`、Win32 等 OS 细节测试只能做补充，不能替代另一平台的验证。
 - **测试 helper**：不得伪造生产失败类别；实现没回调、没结果时直接失败，不要编一个 `Timeout` / `NotRunning`。
 - **提交边界**：行为改动与 dead-code 清理、`#[cfg(test)]` gating 分开提交；review 的 Spec 轴会把混入的清理列为 scope creep。
-- **评审节奏**：每提交两次必须做一次 `code-review`（Standards + Spec 两轴），范围是自上次评审以来的 diff；一次提交指一张票的 feat 提交或它的 merge（同一张票的两条算一次）。评审发现要么当次修掉、要么开票，不允许沉默；下一张票开工前处理完，并把结论写进当轮回复或票面。
+- **评审节奏**：每提交两次必须做一次 `code-review`（Standards + Spec 两轴），范围是自上次评审以来的 diff；一次提交指一张票的 feat 提交或它的 merge（同一张票的两条算一次）。**review 后必须把主要问题全部修掉才允许关票**；次要问题可以开票，但要在票面或当轮回复里逐条列明理由与去处，不允许沉默。
 - **宽改**：重命名 / 改类型 / 搬符号这类「一处机械改、几百个调用点」先读 `docs/agents/wide-refactor.md`，用 `node tools/codemod.mjs` 的清单 + 编译门，搬整块 item 用 `node tools/move-item.mjs`；不要手写 `str.replace` 或提取脚本。
 - **guardrail 改动**：改 `dep-lint` / `check.mjs` / `merge-guard` 这类检查工具，必须附**注入测试**——先证明新增检查在坏输入上会红，再证明恢复后绿，并把注入方式写进票面；没有注入测试按未完成处理。
 - **文档一致性**：改 `docs/architecture.md` 的「当前/下一步」时同步 §8 seam 表；`tools/arch-map.json` 的过期/缺失映射与 stdio seam 不变量由 `dep-lint` 检查（CI `guardrails` job 会跑）。
