@@ -20,6 +20,12 @@ pub(crate) struct Now {
     pub mono_ms: u64,
     /// Whole epoch seconds at the same instant.
     pub epoch_secs: u64,
+    /// 这个时刻的亚秒部分（0..1000）。
+    ///
+    /// 留着它，换算回单调时间线时才能**只除一次**：分别截断两个整秒半段会
+    /// 让同一个时间戳在一秒内于 `T` 与 `T + 1` 之间摆动，而每个比较快照的
+    /// 消费者都会把这种摆动读成一次变化（#561）。
+    pub epoch_frac_ms: u16,
 }
 
 impl Now {
@@ -29,13 +35,20 @@ impl Now {
         Now {
             mono_ms,
             epoch_secs,
+            epoch_frac_ms: 0,
         }
     }
 
-    /// Convert a monotonic supervisor stamp to epoch seconds.
+    /// 把监督侧的单调时间戳换算成 epoch 秒。
+    ///
+    /// 减法在毫秒上做完再除一次：分别对两个整秒半段取整，正是让同一个值
+    /// 在一秒内于 `T` 与 `T + 1` 之间交替的原因（#561）。
     pub(crate) fn epoch_of(&self, mono_ms: u64) -> u64 {
-        self.epoch_secs
-            .saturating_sub(self.mono_ms.saturating_sub(mono_ms) / 1000)
+        let epoch_ms = self
+            .epoch_secs
+            .saturating_mul(1000)
+            .saturating_add(u64::from(self.epoch_frac_ms));
+        epoch_ms.saturating_sub(self.mono_ms.saturating_sub(mono_ms)) / 1000
     }
 
     /// The inverse of [`Now::epoch_of`]: epoch seconds back to a monotonic
@@ -80,9 +93,11 @@ impl Clock {
     }
 
     pub(crate) fn now(&self) -> Now {
+        let epoch_ms = self.epoch_ms();
         Now {
             mono_ms: self.origin.elapsed().as_millis() as u64,
-            epoch_secs: self.epoch_ms() / 1000,
+            epoch_secs: epoch_ms / 1000,
+            epoch_frac_ms: (epoch_ms % 1000) as u16,
         }
     }
 
@@ -150,13 +165,40 @@ mod tests {
     fn epoch_and_monotonic_round_trip_through_one_pair() {
         let now = Now::at(120_000, 1_700_000_000);
 
-        // A stamp 90.5s in the past is 90 whole seconds earlier.
-        assert_eq!(now.epoch_of(29_500), 1_699_999_910);
+        // 90.5 秒前的时间戳落在 1_699_999_909 这一秒；1_699_999_910 那
+        // 一秒从 now 前 90 秒（mono 30_000）开始。
+        assert_eq!(now.epoch_of(29_500), 1_699_999_909);
         assert_eq!(now.mono_of(1_699_999_910), 30_000);
 
         // The current instant is itself in both domains.
         assert_eq!(now.epoch_of(now.mono_ms), now.epoch_secs);
         assert_eq!(now.mono_of(now.epoch_secs), now.mono_ms);
+    }
+
+    #[test]
+    fn anchoring_a_stamp_does_not_jitter_at_second_boundaries() {
+        // #561：同一个 (epoch_ms - mono_ms) 偏移下，同一个单调时间戳必须稳定
+        // 换算成同一个 epoch 秒。旧实现分别对两半取整，会在一秒内给出 T 与
+        // T+1，快照因此每 250 ms 都被判成「变了」。
+        let since_ms = 9_300u64;
+        let base_epoch_ms = 1_700_000_000_500u64;
+        let base_mono_ms = 10_000u64;
+        let mut seen = std::collections::BTreeSet::new();
+        for step in 0..1_000u64 {
+            let epoch_ms = base_epoch_ms + step;
+            let now = Now {
+                mono_ms: base_mono_ms + step,
+                epoch_secs: epoch_ms / 1000,
+                epoch_frac_ms: (epoch_ms % 1000) as u16,
+            };
+            seen.insert(now.epoch_of(since_ms));
+        }
+        assert_eq!(
+            seen.len(),
+            1,
+            "epoch_of jitters within one second: {seen:?}"
+        );
+        assert_eq!(seen.into_iter().next(), Some(1_699_999_999));
     }
 
     #[test]

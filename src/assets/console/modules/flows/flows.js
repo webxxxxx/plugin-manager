@@ -8,6 +8,8 @@ let PAGE = 'plugins';
 let FLOW_AVAILABLE = null;
 let FLOW_ROSTER = [];
 let FLOW_RUNS = [];
+// 上一份编排快照的 key；相同的快照不重渲染（#561）。
+let FLOWS_SNAPSHOT = null;
 let FLOW_LOADED = false;
 let FLOW_LOADING = false;
 let FLOW_ERROR = null;
@@ -212,7 +214,11 @@ function refreshFlows() {
 }
 
 // #558：事件流推来的是整个列表快照；只覆盖数据源，不重建打开中的弹框。
+// #561：内容没变的快照不重渲染；整表重建会把行按钮的点击吞掉。
 function applyFlowsSnapshot(flows, runs) {
+  const key = JSON.stringify([flows || [], runs || []]);
+  if (key === FLOWS_SNAPSHOT) return;
+  FLOWS_SNAPSHOT = key;
   FLOW_ROSTER = flows || [];
   FLOW_RUNS = runs || [];
   FLOW_LOADED = true;

@@ -1202,3 +1202,50 @@ fn the_console_event_stream_pushes_a_snapshot_and_an_update() {
     let update = read_event(&mut events, &format!("\"{run}\""));
     assert!(update.contains("\"runs\""), "{update}");
 }
+
+/// #561：空闲时不能每秒重发快照。旧实现把 epoch 与单调时间分别取整，同一个
+/// `since` 在一秒内交替成 T / T+1，hub 的去重失效；控制台于是每秒整表重建，
+/// 行按钮的 click 在 mousedown 与 mouseup 之间被换掉。
+#[test]
+fn an_idle_console_stream_does_not_republish_the_snapshot() {
+    let (sandbox, address) = web_ui_sandbox(61);
+    let started = request(&address, "POST", "/api/v1/services/demo/start", "", b"");
+    assert_eq!(started.status, 200, "{}", started.body);
+
+    let mut events = TcpStream::connect(&address).expect("connect events");
+    events
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("timeout");
+    events
+        .write_all(
+            b"GET /api/v1/events HTTP/1.1\r\nHost: localhost\r\nAccept: text/event-stream\r\n\r\n",
+        )
+        .expect("write head");
+    let (status, _) = read_response_head(&mut events);
+    assert_eq!(status, 200);
+    let first = read_event(&mut events, "\"demo\"");
+    assert!(first.contains("event: snapshot"), "{first}");
+
+    // 空闲状态跨过一个整秒边界：旧实现至少会在这里再发一份。
+    events
+        .set_read_timeout(Some(Duration::from_millis(1_500)))
+        .expect("timeout");
+    let mut extra = [0u8; 4096];
+    match events.read(&mut extra) {
+        Ok(0) => {}
+        Ok(n) => {
+            let text = String::from_utf8_lossy(&extra[..n]);
+            assert!(
+                !text.contains("event: snapshot"),
+                "an idle daemon republished the snapshot: {text}"
+            );
+        }
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+            ) => {}
+        Err(error) => panic!("read after the first snapshot: {error}"),
+    }
+    drop(sandbox);
+}

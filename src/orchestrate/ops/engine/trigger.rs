@@ -258,9 +258,21 @@ fn mono_at(now: Now, epoch_secs: u64) -> u64 {
     )
 }
 
+/// 未来截止时间投影成 epoch 秒。
+///
+/// 先按毫秒算完整条时间轴再除一次：分别截断两半（epoch 秒与流逝秒）会让
+/// 同一个截止时间在相邻 tick 上在 `T` 与 `T + 1` 之间跳，事件流的快照
+/// 去重因此永远失效（#561）。已经到期/过去的截止仍投影成当前秒，保持
+/// 「due 的 deadline 不往回走」的旧语义。
 fn epoch_at(now: Now, mono_ms: u64) -> u64 {
-    now.epoch_secs
-        .saturating_add(mono_ms.saturating_sub(now.mono_ms) / 1000)
+    if mono_ms <= now.mono_ms {
+        return now.epoch_secs;
+    }
+    let now_epoch_ms = now
+        .epoch_secs
+        .saturating_mul(1000)
+        .saturating_add(u64::from(now.epoch_frac_ms));
+    now_epoch_ms.saturating_add(mono_ms - now.mono_ms) / 1000
 }
 
 #[cfg(test)]
@@ -282,6 +294,30 @@ mod tests {
         let spec = TriggerSpec::Cron(cron);
         // 1_700_000_000 is 22:13:20Z; the next quarter hour is 100 s away.
         assert_eq!(first_fire(&spec, now), 110_000);
+    }
+
+    #[test]
+    fn a_future_deadline_projects_the_same_second_as_now_advances() {
+        // #561：同一截止时间在相邻 tick 上必须投影成同一个 epoch 秒。
+        let deadline_mono = 110_000u64;
+        let base_epoch_ms = 1_700_000_000_500u64;
+        let base_mono = 10_000u64;
+        let mut seen = std::collections::BTreeSet::new();
+        for step in 0..1_000u64 {
+            let epoch_ms = base_epoch_ms + step;
+            let now = Now {
+                mono_ms: base_mono + step,
+                epoch_secs: epoch_ms / 1000,
+                epoch_frac_ms: (epoch_ms % 1000) as u16,
+            };
+            seen.insert(epoch_at(now, deadline_mono));
+        }
+        assert_eq!(
+            seen.len(),
+            1,
+            "epoch_at jitters within one second: {seen:?}"
+        );
+        assert_eq!(seen.into_iter().next(), Some(1_700_000_100));
     }
 
     #[test]
