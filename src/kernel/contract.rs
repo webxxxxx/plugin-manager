@@ -69,6 +69,9 @@ pub struct Capability {
     pub effect: Effect,
     /// 同一 `idempotency` 键重复调用是否等价于一次（决定能不能自动重试）。
     pub idempotent: bool,
+    /// 这项能力在调用期间会投递事件（#523）。v1 只声明真假，事件 schema
+    /// 留给后续；编辑器据此画 stream 端口。
+    pub stream: bool,
 }
 
 /// 健康探测方式。默认 `ExitOnly`：进程退出即不健康，不需要实现作答。
@@ -417,15 +420,6 @@ impl EventKind {
             EventKind::Data => "data",
         }
     }
-
-    /// 从记录/投影里的稳定名字反查；只给序列化边界用，不从 `data` 猜。
-    pub fn from_str(name: &str) -> Option<EventKind> {
-        match name {
-            "progress" => Some(EventKind::Progress),
-            "data" => Some(EventKind::Data),
-            _ => None,
-        }
-    }
 }
 
 /// 一次调用的事件投递回调。与 `done` 同层：实现可以在 `call` 返回后继续投递，
@@ -667,6 +661,7 @@ mod tests {
             "1.0.0",
             vec![Capability {
                 name: CapabilityName::new("status"),
+                stream: false,
                 desc: "sample".into(),
                 input_schema: None,
                 output_schema: None,
@@ -695,6 +690,7 @@ mod tests {
     fn surface_is_sorted_so_projections_are_stable() {
         let capability = |name: &str| Capability {
             name: CapabilityName::new(name),
+            stream: false,
             desc: String::new(),
             input_schema: None,
             output_schema: None,

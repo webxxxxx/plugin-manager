@@ -36,6 +36,7 @@ pub fn sample_contract(limits: Limits) -> Contract {
         "1.0.0",
         vec![Capability {
             name: CapabilityName::new("status"),
+            stream: false,
             desc: "conformance sample".into(),
             input_schema: None,
             output_schema: None,

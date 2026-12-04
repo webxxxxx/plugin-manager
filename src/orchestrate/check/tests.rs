@@ -503,6 +503,7 @@ fn callable(id: &str, capability: &str) -> Service {
         "1.0.0",
         vec![Capability {
             name: CapabilityName::new(capability),
+            stream: false,
             desc: "test".into(),
             input_schema: None,
             output_schema: None,

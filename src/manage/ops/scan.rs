@@ -175,6 +175,7 @@ pub(crate) fn service_from_manifest(
         }
         caps.push(KernelCapability {
             name: CapabilityName::new(capability.name.clone()),
+            stream: false,
             desc: capability.desc.clone(),
             input_schema: Some(capability.input_schema.clone()),
             output_schema: capability.output_schema.clone(),

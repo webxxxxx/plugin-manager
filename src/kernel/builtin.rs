@@ -19,6 +19,7 @@ impl Service {
         let caps = vec![
             KernelCapability {
                 name: CapabilityName::new("version"),
+                stream: false,
                 desc: "svcd version".into(),
                 input_schema: Some(json!({"type": "object", "properties": {}})),
                 output_schema: None,
@@ -27,6 +28,7 @@ impl Service {
             },
             KernelCapability {
                 name: CapabilityName::new("health"),
+                stream: false,
                 desc: "svcd health".into(),
                 input_schema: Some(json!({"type": "object", "properties": {}})),
                 output_schema: None,
@@ -50,6 +52,7 @@ impl Service {
         let caps = vec![
             KernelCapability {
                 name: CapabilityName::new("list"),
+                stream: false,
                 desc: "List a directory under a configured file root".into(),
                 input_schema: Some(json!({
                     "type": "object",
@@ -61,6 +64,7 @@ impl Service {
             },
             KernelCapability {
                 name: CapabilityName::new("read"),
+                stream: false,
                 desc: "Read a UTF-8 file under a configured file root".into(),
                 input_schema: Some(json!({
                     "type": "object",
@@ -73,6 +77,7 @@ impl Service {
             },
             KernelCapability {
                 name: CapabilityName::new("write"),
+                stream: false,
                 desc: "Write a UTF-8 file under a configured file root".into(),
                 input_schema: Some(json!({
                     "type": "object",

@@ -532,6 +532,7 @@ mod tests {
     fn capability(name: &str) -> KernelCapability {
         KernelCapability {
             name: CapabilityName::new(name),
+            stream: false,
             desc: format!("{} description", name),
             input_schema: Some(
                 json!({"type": "object", "properties": {"input": {"type": "string"}}}),
