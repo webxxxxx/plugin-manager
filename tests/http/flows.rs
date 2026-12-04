@@ -307,6 +307,14 @@ fn a_failed_step_reports_its_detail_in_the_run_record() {
         detail["checkpoint"]["mode"], "failure",
         "a flow without per-step checkpoint keeps only the failure checkpoint: {detail}"
     );
+    assert_eq!(detail["retry"]["eligible"], false, "{detail}");
+    assert_eq!(detail["retry"]["steps"], json!([]), "{detail}");
+    assert!(
+        detail["retry"]["reason"]
+            .as_str()
+            .is_some_and(|text| text.contains("per-step checkpoint")),
+        "the retry projection says why it is off: {detail}"
+    );
     let refused = request(
         &address,
         "POST",
@@ -392,6 +400,14 @@ fn a_checkpointed_failed_run_can_resume_from_the_failed_step() {
         .expect("checkpoint steps");
     assert!(steps.iter().any(|step| step == "first"), "{detail}");
     assert!(steps.iter().any(|step| step == "second"), "{detail}");
+    let retry = &detail["retry"];
+    assert_eq!(retry["eligible"], true, "{detail}");
+    let planned = retry["steps"].as_array().expect("retry steps");
+    assert_eq!(planned.len(), 1, "{detail}");
+    assert_eq!(planned[0]["id"], "second", "{detail}");
+    assert_eq!(planned[0]["rerun"], json!(["second"]), "{detail}");
+    assert_eq!(planned[0]["force"], json!([]), "{detail}");
+    assert!(planned[0]["reason"].is_null(), "{detail}");
 
     let resumed = request(
         &address,
@@ -972,6 +988,22 @@ fn a_parallel_failed_branch_is_effect_gated_by_the_resume() {
         failed.contains(&"left") && failed.contains(&"right"),
         "both branches failed: {detail}"
     );
+    let retry = &detail["retry"];
+    assert_eq!(retry["eligible"], true, "{detail}");
+    let planned: Vec<&str> = retry["steps"]
+        .as_array()
+        .expect("retry steps")
+        .iter()
+        .filter_map(|step| step["id"].as_str())
+        .collect();
+    assert_eq!(planned, vec!["left", "right"], "{detail}");
+    assert_eq!(
+        retry["steps"][0]["rerun"],
+        json!(["left", "right"]),
+        "{detail}"
+    );
+    assert_eq!(retry["steps"][0]["force"], json!(["right"]), "{detail}");
+    assert_eq!(retry["steps"][1]["force"], json!(["right"]), "{detail}");
 
     let refused = request(
         &address,
