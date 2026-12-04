@@ -189,8 +189,10 @@ impl Daemon {
         let (completion_tx, completion_rx) =
             std::sync::mpsc::sync_channel(blocking::QUEUE_CAPACITY);
         let workload = config.resources.workload;
-        let blocking =
-            blocking::pool(config.settings.host_blocking_threads(workload), completion_tx);
+        let blocking = blocking::pool(
+            config.settings.host_blocking_threads(workload),
+            completion_tx,
+        );
         let pending = pending::PendingCommands::new(completion_rx);
         let watchdog = watchdog::Watchdog::new(config.settings.watchdog_enabled(workload));
         Daemon {
