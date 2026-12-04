@@ -1241,10 +1241,93 @@ fn every_gate_pauses_once() {
     harness.tick();
     harness.fake.complete(json!("ok"));
     harness.tick();
+    let record = harness.engine.get(&id).expect("record");
+    assert_eq!(record.state, RunState::Succeeded);
+    assert_eq!(record.approvals.len(), 2, "每条闸门各留一条批准记录");
+}
+
+#[test]
+fn a_paused_run_still_enforces_in_flight_deadlines() {
+    let mut harness = Harness::new(settings());
+    harness.fake = Fake::default().with_target("a.get", Effect::Read, true);
+    let flow = json!({"steps": [
+        {"id": "slow", "target": "a.get", "timeout": 1},
+        {"id": "gate", "target": "a.get", "gate": true}
+    ]});
+    let id = harness.submit("f", flow, json!({}), Value::Null);
+    harness.tick();
+    assert_eq!(harness.fake.calls.len(), 1, "slow is in flight");
     assert_eq!(
         harness.engine.get(&id).expect("record").state,
-        RunState::Succeeded
+        RunState::Paused
     );
+    harness.now = Now::at(harness.now.mono_ms + 1_500, harness.now.epoch_secs + 1);
+    harness.tick();
+    assert!(
+        harness.fake.calls[0].token.is_cancelled(),
+        "the in-flight call still hits its own deadline while paused"
+    );
+}
+
+#[test]
+fn approving_with_no_free_slot_is_refused() {
+    let mut settings = settings();
+    settings.flow_max_runs = Some(1);
+    let mut harness = Harness::new(settings);
+    harness.fake = Fake::default().with_target("a.get", Effect::Read, true);
+    let gated = json!({"steps": [{"id": "one", "target": "a.get", "gate": true}]});
+    let plain = json!({"steps": [{"id": "other", "target": "a.get"}]});
+    let gated_id = harness.submit("f1", gated, json!({}), Value::Null);
+    harness.submit("f2", plain, json!({}), Value::Null);
+    harness.tick();
+    harness.tick();
+    assert!(
+        harness
+            .engine
+            .approve(&gated_id, None, harness.now, &harness.clock)
+            .is_none(),
+        "no capacity: approving would exceed flow_max_runs"
+    );
+    harness.fake.complete(json!("ok"));
+    harness.tick();
+    assert!(
+        harness
+            .engine
+            .approve(&gated_id, None, harness.now, &harness.clock)
+            .is_some(),
+        "the slot freed by the finished run lets the gate resume"
+    );
+}
+
+#[test]
+fn a_repeat_gets_a_fresh_retry_budget_each_round() {
+    let mut harness = Harness::new(settings());
+    harness.fake = Fake::default().with_target("a.get", Effect::Read, true);
+    let flow = json!({"steps": [{"id": "poll", "target": "a.get", "repeat": repeat_until()}]});
+    harness.submit("f", flow, json!({}), Value::Null);
+    for _ in 0..2 {
+        harness.tick();
+        harness.fake.complete(json!({"done": false}));
+    }
+    harness.tick();
+    harness.fake.fail(Failure::new(
+        crate::kernel::failure::Class::Timeout,
+        crate::kernel::failure::Retry::After(Duration::from_millis(10)),
+        "timed out",
+    ));
+    harness.tick();
+    harness.now = Now::at(harness.now.mono_ms + 100, harness.now.epoch_secs);
+    harness.tick();
+    assert_eq!(
+        harness.fake.calls.len(),
+        1,
+        "round 3 still has its own retry budget"
+    );
+    harness.fake.complete(json!({"done": true}));
+    harness.tick();
+    let record = harness.engine.list().into_iter().next().expect("record");
+    assert_eq!(record.state, RunState::Succeeded);
+    assert_eq!(record.steps[0].repeat_.as_ref().expect("repeat").rounds, 3);
 }
 
 #[test]
@@ -1381,7 +1464,7 @@ fn a_failed_loop_item_still_consumes_the_step_budget() {
     }
 }
 
-fn repeat_until(rounds: Value) -> Value {
+fn repeat_until() -> Value {
     json!({"max": 5, "until": {"$eq": [{"$from": "/reply/done"}, true]}})
 }
 
@@ -1390,7 +1473,7 @@ fn a_repeat_stops_on_the_first_round_when_until_holds() {
     let mut harness = Harness::new(settings());
     harness.fake = Fake::default().with_target("a.get", Effect::Read, true);
     let flow = json!({"steps": [{"id": "poll", "target": "a.get",
-                                 "repeat": repeat_until(json!(true))}]});
+                                 "repeat": repeat_until()}]});
     harness.submit("f", flow, json!({}), Value::Null);
     harness.tick();
     assert_eq!(harness.fake.calls.len(), 1);
@@ -1410,7 +1493,7 @@ fn a_repeat_returns_the_last_reply() {
     let mut harness = Harness::new(settings());
     harness.fake = Fake::default().with_target("a.get", Effect::Read, true);
     let flow = json!({"steps": [{"id": "poll", "target": "a.get",
-                                 "repeat": repeat_until(json!(true))}]});
+                                 "repeat": repeat_until()}]});
     harness.submit("f", flow, json!({}), Value::Null);
     for round in 1..=3 {
         harness.tick();

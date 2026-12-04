@@ -137,7 +137,7 @@ pub(crate) struct ActiveRun {
     bytes: usize,
     /// Accepted event payload bytes for this run (the record budget).
     event_bytes: usize,
-    finished: bool,
+    pub(crate) finished: bool,
     cancelled: bool,
     /// 进入 Paused 的单调时刻，用于批准后把暂停时长从墙钟预算里扣掉（#591）。
     pub(crate) paused_mono_ms: Option<u64>,
@@ -209,11 +209,13 @@ impl ActiveRun {
             error: None,
             notification: None,
             resumed_from: None,
+            resumed_step: None,
             resumed_force: false,
             gate_step: None,
             paused_at: None,
             approved_at: None,
             approve_note: None,
+            approvals: Vec::new(),
         };
         let mut map = BTreeMap::new();
         for (index, step) in flow.steps.iter().enumerate() {
@@ -627,7 +629,7 @@ impl ActiveRun {
         self.steps.get(id).is_some_and(|step| step.when_checked)
     }
 
-    fn expire_deadlines(
+    pub(crate) fn expire_deadlines(
         &mut self,
         now_ms: u64,
         now_epoch_ms: u64,
@@ -801,6 +803,7 @@ impl ActiveRun {
                 },
             };
             if let Some(state) = self.steps.get_mut(id) {
+                state.item_attempts = 0;
                 if let Some(repeat_state) = state.repeat_state.as_mut() {
                     repeat_state.rounds = rounds;
                 }
@@ -831,6 +834,8 @@ impl ActiveRun {
             state.state = StepState::Pending;
             state.token = None;
             state.deadline_ms = None;
+            // 每一轮有自己的重试预算（#592）：轮数不消耗 step 的重试次数。
+            state.item_attempts = 0;
             if let Some(repeat_state) = state.repeat_state.as_mut() {
                 repeat_state.rounds = rounds;
                 repeat_state.next_at_ms = Some(now.mono_ms + repeat.interval_ms);
@@ -861,15 +866,26 @@ impl ActiveRun {
         if let (Some(start), Some(paused)) = (self.start_mono_ms, self.paused_mono_ms) {
             self.start_mono_ms = Some(start + now.mono_ms.saturating_sub(paused));
         }
-        if let Some(gate) = self.record.gate_step.clone() {
-            if let Some(step) = self.steps.get_mut(&gate) {
+        let gate = self.record.gate_step.clone();
+        if let Some(gate) = &gate {
+            if let Some(step) = self.steps.get_mut(gate) {
                 step.gate_approved = true;
             }
         }
         self.record.state = RunState::Running;
-        self.record.approved_at = Some(iso8601(clock.epoch_ms()));
-        self.record.approve_note = note;
+        let approved_at = iso8601(clock.epoch_ms());
+        self.record.approved_at = Some(approved_at.clone());
+        self.record.approve_note = note.clone();
         self.record.paused_at = None;
+        if let Some(step) = gate {
+            self.record
+                .approvals
+                .push(crate::orchestrate::model::run::GateApproval {
+                    step,
+                    approved_at,
+                    note,
+                });
+        }
         save(&self.record, env);
         true
     }
@@ -999,8 +1015,6 @@ fn save(record: &RunRecord, env: &mut RunEnv) {
     }
 }
 
-/// Backoff for a retryable failure, clamped to the five-second cap. One
-/// mapping for step retries and completion notifications (#486 §3).
 /// 类别建议的退避值，不在这里夹帽：步骤的硬帽（`flow_retry_backoff_max_ms`）
 /// 由 [`retry_backoff`] 统一施加（#584）。
 pub(super) fn class_backoff(failure: &Failure) -> u64 {

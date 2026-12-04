@@ -341,7 +341,7 @@ mod orchestrated {
         eprintln!("       flow upsert <file|->");
         eprintln!("       flow delete <id> [--force]");
         eprintln!("       flow approve <run> [--note <text>]");
-        eprintln!("       flow resume <run> [--from <step>] [--force]");
+        eprintln!("       flow resume <run> [--from <step>] [--force]   (finished runs; --from reruns from any checkpointed step)");
         eprintln!("       flow checkpoints [--flow <id>]");
         eprintln!("       flow checkpoint clean [--flow <id>] [--older-than N] [--all]");
     }

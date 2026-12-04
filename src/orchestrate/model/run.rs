@@ -277,6 +277,9 @@ pub struct RunRecord {
     /// The run this one continues from; absent for a fresh run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resumed_from: Option<String>,
+    /// 重跑（或恢复）的起点 step（#593）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resumed_step: Option<String>,
     /// The resume was forced past the effect gate.
     #[serde(default)]
     pub resumed_force: bool,
@@ -289,6 +292,17 @@ pub struct RunRecord {
     pub approved_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approve_note: Option<String>,
+    /// 每一道闸门的批准记录（#591）：多道闸门不会互相覆盖。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub approvals: Vec<GateApproval>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GateApproval {
+    pub step: String,
+    pub approved_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 impl RunRecord {

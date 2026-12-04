@@ -297,7 +297,7 @@ pub const FLOW_TOOLS: &[ManagementTool] = &[
     ManagementTool {
         name: "svcd.flow_runs",
         description: "List flow runs: active runs plus the recent ring; filter by flow, state and limit.",
-        input_schema: r#"{"type":"object","properties":{"flow":{"type":"string"},"state":{"type":"string","enum":["queued","running","succeeded","failed","cancelled"]},"limit":{"type":"integer","minimum":1,"maximum":1000}}}"#,
+        input_schema: r#"{"type":"object","properties":{"flow":{"type":"string"},"state":{"type":"string","enum":["queued","running","paused","succeeded","failed","cancelled"]},"limit":{"type":"integer","minimum":1,"maximum":1000}}}"#,
         method: "flow.runs",
         tier: Endpoint::User,
     },

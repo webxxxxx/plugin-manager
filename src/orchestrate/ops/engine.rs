@@ -287,10 +287,26 @@ impl Engine {
         now: Now,
         clock: &Clock,
     ) -> Option<Value> {
-        let Some(mut run) = self.runs.remove(id) else {
-            return None;
-        };
+        let mut run = self.runs.remove(id)?;
         if run.record.state != crate::orchestrate::model::RunState::Paused {
+            self.runs.insert(id.to_string(), run);
+            return None;
+        }
+        // 暂停不占名额；批准时要能重新占回一个（#591）。
+        let running = self
+            .runs
+            .values()
+            .filter(|other| other.record.state == crate::orchestrate::model::RunState::Running)
+            .count();
+        let per_flow = self
+            .runs
+            .values()
+            .filter(|other| {
+                other.record.state == crate::orchestrate::model::RunState::Running
+                    && other.record.flow == run.record.flow
+            })
+            .count();
+        if running >= self.settings.max_runs || per_flow >= self.per_flow_limit(&run) {
             self.runs.insert(id.to_string(), run);
             return None;
         }
@@ -310,6 +326,39 @@ impl Engine {
         let state = run.record.state.as_str();
         self.runs.insert(id.to_string(), run);
         approved.then(|| serde_json::json!({"run": id, "state": state}))
+    }
+
+    /// 暂停中的 run 不再派发，但已派发的调用仍要按自己的 deadline 结算（#591）。
+    fn tick_paused_runs(&mut self, now: Now, clock: &Clock) {
+        let ids: Vec<String> = self
+            .runs
+            .iter()
+            .filter(|(_, run)| run.record.state == crate::orchestrate::model::RunState::Paused)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in ids {
+            let Some(mut run) = self.runs.remove(&id) else {
+                continue;
+            };
+            let mut env = RunEnv {
+                store: &self.store,
+                checkpoints: &self.checkpoints,
+                log: &mut self.log,
+                done: self.done_tx.clone(),
+                events: self.event_tx.clone(),
+                queue_bytes: self.event_queue_bytes.clone(),
+                budget: self.budget,
+                retry: self.retry,
+                target_in_flight: &mut self.target_in_flight,
+                target_limits: &self.target_limits,
+            };
+            run.expire_deadlines(now.mono_ms, clock.epoch_ms(), clock, &mut env);
+            if run.finished {
+                self.finish_run(run, RunEnd::Continue, now, clock);
+            } else {
+                self.runs.insert(id, run);
+            }
+        }
     }
 
     /// 暂停超时：把等太久的闸门按取消处理（#591）。
@@ -380,6 +429,7 @@ impl Engine {
         self.apply_events(now);
         self.apply_completions(now, clock);
         self.expire_pauses(now, clock);
+        self.tick_paused_runs(now, clock);
         self.notifier
             .drain(now, clock, &self.store, &mut self.ring, &mut self.log);
         self.fire_triggers(now, clock);

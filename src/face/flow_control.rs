@@ -196,7 +196,14 @@ fn required_object(
 
 /// The five run states `flow.runs` may filter on. An unknown state is a
 /// parameter error, not an empty result that reads as "no runs".
-const RUN_STATES: [&str; 5] = ["queued", "running", "succeeded", "failed", "cancelled"];
+const RUN_STATES: [&str; 6] = [
+    "queued",
+    "running",
+    "paused",
+    "succeeded",
+    "failed",
+    "cancelled",
+];
 
 #[allow(clippy::result_large_err)] // The response is the wire value.
 fn run_state(id: Option<Value>, params: &Value) -> Result<Option<String>, rpc::Response> {

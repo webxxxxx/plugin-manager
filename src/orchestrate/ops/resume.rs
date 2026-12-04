@@ -99,13 +99,11 @@ pub fn retry_plan(
     checkpoint: &Checkpoint,
     state: RunState,
     binding_matches: bool,
+    from: Option<&str>,
     facts: impl Fn(&str) -> Result<StepFacts, String>,
 ) -> RetryPlan {
     if !state.is_finished() {
         return RetryPlan::blocked("run is still active");
-    }
-    if state == RunState::Cancelled {
-        return RetryPlan::blocked("run cancelled");
     }
     if !binding_matches {
         return RetryPlan::blocked("the flow definition changed since this checkpoint");
@@ -113,19 +111,40 @@ pub fn retry_plan(
     if checkpoint.meta.mode != "each" {
         return RetryPlan::blocked("per-step checkpoint is off");
     }
-    let candidates: Vec<&str> = flow
-        .steps
-        .iter()
-        .filter(|step| {
-            matches!(
-                checkpoint.steps.get(&step.id).map(|saved| saved.state),
-                Some(StepState::Failed | StepState::Running)
-            )
-        })
-        .map(|step| step.id.as_str())
-        .collect();
+    let candidates: Vec<&str> = match from {
+        Some(step) => {
+            if !flow.steps.iter().any(|definition| definition.id == step) {
+                return RetryPlan::blocked(format!("step {step} is not in this flow"));
+            }
+            if !checkpoint.steps.contains_key(step) {
+                return RetryPlan::blocked(format!("step {step} has no checkpoint"));
+            }
+            vec![step]
+        }
+        // 已结束（成功或取消）的 run：每个有 checkpoint 的步骤都是重跑点（#593）。
+        None if matches!(state, RunState::Succeeded | RunState::Cancelled) => flow
+            .steps
+            .iter()
+            .filter(|definition| checkpoint.steps.contains_key(&definition.id))
+            .map(|definition| definition.id.as_str())
+            .collect(),
+        None => flow
+            .steps
+            .iter()
+            .filter(|step| {
+                matches!(
+                    checkpoint.steps.get(&step.id).map(|saved| saved.state),
+                    Some(StepState::Failed | StepState::Running)
+                )
+            })
+            .map(|step| step.id.as_str())
+            .collect(),
+    };
     if candidates.is_empty() {
-        return RetryPlan::blocked("no failed or interrupted step");
+        return RetryPlan::blocked(match state {
+            RunState::Succeeded | RunState::Cancelled => "no checkpointed step",
+            _ => "no failed or interrupted step",
+        });
     }
     let steps: Vec<RetryStep> = candidates
         .into_iter()
@@ -372,7 +391,7 @@ mod tests {
         binding_matches: bool,
         facts: &Facts,
     ) -> RetryPlan {
-        retry_plan(flow, checkpoint, state, binding_matches, |id| {
+        retry_plan(flow, checkpoint, state, binding_matches, None, |id| {
             facts.lookup(id)
         })
     }
@@ -465,16 +484,93 @@ mod tests {
     }
 
     #[test]
-    fn active_and_cancelled_runs_have_no_plan() {
+    fn an_active_run_has_no_plan() {
         let flow = flow(json!([{"id": "run", "target": "svc.version"}]));
         let checkpoint = checkpoint(&[("run", StepState::Running)]);
         let read = Facts::new(&[("run", Effect::Read, true)]);
         let active = plan_with(&flow, &checkpoint, RunState::Running, true, &read);
         assert!(!active.eligible);
         assert_eq!(active.reason.as_deref(), Some("run is still active"));
+    }
+
+    #[test]
+    fn a_cancelled_run_offers_its_checkpointed_steps() {
+        let flow = flow(json!([{"id": "run", "target": "svc.version"}]));
+        let checkpoint = checkpoint(&[("run", StepState::Cancelled)]);
+        let read = Facts::new(&[("run", Effect::Read, true)]);
         let cancelled = plan_with(&flow, &checkpoint, RunState::Cancelled, true, &read);
-        assert!(!cancelled.eligible);
-        assert_eq!(cancelled.reason.as_deref(), Some("run cancelled"));
+        assert!(cancelled.eligible, "{cancelled:?}");
+        assert_eq!(cancelled.steps.len(), 1);
+        assert_eq!(cancelled.steps[0].id, "run");
+    }
+
+    #[test]
+    fn a_succeeded_run_offers_every_checkpointed_step() {
+        let flow = flow(json!([
+            {"id": "a", "target": "svc.version"},
+            {"id": "b", "target": "svc.version", "needs": ["a"]},
+            {"id": "c", "target": "svc.version", "needs": ["b"]}
+        ]));
+        let checkpoint = checkpoint(&[
+            ("a", StepState::Succeeded),
+            ("b", StepState::Succeeded),
+            ("c", StepState::Succeeded),
+        ]);
+        let read = Facts::new(&[
+            ("a", Effect::Read, true),
+            ("b", Effect::Read, true),
+            ("c", Effect::Read, true),
+        ]);
+        let plan = plan_with(&flow, &checkpoint, RunState::Succeeded, true, &read);
+        assert!(plan.eligible, "{plan:?}");
+        let ids: Vec<&str> = plan.steps.iter().map(|step| step.id.as_str()).collect();
+        assert_eq!(ids, vec!["a", "b", "c"]);
+        assert_eq!(plan.steps[1].rerun, vec!["b", "c"]);
+    }
+
+    #[test]
+    fn a_succeeded_run_can_rerun_from_a_chosen_step() {
+        let flow = flow(json!([
+            {"id": "a", "target": "svc.version"},
+            {"id": "b", "target": "svc.version", "needs": ["a"]},
+            {"id": "c", "target": "svc.version", "needs": ["b"]}
+        ]));
+        let checkpoint = checkpoint(&[
+            ("a", StepState::Succeeded),
+            ("b", StepState::Succeeded),
+            ("c", StepState::Succeeded),
+        ]);
+        let read = Facts::new(&[
+            ("a", Effect::Read, true),
+            ("b", Effect::Read, true),
+            ("c", Effect::Read, true),
+        ]);
+        let plan = super::retry_plan(
+            &flow,
+            &checkpoint,
+            RunState::Succeeded,
+            true,
+            Some("b"),
+            |id| read.lookup(id),
+        );
+        assert!(plan.eligible, "{plan:?}");
+        assert_eq!(plan.steps.len(), 1);
+        assert_eq!(plan.steps[0].id, "b");
+        assert_eq!(plan.steps[0].rerun, vec!["b", "c"]);
+
+        let outside = super::retry_plan(
+            &flow,
+            &checkpoint,
+            RunState::Succeeded,
+            true,
+            Some("missing"),
+            |id| read.lookup(id),
+        );
+        assert!(!outside.eligible);
+        assert_eq!(
+            outside.reason.as_deref(),
+            Some("step missing is not in this flow")
+        );
     }
 
     #[test]

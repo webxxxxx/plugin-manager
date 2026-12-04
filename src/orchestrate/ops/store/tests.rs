@@ -59,6 +59,7 @@ fn record(id: &str, state: RunState, queued_at: &str) -> RunRecord {
         paused_at: None,
         approved_at: None,
         approve_note: None,
+        approvals: Vec::new(),
         steps: vec![StepRecord {
             repeat_: None,
             queue_ms: None,
@@ -85,6 +86,7 @@ fn record(id: &str, state: RunState, queued_at: &str) -> RunRecord {
         error: None,
         notification: None,
         resumed_from: None,
+        resumed_step: None,
         resumed_force: false,
     }
 }
@@ -163,7 +165,7 @@ fn scan_lists_the_newest_queue_first() {
 }
 
 #[test]
-fn startup_repair_fails_queued_and_running_records() {
+fn startup_repair_fails_queued_running_and_paused_records() {
     let dir = TempDir::new();
     let store = store(&dir, 10, 7);
     store

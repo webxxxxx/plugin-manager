@@ -131,11 +131,13 @@ mod tests {
             error: None,
             notification: None,
             resumed_from: None,
+            resumed_step: None,
             resumed_force: false,
             gate_step: None,
             paused_at: None,
             approved_at: None,
             approve_note: None,
+            approvals: Vec::new(),
         }
     }
 
