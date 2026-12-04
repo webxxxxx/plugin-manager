@@ -26,12 +26,14 @@ use crate::platform::log::LogSink;
 use crate::platform::settings::FlowSettings;
 
 use super::calls::{StepCalls, StepDone};
-use super::checkpoint::{Checkpoint, CheckpointMeta, CheckpointStore};
+use super::checkpoint::CheckpointStore;
 use super::log_line;
 use super::notify::Notifier;
 use super::run::{ActiveRun, RunEnd, RunEnv};
 use super::store::{FileStore, Ring, StoreLimits};
 
+mod admit;
+mod checkpoint;
 mod trigger;
 
 use trigger::Schedule;
@@ -239,106 +241,6 @@ impl Engine {
         }
     }
 
-    /// Write one run's resume marker. Best-effort: a failed checkpoint write
-    /// never fails a run.
-    fn save_checkpoint_meta(&mut self, run: &ActiveRun, mode: &str, clock: &Clock) {
-        let meta = CheckpointMeta {
-            schema: 1,
-            run: run.record.id.clone(),
-            flow: run.service.clone(),
-            binding: run.binding.clone(),
-            input: run.input.clone(),
-            mode: mode.to_string(),
-            resumed_from: run.record.resumed_from.clone(),
-            resumed_step: run.resumed_step.clone(),
-            queued_at: run.record.queued_at.clone(),
-            finished_at: None,
-        };
-        if let Err(error) = self.checkpoints.save_meta(&meta) {
-            log_line(
-                &mut self.log,
-                clock.epoch_ms(),
-                &format!(
-                    "run {} checkpoint meta write failed: {error}",
-                    run.record.id
-                ),
-            );
-        }
-    }
-
-    /// flow.delete cascade: drop every checkpoint owned by one flow.
-    pub fn remove_flow_checkpoints(&self, flow: &str) -> usize {
-        usize::from(self.checkpoints.remove_flow(flow).is_ok())
-    }
-
-    #[cfg(test)]
-    pub(crate) fn checkpoints_root(&self) -> &std::path::Path {
-        self.checkpoints.root()
-    }
-
-    /// Read one run's checkpoint; the control surface uses it for resume.
-    pub fn load_checkpoint(&self, flow: &str, run: &str) -> Option<Checkpoint> {
-        self.checkpoints.load(flow, run).ok()
-    }
-
-    /// Continue a finished run from a checkpoint. The caller validates the
-    /// binding, the resume step and the effect gate before this call.
-    pub fn resume(
-        &mut self,
-        service: String,
-        flow: Flow,
-        binding: Value,
-        checkpoint: Checkpoint,
-        from: &str,
-        clock: &Clock,
-    ) -> Result<String, Failure> {
-        if self.queue.len() >= self.settings.queue {
-            return Err(Failure::new(
-                Class::Busy,
-                Retry::After(Duration::from_millis(100)),
-                "the flow run queue is full",
-            ));
-        }
-        let id = self.next_id();
-        let each = checkpoint.meta.mode == "each";
-        let source = checkpoint.meta.run.clone();
-        let mut run = ActiveRun::new(
-            id.clone(),
-            service,
-            flow,
-            binding,
-            checkpoint.meta.input.clone(),
-            Trigger::Manual {
-                source: format!("resume:{source}"),
-            },
-            None,
-            clock.epoch_ms(),
-            self.settings.parallel_steps,
-            each,
-        );
-        run.record.resumed_from = Some(source.clone());
-        run.seed_resume(&checkpoint, from);
-        if each {
-            self.save_checkpoint_meta(&run, "each", clock);
-        }
-        if let Err(error) = self.store.save(&run.record) {
-            log_line(
-                &mut self.log,
-                clock.epoch_ms(),
-                &format!("run {id} record write failed: {error}"),
-            );
-        }
-        log_line(
-            &mut self.log,
-            clock.epoch_ms(),
-            &format!("run {id} resumed from {source} at {from}"),
-        );
-        self.runs.insert(id.clone(), run);
-        self.queue.push_back(id.clone());
-        self.queued.fetch_add(1, Ordering::SeqCst);
-        Ok(id)
-    }
-
     pub fn handle(&self) -> EngineHandle {
         EngineHandle {
             tx: self.inbound_tx.clone(),
@@ -451,47 +353,6 @@ impl Engine {
                 Err(TryRecvError::Disconnected) => break,
             }
         }
-    }
-
-    fn admit_enqueued(&mut self, enqueue: Enqueue, clock: &Clock) {
-        if self.queue.len() >= self.settings.queue {
-            self.queued.fetch_sub(1, Ordering::SeqCst);
-            if let Some(done) = enqueue.done {
-                done(Err(Failure::new(
-                    Class::Busy,
-                    Retry::After(Duration::from_millis(100)),
-                    "the flow run queue is full",
-                )));
-            }
-            return;
-        }
-        let id = self.next_id();
-        let checkpoint = enqueue.flow.checkpoint.unwrap_or(self.settings.checkpoint);
-        let run = ActiveRun::new(
-            id.clone(),
-            enqueue.service,
-            enqueue.flow,
-            enqueue.binding,
-            enqueue.input,
-            enqueue.trigger,
-            enqueue.done,
-            clock.epoch_ms(),
-            self.settings.parallel_steps,
-            checkpoint,
-        );
-        if checkpoint {
-            self.save_checkpoint_meta(&run, "each", clock);
-        }
-        if let Err(error) = self.store.save(&run.record) {
-            log_line(
-                &mut self.log,
-                clock.epoch_ms(),
-                &format!("run {id} record write failed: {error}"),
-            );
-        }
-        log_line(&mut self.log, clock.epoch_ms(), &format!("run {id} queued"));
-        self.runs.insert(id.clone(), run);
-        self.queue.push_back(id);
     }
 
     fn apply_completions(&mut self, now: Now, clock: &Clock) {
@@ -714,57 +575,6 @@ impl Engine {
     /// channel so they can answer Busy synchronously.
     #[allow(dead_code)]
     #[allow(clippy::too_many_arguments)]
-    pub fn submit(
-        &mut self,
-        service: String,
-        flow: Flow,
-        binding: Value,
-        input: Value,
-        trigger: Trigger,
-        reply: Option<ReplySink>,
-        clock: &Clock,
-    ) -> Result<String, Failure> {
-        if self.queue.len() >= self.settings.queue {
-            return Err(Failure::new(
-                Class::Busy,
-                Retry::After(Duration::from_millis(100)),
-                "the flow run queue is full",
-            ));
-        }
-        let id = self.next_id();
-        let checkpoint = flow.checkpoint.unwrap_or(self.settings.checkpoint);
-        let run = ActiveRun::new(
-            id.clone(),
-            service,
-            flow,
-            binding,
-            input,
-            trigger,
-            reply,
-            clock.epoch_ms(),
-            self.settings.parallel_steps,
-            checkpoint,
-        );
-        if checkpoint {
-            self.save_checkpoint_meta(&run, "each", clock);
-        }
-        if let Err(error) = self.store.save(&run.record) {
-            log_line(
-                &mut self.log,
-                clock.epoch_ms(),
-                &format!("run {id} record write failed: {error}"),
-            );
-        }
-        log_line(&mut self.log, clock.epoch_ms(), &format!("run {id} queued"));
-        self.runs.insert(id.clone(), run);
-        self.queue.push_back(id.clone());
-        // Keep the admission counter (used by composite Wire::call) counting this
-        // queued run too; admit/cancel decrement it.
-        self.queued.fetch_add(1, Ordering::SeqCst);
-        Ok(id)
-    }
-
-    /// Cancel one active run. Returns whether it existed.
     pub fn cancel(&mut self, id: &str, clock: &Clock) -> bool {
         let was_queued = self
             .runs

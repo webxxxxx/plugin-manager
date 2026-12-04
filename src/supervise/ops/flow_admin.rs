@@ -616,3 +616,16 @@ fn issues_text(issues: &[Issue]) -> String {
         .collect::<Vec<_>>()
         .join("; ")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stream_inputs_are_detected_at_any_depth() {
+        assert!(holds_stream(&json!({"$stream": "handle"})));
+        assert!(holds_stream(&json!({"a": [{"b": {"$stream": "handle"}}]})));
+        assert!(!holds_stream(&json!({"a": "$stream"})));
+        assert!(!holds_stream(&json!({"a": 1})));
+    }
+}

@@ -27,6 +27,8 @@ mod orchestrated {
     use crate::platform::log::{Level, MAX_TAIL_LINES};
     use crate::wire::control::channel;
 
+    mod checkpoint;
+
     /// The daemon refuses a larger `flow.runs` limit; rejecting it here keeps a
     /// typo a usage error instead of a control round trip.
     const MAX_RUN_FILTER: usize = 1000;
@@ -105,13 +107,15 @@ mod orchestrated {
             Command::Logs { lines, level } => logs(&config, lines, level),
             Command::Upsert { path } => upsert(&config, &path),
             Command::Delete { id, force } => delete(&config, &id, force),
-            Command::Resume { run, from, force } => resume(&config, &run, from.as_deref(), force),
-            Command::Checkpoints { flow } => checkpoints(&config, flow.as_deref()),
+            Command::Resume { run, from, force } => {
+                checkpoint::resume(&config, &run, from.as_deref(), force)
+            }
+            Command::Checkpoints { flow } => checkpoint::checkpoints(&config, flow.as_deref()),
             Command::CheckpointClean {
                 flow,
                 older_than_days,
                 all,
-            } => clean_checkpoints(&config, flow.as_deref(), older_than_days, all),
+            } => checkpoint::clean_checkpoints(&config, flow.as_deref(), older_than_days, all),
         }
     }
 
@@ -127,9 +131,9 @@ mod orchestrated {
             Some("logs") => parse_logs(&args[1..]),
             Some("upsert") => one_file(&args[1..]).map(|path| Command::Upsert { path }),
             Some("delete") => parse_delete(&args[1..]),
-            Some("resume") => parse_resume(&args[1..]),
-            Some("checkpoints") => parse_checkpoints(&args[1..]),
-            Some("checkpoint") => parse_checkpoint(&args[1..]),
+            Some("resume") => checkpoint::parse_resume(&args[1..]),
+            Some("checkpoints") => checkpoint::parse_checkpoints(&args[1..]),
+            Some("checkpoint") => checkpoint::parse_checkpoint(&args[1..]),
             _ => Err(()),
         }
     }
@@ -290,97 +294,6 @@ mod orchestrated {
             id: id.ok_or(())?,
             force,
         })
-    }
-
-    fn parse_resume(args: &[String]) -> Result<Command, ()> {
-        let mut run = None;
-        let mut from = None;
-        let mut force = false;
-        let mut index = 0;
-        while index < args.len() {
-            let arg = &args[index];
-            if arg == "--from" {
-                from = Some(non_empty(next_value(args, &mut index)?)?);
-            } else if let Some(value) = arg.strip_prefix("--from=") {
-                from = Some(non_empty(value)?);
-            } else if arg == "--force" {
-                force = true;
-            } else if arg.starts_with('-') || run.is_some() {
-                return Err(());
-            } else {
-                run = Some(arg.clone());
-            }
-            index += 1;
-        }
-        Ok(Command::Resume {
-            run: run.ok_or(())?,
-            from,
-            force,
-        })
-    }
-
-    fn parse_checkpoints(args: &[String]) -> Result<Command, ()> {
-        let mut flow = None;
-        let mut index = 0;
-        while index < args.len() {
-            let arg = &args[index];
-            if arg == "--flow" {
-                flow = Some(non_empty(next_value(args, &mut index)?)?);
-            } else if let Some(value) = arg.strip_prefix("--flow=") {
-                flow = Some(non_empty(value)?);
-            } else {
-                return Err(());
-            }
-            index += 1;
-        }
-        Ok(Command::Checkpoints { flow })
-    }
-
-    fn parse_checkpoint(args: &[String]) -> Result<Command, ()> {
-        match args.first().map(String::as_str) {
-            Some("clean") => parse_clean(&args[1..]),
-            _ => Err(()),
-        }
-    }
-
-    fn parse_clean(args: &[String]) -> Result<Command, ()> {
-        let mut flow = None;
-        let mut older = None;
-        let mut all = false;
-        let mut index = 0;
-        while index < args.len() {
-            let arg = &args[index];
-            if arg == "--flow" {
-                flow = Some(non_empty(next_value(args, &mut index)?)?);
-            } else if let Some(value) = arg.strip_prefix("--flow=") {
-                flow = Some(non_empty(value)?);
-            } else if arg == "--older-than" {
-                older = Some(days_arg(next_value(args, &mut index)?)?);
-            } else if let Some(value) = arg.strip_prefix("--older-than=") {
-                older = Some(days_arg(value)?);
-            } else if arg == "--all" {
-                all = true;
-            } else {
-                return Err(());
-            }
-            index += 1;
-        }
-        if !all && older.is_none() {
-            return Err(());
-        }
-        Ok(Command::CheckpointClean {
-            flow,
-            older_than_days: older,
-            all,
-        })
-    }
-
-    fn days_arg(value: &str) -> Result<u32, ()> {
-        let days = value.parse::<u32>().map_err(|_| ())?;
-        if !(1..=365).contains(&days) {
-            return Err(());
-        }
-        Ok(days)
     }
 
     fn usage() {
@@ -604,79 +517,6 @@ mod orchestrated {
             Err(code) => return code,
         };
         println!("deleted {}", text(&result, "id"));
-        EXIT_OK
-    }
-
-    fn resume(config: &Config, run: &str, from: Option<&str>, force: bool) -> i32 {
-        let mut params = json!({ "id": run, "force": force });
-        if let Some(from) = from {
-            params["from"] = json!(from);
-        }
-        let result = match request(config, "flow.resume", params) {
-            Ok(result) => result,
-            Err(code) => return code,
-        };
-        println!(
-            "{} {}",
-            text(&result, "run_id"),
-            text(&result, "resumed_from")
-        );
-        EXIT_OK
-    }
-
-    fn checkpoints(config: &Config, flow: Option<&str>) -> i32 {
-        let params = match flow {
-            Some(flow) => json!({ "flow": flow }),
-            None => json!({}),
-        };
-        let result = match request(config, "flow.checkpoints", params) {
-            Ok(result) => result,
-            Err(code) => return code,
-        };
-        let Some(rows) = result.get("checkpoints").and_then(Value::as_array) else {
-            eprintln!("flow: the daemon returned no checkpoint list");
-            return EXIT_SERVICE_ERROR;
-        };
-        if rows.is_empty() {
-            println!("no checkpoints");
-            return EXIT_OK;
-        }
-        println!("RUN\tFLOW\tMODE\tQUEUED\tFINISHED\tRESUME");
-        for row in rows {
-            println!(
-                "{}\t{}\t{}\t{}\t{}\t{}",
-                text(row, "run"),
-                text(row, "flow"),
-                text(row, "mode"),
-                text(row, "queued_at"),
-                text(row, "finished_at"),
-                text(row, "resumed_from")
-            );
-        }
-        EXIT_OK
-    }
-
-    fn clean_checkpoints(
-        config: &Config,
-        flow: Option<&str>,
-        older_than_days: Option<u32>,
-        all: bool,
-    ) -> i32 {
-        let mut params = json!({ "all": all });
-        if let Some(flow) = flow {
-            params["flow"] = json!(flow);
-        }
-        if let Some(days) = older_than_days {
-            params["older_than_days"] = json!(days);
-        }
-        let result = match request(config, "flow.checkpoint.clean", params) {
-            Ok(result) => result,
-            Err(code) => return code,
-        };
-        println!(
-            "removed {}",
-            result.get("removed").and_then(Value::as_u64).unwrap_or(0)
-        );
         EXIT_OK
     }
 
