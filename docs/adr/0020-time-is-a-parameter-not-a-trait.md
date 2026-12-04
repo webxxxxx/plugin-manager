@@ -14,7 +14,7 @@ Accepted。细化 [docs/architecture.md](../architecture.md) §8 的 S8 行；�
 
 ## Decision
 
-- **时刻是一个成对的值**：`Now { mono_ms: u64, epoch_secs: u64 }`，`Copy`。单调与墙钟由同一次读取捕获，此后 `epoch_of` / `mono_of` 是 `Now` 上的纯函数。`SystemTime` 不出现在监督层。
+- **时刻是一个成对的值**：`Now { mono_ms: u64, epoch_secs: u64 }`，`Copy`。单调与墙钟由同一次读取捕获，此后 `epoch_of` / `mono_of` 是 `Now` 上的纯函数。`SystemTime` 不出现在监督层。（#561 起 `Now` 还带 `epoch_frac_ms: u16` 的亚秒余量，换算只在最后取整一次；见下方 Clarification。）
 - **时钟是生产侧唯一的产出点**：`Clock::boot()` 在 `daemon::run` 里构造一次（`origin = Instant::now()`、`epoch_origin = SystemTime::now()`），只有 `now() -> Now` 一个动作。它既不是 `Config` 的字段（`Config` 是 ADR-0019 定死的四字段只读快照），也不是 `Daemon` 的字段。
 - **传参数，不传 trait**。`Clock` 以参数进入 `event_loop(&mut self, clock: &Clock)`；`Daemon` 的所有时间入口收 `now: Now`。不引入 `trait Clock`、不做可推进的假时钟、不测阻塞本身。判据是既有事实：`Machine` / `Slot` 早就这么写，`slot.rs` 的测试已经用合成时间戳驱动。
 - **循环壳拆成两段**：`tick(now)`（drain + pump + 重扫/清理到期 + 关机判定）与 `next_wait(now) -> Duration`（下一个截止时刻减去 now，`POLL_WAIT` 作上界）；`event_loop` 只留「算多久 → 等 → 回到 tick」。两段都能直接调，不睡不推进。
@@ -45,3 +45,10 @@ Accepted。细化 [docs/architecture.md](../architecture.md) §8 的 S8 行；�
 - **`tick` 也多收一个 `&Clock`。** 唯一原因是到期的 rescan 会经 reconcile 走阻塞 start / stop；它不参与「现在几点」的计算。测试传 `Clock::boot()`，驱动定时器的是 `now` 参数。
 - **两个 cadence 键用毫秒**（`rescan_interval_ms` / `boot_scan_wait_ms`），不是决定里写的秒：`SVCD_*` 覆盖本来就是毫秒，测试依赖 50ms 的 rescan；同一旋钮两个单位会更容易错。`0` = 关闭。
 - **env 覆盖的最后位置是 `Config::bootstrap`**（`settings::apply_loop_env_overrides`），`settings::load` 保持纯解析。
+
+## Clarification（#561 / #562 / #563，2026-12-04）
+
+- **`Now` 带上亚秒**：`Now { mono_ms, epoch_secs, epoch_frac_ms }`。只存整秒时，`epoch_of` 只能写成 `epoch_secs - (now.mono_ms - ms) / 1000`，也就是 `floor(a) - floor(b)`；两个整秒的边界相位不同，同一个时间戳会在 `T` 与 `T + 1` 之间交替。事件流因此每秒重发快照（#562 先在总线用稳定指纹绕过），`svc status`、runtime 记录与 `/api/v1/services` 的 `since` 也带着这个抖动（#561 修根）。
+- **换算只在最后取整一次**：`epoch_of` 先在毫秒上相减再除一次；flow 未来的 `next_at`（`epoch_at`）同样按毫秒投影，已经 due 的截止仍回落当前秒。`mono_of` 只做乘法，没有这类抖动。
+- **不采用固定 boot epoch**（`boot_secs + ms / 1000`）：那会让墙钟回拨与 NTP 调整永远不再反映到投影。代价是换算结果仍随墙钟调整移动，但只移动真实的时间量，不再有整数秒的来回跳。
+- **事件总线的稳定指纹（#562）保留**：它忽略的 `services[*].since` / `flows[*].next_at` 本来就不被控制台消费；时钟修好后它仍是一层防线，挡住未来别的时间字段抖动。
