@@ -1,0 +1,112 @@
+{
+  "schema": 1,
+  "id": "sample-nightly-pipeline",
+  "version": "1.0.0",
+  "desc": "timer-driven file sweep with checkpointing: list, loop-read .txt files, publish and verify a report",
+  "flow": {
+    "checkpoint": true,
+    "limits": {"max_runs": 1, "max_parallel_steps": 2},
+    "const": {
+      "dir": ".",
+      "suffix": ".txt",
+      "report_path": "nightly-report.txt",
+      "report_text": "nightly sweep completed",
+      "budget_bytes": 1048576
+    },
+    "triggers": [
+      {"id": "hourly", "kind": "interval", "every_secs": 3600},
+      {"id": "nightly", "kind": "cron", "expr": "0 3 * * *", "tz": "+08:00"}
+    ],
+    "steps": [
+      {
+        "id": "health",
+        "target": "svc.health",
+        "timeout": 10
+      },
+      {
+        "id": "listing",
+        "target": "file.list",
+        "timeout": 20,
+        "input": {"path": {"$from": "/const/dir"}},
+        "output": {
+          "count": {"$len": {"$from": "/reply/entries"}},
+          "entries": {"$from": "/reply/entries"}
+        }
+      },
+      {
+        "id": "files",
+        "target": "file.read",
+        "needs": ["listing"],
+        "timeout": 20,
+        "loop": {
+          "over": {"$from": "/steps/listing/output/entries"},
+          "max": 64,
+          "filter": {
+            "$and": [
+              {"$eq": [{"$from": "/item/kind"}, "file"]},
+              {"$ends_with": [{"$from": "/item/name"}, {"$from": "/const/suffix"}]}
+            ]
+          }
+        },
+        "input": {"path": {"$from": "/item/name"}},
+        "output": {
+          "index": {"$from": "/index"},
+          "name": {"$from": "/item/name"},
+          "bytes": {"$len": {"$from": "/reply/text"}}
+        }
+      },
+      {
+        "id": "publish",
+        "target": "file.write",
+        "needs": ["files", "health"],
+        "join": {"mode": "all_success"},
+        "timeout": 20,
+        "input": {
+          "path": {"$from": "/const/report_path"},
+          "text": {
+            "$if": [
+              {"$gt": [{"$len": {"$from": "/steps/files/output"}}, 0]},
+              {"$from": "/const/report_text"},
+              "nightly sweep found nothing"
+            ]
+          }
+        },
+        "output": {
+          "path": {"$from": "/reply/path"},
+          "bytes": {"$from": "/reply/bytes"},
+          "budget_left": {
+            "$sub": [{"$from": "/const/budget_bytes"}, {"$from": "/reply/bytes"}]
+          },
+          "even_bytes": {"$eq": [{"$mod": [{"$from": "/reply/bytes"}, 2]}, 0]}
+        }
+      },
+      {
+        "id": "verify",
+        "target": "file.read",
+        "needs": ["publish"],
+        "timeout": 20,
+        "input": {"path": {"$from": "/steps/publish/output/path"}},
+        "output": {
+          "path": {"$from": "/reply/path"},
+          "bytes": {"$len": {"$from": "/reply/text"}},
+          "contains_text": {"$in": [{"$from": "/const/report_text"}, {"$from": "/reply/text"}]},
+          "not_empty": {"$not": {"$eq": [{"$len": {"$from": "/reply/text"}}, 0]}},
+          "swept": {"$default": [{"$from": "/steps/listing/output/count"}, 0]},
+          "manifest": {
+            "$map": [
+              {"$default": [{"$from": "/steps/files/output"}, []]},
+              {"$from": "/item/name"}
+            ]
+          }
+        }
+      }
+    ],
+    "capability": {
+      "name": "sweep",
+      "desc": "sweep a file root on a timer, publish and verify a report",
+      "output": "verify",
+      "effect": "write",
+      "idempotent": false
+    }
+  }
+}

@@ -140,6 +140,9 @@ flow targets  url                  # 看能力是否声明 stream 与入参 sche
 还是 `Map`（fold 读到了不许读的根）问题；运行时失败看 `flow show` 的 step `class` 与
 `flows.log`。
 
+可加载的完整定义见 [samples/flows](../samples/flows/README.md)；其中
+`sample-stream-two-ways` 同时用了 `url.sse` 的 fold 与 collect、以及 `url.ws` 的 collect。
+
 ## 常见错误
 
 | 现象 | 位置 | 原因 |

@@ -1,0 +1,186 @@
+{
+  "schema": 1,
+  "id": "sample-fanout-quorum",
+  "version": "1.0.0",
+  "desc": "three parallel url.get calls fanned in under all_success, quorum and any_success, then a best-effort report",
+  "flow": {
+    "limits": {"max_parallel_steps": 3},
+    "const": {
+      "a_url": "https://example.com/",
+      "b_url": "https://example.com/robots.txt",
+      "c_url": "https://example.com/favicon.ico"
+    },
+    "steps": [
+      {
+        "id": "a",
+        "target": "url.get",
+        "timeout": 30,
+        "input": {"url": {"$from": "/const/a_url"}, "timeout_ms": 20000}
+      },
+      {
+        "id": "b",
+        "target": "url.get",
+        "timeout": 30,
+        "input": {"url": {"$from": "/const/b_url"}, "timeout_ms": 20000}
+      },
+      {
+        "id": "c",
+        "target": "url.get",
+        "timeout": 30,
+        "input": {"url": {"$from": "/const/c_url"}, "timeout_ms": 20000}
+      },
+      {
+        "id": "strict",
+        "target": "svc.health",
+        "needs": ["a", "b", "c"],
+        "join": {"mode": "all_success"},
+        "timeout": 10,
+        "input": {},
+        "output": {
+          "statuses": [
+            {"$from": "/steps/a/output/status"},
+            {"$from": "/steps/b/output/status"},
+            {"$from": "/steps/c/output/status"}
+          ],
+          "total_bytes": {
+            "$add": [
+              {
+                "$add": [
+                  {"$len": {"$from": "/steps/a/output/body"}},
+                  {"$len": {"$from": "/steps/b/output/body"}}
+                ]
+              },
+              {"$len": {"$from": "/steps/c/output/body"}}
+            ]
+          },
+          "all_2xx": {
+            "$and": [
+              {
+                "$and": [
+                  {"$ge": [{"$from": "/steps/a/output/status"}, 200]},
+                  {"$lt": [{"$from": "/steps/a/output/status"}, 300]}
+                ]
+              },
+              {
+                "$and": [
+                  {"$ge": [{"$from": "/steps/b/output/status"}, 200]},
+                  {"$lt": [{"$from": "/steps/b/output/status"}, 300]}
+                ]
+              },
+              {
+                "$and": [
+                  {"$ge": [{"$from": "/steps/c/output/status"}, 200]},
+                  {"$lt": [{"$from": "/steps/c/output/status"}, 300]}
+                ]
+              }
+            ]
+          }
+        }
+      },
+      {
+        "id": "quorum",
+        "target": "svc.health",
+        "needs": ["a", "b", "c"],
+        "join": {"mode": "quorum", "count": 2},
+        "timeout": 10,
+        "input": {},
+        "output": {
+          "met": true,
+          "reached": {
+            "$len": {
+              "$filter": [
+                [
+                  {"$default": [{"$from": "/steps/a/output/status"}, 0]},
+                  {"$default": [{"$from": "/steps/b/output/status"}, 0]},
+                  {"$default": [{"$from": "/steps/c/output/status"}, 0]}
+                ],
+                {"$gt": [{"$from": "/item"}, 0]}
+              ]
+            }
+          }
+        }
+      },
+      {
+        "id": "lenient",
+        "target": "svc.health",
+        "needs": ["a", "b", "c"],
+        "join": {"mode": "any_success"},
+        "timeout": 10,
+        "input": {},
+        "output": {
+          "statuses": [
+            {"$default": [{"$from": "/steps/a/output/status"}, 0]},
+            {"$default": [{"$from": "/steps/b/output/status"}, 0]},
+            {"$default": [{"$from": "/steps/c/output/status"}, 0]}
+          ],
+          "reached": {
+            "$len": {
+              "$filter": [
+                [
+                  {"$default": [{"$from": "/steps/a/output/status"}, 0]},
+                  {"$default": [{"$from": "/steps/b/output/status"}, 0]},
+                  {"$default": [{"$from": "/steps/c/output/status"}, 0]}
+                ],
+                {"$gt": [{"$from": "/item"}, 0]}
+              ]
+            }
+          }
+        }
+      },
+      {
+        "id": "report",
+        "target": "svc.health",
+        "needs": ["strict", "quorum", "lenient"],
+        "join": {"mode": "best_effort"},
+        "timeout": 10,
+        "input": {},
+        "output": {
+          "policy": {
+            "$if": [
+              {"$exists": "/steps/strict/output"},
+              "strict",
+              {
+                "$if": [
+                  {"$exists": "/steps/quorum/output"},
+                  "quorum",
+                  {"$if": [{"$exists": "/steps/lenient/output"}, "lenient", "none"]}
+                ]
+              }
+            ]
+          },
+          "strict_ok": {"$exists": "/steps/strict/output"},
+          "quorum_ok": {"$exists": "/steps/quorum/output"},
+          "lenient_ok": {"$exists": "/steps/lenient/output"},
+          "degraded": {"$not": {"$exists": "/steps/strict/output"}},
+          "any_reached": {
+            "$or": [
+              {"$exists": "/steps/a/output"},
+              {"$exists": "/steps/b/output"},
+              {"$exists": "/steps/c/output"}
+            ]
+          },
+          "statuses": {
+            "$default": [
+              {"$from": "/steps/lenient/output/statuses"},
+              [
+                {"$default": [{"$from": "/steps/a/output/status"}, 0]},
+                {"$default": [{"$from": "/steps/b/output/status"}, 0]},
+                {"$default": [{"$from": "/steps/c/output/status"}, 0]}
+              ]
+            ]
+          },
+          "reached": {"$default": [{"$from": "/steps/lenient/output/reached"}, 0]},
+          "total_bytes": {"$default": [{"$from": "/steps/strict/output/total_bytes"}, 0]},
+          "all_2xx": {"$default": [{"$from": "/steps/strict/output/all_2xx"}, false]}
+        }
+      }
+    ],
+    "capability": {
+      "name": "quorum",
+      "desc": "fan out three HTTP GETs and report which fan-in policies admitted",
+      "output": "report",
+      "effect": "read",
+      "idempotent": true
+    }
+  }
+}

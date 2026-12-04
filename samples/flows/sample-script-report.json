@@ -1,0 +1,88 @@
+{
+  "schema": 1,
+  "id": "sample-script-report",
+  "version": "1.0.0",
+  "desc": "builtin script: run one allowlisted program, follow up only on exit 0, summarize both calls",
+  "flow": {
+    "const": {
+      "program": "/bin/sh",
+      "report": "printf 'sample-report\\n'",
+      "followup": "printf 'followup\\n'",
+      "timeout_ms": 15000
+    },
+    "steps": [
+      {
+        "id": "collect",
+        "target": "script.run",
+        "timeout": 30,
+        "input": {
+          "program": {"$from": "/const/program"},
+          "args": ["-c", {"$from": "/const/report"}],
+          "timeout_ms": {"$from": "/const/timeout_ms"}
+        },
+        "output": {
+          "code": {"$from": "/reply/code"},
+          "stdout": {"$from": "/reply/stdout"},
+          "stderr": {"$from": "/reply/stderr"},
+          "ok": {"$eq": [{"$from": "/reply/code"}, 0]}
+        }
+      },
+      {
+        "id": "followup",
+        "target": "script.run",
+        "needs": ["collect"],
+        "when": {"$eq": [{"$from": "/steps/collect/output/ok"}, true]},
+        "timeout": 30,
+        "input": {
+          "program": {"$from": "/const/program"},
+          "args": ["-c", {"$from": "/const/followup"}],
+          "timeout_ms": {"$from": "/const/timeout_ms"}
+        },
+        "output": {
+          "code": {"$from": "/reply/code"},
+          "ran": true
+        }
+      },
+      {
+        "id": "summary",
+        "target": "svc.health",
+        "needs": ["collect", "followup"],
+        "join": {"mode": "best_effort"},
+        "timeout": 10,
+        "input": {},
+        "output": {
+          "report": {"$default": [{"$from": "/steps/collect/output/stdout"}, ""]},
+          "collected": {"$default": [{"$from": "/steps/collect/output/ok"}, false]},
+          "followed_up": {"$exists": "/steps/followup/output"},
+          "exit_code": {"$default": [{"$from": "/steps/collect/output/code"}, -1]},
+          "known_exit_code": {
+            "$in": [
+              {"$default": [{"$from": "/steps/collect/output/code"}, -1]},
+              [0, 1, 2]
+            ]
+          },
+          "starts_with_sample": {
+            "$starts_with": [
+              {"$default": [{"$from": "/steps/collect/output/stdout"}, ""]},
+              "sample"
+            ]
+          },
+          "silent": {
+            "$eq": [
+              {"$default": [{"$from": "/steps/collect/output/stderr"}, ""]},
+              ""
+            ]
+          }
+        }
+      }
+    ],
+    "capability": {
+      "name": "report",
+      "desc": "run one allowlisted program and summarize its exit",
+      "output": "summary",
+      "effect": "write",
+      "idempotent": false,
+      "inputSchema": {"type": "object", "properties": {}}
+    }
+  }
+}

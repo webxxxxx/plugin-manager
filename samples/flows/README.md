@@ -1,0 +1,115 @@
+# Flow 样例
+
+这里是一组可直接 `flow validate` / `flow upsert` 的流定义（`services.d/<id>.json` 的
+`flow` 文件）。文件名就是流 id；四个内置服务各有一条样例，其后是若干组合样例：
+
+| 文件 | 流 id | 覆盖点 |
+| --- | --- | --- |
+| `sample-svc-probe.json` | `sample-svc-probe` | `svc.version` / `svc.health` 并行、`join`、`when`、`$default` / `$exists` / `$len` |
+| `sample-url-fetch.json` | `sample-url-fetch` | `url.head` → 条件 `url.get`、`/input` 带缺省值、入口能力、失败后仍能收口的 `best_effort` |
+| `sample-script-report.json` | `sample-script-report` | `script.run` 链式调用、按退出码 `when` 门控、`$in` / `$starts_with` |
+| `sample-file-roundtrip.json` | `sample-file-roundtrip` | `file.write` → `file.read` → `file.list`、`$map`、`$contains` |
+| `sample-fanout-quorum.json` | `sample-fanout-quorum` | 三路并行、`all_success` / `quorum` / `any_success` 三种汇合并存、`best_effort` 报告、`$filter` / `$add` / `$if` |
+| `sample-loop-files.json` | `sample-loop-files` | `loop` + `filter`、`/item` 与 `/index`、逐项输出映射、`$mul` / `$mod` |
+| `sample-stream-two-ways.json` | `sample-stream-two-ways` | `url.sse` 的 `fold` 与 `collect`、`url.ws` 的 `collect`、`/acc` 的 `$default` 初值 |
+| `sample-nightly-pipeline.json` | `sample-nightly-pipeline` | `triggers`（interval + cron）、`checkpoint`、`limits`、循环读文件后写报告并校验 |
+| `sample-operators.json` | `sample-operators` | 一个输出映射里跑一遍 v1 的全部表达式算子 |
+
+`flow validate` 只做**静态**校验（schema、图、映射、目标能力是否存在），不检查目标
+运行时是否可用；目标服务的运行期限制（默认根、文件是否存在、网络）要真正跑一次才知道。
+
+## 前置配置
+
+四个内置服务由 daemon 提供：`svc` 始终可用，`url` 不限制主机，`file` / `script` 默认按
+调用方数据目录与 `<data>/temp` 授权，配置项只做追加（改完重启 daemon）：
+
+| 目标 | 需要的配置 | 说明 |
+| --- | --- | --- |
+| `svc.version` / `svc.health` | 无 | 始终可用 |
+| `url.*` | 无 | 不限制主机；https-only（测试里的 loopback http 例外） |
+| `script.run` | 默认：调用方数据目录 + `<data>/temp`；`script_allow` 追加 | 程序必须在允许根之下（或等于某个配置项）；目录条目允许其下所有程序 |
+| `file.*` | 默认：调用方数据目录 + `<data>/temp`；`file_roots` 追加 | 流用 `<data>/flows/<flowId>/data`，外部调用用 `<data>/temp` 加配置项 |
+
+`sample-url-fetch` 的 `https://example.com/`、`sample-fanout-quorum` 的三个 example.com
+路径、`sample-stream-two-ways` 的 SSE/WS 地址都是**占位地址**：换成你自己的地址即可，
+url 能力不再有主机白名单。装好后可以用 `flow targets` 核对目标能力是否存在、入参
+schema 是什么。
+
+`sample-script-report` 用 `/bin/sh -c` 演示；默认允许根是调用方数据目录与 `<data>/temp`，
+`/bin` 不在其中，需要在 `script_allow` 里追加 `/bin` 或具体程序。生产环境应指向
+一个专用程序或脚本目录，而不是通用 shell。Windows 上没有 `/bin/sh`，请把
+`program` / `args` 换成允许根里的可执行文件。
+
+`sample-file-roundtrip` 会在文件根下创建 `sample-roundtrip.txt`；
+`sample-nightly-pipeline` 会创建 `nightly-report.txt`。两者都会改动文件根，别指向正在
+使用的重要目录。
+
+## 校验、装入与运行
+
+`flow` 和 `svc` / `plugin` / `mcp` 一样是入口名（安装时创建的链接），所以命令直接写
+`flow ...`。先让 daemon 起来，然后：
+
+```sh
+# 静态校验，不落盘
+flow validate samples/flows/sample-fanout-quorum.json
+
+# 校验通过后写入 <services.d>/<id>.json 并热重载
+flow upsert samples/flows/sample-svc-probe.json
+
+# 有入口的流可以直接调用；输入会成为映射里的 /input
+flow trigger sample-url-fetch --input '{"url":"https://example.com/"}'
+
+# 看这次运行落到哪一步、每步输出和事件计数
+flow runs --flow sample-url-fetch
+flow show <run-id>
+
+# 卸掉
+flow delete sample-svc-probe
+```
+
+`flow upsert` 失败会回滚到原文件并重新加载，不会留下一条装不上的定义。
+
+## 阅读顺序
+
+1. `sample-svc-probe`：最小闭环——两个无依赖步骤并行，第三个步骤等两者都成功。
+2. `sample-operators`：值文法速查。先看它，再看别的样例里的表达式。
+3. `sample-url-fetch` / `sample-script-report` / `sample-file-roundtrip`：每个内置服务
+   的惯用写法，包括条件门控和失败收口。
+4. `sample-fanout-quorum`：并行扇出 + 三种汇合策略同时挂在同一组分支上。
+5. `sample-loop-files` / `sample-stream-two-ways`：逐项执行与流式折叠。
+6. `sample-nightly-pipeline`：把触发器、checkpoint、循环和读写串成一条定时流水线。
+
+## 语义要点
+
+这些样例刻意展示了几个容易误解的规则：
+
+- **`needs` 才是并发边界**：没有 `needs` 的步骤互不等待，会同时调度；上限是
+  `flow_parallel_steps` 或定义里的 `limits.max_parallel_steps`。
+- **汇合只数 `succeeded`**：`quorum` / `any_success` 不把 skipped 或 failed 当成功；
+  `best_effort` 等所有前驱落定后无条件放行。放行条件不满足时，该步是 **skipped** 而不是失败。
+- **入口决定 run 的终态**：声明了 `capability.output` 的流，run 状态取那个步骤的状态，
+  其余步骤的 failed/skipped 只把记录标成 `partial`；没有入口的流，任何一步失败都会让
+  run 失败。这也是 `sample-url-fetch` 和 `sample-fanout-quorum` 用 `svc.health` 做收口
+  步骤的原因：调用便宜、不依赖外部服务，输出映射可以把前面各分支拼成最终结果。
+- **`/steps/<id>` 只能读祖先**：能读的是 `needs` 的传递闭包，不是"已经跑过的任意步骤"。
+  想读一个分支的输出，就必须把那个分支写进 `needs`（或它的下游链）。
+- **skipped 的步骤没有输出**：读它会产生 missing path。要么用 `$default` 给兜底，要么
+  用 `$exists` 先探测；只在某个分支成功时才读它，就把该分支放进 `join` 条件里。
+- **loop 是串行 for-each**：逐项输出组成数组，首项失败即整步失败（fail-fast）；
+  `loop.over` 的项数在调用前按 `loop.max` 检查，`filter` 不占名额但同样要过 `max`。
+- **`stream` 与 `loop` 互斥**：逐项输出和"整步一个数组"没有定义，加载期直接拒绝。
+  `collect` 收事件数组（受 `max_events` / `max_bytes` 限制），`fold` 用 `/acc` + `/chunk`
+  归约；`/acc` 在首个事件前缺席，所以用 `$default` 给初值。
+- **通知只能指向插件**：`on_complete` / `on_error` 的 target 必须是已安装插件的能力，
+  内置服务和其它流都不行。样例因此没有带通知钩子；需要时把 target 换成你装好的插件。
+- **`retry` 是保留字段**：v1 的步骤不接受 `retry`，重试由目标契约决定。
+
+## 测试
+
+`cargo test` 里有一条 `every_sample_flow_loads_and_resolves`（默认 `flow` 特性下运行）：
+它把本目录的每个 JSON 按文件读入、走生产加载路径解析进同一个注册表，再跑第二段解析，
+断言没有 issue。改样例、加样例后跑一次即可，不需要先起 daemon：
+
+```sh
+cargo test --bin svcd every_sample_flow_loads_and_resolves
+```

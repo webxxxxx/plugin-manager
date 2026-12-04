@@ -1,0 +1,67 @@
+{
+  "schema": 1,
+  "id": "sample-file-roundtrip",
+  "version": "1.0.0",
+  "desc": "builtin file: write a file, read it back, list the root and compose the round trip",
+  "flow": {
+    "const": {
+      "path": "sample-roundtrip.txt",
+      "text": "hello from the builtin file capability"
+    },
+    "steps": [
+      {
+        "id": "write",
+        "target": "file.write",
+        "timeout": 20,
+        "input": {
+          "path": {"$from": "/const/path"},
+          "text": {"$from": "/const/text"}
+        },
+        "output": {
+          "path": {"$from": "/reply/path"},
+          "bytes": {"$from": "/reply/bytes"}
+        }
+      },
+      {
+        "id": "read",
+        "target": "file.read",
+        "needs": ["write"],
+        "timeout": 20,
+        "input": {"path": {"$from": "/steps/write/output/path"}},
+        "output": {
+          "text": {"$from": "/reply/text"},
+          "bytes": {"$len": {"$from": "/reply/text"}},
+          "matches": {"$eq": [{"$from": "/reply/text"}, {"$from": "/const/text"}]}
+        }
+      },
+      {
+        "id": "list",
+        "target": "file.list",
+        "needs": ["read"],
+        "timeout": 20,
+        "input": {"path": "."},
+        "output": {
+          "root": {"$from": "/reply/path"},
+          "count": {"$len": {"$from": "/reply/entries"}},
+          "names": {"$map": [{"$from": "/reply/entries"}, {"$from": "/item/name"}]},
+          "text": {"$from": "/steps/read/output/text"},
+          "roundtrip": {"$from": "/steps/read/output/matches"},
+          "listed": {
+            "$contains": [
+              {"$map": [{"$from": "/reply/entries"}, {"$from": "/item/name"}]},
+              {"$from": "/const/path"}
+            ]
+          },
+          "text_length": {"$len": {"$from": "/steps/read/output/text"}}
+        }
+      }
+    ],
+    "capability": {
+      "name": "roundtrip",
+      "desc": "write, read back and list one file under a configured root",
+      "output": "list",
+      "effect": "write",
+      "idempotent": false
+    }
+  }
+}

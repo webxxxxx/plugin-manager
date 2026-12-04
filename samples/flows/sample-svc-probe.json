@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "id": "sample-svc-probe",
+  "version": "1.0.0",
+  "desc": "builtin svc: version and health in parallel, one barrier that composes both replies",
+  "flow": {
+    "const": {
+      "label": "svc-probe",
+      "expected_state": "ready"
+    },
+    "steps": [
+      {
+        "id": "version",
+        "target": "svc.version",
+        "timeout": 10
+      },
+      {
+        "id": "health",
+        "target": "svc.health",
+        "timeout": 10
+      },
+      {
+        "id": "report",
+        "target": "svc.health",
+        "needs": ["version", "health"],
+        "join": {"mode": "all_success"},
+        "when": {
+          "$eq": [
+            {"$from": "/steps/health/output/state"},
+            {"$from": "/const/expected_state"}
+          ]
+        },
+        "timeout": 10,
+        "input": {},
+        "output": {
+          "label": {"$from": "/const/label"},
+          "version": {"$from": "/steps/version/output/version"},
+          "health": {"$from": "/steps/health/output/state"},
+          "healthy": {
+            "$eq": [
+              {"$from": "/steps/health/output/state"},
+              {"$from": "/const/expected_state"}
+            ]
+          },
+          "version_length": {"$len": {"$from": "/steps/version/output/version"}},
+          "version_or_unknown": {
+            "$default": [
+              {"$from": "/steps/version/output/version"},
+              "unknown"
+            ]
+          },
+          "saw_both": {
+            "$and": [
+              {"$exists": "/steps/version/output"},
+              {"$exists": "/steps/health/output"}
+            ]
+          }
+        }
+      }
+    ],
+    "capability": {
+      "name": "probe",
+      "desc": "report the daemon version and health",
+      "output": "report",
+      "effect": "read",
+      "idempotent": true,
+      "inputSchema": {"type": "object", "properties": {}}
+    }
+  }
+}

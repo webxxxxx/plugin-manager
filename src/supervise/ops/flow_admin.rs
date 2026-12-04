@@ -733,4 +733,75 @@ mod tests {
         assert!(!holds_stream(&json!({"a": "$stream"})));
         assert!(!holds_stream(&json!({"a": 1})));
     }
+
+    /// The samples under `samples/flows` are documentation that must stay
+    /// loadable. This drives the production path (definition parse, one shared
+    /// registry, then the resolver) instead of a second JSON schema.
+    #[test]
+    fn every_sample_flow_loads_and_resolves() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("samples")
+            .join("flows");
+        let mut paths: Vec<std::path::PathBuf> = std::fs::read_dir(&dir)
+            .unwrap_or_else(|error| panic!("cannot read {}: {error}", dir.display()))
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("json"))
+            .collect();
+        paths.sort();
+        assert!(
+            paths.len() >= 9,
+            "{}: expected the builtin and complex samples, found {}",
+            dir.display(),
+            paths.len()
+        );
+
+        let limits = crate::platform::limits::test_default();
+        let mut registry = crate::kernel::registry::Registry::with_builtin(&limits);
+        let mut ids = Vec::new();
+        for path in &paths {
+            let bytes = std::fs::read(path)
+                .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+            let value: Value = serde_json::from_slice(&bytes)
+                .unwrap_or_else(|error| panic!("{}: invalid JSON: {error}", path.display()));
+            let stem = path
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .unwrap_or_default();
+            let service = definition::parse_definition(&value, stem, &limits)
+                .unwrap_or_else(|error| panic!("{}: {}", path.display(), error.reason));
+            assert_eq!(
+                service.id,
+                stem,
+                "{}: the file stem must be the flow id",
+                path.display()
+            );
+            registry
+                .insert(service.clone())
+                .unwrap_or_else(|reason| panic!("{}: {reason}", path.display()));
+            ids.push(service.id);
+        }
+
+        let issues = crate::orchestrate::resolve(&mut registry, &limits);
+        let rejected: Vec<String> = issues
+            .iter()
+            .map(|issue| format!("{}: {}", issue.id, issue.error))
+            .collect();
+        assert!(rejected.is_empty(), "rejected sample flow(s): {rejected:?}");
+        // One sample must exist per builtin service; the rest are combinations.
+        for id in [
+            "sample-svc-probe",
+            "sample-url-fetch",
+            "sample-script-report",
+            "sample-file-roundtrip",
+        ] {
+            assert!(
+                ids.iter().any(|present| present == id),
+                "missing the builtin sample {id}"
+            );
+        }
+        for id in ids {
+            assert!(registry.get(&id).is_some(), "the resolver removed {id}");
+        }
+    }
 }

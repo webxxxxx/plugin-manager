@@ -1,0 +1,83 @@
+{
+  "schema": 1,
+  "id": "sample-operators",
+  "version": "1.0.0",
+  "desc": "reference: every v1 expression operator in one output mapping",
+  "flow": {
+    "const": {
+      "n": 7,
+      "text": "sample",
+      "numbers": [3, 1, 2],
+      "words": ["alpha", "beta"],
+      "needle": "alpha"
+    },
+    "steps": [
+      {
+        "id": "matrix",
+        "target": "svc.health",
+        "timeout": 10,
+        "input": {},
+        "output": {
+          "from": {"$from": "/reply/state"},
+          "exists": {"$exists": "/input/missing"},
+          "eq": {"$eq": [{"$from": "/reply/state"}, "ready"]},
+          "ne": {"$ne": [{"$from": "/reply/state"}, "down"]},
+          "lt": {"$lt": [{"$from": "/const/n"}, 10]},
+          "le": {"$le": [{"$from": "/const/n"}, 7]},
+          "gt": {"$gt": [{"$from": "/const/n"}, 6]},
+          "ge": {"$ge": [{"$from": "/const/n"}, 7]},
+          "in_array": {"$in": ["beta", {"$from": "/const/words"}]},
+          "in_string": {"$in": ["amp", {"$from": "/const/text"}]},
+          "contains_array": {
+            "$contains": [{"$from": "/const/words"}, {"$from": "/const/needle"}]
+          },
+          "contains_string": {"$contains": [{"$from": "/const/text"}, "amp"]},
+          "starts_with": {"$starts_with": [{"$from": "/const/text"}, "sam"]},
+          "ends_with": {"$ends_with": [{"$from": "/const/text"}, "ple"]},
+          "len_string": {"$len": {"$from": "/const/text"}},
+          "len_array": {"$len": {"$from": "/const/numbers"}},
+          "and": {
+            "$and": [
+              {"$gt": [{"$from": "/const/n"}, 0]},
+              {"$lt": [{"$from": "/const/n"}, 100]}
+            ]
+          },
+          "or": {
+            "$or": [
+              {"$eq": [{"$from": "/const/n"}, 0]},
+              {"$eq": [{"$from": "/const/n"}, 7]}
+            ]
+          },
+          "not": {"$not": {"$eq": [{"$from": "/const/n"}, 0]}},
+          "add": {"$add": [{"$from": "/const/n"}, 1]},
+          "sub": {"$sub": [{"$from": "/const/n"}, 1]},
+          "mul": {"$mul": [{"$from": "/const/n"}, 2]},
+          "div": {"$div": [{"$from": "/const/n"}, 2]},
+          "mod": {"$mod": [{"$from": "/const/n"}, 4]},
+          "if": {
+            "$if": [
+              {"$eq": [{"$from": "/reply/state"}, "ready"]},
+              "up",
+              "down"
+            ]
+          },
+          "default": {"$default": [{"$from": "/input/missing"}, "fallback"]},
+          "map": {
+            "$map": [{"$from": "/const/numbers"}, {"$mul": [{"$from": "/item"}, 10]}]
+          },
+          "map_index": {"$map": [{"$from": "/const/words"}, {"$from": "/index"}]},
+          "filter": {
+            "$filter": [{"$from": "/const/numbers"}, {"$gt": [{"$from": "/item"}, 1]}]
+          }
+        }
+      }
+    ],
+    "capability": {
+      "name": "operators",
+      "desc": "evaluate every expression operator once",
+      "output": "matrix",
+      "effect": "read",
+      "idempotent": true
+    }
+  }
+}

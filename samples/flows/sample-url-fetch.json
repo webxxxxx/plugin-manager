@@ -1,0 +1,78 @@
+{
+  "schema": 1,
+  "id": "sample-url-fetch",
+  "version": "1.0.0",
+  "desc": "builtin url: HEAD, a GET gated on the HEAD status, and a best-effort summary that survives a failed request",
+  "flow": {
+    "const": {
+      "default_url": "https://example.com/",
+      "timeout_ms": 20000
+    },
+    "steps": [
+      {
+        "id": "head",
+        "target": "url.head",
+        "timeout": 30,
+        "input": {
+          "url": {"$default": [{"$from": "/input/url"}, {"$from": "/const/default_url"}]},
+          "timeout_ms": {"$from": "/const/timeout_ms"}
+        }
+      },
+      {
+        "id": "fetch",
+        "target": "url.get",
+        "needs": ["head"],
+        "join": {"mode": "all_success"},
+        "when": {"$lt": [{"$from": "/steps/head/output/status"}, 400]},
+        "timeout": 30,
+        "input": {
+          "url": {"$default": [{"$from": "/input/url"}, {"$from": "/const/default_url"}]},
+          "timeout_ms": {"$from": "/const/timeout_ms"}
+        },
+        "output": {
+          "status": {"$from": "/reply/status"},
+          "body_length": {"$len": {"$from": "/reply/body"}},
+          "ok": {
+            "$and": [
+              {"$ge": [{"$from": "/reply/status"}, 200]},
+              {"$le": [{"$from": "/reply/status"}, 299]}
+            ]
+          }
+        }
+      },
+      {
+        "id": "summary",
+        "target": "svc.health",
+        "needs": ["head", "fetch"],
+        "join": {"mode": "best_effort"},
+        "timeout": 10,
+        "input": {},
+        "output": {
+          "url": {"$default": [{"$from": "/input/url"}, {"$from": "/const/default_url"}]},
+          "head_status": {"$default": [{"$from": "/steps/head/output/status"}, 0]},
+          "fetched": {"$exists": "/steps/fetch/output"},
+          "status": {
+            "$default": [
+              {"$from": "/steps/fetch/output/status"},
+              {"$default": [{"$from": "/steps/head/output/status"}, 0]}
+            ]
+          },
+          "body_length": {"$default": [{"$from": "/steps/fetch/output/body_length"}, 0]},
+          "ok": {"$default": [{"$from": "/steps/fetch/output/ok"}, false]},
+          "request_method": "GET"
+        }
+      }
+    ],
+    "capability": {
+      "name": "fetch",
+      "desc": "HEAD then GET a URL and summarize the result",
+      "output": "summary",
+      "effect": "read",
+      "idempotent": true,
+      "inputSchema": {
+        "type": "object",
+        "properties": {"url": {"type": "string"}}
+      }
+    }
+  }
+}
