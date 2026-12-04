@@ -52,6 +52,7 @@ impl Service {
         let caps = vec![
             KernelCapability {
                 name: CapabilityName::new("get"),
+                stream: false,
                 desc: "HTTPS GET".into(),
                 input_schema: Some(json!({
                     "type": "object",
@@ -64,6 +65,7 @@ impl Service {
             },
             KernelCapability {
                 name: CapabilityName::new("head"),
+                stream: false,
                 desc: "HTTPS HEAD".into(),
                 input_schema: Some(json!({
                     "type": "object",
@@ -76,6 +78,7 @@ impl Service {
             },
             KernelCapability {
                 name: CapabilityName::new("post"),
+                stream: false,
                 desc: "HTTPS POST".into(),
                 input_schema: Some(json!({
                     "type": "object",
@@ -93,6 +96,7 @@ impl Service {
             },
             KernelCapability {
                 name: CapabilityName::new("put"),
+                stream: false,
                 desc: "HTTPS PUT".into(),
                 input_schema: Some(json!({
                     "type": "object",
