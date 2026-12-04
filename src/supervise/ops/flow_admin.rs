@@ -558,6 +558,7 @@ pub(crate) fn retry_projection(host: &Supervisor, engine: &Engine, run: &str) ->
         &checkpoint,
         record.state,
         checkpoint.meta.binding == binding,
+        None,
         |id| {
             let definition = flow
                 .steps

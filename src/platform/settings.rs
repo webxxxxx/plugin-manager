@@ -83,9 +83,9 @@ pub struct Settings {
     pub flow_retry_attempts: Option<u32>,
     /// Hard cap on a step's retry backoff, 0..=30000 ms, default 5000 (#584).
     pub flow_retry_backoff_max_ms: Option<u32>,
-    /// Per-target in-flight limits, `<service>:<count>` list (#585); empty = no limit.
+    /// 每 target 的在途上限列表 `<service>:<count>`（#585）；未设置 = 不限。
     pub flow_target_concurrency: Option<BTreeMap<String, u32>>,
-    /// How long a gated run may wait for `flow.approve`, 0..=86400; 0 = no limit (#591).
+    /// 闸门最多等多久 `flow.approve`，0..=86400；0 = 不限（#591）。
     pub flow_pause_timeout_secs: Option<u32>,
     pub file_roots: Option<Vec<PathBuf>>,
     pub script_allow: Option<Vec<PathBuf>>,

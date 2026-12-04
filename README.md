@@ -20,7 +20,7 @@
 | 能力 | 做什么 | 入口 |
 | --- | --- | --- |
 | 监督 | 启停、崩溃重启与退避、开机自启、daemon 重启后接管、依赖先启动 | `svc start/stop/enable/disable/status` |
-| 编排 | 同一份 `services.d/<id>.json` 里用 `flow` 代替 `exec`：步骤图、`needs` 依赖、输入输出映射与 0/1 能力入口；加载期两阶段校验，执行器在 daemon 事件循环里调度（串行/并行、join、when、loop、契约重试、run 记录）；触发器/通知/控制台在 #499–#501 | `services.d/*.json`、`flow.list`/`flow.get`/`flow.runs`/`flow.run`/`flow.cancel`/`flow.trigger`/`flow.resume`/`flow.checkpoints`、`svcd.flow_*` |
+| 编排 | 同一份 `services.d/<id>.json` 里用 `flow` 代替 `exec`：步骤图、`needs` 依赖、输入输出映射与 0/1 能力入口；加载期两阶段校验，执行器在 daemon 事件循环里调度（串行/并行、join、when、loop、契约重试、run 记录）；触发器/通知/控制台在 #499–#501 | `services.d/*.json`、`flow.list`/`flow.get`/`flow.runs`/`flow.run`/`flow.cancel`/`flow.trigger`/`flow.approve`/`flow.resume`/`flow.checkpoints`、`svcd.flow_*` |
 | 包管理 | 签名 `.spk` 的安装、校验、导出、卸载；信任根管理；包内配置与 hooks | `plugin install/verify/export/uninstall`、`svc trust` |
 | 控制面 | JSON HTTP API、内嵌网页控制台、MCP（Streamable HTTP + stdio）、命令行 | `http://127.0.0.1:8787`、`/mcp`、`mcp` |
 | 插件 UI | `/plugin-ui/{id}/{token}/` 托管插件的静态页面，并把 SSE / WebSocket 桥到插件进程 | 控制台「打开」按钮 |
@@ -270,6 +270,7 @@ headers:
 | `svcd.flow_logs_clear` | `flow.logs.clear` | Admin | —（清空 `flows.log` 与轮转；走引擎自己的写侧，新文件里留一行 `logs cleared: flows (N files)` 审计行） |
 | `svcd.flow_upsert` | `flow.upsert` | Admin | `definition`（校验后写 `services.d/<id>.json` 并 reload；加载器仍拒绝时回滚旧文件） |
 | `svcd.flow_delete` | `flow.delete` | Admin | `id`、`force?`（有 queued/running run 时缺省是 conflict；`force` 先停流再删） |
+| `svcd.flow_approve` | `flow.approve` | User | `id` / `run`、`note?`（批准暂停中的 run） |
 | `svcd.flow_resume` | `flow.resume` | User | `id` / `run`、`from?`、`force?`（从 checkpoint 新 run；非幂等 write 需 force） |
 | `svcd.flow_checkpoints` | `flow.checkpoints` | User | `flow?`（列出盘上的 checkpoint） |
 | `svcd.flow_checkpoint_clean` | `flow.checkpoint.clean` | Admin | `flow?`、`older_than_days?` / `older_than?`、`all?`（至少一个过滤） |

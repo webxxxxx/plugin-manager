@@ -190,12 +190,7 @@ impl ActiveRun {
         let Some(state) = self.steps.get(id).and_then(|step| step.loop_state.as_ref()) else {
             return;
         };
-        if !state.inflight.is_empty()
-            || state
-                .status
-                .iter()
-                .any(|status| *status == LoopItemStatus::Pending)
-        {
+        if !state.inflight.is_empty() || state.status.contains(&LoopItemStatus::Pending) {
             return;
         }
         let outputs: Vec<Value> = state

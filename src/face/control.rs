@@ -155,7 +155,7 @@ pub enum Command {
         id: String,
         force: bool,
     },
-    /// Approve a paused run's human gate (#591).
+    /// 批准一条暂停 run 的人工闸门（#591）。
     #[cfg(feature = "flow")]
     FlowApprove {
         run: String,
@@ -898,6 +898,18 @@ mod tests {
         };
         assert_eq!(flow, "digest");
 
+        let Command::FlowApprove { run, note } =
+            command("flow.approve", json!({"id": "r-1", "note": "ok"}))
+        else {
+            panic!("flow.approve did not parse");
+        };
+        assert_eq!(run, "r-1");
+        assert_eq!(note.as_deref(), Some("ok"));
+        let Command::FlowApprove { note, .. } = command("flow.approve", json!({"run": "r-1"}))
+        else {
+            panic!("flow.approve accepts run");
+        };
+        assert!(note.is_none());
         let Command::FlowResume { run, from, force } = command(
             "flow.resume",
             json!({"id": "r-1", "from": "second", "force": true}),

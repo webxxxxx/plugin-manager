@@ -408,7 +408,7 @@ fn parse_repeat(value: &Value, id: &str) -> Result<RawRepeat, Error> {
             format!("step \"{id}\": repeat.max is required and must be an integer"),
         )
     })?;
-    if max < 1 || max > 1000 {
+    if !(1..=1000).contains(&max) {
         return Err(Error::new(
             Code::Loop,
             format!("step \"{id}\": repeat.max must be between 1 and 1000, got {max}"),

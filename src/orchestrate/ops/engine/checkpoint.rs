@@ -101,6 +101,7 @@ impl Engine {
             each,
         );
         run.record.resumed_from = Some(source.clone());
+        run.record.resumed_step = Some(from.to_string());
         run.record.resumed_force = force;
         run.seed_resume(&checkpoint, from);
         if each {

@@ -60,9 +60,14 @@ fn target_concurrency_parses_a_service_list() {
     assert_eq!(flow.target_concurrency.get("svc"), Some(&4));
     assert_eq!(flow.target_concurrency.get("other"), Some(&8));
 
-    // 未设置 = 不限；显式空值是配置错误（与其余键同口径）。
+    // 未设置 = 不限；显式空值或只有分隔符都是配置错误。
     assert!(Settings::default().flow().target_concurrency.is_empty());
-    assert!(parse("flow_target_concurrency =\n", Path::new(".")).is_err());
+    for line in [
+        "flow_target_concurrency =\n",
+        "flow_target_concurrency = ,\n",
+    ] {
+        assert!(parse(line, Path::new(".")).is_err(), "{line:?}");
+    }
 
     // Unknown services are allowed: a config can land before the install.
     let settings = parse(
