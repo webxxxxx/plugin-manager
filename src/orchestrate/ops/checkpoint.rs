@@ -45,6 +45,8 @@ pub struct CheckpointMeta {
     pub resumed_from: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resumed_step: Option<String>,
+    #[serde(default)]
+    pub resumed_force: bool,
     pub queued_at: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finished_at: Option<String>,
@@ -107,11 +109,33 @@ impl CheckpointStore {
     }
 
     pub fn save_meta(&self, meta: &CheckpointMeta) -> io::Result<()> {
-        write_atomic(&self.meta_path(&meta.flow, &meta.run)?, meta)
+        write_atomic(&self.meta_path(&meta.flow, &meta.run)?, meta)?;
+        self.tighten_directories(&meta.flow, &meta.run);
+        Ok(())
+    }
+
+    /// Unix: the store root, the flow dir and the run dir are owner-only too;
+    /// create_dir_all only applies the umask to the two upper levels.
+    fn tighten_directories(&self, flow: &str, run: &str) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for dir in [
+                self.root.clone(),
+                self.root.join(flow),
+                self.root.join(flow).join(run),
+            ] {
+                let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700));
+            }
+        }
+        #[cfg(not(unix))]
+        let _ = (flow, run);
     }
 
     pub fn save_step(&self, flow: &str, run: &str, step: &StepCheckpoint) -> io::Result<()> {
-        write_atomic(&self.step_path(flow, run, &step.id)?, step)
+        write_atomic(&self.step_path(flow, run, &step.id)?, step)?;
+        self.tighten_directories(flow, run);
+        Ok(())
     }
 
     /// Mark a run finished so the retention pass can age it out; best-effort.
@@ -172,7 +196,7 @@ impl CheckpointStore {
 
     /// Keep the newest `runs_max` finished checkpoints and drop finished ones
     /// older than `keep_days`. A run without `finished_at` (crash before the
-    /// terminal write) falls back to its directory mtime.
+    /// terminal write) is never aged by mtime; startup mark_interrupted gives it a terminal stamp.
     pub fn gc(&self, now_ms: u64) -> usize {
         let cutoff = iso8601(now_ms.saturating_sub(u64::from(self.limits.keep_days) * DAY_MS));
         let mut finished: Vec<(String, String, String)> = Vec::new();
@@ -382,6 +406,7 @@ mod tests {
             mode: "each".into(),
             resumed_from: None,
             resumed_step: None,
+            resumed_force: false,
             queued_at: queued_at.into(),
             finished_at: finished_at.map(str::to_string),
         }
@@ -544,12 +569,14 @@ mod tests {
         store
             .save_meta(&meta("r-1", "2026-12-04T00:00:00.000Z", None))
             .expect("meta");
-        let mode = fs::metadata(store.root().join("digest").join("r-1"))
-            .expect("metadata")
-            .permissions()
-            .mode()
-            & 0o777;
-        assert_eq!(mode, 0o700);
+        for path in [
+            store.root().to_path_buf(),
+            store.root().join("digest"),
+            store.root().join("digest").join("r-1"),
+        ] {
+            let mode = fs::metadata(path).expect("metadata").permissions().mode() & 0o777;
+            assert_eq!(mode, 0o700);
+        }
     }
 
     #[cfg(unix)]

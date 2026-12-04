@@ -347,7 +347,13 @@ impl Engine {
                 .into_iter()
                 .map(|record| record.id)
                 .collect();
-            let orphans = self.checkpoints.retain_runs(&kept);
+            // An empty scan can also mean a transient read_dir failure; do
+            // not wipe every checkpoint in that case.
+            let orphans = if kept.is_empty() {
+                0
+            } else {
+                self.checkpoints.retain_runs(&kept)
+            };
             if orphans > 0 {
                 log_line(
                     &mut self.log,

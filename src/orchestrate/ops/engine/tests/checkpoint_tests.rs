@@ -122,7 +122,7 @@ fn resume_seeds_completed_steps_and_pins_the_failed_input() {
             json!({}),
             checkpoint,
             "second",
-            false,
+            true,
             &harness.clock,
         )
         .expect("resume");
@@ -135,6 +135,7 @@ fn resume_seeds_completed_steps_and_pins_the_failed_input() {
     let record = harness.engine.get(&resumed).expect("record");
     assert_eq!(record.state, RunState::Succeeded);
     assert_eq!(record.resumed_from.as_deref(), Some(id.as_str()));
+    assert!(record.resumed_force);
     assert!(record.steps[0].resumed, "the completed step is inherited");
     assert_eq!(record.steps[1].state, StepState::Succeeded);
 }

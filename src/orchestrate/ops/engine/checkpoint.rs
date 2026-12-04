@@ -30,6 +30,7 @@ impl Engine {
             mode: mode.to_string(),
             resumed_from: run.record.resumed_from.clone(),
             resumed_step: run.resumed_step.clone(),
+            resumed_force: run.record.resumed_force,
             queued_at: run.record.queued_at.clone(),
             finished_at: None,
         };
