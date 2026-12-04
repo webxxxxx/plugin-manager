@@ -155,13 +155,7 @@ impl Service {
                 idempotent: false,
             },
         ];
-        builtin_service(
-            "url",
-            "builtin url capabilities",
-            json!({}),
-            caps,
-            limits,
-        )
+        builtin_service("url", "builtin url capabilities", json!({}), caps, limits)
     }
 
     /// The in-process script service (#522). The allowed roots (caller data

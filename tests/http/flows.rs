@@ -733,6 +733,83 @@ fn the_engine_log_is_served_to_the_console() {
     assert_eq!(bad_level.status, 400, "{:?}", bad_level.headers);
 }
 
+/// The console's clear button sends DELETE to the same URL it tails. The clear
+/// goes through the engine's own sink, so the reopened file is the one the
+/// engine keeps writing into (#553); deleting the path instead would leave the
+/// writer on a file no longer in the namespace (Windows: delete-pending).
+#[test]
+fn the_engine_log_can_be_cleared() {
+    let mut sandbox = Sandbox::new();
+    write_flow(&sandbox, "digest", "汇总一周", Some(digest_entry()));
+    sandbox.start_daemon();
+    let address = sandbox.wait_for_http();
+    wait_for_state(&sandbox, &address, "digest", "running");
+    // One manual run gives the engine something to log before the clear.
+    let queued = request(
+        &address,
+        "POST",
+        "/api/v1/flows/digest/trigger",
+        "application/json",
+        br#"{"input":{"city":"shanghai"}}"#,
+    );
+    assert_eq!(queued.status, 200, "{}", queued.body);
+    let run = queued.body["run_id"].as_str().expect("run id").to_string();
+    let detail_url = format!("/api/v1/runs/{run}");
+    wait_until_within(
+        &sandbox,
+        &format!("run {run} never finished"),
+        Duration::from_secs(20),
+        || {
+            let response = request(&address, "GET", &detail_url, "", b"");
+            !matches!(response.body["state"].as_str(), Some("queued" | "running"))
+        },
+        || {
+            format!(
+                "last run: {}",
+                request(&address, "GET", &detail_url, "", b"").body
+            )
+        },
+    );
+    let before = raw_request(&address, "GET", "/api/v1/flows/logs?lines=50", "", b"");
+    assert_eq!(before.status, 200);
+    let before = String::from_utf8_lossy(&before.body).into_owned();
+    assert!(
+        before.contains(&format!("run {run}")),
+        "the engine log should hold the run: {before}"
+    );
+
+    let cleared = request(&address, "DELETE", "/api/v1/flows/logs", "", b"");
+    assert_eq!(cleared.status, 200, "{:?}", cleared.body);
+    assert_eq!(cleared.body["cleared"], "flows");
+    assert!(
+        cleared.body["files"].as_u64().unwrap_or(0) >= 1,
+        "{:?}",
+        cleared.body
+    );
+
+    // The clear writes its audit line through the sink it just reopened; no
+    // pre-clear line survives.
+    let after = raw_request(&address, "GET", "/api/v1/flows/logs?lines=50", "", b"");
+    assert_eq!(after.status, 200);
+    let after = String::from_utf8_lossy(&after.body).into_owned();
+    assert!(after.contains("logs cleared: flows"), "{after}");
+    assert!(!after.contains(&format!("run {run}")), "{after}");
+
+    // A second clear proves the engine still holds a visible file, not a
+    // deleted inode: it removes exactly the audit file and reopens once more.
+    let again = request(&address, "DELETE", "/api/v1/flows/logs", "", b"");
+    assert_eq!(again.status, 200, "{:?}", again.body);
+    assert_eq!(again.body["files"], 1, "{:?}", again.body);
+    let text =
+        String::from_utf8_lossy(&raw_request(&address, "GET", "/api/v1/flows/logs", "", b"").body)
+            .into_owned();
+    assert_eq!(
+        text.matches("logs cleared: flows").count(),
+        1,
+        "a second clear must drop the first audit line: {text}"
+    );
+}
+
 /// #537: a flow folds the same plugin UI streams a browser uses. The steps
 /// target `/plugin-ui/stream-panel/{token}/events` and `/ws`; the SSE step
 /// replays one published notification, and the WS step records the

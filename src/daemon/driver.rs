@@ -210,6 +210,12 @@ impl Daemon {
     pub(super) fn drain_completions(&mut self, clock: &Clock) {
         for (call, entry) in self.pending.expire(Instant::now()) {
             let code = pending::Command::error_code(&entry.command);
+            if let pending::Command::Install(state) = &entry.command {
+                warn!(
+                    "call={} install failed: install timed out waiting for the host pool ({})",
+                    call, state.install.path
+                );
+            }
             let response = problem_response(
                 entry.id,
                 code,
@@ -312,6 +318,7 @@ impl Daemon {
         let verified = match outcome {
             Ok(verified) => verified,
             Err(error) => {
+                warn!("call={} install failed: {}", call, error.detail());
                 let response = problem_response(entry.id, -32006, error);
                 entry.reply.send(rpc::to_line(&stamp_call(response, call)));
                 super::plugins::cleanup_temp_payload(
@@ -326,6 +333,7 @@ impl Daemon {
         let name = verified.package.manifest.name.clone();
         let signature_verified = verified.signature_verified;
         if let Err(error) = self.reject_core_service(&id, Some(&name)) {
+            warn!("call={} install failed: {}", call, error.detail());
             let response = problem_response(entry.id, -32006, error);
             entry.reply.send(rpc::to_line(&stamp_call(response, call)));
             super::plugins::cleanup_temp_payload(
@@ -342,6 +350,7 @@ impl Daemon {
         let was_running = self.host.is_running(&id);
         if was_running && state.install.strategy == crate::manage::Strategy::Replace {
             if let Err(error) = self.host.stop_service(&id, clock) {
+                warn!("call={} install failed: {}", call, error.detail());
                 let response = problem_response(entry.id, -32006, error);
                 entry.reply.send(rpc::to_line(&stamp_call(response, call)));
                 return;
@@ -401,7 +410,10 @@ impl Daemon {
                     clock,
                 ) {
                     Ok(status) => rpc::ok(entry.id, status_json(status)),
-                    Err(error) => problem_response(entry.id, -32006, error),
+                    Err(error) => {
+                        warn!("call={} install failed: {}", call, error.detail());
+                        problem_response(entry.id, -32006, error)
+                    }
                 }
             }
             (Ok(_), None) => problem_response(
@@ -409,7 +421,10 @@ impl Daemon {
                 -32000,
                 Problem::Internal.error("install commit completed without its state"),
             ),
-            (Err(error), _) => problem_response(entry.id, -32006, error),
+            (Err(error), _) => {
+                warn!("call={} install failed: {}", call, error.detail());
+                problem_response(entry.id, -32006, error)
+            }
         };
         super::plugins::cleanup_temp_payload(
             &self.config.paths,
@@ -645,6 +660,15 @@ impl Daemon {
                 level,
             }
             .run(id),
+            #[cfg(feature = "flow")]
+            control::Command::FlowLogsClear => match self.engine.clear_log(clock) {
+                Ok(files) => rpc::ok(id, json!({ "cleared": "flows", "files": files })),
+                Err(error) => problem_response(
+                    id,
+                    -32013,
+                    Problem::Internal.error(format!("clear flows.log: {}", error)),
+                ),
+            },
             #[cfg(feature = "flow")]
             control::Command::FlowUpsert { definition } => {
                 match crate::supervise::ops::flow_admin::upsert(

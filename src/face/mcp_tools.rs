@@ -358,6 +358,13 @@ pub const FLOW_TOOLS: &[ManagementTool] = &[
         tier: Endpoint::User,
     },
     ManagementTool {
+        name: "svcd.flow_logs_clear",
+        description: "Delete the engine log (flows.log) and its rotations; the reset writes a fresh audit line.",
+        input_schema: r#"{"type":"object","properties":{}}"#,
+        method: "flow.logs.clear",
+        tier: Endpoint::Admin,
+    },
+    ManagementTool {
         name: "svcd.flow_upsert",
         description: "Write a flow definition into services.d and reload; the previous definition comes back if the loader rejects it.",
         input_schema: r#"{"type":"object","properties":{"definition":{"type":"object"}},"required":["definition"]}"#,

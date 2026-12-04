@@ -1008,6 +1008,7 @@ mod tests {
             ("POST", "/api/v1/trust/demo", "DELETE"),
             ("POST", "/api/v1/export/demo", "GET"),
             ("GET", "/api/v1/import", "POST"),
+            ("PATCH", "/api/v1/flows/logs", "GET, DELETE"),
             ("POST", "/api/v1/blobs/demo", "GET"),
             ("GET", "/api/v1/blobs/uploads", "POST"),
             ("PATCH", "/api/v1/blobs/uploads/demo", "GET, DELETE"),

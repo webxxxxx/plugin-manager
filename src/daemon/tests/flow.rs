@@ -523,7 +523,10 @@ fn flow_upsert_installs_a_definition_and_delete_removes_it() {
     );
     assert_eq!(removed["result"]["deleted"], true, "{removed}");
     assert!(!path.exists());
-    assert!(data.join("keep.txt").exists(), "flow.delete keeps caller data");
+    assert!(
+        data.join("keep.txt").exists(),
+        "flow.delete keeps caller data"
+    );
     let listed = send_on(&mut daemon, channel::Endpoint::User, "flow.list", json!({}));
     assert_eq!(listed["result"]["flows"], json!([]), "{listed}");
 }
