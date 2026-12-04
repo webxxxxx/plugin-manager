@@ -1,0 +1,6 @@
+.modal pre { background:#f7f9fc; border:1px solid var(--line); border-radius:8px; padding:12px; max-height:50vh; overflow:auto; font-size:12px; white-space:pre-wrap; word-break:break-all; }
+.modal pre.logs { height:382px; max-height:none; overflow:auto; line-height:1.5; }
+/* The log is the point of the dialog: focus it on open so Ctrl+A selects
+   the log, and keep the ring quiet enough not to look like a form field. */
+.modal pre.logs:focus-visible { outline:2px solid rgba(47,111,237,.45); outline-offset:2px; }
+.modal h1 { font-size:17px; margin:0 0 6px; }

@@ -1,0 +1,33 @@
+{
+  "styles": [
+    "modules/base/tokens.css",
+    "modules/base/layout.css",
+    "modules/base/list-shell.css",
+    "modules/catalog/catalog.css",
+    "modules/base/chrome.css",
+    "modules/plugins/list.css",
+    "modules/base/feedback.css",
+    "modules/plugins/config.css",
+    "modules/base/logs.css",
+    "modules/settings/settings.css",
+    "modules/flows/flows.css",
+    "modules/base/responsive.css"
+  ],
+  "body": [
+    "modules/base/shell-open.html",
+    "modules/plugins/plugins.html",
+    "modules/flows/flows.html",
+    "modules/base/shell-close.html"
+  ],
+  "scripts": [
+    "modules/base/core.js",
+    "modules/plugins/plugins.js",
+    "modules/catalog/catalog.js",
+    "modules/base/ui.js",
+    "modules/plugins/actions.js",
+    "modules/settings/settings.js",
+    "modules/plugins/export.js",
+    "modules/flows/flows.js",
+    "modules/base/boot.js"
+  ]
+}

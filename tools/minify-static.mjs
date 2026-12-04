@@ -1,27 +1,36 @@
 #!/usr/bin/env node
-// Minify the embedded console sources into `src/assets/static/`. This is a
-// manual step: edit the readable copies under `src/assets/console/`, run this
-// script, and commit both sides. `build.rs` embeds the generated files.
+// 拼装并压缩控制台源码到 `src/assets/static/`。这是手动步骤：改
+// `src/assets/console/` 下的模块树，运行本脚本，两边一起提交；`build.rs`
+// 嵌入生成的文件。
 //
-//   node tools/minify-static.mjs           # rewrite the static files
-//   node tools/minify-static.mjs --check   # fail if they are stale
+//   node tools/minify-static.mjs           重写静态文件
+//   node tools/minify-static.mjs --check   过期就失败
 //
-// The minifier is deliberately dependency-free. CSS is compacted; JavaScript
-// loses comments, indentation and every optional space (strings are copied
-// verbatim), without renaming identifiers.
+// 页面由 `src/assets/console/index.html` 加上 `console.manifest.json` 里
+// 按顺序列出的模块拼成；见 tools/assemble-console.mjs。
+//
+// 压缩器刻意不依赖第三方库。CSS 压紧；JavaScript 去掉注释、缩进和可省的
+// 空格（字符串原样保留），不改标识符。
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { assembleConsole } from "./assemble-console.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, "..");
 
 const FILES = [
-  ["src/assets/console/index.html", "src/assets/static/index.html"],
-  ["src/assets/console/favicon.svg", "src/assets/static/favicon.svg"],
-  ["src/assets/console/default.svg", "src/assets/static/default.svg"],
-  ["src/assets/console/default-headless.svg", "src/assets/static/default-headless.svg"],
+  { kind: "console", input: "src/assets/console/index.html", output: "src/assets/static/index.html" },
+  { kind: "svg", input: "src/assets/console/favicon.svg", output: "src/assets/static/favicon.svg" },
+  { kind: "svg", input: "src/assets/console/default.svg", output: "src/assets/static/default.svg" },
+  { kind: "svg", input: "src/assets/console/default-headless.svg", output: "src/assets/static/default-headless.svg" },
 ];
+
+function sourceOf(entry) {
+  return entry.kind === "console"
+    ? assembleConsole()
+    : readFileSync(join(ROOT, entry.input), "utf8");
+}
 
 function minifyCss(css) {
   return css
@@ -152,32 +161,32 @@ function minifySvg(source) {
   );
 }
 
-function build(relative) {
-  const source = readFileSync(join(ROOT, relative), "utf8");
-  return relative.endsWith(".svg") ? minifySvg(source) : minifyHtml(source);
+function build(entry, source) {
+  return entry.kind === "svg" ? minifySvg(source) : minifyHtml(source);
 }
 
 const check = process.argv.includes("--check");
 let stale = 0;
-for (const [relative, output] of FILES) {
-  const minified = build(relative);
-  const before = readFileSync(join(ROOT, relative), "utf8").length;
-  const target = join(ROOT, output);
+for (const entry of FILES) {
+  const source = sourceOf(entry);
+  const minified = build(entry, source);
+  const before = source.length;
+  const target = join(ROOT, entry.output);
   if (check) {
     const current = existsSync(target)
       ? readFileSync(target, "utf8").replace(/\r\n/g, "\n")
       : "";
     if (current !== minified) {
-      console.error(`minify-static: ${output} is stale; run node tools/minify-static.mjs`);
+      console.error(`minify-static: ${entry.output} is stale; run node tools/minify-static.mjs`);
       stale += 1;
     } else {
-      console.log(`minify-static: ${output} is current`);
+      console.log(`minify-static: ${entry.output} is current`);
     }
   } else {
     writeFileSync(target, minified);
     const after = minified.length;
     const percent = ((1 - after / before) * 100).toFixed(1);
-    console.log(`minify-static: ${relative} -> ${output} ${before} -> ${after} chars (-${percent}%)`);
+    console.log(`minify-static: ${entry.input} -> ${entry.output} ${before} -> ${after} chars (-${percent}%)`);
   }
 }
 if (stale > 0) process.exit(1);

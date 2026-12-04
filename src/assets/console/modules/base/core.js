@@ -1,0 +1,573 @@
+sessionStorage.removeItem('svcd_token');
+let BUSY = false;
+// The Security page asks for a refresh after the file picker finishes.
+let TRUST_AFTER_ADD = null;
+
+function safeReturnTo(value) {
+  if (!value || !value.startsWith('/') || value.startsWith('//')) return null;
+  try {
+    const url = new URL(value, location.origin);
+    if (url.origin !== location.origin) return null;
+    return url.pathname + url.search + url.hash;
+  } catch (_) {
+    return null;
+  }
+}
+const RETURN_TO = safeReturnTo(new URLSearchParams(location.search).get('next'));
+
+function $(id) { return document.getElementById(id); }
+
+function pickInstall() { if (!BUSY) $('file').click(); }
+function pickTrust(after) { TRUST_AFTER_ADD = after || null; if (!BUSY) $('trustfile').click(); }
+
+function toggleMore(event) {
+  if (event) event.stopPropagation();
+  const menu = $('moremenu');
+  const open = menu.classList.contains('hidden');
+  menu.classList.toggle('hidden', !open);
+  $('morebtn').setAttribute('aria-expanded', String(open));
+}
+
+function closeMore() {
+  const menu = $('moremenu');
+  if (!menu || menu.classList.contains('hidden')) return;
+  menu.classList.add('hidden');
+  $('morebtn').setAttribute('aria-expanded', 'false');
+}
+
+const PLUGIN_EXPAND_ICON = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3H3v5"/><path d="M16 3h5v5"/><path d="M21 16v5h-5"/><path d="M3 16v5h5"/></svg>';
+// The store's default icons (#433): the window illustration for a plugin with
+// a UI, the terminal one for a headless plugin. A missing image still falls
+// back to the plugin's first letter, never to a blank tile.
+const DEFAULT_UI_ICON = '/assets/default.svg';
+const DEFAULT_HEADLESS_ICON = '/assets/default-headless.svg';
+// Row actions are icons now (#441): each button keeps its wording in title and
+// aria-label, so the row is compact without losing the accessible name.
+const ROW_ACTION_ICONS = {
+  config: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>',
+  shortcut: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><path d="M15 3h6v6"/><path d="M10 14 21 3"/></svg>',
+  export: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>',
+  logs: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M8 13h8"/><path d="M8 17h8"/></svg>',
+  remove: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>',
+  // Flow rows keep the plugin row's icon-only action column (#538).
+  play: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>',
+  detail: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>',
+  history: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/></svg>'
+};
+
+const ROOT_FOLDER_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>';
+const ROOT_ADD_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M12 11v6"/><path d="M9 14h6"/></svg>';
+const ROOT_REMOVE_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12"/><path d="M18 6 6 18"/></svg>';
+
+const PLUGIN_COLLAPSE_ICON = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8h5V3"/><path d="M21 8h-5V3"/><path d="M16 21v-5h5"/><path d="M8 21v-5H3"/></svg>';
+const PLUGIN_CLOSE_ICON = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12"/><path d="M18 6L6 18"/></svg>';
+// Only one plugin window exists at a time; this lets a second open close the
+// first cleanly (restoring the page scroll lock and its escape listener).
+let PLUGIN_WINDOW_CLOSE = null;
+// Desktop client state: the plugin requested by `svc ui --plugin`, and the
+// overlay that stays up while the shell starts it and creates its native window.
+let DESKTOP_PENDING_PLUGIN = null;
+let DESKTOP_BOOT = null;
+
+// The row tile is the row's primary entry: the plugin's own UI when it ships
+// one, otherwise its active config. Both missing means the tile is not a
+// button at all, so a click has nowhere to go.
+function pluginEntry(plugin) {
+  if (plugin.hasUI === true) return 'ui';
+  if (plugin.hasConfig === true) return 'config';
+  return '';
+}
+
+function pluginTarget(plugin) {
+  const entry = pluginEntry(plugin);
+  const name = plugin.displayName || plugin.id;
+  if (entry === 'ui') return { entry, title: '打开插件 UI', label: '打开 ' + name + ' 的插件界面' };
+  if (entry === 'config') return { entry, title: '打开配置', label: '打开 ' + name + ' 的配置' };
+  return { entry: '', title: '没有可打开的界面或配置', label: name + ' 没有可打开的界面或配置' };
+}
+
+// A stopped plugin still has a page, but nothing answers on it yet: opening the
+// row's entry starts it first, the same way a desktop window does (#388). The
+// row's state can be stale, so the service is read again before deciding.
+async function ensureStarted(plugin) {
+  if (BUSY) return false;
+  const name = plugin.displayName || plugin.id;
+  let current;
+  try {
+    current = await serviceById(plugin.id);
+  } catch (error) {
+    toast('读取插件状态失败：' + error.message, 'err');
+    return false;
+  }
+  if (!current) {
+    toast('找不到插件 ' + plugin.id, 'err');
+    return false;
+  }
+  // `starting` and `stopping` are transitions, not resting states: wait them
+  // out, then decide from the settled state. Starting again while one is in
+  // flight would race it.
+  if (current.state === 'starting' || current.state === 'stopping') {
+    lock(true);
+    try {
+      toast(current.state === 'starting' ? '正在等待 ' + name + ' 启动…' : '正在等待 ' + name + ' 停止…');
+      const started = Date.now();
+      while (current.state === 'starting' || current.state === 'stopping') {
+        if (Date.now() - started >= 60000) throw new Error('等待插件状态超时');
+        await new Promise(function (resolve) { setTimeout(resolve, 500); });
+        current = await serviceById(plugin.id);
+        if (!current) throw new Error('找不到插件 ' + plugin.id);
+      }
+    } catch (error) {
+      toast('打开失败：' + error.message, 'err');
+      return false;
+    } finally {
+      lock(false);
+    }
+  }
+  if (current.state === 'running') return true;
+  lock(true);
+  try {
+    toast('正在启动 ' + name + '…');
+    await api('/api/v1/services/' + encodeURIComponent(plugin.id) + '/start', { method: 'POST' });
+    await waitForPlugin(plugin.id, 60000);
+    return true;
+  } catch (error) {
+    toast('启动失败：' + error.message, 'err');
+    return false;
+  } finally {
+    lock(false);
+  }
+}
+
+async function openPluginEntry(plugin) {
+  const entry = pluginEntry(plugin);
+  if (entry === 'ui') {
+    if (!(await ensureStarted(plugin))) return;
+    openPluginUI(plugin);
+  } else if (entry === 'config') {
+    openConfig(plugin.id);
+  }
+}
+
+async function openPluginUI(plugin, query) {
+  if (BUSY) return;
+  // The desktop shell opens a real window per plugin (and starts a stopped
+  // plugin first); the browser console keeps its same-origin modal.
+  if (typeof window.ipc !== 'undefined') {
+    await openPluginNative(plugin, query);
+    return;
+  }
+  lock(true);
+  try {
+    const body = await api('/api/v1/plugins/' + encodeURIComponent(plugin.id) + '/ui-token', { method: 'POST' });
+    showPluginWindow(plugin, query ? body.url + '?' + query : body.url);
+  } catch (error) {
+    toast('打开失败：' + error.message, 'err');
+  } finally {
+    lock(false);
+  }
+}
+
+function desktopClient() {
+  return typeof window.ipc !== 'undefined';
+}
+
+function showDesktopBoot(plugin, text) {
+  if (!DESKTOP_BOOT) {
+    const overlay = document.createElement('div');
+    overlay.className = 'desktop-boot';
+    const card = document.createElement('div');
+    card.className = 'desktop-boot-card';
+    const spin = document.createElement('div');
+    spin.className = 'spin';
+    const title = document.createElement('div');
+    title.className = 'desktop-boot-title';
+    const detail = document.createElement('div');
+    detail.className = 'desktop-boot-detail';
+    card.appendChild(spin);
+    card.appendChild(title);
+    card.appendChild(detail);
+    overlay.appendChild(card);
+    document.body.appendChild(overlay);
+    DESKTOP_BOOT = { overlay: overlay, title: title, detail: detail, id: '' };
+  }
+  DESKTOP_BOOT.id = plugin.id;
+  DESKTOP_BOOT.title.textContent = '正在打开 ' + (plugin.displayName || plugin.id);
+  DESKTOP_BOOT.detail.textContent = text;
+}
+
+function setDesktopBoot(text) {
+  if (!desktopClient()) return;
+  if (DESKTOP_BOOT) DESKTOP_BOOT.detail.textContent = text;
+}
+
+function hideDesktopBoot() {
+  if (!DESKTOP_BOOT) return;
+  DESKTOP_BOOT.overlay.remove();
+  DESKTOP_BOOT = null;
+}
+
+async function serviceById(id) {
+  const data = await api('/api/v1/services');
+  return (data.services || []).filter(function (service) { return service.id === id; })[0] || null;
+}
+
+// A stopped plugin is started on demand. `starting` and `stopping` are
+// transitional, so the wait accepts only `running` and reports a failed state
+// immediately instead of polling for a minute.
+async function waitForPlugin(id, timeout) {
+  const started = Date.now();
+  for (;;) {
+    const service = await serviceById(id);
+    if (!service) throw new Error('找不到插件 ' + id);
+    if (service.state === 'running') return service;
+    if (service.state === 'failed' || service.state === 'backoff') {
+      throw new Error('插件启动失败（' + service.state + '）');
+    }
+    if (Date.now() - started >= timeout) {
+      throw new Error('插件启动超时（当前 ' + service.state + '）');
+    }
+    await new Promise(function (resolve) { setTimeout(resolve, 500); });
+  }
+}
+
+async function ensurePluginRunning(plugin) {
+  const id = plugin.id;
+  let current = await serviceById(id);
+  if (!current) throw new Error('找不到插件 ' + id);
+  if (current.hasUI !== true) throw new Error('插件 ' + id + ' 没有界面');
+  if (current.state === 'stopping') {
+    setDesktopBoot('正在停止旧实例…');
+    const started = Date.now();
+    while (current && current.state === 'stopping') {
+      if (Date.now() - started >= 60000) throw new Error('等待插件停止超时');
+      await new Promise(function (resolve) { setTimeout(resolve, 500); });
+      current = await serviceById(id);
+    }
+    if (!current) throw new Error('找不到插件 ' + id);
+  }
+  if (current.state !== 'running') {
+    setDesktopBoot('正在启动插件…');
+    await api('/api/v1/services/' + encodeURIComponent(id) + '/start', { method: 'POST' });
+    current = await waitForPlugin(id, 60000);
+  }
+  return current;
+}
+
+function reportOpenFailure(message) {
+  if (!desktopClient()) return;
+  window.ipc.postMessage(JSON.stringify({ cmd: 'openfailed', message: String(message) }));
+}
+
+async function openPluginNative(plugin, query) {
+  lock(true);
+  showDesktopBoot(plugin, '正在检查插件状态…');
+  try {
+    const current = await ensurePluginRunning(plugin);
+    setDesktopBoot('正在打开插件界面…');
+    const body = await api('/api/v1/plugins/' + encodeURIComponent(current.id) + '/ui-token', { method: 'POST' });
+    const url = query ? body.url + '?' + query : body.url;
+    window.ipc.postMessage(JSON.stringify({
+      cmd: 'open',
+      id: current.id,
+      url: url,
+      title: current.displayName || current.id
+    }));
+    // The shell acknowledges with `svcdOpenResult`; this fallback only keeps a
+    // lost event from leaving the overlay up forever.
+    setTimeout(function () {
+      if (DESKTOP_BOOT && DESKTOP_BOOT.id === current.id) hideDesktopBoot();
+    }, 5000);
+  } catch (error) {
+    hideDesktopBoot();
+    if (String(error.message) === '需要登录') {
+      DESKTOP_PENDING_PLUGIN = { id: plugin.id, name: plugin.displayName || plugin.id };
+    } else {
+      reportOpenFailure(error.message);
+      toast('打开失败：' + error.message, 'err');
+    }
+  } finally {
+    lock(false);
+  }
+}
+
+// One window for everything a row opens: the plugin's own UI and its config
+// form. The chrome belongs to the console, so both entry points look and behave
+// the same (#370). `form` swaps the body layout; the window head keeps only
+// full screen and close, because the config entry lives on the row (#383). No
+// window.open, so the plugin page stays on the same origin and a phone never
+// loses the console behind it.
+function openAppWindow(plugin, options) {
+  options = options || {};
+  if (PLUGIN_WINDOW_CLOSE) PLUGIN_WINDOW_CLOSE();
+  PLUGIN_WINDOW_CLOSE = null;
+
+  const name = plugin.displayName || plugin.id;
+  const overlay = document.createElement('div');
+  overlay.className = 'plugin-view';
+  const panel = document.createElement('div');
+  panel.className = 'plugin-window' + (options.form ? ' config' : '');
+  panel.setAttribute('role', 'dialog');
+  panel.setAttribute('aria-modal', 'true');
+  panel.setAttribute('aria-label', name + (options.label || ''));
+
+  const head = document.createElement('div');
+  head.className = 'plugin-window-head';
+  const icon = document.createElement('img');
+  icon.className = 'plugin-window-icon';
+  icon.src = plugin.icon || DEFAULT_UI_ICON;
+  icon.alt = '';
+  head.appendChild(icon);
+
+  const titleBox = document.createElement('div');
+  titleBox.className = 'plugin-window-title';
+  const title = document.createElement('h2');
+  title.textContent = name;
+  const sub = document.createElement('p');
+  sub.className = 'muted';
+  sub.textContent = plugin.id + (plugin.version ? ' · v' + plugin.version : '');
+  titleBox.appendChild(title);
+  titleBox.appendChild(sub);
+  head.appendChild(titleBox);
+
+  const actions = document.createElement('div');
+  actions.className = 'plugin-window-actions';
+  const full = document.createElement('button');
+  full.type = 'button';
+  full.className = 'icon-btn plugin-window-full';
+  full.title = '全屏';
+  full.setAttribute('aria-label', '全屏显示');
+  full.innerHTML = PLUGIN_EXPAND_ICON;
+  const close = document.createElement('button');
+  close.type = 'button';
+  close.className = 'icon-btn plugin-window-close';
+  close.title = '关闭';
+  close.setAttribute('aria-label', '关闭窗口');
+  close.innerHTML = PLUGIN_CLOSE_ICON;
+  actions.appendChild(full);
+  actions.appendChild(close);
+  head.appendChild(actions);
+
+  const body = document.createElement('div');
+  body.className = 'plugin-window-body' + (options.form ? ' form' : '');
+  const foot = document.createElement('div');
+  foot.className = 'plugin-window-foot';
+
+  function setFull(on) {
+    panel.classList.toggle('full', on);
+    overlay.classList.toggle('full', on);
+    full.innerHTML = on ? PLUGIN_COLLAPSE_ICON : PLUGIN_EXPAND_ICON;
+    full.title = on ? '退出全屏' : '全屏';
+    full.setAttribute('aria-label', on ? '退出全屏显示' : '全屏显示');
+  }
+  full.onclick = function () { setFull(!panel.classList.contains('full')); };
+
+  const previousOverflow = document.body.style.overflow;
+  document.body.style.overflow = 'hidden';
+  function onKey(event) {
+    if (event.key === 'Escape') closeWindow();
+  }
+  function closeWindow() {
+    document.removeEventListener('keydown', onKey);
+    document.body.style.overflow = previousOverflow;
+    overlay.remove();
+    if (PLUGIN_WINDOW_CLOSE === closeWindow) PLUGIN_WINDOW_CLOSE = null;
+  }
+  close.onclick = closeWindow;
+  overlay.onclick = function (event) { if (event.target === overlay) closeWindow(); };
+  document.addEventListener('keydown', onKey);
+
+  panel.appendChild(head);
+  panel.appendChild(body);
+  panel.appendChild(foot);
+  overlay.appendChild(panel);
+  document.body.appendChild(overlay);
+  PLUGIN_WINDOW_CLOSE = closeWindow;
+  close.focus();
+  return { body: body, foot: foot, close: closeWindow };
+}
+
+function showPluginWindow(plugin, url) {
+  const win = openAppWindow(plugin);
+  const frame = document.createElement('iframe');
+  frame.className = 'plugin-window-frame';
+  frame.src = url;
+  frame.title = (plugin.displayName || plugin.id) + ' 插件界面';
+  const loading = document.createElement('div');
+  loading.className = 'plugin-window-loading';
+  const spin = document.createElement('span');
+  spin.className = 'spin';
+  loading.appendChild(spin);
+  loading.appendChild(document.createTextNode('正在打开插件界面…'));
+  win.body.appendChild(frame);
+  win.body.appendChild(loading);
+  frame.addEventListener('load', function () { loading.hidden = true; });
+
+  // A plugin page can ask its window to close: same-origin, from this frame
+  // only. The store's detail page uses it instead of navigating back to the
+  // store's list (#374).
+  function onCloseRequest(event) {
+    if (!frame.isConnected) {
+      window.removeEventListener('message', onCloseRequest);
+      return;
+    }
+    if (event.source !== frame.contentWindow) return;
+    if (event.origin !== location.origin) return;
+    if (!event.data || event.data.type !== 'svcd:close-plugin-window') return;
+    win.close();
+    // The page asked to close because an install or upgrade finished: the list
+    // behind it still shows the old version, so reload it.
+    load();
+  }
+  window.addEventListener('message', onCloseRequest);
+}
+
+function authHeaders(extra) {
+  return Object.assign({ 'X-Svcd-Csrf': '1' }, extra || {});
+}
+
+function lock(on) {
+  BUSY = on;
+  $('busymask').classList.toggle('show', on);
+}
+
+function toast(message, kind) {
+  kind = kind || 'info';
+  const box = $('toasts');
+  for (const old of Array.from(box.children)) {
+    if (old.textContent === message) return;
+  }
+  const el = document.createElement('div');
+  el.className = 'toast ' + kind;
+  el.textContent = message;
+  el.onclick = function () { el.remove(); };
+  box.appendChild(el);
+  while (box.children.length > 3) box.firstElementChild.remove();
+  setTimeout(function () { el.remove(); }, kind === 'err' ? 8000 : 3000);
+}
+
+// The sentence alone, for callers that only need something to show.
+async function errorText(response) {
+  return (await refusalOf(response)).message;
+}
+
+// A refusal as both halves: the sentence to show, and the `error.data` a
+// dialog can act on. A body that is not JSON keeps the status only (#328).
+async function refusalOf(response) {
+  const refusal = { status: response.status, message: 'HTTP ' + response.status, data: null };
+  try {
+    const body = await response.json();
+    if (body && body.error) {
+      refusal.message = body.error.message || body.error.code || refusal.message;
+      refusal.data = body.error.data || null;
+    }
+  } catch (_) {}
+  return refusal;
+}
+
+async function api(path, options) {
+  options = options || {};
+  const response = await fetch(path, Object.assign({ credentials: 'same-origin' }, options, {
+    headers: authHeaders(options.headers)
+  }));
+  if (response.status === 401) {
+    showLogin();
+    throw new Error('需要登录');
+  }
+  if (!response.ok) throw new Error(await errorText(response));
+  return response.json();
+}
+
+function showLogin() {
+  $('login').classList.remove('hidden');
+  $('main').classList.add('hidden');
+}
+
+// A changed password (settings) or a restart that drops the session (upgrade)
+// leaves every subsequent poll answering 401; one handler closes the surface
+// and asks for a fresh login.
+function sessionExpired() {
+  showLogin();
+  toast('登录会话已失效，请重新登录', 'info');
+}
+
+function showMain() {
+  $('login').classList.add('hidden');
+  $('main').classList.remove('hidden');
+  load().then(function () {
+    probeOrchestration();
+    resumeInstallJob();
+    if (!DESKTOP_PENDING_PLUGIN) return;
+    const pending = DESKTOP_PENDING_PLUGIN;
+    DESKTOP_PENDING_PLUGIN = null;
+    const service = (LAST_PLUGINS || []).filter(function (item) { return item.id === pending.id; })[0];
+    if (service) openPluginUI(service);
+    else toast('找不到插件 ' + pending.id, true);
+  });
+}
+
+function boot() {
+  fetch('/api/v1/services', { credentials: 'same-origin', headers: authHeaders() }).then(function (response) {
+    if (response.status === 401) { showLogin(); return; }
+    if (RETURN_TO) { location.href = RETURN_TO; return; }
+    showMain();
+  }).catch(function () { showLogin(); });
+}
+
+async function login() {
+  const password = $('pass').value;
+  if (!password) { $('loginMsg').textContent = '请输入密码'; return; }
+  try {
+    const response = await fetch('/login', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: password })
+    });
+    if (!response.ok) { $('loginMsg').textContent = '密码错误'; return; }
+    $('pass').value = '';
+    $('loginMsg').textContent = '';
+    if (RETURN_TO) { location.href = RETURN_TO; return; }
+    showMain();
+  } catch (error) {
+    $('loginMsg').textContent = '登录失败：' + error.message;
+  }
+}
+
+async function logout() {
+  try {
+    await fetch('/logout', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'X-Svcd-Csrf': '1' }
+    });
+  } catch (_) {}
+  showLogin();
+}
+
+const MARK_COLORS = [
+  ['#e8f0ff', '#2f5fcf'],
+  ['#e9f7ef', '#1c7a4b'],
+  ['#fdf0e3', '#9c5a12'],
+  ['#f1edff', '#5744b5'],
+  ['#fdeef1', '#ad3c55'],
+  ['#e8f6f8', '#146b7b'],
+];
+
+// One rule for every icon in the console, matching the store list (#433): the
+// plugin's own icon when it has one, otherwise the UI or headless default from
+// the catalog's `has_ui`. An installed plugin uses the host's `hasUI`.
+function defaultPluginIcon(plugin) {
+  const hasUI = plugin && (plugin.has_ui === true || plugin.hasUI === true);
+  return hasUI ? DEFAULT_UI_ICON : DEFAULT_HEADLESS_ICON;
+}
+
+const STATE_TEXT = {
+  running: '运行中', starting: '启动中', stopping: '停止中',
+  stopped: '已停止', backoff: '退避重试', failed: '失败'
+};
+
+function isUp(state) {
+  return state === 'running' || state === 'starting' || state === 'stopping';
+}
+
