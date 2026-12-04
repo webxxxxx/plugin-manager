@@ -20,6 +20,8 @@ fn expression(
         consts,
         reply,
         item,
+        acc: false,
+        chunk: false,
         run: false,
     };
     let mut budget = Budget::expression();
@@ -47,6 +49,8 @@ fn evaluate_with(
             reply,
             item,
             index,
+            acc: None,
+            chunk: None,
         },
     )
 }
@@ -285,6 +289,8 @@ fn steps_expose_status_class_and_output_by_state() {
         reply: None,
         item: None,
         index: None,
+        acc: None,
+        chunk: None,
     };
     let evaluate = |value: Value| {
         let parsed = expression(value, &consts, &ancestors, false, false);
@@ -333,6 +339,8 @@ fn reply_item_and_index_are_scoped_values() {
         reply: Some(&reply),
         item: Some(&item),
         index: Some(4),
+        acc: None,
+        chunk: None,
     };
     let evaluate = |value: Value| {
         let parsed = expression(value, &consts, &BTreeSet::new(), true, true);
@@ -392,6 +400,8 @@ fn a_notification_scope_reads_run_and_guards_missing_paths() {
         consts: &consts,
         reply: false,
         item: false,
+        acc: false,
+        chunk: false,
         run: true,
     };
     let run = json!({"id": "r-1", "state": "failed", "error": {"class": "timeout"}});
@@ -413,6 +423,8 @@ fn a_notification_scope_reads_run_and_guards_missing_paths() {
             reply: None,
             item: None,
             index: None,
+            acc: None,
+            chunk: None,
         },
     )
     .expect("eval");
@@ -435,6 +447,8 @@ fn a_notification_scope_reads_run_and_guards_missing_paths() {
             consts: &consts,
             reply: false,
             item: false,
+            acc: false,
+            chunk: false,
             run: false,
         },
         &mut budget,

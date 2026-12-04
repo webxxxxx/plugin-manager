@@ -790,3 +790,117 @@ fn the_store_missing_flow_parses_and_resolves_against_a_store() {
     let service = registry.get("store-missing").expect("flow");
     assert_eq!(service.deps, vec!["plugin-store"]);
 }
+
+fn streamed(stream: Value) -> Value {
+    let mut value = minimal();
+    value["steps"][0]["stream"] = stream;
+    value
+}
+
+#[test]
+fn a_stream_policy_defaults_to_a_bounded_collect() {
+    let parsed = parse(&streamed(json!({}))).expect("valid stream");
+    let stream = parsed.steps[0].stream.as_ref().expect("stream");
+    assert_eq!(stream.mode, StreamMode::Collect);
+    assert_eq!(stream.max_events, 4096);
+    assert_eq!(stream.max_bytes, 1024 * 1024);
+    assert!(stream.fold.is_none());
+}
+
+#[test]
+fn a_fold_policy_parses_acc_and_chunk() {
+    let parsed = parse(&streamed(json!({
+        "mode": "fold",
+        "fold": {
+            "chunk": {"$from": "/chunk/value"},
+            "acc": {"$add": [{"$default": [{"$from": "/acc"}, 0]}, {"$from": "/chunk"}]}
+        }
+    })))
+    .expect("valid fold");
+    let stream = parsed.steps[0].stream.as_ref().expect("stream");
+    assert_eq!(stream.mode, StreamMode::Fold);
+    assert!(stream.fold.is_some());
+}
+
+#[test]
+fn a_fold_policy_needs_both_expressions() {
+    assert_eq!(code(&streamed(json!({"mode": "fold"}))), Code::Schema);
+    assert_eq!(
+        code(&streamed(json!({
+            "mode": "fold",
+            "fold": {"acc": {"$from": "/acc"}}
+        }))),
+        Code::Schema
+    );
+}
+
+#[test]
+fn collect_rejects_a_fold_block() {
+    assert_eq!(
+        code(&streamed(json!({
+            "mode": "collect",
+            "fold": {"acc": {"$from": "/acc"}, "chunk": {"$from": "/chunk"}}
+        }))),
+        Code::Schema
+    );
+}
+
+#[test]
+fn stream_limits_are_positive_and_bounded() {
+    for stream in [
+        json!({"max_events": 0}),
+        json!({"max_events": 65_537}),
+        json!({"max_bytes": 0}),
+        json!({"max_bytes": 1024 * 1024 + 1}),
+        json!({"max_events": "lots"}),
+    ] {
+        let code = code(&streamed(stream.clone()));
+        assert!(
+            code == Code::Schema || code == Code::Limit,
+            "{stream} got {code:?}"
+        );
+    }
+}
+
+#[test]
+fn a_stream_step_cannot_be_looped() {
+    let mut value = streamed(json!({}));
+    value["steps"][0]["loop"] = json!({"over": [1, 2], "max": 2});
+    assert_eq!(code(&value), Code::Limit);
+}
+
+#[test]
+fn a_fold_expression_cannot_read_input_or_steps() {
+    assert_eq!(
+        code(&streamed(json!({
+            "mode": "fold",
+            "fold": {
+                "chunk": {"$from": "/input/x"},
+                "acc": {"$from": "/acc"}
+            }
+        }))),
+        Code::Map
+    );
+    assert_eq!(
+        code(&streamed(json!({
+            "mode": "fold",
+            "fold": {
+                "chunk": {"$from": "/chunk"},
+                "acc": {"$from": "/steps/other/x"}
+            }
+        }))),
+        Code::Map
+    );
+}
+
+#[test]
+fn unknown_stream_fields_are_rejected() {
+    assert_eq!(code(&streamed(json!({"max_event": 3}))), Code::Schema);
+    assert_eq!(
+        code(&streamed(json!({
+            "mode": "fold",
+            "fold": {"acc": {"$from": "/acc"}, "chunk": {"$from": "/chunk"}, "extra": 1}
+        }))),
+        Code::Schema
+    );
+}

@@ -52,6 +52,8 @@ pub(super) fn parse(
         consts,
         reply: false,
         item: false,
+        acc: false,
+        chunk: false,
         run: true,
     };
     let mut budget = Budget::mapping();

@@ -252,6 +252,8 @@ impl ActiveRun {
             reply: None,
             item: None,
             index: None,
+            acc: None,
+            chunk: None,
         };
         Some(evaluate(&notify.input, &scope))
     }

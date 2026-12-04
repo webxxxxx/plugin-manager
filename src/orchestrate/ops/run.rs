@@ -63,6 +63,8 @@ struct StepRun {
     event_seq: u32,
     /// Accepted payload bytes for this step, mirroring `record.events`.
     event_bytes: usize,
+    /// The current attempt's stream accumulator (#524).
+    stream: Option<stream::StreamState>,
 }
 
 struct LoopState {
@@ -192,6 +194,7 @@ impl ActiveRun {
                     tally: Arc::new(EventTally::default()),
                     event_seq: 0,
                     event_bytes: 0,
+                    stream: None,
                 },
             );
         }
@@ -258,6 +261,14 @@ impl ActiveRun {
         match done.outcome {
             Ok(value) if is_loop => self.loop_item_succeeded(&done.step, value, now, clock, env),
             Ok(value) => {
+                let value = match self.take_stream(&done.step) {
+                    None => value,
+                    Some(Ok(value)) => value,
+                    Some(Err(failure)) => {
+                        self.fail_step(&done.step, failure, now, clock, env);
+                        return;
+                    }
+                };
                 let output = match self
                     .flow
                     .step(&done.step)
@@ -282,7 +293,6 @@ impl ActiveRun {
             }
         }
     }
-
     /// One scheduling pass: deadlines, retry timers, then ready steps.
     pub(crate) fn advance(
         &mut self,
@@ -529,6 +539,8 @@ impl ActiveRun {
             reply: None,
             item,
             index,
+            acc: None,
+            chunk: None,
         };
         evaluate(expr, &scope)
     }
@@ -548,6 +560,8 @@ impl ActiveRun {
             reply: None,
             item,
             index,
+            acc: None,
+            chunk: None,
         };
         evaluate_bool(expr, &scope)
     }
@@ -572,6 +586,8 @@ impl ActiveRun {
             reply: Some(reply),
             item,
             index,
+            acc: None,
+            chunk: None,
         };
         evaluate(expr, &scope)
     }
@@ -623,6 +639,7 @@ mod env;
 mod events;
 mod loops;
 mod settle;
+mod stream;
 
 #[cfg(test)]
 mod tests {

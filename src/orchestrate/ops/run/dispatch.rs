@@ -5,8 +5,9 @@
 use std::sync::atomic::Ordering;
 
 use super::env::MAX_RUN_STEPS;
+use super::stream::StreamState;
 use super::*;
-use crate::kernel::contract::{Event, EventSink};
+use crate::kernel::contract::{Event, EventKind, EventSink};
 use crate::orchestrate::ops::calls::{StepEventMsg, MAX_EVENT_QUEUE_BYTES, MAX_SINGLE_EVENT_BYTES};
 
 impl ActiveRun {
@@ -68,6 +69,14 @@ impl ActiveRun {
             state.attempts
         };
         self.persist_step(id, StepState::Running, None, clock.epoch_ms(), env);
+        // A declared stream policy accumulates this attempt's data events; a
+        // retry creates a fresh accumulator, so fold restarts from null.
+        let stream = step.stream.as_ref().map(StreamState::new);
+        if let Some(state) = &stream {
+            if let Some(step_run) = self.steps.get_mut(id) {
+                step_run.stream = Some(state.clone());
+            }
+        }
         self.budget_steps += 1;
         let run_id = self.record.id.clone();
         let step_id = id.to_string();
@@ -79,6 +88,7 @@ impl ActiveRun {
             .expect("a dispatched step is known");
         let event_tx = env.events.clone();
         let queue_bytes = env.queue_bytes.clone();
+        let sink_stream = stream.clone();
         let event_run = self.record.id.clone();
         let event_step = id.to_string();
         let events: EventSink = Box::new(move |event: Event| {
@@ -90,6 +100,13 @@ impl ActiveRun {
                 }
             };
             let bytes = json.len();
+            // The stream accumulator is independent of the record queue: a
+            // collect accepts up to its own budget even when the record drops.
+            if event.kind == EventKind::Data {
+                if let Some(stream) = &sink_stream {
+                    stream.push(event.data);
+                }
+            }
             // One event over the step budget can never fit; the byte budget
             // keeps the in-flight queue small even when every event is near
             // the per-event cap. A failed send (engine behind) is dropped with

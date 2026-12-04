@@ -312,3 +312,211 @@ fn a_cancelled_run_keeps_the_events_it_already_recorded() {
     assert_eq!(record.steps[0].state, StepState::Cancelled);
     assert_eq!(record.steps[0].events.len(), 1);
 }
+
+fn streaming_flow(stream: Value) -> Value {
+    json!({
+        "steps": [{"id": "run", "target": "svc.version", "stream": stream}],
+        "capability": {"name": "run", "desc": "d", "output": "run",
+                       "effect": "read", "idempotent": true}
+    })
+}
+
+#[test]
+fn collect_turns_data_events_into_an_ordered_array() {
+    let mut harness = Harness::new(settings());
+    harness.fake = Fake::default().with_target("svc.version", Effect::Read, true);
+    let id = harness.submit(
+        "digest",
+        streaming_flow(json!({"mode": "collect"})),
+        json!({}),
+        Value::Null,
+    );
+    harness.tick();
+    emit(&harness.fake, EventKind::Progress, json!({"progress": 1}));
+    emit(&harness.fake, EventKind::Data, json!({"n": 0}));
+    emit(&harness.fake, EventKind::Data, json!({"n": 1}));
+    harness.fake.complete(json!({"ignored": true}));
+    harness.tick();
+
+    match harness.reply() {
+        Ok(Reply::Value(value)) => assert_eq!(value, json!([{"n": 0}, {"n": 1}])),
+        other => panic!("unexpected reply: {other:?}"),
+    }
+    let record = harness.engine.get(&id).expect("record");
+    assert_eq!(record.state, RunState::Succeeded);
+    assert_eq!(
+        record.steps[0].events.len(),
+        3,
+        "progress is recorded but not collected"
+    );
+}
+
+#[test]
+fn an_empty_collect_stream_outputs_an_empty_array() {
+    let mut harness = Harness::new(settings());
+    harness.fake = Fake::default().with_target("svc.version", Effect::Read, true);
+    let id = harness.submit(
+        "digest",
+        streaming_flow(json!({"mode": "collect"})),
+        json!({}),
+        Value::Null,
+    );
+    harness.tick();
+    harness.fake.complete(json!({"ignored": true}));
+    harness.tick();
+
+    match harness.reply() {
+        Ok(Reply::Value(value)) => assert_eq!(value, json!([])),
+        other => panic!("unexpected reply: {other:?}"),
+    }
+    assert_eq!(
+        harness.engine.get(&id).expect("record").state,
+        RunState::Succeeded
+    );
+}
+
+#[test]
+fn a_collect_overflow_fails_the_step_instead_of_truncating() {
+    let mut harness = Harness::new(settings());
+    harness.fake = Fake::default().with_target("svc.version", Effect::Read, true);
+    let id = harness.submit(
+        "digest",
+        streaming_flow(json!({"mode": "collect", "max_events": 2})),
+        json!({}),
+        Value::Null,
+    );
+    harness.tick();
+    emit_many(&harness.fake, EventKind::Data, 3);
+    harness.fake.complete(json!({"ignored": true}));
+    harness.tick();
+
+    match harness.reply() {
+        Err(failure) => assert_eq!(failure.class, Class::ImplementationError),
+        other => panic!("an overflow must fail, got {other:?}"),
+    }
+    let record = harness.engine.get(&id).expect("record");
+    assert_eq!(
+        record.steps[0].class.as_deref(),
+        Some("implementation_error")
+    );
+}
+
+#[test]
+fn a_collect_byte_overflow_fails_the_step() {
+    let mut harness = Harness::new(settings());
+    harness.fake = Fake::default().with_target("svc.version", Effect::Read, true);
+    let id = harness.submit(
+        "digest",
+        streaming_flow(json!({"mode": "collect", "max_bytes": 8})),
+        json!({}),
+        Value::Null,
+    );
+    harness.tick();
+    emit(&harness.fake, EventKind::Data, json!({"n": 0}));
+    emit(&harness.fake, EventKind::Data, json!({"n": 1}));
+    harness.fake.complete(json!({"ignored": true}));
+    harness.tick();
+
+    match harness.reply() {
+        Err(failure) => assert_eq!(failure.class, Class::ImplementationError),
+        other => panic!("an overflow must fail, got {other:?}"),
+    }
+    assert_eq!(
+        harness.engine.get(&id).expect("record").steps[0]
+            .class
+            .as_deref(),
+        Some("implementation_error")
+    );
+}
+
+fn sum_fold() -> Value {
+    json!({
+        "mode": "fold",
+        "fold": {
+            "chunk": {"$from": "/chunk/value"},
+            "acc": {"$add": [{"$default": [{"$from": "/acc"}, 0]}, {"$from": "/chunk"}]}
+        }
+    })
+}
+
+#[test]
+fn fold_accumulates_each_data_event() {
+    let mut harness = Harness::new(settings());
+    harness.fake = Fake::default().with_target("svc.version", Effect::Read, true);
+    let id = harness.submit("digest", streaming_flow(sum_fold()), json!({}), Value::Null);
+    harness.tick();
+    emit(&harness.fake, EventKind::Data, json!({"value": 2}));
+    emit(&harness.fake, EventKind::Data, json!({"value": 3}));
+    harness.fake.complete(json!({"ignored": true}));
+    harness.tick();
+
+    match harness.reply() {
+        Ok(Reply::Value(value)) => assert_eq!(value, json!(5)),
+        other => panic!("unexpected reply: {other:?}"),
+    }
+    assert_eq!(
+        harness.engine.get(&id).expect("record").state,
+        RunState::Succeeded
+    );
+}
+
+#[test]
+fn a_retry_restarts_the_fold_from_its_initial_value() {
+    let mut harness = Harness::new(settings());
+    harness.fake = Fake::default().with_target("svc.version", Effect::Read, true);
+    let id = harness.submit("digest", streaming_flow(sum_fold()), json!({}), Value::Null);
+    harness.tick();
+    emit(&harness.fake, EventKind::Data, json!({"value": 10}));
+    harness.fake.fail(Failure::new(
+        Class::NotRunning,
+        Retry::After(Duration::from_secs(1)),
+        "try again",
+    ));
+    harness.tick();
+    harness.now = Now::at(1_001, 1_700_000_000);
+    harness.tick();
+    emit(&harness.fake, EventKind::Data, json!({"value": 2}));
+    harness.fake.complete(json!({"ignored": true}));
+    harness.tick();
+
+    match harness.reply() {
+        Ok(Reply::Value(value)) => assert_eq!(
+            value,
+            json!(2),
+            "the first attempt's accumulator is discarded"
+        ),
+        other => panic!("unexpected reply: {other:?}"),
+    }
+    assert_eq!(
+        harness.engine.get(&id).expect("record").steps[0].attempts,
+        2
+    );
+}
+
+#[test]
+fn a_fold_expression_error_fails_the_step() {
+    let mut harness = Harness::new(settings());
+    harness.fake = Fake::default().with_target("svc.version", Effect::Read, true);
+    let stream = json!({
+        "mode": "fold",
+        "fold": {
+            "chunk": {"$from": "/chunk/missing"},
+            "acc": {"$from": "/acc"}
+        }
+    });
+    let id = harness.submit("digest", streaming_flow(stream), json!({}), Value::Null);
+    harness.tick();
+    emit(&harness.fake, EventKind::Data, json!({"value": 1}));
+    harness.fake.complete(json!({"ignored": true}));
+    harness.tick();
+
+    match harness.reply() {
+        Err(failure) => assert_eq!(failure.class, Class::ImplementationError),
+        other => panic!("a fold error must fail, got {other:?}"),
+    }
+    let record = harness.engine.get(&id).expect("record");
+    assert_eq!(
+        record.steps[0].class.as_deref(),
+        Some("implementation_error")
+    );
+}

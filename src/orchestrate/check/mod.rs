@@ -24,12 +24,15 @@ use serde_json::{Map, Value};
 
 use crate::kernel::contract::{Capability, CapabilityName, Effect};
 use crate::kernel::registry::{Carrier, Registry, Service};
-use crate::orchestrate::model::{Entry, Expr, Flow, Join, Limits, Loop, Step, Target};
+use crate::orchestrate::model::{
+    Entry, Expr, Flow, Fold, Join, Limits, Loop, Step, Stream, StreamMode, Target,
+};
 
 pub use error::{Code, Error};
 
 use self::budget::{
     Budget, MAX_LOOP_ITEMS, MAX_NEEDS, MAX_PARALLEL_STEPS, MAX_RUNS_PER_FLOW, MAX_STEPS,
+    MAX_STREAM_EVENTS,
 };
 use self::scope::Scope;
 
@@ -45,8 +48,9 @@ const FLOW_FIELDS: [&str; 8] = [
     "on_complete",
     "on_error",
 ];
-const STEP_FIELDS: [&str; 10] = [
+const STEP_FIELDS: [&str; 11] = [
     "id", "needs", "target", "input", "output", "join", "when", "loop", "timeout", "retry",
+    "stream",
 ];
 
 /// One flow the resolver removed from the registry.
@@ -81,6 +85,7 @@ pub fn parse(value: &Value, limits: &crate::platform::limits::Limits) -> Result<
             &graph.ancestors,
             &consts,
             limits.max_timeout,
+            crate::kernel::contract::Limits::default().max_inline,
         )?);
     }
 
@@ -182,6 +187,19 @@ struct RawStep {
     when: Option<Value>,
     loop_: Option<RawLoop>,
     timeout_secs: Option<u64>,
+    stream: Option<RawStream>,
+}
+
+struct RawStream {
+    mode: Option<String>,
+    max_events: Option<Value>,
+    max_bytes: Option<Value>,
+    fold: Option<RawFold>,
+}
+
+struct RawFold {
+    acc: Value,
+    chunk: Value,
 }
 
 struct RawLoop {
@@ -297,6 +315,10 @@ fn parse_raw_step(value: &Value) -> Result<RawStep, Error> {
             ))
         })?),
     };
+    let stream = match object.get("stream") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(parse_raw_stream(value, &id)?),
+    };
     Ok(RawStep {
         id,
         needs,
@@ -307,6 +329,70 @@ fn parse_raw_step(value: &Value) -> Result<RawStep, Error> {
         when,
         loop_,
         timeout_secs,
+        stream,
+    })
+}
+
+const STREAM_FIELDS: [&str; 4] = ["mode", "max_events", "max_bytes", "fold"];
+
+fn parse_raw_stream(value: &Value, id: &str) -> Result<RawStream, Error> {
+    let object = value
+        .as_object()
+        .ok_or_else(|| Error::schema(format!("step \"{id}\": stream must be an object")))?;
+    for key in object.keys() {
+        if !STREAM_FIELDS.contains(&key.as_str()) {
+            return Err(Error::schema(format!(
+                "step \"{id}\": unknown stream field \"{key}\""
+            )));
+        }
+    }
+    let mode = match object.get("mode") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(
+            value
+                .as_str()
+                .ok_or_else(|| {
+                    Error::schema(format!("step \"{id}\": stream.mode must be a string"))
+                })?
+                .to_string(),
+        ),
+    };
+    let fold = match object.get("fold") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(parse_raw_fold(value, id)?),
+    };
+    Ok(RawStream {
+        mode,
+        max_events: object.get("max_events").cloned(),
+        max_bytes: object.get("max_bytes").cloned(),
+        fold,
+    })
+}
+
+fn parse_raw_fold(value: &Value, id: &str) -> Result<RawFold, Error> {
+    let object = value
+        .as_object()
+        .ok_or_else(|| Error::schema(format!("step \"{id}\": stream.fold must be an object")))?;
+    for key in object.keys() {
+        if key != "acc" && key != "chunk" {
+            return Err(Error::schema(format!(
+                "step \"{id}\": unknown stream.fold field \"{key}\""
+            )));
+        }
+    }
+    let Some(acc) = object.get("acc") else {
+        return Err(Error::schema(format!(
+            "step \"{id}\": stream.fold needs \"acc\""
+        )));
+    };
+    let Some(chunk) = object.get("chunk") else {
+        return Err(Error::schema(format!(
+            "step \"{id}\": stream.fold needs \"chunk\""
+        )));
+    };
+    Ok(RawFold {
+        acc: acc.clone(),
+        chunk: chunk.clone(),
     })
 }
 
@@ -433,6 +519,7 @@ fn parse_step(
     ancestors: &BTreeMap<String, BTreeSet<String>>,
     consts: &BTreeMap<String, Value>,
     max_timeout: std::time::Duration,
+    max_inline: usize,
 ) -> Result<Step, Error> {
     let empty = BTreeSet::new();
     let base = Scope {
@@ -440,6 +527,8 @@ fn parse_step(
         consts,
         reply: false,
         item: false,
+        acc: false,
+        chunk: false,
         run: false,
     };
 
@@ -453,6 +542,7 @@ fn parse_step(
         }
     };
 
+    let has_loop = raw.loop_.is_some();
     let loop_ = match raw.loop_ {
         None => None,
         Some(raw_loop) => {
@@ -507,6 +597,11 @@ fn parse_step(
         }
     }
 
+    let stream = match raw.stream {
+        None => None,
+        Some(raw_stream) => Some(build_stream(raw_stream, &raw.id, has_loop, max_inline)?),
+    };
+
     Ok(Step {
         id: raw.id,
         needs: raw.needs,
@@ -517,6 +612,100 @@ fn parse_step(
         when,
         loop_,
         timeout_secs: raw.timeout_secs,
+        stream,
+    })
+}
+
+/// Build one validated `stream` policy. The bounds are static so a bad
+/// definition fails at load, not after a trigger fires.
+fn build_stream(
+    raw: RawStream,
+    id: &str,
+    has_loop: bool,
+    max_inline: usize,
+) -> Result<Stream, Error> {
+    if has_loop {
+        return Err(Error::limit(format!(
+            "step \"{id}\": stream is not supported on a looped step"
+        )));
+    }
+    let mode = match raw.mode.as_deref() {
+        None | Some("collect") => StreamMode::Collect,
+        Some("fold") => StreamMode::Fold,
+        Some(other) => {
+            return Err(Error::schema(format!(
+                "step \"{id}\": stream.mode must be \"collect\" or \"fold\", got \"{other}\""
+            )))
+        }
+    };
+    let max_events = match raw.max_events.as_ref() {
+        None => 4096,
+        Some(value) => {
+            let Some(number) = value.as_u64() else {
+                return Err(Error::schema(format!(
+                    "step \"{id}\": stream.max_events must be a whole number"
+                )));
+            };
+            if number < 1 || number > u64::from(MAX_STREAM_EVENTS) {
+                return Err(Error::limit(format!(
+                    "step \"{id}\": stream.max_events must be between 1 and {MAX_STREAM_EVENTS}"
+                )));
+            }
+            number as u32
+        }
+    };
+    let max_bytes = match raw.max_bytes.as_ref() {
+        None => max_inline,
+        Some(value) => {
+            let Some(number) = value.as_u64() else {
+                return Err(Error::schema(format!(
+                    "step \"{id}\": stream.max_bytes must be a whole number"
+                )));
+            };
+            if number < 1 || number > max_inline as u64 {
+                return Err(Error::limit(format!(
+                    "step \"{id}\": stream.max_bytes must be between 1 and {max_inline}"
+                )));
+            }
+            number as usize
+        }
+    };
+    let fold = match (mode, raw.fold) {
+        (StreamMode::Collect, None) => None,
+        (StreamMode::Collect, Some(_)) => {
+            return Err(Error::schema(format!(
+                "step \"{id}\": stream.fold is only valid with stream.mode \"fold\""
+            )))
+        }
+        (StreamMode::Fold, None) => {
+            return Err(Error::schema(format!(
+                "step \"{id}\": stream.mode \"fold\" needs stream.fold"
+            )))
+        }
+        (StreamMode::Fold, Some(raw_fold)) => {
+            let empty_steps = BTreeSet::new();
+            let empty_consts = BTreeMap::new();
+            let scope = Scope {
+                steps: &empty_steps,
+                consts: &empty_consts,
+                reply: false,
+                item: false,
+                acc: true,
+                chunk: true,
+                run: false,
+            };
+            let mut budget = Budget::expression();
+            let acc = expr::parse(&raw_fold.acc, &scope, &mut budget)?;
+            let mut budget = Budget::expression();
+            let chunk = expr::parse(&raw_fold.chunk, &scope, &mut budget)?;
+            Some(Fold { acc, chunk })
+        }
+    };
+    Ok(Stream {
+        mode,
+        max_events,
+        max_bytes,
+        fold,
     })
 }
 
