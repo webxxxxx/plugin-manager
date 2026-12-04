@@ -73,3 +73,15 @@ fn file_roots_are_absolute_and_comma_separated() {
     .expect_err("relative roots are rejected");
     assert!(error.contains("absolute"), "{error}");
 }
+
+#[test]
+fn script_allow_requires_absolute_programs() {
+    let a = std::env::temp_dir().join("svcd-script-a");
+    let text = format!("flow_script_allow = {}\n", a.display());
+    let settings = super::parse(&text, std::path::Path::new(".")).expect("absolute program");
+    assert_eq!(settings.flow_script_allow, Some(vec![a]));
+
+    let error = super::parse("flow_script_allow = python3\n", std::path::Path::new("."))
+        .expect_err("relative program is rejected");
+    assert!(error.contains("absolute"), "{error}");
+}

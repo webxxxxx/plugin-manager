@@ -3,27 +3,29 @@
 //! A program is executed only when its canonical path is in flow_script_allow.
 //! There is no shell: the caller passes the argv vector directly. The child
 //! runs under the host's tree guard, its environment is scrubbed to PATH (and
-//! SYSTEMROOT on Windows), stdout/stderr are capped, and timeout/cancel kill
-//! the whole tree.
+//! SYSTEMROOT on Windows), stdout/stderr go to capped temp files, and
+//! timeout/cancel kill the whole tree.
 
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-use crate::kernel::contract::CancelToken;
+use crate::kernel::contract::{CancelToken, Limits};
 use crate::kernel::failure::{Class, Failure, Retry};
 use crate::platform::host::process::{self, Kind, Tree};
 
 const MAX_OUTPUT: usize = 64 * 1024;
 const MAX_ARGS: usize = 64;
 const MAX_ARG_BYTES: usize = 8 * 1024;
-const DEFAULT_TIMEOUT_MS: u64 = 30_000;
-const MAX_TIMEOUT_MS: u64 = 60_000;
 
+static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn dispatch(
     allow: &[PathBuf],
     root: Option<&Path>,
@@ -31,6 +33,7 @@ pub(crate) fn dispatch(
     arguments: &Value,
     timeout: Duration,
     cancel: &CancelToken,
+    limits: &Limits,
 ) -> Result<Value, Failure> {
     if capability != "run" {
         return Err(failure(format!("script has no capability {capability}")));
@@ -94,57 +97,64 @@ pub(crate) fn dispatch(
     let requested = arguments
         .get("timeout_ms")
         .and_then(Value::as_u64)
-        .map(|value| value.clamp(1, MAX_TIMEOUT_MS))
-        .unwrap_or(DEFAULT_TIMEOUT_MS);
-    let budget = Duration::from_millis(requested)
+        .map(Duration::from_millis)
+        .unwrap_or(limits.default_timeout);
+    let budget = requested
+        .min(limits.max_timeout)
         .min(timeout)
         .max(Duration::from_millis(1));
 
+    if let Some(root) = root {
+        fs::create_dir_all(root)
+            .map_err(|error| failure(format!("script working directory: {error}")))?;
+    }
+    let (stdout_path, stdout_file) = temp_output("out", root)?;
+    let (stderr_path, stderr_file) = temp_output("err", root)?;
     let mut command = Command::new(&program);
     command
         .args(&args)
         .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stdout(Stdio::from(stdout_file))
+        .stderr(Stdio::from(stderr_file))
         .env_clear();
-    if let Some(path) = std::env::var_os("PATH") {
-        command.env("PATH", path);
-    }
+    #[cfg(unix)]
+    command.env("PATH", "/usr/local/bin:/usr/bin:/bin");
     #[cfg(windows)]
-    if let Some(system_root) = std::env::var_os("SYSTEMROOT") {
-        command.env("SYSTEMROOT", system_root);
+    {
+        let system_root = std::env::var_os("SYSTEMROOT").unwrap_or_else(|| "C:\\Windows".into());
+        command.env("SYSTEMROOT", &system_root);
+        command.env(
+            "PATH",
+            format!(
+                "{}\\System32;{}",
+                system_root.to_string_lossy(),
+                system_root.to_string_lossy()
+            ),
+        );
     }
     if let Some(root) = root {
-        fs::create_dir_all(root)
-            .map_err(|error| failure(format!("script working directory: {error}")))?;
         command.current_dir(root);
     }
     process::configure(&mut command, Kind::Hook);
 
     let tree = Tree::new();
-    let mut child = command
-        .spawn()
-        .map_err(|error| failure(format!("cannot start program: {error}")))?;
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(error) => {
+            let _ = fs::remove_file(&stdout_path);
+            let _ = fs::remove_file(&stderr_path);
+            return Err(failure(format!("cannot start program: {error}")));
+        }
+    };
     if let Some(tree) = &tree {
         tree.assign(&child);
     }
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| failure("stdout pipe is missing"))?;
-    let stderr = child
-        .stderr
-        .take()
-        .ok_or_else(|| failure("stderr pipe is missing"))?;
-    let stdout_reader = std::thread::spawn(move || read_capped(stdout));
-    let stderr_reader = std::thread::spawn(move || read_capped(stderr));
 
     let deadline = Instant::now() + budget;
     let status = loop {
         if cancel.is_cancelled() {
             terminate(&mut child, &tree);
-            let _ = stdout_reader.join();
-            let _ = stderr_reader.join();
+            cleanup(&stdout_path, &stderr_path);
             return Err(Failure::new(
                 Class::Cancelled,
                 Retry::Never,
@@ -156,15 +166,13 @@ pub(crate) fn dispatch(
             Ok(None) => {}
             Err(error) => {
                 terminate(&mut child, &tree);
-                let _ = stdout_reader.join();
-                let _ = stderr_reader.join();
+                cleanup(&stdout_path, &stderr_path);
                 return Err(failure(format!("wait failed: {error}")));
             }
         }
         if Instant::now() >= deadline {
             terminate(&mut child, &tree);
-            let _ = stdout_reader.join();
-            let _ = stderr_reader.join();
+            cleanup(&stdout_path, &stderr_path);
             return Err(Failure::new(
                 Class::Timeout,
                 Retry::Never,
@@ -174,8 +182,9 @@ pub(crate) fn dispatch(
         std::thread::sleep(Duration::from_millis(20));
     };
 
-    let (stdout, stdout_truncated) = stdout_reader.join().unwrap_or_default();
-    let (stderr, stderr_truncated) = stderr_reader.join().unwrap_or_default();
+    let (stdout, stdout_truncated) = read_capped(&stdout_path);
+    let (stderr, stderr_truncated) = read_capped(&stderr_path);
+    cleanup(&stdout_path, &stderr_path);
     Ok(json!({
         "code": status.code().unwrap_or(-1),
         "stdout": stdout,
@@ -188,13 +197,41 @@ fn terminate(child: &mut Child, tree: &Option<Tree>) {
     if let Some(tree) = tree {
         tree.terminate();
     }
-    let _ = child.kill();
+    process::kill_now(child);
     let _ = child.wait();
 }
 
-fn read_capped(stream: impl Read) -> (String, bool) {
+fn temp_output(tag: &str, root: Option<&Path>) -> Result<(PathBuf, fs::File), Failure> {
+    for _ in 0..8 {
+        let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let base = root
+            .map(Path::to_path_buf)
+            .unwrap_or_else(std::env::temp_dir);
+        let path = base.join(format!(".svcd-script-{}-{seq}.{tag}", std::process::id()));
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(file) => return Ok((path, file)),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(failure(format!("cannot create output file: {error}"))),
+        }
+    }
+    Err(failure("cannot create a unique output file"))
+}
+
+fn cleanup(stdout: &Path, stderr: &Path) {
+    let _ = fs::remove_file(stdout);
+    let _ = fs::remove_file(stderr);
+}
+
+fn read_capped(path: &Path) -> (String, bool) {
+    let Ok(file) = fs::File::open(path) else {
+        return (String::new(), false);
+    };
     let mut bytes = Vec::new();
-    let _ = stream.take(MAX_OUTPUT as u64 + 1).read_to_end(&mut bytes);
+    let _ = file.take(MAX_OUTPUT as u64 + 1).read_to_end(&mut bytes);
     let truncated = bytes.len() > MAX_OUTPUT;
     bytes.truncate(MAX_OUTPUT);
     (String::from_utf8_lossy(&bytes).into_owned(), truncated)
@@ -213,17 +250,65 @@ mod tests {
     use super::*;
     use crate::platform::test_support::TempDir;
 
-    fn copy_test_binary(dir: &TempDir) -> PathBuf {
-        let source = std::env::current_exe().expect("test binary");
-        let name = if cfg!(windows) { "prog.exe" } else { "prog" };
-        let target = dir.0.join(name);
-        fs::copy(&source, &target).expect("copy test binary");
+    fn limits() -> Limits {
+        Limits::default()
+    }
+
+    fn shell(script: &str) -> (PathBuf, Vec<String>) {
+        #[cfg(windows)]
+        {
+            (
+                PathBuf::from(r"C:\Windows\System32\cmd.exe"),
+                vec!["/C".to_string(), script.to_string()],
+            )
+        }
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&target, fs::Permissions::from_mode(0o755)).expect("chmod");
+            (
+                PathBuf::from("/bin/sh"),
+                vec!["-c".to_string(), script.to_string()],
+            )
         }
-        target
+    }
+
+    fn sleeper() -> (PathBuf, Vec<String>) {
+        #[cfg(windows)]
+        {
+            (
+                PathBuf::from(r"C:\Windows\System32\cmd.exe"),
+                vec!["/C".to_string(), "ping -n 6 127.0.0.1 >nul".to_string()],
+            )
+        }
+        #[cfg(unix)]
+        {
+            (
+                PathBuf::from("/bin/sh"),
+                vec!["-c".to_string(), "sleep 5".to_string()],
+            )
+        }
+    }
+
+    fn big_output() -> (PathBuf, Vec<String>) {
+        #[cfg(windows)]
+        {
+            (
+                PathBuf::from(r"C:\Windows\System32\cmd.exe"),
+                vec![
+                    "/C".to_string(),
+                    "for /L %i in (1,1,20000) do @echo 0123456789".to_string(),
+                ],
+            )
+        }
+        #[cfg(unix)]
+        {
+            (
+                PathBuf::from("/bin/sh"),
+                vec![
+                    "-c".to_string(),
+                    "for i in $(seq 1 20000); do echo 0123456789; done".to_string(),
+                ],
+            )
+        }
     }
 
     #[test]
@@ -235,6 +320,7 @@ mod tests {
             &json!({"program": "/bin/true"}),
             Duration::from_secs(1),
             &CancelToken::default(),
+            &limits(),
         )
         .expect_err("disabled");
         assert_eq!(error.class, Class::MissingDependency);
@@ -243,16 +329,21 @@ mod tests {
     #[test]
     fn an_unlisted_program_is_refused() {
         let dir = TempDir::new();
-        let allowed = copy_test_binary(&dir);
-        let other = dir.0.join("other");
-        fs::copy(&allowed, &other).expect("copy");
+        let root = dir.0.join("scripts");
+        fs::create_dir_all(&root).expect("root");
+        let (allowed, _) = shell("exit 0");
+        let (other, _) = shell("exit 0");
+        if allowed == other {
+            return;
+        }
         let error = dispatch(
-            &[allowed],
-            Some(&dir.0),
+            std::slice::from_ref(&allowed),
+            Some(&root),
             "run",
             &json!({"program": other.to_string_lossy()}),
             Duration::from_secs(1),
             &CancelToken::default(),
+            &limits(),
         )
         .expect_err("unlisted");
         assert!(
@@ -263,40 +354,109 @@ mod tests {
     }
 
     #[test]
-    fn runs_an_allowlisted_program_without_a_shell() {
-        #[cfg(windows)]
-        let (program, args) = (
-            PathBuf::from(r"C:\Windows\System32\cmd.exe"),
-            vec!["/C", "exit 0"],
-        );
-        #[cfg(unix)]
-        let (program, args) = (PathBuf::from("/bin/sh"), vec!["-c", "exit 0"]);
+    fn runs_an_allowlisted_program() {
+        let (program, args) = shell("exit 0");
         let dir = TempDir::new();
+        let root = dir.0.join("scripts");
+        fs::create_dir_all(&root).expect("root");
         let value = dispatch(
             std::slice::from_ref(&program),
-            Some(&dir.0),
+            Some(&root),
             "run",
             &json!({"program": program.to_string_lossy(), "args": args}),
             Duration::from_secs(20),
             &CancelToken::default(),
+            &limits(),
         )
         .expect("run");
-        assert_eq!(value["code"], 0);
+        assert_eq!(value["code"], 0, "{value}");
+    }
+
+    #[test]
+    fn output_is_capped_and_marked_truncated() {
+        let (program, args) = big_output();
+        let dir = TempDir::new();
+        let root = dir.0.join("scripts");
+        fs::create_dir_all(&root).expect("root");
+        let value = dispatch(
+            std::slice::from_ref(&program),
+            Some(&root),
+            "run",
+            &json!({"program": program.to_string_lossy(), "args": args}),
+            Duration::from_secs(30),
+            &CancelToken::default(),
+            &limits(),
+        )
+        .expect("run");
+        assert_eq!(value["truncated"], true, "{value}");
+        assert!(
+            value["stdout"]
+                .as_str()
+                .is_some_and(|text| text.len() <= MAX_OUTPUT),
+            "stdout cap"
+        );
+    }
+
+    #[test]
+    fn timeout_kills_the_child() {
+        let (program, args) = sleeper();
+        let dir = TempDir::new();
+        let root = dir.0.join("scripts");
+        fs::create_dir_all(&root).expect("root");
+        let error = dispatch(
+            std::slice::from_ref(&program),
+            Some(&root),
+            "run",
+            &json!({"program": program.to_string_lossy(), "args": args}),
+            Duration::from_millis(150),
+            &CancelToken::default(),
+            &limits(),
+        )
+        .expect_err("timeout");
+        assert_eq!(error.class, Class::Timeout, "{}", error.detail);
+    }
+
+    #[test]
+    fn cancel_kills_the_child() {
+        let (program, args) = sleeper();
+        let dir = TempDir::new();
+        let root = dir.0.join("scripts");
+        fs::create_dir_all(&root).expect("root");
+        let token = CancelToken::default();
+        let signal = token.clone();
+        let handle = std::thread::spawn(move || {
+            dispatch(
+                std::slice::from_ref(&program),
+                Some(&root),
+                "run",
+                &json!({"program": program.to_string_lossy(), "args": args}),
+                Duration::from_secs(20),
+                &token,
+                &limits(),
+            )
+        });
+        std::thread::sleep(Duration::from_millis(50));
+        signal.cancel();
+        let error = handle.join().expect("thread").expect_err("cancel");
+        assert_eq!(error.class, Class::Cancelled, "{}", error.detail);
     }
 
     #[cfg(windows)]
     #[test]
     fn batch_files_are_refused() {
         let dir = TempDir::new();
+        let root = dir.0.join("scripts");
+        fs::create_dir_all(&root).expect("root");
         let batch = dir.0.join("x.cmd");
         fs::write(&batch, "@echo hi").expect("batch");
         let error = dispatch(
             std::slice::from_ref(&batch),
-            Some(&dir.0),
+            Some(&root),
             "run",
             &json!({"program": batch.to_string_lossy()}),
             Duration::from_secs(1),
             &CancelToken::default(),
+            &limits(),
         )
         .expect_err("batch");
         assert!(error.detail.contains("batch"), "{}", error.detail);

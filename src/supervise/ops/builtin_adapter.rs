@@ -123,6 +123,7 @@ impl BuiltinWire {
                 arguments,
                 timeout,
                 cancel,
+                &self.contract.limits,
             );
         }
         match capability {
