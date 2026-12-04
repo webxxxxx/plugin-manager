@@ -106,6 +106,11 @@
       finished_at: iso(-3590000),
       trigger: { kind: "cron", id: "every-morning" },
       checkpoint: { mode: "each", steps: ["main"] },
+      retry: {
+        eligible: true,
+        reason: null,
+        steps: [{ id: "main", rerun: ["main"], force: [], reason: null }],
+      },
       steps: [{ id: "main", state: "failed", error: "上游插件超时" }],
     },
   ];

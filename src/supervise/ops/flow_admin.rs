@@ -24,7 +24,7 @@ use crate::orchestrate::model::run::StepState;
 use crate::orchestrate::model::RunRecord;
 use crate::orchestrate::ops::checkpoint::CheckpointStore;
 use crate::orchestrate::ops::engine::Engine;
-use crate::orchestrate::ops::resume::rerun_steps;
+use crate::orchestrate::ops::resume::{holds_stream, rerun_steps, retry_plan, StepFacts};
 use crate::orchestrate::ops::store::StoreLimits;
 use crate::platform::clock::Clock;
 use crate::supervise::model::definition;
@@ -506,15 +506,78 @@ pub(crate) fn resume(
     Ok(json!({ "run_id": resumed, "resumed_from": run }))
 }
 
-/// A checkpointed input must not hold an ephemeral stream handle.
-fn holds_stream(value: &Value) -> bool {
-    match value {
-        Value::Object(fields) => {
-            fields.contains_key("$stream") || fields.values().any(holds_stream)
-        }
-        Value::Array(items) => items.iter().any(holds_stream),
-        _ => false,
+/// `flow.run` 附带的只读 `retry` 投影（#556）。它不会失败：run、flow 或
+/// checkpoint 解析不了时返回 `eligible: false` 和原因，运行详情照常渲染。
+pub(crate) fn retry_projection(host: &Supervisor, engine: &Engine, run: &str) -> Value {
+    let Some(record) = engine.get(run) else {
+        return retry_off(format!("unknown run: {run}"));
+    };
+    if !record.state.is_finished() {
+        return retry_off("run is still active".to_string());
     }
+    let Some(service) = host.registry.get(&record.flow) else {
+        return retry_off(format!("unknown flow: {}", record.flow));
+    };
+    let Some(binding) = service
+        .impl_ref
+        .as_ref()
+        .filter(|reference| reference.tag == COMPOSITE_TAG)
+        .map(|reference| reference.binding.clone())
+    else {
+        return retry_off(format!("{} is not a flow", record.flow));
+    };
+    let Ok(flow) = crate::orchestrate::parse(&binding, &host.config.limits) else {
+        return retry_off("the flow definition no longer parses".to_string());
+    };
+    let Some(checkpoint) = engine.load_checkpoint(&record.flow, run) else {
+        return retry_off(format!("run {run} has no checkpoint"));
+    };
+    let plan = retry_plan(
+        &flow,
+        &checkpoint,
+        record.state,
+        checkpoint.meta.binding == binding,
+        |id| {
+            let definition = flow
+                .steps
+                .iter()
+                .find(|step| step.id == id)
+                .ok_or_else(|| format!("step {id} is not in flow {}", record.flow))?;
+            let Some(target) = host.registry.get(&definition.target.service) else {
+                return Err(format!(
+                    "step {id} targets unknown service {}",
+                    definition.target.service
+                ));
+            };
+            let Some(capability) = target
+                .contract
+                .capability(&CapabilityName::new(definition.target.capability.clone()))
+            else {
+                return Err(format!(
+                    "step {id} targets unknown capability {}",
+                    definition.target.capability
+                ));
+            };
+            Ok(StepFacts {
+                effect: capability.effect,
+                idempotent: capability.idempotent,
+            })
+        },
+    );
+    json!({
+        "eligible": plan.eligible,
+        "reason": plan.reason,
+        "steps": plan.steps.iter().map(|step| json!({
+            "id": step.id,
+            "rerun": step.rerun,
+            "force": step.force,
+            "reason": step.reason,
+        })).collect::<Vec<_>>(),
+    })
+}
+
+fn retry_off(reason: String) -> Value {
+    json!({ "eligible": false, "reason": reason, "steps": [] })
 }
 
 /// Rebuild the registry from disk and reinstall the armed triggers. This is the
@@ -697,14 +760,6 @@ mod tests {
         let url =
             crate::kernel::registry::Service::builtin_url(&crate::platform::limits::test_default());
         assert_eq!(category(&url), "url");
-    }
-
-    #[test]
-    fn stream_inputs_are_detected_at_any_depth() {
-        assert!(holds_stream(&json!({"$stream": "handle"})));
-        assert!(holds_stream(&json!({"a": [{"b": {"$stream": "handle"}}]})));
-        assert!(!holds_stream(&json!({"a": "$stream"})));
-        assert!(!holds_stream(&json!({"a": 1})));
     }
 
     /// The samples under `samples/flows` are documentation that must stay
