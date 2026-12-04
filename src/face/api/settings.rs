@@ -367,6 +367,8 @@ pub(super) fn effective(
         "flow_max_steps_per_run" => json!(settings.flow().max_steps_per_run),
         "flow_max_bytes_per_run" => json!(settings.flow().max_bytes_per_run),
         "flow_max_run_secs" => json!(settings.flow().max_run_secs),
+        "flow_retry_attempts" => json!(settings.flow().retry_attempts),
+        "flow_retry_backoff_max_ms" => json!(settings.flow().retry_backoff_max_ms),
         "temp_retention_secs" => json!(settings.temp_retention().as_secs()),
         "temp_cleanup_interval_secs" => json!(settings.temp_cleanup_interval().as_secs()),
         "bind" => json!(bind),

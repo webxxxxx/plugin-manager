@@ -762,6 +762,7 @@ mod tests {
             ("close_action", _) => "tray",
             ("flow_runs_store", _) => "file",
             ("host_blocking_threads", _) => "2",
+            ("flow_retry_attempts", _) => "3",
             (_, Kind::Enum) => unreachable!("every enum key is listed above"),
             (_, Kind::Bytes) => "1048576",
             (_, Kind::Seconds) => "60",

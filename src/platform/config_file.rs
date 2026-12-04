@@ -224,6 +224,8 @@ pub fn generated(settings: &Settings) -> String {
          # flow_max_steps_per_run = 1024\n\
          # flow_max_bytes_per_run = 8388608\n\
          # flow_max_run_secs = 0\n\
+         # flow_retry_attempts = 3\n\
+         # flow_retry_backoff_max_ms = 5000\n\
          # Derived, read-only layout:\n\
          #   services.d = {services}\n\
          #   trust.d    = {trust}\n\

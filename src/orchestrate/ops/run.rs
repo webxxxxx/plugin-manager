@@ -25,7 +25,7 @@ use super::calls::{EventTally, StepCalls, StepDone, TargetFacts};
 use super::eval::{evaluate, evaluate_bool, EvalError, Scope, StepView};
 use super::log_line;
 
-pub(crate) use env::{RunBudget, RunEnd, RunEnv};
+pub(crate) use env::{RetryLimits, RunBudget, RunEnd, RunEnv};
 use env::{MAX_LOOP_FAILURES, PREVIEW_BYTES};
 pub(super) const MAX_ATTEMPTS: u32 = 3;
 pub(super) const MAX_BACKOFF_MS: u64 = 5_000;
@@ -632,15 +632,30 @@ impl ActiveRun {
 
     fn fail_step(&mut self, id: &str, failure: Failure, now: Now, clock: &Clock, env: &mut RunEnv) {
         let now_ms = clock.epoch_ms();
-        let Some(step) = self.steps.get(id) else {
-            return;
+        let (safe, attempts, backoff) = {
+            let Some(step) = self.steps.get(id) else {
+                return;
+            };
+            let safe = step.facts.is_some_and(|facts| {
+                failure.retry.shape() == RetryShape::Retryable
+                    && (facts.effect == crate::kernel::contract::Effect::Read || facts.idempotent)
+            });
+            let Some(definition) = self.flow.step(id) else {
+                return;
+            };
+            (
+                safe,
+                effective_attempts(definition, env.retry),
+                retry_backoff(&failure, definition, env.retry),
+            )
         };
-        let safe = step.facts.is_some_and(|facts| {
-            failure.retry.shape() == RetryShape::Retryable
-                && (facts.effect == crate::kernel::contract::Effect::Read || facts.idempotent)
-        });
-        if safe && step.item_attempts < MAX_ATTEMPTS && !self.cancelled {
-            let backoff = backoff_ms(&failure);
+        if safe
+            && self
+                .steps
+                .get(id)
+                .is_some_and(|step| step.item_attempts < attempts)
+            && !self.cancelled
+        {
             if let Some(step) = self.steps.get_mut(id) {
                 step.state = StepState::Pending;
                 step.retry_at_ms = Some(now.mono_ms + backoff);
@@ -764,6 +779,29 @@ pub(super) fn backoff_ms(failure: &Failure) -> u64 {
         Retry::After(delay) => (delay.as_millis() as u64).min(MAX_BACKOFF_MS),
         Retry::Never | Retry::Now => 0,
     }
+}
+
+/// 生效的重试次数（#584）：显式 `retry.attempts` > stream 的 1 > 全局
+/// `flow_retry_attempts`。stream 的默认 1 不受全局键影响。
+pub(super) fn effective_attempts(step: &Step, limits: RetryLimits) -> u32 {
+    if let Some(attempts) = step.retry.as_ref().and_then(|retry| retry.attempts) {
+        return u32::from(attempts);
+    }
+    if step.stream.is_some() {
+        1
+    } else {
+        limits.attempts.max(1)
+    }
+}
+
+/// 生效的退避（#584）：显式 `backoff_ms` 覆盖类别建议值，再夹到全局帽。
+pub(super) fn retry_backoff(failure: &Failure, step: &Step, limits: RetryLimits) -> u64 {
+    let base = step
+        .retry
+        .as_ref()
+        .and_then(|retry| retry.backoff_ms)
+        .unwrap_or_else(|| backoff_ms(failure));
+    base.min(limits.backoff_max_ms)
 }
 
 mod checkpoint;

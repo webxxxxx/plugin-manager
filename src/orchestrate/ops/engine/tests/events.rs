@@ -315,7 +315,8 @@ fn a_cancelled_run_keeps_the_events_it_already_recorded() {
 
 fn streaming_flow(stream: Value) -> Value {
     json!({
-        "steps": [{"id": "run", "target": "svc.version", "stream": stream}],
+        "steps": [{"id": "run", "target": "svc.version", "stream": stream,
+                   "retry": {"attempts": 2}}],
         "capability": {"name": "run", "desc": "d", "output": "run",
                        "effect": "read", "idempotent": true}
     })

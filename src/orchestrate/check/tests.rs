@@ -102,8 +102,11 @@ fn accepts_literal_mappings_and_an_implicit_input() {
 #[test]
 fn reserved_fields_fail_closed_but_null_is_absent() {
     let mut value = minimal();
+    value["steps"][0]["retry"] = json!({"attempts": 2});
+    parse(&value).expect("retry is a real field since #584");
+    let mut value = minimal();
     value["steps"][0]["retry"] = json!({"max": 2});
-    assert_eq!(code(&value), Code::Reserved);
+    assert_eq!(code(&value), Code::Schema);
     let mut value = minimal();
     value["on_complete"] = Value::Null;
     parse(&value).expect("null is absent");
@@ -459,6 +462,26 @@ fn loops_are_bounded_and_measure_literal_arrays() {
     value["const"] = json!({"items": [1, 2, 3]});
     value["steps"][0]["loop"] = json!({"over": {"$from": "/const/items"}, "max": 2});
     assert_eq!(code(&value), Code::Loop);
+}
+
+#[test]
+fn step_retry_ranges_are_checked_at_load() {
+    for retry in [
+        json!({"attempts": 0}),
+        json!({"attempts": 11}),
+        json!({"attempts": "two"}),
+        json!({"backoff_ms": 30_001}),
+        json!({"backoff_ms": -1}),
+        json!({"attempts": 2, "on": []}),
+        json!(1),
+    ] {
+        let mut value = minimal();
+        value["steps"][0]["retry"] = retry.clone();
+        assert_eq!(code(&value), Code::Schema, "retry {retry} must be rejected");
+    }
+    let mut value = minimal();
+    value["steps"][0]["retry"] = json!({"attempts": 10, "backoff_ms": 30_000});
+    parse(&value).expect("bounds are inclusive");
 }
 
 #[test]

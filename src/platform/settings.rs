@@ -78,6 +78,10 @@ pub struct Settings {
     pub flow_max_bytes_per_run: Option<usize>,
     /// Wall-clock limit for one run in seconds, 0..=86400; 0 = no limit (#578).
     pub flow_max_run_secs: Option<u32>,
+    /// Attempts per step, 1..=10, default 3 (#584); stream steps default to 1.
+    pub flow_retry_attempts: Option<u32>,
+    /// Hard cap on a step's retry backoff, 0..=30000 ms, default 5000 (#584).
+    pub flow_retry_backoff_max_ms: Option<u32>,
     pub file_roots: Option<Vec<PathBuf>>,
     pub script_allow: Option<Vec<PathBuf>>,
     /// Per-service log directory; empty uses the platform default.
