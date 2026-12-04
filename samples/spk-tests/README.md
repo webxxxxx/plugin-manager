@@ -32,7 +32,7 @@ cargo build
 ln -sf target/debug/svcd /tmp/plugin
 cd samples/spk
 /tmp/plugin bundle ../spk-tests/dep-base --key ../keys/sample-2026.key --key-id sample-2026
-# ... repeat for dep-app, mcp-echo, ws-panel, sse-panel
+# ... repeat for dep-app, mcp-echo, ws-panel, sse-panel, stream-panel
 ```
 
 `tools/spk_smoke.py` does the bundling for you and writes the packages to
@@ -43,6 +43,27 @@ The signing key is generated once (and is git-ignored):
 ```powershell
 node tools/gen_sample_key.mjs
 ```
+
+## Windows 上试装（可选）
+
+这些 manifest 按 WSL/Linux 写 `interpreter: python3`（Debian 上只有这个命令名）。
+Windows 的 `svcd` 是 LocalSystem 服务，只看到**机器 PATH**；按用户安装的 Python 不在其中，
+所以 `python3` / `python` 都会报 `not found on PATH`（`py -3` 也不行：你的 Python 只在
+HKCU 注册，LocalSystem 看不到）。
+
+1. 管理员把 Python 目录加进机器 PATH，并重启服务：
+
+   ```powershell
+   $machine = [Environment]::GetEnvironmentVariable('PATH','Machine')
+   [Environment]::SetEnvironmentVariable('PATH', "$machine;D:\soft\Python\Python310", 'Machine')
+   Restart-Service svcd
+   ```
+
+2. 打包时把解释器名覆盖成 `python`（源文件保持 `python3`）：
+
+   ```powershell
+   plugin bundle samples\spk-tests\stream-panel --interpreter python --key samples\keys\sample-2026.key --key-id sample-2026 -o samples\spk
+   ```
 
 ## Test
 
