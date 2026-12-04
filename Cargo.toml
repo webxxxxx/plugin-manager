@@ -19,7 +19,8 @@ http = []
 # Flow orchestration (#497): parse and validate `flow` services, and (from #498
 # on) schedule them. It deliberately does not depend on `http`: an embedded
 # supervisor can serve flows through the control channel without the web face,
-# and the lean build leaves the whole domain out.
+# and the lean build leaves the whole domain out. url is the first
+# third-party dependency of this feature: ureq 2 with rustls + webpki-roots.
 orchestrate = ["dep:ureq", "dep:url"]
 # `svc ui`: the desktop WebView shell, tray icon and desktop shortcuts. It is
 # deliberately not in `default`: only desktop packages opt in, so an embedded

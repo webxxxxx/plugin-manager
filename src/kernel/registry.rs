@@ -33,7 +33,7 @@ pub const RESERVED_DAEMON_ID: &str = "svcd";
 pub const COMPOSITE_TAG: &str = "composite";
 
 /// Whether `id` names something the daemon owns rather than a manageable
-/// service. Reserved ids (svc, svcd, builtin file/script) are rejected by
+/// service. Reserved ids (svc, svcd, builtin file/script/url) are rejected by
 /// `services.d` definitions.
 pub const RESERVED_BUILTIN_IDS: &[&str] = &["file", "script", "url"];
 

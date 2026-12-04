@@ -144,6 +144,7 @@ impl BuiltinWire {
                 capability,
                 arguments,
                 timeout,
+                cancel,
                 &self.contract.limits,
             );
         }

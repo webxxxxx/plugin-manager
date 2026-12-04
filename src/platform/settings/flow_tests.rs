@@ -106,4 +106,10 @@ fn url_allow_is_a_host_list() {
     )
     .expect_err("scheme is rejected");
     assert!(error.contains("host"), "{error}");
+    let error = super::parse(
+        "flow_url_allow = api.example.com:99999\n",
+        std::path::Path::new("."),
+    )
+    .expect_err("bad port");
+    assert!(error.contains("port"), "{error}");
 }

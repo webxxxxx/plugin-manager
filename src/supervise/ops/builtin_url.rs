@@ -4,6 +4,10 @@
 //! is admitted in tests so the client path can be exercised without a local
 //! CA), redirects are followed one hop at a time with the same check, and the
 //! response body is capped. No credentials are sent and no proxy is used.
+//!
+//! TLS is rustls with the webpki-roots bundle (static Mozilla roots): the
+//! daemon does not read the OS trust store, so private CAs and system-local
+//! distrust are out of scope for v1.
 
 use std::io::Read;
 use std::time::{Duration, Instant};
@@ -11,7 +15,7 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 use url::Url;
 
-use crate::kernel::contract::Limits;
+use crate::kernel::contract::{CancelToken, Limits};
 use crate::kernel::failure::{Class, Failure, Retry};
 
 const MAX_BODY: usize = 1024 * 1024;
@@ -22,6 +26,7 @@ pub(crate) fn dispatch(
     capability: &str,
     arguments: &Value,
     timeout: Duration,
+    cancel: &CancelToken,
     limits: &Limits,
 ) -> Result<Value, Failure> {
     if allow.is_empty() {
@@ -71,6 +76,13 @@ pub(crate) fn dispatch(
 
     let mut hops = 0;
     loop {
+        if cancel.is_cancelled() {
+            return Err(Failure::new(
+                Class::Cancelled,
+                Retry::Never,
+                "url request was cancelled",
+            ));
+        }
         check(&url, allow)?;
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
@@ -151,6 +163,7 @@ fn execute(
     timeout: Duration,
 ) -> Result<(u16, Option<String>, Vec<u8>, bool), Failure> {
     let agent = ureq::AgentBuilder::new()
+        .timeout(timeout)
         .timeout_connect(timeout)
         .timeout_read(timeout)
         .redirects(0)
@@ -175,7 +188,16 @@ fn execute(
             response
         }
         Err(ureq::Error::Transport(error)) => {
-            return Err(failure(format!("request failed: {error}")));
+            let class = if transport_timed_out(&error) {
+                Class::Timeout
+            } else {
+                Class::ImplementationError
+            };
+            return Err(Failure::new(
+                class,
+                Retry::Never,
+                format!("request failed: {error}"),
+            ));
         }
     };
     read_response(response)
@@ -200,6 +222,20 @@ fn read_response(
     Ok((status, location, bytes, truncated))
 }
 
+fn transport_timed_out(error: &ureq::Transport) -> bool {
+    use std::error::Error;
+    let mut source = error.source();
+    while let Some(current) = source {
+        if let Some(io) = current.downcast_ref::<std::io::Error>() {
+            if io.kind() == std::io::ErrorKind::TimedOut {
+                return true;
+            }
+        }
+        source = current.source();
+    }
+    false
+}
+
 fn failure(detail: impl Into<String>) -> Failure {
     Failure::new(Class::ImplementationError, Retry::Never, detail.into())
 }
@@ -221,10 +257,63 @@ mod tests {
         let handle = std::thread::spawn(move || {
             for response in responses {
                 let (mut socket, _) = listener.accept().expect("accept");
-                let mut buffer = [0u8; 8192];
-                let _ = socket.read(&mut buffer);
+                read_request(&mut socket);
                 let _ = socket.write_all(response.as_bytes());
             }
+        });
+        (port, handle)
+    }
+
+    /// Read the first packet, then drain a Content-Length body. Reading the
+    /// whole body matters on Windows: closing while the client is still writing
+    /// turns into WSAECONNABORTED.
+    fn read_request(socket: &mut std::net::TcpStream) {
+        let mut buffer = [0u8; 8192];
+        let Ok(read) = socket.read(&mut buffer) else {
+            return;
+        };
+        if read == 0 {
+            return;
+        }
+        let mut request = buffer[..read].to_vec();
+        let Some(end) = request.windows(4).position(|window| window == b"\r\n\r\n") else {
+            return;
+        };
+        let head = String::from_utf8_lossy(&request[..end]);
+        let length = head
+            .lines()
+            .find_map(|line| {
+                line.split_once(':')
+                    .filter(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+                    .and_then(|(_, value)| value.trim().parse::<usize>().ok())
+            })
+            .unwrap_or(0);
+        let need = end + 4 + length;
+        while request.len() < need {
+            let Ok(read) = socket.read(&mut buffer) else {
+                return;
+            };
+            if read == 0 {
+                return;
+            }
+            request.extend_from_slice(&buffer[..read]);
+        }
+    }
+
+    fn slow_server(delay: Duration) -> (u16, JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
+        let port = listener.local_addr().expect("addr").port();
+        let handle = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().expect("accept");
+            read_request(&mut socket);
+            std::thread::sleep(delay);
+            let _ = socket.write_all(
+                b"HTTP/1.1 200 OK
+Content-Length: 2
+Connection: close
+
+ok",
+            );
         });
         (port, handle)
     }
@@ -234,12 +323,38 @@ mod tests {
     }
 
     #[test]
+    fn https_and_the_allowlist_are_checked_without_network() {
+        let url = Url::parse("https://api.example.com/x").expect("url");
+        assert!(check(&url, &["api.example.com".to_string()]).is_ok());
+        assert!(check(&url, &["other.example.com".to_string()]).is_err());
+        let http = Url::parse("http://api.example.com").expect("url");
+        assert!(check(&http, &["api.example.com".to_string()]).is_err());
+    }
+
+    #[test]
+    fn a_pre_cancelled_token_is_refused() {
+        let token = CancelToken::default();
+        token.cancel();
+        let error = dispatch(
+            &["api.example.com".to_string()],
+            "get",
+            &json!({"url": "https://api.example.com"}),
+            Duration::from_secs(1),
+            &token,
+            &Limits::default(),
+        )
+        .expect_err("cancelled");
+        assert_eq!(error.class, Class::Cancelled);
+    }
+
+    #[test]
     fn an_empty_allowlist_disables_the_capability() {
         let error = dispatch(
             &[],
             "get",
             &json!({"url": "https://example.com"}),
             Duration::from_secs(1),
+            &CancelToken::default(),
             &Limits::default(),
         )
         .expect_err("disabled");
@@ -253,6 +368,7 @@ mod tests {
             "get",
             &json!({"url": "https://other.example.com"}),
             Duration::from_secs(1),
+            &CancelToken::default(),
             &Limits::default(),
         )
         .expect_err("host");
@@ -266,6 +382,7 @@ mod tests {
             "get",
             &json!({"url": "http://example.com"}),
             Duration::from_secs(1),
+            &CancelToken::default(),
             &Limits::default(),
         )
         .expect_err("scheme");
@@ -282,6 +399,7 @@ mod tests {
             "get",
             &json!({"url": format!("http://127.0.0.1:{port}/")}),
             Duration::from_secs(5),
+            &CancelToken::default(),
             &Limits::default(),
         )
         .expect("get");
@@ -301,12 +419,91 @@ mod tests {
             "get",
             &json!({"url": format!("http://127.0.0.1:{port}/")}),
             Duration::from_secs(5),
+            &CancelToken::default(),
             &Limits::default(),
         )
         .expect("redirect");
         handle.join().expect("server");
         assert_eq!(value["status"], 200);
         assert_eq!(value["body"], "done");
+    }
+
+    #[test]
+    fn a_cross_host_redirect_is_refused() {
+        let (port, handle) = serve(vec![
+            "HTTP/1.1 302 Found\r\nLocation: http://localhost/next\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        ]);
+        let error = dispatch(
+            &allow(port),
+            "get",
+            &json!({"url": format!("http://127.0.0.1:{port}/")}),
+            Duration::from_secs(5),
+            &CancelToken::default(),
+            &Limits::default(),
+        )
+        .expect_err("cross-host redirect");
+        handle.join().expect("server");
+        assert!(error.detail.contains("flow_url_allow"), "{}", error.detail);
+    }
+
+    #[test]
+    fn credentials_in_the_url_are_refused() {
+        let (port, handle) = serve(Vec::new());
+        let error = dispatch(
+            &allow(port),
+            "get",
+            &json!({"url": format!("http://user:pass@127.0.0.1:{port}/")}),
+            Duration::from_secs(1),
+            &CancelToken::default(),
+            &Limits::default(),
+        )
+        .expect_err("userinfo");
+        drop(handle);
+        assert!(error.detail.contains("credentials"), "{}", error.detail);
+    }
+
+    #[test]
+    fn a_large_response_is_capped_and_marked() {
+        let body = "x".repeat(MAX_BODY + 1);
+        let response: &'static str = Box::leak(
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            )
+            .into_boxed_str(),
+        );
+        let (port, handle) = serve(vec![response]);
+        let value = dispatch(
+            &allow(port),
+            "get",
+            &json!({"url": format!("http://127.0.0.1:{port}/")}),
+            Duration::from_secs(5),
+            &CancelToken::default(),
+            &Limits::default(),
+        )
+        .expect("caps");
+        handle.join().expect("server");
+        assert_eq!(value["truncated"], true);
+        assert!(value["body"]
+            .as_str()
+            .is_some_and(|text| text.len() <= MAX_BODY));
+    }
+
+    #[test]
+    fn a_slow_response_times_out() {
+        let (port, handle) = slow_server(Duration::from_secs(2));
+        let error = dispatch(
+            &allow(port),
+            "get",
+            &json!({"url": format!("http://127.0.0.1:{port}/"), "timeout_ms": 100}),
+            Duration::from_secs(5),
+            &CancelToken::default(),
+            &Limits::default(),
+        )
+        .expect_err("timeout");
+        drop(handle);
+        assert_eq!(error.class, Class::Timeout, "{}", error.detail);
     }
 
     #[test]
@@ -319,6 +516,7 @@ mod tests {
             "post",
             &json!({"url": format!("http://127.0.0.1:{port}/"), "body": "hello"}),
             Duration::from_secs(5),
+            &CancelToken::default(),
             &Limits::default(),
         )
         .expect("post");

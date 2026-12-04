@@ -180,11 +180,25 @@ fn parse_hosts(key: &str, value: &str, index: usize) -> Result<Vec<String>, Stri
         if part.is_empty() {
             continue;
         }
-        if part.contains('/') || part.contains('@') || part.contains(' ') {
+        if part.contains('/')
+            || part.contains('@')
+            || part.contains(' ')
+            || part.contains("://")
+            || part.starts_with(':')
+            || part.ends_with(':')
+        {
             return Err(format!(
                 "line {}: {key} entries must be host[:port], got {part}",
                 index + 1
             ));
+        }
+        if let Some((host, port)) = part.rsplit_once(':') {
+            if host.is_empty() || port.parse::<u16>().is_err() {
+                return Err(format!(
+                    "line {}: {key} port must be 1..65535, got {part}",
+                    index + 1
+                ));
+            }
         }
         hosts.push(part);
     }
