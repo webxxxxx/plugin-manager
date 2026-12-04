@@ -147,6 +147,7 @@ impl Notifier {
                 args,
                 timeout,
                 None,
+                None,
                 done,
             ) {
                 Ok(_token) => {

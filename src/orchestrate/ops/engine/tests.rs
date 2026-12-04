@@ -93,6 +93,7 @@ impl StepCalls for Fake {
         arguments: Value,
         _timeout: Duration,
         events: Option<crate::kernel::contract::EventSink>,
+        _parent: Option<crate::kernel::contract::ParentRef>,
         done: ReplySink,
     ) -> Result<CancelToken, CallError> {
         if let Some(rejection) = self.reject_next.take() {
@@ -1839,6 +1840,117 @@ fn a_changed_definition_cancels_a_queued_run() {
     assert!(
         matches!(harness.reply(), Err(failure) if failure.class == crate::kernel::failure::Class::Cancelled)
     );
+}
+
+fn child_wire(harness: &mut Harness) -> Box<dyn crate::kernel::contract::Wire> {
+    use crate::kernel::contract::{Capability, CapabilityName, ImplRef};
+    use crate::kernel::registry::Carrier;
+
+    let flow = json!({
+        "steps": [step("run", "a.get")],
+        "capability": {"name": "run", "desc": "d", "output": "run",
+                       "effect": "read", "idempotent": true}
+    });
+    let contract = crate::kernel::registry::contract_for(
+        "child",
+        "1.0.0",
+        vec![Capability {
+            name: CapabilityName::new("run"),
+            stream: false,
+            desc: "d".into(),
+            input_schema: None,
+            output_schema: None,
+            effect: Effect::Read,
+            idempotent: true,
+        }],
+        Carrier::Launcher,
+        &crate::platform::limits::test_default(),
+    );
+    let launcher = harness.engine.handle().launcher();
+    let wire = launcher
+        .launch(
+            &contract,
+            &ImplRef {
+                tag: crate::kernel::registry::COMPOSITE_TAG.into(),
+                binding: flow.clone(),
+            },
+        )
+        .expect("launch");
+    harness.fake.binding = Some(flow);
+    wire
+}
+
+#[test]
+fn a_child_run_records_its_parent_run_and_step() {
+    use crate::kernel::contract::{Invocation, ParentRef};
+
+    let mut harness = Harness::new(settings());
+    harness.fake = Fake::default().with_target("a.get", Effect::Read, true);
+    let mut wire = child_wire(&mut harness);
+    let invocation =
+        Invocation::new("run", json!({}), Duration::from_secs(5)).with_parent(ParentRef {
+            run: "parent-1".into(),
+            step: "call-child".into(),
+        });
+    let slot = harness.reply.clone();
+    let done: ReplySink = Box::new(move |outcome| {
+        *slot.lock().expect("reply slot") = Some(outcome);
+    });
+    wire.call(invocation, None, done).expect("queued");
+    harness.tick();
+    harness.fake.complete(json!({"ok": 1}));
+    harness.tick();
+    let child = harness
+        .engine
+        .list()
+        .into_iter()
+        .find(|run| run.parent_run.is_some())
+        .expect("child record");
+    assert_eq!(child.parent_run.as_deref(), Some("parent-1"));
+    assert_eq!(child.parent_step.as_deref(), Some("call-child"));
+    assert_eq!(child.state, RunState::Succeeded);
+}
+
+#[test]
+fn a_cancelled_parent_token_cancels_the_child_run() {
+    use crate::kernel::contract::{Invocation, ParentRef};
+
+    let mut harness = Harness::new(settings());
+    harness.fake = Fake::default().with_target("a.get", Effect::Read, true);
+    let mut wire = child_wire(&mut harness);
+    let invocation =
+        Invocation::new("run", json!({}), Duration::from_secs(5)).with_parent(ParentRef {
+            run: "parent-1".into(),
+            step: "call-child".into(),
+        });
+    let cancel = invocation.cancel.clone();
+    let slot = harness.reply.clone();
+    let done: ReplySink = Box::new(move |outcome| {
+        *slot.lock().expect("reply slot") = Some(outcome);
+    });
+    wire.call(invocation, None, done).expect("queued");
+    harness.tick();
+    assert_eq!(harness.fake.calls.len(), 1);
+    cancel.cancel();
+    harness.tick();
+    let child = harness
+        .engine
+        .list()
+        .into_iter()
+        .find(|run| run.parent_run.is_some())
+        .expect("child record");
+    assert_eq!(child.state, RunState::Cancelled);
+    match harness.reply() {
+        Err(failure) => {
+            assert_eq!(failure.class, crate::kernel::failure::Class::Cancelled);
+            assert!(
+                failure.detail.contains("parent run cancelled"),
+                "{}",
+                failure.detail
+            );
+        }
+        other => panic!("unexpected reply: {other:?}"),
+    }
 }
 
 #[test]

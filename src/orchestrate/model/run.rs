@@ -283,6 +283,11 @@ pub struct RunRecord {
     /// 重跑（或恢复）的起点 step（#593）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resumed_step: Option<String>,
+    /// 子流的父 run / 父 step（#589）；顶层 run 为 None。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_run: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_step: Option<String>,
     /// The resume was forced past the effect gate.
     #[serde(default)]
     pub resumed_force: bool,

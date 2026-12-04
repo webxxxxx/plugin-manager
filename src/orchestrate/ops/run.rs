@@ -143,6 +143,8 @@ pub(crate) struct ActiveRun {
     cancelled: bool,
     /// 进入 Paused 的单调时刻，用于批准后把暂停时长从墙钟预算里扣掉（#591）。
     pub(crate) paused_mono_ms: Option<u64>,
+    /// 父 step 的取消 token（#589）：父 run 取消或该 step 超时都会触发它。
+    parent_cancel: Option<crate::kernel::contract::CancelToken>,
     end_outcome: Option<Result<Reply, Failure>>,
     queued_ms: u64,
     started_ms: Option<u64>,
@@ -165,6 +167,8 @@ impl ActiveRun {
         now_ms: u64,
         parallel_steps: u32,
         checkpoint: bool,
+        parent: Option<crate::kernel::contract::ParentRef>,
+        parent_cancel: Option<crate::kernel::contract::CancelToken>,
     ) -> ActiveRun {
         let input_bytes = serde_json::to_vec(&input)
             .map(|bytes| bytes.len())
@@ -200,6 +204,8 @@ impl ActiveRun {
         let record = RunRecord {
             schema: 1,
             id,
+            parent_run: parent.as_ref().map(|parent| parent.run.clone()),
+            parent_step: parent.as_ref().map(|parent| parent.step.clone()),
             flow: service.clone(),
             trigger,
             state: RunState::Queued,
@@ -281,6 +287,7 @@ impl ActiveRun {
             finished: false,
             cancelled: false,
             paused_mono_ms: None,
+            parent_cancel,
             end_outcome: None,
             queued_ms: now_ms,
             started_ms: None,
@@ -434,6 +441,14 @@ impl ActiveRun {
     ) -> RunEnd {
         if self.finished || self.cancelled {
             return self.take_end();
+        }
+        // 父 run 取消/父 step 超时：子 run 走同一条取消路径（#589）。
+        if self
+            .parent_cancel
+            .as_ref()
+            .is_some_and(|cancel| cancel.is_cancelled())
+        {
+            return self.cancel(clock.epoch_ms(), env, "parent run cancelled");
         }
         let now_ms = clock.epoch_ms();
         // 墙钟预算走与 `flow.cancel` 相同的取消路径：卡死的 run 不能一直占着

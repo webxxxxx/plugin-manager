@@ -99,6 +99,8 @@ impl Engine {
             clock.epoch_ms(),
             self.settings.parallel_steps,
             each,
+            None,
+            None,
         );
         run.record.resumed_from = Some(source.clone());
         run.record.resumed_step = Some(from.to_string());

@@ -69,6 +69,7 @@ pub trait StepCalls {
         arguments: Value,
         timeout: Duration,
         events: Option<EventSink>,
+        parent: Option<crate::kernel::contract::ParentRef>,
         done: ReplySink,
     ) -> Result<CancelToken, CallError>;
 }
