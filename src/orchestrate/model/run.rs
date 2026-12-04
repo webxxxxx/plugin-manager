@@ -148,7 +148,15 @@ pub struct LoopRecord {
     pub filtered: u32,
     pub succeeded: u32,
     pub failed: u32,
+    /// Declared item concurrency (`loop.parallel`); 1 for records written
+    /// before #582.
+    #[serde(default = "default_parallel")]
+    pub parallel: u32,
     pub failures: Vec<LoopFailure>,
+}
+
+fn default_parallel() -> u32 {
+    1
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

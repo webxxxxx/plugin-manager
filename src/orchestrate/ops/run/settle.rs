@@ -80,6 +80,7 @@ impl ActiveRun {
     pub(crate) fn loop_item_succeeded(
         &mut self,
         id: &str,
+        index: usize,
         reply: Value,
         now: Now,
         clock: &Clock,
@@ -88,17 +89,18 @@ impl ActiveRun {
         let Some(step) = self.flow.step(id).cloned() else {
             return;
         };
-        let (item, index) = self
+        let item = self
             .steps
             .get(id)
-            .map(|step| (step.current_item.clone(), step.current_index))
-            .unwrap_or((None, None));
+            .and_then(|step| step.loop_state.as_ref())
+            .and_then(|state| state.items.get(index).cloned());
         let output = match step.output.as_ref() {
             None => reply.clone(),
-            Some(mapping) => match self.eval_output(mapping, &reply, item.as_ref(), index) {
+            Some(mapping) => match self.eval_output(mapping, &reply, item.as_ref(), Some(index)) {
                 Ok(value) => value,
                 Err(error) => {
-                    self.fail_step(id, eval_failure(error), now, clock, env);
+                    self.cancel_loop_inflight(id);
+                    self.settle_failed(id, eval_failure(error), clock.epoch_ms(), clock, env);
                     return;
                 }
             },
@@ -108,18 +110,11 @@ impl ActiveRun {
             .get_mut(id)
             .and_then(|step| step.loop_state.as_mut())
         {
-            state.outputs.push(output);
+            state.status[index] = LoopItemStatus::Done;
+            state.outputs[index] = Some(output);
             state.succeeded += 1;
-            state.next += 1;
         }
-        if let Some(step) = self.steps.get_mut(id) {
-            step.item_attempts = 0;
-            step.state = StepState::Pending;
-            step.current_item = None;
-            step.current_index = None;
-            step.deadline_ms = None;
-            step.token = None;
-        }
+        let _ = (now, env);
     }
 
     pub(crate) fn succeed_step(
@@ -224,6 +219,7 @@ pub(super) fn loop_record(state: &LoopState) -> LoopRecord {
         filtered: state.filtered,
         succeeded: state.succeeded,
         failed: state.failed,
+        parallel: state.parallel,
         failures: state.failures.clone(),
     }
 }

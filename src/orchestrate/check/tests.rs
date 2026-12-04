@@ -462,6 +462,22 @@ fn loops_are_bounded_and_measure_literal_arrays() {
 }
 
 #[test]
+fn loop_parallel_is_bounded() {
+    for parallel in [0, 65] {
+        let mut value = minimal();
+        value["steps"][0]["loop"] =
+            json!({"over": {"$from": "/input/x"}, "max": 2, "parallel": parallel});
+        assert_eq!(code(&value), Code::Loop);
+    }
+    let mut value = minimal();
+    value["steps"][0]["loop"] = json!({"over": {"$from": "/input/x"}, "max": 2, "parallel": "2"});
+    assert_eq!(code(&value), Code::Loop);
+    let mut value = minimal();
+    value["steps"][0]["loop"] = json!({"over": {"$from": "/input/x"}, "max": 2, "parallel": 64});
+    parse(&value).expect("64 is the cap");
+}
+
+#[test]
 fn mappings_are_budgeted_by_nodes_and_depth() {
     let mut value = minimal();
     value["steps"][0]["input"] = json!({"v": [1, 2, 3]});

@@ -31,8 +31,8 @@ use crate::orchestrate::model::{
 pub use error::{Code, Error};
 
 use self::budget::{
-    Budget, MAX_LOOP_ITEMS, MAX_NEEDS, MAX_PARALLEL_STEPS, MAX_RUNS_PER_FLOW, MAX_STEPS,
-    MAX_STREAM_EVENTS,
+    Budget, MAX_LOOP_ITEMS, MAX_LOOP_PARALLEL, MAX_NEEDS, MAX_PARALLEL_STEPS, MAX_RUNS_PER_FLOW,
+    MAX_STEPS, MAX_STREAM_EVENTS,
 };
 use self::scope::Scope;
 
@@ -207,6 +207,7 @@ struct RawLoop {
     over: Value,
     max: u32,
     filter: Option<Value>,
+    parallel: u32,
 }
 
 fn parse_steps(value: Option<&Value>) -> Result<Vec<RawStep>, Error> {
@@ -476,7 +477,7 @@ fn parse_loop(value: &Value, id: &str) -> Result<RawLoop, Error> {
         .as_object()
         .ok_or_else(|| Error::new(Code::Loop, format!("step \"{id}\": loop must be an object")))?;
     for key in object.keys() {
-        if !matches!(key.as_str(), "over" | "max" | "filter") {
+        if !matches!(key.as_str(), "over" | "max" | "filter" | "parallel") {
             return Err(Error::new(
                 Code::Loop,
                 format!("step \"{id}\": unknown loop field \"{key}\""),
@@ -508,10 +509,31 @@ fn parse_loop(value: &Value, id: &str) -> Result<RawLoop, Error> {
         None | Some(Value::Null) => None,
         Some(value) => Some(value.clone()),
     };
+    let parallel = match object.get("parallel") {
+        None | Some(Value::Null) => 1,
+        Some(value) => {
+            let number = value.as_u64().ok_or_else(|| {
+                Error::new(
+                    Code::Loop,
+                    format!("step \"{id}\": loop.parallel must be an integer, got {value}"),
+                )
+            })?;
+            if number < 1 || number > u64::from(MAX_LOOP_PARALLEL) {
+                return Err(Error::new(
+                    Code::Loop,
+                    format!(
+                        "step \"{id}\": loop.parallel must be between 1 and {MAX_LOOP_PARALLEL}, got {number}"
+                    ),
+                ));
+            }
+            number as u32
+        }
+    };
     Ok(RawLoop {
         over,
         max: max as u32,
         filter,
+        parallel,
     })
 }
 
@@ -568,6 +590,7 @@ fn parse_step(
                 over,
                 max: raw_loop.max,
                 filter,
+                parallel: raw_loop.parallel,
             })
         }
     };

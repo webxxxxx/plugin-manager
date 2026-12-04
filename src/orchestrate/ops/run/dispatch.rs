@@ -60,7 +60,7 @@ impl ActiveRun {
             state.item_attempts += 1;
             state.state = StepState::Running;
             state.current_input = Some(input.clone());
-            state.current_item = item;
+            state.current_item = item.clone();
             state.current_index = index;
             state.retry_at_ms = None;
             if state.started_ms.is_none() {
@@ -68,7 +68,19 @@ impl ActiveRun {
                 state.started_mono_ms = Some(now.mono_ms);
                 state.started_at = Some(iso8601(clock.epoch_ms()));
             }
-            state.attempts
+            match index {
+                Some(index) => {
+                    let Some(loop_state) = state.loop_state.as_mut() else {
+                        return;
+                    };
+                    loop_state.attempts[index] += 1;
+                    loop_state.status[index] = LoopItemStatus::Inflight;
+                    loop_state.inflight.insert(index);
+                    loop_state.retry_at[index] = None;
+                    loop_state.attempts[index]
+                }
+                None => state.attempts,
+            }
         };
         self.persist_step(id, StepState::Running, None, clock.epoch_ms(), env);
         // A declared stream policy accumulates this attempt's data events; a
@@ -147,6 +159,7 @@ impl ActiveRun {
                 run: run_id,
                 step: step_id,
                 attempt,
+                item: index,
                 outcome,
             });
         });
@@ -161,16 +174,38 @@ impl ActiveRun {
         ) {
             Ok(token) => {
                 self.in_flight += 1;
-                if let Some(state) = self.steps.get_mut(id) {
+                let deadline = clock.now().mono_ms + timeout.as_millis() as u64;
+                if let Some(index) = index {
+                    if let Some(state) = self
+                        .steps
+                        .get_mut(id)
+                        .and_then(|state| state.loop_state.as_mut())
+                    {
+                        state.tokens.insert(index, token);
+                        state.deadlines.insert(index, deadline);
+                    }
+                } else if let Some(state) = self.steps.get_mut(id) {
                     state.token = Some(token);
-                    state.deadline_ms = Some(clock.now().mono_ms + timeout.as_millis() as u64);
+                    state.deadline_ms = Some(deadline);
                 }
             }
             Err(error) => {
-                if let Some(state) = self.steps.get_mut(id) {
-                    state.deadline_ms = None;
+                let failure = error.into_failure();
+                if let Some(index) = index {
+                    if let Some(state) = self
+                        .steps
+                        .get_mut(id)
+                        .and_then(|state| state.loop_state.as_mut())
+                    {
+                        state.inflight.remove(&index);
+                    }
+                    self.fail_loop_item(id, index, failure, clock.now(), clock, env);
+                } else {
+                    if let Some(state) = self.steps.get_mut(id) {
+                        state.deadline_ms = None;
+                    }
+                    self.fail_step(id, failure, clock.now(), clock, env);
                 }
-                self.fail_step(id, error.into_failure(), clock.now(), clock, env);
             }
         }
     }
