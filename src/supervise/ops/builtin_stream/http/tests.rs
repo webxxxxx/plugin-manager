@@ -203,28 +203,34 @@ fn a_real_sse_step_records_its_events() {
 }
 
 #[test]
-fn a_stream_target_must_be_wss_off_loopback() {
-    let error = target(
+fn plain_ws_is_accepted_off_loopback() {
+    target(
         &json!({"url": "ws://api.example.com/socket"}),
         Scheme::WebSocket,
     )
-    .expect_err("ws");
-    assert_eq!(error.class, Class::ImplementationError);
+    .expect("ws");
     target(
         &json!({"url": "wss://api.example.com/socket"}),
         Scheme::WebSocket,
     )
     .expect("wss");
-}
-
-#[test]
-fn https_is_the_only_stream_scheme_off_loopback() {
-    let error = target(&json!({"url": "http://api.example.com"}), Scheme::Https).expect_err("http");
+    let error = target(
+        &json!({"url": "ws://api.example.com/socket"}),
+        Scheme::Https,
+    )
+    .expect_err("ws 不属于 sse 的 scheme 家族");
     assert_eq!(error.class, Class::ImplementationError);
 }
 
-/// A flow has to reach svcd's own plugin UI, which is plain HTTP/WS; loopback
-/// is allowed without TLS, while everything else keeps the secure scheme.
+#[test]
+fn plain_http_is_accepted_off_loopback() {
+    target(&json!({"url": "http://api.example.com"}), Scheme::Https).expect("http");
+    let error = target(&json!({"url": "http://api.example.com"}), Scheme::WebSocket)
+        .expect_err("http 不属于 ws 的 scheme 家族");
+    assert_eq!(error.class, Class::ImplementationError);
+}
+
+/// svcd 自己的插件 UI 是明文 HTTP/WS；loopback 一直可用，凭据仍然拒绝。
 #[test]
 fn loopback_stream_targets_may_stay_plaintext() {
     for url in [

@@ -1,7 +1,7 @@
 //! builtin url 能力（#520）。
 //!
-//! 没有 host 白名单：`http` 与 `https` 目标都可达（#546 起 `url.get` 也接受明文
-//! http；流式能力仍只收 https/wss，loopback 例外），重定向逐跳跟随并重新校验
+//! 没有 host 白名单：`http` 与 `https` 目标都可达（#546 起 `url.get` 接受明文
+//! http；#547 起流式能力也接受各自的明文 scheme），重定向逐跳跟随并重新校验
 //! scheme，响应体有上限。不发送凭据，也不走代理。
 //!
 //! 流式能力 url.sse 与 url.ws 在 builtin_stream（#521），复用同一套目标策略，
@@ -288,11 +288,13 @@ ok",
     }
 
     #[test]
-    fn stream_https_is_checked_without_network() {
+    fn stream_scheme_family_is_checked_without_network() {
         let url = Url::parse("https://api.example.com/x").expect("url");
         assert!(http::check_url(&url, http::Scheme::Https).is_ok());
         let plain = Url::parse("http://api.example.com").expect("url");
-        assert!(http::check_url(&plain, http::Scheme::Https).is_err());
+        assert!(http::check_url(&plain, http::Scheme::Https).is_ok());
+        let wrong = Url::parse("ws://api.example.com/x").expect("url");
+        assert!(http::check_url(&wrong, http::Scheme::Https).is_err());
     }
 
     #[test]
@@ -313,7 +315,7 @@ ok",
 
     #[test]
     fn http_outside_test_loopback_is_accepted_by_policy() {
-        // #546：非流式的 url.get 接受明文 http；流式能力仍然只收 https/wss。
+        // #546：非流式的 url.get 接受明文 http；流式能力按各自 scheme 家族校验（#547）。
         let target =
             http::http_target(&json!({"url": "http://api.example.com"})).expect("plain http");
         assert_eq!(target.scheme(), "http");

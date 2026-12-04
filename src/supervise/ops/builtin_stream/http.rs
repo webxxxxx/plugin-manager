@@ -14,7 +14,7 @@ use std::net::{TcpStream, ToSocketAddrs};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
-use url::{Host, Url};
+use url::Url;
 
 use crate::kernel::contract::{CancelToken, Limits};
 use crate::kernel::failure::{Class, Failure, Retry};
@@ -141,17 +141,15 @@ impl Deadline {
     }
 }
 
-/// The URL schemes a stream capability accepts.
+/// 流式能力接受的 scheme 家族。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Scheme {
     Https,
     WebSocket,
 }
 
-/// Parse and policy-check a stream target. There is no host allowlist; the
-/// scheme and the credential rule are the whole policy. Loopback may stay
-/// plaintext: those bytes never leave the host, and svcd's own plugin UI
-/// (`/plugin-ui/{id}/{token}/events|ws`) is plain HTTP/WS.
+/// 解析并校验流式目标。没有 host 白名单：scheme 家族与凭据规则就是全部策略。
+/// 明文与 TLS 都接受（#547）；要 TLS 就写 `https` / `wss`。
 pub(crate) fn target(arguments: &Value, scheme: Scheme) -> Result<Url, Failure> {
     let raw = arguments
         .get("url")
@@ -163,7 +161,7 @@ pub(crate) fn target(arguments: &Value, scheme: Scheme) -> Result<Url, Failure> 
 }
 
 /// 非流式 HTTP 的目标校验（#546）：`url.get` / `head` / `post` / `put` 同时接受
-/// 明文 `http` 与 `https`。流式能力仍走 [`target`]，非 loopback 只收 `https` / `wss`。
+/// 明文 `http` 与 `https`。流式能力走 [`target`]，按各自的 scheme 家族校验。
 pub(crate) fn http_target(arguments: &Value) -> Result<Url, Failure> {
     let raw = arguments
         .get("url")
@@ -189,16 +187,15 @@ pub(crate) fn check_http_url(url: &Url) -> Result<(), Failure> {
     Ok(())
 }
 
-/// 流式目标（`url.sse` / `url.ws`）的逐 URL 校验：scheme 与凭据。非 loopback
-/// 只收 `https` / `wss`，loopback 允许明文。
+/// 流式目标（`url.sse` / `url.ws`）的逐 URL 校验：只检查 scheme 家族与凭据。
+/// 明文与 TLS 都接受（#547）：sse 收 `http` / `https`，ws 收 `ws` / `wss`。
 pub(crate) fn check_url(url: &Url, scheme: Scheme) -> Result<(), Failure> {
-    let (secure, insecure, label) = match scheme {
-        Scheme::Https => ("https", "http", "https"),
-        Scheme::WebSocket => ("wss", "ws", "wss"),
+    let (secure, insecure) = match scheme {
+        Scheme::Https => ("https", "http"),
+        Scheme::WebSocket => ("wss", "ws"),
     };
-    let loopback_plain = url.scheme() == insecure && is_loopback(url);
-    if url.scheme() != secure && !loopback_plain {
-        return Err(failure(format!("url must be {label}")));
+    if url.scheme() != secure && url.scheme() != insecure {
+        return Err(failure(format!("url must be {insecure} or {secure}")));
     }
     if !url.username().is_empty() || url.password().is_some() {
         return Err(failure("url must not carry credentials"));
@@ -207,15 +204,6 @@ pub(crate) fn check_url(url: &Url, scheme: Scheme) -> Result<(), Failure> {
         return Err(failure("url has no host"));
     }
     Ok(())
-}
-
-fn is_loopback(url: &Url) -> bool {
-    match url.host() {
-        Some(Host::Ipv4(address)) => address.is_loopback(),
-        Some(Host::Ipv6(address)) => address.is_loopback(),
-        Some(Host::Domain("localhost")) => true,
-        _ => false,
-    }
 }
 
 /// The invocation's effective deadline: the caller's timeout_ms, the
