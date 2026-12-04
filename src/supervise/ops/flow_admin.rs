@@ -215,16 +215,17 @@ pub(crate) struct Applied {
     pub path: String,
 }
 
-/// Validate, write, reload and verify one flow definition.
-///
-/// A failing upsert never leaves an unloadable file behind: the previous bytes
-/// (or the absence of the file) are restored and the daemon reloaded again.
-pub(crate) fn upsert(
-    host: &mut Supervisor,
-    engine: &mut Engine,
-    clock: &Clock,
+/// Validate and write one flow definition, without reloading.
+pub(crate) struct PreparedUpsert {
+    pub(crate) applied: Applied,
+    pub(crate) target: PathBuf,
+    pub(crate) existing: Option<(PathBuf, Value)>,
+}
+
+pub(crate) fn prepare_upsert(
+    host: &Supervisor,
     value: &Value,
-) -> Result<Applied, ProblemError> {
+) -> Result<PreparedUpsert, ProblemError> {
     let validation = validate(host, value);
     if !validation.ok() {
         return Err(Problem::Invalid.error(issues_text(&validation.issues)));
@@ -257,34 +258,90 @@ pub(crate) fn upsert(
     if let Err(error) = write_atomic(&target, &bytes) {
         return Err(Problem::Invalid.error(format!("cannot write {}: {error}", target.display())));
     }
+    Ok(PreparedUpsert {
+        applied: Applied {
+            id,
+            replaced: existing.is_some(),
+            path: target.display().to_string(),
+        },
+        target,
+        existing,
+    })
+}
+
+/// The reloaded daemon must still see the flow as a flow.
+pub(crate) fn accept_upsert(host: &Supervisor, id: &str) -> Result<(), ProblemError> {
+    if super::flow::is_flow(host, id) {
+        Ok(())
+    } else {
+        Err(Problem::Invalid.error(format!(
+            "the daemon rejected \"{id}\" after writing it; the previous definition was restored"
+        )))
+    }
+}
+
+/// Restore the pre-upsert bytes; the caller triggers the reload.
+pub(crate) fn restore_upsert(prepared: &PreparedUpsert) {
+    let result = match &prepared.existing {
+        Some((path, document)) => definition_bytes(document)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+            .and_then(|bytes| write_atomic(path, &bytes)),
+        None => fs::remove_file(&prepared.target),
+    };
+    if let Err(error) = result {
+        warn!(
+            "flow.upsert: cannot roll back {}: {}",
+            prepared.target.display(),
+            error
+        );
+    }
+}
+
+/// Validate, write, reload and verify one flow definition.
+pub(crate) fn upsert(
+    host: &mut Supervisor,
+    engine: &mut Engine,
+    clock: &Clock,
+    value: &Value,
+) -> Result<Applied, ProblemError> {
+    let prepared = prepare_upsert(host, value)?;
     if let Err(error) = reload(host, engine, clock) {
-        rollback(&target, existing.as_ref(), host, engine, clock);
+        restore_upsert(&prepared);
+        if let Err(again) = reload(host, engine, clock) {
+            warn!(
+                "flow.upsert: reload after rollback failed: {}",
+                again.detail()
+            );
+        }
         return Err(error);
     }
-    if !super::flow::is_flow(host, &id) {
-        rollback(&target, existing.as_ref(), host, engine, clock);
-        return Err(Problem::Invalid.error(format!(
-            "the daemon rejected \"{id}\" after writing it; the previous definition was restored"
-        )));
+    if let Err(error) = accept_upsert(host, &prepared.applied.id) {
+        restore_upsert(&prepared);
+        if let Err(again) = reload(host, engine, clock) {
+            warn!(
+                "flow.upsert: reload after rollback failed: {}",
+                again.detail()
+            );
+        }
+        return Err(error);
     }
-    Ok(Applied {
-        id,
-        replaced: existing.is_some(),
-        path: target.display().to_string(),
-    })
+    Ok(prepared.applied)
 }
 
 /// Remove one flow definition and its `.disabled` marker, then reload.
 ///
 /// A flow with queued or running runs is a conflict unless `force`; forcing
 /// stops the flow first, which cancels those runs through the engine.
-pub(crate) fn delete(
+/// One flow definition removed from disk, before the reload.
+pub(crate) struct PreparedDelete;
+
+pub(crate) fn prepare_delete(
     host: &mut Supervisor,
     engine: &mut Engine,
     clock: &Clock,
     id: &str,
     force: bool,
-) -> Result<Value, ProblemError> {
+) -> Result<PreparedDelete, ProblemError> {
     let dir = host.config.paths.services_dir.clone();
     let Some((path, document)) = find_definition(&dir, id).map_err(|error| {
         Problem::Internal.error(format!("cannot scan {}: {error}", dir.display()))
@@ -319,6 +376,17 @@ pub(crate) fn delete(
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => warn!("flow.delete: cannot remove {}: {}", marker.display(), error),
     }
+    Ok(PreparedDelete)
+}
+
+pub(crate) fn delete(
+    host: &mut Supervisor,
+    engine: &mut Engine,
+    clock: &Clock,
+    id: &str,
+    force: bool,
+) -> Result<Value, ProblemError> {
+    prepare_delete(host, engine, clock, id, force)?;
     reload(host, engine, clock)?;
     Ok(json!({ "id": id, "deleted": true }))
 }
@@ -587,36 +655,6 @@ fn reload(host: &mut Supervisor, engine: &mut Engine, clock: &Clock) -> Result<(
     host.reload(clock)?;
     super::flow::sync(host, engine, clock);
     Ok(())
-}
-
-/// Restore the pre-upsert state: the old bytes when a definition existed,
-/// removal when it did not.
-fn rollback(
-    target: &Path,
-    existing: Option<&(PathBuf, Value)>,
-    host: &mut Supervisor,
-    engine: &mut Engine,
-    clock: &Clock,
-) {
-    let result = match existing {
-        Some((path, document)) => definition_bytes(document)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
-            .and_then(|bytes| write_atomic(path, &bytes)),
-        None => fs::remove_file(target),
-    };
-    if let Err(error) = result {
-        warn!(
-            "flow.upsert: cannot roll back {}: {}",
-            target.display(),
-            error
-        );
-    }
-    if let Err(error) = reload(host, engine, clock) {
-        warn!(
-            "flow.upsert: reload after rollback failed: {}",
-            error.detail()
-        );
-    }
 }
 
 /// The file that declares `id`, with its parsed document. The loader treats the
