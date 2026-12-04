@@ -350,11 +350,7 @@ mod tests {
             &limits(),
         )
         .expect_err("unlisted");
-        assert!(
-            error.detail.contains("script_allow"),
-            "{}",
-            error.detail
-        );
+        assert!(error.detail.contains("script_allow"), "{}", error.detail);
     }
 
     #[test]
@@ -379,7 +375,10 @@ mod tests {
     #[test]
     fn a_program_under_an_allowed_directory_runs() {
         let (program, args) = shell("exit 0");
-        let parent = program.parent().expect("program has a parent").to_path_buf();
+        let parent = program
+            .parent()
+            .expect("program has a parent")
+            .to_path_buf();
         let dir = TempDir::new();
         let root = dir.0.join("scripts");
         fs::create_dir_all(&root).expect("root");

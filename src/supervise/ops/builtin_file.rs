@@ -27,9 +27,7 @@ pub(crate) fn dispatch(
     arguments: &Value,
 ) -> Result<Value, Failure> {
     if roots.is_empty() {
-        return Err(unavailable(
-            "file capability has no roots: set file_roots",
-        ));
+        return Err(unavailable("file capability has no roots: set file_roots"));
     }
     match capability {
         "read" => read(roots, arguments),

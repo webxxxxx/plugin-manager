@@ -6,6 +6,7 @@ use crate::orchestrate::model::run::{RunError, StepState};
 use crate::orchestrate::ops::checkpoint::{Checkpoint, CheckpointMeta, StepCheckpoint};
 use crate::orchestrate::ops::log_line;
 use crate::orchestrate::ops::resume;
+use crate::platform::log::Level;
 
 use super::{settle, ActiveRun, RunEnv};
 
@@ -83,6 +84,7 @@ impl ActiveRun {
             log_line(
                 env.log,
                 now_ms,
+                Level::Error,
                 &format!(
                     "run {} checkpoint {id} write failed: {error}",
                     self.record.id
@@ -109,6 +111,7 @@ impl ActiveRun {
             log_line(
                 env.log,
                 now_ms,
+                Level::Error,
                 &format!(
                     "run {} checkpoint meta write failed: {error}",
                     self.record.id
@@ -136,6 +139,7 @@ impl ActiveRun {
                 log_line(
                     env.log,
                     now_ms,
+                    Level::Error,
                     &format!(
                         "run {} checkpoint {id} write failed: {error}",
                         self.record.id

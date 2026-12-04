@@ -94,6 +94,46 @@ impl Daemon {
         })
     }
 
+    /// 异步 install 的收尾：注册、记日志、起回旧版本的计划；不在这里等 start。
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn finish_install_begin(
+        &mut self,
+        call: CallId,
+        id: &str,
+        version: &str,
+        signature_verified: bool,
+        service: Service,
+        still_running: bool,
+        was_running: bool,
+        clock: &Clock,
+    ) -> Result<(Status, Option<crate::supervise::ops::lifecycle::StartPlan>), ProblemError> {
+        self.host.install(service, still_running)?;
+        self.bump_catalog();
+        info!(
+            "call={} {}",
+            call,
+            install_log_line(id, version, still_running, signature_verified,)
+        );
+        let status = self.host.status_for_id(id, clock.now()).ok_or_else(|| {
+            ProblemError::new(Problem::UnknownPlugin, format!("unknown plugin: {}", id))
+        })?;
+        let plan = if was_running && !still_running {
+            match self.host.start_service_begin(id, clock) {
+                Ok(plan) => Some(plan),
+                Err(error) => {
+                    warn!(
+                        "call={} plugin {}: installed, but could not start it again: {}",
+                        call, id, error
+                    );
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        Ok((status, plan))
+    }
+
     /// Put a plugin back the way the operator had it. A replace install stops
     /// the process to swap the files, so the same plugin has to be running when
     /// the upgrade returns: autostart (`enabled`) only covers daemon boot, and

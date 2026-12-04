@@ -64,24 +64,35 @@ impl ApiFace {
         self.tail_log_rpc("svcd", query)
     }
 
-    /// Clear one log (plugin when `id` is set, the daemon log otherwise). The
-    /// supervisor reports how many files it removed; zero means there was
-    /// nothing to clear, which the API states as 404.
-    fn clear_logs_rpc(&self, budget: &CallBudget, id: Option<&str>) -> Response {
-        let params = match id {
-            Some(id) => json!({ "id": id }),
-            None => json!({}),
-        };
-        match self.rpc(budget, "svc.logs.clear", params) {
+    /// Clear one log through `method`: the daemon/plugin logs go through
+    /// `svc.logs.clear`, the engine's through `flow.logs.clear`. The daemon
+    /// reports how many files it removed; zero means there was nothing to
+    /// clear, which the API states as 404 under `label`.
+    pub(super) fn clear_log_rpc(
+        &self,
+        budget: &CallBudget,
+        method: &str,
+        params: Value,
+        label: &str,
+    ) -> Response {
+        match self.rpc(budget, method, params) {
             Ok(value) => {
                 if value.get("files").and_then(Value::as_u64).unwrap_or(0) == 0 {
-                    let label = id.unwrap_or("svcd");
                     return error_response(404, "not_found", &format!("no log for {}", label));
                 }
                 Response::json(200, &value)
             }
             Err(response) => response,
         }
+    }
+
+    /// Clear one log (plugin when `id` is set, the daemon log otherwise).
+    fn clear_logs_rpc(&self, budget: &CallBudget, id: Option<&str>) -> Response {
+        let (params, label) = match id {
+            Some(id) => (json!({ "id": id }), id),
+            None => (json!({}), "svcd"),
+        };
+        self.clear_log_rpc(budget, "svc.logs.clear", params, label)
     }
 
     pub(super) fn logs(&self, call: &ApiCall<'_>) -> Response {

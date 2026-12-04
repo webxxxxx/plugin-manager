@@ -328,17 +328,19 @@ pub(crate) fn rpc_body(id: u64, name: &str) -> Vec<u8> {
 // /proc is the practical Unix way to read another process's thread count; the
 // behavior tests stay platform-neutral, so this supplemental check is gated to
 // Linux. #126 merged the plugin stdio reactor into the supervisor loop, so the
-// default S4 baseline is four: the main/supervisor thread, the server loop and
-// two blocking-pool workers. Keep-alive connections and SSE streams are driven
-// by the server loop, so none of them may add a thread each.
+// default S4 baseline used to be four: the main/supervisor thread, the server
+// loop and two blocking-pool workers. #551 added the daemon's own bounded pool
+// (two workers by default) and the loop watchdog, so the baseline is seven.
+// Keep-alive connections and SSE streams are driven by the server loop, so none
+// of them may add a thread each.
 // ---------------------------------------------------------------------------
 
 /// The default S4 topology: supervisor (which also polls plugin stdio), server
-/// loop and the two blocking workers the thread test pins with
-/// `blocking_threads = 2`. Update this pin in the slice that changes the
-/// baseline.
+/// loop, the two HTTP blocking workers the thread test pins with
+/// `blocking_threads = 2`, the daemon's two host blocking workers and the loop
+/// watchdog. Update this pin in the slice that changes the baseline.
 #[cfg(target_os = "linux")]
-pub(crate) const IDLE_DAEMON_THREADS: usize = 4;
+pub(crate) const IDLE_DAEMON_THREADS: usize = 7;
 
 #[cfg(target_os = "linux")]
 pub(crate) fn daemon_threads(pid: u32) -> usize {

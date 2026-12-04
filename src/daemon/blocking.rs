@@ -341,6 +341,7 @@ fn worker<T: Send + 'static>(
 }
 
 /// 池任务：纯 I/O 命令直接回包；异步命令的一段把结果送回事件循环。
+#[allow(clippy::large_enum_variant)] // 每个 in-flight 安装才有一条，大变体只在 worker 上走一次；boxing 只会给每次提交多一次分配。
 pub(super) enum HostTask {
     Reply(Work),
     InstallVerify {
@@ -354,6 +355,13 @@ pub(super) enum HostTask {
         install: crate::face::control::Install,
         verified: VerifiedInstall,
         still_running: bool,
+    },
+    UninstallRemove {
+        call: CallId,
+        config: Arc<Config>,
+        id: String,
+        purge: bool,
+        force: bool,
     },
 }
 
@@ -378,6 +386,25 @@ fn run_host(task: HostTask, completions: &Mutex<SyncSender<Completion>>) {
                     |_| Err(Problem::Internal.error("the install verify job panicked")),
                 );
             send_completion(completions, Completion::InstallVerified { call, outcome });
+        }
+        HostTask::UninstallRemove {
+            call,
+            config,
+            id,
+            purge,
+            force,
+        } => {
+            let outcome = catch_unwind(AssertUnwindSafe(|| {
+                let mut poll = || {};
+                let mut hooks = crate::supervise::ops::hook::Runner::new(
+                    &config.paths,
+                    &config.limits,
+                    &mut poll,
+                );
+                crate::manage::uninstall(&config.paths, &id, purge, force, &mut hooks)
+            }))
+            .unwrap_or_else(|_| Err(Problem::Internal.error("the uninstall job panicked")));
+            send_completion(completions, Completion::UninstallRemoved { call, outcome });
         }
         HostTask::InstallCommit {
             call,
@@ -547,7 +574,7 @@ mod tests {
     fn a_panicking_task_does_not_kill_the_worker() {
         let (done_tx, done_rx) = mpsc::channel();
         let mut pool = BoundedPool::new(1, 4, move |task: TestTask| task());
-        accept(pool.submit(Box::new(|| panic!("boom")) as TestTask));
+        accept(pool.submit(Box::new(|| -> () { panic!("boom") }) as TestTask));
         let done_tx = std::sync::Mutex::new(done_tx);
         accept(pool.submit(Box::new(move || {
             done_tx.lock().unwrap().send(()).ok();

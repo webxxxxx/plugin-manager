@@ -17,6 +17,7 @@ use super::*;
 pub(super) static ROUTES: &[routes::ApiRouteDef] = &[
     routes::ApiRouteDef::api("GET", "/api/v1/flows", "flow_list", false),
     routes::ApiRouteDef::api("GET", "/api/v1/flows/logs", "flow_logs", false),
+    routes::ApiRouteDef::api("DELETE", "/api/v1/flows/logs", "flow_logs_clear", false),
     routes::ApiRouteDef::api(
         "GET",
         "/api/v1/flows/{id}/definition",
@@ -46,6 +47,10 @@ pub(super) static ROUTES: &[routes::ApiRouteDef] = &[
 pub(super) static HANDLERS: &[(&str, HandlerKind)] = &[
     ("flow_list", HandlerKind::Response(ApiFace::flow_list)),
     ("flow_logs", HandlerKind::Response(ApiFace::flow_logs)),
+    (
+        "flow_logs_clear",
+        HandlerKind::Response(ApiFace::flow_logs_clear),
+    ),
     (
         "flow_definition",
         HandlerKind::Response(ApiFace::flow_definition),
@@ -83,6 +88,14 @@ impl ApiFace {
     /// console's log viewer opens it from the 编排 header (#536).
     pub(super) fn flow_logs(&self, call: &ApiCall<'_>) -> Response {
         self.tail_log_rpc("flows", call.query())
+    }
+
+    /// `DELETE /api/v1/flows/logs`: clear the engine's `flows.log`. The clear
+    /// runs through the sink that holds the open handle, so the engine keeps
+    /// writing into the visible file (#553). A daemon that removed nothing
+    /// answers 404, like the daemon and plugin log clears.
+    pub(super) fn flow_logs_clear(&self, call: &ApiCall<'_>) -> Response {
+        self.clear_log_rpc(call.budget(), "flow.logs.clear", json!({}), "flows")
     }
 
     /// `GET /api/v1/flows/{id}/definition`: the stored document, for the
@@ -210,6 +223,9 @@ impl ApiFace {
         absent(call)
     }
     pub(super) fn flow_logs(&self, call: &ApiCall<'_>) -> Response {
+        absent(call)
+    }
+    pub(super) fn flow_logs_clear(&self, call: &ApiCall<'_>) -> Response {
         absent(call)
     }
     pub(super) fn flow_definition(&self, call: &ApiCall<'_>) -> Response {

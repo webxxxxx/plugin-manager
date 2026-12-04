@@ -24,7 +24,7 @@ fn script_allow_requires_absolute_paths() {
     let settings = parse(&text, Path::new(".")).expect("absolute path");
     assert_eq!(settings.script_allow, Some(vec![a]));
 
-    let error = parse("script_allow = python3\n", Path::new("."))
-        .expect_err("relative path is rejected");
+    let error =
+        parse("script_allow = python3\n", Path::new(".")).expect_err("relative path is rejected");
     assert!(error.contains("absolute"), "{error}");
 }

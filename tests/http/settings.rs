@@ -98,16 +98,18 @@ fn settings_get_reports_values_sources_and_metadata() {
     assert_eq!(response.status, 200, "{:?}", response.body);
     let keys = response.body["keys"].as_array().expect("keys");
     // Live keys; `config_doc`'s own guard keeps the table honest, this pins
-    // that the route projects every key the build can actually apply. The
-    // 编排 group (10 keys, #490/#518/#519/#520/#522) follows `orchestrate` and
-    // 桌面 (`close_action`) follows `gui`, so an http-only build shows neither
-    // — the console derives one tab per group from this payload. The builtin
-    // `file` / `script` allowlists sit in 安全 and are always present.
+    // that the route projects every key the build can actually apply. The base
+    // is 61: the original 60 plus `host_blocking_threads`, the daemon's own
+    // blocking-pool size (#551). The 编排 group (10 keys,
+    // #490/#518/#519/#520/#522) follows `orchestrate` and 桌面 (`close_action`)
+    // follows `gui`, so an http-only build shows neither — the console derives
+    // one tab per group from this payload. The builtin `file` / `script`
+    // allowlists sit in 安全 and are always present.
     let optional = if cfg!(feature = "flow") { 10 } else { 0 };
     let desktop = if cfg!(feature = "gui") { 1 } else { 0 };
     assert_eq!(
         keys.len(),
-        60 + optional + desktop,
+        61 + optional + desktop,
         "the screen shows every documented key its build can apply"
     );
     assert_eq!(

@@ -442,7 +442,10 @@ fn send_on(
     loop {
         match receiver.recv_timeout(Duration::from_millis(10)) {
             Ok(line) => return serde_json::from_str(&line).expect("response"),
-            Err(mpsc::RecvTimeoutError::Timeout) => daemon.drain_completions(&clock()),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                daemon.drain_completions(&clock());
+                daemon.advance_lifecycles(&clock());
+            }
             Err(mpsc::RecvTimeoutError::Disconnected) => panic!("control reply lost"),
         }
     }

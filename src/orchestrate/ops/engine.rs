@@ -7,6 +7,7 @@
 //! re-enter the engine that is dispatching it.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, SyncSender, TryRecvError};
 use std::sync::Arc;
@@ -24,7 +25,7 @@ use crate::orchestrate::model::run::{NotificationState, Trigger};
 use crate::orchestrate::model::Flow;
 use crate::platform::clock::{iso8601, Clock, Now};
 use crate::platform::config::Config;
-use crate::platform::log::LogSink;
+use crate::platform::log::{Level, LogSink};
 use crate::platform::settings::FlowSettings;
 
 use super::calls::{StepCalls, StepDone, StepEventMsg, EVENT_QUEUE};
@@ -97,6 +98,9 @@ pub struct Engine {
     checkpoints: CheckpointStore,
     ring: Ring,
     log: Option<LogSink>,
+    /// The directory `flows.log` lives in, for the fallback when the sink
+    /// could not be opened at startup.
+    logs_dir: PathBuf,
     boot_ms: u64,
     platform: crate::platform::limits::Limits,
     pid: u32,
@@ -138,6 +142,7 @@ impl Engine {
         );
         let ring = Ring::new(128, 2 * 1024 * 1024);
         let log = LogSink::open(&config.paths.logs_dir, "flows", &config.limits).ok();
+        let logs_dir = config.paths.logs_dir.clone();
         let (inbound_tx, inbound_rx) = std::sync::mpsc::channel();
         let (done_tx, done_rx) = std::sync::mpsc::channel();
         let (event_tx, event_rx) = std::sync::mpsc::sync_channel(EVENT_QUEUE);
@@ -147,6 +152,7 @@ impl Engine {
             checkpoints,
             ring,
             log,
+            logs_dir,
             boot_ms,
             platform: (*config.limits).clone(),
             pid: std::process::id(),
@@ -186,6 +192,7 @@ impl Engine {
             log_line(
                 &mut self.log,
                 now_ms,
+                Level::Warn,
                 &format!("{repaired_checkpoints} checkpoint(s) marked interrupted"),
             );
         }
@@ -193,6 +200,7 @@ impl Engine {
             log_line(
                 &mut self.log,
                 now_ms,
+                Level::Warn,
                 &format!("run {id} marked failed: daemon restarted"),
             );
         }
@@ -202,6 +210,7 @@ impl Engine {
             log_line(
                 &mut self.log,
                 now_ms,
+                Level::Warn,
                 &format!("run {id} notification marked failed: daemon restarted"),
             );
         }
@@ -213,6 +222,33 @@ impl Engine {
             }
         }
         self.next_gc_ms = 0;
+    }
+
+    /// Clear `flows.log` (and its rotations) through the sink that holds the
+    /// open handle, then write the audit line into the file it just reopened.
+    /// Going through the sink is what keeps the engine writing into the
+    /// visible file: on Windows a removed-but-open path becomes delete-pending
+    /// (#262), and on Unix the handle would keep appending to an unlinked
+    /// inode. A sink that failed to open at startup has no handle, so the
+    /// files are removed directly instead.
+    pub fn clear_log(&mut self, clock: &Clock) -> std::io::Result<usize> {
+        let removed = match self.log.as_mut() {
+            Some(sink) => sink.reset()?,
+            None => crate::platform::log::remove_log_files(
+                &self.logs_dir,
+                "flows",
+                self.platform.log_rotations,
+            )?,
+        };
+        if removed > 0 {
+            log_line(
+                &mut self.log,
+                clock.epoch_ms(),
+                Level::Info,
+                &format!("logs cleared: flows ({} files)", removed),
+            );
+        }
+        Ok(removed)
     }
 
     pub fn next_wait(&self, now: Now) -> Duration {
@@ -268,6 +304,7 @@ impl Engine {
                 log_line(
                     &mut self.log,
                     clock.epoch_ms(),
+                    Level::Debug,
                     &format!("run store GC removed {removed} file(s)"),
                 );
             }
@@ -288,6 +325,7 @@ impl Engine {
                 log_line(
                     &mut self.log,
                     clock.epoch_ms(),
+                    Level::Debug,
                     &format!("checkpoint GC removed {orphans} orphan(s)"),
                 );
             }
@@ -296,6 +334,7 @@ impl Engine {
                 log_line(
                     &mut self.log,
                     clock.epoch_ms(),
+                    Level::Debug,
                     &format!("checkpoint GC removed {removed_checkpoints} run(s)"),
                 );
             }
@@ -433,6 +472,7 @@ impl Engine {
             log_line(
                 &mut self.log,
                 clock.epoch_ms(),
+                Level::Info,
                 &format!("run {id} started flow={}", run.record.flow),
             );
             running_total += 1;
@@ -489,6 +529,7 @@ impl Engine {
                     log_line(
                         &mut self.log,
                         clock.epoch_ms(),
+                        Level::Warn,
                         &format!("run {} checkpoint finish failed: {error}", run.record.id),
                     );
                 }
@@ -528,6 +569,7 @@ impl Engine {
                 log_line(
                     &mut self.log,
                     clock.epoch_ms(),
+                    Level::Warn,
                     &format!(
                         "run {} notification input failed: {}",
                         run.record.id, error.detail

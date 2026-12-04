@@ -42,11 +42,15 @@ impl Daemon {
     pub(super) fn event_loop(&mut self, clock: &Clock) {
         loop {
             self.drain_completions(clock);
+            self.advance_lifecycles(clock);
             self.watchdog.beat(watchdog::Phase::Drain);
             let disconnected = self.drain(clock);
             let now = clock.now();
             self.watchdog.beat(watchdog::Phase::HostTick);
             self.host.tick(now, clock);
+            if self.host.take_rescan_request() {
+                self.begin_reload_internal();
+            }
             // The engine runs after the supervisor pump so step completions
             // fired by that pump are already in its queue. Step calls go back
             // through the supervisor, never around it.
@@ -105,10 +109,12 @@ impl Daemon {
                 Problem::Internal.error("daemon is shutting down"),
             );
             entry.reply.send(rpc::to_line(&stamp_call(response, call)));
-            super::plugins::cleanup_temp_payload(
-                &self.config.paths,
-                std::path::Path::new(&entry.install.path),
-            );
+            if let pending::Command::Install(state) = &entry.command {
+                super::plugins::cleanup_temp_payload(
+                    &self.config.paths,
+                    std::path::Path::new(&state.install.path),
+                );
+            }
         }
         #[cfg(feature = "flow")]
         self.engine.shutdown(clock);
@@ -173,6 +179,40 @@ impl Daemon {
                 self.begin_install(install, call, id, incoming.reply);
                 return;
             }
+            control::Command::Start { service } => {
+                self.begin_lifecycle(ServiceOp::Start, service, call, id, incoming.reply, clock);
+                return;
+            }
+            control::Command::Stop { service } => {
+                self.begin_lifecycle(ServiceOp::Stop, service, call, id, incoming.reply, clock);
+                return;
+            }
+            control::Command::Restart { service } => {
+                self.begin_lifecycle(ServiceOp::Restart, service, call, id, incoming.reply, clock);
+                return;
+            }
+            control::Command::Uninstall {
+                service,
+                purge,
+                force,
+            } => {
+                self.begin_uninstall(service, purge, force, call, id, incoming.reply, clock);
+                return;
+            }
+            control::Command::Reload => {
+                self.begin_reload(call, id, incoming.reply);
+                return;
+            }
+            #[cfg(feature = "flow")]
+            control::Command::FlowUpsert { definition } => {
+                self.begin_flow_upsert(definition, call, id, incoming.reply);
+                return;
+            }
+            #[cfg(feature = "flow")]
+            control::Command::FlowDelete { id: flow, force } => {
+                self.begin_flow_delete(flow, force, call, id, incoming.reply, clock);
+                return;
+            }
             other => other,
         };
         // 纯 I/O 命令整体搬进宿主阻塞池（#551）：日志 tail、配置读写、
@@ -220,16 +260,25 @@ impl Daemon {
     /// 池完成的结果回到循环，推进 pending 的下一段；超时的先回 timeout。
     pub(super) fn drain_completions(&mut self, clock: &Clock) {
         for (call, entry) in self.pending.expire(Instant::now()) {
+            let code = pending::Command::error_code(&entry.command);
+            if let pending::Command::Install(state) = &entry.command {
+                warn!(
+                    "call={} install failed: install timed out waiting for the host pool ({})",
+                    call, state.install.path
+                );
+            }
             let response = problem_response(
                 entry.id,
-                -32006,
-                Problem::Timeout.error("install timed out waiting for the host pool"),
+                code,
+                Problem::Timeout.error("command timed out waiting for the host pool"),
             );
             entry.reply.send(rpc::to_line(&stamp_call(response, call)));
-            super::plugins::cleanup_temp_payload(
-                &self.config.paths,
-                std::path::Path::new(&entry.install.path),
-            );
+            if let pending::Command::Install(state) = &entry.command {
+                super::plugins::cleanup_temp_payload(
+                    &self.config.paths,
+                    std::path::Path::new(&state.install.path),
+                );
+            }
         }
         while let Some(completion) = self.pending.try_completion() {
             match completion {
@@ -239,8 +288,358 @@ impl Daemon {
                 pending::Completion::InstallCommitted { call, outcome } => {
                     self.advance_install_committed(call, outcome, clock);
                 }
+                pending::Completion::UninstallRemoved { call, outcome } => {
+                    self.advance_uninstall_removed(call, outcome);
+                }
             }
         }
+    }
+
+    /// 状态类命令每轮推进一步：只查状态机，不 sleep。
+    pub(super) fn advance_lifecycles(&mut self, clock: &Clock) {
+        for call in self.pending.lifecycle_calls() {
+            let Some(mut entry) = self.pending.remove(call) else {
+                continue;
+            };
+            if let pending::Command::Uninstall(state) = &mut entry.command {
+                let mut submit = false;
+                let mut failure = None;
+                match &mut state.phase {
+                    pending::UninstallPhase::Stopping(plan) => {
+                        match self.host.stop_service_advance(plan, clock) {
+                            Ok(Some(_)) => {
+                                state.phase = pending::UninstallPhase::Removing;
+                                submit = true;
+                            }
+                            Ok(None) => {}
+                            Err(error) => failure = Some(error),
+                        }
+                    }
+                    pending::UninstallPhase::Removing => {}
+                }
+                if let Some(error) = failure {
+                    let response = problem_response(entry.id, -32007, error);
+                    entry.reply.send(rpc::to_line(&stamp_call(response, call)));
+                } else if submit {
+                    self.submit_uninstall(call, entry);
+                } else {
+                    self.pending.insert(call, entry);
+                }
+                continue;
+            }
+            if let pending::Command::Reload(state) = &mut entry.command {
+                match self.advance_reload_state(state, clock) {
+                    Some(value) => {
+                        let response = rpc::ok(entry.id, value);
+                        entry.reply.send(rpc::to_line(&stamp_call(response, call)));
+                    }
+                    None => self.pending.insert(call, entry),
+                }
+                continue;
+            }
+            if let pending::Command::InstallStart { id, plan, fallback } = &mut entry.command {
+                let mut response = None;
+                match self.host.start_service_advance(plan, clock) {
+                    Ok(Some(_)) => {
+                        let status = self
+                            .host
+                            .status_for_id(id, clock.now())
+                            .unwrap_or_else(|| fallback.clone());
+                        response = Some(rpc::ok(entry.id.clone(), status_json(status)));
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        warn!(
+                            "call={} plugin {}: installed, but could not start it again: {}",
+                            call,
+                            id,
+                            error.detail()
+                        );
+                        response = Some(rpc::ok(entry.id.clone(), status_json(fallback.clone())));
+                    }
+                }
+                match response {
+                    Some(response) => {
+                        entry.reply.send(rpc::to_line(&stamp_call(response, call)));
+                    }
+                    None => self.pending.insert(call, entry),
+                }
+                continue;
+            }
+            #[cfg(feature = "flow")]
+            if let pending::Command::FlowUpsert(flow) = &mut entry.command {
+                let mut response = None;
+                let mut keep = false;
+                match &mut flow.phase {
+                    pending::FlowPhase::UpsertReload(reload, prepared) => {
+                        match self.advance_reload_state(reload, clock) {
+                            None => keep = true,
+                            Some(_) => match crate::supervise::ops::flow_admin::accept_upsert(
+                                &self.host,
+                                &prepared.applied.id,
+                            ) {
+                                Ok(()) => {
+                                    response = Some(rpc::ok(
+                                        entry.id.clone(),
+                                        json!({
+                                            "id": prepared.applied.id,
+                                            "replaced": prepared.applied.replaced,
+                                            "path": prepared.applied.path,
+                                        }),
+                                    ));
+                                }
+                                Err(error) => {
+                                    crate::supervise::ops::flow_admin::restore_upsert(prepared);
+                                    match self.host.reload_begin() {
+                                        Ok(plan) => {
+                                            flow.phase = pending::FlowPhase::UpsertRollback(
+                                                pending::PendingReload::from_plan(plan),
+                                                error,
+                                            );
+                                            keep = true;
+                                        }
+                                        Err(reload_error) => {
+                                            log::record(
+                                                log::Level::Error,
+                                                &format!(
+                                                    "flow.upsert: rollback reload failed: {}",
+                                                    reload_error.detail()
+                                                ),
+                                            );
+                                            response = Some(problem_response(
+                                                entry.id.clone(),
+                                                -32023,
+                                                error,
+                                            ));
+                                        }
+                                    }
+                                }
+                            },
+                        }
+                    }
+                    pending::FlowPhase::UpsertRollback(reload, error) => {
+                        match self.advance_reload_state(reload, clock) {
+                            None => keep = true,
+                            Some(_) => {
+                                let error = std::mem::replace(
+                                    error,
+                                    Problem::Internal.error("flow rollback finished"),
+                                );
+                                response = Some(problem_response(entry.id.clone(), -32023, error));
+                            }
+                        }
+                    }
+                    pending::FlowPhase::DeleteReload(_) => {}
+                }
+                match response {
+                    Some(response) => {
+                        entry.reply.send(rpc::to_line(&stamp_call(response, call)));
+                    }
+                    None => {
+                        if keep {
+                            self.pending.insert(call, entry);
+                        }
+                    }
+                }
+                continue;
+            }
+            #[cfg(feature = "flow")]
+            if let pending::Command::FlowDelete(flow) = &mut entry.command {
+                let mut response = None;
+                let mut keep = false;
+                if let pending::FlowPhase::DeleteReload(reload) = &mut flow.phase {
+                    match self.advance_reload_state(reload, clock) {
+                        None => keep = true,
+                        Some(_) => {
+                            response = Some(rpc::ok(
+                                entry.id.clone(),
+                                json!({ "id": flow.id, "deleted": true }),
+                            ));
+                        }
+                    }
+                }
+                match response {
+                    Some(response) => {
+                        entry.reply.send(rpc::to_line(&stamp_call(response, call)));
+                    }
+                    None => {
+                        if keep {
+                            self.pending.insert(call, entry);
+                        }
+                    }
+                }
+                continue;
+            }
+            let code = pending::Command::error_code(&entry.command);
+            let outcome: Option<Result<Status, ProblemError>> = match &mut entry.command {
+                pending::Command::Start { plan } => {
+                    match self.host.start_service_advance(plan, clock) {
+                        Ok(Some(status)) => Some(Ok(status)),
+                        Ok(None) => None,
+                        Err(error) => Some(Err(error)),
+                    }
+                }
+                pending::Command::Stop { plan } => {
+                    match self.host.stop_service_advance(plan, clock) {
+                        Ok(Some(status)) => Some(Ok(status)),
+                        Ok(None) => None,
+                        Err(error) => Some(Err(error)),
+                    }
+                }
+                pending::Command::Restart { service, phase } => match phase {
+                    pending::RestartPhase::Stopping(plan) => {
+                        match self.host.stop_service_advance(plan, clock) {
+                            Ok(Some(_)) => match self.host.start_service_begin(service, clock) {
+                                Ok(plan) => {
+                                    *phase = pending::RestartPhase::Starting(plan);
+                                    None
+                                }
+                                Err(error) => Some(Err(error)),
+                            },
+                            Ok(None) => None,
+                            Err(error) => Some(Err(error)),
+                        }
+                    }
+                    pending::RestartPhase::Starting(plan) => {
+                        match self.host.start_service_advance(plan, clock) {
+                            Ok(Some(status)) => Some(Ok(status)),
+                            Ok(None) => None,
+                            Err(error) => Some(Err(error)),
+                        }
+                    }
+                },
+                pending::Command::Install(_) => None,
+                // Uninstall is fully handled above and continued; this arm
+                // only keeps the match exhaustive.
+                pending::Command::Uninstall(_) => None,
+                // Reload is fully handled above and continued; this arm only
+                // keeps the match exhaustive.
+                pending::Command::Reload(_) => None,
+                pending::Command::InstallStart { .. } => None,
+                #[cfg(feature = "flow")]
+                pending::Command::FlowUpsert(_) => None,
+                #[cfg(feature = "flow")]
+                pending::Command::FlowDelete(_) => None,
+            };
+            match outcome {
+                Some(Ok(status)) => {
+                    let response = rpc::ok(entry.id, status_json(status));
+                    entry.reply.send(rpc::to_line(&stamp_call(response, call)));
+                }
+                Some(Err(error)) => {
+                    let response = problem_response(entry.id, code, error);
+                    entry.reply.send(rpc::to_line(&stamp_call(response, call)));
+                }
+                None => self.pending.insert(call, entry),
+            }
+        }
+    }
+
+    fn advance_reload_state(
+        &mut self,
+        state: &mut pending::PendingReload,
+        clock: &Clock,
+    ) -> Option<Value> {
+        let mut done = None;
+        loop {
+            if let Some(plan) = state.stop.as_mut() {
+                match self.host.stop_service_advance(plan, clock) {
+                    Ok(Some(_)) => {
+                        let id = plan.id.clone();
+                        state.stop = None;
+                        self.host.reload_remove(&id);
+                        state.removed.push(id);
+                        continue;
+                    }
+                    Ok(None) => break,
+                    Err(error) => {
+                        log::record(
+                            log::Level::Error,
+                            &format!("reload: stop failed: {}", error.detail()),
+                        );
+                        let id = plan.id.clone();
+                        state.stop = None;
+                        self.host.reload_remove(&id);
+                        state.removed.push(id);
+                        continue;
+                    }
+                }
+            }
+            if let Some(id) = state.stops.first().cloned() {
+                state.stops.remove(0);
+                match self.host.stop_service_begin(&id, clock) {
+                    Ok(plan) => state.stop = Some(plan),
+                    Err(error) => {
+                        log::record(
+                            log::Level::Error,
+                            &format!("reload: cannot stop {}: {}", id, error.detail()),
+                        );
+                        self.host.reload_remove(&id);
+                        state.removed.push(id);
+                    }
+                }
+                continue;
+            }
+            if !state.applied {
+                let desired = std::mem::take(&mut state.desired);
+                let (added, updated) = self.host.apply_definitions(desired);
+                state.added = added;
+                state.updated = updated;
+                state.starts = state
+                    .added
+                    .iter()
+                    .filter(|id| {
+                        self.host
+                            .registry
+                            .get(*id)
+                            .map(|service| service.enabled)
+                            .unwrap_or(false)
+                    })
+                    .cloned()
+                    .collect();
+                state.applied = true;
+                continue;
+            }
+            if let Some(plan) = state.start.as_mut() {
+                match self.host.start_service_advance(plan, clock) {
+                    Ok(Some(_)) => {
+                        state.start = None;
+                        continue;
+                    }
+                    Ok(None) => break,
+                    Err(error) => {
+                        log::record(
+                            log::Level::Error,
+                            &format!("reload: start failed: {}", error.detail()),
+                        );
+                        state.start = None;
+                        continue;
+                    }
+                }
+            }
+            if let Some(id) = state.starts.first().cloned() {
+                state.starts.remove(0);
+                match self.host.start_service_begin(&id, clock) {
+                    Ok(plan) => state.start = Some(plan),
+                    Err(error) => log::record(
+                        log::Level::Error,
+                        &format!("reload: cannot start {}: {}", id, error.detail()),
+                    ),
+                }
+                continue;
+            }
+            self.host.sweep_runtime_records();
+            self.bump_catalog();
+            #[cfg(feature = "flow")]
+            crate::supervise::ops::flow::sync(&mut self.host, &mut self.engine, clock);
+            done = Some(json!({
+                "added": state.added.clone(),
+                "removed": state.removed.clone(),
+                "updated": state.updated.clone(),
+            }));
+            break;
+        }
+        done
     }
 
     /// verify 完成：核心 id 检查、必要时停旧版本，然后把落盘交给池第二段。
@@ -253,14 +652,19 @@ impl Daemon {
         let Some(mut entry) = self.pending.remove(call) else {
             return;
         };
+        let pending::Command::Install(mut state) = entry.command else {
+            self.pending.insert(call, entry);
+            return;
+        };
         let verified = match outcome {
             Ok(verified) => verified,
             Err(error) => {
+                warn!("call={} install failed: {}", call, error.detail());
                 let response = problem_response(entry.id, -32006, error);
                 entry.reply.send(rpc::to_line(&stamp_call(response, call)));
                 super::plugins::cleanup_temp_payload(
                     &self.config.paths,
-                    std::path::Path::new(&entry.install.path),
+                    std::path::Path::new(&state.install.path),
                 );
                 return;
             }
@@ -270,23 +674,24 @@ impl Daemon {
         let name = verified.package.manifest.name.clone();
         let signature_verified = verified.signature_verified;
         if let Err(error) = self.reject_core_service(&id, Some(&name)) {
+            warn!("call={} install failed: {}", call, error.detail());
             let response = problem_response(entry.id, -32006, error);
             entry.reply.send(rpc::to_line(&stamp_call(response, call)));
             super::plugins::cleanup_temp_payload(
                 &self.config.paths,
-                std::path::Path::new(&entry.install.path),
+                std::path::Path::new(&state.install.path),
             );
             return;
         }
-        // The payload is already verified and in memory; the temp copy has
-        // served its purpose (#286/#432).
+        // 包已经校验进内存，临时副本的使命结束（#286/#432）。
         super::plugins::cleanup_temp_payload(
             &self.config.paths,
-            std::path::Path::new(&entry.install.path),
+            std::path::Path::new(&state.install.path),
         );
         let was_running = self.host.is_running(&id);
-        if was_running && entry.install.strategy == crate::manage::Strategy::Replace {
+        if was_running && state.install.strategy == crate::manage::Strategy::Replace {
             if let Err(error) = self.host.stop_service(&id, clock) {
+                warn!("call={} install failed: {}", call, error.detail());
                 let response = problem_response(entry.id, -32006, error);
                 entry.reply.send(rpc::to_line(&stamp_call(response, call)));
                 return;
@@ -296,18 +701,19 @@ impl Daemon {
         let task = blocking::HostTask::InstallCommit {
             call,
             config: self.config.clone(),
-            install: entry.install.clone(),
+            install: state.install.clone(),
             verified,
             still_running,
         };
         match self.blocking.submit(task) {
             Ok(()) => {
-                entry.commit = Some(pending::InstallCommit {
+                state.commit = Some(pending::InstallCommit {
                     version,
                     was_running,
                     still_running,
                     signature_verified,
                 });
+                entry.command = pending::Command::Install(state);
                 self.pending.insert(call, entry);
             }
             Err((busy, _)) => {
@@ -324,13 +730,17 @@ impl Daemon {
         outcome: Result<crate::kernel::registry::Service, ProblemError>,
         clock: &Clock,
     ) {
-        let Some(entry) = self.pending.remove(call) else {
+        let Some(mut entry) = self.pending.remove(call) else {
             return;
         };
-        let response = match (outcome, entry.commit.as_ref()) {
+        let pending::Command::Install(state) = entry.command else {
+            self.pending.insert(call, entry);
+            return;
+        };
+        let response = match (outcome, state.commit.as_ref()) {
             (Ok(service), Some(commit)) => {
                 let id = service.id.as_str().to_string();
-                match self.finish_install(
+                match self.finish_install_begin(
                     call,
                     &id,
                     &commit.version,
@@ -340,8 +750,20 @@ impl Daemon {
                     commit.was_running,
                     clock,
                 ) {
-                    Ok(status) => rpc::ok(entry.id, status_json(status)),
-                    Err(error) => problem_response(entry.id, -32006, error),
+                    Ok((status, Some(plan))) => {
+                        entry.command = pending::Command::InstallStart {
+                            id,
+                            plan,
+                            fallback: status,
+                        };
+                        self.pending.insert(call, entry);
+                        return;
+                    }
+                    Ok((status, None)) => rpc::ok(entry.id, status_json(status)),
+                    Err(error) => {
+                        warn!("call={} install failed: {}", call, error.detail());
+                        problem_response(entry.id, -32006, error)
+                    }
                 }
             }
             (Ok(_), None) => problem_response(
@@ -349,13 +771,246 @@ impl Daemon {
                 -32000,
                 Problem::Internal.error("install commit completed without its state"),
             ),
-            (Err(error), _) => problem_response(entry.id, -32006, error),
+            (Err(error), _) => {
+                warn!("call={} install failed: {}", call, error.detail());
+                problem_response(entry.id, -32006, error)
+            }
         };
         super::plugins::cleanup_temp_payload(
             &self.config.paths,
-            std::path::Path::new(&entry.install.path),
+            std::path::Path::new(&state.install.path),
         );
         entry.reply.send(rpc::to_line(&stamp_call(response, call)));
+    }
+
+    fn advance_uninstall_removed(&mut self, call: CallId, outcome: Result<(), ProblemError>) {
+        let Some(entry) = self.pending.remove(call) else {
+            return;
+        };
+        let pending::Command::Uninstall(state) = entry.command else {
+            self.pending.insert(call, entry);
+            return;
+        };
+        let response = match outcome {
+            Ok(()) => {
+                self.host.forget(&state.id);
+                self.bump_catalog();
+                if state.purge {
+                    crate::manage::remove_logs(&self.config.paths, &state.id);
+                    #[cfg(feature = "http")]
+                    self.bus.forget(&state.id);
+                }
+                log::record(
+                    log::Level::Info,
+                    &format!("plugin {} uninstalled", state.id),
+                );
+                rpc::ok(entry.id, json!({ "ok": true }))
+            }
+            Err(error) => problem_response(entry.id, -32007, error),
+        };
+        entry.reply.send(rpc::to_line(&stamp_call(response, call)));
+    }
+
+    /// 把 uninstall 的 hooks + 删树交给宿主池。
+    fn submit_uninstall(&mut self, call: CallId, mut entry: pending::PendingEntry) {
+        let pending::Command::Uninstall(state) = &mut entry.command else {
+            self.pending.insert(call, entry);
+            return;
+        };
+        let task = blocking::HostTask::UninstallRemove {
+            call,
+            config: self.config.clone(),
+            id: state.id.clone(),
+            purge: state.purge,
+            force: state.force,
+        };
+        match self.blocking.submit(task) {
+            Ok(()) => self.pending.insert(call, entry),
+            Err((busy, _)) => {
+                let response = blocking::busy_response(busy, entry.id);
+                entry.reply.send(rpc::to_line(&stamp_call(response, call)));
+            }
+        }
+    }
+
+    /// uninstall 的入口：先停（若在跑），再把 hooks + 删树交给池。
+    fn begin_uninstall(
+        &mut self,
+        service: String,
+        purge: bool,
+        force: bool,
+        call: CallId,
+        id: Option<Value>,
+        reply: channel::Reply,
+        clock: &Clock,
+    ) {
+        if let Some(kind) = self.host.registry.get(&service).map(|entry| entry.kind) {
+            if kind != crate::kernel::registry::Kind::Plugin {
+                let response = problem_response(
+                    id,
+                    -32007,
+                    Problem::NotAPlugin.error(format!("not a plugin: {}", service)),
+                );
+                reply.send(rpc::to_line(&stamp_call(response, call)));
+                return;
+            }
+        }
+        let phase = if self.host.is_running(&service) {
+            match self.host.stop_service_begin(&service, clock) {
+                Ok(plan) => pending::UninstallPhase::Stopping(plan),
+                Err(error) => {
+                    let response = problem_response(id, -32007, error);
+                    reply.send(rpc::to_line(&stamp_call(response, call)));
+                    return;
+                }
+            }
+        } else {
+            pending::UninstallPhase::Removing
+        };
+        let submit_now = matches!(phase, pending::UninstallPhase::Removing);
+        let entry = pending::PendingEntry {
+            reply,
+            id,
+            deadline: Instant::now() + pending::INSTALL_DEADLINE,
+            command: pending::Command::Uninstall(pending::PendingUninstall {
+                id: service,
+                purge,
+                force,
+                phase,
+            }),
+        };
+        if submit_now {
+            self.submit_uninstall(call, entry);
+        } else {
+            self.pending.insert(call, entry);
+        }
+    }
+
+    /// reload 的入口：扫描在循环上做（不等待进程），停/启由 advance 推进。
+    fn begin_reload(&mut self, call: CallId, id: Option<Value>, reply: channel::Reply) {
+        match self.host.reload_begin() {
+            Ok(plan) => self.pending.insert(
+                call,
+                pending::PendingEntry {
+                    reply,
+                    id,
+                    deadline: Instant::now() + pending::INSTALL_DEADLINE,
+                    command: pending::Command::Reload(pending::PendingReload {
+                        desired: plan.desired,
+                        stops: plan.stops,
+                        stop: None,
+                        removed: plan.removed,
+                        starts: Vec::new(),
+                        start: None,
+                        added: Vec::new(),
+                        updated: Vec::new(),
+                        applied: false,
+                    }),
+                },
+            ),
+            Err(error) => {
+                let response = problem_response(id, -32009, error);
+                reply.send(rpc::to_line(&stamp_call(response, call)));
+            }
+        }
+    }
+
+    /// periodic rescan：没有客户端回包，用一条丢弃的 reply 复用同一条 reload 状态机。
+    fn begin_reload_internal(&mut self) {
+        let call = CallId::from_raw(u64::MAX);
+        if self.pending.contains(call) {
+            return;
+        }
+        let (sender, _receiver) = std::sync::mpsc::channel();
+        self.begin_reload(call, None, channel::Reply::plain(sender));
+    }
+
+    #[cfg(feature = "flow")]
+    fn begin_flow_upsert(
+        &mut self,
+        definition: Value,
+        call: CallId,
+        id: Option<Value>,
+        reply: channel::Reply,
+    ) {
+        let prepared =
+            match crate::supervise::ops::flow_admin::prepare_upsert(&self.host, &definition) {
+                Ok(prepared) => prepared,
+                Err(error) => {
+                    let response = problem_response(id, -32023, error);
+                    reply.send(rpc::to_line(&stamp_call(response, call)));
+                    return;
+                }
+            };
+        match self.host.reload_begin() {
+            Ok(plan) => {
+                let flow = prepared.applied.id.clone();
+                self.pending.insert(
+                    call,
+                    pending::PendingEntry {
+                        reply,
+                        id,
+                        deadline: Instant::now() + pending::INSTALL_DEADLINE,
+                        command: pending::Command::FlowUpsert(pending::PendingFlow {
+                            id: flow,
+                            phase: pending::FlowPhase::UpsertReload(
+                                pending::PendingReload::from_plan(plan),
+                                prepared,
+                            ),
+                        }),
+                    },
+                );
+            }
+            Err(error) => {
+                crate::supervise::ops::flow_admin::restore_upsert(&prepared);
+                let response = problem_response(id, -32023, error);
+                reply.send(rpc::to_line(&stamp_call(response, call)));
+            }
+        }
+    }
+
+    #[cfg(feature = "flow")]
+    fn begin_flow_delete(
+        &mut self,
+        flow: String,
+        force: bool,
+        call: CallId,
+        id: Option<Value>,
+        reply: channel::Reply,
+        clock: &Clock,
+    ) {
+        match crate::supervise::ops::flow_admin::prepare_delete(
+            &mut self.host,
+            &mut self.engine,
+            clock,
+            &flow,
+            force,
+        ) {
+            Ok(_) => match self.host.reload_begin() {
+                Ok(plan) => self.pending.insert(
+                    call,
+                    pending::PendingEntry {
+                        reply,
+                        id,
+                        deadline: Instant::now() + pending::INSTALL_DEADLINE,
+                        command: pending::Command::FlowDelete(pending::PendingFlow {
+                            id: flow,
+                            phase: pending::FlowPhase::DeleteReload(
+                                pending::PendingReload::from_plan(plan),
+                            ),
+                        }),
+                    },
+                ),
+                Err(error) => {
+                    let response = problem_response(id, -32023, error);
+                    reply.send(rpc::to_line(&stamp_call(response, call)));
+                }
+            },
+            Err(error) => {
+                let response = problem_response(id, -32023, error);
+                reply.send(rpc::to_line(&stamp_call(response, call)));
+            }
+        }
     }
 
     /// install 的第一段：登记 pending，把 verify 交给宿主池。
@@ -375,12 +1030,14 @@ impl Daemon {
         match self.blocking.submit(task) {
             Ok(()) => self.pending.insert(
                 call,
-                pending::PendingInstall {
+                pending::PendingEntry {
                     reply,
                     id,
-                    install,
                     deadline: Instant::now() + pending::INSTALL_DEADLINE,
-                    commit: None,
+                    command: pending::Command::Install(pending::PendingInstall {
+                        install,
+                        commit: None,
+                    }),
                 },
             ),
             Err((busy, _)) => {
@@ -392,6 +1049,78 @@ impl Daemon {
                 );
             }
         }
+    }
+
+    /// start/stop/restart 的入口：flow 仍同步（它们不等待 slot），其余登记
+    /// pending，由 `advance_lifecycles` 在后续轮次推进。
+    fn begin_lifecycle(
+        &mut self,
+        op: ServiceOp,
+        service: String,
+        call: CallId,
+        id: Option<Value>,
+        reply: channel::Reply,
+        clock: &Clock,
+    ) {
+        #[cfg(feature = "flow")]
+        if crate::supervise::ops::flow::is_flow(&self.host, &service) {
+            use crate::supervise::ops::flow;
+            let (host, engine) = (&mut self.host, &mut self.engine);
+            let result = match op {
+                ServiceOp::Start => flow::start(host, engine, &service, clock),
+                ServiceOp::Stop => flow::stop(host, engine, &service, clock),
+                ServiceOp::Restart => flow::restart(host, engine, &service, clock),
+            };
+            let code = match op {
+                ServiceOp::Start => -32003,
+                ServiceOp::Stop => -32004,
+                ServiceOp::Restart => -32010,
+            };
+            let response = match result {
+                Ok(status) => rpc::ok(id, status_json(status)),
+                Err(error) => problem_response(id, code, error),
+            };
+            reply.send(rpc::to_line(&stamp_call(response, call)));
+            return;
+        }
+        let command = match op {
+            ServiceOp::Start => match self.host.start_service_begin(&service, clock) {
+                Ok(plan) => pending::Command::Start { plan },
+                Err(error) => {
+                    let response = problem_response(id, -32003, error);
+                    reply.send(rpc::to_line(&stamp_call(response, call)));
+                    return;
+                }
+            },
+            ServiceOp::Stop => match self.host.stop_service_begin(&service, clock) {
+                Ok(plan) => pending::Command::Stop { plan },
+                Err(error) => {
+                    let response = problem_response(id, -32004, error);
+                    reply.send(rpc::to_line(&stamp_call(response, call)));
+                    return;
+                }
+            },
+            ServiceOp::Restart => match self.host.stop_service_begin(&service, clock) {
+                Ok(plan) => pending::Command::Restart {
+                    service,
+                    phase: pending::RestartPhase::Stopping(plan),
+                },
+                Err(error) => {
+                    let response = problem_response(id, -32010, error);
+                    reply.send(rpc::to_line(&stamp_call(response, call)));
+                    return;
+                }
+            },
+        };
+        self.pending.insert(
+            call,
+            pending::PendingEntry {
+                reply,
+                id,
+                deadline: Instant::now() + pending::INSTALL_DEADLINE,
+                command,
+            },
+        );
     }
 
     pub(super) fn dispatch(
@@ -511,6 +1240,15 @@ impl Daemon {
                 level,
             }
             .run(id),
+            #[cfg(feature = "flow")]
+            control::Command::FlowLogsClear => match self.engine.clear_log(clock) {
+                Ok(files) => rpc::ok(id, json!({ "cleared": "flows", "files": files })),
+                Err(error) => problem_response(
+                    id,
+                    -32013,
+                    Problem::Internal.error(format!("clear flows.log: {}", error)),
+                ),
+            },
             #[cfg(feature = "flow")]
             control::Command::FlowUpsert { definition } => {
                 match crate::supervise::ops::flow_admin::upsert(
