@@ -297,41 +297,6 @@ pub(crate) fn restore_upsert(prepared: &PreparedUpsert) {
     }
 }
 
-/// Validate, write, reload and verify one flow definition.
-pub(crate) fn upsert(
-    host: &mut Supervisor,
-    engine: &mut Engine,
-    clock: &Clock,
-    value: &Value,
-) -> Result<Applied, ProblemError> {
-    let prepared = prepare_upsert(host, value)?;
-    if let Err(error) = reload(host, engine, clock) {
-        restore_upsert(&prepared);
-        if let Err(again) = reload(host, engine, clock) {
-            warn!(
-                "flow.upsert: reload after rollback failed: {}",
-                again.detail()
-            );
-        }
-        return Err(error);
-    }
-    if let Err(error) = accept_upsert(host, &prepared.applied.id) {
-        restore_upsert(&prepared);
-        if let Err(again) = reload(host, engine, clock) {
-            warn!(
-                "flow.upsert: reload after rollback failed: {}",
-                again.detail()
-            );
-        }
-        return Err(error);
-    }
-    Ok(prepared.applied)
-}
-
-/// Remove one flow definition and its `.disabled` marker, then reload.
-///
-/// A flow with queued or running runs is a conflict unless `force`; forcing
-/// stops the flow first, which cancels those runs through the engine.
 /// One flow definition removed from disk, before the reload.
 pub(crate) struct PreparedDelete;
 
@@ -377,18 +342,6 @@ pub(crate) fn prepare_delete(
         Err(error) => warn!("flow.delete: cannot remove {}: {}", marker.display(), error),
     }
     Ok(PreparedDelete)
-}
-
-pub(crate) fn delete(
-    host: &mut Supervisor,
-    engine: &mut Engine,
-    clock: &Clock,
-    id: &str,
-    force: bool,
-) -> Result<Value, ProblemError> {
-    prepare_delete(host, engine, clock, id, force)?;
-    reload(host, engine, clock)?;
-    Ok(json!({ "id": id, "deleted": true }))
 }
 
 /// The checkpoints currently on disk (#518).
@@ -646,15 +599,6 @@ pub(crate) fn retry_projection(host: &Supervisor, engine: &Engine, run: &str) ->
 
 fn retry_off(reason: String) -> Value {
     json!({ "eligible": false, "reason": reason, "steps": [] })
-}
-
-/// Rebuild the registry from disk and reinstall the armed triggers. This is the
-/// same pair `svc reload` runs, so an upsert picks up exactly what a reload
-/// would.
-fn reload(host: &mut Supervisor, engine: &mut Engine, clock: &Clock) -> Result<(), ProblemError> {
-    host.reload(clock)?;
-    super::flow::sync(host, engine, clock);
-    Ok(())
 }
 
 /// The file that declares `id`, with its parsed document. The loader treats the

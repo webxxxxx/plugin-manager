@@ -609,10 +609,10 @@ fn tick_rearms_a_due_rescan_timer_without_double_firing() {
     daemon.host.temp_cleanup_interval_ms = 0;
     daemon.host.next_temp_cleanup_ms = 0;
 
-    daemon.host.tick(Now::at(4_999, 0), &clock());
+    daemon.host.tick(Now::at(4_999, 0));
     assert_eq!(daemon.host.next_rescan_ms, 5_000, "not due yet");
 
-    daemon.host.tick(Now::at(5_000, 0), &clock());
+    daemon.host.tick(Now::at(5_000, 0));
     assert_eq!(
         daemon.host.next_rescan_ms, 10_000,
         "due: re-armed one interval ahead"
@@ -634,7 +634,7 @@ fn tick_rearms_the_temp_cleanup_timer_from_its_own_now() {
     daemon.host.temp_cleanup_interval_ms = 1_000;
     daemon.host.next_temp_cleanup_ms = 0;
 
-    daemon.host.tick(Now::at(500, 0), &clock());
+    daemon.host.tick(Now::at(500, 0));
     assert_eq!(
         daemon.host.next_temp_cleanup_ms, 1_500,
         "re-armed from the tick's now, not from a second clock read"

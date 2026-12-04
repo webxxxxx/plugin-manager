@@ -7,7 +7,7 @@ use crate::face::control;
 use crate::kernel::call::CallId;
 use crate::kernel::failure::{Problem, ProblemError};
 use crate::kernel::projection::Status;
-use crate::kernel::registry::{Kind, Service};
+use crate::kernel::registry::Service;
 use crate::manage as package;
 use crate::manage as plugin;
 use crate::manage::Strategy;
@@ -77,37 +77,13 @@ impl Daemon {
         service: Service,
         still_running: bool,
         was_running: bool,
-        clock: &Clock,
-    ) -> Result<Status, ProblemError> {
-        self.host.install(service, still_running)?;
-        if was_running && !still_running {
-            self.restart_after_install(call, id, clock);
-        }
-        self.bump_catalog();
-        info!(
-            "call={} {}",
-            call,
-            install_log_line(id, version, still_running, signature_verified,)
-        );
-        self.host.status_for_id(id, clock.now()).ok_or_else(|| {
-            ProblemError::new(Problem::UnknownPlugin, format!("unknown plugin: {}", id))
-        })
-    }
-
-    /// 异步 install 的收尾：注册、记日志、起回旧版本的计划；不在这里等 start。
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn finish_install_begin(
-        &mut self,
-        call: CallId,
-        id: &str,
-        version: &str,
-        signature_verified: bool,
-        service: Service,
-        still_running: bool,
-        was_running: bool,
+        defer_start: bool,
         clock: &Clock,
     ) -> Result<(Status, Option<crate::supervise::ops::lifecycle::StartPlan>), ProblemError> {
         self.host.install(service, still_running)?;
+        if !defer_start && was_running && !still_running {
+            self.restart_after_install(call, id, clock);
+        }
         self.bump_catalog();
         info!(
             "call={} {}",
@@ -117,7 +93,7 @@ impl Daemon {
         let status = self.host.status_for_id(id, clock.now()).ok_or_else(|| {
             ProblemError::new(Problem::UnknownPlugin, format!("unknown plugin: {}", id))
         })?;
-        let plan = if was_running && !still_running {
+        let plan = if defer_start && was_running && !still_running {
             match self.host.start_service_begin(id, clock) {
                 Ok(plan) => Some(plan),
                 Err(error) => {
@@ -157,128 +133,6 @@ impl Daemon {
 
     /// Install one package the caller staged on disk.
     ///
-    /// The payload is a one-shot input: the store downloads it into
-    /// `<data>/temp`, hands the path over, and only the installed tree has to
-    /// survive. A refused package used to leave those bytes for
-    /// `temp_retention_secs` (two hours), which is what filled the 34 MB
-    /// OpenWrt volume in #286 — so the source is dropped on success *and* on
-    /// refusal, as long as it lives inside the temp area the daemon owns.
-    pub(super) fn install_plugin(
-        &mut self,
-        install: control::Install,
-        call: CallId,
-        clock: &Clock,
-    ) -> Result<Status, ProblemError> {
-        let source = PathBuf::from(&install.path);
-        let result = self.install_package(install, call, clock);
-        cleanup_temp_payload(&self.config.paths, &source);
-        result
-    }
-
-    fn install_package(
-        &mut self,
-        install: control::Install,
-        call: CallId,
-        clock: &Clock,
-    ) -> Result<Status, ProblemError> {
-        let path = install.path.as_str();
-        let strategy = install.strategy;
-        let allow_hooks = install.allow_hooks;
-        // An explicit root is only a preference; `install_package` refuses one
-        // that is not in `plugins_dir`, and refuses to move an installed
-        // plugin to a different root (ADR-0030).
-        let requested_root = install.root.clone();
-
-        // Everything that can reject the package runs before anything is
-        // stopped or written: a bad package must leave the installed version
-        // untouched. `plugin::verify` is the same preflight `plugin verify`
-        // exposes, so the two answers cannot drift apart.
-        let verified = plugin::verify(
-            &self.config.paths,
-            Path::new(path),
-            self.config.settings.allow_insecure_install,
-            allow_hooks,
-        )?;
-        let plugin::Verified {
-            package,
-            signature_verified,
-            interpreter: host_interpreter,
-        } = verified;
-        let id = package.manifest.id().to_string();
-        self.reject_core_service(&id, Some(&package.manifest.name))?;
-
-        // The package is in memory now: this is the one-shot copy the store
-        // downloaded into host temp, on the same volume as the plugin root by
-        // default. Keeping it across the space check asks for room for two
-        // copies and refuses an upgrade the upload path accepts (#432).
-        cleanup_temp_payload(&self.config.paths, Path::new(path));
-
-        // Read before the stop: a replace install has to put a running plugin
-        // back on its feet once the files are swapped (#477).
-        let was_running = self.host.is_running(&id);
-        if was_running && strategy == Strategy::Replace {
-            self.host.stop_service(&id, clock)?;
-        }
-        let still_running = self.host.is_running(&id);
-        let mut poll = self.host.hook_pump();
-        let service = {
-            let mut hooks = crate::supervise::ops::hook::Runner::new(
-                &self.config.paths,
-                &self.config.limits,
-                &mut poll,
-            );
-            match plugin::install_package(
-                &self.config.paths,
-                &self.config.limits,
-                &package,
-                strategy,
-                allow_hooks,
-                host_interpreter.clone(),
-                requested_root.as_deref().map(Path::new),
-                &mut hooks,
-            ) {
-                Ok(service) => service,
-                Err(plugin::InstallFailure::OutOfSpace(error)) if strategy == Strategy::KeepOld => {
-                    if still_running {
-                        return Err(ProblemError::new(
-                        Problem::Internal,
-                        format!(
-                            "not enough space for keep-old; stop the plugin and retry with replace: {}",
-                            error
-                        ),
-                    ));
-                    }
-                    warn!(
-                        "call={} plugin {}: keep-old ran out of space; falling back to replace",
-                        call, id
-                    );
-                    plugin::install_package(
-                        &self.config.paths,
-                        &self.config.limits,
-                        &package,
-                        Strategy::Replace,
-                        allow_hooks,
-                        host_interpreter,
-                        requested_root.as_deref().map(Path::new),
-                        &mut hooks,
-                    )
-                    .map_err(plugin::InstallFailure::into_problem)?
-                }
-                Err(failure) => return Err(failure.into_problem()),
-            }
-        };
-        self.finish_install(
-            call,
-            &id,
-            &package.manifest.version,
-            signature_verified,
-            service,
-            still_running,
-            was_running,
-            clock,
-        )
-    }
-
     pub(super) fn install_staged(
         &mut self,
         install: control::Install,
@@ -393,51 +247,10 @@ impl Daemon {
             service,
             still_running,
             was_running,
+            false,
             clock,
         )
-    }
-
-    pub(super) fn uninstall_plugin(
-        &mut self,
-        id: &str,
-        purge: bool,
-        force: bool,
-        clock: &Clock,
-    ) -> Result<(), ProblemError> {
-        // A plugin on a root that is not available right now is not in the
-        // registry either, and the record is the only thing that knows it
-        // exists. So a missing id is handed to the manager: it answers 409
-        // with the volume path, or "unknown plugin" when there is no record.
-        let registered = self.host.registry.get(id).map(|service| service.kind);
-        if let Some(kind) = registered {
-            if kind != Kind::Plugin {
-                return Err(ProblemError::new(
-                    Problem::NotAPlugin,
-                    format!("not a plugin: {}", id),
-                ));
-            }
-        }
-        if self.host.is_running(id) {
-            self.host.stop_service(id, clock)?;
-        }
-        let mut poll = self.host.hook_pump();
-        {
-            let mut hooks = crate::supervise::ops::hook::Runner::new(
-                &self.config.paths,
-                &self.config.limits,
-                &mut poll,
-            );
-            plugin::uninstall(&self.config.paths, id, purge, force, &mut hooks)?;
-        }
-        self.host.forget(id);
-        self.bump_catalog();
-        if purge {
-            plugin::remove_logs(&self.config.paths, id);
-            #[cfg(feature = "http")]
-            self.bus.forget(id);
-        }
-        info!("plugin {} uninstalled", id);
-        Ok(())
+        .map(|(status, _)| status)
     }
 
     /// `plugin where`: the root the index recorded and whether that volume is
@@ -587,36 +400,7 @@ fn temp_entry(temp: &Path, source: &Path) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
-    use std::sync::mpsc;
-
-    use crate::face::control;
-    use crate::kernel::registry::{Registry, State};
-    use crate::manage::Strategy;
-    use crate::platform::clock::Clock;
-    use crate::platform::limits;
-
-    use super::{install_log_line, CallId, Daemon};
-
-    fn daemon() -> Daemon {
-        let (_sender, receiver) = mpsc::channel();
-        Daemon::new(
-            Registry::with_builtin(&limits::test_default()),
-            receiver,
-            None,
-        )
-    }
-
-    fn request(path: &Path) -> control::Install {
-        control::Install {
-            path: path.to_string_lossy().into_owned(),
-            strategy: Strategy::Replace,
-            allow_hooks: false,
-            expected_id: None,
-            expected_version: None,
-            root: None,
-        }
-    }
+    use super::install_log_line;
 
     #[test]
     fn the_install_log_line_pins_every_running_and_signature_combination() {
@@ -644,44 +428,5 @@ mod tests {
                 "still_running={still_running} signature_verified={signature_verified}"
             );
         }
-    }
-
-    #[test]
-    fn both_install_paths_finish_with_the_same_status() {
-        let package =
-            crate::manage::test_support::test_signed_package("demo", crate::platform::target());
-        let clock = Clock::boot();
-        // One daemon owns one config root, so a status difference cannot come
-        // from two different plugin/config paths.
-        let mut daemon = daemon();
-        std::fs::create_dir_all(daemon.config.paths.default_plugin_root()).expect("plugins dir");
-
-        // The direct path installs the .spk through verify + install_package.
-        let files = crate::platform::test_support::TempDir::new();
-        let spk = files.path().join("demo.spk");
-        std::fs::write(&spk, &package).expect("write package");
-        let direct_status = daemon
-            .install_plugin(request(&spk), CallId::FIRST, &clock)
-            .expect("direct install");
-
-        // The staged path installs the same package from a staging directory
-        // inside the plugin tree, the way the HTTP uploader leaves it.
-        let mut installer = crate::manage::StagingInstaller::new(
-            daemon.config.paths.as_ref().clone(),
-            false,
-            8 * 1024 * 1024,
-            None,
-        );
-        installer.feed(&package).expect("feed package");
-        let staging = installer.finish().expect("finish staging").root;
-        let staged_status = daemon
-            .install_staged(request(&staging), CallId::FIRST.next(), &clock)
-            .expect("staged install");
-
-        assert_eq!(direct_status, staged_status);
-        assert_eq!(direct_status.summary.id, "demo");
-        assert_eq!(direct_status.summary.version, "1.0.0");
-        assert_eq!(direct_status.summary.state, State::Stopped);
-        assert!(!direct_status.summary.enabled);
     }
 }

@@ -383,27 +383,6 @@ impl Supervisor {
         })
     }
 
-    /// `svc restart` = stop then start, on one RPC so no other caller can slip
-    /// in between. A finished one-shot is stopped (settles immediately) and
-    /// then runs again.
-    pub(crate) fn restart_service(
-        &mut self,
-        id: &str,
-        clock: &Clock,
-    ) -> Result<Status, ProblemError> {
-        if self.registry.get(id).is_none() {
-            return Err(ProblemError::new(
-                Problem::UnknownService,
-                format!("unknown service: {}", id),
-            ));
-        }
-        if id == RESERVED_ID {
-            return Ok(self.status_for_id(id, clock.now()).expect("builtin"));
-        }
-        self.stop_service(id, clock)?;
-        self.start_service(id, clock)
-    }
-
     /// The window a start request gets: the start actions, then the process
     /// windows they precede.
     pub(super) fn start_deadline<'a>(
