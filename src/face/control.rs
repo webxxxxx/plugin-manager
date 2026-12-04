@@ -901,6 +901,18 @@ mod tests {
         };
         assert!(all);
 
+        let Command::FlowResume { run, .. } = command("flow.resume", json!({"run": "r-1"})) else {
+            panic!("flow.resume run alias did not parse");
+        };
+        assert_eq!(run, "r-1");
+        let Command::FlowCheckpointClean {
+            older_than_days, ..
+        } = command("flow.checkpoint.clean", json!({"older_than": 7}))
+        else {
+            panic!("older_than alias did not parse");
+        };
+        assert_eq!(older_than_days, Some(7));
+
         for (method, params, needle) in [
             (
                 "flow.validate",

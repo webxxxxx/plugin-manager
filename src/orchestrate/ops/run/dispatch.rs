@@ -67,6 +67,7 @@ impl ActiveRun {
             }
             state.attempts
         };
+        self.persist_step(id, StepState::Running, None, clock.epoch_ms(), env);
         self.budget_steps += 1;
         let run_id = self.record.id.clone();
         let step_id = id.to_string();

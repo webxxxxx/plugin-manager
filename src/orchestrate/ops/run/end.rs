@@ -91,6 +91,8 @@ impl ActiveRun {
         self.end_outcome = Some(Err(failure.clone()));
         self.set_notification(now_ms);
         save(&self.record, env);
+        // A run-level failure has no failed step; this checkpoint is for
+        // audit only and flow.resume will refuse it (no Failed/Running step).
         self.persist_failure(None, now_ms, env);
         log_line(
             env.log,

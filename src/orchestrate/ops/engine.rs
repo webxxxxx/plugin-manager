@@ -268,6 +268,14 @@ impl Engine {
     pub fn restore(&mut self, clock: &Clock) {
         let now_ms = clock.epoch_ms();
         let repaired = self.store.mark_interrupted(&iso8601(now_ms));
+        let repaired_checkpoints = self.checkpoints.mark_interrupted(&iso8601(now_ms));
+        if repaired_checkpoints > 0 {
+            log_line(
+                &mut self.log,
+                now_ms,
+                &format!("{repaired_checkpoints} checkpoint(s) marked interrupted"),
+            );
+        }
         for id in &repaired {
             log_line(
                 &mut self.log,
@@ -348,6 +356,26 @@ impl Engine {
                     &mut self.log,
                     clock.epoch_ms(),
                     &format!("run store GC removed {removed} file(s)"),
+                );
+            }
+            let kept: std::collections::BTreeSet<String> = self
+                .store
+                .scan()
+                .into_iter()
+                .map(|record| record.id)
+                .collect();
+            // An empty scan can also mean a transient read_dir failure; do
+            // not wipe every checkpoint in that case.
+            let orphans = if kept.is_empty() {
+                0
+            } else {
+                self.checkpoints.retain_runs(&kept)
+            };
+            if orphans > 0 {
+                log_line(
+                    &mut self.log,
+                    clock.epoch_ms(),
+                    &format!("checkpoint GC removed {orphans} orphan(s)"),
                 );
             }
             let removed_checkpoints = self.checkpoints.gc(clock.epoch_ms());
