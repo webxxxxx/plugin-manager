@@ -26,6 +26,7 @@ pub use bootstrap::run;
 pub use shutdown::{shutdown, shutdown_quiet};
 
 mod assembly;
+mod blocking;
 mod bootstrap;
 mod driver;
 #[cfg(feature = "flow")]
@@ -33,6 +34,7 @@ mod flow;
 mod plugins;
 mod shutdown;
 mod tools;
+mod watchdog;
 
 #[cfg(test)]
 mod tests;
@@ -94,6 +96,10 @@ struct Daemon {
     /// The flow executor (#498): queue, per-flow caps, run records.
     #[cfg(feature = "flow")]
     pub(crate) engine: crate::orchestrate::ops::engine::Engine,
+    /// 宿主自己的有界阻塞池（#551）：只收不碰 `Supervisor` / `Engine` 的纯活。
+    pub(crate) blocking: blocking::BoundedPool<blocking::Work>,
+    /// 事件循环心跳与卡顿看门狗（#551）。
+    pub(crate) watchdog: watchdog::Watchdog,
 }
 
 impl Daemon {
@@ -165,6 +171,9 @@ impl Daemon {
             crate::kernel::registry::COMPOSITE_TAG,
             engine.handle().launcher(),
         );
+        // 宿主阻塞池：默认 2 个 worker，队列上限由池自己钉住；空闲时停在 condvar 上。
+        let blocking = blocking::pool(config.settings.host_blocking_threads());
+        let watchdog = watchdog::Watchdog::new();
         Daemon {
             config,
             host,
@@ -177,6 +186,8 @@ impl Daemon {
             bus,
             #[cfg(feature = "flow")]
             engine,
+            blocking,
+            watchdog,
         }
     }
 

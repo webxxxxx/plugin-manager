@@ -17,27 +17,35 @@ use crate::server::auth::lan::LanStatus;
 use crate::wire::control::channel;
 use crate::wire::message::rpc;
 
-use super::Daemon;
+use super::{blocking, watchdog, Daemon};
 
 impl Daemon {
     pub(super) fn event_loop(&mut self, clock: &Clock) {
         loop {
+            self.watchdog.beat(watchdog::Phase::Drain);
             let disconnected = self.drain(clock);
             let now = clock.now();
+            self.watchdog.beat(watchdog::Phase::HostTick);
             self.host.tick(now, clock);
             // The engine runs after the supervisor pump so step completions
             // fired by that pump are already in its queue. Step calls go back
             // through the supervisor, never around it.
             #[cfg(feature = "flow")]
             {
+                self.watchdog.beat(watchdog::Phase::FlowSync);
+                let started = Instant::now();
                 // Reconcile flow definitions first (boot/reload/rescan), then
                 // let the engine fire the triggers that are now due.
                 crate::supervise::ops::flow::sync(&mut self.host, &mut self.engine, clock);
+                log::note_slow("flow sync", started);
+                self.watchdog.beat(watchdog::Phase::EngineTick);
+                let started = Instant::now();
                 let mut calls = super::flow::HostCalls {
                     host: &mut self.host,
                     paths: &self.config.paths,
                 };
                 self.engine.tick(now, clock, &mut calls);
+                log::note_slow("engine tick", started);
             }
             self.sync_catalog();
             self.shutdown |= crate::platform::host::signal::requested();
@@ -58,11 +66,13 @@ impl Daemon {
                     host_wait
                 }
             };
+            self.watchdog.beat(watchdog::Phase::Idle);
             self.host.wait_for_work(wait);
         }
         #[cfg(feature = "flow")]
         self.engine.shutdown(clock);
         self.host.stop_all(clock);
+        self.blocking.shutdown();
     }
 
     /// Handle every queued management request, then report whether the control
@@ -114,12 +124,35 @@ impl Daemon {
                 return;
             }
         };
-        match parsed.command {
+        let control::Call { id, command } = parsed;
+        // 纯 I/O 命令整体搬进宿主阻塞池（#551）：日志 tail、配置读写、
+        // verify/bundle/export 不需要 Supervisor/Engine，worker 跑完直接回包。
+        let command = match blocking::Job::from_command(command, self.config.clone()) {
+            Ok(job) => {
+                let work = blocking::Work {
+                    job,
+                    reply: incoming.reply,
+                    call,
+                    id,
+                };
+                match self.blocking.submit(work) {
+                    Ok(()) => {}
+                    Err((busy, work)) => {
+                        let response = blocking::busy_response(busy, work.id);
+                        work.reply
+                            .send(rpc::to_line(&stamp_call(response, work.call)));
+                    }
+                }
+                return;
+            }
+            Err(command) => command,
+        };
+        match command {
             control::Command::ToolCall(tool) => {
-                self.handle_tool_call(clock, call, parsed.id, tool, incoming.reply)
+                self.handle_tool_call(clock, call, id, tool, incoming.reply)
             }
             command => {
-                let response = self.dispatch(clock, call, parsed.id, command);
+                let response = self.dispatch(clock, call, id, command);
                 incoming
                     .reply
                     .send(rpc::to_line(&stamp_call(response, call)));
@@ -237,25 +270,15 @@ impl Daemon {
                 crate::supervise::ops::flow_admin::targets(&self.host, service.as_deref()),
             ),
             #[cfg(feature = "flow")]
-            control::Command::FlowLogs { lines, level } => match crate::platform::log::tail_log(
-                &self.config.paths.logs_dir,
-                Some("flows"),
+            #[cfg(feature = "flow")]
+            control::Command::FlowLogs { lines, level } => blocking::Job::Logs {
+                config: self.config.clone(),
+                base: blocking::LogBase::Flow,
+                service: None,
                 lines,
                 level,
-            ) {
-                Ok(text) => rpc::ok(id, json!({ "text": text })),
-                // The engine writes `flows.log` lazily: no file yet is an
-                // empty tail, not an unknown service.
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    rpc::ok(id, json!({ "text": "" }))
-                }
-                Err(error) => rpc::err_data(
-                    id,
-                    -32000,
-                    &format!("cannot read flows.log: {}", error),
-                    Problem::Internal.error_data(),
-                ),
-            },
+            }
+            .run(id),
             #[cfg(feature = "flow")]
             control::Command::FlowLogsClear => match self.engine.clear_log(clock) {
                 Ok(files) => rpc::ok(id, json!({ "cleared": "flows", "files": files })),
@@ -445,58 +468,47 @@ impl Daemon {
                 service,
                 lines,
                 level,
-            } => match crate::platform::log::tail_log(
-                &self.config.paths.logs_dir,
-                service.as_deref(),
+            } => blocking::Job::Logs {
+                config: self.config.clone(),
+                base: blocking::LogBase::Svcd,
+                service,
                 lines,
                 level,
-            ) {
-                Ok(text) => rpc::ok(id, json!({ "text": text })),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => rpc::err_data(
-                    id,
-                    -32001,
-                    &format!("no log for {}", service.as_deref().unwrap_or("any service")),
-                    Problem::UnknownService.error_data(),
-                ),
-                Err(error) => rpc::err_data(
-                    id,
-                    -32000,
-                    &format!("cannot read logs: {}", error),
-                    Problem::Internal.error_data(),
-                ),
-            },
+            }
+            .run(id),
             control::Command::Location { service } => match self.plugin_where(&service) {
                 Ok(value) => rpc::ok(id, value),
                 Err(error) => problem_response(id, -32014, error),
             },
-            control::Command::ConfigRead { service } => match self.plugin_config(&service) {
-                Ok(value) => rpc::ok(id, value),
-                Err(error) => problem_response(id, -32015, error),
-            },
-            control::Command::ConfigWrite { service, candidate } => {
-                match self.plugin_config_write(&service, candidate) {
-                    Ok(value) => rpc::ok(id, value),
-                    Err(error) => problem_response(id, -32016, error),
-                }
+            control::Command::ConfigRead { service } => blocking::Job::ConfigRead {
+                config: self.config.clone(),
+                service,
             }
+            .run(id),
+            control::Command::ConfigWrite { service, candidate } => blocking::Job::ConfigWrite {
+                config: self.config.clone(),
+                service,
+                candidate,
+            }
+            .run(id),
             control::Command::Export {
                 service,
                 config_only,
                 out,
-            } => match self.plugin_export(&service, config_only, &out) {
-                Ok(value) => rpc::ok(id, value),
-                Err(error) => problem_response(id, -32017, error),
-            },
-            control::Command::Verify { path, pubkey } => {
-                match self.plugin_verify(&path, pubkey.as_deref()) {
-                    Ok(value) => rpc::ok(id, value),
-                    Err(error) => problem_response(id, -32019, error),
-                }
+            } => blocking::Job::Export {
+                config: self.config.clone(),
+                service,
+                config_only,
+                out,
             }
-            control::Command::Bundle(options) => match self.plugin_bundle(&options) {
-                Ok(value) => rpc::ok(id, value),
-                Err(error) => problem_response(id, -32018, error),
-            },
+            .run(id),
+            control::Command::Verify { path, pubkey } => blocking::Job::Verify {
+                config: self.config.clone(),
+                path,
+                pubkey,
+            }
+            .run(id),
+            control::Command::Bundle(options) => blocking::Job::Bundle { options }.run(id),
             control::Command::AuthPasswd { password } => match self.auth_passwd(&password) {
                 Ok(status) => rpc::ok(id, auth_json(&status)),
                 Err(error) => problem_response(id, -32008, error),
