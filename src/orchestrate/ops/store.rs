@@ -93,6 +93,17 @@ impl FileStore {
         })
     }
 
+    /// Remove one record file. A missing file is `false`, not an error: the
+    /// caller may be deleting a record that only lived in the ring.
+    pub fn remove(&self, id: &str) -> io::Result<bool> {
+        let path = self.path(id)?;
+        match fs::remove_file(path) {
+            Ok(()) => Ok(true),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
     /// Every readable record, newest file first by `queued_at`.
     pub fn scan(&self) -> Vec<RunRecord> {
         let Ok(entries) = fs::read_dir(&self.root) else {
@@ -258,6 +269,18 @@ impl Ring {
 
     pub fn get(&self, id: &str) -> Option<&RunRecord> {
         self.records.iter().find(|record| record.id == id)
+    }
+
+    /// Drop one record and keep the byte accounting exact. Returns whether the
+    /// ring held it; the file may still exist and is removed by the caller.
+    pub fn remove(&mut self, id: &str) -> bool {
+        let Some(index) = self.records.iter().position(|record| record.id == id) else {
+            return false;
+        };
+        if let Some(record) = self.records.remove(index) {
+            self.bytes = self.bytes.saturating_sub(record_bytes(&record));
+        }
+        true
     }
 
     /// Replace one record in place, or push it when it is not in the ring. The

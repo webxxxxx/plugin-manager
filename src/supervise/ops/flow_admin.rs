@@ -195,6 +195,19 @@ pub(crate) fn runs(
     json!({ "runs": records })
 }
 
+/// Delete one finished run record. Active runs are still owned by the engine,
+/// so they are a conflict rather than a silent disappearance.
+pub(crate) fn delete_run(engine: &mut Engine, id: &str) -> Result<Value, ProblemError> {
+    engine.delete_run(id)?;
+    Ok(json!({ "id": id, "deleted": true }))
+}
+
+/// Delete every finished run record of one flow; active runs stay.
+pub(crate) fn clear_runs(engine: &mut Engine, flow: &str) -> Result<Value, ProblemError> {
+    let removed = engine.clear_runs(flow)?;
+    Ok(json!({ "flow": flow, "removed": removed }))
+}
+
 /// One definition written to `services.d`.
 pub(crate) struct Applied {
     pub id: String,
@@ -760,8 +773,8 @@ mod tests {
         let mut registry = crate::kernel::registry::Registry::with_builtin(&limits);
         let mut ids = Vec::new();
         for path in &paths {
-            let bytes = std::fs::read(path)
-                .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+            let bytes =
+                std::fs::read(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
             let value: Value = serde_json::from_slice(&bytes)
                 .unwrap_or_else(|error| panic!("{}: invalid JSON: {error}", path.display()));
             let stem = path

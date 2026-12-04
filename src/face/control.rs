@@ -183,6 +183,16 @@ pub enum Command {
     FlowRun {
         run: String,
     },
+    /// Delete one finished run record (#543).
+    #[cfg(feature = "flow")]
+    FlowRunDelete {
+        run: String,
+    },
+    /// Delete every finished run record of one flow (#543).
+    #[cfg(feature = "flow")]
+    FlowRunsClear {
+        flow: String,
+    },
     /// Cancel a queued or running run.
     #[cfg(feature = "flow")]
     FlowCancel {
@@ -863,6 +873,17 @@ mod tests {
         };
         assert!(flow.is_none() && state.is_none() && limit.is_none());
 
+        let Command::FlowRunDelete { run } = command("flow.run.delete", json!({"id": "r-1"}))
+        else {
+            panic!("flow.run.delete did not parse");
+        };
+        assert_eq!(run, "r-1");
+        let Command::FlowRunsClear { flow } = command("flow.runs.clear", json!({"flow": "digest"}))
+        else {
+            panic!("flow.runs.clear did not parse");
+        };
+        assert_eq!(flow, "digest");
+
         let Command::FlowResume { run, from, force } = command(
             "flow.resume",
             json!({"id": "r-1", "from": "second", "force": true}),
@@ -930,6 +951,8 @@ mod tests {
                 "definition object",
             ),
             ("flow.delete", json!({}), "requires id"),
+            ("flow.run.delete", json!({}), "requires id"),
+            ("flow.runs.clear", json!({}), "requires flow"),
             ("flow.resume", json!({}), "requires id"),
             (
                 "flow.checkpoint.clean",

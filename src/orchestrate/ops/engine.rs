@@ -15,6 +15,7 @@ use std::time::Duration;
 use serde_json::Value;
 
 use crate::kernel::contract::{Launcher, ReplySink};
+use crate::kernel::failure::{Problem, ProblemError};
 // The engine's test modules (and their `use super::*`) build failures through
 // these names; production code only needs them in `launcher`.
 #[cfg(test)]
@@ -617,6 +618,56 @@ impl Engine {
             return Some(record.clone());
         }
         self.store.load(id).ok()
+    }
+
+    /// Delete one finished record from the ring and the files. A queued or
+    /// running run is still owned by the engine and must not disappear.
+    pub fn delete_run(&mut self, id: &str) -> Result<(), ProblemError> {
+        if let Some(run) = self.runs.get(id) {
+            return Err(Problem::Conflict.error(format!(
+                "run \"{id}\" is still {}",
+                run.record.state.as_str()
+            )));
+        }
+        let held = self.ring.remove(id);
+        let on_disk = self
+            .store
+            .remove(id)
+            .map_err(|error| Problem::Internal.error(format!("cannot remove run {id}: {error}")))?;
+        if !held && !on_disk {
+            return Err(Problem::UnknownService.error(format!("unknown run: {id}")));
+        }
+        Ok(())
+    }
+
+    /// Delete every finished record of one flow. Active runs stay: the engine
+    /// still owns their records and will write the terminal state itself.
+    pub fn clear_runs(&mut self, flow: &str) -> Result<usize, ProblemError> {
+        let mut ids = std::collections::BTreeSet::new();
+        for record in self.store.scan() {
+            if record.flow.as_str() == flow {
+                ids.insert(record.id);
+            }
+        }
+        for record in self.ring.iter() {
+            if record.flow.as_str() == flow {
+                ids.insert(record.id.clone());
+            }
+        }
+        let mut removed = 0;
+        for id in ids {
+            if self.runs.contains_key(&id) {
+                continue;
+            }
+            let held = self.ring.remove(&id);
+            let on_disk = self.store.remove(&id).map_err(|error| {
+                Problem::Internal.error(format!("cannot remove run {id}: {error}"))
+            })?;
+            if held || on_disk {
+                removed += 1;
+            }
+        }
+        Ok(removed)
     }
 }
 

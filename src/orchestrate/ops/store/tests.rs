@@ -311,6 +311,36 @@ fn startup_marks_a_pending_notification_failed_without_touching_the_run() {
 }
 
 #[test]
+fn a_finished_record_can_be_removed_from_the_file_store() {
+    let dir = TempDir::new();
+    let store = store(&dir, 10, 7);
+    store
+        .save(&finished("r-1-2-3", "2026-12-03T10:00:00.000Z"))
+        .expect("save");
+
+    assert_eq!(store.remove("r-1-2-3").expect("remove"), true);
+    assert!(store.load("r-1-2-3").is_err(), "the file is gone");
+    assert_eq!(
+        store.remove("r-1-2-3").expect("second remove"),
+        false,
+        "a missing file is not an error"
+    );
+}
+
+#[test]
+fn the_ring_drops_one_record_without_touching_the_others() {
+    let mut ring = Ring::new(4, 1_000_000);
+    ring.push(finished("a", "2026-12-03T10:00:00.000Z"));
+    ring.push(finished("b", "2026-12-03T10:00:01.000Z"));
+
+    assert!(ring.remove("a"));
+    assert!(ring.get("a").is_none());
+    assert!(ring.get("b").is_some(), "the other record stays");
+    assert!(!ring.remove("a"));
+    assert_eq!(ring.len(), 1);
+}
+
+#[test]
 fn ring_replace_rewrites_one_record_in_place() {
     let mut ring = Ring::new(4, 1_000_000);
     ring.push(finished("a", "2026-12-03T10:00:00.000Z"));
