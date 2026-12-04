@@ -425,6 +425,48 @@ fn version_is_served_through_the_face_with_the_original_payload() {
     assert_eq!(body["version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(body["protocol"], 1);
     assert_eq!(body["platform"], crate::platform::target());
+    let features: Vec<&str> = crate::platform::features::enabled().collect();
+    assert_eq!(body["features"], json!(features));
+}
+
+/// `/api/v1/settings` 的 JSON 负载。
+fn settings_payload(face: &ApiFace) -> Value {
+    let route = face.route("GET", "/api/v1/settings").expect("route");
+    let exchange = dispatch_blocking_now(
+        face,
+        &route,
+        request("GET", "/api/v1/settings"),
+        face.config.limits.control_timeout,
+    )
+    .expect("settings must complete");
+    let Exchange::Response(response) = exchange else {
+        panic!("settings returns a memory response");
+    };
+    assert_eq!(response.status, 200);
+    serde_json::from_slice(&response.body).expect("json")
+}
+
+/// 设置页的 tab 由 `/api/v1/settings` 的分组派生：没编进来的特性不能把
+/// 分组送过去，否则操作员会改一份永远不生效的配置。
+#[test]
+fn the_settings_screen_drops_groups_whose_feature_is_not_built() {
+    let body = settings_payload(&face());
+    let keys: Vec<&str> = body["keys"]
+        .as_array()
+        .expect("keys")
+        .iter()
+        .filter_map(|entry| entry["key"].as_str())
+        .collect();
+    assert_eq!(
+        keys.iter().any(|key| key.starts_with("flow_")),
+        cfg!(feature = "flow"),
+        "the 编排 tab follows the orchestrate feature"
+    );
+    assert_eq!(
+        keys.contains(&"close_action"),
+        cfg!(feature = "gui"),
+        "the 桌面 tab follows the gui feature"
+    );
 }
 
 #[test]
@@ -888,7 +930,7 @@ fn orchestration_routes_are_registered_with_the_console_contract() {
 /// The console hides its 编排 tab when `GET /api/v1/flows` answers 404, so an
 /// http-only build must answer 404 instead of dropping the route (a routing
 /// hole would be a 404 too, but the method miss would be a 405).
-#[cfg(not(feature = "orchestrate"))]
+#[cfg(not(feature = "flow"))]
 #[test]
 fn orchestration_routes_answer_404_without_the_feature() {
     let face = face();

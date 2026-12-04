@@ -5,16 +5,16 @@
 //! flows. `svc flow` is gone; the verbs live here, beside `svc` / `plugin` /
 //! `mcp`.
 
-#[cfg(feature = "orchestrate")]
+#[cfg(feature = "flow")]
 pub use orchestrated::run;
 
-#[cfg(not(feature = "orchestrate"))]
+#[cfg(not(feature = "flow"))]
 pub fn run(_args: Vec<String>) -> i32 {
     eprintln!("flow: this build has no orchestration; rebuild with the `orchestrate` feature");
     crate::cli::client::EXIT_USAGE
 }
 
-#[cfg(feature = "orchestrate")]
+#[cfg(feature = "flow")]
 mod orchestrated {
     use std::io::Read;
 

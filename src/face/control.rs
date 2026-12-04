@@ -118,73 +118,73 @@ pub enum Command {
     ToolCall(ToolCall),
     /// List the flow runs the engine knows (active plus recent). The optional
     /// filters narrow the ring without paging it (#508).
-    #[cfg(feature = "orchestrate")]
+    #[cfg(feature = "flow")]
     FlowRuns {
         flow: Option<String>,
         state: Option<String>,
         limit: Option<usize>,
     },
     /// Validate one candidate flow definition without writing it (#508).
-    #[cfg(feature = "orchestrate")]
+    #[cfg(feature = "flow")]
     FlowValidate {
         definition: Value,
     },
     /// The step targets a flow definition may name (#508).
-    #[cfg(feature = "orchestrate")]
+    #[cfg(feature = "flow")]
     FlowTargets {
         service: Option<String>,
     },
     /// The engine's own log, `flows.log` (#508).
-    #[cfg(feature = "orchestrate")]
+    #[cfg(feature = "flow")]
     FlowLogs {
         lines: usize,
         level: Option<Level>,
     },
     /// Write one flow definition into `services.d` and reload (#508).
-    #[cfg(feature = "orchestrate")]
+    #[cfg(feature = "flow")]
     FlowUpsert {
         definition: Value,
     },
     /// Delete one flow definition and reload (#508).
-    #[cfg(feature = "orchestrate")]
+    #[cfg(feature = "flow")]
     FlowDelete {
         id: String,
         force: bool,
     },
     /// Continue a finished run from its checkpoint (#518).
-    #[cfg(feature = "orchestrate")]
+    #[cfg(feature = "flow")]
     FlowResume {
         run: String,
         from: Option<String>,
         force: bool,
     },
     /// The checkpoints currently on disk (#518).
-    #[cfg(feature = "orchestrate")]
+    #[cfg(feature = "flow")]
     FlowCheckpoints {
         flow: Option<String>,
     },
     /// Remove finished checkpoints by flow/age/all (#518).
-    #[cfg(feature = "orchestrate")]
+    #[cfg(feature = "flow")]
     FlowCheckpointClean {
         flow: Option<String>,
         older_than_days: Option<u32>,
         all: bool,
     },
     /// List the flow definitions the daemon is running (#501).
-    #[cfg(feature = "orchestrate")]
+    #[cfg(feature = "flow")]
     FlowList,
     /// One run record by id.
-    #[cfg(feature = "orchestrate")]
+    #[cfg(feature = "flow")]
     FlowRun {
         run: String,
     },
     /// Cancel a queued or running run.
-    #[cfg(feature = "orchestrate")]
+    #[cfg(feature = "flow")]
     FlowCancel {
         run: String,
     },
     /// Start one manual flow run (#499).
-    #[cfg(feature = "orchestrate")]
+    #[cfg(feature = "flow")]
     FlowTrigger {
         flow: String,
         input: Value,
@@ -299,7 +299,7 @@ pub fn parse(request: rpc::Request) -> Result<Call, rpc::Response> {
                 level,
             }
         }
-        #[cfg(feature = "orchestrate")]
+        #[cfg(feature = "flow")]
         method if method.starts_with("flow.") => {
             crate::face::flow_control::parse(method, id.clone(), params)?
         }

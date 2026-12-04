@@ -12,7 +12,7 @@ unused_must_use = "deny"
 undocumented_unsafe_blocks = "warn"
 
 [features]
-default = ["http", "orchestrate"]
+default = ["http", "flow"]
 # HTTP management API, embedded console, plugin web UI, LAN auth and MCP HTTP.
 # Disable for a small embedded supervisor: `--no-default-features`.
 http = []
@@ -21,7 +21,9 @@ http = []
 # supervisor can serve flows through the control channel without the web face,
 # and the lean build leaves the whole domain out. url is the first
 # third-party dependency of this feature: ureq 2 with rustls + webpki-roots.
-orchestrate = ["dep:ureq", "dep:url"]
+# The feature is called `flow`; the domain module keeps its architecture name,
+# `orchestrate/` (#527).
+flow = ["dep:ureq", "dep:url"]
 # `svc ui`: the desktop WebView shell, tray icon and desktop shortcuts. It is
 # deliberately not in `default`: only desktop packages opt in, so an embedded
 # build never resolves wry/tao/tray-icon. `gui` implies `http` because the

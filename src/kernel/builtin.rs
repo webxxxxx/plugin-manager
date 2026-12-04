@@ -47,7 +47,7 @@ impl Service {
 
     /// The in-process url service (#520). The host allowlist is bound by the
     /// supervisor at reload.
-    #[cfg(feature = "orchestrate")]
+    #[cfg(feature = "flow")]
     pub fn builtin_url(limits: &Limits) -> Service {
         let caps = vec![
             KernelCapability {
@@ -124,7 +124,7 @@ impl Service {
 
     /// The in-process script service (#522). The allowlist and the working
     /// directory are bound by the supervisor at reload.
-    #[cfg(feature = "orchestrate")]
+    #[cfg(feature = "flow")]
     pub fn builtin_script(limits: &Limits) -> Service {
         let caps = vec![KernelCapability {
             name: CapabilityName::new("run"),
@@ -154,7 +154,7 @@ impl Service {
 
     /// The in-process file service (#519). Roots are bound by the supervisor
     /// at reload from flow_file_roots; an empty list disables every call.
-    #[cfg(feature = "orchestrate")]
+    #[cfg(feature = "flow")]
     pub fn builtin_file(limits: &Limits) -> Service {
         let caps = vec![
             KernelCapability {

@@ -342,6 +342,11 @@
       "layer": "platform",
       "note": "#263：svcd.conf 文档文本的读/改助手（保留注释的读-改-写）"
     },
+    "features": {
+      "concept": "platform/features",
+      "layer": "platform",
+      "note": "#527：Cargo 可选特性的运行时视图；svcd version、/api/v1/version 与设置页分组共用，避免第二份 cfg! 表"
+    },
     "upgrade": {
       "concept": "selfinstall/upgrade",
       "layer": "domain",
@@ -529,6 +534,7 @@
     "src/platform/config_doc.rs": "config_doc",
     "src/platform/config_edit.rs": "config_edit",
     "src/platform/config_file.rs": "config_file",
+    "src/platform/features.rs": "features",
     "src/platform/host/acl.rs": "platform",
     "src/platform/host/console.rs": "platform",
     "src/platform/host/cpu.rs": "platform",

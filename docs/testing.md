@@ -152,7 +152,7 @@ node tools/check.mjs test <filter>          # 默认 --test-threads=1，与 CI �
 node tools/check.mjs integration            # 每个 tests/*.rs 一个 cargo、各自墙钟上限；http 4 线程
 node tools/check.mjs full                   # 单测 8 线程，然后跑 integration；--parallel 才全并行
 node tools/check.mjs no-default             # 只编 --no-default-features 的 bin，警告预算 0
-node tools/check.mjs features               # 编译矩阵：default / lean / http / orchestrate（Windows 另加 gui）
+node tools/check.mjs features               # 编译矩阵：default / lean / http / flow（Windows 另加 gui）
 node tools/check.mjs test orchestrate::      # 编排模型/求值/调度器/file store 单测（#497/#498）
 node tools/check.mjs --selftest             # target 发现 + 空目录 + feature 矩阵的注入测试
 node tools/check.mjs fmt                    # rustfmt --check 全仓（CI guardrails 同款）
@@ -166,9 +166,9 @@ cargo check --features gui --bin svcd       # Windows/macOS 原生依赖系统 W
 # SVCD_UI_FOREGROUND=1 保持前台。`svc ui --plugin <missing>` 应打印错误并返回 1。
 
 # 构建产物里的特性标记（与 check.mjs features 互补：矩阵只证明编得过，这里读文件）：
-cargo build --bin svcd && python3 tools/check_features.py --binary target/debug/svcd[.exe] --expect orchestrate
+cargo build --bin svcd && python3 tools/check_features.py --binary target/debug/svcd[.exe] --expect flow
 cargo build --bin svcd --no-default-features && \
-  python3 tools/check_features.py --binary target/debug/svcd[.exe] --expect no-orchestrate
+  python3 tools/check_features.py --binary target/debug/svcd[.exe] --expect no-flow
 python3 tools/check_features.py --selftest  # 两个标记的注入测试（preflight 也跑）
 
 # 跨平台编译（Windows 宿主机必须跑一次：`cfg(unix)` 的代码在本机根本不编译，
@@ -303,10 +303,10 @@ MCP SSE 的 handler 由 `cargo test --bin svcd server::mcp::progress` 覆盖：S
 
 | 工作流 | 触发 | 内容 |
 |---|---|---|
-| `test.yml` | PR / main（发布提交除外） | `cargo test`、`--no-default-features`、feature 矩阵（`node tools/check.mjs features`）、构建产物的 `orchestrate`/`no-orchestrate` 与 `gui`/`no-gui` 标记断言、`.spk` smoke、`MEM_LEVEL` 三档 |
+| `test.yml` | PR / main（发布提交除外） | `cargo test`、`--no-default-features`、feature 矩阵（`node tools/check.mjs features`）、构建产物的 `flow`/`no-flow` 与 `gui`/`no-gui` 标记断言、`.spk` smoke、`MEM_LEVEL` 三档 |
 | `test.yml` guardrails | PR / main（发布提交除外） | `dep-lint`、`rustfmt --check`、`size-lint`、`.github/workflows/*.yml` 解析（`tools/check_workflows.py`，先跑它的注入测试）、`closed-tickets-merged --map 112`（已关闭子票必须有提交在 base） |
-| `build.yml` | PR / main（发布提交除外）/ 手动；tag 时由 `release.yml` 复用 | 发布矩阵：5 个 Linux target（musl 静态 + glibc 2.35）、windows-msvc、macOS universal2，逐个校验产物、断言归档带不带桌面壳与编排（`gui` / `orchestrate`，`tools/check_features.py`，`preflight` 先跑它的注入测试）后打包；打包完 `tools/package_release.py --check-archive` 再断言归档只有 `svcd[.exe]`、`svcd.conf.example`、`LICENSE` 三个条目（`--selftest` 同样在 `preflight`） |
-| `size.yml` | PR / 手动 / 每晚 | 三个嵌入式 target + Windows 的体积门（2 MB / 30 MB，基线 `ci/size-baseline.json`）；测量前断言行内含 `orchestrate`（默认 features）；桌面行量 `--features gui` 构建；macOS 只在每晚跑 |
+| `build.yml` | PR / main（发布提交除外）/ 手动；tag 时由 `release.yml` 复用 | 发布矩阵：5 个 Linux target（musl 静态 + glibc 2.35）、windows-msvc、macOS universal2，逐个校验产物、断言归档带不带桌面壳与编排（`gui` / `flow`，`tools/check_features.py`，`preflight` 先跑它的注入测试）后打包；打包完 `tools/package_release.py --check-archive` 再断言归档只有 `svcd[.exe]`、`svcd.conf.example`、`LICENSE` 三个条目（`--selftest` 同样在 `preflight`） |
+| `size.yml` | PR / 手动 / 每晚 | 三个嵌入式 target + Windows 的体积门（2 MB / 30 MB，基线 `ci/size-baseline.json`）；测量前断言行内含 `flow`（默认 features）；桌面行量 `--features gui` 构建；macOS 只在每晚跑 |
 | `release.yml` | tag `v*` | 复用 `build.yml` 的矩阵（仓库变量 `BUILD_MACOS=false` 时跳过 macOS 行，归档数从 7 变 6），发布归档与 `SHA256SUMS`，再通知插件镜像 |
 | `perf.yml` | 每周 / 手动 | `--perf`，上传报告与 JSON |
 | `compat.yml` | 每晚 / 手动 | `--compat`（Linux，34 条向量）；失败上传 `perf-report.md`、`perf-results.json` 与 daemon stderr |

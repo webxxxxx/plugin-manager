@@ -9,7 +9,7 @@
 //   node tools/check.mjs size             src/**/*.rs 文件行数预算（size-lint.mjs）
 //   node tools/check.mjs guardrail        tools/check_spk.mjs --self-test + tools/check-console.mjs --self-test（校验器注入测试）
 //   node tools/check.mjs no-default       cargo check --no-default-features --bin svcd
-//   node tools/check.mjs features         compile the feature matrix (default/lean/http/orchestrate[/gui])
+//   node tools/check.mjs features         compile the feature matrix (default/lean/http/flow[/gui])
 //   node tools/check.mjs cross [target]   cargo check --target <target> --all-targets
 //   node tools/check.mjs linux [filter]   Windows 宿主：在 WSL2 里跑 Linux 全量（或一个 filter）
 //   node tools/check.mjs test <filter>    cargo test <filter> --no-fail-fast -- --test-threads=1
@@ -257,7 +257,7 @@ function featureCombos(platform) {
     { name: "default", args: [] },
     { name: "lean", args: ["--no-default-features"] },
     { name: "http-only", args: ["--no-default-features", "--features", "http"] },
-    { name: "orchestrate-only", args: ["--no-default-features", "--features", "orchestrate"] },
+    { name: "flow-only", args: ["--no-default-features", "--features", "flow"] },
   ];
   if (platform === "win32") combos.push({ name: "gui", args: ["--features", "gui"] });
   return combos;
@@ -316,11 +316,11 @@ function selftest() {
       throw new Error("a fully green feature matrix was reported as red");
     }
     const statuses = runFeatureCombos(combos, (args) =>
-      args.includes("orchestrate") ? 1 : 0,
+      args.includes("flow") ? 1 : 0,
     );
     const failed = failedCombo(combos, statuses);
-    if (failed !== "orchestrate-only") {
-      throw new Error("a red orchestrate row was not reported: " + failed);
+    if (failed !== "flow-only") {
+      throw new Error("a red flow row was not reported: " + failed);
     }
     console.log("selftest: ok (discovery, empty-dir guard, feature matrix)");
     return 0;

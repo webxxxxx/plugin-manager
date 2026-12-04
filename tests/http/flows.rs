@@ -4,7 +4,7 @@
 //! The module is cfg-gated by `tests/http.rs`: an http-only build has no
 //! orchestration, so these routes legitimately answer 404 and the tests would
 //! measure the gate instead of the behavior.
-#![cfg(feature = "orchestrate")]
+#![cfg(feature = "flow")]
 
 use super::*;
 
