@@ -48,7 +48,7 @@ impl Daemon {
     /// The same core-service guard on both install paths: a package may replace
     /// a plugin, never a service the daemon itself owns. It runs after the id is
     /// known and before anything is stopped or written.
-    fn reject_core_service(
+    pub(super) fn reject_core_service(
         &self,
         id: &str,
         display_name: Option<&str>,
@@ -68,7 +68,7 @@ impl Daemon {
     // paths' facts. A struct would only rename them, the way the slot's
     // `adopt` keeps its own allow.
     #[allow(clippy::too_many_arguments)]
-    fn finish_install(
+    pub(super) fn finish_install(
         &mut self,
         call: CallId,
         id: &str,
@@ -246,7 +246,6 @@ impl Daemon {
         clock: &Clock,
     ) -> Result<Status, ProblemError> {
         let path = install.path.as_str();
-        let strategy = install.strategy;
         let allow_hooks = install.allow_hooks;
 
         let staging = Path::new(path).canonicalize().map_err(|error| {
@@ -286,6 +285,21 @@ impl Daemon {
             self.config.settings.allow_insecure_install,
             &self.config.paths.trust_dir,
         )?;
+        let host_interpreter = plugin::prepare_staged(&staged, allow_hooks)?;
+        self.commit_staged_install(staged, host_interpreter, &install, call, clock)
+    }
+
+    /// 池里已经完成 verify + 解包的那一段（#554）：解释器与暂存树都就绪，
+    /// 这里只做 commit 与 stop/start。
+    /// 两类入口（同步的 install_staged 与异步 install）共用的 State 段。
+    fn commit_staged_install(
+        &mut self,
+        staged: package::StagedPackage,
+        host_interpreter: Option<crate::kernel::registry::Interpreter>,
+        install: &control::Install,
+        call: CallId,
+        clock: &Clock,
+    ) -> Result<Status, ProblemError> {
         let id = staged.manifest.id().to_string();
         let version = staged.manifest.version.clone();
         if let Some(requested) = install.expected_id.as_deref() {
@@ -305,13 +319,12 @@ impl Daemon {
             }
         }
         self.reject_core_service(&id, Some(&staged.manifest.name))?;
-        let host_interpreter = plugin::prepare_staged(&staged, allow_hooks)?;
         let signature_verified = staged.signature_verified;
 
         // Read before the stop: a replace install has to put a running plugin
         // back on its feet once the files are swapped (#477).
         let was_running = self.host.is_running(&id);
-        if was_running && strategy == Strategy::Replace {
+        if was_running && install.strategy == Strategy::Replace {
             self.host.stop_service(&id, clock)?;
         }
         let still_running = self.host.is_running(&id);
@@ -326,8 +339,8 @@ impl Daemon {
                 &self.config.paths,
                 &self.config.limits,
                 staged,
-                strategy,
-                allow_hooks,
+                install.strategy,
+                install.allow_hooks,
                 host_interpreter,
                 &mut hooks,
             )?

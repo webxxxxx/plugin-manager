@@ -407,6 +407,7 @@
     "src/daemon/bootstrap.rs": "daemon",
     "src/daemon/driver.rs": "daemon",
     "src/daemon/mod.rs": "daemon",
+    "src/daemon/pending.rs": "daemon",
     "src/daemon/plugins.rs": "daemon",
     "src/daemon/shutdown.rs": "daemon",
     "src/daemon/tests/call.rs": "daemon",
