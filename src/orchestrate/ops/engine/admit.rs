@@ -1,0 +1,110 @@
+//! Flow admission: the public submit and the composite enqueue (#518 split).
+
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+
+use serde_json::Value;
+
+use crate::kernel::contract::ReplySink;
+use crate::kernel::failure::{Class, Failure, Retry};
+use crate::orchestrate::model::run::Trigger;
+use crate::orchestrate::model::Flow;
+use crate::orchestrate::ops::log_line;
+use crate::orchestrate::ops::run::ActiveRun;
+use crate::platform::clock::Clock;
+
+use super::{Engine, Enqueue};
+
+impl Engine {
+    pub(super) fn admit_enqueued(&mut self, enqueue: Enqueue, clock: &Clock) {
+        if self.queue.len() >= self.settings.queue {
+            self.queued.fetch_sub(1, Ordering::SeqCst);
+            if let Some(done) = enqueue.done {
+                done(Err(Failure::new(
+                    Class::Busy,
+                    Retry::After(Duration::from_millis(100)),
+                    "the flow run queue is full",
+                )));
+            }
+            return;
+        }
+        let id = self.next_id();
+        let checkpoint = enqueue.flow.checkpoint.unwrap_or(self.settings.checkpoint);
+        let run = ActiveRun::new(
+            id.clone(),
+            enqueue.service,
+            enqueue.flow,
+            enqueue.binding,
+            enqueue.input,
+            enqueue.trigger,
+            enqueue.done,
+            clock.epoch_ms(),
+            self.settings.parallel_steps,
+            checkpoint,
+        );
+        if checkpoint {
+            self.save_checkpoint_meta(&run, "each", clock);
+        }
+        if let Err(error) = self.store.save(&run.record) {
+            log_line(
+                &mut self.log,
+                clock.epoch_ms(),
+                &format!("run {id} record write failed: {error}"),
+            );
+        }
+        log_line(&mut self.log, clock.epoch_ms(), &format!("run {id} queued"));
+        self.runs.insert(id.clone(), run);
+        self.queue.push_back(id);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn submit(
+        &mut self,
+        service: String,
+        flow: Flow,
+        binding: Value,
+        input: Value,
+        trigger: Trigger,
+        reply: Option<ReplySink>,
+        clock: &Clock,
+    ) -> Result<String, Failure> {
+        if self.queue.len() >= self.settings.queue {
+            return Err(Failure::new(
+                Class::Busy,
+                Retry::After(Duration::from_millis(100)),
+                "the flow run queue is full",
+            ));
+        }
+        let id = self.next_id();
+        let checkpoint = flow.checkpoint.unwrap_or(self.settings.checkpoint);
+        let run = ActiveRun::new(
+            id.clone(),
+            service,
+            flow,
+            binding,
+            input,
+            trigger,
+            reply,
+            clock.epoch_ms(),
+            self.settings.parallel_steps,
+            checkpoint,
+        );
+        if checkpoint {
+            self.save_checkpoint_meta(&run, "each", clock);
+        }
+        if let Err(error) = self.store.save(&run.record) {
+            log_line(
+                &mut self.log,
+                clock.epoch_ms(),
+                &format!("run {id} record write failed: {error}"),
+            );
+        }
+        log_line(&mut self.log, clock.epoch_ms(), &format!("run {id} queued"));
+        self.runs.insert(id.clone(), run);
+        self.queue.push_back(id.clone());
+        // Keep the admission counter (used by composite Wire::call) counting this
+        // queued run too; admit/cancel decrement it.
+        self.queued.fetch_add(1, Ordering::SeqCst);
+        Ok(id)
+    }
+}

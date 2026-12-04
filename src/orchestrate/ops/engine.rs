@@ -26,11 +26,14 @@ use crate::platform::log::LogSink;
 use crate::platform::settings::FlowSettings;
 
 use super::calls::{StepCalls, StepDone};
+use super::checkpoint::CheckpointStore;
 use super::log_line;
 use super::notify::Notifier;
 use super::run::{ActiveRun, RunEnd, RunEnv};
 use super::store::{FileStore, Ring, StoreLimits};
 
+mod admit;
+mod checkpoint;
 mod trigger;
 
 use trigger::Schedule;
@@ -173,6 +176,7 @@ impl Wire for CompositeWire {
 pub struct Engine {
     settings: FlowSettings,
     store: FileStore,
+    checkpoints: CheckpointStore,
     ring: Ring,
     log: Option<LogSink>,
     boot_ms: u64,
@@ -203,6 +207,13 @@ impl Engine {
                 keep_days: settings.runs_keep_days,
             },
         );
+        let checkpoints = CheckpointStore::new(
+            &config.paths.data_dir,
+            StoreLimits {
+                runs_max: settings.checkpoint_max,
+                keep_days: settings.checkpoint_keep_days,
+            },
+        );
         let ring = Ring::new(128, 2 * 1024 * 1024);
         let log = LogSink::open(&config.paths.logs_dir, "flows", &config.limits).ok();
         let (inbound_tx, inbound_rx) = std::sync::mpsc::channel();
@@ -210,6 +221,7 @@ impl Engine {
         Engine {
             settings,
             store,
+            checkpoints,
             ring,
             log,
             boot_ms,
@@ -321,6 +333,14 @@ impl Engine {
                     &format!("run store GC removed {removed} file(s)"),
                 );
             }
+            let removed_checkpoints = self.checkpoints.gc(clock.epoch_ms());
+            if removed_checkpoints > 0 {
+                log_line(
+                    &mut self.log,
+                    clock.epoch_ms(),
+                    &format!("checkpoint GC removed {removed_checkpoints} run(s)"),
+                );
+            }
             self.next_gc_ms = now.mono_ms + 3_600_000;
         }
     }
@@ -335,48 +355,13 @@ impl Engine {
         }
     }
 
-    fn admit_enqueued(&mut self, enqueue: Enqueue, clock: &Clock) {
-        if self.queue.len() >= self.settings.queue {
-            self.queued.fetch_sub(1, Ordering::SeqCst);
-            if let Some(done) = enqueue.done {
-                done(Err(Failure::new(
-                    Class::Busy,
-                    Retry::After(Duration::from_millis(100)),
-                    "the flow run queue is full",
-                )));
-            }
-            return;
-        }
-        let id = self.next_id();
-        let run = ActiveRun::new(
-            id.clone(),
-            enqueue.service,
-            enqueue.flow,
-            enqueue.binding,
-            enqueue.input,
-            enqueue.trigger,
-            enqueue.done,
-            clock.epoch_ms(),
-            self.settings.parallel_steps,
-        );
-        if let Err(error) = self.store.save(&run.record) {
-            log_line(
-                &mut self.log,
-                clock.epoch_ms(),
-                &format!("run {id} record write failed: {error}"),
-            );
-        }
-        log_line(&mut self.log, clock.epoch_ms(), &format!("run {id} queued"));
-        self.runs.insert(id.clone(), run);
-        self.queue.push_back(id);
-    }
-
     fn apply_completions(&mut self, now: Now, clock: &Clock) {
         loop {
             match self.done_rx.try_recv() {
                 Ok(done) => {
                     let mut env = RunEnv {
                         store: &self.store,
+                        checkpoints: &self.checkpoints,
                         log: &mut self.log,
                         done: self.done_tx.clone(),
                     };
@@ -446,6 +431,7 @@ impl Engine {
             if binding_changed {
                 let mut env = RunEnv {
                     store: &self.store,
+                    checkpoints: &self.checkpoints,
                     log: &mut self.log,
                     done: self.done_tx.clone(),
                 };
@@ -459,6 +445,7 @@ impl Engine {
             }
             let mut env = RunEnv {
                 store: &self.store,
+                checkpoints: &self.checkpoints,
                 log: &mut self.log,
                 done: self.done_tx.clone(),
             };
@@ -490,6 +477,7 @@ impl Engine {
         let end = {
             let mut env = RunEnv {
                 store: &self.store,
+                checkpoints: &self.checkpoints,
                 log: &mut self.log,
                 done: self.done_tx.clone(),
             };
@@ -508,6 +496,20 @@ impl Engine {
         if let RunEnd::Finished(outcome) = end {
             if let Some(done) = run.reply.take() {
                 done(outcome);
+            }
+        }
+        if run.checkpoint_written() {
+            if let Some(finished) = run.record.finished_at.clone() {
+                if let Err(error) =
+                    self.checkpoints
+                        .mark_finished(&run.record.flow, &run.record.id, &finished)
+                {
+                    log_line(
+                        &mut self.log,
+                        clock.epoch_ms(),
+                        &format!("run {} checkpoint finish failed: {error}", run.record.id),
+                    );
+                }
             }
         }
         self.ring.push(run.record.clone());
@@ -573,52 +575,6 @@ impl Engine {
     /// channel so they can answer Busy synchronously.
     #[allow(dead_code)]
     #[allow(clippy::too_many_arguments)]
-    pub fn submit(
-        &mut self,
-        service: String,
-        flow: Flow,
-        binding: Value,
-        input: Value,
-        trigger: Trigger,
-        reply: Option<ReplySink>,
-        clock: &Clock,
-    ) -> Result<String, Failure> {
-        if self.queue.len() >= self.settings.queue {
-            return Err(Failure::new(
-                Class::Busy,
-                Retry::After(Duration::from_millis(100)),
-                "the flow run queue is full",
-            ));
-        }
-        let id = self.next_id();
-        let run = ActiveRun::new(
-            id.clone(),
-            service,
-            flow,
-            binding,
-            input,
-            trigger,
-            reply,
-            clock.epoch_ms(),
-            self.settings.parallel_steps,
-        );
-        if let Err(error) = self.store.save(&run.record) {
-            log_line(
-                &mut self.log,
-                clock.epoch_ms(),
-                &format!("run {id} record write failed: {error}"),
-            );
-        }
-        log_line(&mut self.log, clock.epoch_ms(), &format!("run {id} queued"));
-        self.runs.insert(id.clone(), run);
-        self.queue.push_back(id.clone());
-        // Keep the admission counter (used by composite Wire::call) counting this
-        // queued run too; admit/cancel decrement it.
-        self.queued.fetch_add(1, Ordering::SeqCst);
-        Ok(id)
-    }
-
-    /// Cancel one active run. Returns whether it existed.
     pub fn cancel(&mut self, id: &str, clock: &Clock) -> bool {
         let was_queued = self
             .runs
@@ -633,6 +589,7 @@ impl Engine {
         }
         let mut env = RunEnv {
             store: &self.store,
+            checkpoints: &self.checkpoints,
             log: &mut self.log,
             done: self.done_tx.clone(),
         };

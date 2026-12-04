@@ -30,6 +30,9 @@ pub(crate) const ENV_KEYS: &[&str] = &[
     "flow_runs_store",
     "flow_runs_max",
     "flow_runs_keep_days",
+    "flow_checkpoint",
+    "flow_checkpoint_max",
+    "flow_checkpoint_keep_days",
     // Removed from behavior (ADR-0005 amendment); kept so an existing
     // environment cannot turn an unknown key into a startup error.
     "boot_scan_wait_ms",

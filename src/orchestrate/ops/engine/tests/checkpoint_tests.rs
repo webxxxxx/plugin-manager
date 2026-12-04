@@ -1,0 +1,121 @@
+//! Checkpoint and resume behavior for the engine (#518).
+
+use std::fs;
+
+use serde_json::{json, Value};
+
+use crate::kernel::contract::Effect;
+use crate::kernel::failure::{Class, Failure, Retry};
+use crate::orchestrate::model::run::{RunState, StepState};
+
+use super::{settings, Fake, Harness};
+
+#[test]
+fn checkpoint_on_writes_every_step_and_marks_finished() {
+    let mut harness = Harness::new(settings());
+    harness.fake = Fake::default().with_target("svc.version", Effect::Read, true);
+    let flow = json!({
+        "checkpoint": true,
+        "steps": [{"id": "run", "target": "svc.version", "output": {"ok": {"$from": "/reply"}}}]
+    });
+    let id = harness.submit("digest", flow, json!({}), Value::Null);
+    harness.tick();
+    harness.fake.complete(json!({"v": 1}));
+    harness.tick();
+
+    let root = harness.engine.checkpoints_root().join("digest").join(&id);
+    let meta = fs::read_to_string(root.join("meta.json")).expect("meta");
+    assert!(meta.contains("\"mode\": \"each\""), "{meta}");
+    assert!(meta.contains("\"finished_at\""), "{meta}");
+    let step = fs::read_to_string(root.join("run.json")).expect("step");
+    assert!(step.contains("\"state\": \"succeeded\""), "{step}");
+    assert!(step.contains("\"output\""), "{step}");
+}
+
+#[test]
+fn checkpoint_off_writes_the_failed_step_and_completed_outputs() {
+    let mut harness = Harness::new(settings());
+    harness.fake = Fake::default().with_target("svc.version", Effect::Read, true);
+    let flow = json!({
+        "steps": [
+            {"id": "first", "target": "svc.version", "output": {"v": {"$from": "/reply/v"}}},
+            {"id": "second", "target": "svc.version", "needs": ["first"],
+             "input": {"v": {"$from": "/steps/first/output/v"}}}
+        ]
+    });
+    let id = harness.submit("digest", flow, json!({}), Value::Null);
+    harness.tick();
+    harness.fake.complete(json!({"v": 1}));
+    harness.tick();
+    assert_eq!(harness.fake.calls.len(), 1);
+    harness.fake.fail(Failure::new(
+        Class::ImplementationError,
+        Retry::Never,
+        "boom",
+    ));
+    harness.tick();
+
+    let root = harness.engine.checkpoints_root().join("digest").join(&id);
+    let meta = fs::read_to_string(root.join("meta.json")).expect("meta");
+    assert!(meta.contains("\"mode\": \"failure\""), "{meta}");
+    let first = fs::read_to_string(root.join("first.json")).expect("first");
+    assert!(first.contains("\"state\": \"succeeded\""), "{first}");
+    assert!(first.contains("\"output\""), "{first}");
+    let second = fs::read_to_string(root.join("second.json")).expect("second");
+    assert!(second.contains("\"state\": \"failed\""), "{second}");
+    assert!(second.contains("\"input\""), "{second}");
+}
+
+#[test]
+fn resume_seeds_completed_steps_and_pins_the_failed_input() {
+    let mut harness = Harness::new(settings());
+    harness.fake = Fake::default().with_target("svc.version", Effect::Read, true);
+    let flow = json!({
+        "steps": [
+            {"id": "first", "target": "svc.version", "output": {"v": {"$from": "/reply/v"}}},
+            {"id": "second", "target": "svc.version", "needs": ["first"],
+             "input": {"v": {"$from": "/steps/first/output/v"}}}
+        ]
+    });
+    let id = harness.submit("digest", flow.clone(), json!({}), Value::Null);
+    harness.tick();
+    harness.fake.complete(json!({"v": 1}));
+    harness.tick();
+    assert_eq!(harness.fake.calls.len(), 1);
+    harness.fake.fail(Failure::new(
+        Class::ImplementationError,
+        Retry::Never,
+        "boom",
+    ));
+    harness.tick();
+
+    let checkpoint = harness
+        .engine
+        .load_checkpoint("digest", &id)
+        .expect("checkpoint");
+    let parsed =
+        crate::orchestrate::parse(&flow, &crate::platform::limits::test_default()).expect("flow");
+    harness.fake.binding = Some(json!({}));
+    let resumed = harness
+        .engine
+        .resume(
+            "digest".into(),
+            parsed,
+            json!({}),
+            checkpoint,
+            "second",
+            &harness.clock,
+        )
+        .expect("resume");
+    harness.tick();
+    assert_eq!(harness.fake.calls.len(), 1, "only the resumed step runs");
+    assert_eq!(harness.fake.calls[0].arguments, json!({"v": 1}));
+    harness.fake.complete(json!({"v": 2}));
+    harness.tick();
+
+    let record = harness.engine.get(&resumed).expect("record");
+    assert_eq!(record.state, RunState::Succeeded);
+    assert_eq!(record.resumed_from.as_deref(), Some(id.as_str()));
+    assert!(record.steps[0].resumed, "the completed step is inherited");
+    assert_eq!(record.steps[1].state, StepState::Succeeded);
+}

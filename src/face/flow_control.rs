@@ -78,6 +78,34 @@ pub(crate) fn parse(
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
         }),
+        "flow.resume" => Ok(Command::FlowResume {
+            run: required_string(id.clone(), params, "id", "flow.resume requires id")?,
+            from: optional_string(params, "from"),
+            force: params
+                .get("force")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        }),
+        "flow.checkpoints" => Ok(Command::FlowCheckpoints {
+            flow: optional_string(params, "flow"),
+        }),
+        "flow.checkpoint.clean" => {
+            let all = params.get("all").and_then(Value::as_bool).unwrap_or(false);
+            let older_than_days = optional_days(id.clone(), params)?;
+            if !all && older_than_days.is_none() {
+                return Err(rpc::err_data(
+                    id,
+                    -32602,
+                    "flow.checkpoint.clean needs older_than_days or all",
+                    Problem::Invalid.error_data(),
+                ));
+            }
+            Ok(Command::FlowCheckpointClean {
+                flow: optional_string(params, "flow"),
+                older_than_days,
+                all,
+            })
+        }
         _ => Err(rpc::err_data(
             id,
             -32601,
@@ -89,6 +117,22 @@ pub(crate) fn parse(
 
 fn optional_string(params: &Value, key: &str) -> Option<String> {
     params.get(key).and_then(Value::as_str).map(str::to_string)
+}
+
+#[allow(clippy::result_large_err)] // The response is the wire value.
+fn optional_days(id: Option<Value>, params: &Value) -> Result<Option<u32>, rpc::Response> {
+    match params.get("older_than_days") {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => match value.as_u64().filter(|days| (1..=365).contains(days)) {
+            Some(days) => Ok(Some(days as u32)),
+            None => Err(rpc::err_data(
+                id,
+                -32602,
+                "older_than_days must be between 1 and 365",
+                Problem::Invalid.error_data(),
+            )),
+        },
+    }
 }
 
 #[allow(clippy::result_large_err)] // The response is the wire value, not an allocation per request.

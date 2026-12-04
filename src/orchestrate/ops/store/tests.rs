@@ -36,9 +36,11 @@ fn record(id: &str, state: RunState, queued_at: &str) -> RunRecord {
             truncated: false,
             blob: None,
             loop_: None,
+            resumed: false,
         }],
         error: None,
         notification: None,
+        resumed_from: None,
     }
 }
 

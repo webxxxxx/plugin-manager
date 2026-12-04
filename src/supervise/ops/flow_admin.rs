@@ -17,11 +17,14 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
-use crate::kernel::contract::Effect;
+use crate::kernel::contract::{CapabilityName, Effect};
 use crate::kernel::failure::{Problem, ProblemError};
 use crate::kernel::registry::{Kind, Service, COMPOSITE_TAG};
+use crate::orchestrate::model::run::StepState;
 use crate::orchestrate::model::RunRecord;
+use crate::orchestrate::ops::checkpoint::CheckpointStore;
 use crate::orchestrate::ops::engine::Engine;
+use crate::orchestrate::ops::store::StoreLimits;
 use crate::platform::clock::Clock;
 use crate::supervise::model::definition;
 
@@ -293,6 +296,7 @@ pub(crate) fn delete(
     fs::remove_file(&path).map_err(|error| {
         Problem::Internal.error(format!("cannot remove {}: {error}", path.display()))
     })?;
+    engine.remove_flow_checkpoints(id);
     let marker = dir.join(format!("{id}.disabled"));
     match fs::remove_file(&marker) {
         Ok(()) => {}
@@ -301,6 +305,161 @@ pub(crate) fn delete(
     }
     reload(host, engine, clock)?;
     Ok(json!({ "id": id, "deleted": true }))
+}
+
+/// The checkpoints currently on disk (#518).
+pub(crate) fn checkpoints(host: &Supervisor, flow: Option<&str>) -> Value {
+    let settings = host.config.settings.flow();
+    let store = CheckpointStore::new(
+        &host.config.paths.data_dir,
+        StoreLimits {
+            runs_max: settings.checkpoint_max,
+            keep_days: settings.checkpoint_keep_days,
+        },
+    );
+    let rows: Vec<Value> = store
+        .scan()
+        .into_iter()
+        .filter(|meta| flow.is_none_or(|flow| meta.flow == flow))
+        .map(|meta| {
+            json!({
+                "run": meta.run,
+                "flow": meta.flow,
+                "mode": meta.mode,
+                "queued_at": meta.queued_at,
+                "finished_at": meta.finished_at,
+                "resumed_from": meta.resumed_from,
+            })
+        })
+        .collect();
+    json!({ "checkpoints": rows })
+}
+
+/// Remove finished checkpoints by flow/age/all (#518).
+pub(crate) fn clean_checkpoints(
+    host: &Supervisor,
+    clock: &Clock,
+    flow: Option<&str>,
+    older_than_days: Option<u32>,
+    all: bool,
+) -> Result<Value, ProblemError> {
+    if !all && older_than_days.is_none() {
+        return Err(Problem::Invalid.error("flow.checkpoint.clean needs older_than_days or all"));
+    }
+    let settings = host.config.settings.flow();
+    let store = CheckpointStore::new(
+        &host.config.paths.data_dir,
+        StoreLimits {
+            runs_max: settings.checkpoint_max,
+            keep_days: settings.checkpoint_keep_days,
+        },
+    );
+    let removed = store.clean(
+        flow,
+        if all { None } else { older_than_days },
+        clock.epoch_ms(),
+    );
+    Ok(json!({ "removed": removed }))
+}
+
+/// Resume a finished run from its checkpoint (#518).
+pub(crate) fn resume(
+    host: &mut Supervisor,
+    engine: &mut Engine,
+    clock: &Clock,
+    run: &str,
+    from: Option<&str>,
+    force: bool,
+) -> Result<Value, ProblemError> {
+    let Some(record) = engine.get(run) else {
+        return Err(Problem::UnknownService.error(format!("unknown run: {run}")));
+    };
+    if !record.state.is_finished() {
+        return Err(Problem::Conflict.error(format!("run {run} is still active")));
+    }
+    let flow_id = record.flow.clone();
+    let Some(service) = host.registry.get(&flow_id) else {
+        return Err(Problem::UnknownService.error(format!("unknown flow: {flow_id}")));
+    };
+    let Some(binding) = service
+        .impl_ref
+        .as_ref()
+        .filter(|reference| reference.tag == COMPOSITE_TAG)
+        .map(|reference| reference.binding.clone())
+    else {
+        return Err(Problem::UnknownService.error(format!("{flow_id} is not a flow")));
+    };
+    let flow = crate::orchestrate::parse(&binding, &host.config.limits)
+        .map_err(|error| Problem::Invalid.error(error.to_string()))?;
+    let Some(checkpoint) = engine.load_checkpoint(&flow_id, run) else {
+        return Err(Problem::UnknownService.error(format!("run {run} has no checkpoint")));
+    };
+    if checkpoint.meta.binding != binding {
+        return Err(Problem::Conflict
+            .error("the flow definition changed since this checkpoint; resume refused"));
+    }
+    let step = match from {
+        Some(step) => {
+            if checkpoint.meta.mode != "each" {
+                return Err(Problem::Conflict.error(
+                    "resuming from a chosen step needs checkpoint on (flow.checkpoint=true)",
+                ));
+            }
+            step.to_string()
+        }
+        None => checkpoint
+            .steps
+            .values()
+            .find(|step| step.state == StepState::Failed)
+            .map(|step| step.id.clone())
+            .ok_or_else(|| Problem::Conflict.error(format!("run {run} has no failed step")))?,
+    };
+    let Some(definition) = flow.steps.iter().find(|definition| definition.id == step) else {
+        return Err(Problem::Invalid.error(format!("step {step} is not in flow {flow_id}")));
+    };
+    let Some(step_checkpoint) = checkpoint.steps.get(&step) else {
+        return Err(Problem::Invalid.error(format!("step {step} has no checkpoint")));
+    };
+    if holds_stream(&step_checkpoint.input) {
+        return Err(Problem::Conflict.error(format!(
+            "step {step} has a $stream input; it cannot be resumed"
+        )));
+    }
+    let Some(target) = host.registry.get(&definition.target.service) else {
+        return Err(Problem::UnknownService.error(format!(
+            "step {step} targets unknown service \"{}\"",
+            definition.target.service
+        )));
+    };
+    let Some(capability) = target
+        .contract
+        .capability(&CapabilityName::new(definition.target.capability.clone()))
+    else {
+        return Err(Problem::UnknownService.error(format!(
+            "step {step} targets unknown capability \"{}\"",
+            definition.target.capability
+        )));
+    };
+    if capability.effect == Effect::Write && !capability.idempotent && !force {
+        return Err(Problem::Conflict.error(format!(
+            "step {step} is a non-idempotent write; pass force to resume"
+        )));
+    }
+    let resumed = engine
+        .resume(flow_id, flow, binding, checkpoint, &step, clock)
+        .map_err(|failure| Problem::Internal.error(failure.detail))?;
+    Ok(json!({ "run_id": resumed, "resumed_from": run }))
+}
+
+/// A checkpointed input must not hold an ephemeral stream handle.
+fn holds_stream(value: &Value) -> bool {
+    match value {
+        Value::Object(fields) => {
+            fields.contains_key("$stream") || fields.values().any(holds_stream)
+        }
+        Value::Array(items) => items.iter().any(holds_stream),
+        _ => false,
+    }
 }
 
 /// Rebuild the registry from disk and reinstall the armed triggers. This is the
@@ -456,4 +615,17 @@ fn issues_text(issues: &[Issue]) -> String {
         .map(|issue| format!("{}: {}", issue.code, issue.detail))
         .collect::<Vec<_>>()
         .join("; ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stream_inputs_are_detected_at_any_depth() {
+        assert!(holds_stream(&json!({"$stream": "handle"})));
+        assert!(holds_stream(&json!({"a": [{"b": {"$stream": "handle"}}]})));
+        assert!(!holds_stream(&json!({"a": "$stream"})));
+        assert!(!holds_stream(&json!({"a": 1})));
+    }
 }

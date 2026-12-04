@@ -185,6 +185,9 @@ pub struct StepRecord {
     pub blob: Option<String>,
     #[serde(default, rename = "loop", skip_serializing_if = "Option::is_none")]
     pub loop_: Option<LoopRecord>,
+    /// Inherited from a checkpoint instead of running again.
+    #[serde(default)]
+    pub resumed: bool,
 }
 
 /// The persisted run record, schema 1.
@@ -210,6 +213,9 @@ pub struct RunRecord {
     pub error: Option<RunError>,
     #[serde(default)]
     pub notification: Option<Notification>,
+    /// The run this one continues from; absent for a fresh run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resumed_from: Option<String>,
 }
 
 impl RunRecord {

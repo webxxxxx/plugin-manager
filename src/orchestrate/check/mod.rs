@@ -35,8 +35,9 @@ use self::scope::Scope;
 
 /// Fields a flow may declare. A key outside this set is a load error instead of
 /// a silently ignored field (491 §6).
-const FLOW_FIELDS: [&str; 7] = [
+const FLOW_FIELDS: [&str; 8] = [
     "const",
+    "checkpoint",
     "steps",
     "capability",
     "limits",
@@ -68,6 +69,7 @@ pub fn parse(value: &Value, limits: &crate::platform::limits::Limits) -> Result<
     }
 
     let consts = parse_consts(object.get("const"))?;
+    let checkpoint = parse_checkpoint(object.get("checkpoint"))?;
     let flow_limits = parse_limits(object.get("limits"))?;
     let raw = parse_steps(object.get("steps"))?;
     let graph = dag::build(&raw)?;
@@ -89,6 +91,7 @@ pub fn parse(value: &Value, limits: &crate::platform::limits::Limits) -> Result<
     let on_error = notify::parse(object.get("on_error"), "on_error", &step_ids, &consts)?;
     Ok(Flow {
         consts,
+        checkpoint,
         steps,
         capability,
         limits: flow_limits,
@@ -115,6 +118,14 @@ fn parse_consts(value: Option<&Value>) -> Result<BTreeMap<String, Value>, Error>
         consts.insert(name.clone(), value.clone());
     }
     Ok(consts)
+}
+
+fn parse_checkpoint(value: Option<&Value>) -> Result<Option<bool>, Error> {
+    match value {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Bool(value)) => Ok(Some(*value)),
+        Some(_) => Err(Error::schema("flow.checkpoint must be a boolean")),
+    }
 }
 
 fn parse_limits(value: Option<&Value>) -> Result<Limits, Error> {

@@ -337,6 +337,27 @@ pub const FLOW_TOOLS: &[ManagementTool] = &[
         method: "flow.delete",
         tier: Endpoint::Admin,
     },
+    ManagementTool {
+        name: "svcd.flow_resume",
+        description: "Continue a finished run from its checkpoint; force allows a non-idempotent write step.",
+        input_schema: r#"{"type":"object","properties":{"id":{"type":"string"},"from":{"type":"string"},"force":{"type":"boolean"}},"required":["id"]}"#,
+        method: "flow.resume",
+        tier: Endpoint::User,
+    },
+    ManagementTool {
+        name: "svcd.flow_checkpoints",
+        description: "List the checkpoints on disk: run, flow, mode and timestamps.",
+        input_schema: r#"{"type":"object","properties":{"flow":{"type":"string"}}}"#,
+        method: "flow.checkpoints",
+        tier: Endpoint::User,
+    },
+    ManagementTool {
+        name: "svcd.flow_checkpoint_clean",
+        description: "Remove finished checkpoints by flow and age, or all of them.",
+        input_schema: r#"{"type":"object","properties":{"flow":{"type":"string"},"older_than_days":{"type":"integer"},"all":{"type":"boolean"}}}"#,
+        method: "flow.checkpoint.clean",
+        tier: Endpoint::Admin,
+    },
 ];
 
 #[cfg(not(feature = "orchestrate"))]
@@ -651,6 +672,7 @@ mod tests {
                         "text": "x=1",
                         "strategy": "replace",
                         "flow": "demo",
+                        "older_than_days": 1,
                         "definition": {}
                     })
                 },

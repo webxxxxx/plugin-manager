@@ -5,7 +5,6 @@
 //! `StepCalls`, so the scheduler can be tested with a scripted caller.
 
 use std::collections::BTreeMap;
-use std::sync::mpsc::Sender;
 use std::time::Duration;
 
 use serde_json::Value;
@@ -19,32 +18,15 @@ use crate::orchestrate::model::run::{
 use crate::orchestrate::model::step::Step;
 use crate::orchestrate::model::Join;
 use crate::platform::clock::{iso8601, Clock, Now};
-use crate::platform::log::LogSink;
 
 use super::calls::{StepCalls, StepDone, TargetFacts};
 use super::eval::{evaluate, evaluate_bool, EvalError, Scope, StepView};
 use super::log_line;
-use super::store::FileStore;
 
-/// The static bounds from 490 §4. They guard one run, not the definition.
-const MAX_RUN_STEPS: u32 = 1024;
-const MAX_RUN_BYTES: usize = 8 * 1024 * 1024;
+pub(crate) use env::{RunEnd, RunEnv};
+use env::{MAX_LOOP_FAILURES, MAX_RUN_BYTES, MAX_RUN_STEPS, PREVIEW_BYTES};
 pub(super) const MAX_ATTEMPTS: u32 = 3;
 pub(super) const MAX_BACKOFF_MS: u64 = 5_000;
-const PREVIEW_BYTES: usize = 8 * 1024;
-const MAX_LOOP_FAILURES: usize = 32;
-
-pub(crate) struct RunEnv<'a> {
-    pub store: &'a FileStore,
-    pub log: &'a mut Option<LogSink>,
-    pub done: Sender<StepDone>,
-}
-
-/// What `advance` decided for the engine.
-pub(crate) enum RunEnd {
-    Continue,
-    Finished(Result<Reply, Failure>),
-}
 
 struct StepRun {
     record_index: usize,
@@ -62,6 +44,12 @@ struct StepRun {
     class: Option<String>,
     detail: Option<String>,
     output: Option<Value>,
+    /// The mapped argument tree computed at dispatch; a checkpoint keeps it
+    /// before the daemon resolves blob refs.
+    current_input: Option<Value>,
+    /// A resume pins the failing/selected step's stored input so a retry or a
+    /// changed mapping cannot alter what the step receives.
+    fixed_input: Option<Value>,
     when_checked: bool,
     loop_state: Option<LoopState>,
     current_item: Option<Value>,
@@ -85,6 +73,12 @@ pub(crate) struct ActiveRun {
     pub(crate) service: String,
     pub(crate) input: Value,
     pub(crate) reply: Option<ReplySink>,
+    /// The flow opted into per-step checkpointing (flow.checkpoint or the
+    /// global default).
+    checkpoint: bool,
+    checkpoint_written: bool,
+    failure_checkpointed: bool,
+    pub(crate) resumed_step: Option<String>,
     steps: BTreeMap<String, StepRun>,
     order: Vec<String>,
     parallel_steps: usize,
@@ -112,6 +106,7 @@ impl ActiveRun {
         reply: Option<ReplySink>,
         now_ms: u64,
         parallel_steps: u32,
+        checkpoint: bool,
     ) -> ActiveRun {
         let input_bytes = serde_json::to_vec(&input)
             .map(|bytes| bytes.len())
@@ -134,6 +129,7 @@ impl ActiveRun {
                 truncated: false,
                 blob: None,
                 loop_: None,
+                resumed: false,
             })
             .collect();
         let record = RunRecord {
@@ -150,6 +146,7 @@ impl ActiveRun {
             steps,
             error: None,
             notification: None,
+            resumed_from: None,
         };
         let mut map = BTreeMap::new();
         for (index, step) in flow.steps.iter().enumerate() {
@@ -170,6 +167,8 @@ impl ActiveRun {
                     class: None,
                     detail: None,
                     output: None,
+                    current_input: None,
+                    fixed_input: None,
                     when_checked: false,
                     loop_state: None,
                     current_item: None,
@@ -191,6 +190,10 @@ impl ActiveRun {
                 .max_parallel_steps
                 .unwrap_or(parallel_steps)
                 .max(1) as usize,
+            checkpoint,
+            checkpoint_written: false,
+            failure_checkpointed: false,
+            resumed_step: None,
             in_flight: 0,
             budget_steps: 0,
             bytes: 0,
@@ -442,12 +445,15 @@ impl ActiveRun {
             );
             return;
         }
-        let input = match self.eval_value(&step.input, item.as_ref(), index) {
-            Ok(value) => value,
-            Err(error) => {
-                self.settle_failed(id, eval_failure(error), clock.epoch_ms(), clock, env);
-                return;
-            }
+        let input = match self.steps.get(id).and_then(|step| step.fixed_input.clone()) {
+            Some(input) => input,
+            None => match self.eval_value(&step.input, item.as_ref(), index) {
+                Ok(value) => value,
+                Err(error) => {
+                    self.settle_failed(id, eval_failure(error), clock.epoch_ms(), clock, env);
+                    return;
+                }
+            },
         };
         let timeout = step
             .timeout_secs
@@ -460,6 +466,7 @@ impl ActiveRun {
             state.attempts += 1;
             state.item_attempts += 1;
             state.state = StepState::Running;
+            state.current_input = Some(input.clone());
             state.current_item = item;
             state.current_index = index;
             state.retry_at_ms = None;
@@ -683,7 +690,9 @@ pub(super) fn backoff_ms(failure: &Failure) -> u64 {
     }
 }
 
+mod checkpoint;
 mod end;
+mod env;
 mod loops;
 mod settle;
 

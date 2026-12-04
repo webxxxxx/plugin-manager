@@ -8,7 +8,8 @@ use std::path::Path;
 fn flow_executor_keys_use_their_documented_ranges() {
     let text = "flow_max_runs = 2\nflow_queue = 8\nflow_runs_per_flow = 3\n\
                     flow_parallel_steps = 4\nflow_runs_store = db\nflow_runs_max = 50\n\
-                    flow_runs_keep_days = 2\n";
+                    flow_runs_keep_days = 2\nflow_checkpoint = on\n\
+                    flow_checkpoint_max = 32\nflow_checkpoint_keep_days = 3\n";
     let settings = parse(text, Path::new(".")).expect("parse");
     let flow = settings.flow();
     assert_eq!(flow.max_runs, 2);
@@ -18,6 +19,9 @@ fn flow_executor_keys_use_their_documented_ranges() {
     assert_eq!(flow.store, FlowStore::Db);
     assert_eq!(flow.runs_max, 50);
     assert_eq!(flow.runs_keep_days, 2);
+    assert!(flow.checkpoint);
+    assert_eq!(flow.checkpoint_max, 32);
+    assert_eq!(flow.checkpoint_keep_days, 3);
 
     let defaults = Settings::default().flow();
     assert_eq!(defaults.max_runs, 4);
@@ -27,6 +31,9 @@ fn flow_executor_keys_use_their_documented_ranges() {
     assert_eq!(defaults.store, FlowStore::File);
     assert_eq!(defaults.runs_max, 1_000);
     assert_eq!(defaults.runs_keep_days, 7);
+    assert!(!defaults.checkpoint);
+    assert_eq!(defaults.checkpoint_max, 64);
+    assert_eq!(defaults.checkpoint_keep_days, 7);
 }
 
 #[test]
@@ -40,6 +47,9 @@ fn flow_executor_keys_reject_values_outside_their_ranges() {
         "flow_runs_max = 10001",
         "flow_runs_keep_days = 366",
         "flow_runs_store = sqlite",
+        "flow_checkpoint = maybe",
+        "flow_checkpoint_max = 0",
+        "flow_checkpoint_keep_days = 366",
     ] {
         assert!(
             parse(line, Path::new(".")).is_err(),

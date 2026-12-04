@@ -89,7 +89,7 @@ flowchart TB
 |---|---|---|
 | **管理** manage | `.spk` 或定义 → 服务；改配置、卸载 | 有 |
 | **监督** supervise | 让服务在本机活着：启停、崩溃重启、daemon 重启后接管 | **有（唯一跑通的）** |
-| **编排** orchestrate | 多个服务组合：并行/串行/汇合/定时；组合体本身又是一个服务 | 加载期模型/两阶段校验（#497）+ 事件循环里的执行器与 run 记录（#498）；触发器 #499、通知 #500、控制台 #501 |
+| **编排** orchestrate | 多个服务组合：并行/串行/汇合/定时；组合体本身又是一个服务 | 加载期模型/两阶段校验（#497）+ 事件循环里的执行器与 run 记录（#498）；触发器 #499、通知 #500、控制台 #501、checkpoint/resume #518 |
 | **集群** cluster | 决定服务在哪台机器上运行 | 无 |
 
 `storage` 不是动词，也不是一个领域：它是这四件事共用的**调用基础设施**——大参数不进帧、只传引用（`$blob`），真正的字节存在平台层的内容存储里。见第 5、6 节。
@@ -219,7 +219,7 @@ src/
   orchestrate/                L3 领域·编排（#497 起有 model/ 与 check/）
     model/  expr.rs  step.rs  flow.rs  fanin.rs  run.rs
     check/  error.rs  budget.rs  dag.rs  mapping.rs  scope.rs  expr.rs
-    ops/    eval.rs  calls.rs  run.rs  engine.rs  store.rs   （#498；trigger 归 #499）
+    ops/    eval.rs  calls.rs  run.rs  engine.rs  store.rs  checkpoint.rs   （#498；trigger #499；checkpoint #518）
 
   cluster/                    L3 领域·集群（同上）
     model/  node.rs  placement.rs
@@ -299,7 +299,7 @@ src/
 
 **step 6（#170）已按本树整文件搬迁**：文件进了对应目录但内容没切。`api.rs` 已在 #173 拆完端点、#205 整文件溶解（连接驱动与每连接循环 → `server/http/thread_loop.rs`，装配 → `daemon.rs`，目标树里不再有它）；`platform/storage` 的五文件已在 #175 拆完（`meta` / `path` / `upload` / `part` / `gc`）；`supervise` 的 `model/` 与 `ops/` 已整文件落位（#176）；`check/` 已落 `backoff` / `restart`（#178）、`oneshot`（#191）与 `reconcile` 的纯判定（#192）；`manage` 的 `check/` 与 `ops/` 已整文件落位（#177）；`plugin.rs` 的第一、二切片已落地（扫描 → `manage/ops/scan.rs` #186；布局 → `manage/model/layout.rs`、config → `manage/ops/config.rs` #187；安装生命周期 → `manage/ops/install_plugin.rs` #188；check 段 → `manage/check/plugin.rs` #189；导出与 uninstall → `manage/ops/{export_plugin,uninstall}.rs` #190）；`package.rs` 三段已拆完：清单类型 → `model/manifest.rs`（#181）、tar 编解码 → `model/ustar.rs`（#182）、校验与 manifest 解析 → `check/verify.rs`（#184）、staging 与导出计划 → `ops/{install,export}.rs`（#185）。两个壳已在 #227 溶解：`package.rs` 与 `plugin.rs` 的 54 个测试按被测模块落回 `check/verify.rs` / `ops/install.rs` / `model/ustar.rs` / `ops/scan.rs` / `check/plugin.rs` / `ops/config.rs` / `ops/install_plugin.rs`，共用的包与插件树构造器收进 `manage/test_support.rs`（与 `platform/test_support.rs` 同构），`src/manage/{package,plugin}.rs` 不再存在。`wire/ws/{frame,accept}.rs` 已从 `server/http/wire.rs` 与 `face/uichannel.rs` 收进 L1（#206：帧与握手是字节格式，L4/L5 不再持有）。`selfinstall/` 已拆成 `plan.rs`（纯决定：`InstallPlan` / `SelfInstallPlan` 与五个平台的计划构造）与 `execute.rs`（输入构造、副作用、平台分派），`mod.rs` 只做显式再导出（#207）。装配点也不再是一个文件：#228–#230 把 4543 行的 `daemon.rs` 拆成 `daemon/` 的八个文件，监督逻辑（接管、落盘、重扫、启停、探针、载体选择）进 `supervise/ops`，`daemon/` 只剩装配、控制通道循环、MCP 投影与跨域编排，`dep-lint` V8 守住这条线。
 
-`orchestrate/` 已有 #497 的 `model/`、`check/` 与 #498 的 `ops/`（表达式求值、调度器、file run store、composite launcher）；#499 加触发器，#500 加完成通知；`cluster/` 仍不建：**目录在第一个文件出现时创建**，不建空壳。
+`orchestrate/` 已有 #497 的 `model/`、`check/` 与 #498 的 `ops/`（表达式求值、调度器、file run store、composite launcher）；#499 加触发器，#500 加完成通知，#518 加 checkpoint/resume 与清理；`cluster/` 仍不建：**目录在第一个文件出现时创建**，不建空壳。
 
 构建特性（#494）：`orchestrate` 是独立 feature，默认与 `http` 一起开；`gui` 只加桌面壳，不隐含编排；`--no-default-features` 的 lean 构建既没有 HTTP 面也没有编排，读到 `flow` 定义时给出明确拒绝原因而不是静默接受。`node tools/check.mjs features` 编译默认 / lean / http-only / orchestrate-only（Windows 再加 gui），`tools/check_features.py --expect orchestrate|no-orchestrate` 读构建产物里的标记，矩阵与标记互补。
 

@@ -27,6 +27,8 @@ mod orchestrated {
     use crate::platform::log::{Level, MAX_TAIL_LINES};
     use crate::wire::control::channel;
 
+    mod checkpoint;
+
     /// The daemon refuses a larger `flow.runs` limit; rejecting it here keeps a
     /// typo a usage error instead of a control round trip.
     const MAX_RUN_FILTER: usize = 1000;
@@ -66,6 +68,19 @@ mod orchestrated {
             id: String,
             force: bool,
         },
+        Resume {
+            run: String,
+            from: Option<String>,
+            force: bool,
+        },
+        Checkpoints {
+            flow: Option<String>,
+        },
+        CheckpointClean {
+            flow: Option<String>,
+            older_than_days: Option<u32>,
+            all: bool,
+        },
     }
 
     pub fn run(args: Vec<String>) -> i32 {
@@ -92,6 +107,15 @@ mod orchestrated {
             Command::Logs { lines, level } => logs(&config, lines, level),
             Command::Upsert { path } => upsert(&config, &path),
             Command::Delete { id, force } => delete(&config, &id, force),
+            Command::Resume { run, from, force } => {
+                checkpoint::resume(&config, &run, from.as_deref(), force)
+            }
+            Command::Checkpoints { flow } => checkpoint::checkpoints(&config, flow.as_deref()),
+            Command::CheckpointClean {
+                flow,
+                older_than_days,
+                all,
+            } => checkpoint::clean_checkpoints(&config, flow.as_deref(), older_than_days, all),
         }
     }
 
@@ -107,6 +131,9 @@ mod orchestrated {
             Some("logs") => parse_logs(&args[1..]),
             Some("upsert") => one_file(&args[1..]).map(|path| Command::Upsert { path }),
             Some("delete") => parse_delete(&args[1..]),
+            Some("resume") => checkpoint::parse_resume(&args[1..]),
+            Some("checkpoints") => checkpoint::parse_checkpoints(&args[1..]),
+            Some("checkpoint") => checkpoint::parse_checkpoint(&args[1..]),
             _ => Err(()),
         }
     }
@@ -283,6 +310,9 @@ mod orchestrated {
         eprintln!("       flow logs [--lines N] [--level L]");
         eprintln!("       flow upsert <file|->");
         eprintln!("       flow delete <id> [--force]");
+        eprintln!("       flow resume <run> [--from <step>] [--force]");
+        eprintln!("       flow checkpoints [--flow <id>]");
+        eprintln!("       flow checkpoint clean [--flow <id>] [--older-than N] [--all]");
     }
 
     fn request(config: &Config, method: &str, params: Value) -> Result<Value, i32> {
@@ -693,6 +723,44 @@ mod orchestrated {
                     force: true
                 }
             );
+            assert_eq!(
+                parse(&args(&["resume", "r-1", "--from", "second", "--force"])).expect("resume"),
+                Command::Resume {
+                    run: "r-1".into(),
+                    from: Some("second".into()),
+                    force: true
+                }
+            );
+            assert_eq!(
+                parse(&args(&["checkpoints", "--flow", "digest"])).expect("checkpoints"),
+                Command::Checkpoints {
+                    flow: Some("digest".into())
+                }
+            );
+            assert_eq!(
+                parse(&args(&[
+                    "checkpoint",
+                    "clean",
+                    "--flow",
+                    "digest",
+                    "--older-than",
+                    "7"
+                ]))
+                .expect("clean"),
+                Command::CheckpointClean {
+                    flow: Some("digest".into()),
+                    older_than_days: Some(7),
+                    all: false
+                }
+            );
+            assert_eq!(
+                parse(&args(&["checkpoint", "clean", "--all"])).expect("clean all"),
+                Command::CheckpointClean {
+                    flow: None,
+                    older_than_days: None,
+                    all: true
+                }
+            );
         }
 
         #[test]
@@ -738,6 +806,11 @@ mod orchestrated {
                 vec!["delete"],
                 vec!["delete", "d", "--nope"],
                 vec!["validate", "a", "b"],
+                vec!["resume"],
+                vec!["checkpoint"],
+                vec!["checkpoint", "clean"],
+                vec!["checkpoint", "clean", "--older-than", "0"],
+                vec!["checkpoint", "nope"],
             ] {
                 assert!(parse(&args(&values)).is_err(), "{values:?}");
             }

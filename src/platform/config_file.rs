@@ -212,6 +212,12 @@ pub fn generated(settings: &Settings) -> String {
          # flow_runs_store = file\n\
          # flow_runs_max = 1000\n\
          # flow_runs_keep_days = 7\n\
+         # Checkpoint/resume: off unless a flow sets `checkpoint: true`;\n\
+         # kept runs bounded by `flow_checkpoint_max` and\n\
+         # `flow_checkpoint_keep_days` (default: flow_runs_keep_days).\n\
+         # flow_checkpoint = off\n\
+         # flow_checkpoint_max = 64\n\
+         # flow_checkpoint_keep_days = 7\n\
          # Derived, read-only layout:\n\
          #   services.d = {services}\n\
          #   trust.d    = {trust}\n\

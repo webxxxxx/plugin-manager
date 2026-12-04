@@ -1175,3 +1175,5 @@ fn map_and_filter_shape_the_entry_output_without_extra_calls() {
     let record = harness.engine.get(&id).expect("record");
     assert_eq!(record.state, RunState::Succeeded);
 }
+
+mod checkpoint_tests;
