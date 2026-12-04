@@ -330,6 +330,11 @@ pub(crate) fn harden_directories(paths: &crate::platform::paths::Paths) -> std::
         // this daemon executes as SYSTEM.
         Acl::shared_read_only(true)?.apply_to_path(&dir)?;
     }
+    // Checkpoints hold resolved step inputs (secrets included), so the tree is
+    // owner-only rather than shared-read (#516/#525).
+    let checkpoints = paths.data_dir.join("flow-checkpoints");
+    std::fs::create_dir_all(&checkpoints)?;
+    Acl::private(true)?.apply_to_path(&checkpoints)?;
     Ok(())
 }
 

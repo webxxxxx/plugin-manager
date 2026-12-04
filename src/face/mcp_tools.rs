@@ -340,7 +340,7 @@ pub const FLOW_TOOLS: &[ManagementTool] = &[
     ManagementTool {
         name: "svcd.flow_resume",
         description: "Continue a finished run from its checkpoint; force allows a non-idempotent write step.",
-        input_schema: r#"{"type":"object","properties":{"id":{"type":"string"},"from":{"type":"string"},"force":{"type":"boolean"}},"required":["id"]}"#,
+        input_schema: r#"{"type":"object","properties":{"id":{"type":"string"},"run":{"type":"string"},"from":{"type":"string"},"force":{"type":"boolean"}}}"#,
         method: "flow.resume",
         tier: Endpoint::User,
     },
@@ -354,7 +354,7 @@ pub const FLOW_TOOLS: &[ManagementTool] = &[
     ManagementTool {
         name: "svcd.flow_checkpoint_clean",
         description: "Remove finished checkpoints by flow and age, or all of them.",
-        input_schema: r#"{"type":"object","properties":{"flow":{"type":"string"},"older_than_days":{"type":"integer"},"all":{"type":"boolean"}}}"#,
+        input_schema: r#"{"type":"object","properties":{"flow":{"type":"string"},"older_than_days":{"type":"integer"},"older_than":{"type":"integer"},"all":{"type":"boolean"}}}"#,
         method: "flow.checkpoint.clean",
         tier: Endpoint::Admin,
     },

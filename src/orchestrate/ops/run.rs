@@ -147,6 +147,7 @@ impl ActiveRun {
             error: None,
             notification: None,
             resumed_from: None,
+            resumed_force: false,
         };
         let mut map = BTreeMap::new();
         for (index, step) in flow.steps.iter().enumerate() {
@@ -476,6 +477,7 @@ impl ActiveRun {
             }
             state.attempts
         };
+        self.persist_step(id, StepState::Running, None, clock.epoch_ms(), env);
         self.budget_steps += 1;
         let run_id = self.record.id.clone();
         let step_id = id.to_string();

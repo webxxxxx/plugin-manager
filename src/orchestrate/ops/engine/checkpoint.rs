@@ -62,6 +62,7 @@ impl Engine {
 
     /// Continue a finished run from a checkpoint. The caller validates the
     /// binding, the resume step and the effect gate before this call.
+    #[allow(clippy::too_many_arguments)]
     pub fn resume(
         &mut self,
         service: String,
@@ -69,6 +70,7 @@ impl Engine {
         binding: Value,
         checkpoint: Checkpoint,
         from: &str,
+        force: bool,
         clock: &Clock,
     ) -> Result<String, Failure> {
         if self.queue.len() >= self.settings.queue {
@@ -96,6 +98,7 @@ impl Engine {
             each,
         );
         run.record.resumed_from = Some(source.clone());
+        run.record.resumed_force = force;
         run.seed_resume(&checkpoint, from);
         if each {
             self.save_checkpoint_meta(&run, "each", clock);
@@ -110,7 +113,10 @@ impl Engine {
         log_line(
             &mut self.log,
             clock.epoch_ms(),
-            &format!("run {id} resumed from {source} at {from}"),
+            &format!(
+                "run {id} resumed from {source} at {from}{}",
+                if force { " (forced)" } else { "" }
+            ),
         );
         self.runs.insert(id.clone(), run);
         self.queue.push_back(id.clone());

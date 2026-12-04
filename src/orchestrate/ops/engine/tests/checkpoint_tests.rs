@@ -33,6 +33,24 @@ fn checkpoint_on_writes_every_step_and_marks_finished() {
 }
 
 #[test]
+fn checkpoint_on_writes_a_running_step_at_dispatch() {
+    let mut harness = Harness::new(settings());
+    harness.fake = Fake::default().with_target("svc.version", Effect::Read, true);
+    let flow = json!({
+        "checkpoint": true,
+        "steps": [{"id": "run", "target": "svc.version"}]
+    });
+    let id = harness.submit("digest", flow, json!({}), Value::Null);
+    harness.tick();
+    assert_eq!(harness.fake.calls.len(), 1);
+
+    let root = harness.engine.checkpoints_root().join("digest").join(&id);
+    let step = fs::read_to_string(root.join("run.json")).expect("running step");
+    assert!(step.contains("\"state\": \"running\""), "{step}");
+    assert!(step.contains("\"input\""), "{step}");
+}
+
+#[test]
 fn checkpoint_off_writes_the_failed_step_and_completed_outputs() {
     let mut harness = Harness::new(settings());
     harness.fake = Fake::default().with_target("svc.version", Effect::Read, true);
@@ -104,6 +122,7 @@ fn resume_seeds_completed_steps_and_pins_the_failed_input() {
             json!({}),
             checkpoint,
             "second",
+            false,
             &harness.clock,
         )
         .expect("resume");

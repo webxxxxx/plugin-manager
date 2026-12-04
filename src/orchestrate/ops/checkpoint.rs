@@ -9,10 +9,11 @@
 //! The store is best-effort at the caller's boundary, like the run store: a
 //! failed checkpoint write is logged and never fails a run.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -23,6 +24,8 @@ use crate::platform::clock::iso8601;
 use super::store::StoreLimits;
 
 const DAY_MS: u64 = 86_400_000;
+
+static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// One run's resume marker.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -172,37 +175,58 @@ impl CheckpointStore {
     /// terminal write) falls back to its directory mtime.
     pub fn gc(&self, now_ms: u64) -> usize {
         let cutoff = iso8601(now_ms.saturating_sub(u64::from(self.limits.keep_days) * DAY_MS));
-        let mut finished: Vec<(String, PathBuf)> = Vec::new();
+        let mut finished: Vec<(String, String, String)> = Vec::new();
         let mut removed = 0;
         for meta in self.scan() {
-            let dir = self.root.join(&meta.flow).join(&meta.run);
             match &meta.finished_at {
                 Some(stamp) if *stamp < cutoff => {
                     removed += usize::from(self.remove_run(&meta.flow, &meta.run).is_ok());
                 }
-                Some(stamp) => finished.push((stamp.clone(), dir)),
-                None => {
-                    if let Ok(metadata) = fs::metadata(&dir) {
-                        if let Ok(modified) = metadata.modified() {
-                            let mtime_ms = modified
-                                .duration_since(std::time::UNIX_EPOCH)
-                                .map(|duration| duration.as_millis() as u64)
-                                .unwrap_or(0);
-                            if now_ms.saturating_sub(mtime_ms)
-                                > u64::from(self.limits.keep_days) * DAY_MS
-                            {
-                                removed +=
-                                    usize::from(self.remove_run(&meta.flow, &meta.run).is_ok());
-                            }
-                        }
-                    }
-                }
+                Some(stamp) => finished.push((stamp.clone(), meta.flow, meta.run)),
+                // No terminal write yet: an active run, or a crash the startup
+                // mark_interrupted pass has not aged yet. Never age it by mtime:
+                // a long looped step only bumps file mtimes.
+                None => {}
             }
         }
         finished.sort_by(|left, right| left.0.cmp(&right.0));
         while finished.len() > self.limits.runs_max {
-            let (_, dir) = finished.remove(0);
-            removed += usize::from(remove_dir(&dir).is_ok());
+            let (_, flow, run) = finished.remove(0);
+            removed += usize::from(self.remove_run(&flow, &run).is_ok());
+        }
+        removed
+    }
+
+    /// Startup repair: a checkpoint without finished_at belongs to a run the
+    /// daemon did not settle (crash). Give it a terminal stamp so retention can
+    /// age it; the run record's own mark_interrupted runs in the same pass.
+    pub fn mark_interrupted(&self, finished_at: &str) -> usize {
+        let mut repaired = 0;
+        for meta in self.scan() {
+            if meta.finished_at.is_some() {
+                continue;
+            }
+            let Ok(path) = self.meta_path(&meta.flow, &meta.run) else {
+                continue;
+            };
+            let Ok(mut meta) = read_json::<CheckpointMeta>(&path) else {
+                continue;
+            };
+            meta.finished_at = Some(finished_at.to_string());
+            if write_atomic(&path, &meta).is_ok() {
+                repaired += 1;
+            }
+        }
+        repaired
+    }
+
+    /// Drop checkpoints whose run file no longer exists in the run store.
+    pub fn retain_runs(&self, kept: &BTreeSet<String>) -> usize {
+        let mut removed = 0;
+        for meta in self.scan() {
+            if !kept.contains(&meta.run) {
+                removed += usize::from(self.remove_run(&meta.flow, &meta.run).is_ok());
+            }
         }
         removed
     }
@@ -271,18 +295,53 @@ fn write_atomic<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
         .parent()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no parent directory"))?;
     fs::create_dir_all(parent)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(parent, fs::Permissions::from_mode(0o700))?;
+    }
     let name = path
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("checkpoint");
-    let tmp = parent.join(format!(".{name}.tmp"));
     let bytes = serde_json::to_vec_pretty(value)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-    fs::write(&tmp, &bytes)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
+    let mut tmp = PathBuf::new();
+    for _ in 0..8 {
+        let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let candidate = parent.join(format!(".{name}.{}-{seq}.tmp", std::process::id()));
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(mut file) => {
+                let written = (|| -> io::Result<()> {
+                    file.write_all(&bytes)?;
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+                    }
+                    file.sync_all()
+                })();
+                if let Err(error) = written {
+                    drop(file);
+                    let _ = fs::remove_file(&candidate);
+                    return Err(error);
+                }
+                tmp = candidate;
+                break;
+            }
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    if tmp.as_os_str().is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "cannot create a unique checkpoint temp file",
+        ));
     }
     #[cfg(windows)]
     if path.exists() {
@@ -411,6 +470,45 @@ mod tests {
     }
 
     #[test]
+    fn gc_keeps_a_checkpoint_without_a_finished_stamp() {
+        let dir = TempDir::new();
+        let store = store(&dir);
+        store
+            .save_meta(&meta("r-1", "2026-01-01T00:00:00.000Z", None))
+            .expect("meta");
+        // Far past keep_days: an unfinished run must not be aged by mtime.
+        assert_eq!(store.gc(1_900_000_000_000), 0);
+        assert!(store.load("digest", "r-1").is_ok());
+        assert_eq!(store.mark_interrupted("2026-12-04T00:00:00.000Z"), 1);
+        let meta = store.load("digest", "r-1").expect("meta").meta;
+        assert!(meta.finished_at.is_some());
+    }
+
+    #[test]
+    fn retain_runs_drops_checkpoints_without_a_run_record() {
+        let dir = TempDir::new();
+        let store = store(&dir);
+        store
+            .save_meta(&meta(
+                "r-1",
+                "2026-12-04T00:00:00.000Z",
+                Some("2026-12-04T00:00:00.000Z"),
+            ))
+            .expect("r-1");
+        store
+            .save_meta(&meta(
+                "r-2",
+                "2026-12-04T00:00:00.000Z",
+                Some("2026-12-04T00:00:00.000Z"),
+            ))
+            .expect("r-2");
+        let kept: BTreeSet<String> = ["r-2".to_string()].into_iter().collect();
+        assert_eq!(store.retain_runs(&kept), 1);
+        assert!(store.load("digest", "r-1").is_err());
+        assert!(store.load("digest", "r-2").is_ok());
+    }
+
+    #[test]
     fn clean_filters_by_flow_and_age() {
         let dir = TempDir::new();
         let store = store(&dir);
@@ -435,6 +533,23 @@ mod tests {
         assert_eq!(left, vec!["r-2"]);
         assert_eq!(store.clean(None, None, now), 1);
         assert!(store.scan().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn checkpoint_directories_are_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TempDir::new();
+        let store = store(&dir);
+        store
+            .save_meta(&meta("r-1", "2026-12-04T00:00:00.000Z", None))
+            .expect("meta");
+        let mode = fs::metadata(store.root().join("digest").join("r-1"))
+            .expect("metadata")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o700);
     }
 
     #[cfg(unix)]
