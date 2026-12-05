@@ -76,7 +76,7 @@ impl SlotFactory {
     /// supervised (#624), so it gets no slot either.
     pub(crate) fn build(&self, service: &Service) -> Option<Slot> {
         let exec = service.exec.clone()?;
-        if exec.modes.is_tool_only() {
+        if service.is_tool_only() {
             return None;
         }
         let mut slot = Slot::new(

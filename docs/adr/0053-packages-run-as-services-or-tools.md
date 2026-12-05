@@ -49,7 +49,8 @@ Accepted（2026-12-06）。实现：#624 切片 1（模型与校验）、切片 
 其余包保持 #342 的规则不变：没有通道且未声明 `tool` / `remain_after_exit` 的能力必须自带
 `hook`；有通道的包不许混用第二条投递路径。
 
-因为能力名会原样成为一个 argv，能力名收紧为 `[a-z0-9][a-z0-9_-]*`；`start` 保留给生命周期工具。
+因为能力名会原样成为一个 argv，**会省略 hook 的包**（`tool` / `remain_after_exit`）的能力名
+收紧为 `[a-z0-9][a-z0-9_-]*`；其余包保持历史规则，`start` 保留给生命周期工具。
 
 ### 3. 载体与选路：槽、hook、`NotRunning`
 
@@ -69,9 +70,9 @@ Accepted（2026-12-06）。实现：#624 切片 1（模型与校验）、切片 
 - **生命周期动词**：`svc.start` 与 `svc.stop` 对工具型包返回新增的
   `Problem::NotAService`（线上 `not_a_service`，HTTP 409）。不复用 `NotAPlugin`（它确实是插件），
   也不报 `UnknownService`（它确实已加载）。`svc.restart` 先停后起，因此同样得到 `NotAService`。
-- **MCP `tools/list`**：收录工具型包的能力。它们可调用；“从不 live”是实现事实，不是隐藏理由。
-  `<id>.start` 仍按“停着的插件”出现（`tools/list` 的既有形状），但调用它现在得到
-  `NotAService`——**这是唯一一处仍然出现在工具面上的服务动词**，保留是为了不改动既有工具面形状。
+- **MCP `tools/list`**：只收录工具型包的能力。它们可调用；“从不 live”是实现事实，不是隐藏理由。
+  工具型包不生成 `<id>.start`——它没有可启动的生命周期，这条工具只能回答 `NotAService`；
+  其余插件（包括停着的）保持既有形状。
 - **`flow.targets`**：收录工具型包的能力行，与调用路径一致（engine 的 step 调用和 MCP 的
   `tools/call` 走同一条 Tool 分支）。该行的 `state` 是 **`"tool"`**——一个无运行态标记，而不是
   凭空写的 `stopped` / `running`；其余字段（`kind: "plugin"`、`effect`、`idempotent`、schema、

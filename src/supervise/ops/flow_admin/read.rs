@@ -421,10 +421,7 @@ pub(crate) fn targets_of(registry: &Registry, only: Option<&str>, cores: Option<
         // reaches its one-shot hook exactly like MCP's `tools/call` does (#624).
         // It has no supervised state, so its row says `state: "tool"` instead of
         // inventing `stopped`/`running` (#624 slice 3).
-        let state = if matches!(
-            service.carrier(),
-            Ok(crate::kernel::registry::Carrier::Tool)
-        ) {
+        let state = if service.is_tool_only() {
             "tool"
         } else {
             service.state.as_str()

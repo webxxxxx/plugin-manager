@@ -114,7 +114,7 @@ fn a_tool_only_plugin_is_installed_without_becoming_a_service_row() {
         String::from_utf8_lossy(&list.stdout)
     );
 
-    for verb in ["start", "stop"] {
+    for verb in ["start", "stop", "restart"] {
         let path = format!("/api/v1/services/toolbox/{verb}");
         let refused = request(&address, "POST", &path, "", b"");
         assert_eq!(refused.status, 409, "{verb}: {}", refused.body);

@@ -10,7 +10,7 @@
 
 use crate::kernel::call::CallId;
 use crate::kernel::failure::{Class, Failure, Rejection};
-use crate::kernel::registry::{Carrier, Kind, Registry};
+use crate::kernel::registry::{Kind, Registry};
 // 本文件唯一一条 face → server 依赖：`content[0].text` 的字面形状单源在
 // `server/mcp/result.rs`（HTTP 会话那边也要用），它的模块注释点名了 face →
 // server 这个方向。face 里 api.rs 等也引 server，这条不是全局唯一。
@@ -36,7 +36,8 @@ fn compiled(service: &str) -> bool {
 ///
 /// The daemon supplies the live predicate because the registry snapshot alone
 /// cannot distinguish a crashed plugin from a running one. A dead plugin still
-/// exposes its <id>.start tool so it can be brought back.
+/// exposes its <id>.start tool so it can be brought back; a tool-only package
+/// has no lifecycle at all, so it exposes only its capabilities (#632).
 pub fn tools<F>(reg: &Registry, is_live: F) -> Vec<Value>
 where
     F: Fn(&str) -> bool,
@@ -54,8 +55,11 @@ where
         // its capabilities are callable: each call is one short-lived hook
         // process. Hide them from `tools/list` and an MCP client cannot find
         // the very surface the package exists for (#624).
-        let tool_only = matches!(svc.carrier(), Ok(Carrier::Tool));
-        if svc.kind == Kind::Plugin || !live {
+        let tool_only = svc.is_tool_only();
+        // It also has no lifecycle to start, so the `<id>.start` management tool
+        // would only ever answer `NotAService`; do not advertise it (#632).
+        // Every other plugin keeps the stopped-service shape.
+        if !tool_only && (svc.kind == Kind::Plugin || !live) {
             out.push(json!({
                 "name": format!("{}.start", svc.id),
                 "description": format!("Start service {}", svc.id),
