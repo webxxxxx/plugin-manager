@@ -441,7 +441,7 @@ fn check_iteration_length(
 ) -> Result<(), Error> {
     let length = match over {
         Expr::Array(items) => Some(items.len()),
-        Expr::From { pointer } => pointer
+        Expr::From { pointer, .. } => pointer
             .strip_prefix("/const/")
             .filter(|name| !name.contains('/'))
             .and_then(|name| consts.get(name))

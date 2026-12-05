@@ -90,17 +90,17 @@ impl ActiveRun {
         clock: &Clock,
         env: &mut RunEnv,
     ) {
-        let Some(step) = self.flow.step(id).cloned() else {
+        let Some(step) = self.flow.step(id) else {
             return;
         };
         let item = self
             .steps
             .get(id)
             .and_then(|step| step.loop_state.as_ref())
-            .and_then(|state| state.items.get(index).cloned());
+            .and_then(|state| state.items.get(index));
         let output = match step.output.as_ref() {
-            None => reply.clone(),
-            Some(mapping) => match self.eval_output(mapping, &reply, item.as_ref(), Some(index)) {
+            None => reply,
+            Some(mapping) => match self.eval_output(mapping, &reply, item, Some(index)) {
                 Ok(value) => value,
                 Err(error) => {
                     self.cancel_loop_inflight(id, env);
@@ -131,9 +131,7 @@ impl ActiveRun {
         clock: &Clock,
         env: &mut RunEnv,
     ) {
-        let bytes = serde_json::to_vec(&output)
-            .map(|bytes| bytes.len())
-            .unwrap_or(0);
+        let bytes = crate::orchestrate::ops::json_bytes(&output);
         self.bytes = self.bytes.saturating_add(bytes);
         let (record_index, attempts, started_ms, started_at, loop_summary, repeat_summary, cached) = {
             let Some(step) = self.steps.get_mut(id) else {

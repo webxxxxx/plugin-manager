@@ -122,12 +122,14 @@ fn operator(name: &str, value: &Value, scope: &Scope, budget: &mut Budget) -> Re
         });
     }
     match name {
-        "$from" => Ok(Expr::From {
-            pointer: pointer(name, value, scope, Lookup::Value)?,
-        }),
-        "$exists" => Ok(Expr::Exists {
-            pointer: pointer(name, value, scope, Lookup::Exists)?,
-        }),
+        "$from" => {
+            let (pointer, tokens) = pointer(name, value, scope, Lookup::Value)?;
+            Ok(Expr::From { pointer, tokens })
+        }
+        "$exists" => {
+            let (pointer, tokens) = pointer(name, value, scope, Lookup::Exists)?;
+            Ok(Expr::Exists { pointer, tokens })
+        }
         "$len" => {
             let operand = parse(value, scope, budget)?;
             if let Some(kind) = literal_kind(&operand) {
@@ -327,7 +329,12 @@ fn operator(name: &str, value: &Value, scope: &Scope, budget: &mut Budget) -> Re
     }
 }
 
-fn pointer(name: &str, value: &Value, scope: &Scope, lookup: Lookup) -> Result<String, Error> {
+fn pointer(
+    name: &str,
+    value: &Value,
+    scope: &Scope,
+    lookup: Lookup,
+) -> Result<(String, Vec<String>), Error> {
     let Some(pointer) = value.as_str() else {
         return Err(Error::expr(format!(
             "{} takes a JSON Pointer string, not {}",
@@ -335,8 +342,8 @@ fn pointer(name: &str, value: &Value, scope: &Scope, lookup: Lookup) -> Result<S
             describe(value)
         )));
     };
-    check_pointer(pointer, scope, lookup)?;
-    Ok(pointer.to_string())
+    let tokens = check_pointer(pointer, scope, lookup)?;
+    Ok((pointer.to_string(), tokens))
 }
 
 /// A literal operand must be an array (a computed one is checked at run time),

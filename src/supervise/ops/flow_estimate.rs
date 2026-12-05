@@ -347,7 +347,7 @@ fn fanout(step: &Step, consts: &std::collections::BTreeMap<String, Value>) -> Fa
             exact: true,
             note: None,
         },
-        Expr::From { pointer } => {
+        Expr::From { pointer, .. } => {
             let length = pointer
                 .strip_prefix("/const/")
                 .and_then(|name| consts.get(name))

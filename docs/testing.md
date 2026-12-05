@@ -139,6 +139,15 @@ daemon，比纯 `Limits` 单测更接近用户报的「设置过小崩溃」。
 
 性能数字是机器相关的；不要拿不同 runner 的绝对值当门槛，只做同机相对比较。
 
+表达式的单元级基准在 `orchestrate::ops::bench`（`#[ignore]`，默认不跑）：
+
+```sh
+cargo test --release --bin svcd -- --ignored bench_flow --nocapture
+```
+
+它量一次 `orchestrate::parse`、`Flow::clone`、单 mapping、1000 项 `$map`/`$reduce`
+与增长 acc 的 `$reduce`；同样只做同机、同 release profile 的前后比较。
+
 ## 6. 命令
 
 > `[profile.test] debug = 0` 试过：cargo 的 test profile 本来就不带 debuginfo（输出 `[unoptimized]`），

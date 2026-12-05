@@ -3,6 +3,7 @@
 #[cfg(test)]
 use std::path::Path;
 use std::sync::atomic::Ordering;
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::Value;
@@ -26,7 +27,7 @@ impl Engine {
             schema: 1,
             run: run.record.id.clone(),
             flow: run.service.clone(),
-            binding: run.binding.clone(),
+            binding: (*run.binding).clone(),
             input: run.input.clone(),
             mode: mode.to_string(),
             resumed_from: run.record.resumed_from.clone(),
@@ -96,8 +97,8 @@ impl Engine {
         let mut run = ActiveRun::new(
             id.clone(),
             service,
-            flow,
-            binding,
+            Arc::new(flow),
+            Arc::new(binding),
             checkpoint.meta.input.clone(),
             Trigger::Manual {
                 source: format!("resume:{source}"),

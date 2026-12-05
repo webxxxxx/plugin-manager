@@ -135,8 +135,8 @@ struct LoopState {
 
 pub(crate) struct ActiveRun {
     pub(crate) record: RunRecord,
-    pub(crate) flow: crate::orchestrate::model::Flow,
-    pub(crate) binding: Value,
+    pub(crate) flow: Arc<crate::orchestrate::model::Flow>,
+    pub(crate) binding: Arc<Value>,
     pub(crate) service: String,
     pub(crate) input: Value,
     pub(crate) reply: Option<ReplySink>,
@@ -176,8 +176,8 @@ impl ActiveRun {
     pub(crate) fn new(
         id: String,
         service: String,
-        flow: crate::orchestrate::model::Flow,
-        binding: Value,
+        flow: Arc<crate::orchestrate::model::Flow>,
+        binding: Arc<Value>,
         input: Value,
         trigger: Trigger,
         reply: Option<ReplySink>,
@@ -187,9 +187,7 @@ impl ActiveRun {
         parent: Option<crate::kernel::contract::ParentRef>,
         parent_cancel: Option<crate::kernel::contract::CancelToken>,
     ) -> ActiveRun {
-        let input_bytes = serde_json::to_vec(&input)
-            .map(|bytes| bytes.len())
-            .unwrap_or(0);
+        let input_bytes = crate::orchestrate::ops::json_bytes(&input);
         let steps: Vec<StepRecord> = flow
             .steps
             .iter()
@@ -283,20 +281,22 @@ impl ActiveRun {
                 },
             );
         }
+        let order: Vec<String> = flow.steps.iter().map(|step| step.id.clone()).collect();
+        let parallel_steps = flow
+            .limits
+            .max_parallel_steps
+            .unwrap_or(parallel_steps)
+            .max(1) as usize;
         ActiveRun {
             record,
-            flow: flow.clone(),
+            flow,
             binding,
             service,
             input,
             reply,
             steps: map,
-            order: flow.steps.iter().map(|step| step.id.clone()).collect(),
-            parallel_steps: flow
-                .limits
-                .max_parallel_steps
-                .unwrap_or(parallel_steps)
-                .max(1) as usize,
+            order,
+            parallel_steps,
             checkpoint,
             checkpoint_written: false,
             failure_checkpointed: false,
@@ -428,16 +428,13 @@ impl ActiveRun {
                     .and_then(|step| step.output.as_ref())
                 {
                     None => value,
-                    Some(mapping) => {
-                        let reply = value.clone();
-                        match self.eval_output(mapping, &reply, None, None) {
-                            Ok(output) => output,
-                            Err(error) => {
-                                self.fail_step(&done.step, eval_failure(error), now, clock, env);
-                                return;
-                            }
+                    Some(mapping) => match self.eval_output(mapping, &value, None, None) {
+                        Ok(output) => output,
+                        Err(error) => {
+                            self.fail_step(&done.step, eval_failure(error), now, clock, env);
+                            return;
                         }
-                    }
+                    },
                 };
                 self.succeed_step(&done.step, output, now_ms, clock, env);
             }

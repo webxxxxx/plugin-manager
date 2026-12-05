@@ -1,6 +1,7 @@
 //! Flow admission: the public submit and the composite enqueue (#518 split).
 
 use std::sync::atomic::Ordering;
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::Value;
@@ -80,6 +81,28 @@ impl Engine {
         service: String,
         flow: Flow,
         binding: Value,
+        input: Value,
+        trigger: Trigger,
+        reply: Option<ReplySink>,
+        clock: &Clock,
+    ) -> Result<String, Failure> {
+        self.submit_shared(
+            service,
+            Arc::new(flow),
+            Arc::new(binding),
+            input,
+            trigger,
+            reply,
+            clock,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn submit_shared(
+        &mut self,
+        service: String,
+        flow: Arc<Flow>,
+        binding: Arc<Value>,
         input: Value,
         trigger: Trigger,
         reply: Option<ReplySink>,

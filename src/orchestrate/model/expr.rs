@@ -150,12 +150,17 @@ pub enum Expr {
     /// A literal object. Keys are data; none starts with `$`.
     Object(Vec<(String, Expr)>),
     /// `{"$from": "<RFC 6901 pointer>"}`.
+    ///
+    /// `tokens` 是载入期切好的指针段（`check::mapping::tokens`）；运行期只
+    /// 遍历，不再重新 split/unescape。
     From {
         pointer: String,
+        tokens: Vec<String>,
     },
-    /// `{"$exists": "<RFC 6901 pointer>"}`.
+    /// `{"$exists": "<RFC 6901 pointer>"}`。
     Exists {
         pointer: String,
+        tokens: Vec<String>,
     },
     Compare {
         op: CompareOp,

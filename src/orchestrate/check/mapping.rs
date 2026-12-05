@@ -32,8 +32,14 @@ pub(crate) fn valid_const_name(name: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
 }
 
-/// Validate one `$from`/`$exists` pointer against the current scope.
-pub(crate) fn check_pointer(pointer: &str, scope: &Scope, lookup: Lookup) -> Result<(), Error> {
+/// Validate one `$from`/`$exists` pointer against the current scope and return
+/// its tokens, so the executor can reuse the split instead of re-parsing the
+/// pointer on every evaluation.
+pub(crate) fn check_pointer(
+    pointer: &str,
+    scope: &Scope,
+    lookup: Lookup,
+) -> Result<Vec<String>, Error> {
     let tokens = tokens(pointer)?;
     let Some((root, rest)) = tokens.split_first() else {
         return Err(Error::map(format!(
@@ -41,7 +47,7 @@ pub(crate) fn check_pointer(pointer: &str, scope: &Scope, lookup: Lookup) -> Res
             pointer
         )));
     };
-    match root.as_str() {
+    let check = match root.as_str() {
         "input" => {
             // 只有 stream.fold 的表达式看不到 /input；`$reduce` 的 each 仍可读。
             if scope.chunk {
@@ -154,7 +160,9 @@ pub(crate) fn check_pointer(pointer: &str, scope: &Scope, lookup: Lookup) -> Res
             "\"{}\": unknown pointer root \"{}\"; expected input, const, steps, run, reply, item or index",
             pointer, other
         ))),
-    }
+    };
+    check?;
+    Ok(tokens)
 }
 
 /// Split a pointer into unescaped tokens. `~` must be followed by `0` or `1`.

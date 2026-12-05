@@ -6,6 +6,8 @@
 //! skipped and written to "flows.log"; different triggers, manual calls and
 //! capability calls never skip each other.
 
+use std::sync::Arc;
+
 use serde_json::Value;
 
 use crate::kernel::failure::Failure;
@@ -28,8 +30,8 @@ pub(super) struct Armed {
 /// The installed triggers of one running flow, plus the admission snapshot the
 /// queued runs were built from.
 pub(super) struct Schedule {
-    pub(super) flow: Flow,
-    pub(super) binding: Value,
+    pub(super) flow: Arc<Flow>,
+    pub(super) binding: Arc<Value>,
     pub(super) triggers: Vec<Armed>,
 }
 
@@ -41,7 +43,7 @@ impl Engine {
         let changed = self
             .schedules
             .get(id)
-            .map(|old| old.binding != binding)
+            .map(|old| old.binding.as_ref() != &binding)
             .unwrap_or(false);
         if changed {
             self.cancel_queued_of(id, clock);
@@ -59,8 +61,8 @@ impl Engine {
         self.schedules.insert(
             id.to_string(),
             Schedule {
-                flow,
-                binding,
+                flow: Arc::new(flow),
+                binding: Arc::new(binding),
                 triggers,
             },
         );
@@ -83,7 +85,9 @@ impl Engine {
     }
 
     pub fn armed_binding(&self, id: &str) -> Option<&Value> {
-        self.schedules.get(id).map(|schedule| &schedule.binding)
+        self.schedules
+            .get(id)
+            .map(|schedule| schedule.binding.as_ref())
     }
 
     pub fn armed_ids(&self) -> Vec<String> {
@@ -179,7 +183,7 @@ impl Engine {
                     ),
                 );
             } else {
-                match self.submit(
+                match self.submit_shared(
                     flow_id.clone(),
                     flow,
                     binding,
