@@ -31,7 +31,9 @@ impl Engine {
         }
         let id = self.next_id();
         let checkpoint = enqueue.flow.checkpoint.unwrap_or(self.settings.checkpoint);
-        let run = ActiveRun::new(
+        let (preview, truncated, blob) =
+            crate::orchestrate::ops::run::capture_input(&self.store, &enqueue.input);
+        let mut run = ActiveRun::new(
             id.clone(),
             enqueue.service,
             enqueue.flow,
@@ -45,6 +47,9 @@ impl Engine {
             enqueue.parent,
             enqueue.cancel,
         );
+        run.record.input_preview = Some(preview);
+        run.record.input_truncated = truncated;
+        run.record.input_blob = blob;
         if checkpoint {
             self.save_checkpoint_meta(&run, "each", clock);
         }
@@ -86,7 +91,9 @@ impl Engine {
         }
         let id = self.next_id();
         let checkpoint = flow.checkpoint.unwrap_or(self.settings.checkpoint);
-        let run = ActiveRun::new(
+        let (preview, truncated, blob) =
+            crate::orchestrate::ops::run::capture_input(&self.store, &input);
+        let mut run = ActiveRun::new(
             id.clone(),
             service,
             flow,
@@ -100,6 +107,9 @@ impl Engine {
             None,
             None,
         );
+        run.record.input_preview = Some(preview);
+        run.record.input_truncated = truncated;
+        run.record.input_blob = blob;
         if checkpoint {
             self.save_checkpoint_meta(&run, "each", clock);
         }

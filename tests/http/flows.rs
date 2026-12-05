@@ -174,6 +174,15 @@ fn a_manual_trigger_queues_a_run_and_the_record_reports_its_steps() {
         "a step that did not fail carries no failure detail: {detail}"
     );
     assert!(detail["finished_at"].is_string(), "{detail}");
+    assert_eq!(
+        detail["input_preview"], "{\"city\":\"shanghai\"}",
+        "the run detail carries the input preview: {detail}"
+    );
+    assert_eq!(detail["input_truncated"], false, "{detail}");
+    assert!(
+        detail.get("input_blob").is_none(),
+        "a short input keeps no blob: {detail}"
+    );
 }
 
 /// 慢内建步骤不能再卡住管理面（#549）：daemon 在事件循环里同步跑 `url.get`

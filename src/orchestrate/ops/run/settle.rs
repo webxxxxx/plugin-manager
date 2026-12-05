@@ -253,7 +253,7 @@ pub(super) fn preview(value: &Value) -> (String, bool, Option<String>) {
 
 /// The first 8 KiB of a UTF-8 text, cut on a char boundary. Shared by the step
 /// output preview and the event record (#523), so both truncate the same way.
-pub(super) fn preview_text(text: &str) -> String {
+pub(crate) fn preview_text(text: &str) -> String {
     if text.len() <= PREVIEW_BYTES {
         return text.to_string();
     }

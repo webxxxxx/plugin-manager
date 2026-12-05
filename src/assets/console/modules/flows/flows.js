@@ -1022,6 +1022,14 @@ function runMeta(run) {
   fact('开始', flowTime(run.started_at));
   fact('结束', flowTime(run.finished_at));
   fact('输入', String(run.input_bytes || 0) + ' B');
+  if (run.input_preview) {
+    const cell = flowEl('div', 'run-meta-wide');
+    cell.appendChild(flowEl('dt', '', run.input_truncated ? '输入预览（前 8 KiB）' : '输入预览'));
+    const preview = flowEl('pre', 'input-preview');
+    preview.textContent = run.input_preview;
+    cell.appendChild(preview);
+    grid.appendChild(cell);
+  }
   return grid;
 }
 

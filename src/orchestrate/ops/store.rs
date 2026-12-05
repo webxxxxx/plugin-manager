@@ -40,6 +40,38 @@ impl FileStore {
         &self.root
     }
 
+    /// 写入一条内容寻址的输入 blob（#579）：`<root>/blobs/<hex>`，返回
+    /// `sha256:<hex>`。同一内容重复写入只有一份。
+    pub fn put_blob(&self, bytes: &[u8]) -> std::io::Result<String> {
+        use sha2::{Digest, Sha256};
+        let dir = self.root.join("blobs");
+        fs::create_dir_all(&dir)?;
+        let mut hasher = Sha256::new();
+        hasher.update(bytes);
+        let digest = hasher.finalize();
+        let mut hex = String::with_capacity(64);
+        for byte in digest {
+            use std::fmt::Write as _;
+            let _ = write!(hex, "{byte:02x}");
+        }
+        let path = dir.join(&hex);
+        if !path.exists() {
+            let tmp = dir.join(format!("{hex}.tmp"));
+            fs::write(&tmp, bytes)?;
+            fs::rename(&tmp, &path)?;
+        }
+        Ok(format!("sha256:{hex}"))
+    }
+
+    /// 读回一条输入 blob；id 非法或文件不存在时 `None`。
+    pub fn read_blob(&self, id: &str) -> Option<Vec<u8>> {
+        let hex = id.strip_prefix("sha256:")?;
+        if hex.len() != 64 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+            return None;
+        }
+        fs::read(self.root.join("blobs").join(hex)).ok()
+    }
+
     fn path(&self, id: &str) -> io::Result<PathBuf> {
         if id.is_empty()
             || id.contains('/')
@@ -208,6 +240,25 @@ impl FileStore {
                             }
                         }
                     }
+                }
+            }
+        }
+        // 输入 blob 与记录同寿：超过保留期的一并清掉（#579）。
+        let cutoff_ms = now_ms.saturating_sub(u64::from(self.limits.keep_days) * 86_400_000);
+        if let Ok(entries) = fs::read_dir(self.root.join("blobs")) {
+            for entry in entries.flatten() {
+                let Ok(metadata) = entry.metadata() else {
+                    continue;
+                };
+                let Ok(modified) = metadata.modified() else {
+                    continue;
+                };
+                let mtime_ms = modified
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|duration| duration.as_millis() as u64)
+                    .unwrap_or(0);
+                if mtime_ms < cutoff_ms {
+                    removed += usize::from(fs::remove_file(entry.path()).is_ok());
                 }
             }
         }

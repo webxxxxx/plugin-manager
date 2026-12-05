@@ -36,6 +36,8 @@ button.trig:hover { border-color:#bfd0f4; background:#f7faff; color:var(--brand)
 .run-meta { display:grid; grid-template-columns:1fr 1fr; gap:6px 12px; margin:12px 0; padding:10px 12px; background:#fafbfe; border:1px solid var(--line-soft); border-radius:10px; }
 .run-meta dt { color:var(--faint); font-size:11px; }
 .run-meta dd { margin:2px 0 0; font-size:12px; overflow-wrap:anywhere; }
+.run-meta .run-meta-wide { grid-column:1 / -1; }
+.run-meta .input-preview { margin:4px 0 0; padding:8px 10px; max-height:180px; overflow:auto; background:#fff; border:1px solid var(--line-soft); border-radius:8px; font-size:11px; white-space:pre-wrap; overflow-wrap:anywhere; }
 .timeline { position:relative; margin:8px 0 4px; padding-left:18px; }
 .timeline::before { content:''; position:absolute; left:5px; top:6px; bottom:8px; width:1px; background:var(--line); }
 .step { position:relative; padding:0 0 14px 12px; }

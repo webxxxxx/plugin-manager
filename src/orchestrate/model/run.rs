@@ -266,6 +266,15 @@ pub struct RunRecord {
     pub partial: bool,
     #[serde(default)]
     pub input_bytes: usize,
+    /// 输入示意：序列化后的前 8 KiB（#579）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_preview: Option<String>,
+    /// 输入是否被截断（预览放不下）。
+    #[serde(default)]
+    pub input_truncated: bool,
+    /// 超限输入的完整内容，`sha256:<hex>` 引用（#579）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_blob: Option<String>,
     pub queued_at: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_at: Option<String>,

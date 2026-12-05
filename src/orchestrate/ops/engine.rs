@@ -447,6 +447,12 @@ impl Engine {
         }
     }
 
+    /// Test accessor: read a run-input blob back by id（#579）。
+    #[cfg(test)]
+    pub fn read_input_blob(&self, id: &str) -> Option<Vec<u8>> {
+        self.store.read_blob(id)
+    }
+
     /// Test accessor for the process-wide in-flight counters (#585).
     #[cfg(test)]
     pub fn target_in_flight(&self) -> &std::collections::BTreeMap<String, u32> {

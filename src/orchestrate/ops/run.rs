@@ -211,6 +211,9 @@ impl ActiveRun {
             state: RunState::Queued,
             partial: false,
             input_bytes,
+            input_preview: None,
+            input_truncated: false,
+            input_blob: None,
             queued_at: iso8601(now_ms),
             started_at: None,
             finished_at: None,
@@ -1042,6 +1045,23 @@ impl ActiveRun {
 
 fn eval_failure(error: EvalError) -> Failure {
     Failure::new(Class::ImplementationError, Retry::Never, error.detail)
+}
+
+/// 记录一条 run 的输入（#579）：前 8 KiB 进 `input_preview`，超限时把完整
+/// 序列化内容写成 `sha256:` blob。写 blob 失败只影响 `input_blob`，预览照记。
+pub(crate) fn capture_input(
+    store: &crate::orchestrate::ops::store::FileStore,
+    input: &Value,
+) -> (String, bool, Option<String>) {
+    let text = serde_json::to_string(input).unwrap_or_else(|_| "null".into());
+    let truncated = text.len() > env::PREVIEW_BYTES;
+    let preview = settle::preview_text(&text);
+    let blob = if truncated {
+        store.put_blob(text.as_bytes()).ok()
+    } else {
+        None
+    };
+    (preview, truncated, blob)
 }
 
 /// 写一条缓存；失败与「值太大跳过」都只记日志，绝不影响 step（#594）。

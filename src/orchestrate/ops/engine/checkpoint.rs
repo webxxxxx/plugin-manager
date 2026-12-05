@@ -86,6 +86,8 @@ impl Engine {
         let id = self.next_id();
         let each = checkpoint.meta.mode == "each";
         let source = checkpoint.meta.run.clone();
+        let (preview, truncated, blob) =
+            crate::orchestrate::ops::run::capture_input(&self.store, &checkpoint.meta.input);
         let mut run = ActiveRun::new(
             id.clone(),
             service,
@@ -102,6 +104,9 @@ impl Engine {
             None,
             None,
         );
+        run.record.input_preview = Some(preview);
+        run.record.input_truncated = truncated;
+        run.record.input_blob = blob;
         run.record.resumed_from = Some(source.clone());
         run.record.resumed_step = Some(from.to_string());
         run.record.resumed_force = force;
