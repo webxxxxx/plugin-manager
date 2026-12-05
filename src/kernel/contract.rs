@@ -466,12 +466,12 @@ pub enum EventKind {
     /// 生产者产生的一个数据块；内置流能力用它投递流内容。
     ///
     /// 真实生产者是 #521 的 `url.sse` / `url.ws`。
-    #[cfg_attr(not(any(feature = "http", feature = "flow")), allow(dead_code))]
+    #[cfg_attr(not(feature = "flow"), allow(dead_code))]
     Data,
 }
 
 impl EventKind {
-    #[cfg_attr(not(any(feature = "http", feature = "flow")), allow(dead_code))]
+    #[cfg_attr(not(feature = "flow"), allow(dead_code))]
     pub fn as_str(self) -> &'static str {
         match self {
             EventKind::Progress => "progress",
