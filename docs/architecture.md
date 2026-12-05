@@ -132,7 +132,7 @@ stateDiagram-v2
 |---|---|---|
 | 本机进程（stdio） | `supervise` | 有 |
 | 内置（svcd 自己的 core 服务） | `supervise` | 有 |
-| 复合流（一条编排） | `orchestrate` | 无 |
+| 复合流（一条编排） | `orchestrate` | 有（ADR-0052） |
 | 远程节点 | `cluster` | 无 |
 
 由此得到三条免费的性质：

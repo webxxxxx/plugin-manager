@@ -722,13 +722,19 @@ item 各算一次调用预算与并行名额。
 
 ### 14.3 其他已知偏差 / 文档债
 
-- 编辑器帮助文本说 `when` 可用 `/run`；实际 `/run` 只在通知映射里。
-- `sample-url-fetch` 的 desc 说失败也能给出摘要；按 §6，失败分支没有 `continue` 时
-  调用方拿到的是 `Err`。
-- README 路线图仍写编排「方向，无票」；架构表仍写复合流「无」。
-- `docs/flow-subflows.md` 两处用 `flow stop`；CLI 的实际动词是 `flow cancel`。
-- 子 run 暂停时只冻结父 step 的 deadline，不冻结父 run 的墙钟（P2）。
-- resume 继承的输出不计入 `flow_max_bytes_per_run`（P2）。
+已修于 #630：
+
+- 编辑器帮助文本不再说 `when` 可用 `/run`；`/run` 只在通知映射里。
+- `sample-url-fetch` 的 desc 与行为一致：`fetch` 带 `on_error: continue`，GET 失败/跳过
+  时 `summary` 仍按 `best_effort` 汇总 HEAD 结果。
+- README 路线图把 orchestrate 标为已落地；架构表把复合流改为「有（ADR-0052）」。
+- `docs/flow-subflows.md` 的 `flow stop` 改为 `flow cancel`。
+- GLOSSARY 补 `paused`，触发器不再写「事件触发」（只有 interval / cron / 手动）。
+
+已知偏差（P2，不阻塞，别当已修）：
+
+- 子 run 暂停时只冻结父 step 的 deadline，不冻结父 run 的墙钟。
+- resume 继承的输出不计入 `flow_max_bytes_per_run`。
 - 控制台的重试计划只接受 `each` 模式；CLI 的“不带 `--from`”可以用 `failure` 模式。
 
 ---
