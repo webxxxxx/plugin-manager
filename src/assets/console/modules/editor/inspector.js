@@ -342,7 +342,22 @@ function flowEditorSetPath(target, path, value) {
   else current[parts[parts.length - 1]] = value;
 }
 
-// 条件编辑器：when / loop.filter / repeat.until 共用一个 JSON 文本域。
+function feNumberInput(value, placeholder) {
+  const input = feEl('input');
+  input.type = 'number';
+  input.value = value === undefined || value === null ? '' : String(value);
+  input.placeholder = placeholder || '';
+  return input;
+}
+
+function flowEditorSetPolicyNumber(docKey, step, path, raw) {
+  if (String(raw).trim() === '') flowEditorSetPath(step, path, undefined);
+  else flowEditorSetPath(step, path, Number(raw));
+  flowEditorMarkDirty(docKey);
+  flowEditorTouched();
+}
+
+// 条件编辑器：when / loop.over / loop.filter / repeat.until / stream.fold.* 共用一个 JSON 文本域。
 function flowEditorExprRow(docKey, step, path) {
   const value = flowEditorGetPath(step, path);
   const area = feEl('textarea');
@@ -351,7 +366,16 @@ function flowEditorExprRow(docKey, step, path) {
   area.setAttribute('data-fe-key', 'expr:' + docKey + ':' + step.id + ':' + path);
   area.onchange = function () { flowEditorSetExpr(docKey, step.id, path, area.value); };
   const row = feFieldRow(path.split('.').pop(), area);
-  const note = feEl('span', 'fe-note', path === 'when' ? '可用根：/input · /steps/<id> · /const · /run' : (path === 'loop.filter' ? '可用根：/item · /index' : '可用根：/reply · /steps/<id>'));
+  const noteText = path === 'when'
+    ? '可用根：/input · /steps/<id> · /const（/run 只在通知映射里）'
+    : (path === 'loop.filter'
+      ? '可用根：/item · /index'
+      : (path === 'loop.over'
+        ? '可用根：/input · /steps/<id> · /const'
+        : (path.indexOf('stream.fold.') === 0
+          ? '可用根：/acc · /chunk'
+          : '可用根：/reply · /steps/<id>')));
+  const note = feEl('span', 'fe-note', noteText);
   row.querySelector('.ctl').appendChild(note);
   return row;
 }
@@ -532,15 +556,92 @@ function flowEditorStartInspector(host, docKey) {
   if (flow.capability) {
     const cap = feEl('div', 'fe-sec');
     cap.appendChild(feEl('h3', '', '入口 capability'));
-    const kv = feEl('dl', 'fe-kv');
-    [['name', flow.capability.name || '—'], ['effect', flow.capability.effect || '—'],
-      ['output', flow.capability.output || '—'], ['idempotent', String(!!flow.capability.idempotent)]].forEach(function (pair) {
-      kv.appendChild(feEl('dt', '', pair[0]));
-      kv.appendChild(feEl('dd', '', pair[1]));
+    const capName = feEl('input');
+    capName.value = flow.capability.name || '';
+    capName.onchange = function () {
+      flow.capability.name = capName.value.trim();
+      flowEditorMarkDirty(docKey);
+      flowEditorTouched();
+    };
+    cap.appendChild(feFlowFieldWithIssues('name', capName, docKey, 'name'));
+    const capDesc = feEl('input');
+    capDesc.value = flow.capability.desc || '';
+    capDesc.onchange = function () {
+      if (capDesc.value.trim() === '') delete flow.capability.desc;
+      else flow.capability.desc = capDesc.value;
+      flowEditorMarkDirty(docKey);
+      flowEditorTouched();
+    };
+    cap.appendChild(feFlowFieldWithIssues('desc', capDesc, docKey, 'desc'));
+    const capEffect = feEl('select');
+    [['read', 'read'], ['write', 'write']].forEach(function (pair) {
+      const item = feEl('option', '', pair[1]);
+      item.value = pair[0];
+      if ((flow.capability.effect || 'read') === pair[0]) item.selected = true;
+      capEffect.appendChild(item);
     });
-    cap.appendChild(kv);
-    if (flow.capability.desc) cap.appendChild(feNote(flow.capability.desc));
-    cap.appendChild(feNote('回复由哪个 step 产出，在 end 节点里切换。'));
+    capEffect.onchange = function () {
+      flow.capability.effect = capEffect.value;
+      flowEditorMarkDirty(docKey);
+      flowEditorTouched();
+    };
+    cap.appendChild(feFlowFieldWithIssues('effect', capEffect, docKey, 'effect'));
+    const capIdem = feEl('select');
+    [['true', 'true'], ['false', 'false']].forEach(function (pair) {
+      const item = feEl('option', '', pair[1]);
+      item.value = pair[0];
+      if (!!flow.capability.idempotent === (pair[0] === 'true')) item.selected = true;
+      capIdem.appendChild(item);
+    });
+    capIdem.onchange = function () {
+      flow.capability.idempotent = capIdem.value === 'true';
+      flowEditorMarkDirty(docKey);
+      flowEditorTouched();
+    };
+    cap.appendChild(feFlowFieldWithIssues('idempotent', capIdem, docKey, 'idempotent'));
+    [['inputSchema', '输入 schema'], ['outputSchema', '输出 schema']].forEach(function (pair) {
+      const area = feEl('textarea');
+      area.className = 'fe-json';
+      area.value = flow.capability[pair[0]] === undefined ? '' : JSON.stringify(flow.capability[pair[0]], null, 2);
+      area.placeholder = '省略表示不声明';
+      area.onchange = function () {
+        if (String(area.value).trim() === '') {
+          delete flow.capability[pair[0]];
+        } else {
+          try {
+            flow.capability[pair[0]] = JSON.parse(area.value);
+          } catch (error) {
+            toast(pair[1] + '没写入：' + error.message, 'err');
+            return;
+          }
+        }
+        flowEditorMarkDirty(docKey);
+        flowEditorTouched();
+      };
+      cap.appendChild(feFlowFieldWithIssues(pair[0], area, docKey, pair[0]));
+    });
+    cap.appendChild(feNote('回复由哪个 step 产出，在 end 节点里切换；input/outputSchema 会进 flow.targets 的入口能力。'));
+    host.appendChild(cap);
+  } else {
+    const cap = feEl('div', 'fe-sec');
+    cap.appendChild(feEl('h3', '', '入口 capability'));
+    const add = feEl('button', 'ghost small', '添加入口能力');
+    add.type = 'button';
+    add.onclick = function () {
+      const sinks = FlowModel.buildView(doc, FLOW_EDITOR.targets).sinks;
+      flow.capability = {
+        name: 'run',
+        desc: '',
+        output: sinks[sinks.length - 1] || '',
+        effect: 'read',
+        idempotent: true,
+        inputSchema: { type: 'object', properties: {} }
+      };
+      flowEditorMarkDirty(docKey);
+      flowEditorTouched();
+    };
+    cap.appendChild(add);
+    cap.appendChild(feNote('没有入口能力时，这条流只能被触发器或手动启动。'));
     host.appendChild(cap);
   }
 
@@ -614,6 +715,54 @@ function flowEditorEndInspector(host, docKey) {
   flowEditorDocIssues(host, docKey);
 }
 
+function flowEditorOutputSection(docKey, step) {
+  const outputSec = feEl('div', 'fe-sec');
+  outputSec.appendChild(feEl('h3', '', '输出映射（output）'));
+  const outputArea = feEl('textarea');
+  outputArea.className = 'fe-json';
+  outputArea.value = step.output === undefined ? '' : JSON.stringify(step.output, null, 2);
+  outputArea.placeholder = '省略表示原样返回 /reply；可写字段映射或表达式';
+  outputArea.onchange = function () {
+    if (String(outputArea.value).trim() === '') {
+      delete step.output;
+    } else {
+      try {
+        step.output = JSON.parse(outputArea.value);
+      } catch (error) {
+        toast('输出映射没写入：' + error.message, 'err');
+        return;
+      }
+    }
+    flowEditorMarkDirty(docKey);
+    flowEditorTouched();
+  };
+  outputSec.appendChild(feFieldWithIssues('output', outputArea, false, docKey, step, 'output'));
+  outputSec.appendChild(feNote('有 output 映射时，下游引用 /steps/<id>/output 的字段按映射推导；没有时退回目标 outputSchema。'));
+  return outputSec;
+}
+
+function flowEditorNeedsSection(docKey, step) {
+  const needs = feEl('div', 'fe-sec');
+  needs.appendChild(feEl('h3', '', 'needs'));
+  const chips = feEl('div', 'fe-chips');
+  if (!(step.needs || []).length) chips.appendChild(feEl('span', 'fe-note', '没有上游依赖，start 直接连到它。'));
+  (step.needs || []).forEach(function (need) {
+    const chip = feEl('span', 'fe-chip');
+    chip.appendChild(feEl('span', '', need));
+    const drop = feEl('button', 'fe-chip-x', '×');
+    drop.type = 'button';
+    drop.title = '断开对 ' + need + ' 的依赖';
+    drop.onclick = function () {
+      const hasRef = flowEditorRefs(step).some(function (ref) { return flowEditorRefStep(ref.path) === need; });
+      flowEditorDeleteEdge(docKey, hasRef ? 'ref' : 'needs', need, step.id);
+    };
+    chip.appendChild(drop);
+    chips.appendChild(chip);
+  });
+  needs.appendChild(chips);
+  return needs;
+}
+
 function flowEditorStepInspector(host, docKey, step) {
   const row = flowEditorRow(step.target);
   const facts = feEl('div', 'fe-sec');
@@ -651,6 +800,8 @@ function flowEditorStepInspector(host, docKey, step) {
 
   if (!step.target) {
     host.appendChild(feNote('值节点：没有 target，只求值 output，不派发调用。'));
+    host.appendChild(flowEditorOutputSection(docKey, step));
+    host.appendChild(flowEditorNeedsSection(docKey, step));
     return;
   }
 
@@ -691,6 +842,73 @@ function flowEditorStepInspector(host, docKey, step) {
   conditions.appendChild(feFieldRow('gate', gate));
   host.appendChild(conditions);
 
+  const joinSec = feEl('div', 'fe-sec');
+  joinSec.appendChild(feEl('h3', '', '汇合（join）'));
+  const joinMode = feEl('select');
+  [
+    ['all_success', '全部成功（默认）'],
+    ['any_success', '至少一个成功'],
+    ['quorum', '达到数量（quorum）'],
+    ['best_effort', '全部落定（含失败）'],
+    ['no_failure', '全部成功或跳过（no_failure）']
+  ].forEach(function (pair) {
+    const item = feEl('option', '', pair[1]);
+    item.value = pair[0];
+    if (((step.join && step.join.mode) || 'all_success') === pair[0]) item.selected = true;
+    joinMode.appendChild(item);
+  });
+  joinMode.onchange = function () {
+    if (joinMode.value === 'all_success') {
+      delete step.join;
+    } else {
+      step.join = { mode: joinMode.value };
+      if (joinMode.value === 'quorum') {
+        step.join.count = Math.max(1, (step.needs || []).length);
+      }
+    }
+    flowEditorMarkDirty(docKey);
+    flowEditorTouched();
+  };
+  joinSec.appendChild(feFieldWithIssues('mode', joinMode, false, docKey, step, 'join/mode'));
+  if (step.join && step.join.mode === 'quorum') {
+    const count = feNumberInput(step.join.count, '1..needs.length');
+    count.min = '1';
+    count.onchange = function () { flowEditorSetPolicyNumber(docKey, step, 'join.count', count.value); };
+    joinSec.appendChild(feFieldWithIssues('count', count, true, docKey, step, 'join/count'));
+  }
+  joinSec.appendChild(feNote('屏障 join：等全部前驱 settle 后按 mode 决定准入；no_failure 只接受 succeeded / skipped。'));
+  host.appendChild(joinSec);
+
+  const retrySec = feEl('div', 'fe-sec');
+  retrySec.appendChild(feEl('h3', '', '重试（retry）'));
+  const retry = step.retry && typeof step.retry === 'object' ? step.retry : {};
+  const retryAttempts = feNumberInput(retry.attempts, '1..10');
+  retryAttempts.onchange = function () {
+    const next = Object.assign({}, step.retry || {});
+    if (retryAttempts.value === '') delete next.attempts;
+    else next.attempts = Number(retryAttempts.value);
+    if (next.attempts === undefined && next.backoff_ms === undefined) delete step.retry;
+    else step.retry = next;
+    flowEditorMarkDirty(docKey);
+    flowEditorTouched();
+  };
+  retrySec.appendChild(feFieldWithIssues('attempts', retryAttempts, false, docKey, step, 'retry/attempts'));
+  const retryBackoff = feNumberInput(retry.backoff_ms, '0..30000 ms');
+  retryBackoff.onchange = function () {
+    const next = Object.assign({}, step.retry || {});
+    if (retryBackoff.value === '') delete next.backoff_ms;
+    else next.backoff_ms = Number(retryBackoff.value);
+    if (next.attempts === undefined && next.backoff_ms === undefined) delete step.retry;
+    else step.retry = next;
+    flowEditorMarkDirty(docKey);
+    flowEditorTouched();
+  };
+  retrySec.appendChild(feFieldWithIssues('backoff_ms', retryBackoff, false, docKey, step, 'retry/backoff_ms'));
+  retrySec.appendChild(feNote('单步覆盖；失败类别仍决定是否可重试，全局 retry 键提供默认值。'));
+  host.appendChild(retrySec);
+
+  host.appendChild(flowEditorOutputSection(docKey, step));
+
   const flowSec = feEl('div', 'fe-sec');
   flowSec.appendChild(feEl('h3', '', '循环与事件'));
   const loop = feEl('select');
@@ -701,8 +919,20 @@ function flowEditorStepInspector(host, docKey, step) {
     loop.appendChild(item);
   });
   loop.onchange = function () { flowEditorSetLoop(docKey, step.id, loop.value === '1'); };
-  flowSec.appendChild(feFieldRow('loop', loop));
-  if (step.loop) flowSec.appendChild(flowEditorExprRow(docKey, step, 'loop.filter'));
+  flowSec.appendChild(feFieldWithIssues('loop', loop, false, docKey, step, 'loop'));
+  if (step.loop) {
+    flowSec.appendChild(flowEditorExprRow(docKey, step, 'loop.over'));
+    const loopMax = feNumberInput(step.loop.max, '1..1000');
+    loopMax.onchange = function () { flowEditorSetPolicyNumber(docKey, step, 'loop.max', loopMax.value); };
+    flowSec.appendChild(feFieldWithIssues('loop.max', loopMax, true, docKey, step, 'loop/max'));
+    const loopParallel = feNumberInput(step.loop.parallel, '1..64');
+    loopParallel.onchange = function () { flowEditorSetPolicyNumber(docKey, step, 'loop.parallel', loopParallel.value); };
+    flowSec.appendChild(feFieldWithIssues('loop.parallel', loopParallel, false, docKey, step, 'loop/parallel'));
+    const loopFailures = feNumberInput(step.loop.max_failures, '0..max');
+    loopFailures.onchange = function () { flowEditorSetPolicyNumber(docKey, step, 'loop.max_failures', loopFailures.value); };
+    flowSec.appendChild(feFieldWithIssues('loop.max_failures', loopFailures, false, docKey, step, 'loop/max_failures'));
+    flowSec.appendChild(flowEditorExprRow(docKey, step, 'loop.filter'));
+  }
   const repeat = feEl('select');
   [['', '无'], ['1', '有']].forEach(function (pair) {
     const item = feEl('option', '', pair[1]);
@@ -711,8 +941,16 @@ function flowEditorStepInspector(host, docKey, step) {
     repeat.appendChild(item);
   });
   repeat.onchange = function () { flowEditorSetRepeat(docKey, step.id, repeat.value === '1'); };
-  flowSec.appendChild(feFieldRow('repeat', repeat));
-  if (step.repeat) flowSec.appendChild(flowEditorExprRow(docKey, step, 'repeat.until'));
+  flowSec.appendChild(feFieldWithIssues('repeat', repeat, false, docKey, step, 'repeat'));
+  if (step.repeat) {
+    const repeatMax = feNumberInput(step.repeat.max, '1..1000');
+    repeatMax.onchange = function () { flowEditorSetPolicyNumber(docKey, step, 'repeat.max', repeatMax.value); };
+    flowSec.appendChild(feFieldWithIssues('repeat.max', repeatMax, true, docKey, step, 'repeat/max'));
+    const repeatInterval = feNumberInput(step.repeat.interval_ms, '0..60000 ms');
+    repeatInterval.onchange = function () { flowEditorSetPolicyNumber(docKey, step, 'repeat.interval_ms', repeatInterval.value); };
+    flowSec.appendChild(feFieldWithIssues('repeat.interval_ms', repeatInterval, false, docKey, step, 'repeat/interval_ms'));
+    flowSec.appendChild(flowEditorExprRow(docKey, step, 'repeat.until'));
+  }
   if (row && row.stream) {
     const stream = feEl('select');
     [['', '省略（只记录事件）'], ['collect', 'collect 成数组'], ['fold', 'fold 成累加值']].forEach(function (pair) {
@@ -723,7 +961,19 @@ function flowEditorStepInspector(host, docKey, step) {
       stream.appendChild(item);
     });
     stream.onchange = function () { flowEditorSetStream(docKey, step.id, stream.value); };
-    flowSec.appendChild(feFieldRow('stream', stream));
+    flowSec.appendChild(feFieldWithIssues('stream', stream, false, docKey, step, 'stream'));
+    if (step.stream && step.stream.mode !== 'fold') {
+      const streamEvents = feNumberInput(step.stream.max_events, '默认 4096');
+      streamEvents.onchange = function () { flowEditorSetPolicyNumber(docKey, step, 'stream.max_events', streamEvents.value); };
+      flowSec.appendChild(feFieldWithIssues('stream.max_events', streamEvents, false, docKey, step, 'stream/max_events'));
+      const streamBytes = feNumberInput(step.stream.max_bytes, '默认 1 MiB');
+      streamBytes.onchange = function () { flowEditorSetPolicyNumber(docKey, step, 'stream.max_bytes', streamBytes.value); };
+      flowSec.appendChild(feFieldWithIssues('stream.max_bytes', streamBytes, false, docKey, step, 'stream/max_bytes'));
+    }
+    if (step.stream && step.stream.mode === 'fold') {
+      flowSec.appendChild(flowEditorExprRow(docKey, step, 'stream.fold.acc'));
+      flowSec.appendChild(flowEditorExprRow(docKey, step, 'stream.fold.chunk'));
+    }
   }
   if (step.loop && step.stream) flowSec.appendChild(feEl('p', 'fe-warn', 'stream 与 loop 不能同用，服务端会报 stream is not supported on a looped step。'));
   if (step.repeat && (step.loop || step.stream || step.cache)) flowSec.appendChild(feEl('p', 'fe-warn', 'repeat 不能与 loop / stream / cache 同用。'));
@@ -767,25 +1017,7 @@ function flowEditorStepInspector(host, docKey, step) {
     host.appendChild(sec);
   }
 
-  const needs = feEl('div', 'fe-sec');
-  needs.appendChild(feEl('h3', '', 'needs'));
-  const chips = feEl('div', 'fe-chips');
-  if (!(step.needs || []).length) chips.appendChild(feEl('span', 'fe-note', '没有上游依赖，start 直接连到它。'));
-  (step.needs || []).forEach(function (need) {
-    const chip = feEl('span', 'fe-chip');
-    chip.appendChild(feEl('span', '', need));
-    const drop = feEl('button', 'fe-chip-x', '×');
-    drop.type = 'button';
-    drop.title = '断开对 ' + need + ' 的依赖';
-    drop.onclick = function () {
-      const hasRef = flowEditorRefs(step).some(function (ref) { return flowEditorRefStep(ref.path) === need; });
-      flowEditorDeleteEdge(docKey, hasRef ? 'ref' : 'needs', need, step.id);
-    };
-    chip.appendChild(drop);
-    chips.appendChild(chip);
-  });
-  needs.appendChild(chips);
-  host.appendChild(needs);
+  host.appendChild(flowEditorNeedsSection(docKey, step));
 }
 
 function flowEditorEdgeInspector(host, docKey, edge) {
