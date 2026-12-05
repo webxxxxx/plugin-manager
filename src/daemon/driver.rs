@@ -306,7 +306,7 @@ impl Daemon {
 /// One lifecycle verb a service id can take. Composite (flow) services go to
 /// the flow lifecycle; slot-backed services go to the supervisor.
 #[derive(Clone, Copy)]
-enum ServiceOp {
+pub(in crate::daemon) enum ServiceOp {
     Start,
     Stop,
     Restart,

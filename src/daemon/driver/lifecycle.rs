@@ -299,7 +299,7 @@ impl Daemon {
                     .filter(|id| {
                         self.host
                             .registry
-                            .get(*id)
+                            .get(id)
                             .map(|service| service.enabled)
                             .unwrap_or(false)
                     })

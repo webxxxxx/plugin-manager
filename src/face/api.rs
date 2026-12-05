@@ -40,8 +40,6 @@ mod orchestrate;
 mod settings;
 mod upgrade;
 
-use self::dispatch::handler_for;
-
 use super::blob;
 use super::console;
 use super::export;

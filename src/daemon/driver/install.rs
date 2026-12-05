@@ -200,6 +200,7 @@ impl Daemon {
     }
 
     /// uninstall 的入口：先停（若在跑），再把 hooks + 删树交给池。
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn begin_uninstall(
         &mut self,
         service: String,
