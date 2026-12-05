@@ -3263,6 +3263,26 @@ const CHECKS = [
     },
   },
   {
+    id: "flow-editor-value-node-fields-are-named",
+    run(page) {
+      const text = functionBody(page, "feServerIssueChinese");
+      if (!text.includes("has no target, so")) {
+        throw new Error("the value-node field error is still translated generically");
+      }
+      if (!text.includes("值节点不能带调用字段")) {
+        throw new Error("the value-node field error does not name the offending field");
+      }
+      const step = functionBody(page, "flowEditorStepInspector");
+      for (const needle of ["值节点不能带调用字段", "清理调用字段", "flowEditorFieldIssues"]) {
+        if (!step.includes(needle)) throw new Error("value-node cleanup lost " + needle);
+      }
+      return "a call-only field on a value node is named and can be cleaned from the inspector";
+    },
+    mutate(page) {
+      return page.replace("清理调用字段", "清理字段");
+    },
+  },
+  {
     id: "flow-editor-value-node-and-capability-lifecycle",
     run(page) {
       if (!page.includes('onclick="flowEditorAddValue()"')) {
