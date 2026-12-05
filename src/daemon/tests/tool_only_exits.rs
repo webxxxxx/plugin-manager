@@ -6,7 +6,7 @@
 //! service: it has no slot and no service state. These tests pin the three
 //! places that must not present it as a service — `svc.list` (what the CLI
 //! `svc list` prints and `GET /api/v1/services` projects) and the console
-//! snapshot — the two lifecycle verbs that answer `NotAService`, and the two
+//! snapshot — the lifecycle verbs that answer `NotAService`, and the two
 //! projections that must stay coherent with the call path: `tools/list` keeps
 //! the capabilities it can call, and `flow.targets` lists them with the
 //! `state: "tool"` no-state marker. Every test also drives an ordinary plugin,
@@ -106,15 +106,20 @@ fn a_tool_only_package_is_absent_from_every_service_list() {
     assert!(status.get("error").is_none(), "{status}");
 }
 
-/// A tool-only package is not a service, so the two service lifecycle verbs
-/// answer the new typed `NotAService` — not `NotAPlugin` (it is a plugin) and
-/// not `UnknownService` (it is loaded). No slot is created as a side effect.
+/// A tool-only package is not a service, so the service lifecycle verbs
+/// (`start`, `stop`, and `restart` — which stops first) answer the new typed
+/// `NotAService` — not `NotAPlugin` (it is a plugin) and not `UnknownService`
+/// (it is loaded). No slot is created as a side effect.
 #[test]
 fn the_service_lifecycle_verbs_answer_not_a_service() {
     let mut daemon = daemon_with(vec![tool_only_plugin("tool", &["echo"])]);
     assert!(!daemon.host.slots.contains_key("tool"));
 
-    for (method, code) in [("svc.start", -32003), ("svc.stop", -32004)] {
+    for (method, code) in [
+        ("svc.start", -32003),
+        ("svc.stop", -32004),
+        ("svc.restart", -32010),
+    ] {
         let refused = send_on(
             &mut daemon,
             channel::Endpoint::User,
@@ -160,6 +165,12 @@ fn tools_list_keeps_a_tool_only_package_callable() {
         .collect();
     assert!(names.contains(&"tool.echo".to_string()), "{names:?}");
     assert!(names.contains(&"tool.fetch".to_string()), "{names:?}");
+    // A tool-only package has no lifecycle, so the `<id>.start` management tool
+    // would only answer `NotAService`; it must not be advertised (#632).
+    assert!(
+        !names.contains(&"tool.start".to_string()),
+        "a tool-only package has no start tool: {names:?}"
+    );
     // The ordinary plugin still has its start tool while it is stopped.
     assert!(names.contains(&"demo.start".to_string()), "{names:?}");
     // The daemon's own management table keeps riding along (#420).

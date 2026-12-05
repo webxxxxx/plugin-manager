@@ -207,6 +207,34 @@ mod tests {
         assert!(error.detail().contains("Ping"), "{error}");
     }
 
+    /// #632: the tightened argv rule exists because an omitted hook becomes
+    /// `exec <capability-name>`. A package that never takes that default keeps
+    /// the pre-#624 name rules, so `Ping` / `a.b` still install.
+    #[test]
+    fn a_legacy_package_keeps_the_historical_capability_names() {
+        let mut value = value();
+        value["exec"]["ready"] = json!("notify");
+        value["capabilities"] = json!([
+            {"name": "Ping", "desc": "legacy", "inputSchema": {}},
+            {"name": "a.b", "desc": "legacy", "inputSchema": {}}
+        ]);
+        validate_manifest(&parse(&value).expect("parse")).expect("legacy names still install");
+    }
+
+    /// `remain_after_exit` also opts into the default hook, so it gets the same
+    /// safe-argv rule as `tool` (#632).
+    #[test]
+    fn a_remain_after_exit_package_rejects_an_unsafe_argv_name() {
+        let mut value = value();
+        value["remain_after_exit"] = json!(true);
+        value["capabilities"] = json!([{
+            "name": "Ping", "desc": "ping", "inputSchema": {}
+        }]);
+        let error =
+            validate_manifest(&parse(&value).expect("parse")).expect_err("unsafe default hook");
+        assert!(error.detail().contains("[a-z0-9][a-z0-9_-]*"), "{error}");
+    }
+
     #[test]
     fn a_hook_beside_a_channel_needs_tool_mode() {
         let mut value = value();

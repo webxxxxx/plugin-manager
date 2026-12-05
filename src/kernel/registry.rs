@@ -1032,7 +1032,7 @@ mod tests {
         );
         assert!(
             !contract.failures.contains(&Class::Cancelled),
-            "the host chooses the one-shot path, so it never reports Cancelled"
+            "a plugin may not claim Cancelled; caller cancellation bypasses the contract"
         );
     }
 

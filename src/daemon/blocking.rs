@@ -620,6 +620,98 @@ mod tests {
         assert_eq!(closed.class, Class::Busy);
     }
 
+    /// One hook task whose completion sink reports through `tx`. The hook is
+    /// never run in the pool tests: the task is only submitted so the pool can
+    /// accept or refuse it.
+    fn hook_task(
+        tx: mpsc::Sender<Result<crate::kernel::contract::Reply, Failure>>,
+    ) -> Box<HookTask> {
+        let invocation =
+            crate::kernel::contract::Invocation::new("echo", json!({}), Duration::from_secs(5));
+        let hook = crate::kernel::registry::Hook {
+            path: "unused".into(),
+            args: Vec::new(),
+            env: Default::default(),
+            timeout_ms: 5_000,
+            interpreter: None,
+        };
+        let paths = Arc::new(crate::platform::paths::Paths::under(
+            &crate::platform::test_support::temp_dir(),
+        ));
+        let limits = Arc::new(crate::platform::limits::test_default());
+        let call = crate::supervise::ops::slot::HookCall::new(
+            "test",
+            hook,
+            invocation,
+            Duration::from_secs(5),
+            paths,
+            None,
+            None,
+            limits,
+            1024,
+        );
+        Box::new(HookTask::new(
+            call,
+            Box::new(move |outcome| {
+                let _ = tx.send(outcome);
+            }),
+        ))
+    }
+
+    /// #632: the real pool (not just `hook_busy`) refuses a hook when the queue
+    /// is full and still answers its sink with `Busy`; a closing pool does the
+    /// same. The sink is never dropped and the queue never grows past its bound.
+    #[test]
+    fn a_full_pool_refuses_a_hook_and_answers_its_sink() {
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let entered = std::sync::Mutex::new(Some(entered_tx));
+        let (release_tx, release_rx) = mpsc::channel();
+        let release_rx = std::sync::Mutex::new(release_rx);
+        let mut pool = BoundedPool::new(1, 1, move |task: HostTask| {
+            if let Some(entered) = entered.lock().expect("entered").take() {
+                entered.send(()).ok();
+                let _ = release_rx.lock().expect("release").recv();
+            }
+            drop(task);
+        });
+
+        // Occupy the only worker ...
+        let (first_tx, first_rx) = mpsc::channel();
+        accept(pool.submit(HostTask::Hook(*hook_task(first_tx))));
+        entered_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("worker took the first hook");
+        // ... and the one queue slot ...
+        let (second_tx, second_rx) = mpsc::channel();
+        accept(pool.submit(HostTask::Hook(*hook_task(second_tx))));
+
+        // ... so the next hook is refused, and the refusal reaches its caller.
+        let (tx, rx) = mpsc::channel();
+        submit_hook(&pool, hook_task(tx));
+        let failure = rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("the refused hook answered its sink")
+            .expect_err("a full pool must fail the hook");
+        assert_eq!(failure.class, Class::Busy);
+        assert!(failure.detail.contains("full"), "{}", failure.detail);
+
+        // Releasing the worker lets the queued hook run and the pool close; the
+        // two accepted tasks were dropped by the test runner, so their sinks
+        // answer on drop rather than hanging.
+        release_tx.send(()).expect("release");
+        pool.shutdown();
+        drop((first_rx, second_rx));
+
+        let (tx, rx) = mpsc::channel();
+        submit_hook(&pool, hook_task(tx));
+        let failure = rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("the closed pool answered the hook")
+            .expect_err("a closed pool must fail the hook");
+        assert_eq!(failure.class, Class::Busy);
+        assert!(failure.detail.contains("closing"), "{}", failure.detail);
+    }
+
     #[test]
     fn a_panicking_task_does_not_kill_the_worker() {
         let (done_tx, done_rx) = mpsc::channel();

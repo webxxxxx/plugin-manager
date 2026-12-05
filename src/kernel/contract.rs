@@ -907,6 +907,24 @@ mod tests {
     }
 
     #[test]
+    fn a_caller_cancelled_failure_is_not_normalized_away() {
+        // The contract deliberately omits Cancelled (a plugin may not claim it),
+        // but the kernel emits it for a caller that hung up. Normalizing it
+        // would report "the implementation lied" instead (#632).
+        let failure = normalize(
+            &[Class::NotRunning, Class::ImplementationError],
+            Err(Failure::new(
+                Class::Cancelled,
+                Retry::Never,
+                "caller hung up",
+            )),
+        )
+        .expect_err("cancelled");
+        assert_eq!(failure.class, Class::Cancelled);
+        assert_eq!(failure.detail, "caller hung up");
+    }
+
+    #[test]
     fn lifecycle_is_forwarded_to_the_implementation() {
         let (mut instance, _, _) = instance_with(Limits::default());
         assert_eq!(instance.lifecycle(Control::Ensure), Ok(Settled::Ready));
