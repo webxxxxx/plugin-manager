@@ -1,0 +1,1397 @@
+<!DOCTYPE html>
+<!-- PROTOTYPE — 工作流编辑器（#517），不是生产代码，不进 main。
+     问题：编辑器靠 flow.targets + flow.validate + flow.upsert 够不够；值端口与 stream 端口
+           怎么画；连线怎么映射成 definition；校验反馈够不够。
+     三个变体（结构不同，不是换色）：A 画布 + 检查器 / B 线性步骤表 / C JSON 优先 + 检查器。
+     ?variant=A|B|C 切换；?demo=loaded|blank|errors 选演示文档；?dock=1 直接打开接口探针。
+     数据是照着 flow.targets 行字段手写的快照（src/supervise/ops/flow_admin/read.rs:80），
+     不是从 daemon 取的；validate 的错误文案取自 src/orchestrate/check/*.rs 的真实字符串。
+     样式 token 沿用 src/assets/console/modules/base/tokens.css 一系。 -->
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>原型 · 工作流编辑器</title>
+<style>
+  :root {
+    --bg:#f4f6fa; --surface:#fff; --line:#e5e9f0; --line-soft:#eef1f6;
+    --text:#202836; --muted:#6d7887; --faint:#6f7a89;
+    --brand:#2f6fed; --brand-strong:#2456c9; --brand-soft:#eaf1ff;
+    --danger:#c94040; --danger-soft:#fdf0f0;
+    --ok:#178050; --ok-soft:#e9f7ef;
+    --warn:#9a6700; --warn-soft:#fff8e6;
+    --stream:#7a4dd8; --stream-soft:#f3eeff;
+    --shadow-card:0 1px 2px rgba(16,24,40,.04), 0 10px 30px -20px rgba(16,24,40,.32);
+    --radius:14px;
+    --mono:ui-monospace,"Cascadia Mono","SF Mono",Consolas,monospace;
+    color-scheme:light;
+  }
+  * { box-sizing:border-box; }
+  [hidden] { display:none !important; }
+  body { margin:0; font:13.5px/1.5 "Segoe UI",-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif; color:var(--text); background:var(--bg); -webkit-font-smoothing:antialiased; }
+  .wrap { max-width:1360px; margin:0 auto; padding:18px 20px 74px; }
+  h1,h2,h3 { letter-spacing:-.01em; margin:0; }
+  .muted { color:var(--muted); }
+  .mono { font-family:var(--mono); }
+  button { display:inline-flex; align-items:center; justify-content:center; gap:6px; border:1px solid var(--brand); background:var(--brand); color:#fff; height:31px; padding:0 12px; border-radius:8px; cursor:pointer; font-size:12.5px; font-family:inherit; line-height:1; white-space:nowrap; }
+  button:hover { background:var(--brand-strong); border-color:var(--brand-strong); }
+  button.ghost { background:#fff; color:#3c4757; border-color:#dce2ec; }
+  button.ghost:hover { background:#f4f8ff; border-color:#b9caf3; color:var(--brand); }
+  button.small { height:26px; padding:0 9px; font-size:11.5px; border-radius:7px; }
+  button:disabled { opacity:.45; cursor:not-allowed; }
+  input,select,textarea { font-family:inherit; font-size:12.5px; color:var(--text); border:1px solid #dfe6f1; border-radius:8px; padding:0 8px; height:30px; background:#fff; }
+  input:focus,select:focus,textarea:focus { outline:2px solid #cfe0ff; border-color:#9fbcf7; }
+  .card { background:var(--surface); border:1px solid var(--line); border-radius:var(--radius); box-shadow:var(--shadow-card); }
+  .row { display:flex; align-items:center; gap:8px; }
+  .push { margin-left:auto; }
+  .pill { display:inline-flex; align-items:center; height:19px; padding:0 7px; border-radius:999px; background:#eef2f8; color:#5a6879; font-size:10.5px; font-weight:600; white-space:nowrap; }
+  .pill.read { background:var(--ok-soft); color:var(--ok); }
+  .pill.write { background:var(--danger-soft); color:var(--danger); }
+  .pill.pure { background:#eef2fb; color:#4c5f96; }
+  .pill.stream { background:var(--stream-soft); color:var(--stream); }
+  .pill.flow { background:var(--warn-soft); color:var(--warn); }
+  .pill.plugin { background:#eaf7ff; color:#0d6a94; }
+  .pill.core { background:#f0f2f6; color:#55606f; }
+  .proto-badge { display:inline-flex; align-items:center; height:22px; padding:0 8px; border-radius:999px; background:var(--warn-soft); color:var(--warn); border:1px solid #ead9a6; font-size:11px; font-weight:700; }
+
+  /* —— 页头 —— */
+  .page-head { display:flex; align-items:center; gap:14px; padding:14px 18px; margin-bottom:12px; }
+  .brand-mark { flex:none; width:42px; height:42px; display:grid; place-items:center; border-radius:12px; background:linear-gradient(135deg,#4f86f7,var(--brand)); color:#fff; font-weight:700; font-size:14px; }
+  .brand-text h1 { font-size:18px; font-weight:700; }
+  .brand-text p { margin:1px 0 0; font-size:12px; color:var(--muted); }
+  .toolbar { display:flex; align-items:center; gap:8px; flex-wrap:wrap; padding:10px 14px; margin-bottom:12px; }
+  .toolbar .sep { width:1px; height:20px; background:var(--line); }
+  .seg { display:inline-flex; align-items:center; gap:2px; padding:3px; border:1px solid #e6ecf7; background:#f2f5fb; border-radius:10px; }
+  .seg button { height:26px; padding:0 10px; border:0; border-radius:7px; background:transparent; color:#64708a; font-size:12px; font-weight:600; }
+  .seg button:hover { background:transparent; color:var(--brand); }
+  .seg button.active { background:#fff; color:var(--brand); box-shadow:0 1px 3px rgba(16,24,40,.12); }
+  .brief { padding:10px 14px; margin-bottom:12px; display:grid; grid-template-columns:repeat(3,1fr); gap:10px; }
+  .brief div { font-size:12px; }
+  .brief b { display:block; font-size:11px; color:var(--faint); font-weight:700; letter-spacing:.03em; margin-bottom:2px; }
+
+  /* —— 三变体共用舞台 —— */
+  .stage { display:none; }
+  body[data-variant="A"] .stage[data-v="A"],
+  body[data-variant="B"] .stage[data-v="B"],
+  body[data-variant="C"] .stage[data-v="C"] { display:grid; }
+  .stage { gap:12px; height:calc(100vh - 268px); min-height:560px; }
+
+  /* —— catalog —— */
+  .catalog { display:flex; flex-direction:column; overflow:hidden; }
+  .catalog-head { padding:10px 12px 8px; border-bottom:1px solid var(--line-soft); }
+  .catalog-head h2 { font-size:13px; font-weight:700; display:flex; align-items:center; gap:6px; }
+  .catalog-head .count { min-width:20px; height:19px; padding:0 6px; border-radius:999px; background:#edf3ff; color:var(--brand); font-size:11px; font-weight:700; display:inline-flex; align-items:center; justify-content:center; }
+  .catalog-search { width:100%; margin-top:8px; height:29px; }
+  .chips { display:flex; gap:4px; flex-wrap:wrap; margin-top:8px; }
+  .chips button { height:22px; padding:0 8px; border-radius:999px; border:1px solid #e3e9f2; background:#fff; color:#5d6a7c; font-size:11px; font-weight:600; }
+  .chips button.on { border-color:#b9caf3; background:var(--brand-soft); color:var(--brand); }
+  .catalog-list { overflow:auto; padding:6px; }
+  .trow { padding:7px 8px; border-radius:9px; cursor:pointer; border:1px solid transparent; }
+  .trow:hover { background:#f6f9ff; border-color:#e2ecff; }
+  .trow .tname { display:flex; align-items:center; gap:6px; font-size:12.5px; font-weight:600; font-family:var(--mono); }
+  .trow .tdesc { color:var(--muted); font-size:11px; margin-top:1px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .trow .tbadges { display:flex; gap:4px; margin-top:4px; flex-wrap:wrap; }
+  .catalog-note { border-top:1px solid var(--line-soft); padding:7px 10px; font-size:11px; color:var(--faint); }
+
+  /* —— A 画布 —— */
+  .canvas-wrap { position:relative; overflow:auto; background:
+      radial-gradient(circle at 1px 1px,#dfe6f1 1px,transparent 0) 0 0/22px 22px, #fbfcfe; }
+  .canvas { position:relative; min-width:100%; min-height:100%; }
+  .edges { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; }
+  .node { position:absolute; width:232px; background:#fff; border:1px solid #dce4f0; border-radius:11px; box-shadow:0 1px 2px rgba(16,24,40,.05),0 10px 24px -18px rgba(16,24,40,.4); cursor:pointer; }
+  .node.sel { border-color:var(--brand); box-shadow:0 0 0 3px #dce9ff,0 10px 24px -18px rgba(16,24,40,.4); }
+  .node.err { border-color:#e3a3a3; }
+  .node.sel.err { box-shadow:0 0 0 3px #fbe3e3; }
+  .node-head { display:flex; align-items:center; gap:6px; padding:7px 9px; border-bottom:1px solid var(--line-soft); }
+  .node-id { font-family:var(--mono); font-size:12px; font-weight:700; }
+  .node-target { font-family:var(--mono); font-size:10.5px; color:var(--muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .node-badges { display:flex; gap:3px; padding:6px 9px 0; flex-wrap:wrap; }
+  .slots { list-style:none; margin:5px 0 0; padding:0 9px 8px; }
+  .slot { display:flex; align-items:center; gap:6px; font-size:11px; padding:2px 0; min-height:20px; }
+  .slot .k { font-family:var(--mono); color:#3b4757; min-width:56px; }
+  .slot .v { color:var(--faint); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .slot .v.lit { font-family:var(--mono); color:#235c8f; }
+  .slot .v.ref { font-family:var(--mono); color:var(--ok); }
+  .slot .v.empty { color:#b3bcc9; font-style:italic; }
+  .slot .req { color:var(--danger); font-weight:700; }
+  .slot.missing { background:var(--danger-soft); border-radius:5px; }
+  .port { position:absolute; width:11px; height:11px; border-radius:50%; border:2px solid #fff; }
+  .port.in { left:-6px; top:50%; margin-top:-5px; background:#9fb0c6; }
+  .port.out { right:-6px; top:50%; margin-top:-5px; background:var(--ok); cursor:crosshair; }
+  .port.ev { right:-6px; bottom:9px; background:var(--stream); border-style:dashed; border-color:#fff; box-shadow:0 0 0 1px var(--stream); cursor:help; }
+  .port.out:hover { transform:scale(1.25); }
+  .connect-hint { position:sticky; top:8px; margin:8px 10px -38px; z-index:9; display:inline-flex; align-items:center; gap:8px; background:#1f2633; color:#fff; font-size:11.5px; padding:5px 10px; border-radius:999px; }
+  .legend { display:flex; align-items:center; gap:14px; padding:6px 12px; border-top:1px solid var(--line-soft); font-size:11px; color:var(--muted); flex-wrap:wrap; }
+  .legend i { display:inline-block; width:9px; height:9px; border-radius:50%; margin-right:4px; vertical-align:middle; }
+  .legend i.val { background:var(--ok); }
+  .legend i.ev { background:var(--stream); }
+  .legend i.in { background:#9fb0c6; }
+
+  /* —— 检查器 / 面板 —— */
+  .side { display:flex; flex-direction:column; overflow:hidden; }
+  .side-head { padding:9px 12px; border-bottom:1px solid var(--line-soft); display:flex; align-items:center; gap:8px; }
+  .side-head h2 { font-size:13px; }
+  .side-body { overflow:auto; padding:10px 12px; }
+  .kv { display:grid; grid-template-columns:64px 1fr; gap:4px 8px; font-size:12px; margin-bottom:10px; }
+  .kv dt { color:var(--faint); font-size:11.5px; }
+  .kv dd { margin:0; font-family:var(--mono); font-size:11.5px; word-break:break-all; }
+  .fieldset { border:1px solid var(--line-soft); border-radius:10px; padding:8px 9px; margin-bottom:9px; }
+  .fieldset h3 { font-size:11.5px; color:#48566a; margin-bottom:6px; display:flex; align-items:center; gap:6px; }
+  .frow { display:flex; align-items:center; gap:6px; margin-bottom:5px; font-size:11.5px; }
+  .frow label { min-width:58px; color:var(--muted); font-family:var(--mono); }
+  .frow input,.frow select { height:26px; flex:1; min-width:0; font-size:11.5px; }
+  .frow .unit { color:var(--faint); font-size:10.5px; }
+  .hint { font-size:11px; color:var(--faint); line-height:1.45; }
+  .warnbox { background:var(--warn-soft); border:1px solid #ead9a6; color:#7a5600; border-radius:8px; padding:6px 8px; font-size:11px; line-height:1.45; }
+  .streambox { border-color:#d9cdf7; background:linear-gradient(180deg,#faf8ff,#fff); }
+  .streambox h3 { color:var(--stream); }
+
+  /* —— B 步骤表 —— */
+  .steps { overflow:auto; padding:12px; display:flex; flex-direction:column; gap:10px; }
+  .stepcard { border:1px solid #dce4f0; border-radius:11px; background:#fff; box-shadow:0 1px 2px rgba(16,24,40,.04); }
+  .stepcard.sel { border-color:var(--brand); box-shadow:0 0 0 3px #dce9ff; }
+  .stepcard.err { border-color:#e3a3a3; }
+  .sc-head { display:flex; align-items:center; gap:7px; padding:8px 10px; border-bottom:1px solid var(--line-soft); flex-wrap:wrap; }
+  .sc-idx { width:20px; height:20px; display:grid; place-items:center; border-radius:6px; background:#eef3fb; color:#4b5c74; font-size:11px; font-weight:700; }
+  .sc-id { width:96px; height:26px; font-family:var(--mono); font-weight:600; }
+  .sc-target { height:26px; max-width:210px; font-family:var(--mono); }
+  .sc-body { padding:8px 10px; display:flex; flex-direction:column; gap:5px; }
+  .sc-field { display:flex; align-items:center; gap:6px; font-size:11.5px; }
+  .sc-field .fk { font-family:var(--mono); min-width:78px; color:#3b4757; }
+  .sc-field input { height:26px; flex:1; min-width:0; }
+  .sc-field select { height:26px; flex:1; min-width:0; }
+  .sc-stream { margin:0 10px 8px; border:1px dashed #d9cdf7; border-radius:8px; padding:6px 8px; font-size:11px; color:var(--stream); background:#fbf9ff; display:flex; align-items:center; gap:7px; flex-wrap:wrap; }
+  .sc-adv { padding:0 10px 8px; font-size:11px; }
+  .sc-adv summary { cursor:pointer; color:var(--faint); font-size:11px; }
+  .sc-adv .advgrid { display:grid; grid-template-columns:repeat(2,1fr); gap:5px 10px; margin-top:6px; }
+  .sc-issues { padding:0 10px 9px; display:flex; flex-direction:column; gap:4px; }
+  .issue { display:flex; gap:6px; align-items:flex-start; font-size:11px; padding:5px 7px; border-radius:7px; background:var(--danger-soft); color:#8a2f2f; }
+  .issue.warn { background:var(--warn-soft); color:#7a5600; }
+  .issue code { font-family:var(--mono); font-size:10.5px; flex:none; }
+  .issue .fix { margin-left:auto; }
+  .addstep { border:1px dashed #c9d5e6; border-radius:10px; padding:10px; text-align:center; color:var(--faint); font-size:12px; }
+
+  /* —— C 源码优先 —— */
+  .editor-wrap { display:flex; align-items:stretch; overflow:hidden; background:#fbfcfe; }
+  .gutter { padding:10px 8px 10px 10px; text-align:right; font-family:var(--mono); font-size:11.5px; line-height:1.55; color:#a6b0c0; user-select:none; background:#f7f9fc; border-right:1px solid var(--line-soft); overflow:hidden; white-space:pre; }
+  .codearea { flex:1; border:0; border-radius:0; padding:10px 12px; height:100%; resize:none; font-family:var(--mono); font-size:11.5px; line-height:1.55; background:transparent; color:#25303f; white-space:pre; overflow:auto; }
+  .codearea:focus { outline:none; }
+  .parsebox { padding:6px 10px; border-top:1px solid var(--line-soft); font-size:11px; background:#fff; display:flex; align-items:center; gap:8px; }
+  .minimap { border-top:1px solid var(--line-soft); padding:8px 10px; }
+  .minimap h3 { font-size:11px; color:var(--faint); margin-bottom:6px; }
+  .mm-row { display:flex; align-items:center; gap:5px; font-family:var(--mono); font-size:10px; color:#57657a; }
+  .mm-node { border:1px solid #cfd9e8; border-radius:4px; padding:1px 5px; background:#fff; }
+  .mm-node.err { border-color:#e3a3a3; background:var(--danger-soft); }
+  .mm-arrow { color:#9fb0c6; }
+
+  /* —— 接口探针 —— */
+  .dock { position:fixed; right:16px; bottom:16px; width:min(460px,calc(100vw - 32px)); max-height:min(70vh,620px); display:flex; flex-direction:column; z-index:30; }
+  .dock-head { display:flex; align-items:center; gap:6px; padding:9px 11px; border-bottom:1px solid var(--line-soft); }
+  .dock-head h2 { font-size:12.5px; }
+  .dock-head .seg { margin-left:auto; }
+  .dock-body { overflow:auto; padding:9px 11px; font-size:11.5px; }
+  .call { border-left:2px solid #d7e0ee; padding:3px 0 3px 8px; margin-bottom:8px; }
+  .call .m { font-family:var(--mono); font-weight:700; font-size:11.5px; color:#2b3a50; }
+  .call .io { font-family:var(--mono); font-size:10.5px; color:#5b6a7e; white-space:pre-wrap; word-break:break-all; }
+  .call .wk { color:var(--warn); font-size:10.5px; margin-top:2px; }
+  .gap { display:flex; gap:7px; padding:7px 0; border-bottom:1px solid var(--line-soft); align-items:flex-start; }
+  .gap .num { flex:none; width:18px; height:18px; border-radius:5px; background:#eef3fb; color:#4b5c74; font-size:10.5px; font-weight:700; display:grid; place-items:center; }
+  .gap .t { font-size:11.5px; }
+  .gap .t b { font-size:12px; display:block; margin-bottom:1px; }
+  .gap .t span { color:var(--muted); }
+  .dock-foot { padding:7px 11px; border-top:1px solid var(--line-soft); font-size:11px; color:var(--faint); }
+  .dockbtn { position:fixed; right:16px; bottom:16px; z-index:29; }
+
+  /* —— 底栏 —— */
+  .proto-bar { position:fixed; left:50%; bottom:16px; transform:translateX(-50%); z-index:40; display:flex; align-items:center; gap:8px; padding:6px 8px; border-radius:999px; background:#1f2633; color:#fff; box-shadow:0 12px 40px rgba(16,24,40,.28); }
+  .proto-bar button { width:28px; height:28px; padding:0; border:0; border-radius:50%; background:#333c4d; color:#fff; font-size:14px; }
+  .proto-bar button:hover { background:#46516a; }
+  .proto-bar .label { min-width:200px; text-align:center; font-size:12px; font-weight:600; }
+  .proto-bar .note { color:#aab6cc; font-size:10.5px; padding-right:4px; }
+  .toast { position:fixed; left:50%; bottom:62px; transform:translateX(-50%); z-index:50; background:#1f2633; color:#fff; font-size:12px; padding:7px 12px; border-radius:999px; box-shadow:0 10px 30px rgba(16,24,40,.3); max-width:min(720px,90vw); }
+  .sheet { position:fixed; left:50%; bottom:64px; transform:translateX(-50%); z-index:45; width:min(560px,92vw); background:#fff; border:1px solid var(--line); border-radius:12px; box-shadow:0 18px 50px rgba(16,24,40,.26); padding:10px 12px; }
+  .sheet h3 { font-size:12.5px; margin-bottom:6px; }
+  .sheet .sl { display:flex; gap:6px; flex-wrap:wrap; }
+  .sheet .sl button { height:28px; font-size:11.5px; background:#fff; color:#3c4757; border-color:#dce2ec; }
+  .sheet .sl button:hover { background:#f4f8ff; border-color:#b9caf3; color:var(--brand); }
+  @media (max-width:1100px) {
+    .stage { grid-template-columns:1fr !important; height:auto; }
+    .stage > * { height:auto; max-height:70vh; }
+    .brief { grid-template-columns:1fr; }
+    .proto-bar .label { min-width:0; font-size:11px; }
+    .proto-bar .note { display:none; }
+  }
+</style>
+</head>
+<body data-variant="A" data-demo="loaded">
+
+<div class="wrap">
+  <div class="page-head card">
+    <div class="brand-mark">WF</div>
+    <div class="brand-text">
+      <h1>工作流编辑器 <span class="proto-badge">PROTOTYPE</span></h1>
+      <p>目录来自 <span class="mono">flow.targets</span>，校验来自 <span class="mono">flow.validate</span>，保存在 <span class="mono">flow.upsert</span>；数据是手写快照，不连 daemon。</p>
+    </div>
+    <div class="push row">
+      <button class="ghost small" id="probeBtn" onclick="toggleDock()">接口探针 <span class="pill" id="probeCount">0</span></button>
+    </div>
+  </div>
+
+  <div class="brief card">
+    <div><b>要定的 1 · catalog</b>`flow.targets` 够不够画出一个能搜、能分组、能填参的面板</div>
+    <div><b>要定的 2 · 端口</b>值端口（<span class="mono">$from</span> 引用）与 stream 端口（虚线，只在 step 内收束）怎么画</div>
+    <div><b>要定的 3 · 校验</b>`flow.validate` 返回 <span class="mono">{code,detail}</span>，能不能定位到节点/端口</div>
+  </div>
+
+  <div class="toolbar card">
+    <span class="muted" style="font-size:11.5px">演示文档</span>
+    <div class="seg">
+      <button class="active" id="demo-loaded" onclick="setDemo('loaded')">feed-digest</button>
+      <button id="demo-blank" onclick="setDemo('blank')">空白草稿</button>
+      <button id="demo-errors" onclick="setDemo('errors')">注入 5 处错误</button>
+    </div>
+    <span class="sep"></span>
+    <button class="ghost small" onclick="validateNow()">校验</button>
+    <button class="ghost small" onclick="upsertNow()">保存（upsert）</button>
+    <span class="sep"></span>
+    <span class="muted" style="font-size:11.5px">参数：<span class="mono">?variant=A|B|C · ?demo=loaded|blank|errors · ?dock=1</span></span>
+    <span class="push mono" style="font-size:11px" id="status"></span>
+  </div>
+
+  <!-- ============================ A · 画布 + 检查器 ============================ -->
+  <section class="stage" data-v="A" style="grid-template-columns:252px 1fr 322px">
+    <div class="catalog card">
+      <div class="catalog-head">
+        <h2>能力目录 <span class="count" id="catCountA">0</span></h2>
+        <input class="catalog-search" placeholder="搜索 service / capability / 描述…" oninput="setQuery(this.value)">
+        <div class="chips" id="catChipsA"></div>
+      </div>
+      <div class="catalog-list" id="catListA"></div>
+      <div class="catalog-note" id="catNoteA"></div>
+    </div>
+
+    <div class="card canvas-wrap" id="canvasWrap">
+      <div class="canvas" id="canvas" onclick="canvasClick(event)">
+        <svg class="edges" id="edges"></svg>
+      </div>
+      <div class="legend">
+        <span><i class="val"></i>值端口：连线写入 <span class="mono">$from</span> 引用并补 <span class="mono">needs</span></span>
+        <span><i class="ev"></i>事件端口：只在目标声明 <span class="mono">stream:true</span> 时出现，<b>不连下游</b></span>
+        <span><i class="in"></i>入口：<span class="mono">needs</span> 汇入</span>
+      </div>
+    </div>
+
+    <div class="side card">
+      <div class="side-head"><h2 id="inspTitle">检查器</h2><span class="push muted" style="font-size:11px" id="inspSub"></span></div>
+      <div class="side-body" id="inspector"></div>
+    </div>
+  </section>
+
+  <!-- ============================ B · 线性步骤表 ============================ -->
+  <section class="stage" data-v="B" style="grid-template-columns:238px 1fr 330px">
+    <div class="catalog card">
+      <div class="catalog-head">
+        <h2>能力目录 <span class="count" id="catCountB">0</span></h2>
+        <input class="catalog-search" placeholder="搜索…" oninput="setQuery(this.value)">
+        <div class="chips" id="catChipsB"></div>
+      </div>
+      <div class="catalog-list" id="catListB"></div>
+      <div class="catalog-note" id="catNoteB"></div>
+    </div>
+
+    <div class="card steps" id="stepsB"></div>
+
+    <div class="side card">
+      <div class="side-head"><h2>定义（实时）</h2><span class="push muted" style="font-size:11px" id="jsonNoteB"></span></div>      <div class="side-body" style="padding:0">
+        <textarea class="codearea" id="jsonB" wrap="off" style="height:100%;min-height:420px" readonly></textarea>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================ C · JSON 优先 + 检查器 ============================ -->
+  <section class="stage" data-v="C" style="grid-template-columns:1fr 372px">
+    <div class="card" style="display:flex;flex-direction:column;overflow:hidden">
+      <div class="side-head"><h2>definition.json</h2><span class="muted push" style="font-size:11px">直接编辑；校验在本轮输入后 250ms 跑</span></div>
+      <div class="editor-wrap" style="flex:1;min-height:380px">
+        <div class="gutter" id="gutter">1</div>
+        <textarea class="codearea" id="jsonC" spellcheck="false" oninput="onCode(this.value)"></textarea>
+      </div>
+      <div class="parsebox" id="parsebox"></div>
+    </div>
+
+    <div class="side card">
+      <div class="side-head"><h2>检查器</h2><span class="push muted" style="font-size:11px" id="inspNoteC"></span></div>
+      <div class="side-body" style="padding:0">
+        <div style="padding:9px 11px;border-bottom:1px solid var(--line-soft)">
+          <input id="paletteC" placeholder="插入能力：搜索后点一行写入光标处（目录即 flow.targets）" style="width:100%" oninput="renderPalette(this.value)">
+          <div id="paletteList" style="margin-top:6px"></div>
+        </div>
+        <div id="issuesC" style="padding:9px 11px"></div>
+        <div class="minimap"><h3>结构缩略（只读，从 JSON 推）</h3><div id="minimap"></div></div>
+      </div>
+    </div>
+  </section>
+</div>
+
+<div class="dockbtn" id="dockBtn" hidden><button onclick="toggleDock()">接口探针</button></div>
+<div class="dock card" id="dock" hidden>
+  <div class="dock-head">
+    <h2>接口探针</h2>
+    <div class="seg">
+      <button class="active" id="tabCalls" onclick="setDockTab('calls')">调用 <span class="pill" id="callCount">0</span></button>
+      <button id="tabGaps" onclick="setDockTab('gaps')">缺口 <span class="pill" id="gapCount">0</span></button>
+    </div>
+    <button class="ghost small" onclick="toggleDock()">收起</button>
+  </div>
+  <div class="dock-body" id="dockBody"></div>
+  <div class="dock-foot">这些调用在本页是假的：形状照 <span class="mono">src/supervise/ops/flow_admin/read.rs</span> 与 <span class="mono">src/face/api/orchestrate.rs</span> 抄。</div>
+</div>
+
+<div class="sheet" id="sheet" hidden></div>
+<div class="toast" id="toast" hidden></div>
+
+<div class="proto-bar">
+  <button onclick="cycle(-1)" aria-label="上一个变体">←</button>
+  <span class="label" id="vlabel">A · 画布 + 检查器</span>
+  <button onclick="cycle(1)" aria-label="下一个变体">→</button>
+  <span class="note">3 个变体 · 原型 · 不发布</span>
+</div>
+
+<script>
+/* =====================================================================
+   0. 伪造的 flow.targets 快照
+   ===================================================================== */
+var TARGETS = [
+  { service:'file', capability:'list', desc:'列一个目录（限定在 file roots 内）', effect:'read', idempotent:true, stream:false, state:'running', kind:'core', category:'file',
+    inputSchema:{ type:'object', properties:{ path:{ type:'string' } } } },
+  { service:'file', capability:'read', desc:'读一个 UTF-8 文件', effect:'read', idempotent:true, stream:false, state:'running', kind:'core', category:'file',
+    inputSchema:{ type:'object', properties:{ path:{ type:'string' } }, required:['path'] } },
+  { service:'file', capability:'write', desc:'写一个 UTF-8 文件', effect:'write', idempotent:false, stream:false, state:'running', kind:'core', category:'file',
+    inputSchema:{ type:'object', properties:{ path:{ type:'string' }, text:{ type:'string' } }, required:['path','text'] } },
+  { service:'script', capability:'run', desc:'跑一个 allowlist 里的程序（无 shell）', effect:'write', idempotent:false, stream:false, state:'running', kind:'core', category:'script',
+    inputSchema:{ type:'object', properties:{ program:{ type:'string' }, args:{ type:'array', items:{ type:'string' } }, timeout_ms:{ type:'integer' } }, required:['program'] } },
+  { service:'url', capability:'get', desc:'HTTPS GET', effect:'read', idempotent:true, stream:false, state:'running', kind:'core', category:'url',
+    inputSchema:{ type:'object', properties:{ url:{ type:'string' }, timeout_ms:{ type:'integer' } }, required:['url'] } },
+  { service:'url', capability:'post', desc:'HTTPS POST', effect:'write', idempotent:false, stream:false, state:'running', kind:'core', category:'url',
+    inputSchema:{ type:'object', properties:{ url:{ type:'string' }, body:{ type:'string' }, content_type:{ type:'string' }, timeout_ms:{ type:'integer' } }, required:['url'] } },
+  { service:'url', capability:'sse', desc:'SSE 订阅（调用期间投递 data 事件）', effect:'read', idempotent:true, stream:true, state:'running', kind:'core', category:'url',
+    inputSchema:{ type:'object', properties:{ url:{ type:'string' }, timeout_ms:{ type:'integer' }, max_events:{ type:'integer' }, max_bytes:{ type:'integer' }, last_event_id:{ type:'string' }, reconnect:{ type:'integer' }, retry_ms:{ type:'integer' } }, required:['url'] } },
+  { service:'url', capability:'ws', desc:'WebSocket 会话（发文本，收 inbound 文本）', effect:'write', idempotent:false, stream:true, state:'running', kind:'core', category:'url',
+    inputSchema:{ type:'object', properties:{ url:{ type:'string' }, send:{ type:'array', items:{ type:'string' } }, timeout_ms:{ type:'integer' }, max_messages:{ type:'integer' }, max_bytes:{ type:'integer' }, idle_timeout_ms:{ type:'integer' } }, required:['url'] } },
+  { service:'svc', capability:'health', desc:'svcd health', effect:'read', idempotent:true, stream:false, state:'running', kind:'core', category:'core',
+    inputSchema:{ type:'object', properties:{} } },
+  { service:'svc', capability:'version', desc:'svcd version', effect:'read', idempotent:true, stream:false, state:'running', kind:'core', category:'core',
+    inputSchema:{ type:'object', properties:{} } },
+  { service:'demo', capability:'digest', desc:'把一批条目摘成一份摘要', effect:'read', idempotent:true, stream:false, state:'running', kind:'plugin', category:'plugin',
+    inputSchema:{ type:'object', properties:{ items:{ type:'array' }, limit:{ type:'integer' } }, required:['items'] } },
+  { service:'notify', capability:'webhook', desc:'POST 一个通知到 webhook', effect:'write', idempotent:false, stream:false, state:'running', kind:'plugin', category:'plugin',
+    inputSchema:{ type:'object', properties:{ url:{ type:'string' }, body:{ type:'string' } }, required:['url','body'] } },
+  { service:'audit', capability:'record', desc:'记一条审计（插件没声明 inputSchema）', effect:'write', idempotent:false, stream:false, state:'running', kind:'plugin', category:'plugin' },
+  { service:'nightly-digest', capability:'run', desc:'[flow] 每晚把 feed 摘要一遍', effect:'read', idempotent:true, stream:false, state:'running', kind:'flow', category:'flow',
+    inputSchema:{ type:'object', properties:{ url:{ type:'string' } }, required:['url'] } }
+];
+
+/* 演示文档：demo 版取自 docs/flow-streams.md 的 collect 例子 */
+var DOCS = {
+  loaded: {
+    schema:1, id:'feed-digest', version:'1.0.0', desc:'把 SSE 事件收成数组，交给一个插件处理',
+    flow: { steps: [
+      { id:'events', target:'url.sse', input:{ url:'https://example.com/feed' }, timeout:60,
+        stream:{ mode:'collect', max_events:1000, max_bytes:262144 } },
+      { id:'digest', target:'demo.digest', needs:['events'], input:{ items:{ $from:'/steps/events/output' }, limit:50 }, cache:true }
+    ] }
+  },
+  blank: { schema:1, id:'my-flow', version:'0.1.0', desc:'', flow: { steps: [] } },
+  errors: {
+    schema:1, id:'broken', version:'1.0.0', desc:'5 条服务端 issue + 2 条本地 lint',
+    flow: { steps: [
+      { id:'s1', target:'url.sse', input:{ url:'https://example.com/feed' }, stream:{ mode:'collect' },
+        loop:{ over:{ $from:'/input/urls' }, max:10 } },
+      { id:'s2', target:'file.read', needs:['s1'], input:{ path:'/tmp/x', maxBytes:10 } },
+      { id:'s3', target:'file.write', needs:['s2'], input:{ path:{ $from:'/steps/s2/output' } } },
+      { id:'s4', target:'nope.cap', needs:['s3'], input:{} },
+      { id:'s5', target:'file.read', needs:['s4','s1'], input:{ path:'/tmp/y' }, stream:{ mode:'collect' },
+        repeat:{ max:3, until:{ $from:'/reply/done' } } },
+      { id:'s6', target:'svc.health', needs:['s7'], input:{} },
+      { id:'s7', target:'svc.health', needs:['s6'], input:{} },
+      { id:'s8', target:'svc.version', needs:['ghost'], input:{} }
+    ] }
+  }
+};
+
+/* =====================================================================
+   1. 状态
+   ===================================================================== */
+var state = {
+  doc: null,
+  selected: null,
+  connectFrom: null,
+  query: '',
+  chip: 'all',
+  issues: [],
+  lint: [],
+  validated: false,
+  paletteQuery: ''
+};
+var calls = [];
+var dockOpen = false;
+var dockTab = 'calls';
+
+function clone(v) { return JSON.parse(JSON.stringify(v)); }
+
+/* =====================================================================
+   2. 模型：target / 端口 / 引用 / needs
+   ===================================================================== */
+function rowFor(target) {
+  if (!target) return null;
+  var i = target.indexOf('.');
+  if (i < 0) return null;
+  var service = target.slice(0, i), capability = target.slice(i + 1);
+  for (var k = 0; k < TARGETS.length; k++) {
+    if (TARGETS[k].service === service && TARGETS[k].capability === capability) return TARGETS[k];
+  }
+  return null;
+}
+function steps() { return (state.doc && state.doc.flow && state.doc.flow.steps) || []; }
+function stepById(id) {
+  var s = steps();
+  for (var i = 0; i < s.length; i++) if (s[i].id === id) return s[i];
+  return null;
+}
+/** 输入槽：有 inputSchema 才画得出字段；没有就只有一个「整块对象」槽。 */
+function inputPorts(step) {
+  var row = rowFor(step.target);
+  var props = row && row.inputSchema && row.inputSchema.properties;
+  var required = (row && row.inputSchema && row.inputSchema.required) || [];
+  if (!props || !Object.keys(props).length) return [{ key:'input', whole:true, required:false }];
+  var out = [];
+  for (var key in props) {
+    if (!Object.prototype.hasOwnProperty.call(props, key)) continue;
+    out.push({ key:key, whole:false, required:required.indexOf(key) >= 0, type:props[key].type || '' });
+  }
+  return out;
+}
+/** 一个槽当前是字面量还是引用。 */
+function slotOf(step, key, whole) {
+  var input = step.input || {};
+  if (whole) {
+    if (input && typeof input === 'object' && input.$from) return { kind:'ref', path:input.$from };
+    return { kind:'literal', value:input };
+  }
+  if (!Object.prototype.hasOwnProperty.call(input, key)) return { kind:'empty' };
+  var v = input[key];
+  if (v && typeof v === 'object' && typeof v.$from === 'string') return { kind:'ref', path:v.$from };
+  return { kind:'literal', value:v };
+}
+/** schema 之外的键：目录不认，但 definition 里可能在；服务端也不查，只能标出来。 */
+function extraKeys(step) {
+  var row = rowFor(step.target);
+  var props = (row && row.inputSchema && row.inputSchema.properties) || {};
+  if (!row || !row.inputSchema || !Object.keys(props).length) return [];
+  return Object.keys(step.input || {}).filter(function (k) {
+    return k.charAt(0) !== '$' && !Object.prototype.hasOwnProperty.call(props, k);
+  });
+}
+/** 所有 /steps/<id>/... 引用（连线的事实来源，不是 needs）。 */
+function refsOf(step) {
+  var out = [];
+  var walk = function (node, path) {
+    if (!node || typeof node !== 'object') return;
+    if (typeof node.$from === 'string') { out.push({ at:path, path:node.$from }); return; }
+    for (var k in node) if (Object.prototype.hasOwnProperty.call(node, k)) walk(node[k], path.concat([k]));
+  };
+  walk(step.input || {}, []);
+  return out;
+}
+function refStep(path) {
+  var m = /^\/steps\/([^/]+)\//.exec(path || '');
+  return m ? m[1] : null;
+}
+function ancestors(id) {
+  var seen = {}, stack = [id];
+  while (stack.length) {
+    var cur = stepById(stack.pop());
+    if (!cur) continue;
+    (cur.needs || []).forEach(function (n) { if (!seen[n]) { seen[n] = true; stack.push(n); } });
+  }
+  return seen;
+}
+/** 连一条值边：写 $from + 补 needs（连带把源的所有祖先补上，保证是祖先关系）。 */
+function connect(fromId, toId, slot) {
+  var from = stepById(fromId), to = stepById(toId);
+  if (!from || !to) return '步骤不存在';
+  if (fromId === toId) return '不能连自己';
+  if (ancestors(fromId)[toId]) return '会成环：' + toId + ' 已经是 ' + fromId + ' 的上游';
+  var ref = { $from:'/steps/' + fromId + '/output' };
+  var ports = inputPorts(to);
+  var whole = slot && slot.whole;
+  if (!slot) {
+    var empty = null;
+    for (var i = 0; i < ports.length; i++) {
+      if (ports[i].whole) { whole = true; break; }
+      if (slotOf(to, ports[i].key, false).kind === 'empty') { empty = ports[i]; break; }
+    }
+    if (!whole && !empty) empty = ports[0];
+    slot = empty || { key:'input', whole:true };
+  }
+  to.input = to.input || {};
+  if (slot.whole || whole) to.input = ref; else to.input[slot.key] = ref;
+  var needs = to.needs || [];
+  [fromId].concat(Object.keys(ancestors(fromId))).forEach(function (n) {
+    if (n !== toId && needs.indexOf(n) < 0) needs.push(n);
+  });
+  to.needs = needs;
+  var label = slot.whole || whole ? 'input（整块）' : slot.key;
+  return '已连 ' + fromId + '.output → ' + toId + '.' + label + ' · needs += ' + fromId;
+}
+function disconnect(toId, slotKey, whole) {
+  var to = stepById(toId);
+  if (!to) return;
+  if (whole || !slotKey) { to.input = {}; }
+  else if (to.input && Object.prototype.hasOwnProperty.call(to.input, slotKey)) delete to.input[slotKey];
+  // needs 收窄：只留「还被引用支撑的上级 + 它们的祖先」；一条引用都不剩时保持原样（纯顺序边）
+  var keep = {};
+  refsOf(to).forEach(function (r) {
+    var id = refStep(r.path);
+    if (!id) return;
+    keep[id] = true;
+    Object.keys(ancestors(id)).forEach(function (a) { keep[a] = true; });
+  });
+  if (!Object.keys(keep).length) return;
+  to.needs = (to.needs || []).filter(function (n) { return keep[n]; });
+}
+
+/* =====================================================================
+   3. 假后端：flow.targets / flow.validate / flow.upsert
+   ===================================================================== */
+function record(method, request, response, workaround) {
+  calls.unshift({ method:method, request:request, response:response, workaround:workaround || '' });
+  if (calls.length > 40) calls.pop();
+  renderDock();
+}
+
+function apiTargets(service) {
+  var rows = TARGETS.filter(function (r) { return !service || r.service === service; });
+  var note = !service && state.query
+    ? 'flow.targets 没有 q/分页参数：' + rows.length + ' 行全量返回，搜索是本地做的'
+    : '';
+  record('flow.targets', service ? { service:service } : {}, { targets:rows.length + ' 行' }, note);
+  return { targets:rows };
+}
+
+/** 服务端口径的校验：只产出 src/orchestrate/check/*.rs 里真实存在的 code 与 detail。 */
+function apiValidate(doc) {
+  var issues = [];
+  var list = (doc && doc.flow && doc.flow.steps) || [];
+  if (!list.length) issues.push({ code:'flow.steps', detail:'flow has no steps' });
+  var ids = {}, dup = {};
+  list.forEach(function (s) {
+    if (ids[s.id]) dup[s.id] = true;
+    ids[s.id] = true;
+  });
+  Object.keys(dup).forEach(function (id) {
+    issues.push({ code:'flow.steps', detail:'duplicate step id "' + id + '"' });
+  });
+  list.forEach(function (s) {
+    (s.needs || []).forEach(function (n) {
+      if (!ids[n]) issues.push({ code:'flow.edge', detail:'step "' + s.id + '" needs unknown step "' + n + '"' });
+    });
+    if (typeof s.target === 'string' && s.target.indexOf('.') < 0) {
+      issues.push({ code:'flow.schema', detail:'step "' + s.id + '": target must be "service.capability"' });
+    } else if (s.target) {
+      var row = rowFor(s.target);
+      if (!row) {
+        var i = s.target.indexOf('.');
+        var service = s.target.slice(0, i), capability = s.target.slice(i + 1);
+        var known = TARGETS.some(function (r) { return r.service === service; });
+        issues.push(known
+          ? { code:'flow.target', detail:'step "' + s.id + '" targets unknown capability "' + capability + '" on service "' + service + '"' }
+          : { code:'flow.target', detail:'step "' + s.id + '" targets unknown service "' + service + '"' });
+      }
+    }
+    if (s.stream && s.loop) {
+      issues.push({ code:'flow.schema', detail:'step "' + s.id + '": stream is not supported on a looped step' });
+    }
+    if (s.repeat && (s.loop || s.stream || s.cache)) {
+      issues.push({ code:'flow.schema', detail:'step "' + s.id + '": repeat cannot be combined with loop, stream or cache' });
+    }
+    if (s.repeat && !s.repeat.max) {
+      issues.push({ code:'flow.loop', detail:'step "' + s.id + '": repeat needs max' });
+    }
+  });
+  // needs 环：Kahn，报出真实环路径
+  var indeg = {}, adj = {};
+  list.forEach(function (s) { indeg[s.id] = indeg[s.id] || 0; adj[s.id] = adj[s.id] || []; });
+  list.forEach(function (s) {
+    (s.needs || []).forEach(function (n) {
+      if (!(n in indeg)) return;
+      adj[n].push(s.id);
+      indeg[s.id]++;
+    });
+  });
+  var queue = Object.keys(indeg).filter(function (id) { return indeg[id] === 0; });
+  var seen = 0;
+  while (queue.length) {
+    var id = queue.shift(); seen++;
+    adj[id].forEach(function (n) { if (--indeg[n] === 0) queue.push(n); });
+  }
+  if (seen < Object.keys(indeg).length) {
+    var left = Object.keys(indeg).filter(function (id) { return indeg[id] > 0; });
+    issues.push({ code:'flow.edge', detail:'needs cycle: ' + left.join(' -> ') + ' -> ' + left[0] });
+  }
+  record('flow.validate', { definition:doc && doc.id }, { ok:issues.length === 0, issues:issues });
+  return { ok:issues.length === 0, issues:issues };
+}
+
+/** 本地 lint：服务端不拿 capability.inputSchema 查 step 参数，编辑器只能自己查。 */
+function localLint(doc) {
+  var issues = [];
+  (doc && doc.flow && doc.flow.steps || []).forEach(function (s) {
+    var row = rowFor(s.target);
+    if (!row || !row.inputSchema) return;
+    var props = row.inputSchema.properties || {};
+    var required = row.inputSchema.required || [];
+    required.forEach(function (key) {
+      if (!Object.prototype.hasOwnProperty.call(s.input || {}, key)) {
+        issues.push({ step:s.id, slot:key, code:'lint.required', detail:'step "' + s.id + '": 必填参数 ' + key + ' 没有填（服务端不查这条）' });
+      }
+    });
+    Object.keys(s.input || {}).forEach(function (key) {
+      if (key.charAt(0) === '$') return;
+      if (!Object.prototype.hasOwnProperty.call(props, key)) {
+        issues.push({ step:s.id, slot:key, code:'lint.unknown', detail:'step "' + s.id + '": ' + row.service + '.' + row.capability + ' 没有参数 ' + key });
+      }
+    });
+    refsOf(s).forEach(function (r) {
+      var id = refStep(r.path);
+      if (!id) return;
+      if (!stepById(id)) issues.push({ step:s.id, code:'lint.ref', detail:'step "' + s.id + '": 引用了不存在的步骤 /' + 'steps/' + id });
+      else if (!ancestors(s.id)[id]) issues.push({ step:s.id, code:'lint.ref', detail:'step "' + s.id + '": 引用了 ' + id + '，但它不在 needs 上（服务端会按 flow.map 拒绝）' });
+    });
+  });
+  return issues;
+}
+
+function upsertNow() {
+  var res = apiValidate(state.doc);
+  if (!res.ok) {
+    state.issues = res.issues;
+    state.validated = true;
+    renderAll();
+    toast('flow.upsert 被拒：Invalid（' + res.issues.length + ' 条 issue）— 校验不过就存不了草稿');
+    return;
+  }
+  record('flow.upsert', { definition:state.doc.id }, { id:state.doc.id, replaced:true, path:'services.d/' + state.doc.id + '.json' },
+    '返回值只有 id/replaced/path：没有 version、没有 etag，两个编辑器同时存会互相盖掉');
+  toast('已保存：services.d/' + state.doc.id + '.json（原型，不落盘）');
+}
+
+function validateNow() {
+  var res = apiValidate(state.doc);
+  state.issues = res.issues;
+  state.lint = localLint(state.doc);
+  state.validated = true;
+  renderAll();
+  toast(res.ok ? 'flow.validate: ok（服务端 0 条；本地 lint ' + state.lint.length + ' 条）' : 'flow.validate: ' + res.issues.length + ' 条 issue（本地 lint 另 ' + state.lint.length + ' 条）');
+}
+
+/** issue → 节点：只有 detail 里带 step "id" 的能定位，其余只能到文档级。 */
+function attribute(issue) {
+  var m = /step "([^"]+)"/.exec(issue.detail || '');
+  return m ? { step:m[1], via:'detail 正则' } : { step:null, via:'无法定位（detail 无 step 字段）' };
+}
+
+/* =====================================================================
+   4. 画布布局
+   ===================================================================== */
+function layout() {
+  var list = steps();
+  var depth = {}, order = [], indeg = {};
+  list.forEach(function (s) { indeg[s.id] = 0; });
+  list.forEach(function (s) { (s.needs || []).forEach(function (n) { if (n in indeg) indeg[s.id]++; }); });
+  var queue = list.filter(function (s) { return indeg[s.id] === 0; }).map(function (s) { return s.id; });
+  while (queue.length) {
+    var id = queue.shift();
+    order.push(id);
+    var s = stepById(id);
+    (s && s.needs || []).forEach(function () {});
+    list.forEach(function (t) {
+      if ((t.needs || []).indexOf(id) >= 0) {
+        depth[t.id] = Math.max(depth[t.id] || 0, (depth[id] || 0) + 1);
+        if (--indeg[t.id] === 0) queue.push(t.id);
+      }
+    });
+  }
+  // 环上的节点也要有位置
+  list.forEach(function (s) { if (!(s.id in depth)) depth[s.id] = 0; });
+  var cols = {};
+  var box = {};
+  list.forEach(function (s) {
+    var d = depth[s.id] || 0;
+    var row = cols[d] = (cols[d] === undefined ? 0 : cols[d]);
+    cols[d]++;
+    box[s.id] = { x:24 + d * 288, y:26 + row * 250, w:232, h:64 + Math.max(1, inputPorts(s).length) * 22 };
+  });
+  return { box:box, depth:depth };
+}
+
+/* =====================================================================
+   5. 渲染：共用片段
+   ===================================================================== */
+function esc(v) {
+  return String(v === undefined ? '' : v)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+function badge(row) {
+  if (!row) return '<span class="pill">未知目标</span>';
+  var out = '<span class="pill ' + row.effect + '">' + row.effect + '</span>';
+  out += '<span class="pill ' + row.kind + '">' + row.kind + '</span>';
+  if (row.stream) out += '<span class="pill stream">stream</span>';
+  if (row.idempotent) out += '<span class="pill pure">idempotent</span>';
+  return out;
+}
+function stepIssues(id) {
+  return state.issues.filter(function (i) { return attribute(i).step === id; })
+    .concat(state.lint.filter(function (i) { return i.step === id; }));
+}
+
+/* =====================================================================
+   6. 渲染：A 画布 + 检查器
+   ===================================================================== */
+function renderA() {
+  var lay = layout();
+  var box = lay.box;
+  var canvas = document.getElementById('canvas');
+  var svg = document.getElementById('edges');
+  var maxX = 320, maxY = 320;
+  Object.keys(box).forEach(function (id) {
+    maxX = Math.max(maxX, box[id].x + box[id].w + 60);
+    maxY = Math.max(maxY, box[id].y + box[id].h + 60);
+  });
+  canvas.style.width = maxX + 'px';
+  canvas.style.height = maxY + 'px';
+  svg.setAttribute('width', maxX);
+  svg.setAttribute('height', maxY);
+
+  var edgeShapes = [], nodeHtml = '';
+  steps().forEach(function (s) {
+    var b = box[s.id];
+    var row = rowFor(s.target);
+    var ports = inputPorts(s);
+    var issues = stepIssues(s.id);
+    var slots = ports.map(function (p) {
+      var got = slotOf(s, p.key, p.whole);
+      var cls = got.kind === 'ref' ? 'ref' : (got.kind === 'empty' ? 'empty' : 'lit');
+      var text;
+      if (got.kind === 'ref') text = got.path.replace('/steps/', '← ').replace('/output', '.output');
+      else if (got.kind === 'empty') text = '未填';
+      else text = JSON.stringify(got.value);
+      if (text.length > 26) text = text.slice(0, 25) + '…';
+      var missing = p.required && got.kind === 'empty';
+      return '<li class="slot' + (missing ? ' missing' : '') + '">'
+        + '<span class="k">' + esc(p.whole ? 'input' : p.key) + (p.required ? '<span class="req">*</span>' : '') + '</span>'
+        + '<span class="v ' + cls + '">' + esc(text) + '</span></li>';
+    }).concat(extraKeys(s).map(function (k) {
+      return '<li class="slot"><span class="k">' + esc(k) + '</span>'
+        + '<span class="v lit">' + esc(JSON.stringify(s.input[k]).slice(0, 18)) + '</span>'
+        + '<span class="pill" style="background:var(--warn-soft);color:var(--warn);margin-left:auto">schema 外</span></li>';
+    })).join('');
+    nodeHtml += '<div class="node' + (state.selected === s.id ? ' sel' : '') + (issues.length ? ' err' : '') + '"'
+      + ' data-step="' + esc(s.id) + '" style="left:' + b.x + 'px;top:' + b.y + 'px" onclick="nodeClick(event,\'' + esc(s.id) + '\')">'
+      + '<div class="node-head"><span class="node-id">' + esc(s.id) + '</span>'
+      + '<span class="node-target">' + esc(s.target) + '</span>'
+      + '<span class="push">' + (s.gate ? '<span class="pill">gate</span>' : '') + (s.cache ? '<span class="pill pure">cache</span>' : '') + '</span></div>'
+      + '<div class="node-badges">' + badge(row) + '</div>'
+      + '<ul class="slots">' + (slots || '<li class="slot"><span class="v empty">（无参数）</span></li>') + '</ul>'
+      + '<div class="port in" title="needs 汇入"></div>'
+      + '<div class="port out" title="值端口：点它再点目标节点即连线" onclick="startConnect(event,\'' + esc(s.id) + '\')"></div>'
+      + (row && row.stream ? '<div class="port ev" title="事件端口（不连下游）：点开 stream 策略" onclick="openStream(event,\'' + esc(s.id) + '\')"></div>' : '')
+      + '</div>';
+
+    (s.needs || []).forEach(function (n) {
+      var from = box[n], to = b;
+      if (!from) return;
+      var x1 = from.x + from.w, y1 = from.y + from.h / 2;
+      var x2 = to.x, y2 = to.y + to.h / 2;
+      var mx = (x1 + x2) / 2;
+      var slotsUse = refsOf(s).filter(function (r) { return refStep(r.path) === n; }).map(function (r) { return r.at.join('.'); });
+      edgeShapes.push('<path d="M' + x1 + ' ' + y1 + ' C' + mx + ' ' + y1 + ' ' + mx + ' ' + y2 + ' ' + x2 + ' ' + y2 + '"'
+        + ' fill="none" stroke="' + (slotsUse.length ? '#8fbf9f' : '#c3ccd9') + '" stroke-width="1.6"'
+        + (slotsUse.length ? '' : ' stroke-dasharray="4 4"') + '/>'
+        + (slotsUse.length ? '<text x="' + mx + '" y="' + ((y1 + y2) / 2 - 5) + '" text-anchor="middle" font-size="9.5" fill="#4c7a5c">' + esc(slotsUse[0]) + '</text>' : ''));
+    });
+  });
+  svg.innerHTML = edgeShapes.join('');
+  canvas.querySelectorAll('.node').forEach(function (n) { n.remove(); });
+  canvas.insertAdjacentHTML('beforeend', nodeHtml);
+  if (state.connectFrom) {
+    var hint = document.getElementById('connectHintA');
+    if (!hint) {
+      canvas.insertAdjacentHTML('beforeend', '<div class="connect-hint" id="connectHintA">从 <b>' + esc(state.connectFrom) + '</b> 连线：点目标节点（Esc 取消）</div>');
+    } else hint.textContent = '从 ' + state.connectFrom + ' 连线：点目标节点（Esc 取消）';
+  } else {
+    var old = document.getElementById('connectHintA');
+    if (old) old.remove();
+  }
+  renderCatalog('A');
+  renderInspector();
+}
+
+function renderCatalog(v) {
+  var list = apiTargetsCached();
+  var html = list.map(function (r) {
+    return '<div class="trow" onclick="addFromCatalog(\'' + r.service + '.' + r.capability + '\')">'
+      + '<div class="tname">' + esc(r.service + '.' + r.capability) + '</div>'
+      + '<div class="tdesc">' + esc(r.desc) + '</div>'
+      + '<div class="tbadges">' + badge(r) + '</div></div>';
+  }).join('') || '<div class="hint" style="padding:8px">没有匹配项</div>';
+  document.getElementById('catList' + v).innerHTML = html;
+  var chips = ['all', 'file', 'script', 'url', 'plugin', 'flow', 'core'];
+  var chipLabels = { all:'全部', file:'文件', script:'脚本', url:'网络', plugin:'插件', flow:'流', core:'内核' };
+  document.getElementById('catChips' + v).innerHTML = chips.map(function (c) {
+    return '<button class="' + (state.chip === c ? 'on' : '') + '" onclick="setChip(\'' + c + '\')">' + chipLabels[c] + '</button>';
+  }).join('');
+  document.getElementById('catCount' + v).textContent = list.length;
+  document.getElementById('catNote' + v).innerHTML = '快照 ' + TARGETS.length + ' 行 · 无分页 · <span class="mono">category</span> 只有 6 个固定值 · '
+    + (TARGETS.filter(function (r) { return r.outputSchema; }).length) + '/' + TARGETS.length + ' 行有 <span class="mono">outputSchema</span>';
+}
+
+var targetsCache = null;
+function apiTargetsCached() {
+  if (!targetsCache) targetsCache = TARGETS;
+  return targetsCache.filter(function (r) {
+    if (state.chip !== 'all' && r.category !== state.chip) return false;
+    var q = state.query.toLowerCase();
+    if (!q) return true;
+    return (r.service + '.' + r.capability + ' ' + r.desc).toLowerCase().indexOf(q) >= 0;
+  });
+}
+
+function renderInspector() {
+  var s = state.selected ? stepById(state.selected) : null;
+  var host = document.getElementById('inspector');
+  var title = document.getElementById('inspTitle');
+  var sub = document.getElementById('inspSub');
+  if (!s) {
+    title.textContent = '检查器';
+    sub.textContent = '';
+    var list = (state.validated ? state.issues.concat(state.lint) : []);
+    host.innerHTML = '<p class="hint">点一个节点看它的目标事实、端口与 step 字段。左侧目录点一行即加节点。</p>'
+      + (list.length ? '<div class="fieldset"><h3>校验结果</h3>' + issueHtml(list, false) + '</div>' : '')
+      + '<div class="fieldset"><h3>连线规则（本原型的实现）</h3>'
+      + '<p class="hint">1. 连一条值边 = 目标槽写入 <span class="mono">{"$from":"/steps/源/output"}</span>，并把源及其全部祖先补进 <span class="mono">needs</span>。<br>'
+      + '2. 只加 <span class="mono">needs</span> 不写引用是「纯顺序」，边画虚线；写了引用画实线并标出落到哪个槽。<br>'
+      + '3. 事件端口不参与连线：它在 step 内被 <span class="mono">stream</span> 策略收成一个值。</p></div>';
+    return;
+  }
+  var row = rowFor(s.target);
+  title.textContent = s.id;
+  sub.textContent = s.target;
+  var ports = inputPorts(s);
+  var streamHtml = row && row.stream
+    ? '<div class="fieldset streambox"><h3>◌ 事件端口 · stream 策略</h3>'
+      + '<div class="frow"><label>mode</label><select onchange="setStream(\'' + s.id + '\',this.value)">'
+      + '<option value=""' + (!s.stream ? ' selected' : '') + '>省略（只记录）</option>'
+      + '<option value="collect"' + (s.stream && s.stream.mode !== 'fold' ? ' selected' : '') + '>collect</option>'
+      + '<option value="fold"' + (s.stream && s.stream.mode === 'fold' ? ' selected' : '') + '>fold</option>'
+      + '</select></div>'
+      + (s.loop ? '<div class="warnbox">这个 step 有 loop：<span class="mono">stream</span> 与 loop 不能同用，服务端会报 <span class="mono">stream is not supported on a looped step</span>。</div>' : '')
+      + (s.repeat ? '<div class="warnbox">这个 step 有 repeat：<span class="mono">repeat</span> 不能与 stream 同用。</div>' : '')
+      + '<p class="hint">事件端口连不到下游：data 事件在调用结束时被收成 step 的输出（collect 一个数组 / fold 一个累加值），下游只能拿这个值。</p></div>'
+    : '';
+  host.innerHTML =
+    '<dl class="kv"><dt>目标</dt><dd>' + esc(s.target) + '</dd>'
+    + '<dt>effect</dt><dd>' + (row ? row.effect + (row.idempotent ? ' · idempotent' : '') : '—') + '</dd>'
+    + '<dt>stream</dt><dd>' + (row ? (row.stream ? 'true（会投递 data 事件）' : 'false') : '—') + '</dd>'
+    + '<dt>input</dt><dd>' + (row && row.inputSchema ? Object.keys(row.inputSchema.properties || {}).length + ' 个字段' : '无 inputSchema → 整块 JSON') + '</dd>'
+    + '<dt>output</dt><dd>' + (row && row.outputSchema ? '有 schema' : '无 outputSchema → 只能整块引用') + '</dd></dl>'
+    + '<div class="fieldset"><h3>输入槽</h3>'
+    + ports.map(function (p) {
+      var got = slotOf(s, p.key, p.whole);
+      return '<div class="frow"><label>' + esc(p.whole ? 'input' : p.key) + (p.required ? '*' : '') + '</label>'
+        + (got.kind === 'ref'
+          ? '<span class="mono" style="font-size:11px;color:var(--ok);flex:1">' + esc(got.path) + '</span>'
+            + '<button class="ghost small" onclick="dropSlot(\'' + esc(s.id) + '\',\'' + esc(p.whole ? '' : p.key) + '\',' + (p.whole ? 1 : 0) + ')">断开</button>'
+          : '<input value="' + esc(typeof got.value === 'string' ? got.value : (got.value === undefined ? '' : JSON.stringify(got.value))) + '" '
+            + 'onchange="setLiteral(\'' + s.id + '\',\'' + esc(p.whole ? '' : p.key) + '\',' + (p.whole ? 1 : 0) + ',this.value)">')
+        + '</div>';
+    }).join('')
+    + extraKeys(s).map(function (k) {
+      return '<div class="frow"><label>' + esc(k) + '</label>'
+        + '<input value="' + esc(typeof s.input[k] === 'string' ? s.input[k] : JSON.stringify(s.input[k])) + '" '
+        + 'onchange="setLiteral(\'' + s.id + '\',\'' + esc(k) + '\',0,this.value)">'
+        + '<span class="pill" style="background:var(--warn-soft);color:var(--warn)">schema 外</span></div>';
+    }).join('')
+    + '</div>'
+    + '<div class="fieldset"><h3>step 字段</h3>'
+    + '<div class="frow"><label>timeout</label><input type="number" min="1" value="' + (s.timeout || '') + '" placeholder="继承" onchange="setField(\'' + s.id + '\',\'timeout\',this.value)"><span class="unit">秒</span></div>'
+    + '<div class="frow"><label>on_error</label><select onchange="setField(\'' + s.id + '\',\'on_error\',this.value)">'
+    + '<option value=""' + (!s.on_error ? ' selected' : '') + '>fail（默认）</option><option value="continue"' + (s.on_error === 'continue' ? ' selected' : '') + '>continue</option></select></div>'
+    + '<div class="frow"><label>gate</label><select onchange="setField(\'' + s.id + '\',\'gate\',this.value)"><option value="">否</option><option value="1"' + (s.gate ? ' selected' : '') + '>是（等人审）</option></select></div>'
+    + '<div class="frow"><label>cache</label><select onchange="setField(\'' + s.id + '\',\'cache\',this.value)"><option value="">否</option><option value="1"' + (s.cache ? ' selected' : '') + '>是</option></select></div>'
+    + (row && row.effect !== 'read' && s.cache ? '<div class="warnbox">cache 只允许 <span class="mono">effect: Read</span> 的目标。</div>' : '')
+    + '<div class="frow"><label>loop</label><select onchange="setLoop(\'' + s.id + '\',this.value)"><option value="">无</option><option value="1"' + (s.loop ? ' selected' : '') + '>有（over/max/filter/parallel/max_failures）</option></select></div>'
+    + '<div class="frow"><label>repeat</label><select onchange="setRepeat(\'' + s.id + '\',this.value)"><option value="">无</option><option value="1"' + (s.repeat ? ' selected' : '') + '>有（max/until）</option></select></div>'
+    + '</div>'
+    + streamHtml
+    + (stepIssues(s.id).length ? '<div class="fieldset"><h3>这个节点的问题</h3>' + issueHtml(stepIssues(s.id), false) + '</div>' : '')
+    + '<div class="fieldset"><h3>needs</h3><p class="hint" style="font-family:var(--mono)">'
+    + esc(JSON.stringify(s.needs || [])) + '</p>'
+    + '<button class="ghost small" onclick="drop(\'' + s.id + '\')">删除节点</button></div>';
+}
+
+function issueHtml(list, compact) {
+  return list.map(function (i) {
+    var at = i.step ? attribute(i.step ? { detail:'step "' + i.step + '"' } : i) : attribute(i);
+    var where = at.step ? '定位 ' + at.step + '（' + at.via + '）' : '定位：' + at.via;
+    return '<div class="issue' + (i.code.indexOf('lint.') === 0 ? ' warn' : '') + '">'
+      + '<code>' + esc(i.code) + '</code><span>' + esc(i.detail)
+      + (compact ? '' : '<br><span class="hint">' + esc(where) + '</span>') + '</span></div>';
+  }).join('');
+}
+
+/* =====================================================================
+   7. 渲染：B 步骤表
+   ===================================================================== */
+function renderB() {
+  var host = document.getElementById('stepsB');
+  var list = steps();
+  var html = list.map(function (s, idx) {
+    var row = rowFor(s.target);
+    var ports = inputPorts(s);
+    var issues = stepIssues(s.id);
+    var upstream = [];
+    list.forEach(function (o) { if (o.id !== s.id && !ancestors(o.id)[s.id]) upstream.push(o.id); });
+    var fields = ports.map(function (p) {
+      var got = slotOf(s, p.key, p.whole);
+      return '<div class="sc-field"><span class="fk">' + esc(p.whole ? 'input' : p.key) + (p.required ? '*' : '') + '</span>'
+        + (got.kind === 'ref'
+          ? '<span class="mono" style="flex:1;color:var(--ok);font-size:11px">' + esc(got.path) + '</span>'
+            + '<button class="ghost small" onclick="dropSlot(\'' + s.id + '\',\'' + esc(p.key) + '\',' + (p.whole ? 1 : 0) + ')">断开</button>'
+          : '<input value="' + esc(typeof got.value === 'string' ? got.value : (got.value === undefined ? '' : JSON.stringify(got.value))) + '" onchange="setLiteral(\'' + s.id + '\',\'' + esc(p.whole ? '' : p.key) + '\',' + (p.whole ? 1 : 0) + ',this.value)">'
+            + '<select onchange="pickRef(\'' + s.id + '\',\'' + esc(p.whole ? '' : p.key) + '\',' + (p.whole ? 1 : 0) + ',this.value,this)"><option value="">引用…</option>'
+            + upstream.map(function (u) { return '<option value="' + esc(u) + '">' + esc(u) + '.output</option>'; }).join('')
+            + '</select>')
+        + '</div>';
+    }).join('')
+    + extraKeys(s).map(function (k) {
+      return '<div class="sc-field"><span class="fk">' + esc(k) + '</span>'
+        + '<input value="' + esc(typeof s.input[k] === 'string' ? s.input[k] : JSON.stringify(s.input[k])) + '" '
+        + 'onchange="setLiteral(\'' + s.id + '\',\'' + esc(k) + '\',0,this.value)">'
+        + '<span class="pill" style="background:var(--warn-soft);color:var(--warn)">schema 外</span></div>';
+    }).join('');
+    return '<div class="stepcard' + (state.selected === s.id ? ' sel' : '') + (issues.length ? ' err' : '') + '" data-step="' + esc(s.id) + '">'
+      + '<div class="sc-head"><span class="sc-idx" onclick="selectStep(\'' + esc(s.id) + '\')">' + (idx + 1) + '</span>'
+      + '<input class="sc-id" value="' + esc(s.id) + '" onchange="renameStep(\'' + esc(s.id) + '\',this.value)">'
+      + '<select class="sc-target" onchange="retarget(\'' + esc(s.id) + '\',this.value)">'
+      + '<option value="' + esc(s.target) + '">' + esc(s.target) + '</option>'
+      + TARGETS.filter(function (r) { return r.service + '.' + r.capability !== s.target; }).map(function (r) {
+          return '<option value="' + esc(r.service + '.' + r.capability) + '">' + esc(r.service + '.' + r.capability) + '</option>';
+        }).join('')
+      + '</select><span class="push" style="display:flex;gap:3px">' + badge(row) + '</span></div>'
+      + '<div class="sc-body">' + fields + '</div>'
+      + (row && row.stream
+        ? '<div class="sc-stream">◌ 事件端口 → <select onchange="setStream(\'' + s.id + '\',this.value)" style="height:24px;font-size:11px">'
+          + '<option value=""' + (!s.stream ? ' selected' : '') + '>省略（只记录）</option>'
+          + '<option value="collect"' + (s.stream && s.stream.mode !== 'fold' ? ' selected' : '') + '>collect 成数组</option>'
+          + '<option value="fold"' + (s.stream && s.stream.mode === 'fold' ? ' selected' : '') + '>fold 成累加值</option></select>'
+          + '<span class="hint">（不跨节点连线；输出在 step 内收束）</span></div>'
+        : '')
+      + '<details class="sc-adv"><summary>needs / timeout / on_error / gate / cache / loop / repeat</summary><div class="advgrid">'
+      + '<div class="sc-field"><span class="fk">needs</span><span class="mono" style="font-size:10.5px">' + esc(JSON.stringify(s.needs || [])) + '</span></div>'
+      + '<div class="sc-field"><span class="fk">timeout</span><input type="number" value="' + (s.timeout || '') + '" onchange="setField(\'' + s.id + '\',\'timeout\',this.value)"></div>'
+      + '<div class="sc-field"><span class="fk">on_error</span><select onchange="setField(\'' + s.id + '\',\'on_error\',this.value)"><option value="">fail</option><option value="continue"' + (s.on_error === 'continue' ? ' selected' : '') + '>continue</option></select></div>'
+      + '<div class="sc-field"><span class="fk">gate</span><select onchange="setField(\'' + s.id + '\',\'gate\',this.value)"><option value="">否</option><option value="1"' + (s.gate ? ' selected' : '') + '>是</option></select></div>'
+      + '<div class="sc-field"><span class="fk">cache</span><select onchange="setField(\'' + s.id + '\',\'cache\',this.value)"><option value="">否</option><option value="1"' + (s.cache ? ' selected' : '') + '>是</option></select></div>'
+      + '<div class="sc-field"><span class="fk">loop</span><select onchange="setLoop(\'' + s.id + '\',this.value)"><option value="">无</option><option value="1"' + (s.loop ? ' selected' : '') + '>有</option></select></div>'
+      + '<div class="sc-field"><span class="fk">repeat</span><select onchange="setRepeat(\'' + s.id + '\',this.value)"><option value="">无</option><option value="1"' + (s.repeat ? ' selected' : '') + '>有</option></select></div>'
+      + '</div></details>'
+      + (issues.length ? '<div class="sc-issues">' + issueHtml(issues, true) + '</div>' : '')
+      + '</div>';
+  }).join('');
+  host.innerHTML = html + '<div class="addstep">从左侧目录点一行，追加为第 ' + (list.length + 1) + ' 步</div>';
+  renderCatalog('B');
+  document.getElementById('jsonB').value = JSON.stringify(state.doc, null, 2);
+  document.getElementById('jsonNoteB').textContent = list.length + ' 步 · 横向可滚';
+}
+
+/* =====================================================================
+   8. 渲染：C 源码 + 检查器
+   ===================================================================== */
+function renderC() {
+  var area = document.getElementById('jsonC');
+  var text = JSON.stringify(state.doc, null, 2);
+  if (area.value !== text && !area.dataset.dirty) area.value = text;
+  area.dataset.dirty = '';
+  syncGutter();
+  var parse = document.getElementById('parsebox');
+  parse.innerHTML = '<span class="pill ' + (state.parseError ? 'write' : 'read') + '">' + (state.parseError ? 'JSON 解析失败' : 'JSON 合法') + '</span>'
+    + '<span class="muted">' + (state.parseError ? esc(state.parseError) : '可以继续用检查器定位；目录行会插入到光标处') + '</span>';
+  renderPalette(state.paletteQuery);
+  var host = document.getElementById('issuesC');
+  var all = state.issues.concat(state.lint);
+  host.innerHTML = (all.length ? all.map(function (i) {
+    var at = attribute(i);
+    return '<div class="issue' + (i.code.indexOf('lint.') === 0 ? ' warn' : '') + '" style="margin-bottom:5px">'
+      + '<code>' + esc(i.code) + '</code><span>' + esc(i.detail) + '<br>'
+      + '<span class="hint">' + (at.step ? '定位 ' + at.step + ' ← ' + at.via : at.via) + '</span></span>'
+      + (at.step ? '<button class="ghost small fix" onclick="focusStep(\'' + esc(at.step) + '\')">定位</button>' : '')
+      + '</div>';
+  }).join('') : '<p class="hint">' + (state.validated ? '没有 issue。' : '点工具条的「校验」跑 flow.validate + 本地 lint。') + '</p>');
+  document.getElementById('inspNoteC').textContent = state.issues.length + ' 服务端 · ' + state.lint.length + ' 本地';
+  renderMinimap();
+}
+
+function syncGutter() {
+  var area = document.getElementById('jsonC');
+  var n = area.value.split('\n').length;
+  var out = '';
+  for (var i = 1; i <= n; i++) out += i + '\n';
+  document.getElementById('gutter').textContent = out;
+  document.getElementById('gutter').scrollTop = area.scrollTop;
+}
+
+function renderPalette(q) {
+  var list = TARGETS.filter(function (r) {
+    if (!q) return false;
+    return (r.service + '.' + r.capability + ' ' + r.desc).toLowerCase().indexOf(q.toLowerCase()) >= 0;
+  }).slice(0, 8);
+  document.getElementById('paletteList').innerHTML = list.map(function (r) {
+    return '<div class="trow" onclick="insertSnippet(\'' + r.service + '.' + r.capability + '\')">'
+      + '<div class="tname">' + esc(r.service + '.' + r.capability) + '</div>'
+      + '<div class="tbadges">' + badge(r) + '</div></div>';
+  }).join('');
+}
+
+function renderMinimap() {
+  var list = steps();
+  var lay = layout();
+  var alive = Object.keys(lay.box).length > 0;
+  document.getElementById('minimap').innerHTML = alive
+    ? list.map(function (s) {
+        var depth = lay.depth[s.id] || 0;
+        return '<div class="mm-row" style="margin-left:' + (depth * 12) + 'px">'
+          + '<span class="mm-node' + (stepIssues(s.id).length ? ' err' : '') + '">' + esc(s.id) + '</span>'
+          + '<span class="mono" style="color:#9fb0c6">' + esc(s.target) + '</span></div>';
+      }).join('')
+    : '<p class="hint">还没解析出 steps。</p>';
+}
+
+/* =====================================================================
+   9. 渲染：探针
+   ===================================================================== */
+function gaps() {
+  var noOut = TARGETS.filter(function (r) { return !r.outputSchema; }).length;
+  var noIn = TARGETS.filter(function (r) { return !r.inputSchema; }).length;
+  var streams = TARGETS.filter(function (r) { return r.stream; }).length;
+  var attrib = state.issues.filter(function (i) { return attribute(i).step; }).length;
+  return [
+    { t:'flow.targets 没有分页、没有搜索参数', d:'一次返回全部 ' + TARGETS.length + ' 行；面板的搜索/分组只能在浏览器里自己做。再多几百个能力就要先解决这个。' },
+    { t:'category 只有 6 个固定值', d:'file/script/url/plugin/flow/core + service 名。没有中文显示名、没有标签、没有图标，分组只能停在这一层。' },
+    { t:noOut + '/' + TARGETS.length + ' 行没有 outputSchema', d:'输出侧画不出字段，下游只能整块引用 /steps/x/output；字段级 JSON Pointer 只能手写且无人校验。' },
+    { t:'stream 只是一个 bool（' + streams + ' 行）', d:'不知道事件长什么样，端口只能画「有/无」。事件端口本身也不能连下游——它在 step 内被 collect/fold 收成一个值。' },
+    { t:'validate 的 issue 只有 {code, detail}（' + attrib + '/' + state.issues.length + ' 条能靠正则定位）', d:'没有 step/field/path 字段；detail 里有时带 step "id"，有时只有文档级一句话。' },
+    { t:'validate 不查 step 参数是否合 inputSchema', d:'字段级的错服务端一条都不会报；编辑器要自己写 lint（本原型 4 条规则），于是两套错误来源要分开显示。' },
+    { t:'targets/validate 没有 HTTP 路由', d:'管理 API 只有 GET/PUT /api/v1/flows/{id}/definition；插件 UI 的 /plugin-ui/{id}/rpc 只能调自己的能力。编辑器落哪是个真决策。' },
+    { t:'upsert 校验不过就 400，草稿存不进服务端', d:'没有 draft/etag/version 协商，两个编辑器同时存会互相覆盖。' }
+  ];
+}
+
+function renderDock() {
+  document.getElementById('probeCount').textContent = calls.length;
+  document.getElementById('callCount').textContent = calls.length;
+  document.getElementById('gapCount').textContent = gaps().length;
+  var body = document.getElementById('dockBody');
+  if (!body) return;
+  if (dockTab === 'calls') {
+    body.innerHTML = calls.length ? calls.map(function (c) {
+      return '<div class="call"><div class="m">' + esc(c.method) + '</div>'
+        + '<div class="io">→ ' + esc(JSON.stringify(c.request)) + '</div>'
+        + '<div class="io">← ' + esc(JSON.stringify(c.response)) + '</div>'
+        + (c.workaround ? '<div class="wk">缺口兜底：' + esc(c.workaround) + '</div>' : '') + '</div>';
+    }).join('') : '<p class="hint">还没有调用。加个节点、点校验、点保存都会记在这里。</p>';
+  } else {
+    body.innerHTML = gaps().map(function (g, i) {
+      return '<div class="gap"><span class="num">' + (i + 1) + '</span><div class="t"><b>' + esc(g.t) + '</b><span>' + esc(g.d) + '</span></div></div>';
+    }).join('');
+  }
+}
+function toggleDock() {
+  dockOpen = !dockOpen;
+  document.getElementById('dock').hidden = !dockOpen;
+  document.getElementById('dockBtn').hidden = dockOpen;
+  renderDock();
+}
+function setDockTab(t) {
+  dockTab = t;
+  document.getElementById('tabCalls').classList.toggle('active', t === 'calls');
+  document.getElementById('tabGaps').classList.toggle('active', t === 'gaps');
+  renderDock();
+}
+
+/* =====================================================================
+   10. 交互
+   ===================================================================== */
+function renderAll() {
+  if (document.body.dataset.variant === 'A') renderA();
+  if (document.body.dataset.variant === 'B') renderB();
+  if (document.body.dataset.variant === 'C') renderC();
+  renderDock();
+  document.getElementById('status').textContent = steps().length + ' 步 · ' + (state.issues.length + state.lint.length) + ' issue';
+}
+
+function setQuery(v) { state.query = v; renderAll(); }
+function setChip(c) { state.chip = c; renderAll(); }
+
+function addFromCatalog(target) {
+  var s = steps();
+  var n = 1, id;
+  do { id = 's' + n++; } while (stepById(id));
+  var row = rowFor(target);
+  var entry = { id:id, target:target, input:{} };
+  if (row && row.stream) entry.stream = { mode:'collect' };
+  s.push(entry);
+  state.selected = id;
+  apiTargets(row ? row.service : null);
+  renderAll();
+  toast('加了 ' + id + ' · ' + target + (row && row.stream ? '（目标声明 stream:true，默认给了 collect）' : ''));
+}
+function selectStep(id) { state.selected = id; renderAll(); }
+function nodeClick(e, id) {
+  if (state.connectFrom) {
+    e.stopPropagation();
+    var msg = connect(state.connectFrom, id, null);
+    state.connectFrom = null;
+    renderAll();
+    toast(msg);
+    return;
+  }
+  e.stopPropagation();
+  state.selected = id;
+  renderAll();
+}
+function startConnect(e, id) {
+  e.stopPropagation();
+  state.connectFrom = state.connectFrom === id ? null : id;
+  renderAll();
+}
+function canvasClick(e) {
+  if (e.target.id === 'canvas' || e.target.id === 'edges') {
+    state.connectFrom = null;
+    state.selected = null;
+    renderAll();
+  }
+}
+function openStream(e, id) {
+  e.stopPropagation();
+  state.selected = id;
+  renderAll();
+  toast('事件端口不连下游：它喂给同一个 step 的 stream 策略（collect/fold）');
+}
+function setStream(id, mode) {
+  var s = stepById(id);
+  if (!s) return;
+  if (!mode) delete s.stream;
+  else if (mode === 'collect') s.stream = s.stream && s.stream.mode !== 'fold' ? s.stream : { mode:'collect', max_events:4096, max_bytes:1048576 };
+  else s.stream = { mode:'fold', fold:{ acc:{ $from:'/acc' }, chunk:{ $from:'/chunk' } } };
+  renderAll();
+}
+function setLiteral(id, key, whole, value) {
+  var s = stepById(id);
+  if (!s) return;
+  s.input = s.input || {};
+  var parsed = value;
+  if (/^-?\d+(\.\d+)?$/.test(value)) parsed = Number(value);
+  else if (value === 'true') parsed = true;
+  else if (value === 'false') parsed = false;
+  if (whole) s.input = parsed; else s.input[key] = parsed;
+  renderAll();
+}
+function pickRef(id, key, whole, from, el) {
+  if (!from) return;
+  var msg = connect(from, id, whole ? { key:'input', whole:true } : { key:key });
+  renderAll();
+  toast(msg);
+}
+function dropSlot(id, key, whole) {
+  disconnect(id, key, whole);
+  renderAll();
+  toast('已断开 ' + id + '.' + (whole ? 'input' : key) + ' 的引用');
+}
+function drop(id) {
+  state.doc.flow.steps = steps().filter(function (s) { return s.id !== id; });
+  state.selected = null;
+  renderAll();
+}
+function setField(id, field, value) {
+  var s = stepById(id);
+  if (!s) return;
+  if (value === '') delete s[field];
+  else if (field === 'timeout') s[field] = Number(value) || 1;
+  else s[field] = Number(value) === 1 ? true : value;
+  renderAll();
+}
+function setLoop(id, on) {
+  var s = stepById(id);
+  if (!s) return;
+  if (!on) delete s.loop;
+  else s.loop = { over:{ $from:'/input/items' }, max:100 };
+  renderAll();
+}
+function setRepeat(id, on) {
+  var s = stepById(id);
+  if (!s) return;
+  if (!on) delete s.repeat;
+  else s.repeat = { max:3, until:{ $from:'/reply/done' } };
+  renderAll();
+}
+function renameStep(old, next) {
+  if (!next || next === old) return renderAll();
+  var s = stepById(old);
+  if (!s) return;
+  if (stepById(next)) { toast('id 已存在：' + next); return renderAll(); }
+  var walk = function (node) {
+    if (!node || typeof node !== 'object') return;
+    if (typeof node.$from === 'string') node.$from = node.$from.replace('/steps/' + old + '/', '/steps/' + next + '/');
+    for (var k in node) if (Object.prototype.hasOwnProperty.call(node, k)) walk(node[k]);
+  };
+  walk(state.doc);
+  steps().forEach(function (o) {
+    o.needs = (o.needs || []).map(function (n) { return n === old ? next : n; });
+  });
+  s.id = next;
+  state.selected = next;
+  renderAll();
+}
+function retarget(id, target) {
+  var s = stepById(id);
+  if (!s) return;
+  s.target = target;
+  var row = rowFor(target);
+  if (!row || !row.stream) delete s.stream;
+  renderAll();
+  toast('换了目标：' + target + '（input 槽按新 inputSchema 重画；旧槽的值不会自动迁移）');
+}
+function focusStep(id) {
+  var s = stepById(id);
+  if (!s) return;
+  toast('定位到 ' + id + '：' + s.target);
+}
+
+/* C 的源码编辑 */
+function onCode(text) {
+  var area = document.getElementById('jsonC');
+  area.dataset.dirty = '1';
+  syncGutter();
+  state.parseError = '';
+  try {
+    state.doc = JSON.parse(text);
+    if (!state.doc.flow) throw new Error('缺少 flow');
+    state.doc.flow.steps = state.doc.flow.steps || [];
+  } catch (err) {
+    state.parseError = err.message;
+  }
+  clearTimeout(onCode.timer);
+  onCode.timer = setTimeout(function () {
+    if (!state.parseError) {
+      state.issues = apiValidate(state.doc).issues;
+      state.lint = localLint(state.doc);
+      state.validated = true;
+    }
+    renderC();
+    renderDock();
+  }, 250);
+}
+function insertSnippet(target) {
+  var area = document.getElementById('jsonC');
+  var n = 1, id;
+  do { id = 's' + n++; } while (stepById(id));
+  var at = area.selectionStart || area.value.length;
+  var close = area.value.lastIndexOf(']', at);
+  if (close < 0) return toast('找不到 steps 数组的结尾');
+  var before = area.value.slice(0, close).replace(/[\s,]+$/, '');
+  var after = area.value.slice(close);
+  var sep = /\[$/.test(before) ? '\n      ' : ',\n      ';
+  area.value = before + sep + '{ "id": "' + id + '", "target": "' + target + '", "input": {} }' + '\n    ' + after;
+  area.dataset.dirty = '';
+  onCode(area.value);
+  toast('插入 ' + id + ' · ' + target + '（目录只给事实，不给展示名/图标）');
+}
+
+/* 演示文档 */
+function setDemo(kind) {
+  state.doc = clone(DOCS[kind]);
+  state.selected = steps().length ? steps()[0].id : null;
+  state.issues = []; state.lint = []; state.validated = false; state.connectFrom = null;
+  ['loaded','blank','errors'].forEach(function (k) {
+    var b = document.getElementById('demo-' + k);
+    if (b) b.classList.toggle('active', k === kind);
+  });
+  document.body.dataset.demo = kind;
+  var area = document.getElementById('jsonC');
+  if (area) { area.value = JSON.stringify(state.doc, null, 2); area.dataset.dirty = ''; }
+  calls = [];
+  renderAll();
+  if (kind === 'errors') { validateNow(); }
+}
+
+/* 变体 */
+var NAMES = { A:'A · 画布 + 检查器', B:'B · 线性步骤表', C:'C · JSON 优先 + 检查器' };
+var ORDER = ['A','B','C'];
+var current = 'A';
+
+function applyVariant() {
+  document.body.dataset.variant = current;
+  document.getElementById('vlabel').textContent = NAMES[current];
+  try { history.replaceState(null, '', '?variant=' + current + (current === 'C' ? '&demo=' + (document.body.dataset.demo || 'loaded') : '')); } catch (e) {}
+  renderAll();
+}
+function cycle(step) {
+  var i = ORDER.indexOf(current);
+  current = ORDER[(i + step + ORDER.length) % ORDER.length];
+  applyVariant();
+}
+
+function toast(msg) {
+  var el = document.getElementById('toast');
+  el.textContent = msg;
+  el.hidden = false;
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(function () { el.hidden = true; }, 3200);
+}
+
+/* 启动 */
+(function boot() {
+  var params = new URLSearchParams(location.search);
+  var v = params.get('variant');
+  if (ORDER.indexOf(v) >= 0) current = v;
+  var demo = params.get('demo');
+  if (!demo || !DOCS[demo]) demo = 'loaded';
+  state.doc = clone(DOCS[demo]);
+  state.selected = steps().length ? steps()[0].id : null;
+  ['loaded','blank','errors'].forEach(function (k) {
+    var b = document.getElementById('demo-' + k);
+    if (b) b.classList.toggle('active', k === demo);
+  });
+  document.body.dataset.demo = demo;
+  if (params.get('dock') === '1') { dockOpen = true; }
+  document.getElementById('jsonC').value = JSON.stringify(state.doc, null, 2);
+  applyVariant();
+  apiTargets(null);
+  if (dockOpen) { document.getElementById('dock').hidden = false; document.getElementById('dockBtn').hidden = true; }
+  renderAll();
+  if (demo === 'errors') validateNow();
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape') { state.connectFrom = null; renderAll(); return; }
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    var tag = (document.activeElement && document.activeElement.tagName) || '';
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || document.activeElement.isContentEditable) return;
+    cycle(e.key === 'ArrowLeft' ? -1 : 1);
+  });
+  var area = document.getElementById('jsonC');
+  if (area) area.addEventListener('scroll', syncGutter);
+})();
+</script>
+</body>
+</html>
