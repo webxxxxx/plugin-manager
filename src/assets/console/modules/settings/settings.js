@@ -139,41 +139,75 @@ function openSettings() {
 }
 
 /// 系统组件：宿主托管的 core 包。只列与升级，不给启停/卸载。
-function systemComponentsCard() {
-  const card = document.createElement('div');
-  card.className = 'settings-card system-core-card';
+///
+/// 它们不是插件（ADR-0050），所以在设置里单独一页：插件页看不到它们，这里
+/// 也不提供启停/卸载，只有版本和升级入口。
+function systemComponentsPage() {
+  const page = document.createElement('div');
+  page.className = 'settings-card system-core-card';
+  const head = document.createElement('div');
+  head.className = 'system-core-head';
   const title = document.createElement('h2');
   title.textContent = '系统组件';
-  card.appendChild(title);
+  head.appendChild(title);
+  const count = document.createElement('span');
+  count.className = 'system-core-count';
+  count.hidden = true;
+  head.appendChild(count);
+  page.appendChild(head);
   const hint = document.createElement('p');
   hint.className = 'muted system-core-hint';
-  hint.textContent = '随 svcd 预装、由宿主托管，只能升级；它们不出现在插件列表里。';
-  card.appendChild(hint);
+  hint.textContent = '随 svcd 发布、由宿主托管，只能升级；它们不出现在插件列表里。';
+  page.appendChild(hint);
   const list = document.createElement('div');
   list.className = 'system-core-list';
-  list.textContent = '读取中…';
-  card.appendChild(list);
+  const loading = document.createElement('p');
+  loading.className = 'system-core-empty muted';
+  loading.textContent = '读取中…';
+  list.appendChild(loading);
+  page.appendChild(list);
   api('/api/v1/services').then(function (body) {
     const cores = (body.services || []).filter(function (service) { return service.hostManaged === true; });
     list.textContent = '';
     if (!cores.length) {
-      list.textContent = '这个构建没有预装系统组件。';
+      const empty = document.createElement('div');
+      empty.className = 'system-core-empty';
+      const emptyTitle = document.createElement('p');
+      emptyTitle.className = 'system-core-empty-title';
+      emptyTitle.textContent = '这个构建没有预装系统组件';
+      empty.appendChild(emptyTitle);
+      const emptyHint = document.createElement('p');
+      emptyHint.className = 'muted';
+      emptyHint.textContent = '系统组件随 svcd 一起发布；有组件时它们会出现在这里，并且只能升级。';
+      empty.appendChild(emptyHint);
+      list.appendChild(empty);
       return;
     }
+    count.textContent = String(cores.length);
+    count.hidden = false;
     cores.forEach(function (service) {
       const row = document.createElement('div');
       row.className = 'system-core-row';
+      const glyph = document.createElement('span');
+      glyph.className = 'system-core-glyph';
+      glyph.setAttribute('aria-hidden', 'true');
+      glyph.textContent = (service.displayName || service.id || '?').slice(0, 1).toUpperCase();
+      row.appendChild(glyph);
+      const identity = document.createElement('div');
+      identity.className = 'system-core-identity';
       const name = document.createElement('span');
       name.className = 'system-core-name';
       name.textContent = service.displayName || service.id;
-      row.appendChild(name);
-      const version = document.createElement('span');
-      version.className = 'system-core-version';
-      version.textContent = 'v' + (service.version || '?');
-      row.appendChild(version);
+      identity.appendChild(name);
+      const ref = document.createElement('span');
+      ref.className = 'system-core-ref';
+      ref.textContent = service.id + ' · v' + (service.version || '?');
+      identity.appendChild(ref);
+      row.appendChild(identity);
       const state = document.createElement('span');
-      state.className = 'system-core-state ' + (service.state === 'running' ? 'on' : 'off');
-      state.textContent = service.state || '';
+      const running = service.state === 'running';
+      state.className = 'system-core-state ' + (running ? 'on' : 'off');
+      state.textContent = settingsSystemStateText(service.state);
       row.appendChild(state);
       const upgrade = document.createElement('button');
       upgrade.type = 'button';
@@ -187,7 +221,20 @@ function systemComponentsCard() {
   }).catch(function (error) {
     list.textContent = '读取系统组件失败：' + error.message;
   });
-  return card;
+  return page;
+}
+
+/// The short state label; the raw state names are the host's wire words.
+function settingsSystemStateText(state) {
+  const labels = {
+    running: '运行中',
+    starting: '启动中',
+    stopped: '已停止',
+    stopping: '停止中',
+    failed: '失败',
+    degraded: '降级',
+  };
+  return labels[state] || state || '未知';
 }
 
 function settingsValueText(value, kind) {
@@ -500,9 +547,12 @@ function showSettingsModal(data) {
       tabButtons[name].classList.toggle('active', name === group);
       pages[name].classList.toggle('active', name === group);
     });
-    // About is read-only, so its footer offers no save unless another tab has
-    // an edit the operator still needs to commit.
-    if (save) save.hidden = group === '关于' && Object.keys(changes).length === 0;
+    // About and 系统组件 are read-only, so their footer offers no save unless
+    // another tab still has an edit the operator needs to commit.
+    if (save) {
+      const readOnly = group === '关于' || group === '系统组件';
+      save.hidden = readOnly && Object.keys(changes).length === 0;
+    }
     // A tip pinned to a field on the tab we are leaving would float over this
     // one.
     hideSettingsTip();
@@ -703,10 +753,22 @@ function showSettingsModal(data) {
   about.appendChild(aboutFoot);
 
   aboutPage.appendChild(about);
-  // 宿主托管的 core 包（ADR-0050）：不在插件列表里，只在设置里出现，只能升级。
-  aboutPage.appendChild(systemComponentsCard());
   body.appendChild(aboutPage);
   pages[aboutGroup] = aboutPage;
+
+  // 宿主托管的 core 包（ADR-0050）：单独一页，不混在「关于」的末尾。
+  const systemsGroup = '系统组件';
+  const systemsTab = document.createElement('button');
+  systemsTab.type = 'button';
+  systemsTab.textContent = systemsGroup;
+  systemsTab.onclick = function () { showTab(systemsGroup); };
+  tabs.appendChild(systemsTab);
+  tabButtons[systemsGroup] = systemsTab;
+  const systemsPage = document.createElement('div');
+  systemsPage.className = 'settings-tab';
+  systemsPage.appendChild(systemComponentsPage());
+  body.appendChild(systemsPage);
+  pages[systemsGroup] = systemsPage;
 
   boundedFetch('/api/v1/version', { credentials: 'same-origin', headers: authHeaders() })
     .then(function (response) { return response.ok ? response.json() : null; })
