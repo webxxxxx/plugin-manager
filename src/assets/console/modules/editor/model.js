@@ -391,7 +391,7 @@
     });
   };
 
-  FlowDoc.prototype.connect = function (fromId, toId, slot) {
+  FlowDoc.prototype.connect = function (fromId, toId, slot, refPath) {
     return this._commit(function (def) {
       var steps = (def.flow || {}).steps || [];
       var from = null;
@@ -401,11 +401,10 @@
         if (step.id === toId) to = step;
       });
       if (!from || !to || fromId === toId || !to.target) return null;
-      var path = '/steps/' + fromId + '/output';
+      var path = refPath || ('/steps/' + fromId + '/output');
       if (slot && !slot.whole) {
         to.input = isObject(to.input) ? to.input : {};
-        to.input[slot.key] = { $from: path + '/' + slot.key };
-        path = path + '/' + slot.key;
+        to.input[slot.key] = { $from: path };
       } else {
         to.input = { $from: path };
       }
