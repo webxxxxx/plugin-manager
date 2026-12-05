@@ -897,8 +897,11 @@ mod tests {
     }
 
     /// 样例插件是插件作者照抄的模板：每个能力都要带 `outputSchema`，否则编辑器
-    /// 的插件节点只能给整块输出（#612）。直接读仓内样例，漏一个就红；透出到
-    /// `flow.targets` 的那一段由 `scan_builds_the_contract_from_manifest_capabilities`
+    /// 的插件节点只能给整块输出（#612）。样例源清单没有 `files[]`（打包器补），
+    /// 这里按打包后会有的最小 `files[]` 补齐，再走 `validate_manifest`——也就是
+    /// `plugin verify` 的同一套判定。schema 到 `flow.targets` 的投影由
+    /// `a_plugin_capability_output_schema_reaches_the_targets_row` 钉住，
+    /// manifest→contract 段由 `scan_builds_the_contract_from_manifest_capabilities`
     /// 覆盖。
     #[test]
     fn every_sample_capability_declares_an_output_schema() {
@@ -911,7 +914,7 @@ mod tests {
                 continue;
             }
             let bytes = std::fs::read(&path).expect("manifest bytes");
-            let manifest = parse_manifest(&bytes)
+            let mut manifest = parse_manifest(&bytes)
                 .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
             for capability in &manifest.capabilities {
                 let schema = capability.output_schema.as_ref().unwrap_or_else(|| {
@@ -922,12 +925,42 @@ mod tests {
                     )
                 });
                 assert!(
-                    schema.is_object(),
-                    "{} 的 {} 的 outputSchema 不是 JSON Schema 对象",
+                    schema.is_object() && schema.get("type").is_some(),
+                    "{} 的 {} 的 outputSchema 不是带 type 的 JSON Schema 对象",
                     path.display(),
                     capability.name
                 );
             }
+            let mut files = vec![FileEntry {
+                path: manifest.exec.path.clone(),
+                size: 1,
+                sha256: "00".into(),
+                mode: 0o755,
+            }];
+            if let Some(ui) = &manifest.ui {
+                if ui.kind == "web" {
+                    let entry = ui.entry.as_deref().unwrap_or("index.html");
+                    files.push(FileEntry {
+                        path: format!("payload/web/{entry}"),
+                        size: 1,
+                        sha256: "00".into(),
+                        mode: 0o644,
+                    });
+                }
+            }
+            if let Some(icons) = &manifest.icons {
+                for (_, icon) in icons.entries() {
+                    files.push(FileEntry {
+                        path: icon.to_string(),
+                        size: 1,
+                        sha256: "00".into(),
+                        mode: 0o644,
+                    });
+                }
+            }
+            manifest.files = files;
+            validate_manifest(&manifest)
+                .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
             packages += 1;
         }
         assert!(packages >= 6, "samples/spk-tests 只找到 {packages} 个包");

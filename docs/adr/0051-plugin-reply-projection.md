@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted（2026-12-05）。决议 [#612](https://github.com/webxxxxx/plugin-manager/issues/612)；投影收敛见 [#620](https://github.com/webxxxxx/plugin-manager/issues/620)，MCP 出站按本形状见 [#615](https://github.com/webxxxxx/plugin-manager/issues/615)。
+Accepted（2026-12-05）。决议 #612；投影收敛见 #620，MCP 出站按本形状见 #615。
 
 ## Context
 

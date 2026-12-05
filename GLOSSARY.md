@@ -405,8 +405,8 @@ _Avoid_: 长驻服务、后台服务、守护进程（daemon 专指 svcd）、�
 _Avoid_: 端口探活、健康检查（那是 status/probe 的事）
 
 **能力值（Capability value）**:
-一次调用在宿主内部携带的单个 JSON 值；插件清单的 `outputSchema` 描述它，而不是 wire 上的 MCP `result` 信封。见 [ADR-0051](docs/adr/0051-plugin-reply-projection.md)。
-_Avoid_: 回复信封、payload
+一次调用在宿主内部携带的单个 JSON 值；插件清单的 `outputSchema` 描述它，而不是 wire 上的 MCP `result` 信封。MCP `tools/list` 投影它时，那一面描述的是 `structuredContent`。见 [ADR-0051](docs/adr/0051-plugin-reply-projection.md)。
+_Avoid_: 把能力值叫成回复信封 / payload
 
 **流（Flow）**:
 一组步骤及其依赖关系，加上每步的输入输出映射；它是一份可被包装成服务的编排定义。
