@@ -199,13 +199,13 @@ fn create(address: &str, size: usize) -> Response {
 
 /// The same create request for the host-managed core domain. `domain` is the
 /// caller's fact; a package can never declare it (ADR-0050).
-fn create_core(address: &str, size: usize) -> Response {
+fn create_core(address: &str, size: usize, version: &str) -> Response {
     let body = json!({
         "source": "catalog",
         "store": "plugin-store",
         "id": "demo",
         "name": "demo",
-        "version": "1.0.0",
+        "version": version,
         "platform": target(),
         "size": size,
         "domain": "core",
@@ -217,6 +217,29 @@ fn create_core(address: &str, size: usize) -> Response {
         "application/json",
         &serde_json::to_vec(&body).expect("json"),
     )
+}
+
+/// Start a core install and hand back its job id. A finished job releases the
+/// single active slot just after it publishes `done`, so a retry on 409 is the
+/// wait for the previous job to finish, not a flaky test.
+fn start_core(address: &str, size: usize, version: &str) -> u64 {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let created = create_core(address, size, version);
+        if created.status == 202 {
+            return created.body["job"]["job"]
+                .as_u64()
+                .expect("job id in the created response");
+        }
+        assert_eq!(created.status, 409, "{:?}", created.body);
+        assert_eq!(created.body["error"]["code"], "install_busy");
+        assert!(
+            Instant::now() < deadline,
+            "install job stayed busy: {:?}",
+            created.body
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 fn wait_for(address: &str, job: u64, wanted: &[&str]) -> Value {
@@ -237,13 +260,30 @@ fn wait_for(address: &str, job: u64, wanted: &[&str]) -> Value {
     }
 }
 
+/// Wait for a job to reach one of `wanted`. Unlike [`wait_for`], a failed or
+/// cancelled job is a result, not a panic: the rollback test asserts on it.
+fn wait_for_phase(address: &str, job: u64, wanted: &[&str]) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let status = request(address, "GET", &format!("/api/v1/installs/{job}"), "", b"");
+        assert_eq!(status.status, 200, "{:?}", status.body);
+        let body = status.body;
+        let phase = body["phase"].as_str().unwrap_or("");
+        if wanted.contains(&phase) {
+            return body;
+        }
+        assert!(Instant::now() < deadline, "install job timed out: {body}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 /// `domain: "core"` routes the same store download into `data/cores`: the
 /// package is host-managed, the job reports the domain, and nothing lands in a
 /// plugin root (ADR-0050).
 #[test]
 fn a_core_install_job_lands_in_the_cores_domain() {
     let (sandbox, address, size) = scene();
-    let created = create_core(&address, size);
+    let created = create_core(&address, size, "1.0.0");
     assert_eq!(created.status, 202, "{:?}", created.body);
     assert_eq!(created.body["job"]["domain"], "core", "{}", created.body);
     let job = created.body["job"]["job"]
@@ -277,6 +317,70 @@ fn a_core_install_job_lands_in_the_cores_domain() {
         .find(|service| service["id"] == "demo")
         .expect("the core service is listed");
     assert_eq!(demo["hostManaged"], true, "{demo}");
+}
+
+/// The settings page's 升级 button drives this transaction: a core install job
+/// replaces the installed version, and a stale catalog that offers an older
+/// package is refused while the installed version keeps serving (ADR-0050:
+/// upgrade-only, rollback keeps the old tree).
+#[test]
+fn a_core_install_job_upgrades_and_refuses_a_downgrade() {
+    let (sandbox, address, size) = scene();
+    let key = SigningKey::from_bytes(&[0x5a; 32]);
+    // `scene` embeds this path in the fake store; rewriting the file changes
+    // what the next download hands the host.
+    let package = sandbox.root.join("demo-1.0.0.spk");
+
+    let job = start_core(&address, size, "1.0.0");
+    wait_for(&address, job, &["done"]);
+
+    let next = plugin_bundle(&key, "demo", "1.1.0", Some(b"good template\n"), false);
+    fs::write(&package, &next).expect("1.1.0 package");
+    let job = start_core(&address, next.len(), "1.1.0");
+    let last = wait_for(&address, job, &["done"]);
+    assert_eq!(last["version"], "1.1.0", "{last}");
+
+    let core = sandbox.data.join("cores").join("demo");
+    assert_eq!(
+        fs::read_to_string(core.join("current")).expect("current pointer"),
+        "1.1.0"
+    );
+    assert!(core.join("1.1.0").is_dir());
+    assert!(
+        !core.join("1.0.0").exists(),
+        "replace moves the pointer, it must not keep a second tree"
+    );
+    let services = request(&address, "GET", "/api/v1/services", "", b"");
+    assert_eq!(services.status, 200, "{:?}", services.body);
+    let demo = services.body["services"]
+        .as_array()
+        .expect("services")
+        .iter()
+        .find(|service| service["id"] == "demo")
+        .expect("the upgraded core is listed");
+    assert_eq!(demo["version"], "1.1.0", "{demo}");
+    assert_eq!(demo["hostManaged"], true, "{demo}");
+
+    // A catalog that is behind must not roll a core back. The job reports the
+    // refusal, and the installed version is still the one serving.
+    let older = plugin_bundle(&key, "demo", "0.9.0", Some(b"good template\n"), false);
+    fs::write(&package, &older).expect("0.9.0 package");
+    let job = start_core(&address, older.len(), "0.9.0");
+    let failed = wait_for_phase(&address, job, &["failed"]);
+    assert_eq!(failed["phase"], "failed", "{failed}");
+    let error = failed["error"].as_str().unwrap_or_default();
+    assert!(
+        error.contains("1.1.0"),
+        "the refusal names the installed version: {error}"
+    );
+    assert!(error.contains("older"), "the refusal names why: {error}");
+    assert_eq!(
+        fs::read_to_string(core.join("current")).expect("current pointer"),
+        "1.1.0",
+        "a refused downgrade must not touch the installed version"
+    );
+    assert!(core.join("1.1.0").is_dir());
+    assert!(!core.join("0.9.0").exists());
 }
 
 #[test]

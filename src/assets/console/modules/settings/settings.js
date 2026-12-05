@@ -142,6 +142,12 @@ function openSettings() {
 ///
 /// 它们不是插件（ADR-0050），所以在设置里单独一页：插件页看不到它们，这里
 /// 也不提供启停/卸载，只有版本和升级入口。
+///
+/// 最新版本来自插件商店的只读目录（`search(kind=core)`，ADR-0050「商店只有
+/// 检索」）：商店只给目录，升级本身仍走宿主自己的 install job
+/// （`POST /api/v1/installs`，`domain: "core"`）。目录拿不到——没装商店、旧
+/// 商店不认 `kind=core`、商店起不来——只是「暂无可升级来源」，已装的组件照常
+/// 列出。
 function systemComponentsPage() {
   const page = document.createElement('div');
   page.className = 'settings-card system-core-card';
@@ -166,8 +172,7 @@ function systemComponentsPage() {
   loading.textContent = '读取中…';
   list.appendChild(loading);
   page.appendChild(list);
-  api('/api/v1/services').then(function (body) {
-    const cores = (body.services || []).filter(function (service) { return service.hostManaged === true; });
+  function render(cores, latest) {
     list.textContent = '';
     if (!cores.length) {
       const empty = document.createElement('div');
@@ -209,19 +214,187 @@ function systemComponentsPage() {
       state.className = 'system-core-state ' + (running ? 'on' : 'off');
       state.textContent = settingsSystemStateText(service.state);
       row.appendChild(state);
+      // Only a strictly newer catalog version is an upgrade. Equal means the
+      // build is current; older means the catalog cannot roll a core back
+      // (ADR-0050), so neither is an action.
+      const available = latest ? latest[service.id] : null;
+      const newer = Boolean(available) &&
+        compareVersions(available.version, service.version) > 0;
       const upgrade = document.createElement('button');
       upgrade.type = 'button';
       upgrade.className = 'ghost small';
       upgrade.textContent = '升级';
-      upgrade.title = '系统组件随 svcd 升级；暂无可升级来源';
-      upgrade.disabled = true;
+      upgrade.disabled = !newer;
+      upgrade.title = !available
+        ? '暂无可升级来源'
+        : (newer ? '升级到 v' + available.version : '已是最新版本');
+      if (newer) {
+        upgrade.onclick = function () {
+          systemCoreUpgrade(service, available, identity, upgrade, load);
+        };
+      }
       row.appendChild(upgrade);
       list.appendChild(row);
     });
-  }).catch(function (error) {
-    list.textContent = '读取系统组件失败：' + error.message;
-  });
+  }
+
+  function load() {
+    // The installed list must not wait on the catalog: a stopped or old store
+    // would hold the page on "读取中…" for its whole budget. Paint first, then
+    // fill the upgrade buttons in when (and if) the catalog answers.
+    return api('/api/v1/services').then(function (body) {
+      const services = body.services || [];
+      // The sheet can open before the plugins module's boot load finishes; this
+      // page already has the services list, so name the store from the same
+      // fact instead of reporting "no upgrade source" for an installed one.
+      if (!STORE) {
+        STORE = services.filter(function (service) {
+          return service.id === 'plugin-store' && service.hasUI === true;
+        })[0] || null;
+      }
+      const cores = services.filter(function (service) {
+        return service.hostManaged === true;
+      });
+      render(cores, null);
+      return systemCoreCatalog().then(function (latest) {
+        if (latest) render(cores, latest);
+      });
+    }).catch(function (error) {
+      list.textContent = '读取系统组件失败：' + error.message;
+    });
+  }
+
+  load();
   return page;
+}
+
+/// The core packages the store's read-only catalog offers this host, newest per
+/// id. `null` means "no upgrade source" — no store, a store that predates
+/// `kind=core`, or a failed lookup — which is a normal state, not an error.
+function systemCoreCatalog() {
+  if (!STORE) return Promise.resolve(null);
+  return ensureStoreRunning().then(function (running) {
+    if (!running) return null;
+    const args = {
+      kind: 'core',
+      page: 1,
+      scope: 'device',
+      platform: HOST.platform || undefined,
+      device: HOST.device || undefined
+    };
+    function loadPage(page) {
+      return storeRpc('search', Object.assign({}, args, { page: page }));
+    }
+    return loadPage(1).then(function (first) {
+      let items = (first && first.items) || [];
+      // Page like the plugin catalog does: core packages stay few, but a page
+      // is not assumed to hold all of them.
+      const pages = Math.min(Number((first && first.pages) || 1), 10);
+      let chain = Promise.resolve();
+      for (let page = 2; page <= pages; page += 1) {
+        chain = chain.then(function () {
+          return loadPage(page);
+        }).then(function (next) {
+          items = items.concat((next && next.items) || []);
+        });
+      }
+      return chain.then(function () {
+        return systemCoreLatest(items);
+      });
+    });
+  }).catch(function () {
+    return null;
+  });
+}
+
+/// One variant per core id: the newest this host can install. A device build
+/// beats the portable one, exactly like the plugin catalog's picker.
+function systemCoreLatest(items) {
+  const latest = {};
+  items.forEach(function (row) {
+    const variant = pickVariant(row, HOST.device || '');
+    if (!variant || !variant.id) return;
+    const version = variant.version || row.version;
+    if (!version) return;
+    const current = latest[variant.id];
+    if (!current || compareVersions(version, current.version) > 0) {
+      latest[variant.id] = { row: row, variant: variant, version: version };
+    }
+  });
+  return latest;
+}
+
+/// Start the host install job for one core. The store only hands over bytes;
+/// the job owns the transaction, the signature gate and the rollback.
+function systemCoreUpgrade(service, available, identity, button, reload) {
+  const variant = available.variant;
+  const size = Number(variant.size_bytes || 0);
+  if (!size) {
+    toast('目录缺少包大小，无法升级', 'err');
+    return;
+  }
+  button.disabled = true;
+  button.textContent = '升级中…';
+  const note = systemCoreNote(identity, '正在下载并安装 v' + available.version + '…');
+  const body = {
+    source: 'catalog',
+    store: STORE.id,
+    id: variant.id,
+    name: available.row.name,
+    version: available.row.version,
+    platform: available.row.platform,
+    size: size,
+    strategy: 'replace',
+    domain: 'core'
+  };
+  if (variant.device) body.device = variant.device;
+  api('/api/v1/installs', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body)
+  }).then(function (created) {
+    if (!created || !created.job || !created.job.job) {
+      throw new Error('安装任务没有返回编号');
+    }
+    systemCoreWatch(created.job.job, function (job) {
+      toast('系统组件 ' + service.id + ' 已升级到 v' + (job.version || available.version), 'ok');
+      reload();
+    }, function (job) {
+      note.textContent = '升级失败：' + (job.error || job.message || '未知原因');
+      note.classList.add('err');
+      button.disabled = false;
+      button.textContent = '升级';
+    });
+  }).catch(function (error) {
+    note.textContent = '升级失败：' + error.message;
+    note.classList.add('err');
+    button.disabled = false;
+    button.textContent = '升级';
+  });
+}
+
+/// Follow the host job to its end. The host keeps the installed version when a
+/// job fails (its rollback), so the caller only has to give the button back.
+function systemCoreWatch(job, onDone, onFailed) {
+  api('/api/v1/installs/' + encodeURIComponent(job)).then(function (status) {
+    if (status.phase === 'done') return onDone(status);
+    if (status.phase === 'failed' || status.phase === 'cancelled') return onFailed(status);
+    setTimeout(function () {
+      systemCoreWatch(job, onDone, onFailed);
+    }, 500);
+  }).catch(function (error) {
+    onFailed({ error: error.message });
+  });
+}
+
+/// The inline line under one component's name: a failed upgrade has to stay on
+/// the row it belongs to.
+function systemCoreNote(identity, text) {
+  const note = document.createElement('span');
+  note.className = 'system-core-note';
+  note.textContent = text;
+  identity.appendChild(note);
+  return note;
 }
 
 /// The short state label; the raw state names are the host's wire words.

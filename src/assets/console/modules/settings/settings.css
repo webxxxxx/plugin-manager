@@ -111,6 +111,8 @@
 .system-core-identity { flex:1 1 auto; min-width:0; display:flex; flex-direction:column; gap:2px; }
 .system-core-name { font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .system-core-ref { font-family:var(--mono); color:var(--muted); font-size:11.5px; }
+.system-core-note { color:var(--muted); font-size:11.5px; }
+.system-core-note.err { color:var(--danger); }
 .system-core-state { flex:0 0 auto; font-size:12px; padding:2px 8px; border-radius:999px; }
 .system-core-state.on { color:var(--ok); background:rgba(22,163,74,.1); }
 .system-core-state.off { color:var(--muted); background:var(--line-soft); }
