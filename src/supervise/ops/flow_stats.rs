@@ -29,10 +29,12 @@ fn wall_ms(record: &RunRecord) -> Option<u64> {
     Some(end.saturating_sub(start))
 }
 
-/// `YYYY-MM-DDTHH:MM:SSZ` → epoch 毫秒。记录里的时间都是 UTC 固定格式。
+/// `YYYY-MM-DDTHH:MM:SS[.mmm]Z` → epoch 毫秒。记录里的时间由 `iso8601`
+/// 写成带毫秒的 24 字节形式；旧记录可能没有毫秒，两种都接受。
 fn parse_iso_ms(text: &str) -> Option<u64> {
     let bytes = text.as_bytes();
-    if bytes.len() != 20 || bytes[19] != b'Z' {
+    let has_millis = bytes.len() == 24 && bytes[19] == b'.' && bytes[23] == b'Z';
+    if !has_millis && !(bytes.len() == 20 && bytes[19] == b'Z') {
         return None;
     }
     let year: i64 = text.get(0..4)?.parse().ok()?;
@@ -41,9 +43,14 @@ fn parse_iso_ms(text: &str) -> Option<u64> {
     let hour: i64 = text.get(11..13)?.parse().ok()?;
     let minute: i64 = text.get(14..16)?.parse().ok()?;
     let second: i64 = text.get(17..19)?.parse().ok()?;
+    let millis: i64 = if has_millis {
+        text.get(20..23)?.parse().ok()?
+    } else {
+        0
+    };
     let days = days_from_civil(year, month, day);
     let seconds = days * 86_400 + hour * 3_600 + minute * 60 + second;
-    (seconds >= 0).then_some(seconds as u64 * 1_000)
+    (seconds >= 0).then_some(seconds as u64 * 1_000 + millis as u64)
 }
 
 /// 反向的 `civil_from_days`（Howard Hinnant）。
@@ -295,6 +302,21 @@ mod tests {
         assert_eq!(target["retries"], 1);
         assert_eq!(target["avg_ms"], 200);
         assert_eq!(target["max_ms"], 300);
+    }
+
+    #[test]
+    fn wall_clock_parses_the_millisecond_format_the_records_use() {
+        let records = vec![record(
+            "r-1",
+            "digest",
+            RunState::Succeeded,
+            "2026-01-01T00:00:00.250Z",
+            "2026-01-01T00:00:01.750Z",
+            vec![step("a", "svc.version", StepState::Succeeded, 1, 10)],
+        )];
+        let value = aggregate(&records, &Filter::default(), 0);
+        assert_eq!(value["flows"][0]["avg_ms"], 1_500);
+        assert_eq!(value["flows"][0]["p95_ms"], 1_500);
     }
 
     #[test]
