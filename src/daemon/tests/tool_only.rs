@@ -364,6 +364,7 @@ fn a_flow_step_calls_a_tool_only_capability() {
                 host: &mut daemon.host,
                 paths: &daemon.config.paths,
                 blocking: &daemon.blocking,
+                control: Vec::new(),
             };
             daemon.engine.tick(clock.now(), &clock, &mut calls);
         }

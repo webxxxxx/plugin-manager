@@ -269,7 +269,7 @@ where
 
 /// The one control-channel request envelope. The local channel always uses id 1
 /// and carries no credential: authorization is the endpoint's ACL.
-fn request_line(method: &str, params: serde_json::Value) -> String {
+pub(crate) fn request_line(method: &str, params: serde_json::Value) -> String {
     serde_json::json!({
         "jsonrpc": "2.0",
         "id": 1,

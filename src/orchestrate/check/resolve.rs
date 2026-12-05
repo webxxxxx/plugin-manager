@@ -1,6 +1,7 @@
 //! 装配期解析：依赖、目标、深度与环。
 
 use super::*;
+use crate::wire::control::management::{self, ToolEffect};
 /// Second phase: check targets, derive dependencies, reject cycles and call
 /// chains deeper than `MAX_FLOW_DEPTH`.
 ///
@@ -214,34 +215,59 @@ pub(crate) fn check_targets(id: &str, flow: &Flow, registry: &Registry) -> Resul
                 step.id
             )));
         }
-        let Some(service) = registry.get(&target.service) else {
-            return Err(Error::target(format!(
-                "step \"{}\" targets unknown service \"{}\"",
-                step.id, target.service
-            )));
+        let (effect, idempotent) = if target.service == "svcd" {
+            // Management tools are control-surface operations, not registry
+            // capabilities (#636). Their facts live in the one shared table;
+            // the runtime dispatches them through the daemon's control queue,
+            // never through a supervised service.
+            let Some(tool) = management::find(&target.capability) else {
+                return Err(Error::target(format!(
+                    "step \"{}\" targets unknown capability \"{}\" on service \"{}\"",
+                    step.id, target.capability, target.service
+                )));
+            };
+            if step.stream.is_some() {
+                return Err(Error::target(format!(
+                    "step \"{}\": stream is not supported on svcd.* management tools",
+                    step.id
+                )));
+            }
+            let effect = match tool.effect {
+                ToolEffect::Read => Effect::Read,
+                ToolEffect::Write => Effect::Write,
+            };
+            (effect, tool.idempotent)
+        } else {
+            let Some(service) = registry.get(&target.service) else {
+                return Err(Error::target(format!(
+                    "step \"{}\" targets unknown service \"{}\"",
+                    step.id, target.service
+                )));
+            };
+            let Some(capability) = service
+                .contract
+                .capability(&CapabilityName::new(target.capability.clone()))
+            else {
+                return Err(Error::target(format!(
+                    "step \"{}\" targets unknown capability \"{}\" on service \"{}\"",
+                    step.id, target.capability, target.service
+                )));
+            };
+            (capability.effect, capability.idempotent)
         };
-        let Some(capability) = service
-            .contract
-            .capability(&CapabilityName::new(target.capability.clone()))
-        else {
-            return Err(Error::target(format!(
-                "step \"{}\" targets unknown capability \"{}\" on service \"{}\"",
-                step.id, target.capability, target.service
-            )));
-        };
-        if step.cache && capability.effect != Effect::Read {
+        if step.cache && effect != Effect::Read {
             return Err(Error::target(format!(
                 "step \"{}\": cache is only allowed on read capabilities ({} is a write)",
                 step.id, target.capability
             )));
         }
-        if capability.effect == Effect::Write && write_step.is_none() {
+        if effect == Effect::Write && write_step.is_none() {
             write_step = Some((
                 step.id.as_str(),
                 format!("{}.{}", target.service, target.capability),
             ));
         }
-        if !capability.idempotent && non_idempotent_step.is_none() {
+        if !idempotent && non_idempotent_step.is_none() {
             non_idempotent_step = Some((
                 step.id.as_str(),
                 format!("{}.{}", target.service, target.capability),

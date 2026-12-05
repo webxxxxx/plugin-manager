@@ -50,15 +50,31 @@ impl ControlBinding {
 /// Wake pipe shared with `Reply::with_notify`: the supervisor writes one byte
 /// after queueing a reply so the server loop can write it immediately.
 #[derive(Clone)]
-pub(crate) struct Notify(Arc<WakeWriter>);
+pub(crate) struct Notify(NotifyInner);
+
+#[derive(Clone)]
+enum NotifyInner {
+    Writer(Arc<WakeWriter>),
+    /// A daemon-owned wake latch (for example a flow step's completion): the
+    /// reply path calls this after queueing the line, so the event loop does
+    /// not have to poll a private `Receiver`.
+    Fn(Arc<dyn Fn() + Send + Sync>),
+}
 
 impl Notify {
     pub(crate) fn new(stream: Arc<WakeWriter>) -> Self {
-        Notify(stream)
+        Notify(NotifyInner::Writer(stream))
+    }
+
+    pub(crate) fn from_fn(wake: Arc<dyn Fn() + Send + Sync>) -> Self {
+        Notify(NotifyInner::Fn(wake))
     }
 
     pub(crate) fn wake(&self) {
-        self.0.notify();
+        match &self.0 {
+            NotifyInner::Writer(stream) => stream.notify(),
+            NotifyInner::Fn(wake) => wake(),
+        }
     }
 }
 

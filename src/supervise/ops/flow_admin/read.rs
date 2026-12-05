@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::kernel::registry::Registry;
 use crate::platform::limits::Limits;
+use crate::wire::control::management;
 
 /// Validate one definition against the live registry without touching disk.
 pub(crate) fn validate(host: &Supervisor, value: &Value) -> Validation {
@@ -406,6 +407,10 @@ fn issue_json(issue: &Issue) -> Value {
 /// capability exists). A tool-only package is included too: the call path
 /// reaches its hook, so it may be a step target; its row's `state` is the
 /// no-state marker `"tool"` (#624).
+///
+/// The `svcd.*` management tools are appended from the control-surface table
+/// (#636). Their `state` is also `"tool"`: the daemon executes them through the
+/// control queue, not a supervised service.
 pub(crate) fn targets(host: &Supervisor, only: Option<&str>) -> Value {
     targets_of(&host.registry, only, Some(&host.config.paths.cores_dir))
 }
@@ -413,6 +418,38 @@ pub(crate) fn targets(host: &Supervisor, only: Option<&str>) -> Value {
 /// [`targets`] 的纯函数部分。
 pub(crate) fn targets_of(registry: &Registry, only: Option<&str>, cores: Option<&Path>) -> Value {
     let mut rows = Vec::new();
+    if only.is_none_or(|only| only == "svcd") {
+        for tool in management::all() {
+            let Some(capability) = tool.name.strip_prefix("svcd.") else {
+                continue;
+            };
+            let mut row = json!({
+                "service": "svcd",
+                "capability": capability,
+                "desc": tool.description,
+                "effect": tool.effect.as_str(),
+                "idempotent": tool.idempotent,
+                "stream": false,
+                "state": "tool",
+                "kind": "core",
+                "category": "builtin",
+                "tier": match tool.tier {
+                    crate::wire::control::channel::Endpoint::User => "user",
+                    crate::wire::control::channel::Endpoint::Admin => "admin",
+                },
+                "hostManaged": false,
+            });
+            match serde_json::from_str::<Value>(tool.input_schema) {
+                Ok(schema) => row["inputSchema"] = schema,
+                Err(error) => {
+                    // The table is const and tested; a malformed entry is a
+                    // build-time mistake, but the listing must stay usable.
+                    row["inputSchemaError"] = json!(error.to_string());
+                }
+            }
+            rows.push(row);
+        }
+    }
     for service in registry.values() {
         if only.is_some_and(|only| only != service.id.as_str()) {
             continue;
@@ -912,6 +949,13 @@ mod tests {
         assert!(!rows.is_empty());
         for row in rows {
             let service = row["service"].as_str().unwrap_or_default();
+            if service == "svcd" {
+                // Management tools are control methods, not contract
+                // capabilities: they have no authored outputSchema, so the
+                // editor shows one opaque port.
+                assert_eq!(row["state"], "tool");
+                continue;
+            }
             if matches!(service, "svc" | "file" | "script" | "url") {
                 assert!(
                     row.get("outputSchema").is_some(),
@@ -921,6 +965,44 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// #636: the flow target list carries every `svcd.*` management tool from
+    /// the one shared table, with the facts a step needs. No registry entry is
+    /// created for them.
+    #[test]
+    fn management_tools_are_listed_as_flow_targets() {
+        let rows = targets_of(&registry(), None, None);
+        let rows = rows["targets"].as_array().expect("targets array");
+        let listed: Vec<&Value> = rows.iter().filter(|row| row["service"] == "svcd").collect();
+        assert_eq!(listed.len(), management::all().count());
+
+        let services = listed
+            .iter()
+            .find(|row| row["capability"] == "services")
+            .expect("svcd.services");
+        assert_eq!(services["kind"], "core");
+        assert_eq!(services["effect"], "read");
+        assert_eq!(services["idempotent"], true);
+        assert_eq!(services["tier"], "user");
+        assert_eq!(services["inputSchema"]["type"], "object");
+
+        let install = listed
+            .iter()
+            .find(|row| row["capability"] == "install")
+            .expect("svcd.install");
+        assert_eq!(install["effect"], "write");
+        assert_eq!(install["idempotent"], false);
+        assert_eq!(install["tier"], "admin");
+    }
+
+    #[test]
+    fn a_service_filter_for_svcd_returns_only_management_tools() {
+        let rows = targets_of(&registry(), Some("svcd"), None);
+        let rows = rows["targets"].as_array().expect("targets array");
+        assert!(!rows.is_empty());
+        assert!(rows.iter().all(|row| row["service"] == "svcd"));
+        assert_eq!(rows.len(), management::all().count());
     }
 
     /// 插件能力也走同一条 `outputSchema` 投影：样例 manifest 声明了 schema，编辑器

@@ -2,6 +2,13 @@
 
 use super::*;
 
+use std::sync::Arc;
+use std::time::Duration;
+
+use crate::kernel::contract::Reply;
+use crate::kernel::failure::{Class, Failure, Problem, Retry};
+use crate::wire::control::channel;
+
 impl Daemon {
     pub(crate) fn dispatch(
         &mut self,
@@ -449,5 +456,133 @@ impl Daemon {
             Problem::Internal,
             "HTTP API is disabled in this build",
         ))
+    }
+}
+
+/// The most `svcd.*` step calls allowed to wait for a control reply at once.
+/// Flow concurrency already bounds this; the cap keeps a bug or a burst of runs
+/// from growing the waiter vector without bound.
+#[cfg(feature = "flow")]
+const MAX_CONTROL_WAITERS: usize = 256;
+
+#[cfg(feature = "flow")]
+impl Daemon {
+    /// Hand this engine tick's `svcd.*` calls to the one control-surface path.
+    ///
+    /// The calls are injected as ordinary `PendingCall`s, so the tier check,
+    /// command parser and async install/start machinery are exactly the ones a
+    /// CLI or MCP caller uses. The reply goes to a local `Receiver<String>` that
+    /// `pump_control` polls from the event loop.
+    pub(in crate::daemon) fn dispatch_control(
+        &mut self,
+        clock: &Clock,
+        calls: Vec<crate::daemon::flow::ControlCall>,
+    ) {
+        for call in calls {
+            if self.control_waiters.len() >= MAX_CONTROL_WAITERS {
+                (call.done)(Err(Failure::new(
+                    Class::Busy,
+                    Retry::After(Duration::from_millis(100)),
+                    "too many management calls are waiting for a control reply",
+                )));
+                continue;
+            }
+            let (tx, rx) = std::sync::mpsc::channel();
+            let endpoint = channel::Endpoint::for_method(call.method);
+            // A blocking control command answers from a worker. Wake the event
+            // loop with the supervisor's latch so `pump_control` runs without a
+            // polling tick; the control connection server uses the same
+            // mechanism for its own wake pipe.
+            let wake = Arc::new({
+                let wake = self.host.wake.clone();
+                move || wake.notify()
+            });
+            self.control_waiters
+                .push(crate::daemon::flow::ControlWaiter {
+                    rx,
+                    done: Some(call.done),
+                    cancel: call.cancel,
+                });
+            self.handle(
+                clock,
+                channel::PendingCall {
+                    line: channel::request_line(call.method, call.params),
+                    reply: channel::Reply::with_notify(tx, channel::Notify::from_fn(wake)),
+                    endpoint,
+                },
+            );
+        }
+        self.pump_control();
+    }
+
+    /// Complete every management call whose reply (or cancellation) is ready.
+    pub(in crate::daemon) fn pump_control(&mut self) {
+        let mut ready: Vec<(usize, Result<Reply, Failure>)> = Vec::new();
+        for (index, waiter) in self.control_waiters.iter().enumerate() {
+            if waiter.cancel.is_cancelled() {
+                ready.push((
+                    index,
+                    Err(Failure::new(
+                        Class::Cancelled,
+                        Retry::Never,
+                        "the flow step was cancelled before the management call answered",
+                    )),
+                ));
+                continue;
+            }
+            match waiter.rx.try_recv() {
+                Ok(line) => ready.push((index, control_outcome(&line))),
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => ready.push((
+                    index,
+                    Err(Failure::new(
+                        Class::ImplementationError,
+                        Retry::Never,
+                        "the control reply channel closed before the management call answered",
+                    )),
+                )),
+            }
+        }
+        for (index, outcome) in ready.into_iter().rev() {
+            let mut waiter = self.control_waiters.remove(index);
+            if let Some(done) = waiter.done.take() {
+                done(outcome);
+            }
+        }
+    }
+}
+
+/// Project one control JSON-RPC reply into a step outcome.
+#[cfg(feature = "flow")]
+fn control_outcome(line: &str) -> Result<Reply, Failure> {
+    let response = match serde_json::from_str::<rpc::Response>(line) {
+        Ok(response) => response,
+        Err(error) => {
+            return Err(Failure::new(
+                Class::ImplementationError,
+                Retry::Never,
+                format!("cannot decode the management reply: {error}"),
+            ))
+        }
+    };
+    if let Some(error) = response.error {
+        let problem = Problem::from_error_data(error.data.as_ref());
+        let class = match problem {
+            Some(Problem::Timeout) => Class::Timeout,
+            Some(Problem::TooLarge) => Class::FrameTooLarge,
+            Some(Problem::MissingDependency) => Class::MissingDependency,
+            Some(Problem::UnknownService) => Class::NotRunning,
+            Some(Problem::Conflict) => Class::Busy,
+            _ => Class::ImplementationError,
+        };
+        return Err(Failure::new(class, class.default_retry(), error.message));
+    }
+    match response.result {
+        Some(value) => Ok(Reply::Value(value)),
+        None => Err(Failure::new(
+            Class::ImplementationError,
+            Retry::Never,
+            "the management reply carried neither a result nor an error",
+        )),
     }
 }

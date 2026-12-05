@@ -77,7 +77,7 @@ _Avoid_: 服务管理器进程、supervisor daemon
 _Avoid_: svcd CLI、管理客户端
 
 **管理工具（Management tool）**:
-MCP 面暴露的 `svcd.*` 工具（`svcd.services`、`svcd.describe`、`svcd.start`、`svcd.logs`，以及插件的 `svcd.where` / `svcd.config` / `svcd.export` / `svcd.verify` / `svcd.bundle` 等），每条对应一个控制通道方法，参数与返回体原样透传；调用权限沿用控制端点的 User / Admin 分档。见 [ADR-0038](docs/adr/0038-management-tools-are-the-control-surface.md) 与 [ADR-0039](docs/adr/0039-plugin-verbs-on-the-control-surface.md)。
+MCP 面暴露的 `svcd.*` 工具（`svcd.services`、`svcd.describe`、`svcd.start`、`svcd.logs`，以及插件的 `svcd.where` / `svcd.config` / `svcd.export` / `svcd.verify` / `svcd.bundle` 等），每条对应一个控制通道方法，参数与返回体原样透传；调用权限沿用控制端点的 User / Admin 分档。flow step 也可以以 `svcd.<tool>` 为 target，由 daemon 在引擎 tick 后转交控制通道（[ADR-0054](docs/adr/0054-management-tools-are-flow-targets.md)）。见 [ADR-0038](docs/adr/0038-management-tools-are-the-control-surface.md) 与 [ADR-0039](docs/adr/0039-plugin-verbs-on-the-control-surface.md)。
 _Avoid_: 管理能力（那是服务契约的词）、svc 工具
 
 **桌面客户端（Desktop client）**:

@@ -81,8 +81,12 @@ impl Daemon {
                     host: &mut self.host,
                     paths: &self.config.paths,
                     blocking: &self.blocking,
+                    control: Vec::new(),
                 };
                 self.engine.tick(now, clock, &mut calls);
+                let control = calls.take_control();
+                drop(calls);
+                self.dispatch_control(clock, control);
                 log::note_slow("engine tick", started);
             }
             #[cfg(feature = "http")]
@@ -141,13 +145,16 @@ impl Daemon {
     /// channel closed. Blocking requests (start / stop / reload) wait on the
     /// clock, so the drain takes the clock rather than a stale snapshot.
     pub(super) fn drain(&mut self, clock: &Clock) -> bool {
-        loop {
+        let closed = loop {
             match self.rx.try_recv() {
                 Ok(incoming) => self.handle(clock, incoming),
-                Err(TryRecvError::Empty) => return false,
-                Err(TryRecvError::Disconnected) => return true,
+                Err(TryRecvError::Empty) => break false,
+                Err(TryRecvError::Disconnected) => break true,
             }
-        }
+        };
+        #[cfg(feature = "flow")]
+        self.pump_control();
+        closed
     }
 
     pub(super) fn handle(&mut self, clock: &Clock, incoming: channel::PendingCall) {

@@ -823,6 +823,7 @@
     "src/wire/control/channel/platform.rs": "channel",
     "src/wire/control/channel/platform/unix.rs": "channel",
     "src/wire/control/channel/platform/windows.rs": "channel",
+    "src/wire/control/management.rs": "wire",
     "src/wire/control/mod.rs": "wire",
     "src/wire/message/ipc.rs": "ipc",
     "src/wire/message/mod.rs": "wire",
