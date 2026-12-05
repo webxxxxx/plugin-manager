@@ -1220,6 +1220,93 @@ const CHECKS = [
     },
   },
   {
+    id: "system-core-list-is-host-managed",
+    run(page) {
+      const body = functionBody(page, "systemComponentsPage");
+      if (!body.includes("service.hostManaged === true")) {
+        throw new Error("the system components page must list only host-managed services");
+      }
+      for (const banned of ["/stop", "/start", "/uninstall", "卸载"]) {
+        if (body.includes(banned)) {
+          throw new Error("a system component may be upgraded, never stopped or uninstalled: " + banned);
+        }
+      }
+      return "the system components page lists host-managed services only, with no stop/uninstall";
+    },
+    mutate(page) {
+      return page.replace(
+        "service.hostManaged === true",
+        "service.hostManaged === false",
+      );
+    },
+  },
+  {
+    id: "system-core-upgrade-is-a-core-install-job",
+    run(page) {
+      const body = functionBody(page, "systemCoreUpgrade");
+      for (const needle of [
+        "api('/api/v1/installs'",
+        "source: 'catalog'",
+        "strategy: 'replace'",
+        "domain: 'core'",
+        "id: available.id",
+        "name: available.name",
+        "version: available.version",
+        "platform: available.platform",
+        "size: size",
+      ]) {
+        if (!body.includes(needle)) {
+          throw new Error("a system component upgrade must be the host's core install job: " + needle);
+        }
+      }
+      return "system components upgrade through the host install job with domain=core";
+    },
+    mutate(page) {
+      return page.replace("    domain: 'core'\n", "    domain: 'plugin'\n");
+    },
+  },
+  {
+    id: "system-core-upgrade-follows-the-host-job",
+    run(page) {
+      const watch = functionBody(page, "systemCoreWatch");
+      for (const needle of [
+        "'/api/v1/installs/' + encodeURIComponent(job)",
+        "status.phase === 'done'",
+        "status.phase === 'failed'",
+      ]) {
+        if (!watch.includes(needle)) {
+          throw new Error("the upgrade must follow the host job to its end: " + needle);
+        }
+      }
+      return "the upgrade follows the host install job to done/failed";
+    },
+    mutate(page) {
+      return page.replace(
+        "api('/api/v1/installs/' + encodeURIComponent(job))",
+        "api('/api/v1/installs')",
+      );
+    },
+  },
+  {
+    id: "system-core-upgrade-waits-for-a-newer-version",
+    run(page) {
+      const body = functionBody(page, "systemComponentsPage");
+      if (!body.includes("compareVersions(available.version, service.version) > 0")) {
+        throw new Error("the upgrade button must require a strictly newer catalog version");
+      }
+      if (!body.includes("upgrade.disabled = !newer;")) {
+        throw new Error("the upgrade button must start disabled until a newer version is known");
+      }
+      return "an upgrade is offered only for a strictly newer catalog version";
+    },
+    mutate(page) {
+      return page.replace(
+        "compareVersions(available.version, service.version) > 0",
+        "compareVersions(available.version, service.version) >= 0",
+      );
+    },
+  },
+  {
     id: "store-token-recovers",
     async run(page) {
       const make = makeStoreRpc(page);
