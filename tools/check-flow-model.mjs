@@ -6,17 +6,21 @@
 // 只覆盖投影与操作栈：buildView 的全引用画边、端口推导、值节点/孤立节点，
 // 以及 FlowDoc 的 move/undo/redo。画布交互仍由 check-console 守着。
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
+import { spawnSync } from "node:child_process";
+import { tmpdir } from "node:os";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const FILE = resolve(ROOT, "src/assets/console/modules/editor/model.js");
+const MODEL_PATH = process.env.FLOW_MODEL_PATH || FILE;
 const context = vm.createContext({ console });
-vm.runInContext(readFileSync(FILE, "utf8"), context, { filename: FILE });
+vm.runInContext(readFileSync(MODEL_PATH, "utf8"), context, { filename: MODEL_PATH });
 const { FlowDoc, buildView } = context.FlowModel;
 
+function run() {
 const targets = [
   {
     service: "svc",
@@ -125,10 +129,51 @@ function flow(steps, extra = {}) {
   const b = doc.step("b");
   assert.equal(b.needs.join(","), "a");
   assert.equal(b.input.v.$from, "/steps/a/output/v");
+  doc.setInput("b", { v: { $from: "/steps/a/output/version" } });
+  assert.equal(doc.step("b").input.v.$from, "/steps/a/output/version");
   doc.removeStep("a");
   assert.equal(doc.step("a"), null);
   assert.equal(doc.step("b").needs.length, 0);
   assert.equal(doc.step("b").input.v, undefined);
 }
 
-console.log("flow-model: ok");
+// 可选 end 不能写成 null；服务端把 null 当非法点。
+{
+  const doc = new FlowDoc(flow([{ id: "a", target: "svc.version" }]));
+  doc.move("a", 1, 2);
+  assert.equal(JSON.stringify(doc.definition).includes('"end":null'), false);
+}
+
+// 有 schema 但没有 properties 的 target 输出必须标 opaque。
+{
+  const definition = flow([{ id: "a", target: "svc.version" }]);
+  const view = buildView(definition, [{
+    service: "svc",
+    capability: "version",
+    kind: "core",
+    inputSchema: { type: "object" },
+    outputSchema: { type: "object" }
+  }]);
+  assert.equal(view.nodes[0].output[0].opaque, true);
+}
+
+}
+
+run();
+if (process.argv.includes("--self-test")) {
+  // 注入测试：把 ref 收集弄坏，子进程必须红；证明这条门不是永远绿。
+  const source = readFileSync(MODEL_PATH, "utf8");
+  const broken = source.replace("if (typeof node.$from === 'string')", "if (false)");
+  if (broken === source) throw new Error("self-test mutation did not apply");
+  const dir = mkdtempSync(join(tmpdir(), "flow-model-"));
+  const brokenPath = join(dir, "model.js");
+  writeFileSync(brokenPath, broken);
+  const child = spawnSync(process.execPath, [fileURLToPath(import.meta.url), "--no-selftest"], {
+    env: Object.assign({}, process.env, { FLOW_MODEL_PATH: brokenPath }),
+    encoding: "utf8",
+  });
+  rmSync(dir, { recursive: true, force: true });
+  if (child.status === 0) throw new Error("self-test: a broken model still passed");
+  console.log("flow-model: selftest ok");
+}
+if (!process.argv.includes("--self-test")) console.log("flow-model: ok");

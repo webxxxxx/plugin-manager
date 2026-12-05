@@ -416,6 +416,14 @@ _Avoid_: 把能力值叫成回复信封 / payload
 一组步骤及其依赖关系，加上每步的输入输出映射；它是一份可被包装成服务的编排定义。
 _Avoid_: 工作流、pipeline；也不要拿「编排」当名词用——编排是动作，流是定义
 
+**编辑器布局（Layout）**:
+flow 定义顶层的可选 `layout`，保存节点位置与端点；只用于编辑器展示，不是 `flow` 段的一部分。engine 与 checkpoint 的 binding 都不读它，所以移动节点不会让已有 run 的 checkpoint 失效。
+_Avoid_: 把 layout 放进 `flow` 段、把布局当语义
+
+**定义版本（Revision）**:
+`GET /api/v1/flows/{id}/definition` 返回的整份文档内容哈希（`sha256:...`），用于 `If-Match`。替换已有流时必须带当前 revision；新建可以省略。见 #626。
+_Avoid_: ETag、版本号（`version` 是定义里的作者版本，不是这个）
+
 **步骤（Step）**:
 流图里的一个节点：目标 `<service>.<capability>`、输入映射、可选输出映射、`needs` 与 `join`（以及 `when` / `loop`）。步骤 id 进 JSON Pointer，charset 与 service id 相同。步骤的 `/reply` 是能力值：内置与复合入口直接给值，插件的 MCP 工具结果由 daemon 投影（`structuredContent` 优先、单 text 按 JSON、`isError` 即失败）。步骤的 data 事件策略（`stream`）见 [docs/flow-streams.md](docs/flow-streams.md)。
 

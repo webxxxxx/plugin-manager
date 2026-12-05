@@ -44,9 +44,7 @@ const FE_ISSUE_KIND = {
   'lint.unknown': '未知参数',
   'lint.type': '参数类型',
   'lint.enum': '参数取值',
-  'lint.ref': '引用',
-  'lint.connection.in': '缺少上游',
-  'lint.connection.out': '缺少下游'
+  'lint.ref': '引用'
 };
 
 function feIssueLabel(issue) {

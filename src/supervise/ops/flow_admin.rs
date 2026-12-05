@@ -490,7 +490,7 @@ fn definition_bytes(value: &Value) -> Result<Vec<u8>, serde_json::Error> {
 /// `layout` is included: a concurrent move must be detected too.
 pub(crate) fn definition_revision(value: &Value) -> String {
     use sha2::{Digest, Sha256};
-    let bytes = serde_json::to_vec(value).unwrap_or_default();
+    let bytes = serde_json::to_vec(value).expect("a serde_json::Value is always serializable");
     let digest = Sha256::digest(&bytes);
     let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
     format!("sha256:{hex}")

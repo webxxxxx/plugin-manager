@@ -133,7 +133,9 @@ fn validate_layout(layout: &Value) -> Result<(), String> {
         }
         layout_point(point, "layout.positions")?;
     }
-    if let Some(end) = object.get("end") {
+    // `end` 是可选的；旧客户端/FlowDoc 曾经写 null，按缺失处理，避免
+    // 一个展示字段把整份定义挡在门外。
+    if let Some(end) = object.get("end").filter(|value| !value.is_null()) {
         layout_point(end, "layout.end")?;
     }
     Ok(())
@@ -577,6 +579,12 @@ mod tests {
             "a well-formed top-level layout is accepted"
         );
 
+        candidate["layout"] = json!({"schema": 1, "positions": {}, "end": null});
+        assert!(
+            validate_against(&registry(), &test_default(), &candidate).ok(),
+            "an optional end may be null or absent"
+        );
+
         candidate["layout"] = json!({"schema": 2, "positions": {}});
         let result = validate_against(&registry(), &test_default(), &candidate);
         assert!(!result.ok());
@@ -585,6 +593,20 @@ mod tests {
             "{:?}",
             result.issues
         );
+
+        for bad in [
+            json!({"schema": 1, "positions": {"probe": {"x": 1}}}),
+            json!({"schema": 1, "positions": {"BAD ID": {"x": 1, "y": 2}}}),
+            json!({"schema": 1, "positions": {}, "end": {"x": 1, "y": "2"}}),
+        ] {
+            candidate["layout"] = bad;
+            let result = validate_against(&registry(), &test_default(), &candidate);
+            assert!(
+                !result.ok(),
+                "layout should be rejected: {}",
+                result.issues[0].detail
+            );
+        }
     }
 
     #[test]

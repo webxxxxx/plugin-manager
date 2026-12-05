@@ -125,9 +125,6 @@ function feNodeEl(docKey, step) {
   if (step.cache) meta.appendChild(feTag('cache', 'pure'));
   if (step.gate) meta.appendChild(feTag('gate', 'warn'));
   if (!row) meta.appendChild(feTag('目标未知', 'warn'));
-  if (issues.some(function (issue) { return issue.code.indexOf('lint.connection.') === 0; })) {
-    meta.appendChild(feTag('未连接', 'warn'));
-  }
   node.appendChild(meta);
 
   node.appendChild(fePort('in'));
@@ -169,9 +166,6 @@ function feGroupEl(docKey, step, childKey) {
   title.appendChild(feEl('span', 'fe-node-target', step.target));
   head.appendChild(title);
   head.appendChild(feTag('子流', 'flow'));
-  if (issues.some(function (issue) { return issue.code.indexOf('lint.connection.') === 0; })) {
-    head.appendChild(feTag('未连接', 'warn'));
-  }
   const tools = feEl('div', 'fe-group-tools');
   tools.appendChild(feTool('⧉', '复制节点（id 加 copyN）', function () {
     flowEditorCopyStep(docKey, step.id);
@@ -324,7 +318,7 @@ function flowEditorRenderDoc(docKey, ctx, depth) {
   });
   const endX = steps.length ? maxRight + 130 : 16 + 200 + 170;
   const entry = FLOW_EDITOR && FLOW_EDITOR.docs[docKey];
-  const hasEnd = entry && entry.doc && entry.doc.layout && entry.doc.layout.end;
+  const hasEnd = entry && entry.doc && FlowModel.layoutOf(entry.doc).end;
   if (!hasEnd) feSetEndPos(docKey, endX);
   const end = feEndNode(docKey);
   end.style.left = feEndPos(docKey).x + 'px';
@@ -655,8 +649,7 @@ function feDragOrSelect(event, docKey, stepId, el) {
     moved = true;
     const nextX = Math.max(4, origin.x + dx);
     const nextY = Math.max(4, origin.y + dy);
-    feSetPos(docKey, stepId, nextX, nextY);
-    if (typeof flowEditorMarkDirty === 'function') flowEditorMarkDirty(docKey);
+    feMove(docKey, stepId, nextX, nextY);
     el.style.left = nextX + 'px';
     el.style.top = nextY + 'px';
     document.body.classList.add('fe-node-moving');

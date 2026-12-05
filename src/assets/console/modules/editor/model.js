@@ -63,7 +63,7 @@
   function portsFromSchema(schema, wholeKey) {
     var props = schema && schema.properties;
     if (!props || !Object.keys(props).length) {
-      return [{ key: wholeKey, whole: true, opaque: !schema }];
+      return [{ key: wholeKey, whole: true, opaque: true }];
     }
     var required = (schema && schema.required) || [];
     return Object.keys(props).map(function (key) {
@@ -103,7 +103,9 @@
     return {
       schema: 1,
       positions: positions,
-      end: isObject(layout.end) ? layout.end : null
+      // 缺失的 end 必须是 undefined，不能是 null：服务端把可选字段的 null 当
+      // 非法点（`end?: {x,y}`），JSON.stringify 会省略 undefined。
+      end: isObject(layout.end) ? layout.end : undefined
     };
   }
 
@@ -271,7 +273,8 @@
   FlowDoc.prototype.ensureLayout = function (definition) {
     var def = definition || this.definition;
     var layout = layoutOf(def);
-    def.layout = { schema: 1, positions: layout.positions, end: layout.end };
+    def.layout = { schema: 1, positions: layout.positions };
+    if (layout.end) def.layout.end = layout.end;
     return def.layout;
   };
 
@@ -339,9 +342,16 @@
         }
       });
       if (flow.capability && flow.capability.output === id) delete flow.capability.output;
+      ['on_complete', 'on_error'].forEach(function (name) {
+        var notify = flow[name];
+        if (!notify || !isObject(notify.input)) return;
+        notify.input = drop(notify.input);
+        if (notify.input && typeof notify.input === 'object' && !Object.keys(notify.input).length) delete notify.input;
+      });
       var layout = layoutOf(def);
       delete layout.positions[id];
-      def.layout = { schema: 1, positions: layout.positions, end: layout.end };
+      def.layout = { schema: 1, positions: layout.positions };
+      if (layout.end) def.layout.end = layout.end;
       return id;
     });
   };
@@ -356,6 +366,28 @@
         return value;
       }
       return undefined;
+    });
+  };
+
+  FlowDoc.prototype.setInput = function (id, input) {
+    return this._commit(function (def) {
+      var steps = (def.flow || {}).steps || [];
+      for (var i = 0; i < steps.length; i += 1) {
+        if (steps[i].id !== id) continue;
+        steps[i].input = clone(input);
+        return input;
+      }
+      return undefined;
+    });
+  };
+
+  FlowDoc.prototype.relayout = function (positions) {
+    var self = this;
+    return this._commit(function (def) {
+      var layout = self.ensureLayout(def);
+      layout.positions = clone(positions || defaultPositions((def.flow || {}).steps || []));
+      delete layout.end;
+      return layout;
     });
   };
 
