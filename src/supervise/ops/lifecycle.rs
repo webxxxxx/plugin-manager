@@ -700,6 +700,7 @@ mod tests {
         );
         service.impl_ref = None;
         service.exec = Some(Exec {
+            modes: Default::default(),
             path: "/bin/true".into(),
             args: Vec::new(),
             env: Default::default(),

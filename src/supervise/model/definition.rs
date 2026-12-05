@@ -471,6 +471,7 @@ fn validate_exec(
         contract,
         impl_ref: None,
         exec: Some(Exec {
+            modes: Default::default(),
             path: exec.path,
             args: exec.args,
             env: exec.env,

@@ -9,11 +9,14 @@ use crate::kernel::contract::{
 };
 use crate::kernel::failure::{Class, Problem, ProblemError};
 
+mod modes;
 mod ready;
 
 // The module surface stays where callers outside `registry` can name it. A
 // binary crate reports two of these re-exports as unused because no path
 // outside the crate reaches them; that is not the same as them being dead.
+#[allow(unused_imports)]
+pub use modes::{valid_capability_name, Mode, Modes};
 #[allow(unused_imports)]
 pub use ready::{probe_address, ready_from, Ready, ReadyError};
 
@@ -152,6 +155,10 @@ pub struct Exec {
     pub args: Vec<String>,
     pub env: BTreeMap<String, String>,
     pub ready: Ready,
+    /// 包在清单里声明的执行模式（#624），装载期解析后只留运行时判定所需的
+    /// 两个位。默认 [`Modes::SERVICE`]；工具型包由 [`Modes::is_tool_only`]
+    /// 判定为不建监督槽。
+    pub modes: Modes,
     /// Present when `path` is a script the daemon must run through an interpreter.
     pub interpreter: Option<Interpreter>,
 }
@@ -220,7 +227,8 @@ pub struct Service {
     /// A plugin with `exec.ready = "exec"` or `"port"` has no channel, so a
     /// capability can only be a short-lived action: the host runs the hook once
     /// per call, `arguments` on stdin, the result JSON on stdout. A channel peer
-    /// never has this map: one capability has exactly one way in.
+    /// keeps this map empty unless the package also declares `tool` (#624), in
+    /// which case the host may choose per call.
     pub capability_hooks: std::collections::BTreeMap<String, Hook>,
     /// Boot-start flag (`[auto]` in `svc list`); not the crash-restart policy.
     pub enabled: bool,
@@ -252,13 +260,17 @@ pub struct Service {
 /// A service is either slot-backed (`exec`, the supervised process) or
 /// launcher-backed (`impl_ref`, a registered tag such as `builtin`). A service
 /// with neither is still supervised and listed but cannot be called; that shape
-/// is legal, a service with both is not.
+/// is legal, a service with both is not. A tool-only package (`modes` = `tool`)
+/// keeps its `exec` for the one-shot calls but never gets a supervised slot, so
+/// it is [`Carrier::Tool`], not [`Carrier::Slot`] (#624).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Carrier {
     /// The supervised slot owns the process (`exec`).
     Slot,
     /// A launcher owns the implementation (`impl_ref.tag`).
     Launcher,
+    /// A tool-only package: no slot, one short-lived process per call.
+    Tool,
     /// No callable carrier; only supervision applies.
     None,
 }
@@ -287,11 +299,11 @@ impl std::fmt::Display for CarrierError {
 /// constructs a second surface.
 ///
 /// The carrier decides the failure set: a launcher-backed service is the
-/// builtin today, which can report every class; a supervised slot cannot
-/// produce `Cancelled` (the caller drives cancellation). Capability
-/// `effect`/`idempotent` stay with the caller that declares the surface; the
-/// manifest has no way to express them, so the plugin loader projects the
-/// conservative `Write` / non-idempotent pair.
+/// builtin today, which can report every class; a supervised slot and a
+/// tool-only package cannot produce `Cancelled` (the caller drives
+/// cancellation). Capability `effect`/`idempotent` stay with the caller that
+/// declares the surface; the manifest has no way to express them, so the plugin
+/// loader projects the conservative `Write` / non-idempotent pair.
 pub(crate) fn contract_for(
     id: &str,
     version: &str,
@@ -303,7 +315,7 @@ pub(crate) fn contract_for(
         Carrier::Launcher => Class::ALL.to_vec(),
         // Cancelled is caller-driven only; a plugin that returns it is
         // normalized to ImplementationError before it reaches the contract.
-        Carrier::Slot | Carrier::None => Class::ALL
+        Carrier::Slot | Carrier::Tool | Carrier::None => Class::ALL
             .into_iter()
             .filter(|class| *class != Class::Cancelled)
             .collect(),
@@ -353,12 +365,15 @@ impl Service {
 
     /// ADR-0015's invariant: `exec` and `impl_ref` are mutually exclusive.
     /// Both empty is allowed (the service is supervised but not callable).
+    /// A tool-only package has `exec` (for its one-shot calls) but no slot, so
+    /// it reports [`Carrier::Tool`] instead of [`Carrier::Slot`] (#624).
     pub fn carrier(&self) -> Result<Carrier, CarrierError> {
-        match (self.exec.is_some(), self.impl_ref.is_some()) {
-            (true, false) => Ok(Carrier::Slot),
-            (false, true) => Ok(Carrier::Launcher),
-            (false, false) => Ok(Carrier::None),
-            (true, true) => Err(CarrierError::Conflict),
+        match (self.exec.as_ref(), self.impl_ref.is_some()) {
+            (Some(exec), false) if exec.modes.is_tool_only() => Ok(Carrier::Tool),
+            (Some(_), false) => Ok(Carrier::Slot),
+            (None, true) => Ok(Carrier::Launcher),
+            (None, false) => Ok(Carrier::None),
+            (Some(_), true) => Err(CarrierError::Conflict),
         }
     }
 }
@@ -920,6 +935,7 @@ mod tests {
         service.contract = contract;
         service.impl_ref = None;
         service.exec = Some(Exec {
+            modes: Default::default(),
             path: "/bin/true".into(),
             args: Vec::new(),
             env: Default::default(),
@@ -952,6 +968,7 @@ mod tests {
         Service {
             category: None,
             exec: Some(Exec {
+                modes: Default::default(),
                 path: "/bin/true".into(),
                 args: Vec::new(),
                 env: Default::default(),
@@ -980,6 +997,39 @@ mod tests {
         );
 
         assert_eq!(two_owners("bad").carrier(), Err(CarrierError::Conflict));
+    }
+
+    #[test]
+    fn a_tool_only_package_reports_the_tool_carrier() {
+        let mut service = slot_backed("tool");
+        service.exec.as_mut().expect("exec").modes = Modes {
+            service: false,
+            tool: true,
+        };
+        assert_eq!(service.carrier(), Ok(Carrier::Tool));
+
+        // `["service", "tool"]` is still a supervised service; only a
+        // tool-only package loses the slot.
+        service.exec.as_mut().expect("exec").modes = Modes {
+            service: true,
+            tool: true,
+        };
+        assert_eq!(service.carrier(), Ok(Carrier::Slot));
+    }
+
+    #[test]
+    fn a_tool_carrier_keeps_the_slot_failure_set() {
+        let contract = contract_for(
+            "tool",
+            "1.0.0",
+            Vec::new(),
+            Carrier::Tool,
+            &crate::platform::limits::test_default(),
+        );
+        assert!(
+            !contract.failures.contains(&Class::Cancelled),
+            "the host chooses the one-shot path, so it never reports Cancelled"
+        );
     }
 
     #[test]

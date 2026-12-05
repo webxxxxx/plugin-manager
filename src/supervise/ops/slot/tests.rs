@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 
 fn exec() -> Exec {
     Exec {
+        modes: Default::default(),
         path: "/bin/true".into(),
         args: Vec::new(),
         env: BTreeMap::new(),

@@ -892,6 +892,7 @@ mod tests {
         service.id = "sample-plugin".into();
         service.impl_ref = None;
         service.exec = Some(Exec {
+            modes: Default::default(),
             path: "/bin/true".into(),
             args: Vec::new(),
             env: Default::default(),
