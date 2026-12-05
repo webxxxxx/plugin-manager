@@ -13,12 +13,16 @@ _Avoid_: 进程（进程只是它的运行载体）、插件（插件是服务�
 _Avoid_: 内置服务、系统服务
 
 **Core 服务（Core service）**:
-不经 .spk、不走插件安装流程的服务；管理员用启动脚本或可执行文件在 `services.d/*.json` 声明，由 svcd 监督。信任来自 root 所有的定义文件与本机管理员。
+不经 .spk、不走安装流程的服务；管理员用启动脚本或可执行文件在 `services.d/*.json` 声明，由 svcd 监督。信任来自 root 所有的定义文件与本机管理员。与「Core 包」是两个事实：后者是宿主托管的 .spk，走安装事务。
 _Avoid_: 内置插件、系统插件、core plugin
 
 **插件（Plugin）**:
 从 .spk 安装、`kind=plugin` 的服务；身份是 manifest 的 `id`，`name` 只是显示名（可中文）；能力与生命周期动作都由 manifest 声明。
 _Avoid_: PluginManager、PM（已退役）
+
+**安装域（Install domain）**:
+一个 .spk 落到哪里，以及随之而来的规则：`data/plugins` 是插件域，`data/cores` 是宿主托管的 core 域。域由调用方声明，不由 manifest 声明（manifest 出现 `kind`/`trust` 直接拒装）；签名要求（core 必须是宿主发布者签名，`allow_insecure_install` 只覆盖插件）、版本方向（core 只升不降）、是否写根索引都从域推导。core 不进插件列表，版本与升级在「设置 → 系统组件」。见 [ADR-0050](docs/adr/0050-core-capabilities-are-host-managed-packages.md)。
+_Avoid_: 包类型（core 不是第二种包格式）、内置插件
 
 **作者（Author）**:
 manifest 的 `author` 字段声明的归属（名字，可选网址），只用于商店展示。它不是验证过的身份，也不参与安装或验签；与「发布者」是两个事实。

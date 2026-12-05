@@ -524,6 +524,38 @@ fn auth_password_and_tool_calls_parse() {
     assert_eq!(tool.arguments, json!({}));
 }
 
+/// The install domain is the caller's declaration (ADR-0050): it defaults to
+/// `plugin`, accepts `core` only for a plain install, and a value the host does
+/// not know is a parameter error rather than a silent fallback.
+#[test]
+fn the_install_domain_comes_from_the_request() {
+    let Command::Install(install) = command("plugin.install", json!({"path": "x"})) else {
+        panic!("plugin.install did not parse");
+    };
+    assert_eq!(install.domain, Domain::Plugin);
+
+    let Command::Install(install) =
+        command("plugin.install", json!({"path": "x", "domain": "core"}))
+    else {
+        panic!("plugin.install did not parse");
+    };
+    assert_eq!(install.domain, Domain::Core);
+
+    let unknown = call("plugin.install", json!({"path": "x", "domain": "builtin"})).unwrap_err();
+    assert_eq!(unknown.error.as_ref().unwrap().code, -32006);
+    assert_eq!(unknown.error.unwrap().data.unwrap()["kind"], "invalid");
+
+    // A staged tree is committed by the browser's plugin path, so it cannot ask
+    // for the host-managed domain.
+    let staged = call(
+        "plugin.install_staged",
+        json!({"path": "x", "id": "demo", "version": "1.0.0", "domain": "core"}),
+    )
+    .unwrap_err();
+    assert_eq!(staged.error.as_ref().unwrap().code, -32006);
+    assert_eq!(staged.error.unwrap().data.unwrap()["kind"], "invalid");
+}
+
 #[test]
 fn malformed_requests_keep_their_wire_error() {
     let unknown = call("no.such.method", json!({})).unwrap_err();

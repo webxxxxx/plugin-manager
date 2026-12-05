@@ -442,6 +442,7 @@ fn verify_install(
     let verified = crate::manage::verify(
         &config.paths,
         std::path::Path::new(&install.path),
+        install.domain,
         config.settings.allow_insecure_install,
         install.allow_hooks,
     )?;
@@ -473,6 +474,7 @@ fn commit_install(
         install.allow_hooks,
         verified.interpreter.clone(),
         requested_root,
+        install.domain,
         &mut hooks,
     );
     match result {
@@ -490,6 +492,7 @@ fn commit_install(
                 install.allow_hooks,
                 verified.interpreter,
                 requested_root,
+                install.domain,
                 &mut hooks,
             )
             .map_err(crate::manage::InstallFailure::into_problem)

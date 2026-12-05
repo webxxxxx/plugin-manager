@@ -34,7 +34,7 @@ pub(crate) fn preinstall(
     for entry in table {
         if let Some(current) = current_version(&paths.cores_dir.join(entry.id)) {
             // 同版本或更高的已装版本：预装不回退。
-            if compare(&current, entry.version) != Ordering::Less {
+            if crate::manage::compare_versions(&current, entry.version) != Ordering::Less {
                 continue;
             }
         }
@@ -64,26 +64,12 @@ fn write_package(paths: &Paths, entry: &Preinstalled) -> Result<(), ProblemError
     }
     std::fs::write(version_dir.join("manifest.json"), entry.manifest)
         .map_err(|error| Problem::Internal.error(format!("core preinstall: {error}")))?;
-    std::fs::write(paths.cores_dir.join(entry.id).join("current"), entry.version)
-        .map_err(|error| Problem::Internal.error(format!("core preinstall: {error}")))?;
+    std::fs::write(
+        paths.cores_dir.join(entry.id).join("current"),
+        entry.version,
+    )
+    .map_err(|error| Problem::Internal.error(format!("core preinstall: {error}")))?;
     Ok(())
-}
-
-/// 点分数字段的版本比较；非数字段按字符串比。预装只用来判断"要不要覆盖"，
-/// 不需要 semver 的全套规则。
-fn compare(left: &str, right: &str) -> Ordering {
-    let left = left.split('.');
-    let right = right.split('.');
-    for (left, right) in left.zip(right) {
-        let ordering = match (left.parse::<u64>(), right.parse::<u64>()) {
-            (Ok(left), Ok(right)) => left.cmp(&right),
-            _ => left.cmp(right),
-        };
-        if ordering != Ordering::Equal {
-            return ordering;
-        }
-    }
-    Ordering::Equal
 }
 
 #[cfg(test)]
@@ -112,7 +98,8 @@ mod tests {
         assert!(version_dir.join("manifest.json").is_file());
         assert!(version_dir.join("payload/bin/agent").is_file());
         assert_eq!(
-            std::fs::read_to_string(paths.cores_dir.join("core-demo").join("current")).expect("current"),
+            std::fs::read_to_string(paths.cores_dir.join("core-demo").join("current"))
+                .expect("current"),
             "1.0.0"
         );
     }
@@ -128,10 +115,12 @@ mod tests {
     fn preinstall_never_downgrades_an_installed_core() {
         let paths = paths();
         std::fs::create_dir_all(paths.cores_dir.join("core-demo")).expect("dir");
-        std::fs::write(paths.cores_dir.join("core-demo").join("current"), "2.0.0").expect("current");
+        std::fs::write(paths.cores_dir.join("core-demo").join("current"), "2.0.0")
+            .expect("current");
         assert!(preinstall(&paths, &table()).expect("run").is_empty());
         assert_eq!(
-            std::fs::read_to_string(paths.cores_dir.join("core-demo").join("current")).expect("current"),
+            std::fs::read_to_string(paths.cores_dir.join("core-demo").join("current"))
+                .expect("current"),
             "2.0.0"
         );
     }

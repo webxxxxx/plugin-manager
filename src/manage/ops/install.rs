@@ -211,6 +211,9 @@ impl SpkSink {
         );
         crate::manage::ops::install_plugin::install_root(
             &self.paths,
+            // The streamed upload is the browser's plugin path; a core package
+            // is installed by the store job or the CLI (ADR-0050).
+            crate::manage::Domain::Plugin,
             manifest.id(),
             self.requested_root.as_deref(),
             fresh,

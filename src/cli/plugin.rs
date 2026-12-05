@@ -83,7 +83,8 @@ mod tests {
                 path: PathBuf::from("demo.spk"),
                 strategy: "replace".into(),
                 allow_hooks: false,
-                root: None
+                root: None,
+                core: false
             }
         );
         assert_eq!(
@@ -107,7 +108,8 @@ mod tests {
                 path: PathBuf::from("demo.spk"),
                 strategy: "replace".into(),
                 allow_hooks: false,
-                root: None
+                root: None,
+                core: false
             }
         );
         assert_eq!(
@@ -116,7 +118,18 @@ mod tests {
                 path: PathBuf::from("demo.spk"),
                 strategy: "replace".into(),
                 allow_hooks: true,
-                root: None
+                root: None,
+                core: false
+            }
+        );
+        assert_eq!(
+            parse(&args(&["install", "core-demo.spk", "--core"])).expect("core install"),
+            Command::Install {
+                path: PathBuf::from("core-demo.spk"),
+                strategy: "replace".into(),
+                allow_hooks: false,
+                root: None,
+                core: true
             }
         );
         assert_eq!(
