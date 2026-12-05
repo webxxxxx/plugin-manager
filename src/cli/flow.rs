@@ -53,6 +53,8 @@ mod orchestrated {
         },
         Validate {
             path: String,
+            estimate: bool,
+            json: bool,
         },
         Targets {
             service: Option<String>,
@@ -111,7 +113,11 @@ mod orchestrated {
             Command::Show { run } => show(&config, &run),
             Command::Trigger { flow, input } => trigger(&config, &flow, input),
             Command::Cancel { run } => cancel(&config, &run),
-            Command::Validate { path } => validate(&config, &path),
+            Command::Validate {
+                path,
+                estimate,
+                json,
+            } => validate(&config, &path, estimate, json),
             Command::Targets { service } => targets(&config, service.as_deref()),
             Command::Logs { lines, level } => logs(&config, lines, level),
             Command::Upsert { path } => upsert(&config, &path),
@@ -165,7 +171,7 @@ mod orchestrated {
             Some("show") => one_id(&args[1..]).map(|run| Command::Show { run }),
             Some("trigger") => parse_trigger(&args[1..]),
             Some("cancel") => one_id(&args[1..]).map(|run| Command::Cancel { run }),
-            Some("validate") => one_file(&args[1..]).map(|path| Command::Validate { path }),
+            Some("validate") => parse_validate(&args[1..]),
             Some("targets") => parse_targets(&args[1..]),
             Some("logs") => parse_logs(&args[1..]),
             Some("upsert") => one_file(&args[1..]).map(|path| Command::Upsert { path }),
@@ -184,6 +190,31 @@ mod orchestrated {
             [value] if !value.is_empty() && !value.starts_with('-') => Ok(value.clone()),
             _ => Err(()),
         }
+    }
+
+    /// `flow validate <file|-> [--estimate] [--json]`（#581）。
+    fn parse_validate(args: &[String]) -> Result<Command, ()> {
+        let mut path = None;
+        let mut estimate = false;
+        let mut json = false;
+        for arg in args {
+            if arg == "--estimate" {
+                estimate = true;
+            } else if arg == "--json" {
+                json = true;
+            } else if path.is_none() && !arg.is_empty() && !arg.starts_with('-') {
+                path = Some(arg.clone());
+            } else if path.is_none() && arg == "-" {
+                path = Some(arg.clone());
+            } else {
+                return Err(());
+            }
+        }
+        Ok(Command::Validate {
+            path: path.ok_or(())?,
+            estimate,
+            json,
+        })
     }
 
     fn one_file(args: &[String]) -> Result<String, ()> {
@@ -393,7 +424,9 @@ mod orchestrated {
         eprintln!("       flow show <run>");
         eprintln!("       flow trigger <flow> [--input <json>]");
         eprintln!("       flow cancel <run>");
-        eprintln!("       flow validate <file|->");
+        eprintln!(
+            "       flow validate <file|-> [--estimate] [--json]   (--estimate = dry-run 预检)"
+        );
         eprintln!("       flow targets [service]");
         eprintln!("       flow logs [--lines N] [--level L]");
         eprintln!("       flow upsert <file|->");
@@ -655,16 +688,129 @@ mod orchestrated {
         }
     }
 
-    fn validate(config: &Config, path: &str) -> i32 {
+    fn validate(config: &Config, path: &str, estimate: bool, json: bool) -> i32 {
         let definition = match read_definition(path) {
             Ok(definition) => definition,
             Err(code) => return code,
         };
-        let result = match request(config, "flow.validate", json!({ "definition": definition })) {
+        let method = if estimate {
+            "flow.estimate"
+        } else {
+            "flow.validate"
+        };
+        let result = match request(config, method, json!({ "definition": definition })) {
             Ok(result) => result,
             Err(code) => return code,
         };
+        if json {
+            match serde_json::to_string_pretty(&result) {
+                Ok(text) => println!("{text}"),
+                Err(error) => {
+                    eprintln!("flow: cannot render the result: {error}");
+                    return EXIT_SERVICE_ERROR;
+                }
+            }
+            return if result.get("ok").and_then(Value::as_bool).unwrap_or(false) {
+                EXIT_OK
+            } else {
+                EXIT_SERVICE_ERROR
+            };
+        }
+        if estimate {
+            print!("{}", render_estimate(&result));
+            return if result.get("ok").and_then(Value::as_bool).unwrap_or(false) {
+                EXIT_OK
+            } else {
+                EXIT_SERVICE_ERROR
+            };
+        }
         print_validation(&result)
+    }
+
+    /// 预检文本：先列问题，再给规模、target 与预算。
+    fn render_estimate(result: &Value) -> String {
+        let mut out = String::new();
+        if let Some(issues) = result.get("issues").and_then(Value::as_array) {
+            for issue in issues {
+                out.push_str(&format!(
+                    "{} {}: {}\n",
+                    text(issue, "level").to_uppercase(),
+                    text(issue, "code"),
+                    text(issue, "detail")
+                ));
+            }
+        }
+        let Some(scale) = result.get("scale").filter(|scale| !scale.is_null()) else {
+            return out;
+        };
+        let exact = scale.get("exact").and_then(Value::as_bool).unwrap_or(false);
+        let calls = if exact {
+            format!("{}", number(scale, "calls_min"))
+        } else {
+            format!(
+                "{}..{}",
+                number(scale, "calls_min"),
+                number(scale, "calls_max")
+            )
+        };
+        out.push_str(&format!(
+            "scale: {} steps, {} calls{}\n",
+            number(scale, "steps"),
+            calls,
+            if exact { "" } else { " (unknown, bounds)" }
+        ));
+        for step in scale
+            .get("per_step")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let note = step.get("note").and_then(Value::as_str);
+            out.push_str(&format!(
+                "  {} -> {}: {}{}\n",
+                text(step, "id"),
+                text(step, "target"),
+                if step.get("exact").and_then(Value::as_bool).unwrap_or(false) {
+                    format!("{}", number(step, "min"))
+                } else {
+                    format!("{}..{}", number(step, "min"), number(step, "max"))
+                },
+                note.map(|note| format!(" ({note})")).unwrap_or_default()
+            ));
+        }
+        for target in result
+            .get("targets")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            out.push_str(&format!(
+                "  target {}: exists={} running={} stream_ok={}\n",
+                text(target, "target"),
+                flag(target, "exists"),
+                flag(target, "running"),
+                flag(target, "stream_ok")
+            ));
+        }
+        if let Some(budget) = result.get("budget").filter(|budget| !budget.is_null()) {
+            out.push_str(&format!(
+                "budget: inline <= {} bytes, blob_needed={}\n",
+                number(budget, "inline_bytes_upper"),
+                flag(budget, "blob_needed")
+            ));
+        }
+        if result.get("ok").and_then(Value::as_bool).unwrap_or(false) {
+            out.push_str("ok\n");
+        }
+        out
+    }
+
+    fn flag(value: &Value, key: &str) -> &'static str {
+        if value.get(key).and_then(Value::as_bool).unwrap_or(false) {
+            "yes"
+        } else {
+            "no"
+        }
     }
 
     fn upsert(config: &Config, path: &str) -> i32 {
@@ -869,7 +1015,11 @@ mod orchestrated {
             );
             assert_eq!(
                 parse(&args(&["validate", "-"])).expect("stdin"),
-                Command::Validate { path: "-".into() }
+                Command::Validate {
+                    path: "-".into(),
+                    estimate: false,
+                    json: false
+                }
             );
             assert_eq!(
                 parse(&args(&["targets"])).expect("targets"),
@@ -1002,6 +1152,70 @@ mod orchestrated {
             assert!(serde_json::to_string_pretty(&value)
                 .expect("json")
                 .contains("\"p95_ms\": 2000"));
+        }
+
+        #[test]
+        fn validate_parses_the_estimate_flags() {
+            match parse(&args(&["validate", "sample.json", "--estimate", "--json"])) {
+                Ok(Command::Validate {
+                    path,
+                    estimate,
+                    json,
+                }) => {
+                    assert_eq!(path, "sample.json");
+                    assert!(estimate);
+                    assert!(json);
+                }
+                other => panic!("validate --estimate: {other:?}"),
+            }
+            match parse(&args(&["validate", "-"])) {
+                Ok(Command::Validate {
+                    path,
+                    estimate,
+                    json,
+                }) => {
+                    assert_eq!(path, "-");
+                    assert!(!estimate);
+                    assert!(!json);
+                }
+                other => panic!("validate stdin: {other:?}"),
+            }
+            assert!(parse(&args(&["validate"])).is_err());
+            assert!(parse(&args(&["validate", "--estimate"])).is_err());
+        }
+
+        #[test]
+        fn estimate_renders_scale_targets_and_budget() {
+            let value = json!({
+                "ok": false,
+                "issues": [{"level": "warn", "code": "flow.limit",
+                            "detail": "estimated 0..10 calls exceed flow_max_steps_per_run = 8"}],
+                "scale": {
+                    "steps": 1, "calls_min": 0, "calls_max": 10, "exact": false,
+                    "per_step": [{"id": "scan", "target": "svc.version",
+                                  "min": 0, "max": 10, "exact": false,
+                                  "note": "loop.over is evaluated at run time; unknown, at most 10"}]
+                },
+                "targets": [{"step": "scan", "target": "svc.version",
+                             "exists": true, "running": true, "stream_ok": true}],
+                "budget": {"inline_bytes_upper": 81920, "blob_needed": false}
+            });
+            let text = render_estimate(&value);
+            assert!(text.contains("WARN flow.limit:"), "{text}");
+            assert!(
+                text.contains("scale: 1 steps, 0..10 calls (unknown, bounds)"),
+                "{text}"
+            );
+            assert!(text.contains("unknown, at most 10"), "{text}");
+            assert!(
+                text.contains("target svc.version: exists=yes running=yes stream_ok=yes"),
+                "{text}"
+            );
+            assert!(
+                text.contains("budget: inline <= 81920 bytes, blob_needed=no"),
+                "{text}"
+            );
+            assert!(!text.contains("ok\n"), "{text}");
         }
 
         #[test]

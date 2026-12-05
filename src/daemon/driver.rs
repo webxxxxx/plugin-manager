@@ -1215,6 +1215,11 @@ impl Daemon {
                 ),
             ),
             #[cfg(feature = "flow")]
+            control::Command::FlowEstimate { definition } => rpc::ok(
+                id,
+                crate::supervise::ops::flow_estimate::estimate(&self.host, &definition),
+            ),
+            #[cfg(feature = "flow")]
             control::Command::FlowTargets { service } => rpc::ok(
                 id,
                 crate::supervise::ops::flow_admin::targets(&self.host, service.as_deref()),

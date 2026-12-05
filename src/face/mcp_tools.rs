@@ -309,6 +309,13 @@ pub const FLOW_TOOLS: &[ManagementTool] = &[
         tier: Endpoint::User,
     },
     ManagementTool {
+        name: "svcd.flow_estimate",
+        description: "Dry-run estimate: static fan-out, target and budget check for a flow definition.",
+        input_schema: r#"{"type":"object","properties":{"definition":{"type":"object"}},"required":["definition"]}"#,
+        method: "flow.estimate",
+        tier: Endpoint::User,
+    },
+    ManagementTool {
         name: "svcd.flow_stats",
         description: "Read-only aggregates per flow and per target over the retained run window.",
         input_schema: r#"{"type":"object","properties":{"flow":{"type":"string"},"since_secs":{"type":"integer"}}}"#,
