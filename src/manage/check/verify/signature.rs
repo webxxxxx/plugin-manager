@@ -5,9 +5,22 @@ use super::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SignatureMode {
+    /// A plugin install: `signature.json` must be the second entry and verify
+    /// against a key in `trust.d`.
     Required,
+    /// A host-managed core install: the same rule, but the missing-signature
+    /// error says why the insecure opt-in does not reach this domain (ADR-0050).
+    RequiredCore,
     AllowUnsigned,
     Inspect,
+}
+
+impl SignatureMode {
+    /// Whether a missing `signature.json` is a refusal. Inspection is not an
+    /// install: it reports the fact instead of refusing.
+    pub(crate) fn requires_signature(self) -> bool {
+        matches!(self, SignatureMode::Required | SignatureMode::RequiredCore)
+    }
 }
 
 pub(crate) fn check_signature(
@@ -35,7 +48,7 @@ pub(crate) fn check_signature(
         return Err(Problem::Invalid.error(format!("invalid keyId: {}", sig.key_id)));
     }
     let key_path = trust_dir.join(format!("{}.pub", sig.key_id));
-    if mode == SignatureMode::Required {
+    if mode.requires_signature() {
         let pem = fs::read(&key_path)
             .map_err(|error| unknown_key_error(&sig.key_id, &key_path, error))?;
         let key = parse_public_key(&pem)?;

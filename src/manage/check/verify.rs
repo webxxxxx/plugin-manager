@@ -21,12 +21,15 @@ use crate::manage::model::manifest::{
     Inspection, Package, SignatureInfo, MAX_FILES, MAX_PACKAGE_BYTES,
 };
 use crate::manage::model::ustar::Tar;
+use crate::manage::Domain;
 
+mod domain;
 mod manifest;
 mod signature;
 mod tar;
 mod tray;
 
+pub use domain::verify_package_for;
 pub(crate) use manifest::{check_capability_delivery, check_platform, check_remain_after_exit};
 pub use manifest::{
     declares_hooks, parse_manifest, valid_display_name, valid_version, validate_manifest,
@@ -40,15 +43,17 @@ pub(crate) use tar::validate_declared_files;
 use tar::verify_bytes_mode;
 pub use tar::{check_icon_magic, is_native_binary, validate_script_payload};
 
-pub fn verify_package(path: &Path, trust_dir: &Path) -> Result<Package, ProblemError> {
-    verify_package_with(path, SignatureCheck::Required, trust_dir)
-}
-
 pub fn verify_package_with(
     path: &Path,
     check: SignatureCheck,
     trust_dir: &Path,
 ) -> Result<Package, ProblemError> {
+    let bytes = read_package_bytes(path)?;
+    verify_bytes_with(&bytes, check, trust_dir)
+}
+
+/// The bytes of one `.spk`, refused before allocation when it is over the cap.
+fn read_package_bytes(path: &Path) -> Result<Vec<u8>, ProblemError> {
     let bytes = fs::read(path)
         .map_err(|error| Problem::Internal.error(format!("read {}: {}", path.display(), error)))?;
     if bytes.len() as u64 > MAX_PACKAGE_BYTES {
@@ -57,7 +62,7 @@ pub fn verify_package_with(
             MAX_PACKAGE_BYTES / (1024 * 1024)
         )));
     }
-    verify_bytes_with(&bytes, check, trust_dir)
+    Ok(bytes)
 }
 
 pub fn verify_bytes(bytes: &[u8], trust_dir: &Path) -> Result<Package, ProblemError> {
@@ -72,17 +77,32 @@ pub fn verify_bytes(bytes: &[u8], trust_dir: &Path) -> Result<Package, ProblemEr
 /// installs. Both the in-memory and the streamed path report through here so
 /// they cannot drift (#309).
 pub(crate) fn unsigned_package_message(second_entry: Option<&str>) -> String {
-    let seen = match second_entry {
+    format!(
+        "package is not signed: {}; sign it with a key in trust.d, or set allow_insecure_install = on to install it unsigned",
+        missing_signature(second_entry)
+    )
+}
+
+/// The same refusal for a host-managed core package (ADR-0050).
+///
+/// The plugin advice is wrong here: `allow_insecure_install` covers plugins
+/// only, so the message must not send the operator to a setting that cannot
+/// help. Only a host-publisher signature installs a core.
+pub(crate) fn core_unsigned_message(second_entry: Option<&str>) -> String {
+    format!(
+        "system component is not signed by the host publisher: {}; sign it with a key in trust.d (allow_insecure_install covers plugins only)",
+        missing_signature(second_entry)
+    )
+}
+
+fn missing_signature(second_entry: Option<&str>) -> String {
+    match second_entry {
         Some(path) => format!(
             "the entry after manifest.json is {}, not signature.json",
             path
         ),
         None => "signature.json is missing".to_string(),
-    };
-    format!(
-        "package is not signed: {}; sign it with a key in trust.d, or set allow_insecure_install = on to install it unsigned",
-        seen
-    )
+    }
 }
 
 pub fn verify_bytes_with(
@@ -118,26 +138,9 @@ pub fn inspect_bytes_with(
     Ok(Inspection { package, signature })
 }
 
-/// Verify a package under the host-level insecure policy: strict verification
-/// first, and only when it fails (and `allow_insecure` is true) retry with the
-/// signature check skipped. The bool is true when the signature was verified;
-/// false means the insecure fallback accepted the package.
-pub fn verify_package_with_fallback(
-    path: &Path,
-    allow_insecure: bool,
-    trust_dir: &Path,
-) -> Result<(Package, bool), ProblemError> {
-    if !allow_insecure {
-        return verify_package(path, trust_dir).map(|package| (package, true));
-    }
-    match verify_package(path, trust_dir) {
-        Ok(package) => Ok((package, true)),
-        Err(_) => verify_package_with(path, SignatureCheck::AllowUnsigned, trust_dir)
-            .map(|package| (package, false)),
-    }
-}
-
-/// Byte-slice counterpart of [`verify_package_with_fallback`].
+/// Byte-slice counterpart of [`verify_package_for`], for the plugin-only
+/// transfer path: an imported bundle is a plugin, so it never reaches the core
+/// domain's stricter policy.
 pub fn verify_bytes_with_fallback(
     bytes: &[u8],
     allow_insecure: bool,

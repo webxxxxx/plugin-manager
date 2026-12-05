@@ -46,6 +46,15 @@ impl ApiFace {
         if strategy != "replace" && strategy != "keep-old" {
             return error_response(400, "invalid", "strategy must be replace or keep-old");
         }
+        // The caller names the domain; the host never reads it from the
+        // package (ADR-0050). `core` is the settings-page upgrade path.
+        let domain = match request.domain.as_deref() {
+            None => crate::manage::Domain::Plugin,
+            Some(text) => match crate::manage::Domain::parse(text) {
+                Some(domain) => domain,
+                None => return error_response(400, "invalid", "domain must be plugin or core"),
+            },
+        };
         request.store = Some(store);
         request.strategy = Some(strategy);
 
@@ -53,6 +62,7 @@ impl ApiFace {
         // carries the 507 payload the console renders.
         let root = match crate::manage::ops::install_plugin::install_root(
             &self.config.paths,
+            domain,
             &request.id,
             request.root.as_deref().map(Path::new),
             request.size,
@@ -62,7 +72,7 @@ impl ApiFace {
                 return precheck_refusal(&error);
             }
         };
-        match self.jobs.start(self.config.clone(), request, root) {
+        match self.jobs.start(self.config.clone(), request, root, domain) {
             Ok(job) => Response::json(202, &json!({ "job": job })),
             Err(StartError::Busy(id)) => Response::json(
                 409,

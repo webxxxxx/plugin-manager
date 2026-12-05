@@ -7,12 +7,12 @@ use crate::kernel::hook::{HookSpec, Hooks, TIMEOUT_MS};
 use crate::kernel::registry::{Interpreter, Service};
 use crate::manage as package;
 use crate::manage::check::interpreter;
-use crate::manage::model::layout::current_version;
+use crate::manage::model::layout::{current_version, current_version_at};
 use crate::manage::model::manifest::Package;
 use crate::manage::ops::config::{write_config, write_hash};
 use crate::manage::ops::scan::{resolve_interpreter, service_from_manifest};
 use crate::manage::{
-    ensure_hooks_allowed, ensure_hooks_allowed_manifest, remove_versions, replace_plan,
+    ensure_hooks_allowed, ensure_hooks_allowed_manifest, remove_versions, replace_plan, Domain,
     ReplacePlan, Strategy,
 };
 use crate::platform::paths::Paths;
@@ -22,6 +22,9 @@ mod replace;
 mod retry;
 mod root;
 mod space;
+
+#[cfg(test)]
+mod core_tests;
 
 use keep_old::{install_keep_old, install_keep_old_staged};
 use replace::{install_replace, install_replace_staged};
@@ -35,25 +38,26 @@ pub(crate) fn installed_bytes(directory: &Path) -> Option<u64> {
     directory_size(directory).ok()
 }
 
-/// What the installed copy of `id` occupies right now (0 when there is none).
+/// What the installed copy in `directory` occupies right now (0 when there is
+/// none).
 ///
 /// The room an upgrade asks for is the new tree alone: the old copy is still on
 /// the volume until the commit, but its bytes are already outside `free`, so
 /// adding them again would ask for room for two copies (#329). This number is
 /// what an uninstall would return instead, which is what the 507 refusal reports
 /// as `installed` (#328).
-pub(crate) fn installed_version_bytes(paths: &Paths, id: &str) -> u64 {
-    let Some(version) = current_version(paths, id) else {
+pub(crate) fn installed_version_bytes_at(directory: &Path) -> u64 {
+    let Some(version) = current_version_at(directory) else {
         return 0;
     };
-    let directory = crate::kernel::layout::plugin_dir(paths, id);
     installed_bytes(&directory.join(version)).unwrap_or(0)
 }
 
 pub(crate) use root::install_root;
 
 /// Preflight a package that has already been streamed into a staging directory.
-/// This mirrors [`verify_package`] but never holds the payload in memory.
+/// This mirrors [`crate::manage::verify_package_for`] but never holds the payload
+/// in memory.
 pub fn prepare_staged(
     staged: &package::StagedPackage,
     opt_in_hooks: bool,
@@ -91,7 +95,10 @@ pub fn install_staged(
         )));
     };
     let plugin_dir = root.join(&id);
-    let was_installed = current_version(paths, &id).is_some();
+    // The streamed path only installs plugins: a core package arrives through
+    // the store install job or the CLI, so this domain is fixed.
+    ensure_domain_available(paths, Domain::Plugin, &id)?;
+    let was_installed = current_version_at(&plugin_dir).is_some();
     fs::create_dir_all(&plugin_dir).map_err(|error| {
         Problem::Internal.error(format!("create {}: {}", plugin_dir.display(), error))
     })?;
@@ -107,7 +114,6 @@ pub fn install_staged(
             hooks,
         ),
         Strategy::Replace => install_replace_staged(
-            paths,
             limits,
             staged,
             &id,
@@ -117,7 +123,7 @@ pub fn install_staged(
             hooks,
         ),
     };
-    record_location(paths, &id, &plugin_dir, result.is_ok());
+    record_location(paths, Domain::Plugin, &id, &plugin_dir, result.is_ok());
     result
 }
 
@@ -333,6 +339,7 @@ pub fn install_package(
     opt_in_hooks: bool,
     host_interpreter: Option<Interpreter>,
     requested_root: Option<&Path>,
+    domain: Domain,
     hooks: &mut dyn Hooks,
 ) -> Result<Service, InstallFailure> {
     // The id and the reserved `svc` name are already rejected by
@@ -340,12 +347,18 @@ pub fn install_package(
     // registry when the service is committed.
     let id = package.manifest.id().to_string();
     ensure_hooks_allowed(package, opt_in_hooks)?;
+    // One id cannot be a plugin and a core at once (both sides checked before
+    // anything is written).
+    ensure_domain_available(paths, domain, &id)?;
 
     // Which root this lands on: an installed plugin keeps its recorded root, a
-    // new one goes to the smallest volume that fits (ADR-0030).
-    let root = root::install_root(paths, &id, requested_root, package.unpacked_size())?;
+    // new one goes to the smallest volume that fits (ADR-0030), and a core goes
+    // to `data/cores` (ADR-0050).
+    let root = root::install_root(paths, domain, &id, requested_root, package.unpacked_size())?;
     let plugin_dir = root.join(&id);
-    let was_installed = current_version(paths, &id).is_some();
+    let installed = current_version_at(&plugin_dir);
+    ensure_version_move(domain, &id, installed.as_deref(), &package.manifest.version)?;
+    let was_installed = installed.is_some();
     fs::create_dir_all(&plugin_dir).map_err(|error| {
         Problem::Internal.error(format!("create {}: {}", plugin_dir.display(), error))
     })?;
@@ -361,7 +374,6 @@ pub fn install_package(
             hooks,
         ),
         Strategy::Replace => install_replace(
-            paths,
             limits,
             package,
             &id,
@@ -372,8 +384,76 @@ pub fn install_package(
         )
         .map_err(InstallFailure::from),
     };
-    record_location(paths, &id, &plugin_dir, result.is_ok());
+    // The domain decides the kind, not the package: a core is host-managed, so
+    // the registry must hold it as `Kind::Core` and the plugin list must never
+    // show it (ADR-0050). The scan derives the same answer from the directory,
+    // so a restart agrees with the install.
+    let result = result.map(|mut service| {
+        service.kind = if domain == Domain::Core {
+            crate::kernel::registry::Kind::Core
+        } else {
+            crate::kernel::registry::Kind::Plugin
+        };
+        service
+    });
+    record_location(paths, domain, &id, &plugin_dir, result.is_ok());
     result
+}
+
+/// One id belongs to one domain: the registry has a single namespace, so a
+/// package that landed in the wrong half would be loaded by the wrong scan and
+/// collide on commit, after its files are already written.
+///
+/// The other domain is checked where it is authoritative: the plugin side
+/// through the root index (`locations`, rebuilt by the scan at startup), the
+/// core side by reading `<data>/cores/<id>/current` directly.
+fn ensure_domain_available(paths: &Paths, domain: Domain, id: &str) -> Result<(), ProblemError> {
+    match domain {
+        Domain::Plugin => {
+            if current_version_at(&paths.cores_dir.join(id)).is_some() {
+                return Err(Problem::Conflict.error(format!(
+                    "{} is a system component; a plugin cannot take its id",
+                    id
+                )));
+            }
+        }
+        Domain::Core => {
+            if current_version(paths, id).is_some() {
+                return Err(Problem::Conflict.error(format!(
+                    "{} is an installed plugin; a system component cannot take its id",
+                    id
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether this domain accepts moving from `installed` to `incoming` (#621).
+///
+/// A plugin may be rolled back by installing an older version; a core is
+/// upgrade-only, so a stale store row cannot downgrade host code.
+fn ensure_version_move(
+    domain: Domain,
+    id: &str,
+    installed: Option<&str>,
+    incoming: &str,
+) -> Result<(), ProblemError> {
+    if domain.allows_downgrade() {
+        return Ok(());
+    }
+    let Some(installed) = installed else {
+        return Ok(());
+    };
+    if crate::manage::check::plugin::compare_versions(incoming, installed)
+        == std::cmp::Ordering::Less
+    {
+        return Err(Problem::Conflict.error(format!(
+            "system component {} {} is installed; {} is older and cannot replace it",
+            id, installed, incoming
+        )));
+    }
+    Ok(())
 }
 
 /// Remember which root holds this plugin, so uninstall, export and config
@@ -382,8 +462,12 @@ pub fn install_package(
 /// A written install without a written record is still usable: the next scan
 /// rebuilds the index from the roots. So a failed write is a warning, not a
 /// failed install — the files are already committed at this point.
-fn record_location(paths: &Paths, id: &str, plugin_dir: &Path, installed: bool) {
-    if !installed {
+///
+/// A core is deliberately not recorded: `<data>/cores` is not a plugin root, and
+/// the root index is what uninstall and export read to find plugins to remove
+/// or package (ADR-0050).
+fn record_location(paths: &Paths, domain: Domain, id: &str, plugin_dir: &Path, installed: bool) {
+    if !installed || !domain.records_location() {
         return;
     }
     let Some(root) = plugin_dir.parent() else {
@@ -617,6 +701,7 @@ mod tests {
             false,
             None,
             None,
+            Domain::Plugin,
             &mut NoHooks,
         )
         .expect("first install");
@@ -628,6 +713,7 @@ mod tests {
             false,
             None,
             None,
+            Domain::Plugin,
             &mut NoHooks,
         )
         .expect("keep-old install");
@@ -654,6 +740,7 @@ mod tests {
             false,
             None,
             None,
+            Domain::Plugin,
             &mut NoHooks,
         )
         .expect("replace install");

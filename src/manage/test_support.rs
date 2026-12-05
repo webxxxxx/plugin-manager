@@ -122,6 +122,42 @@ pub(crate) fn trust_dir() -> &'static std::path::Path {
         .path()
 }
 
+/// A one-file package for `id`/`version`, signed by `key` when one is given.
+///
+/// The install-domain tests need the same package at two versions and an
+/// unsigned one of each; this is the builder they share, so the manifest rules
+/// (`files[]`, `exec`) stay in one place.
+pub(crate) fn package_at(id: &str, version: &str, key: Option<&SigningKey>) -> Vec<u8> {
+    let files: TestFiles = vec![("payload/bin/demo", native_payload(), 0o755)];
+    let entries: Vec<serde_json::Value> = files
+        .iter()
+        .map(|(path, data, mode)| {
+            json!({
+                "path": path,
+                "size": data.len(),
+                "sha256": hex_sha256(data),
+                "mode": mode,
+            })
+        })
+        .collect();
+    let manifest = serde_json::to_vec(&json!({
+        "schema": 1,
+        "id": id,
+        "name": id,
+        "version": version,
+        "desc": "install domain test",
+        "platform": crate::platform::target(),
+        "protocol": 1,
+        "exec": {"path": "payload/bin/demo"},
+        "files": entries,
+    }))
+    .expect("manifest");
+    match key {
+        Some(key) => package_from(key, "test", &manifest, &files),
+        None => unsigned_package_from(&manifest, &files),
+    }
+}
+
 pub(crate) fn setup() -> SigningKey {
     test_signing_key()
 }

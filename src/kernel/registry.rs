@@ -479,9 +479,14 @@ impl Registry {
             })
     }
 
+    /// Replace one definition. An existing entry may only be replaced by its own
+    /// kind: a plugin upgrades a plugin, and a core package upgrades the core it
+    /// replaces. Whether that core replacement is legitimate (a host-managed
+    /// package, not a `services.d` definition) is the daemon's call — see
+    /// `Daemon::reject_core_service`.
     pub fn insert_or_replace(&mut self, service: Service) -> Result<(), String> {
         if let Some(existing) = self.services.get(&service.id) {
-            if existing.kind != Kind::Plugin || service.kind != Kind::Plugin {
+            if existing.kind != service.kind {
                 return Err(duplicate_id(&service, existing));
             }
         }
@@ -861,6 +866,19 @@ mod tests {
         assert_eq!(
             registry.get("demo").map(|service| service.kind),
             Some(Kind::Core)
+        );
+
+        // A core package replaces the core it upgrades; the daemon decides
+        // whether that entry is a host-managed package.
+        let mut newer = slot_backed("demo");
+        newer.kind = Kind::Core;
+        newer.desc = "core 1.1.0".into();
+        registry
+            .insert_or_replace(newer)
+            .expect("a core upgrade replaces its own kind");
+        assert_eq!(
+            registry.get("demo").map(|service| service.desc.as_str()),
+            Some("core 1.1.0")
         );
 
         let mut first = slot_backed("panel");

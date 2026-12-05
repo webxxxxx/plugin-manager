@@ -16,6 +16,7 @@ pub(crate) type Candidate = (PathBuf, Option<u64>);
 
 /// The root an install writes to.
 ///
+/// - A core package goes to `<data>/cores` and nowhere else ([`core_root`]).
 /// - An installed plugin stays on its recorded root. Asking for a different
 ///   one is refused, not silently honored: two copies of one id is the state
 ///   this whole index exists to avoid.
@@ -26,10 +27,14 @@ pub(crate) type Candidate = (PathBuf, Option<u64>);
 ///   see which volume is short.
 pub(crate) fn install_root(
     paths: &Paths,
+    domain: Domain,
     id: &str,
     requested: Option<&Path>,
     needed: u64,
 ) -> Result<PathBuf, ProblemError> {
+    if domain == Domain::Core {
+        return core_root(paths, id, requested, needed);
+    }
     // A root that is not configured is a malformed request whatever else is
     // true, so it is checked first: answering "already installed elsewhere"
     // would hide the typo.
@@ -41,7 +46,7 @@ pub(crate) fn install_root(
     // One lookup for the refusal payload: how much an uninstall would return.
     // It is 0 when nothing is installed, which is the whole answer for a fresh
     // install.
-    let installed = crate::manage::installed_version_bytes(paths, id);
+    let installed = installed_version_bytes_at(&crate::kernel::layout::plugin_dir(paths, id));
     let demand = Demand {
         id,
         needed,
@@ -75,6 +80,41 @@ pub(crate) fn install_root(
 
     let candidates = candidates(paths);
     choose_root(&candidates, needed).ok_or_else(|| insufficient(&candidates, demand, None))
+}
+
+/// A core package has exactly one home: `<data>/cores` (ADR-0050).
+///
+/// Host-managed components do not join the "smallest volume that fits" rule and
+/// do not accept a plugin root: landing in `plugins/` is exactly the state the
+/// domain split exists to prevent, because the scan would then load host code as
+/// a user plugin.
+fn core_root(
+    paths: &Paths,
+    id: &str,
+    requested: Option<&Path>,
+    needed: u64,
+) -> Result<PathBuf, ProblemError> {
+    if let Some(requested) = requested {
+        if normalize(requested) != normalize(&paths.cores_dir) {
+            return Err(Problem::Invalid.error(format!(
+                "system components install only into {}; {} is not that directory",
+                paths.cores_dir.display(),
+                requested.display()
+            )));
+        }
+    }
+    // The host owns this directory and it may not exist on a fresh install; the
+    // room check needs something to measure.
+    fs::create_dir_all(&paths.cores_dir).map_err(|error| {
+        Problem::Internal.error(format!("create {}: {}", paths.cores_dir.display(), error))
+    })?;
+    let demand = Demand {
+        id,
+        needed,
+        installed: installed_version_bytes_at(&paths.cores_dir.join(id)),
+    };
+    require_room(&paths.cores_dir, demand)?;
+    Ok(paths.cores_dir.clone())
 }
 
 /// What one space check asks a volume for: which plugin, how many bytes the new
@@ -308,8 +348,14 @@ mod tests {
         let temp = crate::platform::test_support::TempDir::new();
         let paths =
             crate::platform::test_support::paths_with_roots(&temp.0, vec![temp.0.join("a")]);
-        let error = install_root(&paths, "demo", Some(Path::new("/elsewhere")), 1)
-            .expect_err("not configured");
+        let error = install_root(
+            &paths,
+            Domain::Plugin,
+            "demo",
+            Some(Path::new("/elsewhere")),
+            1,
+        )
+        .expect_err("not configured");
         assert!(error.detail().contains("plugins_dir"), "{error}");
         assert!(error.detail().contains("/elsewhere"), "{error}");
     }
@@ -326,14 +372,15 @@ mod tests {
         crate::platform::locations::record(&paths, "demo", &second).expect("record");
 
         assert_eq!(
-            install_root(&paths, "demo", None, 1).expect("recorded"),
+            install_root(&paths, Domain::Plugin, "demo", None, 1).expect("recorded"),
             second
         );
         assert_eq!(
-            install_root(&paths, "demo", Some(&second), 1).expect("same root"),
+            install_root(&paths, Domain::Plugin, "demo", Some(&second), 1).expect("same root"),
             second
         );
-        let error = install_root(&paths, "demo", Some(&first), 1).expect_err("two copies");
+        let error =
+            install_root(&paths, Domain::Plugin, "demo", Some(&first), 1).expect_err("two copies");
         assert_eq!(error.problem, Problem::Conflict);
         assert!(error.detail().contains("uninstall"), "{error}");
     }
@@ -415,5 +462,42 @@ mod tests {
         let picked = insufficient(&[candidate("/tiny", Some(1))], demand("demo", 10, 0), None);
         let shortfall = picked.shortfall().expect("the refusal carries numbers");
         assert_eq!(shortfall.root, None);
+    }
+
+    /// A core package never joins the volume comparison: it lands in
+    /// `<data>/cores`, whatever the plugin roots are and however roomy they are.
+    #[test]
+    fn a_core_goes_to_the_cores_directory_and_ignores_the_volume_rule() {
+        let temp = crate::platform::test_support::TempDir::new();
+        let paths = crate::platform::test_support::paths_with_roots(
+            &temp.0,
+            vec![temp.0.join("a"), temp.0.join("b")],
+        );
+        let root = install_root(&paths, Domain::Core, "core-demo", None, 1).expect("core root");
+        assert_eq!(root, paths.cores_dir);
+        assert!(
+            paths.cores_dir.is_dir(),
+            "the root is created to be measured"
+        );
+        assert_eq!(
+            install_root(&paths, Domain::Core, "core-demo", Some(&paths.cores_dir), 1)
+                .expect("the cores directory as an explicit root"),
+            paths.cores_dir
+        );
+    }
+
+    /// A plugin root spelled as the root of a core install is a refusal, not a
+    /// silent redirect: it would put host code where the plugin scan looks.
+    #[test]
+    fn a_core_refuses_a_plugin_root() {
+        let temp = crate::platform::test_support::TempDir::new();
+        let plugin_root = temp.0.join("a");
+        let paths =
+            crate::platform::test_support::paths_with_roots(&temp.0, vec![plugin_root.clone()]);
+        let error = install_root(&paths, Domain::Core, "core-demo", Some(&plugin_root), 1)
+            .expect_err("a plugin root is not a core root");
+        assert_eq!(error.problem, Problem::Invalid);
+        assert!(error.detail().contains("cores"), "{error}");
+        assert!(error.detail().contains("a"), "{error}");
     }
 }
