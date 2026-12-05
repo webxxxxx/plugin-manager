@@ -1,3 +1,4 @@
+#![cfg(test)]
 //! 重试与退避测试：从 `execution.rs` 再拆一块，保持 700 行上限。
 
 use super::*;

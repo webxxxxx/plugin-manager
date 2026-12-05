@@ -1,3 +1,4 @@
+#![cfg(test)]
 //! 复合 wire 与队列的测试：从 `triggers.rs` 再拆一块，保持 700 行上限。
 
 use super::*;

@@ -1,3 +1,4 @@
+#![cfg(test)]
 //! `resolve` 阶段的测试：从 `tests.rs` 拆出，保持单文件预算。
 
 use super::*;

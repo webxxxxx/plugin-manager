@@ -1,4 +1,5 @@
-//! 执行模型测试：join、loop、重试与失败传播。
+#![cfg(test)]
+//! 执行模型测试：join 与 loop 执行。
 
 use super::*;
 #[test]
