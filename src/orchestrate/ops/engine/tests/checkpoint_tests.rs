@@ -143,6 +143,65 @@ fn a_succeeded_run_can_rerun_from_a_chosen_step() {
 }
 
 #[test]
+fn a_rerun_bypasses_the_step_cache() {
+    let mut harness = Harness::new(settings());
+    harness.fake = Fake::default().with_target("svc.version", Effect::Read, true);
+    let flow = json!({
+        "checkpoint": true,
+        "steps": [
+            {"id": "first", "target": "svc.version", "output": {"v": {"$from": "/reply/v"}}},
+            {"id": "second", "target": "svc.version", "cache": true, "needs": ["first"],
+             "input": {"v": {"$from": "/steps/first/output/v"}}}
+        ]
+    });
+    let id = harness.submit("digest", flow.clone(), json!({}), Value::Null);
+    harness.tick();
+    harness.fake.complete(json!({"v": 1}));
+    harness.tick();
+    harness.fake.complete(json!({"v": 2}));
+    harness.tick();
+    assert_eq!(
+        harness.engine.get(&id).expect("record").state,
+        RunState::Succeeded
+    );
+    // The first run cached "second" under {"v": 1}.
+    assert!(harness.fake.calls.is_empty());
+
+    let checkpoint = harness
+        .engine
+        .load_checkpoint("digest", &id)
+        .expect("checkpoint");
+    let parsed =
+        crate::orchestrate::parse(&flow, &crate::platform::limits::test_default()).expect("flow");
+    harness.fake.binding = Some(json!({}));
+    let resumed = harness
+        .engine
+        .resume(
+            "digest".into(),
+            parsed,
+            json!({}),
+            checkpoint,
+            "second",
+            true,
+            &harness.clock,
+        )
+        .expect("resume");
+    harness.tick();
+    assert_eq!(
+        harness.fake.calls.len(),
+        1,
+        "a rerun must really call the step, not hit its cache"
+    );
+    assert_eq!(harness.fake.calls[0].arguments, json!({"v": 1}));
+    harness.fake.complete(json!({"v": 3}));
+    harness.tick();
+    assert_eq!(
+        harness.engine.get(&resumed).expect("record").state,
+        RunState::Succeeded
+    );
+}
+
+#[test]
 fn resume_seeds_completed_steps_and_pins_the_failed_input() {
     let mut harness = Harness::new(settings());
     harness.fake = Fake::default().with_target("svc.version", Effect::Read, true);

@@ -249,7 +249,7 @@ step 的 `cache: true`：只读、无 stream 的步骤按 (target, 解析后的�
 _Avoid_: 记忆化、结果缓存、预计算
 
 **重跑（Rerun / Resume）**:
-`flow.resume <run> [--from <step>] [--force]`：从一条**已结束** run 的 checkpoint 继续，产出**新 run**（`resumed_from` + `resumed_step`），旧记录只读。带 `--from` 时从任意有 checkpoint 的 step 往下重跑：上游复用 mapped output，下游闭包重算；不带 `--from` 时沿用「失败/中断的那步往下」。没有 checkpoint、binding 变了、或非幂等写没 `--force` 都会拒绝。
+`flow.resume <run> [--from <step>] [--force]`：从一条**已结束** run 的 checkpoint 继续，产出**新 run**（`resumed_from` + `resumed_step`），旧记录只读。带 `--from` 时从任意有 checkpoint 的 step 往下重跑：上游复用 mapped output，下游闭包重算；不带 `--from` 时沿用「失败/中断的那步往下」。没有 checkpoint、binding 变了、或非幂等写没 `--force` 都会拒绝。重跑会绕过 step 缓存，否则旧缓存会让重跑变成空操作。
 _Avoid_: 回滚、原地重跑、重试一次
 
 **target 名额（Target slot）**:
