@@ -22,6 +22,11 @@ use crate::kernel::failure::{Class, Failure, Retry};
 #[cfg(test)]
 pub(crate) use super::tls::trust_for_test;
 
+mod args;
+
+pub(crate) use self::args::{failure, integer_arg};
+use self::args::{find, trim_line};
+
 const POLL: Duration = Duration::from_millis(100);
 const MAX_HEAD: usize = 16 * 1024;
 const MAX_HEADERS: usize = 128;
@@ -681,41 +686,6 @@ pub(crate) fn retryable(error: &std::io::Error) -> bool {
     )
 }
 
-fn trim_line(line: &[u8]) -> &[u8] {
-    let line = line.strip_suffix(b"\n").unwrap_or(line);
-    line.strip_suffix(b"\r").unwrap_or(line)
-}
-
-fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    haystack
-        .windows(needle.len())
-        .position(|window| window == needle)
-}
-
-pub(crate) fn failure(detail: impl Into<String>) -> Failure {
-    Failure::new(Class::ImplementationError, Retry::Never, detail.into())
-}
-
 /// Bounded integer argument; absent means the default.
 #[cfg(test)]
 mod tests;
-
-pub(crate) fn integer_arg(
-    arguments: &Value,
-    name: &str,
-    default: usize,
-    min: usize,
-    max: usize,
-) -> Result<usize, Failure> {
-    let Some(value) = arguments.get(name) else {
-        return Ok(default);
-    };
-    let value = value
-        .as_u64()
-        .and_then(|value| usize::try_from(value).ok())
-        .ok_or_else(|| failure(format!("{name} must be an integer")))?;
-    if value < min || value > max {
-        return Err(failure(format!("{name} must be between {min} and {max}")));
-    }
-    Ok(value)
-}

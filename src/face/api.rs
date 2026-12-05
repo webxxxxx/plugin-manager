@@ -40,7 +40,7 @@ mod orchestrate;
 mod settings;
 mod upgrade;
 
-use self::dispatch::{console_response, handler_for};
+use self::dispatch::handler_for;
 
 use super::blob;
 use super::console;
