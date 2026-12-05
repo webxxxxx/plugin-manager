@@ -22,7 +22,8 @@ ADR-0049 把 MCP 做成 flow 作用域的客户端：配置跟着 flow 走、加
   - `data/cores/` —— 宿主托管。只接收**宿主发布者签名的包**，`flow` feature 预装（离线可用），没有 `flow` feature 时也可手动安装。
   - manifest 里声明 `kind` / 信任级别**一律按校验失败处理**——作者不能自封特权。
 - **展示与生命周期**：core 包**不进插件列表**，在「设置」里显示；**只支持升级**，没有启停与卸载。理由：它们是 flow 定义的前提，允许停会让已有 flow 静默坏掉。
-- **store 也覆盖 core**：目录与前端按 kind 分频道（跨仓 `webxxxxx/plugins`），安装/升级事务复用现有 install job；签名、回滚、`minSvcd`（ADR-0042）在 core 频道上不降级。
+- **入口是 chrome，不是包行**：浏览/安装 plugin 仍在「插件 → 可安装 / 待更新」；core 包的版本与升级在「设置 → 系统组件」。**core 不进插件列表，也不进「待更新」**——否则"core 只能升、不能停"的语义会和插件行混在一起。不新增顶层「商店」导航。
+- **商店本身暂不包化**：先作为编译进 svcd 的服务端能力（`store.search` / `store.install`）。只有出现"商店要独立于 svcd 升级"的真实需求时才把它做成 core 包；那时它**只提供能力、不做独立 UI**，未安装或版本过低的可安装视图显示"商店组件缺失/可升级"并指向设置。目录与安装事务复用现有 install job；签名、回滚、`minSvcd`（ADR-0042）对 core 不降级。
 - **MCP 客户端与 sqlite3 是宿主托管的 core 包**：能力进 registry，flow step 直接调；plugin 经下面的桥调。
 - **配置归插件**：MCP server 的 url/headers/token 放**插件级配置**（ADR-0034/0035 的 schema 与表单），也允许调用参数做**非敏感覆盖**（如 `server`、`timeout_ms`）。**凭据永远不进 flow 定义**。
 - **工具清单走缓存**：编辑期拉取并刷新，加载期只用缓存；缓存冷或过期时 `mcp.call` 的 `tool` 不做加载期校验，运行期明确报未知工具；`flow.validate` 不联网。
@@ -35,6 +36,7 @@ ADR-0049 把 MCP 做成 flow 作用域的客户端：配置跟着 flow 走、加
 - #607 的 schema 门禁自动覆盖 core 包（它们就是 registry 里的服务），编辑器不需要为它们写特判。
 - 两个 core 能力从"编译进 svcd"变成"可独立升级的包"：契约版本会漂移，靠 `minSvcd` + schema 门禁 + store 的兼容标记兜住。
 - 安装事务多一个域：签名校验、升级失败回滚、`data/cores` 的清理策略都要写；`svc list` / `flow.targets` 要能区分"用户插件"与"宿主托管"。
+- 入口拆分要一起做：`插件` 页只列 plugin 与它的更新；`设置` 页新增系统组件列表与升级入口。商店（目录能力）留在控制台视图里，不因为 core 包被隐藏而失去入口。
 - `svcd.call` 是新的鉴权面：默认关，打开一条要同时写清"谁可以调、调到什么 effect"，否则插件能借 operator 凭据读任意文件、打任意 URL。
 - flow 目录迁移是破坏性变更：`services.d` 同时装着 core 定义与 flow，拆开后 CLI、文档、控制台、测试都要跟，给一个过渡期。
 - 不做的：单独 core 包格式、manifest 声明信任、只走 store 不预装、MCP 配置跟 flow 走（ADR-0049 原方案）。
