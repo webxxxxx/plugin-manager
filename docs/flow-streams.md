@@ -19,6 +19,11 @@ manifest 的 capability 上声明即透出，复合流的入口则永远没有�
 不按字段切）。没有声明的目标就按整块输出对待；编辑器用它画输出端口，但**运行时不据此
 校验返回**——`$from` 指向不存在的字段仍然是运行期才暴露的事。
 
+`outputSchema` 描述的是投影后的**能力值**，不是 MCP 信封；对象值建议插件用
+`structuredContent` 返回，标量/兼容走 text。MCP 面把同一份 schema 投影到
+`tools/list`；那里它描述 `structuredContent`，纯 text 回复不会带该字段。投影规则与
+`isError` 的失败口径见 [ADR-0051](adr/0051-plugin-reply-projection.md)。
+
 这两个目标的 URL 接受明文与 TLS：`url.sse` 收 `http` / `https`，`url.ws` 收
 `ws` / `wss`，不再按 host 区分（#547）。明文意味着事件内容在网络上是可读的，需要
 TLS 就写 `https` / `wss`。loopback 上可以直接消费 svcd 自己的插件 UI 通道

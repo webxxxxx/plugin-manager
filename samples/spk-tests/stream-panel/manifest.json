@@ -22,6 +22,37 @@
         "type": "object",
         "properties": {},
         "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "service": {
+            "type": "string"
+          },
+          "room": {
+            "type": "string"
+          },
+          "temperature_c": {
+            "type": "number"
+          },
+          "pid": {
+            "type": "integer"
+          },
+          "tick": {
+            "type": "integer"
+          },
+          "uptime_s": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "service",
+          "room",
+          "temperature_c",
+          "pid",
+          "tick",
+          "uptime_s"
+        ]
       }
     },
     {
@@ -39,6 +70,9 @@
           "text"
         ],
         "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "string"
       }
     }
   ],

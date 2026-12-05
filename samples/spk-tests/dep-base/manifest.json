@@ -22,6 +22,25 @@
         "type": "object",
         "properties": {},
         "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "service": {
+            "type": "string"
+          },
+          "pid": {
+            "type": "integer"
+          },
+          "uptime_s": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "service",
+          "pid",
+          "uptime_s"
+        ]
       }
     }
   ]
