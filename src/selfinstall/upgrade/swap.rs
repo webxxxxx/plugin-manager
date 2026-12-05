@@ -7,7 +7,9 @@
 //! that rule lives here once, next to the leftovers it can create.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(windows)]
+use std::path::PathBuf;
 
 #[cfg(not(windows))]
 use super::super::execute::install_alias;
@@ -228,7 +230,6 @@ pub(super) fn link_or_copy(from: &Path, to: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
 
     use super::super::executable_names;
 

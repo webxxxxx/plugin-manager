@@ -42,3 +42,10 @@ ADR-0041 让 User 端点对本地用户开放，Admin 端点仍只给管理员/r
 ## 修订（2026-12-02, #463 关联）
 
 `#463` 先把 HTTP `/mcp` 归位到 bind 推导的 S9 准入（回环免登录）。本 ADR 继续把同一条原则推到控制通道，两者合起来才是「本地一个权限」。
+
+## 修订（2026-12-06, #627）
+
+「组不再是前提」落到实现：`Acl::shared` / `Acl::shared_read_only` 在宿主没有 `svcd`
+本地组时省略该 ACE，而不是让端点绑定失败。`Users`（端点）与 SYSTEM / Administrators
+（目录）本来就覆盖了所有相关主体，组只服务已部署的旧 ACL；安装计划仍在 `sc create`
+之前建组并验证（#152）。这样未装服务的 elevated 宿主（CI runner）也能起 daemon。
