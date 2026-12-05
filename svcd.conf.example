@@ -146,14 +146,12 @@ bind = 127.0.0.1:8787
 
 # Orchestration executor (#490). Every value requires a restart.
 # `flow_max_runs` 是并发「根 run」数的硬顶：子流（step 调另一条 flow）产生的
-# 子 run 不计入，但仍受 `flow_queue`（满队列回 busy）与每流上限约束；`flow_queue`
-# 限制排队 run 数。Per-flow defaults are
-# `flow_runs_per_flow` and `flow_parallel_steps`; a definition's `flow.limits`
-# may raise them, but `flow_max_runs` still caps the total.
-# `flow_runs_store` is `file` (run records under <data>/flow-runs/); `db` is
-# parsed and refused at startup until the database backend exists.
-# Finished records are pruned to `flow_runs_max` files and
-# `flow_runs_keep_days` days.
+# 子 run 不计入，但仍受 `flow_queue`（满队列回 busy）与每流上限约束。每流的
+# 默认值是 `flow_runs_per_flow` 与 `flow_parallel_steps`；定义里的 `flow.limits`
+# 可以抬高它们，但 `flow_max_runs` 仍只管根 run 的总数。
+# `flow_runs_store` 用 `file`（run 记录在 <data>/flow-runs/ 下）；`db` 会在启动时
+# 被解析并拒绝，直到数据库后端落地。
+# 已结束的 run 记录按 `flow_runs_max` 个文件和 `flow_runs_keep_days` 天保留。
 # flow_max_runs = 4
 # flow_queue = 64
 # flow_runs_per_flow = 1

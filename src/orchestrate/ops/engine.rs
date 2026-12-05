@@ -619,15 +619,31 @@ impl Engine {
         }
     }
 
+    /// 并发根 run 数；子 run 不计入 `flow_max_runs`（#590）。
     fn running_roots(&self) -> usize {
         self.runs
             .values()
             .filter(|run| {
-                !run.finished
-                    && run.record.state == crate::orchestrate::model::RunState::Running
+                run.record.state == crate::orchestrate::model::RunState::Running
                     && run.record.parent_run.is_none()
             })
             .count()
+    }
+
+    /// 每流正在跑的 run 数（含子 run）；`approve` 与 `admit` 共用（#590）。
+    fn running_by_flow(&self) -> BTreeMap<String, usize> {
+        let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+        for run in self.runs.values() {
+            if run.record.state == crate::orchestrate::model::RunState::Running {
+                *counts.entry(run.record.flow.clone()).or_default() += 1;
+            }
+        }
+        counts
+    }
+
+    /// 根 run 是否已触到 `flow_max_runs`；子 run 永远不触这条线。
+    fn root_blocked(&self, run: &ActiveRun, running_roots: usize) -> bool {
+        run.record.parent_run.is_none() && running_roots >= self.settings.max_runs
     }
 
     fn admit(&mut self, now: Now, clock: &Clock, calls: &mut dyn StepCalls) {
@@ -645,8 +661,7 @@ impl Engine {
                 self.queued.fetch_sub(1, Ordering::SeqCst);
                 continue;
             };
-            let is_root = run.record.parent_run.is_none();
-            if is_root && running_roots >= self.settings.max_runs {
+            if self.root_blocked(run, running_roots) {
                 deferred.push_back(id);
                 continue;
             }

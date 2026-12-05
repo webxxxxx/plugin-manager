@@ -1189,7 +1189,8 @@ fn is_flow(service: &Service) -> bool {
         .is_some_and(|reference| reference.tag == crate::kernel::registry::COMPOSITE_TAG)
 }
 
-/// Second phase: check targets, derive dependencies, reject cycles.
+/// Second phase: check targets, derive dependencies, reject cycles and call
+/// chains deeper than `MAX_FLOW_DEPTH`.
 ///
 /// Callers run this after the registry is assembled (plugins included). Every
 /// rejected flow is removed from the registry so one bad definition cannot hide
@@ -1286,29 +1287,22 @@ pub fn resolve(
         }
     }
     // 环删完之后再算静态深度：沿「step.target 是另一条 flow」的边取最长链，
-    // 超过上限的 flow 逐条移除并报 flow.limit，detail 带链（#590）。
+    // 超过上限的 flow 逐条移除并报 flow.limit，detail 带链（#590）。删掉一个
+    // flow 后，指向它的调用者会变成坏 target——与主循环同口径，一并移除，
+    // 否则它们会带着悬空 target 静默存活。
     loop {
-        let mut worst: Option<(String, Vec<String>)> = None;
-        for id in registry
-            .managed_values()
-            .filter(|service| is_flow(service))
-            .map(|service| service.id.clone())
-        {
-            let chain = longest_chain(registry, &id);
-            if chain.len().saturating_sub(1) > budget::MAX_FLOW_DEPTH {
-                worst = Some((id, chain));
-                break;
-            }
+        if remove_dangling(registry, &mut issues) {
+            continue;
         }
-        let Some((id, chain)) = worst else {
+        let Some((id, chain)) = deepest_over_limit(registry) else {
             break;
         };
+        let depth = chain.len() - 1;
         registry.remove(&id);
         issues.push(ResolveIssue {
             id: id.clone(),
             error: Error::limit(format!(
-                "flow call depth {} exceeds {}: {}",
-                chain.len() - 1,
+                "flow call depth {depth} exceeds {}: {}",
                 budget::MAX_FLOW_DEPTH,
                 chain.join(" -> ")
             )),
@@ -1317,9 +1311,28 @@ pub fn resolve(
     issues
 }
 
-/// 从 `id` 出发的最长「调用另一条 flow」链（含自身）。环已在调用方删掉。
-fn longest_chain(registry: &Registry, id: &str) -> Vec<String> {
+/// 最长链超过 `MAX_FLOW_DEPTH` 的第一个 flow 及其链。
+fn deepest_over_limit(registry: &Registry) -> Option<(String, Vec<String>)> {
+    for id in registry
+        .managed_values()
+        .filter(|service| is_flow(service))
+        .map(|service| service.id.clone())
+    {
+        let chain = longest_chain(registry, &id, budget::MAX_FLOW_DEPTH);
+        if chain.len().saturating_sub(1) > budget::MAX_FLOW_DEPTH {
+            return Some((id, chain));
+        }
+    }
+    None
+}
+
+/// 从 `id` 出发的最长「调用另一条 flow」链（含自身），最多探到
+/// `limit + 2` 个节点——只需要知道它是否超限，不追求完整链。
+fn longest_chain(registry: &Registry, id: &str, limit: usize) -> Vec<String> {
     let mut best = vec![id.to_string()];
+    if best.len() > limit + 1 {
+        return best;
+    }
     let Some(service) = registry.get(id) else {
         return best;
     };
@@ -1328,12 +1341,47 @@ fn longest_chain(registry: &Registry, id: &str) -> Vec<String> {
             continue;
         }
         let mut chain = vec![id.to_string()];
-        chain.extend(longest_chain(registry, dep));
+        chain.extend(longest_chain(registry, dep, limit));
         if chain.len() > best.len() {
             best = chain;
         }
+        if best.len() > limit + 1 {
+            break;
+        }
     }
     best
+}
+
+/// 移除 target 已不存在的 flow（深度/环删除的级联），返回是否删过。
+fn remove_dangling(registry: &mut Registry, issues: &mut Vec<ResolveIssue>) -> bool {
+    let mut removed = false;
+    loop {
+        let dangling: Vec<(String, String)> = registry
+            .managed_values()
+            .filter(|service| is_flow(service))
+            .find_map(|service| {
+                service
+                    .deps
+                    .iter()
+                    .find(|dep| registry.get(dep).is_none())
+                    .map(|dep| (service.id.clone(), dep.clone()))
+            })
+            .into_iter()
+            .collect();
+        if dangling.is_empty() {
+            return removed;
+        }
+        for (id, dep) in dangling {
+            registry.remove(&id);
+            issues.push(ResolveIssue {
+                id: id.clone(),
+                error: Error::target(format!(
+                    "flow \"{id}\" still targets removed service \"{dep}\""
+                )),
+            });
+            removed = true;
+        }
+    }
 }
 
 fn check_targets(id: &str, flow: &Flow, registry: &Registry) -> Result<(), Error> {

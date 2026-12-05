@@ -202,9 +202,9 @@ pub fn generated(settings: &Settings) -> String {
          # static_root = /srv/www/public\n\
          temp_retention_secs = 7200\n\
          temp_cleanup_interval_secs = 300\n\
-         # Orchestration executor: global concurrent runs (1..64), queued\n\
-         # runs (1..1024), per-flow / per-run defaults, the run-record store\n\
-         # and its retention. `db` is refused at startup in this version.\n\
+         # 编排执行器：并发根 run 数（1..64；子流产生的子 run 不计入）、\n\
+         # 排队 run 数（1..1024）、每流/每 run 默认值、run 记录存储与保留；\n\
+         # `db` 在本版本启动时被拒绝。\n\
          # flow_max_runs = 4\n\
          # flow_queue = 64\n\
          # flow_runs_per_flow = 1\n\
