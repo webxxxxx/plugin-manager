@@ -1,3 +1,4 @@
+#![cfg(test)]
 //! 触发器、store 与流的校验测试：从 `parse.rs` 再拆一块，保持 700 行上限。
 
 use super::*;

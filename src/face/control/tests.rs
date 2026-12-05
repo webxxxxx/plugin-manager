@@ -1,3 +1,4 @@
+#![cfg(test)]
 //! control 通道 RPC 的测试：从 `control.rs` 外置，保持单文件预算。
 
 use super::*;

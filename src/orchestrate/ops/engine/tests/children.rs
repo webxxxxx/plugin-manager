@@ -1,3 +1,4 @@
+#![cfg(test)]
 //! 子 run 与复合 wire 的测试。
 
 use super::*;

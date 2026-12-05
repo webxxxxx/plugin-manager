@@ -1,3 +1,4 @@
+#![cfg(test)]
 //! 计时器与轮询节奏的测试：从 `daemon/tests.rs` 拆出，保持该文件的 size 基线。
 
 use super::*;

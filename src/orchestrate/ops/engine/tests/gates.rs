@@ -1,4 +1,5 @@
-//! 闸门、暂停/批准、repeat 与 cache 的测试。
+#![cfg(test)]
+//! 闸门与暂停/批准的测试。
 
 use super::*;
 #[test]

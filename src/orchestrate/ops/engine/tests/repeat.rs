@@ -1,3 +1,4 @@
+#![cfg(test)]
 //! repeat 与 cache 的测试：从 `gates.rs` 再拆一块，保持 700 行上限。
 
 use super::*;
