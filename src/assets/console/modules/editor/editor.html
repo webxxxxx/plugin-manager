@@ -1,0 +1,37 @@
+    <div class="flow-editor hidden" id="flowEditor" role="dialog" aria-modal="true" aria-label="工作流编辑器">
+      <header class="fe-head">
+        <button type="button" class="ghost fe-back" id="feBack" hidden onclick="flowEditorBack()">‹ 返回</button>
+        <strong class="fe-title" id="feTitle">工作流编辑器</strong>
+        <span class="fe-meta" id="feMeta"></span>
+        <span class="fe-status" id="feStatus"></span>
+        <div class="fe-actions">
+          <button type="button" class="ghost" onclick="flowEditorValidate()">校验</button>
+          <button type="button" onclick="flowEditorSave()">保存</button>
+          <button type="button" class="ghost" onclick="closeFlowEditor()">关闭</button>
+        </div>
+      </header>
+      <p class="fe-error" id="feError" hidden></p>
+      <div class="fe-body">
+        <aside class="fe-pane fe-left">
+          <div class="fe-search">
+            <input id="feQuery" type="search" placeholder="搜索能力…" autocomplete="off" aria-label="搜索能力" oninput="flowEditorSearch(this.value)">
+          </div>
+          <div class="fe-kinds" id="feKinds"></div>
+          <div class="fe-targets" id="feTargets"></div>
+        </aside>
+        <section class="fe-pane fe-canvas">
+          <div class="fe-scroll" id="feScroll">
+            <div class="fe-inner" id="feCanvas" onclick="flowEditorCanvasClick(event)">
+              <svg class="fe-edges" id="feEdges" aria-hidden="true"></svg>
+            </div>
+          </div>
+          <div class="fe-legend">
+            <span><i class="fe-dot fe-dot-val"></i>值端口：点输出字段，再点目标节点</span>
+            <span><i class="fe-dot fe-dot-ev"></i>事件端口：不连下游，只在 step 内收束</span>
+            <span><i class="fe-dot fe-dot-in"></i>入口：needs 汇入</span>
+            <span class="fe-hint">Esc 取消连线；点空白处取消选中</span>
+          </div>
+        </section>
+        <aside class="fe-pane fe-right" id="feInspector"></aside>
+      </div>
+    </div>

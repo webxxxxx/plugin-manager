@@ -433,6 +433,12 @@ function flowRow(flow) {
     run: function () { openTrigger(flow.id); }
   }));
   box.appendChild(rowActionButton({
+    icon: 'edit',
+    label: '编辑 ' + flow.id,
+    title: '节点编辑器',
+    run: function () { openFlowEditor(flow.id); }
+  }));
+  box.appendChild(rowActionButton({
     icon: 'history',
     label: '运行记录 ' + flow.id,
     title: '运行记录',
