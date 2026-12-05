@@ -288,6 +288,20 @@ fn field_for_detail(code: &str, detail: &str) -> Option<&'static str> {
             None
         }
         "flow.schema" => {
+            // A value node with a call-only field: point at that field, not at
+            // the "only evaluates its output" phrase at the end of the detail.
+            if detail.contains("has no target, so ") {
+                for field in [
+                    "input", "timeout", "stream", "retry", "gate", "repeat", "loop", "cache",
+                ] {
+                    if detail.contains(&format!("\"{field}\" has no meaning")) {
+                        return Some(field);
+                    }
+                }
+            }
+            if detail.contains("has no target and no output") {
+                return Some("output");
+            }
             for (needle, field) in [
                 ("retry.attempts", "retry/attempts"),
                 ("retry.backoff_ms", "retry/backoff_ms"),
@@ -691,6 +705,22 @@ mod tests {
         assert_eq!(
             pointer(4, "flow.target", "step \"x\": unknown target"),
             "/flow/steps/4"
+        );
+        assert_eq!(
+            pointer(
+                0,
+                "flow.schema",
+                "step \"s1\" has no target, so \"input\" has no meaning; a value node only evaluates its output"
+            ),
+            "/flow/steps/0/input"
+        );
+        assert_eq!(
+            pointer(
+                0,
+                "flow.schema",
+                "step \"s1\" has no target and no output; a value node must declare the value it evaluates"
+            ),
+            "/flow/steps/0/output"
         );
         assert_eq!(
             flow_pointer("flow.capability", "capability.output is required").as_deref(),

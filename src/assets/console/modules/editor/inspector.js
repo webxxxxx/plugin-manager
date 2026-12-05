@@ -143,6 +143,10 @@ function feServerIssueChinese(issue) {
   if (/is not unique in this flow/.test(detail)) return '同一个 flow 里出现了重复定义';
   if (/is not readable here/.test(detail)) return '这里读不到这个步骤的输出';
   if (/a step reads its transitive needs/.test(detail)) return '步骤只能读取它 needs 祖先里的输出';
+  if ((match = /has no target, so "([^"]+)" has no meaning/.exec(detail))) {
+    return '值节点不能带调用字段' + feQuoted(match[1]) + '（只有 output 有意义）';
+  }
+  if (/has no target and no output/.test(detail)) return '值节点缺少 output';
   if (/has no target/.test(detail)) return '这个值节点没有 target';
   return '「' + label + '」校验未通过，请检查这个步骤或字段';
 }
@@ -839,6 +843,25 @@ function flowEditorStepInspector(host, docKey, step) {
 
   if (!step.target) {
     host.appendChild(feNote('值节点：没有 target，只求值 output，不派发调用。'));
+    const forbidden = ['input', 'timeout', 'stream', 'retry', 'gate', 'repeat', 'loop', 'cache']
+      .filter(function (field) { return step[field] !== undefined; });
+    if (forbidden.length) {
+      const warn = feEl('div', 'fe-sec');
+      warn.appendChild(feEl('h3', '', '值节点不能带调用字段'));
+      warn.appendChild(feNote('这些字段只对调用步骤有意义：' + forbidden.join(' / ')));
+      flowEditorFieldIssues(docKey, step, 'input').forEach(function (issue) {
+        warn.appendChild(feEl('p', 'fe-field-error', feIssueChinese(issue)));
+      });
+      const clean = feEl('button', 'ghost small danger', '清理调用字段');
+      clean.type = 'button';
+      clean.onclick = function () {
+        forbidden.forEach(function (field) { delete step[field]; });
+        flowEditorMarkDirty(docKey);
+        flowEditorTouched();
+      };
+      warn.appendChild(clean);
+      host.appendChild(warn);
+    }
     host.appendChild(flowEditorOutputSection(docKey, step));
     host.appendChild(flowEditorNeedsSection(docKey, step));
     return;
