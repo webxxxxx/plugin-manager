@@ -249,7 +249,7 @@ function systemComponentsPage() {
       // fact instead of reporting "no upgrade source" for an installed one.
       if (!STORE) {
         STORE = services.filter(function (service) {
-          return service.id === 'plugin-store' && service.hasUI === true;
+          return service.kind === 'plugin' && service.id === 'plugin-store' && service.hasUI === true;
         })[0] || null;
       }
       const cores = services.filter(function (service) {
@@ -273,6 +273,8 @@ function systemComponentsPage() {
 /// `kind=core`, or a failed lookup — which is a normal state, not an error.
 function systemCoreCatalog() {
   if (!STORE) return Promise.resolve(null);
+  // The catalog page starts the store for the same read; a stopped store is a
+  // missing data source here, not an error.
   return ensureStoreRunning().then(function (running) {
     if (!running) return null;
     const args = {
@@ -307,19 +309,30 @@ function systemCoreCatalog() {
   });
 }
 
-/// One variant per core id: the newest this host can install. A device build
-/// beats the portable one, exactly like the plugin catalog's picker.
+/// One entry per core id: the newest this host can install. The store's core
+/// view is the same row shape as its plugin view (rows group variants that
+/// share an id, a version and a platform), so the picker is the catalog's own;
+/// a flat row is accepted too, because the caller only needs id + version.
 function systemCoreLatest(items) {
   const latest = {};
   items.forEach(function (row) {
-    const variant = pickVariant(row, HOST.device || '');
-    if (!variant || !variant.id) return;
+    const variant = pickVariant(row, HOST.device || '') || row;
+    const id = variant.id || row.id;
     const version = variant.version || row.version;
-    if (!version) return;
-    const current = latest[variant.id];
-    if (!current || compareVersions(version, current.version) > 0) {
-      latest[variant.id] = { row: row, variant: variant, version: version };
-    }
+    if (!id || !version) return;
+    const current = latest[id];
+    if (current && compareVersions(version, current.version) <= 0) return;
+    // One canonical entry: the install body reads the same facts the version
+    // comparison did, so the two can never disagree about what is being
+    // upgraded.
+    latest[id] = {
+      id: id,
+      name: variant.name || row.name || id,
+      version: version,
+      platform: variant.platform || row.platform || '',
+      device: variant.device || '',
+      size: Number(variant.size_bytes || variant.size || 0)
+    };
   });
   return latest;
 }
@@ -327,8 +340,7 @@ function systemCoreLatest(items) {
 /// Start the host install job for one core. The store only hands over bytes;
 /// the job owns the transaction, the signature gate and the rollback.
 function systemCoreUpgrade(service, available, identity, button, reload) {
-  const variant = available.variant;
-  const size = Number(variant.size_bytes || 0);
+  const size = available.size;
   if (!size) {
     toast('目录缺少包大小，无法升级', 'err');
     return;
@@ -339,15 +351,15 @@ function systemCoreUpgrade(service, available, identity, button, reload) {
   const body = {
     source: 'catalog',
     store: STORE.id,
-    id: variant.id,
-    name: available.row.name,
-    version: available.row.version,
-    platform: available.row.platform,
+    id: available.id,
+    name: available.name,
+    version: available.version,
+    platform: available.platform,
     size: size,
     strategy: 'replace',
     domain: 'core'
   };
-  if (variant.device) body.device = variant.device;
+  if (available.device) body.device = available.device;
   api('/api/v1/installs', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },

@@ -1249,19 +1249,42 @@ const CHECKS = [
         "source: 'catalog'",
         "strategy: 'replace'",
         "domain: 'core'",
+        "id: available.id",
+        "name: available.name",
+        "version: available.version",
+        "platform: available.platform",
+        "size: size",
       ]) {
         if (!body.includes(needle)) {
           throw new Error("a system component upgrade must be the host's core install job: " + needle);
         }
       }
-      const watch = functionBody(page, "systemCoreWatch");
-      if (!watch.includes("'/api/v1/installs/' + encodeURIComponent(job)")) {
-        throw new Error("the upgrade must follow the host job to its end");
-      }
       return "system components upgrade through the host install job with domain=core";
     },
     mutate(page) {
       return page.replace("    domain: 'core'\n", "    domain: 'plugin'\n");
+    },
+  },
+  {
+    id: "system-core-upgrade-follows-the-host-job",
+    run(page) {
+      const watch = functionBody(page, "systemCoreWatch");
+      for (const needle of [
+        "'/api/v1/installs/' + encodeURIComponent(job)",
+        "status.phase === 'done'",
+        "status.phase === 'failed'",
+      ]) {
+        if (!watch.includes(needle)) {
+          throw new Error("the upgrade must follow the host job to its end: " + needle);
+        }
+      }
+      return "the upgrade follows the host install job to done/failed";
+    },
+    mutate(page) {
+      return page.replace(
+        "api('/api/v1/installs/' + encodeURIComponent(job))",
+        "api('/api/v1/installs')",
+      );
     },
   },
   {
