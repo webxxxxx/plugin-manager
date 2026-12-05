@@ -69,7 +69,8 @@ struct RawStep {
     id: String,
     gate: bool,
     needs: Vec<String>,
-    target: Target,
+    /// `None` 是值节点（#601）：不派发调用，只求值 `output`。
+    target: Option<Target>,
     input: Value,
     output: Option<Value>,
     join: Join,

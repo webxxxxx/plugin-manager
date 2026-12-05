@@ -162,7 +162,11 @@ pub(crate) fn aggregate(records: &[RunRecord], filter: &Filter, now_ms: u64) -> 
             if calls == 0 && failed == 0 {
                 continue;
             }
-            let target = targets.entry(step.target.clone()).or_default();
+            // 值节点没有 target，也就没有可归属的调用统计（#601）。
+            let Some(step_target) = step.target.clone() else {
+                continue;
+            };
+            let target = targets.entry(step_target).or_default();
             target.calls = target.calls.saturating_add(calls);
             target.failed = target.failed.saturating_add(failed);
             target.retries = target.retries.saturating_add(retries);
@@ -244,7 +248,7 @@ mod tests {
             repeat_: None,
             queue_ms: None,
             id: id.into(),
-            target: target.into(),
+            target: Some(target.into()),
             state,
             attempts,
             started_at: None,
@@ -497,5 +501,29 @@ mod tests {
         assert_eq!(filtered["window"]["runs"], 1);
         assert_eq!(filtered["flows"][0]["flow"], "alpha");
         assert_eq!(filtered["flows"][0]["runs"], 1);
+    }
+    #[test]
+    fn a_value_node_contributes_no_calls_and_no_target_row() {
+        let mut value_step = step("v", "ignored", StepState::Succeeded, 0, 0);
+        value_step.target = None;
+        let records = vec![record(
+            "r-1",
+            "digest",
+            RunState::Succeeded,
+            "2026-01-01T00:00:00Z",
+            "2026-01-01T00:00:02Z",
+            vec![
+                step("a", "svc.version", StepState::Succeeded, 1, 100),
+                value_step,
+            ],
+        )];
+        let value = aggregate(&records, &Filter::default(), 0);
+        assert_eq!(
+            value["flows"][0]["steps"], 1,
+            "the value node is not a call"
+        );
+        let targets = value["targets"].as_array().expect("targets");
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0]["target"], "svc.version");
     }
 }

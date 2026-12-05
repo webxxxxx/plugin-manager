@@ -92,7 +92,10 @@ impl Flow {
         let mut seen = std::collections::BTreeSet::new();
         let mut deps = Vec::new();
         for step in &self.steps {
-            let service = &step.target.service;
+            let Some(target) = step.target.as_ref() else {
+                continue;
+            };
+            let service = &target.service;
             if crate::kernel::registry::is_reserved_id(service) {
                 continue;
             }

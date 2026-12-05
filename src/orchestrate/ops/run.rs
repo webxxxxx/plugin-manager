@@ -196,7 +196,10 @@ impl ActiveRun {
                 repeat_: None,
                 cached: false,
                 id: step.id.clone(),
-                target: format!("{}.{}", step.target.service, step.target.capability),
+                target: step
+                    .target
+                    .as_ref()
+                    .map(|target| format!("{}.{}", target.service, target.capability)),
                 state: StepState::Pending,
                 attempts: 0,
                 started_at: None,
@@ -342,7 +345,8 @@ impl ActiveRun {
         let service = self
             .flow
             .step(&done.step)
-            .map(|step| step.target.service.clone());
+            .and_then(|step| step.target.as_ref())
+            .map(|target| target.service.clone());
         let Some(step) = self.steps.get(&done.step) else {
             return;
         };
@@ -529,7 +533,12 @@ impl ActiveRun {
                         state.ready_ms = Some(now.mono_ms);
                     }
                 }
-                if self.in_flight >= self.parallel_limit() {
+                // 值节点不占调用名额，也不该被满额的在飞调用挡住（#601）。
+                let is_call = self
+                    .flow
+                    .step(&id)
+                    .is_some_and(|step| step.target.is_some());
+                if is_call && self.in_flight >= self.parallel_limit() {
                     continue;
                 }
                 if top_up {

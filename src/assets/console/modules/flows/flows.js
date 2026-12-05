@@ -1085,7 +1085,7 @@ function stepRow(run, step) {
   main.appendChild(line);
   // target 放在 meta 行：放在名字旁边时，在运行详情里会被截成
   // `svc.versi…`，而 target 是唯一需要完整显示的信息。
-  const meta = [step.target];
+  const meta = [step.target || '值节点'];
   meta.push('尝试 ' + (step.attempts || 0) + ' 次');
   if (step.output_bytes !== undefined) meta.push('输出 ' + step.output_bytes + ' B');
   if (step.class) meta.push('类别 ' + step.class);

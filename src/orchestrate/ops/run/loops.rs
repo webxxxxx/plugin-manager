@@ -159,7 +159,8 @@ impl ActiveRun {
         let service = self
             .flow
             .step(id)
-            .map(|step| step.target.service.as_str())?;
+            .and_then(|step| step.target.as_ref())
+            .map(|target| target.service.as_str())?;
         if target_blocked(env, service) {
             return None;
         }
@@ -303,7 +304,11 @@ impl ActiveRun {
     /// Cancel every in-flight call of one step: its own token, plus every
     /// loop item token (#582). Releases the matching in-flight slots.
     pub(super) fn cancel_step_calls(&mut self, id: &str, env: &mut RunEnv) {
-        let service = self.flow.step(id).map(|step| step.target.service.clone());
+        let service = self
+            .flow
+            .step(id)
+            .and_then(|step| step.target.as_ref())
+            .map(|target| target.service.clone());
         let token = self.steps.get_mut(id).and_then(|step| step.token.take());
         if let Some(token) = token {
             token.cancel();
@@ -317,7 +322,11 @@ impl ActiveRun {
 
     /// Cancel every in-flight item of a loop step and release their slots.
     pub(super) fn cancel_loop_inflight(&mut self, id: &str, env: &mut RunEnv) {
-        let service = self.flow.step(id).map(|step| step.target.service.clone());
+        let service = self
+            .flow
+            .step(id)
+            .and_then(|step| step.target.as_ref())
+            .map(|target| target.service.clone());
         let Some(state) = self
             .steps
             .get_mut(id)

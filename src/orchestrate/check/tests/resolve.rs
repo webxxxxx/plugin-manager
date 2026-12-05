@@ -33,6 +33,73 @@ fn resolve_allows_cache_on_a_read_capability() {
 }
 
 #[test]
+fn resolve_rejects_a_read_entry_that_hides_a_write_step() {
+    // 一条「读」入口里藏着写步骤：下游会按只读身份给它开 step.cache，
+    // 写副作用可能在缓存命中时被跳过（#601）。
+    let mut registry = registry(vec![
+        writer("writer", "put"),
+        flow_service(
+            "digest",
+            flow_with_capability(json!([step("x", "writer.put")]), "read", false),
+        ),
+    ]);
+    let issues = resolve(&mut registry, &limits());
+    assert_eq!(issues.len(), 1, "{issues:?}");
+    assert_eq!(issues[0].error.code, Code::Capability);
+    assert!(issues[0]
+        .error
+        .detail
+        .contains("capability.effect is \"read\""));
+    assert!(issues[0].error.detail.contains("\"x\""), "{issues:?}");
+    assert!(registry.get("digest").is_none());
+}
+
+#[test]
+fn resolve_allows_a_write_entry_that_calls_a_write_step() {
+    let mut registry = registry(vec![
+        writer("writer", "put"),
+        flow_service(
+            "digest",
+            flow_with_capability(json!([step("x", "writer.put")]), "write", false),
+        ),
+    ]);
+    let issues = resolve(&mut registry, &limits());
+    assert!(issues.is_empty(), "{issues:?}");
+}
+
+#[test]
+fn resolve_rejects_an_idempotent_entry_over_a_non_idempotent_step() {
+    let mut registry = registry(vec![
+        writer("writer", "put"),
+        flow_service(
+            "digest",
+            flow_with_capability(json!([step("x", "writer.put")]), "write", true),
+        ),
+    ]);
+    let issues = resolve(&mut registry, &limits());
+    assert_eq!(issues.len(), 1, "{issues:?}");
+    assert_eq!(issues[0].error.code, Code::Capability);
+    assert!(issues[0]
+        .error
+        .detail
+        .contains("capability.idempotent is true"));
+    assert!(registry.get("digest").is_none());
+}
+
+#[test]
+fn resolve_allows_a_read_entry_over_read_steps() {
+    let mut registry = registry(vec![
+        callable("weather", "get"),
+        flow_service(
+            "digest",
+            flow_with_capability(json!([step("x", "weather.get")]), "read", true),
+        ),
+    ]);
+    let issues = resolve(&mut registry, &limits());
+    assert!(issues.is_empty(), "{issues:?}");
+}
+
+#[test]
 fn resolve_derives_deps_from_targets() {
     let mut registry = registry(vec![
         callable("weather", "get"),
@@ -183,4 +250,39 @@ fn resolve_fails_dependants_of_a_removed_flow() {
     assert_eq!(issues.len(), 2, "{issues:?}");
     assert!(registry.get("broken").is_none());
     assert!(registry.get("dependent").is_none());
+}
+
+#[test]
+fn resolve_accepts_a_value_node_entrance() {
+    let mut registry = registry(vec![flow_service(
+        "digest",
+        flow_with_capability(json!([{"id": "x", "output": {"ok": true}}]), "read", true),
+    )]);
+    let issues = resolve(&mut registry, &limits());
+    assert!(issues.is_empty(), "{issues:?}");
+}
+
+#[test]
+fn resolve_derives_deps_ignoring_value_nodes() {
+    let mut registry = registry(vec![
+        callable("weather", "get"),
+        flow_service(
+            "digest",
+            flow_with_capability(
+                json!([
+                    step("x", "weather.get"),
+                    {"id": "v", "needs": ["x"], "output": {"ok": true}}
+                ]),
+                "read",
+                true,
+            ),
+        ),
+    ]);
+    let issues = resolve(&mut registry, &limits());
+    assert!(issues.is_empty(), "{issues:?}");
+    assert_eq!(
+        registry.get("digest").expect("flow").deps,
+        vec!["weather"],
+        "a value node contributes no dependency"
+    );
 }

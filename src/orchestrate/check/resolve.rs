@@ -197,33 +197,80 @@ pub(crate) fn remove_dangling(registry: &mut Registry, issues: &mut Vec<ResolveI
 }
 
 pub(crate) fn check_targets(id: &str, flow: &Flow, registry: &Registry) -> Result<(), Error> {
+    // 入口的能力面由作者声明，但它的 effect / idempotent 不能比成员更强（#601）：
+    // 否则一条「读」入口可以藏一个写步骤，下游再按只读身份给它开 step.cache，
+    // 写副作用就可能在缓存命中时被跳过。
+    // (step id, "service.capability")：报错要同时点名是哪一步、调的哪个能力。
+    let mut write_step: Option<(&str, String)> = None;
+    let mut non_idempotent_step: Option<(&str, String)> = None;
     for step in &flow.steps {
-        if step.target.service == id {
+        let Some(target) = step.target.as_ref() else {
+            // 值节点没有能力面，也就没有 target 可查（#601）。
+            continue;
+        };
+        if target.service == id {
             return Err(Error::target(format!(
                 "step \"{}\" targets its own flow \"{id}\"; a flow may call a capability, not itself",
                 step.id
             )));
         }
-        let Some(target) = registry.get(&step.target.service) else {
+        let Some(service) = registry.get(&target.service) else {
             return Err(Error::target(format!(
                 "step \"{}\" targets unknown service \"{}\"",
-                step.id, step.target.service
+                step.id, target.service
             )));
         };
-        let Some(capability) = target
+        let Some(capability) = service
             .contract
-            .capability(&CapabilityName::new(step.target.capability.clone()))
+            .capability(&CapabilityName::new(target.capability.clone()))
         else {
             return Err(Error::target(format!(
                 "step \"{}\" targets unknown capability \"{}\" on service \"{}\"",
-                step.id, step.target.capability, step.target.service
+                step.id, target.capability, target.service
             )));
         };
         if step.cache && capability.effect != Effect::Read {
             return Err(Error::target(format!(
                 "step \"{}\": cache is only allowed on read capabilities ({} is a write)",
-                step.id, step.target.capability
+                step.id, target.capability
             )));
+        }
+        if capability.effect == Effect::Write && write_step.is_none() {
+            write_step = Some((
+                step.id.as_str(),
+                format!("{}.{}", target.service, target.capability),
+            ));
+        }
+        if !capability.idempotent && non_idempotent_step.is_none() {
+            non_idempotent_step = Some((
+                step.id.as_str(),
+                format!("{}.{}", target.service, target.capability),
+            ));
+        }
+    }
+    if let Some(entry) = flow.capability.as_ref() {
+        if entry.effect == Effect::Read {
+            if let Some((step, capability)) = write_step {
+                return Err(Error::new(
+                    Code::Capability,
+                    format!(
+                        "capability.effect is \"read\" but step \"{step}\" calls write capability \
+                         \"{capability}\"; a composite may not claim less than its steps do"
+                    ),
+                ));
+            }
+        }
+        if entry.idempotent {
+            if let Some((step, capability)) = non_idempotent_step {
+                return Err(Error::new(
+                    Code::Capability,
+                    format!(
+                        "capability.idempotent is true but step \"{step}\" calls non-idempotent \
+                         capability \"{capability}\"; every step must be idempotent for the \
+                         composite to claim it"
+                    ),
+                ));
+            }
         }
     }
     for (field, notify) in [

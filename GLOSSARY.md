@@ -257,7 +257,7 @@ _Avoid_: 回滚、原地重跑、重试一次
 _Avoid_: 限流、速率限制、并发池
 
 **失败策略（Failure policy）**:
-step 的 `on_error`：`fail`（默认）让失败按 join 与 run 终态传播；`continue` 仍把 step 记为 Failed、输出仍缺席、下游 join 仍按 Failed 判，但**不再让 run 因此失败**（`partial` 为 true）；入口 step 不能用 `continue`。loop 的 `max_failures` 是同一策略在 item 级的形态：容忍的失败在输出里占 null 位，超过上限才让 step 失败。
+step 的 `on_error`：`fail`（默认）让失败按 join 与 run 终态传播；`continue` 仍把 step 记为 Failed、输出仍缺席、下游 join 仍按 Failed 判，但**不再让 run 因此失败**（`partial` 为 true）；入口 step 不能用 `continue`。loop 的 `max_failures` 是同一策略在 item 级的形态：容忍的失败在输出里占 null 位，超过上限才让 step 失败。有入口的流同样适用：`capability` 只决定返回值是哪个步骤，不赦免任何 `fail` 步骤（[ADR-0045](docs/adr/0045-failure-authority-is-on-error.md)）。
 _Avoid_: 忽略错误、吞异常、可选步骤
 
 **重试（Retry）**:
@@ -406,6 +406,8 @@ _Avoid_: 工作流、pipeline；也不要拿「编排」当名词用——编排
 
 **步骤（Step）**:
 流图里的一个节点：目标 `<service>.<capability>`、输入映射、可选输出映射、`needs` 与 `join`（以及 `when` / `loop`）。步骤 id 进 JSON Pointer，charset 与 service id 相同。步骤的 `/reply` 是能力值：内置与复合入口直接给值，插件的 MCP 工具结果由 daemon 投影（`structuredContent` 优先、单 text 按 JSON、`isError` 即失败）。步骤的 data 事件策略（`stream`）见 [docs/flow-streams.md](docs/flow-streams.md)。
+
+省略 `target` 的步骤是**值节点**：不派发调用，只求值 `output`，结果就是它的值；不占并发名额、不计调用预算、不参与依赖，唯一失败是表达式错（[ADR-0046](docs/adr/0046-value-nodes.md)）。`input` / `timeout` / `stream` / `retry` / `gate` / `repeat` / `loop` / `cache` 只对调用步骤有意义，值节点带上它们会被加载期拒绝。
 _Avoid_: 节点、任务、stage
 
 **collect / fold**:

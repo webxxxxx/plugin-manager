@@ -23,10 +23,10 @@
 | 文件 | 场景 | 覆盖点 |
 | --- | --- | --- |
 | `sample-svc-probe.json` | 服务自检 | `svc.version` / `svc.health` 并行、`join`、`when`、`$default` / `$exists` / `$len` |
-| `sample-url-fetch.json` | 网站可用性检查 | `url.head` → 条件 `url.get`、`/input` 带缺省值、入口能力、失败后仍能收口的 `best_effort` |
+| `sample-url-fetch.json` | 网站可用性检查 | `url.head` → 条件 `url.get`、`/input` 带缺省值、入口能力、值节点收口的 `best_effort` |
 | `sample-script-report.json` | 运行外部脚本 | `script.run` 链式调用、按退出码 `when` 门控、`$in` / `$starts_with` |
 | `sample-file-roundtrip.json` | 生成并校验文件 | `file.write` → `file.read` → `file.list`、`$map`、`$contains` |
-| `sample-fanout-quorum.json` | 多站点巡检 | 三路并行、`all_success` / `quorum` / `any_success` 三种汇合并存、`best_effort` 报告、`$filter` / `$add` / `$if` |
+| `sample-fanout-quorum.json` | 多站点巡检 | 三路并行、`all_success` / `quorum` / `any_success` 三种汇合并存、`best_effort` 报告、无 target 的值节点收口、`$filter` / `$add` / `$if` |
 | `sample-loop-files.json` | 批量处理目录 | `loop` + `filter`、`/item` 与 `/index`、逐项输出映射、`$mul` / `$mod` |
 | `sample-stream-two-ways.json` | 实时事件流 | `url.sse` 的 `fold` 与 `collect`、`url.ws` 的 `collect`、`/acc` 的 `$default` 初值 |
 | `sample-nightly-pipeline.json` | 每日报告流水线 | `triggers`（interval + cron）、`checkpoint`、`limits`、循环读文件后写报告并校验 |
@@ -118,10 +118,13 @@ flow delete sample-svc-probe
   `flow_parallel_steps` 或定义里的 `limits.max_parallel_steps`。
 - **汇合只数 `succeeded`**：`quorum` / `any_success` 不把 skipped 或 failed 当成功；
   `best_effort` 等所有前驱落定后无条件放行。放行条件不满足时，该步是 **skipped** 而不是失败。
-- **入口决定 run 的终态**：声明了 `capability.output` 的流，run 状态取那个步骤的状态，
-  其余步骤的 failed/skipped 只把记录标成 `partial`；没有入口的流，任何一步失败都会让
-  run 失败。这也是 `sample-url-fetch` 和 `sample-fanout-quorum` 用 `svc.health` 做收口
-  步骤的原因：调用便宜、不依赖外部服务，输出映射可以把前面各分支拼成最终结果。
+- **`on_error` 决定 run 的成败，入口只决定返回值**：任何 `on_error: "fail"`（默认）的步骤
+  失败都会让 run 失败，声明没声明 `capability` 都一样；要让某个分支的失败被容忍，就在
+  那一步写 `on_error: "continue"`，run 会 succeeded + `partial`。`capability.output` 只
+  说明返回值取哪个步骤的输出。
+- **汇合/收口可以没有 target**：省略 `target` 的步骤是值节点，只求值 `output`，不派发
+  调用、不占并发名额、不计调用预算。`sample-fanout-quorum` 的三种判定与最终报告、
+  `sample-url-fetch` 的 `summary` 都是值节点。
 - **`/steps/<id>` 只能读祖先**：能读的是 `needs` 的传递闭包，不是"已经跑过的任意步骤"。
   想读一个分支的输出，就必须把那个分支写进 `needs`（或它的下游链）。
 - **skipped 的步骤没有输出**：读它会产生 missing path。要么用 `$default` 给兜底，要么

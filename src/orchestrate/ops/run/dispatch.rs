@@ -26,6 +26,10 @@ impl ActiveRun {
         if self.finished {
             return false;
         }
+        // 调用步骤一定有 target；值节点在 `schedule` 里就被拦下了（#601）。
+        let Some(target) = step.target.as_ref() else {
+            return false;
+        };
         let input = match self.steps.get(id).and_then(|step| step.fixed_input.clone()) {
             Some(input) => input,
             None => match self.eval_value(&step.input, item.as_ref(), index) {
@@ -49,10 +53,10 @@ impl ActiveRun {
         let cache_enabled =
             step.cache && step.stream.is_none() && self.record.resumed_from.is_none();
         let cache_key = if cache_enabled {
-            let version = calls.version(&step.target.service);
+            let version = calls.version(&target.service);
             Some(crate::orchestrate::ops::cache::CacheStore::key(
-                &step.target.service,
-                &step.target.capability,
+                &target.service,
+                &target.capability,
                 &input,
                 version.as_deref(),
             ))
@@ -68,7 +72,7 @@ impl ActiveRun {
             }
         }
         // 以下才是真实调用：先过每 target 名额（#585），再查 run 预算。
-        if target_blocked(env, &step.target.service) {
+        if target_blocked(env, &target.service) {
             return false;
         }
         if self.budget_steps >= env.budget.max_steps {
@@ -200,7 +204,7 @@ impl ActiveRun {
                 tally.drop_one();
             }
         });
-        acquire_target(env, &step.target.service);
+        acquire_target(env, &target.service);
         let done: ReplySink = Box::new(move |outcome| {
             let outcome = match outcome {
                 Ok(Reply::Value(value)) => Ok(value),
@@ -222,8 +226,8 @@ impl ActiveRun {
         };
         match calls.invoke(
             &self.record.flow,
-            &step.target.service,
-            &step.target.capability,
+            &target.service,
+            &target.capability,
             input,
             timeout,
             Some(events),
@@ -248,7 +252,7 @@ impl ActiveRun {
                 }
             }
             Err(error) => {
-                release_target(env, &step.target.service);
+                release_target(env, &target.service);
                 let failure = error.into_failure();
                 if let Some(index) = index {
                     if let Some(state) = self

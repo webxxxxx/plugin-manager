@@ -42,11 +42,8 @@
       },
       {
         "id": "summary",
-        "target": "svc.health",
         "needs": ["head", "fetch"],
         "join": {"mode": "best_effort"},
-        "timeout": 10,
-        "input": {},
         "output": {
           "url": {"$default": [{"$from": "/input/url"}, {"$from": "/const/default_url"}]},
           "head_status": {"$default": [{"$from": "/steps/head/output/status"}, 0]},

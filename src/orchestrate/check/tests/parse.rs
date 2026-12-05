@@ -23,8 +23,9 @@ fn parses_a_one_step_flow() {
     let parsed = parse(&minimal()).expect("valid");
     assert_eq!(parsed.steps.len(), 1);
     assert_eq!(parsed.steps[0].id, "ping");
-    assert_eq!(parsed.steps[0].target.service, "svc");
-    assert_eq!(parsed.steps[0].target.capability, "version");
+    let target = parsed.steps[0].target.as_ref().expect("a call step");
+    assert_eq!(target.service, "svc");
+    assert_eq!(target.capability, "version");
     assert_eq!(parsed.steps[0].join, Join::AllSuccess);
     assert!(parsed.capability.is_none());
     assert!(
@@ -629,4 +630,52 @@ fn steps_and_needs_have_static_caps() {
         steps.push(step(need, "x.y"));
     }
     assert_eq!(code(&flow(json!(steps))), Code::Limit);
+}
+
+#[test]
+fn a_value_node_declares_output_and_rejects_call_fields() {
+    let parsed = parse(&flow(json!([{
+        "id": "v",
+        "needs": [],
+        "when": true,
+        "output": {"a": 1}
+    }])))
+    .expect("valid value node");
+    assert!(parsed.steps[0].target.is_none());
+    assert_eq!(parsed.steps[0].join, Join::AllSuccess);
+
+    for (key, value) in [
+        ("input", json!({"x": 1})),
+        ("timeout", json!(5)),
+        ("stream", json!({"mode": "collect"})),
+        ("retry", json!({"attempts": 2})),
+        ("gate", json!(true)),
+        ("repeat", json!({"max": 2, "until": true})),
+        ("loop", json!({"over": [1], "max": 1})),
+        ("cache", json!(true)),
+    ] {
+        let mut v = json!({"steps": [{"id": "v", "output": 1}]});
+        v["steps"][0][key] = value;
+        let error = parse(&v).expect_err(key);
+        assert_eq!(error.code, Code::Schema, "{key}: {error:?}");
+        assert!(error.detail.contains(key), "{key}: {error:?}");
+    }
+}
+
+#[test]
+fn a_value_node_without_output_is_rejected() {
+    let error = parse(&flow(json!([{"id": "v"}]))).expect_err("no value");
+    assert_eq!(error.code, Code::Schema);
+    assert!(error.detail.contains("no output"), "{error:?}");
+}
+
+#[test]
+fn a_value_node_cannot_read_reply() {
+    let error = parse(&flow(json!([{
+        "id": "v",
+        "output": {"x": {"$from": "/reply/y"}}
+    }])))
+    .expect_err("a value node has no reply");
+    assert_eq!(error.code, Code::Map);
+    assert!(error.detail.contains("/reply"), "{error:?}");
 }

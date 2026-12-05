@@ -205,7 +205,9 @@ fn is_false(value: &bool) -> bool {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StepRecord {
     pub id: String,
-    pub target: String,
+    /// `"<service>.<capability>"`；值节点没有 target，因此该字段在记录里省略（#601）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
     pub state: StepState,
     pub attempts: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]

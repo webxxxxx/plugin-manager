@@ -220,19 +220,26 @@ pub(crate) fn retry_projection(host: &Supervisor, engine: &Engine, run: &str) ->
                 .iter()
                 .find(|step| step.id == id)
                 .ok_or_else(|| format!("step {id} is not in flow {}", record.flow))?;
-            let Some(target) = host.registry.get(&definition.target.service) else {
+            let Some(step_target) = definition.target.as_ref() else {
+                // 值节点没有能力面：纯计算，按只读且幂等计（#601）。
+                return Ok(StepFacts {
+                    effect: Effect::Read,
+                    idempotent: true,
+                });
+            };
+            let Some(target) = host.registry.get(&step_target.service) else {
                 return Err(format!(
                     "step {id} targets unknown service {}",
-                    definition.target.service
+                    step_target.service
                 ));
             };
             let Some(capability) = target
                 .contract
-                .capability(&CapabilityName::new(definition.target.capability.clone()))
+                .capability(&CapabilityName::new(step_target.capability.clone()))
             else {
                 return Err(format!(
                     "step {id} targets unknown capability {}",
-                    definition.target.capability
+                    step_target.capability
                 ));
             };
             Ok(StepFacts {

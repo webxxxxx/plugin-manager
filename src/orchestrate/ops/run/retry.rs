@@ -101,7 +101,11 @@ impl ActiveRun {
                 Retry::After(Duration::from_secs(1)),
                 "step timed out",
             );
-            let service = self.flow.step(&id).map(|step| step.target.service.clone());
+            let service = self
+                .flow
+                .step(&id)
+                .and_then(|step| step.target.as_ref())
+                .map(|target| target.service.clone());
             match item {
                 Some(index) => {
                     let live = self
