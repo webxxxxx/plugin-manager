@@ -14,15 +14,15 @@ impl ActiveRun {
     pub(crate) fn schedule_loop(
         &mut self,
         id: &str,
-        step: &Step,
         facts: TargetFacts,
         now: Now,
         clock: &Clock,
         env: &mut RunEnv,
         calls: &mut dyn StepCalls,
     ) {
-        let Some(loop_def) = step.loop_.as_ref() else {
-            return;
+        let (max, parallel) = match self.flow.step(id).and_then(|step| step.loop_.as_ref()) {
+            Some(loop_def) => (loop_def.max, loop_def.parallel),
+            None => return,
         };
         let needs_init = self
             .steps
@@ -30,7 +30,13 @@ impl ActiveRun {
             .and_then(|step| step.loop_state.as_ref())
             .is_none();
         if needs_init {
-            let over = match self.eval_value(&loop_def.over, None, None) {
+            let evaluated = {
+                let Some(loop_def) = self.flow.step(id).and_then(|step| step.loop_.as_ref()) else {
+                    return;
+                };
+                self.eval_value(&loop_def.over, None, None)
+            };
+            let over = match evaluated {
                 Ok(value) => value,
                 Err(error) => {
                     self.settle_failed(id, eval_failure(error), clock.epoch_ms(), clock, env);
@@ -51,7 +57,7 @@ impl ActiveRun {
                 );
                 return;
             };
-            if items.len() > loop_def.max as usize {
+            if items.len() > max as usize {
                 self.settle_failed(
                     id,
                     Failure::new(
@@ -60,7 +66,7 @@ impl ActiveRun {
                         format!(
                             "loop.over produced {} items, above loop.max {}",
                             items.len(),
-                            loop_def.max
+                            max
                         ),
                     ),
                     clock.epoch_ms(),
@@ -74,7 +80,7 @@ impl ActiveRun {
             if let Some(state) = self.steps.get_mut(id) {
                 state.loop_state = Some(LoopState {
                     items,
-                    parallel: loop_def.parallel,
+                    parallel,
                     status: vec![LoopItemStatus::Pending; len],
                     outputs: vec![None; len],
                     attempts: vec![0; len],
@@ -91,7 +97,7 @@ impl ActiveRun {
         }
 
         // Fill up to the step's own concurrency and the run's remaining slots.
-        let step_parallel = loop_def.parallel.max(1) as usize;
+        let step_parallel = parallel.max(1) as usize;
         let run_limit = self.parallel_limit();
         loop {
             // 预算耗尽/被取消时 dispatch 会让 run 结束：别再填 item（#587 修复）。
@@ -102,8 +108,17 @@ impl ActiveRun {
             else {
                 break;
             };
-            if let Some(filter) = loop_def.filter.as_ref() {
-                match self.eval_bool(filter, Some(&item), Some(index)) {
+            let checked = {
+                let Some(loop_def) = self.flow.step(id).and_then(|step| step.loop_.as_ref()) else {
+                    return;
+                };
+                loop_def
+                    .filter
+                    .as_ref()
+                    .map(|filter| self.eval_bool(filter, Some(&item), Some(index)))
+            };
+            if let Some(checked) = checked {
+                match checked {
                     Ok(true) => {}
                     Ok(false) => {
                         self.mark_loop_item(id, index, LoopItemStatus::Filtered);
@@ -123,17 +138,8 @@ impl ActiveRun {
                     }
                 }
             }
-            let dispatched = self.dispatch(
-                id,
-                step,
-                facts,
-                Some(item),
-                Some(index),
-                now,
-                clock,
-                env,
-                calls,
-            );
+            let dispatched =
+                self.dispatch(id, facts, Some(item), Some(index), now, clock, env, calls);
             if !dispatched {
                 break;
             }

@@ -14,7 +14,6 @@ impl ActiveRun {
     pub(super) fn dispatch(
         &mut self,
         id: &str,
-        step: &Step,
         facts: TargetFacts,
         item: Option<Value>,
         index: Option<usize>,
@@ -27,36 +26,59 @@ impl ActiveRun {
             return false;
         }
         // 调用步骤一定有 target；值节点在 `schedule` 里就被拦下了（#601）。
-        let Some(target) = step.target.as_ref() else {
+        let Some((service, capability)) = self
+            .flow
+            .step(id)
+            .and_then(|step| step.target.as_ref())
+            .map(|target| (target.service.clone(), target.capability.clone()))
+        else {
             return false;
+        };
+        // 先在只读借用里取齐后续要用的标量，避免 `&Step` 跨过下面的
+        // `&mut self` 调用（这就是旧实现 clone 整个 Step 的原因）。
+        let (cache_enabled, repeat_declared, timeout_secs) = {
+            let Some(step) = self.flow.step(id) else {
+                return false;
+            };
+            (
+                step.cache && step.stream.is_none() && self.record.resumed_from.is_none(),
+                step.repeat.is_some(),
+                step.timeout_secs,
+            )
         };
         let input = match self.steps.get(id).and_then(|step| step.fixed_input.clone()) {
             Some(input) => input,
-            None => match self.eval_value(&step.input, item.as_ref(), index) {
-                Ok(value) => value,
-                Err(error) => {
-                    // A loop item's failure must cancel its siblings and name
-                    // the item that triggered it (#582 review).
-                    self.cancel_loop_inflight(id, env);
-                    if let Some(state) = self.steps.get_mut(id) {
-                        state.current_index = index;
+            None => {
+                let evaluated = {
+                    let Some(step) = self.flow.step(id) else {
+                        return false;
+                    };
+                    self.eval_value(&step.input, item.as_ref(), index)
+                };
+                match evaluated {
+                    Ok(value) => value,
+                    Err(error) => {
+                        // A loop item's failure must cancel its siblings and name
+                        // the item that triggered it (#582 review).
+                        self.cancel_loop_inflight(id, env);
+                        if let Some(state) = self.steps.get_mut(id) {
+                            state.current_index = index;
+                        }
+                        self.settle_failed(id, eval_failure(error), clock.epoch_ms(), clock, env);
+                        return true;
                     }
-                    self.settle_failed(id, eval_failure(error), clock.epoch_ms(), clock, env);
-                    return true;
                 }
-            },
+            }
         };
         // 步骤缓存（#594）：只对只读、无 stream 的步骤生效；命中就当一次
         // 本地完成走正常结算（输出映射、loop item、记录都不变）。
         // 重跑（#593）的 run 绕过缓存：`flow.resume --from` 的语义是「真的再执行
         // 下游」，命中旧缓存会让重跑变成空操作。
-        let cache_enabled =
-            step.cache && step.stream.is_none() && self.record.resumed_from.is_none();
         let cache_key = if cache_enabled {
-            let version = calls.version(&target.service);
+            let version = calls.version(&service);
             Some(crate::orchestrate::ops::cache::CacheStore::key(
-                &target.service,
-                &target.capability,
+                &service,
+                &capability,
                 &input,
                 version.as_deref(),
             ))
@@ -71,8 +93,15 @@ impl ActiveRun {
                 state.cache_missed = true;
             }
         }
+        // 缓存命中不走真实调用，也就不需要 stream 累加器；放在命中判断之后。
+        let stream = {
+            let Some(step) = self.flow.step(id) else {
+                return false;
+            };
+            step.stream.as_ref().map(StreamState::new)
+        };
         // 以下才是真实调用：先过每 target 名额（#585），再查 run 预算。
-        if target_blocked(env, &target.service) {
+        if target_blocked(env, &service) {
             return false;
         }
         if self.budget_steps >= env.budget.max_steps {
@@ -90,8 +119,7 @@ impl ActiveRun {
             );
             return true;
         }
-        let timeout = step
-            .timeout_secs
+        let timeout = timeout_secs
             .map(Duration::from_secs)
             .unwrap_or(facts.default_timeout);
         let attempt = {
@@ -99,7 +127,7 @@ impl ActiveRun {
                 return false;
             };
             // 第一轮 repeat：先建运行态，完成回调才知道要走 repeat 路径（#592）。
-            if step.repeat.is_some() && state.repeat_state.is_none() {
+            if repeat_declared && state.repeat_state.is_none() {
                 state.repeat_state = Some(RepeatState {
                     rounds: 0,
                     next_at_ms: None,
@@ -139,7 +167,6 @@ impl ActiveRun {
         self.persist_step(id, StepState::Running, None, clock.epoch_ms(), env);
         // A declared stream policy accumulates this attempt's data events; a
         // retry creates a fresh accumulator, so fold restarts from null.
-        let stream = step.stream.as_ref().map(StreamState::new);
         if let Some(state) = &stream {
             if let Some(step_run) = self.steps.get_mut(id) {
                 step_run.stream = Some(state.clone());
@@ -204,7 +231,7 @@ impl ActiveRun {
                 tally.drop_one();
             }
         });
-        acquire_target(env, &target.service);
+        acquire_target(env, &service);
         let done: ReplySink = Box::new(move |outcome| {
             let outcome = match outcome {
                 Ok(Reply::Value(value)) => Ok(value),
@@ -226,8 +253,8 @@ impl ActiveRun {
         };
         match calls.invoke(
             &self.record.flow,
-            &target.service,
-            &target.capability,
+            &service,
+            &capability,
             input,
             timeout,
             Some(events),
@@ -252,7 +279,7 @@ impl ActiveRun {
                 }
             }
             Err(error) => {
-                release_target(env, &target.service);
+                release_target(env, &service);
                 let failure = error.into_failure();
                 if let Some(index) = index {
                     if let Some(state) = self

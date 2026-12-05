@@ -31,16 +31,16 @@ impl ActiveRun {
         env: &mut RunEnv,
         calls: &mut dyn StepCalls,
     ) -> bool {
-        let Some(step) = self.flow.step(id).cloned() else {
-            return false;
+        let join = match self.flow.step(id) {
+            Some(step) => self.join_admits(step),
+            None => return false,
         };
-        let join = self.join_admits(&step);
         if !join {
             self.settle_skipped(id, SkipReason::Join, clock.epoch_ms(), env);
             return true;
         }
         if !self.when_checked(id) {
-            let checked = match step.when.as_ref() {
+            let checked = match self.flow.step(id).and_then(|step| step.when.as_ref()) {
                 None => Ok(true),
                 Some(when) => self.eval_when(when),
             };
@@ -61,16 +61,24 @@ impl ActiveRun {
             }
         }
         // 值节点（#601）：没有调用，也就没有 facts、超时、名额、重试与事件。
-        if step.target.is_none() {
-            self.schedule_value(id, &step, clock, env);
+        let is_value = self.flow.step(id).is_some_and(|step| step.target.is_none());
+        if is_value {
+            self.schedule_value(id, clock, env);
             return true;
         }
-        let target = step.target.as_ref().expect("the value node returned above");
-        let Some(facts) = calls.target(&target.service, &target.capability) else {
+        let Some((service, capability)) = self
+            .flow
+            .step(id)
+            .and_then(|step| step.target.as_ref())
+            .map(|target| (target.service.clone(), target.capability.clone()))
+        else {
+            return false;
+        };
+        let Some(facts) = calls.target(&service, &capability) else {
             let failure = Failure::new(
                 Class::MissingDependency,
                 Retry::After(Duration::from_secs(5)),
-                format!("target {}.{} is gone", target.service, target.capability),
+                format!("target {service}.{capability} is gone"),
             );
             self.settle_failed(id, failure, clock.epoch_ms(), clock, env);
             return true;
@@ -80,15 +88,18 @@ impl ActiveRun {
         }
         // 人工闸门（#591）：派发这一步之前暂停整条 run，批准后只放过一次。
         let approved = self.steps.get(id).is_some_and(|state| state.gate_approved);
-        if step.gate && !approved {
+        let gate = self.flow.step(id).is_some_and(|step| step.gate);
+        if gate && !approved {
             self.pause(id, now, clock, env);
             return true;
         }
-        if step.loop_.is_some() {
-            self.schedule_loop(id, &step, facts, now, clock, env, calls);
+        let has_loop = self.flow.step(id).is_some_and(|step| step.loop_.is_some());
+        if has_loop {
+            self.schedule_loop(id, facts, now, clock, env, calls);
             return true;
         }
-        if step.repeat.is_some() {
+        let has_repeat = self.flow.step(id).is_some_and(|step| step.repeat.is_some());
+        if has_repeat {
             let ready = self
                 .steps
                 .get(id)
@@ -98,13 +109,22 @@ impl ActiveRun {
                 return false;
             }
         }
-        self.dispatch(id, &step, facts, None, None, now, clock, env, calls)
+        self.dispatch(id, facts, None, None, now, clock, env, calls)
     }
 
     /// 值节点（#601）：不派发调用，只求值 `output`；结果就是这一步的值。
-    fn schedule_value(&mut self, id: &str, step: &Step, clock: &Clock, env: &mut RunEnv) {
-        let Some(expr) = step.output.as_ref() else {
-            self.settle_failed(
+    fn schedule_value(&mut self, id: &str, clock: &Clock, env: &mut RunEnv) {
+        let evaluated = self
+            .flow
+            .step(id)
+            .and_then(|step| step.output.as_ref())
+            .map(|expr| self.eval_value(expr, None, None));
+        match evaluated {
+            Some(Ok(value)) => self.succeed_step(id, value, clock.epoch_ms(), clock, env),
+            Some(Err(error)) => {
+                self.settle_failed(id, eval_failure(error), clock.epoch_ms(), clock, env)
+            }
+            None => self.settle_failed(
                 id,
                 Failure::new(
                     Class::ImplementationError,
@@ -114,12 +134,7 @@ impl ActiveRun {
                 clock.epoch_ms(),
                 clock,
                 env,
-            );
-            return;
-        };
-        match self.eval_value(expr, None, None) {
-            Ok(value) => self.succeed_step(id, value, clock.epoch_ms(), clock, env),
-            Err(error) => self.settle_failed(id, eval_failure(error), clock.epoch_ms(), clock, env),
+            ),
         }
     }
 
