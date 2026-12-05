@@ -14,6 +14,7 @@
             <svg class="catalog-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
             <input class="catalog-search" id="flowQuery" type="search" placeholder="搜索编排…" autocomplete="off" aria-label="搜索编排" oninput="setFlowQuery(this.value)">
           </div>
+          <button type="button" id="flowEditorOpen" class="ghost flow-log-btn" onclick="openFlowEditor()" title="打开节点编辑器" aria-label="打开节点编辑器">编辑器</button>
           <button type="button" id="flowLogs" class="ghost flow-log-btn" onclick="openFlowLogs()" title="查看编排日志" aria-label="查看编排日志">日志</button>
           <span class="menu-wrap flow-add-wrap">
             <button type="button" id="flowAdd" class="catalog-upload" onclick="toggleFlowAdd(event)" aria-haspopup="menu" aria-expanded="false">

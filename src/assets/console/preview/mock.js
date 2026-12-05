@@ -141,6 +141,35 @@
     file: "services.d/" + id + ".json",
   });
 
+  // 节点编辑器（#608）要的两条接口：能力目录与 dry-run 校验。能力行照
+  // flow.targets 的真实形状写，编辑器只从 schema 生成表单与端口。
+  const targets = [
+    {
+      service: "svc", capability: "health", desc: "svcd health", effect: "read",
+      idempotent: true, stream: false, state: "running", kind: "core", category: "core",
+      inputSchema: { type: "object", properties: {} },
+      outputSchema: { type: "object", properties: { state: { type: "string" } } },
+    },
+    {
+      service: "file", capability: "read", desc: "读一个 UTF-8 文件", effect: "read",
+      idempotent: true, stream: false, state: "running", kind: "core", category: "file",
+      inputSchema: { type: "object", properties: { path: { type: "string" } }, required: ["path"] },
+      outputSchema: { type: "object", properties: { path: { type: "string" }, text: { type: "string" }, bytes: { type: "integer" } } },
+    },
+    {
+      service: "url", capability: "sse", desc: "SSE 订阅", effect: "read",
+      idempotent: true, stream: true, state: "running", kind: "core", category: "url",
+      inputSchema: { type: "object", properties: { url: { type: "string" }, timeout_ms: { type: "integer" } }, required: ["url"] },
+      outputSchema: { type: "object", properties: { events: { type: "integer" }, closed: { type: "string" } } },
+    },
+    {
+      service: "hello-world", capability: "greet", desc: "打招呼", effect: "write",
+      idempotent: false, stream: false, state: "running", kind: "plugin", category: "plugin",
+      inputSchema: { type: "object", properties: { name: { type: "string" } }, required: ["name"] },
+      outputSchema: { type: "object", properties: { message: { type: "string" } } },
+    },
+  ];
+
   const definitions = {
     "/api/v1/flows/daily-report/definition": definition(
       "daily-report",
@@ -181,6 +210,8 @@
     if (path === "/api/v1/services") return json({ services });
     if (path === "/api/v1/compat") return json({ platform: "windows", device: "desktop" });
     if (path === "/api/v1/flows") return json({ flows });
+    if (path === "/api/v1/flows/targets") return json({ targets });
+    if (path === "/api/v1/flows/validate") return json({ ok: true, issues: [] });
     if (path === "/api/v1/runs") return json({ runs });
     if (path === "/api/v1/installs") return json({ jobs: [] });
     const resumeMatch = path.match(/^\/api\/v1\/runs\/([^/]+)\/resume$/);
@@ -199,6 +230,10 @@
         : json({ error: { code: "not_found", message: "本地预览没有这条 run：" + id } }, 404);
     }
     if (definitions[path]) return json(definitions[path]);
+    const putDefinition = path.match(/^\/api\/v1\/flows\/([^/]+)\/definition$/);
+    if (putDefinition) {
+      return json({ id: decodeURIComponent(putDefinition[1]), replaced: true, path: "services.d/" + decodeURIComponent(putDefinition[1]) + ".json" });
+    }
     return json({ error: { code: "not_found", message: "本地预览没有 mock 这个接口：" + path } }, 404);
   };
 

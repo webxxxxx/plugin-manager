@@ -107,3 +107,10 @@
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration:.001ms !important; transition-duration:.001ms !important; }
 }
+
+/* 节点编辑器（#608）：窄屏时画布在上、目录与检查器在下，三栏堆成一列。 */
+@media (max-width:1100px) {
+  .fe-body { grid-template-columns:1fr; grid-template-rows:minmax(0,1fr) auto; }
+  .fe-left, .fe-right { max-height:34vh; }
+  .fe-canvas { order:-1; min-height:46vh; }
+}

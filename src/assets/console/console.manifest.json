@@ -11,12 +11,14 @@
     "modules/base/logs.css",
     "modules/settings/settings.css",
     "modules/flows/flows.css",
+    "modules/editor/editor.css",
     "modules/base/responsive.css"
   ],
   "body": [
     "modules/base/shell-open.html",
     "modules/plugins/plugins.html",
     "modules/flows/flows.html",
+    "modules/editor/editor.html",
     "modules/base/shell-close.html"
   ],
   "scripts": [
@@ -28,6 +30,9 @@
     "modules/settings/settings.js",
     "modules/plugins/export.js",
     "modules/flows/flows.js",
+    "modules/editor/editor.js",
+    "modules/editor/canvas.js",
+    "modules/editor/inspector.js",
     "modules/base/boot.js"
   ]
 }
