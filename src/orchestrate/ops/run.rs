@@ -23,7 +23,7 @@ use crate::platform::clock::{iso8601, Clock, Now};
 use crate::platform::log::Level;
 
 use super::calls::{EventTally, StepCalls, StepDone, TargetFacts};
-use super::eval::{evaluate_bool_in, evaluate_in, EvalError, EvalWork, Scope, StepView};
+use super::eval::{evaluate_bool_in, evaluate_in, EvalCaps, EvalError, EvalWork, Scope, StepView};
 use super::log_line;
 use dispatch::release_target;
 
@@ -155,9 +155,9 @@ pub(crate) struct ActiveRun {
     bytes: usize,
     /// Accepted event payload bytes for this run (the record budget).
     event_bytes: usize,
-    /// 这个 run 的表达式求值工作量（#604）。求值同步跑在引擎线程上，
-    /// 所以预算按 run 计：一条流连续求值上百个节点也受同一笔额度约束。
+    /// 表达式求值的工作量与上限（#604），按 run 计。
     eval_work: Cell<EvalWork>,
+    eval_caps: EvalCaps,
     pub(crate) finished: bool,
     cancelled: bool,
     /// 进入 Paused 的单调时刻，用于批准后把暂停时长从墙钟预算里扣掉（#591）。
@@ -188,6 +188,7 @@ impl ActiveRun {
         now_ms: u64,
         parallel_steps: u32,
         checkpoint: bool,
+        eval_caps: EvalCaps,
         parent: Option<crate::kernel::contract::ParentRef>,
         parent_cancel: Option<crate::kernel::contract::CancelToken>,
     ) -> ActiveRun {
@@ -311,6 +312,7 @@ impl ActiveRun {
             in_flight: 0,
             budget_steps: 0,
             eval_work: Cell::new(EvalWork::default()),
+            eval_caps,
             bytes: 0,
             event_bytes: 0,
             finished: false,

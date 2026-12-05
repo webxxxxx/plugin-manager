@@ -171,6 +171,12 @@ bind = 127.0.0.1:8787
 # flow_max_steps_per_run = 1024
 # flow_max_bytes_per_run = 8388608
 # flow_max_run_secs = 0
+# 表达式求值的预算（#604）：节点数（1..100000000）、$reduce 尺寸检查累计字节
+# （1..1 GiB）、数组元素扫描量（1..100000000）。超限判 run failed。逐项上限
+# 不等于总量上限：一条流反复求值的总量由这三条约束，撞上限就拆分这条流。
+# flow_max_eval_nodes = 8000000
+# flow_max_eval_walked_bytes = 134217728
+# flow_max_eval_scans = 8000000
 # flow_retry_attempts = 3
 # flow_retry_backoff_max_ms = 5000
 # flow_target_concurrency = svc:4

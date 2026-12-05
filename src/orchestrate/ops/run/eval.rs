@@ -35,7 +35,7 @@ impl ActiveRun {
             acc: None,
             chunk: None,
         };
-        evaluate_in(expr, &scope, &self.eval_work)
+        evaluate_in(expr, &scope, &self.eval_work, self.eval_caps)
     }
 
     pub(super) fn eval_bool(
@@ -56,7 +56,7 @@ impl ActiveRun {
             acc: None,
             chunk: None,
         };
-        evaluate_bool_in(expr, &scope, &self.eval_work)
+        evaluate_bool_in(expr, &scope, &self.eval_work, self.eval_caps)
     }
 
     /// `repeat.until` 的求值：`/reply` 可见（#592）。
@@ -77,7 +77,7 @@ impl ActiveRun {
             acc: None,
             chunk: None,
         };
-        evaluate_bool_in(expr, &scope, &self.eval_work)
+        evaluate_bool_in(expr, &scope, &self.eval_work, self.eval_caps)
     }
 
     pub(super) fn eval_when(
@@ -106,6 +106,6 @@ impl ActiveRun {
             acc: None,
             chunk: None,
         };
-        evaluate_in(expr, &scope, &self.eval_work)
+        evaluate_in(expr, &scope, &self.eval_work, self.eval_caps)
     }
 }

@@ -183,6 +183,11 @@ impl Engine {
             max_bytes: settings.max_bytes_per_run,
             timeout: (settings.max_run_secs > 0)
                 .then(|| std::time::Duration::from_secs(u64::from(settings.max_run_secs))),
+            eval: crate::orchestrate::ops::eval::EvalCaps {
+                nodes: settings.max_eval_nodes,
+                walked_bytes: settings.max_eval_walked_bytes,
+                scans: settings.max_eval_scans,
+            },
         };
         let retry = RetryLimits {
             attempts: settings.retry_attempts,

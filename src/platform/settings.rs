@@ -86,6 +86,12 @@ pub struct Settings {
     pub flow_max_bytes_per_run: Option<usize>,
     /// Wall-clock limit for one run in seconds, 0..=86400; 0 = no limit (#578).
     pub flow_max_run_secs: Option<u32>,
+    /// 单条 run 的求值节点上限，1..=100000000（#604）。
+    pub flow_max_eval_nodes: Option<usize>,
+    /// 单条 run 的 `$reduce` 尺寸检查累计字节上限，1..=1 GiB（#604）。
+    pub flow_max_eval_walked_bytes: Option<usize>,
+    /// 单条 run 的数组元素扫描上限，1..=100000000（#604）。
+    pub flow_max_eval_scans: Option<usize>,
     /// Attempts per step, 1..=10, default 3 (#584); stream steps default to 1.
     pub flow_retry_attempts: Option<u32>,
     /// Hard cap on a step's retry backoff, 0..=30000 ms, default 5000 (#584).

@@ -11,7 +11,8 @@ fn flow_executor_keys_use_their_documented_ranges() {
                     flow_runs_keep_days = 2\nflow_checkpoint = on\n\
                     flow_checkpoint_max = 32\nflow_checkpoint_keep_days = 3\n\
                     flow_max_steps_per_run = 2048\nflow_max_bytes_per_run = 16777216\n\
-                    flow_max_run_secs = 600\n";
+                    flow_max_run_secs = 600\nflow_max_eval_nodes = 123456\n\
+                    flow_max_eval_walked_bytes = 1048576\nflow_max_eval_scans = 654321\n";
     let settings = parse(text, Path::new(".")).expect("parse");
     let flow = settings.flow();
     assert_eq!(flow.max_runs, 2);
@@ -27,6 +28,9 @@ fn flow_executor_keys_use_their_documented_ranges() {
     assert_eq!(flow.max_steps_per_run, 2048);
     assert_eq!(flow.max_bytes_per_run, 16_777_216);
     assert_eq!(flow.max_run_secs, 600);
+    assert_eq!(flow.max_eval_nodes, 123_456);
+    assert_eq!(flow.max_eval_walked_bytes, 1_048_576);
+    assert_eq!(flow.max_eval_scans, 654_321);
 
     // `flow_max_run_secs = 0` 合法，表示不限墙钟。
     let unlimited = parse("flow_max_run_secs = 0\n", Path::new(".")).expect("parse");
@@ -119,10 +123,48 @@ fn flow_executor_keys_reject_values_outside_their_ranges() {
         "flow_max_bytes_per_run = 0",
         "flow_max_bytes_per_run = 1073741825",
         "flow_max_run_secs = 86401",
+        "flow_max_eval_nodes = 0",
+        "flow_max_eval_nodes = 100000001",
+        "flow_max_eval_walked_bytes = 0",
+        "flow_max_eval_walked_bytes = 1073741825",
+        "flow_max_eval_scans = 0",
+        "flow_max_eval_scans = 100000001",
     ] {
         assert!(
             parse(line, Path::new(".")).is_err(),
             "{line} must be rejected"
         );
     }
+}
+
+#[test]
+fn eval_budget_defaults_match_the_documented_values() {
+    let defaults = Settings::default().flow();
+    assert_eq!(defaults.max_eval_nodes, 8_000_000);
+    assert_eq!(defaults.max_eval_walked_bytes, 128 * 1024 * 1024);
+    assert_eq!(defaults.max_eval_scans, 8_000_000);
+}
+
+#[test]
+fn eval_budget_keys_accept_their_boundaries() {
+    let min = parse(
+        "flow_max_eval_nodes = 1\nflow_max_eval_walked_bytes = 1\nflow_max_eval_scans = 1\n",
+        Path::new("."),
+    )
+    .expect("min bounds");
+    let flow = min.flow();
+    assert_eq!(flow.max_eval_nodes, 1);
+    assert_eq!(flow.max_eval_walked_bytes, 1);
+    assert_eq!(flow.max_eval_scans, 1);
+
+    let max = parse(
+        "flow_max_eval_nodes = 100000000\nflow_max_eval_walked_bytes = 1073741824\n\
+         flow_max_eval_scans = 100000000\n",
+        Path::new("."),
+    )
+    .expect("max bounds");
+    let flow = max.flow();
+    assert_eq!(flow.max_eval_nodes, 100_000_000);
+    assert_eq!(flow.max_eval_walked_bytes, 1_073_741_824);
+    assert_eq!(flow.max_eval_scans, 100_000_000);
 }

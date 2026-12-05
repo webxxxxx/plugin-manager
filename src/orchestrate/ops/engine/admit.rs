@@ -50,6 +50,7 @@ impl Engine {
             clock.epoch_ms(),
             self.settings.parallel_steps,
             checkpoint,
+            self.budget.eval,
             enqueue.parent,
             enqueue.cancel,
         );
@@ -135,6 +136,7 @@ impl Engine {
             clock.epoch_ms(),
             self.settings.parallel_steps,
             checkpoint,
+            self.budget.eval,
             None,
             None,
         );
