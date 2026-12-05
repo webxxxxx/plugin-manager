@@ -1085,15 +1085,18 @@ const CHECKS = [
     id: "about-tab-does-not-save",
     run(page) {
       const body = functionBody(page, "showTab");
-      if (!body.includes("save.hidden = group === '关于'")) {
+      if (!body.includes("save.hidden = readOnly && Object.keys(changes).length === 0")) {
         throw new Error("the About page must not offer a save button");
+      }
+      if (!body.includes("group === '关于'")) {
+        throw new Error("the read-only rule must name the About page");
       }
       return "the About page has no save action";
     },
     mutate(page) {
       return page.replace(
-        "    if (save) save.hidden = group === '关于' && Object.keys(changes).length === 0;\n",
-        "",
+        "      const readOnly = group === '关于' || group === '系统组件';\n",
+        "      const readOnly = false;\n",
       );
     },
   },

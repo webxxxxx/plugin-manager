@@ -99,12 +99,21 @@
 #tip .tip-line { margin-top:3px; }
 #tip .tip-tag { color:#a9b8cf; }
 
+.system-core-head { display:flex; align-items:center; gap:8px; }
 .system-core-card h2 { font-size:15px; margin:0 0 4px; }
-.system-core-hint { margin:0 0 10px; font-size:12px; }
-.system-core-list { display:flex; flex-direction:column; gap:6px; font-size:13px; }
-.system-core-row { display:flex; align-items:center; gap:10px; padding:7px 0; border-top:1px solid var(--line-soft); }
-.system-core-name { flex:1 1 auto; font-weight:600; }
-.system-core-version { font-family:var(--mono); color:var(--muted); font-size:12px; }
-.system-core-state { font-size:12px; }
-.system-core-state.on { color:var(--ok); }
-.system-core-state.off { color:var(--muted); }
+.system-core-count { display:inline-flex; align-items:center; justify-content:center; min-width:20px; height:20px; padding:0 6px; border-radius:999px; background:var(--line-soft); color:var(--muted); font-size:11px; font-weight:600; }
+.system-core-hint { margin:0 0 14px; font-size:12px; }
+.system-core-list { display:flex; flex-direction:column; gap:0; font-size:13px; }
+.system-core-row { display:flex; align-items:center; gap:12px; padding:12px 12px; border-radius:10px; }
+.system-core-row + .system-core-row { border-top:1px solid var(--line-soft); border-radius:0; }
+.system-core-row:hover { background:var(--line-soft); }
+.system-core-glyph { flex:0 0 auto; display:inline-flex; align-items:center; justify-content:center; width:32px; height:32px; border-radius:9px; background:var(--brand-soft); color:var(--brand); font-size:13px; font-weight:700; }
+.system-core-identity { flex:1 1 auto; min-width:0; display:flex; flex-direction:column; gap:2px; }
+.system-core-name { font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.system-core-ref { font-family:var(--mono); color:var(--muted); font-size:11.5px; }
+.system-core-state { flex:0 0 auto; font-size:12px; padding:2px 8px; border-radius:999px; }
+.system-core-state.on { color:var(--ok); background:rgba(22,163,74,.1); }
+.system-core-state.off { color:var(--muted); background:var(--line-soft); }
+.system-core-empty { padding:18px 2px 8px; display:flex; flex-direction:column; gap:4px; }
+.system-core-empty p { margin:0; }
+.system-core-empty-title { font-weight:600; }
