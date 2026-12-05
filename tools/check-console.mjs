@@ -3524,6 +3524,10 @@ const CHECKS = [
       for (const needle of ["/flow/steps/", "issue.path", "prefix"]) {
         if (!issues.includes(needle)) throw new Error("field issue mapping lost " + needle);
       }
+      const save = functionBody(page, "flowEditorSave");
+      if (save.includes("issues.length || lint.length")) {
+        throw new Error("local lint still blocks a save the server accepted");
+      }
       for (const needle of ["'join/mode'", "'retry/attempts'", "'stream.fold.acc'", "'loop/max'"]) {
         if (!page.includes(needle)) throw new Error("inspector no longer covers " + needle);
       }
