@@ -215,13 +215,19 @@ impl ActiveRun {
         clock: &Clock,
         env: &mut RunEnv,
     ) {
-        let Some(step) = self.flow.step(id).cloned() else {
-            return;
+        let done = {
+            let Some(repeat) = self.flow.step(id).and_then(|step| step.repeat.as_ref()) else {
+                return;
+            };
+            self.eval_reply_bool(&repeat.until, &reply)
         };
-        let Some(repeat) = step.repeat.as_ref() else {
-            return;
+        let (max_rounds, interval_ms) = {
+            let Some(repeat) = self.flow.step(id).and_then(|step| step.repeat.as_ref()) else {
+                return;
+            };
+            (repeat.max, repeat.interval_ms)
         };
-        let done = match self.eval_reply_bool(&repeat.until, &reply) {
+        let done = match done {
             Ok(done) => done,
             Err(error) => {
                 self.settle_failed(id, eval_failure(error), clock.epoch_ms(), clock, env);
@@ -235,7 +241,7 @@ impl ActiveRun {
             .map(|state| state.rounds + 1)
             .unwrap_or(1);
         if done {
-            let output = match step.output.as_ref() {
+            let output = match self.flow.step(id).and_then(|step| step.output.as_ref()) {
                 None => reply,
                 Some(mapping) => match self.eval_output(mapping, &reply, None, None) {
                     Ok(output) => output,
@@ -254,7 +260,7 @@ impl ActiveRun {
             self.succeed_step(id, output, clock.epoch_ms(), clock, env);
             return;
         }
-        if rounds >= repeat.max {
+        if rounds >= max_rounds {
             if let Some(state) = self.steps.get_mut(id) {
                 if let Some(repeat_state) = state.repeat_state.as_mut() {
                     repeat_state.rounds = rounds;
@@ -281,7 +287,7 @@ impl ActiveRun {
             state.item_attempts = 0;
             if let Some(repeat_state) = state.repeat_state.as_mut() {
                 repeat_state.rounds = rounds;
-                repeat_state.next_at_ms = Some(now.mono_ms + repeat.interval_ms);
+                repeat_state.next_at_ms = Some(now.mono_ms + interval_ms);
             }
         }
     }
