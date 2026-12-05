@@ -1,0 +1,63 @@
+//! 暂停/批准与父取消：从 `run.rs` 拆出。
+
+use super::*;
+
+impl ActiveRun {
+    /// 在派发 `id` 之前把整条 run 停进 `Paused`（#591）。
+    pub(crate) fn pause(&mut self, id: &str, now: Now, clock: &Clock, env: &mut RunEnv) {
+        self.record.state = RunState::Paused;
+        self.record.gate_step = Some(id.to_string());
+        self.record.paused_at = Some(iso8601(clock.epoch_ms()));
+        self.paused_mono_ms = Some(now.mono_ms);
+        save(&self.record, env);
+    }
+
+    /// 批准当前闸门：回到 Running，并把暂停时长从墙钟预算里扣掉（#591）。
+    pub(crate) fn approve(
+        &mut self,
+        note: Option<String>,
+        now: Now,
+        clock: &Clock,
+        env: &mut RunEnv,
+    ) -> bool {
+        if self.record.state != RunState::Paused {
+            return false;
+        }
+        if let (Some(start), Some(paused)) = (self.start_mono_ms, self.paused_mono_ms) {
+            self.start_mono_ms = Some(start + now.mono_ms.saturating_sub(paused));
+        }
+        let gate = self.record.gate_step.clone();
+        if let Some(gate) = &gate {
+            if let Some(step) = self.steps.get_mut(gate) {
+                step.gate_approved = true;
+            }
+        }
+        self.record.state = RunState::Running;
+        let approved_at = iso8601(clock.epoch_ms());
+        self.record.approved_at = Some(approved_at.clone());
+        self.record.approve_note = note.clone();
+        self.record.paused_at = None;
+        if let Some(step) = gate {
+            self.record
+                .approvals
+                .push(crate::orchestrate::model::run::GateApproval {
+                    step,
+                    approved_at,
+                    note,
+                });
+        }
+        save(&self.record, env);
+        true
+    }
+
+    /// 父 step 的取消 token 是否已触发（#589）。
+    pub(crate) fn parent_cancelled(&self) -> bool {
+        self.parent_cancel
+            .as_ref()
+            .is_some_and(|cancel| cancel.is_cancelled())
+    }
+
+    pub(super) fn all_settled(&self) -> bool {
+        self.steps.values().all(|step| step.state.is_settled())
+    }
+}
