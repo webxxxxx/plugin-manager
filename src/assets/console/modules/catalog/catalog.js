@@ -29,18 +29,40 @@ function pickVariant(row, device) {
   return generic || variants[0];
 }
 
-function catalogIndex() {
-  const map = {};
-  ((CATALOG && CATALOG.items) || []).forEach(function (row) {
-    (row.variants || []).forEach(function (variant) {
-      if (variant.id && !map[variant.id]) map[variant.id] = { row: row, variant: variant };
-    });
+/// One entry per install id: the newest catalog row this host can install.
+///
+/// A row groups the variants that share an id, a version and a platform, so the
+/// row is the install slot; `pickVariant` picks the device build or the
+/// portable one. `facts` projects that choice once — the install body must not
+/// re-derive it from the row shape at each caller.
+function catalogEntries(rows) {
+  const entries = {};
+  (rows || []).forEach(function (row) {
+    const variant = pickVariant(row, HOST.device || '') || row;
+    const id = variant.id || row.id;
+    const version = variant.version || row.version;
+    if (!id || !version) return;
+    const current = entries[id];
+    if (current && compareVersions(version, current.version) <= 0) return;
+    entries[id] = {
+      row: row,
+      variant: variant,
+      version: version,
+      facts: {
+        id: id,
+        name: variant.name || row.name || id,
+        version: version,
+        platform: variant.platform || row.platform || '',
+        device: variant.device || '',
+        size: Number(variant.size_bytes || variant.size || 0)
+      }
+    };
   });
-  return map;
+  return entries;
 }
 
 function computeUpdates(plugins) {
-  const index = catalogIndex();
+  const index = catalogEntries(CATALOG && CATALOG.items);
   const updates = {};
   plugins.forEach(function (plugin) {
     const entry = index[plugin.id];
@@ -258,6 +280,27 @@ async function storeRpc(tool, args, retried) {
   return text ? JSON.parse(text) : null;
 }
 
+/// Every page of one store search. The store pages by count, and the console
+/// caps a directory at ten pages, so a caller gets the first page's metadata
+/// plus the concatenated items and keeps whatever fields it needs.
+async function storeSearch(kind, extra) {
+  const args = Object.assign({
+    kind: kind,
+    page: 1,
+    scope: 'device',
+    platform: HOST.platform || undefined,
+    device: HOST.device || undefined
+  }, extra || {});
+  const first = await storeRpc('search', args);
+  let items = (first && first.items) || [];
+  const pages = Math.min(Number((first && first.pages) || 1), 10);
+  for (let page = 2; page <= pages; page += 1) {
+    const next = await storeRpc('search', Object.assign({}, args, { page: page }));
+    items = items.concat((next && next.items) || []);
+  }
+  return Object.assign({}, first || {}, { items: items });
+}
+
 async function refreshCatalog() {
   if (!STORE || CATALOG_LOADING) return;
   CATALOG_LOADING = true;
@@ -265,21 +308,7 @@ async function refreshCatalog() {
   render();
   try {
     if (!(await ensureStoreRunning())) throw new Error('插件商店没有运行');
-    const args = {
-      kind: 'plugin',
-      page: 1,
-      scope: 'device',
-      platform: HOST.platform || undefined,
-      device: HOST.device || undefined
-    };
-    const first = await storeRpc('search', args);
-    let items = (first && first.items) || [];
-    const pages = Math.min(Number((first && first.pages) || 1), 10);
-    for (let page = 2; page <= pages; page += 1) {
-      const next = await storeRpc('search', Object.assign({}, args, { page: page }));
-      items = items.concat((next && next.items) || []);
-    }
-    CATALOG = Object.assign({}, first || {}, { items: items });
+    CATALOG = await storeSearch('plugin');
   } catch (error) {
     CATALOG = null;
     CATALOG_ERROR = error.message;
@@ -410,26 +439,19 @@ function resumeInstallJob() {
     INSTALL_JOB = active;
     showJob(active);
     render();
-    pollJob(active.job);
+    pollInstallJob(active.job, installJobHandlers());
   }).catch(function () {});
 }
 
-function pollJob(id) {
-  boundedFetch('/api/v1/installs/' + id, { credentials: 'same-origin', headers: authHeaders() }).then(async function (response) {
-    if (response.status === 401) {
-      INSTALL_JOB = null;
-      hideJob();
-      sessionExpired();
-      return null;
-    }
-    if (response.status === 404) throw new Error('安装任务丢失');
-    if (!response.ok) throw new Error(await errorText(response));
-    return response.json();
-  }).then(function (job) {
-    if (!job) return;
-    INSTALL_JOB = job;
-    showJob(job);
-    if (job.phase === 'done') {
+/// The plugin page's half of an install job: the progress panel and the list
+/// refresh on a terminal phase. The shared driver owns the wire protocol only.
+function installJobHandlers(extra) {
+  return Object.assign({
+    update: function (job) {
+      INSTALL_JOB = job;
+      showJob(job);
+    },
+    done: function (job) {
       INSTALL_JOB = null;
       hideJob();
       toast('已安装 ' + job.name + ' ' + job.version, 'ok');
@@ -439,22 +461,83 @@ function pollJob(id) {
           refreshCatalog();
         }
       });
-      return;
-    }
-    if (job.phase === 'failed' || job.phase === 'cancelled') {
+    },
+    failed: function (job) {
       const cancelled = job.phase === 'cancelled';
       const name = [job.name || '', job.version || ''].filter(Boolean).join(' ');
       INSTALL_JOB = null;
       hideJob();
       toast(cancelled ? '已取消 ' + name : '安装失败：' + (job.error || job.message || ''), cancelled ? 'info' : 'err');
       load();
-      return;
+    },
+    error: function (error, phase) {
+      INSTALL_JOB = null;
+      hideJob();
+      toast((phase === 'poll' ? '安装状态读取失败：' : '安装失败：') + error.message, 'err');
     }
-    setTimeout(function () { pollJob(id); }, 500);
+  }, extra || {});
+}
+
+/// Start one catalog install and follow the host job to a terminal phase.
+///
+/// The caller owns the body and the visible state; this owns the standard POST
+/// envelope, the 507 refusal hook, the poll cadence and the 401/404
+/// projections. Handlers: `started(job)`, `update(job)`, `done(job)`,
+/// `failed(job)`, `error(error, phase)` (`'start'` or `'poll'`), and an
+/// optional `refused(refusal)` for the space precheck.
+function followInstallJob(body, handlers) {
+  boundedFetch('/api/v1/installs', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: authHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify(body)
+  }, async function (response) {
+    if (response.status === 401) {
+      sessionExpired();
+      return { login: true };
+    }
+    if (!response.ok) return { refusal: await refusalOf(response) };
+    return { created: await response.json() };
+  }).then(function (result) {
+    if (!result || result.login) return;
+    if (result.refusal) {
+      if (result.refusal.status === 507 && handlers.refused) {
+        handlers.refused(result.refusal);
+        return;
+      }
+      throw new Error(result.refusal.message);
+    }
+    if (!result.created || !result.created.job || !result.created.job.job) {
+      throw new Error('安装任务没有返回编号');
+    }
+    if (handlers.started) handlers.started(result.created.job);
+    pollInstallJob(result.created.job.job, handlers);
   }).catch(function (error) {
-    INSTALL_JOB = null;
-    hideJob();
-    toast('安装状态读取失败：' + error.message, 'err');
+    handlers.error(error, 'start');
+  });
+}
+
+function pollInstallJob(id, handlers) {
+  boundedFetch('/api/v1/installs/' + encodeURIComponent(id), {
+    credentials: 'same-origin',
+    headers: authHeaders()
+  }, async function (response) {
+    if (response.status === 401) {
+      sessionExpired();
+      return { login: true };
+    }
+    if (response.status === 404) throw new Error('安装任务丢失');
+    if (!response.ok) throw new Error(await errorText(response));
+    return { job: await response.json() };
+  }).then(function (result) {
+    if (!result || result.login) return;
+    const job = result.job;
+    if (handlers.update) handlers.update(job);
+    if (job.phase === 'done') return handlers.done(job);
+    if (job.phase === 'failed' || job.phase === 'cancelled') return handlers.failed(job);
+    setTimeout(function () { pollInstallJob(id, handlers); }, 500);
+  }).catch(function (error) {
+    handlers.error(error, 'poll');
   });
 }
 
@@ -479,32 +562,18 @@ function installCatalog(row, variant) {
     size: size
   };
   if (variant.device) body.device = variant.device;
-  boundedFetch('/api/v1/installs', {
-    method: 'POST',
-    credentials: 'same-origin',
-    headers: authHeaders({ 'Content-Type': 'application/json' }),
-    body: JSON.stringify(body)
-  }).then(async function (response) {
-    if (response.ok) return response.json();
-    const refusal = await refusalOf(response);
-    if (refusal.status === 507) {
+  followInstallJob(body, installJobHandlers({
+    refused: function (refusal) {
       askToUninstallCatalog(refusal, function () { installCatalog(row, variant); });
-      return null;
+    },
+    started: function (job) {
+      INSTALL_CANCELLING = false;
+      INSTALL_JOB = job;
+      showJob(job);
+      render();
+      toast('开始安装 ' + (variant.display_name || variant.id) + ' ' + row.version, 'info');
     }
-    throw new Error(refusal.message);
-  }).then(function (result) {
-    if (!result) return;
-    INSTALL_CANCELLING = false;
-    INSTALL_JOB = result.job;
-    showJob(result.job);
-    render();
-    toast('开始安装 ' + (variant.display_name || variant.id) + ' ' + row.version, 'info');
-    pollJob(result.job.job);
-  }).catch(function (error) {
-    INSTALL_JOB = null;
-    hideJob();
-    toast('安装失败：' + error.message, 'err');
-  });
+  }));
 }
 
 function askToUninstallCatalog(refusal, retry) {
@@ -889,7 +958,7 @@ function catalogEntryFor(id) {
   if (!CATALOG) return null;
   // The full index, not availableRows: that one hides the plugins that are
   // already installed, which is exactly the case this dialog is for.
-  const entry = catalogIndex()[id];
+  const entry = catalogEntries(CATALOG.items)[id];
   if (!entry) return null;
   const variant = pickVariant(entry.row, HOST.device || '') || entry.variant;
   return variant ? { row: entry.row, variant: variant } : null;
