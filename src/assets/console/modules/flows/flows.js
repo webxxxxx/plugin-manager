@@ -18,12 +18,12 @@ let RUN_DIALOG = null;
 let RUN_TIMER = null;
 let RUN_HISTORY = null;
 let HISTORY_RUNS = null;
-const RUN_TAG = { queued:'warn', running:'on', succeeded:'on', partial:'warn', failed:'bad', cancelled:'off' };
+const RUN_TAG = { queued:'warn', running:'on', paused:'warn', succeeded:'on', partial:'warn', failed:'bad', cancelled:'off' };
 const STEP_DOT = { succeeded:'ok', failed:'bad', running:'warn', pending:'off', skipped:'off', cancelled:'off', interrupted:'warn' };
 const STEP_TAG = { succeeded:'on', failed:'bad', running:'warn', pending:'off', skipped:'off', cancelled:'off', interrupted:'warn' };
 // The record keeps the wire states in English; the console speaks Chinese.
 const RUN_STATE_TEXT = {
-  queued: '排队中', running: '运行中', succeeded: '成功', partial: '部分成功', failed: '失败', cancelled: '已取消'
+  queued: '排队中', running: '运行中', paused: '等待审批', succeeded: '成功', partial: '部分成功', failed: '失败', cancelled: '已取消'
 };
 const STEP_STATE_TEXT = {
   succeeded: '成功', failed: '失败', running: '运行中', pending: '等待', skipped: '跳过', cancelled: '已取消',
@@ -992,7 +992,7 @@ function openRunDetail(flowId, runId) {
 
 function renderRunDetail(run) {
   if (!RUN_DIALOG) return;
-  RUN_DIALOG.active = run.state === 'queued' || run.state === 'running';
+  RUN_DIALOG.active = run.state === 'queued' || run.state === 'running' || run.state === 'paused';
   if (!RUN_DIALOG.active) stopRunPoll();
   const body = RUN_DIALOG.dialog.body;
   body.textContent = '';
@@ -1029,7 +1029,20 @@ function runHead(run) {
   const box = flowEl('div', 'run-title');
   box.appendChild(flowEl('span', 'run-id', run.id));
   box.appendChild(runStateTag(run));
-  if (run.state === 'queued' || run.state === 'running') {
+  if (run.state === 'paused') {
+    const approve = flowEl('div', 'run-approve');
+    const note = flowEl('input');
+    note.placeholder = '批准备注（可选）';
+    note.className = 'run-approve-note';
+    const go = flowEl('button', 'primary small', '批准');
+    go.type = 'button';
+    go.onclick = function () { approveRun(run.id, note.value.trim()); };
+    approve.appendChild(note);
+    approve.appendChild(go);
+    approve.style.marginLeft = 'auto';
+    box.appendChild(approve);
+  }
+  if (run.state === 'queued' || run.state === 'running' || run.state === 'paused') {
     const cancel = flowEl('button', 'ghost', '取消');
     cancel.type = 'button';
     cancel.style.marginLeft = 'auto';
@@ -1052,6 +1065,10 @@ function runMeta(run) {
   fact('checkpoint', !run.checkpoint ? '无' : run.checkpoint.mode === 'each' ? '按步' : '仅失败步');
   fact('排队', flowTime(run.queued_at));
   fact('开始', flowTime(run.started_at));
+  if (run.state === 'paused' || run.gate_step) fact('闸门', run.gate_step || '—');
+  if (run.paused_at) fact('暂停于', flowTime(run.paused_at));
+  if (run.approved_at) fact('批准于', flowTime(run.approved_at));
+  if (run.approve_note) fact('批准备注', run.approve_note);
   fact('结束', flowTime(run.finished_at));
   fact('输入', String(run.input_bytes || 0) + ' B');
   if (run.input_preview) {
@@ -1192,6 +1209,19 @@ async function flowPost(path, body) {
       throw refusal;
     }
     return response.json();
+  });
+}
+
+function approveRun(id, note) {
+  const body = note ? { note: note } : {};
+  flowPost('/api/v1/runs/' + encodeURIComponent(id) + '/approve', body).then(function (reply) {
+    const state = reply && reply.state ? reply.state : '';
+    toast('已批准 ' + id + (state ? '（' + state + '）' : ''), 'ok');
+    refreshFlows().then(function () { refreshRunDialog(); });
+  }).catch(function (error) {
+    if (String(error.message) === '需要登录') return;
+    toast('批准失败：' + error.message, 'err');
+    refreshFlows().then(function () { refreshRunDialog(); });
   });
 }
 
