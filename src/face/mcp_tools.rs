@@ -309,6 +309,13 @@ pub const FLOW_TOOLS: &[ManagementTool] = &[
         tier: Endpoint::User,
     },
     ManagementTool {
+        name: "svcd.flow_run_input",
+        description: "Show the full input of one flow run; a truncated input is read back from its blob.",
+        input_schema: r#"{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}"#,
+        method: "flow.run.input",
+        tier: Endpoint::User,
+    },
+    ManagementTool {
         name: "svcd.flow_run_delete",
         description: "Delete one finished flow run record; an active run is a conflict.",
         input_schema: r#"{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}"#,

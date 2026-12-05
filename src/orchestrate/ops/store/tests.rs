@@ -11,6 +11,145 @@ use serde_json::json;
 const DAY_MS: u64 = 86_400_000;
 
 #[test]
+fn a_record_without_input_preview_loads_with_defaults() {
+    let record: RunRecord = serde_json::from_value(json!({
+        "schema": 1,
+        "id": "r-1",
+        "flow": "digest",
+        "trigger": {"kind": "manual", "source": "manual"},
+        "state": "succeeded",
+        "queued_at": "2026-01-01T00:00:00Z"
+    }))
+    .expect("a record written before input previews were added");
+
+    assert_eq!(record.input_preview, None);
+    assert!(!record.input_truncated);
+    assert_eq!(record.input_blob, None);
+}
+
+#[test]
+fn an_old_record_file_loads_through_the_store() {
+    let dir = TempDir::new();
+    let store = FileStore::new(
+        &dir.0,
+        StoreLimits {
+            runs_max: 10,
+            keep_days: 7,
+        },
+    );
+    let root = dir.0.join("flow-runs");
+    std::fs::create_dir_all(&root).expect("runs dir");
+    let old = json!({
+        "schema": 1,
+        "id": "r-old",
+        "flow": "digest",
+        "trigger": {"kind": "manual", "source": "manual"},
+        "state": "succeeded",
+        "queued_at": "2026-01-01T00:00:00Z"
+    });
+    std::fs::write(
+        root.join("r-old.json"),
+        serde_json::to_vec(&old).expect("serialize"),
+    )
+    .expect("write");
+    let record = store.load("r-old").expect("an old record file loads");
+    assert_eq!(record.input_preview, None);
+    assert!(!record.input_truncated);
+    assert_eq!(record.input_blob, None);
+}
+
+#[test]
+fn input_blobs_round_trip_and_deduplicate() {
+    let dir = TempDir::new();
+    let store = FileStore::new(
+        &dir.0,
+        StoreLimits {
+            runs_max: 10,
+            keep_days: 7,
+        },
+    );
+    let bytes = b"{\"city\":\"shanghai\"}";
+    let id = store.put_blob(bytes).expect("put");
+    assert!(id.starts_with("sha256:"));
+    assert_eq!(store.read_blob(&id), Some(bytes.to_vec()));
+    assert_eq!(store.put_blob(bytes).expect("put again"), id);
+    assert_eq!(
+        std::fs::read_dir(dir.0.join("flow-runs").join("blobs"))
+            .expect("blobs dir")
+            .count(),
+        1,
+        "identical content is stored once"
+    );
+    assert_eq!(store.read_blob("sha256:not-a-digest"), None);
+    assert_eq!(store.read_blob(&format!("sha256:{}", "0".repeat(64))), None);
+}
+
+#[test]
+fn gc_keeps_blobs_still_referenced_by_a_record() {
+    let dir = TempDir::new();
+    let store = FileStore::new(
+        &dir.0,
+        StoreLimits {
+            runs_max: 10,
+            keep_days: 7,
+        },
+    );
+    let id = store.put_blob(b"live payload").expect("put");
+    let now_ms = 1_800_000_000_000u64;
+    let stamp = crate::platform::clock::iso8601(now_ms - 1_000);
+    let mut record = record("r-live", RunState::Succeeded, &stamp);
+    record.finished_at = Some(stamp);
+    record.input_blob = Some(id.clone());
+    store.save(&record).expect("save");
+
+    store.gc(now_ms);
+    assert_eq!(
+        store.read_blob(&id),
+        Some(b"live payload".to_vec()),
+        "a blob referenced by a record survives GC"
+    );
+
+    store.remove("r-live").expect("remove");
+    store.gc(now_ms);
+    assert_eq!(
+        store.read_blob(&id),
+        None,
+        "the blob goes with its only record"
+    );
+}
+
+#[test]
+fn gc_removes_expired_input_blobs() {
+    let dir = TempDir::new();
+    let store = FileStore::new(
+        &dir.0,
+        StoreLimits {
+            runs_max: 10,
+            keep_days: 7,
+        },
+    );
+    let id = store.put_blob(b"payload").expect("put");
+    let path = dir
+        .0
+        .join("flow-runs")
+        .join("blobs")
+        .join(id.trim_start_matches("sha256:"));
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(9 * 86_400);
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .expect("open blob")
+        .set_times(std::fs::FileTimes::new().set_modified(old))
+        .expect("set mtime");
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_millis() as u64;
+    store.gc(now_ms);
+    assert_eq!(store.read_blob(&id), None, "the expired blob is pruned");
+}
+
+#[test]
 fn a_pre_523_step_record_loads_with_empty_event_defaults() {
     let record: StepRecord = serde_json::from_value(json!({
         "id": "run",
@@ -52,6 +191,9 @@ fn record(id: &str, state: RunState, queued_at: &str) -> RunRecord {
         state,
         partial: false,
         input_bytes: 12,
+        input_preview: None,
+        input_truncated: false,
+        input_blob: None,
         queued_at: queued_at.to_string(),
         started_at: None,
         finished_at: None,

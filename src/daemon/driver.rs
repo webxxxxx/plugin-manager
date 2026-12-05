@@ -1315,6 +1315,22 @@ impl Daemon {
                 ),
             },
             #[cfg(feature = "flow")]
+            control::Command::FlowRunInput { run } => match self.engine.read_run_input(&run) {
+                Ok(input) => rpc::ok(id, json!({ "run": run, "input": input })),
+                Err(crate::orchestrate::ops::engine::RunInputError::UnknownRun) => rpc::err_data(
+                    id,
+                    -32001,
+                    &format!("unknown run: {}", run),
+                    Problem::UnknownService.error_data(),
+                ),
+                Err(crate::orchestrate::ops::engine::RunInputError::Unavailable) => rpc::err_data(
+                    id,
+                    -32002,
+                    &format!("run input is not available: {}", run),
+                    Problem::Internal.error_data(),
+                ),
+            },
+            #[cfg(feature = "flow")]
             control::Command::FlowRunDelete { run } => {
                 match crate::supervise::ops::flow_admin::delete_run(&mut self.engine, &run) {
                     Ok(value) => rpc::ok(id, value),

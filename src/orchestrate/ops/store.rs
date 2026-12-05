@@ -40,6 +40,41 @@ impl FileStore {
         &self.root
     }
 
+    /// 写入一条内容寻址的输入 blob（#579）：`<root>/blobs/<hex>`，返回
+    /// `sha256:<hex>`。同一内容重复写入只有一份。
+    pub fn put_blob(&self, bytes: &[u8]) -> std::io::Result<String> {
+        use sha2::{Digest, Sha256};
+        let dir = self.root.join("blobs");
+        fs::create_dir_all(&dir)?;
+        let mut hasher = Sha256::new();
+        hasher.update(bytes);
+        let digest = hasher.finalize();
+        let mut hex = String::with_capacity(64);
+        for byte in digest {
+            use std::fmt::Write as _;
+            let _ = write!(hex, "{byte:02x}");
+        }
+        let path = dir.join(&hex);
+        if !path.exists() {
+            let tmp = dir.join(format!("{hex}.tmp"));
+            fs::write(&tmp, bytes)?;
+            if let Err(error) = fs::rename(&tmp, &path) {
+                let _ = fs::remove_file(&tmp);
+                return Err(error);
+            }
+        }
+        Ok(format!("sha256:{hex}"))
+    }
+
+    /// 读回一条输入 blob；id 非法或文件不存在时 `None`。
+    pub fn read_blob(&self, id: &str) -> Option<Vec<u8>> {
+        let hex = id.strip_prefix("sha256:")?;
+        if hex.len() != 64 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+            return None;
+        }
+        fs::read(self.root.join("blobs").join(hex)).ok()
+    }
+
     fn path(&self, id: &str) -> io::Result<PathBuf> {
         if id.is_empty()
             || id.contains('/')
@@ -215,6 +250,45 @@ impl FileStore {
         while finished.len() > self.limits.runs_max {
             let (_, path) = finished.remove(0);
             removed += usize::from(fs::remove_file(&path).is_ok());
+        }
+        // 输入 blob 只按「是否仍被记录引用」回收，不按 mtime：共享同一份
+        // 输入的旧记录删掉后，新记录的一模一样的 blob 不能被误删（#579）。
+        removed += self.purge_unreferenced_blobs();
+        removed
+    }
+
+    /// 删掉不再被任何记录引用的输入 blob；返回删除条数（#579）。
+    pub fn purge_unreferenced_blobs(&self) -> usize {
+        let dir = self.root.join("blobs");
+        let Ok(entries) = fs::read_dir(&dir) else {
+            return 0;
+        };
+        let mut referenced: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        if let Ok(records) = fs::read_dir(&self.root) {
+            for entry in records.flatten() {
+                if entry.path().extension().and_then(|ext| ext.to_str()) != Some("json") {
+                    continue;
+                }
+                if let Ok(bytes) = fs::read(&entry.path()) {
+                    if let Ok(record) = serde_json::from_slice::<RunRecord>(&bytes) {
+                        if let Some(id) = record.input_blob {
+                            if let Some(hex) = id.strip_prefix("sha256:") {
+                                referenced.insert(hex.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let mut removed = 0;
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            if !referenced.contains(name) {
+                removed += usize::from(fs::remove_file(entry.path()).is_ok());
+            }
         }
         removed
     }

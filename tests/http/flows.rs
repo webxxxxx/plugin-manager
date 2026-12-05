@@ -174,6 +174,25 @@ fn a_manual_trigger_queues_a_run_and_the_record_reports_its_steps() {
         "a step that did not fail carries no failure detail: {detail}"
     );
     assert!(detail["finished_at"].is_string(), "{detail}");
+    assert_eq!(
+        detail["input_preview"], "{\"city\":\"shanghai\"}",
+        "the run detail carries the input preview: {detail}"
+    );
+    assert_eq!(detail["input_truncated"], false, "{detail}");
+    assert!(
+        detail.get("input_blob").is_none(),
+        "a short input keeps no blob: {detail}"
+    );
+    let input = request(
+        &address,
+        "GET",
+        &format!("/api/v1/runs/{run}/input"),
+        "",
+        b"",
+    );
+    assert_eq!(input.status, 200, "{}", input.body);
+    assert_eq!(input.body["run"], run.as_str(), "{}", input.body);
+    assert_eq!(input.body["input"], json!({"city": "shanghai"}));
 }
 
 /// 慢内建步骤不能再卡住管理面（#549）：daemon 在事件循环里同步跑 `url.get`
@@ -552,6 +571,9 @@ fn unknown_flows_runs_and_bad_input_are_refused() {
 
     let missing_run = request(&address, "GET", "/api/v1/runs/r-nope", "", b"");
     assert_eq!(missing_run.status, 404, "{}", missing_run.body);
+
+    let missing_input = request(&address, "GET", "/api/v1/runs/r-nope/input", "", b"");
+    assert_eq!(missing_input.status, 404, "{}", missing_input.body);
 
     let cancel_missing = request(&address, "POST", "/api/v1/runs/r-nope/cancel", "", b"");
     assert_eq!(cancel_missing.status, 404, "{}", cancel_missing.body);

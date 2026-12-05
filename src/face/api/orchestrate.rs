@@ -32,6 +32,7 @@ pub(super) static ROUTES: &[routes::ApiRouteDef] = &[
     routes::ApiRouteDef::api("DELETE", "/api/v1/flows/{id}", "flow_delete", false),
     routes::ApiRouteDef::api("GET", "/api/v1/runs", "flow_runs", false),
     routes::ApiRouteDef::api("GET", "/api/v1/runs/{id}", "flow_run", false),
+    routes::ApiRouteDef::api("GET", "/api/v1/runs/{id}/input", "flow_run_input", false),
     routes::ApiRouteDef::api("DELETE", "/api/v1/runs/{id}", "flow_run_delete", false),
     routes::ApiRouteDef::api(
         "DELETE",
@@ -62,6 +63,10 @@ pub(super) static HANDLERS: &[(&str, HandlerKind)] = &[
     ("flow_delete", HandlerKind::Response(ApiFace::flow_delete)),
     ("flow_runs", HandlerKind::Response(ApiFace::flow_runs)),
     ("flow_run", HandlerKind::Response(ApiFace::flow_run)),
+    (
+        "flow_run_input",
+        HandlerKind::Response(ApiFace::flow_run_input),
+    ),
     (
         "flow_run_delete",
         HandlerKind::Response(ApiFace::flow_run_delete),
@@ -153,6 +158,17 @@ impl ApiFace {
         flow_rpc(self, call, "flow.run", json!({ "id": call.param("id") }))
     }
 
+    /// `GET /api/v1/runs/{id}/input`：一条 run 的完整输入（#579）。截断过的
+    /// 输入从 `input_blob` 读回；未知 run 与读不回的输入都按 daemon 的错误回。
+    pub(super) fn flow_run_input(&self, call: &ApiCall<'_>) -> Response {
+        flow_rpc(
+            self,
+            call,
+            "flow.run.input",
+            json!({ "id": call.param("id") }),
+        )
+    }
+
     /// `DELETE /api/v1/runs/{id}`: remove one finished record. The engine
     /// refuses a queued/running run, which is the console's disabled delete.
     pub(super) fn flow_run_delete(&self, call: &ApiCall<'_>) -> Response {
@@ -241,6 +257,9 @@ impl ApiFace {
         absent(call)
     }
     pub(super) fn flow_run(&self, call: &ApiCall<'_>) -> Response {
+        absent(call)
+    }
+    pub(super) fn flow_run_input(&self, call: &ApiCall<'_>) -> Response {
         absent(call)
     }
     pub(super) fn flow_run_delete(&self, call: &ApiCall<'_>) -> Response {

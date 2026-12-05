@@ -211,6 +211,9 @@ impl ActiveRun {
             state: RunState::Queued,
             partial: false,
             input_bytes,
+            input_preview: None,
+            input_truncated: false,
+            input_blob: None,
             queued_at: iso8601(now_ms),
             started_at: None,
             finished_at: None,
@@ -1042,6 +1045,56 @@ impl ActiveRun {
 
 fn eval_failure(error: EvalError) -> Failure {
     Failure::new(Class::ImplementationError, Retry::Never, error.detail)
+}
+
+/// 一次输入采集的结果（#579）：记录字段与 blob 引用一起走，避免三处
+/// 重复赋值。
+pub(crate) struct InputCapture {
+    preview: String,
+    truncated: bool,
+    blob: Option<String>,
+}
+
+impl InputCapture {
+    pub(crate) fn apply(self, record: &mut crate::orchestrate::model::run::RunRecord) {
+        record.input_preview = Some(self.preview);
+        record.input_truncated = self.truncated;
+        record.input_blob = self.blob;
+    }
+}
+
+/// 记录一条 run 的输入（#579）：前 8 KiB 进预览，超限时把完整序列化内容写成
+/// `sha256:` blob。写 blob 失败只影响 `input_blob`，预览照记，并留一条 warn
+/// （失败不能静默，否则丢的正是排障要的输入）。
+pub(crate) fn capture_input(
+    store: &crate::orchestrate::ops::store::FileStore,
+    log: &mut Option<crate::platform::log::LogSink>,
+    now_ms: u64,
+    run_id: &str,
+    input: &Value,
+) -> InputCapture {
+    let (preview, truncated, text) = settle::preview_parts(input);
+    let blob = if truncated {
+        match store.put_blob(text.as_bytes()) {
+            Ok(id) => Some(id),
+            Err(error) => {
+                log_line(
+                    log,
+                    now_ms,
+                    Level::Warn,
+                    &format!("run {run_id} input blob write failed: {error}"),
+                );
+                None
+            }
+        }
+    } else {
+        None
+    };
+    InputCapture {
+        preview,
+        truncated,
+        blob,
+    }
 }
 
 /// 写一条缓存；失败与「值太大跳过」都只记日志，绝不影响 step（#594）。

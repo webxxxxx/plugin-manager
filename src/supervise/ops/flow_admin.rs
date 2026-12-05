@@ -192,7 +192,20 @@ pub(crate) fn runs(
     if let Some(limit) = limit {
         records.truncate(limit);
     }
-    json!({ "runs": records })
+    // 列表行只要摘要：输入预览与 blob 引用只属于单条详情（#579），否则 128
+    // 条 ring 每行最多 8 KiB 的预览会把列表撑大。
+    let runs: Vec<Value> = records
+        .into_iter()
+        .map(|record| {
+            let mut value = json!(record);
+            if let Some(object) = value.as_object_mut() {
+                object.remove("input_preview");
+                object.remove("input_blob");
+            }
+            value
+        })
+        .collect();
+    json!({ "runs": runs })
 }
 
 /// Delete one finished run record. Active runs are still owned by the engine,

@@ -32,6 +32,9 @@ pub(crate) fn parse(
         "flow.run" => Ok(Command::FlowRun {
             run: required_string(id, params, "id", "flow.run requires id")?,
         }),
+        "flow.run.input" => Ok(Command::FlowRunInput {
+            run: required_string(id, params, "id", "flow.run.input requires id")?,
+        }),
         "flow.run.delete" => Ok(Command::FlowRunDelete {
             run: required_string(id, params, "id", "flow.run.delete requires id")?,
         }),

@@ -31,7 +31,14 @@ impl Engine {
         }
         let id = self.next_id();
         let checkpoint = enqueue.flow.checkpoint.unwrap_or(self.settings.checkpoint);
-        let run = ActiveRun::new(
+        let captured = crate::orchestrate::ops::run::capture_input(
+            &self.store,
+            &mut self.log,
+            clock.epoch_ms(),
+            &id,
+            &enqueue.input,
+        );
+        let mut run = ActiveRun::new(
             id.clone(),
             enqueue.service,
             enqueue.flow,
@@ -45,6 +52,7 @@ impl Engine {
             enqueue.parent,
             enqueue.cancel,
         );
+        captured.apply(&mut run.record);
         if checkpoint {
             self.save_checkpoint_meta(&run, "each", clock);
         }
@@ -86,7 +94,14 @@ impl Engine {
         }
         let id = self.next_id();
         let checkpoint = flow.checkpoint.unwrap_or(self.settings.checkpoint);
-        let run = ActiveRun::new(
+        let captured = crate::orchestrate::ops::run::capture_input(
+            &self.store,
+            &mut self.log,
+            clock.epoch_ms(),
+            &id,
+            &input,
+        );
+        let mut run = ActiveRun::new(
             id.clone(),
             service,
             flow,
@@ -100,6 +115,7 @@ impl Engine {
             None,
             None,
         );
+        captured.apply(&mut run.record);
         if checkpoint {
             self.save_checkpoint_meta(&run, "each", clock);
         }

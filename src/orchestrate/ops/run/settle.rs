@@ -241,19 +241,25 @@ pub(super) fn loop_record(state: &LoopState) -> LoopRecord {
 }
 
 pub(super) fn preview(value: &Value) -> (String, bool, Option<String>) {
-    let text = serde_json::to_string(value).unwrap_or_else(|_| "null".into());
-    let truncated = text.len() > PREVIEW_BYTES;
+    let (preview, truncated, _) = preview_parts(value);
     let blob = value
         .as_object()
         .and_then(|object| object.get("$blob"))
         .and_then(Value::as_str)
         .map(str::to_string);
-    (preview_text(&text), truncated, blob)
+    (preview, truncated, blob)
+}
+
+/// 预览与完整序列化文本一次算好，避免预览与截断判断各序列化一遍（#579）。
+pub(crate) fn preview_parts(value: &Value) -> (String, bool, String) {
+    let text = serde_json::to_string(value).unwrap_or_else(|_| "null".into());
+    let truncated = text.len() > PREVIEW_BYTES;
+    (preview_text(&text), truncated, text)
 }
 
 /// The first 8 KiB of a UTF-8 text, cut on a char boundary. Shared by the step
 /// output preview and the event record (#523), so both truncate the same way.
-pub(super) fn preview_text(text: &str) -> String {
+pub(crate) fn preview_text(text: &str) -> String {
     if text.len() <= PREVIEW_BYTES {
         return text.to_string();
     }
