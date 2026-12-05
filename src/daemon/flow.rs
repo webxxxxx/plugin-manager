@@ -64,7 +64,7 @@ impl HostCalls<'_> {
 
 impl StepCalls for HostCalls<'_> {
     fn target(&self, service: &str, capability: &str) -> Option<TargetFacts> {
-        if service == "svcd" {
+        if service == management::SERVICE {
             let tool = management::find(capability)?;
             return Some(TargetFacts {
                 effect: match tool.effect {
@@ -122,7 +122,7 @@ impl StepCalls for HostCalls<'_> {
                 format!("cannot resolve step argument: {error}"),
             )));
         }
-        if service == "svcd" {
+        if service == management::SERVICE {
             let Some(tool) = management::find(capability) else {
                 return Err(CallError::Failure(Failure::new(
                     Class::ImplementationError,

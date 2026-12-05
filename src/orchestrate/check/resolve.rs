@@ -215,7 +215,7 @@ pub(crate) fn check_targets(id: &str, flow: &Flow, registry: &Registry) -> Resul
                 step.id
             )));
         }
-        let (effect, idempotent) = if target.service == "svcd" {
+        let (effect, idempotent) = if target.service == management::SERVICE {
             // Management tools are control-surface operations, not registry
             // capabilities (#636). Their facts live in the one shared table;
             // the runtime dispatches them through the daemon's control queue,

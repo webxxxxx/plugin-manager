@@ -80,6 +80,7 @@ pub(crate) struct ControlBinding;
 pub(crate) struct Notify(Option<Arc<dyn Fn() + Send + Sync>>);
 
 impl Notify {
+    #[cfg_attr(not(feature = "flow"), allow(dead_code))]
     pub(crate) fn from_fn(wake: Arc<dyn Fn() + Send + Sync>) -> Self {
         Notify(Some(wake))
     }

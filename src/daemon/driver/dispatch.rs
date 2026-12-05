@@ -2,11 +2,16 @@
 
 use super::*;
 
+#[cfg(feature = "flow")]
 use std::sync::Arc;
+#[cfg(feature = "flow")]
 use std::time::Duration;
 
+#[cfg(feature = "flow")]
 use crate::kernel::contract::Reply;
+#[cfg(feature = "flow")]
 use crate::kernel::failure::{Class, Failure, Problem, Retry};
+#[cfg(feature = "flow")]
 use crate::wire::control::channel;
 
 impl Daemon {
@@ -566,15 +571,9 @@ fn control_outcome(line: &str) -> Result<Reply, Failure> {
         }
     };
     if let Some(error) = response.error {
-        let problem = Problem::from_error_data(error.data.as_ref());
-        let class = match problem {
-            Some(Problem::Timeout) => Class::Timeout,
-            Some(Problem::TooLarge) => Class::FrameTooLarge,
-            Some(Problem::MissingDependency) => Class::MissingDependency,
-            Some(Problem::UnknownService) => Class::NotRunning,
-            Some(Problem::Conflict) => Class::Busy,
-            _ => Class::ImplementationError,
-        };
+        let class = Problem::from_error_data(error.data.as_ref())
+            .map(problem_class)
+            .unwrap_or(Class::ImplementationError);
         return Err(Failure::new(class, class.default_retry(), error.message));
     }
     match response.result {
@@ -584,5 +583,151 @@ fn control_outcome(line: &str) -> Result<Reply, Failure> {
             Retry::Never,
             "the management reply carried neither a result nor an error",
         )),
+    }
+}
+
+/// Map the management `Problem` vocabulary onto the eight step failure classes.
+///
+/// Only the four classes a flow can act on get a dedicated mapping. An unknown
+/// service is a permanent authoring/typo error, not `not_running`, so it stays
+/// an implementation error like the other management categories.
+#[cfg(feature = "flow")]
+fn problem_class(problem: Problem) -> Class {
+    match problem {
+        Problem::Timeout => Class::Timeout,
+        Problem::TooLarge => Class::FrameTooLarge,
+        Problem::MissingDependency => Class::MissingDependency,
+        Problem::Conflict => Class::Busy,
+        Problem::UnknownService
+        | Problem::UnknownPlugin
+        | Problem::UnknownStrategy
+        | Problem::CoreService
+        | Problem::NotAPlugin
+        | Problem::NotAService
+        | Problem::Invalid
+        | Problem::UnsupportedPlatform
+        | Problem::InsufficientSpace
+        | Problem::Internal => Class::ImplementationError,
+    }
+}
+
+#[cfg(all(test, feature = "flow"))]
+mod tests {
+    use super::*;
+    use crate::daemon::flow::ControlWaiter;
+    use crate::kernel::contract::CancelToken;
+    use crate::kernel::registry::Registry;
+    use serde_json::json;
+
+    fn daemon() -> Daemon {
+        let (_tx, rx) = std::sync::mpsc::channel();
+        Daemon::new(Registry::new(), rx, None)
+    }
+
+    #[test]
+    fn control_errors_map_to_the_step_classes() {
+        for (problem, class) in [
+            (Problem::Timeout, Class::Timeout),
+            (Problem::TooLarge, Class::FrameTooLarge),
+            (Problem::MissingDependency, Class::MissingDependency),
+            (Problem::Conflict, Class::Busy),
+            (Problem::UnknownService, Class::ImplementationError),
+            (Problem::Invalid, Class::ImplementationError),
+            (Problem::Internal, Class::ImplementationError),
+        ] {
+            let line = rpc::to_line(&rpc::err_data(
+                None,
+                -32000,
+                "management failed",
+                problem.error_data(),
+            ));
+            let failure = control_outcome(&line).expect_err("error reply");
+            assert_eq!(failure.class, class, "{problem:?}");
+        }
+    }
+
+    #[test]
+    fn a_control_result_becomes_the_step_value() {
+        let line = rpc::to_line(&rpc::ok(None, json!({"services": []})));
+        assert_eq!(
+            control_outcome(&line).expect("result"),
+            Reply::Value(json!({"services": []}))
+        );
+    }
+
+    #[test]
+    fn a_cancelled_waiter_completes_with_cancelled() {
+        let mut daemon = daemon();
+        let (_tx, rx) = std::sync::mpsc::channel();
+        let cancel = CancelToken::default();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        daemon.control_waiters.push(ControlWaiter {
+            rx,
+            done: Some(Box::new(move |outcome| {
+                done_tx.send(outcome).ok();
+            })),
+            cancel: cancel.clone(),
+        });
+        cancel.cancel();
+        daemon.pump_control();
+        let failure = done_rx
+            .recv_timeout(Duration::from_secs(1))
+            .expect("cancelled waiter answered")
+            .expect_err("cancelled is a failure");
+        assert_eq!(failure.class, Class::Cancelled);
+    }
+
+    #[test]
+    fn a_disconnected_reply_completes_with_implementation_error() {
+        let mut daemon = daemon();
+        let (tx, rx) = std::sync::mpsc::channel();
+        drop(tx);
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        daemon.control_waiters.push(ControlWaiter {
+            rx,
+            done: Some(Box::new(move |outcome| {
+                done_tx.send(outcome).ok();
+            })),
+            cancel: CancelToken::default(),
+        });
+        daemon.pump_control();
+        let failure = done_rx
+            .recv_timeout(Duration::from_secs(1))
+            .expect("waiter answered")
+            .expect_err("disconnected is a failure");
+        assert_eq!(failure.class, Class::ImplementationError);
+    }
+
+    #[test]
+    fn a_full_waiter_queue_refuses_with_busy() {
+        let mut daemon = daemon();
+        let mut senders = Vec::new();
+        for _ in 0..MAX_CONTROL_WAITERS {
+            let (tx, rx) = std::sync::mpsc::channel();
+            senders.push(tx);
+            daemon.control_waiters.push(ControlWaiter {
+                rx,
+                done: None,
+                cancel: CancelToken::default(),
+            });
+        }
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        daemon.dispatch_control(
+            &crate::platform::clock::Clock::boot(),
+            vec![crate::daemon::flow::ControlCall {
+                method: "svc.list",
+                params: json!({}),
+                done: Box::new(move |outcome| {
+                    done_tx.send(outcome).ok();
+                }),
+                cancel: CancelToken::default(),
+            }],
+        );
+        let failure = done_rx
+            .recv_timeout(Duration::from_secs(1))
+            .expect("refused call answered")
+            .expect_err("a full queue is a failure");
+        assert_eq!(failure.class, Class::Busy);
+        drop(senders);
     }
 }

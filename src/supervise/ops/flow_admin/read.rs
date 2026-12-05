@@ -418,13 +418,13 @@ pub(crate) fn targets(host: &Supervisor, only: Option<&str>) -> Value {
 /// [`targets`] 的纯函数部分。
 pub(crate) fn targets_of(registry: &Registry, only: Option<&str>, cores: Option<&Path>) -> Value {
     let mut rows = Vec::new();
-    if only.is_none_or(|only| only == "svcd") {
+    if only.is_none_or(|only| only == management::SERVICE) {
         for tool in management::all() {
             let Some(capability) = tool.name.strip_prefix("svcd.") else {
                 continue;
             };
             let mut row = json!({
-                "service": "svcd",
+                "service": management::SERVICE,
                 "capability": capability,
                 "desc": tool.description,
                 "effect": tool.effect.as_str(),
@@ -439,14 +439,11 @@ pub(crate) fn targets_of(registry: &Registry, only: Option<&str>, cores: Option<
                 },
                 "hostManaged": false,
             });
-            match serde_json::from_str::<Value>(tool.input_schema) {
-                Ok(schema) => row["inputSchema"] = schema,
-                Err(error) => {
-                    // The table is const and tested; a malformed entry is a
-                    // build-time mistake, but the listing must stay usable.
-                    row["inputSchemaError"] = json!(error.to_string());
-                }
-            }
+            // The table is const and every schema is parsed by the MCP table
+            // test; a malformed literal must fail loudly, not ship a different
+            // shape to the editor.
+            row["inputSchema"] = serde_json::from_str::<Value>(tool.input_schema)
+                .expect("management tool schemas are JSON literals");
             rows.push(row);
         }
     }

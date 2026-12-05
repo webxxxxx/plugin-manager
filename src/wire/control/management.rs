@@ -14,6 +14,11 @@
 
 use super::channel::Endpoint;
 
+/// The flow-facing service name for the management tools. They are not a
+/// registry service, but a flow target still spells them `svcd.<tool>`.
+#[cfg_attr(not(feature = "flow"), allow(dead_code))]
+pub const SERVICE: &str = "svcd";
+
 /// Whether a management tool changes state.
 ///
 /// This is deliberately its own tiny enum, not `kernel::contract::Effect`:
@@ -26,6 +31,7 @@ pub enum ToolEffect {
 }
 
 impl ToolEffect {
+    #[cfg_attr(not(feature = "flow"), allow(dead_code))]
     pub fn as_str(self) -> &'static str {
         match self {
             ToolEffect::Read => "read",
@@ -46,11 +52,14 @@ pub struct ManagementTool {
     /// authority; this field exists so the table can be tested against it.
     pub tier: Endpoint,
     /// The effect a flow step declares for the target (`read` / `write`).
+    #[cfg_attr(not(feature = "flow"), allow(dead_code))]
     pub effect: ToolEffect,
     /// Whether repeating the same call is safe for a flow cache/idempotency
     /// claim. Conservative: every operation with a side effect is `false`.
+    #[cfg_attr(not(feature = "flow"), allow(dead_code))]
     pub idempotent: bool,
     /// Default step timeout when the definition does not set one.
+    #[cfg_attr(not(feature = "flow"), allow(dead_code))]
     pub timeout_secs: u64,
 }
 
@@ -509,6 +518,7 @@ pub fn all() -> impl Iterator<Item = &'static ManagementTool> {
 
 /// The flow target named `capability` (the short name after `svcd.`), if one
 /// exists.
+#[cfg_attr(not(feature = "flow"), allow(dead_code))]
 pub fn find(capability: &str) -> Option<&'static ManagementTool> {
     all().find(|tool| {
         tool.name

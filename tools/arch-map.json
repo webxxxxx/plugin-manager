@@ -427,6 +427,7 @@
     "src/daemon/tests/bridge.rs": "daemon",
     "src/daemon/tests/flow.rs": "daemon",
     "src/daemon/tests/flow/flow_definition.rs": "daemon",
+    "src/daemon/tests/flow/management.rs": "daemon",
     "src/daemon/tests/flow/targets.rs": "daemon",
     "src/daemon/tests/one_shot.rs": "daemon",
     "src/daemon/tests/plugins.rs": "daemon",
