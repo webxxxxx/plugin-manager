@@ -14,6 +14,11 @@
 会因目标不存在被拒，所以下面的 `url.sse` 示例在那之前只是示意。把 `target` 换成你实际
 安装的、声明了 `stream: true` 的能力即可。
 
+`flow.targets` 的每一行还可能带 `outputSchema`（#607）：内置能力都已声明，插件在
+manifest 的 capability 上声明即透出，复合流的入口则永远没有（入口的输出是一个整块值，
+不按字段切）。没有声明的目标就按整块输出对待；编辑器用它画输出端口，但**运行时不据此
+校验返回**——`$from` 指向不存在的字段仍然是运行期才暴露的事。
+
 这两个目标的 URL 接受明文与 TLS：`url.sse` 收 `http` / `https`，`url.ws` 收
 `ws` / `wss`，不再按 host 区分（#547）。明文意味着事件内容在网络上是可读的，需要
 TLS 就写 `https` / `wss`。loopback 上可以直接消费 svcd 自己的插件 UI 通道
@@ -145,8 +150,10 @@ flow targets  url                  # 看能力是否声明 stream 与入参 sche
 ```
 
 `flow.validate` / `flow.upsert` 的 `detail` 会指出是 schema（字段形状）、`Limit`（数值越界）
-还是 `Map`（fold 读到了不许读的根）问题；运行时失败看 `flow show` 的 step `class` 与
-`flows.log`。`flows.log` 与其它日志共用 [ADR-0022](adr/0022-log-lines-carry-time-level-and-source.md)
+还是 `Map`（fold 读到了不许读的根）问题。`flow.validate` 的每条 issue 除 `code`、`detail`
+外，能定位时还带 `flow`、`step` 与 `path`（如 `/flow/steps/2/target`），并且只报候选自己
+引起的问题——registry 里别的流原有毛病不会混进结果（#607）。运行时失败看 `flow show` 的
+step `class` 与 `flows.log`。`flows.log` 与其它日志共用 [ADR-0022](adr/0022-log-lines-carry-time-level-and-source.md)
 的行契约：`<RFC3339 毫秒> <LEVEL> <source> <message>`，source 为 `flows`。因此
 `svc logs --all` 的合并排序、控制台日志弹框的级别筛选都同样适用；老的无级别行仍按原样
 透出，不参与过滤。

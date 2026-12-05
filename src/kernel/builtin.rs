@@ -22,7 +22,11 @@ impl Service {
                 stream: false,
                 desc: "svcd version".into(),
                 input_schema: Some(json!({"type": "object", "properties": {}})),
-                output_schema: None,
+                output_schema: Some(json!({
+                    "type": "object",
+                    "properties": {"version": {"type": "string"}},
+                    "required": ["version"]
+                })),
                 effect: Effect::Read,
                 idempotent: true,
             },
@@ -31,7 +35,11 @@ impl Service {
                 stream: false,
                 desc: "svcd health".into(),
                 input_schema: Some(json!({"type": "object", "properties": {}})),
-                output_schema: None,
+                output_schema: Some(json!({
+                    "type": "object",
+                    "properties": {"state": {"type": "string"}},
+                    "required": ["state"]
+                })),
                 effect: Effect::Read,
                 idempotent: true,
             },
@@ -60,7 +68,17 @@ impl Service {
                     "properties": {"url": {"type": "string"}, "timeout_ms": {"type": "integer"}},
                     "required": ["url"]
                 })),
-                output_schema: None,
+                output_schema: Some(json!({
+                    "type": "object",
+                    "properties": {
+                        "status": {"type": "integer"},
+                        "url": {"type": "string"},
+                        "body": {"type": "string"},
+                        "bytes": {"type": "integer"},
+                        "truncated": {"type": "boolean"}
+                    },
+                    "required": ["status", "url", "body", "bytes", "truncated"]
+                })),
                 effect: Effect::Read,
                 idempotent: true,
             },
@@ -73,7 +91,17 @@ impl Service {
                     "properties": {"url": {"type": "string"}, "timeout_ms": {"type": "integer"}},
                     "required": ["url"]
                 })),
-                output_schema: None,
+                output_schema: Some(json!({
+                    "type": "object",
+                    "properties": {
+                        "status": {"type": "integer"},
+                        "url": {"type": "string"},
+                        "body": {"type": "string"},
+                        "bytes": {"type": "integer"},
+                        "truncated": {"type": "boolean"}
+                    },
+                    "required": ["status", "url", "body", "bytes", "truncated"]
+                })),
                 effect: Effect::Read,
                 idempotent: true,
             },
@@ -91,7 +119,17 @@ impl Service {
                     },
                     "required": ["url"]
                 })),
-                output_schema: None,
+                output_schema: Some(json!({
+                    "type": "object",
+                    "properties": {
+                        "status": {"type": "integer"},
+                        "url": {"type": "string"},
+                        "body": {"type": "string"},
+                        "bytes": {"type": "integer"},
+                        "truncated": {"type": "boolean"}
+                    },
+                    "required": ["status", "url", "body", "bytes", "truncated"]
+                })),
                 effect: Effect::Write,
                 idempotent: false,
             },
@@ -109,7 +147,17 @@ impl Service {
                     },
                     "required": ["url"]
                 })),
-                output_schema: None,
+                output_schema: Some(json!({
+                    "type": "object",
+                    "properties": {
+                        "status": {"type": "integer"},
+                        "url": {"type": "string"},
+                        "body": {"type": "string"},
+                        "bytes": {"type": "integer"},
+                        "truncated": {"type": "boolean"}
+                    },
+                    "required": ["status", "url", "body", "bytes", "truncated"]
+                })),
                 effect: Effect::Write,
                 idempotent: false,
             },
@@ -130,7 +178,17 @@ impl Service {
                     },
                     "required": ["url"]
                 })),
-                output_schema: None,
+                output_schema: Some(json!({
+                    "type": "object",
+                    "properties": {
+                        "events": {"type": "integer"},
+                        "bytes": {"type": "integer"},
+                        "reconnects": {"type": "integer"},
+                        "last_event_id": {"type": ["string", "null"]},
+                        "closed": {"type": "string"}
+                    },
+                    "required": ["events", "bytes", "reconnects", "closed"]
+                })),
                 effect: Effect::Read,
                 idempotent: true,
             },
@@ -150,7 +208,17 @@ impl Service {
                     },
                     "required": ["url"]
                 })),
-                output_schema: None,
+                output_schema: Some(json!({
+                    "type": "object",
+                    "properties": {
+                        "messages": {"type": "integer"},
+                        "bytes": {"type": "integer"},
+                        "sent": {"type": "integer"},
+                        "closed": {"type": "string"},
+                        "close_code": {"type": ["integer", "null"]}
+                    },
+                    "required": ["messages", "bytes", "sent", "closed"]
+                })),
                 effect: Effect::Write,
                 idempotent: false,
             },
@@ -175,7 +243,16 @@ impl Service {
                 },
                 "required": ["program"]
             })),
-            output_schema: None,
+            output_schema: Some(json!({
+                    "type": "object",
+                    "properties": {
+                        "code": {"type": "integer"},
+                        "stdout": {"type": "string"},
+                        "stderr": {"type": "string"},
+                        "truncated": {"type": "boolean"}
+                    },
+                    "required": ["code", "stdout", "stderr", "truncated"]
+                })),
             effect: Effect::Write,
             idempotent: false,
         }];
@@ -200,7 +277,25 @@ impl Service {
                     "type": "object",
                     "properties": {"path": {"type": "string"}}
                 })),
-                output_schema: None,
+                output_schema: Some(json!({
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string"},
+                        "entries": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "name": {"type": "string"},
+                                    "kind": {"type": "string"},
+                                    "size": {"type": "integer"}
+                                },
+                                "required": ["name", "kind", "size"]
+                            }
+                        }
+                    },
+                    "required": ["path", "entries"]
+                })),
                 effect: Effect::Read,
                 idempotent: true,
             },
@@ -213,7 +308,15 @@ impl Service {
                     "properties": {"path": {"type": "string"}},
                     "required": ["path"]
                 })),
-                output_schema: None,
+                output_schema: Some(json!({
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string"},
+                        "text": {"type": "string"},
+                        "bytes": {"type": "integer"}
+                    },
+                    "required": ["path", "text", "bytes"]
+                })),
                 effect: Effect::Read,
                 idempotent: true,
             },
@@ -229,7 +332,14 @@ impl Service {
                     },
                     "required": ["path", "text"]
                 })),
-                output_schema: None,
+                output_schema: Some(json!({
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string"},
+                        "bytes": {"type": "integer"}
+                    },
+                    "required": ["path", "bytes"]
+                })),
                 effect: Effect::Write,
                 idempotent: false,
             },

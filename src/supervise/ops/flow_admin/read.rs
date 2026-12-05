@@ -1,24 +1,45 @@
 //! 只读投影：validation、targets、runs、checkpoints 与重试视图。
 
 use super::*;
+
+use std::collections::{HashMap, HashSet};
+
+use crate::kernel::registry::Registry;
+use crate::platform::limits::Limits;
+
 /// Validate one definition against the live registry without touching disk.
-///
-/// The candidate is inserted into a **clone** of the registry and the loader's
-/// own resolve pass runs on that clone: target existence, self references,
-/// dependency cycles and the derived `deps` all come from the production code
-/// path instead of a copy of it.
 pub(crate) fn validate(host: &Supervisor, value: &Value) -> Validation {
-    let limits = &host.config.limits;
+    validate_against(&host.registry, &host.config.limits, value)
+}
+
+/// The pure half of [`validate`]: the candidate goes into a **clone** of the
+/// registry and the loader's own resolve pass runs on that clone, so target
+/// existence, self references, dependency cycles and the derived `deps` all come
+/// from the production code path instead of a copy of it.
+///
+/// The pass also runs once **without** the candidate. Only issues that appear
+/// once the candidate is in are reported: the editor is validating a draft, and
+/// a problem some other flow already had is not the draft's answer (#607).
+pub(crate) fn validate_against(
+    registry: &Registry,
+    limits: &Limits,
+    value: &Value,
+) -> Validation {
     let service = match definition::parse_definition(value, "", limits) {
         Ok(service) => service,
         Err(error) => {
+            let flow = value
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .or_else(|| (!error.id.is_empty()).then_some(error.id));
             return Validation {
                 service: None,
-                issues: vec![project(&error.reason)],
+                issues: vec![project(&error.reason, flow, &step_indices(value))],
             }
         }
     };
-    if let Some(existing) = host.registry.get(&service.id) {
+    if let Some(existing) = registry.get(&service.id) {
         if !is_composite(existing) {
             return Validation {
                 service: None,
@@ -29,11 +50,22 @@ pub(crate) fn validate(host: &Supervisor, value: &Value) -> Validation {
                         service.id,
                         existing.kind.as_str()
                     ),
+                    flow: Some(service.id.clone()),
+                    step: None,
+                    path: None,
                 }],
             };
         }
     }
-    let mut scratch = host.registry.clone();
+    // What the registry already reports, with the candidate's previous version
+    // taken out: an issue that is here before the candidate arrives is not the
+    // candidate's fault, and the old version's own problems must not mask the
+    // new one's.
+    let mut baseline = registry.clone();
+    baseline.remove(&service.id);
+    let known = issue_keys(&mut baseline, limits);
+
+    let mut scratch = registry.clone();
     scratch.remove(&service.id);
     if let Err(reason) = scratch.insert(service.clone()) {
         return Validation {
@@ -41,21 +73,123 @@ pub(crate) fn validate(host: &Supervisor, value: &Value) -> Validation {
             issues: vec![Issue {
                 code: "definition".into(),
                 detail: reason,
+                flow: Some(service.id.clone()),
+                step: None,
+                path: None,
             }],
         };
     }
-    let resolved = crate::orchestrate::resolve(&mut scratch, limits);
-    let issues: Vec<Issue> = resolved
+    let steps = step_indices(value);
+    let issues: Vec<Issue> = crate::orchestrate::resolve(&mut scratch, limits)
         .iter()
-        .map(|issue| Issue {
-            code: issue.error.code.as_str().to_string(),
-            detail: issue.error.detail.clone(),
-        })
+        .map(|issue| resolved_issue(issue, &service.id, &steps))
+        .filter(|issue| !known.contains(&issue.key()))
         .collect();
     let survived = scratch.get(&service.id).is_some();
     Validation {
         service: survived.then_some(service),
         issues,
+    }
+}
+
+/// One rejected document, projected from the loader's `flow.<code>: <detail>`
+/// string. A parse-time rejection has no `ResolveIssue`, so the step and the
+/// pointer are derived here the same way the resolve pass derives them.
+fn project(reason: &str, flow: Option<String>, steps: &HashMap<String, usize>) -> Issue {
+    let (code, detail) = match reason.split_once(": ") {
+        Some((code, detail)) if code.starts_with("flow.") => (code.to_string(), detail.to_string()),
+        _ => ("definition".to_string(), reason.to_string()),
+    };
+    let step = crate::orchestrate::check::step_of(&detail);
+    let path = step
+        .as_ref()
+        .and_then(|id| steps.get(id))
+        .map(|index| pointer(*index, &code));
+    Issue {
+        code,
+        detail,
+        flow,
+        step,
+        path,
+    }
+}
+
+/// The `(flow, code, detail)` identity of every issue a resolve pass reports.
+fn issue_keys(registry: &mut Registry, limits: &Limits) -> HashSet<(String, String, String)> {
+    crate::orchestrate::resolve(registry, limits)
+        .iter()
+        .map(|issue| {
+            (
+                issue.id.clone(),
+                issue.error.code.as_str().to_string(),
+                issue.error.detail.clone(),
+            )
+        })
+        .collect()
+}
+
+/// Where each step sits in the candidate's `steps` array, by id.
+fn step_indices(value: &Value) -> HashMap<String, usize> {
+    value
+        .get("flow")
+        .and_then(|flow| flow.get("steps"))
+        .and_then(Value::as_array)
+        .map(|steps| {
+            steps
+                .iter()
+                .enumerate()
+                .filter_map(|(index, step)| {
+                    step.get("id")
+                        .and_then(Value::as_str)
+                        .map(|id| (id.to_string(), index))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// One resolved issue, with the flow, step and pointer a caller can act on.
+fn resolved_issue(
+    issue: &crate::orchestrate::check::ResolveIssue,
+    candidate: &str,
+    steps: &HashMap<String, usize>,
+) -> Issue {
+    let step = issue.error.step.clone();
+    let path = match (issue.id == candidate, &step) {
+        (true, Some(id)) => steps.get(id).map(|index| pointer(*index, issue.error.code.as_str())),
+        _ => None,
+    };
+    Issue {
+        code: issue.error.code.as_str().to_string(),
+        detail: issue.error.detail.clone(),
+        flow: Some(issue.id.clone()),
+        step,
+        path,
+    }
+}
+
+/// `/flow/steps/<index>` plus the field the code can name, if any.
+fn pointer(index: usize, code: &str) -> String {
+    match field_for_code(code) {
+        Some(field) => format!("/flow/steps/{index}/{field}"),
+        None => format!("/flow/steps/{index}"),
+    }
+}
+
+/// The field of the pointer a code can point at, when the code says so.
+///
+/// The loader's details name a step but not a field, so this only covers the
+/// codes whose subject is unambiguous. Anything else keeps a step-level pointer
+/// rather than inventing a field.
+fn field_for_code(code: &str) -> Option<&'static str> {
+    match code {
+        "flow.target" => Some("target"),
+        "flow.edge" => Some("needs"),
+        "flow.loop" => Some("loop"),
+        "flow.join" => Some("join"),
+        "flow.map" | "flow.expr" => Some("input"),
+        "flow.notify" => Some("notify"),
+        _ => None,
     }
 }
 
@@ -67,19 +201,43 @@ pub(crate) fn validation_json(validation: &Validation) -> Value {
         "issues": validation
             .issues
             .iter()
-            .map(|issue| json!({"code": issue.code, "detail": issue.detail}))
+            .map(issue_json)
             .collect::<Vec<_>>(),
     })
 }
 
+/// One issue as a wire object. `flow`, `step` and `path` are present only when
+/// they are known: a null would read as "looked up and absent".
+fn issue_json(issue: &Issue) -> Value {
+    let mut object = serde_json::Map::new();
+    object.insert("code".into(), json!(issue.code));
+    object.insert("detail".into(), json!(issue.detail));
+    if let Some(flow) = &issue.flow {
+        object.insert("flow".into(), json!(flow));
+    }
+    if let Some(step) = &issue.step {
+        object.insert("step".into(), json!(step));
+    }
+    if let Some(path) = &issue.path {
+        object.insert("path".into(), json!(path));
+    }
+    Value::Object(object)
+}
+
 /// The step targets a flow definition may name: every callable capability with
-/// the facts a step needs (effect, idempotency and the input schema). Composite
-/// services are included because a flow may call another flow's entrance, and
-/// the builtin `svc` because its `health` / `version` are step calls like any
-/// other (the loader's target check only asks whether the capability exists).
+/// the facts a step needs (effect, idempotency, the input and output schemas).
+/// Composite services are included because a flow may call another flow's
+/// entrance, and the builtin `svc` because its `health` / `version` are step
+/// calls like any other (the loader's target check only asks whether the
+/// capability exists).
 pub(crate) fn targets(host: &Supervisor, only: Option<&str>) -> Value {
+    targets_of(&host.registry, only)
+}
+
+/// The pure half of [`targets`].
+pub(crate) fn targets_of(registry: &Registry, only: Option<&str>) -> Value {
     let mut rows = Vec::new();
-    for service in host.registry.values() {
+    for service in registry.values() {
         if only.is_some_and(|only| only != service.id.as_str()) {
             continue;
         }
@@ -258,4 +416,271 @@ pub(crate) fn retry_projection(host: &Supervisor, engine: &Engine, run: &str) ->
             "reason": step.reason,
         })).collect::<Vec<_>>(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::platform::limits::test_default;
+
+    fn registry() -> Registry {
+        Registry::with_builtin(&test_default())
+    }
+
+    fn draft(id: &str, steps: Value) -> Value {
+        json!({
+            "schema": 1,
+            "id": id,
+            "version": "1.0.0",
+            "desc": "test",
+            "flow": { "steps": steps }
+        })
+    }
+
+    /// A flow another step can call: the entrance is the flow's only capability.
+    fn callable(id: &str, steps: Value, entrance: &str, output: &str) -> Value {
+        json!({
+            "schema": 1,
+            "id": id,
+            "version": "1.0.0",
+            "desc": "test",
+            "flow": {
+                "steps": steps,
+                "capability": {
+                    "name": entrance,
+                    "desc": "entrance",
+                    "inputSchema": {"type": "object"},
+                    "output": output,
+                    "effect": "read",
+                    "idempotent": true
+                }
+            }
+        })
+    }
+
+    fn insert(registry: &mut Registry, value: &Value, id: &str) {
+        let service = definition::parse_definition(value, id, &test_default())
+            .unwrap_or_else(|error| panic!("{id}: {}", error.reason));
+        registry.insert(service).expect("insert");
+    }
+
+    #[test]
+    fn a_valid_candidate_reports_nothing() {
+        let result = validate_against(
+            &registry(),
+            &test_default(),
+            &draft("draft", json!([{"id": "probe", "target": "svc.health", "input": {}}])),
+        );
+        assert!(result.ok(), "unexpected issues: {:?}", result.issues);
+    }
+
+    #[test]
+    fn an_unknown_target_carries_the_flow_step_and_pointer() {
+        let result = validate_against(
+            &registry(),
+            &test_default(),
+            &draft("draft", json!([{"id": "fetch", "target": "nope.cap", "input": {}}])),
+        );
+        let issue = result
+            .issues
+            .iter()
+            .find(|issue| issue.code == "flow.target")
+            .unwrap_or_else(|| panic!("no flow.target issue: {:?}", result.issues));
+        assert_eq!(issue.flow.as_deref(), Some("draft"));
+        assert_eq!(issue.step.as_deref(), Some("fetch"));
+        assert_eq!(issue.path.as_deref(), Some("/flow/steps/0/target"));
+    }
+
+    #[test]
+    fn a_needs_cycle_points_at_the_step_it_names() {
+        let candidate = draft(
+            "draft",
+            json!([
+                {"id": "one", "target": "svc.health", "needs": ["two"], "input": {}},
+                {"id": "two", "target": "svc.health", "needs": ["one"], "input": {}}
+            ]),
+        );
+        let result = validate_against(&registry(), &test_default(), &candidate);
+        let issue = result
+            .issues
+            .iter()
+            .find(|issue| issue.code == "flow.edge")
+            .unwrap_or_else(|| panic!("no flow.edge issue: {:?}", result.issues));
+        let step = issue.step.as_deref().expect("a cycle names its first member");
+        let index = if step == "one" { 0 } else { 1 };
+        assert_eq!(issue.path.as_deref(), Some(&format!("/flow/steps/{index}/needs")[..]));
+        assert_eq!(issue.flow.as_deref(), Some("draft"));
+    }
+
+    #[test]
+    fn a_problem_the_registry_already_had_is_not_the_candidates_answer() {
+        let limits = test_default();
+        let mut host = registry();
+        insert(
+            &mut host,
+            &draft("broken", json!([{"id": "x", "target": "nope.cap", "input": {}}])),
+            "broken",
+        );
+        // The registry on its own already reports this flow.
+        let mut probe = host.clone();
+        let baseline = crate::orchestrate::resolve(&mut probe, &limits);
+        assert!(baseline.iter().any(|issue| issue.id == "broken"));
+
+        let result = validate_against(
+            &host,
+            &limits,
+            &draft("draft", json!([{"id": "probe", "target": "svc.health", "input": {}}])),
+        );
+        assert!(
+            result
+                .issues
+                .iter()
+                .all(|issue| issue.flow.as_deref() != Some("broken")),
+            "the other flow's problem leaked in: {:?}",
+            result.issues
+        );
+        assert!(result.ok(), "unexpected issues: {:?}", result.issues);
+    }
+
+    #[test]
+    fn a_candidate_that_makes_another_flow_cyclic_names_both_flows() {
+        let limits = test_default();
+        let mut host = registry();
+        insert(
+            &mut host,
+            &callable(
+                "b",
+                json!([{"id": "call", "target": "a.run", "input": {}}]),
+                "run",
+                "call",
+            ),
+            "b",
+        );
+        let result = validate_against(
+            &host,
+            &limits,
+            &callable(
+                "a",
+                json!([{"id": "call", "target": "b.run", "input": {}}]),
+                "run",
+                "call",
+            ),
+        );
+        let cycles: Vec<&Issue> = result
+            .issues
+            .iter()
+            .filter(|issue| issue.code == "flow.edge")
+            .collect();
+        assert!(!cycles.is_empty(), "no cycle reported: {:?}", result.issues);
+        assert!(
+            cycles
+                .iter()
+                .any(|issue| issue.flow.as_deref() == Some("b")),
+            "the flow the candidate broke is not named: {:?}",
+            result.issues
+        );
+        assert!(
+            cycles
+                .iter()
+                .any(|issue| issue.detail.contains("flow dependency cycle")),
+            "the chain is not in the detail: {:?}",
+            result.issues
+        );
+    }
+
+    #[test]
+    fn builtin_targets_carry_an_output_schema() {
+        let rows = targets_of(&registry(), None);
+        let rows = rows["targets"].as_array().expect("targets array");
+        assert!(!rows.is_empty());
+        for row in rows {
+            let service = row["service"].as_str().unwrap_or_default();
+            if matches!(service, "svc" | "file" | "script" | "url") {
+                assert!(
+                    row.get("outputSchema").is_some(),
+                    "{} {} has no outputSchema: {row}",
+                    service,
+                    row["capability"]
+                );
+            }
+        }
+    }
+
+    /// The editor assembles a node's form and ports from schemas alone, so a
+    /// builtin that declares neither cannot be placed on a canvas. This is the
+    /// gate for new builtins: ship both schemas, or the capability is not
+    /// assembled without touching the editor (#607).
+    #[test]
+    fn every_builtin_capability_declares_a_form_and_a_reply_shape() {
+        let registry = Registry::with_builtin(&test_default());
+        for service in registry.values() {
+            for capability in service.contract.surface() {
+                let name = capability.name.as_str();
+                assert!(
+                    capability.input_schema.is_some(),
+                    "{} {name} has no inputSchema: the editor cannot render its form",
+                    service.id
+                );
+                assert!(
+                    capability.output_schema.is_some(),
+                    "{} {name} has no outputSchema: the editor cannot draw its output ports",
+                    service.id
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_composite_entrance_has_no_output_schema() {
+        let mut host = registry();
+        insert(
+            &mut host,
+            &callable(
+                "probe-flow",
+                json!([{"id": "call", "target": "svc.health", "input": {}}]),
+                "run",
+                "call",
+            ),
+            "probe-flow",
+        );
+        let rows = targets_of(&host, Some("probe-flow"));
+        let row = &rows["targets"][0];
+        assert_eq!(row["service"], "probe-flow");
+        assert_eq!(row["kind"], "flow");
+        assert!(
+            row.get("outputSchema").is_none(),
+            "a flow entrance cannot describe fields: {row}"
+        );
+    }
+
+    #[test]
+    fn validation_json_omits_locators_it_does_not_know() {
+        let validation = Validation {
+            service: None,
+            issues: vec![
+                Issue {
+                    code: "flow.target".into(),
+                    detail: "step \"s1\" targets unknown service \"nope\"".into(),
+                    flow: Some("draft".into()),
+                    step: Some("s1".into()),
+                    path: Some("/flow/steps/0/target".into()),
+                },
+                Issue {
+                    code: "definition".into(),
+                    detail: "definition must be a JSON object".into(),
+                    flow: None,
+                    step: None,
+                    path: None,
+                },
+            ],
+        };
+        let value = validation_json(&validation);
+        let issues = value["issues"].as_array().expect("issues");
+        assert_eq!(issues[0]["flow"], "draft");
+        assert_eq!(issues[0]["step"], "s1");
+        assert_eq!(issues[0]["path"], "/flow/steps/0/target");
+        assert!(issues[1].get("flow").is_none(), "no null locators: {}", issues[1]);
+        assert!(issues[1].get("step").is_none());
+        assert!(issues[1].get("path").is_none());
+    }
 }

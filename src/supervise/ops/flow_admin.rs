@@ -44,6 +44,25 @@ pub(crate) struct Issue {
     /// checks that run before the flow is parsed.
     pub code: String,
     pub detail: String,
+    /// The flow the issue is about (#607). Absent only when the candidate has no
+    /// id at all, which the loader rejects before anything else can name it.
+    pub flow: Option<String>,
+    /// The step the detail names, as data instead of a substring to parse.
+    pub step: Option<String>,
+    /// JSON pointer into the candidate definition, when a field is knowable.
+    pub path: Option<String>,
+}
+
+impl Issue {
+    /// The `(flow, code, detail)` identity used to subtract the registry's own
+    /// issues from the candidate's answer.
+    fn key(&self) -> (String, String, String) {
+        (
+            self.flow.clone().unwrap_or_default(),
+            self.code.clone(),
+            self.detail.clone(),
+        )
+    }
 }
 
 /// What `validate` learned about one candidate definition.
@@ -482,19 +501,6 @@ fn effect_str(effect: Effect) -> &'static str {
 
 /// Project one loader reason onto `{code, detail}`. Flow errors are already
 /// `flow.<code>: <detail>`; everything else is a document-level rejection.
-fn project(reason: &str) -> Issue {
-    match reason.split_once(": ") {
-        Some((code, detail)) if code.starts_with("flow.") => Issue {
-            code: code.to_string(),
-            detail: detail.to_string(),
-        },
-        _ => Issue {
-            code: "definition".to_string(),
-            detail: reason.to_string(),
-        },
-    }
-}
-
 fn issues_text(issues: &[Issue]) -> String {
     issues
         .iter()

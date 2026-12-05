@@ -67,13 +67,23 @@ impl Code {
 pub struct Error {
     pub code: Code,
     pub detail: String,
+    /// The step the detail names, when it names one (#607).
+    ///
+    /// Most errors are written as `step "<id>": …` or `step "<id>" targets …`;
+    /// the editor needs that id as data, not as a string to regex. The loader
+    /// keeps building the same detail string, and this field is derived once at
+    /// construction so the forty-odd call sites stay unchanged.
+    pub step: Option<String>,
 }
 
 impl Error {
     pub fn new(code: Code, detail: impl Into<String>) -> Error {
+        let detail = detail.into();
+        let step = step_of(&detail);
         Error {
             code,
-            detail: detail.into(),
+            detail,
+            step,
         }
     }
 
@@ -114,5 +124,58 @@ impl Error {
 impl fmt::Display for Error {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(formatter, "{}: {}", self.code.as_str(), self.detail)
+    }
+}
+
+/// The step id a detail names, if it names one.
+///
+/// Every step-level message the loader writes starts with `step "<id>"` (or
+/// contains it after a prefix), so one scan covers them all without teaching
+/// forty constructors a new argument. A detail that only talks about flows
+/// (a dependency cycle) has no step, which is the honest answer for a fact that
+/// spans whole flows.
+pub(crate) fn step_of(detail: &str) -> Option<String> {
+    // A needs cycle names its members as a chain, not as `step "…"`; the first
+    // member is the one an editor should highlight.
+    if let Some(rest) = detail.strip_prefix("needs cycle: ") {
+        let first = rest.split(" -> ").next().unwrap_or_default().trim();
+        return (!first.is_empty()).then(|| first.to_string());
+    }
+    let start = detail.find("step \"")? + "step \"".len();
+    let rest = &detail[start..];
+    let end = rest.find('"')?;
+    Some(rest[..end].to_string()).filter(|step| !step.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_step_level_detail_exposes_the_step_id() {
+        let error = Error::target("step \"fetch\" targets unknown service \"nope\"");
+        assert_eq!(error.step.as_deref(), Some("fetch"));
+        assert_eq!(
+            error.detail,
+            "step \"fetch\" targets unknown service \"nope\"",
+            "the human string stays exactly as before"
+        );
+    }
+
+    #[test]
+    fn a_detail_that_names_no_step_has_none() {
+        let cycle = Error::new(Code::Edge, "flow dependency cycle: a -> b -> a");
+        assert_eq!(cycle.step, None);
+        assert_eq!(Error::schema("flow has no steps").step, None);
+        assert_eq!(Error::schema("step \"\"").step, None, "an empty id is no id");
+    }
+
+    #[test]
+    fn the_first_step_mention_wins() {
+        let error = Error::new(
+            Code::Edge,
+            "step \"later\" needs \"earlier\" which is not an ancestor of \"later\"",
+        );
+        assert_eq!(error.step.as_deref(), Some("later"));
     }
 }
