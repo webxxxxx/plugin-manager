@@ -83,9 +83,11 @@ The harness creates a throwaway config/data/log tree, trusts
    (`missing dependencies: dep-base`), then starts `dep-base` first once it is
    installed. `svc status dep-app --json` records the edge; stopping `dep-app`
    does not stop `dep-base`.
-2. **MCP** — modern `tools/list` / `tools/call` over `POST /mcp` with a Bearer
-   password, 401/403 checks, plus the dual-era stdio bridge (modern `_meta` and
-   a legacy `initialize` handshake).
+2. **MCP** — modern `tools/list` / `tools/call` over `POST /mcp`. The smoke
+   daemon binds loopback, where the HTTP face deliberately needs no Bearer
+   (ADR-0010): the checks assert that rule instead of 401/403, which the auth
+   tests and `--compat` cover for a non-loopback bind. Also runs the dual-era
+   stdio bridge (modern `_meta` and a legacy `initialize` handshake).
 3. **WebSocket** — `/plugin-ui/ws-panel/ws` handshake, one notification per
    second, `tools/call status`, `emit`, ping/pong and a close frame. A plain
    `GET /ws` without the Upgrade header is rejected with 426.

@@ -708,15 +708,36 @@ class Smoke:
             require(text == "42", "unexpected add result: %r" % text)
             return "19 + 23 = " + text
 
-        def rejects_missing_bearer():
-            status, _, body = self.http.json("POST", "/mcp", {"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
-            require(status == 401, "missing bearer got status %d: %r" % (status, body))
-            return "401 without Authorization"
+        def loopback_needs_no_bearer():
+            # Loopback is already local-only: the HTTP face derives admission
+            # from the bind address (ADR-0010, #463), so the smoke daemon's
+            # 127.0.0.1 `/mcp` answers without a Bearer. A non-loopback bind
+            # still requires one; the auth unit tests and `--compat` keep the
+            # 401/403 vectors.
+            status, _, body = self.http.json(
+                "POST",
+                "/mcp",
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "tools/list",
+                    "params": {"_meta": modern_meta()},
+                },
+                {"MCP-Protocol-Version": MCP_VERSION, "Mcp-Method": "tools/list"},
+            )
+            require(status == 200, "loopback /mcp got status %d: %r" % (status, body))
+            require(
+                "mcp-echo.echo" in tool_names(body),
+                "loopback tools/list is missing mcp-echo.echo: %r" % body,
+            )
+            return "200 without Authorization on loopback"
 
-        def rejects_wrong_bearer():
+        def loopback_ignores_a_wrong_bearer():
+            # The same rule in the other direction: when the bind already made
+            # the call, a stale client header is not an auth failure.
             status, body = mcp_http(self.http, "tools/list", {}, password="wrong-password")
-            require(status == 403, "wrong bearer got status %d: %r" % (status, body))
-            return "403 with a wrong token"
+            require(status == 200, "wrong bearer on loopback got status %d: %r" % (status, body))
+            return "200 with a wrong token on loopback"
 
         def stdio_modern():
             bridge = StdioBridge(os.path.join(self.bin, "mcp"), self.env)
@@ -762,8 +783,8 @@ class Smoke:
         report.check("tools/list exposes mcp-echo.*", lists_capabilities)
         report.check("tools/call echo", calls_echo)
         report.check("tools/call add", calls_add)
-        report.check("MCP rejects a missing Bearer", rejects_missing_bearer)
-        report.check("MCP rejects a wrong Bearer", rejects_wrong_bearer)
+        report.check("MCP loopback needs no Bearer", loopback_needs_no_bearer)
+        report.check("MCP loopback ignores a wrong Bearer", loopback_ignores_a_wrong_bearer)
         report.check("stdio bridge (modern)", stdio_modern)
         report.check("stdio bridge (legacy initialize)", stdio_legacy)
 
