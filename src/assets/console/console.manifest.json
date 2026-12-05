@@ -30,6 +30,7 @@
     "modules/settings/settings.js",
     "modules/plugins/export.js",
     "modules/flows/flows.js",
+    "modules/editor/model.js",
     "modules/editor/editor.js",
     "modules/editor/canvas.js",
     "modules/editor/inspector.js",

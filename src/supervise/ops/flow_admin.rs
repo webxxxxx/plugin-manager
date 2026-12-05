@@ -111,6 +111,8 @@ pub(crate) struct PreparedUpsert {
 pub(crate) fn prepare_upsert(
     host: &Supervisor,
     value: &Value,
+    if_match: Option<&str>,
+    require_if_match: bool,
 ) -> Result<PreparedUpsert, ProblemError> {
     let validation = validate(host, value);
     if !validation.ok() {
@@ -123,6 +125,25 @@ pub(crate) fn prepare_upsert(
     let existing = find_definition(&dir, &id).map_err(|error| {
         Problem::Internal.error(format!("cannot scan {}: {error}", dir.display()))
     })?;
+    match (if_match, existing.as_ref()) {
+        (Some(expected), Some((_, document))) => {
+            let current = definition_revision(document);
+            if current != expected {
+                return Err(Problem::Conflict.error(format!(
+                    "the flow definition changed since it was read (current revision: {current})"
+                )));
+            }
+        }
+        (Some(_), None) => {
+            return Err(Problem::Conflict
+                .error("If-Match names a definition that no longer exists; reload before saving"));
+        }
+        (None, Some(_)) if require_if_match => {
+            return Err(Problem::Conflict
+                .error("If-Match is required to replace an existing flow definition"));
+        }
+        (None, _) => {}
+    }
     if let Some((path, document)) = &existing {
         if path != &target {
             return Err(Problem::Conflict.error(format!(
@@ -462,6 +483,19 @@ fn definition_bytes(value: &Value) -> Result<Vec<u8>, serde_json::Error> {
     Ok(bytes)
 }
 
+/// Stable content hash for `If-Match` / editor revisions (#626).
+///
+/// It hashes the parsed document (serde's map order is deterministic), not the
+/// file bytes, so formatting does not create a false conflict. The top-level
+/// `layout` is included: a concurrent move must be detected too.
+pub(crate) fn definition_revision(value: &Value) -> String {
+    use sha2::{Digest, Sha256};
+    let bytes = serde_json::to_vec(value).unwrap_or_default();
+    let digest = Sha256::digest(&bytes);
+    let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    format!("sha256:{hex}")
+}
+
 fn is_composite(service: &Service) -> bool {
     service
         .impl_ref
@@ -506,6 +540,33 @@ fn issues_text(issues: &[Issue]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #626: the editor revision is stable and covers the top-level layout.
+    #[test]
+    fn definition_revision_is_stable_and_covers_layout() {
+        let mut value = serde_json::json!({
+            "schema": 1,
+            "id": "demo",
+            "version": "1.0.0",
+            "desc": "d",
+            "flow": {"steps": []}
+        });
+        let first = definition_revision(&value);
+        assert_eq!(
+            first,
+            definition_revision(&value),
+            "stable for the same value"
+        );
+        value["layout"] = serde_json::json!({
+            "schema": 1,
+            "positions": {"a": {"x": 1, "y": 2}}
+        });
+        assert_ne!(
+            first,
+            definition_revision(&value),
+            "layout is part of the revision"
+        );
+    }
 
     /// 内置能力由宿主声明为 `builtin`（#513），不再按 id 派生 file/url。
     #[test]

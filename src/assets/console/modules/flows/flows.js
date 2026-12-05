@@ -345,10 +345,19 @@ function uploadFlowFile(file) {
 
 function saveUploadedFlow(id, definition) {
   lock(true);
-  api(flowDefinitionUrl(id), {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(definition)
+  api(flowDefinitionUrl(id)).then(function (record) {
+    return record.revision || '';
+  }).catch(function (error) {
+    if (error.status === 404) return '';
+    throw error;
+  }).then(function (revision) {
+    const headers = { 'Content-Type': 'application/json' };
+    if (revision) headers['If-Match'] = revision;
+    return api(flowDefinitionUrl(id), {
+      method: 'PUT',
+      headers: headers,
+      body: JSON.stringify(definition)
+    });
   }).then(function (result) {
     toast('已' + (result && result.replaced ? '更新' : '上传') + '流定义 ' + id, 'ok');
     FLOW_QUERY = '';
@@ -510,7 +519,7 @@ function flowDefinitionUrl(id) {
 
 function openDefinition(flowId) {
   api(flowDefinitionUrl(flowId)).then(function (record) {
-    showDefinitionEditor(flowId, record.definition, record.file, false);
+    showDefinitionEditor(flowId, record.definition, record.file, false, record.revision || '');
   }).catch(function (error) {
     if (String(error.message) !== '需要登录') toast('流定义加载失败：' + error.message, 'err');
   });
@@ -534,7 +543,7 @@ function flowDefinitionTemplate() {
   };
 }
 
-function showDefinitionEditor(flowId, definition, file, isNew) {
+function showDefinitionEditor(flowId, definition, file, isNew, revision) {
   const dialog = openDialog({
     className: 'flow-definition-dialog',
     title: isNew ? '添加流定义' : '流定义 · ' + flowId,
@@ -592,9 +601,11 @@ function showDefinitionEditor(flowId, definition, file, isNew) {
       save.disabled = true;
       cancel.disabled = true;
       format.disabled = true;
+      const headers = { 'Content-Type': 'application/json' };
+      if (!isNew && revision) headers['If-Match'] = revision;
       api(flowDefinitionUrl(targetId), {
         method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
+        headers: headers,
         body: JSON.stringify(parsed)
       }).then(function () {
         toast((isNew ? '已添加' : '已保存') + '流定义 ' + targetId, 'ok');
@@ -739,9 +750,11 @@ function openTriggerEditor(flowId, triggerId) {
           next.push(draft);
         }
         latestDefinition.flow.triggers = next;
+        const headers = { 'Content-Type': 'application/json' };
+        if (latest.revision) headers['If-Match'] = latest.revision;
         return api(flowDefinitionUrl(flowId), {
           method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
+          headers: headers,
           body: JSON.stringify(latestDefinition)
         });
       }).then(function () {

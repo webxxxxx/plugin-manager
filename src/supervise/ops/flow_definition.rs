@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 
 use crate::kernel::failure::{Problem, ProblemError};
 
-use super::flow_admin::{display_name, find_definition, is_flow_document};
+use super::flow_admin::{definition_revision, display_name, find_definition, is_flow_document};
 use super::host::Supervisor;
 
 /// One stored definition. `file` is the display name the upsert conflict
@@ -30,6 +30,7 @@ pub(crate) fn definition(host: &Supervisor, id: &str) -> Result<Value, ProblemEr
     Ok(json!({
         "id": id,
         "file": display_name(&path),
+        "revision": definition_revision(&document),
         "definition": document,
     }))
 }

@@ -94,13 +94,13 @@ function feNodeTools(docKey, step, row) {
 
 function feNodeEl(docKey, step) {
   const row = flowEditorRow(step.target);
-  const kind = flowEditorKindOf(row);
+  const kind = step.target ? flowEditorKindOf(row) : 'value';
   const issues = flowEditorStepIssues(docKey, step.id);
   const node = feEl('div', 'fe-node fe-kind-' + kind + (feNodeIsSelected(docKey, step.id) ? ' sel' : '') +
     (issues.length ? ' err' : ''));
   node.setAttribute('data-doc', docKey);
   node.setAttribute('data-node', step.id);
-  node.title = step.id + ' · ' + step.target;
+  node.title = step.id + ' · ' + (step.target || '值节点');
   node.tabIndex = 0;
   const pos = fePos(docKey, step.id) || { x: FE_STEP_X, y: FE_BODY_TOP };
   node.style.left = pos.x + 'px';
@@ -110,7 +110,7 @@ function feNodeEl(docKey, step) {
   head.appendChild(feEl('span', 'fe-node-icon', feKindGlyph(kind)));
   const title = feEl('div', 'fe-node-title');
   title.appendChild(feEl('span', 'fe-node-id', step.id));
-  title.appendChild(feEl('span', 'fe-node-target', step.target));
+  title.appendChild(feEl('span', 'fe-node-target', step.target || '值节点'));
   head.appendChild(title);
   head.appendChild(feNodeTools(docKey, step, row));
   node.appendChild(head);
@@ -323,7 +323,9 @@ function flowEditorRenderDoc(docKey, ctx, depth) {
     maxRight = Math.max(maxRight, node.offsetLeft + node.offsetWidth);
   });
   const endX = steps.length ? maxRight + 130 : 16 + 200 + 170;
-  feSetEndPos(docKey, endX);
+  const entry = FLOW_EDITOR && FLOW_EDITOR.docs[docKey];
+  const hasEnd = entry && entry.doc && entry.doc.layout && entry.doc.layout.end;
+  if (!hasEnd) feSetEndPos(docKey, endX);
   const end = feEndNode(docKey);
   end.style.left = feEndPos(docKey).x + 'px';
   end.style.top = FE_BODY_TOP + 'px';
@@ -654,6 +656,7 @@ function feDragOrSelect(event, docKey, stepId, el) {
     const nextX = Math.max(4, origin.x + dx);
     const nextY = Math.max(4, origin.y + dy);
     feSetPos(docKey, stepId, nextX, nextY);
+    if (typeof flowEditorMarkDirty === 'function') flowEditorMarkDirty(docKey);
     el.style.left = nextX + 'px';
     el.style.top = nextY + 'px';
     document.body.classList.add('fe-node-moving');

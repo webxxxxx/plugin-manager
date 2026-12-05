@@ -443,12 +443,18 @@ function flowEditorStartInspector(host, docKey) {
   id.value = doc.id || '';
   id.placeholder = 'flow id';
   id.setAttribute('data-fe-key', 'doc:' + docKey + ':id');
+  const isNewFlow = docKey === '$new';
+  if (!isNewFlow) {
+    id.disabled = true;
+    id.title = '已有流不能在这里改名';
+  }
   id.onchange = function () {
     doc.id = id.value.trim();
     flowEditorMarkDirty(docKey);
     flowEditorTouched();
   };
   sec.appendChild(feFieldRow('id', id, true));
+  if (!isNewFlow) sec.appendChild(feNote('已有流不能在这里改 id；改名需要显式迁移，不能靠保存另写一份。'));
   const version = feEl('input');
   version.value = doc.version || '';
   version.placeholder = '1.0.0';
@@ -615,7 +621,8 @@ function flowEditorStepInspector(host, docKey, step) {
   const facts = feEl('div', 'fe-sec');
   facts.appendChild(feEl('h3', '', '节点 ' + step.id));
   const kv = feEl('dl', 'fe-kv');
-  [['目标', step.target], ['类型', flowEditorKindOf(row)], ['effect', (row && row.effect) || '—'],
+  [['目标', step.target || '值节点'], ['类型', step.target ? flowEditorKindOf(row) : '值节点'],
+    ['effect', (row && row.effect) || '—'],
     ['stream', row && row.stream ? 'true' : 'false'], ['输出', flowEditorOutputs(step).length + ' 个字段']].forEach(function (pair) {
     kv.appendChild(feEl('dt', '', pair[0]));
     kv.appendChild(feEl('dd', '', pair[1]));
@@ -643,6 +650,11 @@ function flowEditorStepInspector(host, docKey, step) {
   facts.appendChild(actions);
   if (row && row.desc) facts.appendChild(feNote(row.desc));
   host.appendChild(facts);
+
+  if (!step.target) {
+    host.appendChild(feNote('值节点：没有 target，只求值 output，不派发调用。'));
+    return;
+  }
 
   const form = feEl('div', 'fe-sec');
   const title = feEl('h3', '', '参数');
@@ -803,6 +815,13 @@ function flowEditorEdgeInspector(host, docKey, edge) {
         paths.push({ value: '/steps/' + edge.from + '/output/' + port.key, label: port.key + (port.type ? ' · ' + port.type : '') });
       });
       refs.forEach(function (ref) {
+        if (ref.root && ref.root !== 'input') {
+          const note = feEl('div', 'fe-ref-row');
+          note.appendChild(feEl('code', '', ref.root));
+          note.appendChild(feNote('这条引用来自 ' + ref.root + '，在节点属性里编辑'));
+          mapping.appendChild(note);
+          return;
+        }
         const row = feEl('div', 'fe-ref-row');
         const at = ref.at.length ? ref.at.join('.') : 'input';
         row.appendChild(feEl('code', '', at));

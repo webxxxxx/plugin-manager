@@ -3436,8 +3436,11 @@ const CHECKS = [
         if (!body.includes("flowEditorTouched")) throw new Error(name + " is not wired to validation");
       }
       const lint = functionBody(page, "flowEditorLint");
-      for (const needle of ["lint.connection.in", "lint.connection.out"]) {
-        if (!lint.includes(needle)) throw new Error("unconnected steps are no longer rejected: " + needle);
+      if (lint.includes("lint.connection.")) {
+        throw new Error("unconnected steps are still rejected by the editor lint");
+      }
+      if (!lint.includes("lint.ref")) {
+        throw new Error("the editor lint lost its dangling-reference check");
       }
       const related = functionBody(page, "feRelatedEdgeKeys");
       for (const needle of ["edge.from === sel.id", "edge.to === sel.id"]) {
@@ -3453,10 +3456,10 @@ const CHECKS = [
         !needsCss || !/stroke:#5f6f85/.test(needsCss)) {
         throw new Error("related edges do not use the darker versions of their normal colors");
       }
-      return "start/end links are manual, unconnected steps fail validation, and selected nodes darken their edges";
+      return "start/end are decorations, isolated steps stay valid, and selected nodes darken their edges";
     },
     mutate(page) {
-      return page.replace("code: 'lint.connection.in'", "code: 'lint.connection.missing'");
+      return page.replace("code: 'lint.ref'", "code: 'lint.connection.in'");
     },
   },
   {
