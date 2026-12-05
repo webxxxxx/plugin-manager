@@ -684,6 +684,7 @@
     "src/orchestrate/ops/calls.rs": "orchestrate",
     "src/orchestrate/ops/checkpoint.rs": "orchestrate",
     "src/orchestrate/ops/resume.rs": "orchestrate",
+    "src/orchestrate/ops/bench.rs": "orchestrate",
     "src/orchestrate/ops/eval.rs": "orchestrate",
     "src/orchestrate/ops/eval/operators.rs": "orchestrate",
     "src/orchestrate/ops/eval/resolve.rs": "orchestrate",
