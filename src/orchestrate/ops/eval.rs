@@ -128,29 +128,25 @@ pub(crate) struct EvalWork {
     pub(crate) scans: usize,
 }
 
-/// 一个 run 的表达式节点访问上限。正常映射是千级，这个数留了三个数量级的余量。
-pub(crate) const MAX_EVAL_NODES: usize = 4_000_000;
-/// 一个 run 的 `$reduce` 尺寸检查累计字节上限：把「轮数 × acc 大小」的隐藏
-/// 遍历也计入同一笔 CPU 预算，避免 1000 轮 × 1 MiB 这种账外成本。
-pub(crate) const MAX_EVAL_WALKED: usize = 64 * 1024 * 1024;
-/// 一个 run 的数组元素扫描上限。单次求值的 `MAX_SCANS` 只挡一个表达式，
-/// 挡不住一条流把同一笔扫描重复很多次。
-pub(crate) const MAX_EVAL_SCANS: usize = 8_000_000;
+/// 一次 run 的求值预算上限（#604）：节点访问、`$reduce` 尺寸检查走过的字节、
+/// 数组元素扫描。默认值与范围在 `FlowSettings`（`flow_max_eval_*`），这里只
+/// 承载一条 run 的生效值。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct EvalCaps {
+    pub(crate) nodes: usize,
+    pub(crate) walked_bytes: usize,
+    pub(crate) scans: usize,
+}
 
 struct Budget<'a> {
     scans: usize,
-    /// run 级计数；`None` 时退回本次求值的本地计数（基准与纯函数调用）。
-    work: Option<&'a Cell<EvalWork>>,
-    local: EvalWork,
+    /// run 级计数与上限；`None` 时不做 run 级记账（基准与纯函数调用）。
+    work: Option<(&'a Cell<EvalWork>, EvalCaps)>,
 }
 
 impl Budget<'_> {
-    fn new(work: Option<&Cell<EvalWork>>) -> Budget<'_> {
-        Budget {
-            scans: 0,
-            work,
-            local: EvalWork::default(),
-        }
+    fn new(work: Option<(&Cell<EvalWork>, EvalCaps)>) -> Budget<'_> {
+        Budget { scans: 0, work }
     }
 
     fn scan(&mut self, items: usize) -> Result<(), EvalError> {
@@ -167,36 +163,31 @@ impl Budget<'_> {
     /// 记一笔工作量；任一计数超限即失败（错误类别由调用方映射成
     /// `implementation_error`，因为超限永远是定义的问题）。
     fn charge(&mut self, nodes: usize, walked: usize, scans: usize) -> Result<(), EvalError> {
-        let work = match self.work {
-            Some(cell) => {
-                let mut work = cell.get();
-                work.nodes = work.nodes.saturating_add(nodes);
-                work.walked_bytes = work.walked_bytes.saturating_add(walked);
-                work.scans = work.scans.saturating_add(scans);
-                cell.set(work);
-                work
-            }
-            None => {
-                self.local.nodes = self.local.nodes.saturating_add(nodes);
-                self.local.walked_bytes = self.local.walked_bytes.saturating_add(walked);
-                self.local.scans = self.local.scans.saturating_add(scans);
-                self.local
-            }
+        let Some((cell, caps)) = self.work else {
+            return Ok(());
         };
-        if work.nodes > MAX_EVAL_NODES {
+        let mut work = cell.get();
+        work.nodes = work.nodes.saturating_add(nodes);
+        work.walked_bytes = work.walked_bytes.saturating_add(walked);
+        work.scans = work.scans.saturating_add(scans);
+        cell.set(work);
+        if work.nodes > caps.nodes {
             return Err(EvalError::evaluation(format!(
-                "run evaluation budget exceeded: more than {MAX_EVAL_NODES} expression nodes"
+                "run evaluation budget exceeded: more than {} expression nodes",
+                caps.nodes
             )));
         }
-        if work.walked_bytes > MAX_EVAL_WALKED {
+        if work.walked_bytes > caps.walked_bytes {
             return Err(EvalError::evaluation(format!(
                 "run evaluation budget exceeded: $reduce size checks walked more than \
-                 {MAX_EVAL_WALKED} serialized bytes"
+                 {} serialized bytes",
+                caps.walked_bytes
             )));
         }
-        if work.scans > MAX_EVAL_SCANS {
+        if work.scans > caps.scans {
             return Err(EvalError::evaluation(format!(
-                "run evaluation budget exceeded: more than {MAX_EVAL_SCANS} array items scanned"
+                "run evaluation budget exceeded: more than {} array items scanned",
+                caps.scans
             )));
         }
         Ok(())
@@ -211,9 +202,9 @@ impl Budget<'_> {
     }
 }
 
-/// 不带 run 级预算的求值（基准与纯函数调用）。单次求值仍有 `MAX_SCANS` 与
-/// 本地节点/遍历上限，但不会累计到任何 run 的账上；运行时路径一律走
-/// [`evaluate_in`]。
+/// 不带 run 级预算的求值（基准与纯函数调用）。单次求值仍有 `MAX_SCANS`，
+/// 但不记到任何 run 的账上；运行时路径走 [`evaluate_in`]，`stream.fold`
+/// 因回调不持有 `ActiveRun` 也走这里（ADR-0047）。
 pub fn evaluate(expr: &Expr, scope: &Scope) -> Result<Value, EvalError> {
     let mut budget = Budget::new(None);
     eval(expr, scope, &mut budget)
@@ -224,8 +215,9 @@ pub(crate) fn evaluate_in(
     expr: &Expr,
     scope: &Scope,
     work: &Cell<EvalWork>,
+    caps: EvalCaps,
 ) -> Result<Value, EvalError> {
-    let mut budget = Budget::new(Some(work));
+    let mut budget = Budget::new(Some((work, caps)));
     eval(expr, scope, &mut budget)
 }
 
@@ -234,8 +226,9 @@ pub(crate) fn evaluate_bool_in(
     expr: &Expr,
     scope: &Scope,
     work: &Cell<EvalWork>,
+    caps: EvalCaps,
 ) -> Result<bool, EvalError> {
-    require_bool(evaluate_in(expr, scope, work)?)
+    require_bool(evaluate_in(expr, scope, work, caps)?)
 }
 
 fn require_bool(value: Value) -> Result<bool, EvalError> {

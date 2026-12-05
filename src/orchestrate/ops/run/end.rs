@@ -342,7 +342,12 @@ impl ActiveRun {
             acc: None,
             chunk: None,
         };
-        Some(evaluate_in(&notify.input, &scope, &self.eval_work))
+        Some(evaluate_in(
+            &notify.input,
+            &scope,
+            &self.eval_work,
+            self.eval_caps,
+        ))
     }
 
     /// The `/run` value the notification mapping reads (#486 §4). Times are

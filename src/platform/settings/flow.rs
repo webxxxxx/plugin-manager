@@ -53,6 +53,11 @@ pub struct FlowSettings {
     pub max_bytes_per_run: usize,
     /// Wall-clock limit for one run; 0 = no limit (#578).
     pub max_run_secs: u32,
+    /// 单条 run 的表达式求值上限（#604）：节点、`$reduce` 尺寸检查走过的字节、
+    /// 数组元素扫描。逐项上限不等于总量上限，这三条才是总量的契约。
+    pub max_eval_nodes: usize,
+    pub max_eval_walked_bytes: usize,
+    pub max_eval_scans: usize,
     /// Attempts per step when the step does not override them (#584). Stream
     /// steps default to 1 regardless.
     pub retry_attempts: u32,
@@ -86,6 +91,9 @@ impl Settings {
             max_steps_per_run: self.flow_max_steps_per_run.unwrap_or(1024),
             max_bytes_per_run: self.flow_max_bytes_per_run.unwrap_or(8 * 1024 * 1024),
             max_run_secs: self.flow_max_run_secs.unwrap_or(0),
+            max_eval_nodes: self.flow_max_eval_nodes.unwrap_or(8_000_000),
+            max_eval_walked_bytes: self.flow_max_eval_walked_bytes.unwrap_or(128 * 1024 * 1024),
+            max_eval_scans: self.flow_max_eval_scans.unwrap_or(8_000_000),
             retry_attempts: self.flow_retry_attempts.unwrap_or(3),
             retry_backoff_max_ms: u64::from(self.flow_retry_backoff_max_ms.unwrap_or(5000)),
             target_concurrency: self.flow_target_concurrency.clone().unwrap_or_default(),
@@ -112,6 +120,9 @@ pub(super) fn is_key(key: &str) -> bool {
             | "flow_max_steps_per_run"
             | "flow_max_bytes_per_run"
             | "flow_max_run_secs"
+            | "flow_max_eval_nodes"
+            | "flow_max_eval_walked_bytes"
+            | "flow_max_eval_scans"
             | "flow_retry_attempts"
             | "flow_retry_backoff_max_ms"
             | "flow_target_concurrency"
@@ -173,6 +184,12 @@ pub(super) fn parse(
             .map(|value| settings.flow_max_bytes_per_run = Some(value as usize)),
         "flow_max_run_secs" => parse_range(value, key, index, 0, 86_400)
             .map(|value| settings.flow_max_run_secs = Some(value as u32)),
+        "flow_max_eval_nodes" => parse_range(value, key, index, 1, 100_000_000)
+            .map(|value| settings.flow_max_eval_nodes = Some(value as usize)),
+        "flow_max_eval_walked_bytes" => parse_range(value, key, index, 1, 1_073_741_824)
+            .map(|value| settings.flow_max_eval_walked_bytes = Some(value as usize)),
+        "flow_max_eval_scans" => parse_range(value, key, index, 1, 100_000_000)
+            .map(|value| settings.flow_max_eval_scans = Some(value as usize)),
         "flow_retry_attempts" => parse_range(value, key, index, 1, 10)
             .map(|value| settings.flow_retry_attempts = Some(value as u32)),
         "flow_retry_backoff_max_ms" => parse_range(value, key, index, 0, 30_000)

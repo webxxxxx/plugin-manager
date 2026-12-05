@@ -224,6 +224,11 @@ pub fn generated(settings: &Settings) -> String {
          # flow_max_steps_per_run = 1024\n\
          # flow_max_bytes_per_run = 8388608\n\
          # flow_max_run_secs = 0\n\
+         # 表达式求值的预算（#604）：节点数、$reduce 尺寸检查累计字节、数组元素\n\
+         # 扫描量；超限判 run failed。逐项上限不等于总量上限。\n\
+         # flow_max_eval_nodes = 8000000\n\
+         # flow_max_eval_walked_bytes = 134217728\n\
+         # flow_max_eval_scans = 8000000\n\
          # flow_retry_attempts = 3\n\
          # flow_retry_backoff_max_ms = 5000\n\
          # 每 target 服务计的进程级在途名额（逗号分隔的 <service>:<count>；\n\

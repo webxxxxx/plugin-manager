@@ -392,6 +392,9 @@ cpu_budget_percent = 90             # 软闸 + cgroup / Job Object 硬限
 | `flow_max_steps_per_run` | 1024（1..100000） | 一个 run 最多发起多少次目标调用（每次尝试算一次）；超过即该 run 失败，detail 带预算。 | 重启 daemon |
 | `flow_max_bytes_per_run` | 8388608（1..1073741824） | 一个 run 所有步骤输出累计的字节上限；超过即该 run 失败，detail 带预算。 | 重启 daemon |
 | `flow_max_run_secs` | 0（0..86400，0 = 不限） | 一个 run 从 started 起最多跑多少秒；超时按取消处理（与 `flow.cancel` 同一路径），已完成的步骤保留。 | 重启 daemon |
+| `flow_max_eval_nodes` | 8000000（1..100000000） | 一条 run 的表达式求值最多访问多少个节点（映射、`when`、`repeat.until`、值节点、通知映射合计）；超过即该 run 失败。 | 重启 daemon |
+| `flow_max_eval_walked_bytes` | 134217728（1..1073741824） | 一条 run 的 `$reduce` 尺寸检查累计走过的序列化字节；逐项上限（单轮 acc 1 MiB）不等于总量上限。 | 重启 daemon |
+| `flow_max_eval_scans` | 8000000（1..100000000） | 一条 run 的集合遍历最多扫过多少个数组元素。 | 重启 daemon |
 | `flow_retry_attempts` | 3（1..10） | 普通步骤的默认尝试次数（含首次，`1` = 不重试）；step 的 `retry.attempts` 覆盖它，声明了 `stream` 的步骤默认 1 且不受此键影响。 | 重启 daemon |
 | `flow_retry_backoff_max_ms` | 5000（0..30000，毫秒） | 重试退避的硬上限：类别建议值与 step 的 `retry.backoff_ms` 都会被夹到它以下。 | 重启 daemon |
 | `flow_target_concurrency` | 未设置（不限）；例 `svc:4,other:8` | 按 target 服务计的进程级在途调用上限；超限的 step 留在 Pending，不占并行槽、不失败；未知服务允许先配。 | 重启 daemon |

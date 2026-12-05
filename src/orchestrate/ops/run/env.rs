@@ -8,6 +8,7 @@ use crate::kernel::contract::Reply;
 use crate::kernel::failure::Failure;
 use crate::orchestrate::ops::calls::{StepDone, StepEventMsg};
 use crate::orchestrate::ops::checkpoint::CheckpointStore;
+use crate::orchestrate::ops::eval::EvalCaps;
 use crate::orchestrate::ops::store::FileStore;
 use crate::platform::log::LogSink;
 
@@ -23,6 +24,8 @@ pub(crate) struct RunBudget {
     pub max_bytes: usize,
     /// 关掉墙钟上限时为 `None`。
     pub timeout: Option<std::time::Duration>,
+    /// 表达式求值的 run 级上限（#604），由 `flow_max_eval_*` 固化。
+    pub eval: EvalCaps,
 }
 
 /// 重试上限，启动时从 settings 固化（#584）。默认值只存在于 `FlowSettings`。
