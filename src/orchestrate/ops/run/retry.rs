@@ -3,6 +3,64 @@
 use super::*;
 
 impl ActiveRun {
+    /// 冻结一个 step 的超时（子 run 暂停期间，父 step 不该超时）：取出剩余
+    /// 毫秒，等子 run 恢复时再按剩余时间续上（#589 × #591）。
+    pub(crate) fn suspend_deadlines(&mut self, id: &str, now_ms: u64) -> Vec<(Option<usize>, u64)> {
+        self.suspended_steps.insert(id.to_string());
+        let Some(step) = self.steps.get_mut(id) else {
+            return Vec::new();
+        };
+        let mut frozen = Vec::new();
+        match step.loop_state.as_mut() {
+            Some(state) => {
+                for (index, deadline) in std::mem::take(&mut state.deadlines) {
+                    frozen.push((Some(index), deadline.saturating_sub(now_ms)));
+                }
+            }
+            None => {
+                if let Some(deadline) = step.deadline_ms.take() {
+                    frozen.push((None, deadline.saturating_sub(now_ms)));
+                }
+            }
+        }
+        frozen
+    }
+
+    /// 子 run 恢复/结束后把冻结的剩余时间续上；step 已结算则什么都不做。
+    pub(crate) fn restore_deadlines(
+        &mut self,
+        id: &str,
+        now_ms: u64,
+        frozen: Vec<(Option<usize>, u64)>,
+    ) {
+        self.suspended_steps.remove(id);
+        let Some(step) = self.steps.get_mut(id) else {
+            return;
+        };
+        if step.state != StepState::Running {
+            return;
+        }
+        match step.loop_state.as_mut() {
+            Some(state) => {
+                for (index, remaining) in frozen {
+                    let Some(index) = index else { continue };
+                    if matches!(state.status.get(index), Some(LoopItemStatus::Inflight)) {
+                        state
+                            .deadlines
+                            .insert(index, now_ms.saturating_add(remaining));
+                    }
+                }
+            }
+            None => {
+                for (index, remaining) in frozen {
+                    if index.is_none() {
+                        step.deadline_ms = Some(now_ms.saturating_add(remaining));
+                    }
+                }
+            }
+        }
+    }
+
     pub(crate) fn expire_deadlines(
         &mut self,
         now_ms: u64,
@@ -14,7 +72,7 @@ impl ActiveRun {
         // item (#582). The item index rides along so the failure can name it.
         let mut expired: Vec<(String, Option<usize>)> = Vec::new();
         for (id, step) in &self.steps {
-            if step.state != StepState::Running {
+            if step.state != StepState::Running || self.suspended_steps.contains(id) {
                 continue;
             }
             match step.loop_state.as_ref() {

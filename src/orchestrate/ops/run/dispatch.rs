@@ -44,7 +44,11 @@ impl ActiveRun {
         };
         // 步骤缓存（#594）：只对只读、无 stream 的步骤生效；命中就当一次
         // 本地完成走正常结算（输出映射、loop item、记录都不变）。
-        let cache_key = if step.cache && step.stream.is_none() {
+        // 重跑（#593）的 run 绕过缓存：`flow.resume --from` 的语义是「真的再执行
+        // 下游」，命中旧缓存会让重跑变成空操作。
+        let cache_enabled =
+            step.cache && step.stream.is_none() && self.record.resumed_from.is_none();
+        let cache_key = if cache_enabled {
             let version = calls.version(&step.target.service);
             Some(crate::orchestrate::ops::cache::CacheStore::key(
                 &step.target.service,

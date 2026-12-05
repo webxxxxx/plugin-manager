@@ -58,6 +58,12 @@ pub struct Enqueue {
     pub cancel: Option<crate::kernel::contract::CancelToken>,
 }
 
+/// 一个 (父 run, 父 step) 被暂停子 run 冻结的 deadline 与它名下的子 run。
+struct Suspension {
+    frozen: Vec<(Option<usize>, u64)>,
+    children: std::collections::BTreeSet<String>,
+}
+
 /// 读一条 run 的完整输入时的两种失败（#579）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RunInputError {
@@ -118,6 +124,8 @@ pub struct Engine {
     cache: crate::orchestrate::ops::cache::CacheStore,
     /// 人工闸门的等待上限；`None` = 不限（#591）。
     pause_timeout: Option<std::time::Duration>,
+    /// 子 run 暂停期间冻结的父 step deadline（#589 × #591）。
+    suspended: std::collections::BTreeMap<(String, String), Suspension>,
     /// 当前在途计数，只由在途调用持有（#585）。
     target_in_flight: std::collections::BTreeMap<String, u32>,
     store: FileStore,
@@ -196,6 +204,7 @@ impl Engine {
             target_limits,
             cache,
             pause_timeout,
+            suspended: std::collections::BTreeMap::new(),
             target_in_flight: std::collections::BTreeMap::new(),
             store,
             checkpoints,
@@ -413,7 +422,9 @@ impl Engine {
             .collect();
         for id in ids {
             self.tick_run(&id, now, clock, calls);
+            self.freeze_paused_child(&id, now);
         }
+        self.restore_child_suspensions(now);
         // Runs that finished in this pass have their notification queued; the
         // call starts in the same tick, after the reply was already delivered.
         self.notifier.dispatch(

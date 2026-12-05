@@ -664,6 +664,23 @@ fn reduce_folds_with_acc_item_and_index() {
 }
 
 #[test]
+fn nested_maps_stop_at_the_scan_budget() {
+    let list: Vec<Value> = (0..1000).map(|n| json!(n)).collect();
+    let error = with_input(
+        json!({"$map": [{"$from": "/input/list"},
+            {"$map": [{"$from": "/input/list"}, {"$from": "/item"}]}]}),
+        json!({"list": list}),
+    )
+    .expect_err("nested fan-out exceeds the scan budget");
+    assert_eq!(error.kind, EvalErrorKind::Evaluation);
+    assert!(
+        error.detail.contains("scanned more than"),
+        "{}",
+        error.detail
+    );
+}
+
+#[test]
 fn a_computed_reduce_over_above_1000_items_is_rejected_at_runtime() {
     let list: Vec<Value> = (0..1001).map(|n| json!(n)).collect();
     let error = with_input(

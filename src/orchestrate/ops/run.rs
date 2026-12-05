@@ -158,6 +158,8 @@ pub(crate) struct ActiveRun {
     pub(crate) paused_mono_ms: Option<u64>,
     /// 父 step 的取消 token（#589）：父 run 取消或该 step 超时都会触发它。
     parent_cancel: Option<crate::kernel::contract::CancelToken>,
+    /// 子 run 暂停期间冻结的 step（#591 × #589）：不再判超时。
+    pub(crate) suspended_steps: std::collections::BTreeSet<String>,
     end_outcome: Option<Result<Reply, Failure>>,
     queued_ms: u64,
     started_ms: Option<u64>,
@@ -304,6 +306,7 @@ impl ActiveRun {
             cancelled: false,
             paused_mono_ms: None,
             parent_cancel,
+            suspended_steps: std::collections::BTreeSet::new(),
             end_outcome: None,
             queued_ms: now_ms,
             started_ms: None,
