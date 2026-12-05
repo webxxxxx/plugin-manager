@@ -219,7 +219,7 @@ function systemComponentsPage() {
       // (ADR-0050), so neither is an action.
       const available = latest ? latest[service.id] : null;
       const newer = Boolean(available) &&
-        compareVersions(available.version, service.version) > 0;
+        compareVersions(available.facts.version, service.version) > 0;
       const upgrade = document.createElement('button');
       upgrade.type = 'button';
       upgrade.className = 'ghost small';
@@ -227,7 +227,7 @@ function systemComponentsPage() {
       upgrade.disabled = !newer;
       upgrade.title = !available
         ? '暂无可升级来源'
-        : (newer ? '升级到 v' + available.version : '已是最新版本');
+        : (newer ? '升级到 v' + available.facts.version : '已是最新版本');
       if (newer) {
         upgrade.onclick = function () {
           systemCoreUpgrade(service, available, identity, upgrade, load);
@@ -277,125 +277,54 @@ function systemCoreCatalog() {
   // missing data source here, not an error.
   return ensureStoreRunning().then(function (running) {
     if (!running) return null;
-    const args = {
-      kind: 'core',
-      page: 1,
-      scope: 'device',
-      platform: HOST.platform || undefined,
-      device: HOST.device || undefined
-    };
-    function loadPage(page) {
-      return storeRpc('search', Object.assign({}, args, { page: page }));
-    }
-    return loadPage(1).then(function (first) {
-      let items = (first && first.items) || [];
-      // Page like the plugin catalog does: core packages stay few, but a page
-      // is not assumed to hold all of them.
-      const pages = Math.min(Number((first && first.pages) || 1), 10);
-      let chain = Promise.resolve();
-      for (let page = 2; page <= pages; page += 1) {
-        chain = chain.then(function () {
-          return loadPage(page);
-        }).then(function (next) {
-          items = items.concat((next && next.items) || []);
-        });
-      }
-      return chain.then(function () {
-        return systemCoreLatest(items);
-      });
+    return storeSearch('core').then(function (body) {
+      return catalogIndex(body.items);
     });
   }).catch(function () {
     return null;
   });
 }
 
-/// One entry per core id: the newest this host can install. The store's core
-/// view is the same row shape as its plugin view (rows group variants that
-/// share an id, a version and a platform), so the picker is the catalog's own;
-/// a flat row is accepted too, because the caller only needs id + version.
-function systemCoreLatest(items) {
-  const latest = {};
-  items.forEach(function (row) {
-    const variant = pickVariant(row, HOST.device || '') || row;
-    const id = variant.id || row.id;
-    const version = variant.version || row.version;
-    if (!id || !version) return;
-    const current = latest[id];
-    if (current && compareVersions(version, current.version) <= 0) return;
-    // One canonical entry: the install body reads the same facts the version
-    // comparison did, so the two can never disagree about what is being
-    // upgraded.
-    latest[id] = {
-      id: id,
-      name: variant.name || row.name || id,
-      version: version,
-      platform: variant.platform || row.platform || '',
-      device: variant.device || '',
-      size: Number(variant.size_bytes || variant.size || 0)
-    };
-  });
-  return latest;
-}
-
 /// Start the host install job for one core. The store only hands over bytes;
 /// the job owns the transaction, the signature gate and the rollback.
 function systemCoreUpgrade(service, available, identity, button, reload) {
-  const size = available.size;
-  if (!size) {
+  const facts = available.facts;
+  if (!facts.size) {
     toast('目录缺少包大小，无法升级', 'err');
     return;
   }
   button.disabled = true;
   button.textContent = '升级中…';
-  const note = systemCoreNote(identity, '正在下载并安装 v' + available.version + '…');
+  const note = systemCoreNote(identity, '正在下载并安装 v' + facts.version + '…');
   const body = {
     source: 'catalog',
     store: STORE.id,
-    id: available.id,
-    name: available.name,
-    version: available.version,
-    platform: available.platform,
-    size: size,
+    id: facts.id,
+    name: facts.name,
+    version: facts.version,
+    platform: facts.platform,
+    size: facts.size,
     strategy: 'replace',
     domain: 'core'
   };
-  if (available.device) body.device = available.device;
-  api('/api/v1/installs', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body)
-  }).then(function (created) {
-    if (!created || !created.job || !created.job.job) {
-      throw new Error('安装任务没有返回编号');
-    }
-    systemCoreWatch(created.job.job, function (job) {
-      toast('系统组件 ' + service.id + ' 已升级到 v' + (job.version || available.version), 'ok');
-      reload();
-    }, function (job) {
-      note.textContent = '升级失败：' + (job.error || job.message || '未知原因');
-      note.classList.add('err');
-      button.disabled = false;
-      button.textContent = '升级';
-    });
-  }).catch(function (error) {
-    note.textContent = '升级失败：' + error.message;
+  if (facts.device) body.device = facts.device;
+  const failed = function (message) {
+    note.textContent = '升级失败：' + message;
     note.classList.add('err');
     button.disabled = false;
     button.textContent = '升级';
-  });
-}
-
-/// Follow the host job to its end. The host keeps the installed version when a
-/// job fails (its rollback), so the caller only has to give the button back.
-function systemCoreWatch(job, onDone, onFailed) {
-  api('/api/v1/installs/' + encodeURIComponent(job)).then(function (status) {
-    if (status.phase === 'done') return onDone(status);
-    if (status.phase === 'failed' || status.phase === 'cancelled') return onFailed(status);
-    setTimeout(function () {
-      systemCoreWatch(job, onDone, onFailed);
-    }, 500);
-  }).catch(function (error) {
-    onFailed({ error: error.message });
+  };
+  followInstallJob(body, {
+    done: function (job) {
+      toast('系统组件 ' + service.id + ' 已升级到 v' + (job.version || facts.version), 'ok');
+      reload();
+    },
+    failed: function (job) {
+      failed(job.error || job.message || '未知原因');
+    },
+    error: function (error) {
+      failed(error.message);
+    }
   });
 }
 

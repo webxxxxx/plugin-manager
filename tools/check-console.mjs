@@ -1185,20 +1185,31 @@ const CHECKS = [
     id: "catalog-install-uses-host-job",
     run(page) {
       const body = functionBody(page, "installCatalog");
-      for (const needle of [
-        "/api/v1/installs",
-        "source: 'catalog'",
-        "pollJob(result.job.job)",
-        "askToUninstallCatalog",
-      ]) {
+      for (const needle of ["followInstallJob(", "installJobHandlers(", "askToUninstallCatalog"]) {
         if (!body.includes(needle)) throw new Error("catalog install is not the host job: " + needle);
       }
-      return "catalog installs start the host install job and poll it";
+      const driver = functionBody(page, "followInstallJob");
+      for (const needle of [
+        "'/api/v1/installs'",
+        "pollInstallJob(result.created.job.job, handlers)",
+        "result.refusal.status === 507",
+      ]) {
+        if (!driver.includes(needle)) throw new Error("the install driver is not the host job: " + needle);
+      }
+      const poll = functionBody(page, "pollInstallJob");
+      for (const needle of [
+        "'/api/v1/installs/' + encodeURIComponent(id)",
+        "job.phase === 'done'",
+        "job.phase === 'failed'",
+      ]) {
+        if (!poll.includes(needle)) throw new Error("the install poll lost a terminal phase: " + needle);
+      }
+      return "catalog installs start the host install job and follow it to a terminal phase";
     },
     mutate(page) {
       return page.replace(
-        "boundedFetch('/api/v1/installs', {",
-        "boundedFetch('/api/v1/plugins', {",
+        "pollInstallJob(result.created.job.job, handlers);",
+        "pollInstallJob(result.created.job.job);",
       );
     },
   },
@@ -1207,16 +1218,26 @@ const CHECKS = [
     run(page) {
       const rpc = functionBody(page, "storeRpc");
       for (const needle of ["tools/call", "name: tool", "'rpc'"]) {
-        if (!rpc.includes(needle)) throw new Error("the store RPC bridge is not wired: " + needle);
+        if (!rpc.includes(needle)) throw new Error("the store seam is not the plugin UI RPC: " + needle);
       }
-      const catalog = functionBody(page, "refreshCatalog");
-      for (const needle of ["kind: 'plugin'", "scope: 'device'"]) {
-        if (!catalog.includes(needle)) throw new Error("the catalog search arguments drifted: " + needle);
+      const search = functionBody(page, "storeSearch");
+      for (const needle of [
+        "kind: kind",
+        "scope: 'device'",
+        "Math.min(Number((first && first.pages) || 1), 10)",
+      ]) {
+        if (!search.includes(needle)) throw new Error("the store search pager drifted: " + needle);
       }
-      return "the catalog uses the store's plugin search over the UI RPC bridge";
+      if (!functionBody(page, "refreshCatalog").includes("storeSearch('plugin')")) {
+        throw new Error("the catalog must use the shared pager for the plugin view");
+      }
+      if (!functionBody(page, "systemCoreCatalog").includes("storeSearch('core')")) {
+        throw new Error("the settings page must use the shared pager for the core view");
+      }
+      return "the store seam is the plugin UI RPC, and both views page through one helper";
     },
     mutate(page) {
-      return page.replace("kind: 'plugin'", "kind: 'core'");
+      return page.replace("storeSearch('core')", "storeRpc('search', { kind: 'core' })");
     },
   },
   {
@@ -1245,15 +1266,15 @@ const CHECKS = [
     run(page) {
       const body = functionBody(page, "systemCoreUpgrade");
       for (const needle of [
-        "api('/api/v1/installs'",
+        "followInstallJob(body, {",
         "source: 'catalog'",
         "strategy: 'replace'",
         "domain: 'core'",
-        "id: available.id",
-        "name: available.name",
-        "version: available.version",
-        "platform: available.platform",
-        "size: size",
+        "id: facts.id",
+        "name: facts.name",
+        "version: facts.version",
+        "platform: facts.platform",
+        "size: facts.size",
       ]) {
         if (!body.includes(needle)) {
           throw new Error("a system component upgrade must be the host's core install job: " + needle);
@@ -1268,22 +1289,23 @@ const CHECKS = [
   {
     id: "system-core-upgrade-follows-the-host-job",
     run(page) {
-      const watch = functionBody(page, "systemCoreWatch");
+      const body = functionBody(page, "systemCoreUpgrade");
       for (const needle of [
-        "'/api/v1/installs/' + encodeURIComponent(job)",
-        "status.phase === 'done'",
-        "status.phase === 'failed'",
+        "followInstallJob(body, {",
+        "done: function (job)",
+        "failed: function (job)",
+        "toast('系统组件 ' + service.id",
       ]) {
-        if (!watch.includes(needle)) {
-          throw new Error("the upgrade must follow the host job to its end: " + needle);
+        if (!body.includes(needle)) {
+          throw new Error("the upgrade must follow the shared host-job driver: " + needle);
         }
       }
-      return "the upgrade follows the host install job to done/failed";
+      return "the upgrade follows the shared host-job driver to done/failed";
     },
     mutate(page) {
       return page.replace(
-        "api('/api/v1/installs/' + encodeURIComponent(job))",
-        "api('/api/v1/installs')",
+        "toast('系统组件 ' + service.id",
+        "toast('组件 ' + service.id",
       );
     },
   },
@@ -1291,7 +1313,7 @@ const CHECKS = [
     id: "system-core-upgrade-waits-for-a-newer-version",
     run(page) {
       const body = functionBody(page, "systemComponentsPage");
-      if (!body.includes("compareVersions(available.version, service.version) > 0")) {
+      if (!body.includes("compareVersions(available.facts.version, service.version) > 0")) {
         throw new Error("the upgrade button must require a strictly newer catalog version");
       }
       if (!body.includes("upgrade.disabled = !newer;")) {
@@ -1301,8 +1323,8 @@ const CHECKS = [
     },
     mutate(page) {
       return page.replace(
-        "compareVersions(available.version, service.version) > 0",
-        "compareVersions(available.version, service.version) >= 0",
+        "compareVersions(available.facts.version, service.version) > 0",
+        "compareVersions(available.facts.version, service.version) >= 0",
       );
     },
   },
@@ -1377,7 +1399,11 @@ const CHECKS = [
     id: "catalog-update-join",
     run(page) {
       const updates = functionBody(page, "computeUpdates");
-      for (const needle of ["compareVersions(latest, plugin.version)", "pickVariant(entry.row, device)"]) {
+      for (const needle of [
+        "catalogIndex(CATALOG && CATALOG.items)",
+        "compareVersions(latest, plugin.version)",
+        "pickVariant(entry.row, device)",
+      ]) {
         if (!updates.includes(needle)) throw new Error("the update join is not wired: " + needle);
       }
       const installed = functionBody(page, "renderInstalled");
@@ -1388,8 +1414,116 @@ const CHECKS = [
     },
     mutate(page) {
       return page.replace(
-        "if (compareVersions(latest, plugin.version) > 0) {",
-        "if (false) {",
+        "catalogIndex(CATALOG && CATALOG.items)",
+        "catalogIndex([])",
+      );
+    },
+  },
+  {
+    id: "catalog-entries-are-shared",
+    run(page) {
+      const index = functionBody(page, "catalogIndex");
+      for (const needle of ["compareVersions(facts.version, current.facts.version) <= 0", "installFacts(row, variant)"]) {
+        if (!index.includes(needle)) throw new Error("the shared catalog index drifted: " + needle);
+      }
+      const facts = functionBody(page, "installFacts");
+      for (const needle of ["size: Number(variant.size_bytes || variant.size || 0)", "device: variant.device || ''"]) {
+        if (!facts.includes(needle)) throw new Error("the shared install facts drifted: " + needle);
+      }
+      if (!functionBody(page, "computeUpdates").includes("catalogIndex(CATALOG && CATALOG.items)")) {
+        throw new Error("the update join must use the shared catalog index");
+      }
+      if (!functionBody(page, "systemCoreCatalog").includes("catalogIndex(body.items)")) {
+        throw new Error("the settings page must use the shared catalog index");
+      }
+      if (!functionBody(page, "systemCoreUpgrade").includes("available.facts")) {
+        throw new Error("the upgrade body must read the index's projected facts");
+      }
+      return "both views derive the newest entry and its install facts from one index";
+    },
+    mutate(page) {
+      return page.replace("catalogIndex(body.items)", "catalogIndex([])");
+    },
+  },
+  {
+    id: "catalog-entries-newest-wins",
+    run(page) {
+      const factory = new Function(
+        "HOST",
+        "pickVariant",
+        "compareVersions",
+        "function installFacts(row, variant) {" + functionBody(page, "installFacts") + "}\n" +
+          "function catalogIndex(rows) {" + functionBody(page, "catalogIndex") + "}\n" +
+          "return catalogIndex;",
+      );
+      const compare = new Function(
+        "function versionParts(value) {" + functionBody(page, "versionParts") + "}\n" +
+          "function compareVersions(left, right) {" + functionBody(page, "compareVersions") + "}\n" +
+          "return compareVersions;",
+      )();
+      const index = factory(
+        { device: "" },
+        function (row) { return row.variant || null; },
+        compare,
+      )([
+        { name: "demo", version: "1.0.0", variant: { id: "demo", version: "1.0.0", size_bytes: 10 } },
+        { name: "demo", version: "2.0.0", variant: { id: "demo", version: "2.0.0", size_bytes: 20 } },
+      ]);
+      if (!index.demo) throw new Error("the index lost the row");
+      if (index.demo.facts.version !== "2.0.0") {
+        throw new Error("the index must keep the newest row, got " + index.demo.facts.version);
+      }
+      if (index.demo.facts.size !== 20) {
+        throw new Error("the projected install facts must be the newest row's");
+      }
+      return "the shared catalog index keeps the newest row and its install facts";
+    },
+    mutate(page) {
+      return page.replace(
+        "if (current && compareVersions(facts.version, current.facts.version) <= 0) return;",
+        "if (current) return;",
+      );
+    },
+  },
+  {
+    id: "install-job-driver-is-shared",
+    run(page) {
+      const handlers = functionBody(page, "installJobHandlers");
+      for (const needle of ["update: function (job)", "showJob(job)", "refreshCatalog()", "安装状态读取失败"]) {
+        if (!handlers.includes(needle)) throw new Error("the plugin job view drifted: " + needle);
+      }
+      if (!functionBody(page, "installCatalog").includes("followInstallJob(body, installJobHandlers({")) {
+        throw new Error("catalog installs must use the shared job driver");
+      }
+      if (!functionBody(page, "systemCoreUpgrade").includes("followInstallJob(body, {")) {
+        throw new Error("core upgrades must use the shared job driver");
+      }
+      return "both install paths drive one host-job driver";
+    },
+    mutate(page) {
+      return page.replace(
+        "followInstallJob(body, installJobHandlers({",
+        "followInstallJob(body, {",
+      );
+    },
+  },
+  {
+    id: "install-job-session-expiry-releases-the-button",
+    run(page) {
+      for (const name of ["followInstallJob", "pollInstallJob"]) {
+        if (!functionBody(page, name).includes("handlers.error(new Error('需要登录'), 'login')")) {
+          throw new Error(name + " must hand a dead session to the caller's error hook");
+        }
+      }
+      if (!functionBody(page, "installJobHandlers").includes("if (phase === 'login') return;")) {
+        throw new Error("the plugin page must release its job state without a second toast on login");
+      }
+      return "a dead session releases the install state instead of stranding the button";
+    },
+    mutate(page) {
+      return page.replace(
+        "handlers.error(new Error('需要登录'), 'login');",
+        "return;",
       );
     },
   },
@@ -1412,7 +1546,7 @@ const CHECKS = [
     id: "catalog-job-resume",
     run(page) {
       const resume = functionBody(page, "resumeInstallJob");
-      for (const needle of ["/api/v1/installs", "job.phase !== 'done'", "pollJob(active.job)"]) {
+      for (const needle of ["/api/v1/installs", "job.phase !== 'done'", "pollInstallJob(active.job, installJobHandlers())"]) {
         if (!resume.includes(needle)) throw new Error("the active job is not resumed: " + needle);
       }
       const main = functionBody(page, "showMain");
@@ -2661,7 +2795,7 @@ const CHECKS = [
         }
       }
       const lookup = functionBody(page, "catalogEntryFor");
-      for (const needle of ["catalogIndex()[id]", "pickVariant("]) {
+      for (const needle of ["catalogIndex(CATALOG.items)[id]", "pickVariant("]) {
         if (!lookup.includes(needle)) {
           throw new Error("the catalog lookup must see installed plugins too: " + needle);
         }
@@ -2673,7 +2807,7 @@ const CHECKS = [
     },
     mutate(page) {
       return page.replace(
-        "  const entry = catalogIndex()[id];",
+        "  const entry = catalogIndex(CATALOG.items)[id];",
         "  const entry = availableRows(LAST_PLUGINS || []).filter(function (row) { return row.row.name === id; })[0] || null;",
       );
     },
