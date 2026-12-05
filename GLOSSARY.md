@@ -446,6 +446,9 @@ _Avoid_: 复合插件（会被误读成一种新的 `kind`）
 一条流的一次执行，身份是 `r-<boot_ms>-<pid>-<seq>`；状态 queued → running → succeeded/failed/cancelled，`partial` 是记录标志而不是终态。
 _Avoid_: 任务、job、实例
 
+**求值预算（Evaluation budget）**:
+一条 run 共享的表达式求值上界：节点访问数、数组元素扫描量，以及 `$reduce` 尺寸检查走过的序列化字节（[ADR-0047](docs/adr/0047-evaluation-budget.md)）。超限以 `implementation_error` 失败。它与 `flow_max_steps_per_run`（调用预算）是两笔账：值节点不派发调用、不计调用预算，但消耗求值预算。
+
 **运行记录（Run record）**:
 一次 run 的落盘形状（schema 1，`<data>/flow-runs/<run-id>.json`）：trigger、时间、步骤状态与输出预览（前 8 KiB）、错误与通知槽。内存 ring 只是最近记录的缓存。
 _Avoid_: 日志（`flows.log` 是审计线）、checkpoint

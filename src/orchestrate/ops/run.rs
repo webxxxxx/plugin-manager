@@ -4,6 +4,7 @@
 //! between admission and the terminal state. Step calls only leave through
 //! `StepCalls`, so the scheduler can be tested with a scripted caller.
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -22,7 +23,7 @@ use crate::platform::clock::{iso8601, Clock, Now};
 use crate::platform::log::Level;
 
 use super::calls::{EventTally, StepCalls, StepDone, TargetFacts};
-use super::eval::{evaluate, evaluate_bool, EvalError, Scope, StepView};
+use super::eval::{evaluate_bool_in, evaluate_in, EvalError, EvalWork, Scope, StepView};
 use super::log_line;
 use dispatch::release_target;
 
@@ -154,6 +155,9 @@ pub(crate) struct ActiveRun {
     bytes: usize,
     /// Accepted event payload bytes for this run (the record budget).
     event_bytes: usize,
+    /// 这个 run 的表达式求值工作量（#604）。求值同步跑在引擎线程上，
+    /// 所以预算按 run 计：一条流连续求值上百个节点也受同一笔额度约束。
+    eval_work: Cell<EvalWork>,
     pub(crate) finished: bool,
     cancelled: bool,
     /// 进入 Paused 的单调时刻，用于批准后把暂停时长从墙钟预算里扣掉（#591）。
@@ -306,6 +310,7 @@ impl ActiveRun {
             resumed_step: None,
             in_flight: 0,
             budget_steps: 0,
+            eval_work: Cell::new(EvalWork::default()),
             bytes: 0,
             event_bytes: 0,
             finished: false,

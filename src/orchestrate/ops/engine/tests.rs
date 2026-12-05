@@ -214,6 +214,7 @@ impl Harness {
 mod authority;
 mod checkpoint_tests;
 mod children;
+mod eval_budget;
 mod events;
 mod execution;
 mod gates;

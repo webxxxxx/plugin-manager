@@ -5,6 +5,7 @@
 //! `$if` branch, a short-circuited `$and`/`$or`, or `$default` — the four
 //! protections 488 names.
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 
 use serde_json::{json, Map, Number, Value};
@@ -117,11 +118,41 @@ impl EvalError {
 /// elements one `$in`/`$contains` walks.
 const MAX_SCANS: usize = 1_000_000;
 
-struct Budget {
-    scans: usize,
+/// 一次 run 的求值工作量（#604）：访问过的表达式节点，加上 `$reduce` 尺寸
+/// 检查走过的序列化字节。求值同步跑在引擎线程上，所以预算按 **run** 计：
+/// 一条流可以连续求值上百个节点，只给单次求值设上限挡不住整条 run。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct EvalWork {
+    pub(crate) nodes: usize,
+    pub(crate) walked_bytes: usize,
+    pub(crate) scans: usize,
 }
 
-impl Budget {
+/// 一个 run 的表达式节点访问上限。正常映射是千级，这个数留了三个数量级的余量。
+pub(crate) const MAX_EVAL_NODES: usize = 4_000_000;
+/// 一个 run 的 `$reduce` 尺寸检查累计字节上限：把「轮数 × acc 大小」的隐藏
+/// 遍历也计入同一笔 CPU 预算，避免 1000 轮 × 1 MiB 这种账外成本。
+pub(crate) const MAX_EVAL_WALKED: usize = 64 * 1024 * 1024;
+/// 一个 run 的数组元素扫描上限。单次求值的 `MAX_SCANS` 只挡一个表达式，
+/// 挡不住一条流把同一笔扫描重复很多次。
+pub(crate) const MAX_EVAL_SCANS: usize = 8_000_000;
+
+struct Budget<'a> {
+    scans: usize,
+    /// run 级计数；`None` 时退回本次求值的本地计数（基准与纯函数调用）。
+    work: Option<&'a Cell<EvalWork>>,
+    local: EvalWork,
+}
+
+impl Budget<'_> {
+    fn new(work: Option<&Cell<EvalWork>>) -> Budget<'_> {
+        Budget {
+            scans: 0,
+            work,
+            local: EvalWork::default(),
+        }
+    }
+
     fn scan(&mut self, items: usize) -> Result<(), EvalError> {
         self.scans = self.scans.saturating_add(items);
         if self.scans > MAX_SCANS {
@@ -129,19 +160,85 @@ impl Budget {
                 "expression scanned more than {MAX_SCANS} array items"
             )));
         }
+        // 单次求值的上限之外，扫描也要记到 run 的账上。
+        self.charge(0, 0, items)
+    }
+
+    /// 记一笔工作量；任一计数超限即失败（错误类别由调用方映射成
+    /// `implementation_error`，因为超限永远是定义的问题）。
+    fn charge(&mut self, nodes: usize, walked: usize, scans: usize) -> Result<(), EvalError> {
+        let work = match self.work {
+            Some(cell) => {
+                let mut work = cell.get();
+                work.nodes = work.nodes.saturating_add(nodes);
+                work.walked_bytes = work.walked_bytes.saturating_add(walked);
+                work.scans = work.scans.saturating_add(scans);
+                cell.set(work);
+                work
+            }
+            None => {
+                self.local.nodes = self.local.nodes.saturating_add(nodes);
+                self.local.walked_bytes = self.local.walked_bytes.saturating_add(walked);
+                self.local.scans = self.local.scans.saturating_add(scans);
+                self.local
+            }
+        };
+        if work.nodes > MAX_EVAL_NODES {
+            return Err(EvalError::evaluation(format!(
+                "run evaluation budget exceeded: more than {MAX_EVAL_NODES} expression nodes"
+            )));
+        }
+        if work.walked_bytes > MAX_EVAL_WALKED {
+            return Err(EvalError::evaluation(format!(
+                "run evaluation budget exceeded: $reduce size checks walked more than \
+                 {MAX_EVAL_WALKED} serialized bytes"
+            )));
+        }
+        if work.scans > MAX_EVAL_SCANS {
+            return Err(EvalError::evaluation(format!(
+                "run evaluation budget exceeded: more than {MAX_EVAL_SCANS} array items scanned"
+            )));
+        }
         Ok(())
+    }
+
+    fn node(&mut self) -> Result<(), EvalError> {
+        self.charge(1, 0, 0)
+    }
+
+    fn walked(&mut self, bytes: usize) -> Result<(), EvalError> {
+        self.charge(0, bytes, 0)
     }
 }
 
-/// Evaluate one expression.
+/// 不带 run 级预算的求值（基准与纯函数调用）。单次求值仍有 `MAX_SCANS` 与
+/// 本地节点/遍历上限，但不会累计到任何 run 的账上；运行时路径一律走
+/// [`evaluate_in`]。
 pub fn evaluate(expr: &Expr, scope: &Scope) -> Result<Value, EvalError> {
-    let mut budget = Budget { scans: 0 };
+    let mut budget = Budget::new(None);
     eval(expr, scope, &mut budget)
 }
 
-/// Evaluate and require a boolean (`when`, `loop.filter`, `$if` conditions).
-pub fn evaluate_bool(expr: &Expr, scope: &Scope) -> Result<bool, EvalError> {
-    let value = evaluate(expr, scope)?;
+/// 带 run 级求值预算的求值（#604）。
+pub(crate) fn evaluate_in(
+    expr: &Expr,
+    scope: &Scope,
+    work: &Cell<EvalWork>,
+) -> Result<Value, EvalError> {
+    let mut budget = Budget::new(Some(work));
+    eval(expr, scope, &mut budget)
+}
+
+/// [`evaluate_in`] 的布尔版本。
+pub(crate) fn evaluate_bool_in(
+    expr: &Expr,
+    scope: &Scope,
+    work: &Cell<EvalWork>,
+) -> Result<bool, EvalError> {
+    require_bool(evaluate_in(expr, scope, work)?)
+}
+
+fn require_bool(value: Value) -> Result<bool, EvalError> {
     value.as_bool().ok_or_else(|| {
         EvalError::type_mismatch(format!("expected a boolean, got {}", kind(&value)))
     })
@@ -171,6 +268,7 @@ fn collection<'a>(
 }
 
 fn eval(expr: &Expr, scope: &Scope, budget: &mut Budget) -> Result<Value, EvalError> {
+    budget.node()?;
     match expr {
         Expr::Scalar(value) => Ok(value.clone()),
         Expr::Array(items) => {
@@ -287,6 +385,7 @@ fn eval(expr: &Expr, scope: &Scope, budget: &mut Budget) -> Result<Value, EvalEr
                     "$reduce init is {init_bytes} bytes, above the {MAX_REDUCE_ACC_BYTES} limit"
                 )));
             }
+            budget.walked(init_bytes)?;
             for (index, item) in items.iter().enumerate() {
                 let inner = Scope {
                     item: Some(item),
@@ -309,6 +408,7 @@ fn eval(expr: &Expr, scope: &Scope, budget: &mut Budget) -> Result<Value, EvalEr
                         "$reduce accumulator is {bytes} bytes, above the {MAX_REDUCE_ACC_BYTES} limit"
                     )));
                 }
+                budget.walked(bytes)?;
             }
             Ok(acc)
         }
