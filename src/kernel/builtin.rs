@@ -68,17 +68,7 @@ impl Service {
                     "properties": {"url": {"type": "string"}, "timeout_ms": {"type": "integer"}},
                     "required": ["url"]
                 })),
-                output_schema: Some(json!({
-                    "type": "object",
-                    "properties": {
-                        "status": {"type": "integer"},
-                        "url": {"type": "string"},
-                        "body": {"type": "string"},
-                        "bytes": {"type": "integer"},
-                        "truncated": {"type": "boolean"}
-                    },
-                    "required": ["status", "url", "body", "bytes", "truncated"]
-                })),
+                output_schema: http_reply(),
                 effect: Effect::Read,
                 idempotent: true,
             },
@@ -91,17 +81,7 @@ impl Service {
                     "properties": {"url": {"type": "string"}, "timeout_ms": {"type": "integer"}},
                     "required": ["url"]
                 })),
-                output_schema: Some(json!({
-                    "type": "object",
-                    "properties": {
-                        "status": {"type": "integer"},
-                        "url": {"type": "string"},
-                        "body": {"type": "string"},
-                        "bytes": {"type": "integer"},
-                        "truncated": {"type": "boolean"}
-                    },
-                    "required": ["status", "url", "body", "bytes", "truncated"]
-                })),
+                output_schema: http_reply(),
                 effect: Effect::Read,
                 idempotent: true,
             },
@@ -119,17 +99,7 @@ impl Service {
                     },
                     "required": ["url"]
                 })),
-                output_schema: Some(json!({
-                    "type": "object",
-                    "properties": {
-                        "status": {"type": "integer"},
-                        "url": {"type": "string"},
-                        "body": {"type": "string"},
-                        "bytes": {"type": "integer"},
-                        "truncated": {"type": "boolean"}
-                    },
-                    "required": ["status", "url", "body", "bytes", "truncated"]
-                })),
+                output_schema: http_reply(),
                 effect: Effect::Write,
                 idempotent: false,
             },
@@ -147,17 +117,7 @@ impl Service {
                     },
                     "required": ["url"]
                 })),
-                output_schema: Some(json!({
-                    "type": "object",
-                    "properties": {
-                        "status": {"type": "integer"},
-                        "url": {"type": "string"},
-                        "body": {"type": "string"},
-                        "bytes": {"type": "integer"},
-                        "truncated": {"type": "boolean"}
-                    },
-                    "required": ["status", "url", "body", "bytes", "truncated"]
-                })),
+                output_schema: http_reply(),
                 effect: Effect::Write,
                 idempotent: false,
             },
@@ -352,6 +312,21 @@ impl Service {
             limits,
         )
     }
+}
+
+/// HTTP 四个能力的回复是同一个形状（`url::result`）。
+fn http_reply() -> Option<Value> {
+    Some(json!({
+        "type": "object",
+        "properties": {
+            "status": {"type": "integer"},
+            "url": {"type": "string"},
+            "body": {"type": "string"},
+            "bytes": {"type": "integer"},
+            "truncated": {"type": "boolean"}
+        },
+        "required": ["status", "url", "body", "bytes", "truncated"]
+    }))
 }
 
 fn builtin_service(

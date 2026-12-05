@@ -12,14 +12,12 @@ pub(crate) fn validate(host: &Supervisor, value: &Value) -> Validation {
     validate_against(&host.registry, &host.config.limits, value)
 }
 
-/// The pure half of [`validate`]: the candidate goes into a **clone** of the
-/// registry and the loader's own resolve pass runs on that clone, so target
-/// existence, self references, dependency cycles and the derived `deps` all come
-/// from the production code path instead of a copy of it.
+/// [`validate`] 的纯函数部分：候选放进 registry 的**克隆**，再跑 loader 自己的
+/// resolve 一遍——目标是否存在、自引用、依赖环、推导出的 `deps` 全部走生产路径，
+/// 不是另抄一份规则。
 ///
-/// The pass also runs once **without** the candidate. Only issues that appear
-/// once the candidate is in are reported: the editor is validating a draft, and
-/// a problem some other flow already had is not the draft's answer (#607).
+/// 同一趟还会在**没有候选**的 registry 上再跑一次。只报候选进来之后新出现的问题：
+/// 调用方在验一份草稿，别的流本来就有的毛病不该算到草稿头上（#607）。
 pub(crate) fn validate_against(
     registry: &Registry,
     limits: &Limits,
@@ -57,10 +55,13 @@ pub(crate) fn validate_against(
             };
         }
     }
-    // What the registry already reports, with the candidate's previous version
-    // taken out: an issue that is here before the candidate arrives is not the
-    // candidate's fault, and the old version's own problems must not mask the
-    // new one's.
+    // registry 本来就报的东西，且先把候选的旧版本摘掉：候选来之前就有的问题不算它
+    // 头上，旧版本自己的毛病也不该盖住新版本的。
+    //
+    // 比较用 `(flow, code, detail)` 身份，所以别的流某个既有问题如果被候选**改了措辞**
+    // （悬空目标的服务现在存在、但缺那个能力），会被当成新问题报出来。装着跑起来的
+    // daemon 里不会发生：loader 会把被拒的流摘掉，registry 里只剩解析干净的流。
+    // 这个漏口需要"registry 里还留着坏流"，只有测试会造这种状态。
     let mut baseline = registry.clone();
     baseline.remove(&service.id);
     let known = issue_keys(&mut baseline, limits);
@@ -92,9 +93,8 @@ pub(crate) fn validate_against(
     }
 }
 
-/// One rejected document, projected from the loader's `flow.<code>: <detail>`
-/// string. A parse-time rejection has no `ResolveIssue`, so the step and the
-/// pointer are derived here the same way the resolve pass derives them.
+/// 把 loader 的 `flow.<code>: <detail>` 字符串投影成一条 issue。
+/// 解析阶段的拒绝没有 `ResolveIssue`，所以 step 与指针在这里按解析期同样的规则推导。
 fn project(reason: &str, flow: Option<String>, steps: &HashMap<String, usize>) -> Issue {
     let (code, detail) = match reason.split_once(": ") {
         Some((code, detail)) if code.starts_with("flow.") => (code.to_string(), detail.to_string()),
@@ -114,21 +114,20 @@ fn project(reason: &str, flow: Option<String>, steps: &HashMap<String, usize>) -
     }
 }
 
-/// The `(flow, code, detail)` identity of every issue a resolve pass reports.
-fn issue_keys(registry: &mut Registry, limits: &Limits) -> HashSet<(String, String, String)> {
+/// 一趟 resolve 报出来的每条 issue 的 `(flow, code, detail)` 身份。
+fn issue_keys(registry: &mut Registry, limits: &Limits) -> HashSet<IssueKey> {
     crate::orchestrate::resolve(registry, limits)
         .iter()
-        .map(|issue| {
-            (
-                issue.id.clone(),
-                issue.error.code.as_str().to_string(),
-                issue.error.detail.clone(),
-            )
-        })
+        .map(|issue| issue_key(Some(&issue.id), issue.error.code.as_str(), &issue.error.detail))
         .collect()
 }
 
-/// Where each step sits in the candidate's `steps` array, by id.
+/// 一条 issue 的身份：用 `(flow, code, detail)` 判断"候选进来之前就有没有"。
+fn issue_key(flow: Option<&str>, code: &str, detail: &str) -> IssueKey {
+    (flow.unwrap_or_default().to_string(), code.to_string(), detail.to_string())
+}
+
+/// 候选 `steps` 数组里每个 step 的下标，按 id 索引。
 fn step_indices(value: &Value) -> HashMap<String, usize> {
     value
         .get("flow")
@@ -148,7 +147,7 @@ fn step_indices(value: &Value) -> HashMap<String, usize> {
         .unwrap_or_default()
 }
 
-/// One resolved issue, with the flow, step and pointer a caller can act on.
+/// 一条 resolve 出来的 issue，补上调用方能用得上的 flow、step 与指针。
 fn resolved_issue(
     issue: &crate::orchestrate::check::ResolveIssue,
     candidate: &str,
@@ -168,7 +167,7 @@ fn resolved_issue(
     }
 }
 
-/// `/flow/steps/<index>` plus the field the code can name, if any.
+/// `/flow/steps/<index>`，code 能点名字段时再补上字段。
 fn pointer(index: usize, code: &str) -> String {
     match field_for_code(code) {
         Some(field) => format!("/flow/steps/{index}/{field}"),
@@ -176,19 +175,18 @@ fn pointer(index: usize, code: &str) -> String {
     }
 }
 
-/// The field of the pointer a code can point at, when the code says so.
+/// code 能唯一确定字段时，指针指向的那个字段。
 ///
-/// The loader's details name a step but not a field, so this only covers the
-/// codes whose subject is unambiguous. Anything else keeps a step-level pointer
-/// rather than inventing a field.
+/// loader 的 detail 只点名 step、不点名字段，所以只有主题明确的 code 才给字段。
+/// 其余一律停在步骤级：猜错一个字段比只给步骤更糟。
 fn field_for_code(code: &str) -> Option<&'static str> {
     match code {
-        "flow.target" => Some("target"),
+        // 只收主题就是某个字段的 code。`flow.target` 同时覆盖目标写错和
+        // `cache` 用错，`flow.map` 可能说 `input`、`output` 或条件，
+        // `flow.notify` 是 flow 级字段：这些只给步骤级指针，不猜字段。
         "flow.edge" => Some("needs"),
         "flow.loop" => Some("loop"),
         "flow.join" => Some("join"),
-        "flow.map" | "flow.expr" => Some("input"),
-        "flow.notify" => Some("notify"),
         _ => None,
     }
 }
@@ -206,8 +204,8 @@ pub(crate) fn validation_json(validation: &Validation) -> Value {
     })
 }
 
-/// One issue as a wire object. `flow`, `step` and `path` are present only when
-/// they are known: a null would read as "looked up and absent".
+/// 一条 issue 的线上形状。`flow`/`step`/`path` 只在知道时才出现：写成 null 会被
+/// 读成"查过了，没有"。
 fn issue_json(issue: &Issue) -> Value {
     let mut object = serde_json::Map::new();
     object.insert("code".into(), json!(issue.code));
@@ -234,7 +232,7 @@ pub(crate) fn targets(host: &Supervisor, only: Option<&str>) -> Value {
     targets_of(&host.registry, only)
 }
 
-/// The pure half of [`targets`].
+/// [`targets`] 的纯函数部分。
 pub(crate) fn targets_of(registry: &Registry, only: Option<&str>) -> Value {
     let mut rows = Vec::new();
     for service in registry.values() {
@@ -437,7 +435,7 @@ mod tests {
         })
     }
 
-    /// A flow another step can call: the entrance is the flow's only capability.
+    /// 一个能被别的 step 调用的流：入口就是它唯一的能力。
     fn callable(id: &str, steps: Value, entrance: &str, output: &str) -> Value {
         json!({
             "schema": 1,
@@ -488,7 +486,9 @@ mod tests {
             .unwrap_or_else(|| panic!("no flow.target issue: {:?}", result.issues));
         assert_eq!(issue.flow.as_deref(), Some("draft"));
         assert_eq!(issue.step.as_deref(), Some("fetch"));
-        assert_eq!(issue.path.as_deref(), Some("/flow/steps/0/target"));
+        // `flow.target` also covers a bad `cache` flag, so the pointer stops at
+        // the step instead of guessing a field.
+        assert_eq!(issue.path.as_deref(), Some("/flow/steps/0"));
     }
 
     #[test]
@@ -572,13 +572,14 @@ mod tests {
             .filter(|issue| issue.code == "flow.edge")
             .collect();
         assert!(!cycles.is_empty(), "no cycle reported: {:?}", result.issues);
-        assert!(
-            cycles
-                .iter()
-                .any(|issue| issue.flow.as_deref() == Some("b")),
-            "the flow the candidate broke is not named: {:?}",
-            result.issues
-        );
+        // 环上的两条流都要点名：候选 a 与它拖下水的 b。
+        for flow in ["a", "b"] {
+            assert!(
+                cycles.iter().any(|issue| issue.flow.as_deref() == Some(flow)),
+                "flow {flow} is not named among the cycle issues: {:?}",
+                result.issues
+            );
+        }
         assert!(
             cycles
                 .iter()
@@ -606,24 +607,29 @@ mod tests {
         }
     }
 
-    /// The editor assembles a node's form and ports from schemas alone, so a
-    /// builtin that declares neither cannot be placed on a canvas. This is the
-    /// gate for new builtins: ship both schemas, or the capability is not
-    /// assembled without touching the editor (#607).
+    /// 编辑器的表单与端口只从 schema 生成，所以两套 schema 都不声明的内置能力根本
+    /// 摆不上画布。这是新增内置能力的门禁：要么带齐两套 schema，要么就得改编辑器
+    /// 才能装配（#607）。
     #[test]
     fn every_builtin_capability_declares_a_form_and_a_reply_shape() {
         let registry = Registry::with_builtin(&test_default());
         for service in registry.values() {
             for capability in service.contract.surface() {
                 let name = capability.name.as_str();
-                assert!(
-                    capability.input_schema.is_some(),
-                    "{} {name} has no inputSchema: the editor cannot render its form",
+                let input = capability.input_schema.as_ref().unwrap_or_else(|| {
+                    panic!("{} {name} 没有 inputSchema：编辑器渲染不出表单", service.id)
+                });
+                assert_eq!(
+                    input["type"], "object",
+                    "{} {name} 的 inputSchema 不是对象：表单只认对象",
                     service.id
                 );
-                assert!(
-                    capability.output_schema.is_some(),
-                    "{} {name} has no outputSchema: the editor cannot draw its output ports",
+                let output = capability.output_schema.as_ref().unwrap_or_else(|| {
+                    panic!("{} {name} 没有 outputSchema：编辑器画不出输出端口", service.id)
+                });
+                assert_eq!(
+                    output["type"], "object",
+                    "{} {name} 的 outputSchema 不是对象：端口只从对象字段切出来",
                     service.id
                 );
             }

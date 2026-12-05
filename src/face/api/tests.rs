@@ -942,7 +942,7 @@ fn orchestration_routes_are_registered_with_the_console_contract() {
         .route("POST", "/api/v1/flows/demo/trigger")
         .expect("trigger route");
     assert!(matches!(trigger.body, BodyPolicy::Buffered { .. }));
-    // Validation carries the candidate definition, so it is buffered too (#607).
+    // 校验要带候选定义，所以同样要缓冲 body（#607）。
     let validate = face
         .route("POST", "/api/v1/flows/validate")
         .expect("validate route");
@@ -950,9 +950,8 @@ fn orchestration_routes_are_registered_with_the_console_contract() {
     assert!(matches!(validate.body, BodyPolicy::Buffered { .. }));
 }
 
-/// A validate call without a definition is answered before the daemon is
-/// involved: the console must be able to tell "bad request" from "rejected
-/// definition", and only the latter is a 200 with `ok: false`.
+/// 不带定义的 validate 在碰到 daemon 之前就答掉：控制台要能分开"请求不合法"与
+/// "定义被拒"，只有后者是 200 + `ok: false`。
 #[cfg(feature = "flow")]
 #[test]
 fn flow_validate_rejects_a_body_that_is_not_a_definition() {

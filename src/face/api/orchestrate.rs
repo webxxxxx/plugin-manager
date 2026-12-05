@@ -17,9 +17,8 @@ use super::*;
 pub(super) static ROUTES: &[routes::ApiRouteDef] = &[
     routes::ApiRouteDef::api("GET", "/api/v1/flows", "flow_list", false),
     routes::ApiRouteDef::api("GET", "/api/v1/flows/logs", "flow_logs", false),
-    // The editor's two reads (#607): the capability catalogue and a dry-run
-    // validation. Both are GET-shaped work, but validate carries a definition,
-    // so it is a POST with a JSON body.
+    // 编辑器要的两次读（#607）：能力目录与 dry-run 校验。两者都是"读"的活，
+    // 但 validate 要带一份定义，所以它是带 JSON body 的 POST。
     routes::ApiRouteDef::api("GET", "/api/v1/flows/targets", "flow_targets", false),
     routes::ApiRouteDef::json("POST", "/api/v1/flows/validate", "flow_validate"),
     routes::ApiRouteDef::api("DELETE", "/api/v1/flows/logs", "flow_logs_clear", false),
@@ -110,10 +109,9 @@ impl ApiFace {
         self.clear_log_rpc(call.budget(), "flow.logs.clear", json!({}), "flows")
     }
 
-    /// `GET /api/v1/flows/targets`: every callable capability with the facts a
-    /// step needs (effect, idempotency, stream, input and output schema). One
-    /// call for the whole catalogue; the console filters it in the browser.
-    /// `?service=<id>` narrows it for a caller that only wants one service.
+    /// `GET /api/v1/flows/targets`：所有可被 step 调用的能力，附上 step 需要的事实
+    /// （effect、幂等、stream、入参与输出 schema）。目录一次取全量，控制台在浏览器里
+    /// 过滤；`?service=<id>` 给只想看一个服务的调用方收窄。
     pub(super) fn flow_targets(&self, call: &ApiCall<'_>) -> Response {
         let mut params = json!({});
         if let Some(service) = support::query_value(call.query(), "service") {
@@ -122,10 +120,9 @@ impl ApiFace {
         flow_rpc(self, call, "flow.targets", params)
     }
 
-    /// `POST /api/v1/flows/validate`: dry-run one definition against the live
-    /// registry. The body is the definition itself, like the `PUT` below, and a
-    /// rejection is a 200 with `ok: false` plus its issues, not a 4xx: the
-    /// caller is iterating on a draft, and the issues are the answer.
+    /// `POST /api/v1/flows/validate`：拿一份定义对活 registry 做 dry-run。body 就是
+    /// 定义本身，和下面的 `PUT` 一样；被拒是 200 + `ok: false` 加 issue，不是 4xx——
+    /// 调用方在改草稿，issue 就是它要的答案。
     pub(super) fn flow_validate(&self, call: &ApiCall<'_>) -> Response {
         let definition: Value = match serde_json::from_slice::<Value>(call.body()) {
             Ok(value) if value.is_object() => value,

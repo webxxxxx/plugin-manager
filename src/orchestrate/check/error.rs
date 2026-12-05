@@ -67,12 +67,11 @@ impl Code {
 pub struct Error {
     pub code: Code,
     pub detail: String,
-    /// The step the detail names, when it names one (#607).
+    /// detail 里点名的那个 step（#607）。
     ///
-    /// Most errors are written as `step "<id>": …` or `step "<id>" targets …`;
-    /// the editor needs that id as data, not as a string to regex. The loader
-    /// keeps building the same detail string, and this field is derived once at
-    /// construction so the forty-odd call sites stay unchanged.
+    /// loader 的错误文案大多是 `step "<id>": …` 或 `step "<id>" targets …`；
+    /// 编辑器要的是 id 这个数据，不是一段拿来跑正则的字符串。文案本身一个字节
+    /// 都没改，这里只在构造时推导一次，四十来个调用点不用动。
     pub step: Option<String>,
 }
 
@@ -127,16 +126,13 @@ impl fmt::Display for Error {
     }
 }
 
-/// The step id a detail names, if it names one.
+/// 从 detail 里取出它点名的 step id。
 ///
-/// Every step-level message the loader writes starts with `step "<id>"` (or
-/// contains it after a prefix), so one scan covers them all without teaching
-/// forty constructors a new argument. A detail that only talks about flows
-/// (a dependency cycle) has no step, which is the honest answer for a fact that
-/// spans whole flows.
+/// loader 的 step 级文案都以 `step "<id>"` 开头（或前缀之后跟它），所以扫一遍就
+/// 能覆盖全部，不必给四十个构造点都加参数。只谈 flow 的 detail（依赖环）没有 step，
+/// 因为那件事本来就不属于某一个步骤。
 pub(crate) fn step_of(detail: &str) -> Option<String> {
-    // A needs cycle names its members as a chain, not as `step "…"`; the first
-    // member is the one an editor should highlight.
+    // needs 环把成员写成一条链，不是 `step "…"`；编辑器该高亮的是链上的第一个。
     if let Some(rest) = detail.strip_prefix("needs cycle: ") {
         let first = rest.split(" -> ").next().unwrap_or_default().trim();
         return (!first.is_empty()).then(|| first.to_string());

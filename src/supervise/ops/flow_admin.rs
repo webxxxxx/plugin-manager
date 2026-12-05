@@ -44,19 +44,20 @@ pub(crate) struct Issue {
     /// checks that run before the flow is parsed.
     pub code: String,
     pub detail: String,
-    /// The flow the issue is about (#607). Absent only when the candidate has no
-    /// id at all, which the loader rejects before anything else can name it.
+    /// issue 说的那条流（#607）。只有候选连 id 都没有时才会缺——那种文档在
+    /// 别的东西能点名它之前就已经被拒了。
     pub flow: Option<String>,
-    /// The step the detail names, as data instead of a substring to parse.
+    /// detail 点名的那个 step。构造时从文案里推导一次，之后就是数据。
     pub step: Option<String>,
-    /// JSON pointer into the candidate definition, when a field is knowable.
+    /// 指进候选定义的 JSON 指针，字段能确定时才给。
     pub path: Option<String>,
 }
 
+/// 一条 issue 的身份，用来把 registry 本来就有的问题从候选的答案里减掉。
+pub(crate) type IssueKey = (String, String, String);
+
 impl Issue {
-    /// The `(flow, code, detail)` identity used to subtract the registry's own
-    /// issues from the candidate's answer.
-    fn key(&self) -> (String, String, String) {
+    fn key(&self) -> IssueKey {
         (
             self.flow.clone().unwrap_or_default(),
             self.code.clone(),

@@ -505,8 +505,8 @@ mod tests {
         assert_eq!(surface[0].desc, "run it");
         assert_eq!(surface[0].effect, Effect::Write);
         assert!(!surface[0].idempotent);
-        // The declared output schema reaches the contract, which is what
-        // `flow.targets` projects for the editor's output ports (#607).
+        // 声明了的输出 schema 会进到 contract，`flow.targets` 正是把它投影成
+        // 编辑器的输出端口（#607）。
         assert_eq!(
             surface[0].output_schema,
             Some(serde_json::json!({"type": "object", "properties": {"ok": {"type": "boolean"}}}))
