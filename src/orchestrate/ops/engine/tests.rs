@@ -205,6 +205,10 @@ fn the_run_record_keeps_a_short_input_verbatim() {
     );
     assert!(!record.input_truncated);
     assert_eq!(record.input_blob, None);
+    assert_eq!(
+        harness.engine.read_run_input(&id),
+        Some(json!({"city": "shanghai"}))
+    );
 }
 
 #[test]
@@ -232,6 +236,11 @@ fn an_oversized_input_is_truncated_and_kept_as_a_blob() {
         harness.engine.read_input_blob(blob),
         Some(full.into_bytes()),
         "the full input is readable through the blob id"
+    );
+    assert_eq!(
+        harness.engine.read_run_input(&id),
+        Some(input.clone()),
+        "the run input is read back through its blob"
     );
 }
 

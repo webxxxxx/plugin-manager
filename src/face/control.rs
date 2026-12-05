@@ -193,6 +193,11 @@ pub enum Command {
     FlowRun {
         run: String,
     },
+    /// 一条 run 的完整输入（#579）：超限输入存在 `input_blob` 里，这里按 id 读回。
+    #[cfg(feature = "flow")]
+    FlowRunInput {
+        run: String,
+    },
     /// Delete one finished run record (#543).
     #[cfg(feature = "flow")]
     FlowRunDelete {

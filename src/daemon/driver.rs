@@ -1315,6 +1315,16 @@ impl Daemon {
                 ),
             },
             #[cfg(feature = "flow")]
+            control::Command::FlowRunInput { run } => match self.engine.read_run_input(&run) {
+                Some(input) => rpc::ok(id, json!({ "run": run, "input": input })),
+                None => rpc::err_data(
+                    id,
+                    -32001,
+                    &format!("unknown run or no input: {}", run),
+                    Problem::UnknownService.error_data(),
+                ),
+            },
+            #[cfg(feature = "flow")]
             control::Command::FlowRunDelete { run } => {
                 match crate::supervise::ops::flow_admin::delete_run(&mut self.engine, &run) {
                     Ok(value) => rpc::ok(id, value),

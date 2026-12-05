@@ -183,6 +183,16 @@ fn a_manual_trigger_queues_a_run_and_the_record_reports_its_steps() {
         detail.get("input_blob").is_none(),
         "a short input keeps no blob: {detail}"
     );
+    let input = request(
+        &address,
+        "GET",
+        &format!("/api/v1/runs/{run}/input"),
+        "",
+        b"",
+    );
+    assert_eq!(input.status, 200, "{}", input.body);
+    assert_eq!(input.body["run"], run.as_str(), "{}", input.body);
+    assert_eq!(input.body["input"], json!({"city": "shanghai"}));
 }
 
 /// 慢内建步骤不能再卡住管理面（#549）：daemon 在事件循环里同步跑 `url.get`

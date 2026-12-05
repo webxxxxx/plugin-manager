@@ -32,6 +32,7 @@ pub(super) static ROUTES: &[routes::ApiRouteDef] = &[
     routes::ApiRouteDef::api("DELETE", "/api/v1/flows/{id}", "flow_delete", false),
     routes::ApiRouteDef::api("GET", "/api/v1/runs", "flow_runs", false),
     routes::ApiRouteDef::api("GET", "/api/v1/runs/{id}", "flow_run", false),
+    routes::ApiRouteDef::api("GET", "/api/v1/runs/{id}/input", "flow_run_input", false),
     routes::ApiRouteDef::api("DELETE", "/api/v1/runs/{id}", "flow_run_delete", false),
     routes::ApiRouteDef::api(
         "DELETE",
@@ -62,6 +63,10 @@ pub(super) static HANDLERS: &[(&str, HandlerKind)] = &[
     ("flow_delete", HandlerKind::Response(ApiFace::flow_delete)),
     ("flow_runs", HandlerKind::Response(ApiFace::flow_runs)),
     ("flow_run", HandlerKind::Response(ApiFace::flow_run)),
+    (
+        "flow_run_input",
+        HandlerKind::Response(ApiFace::flow_run_input),
+    ),
     (
         "flow_run_delete",
         HandlerKind::Response(ApiFace::flow_run_delete),
@@ -151,6 +156,17 @@ impl ApiFace {
     /// renders. An unknown id is the daemon's 404, not an empty record.
     pub(super) fn flow_run(&self, call: &ApiCall<'_>) -> Response {
         flow_rpc(self, call, "flow.run", json!({ "id": call.param("id") }))
+    }
+
+    /// `GET /api/v1/runs/{id}/input`: the full input of one run (#579). A
+    /// truncated input is read back from its `input_blob`.
+    pub(super) fn flow_run_input(&self, call: &ApiCall<'_>) -> Response {
+        flow_rpc(
+            self,
+            call,
+            "flow.run.input",
+            json!({ "id": call.param("id") }),
+        )
     }
 
     /// `DELETE /api/v1/runs/{id}`: remove one finished record. The engine

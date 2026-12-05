@@ -447,6 +447,22 @@ impl Engine {
         }
     }
 
+    /// 一条 run 的完整输入（#579）：截断过就从 `input_blob` 读回，否则预览
+    /// 本身就是完整 JSON。未知 run 返回 `None`。
+    pub fn read_run_input(&self, id: &str) -> Option<Value> {
+        let record = self.get(id)?;
+        if let Some(blob) = record.input_blob.as_deref() {
+            return self
+                .store
+                .read_blob(blob)
+                .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+        }
+        record
+            .input_preview
+            .as_deref()
+            .and_then(|preview| serde_json::from_str(preview).ok())
+    }
+
     /// Test accessor: read a run-input blob back by id（#579）。
     #[cfg(test)]
     pub fn read_input_blob(&self, id: &str) -> Option<Vec<u8>> {
