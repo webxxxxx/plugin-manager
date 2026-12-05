@@ -17,6 +17,10 @@ use super::*;
 pub(super) static ROUTES: &[routes::ApiRouteDef] = &[
     routes::ApiRouteDef::api("GET", "/api/v1/flows", "flow_list", false),
     routes::ApiRouteDef::api("GET", "/api/v1/flows/logs", "flow_logs", false),
+    // 编辑器要的两次读（#607）：能力目录与 dry-run 校验。两者都是"读"的活，
+    // 但 validate 要带一份定义，所以它是带 JSON body 的 POST。
+    routes::ApiRouteDef::api("GET", "/api/v1/flows/targets", "flow_targets", false),
+    routes::ApiRouteDef::json("POST", "/api/v1/flows/validate", "flow_validate"),
     routes::ApiRouteDef::api("DELETE", "/api/v1/flows/logs", "flow_logs_clear", false),
     routes::ApiRouteDef::api(
         "GET",
@@ -48,6 +52,8 @@ pub(super) static ROUTES: &[routes::ApiRouteDef] = &[
 pub(super) static HANDLERS: &[(&str, HandlerKind)] = &[
     ("flow_list", HandlerKind::Response(ApiFace::flow_list)),
     ("flow_logs", HandlerKind::Response(ApiFace::flow_logs)),
+    ("flow_targets", HandlerKind::Response(ApiFace::flow_targets)),
+    ("flow_validate", HandlerKind::Response(ApiFace::flow_validate)),
     (
         "flow_logs_clear",
         HandlerKind::Response(ApiFace::flow_logs_clear),
@@ -101,6 +107,33 @@ impl ApiFace {
     /// answers 404, like the daemon and plugin log clears.
     pub(super) fn flow_logs_clear(&self, call: &ApiCall<'_>) -> Response {
         self.clear_log_rpc(call.budget(), "flow.logs.clear", json!({}), "flows")
+    }
+
+    /// `GET /api/v1/flows/targets`：所有可被 step 调用的能力，附上 step 需要的事实
+    /// （effect、幂等、stream、入参与输出 schema）。目录一次取全量，控制台在浏览器里
+    /// 过滤；`?service=<id>` 给只想看一个服务的调用方收窄。
+    pub(super) fn flow_targets(&self, call: &ApiCall<'_>) -> Response {
+        let mut params = json!({});
+        if let Some(service) = support::query_value(call.query(), "service") {
+            params["service"] = json!(service);
+        }
+        flow_rpc(self, call, "flow.targets", params)
+    }
+
+    /// `POST /api/v1/flows/validate`：拿一份定义对活 registry 做 dry-run。body 就是
+    /// 定义本身，和下面的 `PUT` 一样；被拒是 200 + `ok: false` 加 issue，不是 4xx——
+    /// 调用方在改草稿，issue 就是它要的答案。
+    pub(super) fn flow_validate(&self, call: &ApiCall<'_>) -> Response {
+        let definition: Value = match serde_json::from_slice::<Value>(call.body()) {
+            Ok(value) if value.is_object() => value,
+            _ => return bad_request("the body must be a JSON flow definition"),
+        };
+        flow_rpc(
+            self,
+            call,
+            "flow.validate",
+            json!({ "definition": definition }),
+        )
     }
 
     /// `GET /api/v1/flows/{id}/definition`: the stored document, for the
@@ -239,6 +272,12 @@ impl ApiFace {
         absent(call)
     }
     pub(super) fn flow_logs(&self, call: &ApiCall<'_>) -> Response {
+        absent(call)
+    }
+    pub(super) fn flow_targets(&self, call: &ApiCall<'_>) -> Response {
+        absent(call)
+    }
+    pub(super) fn flow_validate(&self, call: &ApiCall<'_>) -> Response {
         absent(call)
     }
     pub(super) fn flow_logs_clear(&self, call: &ApiCall<'_>) -> Response {

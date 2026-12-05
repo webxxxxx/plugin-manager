@@ -834,10 +834,11 @@ mod tests {
         // Undeclared is absent, not `null`: `null` would claim "no output".
         assert!(tool("plug.bare").get("outputSchema").is_none());
 
-        // The builtin `svc` has no output contract either.
+        // 每个内置能力都声明了回复形状（#607），所以 MCP 工具表里它们也都带
+        // outputSchema。
         let registry = Registry::with_builtin(&crate::platform::limits::test_default());
         for tool in tools(&registry, |_| true) {
-            assert!(tool.get("outputSchema").is_none(), "{tool}");
+            assert!(tool.get("outputSchema").is_some(), "{tool}");
         }
     }
 

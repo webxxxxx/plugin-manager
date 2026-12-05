@@ -485,7 +485,8 @@ mod tests {
         manifest["capabilities"] = serde_json::json!([{
             "name": "run",
             "desc": "run it",
-            "inputSchema": {"type": "object"}
+            "inputSchema": {"type": "object"},
+            "outputSchema": {"type": "object", "properties": {"ok": {"type": "boolean"}}}
         }]);
         std::fs::write(
             &manifest_path,
@@ -504,6 +505,12 @@ mod tests {
         assert_eq!(surface[0].desc, "run it");
         assert_eq!(surface[0].effect, Effect::Write);
         assert!(!surface[0].idempotent);
+        // 声明了的输出 schema 会进到 contract，`flow.targets` 正是把它投影成
+        // 编辑器的输出端口（#607）。
+        assert_eq!(
+            surface[0].output_schema,
+            Some(serde_json::json!({"type": "object", "properties": {"ok": {"type": "boolean"}}}))
+        );
         // A channel peer delivers the call itself: no hook map (#342).
         assert!(service.capability_hooks.is_empty());
         assert!(!service

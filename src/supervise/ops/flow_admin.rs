@@ -44,6 +44,26 @@ pub(crate) struct Issue {
     /// checks that run before the flow is parsed.
     pub code: String,
     pub detail: String,
+    /// issue 说的那条流（#607）。只有候选连 id 都没有时才会缺——那种文档在
+    /// 别的东西能点名它之前就已经被拒了。
+    pub flow: Option<String>,
+    /// detail 点名的那个 step。构造时从文案里推导一次，之后就是数据。
+    pub step: Option<String>,
+    /// 指进候选定义的 JSON 指针，字段能确定时才给。
+    pub path: Option<String>,
+}
+
+/// 一条 issue 的身份，用来把 registry 本来就有的问题从候选的答案里减掉。
+pub(crate) type IssueKey = (String, String, String);
+
+impl Issue {
+    fn key(&self) -> IssueKey {
+        (
+            self.flow.clone().unwrap_or_default(),
+            self.code.clone(),
+            self.detail.clone(),
+        )
+    }
 }
 
 /// What `validate` learned about one candidate definition.
@@ -482,19 +502,6 @@ fn effect_str(effect: Effect) -> &'static str {
 
 /// Project one loader reason onto `{code, detail}`. Flow errors are already
 /// `flow.<code>: <detail>`; everything else is a document-level rejection.
-fn project(reason: &str) -> Issue {
-    match reason.split_once(": ") {
-        Some((code, detail)) if code.starts_with("flow.") => Issue {
-            code: code.to_string(),
-            detail: detail.to_string(),
-        },
-        _ => Issue {
-            code: "definition".to_string(),
-            detail: reason.to_string(),
-        },
-    }
-}
-
 fn issues_text(issues: &[Issue]) -> String {
     issues
         .iter()

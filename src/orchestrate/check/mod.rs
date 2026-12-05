@@ -33,6 +33,7 @@ use crate::orchestrate::model::{
 };
 
 pub use error::{Code, Error};
+pub(crate) use error::step_of;
 
 use self::budget::{
     Budget, MAX_LOOP_ITEMS, MAX_LOOP_PARALLEL, MAX_NEEDS, MAX_PARALLEL_STEPS, MAX_RUNS_PER_FLOW,

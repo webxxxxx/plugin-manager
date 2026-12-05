@@ -913,6 +913,7 @@ fn orchestration_routes_are_registered_with_the_console_contract() {
     for (method, path) in [
         ("GET", "/api/v1/flows"),
         ("GET", "/api/v1/flows/logs"),
+        ("GET", "/api/v1/flows/targets"),
         ("DELETE", "/api/v1/flows/logs"),
         ("DELETE", "/api/v1/flows/demo"),
         ("DELETE", "/api/v1/flows/demo/runs"),
@@ -941,6 +942,33 @@ fn orchestration_routes_are_registered_with_the_console_contract() {
         .route("POST", "/api/v1/flows/demo/trigger")
         .expect("trigger route");
     assert!(matches!(trigger.body, BodyPolicy::Buffered { .. }));
+    // 校验要带候选定义，所以同样要缓冲 body（#607）。
+    let validate = face
+        .route("POST", "/api/v1/flows/validate")
+        .expect("validate route");
+    assert_eq!(validate.dispatch, Dispatch::Blocking);
+    assert!(matches!(validate.body, BodyPolicy::Buffered { .. }));
+}
+
+/// 不带定义的 validate 在碰到 daemon 之前就答掉：控制台要能分开"请求不合法"与
+/// "定义被拒"，只有后者是 200 + `ok: false`。
+#[cfg(feature = "flow")]
+#[test]
+fn flow_validate_rejects_a_body_that_is_not_a_definition() {
+    let face = face();
+    let route = face
+        .route("POST", "/api/v1/flows/validate")
+        .expect("validate route");
+    for body in [&b""[..], b"not json", b"[]"] {
+        let mut call = request("POST", "/api/v1/flows/validate");
+        call.body = body.to_vec();
+        let exchange = dispatch_blocking_now(&face, &route, call, face.config.limits.control_timeout)
+            .unwrap_or_else(|error| panic!("dispatch: {error:?}"));
+        let Exchange::Response(response) = exchange else {
+            panic!("validate must answer with a memory response");
+        };
+        assert_eq!(response.status, 400, "body: {:?}", String::from_utf8_lossy(body));
+    }
 }
 
 /// The console hides its 编排 tab when `GET /api/v1/flows` answers 404, so an
@@ -953,6 +981,8 @@ fn orchestration_routes_answer_404_without_the_feature() {
     for (method, path) in [
         ("GET", "/api/v1/flows"),
         ("GET", "/api/v1/flows/logs"),
+        ("GET", "/api/v1/flows/targets"),
+        ("POST", "/api/v1/flows/validate"),
         ("DELETE", "/api/v1/flows/logs"),
         ("DELETE", "/api/v1/flows/demo"),
         ("DELETE", "/api/v1/flows/demo/runs"),
