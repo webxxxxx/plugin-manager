@@ -210,6 +210,7 @@ mod children;
 mod events;
 mod execution;
 mod gates;
+mod hybrid;
 mod repeat;
 mod retry;
 mod triggers;
