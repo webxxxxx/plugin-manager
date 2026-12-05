@@ -75,6 +75,7 @@
   "id": "my-core",
   "version": "1.0.0",
   "desc": "…",
+  "category": "…",
   "protocol": 1,
   "exec": { "path": "/usr/local/bin/my-core", "args": [], "env": {}, "ready": "notify" },
   "dependencies": [],
@@ -92,6 +93,7 @@
 - `stop` 钩子额外拿两个变量，用来按「为什么结束」分支，而不是为每个状态配一个回调：`SVCD_STOP_REASON` = `stop`（显式 stop / restart 的停止半程）/ `shutdown`（daemon 整体退出）/ `crash`（进程非正常结束，含启动期崩溃）/ `exit`（进程正常结束且不重启）/ `start-failed`（start 或 started 动作失败、spawn 失败，进程可能从未产生）；`SVCD_LAST_EXIT` = 退出码或 `none`，**只有 `crash` / `exit` 时才是退出码**（停止时进程还活着；启动失败时上一代的码不算这一代的）。
 - 文件 root 所有、0640；启动时读取，改定义后重启 svcd 生效（v1 不做热加载）。
 - 不接受 `.spk` 专属字段：`platform` / `files` / `hooks` / `config` / `ui` 出现即定义非法；其他未知字段忽略。
+- `category` 可选：商城/编辑器分组用的单个小写 slug（`[a-z][a-z0-9-]{0,31}`），宿主只校验形态、不闭集合；未声明投影为 `other`，`builtin` 保留给内置能力（[ADR-0048](adr/0048-category-is-author-declared.md)）。服务/flow 定义同字段、同规则（exec core 与 flow 都算服务定义）。
 - `id` 不能是 `svc`（保留给内置 core），且不能与 plugin id 冲突；冲突时 plugin 安装拒绝、core 定义加载拒绝。
 - `<config>/services.d/<id>.disabled` 存在时该 core 服务 `enabled=false`：开机不自启、崩溃后不按退避自动重启；`svc enable/disable` 维护这个 sidecar，显式 `svc start` 仍然可用。
 - **core 不接受 `capabilities`**：core 是生命周期单元，不参与 `tools/call`；定义里出现该字段即拒绝加载。能力面只属于 plugin。
@@ -160,6 +162,7 @@ JSON，`schema: 1`（唯一版本；旧线的 1/2/3 分级已合并，见 §1.8 
 | `name` | string | 是 | 显示名：任意 UTF-8（可中文），≤128 字符，无控制字符；缺省等于 `id`；只给人看，命令与 API 不按它解析 |
 | `version` | string | 是 | semver |
 | `desc` | string | 是 | 一句话 |
+| `category` | string | 否 | 展示分类：单个小写 slug（`[a-z][a-z0-9-]{0,31}`），供商城/编辑器分组筛选；宿主不闭集合，`builtin` 保留；缺省投影为 `other`（[ADR-0048](adr/0048-category-is-author-declared.md)） |
 | `platform` | string | 是 | 规范目标三元组，如 `x86_64-unknown-linux-musl`；设备与 `TARGET` 字符串精确相等，安装 + 加载双检 |
 | `protocol` | int | 是 | 1 / 2 / 3；1 = 行分帧 JSON-RPC，2 = 长度前缀 JSON-RPC，3 = 多路复用帧（stream 0 是 JSON-RPC，stream 1..=0xFFFF_FFFE 是 raw 数据流，stream 0xFFFF_FFFF 是控制流）。不匹配安装拒绝、加载再检 |
 | `exec` | object | 是 | `{path, args?, env?, ready?, port?, probe_addr?}`；`ready` 默认 `notify`，可 `exec` 或 `port`；`port` 只在 `ready="port"` 时用，`probe_addr` 是探测地址（默认 `127.0.0.1`，必须是 IP） |
@@ -366,7 +369,7 @@ JSON，`schema: 1`（唯一版本；旧线的 1/2/3 分级已合并，见 §1.8 
 
 ### 5.2 status
 
-- `summary`：id、kind、state、enabled、pid、since、version；插件额外带 `displayName`（清单里的显示名）与 `installDir`（安装目录 `<根>/<id>`，即当前版本目录的父目录），core 服务不带这两个键；设备锁定的包（manifest 的 `compat.devices` 非空，如 `sr6110` 专属变体）再带 `devices`（该包接受的设备 id 列表），能跑在任何设备上的包不出现这个键——变体包与同平台的通用包共用同一个 `id` 和版本号，客户端只有靠它才能认出装的是哪一个（#350）。HTTP `GET /api/v1/services` 的投影额外带 `hasConfig`（活动配置是否存在）、`hasUI`（manifest 是否声明可打开的 web/gui UI）与 `installRootIndex`（安装目录所在根在 `plugins_dir` 里的序号，从 1 开始；嵌套根取最具体的那个），`svc list` 的 payload 不变。
+- `summary`：id、kind、state、enabled、pid、since、version；插件额外带 `displayName`（清单里的显示名）与 `installDir`（安装目录 `<根>/<id>`，即当前版本目录的父目录），core 服务不带这两个键；设备锁定的包（manifest 的 `compat.devices` 非空，如 `sr6110` 专属变体）再带 `devices`（该包接受的设备 id 列表），能跑在任何设备上的包不出现这个键——变体包与同平台的通用包共用同一个 `id` 和版本号，客户端只有靠它才能认出装的是哪一个（#350）。每条 summary 都带 `category`：作者在清单或服务/flow 定义里声明的分类、内置能力固定 `builtin`、其余未声明 `other`，不出现 null（[ADR-0048](adr/0048-category-is-author-declared.md)）。HTTP `GET /api/v1/services` 的投影额外带 `hasConfig`（活动配置是否存在）、`hasUI`（manifest 是否声明可打开的 web/gui UI）与 `installRootIndex`（安装目录所在根在 `plugins_dir` 里的序号，从 1 开始；嵌套根取最具体的那个），`svc list` 的列不变（同一 summary 投影让 `svc status --json` 与控制台快照也带这个键）。
 - `details`：dependencies[]、last_exit、next_at、ready_since、failures、config、probe（仅 `svc status` 探测 core 的 status 动作时出现，内容为该动作的 stdout/摘要）。
 - `svc list` 列：`ID  KIND  STATE  AUTO  PID  VERSION`；AUTO 显示 `[auto]` 或 `-`。
 - `svc list` 只投影受管服务（core + plugin），不含内置 `svc` 自身（svcd 由系统服务管理器拉起，不归自己管）；`svc status svc` 仍可读。
@@ -593,6 +596,7 @@ JSON，`schema: 1`（唯一版本；旧线的 1/2/3 分级已合并，见 §1.8 
 - TLS 终止、多用户/角色、配置加密、svcd 自升级——v1 不做；要做单开票。
 
 ## 15. 修订记录
+- 2026-12-05（#609，ADR-0048）：插件清单与服务/flow 定义顶层增加可选 `category`（单个小写 slug，宿主只校验形态、不闭集合）；`flow.targets`、`/api/v1/services` 摘要与插件详情统一投影为「声明值 / 内置 `builtin` / 未声明 `other`」，`flow.targets` 原有的 file/script/url/plugin/flow/core 派生值被替换。
 - 2026-11-30（#379）：`svc ui` 等待启动状态后返回；manifest 增加 `tray {name, command}`，托盘固定打开/退出并追加插件菜单；`svcd.conf` 增加 `close_action`（tray/hide/quit）；快捷方式与插件窗口使用 manifest `icons`。
 - 2026-11-30（#378）：`svc ui` 主窗口改为直接加载网页控制台 `/`；daemon 未运行时异步执行 `svcd start`，`--plugin` 在插件 stopped 时先启动并显示加载；`svc ui` 默认分离到后台并立即返回（`SVCD_UI_FOREGROUND=1` 保留前台调试）；`svc stop` 后客户端关闭该插件的窗口。C11 随之修正。
 - 2026-11-30（#41，ADR-0036）：桌面壳改为 wry + tao + tray-icon，放在可选 `gui` feature（默认与嵌入式构建不解析 WebView）。`svc ui` 交付服务列表窗口、插件独立窗口、系统托盘、每用户单实例与按需桌面快捷方式（`svc ui shortcut add|remove|list`）；关窗不退 daemon。GUI 插件的独立安装包与「未装 svcd 时自动安装」归 plugin-store（webxxxxx/plugins#33），核心 #42 只出官方安装包。

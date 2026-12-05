@@ -3,6 +3,7 @@
   "id": "sample-fanout-quorum",
   "version": "1.0.0",
   "desc": "多站点巡检：三路并行检查，分别按「全部成功 / 过半 / 任意一个」汇合，再出报告",
+  "category": "operations",
   "flow": {
     "limits": {"max_parallel_steps": 3},
     "const": {

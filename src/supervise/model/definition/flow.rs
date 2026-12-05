@@ -42,6 +42,7 @@ pub(super) fn validate_flow(
             definition.id,
             definition.version,
             definition.desc,
+            definition.category,
             flow,
             &parsed,
             limits,

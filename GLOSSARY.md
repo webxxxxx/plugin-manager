@@ -32,6 +32,10 @@ _Avoid_: 作者、厂商（「厂商」在 ADR-0032 里指设备厂商）
 manifest 里的 https 地址，网页商店抓取该 Markdown 后在详情页渲染；正文不写进清单，所以改文档不需要重打包。
 _Avoid_: 描述（`desc` 是一句话简介）
 
+**分类（category）**:
+插件清单与服务/flow 定义顶层的可选字段：一个作者声明的小写 slug（`a-z` 开头，其后 `a-z0-9-`，≤32 字符），只用于商城与编辑器的分组/筛选，不参与调用判定。宿主只校验形态、不闭集合；`builtin` 保留给内置能力，未声明投影为 `other`。三个出口（`flow.targets`、`/api/v1/services`、插件详情）同一口径；旧宿主忽略该字段，旧包在新宿主缺省 `other`。见 [ADR-0048](docs/adr/0048-category-is-author-declared.md)。
+_Avoid_: 类型（`kind` 是载体）、标签（tags 未定）、分组（那是界面概念）
+
 **插件商店（Plugin store）**:
 普通插件 `plugin-store`（`webxxxxx/plugins`）：提供资源检索与下载——`search({kind})` / `detail` / `refresh` / `download({kind})`。`kind=plugin` 查 CI 生成的插件目录，`kind=core` 查 svcd 的发布资产；`download` 把包或资产落到 host temp。它拥有资源事实，不拥有已装生命周期，也不拥有安装状态；安装/更新由宿主 install job 做。见 [ADR-0037](docs/adr/0037-console-store-seam.md)。
 _Avoid_: 应用商城（暗示它是核心功能）、插件管理器（那是控制台）、安装器（它只下载，不安装）

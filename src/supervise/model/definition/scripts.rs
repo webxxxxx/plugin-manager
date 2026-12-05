@@ -160,6 +160,7 @@ pub(super) fn load_scripts(
             limits,
         );
         let service = Service {
+            category: None,
             id: id.clone(),
             kind: Kind::Core,
             version: "1.0.0".into(),

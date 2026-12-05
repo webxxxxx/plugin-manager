@@ -50,6 +50,7 @@ fn callable(id: &str, capability: &str) -> Service {
         &limits,
     );
     Service {
+        category: None,
         id: id.to_string(),
         kind: Kind::Core,
         version: "1.0.0".into(),
@@ -112,6 +113,7 @@ fn flow_service(id: &str, flow: Value) -> Service {
         id.to_string(),
         "1.0.0".into(),
         "test flow".into(),
+        None,
         flow,
         &parsed,
         &limits(),

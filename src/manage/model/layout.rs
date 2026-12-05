@@ -131,6 +131,7 @@ pub fn manifest_view(paths: &Paths, id: &str) -> Option<serde_json::Value> {
         "name": manifest.name,
         "version": manifest.version,
         "desc": manifest.desc,
+        "category": crate::kernel::category::label(manifest.category.as_deref()),
         "platform": manifest.platform,
         "protocol": manifest.protocol,
         "license": manifest.license,
@@ -255,6 +256,7 @@ mod tests {
             "name": "演示插件",
             "version": "1.0.0",
             "desc": "把一句话说明白",
+            "category": "storage",
             "platform": crate::platform::target(),
             "protocol": 1,
             "exec": {"path": "payload/bin/demo", "ready": "exec"},
@@ -287,6 +289,7 @@ mod tests {
         assert_eq!(view["name"], "演示插件");
         assert_eq!(view["version"], "1.0.0");
         assert_eq!(view["desc"], "把一句话说明白");
+        assert_eq!(view["category"], "storage");
         assert_eq!(view["license"], "Apache-2.0");
         assert_eq!(view["homepage"], "https://example.com/demo");
         assert_eq!(view["detailUrl"], "https://example.com/demo/README.md");
@@ -311,6 +314,26 @@ mod tests {
         let text = view.to_string();
         assert!(text.contains("inputSchema"), "{text}");
         assert!(!text.contains("outputSchema"), "{text}");
+    }
+
+    /// 旧包没有 `category` 时详情视图落到 `other`（#513），不返回 null。
+    #[test]
+    fn an_old_package_without_a_category_projects_other() {
+        let temp = TempDir::with_prefix("svcd-manifest");
+        let paths = installed_for_detail(&temp);
+        let manifest_path = paths
+            .default_plugin_root()
+            .join("demo")
+            .join("1.0.0")
+            .join("manifest.json");
+        let mut manifest: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&manifest_path).expect("read manifest"))
+                .expect("manifest json");
+        manifest.as_object_mut().expect("object").remove("category");
+        std::fs::write(&manifest_path, manifest.to_string()).expect("write manifest");
+
+        let view = manifest_view(&paths, "demo").expect("view");
+        assert_eq!(view["category"], crate::kernel::category::OTHER);
     }
 
     #[test]

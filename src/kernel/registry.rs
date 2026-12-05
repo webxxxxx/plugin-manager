@@ -200,6 +200,9 @@ pub struct Service {
     /// services and for plugins that only ship an id. Never used for lookup:
     /// every path, tool name and log file keys off [`Service::id`].
     pub display_name: Option<String>,
+    /// 展示分类（#513）：作者在插件清单或服务/flow 定义里声明的单个 slug。
+    /// `None` 表示没声明；投影时由 [`Service::category_label`] 补 `builtin` / `other`。
+    pub category: Option<String>,
     pub deps: Vec<String>,
     /// The only description of the service's callable surface. Built at load;
     /// runtime code reads this instead of a second capability vector.
@@ -326,6 +329,28 @@ pub(crate) fn contract_for(
 }
 
 impl Service {
+    /// 展示分类（#513）：声明值 → 内置 `builtin` → 未声明 `other`。
+    ///
+    /// 三个出口（`flow.targets`、`/api/v1/services`、插件详情）共用这一条口径，
+    /// 所以投影里永远不会有 null；内置能力按载体标签判定，不靠 id 列表。
+    pub fn category_label(&self) -> &str {
+        if let Some(category) = self.category.as_deref() {
+            return category;
+        }
+        if self.is_builtin() {
+            crate::kernel::category::BUILTIN
+        } else {
+            crate::kernel::category::label(None)
+        }
+    }
+
+    /// 宿主自己装进注册表的内置能力（`svc` / `file` / `script` / `url`）。
+    pub fn is_builtin(&self) -> bool {
+        self.impl_ref
+            .as_ref()
+            .is_some_and(|reference| reference.tag == "builtin")
+    }
+
     /// ADR-0015's invariant: `exec` and `impl_ref` are mutually exclusive.
     /// Both empty is allowed (the service is supervised but not callable).
     pub fn carrier(&self) -> Result<Carrier, CarrierError> {
@@ -522,12 +547,7 @@ impl Registry {
     /// The services svcd supervises. The built-in `svc` is svcd itself, so it is
     /// not part of the list projection.
     pub fn managed_values(&self) -> impl Iterator<Item = &Service> {
-        self.values().filter(|service| {
-            service
-                .impl_ref
-                .as_ref()
-                .is_none_or(|spec| spec.tag != "builtin")
-        })
+        self.values().filter(|service| !service.is_builtin())
     }
 
     /// One cycle path (without the repeated head), used to reject definitions at
@@ -912,6 +932,7 @@ mod tests {
 
     fn two_owners(id: &str) -> Service {
         Service {
+            category: None,
             exec: Some(Exec {
                 path: "/bin/true".into(),
                 args: Vec::new(),
@@ -929,6 +950,7 @@ mod tests {
         assert_eq!(launcher_backed("built").carrier(), Ok(Carrier::Launcher));
 
         let neither = Service {
+            category: None,
             exec: None,
             impl_ref: None,
             ..Service::builtin_svc(&crate::platform::limits::test_default())

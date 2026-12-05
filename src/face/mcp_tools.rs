@@ -615,6 +615,7 @@ mod tests {
             &crate::platform::limits::test_default(),
         );
         Service {
+            category: None,
             id: id.into(),
             kind,
             version: "1.0.0".into(),

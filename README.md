@@ -265,7 +265,7 @@ headers:
 | `svcd.flow_cancel` | `flow.cancel` | User | `id` |
 | `svcd.flow_trigger` | `flow.trigger` | User | `flow`、`input?`（JSON 对象） |
 | `svcd.flow_validate` | `flow.validate` | User | `definition`（与 `services.d/<id>.json` 同形的对象）；返回 `{ok, issues:[{code,detail}]}`，不写盘 |
-| `svcd.flow_targets` | `flow.targets` | User | `service?`（返回可作 step 目标的 `service`/`capability`、`effect`、`idempotent`、`inputSchema?`、`outputSchema?`、`state`、`kind`） |
+| `svcd.flow_targets` | `flow.targets` | User | `service?`（返回可作 step 目标的 `service`/`capability`、`effect`、`idempotent`、`inputSchema?`、`outputSchema?`、`state`、`kind`、`category`） |
 | `svcd.flow_logs` | `flow.logs` | User | `lines?` 0..=2000、`level?`（读 `flows.log`；还没写过时返回空文本） |
 | `svcd.flow_logs_clear` | `flow.logs.clear` | Admin | —（清空 `flows.log` 与轮转；走引擎自己的写侧，新文件里留一行 `logs cleared: flows (N files)` 审计行） |
 | `svcd.flow_upsert` | `flow.upsert` | Admin | `definition`（校验后写 `services.d/<id>.json` 并 reload；加载器仍拒绝时回滚旧文件） |

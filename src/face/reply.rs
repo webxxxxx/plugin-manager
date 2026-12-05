@@ -158,6 +158,18 @@ mod tests {
     use super::*;
     use crate::kernel::call::CallId;
 
+    /// `/api/v1/services` 的行是状态摘要的克隆：列表投影不能吃掉 `category`（#513）。
+    #[test]
+    fn a_service_row_keeps_the_category_from_the_summary() {
+        let paths = Paths::under(std::path::Path::new("category-row"));
+        let status = json!({
+            "summary": {"id": "demo", "category": "storage"},
+            "details": {"config": null},
+        });
+        let row = project_service(&status, &paths).expect("row");
+        assert_eq!(row["category"], "storage");
+    }
+
     fn named(call: Option<CallId>) -> Response {
         rpc_error(support::RpcFailure {
             status: 500,
