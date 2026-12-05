@@ -225,9 +225,16 @@ pub(crate) fn service_from_manifest(
     .map_err(|error| Problem::Invalid.error(error.to_string()))?;
     // 装载期解析成运行时的两个位（#624）：载体与默认 hook 都只读这一份值。
     let modes = Modes::from_declared(&manifest.modes);
+    // The tightened name rule only exists because an omitted hook becomes
+    // `exec <name>` (#624); packages that never take that default keep the
+    // historical rules, so a legacy `Ping` / `a.b` installs and scans as it did
+    // before (#632).
+    let safe_argv = crate::manage::check::verify::allows_default_hook(manifest);
     let mut caps: Vec<KernelCapability> = Vec::new();
     for capability in &manifest.capabilities {
-        if !valid_capability_name(&capability.name)
+        if capability.name.is_empty()
+            || capability.name.starts_with("svc.")
+            || (safe_argv && !valid_capability_name(&capability.name))
             || capability.name == "start"
             || caps.iter().any(|cap| cap.name.as_str() == capability.name)
         {
@@ -755,8 +762,99 @@ mod tests {
                 .contract
                 .failures
                 .contains(&crate::kernel::failure::Class::Cancelled),
-            "a tool carrier keeps the slot failure set"
+            "a plugin may not claim Cancelled; caller cancellation bypasses the contract"
         );
+    }
+
+    /// #632: an installed legacy package keeps its historical capability names.
+    /// The safe-argv tightening is only for packages whose omitted hook becomes
+    /// `exec <name>`, so scan must not drop `Ping` / `a.b` from an old tree.
+    #[test]
+    fn scan_keeps_historical_capability_names_for_an_old_package() {
+        let id = "legacy-caps";
+        make_plugin(id, "", false);
+        let manifest_path = root()
+            .join("data/plugins")
+            .join(id)
+            .join("1.0.0")
+            .join("manifest.json");
+        let mut manifest: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&manifest_path).expect("manifest"))
+                .expect("manifest json");
+        manifest["capabilities"] = serde_json::json!([
+            {"name": "Ping", "desc": "legacy", "inputSchema": {}},
+            {"name": "a.b", "desc": "legacy", "inputSchema": {}}
+        ]);
+        std::fs::write(
+            &manifest_path,
+            serde_json::to_vec(&manifest).expect("manifest"),
+        )
+        .expect("write manifest");
+
+        let (services, warnings) = scan(paths(), &crate::platform::limits::test_default());
+        let service = services
+            .iter()
+            .find(|service| service.id == id)
+            .unwrap_or_else(|| panic!("legacy package is not scanned: {warnings:?}"));
+        let names: Vec<&str> = service
+            .contract
+            .surface()
+            .iter()
+            .map(|capability| capability.name.as_str())
+            .collect();
+        assert_eq!(names, vec!["Ping", "a.b"]);
+    }
+
+    /// A package that can omit its hook must use a safe argv word, or the
+    /// derived `exec <name>` would carry an option/path (#632).
+    #[test]
+    fn scan_rejects_an_unsafe_default_hook_name() {
+        for (id, modes, extra) in [
+            ("tool-unsafe-name", serde_json::json!(["tool"]), None),
+            (
+                "remain-unsafe-name",
+                serde_json::json!(["service"]),
+                Some(
+                    serde_json::json!({"remain_after_exit": true, "exec": {"path": "payload/bin/demo", "ready": "exec"}}),
+                ),
+            ),
+        ] {
+            make_plugin(id, "", false);
+            let manifest_path = root()
+                .join("data/plugins")
+                .join(id)
+                .join("1.0.0")
+                .join("manifest.json");
+            let mut manifest: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&manifest_path).expect("manifest"))
+                    .expect("manifest json");
+            manifest["modes"] = modes;
+            manifest["capabilities"] = serde_json::json!([{
+                "name": "Ping", "desc": "ping", "inputSchema": {}
+            }]);
+            if let Some(extra) = extra {
+                for (key, value) in extra.as_object().expect("extra object") {
+                    manifest[key] = value.clone();
+                }
+            }
+            std::fs::write(
+                &manifest_path,
+                serde_json::to_vec(&manifest).expect("manifest"),
+            )
+            .expect("write manifest");
+
+            let (services, warnings) = scan(paths(), &crate::platform::limits::test_default());
+            assert!(
+                services.iter().all(|service| service.id != id),
+                "{id} must not be scanned with an unsafe default hook"
+            );
+            assert!(
+                warnings
+                    .iter()
+                    .any(|warning| warning.contains("invalid capability name")),
+                "{id}: {warnings:?}"
+            );
+        }
     }
 
     /// #307: an install to a second root builds the service before the root is

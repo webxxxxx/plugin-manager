@@ -257,6 +257,146 @@ fn a_tool_only_hook_failure_keeps_the_slot_hook_class() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// #632: a caller-cancelled tool-only call must surface as `Cancelled`. The
+/// contract deliberately omits Cancelled (a plugin may not claim it), but the
+/// kernel emits it for a caller that hung up, so the tool carrier's done
+/// wrapper must not rewrite it into `ImplementationError`.
+#[test]
+fn a_cancelled_tool_only_call_reports_cancelled() {
+    let root = temp_root("tool-cancel");
+    let hook = hook_script(
+        &root,
+        "hang",
+        "while :; do sleep 0.02; done",
+        ":spin\ngoto spin",
+    );
+    let service = tool_only("tool", &["hang"], &root, &[("hang", hook)]);
+    let (_sender, receiver) = mpsc::channel();
+    let mut daemon = Daemon::new(registry(vec![service]), receiver, None);
+    let service = daemon.host.service("tool").cloned().expect("service");
+
+    // (1) Cancelled before the carrier is asked: `tool_call` answers through
+    // the same normalizing wrapper and must keep the kernel class.
+    let (tx, rx) = mpsc::channel();
+    let done: ReplySink = Box::new(move |outcome| {
+        let _ = tx.send(outcome);
+    });
+    let invocation = Invocation::new("hang", json!({}), Duration::from_secs(5));
+    invocation.cancel.cancel();
+    match invoke::call(&mut daemon.host, &service, invocation, None, None, done) {
+        Outcome::Started => {}
+        _ => panic!("a pre-cancelled tool call is accepted and answered"),
+    }
+    let failure = rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("the pre-cancelled call answered its sink")
+        .expect_err("a cancelled call must not succeed");
+    assert_eq!(failure.class, Class::Cancelled, "{}", failure.detail);
+
+    // (2) Cancelled while the hook runs: the hook wait also reports Cancelled,
+    // and it must survive the same wrapper.
+    let (tx, rx) = mpsc::channel();
+    let done: ReplySink = Box::new(move |outcome| {
+        let _ = tx.send(outcome);
+    });
+    let invocation = Invocation::new("hang", json!({}), Duration::from_secs(5));
+    let cancel = invocation.cancel.clone();
+    match invoke::call(&mut daemon.host, &service, invocation, None, None, done) {
+        Outcome::ToolHook(task) => daemon.submit_hook(task),
+        _ => panic!("a tool-only service must use the hook carrier"),
+    }
+    std::thread::sleep(Duration::from_millis(100));
+    cancel.cancel();
+    let failure = rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the running call answered its sink")
+        .expect_err("a cancelled call must not succeed");
+    assert_eq!(failure.class, Class::Cancelled, "{}", failure.detail);
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// #632: a flow step reaches a tool-only package through the same one-shot
+/// hook as `tools/call`; the engine's `Outcome::ToolHook` branch runs end to
+/// end, not just the `flow.targets` projection.
+#[cfg(feature = "flow")]
+#[test]
+fn a_flow_step_calls_a_tool_only_capability() {
+    fn tool_flow(id: &str, target: &str) -> Service {
+        let value = json!({"steps": [{"id": "call", "target": target}]});
+        let limits = crate::platform::limits::test_default();
+        let parsed = crate::orchestrate::parse(&value, &limits).expect("valid flow");
+        crate::orchestrate::check::service_for(
+            id.to_string(),
+            "1.0.0".into(),
+            "tool flow".into(),
+            None,
+            value,
+            &parsed,
+            &limits,
+        )
+    }
+
+    let root = temp_root("flow-tool");
+    let hook = hook_script(&root, "echo", "cat", "set /p line=\necho %line%");
+    let service = tool_only("tool", &["echo"], &root, &[("echo", hook)]);
+    let flow = tool_flow("digest", "tool.echo");
+    let (_sender, receiver) = mpsc::channel();
+    let mut daemon = Daemon::new(registry(vec![service, flow]), receiver, None);
+
+    let triggered = send_on(
+        &mut daemon,
+        channel::Endpoint::User,
+        "flow.trigger",
+        json!({"flow": "digest", "input": {}}),
+    );
+    assert!(triggered.get("error").is_none(), "{triggered}");
+    let run_id = triggered["result"]["run_id"]
+        .as_str()
+        .expect("run id")
+        .to_string();
+
+    let clock = clock();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let record = loop {
+        {
+            let mut calls = crate::daemon::flow::HostCalls {
+                host: &mut daemon.host,
+                paths: &daemon.config.paths,
+                blocking: &daemon.blocking,
+            };
+            daemon.engine.tick(clock.now(), &clock, &mut calls);
+        }
+        let record = daemon.engine.get(&run_id).expect("run record");
+        if record.state.is_finished() {
+            break record;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "flow run did not finish: {record:?}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    assert_eq!(
+        record.state,
+        crate::orchestrate::model::RunState::Succeeded,
+        "{record:?}"
+    );
+    assert_eq!(record.steps.len(), 1, "{record:?}");
+    assert_eq!(
+        record.steps[0].state,
+        crate::orchestrate::model::run::StepState::Succeeded,
+        "{record:?}"
+    );
+    assert!(
+        record.steps[0].output_bytes.is_some_and(|bytes| bytes > 0),
+        "the hook's stdout must be the step value: {record:?}"
+    );
+    assert!(record.error.is_none(), "{record:?}");
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// The hook's own timeout bounds the call even when the caller asks for far
 /// longer, exactly like the slot hook path.
 #[test]
