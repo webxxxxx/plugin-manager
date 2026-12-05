@@ -400,6 +400,10 @@ _Avoid_: 恢复、重启、重连
 启动动作成功退出后效果仍然存在的服务（建隧道、挂载）。成功退出后保持 `running`、`pid` 为空；`svc start` 重跑，`svc stop` 只跑停止动作。core JSON 用 `remain_after_exit` 显式声明；drop-in shell 脚本在 `restart != always` 时沿用 shell 约定；插件 manifest 用顶层同名 `remain_after_exit`（默认 `false`），但只对无通道插件开放——`exec.ready` 为 `exec`/`port` 且不是 `ready: exec` + `protocol: 3`，并且不得声明 `lifecycle.started`。
 _Avoid_: 守护脚本、短命服务
 
+**工具型插件（Tool plugin）**:
+清单声明 `modes: ["tool"]`（且不声明 `service`）的插件：宿主从不启动它的 `exec`，每次能力调用起一个短命进程作答，所以它**没有监督槽、没有服务状态**，也不出现在服务列表（`svc list` / `GET /api/v1/services` / 控制台快照）；`svc.start` / `svc.stop` 回 `not_a_service`。它的能力可以省略 `hook`，默认动作就是 `exec <capabilityName>`；`tools/list` 与 `flow.targets` 都收录它（后者用 `state: "tool"` 表示无运行态）。它仍然是插件：`plugin.where`、卸载、升级、配置照常工作。与「一次性服务」是两个事实：后者是被监督的服务，有启动动作、完成态与停止动作，只是进程退出后状态保持 `running`。见 [ADR-0053](docs/adr/0053-packages-run-as-services-or-tools.md)。
+_Avoid_: 一次性服务（那个有启动动作与完成态）、常驻服务、无状态服务
+
 **通道对端（Channel peer）**:
 一种服务形态：就绪后，调用方的话要说进它的 stdio 通道——通知型插件的 JSON-RPC，或 raw 传输的二进制帧。通道跟着进程走，进程退出通道就没了，所以对调用方来说它的「干净退出」不是完成，而是不可用。
 _Avoid_: 长驻服务、后台服务、守护进程（daemon 专指 svcd）、有状态服务

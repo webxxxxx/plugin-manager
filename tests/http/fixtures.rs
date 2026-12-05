@@ -1402,6 +1402,65 @@ pub(crate) fn web_ui_sandbox(key_byte: u8) -> (Sandbox, String) {
     sandbox_with_package(key_byte, |key| web_plugin_bundle(key, "demo", true))
 }
 
+/// A tool-only package (#624): `modes: ["tool"]`, one capability answered by an
+/// explicit hook. The exec exists only because every package has one; the host
+/// never starts it.
+pub(crate) fn tool_only_bundle(key: &SigningKey, id: &str) -> Vec<u8> {
+    let (exec_path, exec_data) = if cfg!(windows) {
+        (
+            "payload/bin/tool.cmd",
+            b"@echo off\r\nexit /b 0\r\n".to_vec(),
+        )
+    } else {
+        ("payload/bin/tool.sh", b"#!/bin/sh\nexit 0\n".to_vec())
+    };
+    let (hook_path, hook_data) = if cfg!(windows) {
+        (
+            "payload/bin/echo.cmd",
+            b"@echo off\r\nset /p line=\r\necho {\"ok\":true}\r\n".to_vec(),
+        )
+    } else {
+        (
+            "payload/bin/echo.sh",
+            b"#!/bin/sh\ncat >/dev/null\nprintf '{\"ok\":true}'\n".to_vec(),
+        )
+    };
+    let files = vec![
+        (exec_path.to_string(), exec_data, 0o755u32),
+        (hook_path.to_string(), hook_data, 0o755u32),
+    ];
+    let mut manifest = json!({
+        "schema": 1,
+        "id": id,
+        "name": id,
+        "version": "1.0.0",
+        "desc": "tool-only package",
+        "platform": target(),
+        "protocol": 1,
+        "modes": ["tool"],
+        "exec": {"path": exec_path, "args": [], "ready": "exec"},
+        "capabilities": [{
+            "name": "echo",
+            "desc": "echo one argument",
+            "inputSchema": {"type": "object"},
+            "hook": {"path": hook_path}
+        }],
+    });
+    // Both the exec and the hook are scripts, so the package names the
+    // interpreter that runs them (install refuses a script without one).
+    manifest["interpreter"] = if cfg!(windows) {
+        json!({"name": "cmd", "args": ["/C"]})
+    } else {
+        json!({"name": "sh"})
+    };
+    signed_package(key, manifest, &files)
+}
+
+/// A running daemon with the tool-only package `toolbox` installed.
+pub(crate) fn tool_only_sandbox(key_byte: u8) -> (Sandbox, String) {
+    sandbox_with_package(key_byte, |key| tool_only_bundle(key, "toolbox"))
+}
+
 /// A sandbox whose plugin runs `agent` instead of the demo script, for tests
 /// that need the plugin to spawn processes of its own (#332).
 #[cfg(unix)]

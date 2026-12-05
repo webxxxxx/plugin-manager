@@ -569,6 +569,17 @@ impl Supervisor {
         self.registry
             .values()
             .filter(|service| !crate::kernel::registry::is_reserved_id(&service.id))
+            // A tool-only package has no supervised slot and no service state to
+            // show, so it is not a row here: `svc list`, `/api/v1/services` and
+            // the console snapshot all project this one list (#624). It stays
+            // reachable for `svc.status` / `plugin.where` / uninstall / upgrade
+            // and is still a callable target.
+            .filter(|service| {
+                !matches!(
+                    service.carrier(),
+                    Ok(crate::kernel::registry::Carrier::Tool)
+                )
+            })
             .map(|service| self.status_for(service, now))
             .collect()
     }

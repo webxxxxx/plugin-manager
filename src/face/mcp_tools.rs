@@ -10,7 +10,7 @@
 
 use crate::kernel::call::CallId;
 use crate::kernel::failure::{Class, Failure, Rejection};
-use crate::kernel::registry::{Kind, Registry};
+use crate::kernel::registry::{Carrier, Kind, Registry};
 // 本文件唯一一条 face → server 依赖：`content[0].text` 的字面形状单源在
 // `server/mcp/result.rs`（HTTP 会话那边也要用），它的模块注释点名了 face →
 // server 这个方向。face 里 api.rs 等也引 server，这条不是全局唯一。
@@ -50,6 +50,11 @@ where
             && (svc.kind == Kind::Plugin || !svc.contract.surface().is_empty())
     }) {
         let live = is_live(&svc.id);
+        // A tool-only package is never `live` (it has no supervised slot), but
+        // its capabilities are callable: each call is one short-lived hook
+        // process. Hide them from `tools/list` and an MCP client cannot find
+        // the very surface the package exists for (#624).
+        let tool_only = matches!(svc.carrier(), Ok(Carrier::Tool));
         if svc.kind == Kind::Plugin || !live {
             out.push(json!({
                 "name": format!("{}.start", svc.id),
@@ -57,7 +62,7 @@ where
                 "inputSchema": {"type": "object", "properties": {}}
             }));
         }
-        if live {
+        if live || tool_only {
             for cap in svc.contract.surface() {
                 let name = cap.name.as_str();
                 let description = if cap.desc.is_empty() {

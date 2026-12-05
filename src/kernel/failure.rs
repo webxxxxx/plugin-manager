@@ -177,7 +177,7 @@ impl Rejection {
     }
 }
 
-/// 管理失败的封闭类别。恰好十三类。
+/// 管理失败的封闭类别。恰好十四类。
 ///
 /// 与 [`Class`] 不同，`Problem` 描述的是**管理层**的失败（未知服务、冲突、
 /// 平台不支持），不是一次尝试的结果；`ProblemError` 只携带类别与给人看的
@@ -189,6 +189,9 @@ pub enum Problem {
     UnknownStrategy,
     CoreService,
     NotAPlugin,
+    /// 操作要求一个被监督的服务，而这个包是工具型插件（`modes: ["tool"]`）：
+    /// 它没有可启动/停止的服务进程，能力按调用一次一进程作答（#624）。
+    NotAService,
     Conflict,
     Invalid,
     UnsupportedPlatform,
@@ -223,12 +226,13 @@ impl Problem {
         serde_json::json!({ "kind": self.as_str() })
     }
 
-    pub const ALL: [Problem; 13] = [
+    pub const ALL: [Problem; 14] = [
         Problem::UnknownService,
         Problem::UnknownPlugin,
         Problem::UnknownStrategy,
         Problem::CoreService,
         Problem::NotAPlugin,
+        Problem::NotAService,
         Problem::Conflict,
         Problem::Invalid,
         Problem::UnsupportedPlatform,
@@ -254,6 +258,7 @@ impl Problem {
             Problem::UnknownStrategy => "unknown_strategy",
             Problem::CoreService => "core_service",
             Problem::NotAPlugin => "not_a_plugin",
+            Problem::NotAService => "not_a_service",
             Problem::Conflict => "conflict",
             Problem::Invalid => "invalid",
             Problem::UnsupportedPlatform => "unsupported_platform",
@@ -496,7 +501,7 @@ mod tests {
             .map(|problem| problem.as_str())
             .collect();
         let total = names.len();
-        assert_eq!(total, 13);
+        assert_eq!(total, 14);
         names.sort_unstable();
         names.dedup();
         assert_eq!(names.len(), total, "two problems share a name");
@@ -524,6 +529,7 @@ mod tests {
                 "unknown_strategy",
                 "core_service",
                 "not_a_plugin",
+                "not_a_service",
                 "conflict",
                 "invalid",
                 "unsupported_platform",

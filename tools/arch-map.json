@@ -432,6 +432,7 @@
     "src/daemon/tests/plugins.rs": "daemon",
     "src/daemon/tests/reload.rs": "daemon",
     "src/daemon/tests/timers.rs": "daemon",
+    "src/daemon/tests/tool_only_exits.rs": "daemon",
     "src/daemon/tests.rs": "daemon",
     "src/daemon/tools.rs": "daemon",
     "src/daemon/watchdog.rs": "daemon",

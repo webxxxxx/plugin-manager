@@ -1562,3 +1562,4 @@ mod plugins;
 mod reload;
 mod timers;
 mod tool_only;
+mod tool_only_exits;
