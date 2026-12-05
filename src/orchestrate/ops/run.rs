@@ -1047,21 +1047,54 @@ fn eval_failure(error: EvalError) -> Failure {
     Failure::new(Class::ImplementationError, Retry::Never, error.detail)
 }
 
-/// 记录一条 run 的输入（#579）：前 8 KiB 进 `input_preview`，超限时把完整
-/// 序列化内容写成 `sha256:` blob。写 blob 失败只影响 `input_blob`，预览照记。
+/// 一次输入采集的结果（#579）：记录字段与 blob 引用一起走，避免三处
+/// 重复赋值。
+pub(crate) struct InputCapture {
+    preview: String,
+    truncated: bool,
+    blob: Option<String>,
+}
+
+impl InputCapture {
+    pub(crate) fn apply(self, record: &mut crate::orchestrate::model::run::RunRecord) {
+        record.input_preview = Some(self.preview);
+        record.input_truncated = self.truncated;
+        record.input_blob = self.blob;
+    }
+}
+
+/// 记录一条 run 的输入（#579）：前 8 KiB 进预览，超限时把完整序列化内容写成
+/// `sha256:` blob。写 blob 失败只影响 `input_blob`，预览照记，并留一条 warn
+/// （失败不能静默，否则丢的正是排障要的输入）。
 pub(crate) fn capture_input(
     store: &crate::orchestrate::ops::store::FileStore,
+    log: &mut Option<crate::platform::log::LogSink>,
+    now_ms: u64,
+    run_id: &str,
     input: &Value,
-) -> (String, bool, Option<String>) {
-    let text = serde_json::to_string(input).unwrap_or_else(|_| "null".into());
-    let truncated = text.len() > env::PREVIEW_BYTES;
-    let preview = settle::preview_text(&text);
+) -> InputCapture {
+    let (preview, truncated, text) = settle::preview_parts(input);
     let blob = if truncated {
-        store.put_blob(text.as_bytes()).ok()
+        match store.put_blob(text.as_bytes()) {
+            Ok(id) => Some(id),
+            Err(error) => {
+                log_line(
+                    log,
+                    now_ms,
+                    Level::Warn,
+                    &format!("run {run_id} input blob write failed: {error}"),
+                );
+                None
+            }
+        }
     } else {
         None
     };
-    (preview, truncated, blob)
+    InputCapture {
+        preview,
+        truncated,
+        blob,
+    }
 }
 
 /// 写一条缓存；失败与「值太大跳过」都只记日志，绝不影响 step（#594）。

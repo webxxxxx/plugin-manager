@@ -158,8 +158,8 @@ impl ApiFace {
         flow_rpc(self, call, "flow.run", json!({ "id": call.param("id") }))
     }
 
-    /// `GET /api/v1/runs/{id}/input`: the full input of one run (#579). A
-    /// truncated input is read back from its `input_blob`.
+    /// `GET /api/v1/runs/{id}/input`：一条 run 的完整输入（#579）。截断过的
+    /// 输入从 `input_blob` 读回；未知 run 与读不回的输入都按 daemon 的错误回。
     pub(super) fn flow_run_input(&self, call: &ApiCall<'_>) -> Response {
         flow_rpc(
             self,
@@ -257,6 +257,9 @@ impl ApiFace {
         absent(call)
     }
     pub(super) fn flow_run(&self, call: &ApiCall<'_>) -> Response {
+        absent(call)
+    }
+    pub(super) fn flow_run_input(&self, call: &ApiCall<'_>) -> Response {
         absent(call)
     }
     pub(super) fn flow_run_delete(&self, call: &ApiCall<'_>) -> Response {

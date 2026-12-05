@@ -151,7 +151,8 @@ bind = 127.0.0.1:8787
 # 可以抬高它们，但 `flow_max_runs` 仍只管根 run 的总数。
 # `flow_runs_store` 用 `file`（run 记录在 <data>/flow-runs/ 下）；`db` 会在启动时
 # 被解析并拒绝，直到数据库后端落地。
-# 已结束的 run 记录按 `flow_runs_max` 个文件和 `flow_runs_keep_days` 天保留。
+# 已结束的 run 记录按 `flow_runs_max` 个文件和 `flow_runs_keep_days` 天保留；
+# 超过 8 KiB 的 run 输入副本（`input_blob`）随记录一起保留，删除记录时一并清理。
 # flow_max_runs = 4
 # flow_queue = 64
 # flow_runs_per_flow = 1

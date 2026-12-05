@@ -207,7 +207,7 @@ fn the_run_record_keeps_a_short_input_verbatim() {
     assert_eq!(record.input_blob, None);
     assert_eq!(
         harness.engine.read_run_input(&id),
-        Some(json!({"city": "shanghai"}))
+        Ok(json!({"city": "shanghai"}))
     );
 }
 
@@ -239,9 +239,33 @@ fn an_oversized_input_is_truncated_and_kept_as_a_blob() {
     );
     assert_eq!(
         harness.engine.read_run_input(&id),
-        Some(input.clone()),
+        Ok(input.clone()),
         "the run input is read back through its blob"
     );
+}
+
+#[test]
+fn a_multibyte_input_preview_cuts_on_a_char_boundary() {
+    let mut harness = Harness::new(settings());
+    harness.fake = Fake::default().with_target("svc.version", Effect::Read, true);
+    let flow = json!({
+        "steps": [{"id": "run", "target": "svc.version"}],
+        "capability": {"name": "run", "desc": "d", "output": "run",
+                       "effect": "read", "idempotent": true}
+    });
+    let input = json!({"text": "汉".repeat(4000)});
+    let id = harness.submit("digest", flow, json!({}), input.clone());
+    let record = harness.engine.get(&id).expect("record");
+    assert!(record.input_truncated);
+    let preview = record.input_preview.as_deref().expect("preview");
+    assert!(preview.len() <= 8 * 1024);
+    let full = serde_json::to_string(&input).expect("serialize");
+    assert!(full.starts_with(preview), "preview ends on a char boundary");
+    assert!(
+        preview.chars().all(|c| c != '\u{FFFD}'),
+        "no replacement characters from a mid-char cut"
+    );
+    assert_eq!(harness.engine.read_run_input(&id), Ok(input));
 }
 
 #[test]

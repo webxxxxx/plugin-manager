@@ -28,6 +28,37 @@ fn a_record_without_input_preview_loads_with_defaults() {
 }
 
 #[test]
+fn an_old_record_file_loads_through_the_store() {
+    let dir = TempDir::new();
+    let store = FileStore::new(
+        &dir.0,
+        StoreLimits {
+            runs_max: 10,
+            keep_days: 7,
+        },
+    );
+    let root = dir.0.join("flow-runs");
+    std::fs::create_dir_all(&root).expect("runs dir");
+    let old = json!({
+        "schema": 1,
+        "id": "r-old",
+        "flow": "digest",
+        "trigger": {"kind": "manual", "source": "manual"},
+        "state": "succeeded",
+        "queued_at": "2026-01-01T00:00:00Z"
+    });
+    std::fs::write(
+        root.join("r-old.json"),
+        serde_json::to_vec(&old).expect("serialize"),
+    )
+    .expect("write");
+    let record = store.load("r-old").expect("an old record file loads");
+    assert_eq!(record.input_preview, None);
+    assert!(!record.input_truncated);
+    assert_eq!(record.input_blob, None);
+}
+
+#[test]
 fn input_blobs_round_trip_and_deduplicate() {
     let dir = TempDir::new();
     let store = FileStore::new(
@@ -51,6 +82,40 @@ fn input_blobs_round_trip_and_deduplicate() {
     );
     assert_eq!(store.read_blob("sha256:not-a-digest"), None);
     assert_eq!(store.read_blob(&format!("sha256:{}", "0".repeat(64))), None);
+}
+
+#[test]
+fn gc_keeps_blobs_still_referenced_by_a_record() {
+    let dir = TempDir::new();
+    let store = FileStore::new(
+        &dir.0,
+        StoreLimits {
+            runs_max: 10,
+            keep_days: 7,
+        },
+    );
+    let id = store.put_blob(b"live payload").expect("put");
+    let now_ms = 1_800_000_000_000u64;
+    let stamp = crate::platform::clock::iso8601(now_ms - 1_000);
+    let mut record = record("r-live", RunState::Succeeded, &stamp);
+    record.finished_at = Some(stamp);
+    record.input_blob = Some(id.clone());
+    store.save(&record).expect("save");
+
+    store.gc(now_ms);
+    assert_eq!(
+        store.read_blob(&id),
+        Some(b"live payload".to_vec()),
+        "a blob referenced by a record survives GC"
+    );
+
+    store.remove("r-live").expect("remove");
+    store.gc(now_ms);
+    assert_eq!(
+        store.read_blob(&id),
+        None,
+        "the blob goes with its only record"
+    );
 }
 
 #[test]

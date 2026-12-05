@@ -57,6 +57,15 @@ pub struct Enqueue {
     pub cancel: Option<crate::kernel::contract::CancelToken>,
 }
 
+/// 读一条 run 的完整输入时的两种失败（#579）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunInputError {
+    /// 没有这条 run。
+    UnknownRun,
+    /// 记录在，但输入（blob 或预览）读不回。
+    Unavailable,
+}
+
 /// The handle the launcher keeps: admission is an atomic so `Wire::call` can
 /// answer Busy synchronously without touching the engine.
 #[derive(Clone)]
@@ -448,22 +457,24 @@ impl Engine {
     }
 
     /// 一条 run 的完整输入（#579）：截断过就从 `input_blob` 读回，否则预览
-    /// 本身就是完整 JSON。未知 run 返回 `None`。
-    pub fn read_run_input(&self, id: &str) -> Option<Value> {
-        let record = self.get(id)?;
+    /// 本身就是完整 JSON。未知 run 与「记录在、输入读不回」分开报。
+    pub fn read_run_input(&self, id: &str) -> Result<Value, RunInputError> {
+        let record = self.get(id).ok_or(RunInputError::UnknownRun)?;
         if let Some(blob) = record.input_blob.as_deref() {
-            return self
+            let bytes = self
                 .store
                 .read_blob(blob)
-                .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+                .ok_or(RunInputError::Unavailable)?;
+            return serde_json::from_slice(&bytes).map_err(|_| RunInputError::Unavailable);
         }
         record
             .input_preview
             .as_deref()
             .and_then(|preview| serde_json::from_str(preview).ok())
+            .ok_or(RunInputError::Unavailable)
     }
 
-    /// Test accessor: read a run-input blob back by id（#579）。
+    /// 测试用：按 id 读回一条 run 输入的 blob（#579）。
     #[cfg(test)]
     pub fn read_input_blob(&self, id: &str) -> Option<Vec<u8>> {
         self.store.read_blob(id)
@@ -949,6 +960,8 @@ impl Engine {
         if !held && !on_disk {
             return Err(Problem::UnknownService.error(format!("unknown run: {id}")));
         }
+        // 删除记录也要删掉不再被引用的输入副本（#579）。
+        self.store.purge_unreferenced_blobs();
         Ok(())
     }
 
@@ -979,6 +992,8 @@ impl Engine {
                 removed += 1;
             }
         }
+        // 清空一个 flow 的记录后，未被引用的输入副本一并删掉（#579）。
+        self.store.purge_unreferenced_blobs();
         Ok(removed)
     }
 }

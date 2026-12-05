@@ -572,6 +572,9 @@ fn unknown_flows_runs_and_bad_input_are_refused() {
     let missing_run = request(&address, "GET", "/api/v1/runs/r-nope", "", b"");
     assert_eq!(missing_run.status, 404, "{}", missing_run.body);
 
+    let missing_input = request(&address, "GET", "/api/v1/runs/r-nope/input", "", b"");
+    assert_eq!(missing_input.status, 404, "{}", missing_input.body);
+
     let cancel_missing = request(&address, "POST", "/api/v1/runs/r-nope/cancel", "", b"");
     assert_eq!(cancel_missing.status, 404, "{}", cancel_missing.body);
 

@@ -58,7 +58,10 @@ impl FileStore {
         if !path.exists() {
             let tmp = dir.join(format!("{hex}.tmp"));
             fs::write(&tmp, bytes)?;
-            fs::rename(&tmp, &path)?;
+            if let Err(error) = fs::rename(&tmp, &path) {
+                let _ = fs::remove_file(&tmp);
+                return Err(error);
+            }
         }
         Ok(format!("sha256:{hex}"))
     }
@@ -243,29 +246,49 @@ impl FileStore {
                 }
             }
         }
-        // 输入 blob 与记录同寿：超过保留期的一并清掉（#579）。
-        let cutoff_ms = now_ms.saturating_sub(u64::from(self.limits.keep_days) * 86_400_000);
-        if let Ok(entries) = fs::read_dir(self.root.join("blobs")) {
-            for entry in entries.flatten() {
-                let Ok(metadata) = entry.metadata() else {
-                    continue;
-                };
-                let Ok(modified) = metadata.modified() else {
-                    continue;
-                };
-                let mtime_ms = modified
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|duration| duration.as_millis() as u64)
-                    .unwrap_or(0);
-                if mtime_ms < cutoff_ms {
-                    removed += usize::from(fs::remove_file(entry.path()).is_ok());
-                }
-            }
-        }
         finished.sort_by(|left, right| left.0.cmp(&right.0));
         while finished.len() > self.limits.runs_max {
             let (_, path) = finished.remove(0);
             removed += usize::from(fs::remove_file(&path).is_ok());
+        }
+        // 输入 blob 只按「是否仍被记录引用」回收，不按 mtime：共享同一份
+        // 输入的旧记录删掉后，新记录的一模一样的 blob 不能被误删（#579）。
+        removed += self.purge_unreferenced_blobs();
+        removed
+    }
+
+    /// 删掉不再被任何记录引用的输入 blob；返回删除条数（#579）。
+    pub fn purge_unreferenced_blobs(&self) -> usize {
+        let dir = self.root.join("blobs");
+        let Ok(entries) = fs::read_dir(&dir) else {
+            return 0;
+        };
+        let mut referenced: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        if let Ok(records) = fs::read_dir(&self.root) {
+            for entry in records.flatten() {
+                if entry.path().extension().and_then(|ext| ext.to_str()) != Some("json") {
+                    continue;
+                }
+                if let Ok(bytes) = fs::read(&entry.path()) {
+                    if let Ok(record) = serde_json::from_slice::<RunRecord>(&bytes) {
+                        if let Some(id) = record.input_blob {
+                            if let Some(hex) = id.strip_prefix("sha256:") {
+                                referenced.insert(hex.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let mut removed = 0;
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            if !referenced.contains(name) {
+                removed += usize::from(fs::remove_file(entry.path()).is_ok());
+            }
         }
         removed
     }
