@@ -933,6 +933,16 @@ impl Engine {
         records
     }
 
+    /// 统计窗口（#580）：内存里的活跃 run + ring + 磁盘上仍保留的记录，
+    /// 按 id 去重（磁盘记录只保留终态，优先用内存/ring 里的同一份）。
+    pub fn history(&self) -> Vec<crate::orchestrate::model::RunRecord> {
+        let mut records = self.list();
+        records.extend(self.store.scan());
+        let mut seen = std::collections::BTreeSet::new();
+        records.retain(|record| seen.insert(record.id.clone()));
+        records
+    }
+
     pub fn get(&self, id: &str) -> Option<crate::orchestrate::model::RunRecord> {
         if let Some(run) = self.runs.get(id) {
             return Some(run.record.clone());

@@ -157,7 +157,7 @@ impl Endpoint {
             | "svc.logs" | "plugin.where" | "plugin.config" | "auth.status" | "flow.list"
             | "flow.get" | "flow.runs" | "flow.run" | "flow.run.input" | "flow.cancel"
             | "flow.trigger" | "flow.validate" | "flow.targets" | "flow.logs" | "flow.resume"
-            | "flow.approve" | "flow.checkpoints" => Endpoint::User,
+            | "flow.approve" | "flow.checkpoints" | "flow.stats" => Endpoint::User,
             _ => Endpoint::Admin,
         }
     }
