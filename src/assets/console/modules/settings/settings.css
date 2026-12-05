@@ -98,3 +98,13 @@
 #tip .tip-key { font-family:var(--mono); color:#9dc2ff; margin-bottom:2px; word-break:break-all; }
 #tip .tip-line { margin-top:3px; }
 #tip .tip-tag { color:#a9b8cf; }
+
+.system-core-card h2 { font-size:15px; margin:0 0 4px; }
+.system-core-hint { margin:0 0 10px; font-size:12px; }
+.system-core-list { display:flex; flex-direction:column; gap:6px; font-size:13px; }
+.system-core-row { display:flex; align-items:center; gap:10px; padding:7px 0; border-top:1px solid var(--line-soft); }
+.system-core-name { flex:1 1 auto; font-weight:600; }
+.system-core-version { font-family:var(--mono); color:var(--muted); font-size:12px; }
+.system-core-state { font-size:12px; }
+.system-core-state.on { color:var(--ok); }
+.system-core-state.off { color:var(--muted); }
