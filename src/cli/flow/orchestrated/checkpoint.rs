@@ -1,5 +1,6 @@
 //! flow resume / checkpoints / checkpoint clean (#518).
 
+use super::args::{next_value, non_empty};
 use super::*;
 
 pub(super) fn resume(config: &Config, run: &str, from: Option<&str>, force: bool) -> i32 {
