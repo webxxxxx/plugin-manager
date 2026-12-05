@@ -294,6 +294,167 @@ fn two_parents_calling_the_same_child_flow_serialize() {
 }
 
 #[test]
+fn a_grandchild_records_the_child_as_its_parent() {
+    use crate::kernel::contract::{Invocation, ParentRef};
+    use serde_json::Value as Json;
+
+    let mut harness = Harness::new(settings());
+    harness.fake = Fake::default().with_target("a.get", Effect::Read, true);
+    let parent = harness.submit(
+        "parent",
+        json!({"steps": [{"id": "one", "target": "a.get"}]}),
+        json!({}),
+        Value::Null,
+    );
+    harness.tick();
+
+    let child_flow = json!({
+        "steps": [{"id": "run", "target": "a.get"}],
+        "capability": {"name": "run", "desc": "d", "output": "run",
+                       "effect": "read", "idempotent": true}
+    });
+    let mut child = child_wire_with(&mut harness, child_flow.clone());
+    let slot: std::sync::Arc<std::sync::Mutex<Option<Result<Reply, Failure>>>> =
+        std::sync::Arc::new(std::sync::Mutex::new(None));
+    let done: ReplySink = Box::new(move |outcome| {
+        *slot.lock().expect("reply slot") = Some(outcome);
+    });
+    child
+        .call(
+            Invocation::new("run", json!({}), Duration::from_secs(5)).with_parent(ParentRef {
+                run: parent,
+                step: "one".into(),
+            }),
+            None,
+            done,
+        )
+        .expect("queued");
+    harness.tick();
+    let child_id = harness
+        .engine
+        .list()
+        .into_iter()
+        .find(|run| run.parent_run.is_some())
+        .expect("child record")
+        .id;
+
+    let mut grandchild = child_wire_with(&mut harness, child_flow);
+    let slot: std::sync::Arc<std::sync::Mutex<Option<Result<Reply, Failure>>>> =
+        std::sync::Arc::new(std::sync::Mutex::new(None));
+    let done: ReplySink = Box::new(move |outcome| {
+        *slot.lock().expect("reply slot") = Some(outcome);
+    });
+    grandchild
+        .call(
+            Invocation::new("run", json!({}), Duration::from_secs(5)).with_parent(ParentRef {
+                run: child_id.clone(),
+                step: "run".into(),
+            }),
+            None,
+            done,
+        )
+        .expect("queued");
+    harness.tick();
+    let grand: Json = harness
+        .engine
+        .list()
+        .into_iter()
+        .filter(|run| run.parent_run.as_deref() == Some(child_id.as_str()))
+        .find(|run| run.id != child_id)
+        .map(|run| json!({"parent_run": run.parent_run, "parent_step": run.parent_step}))
+        .expect("grandchild record");
+    assert_eq!(grand["parent_run"], child_id);
+    assert_eq!(grand["parent_step"], "run");
+}
+
+#[test]
+fn a_paused_child_freezes_the_parent_step_timeout() {
+    use crate::kernel::contract::{Invocation, ParentRef};
+
+    let mut harness = Harness::new(settings());
+    harness.fake = Fake::default().with_target("a.get", Effect::Read, true);
+    let parent = harness.submit(
+        "parent",
+        json!({"steps": [{"id": "one", "target": "a.get", "timeout": 1}]}),
+        json!({}),
+        Value::Null,
+    );
+    harness.tick();
+    assert_eq!(harness.fake.calls.len(), 1);
+
+    let mut wire = child_wire_with(
+        &mut harness,
+        json!({
+            "steps": [{"id": "run", "target": "a.get", "gate": true}],
+            "capability": {"name": "run", "desc": "d", "output": "run",
+                           "effect": "read", "idempotent": true}
+        }),
+    );
+    let invocation =
+        Invocation::new("run", json!({}), Duration::from_secs(30)).with_parent(ParentRef {
+            run: parent.clone(),
+            step: "one".into(),
+        });
+    let slot = harness.reply.clone();
+    let done: ReplySink = Box::new(move |outcome| {
+        *slot.lock().expect("reply slot") = Some(outcome);
+    });
+    wire.call(invocation, None, done).expect("queued");
+    harness.tick();
+    let child_id = harness
+        .engine
+        .list()
+        .into_iter()
+        .find(|run| run.parent_run.is_some())
+        .expect("child record")
+        .id;
+    assert_eq!(
+        harness.engine.get(&child_id).expect("child").state,
+        RunState::Paused
+    );
+
+    // 父 step 的超时是 1s；子 run 停在闸门上时，等 5s 也不该超时。
+    harness.advance(5);
+    harness.tick();
+    let record = harness.engine.get(&parent).expect("parent");
+    assert_eq!(
+        record.state,
+        RunState::Running,
+        "the parent run waits for the gated child"
+    );
+    assert_eq!(
+        harness.fake.calls.len(),
+        1,
+        "a timeout would have retried and dispatched again"
+    );
+
+    assert!(harness
+        .engine
+        .approve(&child_id, None, harness.now, &harness.clock)
+        .is_some());
+    harness.tick();
+    assert_eq!(
+        harness.fake.calls.len(),
+        2,
+        "the child dispatches after approval"
+    );
+    assert_eq!(
+        harness.engine.get(&parent).expect("parent").state,
+        RunState::Running,
+        "the restored deadline leaves the parent run in flight"
+    );
+
+    harness.fake.complete_at(1, json!({"v": 1}));
+    harness.tick();
+    harness.fake.complete_at(0, json!({"v": 2}));
+    harness.tick();
+    assert_eq!(
+        harness.engine.get(&parent).expect("parent").state,
+        RunState::Succeeded
+    );
+}
+
+#[test]
 fn a_paused_child_is_cancelled_by_its_parent() {
     use crate::kernel::contract::{Invocation, ParentRef};
 
