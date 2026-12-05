@@ -164,6 +164,16 @@ pub fn run(conf: Option<PathBuf>) -> i32 {
         );
     }
 
+    // core 包随二进制预装（ADR-0050）：先落盘，后面的扫描才看得到它们。
+    match crate::manage::ops::preinstall::preinstall_all(&config.paths) {
+        Ok(installed) => {
+            for entry in installed {
+                info!("core preinstall: {}", entry);
+            }
+        }
+        Err(error) => warn!("core preinstall: {}", error),
+    }
+
     let (plugins, warnings) = plugin::scan(&config.paths, &config.limits);
     for warning in warnings {
         warn!("plugin: {}", warning);

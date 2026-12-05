@@ -9,6 +9,7 @@ pub mod export;
 pub mod export_plugin;
 pub mod install;
 pub mod install_plugin;
+pub mod preinstall;
 pub mod scan;
 pub mod transfer;
 pub mod uninstall;

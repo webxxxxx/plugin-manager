@@ -138,6 +138,58 @@ function openSettings() {
   });
 }
 
+/// 系统组件：宿主托管的 core 包。只列与升级，不给启停/卸载。
+function systemComponentsCard() {
+  const card = document.createElement('div');
+  card.className = 'settings-card system-core-card';
+  const title = document.createElement('h2');
+  title.textContent = '系统组件';
+  card.appendChild(title);
+  const hint = document.createElement('p');
+  hint.className = 'muted system-core-hint';
+  hint.textContent = '随 svcd 预装、由宿主托管，只能升级；它们不出现在插件列表里。';
+  card.appendChild(hint);
+  const list = document.createElement('div');
+  list.className = 'system-core-list';
+  list.textContent = '读取中…';
+  card.appendChild(list);
+  api('/api/v1/services').then(function (body) {
+    const cores = (body.services || []).filter(function (service) { return service.hostManaged === true; });
+    list.textContent = '';
+    if (!cores.length) {
+      list.textContent = '这个构建没有预装系统组件。';
+      return;
+    }
+    cores.forEach(function (service) {
+      const row = document.createElement('div');
+      row.className = 'system-core-row';
+      const name = document.createElement('span');
+      name.className = 'system-core-name';
+      name.textContent = service.displayName || service.id;
+      row.appendChild(name);
+      const version = document.createElement('span');
+      version.className = 'system-core-version';
+      version.textContent = 'v' + (service.version || '?');
+      row.appendChild(version);
+      const state = document.createElement('span');
+      state.className = 'system-core-state ' + (service.state === 'running' ? 'on' : 'off');
+      state.textContent = service.state || '';
+      row.appendChild(state);
+      const upgrade = document.createElement('button');
+      upgrade.type = 'button';
+      upgrade.className = 'ghost small';
+      upgrade.textContent = '升级';
+      upgrade.title = '系统组件随 svcd 升级；暂无可升级来源';
+      upgrade.disabled = true;
+      row.appendChild(upgrade);
+      list.appendChild(row);
+    });
+  }).catch(function (error) {
+    list.textContent = '读取系统组件失败：' + error.message;
+  });
+  return card;
+}
+
 function settingsValueText(value, kind) {
   if (value === null || value === undefined) return '-';
   if (typeof value === 'boolean') return value ? '开' : '关';
@@ -651,6 +703,8 @@ function showSettingsModal(data) {
   about.appendChild(aboutFoot);
 
   aboutPage.appendChild(about);
+  // 宿主托管的 core 包（ADR-0050）：不在插件列表里，只在设置里出现，只能升级。
+  aboutPage.appendChild(systemComponentsCard());
   body.appendChild(aboutPage);
   pages[aboutGroup] = aboutPage;
 
