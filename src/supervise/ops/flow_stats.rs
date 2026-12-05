@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 use serde_json::{json, Value};
 
-use crate::orchestrate::model::run::{RunRecord, RunState, StepState};
+use crate::orchestrate::model::run::{RunRecord, RunState, StepRecord, StepState};
 
 /// 聚合窗口：按 flow 缩小，或只看最近一段（`since_secs` 秒）。
 #[derive(Debug, Default, Clone)]
@@ -71,6 +71,25 @@ fn percentile(sorted: &[u64], percent: usize) -> u64 {
     sorted[rank.min(sorted.len() - 1)]
 }
 
+/// 一次「正常派发」包含多少个调用单位：loop 的 item 数、repeat 的轮数、否则 1。
+/// 重试次数 = attempts − 单位数。
+fn step_units(step: &StepRecord) -> u64 {
+    match (&step.loop_, &step.repeat_) {
+        (Some(loop_), _) => u64::from(loop_.total),
+        (_, Some(repeat)) => u64::from(repeat.rounds),
+        _ => 1,
+    }
+}
+
+/// 失败调用数：loop 看 item 失败数（容忍失败时整步仍是 Succeeded），其它看
+/// 整步是否 Failed。
+fn step_failed_items(step: &StepRecord) -> u64 {
+    match &step.loop_ {
+        Some(loop_) => u64::from(loop_.failed),
+        None => u64::from(step.state == StepState::Failed),
+    }
+}
+
 #[derive(Default)]
 struct FlowAgg {
     runs: u64,
@@ -124,21 +143,33 @@ pub(crate) fn aggregate(records: &[RunRecord], filter: &Filter, now_ms: u64) -> 
             RunState::Cancelled => flow.cancelled += 1,
             _ => {}
         }
-        flow.steps += record.steps.len() as u64;
         if let Some(ms) = wall_ms(record) {
             flow.wall.push(ms);
         }
         for step in &record.steps {
+            // 一次派发 = 一次调用：loop 的每个 item、repeat 的每一轮、每次重试
+            // 都会让 attempts 增加（#582/#592/#584）。缓存命中没有派发（attempts
+            // 为 0），不能算调用。
+            let calls = if step.cached {
+                0
+            } else {
+                u64::from(step.attempts)
+            };
+            let attempts_units = step_units(step).min(calls.max(1));
+            let retries = calls.saturating_sub(attempts_units);
+            let failed = step_failed_items(step);
+            flow.steps = flow.steps.saturating_add(calls);
+            if calls == 0 && failed == 0 {
+                continue;
+            }
             let target = targets.entry(step.target.clone()).or_default();
-            target.calls += 1;
-            if step.state == StepState::Failed {
-                target.failed += 1;
-            }
-            if step.attempts > 1 {
-                target.retries += 1;
-            }
-            if let Some(ms) = step.duration_ms {
-                target.durations.push(ms);
+            target.calls = target.calls.saturating_add(calls);
+            target.failed = target.failed.saturating_add(failed);
+            target.retries = target.retries.saturating_add(retries);
+            if !step.cached {
+                if let Some(ms) = step.duration_ms {
+                    target.durations.push(ms);
+                }
             }
         }
     }
@@ -147,6 +178,9 @@ pub(crate) fn aggregate(records: &[RunRecord], filter: &Filter, now_ms: u64) -> 
         .into_iter()
         .map(|(flow, mut agg)| {
             agg.wall.sort_unstable();
+            let active = agg
+                .runs
+                .saturating_sub(agg.succeeded + agg.failed + agg.cancelled);
             let avg = if agg.wall.is_empty() {
                 0
             } else {
@@ -158,6 +192,7 @@ pub(crate) fn aggregate(records: &[RunRecord], filter: &Filter, now_ms: u64) -> 
                 "succeeded": agg.succeeded,
                 "failed": agg.failed,
                 "cancelled": agg.cancelled,
+                "active": active,
                 "avg_ms": avg,
                 "p95_ms": percentile(&agg.wall, 95),
                 "steps": agg.steps,
@@ -179,6 +214,8 @@ pub(crate) fn aggregate(records: &[RunRecord], filter: &Filter, now_ms: u64) -> 
                 "failed": agg.failed,
                 "avg_ms": avg,
                 "max_ms": agg.durations.last().copied().unwrap_or(0),
+                // 「重试次数」= 调用数 − 正常派发单位数（loop item / repeat 轮），
+                // 不是「发生过重试的步骤数」（#580 review）。
                 "retries": agg.retries,
             })
         })
@@ -293,15 +330,79 @@ mod tests {
         let flow = &value["flows"][0];
         assert_eq!(flow["runs"], 1);
         assert_eq!(flow["failed"], 1);
-        assert_eq!(flow["steps"], 2);
+        assert_eq!(flow["steps"], 3, "1 + 2 dispatch attempts");
         assert_eq!(flow["avg_ms"], 2_000);
         let target = &value["targets"][0];
         assert_eq!(target["target"], "svc.version");
-        assert_eq!(target["calls"], 2);
+        assert_eq!(target["calls"], 3, "1 + 2 dispatch attempts");
         assert_eq!(target["failed"], 1);
-        assert_eq!(target["retries"], 1);
+        assert_eq!(target["retries"], 1, "one retry on the second step");
         assert_eq!(target["avg_ms"], 200);
         assert_eq!(target["max_ms"], 300);
+    }
+
+    #[test]
+    fn loop_and_repeat_calls_count_every_dispatch() {
+        let mut looped = step("scan", "scan.get", StepState::Succeeded, 4, 10);
+        looped.loop_ = Some(crate::orchestrate::model::run::LoopRecord {
+            total: 3,
+            filtered: 0,
+            succeeded: 2,
+            failed: 1,
+            parallel: 1,
+            failures: Vec::new(),
+        });
+        let mut repeated = step("wait", "wait.get", StepState::Succeeded, 2, 5);
+        repeated.repeat_ = Some(crate::orchestrate::model::run::RepeatRecord { rounds: 2 });
+        let mut cached = step("read", "read.get", StepState::Succeeded, 0, 0);
+        cached.cached = true;
+        let records = vec![record(
+            "r-1",
+            "digest",
+            RunState::Succeeded,
+            "2026-01-01T00:00:00.000Z",
+            "2026-01-01T00:00:01.000Z",
+            vec![looped, repeated, cached],
+        )];
+        let value = aggregate(&records, &Filter::default(), 0);
+        let flow = &value["flows"][0];
+        assert_eq!(flow["steps"], 6, "4 loop dispatches + 2 repeat rounds");
+
+        let target = |name: &str| {
+            value["targets"]
+                .as_array()
+                .expect("targets")
+                .iter()
+                .find(|target| target["target"] == name)
+                .cloned()
+        };
+        let scan = target("scan.get").expect("loop target");
+        assert_eq!(scan["calls"], 4, "loop items are calls");
+        assert_eq!(scan["failed"], 1, "failed items count");
+        assert_eq!(scan["retries"], 1, "4 dispatches - 3 items = 1 retry");
+        let wait = target("wait.get").expect("repeat target");
+        assert_eq!(wait["calls"], 2);
+        assert_eq!(wait["retries"], 0, "repeat rounds are not retries");
+        assert!(target("read.get").is_none(), "a cache hit is not a call");
+    }
+
+    #[test]
+    fn a_queued_run_counts_as_active_not_as_a_terminal_state() {
+        let mut queued = record(
+            "r-1",
+            "digest",
+            RunState::Queued,
+            "2026-01-01T00:00:00.000Z",
+            "2026-01-01T00:00:00.000Z",
+            Vec::new(),
+        );
+        queued.started_at = None;
+        queued.finished_at = None;
+        let value = aggregate(&[queued], &Filter::default(), 0);
+        let flow = &value["flows"][0];
+        assert_eq!(flow["runs"], 1);
+        assert_eq!(flow["succeeded"], 0);
+        assert_eq!(flow["active"], 1, "queued/running/paused runs are active");
     }
 
     #[test]
