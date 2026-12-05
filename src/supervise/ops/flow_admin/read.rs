@@ -18,7 +18,11 @@ pub(crate) fn validate(host: &Supervisor, value: &Value) -> Validation {
 ///
 /// 同一趟还会在**没有候选**的 registry 上再跑一次。只报候选进来之后新出现的问题：
 /// 调用方在验一份草稿，别的流本来就有的毛病不该算到草稿头上（#607）。
-pub(crate) fn validate_against(registry: &Registry, limits: &Limits, value: &Value) -> Validation {
+pub(crate) fn validate_against(
+    registry: &Registry,
+    limits: &Limits,
+    value: &Value,
+) -> Validation {
     let service = match definition::parse_definition(value, "", limits) {
         Ok(service) => service,
         Err(error) => {
@@ -30,7 +34,7 @@ pub(crate) fn validate_against(registry: &Registry, limits: &Limits, value: &Val
             return Validation {
                 service: None,
                 issues: vec![project(&error.reason, flow, &step_indices(value))],
-            };
+            }
         }
     };
     if let Some(existing) = registry.get(&service.id) {
@@ -114,23 +118,13 @@ fn project(reason: &str, flow: Option<String>, steps: &HashMap<String, usize>) -
 fn issue_keys(registry: &mut Registry, limits: &Limits) -> HashSet<IssueKey> {
     crate::orchestrate::resolve(registry, limits)
         .iter()
-        .map(|issue| {
-            issue_key(
-                Some(&issue.id),
-                issue.error.code.as_str(),
-                &issue.error.detail,
-            )
-        })
+        .map(|issue| issue_key(Some(&issue.id), issue.error.code.as_str(), &issue.error.detail))
         .collect()
 }
 
 /// 一条 issue 的身份：用 `(flow, code, detail)` 判断"候选进来之前就有没有"。
 fn issue_key(flow: Option<&str>, code: &str, detail: &str) -> IssueKey {
-    (
-        flow.unwrap_or_default().to_string(),
-        code.to_string(),
-        detail.to_string(),
-    )
+    (flow.unwrap_or_default().to_string(), code.to_string(), detail.to_string())
 }
 
 /// 候选 `steps` 数组里每个 step 的下标，按 id 索引。
@@ -161,9 +155,7 @@ fn resolved_issue(
 ) -> Issue {
     let step = issue.error.step.clone();
     let path = match (issue.id == candidate, &step) {
-        (true, Some(id)) => steps
-            .get(id)
-            .map(|index| pointer(*index, issue.error.code.as_str())),
+        (true, Some(id)) => steps.get(id).map(|index| pointer(*index, issue.error.code.as_str())),
         _ => None,
     };
     Issue {
@@ -482,10 +474,7 @@ mod tests {
         let result = validate_against(
             &registry(),
             &test_default(),
-            &draft(
-                "draft",
-                json!([{"id": "probe", "target": "svc.health", "input": {}}]),
-            ),
+            &draft("draft", json!([{"id": "probe", "target": "svc.health", "input": {}}])),
         );
         assert!(result.ok(), "unexpected issues: {:?}", result.issues);
     }
@@ -495,10 +484,7 @@ mod tests {
         let result = validate_against(
             &registry(),
             &test_default(),
-            &draft(
-                "draft",
-                json!([{"id": "fetch", "target": "nope.cap", "input": {}}]),
-            ),
+            &draft("draft", json!([{"id": "fetch", "target": "nope.cap", "input": {}}])),
         );
         let issue = result
             .issues
@@ -527,15 +513,9 @@ mod tests {
             .iter()
             .find(|issue| issue.code == "flow.edge")
             .unwrap_or_else(|| panic!("no flow.edge issue: {:?}", result.issues));
-        let step = issue
-            .step
-            .as_deref()
-            .expect("a cycle names its first member");
+        let step = issue.step.as_deref().expect("a cycle names its first member");
         let index = if step == "one" { 0 } else { 1 };
-        assert_eq!(
-            issue.path.as_deref(),
-            Some(&format!("/flow/steps/{index}/needs")[..])
-        );
+        assert_eq!(issue.path.as_deref(), Some(&format!("/flow/steps/{index}/needs")[..]));
         assert_eq!(issue.flow.as_deref(), Some("draft"));
     }
 
@@ -545,10 +525,7 @@ mod tests {
         let mut host = registry();
         insert(
             &mut host,
-            &draft(
-                "broken",
-                json!([{"id": "x", "target": "nope.cap", "input": {}}]),
-            ),
+            &draft("broken", json!([{"id": "x", "target": "nope.cap", "input": {}}])),
             "broken",
         );
         // The registry on its own already reports this flow.
@@ -559,10 +536,7 @@ mod tests {
         let result = validate_against(
             &host,
             &limits,
-            &draft(
-                "draft",
-                json!([{"id": "probe", "target": "svc.health", "input": {}}]),
-            ),
+            &draft("draft", json!([{"id": "probe", "target": "svc.health", "input": {}}])),
         );
         assert!(
             result
@@ -608,9 +582,7 @@ mod tests {
         // 环上的两条流都要点名：候选 a 与它拖下水的 b。
         for flow in ["a", "b"] {
             assert!(
-                cycles
-                    .iter()
-                    .any(|issue| issue.flow.as_deref() == Some(flow)),
+                cycles.iter().any(|issue| issue.flow.as_deref() == Some(flow)),
                 "flow {flow} is not named among the cycle issues: {:?}",
                 result.issues
             );
@@ -705,10 +677,7 @@ mod tests {
                     service.id
                 );
                 let output = capability.output_schema.as_ref().unwrap_or_else(|| {
-                    panic!(
-                        "{} {name} 没有 outputSchema：编辑器画不出输出端口",
-                        service.id
-                    )
+                    panic!("{} {name} 没有 outputSchema：编辑器画不出输出端口", service.id)
                 });
                 assert_eq!(
                     output["type"], "object",
@@ -768,11 +737,7 @@ mod tests {
         assert_eq!(issues[0]["flow"], "draft");
         assert_eq!(issues[0]["step"], "s1");
         assert_eq!(issues[0]["path"], "/flow/steps/0/target");
-        assert!(
-            issues[1].get("flow").is_none(),
-            "no null locators: {}",
-            issues[1]
-        );
+        assert!(issues[1].get("flow").is_none(), "no null locators: {}", issues[1]);
         assert!(issues[1].get("step").is_none());
         assert!(issues[1].get("path").is_none());
     }
