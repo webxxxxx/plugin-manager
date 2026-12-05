@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
-use crate::kernel::registry::{Kind, Service};
+use crate::kernel::registry::Service;
 use crate::platform::config::Config;
 use crate::platform::host::wake::Wake;
 use crate::supervise::ops::slot::Slot;
@@ -79,7 +79,9 @@ impl SlotFactory {
         slot.set_protocol(service.protocol);
         slot.set_capability_hooks(service.capability_hooks.clone());
         slot.set_plugin_dir(service.install_dir.as_ref().map(std::path::PathBuf::from));
-        slot.set_protocol_only(service.kind == Kind::Plugin);
+        // 包（用户插件与宿主托管的 core 包）按协议说话，stdout 只允许协议帧；
+        // services.d 里的 exec 脚本允许往 stdout 打日志（ADR-0050）。
+        slot.set_protocol_only(service.install_dir.is_some());
         slot.set_remain_after_exit(service.remain_after_exit);
         slot.set_initial_state(service.state);
         slot.set_wake(self.wake.clone());

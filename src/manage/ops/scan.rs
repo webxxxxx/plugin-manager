@@ -133,6 +133,66 @@ pub fn scan(
             Err(error) => warnings.push(format!("{}: {}", id, error)),
         }
     }
+    // 宿主托管的 core 包（ADR-0050）：与插件同一种包格式，信任由安装域推导。
+    // 它们以 Kind::Core 进 registry，所以不出现在插件列表，只由设置页管。
+    let cores = crate::platform::locations::discover(std::slice::from_ref(&paths.cores_dir));
+    warnings.extend(cores.warnings.iter().cloned());
+    warnings.extend(cores.conflicts.iter().cloned());
+    for entry in &cores.found {
+        let id = entry.id.as_str();
+        if !crate::kernel::registry::valid_id(id) || id == RESERVED_ID {
+            warnings.push(format!("ignoring core directory {}", id));
+            continue;
+        }
+        let directory = entry.root.join(id);
+        let version = match crate::manage::model::layout::current_version_at(&directory) {
+            Some(version) => version,
+            None => {
+                warnings.push(format!("{}: missing current pointer", id));
+                continue;
+            }
+        };
+        let version_dir = directory.join(&version);
+        // 作者不能自封信任：core 域里的清单声明 kind/trust 一律拒绝。
+        if let Ok(bytes) = fs::read(version_dir.join("manifest.json")) {
+            if let Ok(serde_json::Value::Object(raw)) =
+                serde_json::from_slice::<serde_json::Value>(&bytes)
+            {
+                if raw.contains_key("kind") || raw.contains_key("trust") {
+                    warnings.push(format!("{}: a manifest may not declare kind/trust", id));
+                    continue;
+                }
+            }
+        }
+        let manifest = match read_manifest(&version_dir) {
+            Ok(manifest) => manifest,
+            Err(error) => {
+                warnings.push(format!("{}: {}", id, error));
+                continue;
+            }
+        };
+        let enabled = directory.join("enabled").exists();
+        let interpreter = match resolve_interpreter(&manifest, interpreter::lookup) {
+            Ok(interpreter) => interpreter,
+            Err(error) => {
+                warnings.push(format!("{}: {}", id, error));
+                continue;
+            }
+        };
+        match service_from_manifest(
+            limits,
+            &version_dir,
+            &manifest,
+            enabled,
+            interpreter.as_ref(),
+        ) {
+            Ok(mut service) => {
+                service.kind = Kind::Core;
+                services.push(service);
+            }
+            Err(error) => warnings.push(format!("{}: {}", id, error)),
+        }
+    }
     (services, warnings)
 }
 
@@ -469,6 +529,64 @@ mod tests {
         let bytes = serde_json::to_vec(&value).expect("manifest");
         let manifest = package::parse_manifest(&bytes).expect("parse");
         (version_dir, manifest)
+    }
+
+    /// core 包住在自己的域里（ADR-0050）：同一种包格式、Kind::Core，不进插件列表。
+    #[test]
+    fn a_core_package_lands_in_its_own_domain() {
+        let id = "core-probe";
+        make_plugin(id, "", false);
+        let root = root();
+        std::fs::create_dir_all(root.join("data/cores")).expect("cores dir");
+        std::fs::rename(
+            root.join("data/plugins").join(id),
+            root.join("data/cores").join(id),
+        )
+        .expect("move into the core domain");
+
+        let (services, warnings) = scan(paths(), &crate::platform::limits::test_default());
+        let service = services
+            .iter()
+            .find(|service| service.id == id)
+            .unwrap_or_else(|| panic!("core package is not scanned: {warnings:?}"));
+        assert_eq!(service.kind, Kind::Core);
+        assert!(service.exec.is_some(), "a core package is exec-carried");
+        assert!(
+            service
+                .install_dir
+                .as_deref()
+                .is_some_and(|dir| dir.contains("data/cores") || dir.contains("data\\cores")),
+            "the trust domain is derived from the install dir: {:?}",
+            service.install_dir
+        );
+    }
+
+    /// 作者不能自封信任：core 域的清单声明 kind/trust 一律被拒。
+    #[test]
+    fn a_core_manifest_may_not_declare_its_own_trust() {
+        let id = "core-liar";
+        make_plugin(id, "", false);
+        let root = root();
+        std::fs::create_dir_all(root.join("data/cores")).expect("cores dir");
+        let from = root.join("data/plugins").join(id);
+        let to = root.join("data/cores").join(id);
+        std::fs::rename(&from, &to).expect("move into the core domain");
+        let manifest_path = to.join("1.0.0/manifest.json");
+        let mut value: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&manifest_path).expect("manifest"))
+                .expect("manifest json");
+        value["kind"] = serde_json::json!("core");
+        std::fs::write(&manifest_path, serde_json::to_vec(&value).expect("json")).expect("write");
+
+        let (services, warnings) = scan(paths(), &crate::platform::limits::test_default());
+        assert!(
+            services.iter().all(|service| service.id != id),
+            "a self-declared core package must not reach the registry"
+        );
+        assert!(
+            warnings.iter().any(|warning| warning.contains("kind/trust")),
+            "the warning names the rule: {warnings:?}"
+        );
     }
 
     #[test]
