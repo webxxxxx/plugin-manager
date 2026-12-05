@@ -39,6 +39,8 @@ pub struct Paths {
     /// its own directory is resolved through `plugin-locations.json`
     /// (ADR-0030) instead of being guessed from this list.
     pub plugin_roots: Vec<PathBuf>,
+    /// 宿主托管的 core 包域（ADR-0050）：与插件同一种包格式，信任由这个域推导。
+    pub cores_dir: PathBuf,
     pub trust_dir: PathBuf,
     pub logs_dir: PathBuf,
     pub data_dir: PathBuf,
@@ -91,6 +93,7 @@ impl Paths {
         } else {
             settings.plugins_dir.clone()
         };
+        let cores_dir = data_dir.join("cores");
         let trust_dir = config_dir.join("trust.d");
         let paths = Paths {
             config_dir,
@@ -98,6 +101,7 @@ impl Paths {
             temp_dir,
             run_dir,
             plugin_roots,
+            cores_dir,
             trust_dir,
             logs_dir,
             data_dir,
@@ -193,6 +197,7 @@ impl Paths {
             services_dir: config_dir.join("services.d"),
             trust_dir: config_dir.join("trust.d"),
             plugin_roots: vec![data_dir.join("plugins")],
+            cores_dir: data_dir.join("cores"),
             temp_dir: data_dir.join("temp"),
             run_dir: data_dir.join("run"),
             logs_dir: root.join("logs"),
