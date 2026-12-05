@@ -1,12 +1,9 @@
-//! Handler and console-asset lookup, split out of `api.rs` so that file stays
-//! inside its size budget. Most route tables sit next to the macro that builds
-//! them; the orchestration rows keep theirs beside their handlers.
+//! Handler and console-asset lookup, plus the `Face` implementation for
+//! `ApiFace`, split out of `api.rs` so that file stays inside its size budget.
+//! Most route tables sit next to the macro that builds them; the orchestration
+//! rows keep theirs beside their handlers.
 
 use super::*;
-use super::{
-    console, error_response, http, orchestrate, HandlerKind, Request, Response, API_CLAIM_HANDLERS,
-    API_JSON_HANDLERS, API_QUIET_HANDLERS,
-};
 
 pub(super) fn handler_for(name: &str) -> Option<HandlerKind> {
     API_CLAIM_HANDLERS

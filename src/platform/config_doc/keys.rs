@@ -1,6 +1,6 @@
 //! `svcd.conf` 的键表：从 `config_doc.rs` 拆出，保持单文件预算。
 
-use super::*;
+use super::{ConfKey, Group, Kind};
 
 /// `svcd.conf` 的全部 live 键，按分组与阅读顺序排列。
 pub const CONF_KEYS: &[ConfKey] = &[

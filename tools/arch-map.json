@@ -541,6 +541,7 @@
     "src/platform/config.rs": "config",
     "src/platform/config_doc/model.rs": "config_doc",
     "src/platform/config_doc/builtin.rs": "config_doc",
+    "src/platform/config_doc/keys.rs": "config_doc",
     "src/platform/config_doc.rs": "config_doc",
     "src/platform/config_edit.rs": "config_edit",
     "src/platform/config_file.rs": "config_file",

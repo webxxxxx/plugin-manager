@@ -24,7 +24,8 @@ mod model;
 #[cfg_attr(not(feature = "http"), allow(unused_imports))]
 pub use model::{enum_options, ConfKey, Group, Kind};
 
-use self::keys::CONF_KEYS;
+/// 全部键表（从 `keys.rs` 重导出，保持 `config_doc::CONF_KEYS` 的公开路径）。
+pub use self::keys::CONF_KEYS;
 
 /// Every row, in README order: the main table, the builtin capability rows,
 /// then the orchestration rows.
