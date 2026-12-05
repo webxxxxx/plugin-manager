@@ -22,6 +22,7 @@ use serde_json::{json, Value};
 
 use crate::platform::config::Config;
 use crate::wire::control::channel;
+use crate::wire::message::tool::{tools_call_result, ToolReply};
 
 const CONTROL_TIMEOUT: Duration = Duration::from_secs(300);
 const POLL: Duration = Duration::from_millis(200);
@@ -495,16 +496,23 @@ fn entry_json(request: &Request, domain: crate::manage::Domain) -> Value {
     })
 }
 
-/// Unwrap the MCP content block. `plugin-store` answers with
+/// Unwrap the MCP content block with the host-wide projection rule (#620).
+/// `plugin-store` answers with
 /// `{"content":[{"type":"text","text":"<json>"}],"isError":false}`; a blob
-/// result stays raw and is handled by the caller.
+/// result and a multi-block result stay raw and are handled by the caller.
 fn payload(result: &Value) -> Value {
-    if let Some(text) = result.pointer("/content/0/text").and_then(Value::as_str) {
-        if let Ok(value) = serde_json::from_str(text) {
-            return value;
-        }
+    if result.pointer("/structuredContent/$blob").is_some()
+        || result
+            .get("content")
+            .and_then(Value::as_array)
+            .is_some_and(|blocks| blocks.len() > 1)
+    {
+        return result.clone();
     }
-    result.clone()
+    match tools_call_result(result) {
+        ToolReply::Value(value) if !value.is_string() && !value.is_null() => value,
+        _ => result.clone(),
+    }
 }
 
 fn apply_store_job(job: &Arc<Mutex<Job>>, value: &Value) {
@@ -571,16 +579,12 @@ fn tool_call(config: &Config, store: &str, tool: &str, arguments: Value) -> Resu
     let result = response
         .result
         .ok_or_else(|| format!("{} returned no result", name))?;
-    if result
-        .get("isError")
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-    {
-        let message = result
-            .pointer("/content/0/text")
-            .and_then(Value::as_str)
-            .unwrap_or("the plugin reported an error");
-        return Err(format!("{}: {}", name, message));
+    if let ToolReply::Error(detail) = tools_call_result(&result) {
+        return Err(format!(
+            "{}: {}",
+            name,
+            detail.unwrap_or_else(|| "the plugin reported an error".into())
+        ));
     }
     Ok(result)
 }
@@ -612,4 +616,42 @@ fn now_secs() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_secs())
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn payload_keeps_the_face_narrowing_around_the_shared_projection() {
+        let text = json!({
+            "content": [{"type": "text", "text": "{\"job\":{\"phase\":\"ready\"}}"}],
+            "isError": false
+        });
+        assert_eq!(payload(&text)["job"]["phase"], json!("ready"));
+
+        let structured = json!({
+            "content": [{"type": "text", "text": "ignored"}],
+            "structuredContent": {"job": {"phase": "ready"}}
+        });
+        assert_eq!(payload(&structured)["job"]["phase"], json!("ready"));
+
+        let multi = json!({
+            "content": [
+                {"type": "text", "text": "{\"job\":{\"phase\":\"ready\"}}"},
+                {"type": "text", "text": "extra"}
+            ]
+        });
+        assert_eq!(payload(&multi), multi);
+
+        let blob = json!({
+            "content": [{"type": "text", "text": "blob b1"}],
+            "structuredContent": {"$blob": "b1", "size": 4}
+        });
+        assert_eq!(payload(&blob), blob);
+
+        let raw = json!({"job": {"phase": "ready"}});
+        assert_eq!(payload(&raw), raw);
+    }
 }
