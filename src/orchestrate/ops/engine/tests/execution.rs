@@ -83,6 +83,35 @@ fn a_multibyte_input_preview_cuts_on_a_char_boundary() {
 }
 
 #[test]
+fn a_repeat_consumes_the_step_budget_like_any_other_dispatch() {
+    let mut settings = settings();
+    settings.flow_max_steps_per_run = Some(3);
+    let mut harness = Harness::new(settings);
+    harness.fake = Fake::default().with_target("svc.version", Effect::Read, true);
+    let flow = json!({
+        "steps": [{"id": "wait", "target": "svc.version",
+                   "repeat": {"max": 10, "until": {"$eq": [1, 2]}}}]
+    });
+    harness.submit("digest", flow, json!({}), Value::Null);
+    for _ in 0..3 {
+        harness.tick();
+        assert_eq!(harness.fake.calls.len(), 1, "one round is dispatched");
+        harness.fake.complete(json!({"v": 1}));
+    }
+    harness.tick();
+    let record = harness.engine.list().into_iter().next().expect("record");
+    assert_eq!(record.state, RunState::Failed);
+    assert!(
+        record
+            .error
+            .as_ref()
+            .is_some_and(|error| error.detail.contains("flow_max_steps_per_run")),
+        "{:?}",
+        record.error
+    );
+}
+
+#[test]
 fn history_merges_ring_and_disk_without_duplicates() {
     let mut harness = Harness::new(settings());
     harness.fake = Fake::default().with_target("svc.version", Effect::Read, true);

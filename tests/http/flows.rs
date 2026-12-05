@@ -25,6 +25,26 @@ fn flow_definition(id: &str, desc: &str, entry: Option<Value>) -> Value {
     })
 }
 
+fn write_flow_steps(sandbox: &Sandbox, id: &str, desc: &str, steps: Value, entry: Option<Value>) {
+    let mut flow = json!({"steps": steps});
+    if let Some(entry) = entry {
+        flow["capability"] = entry;
+    }
+    let path = sandbox.config.join("services.d").join(format!("{id}.json"));
+    fs::write(
+        path,
+        serde_json::to_vec(&json!({
+            "schema": 1,
+            "id": id,
+            "version": "1.0.0",
+            "desc": desc,
+            "flow": flow
+        }))
+        .expect("definition"),
+    )
+    .expect("write flow definition");
+}
+
 fn write_flow(sandbox: &Sandbox, id: &str, desc: &str, entry: Option<Value>) {
     let path = sandbox.config.join("services.d").join(format!("{id}.json"));
     fs::write(
@@ -1284,4 +1304,81 @@ fn an_idle_console_stream_does_not_republish_the_snapshot() {
         Err(error) => panic!("read after the first snapshot: {error}"),
     }
     drop(sandbox);
+}
+
+#[test]
+fn a_loop_over_a_subflow_records_one_child_run_per_item() {
+    let mut sandbox = Sandbox::new();
+    write_flow_steps(
+        &sandbox,
+        "kid",
+        "子流",
+        json!([{"id": "run", "target": "svc.version"}]),
+        Some(json!({"name": "run", "desc": "d", "output": "run",
+                    "effect": "read", "idempotent": true})),
+    );
+    write_flow_steps(
+        &sandbox,
+        "parent",
+        "父流",
+        json!([{"id": "each", "target": "kid.run",
+                "loop": {"over": [1, 2, 3], "max": 3}}]),
+        Some(json!({"name": "entry", "desc": "d", "output": "each",
+                    "effect": "read", "idempotent": true})),
+    );
+    sandbox.start_daemon();
+    let address = sandbox.wait_for_http();
+    wait_for_state(&sandbox, &address, "kid", "running");
+    wait_for_state(&sandbox, &address, "parent", "running");
+
+    let queued = request(
+        &address,
+        "POST",
+        "/api/v1/flows/parent/trigger",
+        "application/json",
+        b"{}",
+    );
+    assert_eq!(queued.status, 200, "{}", queued.body);
+    let run = queued.body["run_id"].as_str().expect("run id").to_string();
+
+    wait_until_within(
+        &sandbox,
+        "the parent never finished its three child runs",
+        Duration::from_secs(20),
+        || {
+            let listed = request(&address, "GET", "/api/v1/runs", "", b"");
+            let runs = listed.body["runs"].as_array().cloned().unwrap_or_default();
+            let children: Vec<&Value> = runs
+                .iter()
+                .filter(|record| record["flow"] == "kid")
+                .collect();
+            children.len() == 3
+                && children.iter().all(|record| record["state"] == "succeeded")
+                && runs
+                    .iter()
+                    .any(|record| record["id"] == run.as_str() && record["state"] == "succeeded")
+        },
+        || {
+            let listed = request(&address, "GET", "/api/v1/runs", "", b"");
+            format!("last runs: {}", listed.body)
+        },
+    );
+
+    let listed = request(&address, "GET", "/api/v1/runs", "", b"");
+    let children: Vec<&Value> = listed.body["runs"]
+        .as_array()
+        .expect("runs")
+        .iter()
+        .filter(|record| record["flow"] == "kid")
+        .collect();
+    assert_eq!(
+        children.len(),
+        3,
+        "one child run per loop item: {}",
+        listed.body
+    );
+    for child in children {
+        assert_eq!(child["parent_run"], run.as_str(), "{}", listed.body);
+        assert_eq!(child["parent_step"], "each", "{}", listed.body);
+    }
 }
