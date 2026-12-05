@@ -307,16 +307,11 @@ impl Engine {
         // 只有根 run 计入 flow_max_runs；子 run 不受这条限制（#590）。
         let running_roots = self.running_roots();
         let per_flow = self
-            .runs
-            .values()
-            .filter(|other| {
-                !other.finished
-                    && other.record.state == crate::orchestrate::model::RunState::Running
-                    && other.record.flow == run.record.flow
-            })
-            .count();
-        let over_roots = run.record.parent_run.is_none() && running_roots >= self.settings.max_runs;
-        if over_roots || per_flow >= self.per_flow_limit(&run) {
+            .running_by_flow()
+            .get(&run.record.flow)
+            .copied()
+            .unwrap_or(0);
+        if self.root_blocked(&run, running_roots) || per_flow >= self.per_flow_limit(&run) {
             self.runs.insert(id.to_string(), run);
             return None;
         }
@@ -648,13 +643,7 @@ impl Engine {
 
     fn admit(&mut self, now: Now, clock: &Clock, calls: &mut dyn StepCalls) {
         let mut running_roots = self.running_roots();
-        let mut per_flow: BTreeMap<String, usize> = BTreeMap::new();
-        for run in self.runs.values() {
-            // 本轮刚结算、还没 finish_run 的 run 不占名额。
-            if !run.finished && run.record.state == crate::orchestrate::model::RunState::Running {
-                *per_flow.entry(run.record.flow.clone()).or_default() += 1;
-            }
-        }
+        let mut per_flow = self.running_by_flow();
         let mut deferred: VecDeque<String> = VecDeque::new();
         while let Some(id) = self.queue.pop_front() {
             let Some(run) = self.runs.get(&id) else {
