@@ -116,13 +116,21 @@
 .fe-edge-ref .fe-edge-line { stroke:#5aa77b; }
 .fe-edge-needs .fe-edge-line { stroke:#95a3b7; stroke-dasharray:5 4; }
 .fe-edge-start .fe-edge-line, .fe-edge-end .fe-edge-line { stroke:#c3ccd9; stroke-dasharray:4 4; }
-.fe-edge.related .fe-edge-line { stroke:#c2410c; stroke-width:2.4; stroke-dasharray:9 5; animation:fe-edge-flow .9s linear infinite; }
+/* 节点选中时只加深本文档的“上下游”线，保持值线/依赖线/起止线各自的颜色
+   语义；真正的流动提示是沿线移动的绿色小点。 */
+.fe-edge.related .fe-edge-line { stroke-width:2.4; }
+.fe-edge-ref.related .fe-edge-line { stroke:#2f7a53; }
+.fe-edge-needs.related .fe-edge-line { stroke:#5f6f85; }
+.fe-edge-start.related .fe-edge-line, .fe-edge-end.related .fe-edge-line { stroke:#8a97a9; }
 .fe-edge.sel .fe-edge-line { stroke:var(--brand); stroke-width:2.8; stroke-dasharray:none; animation:none; }
 .fe-edge.sel .fe-edge-hit { stroke:rgba(47,111,237,.07); }
 .fe-edge-label { font-size:9.5px; fill:#4c7a5c; text-anchor:middle; paint-order:stroke; stroke:#fbfcfe; stroke-width:3px; pointer-events:none; }
 .fe-edge-needs .fe-edge-label, .fe-edge-start .fe-edge-label, .fe-edge-end .fe-edge-label { fill:#7a8798; }
-.fe-edge.related .fe-edge-label { fill:#c2410c; }
+.fe-edge-ref.related .fe-edge-label { fill:#2f7a53; }
+.fe-edge-needs.related .fe-edge-label { fill:#5f6f85; }
+.fe-edge-start.related .fe-edge-label, .fe-edge-end.related .fe-edge-label { fill:#8a97a9; }
 .fe-edge.sel .fe-edge-label { fill:var(--brand); }
+.fe-edge-dot { fill:#22c55e; stroke:#fff; stroke-width:1; pointer-events:none; }
 .fe-edge-del { cursor:pointer; opacity:.55; pointer-events:auto; }
 .fe-edge-del circle { fill:#fff; stroke:#d9534f; stroke-width:1.2; }
 .fe-edge-del path { stroke:#d9534f; stroke-width:1.6; }
@@ -167,4 +175,3 @@
 .fe-chip { display:inline-flex; align-items:center; gap:4px; height:20px; padding:0 7px; border:1px solid #e3e9f2; border-radius:999px; background:#fafbfe; color:#4d5a6c; font-family:var(--mono); font-size:10.5px; }
 .fe-chip-x { width:14px; height:14px; padding:0; border:0; border-radius:50%; background:transparent; color:#9aa5b5; font-size:12px; line-height:1; cursor:pointer; }
 .fe-chip-x:hover { background:var(--danger-soft); color:var(--danger); }
-@keyframes fe-edge-flow { from { stroke-dashoffset:0; } to { stroke-dashoffset:-28; } }

@@ -397,6 +397,23 @@ function feRelatedEdgeKeys(docKey) {
   return keys;
 }
 
+function feAddFlowDots(group, pathData) {
+  const reduce = typeof window !== 'undefined' && window.matchMedia &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (reduce || !pathData) return;
+  for (let index = 0; index < 2; index += 1) {
+    const dot = feSvg('circle', { r: 2.6, class: 'fe-edge-dot' });
+    const motion = feSvg('animateMotion', {
+      dur: '1.8s',
+      repeatCount: 'indefinite',
+      begin: (-index * 0.9) + 's',
+      path: pathData
+    });
+    dot.appendChild(motion);
+    group.appendChild(dot);
+  }
+}
+
 function feRedrawEdges(docKey) {
   const state = FLOW_EDITOR;
   const found = feFindScope(docKey);
@@ -453,7 +470,10 @@ function feRedrawEdges(docKey) {
       group.appendChild(del);
       group.classList.add('sel');
     }
-    if (related[edge.kind + '|' + edge.from + '|' + edge.to]) group.classList.add('related');
+    if (related[edge.kind + '|' + edge.from + '|' + edge.to]) {
+      group.classList.add('related');
+      feAddFlowDots(group, d);
+    }
     svg.appendChild(group);
   });
   const connect = state.connect;

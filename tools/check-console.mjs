@@ -3447,11 +3447,13 @@ const CHECKS = [
       for (const needle of ["feRelatedEdgeKeys", "classList.add('related')"]) {
         if (!redraw.includes(needle)) throw new Error("the related-edge highlight lost " + needle);
       }
-      const css = cssRule(page, ".fe-edge.related .fe-edge-line");
-      if (!css || !/stroke:#c2410c/.test(css) || !/animation:fe-edge-flow/.test(css)) {
-        throw new Error("related edges are not a distinct animated highlight");
+      const refCss = cssRule(page, ".fe-edge-ref.related .fe-edge-line");
+      const needsCss = cssRule(page, ".fe-edge-needs.related .fe-edge-line");
+      if (!refCss || !/stroke:#2f7a53/.test(refCss) ||
+        !needsCss || !/stroke:#5f6f85/.test(needsCss)) {
+        throw new Error("related edges do not use the darker versions of their normal colors");
       }
-      return "start/end links are manual, unconnected steps fail validation, and selected nodes animate their edges";
+      return "start/end links are manual, unconnected steps fail validation, and selected nodes darken their edges";
     },
     mutate(page) {
       return page.replace("code: 'lint.connection.in'", "code: 'lint.connection.missing'");
@@ -3540,6 +3542,27 @@ const CHECKS = [
     },
     mutate(page) {
       return page.replace(".fe-group > .fe-port-in", ".fe-group .fe-port-in");
+    },
+  },
+  {
+    id: "flow-editor-related-edges-flow-green-dots",
+    run(page) {
+      const dotCss = cssRule(page, ".fe-edge-dot");
+      if (!dotCss || !/fill:#22c55e/.test(dotCss)) {
+        throw new Error("the flowing dots lost their green fill");
+      }
+      const redraw = functionBody(page, "feRedrawEdges");
+      for (const needle of ["feAddFlowDots", "classList.add('related')", "feAddFlowDots(group, d)"]) {
+        if (!redraw.includes(needle)) throw new Error("related edges are no longer given flow dots: " + needle);
+      }
+      const dots = functionBody(page, "feAddFlowDots");
+      for (const needle of ["animateMotion", "repeatCount", "path: pathData", "fe-edge-dot"]) {
+        if (!dots.includes(needle)) throw new Error("the flow-dot animation lost " + needle);
+      }
+      return "related edges use darker line colors and two green dots flow from source to target";
+    },
+    mutate(page) {
+      return page.replace("feSvg('animateMotion'", "feSvg('motion'");
     },
   },
 ];
