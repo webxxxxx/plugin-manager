@@ -286,3 +286,73 @@ fn resolve_derives_deps_ignoring_value_nodes() {
         "a value node contributes no dependency"
     );
 }
+
+#[test]
+fn resolve_accepts_a_management_read_target() {
+    let mut registry = registry(vec![flow_service(
+        "digest",
+        flow(json!([{"id": "list", "target": "svcd.services", "input": {}}])),
+    )]);
+    let issues = resolve(&mut registry, &limits());
+    assert!(issues.is_empty(), "{issues:?}");
+    assert!(registry.get("digest").is_some());
+}
+
+#[test]
+fn resolve_rejects_an_unknown_management_target() {
+    let mut registry = registry(vec![flow_service(
+        "digest",
+        flow(json!([{"id": "list", "target": "svcd.not_a_tool", "input": {}}])),
+    )]);
+    let issues = resolve(&mut registry, &limits());
+    assert_eq!(issues.len(), 1, "{issues:?}");
+    assert_eq!(issues[0].error.code, Code::Target);
+    assert!(issues[0].error.detail.contains("not_a_tool"));
+    assert!(issues[0].error.detail.contains("svcd"));
+    assert!(registry.get("digest").is_none());
+}
+
+#[test]
+fn resolve_rejects_cache_on_a_management_write_target() {
+    let mut registry = registry(vec![flow_service(
+        "digest",
+        flow(json!([{"id": "start", "target": "svcd.start", "cache": true, "input": {"id": "x"}}])),
+    )]);
+    let issues = resolve(&mut registry, &limits());
+    assert_eq!(issues.len(), 1, "{issues:?}");
+    assert!(issues[0].error.detail.contains("cache is only allowed"));
+}
+
+#[test]
+fn resolve_rejects_stream_on_a_management_target() {
+    let mut registry = registry(vec![flow_service(
+        "digest",
+        flow(json!([{
+            "id": "list",
+            "target": "svcd.services",
+            "stream": {"mode": "collect"}
+        }])),
+    )]);
+    let issues = resolve(&mut registry, &limits());
+    assert_eq!(issues.len(), 1, "{issues:?}");
+    assert!(issues[0]
+        .error
+        .detail
+        .contains("stream is not supported on svcd.*"));
+}
+
+#[test]
+fn resolve_rejects_a_read_entry_that_hides_a_management_write() {
+    let mut registry = registry(vec![flow_service(
+        "digest",
+        flow_with_capability(
+            json!([{"id": "x", "target": "svcd.start", "input": {"id": "x"}}]),
+            "read",
+            false,
+        ),
+    )]);
+    let issues = resolve(&mut registry, &limits());
+    assert_eq!(issues.len(), 1, "{issues:?}");
+    assert_eq!(issues[0].error.code, Code::Capability);
+    assert!(issues[0].error.detail.contains("svcd.start"));
+}

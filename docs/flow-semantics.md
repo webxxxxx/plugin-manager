@@ -64,6 +64,25 @@ call policy 边界、旧定义怎么迁移”。没有答案的票按未定语�
 - `flow.validate` / `flow.upsert` 会校验它的形状；`flow.get` 原样返回。
 - 编辑器保存 `PUT /api/v1/flows/{id}/definition` 时带 `If-Match: <revision>`；新建可以省略。revision 是整份文档（含 layout）的内容哈希。
 
+### 2.2 `svcd.*` 管理工具 target
+
+`svcd.` 是**控制面管理工具**的命名空间，不是注册表服务。flow 可以把它当 target
+（[ADR-0054](adr/0054-management-tools-are-flow-targets.md)）：
+
+- target 写成 `svcd.<tool>`（如 `svcd.services`、`svcd.flow_targets`）；capability 是
+  `svcd.` 后面的短名。它不出现在 registry 里，`flow.targets` 用
+  `state: "tool"` / `kind: "core"` 投影，没有作者声明的 `outputSchema`。
+- 校验查管理工具表：未知工具是 `flow.target`；`cache` 只允许 `effect: read` 的工具；
+  入口 `effect` / `idempotent` 的强度检查与普通能力相同；`stream` 在 `svcd.*` 上拒绝。
+- 运行时由 daemon 在引擎 tick 之后把调用交给控制通道，方法与 User/Admin 端点沿用
+  控制面的定义；失败按 `Problem` 投影成普通 `Failure`。默认超时取工具表里的值，
+  step 的 `timeout` 仍可覆盖。
+- 管理工具没有事件通道；step 取消只放弃等待，已受理的控制命令可以继续完成（例如
+  install / start）。需要回滚时在 flow 里写补偿步骤。
+- flow 运行在 daemon 内部，没有额外的调用方身份档位：能写 flow 定义与能调用 Admin
+  工具是同一权限级。`flow.targets` 的 `tier` 是控制面事实，不是 flow 运行期的 ACL。
+- 内置 `svc` 仍是合法 target，旧定义不受影响；编辑器只是不再把它列进新节点来源。
+
 ---
 
 ## 3. 结果格

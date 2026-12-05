@@ -1215,6 +1215,9 @@ function flowEditorRenderCatalog() {
   });
   const query = state.query.trim().toLowerCase();
   const rows = state.targets.filter(function (row) {
+    // #636: the builtin `svc` surface is not offered for new nodes; existing
+    // `svc.*` steps still resolve through `flowEditorRow` below.
+    if (row.service === 'svc') return false;
     if (state.kind !== 'all' && flowEditorKindOf(row) !== state.kind) return false;
     if (!query) return true;
     return (row.service + '.' + row.capability + ' ' + (row.desc || '')).toLowerCase().indexOf(query) >= 0;

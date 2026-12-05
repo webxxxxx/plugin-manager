@@ -13,14 +13,37 @@ use std::time::Duration;
 use serde_json::Value;
 
 use crate::kernel::contract::{
-    CancelToken, CapabilityName, EventSink, Invocation, Reply, ReplySink,
+    CancelToken, CapabilityName, Effect, EventSink, Invocation, Reply, ReplySink,
 };
 use crate::kernel::failure::{Class, Failure, Retry};
 use crate::kernel::registry::COMPOSITE_TAG;
 use crate::orchestrate::ops::calls::{CallError, StepCalls, TargetFacts};
 use crate::supervise::ops::host::Supervisor;
 use crate::supervise::ops::invoke::{self, Outcome};
+use crate::wire::control::management::{self, ToolEffect};
 use crate::wire::message::tool::{tools_call_result, ToolReply};
+
+/// One `svcd.*` step call waiting for the daemon's control queue.
+///
+/// The daemon never executes a management tool inline while the engine tick is
+/// running: the call is moved out of the tick and dispatched by
+/// `Daemon::dispatch_control`, which reuses the one control-surface path
+/// (including the User/Admin endpoint split) and answers this completion later.
+pub(super) struct ControlCall {
+    pub(super) method: &'static str,
+    pub(super) params: Value,
+    pub(super) done: ReplySink,
+    pub(super) cancel: CancelToken,
+}
+
+/// A control call that has been handed to `Daemon::handle` and is waiting for
+/// its JSON-RPC reply line. The receiver is polled from the event loop; no
+/// worker thread is tied up.
+pub(super) struct ControlWaiter {
+    pub(super) rx: std::sync::mpsc::Receiver<String>,
+    pub(super) done: Option<ReplySink>,
+    pub(super) cancel: CancelToken,
+}
 
 pub(super) struct HostCalls<'a> {
     pub host: &'a mut Supervisor,
@@ -28,10 +51,30 @@ pub(super) struct HostCalls<'a> {
     /// The host's bounded blocking pool: a tool-only step's hook runs there
     /// (#624), never on the event loop.
     pub blocking: &'a super::blocking::BoundedPool<super::blocking::HostTask>,
+    /// `svcd.*` calls collected during this engine tick; drained by the daemon
+    /// after the tick returns, so the engine never borrows daemon state.
+    pub control: Vec<ControlCall>,
+}
+
+impl HostCalls<'_> {
+    pub(super) fn take_control(&mut self) -> Vec<ControlCall> {
+        std::mem::take(&mut self.control)
+    }
 }
 
 impl StepCalls for HostCalls<'_> {
     fn target(&self, service: &str, capability: &str) -> Option<TargetFacts> {
+        if service == management::SERVICE {
+            let tool = management::find(capability)?;
+            return Some(TargetFacts {
+                effect: match tool.effect {
+                    ToolEffect::Read => Effect::Read,
+                    ToolEffect::Write => Effect::Write,
+                },
+                idempotent: tool.idempotent,
+                default_timeout: Duration::from_secs(tool.timeout_secs),
+            });
+        }
         let service = self.host.registry.get(service)?;
         let capability = service
             .contract
@@ -78,6 +121,23 @@ impl StepCalls for HostCalls<'_> {
                 Retry::Never,
                 format!("cannot resolve step argument: {error}"),
             )));
+        }
+        if service == management::SERVICE {
+            let Some(tool) = management::find(capability) else {
+                return Err(CallError::Failure(Failure::new(
+                    Class::ImplementationError,
+                    Retry::Never,
+                    format!("unknown management tool \"svcd.{capability}\""),
+                )));
+            };
+            let cancel = CancelToken::default();
+            self.control.push(ControlCall {
+                method: tool.method,
+                params: arguments,
+                done,
+                cancel: cancel.clone(),
+            });
+            return Ok(cancel);
         }
         let Some(target) = self.host.registry.get(service).cloned() else {
             return Err(CallError::Failure(Failure::new(

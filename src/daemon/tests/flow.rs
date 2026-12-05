@@ -3,6 +3,7 @@
 use super::*;
 
 mod flow_definition;
+mod management;
 mod targets;
 
 #[cfg(feature = "flow")]

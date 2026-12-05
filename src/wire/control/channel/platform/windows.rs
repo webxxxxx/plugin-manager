@@ -73,12 +73,23 @@ pub(crate) struct Incoming {
 pub(crate) struct ControlBinding;
 
 /// The wake pipe has no Windows counterpart in this channel: the supervisor's
-/// reply is picked up by the thread that owns the connection.
+/// reply is picked up by the thread that owns the connection. A caller-owned
+/// latch is still useful for a reply that arrives on a worker (the flow step
+/// control queue, #636).
 #[derive(Clone)]
-pub(crate) struct Notify;
+pub(crate) struct Notify(Option<Arc<dyn Fn() + Send + Sync>>);
 
 impl Notify {
-    pub(crate) fn wake(&self) {}
+    #[cfg_attr(not(feature = "flow"), allow(dead_code))]
+    pub(crate) fn from_fn(wake: Arc<dyn Fn() + Send + Sync>) -> Self {
+        Notify(Some(wake))
+    }
+
+    pub(crate) fn wake(&self) {
+        if let Some(wake) = &self.0 {
+            wake();
+        }
+    }
 }
 
 impl Listener {
