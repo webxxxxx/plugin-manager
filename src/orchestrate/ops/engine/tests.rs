@@ -219,6 +219,7 @@ mod events;
 mod execution;
 mod gates;
 mod hybrid;
+mod loops;
 mod repeat;
 mod retry;
 mod triggers;

@@ -714,6 +714,7 @@
     "src/orchestrate/ops/engine/tests/checkpoint_tests.rs": "orchestrate",
     "src/orchestrate/ops/engine/tests/children.rs": "orchestrate",
     "src/orchestrate/ops/engine/tests/execution.rs": "orchestrate",
+    "src/orchestrate/ops/engine/tests/loops.rs": "orchestrate",
     "src/orchestrate/ops/engine/tests/gates.rs": "orchestrate",
     "src/orchestrate/ops/engine/tests/hybrid.rs": "orchestrate",
     "src/orchestrate/ops/engine/tests/repeat.rs": "orchestrate",
