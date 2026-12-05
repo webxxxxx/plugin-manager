@@ -28,6 +28,9 @@ pub(crate) use self::swap::cleanup_old_files;
 
 /// The plugin that owns the network half of an upgrade.
 pub const STORE_ID: &str = "plugin-store";
+/// The release stream this host follows: its own. The store keeps the stream
+/// explicit so `kind=core` can name the core package catalog (ADR-0050).
+const RELEASE_NAME: &str = "svcd";
 const STORE_SEARCH: &str = "plugin-store.search";
 #[cfg(feature = "http")]
 const STORE_DOWNLOAD: &str = "plugin-store.download";
@@ -103,11 +106,14 @@ pub fn current_version() -> String {
     env!("CARGO_PKG_VERSION").to_string()
 }
 
-/// The request the store's `search(kind=core)` receives. `refresh` decides
-/// whether the store may answer from its fresh release cache or has to
-/// revalidate the listing.
+/// The request the store's `search(kind=release, name=svcd)` receives.
+///
+/// `core` used to mean this query, but it now names the host-managed core
+/// package catalog (ADR-0050), so the release stream is asked for by name.
+/// `refresh` decides whether the store may answer from its fresh release cache
+/// or has to revalidate the listing.
 fn search_arguments(refresh: bool) -> Value {
-    json!({ "kind": "core", "refresh": refresh })
+    json!({ "kind": "release", "name": RELEASE_NAME, "refresh": refresh })
 }
 
 /// Ask the store which release this host should run.
@@ -130,7 +136,7 @@ pub fn check(config: &Config, refresh: bool) -> Result<Check, String> {
     let result = tool_call(config, STORE_SEARCH, search_arguments(refresh))?;
     let listing = payload(&result).ok_or_else(|| {
         format!(
-            "{}: search(kind=core) returned no JSON listing (is the store up to date?)",
+            "{}: search(kind=release, name=svcd) returned no JSON listing (is the store up to date?)",
             STORE_SEARCH
         )
     })?;
@@ -345,7 +351,7 @@ fn download(config: &Config, asset: &str) -> Result<Handover, String> {
     let result = tool_call(
         config,
         STORE_DOWNLOAD,
-        json!({ "kind": "core", "asset": asset }),
+        json!({ "kind": "release", "name": RELEASE_NAME, "asset": asset }),
     )?;
     let id = result
         .pointer("/structuredContent/$blob")
@@ -667,7 +673,8 @@ mod tests {
 
     #[test]
     fn a_refresh_is_forwarded_to_the_store() {
-        assert_eq!(search_arguments(true)["kind"], "core");
+        assert_eq!(search_arguments(true)["kind"], "release");
+        assert_eq!(search_arguments(true)["name"], "svcd");
         assert_eq!(search_arguments(true)["refresh"], serde_json::json!(true));
         // `apply_remote` and the CLI check pass true; the HTTP face defaults to
         // true as well, so a published release is never hidden by the cache.

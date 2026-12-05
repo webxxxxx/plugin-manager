@@ -231,3 +231,12 @@ classDef chosen fill:#e9f7ef,stroke:#178050,stroke-width:2px,color:#0f172a
 classDef cost fill:#fff7e6,stroke:#b45309,color:#0f172a
 classDef risk fill:#fdf0f0,stroke:#c94040,color:#0f172a
 ```
+## 修订（2026-12-05，`webxxxxx/plugins#47` / `#623`）
+
+- `kind=core` 的「svcd 发布」半区改名 **`kind=release` + `name=svcd`**，行为与原来
+  完全一致（同样的镜像优先/回落、ETag 重验证、`assets`/`sumsAsset` 形状）。`core`
+  从此只指**宿主托管的 core 包目录**（[ADR-0050](0050-core-capabilities-are-host-managed-packages.md)），
+  本 store 还没接入时返回一条可操作的错误。
+- 本仓消费方 `selfinstall::upgrade` 与新 store 同批发版，不保留旧拼写别名（沿用本
+  ADR 的约定）。正文里出现的 `search(kind="core")` / `download(kind="core")` 按上文
+  历史记录读。

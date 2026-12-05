@@ -41,7 +41,7 @@ _Avoid_: 描述（`desc` 是一句话简介）
 _Avoid_: 类型（`kind` 是载体）、标签（tags 未定）、分组（那是界面概念）
 
 **插件商店（Plugin store）**:
-普通插件 `plugin-store`（`webxxxxx/plugins`）：提供资源检索与下载——`search({kind})` / `detail` / `refresh` / `download({kind})`。`kind=plugin` 查 CI 生成的插件目录，`kind=core` 查 svcd 的发布资产；`download` 把包或资产落到 host temp。它拥有资源事实，不拥有已装生命周期，也不拥有安装状态；安装/更新由宿主 install job 做。见 [ADR-0037](docs/adr/0037-console-store-seam.md)。
+普通插件 `plugin-store`（`webxxxxx/plugins`）：提供资源检索与下载——`search({kind})` / `detail` / `refresh` / `download({kind})`。`kind=plugin` 查 CI 生成的插件目录，`kind=release` + `name=svcd` 查 svcd 的发布资产（`kind=core` 是宿主托管的 core 包目录，见「安装域」）；`download` 把包或资产落到 host temp。它拥有资源事实，不拥有已装生命周期，也不拥有安装状态；安装/更新由宿主 install job 做。见 [ADR-0037](docs/adr/0037-console-store-seam.md)。
 _Avoid_: 应用商城（暗示它是核心功能）、插件管理器（那是控制台）、安装器（它只下载，不安装）
 
 **资源事实（Resource fact）**:
@@ -49,11 +49,11 @@ _Avoid_: 应用商城（暗示它是核心功能）、插件管理器（那是�
 _Avoid_: 插件列表（那是渲染结果）、目录事实（旧称，已统一为资源事实）
 
 **资源检索（Resource search）**:
-`plugin-store` 的 `search({kind:"plugin"|"core", ...})`：plugin 返回目录行，core 返回 svcd 发布清单（版本/资产/SHA256SUMS 名）。只返回清单，不安装、不判空间。见 [ADR-0037](docs/adr/0037-console-store-seam.md)。
+`plugin-store` 的 `search({kind:"plugin"|"release", ...})`：plugin 返回目录行，release 返回某条发布流的清单（`name=svcd`，含版本/资产/SHA256SUMS 名）。只返回清单，不安装、不判空间。见 [ADR-0037](docs/adr/0037-console-store-seam.md)。
 _Avoid_: 安装查询（检索不拥有安装状态）
 
 **资源下载（Resource download）**:
-`plugin-store` 的 `download({kind, ...})`：把目录里的 `.spk` 或 core 发布资产写到 host temp，交给宿主 install job / selfinstall。浏览器不取字节。见 [ADR-0037](docs/adr/0037-console-store-seam.md)。
+`plugin-store` 的 `download({kind, ...})`：把目录里的 `.spk` 或发布资产（`kind=release, name=svcd`）写到 host temp，交给宿主 install job / selfinstall。浏览器不取字节。见 [ADR-0037](docs/adr/0037-console-store-seam.md)。
 _Avoid_: package_blob（旧的浏览器交接，已删除）、安装（下载不是安装）
 
 **未签名安装（Insecure install）**:
