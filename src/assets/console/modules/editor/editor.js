@@ -663,6 +663,21 @@ function flowEditorAdd(docKey, target, point) {
   if (feIsNarrow() && state.mobileTab !== 'canvas') flowEditorMobileTab('canvas');
 }
 
+function flowEditorAddValue() {
+  const docKey = feCurrentDocKey();
+  if (!docKey) return;
+  const entry = flowEditorEntry(docKey);
+  if (!entry || !entry.model) return;
+  feEnsureLinks(docKey);
+  const step = { id: feNextId(docKey), output: { $from: '/input' } };
+  entry.model.addStep(step);
+  flowEditorMarkDirty(docKey);
+  feSelectNode(docKey, step.id);
+  flowEditorTouched();
+  toast('已加入值节点 ' + step.id + '：在检查器里写 output，不需要 target', 'ok');
+  if (feIsNarrow() && FLOW_EDITOR.mobileTab !== 'canvas') flowEditorMobileTab('canvas');
+}
+
 function flowEditorCopyStep(docKey, id) {
   const steps = flowEditorSteps(docKey);
   const source = flowEditorStep(docKey, id);

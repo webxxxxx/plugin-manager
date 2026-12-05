@@ -3263,6 +3263,29 @@ const CHECKS = [
     },
   },
   {
+    id: "flow-editor-value-node-and-capability-lifecycle",
+    run(page) {
+      if (!page.includes('onclick="flowEditorAddValue()"')) {
+        throw new Error("the catalog lost the value-node button");
+      }
+      const add = functionBody(page, "flowEditorAddValue");
+      for (const needle of ["addStep", "output", "feSelectNode"]) {
+        if (!add.includes(needle)) throw new Error("value-node add lost " + needle);
+      }
+      const start = functionBody(page, "flowEditorStartInspector");
+      if (!start.includes("删除入口能力")) {
+        throw new Error("the capability section has no delete action");
+      }
+      for (const needle of ["capOutput", "flow.capability.output"]) {
+        if (!start.includes(needle)) throw new Error("capability output binding lost " + needle);
+      }
+      return "capability can be deleted and repointed; the catalog adds value nodes";
+    },
+    mutate(page) {
+      return page.replace('onclick="flowEditorAddValue()"', 'onclick="flowEditorAddValueX()"');
+    },
+  },
+  {
     id: "run-gate-approval",
     run(page) {
       if (!page.includes("paused: '等待审批'")) {

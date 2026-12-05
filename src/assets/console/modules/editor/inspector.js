@@ -599,6 +599,24 @@ function flowEditorStartInspector(host, docKey) {
       flowEditorTouched();
     };
     cap.appendChild(feFlowFieldWithIssues('idempotent', capIdem, docKey, 'idempotent'));
+    const capSteps = flowEditorSteps(docKey);
+    const capOutput = feEl('select');
+    const blankOutput = feEl('option', '', '（必须选择一个 step）');
+    blankOutput.value = '';
+    capOutput.appendChild(blankOutput);
+    capSteps.forEach(function (item) {
+      const option = feEl('option', '', item.id + (item.target ? ' · ' + item.target : ' · 值节点'));
+      option.value = item.id;
+      if (flow.capability.output === item.id) option.selected = true;
+      capOutput.appendChild(option);
+    });
+    capOutput.onchange = function () {
+      if (capOutput.value) flow.capability.output = capOutput.value;
+      else delete flow.capability.output;
+      flowEditorMarkDirty(docKey);
+      flowEditorTouched();
+    };
+    cap.appendChild(feFlowFieldWithIssues('output', capOutput, docKey, 'output'));
     [['inputSchema', '输入 schema'], ['outputSchema', '输出 schema']].forEach(function (pair) {
       const area = feEl('textarea');
       area.className = 'fe-json';
@@ -620,7 +638,22 @@ function flowEditorStartInspector(host, docKey) {
       };
       cap.appendChild(feFlowFieldWithIssues(pair[0], area, docKey, pair[0]));
     });
-    cap.appendChild(feNote('回复由哪个 step 产出，在 end 节点里切换；input/outputSchema 会进 flow.targets 的入口能力。'));
+    cap.appendChild(feNote('output 必填；input/outputSchema 会进 flow.targets 的入口能力。'));
+    const removeCap = feEl('button', 'ghost small danger', '删除入口能力');
+    removeCap.type = 'button';
+    removeCap.onclick = function () {
+      confirmAction({
+        title: '删除入口能力',
+        message: '删除后这份流只能被触发器或手动启动，不能再被 tools/call 调用。',
+        confirmLabel: '删除'
+      }).then(function (ok) {
+        if (!ok) return;
+        delete flow.capability;
+        flowEditorMarkDirty(docKey);
+        flowEditorTouched();
+      });
+    };
+    cap.appendChild(removeCap);
     host.appendChild(cap);
   } else {
     const cap = feEl('div', 'fe-sec');
@@ -628,11 +661,17 @@ function flowEditorStartInspector(host, docKey) {
     const add = feEl('button', 'ghost small', '添加入口能力');
     add.type = 'button';
     add.onclick = function () {
+      const steps = flowEditorSteps(docKey);
       const sinks = FlowModel.buildView(doc, FLOW_EDITOR.targets).sinks;
+      const output = sinks[sinks.length - 1] || (steps[steps.length - 1] && steps[steps.length - 1].id) || '';
+      if (!output) {
+        toast('先加一个 step 再添加入口能力：output 必填', 'err');
+        return;
+      }
       flow.capability = {
         name: 'run',
         desc: '',
-        output: sinks[sinks.length - 1] || '',
+        output: output,
         effect: 'read',
         idempotent: true,
         inputSchema: { type: 'object', properties: {} }
