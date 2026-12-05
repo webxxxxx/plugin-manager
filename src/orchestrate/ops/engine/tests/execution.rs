@@ -408,4 +408,25 @@ fn a_when_false_skips_the_step_and_its_dependants() {
     assert_eq!(record.steps[0].skip_reason, Some(SkipReason::When));
     assert_eq!(record.steps[1].state, StepState::Skipped);
     assert_eq!(record.steps[1].skip_reason, Some(SkipReason::Join));
+    let first = record.steps[0]
+        .admission
+        .as_ref()
+        .expect("when admission is recorded");
+    assert!(first.admitted);
+    assert_eq!(first.when, Some(false));
+    let after = record.steps[1]
+        .admission
+        .as_ref()
+        .expect("join admission is recorded");
+    assert_eq!(after.join, "all_success");
+    assert!(!after.admitted);
+    assert_eq!(
+        after.needs.get("maybe").map(String::as_str),
+        Some("skipped")
+    );
+    assert_eq!(after.when, None, "a denied join never evaluates when");
+    assert!(
+        !record.partial,
+        "a condition skip is not a tolerated failure (#625)"
+    );
 }

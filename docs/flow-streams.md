@@ -15,9 +15,10 @@
 安装的、声明了 `stream: true` 的能力即可。
 
 `flow.targets` 的每一行还可能带 `outputSchema`（#607）：内置能力都已声明，插件在
-manifest 的 capability 上声明即透出，复合流的入口则永远没有（入口的输出是一个整块值，
-不按字段切）。没有声明的目标就按整块输出对待；编辑器用它画输出端口，但**运行时不据此
-校验返回**——`$from` 指向不存在的字段仍然是运行期才暴露的事。
+manifest 的 capability 上声明即透出；复合流的入口可以声明可选的
+`flow.capability.outputSchema`（#625），声明后按它投影，没有声明就按整块输出对待。
+编辑器用它画输出端口，但**运行时不据此校验返回**——`$from` 指向不存在的字段仍然是
+运行期才暴露的事。
 
 `outputSchema` 描述的是投影后的**能力值**，不是 MCP 信封；对象值建议插件用
 `structuredContent` 返回，标量/兼容走 text。MCP 面把同一份 schema 投影到

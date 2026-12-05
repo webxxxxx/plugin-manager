@@ -56,6 +56,28 @@ impl ActiveRun {
         self.fail_run_with(failure, now_ms, env);
     }
 
+    /// #625：`partial` 只表示“有失败被容忍”，条件跳过不算。
+    ///
+    /// 容忍有两种：`on_error: "continue"` 的步骤失败（step 仍 Failed），或 loop
+    /// 在 `max_failures` 内失败的 item（step 最终 Succeeded，output 里是 null 位）。
+    fn tolerated_failure(&self) -> bool {
+        self.steps.iter().any(|(id, step)| {
+            if step.state == StepState::Failed
+                && self
+                    .flow
+                    .step(id)
+                    .is_some_and(|definition| definition.on_error == OnError::Continue)
+            {
+                return true;
+            }
+            step.state == StepState::Succeeded
+                && step
+                    .loop_state
+                    .as_ref()
+                    .is_some_and(|state| state.failed > 0)
+        })
+    }
+
     fn fail_run_with(&mut self, failure: Failure, now_ms: u64, env: &mut RunEnv) {
         if self.finished {
             return;
@@ -93,10 +115,7 @@ impl ActiveRun {
         });
         self.record.finished_at = Some(iso8601(now_ms));
         self.copy_event_tallies();
-        self.record.partial = self
-            .steps
-            .values()
-            .any(|step| matches!(step.state, StepState::Failed | StepState::Skipped));
+        self.record.partial = self.tolerated_failure();
         self.finished = true;
         self.end_outcome = Some(Err(failure.clone()));
         self.set_notification(now_ms);
@@ -149,15 +168,8 @@ impl ActiveRun {
                     )
                 })
             });
-        // 被容忍的失败或跳过仍把 run 标成 partial（#587）。
-        let partial = self.steps.values().any(|step| {
-            step.state == StepState::Skipped
-                || step.state == StepState::Failed
-                || step
-                    .loop_state
-                    .as_ref()
-                    .is_some_and(|state| state.failed > 0)
-        });
+        // 被容忍的失败才把 run 标成 partial（#587、#625）；条件跳过不算。
+        let partial = self.tolerated_failure();
         let state = if let Some(failure) = hard_failure {
             outcome = Err(failure.clone());
             self.record.error = Some(RunError {
@@ -459,10 +471,7 @@ impl ActiveRun {
             }
         }
         self.record.state = RunState::Cancelled;
-        self.record.partial = self
-            .steps
-            .values()
-            .any(|step| matches!(step.state, StepState::Failed | StepState::Skipped));
+        self.record.partial = self.tolerated_failure();
         self.record.finished_at = Some(iso8601(now_ms));
         self.copy_event_tallies();
         self.set_notification(now_ms);

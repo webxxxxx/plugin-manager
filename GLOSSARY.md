@@ -474,7 +474,8 @@ _Avoid_: 限流、配额
 _Avoid_: 定时任务、cron、调度
 
 **汇合（Fan-in）**:
-多个并发调用如何合成一个结果：全成功、任一成功、法定数、尽力而为。
+多个并发调用如何合成一个结果：全成功、任一成功、法定数、尽力而为、无失败（succeeded
+或 skipped 放行，failed 拒绝）。
 _Avoid_: 聚合、join、reduce
 
 **放置（Placement）**:

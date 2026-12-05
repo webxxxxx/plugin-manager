@@ -18,6 +18,10 @@ pub struct Entry {
     pub desc: String,
     /// Declared only; the kernel does not validate arguments against it.
     pub input_schema: Value,
+    /// #625: the declared shape of the reply value, when the author
+    /// supplies one. Projected to `flow.targets` / MCP `tools/list`; the
+    /// kernel does not validate the runtime reply against it.
+    pub output_schema: Option<Value>,
     /// The step whose mapped output is the capability reply.
     pub output: String,
     pub effect: Effect,

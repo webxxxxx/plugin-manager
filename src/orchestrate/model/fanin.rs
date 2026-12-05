@@ -1,7 +1,7 @@
 //! Fan-in: how a step treats the settle states of its `needs`.
 
-/// The four v1 join modes (491 §4). `Quorum` carries its threshold; the other
-/// modes reject a `count` at load time.
+/// The five v1 join modes (491 §4; `NoFailure` 见 #625). `Quorum` carries its
+/// threshold; the other modes reject a `count` at load time.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Join {
     /// Every predecessor succeeded.
@@ -13,17 +13,22 @@ pub enum Join {
     Quorum(u32),
     /// Run once every predecessor settled, failures included.
     BestEffort,
+    /// Every predecessor is `succeeded` or `skipped`; a failure denies.
+    ///
+    /// This is the skip-tolerant `all_success`: it lets a conditional branch
+    /// that was not taken pass the join without tolerating real failures.
+    NoFailure,
 }
 
 impl Join {
-    /// The wire name; the executor (#498) records it in run steps.
-    #[allow(dead_code)]
+    /// The wire name; the executor records it in run steps.
     pub fn mode(self) -> &'static str {
         match self {
             Join::AllSuccess => "all_success",
             Join::AnySuccess => "any_success",
             Join::Quorum(_) => "quorum",
             Join::BestEffort => "best_effort",
+            Join::NoFailure => "no_failure",
         }
     }
 }
