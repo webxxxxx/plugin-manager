@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
+use crate::kernel::registry::Mode;
 use crate::platform::compat::CompatSpec;
 
 /// Whether a `.spk` must carry a valid manifest signature.
@@ -65,6 +66,13 @@ pub struct Manifest {
     pub platform: String,
     pub protocol: u32,
     pub exec: Exec,
+    /// 执行模式（#624）：`service`（默认，被监督）与 `tool`（每次调用一个短命
+    /// 进程，复用 #342 的 hook 投递契约）。
+    ///
+    /// 省略等于 `["service"]`，旧包零改动。空列表与重复项被校验拒绝；未知值由
+    /// serde 拒绝。
+    #[serde(default = "default_modes")]
+    pub modes: Vec<Mode>,
     /// Host interpreter for script payloads; absent for native executables.
     #[serde(default)]
     pub interpreter: Option<Interpreter>,
@@ -110,6 +118,10 @@ pub struct Manifest {
     pub compat: Option<CompatSpec>,
 }
 
+fn default_modes() -> Vec<Mode> {
+    vec![Mode::Service]
+}
+
 impl Manifest {
     /// The plugin id. A manifest that reached this point came through
     /// `parse_manifest`, which rejects a missing `id`; there is deliberately no
@@ -118,6 +130,12 @@ impl Manifest {
         self.id
             .as_deref()
             .expect("manifest id: parse_manifest rejects a manifest without id")
+    }
+
+    /// 是否声明了 `tool`（#624）：宿主可以按能力一次一进程地驱动它。注意
+    /// `["service", "tool"]` 仍是服务，只是能力多了一条一次性投递路径。
+    pub fn declares_tool(&self) -> bool {
+        self.modes.contains(&Mode::Tool)
     }
 }
 
@@ -185,7 +203,10 @@ pub struct Capability {
     ///
     /// Only for a plugin with no protocol channel (`exec.ready` = `exec` or
     /// `port`): the host runs the hook once per call, `arguments` on stdin and
-    /// the result JSON on stdout. A channel peer leaves it out.
+    /// the result JSON on stdout. A channel peer leaves it out, unless the
+    /// package declares `tool` in [`Manifest::modes`] (#624). A `tool` package
+    /// may also omit it entirely: the loader then derives
+    /// `{"path": exec.path, "args": [capability.name]}`.
     #[serde(default)]
     pub hook: Option<Hook>,
 }

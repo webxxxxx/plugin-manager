@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 use crate::kernel::contract::{Capability as KernelCapability, CapabilityName, Effect};
 use crate::kernel::failure::{Problem, ProblemError};
 use crate::kernel::registry::{
-    Exec, Hook, Interpreter, Kind, Lifecycle, Restart, Service, State, RESERVED_ID,
+    valid_capability_name, Carrier, Exec, Hook, Interpreter, Kind, Lifecycle, Modes, Restart,
+    Service, State, RESERVED_ID,
 };
 use crate::kernel::schema::{MAX_PROTOCOL, MAX_SCHEMA};
 use crate::manage as package;
@@ -222,10 +223,11 @@ pub(crate) fn service_from_manifest(
         manifest.exec.probe_addr.as_deref(),
     )
     .map_err(|error| Problem::Invalid.error(error.to_string()))?;
+    // 装载期解析成运行时的两个位（#624）：载体与默认 hook 都只读这一份值。
+    let modes = Modes::from_declared(&manifest.modes);
     let mut caps: Vec<KernelCapability> = Vec::new();
     for capability in &manifest.capabilities {
-        if capability.name.is_empty()
-            || capability.name.starts_with("svc.")
+        if !valid_capability_name(&capability.name)
             || capability.name == "start"
             || caps.iter().any(|cap| cap.name.as_str() == capability.name)
         {
@@ -251,13 +253,13 @@ pub(crate) fn service_from_manifest(
     // Same rule the installer applies, so a hand-written installed tree cannot
     // declare a one-shot it could not have packaged (ADR-0006).
     crate::manage::check::verify::check_remain_after_exit(manifest, ready)?;
-    let contract = crate::kernel::registry::contract_for(
-        id,
-        &manifest.version,
-        caps,
-        crate::kernel::registry::Carrier::Slot,
-        limits,
-    );
+    let carrier = if modes.is_tool_only() {
+        Carrier::Tool
+    } else {
+        Carrier::Slot
+    };
+    let contract =
+        crate::kernel::registry::contract_for(id, &manifest.version, caps, carrier, limits);
 
     let exec_is_script = !is_native_file(&exec_path)?;
     let mut any_script = exec_is_script;
@@ -314,13 +316,13 @@ pub(crate) fn service_from_manifest(
     // the only script in the package (#342).
     let mut capability_hooks: std::collections::BTreeMap<String, Hook> = Default::default();
     for capability in &manifest.capabilities {
-        let Some(hook) = capability.hook.as_ref() else {
+        let Some(hook) = capability_hook(manifest, capability) else {
             continue;
         };
         let converted = convert_lifecycle_hook(
             &format!("capabilities[{}].hook", capability.name),
             version_dir,
-            Some(hook),
+            Some(&hook),
             crate::kernel::registry::HOOK_CALL_TIMEOUT_MS,
             crate::kernel::registry::HOOK_TIMEOUT_MAX_MS,
             interpreter,
@@ -360,6 +362,7 @@ pub(crate) fn service_from_manifest(
         contract,
         impl_ref: None,
         exec: Some(Exec {
+            modes,
             path: exec_path.to_string_lossy().to_string(),
             args: manifest.exec.args.clone(),
             env: manifest.exec.env.clone(),
@@ -389,6 +392,27 @@ pub(crate) fn service_from_manifest(
         last_exit: None,
         config,
         install_dir: Some(directory.to_string_lossy().to_string()),
+    })
+}
+
+/// The effective capability action (#624): an explicit hook always wins; a
+/// `tool` package that omits one uses `exec` itself, with the capability name as
+/// the only argv, and the same stdin/stdout/timeout contract as #342.
+fn capability_hook(
+    manifest: &package::Manifest,
+    capability: &package::Capability,
+) -> Option<package::Hook> {
+    if let Some(hook) = &capability.hook {
+        return Some(hook.clone());
+    }
+    if !crate::manage::check::verify::allows_default_hook(manifest) {
+        return None;
+    }
+    Some(package::Hook {
+        path: manifest.exec.path.clone(),
+        args: vec![capability.name.clone()],
+        env: Default::default(),
+        timeout: None,
     })
 }
 
@@ -680,6 +704,59 @@ mod tests {
         assert!(hook.path.ends_with("payload/bin/demo"), "{}", hook.path);
         assert_eq!(hook.args, vec!["mode".to_string()]);
         assert_eq!(hook.timeout_ms, 4_000);
+    }
+
+    /// A `tool` package may omit `hook` (#624): the loader derives it from
+    /// `exec.path` plus the capability name and keeps the #342 call contract.
+    #[test]
+    fn scan_builds_the_default_hook_for_a_tool_package() {
+        let id = "tool-default-hook";
+        make_plugin(id, "", false);
+        let manifest_path = root()
+            .join("data/plugins")
+            .join(id)
+            .join("1.0.0")
+            .join("manifest.json");
+        let mut manifest: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&manifest_path).expect("manifest"))
+                .expect("manifest json");
+        manifest["modes"] = serde_json::json!(["tool"]);
+        manifest["capabilities"] = serde_json::json!([{
+            "name": "run",
+            "desc": "run it",
+            "inputSchema": {"type": "object"}
+        }]);
+        std::fs::write(
+            &manifest_path,
+            serde_json::to_vec(&manifest).expect("manifest"),
+        )
+        .expect("write manifest");
+
+        let (services, warnings) = scan(paths(), &crate::platform::limits::test_default());
+        let service = services
+            .iter()
+            .find(|service| service.id == id)
+            .unwrap_or_else(|| panic!("tool plugin is not scanned: {warnings:?}"));
+        let exec = service.exec.as_ref().expect("exec");
+        assert!(exec.modes.is_tool_only());
+        assert_eq!(service.carrier(), Ok(Carrier::Tool));
+        let hook = service
+            .capability_hooks
+            .get("run")
+            .expect("the omitted hook is derived from exec");
+        assert_eq!(hook.path, exec.path);
+        assert_eq!(hook.args, vec!["run".to_string()]);
+        assert_eq!(
+            hook.timeout_ms,
+            crate::kernel::registry::HOOK_CALL_TIMEOUT_MS
+        );
+        assert!(
+            !service
+                .contract
+                .failures
+                .contains(&crate::kernel::failure::Class::Cancelled),
+            "a tool carrier keeps the slot failure set"
+        );
     }
 
     /// #307: an install to a second root builds the service before the root is

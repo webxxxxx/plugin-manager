@@ -1,0 +1,231 @@
+//! 能力名的 argv 约束、投递规则与执行模式（#624）。
+//!
+//! 这三件事放在一起，是因为它们共享同一个判定输入：清单声明的 `modes` 决定
+//! 一个能力可以有几条投递路径，以及省略 `hook` 时能否由 `exec` 生成默认动作。
+//! 安装校验与启动扫描共用这里的函数，两条路径不会各写一份规则。
+
+use super::*;
+
+use crate::kernel::registry::valid_capability_name;
+
+/// `modes` 列表的形态（#624）：非空，且每一项最多出现一次。未知值在反序列化
+/// 时已经被 serde 拒绝，这里只处理“能解析成枚举但语义不合法”的列表。
+pub(crate) fn check_modes(manifest: &Manifest) -> Result<(), ProblemError> {
+    if manifest.modes.is_empty() {
+        return Err(Problem::Invalid
+            .error("modes must not be empty; omit it for the default [\"service\"]"));
+    }
+    let mut seen = BTreeSet::new();
+    for mode in &manifest.modes {
+        if !seen.insert(*mode) {
+            return Err(Problem::Invalid.error(format!("duplicate mode: {}", mode.as_str())));
+        }
+    }
+    Ok(())
+}
+
+/// 能力名同时是默认 hook 的 argv，所以必须是裸词（#624）：大写、点、斜杠、
+/// 空白和以 `-` 开头都会变成不安全的命令行参数。
+pub(crate) fn check_capability_names(manifest: &Manifest) -> Result<(), ProblemError> {
+    let mut names = BTreeSet::new();
+    for capability in &manifest.capabilities {
+        if capability.name.starts_with("svc.") {
+            return Err(Problem::Invalid.error(format!(
+                "capability may not use the svc. prefix: {}",
+                capability.name
+            )));
+        }
+        if !valid_capability_name(&capability.name) {
+            return Err(Problem::Invalid.error(format!(
+                "capability name must match [a-z0-9][a-z0-9_-]*: {}",
+                capability.name
+            )));
+        }
+        if capability.name == "start" {
+            return Err(Problem::Invalid
+                .error("capability name \"start\" is reserved for the lifecycle tool"));
+        }
+        if !names.insert(&capability.name) {
+            return Err(
+                Problem::Invalid.error(format!("duplicate capability: {}", capability.name))
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Whether an omitted capability hook gets the `exec` default (#624).
+///
+/// Two opt-ins, both meaning "the capability is answered by running `exec`":
+/// a package that declares `tool`, and a `remain_after_exit` one-shot (its
+/// process already owns no channel, so `exec <capability>` is the natural
+/// action). A package without either keeps the #342 rule: a no-channel
+/// capability must bring its own action, and a channel peer may not add a
+/// second delivery path.
+pub(crate) fn allows_default_hook(manifest: &Manifest) -> bool {
+    manifest.declares_tool() || manifest.remain_after_exit
+}
+
+/// One capability has exactly one delivery path (#342): the protocol channel for
+/// a `notify`-ready plugin, a one-shot hook for a plugin with no channel.
+///
+/// `tool` (#624) opts into both: the host may choose per call, so a channel peer
+/// may carry a hook, and an omitted hook falls back to the `exec` one-shot
+/// default. Every other package keeps the historical rule verbatim.
+///
+/// The installer's verify step and the boot-time scan both read a manifest, so
+/// this decision lives here once: a second copy drifts, and the two paths start
+/// judging the same package differently.
+pub(crate) fn check_capability_delivery(manifest: &Manifest) -> Result<(), ProblemError> {
+    if manifest.capabilities.is_empty() {
+        return Ok(());
+    }
+    // `tool` may mix both delivery paths, and an omitted hook falls back to the
+    // `exec` default for `tool`/`remain_after_exit` — the requirement below
+    // only applies where no default exists.
+    if allows_default_hook(manifest) {
+        return Ok(());
+    }
+    if !no_channel(manifest) {
+        if manifest
+            .capabilities
+            .iter()
+            .any(|capability| capability.hook.is_some())
+        {
+            return Err(Problem::Invalid.error(
+                "a capability hook is only for a plugin with no protocol channel; \
+                 exec.ready=notify already delivers the call",
+            ));
+        }
+        return Ok(());
+    }
+    // No channel: every capability has to bring its own action, or it would be
+    // listed as a tool that can never answer.
+    if let Some(missing) = manifest
+        .capabilities
+        .iter()
+        .find(|capability| capability.hook.is_none())
+    {
+        return Err(Problem::Invalid.error(format!(
+            "exec.ready=exec/port has no protocol channel, so capability {} needs a hook",
+            missing.name
+        )));
+    }
+    Ok(())
+}
+
+fn no_channel(manifest: &Manifest) -> bool {
+    matches!(manifest.exec.ready.as_deref(), Some("exec") | Some("port"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::kernel::registry::Mode;
+    use crate::manage::test_support::script_manifest;
+    use serde_json::{json, Value};
+
+    fn value() -> Value {
+        let (bytes, _) = script_manifest();
+        serde_json::from_slice(&bytes).expect("manifest json")
+    }
+
+    fn parse(value: &Value) -> Result<Manifest, ProblemError> {
+        parse_manifest(&serde_json::to_vec(value).expect("json"))
+    }
+
+    #[test]
+    fn a_manifest_without_modes_defaults_to_service() {
+        let manifest = parse(&value()).expect("parse");
+        assert_eq!(manifest.modes, [Mode::Service]);
+        assert!(!manifest.declares_tool());
+    }
+
+    #[test]
+    fn a_manifest_without_modes_keeps_the_channel_delivery_rule() {
+        // The historical shape: a notify-ready plugin answers through the
+        // channel and declares no hooks. Default modes must not change it.
+        let mut value = value();
+        value["exec"]["ready"] = json!("notify");
+        value["capabilities"] = json!([{
+            "name": "status", "desc": "status", "inputSchema": {}
+        }]);
+        validate_manifest(&parse(&value).expect("parse")).expect("channel delivers");
+    }
+
+    #[test]
+    fn empty_duplicate_and_unknown_modes_are_rejected() {
+        let empty = parse(&{
+            let mut value = value();
+            value["modes"] = json!([]);
+            value
+        })
+        .expect_err("empty modes");
+        assert!(
+            empty.detail().contains("modes must not be empty"),
+            "{empty}"
+        );
+
+        let duplicate = parse(&{
+            let mut value = value();
+            value["modes"] = json!(["service", "service"]);
+            value
+        })
+        .expect_err("duplicate modes");
+        assert!(duplicate.detail().contains("duplicate mode"), "{duplicate}");
+
+        let unknown = parse(&{
+            let mut value = value();
+            value["modes"] = json!(["oneshot"]);
+            value
+        })
+        .expect_err("unknown mode");
+        assert!(unknown.detail().contains("unknown variant"), "{unknown}");
+        assert!(unknown.detail().contains("oneshot"), "{unknown}");
+        assert!(unknown.detail().contains("service"), "{unknown}");
+        assert!(unknown.detail().contains("tool"), "{unknown}");
+    }
+
+    #[test]
+    fn a_capability_name_must_be_a_safe_argv_word() {
+        let mut value = value();
+        value["modes"] = json!(["tool"]);
+        value["capabilities"] = json!([{
+            "name": "Ping", "desc": "ping", "inputSchema": {}
+        }]);
+        let error = validate_manifest(&parse(&value).expect("parse")).expect_err("unsafe name");
+        assert!(error.detail().contains("[a-z0-9][a-z0-9_-]*"), "{error}");
+        assert!(error.detail().contains("Ping"), "{error}");
+    }
+
+    #[test]
+    fn a_hook_beside_a_channel_needs_tool_mode() {
+        let mut value = value();
+        value["exec"]["ready"] = json!("notify");
+        value["capabilities"] = json!([{
+            "name": "status", "desc": "status", "inputSchema": {},
+            "hook": {"path": "payload/bin/clock.sh"}
+        }]);
+        let error = validate_manifest(&parse(&value).expect("parse")).expect_err("channel + hook");
+        assert!(error.detail().contains("already delivers"), "{error}");
+
+        value["modes"] = json!(["service", "tool"]);
+        validate_manifest(&parse(&value).expect("parse")).expect("tool may carry both");
+    }
+
+    #[test]
+    fn a_remain_after_exit_capability_may_omit_its_hook() {
+        let mut value = value();
+        value["remain_after_exit"] = json!(true);
+        value["capabilities"] = json!([{
+            "name": "status", "desc": "status", "inputSchema": {}
+        }]);
+        validate_manifest(&parse(&value).expect("parse")).expect("default hook");
+
+        // The default is an opt-in: without remain_after_exit the same manifest
+        // keeps the #342 rule.
+        value["remain_after_exit"] = json!(false);
+        let error = validate_manifest(&parse(&value).expect("parse")).expect_err("needs a hook");
+        assert!(error.detail().contains("needs a hook"), "{error}");
+    }
+}

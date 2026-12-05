@@ -23,14 +23,16 @@ use crate::manage::model::manifest::{
 use crate::manage::model::ustar::Tar;
 use crate::manage::Domain;
 
+mod capability;
 mod domain;
 mod manifest;
 mod signature;
 mod tar;
 mod tray;
 
+pub(crate) use capability::{allows_default_hook, check_capability_delivery};
 pub use domain::verify_package_for;
-pub(crate) use manifest::{check_capability_delivery, check_platform, check_remain_after_exit};
+pub(crate) use manifest::{check_platform, check_remain_after_exit};
 pub use manifest::{
     declares_hooks, parse_manifest, valid_display_name, valid_version, validate_manifest,
 };

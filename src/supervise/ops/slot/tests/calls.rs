@@ -275,6 +275,7 @@ done
     fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).expect("chmod");
 
     let exec = Exec {
+        modes: Default::default(),
         path: "/bin/sh".into(),
         args: vec![script.to_string_lossy().to_string()],
         env: BTreeMap::new(),
