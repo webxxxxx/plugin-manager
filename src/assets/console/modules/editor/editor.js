@@ -556,10 +556,9 @@ function flowEditorAdd(docKey, target, point) {
     toast('目录里找不到能力 ' + target, 'err');
     return;
   }
-  const steps = flowEditorSteps(docKey);
   const step = { id: feNextId(docKey), target: target, input: {} };
   if (row.stream) step.stream = { mode: 'collect' };
-  steps.push(step);
+  flowEditorEntry(docKey).model.addStep(step);
   const fromPoint = point && typeof point.x === 'number' && typeof point.y === 'number';
   if (fromPoint) feSetPos(docKey, step.id, Math.max(8, point.x - FE_NODE_W / 2), Math.max(8, point.y - 46));
   flowEditorMarkDirty(docKey);
@@ -755,15 +754,9 @@ function flowEditorConnect(docKey, fromId, toId) {
   delete links.start[toId];
   delete links.end[fromId];
   const slot = fePickInputSlot(to);
-  const ref = { $from: fePickRefPath(from, slot) };
-  to.input = (to.input && typeof to.input === 'object' && !Array.isArray(to.input)) ? to.input : {};
-  if (slot.whole) to.input = ref;
-  else to.input[slot.key] = ref;
   // 只记直接来源：needs 的祖先闭包由来源自己携带，重复展开只会把画布
   // 塞满虚线，也白白占 MAX_NEEDS 的额度。
-  const needs = Array.isArray(to.needs) ? to.needs.slice() : [];
-  if (needs.indexOf(fromId) < 0) needs.push(fromId);
-  to.needs = needs;
+  flowEditorEntry(docKey).model.connect(fromId, toId, slot, fePickRefPath(from, slot));
   flowEditorMarkDirty(docKey);
   flowEditorTouched();
   return '已连 ' + fromId + ' → ' + toId + '.' + (slot.whole ? 'input' : slot.key);

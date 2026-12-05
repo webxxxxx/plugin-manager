@@ -135,25 +135,10 @@ pub(crate) fn prepare_upsert(
     let existing = find_definition(&dir, &id).map_err(|error| {
         Problem::Internal.error(format!("cannot scan {}: {error}", dir.display()))
     })?;
-    match (precondition.if_match.as_deref(), existing.as_ref()) {
-        (Some(expected), Some((_, document))) => {
-            let current = definition_revision(document);
-            if current != expected {
-                return Err(Problem::Conflict.error(format!(
-                    "the flow definition changed since it was read (current revision: {current})"
-                )));
-            }
-        }
-        (Some(_), None) => {
-            return Err(Problem::Conflict
-                .error("If-Match names a definition that no longer exists; reload before saving"));
-        }
-        (None, Some(_)) if precondition.required => {
-            return Err(Problem::Conflict
-                .error("If-Match is required to replace an existing flow definition"));
-        }
-        (None, _) => {}
-    }
+    check_precondition(
+        existing.as_ref().map(|(_, document)| document),
+        precondition,
+    )?;
     if let Some((path, document)) = &existing {
         if path != &target {
             return Err(Problem::Conflict.error(format!(
@@ -487,6 +472,34 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
+/// One place for the editor's optimistic-concurrency decision, so the
+/// `(None, Some)` / `(Some, None)` branches are testable without a `Supervisor`.
+fn check_precondition(
+    existing: Option<&Value>,
+    precondition: &Precondition,
+) -> Result<(), ProblemError> {
+    match (precondition.if_match.as_deref(), existing) {
+        (Some(expected), Some(document)) => {
+            let current = definition_revision(document);
+            if current != expected {
+                return Err(Problem::Conflict.error(format!(
+                    "the flow definition changed since it was read (current revision: {current})"
+                )));
+            }
+        }
+        (Some(_), None) => {
+            return Err(Problem::Conflict
+                .error("If-Match names a definition that no longer exists; reload before saving"));
+        }
+        (None, Some(_)) if precondition.required => {
+            return Err(Problem::Conflict
+                .error("If-Match is required to replace an existing flow definition"));
+        }
+        (None, _) => {}
+    }
+    Ok(())
+}
+
 fn definition_bytes(value: &Value) -> Result<Vec<u8>, serde_json::Error> {
     let mut bytes = serde_json::to_vec_pretty(value)?;
     bytes.push(b'\n');
@@ -575,6 +588,61 @@ mod tests {
             first,
             definition_revision(&value),
             "layout is part of the revision"
+        );
+    }
+
+    /// #626: the editor's precondition has explicit create/replace branches.
+    #[test]
+    fn precondition_branches_are_explicit() {
+        let document = serde_json::json!({
+            "schema": 1,
+            "id": "demo",
+            "version": "1.0.0",
+            "desc": "d",
+            "flow": {"steps": []}
+        });
+        let revision = definition_revision(&document);
+        let required = Precondition {
+            if_match: None,
+            required: true,
+        };
+        assert_eq!(
+            check_precondition(Some(&document), &required)
+                .expect_err("missing If-Match on replace")
+                .problem,
+            Problem::Conflict
+        );
+        assert_eq!(
+            check_precondition(
+                Some(&document),
+                &Precondition {
+                    if_match: Some("sha256:stale".into()),
+                    required: true
+                }
+            )
+            .expect_err("stale If-Match")
+            .problem,
+            Problem::Conflict
+        );
+        assert!(check_precondition(
+            Some(&document),
+            &Precondition {
+                if_match: Some(revision),
+                required: true
+            }
+        )
+        .is_ok());
+        assert!(check_precondition(
+            None,
+            &Precondition {
+                if_match: Some("sha256:gone".into()),
+                required: true
+            }
+        )
+        .is_err());
+        assert!(
+            check_precondition(None, &required).is_ok(),
+            "create may omit If-Match"
         );
     }
 

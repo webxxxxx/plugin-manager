@@ -125,10 +125,10 @@ function flow(steps, extra = {}) {
     { id: "b", target: "svc.version" }
   ]);
   const doc = new FlowDoc(definition);
-  doc.connect("a", "b", { key: "v", whole: false });
+  doc.connect("a", "b", { key: "v", whole: false }, "/steps/a/output/version");
   const b = doc.step("b");
   assert.equal(b.needs.join(","), "a");
-  assert.equal(b.input.v.$from, "/steps/a/output/v");
+  assert.equal(b.input.v.$from, "/steps/a/output/version");
   doc.setInput("b", { v: { $from: "/steps/a/output/version" } });
   assert.equal(doc.step("b").input.v.$from, "/steps/a/output/version");
   doc.removeStep("a");
@@ -155,6 +155,25 @@ function flow(steps, extra = {}) {
     outputSchema: { type: "object" }
   }]);
   assert.equal(view.nodes[0].output[0].opaque, true);
+}
+
+{
+  const steps = [];
+  for (let i = 0; i < 30; i += 1) {
+    steps.push({ id: "s" + i, target: "svc.version", needs: i ? ["s" + (i - 1)] : [] });
+  }
+  const definition = flow(steps);
+  const doc = new FlowDoc(definition);
+  for (let i = 0; i < 30; i += 1) doc.move("s" + i, 20 + i * 7, 40 + i * 3);
+  const saved = JSON.parse(JSON.stringify(doc.definition));
+  assert.equal(JSON.stringify(saved.flow), JSON.stringify(definition.flow), "layout save keeps flow");
+  const reloaded = new FlowDoc(saved);
+  const view = buildView(reloaded.definition, targets);
+  assert.equal(view.nodes.length, 30);
+  for (let i = 0; i < 30; i += 1) {
+    assert.equal(view.nodes[i].position.x, 20 + i * 7);
+    assert.equal(view.nodes[i].position.y, 40 + i * 3);
+  }
 }
 
 }
