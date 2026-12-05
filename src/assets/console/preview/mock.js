@@ -146,25 +146,25 @@
   const targets = [
     {
       service: "svc", capability: "health", desc: "svcd health", effect: "read",
-      idempotent: true, stream: false, state: "running", kind: "core", category: "core",
+      idempotent: true, stream: false, state: "running", kind: "core", category: "builtin",
       inputSchema: { type: "object", properties: {} },
       outputSchema: { type: "object", properties: { state: { type: "string" } } },
     },
     {
       service: "file", capability: "read", desc: "读一个 UTF-8 文件", effect: "read",
-      idempotent: true, stream: false, state: "running", kind: "core", category: "file",
+      idempotent: true, stream: false, state: "running", kind: "core", category: "builtin",
       inputSchema: { type: "object", properties: { path: { type: "string" } }, required: ["path"] },
       outputSchema: { type: "object", properties: { path: { type: "string" }, text: { type: "string" }, bytes: { type: "integer" } } },
     },
     {
       service: "url", capability: "sse", desc: "SSE 订阅", effect: "read",
-      idempotent: true, stream: true, state: "running", kind: "core", category: "url",
+      idempotent: true, stream: true, state: "running", kind: "core", category: "builtin",
       inputSchema: { type: "object", properties: { url: { type: "string" }, timeout_ms: { type: "integer" } }, required: ["url"] },
       outputSchema: { type: "object", properties: { events: { type: "integer" }, closed: { type: "string" } } },
     },
     {
       service: "hello-world", capability: "greet", desc: "打招呼", effect: "write",
-      idempotent: false, stream: false, state: "running", kind: "plugin", category: "plugin",
+      idempotent: false, stream: false, state: "running", kind: "plugin", category: "greeting",
       inputSchema: { type: "object", properties: { name: { type: "string" } }, required: ["name"] },
       outputSchema: { type: "object", properties: { message: { type: "string" } } },
     },

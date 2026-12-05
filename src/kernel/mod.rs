@@ -16,6 +16,7 @@
 
 pub mod builtin;
 pub mod call;
+pub mod category;
 pub mod contract;
 pub mod failure;
 pub mod hook;

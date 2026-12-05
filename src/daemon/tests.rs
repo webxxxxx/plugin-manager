@@ -51,6 +51,7 @@ fn capability(name: &str) -> KernelCapability {
 fn plugin(id: &str, caps: &[&str]) -> Service {
     let caps = caps.iter().map(|cap| capability(cap)).collect();
     Service {
+        category: None,
         kind: Kind::Plugin,
         contract: crate::kernel::registry::contract_for(
             id,
@@ -72,6 +73,7 @@ fn service(id: &str, deps: &[&str]) -> Service {
         &crate::platform::limits::test_default(),
     );
     Service {
+        category: None,
         id: id.into(),
         kind: Kind::Core,
         version: "1.0.0".into(),
@@ -239,6 +241,7 @@ while ($null -ne ($line = $reader.ReadLine())) {
 fn tool_service(id: &str, kind: Kind, caps: &[&str], root: &Path) -> Service {
     let caps = caps.iter().map(|cap| capability(cap)).collect();
     Service {
+        category: None,
         kind,
         desc: "tools".into(),
         contract: crate::kernel::registry::contract_for(
@@ -992,61 +995,6 @@ fn start_refuses_a_failed_dependency() {
     );
 }
 
-fn two_owners(id: &str) -> Service {
-    Service {
-        impl_ref: Some(crate::kernel::contract::ImplRef {
-            tag: "builtin".into(),
-            binding: json!({}),
-        }),
-        ..service(id, &[])
-    }
-}
-
-#[test]
-fn a_reload_rejects_two_owners_and_leaves_the_live_service_and_slot_alone() {
-    let (_sender, receiver) = mpsc::channel();
-    let mut daemon = Daemon::new(registry(vec![service("live", &[])]), receiver, None);
-
-    let mut desired = BTreeMap::new();
-    desired.insert("bad".to_string(), two_owners("bad"));
-    let mut conflicting_live = two_owners("live");
-    conflicting_live.version = "9.9.9".into();
-    conflicting_live.contract = crate::kernel::registry::contract_for(
-        "live",
-        "9.9.9",
-        conflicting_live.contract.surface().to_vec(),
-        crate::kernel::registry::Carrier::Launcher,
-        &crate::platform::limits::test_default(),
-    );
-    desired.insert("live".to_string(), conflicting_live);
-
-    let (added, updated) = daemon.host.apply_definitions(desired);
-
-    assert!(
-        added.is_empty(),
-        "a rejected new service must not be reported as added"
-    );
-    assert!(
-        updated.is_empty(),
-        "a rejected update must not be reported as updated"
-    );
-    assert!(daemon.host.registry.get("bad").is_none());
-    assert!(
-        !daemon.host.slots.contains_key("bad"),
-        "a rejected new service must not leave a slot behind"
-    );
-    let live = daemon.host.registry.get("live").expect("live service");
-    assert_eq!(
-        live.version, "1.0.0",
-        "a rejected update must not reach the registry"
-    );
-    assert_eq!(live.carrier(), Ok(crate::kernel::registry::Carrier::Slot));
-    assert!(
-        daemon.host.slots.contains_key("live"),
-        "the live slot must survive a rejected update"
-    );
-}
-
 #[test]
 fn the_assembly_point_keeps_one_carrier_per_service() {
     let mut registry = Registry::with_builtin(&crate::platform::limits::test_default());
@@ -1620,4 +1568,5 @@ mod call;
 mod flow;
 mod one_shot;
 mod plugins;
+mod reload;
 mod timers;

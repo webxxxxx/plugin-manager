@@ -41,6 +41,10 @@ pub struct Manifest {
     pub name: String,
     pub version: String,
     pub desc: String,
+    /// 展示分类（#513）：商城与编辑器分组用的单个 slug，与 `desc` 同级。
+    /// 宿主只校验形态（`kernel::category`），词表不闭集合；缺省投影为 `other`。
+    #[serde(default)]
+    pub category: Option<String>,
     /// Who wrote the plugin: a declared attribution, not a verified identity.
     /// The store shows it next to the signature-derived publisher so a reader
     /// can tell the two apart. Optional so every existing package stays valid.

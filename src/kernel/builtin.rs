@@ -337,6 +337,7 @@ fn builtin_service(
     limits: &Limits,
 ) -> Service {
     Service {
+        category: None,
         id: id.into(),
         kind: Kind::Core,
         version: env!("CARGO_PKG_VERSION").into(),

@@ -36,7 +36,20 @@ pub fn parse_manifest(bytes: &[u8]) -> Result<Manifest, ProblemError> {
     }
     check_version(&m.version)?;
     check_attribution(&m)?;
+    check_category(&m)?;
     Ok(m)
+}
+
+/// 展示分类（#513）：形态只由 `kernel::category` 判，插件清单与服务/flow 定义
+/// 共用同一条规则，两个加载器不会漂移。错误点名 `category` 与值。
+fn check_category(manifest: &Manifest) -> Result<(), ProblemError> {
+    match manifest.category.as_deref() {
+        Some(category) => crate::kernel::category::shape_problem(category)
+            .map_or(Ok(()), |reason| {
+                Err(Problem::Invalid.error(format!("category {reason}")))
+            }),
+        None => Ok(()),
+    }
 }
 
 /// The compatibility contract (#462): read the fields that decide whether this
@@ -700,6 +713,29 @@ mod tests {
             .expect("object")
             .extend(extra.as_object().expect("object").clone());
         parse_manifest(&serde_json::to_vec(&manifest).expect("json"))
+    }
+
+    /// #513: 分类是作者声明的单个 slug，宿主只校验形态；保留值与超长都要报错。
+    #[test]
+    fn a_category_is_an_optional_lowercase_slug() {
+        let parsed = manifest_with(json!({"category": "network"})).expect("declared");
+        assert_eq!(parsed.category.as_deref(), Some("network"));
+        manifest_with(json!({})).expect("absent is legal");
+
+        // 清单侧的错误必须点名 `category`，否则作者不知道是哪个字段被拒。
+        for (value, reason) in [
+            ("Network", "lowercase slug"),
+            ("net_work", "lowercase slug"),
+            ("builtin", "reserved for built-in"),
+        ] {
+            let error = manifest_with(json!({"category": value})).expect_err(value);
+            let text = error.to_string();
+            assert!(text.contains("category"), "{value}: {text}");
+            assert!(text.contains(reason), "{value}: {text}");
+        }
+        let error = manifest_with(json!({"category": "a".repeat(33)})).expect_err("too long");
+        assert!(error.to_string().contains("category"), "{error}");
+        assert!(error.to_string().contains("longer than"), "{error}");
     }
 
     /// #462: a plugin written for a newer host says so in the manifest; the

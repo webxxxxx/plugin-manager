@@ -3,6 +3,7 @@
 use super::*;
 
 mod flow_definition;
+mod targets;
 
 #[cfg(feature = "flow")]
 fn flow_service_with(id: &str, desc: &str, flow: serde_json::Value) -> Service {
@@ -12,6 +13,7 @@ fn flow_service_with(id: &str, desc: &str, flow: serde_json::Value) -> Service {
         id.to_string(),
         "1.0.0".into(),
         desc.into(),
+        None,
         flow,
         &parsed,
         &limits,
@@ -28,6 +30,7 @@ fn streaming_plugin(id: &str) -> Service {
     let mut cap = capability("events");
     cap.stream = true;
     Service {
+        category: None,
         kind: Kind::Plugin,
         contract: crate::kernel::registry::contract_for(
             id,
@@ -468,6 +471,21 @@ fn flow_validate_reports_loader_codes_without_writing() {
         "{bad}"
     );
 
+    // A category shape error is a loader code, not a transport error (#513).
+    let mut wrong_category = definition("digest", "svc.version");
+    wrong_category["category"] = json!("Operations");
+    let refused = send_on(
+        &mut daemon,
+        channel::Endpoint::User,
+        "flow.validate",
+        json!({"definition": wrong_category}),
+    );
+    assert_eq!(refused["result"]["ok"], false, "{refused}");
+    assert_eq!(
+        refused["result"]["issues"][0]["code"], "flow.category",
+        "{refused}"
+    );
+
     // A self-target is a target error; validation writes nothing.
     let own = send_on(
         &mut daemon,
@@ -565,60 +583,6 @@ fn flow_upsert_refuses_to_overwrite_a_non_flow_file() {
         "the exec definition must survive"
     );
 }
-
-#[cfg(feature = "flow")]
-#[test]
-fn flow_targets_lists_callable_capabilities() {
-    let (mut daemon, _dir) = daemon_with_settings(
-        registry(vec![
-            plugin("stream", &["push", "status"]),
-            streaming_plugin("sse"),
-        ]),
-        Default::default(),
-    );
-
-    let listed = send_on(
-        &mut daemon,
-        channel::Endpoint::User,
-        "flow.targets",
-        json!({}),
-    );
-    let rows = listed["result"]["targets"].as_array().expect("targets");
-    assert_eq!(rows.len(), 3, "{listed}");
-    let push = rows
-        .iter()
-        .find(|row| row["capability"] == "push")
-        .expect("push");
-    assert_eq!(push["service"], "stream");
-    assert_eq!(push["kind"], "plugin");
-    assert_eq!(push["effect"], "write");
-    assert_eq!(push["idempotent"], false);
-    assert_eq!(push["stream"], false);
-    assert!(push["inputSchema"].is_object(), "{push}");
-
-    let events = rows
-        .iter()
-        .find(|row| row["capability"] == "events")
-        .expect("events");
-    assert_eq!(events["service"], "sse");
-    assert_eq!(events["stream"], true, "{events}");
-
-    let filtered = send_on(
-        &mut daemon,
-        channel::Endpoint::User,
-        "flow.targets",
-        json!({"service": "stream"}),
-    );
-    assert_eq!(filtered["result"]["targets"].as_array().unwrap().len(), 2);
-    let none = send_on(
-        &mut daemon,
-        channel::Endpoint::User,
-        "flow.targets",
-        json!({"service": "nope"}),
-    );
-    assert_eq!(none["result"]["targets"], json!([]));
-}
-
 #[cfg(feature = "flow")]
 #[test]
 fn flow_logs_is_an_empty_tail_before_the_engine_writes() {

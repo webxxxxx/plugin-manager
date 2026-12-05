@@ -258,7 +258,7 @@ pub(crate) fn targets_of(registry: &Registry, only: Option<&str>) -> Value {
                 } else {
                     "core"
                 },
-                "category": category(service),
+                "category": service.category_label(),
             });
             if let Some(input) = &capability.input_schema {
                 row["inputSchema"] = input.clone();

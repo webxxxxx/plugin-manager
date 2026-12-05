@@ -295,6 +295,7 @@ pub(crate) fn service_from_manifest(
         protocol: manifest.protocol,
         desc: manifest.desc.clone(),
         display_name: Some(manifest.name.clone()),
+        category: manifest.category.clone(),
         deps: manifest.dependencies.clone(),
         contract,
         impl_ref: None,
@@ -706,6 +707,31 @@ mod tests {
 
         assert!(service.exec.as_ref().expect("exec").interpreter.is_none());
         assert!(service.lifecycle.is_none());
+    }
+
+    /// 分类随清单进 Service（#513）：声明的用自己的值，没声明的是 `None`
+    /// （投影层再落到 `other`）。
+    #[test]
+    fn scan_carries_the_manifest_category_into_the_service() {
+        let declared = "category-declared";
+        let undeclared = "category-undeclared";
+        make_plugin(declared, "", false);
+        make_plugin(undeclared, "", false);
+        rewrite_plugin_manifest(declared, |manifest| {
+            manifest["category"] = serde_json::json!("storage");
+        });
+
+        let (services, _) = scan(paths(), &crate::platform::limits::test_default());
+        let category = |id: &str| {
+            services
+                .iter()
+                .find(|service| service.id == id)
+                .unwrap_or_else(|| panic!("{id} is scanned"))
+                .category_label()
+                .to_string()
+        };
+        assert_eq!(category(declared), "storage");
+        assert_eq!(category(undeclared), crate::kernel::category::OTHER);
     }
 
     fn rewrite_plugin_manifest(id: &str, edit: impl FnOnce(&mut serde_json::Value)) {

@@ -231,6 +231,11 @@ pub fn parse_definition(
 
     let definition: CoreDefinition = serde_json::from_value(value.clone())
         .map_err(|error| fail(format!("invalid definition: {}", error)))?;
+    if let Some(category) = definition.category.as_deref() {
+        if let Some(reason) = crate::kernel::category::shape_problem(category) {
+            return Err(fail(format!("flow.category: {reason}")));
+        }
+    }
     // The JSON id is authoritative; the file name is only the conventional
     // `<id>.json` location. This is what catches two files claiming one id.
     validate(definition, limits).map_err(fail)
@@ -242,6 +247,9 @@ struct CoreDefinition {
     id: String,
     version: String,
     desc: String,
+    /// 展示分类（#513）：与 `desc` 同级的作者声明，宿主只校验形态。
+    #[serde(default)]
+    category: Option<String>,
     /// Required with `exec`; a flow definition must not carry it (#497).
     #[serde(default)]
     protocol: Option<u32>,
@@ -458,6 +466,7 @@ fn validate_exec(
         protocol,
         desc: definition.desc,
         display_name: None,
+        category: definition.category,
         deps: dependencies,
         contract,
         impl_ref: None,
