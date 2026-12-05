@@ -964,8 +964,8 @@ fn a_flow_folds_the_plugin_ui_sse_and_ws_streams() {
                 "desc": "read both plugin UI streams",
                 "output": "ws",
                 "inputSchema": {"type": "object", "properties": {}},
-                "effect": "read",
-                "idempotent": true
+                "effect": "write",
+                "idempotent": false
             }
         }
     });
