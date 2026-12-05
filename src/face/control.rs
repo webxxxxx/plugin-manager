@@ -198,6 +198,12 @@ pub enum Command {
     FlowRunInput {
         run: String,
     },
+    /// 只读聚合：按 flow / target 的调用次数与耗时（#580）。
+    #[cfg(feature = "flow")]
+    FlowStats {
+        flow: Option<String>,
+        since_secs: Option<u64>,
+    },
     /// Delete one finished run record (#543).
     #[cfg(feature = "flow")]
     FlowRunDelete {

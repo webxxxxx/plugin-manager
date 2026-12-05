@@ -35,6 +35,10 @@ pub(crate) fn parse(
         "flow.run.input" => Ok(Command::FlowRunInput {
             run: required_string(id, params, "id", "flow.run.input requires id")?,
         }),
+        "flow.stats" => Ok(Command::FlowStats {
+            flow: optional_string(params, "flow"),
+            since_secs: optional_u64(id.clone(), params, "since_secs")?,
+        }),
         "flow.run.delete" => Ok(Command::FlowRunDelete {
             run: required_string(id, params, "id", "flow.run.delete requires id")?,
         }),
@@ -158,6 +162,27 @@ pub(crate) fn parse(
 
 fn optional_string(params: &Value, key: &str) -> Option<String> {
     params.get(key).and_then(Value::as_str).map(str::to_string)
+}
+
+/// 可选的正整数秒（`flow.stats` 的 `since_secs`）；0 与负数都算非法。
+#[allow(clippy::result_large_err)] // The response is the wire value.
+fn optional_u64(
+    id: Option<Value>,
+    params: &Value,
+    key: &str,
+) -> Result<Option<u64>, rpc::Response> {
+    match params.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => match value.as_u64().filter(|value| *value > 0) {
+            Some(value) => Ok(Some(value)),
+            None => Err(rpc::err_data(
+                id,
+                -32602,
+                &format!("{key} must be a positive integer"),
+                Problem::Invalid.error_data(),
+            )),
+        },
+    }
 }
 
 #[allow(clippy::result_large_err)] // The response is the wire value.

@@ -1315,6 +1315,18 @@ impl Daemon {
                 ),
             },
             #[cfg(feature = "flow")]
+            control::Command::FlowStats { flow, since_secs } => {
+                let filter = crate::supervise::ops::flow_stats::Filter { flow, since_secs };
+                rpc::ok(
+                    id,
+                    crate::supervise::ops::flow_stats::aggregate(
+                        &self.engine.history(),
+                        &filter,
+                        clock.epoch_ms(),
+                    ),
+                )
+            }
+            #[cfg(feature = "flow")]
             control::Command::FlowRunInput { run } => match self.engine.read_run_input(&run) {
                 Ok(input) => rpc::ok(id, json!({ "run": run, "input": input })),
                 Err(crate::orchestrate::ops::engine::RunInputError::UnknownRun) => rpc::err_data(

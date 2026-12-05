@@ -85,6 +85,11 @@ mod orchestrated {
             older_than_days: Option<u32>,
             all: bool,
         },
+        Stats {
+            flow: Option<String>,
+            since_secs: Option<u64>,
+            json: bool,
+        },
     }
 
     pub fn run(args: Vec<String>) -> i32 {
@@ -115,6 +120,11 @@ mod orchestrated {
             Command::Resume { run, from, force } => {
                 checkpoint::resume(&config, &run, from.as_deref(), force)
             }
+            Command::Stats {
+                flow,
+                since_secs,
+                json,
+            } => stats(&config, flow.as_deref(), since_secs, json),
             Command::Checkpoints { flow } => checkpoint::checkpoints(&config, flow.as_deref()),
             Command::CheckpointClean {
                 flow,
@@ -162,6 +172,7 @@ mod orchestrated {
             Some("delete") => parse_delete(&args[1..]),
             Some("approve") => parse_approve(&args[1..]),
             Some("resume") => checkpoint::parse_resume(&args[1..]),
+            Some("stats") => parse_stats(&args[1..]),
             Some("checkpoints") => checkpoint::parse_checkpoints(&args[1..]),
             Some("checkpoint") => checkpoint::parse_checkpoint(&args[1..]),
             _ => Err(()),
@@ -222,6 +233,53 @@ mod orchestrated {
             index += 1;
         }
         Ok(Command::Runs { flow, state, limit })
+    }
+
+    /// `flow stats [--flow <id>] [--since <dur>] [--json]`（#580）。
+    /// `--since` 的单位后缀：`s` / `m` / `h` / `d`；纯数字按天。
+    fn parse_stats(args: &[String]) -> Result<Command, ()> {
+        let mut flow = None;
+        let mut since_secs = None;
+        let mut json = false;
+        let mut index = 0;
+        while index < args.len() {
+            let arg = &args[index];
+            if arg == "--flow" {
+                flow = Some(non_empty(next_value(args, &mut index)?)?);
+            } else if let Some(value) = arg.strip_prefix("--flow=") {
+                flow = Some(non_empty(value)?);
+            } else if arg == "--since" {
+                since_secs = Some(duration_secs(next_value(args, &mut index)?)?);
+            } else if let Some(value) = arg.strip_prefix("--since=") {
+                since_secs = Some(duration_secs(value)?);
+            } else if arg == "--json" {
+                json = true;
+            } else {
+                return Err(());
+            }
+            index += 1;
+        }
+        Ok(Command::Stats {
+            flow,
+            since_secs,
+            json,
+        })
+    }
+
+    /// `30m` / `12h` / `7d` / `3600s`；纯数字按天。0 与溢出都拒绝。
+    fn duration_secs(value: &str) -> Result<u64, ()> {
+        let (number, factor) = match value.chars().last().ok_or(())? {
+            's' => (&value[..value.len() - 1], 1u64),
+            'm' => (&value[..value.len() - 1], 60),
+            'h' => (&value[..value.len() - 1], 3_600),
+            'd' => (&value[..value.len() - 1], 86_400),
+            _ => (value, 86_400),
+        };
+        let number: u64 = number.parse().map_err(|_| ())?;
+        number
+            .checked_mul(factor)
+            .filter(|secs| *secs > 0)
+            .ok_or(())
     }
 
     fn limit_arg(value: &str) -> Result<usize, ()> {
@@ -342,6 +400,9 @@ mod orchestrated {
         eprintln!("       flow delete <id> [--force]");
         eprintln!("       flow approve <run> [--note <text>]");
         eprintln!("       flow resume <run> [--from <step>] [--force]   (finished runs; --from reruns from any checkpointed step)");
+        eprintln!(
+            "       flow stats [--flow <id>] [--since <dur>] [--json]   (dur: 30m/12h/7d; bare = days)"
+        );
         eprintln!("       flow checkpoints [--flow <id>]");
         eprintln!("       flow checkpoint clean [--flow <id>] [--older-than N] [--all]");
     }
@@ -475,6 +536,79 @@ mod orchestrated {
                 .map(|call| format!("capability:{call}"))
                 .unwrap_or_else(|| "capability".into()),
         }
+    }
+
+    fn stats(config: &Config, flow: Option<&str>, since_secs: Option<u64>, json: bool) -> i32 {
+        let mut params = json!({});
+        if let Some(flow) = flow {
+            params["flow"] = json!(flow);
+        }
+        if let Some(secs) = since_secs {
+            params["since_secs"] = json!(secs);
+        }
+        let result = match request(config, "flow.stats", params) {
+            Ok(result) => result,
+            Err(code) => return code,
+        };
+        if json {
+            match serde_json::to_string_pretty(&result) {
+                Ok(text) => println!("{text}"),
+                Err(error) => {
+                    eprintln!("flow: cannot render stats: {error}");
+                    return EXIT_SERVICE_ERROR;
+                }
+            }
+            return EXIT_OK;
+        }
+        print!("{}", render_stats(&result));
+        EXIT_OK
+    }
+
+    /// 文本表：每 flow 一行，再每 target 一行；空窗口给出明确提示。
+    fn render_stats(result: &Value) -> String {
+        let runs = result
+            .pointer("/window/runs")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        if runs == 0 {
+            return "no flow runs in the window\n".to_string();
+        }
+        let mut out = String::new();
+        out.push_str("FLOW\tRUNS\tOK\tFAIL\tCANCELLED\tAVG_MS\tP95_MS\tSTEPS\n");
+        if let Some(flows) = result.get("flows").and_then(Value::as_array) {
+            for flow in flows {
+                out.push_str(&format!(
+                    "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+                    text(flow, "flow"),
+                    number(flow, "runs"),
+                    number(flow, "succeeded"),
+                    number(flow, "failed"),
+                    number(flow, "cancelled"),
+                    number(flow, "avg_ms"),
+                    number(flow, "p95_ms"),
+                    number(flow, "steps"),
+                ));
+            }
+        }
+        out.push_str("\nTARGET\tCALLS\tFAILED\tAVG_MS\tMAX_MS\tRETRIES\n");
+        if let Some(targets) = result.get("targets").and_then(Value::as_array) {
+            for target in targets {
+                out.push_str(&format!(
+                    "{}\t{}\t{}\t{}\t{}\t{}\n",
+                    text(target, "target"),
+                    number(target, "calls"),
+                    number(target, "failed"),
+                    number(target, "avg_ms"),
+                    number(target, "max_ms"),
+                    number(target, "retries"),
+                ));
+            }
+        }
+        out
+    }
+
+    fn number(value: &Value, key: &str) -> u64 {
+        value.get(key).and_then(Value::as_u64).unwrap_or(0)
     }
 
     fn show(config: &Config, run: &str) -> i32 {
@@ -812,6 +946,62 @@ mod orchestrated {
                     all: true
                 }
             );
+        }
+
+        #[test]
+        fn stats_parses_window_flags_and_durations() {
+            match parse(&args(&["stats"])) {
+                Ok(Command::Stats {
+                    flow: None,
+                    since_secs: None,
+                    json: false,
+                }) => {}
+                other => panic!("bare stats: {other:?}"),
+            }
+            match parse(&args(&["stats", "--flow", "digest", "--since", "12h"])) {
+                Ok(Command::Stats {
+                    flow: Some(flow),
+                    since_secs: Some(secs),
+                    json: false,
+                }) => {
+                    assert_eq!(flow, "digest");
+                    assert_eq!(secs, 12 * 3_600);
+                }
+                other => panic!("stats with flags: {other:?}"),
+            }
+            match parse(&args(&["stats", "--since=3", "--json"])) {
+                Ok(Command::Stats {
+                    since_secs: Some(secs),
+                    json: true,
+                    ..
+                }) => assert_eq!(secs, 3 * 86_400, "a bare number means days"),
+                other => panic!("stats with days: {other:?}"),
+            }
+            assert!(parse(&args(&["stats", "--since", "0"])).is_err());
+            assert!(parse(&args(&["stats", "--since", "12x"])).is_err());
+            assert!(parse(&args(&["stats", "--nope"])).is_err());
+        }
+
+        #[test]
+        fn stats_text_and_json_render() {
+            let empty = json!({"window": {"runs": 0}, "flows": [], "targets": []});
+            assert_eq!(render_stats(&empty), "no flow runs in the window\n");
+
+            let value = json!({
+                "window": {"runs": 2},
+                "flows": [{"flow": "digest", "runs": 2, "succeeded": 1, "failed": 1,
+                           "cancelled": 0, "avg_ms": 1200, "p95_ms": 2000, "steps": 4}],
+                "targets": [{"target": "svc.version", "calls": 4, "failed": 1,
+                             "avg_ms": 300, "max_ms": 900, "retries": 2}]
+            });
+            let table = render_stats(&value);
+            assert!(table.contains("FLOW\tRUNS\tOK\tFAIL\tCANCELLED\tAVG_MS\tP95_MS\tSTEPS"));
+            assert!(table.contains("digest\t2\t1\t1\t0\t1200\t2000\t4"));
+            assert!(table.contains("TARGET\tCALLS\tFAILED\tAVG_MS\tMAX_MS\tRETRIES"));
+            assert!(table.contains("svc.version\t4\t1\t300\t900\t2"));
+            assert!(serde_json::to_string_pretty(&value)
+                .expect("json")
+                .contains("\"p95_ms\": 2000"));
         }
 
         #[test]

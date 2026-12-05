@@ -309,6 +309,13 @@ pub const FLOW_TOOLS: &[ManagementTool] = &[
         tier: Endpoint::User,
     },
     ManagementTool {
+        name: "svcd.flow_stats",
+        description: "Read-only aggregates per flow and per target over the retained run window.",
+        input_schema: r#"{"type":"object","properties":{"flow":{"type":"string"},"since_secs":{"type":"integer"}}}"#,
+        method: "flow.stats",
+        tier: Endpoint::User,
+    },
+    ManagementTool {
         name: "svcd.flow_run_input",
         description: "Show the full input of one flow run; a truncated input is read back from its blob.",
         input_schema: r#"{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}"#,
