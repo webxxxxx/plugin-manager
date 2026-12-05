@@ -637,16 +637,78 @@ fn a_flow_definition_can_be_read_and_replaced() {
         "svc.version"
     );
 
+    let revision = read.body["revision"]
+        .as_str()
+        .expect("the definition carries a revision")
+        .to_string();
     let mut updated = read.body["definition"].clone();
     updated["desc"] = json!("改过的描述");
-    let saved = request(
+    let saved = request_with(
+        &address,
+        "PUT",
+        "/api/v1/flows/digest/definition",
+        "application/json",
+        &serde_json::to_vec(&updated).expect("json"),
+        &[("If-Match", revision.as_str())],
+    );
+    assert_eq!(saved.status, 200, "{}", saved.body);
+
+    // Replacing an existing definition without If-Match is refused; a stale
+    // revision is refused the same way.
+    let no_match = request(
         &address,
         "PUT",
         "/api/v1/flows/digest/definition",
         "application/json",
         &serde_json::to_vec(&updated).expect("json"),
     );
-    assert_eq!(saved.status, 200, "{}", saved.body);
+    assert_eq!(no_match.status, 409, "{}", no_match.body);
+    let stale = request_with(
+        &address,
+        "PUT",
+        "/api/v1/flows/digest/definition",
+        "application/json",
+        &serde_json::to_vec(&updated).expect("json"),
+        &[("If-Match", revision.as_str())],
+    );
+    assert_eq!(stale.status, 409, "{}", stale.body);
+
+    // #626: the top-level layout is editor metadata. Saving it must keep the
+    // `flow` section byte-identical (checkpoint binding) and only bump the
+    // revision.
+    let after = request(&address, "GET", "/api/v1/flows/digest/definition", "", b"");
+    let revision = after.body["revision"]
+        .as_str()
+        .expect("revision after desc change")
+        .to_string();
+    let mut with_layout = after.body["definition"].clone();
+    with_layout["layout"] = json!({
+        "schema": 1,
+        "positions": {"ping": {"x": 12, "y": 34}},
+        "end": {"x": 300, "y": 34}
+    });
+    let saved_layout = request_with(
+        &address,
+        "PUT",
+        "/api/v1/flows/digest/definition",
+        "application/json",
+        &serde_json::to_vec(&with_layout).expect("json"),
+        &[("If-Match", revision.as_str())],
+    );
+    assert_eq!(saved_layout.status, 200, "{}", saved_layout.body);
+    let reread = request(&address, "GET", "/api/v1/flows/digest/definition", "", b"");
+    assert_eq!(
+        reread.body["definition"]["layout"]["positions"]["ping"]["x"],
+        12
+    );
+    assert_eq!(
+        reread.body["definition"]["flow"]["steps"][0]["target"], "svc.version",
+        "layout save must not rewrite the flow section"
+    );
+    assert_ne!(
+        reread.body["revision"], after.body["revision"],
+        "layout is part of the editor revision"
+    );
     assert_eq!(saved.body["replaced"], true, "{}", saved.body);
     let roster = request(&address, "GET", "/api/v1/flows", "", b"");
     assert_eq!(roster.body["flows"][0]["desc"], "改过的描述");

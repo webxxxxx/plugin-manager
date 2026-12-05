@@ -296,19 +296,25 @@ impl Daemon {
     pub(crate) fn begin_flow_upsert(
         &mut self,
         definition: Value,
+        if_match: Option<String>,
+        require_if_match: bool,
         call: CallId,
         id: Option<Value>,
         reply: channel::Reply,
     ) {
-        let prepared =
-            match crate::supervise::ops::flow_admin::prepare_upsert(&self.host, &definition) {
-                Ok(prepared) => prepared,
-                Err(error) => {
-                    let response = problem_response(id, -32023, error);
-                    reply.send(rpc::to_line(&stamp_call(response, call)));
-                    return;
-                }
-            };
+        let prepared = match crate::supervise::ops::flow_admin::prepare_upsert(
+            &self.host,
+            &definition,
+            if_match.as_deref(),
+            require_if_match,
+        ) {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                let response = problem_response(id, -32023, error);
+                reply.send(rpc::to_line(&stamp_call(response, call)));
+                return;
+            }
+        };
         match self.host.reload_begin() {
             Ok(plan) => {
                 let flow = prepared.applied.id.clone();

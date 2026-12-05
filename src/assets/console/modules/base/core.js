@@ -519,7 +519,13 @@ async function api(path, options) {
       showLogin();
       throw new Error('需要登录');
     }
-    if (!response.ok) throw new Error(await errorText(response));
+    if (!response.ok) {
+      const refusal = await refusalOf(response);
+      const error = new Error(refusal.message);
+      error.status = refusal.status;
+      error.data = refusal.data;
+      throw error;
+    }
     return response.json();
   });
 }

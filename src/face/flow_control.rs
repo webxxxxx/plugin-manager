@@ -95,6 +95,11 @@ pub(crate) fn parse(
                 "definition",
                 "flow.upsert requires a definition object",
             )?,
+            if_match: optional_string(params, "if_match"),
+            require_if_match: params
+                .get("require_if_match")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
         }),
         "flow.delete" => Ok(Command::FlowDelete {
             id: required_string(id.clone(), params, "id", "flow.delete requires id")?,

@@ -140,18 +140,25 @@ impl ApiFace {
     }
 
     /// `GET /api/v1/flows/{id}/definition`: the stored document, for the
-    /// console's definition editor (#536). Unknown or non-flow ids are the
-    /// daemon's 404/409, not an invented empty document.
+    /// console's definition editor (#536), plus the `revision` the editor must
+    /// send back as `If-Match`. Unknown or non-flow ids are the daemon's
+    /// 404/409, not an invented empty document.
     pub(super) fn flow_definition(&self, call: &ApiCall<'_>) -> Response {
         flow_rpc(self, call, "flow.get", json!({ "id": call.param("id") }))
     }
 
     /// `PUT /api/v1/flows/{id}/definition`: replace the stored document. The
     /// body is the definition itself; its id must match the path so a typo
-    /// cannot land under a different flow. The daemon's upsert validates and
-    /// reloads, and puts the previous bytes back if the loader rejects it.
+    /// cannot land under a different flow. Replacing an existing flow requires
+    /// `If-Match` (the GET revision), so a stale editor cannot overwrite it;
+    /// creating a new flow may omit it. The daemon validates and reloads, and
+    /// puts the previous bytes back if the loader rejects it.
     pub(super) fn flow_definition_put(&self, call: &ApiCall<'_>) -> Response {
         let id = call.param("id");
+        let if_match = call
+            .header("if-match")
+            .map(|value| value.trim().trim_matches('"').to_string())
+            .filter(|value| !value.is_empty());
         let definition: Value = match serde_json::from_slice(call.body()) {
             Ok(value) => value,
             Err(_) => return bad_request("the body must be a JSON flow definition"),
@@ -166,7 +173,11 @@ impl ApiFace {
             self,
             call,
             "flow.upsert",
-            json!({ "definition": definition }),
+            json!({
+                "definition": definition,
+                "if_match": if_match,
+                "require_if_match": true
+            }),
         )
     }
 

@@ -82,6 +82,15 @@ impl<'a> ApiCall<'a> {
         &self.request.body
     }
 
+    /// One request header, case-insensitive. The editor's `If-Match` uses it.
+    pub(crate) fn header(&self, name: &str) -> Option<&'a str> {
+        self.request
+            .headers
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+    }
+
     pub(crate) fn budget(&self) -> &CallBudget {
         &self.budget
     }

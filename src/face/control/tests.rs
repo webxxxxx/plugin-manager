@@ -171,12 +171,31 @@ fn flow_authoring_methods_parse() {
     };
     assert_eq!(parsed["id"], "digest");
 
-    let Command::FlowUpsert { definition: parsed } =
-        command("flow.upsert", json!({"definition": definition}))
+    let Command::FlowUpsert {
+        definition: parsed,
+        if_match,
+        require_if_match,
+    } = command("flow.upsert", json!({"definition": definition}))
     else {
         panic!("flow.upsert did not parse");
     };
     assert_eq!(parsed["id"], "digest");
+    assert!(if_match.is_none());
+    assert!(!require_if_match);
+
+    let Command::FlowUpsert {
+        if_match,
+        require_if_match,
+        ..
+    } = command(
+        "flow.upsert",
+        json!({"definition": definition, "if_match": "sha256:abc", "require_if_match": true}),
+    )
+    else {
+        panic!("flow.upsert with if_match did not parse");
+    };
+    assert_eq!(if_match.as_deref(), Some("sha256:abc"));
+    assert!(require_if_match);
 
     let Command::FlowEstimate { definition: parsed } =
         command("flow.estimate", json!({"definition": definition}))
