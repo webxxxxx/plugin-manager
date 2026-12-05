@@ -238,6 +238,10 @@ _Avoid_: 错误码、错误信息、异常
 
 **人工闸门（Human gate）**:
 step 的 `gate: true`：派发该 step 之前整条 run 进入 `paused`，控制面 `flow.approve <run> [--note]` 批准后只放过一次。暂停不占 `flow_max_runs` 名额、不计入 `flow_max_run_secs`；`flow_pause_timeout_secs` 到期按取消处理；daemon 重启时暂停中的 run 与运行中一样标 failed。暂停只停新派发，已派发的调用让其结算完。
+
+**暂停（Paused）**:
+gate 等待中的 run 状态；不占 `flow_max_runs` 名额、不计墙钟，`flow.approve` 后回 `running`，`flow_pause_timeout_secs` 到期按取消处理。
+_Avoid_: 挂起、阻塞、等待队列
 _Avoid_: 审批流、审批节点、断点
 
 **根 run（Root run）**:
@@ -482,7 +486,7 @@ _Avoid_: 日志（`flows.log` 是审计线）、checkpoint
 _Avoid_: 限流、配额
 
 **触发器（Trigger）**:
-让一条流在某个时刻或某个事件上运行的规则（定时、事件、手动）。
+让一条流在某个时刻运行的规则（`interval` / `cron` 定时，或手动触发）。
 _Avoid_: 定时任务、cron、调度
 
 **汇合（Fan-in）**:

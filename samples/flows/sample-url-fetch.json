@@ -2,7 +2,7 @@
   "schema": 1,
   "id": "sample-url-fetch",
   "version": "1.0.0",
-  "desc": "网站可用性检查：先 HEAD 看状态，200 才 GET 正文；请求失败也能给出摘要",
+  "desc": "网站可用性检查：先 HEAD 看状态，正常才 GET 正文；GET 失败或跳过也能汇总 HEAD 结果",
   "flow": {
     "const": {
       "default_url": "https://example.com/",
@@ -23,6 +23,7 @@
         "target": "url.get",
         "needs": ["head"],
         "join": {"mode": "all_success"},
+        "on_error": "continue",
         "when": {"$lt": [{"$from": "/steps/head/output/status"}, 400]},
         "timeout": 30,
         "input": {

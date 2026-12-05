@@ -3263,6 +3263,30 @@ const CHECKS = [
     },
   },
   {
+    id: "run-gate-approval",
+    run(page) {
+      if (!page.includes("paused: '等待审批'")) {
+        throw new Error("the run state table lost the paused label");
+      }
+      const head = functionBody(page, "runHead");
+      for (const needle of ["run.state === 'paused'", "approveRun", "批准"]) {
+        if (!head.includes(needle)) throw new Error("run head lost " + needle);
+      }
+      const approve = functionBody(page, "approveRun");
+      for (const needle of ["'/approve'", "flowPost", "批准失败", "refreshRunDialog"]) {
+        if (!approve.includes(needle)) throw new Error("approve action lost " + needle);
+      }
+      const detail = functionBody(page, "renderRunDetail");
+      if (!detail.includes("run.state === 'paused'")) {
+        throw new Error("paused runs no longer keep the detail poll alive");
+      }
+      return "paused runs show an approve action and keep polling until the gate is released";
+    },
+    mutate(page) {
+      return page.replace("'/approve'", "'/approve-nope'");
+    },
+  },
+  {
     id: "run-partial-note-has-space-and-no-verdict",
     run(page) {
       const note = cssRule(page, ".run-note");

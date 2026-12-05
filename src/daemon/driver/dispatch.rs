@@ -129,7 +129,7 @@ impl Daemon {
                     None => problem_response(
                         id,
                         -32023,
-                        Problem::Invalid.error("run is not paused at a gate"),
+                        Problem::Conflict.error("run is not paused at a gate"),
                     ),
                 }
             }

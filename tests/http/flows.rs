@@ -141,6 +141,105 @@ fn the_roster_lists_flows_with_their_entry_and_triggers() {
 }
 
 #[test]
+fn a_paused_gate_run_can_be_approved_through_the_console_route() {
+    let mut sandbox = Sandbox::new();
+    write_flow_steps(
+        &sandbox,
+        "gated",
+        "gated",
+        json!([{"id": "ping", "target": "svc.version", "gate": true}]),
+        None,
+    );
+    sandbox.start_daemon();
+    let address = sandbox.wait_for_http();
+    wait_for_state(&sandbox, &address, "gated", "running");
+
+    let queued = request(
+        &address,
+        "POST",
+        "/api/v1/flows/gated/trigger",
+        "application/json",
+        b"{}",
+    );
+    assert_eq!(queued.status, 200, "{}", queued.body);
+    let run = queued.body["run_id"].as_str().expect("run id").to_string();
+    let detail_url = format!("/api/v1/runs/{run}");
+
+    wait_until_within(
+        &sandbox,
+        &format!("run {run} never paused at the gate"),
+        Duration::from_secs(20),
+        || request(&address, "GET", &detail_url, "", b"").body["state"] == "paused",
+        || {
+            let response = request(&address, "GET", &detail_url, "", b"");
+            format!("last record: {}", response.body)
+        },
+    );
+    let paused = request(&address, "GET", &detail_url, "", b"");
+    assert_eq!(paused.body["gate_step"], "ping", "{}", paused.body);
+    assert!(
+        paused.body["paused_at"]
+            .as_str()
+            .is_some_and(|at| !at.is_empty()),
+        "{}",
+        paused.body
+    );
+
+    let approved = request(
+        &address,
+        "POST",
+        &format!("/api/v1/runs/{run}/approve"),
+        "application/json",
+        br#"{"note":"looks good"}"#,
+    );
+    assert_eq!(approved.status, 200, "{}", approved.body);
+    assert_eq!(approved.body["run"], run.as_str());
+    assert_eq!(approved.body["state"], "running", "{}", approved.body);
+
+    wait_until_within(
+        &sandbox,
+        &format!("run {run} never left paused"),
+        Duration::from_secs(20),
+        || request(&address, "GET", &detail_url, "", b"").body["state"] != "paused",
+        || {
+            let response = request(&address, "GET", &detail_url, "", b"");
+            format!("last record: {}", response.body)
+        },
+    );
+    let done = request(&address, "GET", &detail_url, "", b"");
+    assert_eq!(done.body["approve_note"], "looks good", "{}", done.body);
+    assert!(done.body["approved_at"].as_str().is_some(), "{}", done.body);
+
+    // The gate is one-shot: approving the same finished run is a conflict.
+    let again = request(
+        &address,
+        "POST",
+        &format!("/api/v1/runs/{run}/approve"),
+        "application/json",
+        b"{}",
+    );
+    assert_eq!(again.status, 409, "{}", again.body);
+
+    let missing = request(
+        &address,
+        "POST",
+        "/api/v1/runs/nope/approve",
+        "application/json",
+        b"{}",
+    );
+    assert_eq!(missing.status, 404, "{}", missing.body);
+
+    let bad_note = request(
+        &address,
+        "POST",
+        &format!("/api/v1/runs/{run}/approve"),
+        "application/json",
+        br#"{"note": 7}"#,
+    );
+    assert_eq!(bad_note.status, 400, "{}", bad_note.body);
+}
+
+#[test]
 fn a_manual_trigger_queues_a_run_and_the_record_reports_its_steps() {
     let mut sandbox = Sandbox::new();
     write_flow(&sandbox, "digest", "汇总一周", Some(digest_entry()));
