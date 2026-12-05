@@ -6,6 +6,7 @@ use super::*;
 #[test]
 fn an_interpreter_wraps_the_script_and_its_arguments() {
     let exec = Exec {
+        modes: Default::default(),
         path: "clock.sh".into(),
         args: vec!["start".into()],
         env: BTreeMap::new(),

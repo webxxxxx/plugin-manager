@@ -71,9 +71,14 @@ impl SlotFactory {
         self.raw_hub.clone()
     }
 
-    /// A service without `exec` has no slot (builtin or future carriers).
+    /// A service without `exec` has no slot (builtin or future carriers). A
+    /// tool-only package keeps `exec` for its one-shot calls but is never
+    /// supervised (#624), so it gets no slot either.
     pub(crate) fn build(&self, service: &Service) -> Option<Slot> {
         let exec = service.exec.clone()?;
+        if exec.modes.is_tool_only() {
+            return None;
+        }
         let mut slot = Slot::new(
             service.id.clone(),
             exec,

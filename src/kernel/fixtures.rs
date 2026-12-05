@@ -7,6 +7,20 @@
 
 use crate::kernel::registry::{contract_for, Carrier, Exec, Kind, Ready, Restart, Service, State};
 
+/// An inert slot-backed exec for tests that only care about the supervised
+/// shape; the caller overrides `path` / `args` / `ready` with a struct update.
+#[cfg(test)]
+pub(crate) fn test_exec() -> Exec {
+    Exec {
+        path: "/bin/true".into(),
+        args: Vec::new(),
+        env: Default::default(),
+        ready: Ready::Exec,
+        modes: Default::default(),
+        interpreter: None,
+    }
+}
+
 /// A service definition carrying every field the status projection reads, so
 /// the shape tests pin real values instead of nulls.
 pub(crate) fn test_service() -> Service {
@@ -28,6 +42,7 @@ pub(crate) fn test_service() -> Service {
         ),
         impl_ref: None,
         exec: Some(Exec {
+            modes: Default::default(),
             path: "/bin/demo".into(),
             args: Vec::new(),
             env: Default::default(),

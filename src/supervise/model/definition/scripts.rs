@@ -171,6 +171,7 @@ pub(super) fn load_scripts(
             contract,
             impl_ref: None,
             exec: Some(Exec {
+                modes: Default::default(),
                 path: path_text.clone(),
                 // Only an implemented start is called with the action argument;
                 // otherwise svcd executes the script from the top.

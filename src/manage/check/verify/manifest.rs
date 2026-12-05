@@ -3,6 +3,7 @@
 
 use super::*;
 
+use super::capability::{check_capability_delivery, check_capability_names, check_modes};
 use super::tray::check_tray;
 use crate::kernel::registry::{valid_id, Ready};
 
@@ -37,6 +38,7 @@ pub fn parse_manifest(bytes: &[u8]) -> Result<Manifest, ProblemError> {
     check_version(&m.version)?;
     check_attribution(&m)?;
     check_category(&m)?;
+    check_modes(&m)?;
     Ok(m)
 }
 
@@ -239,6 +241,7 @@ fn check_version(value: &str) -> Result<(), ProblemError> {
 /// this before writing so authoring mistakes fail early.
 pub fn validate_manifest(manifest: &Manifest) -> Result<(), ProblemError> {
     check_schema(manifest)?;
+    check_modes(manifest)?;
     check_min_svcd(manifest)?;
     check_attribution(manifest)?;
     let ready = check_ready(manifest)?;
@@ -264,27 +267,7 @@ pub fn validate_manifest(manifest: &Manifest) -> Result<(), ProblemError> {
             }
         }
     }
-    let mut names = BTreeSet::new();
-    for capability in &manifest.capabilities {
-        if capability.name.is_empty() {
-            return Err(Problem::Invalid.error("capability name must not be empty"));
-        }
-        if capability.name.starts_with("svc.") {
-            return Err(Problem::Invalid.error(format!(
-                "capability may not use the svc. prefix: {}",
-                capability.name
-            )));
-        }
-        if capability.name == "start" {
-            return Err(Problem::Invalid
-                .error("capability name \"start\" is reserved for the lifecycle tool"));
-        }
-        if !names.insert(&capability.name) {
-            return Err(
-                Problem::Invalid.error(format!("duplicate capability: {}", capability.name))
-            );
-        }
-    }
+    check_capability_names(manifest)?;
     Ok(())
 }
 
@@ -386,53 +369,12 @@ fn check_ready(manifest: &Manifest) -> Result<Ready, ProblemError> {
     .map_err(|error| Problem::Invalid.error(error.to_string()))
 }
 
-/// One capability has exactly one delivery path (#342): the protocol channel for
-/// a `notify`-ready plugin, a one-shot hook for a plugin with no channel.
-///
-/// The installer's verify step and the boot-time scan both read a manifest, so
-/// this decision lives here once: a second copy drifts, and the two paths start
-/// judging the same package differently.
-pub(crate) fn check_capability_delivery(manifest: &Manifest) -> Result<(), ProblemError> {
-    if manifest.capabilities.is_empty() {
-        return Ok(());
-    }
-    if !no_channel(manifest) {
-        if manifest
-            .capabilities
-            .iter()
-            .any(|capability| capability.hook.is_some())
-        {
-            return Err(Problem::Invalid.error(
-                "a capability hook is only for a plugin with no protocol channel; \
-                 exec.ready=notify already delivers the call",
-            ));
-        }
-        return Ok(());
-    }
-    // No channel: every capability has to bring its own action, or it would be
-    // listed as a tool that can never answer.
-    if let Some(missing) = manifest
-        .capabilities
-        .iter()
-        .find(|capability| capability.hook.is_none())
-    {
-        return Err(Problem::Invalid.error(format!(
-            "exec.ready=exec/port has no protocol channel, so capability {} needs a hook",
-            missing.name
-        )));
-    }
-    Ok(())
-}
-
 /// The delivery rule plus the parts only a package can be held to: the action
 /// exists in `files[]`, its path is well formed, and its timeout is within the
 /// host's bounds. The scan cannot check these — it reads an installed tree, not
 /// a package — which is why they live beside the rule instead of inside it.
 fn check_capabilities_with_exec(manifest: &Manifest) -> Result<(), ProblemError> {
     check_capability_delivery(manifest)?;
-    if !no_channel(manifest) {
-        return Ok(());
-    }
     for capability in &manifest.capabilities {
         let Some(hook) = capability.hook.as_ref() else {
             continue;
@@ -454,10 +396,6 @@ fn check_capabilities_with_exec(manifest: &Manifest) -> Result<(), ProblemError>
         }
     }
     Ok(())
-}
-
-fn no_channel(manifest: &Manifest) -> bool {
-    matches!(manifest.exec.ready.as_deref(), Some("exec") | Some("port"))
 }
 
 fn check_lifecycle(manifest: &Manifest) -> Result<(), ProblemError> {

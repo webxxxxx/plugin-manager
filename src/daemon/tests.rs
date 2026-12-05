@@ -86,9 +86,8 @@ fn service(id: &str, deps: &[&str]) -> Service {
         exec: Some(Exec {
             path: "/bin/true".into(),
             args: Vec::new(),
-            env: Default::default(),
             ready: Ready::Exec,
-            interpreter: None,
+            ..crate::kernel::fixtures::test_exec()
         }),
         lifecycle: None,
         capability_hooks: Default::default(),
@@ -174,9 +173,8 @@ done
         Exec {
             path: "/bin/sh".into(),
             args: vec![script.to_string_lossy().to_string()],
-            env: Default::default(),
             ready: Ready::Notify,
-            interpreter: None,
+            ..crate::kernel::fixtures::test_exec()
         }
     }
     #[cfg(windows)]
@@ -231,9 +229,8 @@ while ($null -ne ($line = $reader.ReadLine())) {
                 "-File".into(),
                 script.to_string_lossy().to_string(),
             ],
-            env: Default::default(),
             ready: Ready::Notify,
-            interpreter: None,
+            ..crate::kernel::fixtures::test_exec()
         }
     }
 }
@@ -272,9 +269,8 @@ fn ping_once_agent(root: &Path) -> Exec {
         Exec {
             path: "/bin/sh".into(),
             args: vec![script.to_string_lossy().to_string()],
-            env: Default::default(),
             ready: Ready::Notify,
-            interpreter: None,
+            ..crate::kernel::fixtures::test_exec()
         }
     }
     #[cfg(windows)]
@@ -302,9 +298,8 @@ fn ping_once_agent(root: &Path) -> Exec {
                 "-File".into(),
                 script.to_string_lossy().to_string(),
             ],
-            env: Default::default(),
             ready: Ready::Notify,
-            interpreter: None,
+            ..crate::kernel::fixtures::test_exec()
         }
     }
 }
@@ -326,9 +321,8 @@ fn slow_ping_agent(root: &Path) -> Exec {
         Exec {
             path: "/bin/sh".into(),
             args: vec![script.to_string_lossy().to_string()],
-            env: Default::default(),
             ready: Ready::Notify,
-            interpreter: None,
+            ..crate::kernel::fixtures::test_exec()
         }
     }
     #[cfg(windows)]
@@ -358,9 +352,8 @@ while ($null -ne [Console]::In.ReadLine()) { }
                 "-File".into(),
                 script.to_string_lossy().to_string(),
             ],
-            env: Default::default(),
             ready: Ready::Notify,
-            interpreter: None,
+            ..crate::kernel::fixtures::test_exec()
         }
     }
 }
@@ -372,9 +365,8 @@ fn exit_zero_exec() -> Exec {
         Exec {
             path: r"C:\Windows\System32\cmd.exe".into(),
             args: vec!["/c".into(), "exit".into(), "0".into()],
-            env: Default::default(),
             ready: Ready::Exec,
-            interpreter: None,
+            ..crate::kernel::fixtures::test_exec()
         }
     }
     #[cfg(not(windows))]
@@ -382,9 +374,8 @@ fn exit_zero_exec() -> Exec {
         Exec {
             path: "/bin/true".into(),
             args: Vec::new(),
-            env: Default::default(),
             ready: Ready::Exec,
-            interpreter: None,
+            ..crate::kernel::fixtures::test_exec()
         }
     }
 }
