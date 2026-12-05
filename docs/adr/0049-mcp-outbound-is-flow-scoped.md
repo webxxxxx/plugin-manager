@@ -2,6 +2,8 @@
 
 ## Status
 
+**Superseded by [ADR-0050](0050-core-capabilities-are-host-managed-packages.md)（2026-12-05）**：MCP 改为宿主托管的 core 包、配置归插件、工具清单走缓存。原文保留作历史。
+
 Accepted（2026-12-05）。落地 #611 的决议，实现见 #615（服务端）与 #616（编辑器）。
 
 ## Context
