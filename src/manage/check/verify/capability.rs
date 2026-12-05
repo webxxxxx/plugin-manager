@@ -56,11 +56,14 @@ pub(crate) fn check_capability_names(manifest: &Manifest) -> Result<(), ProblemE
 
 /// Whether an omitted capability hook gets the `exec` default (#624).
 ///
-/// Only a package that declares `tool` opts in. A package without `modes` keeps
-/// the #342 rule: a no-channel capability must bring its own action, and a
-/// channel peer may not add a second delivery path.
+/// Two opt-ins, both meaning "the capability is answered by running `exec`":
+/// a package that declares `tool`, and a `remain_after_exit` one-shot (its
+/// process already owns no channel, so `exec <capability>` is the natural
+/// action). A package without either keeps the #342 rule: a no-channel
+/// capability must bring its own action, and a channel peer may not add a
+/// second delivery path.
 pub(crate) fn allows_default_hook(manifest: &Manifest) -> bool {
-    manifest.declares_tool()
+    manifest.declares_tool() || manifest.remain_after_exit
 }
 
 /// One capability has exactly one delivery path (#342): the protocol channel for
@@ -77,7 +80,10 @@ pub(crate) fn check_capability_delivery(manifest: &Manifest) -> Result<(), Probl
     if manifest.capabilities.is_empty() {
         return Ok(());
     }
-    if manifest.declares_tool() {
+    // `tool` may mix both delivery paths, and an omitted hook falls back to the
+    // `exec` default for `tool`/`remain_after_exit` — the requirement below
+    // only applies where no default exists.
+    if allows_default_hook(manifest) {
         return Ok(());
     }
     if !no_channel(manifest) {
@@ -205,5 +211,21 @@ mod tests {
 
         value["modes"] = json!(["service", "tool"]);
         validate_manifest(&parse(&value).expect("parse")).expect("tool may carry both");
+    }
+
+    #[test]
+    fn a_remain_after_exit_capability_may_omit_its_hook() {
+        let mut value = value();
+        value["remain_after_exit"] = json!(true);
+        value["capabilities"] = json!([{
+            "name": "status", "desc": "status", "inputSchema": {}
+        }]);
+        validate_manifest(&parse(&value).expect("parse")).expect("default hook");
+
+        // The default is an opt-in: without remain_after_exit the same manifest
+        // keeps the #342 rule.
+        value["remain_after_exit"] = json!(false);
+        let error = validate_manifest(&parse(&value).expect("parse")).expect_err("needs a hook");
+        assert!(error.detail().contains("needs a hook"), "{error}");
     }
 }
