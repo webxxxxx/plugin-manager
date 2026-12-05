@@ -1561,3 +1561,4 @@ mod one_shot;
 mod plugins;
 mod reload;
 mod timers;
+mod tool_only;

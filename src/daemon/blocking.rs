@@ -15,16 +15,18 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{SyncSender, TrySendError};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 use serde_json::{json, Value};
 
 use crate::face::control::Command;
 use crate::kernel::call::CallId;
-use crate::kernel::failure::{Problem, ProblemError};
+use crate::kernel::failure::{Class, Failure, Problem, ProblemError, Retry};
 use crate::manage::ops::bundle::Options;
 use crate::manage::ops::config::ConfigSource;
 use crate::platform::config::Config;
 use crate::platform::log::{self, Level};
+use crate::supervise::ops::slot::HookTask;
 use crate::wire::control::channel::Reply;
 use crate::wire::message::rpc;
 
@@ -363,6 +365,11 @@ pub(super) enum HostTask {
         purge: bool,
         force: bool,
     },
+    /// One tool-only capability hook (#624). It runs a process and waits on
+    /// it, exactly like the other install/remove hook jobs: the daemon event
+    /// loop only submits it and the worker answers the caller's completion
+    /// sink.
+    Hook(HookTask),
 }
 
 /// 宿主池：固定队列上限，任务分派到 `run_host`。
@@ -376,6 +383,7 @@ pub(super) fn pool(threads: usize, completions: SyncSender<Completion>) -> Bound
 fn run_host(task: HostTask, completions: &Mutex<SyncSender<Completion>>) {
     match task {
         HostTask::Reply(work) => run_work(work),
+        HostTask::Hook(task) => task.run(),
         HostTask::InstallVerify {
             call,
             config,
@@ -522,6 +530,19 @@ fn run_work(work: Work) {
     reply.send(rpc::to_line(&super::driver::stamp_call(response, call)));
 }
 
+/// Submit one tool-only hook task (#624). A full or closing pool answers the
+/// caller with a classified `Busy` failure instead of dropping its sink; the
+/// queue itself never grows past its fixed bound.
+pub(super) fn submit_hook(pool: &BoundedPool<HostTask>, task: Box<HookTask>) {
+    match pool.submit(HostTask::Hook(*task)) {
+        Ok(()) => {}
+        // The refusal hands the whole task back, so the caller is still
+        // answerable. This helper only ever submits a hook.
+        Err((busy, HostTask::Hook(task))) => task.answer(hook_busy(busy)),
+        Err((_, _)) => {}
+    }
+}
+
 /// 队列满时的统一回包。
 pub(super) fn busy_response(busy: Busy, id: Option<Value>) -> rpc::Response {
     let detail = match busy {
@@ -529,6 +550,21 @@ pub(super) fn busy_response(busy: Busy, id: Option<Value>) -> rpc::Response {
         Busy::Closed => "busy: the host blocking pool is closing",
     };
     rpc::err_data(id, -32000, detail, Problem::Conflict.error_data())
+}
+
+/// The same refusal as [`busy_response`], shaped as a call failure so a hook
+/// caller completes its sink instead of hanging on a control-channel reply
+/// (#624).
+pub(super) fn hook_busy(busy: Busy) -> Failure {
+    let detail = match busy {
+        Busy::QueueFull => "busy: the host blocking queue is full",
+        Busy::Closed => "busy: the host blocking pool is closing",
+    };
+    Failure::new(
+        Class::Busy,
+        Retry::After(Duration::from_millis(100)),
+        detail,
+    )
 }
 
 #[cfg(test)]
@@ -571,6 +607,17 @@ mod tests {
 
         release_tx.send(()).expect("release");
         pool.shutdown();
+    }
+
+    /// #624: a hook refused by the full pool still answers its caller. The
+    /// refusal becomes a classified `Busy` failure; the sink is never dropped.
+    #[test]
+    fn a_refused_hook_is_answered_busy() {
+        let failure = hook_busy(Busy::QueueFull);
+        assert_eq!(failure.class, Class::Busy);
+        assert!(failure.detail.contains("full"), "{}", failure.detail);
+        let closed = hook_busy(Busy::Closed);
+        assert_eq!(closed.class, Class::Busy);
     }
 
     #[test]

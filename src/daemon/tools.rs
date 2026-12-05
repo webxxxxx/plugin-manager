@@ -201,6 +201,7 @@ impl Daemon {
             Outcome::SlotFailed(failure) => {
                 reply.send(mcp_tools::project_slot_outcome(id, Err(failure), call))
             }
+            Outcome::ToolHook(task) => self.submit_hook(task),
             Outcome::Rejected(rejection) => reply.send(rpc::to_line(
                 &mcp_tools::project_rejection(id, rejection, call),
             )),

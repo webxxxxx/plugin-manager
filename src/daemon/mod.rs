@@ -225,4 +225,11 @@ impl Daemon {
         self.next_call = call.next();
         call
     }
+
+    /// Run one tool-only capability hook on the host's bounded blocking pool
+    /// (#624). A full or closing pool answers the caller with a classified
+    /// `Busy` failure; the queue never grows past its fixed bound.
+    pub(super) fn submit_hook(&self, task: Box<crate::supervise::ops::slot::HookTask>) {
+        blocking::submit_hook(&self.blocking, task);
+    }
 }
