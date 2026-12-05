@@ -1,8 +1,12 @@
-//! Builtin service definitions (#519).
+//! 内置服务定义（#519）。
 //!
-//! Inherent impls live outside registry so the registry file stays inside the
-//! source budget; the contract and the service literal are still the same ones
-//! the registry's own tests exercise.
+//! 一个内置能力只有**一处声明**：`capability(...)` 把那两套 schema 和其余事实
+//! （名字、描述、effect、幂等、是否投递事件）一起定义。新增能力 = 在这个服务
+//! 的能力表里加一条 `capability(...)`，没有第二份名单、没有映射要同步，所以不会
+//! 出现「schema 声明了但实现没接」「实现了但 schema 忘了」这类漂移（#613）。
+//!
+//! schema 用 `json!` 直接写在声明旁边，而不是散到别处的数据文件：它是契约的一部分，
+//! 跟 effect/幂等一起读才完整；编辑器通过 `flow.targets` 拿到的就是这两套 schema。
 
 use serde_json::{json, Value};
 
@@ -11,38 +15,28 @@ use super::registry::{contract_for, Carrier, Kind, Restart, Service, State, RESE
 use crate::platform::limits::Limits;
 
 impl Service {
-    /// The in-process core service. It is always running and never enters the
-    /// supervisor state machine. It is launcher-backed, so its contract uses the
-    /// launcher failure set and default obligations: there is no supervised
-    /// process to drive hooks or probes.
+    /// 进程内的 core 服务。它永远 running，不进 supervisor 状态机；由 launcher
+    /// 承载，所以契约用 launcher 的失败集与默认义务。
     pub fn builtin_svc(limits: &Limits) -> Service {
         let caps = vec![
-            KernelCapability {
-                name: CapabilityName::new("version"),
-                stream: false,
-                desc: "svcd version".into(),
-                input_schema: Some(json!({"type": "object", "properties": {}})),
-                output_schema: Some(json!({
-                    "type": "object",
-                    "properties": {"version": {"type": "string"}},
-                    "required": ["version"]
-                })),
-                effect: Effect::Read,
-                idempotent: true,
-            },
-            KernelCapability {
-                name: CapabilityName::new("health"),
-                stream: false,
-                desc: "svcd health".into(),
-                input_schema: Some(json!({"type": "object", "properties": {}})),
-                output_schema: Some(json!({
-                    "type": "object",
-                    "properties": {"state": {"type": "string"}},
-                    "required": ["state"]
-                })),
-                effect: Effect::Read,
-                idempotent: true,
-            },
+            capability(
+                "svc.version",
+                "svcd version",
+                Effect::Read,
+                true,
+                false,
+                json!({"type": "object", "properties": {}}),
+                json!({"type": "object", "properties": {"version": {"type": "string"}}, "required": ["version"]}),
+            ),
+            capability(
+                "svc.health",
+                "svcd health",
+                Effect::Read,
+                true,
+                false,
+                json!({"type": "object", "properties": {}}),
+                json!({"type": "object", "properties": {"state": {"type": "string"}}, "required": ["state"]}),
+            ),
         ];
         builtin_service(
             RESERVED_ID,
@@ -53,79 +47,53 @@ impl Service {
         )
     }
 
-    /// The in-process url service (#520). The capability surface is always
-    /// declared, but the whole HTTP/TLS client lives behind the `flow` feature,
-    /// so a lean build answers `missing_dependency` instead of hiding the
-    /// service.
+    /// 进程内的 url 服务（#520）。能力面永远声明，但整个 HTTP/TLS 客户端在 `flow`
+    /// feature 后面，所以精简构建回答 `missing_dependency`，不隐藏服务。
     pub fn builtin_url(limits: &Limits) -> Service {
         let caps = vec![
-            KernelCapability {
-                name: CapabilityName::new("get"),
-                stream: false,
-                desc: "HTTPS GET".into(),
-                input_schema: Some(json!({
-                    "type": "object",
-                    "properties": {"url": {"type": "string"}, "timeout_ms": {"type": "integer"}},
-                    "required": ["url"]
-                })),
-                output_schema: http_reply(),
-                effect: Effect::Read,
-                idempotent: true,
-            },
-            KernelCapability {
-                name: CapabilityName::new("head"),
-                stream: false,
-                desc: "HTTPS HEAD".into(),
-                input_schema: Some(json!({
-                    "type": "object",
-                    "properties": {"url": {"type": "string"}, "timeout_ms": {"type": "integer"}},
-                    "required": ["url"]
-                })),
-                output_schema: http_reply(),
-                effect: Effect::Read,
-                idempotent: true,
-            },
-            KernelCapability {
-                name: CapabilityName::new("post"),
-                stream: false,
-                desc: "HTTPS POST".into(),
-                input_schema: Some(json!({
-                    "type": "object",
-                    "properties": {
-                        "url": {"type": "string"},
-                        "body": {"type": "string"},
-                        "content_type": {"type": "string"},
-                        "timeout_ms": {"type": "integer"}
-                    },
-                    "required": ["url"]
-                })),
-                output_schema: http_reply(),
-                effect: Effect::Write,
-                idempotent: false,
-            },
-            KernelCapability {
-                name: CapabilityName::new("put"),
-                stream: false,
-                desc: "HTTPS PUT".into(),
-                input_schema: Some(json!({
-                    "type": "object",
-                    "properties": {
-                        "url": {"type": "string"},
-                        "body": {"type": "string"},
-                        "content_type": {"type": "string"},
-                        "timeout_ms": {"type": "integer"}
-                    },
-                    "required": ["url"]
-                })),
-                output_schema: http_reply(),
-                effect: Effect::Write,
-                idempotent: false,
-            },
-            KernelCapability {
-                name: CapabilityName::new("sse"),
-                stream: true,
-                desc: "HTTPS Server-Sent Events subscription".into(),
-                input_schema: Some(json!({
+            capability(
+                "url.get",
+                "HTTPS GET",
+                Effect::Read,
+                true,
+                false,
+                json!({"type": "object", "properties": {"url": {"type": "string"}, "timeout_ms": {"type": "integer"}}, "required": ["url"]}),
+                http_reply(),
+            ),
+            capability(
+                "url.head",
+                "HTTPS HEAD",
+                Effect::Read,
+                true,
+                false,
+                json!({"type": "object", "properties": {"url": {"type": "string"}, "timeout_ms": {"type": "integer"}}, "required": ["url"]}),
+                http_reply(),
+            ),
+            capability(
+                "url.post",
+                "HTTPS POST",
+                Effect::Write,
+                false,
+                false,
+                json!({"type": "object", "properties": {"url": {"type": "string"}, "body": {"type": "string"}, "content_type": {"type": "string"}, "timeout_ms": {"type": "integer"}}, "required": ["url"]}),
+                http_reply(),
+            ),
+            capability(
+                "url.put",
+                "HTTPS PUT",
+                Effect::Write,
+                false,
+                false,
+                json!({"type": "object", "properties": {"url": {"type": "string"}, "body": {"type": "string"}, "content_type": {"type": "string"}, "timeout_ms": {"type": "integer"}}, "required": ["url"]}),
+                http_reply(),
+            ),
+            capability(
+                "url.sse",
+                "HTTPS Server-Sent Events subscription",
+                Effect::Read,
+                true,
+                true,
+                json!({
                     "type": "object",
                     "properties": {
                         "url": {"type": "string"},
@@ -137,8 +105,8 @@ impl Service {
                         "retry_ms": {"type": "integer"}
                     },
                     "required": ["url"]
-                })),
-                output_schema: Some(json!({
+                }),
+                json!({
                     "type": "object",
                     "properties": {
                         "events": {"type": "integer"},
@@ -148,15 +116,15 @@ impl Service {
                         "closed": {"type": "string"}
                     },
                     "required": ["events", "bytes", "reconnects", "closed"]
-                })),
-                effect: Effect::Read,
-                idempotent: true,
-            },
-            KernelCapability {
-                name: CapabilityName::new("ws"),
-                stream: true,
-                desc: "WebSocket session (send text, stream inbound text)".into(),
-                input_schema: Some(json!({
+                }),
+            ),
+            capability(
+                "url.ws",
+                "WebSocket session (send text, stream inbound text)",
+                Effect::Write,
+                false,
+                true,
+                json!({
                     "type": "object",
                     "properties": {
                         "url": {"type": "string"},
@@ -167,8 +135,8 @@ impl Service {
                         "idle_timeout_ms": {"type": "integer"}
                     },
                     "required": ["url"]
-                })),
-                output_schema: Some(json!({
+                }),
+                json!({
                     "type": "object",
                     "properties": {
                         "messages": {"type": "integer"},
@@ -178,23 +146,22 @@ impl Service {
                         "close_code": {"type": ["integer", "null"]}
                     },
                     "required": ["messages", "bytes", "sent", "closed"]
-                })),
-                effect: Effect::Write,
-                idempotent: false,
-            },
+                }),
+            ),
         ];
         builtin_service("url", "builtin url capabilities", json!({}), caps, limits)
     }
 
-    /// The in-process script service (#522). The allowed roots (caller data
-    /// directory, `<data>/temp` and configured extras) and the working directory
-    /// are bound by the supervisor at reload.
+    /// 进程内的 script 服务（#522）。允许的根目录（调用方数据目录、`<data>/temp`
+    /// 与配置的 extras）和工作目录由 supervisor 在 reload 时绑定。
     pub fn builtin_script(limits: &Limits) -> Service {
-        let caps = vec![KernelCapability {
-            name: CapabilityName::new("run"),
-            stream: false,
-            desc: "Run an allowlisted program without a shell".into(),
-            input_schema: Some(json!({
+        let caps = vec![capability(
+            "script.run",
+            "Run an allowlisted program without a shell",
+            Effect::Write,
+            false,
+            false,
+            json!({
                 "type": "object",
                 "properties": {
                     "program": {"type": "string"},
@@ -202,20 +169,18 @@ impl Service {
                     "timeout_ms": {"type": "integer"}
                 },
                 "required": ["program"]
-            })),
-            output_schema: Some(json!({
-                    "type": "object",
-                    "properties": {
-                        "code": {"type": "integer"},
-                        "stdout": {"type": "string"},
-                        "stderr": {"type": "string"},
-                        "truncated": {"type": "boolean"}
-                    },
-                    "required": ["code", "stdout", "stderr", "truncated"]
-                })),
-            effect: Effect::Write,
-            idempotent: false,
-        }];
+            }),
+            json!({
+                "type": "object",
+                "properties": {
+                    "code": {"type": "integer"},
+                    "stdout": {"type": "string"},
+                    "stderr": {"type": "string"},
+                    "truncated": {"type": "boolean"}
+                },
+                "required": ["code", "stdout", "stderr", "truncated"]
+            }),
+        )];
         builtin_service(
             "script",
             "builtin script capabilities",
@@ -225,19 +190,18 @@ impl Service {
         )
     }
 
-    /// The in-process file service (#519). The supervisor binds `<data>/temp`
-    /// plus the configured extras; the caller's data directory is added per call.
+    /// 进程内的 file 服务（#519）。supervisor 绑定 `<data>/temp` 加配置的 extras；
+    /// 调用方的数据目录按调用加入。
     pub fn builtin_file(limits: &Limits) -> Service {
         let caps = vec![
-            KernelCapability {
-                name: CapabilityName::new("list"),
-                stream: false,
-                desc: "List a directory under a configured file root".into(),
-                input_schema: Some(json!({
-                    "type": "object",
-                    "properties": {"path": {"type": "string"}}
-                })),
-                output_schema: Some(json!({
+            capability(
+                "file.list",
+                "List a directory under a configured file root",
+                Effect::Read,
+                true,
+                false,
+                json!({"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}),
+                json!({
                     "type": "object",
                     "properties": {
                         "path": {"type": "string"},
@@ -255,20 +219,16 @@ impl Service {
                         }
                     },
                     "required": ["path", "entries"]
-                })),
-                effect: Effect::Read,
-                idempotent: true,
-            },
-            KernelCapability {
-                name: CapabilityName::new("read"),
-                stream: false,
-                desc: "Read a UTF-8 file under a configured file root".into(),
-                input_schema: Some(json!({
-                    "type": "object",
-                    "properties": {"path": {"type": "string"}},
-                    "required": ["path"]
-                })),
-                output_schema: Some(json!({
+                }),
+            ),
+            capability(
+                "file.read",
+                "Read a UTF-8 file under a configured file root",
+                Effect::Read,
+                true,
+                false,
+                json!({"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}),
+                json!({
                     "type": "object",
                     "properties": {
                         "path": {"type": "string"},
@@ -276,33 +236,21 @@ impl Service {
                         "bytes": {"type": "integer"}
                     },
                     "required": ["path", "text", "bytes"]
-                })),
-                effect: Effect::Read,
-                idempotent: true,
-            },
-            KernelCapability {
-                name: CapabilityName::new("write"),
-                stream: false,
-                desc: "Write a UTF-8 file under a configured file root".into(),
-                input_schema: Some(json!({
+                }),
+            ),
+            capability(
+                "file.write",
+                "Write a UTF-8 file under a configured file root",
+                Effect::Write,
+                false,
+                false,
+                json!({"type": "object", "properties": {"path": {"type": "string"}, "text": {"type": "string"}}, "required": ["path", "text"]}),
+                json!({
                     "type": "object",
-                    "properties": {
-                        "path": {"type": "string"},
-                        "text": {"type": "string"}
-                    },
-                    "required": ["path", "text"]
-                })),
-                output_schema: Some(json!({
-                    "type": "object",
-                    "properties": {
-                        "path": {"type": "string"},
-                        "bytes": {"type": "integer"}
-                    },
+                    "properties": {"path": {"type": "string"}, "bytes": {"type": "integer"}},
                     "required": ["path", "bytes"]
-                })),
-                effect: Effect::Write,
-                idempotent: false,
-            },
+                }),
+            ),
         ];
         builtin_service(
             "file",
@@ -314,9 +262,38 @@ impl Service {
     }
 }
 
+/// 一个内置能力的完整声明：两套 schema 与其余事实写在同一个调用里。
+///
+/// 参数顺序故意与 `flow.targets` 的行一致（名字、描述、effect、幂等、事件，
+/// 然后入参与输出），读一处就知道这个能力对外是什么样。
+fn capability(
+    qualified: &str,
+    desc: &str,
+    effect: Effect,
+    idempotent: bool,
+    stream: bool,
+    input_schema: Value,
+    output_schema: Value,
+) -> KernelCapability {
+    // 声明写成 `service.capability` 便于阅读，契约里 name 只是能力名。
+    let (service, name) = qualified
+        .split_once('.')
+        .unwrap_or_else(|| panic!("builtin capability {qualified} must be service.capability"));
+    debug_assert!(!service.is_empty(), "a builtin capability belongs to a service");
+    KernelCapability {
+        name: CapabilityName::new(name),
+        stream,
+        desc: desc.into(),
+        input_schema: Some(input_schema),
+        output_schema: Some(output_schema),
+        effect,
+        idempotent,
+    }
+}
+
 /// HTTP 四个能力的回复是同一个形状（`url::result`）。
-fn http_reply() -> Option<Value> {
-    Some(json!({
+fn http_reply() -> Value {
+    json!({
         "type": "object",
         "properties": {
             "status": {"type": "integer"},
@@ -326,7 +303,7 @@ fn http_reply() -> Option<Value> {
             "truncated": {"type": "boolean"}
         },
         "required": ["status", "url", "body", "bytes", "truncated"]
-    }))
+    })
 }
 
 fn builtin_service(
@@ -372,5 +349,87 @@ fn builtin_service(
         last_exit: None,
         config: None,
         install_dir: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::platform::limits::test_default;
+
+    fn capability_of<'a>(surface: &'a [KernelCapability], name: &str) -> &'a KernelCapability {
+        surface
+            .iter()
+            .find(|capability| capability.name.as_str() == name)
+            .unwrap_or_else(|| panic!("no capability {name}"))
+    }
+
+    /// 一个能力只有一处声明；这里锁住一份具体形状，搬动或重排参数时手滑改掉
+    /// required / 可空写法会红。
+    #[test]
+    fn a_builtin_capability_keeps_its_documented_shape() {
+        let file = Service::builtin_file(&test_default());
+        let file_surface = file.contract.surface();
+        let read = capability_of(file_surface, "read");
+        assert_eq!(
+            read.input_schema,
+            Some(json!({
+                "type": "object",
+                "properties": {"path": {"type": "string"}},
+                "required": ["path"]
+            }))
+        );
+        assert_eq!(
+            read.output_schema,
+            Some(json!({
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string"},
+                    "text": {"type": "string"},
+                    "bytes": {"type": "integer"}
+                },
+                "required": ["path", "text", "bytes"]
+            }))
+        );
+
+        let url = Service::builtin_url(&test_default());
+        let url_surface = url.contract.surface();
+        let sse = capability_of(url_surface, "sse");
+        assert_eq!(
+            sse.output_schema.as_ref().unwrap()["properties"]["last_event_id"],
+            json!({"type": ["string", "null"]}),
+            "可空字段写成 type 数组才是对的"
+        );
+        assert!(sse.stream);
+        let get = capability_of(url_surface, "get");
+        assert!(!get.stream);
+    }
+
+    /// 每个服务声明的能力都带两套对象 schema：编辑器只靠 schema 装配节点（#607）。
+    #[test]
+    fn every_declared_capability_carries_both_schemas() {
+        for service in [
+            Service::builtin_svc(&test_default()),
+            Service::builtin_url(&test_default()),
+            Service::builtin_script(&test_default()),
+            Service::builtin_file(&test_default()),
+        ] {
+            for capability in service.contract.surface() {
+                let name = capability.name.as_str();
+                for (label, schema) in [
+                    ("input", &capability.input_schema),
+                    ("output", &capability.output_schema),
+                ] {
+                    let schema = schema
+                        .as_ref()
+                        .unwrap_or_else(|| panic!("{} {name} 没有 {label} schema", service.id));
+                    assert_eq!(
+                        schema["type"], "object",
+                        "{} {name} 的 {label} schema 不是对象",
+                        service.id
+                    );
+                }
+            }
+        }
     }
 }
