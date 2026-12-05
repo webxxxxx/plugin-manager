@@ -2,28 +2,28 @@
   "$comment": "存量超预算文件白名单；值只能降不能升（#239）。新增文件超过 700 生产行 / 1,200 总行直接红；外置 tests.rs 的生产行按 0 计。",
   "files": {
     "src/cli/svc.rs": {
-      "production": 771,
-      "total": 993
+      "production": 629,
+      "total": 840
     },
     "src/daemon/tests.rs": {
       "production": 0,
       "total": 1623
     },
     "src/face/blob.rs": {
-      "production": 754,
-      "total": 1249
+      "production": 752,
+      "total": 1246
     },
     "src/face/blob_upload.rs": {
-      "production": 736,
-      "total": 1037
+      "production": 729,
+      "total": 983
     },
     "src/face/routes.rs": {
-      "production": 1106,
-      "total": 1330
+      "production": 945,
+      "total": 1182
     },
     "src/selfinstall/plan.rs": {
-      "production": 889,
-      "total": 891
+      "production": 830,
+      "total": 830
     }
   }
 }

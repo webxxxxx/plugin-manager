@@ -28,6 +28,19 @@ use dispatch::release_target;
 
 pub(crate) use env::{RetryLimits, RunBudget, RunEnd, RunEnv};
 use env::{MAX_LOOP_FAILURES, PREVIEW_BYTES};
+
+mod checkpoint;
+mod control;
+mod dispatch;
+mod end;
+mod env;
+mod eval;
+mod events;
+mod loops;
+mod retry;
+mod schedule;
+mod settle;
+mod stream;
 pub(super) const MAX_ATTEMPTS: u32 = 3;
 pub(super) const MAX_BACKOFF_MS: u64 = 5_000;
 
@@ -664,19 +677,6 @@ pub(super) fn retry_backoff(failure: &Failure, step: &Step, limits: RetryLimits)
         .unwrap_or_else(|| class_backoff(failure));
     base.min(limits.backoff_max_ms)
 }
-
-mod checkpoint;
-mod control;
-mod dispatch;
-mod end;
-mod env;
-mod eval;
-mod events;
-mod loops;
-mod retry;
-mod schedule;
-mod settle;
-mod stream;
 
 #[cfg(test)]
 mod tests {

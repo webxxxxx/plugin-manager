@@ -1,10 +1,12 @@
 //! 参数边界与失败构造：从 `http.rs` 拆出，保持 700 行生产预算。
 
 use super::*;
+
 pub(crate) fn failure(detail: impl Into<String>) -> Failure {
     Failure::new(Class::ImplementationError, Retry::Never, detail.into())
 }
 
+/// Bounded integer argument; absent means the default.
 pub(crate) fn integer_arg(
     arguments: &Value,
     name: &str,
