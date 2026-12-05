@@ -140,6 +140,18 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn a_projected_value_is_the_step_value() {
+        assert_eq!(
+            step_value(json!({
+                "content": [{"type":"text","text":"{\"ok\":true}"}],
+                "isError": false
+            }))
+            .expect("value"),
+            json!({"ok":true})
+        );
+    }
+
+    #[test]
     fn an_error_result_is_a_step_failure() {
         let failure = step_value(json!({
             "content": [{"type":"text","text":"disk full"}],

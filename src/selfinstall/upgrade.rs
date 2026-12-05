@@ -420,7 +420,7 @@ fn install_downloaded(
 /// (#620), but this face still requires exactly one text block and leaves
 /// blob / structured results to the caller.
 fn payload(result: &Value) -> Option<Value> {
-    if result.get("structuredContent").is_some() {
+    if result.pointer("/structuredContent/$blob").is_some() {
         return None;
     }
     if result.get("content").is_some() {
@@ -428,12 +428,12 @@ fn payload(result: &Value) -> Option<Value> {
         if blocks.len() != 1 || blocks[0].get("type").and_then(Value::as_str) != Some("text") {
             return None;
         }
-        return match tools_call_result(result) {
-            ToolReply::Value(value) if !value.is_string() && !value.is_null() => Some(value),
-            _ => None,
-        };
     }
-    Some(result.clone())
+    match tools_call_result(result) {
+        ToolReply::Value(value) if !value.is_string() && !value.is_null() => Some(value),
+        ToolReply::Raw => Some(result.clone()),
+        _ => None,
+    }
 }
 
 fn pick_asset(listing: &Value, version: &str) -> Option<String> {
@@ -615,6 +615,7 @@ fn version_from_archive(name: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     /// The store answers through the MCP content block; reading `version` off
     /// the envelope is what broke "check for updates" in the field.
@@ -648,6 +649,20 @@ mod tests {
             "structuredContent": {"$blob": "abc", "size": 3}
         });
         assert!(payload(&blob).is_none());
+
+        // structuredContent wins over the text block (the #612 rule).
+        let structured = serde_json::json!({
+            "content": [{"type": "text", "text": "ignored"}],
+            "structuredContent": {"version": "0.2.0"}
+        });
+        assert_eq!(payload(&structured).unwrap()["version"], json!("0.2.0"));
+
+        // A null structuredContent is not declared, so the text block still counts.
+        let null_structured = serde_json::json!({
+            "content": [{"type": "text", "text": listing.to_string()}],
+            "structuredContent": null
+        });
+        assert_eq!(payload(&null_structured).unwrap(), listing);
     }
 
     #[test]

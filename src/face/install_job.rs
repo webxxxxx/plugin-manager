@@ -598,3 +598,41 @@ fn now_secs() -> u64 {
         .map(|duration| duration.as_secs())
         .unwrap_or(0)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn payload_keeps_the_face_narrowing_around_the_shared_projection() {
+        let text = json!({
+            "content": [{"type": "text", "text": "{\"job\":{\"phase\":\"ready\"}}"}],
+            "isError": false
+        });
+        assert_eq!(payload(&text)["job"]["phase"], json!("ready"));
+
+        let structured = json!({
+            "content": [{"type": "text", "text": "ignored"}],
+            "structuredContent": {"job": {"phase": "ready"}}
+        });
+        assert_eq!(payload(&structured)["job"]["phase"], json!("ready"));
+
+        let multi = json!({
+            "content": [
+                {"type": "text", "text": "{\"job\":{\"phase\":\"ready\"}}"},
+                {"type": "text", "text": "extra"}
+            ]
+        });
+        assert_eq!(payload(&multi), multi);
+
+        let blob = json!({
+            "content": [{"type": "text", "text": "blob b1"}],
+            "structuredContent": {"$blob": "b1", "size": 4}
+        });
+        assert_eq!(payload(&blob), blob);
+
+        let raw = json!({"job": {"phase": "ready"}});
+        assert_eq!(payload(&raw), raw);
+    }
+}

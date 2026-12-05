@@ -330,6 +330,17 @@ mod tests {
         assert!(decode_checked(&json!({})).is_empty());
     }
 
+    /// structuredContent 是能力值本身；它没有 `checked` 时不再回退到 text，
+    /// 否则端口与运行期值会错位（#612）。
+    #[test]
+    fn structured_content_wins_over_a_text_checked_answer() {
+        let answer = json!({
+            "structuredContent": {"other": 1},
+            "content": [{"type": "text", "text": "{\"checked\":{\"mode\":\"tun\"}}"}]
+        });
+        assert!(decode_checked(&answer).is_empty());
+    }
+
     #[test]
     fn a_plan_runs_in_order_and_stops_at_the_first_failure() {
         let call = || {

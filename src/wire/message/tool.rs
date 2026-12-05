@@ -157,6 +157,18 @@ mod tests {
     }
 
     #[test]
+    fn a_multi_block_error_joins_every_text() {
+        let result = json!({
+            "content": [{"type":"text","text":"a"},{"type":"text","text":"b"}],
+            "isError": true
+        });
+        assert_eq!(
+            tools_call_result(&result),
+            ToolReply::Error(Some("a\nb".into()))
+        );
+    }
+
+    #[test]
     fn a_plain_value_is_not_an_envelope() {
         assert_eq!(tools_call_result(&json!({"version":"0.1"})), ToolReply::Raw);
     }
