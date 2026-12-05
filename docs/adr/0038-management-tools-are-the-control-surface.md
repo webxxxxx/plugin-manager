@@ -52,3 +52,11 @@ Accepted（2026-12-01）。落地 #420。
 ## 修订（2026-12-02, #464）
 
 - **「权限就是端点权限」收窄为分派**：原文说「stdio 桥按方法选端点，只读档用户连 Admin 端点都连不上」。`#463` 之后 `/mcp` 与 `/api/v1` 在回环上免登录、直接拥有 daemon 权限，控制通道却仍按端点拒绝本地用户，造成同一台机器上「换个传输方式少 12 条工具」。现在两个控制端点对本地用户同样开放（[ADR-0043](0043-local-authority-is-not-split-by-endpoint.md)），`Endpoint::for_method` 只决定方法走哪条端点；daemon 仍拒绝「Admin 方法走 User 端点」，那是分派正确性。工具表的 `tier` 字段与一致性测试不变。
+
+## 修订（2026-12-06, #636）
+
+- **管理工具新增一条 flow 调用路径，MCP/控制面结论不变**：原文说管理工具“不进
+  `registry.call`”，仍然成立；flow 不再绕成虚拟服务，而是由 daemon 把 `svcd.*` step
+  调用当作普通控制请求交给同一个 `handle`。工具表下沉到
+  `wire/control/management.rs`，每条补 flow 需要的 effect/idempotent/timeout；见
+  [ADR-0054](0054-management-tools-are-flow-targets.md)。

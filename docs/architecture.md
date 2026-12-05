@@ -252,7 +252,7 @@ src/
     console_events.rs 控制台快照总线：`ConsoleHub`（`/api/v1/ws` 的订阅来源，SSE 已于 #567 删除）
     console_ws.rs    `/api/v1/ws` 的 sans-IO handler（#564）：同一条总线上的 WebSocket 推流
     plugin_streams/  /plugin-ui SSE · WS · raw 的 sans-IO handler（#122）
-    mcp_tools.rs     能力面 → tools/list；`svcd.*` 管理工具表（控制方法的 MCP 拼写）；MCP 的 envelope 投影（工具结果、拒绝）
+    mcp_tools.rs     能力面 → tools/list；MCP 的 envelope 投影（工具结果、拒绝）；`svcd.*` 管理工具表在 `wire/control/management.rs`（控制方法、MCP 拼写与 flow 事实的唯一来源）
     mcp.rs           `mcp` 入口：MCP 客户端 ↔ svcd 的 stdio 桥（era 装饰、分页渲染、legacy 握手、管理工具→控制方法翻译）
     routes.rs        method/path → owner、405 Allow、body policy 的唯一来源
     blob.rs  blob_upload.rs  export.rs
@@ -499,7 +499,7 @@ flowchart LR
 | 0035 配置 schema v2 | `manage/model/config_schema/{tree,v2}` + `manage/ops/config_form` + `assets/console` |
 | 0036 桌面壳 wry + tao | `desktop/`（`gui` feature）+ 复用 `assets/console/index.html` 控制台 |
 | 0037 控制台 / 商店 / 安装/更新事务的 seam | `assets/console` + `face/api/{services,upgrade,installs}` + `face/install_job` + `selfinstall/upgrade`（商店侧在 webxxxxx/plugins） |
-| 0038 管理工具是控制面的投影 | `face/mcp_tools`（表）+ `face/mcp`（翻译）+ `daemon/tools`（并进 tools/list） |
+| 0038 管理工具是控制面的投影 | `wire/control/management`（表）+ `face/mcp`（翻译）+ `daemon/tools`（并进 tools/list）；flow 的 `svcd.*` 目标走 `daemon/flow` 的控制队列（ADR-0054） |
 | 0039 插件管理动词进控制面 | `face/control`（方法）+ `daemon/plugins`（复用 manage）+ `manage/check/report`（verify 投影） |
 | 0041 控制通道 User 端点对本地用户开放 | `platform/host/acl`（Windows DACL）+ `wire/control/channel/platform`（Unix mode） |
 | 0042 插件声明宿主最低版本 `minSvcd` | `manage/model/manifest`（字段）+ `manage/check/verify/manifest`（preflight） |

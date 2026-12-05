@@ -269,7 +269,7 @@ where
 
 /// The one control-channel request envelope. The local channel always uses id 1
 /// and carries no credential: authorization is the endpoint's ACL.
-fn request_line(method: &str, params: serde_json::Value) -> String {
+pub(crate) fn request_line(method: &str, params: serde_json::Value) -> String {
     serde_json::json!({
         "jsonrpc": "2.0",
         "id": 1,
@@ -873,5 +873,24 @@ mod tests {
         drop(stream);
         server.join().expect("server");
         let _ = fs::remove_dir_all(&config);
+    }
+
+    /// #636: a reply owned by a flow step carries a caller-supplied wake latch.
+    /// Both platform halves must invoke it after queueing the line; on Windows
+    /// that is new behaviour, not the old no-op.
+    #[test]
+    fn a_custom_reply_wake_runs_after_the_line_is_sent() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let woke = Arc::new(AtomicBool::new(false));
+        let flag = woke.clone();
+        let reply = Reply::with_notify(
+            tx,
+            Notify::from_fn(Arc::new(move || {
+                flag.store(true, Ordering::SeqCst);
+            })),
+        );
+        reply.send("{\"ok\":true}".into());
+        assert_eq!(rx.try_recv().expect("line"), "{\"ok\":true}");
+        assert!(woke.load(Ordering::SeqCst), "the custom wake did not run");
     }
 }

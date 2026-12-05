@@ -104,6 +104,10 @@ struct Daemon {
     /// The flow executor (#498): queue, per-flow caps, run records.
     #[cfg(feature = "flow")]
     pub(crate) engine: crate::orchestrate::ops::engine::Engine,
+    /// `svcd.*` step calls waiting for a control-channel reply (#636). The
+    /// event loop polls the receivers; no worker thread blocks on them.
+    #[cfg(feature = "flow")]
+    pub(crate) control_waiters: Vec<flow::ControlWaiter>,
     /// 宿主自己的有界阻塞池（#551）：纯 I/O 命令与异步命令的池阶段。
     pub(crate) blocking: blocking::BoundedPool<blocking::HostTask>,
     /// 异步命令的 pending 表（#554）：池完成结果在这里推进下一段。
@@ -210,6 +214,8 @@ impl Daemon {
             console,
             #[cfg(feature = "flow")]
             engine,
+            #[cfg(feature = "flow")]
+            control_waiters: Vec::new(),
             blocking,
             pending,
             watchdog,

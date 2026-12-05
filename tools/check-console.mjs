@@ -3634,6 +3634,19 @@ const CHECKS = [
     },
   },
   {
+    id: "flow-editor-hides-builtin-svc",
+    run(page) {
+      const catalog = functionBody(page, "flowEditorRenderCatalog");
+      if (!catalog.includes("row.service === 'svc'")) {
+        throw new Error("the catalog still offers the builtin svc surface");
+      }
+      return "the editor catalog hides the builtin svc group (#636)";
+    },
+    mutate(page) {
+      return page.replace("row.service === 'svc'", "row.service === 'svc-hidden'");
+    },
+  },
+  {
     id: "flow-editor-canvas-connections-copy-and-subflow",
     run(page) {
       const node = functionBody(page, "feNodeEl");

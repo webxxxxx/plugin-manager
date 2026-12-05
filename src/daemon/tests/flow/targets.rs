@@ -24,6 +24,9 @@ fn flow_targets_lists_callable_capabilities() {
         json!({}),
     );
     let rows = listed["result"]["targets"].as_array().expect("targets");
+    // #636: the listing also carries every `svcd.*` management tool; this test
+    // is about the registry projection, so keep those rows out of the count.
+    let rows: Vec<&Value> = rows.iter().filter(|row| row["service"] != "svcd").collect();
     assert_eq!(rows.len(), 3, "{listed}");
     let push = rows
         .iter()
