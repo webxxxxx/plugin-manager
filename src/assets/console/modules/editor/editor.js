@@ -669,7 +669,7 @@ function flowEditorAddValue() {
   const entry = flowEditorEntry(docKey);
   if (!entry || !entry.model) return;
   feEnsureLinks(docKey);
-  const step = { id: feNextId(docKey), output: { $from: '/input' } };
+  const step = { id: feNextId(docKey), output: { value: { $from: '/input' } } };
   entry.model.addStep(step);
   flowEditorMarkDirty(docKey);
   feSelectNode(docKey, step.id);
