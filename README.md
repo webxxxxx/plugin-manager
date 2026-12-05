@@ -674,6 +674,7 @@ cd plugins/wireguard && plugin-tools build   # 构建 + 打包；不带 --key �
 | --- | --- |
 | [docs/architecture.md](docs/architecture.md) | 分层总图、监督状态机、契约与一次调用的路径 |
 | [docs/testing.md](docs/testing.md) | 测试分层与 WSL 真跑方式 |
+| [docs/flow-semantics.md](docs/flow-semantics.md) | flow 的语义契约：四个基本问题、join/失败/终态决策表、call policy 边界与金样例 |
 | [docs/user-mode.md](docs/user-mode.md) | 用户模式安装、目录、安全边界 |
 | [docs/perf/](docs/perf/) | 全部性能矩阵与复现命令 |
 | [webxxxxx/plugins](https://github.com/webxxxxx/plugins) | 插件模板、四语言 SDK、`plugin-tools`、四份样例 |

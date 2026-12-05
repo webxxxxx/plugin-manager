@@ -1,0 +1,732 @@
+# 流（flow）语义：v1 契约与决策表
+
+> 状态：**v1 已实现** + **`[P0]` 已实现（#625）**。
+> 定位与边界见 [ADR-0052](adr/0052-flow-is-a-composite-service.md)。
+> 本文是契约，不是教程；示例里的 target 是示意，真实校验需要目标存在。
+> 表达式见 [flow-expressions.md](flow-expressions.md)，事件流见
+> [flow-streams.md](flow-streams.md)，子流见 [flow-subflows.md](flow-subflows.md)。
+
+**读法**：本文描述**目标契约**。`[P0]` 是 ADR-0052 的决定，已在 #625 落地；保留
+标记作为来源，不再表示“待实现”。如果文档与当前代码冲突，以 §14「实现状态与当前差异」
+为准。
+
+---
+
+## 0. 一句话
+
+flow 是一份**静态数据流 DAG** + 每步的**调用策略**；它编译成一个与普通服务不可区分的
+Service。
+
+---
+
+## 1. 四个基本问题
+
+flow 的语义只回答这四个问题。任何新增能力必须说明它改的是哪一个；不允许给同一个问题
+加第二个答案。
+
+| 问题 | 唯一答案 | 落点 |
+|---|---|---|
+| **就绪** | 全部 `needs` settle → 屏障后判 `join` → 再判 `when` | §4 |
+| **结果** | 一个 step 的终态只有 Succeeded / Failed / Skipped / Cancelled | §3、§5 |
+| **传播** | `join` 只管准入，`on_error` 只管 run 终态，`partial` 只记录被容忍的失败 | §5 |
+| **事实** | run 记录 + `admission` 决策轨迹；记录必须能独立解释 skip | §6、§11 |
+
+扩展规则（来自 ADR-0052）：新能力必须回答“改哪个问题、是否引入第二个答案、是否改变
+call policy 边界、旧定义怎么迁移”。没有答案的票按未定语义退回。
+
+---
+
+## 2. 术语
+
+- **流（Flow）**：`services.d/<id>.json` 里的 `flow` 段；一份静态图 + 0/1 能力入口。
+- **步骤（Step）**：图上的节点。有 `target` 是**调用步骤**；没有 `target` 是**值节点**。
+- **目标（Target）**：`"<service>.<capability>"`，按第一个 `.` 切分。
+- **依赖（Need）**：`needs` 里的一条调度边；**只有 `needs` 决定调度**。
+- **汇合（Join）**：全部 `needs` settle 后，对这个 step 是否准入的判定。
+- **调用（Call）**：一次目标能力调用。一次 step 可能包含多次调用：attempt、loop item、
+  repeat round 都是调用单元。
+- **值节点（Value node）**：没有 `target`，不派发调用，只求值 `output`。
+- **运行（Run）**：一次 flow 执行；根 run 或子 run（有 `parent_run`）。
+- **准入（Admission）**：就绪时的一次判定，结果是 admitted 或 skipped。
+- **失败（Failure）**：带 class 与 detail 的调用/求值结果；class 决定能否重试。
+- **容忍（Tolerated）**：`on_error: "continue"`，或 loop 的 `max_failures` 范围内的 item 失败。
+- **闸门（Gate）**：派发前把整条 run 停进 `paused`，等一次人工批准。
+- **策略（Policy）**：`timeout` / `retry` / `gate` / `cache` / `stream` / `checkpoint`。
+
+避免用「工作流、pipeline」称呼 flow（GLOSSARY 的「流（Flow）」词条）。
+
+---
+
+## 3. 结果格
+
+### 3.1 步骤状态
+
+| 状态 | settle | output | 额外字段 | 含义 |
+|---|---|---|---|---|
+| `pending` | 否 | — | — | 尚未准入或尚未派发 |
+| `running` | 否 | — | — | 至少一次调用在飞 |
+| `succeeded` | 是 | 有 | — | 调用成功，或值节点求值成功 |
+| `failed` | 是 | 无 | `class`、`detail` | 调用/求值最终失败 |
+| `skipped` | 是 | 无 | `skip_reason` | 图决策没有准入 |
+| `cancelled` | 是 | 无 | — | run 被取消，或 run 级失败时尚未 settle |
+
+**settle** = 不是 `pending` / `running`。一旦 settle，本 run 内不再改变。
+
+不变量：
+
+- `succeeded` 一定有 output；`failed` 一定有 class/detail；`skipped` 一定有 reason；
+  `cancelled` 没有 output。
+- `attempts` 是这个 step 的累计派发次数；loop item 另有 per-item attempts。
+- `cached` / `resumed` / `queue_ms` 是来源/等待标记，不是状态。
+
+### 3.2 run 状态
+
+| 状态 | 终态 | 含义 |
+|---|---|---|
+| `queued` | 否 | 已入队，等并发/每流名额 |
+| `running` | 否 | 正在调度 |
+| `paused` | 否 | 停在 gate 前，等 `flow.approve` |
+| `succeeded` | 是 | 没有硬失败；有入口时入口成功 |
+| `failed` | 是 | 有硬失败，或入口被跳过 |
+| `cancelled` | 是 | 被用户/墙钟/父 run/暂停超时取消 |
+
+`partial` 是**记录标志**，不是状态；含义见 §5.4。
+
+---
+
+## 4. 就绪与汇合
+
+### 4.1 一次准入的顺序
+
+1. **settle 屏障**：这个 step 的全部 `needs` 都 settle，才进入判定。
+2. **join**：对全部 `needs` 的终态做一次判定。不通过 → `skipped(join)`，**不求值 `when`**。
+3. **when**：通过 join 后求值一次。`false` → `skipped(when)`；求值出错 →
+   `failed(implementation_error)`。
+4. **值节点**：直接求值 `output`，结算。
+5. **gate**：`gate: true` 且未批准 → 整条 run 进入 `paused`，不派发。
+6. **派发**：调用步骤交给调度器；loop/repeat 可能发起多次调用。
+
+### 4.2 关键规则
+
+- **屏障是全局的**：`any_success` / `quorum` 也等全部前驱 settle。输家不会被取消，
+  不会有“谁先成功谁先跑”。这是有意的：副作用不可撤销，贸然取消更危险。
+- **`needs` 是唯一的调度边**。`$from` 引用**不创建边**；加载期要求被引用的 step 是
+  `needs` 的传递祖先，所以“只引用、不写 need”会在加载期被拒，而不是运行期偷偷等待。
+- **`needs` 是集合**：重复、自身、未知、成环都在加载期拒绝；每步最多 64 条。
+- **零 `needs`**：启动即就绪。此时 join 按空集判定：`all_success` / `best_effort` /
+  `no_failure` 通过；`any_success` 不通过；`quorum` 不能声明。
+- **`when` 是节点属性，不是边**；v1 不能表达“这条边满足才触发”。要做条件分支，用
+  互补的 `when` + 合适的 join（见 §13 的金样例 2）。`when` 对 loop/repeat 只求值一次
+  （进入循环前），不是每个 item/round 都判。
+- **`when` 作用域**：`/input`、`/const`、祖先 `/steps`；**没有** `/reply`、`/run`、
+  `/item`、`/index`。它必须求值为布尔；字面量非布尔在加载期拒绝，运行期非布尔是 step 失败。
+- **skip 是 settle 的第三态**，下游看到的是“不是 succeeded”，不是“失败”。
+
+### 4.3 join 模式
+
+| mode | 准入条件 | `count` | skipped 算通过? | 备注 |
+|---|---|---|---|---|
+| `all_success` | 每个 need 都 `succeeded` | 不接受 | 否 | 默认 |
+| `any_success` | ≥1 个 need `succeeded` | 不接受 | 否 | 仍然等全部 settle |
+| `quorum` | ≥`count` 个 need `succeeded` | 1..=needs 数 | 否 | 全屏障后计数 |
+| `best_effort` | 全部 settle 即通过 | 不接受 | — | 不看结果 |
+| `no_failure` `[P0]` | 每个 need ∈ {`succeeded`,`skipped`} | 不接受 | 是 | 缺的 if/else 谓词 |
+
+`no_failure` 的含义是“没有一个失败”，不是“全部成功”。它让“未走的分支”不毒化下游，
+同时仍然拒绝真正的失败；`best_effort` 做不到后者。
+
+### 4.4 表达式作用域总表
+
+| 位置 | `/input` | `/const` | `/steps/<id>` | `/reply` | `/item`·`/index` | `/acc`·`/chunk` | `/run` |
+|---|---|---|---|---|---|---|---|
+| `steps[].input` | ✓ | ✓ | 祖先 | — | 仅 loop | — | — |
+| `steps[].output` | ✓ | ✓ | 祖先 | ✓（仅调用步骤） | 仅 loop | — | — |
+| `steps[].when` | ✓ | ✓ | 祖先 | — | — | — | — |
+| `loop.over` | ✓ | ✓ | 祖先 | — | — | — | — |
+| `loop.filter` | ✓ | ✓ | 祖先 | — | ✓ | — | — |
+| `repeat.until` | ✓ | ✓ | 祖先 | ✓ | — | — | — |
+| `stream.fold.acc` / `chunk` | — | — | — | — | — | ✓ | — |
+| `on_complete` / `on_error` 的 `input` | ✓ | ✓ | 任意 step | — | — | — | ✓ |
+
+说明：
+
+- **祖先** = 当前 step 沿 `needs` 的传递闭包；通知映射可以读任意 step。
+- **值节点没有 `/reply`，也不能声明 `input`**：它的 `output` 只读 `/input`、`/const`、
+  祖先 `/steps`。
+- `$map` / `$filter` / `$reduce.each` 是表达式内部的逐项作用域：继承外层根，额外可见
+  `/item`、`/index`；`$reduce.each` 还可见 `/acc`。
+- `stream.fold` 的两个表达式是特例：只读 `/acc` 与 `/chunk`，**看不到** `/input`、
+  `/const`、`/steps`、`/reply`、`/run`。
+- `when` 的帮助文本如果写 `/run`，那是错的；`/run` 只在完成通知里。
+
+---
+
+## 5. 失败与跳过传播
+
+### 5.1 调用失败与重试
+
+- 一次调用失败带 `Failure { class, detail, retry }`；`retry` 的形状（`Never` / `After` /
+  `Now`）决定类别是否可重试。
+- 只有**可重试类别 + 安全门**（`read` 或幂等写）才会自动重试；次数取
+  `step.retry.attempts` > `stream` 的 1 > 全局 `flow_retry_attempts`；退避受 step 与全局帽夹取。
+- 每次 attempt 都是一次调用，计入 run 的调用预算。
+- 确定性的 stream 失败（溢出、fold 表达式错）以 `Never` 为准，优先于可重试的调用失败。
+
+### 5.2 两个正交的轴
+
+| 轴 | 管什么 | 不做什么 |
+|---|---|---|
+| `join` | 这个 step 准不准入 | 不决定 run 成败 |
+| `on_error` | 这个 step 的失败要不要让 run 失败 | 不决定下游准不准入 |
+| `partial` | 记录“有失败被容忍” | 不是状态，不参与准入 |
+
+`on_error` 的值：
+
+- `fail`（默认）：失败是**硬失败**；run 在全部 step settle 后判 `failed`。
+- `continue`：step 仍记 `failed`，下游 join 仍按 `failed` 判，但这条失败不让 run 失败。
+- 入口 step **不得**用 `continue`：入口失败被容忍会让调用方拿到 `null` 而不自知。
+
+**硬失败不是 fail-fast**：它先被记录，其他已就绪分支继续跑到 settle，最后统一判 run。
+只有 run 级失败/取消（预算、墙钟、用户取消）才会立刻取消在飞分支。
+
+### 5.3 上游状态如何影响下游
+
+| 上游终态 | `all_success` | `any_success` | `quorum(n)` | `best_effort` | `no_failure` `[P0]` |
+|---|---|---|---|---|---|
+| `succeeded` | 通过 | 计数 | 计数 | 通过 | 通过 |
+| `failed` | 拒绝 | 仅当其它 need 有成功 | 仅当其它成功数够 | 通过 | 拒绝 |
+| `skipped` | 拒绝 | 不计数 | 不计数 | 通过 | 通过 |
+| `cancelled` | run 已取消，不再准入 | 同左 | 同左 | 同左 | 同左 |
+
+**跳过会传播**：默认 `all_success` 会把 skipped 当成“不通过”，于是下游也 skipped，继续
+向下。要让“未走的分支”不毒化下游，用 `no_failure`；`best_effort` 也能放行，但它同时
+容忍真正的失败。
+
+**跳过的步骤没有 output**。读 `/steps/<id>/output` 是 `Missing` → `implementation_error`；
+用 `$default` / `$exists` / `$if` 守卫。`best_effort` 只放宽准入，不把值变成 null。
+
+### 5.4 `partial`
+
+`partial` 只在一个 run 终态为 `succeeded` 时有展示意义。语义（#625 已实现）：
+
+> `partial = true`，当且仅当至少有一次失败被容忍：
+> - 某 step 终态 `failed` 且 `on_error: "continue"`；或
+> - 某 loop 有 item 失败但仍在 `max_failures` 内，step 最终 `succeeded`。
+
+**条件跳过不算 partial。** 一条正常的 if/else 流只走一个分支，另一个分支 skipped，
+这不是“部分成功”；#625 起 skipped 不再算 partial。
+
+### 5.5 失败聚合
+
+- run 的 `error.class` / `error.detail` 取**按 step id 排序的第一个** `on_error: "fail"`
+  失败步骤；其他失败仍在各自的 step 记录里。
+- 入口被跳过时，detail 会列出各 need 的终态（最多 8 个），例如
+  `a=skipped(when), b=failed(timeout)`。
+- 失败类别使用 `kernel::failure::Class`；不新增 flow 专属类别。
+
+---
+
+## 6. run 终态与回复
+
+按优先级从高到低：
+
+| 优先级 | 条件 | run 终态 | reply / error | 未 settle 的步骤 |
+|---|---|---|---|---|
+| 1 | 用户取消、墙钟超限、pause 超时、父 run 取消 | `cancelled` | `Err(cancelled)` | 全部 `cancelled` |
+| 2 | run 级预算（调用数/输出字节）超限 | `failed` | `Err(implementation_error, 预算 detail)` | 全部 `cancelled` |
+| 3 | 任一 `on_error: "fail"` 的步骤 `failed` | `failed` | `Err(第一个失败的 class/detail)` | 已全部 settle |
+| 4 | 有入口，入口 `succeeded` | `succeeded` | `Ok(入口步骤的 output)` | — |
+| 5 | 有入口，入口 `skipped` | `failed` | `Err(implementation_error, 入口 skip detail)` | — |
+| 6 | 无入口（0 capability），没有硬失败 | `succeeded` | 无 reply | — |
+
+规则：
+
+- 有入口时，**硬失败优先于入口成功**。入口只决定返回值是哪个步骤，不赦免别的失败。
+- 入口 `failed` 一定命中第 3 行（入口不能用 `continue`）。
+- 无入口的 run 只能由触发器或手动 `flow.trigger` 启动（能力调用要求入口能力）；
+  它没有 reply，但可以有 `partial` 和被容忍的失败。
+- `partial` 在判定终态前计算；在 `failed` / `cancelled` 上不用于判断，以 state/error 为准。
+- 通知选择：`succeeded` → `on_complete`；`failed` / `cancelled` → `on_error`；
+  `partial` 不改变选择（succeeded + partial 仍走 `on_complete`）。
+- `/run` 只在通知映射里可见，字段是 `id` / `flow` / `state` / `partial` / `trigger` /
+  `queued_at` / `started_at` / `finished_at` / `result` / `result_bytes` /
+  `result_preview` / `error` / `steps`（`id`、`state`、`class`、`attempts`、`duration_ms`）。
+
+---
+
+## 7. call policy 矩阵
+
+策略改变“这次调用怎么执行”，不改变 §4/§5/§6。
+
+| 策略 | 粒度 | 改变什么 | 限制 / 记录 |
+|---|---|---|---|
+| `timeout` | 每次调用（attempt/item/round） | 超时取消这次调用 | step 记 `failed(timeout)`；子流调用会取消子 run |
+| `retry` | 每次调用 | 重新派发同一次调用 | 类别 + 安全门；次数/退避夹取；每次 attempt 计入调用预算 |
+| `gate` | 每个 step | 派发前把 run 停进 `paused` | 一次批准只放行首次派发；loop/repeat 后续不再停；值节点禁止；paused 不占名额、不计墙钟 |
+| `cache` | 每次调用 | 命中时用已存值代替调用 | 仅 `read` 且无 `stream`；resume 绕过；命中不占 target 名额/调用预算 |
+| `stream` | 每次调用 | 把 data 事件折成同一个 reply | `collect` / `fold`；不能与 loop/repeat 同用；每次 attempt 重置 |
+| `loop` | 每个 step | 对数组逐项调用 | `max` 1..1000、`parallel` 1..64、`max_failures` 0..max；每 item 计数/占名额 |
+| `repeat` | 每个 step | 同一调用重复到 `until` 为真 | `max` 1..1000、`interval_ms` 0..60000；不能与 loop/stream/cache 同用 |
+| `checkpoint` | 每个 flow / run | 持久化 step 结果，支持 resume | `each` 或 `failure`；resume 粒度 step；loop/repeat 不作恢复点（#625） |
+| `notify` | 每个终态 run | 调一次插件能力 | 只能插件；`on_complete` / `on_error` 各一个；失败不改变 run |
+
+补充：
+
+- **loop 输出**：按 item 顺序的数组；`filter` 掉的项**完全省略**；容忍的失败项占 `null`
+  位（保持索引对齐）；`loop.total` 是过滤前项数，`filtered` 是被过滤数。
+- **repeat 输出**：最后一轮的 reply，再走 step 的 `output` 映射；`until` 看到的是原始
+  reply，且可见 `/input`、`/const`、祖先 `/steps`。
+- **gate 的 paused**：已派发的调用继续按自己的 deadline 结算；新派发停止；暂停时长在
+  批准后从墙钟预算里扣掉；`flow_pause_timeout_secs` 到期按取消处理。
+- **cache 的 key**：target + 解析后的 input + 服务 binding/版本；超过 1 MiB 不缓存；
+  条目按 LRU 淘汰。只有整步全部命中才在记录里记 `cached`。
+- **stream 的值**：先成为 `/reply`，再走 `output` 映射；下游读
+  `/steps/<id>/output`。`max_events` / `max_bytes` 只对 collect 有效；fold 的边界是
+  自己的表达式与 step timeout。
+- **notify 的 `/run`**：见 §6；通知调用失败只写 `notification.state=failed`，不改变
+  run 状态；daemon 重启后 pending 通知会被标 failed，不重发。
+
+---
+
+## 8. 预算与背压
+
+三层预算 + 背压，**不是所有超限都等于 run 失败**。
+
+| 层 | 键 / 常量 | 数什么 | 超限结果 |
+|---|---|---|---|
+| 定义期 | `MAX_STEPS` 128、`MAX_NEEDS` 64、映射 2048/32、表达式 2048/32、`MAX_LOOP_ITEMS` 1000、`MAX_TRIGGERS` 8、`MAX_FLOW_DEPTH` 8 | 静态图/表达式规模 | 加载期 `flow.limit`，定义被拒 |
+| run · 调用 | `flow_max_steps_per_run`（默认 1024） | 每次 attempt/item/round 的调用 | run `failed`，在飞/未跑步骤 `cancelled` |
+| run · 字节 | `flow_max_bytes_per_run`（默认 8 MiB） | 成功 step 的 mapped output 序列化字节 | run `failed`，在飞/未跑步骤 `cancelled` |
+| run · 墙钟 | `flow_max_run_secs`（0 = 不限） | run 从 started 起的墙钟 | `cancelled`（与 `flow.cancel` 同路径） |
+| run · 求值 | `flow_max_eval_nodes` / `flow_max_eval_walked_bytes` / `flow_max_eval_scans` | 表达式节点、`$reduce` 走过的字节、数组扫描 | step `failed(implementation_error)`；`on_error` 决定 run |
+| 准入（全局 + 每流） | `flow_max_runs`（根 run）、`flow_runs_per_flow`、`flow.limits.max_runs` | 并发根 run、每流 run | 排队；不失败 |
+| 每 run 并行 | `flow_parallel_steps`（默认 8）、`flow.limits.max_parallel_steps` | 同时在飞调用 | 未派发的 step 留 `pending`；不失败 |
+| 每 target | `flow_target_concurrency` | 该服务在飞调用 | step 留 `pending`；不失败；`queue_ms` 记等待 |
+| 队列 | `flow_queue`（默认 64） | 等名额的根 run | 提交返 `busy`；触发器丢弃本次 |
+| 暂停 | `flow_pause_timeout_secs`（0 = 不限） | gate 等待 | 取消 run |
+| 缓存 | `flow_cache_max`（默认 10000） | 缓存条目 | LRU 淘汰；不影响正确性 |
+| 事件记录 | 每 step 256 条 / 64 KiB；每 run 256 KiB；队列 1 MiB | 记录的事件 | 丢弃并标 `events_truncated` / `events_dropped`；不失败 |
+
+规则：
+
+- **调用预算只数调用**：值节点、cache 命中不计；每次重试/item/round 都算。
+- **字节预算只数成功 step 的 output**：不数输入、不数事件、不数失败步骤的中间值。
+- **墙钟在 tick 边界检查**；求值内部不读时钟。暂停中的 run 不计自己的暂停时长；
+  子 run 暂停时父 step 的 deadline 冻结，但父 run 的墙钟不冻结（已知边角，P2）。
+- **背压不是失败**：target 名额满、每流名额满、队列满都是“等”或 `busy`，不是 step 的
+  失败类别；`busy` 按可重试类别处理。
+- **求值预算是 step 失败**，不是 run 级失败；只有 `on_error: "fail"` 才把 run 判失败。
+
+---
+
+## 9. 取消、暂停与子流
+
+### 9.1 取消路径
+
+| 触发 | run 终态 | 步骤 | 子 run | reply |
+|---|---|---|---|---|
+| `flow.cancel` | `cancelled` | 未 settle → `cancelled` | 级联取消 | `Err(cancelled)` |
+| `flow_max_run_secs` | `cancelled` | 同上 | 级联取消 | `Err(cancelled)` |
+| `flow_pause_timeout_secs` | `cancelled` | 同上 | 级联取消 | `Err(cancelled)` |
+| 父 run 取消 | 父/子都 `cancelled` | 父未 settle → `cancelled` | 级联取消 | `Err(cancelled)` |
+| 父 step 超时 | 父 run 按 `on_error` | 父 step `failed(timeout)` | 子 run `cancelled` | 父 run 的 `on_error` 决定 |
+| 子 run 被外部 `flow.cancel` | 子 `cancelled` | 父 step `failed(cancelled)` | — | 父 run 继续，按 `on_error` 收口 |
+
+run 级预算失败（调用/字节）走“立即取消”路径：未 settle 的步骤记 `cancelled`，run
+记 `failed`，不是逐级等待。
+
+### 9.2 暂停（gate）
+
+- 派发前把整条 run 停进 `paused`，记 `gate_step` / `paused_at`；不派发新调用，已派发的
+  按自己的 deadline 结算。
+- `flow.approve` 批准：回 `running`，`approvals` 追加一条，暂停时长从墙钟预算扣掉。
+- 一次批准只放行当前 step 的**第一次**派发；loop/repeat 后续的 item/round 不再停。
+- paused 不占 `flow_max_runs` / 每流名额；批准时重新竞争名额，竞争失败返回 `None`。
+- 值节点不能声明 `gate`（加载期拒绝）；`cache` 命中也要先过闸。
+- `flow_pause_timeout_secs` 到期按取消处理。
+
+### 9.3 子流
+
+子流就是“step 的 target 是另一条 flow 的入口能力”，细节见
+[flow-subflows.md](flow-subflows.md)。语义要点：
+
+- 子 run 是独立 run：自己的预算、并发、checkpoint、取消与记录；父记录不维护 children。
+- `flow_max_runs` 只数根 run；子 run 仍受 `flow_queue` 与每流上限约束。
+- 父取消 / 父 step 超时会取消子 run；子 run 取消**不**反推父 run 状态。
+- 子 run 停在闸门时，父 step 的超时冻结；恢复后继续算。
+- 静态深度上限 8；每次 attempt / loop item / repeat round 调用各产生一条子 run 记录。
+
+---
+
+## 10. checkpoint 与 resume
+
+### 10.1 两种模式
+
+- **`each`**（flow 的 `checkpoint: true` 或全局 `flow_checkpoint = on`）：每个 settle 的
+  step 落盘，含 resolved input、mapped output、state、error、loop 汇总；可跨重启恢复。
+- **`failure`**（checkpoint 关）：失败时写一次失败 checkpoint（已完成步骤的 output +
+  失败步骤的 input），供审计与“不带 `--from` 的 resume”；不提供逐 step 恢复点。
+
+checkpoint 目录：`<data>/flow-checkpoints/<flow>/<run>/`，`meta.json` + 每步一个
+`<step>.json`。写入是 best-effort：失败只记日志，不影响 run。
+
+### 10.2 resume 规则
+
+- 目标 run 必须已经结束；新 run 有新 id，旧记录只读。
+- 新 run 记 `resumed_from`、`resumed_step`、`resumed_force`；子 run 还可能带
+  `parent_run` / `parent_step`。
+- flow 的 binding 必须与 checkpoint 完全一致；定义变了就拒绝。
+- `--from <step>` 要求 `each` 模式；不带 `--from` 时取 checkpoint 里第一个
+  `failed` / `running` 步骤（按 step id 顺序）。
+- 重跑集 = `from` + 它的传递 `needs` 后代；重跑集之外的步骤只有 `succeeded` 会被继承，
+  其余状态重新调度。
+- 重跑集里有非幂等写时，必须 `--force`；`$stream` 输入不能 resume；resume 的 run 绕过
+  step 缓存。
+- 继承的输出不重新计字节预算（已知边角，P2）。
+- **`[P0]` loop/repeat 不能作为恢复点**：带 `--from` 指向它，或不带 `--from` 自动选中
+  它，都拒绝。旧实现会把最后一次派发的输入（loop 是最后一个 item 的 input）当成所有
+  item 的输入重放；#625 已改成明确拒绝，等 per-item / per-round checkpoint 落地后再开放。
+
+---
+
+## 11. `admission` 决策轨迹 `[P0]`
+
+`SkipReason::Join` 只说“没准入”，不说为什么。目标形状（加在 `StepRecord` 上）：
+
+```json
+{
+  "admission": {
+    "join": "quorum",
+    "count": 2,
+    "admitted": true,
+    "needs": {"a": "succeeded", "b": "succeeded", "c": "failed"},
+    "when": true
+  }
+}
+```
+
+规则：
+
+- **只在准入被求值时出现**。从未就绪（取消/未跑到）的步骤没有这个字段。
+- `join`：生效的模式字符串（含 `no_failure`）。
+- `count`：只在 `quorum` 出现。
+- `admitted`：join 是否放行。`false` 时步骤是 `skipped(join)`。
+- `needs`：每个声明的 need 在判定时的终态；最多 `MAX_NEEDS = 64` 项。
+- `when`：只在 join 放行且声明了 `when` 时出现；join 拒绝时 `when` 不求值，省略。
+- 只加字段，不改旧记录的反序列化；旧记录没有它时按“未记录”处理。
+- 目的：让一条 run 记录单独回答“这个 step 为什么跳过/为什么没准入”，不依赖当前定义。
+
+---
+
+## 12. 非目标
+
+- 通用工作流引擎 / BPMN：人工任务队列、子流程编排语言、运行期动态图。
+- 事件驱动：触发器只有 manual / interval / cron；不做 webhook / 消息触发。
+- 竞速 / 对冲：`any_success` 不取消输家；要竞速另立 ADR（v2）。
+- 分布式 / 多节点调度、多租户配额、计费。
+- 补偿事务 / saga：失败不自动回滚副作用。
+- 表达式里的任意代码、函数、循环：封闭算子 + 有界遍历。
+- 任意嵌套迭代：v1 用子流表达嵌套；loop/repeat/stream 的组合矩阵由加载期约束。
+- 跨边条件：`when` 是节点属性，不是边属性（v2 再考虑）。
+
+---
+
+## 13. 金样例
+
+> `demo.*` 是示意 target；真实 `flow.validate` 需要目标服务存在。P0 样例已在 #625
+> 落地；示例中的 target 仍是示意。
+
+### 金样例 1：`any_success` 仍然等输家
+
+```json
+{
+  "schema": 1,
+  "id": "ex-any-success",
+  "version": "1.0.0",
+  "desc": "any_success 仍然等输家",
+  "flow": {
+    "steps": [
+      {"id": "a", "target": "demo.a", "on_error": "continue"},
+      {"id": "b", "target": "demo.b"},
+      {"id": "pick", "target": "demo.pick", "needs": ["a", "b"],
+       "join": {"mode": "any_success"}}
+    ],
+    "capability": {
+      "name": "pick",
+      "desc": "选一个成功结果",
+      "output": "pick",
+      "effect": "read",
+      "idempotent": true
+    }
+  }
+}
+```
+
+假设 `a` 以不可重试失败结束，`b` 仍在飞：
+
+| step | 终态 | admission |
+|---|---|---|
+| `a` | `failed`（continue） | 无 needs，join 通过 |
+| `b` | `running` → `succeeded` | 无 needs，join 通过 |
+| `pick` | 等 `b` settle 后 `succeeded` | `any_success`，`needs: {a: failed, b: succeeded}`，`admitted: true` |
+
+run：`succeeded`，`partial: true`（`a` 的失败被容忍）。
+
+要点：`pick` 不会在 `b` 还在跑时提前开始；输家 `a` 不会被取消。若 `a`、`b` 都失败，
+`pick` 是 `skipped(join)`，入口被跳过 → run `failed`。
+
+### 金样例 2：if/else 用 `no_failure` `[P0]`
+
+```json
+{
+  "schema": 1,
+  "id": "ex-if-else",
+  "version": "1.0.0",
+  "desc": "用 no_failure 收口 if/else",
+  "flow": {
+    "steps": [
+      {"id": "check", "target": "demo.check",
+       "output": {"ok": {"$from": "/reply/ok"}}},
+      {"id": "yes", "target": "demo.yes", "needs": ["check"],
+       "when": {"$from": "/steps/check/output/ok"}},
+      {"id": "no", "target": "demo.no", "needs": ["check"],
+       "when": {"$eq": [{"$from": "/steps/check/output/ok"}, false]}},
+      {"id": "done", "target": "demo.done", "needs": ["yes", "no"],
+       "join": {"mode": "no_failure"},
+       "input": {"from": {"$if": [
+         {"$eq": [{"$from": "/steps/yes/status"}, "succeeded"]},
+         {"$from": "/steps/yes/output"},
+         {"$from": "/steps/no/output"}
+       ]}}}
+    ],
+    "capability": {
+      "name": "run",
+      "desc": "if/else 收口",
+      "output": "done",
+      "effect": "read",
+      "idempotent": true
+    }
+  }
+}
+```
+
+`check.output.ok = true` 时：
+
+| step | 终态 | 说明 |
+|---|---|---|
+| `check` | `succeeded` | output 是 `{ok:true}` |
+| `yes` | `succeeded` | `when` 为 true |
+| `no` | `skipped(when)` | 互补条件 |
+| `done` | `succeeded` | `no_failure`：`yes` 成功、`no` 跳过，放行 |
+
+`ok = false` 时角色互换，`done` 仍 `succeeded`。如果 `done` 用默认 `all_success`：
+`no` 的 skip 会让 `done` 也 `skipped(join)`；入口被跳过 → run `failed`。这就是 if/else
+在 v1 里必须用 `best_effort`（会牺牲失败检测）或 `no_failure` 的原因。
+
+### 金样例 3：`best_effort` 只保证跑，不保证 run 成功
+
+```json
+{
+  "schema": 1,
+  "id": "ex-report-on-failure",
+  "version": "1.0.0",
+  "desc": "best_effort 只保证跑，不保证 run 成功",
+  "flow": {
+    "steps": [
+      {"id": "probe", "target": "demo.probe", "timeout": 5},
+      {"id": "report", "target": "demo.report", "needs": ["probe"],
+       "join": {"mode": "best_effort"},
+       "input": {"status": {"$from": "/steps/probe/status"}}}
+    ],
+    "capability": {
+      "name": "report",
+      "desc": "失败也出报告",
+      "output": "report",
+      "effect": "read",
+      "idempotent": true
+    }
+  }
+}
+```
+
+| 变体 | `probe` | `report` | run | 调用方拿到 |
+|---|---|---|---|---|
+| A：`probe` 默认 `on_error: fail` | `failed` | `succeeded`（best_effort） | `failed` | `Err(probe 的失败)` |
+| B：`probe` 加 `on_error: continue` | `failed` | `succeeded` | `succeeded + partial` | `Ok(report.output)` |
+
+（假设 `probe` 的失败不可重试；可重试类别会先耗尽 retry 次数。）
+
+要点：`best_effort` 只改变“下游准不准入”，不改变 run 的失败权威；要让报告真的返回给
+调用方，失败分支必须被 `on_error: continue` 容忍。`sample-url-fetch` 的 desc 写
+“请求失败也能给出摘要”，但它没有给失败分支 `continue`，按当前规则调用方拿到的是
+`Err`，摘要只留在 run 记录里——这正是这条规则的典型误解。
+
+### 金样例 4：loop 的 `max_failures`
+
+```json
+{
+  "schema": 1,
+  "id": "ex-loop-tolerance",
+  "version": "1.0.0",
+  "desc": "loop.max_failures 容忍部分 item",
+  "flow": {
+    "steps": [
+      {"id": "items", "target": "demo.item",
+       "loop": {"over": {"$from": "/input/items"}, "max": 3,
+                "parallel": 2, "max_failures": 1}}
+    ],
+    "capability": {
+      "name": "items",
+      "desc": "逐项处理",
+      "output": "items",
+      "effect": "write",
+      "idempotent": false
+    }
+  }
+}
+```
+
+输入 `{"items": ["a", "b", "c"]}`，`b` 以不可重试失败结束：
+
+| 字段 | 值 |
+|---|---|
+| step 终态 | `succeeded` |
+| output | `["a", null, "c"]` |
+| `loop.total` / `filtered` / `succeeded` / `failed` | 3 / 0 / 2 / 1 |
+| run | `succeeded + partial` |
+
+若两个 item 永久失败（超过 `max_failures=1`）：step `failed`，run `failed`（默认
+`on_error: fail`），`loop.failures` 保留前 32 条。
+
+要点：跳过的 item 完全省略，容忍失败的 item 占 `null` 位；item 顺序永远保留；每个
+item 各算一次调用预算与并行名额。
+
+### 金样例 5：gate 暂停与批准
+
+```json
+{
+  "schema": 1,
+  "id": "ex-gate",
+  "version": "1.0.0",
+  "desc": "写操作前人工闸门",
+  "flow": {
+    "steps": [
+      {"id": "write", "target": "demo.write", "gate": true},
+      {"id": "after", "target": "demo.after", "needs": ["write"]}
+    ],
+    "capability": {
+      "name": "run",
+      "desc": "人工确认后写",
+      "output": "after",
+      "effect": "write",
+      "idempotent": false
+    }
+  }
+}
+```
+
+| 时刻 | 记录 |
+|---|---|
+| 首次 tick | run `paused`，`gate_step: "write"`，`paused_at` 有值，`write` 未派发 |
+| `flow.approve` | run `running`，`approvals` 追加 `{step:"write", approved_at, note?}`，`write` 派发 |
+| `write` 成功后 | `after` 派发，run 按 §6 收口 |
+| 暂停超时 | run `cancelled`（`flow_pause_timeout_secs`） |
+
+要点：gate 停的是整条 run，不是一次调用；paused 不占并发名额、不计墙钟；一次批准只放行
+该 step 的首次派发，loop/repeat 的后续 item/round 不再停。
+
+### 金样例 6：repeat 到 `until`
+
+```json
+{
+  "schema": 1,
+  "id": "ex-repeat",
+  "version": "1.0.0",
+  "desc": "轮询到 done",
+  "flow": {
+    "steps": [
+      {"id": "poll", "target": "demo.poll",
+       "repeat": {"max": 3, "until": {"$from": "/reply/done"}, "interval_ms": 0},
+       "output": {"done": {"$from": "/reply/done"},
+                  "value": {"$from": "/reply/value"}}}
+    ],
+    "capability": {
+      "name": "poll",
+      "desc": "轮询",
+      "output": "poll",
+      "effect": "read",
+      "idempotent": true
+    }
+  }
+}
+```
+
+| 轮次 | reply | `until` | 结果 |
+|---|---|---|---|
+| 1 | `{done:false, value:1}` | false | step 回 `pending`，等 `interval_ms` |
+| 2 | `{done:true, value:2}` | true | step `succeeded`，`repeat.rounds = 2`，output 由第 2 轮 reply 映射 |
+
+若 3 轮都 false：step `failed(implementation_error)`，detail 带
+`repeat.until still false after 3 rounds`，run 按 `on_error` 处理。
+
+要点：`until` 看原始 reply，可见 `/reply`、`/input`、`/const`、祖先 `/steps`；`output`
+只对最终 reply 求值一次；每轮有独立的重试预算与 timeout。
+
+### 金样例 7：resume 的边界
+
+| 场景 | 结果 |
+|---|---|
+| r1 `each` 模式，a 成功、b 失败、c 未跑；`flow.resume r1 --from b` | 新 r2；a 被继承（`resumed:true`），b/c 重跑；旧 r1 只读 |
+| r1 `failure` 模式（checkpoint 关）；`flow.resume r1` | 从第一个 failed/running step 继续；**不能**带 `--from` |
+| flow 定义改过 | 拒绝（binding 不一致） |
+| 重跑集含非幂等写 | 需要 `--force` |
+| b 是 loop/repeat | `[P0]` 拒绝作为恢复点（带不带 `--from` 都一样），等 per-item checkpoint |
+| b 的 input 含 `$stream` | 拒绝 resume |
+
+---
+
+## 14. 实现状态与当前差异
+
+### 14.1 已实现（v1）
+
+| 规则 | 锚点 |
+|---|---|
+| 全前驱 settle + 屏障 join | `src/orchestrate/ops/run/schedule.rs` |
+| 四种 join、`when`、skip 传播 | 同上；`src/orchestrate/ops/run/settle.rs` |
+| `on_error` 失败权威、run 终态 | `src/orchestrate/ops/run/end.rs` |
+| 值节点 | `src/orchestrate/check/parse.rs`、`run/schedule.rs` |
+| loop / repeat / stream / cache / gate | `src/orchestrate/ops/run/{loops,retry,stream,checkpoint}.rs` |
+| checkpoint / resume | `src/orchestrate/ops/{checkpoint,resume}.rs`、`run/checkpoint.rs` |
+| 子流父子记录与取消 | `src/orchestrate/ops/{run.rs,engine/tick.rs}` |
+| 预算与队列 | `src/orchestrate/ops/engine/{admit,tick}.rs`、`run/dispatch.rs` |
+| 通知 | `src/orchestrate/ops/notify.rs` |
+
+### 14.2 `[P0]` 已实现（#625）
+
+| 决定 | 落地 |
+|---|---|
+| `partial` 只算被容忍的失败 | `run/end.rs` 的 `tolerated_failure`；条件跳过不再是 partial |
+| `Join::NoFailure` | `model/fanin.rs`、`check/parse`、`run/schedule.rs`；if/else 金样例可跑 |
+| `StepRecord.admission` | `model/run.rs` 的 `AdmissionRecord`；`run/schedule.rs` 在准入时写入 |
+| `flow.capability.outputSchema` | `model/flow.rs`、`check/parse`、`check/resolve`；`flow.targets` 自动带出 |
+| loop/repeat 不作为恢复点 | `ops/resume.rs` 的 `retry_plan` 与 `supervise/ops/flow_admin.rs` 的 `resume` 拒绝 |
+
+### 14.3 其他已知偏差 / 文档债
+
+- 编辑器帮助文本说 `when` 可用 `/run`；实际 `/run` 只在通知映射里。
+- `sample-url-fetch` 的 desc 说失败也能给出摘要；按 §6，失败分支没有 `continue` 时
+  调用方拿到的是 `Err`。
+- README 路线图仍写编排「方向，无票」；架构表仍写复合流「无」。
+- `docs/flow-subflows.md` 两处用 `flow stop`；CLI 的实际动词是 `flow cancel`。
+- 子 run 暂停时只冻结父 step 的 deadline，不冻结父 run 的墙钟（P2）。
+- resume 继承的输出不计入 `flow_max_bytes_per_run`（P2）。
+- 控制台的重试计划只接受 `each` 模式；CLI 的“不带 `--from`”可以用 `failure` 模式。
+
+---
+
+## 15. 变更记录
+
+- 2026-12-06：首版。收口 ADR-0052；定义四个基本问题、join / 失败 / 终态 / call policy
+  决策表、resume 边界与 7 个金样例。
+- 2026-12-06：#625 落地五项 P0：`partial` 收紧、`no_failure`、`admission`、
+  `capability.outputSchema`、loop/repeat 不作恢复点。

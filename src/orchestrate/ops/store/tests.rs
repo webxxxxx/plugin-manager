@@ -216,6 +216,7 @@ fn record(id: &str, state: RunState, queued_at: &str) -> RunRecord {
             class: None,
             detail: None,
             skip_reason: None,
+            admission: None,
             output_bytes: Some(20),
             output_preview: Some("{\"ok\":true}".into()),
             truncated: false,

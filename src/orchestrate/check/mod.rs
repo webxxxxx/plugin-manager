@@ -149,7 +149,7 @@ fn parse_join(value: &Value, inputs: usize, id: &str) -> Result<Join, Error> {
     };
     let count = object.get("count").filter(|value| !value.is_null());
     match mode {
-        "all_success" | "any_success" | "best_effort" => {
+        "all_success" | "any_success" | "best_effort" | "no_failure" => {
             if count.is_some() {
                 return Err(Error::new(
                     Code::Join,
@@ -159,7 +159,8 @@ fn parse_join(value: &Value, inputs: usize, id: &str) -> Result<Join, Error> {
             Ok(match mode {
                 "all_success" => Join::AllSuccess,
                 "any_success" => Join::AnySuccess,
-                _ => Join::BestEffort,
+                "best_effort" => Join::BestEffort,
+                _ => Join::NoFailure,
             })
         }
         "quorum" => {
@@ -473,7 +474,7 @@ fn parse_capability(value: Option<&Value>, steps: &[Step]) -> Result<Option<Entr
     for key in object.keys() {
         if !matches!(
             key.as_str(),
-            "name" | "desc" | "inputSchema" | "output" | "effect" | "idempotent"
+            "name" | "desc" | "inputSchema" | "outputSchema" | "output" | "effect" | "idempotent"
         ) {
             return Err(Error::new(
                 Code::Capability,
@@ -517,6 +518,16 @@ fn parse_capability(value: Option<&Value>, steps: &[Step]) -> Result<Option<Entr
             ))
         }
     };
+    let output_schema = match object.get("outputSchema").filter(|value| !value.is_null()) {
+        None => None,
+        Some(value) if value.is_object() => Some(value.clone()),
+        Some(_) => {
+            return Err(Error::new(
+                Code::Capability,
+                "capability.outputSchema must be an object",
+            ))
+        }
+    };
     let output = object
         .get("output")
         .and_then(Value::as_str)
@@ -556,6 +567,7 @@ fn parse_capability(value: Option<&Value>, steps: &[Step]) -> Result<Option<Entr
         name: name.to_string(),
         desc: desc.to_string(),
         input_schema,
+        output_schema,
         output: output.to_string(),
         effect,
         idempotent,

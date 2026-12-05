@@ -204,6 +204,59 @@ fn an_any_success_join_keeps_waiting_after_the_winner_settles() {
 }
 
 #[test]
+fn a_no_failure_join_admits_a_skipped_branch() {
+    let mut harness = Harness::new(settings());
+    harness.fake = Fake::default().with_target("a.get", Effect::Read, true);
+    let mut flow = json!({
+        "steps": [
+            {"id": "yes", "target": "a.get", "when": true},
+            {"id": "no", "target": "a.get", "when": false},
+            {"id": "done", "target": "a.get", "needs": ["yes", "no"],
+             "join": {"mode": "no_failure"}}
+        ]
+    });
+    flow["capability"] = entrance("done");
+    harness.submit("f", flow, json!({}), Value::Null);
+    harness.tick();
+    assert_eq!(
+        harness.fake.calls.len(),
+        1,
+        "the skipped branch never calls"
+    );
+
+    harness.fake.complete(json!("yes"));
+    harness.tick();
+    assert_eq!(harness.fake.calls.len(), 1, "done is dispatched after yes");
+    harness.fake.complete(json!("done"));
+    harness.tick();
+
+    let record = harness.engine.list().into_iter().next().expect("record");
+    assert_eq!(record.state, RunState::Succeeded);
+    assert_eq!(record.steps[0].state, StepState::Succeeded);
+    assert_eq!(record.steps[1].state, StepState::Skipped);
+    assert_eq!(record.steps[1].skip_reason, Some(SkipReason::When));
+    assert_eq!(record.steps[2].state, StepState::Succeeded);
+    let admission = record.steps[2]
+        .admission
+        .as_ref()
+        .expect("no_failure admission is recorded");
+    assert_eq!(admission.join, "no_failure");
+    assert!(admission.admitted);
+    assert_eq!(
+        admission.needs.get("yes").map(String::as_str),
+        Some("succeeded")
+    );
+    assert_eq!(
+        admission.needs.get("no").map(String::as_str),
+        Some("skipped")
+    );
+    assert!(
+        !record.partial,
+        "a skipped branch is not a tolerated failure (#625)"
+    );
+}
+
+#[test]
 fn an_entry_skipped_by_its_join_names_a_failed_predecessor_class() {
     let mut harness = Harness::new(settings());
     harness.fake = Fake::default().with_target("a.get", Effect::Read, true);

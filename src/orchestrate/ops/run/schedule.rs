@@ -1,6 +1,7 @@
 //! 派发与调度：从 `run.rs` 拆出。
 
 use super::*;
+use crate::orchestrate::model::run::AdmissionRecord;
 
 impl ActiveRun {
     pub(super) fn parallel_limit(&self) -> usize {
@@ -47,10 +48,12 @@ impl ActiveRun {
             )
         };
         if !join {
+            self.record_admission(id, false, None);
             self.settle_skipped(id, SkipReason::Join, clock.epoch_ms(), env);
             return true;
         }
         if !self.when_checked(id) {
+            let declared_when = self.flow.step(id).is_some_and(|step| step.when.is_some());
             let checked = self
                 .flow
                 .step(id)
@@ -59,15 +62,18 @@ impl ActiveRun {
                 .unwrap_or(Ok(true));
             match checked {
                 Ok(true) => {
+                    self.record_admission(id, true, declared_when.then_some(true));
                     if let Some(step) = self.steps.get_mut(id) {
                         step.when_checked = true;
                     }
                 }
                 Ok(false) => {
+                    self.record_admission(id, true, Some(false));
                     self.settle_skipped(id, SkipReason::When, clock.epoch_ms(), env);
                     return true;
                 }
                 Err(error) => {
+                    self.record_admission(id, true, None);
                     self.settle_failed(id, eval_failure(error), clock.epoch_ms(), clock, env);
                     return true;
                 }
@@ -165,10 +171,54 @@ impl ActiveRun {
             Join::AnySuccess => succeeded > 0,
             Join::Quorum(count) => succeeded >= count as usize,
             Join::BestEffort => true,
+            // `succeeded` 或 `skipped` 都算通过；失败/取消拒绝。它就是
+            // skip-tolerant 的 all_success（#625）。
+            Join::NoFailure => step.needs.iter().all(|need| {
+                self.steps.get(need).is_some_and(|state| {
+                    matches!(state.state, StepState::Succeeded | StepState::Skipped)
+                })
+            }),
         }
     }
 
     pub(super) fn when_checked(&self, id: &str) -> bool {
         self.steps.get(id).is_some_and(|step| step.when_checked)
+    }
+
+    /// #625：把这次准入判定写进 step 记录。只在判定确实发生时调用；
+    /// 从未就绪（取消/未跑到）的步骤没有这个字段。
+    fn record_admission(&mut self, id: &str, admitted: bool, when: Option<bool>) {
+        let (record_index, admission) = {
+            let Some(step) = self.flow.step(id) else {
+                return;
+            };
+            let Some(state) = self.steps.get(id) else {
+                return;
+            };
+            let needs: std::collections::BTreeMap<String, String> = step
+                .needs
+                .iter()
+                .filter_map(|need| {
+                    self.steps
+                        .get(need)
+                        .map(|need_state| (need.clone(), need_state.state.as_str().to_string()))
+                })
+                .collect();
+            let count = match step.join {
+                Join::Quorum(count) => Some(count),
+                _ => None,
+            };
+            (
+                state.record_index,
+                AdmissionRecord {
+                    join: step.join.mode().to_string(),
+                    count,
+                    admitted,
+                    needs,
+                    when,
+                },
+            )
+        };
+        self.record.steps[record_index].admission = Some(admission);
     }
 }

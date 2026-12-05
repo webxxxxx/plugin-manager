@@ -313,7 +313,7 @@ pub(crate) fn entrance_capability(entry: &Entry) -> Capability {
         stream: false,
         desc: entry.desc.clone(),
         input_schema: Some(entry.input_schema.clone()),
-        output_schema: None,
+        output_schema: entry.output_schema.clone(),
         effect: entry.effect,
         idempotent: entry.idempotent,
     }

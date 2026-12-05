@@ -213,6 +213,7 @@ impl ActiveRun {
                 class: None,
                 detail: None,
                 skip_reason: None,
+                admission: None,
                 output_bytes: None,
                 output_preview: None,
                 truncated: false,

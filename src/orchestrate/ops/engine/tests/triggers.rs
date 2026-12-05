@@ -432,7 +432,7 @@ fn a_notification_reads_a_step_output_beyond_the_record_preview() {
 }
 
 #[test]
-fn a_partial_success_still_notifies_on_complete() {
+fn a_skipped_branch_is_not_partial_but_still_notifies_on_complete() {
     let mut harness = Harness::new(settings());
     harness.fake = Fake::default()
         .with_target("a.get", Effect::Read, true)
@@ -454,6 +454,55 @@ fn a_partial_success_still_notifies_on_complete() {
     harness.tick();
     assert_eq!(harness.fake.calls.len(), 1, "the skipped step never calls");
     harness.fake.complete(json!({"ok": 1}));
+    harness.tick();
+    let _ = harness.reply();
+    assert_eq!(harness.fake.calls.len(), 1, "the notification call");
+    assert_eq!(harness.fake.calls[0].capability, "send");
+    assert_eq!(harness.fake.calls[0].arguments["state"], json!("succeeded"));
+    assert_eq!(
+        harness.fake.calls[0].arguments["partial"],
+        json!(false),
+        "a condition skip is not a tolerated failure (#625)"
+    );
+    harness.fake.complete(json!({}));
+    harness.tick();
+    let record = harness.engine.get(&id).expect("record");
+    assert_eq!(record.state, RunState::Succeeded);
+    assert!(!record.partial);
+}
+
+#[test]
+fn a_tolerated_failure_still_notifies_on_complete() {
+    let mut harness = Harness::new(settings());
+    harness.fake = Fake::default()
+        .with_target("a.get", Effect::Read, true)
+        .with_target("b.get", Effect::Read, true)
+        .with_target("mailer.send", Effect::Read, true);
+    let flow = json!({
+        "capability": {"name": "run", "desc": "d", "output": "run",
+                       "effect": "read", "idempotent": true},
+        "steps": [
+            step("run", "a.get"),
+            {"id": "optional", "target": "b.get", "on_error": "continue"}
+        ],
+        "on_complete": {"target": "mailer.send", "input": {
+            "state": {"$from": "/run/state"},
+            "partial": {"$from": "/run/partial"}
+        }}
+    });
+    let id = harness.submit("f", flow, json!({}), Value::Null);
+    harness.tick();
+    assert_eq!(harness.fake.calls.len(), 2, "both roots dispatch");
+
+    harness.fake.complete_at(0, json!({"ok": 1}));
+    harness.fake.fail_at(
+        0,
+        Failure::new(
+            crate::kernel::failure::Class::ImplementationError,
+            crate::kernel::failure::Retry::Never,
+            "optional boom",
+        ),
+    );
     harness.tick();
     let _ = harness.reply();
     assert_eq!(harness.fake.calls.len(), 1, "the notification call");

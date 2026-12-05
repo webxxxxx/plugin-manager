@@ -1,5 +1,7 @@
 //! Run records: the serialized shape of one flow execution (#490).
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 /// A run's lifecycle. `partial` is a flag on the record, not a state.
@@ -200,6 +202,30 @@ fn is_false(value: &bool) -> bool {
     !*value
 }
 
+/// #625: the admission decision for one step.
+///
+/// Present when the step reached its readiness barrier; absent for a step that
+/// never became ready (for example, cancelled before admission). `when` is
+/// absent when the join denied the step (the condition was not evaluated) or
+/// the step declares no `when`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdmissionRecord {
+    /// The effective join mode: `all_success`, `any_success`, `quorum`,
+    /// `best_effort` or `no_failure`.
+    pub join: String,
+    /// Only present for `quorum`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count: Option<u32>,
+    /// Whether the join admitted the step.
+    pub admitted: bool,
+    /// Each declared `needs` id and its settled state at admission time.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub needs: BTreeMap<String, String>,
+    /// The `when` result; absent when it was not evaluated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub when: Option<bool>,
+}
+
 /// One step in a run record. The full output is never persisted: only its byte
 /// count, the first 8 KiB, and the `$blob` id when the value is one.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -224,6 +250,9 @@ pub struct StepRecord {
     pub detail: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skip_reason: Option<SkipReason>,
+    /// #625: why the step was admitted or skipped at the barrier.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub admission: Option<AdmissionRecord>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_bytes: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -28,7 +28,9 @@ flow 的输入/输出映射、`when`、`loop.filter`、`repeat.until`、`$reduce
 | `$filter` | `[over, predicate]` | 逐项过滤；≤1000 项 | `flow.expr` | `TypeMismatch` |
 
 `/item`、`/index` 只在逐项表达式里可见；`/acc` 只在 `$reduce.each` 与
-`stream.fold` 的表达式里可见；`/reply` 只在输出映射里可见。嵌套时内层遮蔽外层。
+`stream.fold` 的表达式里可见；`/reply` 只在步骤的 `output` 映射与 `repeat.until`
+里可见；`/run` 只在完成通知的映射里可见。嵌套时内层遮蔽外层。作用域总表见
+[docs/flow-semantics.md](flow-semantics.md) §4.4。
 
 ## `$reduce` 的边界
 

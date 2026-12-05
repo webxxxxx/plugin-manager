@@ -116,8 +116,10 @@ flow delete sample-svc-probe
 
 - **`needs` 才是并发边界**：没有 `needs` 的步骤互不等待，会同时调度；上限是
   `flow_parallel_steps` 或定义里的 `limits.max_parallel_steps`。
-- **汇合只数 `succeeded`**：`quorum` / `any_success` 不把 skipped 或 failed 当成功；
-  `best_effort` 等所有前驱落定后无条件放行。放行条件不满足时，该步是 **skipped** 而不是失败。
+- **汇合只看 `succeeded`（`no_failure` 例外）**：`quorum` / `any_success` 不把 skipped 或
+  failed 当成功；`best_effort` 等所有前驱落定后无条件放行；`no_failure` 放行
+  `succeeded` 或 `skipped`，但拒绝 `failed`。放行条件不满足时，该步是 **skipped** 而不
+  是失败。
 - **`on_error` 决定 run 的成败，入口只决定返回值**：任何 `on_error: "fail"`（默认）的步骤
   失败都会让 run 失败，声明没声明 `capability` 都一样；要让某个分支的失败被容忍，就在
   那一步写 `on_error: "continue"`，run 会 succeeded + `partial`。`capability.output` 只

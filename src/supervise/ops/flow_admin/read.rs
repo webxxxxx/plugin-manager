@@ -720,7 +720,7 @@ mod tests {
     }
 
     #[test]
-    fn a_composite_entrance_has_no_output_schema() {
+    fn a_composite_entrance_without_output_schema_has_no_ports() {
         let mut host = registry();
         insert(
             &mut host,
@@ -738,7 +738,27 @@ mod tests {
         assert_eq!(row["kind"], "flow");
         assert!(
             row.get("outputSchema").is_none(),
-            "a flow entrance cannot describe fields: {row}"
+            "an entrance without outputSchema has no field ports: {row}"
+        );
+    }
+
+    #[test]
+    fn a_composite_entrance_output_schema_reaches_the_targets_row() {
+        let mut host = registry();
+        let mut value = callable(
+            "probe-flow",
+            json!([{"id": "call", "target": "svc.health", "input": {}}]),
+            "run",
+            "call",
+        );
+        value["flow"]["capability"]["outputSchema"] =
+            json!({"type": "object", "properties": {"ok": {"type": "boolean"}}});
+        insert(&mut host, &value, "probe-flow");
+        let rows = targets_of(&host, Some("probe-flow"), None);
+        let row = &rows["targets"][0];
+        assert_eq!(
+            row["outputSchema"]["properties"]["ok"]["type"], "boolean",
+            "a declared entrance outputSchema must be projected: {row}"
         );
     }
 

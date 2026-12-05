@@ -314,6 +314,11 @@ pub(crate) fn resume(
     let Some(definition) = flow.steps.iter().find(|definition| definition.id == step) else {
         return Err(Problem::Invalid.error(format!("step {step} is not in flow {flow_id}")));
     };
+    if definition.loop_.is_some() || definition.repeat.is_some() {
+        return Err(Problem::Conflict.error(format!(
+            "step {step} is a loop/repeat step; it is not a resume point yet"
+        )));
+    }
     let Some(step_checkpoint) = checkpoint.steps.get(&step) else {
         return Err(Problem::Invalid.error(format!("step {step} has no checkpoint")));
     };

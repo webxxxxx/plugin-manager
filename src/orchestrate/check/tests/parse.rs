@@ -375,6 +375,45 @@ fn joins_are_validated_against_the_incoming_edges() {
 }
 
 #[test]
+fn no_failure_join_is_accepted_without_count() {
+    let mut value = flow(json!([
+        {"id": "a", "needs": ["b"], "target": "x.y"},
+        step("b", "x.y")
+    ]));
+    value["steps"][0]["join"] = json!({"mode": "no_failure"});
+    let parsed = parse(&value).expect("no_failure is a valid mode");
+    assert_eq!(parsed.steps[0].join, Join::NoFailure);
+
+    value["steps"][0]["join"] = json!({"mode": "no_failure", "count": 1});
+    assert_eq!(code(&value), Code::Join, "no_failure takes no count");
+}
+
+#[test]
+fn capability_output_schema_is_optional_and_must_be_an_object() {
+    let mut value = minimal();
+    value["capability"] = json!({"name": "run", "desc": "d", "output": "ping",
+        "effect": "read", "idempotent": true});
+    assert!(parse(&value)
+        .expect("no outputSchema")
+        .capability
+        .expect("entry")
+        .output_schema
+        .is_none());
+
+    value["capability"]["outputSchema"] =
+        json!({"type": "object", "properties": {"ok": {"type": "boolean"}}});
+    assert!(parse(&value)
+        .expect("object outputSchema")
+        .capability
+        .expect("entry")
+        .output_schema
+        .is_some());
+
+    value["capability"]["outputSchema"] = json!("nope");
+    assert_eq!(code(&value), Code::Capability);
+}
+
+#[test]
 fn capability_shape_is_checked() {
     let mut value = minimal();
     value["capability"] = json!({"name": "run", "desc": "d", "output": "missing",

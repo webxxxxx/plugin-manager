@@ -12,6 +12,13 @@ use crate::orchestrate::model::run::{RunState, StepState};
 use crate::orchestrate::model::Flow;
 use crate::orchestrate::ops::checkpoint::Checkpoint;
 
+/// 一个 step 是否隐藏了多次调用（loop / repeat）。这类步骤目前不能作为
+/// resume 的恢复点：checkpoint 只存 step 粒度，没有 item/round 的输入（#625）。
+fn is_iteration_step(flow: &Flow, id: &str) -> bool {
+    flow.step(id)
+        .is_some_and(|step| step.loop_.is_some() || step.repeat.is_some())
+}
+
 /// 从 `from` 恢复时新 run 会执行的步骤。
 ///
 /// `from` 和它所有传递 `needs` 后代一定重跑；闭包外的步骤只有 checkpoint
@@ -111,6 +118,7 @@ pub fn retry_plan(
     if checkpoint.meta.mode != "each" {
         return RetryPlan::blocked("per-step checkpoint is off");
     }
+    let mut skipped_iteration = false;
     let candidates: Vec<&str> = match from {
         Some(step) => {
             if !flow.steps.iter().any(|definition| definition.id == step) {
@@ -119,6 +127,11 @@ pub fn retry_plan(
             if !checkpoint.steps.contains_key(step) {
                 return RetryPlan::blocked(format!("step {step} has no checkpoint"));
             }
+            if is_iteration_step(flow, step) {
+                return RetryPlan::blocked(format!(
+                    "step {step} is a loop/repeat step; it is not a resume point yet"
+                ));
+            }
             vec![step]
         }
         // 已结束（成功或取消）的 run：每个有 checkpoint 的步骤都是重跑点（#593）。
@@ -126,6 +139,11 @@ pub fn retry_plan(
             .steps
             .iter()
             .filter(|definition| checkpoint.steps.contains_key(&definition.id))
+            .filter(|definition| {
+                let iteration = is_iteration_step(flow, &definition.id);
+                skipped_iteration |= iteration;
+                !iteration
+            })
             .map(|definition| definition.id.as_str())
             .collect(),
         None => flow
@@ -137,10 +155,18 @@ pub fn retry_plan(
                     Some(StepState::Failed | StepState::Running)
                 )
             })
+            .filter(|step| {
+                let iteration = is_iteration_step(flow, &step.id);
+                skipped_iteration |= iteration;
+                !iteration
+            })
             .map(|step| step.id.as_str())
             .collect(),
     };
     if candidates.is_empty() {
+        if skipped_iteration {
+            return RetryPlan::blocked("loop/repeat steps are not resume points yet");
+        }
         return RetryPlan::blocked(match state {
             RunState::Succeeded | RunState::Cancelled => "no checkpointed step",
             _ => "no failed or interrupted step",
@@ -571,6 +597,66 @@ mod tests {
             outside.reason.as_deref(),
             Some("step missing is not in this flow")
         );
+    }
+
+    #[test]
+    fn a_loop_or_repeat_step_is_not_a_resume_point() {
+        for (id, step) in [
+            (
+                "each",
+                json!({"id": "each", "target": "svc.version",
+                    "loop": {"over": {"$from": "/input/items"}, "max": 2}}),
+            ),
+            (
+                "poll",
+                json!({"id": "poll", "target": "svc.version",
+                    "repeat": {"max": 2, "until": true}}),
+            ),
+        ] {
+            let flow = flow(json!([step]));
+            let checkpoint = checkpoint(&[(id, StepState::Failed)]);
+            let facts = Facts::new(&[(id, Effect::Read, true)]);
+            let plan = plan_with(&flow, &checkpoint, RunState::Failed, true, &facts);
+            assert!(!plan.eligible, "{id}: {plan:?}");
+            assert_eq!(
+                plan.reason.as_deref(),
+                Some("loop/repeat steps are not resume points yet")
+            );
+
+            let from = super::retry_plan(
+                &flow,
+                &checkpoint,
+                RunState::Failed,
+                true,
+                Some(id),
+                |step| facts.lookup(step),
+            );
+            assert!(!from.eligible, "from {id}: {from:?}");
+            assert!(from
+                .reason
+                .as_deref()
+                .is_some_and(|reason| reason.contains("loop/repeat")));
+        }
+    }
+
+    #[test]
+    fn a_loop_candidate_does_not_hide_a_normal_step() {
+        let flow = flow(json!([
+            {"id": "each", "target": "svc.version",
+             "loop": {"over": {"$from": "/input/items"}, "max": 2}},
+            {"id": "normal", "target": "svc.version"}
+        ]));
+        let checkpoint = checkpoint(&[("each", StepState::Failed), ("normal", StepState::Failed)]);
+        let plan = plan_with(
+            &flow,
+            &checkpoint,
+            RunState::Failed,
+            true,
+            &Facts::new(&[("each", Effect::Read, true), ("normal", Effect::Read, true)]),
+        );
+        assert!(plan.eligible, "{plan:?}");
+        let ids: Vec<&str> = plan.steps.iter().map(|step| step.id.as_str()).collect();
+        assert_eq!(ids, vec!["normal"]);
     }
 
     #[test]
