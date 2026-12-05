@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Tool-only call routing (#624, slice 2).
 //!
 //! A package with `modes: ["tool"]` has no supervised slot, so a capability

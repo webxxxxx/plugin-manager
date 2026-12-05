@@ -71,6 +71,68 @@ fn services_version_start_and_stop() {
     );
 }
 
+/// #624: a tool-only package is installed and addressable as a package, but it
+/// is not a service row. `GET /api/v1/services` (and the CLI list that projects
+/// the same `svc.list`) omit it, while the service lifecycle verbs refuse with
+/// the typed `NotAService` projection (HTTP 409, `conflict`) instead of
+/// pretending the id is unknown.
+#[test]
+fn a_tool_only_plugin_is_installed_without_becoming_a_service_row() {
+    let (sandbox, address) = tool_only_sandbox(65);
+
+    let services = request(&address, "GET", "/api/v1/services", "", b"");
+    assert_eq!(services.status, 200, "{}", services.body);
+    let ids: Vec<&str> = services.body["services"]
+        .as_array()
+        .expect("services")
+        .iter()
+        .filter_map(|service| service["id"].as_str())
+        .collect();
+    assert!(
+        !ids.contains(&"toolbox"),
+        "a tool-only package has no service state: {ids:?}"
+    );
+
+    // It is still an installed package: the plugin face serves it by id, so
+    // `plugin.where` / uninstall / upgrade / config keep working.
+    let manifest = request(&address, "GET", "/api/v1/plugins/toolbox/manifest", "", b"");
+    assert_eq!(manifest.status, 200, "{}", manifest.body);
+
+    // `svc list` prints the same `svc.list` projection as the REST list.
+    let list = sandbox.run_svc(&["list"]);
+    assert_eq!(
+        list.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&list.stderr)
+    );
+    assert!(
+        !String::from_utf8_lossy(&list.stdout)
+            .lines()
+            .any(|line| line.split_whitespace().next() == Some("toolbox")),
+        "{}",
+        String::from_utf8_lossy(&list.stdout)
+    );
+
+    for verb in ["start", "stop"] {
+        let path = format!("/api/v1/services/toolbox/{verb}");
+        let refused = request(&address, "POST", &path, "", b"");
+        assert_eq!(refused.status, 409, "{verb}: {}", refused.body);
+        assert_eq!(
+            refused.body["error"]["code"], "conflict",
+            "{verb}: {}",
+            refused.body
+        );
+        assert!(
+            refused.body["error"]["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("tool-only")),
+            "{verb}: {}",
+            refused.body
+        );
+    }
+}
+
 /// Give the demo core service three lifecycle actions that append their name
 /// (or `stop:<reason>`) to `events`. A restart handler that only returned the
 /// current summary would leave the file unchanged (#341).

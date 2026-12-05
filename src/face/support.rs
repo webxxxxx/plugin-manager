@@ -236,7 +236,7 @@ fn status_for_problem(problem: Problem) -> u16 {
         | Problem::UnknownPlugin
         | Problem::UnknownStrategy
         | Problem::CoreService => 404,
-        Problem::NotAPlugin | Problem::Conflict => 409,
+        Problem::NotAPlugin | Problem::NotAService | Problem::Conflict => 409,
         Problem::Invalid | Problem::UnsupportedPlatform | Problem::MissingDependency => 400,
         Problem::TooLarge => 413,
         // WebDAV's code for "the volume cannot hold it": an operator action
@@ -344,6 +344,7 @@ mod tests {
             (Problem::UnknownStrategy, 404),
             (Problem::CoreService, 404),
             (Problem::NotAPlugin, 409),
+            (Problem::NotAService, 409),
             (Problem::Conflict, 409),
             (Problem::Invalid, 400),
             (Problem::UnsupportedPlatform, 400),
@@ -552,6 +553,7 @@ mod tests {
             ("unknown_strategy", 404),
             ("core_service", 404),
             ("not_a_plugin", 409),
+            ("not_a_service", 409),
             ("conflict", 409),
             ("invalid", 400),
             ("unsupported_platform", 400),

@@ -389,7 +389,9 @@ fn issue_json(issue: &Issue) -> Value {
 /// Composite services are included because a flow may call another flow's
 /// entrance, and the builtin `svc` because its `health` / `version` are step
 /// calls like any other (the loader's target check only asks whether the
-/// capability exists).
+/// capability exists). A tool-only package is included too: the call path
+/// reaches its hook, so it may be a step target; its row's `state` is the
+/// no-state marker `"tool"` (#624).
 pub(crate) fn targets(host: &Supervisor, only: Option<&str>) -> Value {
     targets_of(&host.registry, only, Some(&host.config.paths.cores_dir))
 }
@@ -401,6 +403,18 @@ pub(crate) fn targets_of(registry: &Registry, only: Option<&str>, cores: Option<
         if only.is_some_and(|only| only != service.id.as_str()) {
             continue;
         }
+        // A tool-only package is a legal step target: the engine's call path
+        // reaches its one-shot hook exactly like MCP's `tools/call` does (#624).
+        // It has no supervised state, so its row says `state: "tool"` instead of
+        // inventing `stopped`/`running` (#624 slice 3).
+        let state = if matches!(
+            service.carrier(),
+            Ok(crate::kernel::registry::Carrier::Tool)
+        ) {
+            "tool"
+        } else {
+            service.state.as_str()
+        };
         // The capability surface, not the kind, decides what is callable: a
         // plugin, a composite's entrance and the builtin `svc` all carry
         // capabilities, and the engine's step call reaches all three.
@@ -412,7 +426,7 @@ pub(crate) fn targets_of(registry: &Registry, only: Option<&str>, cores: Option<
                 "effect": effect_str(capability.effect),
                 "idempotent": capability.idempotent,
                 "stream": capability.stream,
-                "state": service.state.as_str(),
+                "state": state,
                 "kind": if service.kind == Kind::Plugin {
                     "plugin"
                 } else if is_composite(service) {
