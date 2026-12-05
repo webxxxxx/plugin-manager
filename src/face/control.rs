@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 use crate::kernel::contract::ProgressToken;
 use crate::kernel::failure::Problem;
 use crate::manage::ops::config::ConfigSource;
-use crate::manage::Strategy;
+use crate::manage::{Domain, Strategy};
 use crate::platform::log::Level;
 use crate::wire::message::rpc;
 
@@ -245,6 +245,8 @@ pub struct Install {
     /// An explicit install root (`--root` / `?root=`). The daemon checks it
     /// against `plugins_dir`; `None` lets the size rule decide (ADR-0030).
     pub root: Option<String>,
+    /// The install domain (ADR-0050); a manifest cannot name it.
+    pub domain: Domain,
 }
 
 /// A parsed tools/call / registry.call.
@@ -632,6 +634,19 @@ fn install(id: Option<Value>, params: &Value, staged: bool) -> Result<Install, r
     } else {
         (None, None)
     };
+    let domain = match params.get("domain").and_then(Value::as_str) {
+        None => Domain::Plugin,
+        Some(text) => Domain::parse(text)
+            .ok_or_else(|| problem(id.clone(), -32006, "unknown domain", Problem::Invalid))?,
+    };
+    if staged && domain != Domain::Plugin {
+        return Err(problem(
+            id,
+            -32006,
+            "staged is plugin-only",
+            Problem::Invalid,
+        ));
+    }
     Ok(Install {
         path,
         strategy,
@@ -642,6 +657,7 @@ fn install(id: Option<Value>, params: &Value, staged: bool) -> Result<Install, r
             .get("root")
             .and_then(Value::as_str)
             .map(str::to_string),
+        domain,
     })
 }
 

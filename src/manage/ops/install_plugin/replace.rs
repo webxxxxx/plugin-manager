@@ -105,7 +105,6 @@ impl OldCopy {
 
 #[allow(clippy::too_many_arguments)] // The strategy split already carries every install input.
 pub(super) fn install_replace(
-    paths: &Paths,
     limits: &crate::platform::limits::Limits,
     package: &Package,
     id: &str,
@@ -114,8 +113,10 @@ pub(super) fn install_replace(
     interpreter: Option<&Interpreter>,
     hooks: &mut dyn Hooks,
 ) -> Result<Service, ProblemError> {
+    // The pointer is read next to the tree this install writes, not through the
+    // plugin root index: a core lives in `data/cores` (ADR-0050).
     let old_version =
-        current_version(paths, id).filter(|version| plugin_dir.join(version).is_dir());
+        current_version_at(plugin_dir).filter(|version| plugin_dir.join(version).is_dir());
     let old_size = match &old_version {
         Some(version) => Some(directory_size(&plugin_dir.join(version))?),
         None => None,
@@ -206,7 +207,6 @@ pub(super) fn install_replace(
 
 #[allow(clippy::too_many_arguments)] // The strategy split already carries every install input.
 pub(super) fn install_replace_staged(
-    paths: &Paths,
     limits: &crate::platform::limits::Limits,
     staged: package::StagedPackage,
     id: &str,
@@ -216,8 +216,10 @@ pub(super) fn install_replace_staged(
     hooks: &mut dyn Hooks,
 ) -> Result<Service, ProblemError> {
     let manifest = staged.manifest.clone();
+    // The pointer is read next to the tree this install writes, not through the
+    // plugin root index: a core lives in `data/cores` (ADR-0050).
     let old_version =
-        current_version(paths, id).filter(|version| plugin_dir.join(version).is_dir());
+        current_version_at(plugin_dir).filter(|version| plugin_dir.join(version).is_dir());
     let old = OldCopy::plan(plugin_dir, old_version.as_deref(), &manifest.version)?;
     let enabled_existed = plugin_dir.join("enabled").exists();
     let result = (|| {

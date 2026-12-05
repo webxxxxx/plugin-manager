@@ -246,7 +246,7 @@ pub(super) const INSTALL_DEADLINE: Duration = Duration::from_secs(15 * 60);
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::manage::Strategy;
+    use crate::manage::{Domain, Strategy};
 
     fn install(path: &str) -> control::Install {
         control::Install {
@@ -256,6 +256,7 @@ mod tests {
             expected_id: None,
             expected_version: None,
             root: None,
+            domain: Domain::Plugin,
         }
     }
 

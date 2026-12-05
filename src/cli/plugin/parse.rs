@@ -29,6 +29,9 @@ pub(super) enum Command {
         allow_hooks: bool,
         /// An explicit plugin root; must be one listed in `plugins_dir`.
         root: Option<PathBuf>,
+        /// Install into the host-managed core domain (`data/cores`) instead of
+        /// the plugin roots (ADR-0050).
+        core: bool,
     },
     Verify {
         path: PathBuf,
@@ -108,10 +111,13 @@ pub(super) fn parse(args: &[String]) -> Result<Command, ()> {
             let mut strategy = "replace".to_string();
             let mut allow_hooks = false;
             let mut root = None;
+            let mut core = false;
             let mut index = 1;
             while index < args.len() {
                 let arg = &args[index];
-                if arg == "--strategy" {
+                if arg == "--core" {
+                    core = true;
+                } else if arg == "--strategy" {
                     index += 1;
                     strategy = args.get(index).ok_or(())?.clone();
                 } else if let Some(value) = arg.strip_prefix("--strategy=") {
@@ -138,6 +144,7 @@ pub(super) fn parse(args: &[String]) -> Result<Command, ()> {
                 strategy,
                 allow_hooks,
                 root,
+                core,
             })
             .ok_or(())
         }

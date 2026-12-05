@@ -32,7 +32,15 @@ pub fn run(args: Vec<String>) -> i32 {
             strategy,
             allow_hooks,
             root,
-        } => install(&config, &path, &strategy, allow_hooks, root.as_deref()),
+            core,
+        } => install(
+            &config,
+            &path,
+            &strategy,
+            allow_hooks,
+            root.as_deref(),
+            core,
+        ),
         Command::Verify { path, json, pubkey } => verify(&config, &path, json, pubkey.as_deref()),
         Command::Uninstall { id, purge, force } => uninstall(&config, &id, purge, force),
         Command::Where { id, json } => where_is(&config, &id, json),
@@ -123,6 +131,7 @@ fn install(
     strategy: &str,
     allow_hooks: bool,
     root: Option<&Path>,
+    core: bool,
 ) -> i32 {
     // The daemon runs `plugin::verify` before it touches the plugin tree; the
     // same function backs `plugin verify`. Checking here as well would read
@@ -143,6 +152,9 @@ fn install(
             "strategy": strategy,
             "allowHooks": allow_hooks,
             "root": root.map(|root| root.to_string_lossy().into_owned()),
+            // The daemon decides the root and the signature policy from this;
+            // the package cannot declare it (ADR-0050).
+            "domain": if core { "core" } else { "plugin" },
         }),
     ) {
         Ok(status) => print_status(status, false),

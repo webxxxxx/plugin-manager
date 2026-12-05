@@ -50,6 +50,10 @@ pub struct Request {
     pub allow_hooks: bool,
     #[serde(default)]
     pub root: Option<String>,
+    /// `plugin` (default) or `core` (ADR-0050). The host decides the root and
+    /// the signature policy from this, never from the manifest.
+    #[serde(default)]
+    pub domain: Option<String>,
 }
 
 pub enum StartError {
@@ -89,6 +93,7 @@ impl Jobs {
         config: Arc<Config>,
         request: Request,
         root: PathBuf,
+        domain: crate::manage::Domain,
     ) -> Result<Value, StartError> {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let job = Arc::new(Mutex::new(Job::new(
@@ -99,6 +104,7 @@ impl Jobs {
                 .unwrap_or_else(|| crate::selfinstall::upgrade::STORE_ID.to_string()),
             &request,
             &root,
+            domain,
         )));
         {
             let mut registry = self
@@ -119,7 +125,7 @@ impl Jobs {
         let name = format!("svcd-install-{id}");
         if let Err(error) = thread::Builder::new().name(name).spawn(move || {
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                run(&config, &thread_job, &thread_request, &root)
+                run(&config, &thread_job, &thread_request, &root, domain)
             }));
             match outcome {
                 Ok(Ok(())) => finish(&jobs, &thread_job, "done", "安装完成".to_string(), None),
@@ -222,6 +228,7 @@ struct Job {
     total: Option<u64>,
     message: String,
     root: Option<String>,
+    domain: crate::manage::Domain,
     error: Option<String>,
     started_at: u64,
     finished_at: Option<u64>,
@@ -229,7 +236,13 @@ struct Job {
 }
 
 impl Job {
-    fn new(id: u64, store: String, request: &Request, root: &Path) -> Job {
+    fn new(
+        id: u64,
+        store: String,
+        request: &Request,
+        root: &Path,
+        domain: crate::manage::Domain,
+    ) -> Job {
         Job {
             id,
             store,
@@ -243,6 +256,7 @@ impl Job {
             total: (request.size > 0).then_some(request.size),
             message: "排队中".to_string(),
             root: Some(root.to_string_lossy().into_owned()),
+            domain,
             error: None,
             started_at: now_secs(),
             finished_at: None,
@@ -270,6 +284,7 @@ impl Job {
             "percent": percent,
             "message": self.message,
             "root": self.root,
+            "domain": self.domain.as_str(),
             "error": self.error,
             "startedAt": self.started_at,
             "finishedAt": self.finished_at,
@@ -316,13 +331,14 @@ fn run(
     job: &Arc<Mutex<Job>>,
     request: &Request,
     root: &Path,
+    domain: crate::manage::Domain,
 ) -> Result<(), JobError> {
     let store = request
         .store
         .clone()
         .unwrap_or_else(|| crate::selfinstall::upgrade::STORE_ID.to_string());
     ensure_store(config, &store).map_err(JobError::Failed)?;
-    let entry = entry_json(request);
+    let entry = entry_json(request, domain);
     update(job, |job| {
         job.phase = "downloading";
         job.message = "正在下载".to_string();
@@ -410,6 +426,7 @@ fn run(
             "strategy": strategy,
             "allowHooks": request.allow_hooks,
             "root": root.to_string_lossy(),
+            "domain": domain.as_str(),
         }),
     );
     cancel_download(config, &store);
@@ -466,9 +483,11 @@ impl Drop for TempFileGuard {
     }
 }
 
-fn entry_json(request: &Request) -> Value {
+/// The catalog entry the store is asked for. `kind` is the install domain, so a
+/// core request looks in the core catalog instead of the plugin one.
+fn entry_json(request: &Request, domain: crate::manage::Domain) -> Value {
     json!({
-        "kind": "plugin",
+        "kind": domain.as_str(),
         "name": request.name,
         "version": request.version,
         "platform": request.platform,

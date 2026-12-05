@@ -94,6 +94,120 @@ fn a_temp_payload_is_removed_after_a_successful_install() {
     );
 }
 
+/// The core domain end to end through the control channel (ADR-0050): the
+/// request names the domain, the package lands in `data/cores`, the registry
+/// holds it as host-managed, and a lower version is refused without touching
+/// the installed one.
+#[test]
+fn a_core_install_lands_in_its_own_domain() {
+    let (_sender, receiver) = mpsc::channel();
+    let mut daemon = Daemon::new(
+        Registry::with_builtin(&crate::platform::limits::test_default()),
+        receiver,
+        None,
+    );
+    let paths = daemon.config.paths.clone();
+    let dir = crate::platform::test_support::TempDir::new();
+    let newer = dir.path().join("core-2.spk");
+    std::fs::write(
+        &newer,
+        crate::manage::test_support::package_at(
+            "core-demo",
+            "2.0.0",
+            Some(&crate::manage::test_support::test_signing_key()),
+        ),
+    )
+    .expect("write package");
+
+    let response = send_on(
+        &mut daemon,
+        channel::Endpoint::Admin,
+        "plugin.install",
+        json!({"path": newer.to_string_lossy(), "strategy": "replace", "domain": "core"}),
+    );
+    assert!(response["error"].is_null(), "{response}");
+
+    let directory = paths.cores_dir.join("core-demo");
+    assert!(
+        directory.join("2.0.0").is_dir(),
+        "the core landed in data/cores"
+    );
+    assert_eq!(
+        crate::manage::model::layout::current_version_at(&directory).as_deref(),
+        Some("2.0.0")
+    );
+    assert!(
+        !paths.default_plugin_root().join("core-demo").exists(),
+        "a core never lands in a plugin root"
+    );
+    assert_eq!(
+        daemon
+            .host
+            .registry
+            .get("core-demo")
+            .map(|service| service.kind),
+        Some(crate::kernel::registry::Kind::Core),
+        "the registry holds the installed core as host-managed"
+    );
+
+    // An upgrade replaces the installed core: the same id, a newer version,
+    // through the same control call.
+    let newest = dir.path().join("core-3.spk");
+    std::fs::write(
+        &newest,
+        crate::manage::test_support::package_at(
+            "core-demo",
+            "3.0.0",
+            Some(&crate::manage::test_support::test_signing_key()),
+        ),
+    )
+    .expect("write package");
+    let response = send_on(
+        &mut daemon,
+        channel::Endpoint::Admin,
+        "plugin.install",
+        json!({"path": newest.to_string_lossy(), "strategy": "replace", "domain": "core"}),
+    );
+    assert!(response["error"].is_null(), "a core upgrades: {response}");
+    assert_eq!(
+        crate::manage::model::layout::current_version_at(&directory).as_deref(),
+        Some("3.0.0")
+    );
+    assert!(
+        !directory.join("2.0.0").exists(),
+        "replace keeps one version"
+    );
+
+    // A lower version is upgrade-only in this domain, and the refusal leaves
+    // the installed version alone.
+    let older = dir.path().join("core-1.spk");
+    std::fs::write(
+        &older,
+        crate::manage::test_support::package_at(
+            "core-demo",
+            "1.0.0",
+            Some(&crate::manage::test_support::test_signing_key()),
+        ),
+    )
+    .expect("write package");
+    let response = send_on(
+        &mut daemon,
+        channel::Endpoint::Admin,
+        "plugin.install",
+        json!({"path": older.to_string_lossy(), "strategy": "replace", "domain": "core"}),
+    );
+    // The upgrade above proves the id guard lets a host-managed core replace
+    // itself, so the refusal here is the version gate in `install_package` (its
+    // Conflict and "older" detail are asserted in that module's tests).
+    assert_error_kind(&response, -32006, "conflict");
+    assert_eq!(
+        crate::manage::model::layout::current_version_at(&directory).as_deref(),
+        Some("3.0.0"),
+        "the installed core is still the current one"
+    );
+    assert!(!directory.join("1.0.0").exists());
+}
+
 /// The store may hand over a file-bundle part (`temp/files/<id>/payload.spk`):
 /// the manifest and the other parts belong to the same consumed entry.
 #[test]
@@ -172,7 +286,7 @@ fn a_store_install_releases_its_download_before_measuring_room() {
     let bytes = crate::manage::test_support::test_signed_package("demo", crate::platform::target());
     std::fs::write(&payload, &bytes).expect("write package");
 
-    let need = crate::manage::verify(&paths, &payload, true, false)
+    let need = crate::manage::verify(&paths, &payload, crate::manage::Domain::Plugin, true, false)
         .expect("the fixture verifies")
         .package
         .unpacked_size();

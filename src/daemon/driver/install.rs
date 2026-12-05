@@ -34,7 +34,7 @@ impl Daemon {
         let version = verified.package.manifest.version.clone();
         let name = verified.package.manifest.name.clone();
         let signature_verified = verified.signature_verified;
-        if let Err(error) = self.reject_core_service(&id, Some(&name)) {
+        if let Err(error) = self.reject_core_service(state.install.domain, &id, Some(&name)) {
             warn!("call={} install failed: {}", call, error.detail());
             let response = problem_response(entry.id, -32006, error);
             entry.reply.send(rpc::to_line(&stamp_call(response, call)));
