@@ -196,7 +196,10 @@ impl ActiveRun {
                 repeat_: None,
                 cached: false,
                 id: step.id.clone(),
-                target: format!("{}.{}", step.target.service, step.target.capability),
+                target: step
+                    .target
+                    .as_ref()
+                    .map(|target| format!("{}.{}", target.service, target.capability)),
                 state: StepState::Pending,
                 attempts: 0,
                 started_at: None,
@@ -342,7 +345,8 @@ impl ActiveRun {
         let service = self
             .flow
             .step(&done.step)
-            .map(|step| step.target.service.clone());
+            .and_then(|step| step.target.as_ref())
+            .map(|target| target.service.clone());
         let Some(step) = self.steps.get(&done.step) else {
             return;
         };

@@ -200,12 +200,17 @@ pub(crate) fn parse_raw_step(value: &Value) -> Result<RawStep, Error> {
         )));
     }
 
-    let target = parse_target(
-        object
-            .get("target")
-            .and_then(Value::as_str)
-            .ok_or_else(|| Error::target(format!("step \"{id}\" needs a string \"target\"")))?,
-    )?;
+    let target = match object.get("target") {
+        None | Some(Value::Null) => None,
+        Some(value) => {
+            let Some(text) = value.as_str() else {
+                return Err(Error::target(format!(
+                    "step \"{id}\": target must be a string"
+                )));
+            };
+            Some(parse_target(text)?)
+        }
+    };
 
     let input = match object.get("input") {
         None | Some(Value::Null) => Value::Object(Map::new()),
@@ -271,6 +276,25 @@ pub(crate) fn parse_raw_step(value: &Value) -> Result<RawStep, Error> {
         None | Some(Value::Null) => None,
         Some(value) => Some(parse_repeat(value, &id)?),
     };
+    // 值节点（#601）：没有 target 就没有调用，调用才有的字段一律没有定义。
+    if target.is_none() {
+        for key in [
+            "input", "timeout", "stream", "retry", "gate", "repeat", "loop", "cache",
+        ] {
+            if object.get(key).is_some_and(|value| !value.is_null()) {
+                return Err(Error::schema(format!(
+                    "step \"{id}\" has no target, so \"{key}\" has no meaning; \
+                     a value node only evaluates its output"
+                )));
+            }
+        }
+        if output.is_none() {
+            return Err(Error::schema(format!(
+                "step \"{id}\" has no target and no output; \
+                 a value node must declare the value it evaluates"
+            )));
+        }
+    }
     Ok(RawStep {
         id,
         gate,
@@ -547,7 +571,9 @@ pub(crate) fn parse_step(
         Some(value) => {
             let scope = Scope {
                 item,
-                reply: true,
+                // 值节点没有 reply（#601）：`/reply` 在这里是加载错误，
+                // 而不是运行期才暴露的 missing path。
+                reply: raw.target.is_some(),
                 ..base
             };
             let mut budget = Budget::mapping();

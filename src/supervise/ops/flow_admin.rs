@@ -302,25 +302,28 @@ pub(crate) fn resume(
             "step {step} has a $stream input; it cannot be resumed"
         )));
     }
-    let Some(target) = host.registry.get(&definition.target.service) else {
-        return Err(Problem::UnknownService.error(format!(
-            "step {step} targets unknown service \"{}\"",
-            definition.target.service
-        )));
-    };
-    let Some(capability) = target
-        .contract
-        .capability(&CapabilityName::new(definition.target.capability.clone()))
-    else {
-        return Err(Problem::UnknownService.error(format!(
-            "step {step} targets unknown capability \"{}\"",
-            definition.target.capability
-        )));
-    };
-    if capability.effect == Effect::Write && !capability.idempotent && !force {
-        return Err(Problem::Conflict.error(format!(
-            "step {step} is a non-idempotent write; pass force to resume"
-        )));
+    // 值节点没有 target：纯计算，不存在「写副作用」需要 force（#601）。
+    if let Some(step_target) = definition.target.as_ref() {
+        let Some(target) = host.registry.get(&step_target.service) else {
+            return Err(Problem::UnknownService.error(format!(
+                "step {step} targets unknown service \"{}\"",
+                step_target.service
+            )));
+        };
+        let Some(capability) = target
+            .contract
+            .capability(&CapabilityName::new(step_target.capability.clone()))
+        else {
+            return Err(Problem::UnknownService.error(format!(
+                "step {step} targets unknown capability \"{}\"",
+                step_target.capability
+            )));
+        };
+        if capability.effect == Effect::Write && !capability.idempotent && !force {
+            return Err(Problem::Conflict.error(format!(
+                "step {step} is a non-idempotent write; pass force to resume"
+            )));
+        }
     }
     for id in rerun_steps(&flow, &checkpoint, &step) {
         if id == step {
@@ -338,25 +341,28 @@ pub(crate) fn resume(
                 )));
             }
         }
-        let Some(target) = host.registry.get(&definition.target.service) else {
-            return Err(Problem::UnknownService.error(format!(
-                "step {id} targets unknown service {}",
-                definition.target.service
-            )));
-        };
-        let Some(capability) = target
-            .contract
-            .capability(&CapabilityName::new(definition.target.capability.clone()))
-        else {
-            return Err(Problem::UnknownService.error(format!(
-                "step {id} targets unknown capability {}",
-                definition.target.capability
-            )));
-        };
-        if capability.effect == Effect::Write && !capability.idempotent && !force {
-            return Err(Problem::Conflict.error(format!(
-                "step {id} can be re-run by this resume and is a non-idempotent write; pass force to resume"
-            )));
+        // 值节点没有 target，重跑它不会重放副作用（#601）。
+        if let Some(step_target) = definition.target.as_ref() {
+            let Some(target) = host.registry.get(&step_target.service) else {
+                return Err(Problem::UnknownService.error(format!(
+                    "step {id} targets unknown service {}",
+                    step_target.service
+                )));
+            };
+            let Some(capability) = target
+                .contract
+                .capability(&CapabilityName::new(step_target.capability.clone()))
+            else {
+                return Err(Problem::UnknownService.error(format!(
+                    "step {id} targets unknown capability {}",
+                    step_target.capability
+                )));
+            };
+            if capability.effect == Effect::Write && !capability.idempotent && !force {
+                return Err(Problem::Conflict.error(format!(
+                    "step {id} can be re-run by this resume and is a non-idempotent write; pass force to resume"
+                )));
+            }
         }
     }
     let resumed = engine

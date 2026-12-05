@@ -30,7 +30,9 @@ fn a_fail_step_fails_the_run_even_when_the_entry_succeeds() {
     harness.tick();
     assert_eq!(harness.fake.calls.len(), 2, "both steps dispatch");
 
-    harness.fake.fail_at(0, failure(Class::ImplementationError, "boom"));
+    harness
+        .fake
+        .fail_at(0, failure(Class::ImplementationError, "boom"));
     harness.fake.complete_at(0, json!("ok"));
     harness.tick();
 
@@ -62,7 +64,9 @@ fn a_continue_step_keeps_the_run_succeeded_and_partial() {
     flow["capability"] = capability("answer")["capability"].clone();
     harness.submit("f", flow, json!({}), Value::Null);
     harness.tick();
-    harness.fake.fail_at(0, failure(Class::ImplementationError, "boom"));
+    harness
+        .fake
+        .fail_at(0, failure(Class::ImplementationError, "boom"));
     harness.fake.complete_at(0, json!("ok"));
     harness.tick();
 
@@ -136,11 +140,21 @@ fn an_any_success_join_waits_for_the_losing_branch() {
     harness.tick();
     assert_eq!(harness.fake.calls.len(), 2, "both branches dispatch");
 
-    harness.fake.fail_at(0, failure(Class::ImplementationError, "primary boom"));
+    harness
+        .fake
+        .fail_at(0, failure(Class::ImplementationError, "primary boom"));
     harness.tick();
     let record = harness.engine.list().into_iter().next().expect("record");
-    assert_eq!(record.state, RunState::Running, "the join is not admitted early");
-    assert_eq!(harness.fake.calls.len(), 1, "the backup branch is still running");
+    assert_eq!(
+        record.state,
+        RunState::Running,
+        "the join is not admitted early"
+    );
+    assert_eq!(
+        harness.fake.calls.len(),
+        1,
+        "the backup branch is still running"
+    );
 
     harness.fake.complete_at(0, json!("ok"));
     harness.tick();

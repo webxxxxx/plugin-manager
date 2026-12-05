@@ -129,11 +129,8 @@
       },
       {
         "id": "report",
-        "target": "svc.health",
         "needs": ["strict", "quorum", "lenient"],
         "join": {"mode": "best_effort"},
-        "timeout": 10,
-        "input": {},
         "output": {
           "policy": {
             "$if": [

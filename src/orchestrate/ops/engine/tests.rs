@@ -215,6 +215,7 @@ mod hybrid;
 mod repeat;
 mod retry;
 mod triggers;
+mod value_nodes;
 mod wire;
 
 fn repeat_until() -> Value {

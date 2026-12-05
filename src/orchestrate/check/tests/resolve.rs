@@ -46,7 +46,10 @@ fn resolve_rejects_a_read_entry_that_hides_a_write_step() {
     let issues = resolve(&mut registry, &limits());
     assert_eq!(issues.len(), 1, "{issues:?}");
     assert_eq!(issues[0].error.code, Code::Capability);
-    assert!(issues[0].error.detail.contains("capability.effect is \"read\""));
+    assert!(issues[0]
+        .error
+        .detail
+        .contains("capability.effect is \"read\""));
     assert!(issues[0].error.detail.contains("\"x\""), "{issues:?}");
     assert!(registry.get("digest").is_none());
 }
@@ -76,7 +79,10 @@ fn resolve_rejects_an_idempotent_entry_over_a_non_idempotent_step() {
     let issues = resolve(&mut registry, &limits());
     assert_eq!(issues.len(), 1, "{issues:?}");
     assert_eq!(issues[0].error.code, Code::Capability);
-    assert!(issues[0].error.detail.contains("capability.idempotent is true"));
+    assert!(issues[0]
+        .error
+        .detail
+        .contains("capability.idempotent is true"));
     assert!(registry.get("digest").is_none());
 }
 
@@ -92,7 +98,6 @@ fn resolve_allows_a_read_entry_over_read_steps() {
     let issues = resolve(&mut registry, &limits());
     assert!(issues.is_empty(), "{issues:?}");
 }
-
 
 #[test]
 fn resolve_derives_deps_from_targets() {
@@ -245,4 +250,39 @@ fn resolve_fails_dependants_of_a_removed_flow() {
     assert_eq!(issues.len(), 2, "{issues:?}");
     assert!(registry.get("broken").is_none());
     assert!(registry.get("dependent").is_none());
+}
+
+#[test]
+fn resolve_accepts_a_value_node_entrance() {
+    let mut registry = registry(vec![flow_service(
+        "digest",
+        flow_with_capability(json!([{"id": "x", "output": {"ok": true}}]), "read", true),
+    )]);
+    let issues = resolve(&mut registry, &limits());
+    assert!(issues.is_empty(), "{issues:?}");
+}
+
+#[test]
+fn resolve_derives_deps_ignoring_value_nodes() {
+    let mut registry = registry(vec![
+        callable("weather", "get"),
+        flow_service(
+            "digest",
+            flow_with_capability(
+                json!([
+                    step("x", "weather.get"),
+                    {"id": "v", "needs": ["x"], "output": {"ok": true}}
+                ]),
+                "read",
+                true,
+            ),
+        ),
+    ]);
+    let issues = resolve(&mut registry, &limits());
+    assert!(issues.is_empty(), "{issues:?}");
+    assert_eq!(
+        registry.get("digest").expect("flow").deps,
+        vec!["weather"],
+        "a value node contributes no dependency"
+    );
 }

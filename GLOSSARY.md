@@ -406,6 +406,8 @@ _Avoid_: 工作流、pipeline；也不要拿「编排」当名词用——编排
 
 **步骤（Step）**:
 流图里的一个节点：目标 `<service>.<capability>`、输入映射、可选输出映射、`needs` 与 `join`（以及 `when` / `loop`）。步骤 id 进 JSON Pointer，charset 与 service id 相同。步骤的 `/reply` 是能力值：内置与复合入口直接给值，插件的 MCP 工具结果由 daemon 投影（`structuredContent` 优先、单 text 按 JSON、`isError` 即失败）。步骤的 data 事件策略（`stream`）见 [docs/flow-streams.md](docs/flow-streams.md)。
+
+省略 `target` 的步骤是**值节点**：不派发调用，只求值 `output`，结果就是它的值；不占并发名额、不计调用预算、不参与依赖，唯一失败是表达式错（[ADR-0046](docs/adr/0046-value-nodes.md)）。`input` / `timeout` / `stream` / `retry` / `gate` / `repeat` / `loop` / `cache` 只对调用步骤有意义，值节点带上它们会被加载期拒绝。
 _Avoid_: 节点、任务、stage
 
 **collect / fold**:

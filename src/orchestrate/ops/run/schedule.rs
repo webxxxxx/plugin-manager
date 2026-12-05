@@ -60,14 +60,17 @@ impl ActiveRun {
                 }
             }
         }
-        let Some(facts) = calls.target(&step.target.service, &step.target.capability) else {
+        // 值节点（#601）：没有调用，也就没有 facts、超时、名额、重试与事件。
+        if step.target.is_none() {
+            self.schedule_value(id, &step, clock, env);
+            return true;
+        }
+        let target = step.target.as_ref().expect("the value node returned above");
+        let Some(facts) = calls.target(&target.service, &target.capability) else {
             let failure = Failure::new(
                 Class::MissingDependency,
                 Retry::After(Duration::from_secs(5)),
-                format!(
-                    "target {}.{} is gone",
-                    step.target.service, step.target.capability
-                ),
+                format!("target {}.{} is gone", target.service, target.capability),
             );
             self.settle_failed(id, failure, clock.epoch_ms(), clock, env);
             return true;
@@ -96,6 +99,28 @@ impl ActiveRun {
             }
         }
         self.dispatch(id, &step, facts, None, None, now, clock, env, calls)
+    }
+
+    /// 值节点（#601）：不派发调用，只求值 `output`；结果就是这一步的值。
+    fn schedule_value(&mut self, id: &str, step: &Step, clock: &Clock, env: &mut RunEnv) {
+        let Some(expr) = step.output.as_ref() else {
+            self.settle_failed(
+                id,
+                Failure::new(
+                    Class::ImplementationError,
+                    Retry::Never,
+                    format!("value step \"{id}\" has no output expression"),
+                ),
+                clock.epoch_ms(),
+                clock,
+                env,
+            );
+            return;
+        };
+        match self.eval_value(expr, None, None) {
+            Ok(value) => self.succeed_step(id, value, clock.epoch_ms(), clock, env),
+            Err(error) => self.settle_failed(id, eval_failure(error), clock.epoch_ms(), clock, env),
+        }
     }
 
     pub(super) fn join_admits(&self, step: &Step) -> bool {

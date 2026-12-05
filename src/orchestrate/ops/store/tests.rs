@@ -207,7 +207,7 @@ fn record(id: &str, state: RunState, queued_at: &str) -> RunRecord {
             repeat_: None,
             queue_ms: None,
             id: "run".into(),
-            target: "svc.version".into(),
+            target: Some("svc.version".into()),
             state: StepState::Succeeded,
             attempts: 1,
             started_at: None,

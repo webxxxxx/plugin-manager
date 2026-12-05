@@ -85,9 +85,12 @@ pub struct Step {
     pub id: String,
     /// Explicit incoming edges; the empty vector means "no predecessors".
     pub needs: Vec<String>,
-    pub target: Target,
+    /// 这一步调用的能力；`None` 表示值节点（#601）：不求值 `input`、不派发调用，
+    /// 只求值 `output`，结果就是它的值。值节点不占名额、不计调用预算，唯一可能
+    /// 的失败是表达式错（`implementation_error`）。
+    pub target: Option<Target>,
     /// Mapping for the call arguments; the root is `/input`, `/const` and
-    /// the ancestors' `/steps/<id>`.
+    /// the ancestors' `/steps/<id>`. 值节点不读它（加载期拒绝 `input`）。
     pub input: Expr,
     /// `None` means "return the target reply unchanged" (491 §5). `/reply` is
     /// only visible here.

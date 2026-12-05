@@ -200,6 +200,18 @@ fn estimate_into(
     depth: usize,
 ) {
     for step in &flow.steps {
+        let Some(target) = step.target.as_ref() else {
+            // 值节点不产生调用，也不参与 target 与子流统计（#601）。
+            per_step.push(json!({
+                "id": step.id,
+                "target": Value::Null,
+                "min": 0,
+                "max": 0,
+                "exact": true,
+                "note": Value::Null,
+            }));
+            continue;
+        };
         let fanout = fanout(step, &flow.consts);
         let mut step_min = fanout.min;
         let mut step_max = fanout.max;
@@ -207,7 +219,7 @@ fn estimate_into(
         let (exists, running, stream_ok) = check_target(step, registry);
         targets.push(json!({
             "step": step.id,
-            "target": format!("{}.{}", step.target.service, step.target.capability),
+            "target": format!("{}.{}", target.service, target.capability),
             "exists": exists,
             "running": running,
             "stream_ok": stream_ok,
@@ -218,7 +230,7 @@ fn estimate_into(
                 "code": "flow.stream",
                 "detail": format!(
                     "step \"{}\": stream is declared but {}.{} has no stream capability",
-                    step.id, step.target.service, step.target.capability
+                    step.id, target.service, target.capability
                 ),
             }));
         }
@@ -228,7 +240,7 @@ fn estimate_into(
                 "code": "flow.target",
                 "detail": format!(
                     "step \"{}\" targets missing {}.{}",
-                    step.id, step.target.service, step.target.capability
+                    step.id, target.service, target.capability
                 ),
             }));
         } else if exists && !running {
@@ -237,7 +249,7 @@ fn estimate_into(
                 "code": "flow.stopped",
                 "detail": format!(
                     "step \"{}\": service \"{}\" is not running",
-                    step.id, step.target.service
+                    step.id, target.service
                 ),
             }));
         }
@@ -256,14 +268,14 @@ fn estimate_into(
             inline_bytes_upper.saturating_add(step_max.saturating_mul(per_call_inline));
         // 子流：目标是一条 flow 时把它的调用量乘进来（递归，带上限）。
         if let Some(child) = child_flow(step, registry, limits) {
-            if visited.insert(step.target.service.clone()) {
+            if visited.insert(target.service.clone()) {
                 if depth >= MAX_FLOW_DEPTH {
                     issues.push(json!({
                         "level": "warn",
                         "code": "flow.limit",
                         "detail": format!(
                             "call chain through \"{}\" is deeper than {MAX_FLOW_DEPTH}; calls below it are not estimated",
-                            step.target.service
+                            target.service
                         ),
                     }));
                     step_exact = false;
@@ -289,8 +301,7 @@ fn estimate_into(
                         for issue in child_issues {
                             let mut issue = issue.clone();
                             if let Some(detail) = issue["detail"].as_str() {
-                                issue["detail"] =
-                                    json!(format!("{}: {detail}", step.target.service));
+                                issue["detail"] = json!(format!("{}: {detail}", target.service));
                             }
                             if issue["level"] == "error" {
                                 *exact = false;
@@ -305,7 +316,7 @@ fn estimate_into(
                         *blob_needed = true;
                     }
                 }
-                visited.remove(&step.target.service);
+                visited.remove(&target.service);
             }
         }
         *calls_min = calls_min.saturating_add(step_min);
@@ -313,7 +324,7 @@ fn estimate_into(
         *exact = *exact && step_exact;
         per_step.push(json!({
             "id": step.id,
-            "target": format!("{}.{}", step.target.service, step.target.capability),
+            "target": format!("{}.{}", target.service, target.capability),
             "min": step_min,
             "max": step_max,
             "exact": step_exact,
@@ -379,12 +390,16 @@ fn dynamic(max: u64) -> Fanout {
 }
 
 fn check_target(step: &Step, registry: &Registry) -> (bool, bool, bool) {
-    let Some(service) = registry.get(&step.target.service) else {
+    let Some(target) = step.target.as_ref() else {
+        // 值节点没有能力面：不需要服务在运行，也不可能有 stream。
+        return (true, true, true);
+    };
+    let Some(service) = registry.get(&target.service) else {
         return (false, false, false);
     };
     let Some(capability) = service
         .contract
-        .capability(&CapabilityName::new(&step.target.capability))
+        .capability(&CapabilityName::new(&target.capability))
     else {
         return (false, false, false);
     };
@@ -398,7 +413,8 @@ fn check_target(step: &Step, registry: &Registry) -> (bool, bool, bool) {
 
 /// 目标是复合服务时取它的 flow；解析失败或不是复合服务时 `None`。
 fn child_flow(step: &Step, registry: &Registry, limits: &Limits) -> Option<Flow> {
-    let service = registry.get(&step.target.service)?;
+    let target = step.target.as_ref()?;
+    let service = registry.get(&target.service)?;
     let reference = service.impl_ref.as_ref()?;
     if reference.tag != COMPOSITE_TAG {
         return None;

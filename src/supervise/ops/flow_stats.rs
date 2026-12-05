@@ -162,7 +162,11 @@ pub(crate) fn aggregate(records: &[RunRecord], filter: &Filter, now_ms: u64) -> 
             if calls == 0 && failed == 0 {
                 continue;
             }
-            let target = targets.entry(step.target.clone()).or_default();
+            // 值节点没有 target，也就没有可归属的调用统计（#601）。
+            let Some(step_target) = step.target.clone() else {
+                continue;
+            };
+            let target = targets.entry(step_target).or_default();
             target.calls = target.calls.saturating_add(calls);
             target.failed = target.failed.saturating_add(failed);
             target.retries = target.retries.saturating_add(retries);
@@ -244,7 +248,7 @@ mod tests {
             repeat_: None,
             queue_ms: None,
             id: id.into(),
-            target: target.into(),
+            target: Some(target.into()),
             state,
             attempts,
             started_at: None,

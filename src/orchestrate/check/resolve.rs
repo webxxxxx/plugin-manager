@@ -203,31 +203,35 @@ pub(crate) fn check_targets(id: &str, flow: &Flow, registry: &Registry) -> Resul
     let mut write_step: Option<&str> = None;
     let mut non_idempotent_step: Option<&str> = None;
     for step in &flow.steps {
-        if step.target.service == id {
+        let Some(target) = step.target.as_ref() else {
+            // 值节点没有能力面，也就没有 target 可查（#601）。
+            continue;
+        };
+        if target.service == id {
             return Err(Error::target(format!(
                 "step \"{}\" targets its own flow \"{id}\"; a flow may call a capability, not itself",
                 step.id
             )));
         }
-        let Some(target) = registry.get(&step.target.service) else {
+        let Some(service) = registry.get(&target.service) else {
             return Err(Error::target(format!(
                 "step \"{}\" targets unknown service \"{}\"",
-                step.id, step.target.service
+                step.id, target.service
             )));
         };
-        let Some(capability) = target
+        let Some(capability) = service
             .contract
-            .capability(&CapabilityName::new(step.target.capability.clone()))
+            .capability(&CapabilityName::new(target.capability.clone()))
         else {
             return Err(Error::target(format!(
                 "step \"{}\" targets unknown capability \"{}\" on service \"{}\"",
-                step.id, step.target.capability, step.target.service
+                step.id, target.capability, target.service
             )));
         };
         if step.cache && capability.effect != Effect::Read {
             return Err(Error::target(format!(
                 "step \"{}\": cache is only allowed on read capabilities ({} is a write)",
-                step.id, step.target.capability
+                step.id, target.capability
             )));
         }
         if capability.effect == Effect::Write && write_step.is_none() {
