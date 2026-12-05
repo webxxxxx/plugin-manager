@@ -602,12 +602,20 @@ impl Instance {
 /// `ImplementationError`: the implementation either lied or the contract is
 /// missing a class. [`Instance::call`] and the one-shot carrier (#624) share
 /// this so a hook failure keeps the same class on both paths.
+///
+/// `Cancelled` is the one exception. It is the kernel's class for a caller that
+/// hung up (ADR-0013: "Cancelled 只用于调用方主动取消"), not something an
+/// implementation may claim — [`Failure::from_plugin_error`] already turns a
+/// plugin-supplied `cancelled` into `ImplementationError` before it reaches
+/// here. Normalizing it away would report "the implementation lied" when the
+/// caller is the one who left (#632).
 pub(crate) fn normalize(
     failures: &[Class],
     outcome: Result<Reply, Failure>,
 ) -> Result<Reply, Failure> {
     match outcome {
         Ok(reply) => Ok(reply),
+        Err(failure) if failure.class == Class::Cancelled => Err(failure),
         Err(failure) if failures.contains(&failure.class) => Err(failure),
         Err(failure) => Err(Failure::new(
             Class::ImplementationError,

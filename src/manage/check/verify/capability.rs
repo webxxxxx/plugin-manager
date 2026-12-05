@@ -26,16 +26,25 @@ pub(crate) fn check_modes(manifest: &Manifest) -> Result<(), ProblemError> {
 
 /// 能力名同时是默认 hook 的 argv，所以必须是裸词（#624）：大写、点、斜杠、
 /// 空白和以 `-` 开头都会变成不安全的命令行参数。
+///
+/// 这条收紧只适用于**可能省略 hook** 的包（`tool` / `remain_after_exit`，
+/// 见 [`allows_default_hook`]）：只有它们会把能力名直接变成 `exec <name>` 的
+/// 一个 argv。其余包沿用历史规则（非空、`svc.` 前缀、`start`、重名），所以
+/// 旧包里的 `Ping` / `a.b` 仍可安装、仍会被 scan 收下（#632）。
 pub(crate) fn check_capability_names(manifest: &Manifest) -> Result<(), ProblemError> {
+    let safe_argv = allows_default_hook(manifest);
     let mut names = BTreeSet::new();
     for capability in &manifest.capabilities {
+        if capability.name.is_empty() {
+            return Err(Problem::Invalid.error("capability name must not be empty"));
+        }
         if capability.name.starts_with("svc.") {
             return Err(Problem::Invalid.error(format!(
                 "capability may not use the svc. prefix: {}",
                 capability.name
             )));
         }
-        if !valid_capability_name(&capability.name) {
+        if safe_argv && !valid_capability_name(&capability.name) {
             return Err(Problem::Invalid.error(format!(
                 "capability name must match [a-z0-9][a-z0-9_-]*: {}",
                 capability.name

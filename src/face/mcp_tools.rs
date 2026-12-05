@@ -36,7 +36,8 @@ fn compiled(service: &str) -> bool {
 ///
 /// The daemon supplies the live predicate because the registry snapshot alone
 /// cannot distinguish a crashed plugin from a running one. A dead plugin still
-/// exposes its <id>.start tool so it can be brought back.
+/// exposes its <id>.start tool so it can be brought back; a tool-only package
+/// has no lifecycle at all, so it exposes only its capabilities (#632).
 pub fn tools<F>(reg: &Registry, is_live: F) -> Vec<Value>
 where
     F: Fn(&str) -> bool,
@@ -55,7 +56,10 @@ where
         // process. Hide them from `tools/list` and an MCP client cannot find
         // the very surface the package exists for (#624).
         let tool_only = matches!(svc.carrier(), Ok(Carrier::Tool));
-        if svc.kind == Kind::Plugin || !live {
+        // It also has no lifecycle to start, so the `<id>.start` management tool
+        // would only ever answer `NotAService`; do not advertise it (#632).
+        // Every other plugin keeps the stopped-service shape.
+        if !tool_only && (svc.kind == Kind::Plugin || !live) {
             out.push(json!({
                 "name": format!("{}.start", svc.id),
                 "description": format!("Start service {}", svc.id),

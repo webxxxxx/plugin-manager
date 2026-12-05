@@ -299,9 +299,13 @@ impl std::fmt::Display for CarrierError {
 /// constructs a second surface.
 ///
 /// The carrier decides the failure set: a launcher-backed service is the
-/// builtin today, which can report every class; a supervised slot and a
-/// tool-only package cannot produce `Cancelled` (the caller drives
-/// cancellation). Capability `effect`/`idempotent` stay with the caller that
+/// builtin today, which can report every class. A supervised slot and a
+/// tool-only package cannot report `Cancelled` *as their implementation* — the
+/// caller drives cancellation, and [`Failure::from_plugin_error`] rejects a
+/// plugin-supplied one. The kernel still surfaces the caller-cancel class on
+/// those carriers directly; [`normalize`](crate::kernel::contract::normalize)
+/// leaves it alone instead of rewriting it into `ImplementationError` (#632).
+/// Capability `effect`/`idempotent` stay with the caller that
 /// declares the surface; the manifest has no way to express them, so the plugin
 /// loader projects the conservative `Write` / non-idempotent pair.
 pub(crate) fn contract_for(
@@ -313,8 +317,8 @@ pub(crate) fn contract_for(
 ) -> Contract {
     let failures = match carrier {
         Carrier::Launcher => Class::ALL.to_vec(),
-        // Cancelled is caller-driven only; a plugin that returns it is
-        // normalized to ImplementationError before it reaches the contract.
+        // Cancelled stays out: a plugin may not claim it. Caller cancellation
+        // is emitted by the kernel and bypasses normalization.
         Carrier::Slot | Carrier::Tool | Carrier::None => Class::ALL
             .into_iter()
             .filter(|class| *class != Class::Cancelled)
