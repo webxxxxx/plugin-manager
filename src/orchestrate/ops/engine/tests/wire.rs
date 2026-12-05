@@ -143,3 +143,98 @@ fn a_step_deadline_fails_the_step_with_timeout() {
     assert_eq!(record.state, RunState::Failed);
     assert_eq!(record.steps[0].class.as_deref(), Some("timeout"));
 }
+
+#[test]
+fn a_changed_binding_reparses_instead_of_reusing_the_cached_flow() {
+    use crate::kernel::contract::{Capability, CapabilityName, ImplRef, Invocation};
+    use crate::kernel::registry::Carrier;
+
+    let mut harness = Harness::new(settings());
+    harness.fake = Fake::default()
+        .with_target("a.get", Effect::Read, true)
+        .with_target("b.get", Effect::Read, true);
+    let contract = crate::kernel::registry::contract_for(
+        "f",
+        "1.0.0",
+        vec![Capability {
+            name: CapabilityName::new("run"),
+            stream: false,
+            desc: "d".into(),
+            input_schema: None,
+            output_schema: None,
+            effect: Effect::Read,
+            idempotent: true,
+        }],
+        Carrier::Launcher,
+        &crate::platform::limits::test_default(),
+    );
+    let first = json!({
+        "steps": [{"id": "run", "target": "a.get", "output": {"which": "first"}}],
+        "capability": {"name": "run", "desc": "d", "output": "run",
+                       "effect": "read", "idempotent": true}
+    });
+    let second = json!({
+        "steps": [{"id": "run", "target": "b.get", "output": {"which": "second"}}],
+        "capability": {"name": "run", "desc": "d", "output": "run",
+                       "effect": "read", "idempotent": true}
+    });
+    let launcher = harness.engine.handle().launcher();
+
+    let mut wire = launcher
+        .launch(
+            &contract,
+            &ImplRef {
+                tag: crate::kernel::registry::COMPOSITE_TAG.into(),
+                binding: first.clone(),
+            },
+        )
+        .expect("launch");
+    harness.fake.binding = Some(first);
+    let slot = harness.reply.clone();
+    let done: ReplySink = Box::new(move |outcome| {
+        *slot.lock().expect("reply slot") = Some(outcome);
+    });
+    wire.call(
+        Invocation::new("run", json!({}), Duration::from_secs(5)),
+        None,
+        done,
+    )
+    .expect("queued");
+    harness.tick();
+    harness.fake.complete(json!({"ok": 1}));
+    harness.tick();
+    match harness.reply() {
+        Ok(Reply::Value(value)) => assert_eq!(value, json!({"which": "first"})),
+        other => panic!("unexpected reply: {other:?}"),
+    }
+
+    // Same launcher (same cache), new definition: the second call must run the
+    // new flow instead of the cached one.
+    let mut wire = launcher
+        .launch(
+            &contract,
+            &ImplRef {
+                tag: crate::kernel::registry::COMPOSITE_TAG.into(),
+                binding: second.clone(),
+            },
+        )
+        .expect("launch");
+    harness.fake.binding = Some(second);
+    let slot = harness.reply.clone();
+    let done: ReplySink = Box::new(move |outcome| {
+        *slot.lock().expect("reply slot") = Some(outcome);
+    });
+    wire.call(
+        Invocation::new("run", json!({}), Duration::from_secs(5)),
+        None,
+        done,
+    )
+    .expect("queued");
+    harness.tick();
+    harness.fake.complete(json!({"ok": 1}));
+    harness.tick();
+    match harness.reply() {
+        Ok(Reply::Value(value)) => assert_eq!(value, json!({"which": "second"})),
+        other => panic!("unexpected reply: {other:?}"),
+    }
+}

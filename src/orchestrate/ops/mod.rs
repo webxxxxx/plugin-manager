@@ -7,6 +7,8 @@
 
 use crate::platform::log::{format_line, Level, LogSink};
 
+#[cfg(test)]
+mod bench;
 pub mod cache;
 pub mod calls;
 pub mod checkpoint;
@@ -25,6 +27,28 @@ pub mod store;
 /// `log_level` must not drop run events from it.
 /// 记录内联预览的上限（8 KiB）；step 输出、事件与 run 输入预览共用。
 pub(crate) const PREVIEW_BYTES: usize = 8 * 1024;
+
+/// JSON 序列化后的字节数：只数不落盘。
+///
+/// 预算检查（run 字节、`$reduce` acc、stream 值）只关心大小；用计数 sink
+/// 走 `to_writer`，避免为每次检查分配一个完整的 `Vec<u8>`。
+pub(crate) fn json_bytes(value: &serde_json::Value) -> usize {
+    struct Count(usize);
+    impl std::io::Write for Count {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0 = self.0.saturating_add(buf.len());
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut count = Count(0);
+    match serde_json::to_writer(&mut count, value) {
+        Ok(()) => count.0,
+        Err(_) => usize::MAX,
+    }
+}
 
 pub(super) fn log_line(log: &mut Option<LogSink>, epoch_ms: u64, level: Level, message: &str) {
     if let Some(sink) = log.as_mut() {

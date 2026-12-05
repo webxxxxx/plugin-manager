@@ -36,8 +36,8 @@ pub(crate) fn call(
     events: Option<EventSink>,
     done: ReplySink,
 ) -> Outcome {
-    if let Some(spec) = service.impl_ref.clone() {
-        let mut instance = match host.launchers.launch(service.contract.clone(), &spec) {
+    if let Some(spec) = service.impl_ref.as_ref() {
+        let mut instance = match host.launchers.launch(service.contract.clone(), spec) {
             Ok(instance) => instance,
             Err(error) => return Outcome::BuiltinFailed(error.into_failure()),
         };

@@ -1,9 +1,15 @@
 //! 取值解析：指针 root 与路径遍历，从 `eval.rs` 拆出。
+//!
+//! 指针段在载入期由 `check::mapping::tokens` 切好并存在 `Expr::From` /
+//! `Expr::Exists` 里；这里只遍历，不再 split/unescape。
 
 use super::*;
-pub(super) fn resolve<'a>(pointer: &str, scope: &Scope<'a>) -> Result<Resolved<'a>, EvalError> {
-    let tokens = mapping::tokens(pointer)
-        .map_err(|error| EvalError::missing(format!("\"{pointer}\": {}", error.detail)))?;
+
+pub(super) fn resolve<'a, 'v: 'a>(
+    pointer: &str,
+    tokens: &[String],
+    scope: &Scope<'a, 'v>,
+) -> Result<Resolved<'a>, EvalError> {
     let Some((root, rest)) = tokens.split_first() else {
         return Err(EvalError::missing(format!("\"{pointer}\": empty pointer")));
     };
@@ -26,10 +32,10 @@ pub(super) fn resolve<'a>(pointer: &str, scope: &Scope<'a>) -> Result<Resolved<'
                     "\"{pointer}\": /steps needs a step id"
                 )));
             };
-            let view = scope.steps.get(id).ok_or_else(|| {
+            let view = (scope.steps)(id).ok_or_else(|| {
                 EvalError::missing(format!("\"{pointer}\": unknown step \"{id}\""))
             })?;
-            steps_member(pointer, view, &rest[1..])
+            steps_member(pointer, &view, &rest[1..])
         }
         "run" => {
             let value = scope.run.ok_or_else(|| {

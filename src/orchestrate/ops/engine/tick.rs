@@ -305,7 +305,7 @@ impl Engine {
             }
             let binding_changed = calls
                 .binding(&run.service)
-                .map(|binding| binding != run.binding)
+                .map(|binding| &binding != run.binding.as_ref())
                 .unwrap_or(true);
             self.queued.fetch_sub(1, Ordering::SeqCst);
             let Some(mut run) = self.runs.remove(&id) else {

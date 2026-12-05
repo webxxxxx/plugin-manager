@@ -9,6 +9,19 @@ use serde_json::{json, Value};
 use super::*;
 use crate::orchestrate::check::{budget::Budget, expr::parse as parse_expr, scope};
 
+/// 把测试里的步骤表包成求值用的查找闭包（生产侧由 `ActiveRun` 提供）。
+fn lookup_views<'v, 's: 'v>(
+    steps: &'v BTreeMap<String, StepView<'s>>,
+) -> impl Fn(&str) -> Option<StepView<'v>> + 'v {
+    move |id| {
+        steps.get(id).map(|view| StepView {
+            state: view.state,
+            class: view.class,
+            output: view.output,
+        })
+    }
+}
+
 fn expression(
     value: Value,
     consts: &BTreeMap<String, Value>,
@@ -38,14 +51,13 @@ fn evaluate_with(
     index: Option<usize>,
 ) -> Result<Value, EvalError> {
     let ancestors = BTreeSet::new();
-    let steps = BTreeMap::new();
     let parsed = expression(value, consts, &ancestors, reply.is_some(), item.is_some());
     evaluate(
         &parsed,
         &Scope {
             input,
             consts,
-            steps: &steps,
+            steps: &empty_step_lookup,
             run: None,
             reply,
             item,
@@ -282,10 +294,11 @@ fn steps_expose_status_class_and_output_by_state() {
         },
     );
     let input = Value::Null;
+    let lookup = lookup_views(&steps);
     let scope = Scope {
         input: &input,
         consts: &consts,
-        steps: &steps,
+        steps: &lookup,
         run: None,
         reply: None,
         item: None,
@@ -329,13 +342,12 @@ fn steps_expose_status_class_and_output_by_state() {
 fn reply_item_and_index_are_scoped_values() {
     let input = Value::Null;
     let consts = BTreeMap::new();
-    let steps = BTreeMap::new();
     let reply = json!({"x": 3});
     let item = json!({"id": "a"});
     let scope = Scope {
         input: &input,
         consts: &consts,
-        steps: &steps,
+        steps: &empty_step_lookup,
         run: None,
         reply: Some(&reply),
         item: Some(&item),
@@ -394,7 +406,6 @@ fn constants_are_literal_values_reachable_by_pointer() {
 #[test]
 fn a_notification_scope_reads_run_and_guards_missing_paths() {
     let consts = BTreeMap::new();
-    let steps = BTreeMap::new();
     let ids = BTreeSet::new();
     let parse_scope = scope::Scope {
         steps: &ids,
@@ -419,7 +430,7 @@ fn a_notification_scope_reads_run_and_guards_missing_paths() {
         &Scope {
             input: &Value::Null,
             consts: &consts,
-            steps: &steps,
+            steps: &empty_step_lookup,
             run: Some(&run),
             reply: None,
             item: None,

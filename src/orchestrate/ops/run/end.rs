@@ -272,11 +272,11 @@ impl ActiveRun {
     pub(crate) fn notification_args(&self, now_ms: u64) -> Option<Result<Value, EvalError>> {
         let (notify, _) = self.flow.notify_for(self.record.state)?;
         let run = self.run_scope(now_ms);
-        let views = self.views();
+        let lookup = self.lookup();
         let scope = Scope {
             input: &self.input,
             consts: &self.flow.consts,
-            steps: &views,
+            steps: &lookup,
             run: Some(&run),
             reply: None,
             item: None,

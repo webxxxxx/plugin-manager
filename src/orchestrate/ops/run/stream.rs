@@ -58,9 +58,7 @@ impl StreamState {
         }
         match inner.policy.mode {
             StreamMode::Collect => {
-                let bytes = serde_json::to_vec(&data)
-                    .map(|bytes| bytes.len())
-                    .unwrap_or(usize::MAX);
+                let bytes = crate::orchestrate::ops::json_bytes(&data);
                 // The JSON array adds two brackets and one comma per item
                 // already stored, so the framed size is what must fit.
                 let framed = inner
@@ -84,13 +82,11 @@ impl StreamState {
                     .as_ref()
                     .expect("fold mode always carries expressions");
                 let empty_consts: BTreeMap<String, Value> = BTreeMap::new();
-                let empty_steps: BTreeMap<String, crate::orchestrate::ops::eval::StepView> =
-                    BTreeMap::new();
                 let null = Value::Null;
                 let base = Scope {
                     input: &null,
                     consts: &empty_consts,
-                    steps: &empty_steps,
+                    steps: &crate::orchestrate::ops::eval::empty_step_lookup,
                     run: None,
                     reply: None,
                     item: None,
@@ -122,9 +118,7 @@ impl StreamState {
                         return;
                     }
                 };
-                let bytes = serde_json::to_vec(&next)
-                    .map(|bytes| bytes.len())
-                    .unwrap_or(usize::MAX);
+                let bytes = crate::orchestrate::ops::json_bytes(&next);
                 if bytes > MAX_STREAM_VALUE_BYTES {
                     inner.failure = Some(Failure::new(
                         Class::ImplementationError,

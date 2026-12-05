@@ -47,8 +47,8 @@ use trigger::Schedule;
 /// A composite call waiting for the engine's next tick.
 pub struct Enqueue {
     pub service: String,
-    pub flow: Flow,
-    pub binding: Value,
+    pub flow: Arc<Flow>,
+    pub binding: Arc<Value>,
     pub input: Value,
     pub trigger: Trigger,
     pub done: Option<ReplySink>,
@@ -105,9 +105,7 @@ impl EngineHandle {
     }
 
     pub fn launcher(&self) -> Box<dyn Launcher> {
-        Box::new(CompositeLauncher {
-            handle: self.clone(),
-        })
+        Box::new(CompositeLauncher::new(self.clone()))
     }
 }
 

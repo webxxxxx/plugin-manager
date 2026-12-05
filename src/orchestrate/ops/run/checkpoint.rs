@@ -155,7 +155,7 @@ impl ActiveRun {
             schema: 1,
             run: self.record.id.clone(),
             flow: self.service.clone(),
-            binding: self.binding.clone(),
+            binding: (*self.binding).clone(),
             input: self.input.clone(),
             mode: mode.to_string(),
             resumed_from: self.record.resumed_from.clone(),

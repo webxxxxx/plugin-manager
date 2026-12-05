@@ -9,8 +9,8 @@ use std::collections::BTreeMap;
 
 use serde_json::{json, Map, Number, Value};
 
+use super::json_bytes;
 use crate::orchestrate::check::budget::{MAX_MAP_ITEMS, MAX_REDUCE_ACC_BYTES};
-use crate::orchestrate::check::mapping;
 use crate::orchestrate::model::expr::{ArithmeticOp, CompareOp, Expr, LogicOp, MembershipOp};
 use crate::orchestrate::model::run::StepState;
 
@@ -32,11 +32,16 @@ pub struct StepView<'a> {
 
 /// One evaluation scope. `/reply`, `/item` and `/index` are `None` outside
 /// the contexts that may see them.
+///
+/// `'a` 是本次求值的借用（循环里 item/acc 只活一轮）；`'v` 是步骤视图的
+/// 来源（整个 run）。两个生命周期分开，闭包查找才能在一轮内借用局部值。
 #[derive(Clone, Copy)]
-pub struct Scope<'a> {
+pub struct Scope<'a, 'v: 'a> {
     pub input: &'a Value,
     pub consts: &'a BTreeMap<String, Value>,
-    pub steps: &'a BTreeMap<String, StepView<'a>>,
+    /// 按 id 查步骤视图。调用方用运行状态现构造闭包，求值不再为每次
+    /// `$from` 重建 `BTreeMap`。
+    pub steps: &'a (dyn Fn(&str) -> Option<StepView<'v>> + 'a),
     /// The `/run` object; `None` outside a completion notification.
     pub run: Option<&'a Value>,
     pub reply: Option<&'a Value>,
@@ -46,6 +51,11 @@ pub struct Scope<'a> {
     pub acc: Option<&'a Value>,
     /// The current chunk (raw event in `chunk`, mapped chunk in `acc`).
     pub chunk: Option<&'a Value>,
+}
+
+/// 空查找：stream.fold 的表达式与基准确认没有可读步骤。
+pub fn empty_step_lookup<'v>(_: &str) -> Option<StepView<'v>> {
+    None
 }
 
 /// A value reachable from the scope: borrowed when it already lives there,
@@ -177,8 +187,10 @@ fn eval(expr: &Expr, scope: &Scope, budget: &mut Budget) -> Result<Value, EvalEr
             }
             Ok(Value::Object(out))
         }
-        Expr::From { pointer } => Ok(resolve(pointer, scope)?.into_value()),
-        Expr::Exists { pointer } => Ok(Value::Bool(resolve(pointer, scope).is_ok())),
+        Expr::From { pointer, tokens } => Ok(resolve(pointer, tokens, scope)?.into_value()),
+        Expr::Exists { pointer, tokens } => {
+            Ok(Value::Bool(resolve(pointer, tokens, scope).is_ok()))
+        }
         Expr::Compare { op, left, right } => {
             let left = eval(left, scope, budget)?;
             let right = eval(right, scope, budget)?;
@@ -269,9 +281,7 @@ fn eval(expr: &Expr, scope: &Scope, budget: &mut Budget) -> Result<Value, EvalEr
             let over = eval(over, scope, budget)?;
             let items = collection("$reduce", &over, budget)?;
             let mut acc = eval(init, scope, budget)?;
-            let init_bytes = serde_json::to_vec(&acc)
-                .map(|bytes| bytes.len())
-                .unwrap_or(usize::MAX);
+            let init_bytes = json_bytes(&acc);
             if init_bytes > MAX_REDUCE_ACC_BYTES {
                 return Err(EvalError::evaluation(format!(
                     "$reduce init is {init_bytes} bytes, above the {MAX_REDUCE_ACC_BYTES} limit"
@@ -293,9 +303,7 @@ fn eval(expr: &Expr, scope: &Scope, budget: &mut Budget) -> Result<Value, EvalEr
                         )))
                     }
                 };
-                let bytes = serde_json::to_vec(&acc)
-                    .map(|bytes| bytes.len())
-                    .unwrap_or(usize::MAX);
+                let bytes = json_bytes(&acc);
                 if bytes > MAX_REDUCE_ACC_BYTES {
                     return Err(EvalError::evaluation(format!(
                         "$reduce accumulator is {bytes} bytes, above the {MAX_REDUCE_ACC_BYTES} limit"
