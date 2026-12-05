@@ -567,6 +567,7 @@ pub(crate) fn service_for(
     id: String,
     version: String,
     desc: String,
+    category: Option<String>,
     flow_value: Value,
     flow: &Flow,
     limits: &crate::platform::limits::Limits,
@@ -584,6 +585,7 @@ pub(crate) fn service_for(
         limits,
     );
     Service {
+        category,
         id,
         kind: crate::kernel::registry::Kind::Core,
         version,

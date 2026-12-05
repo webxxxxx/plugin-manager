@@ -11,6 +11,7 @@ use crate::kernel::registry::{contract_for, Carrier, Exec, Kind, Ready, Restart,
 /// the shape tests pin real values instead of nulls.
 pub(crate) fn test_service() -> Service {
     Service {
+        category: None,
         id: "demo".into(),
         kind: Kind::Core,
         version: "1.2.3".into(),

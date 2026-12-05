@@ -44,6 +44,11 @@ pub struct Status {
     pub details: Details,
 }
 
+/// 旧状态文件没有 `category` 时的读回值：与"未声明"同一口径（#513）。
+fn default_category() -> String {
+    crate::kernel::category::OTHER.to_string()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Summary {
     pub id: String,
@@ -61,6 +66,10 @@ pub struct Summary {
         skip_serializing_if = "Option::is_none"
     )]
     pub display_name: Option<String>,
+    /// 展示分类（#513）：作者声明的值，内置能力 `builtin`，其余 `other`。
+    /// 永远有值；旧状态文件没有这个字段时读成 `other`。
+    #[serde(default = "default_category")]
+    pub category: String,
     /// Where a plugin is installed (`<root>/<id>`); absent for core services.
     #[serde(
         rename = "installDir",
@@ -126,6 +135,7 @@ impl Status {
                 since: service.since,
                 version: service.version.clone(),
                 display_name: service.display_name.clone(),
+                category: service.category_label().to_string(),
                 install_dir: service.install_dir.clone(),
                 devices: service
                     .compat
@@ -225,7 +235,8 @@ mod tests {
                     "enabled": true,
                     "pid": 42,
                     "since": 1_700_000_000u64,
-                    "version": "1.2.3"
+                    "version": "1.2.3",
+                    "category": "other"
                 },
                 "details": {
                     "dependencies": ["base"],
@@ -259,6 +270,27 @@ mod tests {
         let value = serde_json::to_value(Status::of(&service)).expect("serialize");
         assert_eq!(value["summary"]["displayName"], "示例插件");
         assert_eq!(value["summary"]["id"], "demo");
+    }
+
+    /// #513：分类在状态投影里永远有值；旧状态文件缺字段读成 `other`。
+    #[test]
+    fn a_category_is_always_projected_and_defaults_to_other() {
+        let mut service = test_service();
+        let value = serde_json::to_value(Status::of(&service)).expect("serialize");
+        assert_eq!(value["summary"]["category"], crate::kernel::category::OTHER);
+
+        service.category = Some("storage".into());
+        let value = serde_json::to_value(Status::of(&service)).expect("serialize");
+        assert_eq!(value["summary"]["category"], "storage");
+
+        let mut summary = value["summary"].clone();
+        summary.as_object_mut().expect("object").remove("category");
+        let status: Status = serde_json::from_value(serde_json::json!({
+            "summary": summary,
+            "details": value["details"].clone(),
+        }))
+        .expect("an old status file still reads");
+        assert_eq!(status.summary.category, crate::kernel::category::OTHER);
     }
 
     /// A device-locked package keeps its `id` and version, so `devices` is the

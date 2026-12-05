@@ -3,6 +3,7 @@
 use super::*;
 use crate::platform::test_support::TempDir;
 use serde_json::json;
+mod category;
 
 fn services_dir(dir: &TempDir) -> PathBuf {
     dir.0.join("services.d")

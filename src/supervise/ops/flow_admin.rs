@@ -480,18 +480,6 @@ pub(super) fn display_name(path: &Path) -> String {
         .unwrap_or_else(|| path.display().to_string())
 }
 
-/// The editor groups targets by the capability domain, not by carrier kind.
-fn category(service: &crate::kernel::registry::Service) -> &'static str {
-    match service.id.as_str() {
-        "file" => "file",
-        "script" => "script",
-        "url" => "url",
-        _ if service.kind == Kind::Plugin => "plugin",
-        _ if is_composite(service) => "flow",
-        _ => "core",
-    }
-}
-
 fn effect_str(effect: Effect) -> &'static str {
     match effect {
         Effect::Pure => "pure",
@@ -514,15 +502,31 @@ fn issues_text(issues: &[Issue]) -> String {
 mod tests {
     use super::*;
 
+    /// 内置能力由宿主声明为 `builtin`（#513），不再按 id 派生 file/url。
     #[test]
-    fn the_file_builtin_is_categorized_as_file() {
-        let service = crate::kernel::registry::Service::builtin_file(
+    fn the_builtins_are_categorized_as_builtin() {
+        let limits = crate::platform::limits::test_default();
+        for service in [
+            crate::kernel::registry::Service::builtin_file(&limits),
+            crate::kernel::registry::Service::builtin_script(&limits),
+            crate::kernel::registry::Service::builtin_url(&limits),
+            crate::kernel::registry::Service::builtin_svc(&limits),
+        ] {
+            assert_eq!(service.category_label(), crate::kernel::category::BUILTIN);
+        }
+    }
+
+    /// 声明值优先；插件/流没声明就落到 `other`（#513）。
+    #[test]
+    fn a_declared_category_wins_and_an_absent_one_is_other() {
+        let mut declared = crate::kernel::registry::Service::builtin_file(
             &crate::platform::limits::test_default(),
         );
-        assert_eq!(category(&service), "file");
-        let url =
-            crate::kernel::registry::Service::builtin_url(&crate::platform::limits::test_default());
-        assert_eq!(category(&url), "url");
+        declared.category = Some("storage".into());
+        assert_eq!(declared.category_label(), "storage");
+
+        let undeclared = crate::kernel::fixtures::test_service();
+        assert_eq!(undeclared.category_label(), crate::kernel::category::OTHER);
     }
 
     /// The samples under `samples/flows` are documentation that must stay
