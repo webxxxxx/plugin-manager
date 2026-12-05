@@ -127,10 +127,15 @@ fn registry(services: Vec<Service>) -> Registry {
 }
 
 fn flow_with_entrance(steps: Value) -> Value {
+    flow_with_capability(steps, "read", true)
+}
+
+/// 入口声明可调：effect/idempotent 的跨字段校验要正反例都覆盖（#601）。
+fn flow_with_capability(steps: Value, effect: &str, idempotent: bool) -> Value {
     let mut value = flow(steps);
     value["capability"] = json!({
         "name": "run", "desc": "run", "output": "x",
-        "effect": "read", "idempotent": true
+        "effect": effect, "idempotent": idempotent
     });
     value
 }

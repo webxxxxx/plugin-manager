@@ -197,6 +197,11 @@ pub(crate) fn remove_dangling(registry: &mut Registry, issues: &mut Vec<ResolveI
 }
 
 pub(crate) fn check_targets(id: &str, flow: &Flow, registry: &Registry) -> Result<(), Error> {
+    // 入口的能力面由作者声明，但它的 effect / idempotent 不能比成员更强（#601）：
+    // 否则一条「读」入口可以藏一个写步骤，下游再按只读身份给它开 step.cache，
+    // 写副作用就可能在缓存命中时被跳过。
+    let mut write_step: Option<&str> = None;
+    let mut non_idempotent_step: Option<&str> = None;
     for step in &flow.steps {
         if step.target.service == id {
             return Err(Error::target(format!(
@@ -224,6 +229,36 @@ pub(crate) fn check_targets(id: &str, flow: &Flow, registry: &Registry) -> Resul
                 "step \"{}\": cache is only allowed on read capabilities ({} is a write)",
                 step.id, step.target.capability
             )));
+        }
+        if capability.effect == Effect::Write && write_step.is_none() {
+            write_step = Some(step.id.as_str());
+        }
+        if !capability.idempotent && non_idempotent_step.is_none() {
+            non_idempotent_step = Some(step.id.as_str());
+        }
+    }
+    if let Some(entry) = flow.capability.as_ref() {
+        if entry.effect == Effect::Read {
+            if let Some(step) = write_step {
+                return Err(Error::new(
+                    Code::Capability,
+                    format!(
+                        "capability.effect is \"read\" but step \"{step}\" calls a write capability; \
+                         a composite may not claim less than its steps do"
+                    ),
+                ));
+            }
+        }
+        if entry.idempotent {
+            if let Some(step) = non_idempotent_step {
+                return Err(Error::new(
+                    Code::Capability,
+                    format!(
+                        "capability.idempotent is true but step \"{step}\" calls a non-idempotent \
+                         capability; every step must be idempotent for the composite to claim it"
+                    ),
+                ));
+            }
         }
     }
     for (field, notify) in [

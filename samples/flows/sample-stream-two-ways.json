@@ -103,7 +103,7 @@
       "name": "digest",
       "desc": "订阅 SSE 与 WebSocket，汇总事件计数与消息内容",
       "output": "digest",
-      "effect": "read",
+      "effect": "write",
       "idempotent": false
     }
   }
