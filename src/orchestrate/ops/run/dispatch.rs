@@ -7,13 +7,44 @@ use std::sync::atomic::Ordering;
 use super::stream::StreamState;
 use super::*;
 use crate::kernel::contract::{Event, EventKind, EventSink};
+use crate::orchestrate::model::step::{Stream, Target};
 use crate::orchestrate::ops::calls::{StepEventMsg, MAX_EVENT_QUEUE_BYTES, MAX_SINGLE_EVENT_BYTES};
 
+/// 一次调度的只读快照：caller 取一次，`dispatch` 逐项复用。
+///
+/// loop 路径一个调度 pass 只构造一次，避免每个 item 重新查 step、
+/// clone `service`/`capability` 与 stream policy。
+pub(super) struct DispatchPlan {
+    pub(super) target: Target,
+    pub(super) cache_enabled: bool,
+    pub(super) repeat_declared: bool,
+    pub(super) timeout_secs: Option<u64>,
+    pub(super) stream: Option<Stream>,
+}
+
 impl ActiveRun {
+    /// 从一步的定义构造快照；值节点（无 target）返回 `None`。
+    pub(super) fn plan_for(&self, step: &Step) -> Option<DispatchPlan> {
+        Some(DispatchPlan {
+            target: step.target.clone()?,
+            cache_enabled: step.cache
+                && step.stream.is_none()
+                && self.record.resumed_from.is_none(),
+            repeat_declared: step.repeat.is_some(),
+            timeout_secs: step.timeout_secs,
+            stream: step.stream.clone(),
+        })
+    }
+
+    pub(super) fn dispatch_plan(&self, id: &str) -> Option<DispatchPlan> {
+        self.plan_for(self.flow.step(id)?)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn dispatch(
         &mut self,
         id: &str,
+        plan: &DispatchPlan,
         facts: TargetFacts,
         item: Option<Value>,
         index: Option<usize>,
@@ -25,37 +56,13 @@ impl ActiveRun {
         if self.finished {
             return false;
         }
-        // 调用步骤一定有 target；值节点在 `schedule` 里就被拦下了（#601）。
-        let Some((service, capability)) = self
-            .flow
-            .step(id)
-            .and_then(|step| step.target.as_ref())
-            .map(|target| (target.service.clone(), target.capability.clone()))
-        else {
-            return false;
-        };
-        // 先在只读借用里取齐后续要用的标量，避免 `&Step` 跨过下面的
-        // `&mut self` 调用（这就是旧实现 clone 整个 Step 的原因）。
-        let (cache_enabled, repeat_declared, timeout_secs) = {
-            let Some(step) = self.flow.step(id) else {
-                return false;
-            };
-            (
-                step.cache && step.stream.is_none() && self.record.resumed_from.is_none(),
-                step.repeat.is_some(),
-                step.timeout_secs,
-            )
-        };
         let input = match self.steps.get(id).and_then(|step| step.fixed_input.clone()) {
             Some(input) => input,
             None => {
-                let evaluated = {
-                    let Some(step) = self.flow.step(id) else {
-                        return false;
-                    };
-                    self.eval_value(&step.input, item.as_ref(), index)
+                let Some(step) = self.flow.step(id) else {
+                    return false;
                 };
-                match evaluated {
+                match self.eval_value(&step.input, item.as_ref(), index) {
                     Ok(value) => value,
                     Err(error) => {
                         // A loop item's failure must cancel its siblings and name
@@ -74,11 +81,11 @@ impl ActiveRun {
         // 本地完成走正常结算（输出映射、loop item、记录都不变）。
         // 重跑（#593）的 run 绕过缓存：`flow.resume --from` 的语义是「真的再执行
         // 下游」，命中旧缓存会让重跑变成空操作。
-        let cache_key = if cache_enabled {
-            let version = calls.version(&service);
+        let cache_key = if plan.cache_enabled {
+            let version = calls.version(&plan.target.service);
             Some(crate::orchestrate::ops::cache::CacheStore::key(
-                &service,
-                &capability,
+                &plan.target.service,
+                &plan.target.capability,
                 &input,
                 version.as_deref(),
             ))
@@ -93,15 +100,8 @@ impl ActiveRun {
                 state.cache_missed = true;
             }
         }
-        // 缓存命中不走真实调用，也就不需要 stream 累加器；放在命中判断之后。
-        let stream = {
-            let Some(step) = self.flow.step(id) else {
-                return false;
-            };
-            step.stream.as_ref().map(StreamState::new)
-        };
         // 以下才是真实调用：先过每 target 名额（#585），再查 run 预算。
-        if target_blocked(env, &service) {
+        if target_blocked(env, &plan.target.service) {
             return false;
         }
         if self.budget_steps >= env.budget.max_steps {
@@ -119,7 +119,10 @@ impl ActiveRun {
             );
             return true;
         }
-        let timeout = timeout_secs
+        // 名额与预算都过了才建 stream 累加器；被挡住的 pass 不付 policy clone。
+        let stream = plan.stream.as_ref().map(StreamState::new);
+        let timeout = plan
+            .timeout_secs
             .map(Duration::from_secs)
             .unwrap_or(facts.default_timeout);
         let attempt = {
@@ -127,7 +130,7 @@ impl ActiveRun {
                 return false;
             };
             // 第一轮 repeat：先建运行态，完成回调才知道要走 repeat 路径（#592）。
-            if repeat_declared && state.repeat_state.is_none() {
+            if plan.repeat_declared && state.repeat_state.is_none() {
                 state.repeat_state = Some(RepeatState {
                     rounds: 0,
                     next_at_ms: None,
@@ -231,7 +234,7 @@ impl ActiveRun {
                 tally.drop_one();
             }
         });
-        acquire_target(env, &service);
+        acquire_target(env, &plan.target.service);
         let done: ReplySink = Box::new(move |outcome| {
             let outcome = match outcome {
                 Ok(Reply::Value(value)) => Ok(value),
@@ -253,8 +256,8 @@ impl ActiveRun {
         };
         match calls.invoke(
             &self.record.flow,
-            &service,
-            &capability,
+            &plan.target.service,
+            &plan.target.capability,
             input,
             timeout,
             Some(events),
@@ -279,7 +282,7 @@ impl ActiveRun {
                 }
             }
             Err(error) => {
-                release_target(env, &service);
+                release_target(env, &plan.target.service);
                 let failure = error.into_failure();
                 if let Some(index) = index {
                     if let Some(state) = self

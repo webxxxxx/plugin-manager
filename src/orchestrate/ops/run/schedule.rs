@@ -31,19 +31,32 @@ impl ActiveRun {
         env: &mut RunEnv,
         calls: &mut dyn StepCalls,
     ) -> bool {
-        let join = match self.flow.step(id) {
-            Some(step) => self.join_admits(step),
-            None => return false,
+        // 一次快照取齐：join/target 快照/gate/loop/repeat；后面只在求值
+        // `when` 时再查一次，避免同一函数里反复 `flow.step(id)`。
+        let (join, is_value, plan, gate, has_loop, has_repeat) = {
+            let Some(step) = self.flow.step(id) else {
+                return false;
+            };
+            (
+                self.join_admits(step),
+                step.target.is_none(),
+                self.plan_for(step),
+                step.gate,
+                step.loop_.is_some(),
+                step.repeat.is_some(),
+            )
         };
         if !join {
             self.settle_skipped(id, SkipReason::Join, clock.epoch_ms(), env);
             return true;
         }
         if !self.when_checked(id) {
-            let checked = match self.flow.step(id).and_then(|step| step.when.as_ref()) {
-                None => Ok(true),
-                Some(when) => self.eval_when(when),
-            };
+            let checked = self
+                .flow
+                .step(id)
+                .and_then(|step| step.when.as_ref())
+                .map(|when| self.eval_when(when))
+                .unwrap_or(Ok(true));
             match checked {
                 Ok(true) => {
                     if let Some(step) = self.steps.get_mut(id) {
@@ -61,24 +74,21 @@ impl ActiveRun {
             }
         }
         // 值节点（#601）：没有调用，也就没有 facts、超时、名额、重试与事件。
-        let is_value = self.flow.step(id).is_some_and(|step| step.target.is_none());
         if is_value {
             self.schedule_value(id, clock, env);
             return true;
         }
-        let Some((service, capability)) = self
-            .flow
-            .step(id)
-            .and_then(|step| step.target.as_ref())
-            .map(|target| (target.service.clone(), target.capability.clone()))
-        else {
+        let Some(plan) = plan else {
             return false;
         };
-        let Some(facts) = calls.target(&service, &capability) else {
+        let Some(facts) = calls.target(&plan.target.service, &plan.target.capability) else {
             let failure = Failure::new(
                 Class::MissingDependency,
                 Retry::After(Duration::from_secs(5)),
-                format!("target {service}.{capability} is gone"),
+                format!(
+                    "target {}.{} is gone",
+                    plan.target.service, plan.target.capability
+                ),
             );
             self.settle_failed(id, failure, clock.epoch_ms(), clock, env);
             return true;
@@ -88,17 +98,14 @@ impl ActiveRun {
         }
         // 人工闸门（#591）：派发这一步之前暂停整条 run，批准后只放过一次。
         let approved = self.steps.get(id).is_some_and(|state| state.gate_approved);
-        let gate = self.flow.step(id).is_some_and(|step| step.gate);
         if gate && !approved {
             self.pause(id, now, clock, env);
             return true;
         }
-        let has_loop = self.flow.step(id).is_some_and(|step| step.loop_.is_some());
         if has_loop {
-            self.schedule_loop(id, facts, now, clock, env, calls);
+            self.schedule_loop(id, &plan, facts, now, clock, env, calls);
             return true;
         }
-        let has_repeat = self.flow.step(id).is_some_and(|step| step.repeat.is_some());
         if has_repeat {
             let ready = self
                 .steps
@@ -109,7 +116,7 @@ impl ActiveRun {
                 return false;
             }
         }
-        self.dispatch(id, facts, None, None, now, clock, env, calls)
+        self.dispatch(id, &plan, facts, None, None, now, clock, env, calls)
     }
 
     /// 值节点（#601）：不派发调用，只求值 `output`；结果就是这一步的值。

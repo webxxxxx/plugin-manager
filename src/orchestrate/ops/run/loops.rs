@@ -6,14 +6,15 @@
 //! dispatched up to `loop.parallel`, capped by the run's remaining
 //! `flow_parallel_steps` slots; every dispatched item counts as one call.
 
-use super::dispatch::target_blocked;
+use super::dispatch::{target_blocked, DispatchPlan};
 use super::*;
 
 impl ActiveRun {
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn schedule_loop(
+    pub(super) fn schedule_loop(
         &mut self,
         id: &str,
+        plan: &DispatchPlan,
         facts: TargetFacts,
         now: Now,
         clock: &Clock,
@@ -104,7 +105,8 @@ impl ActiveRun {
             if self.finished || self.in_flight >= run_limit {
                 break;
             }
-            let Some((index, item)) = self.next_loop_item(id, now.mono_ms, step_parallel, env)
+            let Some((index, item)) =
+                self.next_loop_item(id, &plan.target.service, now.mono_ms, step_parallel, env)
             else {
                 break;
             };
@@ -138,8 +140,17 @@ impl ActiveRun {
                     }
                 }
             }
-            let dispatched =
-                self.dispatch(id, facts, Some(item), Some(index), now, clock, env, calls);
+            let dispatched = self.dispatch(
+                id,
+                plan,
+                facts,
+                Some(item),
+                Some(index),
+                now,
+                clock,
+                env,
+                calls,
+            );
             if !dispatched {
                 break;
             }
@@ -153,6 +164,7 @@ impl ActiveRun {
     fn next_loop_item(
         &self,
         id: &str,
+        service: &str,
         now_ms: u64,
         step_parallel: usize,
         env: &RunEnv,
@@ -162,11 +174,6 @@ impl ActiveRun {
             return None;
         }
         // 每 target 名额（#585）：满了就停在这里，item 保持 Pending。
-        let service = self
-            .flow
-            .step(id)
-            .and_then(|step| step.target.as_ref())
-            .map(|target| target.service.as_str())?;
         if target_blocked(env, service) {
             return None;
         }

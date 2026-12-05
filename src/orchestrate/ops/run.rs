@@ -545,11 +545,11 @@ impl ActiveRun {
                     let Some(facts) = facts else {
                         continue;
                     };
-                    if self.flow.step(&id).is_none() {
+                    let Some(plan) = self.dispatch_plan(&id) else {
                         continue;
-                    }
+                    };
                     let before = self.in_flight;
-                    self.schedule_loop(&id, facts, now, clock, env, calls);
+                    self.schedule_loop(&id, &plan, facts, now, clock, env, calls);
                     changed |= self.in_flight > before;
                 } else {
                     changed |= self.schedule(&id, now, clock, env, calls);
