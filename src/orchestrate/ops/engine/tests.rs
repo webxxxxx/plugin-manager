@@ -2041,6 +2041,86 @@ fn a_child_run_starts_while_the_root_limit_is_full() {
         .find(|run| run.parent_run.is_some())
         .expect("child record");
     assert_eq!(child.state, RunState::Running);
+
+    // 根与子都能完成：先结根，再结子。
+    harness.fake.complete_at(0, json!({"ok": 1}));
+    harness.tick();
+    harness.fake.complete_at(0, json!({"ok": 2}));
+    harness.tick();
+    let runs = harness.engine.list();
+    assert_eq!(
+        runs.iter()
+            .filter(|run| run.state == RunState::Succeeded)
+            .count(),
+        2,
+        "{runs:?}"
+    );
+}
+
+#[test]
+fn approving_a_paused_run_respects_the_root_limit_only_for_roots() {
+    use crate::kernel::contract::{Invocation, ParentRef};
+
+    let mut settings = settings();
+    settings.flow_max_runs = Some(1);
+    let mut harness = Harness::new(settings);
+    harness.fake = Fake::default().with_target("a.get", Effect::Read, true);
+    let gated = json!({"steps": [{"id": "one", "target": "a.get", "gate": true}]});
+    let paused_root = harness.submit("f", gated.clone(), json!({}), Value::Null);
+    harness.tick();
+    assert_eq!(
+        harness.engine.get(&paused_root).expect("record").state,
+        RunState::Paused
+    );
+    // 占住唯一的根名额。
+    harness.submit(
+        "g",
+        json!({"steps": [{"id": "one", "target": "a.get"}]}),
+        json!({}),
+        Value::Null,
+    );
+    harness.tick();
+    // 暂停不占名额，但批准要重新占——根名额已满，拒绝。
+    assert!(harness
+        .engine
+        .approve(&paused_root, None, harness.now, &harness.clock)
+        .is_none());
+    assert_eq!(
+        harness.engine.get(&paused_root).expect("record").state,
+        RunState::Paused
+    );
+
+    // 子 run 的批准不看根名额。
+    let mut wire = child_wire_with(&mut harness, gated);
+    let invocation =
+        Invocation::new("run", json!({}), Duration::from_secs(5)).with_parent(ParentRef {
+            run: "parent".into(),
+            step: "one".into(),
+        });
+    let slot = harness.reply.clone();
+    let done: ReplySink = Box::new(move |outcome| {
+        *slot.lock().expect("reply slot") = Some(outcome);
+    });
+    wire.call(invocation, None, done).expect("queued");
+    harness.tick();
+    let child_id = harness
+        .engine
+        .list()
+        .into_iter()
+        .find(|run| run.parent_run.is_some())
+        .expect("child record")
+        .id;
+    assert_eq!(
+        harness.engine.get(&child_id).expect("record").state,
+        RunState::Paused
+    );
+    assert!(
+        harness
+            .engine
+            .approve(&child_id, None, harness.now, &harness.clock)
+            .is_some(),
+        "a child run is not gated by flow_max_runs"
+    );
 }
 
 #[test]

@@ -6,7 +6,7 @@ use super::{ConfKey, Group, Kind};
 pub(super) const FLOW_KEYS: &[ConfKey] = &[
     ConfKey {
         key: "flow_max_runs",
-        label: "编排全局并发",
+        label: "编排并发根 run",
         group: Group::Flow,
         kind: Kind::Count,
         default: "4（1..64）",

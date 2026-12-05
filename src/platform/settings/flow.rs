@@ -28,7 +28,7 @@ impl FlowStore {
 /// The resolved executor bounds plus the per-flow defaults (#490 section 1).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FlowSettings {
-    /// Global concurrent runs (hard cap).
+    /// 并发根 run 数的硬顶；子流产生的子 run 不计入（#590）。
     pub max_runs: usize,
     /// Global queued runs; a full queue answers Busy.
     pub queue: usize,

@@ -232,6 +232,10 @@ _Avoid_: 错误码、错误信息、异常
 step 的 `gate: true`：派发该 step 之前整条 run 进入 `paused`，控制面 `flow.approve <run> [--note]` 批准后只放过一次。暂停不占 `flow_max_runs` 名额、不计入 `flow_max_run_secs`；`flow_pause_timeout_secs` 到期按取消处理；daemon 重启时暂停中的 run 与运行中一样标 failed。暂停只停新派发，已派发的调用让其结算完。
 _Avoid_: 审批流、审批节点、断点
 
+**根 run（Root run）**:
+没有 `parent_run` 的 run：能力入口、手动触发、定时触发。只有根 run 计入 `flow_max_runs`；子 run 不占这条名额，但仍受 `flow_queue` 与每流上限约束（[ADR-0044](docs/adr/0044-subflow-admission-and-depth.md)）。
+_Avoid_: 顶层 run、主 run
+
 **子流（Subflow）**:
 一条 flow 的 step 以另一条 flow 的入口能力为 target 时，这次调用就是子流：复合服务与普通服务不可区分，所以可以继续嵌套。子流是独立的 run（自己的预算/并发/checkpoint/取消），记录里用 `parent_run`/`parent_step` 指回父；父取消或父 step 超时会级联取消子 run。详见 [docs/flow-subflows.md](docs/flow-subflows.md)。
 _Avoid_: 子图、内联子流程、嵌套 flow 语法

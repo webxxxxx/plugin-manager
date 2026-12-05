@@ -881,6 +881,45 @@ fn resolve_accepts_a_chain_of_eight_and_rejects_nine() {
 }
 
 #[test]
+fn resolve_removes_callers_of_a_flow_rejected_for_depth() {
+    let mut services = vec![callable("leaf", "get")];
+    for n in 0..10 {
+        let target = if n == 9 {
+            "leaf.get".to_string()
+        } else {
+            format!("f{}.run", n + 1)
+        };
+        services.push(flow_service(&format!("f{n}"), chain_flow(&target)));
+    }
+    services.push(flow_service("caller", chain_flow("f0.run")));
+    let mut deep_registry = registry(services);
+    let issues = resolve(&mut deep_registry, &limits());
+    // caller 本身也在超限链上（深度 10），所以两条都以 flow.limit 拒绝；
+    // 关键是 caller 不能带着悬空 target 存活。
+    assert_eq!(issues.len(), 2, "{issues:?}");
+    assert!(issues.iter().all(|issue| issue.error.code == Code::Limit));
+    assert!(issues
+        .iter()
+        .any(|issue| issue.id == "f0" && issue.error.detail.contains("depth 9")));
+    assert!(issues
+        .iter()
+        .any(|issue| issue.id == "caller" && issue.error.detail.contains("depth 10")));
+    assert!(deep_registry.get("caller").is_none());
+    assert!(deep_registry.get("f0").is_none());
+    // 留下的 flow 不能指向已删除的 service。
+    for id in ["f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9"] {
+        let service = deep_registry.get(id).expect("shallow flow survives");
+        assert!(
+            service
+                .deps
+                .iter()
+                .all(|dep| deep_registry.get(dep).is_some()),
+            "{id} has a dangling dependency"
+        );
+    }
+}
+
+#[test]
 fn resolve_rejects_a_flow_cycle_and_its_dependants() {
     let a = flow_service("a", flow_with_entrance(json!([step("x", "b.run")])));
     let b = flow_service("b", flow_with_entrance(json!([step("x", "a.run")])));
