@@ -5,76 +5,94 @@ use super::*;
 impl Engine {
     /// 父 step 的 token 已触发时，取消它的子 run——queued / paused / running
     /// 都算（#589）：queued 不必等准入，paused 不必等批准。
-    /// 子 run 刚进入 Paused：冻结调用它的父 step 的超时（#589 × #591）。
+    /// 子 run 刚进入 Paused：沿父子链逐级冻结调用它的父 step 超时（#589 × #591）。
+    /// 一条 run 只要自己暂停、或有 step 被冻结，就算「被挡住的子 run」，它的
+    /// 父 step 也要一起冻结——否则父 run 会在孙 run 等闸门时先超时。
     pub(super) fn freeze_paused_child(&mut self, child_id: &str, now: Now) {
-        let Some(child) = self.runs.get(child_id) else {
-            return;
-        };
-        if child.record.state != crate::orchestrate::model::RunState::Paused {
-            return;
+        let mut current = child_id.to_string();
+        for _ in 0..=crate::orchestrate::check::budget::MAX_FLOW_DEPTH {
+            let Some(run) = self.runs.get(&current) else {
+                break;
+            };
+            let blocked = run.record.state == crate::orchestrate::model::RunState::Paused
+                || !run.suspended_steps.is_empty();
+            if !blocked {
+                break;
+            }
+            let (Some(parent_run), Some(step)) = (
+                run.record.parent_run.clone(),
+                run.record.parent_step.clone(),
+            ) else {
+                break;
+            };
+            let key = (parent_run.clone(), step);
+            let already = self
+                .suspended
+                .get(&key)
+                .is_some_and(|entry| entry.children.contains(&current));
+            if !already {
+                let first = self
+                    .suspended
+                    .get(&key)
+                    .is_none_or(|entry| entry.children.is_empty());
+                let frozen = if first {
+                    self.runs
+                        .get_mut(&parent_run)
+                        .map(|parent| parent.suspend_deadlines(&key.1, now.mono_ms))
+                        .unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
+                let entry = self
+                    .suspended
+                    .entry(key)
+                    .or_insert_with(|| super::Suspension {
+                        frozen: Vec::new(),
+                        children: std::collections::BTreeSet::new(),
+                    });
+                if first {
+                    entry.frozen = frozen;
+                }
+                entry.children.insert(current.clone());
+            }
+            current = parent_run;
         }
-        let (Some(parent_run), Some(step)) = (
-            child.record.parent_run.clone(),
-            child.record.parent_step.clone(),
-        ) else {
-            return;
-        };
-        let key = (parent_run, step);
-        let already = self
-            .suspended
-            .get(&key)
-            .is_some_and(|entry| entry.children.contains(child_id));
-        if already {
-            return;
-        }
-        let first = self
-            .suspended
-            .get(&key)
-            .is_none_or(|entry| entry.children.is_empty());
-        let frozen = if first {
-            self.runs
-                .get_mut(&key.0)
-                .map(|parent| parent.suspend_deadlines(&key.1, now.mono_ms))
-                .unwrap_or_default()
-        } else {
-            Vec::new()
-        };
-        let entry = self
-            .suspended
-            .entry(key)
-            .or_insert_with(|| super::Suspension {
-                frozen: Vec::new(),
-                children: std::collections::BTreeSet::new(),
-            });
-        if first {
-            entry.frozen = frozen;
-        }
-        entry.children.insert(child_id.to_string());
     }
 
-    /// 暂停的子 run 恢复/结束：把冻结的剩余超时续回父 step。
+    /// 暂停的子 run 恢复/结束：把冻结的剩余超时续回父 step。逐级处理到稳定，
+    /// 这样孙 run 恢复后，父/祖父上的冻结也会依次解开。
     pub(super) fn restore_child_suspensions(&mut self, now: Now) {
-        let paused: std::collections::BTreeSet<String> = self
-            .runs
-            .iter()
-            .filter(|(_, run)| run.record.state == crate::orchestrate::model::RunState::Paused)
-            .map(|(id, _)| id.clone())
-            .collect();
-        let keys: Vec<(String, String)> = self.suspended.keys().cloned().collect();
-        for key in keys {
-            let (children_empty, frozen) = {
-                let Some(entry) = self.suspended.get_mut(&key) else {
-                    continue;
+        loop {
+            let blocked: std::collections::BTreeSet<String> = self
+                .runs
+                .iter()
+                .filter(|(_, run)| {
+                    run.record.state == crate::orchestrate::model::RunState::Paused
+                        || !run.suspended_steps.is_empty()
+                })
+                .map(|(id, _)| id.clone())
+                .collect();
+            let keys: Vec<(String, String)> = self.suspended.keys().cloned().collect();
+            let mut changed = false;
+            for key in keys {
+                let (children_empty, frozen) = {
+                    let Some(entry) = self.suspended.get_mut(&key) else {
+                        continue;
+                    };
+                    entry.children.retain(|child| blocked.contains(child));
+                    (entry.children.is_empty(), std::mem::take(&mut entry.frozen))
                 };
-                entry.children.retain(|child| paused.contains(child));
-                (entry.children.is_empty(), std::mem::take(&mut entry.frozen))
-            };
-            if !children_empty {
-                continue;
+                if !children_empty {
+                    continue;
+                }
+                self.suspended.remove(&key);
+                if let Some(parent) = self.runs.get_mut(&key.0) {
+                    parent.restore_deadlines(&key.1, now.mono_ms, frozen);
+                }
+                changed = true;
             }
-            self.suspended.remove(&key);
-            if let Some(parent) = self.runs.get_mut(&key.0) {
-                parent.restore_deadlines(&key.1, now.mono_ms, frozen);
+            if !changed {
+                break;
             }
         }
     }

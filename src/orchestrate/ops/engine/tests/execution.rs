@@ -83,6 +83,45 @@ fn a_multibyte_input_preview_cuts_on_a_char_boundary() {
 }
 
 #[test]
+fn a_partially_cached_loop_is_not_marked_cached() {
+    let mut harness = Harness::new(settings());
+    harness.fake = Fake::default().with_target("a.get", Effect::Read, true);
+    let loop_flow = |items: Value| {
+        json!({"const": {"items": items}, "steps": [{
+            "id": "each", "target": "a.get", "cache": true,
+            "loop": {"over": {"$from": "/const/items"}, "max": 2},
+            "input": {"item": {"$from": "/item"}}
+        }]})
+    };
+    // 预热 item 1。
+    harness.submit("warm", loop_flow(json!([1])), json!({}), Value::Null);
+    harness.tick();
+    harness.fake.complete(json!({"v": 0}));
+    harness.tick();
+
+    // [1, 2]：item 1 命中，item 2 未命中 → 这一步不算「全命中」。
+    let mixed = harness.submit("mixed", loop_flow(json!([1, 2])), json!({}), Value::Null);
+    harness.tick();
+    assert_eq!(harness.fake.calls.len(), 1, "only item 2 calls");
+    harness.fake.complete(json!({"v": 2}));
+    harness.tick();
+    let record = harness.engine.get(&mixed).expect("record");
+    assert_eq!(record.state, RunState::Succeeded);
+    assert!(
+        !record.steps[0].cached,
+        "a mixed hit/miss loop is not a cached step"
+    );
+
+    // 纯命中再次跑 [1] → 全命中，记录 cached。
+    let cached = harness.submit("cached", loop_flow(json!([1])), json!({}), Value::Null);
+    harness.tick();
+    assert!(harness.fake.calls.is_empty(), "the warm entry is reused");
+    let record = harness.engine.get(&cached).expect("record");
+    assert_eq!(record.state, RunState::Succeeded);
+    assert!(record.steps[0].cached);
+}
+
+#[test]
 fn a_repeat_consumes_the_step_budget_like_any_other_dispatch() {
     let mut settings = settings();
     settings.flow_max_steps_per_run = Some(3);
