@@ -1,7 +1,8 @@
 #![cfg(test)]
 //! Evaluation tests against 488's semantics table. Public seam only:
-//! `evaluate` / `evaluate_bool` on the parsed AST.
+//! `evaluate` 与带 run 级预算的 `evaluate_in`，都跑在解析后的 AST 上。
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{json, Value};
@@ -50,22 +51,41 @@ fn evaluate_with(
     item: Option<&Value>,
     index: Option<usize>,
 ) -> Result<Value, EvalError> {
+    evaluate_parsed(value, input, consts, reply, item, index, None)
+}
+
+/// 带 run 级预算的求值（#604）。
+fn evaluate_work(value: Value, input: &Value, work: &Cell<EvalWork>) -> Result<Value, EvalError> {
+    let consts = BTreeMap::new();
+    evaluate_parsed(value, input, &consts, None, None, None, Some(work))
+}
+
+fn evaluate_parsed(
+    value: Value,
+    input: &Value,
+    consts: &BTreeMap<String, Value>,
+    reply: Option<&Value>,
+    item: Option<&Value>,
+    index: Option<usize>,
+    work: Option<&Cell<EvalWork>>,
+) -> Result<Value, EvalError> {
     let ancestors = BTreeSet::new();
     let parsed = expression(value, consts, &ancestors, reply.is_some(), item.is_some());
-    evaluate(
-        &parsed,
-        &Scope {
-            input,
-            consts,
-            steps: &empty_step_lookup,
-            run: None,
-            reply,
-            item,
-            index,
-            acc: None,
-            chunk: None,
-        },
-    )
+    let scope = Scope {
+        input,
+        consts,
+        steps: &empty_step_lookup,
+        run: None,
+        reply,
+        item,
+        index,
+        acc: None,
+        chunk: None,
+    };
+    match work {
+        Some(work) => evaluate_in(&parsed, &scope, work),
+        None => evaluate(&parsed, &scope),
+    }
 }
 
 fn ok(value: Value) -> Value {
@@ -735,4 +755,76 @@ fn reduce_reports_the_item_index_and_the_acc_ceiling() {
     .expect_err("acc ceiling");
     assert_eq!(error.kind, EvalErrorKind::Evaluation);
     assert!(error.detail.contains("accumulator"), "{}", error.detail);
+}
+
+#[test]
+fn a_run_budget_accumulates_across_evaluations() {
+    // 预算是 run 级的：同一条流的第二次求值接着第一次的账算（#604）。
+    let work = Cell::new(EvalWork::default());
+    let input = json!({"list": ["aa", "bb"]});
+    let reduce = || {
+        json!({"$reduce": [{"$from": "/input/list"}, "",
+               {"$concat": [{"$from": "/acc"}, {"$from": "/item"}]}]})
+    };
+    evaluate_work(reduce(), &input, &work).expect("first evaluation");
+    let first = work.get();
+    assert!(first.nodes > 0, "node visits are charged");
+    assert!(
+        first.walked_bytes > 0,
+        "the $reduce size check is charged as walked bytes"
+    );
+
+    evaluate_work(reduce(), &input, &work).expect("second evaluation");
+    let second = work.get();
+    assert!(second.nodes > first.nodes);
+    assert!(second.walked_bytes > first.walked_bytes);
+}
+
+#[test]
+fn an_exhausted_node_budget_stops_the_next_evaluation() {
+    let work = Cell::new(EvalWork {
+        nodes: MAX_EVAL_NODES,
+        walked_bytes: 0,
+        scans: 0,
+    });
+    let error = evaluate_work(
+        json!({"$from": "/input/list"}),
+        &json!({"list": [1]}),
+        &work,
+    )
+    .expect_err("the budget is spent");
+    assert!(error.detail.contains("evaluation budget"), "{error:?}");
+    assert!(error.detail.contains("expression nodes"), "{error:?}");
+}
+
+#[test]
+fn an_exhausted_walk_budget_stops_the_next_reduce() {
+    let work = Cell::new(EvalWork {
+        nodes: 0,
+        walked_bytes: MAX_EVAL_WALKED,
+        scans: 0,
+    });
+    let error = evaluate_work(
+        json!({"$reduce": [{"$from": "/input/list"}, "", {"$from": "/acc"}]}),
+        &json!({"list": ["a"]}),
+        &work,
+    )
+    .expect_err("the walk budget is spent");
+    assert!(error.detail.contains("$reduce size checks"), "{error:?}");
+}
+
+#[test]
+fn an_exhausted_scan_budget_stops_the_next_evaluation() {
+    let work = Cell::new(EvalWork {
+        nodes: 0,
+        walked_bytes: 0,
+        scans: MAX_EVAL_SCANS,
+    });
+    let error = evaluate_work(
+        json!({"$in": [1, {"$from": "/input/list"}]}),
+        &json!({"list": [1]}),
+        &work,
+    )
+    .expect_err("the scan budget is spent");
+    assert!(error.detail.contains("array items scanned"), "{error:?}");
 }

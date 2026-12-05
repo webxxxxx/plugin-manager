@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use crate::orchestrate::model::{Stream, StreamMode};
-use crate::orchestrate::ops::eval::{evaluate, Scope};
+use crate::orchestrate::ops::eval::Scope;
 
 use super::*;
 
@@ -99,7 +99,8 @@ impl StreamState {
                     chunk: Some(&data),
                     ..base
                 };
-                let chunk = match evaluate(&fold.chunk, &chunk_scope) {
+                let chunk = match crate::orchestrate::ops::eval::evaluate(&fold.chunk, &chunk_scope)
+                {
                     Ok(value) => value,
                     Err(error) => {
                         inner.failure = Some(fold_failure(&error));
@@ -111,7 +112,7 @@ impl StreamState {
                     chunk: Some(&chunk),
                     ..base
                 };
-                let next = match evaluate(&fold.acc, &acc_scope) {
+                let next = match crate::orchestrate::ops::eval::evaluate(&fold.acc, &acc_scope) {
                     Ok(value) => value,
                     Err(error) => {
                         inner.failure = Some(fold_failure(&error));
