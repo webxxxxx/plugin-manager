@@ -215,17 +215,15 @@ impl ActiveRun {
         clock: &Clock,
         env: &mut RunEnv,
     ) {
-        let done = {
+        let (done, max_rounds, interval_ms) = {
             let Some(repeat) = self.flow.step(id).and_then(|step| step.repeat.as_ref()) else {
                 return;
             };
-            self.eval_reply_bool(&repeat.until, &reply)
-        };
-        let (max_rounds, interval_ms) = {
-            let Some(repeat) = self.flow.step(id).and_then(|step| step.repeat.as_ref()) else {
-                return;
-            };
-            (repeat.max, repeat.interval_ms)
+            (
+                self.eval_reply_bool(&repeat.until, &reply),
+                repeat.max,
+                repeat.interval_ms,
+            )
         };
         let done = match done {
             Ok(done) => done,
