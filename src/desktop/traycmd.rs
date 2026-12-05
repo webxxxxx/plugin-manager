@@ -13,6 +13,7 @@ use serde_json::{json, Value};
 
 use super::plugins::{Checked, Delivery};
 use crate::wire::control::channel;
+use crate::wire::message::tool::{tools_call_result, ToolReply};
 
 /// The longest a click waits for a stopped plugin to start, and for one
 /// capability call to answer.
@@ -193,42 +194,21 @@ fn decode_checked(result: &Value) -> Vec<Checked> {
 }
 
 fn checked_object(result: &Value) -> Option<serde_json::Map<String, Value>> {
-    if let Some(checked) = result.get("checked").and_then(Value::as_object) {
-        return Some(checked.clone());
-    }
-    if let Some(checked) = result
-        .get("structuredContent")
-        .and_then(|value| value.get("checked"))
-        .and_then(Value::as_object)
-    {
-        return Some(checked.clone());
-    }
-    let text = result
-        .get("content")
-        .and_then(Value::as_array)
-        .and_then(|content| content.first())
-        .and_then(|entry| entry.get("text"))
-        .and_then(Value::as_str)?;
-    let parsed: Value = serde_json::from_str(text).ok()?;
-    parsed.get("checked").and_then(Value::as_object).cloned()
+    let value = match tools_call_result(result) {
+        ToolReply::Value(value) => value,
+        ToolReply::Raw => result.clone(),
+        ToolReply::Error(_) => return None,
+    };
+    value.get("checked").and_then(Value::as_object).cloned()
 }
 
 /// A capability that answered with an MCP tool error (`isError`) is a failed
 /// click even though the JSON-RPC envelope was fine.
 fn tool_error(result: &Value) -> Option<String> {
-    if result.get("isError").and_then(Value::as_bool) != Some(true) {
-        return None;
+    match tools_call_result(result) {
+        ToolReply::Error(detail) => Some(detail.unwrap_or_else(|| "the call failed".into())),
+        _ => None,
     }
-    Some(
-        result
-            .get("content")
-            .and_then(Value::as_array)
-            .and_then(|content| content.first())
-            .and_then(|entry| entry.get("text"))
-            .and_then(Value::as_str)
-            .unwrap_or("the call failed")
-            .to_string(),
-    )
 }
 
 #[cfg(windows)]
@@ -348,6 +328,17 @@ mod tests {
             decode_checked(&json!({"content": [{"type": "text", "text": "not json"}]})).is_empty()
         );
         assert!(decode_checked(&json!({})).is_empty());
+    }
+
+    /// structuredContent 是能力值本身；它没有 `checked` 时不再回退到 text，
+    /// 否则端口与运行期值会错位（#612）。
+    #[test]
+    fn structured_content_wins_over_a_text_checked_answer() {
+        let answer = json!({
+            "structuredContent": {"other": 1},
+            "content": [{"type": "text", "text": "{\"checked\":{\"mode\":\"tun\"}}"}]
+        });
+        assert!(decode_checked(&answer).is_empty());
     }
 
     #[test]
