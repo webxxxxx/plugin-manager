@@ -484,6 +484,11 @@ impl Daemon {
         calls: Vec<crate::daemon::flow::ControlCall>,
     ) {
         for call in calls {
+            // A synchronous command may already have queued its reply for an
+            // earlier waiter in this same tick. Drain those before counting:
+            // otherwise a burst larger than the cap reports a false `Busy`
+            // even though none of those calls is still waiting.
+            self.pump_control();
             if self.control_waiters.len() >= MAX_CONTROL_WAITERS {
                 (call.done)(Err(Failure::new(
                     Class::Busy,
@@ -728,6 +733,44 @@ mod tests {
             .expect("refused call answered")
             .expect_err("a full queue is a failure");
         assert_eq!(failure.class, Class::Busy);
+        drop(senders);
+    }
+
+    /// A waiter whose synchronous reply is already queued is not still
+    /// occupying the cap. The old dispatch loop counted it and could report
+    /// `Busy` for a burst that had already been answered.
+    #[test]
+    fn answered_waiters_do_not_count_against_the_cap() {
+        let mut daemon = daemon();
+        let mut senders = Vec::new();
+        for _ in 0..MAX_CONTROL_WAITERS {
+            let (tx, rx) = std::sync::mpsc::channel();
+            tx.send(r#"{"jsonrpc":"2.0","id":1,"result":{}}"#.to_string())
+                .expect("queued reply");
+            senders.push(tx);
+            daemon.control_waiters.push(ControlWaiter {
+                rx,
+                done: None,
+                cancel: CancelToken::default(),
+            });
+        }
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        daemon.dispatch_control(
+            &crate::platform::clock::Clock::boot(),
+            vec![crate::daemon::flow::ControlCall {
+                method: "svc.list",
+                params: json!({}),
+                done: Box::new(move |outcome| {
+                    done_tx.send(outcome).ok();
+                }),
+                cancel: CancelToken::default(),
+            }],
+        );
+        let outcome = done_rx
+            .recv_timeout(Duration::from_secs(1))
+            .expect("call answered");
+        assert!(outcome.is_ok(), "the answered waiters must free the cap");
+        assert!(daemon.control_waiters.is_empty());
         drop(senders);
     }
 }
