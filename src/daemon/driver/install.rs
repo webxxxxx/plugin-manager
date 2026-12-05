@@ -296,8 +296,7 @@ impl Daemon {
     pub(crate) fn begin_flow_upsert(
         &mut self,
         definition: Value,
-        if_match: Option<String>,
-        require_if_match: bool,
+        precondition: crate::supervise::ops::flow_admin::Precondition,
         call: CallId,
         id: Option<Value>,
         reply: channel::Reply,
@@ -305,8 +304,7 @@ impl Daemon {
         let prepared = match crate::supervise::ops::flow_admin::prepare_upsert(
             &self.host,
             &definition,
-            if_match.as_deref(),
-            require_if_match,
+            &precondition,
         ) {
             Ok(prepared) => prepared,
             Err(error) => {

@@ -148,6 +148,22 @@ function declaresExternalTests(text) {
   return false;
 }
 
+const CFG_TEST_FILE = /^\s*#!\[cfg\(.*\btest\b.*\)\]\s*(?:\/\/.*)?$/;
+
+/**
+ * 文件自身的 `#![cfg(test)]` 内层属性把整个模块标成 test-only：非测试构建里
+ * 它根本不编译，生产行必然是 0。只认文件开头连续的内层属性与注释块；
+ * 标记出现在代码之后时既不是合法 Rust，也不得用来豁免计数。
+ */
+function declaresTestOnlyFile(text) {
+  for (const line of text.split(/\r?\n/)) {
+    if (/^\s*$/.test(line) || /^\s*\/\//.test(line)) continue;
+    if (!/^\s*#!\[/.test(line)) return false;
+    if (CFG_TEST_FILE.test(line)) return true;
+  }
+  return false;
+}
+
 function collectSources(srcDir) {
   const out = [];
   const walk = (dir) => {
@@ -176,6 +192,8 @@ function evaluate(srcDir, budget) {
   // 外置测试文件由父模块的 `#[cfg(test)] mod tests;` 声明，生产行按 0 计。
   const testOnly = new Set();
   for (const [file, text] of sources) {
+    // 文件自身的 `#![cfg(test)]` 同样是声明：整个模块只在测试构建里编译。
+    if (declaresTestOnlyFile(text)) testOnly.add(file);
     if (!declaresExternalTests(text)) continue;
     const target = externalTestsPath(file);
     if (sources.has(target)) testOnly.add(target);
@@ -443,6 +461,38 @@ function selftest() {
     );
     result = evaluate(srcDir, loadBudget(budgetPath));
     check("外置声明在文件中间 + 生产 700 行（含 2 行声明）-> 绿", result.violations.length === 0, JSON.stringify(result.violations));
+
+    // 8) 文件自身的 `#![cfg(test)]` 是 test-only 声明：生产按 0 计，总行数仍受门。
+    writeFixture(
+      root,
+      { "src/top.rs": "//! test module\n#![cfg(test)]\n" + syntheticTestBody(720) },
+      {},
+    );
+    result = evaluate(srcDir, loadBudget(budgetPath));
+    check(
+      "`#![cfg(test)]` + 722 行 -> 绿（生产按 0 计）",
+      result.violations.length === 0,
+      JSON.stringify(result.violations),
+    );
+    writeFixture(root, { "src/top.rs": "#![cfg(test)]\n" + syntheticTestBody(1300) }, {});
+    result = evaluate(srcDir, loadBudget(budgetPath));
+    check(
+      "`#![cfg(test)]` 文件 1,301 行 -> 总预算红",
+      result.violations.some(
+        (v) => v.file === "src/top.rs" && v.kind === "over-budget" && v.metric === "total",
+      ),
+      JSON.stringify(result.violations),
+    );
+    // 标记只能出现在文件开头：代码之后的 `#![cfg(test)]` 不豁免生产行。
+    writeFixture(root, { "src/late.rs": "fn production() {}\n".repeat(701) + "#![cfg(test)]\n" }, {});
+    result = evaluate(srcDir, loadBudget(budgetPath));
+    check(
+      "代码之后的 `#![cfg(test)]` -> 仍按生产 701 行红",
+      result.violations.some(
+        (v) => v.file === "src/late.rs" && v.kind === "over-budget" && v.metric === "production",
+      ),
+      JSON.stringify(result.violations),
+    );
 
   } finally {
     rmSync(root, { recursive: true, force: true });

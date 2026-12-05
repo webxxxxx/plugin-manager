@@ -1524,6 +1524,7 @@ fn an_unreachable_admin_endpoint_is_a_tool_error() {
 
     // Root opens a 000-mode socket regardless of mode bits; the test only
     // proves anything as a normal user.
+    // SAFETY: `geteuid` takes no arguments and dereferences nothing.
     if unsafe { libc::geteuid() } == 0 {
         return;
     }

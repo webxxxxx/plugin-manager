@@ -8,6 +8,7 @@
 use serde_json::{json, Value};
 
 use crate::kernel::failure::Problem;
+use crate::supervise::ops::flow_admin::Precondition;
 use crate::wire::message::rpc;
 
 use super::control::{log_tail, required_string, Command};
@@ -88,19 +89,21 @@ pub(crate) fn parse(
             Ok(Command::FlowLogs { lines, level })
         }
         "flow.logs.clear" => Ok(Command::FlowLogsClear),
-        "flow.upsert" => Ok(Command::FlowUpsert {
-            definition: required_object(
+        "flow.upsert" => Ok(Command::FlowUpsert(
+            required_object(
                 id,
                 params,
                 "definition",
                 "flow.upsert requires a definition object",
             )?,
-            if_match: optional_string(params, "if_match"),
-            require_if_match: params
-                .get("require_if_match")
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
-        }),
+            Precondition {
+                if_match: optional_string(params, "if_match"),
+                required: params
+                    .get("require_if_match")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+            },
+        )),
         "flow.delete" => Ok(Command::FlowDelete {
             id: required_string(id.clone(), params, "id", "flow.delete requires id")?,
             force: params

@@ -37,6 +37,17 @@ pub(crate) use self::read::{
 
 use super::host::Supervisor;
 
+/// Optimistic-concurrency precondition for a definition write (#626/#627).
+///
+/// The HTTP editor requires a match when replacing an existing definition;
+/// CLI/MCP callers do not. Keeping both facts in one value avoids threading two
+/// parallel parameters through the command, driver and supervisor layers.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Precondition {
+    pub if_match: Option<String>,
+    pub required: bool,
+}
+
 /// One rejected definition, projected for `flow.validate`'s result.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Issue {
@@ -111,8 +122,7 @@ pub(crate) struct PreparedUpsert {
 pub(crate) fn prepare_upsert(
     host: &Supervisor,
     value: &Value,
-    if_match: Option<&str>,
-    require_if_match: bool,
+    precondition: &Precondition,
 ) -> Result<PreparedUpsert, ProblemError> {
     let validation = validate(host, value);
     if !validation.ok() {
@@ -125,7 +135,7 @@ pub(crate) fn prepare_upsert(
     let existing = find_definition(&dir, &id).map_err(|error| {
         Problem::Internal.error(format!("cannot scan {}: {error}", dir.display()))
     })?;
-    match (if_match, existing.as_ref()) {
+    match (precondition.if_match.as_deref(), existing.as_ref()) {
         (Some(expected), Some((_, document))) => {
             let current = definition_revision(document);
             if current != expected {
@@ -138,7 +148,7 @@ pub(crate) fn prepare_upsert(
             return Err(Problem::Conflict
                 .error("If-Match names a definition that no longer exists; reload before saving"));
         }
-        (None, Some(_)) if require_if_match => {
+        (None, Some(_)) if precondition.required => {
             return Err(Problem::Conflict
                 .error("If-Match is required to replace an existing flow definition"));
         }

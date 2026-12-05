@@ -8,9 +8,9 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-mod scm;
+pub(super) mod scm; // `super` re-exports SCM_NAME from here on Windows.
 
-pub(crate) use scm::{scm_install, scm_uninstall, SCM_NAME};
+pub(crate) use scm::{scm_install, scm_uninstall};
 
 pub(crate) const EXIT_OK: i32 = 0;
 

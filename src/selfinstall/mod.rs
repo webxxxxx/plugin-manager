@@ -16,6 +16,6 @@ pub use execute::{
 };
 pub(crate) use execute::{manual_hint, restart_now};
 #[cfg(windows)]
-pub(crate) use plan::SCM_NAME;
+pub(crate) use plan::scm::SCM_NAME;
 #[cfg(windows)]
 pub mod service_win;
