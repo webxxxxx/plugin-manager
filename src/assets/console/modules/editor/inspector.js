@@ -6,7 +6,10 @@
 
 function feFieldRow(label, control, required) {
   const row = feEl('div', 'fe-field');
-  if (control && control.setAttribute) control.setAttribute('aria-label', label);
+  if (control && control.setAttribute) {
+    control.setAttribute('aria-label', label);
+    control.title = label;
+  }
   const name = feEl('label', '', label);
   if (required) {
     const star = feEl('span', 'fe-req', '*');
@@ -31,7 +34,7 @@ function flowEditorIssueList(issues, local) {
     const line = feEl('div', 'fe-issue' + (local ? ' local' : ''));
     line.appendChild(feEl('code', '', issue.code));
     const text = feEl('span', '', issue.detail);
-    const where = feEl('span', 'where', ' · ' + (at.step ? at.step + '（' + at.how + '）' : at.how));
+    const where = feEl('span', 'where', ' · ' + (at.step ? at.step + '（' + at.how + '）' : at.how) + (issue.path ? ' · ' + issue.path : ''));
     text.appendChild(where);
     line.appendChild(text);
     if (at.step && flowEditorStep(at.step)) {
@@ -60,10 +63,10 @@ function flowEditorRefChip(path, onDrop) {
 
 // 一个槽的控件：引用显示成 chip，否则按 schema 类型出控件。
 function flowEditorInputControl(step, port) {
-  const state = FLOW_EDITOR;
   const slot = flowEditorSlot(step, port.key, port.whole);
   const key = port.whole ? '' : port.key;
   const wrap = feEl('div');
+  const focusKey = 'input:' + step.id + ':' + key + ':' + (port.whole ? '1' : '0');
   if (slot.kind === 'ref') {
     wrap.appendChild(flowEditorRefChip(slot.path, function () {
       flowEditorDisconnect(step.id, key, port.whole);
@@ -84,6 +87,7 @@ function flowEditorInputControl(step, port) {
       select.appendChild(item);
     });
     select.onchange = function () { change(select.value, 'enum'); };
+    select.setAttribute('data-fe-key', focusKey);
     wrap.appendChild(select);
     return wrap;
   }
@@ -95,6 +99,7 @@ function flowEditorInputControl(step, port) {
       if (String(value) === pair[0]) item.selected = true;
       select.appendChild(item);
     });
+    select.setAttribute('data-fe-key', focusKey);
     select.onchange = function () { change(select.value, 'bool'); };
     wrap.appendChild(select);
     return wrap;
@@ -103,6 +108,7 @@ function flowEditorInputControl(step, port) {
     const input = feEl('input');
     input.type = 'number';
     input.value = value === undefined ? '' : String(value);
+    input.setAttribute('data-fe-key', focusKey);
     input.onchange = function () { change(input.value, 'number'); };
     wrap.appendChild(input);
     return wrap;
@@ -111,6 +117,7 @@ function flowEditorInputControl(step, port) {
     const area = feEl('textarea');
     area.placeholder = schema.type === 'array' ? '[]' : '{}';
     area.value = value === undefined ? '' : JSON.stringify(value, null, 2);
+    area.setAttribute('data-fe-key', focusKey);
     area.onchange = function () { change(area.value, 'json'); };
     wrap.appendChild(area);
     return wrap;
@@ -118,6 +125,7 @@ function flowEditorInputControl(step, port) {
   const input = feEl('input');
   input.value = value === undefined ? '' : String(value);
   input.placeholder = schema.type || 'value';
+  input.setAttribute('data-fe-key', focusKey);
   input.onchange = function () { change(input.value, 'string'); };
   wrap.appendChild(input);
   return wrap;
@@ -135,7 +143,6 @@ function flowEditorSetInput(id, key, whole, raw, kind) {
         value = JSON.parse(raw);
       } catch (error) {
         toast('JSON 解析失败，没有写入：' + error.message, 'err');
-        flowEditorRender();
         return;
       }
     }
@@ -157,8 +164,7 @@ function flowEditorSetInput(id, key, whole, raw, kind) {
   } else {
     step.input[key] = value;
   }
-  state.lint = flowEditorLint(state.doc);
-  flowEditorRender();
+  flowEditorTouched();
 }
 
 function flowEditorGetPath(target, path) {
@@ -188,6 +194,7 @@ function flowEditorExprRow(step, path) {
   const area = feEl('textarea');
   area.value = value === undefined ? '' : JSON.stringify(value, null, 2);
   area.placeholder = '未设置';
+  area.setAttribute('data-fe-key', 'expr:' + step.id + ':' + path);
   area.onchange = function () { flowEditorSetExpr(step.id, path, area.value); };
   const row = feFieldRow(path.split('.').pop(), area);
   const note = feEl('span', 'fe-note', path === 'when' ? '可用根：/input · /steps/<id> · /const · /run' : (path === 'loop.filter' ? '可用根：/item · /index' : '可用根：/reply · /steps/<id>'));
@@ -217,18 +224,24 @@ function flowEditorSetExpr(id, path, raw) {
     toast('表达式没写入：' + error.message, 'err');
     return;
   }
-  FLOW_EDITOR.lint = flowEditorLint(FLOW_EDITOR.doc);
-  flowEditorRender();
+  flowEditorTouched();
 }
 
 function flowEditorSetField(id, field, raw) {
   const step = flowEditorStep(id);
   if (!step) return;
-  if (raw === '') delete step[field];
-  else if (field === 'timeout') step[field] = Number(raw) || 1;
-  else step[field] = true;
-  FLOW_EDITOR.lint = flowEditorLint(FLOW_EDITOR.doc);
-  flowEditorRender();
+  if (field === 'timeout') {
+    if (raw === '') delete step.timeout;
+    else step.timeout = Number(raw) || 1;
+  } else if (field === 'on_error') {
+    if (raw === '') delete step.on_error;
+    else step.on_error = raw;
+  } else if (raw === '' || raw === '0') {
+    delete step[field];
+  } else {
+    step[field] = true;
+  }
+  flowEditorTouched();
 }
 
 function flowEditorSetStream(id, mode) {
@@ -237,8 +250,7 @@ function flowEditorSetStream(id, mode) {
   if (!mode) delete step.stream;
   else if (mode === 'collect') step.stream = step.stream && step.stream.mode !== 'fold' ? step.stream : { mode: 'collect', max_events: 4096, max_bytes: 1048576 };
   else step.stream = { mode: 'fold', fold: { acc: { $from: '/acc' }, chunk: { $from: '/chunk' } } };
-  FLOW_EDITOR.lint = flowEditorLint(FLOW_EDITOR.doc);
-  flowEditorRender();
+  flowEditorTouched();
 }
 
 function flowEditorSetLoop(id, on) {
@@ -246,8 +258,7 @@ function flowEditorSetLoop(id, on) {
   if (!step) return;
   if (!on) delete step.loop;
   else step.loop = { over: { $from: '/input/items' }, max: 100, parallel: 1, max_failures: 0 };
-  FLOW_EDITOR.lint = flowEditorLint(FLOW_EDITOR.doc);
-  flowEditorRender();
+  flowEditorTouched();
 }
 
 function flowEditorSetRepeat(id, on) {
@@ -255,17 +266,32 @@ function flowEditorSetRepeat(id, on) {
   if (!step) return;
   if (!on) delete step.repeat;
   else step.repeat = { max: 3, until: { $from: '/reply/done' } };
-  FLOW_EDITOR.lint = flowEditorLint(FLOW_EDITOR.doc);
-  flowEditorRender();
+  flowEditorTouched();
 }
 
 function flowEditorDelete(id) {
   const state = FLOW_EDITOR;
   if (!state) return;
   state.doc.flow.steps = flowEditorSteps().filter(function (step) { return step.id !== id; });
+  // 删掉的节点不能再留在别人的 needs 或引用里：悬空边服务端会拒，本地也画不出来。
+  flowEditorSteps().forEach(function (step) {
+    if ((step.needs || []).indexOf(id) >= 0) {
+      step.needs = step.needs.filter(function (need) { return need !== id; });
+    }
+    const dropRefs = function (node) {
+      if (!node || typeof node !== 'object') return node;
+      if (typeof node.$from === 'string') return flowEditorRefStep(node.$from) === id ? undefined : node;
+      Object.keys(node).forEach(function (key) {
+        const next = dropRefs(node[key]);
+        if (next === undefined) delete node[key];
+        else node[key] = next;
+      });
+      return node;
+    };
+    step.input = dropRefs(step.input || {}) || {};
+  });
   state.selected = null;
-  state.lint = flowEditorLint(state.doc);
-  flowEditorRender();
+  flowEditorTouched();
 }
 
 function flowEditorRenderInspector() {
@@ -274,7 +300,7 @@ function flowEditorRenderInspector() {
   host.textContent = '';
   const step = state.selected ? flowEditorStep(state.selected) : null;
   if (!step) {
-    host.appendChild(feEl('div', 'fe-sec')).appendChild(feEl('h3', '', '检查器'));
+    flowEditorDefinitionFields(host);
     host.appendChild(feEl('p', 'fe-note', '点节点看它的目标事实、参数表单与条件；左侧目录点一行即加节点。flow 节点右上角的「▸ 展开」会切到它自己的连线图。'));
     if (state.checked || state.issues.length || state.lint.length) {
       const sec = feEl('div', 'fe-sec');
@@ -285,6 +311,7 @@ function flowEditorRenderInspector() {
     }
     return;
   }
+  flowEditorDefinitionFields(host);
   const row = flowEditorRow(step.target);
   const facts = feEl('div', 'fe-sec');
   const kv = feEl('dl', 'fe-kv');
@@ -458,25 +485,36 @@ function flowEditorCanvasClick(event) {
   flowEditorRender();
 }
 
+function flowEditorEnterFlow(service, definition) {
+  const state = FLOW_EDITOR;
+  state.stack.push({ doc: state.doc, selected: state.selected });
+  state.doc = definition;
+  state.issues = [];
+  state.lint = [];
+  state.checked = false;
+  state.connect = null;
+  state.busy = false;
+  state.selected = flowEditorSteps().length ? flowEditorSteps()[0].id : null;
+  flowEditorRender();
+  toast('进入 ' + service + ' 的内部图：保存是对它自己发一次 PUT', 'ok');
+}
+
+// 展开 flow 节点：草稿缓存里有就直接进去，否则读一次定义并缓存。
 function flowEditorExpand(nodeId) {
   const state = FLOW_EDITOR;
   const step = flowEditorStep(nodeId);
   if (!state || !step || state.busy) return;
   const service = String(step.target).split('.')[0];
+  if (state.drafts[service]) {
+    flowEditorEnterFlow(service, state.drafts[service]);
+    return;
+  }
   state.busy = true;
   flowEditorRender();
   flowEditorFetch(service).then(function (definition) {
     if (!FLOW_EDITOR) return;
-    state.stack.push({ doc: state.doc, selected: state.selected });
-    state.doc = definition;
-    state.issues = [];
-    state.lint = [];
-    state.checked = false;
-    state.connect = null;
-    state.busy = false;
-    state.selected = flowEditorSteps().length ? flowEditorSteps()[0].id : null;
-    flowEditorRender();
-    toast('进入 ' + service + ' 的内部图：保存是对它自己发一次 PUT', 'ok');
+    state.drafts[service] = definition;
+    flowEditorEnterFlow(service, definition);
   }).catch(function (error) {
     state.busy = false;
     flowEditorRender();
@@ -487,6 +525,8 @@ function flowEditorExpand(nodeId) {
 function flowEditorBack() {
   const state = FLOW_EDITOR;
   if (!state || !state.stack.length) return;
+  // 返回前把子流草稿留在编辑器里：再展开同一条流还能看到刚才的改动。
+  state.drafts[state.doc.id] = state.doc;
   const previous = state.stack.pop();
   state.doc = previous.doc;
   state.selected = previous.selected;

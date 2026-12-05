@@ -27,10 +27,16 @@ function flowEditorRenderCanvas() {
   const nodes = {};
   steps.forEach(function (step) {
     const node = flowEditorNode(step);
-    node.style.left = (18 + (depth[step.id] || 0) * 250) + 'px';
+    node.style.left = '18px';
     node.style.top = '18px';
     canvas.appendChild(node);
     nodes[step.id] = node;
+  });
+  // 列间距按实测节点宽度算，不写死常量：换字号或改宽度都不用再改这里。
+  let pitch = 248;
+  if (steps.length && nodes[steps[0].id]) pitch = nodes[steps[0].id].offsetWidth + 26;
+  steps.forEach(function (step) {
+    nodes[step.id].style.left = (18 + (depth[step.id] || 0) * pitch) + 'px';
   });
   const columns = {};
   steps.forEach(function (step) {
@@ -132,7 +138,14 @@ function flowEditorNode(step) {
   const issues = flowEditorStepIssues(step.id);
   const node = feEl('div', 'fe-node' + (state.selected === step.id ? ' sel' : '') + (issues.length ? ' err' : '') + (kind === 'flow' ? ' flow' : ''));
   node.setAttribute('data-step', step.id);
+  node.setAttribute('role', 'button');
+  node.tabIndex = 0;
   node.onclick = function (event) { flowEditorNodeClick(event, step.id); };
+  node.onkeydown = function (event) {
+    if (event.key !== 'Enter' && event.key !== ' ') return;
+    event.preventDefault();
+    flowEditorNodeClick({ stopPropagation: function () {} }, step.id);
+  };
   const head = feEl('div', 'fe-node-head');
   head.appendChild(feEl('span', 'fe-node-id', step.id));
   head.appendChild(feEl('span', 'fe-node-target', step.target));
@@ -236,8 +249,7 @@ function flowEditorNode(step) {
 
 function fePreview(value) {
   if (value === undefined) return '未填';
-  const text = typeof value === 'string' ? JSON.stringify(value) : JSON.stringify(value);
+  const text = JSON.stringify(value);
   return text.length > 22 ? text.slice(0, 21) + '…' : text;
 }
 
-// @@PART3@@

@@ -23,6 +23,7 @@ function openFlowEditor(flowId) {
   const state = {
     doc: null,
     stack: [],
+    drafts: {},
     targets: [],
     query: '',
     kind: 'all',
@@ -98,6 +99,15 @@ function flowEditorBoot() {
   });
 }
 
+// 任何改动都让上一次校验失效：状态栏不能还写着“校验通过”。
+function flowEditorTouched() {
+  if (!FLOW_EDITOR) return;
+  FLOW_EDITOR.issues = [];
+  FLOW_EDITOR.checked = false;
+  FLOW_EDITOR.lint = flowEditorLint(FLOW_EDITOR.doc);
+  flowEditorRender();
+}
+
 function flowEditorFail(message) {
   const box = $('feError');
   if (!box) return;
@@ -138,7 +148,7 @@ function flowEditorKindOf(row) {
   if (String(row.service).indexOf('mcp-') === 0) return 'mcp';
   if (row.kind === 'flow') return 'flow';
   if (row.kind === 'plugin') return 'plugin';
-  return 'core';
+  return 'builtin';
 }
 
 // 输入槽：有 inputSchema 才有具名槽；没有就只有一个整块 input。
@@ -368,14 +378,19 @@ function flowEditorRender() {
   $('feBack').hidden = !state.stack.length;
   const total = state.issues.length + state.lint.length;
   $('feStatus').textContent = state.busy ? '加载中…' : (total ? total + ' 个问题' : (state.checked ? '校验通过' : '未校验'));
+  const focus = document.activeElement && document.activeElement.getAttribute ? document.activeElement.getAttribute('data-fe-key') : null;
   flowEditorRenderCatalog();
   flowEditorRenderCanvas();
   flowEditorRenderInspector();
+  if (focus) {
+    const restored = document.querySelector('[data-fe-key="' + focus + '"]');
+    if (restored && restored.focus) restored.focus();
+  }
 }
 
 function flowEditorRenderCatalog() {
   const state = FLOW_EDITOR;
-  const kinds = [['all', '全部'], ['core', '内置'], ['plugin', '插件'], ['flow', '流'], ['mcp', 'MCP']];
+  const kinds = [['all', '全部'], ['builtin', '内置'], ['plugin', '插件'], ['flow', '流'], ['mcp', 'MCP']];
   const bar = $('feKinds');
   bar.textContent = '';
   kinds.forEach(function (pair) {
@@ -401,6 +416,8 @@ function flowEditorRenderCatalog() {
   }
   rows.forEach(function (row) {
     const item = feEl('div', 'fe-target');
+    item.setAttribute('role', 'button');
+    item.tabIndex = 0;
     item.appendChild(feEl('div', 'fe-target-name', row.service + '.' + row.capability));
     item.appendChild(feEl('div', 'fe-target-desc', row.desc || ''));
     const tags = feEl('div', 'fe-target-tags');
@@ -410,6 +427,11 @@ function flowEditorRenderCatalog() {
     if (row.outputSchema) tags.appendChild(feTag('有输出 schema', 'pure'));
     item.appendChild(tags);
     item.onclick = function () { flowEditorAdd(row.service + '.' + row.capability); };
+    item.onkeydown = function (event) {
+      if (event.key !== 'Enter' && event.key !== ' ') return;
+      event.preventDefault();
+      flowEditorAdd(row.service + '.' + row.capability);
+    };
     list.appendChild(item);
   });
 }
@@ -430,6 +452,40 @@ function flowEditorAdd(target) {
   steps.push(step);
   state.selected = id;
   flowEditorRender();
+}
+
+// 定义自身的三个字段：新建的流没有 id 就存不了，所以它必须能在这里改。
+function flowEditorDefinitionFields(host) {
+  const doc = flowEditorDoc();
+  const sec = feEl('div', 'fe-sec');
+  sec.appendChild(feEl('h3', '', '定义'));
+  const id = feEl('input');
+  id.value = doc.id || '';
+  id.placeholder = 'flow id';
+  id.setAttribute('data-fe-key', 'doc:id');
+  id.onchange = function () {
+    doc.id = id.value.trim();
+    flowEditorTouched();
+  };
+  sec.appendChild(feFieldRow('id', id, true));
+  const version = feEl('input');
+  version.value = doc.version || '';
+  version.placeholder = '1.0.0';
+  version.setAttribute('data-fe-key', 'doc:version');
+  version.onchange = function () {
+    doc.version = version.value.trim();
+    flowEditorTouched();
+  };
+  sec.appendChild(feFieldRow('version', version));
+  const desc = feEl('input');
+  desc.value = doc.desc || '';
+  desc.setAttribute('data-fe-key', 'doc:desc');
+  desc.onchange = function () {
+    doc.desc = desc.value;
+    flowEditorTouched();
+  };
+  sec.appendChild(feFieldRow('desc', desc));
+  host.appendChild(sec);
 }
 
 function flowEditorSearch(value) {
