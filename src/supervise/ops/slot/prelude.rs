@@ -10,6 +10,17 @@ impl Slot {
     /// Start one attempt: the start action first when the definition declares
     /// one, then the supervised process.
     pub(super) fn begin_start(&mut self, now: u64) {
+        // #618: one authorization per spawn. A crash restart is a new attempt,
+        // so it gets a new token and the previous one stops matching at once.
+        if self.bridge_enabled {
+            self.service_token = crate::platform::token::new_token();
+            if self.service_token.is_none() {
+                warn!(
+                    "{}: cannot issue a service token; svcd.call stays closed for this attempt",
+                    self.id
+                );
+            }
+        }
         let Some(hook) = self.start_action() else {
             self.spawn_after_prelude(now);
             return;

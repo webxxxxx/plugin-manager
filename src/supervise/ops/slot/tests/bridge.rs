@@ -8,7 +8,10 @@ use serde_json::json;
 fn plugin_slot() -> (Slot, mpsc::Receiver<BridgeCall>) {
     let mut slot = slot();
     slot.set_plugin_dir(Some(std::path::PathBuf::from("/mnt/sd/plugins/demo")));
-    slot.issue_service_token();
+    slot.enable_bridge();
+    // `begin_start` mints the token in production; a unit test states it so the
+    // assertion can name the exact bytes.
+    slot.service_token = Some("svc-token".to_string());
     let (tx, rx) = mpsc::sync_channel(BRIDGE_QUEUE);
     slot.set_bridge(tx);
     (slot, rx)
@@ -37,6 +40,17 @@ fn a_call_with_the_issued_token_is_queued_for_the_daemon() {
     // The slot does not send here; `handle_call` does. The receiver only has to
     // stay open for that path.
     drop(rx);
+}
+
+#[test]
+fn handle_call_queues_the_request_for_the_daemon() {
+    let (mut slot, rx) = plugin_slot();
+    let token = slot.service_token.clone().expect("token");
+    slot.handle_call(&json!(9), Some(&params(&token)));
+    let call = rx.try_recv().expect("one queued call");
+    assert_eq!(call.request, 9);
+    assert_eq!(call.plugin, "demo");
+    assert_eq!(call.service, "db");
 }
 
 #[test]

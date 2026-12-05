@@ -133,6 +133,9 @@ pub(crate) struct Slot {
     /// The authorization issued to this slot's process at spawn (#618). Only a
     /// plugin slot has one; a core service keeps the bridge closed.
     service_token: Option<String>,
+    /// Whether this slot may use the bridge at all (a plugin slot). The token
+    /// itself is minted per spawn, in `begin_start`.
+    bridge_enabled: bool,
     /// Where an inbound `svcd.call` goes. `None` until the supervisor installs
     /// the bridge, which is also when the slot must refuse the method.
     bridge: Option<mpsc::SyncSender<BridgeCall>>,
@@ -212,6 +215,7 @@ impl Slot {
             call_timeout: DEFAULT_CALL_TIMEOUT,
             notify_sink: None,
             service_token: None,
+            bridge_enabled: false,
             bridge: None,
             bridge_reply_tx,
             bridge_reply_rx,
@@ -350,13 +354,16 @@ impl Slot {
         self.plugin_dir = plugin_dir;
     }
 
-    /// Issue the authorization this slot's process presents on `svcd.call`
-    /// (#618). Only a plugin slot gets one: a core service (package or
-    /// `services.d` definition) is operator code and stays outside the bridge.
-    pub(crate) fn issue_service_token(&mut self) {
-        if self.service_token.is_none() {
-            self.service_token = Some(crate::platform::token::new_token());
-        }
+    /// Allow this slot to use the bridge (#618). Only a plugin slot is enabled:
+    /// a core service (package or `services.d` definition) is operator code.
+    pub(crate) fn enable_bridge(&mut self) {
+        self.bridge_enabled = true;
+    }
+
+    /// The authorization the current spawn presents on `svcd.call` (#618).
+    /// Hooks run as the plugin, so they carry the same token.
+    pub(crate) fn service_token(&self) -> Option<&str> {
+        self.service_token.as_deref()
     }
 
     /// Install the daemon's inbound queue and the identity this slot speaks

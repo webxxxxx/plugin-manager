@@ -98,7 +98,7 @@ impl SlotFactory {
         // #618: only a plugin instance gets the bridge authorization; a core
         // service (package or definition) is operator code.
         if service.kind == crate::kernel::registry::Kind::Plugin {
-            slot.issue_service_token();
+            slot.enable_bridge();
         }
         slot.set_bridge(self.bridge.clone());
         let id = service.id.clone();

@@ -18,6 +18,18 @@ fn error_frame(id: Value, code: i32, message: &str) -> String {
     rpc::to_line(&rpc::err(Some(id), code, message))
 }
 
+/// `service.capability` from the params, for the denial log. The request may be
+/// malformed, so it degrades to `<unknown>` rather than skipping the target.
+fn target_name(params: &Value) -> String {
+    match (
+        params.get("service").and_then(Value::as_str),
+        params.get("capability").and_then(Value::as_str),
+    ) {
+        (Some(service), Some(capability)) => format!("{}.{}", service, capability),
+        _ => "<unknown>".to_string(),
+    }
+}
+
 pub(super) struct Frames {
     /// `None` when no reader is attached (exec-ready, raw transport, stopped).
     rx: Option<Receiver<FrameEvent>>,
@@ -283,13 +295,17 @@ impl Slot {
         match self.bridge_request(request, id.clone(), params) {
             Ok(call) => {
                 let Some(bridge) = self.bridge.clone() else {
+                    self.reply_error(id, -32603, "svcd.call is not available on this host");
                     return;
                 };
                 match bridge.try_send(call) {
                     Ok(()) => {}
-                    Err(mpsc::TrySendError::Full(_)) => {
-                        self.reply_error(id, -32000, "too many svcd.call requests in flight; retry")
-                    }
+                    Err(mpsc::TrySendError::Full(_)) => self.reply_error_class(
+                        id,
+                        -32000,
+                        "too many svcd.call requests in flight; retry",
+                        "busy",
+                    ),
                     Err(mpsc::TrySendError::Disconnected(_)) => {
                         self.reply_error(id, -32603, "the host cannot accept svcd.call")
                     }
@@ -318,7 +334,11 @@ impl Slot {
         }
         let params = params.cloned().unwrap_or(Value::Null);
         if !self.token_matches(params.get("token").and_then(Value::as_str)) {
-            warn!("{}: svcd.call without a valid token; denied", self.id);
+            warn!(
+                "{}: svcd.call without a valid token; denied (target {})",
+                self.id,
+                target_name(&params)
+            );
             self.log_service("svcd.call denied: invalid service token");
             return Err(error_frame(id, -32001, "unauthorized"));
         }
@@ -378,6 +398,18 @@ impl Slot {
 
     fn reply_error(&mut self, id: Value, code: i32, message: &str) {
         let frame = error_frame(id, code, message);
+        self.reply_frame(frame);
+    }
+
+    /// An error the plugin can branch on: `data.failure` carries the class the
+    /// rest of the host uses for the same condition.
+    fn reply_error_class(&mut self, id: Value, code: i32, message: &str, class: &str) {
+        let frame = rpc::to_line(&rpc::err_data(
+            Some(id),
+            code,
+            message,
+            json!({ "failure": class }),
+        ));
         self.reply_frame(frame);
     }
 

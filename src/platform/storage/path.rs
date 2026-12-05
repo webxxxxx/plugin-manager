@@ -3,7 +3,6 @@
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-#[cfg(any(feature = "http", test))]
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::SystemTime;
 #[cfg(feature = "http")]
@@ -19,7 +18,6 @@ use super::upload::Upload;
 use super::meta::Meta;
 use super::{Error, Result, MAX_BLOB_BYTES};
 
-#[cfg(any(feature = "http", test))]
 static NEXT_TEMP: AtomicU64 = AtomicU64::new(1);
 
 pub(crate) fn incoming_dir(paths: &Paths) -> PathBuf {
@@ -49,7 +47,12 @@ pub(crate) fn put_bytes(paths: &Paths, bytes: &[u8]) -> Result<Meta> {
         .duration_since(SystemTime::UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
-    let staged = incoming.join(format!("{}-{}.bin", std::process::id(), nanos));
+    let staged = incoming.join(format!(
+        "{}-{}-{}.bin",
+        std::process::id(),
+        next_temp(),
+        nanos
+    ));
     fs::write(&staged, bytes)
         .map_err(|error| Error::internal(format!("write {}: {}", staged.display(), error)))?;
     let meta = import_file(paths, &staged)?;
@@ -117,7 +120,6 @@ pub(crate) fn replace_file(source: &Path, destination: &Path) -> Result<()> {
         .map_err(|error| Error::internal(format!("rename {}: {}", destination.display(), error)))
 }
 
-#[cfg(any(feature = "http", test))]
 pub(crate) fn next_temp() -> u64 {
     NEXT_TEMP.fetch_add(1, Ordering::Relaxed)
 }

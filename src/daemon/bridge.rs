@@ -74,6 +74,26 @@ impl Daemon {
             );
             return;
         };
+        // The bridge exists so a plugin can use a shared capability, and
+        // ADR-0050 keeps user plugins from calling each other: only the core
+        // domain is reachable.
+        if target.kind != crate::kernel::registry::Kind::Core {
+            warn!(
+                "{}: svcd.call target {}.{} is not a core capability; denied",
+                plugin, service, capability
+            );
+            reply_error(
+                reply,
+                id,
+                -32601,
+                &format!(
+                    "{}.{} is not a shared (core) capability",
+                    service, capability
+                ),
+                None,
+            );
+            return;
+        }
         if target
             .contract
             .capability(&CapabilityName::new(&capability))
@@ -118,14 +138,22 @@ impl Daemon {
         });
         match invoke::call(&mut self.host, &target, invocation, None, None, done) {
             Outcome::Started => {}
-            Outcome::NoRuntime => reply_error(
-                reply,
-                id,
-                -32001,
-                &format!("service {} has no runtime", service),
-                None,
-            ),
-            Outcome::BuiltinFailed(failure) => {
+            Outcome::NoRuntime => {
+                warn!(
+                    "{}: svcd.call {}.{} has no runtime",
+                    plugin, service, capability
+                );
+                reply_error(
+                    reply,
+                    id,
+                    -32001,
+                    &format!("service {} has no runtime", service),
+                    None,
+                );
+            }
+            // A launcher and a slot fail in the same shape here; only the
+            // carrier differs, and the plugin sees the same frame either way.
+            Outcome::BuiltinFailed(failure) | Outcome::SlotFailed(failure) => {
                 warn!(
                     "{}: svcd.call {}.{} failed: {}",
                     plugin, service, capability, failure.detail
@@ -138,26 +166,22 @@ impl Daemon {
                     Some(failure.class.as_str()),
                 );
             }
-            Outcome::SlotFailed(failure) => {
+            Outcome::Rejected(rejection) => {
                 warn!(
-                    "{}: svcd.call {}.{} failed: {}",
-                    plugin, service, capability, failure.detail
+                    "{}: svcd.call {}.{} rejected: {}",
+                    plugin,
+                    service,
+                    capability,
+                    rejection.as_str()
                 );
                 reply_error(
                     reply,
                     id,
-                    -32000,
-                    &failure.detail,
-                    Some(failure.class.as_str()),
+                    -32602,
+                    rejection.as_str(),
+                    Some(rejection.as_str()),
                 );
             }
-            Outcome::Rejected(rejection) => reply_error(
-                reply,
-                id,
-                -32602,
-                rejection.as_str(),
-                Some(rejection.as_str()),
-            ),
         }
     }
 }
