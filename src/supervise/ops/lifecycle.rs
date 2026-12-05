@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use crate::kernel::failure::{Problem, ProblemError};
 use crate::kernel::projection::Status;
-use crate::kernel::registry::{Carrier, Kind, Registry, Service, State, RESERVED_ID};
+use crate::kernel::registry::{Kind, Registry, Service, State, RESERVED_ID};
 use crate::kernel::schema::{MAX_PROTOCOL, MAX_SCHEMA};
 use crate::platform::clock::Clock;
 use crate::platform::compat;
@@ -70,7 +70,11 @@ impl Supervisor {
         // A tool-only package is callable but has no supervised slot: there is
         // nothing to start, so the refusal names that fact instead of pretending
         // the id is unknown (#624).
-        if self.service_is_tool_only(id) {
+        if self
+            .registry
+            .get(id)
+            .is_some_and(|service| service.is_tool_only())
+        {
             return Err(Problem::NotAService.error(format!(
                 "{id} is a tool-only package: it has no service to start; call its capabilities directly"
             )));
@@ -405,15 +409,6 @@ impl Supervisor {
             .saturating_add(self.start_action_budget(ids))
     }
 
-    /// Whether `id` is a loaded tool-only package (#624). Unknown ids stay
-    /// false: the lifecycle entry points keep their own `UnknownService` check,
-    /// so this helper never turns a typo into `NotAService`.
-    fn service_is_tool_only(&self, id: &str) -> bool {
-        self.registry
-            .get(id)
-            .is_some_and(|service| matches!(service.carrier(), Ok(Carrier::Tool)))
-    }
-
     /// How long the start actions of these services may take before their
     /// process windows even open.
     pub(super) fn start_action_budget<'a>(&self, ids: impl Iterator<Item = &'a str>) -> u64 {
@@ -447,7 +442,11 @@ impl Supervisor {
         }
         // Same refusal as start: a tool-only package never had a process to
         // stop, and reporting `UnknownService` would misname a loaded package.
-        if self.service_is_tool_only(id) {
+        if self
+            .registry
+            .get(id)
+            .is_some_and(|service| service.is_tool_only())
+        {
             return Err(Problem::NotAService.error(format!(
                 "{id} is a tool-only package: it has no service to stop"
             )));

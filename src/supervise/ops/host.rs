@@ -574,12 +574,7 @@ impl Supervisor {
             // the console snapshot all project this one list (#624). It stays
             // reachable for `svc.status` / `plugin.where` / uninstall / upgrade
             // and is still a callable target.
-            .filter(|service| {
-                !matches!(
-                    service.carrier(),
-                    Ok(crate::kernel::registry::Carrier::Tool)
-                )
-            })
+            .filter(|service| !service.is_tool_only())
             .map(|service| self.status_for(service, now))
             .collect()
     }

@@ -380,6 +380,11 @@ impl Service {
             (Some(_), true) => Err(CarrierError::Conflict),
         }
     }
+
+    /// Whether this service is a tool-only package (`modes` = `tool`) (#624).
+    pub fn is_tool_only(&self) -> bool {
+        matches!(self.carrier(), Ok(Carrier::Tool))
+    }
 }
 
 /// The collision message both insert paths use. The display name is what an

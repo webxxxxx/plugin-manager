@@ -93,10 +93,7 @@ fn tool_call(
     mut invocation: Invocation,
     done: ReplySink,
 ) -> Outcome {
-    let Some(exec) = service.exec.as_ref() else {
-        return Outcome::NoRuntime;
-    };
-    if !exec.modes.is_tool_only() {
+    if !service.is_tool_only() {
         return Outcome::NoRuntime;
     }
     let Some(hook) = service

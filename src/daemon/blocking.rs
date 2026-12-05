@@ -543,27 +543,33 @@ pub(super) fn submit_hook(pool: &BoundedPool<HostTask>, task: Box<HookTask>) {
     }
 }
 
-/// 队列满时的统一回包。
-pub(super) fn busy_response(busy: Busy, id: Option<Value>) -> rpc::Response {
-    let detail = match busy {
+/// The refusal text shared by a control-channel reply and a hook completion:
+/// one wording, so the two carriers cannot describe the same bound differently.
+fn busy_detail(busy: Busy) -> &'static str {
+    match busy {
         Busy::QueueFull => "busy: the host blocking queue is full",
         Busy::Closed => "busy: the host blocking pool is closing",
-    };
-    rpc::err_data(id, -32000, detail, Problem::Conflict.error_data())
+    }
+}
+
+/// 队列满时的统一回包。
+pub(super) fn busy_response(busy: Busy, id: Option<Value>) -> rpc::Response {
+    rpc::err_data(
+        id,
+        -32000,
+        busy_detail(busy),
+        Problem::Conflict.error_data(),
+    )
 }
 
 /// The same refusal as [`busy_response`], shaped as a call failure so a hook
 /// caller completes its sink instead of hanging on a control-channel reply
 /// (#624).
 pub(super) fn hook_busy(busy: Busy) -> Failure {
-    let detail = match busy {
-        Busy::QueueFull => "busy: the host blocking queue is full",
-        Busy::Closed => "busy: the host blocking pool is closing",
-    };
     Failure::new(
         Class::Busy,
         Retry::After(Duration::from_millis(100)),
-        detail,
+        busy_detail(busy),
     )
 }
 
