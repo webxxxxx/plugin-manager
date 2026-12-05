@@ -229,11 +229,11 @@ fn issue_json(issue: &Issue) -> Value {
 /// calls like any other (the loader's target check only asks whether the
 /// capability exists).
 pub(crate) fn targets(host: &Supervisor, only: Option<&str>) -> Value {
-    targets_of(&host.registry, only)
+    targets_of(&host.registry, only, Some(&host.config.paths.cores_dir))
 }
 
 /// [`targets`] 的纯函数部分。
-pub(crate) fn targets_of(registry: &Registry, only: Option<&str>) -> Value {
+pub(crate) fn targets_of(registry: &Registry, only: Option<&str>, cores: Option<&Path>) -> Value {
     let mut rows = Vec::new();
     for service in registry.values() {
         if only.is_some_and(|only| only != service.id.as_str()) {
@@ -259,6 +259,11 @@ pub(crate) fn targets_of(registry: &Registry, only: Option<&str>) -> Value {
                     "core"
                 },
                 "category": service.category_label(),
+                // 宿主托管包（ADR-0050）：编辑器与设置页据此把它当系统组件。
+                "hostManaged": service
+                    .install_dir
+                    .as_deref()
+                    .is_some_and(|dir| cores.is_some_and(|cores| Path::new(dir).starts_with(cores))),
             });
             if let Some(input) = &capability.input_schema {
                 row["inputSchema"] = input.clone();
@@ -591,7 +596,7 @@ mod tests {
 
     #[test]
     fn builtin_targets_carry_an_output_schema() {
-        let rows = targets_of(&registry(), None);
+        let rows = targets_of(&registry(), None, None);
         let rows = rows["targets"].as_array().expect("targets array");
         assert!(!rows.is_empty());
         for row in rows {
@@ -649,7 +654,7 @@ mod tests {
             ),
             "probe-flow",
         );
-        let rows = targets_of(&host, Some("probe-flow"));
+        let rows = targets_of(&host, Some("probe-flow"), None);
         let row = &rows["targets"][0];
         assert_eq!(row["service"], "probe-flow");
         assert_eq!(row["kind"], "flow");
