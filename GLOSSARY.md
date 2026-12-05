@@ -480,3 +480,15 @@ _Avoid_: 设备型号、arch、ABI 版本号、白名单
 **reload（`svc reload`）**:
 重新扫描 `services.d` 与插件目录并对账：新增的定义按 `enabled` 启动，删除的定义停掉并遗忘，修改的定义在下次 start 生效。daemon 也会按固定节奏（默认 5s，可配置）比对目录指纹自动做同一件事；`svc reload` 是手动立即触发。它不是 restart，不碰运行中的进程。
 _Avoid_: refresh、rescan（作为用户命令时）
+
+**MCP 出站（outbound MCP）**:
+svcd 作为**客户端**调用外部 MCP server 的能力：`mcp.tools` 取工具清单、`mcp.call` 调用工具。契约里只有这两个能力，工具不注册成能力；工具目录在编辑期发现，加载期与校验期不联网（ADR-0049）。
+_Avoid_: MCP 客户端插件、MCP 代理、聚合器
+
+**节点配置（flow 专属配置）**:
+跟着一条 flow 走的、不进 flow 定义的节点参数，放在与定义同目录的 `<id>.config.json`（MCP 的 url/headers/token 在这里）。它随 flow 生命周期存在，但**不属于 bundle**、不随分发走（ADR-0049）。
+_Avoid_: 全局配置、服务配置、凭据表
+
+**回环（loop）**:
+调用绕回自己。在这里特指把 svcd 自己的 MCP 面当成 MCP server 调用（本机端口 + `/api/v1`/`/plugin-ui`，或用保留 profile 名）。外部 server 恰好暴露同名 `flow.*` 工具**不是**回环。
+_Avoid_: 递归、自调用
