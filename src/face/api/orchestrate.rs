@@ -46,6 +46,7 @@ pub(super) static ROUTES: &[routes::ApiRouteDef] = &[
     ),
     routes::ApiRouteDef::api("POST", "/api/v1/runs/{id}/cancel", "flow_cancel", false),
     routes::ApiRouteDef::json("POST", "/api/v1/runs/{id}/resume", "flow_resume"),
+    routes::ApiRouteDef::json("POST", "/api/v1/runs/{id}/approve", "flow_approve"),
     routes::ApiRouteDef::json("POST", "/api/v1/flows/{id}/trigger", "flow_trigger"),
 ];
 
@@ -87,6 +88,7 @@ pub(super) static HANDLERS: &[(&str, HandlerKind)] = &[
     ("flow_trigger", HandlerKind::Response(ApiFace::flow_trigger)),
     ("flow_cancel", HandlerKind::Response(ApiFace::flow_cancel)),
     ("flow_resume", HandlerKind::Response(ApiFace::flow_resume)),
+    ("flow_approve", HandlerKind::Response(ApiFace::flow_approve)),
 ];
 
 #[cfg(feature = "flow")]
@@ -276,6 +278,27 @@ impl ApiFace {
         }
         flow_rpc(self, call, "flow.resume", params)
     }
+
+    /// `POST /api/v1/runs/{id}/approve`: release a run paused at a gate. The
+    /// body is optional `{"note": "..."}`; the daemon's `flow.approve` keeps the
+    /// paused/running state machine.
+    pub(super) fn flow_approve(&self, call: &ApiCall<'_>) -> Response {
+        let note = match approve_note(call.body()) {
+            Ok(note) => note,
+            Err(response) => return response,
+        };
+        let mut params = json!({ "id": call.param("id") });
+        if let Some(note) = note {
+            params["note"] = json!(note);
+        }
+        // Distinguish an unknown run (404) from a known run that is not paused
+        // (409), which is what the console's two error paths expect.
+        let probe = flow_rpc(self, call, "flow.run", json!({ "id": call.param("id") }));
+        if probe.status != 200 {
+            return probe;
+        }
+        flow_rpc(self, call, "flow.approve", params)
+    }
 }
 
 /// A build without orchestration keeps the routes and answers 404, which is
@@ -330,6 +353,9 @@ impl ApiFace {
     pub(super) fn flow_resume(&self, call: &ApiCall<'_>) -> Response {
         absent(call)
     }
+    pub(super) fn flow_approve(&self, call: &ApiCall<'_>) -> Response {
+        absent(call)
+    }
 }
 
 /// One control round trip, rendered the same way the other management routes
@@ -339,6 +365,27 @@ fn flow_rpc(face: &ApiFace, call: &ApiCall<'_>, method: &str, params: Value) -> 
     match face.rpc(call.budget(), method, params) {
         Ok(value) => Response::json(200, &value),
         Err(response) => response,
+    }
+}
+
+/// The approve body: absent/`{}` means no note; `{"note": "..."}` is passed
+/// through to the engine.
+#[cfg(feature = "flow")]
+fn approve_note(body: &[u8]) -> Result<Option<String>, Response> {
+    if body.is_empty() {
+        return Ok(None);
+    }
+    let parsed: Value = match serde_json::from_slice(body) {
+        Ok(parsed) => parsed,
+        Err(_) => return Err(bad_request("the body must be JSON")),
+    };
+    if !parsed.is_object() {
+        return Err(bad_request("the body must be a JSON object"));
+    }
+    match parsed.get("note") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(note)) => Ok(Some(note.clone())),
+        Some(_) => Err(bad_request("note must be a string")),
     }
 }
 
