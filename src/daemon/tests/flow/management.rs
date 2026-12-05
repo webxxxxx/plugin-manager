@@ -54,6 +54,11 @@ fn tick_until_finished(
             daemon.dispatch_control(&clock, control);
         }
         daemon.pump_control();
+        // Async control commands (install / start) advance through the
+        // pending table and the host blocking pool; a test loop that only
+        // ticked the engine could never observe their reply.
+        daemon.drain_completions(&clock);
+        daemon.advance_lifecycles(&clock);
         let record = daemon.engine.get(run_id).expect("run record").clone();
         if record.state.is_finished() {
             return record;
@@ -132,6 +137,38 @@ fn a_flow_step_can_call_a_management_write_tool() {
     assert_eq!(
         step.state,
         crate::orchestrate::model::run::StepState::Succeeded
+    );
+    assert!(
+        step.output_preview
+            .as_deref()
+            .is_some_and(|text| text.contains("cleared")),
+        "the write tool's own reply must reach the step: {step:?}"
+    );
+}
+
+/// `svcd.install` goes through the pending table and the blocking pool, not a
+/// synchronous control dispatch. A missing path must still answer the step.
+#[test]
+fn an_async_management_tool_reports_its_error() {
+    let record = run_management_step("svcd.install", json!({"path": "definitely-missing.spk"}));
+    assert_eq!(
+        record.state,
+        crate::orchestrate::model::run::RunState::Failed
+    );
+    let step = record
+        .steps
+        .iter()
+        .find(|step| step.id == "call")
+        .expect("step record");
+    assert_eq!(
+        step.state,
+        crate::orchestrate::model::run::StepState::Failed
+    );
+    assert!(
+        step.detail
+            .as_deref()
+            .is_some_and(|detail| !detail.is_empty()),
+        "the async control error must reach the step detail: {step:?}"
     );
 }
 

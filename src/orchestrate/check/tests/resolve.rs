@@ -356,3 +356,22 @@ fn resolve_rejects_a_read_entry_that_hides_a_management_write() {
     assert_eq!(issues[0].error.code, Code::Capability);
     assert!(issues[0].error.detail.contains("svcd.start"));
 }
+
+#[test]
+fn resolve_rejects_an_idempotent_entry_over_a_non_idempotent_management_write() {
+    let mut registry = registry(vec![flow_service(
+        "digest",
+        flow_with_capability(
+            json!([{"id": "x", "target": "svcd.start", "input": {"id": "x"}}]),
+            "write",
+            true,
+        ),
+    )]);
+    let issues = resolve(&mut registry, &limits());
+    assert_eq!(issues.len(), 1, "{issues:?}");
+    assert_eq!(issues[0].error.code, Code::Capability);
+    assert!(issues[0]
+        .error
+        .detail
+        .contains("capability.idempotent is true"));
+}
