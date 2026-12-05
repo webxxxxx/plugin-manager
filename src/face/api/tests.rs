@@ -2,6 +2,7 @@
 //! projections the console reads. Kept beside `api.rs` (external test module)
 //! so the file itself stays inside the production-line budget.
 
+use super::dispatch::handler_for;
 use super::*;
 
 use std::io::Read;

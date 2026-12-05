@@ -18,7 +18,6 @@ pub(crate) mod scope;
 mod triggers;
 
 pub use self::parse::parse;
-pub(crate) use self::parse::*;
 pub use self::resolve::resolve;
 pub(crate) use self::resolve::*;
 
@@ -65,7 +64,7 @@ pub struct ResolveIssue {
     pub error: Error,
 }
 
-struct RawStep {
+pub(crate) struct RawStep {
     id: String,
     gate: bool,
     needs: Vec<String>,
@@ -84,20 +83,20 @@ struct RawStep {
     cache: bool,
 }
 
-struct RawRepeat {
+pub(crate) struct RawRepeat {
     max: u32,
     until: Value,
     interval_ms: u64,
 }
 
-struct RawStream {
+pub(crate) struct RawStream {
     mode: Option<String>,
     max_events: Option<Value>,
     max_bytes: Option<Value>,
     fold: Option<RawFold>,
 }
 
-struct RawFold {
+pub(crate) struct RawFold {
     acc: Value,
     chunk: Value,
 }

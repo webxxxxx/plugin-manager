@@ -148,6 +148,7 @@ impl Daemon {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn new_with_raw(
         registry: Registry,
         rx: Receiver<channel::PendingCall>,
