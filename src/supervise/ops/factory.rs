@@ -5,6 +5,7 @@
 //! at boot, rescan, install and staged install; a missed setter silently
 //! disabled notifications or the call budget on one path (#229).
 
+use std::sync::mpsc;
 use std::sync::Arc;
 
 use serde_json::Value;
@@ -29,6 +30,9 @@ pub(crate) struct SlotFactory {
     stdio: Target,
     raw_hub: Arc<RawHub>,
     notifier: Notifier,
+    /// Where an inbound `svcd.call` goes (#618). One queue for the whole host,
+    /// drained by the daemon; every slot gets a clone.
+    bridge: mpsc::SyncSender<crate::supervise::ops::slot::BridgeCall>,
 }
 
 impl SlotFactory {
@@ -37,6 +41,7 @@ impl SlotFactory {
         wake: Arc<Wake>,
         raw_hub: Arc<RawHub>,
         notifier: Notifier,
+        bridge: mpsc::SyncSender<crate::supervise::ops::slot::BridgeCall>,
     ) -> Self {
         SlotFactory {
             paths: config.paths.clone(),
@@ -45,6 +50,7 @@ impl SlotFactory {
             stdio: Target::threaded(),
             raw_hub,
             notifier,
+            bridge,
         }
     }
 
@@ -89,6 +95,12 @@ impl SlotFactory {
         slot.set_raw_hub(Some(self.raw_hub.clone()));
         slot.set_contract(service.contract.clone());
         slot.set_call_timeout(self.limits.default_timeout);
+        // #618: only a plugin instance gets the bridge authorization; a core
+        // service (package or definition) is operator code.
+        if service.kind == crate::kernel::registry::Kind::Plugin {
+            slot.enable_bridge();
+        }
+        slot.set_bridge(self.bridge.clone());
         let id = service.id.clone();
         let notify = self.notifier.clone();
         slot.set_notifier(Arc::new(move |method, params| notify(&id, method, params)));

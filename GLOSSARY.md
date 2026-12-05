@@ -500,3 +500,11 @@ _Avoid_: 全局配置、服务配置、凭据表
 **回环（loop）**:
 调用绕回自己。在这里特指把 svcd 自己的 MCP 面当成 MCP server 调用（本机端口 + `/api/v1`/`/plugin-ui`，或用保留 profile 名）。外部 server 恰好暴露同名 `flow.*` 工具**不是**回环。
 _Avoid_: 递归、自调用
+
+**`svcd.call` 桥（bridge）**:
+插件进程在自己 stdio 通道上向宿主发的一条 JSON-RPC 请求，按名字调一项 core 能力，结果按同一个 `id` 写回。默认拒绝，唯一凭据是宿主 spawn 时发的服务令牌。控制 socket 没有身份，所以桥不落在那里。见 [docs/plugin-bridge.md](docs/plugin-bridge.md)。
+_Avoid_: 网关、代理、RPC 通道（会和 UI 的 `/plugin-ui/{id}/rpc` 混）
+
+**服务令牌（service token）**:
+宿主 spawn 一个插件时发给它的一次性随机票据（`SVCD_PLUGIN_TOKEN`），把「这条 stdio 属于哪个插件」变成可出示的授权。只活在这一次 spawn，重装/reload 即换新；不是页面 token（`/plugin-ui/{id}/{token}/` 那张），也不落盘。
+_Avoid_: API key、密码、会话、UI token

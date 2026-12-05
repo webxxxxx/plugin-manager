@@ -31,7 +31,15 @@ impl Slot {
             // A core service is written by the operator and keeps the old
             // environment surface (#312). The process is its start action.
             None => apply_core_child_env(&mut command, &self.id, "start", &self.paths),
-            Some(_) => apply_plugin_child_env(&mut command, plugin_dir, &self.paths),
+            Some(_) => {
+                apply_plugin_child_env(&mut command, plugin_dir, &self.paths);
+                // #618: the authorization issued for this spawn. The plugin
+                // presents it on `svcd.call`; the host compares it with the
+                // token this slot holds.
+                if let Some(token) = &self.service_token {
+                    command.env("SVCD_PLUGIN_TOKEN", token);
+                }
+            }
         }
         let blob_dir = self.paths.temp_dir.clone();
         let _ = std::fs::create_dir_all(crate::platform::storage::incoming_dir(&self.paths));

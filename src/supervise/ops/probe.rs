@@ -26,12 +26,20 @@ impl Supervisor {
             .registry
             .get(id)
             .and_then(|service| service.install_dir.clone());
+        // A status hook is the plugin's own code; it carries the same
+        // authorization the spawned process would (#618).
+        let token = self
+            .slots
+            .get(id)
+            .and_then(|slot| slot.service_token())
+            .map(str::to_string);
         let mut poll = self.hook_pump();
         status.details.probe = Some(run_status_hook(
             id,
             &hook,
             &self.config.paths,
             plugin_dir.as_deref().map(Path::new),
+            token.as_deref(),
             &mut poll,
         ));
     }
@@ -64,6 +72,7 @@ fn run_status_hook(
     hook: &Hook,
     paths: &Paths,
     plugin_dir: Option<&Path>,
+    token: Option<&str>,
     poll: &mut dyn FnMut(),
 ) -> String {
     let output = match Capture::new(id, "status", paths) {
@@ -74,7 +83,7 @@ fn run_status_hook(
         Ok(file) => file,
         Err(error) => return format!("cannot create status output: {}", error),
     };
-    let mut command = hook_command(id, "status", hook, paths, plugin_dir);
+    let mut command = hook_command(id, "status", hook, paths, plugin_dir, token);
     command
         .stdin(Stdio::null())
         .stdout(Stdio::from(file))

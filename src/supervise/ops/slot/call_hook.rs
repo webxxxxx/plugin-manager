@@ -41,6 +41,8 @@ pub(super) struct HookCall {
     pub(super) cancel: crate::kernel::contract::CancelToken,
     pub(super) paths: Arc<Paths>,
     pub(super) plugin_dir: Option<PathBuf>,
+    /// The authorization the plugin's hook inherits (#618).
+    pub(super) token: Option<String>,
     pub(super) limits: Arc<crate::platform::limits::Limits>,
     /// A result may not exceed the contract's inline limit: it is the amount the
     /// MCP face and a page can carry back in one reply. Over that it is a failed
@@ -139,6 +141,7 @@ impl Slot {
             cancel: invocation.cancel,
             paths: self.paths.clone(),
             plugin_dir: self.plugin_dir.clone(),
+            token: self.service_token.clone(),
             limits: self.limits.clone(),
             max_result: self.max_result(),
         };
@@ -192,6 +195,7 @@ pub(super) fn run(call: &HookCall) -> Result<Value, Failure> {
         &call.hook,
         &call.paths,
         call.plugin_dir.as_deref(),
+        call.token.as_deref(),
     );
     command
         .stdin(Stdio::piped())

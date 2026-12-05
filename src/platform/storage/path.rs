@@ -3,7 +3,6 @@
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-#[cfg(any(feature = "http", test))]
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::SystemTime;
 #[cfg(feature = "http")]
@@ -19,7 +18,6 @@ use super::upload::Upload;
 use super::meta::Meta;
 use super::{Error, Result, MAX_BLOB_BYTES};
 
-#[cfg(any(feature = "http", test))]
 static NEXT_TEMP: AtomicU64 = AtomicU64::new(1);
 
 pub(crate) fn incoming_dir(paths: &Paths) -> PathBuf {
@@ -31,6 +29,35 @@ pub(crate) fn put(paths: &Paths, bytes: &[u8]) -> Result<Meta> {
     let mut upload = Upload::begin(paths)?;
     upload.write(bytes)?;
     upload.finish(paths)
+}
+
+/// Store arbitrary bytes as a blob (#618).
+///
+/// The `svcd.call` bridge hands a result larger than one frame to the plugin as
+/// `$blob`; the bytes are hashed and published through the same import path a
+/// plugin's `$blobPath` result uses, so there is one layout and one GC story.
+pub(crate) fn put_bytes(paths: &Paths, bytes: &[u8]) -> Result<Meta> {
+    if bytes.len() as u64 > MAX_BLOB_BYTES {
+        return Err(Error::too_large("blob is too large"));
+    }
+    let incoming = incoming_dir(paths);
+    fs::create_dir_all(&incoming)
+        .map_err(|error| Error::internal(format!("create {}: {}", incoming.display(), error)))?;
+    let nanos = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let staged = incoming.join(format!(
+        "{}-{}-{}.bin",
+        std::process::id(),
+        next_temp(),
+        nanos
+    ));
+    fs::write(&staged, bytes)
+        .map_err(|error| Error::internal(format!("write {}: {}", staged.display(), error)))?;
+    let meta = import_file(paths, &staged)?;
+    let _ = fs::remove_file(&staged);
+    Ok(meta)
 }
 
 #[cfg(test)]
@@ -93,7 +120,6 @@ pub(crate) fn replace_file(source: &Path, destination: &Path) -> Result<()> {
         .map_err(|error| Error::internal(format!("rename {}: {}", destination.display(), error)))
 }
 
-#[cfg(any(feature = "http", test))]
 pub(crate) fn next_temp() -> u64 {
     NEXT_TEMP.fetch_add(1, Ordering::Relaxed)
 }
