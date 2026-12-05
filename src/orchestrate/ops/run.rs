@@ -58,6 +58,8 @@ struct StepRun {
     repeat_state: Option<RepeatState>,
     /// 这次输出命中了步骤缓存（#594）。
     cached: bool,
+    /// 这一步至少有一次真实派发（缓存未命中）：混合 loop 不算「全命中」。
+    cache_missed: bool,
     facts: Option<TargetFacts>,
     token: Option<CancelToken>,
     deadline_ms: Option<u64>,
@@ -257,6 +259,7 @@ impl ActiveRun {
                     gate_approved: false,
                     repeat_state: None,
                     cached: false,
+                    cache_missed: false,
                     facts: None,
                     token: None,
                     deadline_ms: None,

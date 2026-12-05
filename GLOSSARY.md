@@ -245,7 +245,7 @@ _Avoid_: 子图、内联子流程、嵌套 flow 语法
 _Avoid_: 子任务、子作业
 
 **步骤缓存（Step cache）**:
-step 的 `cache: true`：只读、无 stream 的步骤按 (target, 解析后的输入, 服务 binding) 的内容哈希复用输出——命中不派发、记录 `cached`、不耗预算与 target 名额；条目在 `<data>/flow-cache/<前两位>/<hash>.json`，超过 1 MiB 不缓存，超过 `flow_cache_max` 按最久未用淘汰。写能力在加载期拒绝，`repeat` / `stream` 不能与 `cache` 同用。
+step 的 `cache: true`：只读、无 stream 的步骤按 (target, 解析后的输入, 服务 binding) 的内容哈希复用输出——命中不派发、不耗预算与 target 名额；只有**整步全部命中**才在记录里记 `cached`（混合 loop 不算）；条目在 `<data>/flow-cache/<前两位>/<hash>.json`，超过 1 MiB 不缓存，超过 `flow_cache_max` 按最久未用淘汰。写能力在加载期拒绝，`repeat` / `stream` 不能与 `cache` 同用。
 _Avoid_: 记忆化、结果缓存、预计算
 
 **重跑（Rerun / Resume）**:

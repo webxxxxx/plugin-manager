@@ -63,6 +63,9 @@ impl ActiveRun {
             if let Some(reply) = env.cache.get(key) {
                 return self.dispatch_cache_hit(id, index, input, reply, now, clock, env);
             }
+            if let Some(state) = self.steps.get_mut(id) {
+                state.cache_missed = true;
+            }
         }
         // 以下才是真实调用：先过每 target 名额（#585），再查 run 预算。
         if target_blocked(env, &step.target.service) {

@@ -154,7 +154,7 @@ impl ActiveRun {
                 step.started_at.clone(),
                 loop_summary,
                 repeat_summary,
-                step.cached,
+                step.cached && !step.cache_missed,
             )
         };
         let (preview, truncated, blob) = preview(&output);
