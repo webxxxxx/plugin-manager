@@ -30,6 +30,9 @@
           "text"
         ],
         "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "string"
       }
     },
     {
@@ -50,6 +53,9 @@
           "b"
         ],
         "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "number"
       }
     },
     {
@@ -59,6 +65,29 @@
         "type": "object",
         "properties": {},
         "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "service": {
+            "type": "string"
+          },
+          "pid": {
+            "type": "integer"
+          },
+          "uptime_s": {
+            "type": "number"
+          },
+          "calls": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "service",
+          "pid",
+          "uptime_s",
+          "calls"
+        ]
       }
     }
   ]

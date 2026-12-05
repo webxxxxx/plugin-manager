@@ -404,6 +404,10 @@ _Avoid_: 长驻服务、后台服务、守护进程（daemon 专指 svcd）、�
 第三种就绪语义（`exec.ready: "port"` + `exec.port`）：宿主在 `exec.probe_addr`（默认 `127.0.0.1`）上连一次，能建连才算 Ready。它比 `exec`（spawn 即就绪）强、比 `notify`（能答协议）弱：证明进程在 accept，不证明业务可用；只对 TCP 有效，UDP/QUIC 探不到。spawn 前宿主先试绑一次同一个地址，端口被别人占着就直接启动失败——否则探测会把别人的监听当成自己的。这是**探测不是保证**：预检与 connect 之间仍有 TOCTOU 窗口，别人的监听者恰好在这之间起来仍会被当成 Ready。
 _Avoid_: 端口探活、健康检查（那是 status/probe 的事）
 
+**能力值（Capability value）**:
+一次调用在宿主内部携带的单个 JSON 值；插件清单的 `outputSchema` 描述它，而不是 wire 上的 MCP `result` 信封。见 [ADR-0051](docs/adr/0051-plugin-reply-projection.md)。
+_Avoid_: 回复信封、payload
+
 **流（Flow）**:
 一组步骤及其依赖关系，加上每步的输入输出映射；它是一份可被包装成服务的编排定义。
 _Avoid_: 工作流、pipeline；也不要拿「编排」当名词用——编排是动作，流是定义

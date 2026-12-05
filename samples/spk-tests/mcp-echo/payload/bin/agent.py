@@ -23,13 +23,19 @@ def send(message):
 
 
 def result(request_id, text):
-    send(
-        {
-            "jsonrpc": "2.0",
-            "id": request_id,
-            "result": {"content": [{"type": "text", "text": text}], "isError": False},
-        }
-    )
+    payload = {
+        "content": [{"type": "text", "text": text}],
+        "isError": False,
+    }
+    # 对象值同时给 structuredContent：清单的 outputSchema 描述的是它，
+    # text 保留给不读 structuredContent 的旧客户端（#612）。
+    try:
+        parsed = json.loads(text)
+    except ValueError:
+        parsed = None
+    if isinstance(parsed, dict):
+        payload["structuredContent"] = parsed
+    send({"jsonrpc": "2.0", "id": request_id, "result": payload})
 
 
 def tool_error(request_id, text):

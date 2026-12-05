@@ -895,4 +895,41 @@ mod tests {
         .expect("parse");
         validate_manifest(&parsed).expect("svg icon validates");
     }
+
+    /// 样例插件是插件作者照抄的模板：每个能力都要带 `outputSchema`，否则编辑器
+    /// 的插件节点只能给整块输出（#612）。直接读仓内样例，漏一个就红；透出到
+    /// `flow.targets` 的那一段由 `scan_builds_the_contract_from_manifest_capabilities`
+    /// 覆盖。
+    #[test]
+    fn every_sample_capability_declares_an_output_schema() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/spk-tests");
+        let mut packages = 0;
+        for entry in std::fs::read_dir(&root).expect("samples dir") {
+            let dir = entry.expect("entry").path();
+            let path = dir.join("manifest.json");
+            if !path.is_file() {
+                continue;
+            }
+            let bytes = std::fs::read(&path).expect("manifest bytes");
+            let manifest = parse_manifest(&bytes)
+                .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+            for capability in &manifest.capabilities {
+                let schema = capability.output_schema.as_ref().unwrap_or_else(|| {
+                    panic!(
+                        "{} 的 {} 没有 outputSchema：样例插件是作者模板",
+                        path.display(),
+                        capability.name
+                    )
+                });
+                assert!(
+                    schema.is_object(),
+                    "{} 的 {} 的 outputSchema 不是 JSON Schema 对象",
+                    path.display(),
+                    capability.name
+                );
+            }
+            packages += 1;
+        }
+        assert!(packages >= 6, "samples/spk-tests 只找到 {packages} 个包");
+    }
 }
