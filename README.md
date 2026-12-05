@@ -632,11 +632,11 @@ flowchart TB
 
 ## 路线图
 
-架构文档把系统对服务的四件事定为 manage / supervise / orchestrate / cluster；今天**只有前两件是跑通的**（[docs/architecture.md §3](docs/architecture.md#L83-L92)）。下面这些是方向，不是承诺。
+架构文档把系统对服务的四件事定为 manage / supervise / orchestrate / cluster；今天**前三件是跑通的**（[docs/architecture.md §3](docs/architecture.md#L83-L92)），cluster 仍是方向。下面这些是方向，不是承诺。
 
 | 方向 | 状态 | 要做成什么 | 现在的地基 |
 | --- | --- | --- | --- |
-| **服务编排** orchestrate | 方向，无票 | 多个服务组合：并行 / 串行 / 汇合 / 定时；组合体本身又是一个服务，能被目录、能力面、监督当成普通服务看待 | L3 目录已留位；「复合服务不需要新机制、递归免费」写进了架构 §4，v1 边界见 [ADR-0014](docs/adr/0014-composite-service-v1-boundary.md)；还没有编排语法与执行器 |
+| **服务编排** orchestrate | 已落地（ADR-0052；P0/P1 已合入） | 多个服务组合：并行 / 串行 / 汇合 / 定时；组合体本身又是一个服务，能被目录、能力面、监督当成普通服务看待 | 见 [ADR-0052](docs/adr/0052-flow-is-a-composite-service.md) 与 [docs/flow-semantics.md](docs/flow-semantics.md)：`flow` 定义、执行器、gate/cache/checkpoint/resume、子流、P1 编辑器投影已落地；P2 待 |
 | **集群** cluster | 方向，无票 | 决定服务在哪台机器上跑；对编排透明——编排只认契约，不知道背后是本机还是远程 | 契约的 `ImplRef` 只差一个远程 adapter；远程节点的注册、健康、调度、跨机调用都还没有 |
 | **AI agent** | 方向，无票 | 两层：① 运维 agent——查状态、启停、读日志、定位失败、按预算调整；② 按需求生成插件——产出 manifest + payload，签好名再走安装 | ① 的地基已经在了：`/mcp`（modern Streamable HTTP）暴露 `tools/list`、`tools/call`、每个服务的 `<id>.start`，以及 `svcd.*` 管理工具（查状态、启停、日志、安装卸载等，[ADR-0038](docs/adr/0038-management-tools-are-the-control-surface.md)），接一个 agent 就能用；② 的地基是 `plugin verify` + `plugin install` 的校验链 |
 | **插件 GUI** | 已完成 [#41](https://github.com/webxxxxx/plugin-manager/issues/41) | 插件自带的状态面板、配置表单、能力调用界面；桌面侧用 WebView 窗口承载 | web 侧已实现：`.spk` 里的 `ui: {type: web, entry}` 由 daemon 托管在 `/plugin-ui/{id}/{token}/`，SSE / WebSocket / rpc 都通，浏览器侧 toolkit 在 [plugins/sdk/web](https://github.com/webxxxxx/plugins)；桌面 `svc ui`（`gui` feature）直接复用网页控制台、在独立窗口打开插件、带托盘与按需快捷方式，可自动拉起 svcd，关窗不退 daemon（ADR-0036） |
