@@ -205,6 +205,7 @@ impl Harness {
     }
 }
 
+mod authority;
 mod checkpoint_tests;
 mod children;
 mod events;

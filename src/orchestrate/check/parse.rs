@@ -32,8 +32,8 @@ pub fn parse(value: &Value, limits: &crate::platform::limits::Limits) -> Result<
     }
 
     let capability = parse_capability(object.get("capability"), &steps)?;
-    // The entry step's output is the flow's answer: its failure cannot be
-    // tolerated (#587), so `continue` on it is a load error.
+    // 入口的失败仍然是 run 的失败：它是答案的来源，若被 `continue` 容忍，调用方
+    // 会拿到 null 而不自知（#587/#601）。`on_error` 是唯一的失败开关，入口不能关掉它。
     if let Some(entry) = capability.as_ref() {
         if let Some(step) = steps.iter().find(|step| step.id == entry.output) {
             if step.on_error == OnError::Continue {

@@ -118,10 +118,11 @@ flow delete sample-svc-probe
   `flow_parallel_steps` 或定义里的 `limits.max_parallel_steps`。
 - **汇合只数 `succeeded`**：`quorum` / `any_success` 不把 skipped 或 failed 当成功；
   `best_effort` 等所有前驱落定后无条件放行。放行条件不满足时，该步是 **skipped** 而不是失败。
-- **入口决定 run 的终态**：声明了 `capability.output` 的流，run 状态取那个步骤的状态，
-  其余步骤的 failed/skipped 只把记录标成 `partial`；没有入口的流，任何一步失败都会让
-  run 失败。这也是 `sample-url-fetch` 和 `sample-fanout-quorum` 用 `svc.health` 做收口
-  步骤的原因：调用便宜、不依赖外部服务，输出映射可以把前面各分支拼成最终结果。
+- **`on_error` 决定 run 的成败，入口只决定返回值**：任何 `on_error: "fail"`（默认）的步骤
+  失败都会让 run 失败，声明没声明 `capability` 都一样；要让某个分支的失败被容忍，就在
+  那一步写 `on_error: "continue"`，run 会 succeeded + `partial`。`capability.output` 只
+  说明返回值取哪个步骤的输出。`sample-url-fetch` 与 `sample-fanout-quorum` 因此用一步
+  便宜的收口调用（v1 里是 `svc.health`）把前面各分支拼成最终结果。
 - **`/steps/<id>` 只能读祖先**：能读的是 `needs` 的传递闭包，不是"已经跑过的任意步骤"。
   想读一个分支的输出，就必须把那个分支写进 `needs`（或它的下游链）。
 - **skipped 的步骤没有输出**：读它会产生 missing path。要么用 `$default` 给兜底，要么

@@ -125,100 +125,90 @@ impl ActiveRun {
             .as_ref()
             .map(|entry| entry.output.clone());
         let mut outcome: Result<Reply, Failure> = Ok(Reply::Value(Value::Null));
-        let partial: bool;
-        let state = match &entry {
-            Some(entry_id) => {
-                let step = self.steps.get(entry_id);
-                let entry_state = step.map(|step| step.state).unwrap_or(StepState::Skipped);
-                partial = self.flow.steps.iter().any(|step| {
-                    step.id != *entry_id
-                        && self.steps.get(&step.id).is_some_and(|state| {
-                            matches!(state.state, StepState::Failed | StepState::Skipped)
-                                || state
-                                    .loop_state
-                                    .as_ref()
-                                    .is_some_and(|loop_state| loop_state.failed > 0)
-                        })
-                });
-                match entry_state {
-                    StepState::Succeeded => {
-                        let output = step
-                            .and_then(|step| step.output.clone())
-                            .unwrap_or(Value::Null);
-                        outcome = Ok(Reply::Value(output));
-                        RunState::Succeeded
-                    }
-                    StepState::Skipped => {
-                        let failure = Failure::new(
-                            Class::ImplementationError,
-                            Retry::Never,
-                            format!("entry step \"{entry_id}\" was skipped"),
-                        );
-                        outcome = Err(failure.clone());
-                        self.record.error = Some(RunError {
-                            class: failure.class.as_str().to_string(),
-                            detail: failure.detail.clone(),
-                        });
-                        RunState::Failed
-                    }
-                    StepState::Cancelled => {
-                        outcome = Err(Failure::new(
-                            Class::Cancelled,
-                            Retry::Never,
-                            "run cancelled",
-                        ));
-                        RunState::Cancelled
-                    }
-                    _ => {
-                        let failure = step
-                            .and_then(|step| step.last_failure.clone())
-                            .unwrap_or_else(|| {
-                                Failure::new(
-                                    Class::ImplementationError,
-                                    Retry::Never,
-                                    format!("entry step \"{entry_id}\" failed"),
-                                )
+        // `on_error` is the only failure switch (#601): a step the author marked
+        // `fail` fails the run whether or not the entry succeeded. The entry only
+        // names the value; it cannot absolve a step that was declared `fail`.
+        let hard_failure = self
+            .steps
+            .iter()
+            .find(|(id, step)| {
+                step.state == StepState::Failed
+                    && self
+                        .flow
+                        .step(id)
+                        .is_none_or(|definition| definition.on_error == OnError::Fail)
+            })
+            .and_then(|(_, step)| step.last_failure.clone());
+        // A tolerated failure or a skip still marks the run partial (#587).
+        let partial = self.steps.values().any(|step| {
+            step.state == StepState::Skipped
+                || step.state == StepState::Failed
+                || step
+                    .loop_state
+                    .as_ref()
+                    .is_some_and(|state| state.failed > 0)
+        });
+        let state = if let Some(failure) = hard_failure {
+            outcome = Err(failure.clone());
+            self.record.error = Some(RunError {
+                class: failure.class.as_str().to_string(),
+                detail: failure.detail.clone(),
+            });
+            RunState::Failed
+        } else {
+            match &entry {
+                Some(entry_id) => {
+                    let step = self.steps.get(entry_id);
+                    let entry_state = step.map(|step| step.state).unwrap_or(StepState::Skipped);
+                    match entry_state {
+                        StepState::Succeeded => {
+                            let output = step
+                                .and_then(|step| step.output.clone())
+                                .unwrap_or(Value::Null);
+                            outcome = Ok(Reply::Value(output));
+                            RunState::Succeeded
+                        }
+                        StepState::Skipped => {
+                            let failure = Failure::new(
+                                Class::ImplementationError,
+                                Retry::Never,
+                                self.entry_skipped_detail(entry_id),
+                            );
+                            outcome = Err(failure.clone());
+                            self.record.error = Some(RunError {
+                                class: failure.class.as_str().to_string(),
+                                detail: failure.detail.clone(),
                             });
-                        outcome = Err(failure.clone());
-                        self.record.error = Some(RunError {
-                            class: failure.class.as_str().to_string(),
-                            detail: failure.detail.clone(),
-                        });
-                        RunState::Failed
+                            RunState::Failed
+                        }
+                        StepState::Cancelled => {
+                            outcome = Err(Failure::new(
+                                Class::Cancelled,
+                                Retry::Never,
+                                "run cancelled",
+                            ));
+                            RunState::Cancelled
+                        }
+                        _ => {
+                            let failure = step
+                                .and_then(|step| step.last_failure.clone())
+                                .unwrap_or_else(|| {
+                                    Failure::new(
+                                        Class::ImplementationError,
+                                        Retry::Never,
+                                        format!("entry step \"{entry_id}\" failed"),
+                                    )
+                                });
+                            outcome = Err(failure.clone());
+                            self.record.error = Some(RunError {
+                                class: failure.class.as_str().to_string(),
+                                detail: failure.detail.clone(),
+                            });
+                            RunState::Failed
+                        }
                     }
                 }
-            }
-            None => {
-                // A `continue` failure is recorded but never fails the run
-                // (#587); tolerated loop failures still mark the run partial.
-                partial = self.steps.values().any(|step| {
-                    step.state == StepState::Skipped
-                        || step.state == StepState::Failed
-                        || step
-                            .loop_state
-                            .as_ref()
-                            .is_some_and(|state| state.failed > 0)
-                });
-                match self.steps.iter().find(|(id, step)| {
-                    step.state == StepState::Failed
-                        && self
-                            .flow
-                            .step(id)
-                            .is_none_or(|definition| definition.on_error == OnError::Fail)
-                }) {
-                    Some((_, step)) => {
-                        let failure = step.last_failure.clone().unwrap_or_else(|| {
-                            Failure::new(Class::ImplementationError, Retry::Never, "step failed")
-                        });
-                        outcome = Err(failure.clone());
-                        self.record.error = Some(RunError {
-                            class: failure.class.as_str().to_string(),
-                            detail: failure.detail.clone(),
-                        });
-                        RunState::Failed
-                    }
-                    None => RunState::Succeeded,
-                }
+                None => RunState::Succeeded,
             }
         };
         self.record.state = state;
@@ -244,6 +234,54 @@ impl ActiveRun {
             ),
         );
         RunEnd::Finished(outcome)
+    }
+
+    /// 入口被跳过时的失败说明（#601）：不再只写「entry step was skipped」，而是
+    /// 说清是哪条 `when` 挡住的、或者它的 `needs` 各自是什么结局。
+    fn entry_skipped_detail(&self, entry_id: &str) -> String {
+        let Some(step) = self.flow.step(entry_id) else {
+            return format!("entry step \"{entry_id}\" was skipped");
+        };
+        let reason = self
+            .steps
+            .get(entry_id)
+            .map(|state| state.record_index)
+            .and_then(|index| self.record.steps.get(index))
+            .and_then(|record| record.skip_reason);
+        if reason == Some(SkipReason::When) {
+            return format!(
+                "entry step \"{entry_id}\" was skipped: its when condition evaluated to false"
+            );
+        }
+        if step.needs.is_empty() {
+            return format!("entry step \"{entry_id}\" was skipped");
+        }
+        const MAX_NAMED: usize = 8;
+        let mut parts = Vec::new();
+        for need in step.needs.iter().take(MAX_NAMED) {
+            let state = self.steps.get(need);
+            let label = match state.map(|state| state.state) {
+                Some(StepState::Succeeded) => "succeeded".to_string(),
+                Some(StepState::Failed) => format!(
+                    "failed({})",
+                    state
+                        .and_then(|state| state.class.as_deref())
+                        .unwrap_or("failed")
+                ),
+                Some(StepState::Skipped) => "skipped".to_string(),
+                Some(StepState::Cancelled) => "cancelled".to_string(),
+                _ => "unsettled".to_string(),
+            };
+            parts.push(format!("{need}={label}"));
+        }
+        let mut detail = format!(
+            "entry step \"{entry_id}\" was not admitted by its join: {}",
+            parts.join(", ")
+        );
+        if step.needs.len() > MAX_NAMED {
+            detail.push_str(&format!(" and {} more", step.needs.len() - MAX_NAMED));
+        }
+        detail
     }
 
     /// The notification record for a terminal run: `pending` when the flow

@@ -257,7 +257,7 @@ _Avoid_: 回滚、原地重跑、重试一次
 _Avoid_: 限流、速率限制、并发池
 
 **失败策略（Failure policy）**:
-step 的 `on_error`：`fail`（默认）让失败按 join 与 run 终态传播；`continue` 仍把 step 记为 Failed、输出仍缺席、下游 join 仍按 Failed 判，但**不再让 run 因此失败**（`partial` 为 true）；入口 step 不能用 `continue`。loop 的 `max_failures` 是同一策略在 item 级的形态：容忍的失败在输出里占 null 位，超过上限才让 step 失败。
+step 的 `on_error`：`fail`（默认）让失败按 join 与 run 终态传播；`continue` 仍把 step 记为 Failed、输出仍缺席、下游 join 仍按 Failed 判，但**不再让 run 因此失败**（`partial` 为 true）；入口 step 不能用 `continue`。loop 的 `max_failures` 是同一策略在 item 级的形态：容忍的失败在输出里占 null 位，超过上限才让 step 失败。有入口的流同样适用：`capability` 只决定返回值是哪个步骤，不赦免任何 `fail` 步骤（[ADR-0045](docs/adr/0045-failure-authority-is-on-error.md)）。
 _Avoid_: 忽略错误、吞异常、可选步骤
 
 **重试（Retry）**:
