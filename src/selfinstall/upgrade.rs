@@ -20,6 +20,7 @@ use crate::platform::config::Config;
 #[cfg(feature = "http")]
 use crate::platform::paths::Paths;
 use crate::wire::control::channel;
+use crate::wire::message::tool::{tools_call_result, ToolReply};
 
 mod swap;
 
@@ -284,16 +285,12 @@ fn tool_call(config: &Config, tool: &str, arguments: Value) -> Result<Value, Str
     let result = response
         .result
         .ok_or_else(|| format!("{} returned no result", tool))?;
-    if result
-        .get("isError")
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-    {
-        let message = result
-            .pointer("/content/0/text")
-            .and_then(Value::as_str)
-            .unwrap_or("the plugin reported an error");
-        return Err(format!("{}: {}", tool, message));
+    if let ToolReply::Error(detail) = tools_call_result(&result) {
+        return Err(format!(
+            "{}: {}",
+            tool,
+            detail.unwrap_or_else(|| "the plugin reported an error".into())
+        ));
     }
     Ok(result)
 }
@@ -419,15 +416,22 @@ fn install_downloaded(
 /// is `{"content":[{"type":"text","text":"<json>"}],"isError":false}`,
 /// so the listing lives in `content[0].text`. A protocol-2 stand-in (and any
 /// future plugin that predates the wrapper) hands the payload back as the raw
-/// result instead; both shapes are accepted. A blob result never reaches this
-/// point: the host rewrites it into `structuredContent` before the call
-/// returns.
+/// result instead; both shapes are accepted. The envelope decode is shared
+/// (#620), but this face still requires exactly one text block and leaves
+/// blob / structured results to the caller.
 fn payload(result: &Value) -> Option<Value> {
-    if let Some(text) = result.pointer("/content/0/text").and_then(Value::as_str) {
-        return serde_json::from_str(text).ok();
+    if result.get("structuredContent").is_some() {
+        return None;
     }
     if result.get("content").is_some() {
-        return None;
+        let blocks = result.get("content").and_then(Value::as_array)?;
+        if blocks.len() != 1 || blocks[0].get("type").and_then(Value::as_str) != Some("text") {
+            return None;
+        }
+        return match tools_call_result(result) {
+            ToolReply::Value(value) if !value.is_string() && !value.is_null() => Some(value),
+            _ => None,
+        };
     }
     Some(result.clone())
 }

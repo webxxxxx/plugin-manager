@@ -20,6 +20,7 @@ use crate::kernel::registry::COMPOSITE_TAG;
 use crate::orchestrate::ops::calls::{CallError, StepCalls, TargetFacts};
 use crate::supervise::ops::host::Supervisor;
 use crate::supervise::ops::invoke::{self, Outcome};
+use crate::wire::message::tool::{tools_call_result, ToolReply};
 
 pub(super) struct HostCalls<'a> {
     pub host: &'a mut Supervisor,
@@ -119,59 +120,17 @@ impl StepCalls for HostCalls<'_> {
 
 /// Project a slot reply, which is an MCP tools/call result, to the capability
 /// value. Only slots take this path: a launcher already answers with a value.
+/// The projection rule itself lives in `wire::message::tool`; only the failure
+/// mapping is the flow boundary's (#620).
 fn step_value(value: Value) -> Result<Value, Failure> {
-    if let Some(detail) = tool_error(&value) {
-        return Err(Failure::new(
+    match tools_call_result(&value) {
+        ToolReply::Value(projected) => Ok(projected),
+        ToolReply::Raw => Ok(value),
+        ToolReply::Error(detail) => Err(Failure::new(
             Class::ImplementationError,
             Retry::Never,
-            detail,
-        ));
-    }
-    Ok(tool_payload(&value).unwrap_or(value))
-}
-
-/// The text of an isError result, if the plugin reported a failure.
-fn tool_error(result: &Value) -> Option<String> {
-    if result.get("isError").and_then(Value::as_bool) != Some(true) {
-        return None;
-    }
-    let text = result
-        .get("content")
-        .and_then(Value::as_array)
-        .map(|blocks| {
-            blocks
-                .iter()
-                .filter_map(|block| block.get("text").and_then(Value::as_str))
-                .collect::<Vec<_>>()
-                .join("\n")
-        })
-        .unwrap_or_default();
-    Some(if text.is_empty() {
-        "the plugin reported an error".into()
-    } else {
-        text
-    })
-}
-
-/// The value a tools/call result carries. structuredContent wins (a
-/// materialized blob reference lands there); one text block is read as JSON
-/// when it parses and as a string otherwise; several blocks stay together as
-/// {"content":[...]}; an empty result is null. A non-tool value returns None.
-fn tool_payload(result: &Value) -> Option<Value> {
-    if let Some(structured) = result
-        .get("structuredContent")
-        .filter(|value| !value.is_null())
-    {
-        return Some(structured.clone());
-    }
-    let blocks = result.get("content")?.as_array()?;
-    match blocks.as_slice() {
-        [] => Some(Value::Null),
-        [block] if block.get("type").and_then(Value::as_str) == Some("text") => {
-            let text = block.get("text").and_then(Value::as_str)?;
-            Some(serde_json::from_str(text).unwrap_or_else(|_| Value::String(text.to_string())))
-        }
-        _ => Some(serde_json::json!({ "content": blocks })),
+            detail.unwrap_or_else(|| "the plugin reported an error".into()),
+        )),
     }
 }
 
@@ -179,65 +138,6 @@ fn tool_payload(result: &Value) -> Option<Value> {
 mod tests {
     use super::*;
     use serde_json::json;
-
-    #[test]
-    fn a_text_block_carrying_json_becomes_the_value() {
-        let result =
-            json!({"content":[{"type":"text","text":"{\"items\":[1,2]}"}],"isError":false});
-        assert_eq!(step_value(result).expect("value"), json!({"items":[1,2]}));
-    }
-
-    #[test]
-    fn a_text_block_that_is_not_json_stays_a_string() {
-        let result = json!({"content":[{"type":"text","text":"pong"}],"isError":false});
-        assert_eq!(step_value(result).expect("value"), json!("pong"));
-    }
-
-    #[test]
-    fn structured_content_wins_over_the_text_block() {
-        let result = json!({
-            "content": [{"type":"text","text":"{\"ignored\":true}"}],
-            "structuredContent": {"items":[3]},
-            "isError": false
-        });
-        assert_eq!(step_value(result).expect("value"), json!({"items":[3]}));
-    }
-
-    #[test]
-    fn a_materialized_blob_is_the_blob_reference() {
-        let result = json!({
-            "content": [
-                {"type":"text","text":"blob b1"},
-                {"type":"resource_link","uri":"svcd://blob/b1"}
-            ],
-            "structuredContent": {"$blob":"b1","size":4},
-            "isError": false
-        });
-        assert_eq!(
-            step_value(result).expect("value"),
-            json!({"$blob":"b1","size":4})
-        );
-    }
-
-    #[test]
-    fn several_content_blocks_stay_one_content_array() {
-        let result = json!({
-            "content": [{"type":"text","text":"a"},{"type":"text","text":"b"}],
-            "isError": false
-        });
-        assert_eq!(
-            step_value(result).expect("value"),
-            json!({"content":[{"type":"text","text":"a"},{"type":"text","text":"b"}]})
-        );
-    }
-
-    #[test]
-    fn an_empty_result_is_null() {
-        assert_eq!(
-            step_value(json!({"content":[],"isError":false})).expect("value"),
-            Value::Null
-        );
-    }
 
     #[test]
     fn an_error_result_is_a_step_failure() {

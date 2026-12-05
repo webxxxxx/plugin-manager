@@ -140,6 +140,10 @@
       "concept": "wire/message",
       "layer": "wire"
     },
+    "tool": {
+      "concept": "wire/message",
+      "layer": "wire"
+    },
     "reactor": {
       "concept": "wire/contract",
       "layer": "wire"
@@ -811,6 +815,7 @@
     "src/wire/message/ipc.rs": "ipc",
     "src/wire/message/mod.rs": "wire",
     "src/wire/message/rpc.rs": "rpc",
+    "src/wire/message/tool.rs": "tool",
     "src/wire/mod.rs": "wire",
     "src/wire/sse.rs": "wire",
     "src/wire/ws/accept.rs": "wire",
