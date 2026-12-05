@@ -148,6 +148,12 @@ pub enum Command {
     #[cfg(feature = "flow")]
     FlowUpsert {
         definition: Value,
+        /// `If-Match` from the editor. `None` for CLI/MCP callers that do not
+        /// do optimistic concurrency.
+        if_match: Option<String>,
+        /// True for the HTTP editor: replacing an existing definition without
+        /// `If-Match` is refused. Creation may omit it.
+        require_if_match: bool,
     },
     /// Delete one flow definition and reload (#508).
     #[cfg(feature = "flow")]

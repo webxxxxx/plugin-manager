@@ -19,6 +19,20 @@ pub(crate) fn validate(host: &Supervisor, value: &Value) -> Validation {
 /// 同一趟还会在**没有候选**的 registry 上再跑一次。只报候选进来之后新出现的问题：
 /// 调用方在验一份草稿，别的流本来就有的毛病不该算到草稿头上（#607）。
 pub(crate) fn validate_against(registry: &Registry, limits: &Limits, value: &Value) -> Validation {
+    if let Some(layout) = value.get("layout") {
+        if let Err(detail) = validate_layout(layout) {
+            return Validation {
+                service: None,
+                issues: vec![Issue {
+                    code: "definition".into(),
+                    detail,
+                    flow: value.get("id").and_then(Value::as_str).map(str::to_string),
+                    step: None,
+                    path: None,
+                }],
+            };
+        }
+    }
     let service = match definition::parse_definition(value, "", limits) {
         Ok(service) => service,
         Err(error) => {
@@ -87,6 +101,65 @@ pub(crate) fn validate_against(registry: &Registry, limits: &Limits, value: &Val
         service: survived.then_some(service),
         issues,
     }
+}
+
+/// 顶层的 `layout` 是编辑器元数据：loader 忽略它，但 `flow.validate` /
+/// `flow.upsert` 仍要拒绝坏形状，避免把垃圾写进定义。
+fn validate_layout(layout: &Value) -> Result<(), String> {
+    const MAX_POSITIONS: usize = 512;
+    let object = layout
+        .as_object()
+        .ok_or_else(|| "layout must be an object".to_string())?;
+    for key in object.keys() {
+        if !matches!(key.as_str(), "schema" | "positions" | "end") {
+            return Err(format!("layout has unknown field \"{key}\""));
+        }
+    }
+    if object.get("schema").and_then(Value::as_u64) != Some(1) {
+        return Err("layout.schema must be 1".into());
+    }
+    let positions = object
+        .get("positions")
+        .and_then(Value::as_object)
+        .ok_or_else(|| "layout.positions must be an object".to_string())?;
+    if positions.len() > MAX_POSITIONS {
+        return Err(format!("layout.positions exceeds {MAX_POSITIONS} entries"));
+    }
+    for (step, point) in positions {
+        if !crate::kernel::registry::valid_id(step) {
+            return Err(format!(
+                "layout.positions has an invalid step id \"{step}\""
+            ));
+        }
+        layout_point(point, "layout.positions")?;
+    }
+    // `end` 是可选的；旧客户端/FlowDoc 曾经写 null，按缺失处理，避免
+    // 一个展示字段把整份定义挡在门外。
+    if let Some(end) = object.get("end").filter(|value| !value.is_null()) {
+        layout_point(end, "layout.end")?;
+    }
+    Ok(())
+}
+
+fn layout_point(point: &Value, what: &str) -> Result<(), String> {
+    let object = point
+        .as_object()
+        .ok_or_else(|| format!("{what} must be an object"))?;
+    for key in object.keys() {
+        if key != "x" && key != "y" {
+            return Err(format!("{what} has unknown field \"{key}\""));
+        }
+    }
+    for key in ["x", "y"] {
+        let value = object
+            .get(key)
+            .and_then(Value::as_f64)
+            .ok_or_else(|| format!("{what}.{key} must be a number"))?;
+        if !value.is_finite() {
+            return Err(format!("{what}.{key} must be finite"));
+        }
+    }
+    Ok(())
 }
 
 /// 把 loader 的 `flow.<code>: <detail>` 字符串投影成一条 issue。
@@ -488,6 +561,52 @@ mod tests {
             ),
         );
         assert!(result.ok(), "unexpected issues: {:?}", result.issues);
+    }
+
+    #[test]
+    fn a_top_level_layout_is_validated_with_the_definition() {
+        let mut candidate = draft(
+            "draft",
+            json!([{"id": "probe", "target": "svc.health", "input": {}}]),
+        );
+        candidate["layout"] = json!({
+            "schema": 1,
+            "positions": {"probe": {"x": 12, "y": 34}},
+            "end": {"x": 300, "y": 34}
+        });
+        assert!(
+            validate_against(&registry(), &test_default(), &candidate).ok(),
+            "a well-formed top-level layout is accepted"
+        );
+
+        candidate["layout"] = json!({"schema": 1, "positions": {}, "end": null});
+        assert!(
+            validate_against(&registry(), &test_default(), &candidate).ok(),
+            "an optional end may be null or absent"
+        );
+
+        candidate["layout"] = json!({"schema": 2, "positions": {}});
+        let result = validate_against(&registry(), &test_default(), &candidate);
+        assert!(!result.ok());
+        assert!(
+            result.issues[0].detail.contains("layout.schema"),
+            "{:?}",
+            result.issues
+        );
+
+        for bad in [
+            json!({"schema": 1, "positions": {"probe": {"x": 1}}}),
+            json!({"schema": 1, "positions": {"BAD ID": {"x": 1, "y": 2}}}),
+            json!({"schema": 1, "positions": {}, "end": {"x": 1, "y": "2"}}),
+        ] {
+            candidate["layout"] = bad;
+            let result = validate_against(&registry(), &test_default(), &candidate);
+            assert!(
+                !result.ok(),
+                "layout should be rejected: {}",
+                result.issues[0].detail
+            );
+        }
     }
 
     #[test]

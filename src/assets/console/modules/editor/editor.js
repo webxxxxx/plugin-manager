@@ -32,7 +32,20 @@ function feNodeText(id) {
 }
 
 function flowEditorTemplate() {
-  return { schema: 1, id: '', version: '0.1.0', desc: '', flow: { steps: [] } };
+  return { schema: 1, id: '', version: '0.1.0', desc: '', layout: { schema: 1, positions: {} }, flow: { steps: [] } };
+}
+
+// 一个文档的编辑器条目：`doc` 就是 FlowDoc 的 definition，所有读写走同一份
+// 对象，避免 model 与编辑器各持一份克隆后分叉。
+function feDocEntry(definition, revision, root) {
+  const model = new FlowModel.FlowDoc(definition, revision);
+  return {
+    doc: model.definition,
+    model: model,
+    revision: revision || '',
+    dirty: false,
+    root: root
+  };
 }
 
 function openFlowEditor(flowId) {
@@ -65,7 +78,7 @@ function openFlowEditor(flowId) {
     keyHandler: null
   };
   FLOW_EDITOR = state;
-  state.docs[rootKey] = { doc: flowEditorTemplate(), dirty: false, root: true };
+  state.docs[rootKey] = feDocEntry(flowEditorTemplate(), '', true);
   state.selection = { kind: 'node', docKey: rootKey, id: FE_START_ID };
   feApplyMobileTab();
   state.keyHandler = function (event) {
@@ -139,9 +152,9 @@ function closeFlowEditor(force) {
 
 function flowEditorLoad(flowId) {
   const owner = FLOW_EDITOR;
-  flowEditorFetch(flowId).then(function (definition) {
+  flowEditorFetch(flowId).then(function (record) {
     if (FLOW_EDITOR !== owner || owner.rootKey !== flowId) return;
-    owner.docs[flowId] = { doc: definition, dirty: false, root: true };
+    owner.docs[flowId] = feDocEntry(record.definition, record.revision || '', true);
     flowEditorBoot();
   }).catch(function (error) {
     if (FLOW_EDITOR !== owner) return;
@@ -152,9 +165,7 @@ function flowEditorLoad(flowId) {
 }
 
 function flowEditorFetch(flowId) {
-  return api('/api/v1/flows/' + encodeURIComponent(flowId) + '/definition').then(function (record) {
-    return record.definition;
-  });
+  return api('/api/v1/flows/' + encodeURIComponent(flowId) + '/definition');
 }
 
 function flowEditorBoot() {
@@ -250,6 +261,7 @@ function flowEditorKindLabel(kind) {
   if (kind === 'plugin') return '插件';
   if (kind === 'flow') return '流';
   if (kind === 'mcp') return 'MCP';
+  if (kind === 'value') return '值节点';
   return kind;
 }
 
@@ -265,16 +277,9 @@ function flowEditorInputs(step) {
   });
 }
 
-// 输出端口：有 outputSchema 就按字段；声明了 stream 或没有 schema 就整块一个。
+// 输出端口：有 output 映射就按映射字段；否则按 capability.outputSchema。
 function flowEditorOutputs(step) {
-  const row = flowEditorRow(step.target);
-  if (step.stream) return [{ key: 'output', whole: true, note: step.stream.mode === 'fold' ? 'fold 累加值' : 'collect 数组' }];
-  const schema = row && row.outputSchema;
-  const props = schema && schema.properties;
-  if (!props || !Object.keys(props).length) return [{ key: 'output', whole: true, note: '整块输出' }];
-  return Object.keys(props).map(function (key) {
-    return { key: key, whole: false, type: (props[key] && props[key].type) || 'value' };
-  });
+  return FlowModel.outputPorts(step, flowEditorRow(step.target));
 }
 
 function flowEditorSlot(step, key, whole) {
@@ -300,17 +305,7 @@ function flowEditorExtraKeys(step) {
 }
 
 function flowEditorRefs(step) {
-  const found = [];
-  const walk = function (node, path) {
-    if (!node || typeof node !== 'object') return;
-    if (typeof node.$from === 'string') {
-      found.push({ at: path, path: node.$from });
-      return;
-    }
-    Object.keys(node).forEach(function (key) { walk(node[key], path.concat([key])); });
-  };
-  walk(step.input || {}, []);
-  return found;
+  return FlowModel.stepRefs(step);
 }
 
 function flowEditorRefStep(path) {
@@ -339,12 +334,33 @@ function fePosKey(docKey, id) {
 }
 
 function fePos(docKey, id) {
-  return (FLOW_EDITOR && FLOW_EDITOR.positions[fePosKey(docKey, id)]) || null;
+  const entry = FLOW_EDITOR && FLOW_EDITOR.docs[docKey];
+  const layout = entry && entry.doc && entry.doc.layout;
+  const stored = layout && layout.positions && layout.positions[id];
+  return stored || (FLOW_EDITOR && FLOW_EDITOR.positions[fePosKey(docKey, id)]) || null;
 }
 
 function feSetPos(docKey, id, x, y) {
   if (!FLOW_EDITOR) return;
-  FLOW_EDITOR.positions[fePosKey(docKey, id)] = { x: Math.round(x), y: Math.round(y) };
+  const point = { x: Math.round(x), y: Math.round(y) };
+  FLOW_EDITOR.positions[fePosKey(docKey, id)] = point;
+  const entry = FLOW_EDITOR.docs[docKey];
+  if (entry && entry.doc) {
+    const layout = FlowModel.layoutOf(entry.doc);
+    layout.positions[id] = point;
+    entry.doc.layout = layout;
+  }
+}
+
+function feMove(docKey, id, x, y) {
+  const entry = FLOW_EDITOR && FLOW_EDITOR.docs[docKey];
+  if (entry && entry.model) {
+    entry.model.move(id, x, y);
+    FLOW_EDITOR.positions[fePosKey(docKey, id)] = { x: Math.round(x), y: Math.round(y) };
+  } else {
+    feSetPos(docKey, id, x, y);
+  }
+  flowEditorMarkDirty(docKey);
 }
 
 function feStartPos() {
@@ -353,45 +369,31 @@ function feStartPos() {
 
 function feEndPos(docKey) {
   const state = FLOW_EDITOR;
-  const stored = state && state.endPos[docKey];
+  const entry = state && state.docs[docKey];
+  const layout = entry && entry.doc && entry.doc.layout;
+  const stored = (layout && layout.end) || (state && state.endPos[docKey]);
   return stored || { x: FE_STEP_X + 3 * FE_COL_W, y: FE_BODY_TOP };
 }
 
 function feSetEndPos(docKey, x) {
   if (!FLOW_EDITOR) return;
-  FLOW_EDITOR.endPos[docKey] = { x: Math.max(FE_STEP_X, x), y: FE_BODY_TOP };
+  const point = { x: Math.max(FE_STEP_X, x), y: FE_BODY_TOP };
+  FLOW_EDITOR.endPos[docKey] = point;
+  const entry = FLOW_EDITOR.docs[docKey];
+  if (entry && entry.doc) {
+    const layout = FlowModel.layoutOf(entry.doc);
+    layout.end = point;
+    entry.doc.layout = layout;
+  }
 }
 
 function feEnsureLayout(docKey) {
   const steps = flowEditorSteps(docKey);
-  const byId = {};
-  steps.forEach(function (step) { byId[step.id] = step; });
-  const memo = {};
-  const visiting = {};
-  const depth = function (id) {
-    if (memo[id] !== undefined) return memo[id];
-    if (visiting[id]) return 0;
-    visiting[id] = true;
-    let value = 0;
-    const step = byId[id];
-    (step && step.needs || []).forEach(function (need) {
-      if (byId[need]) value = Math.max(value, depth(need) + 1);
-    });
-    delete visiting[id];
-    memo[id] = value;
-    return value;
-  };
-  steps.forEach(function (step) { depth(step.id); });
-  const columns = {};
+  const defaults = FlowModel.defaultPositions(steps);
   steps.forEach(function (step) {
-    const column = memo[step.id] || 0;
-    (columns[column] = columns[column] || []).push(step);
-  });
-  Object.keys(columns).forEach(function (column) {
-    columns[column].forEach(function (step, row) {
-      if (fePos(docKey, step.id)) return;
-      feSetPos(docKey, step.id, FE_STEP_X + Number(column) * FE_COL_W, FE_BODY_TOP + row * FE_ROW_H);
-    });
+    if (fePos(docKey, step.id)) return;
+    const point = defaults[step.id] || { x: FE_STEP_X, y: FE_BODY_TOP };
+    feSetPos(docKey, step.id, point.x, point.y);
   });
 }
 
@@ -596,34 +598,10 @@ function flowEditorDeleteStep(docKey, id) {
   const step = flowEditorStep(docKey, id);
   if (!step) return;
   const entry = flowEditorEntry(docKey);
-  entry.doc.flow.steps = flowEditorSteps(docKey).filter(function (item) { return item.id !== id; });
-  const dropRefs = function (node) {
-    if (!node || typeof node !== 'object') return node;
-    if (typeof node.$from === 'string') return flowEditorRefStep(node.$from) === id ? undefined : node;
-    Object.keys(node).forEach(function (key) {
-      const next = dropRefs(node[key]);
-      if (next === undefined) delete node[key];
-      else node[key] = next;
-    });
-    return node;
-  };
-  flowEditorSteps(docKey).forEach(function (other) {
-    if ((other.needs || []).indexOf(id) >= 0) {
-      other.needs = other.needs.filter(function (need) { return need !== id; });
-    }
-    other.input = dropRefs(other.input || {}) || {};
-    if (other.output) {
-      const nextOutput = dropRefs(other.output);
-      if (nextOutput === undefined) delete other.output;
-      else other.output = nextOutput;
-    }
-  });
-  const capability = entry.doc.flow && entry.doc.flow.capability;
-  if (capability && capability.output === id) delete capability.output;
-  ['on_complete', 'on_error'].forEach(function (name) {
-    const notify = entry.doc.flow[name];
-    if (notify && notify.input) notify.input = dropRefs(notify.input) || {};
-  });
+  if (!entry || !entry.model) return;
+  // 删除、清 needs/input/output/when/loop/repeat 引用、清 layout 与
+  // on_complete/on_error 都走 FlowDoc；编辑器不再维护第二份删除逻辑。
+  entry.model.removeStep(id);
   delete state.expanded[feExpansionKey(docKey, id)];
   delete state.positions[fePosKey(docKey, id)];
   const links = feEnsureLinks(docKey);
@@ -714,9 +692,9 @@ function flowEditorExpand(docKey, stepId) {
   }
   state.busy = true;
   flowEditorRender();
-  flowEditorFetch(childKey).then(function (definition) {
+  flowEditorFetch(childKey).then(function (record) {
     if (FLOW_EDITOR !== owner) return;
-    owner.docs[childKey] = { doc: definition, dirty: false, root: false };
+    owner.docs[childKey] = feDocEntry(record.definition, record.revision || '', false);
     owner.expanded[feExpansionKey(docKey, stepId)] = childKey;
     owner.busy = false;
     feSelectNode(docKey, stepId);
@@ -769,6 +747,7 @@ function flowEditorConnect(docKey, fromId, toId) {
   const to = flowEditorStep(docKey, toId);
   if (!from || !to) return '步骤不存在';
   if (fromId === toId) return '不能连自己';
+  if (!to.target) return '值节点没有 input；请在它的 output 里引用来源';
   if (flowEditorAncestors(docKey, fromId)[toId]) return '会成环：' + toId + ' 已经是 ' + fromId + ' 的上游';
   const links = feEnsureLinks(docKey);
   // 有 step 连入/连出后，同一方向的 start/end 线就没有意义了；起止线只
@@ -818,6 +797,26 @@ function flowEditorDeleteEdge(docKey, kind, fromId, toId) {
       return node;
     };
     step.input = drop(step.input || {}) || {};
+    if (step.output) {
+      const next = drop(step.output);
+      if (next === undefined) delete step.output;
+      else step.output = next;
+    }
+    if (step.when !== undefined) {
+      const next = drop(step.when);
+      if (next === undefined) delete step.when;
+      else step.when = next;
+    }
+    if (step.loop) {
+      const next = drop(step.loop);
+      if (next === undefined || !next.over) delete step.loop;
+      else step.loop = next;
+    }
+    if (step.repeat) {
+      const next = drop(step.repeat);
+      if (next === undefined || !next.until) delete step.repeat;
+      else step.repeat = next;
+    }
     step.needs = (step.needs || []).filter(function (need) { return need !== fromId; });
     flowEditorRefs(step).forEach(function (ref) {
       const id = flowEditorRefStep(ref.path);
@@ -883,6 +882,8 @@ function flowEditorRelayout() {
       if (key.indexOf(prefix) === 0) delete state.positions[key];
     });
     delete state.endPos[docKey];
+    const entry = state.docs[docKey];
+    if (entry && entry.model) entry.model.relayout();
   });
   state.checked = false;
   flowEditorTouched();
@@ -894,42 +895,33 @@ function feEdgeLabel(edge) {
   if (edge.kind === 'needs') return 'needs';
   const names = [];
   (edge.refs || []).forEach(function (ref) {
-    const field = ref.path.split('/output/')[1] || 'output';
+    let field = ref.at && ref.at.length ? ref.at[0] : 'output';
+    if (ref.path.indexOf('/output/') >= 0) field = ref.path.split('/output/')[1];
     if (names.indexOf(field) < 0) names.push(field);
   });
   return names.join(', ');
 }
 
-// 画布上的边：step 之间按 refs / needs 生成；起止线只来自编辑器记录的
-// start / end 连接，不再按根/叶自动补。新节点因此默认是孤立的。
+// 画布上的边：step 之间由 buildView 从所有引用生成；start/end 只是编辑器的
+// 视觉装饰，不再参与保存校验。
 function flowEditorEdges(docKey) {
+  const state = FLOW_EDITOR;
   const steps = flowEditorSteps(docKey);
   const byId = {};
   steps.forEach(function (step) { byId[step.id] = step; });
-  const edges = [];
-  steps.forEach(function (step) {
-    const refs = flowEditorRefs(step);
-    const byFrom = {};
-    refs.forEach(function (ref) {
-      const fromId = flowEditorRefStep(ref.path);
-      if (fromId && byId[fromId]) (byFrom[fromId] = byFrom[fromId] || []).push(ref);
-    });
-    Object.keys(byFrom).forEach(function (fromId) {
-      edges.push({ kind: 'ref', from: fromId, to: step.id, refs: byFrom[fromId] });
-    });
-    (step.needs || []).forEach(function (need) {
-      if (!byId[need]) return;
-      if (byFrom[need]) return;
-      edges.push({ kind: 'needs', from: need, to: step.id, refs: [] });
-    });
+  const view = FlowModel.buildView(flowEditorDoc(docKey), state.targets);
+  const edges = view.edges.map(function (edge) {
+    return { kind: edge.kind, from: edge.from, to: edge.to, refs: edge.refs || [] };
   });
   const links = feEnsureLinks(docKey);
-  const cap = flowEditorDoc(docKey) && flowEditorDoc(docKey).flow && flowEditorDoc(docKey).flow.capability;
+  // 起点仍是编辑器手工连的装饰；终点按 buildView 的 sinks 显示，manual end
+  // 只作为没有任何 sinks 时的兜底。entry/sinks 都不参与保存校验。
+  const sinks = view.sinks.length ? view.sinks : Object.keys(links.end);
   Object.keys(links.start).forEach(function (stepId) {
     if (byId[stepId]) edges.push({ kind: 'start', from: FE_START_ID, to: stepId, refs: [] });
   });
-  Object.keys(links.end).forEach(function (stepId) {
-    if (byId[stepId]) edges.push({ kind: 'end', from: stepId, to: FE_END_ID, refs: [], reply: !!(cap && cap.output === stepId) });
+  sinks.forEach(function (stepId) {
+    if (byId[stepId]) edges.push({ kind: 'end', from: stepId, to: FE_END_ID, refs: [], reply: view.entry === stepId });
   });
   return edges;
 }
@@ -985,32 +977,22 @@ function flowEditorLint(doc, docKey) {
       const id = flowEditorRefStep(ref.path);
       if (!id) return;
       if (!byId[id]) {
-        found.push({ step: step.id, path: '/flow/steps/' + index + '/input', code: 'lint.ref', detail: 'step "' + step.id + '": 引用了不存在的步骤 ' + ref.path });
+        // buildView 已经为同一处悬空引用产出 issue；这里只补 needs 祖先检查，
+        // 免得同一个问题报两遍。
       } else if (!ancestors(step.id)[id]) {
         found.push({ step: step.id, path: '/flow/steps/' + index + '/input', code: 'lint.ref', detail: 'step "' + step.id + '": 引用了 ' + id + '，但它不在 needs 上' });
       }
     });
   });
-  if (docKey) {
-    const degree = feStepDegree(docKey);
-    const links = feEnsureLinks(docKey);
-    steps.forEach(function (step, index) {
-      if (!degree.incoming[step.id] && !links.start[step.id]) {
-        found.push({
-          step: step.id,
-          path: '/flow/steps/' + index + '/needs',
-          code: 'lint.connection.in',
-          detail: 'step "' + step.id + '": 还没有上游连线；从 start 或上一个 step 连入'
-        });
-      }
-      if (!degree.outgoing[step.id] && !links.end[step.id]) {
-        found.push({
-          step: step.id,
-          path: '/flow/steps/' + index + '/needs',
-          code: 'lint.connection.out',
-          detail: 'step "' + step.id + '": 还没有下游连线；连到下一个 step 或 end'
-        });
-      }
+  if (FLOW_EDITOR) {
+    FlowModel.buildView(doc, FLOW_EDITOR.targets).issues.forEach(function (issue) {
+      const index = steps.findIndex(function (step) { return step.id === issue.step; });
+      found.push({
+        step: issue.step,
+        path: '/flow/steps/' + (index < 0 ? 0 : index) + '/input',
+        code: 'lint.ref',
+        detail: issue.detail
+      });
     });
   }
   return found;
@@ -1337,17 +1319,38 @@ function flowEditorSave() {
       }
       const docKey = keys[index];
       const doc = state.docs[docKey].doc;
-      api('/api/v1/flows/' + encodeURIComponent(doc.id) + '/definition', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(doc)
+      const entry = state.docs[docKey];
+      putFlowDefinition(doc.id, doc, entry.revision).then(function () {
+        return flowEditorFetch(doc.id).then(function (record) {
+          if (FLOW_EDITOR !== owner) return;
+          const entry = FLOW_EDITOR.docs[docKey];
+          if (!entry) return;
+          entry.revision = record.revision || '';
+          if (entry.model) entry.model.revision = entry.revision;
+          entry.dirty = false;
+          // 新建的首存之后，这个文档就是“已有流”：把 rootKey / docs 从
+          // `$new` 挪到真实 id，id 输入框随之只读，后续保存也带 If-Match。
+          if (docKey === '$new' && doc.id) {
+            delete FLOW_EDITOR.docs['$new'];
+            FLOW_EDITOR.docs[doc.id] = entry;
+            FLOW_EDITOR.rootKey = doc.id;
+            if (FLOW_EDITOR.selection && FLOW_EDITOR.selection.docKey === '$new') {
+              FLOW_EDITOR.selection.docKey = doc.id;
+            }
+          }
+        }).catch(function () {});
       }).then(function () {
         putAt(index + 1);
       }).catch(function (error) {
         if (FLOW_EDITOR !== owner) return;
         owner.busy = false;
         flowEditorRender();
-        if (String(error.message) !== '需要登录') flowEditorFail('保存 ' + doc.id + ' 失败：' + error.message);
+        if (String(error.message) === '需要登录') return;
+        if (error.status === 409) {
+          flowEditorFail('流定义已被另一个页面修改；关闭编辑器后重新打开再改，避免覆盖别人的改动');
+          return;
+        }
+        flowEditorFail('保存 ' + doc.id + ' 失败：' + error.message);
       });
     };
     putAt(0);

@@ -55,6 +55,15 @@ call policy 边界、旧定义怎么迁移”。没有答案的票按未定语�
 
 避免用「工作流、pipeline」称呼 flow（GLOSSARY 的「流（Flow）」词条）。
 
+### 2.1 编辑器元数据：顶层 `layout`
+
+`definition.layout` 是编辑器写的位置/端点（#626），不是 flow 语义的一部分：
+
+- 形状：`{schema: 1, positions: {<step-id>: {x, y}}, end?: {x, y}}`。
+- engine / checkpoint 不读它；checkpoint 的 binding 只取 `flow` 段，所以移动节点不会让已有 run 的 checkpoint 失效。
+- `flow.validate` / `flow.upsert` 会校验它的形状；`flow.get` 原样返回。
+- 编辑器保存 `PUT /api/v1/flows/{id}/definition` 时带 `If-Match: <revision>`；新建可以省略。revision 是整份文档（含 layout）的内容哈希。
+
 ---
 
 ## 3. 结果格

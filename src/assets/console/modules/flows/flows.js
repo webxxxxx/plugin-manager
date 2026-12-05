@@ -345,10 +345,13 @@ function uploadFlowFile(file) {
 
 function saveUploadedFlow(id, definition) {
   lock(true);
-  api(flowDefinitionUrl(id), {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(definition)
+  api(flowDefinitionUrl(id)).then(function (record) {
+    return record.revision || '';
+  }).catch(function (error) {
+    if (error.status === 404) return '';
+    throw error;
+  }).then(function (revision) {
+    return putFlowDefinition(id, definition, revision);
   }).then(function (result) {
     toast('已' + (result && result.replaced ? '更新' : '上传') + '流定义 ' + id, 'ok');
     FLOW_QUERY = '';
@@ -508,9 +511,20 @@ function flowDefinitionUrl(id) {
   return '/api/v1/flows/' + encodeURIComponent(id) + '/definition';
 }
 
+// 所有 flow 定义写入都走这里：有 revision 就带 If-Match，新建/CLI 风格可省略。
+function putFlowDefinition(id, definition, revision) {
+  const headers = { 'Content-Type': 'application/json' };
+  if (revision) headers['If-Match'] = revision;
+  return api(flowDefinitionUrl(id), {
+    method: 'PUT',
+    headers: headers,
+    body: JSON.stringify(definition)
+  });
+}
+
 function openDefinition(flowId) {
   api(flowDefinitionUrl(flowId)).then(function (record) {
-    showDefinitionEditor(flowId, record.definition, record.file, false);
+    showDefinitionEditor(flowId, record.definition, record.file, false, record.revision || '');
   }).catch(function (error) {
     if (String(error.message) !== '需要登录') toast('流定义加载失败：' + error.message, 'err');
   });
@@ -534,7 +548,7 @@ function flowDefinitionTemplate() {
   };
 }
 
-function showDefinitionEditor(flowId, definition, file, isNew) {
+function showDefinitionEditor(flowId, definition, file, isNew, revision) {
   const dialog = openDialog({
     className: 'flow-definition-dialog',
     title: isNew ? '添加流定义' : '流定义 · ' + flowId,
@@ -588,15 +602,11 @@ function showDefinitionEditor(flowId, definition, file, isNew) {
       return;
     }
     const targetId = parsed.id;
-    const write = function () {
+    const write = function (ifMatch) {
       save.disabled = true;
       cancel.disabled = true;
       format.disabled = true;
-      api(flowDefinitionUrl(targetId), {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(parsed)
-      }).then(function () {
+      putFlowDefinition(targetId, parsed, ifMatch).then(function () {
         toast((isNew ? '已添加' : '已保存') + '流定义 ' + targetId, 'ok');
         dialog.close();
         if (isNew) {
@@ -618,9 +628,23 @@ function showDefinitionEditor(flowId, definition, file, isNew) {
         title: '替换流定义',
         message: '已存在流「' + targetId + '」，用这份定义替换它？',
         confirmLabel: '替换'
-      }).then(function (ok) { if (ok) write(); });
+      }).then(function (ok) {
+        if (!ok) return;
+        // 走“新建”入口但 id 已存在：先取 revision，再按替换发送 If-Match，
+        // 否则服务端会用 409 拒绝这次静默覆盖。
+        api(flowDefinitionUrl(targetId)).then(function (record) {
+          write(record.revision || '');
+        }).catch(function (error) {
+          if (String(error.message) === '需要登录') return;
+          errorBox.textContent = '读取现有 revision 失败：' + error.message;
+          errorBox.hidden = false;
+          save.disabled = false;
+          cancel.disabled = false;
+          format.disabled = false;
+        });
+      });
     } else {
-      write();
+      write(isNew ? '' : revision);
     }
   };
   dialog.actions.appendChild(format);
@@ -739,11 +763,7 @@ function openTriggerEditor(flowId, triggerId) {
           next.push(draft);
         }
         latestDefinition.flow.triggers = next;
-        return api(flowDefinitionUrl(flowId), {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(latestDefinition)
-        });
+        return putFlowDefinition(flowId, latestDefinition, latest.revision);
       }).then(function () {
         done();
       }).catch(function (error) {
