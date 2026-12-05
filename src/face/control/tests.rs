@@ -178,6 +178,21 @@ fn flow_authoring_methods_parse() {
     };
     assert_eq!(parsed["id"], "digest");
 
+    let Command::FlowEstimate { definition: parsed } =
+        command("flow.estimate", json!({"definition": definition}))
+    else {
+        panic!("flow.estimate did not parse");
+    };
+    assert_eq!(parsed["id"], "digest");
+
+    let Command::FlowStats { flow, since_secs } =
+        command("flow.stats", json!({"flow": "digest", "since_secs": 3600}))
+    else {
+        panic!("flow.stats did not parse");
+    };
+    assert_eq!(flow.as_deref(), Some("digest"));
+    assert_eq!(since_secs, Some(3600));
+
     let Command::FlowTargets { service } = command("flow.targets", json!({"service": "plug"}))
     else {
         panic!("flow.targets did not parse");

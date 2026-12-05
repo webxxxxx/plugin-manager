@@ -269,7 +269,7 @@ impl FileStore {
                 if entry.path().extension().and_then(|ext| ext.to_str()) != Some("json") {
                     continue;
                 }
-                if let Ok(bytes) = fs::read(&entry.path()) {
+                if let Ok(bytes) = fs::read(entry.path()) {
                     if let Ok(record) = serde_json::from_slice::<RunRecord>(&bytes) {
                         if let Some(id) = record.input_blob {
                             if let Some(hex) = id.strip_prefix("sha256:") {

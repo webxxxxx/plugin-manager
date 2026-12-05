@@ -10,10 +10,9 @@ use crate::kernel::registry::{Registry, COMPOSITE_TAG};
 use crate::orchestrate::model::{Expr, Flow, Step};
 use crate::platform::limits::Limits;
 
-/// 记录内联预览的上限；超过它的流输出要落 blob（与 `PREVIEW_BYTES` 同口径）。
-const INLINE_PREVIEW_BYTES: u64 = 8 * 1024;
-/// 子流递归估计的深度上限，与加载期 `MAX_FLOW_DEPTH` 一致。
-const MAX_ESTIMATE_DEPTH: usize = 8;
+/// 记录内联预览的上限；超过它的流输出可能落 blob（与 `PREVIEW_BYTES` 同口径）。
+use crate::orchestrate::check::budget::MAX_FLOW_DEPTH;
+const INLINE_PREVIEW_BYTES: u64 = crate::orchestrate::ops::PREVIEW_BYTES as u64;
 
 /// 对外入口：先走生产 validate（target/环/深度），再做静态估计。
 pub(crate) fn estimate(host: &super::host::Supervisor, definition: &Value) -> Value {
@@ -42,22 +41,36 @@ pub(crate) fn estimate(host: &super::host::Supervisor, definition: &Value) -> Va
             })
         }
     };
-    let mut value = estimate_flow(&flow, &host.registry, &host.config.limits, max_steps);
+    let mut value =
+        estimate_flow_with(&flow, &host.registry, &host.config.limits, max_steps, false);
     // validate 的 issues（自引用、环、深度、已有 id）也并进来，load 与 estimate
-    // 不给出两套结论。
-    let mut issues = validation
-        .issues
-        .into_iter()
-        .map(|issue| json!({ "level": "error", "code": issue.code, "detail": issue.detail }))
-        .collect::<Vec<_>>();
-    if let Some(estimated) = value["issues"].as_array() {
-        issues.extend(estimated.iter().cloned());
+    // 不给出两套结论。estimate_flow_with(report=false) 不再重复缺 target。
+    merge_validation(
+        &mut value,
+        validation
+            .issues
+            .into_iter()
+            .map(|issue| (issue.code, issue.detail))
+            .collect(),
+    );
+    value
+}
+
+/// 把生产 validate 的 issues 合进估计报告；按 `(code, detail)` 去重。
+fn merge_validation(value: &mut Value, validation: Vec<(String, String)>) {
+    let mut issues = value["issues"].as_array().cloned().unwrap_or_default();
+    for (code, detail) in validation {
+        let duplicate = issues
+            .iter()
+            .any(|issue| issue["code"] == code && issue["detail"] == detail);
+        if !duplicate {
+            issues.push(json!({ "level": "error", "code": code, "detail": detail }));
+        }
     }
     value["issues"] = json!(issues);
     value["ok"] = json!(!value["issues"]
         .as_array()
         .is_some_and(|issues| issues.iter().any(|issue| issue["level"] == "error")));
-    value
 }
 
 /// 一个 step 的扇出区间：`exact` 为真时 min == max。
@@ -80,12 +93,25 @@ impl Fanout {
     }
 }
 
-/// 静态估计一条 flow（子流会递归展开）。
+/// 静态估计一条 flow（子流会递归展开）；生产走 `estimate`，这里只给测试。
+#[cfg(test)]
 pub(crate) fn estimate_flow(
     flow: &Flow,
     registry: &Registry,
     limits: &Limits,
     max_steps: u64,
+) -> Value {
+    estimate_flow_with(flow, registry, limits, max_steps, true)
+}
+
+/// `report_missing_targets = false` 时由生产 `validate` 负责报缺 target，
+/// 避免同一问题在报告里出现两次。
+fn estimate_flow_with(
+    flow: &Flow,
+    registry: &Registry,
+    limits: &Limits,
+    max_steps: u64,
+    report_missing_targets: bool,
 ) -> Value {
     let mut calls_min = 0u64;
     let mut calls_max = 0u64;
@@ -94,6 +120,7 @@ pub(crate) fn estimate_flow(
     let mut targets = Vec::new();
     let mut issues = Vec::new();
     let mut blob_needed = false;
+    let mut inline_bytes_upper = 0u64;
     let mut visited = std::collections::BTreeSet::new();
     estimate_into(
         flow,
@@ -108,6 +135,8 @@ pub(crate) fn estimate_flow(
         &mut targets,
         &mut issues,
         &mut blob_needed,
+        &mut inline_bytes_upper,
+        report_missing_targets,
     );
     if calls_max > max_steps {
         issues.push(json!({
@@ -133,8 +162,9 @@ pub(crate) fn estimate_flow(
         },
         "targets": targets,
         "budget": {
-            "inline_bytes_upper": calls_max.saturating_mul(INLINE_PREVIEW_BYTES),
+            "inline_bytes_upper": inline_bytes_upper,
             "blob_needed": blob_needed,
+            "note": "worst case: a stream step's byte budget above the 8 KiB inline preview can spill to a blob",
         },
     })
 }
@@ -153,6 +183,8 @@ fn estimate_into(
     targets: &mut Vec<Value>,
     issues: &mut Vec<Value>,
     blob_needed: &mut bool,
+    inline_bytes_upper: &mut u64,
+    report_missing_targets: bool,
 ) {
     for step in &flow.steps {
         let fanout = fanout(step, &flow.consts);
@@ -167,7 +199,17 @@ fn estimate_into(
             "running": running,
             "stream_ok": stream_ok,
         }));
-        if !exists {
+        if exists && !stream_ok {
+            issues.push(json!({
+                "level": "error",
+                "code": "flow.stream",
+                "detail": format!(
+                    "step \"{}\": stream is declared but {}.{} has no stream capability",
+                    step.id, step.target.service, step.target.capability
+                ),
+            }));
+        }
+        if !exists && report_missing_targets {
             issues.push(json!({
                 "level": "error",
                 "code": "flow.target",
@@ -176,7 +218,7 @@ fn estimate_into(
                     step.id, step.target.service, step.target.capability
                 ),
             }));
-        } else if !running {
+        } else if exists && !running {
             issues.push(json!({
                 "level": "warn",
                 "code": "flow.stopped",
@@ -186,16 +228,35 @@ fn estimate_into(
                 ),
             }));
         }
-        if let Some(stream) = &step.stream {
-            if stream.max_bytes as u64 > INLINE_PREVIEW_BYTES {
-                *blob_needed = true;
+        let per_call_inline = match &step.stream {
+            Some(stream) => {
+                let cap = stream.max_bytes as u64;
+                // 最坏情况：collect 的字节预算本身就可能超过内联预览。
+                if cap > INLINE_PREVIEW_BYTES {
+                    *blob_needed = true;
+                }
+                cap.max(INLINE_PREVIEW_BYTES)
             }
-        }
+            None => INLINE_PREVIEW_BYTES,
+        };
+        *inline_bytes_upper =
+            inline_bytes_upper.saturating_add(step_max.saturating_mul(per_call_inline));
         // 子流：目标是一条 flow 时把它的调用量乘进来（递归，带上限）。
         if let Some(child) = child_flow(step, registry, limits) {
             if visited.insert(step.target.service.clone()) {
-                if visited.len() <= MAX_ESTIMATE_DEPTH {
-                    let child_value = estimate_flow(&child, registry, limits, max_steps);
+                if visited.len() > MAX_FLOW_DEPTH {
+                    issues.push(json!({
+                        "level": "warn",
+                        "code": "flow.limit",
+                        "detail": format!(
+                            "call chain through \"{}\" is deeper than {MAX_FLOW_DEPTH}; calls below it are not estimated",
+                            step.target.service
+                        ),
+                    }));
+                    step_exact = false;
+                } else {
+                    let child_value =
+                        estimate_flow_with(&child, registry, limits, max_steps, false);
                     let child_min = child_value["scale"]["calls_min"].as_u64().unwrap_or(0);
                     let child_max = child_value["scale"]["calls_max"].as_u64().unwrap_or(0);
                     step_min = step_min.saturating_mul(child_min);
@@ -208,6 +269,12 @@ fn estimate_into(
                                 *exact = false;
                             }
                         }
+                    }
+                    if child_value["budget"]["blob_needed"]
+                        .as_bool()
+                        .unwrap_or(false)
+                    {
+                        *blob_needed = true;
                     }
                 }
                 visited.remove(&step.target.service);
@@ -225,7 +292,6 @@ fn estimate_into(
             "note": fanout.note,
         }));
     }
-    let _ = (calls_min, calls_max, exact);
 }
 
 /// `loop.over` / `repeat.max` 的扇出；`over` 不是字面量或 `/const` 数组时给
@@ -402,6 +468,74 @@ mod tests {
             .as_str()
             .expect("note");
         assert!(note.contains("unknown, at most 10"), "{note}");
+    }
+
+    #[test]
+    fn validation_issues_merge_without_duplicates() {
+        let limits = test_default();
+        let flow = flow(serde_json::json!({"steps": [{"id": "s", "target": "nope.x"}]}));
+        let mut value = estimate_flow_with(&flow, &registry(), &limits, 1024, false);
+        assert!(value["issues"].as_array().expect("issues").is_empty());
+        let issue = (
+            "flow.target".to_string(),
+            "step \"s\" targets missing nope.x".to_string(),
+        );
+        merge_validation(&mut value, vec![issue.clone(), issue]);
+        assert_eq!(value["issues"].as_array().expect("issues").len(), 1);
+        assert_eq!(value["ok"], false);
+    }
+
+    #[test]
+    fn a_stream_step_on_a_non_stream_target_is_an_error() {
+        let value = estimate(
+            serde_json::json!({"steps": [{
+                "id": "s", "target": "svc.version",
+                "stream": {"mode": "collect"}
+            }]}),
+            1024,
+        );
+        assert!(
+            value["issues"]
+                .as_array()
+                .expect("issues")
+                .iter()
+                .any(|issue| issue["code"] == "flow.stream"),
+            "{value}"
+        );
+    }
+
+    #[test]
+    fn a_two_level_dynamic_product_is_unknown_bounded() {
+        // 父级动态扇出 0..10，子流每个 item 调 2 次 → 0..20。
+        let limits = test_default();
+        let child = serde_json::json!({
+            "steps": [{"id": "inner", "target": "svc.version",
+                       "loop": {"over": [1, 2], "max": 2}}],
+            "capability": {"name": "run", "desc": "d", "output": "inner",
+                           "effect": "read", "idempotent": true}
+        });
+        let mut registry = Registry::with_builtin(&limits);
+        let parsed = crate::orchestrate::parse(&child, &limits).expect("child parses");
+        registry
+            .insert(crate::orchestrate::check::service_for(
+                "child".into(),
+                "1.0.0".into(),
+                "d".into(),
+                child.clone(),
+                &parsed,
+                &limits,
+            ))
+            .expect("insert child");
+        let parent = flow(serde_json::json!({
+            "steps": [{
+                "id": "call", "target": "child.run",
+                "loop": {"over": {"$from": "/input/list"}, "max": 10}
+            }]
+        }));
+        let value = estimate_flow(&parent, &registry, &limits, 1024);
+        assert_eq!(value["scale"]["calls_min"], 0);
+        assert_eq!(value["scale"]["calls_max"], 20);
+        assert_eq!(value["scale"]["exact"], false);
     }
 
     #[test]

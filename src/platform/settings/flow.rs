@@ -221,7 +221,7 @@ fn parse_target_concurrency(value: &str, index: usize) -> Result<BTreeMap<String
         };
         let service = service.trim();
         let count = count.trim();
-        if !crate::kernel::registry::valid_id(service) {
+        if !valid_service_id(service) {
             return Err(format!(
                 "line {}: flow_target_concurrency has an invalid service id {:?}",
                 index + 1,
@@ -251,4 +251,18 @@ fn parse_target_concurrency(value: &str, index: usize) -> Result<BTreeMap<String
         }
     }
     Ok(map)
+}
+
+/// 服务 id 的形状（与 `kernel::registry::valid_id` 同一规则）：platform 层不依赖
+/// kernel，所以这里保留一份本地判定，只用于配置校验。
+fn valid_service_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && id
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
 }

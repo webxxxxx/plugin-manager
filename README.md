@@ -273,6 +273,8 @@ headers:
 | `svcd.flow_approve` | `flow.approve` | User | `id` / `run`、`note?`（批准暂停中的 run） |
 | `svcd.flow_resume` | `flow.resume` | User | `id` / `run`、`from?`、`force?`（从 checkpoint 新 run；非幂等 write 需 force） |
 | `svcd.flow_checkpoints` | `flow.checkpoints` | User | `flow?`（列出盘上的 checkpoint） |
+| `svcd.flow_stats` | `flow.stats` | User | `flow?`、`since_secs?`（按 flow / target 聚合保留窗口内的调用与耗时） |
+| `svcd.flow_estimate` | `flow.estimate` | User | `definition`（dry-run 预检：扇出、target、预算） |
 | `svcd.flow_checkpoint_clean` | `flow.checkpoint.clean` | Admin | `flow?`、`older_than_days?` / `older_than?`、`all?`（至少一个过滤） |
 
 几点行为：

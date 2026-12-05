@@ -138,6 +138,8 @@ flow validate feed-digest.json     # 不写盘，跑加载器两段校验
 flow upsert   feed-digest.json     # 写 services.d/<id>.json 并 reload
 flow trigger  feed-digest --input '{"topic":"news"}'
 flow runs     --flow feed-digest
+flow stats    --flow feed-digest --since 7d   # 按 flow / target 聚合耗时与调用
+flow validate feed-digest.json --estimate    # dry-run 预检：扇出、target、预算
 flow show     r-<boot>-<pid>-<seq>
 flow targets  url                  # 看能力是否声明 stream 与入参 schema
 ```

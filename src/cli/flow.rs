@@ -202,9 +202,7 @@ mod orchestrated {
                 estimate = true;
             } else if arg == "--json" {
                 json = true;
-            } else if path.is_none() && !arg.is_empty() && !arg.starts_with('-') {
-                path = Some(arg.clone());
-            } else if path.is_none() && arg == "-" {
+            } else if path.is_none() && (arg == "-" || (!arg.is_empty() && !arg.starts_with('-'))) {
                 path = Some(arg.clone());
             } else {
                 return Err(());

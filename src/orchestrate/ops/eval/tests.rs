@@ -1,3 +1,4 @@
+#![cfg(test)]
 //! Evaluation tests against 488's semantics table. Public seam only:
 //! `evaluate` / `evaluate_bool` on the parsed AST.
 

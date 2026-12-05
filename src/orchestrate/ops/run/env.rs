@@ -12,7 +12,7 @@ use crate::orchestrate::ops::store::FileStore;
 use crate::platform::log::LogSink;
 
 /// 记录侧的静态上限：管一条记录的形状，不管定义。
-pub(super) const PREVIEW_BYTES: usize = 8 * 1024;
+pub(super) const PREVIEW_BYTES: usize = crate::orchestrate::ops::PREVIEW_BYTES;
 pub(super) const MAX_LOOP_FAILURES: usize = 32;
 
 /// 一个 run 的预算，启动时从 settings 固化（#578）。默认值只存在于
