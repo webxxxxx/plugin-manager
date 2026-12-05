@@ -445,7 +445,9 @@ fn ensure_version_move(
     let Some(installed) = installed else {
         return Ok(());
     };
-    if crate::manage::compare_versions(incoming, installed) == std::cmp::Ordering::Less {
+    if crate::manage::check::plugin::compare_versions(incoming, installed)
+        == std::cmp::Ordering::Less
+    {
         return Err(Problem::Conflict.error(format!(
             "system component {} {} is installed; {} is older and cannot replace it",
             id, installed, incoming

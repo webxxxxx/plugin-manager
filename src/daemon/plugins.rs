@@ -50,13 +50,28 @@ impl Daemon {
     /// known and before anything is stopped or written.
     pub(super) fn reject_core_service(
         &self,
+        domain: crate::manage::Domain,
         id: &str,
         display_name: Option<&str>,
     ) -> Result<(), ProblemError> {
+        // A core package may replace the core it upgrades: that is the one
+        // allowed overlap, and it is why the daemon owns this decision — only
+        // the host knows which core is a host-managed package (ADR-0050).
+        let upgrade = domain == crate::manage::Domain::Core && self.host_managed_core(id);
         match self.host.registry.core_conflict(id, display_name) {
-            Some(message) => Err(ProblemError::new(Problem::Conflict, message)),
-            None => Ok(()),
+            Some(message) if !upgrade => Err(ProblemError::new(Problem::Conflict, message)),
+            _ => Ok(()),
         }
+    }
+
+    /// Whether `id` is a core package this host installed, rather than a
+    /// `services.d` definition: a package tree lives under `<data>/cores`.
+    fn host_managed_core(&self, id: &str) -> bool {
+        self.host
+            .registry
+            .get(id)
+            .and_then(|service| service.install_dir.as_deref())
+            .is_some_and(|dir| Path::new(dir).starts_with(&self.config.paths.cores_dir))
     }
 
     /// The tail both install paths share once they hold the final `Service`:
@@ -212,7 +227,11 @@ impl Daemon {
                 ));
             }
         }
-        self.reject_core_service(&id, Some(&staged.manifest.name))?;
+        self.reject_core_service(
+            crate::manage::Domain::Plugin,
+            &id,
+            Some(&staged.manifest.name),
+        )?;
         let signature_verified = staged.signature_verified;
 
         // Read before the stop: a replace install has to put a running plugin

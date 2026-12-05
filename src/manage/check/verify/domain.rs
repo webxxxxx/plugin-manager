@@ -1,4 +1,5 @@
-//! 安装域的签名策略：一个包按它的域决定"缺签名算不算拒绝"（ADR-0050）。
+//! Which signature policy an install domain gets (ADR-0050): whether a missing
+//! signature is a refusal depends on where the package is going.
 
 use super::*;
 

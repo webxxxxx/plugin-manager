@@ -34,7 +34,9 @@ pub(crate) fn preinstall(
     for entry in table {
         if let Some(current) = current_version(&paths.cores_dir.join(entry.id)) {
             // 同版本或更高的已装版本：预装不回退。
-            if crate::manage::compare_versions(&current, entry.version) != Ordering::Less {
+            if crate::manage::check::plugin::compare_versions(&current, entry.version)
+                != Ordering::Less
+            {
                 continue;
             }
         }

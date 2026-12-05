@@ -74,7 +74,7 @@ impl Domain {
 /// Not full semver (no pre-release ordering): the callers ask "is the incoming
 /// version older than the installed one" about `x.y.z` values the host itself
 /// accepted, or about a preinstall table's fixed versions.
-pub fn compare_versions(left: &str, right: &str) -> std::cmp::Ordering {
+pub(crate) fn compare_versions(left: &str, right: &str) -> std::cmp::Ordering {
     for (left, right) in left.split('.').zip(right.split('.')) {
         let ordering = match (left.parse::<u64>(), right.parse::<u64>()) {
             (Ok(left), Ok(right)) => left.cmp(&right),

@@ -150,6 +150,34 @@ fn a_core_install_lands_in_its_own_domain() {
         "the registry holds the installed core as host-managed"
     );
 
+    // An upgrade replaces the installed core: the same id, a newer version,
+    // through the same control call.
+    let newest = dir.path().join("core-3.spk");
+    std::fs::write(
+        &newest,
+        crate::manage::test_support::package_at(
+            "core-demo",
+            "3.0.0",
+            Some(&crate::manage::test_support::test_signing_key()),
+        ),
+    )
+    .expect("write package");
+    let response = send_on(
+        &mut daemon,
+        channel::Endpoint::Admin,
+        "plugin.install",
+        json!({"path": newest.to_string_lossy(), "strategy": "replace", "domain": "core"}),
+    );
+    assert!(response["error"].is_null(), "a core upgrades: {response}");
+    assert_eq!(
+        crate::manage::model::layout::current_version_at(&directory).as_deref(),
+        Some("3.0.0")
+    );
+    assert!(
+        !directory.join("2.0.0").exists(),
+        "replace keeps one version"
+    );
+
     // A lower version is upgrade-only in this domain, and the refusal leaves
     // the installed version alone.
     let older = dir.path().join("core-1.spk");
@@ -168,10 +196,13 @@ fn a_core_install_lands_in_its_own_domain() {
         "plugin.install",
         json!({"path": older.to_string_lossy(), "strategy": "replace", "domain": "core"}),
     );
+    // The upgrade above proves the id guard lets a host-managed core replace
+    // itself, so the refusal here is the version gate in `install_package` (its
+    // Conflict and "older" detail are asserted in that module's tests).
     assert_error_kind(&response, -32006, "conflict");
     assert_eq!(
         crate::manage::model::layout::current_version_at(&directory).as_deref(),
-        Some("2.0.0"),
+        Some("3.0.0"),
         "the installed core is still the current one"
     );
     assert!(!directory.join("1.0.0").exists());
