@@ -3502,7 +3502,39 @@ const CHECKS = [
       return "server validation details render as Chinese summaries with the raw text kept off-screen";
     },
     mutate(page) {
-      return page.replace("feIssueChinese(issue)", "issue.detail");
+      return page.replace("const text = feEl('span', '', feIssueChinese(issue));", "const text = feEl('span', '', issue.detail);");
+    },
+  },
+  {
+    id: "flow-editor-server-validation-is-authoritative",
+    run(page) {
+      const touched = functionBody(page, "flowEditorTouched");
+      if (!touched.includes("flowEditorScheduleValidate")) {
+        throw new Error("edits no longer schedule a server validation");
+      }
+      const schedule = functionBody(page, "flowEditorScheduleValidate");
+      for (const needle of ["/api/v1/flows/validate'", "validationSeq", "state.validation"]) {
+        if (!schedule.includes(needle)) throw new Error("server validation lost " + needle);
+      }
+      const field = functionBody(page, "feFieldWithIssues");
+      if (!field.includes("flowEditorFieldIssues")) {
+        throw new Error("field errors no longer come from the server issue path");
+      }
+      const issues = functionBody(page, "flowEditorFieldIssues");
+      for (const needle of ["/flow/steps/", "issue.path", "prefix"]) {
+        if (!issues.includes(needle)) throw new Error("field issue mapping lost " + needle);
+      }
+      const save = functionBody(page, "flowEditorSave");
+      if (save.includes("issues.length || lint.length")) {
+        throw new Error("local lint still blocks a save the server accepted");
+      }
+      for (const needle of ["'join/mode'", "'retry/attempts'", "'stream.fold.acc'", "'loop/max'"]) {
+        if (!page.includes(needle)) throw new Error("inspector no longer covers " + needle);
+      }
+      return "edits schedule an authoritative /flows/validate and map issue paths back to fields";
+    },
+    mutate(page) {
+      return page.replace("flowEditorScheduleValidate(docKey);", "flowEditorRender();");
     },
   },
   {

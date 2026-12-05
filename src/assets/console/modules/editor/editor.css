@@ -159,6 +159,7 @@
 .fe-ref-row select { flex:1 1 auto; min-width:0; height:24px; border:1px solid #dfe6f1; border-radius:6px; font:inherit; font-size:10.5px; color:#235c8f; background:#fff; }
 .fe-ref-row span { flex:1 1 auto; color:var(--ok); }
 .fe-note { font-size:10.5px; color:var(--faint); line-height:1.5; margin:4px 0 0; }
+.fe-field-error { font-size:10.5px; color:var(--danger,#c0392b); line-height:1.4; margin:4px 0 0; }
 .fe-warn { font-size:10.5px; line-height:1.45; color:#7a5600; background:#fff8e6; border:1px solid #ead9a6; border-radius:7px; padding:5px 7px; margin:4px 0 0; }
 .fe-issue { display:flex; align-items:flex-start; gap:6px; padding:4px 7px; margin-bottom:4px; border-radius:7px; background:var(--danger-soft); color:#8a2f2f; font-size:10.5px; }
 .fe-issue.local { background:#fff8e6; color:#7a5600; }

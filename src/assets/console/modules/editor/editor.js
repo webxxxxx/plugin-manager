@@ -73,6 +73,10 @@ function openFlowEditor(flowId) {
     issues: [],
     lint: [],
     checked: false,
+    validation: { status: 'idle' },
+    validationTimer: null,
+    validationSeq: 0,
+    touchedDoc: null,
     busy: true,
     dragTarget: null,
     keyHandler: null
@@ -191,14 +195,103 @@ function flowEditorBoot() {
   });
 }
 
-// 任何改动都让上一次校验失效：状态栏不能还写着“校验通过”。
+// 任何改动都让上一次校验失效：状态栏不能还写着“校验通过”。服务端校验是
+// 权威；本地 lint 只做即时提示，350ms 后再问一次 /flows/validate。
 function flowEditorTouched() {
   const state = FLOW_EDITOR;
   if (!state) return;
-  state.issues = [];
+  const docKey = state.touchedDoc || state.rootKey;
+  state.issues = state.issues.filter(function (issue) { return issue.docKey !== docKey; });
   state.checked = false;
+  state.validation = { status: 'pending' };
   state.lint = flowEditorLintAll();
   flowEditorRender();
+  flowEditorScheduleValidate(docKey);
+}
+
+function flowEditorScheduleValidate(docKey) {
+  const state = FLOW_EDITOR;
+  if (!state || !state.docs[docKey]) return;
+  if (state.validationTimer) clearTimeout(state.validationTimer);
+  const seq = state.validationSeq + 1;
+  state.validationSeq = seq;
+  state.validation = { status: 'pending' };
+  state.validationTimer = setTimeout(function () {
+    if (FLOW_EDITOR !== state) return;
+    state.validationTimer = null;
+    const entry = state.docs[docKey];
+    if (!entry) return;
+    state.validation = { status: 'checking' };
+    flowEditorRender();
+    api('/api/v1/flows/validate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(entry.doc)
+    }).then(function (result) {
+      if (FLOW_EDITOR !== state || state.validationSeq !== seq) return;
+      const issues = (result.issues || []).map(function (issue) {
+        const copy = Object.assign({}, issue);
+        copy.docKey = docKey;
+        return copy;
+      });
+      state.issues = state.issues
+        .filter(function (issue) { return issue.docKey !== docKey; })
+        .concat(issues);
+      state.checked = issues.length === 0;
+      state.validation = { status: issues.length ? 'invalid' : 'ok' };
+      flowEditorRender();
+    }).catch(function (error) {
+      if (FLOW_EDITOR !== state || state.validationSeq !== seq) return;
+      state.checked = false;
+      state.validation = { status: 'error', detail: error.message };
+      flowEditorRender();
+    });
+  }, 350);
+}
+
+function flowEditorFieldIssues(docKey, step, field) {
+  const state = FLOW_EDITOR;
+  if (!state || !step) return [];
+  const steps = flowEditorSteps(docKey);
+  const index = steps.findIndex(function (item) { return item.id === step.id; });
+  if (index < 0) return [];
+  const prefix = '/flow/steps/' + index + '/' + field;
+  return (state.issues || []).filter(function (issue) {
+    return issue.docKey === docKey && issue.path &&
+      (issue.path === prefix || issue.path.indexOf(prefix + '/') === 0);
+  });
+}
+
+function feFieldWithIssues(label, control, required, docKey, step, field) {
+  const row = feFieldRow(label, control, required);
+  const ctl = row.querySelector('.ctl');
+  flowEditorFieldIssues(docKey, step, field).forEach(function (issue) {
+    const note = feEl('p', 'fe-field-error', feIssueChinese(issue));
+    note.title = (issue.code ? issue.code + ' · ' : '') + (issue.path || '');
+    ctl.appendChild(note);
+  });
+  return row;
+}
+
+function flowEditorFlowFieldIssues(docKey, field) {
+  const state = FLOW_EDITOR;
+  if (!state) return [];
+  const prefix = '/flow/capability/' + field;
+  return (state.issues || []).filter(function (issue) {
+    return issue.docKey === docKey && issue.path &&
+      (issue.path === prefix || issue.path.indexOf(prefix + '/') === 0);
+  });
+}
+
+function feFlowFieldWithIssues(label, control, docKey, field) {
+  const row = feFieldRow(label, control);
+  const ctl = row.querySelector('.ctl');
+  flowEditorFlowFieldIssues(docKey, field).forEach(function (issue) {
+    const note = feEl('p', 'fe-field-error', feIssueChinese(issue));
+    note.title = (issue.code ? issue.code + ' · ' : '') + (issue.path || '');
+    ctl.appendChild(note);
+  });
+  return row;
 }
 
 function flowEditorFail(message) {
@@ -232,6 +325,7 @@ function flowEditorStep(docKey, id) {
 function flowEditorMarkDirty(docKey) {
   const entry = flowEditorEntry(docKey);
   if (entry) entry.dirty = true;
+  if (FLOW_EDITOR) FLOW_EDITOR.touchedDoc = docKey;
 }
 
 function flowEditorRow(target) {
@@ -1064,7 +1158,17 @@ function flowEditorRender() {
     (expanded ? ' · 展开 ' + expanded + ' 个子流' : '') +
     (dirty ? ' · ' + dirty + ' 份未保存' : '');
   const total = state.issues.length + state.lint.length;
-  $('feStatus').textContent = state.busy ? '加载中…' : (total ? total + ' 个问题' : (state.checked ? '校验通过' : (dirty ? '有未保存改动' : '未校验')));
+  const validating = state.validation && (state.validation.status === 'pending' || state.validation.status === 'checking');
+  $('feStatus').textContent = state.busy
+    ? '加载中…'
+    : (validating
+      ? '校验中…'
+      : (total
+        ? total + ' 个问题'
+        : (state.validation && state.validation.status === 'error'
+          ? '服务端校验失败'
+          : (state.checked ? '校验通过' : (dirty ? '有未保存改动' : '未校验')))));
+  $('feStatus').title = state.validation && state.validation.detail ? state.validation.detail : '';
   const focus = document.activeElement && document.activeElement.getAttribute ? document.activeElement.getAttribute('data-fe-key') : null;
   flowEditorRenderCatalog();
   flowEditorRenderCanvas();
@@ -1204,6 +1308,12 @@ function flowEditorValidate() {
   const owner = state;
   const keys = Object.keys(state.docs);
   state.busy = true;
+  if (state.validationTimer) {
+    clearTimeout(state.validationTimer);
+    state.validationTimer = null;
+  }
+  state.validationSeq += 1;
+  state.validation = { status: 'checking' };
   $('feError').hidden = true;
   flowEditorRender();
   const issues = [];
@@ -1259,6 +1369,12 @@ function flowEditorSave() {
     return 0;
   });
   state.busy = true;
+  if (state.validationTimer) {
+    clearTimeout(state.validationTimer);
+    state.validationTimer = null;
+  }
+  state.validationSeq += 1;
+  state.validation = { status: 'checking' };
   $('feError').hidden = true;
   flowEditorRender();
   const issues = [];
@@ -1280,6 +1396,7 @@ function flowEditorSave() {
     }).catch(function (error) {
       if (FLOW_EDITOR !== owner) return;
       owner.busy = false;
+      owner.validation = { status: 'error', detail: error.message };
       flowEditorRender();
       if (String(error.message) !== '需要登录') flowEditorFail('保存前校验失败：' + error.message);
     });
@@ -1289,18 +1406,21 @@ function flowEditorSave() {
     const lint = flowEditorLintAll();
     state.issues = issues;
     state.lint = lint;
-    state.checked = true;
-    if (issues.length || lint.length) {
+    // 服务端是权威：本地 lint 只提示，不阻止服务端已经接受的文档。
+    state.checked = issues.length === 0;
+    state.validation = { status: issues.length ? 'invalid' : 'ok' };
+    if (issues.length) {
       state.busy = false;
       flowEditorRender();
       feShowInspectorIfNarrow();
-      toast('保存前先修掉 ' + (issues.length + lint.length) + ' 个问题', 'err');
+      toast('保存前先修掉 ' + issues.length + ' 个服务端问题', 'err');
       return;
     }
     const putAt = function (index) {
       if (FLOW_EDITOR !== owner) return;
       if (index >= keys.length) {
         owner.busy = false;
+        owner.validation = { status: 'ok' };
         keys.forEach(function (key) {
           const entry = flowEditorEntry(key);
           if (entry) entry.dirty = false;

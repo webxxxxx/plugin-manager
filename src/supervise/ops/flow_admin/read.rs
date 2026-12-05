@@ -173,7 +173,8 @@ fn project(reason: &str, flow: Option<String>, steps: &HashMap<String, usize>) -
     let path = step
         .as_ref()
         .and_then(|id| steps.get(id))
-        .map(|index| pointer(*index, &code));
+        .map(|index| pointer(*index, &code, &detail))
+        .or_else(|| flow_pointer(&code, &detail));
     Issue {
         code,
         detail,
@@ -233,11 +234,13 @@ fn resolved_issue(
     steps: &HashMap<String, usize>,
 ) -> Issue {
     let step = issue.error.step.clone();
-    let path = match (issue.id == candidate, &step) {
-        (true, Some(id)) => steps
-            .get(id)
-            .map(|index| pointer(*index, issue.error.code.as_str())),
-        _ => None,
+    let path = if issue.id == candidate {
+        step.as_ref()
+            .and_then(|id| steps.get(id))
+            .map(|index| pointer(*index, issue.error.code.as_str(), &issue.error.detail))
+            .or_else(|| flow_pointer(issue.error.code.as_str(), &issue.error.detail))
+    } else {
+        None
     };
     Issue {
         code: issue.error.code.as_str().to_string(),
@@ -249,10 +252,66 @@ fn resolved_issue(
 }
 
 /// `/flow/steps/<index>`，code 能点名字段时再补上字段。
-fn pointer(index: usize, code: &str) -> String {
-    match field_for_code(code) {
+fn pointer(index: usize, code: &str, detail: &str) -> String {
+    match field_for_detail(code, detail).or_else(|| field_for_code(code)) {
         Some(field) => format!("/flow/steps/{index}/{field}"),
         None => format!("/flow/steps/{index}"),
+    }
+}
+
+/// 同一 code 覆盖多个字段时，从 detail 里取更精确的字段。只认解析器自己写出的
+/// 字段名；认不出就停在步骤级，宁可少指一个字段，也不猜错。
+fn field_for_detail(code: &str, detail: &str) -> Option<&'static str> {
+    match code {
+        "flow.join" => {
+            if detail.contains("join.count") {
+                Some("join/count")
+            } else if detail.contains("join.mode") {
+                Some("join/mode")
+            } else {
+                None
+            }
+        }
+        "flow.loop" => {
+            for (needle, field) in [
+                ("loop.max_failures", "loop/max_failures"),
+                ("loop.max", "loop/max"),
+                ("loop.over", "loop/over"),
+                ("loop.parallel", "loop/parallel"),
+                ("loop.filter", "loop/filter"),
+                ("loop.", "loop"),
+            ] {
+                if detail.contains(needle) {
+                    return Some(field);
+                }
+            }
+            None
+        }
+        "flow.schema" => {
+            for (needle, field) in [
+                ("retry.attempts", "retry/attempts"),
+                ("retry.backoff_ms", "retry/backoff_ms"),
+                ("retry.", "retry"),
+                ("stream.max_events", "stream/max_events"),
+                ("stream.max_bytes", "stream/max_bytes"),
+                ("stream.fold", "stream/fold"),
+                ("stream.", "stream"),
+                ("output", "output"),
+            ] {
+                if detail.contains(needle) {
+                    return Some(field);
+                }
+            }
+            None
+        }
+        "flow.map" => {
+            if detail.contains("output") {
+                Some("output")
+            } else {
+                None
+            }
+        }
+        _ => None,
     }
 }
 
@@ -270,6 +329,28 @@ fn field_for_code(code: &str) -> Option<&'static str> {
         "flow.join" => Some("join"),
         _ => None,
     }
+}
+
+/// Flow-level fields (currently the entrance capability) get a JSON pointer too,
+/// so the editor can put the server error next to the field.
+fn flow_pointer(code: &str, detail: &str) -> Option<String> {
+    if code != "flow.capability" {
+        return None;
+    }
+    for field in [
+        "name",
+        "desc",
+        "output",
+        "effect",
+        "idempotent",
+        "inputSchema",
+        "outputSchema",
+    ] {
+        if detail.contains(&format!("capability.{field}")) {
+            return Some(format!("/flow/capability/{field}"));
+        }
+    }
+    Some("/flow/capability".to_string())
 }
 
 /// The `flow.validate` result: `ok` plus every issue, so a caller can iterate
@@ -561,6 +642,46 @@ mod tests {
             ),
         );
         assert!(result.ok(), "unexpected issues: {:?}", result.issues);
+    }
+
+    #[test]
+    fn pointers_prefer_the_specific_policy_field() {
+        assert_eq!(
+            pointer(
+                2,
+                "flow.join",
+                "step \"x\": join.count is only valid with quorum"
+            ),
+            "/flow/steps/2/join/count"
+        );
+        assert_eq!(
+            pointer(
+                1,
+                "flow.loop",
+                "step \"x\": loop.max must be between 1 and 1000"
+            ),
+            "/flow/steps/1/loop/max"
+        );
+        assert_eq!(
+            pointer(
+                0,
+                "flow.schema",
+                "step \"x\": retry.attempts must be an integer"
+            ),
+            "/flow/steps/0/retry/attempts"
+        );
+        assert_eq!(
+            pointer(3, "flow.map", "step \"x\": output names unknown step \"y\""),
+            "/flow/steps/3/output"
+        );
+        assert_eq!(
+            pointer(4, "flow.target", "step \"x\": unknown target"),
+            "/flow/steps/4"
+        );
+        assert_eq!(
+            flow_pointer("flow.capability", "capability.output is required").as_deref(),
+            Some("/flow/capability/output")
+        );
     }
 
     #[test]
