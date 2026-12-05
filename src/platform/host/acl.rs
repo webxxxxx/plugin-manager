@@ -5,7 +5,7 @@
 //! open the pipe may speak that tier. Inherited ACEs from `C:\ProgramData` would
 //! hand `BUILTIN\Users` read access, so every object here gets a DACL built from
 //! scratch and marked protected — SYSTEM and Administrators always, plus the
-//! `svcd` group on the read endpoint.
+//! `svcd` group on the read endpoint when this host has that local group.
 //!
 //! Well-known principals are looked up by name. The current user is *not*: its
 //! name can resolve to a different SID than the process token (domain vs local
@@ -74,17 +74,22 @@ impl Acl {
     /// local user read and write, and the `svcd` group kept for older
     /// deployments (#455, ADR-0043). Both endpoints share this DACL now; the
     /// tier split is dispatch, not authorization.
+    ///
+    /// The group ACE is dropped when this host has no such local group: since
+    /// ADR-0041 the `Users` ACE already covers every local principal, and
+    /// ADR-0043 keeps the group only for deployments that already have it. A
+    /// fresh elevated host — a CI runner, or `svcd run` before
+    /// `install-service` — must still bind.
     pub(crate) fn shared(inherit: bool) -> io::Result<Self> {
-        Self::build(
+        Self::build_with_optional_group(
             &[
                 (Trustee::Name("SYSTEM"), FULL),
                 (Trustee::Name("Administrators"), FULL),
                 (Trustee::Name("Users"), READ_WRITE),
-                (Trustee::Name(GROUP), READ_WRITE),
             ],
+            (Trustee::Name(GROUP), READ_WRITE),
             inherit,
         )
-        .map_err(missing_group)
     }
 
     /// System mode, machine-wide directories: SYSTEM / Administrators full,
@@ -92,15 +97,14 @@ impl Acl {
     /// logs, but must not be able to replace `services.d` scripts or plugin
     /// payloads that the daemon runs as SYSTEM.
     pub(crate) fn shared_read_only(inherit: bool) -> io::Result<Self> {
-        Self::build(
+        Self::build_with_optional_group(
             &[
                 (Trustee::Name("SYSTEM"), FULL),
                 (Trustee::Name("Administrators"), FULL),
-                (Trustee::Name(GROUP), READ),
             ],
+            (Trustee::Name(GROUP), READ),
             inherit,
         )
-        .map_err(missing_group)
     }
 
     /// User mode: SYSTEM / Administrators full, the process token's user full.
@@ -114,6 +118,29 @@ impl Acl {
             ],
             inherit,
         )
+    }
+
+    /// [`Self::build`] with one extra ACE that is dropped when its trustee name
+    /// does not resolve on this host.
+    ///
+    /// Only the optional group is allowed to be missing: `SetEntriesInAclW`
+    /// reports `ERROR_NONE_MAPPED` for the whole call, so the retry without the
+    /// group is what lets a host that never created it work. A base name that
+    /// fails the same way is a host problem, and the retry reports it.
+    fn build_with_optional_group(
+        base: &[(Trustee<'_>, u32)],
+        group: (Trustee<'_>, u32),
+        inherit: bool,
+    ) -> io::Result<Self> {
+        let mut grants = Vec::with_capacity(base.len() + 1);
+        grants.extend_from_slice(base);
+        grants.push(group);
+        match Self::build(&grants, inherit) {
+            Err(error) if error.raw_os_error() == Some(ERROR_NONE_MAPPED) => {
+                Self::build(base, inherit)
+            }
+            result => result,
+        }
     }
 
     fn build(grants: &[(Trustee<'_>, u32)], inherit: bool) -> io::Result<Self> {
@@ -291,18 +318,6 @@ pub(crate) fn is_machine_wide(config: &Path) -> bool {
     config.starts_with(base.join("svcd"))
 }
 
-fn missing_group(error: io::Error) -> io::Error {
-    if error.raw_os_error() == Some(ERROR_NONE_MAPPED) {
-        return io::Error::new(
-            io::ErrorKind::NotFound,
-            format!(
-                "the `{GROUP}` local group does not exist; run `svcd install-service` to create it"
-            ),
-        );
-    }
-    error
-}
-
 fn wide(value: &str) -> Vec<u16> {
     OsStr::new(value).encode_wide().chain(Some(0)).collect()
 }
@@ -360,7 +375,7 @@ mod tests {
     }
 
     #[test]
-    fn the_shared_acl_needs_no_group_lookup() {
+    fn the_shared_acl_builds_its_security_attributes() {
         let acl = Acl::shared(false).expect("shared acl");
         let attributes = acl.attributes();
         assert!(!attributes.lpSecurityDescriptor.is_null());
@@ -368,6 +383,27 @@ mod tests {
             attributes.nLength,
             std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32
         );
+    }
+
+    /// An elevated host that never ran `install-service` has no `svcd` group;
+    /// the optional ACE must be dropped rather than failing the bind
+    /// (ADR-0041 / ADR-0043).
+    #[test]
+    fn a_missing_group_does_not_fail_the_shared_acl() {
+        let acl = Acl::build_with_optional_group(
+            &[
+                (Trustee::Name("SYSTEM"), FULL),
+                (Trustee::Name("Administrators"), FULL),
+                (Trustee::Name("Users"), READ_WRITE),
+            ],
+            (
+                Trustee::Name("svcd-test-group-that-does-not-exist"),
+                READ_WRITE,
+            ),
+            false,
+        )
+        .expect("the optional group is dropped");
+        assert!(!acl.attributes().lpSecurityDescriptor.is_null());
     }
 
     /// The default system-mode config path must land in the machine-wide tier;
@@ -379,30 +415,11 @@ mod tests {
         ));
     }
 
-    /// A host without the `svcd` group must fail with the actionable message
-    /// instead of a bare Win32 error.
+    /// The directory tier resolves the same optional group; a host without it
+    /// must still apply the protected DACL instead of refusing to start.
     #[test]
-    fn the_shared_acl_explains_a_missing_group() {
-        match Acl::shared(false) {
-            Ok(_) => {}
-            Err(error) => {
-                assert_eq!(error.kind(), io::ErrorKind::NotFound, "{error}");
-                assert!(error.to_string().contains("install-service"), "{error}");
-            }
-        }
-    }
-
-    /// The directory tier resolves the same group; a host without it must get
-    /// the same actionable message.
-    #[test]
-    fn the_read_only_directory_acl_explains_a_missing_group() {
-        match Acl::shared_read_only(false) {
-            Ok(_) => {}
-            Err(error) => {
-                assert_eq!(error.kind(), io::ErrorKind::NotFound, "{error}");
-                assert!(error.to_string().contains("install-service"), "{error}");
-            }
-        }
+    fn the_read_only_directory_acl_does_not_require_the_group() {
+        Acl::shared_read_only(false).expect("read-only acl without the group");
     }
 
     /// The owner keeps full control: the token SID ACE must match the process

@@ -12,6 +12,8 @@ use std::process::Command;
 
 use crate::platform::config::ambient_paths;
 
+#[cfg(windows)]
+use super::plan::scm::SCM_NAME;
 use super::plan::*;
 
 mod path_env;

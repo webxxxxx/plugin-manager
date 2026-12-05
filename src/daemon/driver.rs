@@ -217,19 +217,8 @@ impl Daemon {
                 return;
             }
             #[cfg(feature = "flow")]
-            control::Command::FlowUpsert {
-                definition,
-                if_match,
-                require_if_match,
-            } => {
-                self.begin_flow_upsert(
-                    definition,
-                    if_match,
-                    require_if_match,
-                    call,
-                    id,
-                    incoming.reply,
-                );
+            control::Command::FlowUpsert(definition, precondition) => {
+                self.begin_flow_upsert(definition, precondition, call, id, incoming.reply);
                 return;
             }
             #[cfg(feature = "flow")]

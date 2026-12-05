@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use super::scm::SCM_GROUP;
+use super::scm::{SCM_GROUP, SCM_NAME};
 use super::*;
 
 #[test]

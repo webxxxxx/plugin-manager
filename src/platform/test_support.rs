@@ -54,6 +54,10 @@ pub(crate) fn temp_name(prefix: &str) -> std::path::PathBuf {
 /// left (#507). The marker is removed before returning; a failed wait tears the
 /// leader and its child down before panicking.
 #[cfg(target_os = "linux")]
+#[allow(
+    clippy::zombie_processes,
+    reason = "the child is returned to the caller, which waits it; the failure paths reap it through tear_down"
+)]
 pub(crate) fn escaped_leader() -> (
     std::process::Child,
     Vec<crate::platform::host::process::Descendant>,
