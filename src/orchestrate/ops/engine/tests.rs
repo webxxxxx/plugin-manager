@@ -184,6 +184,12 @@ fn step(id: &str, target: &str) -> Value {
     json!({"id": id, "target": target})
 }
 
+/// 入口能力声明：测试里只需要 name/desc/output/effect/idempotent 五项。
+fn entrance(output: &str) -> Value {
+    json!({"name": "run", "desc": "d", "output": output,
+           "effect": "read", "idempotent": true})
+}
+
 fn settings() -> Settings {
     Settings::default()
 }

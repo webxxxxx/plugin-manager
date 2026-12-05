@@ -200,8 +200,9 @@ pub(crate) fn check_targets(id: &str, flow: &Flow, registry: &Registry) -> Resul
     // 入口的能力面由作者声明，但它的 effect / idempotent 不能比成员更强（#601）：
     // 否则一条「读」入口可以藏一个写步骤，下游再按只读身份给它开 step.cache，
     // 写副作用就可能在缓存命中时被跳过。
-    let mut write_step: Option<&str> = None;
-    let mut non_idempotent_step: Option<&str> = None;
+    // (step id, "service.capability")：报错要同时点名是哪一步、调的哪个能力。
+    let mut write_step: Option<(&str, String)> = None;
+    let mut non_idempotent_step: Option<(&str, String)> = None;
     for step in &flow.steps {
         let Some(target) = step.target.as_ref() else {
             // 值节点没有能力面，也就没有 target 可查（#601）。
@@ -235,31 +236,38 @@ pub(crate) fn check_targets(id: &str, flow: &Flow, registry: &Registry) -> Resul
             )));
         }
         if capability.effect == Effect::Write && write_step.is_none() {
-            write_step = Some(step.id.as_str());
+            write_step = Some((
+                step.id.as_str(),
+                format!("{}.{}", target.service, target.capability),
+            ));
         }
         if !capability.idempotent && non_idempotent_step.is_none() {
-            non_idempotent_step = Some(step.id.as_str());
+            non_idempotent_step = Some((
+                step.id.as_str(),
+                format!("{}.{}", target.service, target.capability),
+            ));
         }
     }
     if let Some(entry) = flow.capability.as_ref() {
         if entry.effect == Effect::Read {
-            if let Some(step) = write_step {
+            if let Some((step, capability)) = write_step {
                 return Err(Error::new(
                     Code::Capability,
                     format!(
-                        "capability.effect is \"read\" but step \"{step}\" calls a write capability; \
-                         a composite may not claim less than its steps do"
+                        "capability.effect is \"read\" but step \"{step}\" calls write capability \
+                         \"{capability}\"; a composite may not claim less than its steps do"
                     ),
                 ));
             }
         }
         if entry.idempotent {
-            if let Some(step) = non_idempotent_step {
+            if let Some((step, capability)) = non_idempotent_step {
                 return Err(Error::new(
                     Code::Capability,
                     format!(
-                        "capability.idempotent is true but step \"{step}\" calls a non-idempotent \
-                         capability; every step must be idempotent for the composite to claim it"
+                        "capability.idempotent is true but step \"{step}\" calls non-idempotent \
+                         capability \"{capability}\"; every step must be idempotent for the \
+                         composite to claim it"
                     ),
                 ));
             }

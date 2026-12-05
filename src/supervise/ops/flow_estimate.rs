@@ -695,4 +695,25 @@ mod tests {
         assert_eq!(value["scale"]["calls_max"], 6);
         assert_eq!(value["scale"]["exact"], true);
     }
+    #[test]
+    fn a_value_node_costs_no_calls_and_has_no_target_row() {
+        let value = estimate(
+            serde_json::json!({"steps": [
+                {"id": "a", "target": "svc.version"},
+                {"id": "v", "needs": ["a"], "output": {"ok": true}}
+            ]}),
+            1024,
+        );
+        assert_eq!(value["scale"]["calls_min"], 1);
+        assert_eq!(value["scale"]["calls_max"], 1);
+        let per_step = value["scale"]["per_step"].as_array().expect("per_step");
+        let v = per_step
+            .iter()
+            .find(|row| row["id"] == "v")
+            .expect("the value node is listed");
+        assert!(v["target"].is_null());
+        assert_eq!(v["max"], 0);
+        let targets = value["targets"].as_array().expect("targets");
+        assert!(targets.iter().all(|row| row["step"] != "v"));
+    }
 }

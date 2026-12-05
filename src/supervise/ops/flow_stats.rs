@@ -502,4 +502,28 @@ mod tests {
         assert_eq!(filtered["flows"][0]["flow"], "alpha");
         assert_eq!(filtered["flows"][0]["runs"], 1);
     }
+    #[test]
+    fn a_value_node_contributes_no_calls_and_no_target_row() {
+        let mut value_step = step("v", "ignored", StepState::Succeeded, 0, 0);
+        value_step.target = None;
+        let records = vec![record(
+            "r-1",
+            "digest",
+            RunState::Succeeded,
+            "2026-01-01T00:00:00Z",
+            "2026-01-01T00:00:02Z",
+            vec![
+                step("a", "svc.version", StepState::Succeeded, 1, 100),
+                value_step,
+            ],
+        )];
+        let value = aggregate(&records, &Filter::default(), 0);
+        assert_eq!(
+            value["flows"][0]["steps"], 1,
+            "the value node is not a call"
+        );
+        let targets = value["targets"].as_array().expect("targets");
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0]["target"], "svc.version");
+    }
 }

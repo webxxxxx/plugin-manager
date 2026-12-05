@@ -24,4 +24,4 @@
 - 入口 `effect` 为 `read` 时，任何成员的 target 都不得是 `write`；
 - 入口 `idempotent` 为 `true` 时，每个成员能力都必须幂等。
 
-理由是下游会按入口声明的 effect 决定行为：`step.cache` 只对只读能力开放（[resolve.rs](../src/orchestrate/check/resolve.rs)），一条声明成只读、实际会写的复合被缓存命中时，写副作用会被整段跳过。这条校验只会让声明更保守，不会扩大暴露面。
+理由是下游会按入口声明的 effect 决定行为：`step.cache` 只对只读能力开放（[resolve.rs](../../src/orchestrate/check/resolve.rs)），一条声明成只读、实际会写的复合被缓存命中时，写副作用会被整段跳过。这条校验只会让声明更保守，不会扩大暴露面。

@@ -31,11 +31,8 @@
       },
       {
         "id": "strict",
-        "target": "svc.health",
         "needs": ["a", "b", "c"],
         "join": {"mode": "all_success"},
-        "timeout": 10,
-        "input": {},
         "output": {
           "statuses": [
             {"$from": "/steps/a/output/status"},
@@ -79,11 +76,8 @@
       },
       {
         "id": "quorum",
-        "target": "svc.health",
         "needs": ["a", "b", "c"],
         "join": {"mode": "quorum", "count": 2},
-        "timeout": 10,
-        "input": {},
         "output": {
           "met": true,
           "reached": {
@@ -102,11 +96,8 @@
       },
       {
         "id": "lenient",
-        "target": "svc.health",
         "needs": ["a", "b", "c"],
         "join": {"mode": "any_success"},
-        "timeout": 10,
-        "input": {},
         "output": {
           "statuses": [
             {"$default": [{"$from": "/steps/a/output/status"}, 0]},

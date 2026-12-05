@@ -125,9 +125,9 @@ impl ActiveRun {
             .as_ref()
             .map(|entry| entry.output.clone());
         let mut outcome: Result<Reply, Failure> = Ok(Reply::Value(Value::Null));
-        // `on_error` is the only failure switch (#601): a step the author marked
-        // `fail` fails the run whether or not the entry succeeded. The entry only
-        // names the value; it cannot absolve a step that was declared `fail`.
+        // `on_error` 是唯一的失败开关（#601）：作者标了 `fail` 的步骤失败就让 run
+        // 失败，入口成功与否都一样。入口只决定返回值是哪个步骤的输出，不能赦免
+        // 一个被声明成 `fail` 的步骤。
         let hard_failure = self
             .steps
             .iter()
@@ -138,8 +138,18 @@ impl ActiveRun {
                         .step(id)
                         .is_none_or(|definition| definition.on_error == OnError::Fail)
             })
-            .and_then(|(_, step)| step.last_failure.clone());
-        // A tolerated failure or a skip still marks the run partial (#587).
+            .map(|(_, step)| {
+                step.last_failure.clone().unwrap_or_else(|| {
+                    // 防御：正常路径下 settle_failed 一定写了 last_failure；
+                    // 真出现没有失败记录的 Failed，也要让 run 失败而不是静默成功。
+                    Failure::new(
+                        Class::ImplementationError,
+                        Retry::Never,
+                        "step failed without a recorded failure",
+                    )
+                })
+            });
+        // 被容忍的失败或跳过仍把 run 标成 partial（#587）。
         let partial = self.steps.values().any(|step| {
             step.state == StepState::Skipped
                 || step.state == StepState::Failed
@@ -236,19 +246,19 @@ impl ActiveRun {
         RunEnd::Finished(outcome)
     }
 
+    /// 某一步被跳过的原因（来自记录；值节点与调用步骤都有）。
+    fn step_skip_reason(&self, id: &str) -> Option<SkipReason> {
+        let index = self.steps.get(id)?.record_index;
+        self.record.steps.get(index)?.skip_reason
+    }
+
     /// 入口被跳过时的失败说明（#601）：不再只写「entry step was skipped」，而是
     /// 说清是哪条 `when` 挡住的、或者它的 `needs` 各自是什么结局。
     fn entry_skipped_detail(&self, entry_id: &str) -> String {
         let Some(step) = self.flow.step(entry_id) else {
             return format!("entry step \"{entry_id}\" was skipped");
         };
-        let reason = self
-            .steps
-            .get(entry_id)
-            .map(|state| state.record_index)
-            .and_then(|index| self.record.steps.get(index))
-            .and_then(|record| record.skip_reason);
-        if reason == Some(SkipReason::When) {
+        if self.step_skip_reason(entry_id) == Some(SkipReason::When) {
             return format!(
                 "entry step \"{entry_id}\" was skipped: its when condition evaluated to false"
             );
@@ -268,7 +278,17 @@ impl ActiveRun {
                         .and_then(|state| state.class.as_deref())
                         .unwrap_or("failed")
                 ),
-                Some(StepState::Skipped) => "skipped".to_string(),
+                Some(StepState::Skipped) => self
+                    .step_skip_reason(need)
+                    .map(|reason| {
+                        let why = match reason {
+                            SkipReason::When => "when",
+                            SkipReason::Join => "join",
+                            SkipReason::Cancel => "cancel",
+                        };
+                        format!("skipped({why})")
+                    })
+                    .unwrap_or_else(|| "skipped".to_string()),
                 Some(StepState::Cancelled) => "cancelled".to_string(),
                 _ => "unsettled".to_string(),
             };

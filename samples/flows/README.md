@@ -23,7 +23,7 @@
 | 文件 | 场景 | 覆盖点 |
 | --- | --- | --- |
 | `sample-svc-probe.json` | 服务自检 | `svc.version` / `svc.health` 并行、`join`、`when`、`$default` / `$exists` / `$len` |
-| `sample-url-fetch.json` | 网站可用性检查 | `url.head` → 条件 `url.get`、`/input` 带缺省值、入口能力、失败后仍能收口的 `best_effort` |
+| `sample-url-fetch.json` | 网站可用性检查 | `url.head` → 条件 `url.get`、`/input` 带缺省值、入口能力、值节点收口的 `best_effort` |
 | `sample-script-report.json` | 运行外部脚本 | `script.run` 链式调用、按退出码 `when` 门控、`$in` / `$starts_with` |
 | `sample-file-roundtrip.json` | 生成并校验文件 | `file.write` → `file.read` → `file.list`、`$map`、`$contains` |
 | `sample-fanout-quorum.json` | 多站点巡检 | 三路并行、`all_success` / `quorum` / `any_success` 三种汇合并存、`best_effort` 报告、无 target 的值节点收口、`$filter` / `$add` / `$if` |
@@ -123,8 +123,8 @@ flow delete sample-svc-probe
   那一步写 `on_error: "continue"`，run 会 succeeded + `partial`。`capability.output` 只
   说明返回值取哪个步骤的输出。
 - **汇合/收口可以没有 target**：省略 `target` 的步骤是值节点，只求值 `output`，不派发
-  调用、不占并发名额、不计调用预算。`sample-fanout-quorum` 的 `report` 就是用它把三条
-  分支拼成最终结果；`sample-url-fetch` 还在用 `svc.health` 做收口，属于旧写法。
+  调用、不占并发名额、不计调用预算。`sample-fanout-quorum` 的三种判定与最终报告、
+  `sample-url-fetch` 的 `summary` 都是值节点。
 - **`/steps/<id>` 只能读祖先**：能读的是 `needs` 的传递闭包，不是"已经跑过的任意步骤"。
   想读一个分支的输出，就必须把那个分支写进 `needs`（或它的下游链）。
 - **skipped 的步骤没有输出**：读它会产生 missing path。要么用 `$default` 给兜底，要么

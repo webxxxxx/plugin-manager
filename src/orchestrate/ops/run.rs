@@ -533,7 +533,12 @@ impl ActiveRun {
                         state.ready_ms = Some(now.mono_ms);
                     }
                 }
-                if self.in_flight >= self.parallel_limit() {
+                // 值节点不占调用名额，也不该被满额的在飞调用挡住（#601）。
+                let is_call = self
+                    .flow
+                    .step(&id)
+                    .is_some_and(|step| step.target.is_some());
+                if is_call && self.in_flight >= self.parallel_limit() {
                     continue;
                 }
                 if top_up {

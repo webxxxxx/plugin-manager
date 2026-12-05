@@ -4,13 +4,6 @@
 use super::*;
 use crate::kernel::failure::{Class, Failure, Retry};
 
-fn capability(output: &str) -> Value {
-    json!({
-        "capability": {"name": "run", "desc": "d", "output": output,
-                       "effect": "read", "idempotent": true}
-    })
-}
-
 #[test]
 fn a_value_node_is_evaluated_without_a_call() {
     let mut harness = Harness::new(settings());
@@ -22,7 +15,7 @@ fn a_value_node_is_evaluated_without_a_call() {
              "output": {"sum": {"$add": [{"$from": "/steps/a/output/n"}, 1]}}}
         ]
     });
-    flow["capability"] = capability("v")["capability"].clone();
+    flow["capability"] = entrance("v");
     harness.submit("f", flow, json!({}), Value::Null);
     harness.tick();
     assert_eq!(harness.fake.calls.len(), 1, "only the call step dispatches");
@@ -54,7 +47,7 @@ fn an_any_success_value_node_picks_the_winning_branch() {
                  {"$exists": "/steps/primary/output"}, "primary", "backup"]}}}
         ]
     });
-    flow["capability"] = capability("answer")["capability"].clone();
+    flow["capability"] = entrance("answer");
     harness.submit("f", flow, json!({}), Value::Null);
     harness.tick();
     assert_eq!(harness.fake.calls.len(), 2);
@@ -86,7 +79,7 @@ fn a_value_node_eval_error_fails_the_run() {
     let mut flow = json!({
         "steps": [{"id": "v", "output": {"v": {"$from": "/input/missing"}}}]
     });
-    flow["capability"] = capability("v")["capability"].clone();
+    flow["capability"] = entrance("v");
     harness.submit("f", flow, json!({}), json!({}));
     harness.tick();
 
@@ -101,4 +94,33 @@ fn a_value_node_eval_error_fails_the_run() {
         reply.expect_err("the value could not be evaluated").class,
         Class::ImplementationError
     );
+}
+
+#[test]
+fn a_value_node_settles_while_every_call_slot_is_busy() {
+    let mut settings = settings();
+    settings.flow_parallel_steps = Some(1);
+    let mut harness = Harness::new(settings);
+    harness.fake = Fake::default().with_target("a.get", Effect::Read, true);
+    let mut flow = json!({
+        "steps": [
+            {"id": "a", "target": "a.get"},
+            {"id": "v", "output": {"ready": true}}
+        ]
+    });
+    flow["capability"] = entrance("v");
+    harness.submit("f", flow, json!({}), Value::Null);
+    harness.tick();
+    assert_eq!(harness.fake.calls.len(), 1, "the call takes the only slot");
+    let record = harness.engine.list().into_iter().next().expect("record");
+    assert_eq!(
+        record.steps[1].state,
+        StepState::Succeeded,
+        "the value node is not blocked by a busy call slot"
+    );
+
+    harness.fake.complete(json!("ok"));
+    harness.tick();
+    let record = harness.engine.list().into_iter().next().expect("record");
+    assert_eq!(record.state, RunState::Succeeded);
 }
