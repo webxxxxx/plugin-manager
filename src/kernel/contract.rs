@@ -214,6 +214,41 @@ impl Contract {
         }
         Ok(())
     }
+
+    /// The caller-boundary checks every carrier shares: the capability is on
+    /// the surface, the timeout is positive, the arguments fit inline, and the
+    /// timeout is clamped to the contract ceiling.
+    ///
+    /// A [`Rejection`] means the call never reached an implementation, so no
+    /// completion fires. [`Instance::call`] and the one-shot carrier (#624)
+    /// share this so a tool-only call is refused with the same shapes as a
+    /// slot call.
+    pub(crate) fn prepare(&self, invocation: &mut Invocation) -> Result<(), Rejection> {
+        if self.capability(&invocation.capability).is_none() {
+            return Err(Rejection::UnknownCapability {
+                capability: invocation.capability.as_str().to_string(),
+            });
+        }
+        if invocation.timeout.is_zero() {
+            return Err(Rejection::BadArguments {
+                detail: "timeout must be greater than zero".into(),
+            });
+        }
+        let inline = inline_len(&invocation.arguments);
+        if inline > self.limits.max_inline {
+            return Err(Rejection::BadArguments {
+                detail: format!(
+                    "arguments are {} bytes inline, limit is {}",
+                    inline, self.limits.max_inline
+                ),
+            });
+        }
+        // 超出上限按上限计：防呆，不是调用方错误。
+        if invocation.timeout > self.limits.max_timeout {
+            invocation.timeout = self.limits.max_timeout;
+        }
+        Ok(())
+    }
 }
 
 /// 实现引用：`tag` 决定由哪个 [`Launcher`] 创建，`binding` 只有那个 launcher 看得懂。
@@ -523,47 +558,9 @@ impl Instance {
         events: Option<EventSink>,
         done: ReplySink,
     ) -> Result<(), Rejection> {
-        if self.contract.capability(&invocation.capability).is_none() {
-            return Err(Rejection::UnknownCapability {
-                capability: invocation.capability.as_str().to_string(),
-            });
-        }
-        if invocation.timeout.is_zero() {
-            return Err(Rejection::BadArguments {
-                detail: "timeout must be greater than zero".into(),
-            });
-        }
-        let inline = inline_len(&invocation.arguments);
-        if inline > self.contract.limits.max_inline {
-            return Err(Rejection::BadArguments {
-                detail: format!(
-                    "arguments are {} bytes inline, limit is {}",
-                    inline, self.contract.limits.max_inline
-                ),
-            });
-        }
-        // 超出上限按上限计：防呆，不是调用方错误。
-        if invocation.timeout > self.contract.limits.max_timeout {
-            invocation.timeout = self.contract.limits.max_timeout;
-        }
+        self.contract.prepare(&mut invocation)?;
         let failures = self.contract.failures.clone();
-        let done: ReplySink = Box::new(move |outcome| {
-            let outcome = match outcome {
-                Ok(reply) => Ok(reply),
-                Err(failure) if failures.contains(&failure.class) => Err(failure),
-                // 越界类别归一：实现报了契约没声明的类别，说明它在撒谎或契约写漏了。
-                Err(failure) => Err(Failure::new(
-                    Class::ImplementationError,
-                    Retry::Never,
-                    format!(
-                        "undeclared failure class {}: {}",
-                        failure.class.as_str(),
-                        failure.detail
-                    ),
-                )),
-            };
-            done(outcome);
-        });
+        let done: ReplySink = Box::new(move |outcome| done(normalize(&failures, outcome)));
         self.wire.call(invocation, events, done)
     }
 
@@ -598,6 +595,29 @@ impl Instance {
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn lifecycle(&mut self, control: Control) -> Result<Settled, CallError> {
         self.wire.lifecycle(control).map_err(CallError::Failed)
+    }
+}
+
+/// A failure class the contract does not declare is normalized to
+/// `ImplementationError`: the implementation either lied or the contract is
+/// missing a class. [`Instance::call`] and the one-shot carrier (#624) share
+/// this so a hook failure keeps the same class on both paths.
+pub(crate) fn normalize(
+    failures: &[Class],
+    outcome: Result<Reply, Failure>,
+) -> Result<Reply, Failure> {
+    match outcome {
+        Ok(reply) => Ok(reply),
+        Err(failure) if failures.contains(&failure.class) => Err(failure),
+        Err(failure) => Err(Failure::new(
+            Class::ImplementationError,
+            Retry::Never,
+            format!(
+                "undeclared failure class {}: {}",
+                failure.class.as_str(),
+                failure.detail
+            ),
+        )),
     }
 }
 

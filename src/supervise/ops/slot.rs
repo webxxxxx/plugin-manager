@@ -29,6 +29,7 @@ use self::started::StartedFlow;
 use self::stop::StopFlow;
 use self::tree::Descendants;
 
+pub(crate) use self::call_hook::{HookCall, HookTask};
 pub(crate) use self::commands::{apply_plugin_child_env, hook_command};
 pub(crate) use self::handle::{SlotHandle, SlotWire};
 

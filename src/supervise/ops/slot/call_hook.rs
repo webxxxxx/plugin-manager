@@ -29,7 +29,7 @@ use super::*;
 pub(super) const MAX_HOOK_CALLS: usize = 4;
 
 /// One call's inputs, moved to its worker thread.
-pub(super) struct HookCall {
+pub(crate) struct HookCall {
     pub(super) id: String,
     pub(super) hook: Hook,
     /// The request this call belongs to (`call=N`) and the capability it asks
@@ -48,6 +48,86 @@ pub(super) struct HookCall {
     /// MCP face and a page can carry back in one reply. Over that it is a failed
     /// call, not a truncated result that looks like a real answer.
     pub(super) max_result: usize,
+}
+
+impl HookCall {
+    /// Build one call from the pieces its owner supplies. `timeout` is already
+    /// the caller/hook minimum: the hook never extends the caller's budget.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new(
+        id: &str,
+        hook: Hook,
+        invocation: Invocation,
+        timeout: Duration,
+        paths: Arc<Paths>,
+        plugin_dir: Option<PathBuf>,
+        token: Option<String>,
+        limits: Arc<crate::platform::limits::Limits>,
+        max_result: usize,
+    ) -> HookCall {
+        HookCall {
+            id: id.to_string(),
+            hook,
+            trace: invocation.trace,
+            capability: invocation.capability.as_str().to_string(),
+            arguments: invocation.arguments,
+            timeout,
+            cancel: invocation.cancel,
+            paths,
+            plugin_dir,
+            token,
+            limits,
+            max_result,
+        }
+    }
+}
+
+/// One prepared hook call owned by whoever runs it. A slot runs it on its own
+/// worker thread; a tool-only package hands it to the daemon's bounded blocking
+/// pool (#624). The caller's sink runs exactly once — from `run`, from
+/// `answer`, or from `Drop` when a task is discarded before it starts.
+pub(crate) struct HookTask {
+    call: HookCall,
+    sink: Option<ReplySink>,
+}
+
+impl HookTask {
+    pub(crate) fn new(call: HookCall, sink: ReplySink) -> HookTask {
+        HookTask {
+            call,
+            sink: Some(sink),
+        }
+    }
+
+    /// Run the hook and answer the caller. Called on the worker.
+    pub(crate) fn run(mut self) {
+        // The sink is the only way the caller learns the outcome, so a panic in
+        // the hook path must still answer instead of dropping it on the floor.
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&self.call)))
+            .unwrap_or_else(|_| Err(implementation("the hook call panicked")));
+        self.reply(outcome);
+    }
+
+    /// Answer without running: the host refused the call before it started.
+    pub(crate) fn answer(mut self, failure: Failure) {
+        self.reply(Err(failure));
+    }
+
+    fn reply(&mut self, outcome: Result<Value, Failure>) {
+        if let Some(sink) = self.sink.take() {
+            sink(outcome.map(Reply::Value));
+        }
+    }
+}
+
+impl Drop for HookTask {
+    fn drop(&mut self) {
+        self.reply(Err(Failure::new(
+            Class::Busy,
+            Retry::After(Duration::from_millis(100)),
+            "the hook call was dropped before it ran",
+        )));
+    }
 }
 
 /// One in-flight call: it holds the caller's sink and one unit of the in-flight
@@ -129,34 +209,30 @@ impl Slot {
             return;
         }
         self.hook_calls.fetch_add(1, Ordering::SeqCst);
-        let call = HookCall {
-            id: self.id.clone(),
-            hook: hook.clone(),
-            trace: invocation.trace,
-            capability: capability.to_string(),
-            arguments: invocation.arguments,
-            // Both budgets apply: the hook declares how long its own action may
-            // take, the caller declares how long it will wait.
-            timeout: timeout.min(Duration::from_millis(hook.timeout_ms)),
-            cancel: invocation.cancel,
-            paths: self.paths.clone(),
-            plugin_dir: self.plugin_dir.clone(),
-            token: self.service_token.clone(),
-            limits: self.limits.clone(),
-            max_result: self.max_result(),
-        };
+        // Both budgets apply: the hook declares how long its own action may
+        // take, the caller declares how long it will wait.
+        let timeout = timeout.min(Duration::from_millis(hook.timeout_ms));
+        let call = HookCall::new(
+            &self.id,
+            hook,
+            invocation,
+            timeout,
+            self.paths.clone(),
+            self.plugin_dir.clone(),
+            self.service_token.clone(),
+            self.limits.clone(),
+            self.max_result(),
+        );
         let mut answer = Answer::new(sink, self.hook_calls.clone());
+        let task = HookTask::new(call, Box::new(move |outcome| answer.reply(outcome)));
         let name = format!("svcd-{}-call-{}", self.id, capability);
         let spawned = std::thread::Builder::new()
             .name(name)
             .stack_size(crate::platform::host::threads::io_stack(&self.limits))
-            .spawn(move || {
-                let outcome = run(&call).map(Reply::Value);
-                answer.reply(outcome);
-            });
+            .spawn(move || task.run());
         if let Err(error) = spawned {
-            // `spawn` dropped the closure, so `Answer::drop` already answered
-            // the caller and released the unit; there is nothing left to undo.
+            // `spawn` dropped the closure, so `HookTask::drop` already answered
+            // the caller; it in turn releases the in-flight unit.
             error!(
                 "{}: cannot start a worker for a hook call: {}",
                 self.id, error

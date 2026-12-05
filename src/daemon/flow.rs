@@ -25,6 +25,9 @@ use crate::wire::message::tool::{tools_call_result, ToolReply};
 pub(super) struct HostCalls<'a> {
     pub host: &'a mut Supervisor,
     pub paths: &'a crate::platform::paths::Paths,
+    /// The host's bounded blocking pool: a tool-only step's hook runs there
+    /// (#624), never on the event loop.
+    pub blocking: &'a super::blocking::BoundedPool<super::blocking::HostTask>,
 }
 
 impl StepCalls for HostCalls<'_> {
@@ -105,6 +108,13 @@ impl StepCalls for HostCalls<'_> {
         };
         match invoke::call(self.host, &target, invocation, None, events, done) {
             Outcome::Started => Ok(token),
+            // #624: a tool-only target answers from a one-shot hook. The call is
+            // accepted either way; a refused task answers the step sink with a
+            // classified Busy failure.
+            Outcome::ToolHook(task) => {
+                super::blocking::submit_hook(self.blocking, task);
+                Ok(token)
+            }
             Outcome::NoRuntime => Err(CallError::Failure(Failure::new(
                 Class::NotRunning,
                 Retry::After(Duration::from_secs(1)),

@@ -163,6 +163,33 @@ impl Slot {
                 detail: "timeout must be greater than zero".into(),
             }));
         }
+        let timeout = match &self.contract {
+            Some(contract) => invocation.timeout.min(contract.limits.max_timeout),
+            None => invocation.timeout,
+        };
+        // A capability with a hook can be answered by one short-lived process
+        // (#342). When it is, the caller's sink runs on that worker exactly as
+        // on the channel path.
+        //
+        // #624: a `tool` package may call without `start`, so its hook answers
+        // whenever the channel is not live. A running channel peer keeps the
+        // channel authoritative; a package without `tool` keeps today's rule
+        // (the hook is its only delivery path, so it still needs the slot
+        // running).
+        if let Some(hook) = self.capability_hook(invocation.capability.as_str()) {
+            let live_channel = self.machine.state == State::Running && self.is_channel_peer();
+            let hook_answers = if self.exec.modes.tool {
+                !live_channel
+            } else {
+                self.machine.state == State::Running
+            };
+            if hook_answers {
+                let capability = invocation.capability.as_str().to_string();
+                let sink = sink.take().expect("call sink must be present");
+                self.spawn_hook_call(&capability, hook, invocation, timeout, sink);
+                return Ok(());
+            }
+        }
         if self.machine.state != State::Running {
             return Err(CallError::Failed(Failure::new(
                 Class::NotRunning,
@@ -179,19 +206,6 @@ impl Slot {
                 Retry::After(std::time::Duration::from_millis(100)),
                 "too many in-flight tool calls",
             )));
-        }
-        let timeout = match &self.contract {
-            Some(contract) => invocation.timeout.min(contract.limits.max_timeout),
-            None => invocation.timeout,
-        };
-        // A capability with a hook has no channel behind it: the call is one
-        // short-lived process (#342). Everything the channel path validates
-        // (known capability, inline limit, running state) already passed.
-        if let Some(hook) = self.capability_hook(invocation.capability.as_str()) {
-            let capability = invocation.capability.as_str().to_string();
-            let sink = sink.take().expect("call sink must be present");
-            self.spawn_hook_call(&capability, hook, invocation, timeout, sink);
-            return Ok(());
         }
         let id = self.pending.allocate();
         let mut params = json!({

@@ -80,6 +80,7 @@ impl Daemon {
                 let mut calls = super::flow::HostCalls {
                     host: &mut self.host,
                     paths: &self.config.paths,
+                    blocking: &self.blocking,
                 };
                 self.engine.tick(now, clock, &mut calls);
                 log::note_slow("engine tick", started);

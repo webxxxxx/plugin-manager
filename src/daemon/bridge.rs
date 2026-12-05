@@ -166,6 +166,7 @@ impl Daemon {
                     Some(failure.class.as_str()),
                 );
             }
+            Outcome::ToolHook(task) => self.submit_hook(task),
             Outcome::Rejected(rejection) => {
                 warn!(
                     "{}: svcd.call {}.{} rejected: {}",
