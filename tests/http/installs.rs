@@ -197,6 +197,28 @@ fn create(address: &str, size: usize) -> Response {
     )
 }
 
+/// The same create request for the host-managed core domain. `domain` is the
+/// caller's fact; a package can never declare it (ADR-0050).
+fn create_core(address: &str, size: usize) -> Response {
+    let body = json!({
+        "source": "catalog",
+        "store": "plugin-store",
+        "id": "demo",
+        "name": "demo",
+        "version": "1.0.0",
+        "platform": target(),
+        "size": size,
+        "domain": "core",
+    });
+    request(
+        address,
+        "POST",
+        "/api/v1/installs",
+        "application/json",
+        &serde_json::to_vec(&body).expect("json"),
+    )
+}
+
 fn wait_for(address: &str, job: u64, wanted: &[&str]) -> Value {
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
@@ -213,6 +235,48 @@ fn wait_for(address: &str, job: u64, wanted: &[&str]) -> Value {
         assert!(Instant::now() < deadline, "install job timed out: {body}");
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+/// `domain: "core"` routes the same store download into `data/cores`: the
+/// package is host-managed, the job reports the domain, and nothing lands in a
+/// plugin root (ADR-0050).
+#[test]
+fn a_core_install_job_lands_in_the_cores_domain() {
+    let (sandbox, address, size) = scene();
+    let created = create_core(&address, size);
+    assert_eq!(created.status, 202, "{:?}", created.body);
+    assert_eq!(created.body["job"]["domain"], "core", "{}", created.body);
+    let job = created.body["job"]["job"]
+        .as_u64()
+        .expect("job id in the created response");
+
+    let last = wait_for(&address, job, &["done"]);
+    assert_eq!(last["domain"], "core", "{last}");
+
+    let core = sandbox.data.join("cores").join("demo");
+    assert!(
+        core.join("1.0.0").is_dir(),
+        "the core tree is not in data/cores: {:?}",
+        last
+    );
+    assert_eq!(
+        fs::read_to_string(core.join("current")).expect("current pointer"),
+        "1.0.0"
+    );
+    assert!(
+        !sandbox.data.join("plugins").join("demo").exists(),
+        "a core package must not land in a plugin root"
+    );
+
+    let services = request(&address, "GET", "/api/v1/services", "", b"");
+    assert_eq!(services.status, 200, "{:?}", services.body);
+    let demo = services.body["services"]
+        .as_array()
+        .expect("services")
+        .iter()
+        .find(|service| service["id"] == "demo")
+        .expect("the core service is listed");
+    assert_eq!(demo["hostManaged"], true, "{demo}");
 }
 
 #[test]
