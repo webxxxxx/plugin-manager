@@ -92,6 +92,7 @@ pub(super) struct PendingReload {
 }
 
 impl PendingReload {
+    #[cfg(feature = "flow")]
     pub(super) fn from_plan(plan: crate::supervise::ops::rescan::ReloadPlan) -> PendingReload {
         PendingReload {
             desired: plan.desired,

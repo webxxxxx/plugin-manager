@@ -391,6 +391,10 @@ pub struct Invocation {
     pub trace: Option<String>,
     pub cancel: CancelToken,
     /// 父 run / 父 step；每个 step 调用都会填，只有复合服务（子流）会用到（#589）。
+    ///
+    /// 类型在 lean 构建里也要编（`Invocation` 是共享信封），但只有一个 feature
+    /// 会读写它。
+    #[cfg_attr(not(feature = "flow"), allow(dead_code))]
     pub parent: Option<ParentRef>,
 }
 
@@ -418,6 +422,7 @@ impl Invocation {
     }
 
     /// 标记这次调用是父 run 的哪一步发起的（#589）。
+    #[cfg_attr(not(feature = "flow"), allow(dead_code))]
     pub fn with_parent(mut self, parent: ParentRef) -> Invocation {
         self.parent = Some(parent);
         self
@@ -461,10 +466,12 @@ pub enum EventKind {
     /// 生产者产生的一个数据块；内置流能力用它投递流内容。
     ///
     /// 真实生产者是 #521 的 `url.sse` / `url.ws`。
+    #[cfg_attr(not(any(feature = "http", feature = "flow")), allow(dead_code))]
     Data,
 }
 
 impl EventKind {
+    #[cfg_attr(not(any(feature = "http", feature = "flow")), allow(dead_code))]
     pub fn as_str(self) -> &'static str {
         match self {
             EventKind::Progress => "progress",

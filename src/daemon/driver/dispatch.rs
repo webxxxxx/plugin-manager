@@ -30,6 +30,9 @@ impl Daemon {
             }
             control::Command::Version => rpc::ok(id, json!({ "version": self.catalog.version() })),
             control::Command::List => {
+                // Only the flow overlay mutates the list; the lean build reads it
+                // and answers.
+                #[cfg_attr(not(feature = "flow"), allow(unused_mut))]
                 let mut statuses = self.host.statuses(now);
                 #[cfg(feature = "flow")]
                 for status in &mut statuses {
