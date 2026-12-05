@@ -1,8 +1,8 @@
-// 工作流编辑器（#608）：检查器与交互。
+// 工作流编辑器（#608/#623）：右侧检查器。
 //
-// 检查器的每个控件都由 schema 决定：string 文本框、integer/number 数字、boolean
-// 下拉、array/object JSON 文本域、enum 下拉；必填标 *。条件（when / loop.filter /
-// repeat.until）用同一个 JSON 文本域，解析失败不写入并就地报错。
+// start 看 flow 自身属性，end 看回复配置，step 的每个控件由 inputSchema 决定：
+// string 文本框、integer/number 数字、boolean 下拉、array/object JSON 文本域、
+// enum 下拉；必填标 *。连线选中后看映射并逐条断开。
 
 function feFieldRow(label, control, required) {
   const row = feEl('div', 'fe-field');
@@ -26,25 +26,171 @@ function feNote(text) {
   return feEl('p', 'fe-note', text);
 }
 
-function flowEditorIssueList(issues, local) {
+const FE_ISSUE_KIND = {
+  'flow.schema': '字段结构',
+  'flow.forbidden': '不允许的字段',
+  'flow.steps': '步骤定义',
+  'flow.edge': '依赖关系',
+  'flow.target': '调用目标',
+  'flow.map': '映射',
+  'flow.join': '汇合配置',
+  'flow.capability': '入口能力',
+  'flow.limit': '静态上限',
+  'flow.expr': '表达式',
+  'flow.loop': '循环配置',
+  'flow.trigger': '触发器',
+  'flow.notify': '完成通知',
+  'lint.required': '缺少必填',
+  'lint.unknown': '未知参数',
+  'lint.type': '参数类型',
+  'lint.enum': '参数取值',
+  'lint.ref': '引用',
+  'lint.connection.in': '缺少上游',
+  'lint.connection.out': '缺少下游'
+};
+
+function feIssueLabel(issue) {
+  const code = String((issue && issue.code) || '');
+  if (FE_ISSUE_KIND[code]) return FE_ISSUE_KIND[code];
+  if (code.indexOf('lint.') === 0) return '本地校验';
+  if (code.indexOf('flow.') === 0) return '服务端校验';
+  return '校验';
+}
+
+function feQuoted(value) {
+  return '「' + value + '」';
+}
+
+// 服务端的 detail 是给 CLI / 日志用的英文；编辑器只展示中文摘要。原始英文
+// detail 保留在问题的 data-issue-detail 上，排查时仍能拿到，但默认不露出。
+function feServerIssueChinese(issue) {
+  const detail = String((issue && issue.detail) || '');
+  const code = String((issue && issue.code) || '');
+  const label = FE_ISSUE_KIND[code] || '校验';
+  let match;
+  if ((match = /needs cycle: (.+)$/.exec(detail))) return '依赖（needs）形成环：' + match[1];
+  if (/needs itself/.test(detail)) return '步骤不能依赖自己';
+  if ((match = /step "([^"]+)" needs unknown step "([^"]+)"/.exec(detail))) {
+    return '步骤' + feQuoted(match[1]) + '依赖了不存在的步骤' + feQuoted(match[2]);
+  }
+  if ((match = /step "([^"]+)" lists need "([^"]+)" twice/.exec(detail))) {
+    return '步骤' + feQuoted(match[1]) + '的 needs 里重复列了' + feQuoted(match[2]);
+  }
+  if ((match = /needs "([^"]+)" which is not an ancestor of "([^"]+)"/.exec(detail))) {
+    return '步骤' + feQuoted(match[2]) + '引用的' + feQuoted(match[1]) + '不在 needs 的祖先里';
+  }
+  if ((match = /duplicate step id "([^"]+)"/.exec(detail))) return '步骤 id' + feQuoted(match[1]) + '重复';
+  if ((match = /step id "([^"]+)" is invalid/.exec(detail))) {
+    return '步骤 id' + feQuoted(match[1]) + '格式不合法（只能小写字母、数字、_ 或 -）';
+  }
+  if (/flow has no steps/.test(detail)) return '流至少要有一个步骤';
+  if ((match = /targets unknown service "([^"]+)"/.exec(detail))) return '调用的服务' + feQuoted(match[1]) + '不存在';
+  if ((match = /targets unknown capability "([^"]+)"/.exec(detail))) return '能力' + feQuoted(match[1]) + '不存在';
+  if (/targets its own flow/.test(detail)) return '流不能调用自己';
+  if ((match = /still targets removed service "([^"]+)"/.exec(detail))) return '目标服务' + feQuoted(match[1]) + '已被移除';
+  if ((match = /has (\d+) needs; the limit is (\d+)/.exec(detail))) return 'needs 数量 ' + match[1] + ' 超过上限 ' + match[2];
+  if ((match = /capability\.output names unknown step "([^"]+)"/.exec(detail))) {
+    return '入口能力的 output 指向不存在的步骤' + feQuoted(match[1]);
+  }
+  if (/capability\.name is required/.test(detail)) return '入口能力缺少 name';
+  if (/capability\.output is required/.test(detail)) return '入口能力缺少 output';
+  if (/capability\.effect is required/.test(detail)) return '入口能力缺少 effect（read 或 write）';
+  if (/capability\.effect is "([^"]+)"/.test(detail)) return '入口能力的 effect 不合法（只能是 read 或 write）';
+  if (/capability\.idempotent is required/.test(detail)) return '入口能力缺少 idempotent（布尔值）';
+  if (/capability\.desc is required/.test(detail)) return '入口能力缺少 desc';
+  if (/capability\.inputSchema must be an object/.test(detail)) return '入口能力的 inputSchema 必须是对象';
+  if (/capability may not use the svc\. prefix/.test(detail)) return '入口能力不能使用 svc. 前缀';
+  if (/checkpoint must be a boolean/.test(detail)) return 'flow.checkpoint 必须是布尔值';
+  if (/flow\.const must be an object/.test(detail)) return 'flow.const 必须是对象';
+  if (/flow\.limits must be an object/.test(detail)) return 'flow.limits 必须是对象';
+  if ((match = /unknown flow\.limits field "([^"]+)"/.exec(detail))) return 'flow.limits 里有未知字段' + feQuoted(match[1]);
+  if (/steps\[\]\.needs must be an array of step ids/.test(detail)) return 'steps[].needs 必须是步骤 id 数组';
+  if (/every step needs a string "id"/.test(detail)) return '每个步骤都必须有字符串 id';
+  if (/stream is not supported on a looped step/.test(detail)) return 'loop 与 stream 不能同时使用';
+  if (/repeat cannot be combined/.test(detail)) return 'repeat 不能与 loop / stream / cache 同时使用';
+  if (/cache cannot be combined with stream/.test(detail)) return 'cache 与 stream 不能同时使用';
+  if (/cache is only allowed on read capabilities/.test(detail)) return 'cache 只允许用在 effect 为 read 的能力上';
+  if (/cron expression can never fire/.test(detail)) return '触发器 cron 表达式永远不会触发';
+  if (/join\.mode is required/.test(detail)) return 'join 缺少 mode';
+  if (/join\.count is only valid/.test(detail)) return '当前 join.mode 不接受 count';
+  if (/quorum needs an integer join\.count/.test(detail)) return 'quorum 汇合需要整数 join.count';
+  if ((match = /quorum count (\d+) must be between 1 and the (\d+) incoming edge/.exec(detail))) {
+    return 'quorum 数量 ' + match[1] + ' 必须落在 1 到入边数 ' + match[2] + ' 之间';
+  }
+  if (/loop must be an object/.test(detail)) return 'loop 必须是对象';
+  if (/loop\.max is required/.test(detail)) return 'loop 缺少 max';
+  if (/loop\.over is required/.test(detail)) return 'loop 缺少 over';
+  if (/repeat must be an object/.test(detail)) return 'repeat 必须是对象';
+  if (/repeat\.max is required/.test(detail)) return 'repeat 缺少 max';
+  if (/repeat\.until is required/.test(detail)) return 'repeat 缺少 until';
+  if (/retry must be an object/.test(detail)) return 'retry 必须是对象';
+  if (/join must be an object/.test(detail)) return 'join 必须是对象';
+  if (/stream must be an object/.test(detail)) return 'stream 必须是对象';
+  if (/stream\.fold must be an object/.test(detail)) return 'stream.fold 必须是对象';
+  if (/stream\.fold is only valid/.test(detail)) return '当前 stream.mode 不接受 stream.fold';
+  if (/stream\.fold needs/.test(detail)) return 'stream.fold 缺少 acc 或 chunk';
+  if (/stream is not supported/.test(detail)) return '当前 step 不支持 stream';
+  if (/must be between|must be at most|must be at least/.test(detail)) return '字段取值超出允许范围';
+  if (/must be a whole number|must be an integer|must be a number/.test(detail)) return '字段必须是整数';
+  if (/must be a boolean/.test(detail)) return '字段必须是布尔值';
+  if (/must be a string/.test(detail)) return '字段必须是字符串';
+  if (/cannot be empty|must not be empty/.test(detail)) return '字段不能为空';
+  if ((match = /unknown (join|loop|repeat|retry|stream|stream\.fold) field "([^"]+)"/.exec(detail))) {
+    return '字段' + feQuoted(match[2]) + '不是该配置认识的字段';
+  }
+  if ((match = /\$([a-z]+) (takes|has|needs|would|inspects|searches)/.exec(detail))) {
+    return '表达式' + feQuoted('$' + match[1]) + '的参数或类型不合法';
+  }
+  if (/is reserved for the lifecycle tool/.test(detail)) return '这个 id 被生命周期工具占用';
+  if (/is not unique in this flow/.test(detail)) return '同一个 flow 里出现了重复定义';
+  if (/is not readable here/.test(detail)) return '这里读不到这个步骤的输出';
+  if (/a step reads its transitive needs/.test(detail)) return '步骤只能读取它 needs 祖先里的输出';
+  if (/has no target/.test(detail)) return '这个值节点没有 target';
+  return '「' + label + '」校验未通过，请检查这个步骤或字段';
+}
+
+function feIssueChinese(issue) {
+  const code = String((issue && issue.code) || '');
+  if (code.indexOf('lint.') === 0) return String((issue && issue.detail) || '');
+  return feServerIssueChinese(issue);
+}
+
+function feIssueWhere(issue) {
+  const at = flowEditorAttribute(issue);
+  const parts = [];
+  if (at.step) parts.push('步骤 ' + at.step);
+  if (issue.flow) parts.push('流 ' + issue.flow);
+  if (issue.path) parts.push('位置 ' + issue.path);
+  if (!parts.length) parts.push(at.how);
+  return ' · ' + parts.join(' · ');
+}
+
+function flowEditorIssueList(issues, local, docKey) {
   const box = feEl('div');
   if (!issues.length) return box;
   issues.forEach(function (issue) {
     const at = flowEditorAttribute(issue);
     const line = feEl('div', 'fe-issue' + (local ? ' local' : ''));
-    line.appendChild(feEl('code', '', issue.code));
-    const text = feEl('span', '', issue.detail);
-    const where = feEl('span', 'where', ' · ' + (at.step ? at.step + '（' + at.how + '）' : at.how) + (issue.path ? ' · ' + issue.path : ''));
-    text.appendChild(where);
+    const label = feEl('span', 'fe-issue-kind', feIssueLabel(issue));
+    label.title = issue.code || '';
+    line.appendChild(label);
+    const text = feEl('span', '', feIssueChinese(issue));
+    text.appendChild(feEl('span', 'where', feIssueWhere(issue)));
     line.appendChild(text);
-    if (at.step && flowEditorStep(at.step)) {
-      const jump = feEl('button', 'ghost small', '定位');
-      jump.type = 'button';
-      jump.onclick = function () {
-        FLOW_EDITOR.selected = at.step;
-        flowEditorRender();
-      };
-      line.appendChild(jump);
+    line.title = '错误码：' + (issue.code || '—');
+    line.setAttribute('data-issue-detail', issue.detail || '');
+    if (at.step && flowEditorStep(docKey, at.step)) {
+      if (feDocVisible(docKey)) {
+        const jump = feEl('button', 'ghost small', '定位');
+        jump.type = 'button';
+        jump.onclick = function () {
+          FLOW_EDITOR.selection = { kind: 'node', docKey: docKey, id: at.step };
+          flowEditorRender();
+        };
+        line.appendChild(jump);
+      } else {
+        line.appendChild(feEl('span', 'where', ' · 在收起的子流里'));
+      }
     }
     box.appendChild(line);
   });
@@ -62,21 +208,31 @@ function flowEditorRefChip(path, onDrop) {
 }
 
 // 一个槽的控件：引用显示成 chip，否则按 schema 类型出控件。
-function flowEditorInputControl(step, port) {
+function flowEditorInputControl(docKey, step, port) {
   const slot = flowEditorSlot(step, port.key, port.whole);
   const key = port.whole ? '' : port.key;
   const wrap = feEl('div');
-  const focusKey = 'input:' + step.id + ':' + key + ':' + (port.whole ? '1' : '0');
+  const focusKey = 'input:' + docKey + ':' + step.id + ':' + key + ':' + (port.whole ? '1' : '0');
   if (slot.kind === 'ref') {
     wrap.appendChild(flowEditorRefChip(slot.path, function () {
-      flowEditorDisconnect(step.id, key, port.whole);
-      flowEditorRender();
+      flowEditorDisconnectSlot(docKey, step.id, key, port.whole);
     }));
     return wrap;
   }
   const schema = port.schema || {};
   const value = slot.kind === 'empty' ? undefined : slot.value;
-  const change = function (raw, kind) { flowEditorSetInput(step.id, key, port.whole, raw, kind); };
+  const change = function (raw, kind) {
+    flowEditorSetInput(docKey, step.id, key, port.whole, raw, kind);
+  };
+  if (port.whole) {
+    const area = feEl('textarea');
+    area.placeholder = '{}';
+    area.value = value === undefined ? '' : JSON.stringify(value, null, 2);
+    area.setAttribute('data-fe-key', focusKey);
+    area.onchange = function () { change(area.value, 'json'); };
+    wrap.appendChild(area);
+    return wrap;
+  }
   if (schema.enum) {
     const select = feEl('select');
     select.appendChild(feEl('option', '', '（未填）')).value = '';
@@ -131,10 +287,9 @@ function flowEditorInputControl(step, port) {
   return wrap;
 }
 
-function flowEditorSetInput(id, key, whole, raw, kind) {
-  const step = flowEditorStep(id);
-  const state = FLOW_EDITOR;
-  if (!step || !state) return;
+function flowEditorSetInput(docKey, id, key, whole, raw, kind) {
+  const step = flowEditorStep(docKey, id);
+  if (!step) return;
   let value;
   if (kind === 'json') {
     if (String(raw).trim() === '') value = undefined;
@@ -155,7 +310,7 @@ function flowEditorSetInput(id, key, whole, raw, kind) {
   } else {
     value = raw;
   }
-  step.input = step.input || {};
+  if (!step.input || typeof step.input !== 'object' || Array.isArray(step.input)) step.input = {};
   if (value === undefined) {
     if (whole) step.input = {};
     else delete step.input[key];
@@ -164,6 +319,7 @@ function flowEditorSetInput(id, key, whole, raw, kind) {
   } else {
     step.input[key] = value;
   }
+  flowEditorMarkDirty(docKey);
   flowEditorTouched();
 }
 
@@ -189,24 +345,25 @@ function flowEditorSetPath(target, path, value) {
 }
 
 // 条件编辑器：when / loop.filter / repeat.until 共用一个 JSON 文本域。
-function flowEditorExprRow(step, path) {
+function flowEditorExprRow(docKey, step, path) {
   const value = flowEditorGetPath(step, path);
   const area = feEl('textarea');
   area.value = value === undefined ? '' : JSON.stringify(value, null, 2);
   area.placeholder = '未设置';
-  area.setAttribute('data-fe-key', 'expr:' + step.id + ':' + path);
-  area.onchange = function () { flowEditorSetExpr(step.id, path, area.value); };
+  area.setAttribute('data-fe-key', 'expr:' + docKey + ':' + step.id + ':' + path);
+  area.onchange = function () { flowEditorSetExpr(docKey, step.id, path, area.value); };
   const row = feFieldRow(path.split('.').pop(), area);
   const note = feEl('span', 'fe-note', path === 'when' ? '可用根：/input · /steps/<id> · /const · /run' : (path === 'loop.filter' ? '可用根：/item · /index' : '可用根：/reply · /steps/<id>'));
   row.querySelector('.ctl').appendChild(note);
   return row;
 }
 
-function flowEditorSetExpr(id, path, raw) {
-  const step = flowEditorStep(id);
+function flowEditorSetExpr(docKey, id, path, raw) {
+  const step = flowEditorStep(docKey, id);
   if (!step) return;
   if (String(raw).trim() === '') {
     flowEditorSetPath(step, path, undefined);
+    flowEditorMarkDirty(docKey);
     flowEditorRender();
     return;
   }
@@ -224,11 +381,12 @@ function flowEditorSetExpr(id, path, raw) {
     toast('表达式没写入：' + error.message, 'err');
     return;
   }
+  flowEditorMarkDirty(docKey);
   flowEditorTouched();
 }
 
-function flowEditorSetField(id, field, raw) {
-  const step = flowEditorStep(id);
+function flowEditorSetField(docKey, id, field, raw) {
+  const step = flowEditorStep(docKey, id);
   if (!step) return;
   if (field === 'timeout') {
     if (raw === '') delete step.timeout;
@@ -241,110 +399,266 @@ function flowEditorSetField(id, field, raw) {
   } else {
     step[field] = true;
   }
+  flowEditorMarkDirty(docKey);
   flowEditorTouched();
 }
 
-function flowEditorSetStream(id, mode) {
-  const step = flowEditorStep(id);
+function flowEditorSetStream(docKey, id, mode) {
+  const step = flowEditorStep(docKey, id);
   if (!step) return;
   if (!mode) delete step.stream;
   else if (mode === 'collect') step.stream = step.stream && step.stream.mode !== 'fold' ? step.stream : { mode: 'collect', max_events: 4096, max_bytes: 1048576 };
   else step.stream = { mode: 'fold', fold: { acc: { $from: '/acc' }, chunk: { $from: '/chunk' } } };
+  flowEditorMarkDirty(docKey);
   flowEditorTouched();
 }
 
-function flowEditorSetLoop(id, on) {
-  const step = flowEditorStep(id);
+function flowEditorSetLoop(docKey, id, on) {
+  const step = flowEditorStep(docKey, id);
   if (!step) return;
   if (!on) delete step.loop;
   else step.loop = { over: { $from: '/input/items' }, max: 100, parallel: 1, max_failures: 0 };
+  flowEditorMarkDirty(docKey);
   flowEditorTouched();
 }
 
-function flowEditorSetRepeat(id, on) {
-  const step = flowEditorStep(id);
+function flowEditorSetRepeat(docKey, id, on) {
+  const step = flowEditorStep(docKey, id);
   if (!step) return;
   if (!on) delete step.repeat;
   else step.repeat = { max: 3, until: { $from: '/reply/done' } };
+  flowEditorMarkDirty(docKey);
   flowEditorTouched();
 }
 
-function flowEditorDelete(id) {
-  const state = FLOW_EDITOR;
-  if (!state) return;
-  state.doc.flow.steps = flowEditorSteps().filter(function (step) { return step.id !== id; });
-  // 删掉的节点不能再留在别人的 needs 或引用里：悬空边服务端会拒，本地也画不出来。
-  flowEditorSteps().forEach(function (step) {
-    if ((step.needs || []).indexOf(id) >= 0) {
-      step.needs = step.needs.filter(function (need) { return need !== id; });
-    }
-    const dropRefs = function (node) {
-      if (!node || typeof node !== 'object') return node;
-      if (typeof node.$from === 'string') return flowEditorRefStep(node.$from) === id ? undefined : node;
-      Object.keys(node).forEach(function (key) {
-        const next = dropRefs(node[key]);
-        if (next === undefined) delete node[key];
-        else node[key] = next;
-      });
-      return node;
-    };
-    step.input = dropRefs(step.input || {}) || {};
-  });
-  state.selected = null;
-  flowEditorTouched();
-}
+function flowEditorStartInspector(host, docKey) {
+  const doc = flowEditorDoc(docKey);
+  if (!doc) return;
+  doc.flow = doc.flow || {};
+  const flow = doc.flow;
 
-function flowEditorRenderInspector() {
-  const state = FLOW_EDITOR;
-  const host = $('feInspector');
-  host.textContent = '';
-  const step = state.selected ? flowEditorStep(state.selected) : null;
-  if (!step) {
-    flowEditorDefinitionFields(host);
-    host.appendChild(feEl('p', 'fe-note', '点节点看它的目标事实、参数表单与条件；左侧目录点一行即加节点。flow 节点右上角的「▸ 展开」会切到它自己的连线图。'));
-    if (state.checked || state.issues.length || state.lint.length) {
-      const sec = feEl('div', 'fe-sec');
-      sec.appendChild(feEl('h3', '', '校验结果'));
-      sec.appendChild(flowEditorIssueList(state.issues, false));
-      sec.appendChild(flowEditorIssueList(state.lint, true));
-      host.appendChild(sec);
+  const sec = feEl('div', 'fe-sec');
+  sec.appendChild(feEl('h3', '', '流属性'));
+  const id = feEl('input');
+  id.value = doc.id || '';
+  id.placeholder = 'flow id';
+  id.setAttribute('data-fe-key', 'doc:' + docKey + ':id');
+  id.onchange = function () {
+    doc.id = id.value.trim();
+    flowEditorMarkDirty(docKey);
+    flowEditorTouched();
+  };
+  sec.appendChild(feFieldRow('id', id, true));
+  const version = feEl('input');
+  version.value = doc.version || '';
+  version.placeholder = '1.0.0';
+  version.setAttribute('data-fe-key', 'doc:' + docKey + ':version');
+  version.onchange = function () {
+    doc.version = version.value.trim();
+    flowEditorMarkDirty(docKey);
+    flowEditorTouched();
+  };
+  sec.appendChild(feFieldRow('version', version));
+  const desc = feEl('input');
+  desc.value = doc.desc || '';
+  desc.setAttribute('data-fe-key', 'doc:' + docKey + ':desc');
+  desc.onchange = function () {
+    doc.desc = desc.value;
+    flowEditorMarkDirty(docKey);
+    flowEditorTouched();
+  };
+  sec.appendChild(feFieldRow('desc', desc));
+  host.appendChild(sec);
+
+  const consts = feEl('div', 'fe-sec');
+  const heading = feEl('h3', '', '常量');
+  heading.appendChild(feEl('span', 'fe-form-flag', '/const'));
+  consts.appendChild(heading);
+  const area = feEl('textarea');
+  area.className = 'fe-json';
+  area.value = JSON.stringify(flow.const || {}, null, 2);
+  area.setAttribute('data-fe-key', 'const:' + docKey);
+  area.onchange = function () {
+    let parsed;
+    try {
+      parsed = JSON.parse(area.value || '{}');
+    } catch (error) {
+      toast('常量 JSON 解析失败：' + error.message, 'err');
+      return;
     }
-    return;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      toast('常量必须是一个对象', 'err');
+      return;
+    }
+    if (Object.keys(parsed).length) flow.const = parsed;
+    else delete flow.const;
+    flowEditorMarkDirty(docKey);
+    flowEditorTouched();
+  };
+  consts.appendChild(area);
+  consts.appendChild(feNote('整个定义共享的只读值，step 里用 {"$from": "/const/键"} 引用。'));
+  host.appendChild(consts);
+
+  const meta = feEl('div', 'fe-sec');
+  meta.appendChild(feEl('h3', '', '触发与限制'));
+  const triggers = Array.isArray(flow.triggers) ? flow.triggers : [];
+  const triggerBox = feEl('div', 'fe-chips');
+  if (!triggers.length) {
+    triggerBox.appendChild(feEl('span', 'fe-note', '没有声明触发器：只能手动运行。'));
+  } else {
+    triggers.forEach(function (trigger) {
+      const chip = feEl('span', 'fe-chip', (trigger.id || 'trigger') + ' · ' + (trigger.kind || (trigger.expr ? 'cron' : 'interval')));
+      chip.title = JSON.stringify(trigger);
+      triggerBox.appendChild(chip);
+    });
   }
-  flowEditorDefinitionFields(host);
+  meta.appendChild(triggerBox);
+  const facts = feEl('dl', 'fe-kv');
+  [['checkpoint', flow.checkpoint === undefined ? '继承全局' : String(flow.checkpoint)],
+    ['limits', flow.limits ? JSON.stringify(flow.limits) : '继承全局'],
+    ['on_complete', flow.on_complete ? '已配置' : '—'],
+    ['on_error', flow.on_error ? '已配置' : '—']].forEach(function (pair) {
+    facts.appendChild(feEl('dt', '', pair[0]));
+    facts.appendChild(feEl('dd', '', pair[1]));
+  });
+  meta.appendChild(facts);
+  meta.appendChild(feNote('触发器在编排页编辑；这里显示的是当前定义里的声明。'));
+  host.appendChild(meta);
+
+  if (flow.capability) {
+    const cap = feEl('div', 'fe-sec');
+    cap.appendChild(feEl('h3', '', '入口 capability'));
+    const kv = feEl('dl', 'fe-kv');
+    [['name', flow.capability.name || '—'], ['effect', flow.capability.effect || '—'],
+      ['output', flow.capability.output || '—'], ['idempotent', String(!!flow.capability.idempotent)]].forEach(function (pair) {
+      kv.appendChild(feEl('dt', '', pair[0]));
+      kv.appendChild(feEl('dd', '', pair[1]));
+    });
+    cap.appendChild(kv);
+    if (flow.capability.desc) cap.appendChild(feNote(flow.capability.desc));
+    cap.appendChild(feNote('回复由哪个 step 产出，在 end 节点里切换。'));
+    host.appendChild(cap);
+  }
+
+  const links = feEnsureLinks(docKey);
+  const starts = Object.keys(links.start).filter(function (id) { return !!flowEditorStep(docKey, id); });
+  const startSec = feEl('div', 'fe-sec');
+  startSec.appendChild(feEl('h3', '', '起点连接'));
+  const startBox = feEl('div', 'fe-chips');
+  if (!starts.length) startBox.appendChild(feEl('span', 'fe-note', '还没有 step 连到 start；新节点默认不连线。'));
+  else starts.forEach(function (id) { startBox.appendChild(feEl('span', 'fe-chip', id)); });
+  startSec.appendChild(startBox);
+  startSec.appendChild(feNote('从 start 右侧端口拖到 step 建立连接；step 已经有上游 step 时不能再连 start。'));
+  host.appendChild(startSec);
+
+  flowEditorDocIssues(host, docKey);
+}
+
+function flowEditorEndInspector(host, docKey) {
+  const doc = flowEditorDoc(docKey);
+  if (!doc) return;
+  const flow = doc.flow || {};
+  const steps = flowEditorSteps(docKey);
+  const sec = feEl('div', 'fe-sec');
+  sec.appendChild(feEl('h3', '', '结束'));
+  sec.appendChild(feNote('end 只收束你手动连到它上面的 step。step 已经有下游 step 时不能再连 end。'));
+  if (flow.capability) {
+    const output = feEl('select');
+    const blank = feEl('option', '', '（未指定）');
+    blank.value = '';
+    output.appendChild(blank);
+    steps.forEach(function (step) {
+      const item = feEl('option', '', step.id + ' · ' + step.target);
+      item.value = step.id;
+      if (flow.capability.output === step.id) item.selected = true;
+      output.appendChild(item);
+    });
+    output.setAttribute('data-fe-key', 'capability-output:' + docKey);
+    output.onchange = function () {
+      if (output.value) flow.capability.output = output.value;
+      else delete flow.capability.output;
+      flowEditorMarkDirty(docKey);
+      flowEditorTouched();
+    };
+    sec.appendChild(feFieldRow('reply step', output));
+  } else {
+    sec.appendChild(feNote('这条流没有声明 flow.capability：它只能作为普通 flow 被触发，回复取最后一个 step 的输出。'));
+  }
+  const links = feEnsureLinks(docKey);
+  const ends = Object.keys(links.end).filter(function (id) { return !!flowEditorStep(docKey, id); });
+  const box = feEl('div', 'fe-chips');
+  if (!ends.length) box.appendChild(feEl('span', 'fe-note', '还没有 step 连到 end。'));
+  else ends.forEach(function (id) { box.appendChild(feEl('span', 'fe-chip', id)); });
+  sec.appendChild(box);
+  sec.appendChild(feNote('从 step 右侧端口拖到 end 建立连接；没有下游 step 的节点必须连到 end 才能通过校验。'));
+  host.appendChild(sec);
+
+  if (flow.on_complete || flow.on_error) {
+    const notify = feEl('div', 'fe-sec');
+    notify.appendChild(feEl('h3', '', '完成通知'));
+    ['on_complete', 'on_error'].forEach(function (name) {
+      if (!flow[name]) return;
+      const pre = feEl('pre', 'fe-json-view', JSON.stringify(flow[name], null, 2));
+      const row = feEl('div', 'fe-kv-block');
+      row.appendChild(feEl('strong', '', name));
+      row.appendChild(pre);
+      notify.appendChild(row);
+    });
+    host.appendChild(notify);
+  }
+
+  flowEditorDocIssues(host, docKey);
+}
+
+function flowEditorStepInspector(host, docKey, step) {
   const row = flowEditorRow(step.target);
   const facts = feEl('div', 'fe-sec');
+  facts.appendChild(feEl('h3', '', '节点 ' + step.id));
   const kv = feEl('dl', 'fe-kv');
-  [['目标', step.target], ['类型', flowEditorKindOf(row)], ['effect', (row && row.effect) || '—'], ['stream', row && row.stream ? 'true' : 'false'], ['输出', flowEditorOutputs(step).length + ' 个端口']].forEach(function (pair) {
+  [['目标', step.target], ['类型', flowEditorKindOf(row)], ['effect', (row && row.effect) || '—'],
+    ['stream', row && row.stream ? 'true' : 'false'], ['输出', flowEditorOutputs(step).length + ' 个字段']].forEach(function (pair) {
     kv.appendChild(feEl('dt', '', pair[0]));
     kv.appendChild(feEl('dd', '', pair[1]));
   });
   facts.appendChild(kv);
+  const actions = feEl('div', 'fe-node-actions');
+  const copy = feEl('button', 'ghost small', '复制节点');
+  copy.type = 'button';
+  copy.onclick = function () { flowEditorCopyStep(docKey, step.id); };
+  actions.appendChild(copy);
   if (row && row.kind === 'flow') {
-    const open = feEl('button', 'ghost small', '▸ 展开它的连线图');
+    const expanded = flowEditorExpandedChild(docKey, step.id);
+    const open = feEl('button', 'ghost small', expanded ? '折叠子流' : '展开子流');
     open.type = 'button';
-    open.onclick = function () { flowEditorExpand(step.id); };
-    facts.appendChild(open);
+    open.onclick = function () {
+      if (expanded) flowEditorCollapse(docKey, step.id);
+      else flowEditorExpand(docKey, step.id);
+    };
+    actions.appendChild(open);
   }
+  const remove = feEl('button', 'ghost small danger', '删除节点');
+  remove.type = 'button';
+  remove.onclick = function () { flowEditorDeleteStep(docKey, step.id); };
+  actions.appendChild(remove);
+  facts.appendChild(actions);
+  if (row && row.desc) facts.appendChild(feNote(row.desc));
   host.appendChild(facts);
 
   const form = feEl('div', 'fe-sec');
   const title = feEl('h3', '', '参数');
   title.appendChild(feEl('span', 'fe-form-flag', '由 inputSchema 渲染'));
   form.appendChild(title);
-  const ports = flowEditorInputs(step);
-  if (!row || !row.inputSchema) {
-    form.appendChild(feNote('这个目标没有声明 inputSchema：整个参数是一个整块 JSON，也没有字段级校验。'));
-  }
-  ports.forEach(function (port) {
+  if (!row || !row.inputSchema) form.appendChild(feNote('这个目标没有声明 inputSchema：整个参数是一个整块 JSON，也没有字段级校验。'));
+  flowEditorInputs(step).forEach(function (port) {
     const label = port.whole ? 'input' : port.key;
-    form.appendChild(feFieldRow(label, flowEditorInputControl(step, port), port.required));
+    form.appendChild(feFieldRow(label, flowEditorInputControl(docKey, step, port), port.required));
   });
   flowEditorExtraKeys(step).forEach(function (key) {
     const input = feEl('input');
     input.value = typeof step.input[key] === 'string' ? step.input[key] : JSON.stringify(step.input[key]);
     input.onchange = function () {
       step.input[key] = input.value;
+      flowEditorMarkDirty(docKey);
       flowEditorRender();
     };
     const line = feFieldRow(key, input);
@@ -355,7 +669,7 @@ function flowEditorRenderInspector() {
 
   const conditions = feEl('div', 'fe-sec');
   conditions.appendChild(feEl('h3', '', '条件'));
-  conditions.appendChild(flowEditorExprRow(step, 'when'));
+  conditions.appendChild(flowEditorExprRow(docKey, step, 'when'));
   const gate = feEl('select');
   [['', '否'], ['1', '是（派发前等人审）']].forEach(function (pair) {
     const item = feEl('option', '', pair[1]);
@@ -363,12 +677,12 @@ function flowEditorRenderInspector() {
     if ((pair[0] === '1') === !!step.gate) item.selected = true;
     gate.appendChild(item);
   });
-  gate.onchange = function () { flowEditorSetField(step.id, 'gate', gate.value); };
+  gate.onchange = function () { flowEditorSetField(docKey, step.id, 'gate', gate.value); };
   conditions.appendChild(feFieldRow('gate', gate));
   host.appendChild(conditions);
 
-  const flow = feEl('div', 'fe-sec');
-  flow.appendChild(feEl('h3', '', '循环与事件'));
+  const flowSec = feEl('div', 'fe-sec');
+  flowSec.appendChild(feEl('h3', '', '循环与事件'));
   const loop = feEl('select');
   [['', '无'], ['1', '有']].forEach(function (pair) {
     const item = feEl('option', '', pair[1]);
@@ -376,9 +690,9 @@ function flowEditorRenderInspector() {
     if ((pair[0] === '1') === !!step.loop) item.selected = true;
     loop.appendChild(item);
   });
-  loop.onchange = function () { flowEditorSetLoop(step.id, loop.value === '1'); };
-  flow.appendChild(feFieldRow('loop', loop));
-  if (step.loop) flow.appendChild(flowEditorExprRow(step, 'loop.filter'));
+  loop.onchange = function () { flowEditorSetLoop(docKey, step.id, loop.value === '1'); };
+  flowSec.appendChild(feFieldRow('loop', loop));
+  if (step.loop) flowSec.appendChild(flowEditorExprRow(docKey, step, 'loop.filter'));
   const repeat = feEl('select');
   [['', '无'], ['1', '有']].forEach(function (pair) {
     const item = feEl('option', '', pair[1]);
@@ -386,9 +700,9 @@ function flowEditorRenderInspector() {
     if ((pair[0] === '1') === !!step.repeat) item.selected = true;
     repeat.appendChild(item);
   });
-  repeat.onchange = function () { flowEditorSetRepeat(step.id, repeat.value === '1'); };
-  flow.appendChild(feFieldRow('repeat', repeat));
-  if (step.repeat) flow.appendChild(flowEditorExprRow(step, 'repeat.until'));
+  repeat.onchange = function () { flowEditorSetRepeat(docKey, step.id, repeat.value === '1'); };
+  flowSec.appendChild(feFieldRow('repeat', repeat));
+  if (step.repeat) flowSec.appendChild(flowEditorExprRow(docKey, step, 'repeat.until'));
   if (row && row.stream) {
     const stream = feEl('select');
     [['', '省略（只记录事件）'], ['collect', 'collect 成数组'], ['fold', 'fold 成累加值']].forEach(function (pair) {
@@ -398,12 +712,12 @@ function flowEditorRenderInspector() {
       if (current === pair[0]) item.selected = true;
       stream.appendChild(item);
     });
-    stream.onchange = function () { flowEditorSetStream(step.id, stream.value); };
-    flow.appendChild(feFieldRow('stream', stream));
+    stream.onchange = function () { flowEditorSetStream(docKey, step.id, stream.value); };
+    flowSec.appendChild(feFieldRow('stream', stream));
   }
-  if (step.loop && step.stream) flow.appendChild(feEl('p', 'fe-warn', 'stream 与 loop 不能同用，服务端会报 stream is not supported on a looped step。'));
-  if (step.repeat && (step.loop || step.stream || step.cache)) flow.appendChild(feEl('p', 'fe-warn', 'repeat 不能与 loop / stream / cache 同用。'));
-  host.appendChild(flow);
+  if (step.loop && step.stream) flowSec.appendChild(feEl('p', 'fe-warn', 'stream 与 loop 不能同用，服务端会报 stream is not supported on a looped step。'));
+  if (step.repeat && (step.loop || step.stream || step.cache)) flowSec.appendChild(feEl('p', 'fe-warn', 'repeat 不能与 loop / stream / cache 同用。'));
+  host.appendChild(flowSec);
 
   const other = feEl('div', 'fe-sec');
   other.appendChild(feEl('h3', '', '其它'));
@@ -411,7 +725,7 @@ function flowEditorRenderInspector() {
   timeout.type = 'number';
   timeout.value = step.timeout || '';
   timeout.placeholder = '继承';
-  timeout.onchange = function () { flowEditorSetField(step.id, 'timeout', timeout.value); };
+  timeout.onchange = function () { flowEditorSetField(docKey, step.id, 'timeout', timeout.value); };
   other.appendChild(feFieldRow('timeout', timeout));
   const onError = feEl('select');
   [['', 'fail（默认）'], ['continue', 'continue']].forEach(function (pair) {
@@ -420,7 +734,7 @@ function flowEditorRenderInspector() {
     if ((step.on_error || '') === pair[0]) item.selected = true;
     onError.appendChild(item);
   });
-  onError.onchange = function () { flowEditorSetField(step.id, 'on_error', onError.value); };
+  onError.onchange = function () { flowEditorSetField(docKey, step.id, 'on_error', onError.value); };
   other.appendChild(feFieldRow('on_error', onError));
   const cache = feEl('select');
   [['', '否'], ['1', '是']].forEach(function (pair) {
@@ -429,177 +743,175 @@ function flowEditorRenderInspector() {
     if ((pair[0] === '1') === !!step.cache) item.selected = true;
     cache.appendChild(item);
   });
-  cache.onchange = function () { flowEditorSetField(step.id, 'cache', cache.value); };
+  cache.onchange = function () { flowEditorSetField(docKey, step.id, 'cache', cache.value); };
   other.appendChild(feFieldRow('cache', cache));
   if (row && row.effect !== 'read' && step.cache) other.appendChild(feEl('p', 'fe-warn', 'cache 只允许 effect: Read 的目标。'));
   host.appendChild(other);
 
-  const issues = flowEditorStepIssues(step.id);
+  const issues = flowEditorStepIssues(docKey, step.id);
   if (issues.length) {
     const sec = feEl('div', 'fe-sec');
     sec.appendChild(feEl('h3', '', '这个节点的问题'));
-    sec.appendChild(flowEditorIssueList(issues.filter(function (issue) { return issue.code.indexOf('lint.') !== 0; }), false));
-    sec.appendChild(flowEditorIssueList(issues.filter(function (issue) { return issue.code.indexOf('lint.') === 0; }), true));
+    sec.appendChild(flowEditorIssueList(issues.filter(function (issue) { return issue.code.indexOf('lint.') !== 0; }), false, docKey));
+    sec.appendChild(flowEditorIssueList(issues.filter(function (issue) { return issue.code.indexOf('lint.') === 0; }), true, docKey));
     host.appendChild(sec);
   }
+
   const needs = feEl('div', 'fe-sec');
   needs.appendChild(feEl('h3', '', 'needs'));
-  needs.appendChild(feEl('p', 'fe-note', JSON.stringify(step.needs || [])));
-  const remove = feEl('button', 'ghost small', '删除节点');
-  remove.type = 'button';
-  remove.onclick = function () { flowEditorDelete(step.id); };
-  needs.appendChild(remove);
+  const chips = feEl('div', 'fe-chips');
+  if (!(step.needs || []).length) chips.appendChild(feEl('span', 'fe-note', '没有上游依赖，start 直接连到它。'));
+  (step.needs || []).forEach(function (need) {
+    const chip = feEl('span', 'fe-chip');
+    chip.appendChild(feEl('span', '', need));
+    const drop = feEl('button', 'fe-chip-x', '×');
+    drop.type = 'button';
+    drop.title = '断开对 ' + need + ' 的依赖';
+    drop.onclick = function () {
+      const hasRef = flowEditorRefs(step).some(function (ref) { return flowEditorRefStep(ref.path) === need; });
+      flowEditorDeleteEdge(docKey, hasRef ? 'ref' : 'needs', need, step.id);
+    };
+    chip.appendChild(drop);
+    chips.appendChild(chip);
+  });
+  needs.appendChild(chips);
   host.appendChild(needs);
 }
 
-function flowEditorNodeClick(event, id) {
-  event.stopPropagation();
-  const state = FLOW_EDITOR;
-  if (!state) return;
-  if (state.connect) {
-    const message = flowEditorConnect(state.connect.step, state.connect.path, id, null);
-    state.connect = null;
-    state.lint = flowEditorLint(state.doc);
-    flowEditorRender();
-    toast(message, 'ok');
-    return;
-  }
-  state.selected = id;
-  flowEditorRender();
-}
-
-function flowEditorStartConnect(stepId, path) {
-  const state = FLOW_EDITOR;
-  if (!state) return;
-  if (state.connect && state.connect.step === stepId && state.connect.path === path) state.connect = null;
-  else state.connect = { step: stepId, path: path };
-  flowEditorRender();
-}
-
-function flowEditorCanvasClick(event) {
-  const state = FLOW_EDITOR;
-  if (!state) return;
-  if (event.target.id !== 'feCanvas' && event.target.id !== 'feEdges') return;
-  state.connect = null;
-  state.selected = null;
-  flowEditorRender();
-}
-
-function flowEditorEnterFlow(service, definition) {
-  const state = FLOW_EDITOR;
-  state.stack.push({ doc: state.doc, selected: state.selected });
-  state.doc = definition;
-  state.issues = [];
-  state.lint = [];
-  state.checked = false;
-  state.connect = null;
-  state.busy = false;
-  state.selected = flowEditorSteps().length ? flowEditorSteps()[0].id : null;
-  flowEditorRender();
-  toast('进入 ' + service + ' 的内部图：保存是对它自己发一次 PUT', 'ok');
-}
-
-// 展开 flow 节点：草稿缓存里有就直接进去，否则读一次定义并缓存。
-function flowEditorExpand(nodeId) {
-  const state = FLOW_EDITOR;
-  const step = flowEditorStep(nodeId);
-  if (!state || !step || state.busy) return;
-  const service = String(step.target).split('.')[0];
-  if (state.drafts[service]) {
-    flowEditorEnterFlow(service, state.drafts[service]);
-    return;
-  }
-  state.busy = true;
-  flowEditorRender();
-  flowEditorFetch(service).then(function (definition) {
-    if (!FLOW_EDITOR) return;
-    state.drafts[service] = definition;
-    flowEditorEnterFlow(service, definition);
-  }).catch(function (error) {
-    state.busy = false;
-    flowEditorRender();
-    flowEditorFail('展开失败：' + error.message);
+function flowEditorEdgeInspector(host, docKey, edge) {
+  const sec = feEl('div', 'fe-sec');
+  sec.appendChild(feEl('h3', '', '连线'));
+  const kindLabel = edge.kind === 'ref' ? '值引用' : (edge.kind === 'needs' ? '依赖（needs）' : (edge.kind === 'start' ? '起点结构线' : '结束结构线'));
+  const kv = feEl('dl', 'fe-kv');
+  [['类型', kindLabel], ['从', feNodeText(edge.from)], ['到', feNodeText(edge.to)]].forEach(function (pair) {
+    kv.appendChild(feEl('dt', '', pair[0]));
+    kv.appendChild(feEl('dd', '', pair[1]));
   });
-}
+  sec.appendChild(kv);
+  host.appendChild(sec);
 
-function flowEditorBack() {
-  const state = FLOW_EDITOR;
-  if (!state || !state.stack.length) return;
-  // 返回前把子流草稿留在编辑器里：再展开同一条流还能看到刚才的改动。
-  state.drafts[state.doc.id] = state.doc;
-  const previous = state.stack.pop();
-  state.doc = previous.doc;
-  state.selected = previous.selected;
-  state.issues = [];
-  state.lint = [];
-  state.checked = false;
-  state.connect = null;
-  flowEditorRender();
-}
-
-function flowEditorValidate() {
-  const state = FLOW_EDITOR;
-  if (!state || state.busy) return;
-  state.busy = true;
-  flowEditorRender();
-  api('/api/v1/flows/validate', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(state.doc)
-  }).then(function (result) {
-    state.busy = false;
-    state.issues = result.issues || [];
-    state.lint = flowEditorLint(state.doc);
-    state.checked = true;
-    flowEditorRender();
-    const total = state.issues.length + state.lint.length;
-    toast(total ? '校验：' + state.issues.length + ' 条服务端 + ' + state.lint.length + ' 条本地' : '校验通过', total ? 'err' : 'ok');
-  }).catch(function (error) {
-    state.busy = false;
-    flowEditorRender();
-    if (String(error.message) !== '需要登录') flowEditorFail('校验失败：' + error.message);
-  });
-}
-
-function flowEditorSave() {
-  const state = FLOW_EDITOR;
-  if (!state || state.busy) return;
-  const doc = state.doc;
-  if (!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(doc.id || '')) {
-    flowEditorFail('流 id 只能是小写字母、数字、_ 或 -，1–64 位；先在定义里给它一个 id');
-    return;
-  }
-  state.busy = true;
-  $('feError').hidden = true;
-  flowEditorRender();
-  api('/api/v1/flows/validate', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(doc)
-  }).then(function (result) {
-    state.issues = result.issues || [];
-    state.lint = flowEditorLint(doc);
-    state.checked = true;
-    if (!result.ok || state.lint.length) {
-      state.busy = false;
-      flowEditorRender();
-      toast('保存前先修掉 ' + (state.issues.length + state.lint.length) + ' 个问题', 'err');
-      return false;
+  if (edge.kind === 'ref') {
+    const step = flowEditorStep(docKey, edge.to);
+    if (step) {
+      const refs = flowEditorRefs(step).filter(function (ref) { return flowEditorRefStep(ref.path) === edge.from; });
+      const mapping = feEl('div', 'fe-sec');
+      mapping.appendChild(feEl('h3', '', '字段映射'));
+      const source = flowEditorStep(docKey, edge.from);
+      const paths = [{ value: '/steps/' + edge.from + '/output', label: '整块输出' }];
+      flowEditorOutputs(source || { target: '' }).forEach(function (port) {
+        if (port.whole) return;
+        paths.push({ value: '/steps/' + edge.from + '/output/' + port.key, label: port.key + (port.type ? ' · ' + port.type : '') });
+      });
+      refs.forEach(function (ref) {
+        const row = feEl('div', 'fe-ref-row');
+        const at = ref.at.length ? ref.at.join('.') : 'input';
+        row.appendChild(feEl('code', '', at));
+        const choose = feEl('select');
+        paths.forEach(function (entry) {
+          const option = feEl('option', '', entry.label);
+          option.value = entry.value;
+          if (entry.value === ref.path) option.selected = true;
+          choose.appendChild(option);
+        });
+        choose.title = '来源字段 · ' + ref.path;
+        choose.setAttribute('data-fe-key', 'ref:' + docKey + ':' + edge.to + ':' + ref.at.join('.'));
+        choose.setAttribute('aria-label', '来源字段 ' + at);
+        choose.onchange = function () { flowEditorSetRefPath(docKey, edge.to, ref.at, choose.value); };
+        row.appendChild(choose);
+        const drop = feEl('button', 'ghost small', '断开');
+        drop.type = 'button';
+        drop.onclick = function () {
+          if (ref.at.length) flowEditorRemoveRefAt(docKey, edge.to, ref.at);
+          else flowEditorDisconnectSlot(docKey, edge.to, '', true);
+        };
+        row.appendChild(drop);
+        mapping.appendChild(row);
+      });
+      if (!refs.length) mapping.appendChild(feNote('这条值连线已经没有字段引用了。'));
+      host.appendChild(mapping);
     }
-    return api('/api/v1/flows/' + encodeURIComponent(doc.id) + '/definition', {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(doc)
-    }).then(function () { return true; });
-  }).then(function (saved) {
-    if (saved !== true) return;
-    state.busy = false;
-    flowEditorRender();
-    toast('已保存流定义 ' + doc.id, 'ok');
-    if (typeof refreshFlows === 'function') refreshFlows();
-  }).catch(function (error) {
-    state.busy = false;
-    flowEditorRender();
-    if (String(error.message) !== '需要登录') flowEditorFail('保存失败：' + error.message);
+  }
+
+  const actions = feEl('div', 'fe-sec');
+  const remove = feEl('button', 'ghost small danger', '删除这条连线');
+  remove.type = 'button';
+  remove.onclick = function () { flowEditorDeleteEdge(docKey, edge.kind, edge.from, edge.to); };
+  actions.appendChild(remove);
+  if (edge.kind === 'ref') {
+    actions.appendChild(feNote('会清掉这对节点之间的全部字段引用，并从 needs 里移除来源。'));
+  } else if (edge.kind === 'needs') {
+    actions.appendChild(feNote('只移除 needs 依赖；如果还有字段引用，先断开字段映射。'));
+  } else if (edge.kind === 'start') {
+    actions.appendChild(feNote('只断开 start 到该 step 的起止连接；step 会变成没有上游的孤立节点。'));
+  } else {
+    actions.appendChild(feNote('只断开该 step 到 end 的起止连接；step 会变成没有下游的孤立节点。'));
+  }
+  host.appendChild(actions);
+}
+
+function flowEditorDocIssues(host, docKey) {
+  const state = FLOW_EDITOR;
+  if (!state) return;
+  const server = state.issues.filter(function (issue) { return issue.docKey === docKey; });
+  const local = state.lint.filter(function (issue) { return issue.docKey === docKey; });
+  if (!server.length && !local.length) return;
+  const sec = feEl('div', 'fe-sec');
+  sec.appendChild(feEl('h3', '', '这个流的问题'));
+  sec.appendChild(flowEditorIssueList(server, false, docKey));
+  sec.appendChild(flowEditorIssueList(local, true, docKey));
+  host.appendChild(sec);
+}
+
+function flowEditorOverviewInspector(host) {
+  const state = FLOW_EDITOR;
+  const hint = feEl('div', 'fe-sec');
+  hint.appendChild(feEl('h3', '', '怎么用'));
+  hint.appendChild(feNote('点 start 看流属性；点 step 看参数与条件；点连线看字段映射。拖右侧端口到另一个节点就能连线。'));
+  hint.appendChild(feNote('新节点默认不连线：必须手动从 start 或上一个 step 连入，再连到下一个 step 或 end，否则校验不通过。'));
+  hint.appendChild(feNote('选中节点时，它的上游和下游连线会变成流动的橙色高亮；单独选中连线则是蓝色。Delete 删除选中的节点或连线，flow 节点展开后的红框右上角「折叠」可恢复原位置。'));
+  host.appendChild(hint);
+  const root = state.rootKey;
+  flowEditorDocIssues(host, root);
+  Object.keys(state.docs).forEach(function (docKey) {
+    if (docKey !== root) flowEditorDocIssues(host, docKey);
   });
+}
+
+function flowEditorRenderInspector() {
+  const state = FLOW_EDITOR;
+  if (!state) return;
+  const host = $('feInspector');
+  if (!host) return;
+  host.textContent = '';
+  const sel = state.selection;
+  if (!sel) {
+    flowEditorOverviewInspector(host);
+    return;
+  }
+  if (sel.kind === 'edge') {
+    const exists = flowEditorEdges(sel.docKey).some(function (edge) {
+      return edge.kind === sel.edge.kind && edge.from === sel.edge.from && edge.to === sel.edge.to;
+    });
+    if (!exists) {
+      flowEditorOverviewInspector(host);
+      return;
+    }
+    flowEditorEdgeInspector(host, sel.docKey, sel.edge);
+    return;
+  }
+  if (!state.docs[sel.docKey]) {
+    flowEditorOverviewInspector(host);
+    return;
+  }
+  if (sel.id === FE_START_ID) {
+    flowEditorStartInspector(host, sel.docKey);
+    return;
+  }
+  if (sel.id === FE_END_ID) {
+    flowEditorEndInspector(host, sel.docKey);
+    return;
+  }
+  const step = flowEditorStep(sel.docKey, sel.id);
+  if (step) flowEditorStepInspector(host, sel.docKey, step);
+  else flowEditorOverviewInspector(host);
 }

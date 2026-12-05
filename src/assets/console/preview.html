@@ -22,6 +22,7 @@
 <link rel="stylesheet" href="modules/base/logs.css">
 <link rel="stylesheet" href="modules/settings/settings.css">
 <link rel="stylesheet" href="modules/flows/flows.css">
+<link rel="stylesheet" href="modules/editor/editor.css">
 <link rel="stylesheet" href="modules/base/responsive.css">
 </head>
 <body>
@@ -147,6 +148,7 @@
             <svg class="catalog-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
             <input class="catalog-search" id="flowQuery" type="search" placeholder="搜索编排…" autocomplete="off" aria-label="搜索编排" oninput="setFlowQuery(this.value)">
           </div>
+          <button type="button" id="flowEditorOpen" class="ghost flow-log-btn" onclick="openFlowEditor()" title="打开节点编辑器" aria-label="打开节点编辑器">编辑器</button>
           <button type="button" id="flowLogs" class="ghost flow-log-btn" onclick="openFlowLogs()" title="查看编排日志" aria-label="查看编排日志">日志</button>
           <span class="menu-wrap flow-add-wrap">
             <button type="button" id="flowAdd" class="catalog-upload" onclick="toggleFlowAdd(event)" aria-haspopup="menu" aria-expanded="false">
@@ -172,6 +174,46 @@
         <p class="muted">在 services.d 里加一条 flow 定义，reload 之后就会出现在这里。</p>
       </div>
     </section>
+    <div class="flow-editor hidden" id="flowEditor" role="dialog" aria-modal="true" aria-label="工作流编辑器">
+      <header class="fe-head">
+        <strong class="fe-title" id="feTitle">工作流编辑器</strong>
+        <span class="fe-meta" id="feMeta"></span>
+        <span class="fe-status" id="feStatus"></span>
+        <div class="fe-actions">
+          <button type="button" class="ghost" onclick="flowEditorRelayout()" title="按依赖重新排布节点">整理</button>
+          <button type="button" class="ghost" onclick="flowEditorValidate()">校验</button>
+          <button type="button" onclick="flowEditorSave()">保存</button>
+          <button type="button" class="ghost" onclick="closeFlowEditor()">关闭</button>
+        </div>
+      </header>
+      <p class="fe-error" id="feError" hidden></p>
+      <nav class="fe-mobile-tabs" role="tablist" aria-label="编辑器视图">
+        <button type="button" role="tab" data-tab="catalog" aria-selected="false" onclick="flowEditorMobileTab('catalog')">能力</button>
+        <button type="button" role="tab" data-tab="canvas" aria-selected="true" onclick="flowEditorMobileTab('canvas')">画布</button>
+        <button type="button" role="tab" data-tab="inspector" aria-selected="false" onclick="flowEditorMobileTab('inspector')">属性</button>
+      </nav>
+      <div class="fe-body">
+        <aside class="fe-pane fe-left">
+          <div class="fe-search">
+            <input id="feQuery" type="search" placeholder="搜索能力或分组…" autocomplete="off" aria-label="搜索能力" oninput="flowEditorSearch(this.value)">
+          </div>
+          <div class="fe-kinds" id="feKinds"></div>
+          <div class="fe-groups" id="feGroups"></div>
+        </aside>
+        <section class="fe-pane fe-canvas">
+          <div class="fe-scroll" id="feScroll">
+            <div class="fe-inner" id="feCanvas" onclick="flowEditorCanvasClick(event)" ondragover="flowEditorDragOver(event)" ondrop="flowEditorDrop(event)"></div>
+          </div>
+          <div class="fe-connect-bar" id="feConnectBar" hidden></div>
+          <div class="fe-legend">
+            <span>拖右侧端口连线；start/end 也要手动连，新节点默认不连</span>
+            <span>选中节点：上下游线流动高亮；单选连线：蓝色</span>
+            <span class="fe-hint">Delete 删除选中；点 start 看流属性，点连线看字段映射</span>
+          </div>
+        </section>
+        <aside class="fe-pane fe-right" id="feInspector"></aside>
+      </div>
+    </div>
     <footer class="app-foot">
       <span>svcd · <a href="https://github.com/webxxxxx/plugin-manager/blob/main/LICENSE" target="_blank" rel="noopener">Apache-2.0</a></span>
       <span class="foot-links">
@@ -190,6 +232,9 @@
 <script src="modules/settings/settings.js"></script>
 <script src="modules/plugins/export.js"></script>
 <script src="modules/flows/flows.js"></script>
+<script src="modules/editor/editor.js"></script>
+<script src="modules/editor/canvas.js"></script>
+<script src="modules/editor/inspector.js"></script>
 <script src="modules/base/boot.js"></script>
 </body>
 </html>

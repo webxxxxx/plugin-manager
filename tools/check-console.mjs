@@ -3343,6 +3343,205 @@ const CHECKS = [
       );
     },
   },
+  {
+    id: "flow-editor-catalog-groups-and-drop",
+    run(page) {
+      const catalog = functionBody(page, "flowEditorRenderCatalog");
+      for (const needle of [
+        "(groups[row.service] = groups[row.service] || []).push(row)",
+        "state.group = open ? null : name",
+        "item.draggable = true",
+        "flowEditorAdd(feCurrentDocKey(), full, null)",
+      ]) {
+        if (!catalog.includes(needle)) {
+          throw new Error("the editor catalog lost its grouped/drag wiring: " + needle);
+        }
+      }
+      const drop = functionBody(page, "flowEditorDrop");
+      for (const needle of ["event.dataTransfer", "[data-doc-scope]", "flowEditorAdd(docKey, target"]) {
+        if (!drop.includes(needle)) throw new Error("the editor drop path is not wired: " + needle);
+      }
+      for (const name of ["feStartNode", "feEndNode"]) functionBody(page, name);
+      const scroll = cssRule(page, ".fe-scroll");
+      if (!scroll || !/overflow:auto/.test(scroll)) {
+        throw new Error("the canvas is not a two-direction scroller");
+      }
+      return "the catalog groups capabilities, opens one at a time, and drops them onto the canvas";
+    },
+    mutate(page) {
+      return page.replace("item.draggable = true;", "item.draggable = false;");
+    },
+  },
+  {
+    id: "flow-editor-canvas-connections-copy-and-subflow",
+    run(page) {
+      const node = functionBody(page, "feNodeEl");
+      for (const needle of ["feNodeTools", "fePort('in')", "feConnStart"]) {
+        if (!node.includes(needle)) throw new Error("the step node lost " + needle);
+      }
+      const tools = functionBody(page, "feNodeTools");
+      for (const needle of ["'fe-node-tools'", "flowEditorCopyStep", "flowEditorExpand", "flowEditorDeleteStep"]) {
+        if (!tools.includes(needle)) throw new Error("the node toolbar lost " + needle);
+      }
+      const copy = functionBody(page, "flowEditorCopyStep");
+      for (const needle of ["copy.id = copyId", "at.y + index * 20"]) {
+        if (!copy.includes(needle)) throw new Error("the copy action lost " + needle);
+      }
+      if (!functionBody(page, "feCopyId").includes("'copy' + index")) {
+        throw new Error("copies no longer get the copyN id suffix");
+      }
+      const edges = functionBody(page, "feRedrawEdges");
+      for (const needle of ["fe-edge-del", "feSameSelection", "flowEditorDeleteEdge"]) {
+        if (!edges.includes(needle)) throw new Error("the edge layer lost " + needle);
+      }
+      const shell = functionBody(page, "openFlowEditor");
+      for (const needle of ["'Delete'", "flowEditorDeleteEdge(state.selection.docKey"]) {
+        if (!shell.includes(needle)) throw new Error("Delete is not wired to the selected edge: " + needle);
+      }
+      const group = functionBody(page, "feGroupEl");
+      for (const needle of ["fe-group-collapse", "flowEditorCollapse"]) {
+        if (!group.includes(needle)) throw new Error("the expanded group lost " + needle);
+      }
+      const collapse = functionBody(page, "flowEditorCollapse");
+      for (const needle of ["delete state.expanded[key]", "flowEditorRender"]) {
+        if (!collapse.includes(needle)) throw new Error("collapse is not wired: " + needle);
+      }
+      const groupCss = cssRule(page, ".fe-group");
+      if (!groupCss || !/border:2px solid #d9534f/.test(groupCss)) {
+        throw new Error("the expanded subflow lost its red border");
+      }
+      const selected = cssRule(page, ".fe-edge.sel .fe-edge-line");
+      if (!selected || !/stroke:var\(--brand\)/.test(selected)) {
+        throw new Error("a selected connection no longer highlights");
+      }
+      return "nodes copy/expand/delete, connections select and delete, and a subflow expands under a red border";
+    },
+    mutate(page) {
+      return page.replace("copy.id = copyId;", "copy.id = source.id;");
+    },
+  },
+  {
+    id: "flow-editor-manual-start-end-connections",
+    run(page) {
+      const edges = functionBody(page, "flowEditorEdges");
+      for (const needle of ["feEnsureLinks", "links.start", "links.end"]) {
+        if (!edges.includes(needle)) throw new Error("canvas edges no longer come from the manual start/end links: " + needle);
+      }
+      const links = functionBody(page, "feEnsureLinks");
+      for (const needle of ["degree.incoming", "degree.outgoing", "links.start[step.id]", "links.end[step.id]"]) {
+        if (!links.includes(needle)) throw new Error("the start/end link inference lost " + needle);
+      }
+      for (const name of ["flowEditorStartLink", "flowEditorEndLink"]) {
+        const body = functionBody(page, name);
+        if (!body.includes("flowEditorTouched")) throw new Error(name + " is not wired to validation");
+      }
+      const lint = functionBody(page, "flowEditorLint");
+      for (const needle of ["lint.connection.in", "lint.connection.out"]) {
+        if (!lint.includes(needle)) throw new Error("unconnected steps are no longer rejected: " + needle);
+      }
+      const related = functionBody(page, "feRelatedEdgeKeys");
+      for (const needle of ["edge.from === sel.id", "edge.to === sel.id"]) {
+        if (!related.includes(needle)) throw new Error("a selected node no longer claims its upstream/downstream edges: " + needle);
+      }
+      const redraw = functionBody(page, "feRedrawEdges");
+      for (const needle of ["feRelatedEdgeKeys", "classList.add('related')"]) {
+        if (!redraw.includes(needle)) throw new Error("the related-edge highlight lost " + needle);
+      }
+      const css = cssRule(page, ".fe-edge.related .fe-edge-line");
+      if (!css || !/stroke:#c2410c/.test(css) || !/animation:fe-edge-flow/.test(css)) {
+        throw new Error("related edges are not a distinct animated highlight");
+      }
+      return "start/end links are manual, unconnected steps fail validation, and selected nodes animate their edges";
+    },
+    mutate(page) {
+      return page.replace("code: 'lint.connection.in'", "code: 'lint.connection.missing'");
+    },
+  },
+  {
+    id: "flow-editor-edge-delete-icon-only-on-selection",
+    run(page) {
+      const redraw = functionBody(page, "feRedrawEdges");
+      const selectedAt = redraw.indexOf("const selected = feSameSelection(");
+      const guardAt = redraw.indexOf("if (selected) {");
+      const deleteAt = redraw.indexOf("class: 'fe-edge-del'");
+      if (selectedAt < 0 || guardAt < 0 || deleteAt < 0 || deleteAt < guardAt) {
+        throw new Error("the edge delete icon is not gated by the selected edge");
+      }
+      if (!redraw.includes("group.classList.add('sel')")) {
+        throw new Error("the selected edge no longer gets the selected class");
+      }
+      return "the red delete icon appears only on the selected edge, not on node-related highlights";
+    },
+    mutate(page) {
+      return page.replace("if (selected) {", "if (true) {");
+    },
+  },
+  {
+    id: "flow-editor-validation-errors-are-chinese",
+    run(page) {
+      const server = functionBody(page, "feServerIssueChinese");
+      if (!server.includes("FE_ISSUE_KIND")) {
+        throw new Error("server validation details are shown without the Chinese translation layer");
+      }
+      const issueText = functionBody(page, "feIssueChinese");
+      if (!issueText.includes("feServerIssueChinese(issue)")) {
+        throw new Error("server issues no longer go through the Chinese summary");
+      }
+      const list = functionBody(page, "flowEditorIssueList");
+      for (const needle of ["feIssueChinese(issue)", "feIssueLabel(issue)", "data-issue-detail"]) {
+        if (!list.includes(needle)) throw new Error("the issue list lost " + needle);
+      }
+      if (list.includes("feEl('span', '', issue.detail)")) {
+        throw new Error("the issue list still prints the raw English detail");
+      }
+      return "server validation details render as Chinese summaries with the raw text kept off-screen";
+    },
+    mutate(page) {
+      return page.replace("feIssueChinese(issue)", "issue.detail");
+    },
+  },
+  {
+    id: "flow-editor-mobile-tabs",
+    run(page) {
+      const apply = functionBody(page, "feApplyMobileTab");
+      for (const needle of ["data-mobile-tab", "aria-selected", "state.mobileTab"]) {
+        if (!apply.includes(needle)) throw new Error("mobile tab wiring lost " + needle);
+      }
+      const tab = functionBody(page, "flowEditorMobileTab");
+      for (const needle of ["'canvas'", "flowEditorRender()", "flowEditorRenderCatalog()", "flowEditorRenderInspector()"]) {
+        if (!tab.includes(needle)) throw new Error("mobile tab switching lost " + needle);
+      }
+      const narrow = functionBody(page, "feIsNarrow");
+      if (!/max-width:1100px/.test(narrow)) throw new Error("mobile detection no longer uses the 1100px breakpoint");
+      const mobile = mediaBlock(page, "max-width:1100px");
+      for (const needle of [".fe-mobile-tabs { display:flex;", '.flow-editor[data-mobile-tab="canvas"] .fe-canvas', ".fe-legend { display:none; }"]) {
+        if (!mobile || !mobile.includes(needle)) throw new Error("the narrow layout lost " + needle);
+      }
+      return "narrow screens get 能力/画布/属性 tabs with one full-height pane at a time";
+    },
+    mutate(page) {
+      return page.replace("function feApplyMobileTab(", "function feApplyMobileTabRenamed(");
+    },
+  },
+  {
+    id: "flow-editor-group-ports-stay-on-the-header",
+    run(page) {
+      if (!page.includes(".fe-group > .fe-port-in, .fe-group > .fe-port-out { top:17px")) {
+        throw new Error("the group header port rule is not scoped to the group's own ports");
+      }
+      if (page.includes(".fe-group .fe-port-in") || page.includes(".fe-group .fe-port-out")) {
+        throw new Error("a descendant port selector still moves every child node's ports to the group header line");
+      }
+      const base = cssRule(page, ".fe-port-in");
+      if (!base || !/top:50%/.test(base)) {
+        throw new Error("ordinary step ports no longer sit at the vertical center");
+      }
+      return "only the group header ports use top:17px; child node ports stay centered";
+    },
+    mutate(page) {
+      return page.replace(".fe-group > .fe-port-in", ".fe-group .fe-port-in");
+    },
+  },
 ];
 
 // The lazy README row only needs these five helpers from the page; the

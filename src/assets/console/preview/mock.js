@@ -168,14 +168,68 @@
       inputSchema: { type: "object", properties: { name: { type: "string" } }, required: ["name"] },
       outputSchema: { type: "object", properties: { message: { type: "string" } } },
     },
+    {
+      service: "hello-flow", capability: "run", desc: "预置子流：探测后读一份文件", effect: "read",
+      idempotent: true, stream: false, state: "running", kind: "flow", category: "demo",
+      inputSchema: { type: "object", properties: { path: { type: "string" } }, required: ["path"] },
+      outputSchema: { type: "object", properties: { text: { type: "string" }, bytes: { type: "integer" } } },
+    },
   ];
 
   const definitions = {
-    "/api/v1/flows/daily-report/definition": definition(
-      "daily-report",
-      "每天汇总插件日志并生成报告",
-      [{ id: "every-morning", kind: "cron", expr: "0 8 * * *" }],
-    ),
+    "/api/v1/flows/daily-report/definition": {
+      definition: {
+        schema: 1,
+        id: "daily-report",
+        version: "1.0.0",
+        desc: "每天汇总插件日志并生成报告",
+        flow: {
+          const: { path: "daily-report.txt" },
+          steps: [
+            { id: "scan", target: "svc.health", timeout: 10 },
+            {
+              id: "fetch",
+              target: "file.read",
+              needs: ["scan"],
+              input: { path: { $from: "/const/path" } },
+              output: { path: { $from: "/reply/path" }, text: { $from: "/reply/text" } },
+            },
+            {
+              id: "report",
+              target: "hello-world.greet",
+              needs: ["fetch"],
+              input: { name: { $from: "/steps/fetch/output/path" } },
+            },
+            { id: "notify", target: "svc.health", needs: ["scan"], timeout: 5 },
+          ],
+          capability: { name: "daily", desc: "每天生成一份报告", output: "notify", effect: "write", idempotent: false },
+          triggers: [{ id: "every-morning", kind: "cron", expr: "0 8 * * *" }],
+        },
+      },
+      file: "services.d/daily-report.json",
+    },
+    "/api/v1/flows/hello-flow/definition": {
+      definition: {
+        schema: 1,
+        id: "hello-flow",
+        version: "1.0.0",
+        desc: "子流示例：先探测，再读文件",
+        flow: {
+          steps: [
+            { id: "ping", target: "svc.health", timeout: 5 },
+            {
+              id: "read",
+              target: "file.read",
+              needs: ["ping"],
+              input: { path: "hello-flow.txt" },
+              output: { text: { $from: "/reply/text" } },
+            },
+          ],
+          capability: { name: "run", desc: "探测后读文件", output: "read", effect: "read", idempotent: true },
+        },
+      },
+      file: "services.d/hello-flow.json",
+    },
     "/api/v1/flows/health-check/definition": definition(
       "health-check",
       "每 5 分钟探测插件健康状态",

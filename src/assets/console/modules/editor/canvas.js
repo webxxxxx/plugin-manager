@@ -1,255 +1,661 @@
-function flowEditorRenderCanvas() {
-  const state = FLOW_EDITOR;
-  const canvas = $('feCanvas');
-  const svg = $('feEdges');
-  const steps = flowEditorSteps();
-  Array.prototype.slice.call(canvas.querySelectorAll('.fe-node')).forEach(function (node) { node.remove(); });
-  const hint = canvas.querySelector('.fe-connecting');
-  if (hint) hint.remove();
-  const depth = {};
-  const indegree = {};
-  steps.forEach(function (step) { indegree[step.id] = 0; });
-  steps.forEach(function (step) {
-    (step.needs || []).forEach(function (need) {
-      if (need in indegree) indegree[step.id] += 1;
-    });
-  });
-  const queue = steps.filter(function (step) { return indegree[step.id] === 0; }).map(function (step) { return step.id; });
-  while (queue.length) {
-    const id = queue.shift();
-    steps.forEach(function (other) {
-      if ((other.needs || []).indexOf(id) < 0) return;
-      depth[other.id] = Math.max(depth[other.id] || 0, (depth[id] || 0) + 1);
-      indegree[other.id] -= 1;
-      if (indegree[other.id] === 0) queue.push(other.id);
-    });
-  }
-  const nodes = {};
-  steps.forEach(function (step) {
-    const node = flowEditorNode(step);
-    node.style.left = '18px';
-    node.style.top = '18px';
-    canvas.appendChild(node);
-    nodes[step.id] = node;
-  });
-  // 列间距按实测节点宽度算，不写死常量：换字号或改宽度都不用再改这里。
-  let pitch = 248;
-  if (steps.length && nodes[steps[0].id]) pitch = nodes[steps[0].id].offsetWidth + 26;
-  steps.forEach(function (step) {
-    nodes[step.id].style.left = (18 + (depth[step.id] || 0) * pitch) + 'px';
-  });
-  const columns = {};
-  steps.forEach(function (step) {
-    const node = nodes[step.id];
-    const left = node.style.left;
-    (columns[left] = columns[left] || []).push(node);
-  });
-  Object.keys(columns).forEach(function (left) {
-    let top = 18;
-    columns[left].forEach(function (node) {
-      node.style.top = top + 'px';
-      top += node.offsetHeight + 26;
-    });
-  });
-  steps.forEach(function (step) {
-    const node = nodes[step.id];
-    if (!node) return;
-    Array.prototype.slice.call(node.querySelectorAll('.fe-row[data-field]')).forEach(function (row) {
-      const dot = node.querySelector('.fe-port-out[data-field="' + row.getAttribute('data-field') + '"]');
-      if (!dot) return;
-      dot.style.top = (row.offsetTop + row.offsetHeight / 2 - 5) + 'px';
-    });
-    const ev = node.querySelector('.fe-port-ev');
-    if (ev) {
-      const rows = node.querySelectorAll('.fe-row[data-field]');
-      if (rows.length) {
-        const last = rows[rows.length - 1];
-        ev.style.top = (last.offsetTop + last.offsetHeight + 3) + 'px';
-      }
-    }
-  });
-  const point = function (node, dot) {
-    return { x: node.offsetLeft + dot.offsetLeft + 5, y: node.offsetTop + dot.offsetTop + 5 };
-  };
-  const paths = [];
-  steps.forEach(function (step) {
-    const to = nodes[step.id];
-    if (!to) return;
-    const entry = to.querySelector('.fe-port-in');
-    if (!entry) return;
-    const target = point(to, entry);
-    const linked = {};
-    flowEditorRefs(step).forEach(function (ref) {
-      const sourceId = flowEditorRefStep(ref.path);
-      const from = nodes[sourceId];
-      if (!from) return;
-      const field = ref.path.split('/output/')[1] || 'output';
-      const dot = from.querySelector('.fe-port-out[data-field="' + field + '"]') || from.querySelector('.fe-port-out');
-      if (!dot) return;
-      const key = sourceId + '|' + field;
-      if (linked[key]) return;
-      linked[key] = true;
-      const start = point(from, dot);
-      const mid = (start.x + target.x) / 2;
-      paths.push('<path d="M' + start.x + ' ' + start.y + ' C' + mid + ' ' + start.y + ' ' + mid + ' ' + target.y + ' ' + target.x + ' ' + target.y + '" fill="none" stroke="#8fbf9f" stroke-width="1.6"/>');
-      paths.push('<text x="' + mid + '" y="' + ((start.y + target.y) / 2 - 5) + '" text-anchor="middle" font-size="9" fill="#4c7a5c">' + ref.at.join('.') + '</text>');
-    });
-    (step.needs || []).forEach(function (need) {
-      const from = nodes[need];
-      if (!from) return;
-      if (flowEditorRefs(step).some(function (ref) { return flowEditorRefStep(ref.path) === need; })) return;
-      const dot = from.querySelector('.fe-port-out');
-      if (!dot) return;
-      const start = point(from, dot);
-      const mid = (start.x + target.x) / 2;
-      paths.push('<path d="M' + start.x + ' ' + start.y + ' C' + mid + ' ' + start.y + ' ' + mid + ' ' + target.y + ' ' + target.x + ' ' + target.y + '" fill="none" stroke="#c3ccd9" stroke-width="1.5" stroke-dasharray="4 4"/>');
-    });
-  });
-  svg.innerHTML = paths.join('');
-  let width = 340;
-  let height = 340;
-  steps.forEach(function (step) {
-    const node = nodes[step.id];
-    width = Math.max(width, node.offsetLeft + node.offsetWidth + 60);
-    height = Math.max(height, node.offsetTop + node.offsetHeight + 60);
-  });
-  canvas.style.width = width + 'px';
-  canvas.style.height = height + 'px';
-  svg.setAttribute('width', width);
-  svg.setAttribute('height', height);
-  if (!steps.length) {
-    const empty = feEl('p', 'fe-empty');
-    empty.style.cssText = 'position:absolute;left:24px;top:24px';
-    empty.textContent = '还没有节点：从左侧能力目录点一行加第一个节点。';
-    canvas.appendChild(empty);
-  }
-  if (state.connect) {
-    const banner = feEl('div', 'fe-connecting');
-    banner.appendChild(feEl('b', '', state.connect.step));
-    banner.appendChild(feEl('span', '', ' 的 ' + state.connect.path + ' → 点目标节点（Esc 取消）'));
-    canvas.appendChild(banner);
-  }
+// 工作流编辑器（#608/#623）：画布渲染与鼠标交互。
+//
+// 画布是一棵可滚动的文档树：根文档下面可以有展开的子流分组，分组里还是
+// 同一套 start / step / end。每个文档自己带一个 SVG，边只连接本文档的节点。
+//
+// 交互边界：
+//   - 拖节点（标题/卡片空白）改位置；拖右侧端口到另一个节点连线；
+//   - 点选节点/连线，Delete 或线中间的 × 删除；
+//   - 选中 step 后右上角出复制/展开/删除，flow 分组右上角始终可收起。
+
+const FE_NS = 'http://www.w3.org/2000/svg';
+
+function feSvg(tag, attrs) {
+  const el = document.createElementNS(FE_NS, tag);
+  Object.keys(attrs || {}).forEach(function (key) { el.setAttribute(key, attrs[key]); });
+  return el;
 }
 
-function flowEditorNode(step) {
-  const state = FLOW_EDITOR;
+function feFindScope(docKey) {
+  const scopes = document.querySelectorAll('[data-doc-scope]');
+  for (let i = 0; i < scopes.length; i += 1) {
+    if (scopes[i].getAttribute('data-doc-scope') !== docKey) continue;
+    let svg = null;
+    Array.prototype.forEach.call(scopes[i].children, function (child) {
+      if (!svg && child.tagName && child.tagName.toLowerCase() === 'svg') svg = child;
+    });
+    return { scope: scopes[i], svg: svg };
+  }
+  return null;
+}
+
+function feCreateScope(parent, docKey) {
+  const scope = feEl('div', 'fe-doc');
+  scope.setAttribute('data-doc-scope', docKey);
+  const svg = feSvg('svg', { class: 'fe-edges', 'aria-hidden': 'true' });
+  scope.appendChild(svg);
+  parent.appendChild(scope);
+  return { scope: scope, svg: svg };
+}
+
+function feDirectNodes(scope) {
+  const found = [];
+  Array.prototype.forEach.call(scope.children, function (child) {
+    if (child.classList && (child.classList.contains('fe-node') || child.classList.contains('fe-group'))) found.push(child);
+  });
+  return found;
+}
+
+function feNodeIsSelected(docKey, id) {
+  const sel = FLOW_EDITOR && FLOW_EDITOR.selection;
+  return !!(sel && sel.kind === 'node' && sel.docKey === docKey && sel.id === id);
+}
+
+function feKindGlyph(kind) {
+  if (kind === 'flow') return '◈';
+  if (kind === 'plugin') return '⬡';
+  if (kind === 'mcp') return '⌁';
+  if (kind === 'builtin') return '▣';
+  return '•';
+}
+
+function fePort(kind) {
+  return feEl('span', 'fe-port fe-port-' + kind);
+}
+
+function feTool(symbol, title, action, danger) {
+  const button = feEl('button', 'fe-tool' + (danger ? ' danger' : ''), symbol);
+  button.type = 'button';
+  button.title = title;
+  button.setAttribute('aria-label', title);
+  button.onpointerdown = function (event) { event.stopPropagation(); };
+  button.onclick = function (event) {
+    event.stopPropagation();
+    action();
+  };
+  return button;
+}
+
+function feNodeTools(docKey, step, row) {
+  const tools = feEl('div', 'fe-node-tools');
+  tools.appendChild(feTool('⧉', '复制节点（id 加 copyN）', function () {
+    flowEditorCopyStep(docKey, step.id);
+  }, false));
+  if (row && row.kind === 'flow') {
+    tools.appendChild(feTool('▸', '展开子流', function () {
+      flowEditorExpand(docKey, step.id);
+    }, false));
+  }
+  tools.appendChild(feTool('✕', '删除节点', function () {
+    flowEditorDeleteStep(docKey, step.id);
+  }, true));
+  return tools;
+}
+
+function feNodeEl(docKey, step) {
   const row = flowEditorRow(step.target);
   const kind = flowEditorKindOf(row);
-  const issues = flowEditorStepIssues(step.id);
-  const node = feEl('div', 'fe-node' + (state.selected === step.id ? ' sel' : '') + (issues.length ? ' err' : '') + (kind === 'flow' ? ' flow' : ''));
-  node.setAttribute('data-step', step.id);
-  node.setAttribute('role', 'button');
+  const issues = flowEditorStepIssues(docKey, step.id);
+  const node = feEl('div', 'fe-node fe-kind-' + kind + (feNodeIsSelected(docKey, step.id) ? ' sel' : '') +
+    (issues.length ? ' err' : ''));
+  node.setAttribute('data-doc', docKey);
+  node.setAttribute('data-node', step.id);
+  node.title = step.id + ' · ' + step.target;
   node.tabIndex = 0;
-  node.onclick = function (event) { flowEditorNodeClick(event, step.id); };
-  node.onkeydown = function (event) {
+  const pos = fePos(docKey, step.id) || { x: FE_STEP_X, y: FE_BODY_TOP };
+  node.style.left = pos.x + 'px';
+  node.style.top = pos.y + 'px';
+
+  const head = feEl('div', 'fe-node-head');
+  head.appendChild(feEl('span', 'fe-node-icon', feKindGlyph(kind)));
+  const title = feEl('div', 'fe-node-title');
+  title.appendChild(feEl('span', 'fe-node-id', step.id));
+  title.appendChild(feEl('span', 'fe-node-target', step.target));
+  head.appendChild(title);
+  head.appendChild(feNodeTools(docKey, step, row));
+  node.appendChild(head);
+
+  const meta = feEl('div', 'fe-node-meta');
+  meta.appendChild(feTag(flowEditorKindLabel(kind), kind));
+  if (row && row.effect) meta.appendChild(feTag(row.effect, row.effect));
+  if (row && row.stream) meta.appendChild(feTag('stream', 'stream'));
+  if (step.when) meta.appendChild(feTag('when', 'pure'));
+  if (step.loop) meta.appendChild(feTag('loop', 'pure'));
+  if (step.repeat) meta.appendChild(feTag('repeat', 'pure'));
+  if (step.cache) meta.appendChild(feTag('cache', 'pure'));
+  if (step.gate) meta.appendChild(feTag('gate', 'warn'));
+  if (!row) meta.appendChild(feTag('目标未知', 'warn'));
+  if (issues.some(function (issue) { return issue.code.indexOf('lint.connection.') === 0; })) {
+    meta.appendChild(feTag('未连接', 'warn'));
+  }
+  node.appendChild(meta);
+
+  node.appendChild(fePort('in'));
+  const out = fePort('out');
+  out.title = '按住拖到另一个节点：连线';
+  out.addEventListener('pointerdown', function (event) {
+    feConnStart(event, docKey, step.id);
+  });
+  node.appendChild(out);
+
+  node.addEventListener('pointerdown', function (event) {
+    feDragOrSelect(event, docKey, step.id, node);
+  });
+  node.addEventListener('keydown', function (event) {
     if (event.key !== 'Enter' && event.key !== ' ') return;
     event.preventDefault();
-    flowEditorNodeClick({ stopPropagation: function () {} }, step.id);
-  };
-  const head = feEl('div', 'fe-node-head');
-  head.appendChild(feEl('span', 'fe-node-id', step.id));
-  head.appendChild(feEl('span', 'fe-node-target', step.target));
-  if (row && row.kind === 'flow') {
-    const expand = feEl('button', 'fe-expand', '▸ 展开');
-    expand.type = 'button';
-    expand.onclick = function (event) {
-      event.stopPropagation();
-      flowEditorExpand(step.id);
-    };
-    head.appendChild(expand);
-  }
-  node.appendChild(head);
-  const tags = feEl('div', 'fe-node-tags');
-  tags.appendChild(feTag(kind, kind));
-  tags.appendChild(feTag((row && row.effect) || 'unknown', (row && row.effect) || ''));
-  if (row && row.stream) tags.appendChild(feTag('stream', 'stream'));
-  if (step.when) tags.appendChild(feTag('when', 'pure'));
-  if (step.gate) tags.appendChild(feTag('gate', 'pure'));
-  if (step.loop) tags.appendChild(feTag('loop', 'pure'));
-  if (step.repeat) tags.appendChild(feTag('repeat', 'pure'));
-  if (step.cache) tags.appendChild(feTag('cache', 'pure'));
-  node.appendChild(tags);
-  const inputs = feEl('div', 'fe-node-sec');
-  inputs.appendChild(feEl('h4', '', '输入'));
-  const ports = flowEditorInputs(step);
-  if (!ports.length) inputs.appendChild(feEl('div', 'fe-row', '（无参数）'));
-  ports.forEach(function (port) {
-    const slot = flowEditorSlot(step, port.key, port.whole);
-    const line = feEl('div', 'fe-row');
-    const key = feEl('span', 'k', port.whole ? 'input' : port.key);
-    if (port.required) {
-      const star = feEl('span', 'fe-req', '*');
-      key.appendChild(star);
-    }
-    line.appendChild(key);
-    const value = feEl('span', 'v');
-    if (slot.kind === 'ref') {
-      value.className = 'v ref';
-      value.textContent = slot.path.replace('/steps/', '← ');
-    } else if (slot.kind === 'empty') {
-      value.className = 'v empty';
-      value.textContent = '未填';
-      if (port.required) line.className = 'fe-row missing';
-    } else {
-      value.className = 'v lit';
-      value.textContent = fePreview(port.whole ? step.input : slot.value);
-    }
-    line.appendChild(value);
-    inputs.appendChild(line);
+    feSelectNode(docKey, step.id);
+    flowEditorRender();
   });
-  flowEditorExtraKeys(step).forEach(function (key) {
-    const line = feEl('div', 'fe-row');
-    line.appendChild(feEl('span', 'k', key));
-    line.appendChild(feEl('span', 'v lit', fePreview(step.input[key])));
-    line.appendChild(feTag('schema 外', 'flow'));
-    inputs.appendChild(line);
-  });
-  node.appendChild(inputs);
-  const outputs = feEl('div', 'fe-node-sec');
-  outputs.appendChild(feEl('h4', '', '输出'));
-  flowEditorOutputs(step).forEach(function (port) {
-    const line = feEl('div', 'fe-row');
-    line.setAttribute('data-field', port.key);
-    line.appendChild(feEl('span', 'k', port.key));
-    line.appendChild(feEl('span', 'v', port.type || port.note || 'value'));
-    outputs.appendChild(line);
-  });
-  node.appendChild(outputs);
-  const foot = feEl('div', 'fe-node-foot');
-  foot.appendChild(feTag('needs ' + (step.needs || []).length, ''));
-  if (row && row.stream) foot.appendChild(feTag('◌ events', 'stream'));
-  node.appendChild(foot);
-  const entry = feEl('div', 'fe-port fe-port-in');
-  entry.style.top = '50%';
-  node.appendChild(entry);
-  flowEditorOutputs(step).forEach(function (port) {
-    const path = port.whole ? '/steps/' + step.id + '/output' : '/steps/' + step.id + '/output/' + port.key;
-    const dot = feEl('div', 'fe-port fe-port-out');
-    dot.setAttribute('data-field', port.key);
-    dot.title = '值端口：' + path;
-    dot.onclick = function (event) {
-      event.stopPropagation();
-      flowEditorStartConnect(step.id, path);
-    };
-    node.appendChild(dot);
-  });
-  if (row && row.stream) {
-    const ev = feEl('div', 'fe-port fe-port-ev');
-    ev.title = '事件端口：不连下游，喂同一个 step 的 stream 策略';
-    ev.onclick = function (event) {
-      event.stopPropagation();
-      state.selected = step.id;
-      flowEditorRender();
-      toast('事件端口不连下游：它在 step 内被 stream 策略收成一个值');
-    };
-    node.appendChild(ev);
-  }
   return node;
 }
 
-function fePreview(value) {
-  if (value === undefined) return '未填';
-  const text = JSON.stringify(value);
-  return text.length > 22 ? text.slice(0, 21) + '…' : text;
+function feGroupEl(docKey, step, childKey) {
+  const selected = feNodeIsSelected(docKey, step.id);
+  const issues = flowEditorStepIssues(docKey, step.id);
+  const group = feEl('div', 'fe-group' + (selected ? ' sel' : '') + (issues.length ? ' err' : ''));
+  group.setAttribute('data-doc', docKey);
+  group.setAttribute('data-node', step.id);
+  group.setAttribute('data-expanded', childKey);
+  group.title = step.id + ' · ' + step.target + '（子流已展开）';
+  const pos = fePos(docKey, step.id) || { x: FE_STEP_X, y: FE_BODY_TOP };
+  group.style.left = pos.x + 'px';
+  group.style.top = pos.y + 'px';
+
+  const head = feEl('div', 'fe-group-head');
+  head.appendChild(feEl('span', 'fe-node-icon', '◈'));
+  const title = feEl('div', 'fe-node-title');
+  title.appendChild(feEl('span', 'fe-node-id', step.id));
+  title.appendChild(feEl('span', 'fe-node-target', step.target));
+  head.appendChild(title);
+  head.appendChild(feTag('子流', 'flow'));
+  if (issues.some(function (issue) { return issue.code.indexOf('lint.connection.') === 0; })) {
+    head.appendChild(feTag('未连接', 'warn'));
+  }
+  const tools = feEl('div', 'fe-group-tools');
+  tools.appendChild(feTool('⧉', '复制节点（id 加 copyN）', function () {
+    flowEditorCopyStep(docKey, step.id);
+  }, false));
+  tools.appendChild(feTool('✕', '删除节点', function () {
+    flowEditorDeleteStep(docKey, step.id);
+  }, true));
+  head.appendChild(tools);
+  const collapse = feEl('button', 'fe-group-collapse', '折叠');
+  collapse.type = 'button';
+  collapse.title = '折叠子流，回到原来的位置';
+  collapse.setAttribute('aria-label', '折叠子流 ' + childKey);
+  collapse.onpointerdown = function (event) { event.stopPropagation(); };
+  collapse.onclick = function (event) {
+    event.stopPropagation();
+    flowEditorCollapse(docKey, step.id);
+  };
+  head.appendChild(collapse);
+  head.addEventListener('pointerdown', function (event) {
+    feDragOrSelect(event, docKey, step.id, group);
+  });
+  group.appendChild(head);
+
+  const body = feEl('div', 'fe-group-body');
+  group.appendChild(body);
+  group.appendChild(fePort('in'));
+  const out = fePort('out');
+  out.title = '按住拖到另一个节点：连线';
+  out.addEventListener('pointerdown', function (event) {
+    feConnStart(event, docKey, step.id);
+  });
+  group.appendChild(out);
+  return group;
 }
 
+function feFillGroup(group, docKey, step, childKey, depth) {
+  const body = group.querySelector('.fe-group-body');
+  const head = group.querySelector('.fe-group-head');
+  const child = feCreateScope(body, childKey);
+  const size = flowEditorRenderDoc(childKey, child, depth + 1);
+  body.style.left = FE_GROUP_PAD + 'px';
+  body.style.top = (head.offsetHeight + FE_GROUP_PAD) + 'px';
+  body.style.width = size.width + 'px';
+  body.style.height = size.height + 'px';
+  const minWidth = Math.max(320, (head.scrollWidth || 0) + FE_GROUP_PAD * 2 + 56);
+  group.style.width = Math.max(size.width + FE_GROUP_PAD * 2, minWidth) + 'px';
+  group.style.height = (head.offsetHeight + FE_GROUP_PAD * 2 + size.height) + 'px';
+}
+
+function feAppendStep(parent, docKey, step, depth) {
+  const childKey = depth < 12 ? flowEditorExpandedChild(docKey, step.id) : null;
+  if (childKey) {
+    const group = feGroupEl(docKey, step, childKey);
+    parent.appendChild(group);
+    feFillGroup(group, docKey, step, childKey, depth);
+    return;
+  }
+  parent.appendChild(feNodeEl(docKey, step));
+}
+
+function feStartNode(docKey) {
+  const doc = flowEditorDoc(docKey);
+  const node = feEl('div', 'fe-node fe-special fe-start' + (feNodeIsSelected(docKey, FE_START_ID) ? ' sel' : ''));
+  node.setAttribute('data-doc', docKey);
+  node.setAttribute('data-node', FE_START_ID);
+  node.tabIndex = 0;
+  const pos = feStartPos();
+  node.style.left = pos.x + 'px';
+  node.style.top = pos.y + 'px';
+  const head = feEl('div', 'fe-node-head');
+  head.appendChild(feEl('span', 'fe-node-icon', '▶'));
+  const title = feEl('div', 'fe-node-title');
+  title.appendChild(feEl('span', 'fe-node-id', 'start'));
+  title.appendChild(feEl('span', 'fe-node-target', (doc && doc.id) || '新工作流'));
+  head.appendChild(title);
+  node.appendChild(head);
+  const meta = feEl('div', 'fe-node-meta');
+  meta.appendChild(feTag('流属性', 'flow'));
+  const flow = (doc && doc.flow) || {};
+  const triggers = Array.isArray(flow.triggers) ? flow.triggers : [];
+  meta.appendChild(feTag('触发器 ' + triggers.length, ''));
+  meta.appendChild(feTag('步骤 ' + flowEditorSteps(docKey).length, ''));
+  node.appendChild(meta);
+  const out = fePort('out');
+  out.classList.add('fe-port-start');
+  out.title = '按住拖到 step：从 start 开始';
+  out.addEventListener('pointerdown', function (event) {
+    feConnStart(event, docKey, FE_START_ID);
+  });
+  node.appendChild(out);
+  node.addEventListener('pointerdown', function (event) {
+    feSpecialPointerDown(event, docKey, FE_START_ID);
+  });
+  node.addEventListener('keydown', function (event) {
+    if (event.key !== 'Enter' && event.key !== ' ') return;
+    event.preventDefault();
+    feSelectNode(docKey, FE_START_ID);
+    flowEditorRender();
+  });
+  return node;
+}
+
+function feEndNode(docKey) {
+  const doc = flowEditorDoc(docKey);
+  const cap = doc && doc.flow && doc.flow.capability;
+  const node = feEl('div', 'fe-node fe-special fe-end' + (feNodeIsSelected(docKey, FE_END_ID) ? ' sel' : ''));
+  node.setAttribute('data-doc', docKey);
+  node.setAttribute('data-node', FE_END_ID);
+  node.tabIndex = 0;
+  const head = feEl('div', 'fe-node-head');
+  head.appendChild(feEl('span', 'fe-node-icon', '■'));
+  const title = feEl('div', 'fe-node-title');
+  title.appendChild(feEl('span', 'fe-node-id', 'end'));
+  title.appendChild(feEl('span', 'fe-node-target', cap && cap.output ? 'reply: ' + cap.output : '返回最后一步'));
+  head.appendChild(title);
+  node.appendChild(head);
+  const meta = feEl('div', 'fe-node-meta');
+  meta.appendChild(feTag('结束', ''));
+  if (cap) meta.appendChild(feTag('入口 ' + (cap.name || 'capability'), 'flow'));
+  else meta.appendChild(feTag('无入口 capability', 'pure'));
+  node.appendChild(meta);
+  const input = fePort('in');
+  input.classList.add('fe-port-static', 'fe-port-end');
+  input.title = '从 step 拖到这里：结束';
+  node.appendChild(input);
+  node.addEventListener('pointerdown', function (event) {
+    feSpecialPointerDown(event, docKey, FE_END_ID);
+  });
+  node.addEventListener('keydown', function (event) {
+    if (event.key !== 'Enter' && event.key !== ' ') return;
+    event.preventDefault();
+    feSelectNode(docKey, FE_END_ID);
+    flowEditorRender();
+  });
+  return node;
+}
+
+function flowEditorRenderDoc(docKey, ctx, depth) {
+  feEnsureLayout(docKey);
+  const steps = flowEditorSteps(docKey);
+  steps.forEach(function (step) {
+    feAppendStep(ctx.scope, docKey, step, depth);
+  });
+  const start = feStartNode(docKey);
+  ctx.scope.appendChild(start);
+  const direct = feDirectNodes(ctx.scope);
+  let maxRight = 0;
+  direct.forEach(function (node) {
+    maxRight = Math.max(maxRight, node.offsetLeft + node.offsetWidth);
+  });
+  const endX = steps.length ? maxRight + 130 : 16 + 200 + 170;
+  feSetEndPos(docKey, endX);
+  const end = feEndNode(docKey);
+  end.style.left = feEndPos(docKey).x + 'px';
+  end.style.top = FE_BODY_TOP + 'px';
+  ctx.scope.appendChild(end);
+
+  let maxBottom = 0;
+  direct.concat([end]).forEach(function (node) {
+    maxBottom = Math.max(maxBottom, node.offsetTop + node.offsetHeight);
+  });
+  const width = Math.max(end.offsetLeft + end.offsetWidth + 70, 560);
+  const height = Math.max(maxBottom + 70, 300);
+  ctx.scope.style.width = width + 'px';
+  ctx.scope.style.height = height + 'px';
+  feRedrawEdges(docKey);
+  return { width: width, height: height };
+}
+
+function flowEditorRenderCanvas() {
+  const state = FLOW_EDITOR;
+  const canvas = $('feCanvas');
+  if (!state || !canvas) return;
+  canvas.textContent = '';
+  state.endPos = {};
+  const root = feCreateScope(canvas, state.rootKey);
+  const size = flowEditorRenderDoc(state.rootKey, root, 0);
+  canvas.style.width = Math.max(960, Math.ceil(size.width)) + 'px';
+  canvas.style.height = Math.max(640, Math.ceil(size.height)) + 'px';
+  if (!flowEditorSteps(state.rootKey).length) {
+    const empty = feEl('p', 'fe-empty fe-empty-canvas', '从左侧能力目录拖一个能力到这里开始；点 start 看流属性。');
+    empty.style.left = '20px';
+    empty.style.top = (FE_BODY_TOP + 130) + 'px';
+    canvas.appendChild(empty);
+  }
+  const bar = $('feConnectBar');
+  if (bar) {
+    if (state.connect) {
+      bar.hidden = false;
+      bar.textContent = '正在从 ' + state.connect.fromId + ' 连线：拖到目标 step，或直接点目标节点（Esc 取消）';
+    } else {
+      bar.hidden = true;
+    }
+  }
+}
+
+// ---- 边 --------------------------------------------------------------
+
+function fePortMetrics(node) {
+  const head = node.classList.contains('fe-group') ? node.querySelector('.fe-group-head') : null;
+  return {
+    x: node.offsetLeft,
+    y: node.offsetTop,
+    w: node.offsetWidth,
+    h: node.offsetHeight,
+    portY: head ? head.offsetHeight / 2 : node.offsetHeight / 2
+  };
+}
+
+function feEdgePath(x1, y1, x2, y2) {
+  const mid = x1 + Math.max(44, Math.abs(x2 - x1) * 0.48);
+  return 'M' + x1 + ' ' + y1 + ' C' + mid + ' ' + y1 + ' ' + mid + ' ' + y2 + ' ' + x2 + ' ' + y2;
+}
+
+function feRelatedEdgeKeys(docKey) {
+  const state = FLOW_EDITOR;
+  const sel = state && state.selection;
+  const keys = {};
+  if (!sel || sel.kind !== 'node' || sel.docKey !== docKey) return keys;
+  flowEditorEdges(docKey).forEach(function (edge) {
+    if (edge.from === sel.id || edge.to === sel.id) keys[edge.kind + '|' + edge.from + '|' + edge.to] = true;
+  });
+  return keys;
+}
+
+function feRedrawEdges(docKey) {
+  const state = FLOW_EDITOR;
+  const found = feFindScope(docKey);
+  if (!state || !found || !found.svg) return;
+  const svg = found.svg;
+  svg.textContent = '';
+  const related = feRelatedEdgeKeys(docKey);
+  const metrics = {};
+  feDirectNodes(found.scope).forEach(function (node) {
+    metrics[node.getAttribute('data-node')] = fePortMetrics(node);
+  });
+  flowEditorEdges(docKey).forEach(function (edge) {
+    const from = metrics[edge.from];
+    const to = metrics[edge.to];
+    if (!from || !to) return;
+    const x1 = from.x + from.w;
+    const y1 = from.y + from.portY;
+    const x2 = to.x;
+    const y2 = to.y + to.portY;
+    const d = feEdgePath(x1, y1, x2, y2);
+    const group = feSvg('g', { class: 'fe-edge fe-edge-' + edge.kind });
+    group.setAttribute('data-edge-kind', edge.kind);
+    group.setAttribute('data-edge-from', edge.from);
+    group.setAttribute('data-edge-to', edge.to);
+    const hit = feSvg('path', { d: d, class: 'fe-edge-hit' });
+    hit.addEventListener('click', function (event) {
+      event.stopPropagation();
+      feSelectEdge(docKey, edge);
+      flowEditorRender();
+    });
+    group.appendChild(hit);
+    group.appendChild(feSvg('path', { d: d, class: 'fe-edge-line' }));
+    const label = feEdgeLabel(edge);
+    const edgeTitle = feSvg('title');
+    edgeTitle.textContent = feNodeText(edge.from) + ' → ' + feNodeText(edge.to) + (label ? ' · ' + label : '');
+    group.appendChild(edgeTitle);
+    if (label) {
+      const text = feSvg('text', { x: (x1 + x2) / 2, y: (y1 + y2) / 2 - 7, class: 'fe-edge-label' });
+      text.textContent = label.length > 24 ? label.slice(0, 23) + '…' : label;
+      group.appendChild(text);
+    }
+    const selected = feSameSelection(state.selection, { kind: 'edge', docKey: docKey, edge: edge });
+    if (selected) {
+      const del = feSvg('g', { class: 'fe-edge-del', transform: 'translate(' + ((x1 + x2) / 2) + ',' + ((y1 + y2) / 2) + ')' });
+      del.appendChild(feSvg('circle', { r: 8 }));
+      del.appendChild(feSvg('path', { d: 'M-3 -3 L3 3 M3 -3 L-3 3' }));
+      const title = feSvg('title');
+      title.textContent = '删除这条连接';
+      del.appendChild(title);
+      del.addEventListener('click', function (event) {
+        event.stopPropagation();
+        flowEditorDeleteEdge(docKey, edge.kind, edge.from, edge.to);
+      });
+      group.appendChild(del);
+      group.classList.add('sel');
+    }
+    if (related[edge.kind + '|' + edge.from + '|' + edge.to]) group.classList.add('related');
+    svg.appendChild(group);
+  });
+  const connect = state.connect;
+  if (connect && connect.active && connect.docKey === docKey) {
+    const from = metrics[connect.fromId];
+    if (from) {
+      const x1 = from.x + from.w;
+      const y1 = from.y + from.portY;
+      svg.appendChild(feSvg('path', { d: feEdgePath(x1, y1, connect.x, connect.y), class: 'fe-edge-preview' }));
+    }
+  }
+}
+
+// ---- 交互 ------------------------------------------------------------
+
+function feSpecialPointerDown(event, docKey, id) {
+  if (event.button !== 0) return;
+  event.preventDefault();
+  event.stopPropagation();
+  if (FLOW_EDITOR && FLOW_EDITOR.connect) {
+    feFinishConnectTo(docKey, id);
+    return;
+  }
+  feSelectNode(docKey, id);
+  flowEditorRender();
+}
+
+function feTargetAt(event) {
+  const hit = document.elementFromPoint(event.clientX, event.clientY);
+  if (!hit || !hit.closest) return null;
+  const node = hit.closest('.fe-node,.fe-group');
+  if (!node) return null;
+  const scope = node.closest('[data-doc-scope]');
+  if (!scope) return null;
+  return { el: node, docKey: scope.getAttribute('data-doc-scope'), id: node.getAttribute('data-node') };
+}
+
+function feClearDropMarks() {
+  const marked = document.querySelectorAll('.fe-drop');
+  Array.prototype.forEach.call(marked, function (el) { el.classList.remove('fe-drop'); });
+}
+
+function feMarkDrop(event, docKey) {
+  feClearDropMarks();
+  const target = feTargetAt(event);
+  const connect = FLOW_EDITOR && FLOW_EDITOR.connect;
+  if (!target || target.docKey !== docKey || target.id === FE_START_ID) return;
+  if (connect && target.id === connect.fromId) return;
+  if (connect && connect.fromId === FE_START_ID && target.id === FE_END_ID) return;
+  target.el.classList.add('fe-drop');
+}
+
+function feConnectionResult(message) {
+  return { message: message, ok: message.indexOf('已') === 0 };
+}
+
+function feCompleteConnection(docKey, fromId, targetId) {
+  if (!FLOW_EDITOR || fromId === targetId) return null;
+  if (fromId === FE_START_ID) {
+    if (targetId === FE_END_ID) return feConnectionResult('start 只能连到 step；先加一个 step');
+    return feConnectionResult(flowEditorStartLink(docKey, targetId));
+  }
+  if (targetId === FE_START_ID) return feConnectionResult('step 不能连到 start；请从 start 拉线');
+  if (targetId === FE_END_ID) return feConnectionResult(flowEditorEndLink(docKey, fromId));
+  return feConnectionResult(flowEditorConnect(docKey, fromId, targetId));
+}
+
+function feFinishConnectTo(docKey, targetId) {
+  const state = FLOW_EDITOR;
+  if (!state || !state.connect) return;
+  if (state.connect.docKey !== docKey) {
+    toast('不能把线连到另一个流内部', 'err');
+    state.connect = null;
+    flowEditorRender();
+    return;
+  }
+  const result = feCompleteConnection(docKey, state.connect.fromId, targetId);
+  state.connect = null;
+  feClearDropMarks();
+  if (result) toast(result.message, result.ok ? 'ok' : 'err');
+  flowEditorRender();
+}
+
+function feConnStart(event, docKey, stepId) {
+  const state = FLOW_EDITOR;
+  if (!state || event.button !== 0) return;
+  event.preventDefault();
+  event.stopPropagation();
+  if (state.connect && state.connect.docKey === docKey && state.connect.fromId === stepId) {
+    state.connect = null;
+    flowEditorRender();
+    return;
+  }
+  const found = feFindScope(docKey);
+  if (!found) return;
+  const rect = found.scope.getBoundingClientRect();
+  state.connect = {
+    docKey: docKey,
+    fromId: stepId,
+    active: false,
+    screenX: event.clientX,
+    screenY: event.clientY,
+    x: event.clientX - rect.left,
+    y: event.clientY - rect.top
+  };
+  document.addEventListener('pointermove', feConnMove);
+  document.addEventListener('pointerup', feConnUp);
+  flowEditorRender();
+}
+
+function feConnMove(event) {
+  const state = FLOW_EDITOR;
+  const connect = state && state.connect;
+  if (!connect) {
+    document.removeEventListener('pointermove', feConnMove);
+    return;
+  }
+  if (!connect.active) {
+    if (Math.abs(event.clientX - connect.screenX) + Math.abs(event.clientY - connect.screenY) < 4) return;
+    connect.active = true;
+  }
+  const found = feFindScope(connect.docKey);
+  if (!found) return;
+  const rect = found.scope.getBoundingClientRect();
+  connect.x = event.clientX - rect.left;
+  connect.y = event.clientY - rect.top;
+  feMarkDrop(event, connect.docKey);
+  feRedrawEdges(connect.docKey);
+}
+
+function feConnUp(event) {
+  document.removeEventListener('pointermove', feConnMove);
+  document.removeEventListener('pointerup', feConnUp);
+  const state = FLOW_EDITOR;
+  const connect = state && state.connect;
+  if (!connect) return;
+  feClearDropMarks();
+  if (!connect.active) return;
+  state.connect = null;
+  const target = feTargetAt(event);
+  if (!target) {
+    flowEditorRender();
+    return;
+  }
+  if (target.docKey !== connect.docKey) {
+    toast('不能把线连到另一个流内部', 'err');
+    flowEditorRender();
+    return;
+  }
+  const result = feCompleteConnection(connect.docKey, connect.fromId, target.id);
+  if (result) toast(result.message, result.ok ? 'ok' : 'err');
+  flowEditorRender();
+}
+
+function feDragOrSelect(event, docKey, stepId, el) {
+  const state = FLOW_EDITOR;
+  if (!state || event.button !== 0) return;
+  if (event.target.closest && event.target.closest('.fe-port, .fe-node-tools, .fe-group-tools, .fe-group-collapse, button, input, textarea, select')) return;
+  event.preventDefault();
+  event.stopPropagation();
+  if (state.connect) {
+    const up = function () {
+      document.removeEventListener('pointerup', up);
+      feFinishConnectTo(docKey, stepId);
+    };
+    document.addEventListener('pointerup', up);
+    return;
+  }
+  const origin = fePos(docKey, stepId) || { x: FE_STEP_X, y: FE_BODY_TOP };
+  const startX = event.clientX;
+  const startY = event.clientY;
+  let moved = false;
+  const onMove = function (moveEvent) {
+    const dx = moveEvent.clientX - startX;
+    const dy = moveEvent.clientY - startY;
+    if (!moved && Math.abs(dx) + Math.abs(dy) < 4) return;
+    moved = true;
+    const nextX = Math.max(4, origin.x + dx);
+    const nextY = Math.max(4, origin.y + dy);
+    feSetPos(docKey, stepId, nextX, nextY);
+    el.style.left = nextX + 'px';
+    el.style.top = nextY + 'px';
+    document.body.classList.add('fe-node-moving');
+    feRedrawEdges(docKey);
+  };
+  const onUp = function () {
+    document.removeEventListener('pointermove', onMove);
+    document.removeEventListener('pointerup', onUp);
+    document.body.classList.remove('fe-node-moving');
+    feSelectNode(docKey, stepId);
+    flowEditorRender();
+  };
+  document.addEventListener('pointermove', onMove);
+  document.addEventListener('pointerup', onUp);
+}
+
+function flowEditorCanvasClick(event) {
+  const state = FLOW_EDITOR;
+  if (!state) return;
+  if (event.target.closest && event.target.closest('.fe-node,.fe-group,.fe-edge')) return;
+  state.connect = null;
+  state.selection = null;
+  feClearDropMarks();
+  flowEditorRender();
+}
