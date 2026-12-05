@@ -29,40 +29,42 @@ function pickVariant(row, device) {
   return generic || variants[0];
 }
 
+/// The install body's facts for one catalog row, projected once. The store's
+/// row shape (a `variants[]` per id/version/platform, or the flat row the #617
+/// draft sketched) must not leak into every caller.
+function installFacts(row, variant) {
+  const id = variant.id || row.id;
+  const version = variant.version || row.version;
+  return {
+    id: id,
+    name: variant.name || row.name || id,
+    version: version,
+    platform: variant.platform || row.platform || '',
+    device: variant.device || '',
+    size: Number(variant.size_bytes || variant.size || 0)
+  };
+}
+
 /// One entry per install id: the newest catalog row this host can install.
 ///
 /// A row groups the variants that share an id, a version and a platform, so the
 /// row is the install slot; `pickVariant` picks the device build or the
-/// portable one. `facts` projects that choice once — the install body must not
-/// re-derive it from the row shape at each caller.
-function catalogEntries(rows) {
-  const entries = {};
+/// portable one. The entry keeps the row, that variant and the install facts.
+function catalogIndex(rows) {
+  const index = {};
   (rows || []).forEach(function (row) {
     const variant = pickVariant(row, HOST.device || '') || row;
-    const id = variant.id || row.id;
-    const version = variant.version || row.version;
-    if (!id || !version) return;
-    const current = entries[id];
-    if (current && compareVersions(version, current.version) <= 0) return;
-    entries[id] = {
-      row: row,
-      variant: variant,
-      version: version,
-      facts: {
-        id: id,
-        name: variant.name || row.name || id,
-        version: version,
-        platform: variant.platform || row.platform || '',
-        device: variant.device || '',
-        size: Number(variant.size_bytes || variant.size || 0)
-      }
-    };
+    const facts = installFacts(row, variant);
+    if (!facts.id || !facts.version) return;
+    const current = index[facts.id];
+    if (current && compareVersions(facts.version, current.facts.version) <= 0) return;
+    index[facts.id] = { row: row, variant: variant, facts: facts };
   });
-  return entries;
+  return index;
 }
 
 function computeUpdates(plugins) {
-  const index = catalogEntries(CATALOG && CATALOG.items);
+  const index = catalogIndex(CATALOG && CATALOG.items);
   const updates = {};
   plugins.forEach(function (plugin) {
     const entry = index[plugin.id];
@@ -283,14 +285,14 @@ async function storeRpc(tool, args, retried) {
 /// Every page of one store search. The store pages by count, and the console
 /// caps a directory at ten pages, so a caller gets the first page's metadata
 /// plus the concatenated items and keeps whatever fields it needs.
-async function storeSearch(kind, extra) {
-  const args = Object.assign({
+async function storeSearch(kind) {
+  const args = {
     kind: kind,
     page: 1,
     scope: 'device',
     platform: HOST.platform || undefined,
     device: HOST.device || undefined
-  }, extra || {});
+  };
   const first = await storeRpc('search', args);
   let items = (first && first.items) || [];
   const pages = Math.min(Number((first && first.pages) || 1), 10);
@@ -471,8 +473,11 @@ function installJobHandlers(extra) {
       load();
     },
     error: function (error, phase) {
+      // The login card is the failure signal on a dead session; the state must
+      // still be released so the button comes back after the next login.
       INSTALL_JOB = null;
       hideJob();
+      if (phase === 'login') return;
       toast((phase === 'poll' ? '安装状态读取失败：' : '安装失败：') + error.message, 'err');
     }
   }, extra || {});
@@ -483,8 +488,8 @@ function installJobHandlers(extra) {
 /// The caller owns the body and the visible state; this owns the standard POST
 /// envelope, the 507 refusal hook, the poll cadence and the 401/404
 /// projections. Handlers: `started(job)`, `update(job)`, `done(job)`,
-/// `failed(job)`, `error(error, phase)` (`'start'` or `'poll'`), and an
-/// optional `refused(refusal)` for the space precheck.
+/// `failed(job)`, `error(error, phase)` (`'start'`, `'poll'` or `'login'` —
+/// all required), and an optional `refused(refusal)` for the space precheck.
 function followInstallJob(body, handlers) {
   boundedFetch('/api/v1/installs', {
     method: 'POST',
@@ -499,7 +504,11 @@ function followInstallJob(body, handlers) {
     if (!response.ok) return { refusal: await refusalOf(response) };
     return { created: await response.json() };
   }).then(function (result) {
-    if (!result || result.login) return;
+    if (!result) return;
+    if (result.login) {
+      handlers.error(new Error('需要登录'), 'login');
+      return;
+    }
     if (result.refusal) {
       if (result.refusal.status === 507 && handlers.refused) {
         handlers.refused(result.refusal);
@@ -530,7 +539,11 @@ function pollInstallJob(id, handlers) {
     if (!response.ok) throw new Error(await errorText(response));
     return { job: await response.json() };
   }).then(function (result) {
-    if (!result || result.login) return;
+    if (!result) return;
+    if (result.login) {
+      handlers.error(new Error('需要登录'), 'login');
+      return;
+    }
     const job = result.job;
     if (handlers.update) handlers.update(job);
     if (job.phase === 'done') return handlers.done(job);
@@ -547,21 +560,21 @@ function installCatalog(row, variant) {
     toast('已有安装任务在运行', 'err');
     return;
   }
-  const size = Number(variant.size_bytes || 0);
-  if (!size) {
+  const facts = installFacts(row, variant);
+  if (!facts.size) {
     toast('目录缺少包大小，无法安装', 'err');
     return;
   }
   const body = {
     source: 'catalog',
     store: STORE.id,
-    id: variant.id,
-    name: row.name,
-    version: row.version,
-    platform: row.platform,
-    size: size
+    id: facts.id,
+    name: facts.name,
+    version: facts.version,
+    platform: facts.platform,
+    size: facts.size
   };
-  if (variant.device) body.device = variant.device;
+  if (facts.device) body.device = facts.device;
   followInstallJob(body, installJobHandlers({
     refused: function (refusal) {
       askToUninstallCatalog(refusal, function () { installCatalog(row, variant); });
@@ -571,7 +584,7 @@ function installCatalog(row, variant) {
       INSTALL_JOB = job;
       showJob(job);
       render();
-      toast('开始安装 ' + (variant.display_name || variant.id) + ' ' + row.version, 'info');
+      toast('开始安装 ' + (variant.display_name || facts.id) + ' ' + facts.version, 'info');
     }
   }));
 }
@@ -958,7 +971,7 @@ function catalogEntryFor(id) {
   if (!CATALOG) return null;
   // The full index, not availableRows: that one hides the plugins that are
   // already installed, which is exactly the case this dialog is for.
-  const entry = catalogEntries(CATALOG.items)[id];
+  const entry = catalogIndex(CATALOG.items)[id];
   if (!entry) return null;
   const variant = pickVariant(entry.row, HOST.device || '') || entry.variant;
   return variant ? { row: entry.row, variant: variant } : null;

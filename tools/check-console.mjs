@@ -1216,6 +1216,10 @@ const CHECKS = [
   {
     id: "catalog-search-rpc",
     run(page) {
+      const rpc = functionBody(page, "storeRpc");
+      for (const needle of ["tools/call", "name: tool", "'rpc'"]) {
+        if (!rpc.includes(needle)) throw new Error("the store seam is not the plugin UI RPC: " + needle);
+      }
       const search = functionBody(page, "storeSearch");
       for (const needle of [
         "kind: kind",
@@ -1230,7 +1234,7 @@ const CHECKS = [
       if (!functionBody(page, "systemCoreCatalog").includes("storeSearch('core')")) {
         throw new Error("the settings page must use the shared pager for the core view");
       }
-      return "both views page the store through one helper";
+      return "the store seam is the plugin UI RPC, and both views page through one helper";
     },
     mutate(page) {
       return page.replace("storeSearch('core')", "storeRpc('search', { kind: 'core' })");
@@ -1309,7 +1313,7 @@ const CHECKS = [
     id: "system-core-upgrade-waits-for-a-newer-version",
     run(page) {
       const body = functionBody(page, "systemComponentsPage");
-      if (!body.includes("compareVersions(available.version, service.version) > 0")) {
+      if (!body.includes("compareVersions(available.facts.version, service.version) > 0")) {
         throw new Error("the upgrade button must require a strictly newer catalog version");
       }
       if (!body.includes("upgrade.disabled = !newer;")) {
@@ -1319,8 +1323,8 @@ const CHECKS = [
     },
     mutate(page) {
       return page.replace(
-        "compareVersions(available.version, service.version) > 0",
-        "compareVersions(available.version, service.version) >= 0",
+        "compareVersions(available.facts.version, service.version) > 0",
+        "compareVersions(available.facts.version, service.version) >= 0",
       );
     },
   },
@@ -1396,7 +1400,7 @@ const CHECKS = [
     run(page) {
       const updates = functionBody(page, "computeUpdates");
       for (const needle of [
-        "catalogEntries(CATALOG && CATALOG.items)",
+        "catalogIndex(CATALOG && CATALOG.items)",
         "compareVersions(latest, plugin.version)",
         "pickVariant(entry.row, device)",
       ]) {
@@ -1410,31 +1414,35 @@ const CHECKS = [
     },
     mutate(page) {
       return page.replace(
-        "catalogEntries(CATALOG && CATALOG.items)",
-        "catalogIndex()",
+        "catalogIndex(CATALOG && CATALOG.items)",
+        "catalogIndex([])",
       );
     },
   },
   {
     id: "catalog-entries-are-shared",
     run(page) {
-      const entries = functionBody(page, "catalogEntries");
-      for (const needle of ["compareVersions(version, current.version) <= 0", "facts: {"]) {
-        if (!entries.includes(needle)) throw new Error("the shared catalog index drifted: " + needle);
+      const index = functionBody(page, "catalogIndex");
+      for (const needle of ["compareVersions(facts.version, current.facts.version) <= 0", "installFacts(row, variant)"]) {
+        if (!index.includes(needle)) throw new Error("the shared catalog index drifted: " + needle);
       }
-      if (!functionBody(page, "computeUpdates").includes("catalogEntries(CATALOG && CATALOG.items)")) {
+      const facts = functionBody(page, "installFacts");
+      for (const needle of ["size: Number(variant.size_bytes || variant.size || 0)", "device: variant.device || ''"]) {
+        if (!facts.includes(needle)) throw new Error("the shared install facts drifted: " + needle);
+      }
+      if (!functionBody(page, "computeUpdates").includes("catalogIndex(CATALOG && CATALOG.items)")) {
         throw new Error("the update join must use the shared catalog index");
       }
-      if (!functionBody(page, "systemCoreCatalog").includes("catalogEntries(body.items)")) {
+      if (!functionBody(page, "systemCoreCatalog").includes("catalogIndex(body.items)")) {
         throw new Error("the settings page must use the shared catalog index");
       }
       if (!functionBody(page, "systemCoreUpgrade").includes("available.facts")) {
         throw new Error("the upgrade body must read the index's projected facts");
       }
-      return "both views derive the newest entry from one catalog index";
+      return "both views derive the newest entry and its install facts from one index";
     },
     mutate(page) {
-      return page.replace("catalogEntries(body.items)", "systemCoreLatest(body.items)");
+      return page.replace("catalogIndex(body.items)", "catalogIndex([])");
     },
   },
   {
@@ -1444,14 +1452,16 @@ const CHECKS = [
         "HOST",
         "pickVariant",
         "compareVersions",
-        "function catalogEntries(rows) {" + functionBody(page, "catalogEntries") + "}\nreturn catalogEntries;",
+        "function installFacts(row, variant) {" + functionBody(page, "installFacts") + "}\n" +
+          "function catalogIndex(rows) {" + functionBody(page, "catalogIndex") + "}\n" +
+          "return catalogIndex;",
       );
       const compare = new Function(
         "function versionParts(value) {" + functionBody(page, "versionParts") + "}\n" +
           "function compareVersions(left, right) {" + functionBody(page, "compareVersions") + "}\n" +
           "return compareVersions;",
       )();
-      const entries = factory(
+      const index = factory(
         { device: "" },
         function (row) { return row.variant || null; },
         compare,
@@ -1459,18 +1469,18 @@ const CHECKS = [
         { name: "demo", version: "1.0.0", variant: { id: "demo", version: "1.0.0", size_bytes: 10 } },
         { name: "demo", version: "2.0.0", variant: { id: "demo", version: "2.0.0", size_bytes: 20 } },
       ]);
-      if (!entries.demo) throw new Error("the index lost the row");
-      if (entries.demo.version !== "2.0.0") {
-        throw new Error("the index must keep the newest row, got " + entries.demo.version);
+      if (!index.demo) throw new Error("the index lost the row");
+      if (index.demo.facts.version !== "2.0.0") {
+        throw new Error("the index must keep the newest row, got " + index.demo.facts.version);
       }
-      if (entries.demo.facts.version !== "2.0.0" || entries.demo.facts.size !== 20) {
+      if (index.demo.facts.size !== 20) {
         throw new Error("the projected install facts must be the newest row's");
       }
       return "the shared catalog index keeps the newest row and its install facts";
     },
     mutate(page) {
       return page.replace(
-        "if (current && compareVersions(version, current.version) <= 0) return;",
+        "if (current && compareVersions(facts.version, current.facts.version) <= 0) return;",
         "if (current) return;",
       );
     },
@@ -1494,6 +1504,26 @@ const CHECKS = [
       return page.replace(
         "followInstallJob(body, installJobHandlers({",
         "followInstallJob(body, {",
+      );
+    },
+  },
+  {
+    id: "install-job-session-expiry-releases-the-button",
+    run(page) {
+      for (const name of ["followInstallJob", "pollInstallJob"]) {
+        if (!functionBody(page, name).includes("handlers.error(new Error('需要登录'), 'login')")) {
+          throw new Error(name + " must hand a dead session to the caller's error hook");
+        }
+      }
+      if (!functionBody(page, "installJobHandlers").includes("if (phase === 'login') return;")) {
+        throw new Error("the plugin page must release its job state without a second toast on login");
+      }
+      return "a dead session releases the install state instead of stranding the button";
+    },
+    mutate(page) {
+      return page.replace(
+        "handlers.error(new Error('需要登录'), 'login');",
+        "return;",
       );
     },
   },
@@ -2765,7 +2795,7 @@ const CHECKS = [
         }
       }
       const lookup = functionBody(page, "catalogEntryFor");
-      for (const needle of ["catalogEntries(CATALOG.items)[id]", "pickVariant("]) {
+      for (const needle of ["catalogIndex(CATALOG.items)[id]", "pickVariant("]) {
         if (!lookup.includes(needle)) {
           throw new Error("the catalog lookup must see installed plugins too: " + needle);
         }
@@ -2777,7 +2807,7 @@ const CHECKS = [
     },
     mutate(page) {
       return page.replace(
-        "  const entry = catalogEntries(CATALOG.items)[id];",
+        "  const entry = catalogIndex(CATALOG.items)[id];",
         "  const entry = availableRows(LAST_PLUGINS || []).filter(function (row) { return row.row.name === id; })[0] || null;",
       );
     },

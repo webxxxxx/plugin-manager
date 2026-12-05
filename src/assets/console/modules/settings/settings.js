@@ -219,7 +219,7 @@ function systemComponentsPage() {
       // (ADR-0050), so neither is an action.
       const available = latest ? latest[service.id] : null;
       const newer = Boolean(available) &&
-        compareVersions(available.version, service.version) > 0;
+        compareVersions(available.facts.version, service.version) > 0;
       const upgrade = document.createElement('button');
       upgrade.type = 'button';
       upgrade.className = 'ghost small';
@@ -227,7 +227,7 @@ function systemComponentsPage() {
       upgrade.disabled = !newer;
       upgrade.title = !available
         ? '暂无可升级来源'
-        : (newer ? '升级到 v' + available.version : '已是最新版本');
+        : (newer ? '升级到 v' + available.facts.version : '已是最新版本');
       if (newer) {
         upgrade.onclick = function () {
           systemCoreUpgrade(service, available, identity, upgrade, load);
@@ -278,7 +278,7 @@ function systemCoreCatalog() {
   return ensureStoreRunning().then(function (running) {
     if (!running) return null;
     return storeSearch('core').then(function (body) {
-      return catalogEntries(body.items);
+      return catalogIndex(body.items);
     });
   }).catch(function () {
     return null;
