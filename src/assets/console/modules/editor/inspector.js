@@ -143,6 +143,9 @@ function feServerIssueChinese(issue) {
   if (/is not unique in this flow/.test(detail)) return '同一个 flow 里出现了重复定义';
   if (/is not readable here/.test(detail)) return '这里读不到这个步骤的输出';
   if (/a step reads its transitive needs/.test(detail)) return '步骤只能读取它 needs 祖先里的输出';
+  if (/output must be an object mapping/.test(detail)) {
+    return 'output 必须是对象映射；{"$from": ...} 是值/操作符，不能作为根映射';
+  }
   if ((match = /has no target, so "([^"]+)" has no meaning/.exec(detail))) {
     return '值节点不能带调用字段' + feQuoted(match[1]) + '（只有 output 有意义）';
   }
@@ -780,7 +783,7 @@ function flowEditorOutputSection(docKey, step) {
     flowEditorTouched();
   };
   outputSec.appendChild(feFieldWithIssues('output', outputArea, false, docKey, step, 'output'));
-  outputSec.appendChild(feNote('有 output 映射时，下游引用 /steps/<id>/output 的字段按映射推导；没有时退回目标 outputSchema。'));
+  outputSec.appendChild(feNote('output 必须是对象映射（如 {"value": {"$from": "/input"}}）；裸 {"$from": ...} 是值/操作符，不能作为根映射。有映射时下游字段按它推导。'));
   return outputSec;
 }
 

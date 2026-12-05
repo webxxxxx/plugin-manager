@@ -3266,6 +3266,9 @@ const CHECKS = [
     id: "flow-editor-value-node-fields-are-named",
     run(page) {
       const text = functionBody(page, "feServerIssueChinese");
+      if (!text.includes("output must be an object mapping")) {
+        throw new Error("the output mapping error has no specific Chinese translation");
+      }
       if (!text.includes("has no target, so")) {
         throw new Error("the value-node field error is still translated generically");
       }
@@ -3289,7 +3292,7 @@ const CHECKS = [
         throw new Error("the catalog lost the value-node button");
       }
       const add = functionBody(page, "flowEditorAddValue");
-      for (const needle of ["addStep", "output", "feSelectNode"]) {
+      for (const needle of ["addStep", "output", "feSelectNode", "value: { $from: '/input' }"]) {
         if (!add.includes(needle)) throw new Error("value-node add lost " + needle);
       }
       const start = functionBody(page, "flowEditorStartInspector");
