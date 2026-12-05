@@ -35,6 +35,14 @@ pub(crate) fn parse(
         "flow.run.input" => Ok(Command::FlowRunInput {
             run: required_string(id, params, "id", "flow.run.input requires id")?,
         }),
+        "flow.estimate" => Ok(Command::FlowEstimate {
+            definition: required_object(
+                id,
+                params,
+                "definition",
+                "flow.estimate requires a definition object",
+            )?,
+        }),
         "flow.stats" => Ok(Command::FlowStats {
             flow: optional_string(params, "flow"),
             since_secs: optional_u64(id.clone(), params, "since_secs")?,

@@ -198,6 +198,11 @@ pub enum Command {
     FlowRunInput {
         run: String,
     },
+    /// dry-run 预检：扇出规模、目标与预算的静态估计（#581）。
+    #[cfg(feature = "flow")]
+    FlowEstimate {
+        definition: Value,
+    },
     /// 只读聚合：按 flow / target 的调用次数与耗时（#580）。
     #[cfg(feature = "flow")]
     FlowStats {
