@@ -536,13 +536,29 @@ fn service_summaries_carry_has_config_and_has_ui() {
         },
         "details": { "config": "/tmp/config" }
     });
-    let summary = project_service(&with_config, &test_config("face-unit").paths).expect("summary");
+    let config = test_config("face-unit");
+    let summary = project_service(&with_config, &config.paths).expect("summary");
     assert_eq!(summary["hasConfig"], true);
     assert_eq!(summary["hasUI"], false);
     assert_eq!(
         summary["installDir"], "/tmp/plugins/unit-test-missing",
         "the install directory reaches the console list unchanged"
     );
+    assert_eq!(
+        summary["hostManaged"], false,
+        "a package under the plugin roots is user-managed"
+    );
+
+    // 宿主托管的 core 包（ADR-0050）：同一个包格式，落在 cores 域就是系统组件。
+    let core_package = json!({
+        "summary": {
+            "id": "unit-test-core",
+            "kind": "core",
+            "installDir": config.paths.cores_dir.join("unit-test-core").join("1.0.0")
+        }
+    });
+    let summary = project_service(&core_package, &config.paths).expect("summary");
+    assert_eq!(summary["hostManaged"], true);
 
     let without_config = json!({
         "summary": { "id": "unit-test-missing", "kind": "core" }

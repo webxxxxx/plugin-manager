@@ -116,14 +116,19 @@ pub(crate) fn project_service(status: &Value, paths: &Paths) -> Option<Value> {
     let has_ui = summary_id
         .map(|id| crate::manage::web_assets(paths, id).is_some())
         .unwrap_or(false);
-    let root_index = status
+    let install_dir = status
         .pointer("/summary/installDir")
         .and_then(Value::as_str)
-        .and_then(|install_dir| root_index(paths, Path::new(install_dir)));
+        .map(Path::new);
+    let root_index = install_dir.and_then(|install_dir| root_index(paths, install_dir));
+    // 宿主托管的 core 包（ADR-0050）由安装域判定：同一个包格式，住在 cores 域就是
+    // 由宿主信任；控制台据此把它从插件列表移到「设置 → 系统组件」。
+    let host_managed = install_dir.is_some_and(|install_dir| install_dir.starts_with(&paths.cores_dir));
     let mut summary = status.get("summary").cloned()?;
     if let Some(object) = summary.as_object_mut() {
         object.insert("hasConfig".into(), Value::Bool(has_config));
         object.insert("hasUI".into(), Value::Bool(has_ui));
+        object.insert("hostManaged".into(), Value::Bool(host_managed));
         if let Some(id) = summary_id {
             if crate::manage::icon_asset(paths, id).is_some() {
                 object.insert(
