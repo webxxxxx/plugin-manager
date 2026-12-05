@@ -686,6 +686,5 @@ pub(crate) fn retryable(error: &std::io::Error) -> bool {
     )
 }
 
-/// Bounded integer argument; absent means the default.
 #[cfg(test)]
 mod tests;

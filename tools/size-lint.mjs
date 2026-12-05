@@ -395,6 +395,27 @@ function selftest() {
       JSON.stringify(result.violations),
     );
 
+    // 6) 真实 CLI：坏输入退出 1，--report 只打印退出 0，恢复后退出 0。
+    writeFixture(root, { "src/cli-check.rs": syntheticSource(701) }, {});
+    let cli = runCli(cliArgs);
+    check(
+      "CLI 坏输入退出 1",
+      cli.status === 1 && cli.stdout.includes("src/cli-check.rs"),
+      `status=${cli.status} stdout=${cli.stdout}`,
+    );
+    cli = runCli([...cliArgs, "--report"]);
+    check(
+      "CLI --report 坏输入退出 0 且仍打印",
+      cli.status === 0 && cli.stdout.includes("src/cli-check.rs"),
+      `status=${cli.status} stdout=${cli.stdout}`,
+    );
+    writeFixture(root, { "src/cli-check.rs": syntheticSource(700) }, {});
+    cli = runCli(cliArgs);
+    check(
+      "CLI 恢复后退出 0",
+      cli.status === 0 && cli.stdout.includes("size: ok"),
+      `status=${cli.status} stdout=${cli.stdout}`,
+    );
     // 7) 外置 mod tests; 写在文件中间，不截断父文件的生产计数。
     writeFixture(
       root,
@@ -423,27 +444,6 @@ function selftest() {
     result = evaluate(srcDir, loadBudget(budgetPath));
     check("外置声明在文件中间 + 生产 700 行（含 2 行声明）-> 绿", result.violations.length === 0, JSON.stringify(result.violations));
 
-    // 6) 真实 CLI：坏输入退出 1，--report 只打印退出 0，恢复后退出 0。
-    writeFixture(root, { "src/cli-check.rs": syntheticSource(701) }, {});
-    let cli = runCli(cliArgs);
-    check(
-      "CLI 坏输入退出 1",
-      cli.status === 1 && cli.stdout.includes("src/cli-check.rs"),
-      `status=${cli.status} stdout=${cli.stdout}`,
-    );
-    cli = runCli([...cliArgs, "--report"]);
-    check(
-      "CLI --report 坏输入退出 0 且仍打印",
-      cli.status === 0 && cli.stdout.includes("src/cli-check.rs"),
-      `status=${cli.status} stdout=${cli.stdout}`,
-    );
-    writeFixture(root, { "src/cli-check.rs": syntheticSource(700) }, {});
-    cli = runCli(cliArgs);
-    check(
-      "CLI 恢复后退出 0",
-      cli.status === 0 && cli.stdout.includes("size: ok"),
-      `status=${cli.status} stdout=${cli.stdout}`,
-    );
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
