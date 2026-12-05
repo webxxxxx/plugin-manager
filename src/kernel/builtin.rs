@@ -279,7 +279,10 @@ fn capability(
     let (service, name) = qualified
         .split_once('.')
         .unwrap_or_else(|| panic!("builtin capability {qualified} must be service.capability"));
-    debug_assert!(!service.is_empty(), "a builtin capability belongs to a service");
+    debug_assert!(
+        !service.is_empty(),
+        "a builtin capability belongs to a service"
+    );
     KernelCapability {
         name: CapabilityName::new(name),
         stream,

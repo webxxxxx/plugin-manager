@@ -53,7 +53,10 @@ pub(super) static HANDLERS: &[(&str, HandlerKind)] = &[
     ("flow_list", HandlerKind::Response(ApiFace::flow_list)),
     ("flow_logs", HandlerKind::Response(ApiFace::flow_logs)),
     ("flow_targets", HandlerKind::Response(ApiFace::flow_targets)),
-    ("flow_validate", HandlerKind::Response(ApiFace::flow_validate)),
+    (
+        "flow_validate",
+        HandlerKind::Response(ApiFace::flow_validate),
+    ),
     (
         "flow_logs_clear",
         HandlerKind::Response(ApiFace::flow_logs_clear),

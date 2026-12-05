@@ -584,7 +584,9 @@ mod tests {
             "a self-declared core package must not reach the registry"
         );
         assert!(
-            warnings.iter().any(|warning| warning.contains("kind/trust")),
+            warnings
+                .iter()
+                .any(|warning| warning.contains("kind/trust")),
             "the warning names the rule: {warnings:?}"
         );
     }

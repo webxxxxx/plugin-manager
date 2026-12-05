@@ -79,11 +79,7 @@ impl Error {
     pub fn new(code: Code, detail: impl Into<String>) -> Error {
         let detail = detail.into();
         let step = step_of(&detail);
-        Error {
-            code,
-            detail,
-            step,
-        }
+        Error { code, detail, step }
     }
 
     pub fn schema(detail: impl Into<String>) -> Error {
@@ -152,8 +148,7 @@ mod tests {
         let error = Error::target("step \"fetch\" targets unknown service \"nope\"");
         assert_eq!(error.step.as_deref(), Some("fetch"));
         assert_eq!(
-            error.detail,
-            "step \"fetch\" targets unknown service \"nope\"",
+            error.detail, "step \"fetch\" targets unknown service \"nope\"",
             "the human string stays exactly as before"
         );
     }
@@ -163,7 +158,11 @@ mod tests {
         let cycle = Error::new(Code::Edge, "flow dependency cycle: a -> b -> a");
         assert_eq!(cycle.step, None);
         assert_eq!(Error::schema("flow has no steps").step, None);
-        assert_eq!(Error::schema("step \"\"").step, None, "an empty id is no id");
+        assert_eq!(
+            Error::schema("step \"\"").step,
+            None,
+            "an empty id is no id"
+        );
     }
 
     #[test]

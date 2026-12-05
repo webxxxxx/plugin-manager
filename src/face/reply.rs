@@ -123,7 +123,8 @@ pub(crate) fn project_service(status: &Value, paths: &Paths) -> Option<Value> {
     let root_index = install_dir.and_then(|install_dir| root_index(paths, install_dir));
     // 宿主托管的 core 包（ADR-0050）由安装域判定：同一个包格式，住在 cores 域就是
     // 由宿主信任；控制台据此把它从插件列表移到「设置 → 系统组件」。
-    let host_managed = install_dir.is_some_and(|install_dir| install_dir.starts_with(&paths.cores_dir));
+    let host_managed =
+        install_dir.is_some_and(|install_dir| install_dir.starts_with(&paths.cores_dir));
     let mut summary = status.get("summary").cloned()?;
     if let Some(object) = summary.as_object_mut() {
         object.insert("hasConfig".into(), Value::Bool(has_config));

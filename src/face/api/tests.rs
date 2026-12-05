@@ -978,12 +978,18 @@ fn flow_validate_rejects_a_body_that_is_not_a_definition() {
     for body in [&b""[..], b"not json", b"[]"] {
         let mut call = request("POST", "/api/v1/flows/validate");
         call.body = body.to_vec();
-        let exchange = dispatch_blocking_now(&face, &route, call, face.config.limits.control_timeout)
-            .unwrap_or_else(|error| panic!("dispatch: {error:?}"));
+        let exchange =
+            dispatch_blocking_now(&face, &route, call, face.config.limits.control_timeout)
+                .unwrap_or_else(|error| panic!("dispatch: {error:?}"));
         let Exchange::Response(response) = exchange else {
             panic!("validate must answer with a memory response");
         };
-        assert_eq!(response.status, 400, "body: {:?}", String::from_utf8_lossy(body));
+        assert_eq!(
+            response.status,
+            400,
+            "body: {:?}",
+            String::from_utf8_lossy(body)
+        );
     }
 }
 
