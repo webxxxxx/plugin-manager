@@ -8,7 +8,6 @@ use std::collections::BTreeMap;
 use serde_json::{json, Value};
 
 use crate::orchestrate::model::run::{RunRecord, RunState, StepState};
-use crate::platform::clock::iso8601;
 
 /// 聚合窗口：按 flow 缩小，或只看最近一段（`since_secs` 秒）。
 #[derive(Debug, Default, Clone)]
@@ -85,9 +84,9 @@ struct TargetAgg {
 
 /// 聚合一个窗口；返回 `flows` / `targets` 两张表与窗口摘要。
 pub(crate) fn aggregate(records: &[RunRecord], filter: &Filter, now_ms: u64) -> Value {
-    let cutoff = filter
+    let cutoff_ms = filter
         .since_secs
-        .map(|secs| iso8601(now_ms.saturating_sub(secs.saturating_mul(1_000))));
+        .map(|secs| now_ms.saturating_sub(secs.saturating_mul(1_000)));
     let mut flows: BTreeMap<String, FlowAgg> = BTreeMap::new();
     let mut targets: BTreeMap<String, TargetAgg> = BTreeMap::new();
     let mut counted = 0u64;
@@ -98,14 +97,15 @@ pub(crate) fn aggregate(records: &[RunRecord], filter: &Filter, now_ms: u64) -> 
                 continue;
             }
         }
-        if let Some(cutoff) = &cutoff {
+        if let Some(cutoff) = cutoff_ms {
             let stamp = record
                 .finished_at
                 .as_deref()
                 .or(record.started_at.as_deref())
                 .unwrap_or(record.queued_at.as_str());
-            if stamp < cutoff.as_str() {
-                continue;
+            match parse_iso_ms(stamp) {
+                Some(at) if at >= cutoff => {}
+                _ => continue,
             }
         }
         counted += 1;

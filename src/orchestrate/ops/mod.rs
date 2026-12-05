@@ -23,6 +23,9 @@ pub mod store;
 /// filters this file the same way it filters `svcd.log`. The line still goes
 /// straight to the sink: `flows.log` is a run journal, so a configured
 /// `log_level` must not drop run events from it.
+/// 记录内联预览的上限（8 KiB）；step 输出、事件与 run 输入预览共用。
+pub(crate) const PREVIEW_BYTES: usize = 8 * 1024;
+
 pub(super) fn log_line(log: &mut Option<LogSink>, epoch_ms: u64, level: Level, message: &str) {
     if let Some(sink) = log.as_mut() {
         let _ = sink.line(&format_line(epoch_ms, level, "flows", message));

@@ -14,7 +14,9 @@ pub mod flow;
 pub mod flow_admin;
 #[cfg(feature = "flow")]
 pub mod flow_definition;
+#[cfg(feature = "flow")]
 pub mod flow_estimate;
+#[cfg(feature = "flow")]
 pub mod flow_stats;
 pub mod hook;
 pub mod hook_proc;

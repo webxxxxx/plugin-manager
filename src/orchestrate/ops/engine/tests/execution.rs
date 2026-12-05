@@ -83,6 +83,27 @@ fn a_multibyte_input_preview_cuts_on_a_char_boundary() {
 }
 
 #[test]
+fn history_merges_ring_and_disk_without_duplicates() {
+    let mut harness = Harness::new(settings());
+    harness.fake = Fake::default().with_target("svc.version", Effect::Read, true);
+    let flow = json!({
+        "steps": [{"id": "run", "target": "svc.version"}],
+        "capability": {"name": "run", "desc": "d", "output": "run",
+                       "effect": "read", "idempotent": true}
+    });
+    let id = harness.submit("digest", flow, json!({}), Value::Null);
+    harness.tick();
+    harness.fake.complete(json!({"v": 1}));
+    harness.tick();
+    let history = harness.engine.history();
+    assert_eq!(
+        history.iter().filter(|record| record.id == id).count(),
+        1,
+        "a finished run is in the ring and on disk but counts once"
+    );
+}
+
+#[test]
 fn one_step_flow_dispatches_and_replies_with_the_entry_output() {
     let mut harness = Harness::new(settings());
     harness.fake = Fake::default().with_target("svc.version", Effect::Read, true);
