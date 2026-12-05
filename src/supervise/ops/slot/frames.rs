@@ -12,6 +12,12 @@ use crate::wire::message::ipc::{FrameError, FrameEvent};
 
 use super::*;
 
+/// One JSON-RPC error frame for a refused `svcd.call` (#618). The slot answers
+/// on its own pipe, so the plugin sees an ordinary error, not a dead stream.
+fn error_frame(id: Value, code: i32, message: &str) -> String {
+    rpc::to_line(&rpc::err(Some(id), code, message))
+}
+
 pub(super) struct Frames {
     /// `None` when no reader is attached (exec-ready, raw transport, stopped).
     rx: Option<Receiver<FrameEvent>>,
@@ -213,6 +219,14 @@ impl Slot {
         let method = message.get("method").and_then(Value::as_str);
         let id = message.get("id");
         if let Some(method) = method {
+            // #618: one inbound method is allowed. Everything else keeps the
+            // old rule — a plugin that sends a request is a protocol violation.
+            if method == "svcd.call" {
+                if let Some(id) = id {
+                    self.handle_call(id, message.get("params"));
+                    return;
+                }
+            }
             if id.is_some() {
                 self.protocol_violation(
                     "plugin sent a request; only responses and notifications are allowed",
@@ -252,6 +266,142 @@ impl Slot {
             );
         }
         self.complete_pending(id, &message);
+    }
+
+    /// `svcd.call` from the plugin (#618): check the token the host issued at
+    /// spawn, then hand the call to the daemon.
+    ///
+    /// A refusal here is a well-formed JSON-RPC error, not a protocol
+    /// violation: the plugin asked for something it may not have, and killing
+    /// it would turn a bad argument into an outage.
+    pub(super) fn handle_call(&mut self, id: &Value, params: Option<&Value>) {
+        let Some(request) = id.as_u64() else {
+            self.reply_error(Value::Null, -32600, "svcd.call requires a numeric id");
+            return;
+        };
+        let id = json!(request);
+        match self.bridge_request(request, id.clone(), params) {
+            Ok(call) => {
+                let Some(bridge) = self.bridge.clone() else {
+                    return;
+                };
+                match bridge.try_send(call) {
+                    Ok(()) => {}
+                    Err(mpsc::TrySendError::Full(_)) => {
+                        self.reply_error(id, -32000, "too many svcd.call requests in flight; retry")
+                    }
+                    Err(mpsc::TrySendError::Disconnected(_)) => {
+                        self.reply_error(id, -32603, "the host cannot accept svcd.call")
+                    }
+                }
+            }
+            // The refusal is a complete frame so the plugin sees a normal
+            // JSON-RPC error instead of a dead pipe.
+            Err(frame) => self.reply_frame(frame),
+        }
+    }
+
+    /// Validate one `svcd.call` without touching the pipe: the tests drive this
+    /// directly, and `handle_call` only adds the queue hand-off.
+    pub(super) fn bridge_request(
+        &self,
+        request: u64,
+        id: Value,
+        params: Option<&Value>,
+    ) -> Result<BridgeCall, String> {
+        if self.service_token.is_none() {
+            return Err(error_frame(
+                id,
+                -32601,
+                "svcd.call is only available to plugins",
+            ));
+        }
+        let params = params.cloned().unwrap_or(Value::Null);
+        if !self.token_matches(params.get("token").and_then(Value::as_str)) {
+            warn!("{}: svcd.call without a valid token; denied", self.id);
+            self.log_service("svcd.call denied: invalid service token");
+            return Err(error_frame(id, -32001, "unauthorized"));
+        }
+        if self.bridge.is_none() {
+            return Err(error_frame(
+                id,
+                -32603,
+                "svcd.call is not available on this host",
+            ));
+        }
+        let (Some(service), Some(capability)) = (
+            params.get("service").and_then(Value::as_str),
+            params.get("capability").and_then(Value::as_str),
+        ) else {
+            return Err(error_frame(
+                id,
+                -32602,
+                "svcd.call requires service and capability",
+            ));
+        };
+        let arguments = match params.get("arguments") {
+            None | Some(Value::Null) => json!({}),
+            Some(value) if value.is_object() => value.clone(),
+            Some(_) => {
+                return Err(error_frame(
+                    id,
+                    -32602,
+                    "svcd.call arguments must be an object",
+                ))
+            }
+        };
+        Ok(BridgeCall {
+            plugin: self.id.clone(),
+            request,
+            service: service.to_string(),
+            capability: capability.to_string(),
+            arguments,
+            reply: self.bridge_reply_tx.clone(),
+        })
+    }
+
+    /// Constant-time comparison of the presented token with the one issued to
+    /// this slot. Length is allowed to leak; the bytes are not.
+    fn token_matches(&self, presented: Option<&str>) -> bool {
+        let (Some(presented), Some(expected)) = (presented, self.service_token.as_deref()) else {
+            return false;
+        };
+        if presented.len() != expected.len() {
+            return false;
+        }
+        presented
+            .bytes()
+            .zip(expected.bytes())
+            .fold(0u8, |acc, (left, right)| acc | (left ^ right))
+            == 0
+    }
+
+    fn reply_error(&mut self, id: Value, code: i32, message: &str) {
+        let frame = error_frame(id, code, message);
+        self.reply_frame(frame);
+    }
+
+    fn reply_frame(&mut self, frame: String) {
+        // A bridge reply is a tool-call response, not a control message: it
+        // gets the call-frame budget the daemon already sized the result for.
+        if let Err(error) = self.write_json_frame(&frame, ipc::CALL_FRAME_MAX) {
+            warn!("{}: cannot answer svcd.call: {}", self.id, error);
+        }
+    }
+
+    /// Write every frame the daemon produced for this plugin's `svcd.call`
+    /// requests. The reply queue is bounded: a full queue drops the reply on
+    /// the daemon side and the plugin's own timeout fires.
+    pub(super) fn drain_bridge_replies(&mut self) {
+        let mut replies = Vec::new();
+        while let Ok(frame) = self.bridge_reply_rx.try_recv() {
+            replies.push(frame);
+        }
+        for frame in replies {
+            if let Err(error) = self.write_json_frame(&frame, ipc::CALL_FRAME_MAX) {
+                warn!("{}: cannot answer svcd.call: {}", self.id, error);
+            }
+        }
     }
 
     pub(super) fn handle_notification(&mut self, method: &str, params: Option<&Value>) {

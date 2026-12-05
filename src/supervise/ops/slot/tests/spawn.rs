@@ -39,7 +39,7 @@ fn a_hook_with_an_interpreter_keeps_the_action_environment() {
         }),
     };
 
-    let command = hook_command("demo", "stop", &hook, &test_paths(), None);
+    let command = hook_command("demo", "stop", &hook, &test_paths(), None, None);
     let args: Vec<String> = command
         .get_args()
         .map(|argument| argument.to_string_lossy().to_string())
@@ -74,7 +74,7 @@ fn a_plugin_child_learns_only_where_to_put_its_files() {
     let paths = test_paths();
     let plugin_dir = std::path::Path::new("/mnt/sd/plugins/demo");
 
-    let command = hook_command("demo", "stop", &hook, &paths, Some(plugin_dir));
+    let command = hook_command("demo", "stop", &hook, &paths, Some(plugin_dir), None);
     let env: BTreeMap<String, String> = command
         .get_envs()
         .filter_map(|(key, value)| {
@@ -100,6 +100,7 @@ fn a_plugin_child_learns_only_where_to_put_its_files() {
             "SVCD_ACTION",
             "SVCD_CONFIG_DIR",
             "SVCD_DATA_DIR",
+            "SVCD_PLUGIN_TOKEN",
             "SVCD_SERVICE_ID"
         ]
     );
@@ -122,4 +123,33 @@ fn a_plugin_child_learns_only_where_to_put_its_files() {
         Some(plugin_dir),
         "a plugin child must not inherit a daemon cwd that may have been deleted"
     );
+}
+
+/// #618: the authorization a plugin presents on `svcd.call` arrives with the
+/// child, not through a config file or a login session.
+#[test]
+fn a_plugin_child_receives_the_service_token() {
+    let hook = Hook {
+        path: "actions.sh".into(),
+        args: vec!["call".into()],
+        env: BTreeMap::new(),
+        timeout_ms: 1_000,
+        interpreter: None,
+    };
+    let paths = test_paths();
+    let plugin_dir = std::path::Path::new("/mnt/sd/plugins/demo");
+    let command = hook_command(
+        "demo",
+        "call",
+        &hook,
+        &paths,
+        Some(plugin_dir),
+        Some("svc-token"),
+    );
+    let token = command
+        .get_envs()
+        .find(|(key, _)| key.to_string_lossy() == "SVCD_PLUGIN_TOKEN")
+        .and_then(|(_, value)| value)
+        .map(|value| value.to_string_lossy().to_string());
+    assert_eq!(token.as_deref(), Some("svc-token"));
 }

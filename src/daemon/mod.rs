@@ -29,6 +29,7 @@ pub use shutdown::{shutdown, shutdown_quiet};
 mod assembly;
 mod blocking;
 mod bootstrap;
+mod bridge;
 #[cfg(feature = "http")]
 mod console_events;
 mod driver;

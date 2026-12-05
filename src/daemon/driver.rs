@@ -52,6 +52,12 @@ impl Daemon {
             let now = clock.now();
             self.watchdog.beat(watchdog::Phase::HostTick);
             self.host.tick(now);
+            // #618: a plugin's `svcd.call` was queued by a slot during the
+            // pump above; answer it before the loop sleeps again. One more
+            // stdio pass carries the reply frame out in this same iteration.
+            if self.drain_bridge() {
+                self.host.pump(now);
+            }
             if self.host.take_rescan_request() {
                 self.begin_reload_internal();
             }

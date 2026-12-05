@@ -1562,7 +1562,7 @@ fn a_raw_peer_that_dies_while_the_layer_is_still_starting_loses_the_channel() {
     assert!(error.detail().contains("exited during start"), "{error}");
     assert!(error.detail().contains("(exit code 0)"), "{error}");
 }
-
+mod bridge;
 mod call;
 #[cfg(feature = "flow")]
 mod flow;

@@ -21,6 +21,7 @@ pub(crate) use meta::Meta;
 pub(crate) use meta::{materialize_result, resolve_args};
 #[cfg(feature = "http")]
 pub(crate) use part::{upload_parts, PartInfo, PartWriter};
+pub(crate) use path::put_bytes;
 #[cfg(any(feature = "http", test))]
 pub(crate) use path::touch;
 #[cfg(feature = "http")]

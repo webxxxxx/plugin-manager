@@ -74,7 +74,7 @@ fn run_status_hook(
         Ok(file) => file,
         Err(error) => return format!("cannot create status output: {}", error),
     };
-    let mut command = hook_command(id, "status", hook, paths, plugin_dir);
+    let mut command = hook_command(id, "status", hook, paths, plugin_dir, None);
     command
         .stdin(Stdio::null())
         .stdout(Stdio::from(file))

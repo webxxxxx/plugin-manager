@@ -26,8 +26,9 @@ pub(crate) fn hook_command(
     hook: &Hook,
     paths: &Paths,
     plugin_dir: Option<&Path>,
+    token: Option<&str>,
 ) -> Command {
-    build_action_command(id, action, hook, true, paths, plugin_dir)
+    build_action_command(id, action, hook, true, paths, plugin_dir, token)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -38,6 +39,7 @@ fn build_action_command(
     hook_lifetime: bool,
     paths: &Paths,
     plugin_dir: Option<&Path>,
+    token: Option<&str>,
 ) -> Command {
     let mut command = match &hook.interpreter {
         Some(interpreter) => command_for_interpreter(
@@ -55,7 +57,14 @@ fn build_action_command(
     // daemon's whole state tree. A core service is written by the operator and
     // keeps the old environment (#312).
     match plugin_dir {
-        Some(_) => apply_plugin_child_env(&mut command, plugin_dir, paths),
+        Some(_) => {
+            apply_plugin_child_env(&mut command, plugin_dir, paths);
+            // #618: the same authorization the spawned process gets, so a
+            // capability hook can call shared capabilities too.
+            if let Some(token) = token {
+                command.env("SVCD_PLUGIN_TOKEN", token);
+            }
+        }
         None => apply_core_child_env(&mut command, id, action, paths),
     }
     command
@@ -96,6 +105,7 @@ fn plugin_child_env(command: &mut Command, plugin_dir: &Path, paths: &Paths) {
         "SVCD_CONFIG_DIR",
         "SVCD_SERVICE_ID",
         "SVCD_ACTION",
+        "SVCD_PLUGIN_TOKEN",
     ] {
         command.env_remove(key);
     }

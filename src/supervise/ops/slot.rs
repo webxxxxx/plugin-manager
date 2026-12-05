@@ -44,6 +44,24 @@ pub(crate) const DEFAULT_CALL_TIMEOUT: std::time::Duration = std::time::Duration
 /// Bounded per-plugin stdout queue. A full queue pauses that plugin's reader
 /// instead of growing memory without bound.
 pub(crate) const FRAME_QUEUE: usize = 256;
+/// Bounded hand-off for `svcd.call` in both directions (#618). A full queue is
+/// backpressure the plugin sees as a Busy error, never a growing queue.
+pub(crate) const BRIDGE_QUEUE: usize = 64;
+
+/// One `svcd.call` a plugin sent on its own stdio channel (#618).
+///
+/// The slot has already checked the caller's token, so `plugin` is the identity
+/// the host is willing to act as. The daemon answers through `reply`: a complete
+/// JSON-RPC frame the slot writes back on the same pipe.
+#[derive(Debug)]
+pub(crate) struct BridgeCall {
+    pub(crate) plugin: String,
+    pub(crate) request: u64,
+    pub(crate) service: String,
+    pub(crate) capability: String,
+    pub(crate) arguments: Value,
+    pub(crate) reply: mpsc::SyncSender<String>,
+}
 
 /// One supervised service: the pure state machine plus the OS handles and
 /// deadlines the machine's actions drive.
@@ -112,6 +130,16 @@ pub(crate) struct Slot {
     call_timeout: std::time::Duration,
     /// Face-side projection of a plugin notification (progress/logging).
     notify_sink: Option<NotifySink>,
+    /// The authorization issued to this slot's process at spawn (#618). Only a
+    /// plugin slot has one; a core service keeps the bridge closed.
+    service_token: Option<String>,
+    /// Where an inbound `svcd.call` goes. `None` until the supervisor installs
+    /// the bridge, which is also when the slot must refuse the method.
+    bridge: Option<mpsc::SyncSender<BridgeCall>>,
+    /// Replies from the daemon, written back on the same pipe. Bounded: a full
+    /// queue drops the reply and the plugin sees its own timeout.
+    bridge_reply_tx: mpsc::SyncSender<String>,
+    bridge_reply_rx: Receiver<String>,
     /// Requests submitted by callers, drained on the event loop.
     request_tx: mpsc::SyncSender<SlotRequest>,
     request_rx: Receiver<SlotRequest>,
@@ -147,6 +175,7 @@ impl Slot {
         limits: Arc<crate::platform::limits::Limits>,
     ) -> Self {
         let (request_tx, request_rx) = mpsc::sync_channel(CALL_QUEUE);
+        let (bridge_reply_tx, bridge_reply_rx) = mpsc::sync_channel(BRIDGE_QUEUE);
         Slot {
             id,
             plugin_dir: None,
@@ -182,6 +211,10 @@ impl Slot {
             hook_calls: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             call_timeout: DEFAULT_CALL_TIMEOUT,
             notify_sink: None,
+            service_token: None,
+            bridge: None,
+            bridge_reply_tx,
+            bridge_reply_rx,
             request_tx,
             request_rx,
             health: Arc::new(AtomicU8::new(0)),
@@ -317,6 +350,21 @@ impl Slot {
         self.plugin_dir = plugin_dir;
     }
 
+    /// Issue the authorization this slot's process presents on `svcd.call`
+    /// (#618). Only a plugin slot gets one: a core service (package or
+    /// `services.d` definition) is operator code and stays outside the bridge.
+    pub(crate) fn issue_service_token(&mut self) {
+        if self.service_token.is_none() {
+            self.service_token = Some(crate::platform::token::new_token());
+        }
+    }
+
+    /// Install the daemon's inbound queue and the identity this slot speaks
+    /// with. Called once by the factory for every slot it builds.
+    pub(crate) fn set_bridge(&mut self, bridge: mpsc::SyncSender<BridgeCall>) {
+        self.bridge = Some(bridge);
+    }
+
     /// Whether callers depend on this service's stdio channel staying open.
     /// The rule itself lives in `kernel::peer` so the definition loader, the
     /// manifest check and the runtime cannot drift apart.
@@ -355,6 +403,7 @@ impl Slot {
     pub(crate) fn pump(&mut self, now: u64) {
         self.drain_requests(now);
         self.drain_frames(now);
+        self.drain_bridge_replies();
         self.check_prelude(now);
         self.check_exit(now);
         self.check_started(now);

@@ -102,6 +102,7 @@ impl Slot {
             &hook,
             &self.paths,
             self.plugin_dir.as_deref(),
+            self.service_token.as_deref(),
         );
         let (mut child, streams) =
             stdio::spawn(command, Plan::action()).map_err(|error| error.to_string())?;

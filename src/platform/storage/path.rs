@@ -33,6 +33,30 @@ pub(crate) fn put(paths: &Paths, bytes: &[u8]) -> Result<Meta> {
     upload.finish(paths)
 }
 
+/// Store arbitrary bytes as a blob (#618).
+///
+/// The `svcd.call` bridge hands a result larger than one frame to the plugin as
+/// `$blob`; the bytes are hashed and published through the same import path a
+/// plugin's `$blobPath` result uses, so there is one layout and one GC story.
+pub(crate) fn put_bytes(paths: &Paths, bytes: &[u8]) -> Result<Meta> {
+    if bytes.len() as u64 > MAX_BLOB_BYTES {
+        return Err(Error::too_large("blob is too large"));
+    }
+    let incoming = incoming_dir(paths);
+    fs::create_dir_all(&incoming)
+        .map_err(|error| Error::internal(format!("create {}: {}", incoming.display(), error)))?;
+    let nanos = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let staged = incoming.join(format!("{}-{}.bin", std::process::id(), nanos));
+    fs::write(&staged, bytes)
+        .map_err(|error| Error::internal(format!("write {}: {}", staged.display(), error)))?;
+    let meta = import_file(paths, &staged)?;
+    let _ = fs::remove_file(&staged);
+    Ok(meta)
+}
+
 #[cfg(test)]
 pub(crate) fn read(paths: &Paths, id: &str) -> Result<Vec<u8>> {
     let path = blob_path(paths, id)?;

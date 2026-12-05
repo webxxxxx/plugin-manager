@@ -152,6 +152,7 @@ impl Slot {
             hook,
             &self.paths,
             self.plugin_dir.as_deref(),
+            self.service_token.as_deref(),
         );
         // One hook branches on this instead of one hook per state: the stop
         // action runs on every path, and this says which one (#335).

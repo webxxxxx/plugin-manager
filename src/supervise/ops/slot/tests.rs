@@ -112,6 +112,7 @@ fn reap_exec(slot: &mut Slot) {
 
 // 每个子模块自己写 `#![cfg(test)]`：相对父模块的测试门它是冗余的，但 dep-lint 只看
 // 文件内的内层属性，缺了它会把测试里的文案断言当成生产代码的分支（#344）。
+mod bridge;
 mod calls;
 mod hooks;
 mod lifecycle;

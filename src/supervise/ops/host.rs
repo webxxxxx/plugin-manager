@@ -59,6 +59,8 @@ pub(crate) struct Supervisor {
     pub(crate) reactor: Option<Arc<Reactor>>,
     /// One place that turns a definition into a slot.
     pub(crate) factory: SlotFactory,
+    /// Inbound `svcd.call` requests (#618). Slots push, the daemon drains.
+    bridge_rx: std::sync::mpsc::Receiver<crate::supervise::ops::slot::BridgeCall>,
 }
 
 impl Supervisor {
@@ -70,7 +72,15 @@ impl Supervisor {
     ) -> Self {
         registry.configure_builtins(&config);
         let wake = Arc::new(Wake::new());
-        let factory = SlotFactory::new(config.clone(), wake.clone(), raw_hub, notifier);
+        let (bridge_tx, bridge_rx) =
+            std::sync::mpsc::sync_channel(crate::supervise::ops::slot::BRIDGE_QUEUE);
+        let factory = SlotFactory::new(
+            config.clone(),
+            wake.clone(),
+            raw_hub,
+            notifier,
+            bridge_tx.clone(),
+        );
         let mut slots = BTreeMap::new();
         for service in registry.managed_values() {
             if let Some(slot) = factory.build(service) {
@@ -103,6 +113,7 @@ impl Supervisor {
             next_temp_cleanup_ms: 0,
             wake,
             stdio: crate::wire::contract::stdio::Target::threaded(),
+            bridge_rx,
             catalog_dirty: false,
             #[cfg(feature = "flow")]
             flow_known: BTreeSet::new(),
@@ -113,6 +124,11 @@ impl Supervisor {
 
     pub(crate) fn service(&self, id: &str) -> Option<&Service> {
         self.registry.get(id)
+    }
+
+    /// Take one inbound `svcd.call` a slot queued for the daemon (#618).
+    pub(crate) fn next_bridge_call(&mut self) -> Option<crate::supervise::ops::slot::BridgeCall> {
+        self.bridge_rx.try_recv().ok()
     }
 
     /// Mark a launcher-backed composite service (a flow) running or stopped.
