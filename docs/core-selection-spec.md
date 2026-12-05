@@ -21,7 +21,7 @@
 ### 1.2 服务与能力面
 
 - 每个服务有 id、kind（core / plugin）、生命周期、依赖与能力面。注册表 = 内置 `svc` + `services.d/*.json` 的 core + `<data>/plugins/*/current` 的 plugin；没有第二份清单。core 与 plugin 的来源、信任、安装方式见 §1.6。**能力面只归 plugin**：core 是生命周期单元，不参与 `tools/call`。
-- `svc list` 与 MCP 的 `tools/list` **同源**：死的服务只暴露 `<id>.start`；活的才把 manifest 声明的能力放进工具面。
+- `svc list` 与 MCP 的 `tools/list` **同源**：死的服务只暴露 `<id>.start`；活的才把 manifest 声明的能力放进工具面。工具型包（`modes: ["tool"]`）是例外：它没有服务状态，只暴露能力、不暴露 `<id>.start`（[ADR-0053](adr/0053-packages-run-as-services-or-tools.md)）。
 - `start` 同步到 ready；插件崩溃即摘能力，不自动启动（只有 enabled 的开机启动会重试）。
 - `svc.` 命名空间保留给核心能力；插件能力对外是 `<serviceId>.<cap>`。
 
@@ -136,6 +136,7 @@ core drop-in 脚本可以原样放进 `.spk` 变成 plugin：脚本不改，补 
 - 不声明也能跑：带 shebang 的脚本在 Unix 直接 exec，`.cmd` / `.bat` 在 Windows 经 `COMSPEC`；要锁定解释器版本或跑 `.py` / `.ps1` 时才声明。
 - 安装时解析解释器到绝对路径并校验版本，失败不落盘；扫描时只重新解析路径。运行时统一 `interp + args + [script] + action_args`，`exec` 与 lifecycle 共用同一结果。Windows 没有 SIGTERM 的 polite 路径：进程被直接强杀，之后 `stop` 照常运行。
 - 脚本插件通常 `capabilities: []`，MCP 面只剩 `<id>.start`；会讲 MCP 的脚本可以 `ready: "notify"` 并声明能力。只有一个常驻进程、只偶尔被调一下的插件（`ready: "exec"` / `"port"`）把能力挂成一次性钩子（`capabilities[].hook`），不必为了通道再养一个 shell。
+- **工具型插件**：`modes: ["tool"]` 的包装完即被调，每次调用一个短命进程；它不占监督槽、不进服务列表、不需要 `start`，也不生成 `<id>.start`。能力可以省略 `hook`，装载期生成 `exec <capabilityName>`（显式 `hook` 优先）；`tool` / `remain_after_exit` 的能力名因此收紧为 `[a-z0-9][a-z0-9_-]*`（[ADR-0053](adr/0053-packages-run-as-services-or-tools.md)）。
 - **一次性插件**：脚本跑完就结束、效果留在系统里（初始化、迁移、建隧道）时，manifest 顶层写 `remain_after_exit: true`。成功退出 0 后服务保持 `running`、`pid` 为空，`svc start` 重跑，依赖算满足；失败仍按 `on-failure` 退避。它只对无通道插件开放（`exec.ready` 为 `exec` / `port`，且 `ready: "exec"` 时 `protocol ≠ 3`），也不得声明 `lifecycle.started`；语义与 core 的一次性服务相同（ADR-0006）。
 - `plugin bundle --from-core --interpreter <name>` 会把声明的 `start` 写进 `exec.args`，为 `stop` / `status` 生成 lifecycle；lifecycle 指向的其它脚本也要一起进 `files[]`。`hooks` / `config` / `ui` 仍按插件规则。
 - 没有版本门禁：`lifecycle` / `interpreter` / `compat` 与普通字段一样只在 `schema: 1` 内校验。
@@ -166,11 +167,12 @@ JSON，`schema: 1`（唯一版本；旧线的 1/2/3 分级已合并，见 §1.8 
 | `platform` | string | 是 | 规范目标三元组，如 `x86_64-unknown-linux-musl`；设备与 `TARGET` 字符串精确相等，安装 + 加载双检 |
 | `protocol` | int | 是 | 1 / 2 / 3；1 = 行分帧 JSON-RPC，2 = 长度前缀 JSON-RPC，3 = 多路复用帧（stream 0 是 JSON-RPC，stream 1..=0xFFFF_FFFE 是 raw 数据流，stream 0xFFFF_FFFF 是控制流）。不匹配安装拒绝、加载再检 |
 | `exec` | object | 是 | `{path, args?, env?, ready?, port?, probe_addr?}`；`ready` 默认 `notify`，可 `exec` 或 `port`；`port` 只在 `ready="port"` 时用，`probe_addr` 是探测地址（默认 `127.0.0.1`，必须是 IP） |
+| `modes` | [string] | 否 | 执行模式：`["service"]`（缺省，被监督服务）、`["tool"]`（工具型：装完即调，每次调用一个短命进程，不占监督槽、不进服务列表、不暴露 `<id>.start`）、`["service","tool"]`（仍是服务，能力多一条一次性投递路径）；非空、无重复，未知值拒绝。见 [ADR-0053](adr/0053-packages-run-as-services-or-tools.md) |
 | `interpreter` | object | 否 | `{name, args?, version?}`；声明了就必须有脚本 payload，不声明则直接 exec（见 §1.8） |
 | `lifecycle` | object | 否 | `{start?, started?, stop?, status?}`；`start` 是前置准备（必须退出），`started` 在就绪后、Running 之前跑一次（失败即启动失败），`stop` 在进程消失后运行并拿 `SVCD_STOP_REASON`；路径包内相对且在 `files[]` |
 | `remain_after_exit` | bool | 否 | 一次性插件：默认 `false`。`true` 时进程成功退出 0 后保持 `running`、`pid` 为空（ADR-0006），`svc start` 重跑、依赖算满足、daemon 重启按记录恢复；只对无通道插件开放（`exec.ready` 为 `exec`/`port`，且 `ready: "exec"` 时 `protocol ≠ 3`），不得同时声明 `lifecycle.started`；安装校验与启动扫描都判 |
 | `dependencies` | [string] | 否 | 服务 id 列表，**无版本约束** |
-| `capabilities` | array | 否 | `{name, desc, inputSchema, outputSchema?, hook?}`；name 插件内唯一，`svc.` 禁用；一个能力只有一种投递方式——`ready=notify` 走通道且不许声明 `hook`，`ready=exec`/`port` 没有通道，因此**每个**能力都必须带 `hook`（`{path, args?, env?, timeout?}`，包内相对且在 `files[]`）：每次 `tools/call` 起一次该动作，参数写 stdin，stdout 原文成为这次调用的文本结果（不做 JSON 校验，与通道那侧 handler 的 stdout 同形；空输出就是空文本），stderr 进 `<id>-hooks.log`，超过契约内联上限的结果算这次调用失败而不是截断；`outputSchema` 描述**能力值**（宿主投影后的载荷，不是 MCP `result` 信封；对象值建议用 `structuredContent`，标量/兼容可走 text），只做声明与 MCP 投影，不校验结果（省略 = 未声明，`{}` = 任意）。MCP `tools/list` 原样投影它；在该面上它描述 `structuredContent`，纯 text 回复不会带 `structuredContent`。见 [ADR-0051](adr/0051-plugin-reply-projection.md) |
+| `capabilities` | array | 否 | `{name, desc, inputSchema, outputSchema?, hook?}`；name 插件内唯一、非空，`svc.` 前缀与 `start` 禁用；能力名会原样成为默认 hook 的一个 argv，所以**可省略 hook 的包**（`modes` 含 `tool`，或 `remain_after_exit: true`）要求 `[a-z0-9][a-z0-9_-]*`，其余包沿用历史规则（`Ping`、`a.b` 仍合法）。投递：默认一个能力只有一种路径——`ready=notify` 走通道且不许声明 `hook`，`ready=exec`/`port` 没有通道，因此**每个**能力都必须带 `hook`；`modes` 含 `tool` 的包可以混用两条路径，`tool` / `remain_after_exit` 的包可以省略 `hook`，装载期生成 `{path: exec.path, args: [capabilityName], interpreter: exec 的解析结果}`，显式 `hook` 永远优先。`hook` 形状 `{path, args?, env?, timeout?}`，包内相对且在 `files[]`：每次 `tools/call` 起一次该动作，参数写 stdin，stdout 原文成为这次调用的文本结果（不做 JSON 校验，与通道那侧 handler 的 stdout 同形；空输出就是空文本），stderr 进 `<id>-hooks.log`，超过契约内联上限的结果算这次调用失败而不是截断；`outputSchema` 描述**能力值**（宿主投影后的载荷，不是 MCP `result` 信封；对象值建议用 `structuredContent`，标量/兼容可走 text），只做声明与 MCP 投影，不校验结果（省略 = 未声明，`{}` = 任意）。MCP `tools/list` 原样投影它；在该面上它描述 `structuredContent`，纯 text 回复不会带 `structuredContent`。见 [ADR-0051](adr/0051-plugin-reply-projection.md) |
 | `ui` | object | 否 | `{type: web / gui / headerless, entry?}`；`entry` 相对 `payload/web/`，默认 `index.html` |
 | `icons` | object | 否 | `{png?, ico?, icns?, svg?}`，值必须是 `files[]` 里的包内路径；每项 ≤1 MiB、合计 ≤2 MiB、按魔数校验；至少一项；未知键拒绝。桌面端会从 svg 渲染 Windows ico / macOS icns / 窗口 RGBA |
 | `tray` | object | 否 | `{name, command, default?}`；桌面为插件建一个托盘图标，右键菜单项显示 `name` 并执行 `command`，双击执行 `default`（省略时 `svc ui --plugin <id>`）；`name` ≤64 字符且无控制字符，`command`/`default` ≤2048 字符 |
