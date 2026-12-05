@@ -120,6 +120,9 @@ function measureSource(text, testOnly = false) {
     if (!CFG_TEST_LINE.test(lines[index])) continue;
     const next = nextCodeLine(lines, index + 1);
     if (next < lines.length && /^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+tests\b/.test(lines[next])) {
+      // 外置声明（`mod tests;`）只把测试文件标成 test-only，不截断父文件的生产计数；
+      // 内联模块（`mod tests { … }`）仍然从其声明处截断。
+      if (/^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+tests\s*;/.test(lines[next])) continue;
       return { production: index, total };
     }
   }
@@ -391,6 +394,34 @@ function selftest() {
       ),
       JSON.stringify(result.violations),
     );
+
+    // 7) 外置 mod tests; 写在文件中间，不截断父文件的生产计数。
+    writeFixture(
+      root,
+      {
+        "src/mid.rs": "#[cfg(test)]\nmod tests;\n" + syntheticSource(699),
+        "src/mid/tests.rs": syntheticTestBody(10),
+      },
+      {},
+    );
+    result = evaluate(srcDir, loadBudget(budgetPath));
+    check(
+      "外置声明在文件中间 + 生产 701 行（含 2 行声明）-> 红",
+      result.violations.some(
+        (v) => v.file === "src/mid.rs" && v.kind === "over-budget" && v.metric === "production",
+      ),
+      JSON.stringify(result.violations),
+    );
+    writeFixture(
+      root,
+      {
+        "src/mid.rs": "#[cfg(test)]\nmod tests;\n" + syntheticSource(698),
+        "src/mid/tests.rs": syntheticTestBody(10),
+      },
+      {},
+    );
+    result = evaluate(srcDir, loadBudget(budgetPath));
+    check("外置声明在文件中间 + 生产 700 行（含 2 行声明）-> 绿", result.violations.length === 0, JSON.stringify(result.violations));
 
     // 6) 真实 CLI：坏输入退出 1，--report 只打印退出 0，恢复后退出 0。
     writeFixture(root, { "src/cli-check.rs": syntheticSource(701) }, {});

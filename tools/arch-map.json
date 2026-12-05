@@ -736,6 +736,7 @@
     "src/supervise/ops/builtin_url.rs": "builtin_adapter",
     "src/supervise/ops/builtin_stream/mod.rs": "builtin_adapter",
     "src/supervise/ops/builtin_stream/http.rs": "builtin_adapter",
+    "src/supervise/ops/builtin_stream/http/args.rs": "builtin_adapter",
     "src/supervise/ops/builtin_stream/http/tests.rs": "builtin_adapter",
     "src/supervise/ops/builtin_stream/sse.rs": "builtin_adapter",
     "src/supervise/ops/builtin_stream/tls.rs": "builtin_adapter",
