@@ -1,6 +1,0 @@
-feat(store-ui): declare the store core dependency (#54)
-
-- store-ui's manifest now carries dependencies: ["store"]; the host's start
-  path already refuses missing dependencies, so `svc.start store-ui` reports
-  "missing dependencies: store" instead of starting a page that cannot work
-- a manifest test keeps the declaration in place

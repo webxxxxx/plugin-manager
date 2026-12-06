@@ -1,6 +1,0 @@
-fix(#650): the embedded-console test follows storeCall
-
-#646 replaced the console's storeRpc with storeCall over POST /api/v1/call;
-ui::serves_the_embedded_console still required the retired function name and
-kept main's test job red. Assert storeCall, the endpoint and the
-store.search capability instead.
