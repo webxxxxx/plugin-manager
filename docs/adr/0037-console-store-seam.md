@@ -126,7 +126,7 @@ download({kind:"plugin", name, version, platform, device, target})
 | `POST/GET/DELETE /api/v1/installs` | console/store 页 → host | 目录安装 job；预检 + 状态 + 取消 |
 | `POST /api/v1/plugins` | console → host | 本地 `.spk` 同步安装（已有） |
 | `GET /api/v1/disk` | console/store 页 → host | 空间/根；verdict 由 install job 预检给出 |
-| `search(kind="plugin")` / `detail` / `refresh` | console → store | 目录检索/详情/刷新，经 `/plugin-ui/{id}/{token}/rpc` |
+| `search(kind="plugin")` / `detail` / `refresh` | console → store | 目录检索/详情/刷新，经 `POST /api/v1/call`（#645 修订；原 `/plugin-ui/{id}/{token}/rpc`） |
 | `search(kind="core")` | host → store | svcd 发布清单（版本/资产/SHA256SUMS 名） |
 | `download(kind="core")` | host → store | 发布资产 → blob/host temp |
 | `download(kind="plugin")` | host → store | 插件包 → host temp |
@@ -240,3 +240,20 @@ classDef risk fill:#fdf0f0,stroke:#c94040,color:#0f172a
 - 本仓消费方 `selfinstall::upgrade` 与新 store 同批发版，不保留旧拼写别名（沿用本
   ADR 的约定）。正文里出现的 `search(kind="core")` / `download(kind="core")` 按上文
   历史记录读。
+
+## 修订（2026-12-06，#645）
+
+控制台调商店能力的 seam 从 `/plugin-ui/{id}/{token}/rpc` 改到 **`POST /api/v1/call`**：
+
+```json
+{ "name": "store.search", "arguments": { "kind": "plugin", "page": 1 } }
+```
+
+- 宿主把请求转成 daemon 的 `registry.call`，用 `tools_call_result` 投影：能力值 200、
+  工具错误 502 `capability_failed`、未知能力 404、坏 body 400。
+- 控制台不再需要 per-plugin UI token，也没有 401 重签逻辑；core 包（无 UI）也能被
+  控制台查询。
+- `/plugin-ui/{id}/{token}/rpc` 保留给**插件自己的页面**，仍只转该插件自己的能力。
+- 商店本身拆成 `store`（core，无 UI）+ `store-ui`（plugin，现有页面 + `svcd.call`
+  代理）是 #53/#646 的修改；本节只改控制台到能力的 seam，安装事务与 `/api/v1/installs`
+  的形状不变。

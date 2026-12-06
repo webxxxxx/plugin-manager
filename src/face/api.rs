@@ -31,6 +31,7 @@ use super::reply::{
 };
 use super::routes::{self, Endpoint};
 
+mod call;
 mod config;
 mod disk;
 mod dispatch;
@@ -136,6 +137,7 @@ api_json_routes! {
     POST   "/api/v1/trust"                    => trust_add,
     POST   "/api/v1/installs"                 => installs_create,
     POST   "/api/v1/mcp/tools"                => mcp_tools,
+    POST   "/api/v1/call"                     => call_capability,
 }
 
 /// The historical 404-on-method-miss rows. Same line shape as `api_routes!`.

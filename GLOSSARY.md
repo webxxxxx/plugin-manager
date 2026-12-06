@@ -85,7 +85,7 @@ _Avoid_: 管理能力（那是服务契约的词）、svc 工具
 _Avoid_: 桌面端 svcd、GUI daemon、第二个守护进程
 
 **控制台（Web console）**:
-daemon 自托管的单页 `/`（可读源码 `src/assets/console/`，构建期嵌入 `src/assets/static/`）：管本机插件的已装清单、启停、自启、配置、日志、导入/导出、删除、信任与设置；并原生渲染「已安装 / 可用」两视图（「待更新」是已安装的过滤器，上传安装是动作）。它只读 `/api/v1/services` 作为本机事实，通过 store 的 `search(kind:"plugin")` / `detail` 取资源事实，不嵌商店页。见 [ADR-0037](docs/adr/0037-console-store-seam.md)。
+daemon 自托管的单页 `/`（可读源码 `src/assets/console/`，构建期嵌入 `src/assets/static/`）：管本机插件的已装清单、启停、自启、配置、日志、导入/导出、删除、信任与设置；并原生渲染「已安装 / 可用」两视图（「待更新」是已安装的过滤器，上传安装是动作）。它只读 `/api/v1/services` 作为本机事实，通过宿主 `POST /api/v1/call` 调 store 的 `search(kind:"plugin")` / `detail` 取资源事实，不嵌商店页。见 [ADR-0037](docs/adr/0037-console-store-seam.md)。
 _Avoid_: 管理后台、商店页（商店是插件页，不是控制台）
 
 **本机事实（Local fact）**:
