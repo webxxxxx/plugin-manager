@@ -1262,6 +1262,50 @@ const CHECKS = [
     },
   },
   {
+    id: "system-components-tab-follows-security",
+    run(page) {
+      const body = functionBody(page, "showSettingsModal");
+      for (const needle of [
+        "const securityAt = groups.indexOf('安全');",
+        "const afterSecurity = securityAt >= 0 ? (groups[securityAt + 1] || null) : null;",
+        "const tabAnchor = afterSecurity ? tabButtons[afterSecurity] : aboutTab;",
+        "tabs.insertBefore(systemsTab, tabAnchor);",
+        "body.insertBefore(systemsPage, afterSecurity ? pages[afterSecurity] : aboutPage);",
+      ]) {
+        if (!body.includes(needle)) {
+          throw new Error("the system-components tab must sit right after 安全: " + needle);
+        }
+      }
+      return "系统组件 sits right after 安全 and before 关于";
+    },
+    mutate(page) {
+      return page.replace(
+        "const tabAnchor = afterSecurity ? tabButtons[afterSecurity] : aboutTab;",
+        "const tabAnchor = aboutTab;",
+      );
+    },
+  },
+  {
+    id: "system-core-empty-state-explains-the-store",
+    run(page) {
+      const body = functionBody(page, "systemComponentsPage");
+      for (const needle of [
+        "art.className = 'empty-art system-core-empty-art';",
+        "art.innerHTML = CORE_PACKAGE_ICON;",
+        "emptyTitle.textContent = '没有可用的系统组件';",
+        "emptyHint.textContent = '商店里有系统组件时它们会出现在这里；已安装的只能升级。';",
+      ]) {
+        if (!body.includes(needle)) {
+          throw new Error("the empty state must pair a mark with the store guidance: " + needle);
+        }
+      }
+      return "the empty state pairs a package mark with the store guidance";
+    },
+    mutate(page) {
+      return page.replace("art.innerHTML = CORE_PACKAGE_ICON;", "art.textContent = '?';");
+    },
+  },
+  {
     id: "system-core-upgrade-is-a-core-install-job",
     run(page) {
       const body = functionBody(page, "systemCoreUpgrade");
@@ -1316,7 +1360,7 @@ const CHECKS = [
       if (!body.includes("compareVersions(available.facts.version, service.version) > 0")) {
         throw new Error("the upgrade button must require a strictly newer catalog version");
       }
-      if (!body.includes("upgrade.disabled = !newer;")) {
+      if (!body.includes("disabled: !newer,")) {
         throw new Error("the upgrade button must start disabled until a newer version is known");
       }
       return "an upgrade is offered only for a strictly newer catalog version";
@@ -1335,7 +1379,7 @@ const CHECKS = [
       for (const needle of [
         "const pending = Object.keys(available)",
         "systemCoreInstall(facts, identity, install, load)",
-        "state.textContent = '未安装';",
+        "stateText: '未安装',",
       ]) {
         if (!body.includes(needle)) {
           throw new Error("a catalog-only system component must appear as an installable row: " + needle);

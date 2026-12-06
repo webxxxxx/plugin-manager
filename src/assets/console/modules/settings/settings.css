@@ -99,23 +99,40 @@
 #tip .tip-line { margin-top:3px; }
 #tip .tip-tag { color:#a9b8cf; }
 
-.system-core-head { display:flex; align-items:center; gap:8px; }
-.system-core-card h2 { font-size:15px; margin:0 0 4px; }
-.system-core-count { display:inline-flex; align-items:center; justify-content:center; min-width:20px; height:20px; padding:0 6px; border-radius:999px; background:var(--line-soft); color:var(--muted); font-size:11px; font-weight:600; }
-.system-core-hint { margin:0 0 14px; font-size:12px; }
-.system-core-list { display:flex; flex-direction:column; gap:0; font-size:13px; }
-.system-core-row { display:flex; align-items:center; gap:12px; padding:12px 12px; border-radius:10px; }
-.system-core-row + .system-core-row { border-top:1px solid var(--line-soft); border-radius:0; }
-.system-core-row:hover { background:var(--line-soft); }
-.system-core-glyph { flex:0 0 auto; display:inline-flex; align-items:center; justify-content:center; width:32px; height:32px; border-radius:9px; background:var(--brand-soft); color:var(--brand); font-size:13px; font-weight:700; }
-.system-core-identity { flex:1 1 auto; min-width:0; display:flex; flex-direction:column; gap:2px; }
-.system-core-name { font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.system-core-ref { font-family:var(--mono); color:var(--muted); font-size:11.5px; }
+/* 系统组件：宿主托管的 core 包。它也是设置页的一页，所以沿用设置卡片：
+   卡片自己给内边距，列表是一行一个描边圆角条（和根目录编辑器、插件列表的
+   tile 同一套观感），空态用插件列表同款的虚线图标。 */
+.system-core-card { display:flex; flex-direction:column; gap:14px; padding:16px; }
+.system-core-head { display:flex; align-items:flex-start; justify-content:space-between; gap:12px; min-width:0; }
+.system-core-headtext { min-width:0; }
+.system-core-card h2 { display:flex; align-items:center; gap:8px; font-size:15px; margin:0; letter-spacing:-.01em; }
+.system-core-count { display:inline-flex; align-items:center; justify-content:center; min-width:20px; height:20px; padding:0 7px; border-radius:999px; background:var(--brand-soft); color:var(--brand); font-size:11px; font-weight:650; }
+.system-core-hint { margin:3px 0 0; font-size:12px; line-height:1.6; }
+.system-core-list { display:flex; flex-direction:column; gap:8px; min-width:0; font-size:13px; }
+.system-core-row { display:flex; align-items:center; flex-wrap:wrap; gap:12px; min-width:0; padding:11px 12px; border:1px solid var(--line); border-radius:10px; background:#fbfcfe; }
+.system-core-row.is-available { border-style:dashed; background:#fff; }
+.system-core-row:hover { border-color:#c9d8f5; background:#f8fbff; }
+.system-core-glyph { flex:0 0 auto; display:inline-flex; align-items:center; justify-content:center; width:36px; height:36px; border-radius:10px; background:var(--brand-soft); color:var(--brand); font-size:14px; font-weight:700; }
+.system-core-row.is-available .system-core-glyph { background:#eef2f8; color:#6b7a90; }
+.system-core-identity { flex:1 1 180px; min-width:0; display:flex; flex-direction:column; gap:3px; }
+.system-core-title { display:flex; align-items:center; gap:8px; min-width:0; }
+.system-core-name { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:#26303c; font-size:13.5px; font-weight:650; }
+.system-core-version { flex:none; padding:0 6px; border-radius:6px; background:#eef3fa; color:#5b6677; font-family:var(--mono); font-size:10.5px; line-height:18px; font-variant-numeric:tabular-nums; }
+.system-core-ref { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--muted); font-family:var(--mono); font-size:11.5px; }
 .system-core-note { color:var(--muted); font-size:11.5px; }
 .system-core-note.err { color:var(--danger); }
-.system-core-state { flex:0 0 auto; font-size:12px; padding:2px 8px; border-radius:999px; }
-.system-core-state.on { color:var(--ok); background:rgba(22,163,74,.1); }
-.system-core-state.off { color:var(--muted); background:var(--line-soft); }
-.system-core-empty { padding:18px 2px 8px; display:flex; flex-direction:column; gap:4px; }
+.system-core-state { flex:none; display:inline-flex; align-items:center; gap:5px; padding:2px 8px; border-radius:999px; font-size:11.5px; }
+.system-core-state::before { content:''; width:5px; height:5px; border-radius:50%; background:currentColor; }
+.system-core-state.on { color:var(--ok); background:var(--ok-soft); }
+.system-core-state.off { color:#7c8797; background:#f1f4f9; }
+.system-core-state.bad { color:var(--danger); background:var(--danger-soft); }
+.system-core-actions { flex:none; display:flex; align-items:center; gap:6px; margin-left:auto; }
+.system-core-actions button { height:30px; padding:0 12px; font-size:12px; }
+.system-core-loading { padding:14px 2px; }
+.system-core-error { padding:14px 2px; color:var(--danger); font-size:12.5px; overflow-wrap:anywhere; }
+.system-core-empty { display:flex; flex-direction:column; align-items:center; gap:4px; padding:24px 16px 22px; text-align:center; }
+.system-core-empty-art { width:44px; height:44px; margin-bottom:8px; border-radius:13px; }
+.system-core-empty-art svg { display:block; width:21px; height:21px; }
 .system-core-empty p { margin:0; }
-.system-core-empty-title { font-weight:600; }
+.system-core-empty-title { color:#26303c; font-size:13.5px; font-weight:600; }
+.system-core-empty .muted { font-size:12px; line-height:1.6; }
