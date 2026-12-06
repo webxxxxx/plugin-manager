@@ -136,8 +136,6 @@ function scheduleQuery(value) {
   QUERY_TIMER = setTimeout(function () { render(); }, 200);
 }
 
-// The store UI is an ordinary plugin row (`store-ui`); the toolbar deliberately
-// has no second entry to it, because the row is right there in the list.
 function setView(view) {
   if (view === 'available' && !STORE) return;
   VIEW = view;
