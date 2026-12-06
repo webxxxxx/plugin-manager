@@ -91,32 +91,46 @@ class Metrics:
 
 
 class Journal:
-    def __init__(self, root: Path, metrics: Metrics):
+    def __init__(self, root: Path, metrics: Metrics, fsync_mode: str, fsync_batch: int):
         self.path = root / "journal.jsonl"
         self.handle = open(self.path, "a", encoding="utf-8")
         self.metrics = metrics
+        self.fsync_mode = fsync_mode
+        self.fsync_batch = max(1, fsync_batch)
         self.seq = 0
         self.events = 0
         self.fsyncs = 0
         self.fsync_ms = 0.0
+        self.pending = 0
 
     def append(self, kind: str, **fields) -> dict:
         self.seq += 1
         record = {"v": 1, "seq": self.seq, "at": time.time(), "type": kind, **fields}
         line = json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n"
-        start = time.perf_counter()
         self.handle.write(line)
         self.handle.flush()
         if kind in FSYNC_EVENTS:
-            os.fsync(self.handle.fileno())
-            elapsed = (time.perf_counter() - start) * 1000
-            self.fsyncs += 1
-            self.fsync_ms += elapsed
-            self.metrics.add("fsync", event=kind, seq=self.seq, ms=elapsed)
+            self.pending += 1
+            if self.fsync_mode == "event" or self.pending >= self.fsync_batch:
+                self.commit()
         self.events += 1
         return record
 
+    def commit(self):
+        """把自上次 commit 以来的关键事件一次 fsync；tick 批次就是这里。"""
+        if self.pending == 0:
+            return
+        start = time.perf_counter()
+        os.fsync(self.handle.fileno())
+        elapsed = (time.perf_counter() - start) * 1000
+        self.fsyncs += 1
+        self.fsync_ms += elapsed
+        self.metrics.add("fsync", event="batch", seq=self.seq,
+                         count=self.pending, ms=elapsed)
+        self.pending = 0
+
     def close(self):
+        self.commit()
         self.handle.close()
 
 
@@ -143,23 +157,26 @@ def save_checkpoint(root: Path, label: str, state: dict, metrics: Metrics):
     metrics.add("checkpoint", label=label, bytes=len(data))
 
 
-def crash(root: Path, point: str, metrics: Metrics):
+def crash(root: Path, point: str, metrics: Metrics, journal: Journal | None = None):
     """子进程停在这里等父进程杀；父进程看到 ready 后 TerminateProcess/SIGKILL。"""
+    if journal is not None:
+        journal.commit()  # 崩溃点前把本 tick 的关键事件落盘
     (root / "ready").write_text(point, encoding="utf-8")
     metrics.add("ready", point=point)
     while True:
         time.sleep(1)
 
 
-def maybe_crash(root: Path, expected: str, actual: str, metrics: Metrics):
+def maybe_crash(root: Path, expected: str, actual: str, metrics: Metrics,
+                journal: Journal | None = None):
     if expected == actual:
-        crash(root, expected, metrics)
+        crash(root, expected, metrics, journal)
 
 
 def run_journal(root: Path, state: dict, args, metrics: Metrics):
-    journal = Journal(root, metrics)
+    journal = Journal(root, metrics, args.fsync_mode, args.fsync_batch)
     journal.append("run.queued", input=blob(root, {"input": args.items}))
-    maybe_crash(root, "queued", args.crash_at, metrics)
+    maybe_crash(root, "queued", args.crash_at, metrics, journal)
 
     state["state"] = "running"
     journal.append("run.started")
@@ -168,11 +185,11 @@ def run_journal(root: Path, state: dict, args, metrics: Metrics):
     journal.append("step.admitted", step="a")
     journal.append("step.dispatched", step="a", attempt=1, item=None,
                    input=blob(root, {"a": 1}))
-    maybe_crash(root, "dispatched", args.crash_at, metrics)
+    maybe_crash(root, "dispatched", args.crash_at, metrics, journal)
     output_a = {"a": 1}
     journal.append("step.completed", step="a", attempt=1, item=None,
                    output=blob(root, output_a))
-    maybe_crash(root, "completion", args.crash_at, metrics)
+    maybe_crash(root, "completion", args.crash_at, metrics, journal)
     journal.append("step.settled", step="a", state="succeeded",
                    item=None, output=blob(root, output_a))
     state["steps"]["a"].update(state="succeeded", attempts=1, output=output_a)
@@ -184,7 +201,7 @@ def run_journal(root: Path, state: dict, args, metrics: Metrics):
         journal.append("step.admitted", step="loop", item=index)
         journal.append("step.dispatched", step="loop", attempt=1, item=index,
                        input=blob(root, {"i": index}))
-        maybe_crash(root, "loop", args.crash_at, metrics)
+        maybe_crash(root, "loop", args.crash_at, metrics, journal)
         output = {"item": index}
         journal.append("step.completed", step="loop", attempt=1, item=index,
                        output=blob(root, output))
@@ -201,7 +218,7 @@ def run_journal(root: Path, state: dict, args, metrics: Metrics):
     # gate：在 c 前暂停，验证 paused 跨重启。
     journal.append("step.admitted", step="c")
     journal.append("gate.paused", step="c")
-    maybe_crash(root, "paused", args.crash_at, metrics)
+    maybe_crash(root, "paused", args.crash_at, metrics, journal)
     journal.append("gate.approved", step="c")
     journal.append("step.dispatched", step="c", attempt=1, item=None,
                    input=blob(root, {"c": 1}))
@@ -409,10 +426,13 @@ def run_one(base: Path, scenario: str, engine: str, args) -> dict:
         json.dumps({"items": args.items, "scenario": scenario, "engine": engine}),
         encoding="utf-8")
 
+    child_engine = "checkpoint" if engine == "checkpoint" else "journal"
+    fsync_mode = "tick" if engine == "journal-tick" else "event"
     command = [
         sys.executable, str(Path(__file__).resolve()), "child",
-        "--dir", str(root), "--engine", engine, "--items", str(args.items),
+        "--dir", str(root), "--engine", child_engine, "--items", str(args.items),
         "--snapshot-every", str(args.snapshot_every), "--crash-at", scenario,
+        "--fsync-mode", fsync_mode, "--fsync-batch", str(args.fsync_batch),
     ]
     process = subprocess.Popen(command, stdout=subprocess.DEVNULL,
                                stderr=subprocess.PIPE)
@@ -428,7 +448,7 @@ def run_one(base: Path, scenario: str, engine: str, args) -> dict:
         raise RuntimeError(f"child did not reach crash point {scenario}: {stderr.decode()}")
 
     started = time.perf_counter()
-    if engine == "journal":
+    if engine.startswith("journal"):
         recovered = recover_journal(root)
     else:
         recovered = recover_checkpoint(root)
@@ -472,6 +492,8 @@ def markdown(rows: list[dict], items: int) -> str:
         "",
         "- `journal` 是 G2 模型：journal 唯一权威，事件到 step/attempt/item；",
           "`snapshot` 每 N 条事件落一次，恢复时 replay 尾部。",
+        "- `journal-event` / `journal-tick` 的事件与字节相同；tick 只减少 fsync。",
+        "  tick 的 commit 必须发生在 invoke / ack 之前；原型在崩溃点前 commit。",
         "- `checkpoint` 是对照组：每 step 结算后落一个全量 JSON；loop 中途崩溃时",
           "最后一个 checkpoint 仍在 loop 之前，因此丢失整段 loop。",
         "- `dispatched` / `completion` 场景模拟非幂等写：journal 能识别「有 intent、",
@@ -497,7 +519,7 @@ def all_runs(args):
     scenarios = ["queued", "dispatched", "completion", "paused", "loop"]
     rows = []
     for scenario in scenarios:
-        for engine in ("journal", "checkpoint"):
+        for engine in ("journal-event", "journal-tick", "checkpoint"):
             row = run_one(base, scenario, engine, args)
             rows.append(row)
             print(f"{scenario:12} {engine:10} events={row['events']:4} "
@@ -522,11 +544,14 @@ def main():
     child_parser.add_argument("--items", type=int, default=200)
     child_parser.add_argument("--snapshot-every", type=int, default=100)
     child_parser.add_argument("--crash-at", default="")
+    child_parser.add_argument("--fsync-mode", choices=["event", "tick"], default="event")
+    child_parser.add_argument("--fsync-batch", type=int, default=32)
 
     default = sub.add_parser("all")
     default.add_argument("--dir", default="target/proto-journal")
     default.add_argument("--items", type=int, default=200)
     default.add_argument("--snapshot-every", type=int, default=100)
+    default.add_argument("--fsync-batch", type=int, default=32)
     default.add_argument("--out", default="")
 
     args = parser.parse_args()
@@ -538,6 +563,7 @@ def main():
         args.dir = "target/proto-journal"
         args.items = 200
         args.snapshot_every = 100
+        args.fsync_batch = 32
         args.out = ""
     all_runs(args)
 
