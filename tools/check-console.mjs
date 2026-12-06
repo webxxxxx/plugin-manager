@@ -3623,8 +3623,9 @@ const CHECKS = [
   {
     id: "flow-editor-value-node-and-capability-lifecycle",
     run(page) {
-      if (!page.includes('onclick="flowEditorAddValue()"')) {
-        throw new Error("the catalog lost the value-node button");
+      const entries = functionBody(page, "flowEditorNodeEntries");
+      for (const needle of ["'值节点'", "flowEditorAddValue", "'MCP 客户端'", "flowEditorAddMcpClient"]) {
+        if (!entries.includes(needle)) throw new Error("the node category lost " + needle);
       }
       const add = functionBody(page, "flowEditorAddValue");
       for (const needle of ["addStep", "output", "feSelectNode", "value: { $from: '/input' }"]) {
@@ -3637,10 +3638,10 @@ const CHECKS = [
       for (const needle of ["capOutput", "flow.capability.output"]) {
         if (!start.includes(needle)) throw new Error("capability output binding lost " + needle);
       }
-      return "capability can be deleted and repointed; the catalog adds value nodes";
+      return "capability can be deleted and repointed; the node category adds value nodes";
     },
     mutate(page) {
-      return page.replace('onclick="flowEditorAddValue()"', 'onclick="flowEditorAddValueX()"');
+      return page.replace("add: flowEditorAddValue", "add: valueNodeAdd");
     },
   },
   {
@@ -3763,7 +3764,7 @@ const CHECKS = [
         }
       }
       const drop = functionBody(page, "flowEditorDrop");
-      for (const needle of ["event.dataTransfer", "[data-doc-scope]", "flowEditorAdd(docKey, target"]) {
+      for (const needle of ["event.dataTransfer", "[data-doc-scope]", "feDragSpec", "spec.input", "spec.target"]) {
         if (!drop.includes(needle)) throw new Error("the editor drop path is not wired: " + needle);
       }
       for (const name of ["feStartNode", "feEndNode"]) functionBody(page, name);
@@ -3802,8 +3803,16 @@ const CHECKS = [
         if (!tools.includes(needle)) throw new Error("the MCP tool directory lost " + needle);
       }
       const catalog = functionBody(page, "flowEditorRenderMcpCatalog");
-      for (const needle of ["server.name", "flowEditorMcpAddTool", "flowEditorMcpSettingsButton"]) {
+      for (const needle of ["flowEditorMcpSettingsButton", "flowEditorRenderMcpServers"]) {
         if (!catalog.includes(needle)) throw new Error("the MCP catalog lost " + needle);
+      }
+      const serverItems = functionBody(page, "flowEditorRenderMcpServerItems");
+      for (const needle of ["server.name", "flowEditorMcpLoadTools"]) {
+        if (!serverItems.includes(needle)) throw new Error("the MCP server list lost " + needle);
+      }
+      const toolRow = functionBody(page, "flowEditorRenderMcpToolRow");
+      for (const needle of ["flowEditorMcpAddTool", "server.name"]) {
+        if (!toolRow.includes(needle)) throw new Error("the MCP tool row lost " + needle);
       }
 
       const settings = functionBody(page, "flowEditorOpenMcpSettings");
@@ -3839,11 +3848,13 @@ const CHECKS = [
   {
     id: "flow-editor-mcp-client-node",
     run(page) {
-      if (!page.includes('onclick="flowEditorAddMcpClient()"')) {
-        throw new Error("the catalog lost the MCP client node button");
+      const entries = functionBody(page, "flowEditorNodeEntries");
+      for (const needle of ["'MCP 客户端'", "flowEditorAddMcpClient"]) {
+        if (!entries.includes(needle)) throw new Error("the node category lost " + needle);
       }
-      if (!page.includes("＋ MCP 客户端")) {
-        throw new Error("the MCP client node button lost its label");
+      const group = functionBody(page, "flowEditorRenderNodeGroup");
+      for (const needle of ["entry.add()", "state.nodeOpen", "flowEditorNodeMatches"]) {
+        if (!group.includes(needle)) throw new Error("the node category is not renderable: " + needle);
       }
       const add = functionBody(page, "flowEditorAddMcpClient");
       for (const needle of ["'mcp.call'", "flowEditorAdd(", "{}", "'MCP 客户端'"]) {
@@ -3860,7 +3871,99 @@ const CHECKS = [
       return "an empty MCP client node opens the per-node server/tool/schema form";
     },
     mutate(page) {
-      return page.replace('onclick="flowEditorAddMcpClient()"', 'onclick="flowEditorAddMcpClientX()"');
+      return page.replace("add: flowEditorAddMcpClient", "add: clientNodeAdd");
+    },
+  },
+  {
+    id: "flow-editor-node-category",
+    run(page) {
+      const catalog = functionBody(page, "flowEditorRenderCatalog");
+      for (const needle of ["['node', '节点']", "flowEditorRenderNodeGroup", "searchMode ? 'all' : state.kind"]) {
+        if (!catalog.includes(needle)) throw new Error("the catalog lost the node category: " + needle);
+      }
+      if (page.includes("fe-add-row")) throw new Error("the old bare add row is still present");
+      const group = functionBody(page, "flowEditorRenderNodeGroup");
+      for (const needle of ["'节点'", "feTag('新建'", "state.nodeOpen", "entry.add()"]) {
+        if (!group.includes(needle)) throw new Error("the node group lost " + needle);
+      }
+      return "值节点 and MCP 客户端 live in one 节点 category, open at the top of 全部";
+    },
+    mutate(page) {
+      return page.replace("['node', '节点']", "['node', '节点X']");
+    },
+  },
+  {
+    id: "flow-editor-mcp-collapse-and-drag",
+    run(page) {
+      const servers = functionBody(page, "flowEditorRenderMcpServerItems");
+      for (const needle of [
+        "mcp.servers.length === 1",
+        "mcp.openServer = mcp.servers[0].name",
+        "mcp.openServer = open ? null : server.name",
+        "const open = search ? true : mcp.openServer === server.name",
+        "fe-cat-static",
+      ]) {
+        if (!servers.includes(needle)) throw new Error("the MCP server accordion lost " + needle);
+      }
+      const row = functionBody(page, "flowEditorRenderMcpToolRow");
+      for (const needle of ["item.draggable = true", "target: 'mcp.call'", "JSON.stringify(payload)", "tool: tool.name"]) {
+        if (!row.includes(needle)) throw new Error("the MCP tool drag lost " + needle);
+      }
+      const drop = functionBody(page, "flowEditorDrop");
+      for (const needle of ["feDragSpec", "spec.input", "spec.label"]) {
+        if (!drop.includes(needle)) throw new Error("the drop path lost " + needle);
+      }
+      return "MCP servers open one at a time and tool rows carry server/tool through drag";
+    },
+    mutate(page) {
+      const row = functionBody(page, "flowEditorRenderMcpToolRow");
+      const broken = row.replace("item.draggable = true;", "item.draggable = false;");
+      return page.replace(row, broken);
+    },
+  },
+  {
+    id: "flow-editor-mcp-show-more",
+    run(page) {
+      const servers = functionBody(page, "flowEditorRenderMcpServerItems");
+      for (const needle of [
+        "FE_MCP_TOOL_PAGE",
+        "item.tools.slice(0, limit)",
+        "显示更多（剩余 ",
+        "mcp.toolLimits[server.name]",
+        "limit + FE_MCP_TOOL_PAGE",
+        "search ? (item.nameMatch ? item.tools : item.matched)",
+      ]) {
+        if (!servers.includes(needle)) throw new Error("the MCP tool page lost " + needle);
+      }
+      return "a long tool list shows 50 at a time with 显示更多, and search bypasses the page";
+    },
+    mutate(page) {
+      return page.replace("item.tools.slice(0, limit)", "item.tools.slice(0, 999)");
+    },
+  },
+  {
+    id: "flow-editor-mcp-global-search",
+    run(page) {
+      const catalog = functionBody(page, "flowEditorRenderCatalog");
+      for (const needle of ["searchMode ? 'all' : state.kind", "flowEditorRenderMcpSearch", "flowEditorMcpPending"]) {
+        if (!catalog.includes(needle)) throw new Error("the global search lost " + needle);
+      }
+      const search = functionBody(page, "flowEditorRenderMcpSearch");
+      for (const needle of ["flowEditorMcpMatchingServers", "'MCP 工具'"]) {
+        if (!search.includes(needle)) throw new Error("the MCP search section lost " + needle);
+      }
+      const matching = functionBody(page, "flowEditorMcpMatchingServers");
+      for (const needle of ["server.name", "tool.name", "tool.desc", "flowEditorMcpLoadTools"]) {
+        if (!matching.includes(needle)) throw new Error("the MCP search matching lost " + needle);
+      }
+      const items = functionBody(page, "flowEditorRenderMcpServerItems");
+      for (const needle of ["search ? true : mcp.openServer", "fe-cat-static"]) {
+        if (!items.includes(needle)) throw new Error("search no longer expands the matching MCP servers: " + needle);
+      }
+      return "a query searches every category and opens the matching MCP server";
+    },
+    mutate(page) {
+      return page.replace("searchMode ? 'all' : state.kind", "searchMode ? state.kind : state.kind");
     },
   },
   {
@@ -3872,11 +3975,13 @@ const CHECKS = [
       const catalog = functionBody(page, "flowEditorRenderMcpCatalog");
       for (const needle of [
         "'server 在设置里配置；点工具加入预配置节点。'",
-        "'还没有 MCP server。'",
         "'刷新'",
         "flowEditorMcpSettingsButton",
       ]) {
         if (!catalog.includes(needle)) throw new Error("the MCP catalog lost " + needle);
+      }
+      if (!functionBody(page, "flowEditorRenderMcpServers").includes("'还没有 MCP server。'")) {
+        throw new Error("the MCP catalog lost its short empty state");
       }
       if (catalog.includes("刷新 server")) throw new Error("the refresh action still says server");
       return "the MCP catalog uses one short note, a short empty state and a compact refresh";
@@ -4070,17 +4175,19 @@ const CHECKS = [
   {
     id: "flow-editor-mcp-keyboard-and-empty-states",
     run(page) {
-      const catalog = functionBody(page, "flowEditorRenderMcpCatalog");
-      for (const needle of [
-        "item.tabIndex = 0",
-        "event.key !== 'Enter'",
-        "这个 server 没有暴露工具（tools 为空）。",
-        "flowEditorMcpLoadServers(true)",
-      ]) {
-        if (!catalog.includes(needle)) throw new Error("the MCP catalog lost " + needle);
+      const toolRow = functionBody(page, "flowEditorRenderMcpToolRow");
+      for (const needle of ["item.tabIndex = 0", "event.key !== 'Enter'"]) {
+        if (!toolRow.includes(needle)) throw new Error("the MCP tool row lost " + needle);
       }
-      const toolRow = cssRule(page, ".fe-cap-tool");
-      if (!toolRow || !/cursor:pointer/.test(toolRow)) {
+      const servers = functionBody(page, "flowEditorRenderMcpServerItems");
+      if (!servers.includes("这个 server 没有暴露工具（tools 为空）。")) {
+        throw new Error("the MCP server list lost its empty state");
+      }
+      if (!functionBody(page, "flowEditorRenderMcpCatalog").includes("flowEditorMcpLoadServers(true)")) {
+        throw new Error("the MCP catalog lost its refresh action");
+      }
+      const toolCss = cssRule(page, ".fe-cap-tool");
+      if (!toolCss || !/cursor:pointer/.test(toolCss)) {
         throw new Error("MCP tool rows are not styled as clickable rows");
       }
       return "MCP server/tool rows are keyboard reachable, show an empty state, and expose a refresh action";

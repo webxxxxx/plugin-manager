@@ -21,6 +21,9 @@ const FE_COL_W = 300;
 const FE_ROW_H = 154;
 const FE_BODY_TOP = 96;
 const FE_GROUP_PAD = 14;
+// A server with hundreds of tools should not render the whole catalog at once;
+// searching bypasses this cap so a match past the first page is still visible.
+const FE_MCP_TOOL_PAGE = 50;
 // 画布上的合成节点。`$` 不是合法 step id 的首字符，所以不会和真实 step 撞 id。
 const FE_START_ID = '$start';
 const FE_END_ID = '$end';
@@ -71,11 +74,13 @@ function openFlowEditor(flowId) {
       openServer: null,
       autoOpened: false,
       tools: {},
+      toolLimits: {},
       serversPending: null
     },
     mcpIssues: [],
     query: '',
     kind: 'all',
+    nodeOpen: true,
     group: null,
     selection: null,
     connect: null,
@@ -710,6 +715,32 @@ function flowEditorAddMcpClient() {
   flowEditorAdd(feCurrentDocKey(), 'mcp.call', null, {}, 'MCP 客户端');
 }
 
+/// 左侧「节点」分类只放新建动作，不是 `flow.targets` 里的能力行。
+function flowEditorNodeEntries() {
+  return [
+    {
+      key: 'value',
+      label: '值节点',
+      desc: '只求值 output，不派发调用',
+      add: flowEditorAddValue
+    },
+    {
+      key: 'mcp',
+      label: 'MCP 客户端',
+      desc: '选 server 和工具，按工具 schema 填参数',
+      add: flowEditorAddMcpClient
+    }
+  ];
+}
+
+function flowEditorNodeMatches(query) {
+  const entries = flowEditorNodeEntries();
+  if (!query) return entries;
+  return entries.filter(function (entry) {
+    return (entry.label + ' ' + entry.desc).toLowerCase().indexOf(query) >= 0;
+  });
+}
+
 // ---- MCP 工具目录（#616） ------------------------------------------------
 //
 // `flow.targets` 只有 `mcp.call` / `mcp.tools` 两个契约行；server 与具体工具
@@ -788,6 +819,7 @@ function flowEditorMcpLoadServers(force) {
     mcp.error = '';
     if (force) {
       mcp.tools = {};
+      mcp.toolLimits = {};
       mcp.openServer = null;
     }
     if (mcp.openServer && !flowEditorMcpServer(mcp.openServer)) mcp.openServer = null;
@@ -1564,29 +1596,92 @@ function flowEditorRender() {
   }
 }
 
+function flowEditorRenderNodeGroup(list, query, activeKind) {
+  const state = FLOW_EDITOR;
+  if (!state) return 0;
+  if (activeKind !== 'all' && activeKind !== 'node') return 0;
+  const entries = flowEditorNodeMatches(query);
+  if (!entries.length) return 0;
+  const open = state.nodeOpen || !!query;
+  const head = feEl('button', 'fe-cat-head' + (open ? ' on' : ''));
+  head.type = 'button';
+  head.setAttribute('aria-expanded', open ? 'true' : 'false');
+  head.appendChild(feEl('span', 'fe-cat-chev', '▸'));
+  head.appendChild(feEl('span', 'fe-cat-name', '节点'));
+  head.appendChild(feTag('新建', 'builtin'));
+  head.appendChild(feEl('span', 'fe-cat-count', String(entries.length)));
+  head.onclick = function () {
+    state.nodeOpen = !open;
+    flowEditorRenderCatalog();
+  };
+  list.appendChild(head);
+  if (!open) return entries.length;
+  entries.forEach(function (entry) {
+    const item = feEl('div', 'fe-cap fe-node-entry');
+    item.setAttribute('role', 'button');
+    item.tabIndex = 0;
+    item.title = entry.label + ' · ' + entry.desc;
+    const main = feEl('div', 'fe-cap-main');
+    main.appendChild(feEl('div', 'fe-cap-name', entry.label));
+    main.appendChild(feEl('div', 'fe-cap-desc', entry.desc));
+    item.appendChild(main);
+    const add = feEl('button', 'fe-cap-add', '＋');
+    add.type = 'button';
+    add.title = '加入画布';
+    add.setAttribute('aria-label', '加入画布 ' + entry.label);
+    add.onclick = function (event) {
+      event.stopPropagation();
+      entry.add();
+    };
+    item.appendChild(add);
+    item.onclick = function () { entry.add(); };
+    item.onkeydown = function (event) {
+      if (event.key !== 'Enter' && event.key !== ' ') return;
+      event.preventDefault();
+      entry.add();
+    };
+    list.appendChild(item);
+  });
+  return entries.length;
+}
+
 function flowEditorRenderCatalog() {
   const state = FLOW_EDITOR;
   if (!state) return;
-  const kinds = [['all', '全部'], ['builtin', '内置'], ['plugin', '插件'], ['flow', '流'], ['mcp', 'MCP']];
+  const query = state.query.trim().toLowerCase();
+  const searchMode = !!query;
+  // A query searches every category; the chip selection is remembered for when
+  // the query is cleared, but it must not hide another category's matches.
+  const activeKind = searchMode ? 'all' : state.kind;
+  const kinds = [['all', '全部'], ['node', '节点'], ['builtin', '内置'], ['plugin', '插件'], ['flow', '流'], ['mcp', 'MCP']];
   const bar = $('feKinds');
   bar.textContent = '';
   kinds.forEach(function (pair) {
-    const button = feEl('button', state.kind === pair[0] ? 'on' : '', pair[1]);
+    const button = feEl('button', state.kind === pair[0] && !searchMode ? 'on' : '', pair[1]);
     button.type = 'button';
     button.onclick = function () {
       state.kind = pair[0];
       state.group = null;
+      if (pair[0] === 'node') state.nodeOpen = true;
       flowEditorRender();
     };
     bar.appendChild(button);
   });
-  const query = state.query.trim().toLowerCase();
+
+  const list = $('feGroups');
+  list.textContent = '';
+  if (!searchMode && state.kind === 'mcp') {
+    flowEditorRenderMcpCatalog(list, query);
+    return;
+  }
+
+  const nodeCount = flowEditorRenderNodeGroup(list, query, activeKind);
+  // #636: the builtin `svc` surface is not offered for new nodes; existing
+  // `svc.*` steps still resolve through `flowEditorRow` below.
   const rows = state.targets.filter(function (row) {
-    // #636: the builtin `svc` surface is not offered for new nodes; existing
-    // `svc.*` steps still resolve through `flowEditorRow` below.
     if (row.service === 'svc') return false;
-    if (state.kind !== 'mcp' && row.service === 'mcp') return false;
-    if (state.kind !== 'all' && flowEditorKindOf(row) !== state.kind) return false;
+    if (row.service === 'mcp') return false;
+    if (activeKind !== 'all' && flowEditorKindOf(row) !== activeKind) return false;
     if (!query) return true;
     return (row.service + '.' + row.capability + ' ' + (row.desc || '')).toLowerCase().indexOf(query) >= 0;
   });
@@ -1597,16 +1692,6 @@ function flowEditorRenderCatalog() {
   const names = Object.keys(groups).sort();
   if (state.group && !groups[state.group]) state.group = null;
   if (query && names.length && !state.group) state.group = names[0];
-  const list = $('feGroups');
-  list.textContent = '';
-  if (state.kind === 'mcp') {
-    flowEditorRenderMcpCatalog(list, query);
-    return;
-  }
-  if (!names.length) {
-    list.appendChild(feEl('p', 'fe-empty', state.busy ? '加载能力目录…' : '没有匹配的能力'));
-    return;
-  }
   names.forEach(function (name) {
     const groupRows = groups[name];
     const kind = flowEditorKindOf(groupRows[0]);
@@ -1665,14 +1750,31 @@ function flowEditorRenderCatalog() {
       list.appendChild(item);
     });
   });
+
+  const mcpCount = searchMode ? flowEditorRenderMcpSearch(list, query) : 0;
+  if (!nodeCount && !names.length && !mcpCount) {
+    if (searchMode && flowEditorMcpPending()) {
+      list.appendChild(feEl('p', 'fe-empty', '读取 MCP 工具…'));
+    } else {
+      list.appendChild(feEl('p', 'fe-empty', searchMode ? '没有匹配的节点、能力或 MCP 工具' : (state.busy ? '加载能力目录…' : '没有匹配的能力')));
+    }
+  }
+}
+
+function flowEditorMcpPending() {
+  const state = FLOW_EDITOR;
+  const mcp = state && state.mcp;
+  if (!mcp) return false;
+  if (mcp.status === 'loading' || mcp.serversPending) return true;
+  return Object.keys(mcp.tools).some(function (name) {
+    const entry = mcp.tools[name];
+    return !!entry && entry.status === 'loading';
+  });
 }
 
 function flowEditorRenderMcpCatalog(list, query) {
-  const state = FLOW_EDITOR;
-  const mcp = state && state.mcp;
   const head = feEl('div', 'fe-mcp-head');
-  const title = feEl('p', 'fe-mcp-title', 'MCP 工具');
-  head.appendChild(title);
+  head.appendChild(feEl('p', 'fe-mcp-title', 'MCP 工具'));
   head.appendChild(feEl('p', 'fe-note', 'server 在设置里配置；点工具加入预配置节点。'));
   const actions = feEl('div', 'fe-mcp-actions');
   const refresh = feEl('button', 'ghost small', '刷新');
@@ -1682,61 +1784,131 @@ function flowEditorRenderMcpCatalog(list, query) {
   actions.appendChild(flowEditorMcpSettingsButton());
   head.appendChild(actions);
   list.appendChild(head);
+  flowEditorMcpLoadMissingTools();
+  flowEditorRenderMcpServers(list, query, false, true);
+}
 
+/// The collapsed server rows should show a real tool count, not a permanent
+/// ellipsis. Missing tool directories load once and stay cached; an error is
+/// not retried from here.
+function flowEditorMcpLoadMissingTools() {
+  const state = FLOW_EDITOR;
+  const mcp = state && state.mcp;
+  if (!mcp || mcp.status !== 'ready') return;
+  mcp.servers.forEach(function (server) {
+    if (!mcp.tools[server.name]) flowEditorMcpLoadTools(server.name, false, true);
+  });
+}
+
+function flowEditorRenderMcpSearch(list, query) {
+  const state = FLOW_EDITOR;
+  const mcp = state && state.mcp;
+  if (!mcp || mcp.status !== 'ready' || !mcp.servers.length) return 0;
+  const matches = flowEditorMcpMatchingServers(query);
+  if (!matches.length) return 0;
+  const head = feEl('div', 'fe-mcp-head');
+  head.appendChild(feEl('p', 'fe-mcp-title', 'MCP 工具'));
+  list.appendChild(head);
+  flowEditorRenderMcpServerItems(list, query, matches, true);
+  return matches.length;
+}
+
+function flowEditorMcpMatchingServers(query) {
+  const state = FLOW_EDITOR;
+  const mcp = state && state.mcp;
+  const out = [];
+  if (!mcp || mcp.status !== 'ready') return out;
+  mcp.servers.forEach(function (server) {
+    const toolsState = mcp.tools[server.name];
+    // Search has to inspect every server's tools, not just the open one; the
+    // cached load keeps this to one request per server (an error is not retried
+    // on every keystroke).
+    if (query && (!toolsState || toolsState.status === 'idle')) {
+      flowEditorMcpLoadTools(server.name, false, true);
+    }
+    const tools = toolsState && toolsState.status === 'ready' && Array.isArray(toolsState.tools)
+      ? toolsState.tools
+      : [];
+    const nameText = (server.name + ' ' + flowEditorMcpTransport(server)).toLowerCase();
+    const nameMatch = !!query && nameText.indexOf(query) >= 0;
+    const matched = query ? tools.filter(function (tool) {
+      return (tool.name + ' ' + (tool.desc || '')).toLowerCase().indexOf(query) >= 0;
+    }) : [];
+    if (query && !nameMatch && !matched.length) return;
+    out.push({ server: server, toolsState: toolsState, tools: tools, nameMatch: nameMatch, matched: matched });
+  });
+  return out;
+}
+
+function flowEditorRenderMcpServers(list, query, search, showStatus) {
+  const state = FLOW_EDITOR;
+  const mcp = state && state.mcp;
   if (!mcp || mcp.status === 'idle' || mcp.status === 'loading') {
-    list.appendChild(feEl('p', 'fe-empty', '读取 MCP server…'));
-    return;
+    if (showStatus) list.appendChild(feEl('p', 'fe-empty', '读取 MCP server…'));
+    return 0;
   }
   if (mcp.status === 'error') {
-    list.appendChild(feEl('div', 'fe-warn', mcp.error));
-    const retry = feEl('button', 'ghost small', '重试');
-    retry.type = 'button';
-    retry.onclick = function () { flowEditorMcpLoadServers(true); };
-    list.appendChild(retry);
-    return;
+    if (showStatus) {
+      list.appendChild(feEl('div', 'fe-warn', mcp.error));
+      const retry = feEl('button', 'ghost small', '重试');
+      retry.type = 'button';
+      retry.onclick = function () { flowEditorMcpLoadServers(true); };
+      list.appendChild(retry);
+    }
+    return 0;
   }
   if (!mcp.servers.length) {
-    list.appendChild(feEl('p', 'fe-empty', '还没有 MCP server。'));
-    return;
+    if (showStatus) list.appendChild(feEl('p', 'fe-empty', '还没有 MCP server。'));
+    return 0;
+  }
+  const matches = flowEditorMcpMatchingServers(query);
+  if (!matches.length) {
+    if (showStatus) list.appendChild(feEl('p', 'fe-empty', '没有匹配的 MCP server 或工具'));
+    return 0;
+  }
+  return flowEditorRenderMcpServerItems(list, query, matches, search);
+}
+
+function flowEditorRenderMcpServerItems(list, query, matches, search) {
+  const state = FLOW_EDITOR;
+  const mcp = state && state.mcp;
+  if (!mcp) return 0;
+  if (!search) {
+    if (mcp.openServer && !mcp.servers.some(function (server) { return server.name === mcp.openServer; })) {
+      mcp.openServer = null;
+    }
+    // A single server opens itself; several stay collapsed so the grouping is
+    // visible before the operator picks one.
+    if (mcp.servers.length === 1 && !mcp.openServer) {
+      mcp.openServer = mcp.servers[0].name;
+      flowEditorMcpLoadTools(mcp.openServer, false, true);
+    }
   }
 
-  const servers = mcp.servers.filter(function (server) {
-    if (!query) return true;
-    if ((server.name + ' ' + flowEditorMcpTransport(server)).toLowerCase().indexOf(query) >= 0) return true;
-    const tools = mcp.tools[server.name];
-    return !!(tools && tools.tools && tools.tools.some(function (tool) {
-      return (tool.name + ' ' + (tool.desc || '')).toLowerCase().indexOf(query) >= 0;
-    }));
-  });
-  if (!servers.length) {
-    list.appendChild(feEl('p', 'fe-empty', '没有匹配的 MCP server 或工具'));
-    return;
-  }
-  if (mcp.openServer && !servers.some(function (server) { return server.name === mcp.openServer; })) {
-    mcp.openServer = null;
-  }
-  if (!mcp.openServer && !query) {
-    mcp.openServer = servers[0].name;
-    flowEditorMcpLoadTools(servers[0].name, false, true);
-  }
-
-  servers.forEach(function (server) {
-    const toolsState = mcp.tools[server.name];
-    const open = mcp.openServer === server.name;
-    const head = feEl('button', 'fe-cat-head' + (open ? ' on' : ''));
-    head.type = 'button';
+  matches.forEach(function (item) {
+    const server = item.server;
+    const toolsState = item.toolsState;
+    // Search results are already narrowed, so every matching server is shown
+    // open; the single-open accordion only applies to ordinary browsing.
+    const open = search ? true : mcp.openServer === server.name;
+    const head = feEl(search ? 'div' : 'button', 'fe-cat-head' + (open ? ' on' : '') + (search ? ' fe-cat-static' : ''));
+    if (!search) head.type = 'button';
     head.setAttribute('aria-expanded', open ? 'true' : 'false');
     head.appendChild(feEl('span', 'fe-cat-chev', '▸'));
     head.appendChild(feEl('span', 'fe-cat-name', server.name));
     const transport = flowEditorMcpTransport(server);
     if (transport) head.appendChild(feTag(transport, 'mcp'));
-    const count = toolsState && toolsState.status === 'ready' ? toolsState.tools.length : '…';
+    const count = toolsState && toolsState.status === 'ready'
+      ? item.tools.length
+      : (toolsState && toolsState.status === 'error' ? '!' : '…');
     head.appendChild(feEl('span', 'fe-cat-count', String(count)));
-    head.onclick = function () {
-      mcp.openServer = open ? null : server.name;
-      flowEditorRenderCatalog();
-      if (!open) flowEditorMcpLoadTools(server.name, false, true);
-    };
+    if (!search) {
+      head.onclick = function () {
+        mcp.openServer = open ? null : server.name;
+        flowEditorRenderCatalog();
+        if (!open) flowEditorMcpLoadTools(server.name, false, true);
+      };
+    }
     list.appendChild(head);
     if (!open) return;
 
@@ -1752,48 +1924,79 @@ function flowEditorRenderMcpCatalog(list, query) {
       list.appendChild(retry);
       return;
     }
-    if (!toolsState.tools.length) {
+    if (!item.tools.length) {
       list.appendChild(feEl('p', 'fe-empty', '这个 server 没有暴露工具（tools 为空）。'));
       return;
     }
-    const tools = toolsState.tools.filter(function (tool) {
-      if (!query) return true;
-      return (tool.name + ' ' + (tool.desc || '')).toLowerCase().indexOf(query) >= 0;
-    });
-    if (!tools.length) {
+    const limit = mcp.toolLimits[server.name] || FE_MCP_TOOL_PAGE;
+    const visible = search ? (item.nameMatch ? item.tools : item.matched) : item.tools.slice(0, limit);
+    if (!visible.length) {
       list.appendChild(feEl('p', 'fe-empty', '这个 server 没有匹配的工具'));
       return;
     }
-    tools.forEach(function (tool) {
-      const item = feEl('div', 'fe-cap fe-cap-tool');
-      item.tabIndex = 0;
-      item.setAttribute('role', 'button');
-      item.title = server.name + '.' + tool.name + (tool.desc ? ' · ' + tool.desc : '');
-      const main = feEl('div', 'fe-cap-main');
-      main.appendChild(feEl('div', 'fe-cap-name', tool.name));
-      main.appendChild(feEl('div', 'fe-cap-desc', tool.desc || ''));
-      if (!flowEditorMcpToolSchema(tool)) {
-        main.appendChild(feEl('div', 'fe-cap-desc', '没有 inputSchema：加入后用 JSON 文本域填 arguments'));
-      }
-      item.appendChild(main);
-      const add = feEl('button', 'fe-cap-add', '＋');
-      add.type = 'button';
-      add.title = '加入画布';
-      add.setAttribute('aria-label', '加入画布 ' + server.name + '.' + tool.name);
-      add.onclick = function (event) {
-        event.stopPropagation();
-        flowEditorMcpAddTool(server, tool);
-      };
-      item.appendChild(add);
-      item.onclick = function () { flowEditorMcpAddTool(server, tool); };
-      item.onkeydown = function (event) {
-        if (event.key !== 'Enter' && event.key !== ' ') return;
-        event.preventDefault();
-        flowEditorMcpAddTool(server, tool);
-      };
-      list.appendChild(item);
+    visible.forEach(function (tool) {
+      flowEditorRenderMcpToolRow(list, server, tool);
     });
+    if (!search && item.tools.length > visible.length) {
+      const more = feEl('button', 'ghost small fe-mcp-more', '显示更多（剩余 ' + (item.tools.length - visible.length) + '）');
+      more.type = 'button';
+      more.onclick = function () {
+        mcp.toolLimits[server.name] = limit + FE_MCP_TOOL_PAGE;
+        flowEditorRenderCatalog();
+      };
+      list.appendChild(more);
+    }
   });
+  return matches.length;
+}
+
+function flowEditorRenderMcpToolRow(list, server, tool) {
+  const state = FLOW_EDITOR;
+  const item = feEl('div', 'fe-cap fe-cap-tool');
+  item.draggable = true;
+  item.tabIndex = 0;
+  item.setAttribute('role', 'button');
+  item.title = server.name + '.' + tool.name + (tool.desc ? ' · ' + tool.desc : '') + ' · 拖动或点击加入';
+  item.ondragstart = function (event) {
+    const payload = {
+      target: 'mcp.call',
+      input: { server: server.name, tool: tool.name, arguments: {} },
+      label: 'MCP 客户端'
+    };
+    state.dragTarget = payload;
+    if (event.dataTransfer) {
+      event.dataTransfer.setData('text/plain', JSON.stringify(payload));
+      event.dataTransfer.effectAllowed = 'copy';
+    }
+    item.classList.add('dragging');
+  };
+  item.ondragend = function () {
+    item.classList.remove('dragging');
+    state.dragTarget = null;
+  };
+  const main = feEl('div', 'fe-cap-main');
+  main.appendChild(feEl('div', 'fe-cap-name', tool.name));
+  main.appendChild(feEl('div', 'fe-cap-desc', tool.desc || ''));
+  if (!flowEditorMcpToolSchema(tool)) {
+    main.appendChild(feEl('div', 'fe-cap-desc', '没有 inputSchema：加入后用 JSON 文本域填 arguments'));
+  }
+  item.appendChild(main);
+  const add = feEl('button', 'fe-cap-add', '＋');
+  add.type = 'button';
+  add.title = '加入画布';
+  add.setAttribute('aria-label', '加入画布 ' + server.name + '.' + tool.name);
+  add.onclick = function (event) {
+    event.stopPropagation();
+    flowEditorMcpAddTool(server, tool);
+  };
+  item.appendChild(add);
+  item.onclick = function () { flowEditorMcpAddTool(server, tool); };
+  item.onkeydown = function (event) {
+    if (event.key !== 'Enter' && event.key !== ' ') return;
+    event.preventDefault();
+    flowEditorMcpAddTool(server, tool);
+  };
+  list.appendChild(item);
 }
 
 function flowEditorSearch(value) {
@@ -1807,18 +2010,33 @@ function flowEditorDragOver(event) {
   if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
 }
 
+/// Drop always carries a target; an MCP tool also carries the server/tool it was
+/// dragged from, so the same drop path can prefill the new step.
+function feDragSpec(raw) {
+  if (raw && typeof raw === 'object') return raw;
+  if (typeof raw !== 'string' || !raw) return null;
+  if (raw.charAt(0) === '{') {
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed.target === 'string') return parsed;
+    } catch (error) {}
+  }
+  return { target: raw };
+}
+
 function flowEditorDrop(event) {
   const state = FLOW_EDITOR;
   if (!state) return;
   event.preventDefault();
-  const target = (event.dataTransfer && event.dataTransfer.getData('text/plain')) || state.dragTarget || '';
+  const raw = (event.dataTransfer && event.dataTransfer.getData('text/plain')) || state.dragTarget || '';
   state.dragTarget = null;
-  if (!target || !flowEditorRow(target)) return;
+  const spec = feDragSpec(raw);
+  if (!spec || !spec.target || !flowEditorRow(spec.target)) return;
   const hit = document.elementFromPoint(event.clientX, event.clientY) || event.target;
   const scope = hit && hit.closest ? hit.closest('[data-doc-scope]') : null;
   const docKey = scope ? scope.getAttribute('data-doc-scope') : state.rootKey;
   const rect = (scope || $('feCanvas')).getBoundingClientRect();
-  flowEditorAdd(docKey, target, { x: event.clientX - rect.left, y: event.clientY - rect.top });
+  flowEditorAdd(docKey, spec.target, { x: event.clientX - rect.left, y: event.clientY - rect.top }, spec.input, spec.label);
 }
 
 function flowEditorValidate() {
