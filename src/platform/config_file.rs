@@ -218,6 +218,13 @@ pub fn generated(settings: &Settings) -> String {
          # flow_checkpoint = off\n\
          # flow_checkpoint_max = 64\n\
          # flow_checkpoint_keep_days = 7\n\
+         # journal（#691）：强制事件何时落盘（tick 同一 tick 一次 commit，event\n\
+         # 每条立即 fsync）；上限两个阈值先到先触发（0 = 不限，字节只算 journal\n\
+         # segments）；超限动作 pause（默认）/ compact / fail。\n\
+         # flow_journal_fsync = tick\n\
+         # flow_journal_max_events = 50000\n\
+         # flow_journal_max_bytes = 67108864\n\
+         # flow_journal_on_exceed = pause\n\
          # 单个 run 自己的预算：目标调用次数（1..100000）、累计输出字节\n\
          # （1..1 GiB）、墙钟秒数（0 = 不限，最大 86400）；步数或字节超限判 failed，\n\
          # 墙钟超时按取消处理。\n\

@@ -1,0 +1,261 @@
+//! journal 事件 schema（#691，ADR-0055 §3）。
+//!
+//! 一行一个 JSON。大对象（step 输入/输出）先写内容寻址 blob，journal 只存
+//! `sha256:` 引用；单行有 [`MAX_EVENT_BYTES`] 上限。事件里的 `seq`、`at`、
+//! `run`、`v` 由 store 盖章，调用方只给 [`EventKind`]。
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::orchestrate::model::run::{NotificationKind, RunError, RunState, StepState};
+
+/// 事件 schema 版本。读到别的版本按损坏处理（fail closed）。
+pub const SCHEMA: u32 = 1;
+
+/// 单行上限。超过它的值必须先写成 blob；宁可拒绝也不写一条放不下的审计。
+pub const MAX_EVENT_BYTES: usize = 64 * 1024;
+
+/// 一条 journal 事件。字段顺序与 ADR-0055 §3 的示例一致。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Event {
+    pub v: u32,
+    pub seq: u64,
+    pub at: String,
+    pub run: String,
+    #[serde(flatten)]
+    pub kind: EventKind,
+}
+
+impl Event {
+    pub fn new(seq: u64, at: String, run: String, kind: EventKind) -> Event {
+        Event {
+            v: SCHEMA,
+            seq,
+            at,
+            run,
+            kind,
+        }
+    }
+
+    /// 强制 fsync 的事件集合（ADR-0055 §4）。`event` 模式下这些事件 append
+    /// 后立即落盘；`tick` 模式下它们只把 writer 标脏，由 `commit` 统一落盘。
+    pub fn is_forced(&self) -> bool {
+        self.kind.is_forced()
+    }
+}
+
+/// 事件类型与各自的字段。`type` 是 JSON 里的平铺标签（内部标签枚举 + flatten）。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type")]
+pub enum EventKind {
+    #[serde(rename = "run.queued")]
+    RunQueued {
+        /// 输入 blob 的 `sha256:` 引用；输入为空时也可以缺省。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        input: Option<String>,
+        #[serde(default)]
+        trigger: Value,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        revision: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        binding: Option<String>,
+    },
+    #[serde(rename = "run.started")]
+    RunStarted,
+    #[serde(rename = "step.admitted")]
+    StepAdmitted {
+        step: String,
+        join: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        count: Option<u32>,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        needs: BTreeMap<String, String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        when: Option<bool>,
+    },
+    #[serde(rename = "step.dispatched")]
+    StepDispatched {
+        step: String,
+        /// `"<service>.<capability>"`；值节点没有 target。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<String>,
+        attempt: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        item: Option<u64>,
+        /// 解析后的调用输入 blob。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        input: Option<String>,
+        /// 能力调用 id（`c-...`）。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        call: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        capability_version: Option<String>,
+    },
+    #[serde(rename = "step.completed")]
+    StepCompleted {
+        step: String,
+        attempt: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        item: Option<u64>,
+        state: StepState,
+        /// 调用结果 blob。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        class: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
+    },
+    #[serde(rename = "step.settled")]
+    StepSettled {
+        step: String,
+        state: StepState,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        item: Option<u64>,
+        /// mapped output（下游 `/steps/<id>/output` 看到的值）的 blob。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output: Option<String>,
+        #[serde(default)]
+        cached: bool,
+        #[serde(default)]
+        resumed: bool,
+    },
+    #[serde(rename = "gate.paused")]
+    GatePaused {
+        step: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
+    },
+    #[serde(rename = "gate.approved")]
+    GateApproved {
+        step: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
+    },
+    #[serde(rename = "run.paused")]
+    RunPaused {
+        reason: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<String>,
+    },
+    #[serde(rename = "run.resumed")]
+    RunResumed {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<String>,
+    },
+    #[serde(rename = "step.recovery_decided")]
+    StepRecoveryDecided {
+        step: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        item: Option<u64>,
+        action: RecoveryAction,
+        /// `--success` 的 mapped output；其余动作缺省。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
+    },
+    #[serde(rename = "run.finished")]
+    RunFinished {
+        state: RunState,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<RunError>,
+    },
+    #[serde(rename = "notification.queued")]
+    NotificationQueued {
+        target: String,
+        #[serde(default)]
+        kind: NotificationKind,
+        /// 重发去重键；outbox 用它在至少一次投递里收敛。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        idempotency_key: Option<String>,
+    },
+    #[serde(rename = "notification.sent")]
+    NotificationSent {
+        target: String,
+        #[serde(default)]
+        kind: NotificationKind,
+    },
+    #[serde(rename = "notification.failed")]
+    NotificationFailed {
+        target: String,
+        #[serde(default)]
+        kind: NotificationKind,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        class: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
+    },
+    #[serde(rename = "output.pruned")]
+    OutputPruned {
+        scope: PruneScope,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output: Option<String>,
+        reason: String,
+    },
+    /// compact 删掉了一段连续 seq。`from`/`to` 是闭区间；缺口只能在 snapshot
+    /// 之后、由这条事件解释，否则读取器按缺号截断。
+    #[serde(rename = "journal.truncated")]
+    JournalTruncated { from: u64, to: u64 },
+}
+
+impl EventKind {
+    pub fn type_name(&self) -> &'static str {
+        match self {
+            EventKind::RunQueued { .. } => "run.queued",
+            EventKind::RunStarted => "run.started",
+            EventKind::StepAdmitted { .. } => "step.admitted",
+            EventKind::StepDispatched { .. } => "step.dispatched",
+            EventKind::StepCompleted { .. } => "step.completed",
+            EventKind::StepSettled { .. } => "step.settled",
+            EventKind::GatePaused { .. } => "gate.paused",
+            EventKind::GateApproved { .. } => "gate.approved",
+            EventKind::RunPaused { .. } => "run.paused",
+            EventKind::RunResumed { .. } => "run.resumed",
+            EventKind::StepRecoveryDecided { .. } => "step.recovery_decided",
+            EventKind::RunFinished { .. } => "run.finished",
+            EventKind::NotificationQueued { .. } => "notification.queued",
+            EventKind::NotificationSent { .. } => "notification.sent",
+            EventKind::NotificationFailed { .. } => "notification.failed",
+            EventKind::OutputPruned { .. } => "output.pruned",
+            EventKind::JournalTruncated { .. } => "journal.truncated",
+        }
+    }
+
+    pub fn is_forced(&self) -> bool {
+        matches!(
+            self,
+            EventKind::RunQueued { .. }
+                | EventKind::StepDispatched { .. }
+                | EventKind::StepCompleted { .. }
+                | EventKind::GatePaused { .. }
+                | EventKind::GateApproved { .. }
+                | EventKind::StepRecoveryDecided { .. }
+                | EventKind::RunFinished { .. }
+                | EventKind::NotificationQueued { .. }
+                | EventKind::JournalTruncated { .. }
+        )
+    }
+}
+
+/// `flow.recover` 的动作（ADR-0055 §6）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RecoveryAction {
+    Retry,
+    Fail,
+    Success,
+}
+
+/// `output.pruned` 的作用域。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PruneScope {
+    Item,
+    Step,
+    Run,
+}

@@ -364,6 +364,17 @@ pub(super) fn effective(
         "flow_checkpoint" => json!(settings.flow().checkpoint),
         "flow_checkpoint_max" => json!(settings.flow().checkpoint_max),
         "flow_checkpoint_keep_days" => json!(settings.flow().checkpoint_keep_days),
+        "flow_journal_fsync" => json!(match settings.flow().journal.fsync {
+            crate::platform::settings::JournalFsync::Event => "event",
+            crate::platform::settings::JournalFsync::Tick => "tick",
+        }),
+        "flow_journal_max_events" => json!(settings.flow().journal.max_events),
+        "flow_journal_max_bytes" => json!(settings.flow().journal.max_bytes),
+        "flow_journal_on_exceed" => json!(match settings.flow().journal.on_exceed {
+            crate::platform::settings::JournalOnExceed::Compact => "compact",
+            crate::platform::settings::JournalOnExceed::Pause => "pause",
+            crate::platform::settings::JournalOnExceed::Fail => "fail",
+        }),
         "flow_max_steps_per_run" => json!(settings.flow().max_steps_per_run),
         "flow_max_bytes_per_run" => json!(settings.flow().max_bytes_per_run),
         "flow_max_run_secs" => json!(settings.flow().max_run_secs),

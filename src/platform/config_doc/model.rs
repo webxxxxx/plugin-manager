@@ -83,6 +83,8 @@ pub fn enum_options(key: &str) -> &'static [&'static str] {
         // `db` is parsed but refused at startup, so the console offers what a
         // running daemon can actually use.
         "flow_runs_store" => &["file"],
+        "flow_journal_fsync" => &["tick", "event"],
+        "flow_journal_on_exceed" => &["pause", "compact", "fail"],
         _ => &[],
     }
 }
