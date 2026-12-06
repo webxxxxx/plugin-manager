@@ -849,11 +849,9 @@ function openTriggerEditor(flowId, triggerId) {
               : [];
             latestDefinition.flow = latestDefinition.flow || {};
             latestDefinition.flow.triggers = next;
-            return api(flowDefinitionUrl(flowId), {
-              method: 'PUT',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify(latestDefinition)
-            });
+            // 替换既有定义必须带 If-Match：走唯一写入口，带上刚读到的 revision，
+            // 否则服务端会用 409 拒绝这次删除。
+            return putFlowDefinition(flowId, latestDefinition, latest.revision);
           }).then(function () {
             toast('已删除触发器 ' + triggerId, 'ok');
             dialog.close();
