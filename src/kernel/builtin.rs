@@ -57,7 +57,7 @@ impl Service {
                 Effect::Read,
                 true,
                 false,
-                json!({"type": "object", "properties": {"url": {"type": "string"}, "timeout_ms": {"type": "integer"}}, "required": ["url"]}),
+                json!({"type": "object", "properties": {"url": {"type": "string"}, "timeout_ms": {"type": "integer"}, "max_bytes": {"type": "integer"}}, "required": ["url"]}),
                 http_reply(),
             ),
             capability(
@@ -66,7 +66,7 @@ impl Service {
                 Effect::Read,
                 true,
                 false,
-                json!({"type": "object", "properties": {"url": {"type": "string"}, "timeout_ms": {"type": "integer"}}, "required": ["url"]}),
+                json!({"type": "object", "properties": {"url": {"type": "string"}, "timeout_ms": {"type": "integer"}, "max_bytes": {"type": "integer"}}, "required": ["url"]}),
                 http_reply(),
             ),
             capability(
@@ -75,7 +75,50 @@ impl Service {
                 Effect::Write,
                 false,
                 false,
-                json!({"type": "object", "properties": {"url": {"type": "string"}, "body": {"type": "string"}, "content_type": {"type": "string"}, "timeout_ms": {"type": "integer"}}, "required": ["url"]}),
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "url": {"type": "string"},
+                        "body": {"type": "string"},
+                        "body_blob": {
+                            "type": "object",
+                            "properties": {
+                                "$blob": {"type": "string"},
+                                "path": {"type": "string"},
+                                "size": {"type": "integer"}
+                            },
+                            "required": ["$blob"]
+                        },
+                        "multipart": {
+                            "type": "object",
+                            "properties": {
+                                "fields": {"type": "object", "additionalProperties": {"type": "string"}},
+                                "files": {
+                                    "type": "array",
+                                    "items": {
+                                        "type": "object",
+                                        "properties": {
+                                            "field": {"type": "string"},
+                                            "filename": {"type": "string"},
+                                            "content_type": {"type": "string"},
+                                            "blob": {
+                                                "type": "object",
+                                                "properties": {"$blob": {"type": "string"}},
+                                                "required": ["$blob"]
+                                            }
+                                        },
+                                        "required": ["field", "blob"]
+                                    }
+                                }
+                            },
+                            "required": ["files"]
+                        },
+                        "content_type": {"type": "string"},
+                        "timeout_ms": {"type": "integer"},
+                        "max_bytes": {"type": "integer"}
+                    },
+                    "required": ["url"]
+                }),
                 http_reply(),
             ),
             capability(
@@ -84,7 +127,50 @@ impl Service {
                 Effect::Write,
                 false,
                 false,
-                json!({"type": "object", "properties": {"url": {"type": "string"}, "body": {"type": "string"}, "content_type": {"type": "string"}, "timeout_ms": {"type": "integer"}}, "required": ["url"]}),
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "url": {"type": "string"},
+                        "body": {"type": "string"},
+                        "body_blob": {
+                            "type": "object",
+                            "properties": {
+                                "$blob": {"type": "string"},
+                                "path": {"type": "string"},
+                                "size": {"type": "integer"}
+                            },
+                            "required": ["$blob"]
+                        },
+                        "multipart": {
+                            "type": "object",
+                            "properties": {
+                                "fields": {"type": "object", "additionalProperties": {"type": "string"}},
+                                "files": {
+                                    "type": "array",
+                                    "items": {
+                                        "type": "object",
+                                        "properties": {
+                                            "field": {"type": "string"},
+                                            "filename": {"type": "string"},
+                                            "content_type": {"type": "string"},
+                                            "blob": {
+                                                "type": "object",
+                                                "properties": {"$blob": {"type": "string"}},
+                                                "required": ["$blob"]
+                                            }
+                                        },
+                                        "required": ["field", "blob"]
+                                    }
+                                }
+                            },
+                            "required": ["files"]
+                        },
+                        "content_type": {"type": "string"},
+                        "timeout_ms": {"type": "integer"},
+                        "max_bytes": {"type": "integer"}
+                    },
+                    "required": ["url"]
+                }),
                 http_reply(),
             ),
             capability(
@@ -303,7 +389,16 @@ fn http_reply() -> Value {
             "url": {"type": "string"},
             "body": {"type": "string"},
             "bytes": {"type": "integer"},
-            "truncated": {"type": "boolean"}
+            "truncated": {"type": "boolean"},
+            "content_type": {"type": "string"},
+            "blob": {
+                "type": "object",
+                "properties": {
+                    "$blob": {"type": "string"},
+                    "size": {"type": "integer"}
+                },
+                "required": ["$blob", "size"]
+            }
         },
         "required": ["status", "url", "body", "bytes", "truncated"]
     })

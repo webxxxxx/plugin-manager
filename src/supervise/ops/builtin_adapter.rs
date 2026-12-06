@@ -15,6 +15,7 @@ use crate::kernel::contract::{
     Wire,
 };
 use crate::kernel::failure::{Failure, Rejection};
+use crate::platform::paths::Paths;
 
 use super::builtin_file;
 use super::builtin_script;
@@ -22,11 +23,23 @@ use super::builtin_script;
 use super::builtin_url;
 
 /// 内置 adapter 的装配入口：\`tag=builtin\`。
-pub struct BuiltinLauncher;
+pub struct BuiltinLauncher {
+    paths: Option<Arc<Paths>>,
+}
+
+impl BuiltinLauncher {
+    pub fn new(paths: Option<Arc<Paths>>) -> BuiltinLauncher {
+        BuiltinLauncher { paths }
+    }
+}
 
 impl Launcher for BuiltinLauncher {
     fn launch(&self, contract: &Contract, spec: &ImplRef) -> Result<Box<dyn Wire>, Failure> {
-        Ok(Box::new(BuiltinWire::from_ref(contract, spec)))
+        Ok(Box::new(BuiltinWire::from_ref_with_paths(
+            contract,
+            spec,
+            self.paths.clone(),
+        )))
     }
 }
 
@@ -41,6 +54,8 @@ pub struct BuiltinWire {
     /// Where per-caller data directories live (`<data>/flows/<id>/data` and
     /// `<data>/plugins/<id>/data`).
     data_dir: Option<PathBuf>,
+    /// Blob store root; builtin `url` publishes binary responses here.
+    paths: Option<Arc<Paths>>,
     running: Arc<AtomicBool>,
     forced_failure: Option<crate::kernel::failure::Class>,
     /// Test-only: emit this many data events before answering, to prove the
@@ -52,7 +67,7 @@ pub struct BuiltinWire {
 impl BuiltinWire {
     #[cfg(test)]
     pub fn new(contract: Contract) -> BuiltinWire {
-        BuiltinWire::with_policy(contract, Vec::new(), None, None)
+        BuiltinWire::with_policy(contract, Vec::new(), None, None, None)
     }
 
     fn with_policy(
@@ -60,12 +75,14 @@ impl BuiltinWire {
         roots: Vec<PathBuf>,
         script_cwd: Option<PathBuf>,
         data_dir: Option<PathBuf>,
+        paths: Option<Arc<Paths>>,
     ) -> BuiltinWire {
         BuiltinWire {
             contract,
             roots,
             script_cwd,
             data_dir,
+            paths,
             running: Arc::new(AtomicBool::new(true)),
             forced_failure: None,
             #[cfg(test)]
@@ -101,7 +118,16 @@ impl BuiltinWire {
 
     /// The launcher entry: the service spec carries the runtime roots the
     /// supervisor bound at reload.
+    #[cfg(test)]
     pub fn from_ref(contract: &Contract, spec: &ImplRef) -> BuiltinWire {
+        BuiltinWire::from_ref_with_paths(contract, spec, None)
+    }
+
+    pub fn from_ref_with_paths(
+        contract: &Contract,
+        spec: &ImplRef,
+        paths: Option<Arc<Paths>>,
+    ) -> BuiltinWire {
         let roots = spec
             .binding
             .get("roots")
@@ -124,7 +150,7 @@ impl BuiltinWire {
             .get("data")
             .and_then(Value::as_str)
             .map(PathBuf::from);
-        BuiltinWire::with_policy(contract.clone(), roots, script_cwd, data_dir)
+        BuiltinWire::with_policy(contract.clone(), roots, script_cwd, data_dir, paths)
     }
 
     #[cfg(test)]
@@ -182,6 +208,7 @@ impl BuiltinWire {
                 cancel,
                 &self.contract.limits,
                 events,
+                self.paths.as_deref(),
             );
         }
         #[cfg(not(feature = "flow"))]
@@ -290,6 +317,7 @@ impl Wire for BuiltinWire {
             && matches!(invocation.capability.as_str(), "sse" | "ws")
         {
             let limits = self.contract.limits;
+            let paths = self.paths.clone();
             let capability = invocation.capability.as_str().to_string();
             let running = self.running.clone();
             let done = std::sync::Arc::new(std::sync::Mutex::new(Some(done)));
@@ -316,6 +344,7 @@ impl Wire for BuiltinWire {
                             &invocation.cancel,
                             &limits,
                             events.as_ref(),
+                            paths.as_deref(),
                         )
                     };
                     done(value.map(Reply::Value));
@@ -340,6 +369,7 @@ impl Wire for BuiltinWire {
                 roots: self.roots.clone(),
                 script_cwd: self.script_cwd.clone(),
                 data_dir: self.data_dir.clone(),
+                paths: self.paths.clone(),
                 running: self.running.clone(),
                 forced_failure: self.forced_failure,
                 #[cfg(test)]
@@ -538,6 +568,53 @@ mod tests {
         {
             Reply::Value(value) => assert_eq!(value["text"], "hi"),
         }
+    }
+
+    #[test]
+    fn the_url_builtin_publishes_binary_responses_through_the_bound_blob_store() {
+        let dir = crate::platform::test_support::TempDir::new();
+        let paths = std::sync::Arc::new(Paths::under(&dir.0));
+        let body = vec![0x89, b'P', b'N', b'G'];
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listener");
+        let port = listener.local_addr().expect("addr").port();
+        let expected = body.clone();
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().expect("accept");
+            let mut request = [0u8; 8192];
+            let _ = std::io::Read::read(&mut socket, &mut request);
+            let mut response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                expected.len()
+            )
+            .into_bytes();
+            response.extend_from_slice(&expected);
+            std::io::Write::write_all(&mut socket, &response).expect("write");
+        });
+
+        let service = Service::builtin_url(&crate::platform::limits::test_default());
+        let mut instance = Instance::new(
+            service.contract.clone(),
+            Box::new(BuiltinWire::from_ref_with_paths(
+                &service.contract,
+                service.impl_ref.as_ref().expect("spec"),
+                Some(paths.clone()),
+            )),
+        )
+        .expect("valid contract");
+        let Reply::Value(value) = instance
+            .call_blocking(Invocation::new(
+                "get",
+                json!({"url": format!("http://127.0.0.1:{port}/")}),
+                std::time::Duration::from_secs(5),
+            ))
+            .expect("get");
+        server.join().expect("server");
+        assert_eq!(value["body"], "");
+        let id = value["blob"]["$blob"].as_str().expect("blob id");
+        assert_eq!(
+            crate::platform::storage::read(&paths, id).expect("stored"),
+            body
+        );
     }
 
     #[test]
@@ -890,7 +967,7 @@ mod tests {
     #[test]
     fn the_svc_tag_is_registered_at_the_test_assembly_point() {
         let mut launchers = crate::kernel::contract::Launchers::default();
-        launchers.register("builtin", Box::new(BuiltinLauncher));
+        launchers.register("builtin", Box::new(BuiltinLauncher::new(None)));
         match launchers.launch(
             contract(),
             &ImplRef {
