@@ -104,10 +104,14 @@ entries (#428), plus an optional `core/` directory:
     LICENSE
     core/*.spk          optional host-managed core packages (ADR-0050)
 
-`core/` is only present when the release job passes `--core-dir`; `svcd
---install` and `svcd upgrade` unpack its `.spk` files into `data/cores` once,
-and the daemon never reads the directory at boot (#640). A target with no
-listed core package ships no `core/` directory.
+`core/` is only present when the release job passes `--core-dir`.
+`tools/core_packages.py` downloads the rows from the plugins catalog
+(`docs/core.json`), `plugin verify --pubkey docs/signing.pub` checks each
+signature with the job's own binary (under qemu for cross rows), and
+`package_release.py --core-dir incoming/core` packages them; `svcd --install`
+and `svcd upgrade` unpack them into `data/cores` once, and the daemon never
+reads the directory at boot (#639, #640). A target with no catalog row ships no
+`core/` directory.
 
 The `svc` / `plugin` / `mcp` entry names are **not** in the archive. `svcd
 --install` creates them in the install tree — hard links on Unix, copies on

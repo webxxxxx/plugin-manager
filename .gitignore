@@ -1,5 +1,11 @@
 /target
 
+# build.yml 的 core 包暂存与验签替身（#639）；本地复跑同一套步骤时产生
+/incoming/
+/signing.pub
+/plugin
+/plugin.exe
+
 # 每票的 worktree（仓库内，git 忽略）
 /.worktrees/
 /size-report.json

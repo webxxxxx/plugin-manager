@@ -390,7 +390,7 @@ def main(argv=None):
     parser.add_argument("--extra", action="append", default=[], help="additional file to put at the archive root; repeatable")
     parser.add_argument(
         "--core-dir",
-        help="directory of .spk core packages to put under core/ (ADR-0050); repeat the flag per directory",
+        help="directory of .spk core packages to put under core/ (ADR-0050); may be empty; repeatable",
         action="append",
         default=[],
     )
@@ -439,9 +439,10 @@ def main(argv=None):
     for directory in args.core_dir:
         if not os.path.isdir(directory):
             return fail("--core-dir is not a directory: " + directory)
+        # An empty directory is legal: the target has no catalog row, so the
+        # archive ships no `core/` (#639). The directory must exist, though, so
+        # a typo is still an error.
         found = sorted(glob.glob(os.path.join(directory, "*.spk")))
-        if not found:
-            return fail("--core-dir holds no .spk packages: " + directory)
         for path in found:
             name = os.path.basename(path)
             if name in shipped_names:
