@@ -25,6 +25,7 @@ use crate::platform::storage;
 const MAX_BODY: usize = 1024 * 1024;
 const MAX_BODY_LIMIT: usize = 32 * 1024 * 1024;
 const MAX_UPLOAD: usize = 32 * 1024 * 1024;
+const MAX_MULTIPART_FILES: usize = 32;
 const MAX_REDIRECTS: usize = 5;
 
 pub(crate) fn dispatch(
@@ -50,7 +51,7 @@ pub(crate) fn dispatch(
         "get" => ("GET", Payload::None, None),
         "head" => ("HEAD", Payload::None, None),
         "post" | "put" => {
-            let (payload, content_type) = request_payload(arguments)?;
+            let (payload, content_type) = request_payload(paths, arguments)?;
             (
                 if capability == "post" { "POST" } else { "PUT" },
                 payload,
@@ -144,7 +145,10 @@ enum Payload {
     Bytes(Vec<u8>),
 }
 
-fn request_payload(arguments: &Value) -> Result<(Payload, Option<String>), Failure> {
+fn request_payload(
+    paths: Option<&Paths>,
+    arguments: &Value,
+) -> Result<(Payload, Option<String>), Failure> {
     let has_body = arguments.get("body").is_some();
     let has_blob = arguments.get("body_blob").is_some();
     let has_multipart = arguments.get("multipart").is_some();
@@ -159,10 +163,10 @@ fn request_payload(arguments: &Value) -> Result<(Payload, Option<String>), Failu
         ));
     }
     if let Some(multipart) = arguments.get("multipart") {
-        return multipart_payload(multipart);
+        return multipart_payload(paths, multipart);
     }
     if let Some(blob) = arguments.get("body_blob") {
-        let bytes = read_blob(blob)?;
+        let bytes = read_blob(paths, blob, MAX_UPLOAD)?;
         let content_type = arguments
             .get("content_type")
             .and_then(Value::as_str)
@@ -186,38 +190,36 @@ fn request_payload(arguments: &Value) -> Result<(Payload, Option<String>), Failu
     Ok((Payload::Text(text.to_string()), Some(content_type)))
 }
 
-/// 读取宿主已经解析过的 `$blob` 参数。`path` 只接受带 `$blob` 的对象，
-/// 避免普通 JSON 里伪造一个 path 就读到宿主文件。
-fn read_blob(value: &Value) -> Result<Vec<u8>, Failure> {
+/// 读取 `$blob` 参数。只认 id，path 由宿主按 id 解析；调用方伪造 path 不会
+/// 让 url 能力读到 blob store 之外的文件。
+fn read_blob(paths: Option<&Paths>, value: &Value, limit: usize) -> Result<Vec<u8>, Failure> {
     let object = value
         .as_object()
         .ok_or_else(|| failure("body_blob must be a $blob reference"))?;
-    if object.get("$blob").and_then(Value::as_str).is_none() {
-        return Err(failure("body_blob must be a $blob reference"));
+    let id = object
+        .get("$blob")
+        .and_then(Value::as_str)
+        .ok_or_else(|| failure("body_blob must be a $blob reference"))?;
+    let paths = paths.ok_or_else(|| failure("blob store is not available in this build"))?;
+    let path = storage::locate(paths, id)
+        .map_err(|error| failure(format!("resolve blob {id}: {error}")))?;
+    let size = fs::metadata(&path)
+        .map_err(|error| failure(format!("read blob metadata {id}: {error}")))?
+        .len();
+    if size > limit as u64 {
+        return Err(failure("blob is larger than the request limit"));
     }
-    let path = object.get("path").and_then(Value::as_str).ok_or_else(|| {
-        failure("body_blob has no resolved path; the host must resolve $blob first")
-    })?;
-    if object
-        .get("size")
-        .and_then(Value::as_u64)
-        .is_some_and(|size| size > MAX_UPLOAD as u64)
-    {
-        return Err(failure("blob is larger than 32 MiB"));
-    }
-    let bytes = fs::read(path).map_err(|error| failure(format!("read blob {path}: {error}")))?;
-    if bytes.len() > MAX_UPLOAD {
-        return Err(failure("blob is larger than 32 MiB"));
-    }
-    if let Some(size) = object.get("size").and_then(Value::as_u64) {
-        if size != bytes.len() as u64 {
-            return Err(failure("blob size does not match the resolved file"));
-        }
+    let bytes = fs::read(&path).map_err(|error| failure(format!("read blob {id}: {error}")))?;
+    if bytes.len() > limit {
+        return Err(failure("blob is larger than the request limit"));
     }
     Ok(bytes)
 }
 
-fn multipart_payload(value: &Value) -> Result<(Payload, Option<String>), Failure> {
+fn multipart_payload(
+    paths: Option<&Paths>,
+    value: &Value,
+) -> Result<(Payload, Option<String>), Failure> {
     let object = value
         .as_object()
         .ok_or_else(|| failure("multipart must be an object"))?;
@@ -225,6 +227,9 @@ fn multipart_payload(value: &Value) -> Result<(Payload, Option<String>), Failure
         .get("files")
         .and_then(Value::as_array)
         .ok_or_else(|| failure("multipart.files must be an array"))?;
+    if files.len() > MAX_MULTIPART_FILES {
+        return Err(failure("multipart.files has too many entries"));
+    }
     let boundary = format!(
         "svcd-{}-{}",
         std::process::id(),
@@ -243,6 +248,9 @@ fn multipart_payload(value: &Value) -> Result<(Payload, Option<String>), Failure
                 .as_str()
                 .ok_or_else(|| failure("multipart.fields values must be strings"))?;
             let name = header_token(name)?;
+            if body.len() + value.len() + 128 > MAX_UPLOAD {
+                return Err(failure("multipart body is larger than 32 MiB"));
+            }
             body.extend_from_slice(
                 format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n")
                     .as_bytes(),
@@ -273,7 +281,8 @@ fn multipart_payload(value: &Value) -> Result<(Payload, Option<String>), Failure
         let blob = file
             .get("blob")
             .ok_or_else(|| failure("multipart file is missing blob"))?;
-        let bytes = read_blob(blob)?;
+        let limit = MAX_UPLOAD.saturating_sub(body.len() + 256);
+        let bytes = read_blob(paths, blob, limit)?;
         body.extend_from_slice(
             format!(
                 "--{boundary}\r\nContent-Disposition: form-data; name=\"{field}\"; filename=\"{filename}\"\r\nContent-Type: {content_type}\r\n\r\n"
@@ -310,7 +319,7 @@ fn response_limit(arguments: &Value) -> usize {
         .unwrap_or(MAX_BODY)
 }
 
-fn is_text_response(content_type: &str, bytes: &[u8]) -> bool {
+fn is_text_response(content_type: &str, bytes: &[u8], truncated: bool) -> bool {
     let media = content_type
         .split(';')
         .next()
@@ -320,33 +329,23 @@ fn is_text_response(content_type: &str, bytes: &[u8]) -> bool {
     if media.is_empty() {
         return std::str::from_utf8(bytes).is_ok();
     }
-    if media.starts_with("text/") {
-        return true;
-    }
-    if media.ends_with("+json") || media.ends_with("+xml") {
-        return true;
-    }
-    if matches!(
-        media.as_str(),
-        "application/json"
-            | "application/xml"
-            | "application/javascript"
-            | "application/x-javascript"
-            | "application/x-www-form-urlencoded"
-            | "image/svg+xml"
-    ) {
-        return true;
+    let text_media = media.starts_with("text/")
+        || media.ends_with("+json")
+        || media.ends_with("+xml")
+        || matches!(
+            media.as_str(),
+            "application/json" | "application/xml" | "image/svg+xml"
+        );
+    if text_media {
+        // 完整文本必须是 UTF-8；截断可能切在多字节字符中间，仍按旧行为展示。
+        return truncated || std::str::from_utf8(bytes).is_ok();
     }
     if media.starts_with("image/")
         || media.starts_with("audio/")
         || media.starts_with("video/")
         || matches!(
             media.as_str(),
-            "application/pdf"
-                | "application/zip"
-                | "application/gzip"
-                | "application/x-tar"
-                | "application/octet-stream"
+            "application/pdf" | "application/octet-stream"
         )
     {
         return false;
@@ -364,7 +363,7 @@ fn result(
     max_bytes: usize,
 ) -> Result<Value, Failure> {
     let content_type = content_type.unwrap_or("");
-    if is_text_response(content_type, bytes) {
+    if is_text_response(content_type, bytes, truncated) {
         return Ok(json!({
             "status": status,
             "url": url.as_str(),
@@ -423,15 +422,12 @@ fn execute(
     let request = match method {
         "GET" => agent.get(url.as_str()),
         "HEAD" => agent.head(url.as_str()),
-        "POST" => {
-            let mut request = agent.post(url.as_str());
-            if let Some(value) = content_type {
-                request = request.set("Content-Type", value);
-            }
-            request
-        }
-        "PUT" => {
-            let mut request = agent.put(url.as_str());
+        "POST" | "PUT" => {
+            let mut request = if method == "POST" {
+                agent.post(url.as_str())
+            } else {
+                agent.put(url.as_str())
+            };
             if let Some(value) = content_type {
                 request = request.set("Content-Type", value);
             }
@@ -755,7 +751,7 @@ ok",
 
     #[test]
     fn head_with_a_binary_content_type_does_not_create_an_empty_blob() {
-        let paths = paths_for_test();
+        let (_dir, paths) = paths_for_test();
         let (port, handle) = serve_bytes(vec![response_with("image/png", &[])]);
         let value = dispatch(
             "head",
@@ -791,8 +787,10 @@ ok",
         assert_eq!(value["status"], 201);
     }
 
-    fn paths_for_test() -> Paths {
-        Paths::under(&crate::platform::test_support::temp_name("url-blob"))
+    fn paths_for_test() -> (crate::platform::test_support::TempDir, Paths) {
+        let dir = crate::platform::test_support::TempDir::new();
+        let paths = Paths::under(&dir.0);
+        (dir, paths)
     }
 
     fn response_with(content_type: &str, body: &[u8]) -> Vec<u8> {
@@ -808,7 +806,7 @@ ok",
 
     #[test]
     fn a_binary_response_is_stored_as_a_blob() {
-        let paths = paths_for_test();
+        let (_dir, paths) = paths_for_test();
         let png = vec![0x89, b'P', b'N', b'G', 13, 10, 26, 10];
         let (port, handle) = serve_bytes(vec![response_with("image/png", &png)]);
         let value = dispatch(
@@ -830,7 +828,7 @@ ok",
 
     #[test]
     fn a_non_utf8_body_without_a_type_is_a_blob() {
-        let paths = paths_for_test();
+        let (_dir, paths) = paths_for_test();
         let bytes = vec![0xff, 0x00, 0xfe];
         let (port, handle) = serve_bytes(vec![response_with("", &bytes)]);
         let value = dispatch(
@@ -849,8 +847,28 @@ ok",
     }
 
     #[test]
+    fn a_non_utf8_text_response_is_a_blob() {
+        let (_dir, paths) = paths_for_test();
+        let bytes = vec![0xff, 0xfe];
+        let (port, handle) = serve_bytes(vec![response_with("text/plain", &bytes)]);
+        let value = dispatch(
+            "get",
+            &json!({"url": format!("http://127.0.0.1:{port}/")}),
+            Duration::from_secs(5),
+            &CancelToken::default(),
+            &Limits::default(),
+            None,
+            Some(&paths),
+        )
+        .expect("blob response");
+        handle.join().expect("server");
+        assert_eq!(value["body"], "");
+        assert!(value["blob"]["$blob"].is_string(), "{value}");
+    }
+
+    #[test]
     fn a_truncated_binary_response_is_refused() {
-        let paths = paths_for_test();
+        let (_dir, paths) = paths_for_test();
         let (port, handle) = serve_bytes(vec![response_with("image/png", &[1, 2, 3, 4])]);
         let error = dispatch(
             "get",
@@ -868,10 +886,11 @@ ok",
 
     #[test]
     fn post_uploads_a_blob_body() {
-        let paths = paths_for_test();
+        let (dir, paths) = paths_for_test();
         let bytes = vec![0x89, b'P', b'N', b'G'];
         let meta = storage::put_bytes(&paths, &bytes).expect("put blob");
-        let path = storage::path(&paths, &meta.id).expect("blob path");
+        let secret = dir.0.join("secret.txt");
+        std::fs::write(&secret, b"secret").expect("secret");
         let (port, receiver, handle) =
             serve_capture("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
         let value = dispatch(
@@ -879,7 +898,7 @@ ok",
             &json!({
                 "url": format!("http://127.0.0.1:{port}/"),
                 "content_type": "image/png",
-                "body_blob": {"$blob": meta.id, "path": path.to_string_lossy(), "size": bytes.len()}
+                "body_blob": {"$blob": meta.id, "path": secret.to_string_lossy(), "size": 6}
             }),
             Duration::from_secs(5),
             &CancelToken::default(),
@@ -902,10 +921,9 @@ ok",
 
     #[test]
     fn post_builds_a_multipart_body() {
-        let paths = paths_for_test();
+        let (_dir, paths) = paths_for_test();
         let bytes = vec![0x89, b'P', b'N', b'G'];
         let meta = storage::put_bytes(&paths, &bytes).expect("put blob");
-        let path = storage::path(&paths, &meta.id).expect("blob path");
         let (port, receiver, handle) =
             serve_capture("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
         let value = dispatch(
@@ -918,7 +936,7 @@ ok",
                         "field": "image",
                         "filename": "a.png",
                         "content_type": "image/png",
-                        "blob": {"$blob": meta.id, "path": path.to_string_lossy(), "size": bytes.len()}
+                        "blob": {"$blob": meta.id}
                     }]
                 }
             }),

@@ -118,11 +118,6 @@ impl BuiltinWire {
 
     /// The launcher entry: the service spec carries the runtime roots the
     /// supervisor bound at reload.
-    #[cfg(test)]
-    pub fn from_ref(contract: &Contract, spec: &ImplRef) -> BuiltinWire {
-        BuiltinWire::from_ref_with_paths(contract, spec, None)
-    }
-
     pub fn from_ref_with_paths(
         contract: &Contract,
         spec: &ImplRef,
@@ -466,6 +461,10 @@ mod tests {
         sample_contract(Limits::default())
     }
 
+    fn builtin_wire(contract: &Contract, spec: &ImplRef) -> BuiltinWire {
+        BuiltinWire::from_ref_with_paths(contract, spec, None)
+    }
+
     fn normal() -> Instance {
         Instance::new(contract(), Box::new(BuiltinWire::new(contract()))).expect("valid contract")
     }
@@ -492,7 +491,7 @@ mod tests {
         let service = Service::builtin_url(&crate::platform::limits::test_default());
         let mut instance = Instance::new(
             service.contract.clone(),
-            Box::new(BuiltinWire::from_ref(
+            Box::new(builtin_wire(
                 &service.contract,
                 service.impl_ref.as_ref().expect("spec"),
             )),
@@ -541,7 +540,7 @@ mod tests {
         }
         let mut instance = Instance::new(
             service.contract.clone(),
-            Box::new(BuiltinWire::from_ref(
+            Box::new(builtin_wire(
                 &service.contract,
                 service.impl_ref.as_ref().expect("spec"),
             )),
@@ -627,7 +626,7 @@ mod tests {
         }
         let mut instance = Instance::new(
             service.contract.clone(),
-            Box::new(BuiltinWire::from_ref(
+            Box::new(builtin_wire(
                 &service.contract,
                 service.impl_ref.as_ref().expect("spec"),
             )),
@@ -674,7 +673,7 @@ mod tests {
         }
         let mut instance = Instance::new(
             service.contract.clone(),
-            Box::new(BuiltinWire::from_ref(
+            Box::new(builtin_wire(
                 &service.contract,
                 service.impl_ref.as_ref().expect("spec"),
             )),
@@ -709,7 +708,7 @@ mod tests {
         }
         let mut instance = Instance::new(
             service.contract.clone(),
-            Box::new(BuiltinWire::from_ref(
+            Box::new(builtin_wire(
                 &service.contract,
                 service.impl_ref.as_ref().expect("spec"),
             )),
@@ -732,7 +731,7 @@ mod tests {
         }
         let mut instance = Instance::new(
             bare.contract.clone(),
-            Box::new(BuiltinWire::from_ref(
+            Box::new(builtin_wire(
                 &bare.contract,
                 bare.impl_ref.as_ref().expect("spec"),
             )),
@@ -798,7 +797,7 @@ mod tests {
         }
         let mut instance = Instance::new(
             service.contract.clone(),
-            Box::new(BuiltinWire::from_ref(
+            Box::new(builtin_wire(
                 &service.contract,
                 service.impl_ref.as_ref().expect("spec"),
             )),
@@ -825,7 +824,7 @@ mod tests {
         let service = Service::builtin_url(&crate::platform::limits::test_default());
         let mut instance = Instance::new(
             service.contract.clone(),
-            Box::new(BuiltinWire::from_ref(
+            Box::new(builtin_wire(
                 &service.contract,
                 service.impl_ref.as_ref().expect("spec"),
             )),
@@ -865,7 +864,7 @@ mod tests {
         }
         let mut instance = Instance::new(
             service.contract.clone(),
-            Box::new(BuiltinWire::from_ref(
+            Box::new(builtin_wire(
                 &service.contract,
                 service.impl_ref.as_ref().expect("spec"),
             )),
