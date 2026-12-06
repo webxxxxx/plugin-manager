@@ -301,17 +301,19 @@ mod tests {
         verify(&paths, &unsigned_plugin, Domain::Plugin, true, false)
             .expect("unsigned plugin under allow_insecure_install");
         assert!(verify(&paths, &unsigned_plugin, Domain::Plugin, false, false).is_err());
-        // ...and it stops at the core domain, naming the reason instead of
-        // sending the operator to a setting that cannot help.
+        // ...and it stops at the core domain, naming the reason without
+        // pointing the operator at a setting that cannot help.
         let error = verify(&paths, &unsigned_core, Domain::Core, true, false)
             .err()
             .expect("an unsigned core is host code");
         assert!(error.detail().contains("system component"), "{error}");
         assert!(
-            error
-                .detail()
-                .contains("allow_insecure_install covers plugins only"),
+            error.detail().contains("sign it with a key in trust.d"),
             "{error}"
+        );
+        assert!(
+            !error.detail().contains("allow_insecure_install"),
+            "the core refusal must not mention the plugin-only setting: {error}"
         );
         // The declaration routes the package to the core half, and the core
         // policy has no insecure opt-in: the same upload that widens a plugin

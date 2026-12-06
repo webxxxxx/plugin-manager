@@ -81,11 +81,11 @@ pub(crate) fn unsigned_package_message(second_entry: Option<&str>) -> String {
 /// The same refusal for a host-managed core package (ADR-0050).
 ///
 /// The plugin advice is wrong here: `allow_insecure_install` covers plugins
-/// only, so the message must not send the operator to a setting that cannot
-/// help. Only a host-publisher signature installs a core.
+/// only, so the message names the one setting that cannot help and stops at
+/// the signature requirement. Only a host-publisher signature installs a core.
 pub(crate) fn core_unsigned_message(second_entry: Option<&str>) -> String {
     format!(
-        "system component is not signed by the host publisher: {}; sign it with a key in trust.d (allow_insecure_install covers plugins only)",
+        "system component is not signed by the host publisher: {}; sign it with a key in trust.d",
         missing_signature(second_entry)
     )
 }
