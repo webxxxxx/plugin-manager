@@ -48,7 +48,7 @@ impl ActiveRun {
             )
         };
         if !join {
-            self.record_admission(id, false, None);
+            self.record_admission(id, false, None, clock, env);
             self.settle_skipped(id, SkipReason::Join, clock.epoch_ms(), env);
             return true;
         }
@@ -62,18 +62,18 @@ impl ActiveRun {
                 .unwrap_or(Ok(true));
             match checked {
                 Ok(true) => {
-                    self.record_admission(id, true, declared_when.then_some(true));
+                    self.record_admission(id, true, declared_when.then_some(true), clock, env);
                     if let Some(step) = self.steps.get_mut(id) {
                         step.when_checked = true;
                     }
                 }
                 Ok(false) => {
-                    self.record_admission(id, true, Some(false));
+                    self.record_admission(id, true, Some(false), clock, env);
                     self.settle_skipped(id, SkipReason::When, clock.epoch_ms(), env);
                     return true;
                 }
                 Err(error) => {
-                    self.record_admission(id, true, None);
+                    self.record_admission(id, true, None, clock, env);
                     self.settle_failed(id, eval_failure(error), clock.epoch_ms(), clock, env);
                     return true;
                 }
@@ -187,7 +187,14 @@ impl ActiveRun {
 
     /// #625：把这次准入判定写进 step 记录。只在判定确实发生时调用；
     /// 从未就绪（取消/未跑到）的步骤没有这个字段。
-    fn record_admission(&mut self, id: &str, admitted: bool, when: Option<bool>) {
+    fn record_admission(
+        &mut self,
+        id: &str,
+        admitted: bool,
+        when: Option<bool>,
+        clock: &Clock,
+        env: &mut RunEnv,
+    ) {
         let (record_index, admission) = {
             let Some(step) = self.flow.step(id) else {
                 return;
@@ -220,5 +227,6 @@ impl ActiveRun {
             )
         };
         self.record.steps[record_index].admission = Some(admission);
+        self.record_admitted(id, clock.epoch_ms(), env);
     }
 }

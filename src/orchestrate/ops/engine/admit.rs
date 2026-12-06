@@ -55,6 +55,23 @@ impl Engine {
             enqueue.cancel,
         );
         captured.apply(&mut run.record);
+        if let Err(detail) = run.start_journal(&self.journal, &self.store, clock.epoch_ms()) {
+            // journal 写不进去就 fail closed：不入队、不返回 run id。
+            log_line(
+                &mut self.log,
+                clock.epoch_ms(),
+                Level::Error,
+                &format!("run {id} journal write failed: {detail}"),
+            );
+            if let Some(done) = run.reply.take() {
+                done(Err(Failure::new(
+                    Class::ImplementationError,
+                    Retry::Never,
+                    format!("run journal unavailable: {detail}"),
+                )));
+            }
+            return;
+        }
         if checkpoint {
             self.save_checkpoint_meta(&run, "each", clock);
         }
@@ -141,6 +158,20 @@ impl Engine {
             None,
         );
         captured.apply(&mut run.record);
+        if let Err(detail) = run.start_journal(&self.journal, &self.store, clock.epoch_ms()) {
+            // journal 写不进去就 fail closed：不入队、不返回 run id。
+            log_line(
+                &mut self.log,
+                clock.epoch_ms(),
+                Level::Error,
+                &format!("run {id} journal write failed: {detail}"),
+            );
+            return Err(Failure::new(
+                Class::ImplementationError,
+                Retry::Never,
+                format!("run journal unavailable: {detail}"),
+            ));
+        }
         if checkpoint {
             self.save_checkpoint_meta(&run, "each", clock);
         }

@@ -46,6 +46,17 @@ fn unknown(id: &str) -> ProblemError {
     Problem::UnknownService.error(format!("unknown flow: {id}"))
 }
 
+/// 启动恢复用的 flow 定义来源（#692）：引擎只认这个 trait，不 import supervise。
+pub(crate) struct PlanSource<'a> {
+    pub host: &'a Supervisor,
+}
+
+impl crate::orchestrate::ops::engine::FlowSource for PlanSource<'_> {
+    fn plan(&self, service: &str) -> Option<(Flow, Value)> {
+        plan(self.host, service).ok()
+    }
+}
+
 fn plan(host: &Supervisor, id: &str) -> Result<(Flow, Value), ProblemError> {
     let binding = binding(host, id).ok_or_else(|| unknown(id))?;
     let flow = crate::orchestrate::parse(&binding, &host.config.limits)

@@ -293,6 +293,43 @@ fn flow_authoring_methods_parse() {
     };
     assert!(from.is_none() && !force);
 
+    // #692：flow.recover 的三动作与「显式 null 也是一次成功输出」。
+    use crate::orchestrate::ops::journal::RecoveryAction;
+    let Command::FlowRecover {
+        run,
+        step,
+        item,
+        action,
+        output,
+        note,
+    } = command(
+        "flow.recover",
+        json!({"id": "r-1", "step": "two", "item": 3, "action": "success",
+               "output": null, "note": "checked"}),
+    )
+    else {
+        panic!("flow.recover did not parse");
+    };
+    assert_eq!(run, "r-1");
+    assert_eq!(step.as_deref(), Some("two"));
+    assert_eq!(item, Some(3));
+    assert_eq!(action, RecoveryAction::Success);
+    assert_eq!(output, Some(Value::Null), "显式 null 是合法输出");
+    assert_eq!(note.as_deref(), Some("checked"));
+    let Command::FlowRecover { action, output, .. } =
+        command("flow.recover", json!({"run": "r-1", "action": "retry"}))
+    else {
+        panic!("flow.recover retry did not parse");
+    };
+    assert_eq!(action, RecoveryAction::Retry);
+    assert!(output.is_none(), "没给 output 就是 None");
+    let Command::FlowJournalCompact { run } =
+        command("flow.journal.compact", json!({"run": "r-1"}))
+    else {
+        panic!("flow.journal.compact did not parse");
+    };
+    assert_eq!(run, "r-1");
+
     let Command::FlowCheckpoints { flow } = command("flow.checkpoints", json!({"flow": "digest"}))
     else {
         panic!("flow.checkpoints did not parse");
@@ -366,6 +403,14 @@ fn flow_authoring_methods_parse() {
         ),
         ("flow.runs", json!({"limit": 0}), "limit must be between"),
         ("flow.runs", json!({"limit": 1001}), "limit must be between"),
+        ("flow.recover", json!({"id": "r-1"}), "requires action"),
+        (
+            "flow.recover",
+            json!({"id": "r-1", "action": "maybe"}),
+            "retry|fail|success",
+        ),
+        ("flow.recover", json!({"action": "retry"}), "requires id or run"),
+        ("flow.journal.compact", json!({}), "requires id or run"),
     ] {
         let error = call(method, params).unwrap_err();
         let error = error.error.expect("error");

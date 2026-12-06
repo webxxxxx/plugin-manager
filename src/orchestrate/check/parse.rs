@@ -1,6 +1,7 @@
 //! 定义解析：把一份 flow 值解析成校验过的 `Flow`。
 
 use super::*;
+use crate::orchestrate::model::RecoveryPolicy;
 /// Parse and statically validate one `flow` section.
 pub fn parse(value: &Value, limits: &crate::platform::limits::Limits) -> Result<Flow, Error> {
     let object = value
@@ -15,6 +16,7 @@ pub fn parse(value: &Value, limits: &crate::platform::limits::Limits) -> Result<
 
     let consts = parse_consts(object.get("const"))?;
     let checkpoint = parse_checkpoint(object.get("checkpoint"))?;
+    let recovery = parse_recovery(object.get("recovery"))?;
     let flow_limits = parse_limits(object.get("limits"))?;
     let raw = parse_steps(object.get("steps"))?;
     let graph = dag::build(&raw)?;
@@ -60,7 +62,20 @@ pub fn parse(value: &Value, limits: &crate::platform::limits::Limits) -> Result<
         triggers,
         on_complete,
         on_error,
+        recovery,
     })
+}
+
+/// flow.recovery（#692）：未知 in-flight step 的分流策略，默认 pause。
+pub(crate) fn parse_recovery(value: Option<&Value>) -> Result<RecoveryPolicy, Error> {
+    match value {
+        None | Some(Value::Null) => Ok(RecoveryPolicy::Pause),
+        Some(Value::String(text)) => RecoveryPolicy::parse(text)
+            .ok_or_else(|| Error::schema("flow.recovery must be auto | pause | fail")),
+        Some(_) => Err(Error::schema(
+            "flow.recovery must be a string: auto | pause | fail",
+        )),
+    }
 }
 
 pub(crate) fn parse_consts(value: Option<&Value>) -> Result<BTreeMap<String, Value>, Error> {

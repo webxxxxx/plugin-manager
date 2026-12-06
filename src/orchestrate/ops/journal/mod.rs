@@ -18,10 +18,11 @@
 //! 临时文件，append/read/compact 由单元/集成测试驱动，所以非 test 构建暂时
 //! 允许 dead code。接入引擎时删掉这条 `cfg_attr`。
 
+
+// #692 已把 writer/reader 接进引擎；剩下的公开面（快照、事件名、读取器尾部、
+// writer 计数）是 #693 replay 与 #694 retention 的入口，现在只有测试在用。
+// 它们不是旧实现，删掉等于给下一张票重写一遍；等 #693/#694 用上再撤这条豁免。
 #![cfg_attr(not(test), allow(dead_code))]
-// 接入引擎前，非 test 构建用不到读/写端的大部分入口；这些 re-export 是 #692
-// 的公开面，先用同一条临时豁免压住，接入时与上一行一起删。
-#![cfg_attr(not(test), allow(unused_imports))]
 
 use std::fmt;
 use std::io;
@@ -38,7 +39,7 @@ mod tests;
 pub use config::{
     Boundary, FsyncMode, JournalConfig, JournalLimit, LimitCause, LimitHit, OnExceed,
 };
-pub use event::{Event, EventKind, PruneScope, RecoveryAction, MAX_EVENT_BYTES, SCHEMA};
+pub use event::{Event, EventKind, RecoveryAction, MAX_EVENT_BYTES, SCHEMA};
 #[allow(unused_imports)] // #692 从这里取 snapshot/truncation 类型
 pub use reader::{Gap, JournalRead, Snapshot, Truncation};
 #[allow(unused_imports)] // #692 从这里取 writer 类型

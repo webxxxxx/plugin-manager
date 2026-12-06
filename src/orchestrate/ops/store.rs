@@ -160,9 +160,17 @@ impl FileStore {
 
     /// Startup repair: a queued/running record cannot be resumed, so it becomes
     /// failed with the documented detail. Returns the repaired ids.
-    pub fn mark_interrupted(&self, finished_at: &str) -> Vec<String> {
+    /// 带 journal 的 run 不在这里修：journal 是权威，启动恢复会重建它们（#692）。
+    pub fn mark_interrupted_except(
+        &self,
+        finished_at: &str,
+        recovered: &std::collections::BTreeSet<String>,
+    ) -> Vec<String> {
         let mut repaired = Vec::new();
         for mut record in self.scan() {
+            if recovered.contains(&record.id) {
+                continue;
+            }
             if !matches!(
                 record.state,
                 RunState::Queued | RunState::Running | RunState::Paused
@@ -185,9 +193,17 @@ impl FileStore {
     /// Startup repair for the notification slot: a `pending` notification has
     /// no sender left, so it becomes `failed` with the documented detail. The
     /// run's terminal state does not change. Returns the repaired ids.
-    pub fn fail_pending_notifications(&self, finished_at: &str) -> Vec<String> {
+    /// 带 journal 的通知由 outbox 重发，不在启动时标 failed（#692）。
+    pub fn fail_pending_notifications_except(
+        &self,
+        finished_at: &str,
+        recovered: &std::collections::BTreeSet<String>,
+    ) -> Vec<String> {
         let mut repaired = Vec::new();
         for mut record in self.scan() {
+            if recovered.contains(&record.id) {
+                continue;
+            }
             let Some(notification) = record.notification.as_mut() else {
                 continue;
             };
@@ -282,6 +298,24 @@ impl FileStore {
                 }
             }
         }
+        // journal 与 snapshot 里的 sha256: 引用同样是活引用（#692）：step 的输入/
+        // 输出与通知参数只存在 journal 里，记录文件看不到它们。
+        if let Ok(journal_files) = fs::read_dir(&self.root) {
+            for entry in journal_files.flatten() {
+                let name = entry.file_name();
+                let Some(name) = name.to_str() else {
+                    continue;
+                };
+                let journal = name.ends_with(".jsonl")
+                    || (name.contains(".snapshot.") && name.ends_with(".json"));
+                if !journal {
+                    continue;
+                }
+                if let Ok(bytes) = fs::read(entry.path()) {
+                    referenced.extend(blob_refs(&bytes));
+                }
+            }
+        }
         let mut removed = 0;
         for entry in entries.flatten() {
             let name = entry.file_name();
@@ -294,6 +328,30 @@ impl FileStore {
         }
         removed
     }
+}
+
+/// 从一段 journal/snapshot 文本里扫出所有 sha256:<64 hex> 引用。
+fn blob_refs(bytes: &[u8]) -> Vec<String> {
+    const PREFIX: &[u8] = b"sha256:";
+    let mut refs = Vec::new();
+    let mut at = 0;
+    while let Some(found) = bytes[at..]
+        .windows(PREFIX.len())
+        .position(|window| window == PREFIX)
+    {
+        let start = at + found + PREFIX.len();
+        let end = start + 64;
+        if end <= bytes.len() {
+            let hex = &bytes[start..end];
+            if hex.iter().all(u8::is_ascii_hexdigit) {
+                if let Ok(text) = std::str::from_utf8(hex) {
+                    refs.push(text.to_string());
+                }
+            }
+        }
+        at = start;
+    }
+    refs
 }
 
 /// The newest finished records, bounded by count and bytes (128 / 2 MiB).

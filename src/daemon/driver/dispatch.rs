@@ -146,6 +146,34 @@ impl Daemon {
                 }
             }
             #[cfg(feature = "flow")]
+            control::Command::FlowRecover {
+                run,
+                step,
+                item,
+                action,
+                output,
+                note,
+            } => match self.engine.recover(
+                &run,
+                step.as_deref(),
+                item,
+                action,
+                output,
+                note,
+                now,
+                clock,
+            ) {
+                Ok(value) => rpc::ok(id, value),
+                Err(error) => problem_response(id, -32023, error),
+            },
+            #[cfg(feature = "flow")]
+            control::Command::FlowJournalCompact { run } => {
+                match self.engine.compact_journal(&run, clock) {
+                    Ok(value) => rpc::ok(id, value),
+                    Err(error) => problem_response(id, -32023, error),
+                }
+            }
+            #[cfg(feature = "flow")]
             control::Command::FlowResume { run, from, force } => {
                 match crate::supervise::ops::flow_admin::resume(
                     &mut self.host,

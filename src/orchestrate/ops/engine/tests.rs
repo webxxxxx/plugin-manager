@@ -95,6 +95,7 @@ impl StepCalls for Fake {
         _timeout: Duration,
         events: Option<crate::kernel::contract::EventSink>,
         parent: Option<crate::kernel::contract::ParentRef>,
+        _idempotency: Option<&str>,
         done: ReplySink,
     ) -> Result<CancelToken, CallError> {
         self.last_parent = parent;
@@ -124,13 +125,16 @@ struct Harness {
     fake: Fake,
     now: Now,
     reply: Arc<Mutex<Option<Result<Reply, Failure>>>>,
+    settings: Settings,
+    last_binding: Option<Value>,
+    boot: u64,
     _dir: TempDir,
 }
 
 impl Harness {
     fn new(settings: Settings) -> Harness {
         let _dir = TempDir::new();
-        let config = Config::with_paths(settings, None, Paths::under(&_dir.0));
+        let config = Config::with_paths(settings.clone(), None, Paths::under(&_dir.0));
         let boot = 1_700_000_000_000u64;
         let engine = Engine::new(&config, boot);
         let now = Now::at(0, boot / 1000);
@@ -140,8 +144,23 @@ impl Harness {
             fake: Fake::default(),
             now,
             reply: Arc::new(Mutex::new(None)),
+            settings,
+            last_binding: None,
+            boot,
             _dir,
         }
+    }
+
+    /// 模拟 daemon 重启（kill -9 后重新起来）：同一个 data 目录、新引擎、
+    /// 同一个时钟，按 journal 恢复。
+    fn restart(&mut self, flows: &dyn super::super::engine::FlowSource) {
+        self.boot += 1;
+        let config = Config::with_paths(self.settings.clone(), None, Paths::under(&self._dir.0));
+        let mut engine = Engine::new(&config, self.boot);
+        engine.restore(&self.clock, flows);
+        self.engine = engine;
+        self.fake = Fake::default();
+        self.reply = Arc::new(Mutex::new(None));
     }
 
     fn submit(&mut self, service: &str, flow: Value, binding: Value, input: Value) -> String {
@@ -152,6 +171,7 @@ impl Harness {
             *slot.lock().expect("reply slot") = Some(outcome);
         });
         self.fake.binding = Some(binding.clone());
+        self.last_binding = Some(binding.clone());
         self.engine
             .submit(
                 service.to_string(),
@@ -168,6 +188,11 @@ impl Harness {
     }
 
     fn tick(&mut self) {
+        // 恢复后的冒烟：新进程里 step calls 的 binding 还是同一条 flow 定义，
+        // 否则 admission 会把 queued run 当成「定义变了」取消掉。
+        if self.fake.binding.is_none() {
+            self.fake.binding = self.last_binding.clone();
+        }
         self.engine.tick(self.now, &self.clock, &mut self.fake);
     }
 
@@ -219,6 +244,7 @@ mod events;
 mod execution;
 mod gates;
 mod hybrid;
+mod journal;
 mod loops;
 mod repeat;
 mod retry;

@@ -8,7 +8,9 @@ impl ActiveRun {
         self.record.state = RunState::Paused;
         self.record.gate_step = Some(id.to_string());
         self.record.paused_at = Some(iso8601(clock.epoch_ms()));
+        self.record.pause_reason = Some("gate".into());
         self.paused_mono_ms = Some(now.mono_ms);
+        self.record_gate_paused(id, None, clock.epoch_ms(), env);
         save(&self.record, env);
     }
 
@@ -33,11 +35,13 @@ impl ActiveRun {
             }
         }
         self.record.state = RunState::Running;
+        self.record.pause_reason = None;
         let approved_at = iso8601(clock.epoch_ms());
         self.record.approved_at = Some(approved_at.clone());
         self.record.approve_note = note.clone();
         self.record.paused_at = None;
         if let Some(step) = gate {
+            self.record_gate_approved(&step, note.as_deref(), clock.epoch_ms(), env);
             self.record
                 .approvals
                 .push(crate::orchestrate::model::run::GateApproval {
@@ -46,6 +50,7 @@ impl ActiveRun {
                     note,
                 });
         }
+        self.record_resumed(Some("gate approved"), None, clock.epoch_ms(), env);
         save(&self.record, env);
         true
     }

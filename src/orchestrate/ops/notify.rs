@@ -13,13 +13,14 @@ use serde_json::Value;
 
 use crate::kernel::contract::{Effect, Reply, ReplySink};
 use crate::kernel::failure::{Failure, RetryShape};
-use crate::orchestrate::model::run::{Notification, NotificationState};
+use crate::orchestrate::model::run::{Notification, NotificationKind, NotificationState};
+use crate::orchestrate::ops::journal::EventKind;
 use crate::platform::clock::{iso8601, Clock, Now};
 use crate::platform::log::{Level, LogSink};
 
 use super::calls::{CallError, StepCalls};
 use super::log_line;
-use super::run::{backoff_ms, MAX_ATTEMPTS};
+use super::run::{backoff_ms, RunJournal, MAX_ATTEMPTS};
 use super::store::{FileStore, Ring};
 
 struct Pending {
@@ -32,6 +33,8 @@ struct Pending {
     attempts: u32,
     next_at_ms: u64,
     safe_retry: bool,
+    /// 重发去重键（#692）：`<run>:<kind>`。至少一次投递靠它收敛。
+    idempotency_key: String,
 }
 
 struct Done {
@@ -60,6 +63,7 @@ impl Notifier {
 
     /// Queue one settled run's call. The input was evaluated while the run
     /// still held its full step outputs.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn enqueue(
         &mut self,
         run: String,
@@ -67,6 +71,8 @@ impl Notifier {
         service: String,
         capability: String,
         args: Value,
+        idempotency_key: String,
+        attempts: u32,
         now_ms: u64,
     ) {
         self.pending.insert(
@@ -77,11 +83,18 @@ impl Notifier {
                 service,
                 capability,
                 args,
-                attempts: 0,
+                attempts,
                 next_at_ms: now_ms,
                 safe_retry: false,
+                idempotency_key,
             },
         );
+    }
+
+    /// Whether a run still has a pending call (the engine keeps its journal
+    /// writer open until the notification settles).
+    pub(super) fn contains(&self, run: &str) -> bool {
+        self.pending.contains_key(run)
     }
 
     /// The nearest retry deadline, in milliseconds from `now`.
@@ -94,6 +107,7 @@ impl Notifier {
 
     /// Dispatch every due call. Targets whose contract disappeared are settled
     /// failed here instead of being retried forever.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn dispatch(
         &mut self,
         now: Now,
@@ -102,6 +116,7 @@ impl Notifier {
         store: &FileStore,
         ring: &mut Ring,
         log: &mut Option<LogSink>,
+        journals: &mut BTreeMap<String, RunJournal>,
     ) {
         let due: Vec<String> = self
             .pending
@@ -118,6 +133,7 @@ impl Notifier {
                     store,
                     ring,
                     log,
+                    journals,
                     &run,
                     None,
                     None,
@@ -148,6 +164,7 @@ impl Notifier {
                 timeout,
                 None,
                 None,
+                Some(&pending.idempotency_key),
                 done,
             ) {
                 Ok(_token) => {
@@ -163,8 +180,11 @@ impl Notifier {
                         clock.epoch_ms(),
                         Level::Info,
                         &format!(
-                            "run {run} notification -> {}.{} attempt {}",
-                            pending.service, pending.capability, pending.attempts
+                            "run {run} notification -> {}.{} attempt {} key={}",
+                            pending.service,
+                            pending.capability,
+                            pending.attempts,
+                            pending.idempotency_key
                         ),
                     );
                     self.pending.insert(run, pending);
@@ -173,6 +193,7 @@ impl Notifier {
                     store,
                     ring,
                     log,
+                    journals,
                     &run,
                     None,
                     Some(rejection.as_str().to_string()),
@@ -184,7 +205,7 @@ impl Notifier {
                     update_record(store, ring, log, &run, clock.epoch_ms(), |notification| {
                         notification.attempts = pending.attempts;
                     });
-                    self.failed(pending, failure, now, clock, store, ring, log);
+                    self.failed(pending, failure, now, clock, store, ring, log, journals);
                 }
             }
         }
@@ -198,6 +219,7 @@ impl Notifier {
         store: &FileStore,
         ring: &mut Ring,
         log: &mut Option<LogSink>,
+        journals: &mut BTreeMap<String, RunJournal>,
     ) {
         loop {
             match self.rx.try_recv() {
@@ -210,10 +232,18 @@ impl Notifier {
                             let bytes = serde_json::to_vec(&value)
                                 .map(|bytes| bytes.len())
                                 .unwrap_or(0);
-                            settle_succeeded(store, ring, log, &pending, bytes, clock.epoch_ms());
+                            settle_succeeded(
+                                store,
+                                ring,
+                                log,
+                                journals,
+                                &pending,
+                                bytes,
+                                clock.epoch_ms(),
+                            );
                         }
                         Err(failure) => {
-                            self.failed(pending, failure, now, clock, store, ring, log);
+                            self.failed(pending, failure, now, clock, store, ring, log, journals);
                         }
                     }
                 }
@@ -225,6 +255,7 @@ impl Notifier {
 
     /// Shutdown: no sender can outlive the loop, so what is still pending is
     /// failed with the stop detail. The run's terminal state does not change.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn fail_all(
         &mut self,
         detail: &str,
@@ -232,12 +263,14 @@ impl Notifier {
         store: &FileStore,
         ring: &mut Ring,
         log: &mut Option<LogSink>,
+        journals: &mut BTreeMap<String, RunJournal>,
     ) {
         for (_, pending) in std::mem::take(&mut self.pending) {
             settle_failed(
                 store,
                 ring,
                 log,
+                journals,
                 &pending.run,
                 None,
                 None,
@@ -257,6 +290,7 @@ impl Notifier {
         store: &FileStore,
         ring: &mut Ring,
         log: &mut Option<LogSink>,
+        journals: &mut BTreeMap<String, RunJournal>,
     ) {
         let retryable = pending.safe_retry
             && pending.attempts < MAX_ATTEMPTS
@@ -266,6 +300,7 @@ impl Notifier {
                 store,
                 ring,
                 log,
+                journals,
                 &pending.run,
                 Some(failure.class.as_str().to_string()),
                 None,
@@ -292,14 +327,65 @@ impl Notifier {
     }
 }
 
+/// 通知的重发去重键（#692）：一条 run 的每个 terminal kind 只有一个键。
+pub(super) fn notification_key(run: &str, kind: NotificationKind) -> String {
+    let kind = match kind {
+        NotificationKind::Complete => "complete",
+        NotificationKind::Error => "error",
+    };
+    format!("{run}:{kind}")
+}
+
+/// 记录里这条 run 的通知槽（ring 优先，其次文件）。
+fn record_notification(store: &FileStore, ring: &Ring, run: &str) -> Option<Notification> {
+    ring.get(run)
+        .cloned()
+        .or_else(|| store.load(run).ok())
+        .and_then(|record| record.notification)
+}
+
+/// 写一条通知事件并落盘；写完就丢掉 writer（这条 run 的通知已经终结）。
+fn settle_event(
+    journals: &mut BTreeMap<String, RunJournal>,
+    run: &str,
+    kind: EventKind,
+    now_ms: u64,
+    log: &mut Option<LogSink>,
+) {
+    let Some(journal) = journals.get_mut(run) else {
+        return;
+    };
+    if let Err(error) = journal.append(kind, now_ms).and_then(|()| journal.commit()) {
+        log_line(
+            log,
+            now_ms,
+            Level::Error,
+            &format!("run {run} journal notification event failed: {error}"),
+        );
+    }
+    journals.remove(run);
+}
+
+#[allow(clippy::too_many_arguments)]
 fn settle_succeeded(
     store: &FileStore,
     ring: &mut Ring,
     log: &mut Option<LogSink>,
+    journals: &mut BTreeMap<String, RunJournal>,
     pending: &Pending,
     output_bytes: usize,
     finished_at: u64,
 ) {
+    let (target, kind) = record_notification(store, ring, &pending.run)
+        .map(|notification| (notification.target, notification.kind))
+        .unwrap_or_default();
+    settle_event(
+        journals,
+        &pending.run,
+        EventKind::NotificationSent { target, kind },
+        finished_at,
+        log,
+    );
     update_record(
         store,
         ring,
@@ -331,12 +417,28 @@ pub(super) fn settle_failed(
     store: &FileStore,
     ring: &mut Ring,
     log: &mut Option<LogSink>,
+    journals: &mut BTreeMap<String, RunJournal>,
     run: &str,
     class: Option<String>,
     rejection: Option<String>,
     detail: String,
     finished_at: u64,
 ) {
+    let (target, kind) = record_notification(store, ring, run)
+        .map(|notification| (notification.target, notification.kind))
+        .unwrap_or_default();
+    settle_event(
+        journals,
+        run,
+        EventKind::NotificationFailed {
+            target,
+            kind,
+            class: class.clone(),
+            detail: Some(detail.clone()),
+        },
+        finished_at,
+        log,
+    );
     let reason = detail.clone();
     update_record(store, ring, log, run, finished_at, |notification| {
         notification.state = NotificationState::Failed;

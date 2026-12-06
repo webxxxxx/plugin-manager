@@ -1116,6 +1116,7 @@ mod tests {
                 timeout: std::time::Duration,
                 events: Option<crate::kernel::contract::EventSink>,
                 _parent: Option<crate::kernel::contract::ParentRef>,
+                _idempotency: Option<&str>,
                 done: ReplySink,
             ) -> Result<crate::kernel::contract::CancelToken, CallError> {
                 let invocation = Invocation::new(capability, arguments, timeout);

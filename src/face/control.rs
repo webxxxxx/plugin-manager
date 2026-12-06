@@ -161,6 +161,21 @@ pub enum Command {
         run: String,
         note: Option<String>,
     },
+    /// 裁决未知 in-flight step（#692）：重试 / 判失败 / 给成功输出。
+    #[cfg(feature = "flow")]
+    FlowRecover {
+        run: String,
+        step: Option<String>,
+        item: Option<u64>,
+        action: crate::orchestrate::ops::journal::RecoveryAction,
+        output: Option<Value>,
+        note: Option<String>,
+    },
+    /// 手动压缩一条暂停 run 的 journal（#692）。
+    #[cfg(feature = "flow")]
+    FlowJournalCompact {
+        run: String,
+    },
     /// Continue a finished run from its checkpoint (#518).
     #[cfg(feature = "flow")]
     FlowResume {

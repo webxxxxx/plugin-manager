@@ -72,6 +72,29 @@ pub struct Notify {
     pub input: Expr,
 }
 
+/// 未知 in-flight step 的分流策略（ADR-0055 §5）：每流可覆盖默认 pause。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RecoveryPolicy {
+    /// 即使写不幂等也自动重试（至少一次；契约作者自己承担重复副作用）。
+    Auto,
+    /// 只自动重试只读或幂等写；其余停进 paused(interrupted)。
+    #[default]
+    Pause,
+    /// 直接让 run 失败，保留 journal 现场。
+    Fail,
+}
+
+impl RecoveryPolicy {
+    pub fn parse(text: &str) -> Option<RecoveryPolicy> {
+        match text {
+            "auto" => Some(RecoveryPolicy::Auto),
+            "pause" => Some(RecoveryPolicy::Pause),
+            "fail" => Some(RecoveryPolicy::Fail),
+            _ => None,
+        }
+    }
+}
+
 /// A validated flow graph.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Flow {
@@ -85,6 +108,8 @@ pub struct Flow {
     pub triggers: Vec<FlowTrigger>,
     pub on_complete: Option<Notify>,
     pub on_error: Option<Notify>,
+    /// 未知 in-flight step 的分流策略（#692）。
+    pub recovery: RecoveryPolicy,
 }
 
 impl Flow {

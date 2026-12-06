@@ -85,6 +85,42 @@ fn input_blobs_round_trip_and_deduplicate() {
 }
 
 #[test]
+fn gc_keeps_blobs_referenced_only_by_a_journal() {
+    let dir = TempDir::new();
+    let store = FileStore::new(
+        &dir.0,
+        StoreLimits {
+            runs_max: 10,
+            keep_days: 7,
+        },
+    );
+    // #692：step 的输入/输出只存在 journal 里，记录文件看不到引用。
+    let input = store.put_blob(b"journal input").expect("put");
+    let output = store.put_blob(b"journal output").expect("put");
+    let dispatched = serde_json::json!({
+        "v": 1, "seq": 1, "at": "2026-12-07T00:00:00.000Z", "run": "r-j",
+        "type": "step.dispatched", "step": "one", "attempt": 1, "input": input,
+    });
+    let settled = serde_json::json!({
+        "v": 1, "seq": 2, "at": "2026-12-07T00:00:00.000Z", "run": "r-j",
+        "type": "step.settled", "step": "one", "state": "succeeded", "output": output,
+    });
+    let line = format!("{dispatched}\n{settled}\n");
+    std::fs::write(dir.0.join("flow-runs").join("r-j.journal.1.jsonl"), line).expect("journal");
+    store.gc(1_800_000_000_000);
+    assert_eq!(
+        store.read_blob(&input),
+        Some(b"journal input".to_vec()),
+        "a journal-referenced input survives GC"
+    );
+    assert_eq!(
+        store.read_blob(&output),
+        Some(b"journal output".to_vec()),
+        "a journal-referenced output survives GC"
+    );
+}
+
+#[test]
 fn gc_keeps_blobs_still_referenced_by_a_record() {
     let dir = TempDir::new();
     let store = FileStore::new(
@@ -202,10 +238,12 @@ fn record(id: &str, state: RunState, queued_at: &str) -> RunRecord {
         approved_at: None,
         approve_note: None,
         approvals: Vec::new(),
+        pause_reason: None,
         steps: vec![StepRecord {
             cached: false,
             repeat_: None,
             queue_ms: None,
+            operator: false,
             id: "run".into(),
             target: Some("svc.version".into()),
             state: StepState::Succeeded,
@@ -331,7 +369,7 @@ fn startup_repair_fails_queued_running_and_paused_records() {
         .save(&finished("r-done", "2026-12-03T10:00:02.000Z"))
         .expect("done");
 
-    let repaired = store.mark_interrupted("2026-12-03T12:00:00.000Z");
+    let repaired = store.mark_interrupted_except("2026-12-03T12:00:00.000Z", &std::collections::BTreeSet::new());
     assert_eq!(repaired.len(), 3);
     for id in ["r-q", "r-r", "r-p"] {
         let record = store.load(id).expect("repaired");
@@ -471,7 +509,7 @@ fn startup_marks_a_pending_notification_failed_without_touching_the_run() {
     });
     store.save(&record).expect("save");
 
-    let repaired = store.fail_pending_notifications("2026-12-03T11:00:00.000Z");
+    let repaired = store.fail_pending_notifications_except("2026-12-03T11:00:00.000Z", &std::collections::BTreeSet::new());
     assert_eq!(repaired, vec!["r-1-2-3".to_string()]);
     let loaded = store.load("r-1-2-3").expect("load");
     assert_eq!(loaded.state, RunState::Failed, "the run state is untouched");

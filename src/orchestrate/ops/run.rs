@@ -28,6 +28,7 @@ use super::log_line;
 use dispatch::release_target;
 
 pub(crate) use env::{RetryLimits, RunBudget, RunEnd, RunEnv};
+pub(crate) use journal::{put_blob, read_blob, RunJournal};
 use env::{MAX_LOOP_FAILURES, PREVIEW_BYTES};
 
 mod checkpoint;
@@ -37,6 +38,7 @@ mod end;
 mod env;
 mod eval;
 mod events;
+mod journal;
 mod loops;
 mod retry;
 mod schedule;
@@ -90,6 +92,10 @@ struct StepRun {
     event_bytes: usize,
     /// The current attempt's stream accumulator (#524).
     stream: Option<stream::StreamState>,
+    /// 写进 journal 的 mapped output blob（#692）：snapshot 与恢复都用它。
+    journal_output: Option<String>,
+    /// 恢复重试沿用的幂等键（#692）：同一 step/item 的每次 attempt 共用。
+    idempotency: Option<String>,
 }
 
 /// One loop item's lifecycle (#582). A filtered item never dispatches; a
@@ -164,6 +170,11 @@ pub(crate) struct ActiveRun {
     pub(crate) paused_mono_ms: Option<u64>,
     /// 父 step 的取消 token（#589）：父 run 取消或该 step 超时都会触发它。
     parent_cancel: Option<crate::kernel::contract::CancelToken>,
+    /// 这条 run 的 journal 写入端（#692）；`None` 只出现在单元测试直接构造的
+    /// run 上，引擎派生的 run 一定有。
+    journal: Option<RunJournal>,
+    /// 从 journal 恢复出来、还没分流未知 in-flight step（#692）。
+    pending_triage: bool,
     /// 子 run 暂停期间冻结的 step（#591 × #589）：不再判超时。
     pub(crate) suspended_steps: std::collections::BTreeSet<String>,
     end_outcome: Option<Result<Reply, Failure>>,
@@ -223,6 +234,7 @@ impl ActiveRun {
                 events_dropped: 0,
                 loop_: None,
                 resumed: false,
+                operator: false,
             })
             .collect();
         let record = RunRecord {
@@ -252,6 +264,7 @@ impl ActiveRun {
             approved_at: None,
             approve_note: None,
             approvals: Vec::new(),
+            pause_reason: None,
         };
         let mut map = BTreeMap::new();
         for (index, step) in flow.steps.iter().enumerate() {
@@ -287,6 +300,8 @@ impl ActiveRun {
                     event_seq: 0,
                     event_bytes: 0,
                     stream: None,
+                    journal_output: None,
+                    idempotency: None,
                 },
             );
         }
@@ -325,8 +340,41 @@ impl ActiveRun {
             queued_ms: now_ms,
             started_ms: None,
             start_mono_ms: None,
+            journal: None,
+            pending_triage: false,
         }
     }
+
+    /// 接上这条 run 的 journal（#692）。引擎派生 run 后第一件事。
+    pub(crate) fn attach_journal(&mut self, journal: RunJournal) {
+        self.journal = Some(journal);
+    }
+
+    /// 把 journal 写入端交给引擎（通知 outbox 在 run 结束后还要写事件）。
+    pub(crate) fn take_journal(&mut self) -> Option<RunJournal> {
+        self.journal.take()
+    }
+
+    /// 通知 outbox 在 run 终态之后写 `notification.queued` 用。
+    pub(crate) fn journal_mut(&mut self) -> Option<&mut RunJournal> {
+        self.journal.as_mut()
+    }
+
+    /// 已写进记录的输出字节数（恢复时做 size 检查用）。
+    pub(crate) fn output_bytes(&self) -> usize {
+        self.bytes
+    }
+
+    /// 恢复出来的暂停 run：暂停计时从重启这一刻重新开始（#692）。
+    pub(crate) fn restart_pause_clock(&mut self, mono_ms: u64) {
+        self.paused_mono_ms = Some(mono_ms);
+    }
+
+    /// 恢复出来的 run 是否还要分流未知 in-flight step（#692）。
+    pub(crate) fn pending_triage(&self) -> bool {
+        self.pending_triage
+    }
+
 
     pub(crate) fn mark_started(&mut self, now_ms: u64, mono_ms: u64, env: &mut RunEnv) {
         self.record.state = RunState::Running;
@@ -341,6 +389,7 @@ impl ActiveRun {
                 &format!("run {} record write failed: {}", self.record.id, error),
             );
         }
+        self.record_started(now_ms, env);
     }
 
     /// Apply one completion. A stale attempt (timeout or cancellation already
@@ -364,6 +413,33 @@ impl ActiveRun {
                     && state.attempts.get(index).copied() == Some(done.attempt)
             });
             if !live {
+                return;
+            }
+            // #692：先把调用结果写进 journal，再结算。
+            let output = match &done.outcome {
+                Ok(value) => self.blob_for(value, now_ms, env),
+                Err(_) => None,
+            };
+            let (state, class, detail) = match &done.outcome {
+                Ok(_) => (StepState::Succeeded, None, None),
+                Err(failure) => (
+                    StepState::Failed,
+                    Some(failure.class.as_str().to_string()),
+                    Some(failure.detail.clone()),
+                ),
+            };
+            if !self.record_completed(
+                &done.step,
+                done.attempt,
+                Some(index as u64),
+                state,
+                output.as_deref(),
+                class.as_deref(),
+                detail.as_deref(),
+                false,
+                now_ms,
+                env,
+            ) {
                 return;
             }
             if !done.cached {
@@ -393,6 +469,33 @@ impl ActiveRun {
             return;
         }
         if step.state != StepState::Running || step.attempts != done.attempt {
+            return;
+        }
+        // #692：先把调用结果写进 journal，再结算。
+        let output = match &done.outcome {
+            Ok(value) => self.blob_for(value, now_ms, env),
+            Err(_) => None,
+        };
+        let (done_state, class, detail) = match &done.outcome {
+            Ok(_) => (StepState::Succeeded, None, None),
+            Err(failure) => (
+                StepState::Failed,
+                Some(failure.class.as_str().to_string()),
+                Some(failure.detail.clone()),
+            ),
+        };
+        if !self.record_completed(
+            &done.step,
+            done.attempt,
+            None,
+            done_state,
+            output.as_deref(),
+            class.as_deref(),
+            detail.as_deref(),
+            false,
+            now_ms,
+            env,
+        ) {
             return;
         }
         if !done.cached {

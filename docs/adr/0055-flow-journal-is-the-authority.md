@@ -4,9 +4,10 @@
 
 Accepted（2026-12-07，#669）。扩展 [ADR-0052](0052-flow-is-a-composite-service.md)；
 取代 [flow-semantics](../flow-semantics.md) §10 的 checkpoint/resume 契约，以及 #625
-「loop/repeat 不作恢复点」的限制。本文是 v3 的目标契约；#691 已落 journal
-store/reader，引擎接线与 run 行为切换见 #692。当前 `main` 的 run 行为仍是 v2
-checkpoint。
+「loop/repeat 不作恢复点」的限制。本文是 v3 的目标契约：journal store/reader 见
+#691；引擎接线（启动恢复、未知 in-flight 分流、`flow.recover`、通知 outbox、
+`flow.journal.compact`）已由 #692 落地。`main` 上的 run 行为已切到 journal（同一 run
+跨重启继续），v2 checkpoint/resume 仍保留给 `flow.resume`，由 #695 删除。
 
 ## Context
 
@@ -193,8 +194,10 @@ flow.recover <run> [--step <id>] [--item <n>] --retry | --fail | --success
 
 ### 11. 当前实现与迁移
 
-- 本 ADR 是目标契约；当前 `main` 仍 v2 checkpoint。实现票见 spec
-  [#690](https://github.com/webxxxxx/plugin-manager/issues/690)。
+- 本 ADR 是目标契约。实现票见 spec
+  [#690](https://github.com/webxxxxx/plugin-manager/issues/690)：store/reader 是
+  #691；引擎接线与 run 行为切换是 #692（已落地）；loop item 级重放、`flow.replay`
+  与 `--item` 是 #693；retention/prune 是 #694；删除 v2 checkpoint 是 #695。
 - 不迁移旧 checkpoint；旧 `flow-checkpoints/` 由用户自行归档/删除。
 - 删除 `flow_checkpoint` / `flow_checkpoint_max` / `flow_checkpoint_keep_days`；
   新增 `flow_journal_fsync` / `flow_journal_max_events` / `flow_journal_max_bytes` /

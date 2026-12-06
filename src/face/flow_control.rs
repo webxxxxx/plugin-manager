@@ -133,6 +133,65 @@ pub(crate) fn parse(
                 })?,
             note: optional_string(params, "note"),
         }),
+        "flow.recover" => {
+            let action = match params.get("action").and_then(Value::as_str) {
+                Some("retry") => crate::orchestrate::ops::journal::RecoveryAction::Retry,
+                Some("fail") => crate::orchestrate::ops::journal::RecoveryAction::Fail,
+                Some("success") => crate::orchestrate::ops::journal::RecoveryAction::Success,
+                Some(other) => {
+                    return Err(rpc::err_data(
+                        id.clone(),
+                        -32602,
+                        &format!("flow.recover action must be retry|fail|success, got {other:?}"),
+                        Problem::Invalid.error_data(),
+                    ))
+                }
+                None => {
+                    return Err(rpc::err_data(
+                        id.clone(),
+                        -32602,
+                        "flow.recover requires action: retry|fail|success",
+                        Problem::Invalid.error_data(),
+                    ))
+                }
+            };
+            Ok(Command::FlowRecover {
+                run: params
+                    .get("id")
+                    .or_else(|| params.get("run"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .ok_or_else(|| {
+                        rpc::err_data(
+                            id.clone(),
+                            -32602,
+                            "flow.recover requires id or run",
+                            Problem::Invalid.error_data(),
+                        )
+                    })?,
+                step: optional_string(params, "step"),
+                item: params.get("item").and_then(Value::as_u64),
+                action,
+                // 显式 null 也是一次合法输出（ADR-0055 §6）：只有键不存在才是缺。
+                output: params.get("output").cloned(),
+                note: optional_string(params, "note"),
+            })
+        }
+        "flow.journal.compact" => Ok(Command::FlowJournalCompact {
+            run: params
+                .get("id")
+                .or_else(|| params.get("run"))
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .ok_or_else(|| {
+                    rpc::err_data(
+                        id.clone(),
+                        -32602,
+                        "flow.journal.compact requires id or run",
+                        Problem::Invalid.error_data(),
+                    )
+                })?,
+        }),
         "flow.resume" => Ok(Command::FlowResume {
             run: params
                 .get("id")

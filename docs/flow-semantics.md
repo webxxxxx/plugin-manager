@@ -398,8 +398,10 @@ run 级预算失败（调用/字节）走“立即取消”路径：未 settle �
 
 ## 10. journal、恢复与重放
 
-> 状态：**v3 目标（[ADR-0055](adr/0055-flow-journal-is-the-authority.md)）**。
-> 当前 `main` 仍是 v2 checkpoint；实现状态见 §14。
+> 状态：**[ADR-0055](adr/0055-flow-journal-is-the-authority.md) v3 契约，已接线**。
+> journal 是 run 的权威：同一 run 跨重启恢复、`flow.recover`、通知 outbox 与
+> `flow.journal.compact` 已在 #692 落地；`flow.resume`（v2 checkpoint）与
+> loop item 级重放分属 #695 / #693，实现状态见 §14。
 
 ### 10.1 一个权威
 
@@ -865,9 +867,13 @@ item 各算一次调用预算与并行名额。
 | 保留 | loop item 边界 `failed`；step output run 终态 `keep/drop`；无引用计数 |
 | 无历史兼容 | 删除 `flow_checkpoints` / `flow_checkpoint`；旧 checkpoint 不迁移 |
 
-实现前，`main` 的 v2 checkpoint 行为不变；`flow-semantics` §10 的 v3 契约以
-ADR-0055 为准。#691 已落 store/reader（分段、fsync、上限/compact、snapshot、
-读取器），run 行为切换、`<run>.json` 投影与 `flow.recover` 在 #692。
+#691 已落 store/reader（分段、fsync、上限/compact、snapshot、读取器）；#692 把它们
+接进引擎：启动恢复（`queued` 重新入队、`paused(gate)` 保持暂停、
+`paused(interrupted)` 等 `flow.recover`、`running` 按 §10.3 分流）、`<run>.json`
+投影重建、通知 outbox（`notification.queued` 重发 + 幂等键）与
+`flow.journal.compact`。仍未做的是 loop/repeat 的 per-item 重放、
+`flow.replay` 与 `--item` 级恢复（#693），retention/prune（#694），以及删除
+v2 checkpoint/resume（#695）。
 
 ### 14.3 `[P0]` 历史决定（#625，已实现）
 

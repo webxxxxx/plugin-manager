@@ -146,7 +146,65 @@ impl JournalStore {
         reader::read(&self.root, run)
     }
 
+    /// 启动恢复用：列出根目录下所有有 journal 的 run id（按名字排序）。
+    ///
+    /// 只认 `<run>.journal.*` 文件名；meta 损坏也照样列出来，由调用方决定
+    /// 记日志还是跳过，扫描本身不吞掉现场。
+    pub fn runs(&self) -> Vec<String> {
+        let Ok(entries) = fs::read_dir(&self.root) else {
+            return Vec::new();
+        };
+        let mut runs = Vec::new();
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            let Some(rest) = name.strip_suffix(".journal.meta") else {
+                continue;
+            };
+            if !rest.is_empty() && !runs.contains(&rest.to_string()) {
+                runs.push(rest.to_string());
+            }
+        }
+        runs.sort();
+        runs
+    }
+
     /// 删除启动时残留的 `.tmp` 文件（原子写失败或进程崩溃留下的）。
+    /// 删除一条 run 的全部 journal 文件（meta、各 segment、snapshot）。
+    ///
+    /// 只在调用方已经决定丢掉这条 run 的记录时使用（flow.run.delete /
+    /// flow.runs.clear，以及记录已被 retention 删掉的终态孤儿）；否则下一次
+    /// 启动会把记录重建回来。
+    pub fn remove(&self, run: &str) -> Result<bool, Error> {
+        valid_run_id(run)?;
+        let Ok(entries) = fs::read_dir(&self.root) else {
+            return Ok(false);
+        };
+        let mut removed = false;
+        let segment = format!("{run}.journal.");
+        let snapshot = format!("{run}.snapshot.");
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            let ours = name == format!("{run}.journal.meta")
+                || (name.starts_with(&segment) && name.ends_with(".jsonl"))
+                || (name.starts_with(&snapshot) && name.ends_with(".json"));
+            if !ours {
+                continue;
+            }
+            match fs::remove_file(entry.path()) {
+                Ok(()) => removed = true,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(Error::Io(error)),
+            }
+        }
+        Ok(removed)
+    }
+
     /// 只应在没有 writer 的启动阶段调用。
     pub fn cleanup_tmp(&self) -> Result<usize, Error> {
         let entries = match fs::read_dir(&self.root) {

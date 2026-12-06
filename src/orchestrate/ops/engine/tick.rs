@@ -445,19 +445,32 @@ impl Engine {
             }
         }
         self.ring.push(run.record.clone());
-        self.enqueue_notification(&run, now, clock);
+        self.enqueue_notification(&mut run, now, clock);
+        // 通知 outbox 还要往 journal 里写 sent/failed：有 pending 就留住 writer。
+        if self.notifier.contains(&run.record.id) {
+            if let Some(journal) = run.take_journal() {
+                self.journals.insert(run.record.id.clone(), journal);
+            }
+        }
     }
 
     /// Evaluate the matching hook while the run still holds every step output,
     /// then queue the call. An input that cannot be evaluated settles the
     /// notification failed; the run state does not change.
-    pub(super) fn enqueue_notification(&mut self, run: &ActiveRun, now: Now, clock: &Clock) {
+    pub(super) fn enqueue_notification(
+        &mut self,
+        run: &mut ActiveRun,
+        now: Now,
+        clock: &Clock,
+    ) {
         let Some(notification) = run.record.notification.as_ref() else {
             return;
         };
         if notification.state != NotificationState::Pending {
             return;
         }
+        let kind = notification.kind;
+        let attempts = notification.attempts;
         let Some((notify, _)) = run.flow.notify_for(run.record.state) else {
             return;
         };
@@ -465,12 +478,61 @@ impl Engine {
         let capability = notify.target.capability.clone();
         match run.notification_args(clock.epoch_ms()) {
             Some(Ok(args)) => {
+                // 先写 `notification.queued`（含参数 blob 与去重键）再发送：
+                // 重启后 outbox 靠这两样重发（#692）。
+                let key =
+                    crate::orchestrate::ops::notify::notification_key(&run.record.id, kind);
+                // 写不进去就 fail closed：发出去的通知没有 durable 记录，
+                // 重启会静默丢掉。
+                let stored = crate::orchestrate::ops::run::put_blob(&self.store, &args)
+                    .and_then(|blob| {
+                        let event =
+                            crate::orchestrate::ops::journal::EventKind::NotificationQueued {
+                                target: format!("{service}.{capability}"),
+                                kind,
+                                idempotency_key: Some(key.clone()),
+                                input: Some(blob),
+                            };
+                        let Some(journal) = run.journal_mut() else {
+                            return Ok(());
+                        };
+                        journal
+                            .append(event, clock.epoch_ms())
+                            .and_then(|()| journal.commit())
+                            .map_err(|error| error.to_string())
+                    });
+                if let Err(error) = stored {
+                    log_line(
+                        &mut self.log,
+                        clock.epoch_ms(),
+                        Level::Error,
+                        &format!("run {} notification not sent: {error}", run.record.id),
+                    );
+                    // outbox 的 writer 在 run 上；先交给引擎，failed 事件才写得进去。
+                    if let Some(journal) = run.take_journal() {
+                        self.journals.insert(run.record.id.clone(), journal);
+                    }
+                    crate::orchestrate::ops::notify::settle_failed(
+                        &self.store,
+                        &mut self.ring,
+                        &mut self.log,
+                        &mut self.journals,
+                        &run.record.id,
+                        Some("implementation_error".into()),
+                        None,
+                        format!("notification input could not be persisted: {error}"),
+                        clock.epoch_ms(),
+                    );
+                    return;
+                }
                 self.notifier.enqueue(
                     run.record.id.clone(),
                     run.record.flow.clone(),
                     service,
                     capability,
                     args,
+                    key,
+                    attempts,
                     now.mono_ms,
                 );
             }
@@ -488,6 +550,7 @@ impl Engine {
                     &self.store,
                     &mut self.ring,
                     &mut self.log,
+                    &mut self.journals,
                     &run.record.id,
                     Some("implementation_error".into()),
                     None,
