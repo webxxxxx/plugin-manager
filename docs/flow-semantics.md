@@ -854,11 +854,11 @@ item 各算一次调用预算与并行名额。
 | 预算与队列 | `src/orchestrate/ops/engine/{admit,tick}.rs`、`run/dispatch.rs` |
 | 通知 | `src/orchestrate/ops/notify.rs` |
 
-### 14.2 v3 目标（ADR-0055，未实现）
+### 14.2 v3 目标（ADR-0055；journal store 已实现，#692 接引擎）
 
 | 目标 | 说明 |
 |---|---|
-| journal 唯一权威 | `<run>.journal.jsonl` + blob；`<run>.json` 只做派生快照 |
+| journal 唯一权威 | `<run>.journal.<first_seq>.jsonl` + `journal.meta` + blob；`<run>.json` 只做派生快照（#692 接线） |
 | 同一 run 恢复 | `queued` 重新入队；`paused` 恢复；`running` 按未知策略处理 |
 | `flow.recover` | 未知非幂等写的 retry / fail / success（success 必带 mapped output） |
 | 重放 | `flow.replay` audit + `flow.resume --from` result replay；不做 deterministic replay |
@@ -866,7 +866,8 @@ item 各算一次调用预算与并行名额。
 | 无历史兼容 | 删除 `flow_checkpoints` / `flow_checkpoint`；旧 checkpoint 不迁移 |
 
 实现前，`main` 的 v2 checkpoint 行为不变；`flow-semantics` §10 的 v3 契约以
-ADR-0055 为准。
+ADR-0055 为准。#691 已落 store/reader（分段、fsync、上限/compact、snapshot、
+读取器），run 行为切换、`<run>.json` 投影与 `flow.recover` 在 #692。
 
 ### 14.3 `[P0]` 历史决定（#625，已实现）
 
@@ -906,3 +907,7 @@ v2 已知偏差（v3 实现时一并消除）：
 - 2026-12-07：ADR-0055 改写 §10 为 journal/恢复/重放；§7 移除 checkpoint call policy；
   §9 增加 interrupted/recover 与 child run retention；§12 明确同一 flow 内嵌套 loop
   不做；§14 标出 v3 目标与当前 v2 的差异。
+- 2026-12-07：#691 落地 journal store（分段、fsync、上限/compact、snapshot、读取器）；
+  `svcd.conf` 用扁平键 `flow_journal_fsync` / `flow_journal_max_events` /
+  `flow_journal_max_bytes` / `flow_journal_on_exceed`，不再写 `flow_journal_limit`
+  对象。

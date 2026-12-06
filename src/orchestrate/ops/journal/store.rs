@@ -97,9 +97,7 @@ impl JournalStore {
             if *first <= read.next_seq {
                 break;
             }
-            let empty = fs::metadata(path)
-                .map(|meta| meta.len() == 0)
-                .unwrap_or(false);
+            let empty = fs::metadata(path)?.len() == 0;
             if !empty {
                 return Err(Error::Corrupt {
                     segment: path.clone(),
@@ -118,11 +116,10 @@ impl JournalStore {
             }
         };
         let file = open_segment(&path)?;
-        let bytes = segments
-            .iter()
-            .filter_map(|(_, path)| fs::metadata(path).ok())
-            .map(|meta| meta.len())
-            .sum();
+        let mut bytes = 0u64;
+        for (_, path) in &segments {
+            bytes += fs::metadata(path)?.len();
+        }
 
         let mut writer = JournalWriter {
             root: self.root.clone(),
@@ -160,10 +157,13 @@ impl JournalStore {
         let mut removed = 0;
         for entry in entries.flatten() {
             let path = entry.path();
-            if path.extension().and_then(|ext| ext.to_str()) == Some("tmp")
-                && fs::remove_file(&path).is_ok()
-            {
-                removed += 1;
+            if path.extension().and_then(|ext| ext.to_str()) != Some("tmp") {
+                continue;
+            }
+            match fs::remove_file(&path) {
+                Ok(()) => removed += 1,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(Error::Io(error)),
             }
         }
         Ok(removed)
@@ -233,6 +233,9 @@ impl JournalWriter {
     pub fn append(&mut self, kind: EventKind, epoch_ms: u64) -> Result<u64, Error> {
         if self.poisoned {
             return Err(Error::Poisoned);
+        }
+        if let Some(id) = kind.invalid_blob_ref() {
+            return Err(Error::InvalidBlobRef(id.to_string()));
         }
         let event = Event::new(self.next_seq, iso8601(epoch_ms), self.run.clone(), kind);
         let mut line = serde_json::to_vec(&event)
@@ -400,7 +403,12 @@ impl JournalWriter {
             snapshot: Some(reader::snapshot_file_name(&self.run, seq)),
             first_seq: seq + 1,
         };
-        write_meta(&self.root, &meta)?;
+        if let Err(error) = write_meta(&self.root, &meta) {
+            // 新段与 truncated 已经落盘，meta 失败后内存状态与磁盘不一致：
+            // 中毒，必须重新打开，不能继续追加。
+            self.poisoned = true;
+            return Err(error);
+        }
 
         for (first, path) in reader::list_segments(&self.root, &self.run) {
             if first < self.first_seq {
@@ -427,12 +435,8 @@ impl JournalWriter {
     }
 
     fn recompute_hit(&mut self) {
-        let limit = self.config.limit;
-        if limit.max_events > 0 && self.events >= limit.max_events {
-            self.hit = Some(LimitCause::Events);
-        } else if limit.max_bytes > 0 && self.bytes >= limit.max_bytes {
-            self.hit = Some(LimitCause::Bytes);
-        }
+        self.hit = None;
+        self.note_hit();
     }
 
     fn snapshot_file(&self) -> Option<PathBuf> {

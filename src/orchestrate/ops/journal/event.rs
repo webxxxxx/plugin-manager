@@ -17,7 +17,8 @@ pub const SCHEMA: u32 = 1;
 /// 单行上限。超过它的值必须先写成 blob；宁可拒绝也不写一条放不下的审计。
 pub const MAX_EVENT_BYTES: usize = 64 * 1024;
 
-/// 一条 journal 事件。字段顺序与 ADR-0055 §3 的示例一致。
+/// 一条 journal 事件。字段与 ADR-0055 §3 的示例一致；`type` 由内部标签枚举
+/// 经 `flatten` 平铺在同一层。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Event {
     pub v: u32,
@@ -92,6 +93,9 @@ pub enum EventKind {
         call: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         capability_version: Option<String>,
+        /// 派发时使用的 flow revision（`sha256:` 引用），供 verify replay 对齐。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        revision: Option<String>,
     },
     #[serde(rename = "step.completed")]
     StepCompleted {
@@ -237,9 +241,38 @@ impl EventKind {
                 | EventKind::StepRecoveryDecided { .. }
                 | EventKind::RunFinished { .. }
                 | EventKind::NotificationQueued { .. }
-                | EventKind::JournalTruncated { .. }
         )
     }
+
+    /// 事件里所有 blob 引用；有任何一个不是 `sha256:<64 hex>` 就返回它。
+    /// 大对象必须先进内容寻址 blob，journal 只接受引用（ADR-0055 §3）。
+    pub fn invalid_blob_ref(&self) -> Option<&str> {
+        fn check<'a>(ids: &[Option<&'a str>]) -> Option<&'a str> {
+            ids.iter().flatten().copied().find(|id| !valid_blob_ref(id))
+        }
+        match self {
+            EventKind::RunQueued {
+                input,
+                revision,
+                binding,
+                ..
+            } => check(&[input.as_deref(), revision.as_deref(), binding.as_deref()]),
+            EventKind::StepDispatched {
+                input, revision, ..
+            } => check(&[input.as_deref(), revision.as_deref()]),
+            EventKind::StepCompleted { output, .. }
+            | EventKind::StepSettled { output, .. }
+            | EventKind::StepRecoveryDecided { output, .. }
+            | EventKind::OutputPruned { output, .. } => check(&[output.as_deref()]),
+            _ => None,
+        }
+    }
+}
+
+/// `sha256:` + 64 个十六进制字符；不合法的事件在写入前就被拒绝。
+fn valid_blob_ref(id: &str) -> bool {
+    id.strip_prefix("sha256:")
+        .is_some_and(|hex| hex.len() == 64 && hex.bytes().all(|byte| byte.is_ascii_hexdigit()))
 }
 
 /// `flow.recover` 的动作（ADR-0055 §6）。

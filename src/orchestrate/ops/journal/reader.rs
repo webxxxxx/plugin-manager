@@ -190,6 +190,13 @@ pub(super) fn read(root: &Path, run: &str) -> Result<JournalRead, Error> {
                 });
                 break 'segments;
             }
+            if let Some(id) = event.kind.invalid_blob_ref() {
+                return Err(Error::Corrupt {
+                    segment: path.clone(),
+                    line,
+                    detail: format!("invalid blob ref {id:?}"),
+                });
+            }
             if let EventKind::JournalTruncated { from, to } = &event.kind {
                 if *from == 0 || from > to || *to + 1 != event.seq {
                     return Err(Error::Corrupt {

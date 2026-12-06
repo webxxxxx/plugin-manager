@@ -120,7 +120,7 @@ pub(super) const FLOW_KEYS: &[ConfKey] = &[
         group: Group::Flow,
         kind: Kind::Enum,
         default: "tick",
-        doc: "强制事件（run.queued、step.dispatched/completed、run.finished 等）何时 fsync：event 每条立即落盘，tick 同一 tick 一次 commit（commit 仍在 invoke/ack 之前）。",
+        doc: "强制事件（run.queued、step.dispatched/completed、run.finished 等）何时 fsync：event 每条立即落盘，tick 同一 tick 一次 commit（commit 仍在 invoke/ack 之前）。store 已实现（#691），引擎接线在 #692。",
         recommend: "默认 tick；排查崩溃窗口或 tiny 档再改 event，写入次数会明显增加。",
         editable_in_console: true,
         needs_restart: true,

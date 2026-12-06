@@ -38,6 +38,11 @@ fn compacting(max_events: u64) -> JournalConfig {
     }
 }
 
+fn blob_ref(byte: char) -> String {
+    assert!(byte.is_ascii_hexdigit());
+    format!("sha256:{}", byte.to_string().repeat(64))
+}
+
 fn started() -> EventKind {
     EventKind::RunStarted
 }
@@ -48,9 +53,10 @@ fn dispatched(step: &str) -> EventKind {
         target: Some("url.get".into()),
         attempt: 1,
         item: None,
-        input: Some("sha256:aa".into()),
+        input: Some(blob_ref('a')),
         call: Some("c-1".into()),
         capability_version: Some("1".into()),
+        revision: Some(blob_ref('e')),
     }
 }
 
@@ -60,17 +66,27 @@ fn completed(step: &str) -> EventKind {
         attempt: 1,
         item: None,
         state: StepState::Succeeded,
-        output: Some("sha256:bb".into()),
+        output: Some(blob_ref('b')),
         class: None,
         detail: None,
     }
 }
 
-fn copy_journal(source: &Path, dest: &Path) {
+/// 模拟「只保留已 fsync 前缀」的断电：meta 总是保留，segment 只复制前
+/// `keep` 字节。`keep` 取上一次 commit 后的文件长度，未提交的尾巴丢失。
+fn crash_copy_prefix(source: &Path, dest: &Path, keep: &[(&str, u64)]) {
     fs::create_dir_all(dest).expect("dest");
     for entry in fs::read_dir(source).expect("source").flatten() {
         let name = entry.file_name();
-        fs::copy(entry.path(), dest.join(name)).expect("copy");
+        let name = name.to_str().expect("name");
+        if name.ends_with(".journal.meta") {
+            fs::copy(entry.path(), dest.join(name)).expect("meta");
+        }
+    }
+    for (file, length) in keep {
+        let bytes = fs::read(source.join(file)).expect("segment");
+        let length = (*length as usize).min(bytes.len());
+        fs::write(dest.join(file), &bytes[..length]).expect("prefix");
     }
 }
 
@@ -138,25 +154,31 @@ fn event_mode_fsyncs_forced_events_before_append_returns() {
     };
     let store = make_store(&dir, config);
     let mut writer = store.writer("r-1").expect("open");
+    let segment = "r-1.journal.1.jsonl";
 
     writer.append(dispatched("fetch"), AT).expect("append");
     assert!(
         !writer.is_dirty(),
         "event 模式：强制事件 append 返回前已经 fsync"
     );
+    let durable = fs::metadata(store.root().join(segment))
+        .expect("segment")
+        .len();
 
-    // 崩溃点取「append 返回、commit 之前」：event 模式的强制事件已经落盘。
-    let root = store.root();
+    // 非强制事件还没 commit；断电只保留已 fsync 的前缀。
+    writer.append(started(), AT).expect("append");
+    assert!(writer.is_dirty(), "event 模式：非强制事件等 commit");
     let crash_base = dir.0.join("crash-event");
-    let crash_root = crash_base.join("flow-runs");
-    copy_journal(root, &crash_root);
+    crash_copy_prefix(
+        store.root(),
+        &crash_base.join("flow-runs"),
+        &[(segment, durable)],
+    );
     let crashed = JournalStore::new(&crash_base, config);
     let read = crashed.read("r-1").expect("read");
     assert_eq!(read.events.len(), 1);
     assert_eq!(read.events[0].kind.type_name(), "step.dispatched");
 
-    writer.append(started(), AT).expect("append");
-    assert!(writer.is_dirty(), "event 模式：非强制事件等 commit");
     writer.commit().expect("commit");
     assert_eq!(store.read("r-1").expect("read").events.len(), 2);
 }
@@ -166,31 +188,136 @@ fn tick_mode_only_commits_at_the_commit_point() {
     let dir = TempDir::new();
     let store = make_store(&dir, paused());
     let mut writer = store.writer("r-1").expect("open");
+    let segment = "r-1.journal.1.jsonl";
     writer.append(dispatched("fetch"), AT).expect("append");
     assert!(
         writer.is_dirty(),
         "tick 模式：强制事件先 append，等 commit 才 fsync"
     );
 
-    // commit 前崩溃：段文件存在但尾部没有落盘，等价于丢掉未提交事件。
-    let root = store.root();
-    let crash_base = dir.0.join("crash-tick");
-    let crash_root = crash_base.join("flow-runs");
-    fs::create_dir_all(&crash_root).expect("crash");
-    fs::copy(
-        root.join("r-1.journal.meta"),
-        crash_root.join("r-1.journal.meta"),
-    )
-    .expect("meta");
+    // 第一次 commit 之前断电：段里已有完整行，但没有 fsync，恢复只认空前缀。
+    let crash_base = dir.0.join("crash-tick-before");
+    crash_copy_prefix(store.root(), &crash_base.join("flow-runs"), &[(segment, 0)]);
     let crashed = JournalStore::new(&crash_base, paused());
-    let read = crashed.read("r-1").expect("read");
-    assert!(read.events.is_empty(), "未 commit 的事件不进入恢复前缀");
+    assert!(crashed.read("r-1").expect("read").events.is_empty());
 
     writer.commit().expect("commit");
     assert!(!writer.is_dirty());
-    let read = store.read("r-1").expect("read");
+    let durable = fs::metadata(store.root().join(segment))
+        .expect("segment")
+        .len();
+    writer.append(started(), AT + 1).expect("append");
+    assert!(writer.is_dirty());
+
+    // commit 之后、下一次 commit 之前断电：只保留已提交前缀。
+    let crash_base = dir.0.join("crash-tick-after");
+    crash_copy_prefix(
+        store.root(),
+        &crash_base.join("flow-runs"),
+        &[(segment, durable)],
+    );
+    let crashed = JournalStore::new(&crash_base, paused());
+    let read = crashed.read("r-1").expect("read");
     assert_eq!(read.events.len(), 1);
     assert_eq!(read.events[0].kind.type_name(), "step.dispatched");
+    assert_eq!(read.next_seq, 2);
+}
+
+#[test]
+fn an_invalid_blob_ref_is_rejected_before_write() {
+    let dir = TempDir::new();
+    let store = make_store(&dir, paused());
+    let mut writer = store.writer("r-1").expect("open");
+    let bad = EventKind::StepCompleted {
+        step: "fetch".into(),
+        attempt: 1,
+        item: None,
+        state: StepState::Succeeded,
+        output: Some("sha256:xyz".into()),
+        class: None,
+        detail: None,
+    };
+    assert!(matches!(
+        writer.append(bad, AT),
+        Err(Error::InvalidBlobRef(_))
+    ));
+    assert_eq!(writer.next_seq(), 1, "拒绝的事件不占 seq");
+    assert_eq!(writer.events(), 0);
+
+    writer.append(completed("fetch"), AT).expect("valid ref");
+    writer.commit().expect("commit");
+    assert_eq!(store.read("r-1").expect("read").events.len(), 1);
+}
+
+#[test]
+fn the_byte_limit_can_trigger_before_the_event_limit() {
+    let dir = TempDir::new();
+    let store = make_store(
+        &dir,
+        JournalConfig {
+            fsync: FsyncMode::Tick,
+            limit: JournalLimit {
+                max_events: 100,
+                max_bytes: 1,
+                on_exceed: OnExceed::Pause,
+            },
+        },
+    );
+    let mut writer = store.writer("r-1").expect("open");
+    writer.append(dispatched("fetch"), AT).expect("append");
+    let segment = "r-1.journal.1.jsonl";
+    assert_eq!(
+        writer.bytes(),
+        fs::metadata(store.root().join(segment))
+            .expect("segment")
+            .len(),
+        "max_bytes 只算 segment，不算 snapshot/blob"
+    );
+    match writer.boundary(None, AT).expect("boundary") {
+        Boundary::Paused(hit) => assert_eq!(hit.cause, LimitCause::Bytes),
+        other => panic!("expected a byte-limit pause, got {other:?}"),
+    }
+    assert_eq!(store.read("r-1").expect("read").events.len(), 1);
+}
+
+#[test]
+fn a_crash_between_truncated_and_meta_is_readable() {
+    let dir = TempDir::new();
+    let store = make_store(&dir, compacting(3));
+    let mut writer = store.writer("r-1").expect("open");
+    for index in 0..4 {
+        writer
+            .append(dispatched(&format!("s{index}")), AT + index)
+            .expect("append");
+    }
+    writer.commit().expect("commit");
+    let root = store.root();
+    let old_meta = fs::read(root.join("r-1.journal.meta")).expect("old meta");
+    let old_segment = fs::read(root.join("r-1.journal.1.jsonl")).expect("old segment");
+    let state = json!({"steps": 4});
+    assert!(matches!(
+        writer.boundary(Some(&state), AT + 4).expect("compact"),
+        Boundary::Compacted { .. }
+    ));
+    let new_segment = fs::read(root.join("r-1.journal.5.jsonl")).expect("new segment");
+    drop(writer);
+
+    // meta 还是旧的、新段里已经有 truncated：compact 在两步之间崩溃。
+    let crash_base = dir.0.join("crash-window");
+    let crash_root = crash_base.join("flow-runs");
+    fs::create_dir_all(&crash_root).expect("crash");
+    fs::write(crash_root.join("r-1.journal.meta"), old_meta).expect("meta");
+    fs::write(crash_root.join("r-1.journal.1.jsonl"), old_segment).expect("old");
+    fs::write(crash_root.join("r-1.journal.5.jsonl"), new_segment).expect("new");
+
+    let crashed = JournalStore::new(&crash_base, compacting(3));
+    let read = crashed
+        .read("r-1")
+        .expect("the crash window stays readable");
+    assert_eq!(read.events.len(), 5, "旧事件 + 一条多余的 truncated");
+    assert!(read.gap.is_none());
+    assert_eq!(read.truncations, vec![Truncation { from: 1, to: 4 }]);
+    assert_eq!(read.next_seq, 6);
 }
 
 #[test]
@@ -440,9 +567,10 @@ fn a_thousand_item_loop_compacts_and_continues() {
                     target: Some("url.get".into()),
                     attempt: 1,
                     item: Some(item),
-                    input: Some("sha256:aa".into()),
+                    input: Some(blob_ref('a')),
                     call: None,
                     capability_version: None,
+                    revision: None,
                 },
                 AT + item,
             )
@@ -454,7 +582,7 @@ fn a_thousand_item_loop_compacts_and_continues() {
                     attempt: 1,
                     item: Some(item),
                     state: StepState::Succeeded,
-                    output: Some("sha256:bb".into()),
+                    output: Some(blob_ref('b')),
                     class: None,
                     detail: None,
                 },
@@ -532,10 +660,10 @@ fn every_event_variant_round_trips_the_schema() {
     needs.insert("a".to_string(), "succeeded".to_string());
     let kinds = vec![
         EventKind::RunQueued {
-            input: Some("sha256:aa".into()),
+            input: Some(blob_ref('a')),
             trigger: json!({"kind": "manual", "source": "test"}),
-            revision: Some("sha256:revision".into()),
-            binding: Some("sha256:binding".into()),
+            revision: Some(blob_ref('e')),
+            binding: Some(blob_ref('f')),
         },
         EventKind::RunStarted,
         EventKind::StepAdmitted {
@@ -551,7 +679,7 @@ fn every_event_variant_round_trips_the_schema() {
             step: "fetch".into(),
             state: StepState::Succeeded,
             item: Some(1),
-            output: Some("sha256:bb".into()),
+            output: Some(blob_ref('b')),
             cached: false,
             resumed: false,
         },
@@ -575,7 +703,7 @@ fn every_event_variant_round_trips_the_schema() {
             step: "fetch".into(),
             item: Some(2),
             action: RecoveryAction::Success,
-            output: Some("sha256:cc".into()),
+            output: Some(blob_ref('c')),
             note: Some("operator".into()),
         },
         EventKind::RunFinished {
@@ -602,7 +730,7 @@ fn every_event_variant_round_trips_the_schema() {
         },
         EventKind::OutputPruned {
             scope: PruneScope::Item,
-            output: Some("sha256:dd".into()),
+            output: Some(blob_ref('d')),
             reason: "loop_items".into(),
         },
         EventKind::JournalTruncated { from: 1, to: 4 },

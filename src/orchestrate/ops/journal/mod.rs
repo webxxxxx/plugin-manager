@@ -61,6 +61,8 @@ pub enum Error {
         bytes: usize,
         max: usize,
     },
+    /// 事件引用了不是 `sha256:<64 hex>` 的 blob。
+    InvalidBlobRef(String),
     /// snapshot 超过 [`MAX_SNAPSHOT_BYTES`]。
     SnapshotTooLarge {
         bytes: usize,
@@ -99,6 +101,9 @@ impl fmt::Display for Error {
             Error::InvalidRunId(id) => write!(formatter, "invalid run id {id:?}"),
             Error::EventTooLarge { bytes, max } => {
                 write!(formatter, "journal event is {bytes} bytes, limit {max}")
+            }
+            Error::InvalidBlobRef(id) => {
+                write!(formatter, "journal event has an invalid blob ref {id:?}")
             }
             Error::SnapshotTooLarge { bytes, max } => {
                 write!(formatter, "journal snapshot is {bytes} bytes, limit {max}")

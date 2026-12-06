@@ -152,8 +152,12 @@ impl Settings {
                 .unwrap_or_else(|| self.flow_runs_keep_days.unwrap_or(7)),
             journal: JournalSettings {
                 fsync: self.flow_journal_fsync.unwrap_or_default(),
-                max_events: self.flow_journal_max_events.unwrap_or(50_000),
-                max_bytes: self.flow_journal_max_bytes.unwrap_or(64 * 1024 * 1024),
+                max_events: self
+                    .flow_journal_max_events
+                    .unwrap_or(JournalSettings::default().max_events),
+                max_bytes: self
+                    .flow_journal_max_bytes
+                    .unwrap_or(JournalSettings::default().max_bytes),
                 on_exceed: self.flow_journal_on_exceed.unwrap_or_default(),
             },
             max_steps_per_run: self.flow_max_steps_per_run.unwrap_or(1024),

@@ -4,8 +4,9 @@
 
 Accepted（2026-12-07，#669）。扩展 [ADR-0052](0052-flow-is-a-composite-service.md)；
 取代 [flow-semantics](../flow-semantics.md) §10 的 checkpoint/resume 契约，以及 #625
-「loop/repeat 不作恢复点」的限制。本文是 v3 的目标契约；当前 `main` 仍是 v2
-checkpoint 实现，落地见 spec / 实现票。
+「loop/repeat 不作恢复点」的限制。本文是 v3 的目标契约；#691 已落 journal
+store/reader，引擎接线与 run 行为切换见 #692。当前 `main` 的 run 行为仍是 v2
+checkpoint。
 
 ## Context
 
@@ -65,7 +66,7 @@ P1（[#673](https://github.com/webxxxxx/plugin-manager/issues/673)）用一次�
 | `run.queued` | input、trigger、flow revision、binding | 入队、返回 run id 前 |
 | `run.started` | — | 开始调度 |
 | `step.admitted` | join、needs 终态、when | 准入判定后 |
-| `step.dispatched` | target、attempt、item、input、call id、capability version | `invoke` 前 |
+| `step.dispatched` | target、attempt、item、input、call id、capability version、revision | `invoke` 前 |
 | `step.completed` | state、output、class、detail | 调用完成后 |
 | `step.settled` | 终态、output、cached/resumed | 写回 run 记录/预算后 |
 | `gate.paused` / `gate.approved` | note | gate 进入/批准 |

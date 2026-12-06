@@ -5,63 +5,9 @@
 //! [`crate::platform::settings::JournalSettings`] 一一对应，store 只认这份解析
 //! 后的配置。
 
-/// 强制事件的落盘时机（ADR-0055 §4）。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum FsyncMode {
-    /// 每条强制事件 append 后立即 fsync。
-    Event,
-    /// 同一 tick 的强制事件 append 后由 `commit` 一次 fsync；默认。
-    #[default]
-    Tick,
-}
-
-impl FsyncMode {
-    pub fn parse(value: &str) -> Option<FsyncMode> {
-        match value.trim().to_ascii_lowercase().as_str() {
-            "event" => Some(FsyncMode::Event),
-            "tick" => Some(FsyncMode::Tick),
-            _ => None,
-        }
-    }
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            FsyncMode::Event => "event",
-            FsyncMode::Tick => "tick",
-        }
-    }
-}
-
-/// 超过上限时的动作；默认 pause，不悄悄丢审计。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum OnExceed {
-    /// 在安全边界写 snapshot、切段、删旧段。
-    Compact,
-    /// 停在安全边界，等操作员 compact 或提额；默认。
-    #[default]
-    Pause,
-    /// 终态失败，保留现场。
-    Fail,
-}
-
-impl OnExceed {
-    pub fn parse(value: &str) -> Option<OnExceed> {
-        match value.trim().to_ascii_lowercase().as_str() {
-            "compact" => Some(OnExceed::Compact),
-            "pause" => Some(OnExceed::Pause),
-            "fail" => Some(OnExceed::Fail),
-            _ => None,
-        }
-    }
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            OnExceed::Compact => "compact",
-            OnExceed::Pause => "pause",
-            OnExceed::Fail => "fail",
-        }
-    }
-}
+// 配置词汇由 platform::settings 拥有（`FlowSettings.journal` 的类型）；store
+// 只借用同一组枚举，避免两套 `tick/pause` 变体各写一份。
+pub use crate::platform::settings::{JournalFsync as FsyncMode, JournalOnExceed as OnExceed};
 
 /// 保留上限。0 表示不限；`max_bytes` 只算 journal segments，不算 blob。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,10 +19,11 @@ pub struct JournalLimit {
 
 impl Default for JournalLimit {
     fn default() -> JournalLimit {
+        let settings = crate::platform::settings::JournalSettings::default();
         JournalLimit {
-            max_events: 50_000,
-            max_bytes: 64 * 1024 * 1024,
-            on_exceed: OnExceed::Pause,
+            max_events: settings.max_events,
+            max_bytes: settings.max_bytes,
+            on_exceed: settings.on_exceed,
         }
     }
 }
@@ -91,18 +38,11 @@ pub struct JournalConfig {
 impl From<crate::platform::settings::JournalSettings> for JournalConfig {
     fn from(settings: crate::platform::settings::JournalSettings) -> JournalConfig {
         JournalConfig {
-            fsync: match settings.fsync {
-                crate::platform::settings::JournalFsync::Event => FsyncMode::Event,
-                crate::platform::settings::JournalFsync::Tick => FsyncMode::Tick,
-            },
+            fsync: settings.fsync,
             limit: JournalLimit {
                 max_events: settings.max_events,
                 max_bytes: settings.max_bytes,
-                on_exceed: match settings.on_exceed {
-                    crate::platform::settings::JournalOnExceed::Compact => OnExceed::Compact,
-                    crate::platform::settings::JournalOnExceed::Pause => OnExceed::Pause,
-                    crate::platform::settings::JournalOnExceed::Fail => OnExceed::Fail,
-                },
+                on_exceed: settings.on_exceed,
             },
         }
     }
@@ -153,11 +93,6 @@ mod tests {
         assert_eq!(OnExceed::parse("drop"), None);
         assert_eq!(FsyncMode::default(), FsyncMode::Tick);
         assert_eq!(OnExceed::default(), OnExceed::Pause);
-        assert_eq!(FsyncMode::Event.as_str(), "event");
-        assert_eq!(FsyncMode::Tick.as_str(), "tick");
-        assert_eq!(OnExceed::Compact.as_str(), "compact");
-        assert_eq!(OnExceed::Pause.as_str(), "pause");
-        assert_eq!(OnExceed::Fail.as_str(), "fail");
         assert_eq!(JournalConfig::default().limit.max_events, 50_000);
         assert_eq!(JournalConfig::default().limit.max_bytes, 64 * 1024 * 1024);
     }
