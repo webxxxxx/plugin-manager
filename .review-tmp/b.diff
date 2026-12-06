@@ -1,0 +1,379 @@
+diff --git a/src/face/api.rs b/src/face/api.rs
+index c680809f..73f5ce89 100644
+--- a/src/face/api.rs
++++ b/src/face/api.rs
+@@ -36,6 +36,7 @@ mod disk;
+ mod dispatch;
+ mod installs;
+ mod logs;
++mod mcp;
+ mod orchestrate;
+ mod settings;
+ mod upgrade;
+@@ -134,6 +135,7 @@ macro_rules! api_json_routes {
+ api_json_routes! {
+     POST   "/api/v1/trust"                    => trust_add,
+     POST   "/api/v1/installs"                 => installs_create,
++    POST   "/api/v1/mcp/tools"                => mcp_tools,
+ }
+ 
+ /// The historical 404-on-method-miss rows. Same line shape as `api_routes!`.
+@@ -159,6 +161,7 @@ api_routes! {
+     POST   "/api/v1/config/{id}/reset"        => config_reset,
+     GET    "/api/v1/config/{id}/form"         => config_form_get,
+     PUT    "/api/v1/config/{id}/form"         => config_form_put,
++    GET    "/api/v1/mcp/servers"              => mcp_servers,
+     GET    "/api/v1/export/{id}/config"       => export_config,
+     GET    "/api/v1/trust"                    => trust_list,
+     DELETE "/api/v1/trust/{key}"              => trust_remove,
+@@ -272,9 +275,10 @@ impl ApiFace {
+             .map_err(rpc_error)
+     }
+ 
+-    fn require_plugin(&self, budget: &CallBudget, id: &str) -> Result<(), Response> {
+-        support::require_plugin_result(self.config.paths.control_dir(), id, budget)
+-            .map_err(rpc_error)
++    /// Gate a config/log verb: a plugin or a host-managed core package passes,
++    /// and the bool says which install domain owns it.
++    fn require_package(&self, budget: &CallBudget, id: &str) -> Result<bool, Response> {
++        support::require_package_result(&self.config.paths, id, budget).map_err(rpc_error)
+     }
+ 
+     /// Project `svc.list` into the summaries the console consumes.
+@@ -387,7 +391,7 @@ impl ApiFace {
+     }
+ 
+     fn export_config_rpc(&self, budget: &CallBudget, id: &str) -> Response {
+-        if let Err(response) = self.require_plugin(budget, id) {
++        if let Err(response) = self.require_package(budget, id) {
+             return response;
+         }
+         match plugin::export_config(&self.config.paths, id) {
+diff --git a/src/face/api/config.rs b/src/face/api/config.rs
+index 4ce7bfe5..3262929a 100644
+--- a/src/face/api/config.rs
++++ b/src/face/api/config.rs
+@@ -1,4 +1,11 @@
+-//! Plugin config endpoints: the raw text surface and the schema-form surface.
++//! Config endpoints for both install domains.
++//!
++//! The raw text surface and the schema-form surface are the same verbs for a
++//! plugin and for a host-managed core package (ADR-0050); only the directory
++//! they resolve to differs, and `manage::model::layout::package_dir` answers
++//! that. A saved system component is restarted by the host because a core
++//! package has no start/stop surface of its own: that restart is the only way
++//! the new config takes effect.
+ //!
+ //! Split out of `api.rs` to keep that file inside the production-line budget.
+ //! Both writers take the same config lock; the form path then defers to
+@@ -30,7 +37,7 @@ impl ApiFace {
+     }
+ 
+     fn get_config_rpc(&self, budget: &CallBudget, id: &str) -> Response {
+-        if let Err(response) = self.require_plugin(budget, id) {
++        if let Err(response) = self.require_package(budget, id) {
+             return response;
+         }
+         let Some(path) = plugin::active_config(&self.config.paths, id) else {
+@@ -43,31 +50,35 @@ impl ApiFace {
+     }
+ 
+     fn put_config_rpc(&self, budget: &CallBudget, id: &str, body: &[u8]) -> Response {
+-        if let Err(response) = self.require_plugin(budget, id) {
+-            return response;
+-        }
++        let host_managed = match self.require_package(budget, id) {
++            Ok(host_managed) => host_managed,
++            Err(response) => return response,
++        };
++        let previous = self.read_active_config(id);
+         match plugin::replace_config_from(
+             &self.config.paths,
+             id,
+             plugin::ConfigSource::Text(body.to_vec()),
+         ) {
+-            Ok(_) => Response::json(200, &json!({ "ok": true })),
++            Ok(_) => self.after_save(budget, id, host_managed, previous, None),
+             Err(error) => problem_error_response(&error),
+         }
+     }
+ 
+     fn reset_config_rpc(&self, budget: &CallBudget, id: &str) -> Response {
+-        if let Err(response) = self.require_plugin(budget, id) {
+-            return response;
+-        }
++        let host_managed = match self.require_package(budget, id) {
++            Ok(host_managed) => host_managed,
++            Err(response) => return response,
++        };
++        let previous = self.read_active_config(id);
+         match plugin::replace_config_from(&self.config.paths, id, plugin::ConfigSource::Reset) {
+-            Ok(_) => Response::json(200, &json!({ "ok": true })),
++            Ok(_) => self.after_save(budget, id, host_managed, previous, None),
+             Err(error) => problem_error_response(&error),
+         }
+     }
+ 
+     fn get_config_form_rpc(&self, budget: &CallBudget, id: &str) -> Response {
+-        if let Err(response) = self.require_plugin(budget, id) {
++        if let Err(response) = self.require_package(budget, id) {
+             return response;
+         }
+         match config_form::read_form(&self.config.paths, id) {
+@@ -89,16 +100,21 @@ impl ApiFace {
+     }
+ 
+     fn put_config_form_rpc(&self, budget: &CallBudget, id: &str, body: &[u8]) -> Response {
+-        if let Err(response) = self.require_plugin(budget, id) {
+-            return response;
+-        }
+-        let _guard = plugin::config_lock();
+-        let _lock = match plugin::lock_config(&self.config.paths, id) {
+-            Ok(lock) => lock,
+-            Err(error) => return problem_error_response(&error),
++        let host_managed = match self.require_package(budget, id) {
++            Ok(host_managed) => host_managed,
++            Err(response) => return response,
++        };
++        let previous = self.read_active_config(id);
++        let result = {
++            let _guard = plugin::config_lock();
++            let _lock = match plugin::lock_config(&self.config.paths, id) {
++                Ok(lock) => lock,
++                Err(error) => return problem_error_response(&error),
++            };
++            config_form::apply_form(&self.config.paths, id, body)
+         };
+-        match config_form::apply_form(&self.config.paths, id, body) {
+-            Ok(changed) => Response::json(200, &json!({ "ok": true, "changed": changed })),
++        match result {
++            Ok(changed) => self.after_save(budget, id, host_managed, previous, Some(changed)),
+             Err(FormError::NoConfig) => {
+                 error_response(404, "not_found", &format!("plugin {} has no config", id))
+             }
+@@ -133,4 +149,120 @@ impl ApiFace {
+             Err(FormError::Problem(error)) => problem_error_response(&error),
+         }
+     }
++
++    /// The bytes of the active config, captured before a write so a failed
++    /// restart can put them back.
++    fn read_active_config(&self, id: &str) -> Option<Vec<u8>> {
++        plugin::active_config(&self.config.paths, id).and_then(|path| std::fs::read(path).ok())
++    }
++
++    /// A plugin keeps the historical "restart it yourself" behavior. A system
++    /// component has no start/stop surface, so the host restarts it here; if
++    /// the new config cannot serve, the previous one is restored and the
++    /// component restarted again (last-good, ADR-0050).
++    fn after_save(
++        &self,
++        budget: &CallBudget,
++        id: &str,
++        host_managed: bool,
++        previous: Option<Vec<u8>>,
++        changed: Option<usize>,
++    ) -> Response {
++        // A saved MCP config may not point the component back at svcd's own
++        // face (ADR-0050). The check runs on the bytes that are now active, so
++        // it sees the whole document regardless of which writer produced it.
++        let bind = self
++            .lan
++            .lock()
++            .unwrap_or_else(|poisoned| poisoned.into_inner())
++            .bind;
++        let current = self.read_active_config(id);
++        if let Err(error) = crate::manage::ops::mcp_guard::validate(
++            id,
++            current.as_deref().unwrap_or_default(),
++            bind,
++        ) {
++            let restored = self.restore_config(id, previous);
++            return error_response(
++                409,
++                "conflict",
++                &format!(
++                    "{}；{}",
++                    error.detail(),
++                    if restored {
++                        "已回滚上一份配置"
++                    } else {
++                        "回滚上一份配置失败，请检查配置文件"
++                    }
++                ),
++            );
++        }
++        if !host_managed {
++            return Response::json(200, &saved_body(changed, false));
++        }
++        match self.restart_package(budget, id) {
++            Ok(()) => Response::json(200, &saved_body(changed, true)),
++            Err(failure) => {
++                let restored = self.restore_config(id, previous);
++                // Start the rolled-back config so the component is not left
++                // stopped; a failure here is reported inside the message.
++                let restart = self.restart_package(budget, id);
++                let outcome = match restart {
++                    Ok(()) => "the previous config is running again",
++                    Err(error) => {
++                        let _ = error;
++                        "the previous config was restored but the component did not start"
++                    }
++                };
++                error_response(
++                    502,
++                    "restart_failed",
++                    &format!(
++                        "{} did not start with the new config ({}); {}; {}",
++                        id,
++                        failure.message,
++                        if restored {
++                            outcome
++                        } else {
++                            "restoring the previous config failed"
++                        },
++                        "check the component log under 设置 → 系统组件"
++                    ),
++                )
++            }
++        }
++    }
++
++    fn restart_package(
++        &self,
++        budget: &CallBudget,
++        id: &str,
++    ) -> Result<(), crate::face::support::RpcFailure> {
++        crate::face::support::rpc_result(
++            self.config.paths.control_dir(),
++            "svc.restart",
++            json!({ "id": id }),
++            budget,
++        )
++        .map(|_| ())
++    }
++
++    fn restore_config(&self, id: &str, previous: Option<Vec<u8>>) -> bool {
++        let source = match previous {
++            Some(bytes) => plugin::ConfigSource::Text(bytes),
++            None => plugin::ConfigSource::Reset,
++        };
++        plugin::replace_config_from(&self.config.paths, id, source).is_ok()
++    }
++}
++
++fn saved_body(changed: Option<usize>, restarted: bool) -> Value {
++    let mut body = json!({ "ok": true });
++    if let Some(changed) = changed {
++        body["changed"] = json!(changed);
++    }
++    if restarted {
++        body["restarted"] = json!(true);
++    }
++    body
+ }
+diff --git a/src/face/api/logs.rs b/src/face/api/logs.rs
+index dc551301..2c4bd0c8 100644
+--- a/src/face/api/logs.rs
++++ b/src/face/api/logs.rs
+@@ -54,7 +54,7 @@ impl ApiFace {
+     }
+ 
+     fn logs_rpc(&self, budget: &CallBudget, id: &str, query: &str) -> Response {
+-        if let Err(response) = self.require_plugin(budget, id) {
++        if let Err(response) = self.require_package(budget, id) {
+             return response;
+         }
+         self.tail_log_rpc(id, query)
+@@ -101,7 +101,7 @@ impl ApiFace {
+ 
+     pub(super) fn logs_clear(&self, call: &ApiCall<'_>) -> Response {
+         let id = call.param("id");
+-        if let Err(response) = self.require_plugin(call.budget(), &id) {
++        if let Err(response) = self.require_package(call.budget(), &id) {
+             return response;
+         }
+         self.clear_logs_rpc(call.budget(), Some(&id))
+diff --git a/src/face/api/tests.rs b/src/face/api/tests.rs
+index b8e8e6c0..85ca8e33 100644
+--- a/src/face/api/tests.rs
++++ b/src/face/api/tests.rs
+@@ -140,6 +140,7 @@ fn management_routes_have_the_expected_body_and_dispatch_policy() {
+         ("DELETE", "/api/v1/plugins/demo"),
+         ("GET", "/api/v1/config/demo"),
+         ("GET", "/api/v1/config/demo/form"),
++        ("GET", "/api/v1/mcp/servers"),
+         ("GET", "/api/v1/export/demo/config"),
+         ("GET", "/api/v1/logs/demo"),
+         ("GET", "/api/v1/nope"),
+@@ -161,6 +162,11 @@ fn management_routes_have_the_expected_body_and_dispatch_policy() {
+     assert!(matches!(form.body, BodyPolicy::Buffered { .. }));
+     let trust = face.route("POST", "/api/v1/trust").expect("trust write");
+     assert!(matches!(trust.body, BodyPolicy::Buffered { .. }));
++    let tools = face
++        .route("POST", "/api/v1/mcp/tools")
++        .expect("mcp tools write");
++    assert!(matches!(tools.body, BodyPolicy::Buffered { .. }));
++    assert_eq!(tools.dispatch, Dispatch::Blocking);
+ }
+ 
+ #[test]
+diff --git a/src/face/support.rs b/src/face/support.rs
+index 1fa214de..adeab824 100644
+--- a/src/face/support.rs
++++ b/src/face/support.rs
+@@ -171,11 +171,11 @@ pub fn rpc(
+     rpc_result(config, method, params, budget).map_err(|failure| failure.http_error())
+ }
+ 
+-pub fn require_plugin_result(
+-    config: &Path,
++pub fn require_package_result(
++    paths: &crate::platform::paths::Paths,
+     id: &str,
+     budget: &CallBudget,
+-) -> Result<(), RpcFailure> {
++) -> Result<bool, RpcFailure> {
+     if !crate::kernel::registry::valid_id(id) {
+         return Err(RpcFailure::unnamed(
+             404,
+@@ -183,20 +183,33 @@ pub fn require_plugin_result(
+             format!("unknown plugin: {}", id),
+         ));
+     }
+-    let status = rpc_result(config, "svc.status", json!({ "id": id }), budget)?;
++    let status = rpc_result(
++        paths.control_dir(),
++        "svc.status",
++        json!({ "id": id }),
++        budget,
++    )?;
+     let kind = status
+         .pointer("/summary/kind")
+         .and_then(Value::as_str)
+         .unwrap_or_default();
+-    if kind == "plugin" {
+-        Ok(())
+-    } else {
+-        Err(RpcFailure::unnamed(
++    let install_dir = status
++        .pointer("/summary/installDir")
++        .and_then(Value::as_str)
++        .map(std::path::Path::new);
++    // A plugin and a host-managed core package are both configurable; a
++    // `services.d` core definition is not (no package, no config verbs). The
++    // install domain also says which one gets the console's component entry
++    // (ADR-0050).
++    let package = kind == "plugin" || install_dir.is_some();
++    if !package {
++        return Err(RpcFailure::unnamed(
+             404,
+             "not_found",
+             format!("not a plugin: {}", id),
+-        ))
++        ));
+     }
++    Ok(install_dir.is_some_and(|directory| directory.starts_with(&paths.cores_dir)))
+ }
+ 
+ pub fn query_value(query: &str, key: &str) -> Option<String> {

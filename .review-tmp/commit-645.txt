@@ -1,0 +1,17 @@
+feat(#645): POST /api/v1/call reaches a capability through registry.call
+
+- new JSON API route: { name, arguments } -> registry.call; the control read
+  inherits the request's CallBudget (deadline + cancel), no private timeout
+- projection shares tools_call_result: capability value 200, tool error 502
+  capability_failed; a raw non-envelope value is returned as the value
+- error codes, never message text: -32601 -> 404 not_found, -32602 -> 400
+  invalid (an absent tool uses this code in registry.call), other -> 502
+- the service half must be a registry id; the capability half is left to the
+  daemon (dotted names are legal for older non-hook packages)
+- support::rpc_response is the raw-budget helper rpc_result now builds on, so
+  one place owns the control deadline/disconnect token
+- tests: builtin svc.version, malformed bodies, unknown capability, and the
+  three projection shapes
+- docs: ADR-0037 revision + §6 row, architecture ADR landing, GLOSSARY console
+  entry, core-selection-spec route, arch-map entry; ticket contract updated
+  for the 400/404 split

@@ -496,13 +496,7 @@ fn install_job_blocks_stopping_its_store() {
     // that hand-off instead of assuming the first poll sees both.
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
-        let stopped = request(
-            &address,
-            "POST",
-            "/api/v1/services/store/stop",
-            "",
-            b"",
-        );
+        let stopped = request(&address, "POST", "/api/v1/services/store/stop", "", b"");
         if stopped.status == 200 {
             break;
         }

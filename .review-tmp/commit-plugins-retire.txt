@@ -1,0 +1,7 @@
+chore(store): retire plugin-store after the host switched to store core (#53)
+
+- delete plugins/plugin-store; its backend is plugins/store (core) and its
+  page lives in plugins/store-ui
+- drop the stale plugin-store rows from the generated docs/index.json and
+  docs/plugins.md (the next catalog run regenerates the rest)
+- point the release download/tag examples at store / store-ui

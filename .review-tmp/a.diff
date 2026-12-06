@@ -1,0 +1,481 @@
+diff --git a/src/face/api/mcp.rs b/src/face/api/mcp.rs
+new file mode 100644
+index 00000000..fc241dc5
+--- /dev/null
++++ b/src/face/api/mcp.rs
+@@ -0,0 +1,200 @@
++//! MCP system-component endpoints (ADR-0050).
++//!
++//! The console editor needs two read-only views the package cannot offer by
++//! itself: which servers are configured, and which tools a server exposes.
++//! Both are host routes because the browser must not talk to the package
++//! directly, and neither carries a credential: `servers` returns names and
++//! transports only, and `tools` forwards `mcp.tools` and hands back the
++//! capability value.
++
++use super::*;
++
++use crate::wire::message::tool::{tools_call_result, ToolReply};
++
++const MCP_ID: &str = crate::manage::ops::mcp_guard::MCP_ID;
++
++impl ApiFace {
++    /// `GET /api/v1/mcp/servers` — configured server names, no secrets.
++    pub(super) fn mcp_servers(&self, call: &ApiCall<'_>) -> Response {
++        if let Err(response) = self.mcp_status(call.budget()) {
++            return response;
++        }
++        let Some(path) = plugin::active_config(&self.config.paths, MCP_ID) else {
++            return error_response(
++                404,
++                "not_found",
++                "mcp 还没有配置；在 设置 → 系统组件 → 配置 里添加一个 server",
++            );
++        };
++        let text = match std::fs::read(&path) {
++            Ok(text) => text,
++            Err(cause) => {
++                return error_response(500, "internal", &format!("read mcp config: {}", cause))
++            }
++        };
++        let value: Value = match serde_json::from_slice(&text) {
++            Ok(value) => value,
++            Err(cause) => {
++                return error_response(
++                    409,
++                    "conflict",
++                    &format!("mcp 配置不是 JSON，先在原文编辑器里修正：{}", cause),
++                )
++            }
++        };
++        Response::json(200, &json!({ "servers": servers_of(&value) }))
++    }
++
++    /// `POST /api/v1/mcp/tools` — `{ server, refresh? }` forwarded to the
++    /// component's `mcp.tools` capability.
++    pub(super) fn mcp_tools(&self, call: &ApiCall<'_>) -> Response {
++        let budget = call.budget();
++        let status = match self.mcp_status(budget) {
++            Ok(status) => status,
++            Err(response) => return response,
++        };
++        let state = status
++            .pointer("/summary/state")
++            .and_then(Value::as_str)
++            .unwrap_or_default();
++        if state != "running" {
++            return error_response(
++                409,
++                "conflict",
++                "mcp 系统组件未运行；在 设置 → 系统组件 查看状态或重新保存配置",
++            );
++        }
++        let body: Value = match serde_json::from_slice(call.body()) {
++            Ok(body) => body,
++            Err(_) => {
++                return error_response(400, "bad_request", "请求体必须是 JSON：{\"server\": \"…\"}")
++            }
++        };
++        let Some(server) = body.get("server").and_then(Value::as_str) else {
++            return error_response(400, "bad_request", "请求体必须包含 server 字符串");
++        };
++        if server.is_empty() {
++            return error_response(400, "bad_request", "server 不能为空");
++        }
++        let mut arguments = json!({ "server": server });
++        if let Some(refresh) = body.get("refresh").and_then(Value::as_bool) {
++            arguments["refresh"] = json!(refresh);
++        }
++        match self.rpc(
++            budget,
++            "tools/call",
++            json!({ "name": "mcp.tools", "arguments": arguments }),
++        ) {
++            Ok(result) => match tools_call_result(&result) {
++                ToolReply::Value(value) => Response::json(200, &value),
++                ToolReply::Error(Some(text)) => {
++                    error_response(502, "bad_gateway", &format!("mcp.tools: {}", text))
++                }
++                ToolReply::Error(None) => {
++                    error_response(502, "bad_gateway", "mcp.tools failed without a message")
++                }
++                // Not an MCP envelope: pass it through rather than hide data.
++                ToolReply::Raw => Response::json(200, &result),
++            },
++            Err(response) => response,
++        }
++    }
++
++    /// The component must be installed; a missing one is a 404 that points at
++    /// the console entry instead of the control channel's "unknown service".
++    fn mcp_status(&self, budget: &CallBudget) -> Result<Value, Response> {
++        match crate::face::support::rpc_result(
++            self.config.paths.control_dir(),
++            "svc.status",
++            json!({ "id": MCP_ID }),
++            budget,
++        ) {
++            Ok(status) => Ok(status),
++            Err(failure) if failure.status == 404 => Err(error_response(
++                404,
++                "not_found",
++                "mcp 系统组件未安装；在 设置 → 系统组件 里安装或升级",
++            )),
++            Err(failure) => Err(rpc_error(failure)),
++        }
++    }
++}
++
++/// The configured servers as `{name, transport}` rows, sorted by name. Both
++/// shapes are accepted while the package contract settles: an array of server
++/// objects (form-friendly) and the older object map.
++fn servers_of(value: &Value) -> Vec<Value> {
++    let mut rows = Vec::new();
++    match value.get("servers") {
++        Some(Value::Array(items)) => {
++            for item in items {
++                let Some(name) = item.get("name").and_then(Value::as_str) else {
++                    continue;
++                };
++                rows.push(json!({ "name": name, "transport": transport_of(item) }));
++            }
++        }
++        Some(Value::Object(map)) => {
++            for (name, item) in map {
++                rows.push(json!({ "name": name, "transport": transport_of(item) }));
++            }
++        }
++        _ => {}
++    }
++    rows.sort_by(|left, right| left["name"].as_str().cmp(&right["name"].as_str()));
++    rows
++}
++
++fn transport_of(server: &Value) -> &str {
++    server
++        .get("transport")
++        .and_then(Value::as_str)
++        .unwrap_or("http")
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn the_array_shape_lists_servers_sorted_without_credentials() {
++        let value = json!({
++            "servers": [
++                { "name": "zeta", "transport": "stdio", "url": "https://x", "headers": { "Authorization": "Bearer secret" } },
++                { "name": "alpha", "url": "https://y" }
++            ]
++        });
++        let rows = servers_of(&value);
++        assert_eq!(rows.len(), 2);
++        assert_eq!(rows[0]["name"], json!("alpha"));
++        assert_eq!(rows[0]["transport"], json!("http"));
++        assert_eq!(rows[1]["name"], json!("zeta"));
++        assert_eq!(rows[1]["transport"], json!("stdio"));
++        assert!(
++            !rows[0].to_string().contains("secret"),
++            "the server list must not carry credentials: {rows:?}"
++        );
++    }
++
++    #[test]
++    fn the_object_shape_is_accepted_while_the_contract_settles() {
++        let value = json!({
++            "servers": {
++                "one": { "transport": "stdio" },
++                "two": { "url": "https://y" }
++            }
++        });
++        let rows = servers_of(&value);
++        assert_eq!(rows[0]["name"], json!("one"));
++        assert_eq!(rows[0]["transport"], json!("stdio"));
++        assert_eq!(rows[1]["name"], json!("two"));
++        assert_eq!(rows[1]["transport"], json!("http"));
++    }
++
++    #[test]
++    fn a_config_without_servers_is_an_empty_list() {
++        assert!(servers_of(&json!({})).is_empty());
++        assert!(servers_of(&json!({ "servers": null })).is_empty());
++        assert!(servers_of(&json!({ "servers": [ { "url": "x" } ] })).is_empty());
++    }
++}
+diff --git a/src/manage/ops/mcp_guard.rs b/src/manage/ops/mcp_guard.rs
+new file mode 100644
+index 00000000..8e6c2828
+--- /dev/null
++++ b/src/manage/ops/mcp_guard.rs
+@@ -0,0 +1,269 @@
++//! The MCP loopback rule's host half (ADR-0050).
++//!
++//! A host-managed MCP package may not treat svcd's own MCP/HTTP face as an
++//! upstream server: doing so turns a flow step into a call back into the host
++//! (and with a management tool, into an operator-credentialed action). The
++//! package enforces the same rule at call time; this is the save-time half, so
++//! a config that would loop is refused before it is written.
++//!
++//! Only the `mcp` component is checked: every other package's config is
++//! unrelated to this seam.
++
++use std::net::{IpAddr, SocketAddr};
++
++use serde_json::Value;
++
++use crate::kernel::failure::{Problem, ProblemError};
++
++/// The system component this rule belongs to.
++pub const MCP_ID: &str = "mcp";
++
++/// The environment variable the host puts in a core package's spawn so the
++/// package can repeat the check at call time. The value is `host:port`.
++pub const SELF_BIND_ENV: &str = "SVCD_SELF_BIND";
++
++/// Addresses whose MCP face belongs to svcd itself. `svc` is the builtin
++/// service, `svcd` the management namespace, `mcp` this component.
++const RESERVED_SERVERS: &[&str] = &["svc", "svcd", "mcp"];
++
++/// The listener the host considers "its own" for the save-time check: the
++/// `SVCD_BIND` override, then `svcd.conf`, then the documented default.
++pub fn host_bind(configured: Option<SocketAddr>) -> SocketAddr {
++    std::env::var("SVCD_BIND")
++        .ok()
++        .and_then(|value| value.parse().ok())
++        .or(configured)
++        .unwrap_or_else(default_bind)
++}
++
++/// The address the CLI and the console use when they validate a save. A daemon
++/// child may already carry `SVCD_SELF_BIND`; prefer it, then fall back to the
++/// daemon's own resolution.
++pub fn effective_bind(configured: Option<SocketAddr>) -> SocketAddr {
++    std::env::var(SELF_BIND_ENV)
++        .ok()
++        .and_then(|value| value.parse().ok())
++        .unwrap_or_else(|| host_bind(configured))
++}
++
++fn default_bind() -> SocketAddr {
++    SocketAddr::from(([127, 0, 0, 1], 8787))
++}
++
++/// Refuse a config whose `servers[].url` points at svcd's own face.
++///
++/// The document is only inspected when it parses as JSON; malformed JSON and
++/// missing `servers` are the package's `configCheck` business, not this rule.
++pub fn validate(id: &str, text: &[u8], bind: SocketAddr) -> Result<(), ProblemError> {
++    if id != MCP_ID {
++        return Ok(());
++    }
++    let Ok(value) = serde_json::from_slice::<Value>(text) else {
++        return Ok(());
++    };
++    let Some(servers) = value.get("servers") else {
++        return Ok(());
++    };
++    let mut issues = Vec::new();
++    match servers {
++        Value::Array(items) => {
++            for item in items {
++                check_server(
++                    item.get("name").and_then(Value::as_str),
++                    item.get("url").and_then(Value::as_str),
++                    bind,
++                    &mut issues,
++                );
++            }
++        }
++        Value::Object(map) => {
++            for (name, item) in map {
++                check_server(
++                    Some(name),
++                    item.get("url").and_then(Value::as_str),
++                    bind,
++                    &mut issues,
++                );
++            }
++        }
++        _ => {}
++    }
++    if issues.is_empty() {
++        Ok(())
++    } else {
++        Err(Problem::Invalid.error(issues.join("；")))
++    }
++}
++
++fn check_server(name: Option<&str>, url: Option<&str>, bind: SocketAddr, issues: &mut Vec<String>) {
++    if let Some(name) = name {
++        if RESERVED_SERVERS.contains(&name) {
++            issues.push(format!("server 名 {} 是宿主保留 id，换一个名字", name));
++        }
++    }
++    let Some(url) = url else {
++        return;
++    };
++    let Some(target) = parse_http_url(url) else {
++        return;
++    };
++    if target.port != bind.port() || !is_local_target(&target.host, bind) {
++        return;
++    }
++    if has_face_prefix(&target.path) {
++        issues.push(format!(
++            "server {} 指向 svcd 自己的 MCP/HTTP 面（{}），会形成回环",
++            name.unwrap_or("?"),
++            url
++        ));
++    }
++}
++
++struct Target {
++    host: String,
++    port: u16,
++    path: String,
++}
++
++/// Parse the `scheme://host[:port]/path` shape without pulling a URL crate
++/// into builds that do not carry the flow feature. Userinfo, fragments and
++/// query strings never decide the loopback question.
++fn parse_http_url(raw: &str) -> Option<Target> {
++    let (scheme, rest) = raw.split_once("://")?;
++    let default_port = match scheme.to_ascii_lowercase().as_str() {
++        "http" => 80,
++        "https" => 443,
++        _ => return None,
++    };
++    let rest = rest.split('#').next().unwrap_or(rest);
++    let (authority, path) = match rest.find('/') {
++        Some(index) => (&rest[..index], rest[index..].to_string()),
++        None => (rest, "/".to_string()),
++    };
++    let authority = authority.rsplit('@').next().unwrap_or(authority);
++    let (host, port) = if let Some(stripped) = authority.strip_prefix('[') {
++        let (host, after) = stripped.split_once(']')?;
++        let port = after
++            .strip_prefix(':')
++            .and_then(|port| port.parse().ok())
++            .unwrap_or(default_port);
++        (host.to_string(), port)
++    } else {
++        match authority.rsplit_once(':') {
++            Some((host, port)) if port.chars().all(|c| c.is_ascii_digit()) => {
++                (host.to_string(), port.parse().ok()?)
++            }
++            _ => (authority.to_string(), default_port),
++        }
++    };
++    Some(Target { host, port, path })
++}
++
++fn is_local_target(host: &str, bind: SocketAddr) -> bool {
++    if host.eq_ignore_ascii_case("localhost") {
++        return true;
++    }
++    let Ok(address) = host.parse::<IpAddr>() else {
++        return false;
++    };
++    address.is_loopback() || address.is_unspecified() || address == bind.ip()
++}
++
++fn has_face_prefix(path: &str) -> bool {
++    let path = path.split('?').next().unwrap_or(path);
++    let path = path.trim_end_matches('/');
++    path == "/api/v1"
++        || path.starts_with("/api/v1/")
++        || path == "/plugin-ui"
++        || path.starts_with("/plugin-ui/")
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use serde_json::json;
++
++    fn bind() -> SocketAddr {
++        "127.0.0.1:8787".parse().expect("bind")
++    }
++
++    fn config(servers: Value) -> Vec<u8> {
++        serde_json::to_vec(&json!({ "servers": servers })).expect("config")
++    }
++
++    #[test]
++    fn a_server_pointing_at_the_host_face_is_refused() {
++        let error = validate(
++            MCP_ID,
++            &config(json!([{
++                "name": "self",
++                "url": "http://127.0.0.1:8787/api/v1"
++            }])),
++            bind(),
++        )
++        .expect_err("loopback");
++        assert!(error.detail().contains("回环"), "{error}");
++    }
++
++    #[test]
++    fn an_external_server_on_the_same_port_is_fine() {
++        validate(
++            MCP_ID,
++            &config(json!([{
++                "name": "remote",
++                "url": "https://mcp.example.com:8787/api/v1"
++            }])),
++            bind(),
++        )
++        .expect("external");
++    }
++
++    #[test]
++    fn the_plugin_ui_prefix_and_localhost_are_covered() {
++        for url in [
++            "http://localhost:8787/plugin-ui/plugin-store/",
++            "http://[::1]:8787/api/v1/services",
++            "http://127.0.0.1:8787/plugin-ui",
++        ] {
++            let error = validate(
++                MCP_ID,
++                &config(json!([{ "name": "x", "url": url }])),
++                bind(),
++            )
++            .expect_err(url);
++            assert!(error.detail().contains("回环"), "{url}: {error}");
++        }
++    }
++
++    #[test]
++    fn a_reserved_server_name_is_refused_even_with_a_remote_url() {
++        let error = validate(
++            MCP_ID,
++            &config(json!([{ "name": "svc", "url": "https://mcp.example.com/" }])),
++            bind(),
++        )
++        .expect_err("reserved");
++        assert!(error.detail().contains("保留"), "{error}");
++    }
++
++    #[test]
++    fn the_map_shape_is_checked_too() {
++        let error = validate(
++            MCP_ID,
++            &config(json!({ "self": { "url": "http://127.0.0.1:8787/api/v1" } })),
++            bind(),
++        )
++        .expect_err("map loopback");
++        assert!(error.detail().contains("回环"), "{error}");
++    }
++
++    #[test]
++    fn other_packages_are_not_checked() {
++        validate(
++            "sqlite",
++            &config(json!([{ "name": "x", "url": "http://127.0.0.1:8787/api/v1" }])),
++            bind(),
++        )
++        .expect("not mcp");
++    }
++}
