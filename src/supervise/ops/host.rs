@@ -101,7 +101,11 @@ impl Supervisor {
         let mut launchers = Launchers::default();
         launchers.register(
             "builtin",
-            Box::new(crate::supervise::ops::builtin_adapter::BuiltinLauncher),
+            Box::new(
+                crate::supervise::ops::builtin_adapter::BuiltinLauncher::new(Some(
+                    config.paths.clone(),
+                )),
+            ),
         );
         Supervisor {
             config,

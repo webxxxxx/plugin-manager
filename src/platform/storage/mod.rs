@@ -31,7 +31,6 @@ pub(crate) use upload::{
 };
 
 pub(crate) use path::incoming_dir;
-#[cfg(any(feature = "http", test))]
 pub(crate) use path::locate;
 #[cfg(feature = "http")]
 pub(crate) use path::valid_upload_id;

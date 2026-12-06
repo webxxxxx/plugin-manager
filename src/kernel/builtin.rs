@@ -57,7 +57,7 @@ impl Service {
                 Effect::Read,
                 true,
                 false,
-                json!({"type": "object", "properties": {"url": {"type": "string"}, "timeout_ms": {"type": "integer"}}, "required": ["url"]}),
+                http_read_input(),
                 http_reply(),
             ),
             capability(
@@ -66,7 +66,7 @@ impl Service {
                 Effect::Read,
                 true,
                 false,
-                json!({"type": "object", "properties": {"url": {"type": "string"}, "timeout_ms": {"type": "integer"}}, "required": ["url"]}),
+                http_read_input(),
                 http_reply(),
             ),
             capability(
@@ -75,7 +75,7 @@ impl Service {
                 Effect::Write,
                 false,
                 false,
-                json!({"type": "object", "properties": {"url": {"type": "string"}, "body": {"type": "string"}, "content_type": {"type": "string"}, "timeout_ms": {"type": "integer"}}, "required": ["url"]}),
+                http_write_input(),
                 http_reply(),
             ),
             capability(
@@ -84,7 +84,7 @@ impl Service {
                 Effect::Write,
                 false,
                 false,
-                json!({"type": "object", "properties": {"url": {"type": "string"}, "body": {"type": "string"}, "content_type": {"type": "string"}, "timeout_ms": {"type": "integer"}}, "required": ["url"]}),
+                http_write_input(),
                 http_reply(),
             ),
             capability(
@@ -294,6 +294,63 @@ fn capability(
     }
 }
 
+/// get/head 的入参；四个非流式能力共用同一套响应投影。
+fn http_read_input() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "url": {"type": "string"},
+            "timeout_ms": {"type": "integer"},
+            "max_bytes": {"type": "integer"}
+        },
+        "required": ["url"]
+    })
+}
+
+/// post/put 的入参：文本、`$blob` 原始字节、或 multipart 三选一。
+fn http_write_input() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "url": {"type": "string"},
+            "body": {"type": "string"},
+            "body_blob": {
+                "type": "object",
+                "properties": {"$blob": {"type": "string"}},
+                "required": ["$blob"]
+            },
+            "multipart": {
+                "type": "object",
+                "properties": {
+                    "fields": {"type": "object", "additionalProperties": {"type": "string"}},
+                    "files": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "field": {"type": "string"},
+                                "filename": {"type": "string"},
+                                "content_type": {"type": "string"},
+                                "blob": {
+                                    "type": "object",
+                                    "properties": {"$blob": {"type": "string"}},
+                                    "required": ["$blob"]
+                                }
+                            },
+                            "required": ["field", "blob"]
+                        }
+                    }
+                },
+                "required": ["files"]
+            },
+            "content_type": {"type": "string"},
+            "timeout_ms": {"type": "integer"},
+            "max_bytes": {"type": "integer"}
+        },
+        "required": ["url"]
+    })
+}
+
 /// HTTP 四个能力的回复是同一个形状（`url::result`）。
 fn http_reply() -> Value {
     json!({
@@ -303,7 +360,16 @@ fn http_reply() -> Value {
             "url": {"type": "string"},
             "body": {"type": "string"},
             "bytes": {"type": "integer"},
-            "truncated": {"type": "boolean"}
+            "truncated": {"type": "boolean"},
+            "content_type": {"type": "string"},
+            "blob": {
+                "type": "object",
+                "properties": {
+                    "$blob": {"type": "string"},
+                    "size": {"type": "integer"}
+                },
+                "required": ["$blob", "size"]
+            }
         },
         "required": ["status", "url", "body", "bytes", "truncated"]
     })

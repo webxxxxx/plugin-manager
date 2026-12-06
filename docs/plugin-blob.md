@@ -484,7 +484,25 @@ for line in sys.stdin:
 - 结果侧 `$blobPath` 同样与插件协议版本无关；宿主在 `complete_pending` 阶段物化结果。
 - 大结果**不要**尝试塞进单个 1 MiB 帧；即使协议 v2 也受 `CALL_FRAME_MAX` 限制。
 
-## 10. 相关代码
+## 10. 内置 url 的响应与上传
+
+`url.get` / `url.head` / `url.post` / `url.put` 的非流式响应走同一套投影：
+
+- `Content-Type` 是 `text/*`、`application/json`、`application/xml`、`*+json`、`*+xml`、`image/svg+xml` **且字节是合法 UTF-8**：`body` 是文本；完整文本不是 UTF-8 时按二进制处理（GBK 不在本票范围）；被 `max_bytes` 截断的 `text/*` 仍按旧行为展示 lossy 前缀；
+- `image/*`、`audio/*`、`video/*`、`application/pdf`、`application/octet-stream`：`body` 为空字符串，响应字节进 blob store，结果多一个 `blob: {"$blob":"sha256:...","size":N}`；
+- 类型未知时按 UTF-8 校验：能解成 UTF-8 就当文本，否则按二进制；
+- `max_bytes` 控制响应上限（默认 1 MiB，上限 32 MiB）；二进制被截断直接报错，不发布半个 blob；
+- `head` 没有 body，即使 `Content-Type` 是图片也不会创建空 blob。
+
+上传：
+
+- `url.post` / `url.put` 的 `body_blob` 只接 `$blob` id；宿主按 id 自己解析 path，**不读调用方传的 path/size**，`content_type` 默认 `application/octet-stream`；
+- `multipart` 生成 `multipart/form-data`：`fields` 是字符串字段，`files` 是 `{field, filename?, content_type?, blob}`；字段名、文件名拒绝 CR/LF 和引号；最多 32 个文件；
+- `body`、`body_blob`、`multipart` 三选一；文本 body 仍限 1 MiB，blob/multipart 总量限 32 MiB，超出时在读完整个包之前就报错。
+
+flow 里典型用法：`url.get` 下载图片 → 下游 OCR 步骤把 `{"$from": "/steps/fetch/output/blob"}` 传给图片参数；不要在 flow 里保存宿主路径。
+
+## 11. 相关代码
 
 - `src/blob.rs`：存储、id 校验、路径解析、流式写入、分片会话、文件包 manifest/哈希与结果物化。
 - `src/blob_http.rs`：`/api/v1/blobs` 与 `/api/v1/file` 的流式上传/下载、Range/ETag/条件请求、multipart 与分片路由。

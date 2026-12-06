@@ -37,9 +37,10 @@ fn a_stream_call_returns_before_the_stream_finishes() {
     let contract = service.contract.clone();
     let mut instance = Instance::new(
         contract.clone(),
-        Box::new(BuiltinWire::from_ref(
+        Box::new(BuiltinWire::from_ref_with_paths(
             &contract,
             service.impl_ref.as_ref().expect("spec"),
+            None,
         )),
     )
     .expect("instance");
@@ -143,9 +144,10 @@ fn a_real_sse_step_records_its_events() {
     let contract = service.contract.clone();
     let instance = Instance::new(
         contract.clone(),
-        Box::new(BuiltinWire::from_ref(
+        Box::new(BuiltinWire::from_ref_with_paths(
             &contract,
             service.impl_ref.as_ref().expect("spec"),
+            None,
         )),
     )
     .expect("instance");
