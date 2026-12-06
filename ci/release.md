@@ -96,12 +96,18 @@ and a separate target has to be added.
 
 ## Archive layout
 
-Every archive extracts to `svcd-<version>-<target>/` and holds the same three
-entries (#428):
+Every archive extracts to `svcd-<version>-<target>/` and holds the same root
+entries (#428), plus an optional `core/` directory:
 
     svcd[.exe]          the multicall binary
     svcd.conf.example
     LICENSE
+    core/*.spk          optional host-managed core packages (ADR-0050)
+
+`core/` is only present when the release job passes `--core-dir`; `svcd
+--install` and `svcd upgrade` unpack its `.spk` files into `data/cores` once,
+and the daemon never reads the directory at boot (#640). A target with no
+listed core package ships no `core/` directory.
 
 The `svc` / `plugin` / `mcp` entry names are **not** in the archive. `svcd
 --install` creates them in the install tree — hard links on Unix, copies on
@@ -116,7 +122,8 @@ Windows binary). A bare unpack directory therefore has just `svcd`
 `python3 tools/package_release.py --check-archive dist --target <target>`
 asserts that shape: all three package jobs run it after packaging, and the
 `--selftest` run by `build.yml`'s preflight proves the checker rejects an
-archive that still carries an alias, on either platform.
+archive that still carries an alias (either platform) and an archive whose
+`core/` holds a non-`.spk` entry.
 
 The tag release also publishes `SHA256SUMS` over every archive. Archives are
 deterministic: `tools/package_release.py` fixes entry metadata (mtime, uid/gid,

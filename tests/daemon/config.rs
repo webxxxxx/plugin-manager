@@ -177,3 +177,22 @@ fn log_level_error_drops_info_lines() {
     );
     assert!(!text.contains("starting"), "startup line leaked: {text}");
 }
+
+/// Core packages are released by the host installer, not by a daemon start
+/// (#640): a `core/` directory next to the binary must stay unread. The sample
+/// is deliberately not a package — boot must not even look at it.
+#[test]
+fn a_daemon_start_does_not_release_the_shipped_core_packages() {
+    let mut sandbox = Sandbox::new();
+    let shipped = sandbox.root.join("core");
+    fs::create_dir_all(&shipped).expect("shipped dir");
+    fs::write(shipped.join("demo-1.0.0.spk"), b"not a package").expect("shipped package");
+
+    sandbox.start_daemon_ready();
+
+    assert!(
+        !sandbox.data.join("cores").exists(),
+        "a daemon start wrote {}",
+        sandbox.data.join("cores").display()
+    );
+}

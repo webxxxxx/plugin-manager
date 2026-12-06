@@ -203,10 +203,7 @@ pub(crate) fn land_config_template(
         Some(stored) if stored != hash => {
             write_config(&plugin_dir.join("config.new"), &template)?;
             write_hash(&hash_path, &hash)?;
-            info!(
-                "plugin {}: template changed; wrote config.new",
-                manifest.id()
-            );
+            info!("{}: template changed; wrote config.new", manifest.id());
         }
         Some(_) => {}
     }

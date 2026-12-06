@@ -6,15 +6,17 @@
 //! 启动只做扫描。
 //!
 //! 这里的信任边界是发布包本身（和二进制同一条投递链）：CI 在打包前下载并验签
-//! 清单里的资产，运行期不再查 `trust.d`。因此这一步只做结构校验（manifest、
-//! 声明文件、路径、平台），一个坏包只跳过自己，不拖垮宿主安装。
+//! 清单里的资产，运行期不再查 `trust.d`。因此这一步只做结构校验：manifest 与
+//! 平台匹配、每个字节与 `files[].sha256`/`size` 对得上、路径不越界。一个坏包
+//! 只跳过自己，不拖垮宿主安装。
 
 use std::cmp::Ordering;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::kernel::failure::{Problem, ProblemError};
+use crate::manage as package;
 use crate::manage::check::plugin::compare_versions;
 use crate::manage::check::verify::{
     check_platform, parse_manifest, validate_declared_files, validate_manifest,
@@ -25,21 +27,21 @@ use crate::manage::ops::spk_read::{self, Entry};
 use crate::platform::paths::Paths;
 
 /// 发布包里放 core 包的目录名：和可执行文件同级（`<install>/core/*.spk`）。
-pub(crate) const PAYLOAD_DIR: &str = "core";
+pub(crate) const SHIPPED_DIR: &str = "core";
 
 /// What one release pass did. `installed` and `kept` name packages as
-/// `id@version`; `skipped` carries the file and the reason.
+/// `id@version`; `skipped` and `warnings` carry the file and the reason.
 #[derive(Debug, Default, PartialEq, Eq)]
-pub(crate) struct Released {
+pub(crate) struct Unpacked {
     pub(crate) installed: Vec<String>,
     pub(crate) kept: Vec<String>,
     pub(crate) skipped: Vec<String>,
+    pub(crate) warnings: Vec<String>,
 }
 
-impl Released {
-    /// One line per fact, unprefixed: the CLI installers indent them, the
-    /// upgrade path prints them on stderr so `--json` output stays parseable.
-    pub(crate) fn lines(&self) -> Vec<String> {
+impl Unpacked {
+    /// Facts an installer prints as normal output (`core: released …`).
+    pub(crate) fn notes(&self) -> Vec<String> {
         let mut lines = Vec::new();
         for id in &self.installed {
             lines.push(format!("core: released {}", id));
@@ -47,33 +49,42 @@ impl Released {
         for id in &self.kept {
             lines.push(format!("core: kept {}", id));
         }
+        lines
+    }
+
+    /// Facts a caller must surface as warnings (`core: skipped …`).
+    pub(crate) fn problems(&self) -> Vec<String> {
+        let mut lines = Vec::new();
         for skipped in &self.skipped {
             lines.push(format!("core: skipped {}", skipped));
+        }
+        for warning in &self.warnings {
+            lines.push(format!("core: warning {}", warning));
         }
         lines
     }
 }
 
 /// `<executable 所在目录>/core`.
-pub(crate) fn payload_dir(executable: &Path) -> PathBuf {
+pub(crate) fn shipped_dir(executable: &Path) -> PathBuf {
     executable
         .parent()
         .unwrap_or_else(|| Path::new("."))
-        .join(PAYLOAD_DIR)
+        .join(SHIPPED_DIR)
 }
 
 /// Release the packages shipped next to `executable`.
-pub(crate) fn release_all(executable: &Path, paths: &Paths) -> Released {
-    release_from(&payload_dir(executable), paths)
+pub(crate) fn unpack_shipped(executable: &Path, paths: &Paths) -> Unpacked {
+    unpack_from(&shipped_dir(executable), paths)
 }
 
-/// Release every `.spk` found in `payload` into `<data>/cores`.
+/// Release every `.spk` found in `shipped` into `<data>/cores`.
 ///
 /// A missing directory is the normal lean build and a normal reinstall from an
 /// already-installed tree: no files, no report.
-pub(crate) fn release_from(payload: &Path, paths: &Paths) -> Released {
-    let mut report = Released::default();
-    let mut files = match fs::read_dir(payload) {
+pub(crate) fn unpack_from(shipped: &Path, paths: &Paths) -> Unpacked {
+    let mut report = Unpacked::default();
+    let mut files = match fs::read_dir(shipped) {
         Ok(entries) => entries
             .flatten()
             .map(|entry| entry.path())
@@ -83,22 +94,39 @@ pub(crate) fn release_from(payload: &Path, paths: &Paths) -> Released {
         Err(error) => {
             report
                 .skipped
-                .push(format!("{}: {error}", payload.display()));
+                .push(format!("{}: {error}", shipped.display()));
             return report;
         }
     };
     files.sort();
 
-    let mut newest: BTreeMap<String, Payload> = BTreeMap::new();
+    // One package per id: a release archive is built for one target, so a
+    // second version of the same id is a packaging mistake. Keep the newest and
+    // say which file it superseded instead of hiding the extra file.
+    let mut chosen: BTreeMap<String, Payload> = BTreeMap::new();
     for file in files {
         match read_payload(&file) {
             Ok(payload) => {
-                let replace = newest.get(payload.manifest.id()).is_none_or(|current| {
-                    compare_versions(&payload.manifest.version, &current.manifest.version)
-                        == Ordering::Greater
-                });
-                if replace {
-                    newest.insert(payload.manifest.id().to_string(), payload);
+                let id = payload.manifest.id().to_string();
+                match chosen.remove(&id) {
+                    None => {
+                        chosen.insert(id, payload);
+                    }
+                    Some(current) => {
+                        let newer =
+                            compare_versions(&payload.manifest.version, &current.manifest.version)
+                                == Ordering::Greater;
+                        let (winner, loser) = if newer {
+                            (payload, current)
+                        } else {
+                            (current, payload)
+                        };
+                        report.skipped.push(format!(
+                            "{}@{}: superseded by {}@{}",
+                            id, loser.manifest.version, id, winner.manifest.version
+                        ));
+                        chosen.insert(id, winner);
+                    }
                 }
             }
             Err(error) => report
@@ -106,12 +134,15 @@ pub(crate) fn release_from(payload: &Path, paths: &Paths) -> Released {
                 .push(format!("{}: {}", file_name(&file), error)),
         }
     }
-    for (id, payload) in newest {
-        match release_one(paths, &payload) {
-            Ok(true) => report
-                .installed
-                .push(format!("{}@{}", id, payload.manifest.version)),
-            Ok(false) => report
+    for (id, payload) in chosen {
+        match land_one(paths, &payload) {
+            Ok(Landed::Installed { warnings }) => {
+                report
+                    .installed
+                    .push(format!("{}@{}", id, payload.manifest.version));
+                report.warnings.extend(warnings);
+            }
+            Ok(Landed::Kept) => report
                 .kept
                 .push(format!("{}@{}", id, payload.manifest.version)),
             Err(error) => {
@@ -159,7 +190,7 @@ fn read_payload(path: &Path) -> Result<Payload, String> {
 
     let signature = entry(&entries, "signature.json").map(|entry| entry.data.clone());
     let mut payload_files = Vec::new();
-    let mut seen = std::collections::BTreeSet::new();
+    let mut seen = BTreeSet::new();
     for entry in &entries {
         if entry.dir || entry.name == "manifest.json" || entry.name == "signature.json" {
             continue;
@@ -180,6 +211,10 @@ fn read_payload(path: &Path) -> Result<Payload, String> {
                 entry.data.len(),
                 declared.size
             ));
+        }
+        let actual = package::hex_sha256(&entry.data);
+        if !declared.sha256.eq_ignore_ascii_case(&actual) {
+            return Err(format!("{} does not match files[].sha256", entry.name));
         }
         payload_files.push((declared.clone(), entry.data.clone()));
     }
@@ -205,37 +240,84 @@ fn entry<'a>(entries: &'a [Entry], name: &str) -> Option<&'a Entry> {
         .find(|entry| !entry.dir && entry.name == name)
 }
 
-/// `Ok(true)` installed, `Ok(false)` a same-or-newer version is already there.
-fn release_one(paths: &Paths, payload: &Payload) -> Result<bool, ProblemError> {
+enum Landed {
+    Installed { warnings: Vec<String> },
+    Kept,
+}
+
+/// Land one package. `Ok(Kept)` means a same-or-newer version is already there.
+///
+/// The tree is written into a staging directory and renamed into place, so a
+/// failed write never leaves `<id>/<version>/` half-written, and `current` is
+/// written only after the version directory is complete.
+fn land_one(paths: &Paths, payload: &Payload) -> Result<Landed, ProblemError> {
     let id = payload.manifest.id();
     let version = payload.manifest.version.as_str();
     let plugin_dir = paths.cores_dir.join(id);
     if let Some(current) = current_version(&plugin_dir) {
         if compare_versions(&current, version) != Ordering::Less {
-            return Ok(false);
+            return Ok(Landed::Kept);
         }
     }
     let was_installed = plugin_dir.join("current").is_file();
     let version_dir = plugin_dir.join(version);
-    for (declared, data) in &payload.files {
-        write_file(&version_dir.join(&declared.path), data, declared.mode)?;
+    let staging = plugin_dir.join(format!(".staging-{}-{}", version, std::process::id()));
+    if let Err(error) = stage_tree(&staging, payload) {
+        let _ = fs::remove_dir_all(&staging);
+        return Err(error);
     }
-    write_file(
-        &version_dir.join("manifest.json"),
-        &payload.manifest_bytes,
-        0o644,
-    )?;
-    if let Some(signature) = &payload.signature {
-        write_file(&version_dir.join("signature.json"), signature, 0o644)?;
+    if version_dir.exists() {
+        // A previous attempt may have left a partial tree behind; it holds no
+        // `current` pointer, so replacing it is safe.
+        if let Err(error) = fs::remove_dir_all(&version_dir) {
+            let _ = fs::remove_dir_all(&staging);
+            return Err(
+                Problem::Internal.error(format!("remove {}: {error}", version_dir.display()))
+            );
+        }
     }
-    write(&plugin_dir.join("current"), version.as_bytes())?;
+    if let Err(error) = fs::rename(&staging, &version_dir) {
+        let _ = fs::remove_dir_all(&staging);
+        return Err(Problem::Internal.error(format!(
+            "rename {} -> {}: {error}",
+            staging.display(),
+            version_dir.display()
+        )));
+    }
     if !was_installed {
         // A system component has no start/stop surface: a fresh install lands
         // enabled so the next daemon start runs it (ADR-0050).
-        write(&plugin_dir.join("enabled"), &[])?;
+        write_file(&plugin_dir.join("enabled"), &[], 0o644)?;
     }
-    land_config_template(&payload.manifest, &plugin_dir, &version_dir)?;
-    Ok(true)
+    write_file(&plugin_dir.join("current"), version.as_bytes(), 0o644)?;
+    let mut warnings = Vec::new();
+    if let Err(error) = land_config_template(&payload.manifest, &plugin_dir, &version_dir) {
+        // The package is installed either way; a config template that cannot be
+        // copied is a warning, not a reason to drop working code.
+        warnings.push(format!(
+            "{}@{}: config template: {}",
+            id,
+            version,
+            error.detail()
+        ));
+    }
+    Ok(Landed::Installed { warnings })
+}
+
+fn stage_tree(root: &Path, payload: &Payload) -> Result<(), ProblemError> {
+    if root.exists() {
+        fs::remove_dir_all(root).map_err(|error| {
+            Problem::Internal.error(format!("remove {}: {error}", root.display()))
+        })?;
+    }
+    for (declared, data) in &payload.files {
+        write_file(&root.join(&declared.path), data, declared.mode)?;
+    }
+    write_file(&root.join("manifest.json"), &payload.manifest_bytes, 0o644)?;
+    if let Some(signature) = &payload.signature {
+        write_file(&root.join("signature.json"), signature, 0o644)?;
+    }
+    Ok(())
 }
 
 fn current_version(plugin_dir: &Path) -> Option<String> {
@@ -265,71 +347,15 @@ fn write_file(path: &Path, data: &[u8], mode: u32) -> Result<(), ProblemError> {
     Ok(())
 }
 
-fn write(path: &Path, data: &[u8]) -> Result<(), ProblemError> {
-    fs::write(path, data)
-        .map_err(|error| Problem::Internal.error(format!("write {}: {error}", path.display())))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::manage as package;
+    use crate::manage::test_support::{core_manifest, core_package, header};
     use crate::platform::test_support::TempDir;
 
-    const PAYLOAD: &[u8] = b"#!/bin/sh\n";
-    const CONFIG: &[u8] = b"model = \"x\"\n";
-
-    fn manifest_json(id: &str, version: &str, files: &[(&str, &[u8])]) -> String {
-        let entries: Vec<serde_json::Value> = files
-            .iter()
-            .map(|(path, data)| {
-                serde_json::json!({
-                    "path": path,
-                    "size": data.len(),
-                    "sha256": package::hex_sha256(data),
-                    "mode": if path.starts_with("payload/") { 0o755 } else { 0o644 }
-                })
-            })
-            .collect();
-        let exec = files
-            .iter()
-            .find(|(path, _)| path.starts_with("payload/"))
-            .map(|(path, _)| *path)
-            .unwrap_or(files[0].0);
-        serde_json::json!({
-            "schema": 1,
-            "id": id,
-            "name": id,
-            "version": version,
-            "desc": "core demo",
-            "platform": crate::platform::target(),
-            "protocol": 1,
-            "exec": {"path": exec},
-            "files": entries,
-            "config": "config/config"
-        })
-        .to_string()
-    }
-
-    /// A well-formed system component package with a payload and a template.
-    fn package(id: &str, version: &str) -> Vec<u8> {
-        let manifest = manifest_json(
-            id,
-            version,
-            &[("payload/bin/demo", PAYLOAD), ("config/config", CONFIG)],
-        );
-        crate::manage::test_support::unsigned_package_from(
-            manifest.as_bytes(),
-            &[
-                ("payload/bin/demo", PAYLOAD.to_vec(), 0o755),
-                ("config/config", CONFIG.to_vec(), 0o644),
-            ],
-        )
-    }
-
-    fn write_payload(root: &TempDir, packages: &[(&str, Vec<u8>)]) -> PathBuf {
+    fn write_shipped(root: &TempDir, packages: &[(&str, Vec<u8>)]) -> PathBuf {
         let dir = root.0.join("core");
-        std::fs::create_dir_all(&dir).expect("payload dir");
+        std::fs::create_dir_all(&dir).expect("shipped dir");
         for (name, bytes) in packages {
             std::fs::write(dir.join(name), bytes).expect("write spk");
         }
@@ -340,16 +366,50 @@ mod tests {
         Paths::under(&root.0)
     }
 
+    /// A hand-made archive for the cases the package writer refuses to build
+    /// (unsafe entries, an arbitrary `signature.json`).
+    fn raw_tar(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut tar = Vec::new();
+        for (name, data) in entries {
+            tar.extend_from_slice(&header(name, data.len(), 0o644));
+            tar.extend_from_slice(data);
+            tar.extend(std::iter::repeat_n(0u8, (512 - data.len() % 512) % 512));
+        }
+        tar.extend(std::iter::repeat_n(0u8, 1024));
+        tar
+    }
+
+    fn package_with_platform(platform: &str) -> Vec<u8> {
+        let payload = b"#!/bin/sh\n".to_vec();
+        let config = b"model = \"x\"\n".to_vec();
+        let manifest = core_manifest(
+            "demo",
+            "1.0.0",
+            platform,
+            &[
+                ("payload/bin/demo", payload.clone(), 0o755),
+                ("config/config", config.clone(), 0o644),
+            ],
+        );
+        crate::manage::test_support::unsigned_package_from(
+            &manifest,
+            &[
+                ("payload/bin/demo", payload, 0o755),
+                ("config/config", config, 0o644),
+            ],
+        )
+    }
+
     #[test]
     fn a_fresh_release_lands_the_tree_current_enabled_and_template() {
         let root = TempDir::new();
-        let dir = write_payload(&root, &[("demo-1.0.0.spk", package("demo", "1.0.0"))]);
+        let dir = write_shipped(&root, &[("demo-1.0.0.spk", core_package("demo", "1.0.0"))]);
         let paths = paths(&root);
 
-        let released = release_from(&dir, &paths);
+        let unpacked = unpack_from(&dir, &paths);
 
-        assert_eq!(released.installed, vec!["demo@1.0.0"], "{released:?}");
-        assert!(released.kept.is_empty() && released.skipped.is_empty());
+        assert_eq!(unpacked.installed, vec!["demo@1.0.0"], "{unpacked:?}");
+        assert!(unpacked.kept.is_empty() && unpacked.skipped.is_empty());
         let plugin = paths.cores_dir.join("demo");
         assert_eq!(
             std::fs::read_to_string(plugin.join("current")).expect("current"),
@@ -360,7 +420,7 @@ mod tests {
         assert!(plugin.join("1.0.0").join("payload/bin/demo").is_file());
         assert_eq!(
             std::fs::read(plugin.join("config")).expect("config"),
-            CONFIG
+            b"model = \"x\"\n"
         );
         assert!(plugin.join("config.template.sha256").is_file());
     }
@@ -368,11 +428,11 @@ mod tests {
     #[test]
     fn a_second_release_is_a_no_op() {
         let root = TempDir::new();
-        let dir = write_payload(&root, &[("demo-1.0.0.spk", package("demo", "1.0.0"))]);
+        let dir = write_shipped(&root, &[("demo-1.0.0.spk", core_package("demo", "1.0.0"))]);
         let paths = paths(&root);
-        release_from(&dir, &paths);
+        unpack_from(&dir, &paths);
 
-        let again = release_from(&dir, &paths);
+        let again = unpack_from(&dir, &paths);
 
         assert_eq!(again.kept, vec!["demo@1.0.0"]);
         assert!(again.installed.is_empty() && again.skipped.is_empty());
@@ -381,15 +441,15 @@ mod tests {
     #[test]
     fn a_release_never_downgrades_an_installed_core() {
         let root = TempDir::new();
-        let dir = write_payload(&root, &[("demo-1.0.0.spk", package("demo", "1.0.0"))]);
+        let dir = write_shipped(&root, &[("demo-1.0.0.spk", core_package("demo", "1.0.0"))]);
         let paths = paths(&root);
         let plugin = paths.cores_dir.join("demo");
         std::fs::create_dir_all(&plugin).expect("plugin dir");
         std::fs::write(plugin.join("current"), "2.0.0").expect("current");
 
-        let released = release_from(&dir, &paths);
+        let unpacked = unpack_from(&dir, &paths);
 
-        assert_eq!(released.kept, vec!["demo@1.0.0"], "{released:?}");
+        assert_eq!(unpacked.kept, vec!["demo@1.0.0"], "{unpacked:?}");
         assert_eq!(
             std::fs::read_to_string(plugin.join("current")).expect("current"),
             "2.0.0"
@@ -398,20 +458,22 @@ mod tests {
     }
 
     #[test]
-    fn the_newest_package_of_an_id_wins() {
+    fn the_newest_package_of_an_id_wins_and_the_other_is_reported() {
         let root = TempDir::new();
-        let dir = write_payload(
+        let dir = write_shipped(
             &root,
             &[
-                ("demo-1.0.0.spk", package("demo", "1.0.0")),
-                ("demo-1.2.0.spk", package("demo", "1.2.0")),
+                ("demo-1.0.0.spk", core_package("demo", "1.0.0")),
+                ("demo-1.2.0.spk", core_package("demo", "1.2.0")),
             ],
         );
         let paths = paths(&root);
 
-        let released = release_from(&dir, &paths);
+        let unpacked = unpack_from(&dir, &paths);
 
-        assert_eq!(released.installed, vec!["demo@1.2.0"], "{released:?}");
+        assert_eq!(unpacked.installed, vec!["demo@1.2.0"], "{unpacked:?}");
+        assert_eq!(unpacked.skipped.len(), 1, "{unpacked:?}");
+        assert!(unpacked.skipped[0].contains("demo@1.0.0: superseded by demo@1.2.0"));
         assert_eq!(
             std::fs::read_to_string(paths.cores_dir.join("demo").join("current")).expect("current"),
             "1.2.0"
@@ -421,22 +483,22 @@ mod tests {
     #[test]
     fn a_broken_package_is_skipped_and_the_rest_still_lands() {
         let root = TempDir::new();
-        let mut truncated = package("broken", "1.0.0");
+        let mut truncated = core_package("broken", "1.0.0");
         truncated.truncate(600);
-        let dir = write_payload(
+        let dir = write_shipped(
             &root,
             &[
                 ("broken-1.0.0.spk", truncated),
-                ("demo-1.0.0.spk", package("demo", "1.0.0")),
+                ("demo-1.0.0.spk", core_package("demo", "1.0.0")),
             ],
         );
         let paths = paths(&root);
 
-        let released = release_from(&dir, &paths);
+        let unpacked = unpack_from(&dir, &paths);
 
-        assert_eq!(released.installed, vec!["demo@1.0.0"], "{released:?}");
-        assert_eq!(released.skipped.len(), 1);
-        assert!(released.skipped[0].starts_with("broken-1.0.0.spk: "));
+        assert_eq!(unpacked.installed, vec!["demo@1.0.0"], "{unpacked:?}");
+        assert_eq!(unpacked.skipped.len(), 1);
+        assert!(unpacked.skipped[0].starts_with("broken-1.0.0.spk: "));
         assert!(!paths.cores_dir.join("broken").exists());
         assert!(paths.cores_dir.join("demo").is_dir());
     }
@@ -444,132 +506,213 @@ mod tests {
     #[test]
     fn an_unsafe_entry_is_refused_before_anything_is_written() {
         let root = TempDir::new();
-        let manifest = manifest_json(
-            "demo",
-            "1.0.0",
-            &[("payload/bin/demo", PAYLOAD), ("config/config", CONFIG)],
-        );
         // The package writer refuses to build this archive, which is exactly
         // why the release step must not trust a hand-made one.
-        let entries: &[(&str, &[u8])] = &[
-            ("manifest.json", manifest.as_bytes()),
-            ("payload/bin/demo", PAYLOAD),
-            ("config/config", CONFIG),
+        let manifest = core_manifest(
+            "demo",
+            "1.0.0",
+            crate::platform::target(),
+            &[("payload/bin/demo", b"hi".to_vec(), 0o755)],
+        );
+        let spk = raw_tar(&[
+            ("manifest.json", &manifest),
+            ("payload/bin/demo", b"hi"),
             ("../escape", b"x"),
-        ];
-        let mut spk = Vec::new();
-        for (name, data) in entries {
-            spk.extend_from_slice(&crate::manage::test_support::header(
-                name,
-                data.len(),
-                0o644,
-            ));
-            spk.extend_from_slice(data);
-            spk.extend(std::iter::repeat_n(0u8, (512 - data.len() % 512) % 512));
-        }
-        spk.extend(std::iter::repeat_n(0u8, 1024));
-        let dir = write_payload(&root, &[("demo-1.0.0.spk", spk)]);
+        ]);
+        let dir = write_shipped(&root, &[("demo-1.0.0.spk", spk)]);
         let paths = paths(&root);
 
-        let released = release_from(&dir, &paths);
+        let unpacked = unpack_from(&dir, &paths);
 
-        assert!(released.installed.is_empty(), "{released:?}");
-        assert_eq!(released.skipped.len(), 1);
-        assert!(
-            released.skipped[0].contains("unsafe path"),
-            "{:?}",
-            released.skipped
-        );
+        assert!(unpacked.installed.is_empty(), "{unpacked:?}");
+        assert!(unpacked.skipped[0].contains("unsafe path"), "{unpacked:?}");
         assert!(!paths.cores_dir.join("demo").exists());
         assert!(!root.0.join("escape").exists());
     }
 
     #[test]
-    fn a_missing_payload_directory_is_not_an_error() {
+    fn an_extra_file_the_manifest_does_not_declare_is_refused() {
         let root = TempDir::new();
-        let released = release_from(&root.0.join("no-core"), &paths(&root));
-        assert_eq!(released, Released::default());
-    }
-
-    #[test]
-    fn a_file_the_archive_does_not_declare_is_refused() {
-        let root = TempDir::new();
-        let manifest = manifest_json(
+        let payload = b"hi".to_vec();
+        let manifest = core_manifest(
             "demo",
             "1.0.0",
-            &[("payload/bin/demo", PAYLOAD), ("config/config", CONFIG)],
+            crate::platform::target(),
+            &[("payload/bin/demo", payload.clone(), 0o755)],
         );
         let spk = crate::manage::test_support::unsigned_package_from(
-            manifest.as_bytes(),
+            &manifest,
             &[
-                ("payload/bin/demo", PAYLOAD.to_vec(), 0o755),
-                ("config/config", CONFIG.to_vec(), 0o644),
+                ("payload/bin/demo", payload, 0o755),
                 ("payload/bin/extra", b"hi".to_vec(), 0o644),
             ],
         );
-        let dir = write_payload(&root, &[("demo-1.0.0.spk", spk)]);
+        let dir = write_shipped(&root, &[("demo-1.0.0.spk", spk)]);
         let paths = paths(&root);
 
-        let released = release_from(&dir, &paths);
+        let unpacked = unpack_from(&dir, &paths);
 
-        assert!(released.installed.is_empty(), "{released:?}");
+        assert!(unpacked.installed.is_empty(), "{unpacked:?}");
         assert!(
-            released.skipped[0].contains("payload/bin/extra is not in files[]"),
-            "{:?}",
-            released.skipped
+            unpacked.skipped[0].contains("payload/bin/extra is not in files[]"),
+            "{unpacked:?}"
         );
     }
 
     #[test]
     fn a_declared_file_missing_from_the_archive_is_refused() {
         let root = TempDir::new();
-        let manifest = manifest_json(
+        let manifest = core_manifest(
             "demo",
             "1.0.0",
+            crate::platform::target(),
             &[
-                ("payload/bin/demo", PAYLOAD),
-                ("config/config", CONFIG),
-                ("payload/bin/absent", b"hi"),
+                ("payload/bin/demo", b"#!/bin/sh\n".to_vec(), 0o755),
+                ("payload/bin/absent", b"hi".to_vec(), 0o644),
             ],
         );
         let spk = crate::manage::test_support::unsigned_package_from(
-            manifest.as_bytes(),
-            &[
-                ("payload/bin/demo", PAYLOAD.to_vec(), 0o755),
-                ("config/config", CONFIG.to_vec(), 0o644),
-            ],
+            &manifest,
+            &[("payload/bin/demo", b"#!/bin/sh\n".to_vec(), 0o755)],
         );
-        let dir = write_payload(&root, &[("demo-1.0.0.spk", spk)]);
+        let dir = write_shipped(&root, &[("demo-1.0.0.spk", spk)]);
         let paths = paths(&root);
 
-        let released = release_from(&dir, &paths);
+        let unpacked = unpack_from(&dir, &paths);
 
-        assert!(released.installed.is_empty(), "{released:?}");
+        assert!(unpacked.installed.is_empty(), "{unpacked:?}");
         assert!(
-            released.skipped[0].contains("payload/bin/absent is declared but missing"),
-            "{:?}",
-            released.skipped
+            unpacked.skipped[0].contains("payload/bin/absent is declared but missing"),
+            "{unpacked:?}"
         );
     }
 
     #[test]
-    fn a_non_spk_file_in_the_payload_is_ignored() {
+    fn a_byte_that_does_not_match_the_manifest_hash_is_refused() {
         let root = TempDir::new();
-        let dir = write_payload(&root, &[("README.txt", b"not a package".to_vec())]);
-        assert_eq!(release_from(&dir, &paths(&root)), Released::default());
+        let manifest = core_manifest(
+            "demo",
+            "1.0.0",
+            crate::platform::target(),
+            &[("payload/bin/demo", b"good".to_vec(), 0o755)],
+        );
+        let spk = raw_tar(&[("manifest.json", &manifest), ("payload/bin/demo", b"evil")]);
+        let dir = write_shipped(&root, &[("demo-1.0.0.spk", spk)]);
+        let paths = paths(&root);
+
+        let unpacked = unpack_from(&dir, &paths);
+
+        assert!(unpacked.installed.is_empty(), "{unpacked:?}");
+        assert!(
+            unpacked.skipped[0].contains("does not match files[].sha256"),
+            "{unpacked:?}"
+        );
     }
 
     #[test]
-    fn the_payload_directory_is_next_to_the_executable() {
+    fn a_package_for_another_platform_is_skipped() {
+        let root = TempDir::new();
+        let dir = write_shipped(
+            &root,
+            &[("demo-1.0.0.spk", package_with_platform("not-this-host"))],
+        );
+        let paths = paths(&root);
+
+        let unpacked = unpack_from(&dir, &paths);
+
+        assert!(unpacked.installed.is_empty(), "{unpacked:?}");
+        assert!(
+            unpacked.skipped[0].contains("platform mismatch"),
+            "{unpacked:?}"
+        );
+    }
+
+    #[test]
+    fn a_signature_entry_is_kept_next_to_the_manifest() {
+        let root = TempDir::new();
+        let payload = b"#!/bin/sh\n".to_vec();
+        let manifest = core_manifest(
+            "demo",
+            "1.0.0",
+            crate::platform::target(),
+            &[("payload/bin/demo", payload.clone(), 0o755)],
+        );
+        let spk = raw_tar(&[
+            ("manifest.json", &manifest),
+            (
+                "signature.json",
+                br#"{"alg":"ed25519","keyId":"test","sig":""}"#,
+            ),
+            ("payload/bin/demo", &payload),
+        ]);
+        let dir = write_shipped(&root, &[("demo-1.0.0.spk", spk)]);
+        let paths = paths(&root);
+
+        let unpacked = unpack_from(&dir, &paths);
+
+        assert_eq!(unpacked.installed, vec!["demo@1.0.0"], "{unpacked:?}");
+        assert!(paths
+            .cores_dir
+            .join("demo")
+            .join("1.0.0")
+            .join("signature.json")
+            .is_file());
+    }
+
+    #[test]
+    fn a_changed_template_lands_as_config_new_and_keeps_the_config() {
+        let root = TempDir::new();
+        let dir = write_shipped(&root, &[("demo-1.0.0.spk", core_package("demo", "1.0.0"))]);
+        let paths = paths(&root);
+        let plugin = paths.cores_dir.join("demo");
+        std::fs::create_dir_all(&plugin).expect("plugin dir");
+        std::fs::write(plugin.join("config"), b"operator edit\n").expect("config");
+        std::fs::write(plugin.join("config.template.sha256"), "stale\n").expect("hash");
+
+        unpack_from(&dir, &paths);
+
+        assert_eq!(
+            std::fs::read(plugin.join("config")).expect("config"),
+            b"operator edit\n"
+        );
+        assert_eq!(
+            std::fs::read(plugin.join("config.new")).expect("config.new"),
+            b"model = \"x\"\n"
+        );
+        assert!(
+            std::fs::read_to_string(plugin.join("config.template.sha256"))
+                .expect("hash")
+                .trim()
+                .len()
+                == 64
+        );
+    }
+
+    #[test]
+    fn a_missing_shipped_directory_is_not_an_error() {
+        let root = TempDir::new();
+        let unpacked = unpack_from(&root.0.join("no-core"), &paths(&root));
+        assert_eq!(unpacked, Unpacked::default());
+    }
+
+    #[test]
+    fn a_non_spk_file_in_the_shipped_directory_is_ignored() {
+        let root = TempDir::new();
+        let dir = write_shipped(&root, &[("README.txt", b"not a package".to_vec())]);
+        assert_eq!(unpack_from(&dir, &paths(&root)), Unpacked::default());
+    }
+
+    #[test]
+    fn the_shipped_directory_is_next_to_the_executable() {
         #[cfg(unix)]
         {
             let exe = Path::new("/opt/svcd/svcd");
-            assert_eq!(payload_dir(exe), Path::new("/opt/svcd/core"));
+            assert_eq!(shipped_dir(exe), Path::new("/opt/svcd/core"));
         }
         #[cfg(windows)]
         {
             let exe = Path::new("C:\\svcd\\svcd.exe");
-            assert_eq!(payload_dir(exe), Path::new("C:\\svcd").join("core"));
+            assert_eq!(shipped_dir(exe), Path::new("C:\\svcd").join("core"));
         }
     }
 }

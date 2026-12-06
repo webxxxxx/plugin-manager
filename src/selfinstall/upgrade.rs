@@ -412,7 +412,7 @@ fn install_downloaded(
     asset: &str,
     archive: Handover,
     sums: Handover,
-) -> Result<crate::manage::ops::core_release::Released, String> {
+) -> Result<crate::manage::ops::core_release::Unpacked, String> {
     verify_archive(&archive.bytes, &String::from_utf8_lossy(&sums.bytes), asset)?;
     install_archive(config, &archive.bytes, asset)
 }
@@ -420,9 +420,12 @@ fn install_downloaded(
 /// The release archive's `core/` directory: log what the upgrade did with the
 /// system components. `eprintln!` keeps `svcd upgrade --json` parseable; in the
 /// daemon (the console's upgrade route) it is the service log.
-fn report_release(released: &crate::manage::ops::core_release::Released) {
-    for line in released.lines() {
+fn report_release(unpacked: &crate::manage::ops::core_release::Unpacked) {
+    for line in unpacked.notes() {
         eprintln!("svcd: {}", line);
+    }
+    for line in unpacked.problems() {
+        eprintln!("svcd: warning: {}", line);
     }
 }
 
@@ -504,7 +507,7 @@ fn install_archive(
     config: &Config,
     bytes: &[u8],
     asset: &str,
-) -> Result<crate::manage::ops::core_release::Released, String> {
+) -> Result<crate::manage::ops::core_release::Unpacked, String> {
     let dir = install_dir(config)?;
     let dir = dir.as_path();
     if config.settings.install_dir.is_none() && is_development_tree(dir) {
@@ -553,16 +556,16 @@ fn install_archive(
     // The release tree carries the core packages next to the binary; the
     // daemon never unpacks them at boot, so the upgrade is the one place that
     // writes `data/cores` (ADR-0050). A failed swap releases nothing.
-    let released = match &outcome {
-        Ok(()) => crate::manage::ops::core_release::release_from(
-            &root.join(crate::manage::ops::core_release::PAYLOAD_DIR),
+    let unpacked = match &outcome {
+        Ok(()) => crate::manage::ops::core_release::unpack_from(
+            &root.join(crate::manage::ops::core_release::SHIPPED_DIR),
             &config.paths,
         ),
-        Err(_) => crate::manage::ops::core_release::Released::default(),
+        Err(_) => crate::manage::ops::core_release::Unpacked::default(),
     };
     let _ = fs::remove_dir_all(&work);
     outcome?;
-    Ok(released)
+    Ok(unpacked)
 }
 
 /// The flags that unpack these bytes.
@@ -841,9 +844,8 @@ mod tests {
         let (sums, sums_path) = hand_over(&config, sums.as_bytes());
         let released =
             install_downloaded(&config, asset, archive, sums).expect("a verified release installs");
-        assert_eq!(released.installed, vec!["demo@1.0.0"], "{released:?}");
-        // The archive's `core/` directory is released into the data root by the
-        // upgrade, not by the next daemon start (ADR-0050).
+        assert_eq!(released.installed, vec!["demo@1.0.0"], "{released:?}"); // The archive's `core/` directory is released into the data root by the
+                                                                            // upgrade, not by the next daemon start (ADR-0050).
         let plugin = config.paths.cores_dir.join("demo");
         assert_eq!(
             fs::read_to_string(plugin.join("current")).expect("current"),
@@ -886,36 +888,6 @@ mod tests {
         assert!(work.is_empty(), "the unpack tree stays behind: {work:?}");
     }
 
-    /// The core package a release archive carries in `core/`.
-    #[cfg(feature = "http")]
-    fn core_package_bytes() -> Vec<u8> {
-        let payload = b"#!/bin/sh\n";
-        let files = serde_json::json!([
-            {
-                "path": "payload/bin/demo",
-                "size": payload.len(),
-                "sha256": crate::manage::hex_sha256(payload),
-                "mode": 0o755
-            }
-        ]);
-        let manifest = serde_json::json!({
-            "schema": 1,
-            "id": "demo",
-            "name": "demo",
-            "version": "1.0.0",
-            "desc": "core demo",
-            "platform": crate::platform::target(),
-            "protocol": 1,
-            "exec": {"path": "payload/bin/demo"},
-            "files": files
-        })
-        .to_string();
-        crate::manage::test_support::unsigned_package_from(
-            manifest.as_bytes(),
-            &[("payload/bin/demo", payload.to_vec(), 0o755)],
-        )
-    }
-
     /// Build the archive the release workflow ships, with the same platform
     /// `tar` the upgrade path calls.
     #[cfg(feature = "http")]
@@ -927,7 +899,7 @@ mod tests {
         fs::write(staging.join(&binary), b"pretend binary").expect("binary");
         fs::write(
             staging.join("core").join("demo-1.0.0.spk"),
-            core_package_bytes(),
+            crate::manage::test_support::core_package("demo", "1.0.0"),
         )
         .expect("core package");
         // The release ships the aliases as hard links to the binary

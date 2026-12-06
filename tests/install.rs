@@ -64,8 +64,15 @@ impl Sandbox {
 
     /// Run a binary copied into the sandbox with the same environment.
     fn run_at(&self, program: &Path, args: &[&str]) -> Output {
+        self.run_at_with_env(program, args, &[])
+    }
+
+    fn run_at_with_env(&self, program: &Path, args: &[&str], extra: &[(&str, &str)]) -> Output {
         let mut command = self.command_at(program);
         command.args(args);
+        for (key, value) in extra {
+            command.env(key, value);
+        }
         command.output().expect("run svcd")
     }
 
@@ -1863,4 +1870,45 @@ fn a_reinstall_without_a_core_directory_keeps_the_installed_components() {
         .join("demo")
         .join("current")
         .is_file());
+}
+
+/// The user-mode install releases the same shipped core packages; its launcher
+/// starts the daemon later, so the first scan must already see `data/cores`.
+#[test]
+fn a_user_mode_install_releases_the_shipped_core_packages() {
+    let sandbox = Sandbox::new();
+    let release = sandbox.root.join("user-release");
+    fs::create_dir_all(release.join("core")).expect("release tree");
+    let exe = if cfg!(windows) { "svcd.exe" } else { "svcd" };
+    fs::copy(env!("CARGO_BIN_EXE_svcd"), release.join(exe)).expect("copy svcd");
+    fs::write(
+        release.join("core").join("demo-1.0.0.spk"),
+        core_package("demo", "1.0.0"),
+    )
+    .expect("write package");
+
+    let installed = sandbox.run_at_with_env(
+        &release.join(exe),
+        &["--install", "--no-service"],
+        &[("SVCD_USER", "1"), ("SVCD_TEST_NO_USER_PATH", "1")],
+    );
+
+    assert_eq!(
+        installed.status.code(),
+        Some(0),
+        "stdout: {}\nstderr: {}",
+        stdout(&installed),
+        stderr(&installed)
+    );
+    assert!(
+        stdout(&installed).contains("core: released demo@1.0.0"),
+        "{}",
+        stdout(&installed)
+    );
+    let plugin = sandbox.data_dir().join("cores").join("demo");
+    assert_eq!(
+        fs::read_to_string(plugin.join("current")).expect("current"),
+        "1.0.0"
+    );
+    assert!(plugin.join("enabled").is_file());
 }

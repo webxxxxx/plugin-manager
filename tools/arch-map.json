@@ -560,7 +560,6 @@
     "src/manage/ops/install_plugin/space.rs": "plugin",
     "src/manage/ops/mod.rs": "manage",
     "src/manage/ops/scan.rs": "plugin",
-    "src/manage/ops/spk_read.rs": "plugin",
     "src/manage/ops/transfer.rs": "transfer",
     "src/manage/ops/uninstall.rs": "plugin",
     "src/manage/test_support.rs": "manage",

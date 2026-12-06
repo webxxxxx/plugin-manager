@@ -33,19 +33,22 @@ fn refuse_invalid_conf(message: &str) -> i32 {
 /// place that writes `data/cores`. `executable` is the binary the operator ran,
 /// which is the tree the release archive was unpacked into.
 fn release_core_packages(executable: &Path, paths: &crate::platform::paths::Paths) {
-    let released = crate::manage::ops::core_release::release_all(executable, paths);
-    for line in released.lines() {
+    let unpacked = crate::manage::ops::core_release::unpack_shipped(executable, paths);
+    for line in unpacked.notes() {
         println!("  {}", line);
+    }
+    for line in unpacked.problems() {
+        eprintln!("svcd: warning: {}", line);
     }
 }
 
 /// What the dry run says when this tree carries a `core/` directory.
 fn print_core_plan(executable: &Path, cores: &Path) {
-    let payload = crate::manage::ops::core_release::payload_dir(executable);
-    if payload.is_dir() {
+    let shipped = crate::manage::ops::core_release::shipped_dir(executable);
+    if shipped.is_dir() {
         println!(
             "  core:    {} (released into {})",
-            payload.display(),
+            shipped.display(),
             cores.display()
         );
     }
@@ -167,6 +170,11 @@ pub fn self_install(args: &[String]) -> i32 {
     settings.config_dir = Some(runtime.config.clone());
     settings.data_dir = Some(runtime.data.clone());
     settings.logs_dir = Some(runtime.logs.clone());
+    // The same value the installed daemon resolves: one resolution feeds the
+    // dry-run line and the core release, so they cannot disagree about
+    // `data/cores`. The environment is deliberately not consulted here — the
+    // operator's shell must not redirect where an install writes.
+    let paths = crate::platform::paths::Paths::resolve_with(&settings, |_| None);
     let record_root = prefix_requested || (prepared.is_some() && settings.install_dir.is_some());
     // The service and the launcher must use the installed document, not the
     // --conf source it was copied from: the source may be temporary.
@@ -202,7 +210,7 @@ pub fn self_install(args: &[String]) -> i32 {
         println!("  trust:   {}", runtime.config.join("trust.d").display());
         println!("  data:    {}", runtime.data.display());
         println!("  logs:    {}", runtime.logs.display());
-        print_core_plan(&current, &runtime.data.join("cores"));
+        print_core_plan(&current, &paths.cores_dir);
         if prepared.is_some() {
             println!(
                 "  conf:    {} -> {}",
@@ -327,7 +335,6 @@ pub fn self_install(args: &[String]) -> i32 {
     }
     // The release archive's `core/` directory lands in `data/cores` once, here,
     // before the service starts: the first daemon scan then sees the packages.
-    let paths = crate::platform::paths::Paths::resolve_with(&settings, |_| None);
     release_core_packages(&current, &paths);
 
     if !request.manual {
@@ -454,7 +461,7 @@ fn self_install_user(request: SelfRequest) -> i32 {
         println!("  trust:   {}", runtime.config.join("trust.d").display());
         println!("  data:    {}", runtime.data.display());
         println!("  logs:    {}", runtime.logs.display());
-        print_core_plan(&current, &runtime.data.join("cores"));
+        print_core_plan(&current, &paths.cores_dir);
         if let Some(path) = &request.conf {
             println!(
                 "  conf:    {} -> {}",
