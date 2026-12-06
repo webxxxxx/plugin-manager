@@ -7,15 +7,16 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use crate::kernel::failure::{Problem, ProblemError};
-use crate::kernel::layout::plugin_dir;
 use crate::manage as package;
 use crate::manage::model::config_schema::{self, ConfigSchema};
-use crate::manage::model::layout::current_version;
+use crate::manage::model::layout::{package_dir, package_version};
 use crate::manage::ops::scan::read_manifest;
 use crate::platform::paths::Paths;
 
 pub fn lock_config(paths: &Paths, id: &str) -> Result<fs::File, ProblemError> {
-    let path = plugin_dir(paths, id).join("config.lock");
+    let directory = package_dir(paths, id)
+        .ok_or_else(|| Problem::UnknownPlugin.error(format!("unknown plugin: {}", id)))?;
+    let path = directory.join("config.lock");
     let file = OpenOptions::new()
         .create(true)
         .write(true)
@@ -51,8 +52,8 @@ pub fn write_config(path: &Path, data: &[u8]) -> Result<(), ProblemError> {
 }
 
 pub fn config_template(paths: &Paths, id: &str) -> Option<(Vec<u8>, package::Manifest)> {
-    let version = current_version(paths, id)?;
-    let version_dir = plugin_dir(paths, id).join(version);
+    let (directory, version) = package_version(paths, id)?;
+    let version_dir = directory.join(version);
     let manifest = read_manifest(&version_dir).ok()?;
     let config = manifest.config.as_deref().unwrap_or("config/config");
     let data = fs::read(version_dir.join(config)).ok()?;
@@ -60,10 +61,10 @@ pub fn config_template(paths: &Paths, id: &str) -> Option<(Vec<u8>, package::Man
 }
 
 pub fn config_check(paths: &Paths, id: &str, candidate: &Path) -> Result<(), ProblemError> {
-    let Some(version) = current_version(paths, id) else {
+    let Some((directory, version)) = package_version(paths, id) else {
         return Err(Problem::UnknownPlugin.error(format!("unknown plugin: {}", id)));
     };
-    let version_dir = plugin_dir(paths, id).join(&version);
+    let version_dir = directory.join(&version);
     let manifest = read_manifest(&version_dir)?;
     let Some(check) = manifest.config_check.as_ref() else {
         return Ok(());
@@ -143,7 +144,9 @@ pub fn replace_config(
     candidate: &[u8],
     check: bool,
 ) -> Result<(), ProblemError> {
-    let directory = plugin_dir(paths, id);
+    let Some(directory) = package_dir(paths, id) else {
+        return Err(Problem::UnknownPlugin.error(format!("unknown plugin: {}", id)));
+    };
     if !directory.is_dir() {
         return Err(Problem::UnknownPlugin.error(format!("unknown plugin: {}", id)));
     }
@@ -267,6 +270,50 @@ mod tests {
     use crate::kernel::layout::plugin_dir;
     use crate::manage::model::layout::active_config;
     use crate::manage::test_support::*;
+
+    #[test]
+    fn a_core_package_config_resolves_under_the_cores_domain() {
+        make_core_package("core-cfg", "{}", false);
+        let active = active_config(paths(), "core-cfg").expect("core config");
+        assert!(
+            active.starts_with(&paths().cores_dir),
+            "config must live beside the core package: {}",
+            active.display()
+        );
+        replace_config_from(
+            paths(),
+            "core-cfg",
+            ConfigSource::Text(b"{\"servers\":[]}".to_vec()),
+        )
+        .expect("write core config");
+        assert_eq!(
+            std::fs::read(active_config(paths(), "core-cfg").expect("config")).expect("read"),
+            b"{\"servers\":[]}"
+        );
+        assert_eq!(
+            config_template(paths(), "core-cfg").expect("template").0,
+            b"{}"
+        );
+    }
+
+    #[test]
+    fn a_core_package_config_check_runs_from_the_cores_domain() {
+        make_core_package("core-checked", "good", true);
+        replace_config_from(
+            paths(),
+            "core-checked",
+            ConfigSource::Text(b"good".to_vec()),
+        )
+        .expect("good core config");
+        let error =
+            replace_config_from(paths(), "core-checked", ConfigSource::Text(b"bad".to_vec()))
+                .expect_err("bad core config");
+        assert!(error.detail().contains("配置校验未通过"), "{error}");
+        assert_eq!(
+            std::fs::read(active_config(paths(), "core-checked").expect("active")).expect("read"),
+            b"good"
+        );
+    }
 
     #[test]
     fn replace_config_writes_last_good_and_checks_candidates() {

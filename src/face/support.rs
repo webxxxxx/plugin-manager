@@ -171,11 +171,11 @@ pub fn rpc(
     rpc_result(config, method, params, budget).map_err(|failure| failure.http_error())
 }
 
-pub fn require_plugin_result(
-    config: &Path,
+pub fn require_package_result(
+    paths: &crate::platform::paths::Paths,
     id: &str,
     budget: &CallBudget,
-) -> Result<(), RpcFailure> {
+) -> Result<bool, RpcFailure> {
     if !crate::kernel::registry::valid_id(id) {
         return Err(RpcFailure::unnamed(
             404,
@@ -183,20 +183,33 @@ pub fn require_plugin_result(
             format!("unknown plugin: {}", id),
         ));
     }
-    let status = rpc_result(config, "svc.status", json!({ "id": id }), budget)?;
+    let status = rpc_result(
+        paths.control_dir(),
+        "svc.status",
+        json!({ "id": id }),
+        budget,
+    )?;
     let kind = status
         .pointer("/summary/kind")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    if kind == "plugin" {
-        Ok(())
-    } else {
-        Err(RpcFailure::unnamed(
+    let install_dir = status
+        .pointer("/summary/installDir")
+        .and_then(Value::as_str)
+        .map(std::path::Path::new);
+    // A plugin and a host-managed core package are both configurable; a
+    // `services.d` core definition is not (no package, no config verbs). The
+    // install domain also says which one gets the console's component entry
+    // (ADR-0050).
+    let package = kind == "plugin" || install_dir.is_some();
+    if !package {
+        return Err(RpcFailure::unnamed(
             404,
             "not_found",
             format!("not a plugin: {}", id),
-        ))
+        ));
     }
+    Ok(install_dir.is_some_and(|directory| directory.starts_with(&paths.cores_dir)))
 }
 
 pub fn query_value(query: &str, key: &str) -> Option<String> {

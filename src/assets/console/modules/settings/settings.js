@@ -220,6 +220,17 @@ function systemComponentsPage() {
       const available = latest ? latest[service.id] : null;
       const newer = Boolean(available) &&
         compareVersions(available.facts.version, service.version) > 0;
+      // A system component owns its config like a plugin does (ADR-0050); the
+      // edit surface is the same schema form, opened from this row. Saving
+      // restarts the component on the host, which is how it applies.
+      if (service.hasConfig === true) {
+        const configure = document.createElement('button');
+        configure.type = 'button';
+        configure.className = 'ghost small';
+        configure.textContent = '配置';
+        configure.onclick = function () { openConfig(service.id); };
+        row.appendChild(configure);
+      }
       const upgrade = document.createElement('button');
       upgrade.type = 'button';
       upgrade.className = 'ghost small';

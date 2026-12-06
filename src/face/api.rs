@@ -272,9 +272,10 @@ impl ApiFace {
             .map_err(rpc_error)
     }
 
-    fn require_plugin(&self, budget: &CallBudget, id: &str) -> Result<(), Response> {
-        support::require_plugin_result(self.config.paths.control_dir(), id, budget)
-            .map_err(rpc_error)
+    /// Gate a config/log verb: a plugin or a host-managed core package passes,
+    /// and the bool says which install domain owns it.
+    fn require_package(&self, budget: &CallBudget, id: &str) -> Result<bool, Response> {
+        support::require_package_result(&self.config.paths, id, budget).map_err(rpc_error)
     }
 
     /// Project `svc.list` into the summaries the console consumes.
@@ -387,7 +388,7 @@ impl ApiFace {
     }
 
     fn export_config_rpc(&self, budget: &CallBudget, id: &str) -> Response {
-        if let Err(response) = self.require_plugin(budget, id) {
+        if let Err(response) = self.require_package(budget, id) {
             return response;
         }
         match plugin::export_config(&self.config.paths, id) {

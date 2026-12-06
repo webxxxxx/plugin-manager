@@ -383,6 +383,7 @@ pub(crate) fn root() -> &'static Path {
             nanos
         ));
         std::fs::create_dir_all(path.join("data/plugins")).expect("data");
+        std::fs::create_dir_all(path.join("data/cores")).expect("cores");
         path
     });
     path
@@ -395,7 +396,18 @@ pub(crate) fn paths() -> &'static Paths {
 }
 
 pub(crate) fn make_plugin(id: &str, config: &str, check: bool) {
-    let directory = root().join("data/plugins").join(id);
+    make_package_in(&root().join("data/plugins"), id, config, check);
+}
+
+/// A host-managed core package fixture: same package shape, `data/cores`
+/// install domain (ADR-0050). It is how the config verbs are tested against a
+/// package that is not a plugin.
+pub(crate) fn make_core_package(id: &str, config: &str, check: bool) {
+    make_package_in(&root().join("data/cores"), id, config, check);
+}
+
+fn make_package_in(root: &Path, id: &str, config: &str, check: bool) {
+    let directory = root.join(id);
     let version_dir = directory.join("1.0.0");
     std::fs::create_dir_all(version_dir.join("config")).expect("version");
     std::fs::write(directory.join("current"), "1.0.0").expect("current");
