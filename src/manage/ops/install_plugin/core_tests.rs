@@ -140,6 +140,12 @@ fn a_core_lands_in_its_own_domain_and_stays_out_of_the_root_index() {
     let directory = paths.cores_dir.join("core-demo");
     assert!(directory.join("1.0.0").join("payload/bin/demo").is_file());
     assert_eq!(current_version_at(&directory).as_deref(), Some("1.0.0"));
+    // A system component has no start/stop surface, so a fresh install arms
+    // it: the host starts it on boot (ADR-0050).
+    assert!(
+        directory.join("enabled").is_file(),
+        "a freshly installed system component must be enabled"
+    );
     assert!(
         !paths.default_plugin_root().join("core-demo").exists(),
         "a core must not materialize in a plugin root"
@@ -172,6 +178,14 @@ fn a_plugin_still_lands_in_a_plugin_root_and_records_it() {
         .join("1.0.0")
         .is_dir());
     assert!(!paths.cores_dir.join("demo").exists());
+    assert!(
+        !paths
+            .default_plugin_root()
+            .join("demo")
+            .join("enabled")
+            .exists(),
+        "a plugin install must not arm autostart"
+    );
     assert_eq!(
         crate::platform::locations::root_of(&paths, "demo"),
         Some(paths.default_plugin_root().to_path_buf())

@@ -41,6 +41,9 @@ pub(crate) struct HookCall {
     pub(super) cancel: crate::kernel::contract::CancelToken,
     pub(super) paths: Arc<Paths>,
     pub(super) plugin_dir: Option<PathBuf>,
+    /// The daemon's own listener, exported only to a host-managed core
+    /// package (ADR-0050).
+    pub(super) self_bind: Option<String>,
     /// The authorization the plugin's hook inherits (#618).
     pub(super) token: Option<String>,
     pub(super) limits: Arc<crate::platform::limits::Limits>,
@@ -61,6 +64,7 @@ impl HookCall {
         timeout: Duration,
         paths: Arc<Paths>,
         plugin_dir: Option<PathBuf>,
+        self_bind: Option<String>,
         token: Option<String>,
         limits: Arc<crate::platform::limits::Limits>,
         max_result: usize,
@@ -75,6 +79,7 @@ impl HookCall {
             cancel: invocation.cancel,
             paths,
             plugin_dir,
+            self_bind,
             token,
             limits,
             max_result,
@@ -219,6 +224,7 @@ impl Slot {
             timeout,
             self.paths.clone(),
             self.plugin_dir.clone(),
+            self.self_bind.clone(),
             self.service_token.clone(),
             self.limits.clone(),
             self.max_result(),
@@ -272,6 +278,7 @@ pub(super) fn run(call: &HookCall) -> Result<Value, Failure> {
         &call.paths,
         call.plugin_dir.as_deref(),
         call.token.as_deref(),
+        call.self_bind.as_deref(),
     );
     command
         .stdin(Stdio::piped())

@@ -168,6 +168,35 @@ impl ApiFace {
         previous: Option<Vec<u8>>,
         changed: Option<usize>,
     ) -> Response {
+        // A saved MCP config may not point the component back at svcd's own
+        // face (ADR-0050). The check runs on the bytes that are now active, so
+        // it sees the whole document regardless of which writer produced it.
+        let bind = self
+            .lan
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .bind;
+        let current = self.read_active_config(id);
+        if let Err(error) = crate::manage::ops::mcp_guard::validate(
+            id,
+            current.as_deref().unwrap_or_default(),
+            bind,
+        ) {
+            let restored = self.restore_config(id, previous);
+            return error_response(
+                409,
+                "conflict",
+                &format!(
+                    "{}；{}",
+                    error.detail(),
+                    if restored {
+                        "已回滚上一份配置"
+                    } else {
+                        "回滚上一份配置失败，请检查配置文件"
+                    }
+                ),
+            );
+        }
         if !host_managed {
             return Response::json(200, &saved_body(changed, false));
         }

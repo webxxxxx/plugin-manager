@@ -311,6 +311,25 @@ fn edit_config(config: &Config, id: &str, print: bool, file: Option<&Path>, rese
         }
     };
 
+    // The same save-time loopback rule the console enforces for the MCP
+    // component (ADR-0050): a hand-edited config may not point the component
+    // back at svcd's own face.
+    let candidate = match &source {
+        plugin::ConfigSource::Text(text) => Some(text.clone()),
+        plugin::ConfigSource::File(path) => fs::read(path).ok(),
+        plugin::ConfigSource::Reset => None,
+    };
+    if let Some(candidate) = candidate {
+        if let Err(error) = crate::manage::ops::mcp_guard::validate(
+            id,
+            &candidate,
+            crate::manage::ops::mcp_guard::effective_bind(config.settings.bind),
+        ) {
+            eprintln!("plugin: {}", error);
+            return EXIT_SERVICE_ERROR;
+        }
+    }
+
     match plugin::replace_config_from(&config.paths, id, source) {
         Ok(_) => {
             println!("config updated; restart the plugin to apply");

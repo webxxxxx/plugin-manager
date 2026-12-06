@@ -140,6 +140,7 @@ fn management_routes_have_the_expected_body_and_dispatch_policy() {
         ("DELETE", "/api/v1/plugins/demo"),
         ("GET", "/api/v1/config/demo"),
         ("GET", "/api/v1/config/demo/form"),
+        ("GET", "/api/v1/mcp/servers"),
         ("GET", "/api/v1/export/demo/config"),
         ("GET", "/api/v1/logs/demo"),
         ("GET", "/api/v1/nope"),
@@ -161,6 +162,11 @@ fn management_routes_have_the_expected_body_and_dispatch_policy() {
     assert!(matches!(form.body, BodyPolicy::Buffered { .. }));
     let trust = face.route("POST", "/api/v1/trust").expect("trust write");
     assert!(matches!(trust.body, BodyPolicy::Buffered { .. }));
+    let tools = face
+        .route("POST", "/api/v1/mcp/tools")
+        .expect("mcp tools write");
+    assert!(matches!(tools.body, BodyPolicy::Buffered { .. }));
+    assert_eq!(tools.dispatch, Dispatch::Blocking);
 }
 
 #[test]

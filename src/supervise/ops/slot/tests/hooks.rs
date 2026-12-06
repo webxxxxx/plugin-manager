@@ -91,6 +91,7 @@ fn call_for(
         cancel,
         paths: slot.paths.clone(),
         plugin_dir: None,
+        self_bind: None,
         token: None,
         limits: slot.limits.clone(),
         max_result,

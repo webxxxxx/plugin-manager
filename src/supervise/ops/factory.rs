@@ -33,6 +33,9 @@ pub(crate) struct SlotFactory {
     /// Where an inbound `svcd.call` goes (#618). One queue for the whole host,
     /// drained by the daemon; every slot gets a clone.
     bridge: mpsc::SyncSender<crate::supervise::ops::slot::BridgeCall>,
+    /// The daemon's own listener, exported to host-managed core packages
+    /// (ADR-0050). One value for the whole host, resolved at composition.
+    self_bind: Option<String>,
 }
 
 impl SlotFactory {
@@ -51,6 +54,9 @@ impl SlotFactory {
             raw_hub,
             notifier,
             bridge,
+            self_bind: Some(
+                crate::manage::ops::mcp_guard::host_bind(config.settings.bind).to_string(),
+            ),
         }
     }
 
@@ -90,6 +96,7 @@ impl SlotFactory {
         slot.set_protocol(service.protocol);
         slot.set_capability_hooks(service.capability_hooks.clone());
         slot.set_plugin_dir(service.install_dir.as_ref().map(std::path::PathBuf::from));
+        slot.set_self_bind(self.self_bind.clone());
         // 包（用户插件与宿主托管的 core 包）按协议说话，stdout 只允许协议帧；
         // services.d 里的 exec 脚本允许往 stdout 打日志（ADR-0050）。
         slot.set_protocol_only(service.install_dir.is_some());

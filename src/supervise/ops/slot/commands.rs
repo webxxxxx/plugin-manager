@@ -27,8 +27,9 @@ pub(crate) fn hook_command(
     paths: &Paths,
     plugin_dir: Option<&Path>,
     token: Option<&str>,
+    self_bind: Option<&str>,
 ) -> Command {
-    build_action_command(id, action, hook, true, paths, plugin_dir, token)
+    build_action_command(id, action, hook, true, paths, plugin_dir, token, self_bind)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -40,6 +41,7 @@ fn build_action_command(
     paths: &Paths,
     plugin_dir: Option<&Path>,
     token: Option<&str>,
+    self_bind: Option<&str>,
 ) -> Command {
     let mut command = match &hook.interpreter {
         Some(interpreter) => command_for_interpreter(
@@ -66,6 +68,13 @@ fn build_action_command(
             }
         }
         None => apply_core_child_env(&mut command, id, action, paths),
+    }
+    // A host-managed core package may not point back at svcd's own face; the
+    // package repeats the check at call time with this address (ADR-0050).
+    if let Some(bind) = self_bind {
+        if plugin_dir.is_some_and(|directory| directory.starts_with(&paths.cores_dir)) {
+            command.env(crate::manage::ops::mcp_guard::SELF_BIND_ENV, bind);
+        }
     }
     command
 }

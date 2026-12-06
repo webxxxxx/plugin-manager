@@ -36,6 +36,7 @@ mod disk;
 mod dispatch;
 mod installs;
 mod logs;
+mod mcp;
 mod orchestrate;
 mod settings;
 mod upgrade;
@@ -134,6 +135,7 @@ macro_rules! api_json_routes {
 api_json_routes! {
     POST   "/api/v1/trust"                    => trust_add,
     POST   "/api/v1/installs"                 => installs_create,
+    POST   "/api/v1/mcp/tools"                => mcp_tools,
 }
 
 /// The historical 404-on-method-miss rows. Same line shape as `api_routes!`.
@@ -159,6 +161,7 @@ api_routes! {
     POST   "/api/v1/config/{id}/reset"        => config_reset,
     GET    "/api/v1/config/{id}/form"         => config_form_get,
     PUT    "/api/v1/config/{id}/form"         => config_form_put,
+    GET    "/api/v1/mcp/servers"              => mcp_servers,
     GET    "/api/v1/export/{id}/config"       => export_config,
     GET    "/api/v1/trust"                    => trust_list,
     DELETE "/api/v1/trust/{key}"              => trust_remove,

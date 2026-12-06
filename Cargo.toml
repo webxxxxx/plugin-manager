@@ -65,6 +65,8 @@ resvg = { version = "0.45", optional = true, default-features = false, features 
 # Compresses the embedded console at build time; rust_backend keeps the build
 # pure Rust so every cross target produces the same bytes without system zlib.
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+# Reads the packaged core component's manifest while generating PREINSTALLED.
+serde_json = "1"
 
 [dev-dependencies]
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
