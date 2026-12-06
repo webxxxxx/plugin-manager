@@ -31,7 +31,8 @@
 > **v3 持久执行（目标契约）**：journal 成为 flow run 的权威状态，支持同一 run 恢复、
 > `flow.recover`、audit/result replay 与 loop item 级恢复；当前 `main` 仍是 v2
 > checkpoint。见 [ADR-0055](docs/adr/0055-flow-journal-is-the-authority.md)。实现后
-> `flow.checkpoints` / `flow.checkpoint.clean` 与 `flow_checkpoint*` 配置会删除。
+> `flow.checkpoints` / `flow.checkpoint.clean` 与 `flow_checkpoint*` 配置会删除；
+> journal 上限默认 `pause`，`compact` 才切段丢旧前缀。
 
 ## 体积与小内存设备
 
