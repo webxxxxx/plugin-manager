@@ -5,6 +5,7 @@
 //
 //   node tools/minify-static.mjs           重写静态文件
 //   node tools/minify-static.mjs --check   过期就失败
+//   node tools/minify-static.mjs --self-test  证明过期/缺失判定会红、最新会绿
 //
 // 页面由 `src/assets/console/index.html` 加上 `console.manifest.json` 里
 // 按顺序列出的模块拼成；见 tools/assemble-console.mjs。
@@ -165,6 +166,29 @@ function build(entry, source) {
   return entry.kind === "svg" ? minifySvg(source) : minifyHtml(source);
 }
 
+// 已生成产物与刚压缩结果的比较。`--check` 和 `--self-test` 共用这一处判定，
+// 自测注入的「过期/缺失」走的就是真实检查路径（#666）。
+function isCurrent(current, minified) {
+  return current.replace(/\r\n/g, "\n") === minified;
+}
+
+// 注入自测：三种产物输入各走一遍真实比较，证明 --check 会红也会绿。
+if (process.argv.includes("--self-test")) {
+  const page = FILES[0];
+  const minified = build(page, sourceOf(page));
+  if (!isCurrent(minified, minified)) {
+    throw new Error("an up-to-date output was reported stale");
+  }
+  if (isCurrent(minified + " ", minified)) {
+    throw new Error("a changed output was not reported stale");
+  }
+  if (isCurrent("", minified)) {
+    throw new Error("a missing output was not reported stale");
+  }
+  console.log("minify-static: selftest ok (up-to-date, stale and missing outputs)");
+  process.exit(0);
+}
+
 const check = process.argv.includes("--check");
 let stale = 0;
 for (const entry of FILES) {
@@ -173,10 +197,8 @@ for (const entry of FILES) {
   const before = source.length;
   const target = join(ROOT, entry.output);
   if (check) {
-    const current = existsSync(target)
-      ? readFileSync(target, "utf8").replace(/\r\n/g, "\n")
-      : "";
-    if (current !== minified) {
+    const current = existsSync(target) ? readFileSync(target, "utf8") : "";
+    if (!isCurrent(current, minified)) {
       console.error(`minify-static: ${entry.output} is stale; run node tools/minify-static.mjs`);
       stale += 1;
     } else {
