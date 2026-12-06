@@ -32,6 +32,10 @@ pub(crate) fn normalize(path: &Path) -> PathBuf {
 pub struct Paths {
     pub config_dir: PathBuf,
     pub services_dir: PathBuf,
+    /// Flow definitions live under the data root (ADR-0050): `services.d` still
+    /// holds core definitions and is read for legacy flows, but every write
+    /// goes here.
+    pub flows_dir: PathBuf,
     pub temp_dir: PathBuf,
     pub run_dir: PathBuf,
     /// Plugin roots in priority order, never empty. The first root is the
@@ -83,6 +87,7 @@ impl Paths {
             .or_else(|| settings.logs_dir.clone())
             .unwrap_or_else(dirs::default_logs_dir);
         let services_dir = config_dir.join("services.d");
+        let flows_dir = data_dir.join("flows");
         let temp_dir = data_dir.join("temp");
         let run_dir = data_dir.join("run");
         // ADR-0023 derived this from `data_dir`; ADR-0030 lets a document list
@@ -98,6 +103,7 @@ impl Paths {
         let paths = Paths {
             config_dir,
             services_dir,
+            flows_dir,
             temp_dir,
             run_dir,
             plugin_roots,
@@ -195,6 +201,7 @@ impl Paths {
         let data_dir = root.join("data");
         Paths {
             services_dir: config_dir.join("services.d"),
+            flows_dir: data_dir.join("flows"),
             trust_dir: config_dir.join("trust.d"),
             plugin_roots: vec![data_dir.join("plugins")],
             cores_dir: data_dir.join("cores"),
@@ -249,6 +256,7 @@ mod tests {
         assert_eq!(paths.data_dir, PathBuf::from("/data-from-env"));
         assert_eq!(paths.logs_dir, PathBuf::from("/logs-from-env"));
         assert_eq!(paths.services_dir, paths.config_dir.join("services.d"));
+        assert_eq!(paths.flows_dir, paths.data_dir.join("flows"));
         assert_eq!(paths.trust_dir, paths.config_dir.join("trust.d"));
         assert_eq!(paths.plugin_roots, vec![paths.data_dir.join("plugins")]);
         assert_eq!(paths.temp_dir, paths.data_dir.join("temp"));
@@ -262,6 +270,7 @@ mod tests {
         assert_eq!(paths.config_dir, PathBuf::from("/conf-from-file"));
         assert_eq!(paths.data_dir, PathBuf::from("/data-from-file"));
         assert_eq!(paths.logs_dir, PathBuf::from("/logs-from-file"));
+        assert_eq!(paths.flows_dir, PathBuf::from("/data-from-file/flows"));
         assert_eq!(
             paths.plugin_roots,
             vec![PathBuf::from("/data-from-file/plugins")]
@@ -288,6 +297,7 @@ mod tests {
         let paths = Paths::resolve_with(&Settings::default(), |_| None);
         assert_eq!(paths.config_dir, dirs::default_config_dir());
         assert_eq!(paths.services_dir, paths.config_dir.join("services.d"));
+        assert_eq!(paths.flows_dir, paths.data_dir.join("flows"));
         assert_eq!(paths.trust_dir, paths.config_dir.join("trust.d"));
         assert_eq!(paths.data_dir, dirs::default_data_dir());
         assert_eq!(paths.plugin_roots, vec![paths.data_dir.join("plugins")]);
@@ -414,6 +424,7 @@ mod tests {
         let under = Paths::under(root);
         assert_eq!(under.config_dir, root.join("config"));
         assert_eq!(under.services_dir, root.join("config/services.d"));
+        assert_eq!(under.flows_dir, root.join("data/flows"));
         assert_eq!(under.trust_dir, root.join("config/trust.d"));
         assert_eq!(under.data_dir, root.join("data"));
         assert_eq!(under.plugin_roots, vec![root.join("data/plugins")]);

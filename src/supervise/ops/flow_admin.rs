@@ -1,6 +1,8 @@
 //! The authoring side of orchestration (#508): validate a candidate flow
 //! definition, list the step targets a definition may call, and install or
-//! delete a definition in `services.d`.
+//! delete a definition in `<data>/flows` (ADR-0050). `services.d` is still read
+//! for legacy flows by the loader, by `flow.get`, and by the conflict checks
+//! here; only a delete follows a flow back to its old copy.
 //!
 //! The runtime operations (roster, runs, run, cancel, trigger) live in
 //! [`super::flow`]. This file only owns the definition lifecycle, and it is the
@@ -27,7 +29,7 @@ use crate::orchestrate::ops::engine::Engine;
 use crate::orchestrate::ops::resume::{holds_stream, rerun_steps, retry_plan, StepFacts};
 use crate::orchestrate::ops::store::StoreLimits;
 use crate::platform::clock::Clock;
-use crate::supervise::model::definition;
+use crate::supervise::model::definition::{self, DefinitionDir};
 
 mod read;
 
@@ -105,7 +107,7 @@ pub(crate) fn clear_runs(engine: &mut Engine, flow: &str) -> Result<Value, Probl
     Ok(json!({ "flow": flow, "removed": removed }))
 }
 
-/// One definition written to `services.d`.
+/// One definition written to `<data>/flows`.
 pub(crate) struct Applied {
     pub id: String,
     pub replaced: bool,
@@ -116,7 +118,7 @@ pub(crate) struct Applied {
 pub(crate) struct PreparedUpsert {
     pub(crate) applied: Applied,
     pub(crate) target: PathBuf,
-    pub(crate) existing: Option<(PathBuf, Value)>,
+    pub(crate) existing: Option<LocatedFlow>,
 }
 
 pub(crate) fn prepare_upsert(
@@ -130,28 +132,52 @@ pub(crate) fn prepare_upsert(
     }
     let service = validation.service.expect("ok() implies a parsed service");
     let id = service.id.clone();
-    let dir = host.config.paths.services_dir.clone();
+    // New flows always land in the data root (ADR-0050). `services.d` is only
+    // read: a legacy flow is superseded by the new copy, and a non-flow
+    // definition still owns its id.
+    let dir = host.config.paths.flows_dir.clone();
     let target = dir.join(format!("{id}.json"));
-    let existing = find_definition(&dir, &id).map_err(|error| {
+    let existing = find_definition(&dir, DefinitionDir::Flows, &id).map_err(|error| {
         Problem::Internal.error(format!("cannot scan {}: {error}", dir.display()))
     })?;
-    check_precondition(
-        existing.as_ref().map(|(_, document)| document),
-        precondition,
-    )?;
-    if let Some((path, document)) = &existing {
-        if path != &target {
+    let legacy = find_definition(
+        &host.config.paths.services_dir,
+        DefinitionDir::Services,
+        &id,
+    )
+    .map_err(|error| {
+        Problem::Internal.error(format!(
+            "cannot scan {}: {error}",
+            host.config.paths.services_dir.display()
+        ))
+    })?;
+    if let Some(legacy) = &legacy {
+        if !is_flow_document(&legacy.document) {
             return Err(Problem::Conflict.error(format!(
-                "flow \"{id}\" is already defined in {}",
-                display_name(path)
+                "{} is not a flow definition; the id belongs to that service",
+                display_name(&legacy.path)
             )));
         }
-        if !is_flow_document(document) {
-            return Err(
-                Problem::Conflict.error(format!("{} is not a flow definition", display_name(path)))
-            );
+    }
+    if let Some(existing) = &existing {
+        if existing.path != target {
+            return Err(Problem::Conflict.error(format!(
+                "flow \"{id}\" is already defined in {}",
+                display_name(&existing.path)
+            )));
+        }
+        if !is_flow_document(&existing.document) {
+            return Err(Problem::Conflict.error(format!(
+                "{} is not a flow definition",
+                display_name(&existing.path)
+            )));
         }
     }
+    let current = existing
+        .as_ref()
+        .or(legacy.as_ref())
+        .map(|flow| &flow.document);
+    check_precondition(current, precondition)?;
     let bytes = definition_bytes(value)
         .map_err(|error| Problem::Invalid.error(format!("cannot encode definition: {error}")))?;
     if let Err(error) = fs::create_dir_all(&dir) {
@@ -163,7 +189,7 @@ pub(crate) fn prepare_upsert(
     Ok(PreparedUpsert {
         applied: Applied {
             id,
-            replaced: existing.is_some(),
+            replaced: existing.is_some() || legacy.is_some(),
             path: target.display().to_string(),
         },
         target,
@@ -185,9 +211,9 @@ pub(crate) fn accept_upsert(host: &Supervisor, id: &str) -> Result<(), ProblemEr
 /// Restore the pre-upsert bytes; the caller triggers the reload.
 pub(crate) fn restore_upsert(prepared: &PreparedUpsert) {
     let result = match &prepared.existing {
-        Some((path, document)) => definition_bytes(document)
+        Some(flow) => definition_bytes(&flow.document)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
-            .and_then(|bytes| write_atomic(path, &bytes)),
+            .and_then(|bytes| write_atomic(&flow.path, &bytes)),
         None => fs::remove_file(&prepared.target),
     };
     if let Err(error) = result {
@@ -209,17 +235,36 @@ pub(crate) fn prepare_delete(
     id: &str,
     force: bool,
 ) -> Result<PreparedDelete, ProblemError> {
-    let dir = host.config.paths.services_dir.clone();
-    let Some((path, document)) = find_definition(&dir, id).map_err(|error| {
-        Problem::Internal.error(format!("cannot scan {}: {error}", dir.display()))
-    })?
-    else {
-        return Err(Problem::UnknownService.error(format!("no definition file for flow \"{id}\"")));
+    let flows_dir = host.config.paths.flows_dir.clone();
+    let legacy_dir = host.config.paths.services_dir.clone();
+    let flows = find_definition(&flows_dir, DefinitionDir::Flows, id).map_err(|error| {
+        Problem::Internal.error(format!("cannot scan {}: {error}", flows_dir.display()))
+    })?;
+    let legacy = find_definition(&legacy_dir, DefinitionDir::Services, id).map_err(|error| {
+        Problem::Internal.error(format!("cannot scan {}: {error}", legacy_dir.display()))
+    })?;
+    if let Some(flow) = &flows {
+        if !is_flow_document(&flow.document) {
+            return Err(Problem::Conflict.error(format!(
+                "{} is not a flow definition",
+                display_name(&flow.path)
+            )));
+        }
+    }
+    // A legacy `services.d` entry only belongs to the flow when it is a flow
+    // document; an exec definition with the same id is somebody else's service.
+    let (legacy_flow, legacy_other) = match legacy {
+        Some(entry) if is_flow_document(&entry.document) => (Some(entry), None),
+        other => (None, other),
     };
-    if !is_flow_document(&document) {
-        return Err(
-            Problem::Conflict.error(format!("{} is not a flow definition", display_name(&path)))
-        );
+    if flows.is_none() && legacy_flow.is_none() {
+        if let Some(flow) = legacy_other {
+            return Err(Problem::Conflict.error(format!(
+                "{} is not a flow definition",
+                display_name(&flow.path)
+            )));
+        }
+        return Err(Problem::UnknownService.error(format!("no definition file for flow \"{id}\"")));
     }
     let active = engine
         .list()
@@ -233,16 +278,22 @@ pub(crate) fn prepare_delete(
         }
         super::flow::stop(host, engine, id, clock)?;
     }
-    fs::remove_file(&path).map_err(|error| {
-        Problem::Internal.error(format!("cannot remove {}: {error}", path.display()))
-    })?;
-    engine.remove_flow_checkpoints(id);
-    let marker = dir.join(format!("{id}.disabled"));
-    match fs::remove_file(&marker) {
-        Ok(()) => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => warn!("flow.delete: cannot remove {}: {}", marker.display(), error),
+    // Delete both copies: the intent is "this flow is gone", and leaving a
+    // legacy file would resurrect it on the next reload.
+    for (dir, entry) in [(flows_dir, flows), (legacy_dir, legacy_flow)] {
+        if let Some(flow) = entry {
+            fs::remove_file(&flow.path).map_err(|error| {
+                Problem::Internal.error(format!("cannot remove {}: {error}", flow.path.display()))
+            })?;
+            let marker = dir.join(format!("{id}.disabled"));
+            match fs::remove_file(&marker) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => warn!("flow.delete: cannot remove {}: {}", marker.display(), error),
+            }
+        }
     }
+    engine.remove_flow_checkpoints(id);
     Ok(PreparedDelete)
 }
 
@@ -416,9 +467,20 @@ fn retry_off(reason: String) -> Value {
     json!({ "eligible": false, "reason": reason, "steps": [] })
 }
 
-/// The file that declares `id`, with its parsed document. The loader treats the
-/// JSON id as authoritative, so the file name alone is not enough.
-pub(super) fn find_definition(dir: &Path, id: &str) -> io::Result<Option<(PathBuf, Value)>> {
+/// One stored flow definition and the root it came from.
+pub(crate) struct LocatedFlow {
+    pub(crate) path: PathBuf,
+    pub(crate) document: Value,
+    pub(crate) directory: DefinitionDir,
+}
+
+/// Find `id` in one root. The JSON id is authoritative, so a file name match is
+/// not enough.
+fn find_definition(
+    dir: &Path,
+    directory: DefinitionDir,
+    id: &str,
+) -> io::Result<Option<LocatedFlow>> {
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -438,16 +500,32 @@ pub(super) fn find_definition(dir: &Path, id: &str) -> io::Result<Option<(PathBu
             continue;
         };
         if document.get("id").and_then(Value::as_str) == Some(id) {
-            return Ok(Some((path, document)));
+            return Ok(Some(LocatedFlow {
+                path,
+                document,
+                directory,
+            }));
         }
     }
     Ok(None)
 }
 
+/// The flow the daemon would use: `data/flows` first, then a legacy
+/// `services.d` file.
+pub(super) fn find_flow(
+    paths: &crate::platform::paths::Paths,
+    id: &str,
+) -> io::Result<Option<LocatedFlow>> {
+    if let Some(found) = find_definition(&paths.flows_dir, DefinitionDir::Flows, id)? {
+        return Ok(Some(found));
+    }
+    find_definition(&paths.services_dir, DefinitionDir::Services, id)
+}
+
 /// Write `bytes` through a sibling temporary file and a rename, refusing to
 /// replace a symlink: an id is validated to a path-safe charset, and this is
 /// the second half of that guarantee.
-fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(super) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.file_type().is_symlink() => {
             return Err(io::Error::new(
@@ -535,11 +613,21 @@ pub(super) fn is_flow_document(value: &Value) -> bool {
         .is_some_and(|object| object.contains_key("flow") && !object.contains_key("exec"))
 }
 
+/// The name a conflict message shows: the file plus the root it came from, so
+/// a legacy `services.d` flow and its replacement in `data/flows` are not
+/// confused.
 pub(super) fn display_name(path: &Path) -> String {
-    path.file_name()
+    let Some(file) = path.file_name().and_then(|name| name.to_str()) else {
+        return path.display().to_string();
+    };
+    match path
+        .parent()
+        .and_then(Path::file_name)
         .and_then(|name| name.to_str())
-        .map(|name| format!("services.d/{name}"))
-        .unwrap_or_else(|| path.display().to_string())
+    {
+        Some(root @ ("services.d" | "flows")) => format!("{root}/{file}"),
+        _ => format!("services.d/{file}"),
+    }
 }
 
 fn effect_str(effect: Effect) -> &'static str {

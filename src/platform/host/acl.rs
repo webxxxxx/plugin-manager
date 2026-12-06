@@ -335,6 +335,10 @@ pub(crate) fn harden_directories(paths: &crate::platform::paths::Paths) -> std::
     // Every plugin root holds payloads this daemon executes as SYSTEM, so each
     // one gets the same protected DACL.
     directories.extend(paths.plugin_roots.iter().cloned());
+    // Flow definitions are trusted input too (they choose what the host runs),
+    // so the data-root flow directory gets the same shared-read-only DACL.
+    #[cfg(feature = "flow")]
+    directories.push(paths.flows_dir.clone());
     for dir in directories {
         // Create first: a first start has no `services.d` / `plugins` yet, and a
         // directory created later would inherit `C:\ProgramData`'s Users-write

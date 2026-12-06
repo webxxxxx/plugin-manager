@@ -234,6 +234,15 @@ fn flow_authoring_methods_parse() {
     assert_eq!(id, "digest");
     assert!(force);
 
+    let Command::FlowMigrate(apply) = command("flow.migrate", json!({})) else {
+        panic!("flow.migrate did not parse");
+    };
+    assert!(!apply, "flow.migrate is a dry run by default");
+    let Command::FlowMigrate(apply) = command("flow.migrate", json!({"apply": true})) else {
+        panic!("flow.migrate --apply did not parse");
+    };
+    assert!(apply);
+
     let Command::FlowRuns { flow, state, limit } = command(
         "flow.runs",
         json!({"flow": "digest", "state": "running", "limit": 5}),

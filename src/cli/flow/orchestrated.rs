@@ -66,6 +66,9 @@ enum Command {
         id: String,
         force: bool,
     },
+    Migrate {
+        apply: bool,
+    },
     Approve {
         run: String,
         note: Option<String>,
@@ -118,6 +121,7 @@ pub fn run(args: Vec<String>) -> i32 {
         Command::Logs { lines, level } => logs(&config, lines, level),
         Command::Upsert { path } => upsert(&config, &path),
         Command::Delete { id, force } => delete(&config, &id, force),
+        Command::Migrate { apply } => migrate(&config, apply),
         Command::Approve { run, note } => approve(&config, &run, note),
         Command::Resume { run, from, force } => {
             checkpoint::resume(&config, &run, from.as_deref(), force)
@@ -342,6 +346,77 @@ fn delete(config: &Config, id: &str, force: bool) -> i32 {
     EXIT_OK
 }
 
+fn migrate(config: &Config, apply: bool) -> i32 {
+    let result = match request(config, "flow.migrate", json!({ "apply": apply })) {
+        Ok(result) => result,
+        Err(code) => return code,
+    };
+    let dry_run = result
+        .get("dry_run")
+        .and_then(Value::as_bool)
+        .unwrap_or(!apply);
+    let mut failures = 0usize;
+    let mut conflicts = 0usize;
+    for (key, verb) in [
+        ("migrated", if dry_run { "would move" } else { "moved" }),
+        (
+            "deduplicated",
+            if dry_run {
+                "would remove duplicate"
+            } else {
+                "removed duplicate"
+            },
+        ),
+        ("conflicts", "conflict"),
+        ("failed", "failed"),
+    ] {
+        let Some(entries) = result.get(key).and_then(Value::as_array) else {
+            continue;
+        };
+        if key == "failed" {
+            failures = entries.len();
+        }
+        if key == "conflicts" {
+            conflicts = entries.len();
+        }
+        for entry in entries {
+            let id = text(entry, "id");
+            let from = text(entry, "from");
+            let to = text(entry, "to");
+            let reason = entry.get("reason").and_then(Value::as_str);
+            if key == "deduplicated" {
+                println!("{verb}\t{id}\t{from}");
+            } else if to == "-" {
+                println!("{verb}\t{id}\t{from}\t{}", reason.unwrap_or("-"));
+            } else {
+                println!("{verb}\t{id}\t{from} -> {to}");
+                if let Some(reason) = reason {
+                    println!("\t{reason}");
+                }
+            }
+        }
+    }
+    let moved = result
+        .get("migrated")
+        .and_then(Value::as_array)
+        .map(Vec::len)
+        .unwrap_or(0);
+    if dry_run {
+        if moved == 0 {
+            println!("nothing to migrate: every flow is already in data/flows");
+        } else {
+            println!("dry run: {moved} flow(s) would move; rerun with --apply");
+        }
+    } else {
+        println!("migrated {moved} flow(s)");
+    }
+    if failures > 0 || (apply && conflicts > 0) {
+        EXIT_SERVICE_ERROR
+    } else {
+        EXIT_OK
+    }
+}
+
 fn targets(config: &Config, service: Option<&str>) -> i32 {
     let params = match service {
         Some(service) => json!({ "service": service }),
@@ -537,6 +612,15 @@ mod tests {
                 force: true
             }
         );
+        assert_eq!(
+            parse(&args(&["migrate"])).expect("migrate dry-run"),
+            Command::Migrate { apply: false }
+        );
+        assert_eq!(
+            parse(&args(&["migrate", "--apply"])).expect("migrate apply"),
+            Command::Migrate { apply: true }
+        );
+        assert!(parse(&args(&["migrate", "--force"])).is_err());
         assert_eq!(
             parse(&args(&["approve", "r-1", "--note", "looks good"])).expect("approve"),
             Command::Approve {

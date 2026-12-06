@@ -37,6 +37,7 @@ pub(super) fn parse(args: &[String]) -> Result<Command, ()> {
         Some("logs") => parse_logs(&args[1..]),
         Some("upsert") => one_file(&args[1..]).map(|path| Command::Upsert { path }),
         Some("delete") => parse_delete(&args[1..]),
+        Some("migrate") => parse_migrate(&args[1..]),
         Some("approve") => parse_approve(&args[1..]),
         Some("resume") => checkpoint::parse_resume(&args[1..]),
         Some("stats") => parse_stats(&args[1..]),
@@ -274,6 +275,19 @@ pub(super) fn parse_delete(args: &[String]) -> Result<Command, ()> {
     })
 }
 
+/// `flow migrate [--apply]`（#619）：默认 dry-run，只有 `--apply` 才动文件。
+pub(super) fn parse_migrate(args: &[String]) -> Result<Command, ()> {
+    let mut apply = false;
+    for arg in args {
+        match arg.as_str() {
+            "--apply" => apply = true,
+            "--dry-run" => apply = false,
+            _ => return Err(()),
+        }
+    }
+    Ok(Command::Migrate { apply })
+}
+
 pub(super) fn usage() {
     eprintln!("usage: flow <command>");
     eprintln!("       flow list");
@@ -288,6 +302,7 @@ pub(super) fn usage() {
     eprintln!("       flow logs [--lines N] [--level L]");
     eprintln!("       flow upsert <file|->");
     eprintln!("       flow delete <id> [--force]");
+    eprintln!("       flow migrate [--apply]   (default dry-run; moves legacy services.d flows to data/flows)");
     eprintln!("       flow approve <run> [--note <text>]");
     eprintln!("       flow resume <run> [--from <step>] [--force]   (finished runs; --from reruns from any checkpointed step)");
     eprintln!(

@@ -25,3 +25,7 @@
 - 入口 `idempotent` 为 `true` 时，每个成员能力都必须幂等。
 
 理由是下游会按入口声明的 effect 决定行为：`step.cache` 只对只读能力开放（[resolve.rs](../../src/orchestrate/check/resolve.rs)），一条声明成只读、实际会写的复合被缓存命中时，写副作用会被整段跳过。这条校验只会让声明更保守，不会扩大暴露面。
+
+## 修正案（2026-12-06）：flow 定义存到 `<data>/flows`
+
+[ADR-0050](0050-core-capabilities-are-host-managed-packages.md) 把 flow 存储从 `services.d` 拆出去，上面第一条的「在 `services.d` 里定义」按这条修正案读：#619 起写入（`flow.upsert`、控制台保存、`flow.delete`、`flow migrate --apply`）只落 `<data>/flows/<id>.json`；`services.d` 里的 flow 仍被加载器读取，`reload` 会记迁移提示，同 id 时 `data/flows` 胜出并记 `LoadIssue`。`services.d` 继续承载 core 定义。

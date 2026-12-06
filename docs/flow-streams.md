@@ -146,7 +146,9 @@ collect/fold 当数据；二进制仍走 `$blob`，不会变成事件。
 
 ```sh
 flow validate feed-digest.json     # 不写盘，跑加载器两段校验
-flow upsert   feed-digest.json     # 写 services.d/<id>.json 并 reload
+flow upsert   feed-digest.json     # 写 <data>/flows/<id>.json 并 reload
+flow migrate                    # 把旧 services.d flow 搬到 <data>/flows（默认 dry-run）
+flow migrate --apply
 flow trigger  feed-digest --input '{"topic":"news"}'
 flow runs     --flow feed-digest
 flow stats    --flow feed-digest --since 7d   # 按 flow / target 聚合耗时与调用

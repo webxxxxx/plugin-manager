@@ -21,10 +21,10 @@ Accepted（2026-11-18）。收窄 [ADR-0019](0019-config-is-derived-once-at-the-
   | 根（可配） | 派生 |
   |---|---|
   | `config_dir` | `svcd.conf`、`services.d/`、`trust.d/`、`compat.conf` |
-  | `data_dir` | `plugins/`、`temp/`、`run/`（控制 socket + `<id>.json` 记录） |
+  | `data_dir` | `plugins/`、`flows/`、`temp/`、`run/`（控制 socket + `<id>.json` 记录） |
   | `logs_dir` | `svcd.log`、`<id>.log`、`<id>-hooks.log`、`stats.log` |
 
-  `Paths` 的字段保留（`services_dir`/`plugins_dir`/`trust_dir`/`temp_dir`/`run_dir` 照旧是字段），但只从根派生；派生值不接受单独配置。
+  `Paths` 的字段保留（`services_dir`/`flows_dir`/`plugins_dir`/`trust_dir`/`temp_dir`/`run_dir` 照旧是字段），但只从根派生；派生值不接受单独配置。
 - **配置键只剩四个**：`config_dir`、`data_dir`、`logs_dir`、`install_dir`。`install_dir` 只表示安装前缀，不再在运行期推任何路径——它在配置初始化时被折算成三个根的值写进文件。
 - **路径环境变量只剩三个**：`SVCD_CONFIG_DIR`、`SVCD_DATA_DIR`、`SVCD_LOG_DIR`。删掉 `SVCD_TEMP_DIR`、`SVCD_RUN_DIR`、`SVCD_TRUST_DIR`。每个配置键另有 `SVCD_<KEY>` 覆盖（2026-11-20 追加，见文末 Amendment）。
 - **删掉的两个键与三个变量按“告警并忽略”处理**：启动时打一行 `WARN` 说明被忽略并给出实际派生路径，不改写用户的文件；发布说明给替换表。旧配置缺根键时则相反——补齐一次并写回文件，写回失败只告警。

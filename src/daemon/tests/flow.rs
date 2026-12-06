@@ -4,6 +4,7 @@ use super::*;
 
 mod flow_definition;
 mod management;
+mod storage;
 mod targets;
 
 #[cfg(feature = "flow")]
@@ -502,13 +503,15 @@ fn flow_validate_reports_loader_codes_without_writing() {
         .services_dir
         .join("digest.json")
         .exists());
+    assert!(!daemon.config.paths.flows_dir.join("digest.json").exists());
 }
 
 #[cfg(feature = "flow")]
 #[test]
 fn flow_upsert_installs_a_definition_and_delete_removes_it() {
     let (mut daemon, _dir) = builtin_daemon();
-    let path = daemon.config.paths.services_dir.join("digest.json");
+    let path = daemon.config.paths.flows_dir.join("digest.json");
+    let legacy = daemon.config.paths.services_dir.join("digest.json");
 
     let installed = send_on(
         &mut daemon,
@@ -519,10 +522,12 @@ fn flow_upsert_installs_a_definition_and_delete_removes_it() {
     assert!(installed.get("error").is_none(), "{installed}");
     assert_eq!(installed["result"]["id"], "digest");
     assert_eq!(installed["result"]["replaced"], false);
-    assert!(path.exists(), "the definition must land in services.d");
+    assert!(path.exists(), "the definition must land in data/flows");
+    assert!(!legacy.exists(), "services.d must not get a new flow file");
 
     let listed = send_on(&mut daemon, channel::Endpoint::User, "flow.list", json!({}));
     assert_eq!(listed["result"]["flows"][0]["id"], "digest", "{listed}");
+    assert_eq!(listed["result"]["flows"][0]["source"], "flows", "{listed}");
 
     // The second write reports the replacement, and delete removes the file.
     let again = send_on(

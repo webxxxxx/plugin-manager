@@ -12,14 +12,18 @@ pub(super) fn load_scripts(
     dir: &Path,
     registry: &mut Registry,
     issues: &mut Vec<LoadIssue>,
-    sources: &BTreeMap<String, Option<String>>,
+    sources: &BTreeMap<String, DefinitionOrigin>,
     limits: &crate::platform::limits::Limits,
 ) {
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
+        // A missing input root is normal (a fresh host has nothing to scan);
+        // only an unreadable existing directory is an issue.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
         Err(error) => {
             issues.push(LoadIssue {
                 file: None,
+                directory: DefinitionDir::Services,
                 id: String::new(),
                 reason: format!("cannot read scripts: {}", error),
             });
@@ -47,6 +51,7 @@ pub(super) fn load_scripts(
             .map(str::to_string);
         let fail = |id: &str, reason: String| LoadIssue {
             file: file.clone(),
+            directory: DefinitionDir::Services,
             id: id.to_string(),
             reason,
         };
@@ -86,11 +91,8 @@ pub(super) fn load_scripts(
             ));
             continue;
         }
-        if let Some(source) = sources.get(&id).and_then(|file| file.clone()) {
-            issues.push(fail(
-                &id,
-                format!("id already defined by services.d/{}", source),
-            ));
+        if let Some(source) = sources.get(&id) {
+            issues.push(fail(&id, format!("id already defined by {}", source)));
             continue;
         }
         if registry.get(&id).is_some() {
