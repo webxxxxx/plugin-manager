@@ -350,6 +350,46 @@ const CHECKS = [
     },
   },
   {
+    id: "install-root-picker-shape",
+    run(page) {
+      // #662：选根弹框是卡片式单选（一行一个根、路径与容量分层、选中态用
+      // brand 色），不是浏览器默认单选按钮加一行灰字。
+      const body = functionBody(page, "chooseInstallRoot");
+      for (const needle of [
+        "list.className = 'roots root-picker'",
+        "root-picker-main",
+        "root-picker-badge",
+        "root-picker-blocked",
+        "root-picker-foot",
+        "radio.type = 'radio'",
+      ]) {
+        if (!body.includes(needle)) {
+          throw new Error("the install-root picker lost its shape: " + needle);
+        }
+      }
+      const row = cssRule(page, ".root-picker .root-row");
+      if (!row || !row.includes("border-radius:11px") || !row.includes("cursor:pointer")) {
+        throw new Error("a root must read as one selectable card");
+      }
+      const radio = cssRule(page, ".root-picker input[type=radio]");
+      if (!radio || !radio.includes("appearance:none")) {
+        throw new Error("the picker must draw its own radio, not the browser default");
+      }
+      if (!page.includes(".root-picker .root-row:has(input:checked)")) {
+        throw new Error("the chosen root must show a selected state");
+      }
+      // The settings roots editor keeps its denser rows: the new rules are
+      // scoped to the picker.
+      if (!cssRule(page, ".root-editor .root-row")) {
+        throw new Error("the settings root editor must keep its own row style");
+      }
+      return "the install-root picker is a card per root with its own radio";
+    },
+    mutate(page) {
+      return page.replace("list.className = 'roots root-picker';", "list.className = 'roots';");
+    },
+  },
+  {
     id: "install-root-passed-explicitly",
     run(page) {
       const body = functionBody(page, "uploadInstall");

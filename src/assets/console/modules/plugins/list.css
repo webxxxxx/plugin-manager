@@ -54,3 +54,26 @@ label.check input { margin:0; }
 .empty-art-button:hover:not(:disabled) { background:var(--brand-soft); border-color:var(--brand); color:var(--brand); }
 .empty-title { margin:0 0 4px; font-size:14px; font-weight:600; }
 .empty .muted { margin:0; }
+
+/* 「装到哪个插件根？」(#299/#661)：一行一个根，宿主的自动选择预选好，直接确认
+   等于原来的行为。样式收在 `.root-picker` 下，设置页那套更密的根编辑器不受
+   影响。行本身就是 label，点哪都选中；选中态用 brand 描边 + 浅底（#662）。 */
+.root-picker { display:flex; flex-direction:column; gap:8px; margin:14px 0 0; width:100%; }
+.root-picker .root-row { display:flex; align-items:flex-start; gap:11px; padding:11px 13px; border:1px solid var(--line); border-radius:11px; background:var(--surface); cursor:pointer; transition:border-color .12s ease, background .12s ease, box-shadow .12s ease; }
+.root-picker .root-row:hover { border-color:#cbd8ef; background:#fafcff; }
+.root-picker .root-row:has(input:checked) { border-color:var(--brand); background:var(--brand-soft); box-shadow:0 0 0 3px rgba(47,111,237,.10); }
+.root-picker .root-row:has(input:disabled) { opacity:.55; cursor:not-allowed; background:#fafbfd; }
+.root-picker .root-row:has(input:disabled):hover { border-color:var(--line); }
+.root-picker input[type=radio] { appearance:none; -webkit-appearance:none; flex:none; display:grid; place-content:center; width:16px; height:16px; margin:2px 0 0; padding:0; border:1.5px solid #c3cddc; border-radius:50%; background:#fff; cursor:pointer; transition:border-color .12s ease; }
+.root-picker input[type=radio]::before { content:''; width:8px; height:8px; border-radius:50%; background:var(--brand); transform:scale(0); transition:transform .12s ease; }
+.root-picker input[type=radio]:checked { border-color:var(--brand); }
+.root-picker input[type=radio]:checked::before { transform:scale(1); }
+.root-picker input[type=radio]:focus-visible { outline:2px solid rgba(47,111,237,.45); outline-offset:2px; }
+.root-picker input[type=radio]:disabled { border-color:#d7dee9; cursor:not-allowed; }
+.root-picker-main { display:flex; flex-direction:column; gap:2px; flex:1 1 auto; min-width:0; }
+/* 设置页的根编辑器把路径压成一行省略号；这里要整条路径和容量都看得见。 */
+.root-picker .root-row .root-row-path { flex:1 1 auto; min-width:0; font-family:var(--mono); font-size:12.5px; line-height:1.5; color:var(--text); white-space:normal; overflow:visible; text-overflow:clip; word-break:break-all; }
+.root-picker-badge { display:inline-block; margin-left:7px; vertical-align:1px; padding:1px 7px; border:1px solid #dbe6ff; border-radius:999px; background:#eef3ff; color:var(--brand-strong); font-family:inherit; font-size:11px; line-height:1.6; letter-spacing:.02em; }
+.root-picker .root-row .roots-note { font-size:11.5px; line-height:1.5; color:var(--muted); font-variant-numeric:tabular-nums; }
+.root-picker-blocked { color:var(--danger); font-weight:600; }
+.root-picker-foot { margin:12px 0 0; color:var(--muted); font-size:11.5px; }
