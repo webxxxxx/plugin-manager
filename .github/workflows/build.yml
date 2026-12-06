@@ -74,6 +74,11 @@ jobs:
         # checker proves it rejects an archive that still has one before a
         # package job's output is trusted.
         run: python3 tools/package_release.py --selftest
+      - name: Core package fetcher (injection test)
+        # The jobs trust this script with the catalog selection and the size
+        # check (#639); its self-test proves it rejects a mismatched size and an
+        # unsafe file name before a green archive is trusted.
+        run: python3 tools/core_packages.py --selftest
 
   linux:
     name: linux / ${{ matrix.target }}
@@ -259,6 +264,32 @@ jobs:
             echo "::error::$TARGET exited $status under ${EMULATOR:-native}, want 64 (usage)"
             exit 1
           fi
+      - name: Fetch core packages
+        # The catalog lives in webxxxxx/plugins (#639). A target with no row
+        # ships no `core/` directory; the signature is checked next, with the
+        # binary this job just built.
+        run: |
+          set -euo pipefail
+          curl -fsSL https://raw.githubusercontent.com/webxxxxx/plugins/main/docs/signing.pub -o signing.pub
+          python3 tools/core_packages.py \
+            --catalog https://raw.githubusercontent.com/webxxxxx/plugins/main/docs/core.json \
+            --target "$TARGET" \
+            --outdir incoming/core
+      - name: Verify core package signatures
+        run: |
+          set -euo pipefail
+          if [ ! -s incoming/core/files.txt ]; then
+            echo "no core packages for $TARGET"
+            exit 0
+          fi
+          cp "$BINARY" plugin
+          verify=("./plugin")
+          if [ -n "${EMULATOR:-}" ]; then
+            verify=("$EMULATOR" -cpu max ./plugin)
+          fi
+          while IFS= read -r package; do
+            "${verify[@]}" verify "$package" --pubkey signing.pub
+          done < incoming/core/files.txt
       - name: Package
         run: |
           set -euo pipefail
@@ -266,6 +297,7 @@ jobs:
             --binary "$BINARY" \
             --target "$TARGET" \
             --version "${{ needs.preflight.outputs.version }}" \
+            --core-dir incoming/core \
             --extra LICENSE \
             --extra svcd.conf.example \
             --outdir dist
@@ -321,12 +353,39 @@ jobs:
           # The runner appends `exit $LASTEXITCODE`; end on success explicitly
           # so the expected usage exit code does not fail the step.
           exit 0
+      - name: Fetch core packages
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          Invoke-WebRequest -Uri https://raw.githubusercontent.com/webxxxxx/plugins/main/docs/signing.pub -OutFile signing.pub
+          python tools/core_packages.py `
+            --catalog https://raw.githubusercontent.com/webxxxxx/plugins/main/docs/core.json `
+            --target x86_64-pc-windows-msvc `
+            --outdir incoming\core
+      - name: Verify core package signatures
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $listing = "incoming\core\files.txt"
+          if (-not (Test-Path $listing) -or (Get-Item $listing).Length -eq 0) {
+            Write-Output "no core packages for x86_64-pc-windows-msvc"
+            exit 0
+          }
+          Copy-Item "target\x86_64-pc-windows-msvc\release\svcd.exe" plugin.exe -Force
+          Get-Content $listing | ForEach-Object {
+            & .\plugin.exe verify $_ --pubkey signing.pub
+            if ($LASTEXITCODE -ne 0) {
+              Write-Output "::error::signature check failed: $_"
+              exit 1
+            }
+          }
       - name: Package
         run: |
           python tools/package_release.py `
             --binary "target\x86_64-pc-windows-msvc\release\svcd.exe" `
             --target x86_64-pc-windows-msvc `
             --version "${{ needs.preflight.outputs.version }}" `
+            --core-dir incoming\core `
             --extra LICENSE `
             --extra svcd.conf.example `
             --outdir dist
@@ -398,6 +457,27 @@ jobs:
           set -euo pipefail
           python3 tools/check_features.py --binary dist/stage/svcd --expect gui
           python3 tools/check_features.py --binary dist/stage/svcd --expect flow
+      - name: Fetch core packages
+        # The catalog has no macOS row today; the step still runs so a future
+        # row ships without touching this job (#639).
+        run: |
+          set -euo pipefail
+          curl -fsSL https://raw.githubusercontent.com/webxxxxx/plugins/main/docs/signing.pub -o signing.pub
+          python3 tools/core_packages.py \
+            --catalog https://raw.githubusercontent.com/webxxxxx/plugins/main/docs/core.json \
+            --target universal2-apple-darwin \
+            --outdir incoming/core
+      - name: Verify core package signatures
+        run: |
+          set -euo pipefail
+          if [ ! -s incoming/core/files.txt ]; then
+            echo "no core packages for universal2-apple-darwin"
+            exit 0
+          fi
+          cp dist/stage/svcd plugin
+          while IFS= read -r package; do
+            ./plugin verify "$package" --pubkey signing.pub
+          done < incoming/core/files.txt
       - name: Package
         run: |
           set -euo pipefail
@@ -405,6 +485,7 @@ jobs:
             --binary dist/stage/svcd \
             --target universal2-apple-darwin \
             --version "${{ needs.preflight.outputs.version }}" \
+            --core-dir incoming/core \
             --extra LICENSE \
             --extra svcd.conf.example \
             --outdir dist

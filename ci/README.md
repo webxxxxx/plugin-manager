@@ -18,18 +18,23 @@ signed package for one target:
       "publisher": { "keyId": "signing" }
     }
 
-- The release job reads that catalog, picks the row whose `platform` matches the
-  build target, downloads `url`, verifies the package (publisher signature with
-  the row's `keyId`, and the `size`), and passes the file to
-  `python3 tools/package_release.py --core-dir <dir>` (#639 wires it). The Rust
-  build does not read the catalog and the binary carries no packages.
+- Each package job runs, before `package_release.py`:
+  1. `python3 tools/core_packages.py --catalog <raw core.json> --target <target>
+     --outdir incoming/core` — selects the rows for the target, downloads
+     `url`, checks the catalog's `size` and that `file` is a bare `.spk` name,
+     and writes `incoming/core/files.txt` (empty when the target has no row);
+  2. `plugin verify <file> --pubkey signing.pub` for every listed file, with the
+     binary the job just built (cross rows run it under qemu). A signature or
+     platform mismatch fails the job and names the file;
+  3. `python3 tools/package_release.py … --core-dir incoming/core` puts the
+     files under `core/`; an empty directory is legal and ships no `core/`.
+  The Rust build does not read the catalog and the binary carries no packages.
 - `svcd --install` and `svcd upgrade` release `<exe dir>/core/*.spk` into
   `data/cores/<id>/` once, at install time, with `enabled` and the config
-  template; the daemon never unpacks them at boot. A target missing from the
-  catalog ships no `core/` directory — that is not a build failure.
-- A target with no entry ships no `core/` directory; those packages are
-  installed from 设置 → 系统组件 (the list shows「未安装」rows with an install
-  button) or by `plugin install --core`.
+  template; the daemon never unpacks them at boot.
+- A target with no row ships no `core/` directory; those packages are installed
+  from 设置 → 系统组件 (the list shows「未安装」rows with an install button) or
+  by `plugin install --core`.
 - The signature check happens in the release job, not at install time: the
   archive is trusted the same way the binary is. See `docs/mcp.md`.
 
