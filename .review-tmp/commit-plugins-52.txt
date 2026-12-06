@@ -1,0 +1,12 @@
+feat(sdk): outbound svcd.call for plugin code (#52)
+
+- Context::peer() -> Peer; Peer::call / call_with_timeout send svcd.call on
+  the plugin's own channel and wait for the host's reply
+- the read loops route method-less response frames to the peer's pending
+  table; close wakes every waiter when the channel ends
+- call_with_timeout defaults to 60 s (the host owns the real timeout)
+- CallError separates unavailable / unauthorized / not-capability / invalid /
+  failed (with the host's failure category) / timeout / closed
+- serve_on(reader, writer, ...) for protocol 1, mirroring multiplex::serve_on
+- tests: round trip, -32001/-32601/-32603, timeout, out-of-order concurrent
+  peer calls; docs in README and the plugin skill
