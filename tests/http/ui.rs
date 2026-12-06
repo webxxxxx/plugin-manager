@@ -218,8 +218,9 @@ fn serves_the_embedded_console() {
     );
     assert!(
         html.contains("function openCatalogDetail")
-            && html.contains("function storeRpc")
-            && html.contains("kind:'plugin'")
+            && html.contains("function storeCall")
+            && html.contains("/api/v1/call")
+            && html.contains("store.search")
             && html.contains("version-link"),
         "the catalog detail and update link are native"
     );
