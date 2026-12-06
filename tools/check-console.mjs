@@ -1310,10 +1310,18 @@ const CHECKS = [
       for (const needle of ["plugin.id === 'store-ui'", "openPluginUI(page)", "refreshCatalog()", "VIEW = 'available'"]) {
         if (!open.includes(needle)) throw new Error("the store page shortcut is not wired: " + needle);
       }
-      return "the store page is the store-ui plugin row";
+      // A missing core store is no longer a console state (#649): the manifest
+      // dependency refuses the start, so the page must not grow a hint or start
+      // the core itself again.
+      for (const banned of ["storeMissing", "store-missing", "ensureStarted(STORE)"]) {
+        if (page.includes(banned)) throw new Error("the console still hints at a missing store: " + banned);
+      }
+      return "the store page is the store-ui plugin row and never hints at a missing store";
     },
     mutate(page) {
-      return page.replace("plugin.id === 'store-ui'", "plugin.id === 'plugin-store'");
+      return page
+        .replace("plugin.id === 'store-ui'", "plugin.id === 'plugin-store'")
+        .replace("VIEW = 'available';", "VIEW = 'installed';");
     },
   },
   {

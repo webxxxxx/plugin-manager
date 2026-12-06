@@ -41,7 +41,7 @@ _Avoid_: 描述（`desc` 是一句话简介）
 _Avoid_: 类型（`kind` 是载体）、标签（tags 未定）、分组（那是界面概念）
 
 **插件商店（Plugin store）**:
-两个包（`webxxxxx/plugins`）：`store-ui` 的清单声明依赖 `store`（缺 core 时宿主拒绝启动）；`store` 是 **kind=core** 的宿主托管后端，提供资源检索与下载——`search({kind})` / `detail` / `changelog` / `refresh` / `download({kind})`（`kind=plugin` 查 CI 插件目录，`kind=release` + `name=svcd` 查发布资产，`kind=core` 查宿主 core 包目录）；`store-ui` 是 kind=plugin 的商店页面，带上一个很薄的代理，把同名能力经 `svcd.call` 转给 `store`。资源事实属于 `store`；它不拥有已装生命周期，也不拥有安装状态，安装/更新由宿主 install job 做。控制台经宿主 `POST /api/v1/call` 调 `store`，页面调自己的 `/rpc`。见 [ADR-0037](docs/adr/0037-console-store-seam.md)。
+两个包（`webxxxxx/plugins`）：`store-ui` 的清单声明依赖 `store`（缺 `store` 时宿主拒绝启动）；`store` 是 **kind=core** 的宿主托管后端，提供资源检索与下载——`search({kind})` / `detail` / `changelog` / `refresh` / `download({kind})`（`kind=plugin` 查 CI 插件目录，`kind=release` + `name=svcd` 查发布资产，`kind=core` 查宿主 core 包目录）；`store-ui` 是 kind=plugin 的商店页面，带上一个很薄的代理，把同名能力经 `svcd.call` 转给 `store`。资源事实属于 `store`；它不拥有已装生命周期，也不拥有安装状态，安装/更新由宿主 install job 做。控制台经宿主 `POST /api/v1/call` 调 `store`，页面调自己的 `/rpc`。见 [ADR-0037](docs/adr/0037-console-store-seam.md)。
 _Avoid_: 应用商城（暗示它是核心功能）、插件管理器（那是控制台）、安装器（它只下载，不安装）
 
 **系统组件（System component）**:
