@@ -139,3 +139,8 @@
   .catalog-actions { justify-content:flex-start; }
   .install-job { margin:10px 0 0; }
 }
+
+/* The 商店 button shares the catalogue toolbar with 上传, but the generic
+   `.catalog-actions button` rule would shrink it to 30px; keep the row at one
+   height. */
+.catalog-store { flex:none; height:40px; padding:0 14px; font-size:13px; }
