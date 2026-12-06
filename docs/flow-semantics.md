@@ -1,14 +1,14 @@
-# 流（flow）语义：v1 契约与决策表
+# 流（flow）语义：契约与决策表
 
-> 状态：**v1 已实现** + **`[P0]` 已实现（#625）**。
+> 状态：**v1/v2 已实现**；**v3 持久执行是目标契约（[ADR-0055](adr/0055-flow-journal-is-the-authority.md)）**。
 > 定位与边界见 [ADR-0052](adr/0052-flow-is-a-composite-service.md)。
 > 本文是契约，不是教程；示例里的 target 是示意，真实校验需要目标存在。
 > 表达式见 [flow-expressions.md](flow-expressions.md)，事件流见
 > [flow-streams.md](flow-streams.md)，子流见 [flow-subflows.md](flow-subflows.md)。
 
-**读法**：本文描述**目标契约**。`[P0]` 是 ADR-0052 的决定，已在 #625 落地；保留
-标记作为来源，不再表示“待实现”。如果文档与当前代码冲突，以 §14「实现状态与当前差异」
-为准。
+**读法**：本文描述**目标契约**。§10 已按 ADR-0055 改写为 journal/恢复语义；当前
+`main` 仍是 v2 checkpoint，v3 未实现，差异以 §14 为准。`[P0]` 是 ADR-0052 的决定，
+已在 #625 落地；保留标记作为来源。
 
 ---
 
@@ -51,7 +51,7 @@ call policy 边界、旧定义怎么迁移”。没有答案的票按未定语�
 - **失败（Failure）**：带 class 与 detail 的调用/求值结果；class 决定能否重试。
 - **容忍（Tolerated）**：`on_error: "continue"`，或 loop 的 `max_failures` 范围内的 item 失败。
 - **闸门（Gate）**：派发前把整条 run 停进 `paused`，等一次人工批准。
-- **策略（Policy）**：`timeout` / `retry` / `gate` / `cache` / `stream` / `checkpoint`。
+- **策略（Policy）**：`timeout` / `retry` / `gate` / `cache` / `stream`。
 
 避免用「工作流、pipeline」称呼 flow（GLOSSARY 的「流（Flow）」词条）。
 
@@ -60,7 +60,7 @@ call policy 边界、旧定义怎么迁移”。没有答案的票按未定语�
 `definition.layout` 是编辑器写的位置/端点（#626），不是 flow 语义的一部分：
 
 - 形状：`{schema: 1, positions: {<step-id>: {x, y}}, end?: {x, y}}`。
-- engine / checkpoint 不读它；checkpoint 的 binding 只取 `flow` 段，所以移动节点不会让已有 run 的 checkpoint 失效。
+- engine / journal 不读它；journal 的 binding 只取 `flow` 段，所以移动节点不会让已有 run 的 journal 失效。
 - `flow.validate` / `flow.upsert` 会校验它的形状；`flow.get` 原样返回。
 - 编辑器保存 `PUT /api/v1/flows/{id}/definition` 时带 `If-Match: <revision>`；新建可以省略。revision 是整份文档（含 layout）的内容哈希。
 
@@ -113,7 +113,7 @@ call policy 边界、旧定义怎么迁移”。没有答案的票按未定语�
 |---|---|---|
 | `queued` | 否 | 已入队，等并发/每流名额 |
 | `running` | 否 | 正在调度 |
-| `paused` | 否 | 停在 gate 前，等 `flow.approve` |
+| `paused` | 否 | `pause_reason` 为 `gate` 时等 `flow.approve`；为 `interrupted` 时等 `flow.recover` |
 | `succeeded` | 是 | 没有硬失败；有入口时入口成功 |
 | `failed` | 是 | 有硬失败，或入口被跳过 |
 | `cancelled` | 是 | 被用户/墙钟/父 run/暂停超时取消 |
@@ -279,6 +279,8 @@ call policy 边界、旧定义怎么迁移”。没有答案的票按未定语�
 - `/run` 只在通知映射里可见，字段是 `id` / `flow` / `state` / `partial` / `trigger` /
   `queued_at` / `started_at` / `finished_at` / `result` / `result_bytes` /
   `result_preview` / `error` / `steps`（`id`、`state`、`class`、`attempts`、`duration_ms`）。
+- 终态后先交付 entry reply / 通知，再做 retention sweep 与 blob GC（ADR-0055）；被
+  prune 的输出在重放/重跑需要时显式报 `output_pruned`。
 
 ---
 
@@ -295,8 +297,9 @@ call policy 边界、旧定义怎么迁移”。没有答案的票按未定语�
 | `stream` | 每次调用 | 把 data 事件折成同一个 reply | `collect` / `fold`；不能与 loop/repeat 同用；每次 attempt 重置 |
 | `loop` | 每个 step | 对数组逐项调用 | `max` 1..1000、`parallel` 1..64、`max_failures` 0..max；每 item 计数/占名额 |
 | `repeat` | 每个 step | 同一调用重复到 `until` 为真 | `max` 1..1000、`interval_ms` 0..60000；不能与 loop/stream/cache 同用 |
-| `checkpoint` | 每个 flow / run | 持久化 step 结果，支持 resume | `each` 或 `failure`；resume 粒度 step；loop/repeat 不作恢复点（#625） |
 | `notify` | 每个终态 run | 调一次插件能力 | 只能插件；`on_complete` / `on_error` 各一个；失败不改变 run |
+
+`checkpoint` 不再是 call policy；v3 的 journal / 恢复 / 重放见 §10 与 ADR-0055。
 
 补充：
 
@@ -334,6 +337,7 @@ call policy 边界、旧定义怎么迁移”。没有答案的票按未定语�
 | 暂停 | `flow_pause_timeout_secs`（0 = 不限） | gate 等待 | 取消 run |
 | 缓存 | `flow_cache_max`（默认 10000） | 缓存条目 | LRU 淘汰；不影响正确性 |
 | 事件记录 | 每 step 256 条 / 64 KiB；每 run 256 KiB；队列 1 MiB | 记录的事件 | 丢弃并标 `events_truncated` / `events_dropped`；不失败 |
+| journal | `flow_journal_max_bytes` | 活跃 run 的 journal 字节 | 先压缩终态；不删活跃 run |
 
 规则：
 
@@ -363,8 +367,11 @@ call policy 边界、旧定义怎么迁移”。没有答案的票按未定语�
 run 级预算失败（调用/字节）走“立即取消”路径：未 settle 的步骤记 `cancelled`，run
 记 `failed`，不是逐级等待。
 
-### 9.2 暂停（gate）
+### 9.2 暂停（gate 与 interrupted）
 
+- `paused` 有两种 reason：
+  - `gate`：派发前停下，等 `flow.approve`；
+  - `interrupted`：`step.dispatched` 已落盘、result 未知的非幂等调用，等 `flow.recover`。
 - 派发前把整条 run 停进 `paused`，记 `gate_step` / `paused_at`；不派发新调用，已派发的
   按自己的 deadline 结算。
 - `flow.approve` 批准：回 `running`，`approvals` 追加一条，暂停时长从墙钟预算扣掉。
@@ -372,48 +379,137 @@ run 级预算失败（调用/字节）走“立即取消”路径：未 settle �
 - paused 不占 `flow_max_runs` / 每流名额；批准时重新竞争名额，竞争失败返回 `None`。
 - 值节点不能声明 `gate`（加载期拒绝）；`cache` 命中也要先过闸。
 - `flow_pause_timeout_secs` 到期按取消处理。
+- `interrupted` 的 `flow.recover` 动作见 §10.3；`gate` 仍只走 `flow.approve`。
 
 ### 9.3 子流
 
 子流就是“step 的 target 是另一条 flow 的入口能力”，细节见
 [flow-subflows.md](flow-subflows.md)。语义要点：
 
-- 子 run 是独立 run：自己的预算、并发、checkpoint、取消与记录；父记录不维护 children。
+- 子 run 是独立 run：自己的预算、并发、journal、retention、取消与记录；父记录不维护 children。
 - `flow_max_runs` 只数根 run；子 run 仍受 `flow_queue` 与每流上限约束。
 - 父取消 / 父 step 超时会取消子 run；子 run 取消**不**反推父 run 状态。
 - 子 run 停在闸门时，父 step 的超时冻结；恢复后继续算。
 - 静态深度上限 8；每次 attempt / loop item / repeat round 调用各产生一条子 run 记录。
+- 父只保留 child run 的 output；child run 的 per-item 输出由 child 自己的 retention 处理，
+  不做跨 run 级联 prune（ADR-0055）。
 
 ---
 
-## 10. checkpoint 与 resume
+## 10. journal、恢复与重放
 
-### 10.1 两种模式
+> 状态：**v3 目标（[ADR-0055](adr/0055-flow-journal-is-the-authority.md)）**。
+> 当前 `main` 仍是 v2 checkpoint；实现状态见 §14。
 
-- **`each`**（flow 的 `checkpoint: true` 或全局 `flow_checkpoint = on`）：每个 settle 的
-  step 落盘，含 resolved input、mapped output、state、error、loop 汇总；可跨重启恢复。
-- **`failure`**（checkpoint 关）：失败时写一次失败 checkpoint（已完成步骤的 output +
-  失败步骤的 input），供审计与“不带 `--from` 的 resume”；不提供逐 step 恢复点。
+### 10.1 一个权威
 
-checkpoint 目录：`<data>/flow-checkpoints/<flow>/<run>/`，`meta.json` + 每步一个
-`<step>.json`。写入是 best-effort：失败只记日志，不影响 run。
+- 每条 run 一个 append-only `<data>/flow-runs/<run-id>.journal.jsonl`；step 的输入/输出
+  写内容寻址 blob，journal 只存 `sha256:` 引用。
+- `<run-id>.json` 是从 journal 重建的**只读快照**（列表/UI/审计），不是第二份真相。
+- 新 run 不再写 `<data>/flow-checkpoints/`；旧目录不迁移、不读、不自动删。
+- `flow_checkpoint` / `flow_checkpoint_max` / `flow_checkpoint_keep_days` 删除；
+  `flow.checkpoints` / `flow.checkpoint.clean` 删除。默认不做历史兼容。
 
-### 10.2 resume 规则
+### 10.2 启动恢复
 
-- 目标 run 必须已经结束；新 run 有新 id，旧记录只读。
-- 新 run 记 `resumed_from`、`resumed_step`、`resumed_force`；子 run 还可能带
-  `parent_run` / `parent_step`。
-- flow 的 binding 必须与 checkpoint 完全一致；定义变了就拒绝。
-- `--from <step>` 要求 `each` 模式；不带 `--from` 时取 checkpoint 里第一个
-  `failed` / `running` 步骤（按 step id 顺序）。
-- 重跑集 = `from` + 它的传递 `needs` 后代；重跑集之外的步骤只有 `succeeded` 会被继承，
-  其余状态重新调度。
-- 重跑集里有非幂等写时，必须 `--force`；`$stream` 输入不能 resume；resume 的 run 绕过
-  step 缓存。
-- 继承的输出不重新计字节预算（已知边角，P2）。
-- **`[P0]` loop/repeat 不能作为恢复点**：带 `--from` 指向它，或不带 `--from` 自动选中
-  它，都拒绝。旧实现会把最后一次派发的输入（loop 是最后一个 item 的 input）当成所有
-  item 的输入重放；#625 已改成明确拒绝，等 per-item / per-round checkpoint 落地后再开放。
+重启后**同一 run 继续**，run id 不变：
+
+| 恢复前 | 动作 |
+|---|---|
+| `queued` | 重新入队 |
+| `paused(gate)` | 恢复暂停，等 `flow.approve` |
+| `paused(interrupted)` | 等 `flow.recover` |
+| `running` | 按 §10.3 处理未完成 step |
+
+`flow.resume` 只用于**已终态 run 的重跑**，产出新 run（`resumed_from`）；同一 run 的
+继续叫「恢复」，不叫 resume。
+
+### 10.3 未完成 step 与未知副作用
+
+一次调用的生命周期是 `intent → send → accept → execute → completion`。只有
+`step.dispatched`、没有 `step.completed` 的 step 是**未知**：
+
+| 契约 | 动作 |
+|---|---|
+| `effect: Read` | 自动重试 |
+| `effect: Write` + `idempotent: true` | 带 idempotency key 自动重试 |
+| `effect: Write` + `idempotent: false` | 暂停同一 run（`paused` + `pause_reason: interrupted`） |
+| 契约缺失 / 目标消失 | 暂停同一 run |
+
+每流可有 `recovery: auto | pause | fail` 覆盖默认；默认 pause。
+
+操作员动作：
+
+```
+flow.recover <run> [--step <id>] [--item <n>] --retry | --fail | --success
+             [--output <json>] [--note <text>]
+```
+
+- `--retry`：重新派发未知 step/item（至少一次）；派发前写 `step.recovery_decided{retry}`。
+- `--fail`：step 结算为 failed（detail = `interrupted, recovered by operator`）；
+  run 按既有 `on_error` / join 走。
+- `--success`：必须带 `--output`（显式 `null` 可），值是这一步的 **mapped output**，
+  不再跑 `output` 映射；记 `operator: true`；不允许无 output 的假成功。
+- `flow.approve` 只用于 gate；`flow.resume` 只用于重跑。
+- `flow_pause_timeout_secs` 继续管超时；默认 0 = 一直等。
+
+### 10.4 重放
+
+- **audit replay**：`flow.replay <run>` 只读返回时间线（事件、输入/输出摘要、
+  attempt/item/class/detail），不调用能力。
+- **result replay**：`flow.resume <run> --from <step|step#item>` 用记录的上游输出重跑
+  下游；产出新 run。
+- **verify replay**：用记录的输入重算 `input`/`output` 映射并与摘要比较；不一致报
+  `replay drift`。
+- **不做 deterministic replay**：表达式封闭确定性，插件副作用不可重放；记录结果即可。
+- 已 prune 的输出，重放/重跑需要时显式报 `output_pruned`，不静默 null。
+
+### 10.5 保留与 prune
+
+- **执行中**：每个 loop item 的 mapped output 写 blob + journal；snapshot 只存状态位，
+  不复制 per-item outputs。
+- **loop 边界**：成功 loop 的 item outputs 按 `loop_items = all | failed | none`，
+  默认 `failed`（删成功项、留失败/被容忍失败项）；失败项始终保留。
+- **run 终态**：step output 按 `step_output = keep | drop`；成功 run 默认 `keep`，
+  失败/取消默认 `keep`。顺序：run 终态 → entry reply / notification → retention sweep
+  → blob GC。
+- **不做引用计数 / consumer 图 / liveness 表 / 生产 pin**；debug session 自己持 fixture
+  或标记 no-prune。
+- `output.pruned` 只做逻辑删除；journal 保留，blob 走引用计数 GC。
+- 成功 run 的 step output 已 prune 时，`flow.resume --from` 需要它则拒绝
+  `output_pruned`；失败 run 默认保留。
+
+### 10.6 事件与 fsync
+
+| 事件 | 关键字段 | 写入点 |
+|---|---|---|
+| `run.queued` | input、trigger、revision、binding | 入队、返回 run id 前 |
+| `run.started` | — | 开始调度 |
+| `step.admitted` | join、needs、when | 准入判定后 |
+| `step.dispatched` | target、attempt、item、input、call id、capability version | `invoke` 前 |
+| `step.completed` | state、output、class、detail | 调用完成后 |
+| `step.settled` | 终态、output、cached/resumed | 写回 run 记录/预算后 |
+| `gate.paused` / `gate.approved` | note | gate 进入/批准 |
+| `run.paused` / `run.resumed` | reason、from | 暂停/恢复 |
+| `step.recovery_decided` | retry/fail/success、output、note | `flow.recover` |
+| `run.finished` | state、error | 终态 |
+| `notification.queued/sent/failed` | target、state | 通知 |
+| `output.pruned` | scope、output、reason | 保留策略删除 |
+
+- 强制 fsync：`run.queued`、`step.dispatched`、`step.completed`、`run.finished`、
+  `notification.queued`、`gate.paused` / `gate.approved`、`step.recovery_decided`。
+- `flow_journal_fsync = event | tick`；默认 `tick`；tick 的 commit 必须在 invoke / ack /
+  外部可见动作之前。`event` 留给测试、排查与 tiny 档。
+- journal 写失败 fail closed：不派发，run 进 `paused(reason: storage)` 或 failed。
+- 单 run 上限 50,000 事件；超限写 `run.truncated` + snapshot，不静默丢。
+- snapshot 只在 step 边界写；需要 mid-loop 时用紧凑状态（状态位 + output 引用），
+  2-bit bitmap 是二级优化。
+
+### 10.7 嵌套
+
+- v3 只支持 **subflow 嵌套**：outer loop step 调 child flow，child flow 内再 loop；
+  child run 有自己的 journal/retention，父只保留 child run 的 output。
+- 同一 flow 内嵌套 loop 不做（G7 #689 已关）；不做跨 child run 的 per-item 级联 prune。
 
 ---
 
@@ -454,7 +550,9 @@ checkpoint 目录：`<data>/flow-checkpoints/<flow>/<run>/`，`meta.json` + 每�
 - 分布式 / 多节点调度、多租户配额、计费。
 - 补偿事务 / saga：失败不自动回滚副作用。
 - 表达式里的任意代码、函数、循环：封闭算子 + 有界遍历。
-- 任意嵌套迭代：v1 用子流表达嵌套；loop/repeat/stream 的组合矩阵由加载期约束。
+- 任意嵌套迭代：v3 只支持 subflow 嵌套（child run 独立 journal/retention）；同一 flow
+  内嵌套 loop 明确不做（G7 关闭，ADR-0055 Out of scope）。loop/repeat/stream 的组合
+  矩阵由加载期约束。
 - 跨边条件：`when` 是节点属性，不是边属性（v2 再考虑）。
 
 ---
@@ -700,36 +798,52 @@ item 各算一次调用预算与并行名额。
 要点：`until` 看原始 reply，可见 `/reply`、`/input`、`/const`、祖先 `/steps`；`output`
 只对最终 reply 求值一次；每轮有独立的重试预算与 timeout。
 
-### 金样例 7：resume 的边界
+### 金样例 7：恢复与重跑的边界
 
 | 场景 | 结果 |
 |---|---|
-| r1 `each` 模式，a 成功、b 失败、c 未跑；`flow.resume r1 --from b` | 新 r2；a 被继承（`resumed:true`），b/c 重跑；旧 r1 只读 |
-| r1 `failure` 模式（checkpoint 关）；`flow.resume r1` | 从第一个 failed/running step 继续；**不能**带 `--from` |
+| daemon 重启时 run 在 running，step `dispatched` 无 `completed` | 同一 run `paused(interrupted)`；`flow.recover --retry` 重派发，`--fail` 结算失败，`--success --output` 补 mapped output |
+| r1 已 `succeeded`；`flow.resume r1 --from b` | 新 r2；a 被继承（`resumed:true`），b/c 重跑；旧 r1 只读 |
+| `flow.resume` 用于同一 run 继续 | 拒绝；同一 run 用恢复，不是 resume |
+| r1 成功后 b 的输出已 prune；`flow.resume r1 --from b` | 拒绝 `output_pruned`；失败 run 默认保留，不受影响 |
 | flow 定义改过 | 拒绝（binding 不一致） |
 | 重跑集含非幂等写 | 需要 `--force` |
-| b 是 loop/repeat | `[P0]` 拒绝作为恢复点（带不带 `--from` 都一样），等 per-item checkpoint |
+| b 是 loop/repeat | v3 支持 `--from b#item`；旧 v2 拒绝 |
 | b 的 input 含 `$stream` | 拒绝 resume |
 
 ---
 
 ## 14. 实现状态与当前差异
 
-### 14.1 已实现（v1）
+### 14.1 当前 main 已实现（v1/v2）
 
 | 规则 | 锚点 |
 |---|---|
 | 全前驱 settle + 屏障 join | `src/orchestrate/ops/run/schedule.rs` |
-| 四种 join、`when`、skip 传播 | 同上；`src/orchestrate/ops/run/settle.rs` |
+| 五种 join、`when`、skip 传播 | 同上；`src/orchestrate/ops/run/settle.rs` |
 | `on_error` 失败权威、run 终态 | `src/orchestrate/ops/run/end.rs` |
 | 值节点 | `src/orchestrate/check/parse.rs`、`run/schedule.rs` |
 | loop / repeat / stream / cache / gate | `src/orchestrate/ops/run/{loops,retry,stream,checkpoint}.rs` |
-| checkpoint / resume | `src/orchestrate/ops/{checkpoint,resume}.rs`、`run/checkpoint.rs` |
+| checkpoint / resume（v2） | `src/orchestrate/ops/{checkpoint,resume}.rs`、`run/checkpoint.rs` |
 | 子流父子记录与取消 | `src/orchestrate/ops/{run.rs,engine/tick.rs}` |
 | 预算与队列 | `src/orchestrate/ops/engine/{admit,tick}.rs`、`run/dispatch.rs` |
 | 通知 | `src/orchestrate/ops/notify.rs` |
 
-### 14.2 `[P0]` 已实现（#625）
+### 14.2 v3 目标（ADR-0055，未实现）
+
+| 目标 | 说明 |
+|---|---|
+| journal 唯一权威 | `<run>.journal.jsonl` + blob；`<run>.json` 只做派生快照 |
+| 同一 run 恢复 | `queued` 重新入队；`paused` 恢复；`running` 按未知策略处理 |
+| `flow.recover` | 未知非幂等写的 retry / fail / success（success 必带 mapped output） |
+| 重放 | `flow.replay` audit + `flow.resume --from` result replay；不做 deterministic replay |
+| 保留 | loop item 边界 `failed`；step output run 终态 `keep/drop`；无引用计数 |
+| 无历史兼容 | 删除 `flow_checkpoints` / `flow_checkpoint`；旧 checkpoint 不迁移 |
+
+实现前，`main` 的 v2 checkpoint 行为不变；`flow-semantics` §10 的 v3 契约以
+ADR-0055 为准。
+
+### 14.3 `[P0]` 历史决定（#625，已实现）
 
 | 决定 | 落地 |
 |---|---|
@@ -737,9 +851,9 @@ item 各算一次调用预算与并行名额。
 | `Join::NoFailure` | `model/fanin.rs`、`check/parse`、`run/schedule.rs`；if/else 金样例可跑 |
 | `StepRecord.admission` | `model/run.rs` 的 `AdmissionRecord`；`run/schedule.rs` 在准入时写入 |
 | `flow.capability.outputSchema` | `model/flow.rs`、`check/parse`、`check/resolve`；`flow.targets` 自动带出 |
-| loop/repeat 不作为恢复点 | `ops/resume.rs` 的 `retry_plan` 与 `supervise/ops/flow_admin.rs` 的 `resume` 拒绝 |
+| loop/repeat 不作恢复点 | v2 的 `ops/resume.rs` 拒绝；v3 由 per-item journal 取代 |
 
-### 14.3 其他已知偏差 / 文档债
+### 14.4 已知偏差 / 文档债
 
 已修于 #630：
 
@@ -750,7 +864,7 @@ item 各算一次调用预算与并行名额。
 - `docs/flow-subflows.md` 的 `flow stop` 改为 `flow cancel`。
 - GLOSSARY 补 `paused`，触发器不再写「事件触发」（只有 interval / cron / 手动）。
 
-已知偏差（P2，不阻塞，别当已修）：
+v2 已知偏差（v3 实现时一并消除）：
 
 - 子 run 暂停时只冻结父 step 的 deadline，不冻结父 run 的墙钟。
 - resume 继承的输出不计入 `flow_max_bytes_per_run`。
@@ -764,3 +878,6 @@ item 各算一次调用预算与并行名额。
   决策表、resume 边界与 7 个金样例。
 - 2026-12-06：#625 落地五项 P0：`partial` 收紧、`no_failure`、`admission`、
   `capability.outputSchema`、loop/repeat 不作恢复点。
+- 2026-12-07：ADR-0055 改写 §10 为 journal/恢复/重放；§7 移除 checkpoint call policy；
+  §9 增加 interrupted/recover 与 child run retention；§12 明确同一 flow 内嵌套 loop
+  不做；§14 标出 v3 目标与当前 v2 的差异。

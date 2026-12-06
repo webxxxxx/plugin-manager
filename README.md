@@ -28,6 +28,11 @@
 | 大对象 | `$blob` 引用：大参数/结果不进帧，上传、下载、断点续传 | `POST /api/v1/blobs`、blob 下载 |
 | 资源 | 内存预算（字节、百分比、自动）、CPU 预算（软闸 + 内核硬限）、workload 形状 | `svcd.conf`、`svc config tune` |
 
+> **v3 持久执行（目标契约）**：journal 成为 flow run 的权威状态，支持同一 run 恢复、
+> `flow.recover`、audit/result replay 与 loop item 级恢复；当前 `main` 仍是 v2
+> checkpoint。见 [ADR-0055](docs/adr/0055-flow-journal-is-the-authority.md)。实现后
+> `flow.checkpoints` / `flow.checkpoint.clean` 与 `flow_checkpoint*` 配置会删除。
+
 ## 体积与小内存设备
 
 目标是路由器这类小内存设备：rootfs 常见 16/32 MB，体积直接决定能不能装。
