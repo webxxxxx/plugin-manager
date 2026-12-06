@@ -24,7 +24,13 @@ impl Sandbox {
     }
 
     fn command(&self) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_svcd"));
+        self.command_at(Path::new(env!("CARGO_BIN_EXE_svcd")))
+    }
+
+    /// The same environment as [`Sandbox::command`], for a binary copied into
+    /// the sandbox (a release tree with its own `core/` directory).
+    fn command_at(&self, program: &Path) -> Command {
+        let mut command = Command::new(program);
         command
             .env("SVCD_CONFIG_DIR", self.config_dir())
             .env("SVCD_DATA_DIR", self.data_dir())
@@ -54,6 +60,13 @@ impl Sandbox {
 
     fn run(&self, args: &[&str]) -> Output {
         self.run_with(args, |_| {})
+    }
+
+    /// Run a binary copied into the sandbox with the same environment.
+    fn run_at(&self, program: &Path, args: &[&str]) -> Output {
+        let mut command = self.command_at(program);
+        command.args(args);
+        command.output().expect("run svcd")
     }
 
     fn run_with<F>(&self, args: &[&str], configure: F) -> Output
@@ -1690,4 +1703,164 @@ fn svc_logs_follows_the_recorded_install_dir() {
         .expect("run installed svc");
     assert_eq!(listed.status.code(), Some(0), "{}", stderr(&listed));
     assert_eq!(stdout(&listed), "hello-from-install-dir\n");
+}
+
+/// One ustar header; the release step reads name, size and typeflag only.
+fn tar_header(path: &str, size: usize, mode: u32, kind: u8) -> [u8; 512] {
+    let mut header = [0u8; 512];
+    header[..path.len()].copy_from_slice(path.as_bytes());
+    let mode = format!("{:07o}", mode);
+    header[100..100 + mode.len()].copy_from_slice(mode.as_bytes());
+    let size = format!("{:011o}", size);
+    header[124..124 + size.len()].copy_from_slice(size.as_bytes());
+    header[156] = kind;
+    header[257..263].copy_from_slice(b"ustar\0");
+    header[263..265].copy_from_slice(b"00");
+    header
+}
+
+fn tar_file(path: &str, data: &[u8], mode: u32) -> Vec<u8> {
+    let mut out = tar_header(path, data.len(), mode, b'0').to_vec();
+    out.extend_from_slice(data);
+    out.extend(std::iter::repeat_n(0u8, (512 - data.len() % 512) % 512));
+    out
+}
+
+fn sha256_hex(data: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(data))
+}
+
+/// An unsigned system-component package: manifest, one payload file, one
+/// config template. The release step trusts the release tree, so no signature
+/// is needed here.
+fn core_package(id: &str, version: &str) -> Vec<u8> {
+    let payload = b"#!/bin/sh\n";
+    let config = b"model = \"x\"\n";
+    let files = serde_json::json!([
+        {"path": "payload/bin/demo", "size": payload.len(), "sha256": sha256_hex(payload), "mode": 0o755},
+        {"path": "config/config", "size": config.len(), "sha256": sha256_hex(config), "mode": 0o644}
+    ]);
+    let manifest = serde_json::json!({
+        "schema": 1,
+        "id": id,
+        "name": id,
+        "version": version,
+        "desc": "core demo",
+        "platform": support::target(),
+        "protocol": 1,
+        "exec": {"path": "payload/bin/demo"},
+        "files": files,
+        "config": "config/config"
+    })
+    .to_string();
+    let mut tar = tar_file("manifest.json", manifest.as_bytes(), 0o644);
+    tar.extend(tar_file("payload/bin/demo", payload, 0o755));
+    tar.extend(tar_file("config/config", config, 0o644));
+    tar.extend(std::iter::repeat_n(0u8, 1024));
+    tar
+}
+
+/// The release archive is `<svcd>` + `core/*.spk`; `--install` releases the
+/// packages into `data/cores` once (ADR-0050).
+#[test]
+fn self_install_releases_the_core_packages_shipped_next_to_the_binary() {
+    let sandbox = Sandbox::new();
+    let release = sandbox.root.join("release");
+    fs::create_dir_all(release.join("core")).expect("release tree");
+    let exe = if cfg!(windows) { "svcd.exe" } else { "svcd" };
+    fs::copy(env!("CARGO_BIN_EXE_svcd"), release.join(exe)).expect("copy svcd");
+    fs::write(
+        release.join("core").join("demo-1.0.0.spk"),
+        core_package("demo", "1.0.0"),
+    )
+    .expect("write package");
+
+    let prefix = sandbox.root.join("prefix");
+    let installed = sandbox.run_at(
+        &release.join(exe),
+        &[
+            "--install",
+            "--prefix",
+            prefix.to_str().expect("utf8"),
+            "--no-service",
+        ],
+    );
+
+    assert_eq!(
+        installed.status.code(),
+        Some(0),
+        "stdout: {}\nstderr: {}",
+        stdout(&installed),
+        stderr(&installed)
+    );
+    assert!(
+        stdout(&installed).contains("core: released demo@1.0.0"),
+        "{}",
+        stdout(&installed)
+    );
+    let plugin = prefix.join("data").join("cores").join("demo");
+    assert_eq!(
+        fs::read_to_string(plugin.join("current")).expect("current"),
+        "1.0.0"
+    );
+    assert!(plugin.join("enabled").is_file(), "a fresh core is enabled");
+    assert!(plugin.join("1.0.0").join("payload/bin/demo").is_file());
+    assert_eq!(
+        fs::read(plugin.join("config")).expect("config"),
+        b"model = \"x\"\n"
+    );
+}
+
+/// A reinstall from a tree without `core/` must not remove what is installed.
+#[test]
+fn a_reinstall_without_a_core_directory_keeps_the_installed_components() {
+    let sandbox = Sandbox::new();
+    let release = sandbox.root.join("release");
+    fs::create_dir_all(release.join("core")).expect("release tree");
+    let exe = if cfg!(windows) { "svcd.exe" } else { "svcd" };
+    fs::copy(env!("CARGO_BIN_EXE_svcd"), release.join(exe)).expect("copy svcd");
+    fs::write(
+        release.join("core").join("demo-1.0.0.spk"),
+        core_package("demo", "1.0.0"),
+    )
+    .expect("write package");
+    let prefix = sandbox.root.join("prefix");
+    let prefix_arg = prefix.to_str().expect("utf8").to_string();
+    assert_eq!(
+        sandbox
+            .run_at(
+                &release.join(exe),
+                &["--install", "--prefix", &prefix_arg, "--no-service"]
+            )
+            .status
+            .code(),
+        Some(0)
+    );
+
+    fs::remove_dir_all(release.join("core")).expect("drop payload");
+
+    let again = sandbox.run_at(
+        &release.join(exe),
+        &["--install", "--prefix", &prefix_arg, "--no-service"],
+    );
+
+    assert_eq!(
+        again.status.code(),
+        Some(0),
+        "stdout: {}\nstderr: {}",
+        stdout(&again),
+        stderr(&again)
+    );
+    assert!(
+        !stdout(&again).contains("core: released"),
+        "{}",
+        stdout(&again)
+    );
+    assert!(prefix
+        .join("data")
+        .join("cores")
+        .join("demo")
+        .join("current")
+        .is_file());
 }

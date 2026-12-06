@@ -4,10 +4,10 @@ The core binary has a hard budget: **2,000,000 B embedded**, **30,000,000 B desk
 (2026-11-12, from the volume-budget ticket). This directory holds the gate
 configuration; the workflow is .github/workflows/size.yml.
 
-## Embedded core packages
+## Core packages in the release
 
-`ci/core-packages.json` decides which host-managed core packages are embedded
-into the binary (ADR-0050). Each entry pins one package for one target:
+`ci/core-packages.json` lists the host-managed core packages a release ships
+(ADR-0050). Each entry pins one package for one target:
 
     {
       "packages": [
@@ -16,22 +16,27 @@ into the binary (ADR-0050). Each entry pins one package for one target:
       ]
     }
 
-- A listed package must be handed to the build as `SVCD_CORE_PACKAGE_<ID>`
-  (id uppercased, non-alphanumerics become `_`). The release job downloads the
-  `asset` from webxxxxx/plugins (`release` names the tag; #639 wires it),
-  verifies it, and sets the variable; the build fails if a listed entry has no
-  file, and checks that the manifest's id/version match the list.
-- A target with no entry embeds nothing; those packages are installed from
-  设置 → 系统组件 (the list shows「未安装」rows with an install button) or by
-  `plugin install --core`.
-- Embedded packages land in `data/cores/<id>/` at daemon start, idempotently,
-  with `enabled` set. See `docs/mcp.md`.
+- The release job downloads the `asset` from webxxxxx/plugins (`release` names
+  the tag; #639 wires it), verifies it, and puts the file under `core/` next to
+  the `svcd` binary in the release archive. The Rust build does not read this
+  list and the binary carries no packages.
+- `svcd --install` and `svcd upgrade` release `<exe dir>/core/*.spk` into
+  `data/cores/<id>/` once, at install time, with `enabled` and the config
+  template; the daemon never unpacks them at boot. A package listed here but
+  missing from `core/` is a release-job failure, not a build failure.
+- A target with no entry ships no `core/` directory; those packages are
+  installed from 设置 → 系统组件 (the list shows「未安装」rows with an install
+  button) or by `plugin install --core`.
+- The signature check happens in the release job, not at install time: the
+  archive is trusted the same way the binary is. See `docs/mcp.md`.
 
 ## What is measured
 
 - The single multicall binary (the three entry points are hardlinks to one file).
 - Stripped, uncompressed, decimal bytes via stat / os.path.getsize.
 - Compiled-in resources count; installed unit/config files and plugins do not.
+- Core packages in the release archive's `core/` directory are data files, not
+  compiled-in resources; they do not count against this budget.
 - A hardlink is one inode, so it is counted once.
 - Desktop rows measure the `--features gui` build, because that is the binary the
   release archive ships (ADR-0036, #412). Measuring the default build would put

@@ -171,16 +171,10 @@ pub fn run(conf: Option<PathBuf>) -> i32 {
         );
     }
 
-    // core 包随二进制预装（ADR-0050）：先落盘，后面的扫描才看得到它们。
-    match crate::manage::ops::preinstall::preinstall_all(&config.paths) {
-        Ok(installed) => {
-            for entry in installed {
-                info!("core preinstall: {}", entry);
-            }
-        }
-        Err(error) => warn!("core preinstall: {}", error),
-    }
-
+    // Core packages are released by the host installer, not here: `svcd
+    // --install` / `svcd upgrade` unpack the release's `core/` directory into
+    // `data/cores` once, before the daemon starts (ADR-0050). A restart must not
+    // resurrect a component the operator removed.
     let (plugins, warnings) = plugin::scan(&config.paths, &config.limits);
     for warning in warnings {
         warn!("plugin: {}", warning);

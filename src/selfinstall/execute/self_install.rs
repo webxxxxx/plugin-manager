@@ -26,6 +26,31 @@ fn refuse_invalid_conf(message: &str) -> i32 {
     EXIT_ERROR
 }
 
+/// Release the core packages shipped next to this executable (ADR-0050).
+///
+/// The release tree carries `core/*.spk` next to the binary; the daemon never
+/// unpacks them at boot, so the host install (and the host upgrade) is the one
+/// place that writes `data/cores`. `executable` is the binary the operator ran,
+/// which is the tree the release archive was unpacked into.
+fn release_core_packages(executable: &Path, paths: &crate::platform::paths::Paths) {
+    let released = crate::manage::ops::core_release::release_all(executable, paths);
+    for line in released.lines() {
+        println!("  {}", line);
+    }
+}
+
+/// What the dry run says when this tree carries a `core/` directory.
+fn print_core_plan(executable: &Path, cores: &Path) {
+    let payload = crate::manage::ops::core_release::payload_dir(executable);
+    if payload.is_dir() {
+        println!(
+            "  core:    {} (released into {})",
+            payload.display(),
+            cores.display()
+        );
+    }
+}
+
 /// Add the install prefix to the machine PATH: every install except
 /// `--manual`, whose launcher is started by an init script (#311).
 ///
@@ -177,6 +202,7 @@ pub fn self_install(args: &[String]) -> i32 {
         println!("  trust:   {}", runtime.config.join("trust.d").display());
         println!("  data:    {}", runtime.data.display());
         println!("  logs:    {}", runtime.logs.display());
+        print_core_plan(&current, &runtime.data.join("cores"));
         if prepared.is_some() {
             println!(
                 "  conf:    {} -> {}",
@@ -299,6 +325,10 @@ pub fn self_install(args: &[String]) -> i32 {
             return EXIT_ERROR;
         }
     }
+    // The release archive's `core/` directory lands in `data/cores` once, here,
+    // before the service starts: the first daemon scan then sees the packages.
+    let paths = crate::platform::paths::Paths::resolve_with(&settings, |_| None);
+    release_core_packages(&current, &paths);
 
     if !request.manual {
         add_install_path(&install_root);
@@ -424,6 +454,7 @@ fn self_install_user(request: SelfRequest) -> i32 {
         println!("  trust:   {}", runtime.config.join("trust.d").display());
         println!("  data:    {}", runtime.data.display());
         println!("  logs:    {}", runtime.logs.display());
+        print_core_plan(&current, &runtime.data.join("cores"));
         if let Some(path) = &request.conf {
             println!(
                 "  conf:    {} -> {}",
@@ -531,6 +562,9 @@ fn self_install_user(request: SelfRequest) -> i32 {
             }
         }
     }
+    // Same one-shot release as the system install: the user-mode launcher starts
+    // the daemon later, and its first scan must already see `data/cores`.
+    release_core_packages(&current, &paths);
     #[cfg(windows)]
     {
         if user_path_update_skipped() {

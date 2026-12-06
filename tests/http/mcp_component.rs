@@ -2,8 +2,7 @@
 //!
 //! The component itself is built in webxxxxx/plugins; these tests cover the
 //! host's side of the contract when it is not installed, which is the state of
-//! every development build (the preinstall table is empty without the release
-//! artifact).
+//! every development build (no release archive ships a `core/` directory).
 
 use super::*;
 
