@@ -1320,9 +1320,11 @@ const CHECKS = [
       return "the store page is the store-ui plugin row and never hints at a missing store";
     },
     mutate(page) {
+      // Inject the shape the rule is about — a second toolbar entry — not a
+      // dead function that only proves the identifier ban (#655).
       return page.replace(
-        "function setView(view) {",
-        "function openStoreUI() {}\nfunction setView(view) {",
+        '<button type="button" class="catalog-upload"',
+        '<button type="button" class="ghost catalog-store" id="openStore" onclick="openStoreUI()">商店</button>\n          <button type="button" class="catalog-upload"',
       );
     },
   },
