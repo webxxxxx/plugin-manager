@@ -1,3 +1,18 @@
+## 语言规范
+
+除非任务另有说明，开发过程中所有文档与注释一律用中文：`docs/`、`README.md`、`GLOSSARY.md`、ADR、票面与设计说明、代码注释都按此执行。
+
+- 代码标识符、命令、配置键、日志字段、URL、第三方 API 名保持原文，不做硬译；引用外部原文时保留英文并补中文说明。
+- 既有英文内容不强制回译；改动到哪一部分，就把那一部分写成中文。
+
+## 落盘边界
+
+即使会话拿到完全权限（danger-full-access），也不得在项目空间之外落盘任何文件或目录：不新建、不修改 `$HOME` / `%USERPROFILE%`、系统临时目录、桌面、其他盘或仓库外同级目录里的东西；临时脚本、日志、缓存、截图、备份一律放仓库内（优先 `.scratch/`、`tmp/`、`target/`），用完清掉。
+
+- 「项目空间」指仓库根目录及其下的工作树与构建目录（`.worktrees/`、`target/`、`.scratch/` 等）。
+- 读操作不受限；工具链自身的缓存（cargo registry、pnpm store、`node_modules`）与测试运行时写系统临时目录属于运行时行为，不算主动落盘；能配置到项目内的仍要配置到项目内。
+- 确实要写仓库外（系统级安装、全局配置、跨仓库改动）时，先停下来说明，由用户决定，不要默认执行。
+
 ## Agent skills
 
 ### Issue tracker
@@ -29,6 +44,7 @@ This repo is single-context: one `GLOSSARY.md` at the repo root and ADRs in `doc
 - 不把测试桩、伪实现或“仅本地可用”的路径当作完成；
 - 配置项写入 `svcd.conf.example` 和生成配置的注释；
 - 改动完成后跑对应平台测试并报告结果；Windows 宿主的 Linux 半用 `node tools/check.mjs linux` 真跑（细节见 `docs/testing.md` §6），`cross` 只算编译。
+- **测试并发**：多个会话并行开发时，集成测试必须全机串行——同一时刻只允许一套，Windows 与 WSL（`check.mjs linux`）两侧不得并发；单会话任务不受限制。开跑前按 [docs/agents/parallel-work.md](docs/agents/parallel-work.md) 的「测试并发」一节确认另一侧空闲。
 - **有界队列/背压**：新增、删除或修改 bounded channel 时必须带满队列测试；删除一条背压路径时，在同一处说明替代背压。
 - **跨平台测试**：行为测试必须平台中立；`/proc`、Win32 等 OS 细节测试只能做补充，不能替代另一平台的验证。
 - **测试 helper**：不得伪造生产失败类别；实现没回调、没结果时直接失败，不要编一个 `Timeout` / `NotRunning`。

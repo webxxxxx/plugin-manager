@@ -36,6 +36,27 @@ preflight 默认只打一行（branch / ahead-behind / dirty / worktree 数）�
 取「main 的现状」之前先确认在哪个 worktree：`git -C <worktree> rev-parse --abbrev-ref HEAD`，
 或直接用 `git -C <worktree>`。根目录的文件不是 main 的权威副本。
 
+## 测试并发（集成测试）
+
+集成测试会真起 daemon、绑端口、吃内存；Windows 侧和 WSL2 侧同时跑，宿主内存会被压到
+explorer 以 `0x8007000e` 重启（2026-11-26，见 [../testing.md](../testing.md) §7）。所以：
+
+- **单会话**（本工作区只有你一个 session 在做）：不受限制。
+- **多会话并行开发**：集成测试全机串行，同一时刻只允许一套。范围是
+  `node tools/check.mjs integration` / `full` / `linux`，以及手写的 `cargo test --test ...`；
+  Windows 与 WSL 两侧不得并发，两个 Windows 集成档也不得并发。
+- 不确定有没有别的会话在跑，就按「有」处理；开跑前两侧各查一次，任一侧有输出就先等：
+
+  ```sh
+  # Windows 侧：集成档的 cargo 一定带 --test（单测 filter 是 `--test-threads`，不会误报）
+  powershell -NoProfile -Command "Get-CimInstance Win32_Process -Filter \"Name='cargo.exe'\" | Where-Object { \$_.CommandLine -match '--test ' } | Select-Object ProcessId,CommandLine"
+  # WSL 侧（[c] 避免 pgrep 匹配到这条检查命令自己）
+  wsl.exe -e sh -c "pgrep -af '[c]argo.*--test ' || true"
+  ```
+
+- 排队时先做不占测试机的活（写代码、`node tools/check.mjs test <filter>` 单测、文档）；
+  内存是共用的，对面跑集成档时也别开重编译。
+
 ## 输出预算
 
 每次工具输出都会长期占用上下文，默认走摘要：
