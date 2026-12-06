@@ -257,3 +257,14 @@ classDef risk fill:#fdf0f0,stroke:#c94040,color:#0f172a
 - 商店本身拆成 `store`（core，无 UI）+ `store-ui`（plugin，现有页面 + `svcd.call`
   代理）是 #53/#646 的修改；本节只改控制台到能力的 seam，安装事务与 `/api/v1/installs`
   的形状不变。
+
+## 修订（2026-12-06，#646）：商店拆成 `store` core + `store-ui`
+
+- 资源事实的 owner 从 `plugin-store` 插件改为 **`store` core 包**（检索/详情/
+  更新日志/下载）；`store-ui` 是 UI 插件，页面原样保留，代理经 `svcd.call`
+  调 core（见 [ADR-0050](0050-core-capabilities-are-host-managed-packages.md) 的
+  同日修订）。
+- 控制台经 `POST /api/v1/call` 调 `store.*`（#645）；install job 的 `store`
+  字段填 `store`，下载能力是 `store.download`。
+- `?plugin=<id>` 深链由 `store-ui` 页面自己处理；控制台的版本格仍打开本地
+  详情，不再依赖商店页。

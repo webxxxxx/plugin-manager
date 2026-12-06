@@ -497,7 +497,7 @@ fn entry_json(request: &Request, domain: crate::manage::Domain) -> Value {
 }
 
 /// Unwrap the MCP content block with the host-wide projection rule (#620).
-/// `plugin-store` answers with
+/// `store` answers with
 /// `{"content":[{"type":"text","text":"<json>"}],"isError":false}`; a blob
 /// result and a multi-block result stay raw and are handled by the caller.
 fn payload(result: &Value) -> Value {
@@ -549,12 +549,12 @@ fn ensure_store(config: &Config, store: &str) -> Result<(), String> {
     let status =
         control(config, "svc.status", json!({ "id": store, "probe": false })).map_err(|error| {
             if error.contains("unknown service") {
-                format!("{store} is not installed")
+                format!("{store} 系统组件未安装")
             } else {
                 error
             }
         })?;
-    if status.pointer("/summary/state").and_then(Value::as_str) == Some("running") {
+    if crate::selfinstall::upgrade::store_ready(&status) {
         return Ok(());
     }
     control(config, "svc.start", json!({ "id": store }))
@@ -566,7 +566,7 @@ fn tool_call(config: &Config, store: &str, tool: &str, arguments: Value) -> Resu
     let name = format!("{store}.{tool}");
     let response = channel::request_stream(
         config.paths.control_dir(),
-        "tools/call",
+        "registry.call",
         json!({ "name": name, "arguments": arguments }),
         Some(CONTROL_TIMEOUT),
         || false,

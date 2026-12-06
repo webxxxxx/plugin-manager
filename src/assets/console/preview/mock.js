@@ -1,7 +1,8 @@
 // 本地预览用的 mock：只在 file:// 或 ?preview=1 下生效。
 // 生产页不会加载这个文件，所以这里可以返回任意示例数据。
 (function () {
-  const preview = location.protocol === "file:" || new URLSearchParams(location.search).has("preview");
+  const params = new URLSearchParams(location.search);
+  const preview = location.protocol === "file:" || params.has("preview");
   if (!preview) return;
 
   // 某些浏览器在 file:// 下访问 sessionStorage 会抛错，而 core.js 第一行就会
@@ -25,6 +26,31 @@
 
   const now = Date.now();
   const iso = (offset) => new Date(now + offset).toISOString();
+
+  // The console's catalog source is the host-managed core, and the store page
+  // is a normal plugin row (#646). `?nostore=1` / `?noui=1` preview the two
+  // missing-component states.
+  const coreStore = {
+    id: "store",
+    kind: "core",
+    displayName: "插件商店后端",
+    version: "0.2.0",
+    state: "running",
+    hostManaged: true,
+    hasConfig: true,
+  };
+  const storeUi = {
+    id: "store-ui",
+    kind: "plugin",
+    displayName: "插件商店",
+    version: "0.1.0",
+    state: "running",
+    enabled: true,
+    hasUI: true,
+    hasConfig: false,
+    installRootIndex: 1,
+    installDir: "C:\\Users\\demo\\plugins\\store-ui",
+  };
 
   const services = [
     {
@@ -63,6 +89,8 @@
       installRootIndex: 2,
       installDir: "D:\\plugins\\echo-tool",
     },
+    ...(params.has("nostore") ? [] : [coreStore]),
+    ...(params.has("noui") ? [] : [storeUi]),
   ];
 
   const flows = [
@@ -383,6 +411,16 @@
     }
     if (path === "/api/v1/runs") return json({ runs });
     if (path === "/api/v1/installs") return json({ jobs: [] });
+    if (path === "/api/v1/call") {
+      let body = {};
+      try {
+        body = init && init.body ? JSON.parse(init.body) : {};
+      } catch (_) {}
+      if (body.name === "store.search") return json({ items: [], pages: 1 });
+      if (body.name === "store.changelog") return json({ releases: [] });
+      if (body.name === "store.detail") return json({ markdown: "", warning: "本地预览没有详情" });
+      return json({ error: { code: "not_found", message: "本地预览没有 mock " + body.name } }, 404);
+    }
     const resumeMatch = path.match(/^\/api\/v1\/runs\/([^/]+)\/resume$/);
     if (resumeMatch) {
       return json({

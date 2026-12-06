@@ -219,67 +219,19 @@ function renderAvailable(plugins) {
   });
 }
 
-async function ensureStoreRunning() {
-  if (!STORE) return false;
-  if (STORE.state === 'running') return true;
-  return ensureStarted(STORE);
-}
-
-async function storeToken(fresh) {
-  if (STORE_TOKEN && fresh !== true) return STORE_TOKEN;
-  if (!STORE) throw new Error('插件商店未安装');
-  const body = await api('/api/v1/plugins/' + encodeURIComponent(STORE.id) + '/ui-token', { method: 'POST' });
-  STORE_TOKEN = body.url;
-  return STORE_TOKEN;
-}
-
-async function storeRpc(tool, args, retried) {
-  const base = await storeToken(retried === true);
-  const path = (base.charAt(base.length - 1) === '/' ? base : base + '/') + 'rpc';
-  // A stopped store makes the host hold the call until its budget runs out, so
-  // a section that waits for it would sit on "正在加载…" for half a minute.
-  // Every store call is bounded here; the callers render the timeout.
-  const controller = typeof AbortController === 'function' ? new AbortController() : null;
-  const timer = controller
-    ? setTimeout(function () { controller.abort(); }, STORE_CALL_TIMEOUT_MS)
-    : null;
-  let response;
-  try {
-    response = await fetch(path, {
-      method: 'POST',
-      credentials: 'same-origin',
-      signal: controller ? controller.signal : undefined,
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ jsonrpc: '2.0', id: Date.now(), method: 'tools/call', params: { name: tool, arguments: args } })
-    });
-  } catch (error) {
-    if (error && error.name === 'AbortError') {
-      throw new Error('插件商店 ' + Math.round(STORE_CALL_TIMEOUT_MS / 1000) + ' 秒没有响应，请稍后再试');
-    }
-    throw error;
-  } finally {
-    if (timer) clearTimeout(timer);
-  }
-  // The daemon keeps plugin-UI tokens in its own map, so a restart (deploy,
-  // upgrade) or an evicted entry kills the token while the console session
-  // behind it is still valid. Asking for the password cannot fix that, and the
-  // cached token would keep failing after the login: mint a fresh one and retry
-  // once instead, which is what reloading the page used to do by hand (#446).
-  if (response.status === 401) {
-    if (retried === true) throw new Error('插件商店不认这次页面令牌');
-    STORE_TOKEN = null;
-    return storeRpc(tool, args, true);
-  }
-  if (!response.ok) throw new Error('插件商店返回 HTTP ' + response.status);
-  const message = await response.json();
-  if (message.error) throw new Error(message.error.message || '插件商店调用失败');
-  const result = message.result || {};
-  const content = result.content || [];
-  const text = content.map(function (part) {
-    return part && typeof part.text === 'string' ? part.text : '';
-  }).join('\n');
-  if (result.isError) throw new Error(text || '插件商店调用失败');
-  return text ? JSON.parse(text) : null;
+/// One capability call through the host's registry seam (#645).
+///
+/// The store is a host-managed core package: there is no UI token to mint and
+/// no plugin to start. A missing core is a deployment state, not an error
+/// path of its own: `api` throws the host's readable message and the catalog
+/// renders it; the settings page installs/upgrades the component.
+async function storeCall(name, args, timeoutMs) {
+  return api('/api/v1/call', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: name, arguments: args || {} }),
+    timeout: timeoutMs || STORE_CALL_TIMEOUT_MS
+  });
 }
 
 /// Every page of one store search. The store pages by count, and the console
@@ -293,11 +245,11 @@ async function storeSearch(kind) {
     platform: HOST.platform || undefined,
     device: HOST.device || undefined
   };
-  const first = await storeRpc('search', args);
+  const first = await storeCall('store.search', args);
   let items = (first && first.items) || [];
   const pages = Math.min(Number((first && first.pages) || 1), 10);
   for (let page = 2; page <= pages; page += 1) {
-    const next = await storeRpc('search', Object.assign({}, args, { page: page }));
+    const next = await storeCall('store.search', Object.assign({}, args, { page: page }));
     items = items.concat((next && next.items) || []);
   }
   return Object.assign({}, first || {}, { items: items });
@@ -309,7 +261,6 @@ async function refreshCatalog() {
   CATALOG_ERROR = null;
   render();
   try {
-    if (!(await ensureStoreRunning())) throw new Error('插件商店没有运行');
     CATALOG = await storeSearch('plugin');
   } catch (error) {
     CATALOG = null;
@@ -1057,49 +1008,17 @@ async function openInstalledDetailNow(plugin) {
   openCatalogDetail(row, variant, { plugin: plugin, manifest: manifest });
 }
 
-// What the installed plugin-store can do. The dialog only offers a section
-// when the store advertises the tool behind it, so an older store never
-// renders an empty shell (#447).
-let STORE_CAPS = null;
-// The changelog tool also serves svcd's own notes once its input schema
-// carries `kind: core`; an older store only knows the plugin document.
-let STORE_CHANGELOG_KINDS = new Set();
-async function storeCapabilities() {
-  if (STORE_CAPS) return STORE_CAPS;
-  STORE_CAPS = new Set();
-  STORE_CHANGELOG_KINDS = new Set();
-  if (!STORE) return STORE_CAPS;
-  try {
-    const manifest = await api('/api/v1/plugins/' + encodeURIComponent(STORE.id) + '/manifest');
-    (manifest.capabilities || []).forEach(function (capability) {
-      STORE_CAPS.add(capability.name);
-      if (capability.name !== 'changelog') return;
-      const properties = (capability.inputSchema && capability.inputSchema.properties) || {};
-      const kinds = (properties.kind && properties.kind.enum) || [];
-      kinds.forEach(function (kind) { STORE_CHANGELOG_KINDS.add(kind); });
-    });
-  } catch (error) {
-    STORE_CAPS = new Set();
-    STORE_CHANGELOG_KINDS = new Set();
-  }
-  return STORE_CAPS;
-}
-
-// The changelog is a store feature: without the plugin-store, or with one that
-// predates the `changelog` tool, there is nothing to show and no section.
-async function attachChangelog(container, name) {
-  if (!STORE) return;
-  const caps = await storeCapabilities();
-  if (!caps.has('changelog') || !container.isConnected) return;
+// The store core is the package this console ships with: it carries
+// `changelog` (including `kind: core` for svcd's own notes). The detail dialog
+// only opens from a catalog row, so the core has already answered; attach both
+// sections without a second capability probe.
+function attachChangelog(container, name) {
+  if (!STORE || !container.isConnected) return;
   container.appendChild(catalogChangelog({ name: name }));
 }
 
-// svcd's own changelog in the check-update dialog. Same rule: a store that
-// predates `kind=core` leaves the dialog as it is, with no empty shell.
-async function attachCoreChangelog(container) {
-  if (!STORE) return;
-  const caps = await storeCapabilities();
-  if (!caps.has('changelog') || !STORE_CHANGELOG_KINDS.has('core') || !container.isConnected) return;
+function attachCoreChangelog(container) {
+  if (!STORE || !container.isConnected) return;
   container.appendChild(catalogChangelog({
     kind: 'core',
     title: '更新日志',
@@ -1169,10 +1088,9 @@ function catalogChangelog(options) {
     status.setAttribute('role', 'status');
     status.textContent = '正在加载更新日志…';
     body.replaceChildren(status);
-    ensureStoreRunning().then(function (running) {
-      if (!running) throw new Error('插件商店没有运行');
-      return storeRpc('changelog', kind === 'core' ? { kind: 'core', limit: 20 } : { name: name, limit: 20 });
-    }).then(function (reply) {
+    storeCall('store.changelog', kind === 'core'
+      ? { kind: 'core', limit: 20 }
+      : { name: name, limit: 20 }).then(function (reply) {
       if (!changelogSection.isConnected) return;
       const releases = (reply && (reply.releases || reply.items)) || [];
       if (!releases.length) {
@@ -1494,7 +1412,7 @@ function catalogDetailMore(row, variant) {
     }
     state = 'loading';
     content.replaceChildren(...skeleton());
-    storeRpc('detail', {
+    storeCall('store.detail', {
       name: row.name,
       version: row.version,
       platform: row.platform,

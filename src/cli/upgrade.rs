@@ -1,6 +1,6 @@
 //! `svcd upgrade`: check, or apply a local/remote release.
 //!
-//! The download half lives in `plugin-store`; this module only parses the
+//! The download half lives in the `store` core package; this module only parses the
 //! flags, orchestrates through `selfinstall::upgrade`, and renders the answer.
 
 /// Parse the flags and run the command. `usage` is the caller's top-level help;
@@ -84,7 +84,7 @@ fn report_check(found: &crate::selfinstall::upgrade::Check, json: bool) -> i32 {
     }
     if !found.store {
         eprintln!(
-            "svcd {} is installed, but plugin-store is not: install it from the plugin store, \
+            "svcd {} is installed, but the store component is not: install it from 设置 → 系统组件, \
              or upgrade offline with `svcd upgrade --file <archive>`",
             found.current
         );
