@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
-use crate::kernel::registry::Mode;
+use crate::kernel::registry::{Kind, Mode};
 use crate::platform::compat::CompatSpec;
 
 /// Whether a `.spk` must carry a valid manifest signature.
@@ -22,6 +22,14 @@ pub enum SignatureCheck {
 #[derive(Debug, Clone, Deserialize)]
 pub struct Manifest {
     pub schema: u32,
+    /// 包的种类（ADR-0050 修订）：`core` 是宿主托管的系统组件，缺省是普通插件。
+    ///
+    /// 打包器按 CI 的 `CORE_LIST` 写这个字段（`plugin bundle --kind core`）。
+    /// 宿主**不读它选安装域**——域仍由调用方给，它只负责拒绝装错半边：插件
+    /// 页与 `plugin install` 收不下 `kind: core`，core 域也收不下没有这个声明
+    /// 的包。缺省按插件处理，所以旧 core 包必须重打包才能再进 `data/cores`。
+    #[serde(default)]
+    pub kind: Kind,
     /// Minimum svcd version this manifest is written for (`x.y.z`). A host
     /// older than this must upgrade svcd before installing the plugin; the
     /// preflight in [`crate::manage::parse_manifest`] reads it from the raw

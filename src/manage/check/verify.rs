@@ -31,6 +31,7 @@ mod tar;
 mod tray;
 
 pub(crate) use capability::{allows_default_hook, check_capability_delivery};
+pub(crate) use domain::ensure_kind_matches;
 pub use domain::verify_package_for;
 pub(crate) use manifest::{check_platform, check_remain_after_exit};
 pub use manifest::{
@@ -41,18 +42,10 @@ pub(crate) use signature::{check_signature, SignatureMode};
 pub use signature::{valid_key_id, validate_public_key};
 #[cfg(unix)]
 pub(crate) use tar::check_hook_shebangs;
+pub(crate) use tar::declared_kind;
 pub(crate) use tar::validate_declared_files;
 use tar::verify_bytes_mode;
 pub use tar::{check_icon_magic, is_native_binary, validate_script_payload};
-
-pub fn verify_package_with(
-    path: &Path,
-    check: SignatureCheck,
-    trust_dir: &Path,
-) -> Result<Package, ProblemError> {
-    let bytes = read_package_bytes(path)?;
-    verify_bytes_with(&bytes, check, trust_dir)
-}
 
 /// The bytes of one `.spk`, refused before allocation when it is over the cap.
 fn read_package_bytes(path: &Path) -> Result<Vec<u8>, ProblemError> {
@@ -148,14 +141,22 @@ pub fn verify_bytes_with_fallback(
     allow_insecure: bool,
     trust_dir: &Path,
 ) -> Result<(Package, bool), ProblemError> {
-    if !allow_insecure {
-        return verify_bytes(bytes, trust_dir).map(|package| (package, true));
-    }
-    match verify_bytes(bytes, trust_dir) {
-        Ok(package) => Ok((package, true)),
-        Err(_) => verify_bytes_with(bytes, SignatureCheck::AllowUnsigned, trust_dir)
-            .map(|package| (package, false)),
-    }
+    let (package, verified) = if !allow_insecure {
+        (verify_bytes(bytes, trust_dir)?, true)
+    } else {
+        match verify_bytes(bytes, trust_dir) {
+            Ok(package) => (package, true),
+            Err(_) => (
+                verify_bytes_with(bytes, SignatureCheck::AllowUnsigned, trust_dir)?,
+                false,
+            ),
+        }
+    };
+    // The streamed path is the plugin half of the host, whatever the package
+    // says it is (ADR-0050 revision); a `kind: core` package belongs in the
+    // install job, not in an upload.
+    ensure_kind_matches(Domain::Plugin, &package.manifest)?;
+    Ok((package, verified))
 }
 
 #[cfg(test)]

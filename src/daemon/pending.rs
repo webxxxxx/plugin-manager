@@ -47,6 +47,9 @@ pub(super) struct VerifiedInstall {
     pub(super) package: Package,
     pub(super) signature_verified: bool,
     pub(super) interpreter: Option<Interpreter>,
+    /// 实际落盘的域：`kind: core` 的包会从插件入口路由到 core（ADR-0050 修订），
+    /// 所以落盘和 core 服务检查都用这个，而不是调用方请求的那个。
+    pub(super) domain: crate::manage::Domain,
 }
 
 /// install 第二段需要的、由第一段和循环决定的事实。

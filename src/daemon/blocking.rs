@@ -458,6 +458,7 @@ fn verify_install(
         package: verified.package,
         signature_verified: verified.signature_verified,
         interpreter: verified.interpreter,
+        domain: verified.domain,
     })
 }
 
@@ -471,7 +472,13 @@ fn commit_install(
 ) -> Result<crate::kernel::registry::Service, ProblemError> {
     let paths = &config.paths;
     let limits = &config.limits;
-    let requested_root = install.root.as_deref().map(std::path::Path::new);
+    // A package that routed into the core half ignores the root the caller
+    // picked: that root belongs to the domain it asked for, while a core only
+    // installs into `data/cores` (ADR-0050 revision).
+    let requested_root = match install.root.as_deref() {
+        Some(root) if verified.domain == install.domain => Some(std::path::Path::new(root)),
+        _ => None,
+    };
     let mut poll = || {};
     let mut hooks = crate::supervise::ops::hook::Runner::new(paths, limits, &mut poll);
     let result = crate::manage::install_package(
@@ -482,7 +489,7 @@ fn commit_install(
         install.allow_hooks,
         verified.interpreter.clone(),
         requested_root,
-        install.domain,
+        verified.domain,
         &mut hooks,
     );
     match result {
@@ -500,7 +507,7 @@ fn commit_install(
                 install.allow_hooks,
                 verified.interpreter,
                 requested_root,
-                install.domain,
+                verified.domain,
                 &mut hooks,
             )
             .map_err(crate::manage::InstallFailure::into_problem)

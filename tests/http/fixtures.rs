@@ -178,6 +178,20 @@ pub(crate) fn plugin_bundle(
     signed_package(key, manifest, &files)
 }
 
+/// The same package as [`plugin_bundle`], declared `kind: core`: the plugin
+/// upload routes it into `data/cores`, the install job is the other door
+/// (ADR-0050 revision).
+pub(crate) fn core_bundle(
+    key: &SigningKey,
+    id: &str,
+    version: &str,
+    config: Option<&[u8]>,
+) -> Vec<u8> {
+    let (mut manifest, files) = plugin_parts(id, version, config, false);
+    manifest["kind"] = json!("core");
+    signed_package(key, manifest, &files)
+}
+
 /// A plain plugin that also carries a config schema beside its template.
 pub(crate) fn schema_plugin_bundle(
     key: &SigningKey,

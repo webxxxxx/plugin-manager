@@ -165,3 +165,83 @@ fn a_fresh_plugin_install_is_disabled_until_enabled() {
         Some(1)
     );
 }
+
+/// A package that declares itself a system component, signed by the shared test
+/// key: the CLI's default door is the plugin one, so the manifest has to route.
+fn write_routed_core(sandbox: &Sandbox, id: &str) -> std::path::PathBuf {
+    let exec_path = if cfg!(windows) {
+        "payload/bin/agent.ps1"
+    } else {
+        "payload/bin/agent.sh"
+    };
+    let agent = sandbox.write_agent();
+    let agent_bytes = fs::read(&agent).expect("read agent");
+    let files = vec![(exec_path.to_string(), agent_bytes, 0o755)];
+    let manifest = json!({
+        "schema": 1,
+        "id": id,
+        "name": id,
+        "version": "1.0.0",
+        "desc": "routed system component",
+        "platform": target(),
+        "protocol": 1,
+        "kind": "core",
+        "exec": {"path": exec_path, "args": [], "ready": "notify"},
+        "capabilities": [
+            {"name": "echo", "desc": "echo", "inputSchema": {"type": "object"}}
+        ]
+    });
+    sandbox.write_package(id, manifest, &files)
+}
+
+/// A `kind: core` package installs through the plugin CLI's default door: the
+/// manifest routes it into `data/cores`, the registry holds it as host-managed,
+/// and a fresh component is enabled for the next boot (ADR-0050 revision).
+#[test]
+fn a_core_package_routes_from_the_bare_plugin_install_command() {
+    let mut sandbox = Sandbox::new();
+    let package = write_routed_core(&sandbox, "routed");
+    sandbox.start_daemon();
+    sandbox.install_plugin("routed", &package);
+
+    let status = sandbox.status("routed");
+    assert_eq!(status["summary"]["kind"], "core", "{status}");
+    assert_eq!(
+        status["summary"]["enabled"], true,
+        "a fresh system component is enabled for the next boot: {status}"
+    );
+    let core = sandbox.data.join("cores").join("routed");
+    assert!(core.join("1.0.0").is_dir(), "the tree is not in data/cores");
+    assert!(core.join("enabled").is_file());
+    assert!(
+        !sandbox.data.join("plugins").join("routed").exists(),
+        "a routed core must not land in a plugin root"
+    );
+}
+
+/// The root a caller picked belongs to the domain it asked for: a routed core
+/// ignores the plugin root and still lands in `data/cores` (ADR-0050 revision).
+#[test]
+fn a_routed_core_ignores_the_plugin_root_the_caller_picked() {
+    let mut sandbox = Sandbox::new();
+    let package = write_routed_core(&sandbox, "rooted");
+    let plugin_root = sandbox.data.join("plugins");
+    sandbox.start_daemon();
+    let output = sandbox.run_when_ready_plugin(&[
+        "install",
+        package.to_str().expect("package path"),
+        "--root",
+        plugin_root.to_str().expect("root path"),
+    ]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        sandbox.data.join("cores").join("rooted").join("1.0.0").is_dir(),
+        "a routed core still lands in data/cores: {}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+}

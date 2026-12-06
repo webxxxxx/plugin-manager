@@ -111,10 +111,10 @@ fn a_core_install_lands_in_its_own_domain() {
     let newer = dir.path().join("core-2.spk");
     std::fs::write(
         &newer,
-        crate::manage::test_support::package_at(
+        crate::manage::test_support::core_package_at(
             "core-demo",
             "2.0.0",
-            Some(&crate::manage::test_support::test_signing_key()),
+            &crate::manage::test_support::test_signing_key(),
         ),
     )
     .expect("write package");
@@ -155,10 +155,10 @@ fn a_core_install_lands_in_its_own_domain() {
     let newest = dir.path().join("core-3.spk");
     std::fs::write(
         &newest,
-        crate::manage::test_support::package_at(
+        crate::manage::test_support::core_package_at(
             "core-demo",
             "3.0.0",
-            Some(&crate::manage::test_support::test_signing_key()),
+            &crate::manage::test_support::test_signing_key(),
         ),
     )
     .expect("write package");
@@ -183,10 +183,10 @@ fn a_core_install_lands_in_its_own_domain() {
     let older = dir.path().join("core-1.spk");
     std::fs::write(
         &older,
-        crate::manage::test_support::package_at(
+        crate::manage::test_support::core_package_at(
             "core-demo",
             "1.0.0",
-            Some(&crate::manage::test_support::test_signing_key()),
+            &crate::manage::test_support::test_signing_key(),
         ),
     )
     .expect("write package");

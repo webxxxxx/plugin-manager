@@ -1110,3 +1110,65 @@ fn a_bundle_records_and_validates_the_config_schema() {
     let error = bundle(&options).expect_err("bad schema");
     assert!(error.detail().contains("config schema"), "{error}");
 }
+
+/// `--kind core` is the only way a package declares itself a system component:
+/// the field is inside the signed manifest, the plugin half refuses the result,
+/// and the core half accepts the very same bytes. A default bundle writes no
+/// field at all, so plugin packages stay unchanged (ADR-0050 revision).
+#[test]
+fn kind_core_is_signed_into_the_manifest_and_gates_the_domain() {
+    let source = TempDir::new();
+    let work = TempDir::new();
+    let exec_path = if cfg!(windows) {
+        "payload/bin/tool.cmd"
+    } else {
+        "payload/bin/tool"
+    };
+    write(source.path(), exec_path, &exec_payload(b"tool"), 0o755);
+    // The shared unit-test key: `install_test_trust` writes trust.d/test.pub
+    // for exactly this seed, and `bundle_options` signs with `keyId: test`.
+    let key_path = key_file(&work, 7);
+    let trust = TempDir::new();
+    crate::manage::test_support::install_test_trust(trust.path());
+
+    let out = work.path().join("core.spk");
+    let mut options = bundle_options(source.path(), &out, &key_path);
+    options.kind = crate::kernel::registry::Kind::Core;
+    let path = bundle(&options).expect("core bundle");
+    let bytes = fs::read(&path).expect("read");
+
+    let inspection = package::inspect_bytes_with(&bytes, None, trust.path()).expect("inspect");
+    assert_eq!(
+        inspection.package.manifest.kind,
+        crate::kernel::registry::Kind::Core
+    );
+    assert!(
+        String::from_utf8_lossy(&bytes).contains("\"kind\":\"core\""),
+        "the declaration rides inside the signed manifest"
+    );
+
+    // The streamed path is what the console's upload uses: it refuses a package
+    // that declares itself a core...
+    let refused = package::verify_bytes_with_fallback(&bytes, false, trust.path())
+        .expect_err("a core package is not a plugin");
+    assert!(refused.detail().contains("kind: core"), "{refused}");
+    // ...while the core domain takes the same bytes.
+    package::verify_package_for(&path, crate::manage::Domain::Core, false, trust.path())
+        .expect("a host-managed core");
+
+    // The default bundle carries no `kind`: absent means plugin.
+    let plain_out = work.path().join("plain.spk");
+    let plain =
+        bundle(&bundle_options(source.path(), &plain_out, &key_path)).expect("plugin bundle");
+    let plain_bytes = fs::read(&plain).expect("read");
+    let inspection =
+        package::inspect_bytes_with(&plain_bytes, None, trust.path()).expect("inspect");
+    assert_eq!(
+        inspection.package.manifest.kind,
+        crate::kernel::registry::Kind::Plugin
+    );
+    assert!(
+        !String::from_utf8_lossy(&plain_bytes).contains("\"kind\""),
+        "a plugin package writes no field"
+    );
+}

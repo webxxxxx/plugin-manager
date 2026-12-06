@@ -34,7 +34,10 @@ impl Daemon {
         let version = verified.package.manifest.version.clone();
         let name = verified.package.manifest.name.clone();
         let signature_verified = verified.signature_verified;
-        if let Err(error) = self.reject_core_service(state.install.domain, &id, Some(&name)) {
+        // The package may have routed itself: a `kind: core` manifest lands in
+        // the core domain even though the caller asked for a plugin, and the
+        // core-service guard has to judge the domain that will actually commit.
+        if let Err(error) = self.reject_core_service(verified.domain, &id, Some(&name)) {
             warn!("call={} install failed: {}", call, error.detail());
             let response = problem_response(entry.id, -32006, error);
             entry.reply.send(rpc::to_line(&stamp_call(response, call)));

@@ -21,8 +21,9 @@ signed package for one target:
 - Each package job runs, before `package_release.py`:
   1. `python3 tools/core_packages.py --catalog <raw core.json> --target <target>
      --outdir incoming/core` — selects the rows for the target, downloads
-     `url`, checks the catalog's `size` and that `file` is a bare `.spk` name,
-     and writes `incoming/core/files.txt` (empty when the target has no row);
+     `url`, checks the catalog's `size`, asserts the package's own manifest
+     declares `"kind": "core"`, and writes `incoming/core/files.txt` (empty when
+     the target has no row);
   2. `plugin verify <file> --pubkey src/assets/signing.pub` for every listed
      file, with the binary the job just built (cross rows run it under qemu). A
      signature or platform mismatch fails the job and names the file. The trust
@@ -31,6 +32,11 @@ signed package for one target:
   3. `python3 tools/package_release.py … --core-dir incoming/core` puts the
      files under `core/`; an empty directory is legal and ships no `core/`.
   The Rust build does not read the catalog and the binary carries no packages.
+- The `kind` assertion is what keeps the archive and the host in agreement: the
+  plugins release CI writes `"kind": "core"` into the manifest from its
+  `CORE_LIST` variable (`mcp,store,...`), and the host routes a package by that
+  field — a `core/` package without it would be refused as a plugin at install
+  time, so the job fails instead of shipping it (ADR-0050 revision).
 - `svcd --install` and `svcd upgrade` install `<exe dir>/core/*.spk` into
   `data/cores/<id>/` once, at install time, through the same transaction as
   `plugin install --core` (`Strategy::Replace`, signature check against
