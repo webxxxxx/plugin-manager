@@ -308,7 +308,11 @@ pub fn run(conf: Option<PathBuf>) -> i32 {
     // Repair interrupted run files and seed the management ring before the
     // loop starts (`queued`/`running` files cannot be resumed, #490).
     #[cfg(feature = "flow")]
-    daemon.engine.restore(&clock);
+    {
+        // journal 是权威：先按 journal 恢复 run，再装 triggers（#692）。
+        let source = crate::supervise::ops::flow::PlanSource { host: &daemon.host };
+        daemon.engine.restore(&clock, &source);
+    }
     crate::platform::host::signal::install();
     daemon.host.start_enabled(&clock);
     // Composite services have no slot, so the supervisor's boot-start pass

@@ -91,6 +91,7 @@ impl StepCalls for HybridCalls {
         timeout: std::time::Duration,
         events: Option<crate::kernel::contract::EventSink>,
         parent: Option<crate::kernel::contract::ParentRef>,
+        _idempotency: Option<&str>,
         done: ReplySink,
     ) -> Result<CancelToken, CallError> {
         if let Some((contract, binding)) = self.composites.get(service) {
@@ -114,7 +115,7 @@ impl StepCalls for HybridCalls {
             return Ok(token);
         }
         self.fake.invoke(
-            flow, service, capability, arguments, timeout, events, parent, done,
+            flow, service, capability, arguments, timeout, events, parent, None, done,
         )
     }
 }

@@ -168,6 +168,41 @@ impl ActiveRun {
             }
         };
         self.persist_step(id, StepState::Running, None, clock.epoch_ms(), env);
+        // #692：输入先写 blob，journal 只留引用；幂等键在第一次派发时定下，
+        // 恢复重试沿用同一个键（至少一次投递靠它收敛）。
+        let idempotency = if facts.idempotent {
+            let key = self
+                .steps
+                .get(id)
+                .and_then(|step| step.idempotency.clone())
+                .unwrap_or_else(|| match index {
+                    Some(index) => format!("{}:{id}#{index}", self.record.id),
+                    None => format!("{}:{id}", self.record.id),
+                });
+            if let Some(step) = self.steps.get_mut(id) {
+                step.idempotency = Some(key.clone());
+            }
+            Some(key)
+        } else {
+            None
+        };
+        let Some(input_blob) = self.blob_for(&input, clock.epoch_ms(), env) else {
+            return true;
+        };
+        let target_name = format!("{}.{}", plan.target.service, plan.target.capability);
+        if !self.record_dispatched(
+            id,
+            Some(&target_name),
+            attempt,
+            index.map(|index| index as u64),
+            Some(&input_blob),
+            idempotency.as_deref(),
+            clock.epoch_ms(),
+            env,
+        ) {
+            // journal 写失败：fail closed，不派发。
+            return true;
+        }
         // A declared stream policy accumulates this attempt's data events; a
         // retry creates a fresh accumulator, so fold restarts from null.
         if let Some(state) = &stream {
@@ -262,6 +297,7 @@ impl ActiveRun {
             timeout,
             Some(events),
             Some(parent),
+            idempotency.as_deref(),
             done,
         ) {
             Ok(token) => {

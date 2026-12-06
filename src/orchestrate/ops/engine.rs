@@ -23,7 +23,7 @@ use crate::kernel::failure::{Problem, ProblemError};
 use crate::kernel::failure::{Class, Failure, Retry};
 use crate::orchestrate::model::run::{NotificationState, Trigger};
 use crate::orchestrate::model::Flow;
-use crate::platform::clock::{iso8601, Clock, Now};
+use crate::platform::clock::{Clock, Now};
 use crate::platform::config::Config;
 use crate::platform::log::{Level, LogSink};
 use crate::platform::settings::FlowSettings;
@@ -33,14 +33,17 @@ use super::checkpoint::CheckpointStore;
 use super::journal::JournalStore;
 use super::log_line;
 use super::notify::Notifier;
-use super::run::{ActiveRun, RetryLimits, RunBudget, RunEnd, RunEnv};
+use super::run::{ActiveRun, RetryLimits, RunBudget, RunEnd, RunEnv, RunJournal};
 use super::store::{FileStore, Ring, StoreLimits};
 
 mod admit;
 mod checkpoint;
 mod launcher;
+mod recover;
 mod tick;
 mod trigger;
+
+pub use recover::FlowSource;
 
 use launcher::CompositeLauncher;
 use trigger::Schedule;
@@ -157,6 +160,9 @@ pub struct Engine {
     schedules: BTreeMap<String, Schedule>,
     /// Terminal-run notifications waiting for a call or a retry (#486).
     notifier: Notifier,
+    /// 已终态、但通知还没结算的 run 的 journal 写入端（#692）：outbox 要往
+    /// journal 里写 `notification.sent/failed`。
+    journals: BTreeMap<String, RunJournal>,
 }
 
 impl Engine {
@@ -237,6 +243,7 @@ impl Engine {
             next_gc_ms: 0,
             schedules: BTreeMap::new(),
             notifier: Notifier::new(),
+            journals: BTreeMap::new(),
         }
     }
 
@@ -247,65 +254,6 @@ impl Engine {
             limit: self.settings.queue,
             platform: self.platform.clone(),
         }
-    }
-
-    /// Startup repair + the ring seed + the first GC. Called once before the
-    /// event loop begins.
-    pub fn restore(&mut self, clock: &Clock) {
-        let now_ms = clock.epoch_ms();
-        // journal 的原子写在没有 writer 的启动阶段只会留下 `.tmp`；清掉它们，
-        // 不碰任何 segment/snapshot/meta。
-        match self.journal.cleanup_tmp() {
-            Ok(0) => {}
-            Ok(count) => log_line(
-                &mut self.log,
-                now_ms,
-                Level::Debug,
-                &format!("removed {count} journal temp file(s)"),
-            ),
-            Err(error) => log_line(
-                &mut self.log,
-                now_ms,
-                Level::Warn,
-                &format!("journal temp cleanup failed: {error}"),
-            ),
-        }
-        let repaired = self.store.mark_interrupted(&iso8601(now_ms));
-        let repaired_checkpoints = self.checkpoints.mark_interrupted(&iso8601(now_ms));
-        if repaired_checkpoints > 0 {
-            log_line(
-                &mut self.log,
-                now_ms,
-                Level::Warn,
-                &format!("{repaired_checkpoints} checkpoint(s) marked interrupted"),
-            );
-        }
-        for id in &repaired {
-            log_line(
-                &mut self.log,
-                now_ms,
-                Level::Warn,
-                &format!("run {id} marked failed: daemon restarted"),
-            );
-        }
-        // A pending notification has no sender after a restart: mark it failed
-        // and never resend (#486 §5). The run's terminal state is untouched.
-        for id in self.store.fail_pending_notifications(&iso8601(now_ms)) {
-            log_line(
-                &mut self.log,
-                now_ms,
-                Level::Warn,
-                &format!("run {id} notification marked failed: daemon restarted"),
-            );
-        }
-        // `scan` is newest-first; push oldest-first so the ring's front is
-        // evicted and its tail holds the newest records.
-        for record in self.store.scan().into_iter().rev() {
-            if record.state.is_finished() {
-                self.ring.push(record);
-            }
-        }
-        self.next_gc_ms = 0;
     }
 
     /// Clear `flows.log` (and its rotations) through the sink that holds the
@@ -345,6 +293,17 @@ impl Engine {
     ) -> Option<Value> {
         let mut run = self.runs.remove(id)?;
         if run.record.state != crate::orchestrate::model::RunState::Paused {
+            self.runs.insert(id.to_string(), run);
+            return None;
+        }
+        // #692：`flow.approve` 只服务人工闸门；未知副作用等的是 flow.recover。
+        // 旧记录没有 pause_reason，按 gate 处理。
+        if run
+            .record
+            .pause_reason
+            .as_deref()
+            .is_some_and(|reason| reason != crate::orchestrate::model::run::PAUSE_GATE)
+        {
             self.runs.insert(id.to_string(), run);
             return None;
         }
@@ -428,6 +387,8 @@ impl Engine {
     /// pump so step completions are already in the queue.
     pub fn tick(&mut self, now: Now, clock: &Clock, calls: &mut dyn StepCalls) {
         self.drain_inbound(clock);
+        // 从 journal 恢复出来的未知 in-flight step 先分流，再谈调度（#692）。
+        self.triage_recovered(now, clock, calls);
         // Events are accepted before completions: a synchronous carrier emits
         // then completes in the same dispatch, and the events must land while
         // the attempt is still Running.
@@ -436,8 +397,14 @@ impl Engine {
         self.expire_pauses(now, clock);
         self.expire_child_cancels(now, clock);
         self.tick_paused_runs(now, clock);
-        self.notifier
-            .drain(now, clock, &self.store, &mut self.ring, &mut self.log);
+        self.notifier.drain(
+            now,
+            clock,
+            &self.store,
+            &mut self.ring,
+            &mut self.log,
+            &mut self.journals,
+        );
         self.fire_triggers(now, clock);
         self.admit(now, clock, calls);
         let ids: Vec<String> = self
@@ -460,9 +427,39 @@ impl Engine {
             &self.store,
             &mut self.ring,
             &mut self.log,
+            &mut self.journals,
         );
         if now.mono_ms >= self.next_gc_ms {
             let removed = self.store.gc(clock.epoch_ms());
+            // 记录刚被 retention 删掉的终态 journal 是孤儿：留着会让下次启动把
+            // 记录重建回来。所以清理必须紧跟在本轮 gc 之后（#694 会把这条规则
+            // 并进 retention 本身）。
+            for id in self.journal.runs() {
+                if self.store.load(&id).is_ok() {
+                    continue;
+                }
+                let terminal = self
+                    .journal
+                    .read(&id)
+                    .ok()
+                    .and_then(|read| read.events.last().cloned())
+                    .is_some_and(|event| {
+                        matches!(
+                            event.kind,
+                            crate::orchestrate::ops::journal::EventKind::RunFinished { .. }
+                        )
+                    });
+                if terminal {
+                    if let Err(error) = self.journal.remove(&id) {
+                        log_line(
+                            &mut self.log,
+                            clock.epoch_ms(),
+                            Level::Warn,
+                            &format!("run {id} orphan journal remove failed: {error}"),
+                        );
+                    }
+                }
+            }
             if removed > 0 {
                 log_line(
                     &mut self.log,
@@ -554,6 +551,7 @@ impl Engine {
             &self.store,
             &mut self.ring,
             &mut self.log,
+            &mut self.journals,
         );
     }
 
@@ -604,6 +602,17 @@ impl Engine {
         if !held && !on_disk {
             return Err(Problem::UnknownService.error(format!("unknown run: {id}")));
         }
+        // #692：journal 是权威，删记录必须连 journal 一起删，否则下次启动会把
+        // 这条 run 重建回来。先丢 writer，避免删完又被写回。
+        self.journals.remove(id);
+        if let Err(error) = self.journal.remove(id) {
+            log_line(
+                &mut self.log,
+                0,
+                Level::Warn,
+                &format!("run {id} journal remove failed: {error}"),
+            );
+        }
         // 删除记录也要删掉不再被引用的输入副本（#579）。
         self.store.purge_unreferenced_blobs();
         Ok(())
@@ -634,6 +643,15 @@ impl Engine {
             })?;
             if held || on_disk {
                 removed += 1;
+                self.journals.remove(&id);
+                if let Err(error) = self.journal.remove(&id) {
+                    log_line(
+                        &mut self.log,
+                        0,
+                        Level::Warn,
+                        &format!("run {id} journal remove failed: {error}"),
+                    );
+                }
             }
         }
         // 清空一个 flow 的记录后，未被引用的输入副本一并删掉（#579）。

@@ -2,6 +2,7 @@
 //! 解析与校验的测试：从 `tests.rs` 拆出，保持单文件预算。
 
 use super::*;
+use crate::orchestrate::model::RecoveryPolicy;
 
 #[test]
 fn parses_the_checkpoint_opt_in() {
@@ -86,6 +87,27 @@ fn reserved_fields_fail_closed_but_null_is_absent() {
     let mut value = minimal();
     value["on_complete"] = Value::Null;
     parse(&value).expect("null is absent");
+}
+
+#[test]
+fn recovery_policy_parses_and_rejects_typos() {
+    let mut value = minimal();
+    value["recovery"] = json!("auto");
+    assert_eq!(parse(&value).expect("auto").recovery, RecoveryPolicy::Auto);
+    let mut value = minimal();
+    value["recovery"] = json!("fail");
+    assert_eq!(parse(&value).expect("fail").recovery, RecoveryPolicy::Fail);
+    let mut value = minimal();
+    value["recovery"] = Value::Null;
+    assert_eq!(
+        parse(&value).expect("null is pause").recovery,
+        RecoveryPolicy::Pause
+    );
+    for bad in [json!("retry"), json!(true), json!({"policy": "auto"})] {
+        let mut value = minimal();
+        value["recovery"] = bad.clone();
+        assert_eq!(code(&value), Code::Schema, "{bad}");
+    }
 }
 
 #[test]

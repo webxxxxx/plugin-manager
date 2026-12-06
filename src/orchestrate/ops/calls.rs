@@ -70,6 +70,8 @@ pub trait StepCalls {
         timeout: Duration,
         events: Option<EventSink>,
         parent: Option<crate::kernel::contract::ParentRef>,
+        // 至少一次重试的幂等键（#692）；只有能力契约 idempotent 时才有。
+        idempotency: Option<&str>,
         done: ReplySink,
     ) -> Result<CancelToken, CallError>;
 }

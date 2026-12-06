@@ -116,6 +116,7 @@ fn a_real_sse_step_records_its_events() {
             timeout: Duration,
             events: Option<EventSink>,
             _parent: Option<crate::kernel::contract::ParentRef>,
+            _idempotency: Option<&str>,
             done: ReplySink,
         ) -> Result<CancelToken, CallError> {
             let invocation = Invocation::new(capability, arguments, timeout);

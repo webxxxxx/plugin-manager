@@ -8,6 +8,7 @@ use serde_json::json;
 
 use super::*;
 use crate::orchestrate::model::run::{NotificationKind, RunError, RunState, StepState};
+use crate::orchestrate::ops::journal::event::PruneScope;
 use crate::platform::test_support::TempDir;
 
 const AT: u64 = 1_700_000_000_000;
@@ -57,6 +58,7 @@ fn dispatched(step: &str) -> EventKind {
         call: Some("c-1".into()),
         capability_version: Some("1".into()),
         revision: Some(blob_ref('e')),
+        idempotency: Some("r-1:fetch".into()),
     }
 }
 
@@ -69,6 +71,7 @@ fn completed(step: &str) -> EventKind {
         output: Some(blob_ref('b')),
         class: None,
         detail: None,
+        operator: false,
     }
 }
 
@@ -236,6 +239,7 @@ fn an_invalid_blob_ref_is_rejected_before_write() {
         output: Some("sha256:xyz".into()),
         class: None,
         detail: None,
+        operator: false,
     };
     assert!(matches!(
         writer.append(bad, AT),
@@ -571,6 +575,7 @@ fn a_thousand_item_loop_compacts_and_continues() {
                     call: None,
                     capability_version: None,
                     revision: None,
+                    idempotency: None,
                 },
                 AT + item,
             )
@@ -585,6 +590,7 @@ fn a_thousand_item_loop_compacts_and_continues() {
                     output: Some(blob_ref('b')),
                     class: None,
                     detail: None,
+                    operator: false,
                 },
                 AT + item,
             )
@@ -660,10 +666,13 @@ fn every_event_variant_round_trips_the_schema() {
     needs.insert("a".to_string(), "succeeded".to_string());
     let kinds = vec![
         EventKind::RunQueued {
+            flow: "svc".into(),
             input: Some(blob_ref('a')),
             trigger: json!({"kind": "manual", "source": "test"}),
             revision: Some(blob_ref('e')),
             binding: Some(blob_ref('f')),
+            parent_run: None,
+            parent_step: None,
         },
         EventKind::RunStarted,
         EventKind::StepAdmitted {
@@ -717,6 +726,7 @@ fn every_event_variant_round_trips_the_schema() {
             target: "url.post".into(),
             kind: NotificationKind::Complete,
             idempotency_key: Some("r-1:complete".into()),
+            input: Some(blob_ref('b')),
         },
         EventKind::NotificationSent {
             target: "url.post".into(),

@@ -53,6 +53,9 @@ impl Event {
 pub enum EventKind {
     #[serde(rename = "run.queued")]
     RunQueued {
+        /// 这条 run 的 flow 服务 id；恢复要按它找回定义（#692）。
+        #[serde(default)]
+        flow: String,
         /// 输入 blob 的 `sha256:` 引用；输入为空时也可以缺省。
         #[serde(default, skip_serializing_if = "Option::is_none")]
         input: Option<String>,
@@ -62,6 +65,11 @@ pub enum EventKind {
         revision: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         binding: Option<String>,
+        /// 子流的父 run / 父 step（#589）；顶层 run 缺省。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parent_run: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parent_step: Option<String>,
     },
     #[serde(rename = "run.started")]
     RunStarted,
@@ -96,6 +104,10 @@ pub enum EventKind {
         /// 派发时使用的 flow revision（`sha256:` 引用），供 verify replay 对齐。
         #[serde(default, skip_serializing_if = "Option::is_none")]
         revision: Option<String>,
+        /// 恢复重试沿用的幂等键（#692）：同一 step/item 的所有 attempt 共用一个
+        /// 键，至少一次投递靠它收敛。能力契约是 `idempotent: true` 时才有。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        idempotency: Option<String>,
     },
     #[serde(rename = "step.completed")]
     StepCompleted {
@@ -111,6 +123,9 @@ pub enum EventKind {
         class: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         detail: Option<String>,
+        /// `flow.recover --success` 写出的完成：输出由操作员给出（#692）。
+        #[serde(default)]
+        operator: bool,
     },
     #[serde(rename = "step.settled")]
     StepSettled {
@@ -171,12 +186,16 @@ pub enum EventKind {
     },
     #[serde(rename = "notification.queued")]
     NotificationQueued {
+        /// `<service>.<capability>`。
         target: String,
         #[serde(default)]
         kind: NotificationKind,
         /// 重发去重键；outbox 用它在至少一次投递里收敛。
         #[serde(default, skip_serializing_if = "Option::is_none")]
         idempotency_key: Option<String>,
+        /// 已求值的调用参数 blob；重启后 outbox 靠它重发（#692）。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        input: Option<String>,
     },
     #[serde(rename = "notification.sent")]
     NotificationSent {
@@ -264,6 +283,7 @@ impl EventKind {
             | EventKind::StepSettled { output, .. }
             | EventKind::StepRecoveryDecided { output, .. }
             | EventKind::OutputPruned { output, .. } => check(&[output.as_deref()]),
+            EventKind::NotificationQueued { input, .. } => check(&[input.as_deref()]),
             _ => None,
         }
     }

@@ -435,7 +435,9 @@ mod tests {
                         "strategy": "replace",
                         "flow": "demo",
                         "older_than_days": 1,
-                        "definition": {}
+                        "definition": {},
+                        // flow.recover 的必填动作（#692）。
+                        "action": "retry"
                     })
                 },
             };

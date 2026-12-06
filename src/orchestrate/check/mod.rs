@@ -43,9 +43,10 @@ use self::scope::Scope;
 
 /// Fields a flow may declare. A key outside this set is a load error instead of
 /// a silently ignored field (491 §6).
-const FLOW_FIELDS: [&str; 8] = [
+const FLOW_FIELDS: [&str; 9] = [
     "const",
     "checkpoint",
+    "recovery",
     "steps",
     "capability",
     "limits",

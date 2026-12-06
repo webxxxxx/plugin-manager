@@ -413,7 +413,8 @@ pub struct Invocation {
     pub budget: Budget,
     /// 自动重试的幂等键：同一个键重复调用等价于一次（仅当能力 `idempotent`）。
     ///
-    /// ADR-0013 规定信封可带它；今天没有任何编排读它。
+    /// ADR-0013 规定信封可带它。flow 的 step 派发与恢复重试会填它（#692）；
+    /// 插件帧目前只带 progressToken，能力端还看不到这个键。
     #[allow(dead_code)]
     pub idempotency: Option<String>,
     /// 进度关联 token；`None` = 调用方不要进度。

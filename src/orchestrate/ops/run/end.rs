@@ -119,6 +119,8 @@ impl ActiveRun {
         self.finished = true;
         self.end_outcome = Some(Err(failure.clone()));
         self.set_notification(now_ms);
+        let error = self.record.error.clone();
+        self.record_finished(RunState::Failed, error.as_ref(), now_ms, env);
         save(&self.record, env);
         // A run-level failure has no failed step; this checkpoint is for
         // audit only and flow.resume will refuse it (no Failed/Running step).
@@ -238,6 +240,8 @@ impl ActiveRun {
         self.record.finished_at = Some(iso8601(now_ms));
         self.set_notification(now_ms);
         self.finished = true;
+        let error = self.record.error.clone();
+        self.record_finished(state, error.as_ref(), now_ms, env);
         save(&self.record, env);
         let level = if state == RunState::Failed {
             Level::Error
@@ -477,6 +481,7 @@ impl ActiveRun {
         self.set_notification(now_ms);
         self.finished = true;
         self.cancelled = true;
+        self.record_finished(RunState::Cancelled, None, now_ms, env);
         save(&self.record, env);
         log_line(
             env.log,

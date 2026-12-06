@@ -38,6 +38,11 @@ impl RunState {
 }
 
 /// One step's state. `skipped` is not a failure class; it is a graph decision.
+/// RunRecord.pause_reason 的取值（#692）。旧记录为 None，按 gate 处理。
+pub const PAUSE_GATE: &str = "gate";
+pub const PAUSE_INTERRUPTED: &str = "interrupted";
+pub const PAUSE_JOURNAL_LIMIT: &str = "journal_limit";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum StepState {
@@ -283,6 +288,10 @@ pub struct StepRecord {
     /// 首次就绪 → 首次派发的等待毫秒数（#585）；不含重试退避。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queue_ms: Option<u64>,
+    /// 这一步的终态由 `flow.recover --success` 给出（#692）：输出是操作员
+    /// 提供的 mapped output，不是能力调用结果。
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub operator: bool,
 }
 
 /// The persisted run record, schema 1.
@@ -343,6 +352,11 @@ pub struct RunRecord {
     /// 每一道闸门的批准记录（#591）：多道闸门不会互相覆盖。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub approvals: Vec<GateApproval>,
+    /// 暂停原因（#692）：`gate` 只等 `flow.approve`；`interrupted` 有未知
+    /// 副作用，等 `flow.recover`；`journal_limit` 等 `flow.journal.compact`
+    /// 或提额。旧记录没有该字段时为 `None`（等价于 gate）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pause_reason: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

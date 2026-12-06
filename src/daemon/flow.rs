@@ -112,6 +112,7 @@ impl StepCalls for HostCalls<'_> {
         timeout: Duration,
         events: Option<EventSink>,
         parent: Option<crate::kernel::contract::ParentRef>,
+        idempotency: Option<&str>,
         done: ReplySink,
     ) -> Result<CancelToken, CallError> {
         let mut arguments = arguments;
@@ -148,6 +149,8 @@ impl StepCalls for HostCalls<'_> {
         };
         let mut invocation = Invocation::new(capability, arguments, timeout)
             .with_caller(crate::kernel::contract::Caller::Flow(flow.to_string()));
+        // ADR-0013 的信封字段：恢复重试沿用同一把键（#692）。
+        invocation.idempotency = idempotency.map(str::to_string);
         if let Some(parent) = parent {
             invocation = invocation.with_parent(parent);
         }

@@ -247,6 +247,7 @@ mod tests {
             cached: false,
             repeat_: None,
             queue_ms: None,
+            operator: false,
             id: id.into(),
             target: Some(target.into()),
             state,
@@ -307,6 +308,7 @@ mod tests {
             approved_at: None,
             approve_note: None,
             approvals: Vec::new(),
+            pause_reason: None,
         }
     }
 

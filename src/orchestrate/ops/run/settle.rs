@@ -78,7 +78,8 @@ impl ActiveRun {
         } else {
             self.persist_failure(Some((id, &error)), now_ms, env);
         }
-        let _ = clock;
+        self.record_settled(id, None, None, false, false, now_ms, env);
+        self.journal_boundary(clock, env);
     }
 
     pub(crate) fn loop_item_succeeded(
@@ -133,12 +134,18 @@ impl ActiveRun {
     ) {
         let bytes = crate::orchestrate::ops::json_bytes(&output);
         self.bytes = self.bytes.saturating_add(bytes);
+        // #692：mapped output 先写 blob，journal 只留引用。
+        let Some(output_blob) = self.blob_for(&output, now_ms, env) else {
+            return;
+        };
         let (record_index, attempts, started_ms, started_at, loop_summary, repeat_summary, cached) = {
             let Some(step) = self.steps.get_mut(id) else {
                 return;
             };
             step.state = StepState::Succeeded;
             step.output = Some(output.clone());
+            step.journal_output = Some(output_blob.clone());
+            step.current_index = None;
             step.retry_at_ms = None;
             step.deadline_ms = None;
             step.token = None;
@@ -174,6 +181,8 @@ impl ActiveRun {
         record.cached = cached;
         self.copy_event_tally(id);
         self.persist_step(id, StepState::Succeeded, None, now_ms, env);
+        self.record_settled(id, None, Some(&output_blob), cached, false, now_ms, env);
+        self.journal_boundary(clock, env);
         if self.bytes > env.budget.max_bytes {
             self.failed_budget(
                 env,
@@ -217,7 +226,7 @@ impl ActiveRun {
         if let Some(start) = started_ms {
             record.duration_ms = Some(now_ms.saturating_sub(start));
         }
-        let _ = env;
+        self.record_settled(id, None, None, false, false, now_ms, env);
     }
 }
 
