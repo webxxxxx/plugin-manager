@@ -125,7 +125,18 @@ function feNodeEl(docKey, step) {
   if (step.cache) meta.appendChild(feTag('cache', 'pure'));
   if (step.gate) meta.appendChild(feTag('gate', 'warn'));
   if (!row) meta.appendChild(feTag('目标未知', 'warn'));
+  const mcpIssue = issues.filter(function (issue) {
+    return String(issue.code || '').indexOf('mcp.') === 0;
+  })[0];
+  let mcpDetail = null;
+  if (mcpIssue) {
+    meta.appendChild(feTag('MCP 配置', 'warn'));
+    node.title += ' · ' + mcpIssue.detail;
+    mcpDetail = feEl('div', 'fe-node-error', mcpIssue.detail);
+    mcpDetail.title = mcpIssue.detail;
+  }
   node.appendChild(meta);
+  if (mcpDetail) node.appendChild(mcpDetail);
 
   node.appendChild(fePort('in'));
   const out = fePort('out');

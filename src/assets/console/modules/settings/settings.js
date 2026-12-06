@@ -125,13 +125,13 @@ function pluginRootsField(entry, mark, unmark) {
   return wrap;
 }
 
-function openSettings() {
+function openSettings(group, onClose) {
   if (BUSY) return;
   closeMore();
   lock(true);
   api('/api/v1/settings').then(function (data) {
     lock(false);
-    showSettingsModal(data);
+    showSettingsModal(data, group, onClose);
   }).catch(function (error) {
     lock(false);
     toast('读取设置失败：' + error.message, 'err');
@@ -571,7 +571,7 @@ function settingsLabel(entry, extra) {
   return label;
 }
 
-function showSettingsModal(data) {
+function showSettingsModal(data, initialGroup, onClose) {
   const modal = document.createElement('div');
   modal.className = 'modal';
   const panel = document.createElement('div');
@@ -957,7 +957,8 @@ function showSettingsModal(data) {
     })
     .catch(function () { aboutVersion.textContent = '版本未知'; });
 
-  if (groups.length) showTab(groups[0]);
+  if (initialGroup && pages[initialGroup]) showTab(initialGroup);
+  else if (groups.length) showTab(groups[0]);
 
   const actions = document.createElement('div');
   actions.className = 'sheet-foot';
@@ -970,6 +971,15 @@ function showSettingsModal(data) {
   function stopPolling() {
     if (restartTimer) { clearInterval(restartTimer); restartTimer = null; }
   }
+  let closeNotified = false;
+  function closeModal() {
+    stopPolling();
+    hideSettingsTip();
+    modal.remove();
+    if (closeNotified) return;
+    closeNotified = true;
+    if (typeof onClose === 'function') onClose();
+  }
   function waitForRestart() {
     restarting = true;
     status.textContent = '正在重启…';
@@ -981,9 +991,7 @@ function showSettingsModal(data) {
           if (response.status === 401) {
             // The restart applied a new password: this session is gone. Stop
             // polling instead of hammering the endpoint with 401s.
-            stopPolling();
-            hideSettingsTip();
-            modal.remove();
+            closeModal();
             sessionExpired();
             return;
           }
@@ -1025,14 +1033,14 @@ function showSettingsModal(data) {
         waitForRestart();
       } else {
         toast(result.hint || '已保存，重启 daemon 后生效', 'ok');
-        modal.remove();
+        closeModal();
       }
     }).catch(function (error) {
       save.disabled = false;
       toast('保存失败：' + error.message, 'err');
     });
   });
-  const close = button('关闭', 'ghost', function () { stopPolling(); hideSettingsTip(); modal.remove(); });
+  const close = button('关闭', 'ghost', closeModal);
   modal.onclick = function (event) { if (event.target === modal) close(); };
   actions.appendChild(close);
   actions.appendChild(save);

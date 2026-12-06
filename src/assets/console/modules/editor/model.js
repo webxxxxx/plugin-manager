@@ -156,7 +156,9 @@
         target: step.target || null,
         isValue: !step.target,
         kind: row
-          ? (String(row.service).indexOf('mcp-') === 0 ? 'mcp' : (row.kind || 'builtin'))
+          ? (String(row.service) === 'mcp' || String(row.service).indexOf('mcp-') === 0
+            ? 'mcp'
+            : (row.kind || 'builtin'))
           : (step.target ? 'unknown' : 'value'),
         position: layout.positions[step.id] || defaults[step.id] || { x: 16, y: 96 },
         input: inputPorts(step, row),

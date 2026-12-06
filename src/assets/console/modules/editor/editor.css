@@ -44,6 +44,15 @@
 .fe-tag-stream { background:#f3eeff; color:#7a4dd8; }
 .fe-tag-warn { background:#fff8e6; color:#9a6700; }
 
+/* ---- MCP 目录：只读 server + 工具行 ------------------------------- */
+.fe-mcp-head { padding:4px 8px 8px; }
+.fe-mcp-title { margin:0 0 3px; font-size:12px; font-weight:700; color:#3b4757; }
+.fe-mcp-head .fe-note { margin:0 0 7px; }
+.fe-mcp-actions { display:flex; flex-wrap:wrap; gap:6px; }
+.fe-cap-tool { width:100%; border:1px solid transparent; background:none; color:inherit; font:inherit; text-align:left; cursor:pointer; }
+.fe-cap-tool:hover, .fe-cap-tool:focus-visible { background:#f7faff; border-color:#e2ecff; outline:none; }
+.fe-cap-tool:focus-visible { box-shadow:0 0 0 2px #dce9ff; }
+
 /* ---- 画布 ---------------------------------------------------------- */
 .fe-canvas { position:relative; display:flex; flex-direction:column; }
 .fe-scroll { flex:1 1 auto; min-height:0; overflow:auto; background:radial-gradient(circle at 1px 1px,#dfe6f1 1px,transparent 0) 0 0/22px 22px, #fbfcfe; }
@@ -80,6 +89,7 @@
 .fe-tool:hover { background:#eef4ff; border-color:#dbe7ff; color:var(--brand); }
 .fe-tool.danger:hover { background:var(--danger-soft); border-color:#f0cfcf; color:var(--danger); }
 .fe-node-meta { display:flex; flex-wrap:wrap; gap:3px; padding:2px 9px 9px; }
+.fe-node-error { margin:0 9px 8px; padding:3px 6px; border-radius:6px; background:#fff4ed; color:#9a3412; font-size:10px; line-height:1.35; max-height:30px; overflow:hidden; }
 .fe-port { position:absolute; box-sizing:border-box; width:11px; height:11px; border-radius:50%; border:2px solid #fff; box-shadow:0 0 0 1px rgba(60,80,110,.18); }
 .fe-port-in { left:-7px; top:50%; margin-top:-5.5px; background:#9fb0c6; }
 .fe-port-out { right:-7px; top:50%; margin-top:-5.5px; background:var(--ok); cursor:crosshair; z-index:5; }
