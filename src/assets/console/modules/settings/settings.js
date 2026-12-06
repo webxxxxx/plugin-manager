@@ -1003,9 +1003,6 @@ function showSettingsModal(data, initialGroup, onClose) {
     })
     .catch(function () { aboutVersion.textContent = '版本未知'; });
 
-  if (initialGroup && pages[initialGroup]) showTab(initialGroup);
-  else if (groups.length) showTab(groups[0]);
-
   const actions = document.createElement('div');
   actions.className = 'sheet-foot';
   status = document.createElement('span');
@@ -1096,6 +1093,10 @@ function showSettingsModal(data, initialGroup, onClose) {
   panel.appendChild(actions);
   modal.appendChild(panel);
   document.body.appendChild(modal);
+  // Choose the first tab only now that the footer exists: showTab hides 保存
+  // on read-only pages, and before this point there is no button to hide (#643).
+  if (initialGroup && pages[initialGroup]) showTab(initialGroup);
+  else if (groups.length) showTab(groups[0]);
 }
 
 function openUpgrade() {
