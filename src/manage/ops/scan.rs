@@ -154,14 +154,30 @@ pub fn scan(
             }
         };
         let version_dir = directory.join(&version);
-        // 作者不能自封信任：core 域里的清单声明 kind/trust 一律拒绝。
+        // 作者不能自封信任：core 域里的清单声明 trust 一律拒绝（信任只由安装域
+        // 推导）。`kind` 不是信任声明，而是路由声明（ADR-0050 修订、#648）：发布
+        // 流水线按 `CORE_LIST` 给 core 包写的正是 `kind: core`，扫描必须认它，
+        // 否则装好的系统组件一个都进不了注册表（#658）。声明缺省（旧包）按域
+        // 走 core；声明成别的域说明包塞错了目录。
         if let Ok(bytes) = fs::read(version_dir.join("manifest.json")) {
             if let Ok(serde_json::Value::Object(raw)) =
                 serde_json::from_slice::<serde_json::Value>(&bytes)
             {
-                if raw.contains_key("kind") || raw.contains_key("trust") {
-                    warnings.push(format!("{}: a manifest may not declare kind/trust", id));
+                if raw.contains_key("trust") {
+                    warnings.push(format!("{}: a manifest may not declare trust", id));
                     continue;
+                }
+                if let Some(declared) = raw.get("kind") {
+                    let core = serde_json::from_value::<Kind>(declared.clone())
+                        .map(|kind| kind == Kind::Core)
+                        .unwrap_or(false);
+                    if !core {
+                        warnings.push(format!(
+                            "{}: the core domain only takes kind: core, found {}",
+                            id, declared
+                        ));
+                        continue;
+                    }
                 }
             }
         }
@@ -592,17 +608,24 @@ mod tests {
         );
     }
 
-    /// 作者不能自封信任：core 域的清单声明 kind/trust 一律被拒。
-    #[test]
-    fn a_core_manifest_may_not_declare_its_own_trust() {
-        let id = "core-liar";
-        make_plugin(id, "", false);
+    /// 把刚建好的插件目录搬进 core 域，返回新目录。
+    fn move_into_cores(id: &str) -> std::path::PathBuf {
         let root = root();
         std::fs::create_dir_all(root.join("data/cores")).expect("cores dir");
-        let from = root.join("data/plugins").join(id);
         let to = root.join("data/cores").join(id);
-        std::fs::rename(&from, &to).expect("move into the core domain");
-        let manifest_path = to.join("1.0.0/manifest.json");
+        std::fs::rename(root.join("data/plugins").join(id), &to)
+            .expect("move into the core domain");
+        to
+    }
+
+    /// 发布流水线给 core 包写的 `kind: core` 是路由声明，不是自封信任：扫描必须
+    /// 认它，否则装好的系统组件一个都进不了注册表（#658）。
+    #[test]
+    fn a_released_core_manifest_declaring_core_is_scanned() {
+        let id = "core-released";
+        make_plugin(id, "", false);
+        let directory = move_into_cores(id);
+        let manifest_path = directory.join("1.0.0/manifest.json");
         let mut value: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&manifest_path).expect("manifest"))
                 .expect("manifest json");
@@ -610,14 +633,74 @@ mod tests {
         std::fs::write(&manifest_path, serde_json::to_vec(&value).expect("json")).expect("write");
 
         let (services, warnings) = scan(paths(), &crate::platform::limits::test_default());
+        let service = services
+            .iter()
+            .find(|service| service.id == id)
+            .unwrap_or_else(|| panic!("a declared core package is not scanned: {warnings:?}"));
+        assert_eq!(service.kind, Kind::Core);
+    }
+
+    /// 老包没有 `kind`，但已经住在 core 域：域决定信任，升级不能让它们变孤儿。
+    #[test]
+    fn an_undeclared_package_already_in_the_core_domain_still_runs() {
+        let id = "core-legacy";
+        make_plugin(id, "", false);
+        move_into_cores(id);
+
+        let (services, warnings) = scan(paths(), &crate::platform::limits::test_default());
+        let service = services
+            .iter()
+            .find(|service| service.id == id)
+            .unwrap_or_else(|| panic!("an undeclared core package is not scanned: {warnings:?}"));
+        assert_eq!(service.kind, Kind::Core);
+    }
+
+    /// 作者不能自封信任：core 域的清单声明 trust 一律被拒。
+    #[test]
+    fn a_core_manifest_may_not_declare_its_own_trust() {
+        let id = "core-liar";
+        make_plugin(id, "", false);
+        let manifest_path = move_into_cores(id).join("1.0.0/manifest.json");
+        let mut value: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&manifest_path).expect("manifest"))
+                .expect("manifest json");
+        value["trust"] = serde_json::json!("host");
+        std::fs::write(&manifest_path, serde_json::to_vec(&value).expect("json")).expect("write");
+
+        let (services, warnings) = scan(paths(), &crate::platform::limits::test_default());
         assert!(
             services.iter().all(|service| service.id != id),
-            "a self-declared core package must not reach the registry"
+            "a self-declared trust must not reach the registry"
         );
         assert!(
             warnings
                 .iter()
-                .any(|warning| warning.contains("kind/trust")),
+                .any(|warning| warning.contains("may not declare trust")),
+            "the warning names the rule: {warnings:?}"
+        );
+    }
+
+    /// 清单声明自己是插件却躺在 core 域里：那是打包错误，不能当 core 收下。
+    #[test]
+    fn a_plugin_manifest_in_the_core_domain_is_refused() {
+        let id = "core-impostor";
+        make_plugin(id, "", false);
+        let manifest_path = move_into_cores(id).join("1.0.0/manifest.json");
+        let mut value: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&manifest_path).expect("manifest"))
+                .expect("manifest json");
+        value["kind"] = serde_json::json!("plugin");
+        std::fs::write(&manifest_path, serde_json::to_vec(&value).expect("json")).expect("write");
+
+        let (services, warnings) = scan(paths(), &crate::platform::limits::test_default());
+        assert!(
+            services.iter().all(|service| service.id != id),
+            "a plugin declaration must not be hosted as a core package"
+        );
+        assert!(
+            warnings
+                .iter()
+                .any(|warning| warning.contains("only takes kind: core")),
             "the warning names the rule: {warnings:?}"
         );
     }
