@@ -1,0 +1,200 @@
+# flow 的持久状态是 journal，不是 checkpoint
+
+## Status
+
+Accepted（2026-12-07，#669）。扩展 [ADR-0052](0052-flow-is-a-composite-service.md)；
+取代 [flow-semantics](../flow-semantics.md) §10 的 checkpoint/resume 契约，以及 #625
+「loop/repeat 不作恢复点」的限制。本文是 v3 的目标契约；当前 `main` 仍是 v2
+checkpoint 实现，落地见 spec / 实现票。
+
+## Context
+
+v1/v2 的持久状态是：
+
+- run 记录只在入队、开始、控制动作与终态等少数点写盘，运行中的权威状态在内存；
+- `flow_checkpoint` 默认关；开着时每个 step 落一个 checkpoint 文件；
+- daemon 重启把 `queued` / `running` / `paused` 一律标 `failed`；
+- `flow.resume` 只能从**已结束** run 的 checkpoint 生成新 run；loop/repeat 不是
+  恢复点；
+- pending 通知在重启时标 `failed`，不重发。
+
+P1（[#673](https://github.com/webxxxxx/plugin-manager/issues/673)）用一次性 spike
+验证了 journal + snapshot：1000 项 loop 的恢复约 10 ms；代价是写入放大。G2
+（[#677](https://github.com/webxxxxx/plugin-manager/issues/677)）据此定了恢复语义、
+操作员动作与重放边界。
+
+## Decision
+
+### 1. 一个权威：journal
+
+- 每条 run 一个 append-only `<data>/flow-runs/<run-id>.journal.jsonl`；
+- step 的输入/输出写内容寻址 blob，journal 只存 `sha256:` 引用；
+- `<run-id>.json` 是从 journal 重建的**只读快照**，服务列表/UI/审计；不是第二份真相；
+- 新 run 不再写 `<data>/flow-checkpoints/`；旧目录不迁移、不读、不自动删；
+- `flow_checkpoint`、`flow_checkpoint_max`、`flow_checkpoint_keep_days` 配置删除；
+  `flow.checkpoints` / `flow.checkpoint.clean` 管理工具删除。
+
+默认不做历史兼容：旧 checkpoint 不导入，旧 run 不再可 resume。需要时由用户在
+仓库外自行归档。
+
+### 2. run 身份与恢复
+
+- 重启后**同一 run 继续**，run id 不变；不把 `queued` / `running` / `paused` 标 failed。
+- 启动分流：
+  - `queued`：重新入队；
+  - `paused(gate)`：恢复暂停，等 `flow.approve`；
+  - `paused(interrupted)`：等 `flow.recover`；
+  - `running`：按 §5 的未完成 step 策略处理。
+- `flow.resume` 只用于**已终态 run 的重跑**，产出新 run（`resumed_from`）；同一 run 的
+  继续不叫 resume，叫「恢复」。
+- `flow.approve` 仍只服务 gate；不拿它裁决未知副作用。
+
+### 3. 事件
+
+每行一个 JSON：
+
+```json
+{"v":1,"seq":12,"at":"2026-12-07T00:00:00.000Z","type":"step.dispatched",
+ "run":"r-...","step":"fetch","attempt":1,"item":null,
+ "target":"url.get","call":"c-7","input":"sha256:...","revision":"sha256:..."}
+```
+
+| 事件 | 关键字段 | 写入点 |
+|---|---|---|
+| `run.queued` | input、trigger、flow revision、binding | 入队、返回 run id 前 |
+| `run.started` | — | 开始调度 |
+| `step.admitted` | join、needs 终态、when | 准入判定后 |
+| `step.dispatched` | target、attempt、item、input、call id、capability version | `invoke` 前 |
+| `step.completed` | state、output、class、detail | 调用完成后 |
+| `step.settled` | 终态、output、cached/resumed | 写回 run 记录/预算后 |
+| `gate.paused` / `gate.approved` | note | gate 进入/批准 |
+| `run.paused` / `run.resumed` | reason、from | 暂停/恢复 |
+| `step.recovery_decided` | retry/fail/success、output、note | `flow.recover` |
+| `run.finished` | state、error | 终态 |
+| `notification.queued/sent/failed` | target、state | 通知 |
+| `output.pruned` | scope、output、reason | 保留策略删除 |
+
+大对象不进 journal；`step.completed` / `step.settled` 的 output 是 blob 引用。
+单 run 上限 50,000 事件；超限写 `run.truncated` + snapshot，不静默丢。
+
+### 4. fsync 与批处理
+
+- 强制 fsync：`run.queued`（返回 run id 前）、`step.dispatched`（`invoke` 前）、
+  `step.completed`（结算/下一次派发前）、`run.finished`（通知前）、
+  `notification.queued`（发送前）、`gate.paused` / `gate.approved`（暂停/批准前）、
+  `step.recovery_decided`（派发/结算前）。
+- `flow_journal_fsync = event | tick`：
+  - `event`：每个强制事件 fsync；
+  - `tick`：同一 tick 的强制事件 append 后一次 commit，commit 必须在 invoke / ack /
+    外部可见动作之前。
+- 默认 `tick`；`event` 留给测试、排查和 tiny 档。
+- journal 写失败 fail closed：不派发，run 进 `paused(reason: storage)` 或 failed；
+  不能沿用 checkpoint 的 best-effort。
+
+### 5. 未完成 step 与未知副作用
+
+一次调用的生命周期是 `intent → send → accept → execute → completion`。只有
+`step.dispatched`、没有 `step.completed` 的 step 是**未知**。
+
+| 契约 | 动作 |
+|---|---|
+| `effect: Read` | 自动重试 |
+| `effect: Write` + `idempotent: true` | 带 idempotency key 自动重试 |
+| `effect: Write` + `idempotent: false` | 暂停同一 run（`paused` + `pause_reason: interrupted`） |
+| 契约缺失 / 目标消失 | 暂停同一 run |
+
+每流可有 `recovery: auto | pause | fail` 覆盖默认；默认 pause，与 ADR-0052
+「副作用不可撤销」一致。
+
+### 6. 操作员恢复
+
+新命令：
+
+```
+flow.recover <run> [--step <id>] [--item <n>] --retry | --fail | --success
+             [--output <json>] [--note <text>]
+```
+
+- `--retry`：重新派发未知 step/item（至少一次）；派发前写 `step.recovery_decided{retry}`。
+- `--fail`：把 step 结算为 failed（detail = `interrupted, recovered by operator`）；
+  run 按既有 `on_error` / join 走。
+- `--success`：必须带 `--output`（显式 `null` 可），值是这一步的 **mapped output**
+  （下游 `/steps/<id>/output` 直接看到的值），不再跑 `output` 映射；journal 记
+  `step.recovery_decided{success}` + `step.completed{succeeded, operator:true}`。
+  不允许无 output 的假成功。
+- 默认处理所有未知 step；`--step` / `--item` 用于并行分支逐项裁决。
+- `flow_pause_timeout_secs` 继续管超时；默认 0 = 一直等。
+
+### 7. 重放
+
+- **audit replay**：`flow.replay <run>` 只读返回时间线（事件、step 输入/输出摘要、
+  attempt/item/class/detail），不调用能力。
+- **result replay**：`flow.resume <run> --from <step|step#item>` 用记录的上游输出重跑
+  下游；产出新 run。
+- **verify replay**：用记录的输入重算 `input`/`output` 映射，与记录摘要比较；不一致
+  报 `replay drift`。
+- **不做 deterministic replay**：表达式封闭确定性，插件副作用不可重放；记录结果即可。
+- 已 prune 的输出，重放/重跑需要时显式报 `output_pruned`，不静默 null。
+
+### 8. 保留与 prune
+
+- **执行中**：每个 loop item 的 mapped output 写 blob + journal；snapshot 只存状态位，
+  不复制 per-item outputs。
+- **loop 边界**：成功 loop 的 item outputs 按 `loop_items = all | failed | none`
+  处理，默认 `failed`（删成功项、留失败/被容忍失败项）；失败项始终保留。
+  item output 的唯一消费者是 loop step 自己的 output 映射，不需要引用计数。
+- **run 终态**：step output 按 `step_output = keep | drop` 处理；成功 run 默认
+  `keep`，失败/取消默认 `keep`。删除顺序是 run 终态 → entry reply / notification →
+  retention sweep → blob GC。
+- **不做引用计数 / consumer 图 / liveness 表 / 生产 pin**。debug session 自己持
+  fixture，或对目标 run 标记 no-prune。
+- `output.pruned` 只做逻辑删除；journal 保留，blob 走引用计数 GC；跨 scope 共享安全。
+- 成功 run 的 step output 已 prune 时，`flow.resume --from` 需要它则拒绝
+  `output_pruned`；失败 run 默认保留。
+
+### 9. 嵌套
+
+- v3 只支持 **subflow 嵌套**：outer loop step 调 child flow，child flow 内再 loop；
+  child run 有自己的 journal/retention，父只保留 child run 的 output。
+- 同一 flow 内的嵌套 loop 不做（G7 #689 已关，Out of scope）；不做跨 child run 的
+  per-item 级联 prune。
+- 需要重开时，触发条件是：outer item 数很大且 child-run 开销实测不可接受、必须共享
+  `/item` scope、或必须内层边界 prune。
+
+### 10. 保留/压缩
+
+- journal 跟随 `flow_runs_keep_days`；新增 `flow_journal_max_bytes`。
+- 终态 run 可先做全量 snapshot，再按保留策略整体删除（journal + record + blobs）。
+- snapshot 只在 step 边界写；需要 mid-loop 时用紧凑状态（状态位 + output 引用），
+  2-bit bitmap 是二级优化，不是 v3 必需。
+
+### 11. 当前实现与迁移
+
+- 本 ADR 是目标契约；当前 `main` 仍 v2 checkpoint。实现票见 spec
+  [#690](https://github.com/webxxxxx/plugin-manager/issues/690)。
+- 不迁移旧 checkpoint；旧 `flow-checkpoints/` 由用户自行归档/删除。
+- 删除 `flow_checkpoint` / `flow_checkpoint_max` / `flow_checkpoint_keep_days`；
+  新增 `flow_journal_fsync` / `flow_journal_max_bytes`。
+- `flow.resume` 语义收窄为「已终态 run 的重跑」；新增 `flow.recover` / `flow.replay`。
+- `flow.checkpoints` / `flow.checkpoint.clean` 删除；`flow.runs` / `flow.run` 仍可用。
+
+## Consequences
+
+- `flow` 的持久状态从「可选 checkpoint」变成「必开 journal」；所有 run 都有恢复/审计
+  时间线，但写入放大约 2–4 事件/step。
+- `flow.resume` 不再用于同一 run 的继续；控制面多了 `flow.recover`，语义更清楚。
+- `flow-semantics` §10 的 checkpoint 模型、§14 的 loop/repeat 限制、§12 的嵌套边界
+  全部改写。
+- 测试必须覆盖 kill -9 矩阵（intent 后、send 后、completion 后、snapshot 后）与
+  `event`/`tick` 两种 fsync；跨平台文件 I/O 分别验证。
+- **不留两套实现**：新逻辑落地后，v2 checkpoint 的代码、配置、管理工具、控制台与测试
+  同步删除；不保留 feature flag、双写或影子路径。旧 checkpoint 文件不迁移。
+- 实现前，`main` 的 v2 checkpoint 行为不变；文档以本文为目标契约。
+
+## References
+
+- P1 原型：[#673](https://github.com/webxxxxx/plugin-manager/issues/673)，分支
+  `feat/673`（throwaway）。
+- R2 研究：[2026-12-06-flow-durable-execution.md](../research/2026-12-06-flow-durable-execution.md)。
+- G2 决策：[#677](https://github.com/webxxxxx/plugin-manager/issues/677)。
+- 语义契约：[flow-semantics.md](../flow-semantics.md) §10。

@@ -263,8 +263,16 @@ _Avoid_: 子任务、子作业
 step 的 `cache: true`：只读、无 stream 的步骤按 (target, 解析后的输入, 服务 binding) 的内容哈希复用输出——命中不派发、不耗预算与 target 名额；只有**整步全部命中**才在记录里记 `cached`（混合 loop 不算）；条目在 `<data>/flow-cache/<前两位>/<hash>.json`，超过 1 MiB 不缓存，超过 `flow_cache_max` 按最久未用淘汰。写能力在加载期拒绝，`repeat` / `stream` 不能与 `cache` 同用。
 _Avoid_: 记忆化、结果缓存、预计算
 
+**journal（运行日志）**:
+每条 run 的 append-only 事件日志 `<data>/flow-runs/<id>.journal.jsonl`；step 输入/输出走 blob，journal 只存 `sha256:` 引用。v3 里它是权威状态，`<run>.json` 是从它重建的只读快照（ADR-0055）。当前 `main` 仍是 v2 checkpoint，v3 未实现。
+_Avoid_: 日志（`flows.log` 是审计线）、checkpoint
+
+**恢复（Recovery）**:
+重启后**同一条 run 继续**：run id 不变，journal 续写；`queued` 重新入队、`paused` 恢复等待、`running` 的未知 step 按 `effect` / `idempotent` 分流。它不是 `flow.resume`——那是重跑、产出新 run（ADR-0055，v3 目标）。当前 v2 在重启时把 active run 标 failed。
+_Avoid_: resume、重连、重启
+
 **重跑（Rerun / Resume）**:
-`flow.resume <run> [--from <step>] [--force]`：从一条**已结束** run 的 checkpoint 继续，产出**新 run**（`resumed_from` + `resumed_step`），旧记录只读。带 `--from` 时从任意有 checkpoint 的 step 往下重跑：上游复用 mapped output，下游闭包重算；不带 `--from` 时沿用「失败/中断的那步往下」。没有 checkpoint、binding 变了、或非幂等写没 `--force` 都会拒绝。重跑会绕过 step 缓存，否则旧缓存会让重跑变成空操作。
+`flow.resume <run> [--from <step>] [--force]`：从一条**已结束** run 的持久状态继续，产出**新 run**（`resumed_from` + `resumed_step`），旧记录只读。带 `--from` 时从任意有持久状态的 step 往下重跑：上游复用 mapped output，下游闭包重算；不带 `--from` 时沿用「失败/中断的那步往下」。binding 变了、或非幂等写没 `--force` 都会拒绝。重跑会绕过 step 缓存，否则旧缓存会让重跑变成空操作。v3 用 journal，v2 用 checkpoint。
 _Avoid_: 回滚、原地重跑、重试一次
 
 **target 名额（Target slot）**:
@@ -428,7 +436,7 @@ _Avoid_: 把能力值叫成回复信封 / payload
 _Avoid_: 工作流、pipeline；也不要拿「编排」当名词用——编排是动作，流是定义
 
 **编辑器布局（Layout）**:
-flow 定义顶层的可选 `layout`，保存节点位置与端点；只用于编辑器展示，不是 `flow` 段的一部分。engine 与 checkpoint 的 binding 都不读它，所以移动节点不会让已有 run 的 checkpoint 失效。
+flow 定义顶层的可选 `layout`，保存节点位置与端点；只用于编辑器展示，不是 `flow` 段的一部分。engine 与 journal/checkpoint 的 binding 都不读它，所以移动节点不会让已有 run 的持久状态失效。
 _Avoid_: 把 layout 放进 `flow` 段、把布局当语义
 
 **定义版本（Revision）**:
@@ -481,7 +489,7 @@ _Avoid_: 任务、job、实例
 一条 run 共享的表达式求值上界：节点访问数、数组元素扫描量，以及 `$reduce` 尺寸检查走过的序列化字节（[ADR-0047](docs/adr/0047-evaluation-budget.md)）。超限以 `implementation_error` 失败。它与 `flow_max_steps_per_run`（调用预算）是两笔账：值节点不派发调用、不计调用预算，但消耗求值预算。
 
 **运行记录（Run record）**:
-一次 run 的落盘形状（schema 1，`<data>/flow-runs/<run-id>.json`）：trigger、时间、步骤状态与输出预览（前 8 KiB）、错误与通知槽。内存 ring 只是最近记录的缓存。
+一次 run 的落盘形状（schema 1，`<data>/flow-runs/<run-id>.json`）：trigger、时间、步骤状态与输出预览（前 8 KiB）、错误与通知槽。内存 ring 只是最近记录的缓存。v3 里它是由 journal 重建的只读快照；v2 里它是记录本身。
 _Avoid_: 日志（`flows.log` 是审计线）、checkpoint
 
 **运行预算（Run budget）**:
