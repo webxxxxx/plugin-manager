@@ -4504,6 +4504,46 @@ const CHECKS = [
     },
   },
   {
+    id: "flow-editor-edge-delete-follows-curve",
+    run(page) {
+      const redraw = functionBody(page, "feRedrawEdges");
+      if (!redraw.includes("const center = feEdgeMidpoint(x1, y1, x2, y2)")) {
+        throw new Error("edge labels and the delete icon still use the chord midpoint");
+      }
+      if (!redraw.includes("x: center.x") || !redraw.includes("y: center.y - 7")) {
+        throw new Error("the edge label is not placed on the curve");
+      }
+      if (!redraw.includes("translate(' + center.x + ',' + center.y + ')'")) {
+        throw new Error("the delete icon is not placed on the curve");
+      }
+      const api = new Function(
+        "function feEdgeControlX(x1, x2) {" + functionBody(page, "feEdgeControlX") + "}\n" +
+          "function feEdgePoint(x1, y1, x2, y2, t) {" + functionBody(page, "feEdgePoint") + "}\n" +
+          "function feEdgeMidpoint(x1, y1, x2, y2) {" + functionBody(page, "feEdgeMidpoint") + "}\n" +
+          "return { feEdgeControlX, feEdgePoint, feEdgeMidpoint };",
+      )();
+      const right = api.feEdgeMidpoint(100, 100, 500, 300);
+      if (Math.abs(right.x - 297.9) > 0.5 || Math.abs(right.y - 203.9) > 0.5) {
+        throw new Error("a rightward edge midpoint is " + right.x + "," + right.y + ", not the arc midpoint");
+      }
+      const straight = api.feEdgeMidpoint(100, 100, 500, 100);
+      if (Math.abs(straight.x - 300) > 0.01 || straight.y !== 100) {
+        throw new Error("a straight edge midpoint is " + straight.x + "," + straight.y + ", not the line midpoint");
+      }
+      const left = api.feEdgeMidpoint(500, 100, 100, 300);
+      if (Math.abs(left.x - 447.5) > 0.5 || Math.abs(left.y - 266.8) > 0.5) {
+        throw new Error("a leftward edge midpoint is " + left.x + "," + left.y + ", not the arc midpoint");
+      }
+      return "the delete icon and edge label sit at the arc midpoint of the drawn edge, straight or curved";
+    },
+    mutate(page) {
+      return page.replace(
+        "  let walked = 0;",
+        "  return { x: (x1 + x2) / 2, y: (y1 + y2) / 2 };\n  let walked = 0;",
+      );
+    },
+  },
+  {
     id: "flow-editor-validation-errors-are-chinese",
     run(page) {
       const server = functionBody(page, "feServerIssueChinese");
