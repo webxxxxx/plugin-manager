@@ -58,14 +58,16 @@ pub(crate) use root::install_root;
 /// Preflight a package that has already been streamed into a staging directory.
 /// This mirrors [`crate::manage::verify_package_for`] but never holds the payload
 /// in memory.
+///
+/// Both halves run it: the plugin path before it stops anything, and a package
+/// that routed into the core domain before it is read back into a `Package`
+/// (ADR-0050 revision). It is therefore domain-neutral; the destination is
+/// decided by the caller.
 pub fn prepare_staged(
     staged: &package::StagedPackage,
     opt_in_hooks: bool,
 ) -> Result<Option<Interpreter>, ProblemError> {
     package::validate_manifest(&staged.manifest)?;
-    // The staged path is the plugin half; a package declaring `kind: core`
-    // is refused before the daemon stops anything (ADR-0050 revision).
-    crate::manage::check::verify::ensure_kind_matches(Domain::Plugin, &staged.manifest)?;
     ensure_hooks_allowed_manifest(&staged.manifest, opt_in_hooks)?;
     package::validate_staged_payload(&staged.manifest, &staged.root)?;
     resolve_interpreter(&staged.manifest, interpreter::check)
@@ -87,9 +89,10 @@ pub fn install_staged(
     // when the service is committed, so both paths report the same verdict.
     let id = staged.manifest.id().to_string();
     ensure_hooks_allowed_manifest(&staged.manifest, opt_in_hooks)?;
-    // `install_staged` is the commit of the plugin half: the import and upload
-    // flows build a staged package without going through `prepare_staged`, so
-    // the kind is checked here as well (ADR-0050 revision).
+    // The writer's own invariant: this function renames the tree into a plugin
+    // root, so it must never be handed a package that declares itself a system
+    // component. The daemon routes those into the core transaction before they
+    // get here, which is why the guard is a backstop, not the routing decision.
     crate::manage::check::verify::ensure_kind_matches(Domain::Plugin, &staged.manifest)?;
 
     // The staged tree already sits in the root it will be renamed into: the

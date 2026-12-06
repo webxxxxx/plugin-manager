@@ -134,8 +134,9 @@ pub fn inspect_bytes_with(
 }
 
 /// Byte-slice counterpart of [`verify_package_for`], for the plugin-only
-/// transfer path: an imported bundle is a plugin, so it never reaches the core
-/// domain's stricter policy.
+/// transfer path (the buffered import): a bundle restored there is a plugin, so
+/// it never reaches the core domain's stricter policy. The upload stream does
+/// not come through here — it stages first and the daemon routes the package.
 pub fn verify_bytes_with_fallback(
     bytes: &[u8],
     allow_insecure: bool,
@@ -152,9 +153,8 @@ pub fn verify_bytes_with_fallback(
             ),
         }
     };
-    // The streamed path is the plugin half of the host, whatever the package
-    // says it is (ADR-0050 revision); a `kind: core` package belongs in the
-    // install job, not in an upload.
+    // An import restores a plugin, never a host component: a package that
+    // declares itself a core has no business in a backup (ADR-0050 revision).
     ensure_kind_matches(Domain::Plugin, &package.manifest)?;
     Ok((package, verified))
 }

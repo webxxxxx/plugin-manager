@@ -63,6 +63,15 @@ fn install_staged(
     })
 }
 
+/// The import doors restore plugins, so a package that declares itself a system
+/// component is refused before the RPC. The upload door routes such a package
+/// into the core domain; a backup or a restored `.spk` is not that door
+/// (ADR-0050 revision).
+fn refuse_core_package(manifest: &crate::manage::Manifest) -> Result<(), Vec<u8>> {
+    crate::manage::check::verify::ensure_kind_matches(crate::manage::Domain::Plugin, manifest)
+        .map_err(|error| support::problem_response(&error))
+}
+
 /// The one success body both import routes answer with. The package/backup
 /// route (`import_response`) and the bare-config route (`import_outcome_json`)
 /// only project their input into these four values; the JSON keys, their order,

@@ -122,6 +122,9 @@ impl ImportFlow {
                         Ok(staged) => staged,
                         Err(error) => return support::problem_response(&error),
                     };
+                    if let Err(response) = super::refuse_core_package(&staged.manifest) {
+                        return response;
+                    }
                     let root = staged.root.clone();
                     return match install_staged(
                         config,

@@ -1365,6 +1365,11 @@ fn a_core_package_uploaded_as_a_plugin_installs_as_a_system_component() {
     assert_eq!(installed.status, 200, "{}", installed.body);
     assert_eq!(installed.body["id"], "mcp", "{}", installed.body);
     assert_eq!(installed.body["version"], "1.0.0", "{}", installed.body);
+    assert_eq!(
+        installed.body["kind"], "core",
+        "the response names the half it landed in: {}",
+        installed.body
+    );
 
     let core = sandbox.data.join("cores").join("mcp");
     assert!(
@@ -1384,4 +1389,116 @@ fn a_core_package_uploaded_as_a_plugin_installs_as_a_system_component() {
         !sandbox.data.join("plugins").join("mcp").exists(),
         "a core package must never land in a plugin root"
     );
+}
+
+/// The insecure opt-in covers plugins only: an unsigned core uploaded through
+/// the plugin door is refused at commit, after routing, and nothing lands in
+/// `data/cores` (ADR-0050 revision).
+#[test]
+fn an_unsigned_core_upload_is_refused_even_when_plugins_allow_unsigned_installs() {
+    let mut sandbox = Sandbox::new();
+    sandbox.allow_insecure_install();
+    let package = unsigned_core_bundle("mcp", "1.0.0");
+    sandbox.start_daemon();
+    let address = sandbox.wait_for_http();
+
+    let refused = request(
+        &address,
+        "POST",
+        "/api/v1/plugins",
+        "application/octet-stream",
+        &package,
+    );
+    assert_eq!(refused.status, 400, "{}", refused.body);
+    let message = refused.body["error"]["message"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    assert!(
+        message.contains("not signed by the host publisher"),
+        "{message}"
+    );
+    assert!(
+        !sandbox.data.join("cores").join("mcp").exists(),
+        "an unsigned core must not land in data/cores: {}",
+        refused.body
+    );
+}
+
+/// One id belongs to one domain: a core package that routes into `data/cores`
+/// cannot take the id of an installed plugin (ADR-0050 revision keeps the old
+/// refusal, so the operator has to uninstall first).
+#[test]
+fn a_core_package_cannot_take_the_id_of_an_installed_plugin() {
+    let mut sandbox = Sandbox::new();
+    let key = SigningKey::from_bytes(&[37u8; 32]);
+    fs::write(
+        sandbox.trust.join("test.pub"),
+        pem_from_public(&key.verifying_key().to_bytes()),
+    )
+    .expect("trust key");
+    let plugin = plugin_bundle(&key, "mcp", "1.0.0", None, false);
+    sandbox.start_daemon();
+    let address = sandbox.wait_for_http();
+    let installed = request(
+        &address,
+        "POST",
+        "/api/v1/plugins",
+        "application/octet-stream",
+        &plugin,
+    );
+    assert_eq!(installed.status, 200, "{}", installed.body);
+    assert!(sandbox.data.join("plugins").join("mcp").is_dir());
+
+    let core = core_bundle(&key, "mcp", "1.0.0", None);
+    let refused = request(
+        &address,
+        "POST",
+        "/api/v1/plugins",
+        "application/octet-stream",
+        &core,
+    );
+    assert_eq!(refused.status, 409, "{}", refused.body);
+    let message = refused.body["error"]["message"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    assert!(message.contains("installed plugin"), "{message}");
+    assert!(
+        !sandbox.data.join("cores").join("mcp").exists(),
+        "the refused core must not be written: {}",
+        refused.body
+    );
+}
+
+/// The import door restores plugins: a `.spk` that declares itself a system
+/// component is refused there instead of being routed like an upload
+/// (ADR-0050 revision).
+#[test]
+fn importing_a_core_package_is_refused() {
+    let mut sandbox = Sandbox::new();
+    let key = SigningKey::from_bytes(&[37u8; 32]);
+    fs::write(
+        sandbox.trust.join("test.pub"),
+        pem_from_public(&key.verifying_key().to_bytes()),
+    )
+    .expect("trust key");
+    let core = core_bundle(&key, "mcp", "1.0.0", None);
+    sandbox.start_daemon();
+    let address = sandbox.wait_for_http();
+
+    let refused = request(
+        &address,
+        "POST",
+        "/api/v1/import",
+        "application/octet-stream",
+        &core,
+    );
+    assert_eq!(refused.status, 409, "{}", refused.body);
+    let message = refused.body["error"]["message"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    assert!(message.contains("system component package"), "{message}");
+    assert!(!sandbox.data.join("cores").join("mcp").exists());
 }

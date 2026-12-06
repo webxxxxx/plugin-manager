@@ -192,6 +192,14 @@ pub(crate) fn core_bundle(
     signed_package(key, manifest, &files)
 }
 
+/// A core package with no signature at all: `allow_insecure_install` covers
+/// plugins, never the core domain (ADR-0050 revision).
+pub(crate) fn unsigned_core_bundle(id: &str, version: &str) -> Vec<u8> {
+    let (mut manifest, files) = plugin_parts(id, version, None, false);
+    manifest["kind"] = json!("core");
+    unsigned_package(manifest, &files)
+}
+
 /// A plain plugin that also carries a config schema beside its template.
 pub(crate) fn schema_plugin_bundle(
     key: &SigningKey,
