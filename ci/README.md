@@ -23,9 +23,11 @@ signed package for one target:
      --outdir incoming/core` — selects the rows for the target, downloads
      `url`, checks the catalog's `size` and that `file` is a bare `.spk` name,
      and writes `incoming/core/files.txt` (empty when the target has no row);
-  2. `plugin verify <file> --pubkey signing.pub` for every listed file, with the
-     binary the job just built (cross rows run it under qemu). A signature or
-     platform mismatch fails the job and names the file;
+  2. `plugin verify <file> --pubkey src/assets/signing.pub` for every listed
+     file, with the binary the job just built (cross rows run it under qemu). A
+     signature or platform mismatch fails the job and names the file. The trust
+     anchor is this repository's publisher key, not a key fetched from the
+     plugins repo: a rewritten catalog and key together must not self-verify;
   3. `python3 tools/package_release.py … --core-dir incoming/core` puts the
      files under `core/`; an empty directory is legal and ships no `core/`.
   The Rust build does not read the catalog and the binary carries no packages.

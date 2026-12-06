@@ -254,7 +254,7 @@ fn land_one(paths: &Paths, payload: &Payload) -> Result<Landed, ProblemError> {
     let id = payload.manifest.id();
     let version = payload.manifest.version.as_str();
     let plugin_dir = paths.cores_dir.join(id);
-    if let Some(current) = current_version(&plugin_dir) {
+    if let Some(current) = crate::manage::model::layout::current_version_at(&plugin_dir) {
         if compare_versions(&current, version) != Ordering::Less {
             return Ok(Landed::Kept);
         }
@@ -318,13 +318,6 @@ fn stage_tree(root: &Path, payload: &Payload) -> Result<(), ProblemError> {
         write_file(&root.join("signature.json"), signature, 0o644)?;
     }
     Ok(())
-}
-
-fn current_version(plugin_dir: &Path) -> Option<String> {
-    fs::read_to_string(plugin_dir.join("current"))
-        .ok()
-        .map(|text| text.trim().to_string())
-        .filter(|text| !text.is_empty())
 }
 
 fn write_file(path: &Path, data: &[u8], mode: u32) -> Result<(), ProblemError> {
@@ -700,6 +693,77 @@ mod tests {
         let root = TempDir::new();
         let dir = write_shipped(&root, &[("README.txt", b"not a package".to_vec())]);
         assert_eq!(unpack_from(&dir, &paths(&root)), Unpacked::default());
+    }
+
+    #[test]
+    fn a_config_template_that_cannot_land_is_a_warning_not_a_rollback() {
+        let root = TempDir::new();
+        let dir = write_shipped(&root, &[("demo-1.0.0.spk", core_package("demo", "1.0.0"))]);
+        let paths = paths(&root);
+        let plugin = paths.cores_dir.join("demo");
+        std::fs::create_dir_all(plugin.join("config.template.sha256"))
+            .expect("block the hash path");
+
+        let unpacked = unpack_from(&dir, &paths);
+
+        assert_eq!(unpacked.installed, vec!["demo@1.0.0"], "{unpacked:?}");
+        assert_eq!(unpacked.warnings.len(), 1, "{unpacked:?}");
+        assert!(
+            unpacked.warnings[0].contains("config template"),
+            "{unpacked:?}"
+        );
+        assert!(plugin.join("current").is_file());
+        assert_eq!(
+            std::fs::read(plugin.join("config")).expect("config"),
+            b"model = \"x\"\n"
+        );
+    }
+
+    #[test]
+    fn a_partial_version_directory_is_replaced() {
+        let root = TempDir::new();
+        let dir = write_shipped(&root, &[("demo-1.0.0.spk", core_package("demo", "1.0.0"))]);
+        let paths = paths(&root);
+        let partial = paths.cores_dir.join("demo").join("1.0.0");
+        std::fs::create_dir_all(&partial).expect("partial tree");
+        std::fs::write(partial.join("junk"), b"leftover").expect("junk");
+
+        let unpacked = unpack_from(&dir, &paths);
+
+        assert_eq!(unpacked.installed, vec!["demo@1.0.0"], "{unpacked:?}");
+        assert!(
+            !partial.join("junk").exists(),
+            "the partial tree was reused"
+        );
+        assert!(partial.join("manifest.json").is_file());
+    }
+
+    #[test]
+    fn an_unsigned_package_lands_without_a_signature_file() {
+        let root = TempDir::new();
+        let payload = b"#!/bin/sh\n".to_vec();
+        let manifest = core_manifest(
+            "demo",
+            "1.0.0",
+            crate::platform::target(),
+            &[("payload/bin/demo", payload.clone(), 0o755)],
+        );
+        let spk = crate::manage::test_support::unsigned_package_from(
+            &manifest,
+            &[("payload/bin/demo", payload, 0o755)],
+        );
+        let dir = write_shipped(&root, &[("demo-1.0.0.spk", spk)]);
+        let paths = paths(&root);
+
+        let unpacked = unpack_from(&dir, &paths);
+
+        assert_eq!(unpacked.installed, vec!["demo@1.0.0"], "{unpacked:?}");
+        assert!(!paths
+            .cores_dir
+            .join("demo")
+            .join("1.0.0")
+            .join("signature.json")
+            .exists());
     }
 
     #[test]

@@ -270,12 +270,14 @@ jobs:
         # binary this job just built.
         run: |
           set -euo pipefail
-          curl -fsSL https://raw.githubusercontent.com/webxxxxx/plugins/main/docs/signing.pub -o signing.pub
           python3 tools/core_packages.py \
             --catalog https://raw.githubusercontent.com/webxxxxx/plugins/main/docs/core.json \
             --target "$TARGET" \
             --outdir incoming/core
       - name: Verify core package signatures
+        # The trust anchor is the publisher key inside this repository
+        # (`src/assets/signing.pub`), not a key fetched from the artifact repo:
+        # a rewritten catalog and key together must not self-verify.
         run: |
           set -euo pipefail
           if [ ! -s incoming/core/files.txt ]; then
@@ -286,9 +288,12 @@ jobs:
           verify=("./plugin")
           if [ -n "${EMULATOR:-}" ]; then
             verify=("$EMULATOR" -cpu max ./plugin)
+          elif [[ "$TARGET" != x86_64-* ]]; then
+            echo "::error::$TARGET ships core packages but has no native runner or emulator; add one"
+            exit 1
           fi
           while IFS= read -r package; do
-            "${verify[@]}" verify "$package" --pubkey signing.pub
+            "${verify[@]}" verify "$package" --pubkey src/assets/signing.pub
           done < incoming/core/files.txt
       - name: Package
         run: |
@@ -357,7 +362,6 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          Invoke-WebRequest -Uri https://raw.githubusercontent.com/webxxxxx/plugins/main/docs/signing.pub -OutFile signing.pub
           python tools/core_packages.py `
             --catalog https://raw.githubusercontent.com/webxxxxx/plugins/main/docs/core.json `
             --target x86_64-pc-windows-msvc `
@@ -373,7 +377,7 @@ jobs:
           }
           Copy-Item "target\x86_64-pc-windows-msvc\release\svcd.exe" plugin.exe -Force
           Get-Content $listing | ForEach-Object {
-            & .\plugin.exe verify $_ --pubkey signing.pub
+            & .\plugin.exe verify $_ --pubkey src\assets\signing.pub
             if ($LASTEXITCODE -ne 0) {
               Write-Output "::error::signature check failed: $_"
               exit 1
@@ -462,7 +466,6 @@ jobs:
         # row ships without touching this job (#639).
         run: |
           set -euo pipefail
-          curl -fsSL https://raw.githubusercontent.com/webxxxxx/plugins/main/docs/signing.pub -o signing.pub
           python3 tools/core_packages.py \
             --catalog https://raw.githubusercontent.com/webxxxxx/plugins/main/docs/core.json \
             --target universal2-apple-darwin \
@@ -476,7 +479,7 @@ jobs:
           fi
           cp dist/stage/svcd plugin
           while IFS= read -r package; do
-            ./plugin verify "$package" --pubkey signing.pub
+            ./plugin verify "$package" --pubkey src/assets/signing.pub
           done < incoming/core/files.txt
       - name: Package
         run: |

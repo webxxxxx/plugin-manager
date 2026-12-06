@@ -21,7 +21,7 @@ next to the binary. `svcd --install` / `svcd upgrade` unpack them into
 
 Usage:
     python3 tools/package_release.py --binary target/.../svcd --target <triple> \\
-        --version 0.1.0 --extra LICENSE --core-dir incoming/cores --outdir dist
+        --version 0.1.0 --extra LICENSE --core-dir incoming/core --outdir dist
     python3 tools/package_release.py --check-archive dist --target <triple>
     python3 tools/package_release.py --selftest
 
@@ -390,9 +390,7 @@ def main(argv=None):
     parser.add_argument("--extra", action="append", default=[], help="additional file to put at the archive root; repeatable")
     parser.add_argument(
         "--core-dir",
-        help="directory of .spk core packages to put under core/ (ADR-0050); may be empty; repeatable",
-        action="append",
-        default=[],
+        help="directory of .spk core packages to put under core/ (ADR-0050); may be empty",
     )
     parser.add_argument(
         "--check-archive",
@@ -435,20 +433,17 @@ def main(argv=None):
         extra_paths.append(path)
 
     shipped = []
-    shipped_names = set()
-    for directory in args.core_dir:
+    if args.core_dir:
+        directory = args.core_dir
         if not os.path.isdir(directory):
             return fail("--core-dir is not a directory: " + directory)
         # An empty directory is legal: the target has no catalog row, so the
         # archive ships no `core/` (#639). The directory must exist, though, so
         # a typo is still an error.
-        found = sorted(glob.glob(os.path.join(directory, "*.spk")))
-        for path in found:
-            name = os.path.basename(path)
-            if name in shipped_names:
-                return fail("duplicate core package: " + name)
-            shipped_names.add(name)
-            shipped.append(path)
+        shipped = sorted(glob.glob(os.path.join(directory, "*.spk")))
+        names = {os.path.basename(path) for path in shipped}
+        if len(names) != len(shipped):
+            return fail("duplicate core package name in " + directory)
 
     archive = build(args.binary, args.target, args.version, extra_paths, args.outdir, shipped)
     print("archive: " + archive)
