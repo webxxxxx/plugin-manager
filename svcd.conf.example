@@ -53,9 +53,11 @@ bind = 127.0.0.1:8787
 # close_action = tray
 #
 # The three roots. Everything else derives from them:
-#   config_dir -> svcd.conf, services.d/, trust.d/, compat.conf
-#   data_dir   -> temp/, run/ (control socket and http.port), and plugins/
-#                 unless plugins_dir below lists other roots
+#   config_dir -> svcd.conf, services.d/ (core definitions; legacy flows are
+#                 still read), trust.d/, compat.conf
+#   data_dir   -> temp/, run/ (control socket and http.port), flows/ (flow
+#                 definitions; the only writable location for one), and
+#                 plugins/ unless plugins_dir below lists other roots
 #   logs_dir   -> svcd.log, <id>.log, <id>-hooks.log, stats.log
 # Defaults: /etc/svcd (Linux config), /Library/Application Support/svcd/config
 # (macOS), %ProgramData%\svcd\config (Windows system mode), and the matching
@@ -138,9 +140,9 @@ bind = 127.0.0.1:8787
 # temp_cleanup_interval_secs = 300
 
 # Supervisor loop cadence, in milliseconds. `rescan_interval_ms` compares the
-# services.d fingerprint and reconciles (0 = never rescan; `svc reload` still
-# works). The daemon scans services.d once at boot without waiting; a late mount
-# is picked up by the rescan. Default: 5000. The legacy
+# definition roots (`services.d` and `<data>/flows`) and reconciles (0 = never
+# rescan; `svc reload` still works). The daemon scans them once at boot without
+# waiting; a late mount is picked up by the rescan. Default: 5000. The legacy
 # `SVCD_RESCAN_INTERVAL_MS` env var still overrides it at startup.
 # rescan_interval_ms = 5000
 
@@ -441,7 +443,9 @@ bind = 127.0.0.1:8787
 # plugins_dir = /Library/Application Support/svcd/plugins
 # Windows:
 # plugins_dir = C:\ProgramData\svcd\plugins
-# services_dir is derived from config_dir and cannot be set: on Linux it is
-# /etc/svcd/services.d, on macOS
-# /Library/Application Support/svcd/config/services.d, on Windows
-# C:\ProgramData\svcd\config\services.d.
+# services_dir and flows_dir are derived and cannot be set: services.d is
+# <config_dir>/services.d (Linux /etc/svcd/services.d, macOS
+# /Library/Application Support/svcd/config/services.d, Windows
+# C:\ProgramData\svcd\config\services.d) and flows is <data_dir>/flows.
+# A flow in services.d is still loaded during the transition; `flow migrate`
+# moves it to <data_dir>/flows, which is the only place a write lands.

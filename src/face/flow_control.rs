@@ -111,6 +111,12 @@ pub(crate) fn parse(
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
         }),
+        "flow.migrate" => Ok(Command::FlowMigrate(
+            params
+                .get("apply")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        )),
         "flow.approve" => Ok(Command::FlowApprove {
             run: params
                 .get("id")

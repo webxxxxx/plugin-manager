@@ -9,28 +9,29 @@ use serde_json::{json, Value};
 
 use crate::kernel::failure::{Problem, ProblemError};
 
-use super::flow_admin::{definition_revision, display_name, find_definition, is_flow_document};
+use super::flow_admin::{definition_revision, display_name, find_flow, is_flow_document};
 use super::host::Supervisor;
 
 /// One stored definition. `file` is the display name the upsert conflict
 /// messages already use, not a host path.
 pub(crate) fn definition(host: &Supervisor, id: &str) -> Result<Value, ProblemError> {
-    let dir = host.config.paths.services_dir.clone();
-    let Some((path, document)) = find_definition(&dir, id).map_err(|error| {
-        Problem::Internal.error(format!("cannot scan {}: {error}", dir.display()))
+    let Some(found) = find_flow(&host.config.paths, id).map_err(|error| {
+        Problem::Internal.error(format!("cannot scan the definition roots: {error}"))
     })?
     else {
         return Err(Problem::UnknownService.error(format!("no definition file for flow \"{id}\"")));
     };
-    if !is_flow_document(&document) {
-        return Err(
-            Problem::Conflict.error(format!("{} is not a flow definition", display_name(&path)))
-        );
+    if !is_flow_document(&found.document) {
+        return Err(Problem::Conflict.error(format!(
+            "{} is not a flow definition",
+            display_name(&found.path)
+        )));
     }
     Ok(json!({
         "id": id,
-        "file": display_name(&path),
-        "revision": definition_revision(&document),
-        "definition": document,
+        "file": display_name(&found.path),
+        "source": found.directory.as_str(),
+        "revision": definition_revision(&found.document),
+        "definition": found.document,
     }))
 }

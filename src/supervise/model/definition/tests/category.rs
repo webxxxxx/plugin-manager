@@ -16,10 +16,7 @@ fn a_flow_category_is_an_optional_lowercase_slug() {
     let mut definition = flow_definition("digest");
     definition["category"] = json!("operations");
     write_definition(&dir, "digest", definition);
-    let loaded = load_services(
-        &services_dir(&dir),
-        &crate::platform::limits::test_default(),
-    );
+    let loaded = load(&dir);
     assert!(loaded.issues.is_empty(), "{:?}", loaded.issues);
     assert_eq!(
         loaded
@@ -32,10 +29,7 @@ fn a_flow_category_is_an_optional_lowercase_slug() {
 
     let undeclared = TempDir::new();
     write_definition(&undeclared, "digest", flow_definition("digest"));
-    let loaded = load_services(
-        &services_dir(&undeclared),
-        &crate::platform::limits::test_default(),
-    );
+    let loaded = load(&undeclared);
     assert_eq!(
         loaded
             .registry
@@ -58,10 +52,7 @@ fn a_flow_category_with_the_wrong_shape_is_rejected() {
         let mut definition = flow_definition("digest");
         definition["category"] = category.clone();
         write_definition(&dir, "digest", definition);
-        let loaded = load_services(
-            &services_dir(&dir),
-            &crate::platform::limits::test_default(),
-        );
+        let loaded = load(&dir);
         assert!(loaded.registry.get("digest").is_none(), "{category}");
         assert!(
             loaded.issues[0].reason.starts_with("flow.category: "),

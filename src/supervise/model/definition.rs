@@ -11,10 +11,18 @@ use crate::kernel::registry::{
     Exec, Hook, Kind, Lifecycle, Ready, Registry, Restart, Service, State, RESERVED_ID,
 };
 
+mod flow;
+mod origin;
+mod scripts;
+
+pub use origin::{DefinitionDir, DefinitionOrigin};
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LoadIssue {
-    /// File name inside `services.d`; `None` means the directory itself failed.
+    /// File name inside its root; `None` means the directory itself failed.
     pub file: Option<String>,
+    /// The root the file was read from; `Services` is the historical wording.
+    pub directory: DefinitionDir,
     /// Best-effort service id, used to explain a rejected `svc status <id>`.
     pub id: String,
     pub reason: String,
@@ -22,55 +30,124 @@ pub struct LoadIssue {
 
 impl fmt::Display for LoadIssue {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let root = self.directory.as_str();
         match &self.file {
-            Some(file) => write!(f, "services.d/{}: {}", file, self.reason),
-            None => write!(f, "services.d: {}", self.reason),
+            Some(file) => write!(f, "{}/{}: {}", root, file, self.reason),
+            None => write!(f, "{}: {}", root, self.reason),
         }
     }
 }
 
-mod flow;
-mod scripts;
-
 pub struct Loaded {
     pub registry: Registry,
     pub issues: Vec<LoadIssue>,
-    /// The file that declared each id, when a file declared it. The flow
-    /// resolver runs after plugins are merged and still needs the file name
-    /// for its `LoadIssue`.
-    pub sources: BTreeMap<String, Option<String>>,
+    /// The file that declared each id and the root it came from. The flow
+    /// resolver runs after plugins are merged and still needs the source for
+    /// its `LoadIssue`; the supervisor also projects the root as `flow.list`'s
+    /// `source` field.
+    pub sources: BTreeMap<String, DefinitionOrigin>,
+    /// Loadable flows still living in `services.d` (the legacy layout). The
+    /// callers log these on every reload so the migration is visible.
+    pub notices: Vec<String>,
 }
 
-/// Load the built-in `svc` plus `services.d/*.json`. A rejected definition is
-/// skipped with a readable reason; one bad file does not hide the others.
+/// Load the built-in `svc`, `services.d/*.json` and `<data>/flows/*.json`. A
+/// rejected definition is skipped with a readable reason; one bad file does not
+/// hide the others.
+///
+/// `services.d` is still scanned for legacy flows (ADR-0050), but `flows` is the
+/// only writable location for one. A flow id that appears in both roots resolves
+/// to the `flows` copy; the legacy file is reported as an issue so the
+/// migration stays visible. A core definition keeps its id: a flow in
+/// `data/flows` never shadows a process service.
 ///
 /// The root-owned, 0640 layout is a deployment invariant enforced by the OS
 /// package manager; this loader assumes the configuration directory is trusted.
-pub fn load_services(services_dir: &Path, limits: &crate::platform::limits::Limits) -> Loaded {
+pub fn load_services(
+    services_dir: &Path,
+    flows_dir: &Path,
+    limits: &crate::platform::limits::Limits,
+) -> Loaded {
     let mut registry = Registry::with_builtin(limits);
     let mut issues = Vec::new();
-    let mut sources: BTreeMap<String, Option<String>> = BTreeMap::new();
+    let mut sources: BTreeMap<String, DefinitionOrigin> = BTreeMap::new();
 
-    let entries = match fs::read_dir(services_dir) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Loaded {
-                registry,
-                issues,
-                sources: BTreeMap::new(),
-            };
+    load_definition_dir(
+        services_dir,
+        DefinitionDir::Services,
+        &mut registry,
+        &mut issues,
+        &mut sources,
+        limits,
+    );
+    scripts::load_scripts(services_dir, &mut registry, &mut issues, &sources, limits);
+    // Flows load last: a flow never takes an id a core definition or a drop-in
+    // script already owns, and between two flow files the new root wins.
+    load_definition_dir(
+        flows_dir,
+        DefinitionDir::Flows,
+        &mut registry,
+        &mut issues,
+        &mut sources,
+        limits,
+    );
+
+    // A cycle is rejected at load, as the spec requires, but only the services
+    // that participate in it are dropped. Removing each cycle terminates.
+    while let Some(cycle) = registry.find_cycle() {
+        if cycle.iter().any(|id| id == RESERVED_ID) {
+            break;
         }
+        let path = format!("{} -> {}", cycle.join(" -> "), cycle[0]);
+        for id in cycle {
+            let is_flow = registry.get(&id).is_some_and(is_flow_service);
+            let origin = sources.get(&id);
+            registry.remove(&id);
+            issues.push(LoadIssue {
+                file: origin.map(|origin| origin.file.clone()),
+                directory: origin
+                    .map(|origin| origin.directory)
+                    .unwrap_or(DefinitionDir::Services),
+                id,
+                // A flow cycle is reported with the stable flow code; a plain
+                // service cycle keeps the historical wording.
+                reason: if is_flow {
+                    format!("flow.edge: flow dependency cycle: {}", path)
+                } else {
+                    format!("dependency cycle: {}", path)
+                },
+            });
+        }
+    }
+
+    let notices = legacy_flow_notices(&registry, &sources);
+    Loaded {
+        registry,
+        issues,
+        sources,
+        notices,
+    }
+}
+
+fn load_definition_dir(
+    dir: &Path,
+    directory: DefinitionDir,
+    registry: &mut Registry,
+    issues: &mut Vec<LoadIssue>,
+    sources: &mut BTreeMap<String, DefinitionOrigin>,
+    limits: &crate::platform::limits::Limits,
+) {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
         Err(error) => {
             issues.push(LoadIssue {
                 file: None,
+                directory,
                 id: String::new(),
-                reason: format!("cannot read services.d: {}", error),
+                reason: format!("cannot read {}: {}", directory.as_str(), error),
             });
-            return Loaded {
-                registry,
-                issues,
-                sources: BTreeMap::new(),
-            };
+            return;
         }
     };
 
@@ -88,73 +165,139 @@ pub fn load_services(services_dir: &Path, limits: &crate::platform::limits::Limi
             .file_name()
             .and_then(|name| name.to_str())
             .map(str::to_string);
-        match load_one(&path, limits) {
-            Ok(mut service) => {
-                if services_dir
-                    .join(format!("{}.disabled", service.id))
-                    .exists()
-                {
-                    service.enabled = false;
-                }
-                let id = service.id.clone();
-                match registry.insert(service) {
-                    Ok(()) => {
-                        sources.insert(id, file);
-                    }
-                    Err(reason) => issues.push(LoadIssue { file, id, reason }),
-                }
+        let mut service = match load_one(&path, directory, limits) {
+            Ok(service) => service,
+            Err(issue) => {
+                issues.push(issue);
+                continue;
             }
-            Err(issue) => issues.push(issue),
-        }
-    }
-
-    scripts::load_scripts(services_dir, &mut registry, &mut issues, &sources, limits);
-
-    // A cycle is rejected at load, as the spec requires, but only the services
-    // that participate in it are dropped. Removing each cycle terminates.
-    while let Some(cycle) = registry.find_cycle() {
-        if cycle.iter().any(|id| id == RESERVED_ID) {
-            break;
-        }
-        let path = format!("{} -> {}", cycle.join(" -> "), cycle[0]);
-        for id in cycle {
-            let is_flow = registry
-                .get(&id)
-                .and_then(|service| service.impl_ref.as_ref())
-                .is_some_and(|reference| reference.tag == crate::kernel::registry::COMPOSITE_TAG);
-            registry.remove(&id);
+        };
+        if directory == DefinitionDir::Flows && !is_flow_service(&service) {
             issues.push(LoadIssue {
-                file: sources.get(&id).cloned().flatten(),
-                id,
-                // A flow cycle is reported with the stable flow code; a plain
-                // service cycle keeps the historical wording.
-                reason: if is_flow {
-                    format!("flow.edge: flow dependency cycle: {}", path)
-                } else {
-                    format!("dependency cycle: {}", path)
-                },
+                file,
+                directory,
+                id: service.id,
+                reason:
+                    "data/flows only holds flow definitions; define core services in services.d"
+                        .into(),
             });
+            continue;
+        }
+        if dir.join(format!("{}.disabled", service.id)).exists() {
+            service.enabled = false;
+        }
+        let id = service.id.clone();
+        let origin = DefinitionOrigin {
+            directory,
+            file: file.clone().unwrap_or_default(),
+        };
+        if directory == DefinitionDir::Flows {
+            if let Some(existing) = registry.get(&id) {
+                if !is_flow_service(existing) {
+                    issues.push(LoadIssue {
+                        file,
+                        directory,
+                        id,
+                        reason: format!(
+                            "id already belongs to a {} service; a flow in data/flows cannot replace it",
+                            existing.kind.as_str()
+                        ),
+                    });
+                    continue;
+                }
+                let previous = sources.get(&id).cloned();
+                if previous
+                    .as_ref()
+                    .is_some_and(|previous| previous.directory == DefinitionDir::Flows)
+                {
+                    let loaded_from = previous.expect("checked above");
+                    issues.push(LoadIssue {
+                        file,
+                        directory,
+                        id,
+                        reason: format!(
+                            "duplicate flow id; the first file from {loaded_from} already declared it"
+                        ),
+                    });
+                    continue;
+                }
+                // The new root wins over a legacy flow file. The legacy file is
+                // reported against its own name so a reader sees both paths.
+                if let Err(reason) = registry.replace(service) {
+                    issues.push(LoadIssue {
+                        file,
+                        directory,
+                        id,
+                        reason,
+                    });
+                    continue;
+                }
+                sources.insert(id.clone(), origin.clone());
+                if let Some(previous) = previous {
+                    issues.push(LoadIssue {
+                        file: Some(previous.file.clone()),
+                        directory: previous.directory,
+                        id,
+                        reason: format!("{origin} wins; migrate this copy or delete it"),
+                    });
+                }
+                continue;
+            }
+        }
+        match registry.insert(service) {
+            Ok(()) => {
+                sources.insert(id, origin);
+            }
+            Err(reason) => issues.push(LoadIssue {
+                file,
+                directory,
+                id,
+                reason,
+            }),
         }
     }
+}
 
-    Loaded {
-        registry,
-        issues,
-        sources,
-    }
+/// Loadable flows that still live in the legacy root. Reported once per reload
+/// so an operator sees the transition without reading `flow.list` first.
+fn legacy_flow_notices(
+    registry: &Registry,
+    sources: &BTreeMap<String, DefinitionOrigin>,
+) -> Vec<String> {
+    sources
+        .iter()
+        .filter(|(_, origin)| origin.directory == DefinitionDir::Services)
+        .filter(|(id, _)| registry.get(id).is_some_and(is_flow_service))
+        .map(|(id, origin)| {
+            format!(
+                "flow \"{id}\" is still defined in {origin}; run `flow migrate --apply` to move it to data/flows"
+            )
+        })
+        .collect()
+}
+
+pub(crate) fn is_flow_service(service: &Service) -> bool {
+    service
+        .impl_ref
+        .as_ref()
+        .is_some_and(|reference| reference.tag == crate::kernel::registry::COMPOSITE_TAG)
 }
 
 /// Second phase for flow definitions: run after the registry is assembled
 /// (`services.d` files plus plugins) and before it is handed to the supervisor.
 pub fn resolve_flow_services(
     registry: &mut Registry,
-    sources: &BTreeMap<String, Option<String>>,
+    sources: &BTreeMap<String, DefinitionOrigin>,
     limits: &crate::platform::limits::Limits,
 ) -> Vec<LoadIssue> {
     flow::resolve_flow_services(registry, sources, limits)
 }
 
-fn load_one(path: &Path, limits: &crate::platform::limits::Limits) -> Result<Service, LoadIssue> {
+fn load_one(
+    path: &Path,
+    directory: DefinitionDir,
+    limits: &crate::platform::limits::Limits,
+) -> Result<Service, LoadIssue> {
     let file = path
         .file_name()
         .and_then(|name| name.to_str())
@@ -166,6 +309,7 @@ fn load_one(path: &Path, limits: &crate::platform::limits::Limits) -> Result<Ser
         .to_string();
     let fail = |id: &str, reason: String| LoadIssue {
         file: file.clone(),
+        directory,
         id: id.to_string(),
         reason,
     };
@@ -176,6 +320,7 @@ fn load_one(path: &Path, limits: &crate::platform::limits::Limits) -> Result<Ser
         .map_err(|error| fail(&stem, format!("invalid JSON: {}", error)))?;
     parse_definition(&value, &stem, limits).map_err(|error| LoadIssue {
         file,
+        directory,
         id: error.id,
         reason: error.reason,
     })
@@ -546,6 +691,5 @@ fn convert_hook(
         interpreter: None,
     })
 }
-
 #[cfg(test)]
 mod tests;

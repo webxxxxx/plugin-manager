@@ -4,9 +4,23 @@ use super::*;
 use crate::platform::test_support::TempDir;
 use serde_json::json;
 mod category;
+mod storage;
 
 fn services_dir(dir: &TempDir) -> PathBuf {
     dir.0.join("services.d")
+}
+
+fn flows_dir(dir: &TempDir) -> PathBuf {
+    dir.0.join("flows")
+}
+
+/// The production entry point with both definition roots under one temp tree.
+fn load(dir: &TempDir) -> Loaded {
+    load_services(
+        &services_dir(dir),
+        &flows_dir(dir),
+        &crate::platform::limits::test_default(),
+    )
 }
 
 fn write_definition(dir: &TempDir, name: &str, definition: Value) {
@@ -16,6 +30,15 @@ fn write_definition(dir: &TempDir, name: &str, definition: Value) {
         serde_json::to_vec_pretty(&definition).expect("serialize definition"),
     )
     .expect("write definition");
+}
+
+fn write_flows_definition(dir: &TempDir, name: &str, definition: Value) {
+    fs::create_dir_all(flows_dir(dir)).expect("create flows");
+    fs::write(
+        flows_dir(dir).join(format!("{}.json", name)),
+        serde_json::to_vec_pretty(&definition).expect("serialize definition"),
+    )
+    .expect("write flow definition");
 }
 
 fn disable_definition(dir: &TempDir, id: &str) {
@@ -88,6 +111,7 @@ fn definition(id: &str) -> Value {
 fn load_issue_display_names_the_file_or_the_directory() {
     let issue = LoadIssue {
         file: Some("demo.json".into()),
+        directory: DefinitionDir::Services,
         id: "demo".into(),
         reason: "bad definition".into(),
     };
@@ -95,10 +119,11 @@ fn load_issue_display_names_the_file_or_the_directory() {
 
     let issue = LoadIssue {
         file: None,
+        directory: DefinitionDir::Flows,
         id: String::new(),
-        reason: "cannot read services.d".into(),
+        reason: "cannot read flows".into(),
     };
-    assert_eq!(issue.to_string(), "services.d: cannot read services.d");
+    assert_eq!(issue.to_string(), "flows: cannot read flows");
 }
 
 #[test]
@@ -106,10 +131,7 @@ fn loads_a_core_definition_next_to_the_builtin_svc() {
     let dir = TempDir::new();
     write_definition(&dir, "demo", definition("demo"));
 
-    let loaded = load_services(
-        &services_dir(&dir),
-        &crate::platform::limits::test_default(),
-    );
+    let loaded = load(&dir);
 
     assert!(loaded.issues.is_empty(), "issues: {:?}", loaded.issues);
     let demo = loaded.registry.get("demo").expect("demo is registered");
@@ -140,10 +162,7 @@ fn loads_a_core_definition_next_to_the_builtin_svc() {
 #[test]
 fn a_missing_services_dir_still_loads_the_builtin() {
     let dir = TempDir::new();
-    let loaded = load_services(
-        &services_dir(&dir),
-        &crate::platform::limits::test_default(),
-    );
+    let loaded = load(&dir);
 
     assert!(loaded.issues.is_empty());
     let ids: Vec<&str> = loaded.registry.values().map(|s| s.id.as_str()).collect();
@@ -155,10 +174,7 @@ fn a_disabled_marker_turns_off_enabled() {
     write_definition(&dir, "demo", definition("demo"));
     disable_definition(&dir, "demo");
 
-    let loaded = load_services(
-        &services_dir(&dir),
-        &crate::platform::limits::test_default(),
-    );
+    let loaded = load(&dir);
 
     let demo = loaded.registry.get("demo").expect("demo");
     assert!(!demo.enabled);
@@ -171,10 +187,7 @@ fn ignores_unknown_fields() {
     body["future_field"] = json!({"anything": true});
     write_definition(&dir, "demo", body);
 
-    let loaded = load_services(
-        &services_dir(&dir),
-        &crate::platform::limits::test_default(),
-    );
+    let loaded = load(&dir);
 
     assert!(loaded.issues.is_empty(), "issues: {:?}", loaded.issues);
     assert!(loaded.registry.get("demo").is_some());
@@ -188,10 +201,7 @@ fn rejects_every_spk_only_field() {
         body[field] = json!("anything");
         write_definition(&dir, "demo", body);
 
-        let loaded = load_services(
-            &services_dir(&dir),
-            &crate::platform::limits::test_default(),
-        );
+        let loaded = load(&dir);
 
         assert!(
             loaded.registry.get("demo").is_none(),
@@ -219,10 +229,7 @@ fn rejects_the_reserved_svc_id() {
     let dir = TempDir::new();
     write_definition(&dir, RESERVED_ID, definition(RESERVED_ID));
 
-    let loaded = load_services(
-        &services_dir(&dir),
-        &crate::platform::limits::test_default(),
-    );
+    let loaded = load(&dir);
 
     assert_eq!(loaded.registry.values().count(), 4);
     assert_eq!(
@@ -244,10 +251,7 @@ fn trusts_the_json_id_over_the_file_name() {
     let dir = TempDir::new();
     write_definition(&dir, "some-file", definition("demo"));
 
-    let loaded = load_services(
-        &services_dir(&dir),
-        &crate::platform::limits::test_default(),
-    );
+    let loaded = load(&dir);
 
     assert!(loaded.issues.is_empty(), "issues: {:?}", loaded.issues);
     assert!(loaded.registry.get("demo").is_some());
@@ -259,10 +263,7 @@ fn rejects_two_files_that_claim_the_same_id() {
     write_definition(&dir, "a", definition("demo"));
     write_definition(&dir, "b", definition("demo"));
 
-    let loaded = load_services(
-        &services_dir(&dir),
-        &crate::platform::limits::test_default(),
-    );
+    let loaded = load(&dir);
 
     assert!(loaded.registry.get("demo").is_some());
     assert_eq!(loaded.issues.len(), 1, "issues: {:?}", loaded.issues);
@@ -277,10 +278,7 @@ fn rejects_a_relative_exec_path() {
     body["exec"]["path"] = json!("payload/demo");
     write_definition(&dir, "demo", body);
 
-    let loaded = load_services(
-        &services_dir(&dir),
-        &crate::platform::limits::test_default(),
-    );
+    let loaded = load(&dir);
 
     assert!(loaded.registry.get("demo").is_none());
     assert!(loaded.issues[0].reason.contains("must be absolute"));
@@ -297,10 +295,7 @@ fn rejects_bad_schema_protocol_and_ready() {
         body[field] = value;
         write_definition(&dir, "demo", body);
 
-        let loaded = load_services(
-            &services_dir(&dir),
-            &crate::platform::limits::test_default(),
-        );
+        let loaded = load(&dir);
 
         assert_eq!(loaded.issues.len(), 1, "{}: {:?}", field, loaded.issues);
         assert!(
@@ -316,10 +311,7 @@ fn rejects_bad_schema_protocol_and_ready() {
     body["exec"]["ready"] = json!("later");
     write_definition(&dir, "demo", body);
 
-    let loaded = load_services(
-        &services_dir(&dir),
-        &crate::platform::limits::test_default(),
-    );
+    let loaded = load(&dir);
 
     assert!(loaded.issues[0].reason.contains("exec.ready"));
 }
@@ -331,10 +323,7 @@ fn rejects_core_capabilities() {
     body["capabilities"] = json!([{ "name": "status", "desc": "a", "inputSchema": {} }]);
     write_definition(&dir, "demo", body);
 
-    let loaded = load_services(
-        &services_dir(&dir),
-        &crate::platform::limits::test_default(),
-    );
+    let loaded = load(&dir);
 
     assert!(loaded.registry.get("demo").is_none());
     assert!(loaded.issues[0].reason.contains("plugin-only"));
@@ -351,10 +340,7 @@ fn parses_lifecycle_hooks_and_defaults_their_timeouts() {
     });
     write_definition(&dir, "demo", body);
 
-    let loaded = load_services(
-        &services_dir(&dir),
-        &crate::platform::limits::test_default(),
-    );
+    let loaded = load(&dir);
 
     assert!(loaded.issues.is_empty(), "issues: {:?}", loaded.issues);
     let lifecycle = loaded
@@ -377,10 +363,7 @@ fn rejects_a_relative_lifecycle_path() {
     body["lifecycle"] = json!({"stop": {"path": "scripts/stop"}});
     write_definition(&dir, "demo", body);
 
-    let loaded = load_services(
-        &services_dir(&dir),
-        &crate::platform::limits::test_default(),
-    );
+    let loaded = load(&dir);
 
     assert!(loaded.registry.get("demo").is_none());
     assert!(loaded.issues[0].reason.contains("must be absolute"));
@@ -393,10 +376,7 @@ fn allows_a_dependency_that_is_not_installed_yet() {
     body["dependencies"] = json!(["not-installed"]);
     write_definition(&dir, "demo", body);
 
-    let loaded = load_services(
-        &services_dir(&dir),
-        &crate::platform::limits::test_default(),
-    );
+    let loaded = load(&dir);
 
     assert!(loaded.issues.is_empty(), "issues: {:?}", loaded.issues);
     assert!(loaded.registry.get("demo").is_some());
@@ -413,10 +393,7 @@ fn rejects_a_dependency_cycle_and_drops_only_its_members() {
     write_definition(&dir, "b", b);
     write_definition(&dir, "c", definition("c"));
 
-    let loaded = load_services(
-        &services_dir(&dir),
-        &crate::platform::limits::test_default(),
-    );
+    let loaded = load(&dir);
 
     assert!(loaded.registry.get("a").is_none());
     assert!(loaded.registry.get("b").is_none());
@@ -445,10 +422,7 @@ fn a_script_declares_its_restart_policy() {
         "#!/bin/sh\nRESTART=always\nstart() { :; }\n",
     );
 
-    let loaded = load_services(
-        &services_dir(&dir),
-        &crate::platform::limits::test_default(),
-    );
+    let loaded = load(&dir);
 
     assert!(loaded.issues.is_empty(), "issues: {:?}", loaded.issues);
     assert_eq!(
@@ -487,10 +461,7 @@ fn a_json_definition_defaults_to_on_failure_and_honours_restart() {
     one_shot["remain_after_exit"] = serde_json::json!(true);
     write_definition(&dir, "one-shot", one_shot);
 
-    let loaded = load_services(
-        &services_dir(&dir),
-        &crate::platform::limits::test_default(),
-    );
+    let loaded = load(&dir);
 
     assert!(loaded.issues.is_empty(), "issues: {:?}", loaded.issues);
     assert_eq!(
@@ -539,10 +510,7 @@ fn rejects_remain_after_exit_for_a_notify_ready_definition() {
         body["remain_after_exit"] = json!(true);
         write_definition(&dir, "odd", body);
 
-        let loaded = load_services(
-            &services_dir(&dir),
-            &crate::platform::limits::test_default(),
-        );
+        let loaded = load(&dir);
 
         assert!(
             loaded.registry.get("odd").is_none(),
@@ -570,10 +538,7 @@ fn port_readiness_needs_a_port_and_only_uses_it_with_port_ready() {
     let mut body = definition("port");
     body["exec"]["ready"] = json!("port");
     write_definition(&dir, "port", body);
-    let loaded = load_services(
-        &services_dir(&dir),
-        &crate::platform::limits::test_default(),
-    );
+    let loaded = load(&dir);
     assert!(loaded.registry.get("port").is_none());
     assert_eq!(loaded.issues.len(), 1, "{:?}", loaded.issues);
     assert!(
@@ -587,10 +552,7 @@ fn port_readiness_needs_a_port_and_only_uses_it_with_port_ready() {
     let mut body = definition("port");
     body["exec"]["port"] = json!(7893);
     write_definition(&dir, "port", body);
-    let loaded = load_services(
-        &services_dir(&dir),
-        &crate::platform::limits::test_default(),
-    );
+    let loaded = load(&dir);
     assert!(loaded.registry.get("port").is_none());
     assert!(
         loaded.issues[0].reason.contains("exec.port"),
@@ -604,10 +566,7 @@ fn port_readiness_needs_a_port_and_only_uses_it_with_port_ready() {
     body["exec"]["ready"] = json!("port");
     body["exec"]["port"] = json!(7893);
     write_definition(&dir, "port", body);
-    let loaded = load_services(
-        &services_dir(&dir),
-        &crate::platform::limits::test_default(),
-    );
+    let loaded = load(&dir);
     let service = loaded.registry.get("port").expect("loaded");
     assert_eq!(
         service.exec.as_ref().expect("exec").ready,
@@ -627,10 +586,7 @@ fn rejects_a_started_action_on_a_one_shot_definition() {
     body["lifecycle"] = json!({"started": {"path": hook}});
     write_definition(&dir, "odd", body);
 
-    let loaded = load_services(
-        &services_dir(&dir),
-        &crate::platform::limits::test_default(),
-    );
+    let loaded = load(&dir);
 
     assert!(loaded.registry.get("odd").is_none());
     assert_eq!(loaded.issues.len(), 1, "{:?}", loaded.issues);
@@ -651,10 +607,7 @@ fn keeps_notify_services_and_exec_one_shots_loadable() {
     one_shot["remain_after_exit"] = json!(true);
     write_definition(&dir, "one-shot", one_shot);
 
-    let loaded = load_services(
-        &services_dir(&dir),
-        &crate::platform::limits::test_default(),
-    );
+    let loaded = load(&dir);
 
     assert!(loaded.issues.is_empty(), "issues: {:?}", loaded.issues);
     let notify = loaded.registry.get("notify").expect("notify");
@@ -674,10 +627,7 @@ fn loads_a_drop_in_script_as_a_core_service() {
     let dir = TempDir::new();
     write_script(&dir, &script_name("demo"), all_actions_body());
 
-    let loaded = load_services(
-        &services_dir(&dir),
-        &crate::platform::limits::test_default(),
-    );
+    let loaded = load(&dir);
 
     assert!(loaded.issues.is_empty(), "issues: {:?}", loaded.issues);
     let demo = loaded.registry.get("demo").expect("demo");
@@ -703,10 +653,7 @@ fn a_script_without_actions_runs_from_the_top() {
     let dir = TempDir::new();
     write_script(&dir, &script_name("demo"), "#!/bin/sh\r\n");
 
-    let loaded = load_services(
-        &services_dir(&dir),
-        &crate::platform::limits::test_default(),
-    );
+    let loaded = load(&dir);
 
     assert!(loaded.issues.is_empty(), "issues: {:?}", loaded.issues);
     let demo = loaded.registry.get("demo").expect("demo");
@@ -720,10 +667,7 @@ fn only_declared_actions_become_lifecycle_hooks() {
     let dir = TempDir::new();
     write_script(&dir, &script_name("demo"), start_only_body());
 
-    let loaded = load_services(
-        &services_dir(&dir),
-        &crate::platform::limits::test_default(),
-    );
+    let loaded = load(&dir);
 
     let demo = loaded.registry.get("demo").expect("demo");
     assert_eq!(demo.exec.as_ref().expect("exec").args, ["start"]);
@@ -741,10 +685,7 @@ fn actions_in_comments_are_not_declared() {
     let body = "#!/bin/sh\n# start() { :; }\n# stop() { :; }\n# status() { :; }\n";
     write_script(&dir, &script_name("demo"), body);
 
-    let loaded = load_services(
-        &services_dir(&dir),
-        &crate::platform::limits::test_default(),
-    );
+    let loaded = load(&dir);
 
     let demo = loaded.registry.get("demo").expect("demo");
     assert!(demo.exec.as_ref().expect("exec").args.is_empty());
@@ -761,10 +702,7 @@ fn a_case_branch_declares_a_shell_action() {
         "#!/bin/sh\ncase \"$1\" in\n  start)\n    :;;\n  status)\n    :;;\nesac\n",
     );
 
-    let loaded = load_services(
-        &services_dir(&dir),
-        &crate::platform::limits::test_default(),
-    );
+    let loaded = load(&dir);
 
     let demo = loaded.registry.get("demo").expect("demo");
     assert_eq!(demo.exec.as_ref().expect("exec").args, ["start"]);
@@ -781,10 +719,7 @@ fn a_disabled_marker_turns_off_a_script() {
     write_script(&dir, &script_name("demo"), "");
     disable_definition(&dir, "demo");
 
-    let loaded = load_services(
-        &services_dir(&dir),
-        &crate::platform::limits::test_default(),
-    );
+    let loaded = load(&dir);
 
     assert!(!loaded.registry.get("demo").expect("demo").enabled);
 }
@@ -795,10 +730,7 @@ fn a_json_definition_wins_over_a_script_with_the_same_id() {
     write_definition(&dir, "demo", definition("demo"));
     write_script(&dir, &script_name("demo"), "");
 
-    let loaded = load_services(
-        &services_dir(&dir),
-        &crate::platform::limits::test_default(),
-    );
+    let loaded = load(&dir);
 
     let demo = loaded.registry.get("demo").expect("demo");
     assert!(demo.lifecycle.is_none());
@@ -818,10 +750,7 @@ fn rejects_the_reserved_daemon_id() {
     let dir = TempDir::new();
     write_definition(&dir, id, definition(id));
 
-    let loaded = load_services(
-        &services_dir(&dir),
-        &crate::platform::limits::test_default(),
-    );
+    let loaded = load(&dir);
 
     assert!(loaded
         .issues
@@ -835,10 +764,7 @@ fn rejects_invalid_and_reserved_script_ids() {
     write_script(&dir, &script_name("bad.name"), "");
     write_script(&dir, &script_name("svc"), "");
 
-    let loaded = load_services(
-        &services_dir(&dir),
-        &crate::platform::limits::test_default(),
-    );
+    let loaded = load(&dir);
 
     assert_eq!(loaded.issues.len(), 2, "issues: {:?}", loaded.issues);
     assert!(loaded
@@ -861,10 +787,7 @@ fn loads_a_powershell_script() {
         "function Start { }\r\nfunction Stop { }\r\n",
     );
 
-    let loaded = load_services(
-        &services_dir(&dir),
-        &crate::platform::limits::test_default(),
-    );
+    let loaded = load(&dir);
 
     assert!(loaded.issues.is_empty(), "issues: {:?}", loaded.issues);
     let demo = loaded.registry.get("demo").expect("demo");
@@ -886,10 +809,7 @@ fn rejects_a_non_executable_script() {
     let path = services_dir(&dir).join(&name);
     fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).expect("chmod");
 
-    let loaded = load_services(
-        &services_dir(&dir),
-        &crate::platform::limits::test_default(),
-    );
+    let loaded = load(&dir);
 
     assert!(loaded.registry.get("demo").is_none());
     assert!(loaded.issues[0].reason.contains("executable"));
@@ -904,10 +824,7 @@ fn rejects_a_symlinked_script() {
     fs::create_dir_all(services_dir(&dir)).expect("services.d");
     std::os::unix::fs::symlink(&target, services_dir(&dir).join("demo.sh")).expect("symlink");
 
-    let loaded = load_services(
-        &services_dir(&dir),
-        &crate::platform::limits::test_default(),
-    );
+    let loaded = load(&dir);
 
     assert!(loaded.registry.get("demo").is_none());
     assert!(loaded.issues[0].reason.contains("symlink"));
@@ -975,10 +892,7 @@ fn loads_a_flow_as_a_core_service_without_exec() {
     let dir = TempDir::new();
     write_definition(&dir, "nightly", flow_definition("nightly"));
 
-    let loaded = load_services(
-        &services_dir(&dir),
-        &crate::platform::limits::test_default(),
-    );
+    let loaded = load(&dir);
 
     assert!(loaded.issues.is_empty(), "{:?}", loaded.issues);
     let service = loaded.registry.get("nightly").expect("flow service");
@@ -1009,10 +923,7 @@ fn a_definition_declares_exactly_one_carrier() {
         let id = body["id"].as_str().expect("id").to_string();
         write_definition(&dir, &id, body);
 
-        let loaded = load_services(
-            &services_dir(&dir),
-            &crate::platform::limits::test_default(),
-        );
+        let loaded = load(&dir);
 
         assert_eq!(loaded.issues.len(), 1, "{:?}", loaded.issues);
         assert!(
@@ -1037,10 +948,7 @@ fn a_flow_may_not_carry_process_fields() {
         body[field] = value;
         write_definition(&dir, "demo", body);
 
-        let loaded = load_services(
-            &services_dir(&dir),
-            &crate::platform::limits::test_default(),
-        );
+        let loaded = load(&dir);
 
         assert_eq!(loaded.issues.len(), 1, "{field}: {:?}", loaded.issues);
         assert!(
@@ -1059,10 +967,7 @@ fn a_flow_rejects_an_invalid_trigger() {
     body["flow"]["triggers"] = json!([{"kind": "interval", "every_secs": 60}]);
     write_definition(&dir, "demo", body);
 
-    let loaded = load_services(
-        &services_dir(&dir),
-        &crate::platform::limits::test_default(),
-    );
+    let loaded = load(&dir);
 
     assert_eq!(loaded.issues.len(), 1);
     assert!(
@@ -1080,10 +985,7 @@ fn a_flow_notification_target_must_exist_after_the_plugin_scan() {
     let mut body = flow_definition("demo");
     body["flow"]["on_complete"] = json!({"target": "mailer.send"});
     write_definition(&dir, "demo", body);
-    let mut loaded = load_services(
-        &services_dir(&dir),
-        &crate::platform::limits::test_default(),
-    );
+    let mut loaded = load(&dir);
     let issues = resolve_flow_services(
         &mut loaded.registry,
         &loaded.sources,
@@ -1104,10 +1006,7 @@ fn a_flow_target_may_be_added_after_the_files_load() {
     let mut body = flow_definition("digest");
     body["flow"]["steps"][0]["target"] = json!("weather.get");
     write_definition(&dir, "digest", body);
-    let mut loaded = load_services(
-        &services_dir(&dir),
-        &crate::platform::limits::test_default(),
-    );
+    let mut loaded = load(&dir);
     // The plugin scan inserts after services.d, exactly like bootstrap.
     loaded
         .registry
@@ -1134,10 +1033,7 @@ fn a_flow_with_a_missing_target_is_removed_with_the_file_name() {
     let mut body = flow_definition("digest");
     body["flow"]["steps"][0]["target"] = json!("nope.get");
     write_definition(&dir, "digest", body);
-    let mut loaded = load_services(
-        &services_dir(&dir),
-        &crate::platform::limits::test_default(),
-    );
+    let mut loaded = load(&dir);
 
     let issues = resolve_flow_services(
         &mut loaded.registry,
@@ -1161,10 +1057,7 @@ fn a_flow_cycle_between_files_is_rejected() {
     let dir = TempDir::new();
     write_definition(&dir, "a", flow_with_capability("a", "b.run"));
     write_definition(&dir, "b", flow_with_capability("b", "a.run"));
-    let loaded = load_services(
-        &services_dir(&dir),
-        &crate::platform::limits::test_default(),
-    );
+    let loaded = load(&dir);
 
     // Both flows derive their dependency while they load, so the existing
     // registry cycle sweep catches the pair before the second phase runs.
@@ -1183,10 +1076,7 @@ fn a_lean_build_rejects_flow_definitions_with_the_marker() {
     let dir = TempDir::new();
     write_definition(&dir, "nightly", flow_definition("nightly"));
 
-    let loaded = load_services(
-        &services_dir(&dir),
-        &crate::platform::limits::test_default(),
-    );
+    let loaded = load(&dir);
 
     assert_eq!(loaded.issues.len(), 1);
     // Pinned so `tools/check_features.py` cannot silently stop matching.

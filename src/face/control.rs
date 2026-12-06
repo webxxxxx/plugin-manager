@@ -140,11 +140,10 @@ pub enum Command {
         lines: usize,
         level: Option<Level>,
     },
-    /// Clear the engine's own log (#553). Admin-only: it is a delete, and the
-    /// method tier fails closed onto the admin endpoint.
+    /// Clear the engine's own log (#553); admin-only.
     #[cfg(feature = "flow")]
     FlowLogsClear,
-    /// Write one flow definition into `services.d` and reload (#508).
+    /// Write one flow definition into `<data>/flows` and reload (#508).
     #[cfg(feature = "flow")]
     FlowUpsert(Value, crate::supervise::ops::flow_admin::Precondition),
     /// Delete one flow definition and reload (#508).
@@ -153,6 +152,9 @@ pub enum Command {
         id: String,
         force: bool,
     },
+    /// Move legacy `services.d` flow files into `data/flows` (#619).
+    #[cfg(feature = "flow")]
+    FlowMigrate(bool),
     /// 批准一条暂停 run 的人工闸门（#591）。
     #[cfg(feature = "flow")]
     FlowApprove {

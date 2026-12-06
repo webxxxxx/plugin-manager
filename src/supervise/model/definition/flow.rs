@@ -11,7 +11,9 @@ use serde_json::Value;
 
 use crate::kernel::registry::{Registry, Service};
 
-use super::{CoreDefinition, LoadIssue, FLOW_FORBIDDEN};
+#[cfg(feature = "flow")]
+use super::DefinitionDir;
+use super::{CoreDefinition, DefinitionOrigin, LoadIssue, FLOW_FORBIDDEN};
 
 pub(super) fn validate_flow(
     definition: CoreDefinition,
@@ -68,7 +70,7 @@ const NO_FLOW: &str =
 /// definition there, so no composite service can exist.
 pub(super) fn resolve_flow_services(
     registry: &mut Registry,
-    sources: &BTreeMap<String, Option<String>>,
+    sources: &BTreeMap<String, DefinitionOrigin>,
     limits: &crate::platform::limits::Limits,
 ) -> Vec<LoadIssue> {
     #[cfg(feature = "flow")]
@@ -76,7 +78,11 @@ pub(super) fn resolve_flow_services(
         crate::orchestrate::resolve(registry, limits)
             .into_iter()
             .map(|issue| LoadIssue {
-                file: sources.get(&issue.id).cloned().flatten(),
+                file: sources.get(&issue.id).map(|origin| origin.file.clone()),
+                directory: sources
+                    .get(&issue.id)
+                    .map(|origin| origin.directory)
+                    .unwrap_or(DefinitionDir::Services),
                 id: issue.id,
                 reason: issue.error.to_string(),
             })

@@ -25,7 +25,8 @@ fn flow_get_reads_the_stored_document_and_reports_an_unknown_id() {
     );
     let result = &fetched["result"];
     assert_eq!(result["id"], "digest", "{fetched}");
-    assert_eq!(result["file"], "services.d/digest.json", "{fetched}");
+    assert_eq!(result["file"], "flows/digest.json", "{fetched}");
+    assert_eq!(result["source"], "flows", "{fetched}");
     assert_eq!(result["definition"]["id"], "digest", "{fetched}");
     assert_eq!(
         result["definition"]["flow"]["steps"][0]["target"], "svc.version",

@@ -40,9 +40,10 @@ pub struct IgnoredPathKey {
 pub struct Settings {
     /// HTTP listener address. Default: `127.0.0.1:8787`.
     pub bind: Option<SocketAddr>,
-    /// Root for input: `svcd.conf`, `services.d`, `trust.d`, `compat.conf`.
+    /// Root for input: `svcd.conf`, `services.d` (core definitions; legacy
+    /// flows are still read), `trust.d`, `compat.conf`.
     pub config_dir: Option<PathBuf>,
-    /// Root for runtime state: `plugins`, `temp`, `run`.
+    /// Root for runtime state: `plugins`, `flows`, `temp`, `run`.
     pub data_dir: Option<PathBuf>,
     /// Plugin roots, in priority order; a comma-separated list in the file.
     /// Empty means `<data_dir>/plugins`. A configured list may span volumes:
@@ -58,9 +59,9 @@ pub struct Settings {
     pub temp_retention_secs: Option<u64>,
     /// How often the supervisor scans `temp_dir`. `0` disables cleanup.
     pub temp_cleanup_interval_secs: Option<u64>,
-    /// How often the supervisor compares the `services.d` fingerprint and
-    /// reconciles. Milliseconds; `0` disables the periodic rescan. Default:
-    /// 5000.
+    /// How often the supervisor compares the definition-root fingerprint
+    /// (`services.d` plus `<data>/flows`) and reconciles. Milliseconds; `0`
+    /// disables the periodic rescan. Default: 5000.
     pub rescan_interval_ms: Option<u64>,
     pub boot_scan_wait_ms: Option<u64>,
     /// Global concurrent flow runs, 1..64 (#490). Requires a restart.
