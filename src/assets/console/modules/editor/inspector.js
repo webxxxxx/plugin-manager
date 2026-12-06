@@ -928,8 +928,8 @@ function flowEditorMcpArgControl(docKey, step, key, schema) {
 
 function flowEditorMcpForm(docKey, step) {
   const sec = feEl('div', 'fe-sec');
-  const title = feEl('h3', '', 'MCP 工具');
-  title.appendChild(feEl('span', 'fe-form-flag', 'server + 工具 schema'));
+  const title = feEl('h3', '', 'MCP 客户端');
+  title.appendChild(feEl('span', 'fe-form-flag', '每个节点独立选 server 与工具'));
   sec.appendChild(title);
   const mcp = flowEditorMcp();
   const input = step.input && typeof step.input === 'object' && !Array.isArray(step.input)
@@ -943,13 +943,13 @@ function flowEditorMcpForm(docKey, step) {
     retry.type = 'button';
     retry.onclick = function () { flowEditorMcpLoadServers(true); };
     sec.appendChild(retry);
-    const settings = feEl('button', 'ghost small', '去设置 → 系统组件配置');
+    const settings = feEl('button', 'ghost small', '配置 server');
     settings.type = 'button';
     settings.onclick = flowEditorOpenMcpSettings;
     sec.appendChild(settings);
   } else if (!mcp.servers.length) {
-    sec.appendChild(feNote('还没有配置 MCP server；去设置 → 系统组件配置 添加一个。'));
-    const settings = feEl('button', 'ghost small', '去设置 → 系统组件配置');
+    sec.appendChild(feNote('还没有配置 MCP server。'));
+    const settings = feEl('button', 'ghost small', '配置 server');
     settings.type = 'button';
     settings.onclick = flowEditorOpenMcpSettings;
     sec.appendChild(settings);
@@ -1032,7 +1032,7 @@ function flowEditorMcpForm(docKey, step) {
     retry.type = 'button';
     retry.onclick = function () { flowEditorMcpLoadTools(input.server, true, true); };
     sec.appendChild(retry);
-    const settings = feEl('button', 'ghost small', '去设置 → 系统组件配置');
+    const settings = feEl('button', 'ghost small', '配置 server');
     settings.type = 'button';
     settings.onclick = flowEditorOpenMcpSettings;
     sec.appendChild(settings);

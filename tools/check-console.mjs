@@ -3774,7 +3774,7 @@ const CHECKS = [
         if (!tools.includes(needle)) throw new Error("the MCP tool directory lost " + needle);
       }
       const catalog = functionBody(page, "flowEditorRenderMcpCatalog");
-      for (const needle of ["server.name", "flowEditorMcpAddTool", "flowEditorOpenMcpSettings", "去设置 → 系统组件配置"]) {
+      for (const needle of ["server.name", "flowEditorMcpAddTool", "flowEditorOpenMcpSettings", "配置 server"]) {
         if (!catalog.includes(needle)) throw new Error("the MCP catalog lost " + needle);
       }
       const settings = functionBody(page, "flowEditorOpenMcpSettings");
@@ -3805,6 +3805,56 @@ const CHECKS = [
     },
     mutate(page) {
       return page.replace("server: serverName,", "server: 'other',");
+    },
+  },
+  {
+    id: "flow-editor-mcp-client-node",
+    run(page) {
+      if (!page.includes('onclick="flowEditorAddMcpClient()"')) {
+        throw new Error("the catalog lost the MCP client node button");
+      }
+      if (!page.includes("＋ MCP 客户端")) {
+        throw new Error("the MCP client node button lost its label");
+      }
+      const add = functionBody(page, "flowEditorAddMcpClient");
+      for (const needle of ["'mcp.call'", "flowEditorAdd(", "{}", "'MCP 客户端'"]) {
+        if (!add.includes(needle)) throw new Error("the MCP client node lost " + needle);
+      }
+      const generic = functionBody(page, "flowEditorAdd");
+      if (!generic.includes("label || target")) {
+        throw new Error("the add path cannot show the MCP client label");
+      }
+      const form = functionBody(page, "flowEditorMcpForm");
+      for (const needle of ["serverSelect", "toolSelect", "flowEditorMcpSelectServer", "flowEditorMcpSelectTool"]) {
+        if (!form.includes(needle)) throw new Error("each MCP client node cannot choose its own server/tool: " + needle);
+      }
+      return "an empty MCP client node opens the per-node server/tool/schema form";
+    },
+    mutate(page) {
+      return page.replace('onclick="flowEditorAddMcpClient()"', 'onclick="flowEditorAddMcpClientX()"');
+    },
+  },
+  {
+    id: "flow-editor-mcp-entry-copy",
+    run(page) {
+      if (page.includes("去设置 → 系统组件配置")) {
+        throw new Error("the MCP entry still shows the full settings path");
+      }
+      const catalog = functionBody(page, "flowEditorRenderMcpCatalog");
+      for (const needle of ["'配置 server'", "'还没有 MCP server。'", "'刷新'"]) {
+        if (!catalog.includes(needle)) throw new Error("the MCP catalog lost " + needle);
+      }
+      if (catalog.includes("刷新 server")) throw new Error("the refresh action still says server");
+      const form = functionBody(page, "flowEditorMcpForm");
+      for (const needle of ["MCP 客户端", "'配置 server'", "还没有配置 MCP server。"]) {
+        if (!form.includes(needle)) throw new Error("the MCP inspector lost " + needle);
+      }
+      return "the MCP directory and inspector use the short 配置 server entry and a short empty state";
+    },
+    mutate(page) {
+      const catalog = functionBody(page, "flowEditorRenderMcpCatalog");
+      const broken = catalog.replace("'配置 server'", "'去设置 → 系统组件配置'");
+      return page.replace(catalog, broken);
     },
   },
   {
