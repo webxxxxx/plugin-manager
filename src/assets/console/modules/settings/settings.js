@@ -178,9 +178,9 @@ function systemComponentsPage() {
     const installed = {};
     cores.forEach(function (service) { installed[service.id] = true; });
     // The list is one place for both states: what this host already runs and
-    // what the store offers but the host has not installed yet (ADR-0050
-    // dropped preinstall for core packages; the generic core install job is
-    // the only delivery path). A row's state tells the two apart.
+    // what the store offers but the host has not installed yet (ADR-0050: a
+    // release's `core/` directory and the generic install job are the two
+    // delivery paths). A row's state tells the two apart.
     const pending = Object.keys(available).filter(function (id) {
       return !installed[id];
     }).sort();

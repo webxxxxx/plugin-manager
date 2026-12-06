@@ -193,7 +193,8 @@ pub fn apply_remote(config: &Config) -> Result<Applied, String> {
         .clone()
         .ok_or("the release has no SHA256SUMS asset; refusing to upgrade untrusted bytes")?;
     let sums = download(config, &sums_asset)?;
-    install_downloaded(config, &asset, archive, sums)?;
+    let released = install_downloaded(config, &asset, archive, sums)?;
+    report_release(&released);
     let binary = installed_binary(config)?;
     let (restarting, hint) = restart(&binary);
     Ok(Applied {
@@ -227,7 +228,7 @@ pub fn apply_file(config: &Config, archive: &Path, sums: Option<&Path>) -> Resul
         verify_archive(&bytes, &text, name)?;
     }
     let version = version_from_archive(name).unwrap_or_else(current_version);
-    install_archive(config, &bytes, name)?;
+    report_release(&install_archive(config, &bytes, name)?);
     let binary = installed_binary(config)?;
     let (restarting, hint) = restart(&binary);
     Ok(Applied {
@@ -411,9 +412,21 @@ fn install_downloaded(
     asset: &str,
     archive: Handover,
     sums: Handover,
-) -> Result<(), String> {
+) -> Result<crate::manage::ops::core_release::Unpacked, String> {
     verify_archive(&archive.bytes, &String::from_utf8_lossy(&sums.bytes), asset)?;
     install_archive(config, &archive.bytes, asset)
+}
+
+/// The release archive's `core/` directory: log what the upgrade did with the
+/// system components. `eprintln!` keeps `svcd upgrade --json` parseable; in the
+/// daemon (the console's upgrade route) it is the service log.
+fn report_release(unpacked: &crate::manage::ops::core_release::Unpacked) {
+    for line in unpacked.notes() {
+        eprintln!("svcd: {}", line);
+    }
+    for line in unpacked.problems() {
+        eprintln!("svcd: warning: {}", line);
+    }
 }
 
 /// The capability's JSON payload.
@@ -490,7 +503,11 @@ fn verify_archive(bytes: &[u8], sums: &str, asset: &str) -> Result<(), String> {
 /// Unpack with the platform `tar` (GNU tar auto-detects gzip, Windows' bsdtar
 /// reads both tar.gz and zip). The archive was hash-verified first; the unpack
 /// is only about laying the files out without a new decoder dependency.
-fn install_archive(config: &Config, bytes: &[u8], asset: &str) -> Result<(), String> {
+fn install_archive(
+    config: &Config,
+    bytes: &[u8],
+    asset: &str,
+) -> Result<crate::manage::ops::core_release::Unpacked, String> {
     let dir = install_dir(config)?;
     let dir = dir.as_path();
     if config.settings.install_dir.is_none() && is_development_tree(dir) {
@@ -536,8 +553,19 @@ fn install_archive(config: &Config, bytes: &[u8], asset: &str) -> Result<(), Str
     fs::create_dir_all(dir).map_err(|error| format!("create {}: {}", dir.display(), error))?;
     let root = unpack_root(&unpacked_dir)?;
     let outcome = swap::install_files(dir, &root);
+    // The release tree carries the core packages next to the binary; the
+    // daemon never unpacks them at boot, so the upgrade is the one place that
+    // writes `data/cores` (ADR-0050). A failed swap releases nothing.
+    let unpacked = match &outcome {
+        Ok(()) => crate::manage::ops::core_release::unpack_from(
+            &root.join(crate::manage::ops::core_release::SHIPPED_DIR),
+            &config.paths,
+        ),
+        Err(_) => crate::manage::ops::core_release::Unpacked::default(),
+    };
     let _ = fs::remove_dir_all(&work);
-    outcome
+    outcome?;
+    Ok(unpacked)
 }
 
 /// The flags that unpack these bytes.
@@ -814,7 +842,17 @@ mod tests {
         let (archive, archive_path) = hand_over(&config, &bytes);
         let sums = format!("{}  {}\n", crate::manage::hex_sha256(&bytes), asset);
         let (sums, sums_path) = hand_over(&config, sums.as_bytes());
-        install_downloaded(&config, asset, archive, sums).expect("a verified release installs");
+        let released =
+            install_downloaded(&config, asset, archive, sums).expect("a verified release installs");
+        assert_eq!(released.installed, vec!["demo@1.0.0"], "{released:?}"); // The archive's `core/` directory is released into the data root by the
+                                                                            // upgrade, not by the next daemon start (ADR-0050).
+        let plugin = config.paths.cores_dir.join("demo");
+        assert_eq!(
+            fs::read_to_string(plugin.join("current")).expect("current"),
+            "1.0.0"
+        );
+        assert!(plugin.join("enabled").is_file());
+        assert!(plugin.join("1.0.0").join("payload/bin/demo").is_file());
         assert!(!archive_path.exists(), "the archive stays in temp");
         assert!(!sums_path.exists(), "SHA256SUMS stays in temp");
         let install_dir = config.settings.install_dir.clone().expect("install dir");
@@ -857,8 +895,13 @@ mod tests {
         let names = executable_names();
         let binary = names[0].clone();
         let staging = config.paths.temp_dir.join("staging");
-        fs::create_dir_all(&staging).expect("staging");
+        fs::create_dir_all(staging.join("core")).expect("staging");
         fs::write(staging.join(&binary), b"pretend binary").expect("binary");
+        fs::write(
+            staging.join("core").join("demo-1.0.0.spk"),
+            crate::manage::test_support::core_package("demo", "1.0.0"),
+        )
+        .expect("core package");
         // The release ships the aliases as hard links to the binary
         // (`tools/package_release.py`), and `tar` restores them as links.
         for name in &names[1..] {
@@ -871,6 +914,7 @@ mod tests {
             .arg("-C")
             .arg(&staging)
             .args(&names)
+            .arg("core")
             .status()
             .expect("run tar");
         assert!(status.success(), "tar could not create the archive");

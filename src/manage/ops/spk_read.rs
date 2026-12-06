@@ -1,11 +1,13 @@
-//! The ustar reader the build uses to embed a core package (ADR-0050).
+//! `.spk` 的 ustar 读取（ADR-0050 的发布包 `core/` 目录）。
 //!
-//! `.spk` is an uncompressed ustar subset: 512-byte headers, regular files and
-//! directories only. This module is compiled twice: by `build.rs` (to embed the
-//! release artifact) and by the crate's tests (so the reader has a test seam).
-//! It must stay std-only.
+//! `.spk` 是未压缩的 ustar 子集：512 字节头，只收普通文件与目录。宿主安装/升级
+//! 时用它把发布包 `core/` 里的包读到内存，再落到 `data/cores`。解析失败返回
+//! `Err`：一个坏包只该让那一个包跳过，不该让宿主安装 panic。
+//!
+//! The module is standard-library only and deliberately does not verify the tar
+//! checksum: the entry shape (name/size/typeflag) is all the release step
+//! reads, and the package's own signature/`SHA256SUMS` checks happen in CI.
 
-use std::fs;
 use std::path::Path;
 
 pub(crate) struct Entry {
@@ -14,15 +16,8 @@ pub(crate) struct Entry {
     pub(crate) data: Vec<u8>,
 }
 
-pub(crate) fn read_spk(path: &Path) -> Vec<Entry> {
-    let bytes = fs::read(path).unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
-    parse(&bytes)
-}
-
-/// Parse the entries of an uncompressed ustar archive. A truncated entry or an
-/// unsupported entry type is a hard error: the build must not ship half a
-/// package.
-pub(crate) fn parse(bytes: &[u8]) -> Vec<Entry> {
+/// Parse the entries of an uncompressed ustar archive.
+pub(crate) fn parse(bytes: &[u8]) -> Result<Vec<Entry>, String> {
     let mut offset = 0;
     let mut entries = Vec::new();
     while offset + 512 <= bytes.len() {
@@ -31,26 +26,33 @@ pub(crate) fn parse(bytes: &[u8]) -> Vec<Entry> {
             break;
         }
         let name = cstr(&header[..100]);
-        let size = octal(&header[124..136]);
+        let size = octal(&header[124..136]).ok_or_else(|| format!("bad tar size for {name:?}"))?;
         let kind = header[156];
         let data_start = offset + 512;
-        let data_end = data_start + size;
-        assert!(data_end <= bytes.len(), "truncated tar entry {}", name);
+        let data_end = data_start
+            .checked_add(size)
+            .ok_or_else(|| format!("tar entry {name:?} overflows"))?;
+        if data_end > bytes.len() {
+            return Err(format!("truncated tar entry {name:?}"));
+        }
+        if !(kind == 0 || kind == b'0' || kind == b'5') {
+            return Err(format!("unsupported tar entry type {:?}", kind as char));
+        }
         let dir = kind == b'5' || name.ends_with('/');
-        let name = name.trim_end_matches('/').to_string();
-        assert!(
-            kind == 0 || kind == b'0' || kind == b'5',
-            "unsupported tar entry type {:?}",
-            kind as char
-        );
         entries.push(Entry {
-            name,
+            name: name.trim_end_matches('/').to_string(),
             dir,
             data: bytes[data_start..data_end].to_vec(),
         });
         offset = data_start + size.div_ceil(512) * 512;
     }
-    entries
+    Ok(entries)
+}
+
+/// Read one `.spk` from disk. `Err` carries the read or parse failure.
+pub(crate) fn read_spk(path: &Path) -> Result<Vec<Entry>, String> {
+    let bytes = std::fs::read(path).map_err(|error| format!("read {}: {error}", path.display()))?;
+    parse(&bytes)
 }
 
 fn cstr(bytes: &[u8]) -> String {
@@ -61,13 +63,13 @@ fn cstr(bytes: &[u8]) -> String {
     String::from_utf8_lossy(&bytes[..end]).into_owned()
 }
 
-fn octal(bytes: &[u8]) -> usize {
+fn octal(bytes: &[u8]) -> Option<usize> {
     let text = String::from_utf8_lossy(bytes);
     let text = text.trim_matches(|character: char| character == '\0' || character == ' ');
     if text.is_empty() {
-        return 0;
+        return Some(0);
     }
-    usize::from_str_radix(text, 8).unwrap_or_else(|error| panic!("bad tar size {text:?}: {error}"))
+    usize::from_str_radix(text, 8).ok()
 }
 
 pub(crate) fn safe_entry(name: &str) -> bool {
@@ -87,7 +89,7 @@ mod tests {
     fn header(name: &str, size: usize, kind: u8) -> Vec<u8> {
         let mut block = vec![0u8; 512];
         block[..name.len()].copy_from_slice(name.as_bytes());
-        block[100..107].copy_from_slice(b"0000644");
+        block[100..107].copy_from_slice(b"0000755");
         block[124..135].copy_from_slice(format!("{size:011o}").as_bytes());
         block[156] = kind;
         block
@@ -107,7 +109,7 @@ mod tests {
         bytes.extend(header("payload/", 0, b'5'));
         bytes.extend(file("payload/bin/agent", b"#!/bin/sh\n"));
         bytes.extend(vec![0u8; 1024]);
-        let entries = parse(&bytes);
+        let entries = parse(&bytes).expect("parse");
         assert_eq!(entries.len(), 3);
         assert_eq!(entries[0].name, "manifest.json");
         assert!(!entries[0].dir);
@@ -126,7 +128,7 @@ mod tests {
         let mut bytes = file("manifest.json", b"{}");
         bytes.extend(vec![0u8; 1024]);
         std::fs::write(&path, bytes).expect("write spk");
-        let entries = read_spk(&path);
+        let entries = read_spk(&path).expect("read");
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].name, "manifest.json");
         let _ = std::fs::remove_dir_all(&directory);
@@ -143,17 +145,25 @@ mod tests {
     }
 
     #[test]
-    fn a_truncated_entry_panics() {
+    fn a_truncated_entry_is_an_error() {
         let mut bytes = header("big", 4096, b'0');
         bytes.extend_from_slice(b"short");
-        let result = std::panic::catch_unwind(|| parse(&bytes));
-        assert!(result.is_err());
+        let error = parse(&bytes).err().expect("truncated entry must fail");
+        assert!(error.contains("truncated"), "{error}");
+    }
+
+    #[test]
+    fn an_unsupported_entry_type_is_an_error() {
+        let bytes = header("link", 0, b'2');
+        let error = parse(&bytes).err().expect("link entry must fail");
+        assert!(error.contains("unsupported"), "{error}");
     }
 
     #[test]
     fn octal_reads_padded_fields() {
-        assert_eq!(octal(b"00000000123\0"), 0o123);
-        assert_eq!(octal(b"00000000000 "), 0);
-        assert_eq!(octal(b"\0\0\0\0\0\0\0\0\0\0\0\0"), 0);
+        assert_eq!(octal(b"00000000123\0"), Some(0o123));
+        assert_eq!(octal(b"00000000000 "), Some(0));
+        assert_eq!(octal(b"\0\0\0\0\0\0\0\0\0\0\0\0"), Some(0));
+        assert_eq!(octal(b"not-octal"), None);
     }
 }

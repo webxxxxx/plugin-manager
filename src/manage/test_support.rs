@@ -196,6 +196,66 @@ pub(crate) fn package_for(key: &SigningKey, platform: &str) -> Vec<u8> {
     package_from(key, "test", &manifest, &files)
 }
 
+/// The manifest a host-managed core package fixture carries: `files[]` with
+/// size/sha256/mode, `exec` pointing at the payload, and the template declared.
+pub(crate) fn core_manifest(
+    id: &str,
+    version: &str,
+    platform: &str,
+    files: &[(&str, Vec<u8>, u32)],
+) -> Vec<u8> {
+    let entries: Vec<serde_json::Value> = files
+        .iter()
+        .map(|(path, data, mode)| {
+            json!({
+                "path": path,
+                "size": data.len(),
+                "sha256": hex_sha256(data),
+                "mode": mode
+            })
+        })
+        .collect();
+    let value = json!({
+        "schema": 1,
+        "id": id,
+        "name": id,
+        "version": version,
+        "desc": "core demo",
+        "platform": platform,
+        "protocol": 1,
+        "exec": {"path": "payload/bin/demo"},
+        "files": entries
+    });
+    let mut value = value;
+    if files.iter().any(|(path, _, _)| *path == "config/config") {
+        value["config"] = json!("config/config");
+    }
+    serde_json::to_vec(&value).expect("manifest")
+}
+
+/// A minimal core package: one payload file and one config template. The
+/// release step (`ops::core_release`) and the upgrade tests share this.
+pub(crate) fn core_package(id: &str, version: &str) -> Vec<u8> {
+    let payload = b"#!/bin/sh\n".to_vec();
+    let config = b"model = \"x\"\n".to_vec();
+    let manifest = core_manifest(
+        id,
+        version,
+        crate::platform::target(),
+        &[
+            ("payload/bin/demo", payload.clone(), 0o755),
+            ("config/config", config.clone(), 0o644),
+        ],
+    );
+    unsigned_package_from(
+        &manifest,
+        &[
+            ("payload/bin/demo", payload, 0o755),
+            ("config/config", config, 0o644),
+        ],
+    )
+}
+
 pub(crate) fn package_from(
     key: &SigningKey,
     key_id: &str,

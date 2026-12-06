@@ -21,7 +21,7 @@ _Avoid_: 内置插件、系统插件、core plugin
 _Avoid_: PluginManager、PM（已退役）
 
 **安装域（Install domain）**:
-一个 .spk 落到哪里，以及随之而来的规则：`data/plugins` 是插件域，`data/cores` 是宿主托管的 core 域。域由调用方声明，不由 manifest 声明（manifest 出现 `kind`/`trust` 直接拒装）；签名要求（core 必须是宿主发布者签名，`allow_insecure_install` 只覆盖插件）、版本方向（core 只升不降）、是否写根索引都从域推导。core 不进插件列表，版本与升级在「设置 → 系统组件」。见 [ADR-0050](docs/adr/0050-core-capabilities-are-host-managed-packages.md)。
+一个 .spk 落到哪里，以及随之而来的规则：`data/plugins` 是插件域，`data/cores` 是宿主托管的 core 域。域由调用方声明，不由 manifest 声明（manifest 出现 `kind`/`trust` 直接拒装）；签名要求（core 走 install job 时必须是宿主发布者签名，`allow_insecure_install` 只覆盖插件；随发布包 `core/` 带出的包在 CI 打包时验签）、版本方向（core 只升不降）、是否写根索引都从域推导。core 不进插件列表，版本与升级在「设置 → 系统组件」。见 [ADR-0050](docs/adr/0050-core-capabilities-are-host-managed-packages.md)。
 _Avoid_: 包类型（core 不是第二种包格式）、内置插件
 
 **作者（Author）**:

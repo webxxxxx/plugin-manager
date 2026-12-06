@@ -4,34 +4,42 @@ The core binary has a hard budget: **2,000,000 B embedded**, **30,000,000 B desk
 (2026-11-12, from the volume-budget ticket). This directory holds the gate
 configuration; the workflow is .github/workflows/size.yml.
 
-## Embedded core packages
+## Core packages in the release
 
-`ci/core-packages.json` decides which host-managed core packages are embedded
-into the binary (ADR-0050). Each entry pins one package for one target:
+The core package list lives in the **webxxxxx/plugins** repository:
+`docs/core.json` is the generated catalog, and every `kind: "core"` row is one
+signed package for one target:
 
     {
-      "packages": [
-        { "id": "mcp", "version": "0.1.0", "platform": "x86_64-unknown-linux-musl",
-          "asset": "mcp-0.1.0-x86_64-unknown-linux-musl.spk", "release": "mcp-v0.1.0" }
-      ]
+      "plugin": "mcp", "id": "mcp", "version": "0.1.1", "kind": "core",
+      "platform": "x86_64-unknown-linux-musl",
+      "file": "mcp-0.1.1-x86_64-unknown-linux-musl.spk",
+      "url": "https://github.com/webxxxxx/plugins/releases/download/mcp-v0.1.1/…",
+      "publisher": { "keyId": "signing" }
     }
 
-- A listed package must be handed to the build as `SVCD_CORE_PACKAGE_<ID>`
-  (id uppercased, non-alphanumerics become `_`). The release job downloads the
-  `asset` from webxxxxx/plugins (`release` names the tag; #639 wires it),
-  verifies it, and sets the variable; the build fails if a listed entry has no
-  file, and checks that the manifest's id/version match the list.
-- A target with no entry embeds nothing; those packages are installed from
-  设置 → 系统组件 (the list shows「未安装」rows with an install button) or by
-  `plugin install --core`.
-- Embedded packages land in `data/cores/<id>/` at daemon start, idempotently,
-  with `enabled` set. See `docs/mcp.md`.
+- The release job reads that catalog, picks the row whose `platform` matches the
+  build target, downloads `url`, verifies the package (publisher signature with
+  the row's `keyId`, and the `size`), and passes the file to
+  `python3 tools/package_release.py --core-dir <dir>` (#639 wires it). The Rust
+  build does not read the catalog and the binary carries no packages.
+- `svcd --install` and `svcd upgrade` release `<exe dir>/core/*.spk` into
+  `data/cores/<id>/` once, at install time, with `enabled` and the config
+  template; the daemon never unpacks them at boot. A target missing from the
+  catalog ships no `core/` directory — that is not a build failure.
+- A target with no entry ships no `core/` directory; those packages are
+  installed from 设置 → 系统组件 (the list shows「未安装」rows with an install
+  button) or by `plugin install --core`.
+- The signature check happens in the release job, not at install time: the
+  archive is trusted the same way the binary is. See `docs/mcp.md`.
 
 ## What is measured
 
 - The single multicall binary (the three entry points are hardlinks to one file).
 - Stripped, uncompressed, decimal bytes via stat / os.path.getsize.
 - Compiled-in resources count; installed unit/config files and plugins do not.
+- Core packages in the release archive's `core/` directory are data files, not
+  compiled-in resources; they do not count against this budget.
 - A hardlink is one inode, so it is counted once.
 - Desktop rows measure the `--features gui` build, because that is the binary the
   release archive ships (ADR-0036, #412). Measuring the default build would put

@@ -171,7 +171,12 @@ fn commit_staged(
     Ok((version_dir, enabled))
 }
 
-fn copy_config_staged(
+/// Land the package's config template on the install.
+///
+/// A fresh install writes `config` from the template; an existing config is
+/// never overwritten — a changed template lands as `config.new` so the operator
+/// decides when to take it (the same rule for plugins and core packages).
+pub(crate) fn land_config_template(
     manifest: &package::Manifest,
     plugin_dir: &Path,
     version_dir: &Path,
@@ -198,10 +203,7 @@ fn copy_config_staged(
         Some(stored) if stored != hash => {
             write_config(&plugin_dir.join("config.new"), &template)?;
             write_hash(&hash_path, &hash)?;
-            info!(
-                "plugin {}: template changed; wrote config.new",
-                manifest.id()
-            );
+            info!("{}: template changed; wrote config.new", manifest.id());
         }
         Some(_) => {}
     }
