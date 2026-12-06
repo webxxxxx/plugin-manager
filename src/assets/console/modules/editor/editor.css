@@ -34,6 +34,7 @@
 .fe-cap-desc { color:var(--muted); font-size:11px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .fe-cap-add { flex:none; width:22px; height:22px; padding:0; border:1px solid #dfe6f1; border-radius:6px; background:#fff; color:#5d6a7c; font-size:14px; line-height:1; cursor:pointer; }
 .fe-cap-add:hover { border-color:var(--brand); color:var(--brand); background:#f7faff; }
+.fe-node-entry { cursor:pointer; }
 .fe-tag { display:inline-flex; align-items:center; height:18px; padding:0 6px; border-radius:999px; background:#eef2f8; color:#5a6879; font-size:10.5px; font-weight:600; white-space:nowrap; }
 .fe-tag-read { background:var(--ok-soft); color:var(--ok); }
 .fe-tag-write { background:var(--danger-soft); color:var(--danger); }

@@ -719,13 +719,11 @@ function flowEditorAddMcpClient() {
 function flowEditorNodeEntries() {
   return [
     {
-      key: 'value',
       label: '值节点',
       desc: '只求值 output，不派发调用',
       add: flowEditorAddValue
     },
     {
-      key: 'mcp',
       label: 'MCP 客户端',
       desc: '选 server 和工具，按工具 schema 填参数',
       add: flowEditorAddMcpClient
@@ -821,6 +819,7 @@ function flowEditorMcpLoadServers(force) {
       mcp.tools = {};
       mcp.toolLimits = {};
       mcp.openServer = null;
+      mcp.autoOpened = false;
     }
     if (mcp.openServer && !flowEditorMcpServer(mcp.openServer)) mcp.openServer = null;
     flowEditorMcpRefreshIssues();
@@ -1785,7 +1784,7 @@ function flowEditorRenderMcpCatalog(list, query) {
   head.appendChild(actions);
   list.appendChild(head);
   flowEditorMcpLoadMissingTools();
-  flowEditorRenderMcpServers(list, query, false, true);
+  flowEditorRenderMcpServers(list, query);
 }
 
 /// The collapsed server rows should show a real tool count, not a permanent
@@ -1823,7 +1822,7 @@ function flowEditorMcpMatchingServers(query) {
     // Search has to inspect every server's tools, not just the open one; the
     // cached load keeps this to one request per server (an error is not retried
     // on every keystroke).
-    if (query && (!toolsState || toolsState.status === 'idle')) {
+    if (query && !toolsState) {
       flowEditorMcpLoadTools(server.name, false, true);
     }
     const tools = toolsState && toolsState.status === 'ready' && Array.isArray(toolsState.tools)
@@ -1840,33 +1839,31 @@ function flowEditorMcpMatchingServers(query) {
   return out;
 }
 
-function flowEditorRenderMcpServers(list, query, search, showStatus) {
+function flowEditorRenderMcpServers(list, query) {
   const state = FLOW_EDITOR;
   const mcp = state && state.mcp;
   if (!mcp || mcp.status === 'idle' || mcp.status === 'loading') {
-    if (showStatus) list.appendChild(feEl('p', 'fe-empty', '读取 MCP server…'));
+    list.appendChild(feEl('p', 'fe-empty', '读取 MCP server…'));
     return 0;
   }
   if (mcp.status === 'error') {
-    if (showStatus) {
-      list.appendChild(feEl('div', 'fe-warn', mcp.error));
-      const retry = feEl('button', 'ghost small', '重试');
-      retry.type = 'button';
-      retry.onclick = function () { flowEditorMcpLoadServers(true); };
-      list.appendChild(retry);
-    }
+    list.appendChild(feEl('div', 'fe-warn', mcp.error));
+    const retry = feEl('button', 'ghost small', '重试');
+    retry.type = 'button';
+    retry.onclick = function () { flowEditorMcpLoadServers(true); };
+    list.appendChild(retry);
     return 0;
   }
   if (!mcp.servers.length) {
-    if (showStatus) list.appendChild(feEl('p', 'fe-empty', '还没有 MCP server。'));
+    list.appendChild(feEl('p', 'fe-empty', '还没有 MCP server。'));
     return 0;
   }
   const matches = flowEditorMcpMatchingServers(query);
   if (!matches.length) {
-    if (showStatus) list.appendChild(feEl('p', 'fe-empty', '没有匹配的 MCP server 或工具'));
+    list.appendChild(feEl('p', 'fe-empty', '没有匹配的 MCP server 或工具'));
     return 0;
   }
-  return flowEditorRenderMcpServerItems(list, query, matches, search);
+  return flowEditorRenderMcpServerItems(list, query, matches, false);
 }
 
 function flowEditorRenderMcpServerItems(list, query, matches, search) {
@@ -1877,10 +1874,11 @@ function flowEditorRenderMcpServerItems(list, query, matches, search) {
     if (mcp.openServer && !mcp.servers.some(function (server) { return server.name === mcp.openServer; })) {
       mcp.openServer = null;
     }
-    // A single server opens itself; several stay collapsed so the grouping is
-    // visible before the operator picks one.
-    if (mcp.servers.length === 1 && !mcp.openServer) {
+    // A single server opens itself once; several stay collapsed so the grouping
+    // is visible before the operator picks one. Clicking it closed must stick.
+    if (!mcp.autoOpened && mcp.servers.length === 1 && !mcp.openServer) {
       mcp.openServer = mcp.servers[0].name;
+      mcp.autoOpened = true;
       flowEditorMcpLoadTools(mcp.openServer, false, true);
     }
   }

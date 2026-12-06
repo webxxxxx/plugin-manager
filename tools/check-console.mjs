@@ -3897,8 +3897,9 @@ const CHECKS = [
     run(page) {
       const servers = functionBody(page, "flowEditorRenderMcpServerItems");
       for (const needle of [
-        "mcp.servers.length === 1",
+        "!mcp.autoOpened && mcp.servers.length === 1",
         "mcp.openServer = mcp.servers[0].name",
+        "mcp.autoOpened = true",
         "mcp.openServer = open ? null : server.name",
         "const open = search ? true : mcp.openServer === server.name",
         "fe-cat-static",
@@ -3906,7 +3907,14 @@ const CHECKS = [
         if (!servers.includes(needle)) throw new Error("the MCP server accordion lost " + needle);
       }
       const row = functionBody(page, "flowEditorRenderMcpToolRow");
-      for (const needle of ["item.draggable = true", "target: 'mcp.call'", "JSON.stringify(payload)", "tool: tool.name"]) {
+      for (const needle of [
+        "item.draggable = true",
+        "target: 'mcp.call'",
+        "JSON.stringify(payload)",
+        "server: server.name",
+        "tool: tool.name",
+        "arguments: {}",
+      ]) {
         if (!row.includes(needle)) throw new Error("the MCP tool drag lost " + needle);
       }
       const drop = functionBody(page, "flowEditorDrop");
@@ -3959,6 +3967,9 @@ const CHECKS = [
       const items = functionBody(page, "flowEditorRenderMcpServerItems");
       for (const needle of ["search ? true : mcp.openServer", "fe-cat-static"]) {
         if (!items.includes(needle)) throw new Error("search no longer expands the matching MCP servers: " + needle);
+      }
+      for (const needle of ["搜索节点、能力或工具…", "搜索节点、能力或 MCP 工具"]) {
+        if (!page.includes(needle)) throw new Error("the search box still advertises capabilities only: " + needle);
       }
       return "a query searches every category and opens the matching MCP server";
     },
