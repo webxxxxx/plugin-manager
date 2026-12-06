@@ -34,27 +34,39 @@ struct LegacyFlow {
 /// Move every legacy flow into `flows_dir`. `apply = false` only reports.
 pub(crate) fn migrate(host: &mut Supervisor, apply: bool) -> Result<Value, ProblemError> {
     let (legacy, mut failed) = scan_legacy(&host.config.paths.services_dir, &host.config.limits)?;
+    let services_dir = host.config.paths.services_dir.clone();
     let flows_dir = host.config.paths.flows_dir.clone();
     let limits = host.config.limits.clone();
 
     let mut migrated = Vec::new();
     let mut deduplicated = Vec::new();
     let mut conflicts = Vec::new();
-    let mut planned: Vec<(String, PathBuf)> = Vec::new();
+    let mut planned: Vec<(String, PathBuf, Value)> = Vec::new();
 
     for flow in legacy {
         let target = flows_dir.join(format!("{}.json", flow.id));
         let from = format!("services.d/{}", flow.stem);
         let to = format!("flows/{}.json", flow.id);
 
-        if !apply && planned.iter().any(|(id, _)| *id == flow.id) {
-            conflicts.push(json!({
-                "id": flow.id,
-                "from": from,
-                "to": to,
-                "reason": "another legacy file already declares this id; run the command twice to see the resolved copy",
-            }));
-            continue;
+        if !apply {
+            if let Some((_, _, first)) = planned.iter().find(|(id, _, _)| *id == flow.id) {
+                if *first == flow.value {
+                    deduplicated.push(json!({
+                        "id": flow.id,
+                        "from": from,
+                        "to": to,
+                        "reason": "another legacy file declares the same id with identical content; it would be removed as a duplicate",
+                    }));
+                } else {
+                    conflicts.push(json!({
+                        "id": flow.id,
+                        "from": from,
+                        "to": to,
+                        "reason": "another legacy file declares this id with different content; the flows copy would win and both legacy files would stay",
+                    }));
+                }
+                continue;
+            }
         }
 
         if target.exists() {
@@ -64,7 +76,7 @@ pub(crate) fn migrate(host: &mut Supervisor, apply: bool) -> Result<Value, Probl
             {
                 Some(existing) if existing == flow.value => {
                     if !apply {
-                        planned.push((flow.id.clone(), target.clone()));
+                        planned.push((flow.id.clone(), target.clone(), flow.value.clone()));
                         deduplicated.push(json!({
                             "id": flow.id,
                             "from": from,
@@ -121,7 +133,7 @@ pub(crate) fn migrate(host: &mut Supervisor, apply: bool) -> Result<Value, Probl
         }
 
         if !apply {
-            planned.push((flow.id.clone(), target.clone()));
+            planned.push((flow.id.clone(), target.clone(), flow.value.clone()));
             migrated.push(json!({ "id": flow.id, "from": from, "to": to }));
             continue;
         }
@@ -143,16 +155,22 @@ pub(crate) fn migrate(host: &mut Supervisor, apply: bool) -> Result<Value, Probl
             continue;
         }
         // Validation reads the file from its new root through the same loader
-        // path a reload uses; a parse failure rolls the copy back.
-        let moved = definition::load_one(&target, DefinitionDir::Flows, &limits)
-            .ok()
-            .filter(|service| service.id == flow.id && definition::is_flow_service(service));
-        if moved.is_none() {
+        // path a reload uses. It must win the id, not merely parse: a core
+        // definition or a drop-in script in `services.d` still owns its id
+        // after the move, and deleting the legacy flow would silently lose it.
+        let loaded = definition::load_services(&services_dir, &flows_dir, &limits);
+        let moved = loaded.sources.get(&flow.id).is_some_and(|origin| {
+            origin.directory == DefinitionDir::Flows && origin.file == format!("{}.json", flow.id)
+        }) && loaded
+            .registry
+            .get(&flow.id)
+            .is_some_and(definition::is_flow_service);
+        if !moved {
             let _ = fs::remove_file(&target);
             failed.push(json!({
                 "id": flow.id,
                 "from": from,
-                "reason": format!("{} does not parse as flow \"{}\" after the move; the legacy file was kept", to, flow.id),
+                "reason": format!("{} would not be the loaded flow after the move (the id is owned by a core definition or another file); the legacy file was kept", to),
             }));
             continue;
         }

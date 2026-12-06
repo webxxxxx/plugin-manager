@@ -138,7 +138,7 @@
         triggers,
       },
     },
-    file: "services.d/" + id + ".json",
+    file: "flows/" + id + ".json",
   });
 
   // 节点编辑器（#608）要的两条接口：能力目录与 dry-run 校验。能力行照
@@ -206,7 +206,7 @@
           triggers: [{ id: "every-morning", kind: "cron", expr: "0 8 * * *" }],
         },
       },
-      file: "services.d/daily-report.json",
+      file: "flows/daily-report.json",
     },
     "/api/v1/flows/hello-flow/definition": {
       definition: {
@@ -228,7 +228,7 @@
           capability: { name: "run", desc: "探测后读文件", output: "read", effect: "read", idempotent: true },
         },
       },
-      file: "services.d/hello-flow.json",
+      file: "flows/hello-flow.json",
     },
     "/api/v1/flows/health-check/definition": definition(
       "health-check",
@@ -286,7 +286,7 @@
     if (definitions[path]) return json(definitions[path]);
     const putDefinition = path.match(/^\/api\/v1\/flows\/([^/]+)\/definition$/);
     if (putDefinition) {
-      return json({ id: decodeURIComponent(putDefinition[1]), replaced: true, path: "services.d/" + decodeURIComponent(putDefinition[1]) + ".json" });
+      return json({ id: decodeURIComponent(putDefinition[1]), replaced: true, path: "flows/" + decodeURIComponent(putDefinition[1]) + ".json" });
     }
     return json({ error: { code: "not_found", message: "本地预览没有 mock 这个接口：" + path } }, 404);
   };

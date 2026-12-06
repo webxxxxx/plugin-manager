@@ -256,7 +256,7 @@ function renderFlows() {
     emptyHint.textContent = '换个关键词，或清空搜索。';
   } else {
     emptyTitle.textContent = '还没有编排流';
-    emptyHint.textContent = '在 services.d 里加一条 flow 定义，reload 之后就会出现在这里。';
+    emptyHint.textContent = '在 data/flows 里加一条 flow 定义，reload 之后就会出现在这里。';
   }
   $('flowEmpty').classList.toggle('hidden', flows.length > 0);
   $('flowTableWrap').classList.toggle('hidden', flows.length === 0);
@@ -553,7 +553,7 @@ function showDefinitionEditor(flowId, definition, file, isNew, revision) {
     className: 'flow-definition-dialog',
     title: isNew ? '添加流定义' : '流定义 · ' + flowId,
     hint: isNew
-      ? '填写 id 后保存；新建会写入 services.d/<id>.json 并 reload。'
+      ? '填写 id 后保存；新建会写入 data/flows/<id>.json 并 reload。'
       : '保存后立即 reload；正在运行的流会改用新定义。' + (file ? ' 文件：' + file : ''),
     width: 'min(780px, 94vw)'
   });

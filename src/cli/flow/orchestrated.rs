@@ -356,9 +356,17 @@ fn migrate(config: &Config, apply: bool) -> i32 {
         .and_then(Value::as_bool)
         .unwrap_or(!apply);
     let mut failures = 0usize;
+    let mut conflicts = 0usize;
     for (key, verb) in [
         ("migrated", if dry_run { "would move" } else { "moved" }),
-        ("deduplicated", "removed duplicate"),
+        (
+            "deduplicated",
+            if dry_run {
+                "would remove duplicate"
+            } else {
+                "removed duplicate"
+            },
+        ),
         ("conflicts", "conflict"),
         ("failed", "failed"),
     ] {
@@ -367,6 +375,9 @@ fn migrate(config: &Config, apply: bool) -> i32 {
         };
         if key == "failed" {
             failures = entries.len();
+        }
+        if key == "conflicts" {
+            conflicts = entries.len();
         }
         for entry in entries {
             let id = text(entry, "id");
@@ -399,7 +410,7 @@ fn migrate(config: &Config, apply: bool) -> i32 {
     } else {
         println!("migrated {moved} flow(s)");
     }
-    if failures > 0 {
+    if failures > 0 || (apply && conflicts > 0) {
         EXIT_SERVICE_ERROR
     } else {
         EXIT_OK

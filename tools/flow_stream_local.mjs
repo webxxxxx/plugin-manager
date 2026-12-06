@@ -34,6 +34,7 @@ const USAGE = `用法: node tools/flow_stream_local.mjs [选项]
                           缺省按 --data-dir / SVCD_DATA_DIR / \`svcd status\` 的
                           data 目录读 run/http.port
   --data-dir <dir>        svcd 的 data 目录（含 run/http.port；也是缺省输出根）
+  --config-dir <dir>      已忽略；flow 不再写 services.d（用 --data-dir/--out）
   --plugin <id>           插件 id，缺省 ${DEFAULT_PLUGIN}
   --id <flow-id>          生成的 flow id，缺省 ${DEFAULT_ID}
   --out <file>            输出文件；缺省 <data>/flows/<id>.json
@@ -69,6 +70,8 @@ function parseArgs(argv) {
     switch (arg) {
       case "--address": options.address = value(); break;
       case "--data-dir": options.dataDir = value(); break;
+      // Kept for old invocations; flow output moved to <data>/flows.
+      case "--config-dir": value(); break;
       case "--plugin": options.plugin = value(); break;
       case "--id": options.id = value(); break;
       case "--out": options.out = value(); break;

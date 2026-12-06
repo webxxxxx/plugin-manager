@@ -238,9 +238,7 @@ fn load_definition_dir(
                         file: Some(previous.file.clone()),
                         directory: previous.directory,
                         id,
-                        reason: format!(
-                            "{origin} wins; run `flow migrate --apply` to move or remove this copy"
-                        ),
+                        reason: format!("{origin} wins; migrate this copy or delete it"),
                     });
                 }
                 continue;
@@ -295,7 +293,7 @@ pub fn resolve_flow_services(
     flow::resolve_flow_services(registry, sources, limits)
 }
 
-pub(crate) fn load_one(
+fn load_one(
     path: &Path,
     directory: DefinitionDir,
     limits: &crate::platform::limits::Limits,

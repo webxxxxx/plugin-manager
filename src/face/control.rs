@@ -143,7 +143,7 @@ pub enum Command {
     /// Clear the engine's own log (#553); admin-only.
     #[cfg(feature = "flow")]
     FlowLogsClear,
-    /// Write one flow definition into `services.d` and reload (#508).
+    /// Write one flow definition into `<data>/flows` and reload (#508).
     #[cfg(feature = "flow")]
     FlowUpsert(Value, crate::supervise::ops::flow_admin::Precondition),
     /// Delete one flow definition and reload (#508).

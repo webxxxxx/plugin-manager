@@ -637,7 +637,7 @@ pub const CONF_KEYS: &[ConfKey] = &[
         group: Group::Paths,
         kind: Kind::Path,
         default: "平台默认（Linux /var/lib/svcd）",
-        doc: "运行状态根：plugins、temp、run。",
+        doc: "运行状态根：plugins、flows（flow 定义，写入只落这里）、temp、run。",
         recommend: "只读：安装时确定，改这里等于搬目录。",
         editable_in_console: false,
         needs_restart: true,

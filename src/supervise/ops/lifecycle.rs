@@ -353,13 +353,22 @@ impl Supervisor {
                 crate::kernel::layout::plugin_dir(&self.config.paths, id).join("enabled"),
                 enabled,
             ),
-            Kind::Core => (
-                self.config
-                    .paths
-                    .services_dir
-                    .join(format!("{}.disabled", id)),
-                !enabled,
-            ),
+            Kind::Core => {
+                // A flow's `.disabled` marker lives beside its definition: the
+                // loader only checks the root it read the flow from. A legacy
+                // flow therefore keeps its marker in `services.d`; a flow in
+                // `data/flows` must not write a new sidecar into `services.d`.
+                #[cfg(feature = "flow")]
+                let dir = match self.definition_origin(id).map(|origin| origin.directory) {
+                    Some(crate::supervise::model::definition::DefinitionDir::Flows) => {
+                        self.config.paths.flows_dir.clone()
+                    }
+                    _ => self.config.paths.services_dir.clone(),
+                };
+                #[cfg(not(feature = "flow"))]
+                let dir = self.config.paths.services_dir.clone();
+                (dir.join(format!("{}.disabled", id)), !enabled)
+            }
         };
         if create {
             if let Some(parent) = marker.parent() {

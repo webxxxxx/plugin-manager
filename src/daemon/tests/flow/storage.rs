@@ -192,6 +192,108 @@ fn flow_migrate_moves_the_disabled_marker() {
 }
 
 #[test]
+fn flow_migrate_keeps_a_legacy_flow_when_a_core_owns_the_id() {
+    let (mut daemon, _dir) = builtin_daemon();
+    let services = daemon.config.paths.services_dir.clone();
+    let legacy = services.join("legacy.json");
+    write_flow(&legacy, &definition("digest", "svc.version"));
+    // A second definition with the same id, but not a flow. The loader keeps
+    // the core service (a flow may never shadow one), so moving the legacy
+    // flow would silently drop it.
+    let core = json!({
+        "schema": 1,
+        "id": "digest",
+        "version": "1.0.0",
+        "desc": "a core process service",
+        "protocol": 1,
+        "exec": {
+            "path": std::env::current_exe().expect("test binary").to_string_lossy(),
+            "args": [],
+            "ready": "exec"
+        },
+        "dependencies": []
+    });
+    write_flow(&services.join("core.json"), &core);
+    let reloaded = send_on(
+        &mut daemon,
+        channel::Endpoint::User,
+        "svc.reload",
+        json!({}),
+    );
+    assert!(reloaded.get("error").is_none(), "{reloaded}");
+
+    let applied = send_on(
+        &mut daemon,
+        channel::Endpoint::Admin,
+        "flow.migrate",
+        json!({"apply": true}),
+    );
+    assert!(applied.get("error").is_none(), "{applied}");
+    assert_eq!(applied["result"]["migrated"], json!([]), "{applied}");
+    assert_eq!(applied["result"]["failed"].as_array().unwrap().len(), 1);
+    assert!(
+        legacy.exists(),
+        "the flow that would be lost stays in place"
+    );
+    assert!(!daemon.config.paths.flows_dir.join("digest.json").exists());
+}
+
+#[test]
+fn disabling_a_flow_writes_the_marker_beside_its_new_definition() {
+    let (mut daemon, _dir) = builtin_daemon();
+    let installed = send_on(
+        &mut daemon,
+        channel::Endpoint::Admin,
+        "flow.upsert",
+        json!({"definition": definition("digest", "svc.version")}),
+    );
+    assert!(installed.get("error").is_none(), "{installed}");
+
+    let disabled = send_on(
+        &mut daemon,
+        channel::Endpoint::Admin,
+        "svc.disable",
+        json!({"id": "digest"}),
+    );
+    assert!(disabled.get("error").is_none(), "{disabled}");
+    assert!(daemon
+        .config
+        .paths
+        .flows_dir
+        .join("digest.disabled")
+        .exists());
+    assert!(!daemon
+        .config
+        .paths
+        .services_dir
+        .join("digest.disabled")
+        .exists());
+    let reloaded = send_on(
+        &mut daemon,
+        channel::Endpoint::User,
+        "svc.reload",
+        json!({}),
+    );
+    assert!(reloaded.get("error").is_none(), "{reloaded}");
+    let listed = send_on(&mut daemon, channel::Endpoint::User, "flow.list", json!({}));
+    assert_eq!(listed["result"]["flows"][0]["enabled"], false, "{listed}");
+
+    let enabled = send_on(
+        &mut daemon,
+        channel::Endpoint::Admin,
+        "svc.enable",
+        json!({"id": "digest"}),
+    );
+    assert!(enabled.get("error").is_none(), "{enabled}");
+    assert!(!daemon
+        .config
+        .paths
+        .flows_dir
+        .join("digest.disabled")
+        .exists());
+}
+
+#[test]
 fn flow_delete_removes_a_legacy_definition() {
     let (mut daemon, _dir) = builtin_daemon();
     let legacy = daemon.config.paths.services_dir.join("digest.json");
