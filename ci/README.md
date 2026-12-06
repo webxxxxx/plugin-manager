@@ -6,24 +6,27 @@ configuration; the workflow is .github/workflows/size.yml.
 
 ## Core packages in the release
 
-`ci/core-packages.json` lists the host-managed core packages a release ships
-(ADR-0050). Each entry pins one package for one target:
+The core package list lives in the **webxxxxx/plugins** repository:
+`docs/core.json` is the generated catalog, and every `kind: "core"` row is one
+signed package for one target:
 
     {
-      "packages": [
-        { "id": "mcp", "version": "0.1.0", "platform": "x86_64-unknown-linux-musl",
-          "asset": "mcp-0.1.0-x86_64-unknown-linux-musl.spk", "release": "mcp-v0.1.0" }
-      ]
+      "plugin": "mcp", "id": "mcp", "version": "0.1.1", "kind": "core",
+      "platform": "x86_64-unknown-linux-musl",
+      "file": "mcp-0.1.1-x86_64-unknown-linux-musl.spk",
+      "url": "https://github.com/webxxxxx/plugins/releases/download/mcp-v0.1.1/…",
+      "publisher": { "keyId": "signing" }
     }
 
-- The release job downloads the `asset` from webxxxxx/plugins (`release` names
-  the tag; #639 wires it), verifies it, and puts the file under `core/` next to
-  the `svcd` binary in the release archive. The Rust build does not read this
-  list and the binary carries no packages.
+- The release job reads that catalog, picks the row whose `platform` matches the
+  build target, downloads `url`, verifies the package (publisher signature with
+  the row's `keyId`, and the `size`), and passes the file to
+  `python3 tools/package_release.py --core-dir <dir>` (#639 wires it). The Rust
+  build does not read the catalog and the binary carries no packages.
 - `svcd --install` and `svcd upgrade` release `<exe dir>/core/*.spk` into
   `data/cores/<id>/` once, at install time, with `enabled` and the config
-  template; the daemon never unpacks them at boot. A package listed here but
-  missing from `core/` is a release-job failure, not a build failure.
+  template; the daemon never unpacks them at boot. A target missing from the
+  catalog ships no `core/` directory — that is not a build failure.
 - A target with no entry ships no `core/` directory; those packages are
   installed from 设置 → 系统组件 (the list shows「未安装」rows with an install
   button) or by `plugin install --core`.

@@ -74,9 +74,10 @@ Decision 里「打开一条要写清谁可以调、调到什么 effect」的承�
 `data/cores/`（写 `current`、`enabled` 和配置模板），只做一次；daemon 启动不再
 落盘，所以重启不会复活操作员删掉的组件。
 
-`ci/core-packages.json` 仍然显式列出随发布带出的核心包（每个条目钉一个 `id` +
-`version` + `platform` + `asset`），但只由发布流水线消费：下载、验签后放进发布包
-的 `core/`。构建侧不再读清单，二进制里也不嵌包（体积门不再计入包字节）。
+核心包清单不在本仓库：`webxxxxx/plugins` 的 `docs/core.json` 是生成目录，
+`kind: "core"` 的每一行按 target 钉一个签名包（`url`、`file`、`publisher.keyId`）。
+发布流水线按当前 target 取行、下载、验签后放进发布包的 `core/`；构建侧不读清单，
+二进制里也不嵌包（体积门不再计入包字节）。
 
 信任边界是发布包本身（与二进制同一条投递链）：CI 在打包时验签，运行期释放只做
 结构校验（manifest、声明文件、路径、平台），不查 `trust.d`。不在发布包里的核心

@@ -5,7 +5,7 @@ MCP 出站客户端是**宿主托管的 core 包**（[ADR-0050](adr/0050-core-ca
 ## 装与升级
 
 - **分发**：插件工程发布成 `kind=core` 的目录行（`webxxxxx/plugins#51`）。
-- **发布包**：`ci/core-packages.json` 列出该版本随发布包带出的核心包（每个条目钉一个 `id` + `version` + `platform` + `asset`）；发布流水线下载、验签后把 `.spk` 放进发布包的 `core/` 目录（与 `svcd` 同级）。`svcd --install` / `svcd upgrade` 在宿主安装/升级时把它释放到 `data/cores/<id>/`，写 `enabled` 与配置模板——离线设备开箱可用。二进制里不嵌包，daemon 启动也不再落盘。
+- **发布包**：核心包清单在 `webxxxxx/plugins` 仓的 `docs/core.json`（生成的目录，`kind: "core"` 行按 target 各一份）。发布流水线取匹配当前 target 的行、下载 `url`、按该行的 `publisher.keyId` 验签后，把 `.spk` 放进发布包的 `core/` 目录（与 `svcd` 同级）。`svcd --install` / `svcd upgrade` 在宿主安装/升级时把它释放到 `data/cores/<id>/`，写 `enabled` 与配置模板——离线设备开箱可用。二进制里不嵌包，daemon 启动也不再落盘。
 - **清单外的包**：「设置 → 系统组件」列表里显示为「未安装」，点「安装」走宿主自己的 install job（`domain: "core"`）；离线也可以 `plugin install --core <file.spk>`。
 - **升级**：已装的行只升不降，走同一个 install job；失败回滚（#621）。
 - 发布包释放的包不查 `trust.d`（签名在 CI 打包时校验，信任边界是发布包本身）；install job 与 `plugin install --core` 走宿主验签。两条路径都落在 `data/cores`，装完都出现在列表里。
