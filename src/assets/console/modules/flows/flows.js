@@ -5,6 +5,9 @@
 // nobody can use must not be offered. Every value here comes from the control
 // plane (the roster plus the run records); nothing is invented to fill a card.
 let PAGE = 'plugins';
+// 页签记在地址栏 hash 里（#flows）：刷新、复制链接和前进/后退都回到同一页。
+// 插件页是默认页，不带 hash，地址栏保持干净。
+const FLOW_PAGE_HASH = '#flows';
 let FLOW_AVAILABLE = null;
 let FLOW_ROSTER = [];
 let FLOW_RUNS = [];
@@ -170,9 +173,42 @@ function renderTopbar() {
   $('pageFlows').setAttribute('aria-selected', String(flows));
 }
 
+// 只有 #flows 和空 hash 是页签；其它锚点留给浏览器，不抢。
+function pageFromLocation() {
+  if (location.hash === FLOW_PAGE_HASH) return 'flows';
+  if (location.hash) return null;
+  return 'plugins';
+}
+
+// replaceState 不新增历史条目：页签切换不算导航，刷新/复制地址能回到同一页。
+function rememberPage(page) {
+  const hash = page === 'flows' ? FLOW_PAGE_HASH : '';
+  if (location.hash === hash) return;
+  const url = location.pathname + location.search + hash;
+  try {
+    history.replaceState(null, '', url);
+  } catch (_) {
+    // file:// 预览可能拒绝 replaceState；退化成改 hash，刷新一样能回来。
+    try { location.hash = hash; } catch (_) {}
+  }
+}
+
+// 启动探针确认能力后、hashchange 时都用地址栏对齐当前页签。
+function applyPageLocation() {
+  const page = pageFromLocation();
+  if (!page || page === PAGE) return;
+  if (page === 'flows' && FLOW_AVAILABLE !== true) {
+    // 没有编排能力的构建不保留一个打不开的 #flows。
+    rememberPage('plugins');
+    return;
+  }
+  setPage(page);
+}
+
 function setPage(page) {
   if (page === 'flows' && FLOW_AVAILABLE !== true) return;
   PAGE = page;
+  rememberPage(page);
   $('pluginPage').classList.toggle('hidden', page !== 'plugins');
   $('flowPage').classList.toggle('hidden', page !== 'flows');
   renderTopbar();

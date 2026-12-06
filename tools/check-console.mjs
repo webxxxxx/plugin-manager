@@ -3191,6 +3191,38 @@ const CHECKS = [
     },
   },
   {
+    id: "page-tab-survives-reload",
+    run(page) {
+      if (!page.includes("const FLOW_PAGE_HASH = '#flows';")) {
+        throw new Error("the 编排 page has no stable #flows address");
+      }
+      if (!functionBody(page, "setPage").includes("rememberPage(page)")) {
+        throw new Error("switching tabs does not write the page into the address bar");
+      }
+      const remember = functionBody(page, "rememberPage");
+      for (const needle of ["history.replaceState", "FLOW_PAGE_HASH", "location.hash"]) {
+        if (!remember.includes(needle)) throw new Error("rememberPage lost its " + needle);
+      }
+      if (!functionBody(page, "pageFromLocation").includes("FLOW_PAGE_HASH")) {
+        throw new Error("the address bar is not read back into a page");
+      }
+      const apply = functionBody(page, "applyPageLocation");
+      for (const needle of ["pageFromLocation()", "FLOW_AVAILABLE !== true", "rememberPage('plugins')", "setPage(page)"]) {
+        if (!apply.includes(needle)) throw new Error("the start-up restore lost its " + needle);
+      }
+      if (!functionBody(page, "showMain").includes("probeOrchestration().then(applyPageLocation)")) {
+        throw new Error("#flows is restored before the daemon admits orchestration");
+      }
+      if (!/window\.addEventListener\('hashchange', applyPageLocation\)/.test(page)) {
+        throw new Error("editing the address bar or using back/forward does not switch pages");
+      }
+      return "#flows is written on tab switch and restored after the orchestration probe; back/forward follows it";
+    },
+    mutate(page) {
+      return page.replace("  rememberPage(page);\n", "");
+    },
+  },
+  {
     id: "run-drawer-renders-the-timeline",
     run(page) {
       const timeline = functionBody(page, "runTimeline");
