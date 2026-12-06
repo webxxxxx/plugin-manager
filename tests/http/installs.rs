@@ -137,8 +137,8 @@ fn install_store(sandbox: &Sandbox, address: &str, package: &Path) {
     ];
     let manifest = json!({
         "schema": 1,
-        "id": "plugin-store",
-        "name": "plugin-store",
+        "id": "store",
+        "name": "store",
         "version": "1.0.0",
         "desc": "install feed for the install-job tests",
         "platform": target(),
@@ -178,7 +178,7 @@ fn scene() -> (Sandbox, String, usize) {
 fn create(address: &str, size: usize) -> Response {
     let body = json!({
         "source": "catalog",
-        "store": "plugin-store",
+        "store": "store",
         "id": "demo",
         "name": "demo",
         "version": "1.0.0",
@@ -199,7 +199,7 @@ fn create(address: &str, size: usize) -> Response {
 fn create_core(address: &str, size: usize, version: &str) -> Response {
     let body = json!({
         "source": "catalog",
-        "store": "plugin-store",
+        "store": "store",
         "id": "demo",
         "name": "demo",
         "version": version,
@@ -456,7 +456,7 @@ fn install_job_blocks_stopping_its_store() {
         let blocked = request(
             &address,
             "POST",
-            &format!("/api/v1/services/plugin-store/{action}"),
+            &format!("/api/v1/services/store/{action}"),
             "",
             b"",
         );
@@ -484,7 +484,7 @@ fn install_job_blocks_stopping_its_store() {
         let stopped = request(
             &address,
             "POST",
-            "/api/v1/services/plugin-store/stop",
+            "/api/v1/services/store/stop",
             "",
             b"",
         );

@@ -335,9 +335,9 @@ function systemComponentsPage() {
       // page already has the services list, so name the store from the same
       // fact instead of reporting "no upgrade source" for an installed one.
       if (!STORE) {
-        STORE = services.filter(function (service) {
-          return service.kind === 'plugin' && service.id === 'plugin-store' && service.hasUI === true;
-        })[0] || null;
+        STORE = services.find(function (service) {
+          return service.id === 'store' && service.hostManaged === true;
+        }) || null;
       }
       const cores = services.filter(function (service) {
         return service.hostManaged === true;
@@ -360,17 +360,14 @@ function systemComponentsPage() {
 }
 
 /// The core packages the store's read-only catalog offers this host, newest per
-/// id. `null` means "no upgrade source" — no store, a store that predates
-/// `kind=core`, or a failed lookup — which is a normal state, not an error.
+/// id. `null` means "no upgrade source" — no store core, or a failed lookup —
+/// which is a normal state, not an error.
 function systemCoreCatalog() {
   if (!STORE) return Promise.resolve(null);
-  // The catalog page starts the store for the same read; a stopped store is a
-  // missing data source here, not an error.
-  return ensureStoreRunning().then(function (running) {
-    if (!running) return null;
-    return storeSearch('core').then(function (body) {
-      return catalogIndex(body.items);
-    });
+  // The store is a core component: it cannot be started, and a failed lookup is
+  // "no upgrade source", not an error for the installed components.
+  return storeSearch('core').then(function (body) {
+    return catalogIndex(body.items);
   }).catch(function () {
     return null;
   });
@@ -1127,7 +1124,7 @@ function showUpgradeModal(data) {
   const status = document.createElement('p');
   status.className = 'dialog-hint';
   if (!data.store) {
-    status.textContent = '没有安装 plugin-store，无法在线检查更新。先安装插件商店，或用 `svcd upgrade --file <归档>` 离线升级。';
+    status.textContent = '没有安装 store 系统组件，无法在线检查更新。先到「设置 → 系统组件」安装 store，或用 `svcd upgrade --file <归档>` 离线升级。';
   } else {
     status.textContent = '当前 svcd ' + data.current + ' → 最新 ' + (data.latest || '未知') +
       (data.newer ? '（有新版本）' : (data.latest === data.current ? '（已是最新）' : '（当前比线上新，可降级）'));

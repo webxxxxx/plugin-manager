@@ -159,14 +159,14 @@ curl http://127.0.0.1:8787/static/assets/app.js
 
 初版商店已经开源，它就是一个普通插件：读发布表、只列本机 `platform` 能装的包，下载后经 `$blob` 与 `POST /api/v1/plugins` 交给宿主安装——签名与平台校验仍由 svcd 做。
 
-- 商店源码：[webxxxxx/plugins · plugins/plugin-store](https://github.com/webxxxxx/plugins/tree/main/plugins/plugin-store)
+- 商店源码：后端 [webxxxxx/plugins · plugins/store](https://github.com/webxxxxx/plugins/tree/main/plugins/store)，界面 [plugins/store-ui](https://github.com/webxxxxx/plugins/tree/main/plugins/store-ui)
 - 插件列表：[docs/plugins.md](https://github.com/webxxxxx/plugins/blob/main/docs/plugins.md)——CI 生成，只列每个插件 / 平台的最新稳定版，预发布与历史版本在 [Releases](https://github.com/webxxxxx/plugins/releases)
 
-商店自己也是插件，从 `plugin-store-v*` 的 Releases 里取本机平台的包；列表里的包同样直接装，发布钥就是 `svcd --install` 写进 `trust.d` 的那把：
+商店界面是普通插件 `store-ui`，后端是宿主托管的 `store` core（随发布包 `core/` 投递）；界面从 `store-ui-v*` 的 Releases 取本机平台的包，列表里的包同样直接装，发布钥就是 `svcd --install` 写进 `trust.d` 的那把：
 
 ```sh
-plugin install plugin-store-0.1.6-x86_64-pc-windows-msvc.spk   # 版本与三元组按最新的换
-svc start plugin-store             # 首装不自启
+plugin install store-ui-0.1.0-x86_64-pc-windows-msvc.spk   # 版本与三元组按最新的换
+svc start store-ui             # 首装不自启；store core 由宿主安装
 plugin install meow-1.0.1-x86_64-unknown-linux-musl.spk
 svc start meow
 ```
@@ -198,7 +198,7 @@ svc ui shortcut prune       # 清掉插件已卸载/没了 UI 的快捷方式（
 - 快捷方式和插件窗口使用 manifest `icons`（Windows `.ico`、Linux png/svg、macOS `.icns`；只有 svg 时桌面端会自动渲染成 ico/icns/窗口图标）；没配置时用 `/assets/console/default.svg` 的插件占位图。svcd 主窗口、托盘和客户端自己的快捷方式使用 `favicon.svg` 的品牌标。
 - 快捷方式是**按需**创建的，由客户端写到当前用户桌面（插件的是 `svc ui --plugin <id>`，客户端自己那条是 `svc ui`），不经过 root/System 的 daemon；文件名只用显示名，重名加 `(2)`，不再附加 plugin id；索引在用户数据目录，只清理自己创建的文件。客户端那条单独记在索引的 `app` 字段里，`shortcut prune` 不会动它。
 - `SVCD_UI_STATE_DIR` / `SVCD_UI_DESKTOP_DIR` 可覆盖单实例状态目录与桌面目录（便携/测试用）；LAN 模式下 `svc ui shortcut ...` 需要 `SVCD_UI_PASSWORD`（Bearer，避免把密码放进 argv）。
-- 运行依赖：Windows 用系统 WebView2，macOS 用 WKWebView，Linux 需 `libwebkit2gtk-4.1-0`（构建期 `libwebkit2gtk-4.1-dev`）。Linux/macOS 的安装包与签名归 [#42](https://github.com/webxxxxx/plugin-manager/issues/42)；每个 GUI 插件自己的安装包与「未装 svcd 时自动安装」归 [plugin-store](https://github.com/webxxxxx/plugins/issues/33)。
+- 运行依赖：Windows 用系统 WebView2，macOS 用 WKWebView，Linux 需 `libwebkit2gtk-4.1-0`（构建期 `libwebkit2gtk-4.1-dev`）。Linux/macOS 的安装包与签名归 [#42](https://github.com/webxxxxx/plugin-manager/issues/42)；每个 GUI 插件自己的安装包与「未装 svcd 时自动安装」归 [store-ui](https://github.com/webxxxxx/plugins/issues/33)。
 
 ### 接入 MCP 客户端
 
@@ -641,7 +641,7 @@ flowchart TB
 | **集群** cluster | 方向，无票 | 决定服务在哪台机器上跑；对编排透明——编排只认契约，不知道背后是本机还是远程 | 契约的 `ImplRef` 只差一个远程 adapter；远程节点的注册、健康、调度、跨机调用都还没有 |
 | **AI agent** | 方向，无票 | 两层：① 运维 agent——查状态、启停、读日志、定位失败、按预算调整；② 按需求生成插件——产出 manifest + payload，签好名再走安装 | ① 的地基已经在了：`/mcp`（modern Streamable HTTP）暴露 `tools/list`、`tools/call`、每个服务的 `<id>.start`，以及 `svcd.*` 管理工具（查状态、启停、日志、安装卸载等，[ADR-0038](docs/adr/0038-management-tools-are-the-control-surface.md)），接一个 agent 就能用；② 的地基是 `plugin verify` + `plugin install` 的校验链 |
 | **插件 GUI** | 已完成 [#41](https://github.com/webxxxxx/plugin-manager/issues/41) | 插件自带的状态面板、配置表单、能力调用界面；桌面侧用 WebView 窗口承载 | web 侧已实现：`.spk` 里的 `ui: {type: web, entry}` 由 daemon 托管在 `/plugin-ui/{id}/{token}/`，SSE / WebSocket / rpc 都通，浏览器侧 toolkit 在 [plugins/sdk/web](https://github.com/webxxxxx/plugins)；桌面 `svc ui`（`gui` feature）直接复用网页控制台、在独立窗口打开插件、带托盘与按需快捷方式，可自动拉起 svcd，关窗不退 daemon（ADR-0036） |
-| **插件商城** | 网页侧初版已开源（[plugin-store](https://github.com/webxxxxx/plugins/tree/main/plugins/plugin-store)），无票 | 按 `platform` 三元组过滤、签名分发、更新与审核；桌面/网页都能逛 | 分发地基齐了：`.spk` 签名 + `svc trust` 信任根 + `plugin verify` / `export` / `bundle` + 全三元组平台校验；初版商店已跑通「列表 → 下载 → 安装」，还缺远端目录服务、审核与更新协议 |
+| **插件商城** | 网页侧初版已开源（[store-ui](https://github.com/webxxxxx/plugins/tree/main/plugins/store-ui) + [store](https://github.com/webxxxxx/plugins/tree/main/plugins/store)），无票 | 按 `platform` 三元组过滤、签名分发、更新与审核；桌面/网页都能逛 | 分发地基齐了：`.spk` 签名 + `svc trust` 信任根 + `plugin verify` / `export` / `bundle` + 全三元组平台校验；初版商店已跑通「列表 → 下载 → 安装」，还缺远端目录服务、审核与更新协议 |
 | **OpenWrt ipk → spk** | 方向，无票 | 把 OpenWrt 的 opkg/apk 包转成 `.spk`：`depends` → `dependencies`、init 脚本 → `lifecycle`、架构 → `platform` 三元组，让现有插件生态能直接装 | `.spk` 就是 ustar tar + manifest，`plugin verify` 已能独立做结构校验；小内存设备发行（路由器；svcd 自己打成 ipk/apk、targets.toml、overlay 约束）在 [#43](https://github.com/webxxxxx/plugin-manager/issues/43)，与这个转换器是两件事 |
 
 这些方向都**不在核心层规格里**（[core-selection-spec.md](docs/core-selection-spec.md#L5) 明确把商城、ipk2spk、AI 建插件流水线列为 out of scope），所以上面没有给时间表；要动哪个，先拆票。
@@ -679,7 +679,7 @@ cd plugins/wireguard && plugin-tools build   # 构建 + 打包；不带 --key �
 | [docs/user-mode.md](docs/user-mode.md) | 用户模式安装、目录、安全边界 |
 | [docs/perf/](docs/perf/) | 全部性能矩阵与复现命令 |
 | [webxxxxx/plugins](https://github.com/webxxxxx/plugins) | 插件模板、四语言 SDK、`plugin-tools`、四份样例 |
-| [plugins/plugin-store](https://github.com/webxxxxx/plugins/tree/main/plugins/plugin-store) | 初版插件商店：读发布表、平台过滤、下载后交给宿主安装 |
+| [plugins/store](https://github.com/webxxxxx/plugins/tree/main/plugins/store) / [store-ui](https://github.com/webxxxxx/plugins/tree/main/plugins/store-ui) | 初版插件商店：core 后端（目录/下载）+ 界面插件（原页面 + 代理） |
 | [docs/plugins.md](https://github.com/webxxxxx/plugins/blob/main/docs/plugins.md) | 插件下载列表，CI 生成，只列每平台最新稳定版 |
 | [samples/spk-tests/](samples/spk-tests/README.md) | 六个 WSL 冒烟包：依赖、MCP、WS、SSE、SSE+WS 同包 |
 | [samples/flows/](samples/flows/README.md) | 内置服务的流样例：每个内置服务一条，另加并行汇合、循环、流式与定时流水线 |

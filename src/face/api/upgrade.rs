@@ -2,7 +2,7 @@
 //! `POST /api/v1/upgrade/apply`.
 //!
 //! Both run on the blocking pool, so the daemon's event loop keeps answering
-//! the control requests the orchestration makes (`tools/call` to plugin-store,
+//! the control requests the orchestration makes (`registry.call` to store,
 //! `svcd.restart` afterwards).
 
 use super::*;

@@ -6,10 +6,13 @@ function load() {
   ]).then(function (result) {
     const data = result[0];
     HOST = result[1] || {};
-    const plugins = (data.services || []).filter(function (service) { return service.kind === 'plugin'; });
+    const services = data.services || [];
+    const plugins = services.filter(function (service) { return service.kind === 'plugin'; });
     LAST_PLUGINS = plugins;
-    STORE = plugins.find(function (candidate) {
-      return candidate.id === 'plugin-store' && candidate.hasUI === true;
+    // The catalog source is the host-managed `store` component, not a plugin:
+    // it has no UI and cannot be started; `store-ui` is just another row.
+    STORE = services.find(function (candidate) {
+      return candidate.id === 'store' && candidate.hostManaged === true;
     }) || null;
     if (!STORE && VIEW === 'available') VIEW = 'installed';
     render();
@@ -37,8 +40,8 @@ function applyServicesSnapshot(services) {
     return service.kind === 'plugin';
   });
   LAST_PLUGINS = plugins;
-  STORE = plugins.find(function (candidate) {
-    return candidate.id === 'plugin-store' && candidate.hasUI === true;
+  STORE = payload.find(function (candidate) {
+    return candidate.id === 'store' && candidate.hostManaged === true;
   }) || null;
   if (!STORE && VIEW === 'available') VIEW = 'installed';
   if (PAGE === 'plugins') render();
@@ -68,7 +71,6 @@ const CATALOG_DETAIL_CACHE = new Map();
 let CATALOG_MORE_SEQ = 0;
 let HOST = { platform: '', device: '' };
 let STORE = null;
-let STORE_TOKEN = null;
 // Every store call is bounded; a stopped or wedged store otherwise holds the
 // request until the host's own budget expires and the UI sits on a spinner.
 // Five seconds is the operator's rule: past that the section says "try again"
@@ -100,6 +102,8 @@ function renderTabs(plugins) {
   const catalogView = VIEW === 'available' || UPDATE_ONLY;
   $('availableTab').hidden = !hasStore;
   $('updatesBtn').hidden = !hasStore;
+  $('openStore').hidden = !hasStore;
+  $('storeMissing').hidden = hasStore;
   const busy = catalogView && CATALOG_LOADING;
   $('catalogRefresh').disabled = busy;
   $('catalogRefresh').classList.toggle('busy', busy);
@@ -132,6 +136,21 @@ function scheduleQuery(value) {
   QUERY = value;
   clearTimeout(QUERY_TIMER);
   QUERY_TIMER = setTimeout(function () { render(); }, 200);
+}
+
+// The store UI is an ordinary plugin row; this toolbar shortcut opens it and
+// points at 可安装 when it is not installed yet.
+function openStoreUI() {
+  const page = (LAST_PLUGINS || []).find(function (plugin) { return plugin.id === 'store-ui'; });
+  if (page) {
+    openPluginUI(page);
+    return;
+  }
+  VIEW = 'available';
+  UPDATE_ONLY = false;
+  render();
+  if (!CATALOG) refreshCatalog();
+  toast('商店界面还没安装：在「可安装」里安装「插件商店」', 'info');
 }
 
 function setView(view) {
@@ -281,15 +300,12 @@ function renderInstalled(plugins) {
 
     const running = isUp(plugin.state);
     const bad = plugin.state === 'failed' || plugin.state === 'backoff';
-    const installLocked = Boolean(INSTALL_JOB && STORE && plugin.id === STORE.id && running);
     const state = document.createElement('td');
     const stateTag = document.createElement('span');
-    stateTag.className = 'tag click ' + (bad ? 'bad' : running ? 'on' : 'off') + (installLocked ? ' locked' : '');
+    stateTag.className = 'tag click ' + (bad ? 'bad' : running ? 'on' : 'off');
     stateTag.textContent = STATE_TEXT[plugin.state] || plugin.state;
-    stateTag.title = installLocked ? '安装任务进行中，完成或取消后再停止插件商店' : running ? '点击停止' : '点击启动';
-    stateTag.onclick = installLocked
-      ? function () { toast('安装任务进行中，完成或取消后再停止插件商店', 'info'); }
-      : function () { act(running ? 'stop' : 'start', plugin.id); };
+    stateTag.title = running ? '点击停止' : '点击启动';
+    stateTag.onclick = function () { act(running ? 'stop' : 'start', plugin.id); };
     state.appendChild(stateTag);
     tr.appendChild(state);
 

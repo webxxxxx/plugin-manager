@@ -26,7 +26,7 @@
 
 控制台的每个请求都要有客户端截止时间：daemon 不响应时（升级中、被慢步骤占住、网络卡住），不能把发起请求的按钮永远留在 `disabled`。
 
-- `base/core.js` 的 `boundedFetch` 用 `AbortController` 给请求加 `API_TIMEOUT_MS`（15 s），响应体的读取也算在同一条截止里；所有 `fetch` 都走它，唯一例外是插件商店的 `storeRpc`，它自带更紧的 5 s 截止。
+- `base/core.js` 的 `boundedFetch` 用 `AbortController` 给请求加 `API_TIMEOUT_MS`（15 s），响应体的读取也算在同一条截止里；控制台的 store 调用走 `storeCall`（`POST /api/v1/call`），用 `api` 的同一条截止；目录请求默认 5 s。
 - 少数路由本来就跑得久：安装包上传、升级检查与应用用 `API_LONG_TIMEOUT_MS`（120 s），免得把一次正常的上传/升级判成失败。
 - 超时 reject 一个 `error.timeout = true` 的错误，消息里带请求路径与秒数；它不算「需要登录」，会话内只有 401 会弹登录框。启动探针超时只 toast、不弹登录框；连不上（非超时）仍按旧行为回落到登录页。
 - 会禁用按钮的操作必须在失败/超时后把按钮恢复（触发对话框用的是 `finally`）。

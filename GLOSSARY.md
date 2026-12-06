@@ -41,19 +41,22 @@ _Avoid_: 描述（`desc` 是一句话简介）
 _Avoid_: 类型（`kind` 是载体）、标签（tags 未定）、分组（那是界面概念）
 
 **插件商店（Plugin store）**:
-普通插件 `plugin-store`（`webxxxxx/plugins`）：提供资源检索与下载——`search({kind})` / `detail` / `refresh` / `download({kind})`。`kind=plugin` 查 CI 生成的插件目录，`kind=release` + `name=svcd` 查 svcd 的发布资产（`kind=core` 是宿主托管的 core 包目录，见「安装域」）；`download` 把包或资产落到 host temp。它拥有资源事实，不拥有已装生命周期，也不拥有安装状态；安装/更新由宿主 install job 做。见 [ADR-0037](docs/adr/0037-console-store-seam.md)。
+两个包（`webxxxxx/plugins`）：`store` 是 **kind=core** 的宿主托管后端，提供资源检索与下载——`search({kind})` / `detail` / `changelog` / `refresh` / `download({kind})`（`kind=plugin` 查 CI 插件目录，`kind=release` + `name=svcd` 查发布资产，`kind=core` 查宿主 core 包目录）；`store-ui` 是 kind=plugin 的商店页面，带上一个很薄的代理，把同名能力经 `svcd.call` 转给 `store`。资源事实属于 `store`；它不拥有已装生命周期，也不拥有安装状态，安装/更新由宿主 install job 做。控制台经宿主 `POST /api/v1/call` 调 `store`，页面调自己的 `/rpc`。见 [ADR-0037](docs/adr/0037-console-store-seam.md)。
 _Avoid_: 应用商城（暗示它是核心功能）、插件管理器（那是控制台）、安装器（它只下载，不安装）
 
+**系统组件（System component）**:
+`data/cores` 里的宿主托管包（kind=core）：随发布包 `core/` 释放，或经 core install job 安装；只升级、不启停/不卸载，不出现在插件列表。设置页的「系统组件」就是它的版本/升级入口。`store`（商店后端）是其中之一。见 [ADR-0050](docs/adr/0050-core-capabilities-are-host-managed-packages.md)。
+
 **资源事实（Resource fact）**:
-远端有哪些插件包/核心发布、哪个平台/设备能装、版本、详情与下载地址；由 `plugin-store` 从 CI 目录、GitHub Releases / 镜像读取并过滤。它和本机事实（`/api/v1/services`）是两个事实，不能互相替代。见 [ADR-0037](docs/adr/0037-console-store-seam.md)。
+远端有哪些插件包/核心发布、哪个平台/设备能装、版本、详情与下载地址；由 `store` core 从 CI 目录、GitHub Releases / 镜像读取并过滤。它和本机事实（`/api/v1/services`）是两个事实，不能互相替代。见 [ADR-0037](docs/adr/0037-console-store-seam.md)。
 _Avoid_: 插件列表（那是渲染结果）、目录事实（旧称，已统一为资源事实）
 
 **资源检索（Resource search）**:
-`plugin-store` 的 `search({kind:"plugin"|"release", ...})`：plugin 返回目录行，release 返回某条发布流的清单（`name=svcd`，含版本/资产/SHA256SUMS 名）。只返回清单，不安装、不判空间。见 [ADR-0037](docs/adr/0037-console-store-seam.md)。
+`store` core 的 `search({kind:"plugin"|"release"|"core", ...})`：plugin 返回目录行，release 返回某条发布流的清单（`name=svcd`，含版本/资产/SHA256SUMS 名）。只返回清单，不安装、不判空间。见 [ADR-0037](docs/adr/0037-console-store-seam.md)。
 _Avoid_: 安装查询（检索不拥有安装状态）
 
 **资源下载（Resource download）**:
-`plugin-store` 的 `download({kind, ...})`：把目录里的 `.spk` 或发布资产（`kind=release, name=svcd`）写到 host temp，交给宿主 install job / selfinstall。浏览器不取字节。见 [ADR-0037](docs/adr/0037-console-store-seam.md)。
+`store` core 的 `download({kind, ...})`：把目录里的 `.spk` 或发布资产（`kind=release, name=svcd`）写到 host temp，交给宿主 install job / selfinstall。浏览器不取字节。见 [ADR-0037](docs/adr/0037-console-store-seam.md)。
 _Avoid_: package_blob（旧的浏览器交接，已删除）、安装（下载不是安装）
 
 **未签名安装（Insecure install）**:
@@ -152,7 +155,7 @@ _Avoid_: 安装步骤脚本（计划不是脚本，由执行器逐条施加）
 _Avoid_: 安装计划（那是 selfinstall 的 `InstallPlan`）、空间检查（预检是完整判定，不只比数字）
 
 **安装作业（Install job）**:
-宿主 `/api/v1/installs` 的异步安装事务：`queued → downloading → verifying → installing → done/failed/cancelled`。下载由 `plugin-store.download` 落到 host temp，校验/空间/选根/落盘由宿主管线做；job 在 daemon 里，关页面不中断，daemon 重启后丢失。见 [ADR-0037](docs/adr/0037-console-store-seam.md)。
+宿主 `/api/v1/installs` 的异步安装事务：`queued → downloading → verifying → installing → done/failed/cancelled`。下载由 `store.download` 落到 host temp，校验/空间/选根/落盘由宿主管线做；job 在 daemon 里，关页面不中断，daemon 重启后丢失。见 [ADR-0037](docs/adr/0037-console-store-seam.md)。
 _Avoid_: 安装计划（selfinstall 的 `InstallPlan`）、商店 job（store 只有下载进度，不是安装状态）
 
 **install_dir**:

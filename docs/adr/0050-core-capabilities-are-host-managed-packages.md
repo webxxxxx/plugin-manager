@@ -92,3 +92,21 @@ Decision 里「打开一条要写清谁可以调、调到什么 effect」的承�
 理由：包跟着宿主版本走、离线开箱可用，同时把「什么时候写 `data/cores`」收敛到
 宿主安装这一个动作，而不是每次启动；释放与手动安装只有一条事务，不会漂移。
 代价是发布流水线必须把 `core/` 打进归档（#639）。
+
+## 修订（2026-12-06，#646）：商店拆成 core + UI
+
+原 Decision「商店本身暂不包化」被本节取代：`plugin-store` 拆成两个包。
+
+- **`store`（kind=core）**：原 `plugin-store` 的后端——`search` / `detail` /
+  `changelog` / `refresh` / `download` / `download_status` / `download_cancel`，
+  配置（目录源、镜像、token）也在这里；没有 UI，随宿主发布包 `core/` 投递，
+  只升不卸。
+- **`store-ui`（kind=plugin）**：原商店页面原样保留，加一个很薄的代理进程；
+  页面仍调自己的 `/rpc`，代理经 `svcd.call` 把同名能力转给 `store`。它可独立
+  安装/升级/卸载；没有 `store` 时页面给出「系统组件未安装」的可读错误。
+- **控制台**是宿主自己的面：目录/详情/更新日志走 `POST /api/v1/call`
+  （`registry.call`），不再借 `plugin-store` 的 UI token；core 没有 UI 也能被
+  控制台查询。
+- 安装/自更新仍走宿主 install job；`store` 字段现在是 core 的 `store` id，
+  下载能力是 `store.download`。
+- 旧 `plugin-store` 直接退役，不保留别名（项目未上线）。

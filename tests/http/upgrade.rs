@@ -127,7 +127,7 @@ fn a_check_without_the_store_says_so() {
     let apply = request(&address, "POST", "/api/v1/upgrade/apply", "", b"");
     assert_eq!(apply.status, 400, "{:?}", apply.body);
     let message = apply.body["error"]["message"].as_str().unwrap_or("");
-    assert!(message.contains("plugin-store"), "{message}");
+    assert!(message.contains("store is not installed"), "{message}");
     assert!(message.contains("--file"), "{message}");
 }
 
@@ -255,7 +255,7 @@ fn a_service_upgrade_without_a_restart_program_installs_and_says_so() {
         "a service-mode upgrade must not restart itself"
     );
 }
-/// A protocol-2 stand-in for `plugin-store` (#268). `search` returns the
+/// A protocol-2 stand-in for `store` (#268). `search` returns the
 /// release listing; `download` copies the pre-built archive or its
 /// `SHA256SUMS` into `SVCD_TEMP_DIR/incoming` and answers `$blobPath`, so the
 /// host's blob materialization is exercised too.
@@ -408,8 +408,8 @@ fn install_store(
     files.sort_by(|left, right| left.0.cmp(&right.0));
     let manifest = json!({
         "schema": 1,
-        "id": "plugin-store",
-        "name": "plugin-store",
+        "id": "store",
+        "name": "store",
         "version": "1.0.0",
         "desc": "release feed for the upgrade tests",
         "platform": target(),

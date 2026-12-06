@@ -1,7 +1,7 @@
 //! Checking for and applying a release upgrade (#264).
 //!
 //! The daemon has no TLS and no HTTP client, so the download lives in the
-//! `plugin-store` plugin; this module is the orchestration around it: ask the
+//! `store` core package; this module is the orchestration around it: ask the
 //! store for the latest release, fetch the archive and `SHA256SUMS` through two
 //! single-blob calls, verify the hash, unpack with the platform `tar`, swap the
 //! binaries and ask for a restart.
@@ -27,13 +27,13 @@ mod swap;
 pub(crate) use self::swap::cleanup_old_files;
 
 /// The plugin that owns the network half of an upgrade.
-pub const STORE_ID: &str = "plugin-store";
+pub const STORE_ID: &str = "store";
 /// The release stream this host follows: its own. The store keeps the stream
 /// explicit so `kind=core` can name the core package catalog (ADR-0050).
 const RELEASE_NAME: &str = "svcd";
-const STORE_SEARCH: &str = "plugin-store.search";
+const STORE_SEARCH: &str = "store.search";
 #[cfg(feature = "http")]
-const STORE_DOWNLOAD: &str = "plugin-store.download";
+const STORE_DOWNLOAD: &str = "store.download";
 /// One control round trip may legitimately include a download over a slow link.
 const CONTROL_TIMEOUT: Duration = Duration::from_secs(300);
 
@@ -178,7 +178,7 @@ pub fn apply_remote(config: &Config) -> Result<Applied, String> {
     let check = check(config, true)?;
     if !check.store {
         return Err(format!(
-            "{} is not installed: install it from the plugin store, or upgrade offline with `svcd upgrade --file <archive>`",
+            "{} is not installed: install the store component from 设置 → 系统组件, or upgrade offline with `svcd upgrade --file <archive>`",
             STORE_ID
         ));
     }
@@ -279,7 +279,7 @@ fn installed_binary(config: &Config) -> Result<PathBuf, String> {
 fn tool_call(config: &Config, tool: &str, arguments: Value) -> Result<Value, String> {
     let response = channel::request_stream(
         config.paths.control_dir(),
-        "tools/call",
+        "registry.call",
         json!({ "name": tool, "arguments": arguments }),
         Some(CONTROL_TIMEOUT),
         || false,
@@ -332,13 +332,20 @@ fn store_installed(config: &Config) -> Result<bool, String> {
     }
 }
 
+/// A store service the host can call without starting it: a plugin that is
+/// already running, or a host-managed core that has no start/stop lifecycle.
+pub(crate) fn store_ready(status: &Value) -> bool {
+    status.pointer("/summary/state").and_then(Value::as_str) == Some("running")
+        || status.pointer("/summary/kind").and_then(Value::as_str) == Some("core")
+}
+
 fn start_store(config: &Config) -> Result<(), String> {
     if let Ok(status) = control(
         config,
         "svc.status",
         json!({ "id": STORE_ID, "probe": false }),
     ) {
-        if status.pointer("/summary/state").and_then(Value::as_str) == Some("running") {
+        if store_ready(&status) {
             return Ok(());
         }
     }
@@ -431,7 +438,7 @@ fn report_release(unpacked: &crate::manage::ops::core_release::Unpacked) {
 
 /// The capability's JSON payload.
 ///
-/// `plugin-store` answers through the MCP content block: its `search` result
+/// `store` answers through the MCP content block: its `search` result
 /// is `{"content":[{"type":"text","text":"<json>"}],"isError":false}`,
 /// so the listing lives in `content[0].text`. A protocol-2 stand-in (and any
 /// future plugin that predates the wrapper) hands the payload back as the raw
@@ -651,6 +658,17 @@ fn version_from_archive(name: &str) -> Option<String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_core_store_is_ready_without_a_start() {
+        assert!(store_ready(&json!({ "summary": { "kind": "core" } })));
+        assert!(store_ready(
+            &json!({ "summary": { "state": "running", "kind": "plugin" } })
+        ));
+        assert!(!store_ready(
+            &json!({ "summary": { "state": "stopped", "kind": "plugin" } })
+        ));
+    }
 
     /// The store answers through the MCP content block; reading `version` off
     /// the envelope is what broke "check for updates" in the field.

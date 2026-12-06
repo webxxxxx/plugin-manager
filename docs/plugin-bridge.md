@@ -81,4 +81,7 @@ allowlist 配置；能调什么由「你是谁」决定。
 - core 服务不能当调用方：它是运维写的代码，没有票据，发 `svcd.call` 回
   `-32601`。
 - 桥只转发能力调用，不转发 `tools/call`、`svc.*` 或别的管理方法。
+- 消费方示例：`store-ui`（kind=plugin）把页面的 `search` / `detail` /
+  `changelog` / `refresh` / `download` / `download_status` / `download_cancel`
+  逐个转给 `store` core；控制台不走桥，走宿主的 `POST /api/v1/call`。
 - 插件发其它带 `id` 的请求仍是协议违规，槽会杀掉进程——这条老规则没变。

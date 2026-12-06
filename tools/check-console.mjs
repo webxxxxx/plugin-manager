@@ -1214,37 +1214,99 @@ const CHECKS = [
     },
   },
   {
-    id: "catalog-search-rpc",
+    id: "catalog-search-call",
     run(page) {
-      const rpc = functionBody(page, "storeRpc");
-      for (const needle of ["tools/call", "name: tool", "'rpc'"]) {
-        if (!rpc.includes(needle)) throw new Error("the store seam is not the plugin UI RPC: " + needle);
+      const call = functionBody(page, "storeCall");
+      for (const needle of ["api('/api/v1/call'", "name: name", "arguments: args || {}"]) {
+        if (!call.includes(needle)) throw new Error("the store seam is not POST /api/v1/call: " + needle);
       }
       const search = functionBody(page, "storeSearch");
       for (const needle of [
         "kind: kind",
         "scope: 'device'",
         "Math.min(Number((first && first.pages) || 1), 10)",
+        "storeCall('store.search'",
       ]) {
         if (!search.includes(needle)) throw new Error("the store search pager drifted: " + needle);
       }
-      if (!functionBody(page, "refreshCatalog").includes("storeSearch('plugin')")) {
-        throw new Error("the catalog must use the shared pager for the plugin view");
+      for (const name of ["refreshCatalog", "systemCoreCatalog"]) {
+        if (!functionBody(page, name).includes("storeSearch(")) {
+          throw new Error(name + " must use the shared pager");
+        }
       }
-      if (!functionBody(page, "systemCoreCatalog").includes("storeSearch('core')")) {
-        throw new Error("the settings page must use the shared pager for the core view");
+      for (const retired of ["storeRpc", "storeToken", "STORE_TOKEN"]) {
+        if (page.includes(retired)) {
+          throw new Error("the console must not carry the old plugin UI token path: " + retired);
+        }
       }
-      return "the store seam is the plugin UI RPC, and both views page through one helper";
+      return "the store seam is POST /api/v1/call and both views page through one helper";
     },
     mutate(page) {
-      return page.replace("storeSearch('core')", "storeRpc('search', { kind: 'core' })");
+      return page.replace("storeSearch('core')", "storeCall('store.search', { kind: 'core' })");
+    },
+  },
+  {
+    id: "console-has-no-store-token-path",
+    run(page) {
+      for (const retired of ["storeRpc", "storeToken", "STORE_TOKEN"]) {
+        if (page.includes(retired)) {
+          throw new Error("the console must not carry the old store UI token path: " + retired);
+        }
+      }
+      const call = functionBody(page, "storeCall");
+      if (!call.includes("api('/api/v1/call'")) {
+        throw new Error("store calls must use the host registry seam");
+      }
+      return "the console reaches the store through /api/v1/call only";
+    },
+    mutate(page) {
+      return page.replace(
+        "async function storeCall(name, args, timeoutMs) {",
+        "async function storeCall(name, args, timeoutMs) { var storeRpc = 1;",
+      );
+    },
+  },
+  {
+    id: "store-missing-points-at-settings",
+    run(page) {
+      const tabs = functionBody(page, "renderTabs");
+      for (const needle of ["$('storeMissing').hidden = hasStore", "$('openStore').hidden = !hasStore"]) {
+        if (!tabs.includes(needle)) throw new Error("the missing-store state is not rendered: " + needle);
+      }
+      if (!page.includes("openSettings('系统组件')")) {
+        throw new Error("a missing store must point at the settings page");
+      }
+      if (page.includes("ensureStarted(STORE)")) {
+        throw new Error("a core store must never be started");
+      }
+      return "a missing store says so and offers 设置 → 系统组件";
+    },
+    mutate(page) {
+      return page.replace("$('storeMissing').hidden = hasStore;", "$('storeMissing').hidden = true;");
+    },
+  },
+  {
+    id: "store-ui-is-the-store-page",
+    run(page) {
+      const open = functionBody(page, "openStoreUI");
+      for (const needle of ["plugin.id === 'store-ui'", "openPluginUI(page)", "refreshCatalog()"]) {
+        if (!open.includes(needle)) throw new Error("the store page shortcut is not wired: " + needle);
+      }
+      if (!open.includes("可安装")) {
+        throw new Error("an absent store UI must point at 可安装");
+      }
+      return "the store page is the store-ui plugin row";
+    },
+    mutate(page) {
+      return page.replace("plugin.id === 'store-ui'", "plugin.id === 'plugin-store'");
     },
   },
   {
     id: "system-core-list-is-host-managed",
     run(page) {
       const body = functionBody(page, "systemComponentsPage");
-      if (!body.includes("service.hostManaged === true")) {
+      const cores = body.indexOf("const cores = services.filter");
+      if (cores < 0 || !body.slice(cores, cores + 200).includes("service.hostManaged === true")) {
         throw new Error("the system components page must list only host-managed services");
       }
       for (const banned of ["/stop", "/start", "/uninstall", "卸载"]) {
@@ -1256,8 +1318,8 @@ const CHECKS = [
     },
     mutate(page) {
       return page.replace(
-        "service.hostManaged === true",
-        "service.hostManaged === false",
+        "      const cores = services.filter(function (service) {\n        return service.hostManaged === true;\n      });",
+        "      const cores = services.filter(function (service) {\n        return service.hostManaged === false;\n      });",
       );
     },
   },
@@ -1414,73 +1476,6 @@ const CHECKS = [
     },
     mutate(page) {
       return page.replace("reload, 'install');", "reload);");
-    },
-  },
-  {
-    id: "store-token-recovers",
-    async run(page) {
-      const make = makeStoreRpc(page);
-      const calls = { mint: 0, rpc: 0, expired: 0 };
-      const api = async function () {
-        calls.mint += 1;
-        return { url: "/plugin-ui/plugin-store/token-" + calls.mint + "/" };
-      };
-      const sessionExpired = function () {
-        calls.expired += 1;
-      };
-      let stale = true;
-      const replies = function () {
-        calls.rpc += 1;
-        if (stale) {
-          stale = false;
-          return Promise.resolve({ status: 401, ok: false });
-        }
-        return Promise.resolve({
-          status: 200,
-          ok: true,
-          json: async function () {
-            return { result: { content: [{ text: '{"items":[]}' }] } };
-          },
-        });
-      };
-      const store = make(api, sessionExpired, replies, { id: "plugin-store", state: "running" }, null);
-      const first = await store.rpc("search", {});
-      if (calls.expired !== 0) {
-        throw new Error("a dead plugin token must not expire the console session");
-      }
-      if (calls.rpc !== 2 || calls.mint !== 2) {
-        throw new Error("the 401 must mint a fresh token and retry once (mints " + calls.mint + ", calls " + calls.rpc + ")");
-      }
-      if (!first || !Array.isArray(first.items)) {
-        throw new Error("the retried rpc must return the store payload");
-      }
-      await store.rpc("search", {});
-      if (calls.mint !== 2) {
-        throw new Error("the token minted by the retry must be reused");
-      }
-      const dead = make(api, sessionExpired, function () {
-        calls.rpc += 1;
-        return Promise.resolve({ status: 401, ok: false });
-      }, { id: "plugin-store", state: "running" }, null);
-      let message = "";
-      try {
-        await dead.rpc("search", {});
-      } catch (error) {
-        message = String(error.message);
-      }
-      if (!message.includes("页面令牌")) {
-        throw new Error("a token that stays rejected must surface as a plugin error, got: " + message);
-      }
-      if (calls.expired !== 0) {
-        throw new Error("a rejected plugin token must never bounce the user to the login screen");
-      }
-      return "a dead plugin token re-mints and retries instead of expiring the console session";
-    },
-    mutate(page) {
-      return page.replace(
-        "    return storeRpc(tool, args, true);",
-        "    sessionExpired();\n    throw new Error('需要登录');",
-      );
     },
   },
   {
@@ -1918,20 +1913,6 @@ const CHECKS = [
         "hideJob()",
       ]) {
         if (!cancel.includes(needle)) throw new Error("cancel is not wired: " + needle);
-      }
-      const installed = functionBody(page, "renderInstalled");
-      for (const needle of [
-        "installLocked",
-        "plugin.id === STORE.id",
-        "完成或取消后再停止插件商店",
-      ]) {
-        if (!installed.includes(needle)) {
-          throw new Error("the store stop action is not held during a job: " + needle);
-        }
-      }
-      const locked = cssRule(page, ".tag.locked");
-      if (!locked || !/cursor:not-allowed/.test(locked)) {
-        throw new Error("a held stop action has no disabled cursor");
       }
       const card = cssRule(page, ".install-job");
       if (!card || !/display:flex/.test(card) || !/margin:12px 24px 0/.test(card)) {
@@ -2457,30 +2438,25 @@ const CHECKS = [
   {
     id: "store-calls-are-bounded",
     run(page) {
-      const rpc = functionBody(page, "storeRpc");
       if (!/const STORE_CALL_TIMEOUT_MS = 5000;/.test(page)) {
         throw new Error("a store call must give up after five seconds, not keep the click hostage");
       }
-      if (!rpc.includes("请稍后再试")) {
-        throw new Error("a timed-out store call must tell the reader to try again");
-      }
-      for (const needle of ["AbortController", "STORE_CALL_TIMEOUT_MS", "controller.abort()", "AbortError"]) {
-        if (!rpc.includes(needle)) {
-          throw new Error("a store call must not hang the section that waits for it: " + needle);
+      const call = functionBody(page, "storeCall");
+      for (const needle of ["api('/api/v1/call'", "timeout: timeoutMs || STORE_CALL_TIMEOUT_MS"]) {
+        if (!call.includes(needle)) {
+          throw new Error("a store call must go through the bounded api seam: " + needle);
         }
       }
       const changelog = functionBody(page, "catalogChangelog");
-      const start = changelog.indexOf("ensureStoreRunning()");
-      const call = changelog.indexOf("storeRpc('changelog'");
-      if (start < 0 || call < 0 || start > call) {
-        throw new Error("the changelog must start the store before asking it for notes");
+      if (!changelog.includes("storeCall('store.changelog'")) {
+        throw new Error("the changelog must ask the store core for notes");
       }
-      return "store calls time out, and the changelog starts the store first";
+      return "store calls take the shared api deadline and ask the core by name";
     },
     mutate(page) {
       return page.replace(
-        "setTimeout(function () { controller.abort(); }, STORE_CALL_TIMEOUT_MS)",
-        "setTimeout(function () { void 0; }, STORE_CALL_TIMEOUT_MS)",
+        "timeout: timeoutMs || STORE_CALL_TIMEOUT_MS",
+        "timeout: 15000",
       );
     },
   },
@@ -2526,16 +2502,15 @@ const CHECKS = [
           throw new Error(name + " raises the login card outside its 401 branch; a timeout must not look like a dead session");
         }
       }
-      // 每个请求都要过这条截止。插件商店的 storeRpc 自带更紧的 5 秒
-      // AbortController，所以它那处直接 fetch 是唯一的例外（helper 自己之外）。
+      // 每个请求都要过这条截止；storeCall 也走 api/boundedFetch，没有直接 fetch。
       const raw = (page.match(/[^A-Za-z]fetch\(/g) || []).length;
       const inside = function (name) {
         return (functionBody(page, name).match(/[^A-Za-z]fetch\(/g) || []).length;
       };
-      const allowed = inside("boundedFetch") + inside("storeRpc");
+      const allowed = inside("boundedFetch");
       if (raw !== allowed) {
         throw new Error(
-          "a request still calls fetch directly (" + raw + " raw call(s), " + allowed + " inside boundedFetch/storeRpc): route it through boundedFetch",
+          "a request still calls fetch directly (" + raw + " raw call(s), " + allowed + " inside boundedFetch): route it through boundedFetch",
         );
       }
       return "每个管理请求都走同一条截止，连响应体也不例外";
@@ -2937,26 +2912,31 @@ const CHECKS = [
     },
   },
   {
-    id: "changelog-needs-the-store-tool",
+    id: "changelog-uses-the-store-core",
     run(page) {
-      const caps = functionBody(page, "storeCapabilities");
-      for (const needle of ["/manifest'", "capabilities", "STORE_CAPS.add(capability.name)"]) {
-        if (!caps.includes(needle)) throw new Error("the store capabilities are not read from its manifest: " + needle);
-      }
       const attach = functionBody(page, "attachChangelog");
-      for (const needle of ["if (!STORE) return;", "caps.has('changelog')", "container.isConnected"]) {
+      for (const needle of ["if (!STORE", "container.isConnected", "catalogChangelog({ name: name })"]) {
         if (!attach.includes(needle)) {
-          throw new Error("the changelog section must wait for the store tool: " + needle);
+          throw new Error("the changelog section must be tied to the store core: " + needle);
         }
       }
       const detail = functionBody(page, "openCatalogDetail");
       if (!detail.includes("if (STORE) attachChangelog(bodyScroll, variant.id || row.name);")) {
         throw new Error("the changelog is not attached only when the store is installed");
       }
-      return "the changelog appears only when the store advertises the tool";
+      const core = functionBody(page, "attachCoreChangelog");
+      for (const needle of ["if (!STORE", "container.isConnected", "kind: 'core'"]) {
+        if (!core.includes(needle)) {
+          throw new Error("svcd's notes must come from the store core: " + needle);
+        }
+      }
+      return "changelog sections attach from the store core, no capability probe";
     },
     mutate(page) {
-      return page.replace("  if (!caps.has('changelog') || !container.isConnected) return;", "  if (!container.isConnected) return;");
+      return page.replace(
+        "  if (!STORE || !container.isConnected) return;",
+        "  if (false) return;",
+      );
     },
   },
   {
@@ -2969,14 +2949,9 @@ const CHECKS = [
         }
       }
       const attach = functionBody(page, "attachCoreChangelog");
-      for (const needle of [
-        "if (!STORE) return;",
-        "caps.has('changelog')",
-        "STORE_CHANGELOG_KINDS.has('core')",
-        "container.isConnected",
-      ]) {
+      for (const needle of ["if (!STORE", "container.isConnected", "kind: 'core'"]) {
         if (!attach.includes(needle)) {
-          throw new Error("svcd's notes need the store tool with kind=core: " + needle);
+          throw new Error("svcd's notes need the store core: " + needle);
         }
       }
       const changelog = functionBody(page, "catalogChangelog");
@@ -4209,10 +4184,10 @@ const CHECKS = [
 
 // The lazy README row only needs these five helpers from the page; the
 // factory keeps the check on the real catalogDetailMore body.
-function makeMoreFactory(source, document, storeRpc) {
+function makeMoreFactory(source, document, storeCall) {
   const factory = new Function(
     "document",
-    "storeRpc",
+    "storeCall",
     "catalogSafeHref",
     "catalogDetailLink",
     "button",
@@ -4223,7 +4198,7 @@ function makeMoreFactory(source, document, storeRpc) {
   );
   return factory(
     document,
-    storeRpc,
+    storeCall,
     (raw) => (raw || null),
     (parent) => parent,
     (label, kind, onclick) => {
@@ -4398,25 +4373,5 @@ function makeBoundedApi(page) {
       hooks.showLogin,
       async function (response) { return "HTTP " + response.status; },
     );
-  };
-}
-
-// storeRpc/storeToken read the page's module-level STORE/STORE_TOKEN, so the
-// factory hands them in as parameters: the retry's re-mint writes the closure
-// variable and the next call reads it back, exactly like the page does.
-function makeStoreRpc(page) {
-  const factory = new Function(
-    "api",
-    "sessionExpired",
-    "fetch",
-    "STORE",
-    "STORE_TOKEN",
-    "STORE_CALL_TIMEOUT_MS",
-    "async function storeToken(fresh) {" + functionBody(page, "storeToken") + "}\n" +
-      "async function storeRpc(tool, args, retried) {" + functionBody(page, "storeRpc") + "}\n" +
-      "return { rpc: storeRpc, token: function () { return STORE_TOKEN; } };",
-  );
-  return function (api, sessionExpired, fetch, STORE, STORE_TOKEN) {
-    return factory(api, sessionExpired, fetch, STORE, STORE_TOKEN, 15000);
   };
 }

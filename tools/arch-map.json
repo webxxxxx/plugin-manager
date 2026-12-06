@@ -354,7 +354,7 @@
     "upgrade": {
       "concept": "selfinstall/upgrade",
       "layer": "domain",
-      "note": "#264：检查更新/升级编排（经控制通道调 plugin-store、校验 SHA256SUMS、替换二进制）；CLI 与 /api/v1/upgrade 共用"
+      "note": "#264：检查更新/升级编排（经控制通道调 store、校验 SHA256SUMS、替换二进制）；CLI 与 /api/v1/upgrade 共用"
     }
   },
   "//files": "path → 逻辑模块键（键必须是 modules 里的键）；dep-lint 用 files 取身份，没列出的文件按路径第一段。这样搬家不改变模块图，文件级层方向检查得以保留。",
