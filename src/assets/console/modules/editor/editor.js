@@ -1021,6 +1021,13 @@ function flowEditorMcpAddTool(server, tool) {
   });
 }
 
+function flowEditorMcpSettingsButton() {
+  const settings = feEl('button', 'ghost small', '配置 server');
+  settings.type = 'button';
+  settings.onclick = flowEditorOpenMcpSettings;
+  return settings;
+}
+
 function flowEditorOpenMcpSettings() {
   if (typeof openSettings === 'function') {
     openSettings('系统组件', function () {
@@ -1672,10 +1679,7 @@ function flowEditorRenderMcpCatalog(list, query) {
   refresh.type = 'button';
   refresh.onclick = function () { flowEditorMcpLoadServers(true); };
   actions.appendChild(refresh);
-  const settings = feEl('button', 'ghost small', '配置 server');
-  settings.type = 'button';
-  settings.onclick = flowEditorOpenMcpSettings;
-  actions.appendChild(settings);
+  actions.appendChild(flowEditorMcpSettingsButton());
   head.appendChild(actions);
   list.appendChild(head);
 
