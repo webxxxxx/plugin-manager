@@ -240,7 +240,12 @@ fn a_routed_core_ignores_the_plugin_root_the_caller_picked() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(
-        sandbox.data.join("cores").join("rooted").join("1.0.0").is_dir(),
+        sandbox
+            .data
+            .join("cores")
+            .join("rooted")
+            .join("1.0.0")
+            .is_dir(),
         "a routed core still lands in data/cores: {}",
         String::from_utf8_lossy(&output.stdout)
     );
