@@ -3774,9 +3774,10 @@ const CHECKS = [
         if (!tools.includes(needle)) throw new Error("the MCP tool directory lost " + needle);
       }
       const catalog = functionBody(page, "flowEditorRenderMcpCatalog");
-      for (const needle of ["server.name", "flowEditorMcpAddTool", "flowEditorOpenMcpSettings", "去设置 → 系统组件配置"]) {
+      for (const needle of ["server.name", "flowEditorMcpAddTool", "flowEditorMcpSettingsButton"]) {
         if (!catalog.includes(needle)) throw new Error("the MCP catalog lost " + needle);
       }
+
       const settings = functionBody(page, "flowEditorOpenMcpSettings");
       for (const needle of ["openSettings('系统组件'", "flowEditorMcpLoadServers(true)"]) {
         if (!settings.includes(needle)) throw new Error("the MCP catalog lost its settings round-trip: " + needle);
@@ -3805,6 +3806,91 @@ const CHECKS = [
     },
     mutate(page) {
       return page.replace("server: serverName,", "server: 'other',");
+    },
+  },
+  {
+    id: "flow-editor-mcp-client-node",
+    run(page) {
+      if (!page.includes('onclick="flowEditorAddMcpClient()"')) {
+        throw new Error("the catalog lost the MCP client node button");
+      }
+      if (!page.includes("＋ MCP 客户端")) {
+        throw new Error("the MCP client node button lost its label");
+      }
+      const add = functionBody(page, "flowEditorAddMcpClient");
+      for (const needle of ["'mcp.call'", "flowEditorAdd(", "{}", "'MCP 客户端'"]) {
+        if (!add.includes(needle)) throw new Error("the MCP client node lost " + needle);
+      }
+      const generic = functionBody(page, "flowEditorAdd");
+      if (!generic.includes("label || target")) {
+        throw new Error("the add path cannot show the MCP client label");
+      }
+      const form = functionBody(page, "flowEditorMcpForm");
+      for (const needle of ["serverSelect", "toolSelect", "flowEditorMcpSelectServer", "flowEditorMcpSelectTool"]) {
+        if (!form.includes(needle)) throw new Error("each MCP client node cannot choose its own server/tool: " + needle);
+      }
+      return "an empty MCP client node opens the per-node server/tool/schema form";
+    },
+    mutate(page) {
+      return page.replace('onclick="flowEditorAddMcpClient()"', 'onclick="flowEditorAddMcpClientX()"');
+    },
+  },
+  {
+    id: "flow-editor-mcp-catalog-copy",
+    run(page) {
+      for (const old of ["去设置 → 系统组件配置", "设置 → 系统组件 → 配置"]) {
+        if (page.includes(old)) throw new Error("the MCP entry still shows the full settings path");
+      }
+      const catalog = functionBody(page, "flowEditorRenderMcpCatalog");
+      for (const needle of [
+        "'server 在设置里配置；点工具加入预配置节点。'",
+        "'还没有 MCP server。'",
+        "'刷新'",
+        "flowEditorMcpSettingsButton",
+      ]) {
+        if (!catalog.includes(needle)) throw new Error("the MCP catalog lost " + needle);
+      }
+      if (catalog.includes("刷新 server")) throw new Error("the refresh action still says server");
+      return "the MCP catalog uses one short note, a short empty state and a compact refresh";
+    },
+    mutate(page) {
+      const catalog = functionBody(page, "flowEditorRenderMcpCatalog");
+      const note = "'server 在设置里配置；点工具加入预配置节点。'";
+      const broken = catalog.replace(note, "'server 列表只读；增删改在 设置 → 系统组件 → 配置。'");
+      return page.replace(catalog, broken);
+    },
+  },
+  {
+    id: "flow-editor-mcp-settings-button",
+    run(page) {
+      const button = functionBody(page, "flowEditorMcpSettingsButton");
+      for (const needle of ["'配置 server'", "flowEditorOpenMcpSettings"]) {
+        if (!button.includes(needle)) throw new Error("the MCP settings button lost " + needle);
+      }
+      return "the shared MCP settings button keeps its short label and opens the settings sheet";
+    },
+    mutate(page) {
+      const button = functionBody(page, "flowEditorMcpSettingsButton");
+      const broken = button.replace("'配置 server'", "'去设置 → 系统组件配置'");
+      return page.replace(button, broken);
+    },
+  },
+  {
+    id: "flow-editor-mcp-inspector-copy",
+    run(page) {
+      const form = functionBody(page, "flowEditorMcpForm");
+      for (const needle of ["MCP 客户端", "flowEditorMcpSettingsButton", "还没有 MCP server。"]) {
+        if (!form.includes(needle)) throw new Error("the MCP inspector lost " + needle);
+      }
+      if (form.includes("去设置 → 系统组件配置")) {
+        throw new Error("the MCP inspector still shows the full settings path");
+      }
+      return "the MCP inspector names the client node and uses the short entry and empty state";
+    },
+    mutate(page) {
+      const form = functionBody(page, "flowEditorMcpForm");
+      const broken = form.replace("'MCP 客户端'", "'MCP 工具'");
+      return page.replace(form, broken);
     },
   },
   {

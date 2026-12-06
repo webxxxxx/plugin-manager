@@ -657,7 +657,7 @@ function feCopyId(base, index) {
   return head + suffix;
 }
 
-function flowEditorAdd(docKey, target, point, input) {
+function flowEditorAdd(docKey, target, point, input, label) {
   const state = FLOW_EDITOR;
   if (!state) return;
   // 先固定这份文档的起止连接，避免第一次渲染把刚加的节点按根/叶自动连上。
@@ -680,7 +680,7 @@ function flowEditorAdd(docKey, target, point, input) {
   feSelectNode(docKey, step.id);
   flowEditorTouched();
   const doc = flowEditorDoc(docKey);
-  toast('已加入 ' + target + (docKey === state.rootKey ? '' : '（子流 ' + ((doc && doc.id) || docKey) + '）'), 'ok');
+  toast('已加入 ' + (label || target) + (docKey === state.rootKey ? '' : '（子流 ' + ((doc && doc.id) || docKey) + '）'), 'ok');
   if (feIsNarrow() && state.mobileTab !== 'canvas') flowEditorMobileTab('canvas');
 }
 
@@ -697,6 +697,17 @@ function flowEditorAddValue() {
   flowEditorTouched();
   toast('已加入值节点 ' + step.id + '：在检查器里写 output，不需要 target', 'ok');
   if (feIsNarrow() && FLOW_EDITOR.mobileTab !== 'canvas') flowEditorMobileTab('canvas');
+}
+
+function flowEditorAddMcpClient() {
+  const state = FLOW_EDITOR;
+  if (!state) return;
+  if (!flowEditorRow('mcp.call')) {
+    toast('MCP 能力还没有注册：先安装并启动系统组件 mcp', 'err');
+    return;
+  }
+  // 空 input：server 与工具由这个节点自己的检查器选，和其他 MCP 节点互不影响。
+  flowEditorAdd(feCurrentDocKey(), 'mcp.call', null, {}, 'MCP 客户端');
 }
 
 // ---- MCP 工具目录（#616） ------------------------------------------------
@@ -916,7 +927,7 @@ function flowEditorMcpIssues() {
         return;
       }
       if (!flowEditorMcpServer(server)) {
-        flowEditorMcpIssue(out, docKey, step, base + '/server', 'mcp.server_unknown', 'server "' + server + '" 不在当前 MCP 配置里；去设置 → 系统组件配置 添加或改名。');
+        flowEditorMcpIssue(out, docKey, step, base + '/server', 'mcp.server_unknown', 'server "' + server + '" 不在当前 MCP 配置里；在 MCP 设置里添加或改名。');
         return;
       }
       const tools = flowEditorMcpToolState(server);
@@ -1010,6 +1021,13 @@ function flowEditorMcpAddTool(server, tool) {
   });
 }
 
+function flowEditorMcpSettingsButton() {
+  const settings = feEl('button', 'ghost small', '配置 server');
+  settings.type = 'button';
+  settings.onclick = flowEditorOpenMcpSettings;
+  return settings;
+}
+
 function flowEditorOpenMcpSettings() {
   if (typeof openSettings === 'function') {
     openSettings('系统组件', function () {
@@ -1019,7 +1037,7 @@ function flowEditorOpenMcpSettings() {
     });
     return;
   }
-  toast('去设置 → 系统组件配置 维护 MCP server', 'info');
+  toast('在设置里维护 MCP server', 'info');
 }
 
 function flowEditorCopyStep(docKey, id) {
@@ -1655,16 +1673,13 @@ function flowEditorRenderMcpCatalog(list, query) {
   const head = feEl('div', 'fe-mcp-head');
   const title = feEl('p', 'fe-mcp-title', 'MCP 工具');
   head.appendChild(title);
-  head.appendChild(feEl('p', 'fe-note', 'server 列表只读；增删改在 设置 → 系统组件 → 配置。'));
+  head.appendChild(feEl('p', 'fe-note', 'server 在设置里配置；点工具加入预配置节点。'));
   const actions = feEl('div', 'fe-mcp-actions');
-  const refresh = feEl('button', 'ghost small', '刷新 server');
+  const refresh = feEl('button', 'ghost small', '刷新');
   refresh.type = 'button';
   refresh.onclick = function () { flowEditorMcpLoadServers(true); };
   actions.appendChild(refresh);
-  const settings = feEl('button', 'ghost small', '去设置 → 系统组件配置');
-  settings.type = 'button';
-  settings.onclick = flowEditorOpenMcpSettings;
-  actions.appendChild(settings);
+  actions.appendChild(flowEditorMcpSettingsButton());
   head.appendChild(actions);
   list.appendChild(head);
 
@@ -1681,7 +1696,7 @@ function flowEditorRenderMcpCatalog(list, query) {
     return;
   }
   if (!mcp.servers.length) {
-    list.appendChild(feEl('p', 'fe-empty', '还没有配置 MCP server。先去设置 → 系统组件 → 配置 添加一个 server。'));
+    list.appendChild(feEl('p', 'fe-empty', '还没有 MCP server。'));
     return;
   }
 
