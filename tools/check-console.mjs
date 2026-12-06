@@ -80,6 +80,11 @@ function mediaBlock(page, query) {
   return null;
 }
 
+// #643: both first-screen calls must run after the footer exists; the check and
+// its injection share the literals so a reindent cannot break only one side.
+const SETTINGS_INITIAL_TAB = "if (initialGroup && pages[initialGroup]) showTab(initialGroup);";
+const SETTINGS_FALLBACK_TAB = "else if (groups.length) showTab(groups[0]);";
+
 const CHECKS = [
   {
     id: "script-compiles",
@@ -1087,23 +1092,28 @@ const CHECKS = [
       const sheet = functionBody(page, "showSettingsModal");
       const saveAt = sheet.indexOf("save = button('保存'");
       if (saveAt < 0) throw new Error("the settings footer has no save button");
-      const initial = "if (initialGroup && pages[initialGroup]) showTab(initialGroup);";
-      const initialAt = sheet.indexOf(initial);
+      const initialAt = sheet.indexOf(SETTINGS_INITIAL_TAB);
       if (initialAt < 0) throw new Error("the sheet must open on the requested group");
-      if (initialAt < saveAt) {
+      const fallbackAt = sheet.indexOf(SETTINGS_FALLBACK_TAB);
+      if (fallbackAt < 0) throw new Error("the sheet must fall back to the first group");
+      if (initialAt < saveAt || fallbackAt < saveAt) {
         throw new Error("the first tab is chosen before the footer exists, so a read-only page keeps a visible 保存");
       }
       return "the first tab is chosen after the footer, so read-only pages hide 保存";
     },
     mutate(page) {
       const sheet = functionBody(page, "showSettingsModal");
-      const start = sheet.indexOf("  if (initialGroup && pages[initialGroup]) showTab(initialGroup);");
-      const fallback = "  else if (groups.length) showTab(groups[0]);";
-      const end = sheet.indexOf(fallback, start) + fallback.length + 1;
+      const initialAt = sheet.indexOf(SETTINGS_INITIAL_TAB);
+      if (initialAt < 0) throw new Error("cannot move the first-tab choice: initial branch not found");
+      const start = sheet.lastIndexOf("\n", initialAt) + 1;
+      const fallbackAt = sheet.indexOf(SETTINGS_FALLBACK_TAB, initialAt);
+      if (fallbackAt < 0) throw new Error("cannot move the first-tab choice: fallback branch not found");
+      const end = fallbackAt + SETTINGS_FALLBACK_TAB.length;
       const block = sheet.slice(start, end);
       const without = sheet.slice(0, start) + sheet.slice(end);
       const actions = "  const actions = document.createElement('div');";
       const at = without.indexOf(actions);
+      if (at < 0) throw new Error("cannot move the first-tab choice: footer anchor not found");
       const broken = without.slice(0, at) + block + "\n" + without.slice(at);
       return page.replace(sheet, broken);
     },
