@@ -20,7 +20,7 @@
 | 能力 | 做什么 | 入口 |
 | --- | --- | --- |
 | 监督 | 启停、崩溃重启与退避、开机自启、daemon 重启后接管、依赖先启动 | `svc start/stop/enable/disable/status` |
-| 编排 | 同一份 `services.d/<id>.json` 里用 `flow` 代替 `exec`：步骤图、`needs` 依赖、输入输出映射与 0/1 能力入口；加载期两阶段校验，执行器在 daemon 事件循环里调度（串行/并行、join、when、loop、契约重试、run 记录）；触发器/通知/控制台在 #499–#501 | `services.d/*.json`、`flow.list`/`flow.get`/`flow.runs`/`flow.run`/`flow.cancel`/`flow.trigger`/`flow.approve`/`flow.resume`/`flow.checkpoints`、`svcd.flow_*` |
+| 编排 | flow 定义在 `<data>/flows/<id>.json`（`services.d` 里的旧 flow 仍可读，写入只写新目录）：步骤图、`needs` 依赖、输入输出映射与 0/1 能力入口；加载期两阶段校验，执行器在 daemon 事件循环里调度（串行/并行、join、when、loop、契约重试、run 记录）；触发器/通知/控制台在 #499–#501 | `<data>/flows/*.json`、`flow.list`/`flow.get`/`flow.runs`/`flow.run`/`flow.cancel`/`flow.trigger`/`flow.approve`/`flow.resume`/`flow.checkpoints`/`flow.migrate`、`svcd.flow_*` |
 | 包管理 | 签名 `.spk` 的安装、校验、导出、卸载；信任根管理；包内配置与 hooks | `plugin install/verify/export/uninstall`、`svc trust` |
 | 控制面 | JSON HTTP API、内嵌网页控制台、MCP（Streamable HTTP + stdio）、命令行 | `http://127.0.0.1:8787`、`/mcp`、`mcp` |
 | 插件 UI | `/plugin-ui/{id}/{token}/` 托管插件的静态页面，并把 SSE / WebSocket 桥到插件进程 | 控制台「打开」按钮 |
@@ -54,7 +54,7 @@ node tools/check.mjs features                                       # 一次编�
 
 `svcd version` 把构建带上的特性打在构建行里（如 `svcd 0.1.91 (x86_64-unknown-linux-musl, protocol 3, features flow,http)`；lean 构建是 `features none`），`GET /api/v1/version` 以 `features` 数组返回同一份列表。控制台设置页按它隐藏未编译特性的分组：`编排` 跟 `flow`，`桌面` 跟 `gui`，所以 http-only 构建不会再显示改了也不生效的 tab。
 
-子流（step 调另一条 flow）是独立 run，父子关系与失败/取消语义见 [docs/flow-subflows.md](docs/flow-subflows.md)。编排的执行器跟着 daemon 的事件循环跑（不另起线程）：一条流被能力调用或触发器入队后，按 DAG 发步骤、按契约重试，结束写一条 run 记录（`<data>/flow-runs/<run-id>.json`）和一行 `flows.log`。步骤的 `/reply` 是**能力值**：内置 `svc` 与复合入口直接给 JSON；插件的 MCP 工具结果由 daemon 投影——`structuredContent` 优先（blob 的 `$blob` 引用就在这里），单个 text 块能解析成 JSON 就给对象、否则给字符串，多块保留为 `{"content":[…]}`，`isError:true` 让该步失败，`outputSchema` 描述的就是这个投影后的能力值、不是 MCP 信封（MCP `tools/list` 上它描述 `structuredContent`；对象值建议用 `structuredContent`，见 [ADR-0051](docs/adr/0051-plugin-reply-projection.md)）；SSE 进度与 raw 流不进步骤，字节走 `$blob`。映射支持 `$map` / `$filter`（逐项绑定 `/item` 与 `/index`），过滤与重排不必再借 `loop`。管理面用 `flow.list`（流清单：状态、触发器、入口）、`flow.runs`（可过滤的列表）、`flow.run`（单条）、`flow.cancel`（取消）、`flow.trigger`（手动触发）、`flow.logs`（读 `flows.log`）、`flow.validate`（不写盘地跑加载器两段校验）、`flow.targets`（可作 step 目标的能力及其 schema）、`flow.upsert` / `flow.delete`（写/删 `services.d/<id>.json` 并 reload）、`flow.resume`（从 checkpoint 新 run）、`flow.checkpoints`（列出盘上 checkpoint）、`flow.checkpoint.clean`（按流/天数/全部清理）；checkpoint 默认关闭（全局 `flow_checkpoint`，每流 `flow.checkpoint` 覆盖）：on 每步落盘、off 只在失败时落盘；命令行是 `flow list|runs|show|trigger|cancel|validate|targets|logs|upsert|delete|resume|checkpoints` 与 `flow checkpoint clean`（`svc flow` 已删）；MCP 里对应 `svcd.flow_*` 同名工具；网页控制台的「编排」页读 `/api/v1/flows`、`/api/v1/runs`，写 `/api/v1/flows/{id}/trigger` 和 `/api/v1/runs/{id}/cancel`——都是同一条控制面的投影。内置 url 的 HTTPS 用 ureq 2 + rustls + webpki-roots（静态 Mozilla 根，不读 OS 根或私有 CA）；主机不受白名单约束。并发、队列与保留策略见上面的编排配置表。步骤在调用期间收到 data 事件时，可用 `stream` 把它折成单值（默认 `collect`，`fold` 可选）；内置 url 的 HTTPS 用 ureq 2 + rustls + webpki-roots（静态 Mozilla 根，不读 OS 根或私有 CA）；`url.sse` 与 `url.ws` 复用同一套 rustls 配置（每个流各自建连），SSE 按事件投递、WS 在一次调用里完成发送与接收；主机不受白名单约束。配置、边界与完整示例见 [docs/flow-streams.md](docs/flow-streams.md)。运行详情对失败 / 中断的步骤提供按 checkpoint 重试：`GET /api/v1/runs/{id}` 同时返回 `retry` 计划（可重试步骤、会重跑的步骤、需要 `force` 的非幂等写），控制台只渲染这个计划；并行分支里未完成的兄弟步也会重跑。
+子流（step 调另一条 flow）是独立 run，父子关系与失败/取消语义见 [docs/flow-subflows.md](docs/flow-subflows.md)。编排的执行器跟着 daemon 的事件循环跑（不另起线程）：一条流被能力调用或触发器入队后，按 DAG 发步骤、按契约重试，结束写一条 run 记录（`<data>/flow-runs/<run-id>.json`）和一行 `flows.log`。步骤的 `/reply` 是**能力值**：内置 `svc` 与复合入口直接给 JSON；插件的 MCP 工具结果由 daemon 投影——`structuredContent` 优先（blob 的 `$blob` 引用就在这里），单个 text 块能解析成 JSON 就给对象、否则给字符串，多块保留为 `{"content":[…]}`，`isError:true` 让该步失败，`outputSchema` 描述的就是这个投影后的能力值、不是 MCP 信封（MCP `tools/list` 上它描述 `structuredContent`；对象值建议用 `structuredContent`，见 [ADR-0051](docs/adr/0051-plugin-reply-projection.md)）；SSE 进度与 raw 流不进步骤，字节走 `$blob`。映射支持 `$map` / `$filter`（逐项绑定 `/item` 与 `/index`），过滤与重排不必再借 `loop`。管理面用 `flow.list`（流清单：状态、触发器、入口）、`flow.runs`（可过滤的列表）、`flow.run`（单条）、`flow.cancel`（取消）、`flow.trigger`（手动触发）、`flow.logs`（读 `flows.log`）、`flow.validate`（不写盘地跑加载器两段校验）、`flow.targets`（可作 step 目标的能力及其 schema）、`flow.upsert` / `flow.delete`（写/删 `<data>/flows/<id>.json` 并 reload；旧 `services.d` 副本由 delete 一起清掉）、`flow.migrate`（把旧 `services.d` flow 搬到新目录，默认 dry-run）、`flow.resume`（从 checkpoint 新 run）、`flow.checkpoints`（列出盘上 checkpoint）、`flow.checkpoint.clean`（按流/天数/全部清理）；checkpoint 默认关闭（全局 `flow_checkpoint`，每流 `flow.checkpoint` 覆盖）：on 每步落盘、off 只在失败时落盘；命令行是 `flow list|runs|show|trigger|cancel|validate|targets|logs|upsert|delete|migrate|resume|checkpoints` 与 `flow checkpoint clean`（`svc flow` 已删）；MCP 里对应 `svcd.flow_*` 同名工具；网页控制台的「编排」页读 `/api/v1/flows`、`/api/v1/runs`，写 `/api/v1/flows/{id}/trigger` 和 `/api/v1/runs/{id}/cancel`——都是同一条控制面的投影。内置 url 的 HTTPS 用 ureq 2 + rustls + webpki-roots（静态 Mozilla 根，不读 OS 根或私有 CA）；主机不受白名单约束。并发、队列与保留策略见上面的编排配置表。步骤在调用期间收到 data 事件时，可用 `stream` 把它折成单值（默认 `collect`，`fold` 可选）；内置 url 的 HTTPS 用 ureq 2 + rustls + webpki-roots（静态 Mozilla 根，不读 OS 根或私有 CA）；`url.sse` 与 `url.ws` 复用同一套 rustls 配置（每个流各自建连），SSE 按事件投递、WS 在一次调用里完成发送与接收；主机不受白名单约束。配置、边界与完整示例见 [docs/flow-streams.md](docs/flow-streams.md)。运行详情对失败 / 中断的步骤提供按 checkpoint 重试：`GET /api/v1/runs/{id}` 同时返回 `retry` 计划（可重试步骤、会重跑的步骤、需要 `force` 的非幂等写），控制台只渲染这个计划；并行分支里未完成的兄弟步也会重跑。
 
 ## 快速开始
 
@@ -259,17 +259,18 @@ headers:
 | `svcd.restart_daemon` | `svcd.restart` | Admin | —（user mode 真的重启；否则告诉你怎么重启） |
 | `svcd.shutdown` | `svcd.shutdown` | Admin | —（连它监督的服务一起停） |
 | `svcd.flow_list` | `flow.list` | User | —（流清单：状态、触发器、入口；只有 `flow` 构建里有） |
-| `svcd.flow_get` | `flow.get` | User | `id`（返回 `{id, file, definition}`，供编辑器读取完整定义） |
+| `svcd.flow_get` | `flow.get` | User | `id`（返回 `{id, file, source, definition}`，供编辑器读取完整定义；`source` 是 `flows` 或 `services.d`） |
 | `svcd.flow_runs` | `flow.runs` | User | `flow?`、`state?`（queued\|running\|succeeded\|failed\|cancelled）、`limit?` 1..=1000（活动 run + 最近的环形记录，先过滤再截断） |
 | `svcd.flow_run` | `flow.run` | User | `id` |
 | `svcd.flow_cancel` | `flow.cancel` | User | `id` |
 | `svcd.flow_trigger` | `flow.trigger` | User | `flow`、`input?`（JSON 对象） |
-| `svcd.flow_validate` | `flow.validate` | User | `definition`（与 `services.d/<id>.json` 同形的对象）；返回 `{ok, issues:[{code,detail}]}`，不写盘 |
+| `svcd.flow_validate` | `flow.validate` | User | `definition`（与 flow 定义同形的对象；core 服务仍在 `services.d`）；返回 `{ok, issues:[{code,detail}]}`，不写盘 |
 | `svcd.flow_targets` | `flow.targets` | User | `service?`（返回可作 step 目标的 `service`/`capability`、`effect`、`idempotent`、`inputSchema?`、`outputSchema?`、`state`、`kind`、`category`） |
 | `svcd.flow_logs` | `flow.logs` | User | `lines?` 0..=2000、`level?`（读 `flows.log`；还没写过时返回空文本） |
 | `svcd.flow_logs_clear` | `flow.logs.clear` | Admin | —（清空 `flows.log` 与轮转；走引擎自己的写侧，新文件里留一行 `logs cleared: flows (N files)` 审计行） |
-| `svcd.flow_upsert` | `flow.upsert` | Admin | `definition`（校验后写 `services.d/<id>.json` 并 reload；加载器仍拒绝时回滚旧文件） |
-| `svcd.flow_delete` | `flow.delete` | Admin | `id`、`force?`（有 queued/running run 时缺省是 conflict；`force` 先停流再删） |
+| `svcd.flow_upsert` | `flow.upsert` | Admin | `definition`（校验后写 `<data>/flows/<id>.json` 并 reload；`services.d` 里的旧同名 flow 被新副本取代，加载器仍拒绝时回滚旧文件） |
+| `svcd.flow_delete` | `flow.delete` | Admin | `id`、`force?`（有 queued/running run 时缺省是 conflict；`force` 先停流再删；旧 `services.d` 副本一起删） |
+| `svcd.flow_migrate` | `flow.migrate` | Admin | `apply?`（默认 dry-run；把 `services.d` 的 flow 搬到 `<data>/flows`，搬到新目录解析通过后才删旧文件；目标已存在时按 flows 胜出的口径报告冲突） |
 | `svcd.flow_approve` | `flow.approve` | User | `id` / `run`、`note?`（批准暂停中的 run） |
 | `svcd.flow_resume` | `flow.resume` | User | `id` / `run`、`from?`、`force?`（从 checkpoint 新 run；非幂等 write 需 force） |
 | `svcd.flow_checkpoints` | `flow.checkpoints` | User | `flow?`（列出盘上的 checkpoint） |
@@ -373,7 +374,7 @@ cpu_budget_percent = 90             # 软闸 + cgroup / Job Object 硬限
 
 | 键 | 默认 | 干什么 | 改完怎么生效 |
 | --- | --- | --- | --- |
-| `rescan_interval_ms` | 5000 毫秒（0 = 不周期重扫） | 监督循环比对 services.d 指纹并收敛的周期；`svc reload` 仍可手动触发。 | 重启 daemon |
+| `rescan_interval_ms` | 5000 毫秒（0 = 不周期重扫） | 监督循环比对定义根（`services.d` 与 `<data>/flows`）指纹并收敛的周期；`svc reload` 仍可手动触发。 | 重启 daemon |
 
 #### 编排
 
@@ -415,8 +416,8 @@ cpu_budget_percent = 90             # 软闸 + cgroup / Job Object 硬限
 
 | 键 | 默认 | 干什么 | 改完怎么生效 |
 | --- | --- | --- | --- |
-| `config_dir` | 平台默认（Linux /etc/svcd） | 输入根：svcd.conf、services.d、trust.d、compat.conf。 | 重启 daemon |
-| `data_dir` | 平台默认（Linux /var/lib/svcd） | 运行状态根：plugins、temp、run。 | 重启 daemon |
+| `config_dir` | 平台默认（Linux /etc/svcd） | 输入根：svcd.conf、services.d（core 定义；旧 flow 仍可读）、trust.d、compat.conf。 | 重启 daemon |
+| `data_dir` | 平台默认（Linux /var/lib/svcd） | 运行状态根：plugins、flows（flow 定义，写入只落这里）、temp、run。 | 重启 daemon |
 | `plugins_dir` | 未设（派生 `<data_dir>/plugins`） | 插件根列表，逗号分隔、顺序即优先级：第一个是默认安装根；每个已装插件的落点记在 `<data_dir>/plugin-locations.json`。 | 重启 daemon |
 | `manual_install_root` | 开 | 安装时让用户挑插件根（只在可选根多于一个时弹选择器）；关掉则宿主自己选装得下的最小根。上传安装与插件商店共用。 | 重启 daemon |
 | `close_action` | tray/1 | 桌面客户端关窗行为：1 只关窗口保留托盘；2 关窗口并移除托盘项；3 连窗口、托盘和进程一起结束（插件停止插件，主窗口停止 svcd）。插件没有托盘菜单时 1 和 2 等效。 | 重启客户端 |

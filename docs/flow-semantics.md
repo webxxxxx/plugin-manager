@@ -38,7 +38,7 @@ call policy 边界、旧定义怎么迁移”。没有答案的票按未定语�
 
 ## 2. 术语
 
-- **流（Flow）**：`services.d/<id>.json` 里的 `flow` 段；一份静态图 + 0/1 能力入口。
+- **流（Flow）**：`<data>/flows/<id>.json` 里的 `flow` 段（`services.d` 里的旧 flow 仍可读，`flow migrate` 搬到新目录）；一份静态图 + 0/1 能力入口。
 - **步骤（Step）**：图上的节点。有 `target` 是**调用步骤**；没有 `target` 是**值节点**。
 - **目标（Target）**：`"<service>.<capability>"`，按第一个 `.` 切分。
 - **依赖（Need）**：`needs` 里的一条调度边；**只有 `needs` 决定调度**。

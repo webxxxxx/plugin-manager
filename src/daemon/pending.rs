@@ -81,6 +81,9 @@ pub(super) struct PendingUninstall {
 /// restart 的两段。
 pub(super) struct PendingReload {
     pub(super) desired: BTreeMap<String, Service>,
+    /// Where each desired definition came from; applied with the registry.
+    #[cfg(feature = "flow")]
+    pub(super) origins: BTreeMap<String, crate::supervise::model::definition::DefinitionOrigin>,
     pub(super) stops: Vec<String>,
     pub(super) stop: Option<StopPlan>,
     pub(super) removed: Vec<String>,
@@ -96,6 +99,8 @@ impl PendingReload {
     pub(super) fn from_plan(plan: crate::supervise::ops::rescan::ReloadPlan) -> PendingReload {
         PendingReload {
             desired: plan.desired,
+            #[cfg(feature = "flow")]
+            origins: plan.origins,
             stops: plan.stops,
             stop: None,
             removed: plan.removed,

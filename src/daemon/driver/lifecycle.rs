@@ -291,6 +291,9 @@ impl Daemon {
             if !state.applied {
                 let desired = std::mem::take(&mut state.desired);
                 let (added, updated) = self.host.apply_definitions(desired);
+                #[cfg(feature = "flow")]
+                self.host
+                    .set_definition_origins(std::mem::take(&mut state.origins));
                 state.added = added;
                 state.updated = updated;
                 state.starts = state

@@ -972,8 +972,8 @@ mod tests {
         let rows = targets_of(&registry(), None, None);
         let rows = rows["targets"].as_array().expect("targets array");
         let listed: Vec<&Value> = rows.iter().filter(|row| row["service"] == "svcd").collect();
-        assert_eq!(management::all().count(), 43);
-        assert_eq!(listed.len(), 43);
+        assert_eq!(management::all().count(), 44);
+        assert_eq!(listed.len(), 44);
 
         let services = listed
             .iter()

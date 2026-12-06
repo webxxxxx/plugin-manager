@@ -5,8 +5,8 @@
 // The tracked sample keeps its example.com placeholders: a plugin UI token is
 // bound to one plugin, expires after an hour, and must not live in git. This
 // tool mints a fresh token, rewrites the two `flow.const` URLs, and writes the
-// result to <config>/services.d/<id>.json (or --out). `--upsert` then hands it
-// to `flow upsert`, which reloads the daemon.
+// result to <data>/flows/<id>.json (or --out). `--upsert` then hands it to
+// `flow upsert`, which reloads the daemon.
 //
 // Only the Node standard library is used, like the other tools here.
 
@@ -28,16 +28,15 @@ const USAGE = `用法: node tools/flow_stream_local.mjs [选项]
 
 把 samples/flows/sample-stream-two-ways.json 的 SSE/WS 占位地址替换成
 运行中 svcd 上 <plugin> 的插件 UI 地址（每次现签 ui-token），写到
-<config>/services.d/<id>.json。仓库里的样例保持占位地址，不写 token。
+<data>/flows/<id>.json。仓库里的样例保持占位地址，不写 token。
 
   --address <host:port>   直连一个已装 stream-panel 的 svcd（可带 http(s)://）；
                           缺省按 --data-dir / SVCD_DATA_DIR / \`svcd status\` 的
                           data 目录读 run/http.port
-  --data-dir <dir>        svcd 的 data 目录（含 run/http.port）
-  --config-dir <dir>      svcd 的 config 目录（决定缺省输出位置）
+  --data-dir <dir>        svcd 的 data 目录（含 run/http.port；也是缺省输出根）
   --plugin <id>           插件 id，缺省 ${DEFAULT_PLUGIN}
   --id <flow-id>          生成的 flow id，缺省 ${DEFAULT_ID}
-  --out <file>            输出文件；缺省 <config>/services.d/<id>.json
+  --out <file>            输出文件；缺省 <data>/flows/<id>.json
   --sample <file>         源样例；缺省 ${SAMPLE}
   --password <pw>         LAN 开启时用 Bearer 鉴权（也可用 SVCD_PASSWORD）
   --upsert                写完后执行 \`flow upsert <out>\`（热加载）
@@ -50,7 +49,6 @@ function parseArgs(argv) {
   const options = {
     address: "",
     dataDir: "",
-    configDir: "",
     plugin: DEFAULT_PLUGIN,
     id: DEFAULT_ID,
     out: "",
@@ -71,7 +69,6 @@ function parseArgs(argv) {
     switch (arg) {
       case "--address": options.address = value(); break;
       case "--data-dir": options.dataDir = value(); break;
-      case "--config-dir": options.configDir = value(); break;
       case "--plugin": options.plugin = value(); break;
       case "--id": options.id = value(); break;
       case "--out": options.out = value(); break;
@@ -219,11 +216,11 @@ export function generate(samplePath, sse, ws, id) {
 
 function defaultOut(options, status) {
   if (options.out) return options.out;
-  const config = options.configDir || process.env.SVCD_CONFIG_DIR || status.config;
-  if (!config) {
-    throw new Error("没有 config 目录可写：传 --out <file> 或 --config-dir <dir>");
+  const data = options.dataDir || process.env.SVCD_DATA_DIR || status.data;
+  if (!data) {
+    throw new Error("没有 data 目录可写：传 --out <file> 或 --data-dir <dir>");
   }
-  return join(config, "services.d", `${options.id}.json`);
+  return join(data, "flows", `${options.id}.json`);
 }
 
 function writeDocument(path, document) {
@@ -278,17 +275,16 @@ export async function selftest() {
   });
   try {
     mkdir(join(root, "data", "run"), { recursive: true });
-    mkdir(join(root, "config", "services.d"), { recursive: true });
+    mkdir(join(root, "data", "flows"), { recursive: true });
     await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
     const port = server.address().port;
     writeFileSync(join(root, "data", "run", "http.port"), `127.0.0.1:${port}\n`);
     const before = readFileSync(SAMPLE, "utf8");
 
-    // 1) explicit address, default out under config
+    // 1) explicit address, default out under the data root
     const first = await run({
       address: `127.0.0.1:${port}`,
-      dataDir: "",
-      configDir: join(root, "config"),
+      dataDir: join(root, "data"),
       plugin: "stream-panel",
       id: "stream-panel-flow",
       out: "",
@@ -299,18 +295,17 @@ export async function selftest() {
     const expected = `http://127.0.0.1:${port}/plugin-ui/stream-panel/test-token/`;
     assert(first.sse === `${expected}events`, `sse=${first.sse}`);
     assert(first.ws === `ws://127.0.0.1:${port}/plugin-ui/stream-panel/test-token/ws`, `ws=${first.ws}`);
-    assert(first.out === join(root, "config", "services.d", "stream-panel-flow.json"), `out=${first.out}`);
+    assert(first.out === join(root, "data", "flows", "stream-panel-flow.json"), `out=${first.out}`);
     const written = JSON.parse(readFileSync(first.out, "utf8"));
     assert(written.id === "stream-panel-flow", `id=${written.id}`);
     assert(written.flow.const.sse_url === first.sse, "written sse_url");
     assert(written.flow.const.ws_url === first.ws, "written ws_url");
-    checks.push("explicit address + services.d default out");
+    checks.push("explicit address + data/flows default out");
 
     // 2) discovery through <data>/run/http.port
     const second = await run({
       address: "",
       dataDir: join(root, "data"),
-      configDir: join(root, "config"),
       plugin: "stream-panel",
       id: "stream-panel-flow",
       out: join(root, "second.json"),
@@ -326,8 +321,7 @@ export async function selftest() {
     try {
       await run({
         address: `127.0.0.1:${port}`,
-        dataDir: "",
-        configDir: join(root, "config"),
+        dataDir: join(root, "data"),
         plugin: "missing",
         id: "stream-panel-flow",
         out: join(root, "missing.json"),

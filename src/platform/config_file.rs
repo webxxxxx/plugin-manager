@@ -240,6 +240,7 @@ pub fn generated(settings: &Settings) -> String {
          # flow_cache_max = 10000\n\
          # Derived, read-only layout:\n\
          #   services.d = {services}\n\
+         #   flows      = {flows}   (flow definitions; writes land here)\n\
          #   trust.d    = {trust}\n\
          #   plugins    = {plugins}   (default plugin root)\n\
          #   temp       = {temp}\n\
@@ -357,6 +358,7 @@ pub fn generated(settings: &Settings) -> String {
         logs_dir = logs_dir.display(),
         install = install,
         services = config_dir.join("services.d").display(),
+        flows = data_dir.join("flows").display(),
         trust = config_dir.join("trust.d").display(),
         plugins = data_dir.join("plugins").display(),
         locations = data_dir.join("plugin-locations.json").display(),
@@ -509,6 +511,13 @@ mod tests {
             text.contains(&format!(
                 "#   services.d = {}",
                 config.join("services.d").display()
+            )),
+            "{text}"
+        );
+        assert!(
+            text.contains(&format!(
+                "#   flows      = {}",
+                data.join("flows").display()
             )),
             "{text}"
         );

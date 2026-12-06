@@ -278,6 +278,13 @@ impl Daemon {
                     Err(error) => problem_response(id, -32003, error),
                 }
             }
+            #[cfg(feature = "flow")]
+            control::Command::FlowMigrate(apply) => {
+                match crate::supervise::ops::flow_migrate::migrate(&mut self.host, apply) {
+                    Ok(value) => rpc::ok(id, value),
+                    Err(error) => problem_response(id, -32023, error),
+                }
+            }
             control::Command::InstallStaged(install) => {
                 match self.install_staged(install, call, clock) {
                     Ok(status) => rpc::ok(id, status_json(status)),

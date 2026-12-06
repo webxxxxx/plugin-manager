@@ -37,8 +37,9 @@ pub(crate) struct Supervisor {
     pub(crate) persisted: BTreeMap<String, (State, Option<u32>, u32)>,
     /// Boot identity captured once; every runtime record carries it.
     boot_id: Option<String>,
-    /// Cheap fingerprint of services.d; a change triggers a reconcile.
-    pub(crate) services_fingerprint: Vec<(String, u64, u64)>,
+    /// Cheap fingerprint of the definition roots (`services.d` plus
+    /// `data/flows`); a change triggers a reconcile.
+    pub(crate) definitions_fingerprint: Vec<(String, u64, u64)>,
     /// periodic rescan 只登记请求，由 daemon 的 pending 表执行。
     pub(crate) rescan_requested: bool,
     pub(crate) next_rescan_ms: u64,
@@ -56,6 +57,11 @@ pub(crate) struct Supervisor {
     /// flow starts once; a manually stopped flow stays stopped on reload.
     #[cfg(feature = "flow")]
     pub(crate) flow_known: BTreeSet<String>,
+    /// Where each loaded definition file came from. `flow.list` projects this
+    /// as `source` so a legacy `services.d` flow is visible as such.
+    #[cfg(feature = "flow")]
+    pub(crate) definition_origins:
+        BTreeMap<String, crate::supervise::model::definition::DefinitionOrigin>,
     pub(crate) reactor: Option<Arc<Reactor>>,
     /// One place that turns a definition into a slot.
     pub(crate) factory: SlotFactory,
@@ -90,8 +96,8 @@ impl Supervisor {
         let rescan_interval_ms = config.settings.rescan_interval_ms();
         let temp_retention = config.settings.temp_retention();
         let temp_cleanup_interval_ms = config.settings.temp_cleanup_interval().as_millis() as u64;
-        let services_fingerprint =
-            crate::supervise::ops::rescan::services_fingerprint(&config.paths.services_dir);
+        let definitions_fingerprint =
+            crate::supervise::ops::rescan::definitions_fingerprint(&config.paths);
         let mut launchers = Launchers::default();
         launchers.register(
             "builtin",
@@ -104,7 +110,7 @@ impl Supervisor {
             launchers: Arc::new(launchers),
             persisted: BTreeMap::new(),
             boot_id: crate::platform::host::process::boot_id(),
-            services_fingerprint,
+            definitions_fingerprint,
             rescan_requested: false,
             rescan_interval_ms,
             next_rescan_ms: rescan_interval_ms,
@@ -117,6 +123,8 @@ impl Supervisor {
             catalog_dirty: false,
             #[cfg(feature = "flow")]
             flow_known: BTreeSet::new(),
+            #[cfg(feature = "flow")]
+            definition_origins: BTreeMap::new(),
             reactor: None,
             factory,
         }
@@ -124,6 +132,39 @@ impl Supervisor {
 
     pub(crate) fn service(&self, id: &str) -> Option<&Service> {
         self.registry.get(id)
+    }
+
+    /// Replace the projection of where each definition came from. The loader
+    /// computes it; a reload applies it together with the desired registry.
+    #[cfg(feature = "flow")]
+    pub(crate) fn set_definition_origins(
+        &mut self,
+        origins: BTreeMap<String, crate::supervise::model::definition::DefinitionOrigin>,
+    ) {
+        self.definition_origins = origins;
+    }
+
+    /// The root a loaded definition came from, when a file declared it.
+    #[cfg(feature = "flow")]
+    pub(crate) fn definition_origin(
+        &self,
+        id: &str,
+    ) -> Option<&crate::supervise::model::definition::DefinitionOrigin> {
+        self.definition_origins.get(id)
+    }
+
+    /// Record that `flow migrate --apply` moved a definition. The registry is
+    /// unchanged (the same flow wins before and after), so only the source
+    /// projection needs to follow the file immediately.
+    #[cfg(feature = "flow")]
+    pub(crate) fn record_migrated_origin(&mut self, id: &str) {
+        self.definition_origins.insert(
+            id.to_string(),
+            crate::supervise::model::definition::DefinitionOrigin {
+                directory: crate::supervise::model::definition::DefinitionDir::Flows,
+                file: format!("{id}.json"),
+            },
+        );
     }
 
     /// Take one inbound `svcd.call` a slot queued for the daemon (#618).

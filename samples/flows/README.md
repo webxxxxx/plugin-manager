@@ -1,7 +1,7 @@
 # Flow 样例
 
-这里是一组可直接 `flow validate` / `flow upsert` 的流定义（`services.d/<id>.json` 的
-`flow` 文件）。每个文件对应一个**常见场景**，同时覆盖一类流能力；文件名就是流 id。
+这里是一组可直接 `flow validate` / `flow upsert` 的流定义（`<data>/flows/<id>.json` 的
+`flow` 文件；`services.d` 里的旧 flow 仍可读，`flow migrate` 搬到新目录）。每个文件对应一个**常见场景**，同时覆盖一类流能力；文件名就是流 id。
 场景里的 `example.com` 是占位地址，换成你自己的地址即可。
 
 ## 常用场景速查
@@ -56,7 +56,7 @@ schema 是什么。
 （同时提供 SSE 与 WS）。插件 UI 地址带 1 小时有效的 token，不能写进仓库样例，用工具现生成：
 
 ```sh
-node tools/flow_stream_local.mjs            # 生成 <config>/services.d/stream-panel-flow.json
+node tools/flow_stream_local.mjs            # 生成 <data>/flows/stream-panel-flow.json
 node tools/flow_stream_local.mjs --upsert   # 再交给 flow upsert 热加载
 ```
 
@@ -83,8 +83,12 @@ node tools/flow_stream_local.mjs --upsert   # 再交给 flow upsert 热加载
 # 静态校验，不落盘
 flow validate samples/flows/sample-fanout-quorum.json
 
-# 校验通过后写入 <services.d>/<id>.json 并热重载
+# 校验通过后写入 <data>/flows/<id>.json 并热重载
 flow upsert samples/flows/sample-svc-probe.json
+
+# 把旧 services.d 里的 flow 搬到新目录（默认 dry-run）
+flow migrate
+flow migrate --apply
 
 # 有入口的流可以直接调用；输入会成为映射里的 /input
 flow trigger sample-url-fetch --input '{"url":"https://example.com/"}'

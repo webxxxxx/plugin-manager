@@ -155,6 +155,12 @@ pub(crate) fn list(host: &Supervisor, engine: &Engine, now: Now) -> Value {
                 "desc": service.desc,
                 "state": service.state.as_str(),
                 "enabled": service.enabled,
+                // `services.d` here means the legacy layout: the flow still
+                // loads, but its file should move to `data/flows` (ADR-0050).
+                "source": host
+                    .definition_origin(&service.id)
+                    .map(|origin| origin.directory.as_str())
+                    .unwrap_or("-"),
                 "entry": entry,
                 "next_at": next_at,
                 "triggers": triggers,

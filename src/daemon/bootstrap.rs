@@ -146,9 +146,16 @@ pub fn run(conf: Option<PathBuf>) -> i32 {
         warn!("boot_scan_wait_ms is ignored: services.d is scanned at boot without waiting");
     }
 
-    let mut loaded = definition::load_services(&config.paths.services_dir, &config.limits);
+    let mut loaded = definition::load_services(
+        &config.paths.services_dir,
+        &config.paths.flows_dir,
+        &config.limits,
+    );
     for issue in &loaded.issues {
         warn!("warning: {}", issue);
+    }
+    for notice in &loaded.notices {
+        warn!("{}", notice);
     }
 
     // The default plugin root is created here so its volume can be measured
@@ -284,6 +291,8 @@ pub fn run(conf: Option<PathBuf>) -> i32 {
     );
     daemon.host.set_raw_hub(raw_hub.clone());
     daemon.host.set_wake(wake);
+    #[cfg(feature = "flow")]
+    daemon.host.set_definition_origins(loaded.sources);
     {
         let reactor = match Reactor::start() {
             Ok(reactor) => Some(reactor),

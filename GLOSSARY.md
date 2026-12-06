@@ -125,7 +125,7 @@ _Avoid_: 加密字段、权限字段（svcd 不在落盘层加密配置）
 _Avoid_: 设置页（那是 svcd 自己的 `svcd.conf` 表单）
 
 **svcd.conf**:
-`<config>` 下的运行时配置文件，由 `svcd --install --conf <file>` 写入；承载 HTTP 端口、三个目录根（`config_dir` / `data_dir` / `logs_dir`）、可选的静态站点根 `static_root`、`install_dir` 安装前缀与 `auth_passwd` 哈希。派生的 `services.d` / `trust.d` / `plugins` / `temp` / `run` 不写进文件，只出现在注释里。每个键都可用 `SVCD_<KEY>`（键名大写）覆盖，环境变量优先于文件。
+`<config>` 下的运行时配置文件，由 `svcd --install --conf <file>` 写入；承载 HTTP 端口、三个目录根（`config_dir` / `data_dir` / `logs_dir`）、可选的静态站点根 `static_root`、`install_dir` 安装前缀与 `auth_passwd` 哈希。派生的 `services.d` / `flows` / `trust.d` / `plugins` / `temp` / `run` 不写进文件，只出现在注释里。每个键都可用 `SVCD_<KEY>`（键名大写）覆盖，环境变量优先于文件。
 _Avoid_: settings.json、通用“配置文件”
 
 **静态站点（Static site）**:
@@ -421,7 +421,7 @@ _Avoid_: 端口探活、健康检查（那是 status/probe 的事）
 _Avoid_: 把能力值叫成回复信封 / payload
 
 **流（Flow）**:
-一组步骤及其依赖关系，加上每步的输入输出映射；它是一份可被包装成服务的编排定义。
+一组步骤及其依赖关系，加上每步的输入输出映射；它是一份可被包装成服务的编排定义，存储在 `<data>/flows/<id>.json`（`services.d` 里的旧 flow 仍可读，`flow migrate` 搬到新目录）。
 _Avoid_: 工作流、pipeline；也不要拿「编排」当名词用——编排是动作，流是定义
 
 **编辑器布局（Layout）**:
@@ -503,7 +503,7 @@ _Avoid_: 调度（「调度」同时会被触发器占用，两个意思一律�
 _Avoid_: 设备型号、arch、ABI 版本号、白名单
 
 **reload（`svc reload`）**:
-重新扫描 `services.d` 与插件目录并对账：新增的定义按 `enabled` 启动，删除的定义停掉并遗忘，修改的定义在下次 start 生效。daemon 也会按固定节奏（默认 5s，可配置）比对目录指纹自动做同一件事；`svc reload` 是手动立即触发。它不是 restart，不碰运行中的进程。
+重新扫描 `services.d`、`<data>/flows` 与插件目录并对账：新增的定义按 `enabled` 启动，删除的定义停掉并遗忘，修改的定义在下次 start 生效。daemon 也会按固定节奏（默认 5s，可配置）比对目录指纹自动做同一件事；`svc reload` 是手动立即触发。它不是 restart，不碰运行中的进程。
 _Avoid_: refresh、rescan（作为用户命令时）
 
 **MCP 出站（outbound MCP）**:

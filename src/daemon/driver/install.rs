@@ -264,6 +264,8 @@ impl Daemon {
                     deadline: Instant::now() + pending::INSTALL_DEADLINE,
                     command: pending::Command::Reload(pending::PendingReload {
                         desired: plan.desired,
+                        #[cfg(feature = "flow")]
+                        origins: plan.origins,
                         stops: plan.stops,
                         stop: None,
                         removed: plan.removed,
