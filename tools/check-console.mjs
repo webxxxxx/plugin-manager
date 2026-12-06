@@ -337,7 +337,7 @@ const CHECKS = [
       if (!body.includes("disk.manualInstallRoot") || !body.includes("roots.length < 2")) {
         throw new Error("the picker must depend on the switch and on more than one root");
       }
-      if (!body.includes("chooseInstallRoot(file, roots)")) {
+      if (!body.includes("chooseInstallRoot(roots, { name: file.name, size: file.size },")) {
         throw new Error("install must ask for a root when the switch is on");
       }
       return "the picker only appears when the switch is on and roots > 1";
@@ -362,6 +362,51 @@ const CHECKS = [
       return page.replace(
         "'/api/v1/plugins' + (root ? '?root=' + encodeURIComponent(root) : '')",
         "'/api/v1/plugins'",
+      );
+    },
+  },
+  {
+    id: "catalog-install-asks-for-the-root",
+    run(page) {
+      // #299 的选根只挂在上传上，商店安装直接开跑（#661）。两条入口共用同一个
+      // 弹框；升级不问，因为已装插件的根记录在案，换根会被宿主拒绝。
+      const ask = functionBody(page, "requestCatalogInstall");
+      for (const needle of [
+        "disk.manualInstallRoot",
+        "roots.length < 2",
+        "chooseInstallRoot(roots, {",
+        "installCatalog(row, variant, root)",
+      ]) {
+        if (!ask.includes(needle)) {
+          throw new Error("a store install must ask for a root like an upload does: " + needle);
+        }
+      }
+      if (!ask.includes("plugin.id === facts.id")) {
+        throw new Error("an installed plugin is an upgrade: it keeps its recorded root");
+      }
+      const start = functionBody(page, "installCatalog");
+      if (!start.includes("if (root) body.root = root;")) {
+        throw new Error("the chosen root must reach the install job body");
+      }
+      if (!start.includes("installCatalog(row, variant, root); });")) {
+        throw new Error("the uninstall-and-retry offer must reuse the chosen root");
+      }
+      if (!page.includes("button('安装', '', function () { requestCatalogInstall(row, variant); })")) {
+        throw new Error("the catalog row's install button must go through the root question");
+      }
+      const detail = functionBody(page, "openCatalogDetail");
+      if (!detail.includes("requestCatalogInstall(row, variant);")) {
+        throw new Error("the detail dialog's install button must ask too");
+      }
+      if (!detail.includes("installCatalog(update.row, update.variant);")) {
+        throw new Error("an upgrade from the detail must not ask: it stays on its root");
+      }
+      return "store installs ask for a root; upgrades keep the recorded one";
+    },
+    mutate(page) {
+      return page.replace(
+        "installCatalog(row, variant, root);\n    });",
+        "installCatalog(row, variant);\n    });",
       );
     },
   },
