@@ -1082,6 +1082,33 @@ const CHECKS = [
     },
   },
   {
+    id: "initial-tab-waits-for-footer",
+    run(page) {
+      const sheet = functionBody(page, "showSettingsModal");
+      const saveAt = sheet.indexOf("save = button('保存'");
+      if (saveAt < 0) throw new Error("the settings footer has no save button");
+      const initial = "if (initialGroup && pages[initialGroup]) showTab(initialGroup);";
+      const initialAt = sheet.indexOf(initial);
+      if (initialAt < 0) throw new Error("the sheet must open on the requested group");
+      if (initialAt < saveAt) {
+        throw new Error("the first tab is chosen before the footer exists, so a read-only page keeps a visible 保存");
+      }
+      return "the first tab is chosen after the footer, so read-only pages hide 保存";
+    },
+    mutate(page) {
+      const sheet = functionBody(page, "showSettingsModal");
+      const start = sheet.indexOf("  if (initialGroup && pages[initialGroup]) showTab(initialGroup);");
+      const fallback = "  else if (groups.length) showTab(groups[0]);";
+      const end = sheet.indexOf(fallback, start) + fallback.length + 1;
+      const block = sheet.slice(start, end);
+      const without = sheet.slice(0, start) + sheet.slice(end);
+      const actions = "  const actions = document.createElement('div');";
+      const at = without.indexOf(actions);
+      const broken = without.slice(0, at) + block + "\n" + without.slice(at);
+      return page.replace(sheet, broken);
+    },
+  },
+  {
     id: "about-tab-does-not-save",
     run(page) {
       const body = functionBody(page, "showTab");
