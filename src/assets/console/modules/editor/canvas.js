@@ -388,9 +388,49 @@ function fePortMetrics(node) {
   };
 }
 
+function feEdgeControlX(x1, x2) {
+  return x1 + Math.max(44, Math.abs(x2 - x1) * 0.48);
+}
+
 function feEdgePath(x1, y1, x2, y2) {
-  const mid = x1 + Math.max(44, Math.abs(x2 - x1) * 0.48);
+  const mid = feEdgeControlX(x1, x2);
   return 'M' + x1 + ' ' + y1 + ' C' + mid + ' ' + y1 + ' ' + mid + ' ' + y2 + ' ' + x2 + ' ' + y2;
+}
+
+// 三次贝塞尔上的点；控制点的 x 由 feEdgeControlX 统一给出。
+function feEdgePoint(x1, y1, x2, y2, t) {
+  const mid = feEdgeControlX(x1, x2);
+  const u = 1 - t;
+  return {
+    x: u * u * u * x1 + 3 * u * u * t * mid + 3 * u * t * t * mid + t * t * t * x2,
+    y: u * u * u * y1 + 3 * u * u * t * y1 + 3 * u * t * t * y2 + t * t * t * y2
+  };
+}
+
+// 边的两个控制点与端点 y 相同，但参数 t=0.5 不是视觉中点：控制点会把参数
+// 速度拉偏，y 相同的边甚至会退化成直线，这时 t=0.5 明显偏离线段中点。
+// 这里按折线近似三次贝塞尔的弧长，取总长一半处的点（#663）。
+function feEdgeMidpoint(x1, y1, x2, y2) {
+  const steps = 64;
+  const points = [];
+  let total = 0;
+  for (let index = 0; index <= steps; index += 1) {
+    const point = feEdgePoint(x1, y1, x2, y2, index / steps);
+    if (index > 0) total += Math.hypot(point.x - points[index - 1].x, point.y - points[index - 1].y);
+    points.push(point);
+  }
+  let walked = 0;
+  for (let index = 1; index < points.length; index += 1) {
+    const a = points[index - 1];
+    const b = points[index];
+    const segment = Math.hypot(b.x - a.x, b.y - a.y);
+    if (walked + segment >= total / 2) {
+      const ratio = segment === 0 ? 0 : (total / 2 - walked) / segment;
+      return { x: a.x + (b.x - a.x) * ratio, y: a.y + (b.y - a.y) * ratio };
+    }
+    walked += segment;
+  }
+  return { x: x2, y: y2 };
 }
 
 function feRelatedEdgeKeys(docKey) {
@@ -440,6 +480,7 @@ function feRedrawEdges(docKey) {
     const y1 = from.y + from.portY;
     const x2 = to.x;
     const y2 = to.y + to.portY;
+    const center = feEdgeMidpoint(x1, y1, x2, y2);
     const d = feEdgePath(x1, y1, x2, y2);
     const group = feSvg('g', { class: 'fe-edge fe-edge-' + edge.kind });
     group.setAttribute('data-edge-kind', edge.kind);
@@ -458,13 +499,13 @@ function feRedrawEdges(docKey) {
     edgeTitle.textContent = feNodeText(edge.from) + ' → ' + feNodeText(edge.to) + (label ? ' · ' + label : '');
     group.appendChild(edgeTitle);
     if (label) {
-      const text = feSvg('text', { x: (x1 + x2) / 2, y: (y1 + y2) / 2 - 7, class: 'fe-edge-label' });
+      const text = feSvg('text', { x: center.x, y: center.y - 7, class: 'fe-edge-label' });
       text.textContent = label.length > 24 ? label.slice(0, 23) + '…' : label;
       group.appendChild(text);
     }
     const selected = feSameSelection(state.selection, { kind: 'edge', docKey: docKey, edge: edge });
     if (selected) {
-      const del = feSvg('g', { class: 'fe-edge-del', transform: 'translate(' + ((x1 + x2) / 2) + ',' + ((y1 + y2) / 2) + ')' });
+      const del = feSvg('g', { class: 'fe-edge-del', transform: 'translate(' + center.x + ',' + center.y + ')' });
       del.appendChild(feSvg('circle', { r: 8 }));
       del.appendChild(feSvg('path', { d: 'M-3 -3 L3 3 M3 -3 L-3 3' }));
       const title = feSvg('title');
