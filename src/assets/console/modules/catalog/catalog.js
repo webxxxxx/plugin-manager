@@ -211,7 +211,7 @@ function renderAvailable(plugins) {
     const actions = document.createElement('td');
     const wrap = document.createElement('div');
     wrap.className = 'catalog-actions';
-    wrap.appendChild(button('安装', '', function () { installCatalog(row, variant); }));
+    wrap.appendChild(button('安装', '', function () { requestCatalogInstall(row, variant); }));
     wrap.appendChild(button('详情', 'ghost', function () { openCatalogDetail(row, variant); }));
     actions.appendChild(wrap);
     tr.appendChild(actions);
@@ -509,7 +509,45 @@ function pollInstallJob(id, handlers) {
   });
 }
 
-function installCatalog(row, variant) {
+// 商店安装与「上传安装」共用「手动选择安装位置」（#661）：开关打开、根不止一个、
+// 而且这个 id 还没装过时，先问装到哪个根；升级不问——已装插件的根记在
+// `plugin-locations.json` 里，宿主会拒掉换根的请求（`install_root` 的冲突分支）。
+//
+// The question is asked before the job starts: the host's install job takes the
+// root in the request body (`root`), and the automatic pick stays the default
+// when the switch is off or there is only one root.
+function requestCatalogInstall(row, variant) {
+  if (!STORE) return;
+  const facts = installFacts(row, variant);
+  if (!facts.size) {
+    toast('目录缺少包大小，无法安装', 'err');
+    return;
+  }
+  const installed = (LAST_PLUGINS || []).some(function (plugin) {
+    return plugin.id === facts.id;
+  });
+  if (installed) {
+    installCatalog(row, variant);
+    return;
+  }
+  api('/api/v1/disk').then(function (disk) {
+    const roots = (disk && disk.roots) || [];
+    if (!disk || !disk.manualInstallRoot || roots.length < 2) {
+      installCatalog(row, variant);
+      return;
+    }
+    chooseInstallRoot(roots, {
+      name: facts.id + ' ' + facts.version,
+      size: facts.size
+    }, function (root) {
+      installCatalog(row, variant, root);
+    });
+  }).catch(function (error) {
+    toast('读取插件根失败：' + error.message, 'err');
+  });
+}
+
+function installCatalog(row, variant, root) {
   if (!STORE) return;
   if (INSTALL_JOB) {
     toast('已有安装任务在运行', 'err');
@@ -529,10 +567,14 @@ function installCatalog(row, variant) {
     platform: facts.platform,
     size: facts.size
   };
+  // The root the operator picked for a fresh install; absent means "let the
+  // host pick". The uninstall-and-retry offer has to reuse it, or the retry
+  // would land on whatever root the host picks instead of the chosen one.
+  if (root) body.root = root;
   if (facts.device) body.device = facts.device;
   followInstallJob(body, installJobHandlers({
     refused: function (refusal) {
-      askToUninstallCatalog(refusal, function () { installCatalog(row, variant); });
+      askToUninstallCatalog(refusal, function () { installCatalog(row, variant, root); });
     },
     started: function (job) {
       INSTALL_CANCELLING = false;
@@ -1295,11 +1337,12 @@ function openCatalogDetail(row, variant, subject) {
     if (!plugin) {
       actions.appendChild(button('安装', '', function () {
         closeDetail();
-        installCatalog(row, variant);
+        requestCatalogInstall(row, variant);
       }));
     } else {
       actions.appendChild(button('升级到 v' + update.variant.version, '', function () {
         closeDetail();
+        // 升级不问安装位置：宿主把它留在已记录的根上（#661）。
         installCatalog(update.row, update.variant);
       }));
     }

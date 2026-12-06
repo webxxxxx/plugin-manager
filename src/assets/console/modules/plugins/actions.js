@@ -52,7 +52,11 @@ function install() {
         uploadInstall(file, false, null);
         return;
       }
-      chooseInstallRoot(file, roots);
+      chooseInstallRoot(roots, { name: file.name, size: file.size }, function (root) {
+        uploadInstall(file, false, root);
+      }, function () {
+        $('file').value = '';
+      });
     })
     .catch(function (error) {
       lock(false);
@@ -62,20 +66,24 @@ function install() {
 
 // Which root a package goes to, when the operator asked to choose (#299).
 //
+// The upload path and the store's install button share this dialog (#661):
+// the setting is one rule, not one entry point's private habit. `subject` is
+// `{ name, size }` — what the dialog says and what the room check compares.
+//
 // Preselecting what the host would pick keeps "just press 安装" the same as the
 // automatic path: the smallest root that still fits. A root without room is
 // offered but disabled, so the reason is visible instead of coming back as a
 // 507 after the upload.
-function chooseInstallRoot(file, roots) {
+function chooseInstallRoot(roots, subject, onPick, onCancel) {
   const dialog = openDialog({
     width: '520px',
     title: '装到哪个插件根？',
-    hint: '包 ' + file.name + '（' + settingsBytesText(file.size) +
+    hint: '包 ' + subject.name + '（' + settingsBytesText(subject.size) +
       '）。默认选中宿主本来会选的那个根；可以在设置里关掉“手动选择安装位置”。'
   });
 
   const fits = roots.filter(function (root) {
-    return root.freeBytes === null || root.freeBytes >= file.size;
+    return root.freeBytes === null || root.freeBytes >= subject.size;
   });
   const smallest = fits.reduce(function (best, root) {
     if (best === null) return root;
@@ -96,7 +104,7 @@ function chooseInstallRoot(file, roots) {
     radio.value = root.root;
     radio.checked = root.root === preselected;
     const room = root.freeBytes === null ? '空间未知（卷可能没挂上）' : settingsBytesText(root.freeBytes) + ' 空闲';
-    const usable = root.freeBytes === null || root.freeBytes >= file.size;
+    const usable = root.freeBytes === null || root.freeBytes >= subject.size;
     radio.disabled = !usable;
     radio.onchange = function () { chosen = root.root; };
     row.appendChild(radio);
@@ -114,11 +122,11 @@ function chooseInstallRoot(file, roots) {
 
   dialog.actions.appendChild(button('取消', 'ghost', function () {
     dialog.close();
-    $('file').value = '';
+    if (onCancel) onCancel();
   }));
   dialog.actions.appendChild(button('安装到这个根', '', function () {
     dialog.close();
-    uploadInstall(file, false, chosen);
+    onPick(chosen);
   }));
 }
 
