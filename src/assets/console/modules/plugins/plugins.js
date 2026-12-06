@@ -102,7 +102,6 @@ function renderTabs(plugins) {
   const catalogView = VIEW === 'available' || UPDATE_ONLY;
   $('availableTab').hidden = !hasStore;
   $('updatesBtn').hidden = !hasStore;
-  $('openStore').hidden = !hasStore;
   const busy = catalogView && CATALOG_LOADING;
   $('catalogRefresh').disabled = busy;
   $('catalogRefresh').classList.toggle('busy', busy);
@@ -137,20 +136,8 @@ function scheduleQuery(value) {
   QUERY_TIMER = setTimeout(function () { render(); }, 200);
 }
 
-// The store UI is an ordinary plugin row; this toolbar shortcut opens it and
-// points at 可安装 when it is not installed yet.
-function openStoreUI() {
-  const page = (LAST_PLUGINS || []).find(function (plugin) { return plugin.id === 'store-ui'; });
-  if (page) {
-    openPluginUI(page);
-    return;
-  }
-  VIEW = 'available';
-  UPDATE_ONLY = false;
-  render();
-  if (!CATALOG) refreshCatalog();
-}
-
+// The store UI is an ordinary plugin row (`store-ui`); the toolbar deliberately
+// has no second entry to it, because the row is right there in the list.
 function setView(view) {
   if (view === 'available' && !STORE) return;
   VIEW = view;
