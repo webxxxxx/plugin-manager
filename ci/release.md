@@ -109,10 +109,12 @@ entries (#428), plus an optional `core/` directory:
 (`docs/core.json`), `plugin verify --pubkey src/assets/signing.pub` checks each
 signature with the job's own binary (under qemu for cross rows; the key is the
 publisher key inside this repository, not one fetched from the plugins repo),
-and `package_release.py --core-dir incoming/core` packages them; `svcd
---install` and `svcd upgrade` unpack them into `data/cores` once, and the daemon
-never reads the directory at boot (#639, #640). A target with no catalog row
-ships no `core/` directory.
+and `package_release.py --core-dir incoming/core` packages them. On the host,
+`svcd --install` / `svcd upgrade` run the same core install transaction as
+`plugin install --core` (`verify` + `install_package(Replace)`), so the package
+is verified again against `trust.d`, then unpacked into `data/cores` once; the
+daemon never reads the directory at boot (#639, #640). A target with no catalog
+row ships no `core/` directory.
 
 The `svc` / `plugin` / `mcp` entry names are **not** in the archive. `svcd
 --install` creates them in the install tree — hard links on Unix, copies on

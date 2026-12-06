@@ -29,11 +29,12 @@ fn refuse_invalid_conf(message: &str) -> i32 {
 /// Release the core packages shipped next to this executable (ADR-0050).
 ///
 /// The release tree carries `core/*.spk` next to the binary; the daemon never
-/// unpacks them at boot, so the host install (and the host upgrade) is the one
-/// place that writes `data/cores`. `executable` is the binary the operator ran,
+/// touches them at boot, so the host install (and the host upgrade) is the one
+/// place that installs them — through the same core install transaction
+/// `plugin install --core` uses. `executable` is the binary the operator ran,
 /// which is the tree the release archive was unpacked into.
-fn release_core_packages(executable: &Path, paths: &crate::platform::paths::Paths) {
-    let unpacked = crate::manage::ops::core_release::unpack_shipped(executable, paths);
+fn release_core_packages(executable: &Path, config: &crate::platform::config::Config) {
+    let unpacked = crate::manage::ops::core_release::unpack_shipped(executable, config);
     for line in unpacked.notes() {
         println!("  {}", line);
     }
@@ -174,7 +175,10 @@ pub fn self_install(args: &[String]) -> i32 {
     // dry-run line and the core release, so they cannot disagree about
     // `data/cores`. The environment is deliberately not consulted here — the
     // operator's shell must not redirect where an install writes.
-    let paths = crate::platform::paths::Paths::resolve_with(&settings, |_| None);
+    let config = crate::platform::config::Config::from_install(
+        settings.clone(),
+        crate::platform::paths::Paths::resolve_with(&settings, |_| None),
+    );
     let record_root = prefix_requested || (prepared.is_some() && settings.install_dir.is_some());
     // The service and the launcher must use the installed document, not the
     // --conf source it was copied from: the source may be temporary.
@@ -210,7 +214,7 @@ pub fn self_install(args: &[String]) -> i32 {
         println!("  trust:   {}", runtime.config.join("trust.d").display());
         println!("  data:    {}", runtime.data.display());
         println!("  logs:    {}", runtime.logs.display());
-        print_core_plan(&current, &paths.cores_dir);
+        print_core_plan(&current, &config.paths.cores_dir);
         if prepared.is_some() {
             println!(
                 "  conf:    {} -> {}",
@@ -335,7 +339,7 @@ pub fn self_install(args: &[String]) -> i32 {
     }
     // The release archive's `core/` directory lands in `data/cores` once, here,
     // before the service starts: the first daemon scan then sees the packages.
-    release_core_packages(&current, &paths);
+    release_core_packages(&current, &config);
 
     if !request.manual {
         add_install_path(&install_root);
@@ -445,6 +449,7 @@ fn self_install_user(request: SelfRequest) -> i32 {
     settings.config_dir = Some(runtime.config.clone());
     settings.data_dir = Some(runtime.data.clone());
     settings.logs_dir = Some(runtime.logs.clone());
+    let config = crate::platform::config::Config::from_install(settings.clone(), paths.clone());
     let install_root = prefix
         .or_else(|| settings.install_dir.clone())
         .unwrap_or_else(|| runtime.data.join("bin"));
@@ -461,7 +466,7 @@ fn self_install_user(request: SelfRequest) -> i32 {
         println!("  trust:   {}", runtime.config.join("trust.d").display());
         println!("  data:    {}", runtime.data.display());
         println!("  logs:    {}", runtime.logs.display());
-        print_core_plan(&current, &paths.cores_dir);
+        print_core_plan(&current, &config.paths.cores_dir);
         if let Some(path) = &request.conf {
             println!(
                 "  conf:    {} -> {}",
@@ -571,7 +576,7 @@ fn self_install_user(request: SelfRequest) -> i32 {
     }
     // Same one-shot release as the system install: the user-mode launcher starts
     // the daemon later, and its first scan must already see `data/cores`.
-    release_core_packages(&current, &paths);
+    release_core_packages(&current, &config);
     #[cfg(windows)]
     {
         if user_path_update_skipped() {

@@ -31,14 +31,19 @@ signed package for one target:
   3. `python3 tools/package_release.py … --core-dir incoming/core` puts the
      files under `core/`; an empty directory is legal and ships no `core/`.
   The Rust build does not read the catalog and the binary carries no packages.
-- `svcd --install` and `svcd upgrade` release `<exe dir>/core/*.spk` into
-  `data/cores/<id>/` once, at install time, with `enabled` and the config
-  template; the daemon never unpacks them at boot.
+- `svcd --install` and `svcd upgrade` install `<exe dir>/core/*.spk` into
+  `data/cores/<id>/` once, at install time, through the same transaction as
+  `plugin install --core` (`Strategy::Replace`, signature check against
+  `trust.d`, `enabled` for a fresh component, config template); the daemon
+  never touches the directory at boot.
 - A target with no row ships no `core/` directory; those packages are installed
   from 设置 → 系统组件 (the list shows「未安装」rows with an install button) or
   by `plugin install --core`.
-- The signature check happens in the release job, not at install time: the
-  archive is trusted the same way the binary is. See `docs/mcp.md`.
+- The signature check happens twice: the release job verifies the downloaded
+  package with this repository's publisher key, and the host repeats the same
+  `verify` when `svcd --install` / `svcd upgrade` runs the core install
+  transaction (the publisher key is seeded into `trust.d` by `--install`). See
+  `docs/mcp.md`.
 
 ## What is measured
 

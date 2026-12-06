@@ -554,12 +554,13 @@ fn install_archive(
     let root = unpack_root(&unpacked_dir)?;
     let outcome = swap::install_files(dir, &root);
     // The release tree carries the core packages next to the binary; the
-    // daemon never unpacks them at boot, so the upgrade is the one place that
-    // writes `data/cores` (ADR-0050). A failed swap releases nothing.
+    // daemon never touches them at boot, so the upgrade is the one place that
+    // installs them (same transaction as `plugin install --core`; ADR-0050).
+    // A failed swap installs nothing.
     let unpacked = match &outcome {
         Ok(()) => crate::manage::ops::core_release::unpack_from(
             &root.join(crate::manage::ops::core_release::SHIPPED_DIR),
-            &config.paths,
+            config,
         ),
         Err(_) => crate::manage::ops::core_release::Unpacked::default(),
     };
@@ -764,7 +765,35 @@ mod tests {
             install_dir: Some(root.join("install")),
             ..Default::default()
         };
-        Config::with_paths(settings, None, Paths::under(root))
+        let config = Config::with_paths(settings, None, Paths::under(root));
+        // The core release runs the same `verify` as `plugin install --core`.
+        crate::manage::test_support::install_test_trust(&config.paths.trust_dir);
+        config
+    }
+
+    /// A signed core package, the way the release archive carries one.
+    #[cfg(feature = "http")]
+    fn signed_core_package() -> Vec<u8> {
+        let payload = b"#!/bin/sh\n".to_vec();
+        let config = b"model = \"x\"\n".to_vec();
+        let manifest = crate::manage::test_support::core_manifest(
+            "demo",
+            "1.0.0",
+            crate::platform::target(),
+            &[
+                ("payload/bin/demo", payload.clone(), 0o755),
+                ("config/config", config.clone(), 0o644),
+            ],
+        );
+        crate::manage::test_support::package_from(
+            &crate::manage::test_support::test_signing_key(),
+            "test",
+            &manifest,
+            &[
+                ("payload/bin/demo", payload, 0o755),
+                ("config/config", config, 0o644),
+            ],
+        )
     }
 
     /// #302: the handover is a one-shot input. It must not outlive the attempt,
@@ -899,7 +928,7 @@ mod tests {
         fs::write(staging.join(&binary), b"pretend binary").expect("binary");
         fs::write(
             staging.join("core").join("demo-1.0.0.spk"),
-            crate::manage::test_support::core_package("demo", "1.0.0"),
+            signed_core_package(),
         )
         .expect("core package");
         // The release ships the aliases as hard links to the binary
