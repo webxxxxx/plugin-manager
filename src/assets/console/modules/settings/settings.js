@@ -138,6 +138,8 @@ function openSettings(group, onClose) {
   });
 }
 
+const CORE_PACKAGE_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 8 12 3 3 8v8l9 5 9-5z"/><path d="m3 8 9 5 9-5"/><path d="M12 13v8"/></svg>';
+
 /// 系统组件：宿主托管的 core 包。只列与升级，不给启停/卸载。
 ///
 /// 它们不是插件（ADR-0050），所以在设置里单独一页：插件页看不到它们，这里
@@ -153,25 +155,86 @@ function systemComponentsPage() {
   page.className = 'settings-card system-core-card';
   const head = document.createElement('div');
   head.className = 'system-core-head';
+  const headText = document.createElement('div');
+  headText.className = 'system-core-headtext';
   const title = document.createElement('h2');
   title.textContent = '系统组件';
-  head.appendChild(title);
   const count = document.createElement('span');
   count.className = 'system-core-count';
   count.hidden = true;
-  head.appendChild(count);
-  page.appendChild(head);
+  title.appendChild(count);
+  headText.appendChild(title);
   const hint = document.createElement('p');
   hint.className = 'muted system-core-hint';
   hint.textContent = '宿主托管：未安装的可以安装，已装的只能升级；它们不出现在插件列表里。';
-  page.appendChild(hint);
+  headText.appendChild(hint);
+  head.appendChild(headText);
+  page.appendChild(head);
   const list = document.createElement('div');
   list.className = 'system-core-list';
   const loading = document.createElement('p');
-  loading.className = 'system-core-empty muted';
+  loading.className = 'system-core-loading muted';
   loading.textContent = '读取中…';
   list.appendChild(loading);
   page.appendChild(list);
+  // One row shape for both states: an installed core and a catalog offer
+  // differ in their actions and their state word, not in how the row is
+  // built. The actions call back with the button (for its busy/disabled
+  // state) and the identity line (where a failure note stays on its row).
+  function buildRow(spec) {
+    const item = document.createElement('div');
+    item.className = 'system-core-row' + (spec.catalogOnly ? ' is-available' : '');
+
+    const glyph = document.createElement('span');
+    glyph.className = 'system-core-glyph';
+    glyph.setAttribute('aria-hidden', 'true');
+    glyph.textContent = (spec.name || spec.id || '?').slice(0, 1).toUpperCase();
+    item.appendChild(glyph);
+
+    const identity = document.createElement('div');
+    identity.className = 'system-core-identity';
+    const titleLine = document.createElement('div');
+    titleLine.className = 'system-core-title';
+    const name = document.createElement('span');
+    name.className = 'system-core-name';
+    name.textContent = spec.name || spec.id;
+    titleLine.appendChild(name);
+    const version = document.createElement('span');
+    version.className = 'system-core-version';
+    version.textContent = 'v' + (spec.version || '?');
+    titleLine.appendChild(version);
+    identity.appendChild(titleLine);
+    const ref = document.createElement('span');
+    ref.className = 'system-core-ref';
+    ref.textContent = spec.id;
+    identity.appendChild(ref);
+    item.appendChild(identity);
+
+    const state = document.createElement('span');
+    state.className = 'system-core-state ' + (spec.tone || 'off');
+    state.textContent = spec.stateText;
+    item.appendChild(state);
+
+    if (spec.actions && spec.actions.length) {
+      const actions = document.createElement('div');
+      actions.className = 'system-core-actions';
+      spec.actions.forEach(function (action) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = action.kind === 'primary' ? 'small' : 'ghost small';
+        btn.textContent = action.label;
+        btn.disabled = Boolean(action.disabled);
+        if (action.title) btn.title = action.title;
+        if (action.onClick && !btn.disabled) {
+          btn.onclick = function () { action.onClick(btn, identity); };
+        }
+        actions.appendChild(btn);
+      });
+      item.appendChild(actions);
+    }
+    return item;
+  }
+
   function render(cores, latest) {
     list.textContent = '';
     const available = latest || {};
@@ -187,6 +250,11 @@ function systemComponentsPage() {
     if (!cores.length && !pending.length) {
       const empty = document.createElement('div');
       empty.className = 'system-core-empty';
+      const art = document.createElement('span');
+      art.className = 'empty-art system-core-empty-art';
+      art.innerHTML = CORE_PACKAGE_ICON;
+      art.setAttribute('aria-hidden', 'true');
+      empty.appendChild(art);
       const emptyTitle = document.createElement('p');
       emptyTitle.className = 'system-core-empty-title';
       emptyTitle.textContent = '没有可用的系统组件';
@@ -201,95 +269,59 @@ function systemComponentsPage() {
     count.textContent = String(cores.length + pending.length);
     count.hidden = false;
     cores.forEach(function (service) {
-      const row = document.createElement('div');
-      row.className = 'system-core-row';
-      const glyph = document.createElement('span');
-      glyph.className = 'system-core-glyph';
-      glyph.setAttribute('aria-hidden', 'true');
-      glyph.textContent = (service.displayName || service.id || '?').slice(0, 1).toUpperCase();
-      row.appendChild(glyph);
-      const identity = document.createElement('div');
-      identity.className = 'system-core-identity';
-      const name = document.createElement('span');
-      name.className = 'system-core-name';
-      name.textContent = service.displayName || service.id;
-      identity.appendChild(name);
-      const ref = document.createElement('span');
-      ref.className = 'system-core-ref';
-      ref.textContent = service.id + ' · v' + (service.version || '?');
-      identity.appendChild(ref);
-      row.appendChild(identity);
-      const state = document.createElement('span');
-      const running = service.state === 'running';
-      state.className = 'system-core-state ' + (running ? 'on' : 'off');
-      state.textContent = settingsSystemStateText(service.state);
-      row.appendChild(state);
       // Only a strictly newer catalog version is an upgrade. Equal means the
       // build is current; older means the catalog cannot roll a core back
       // (ADR-0050), so neither is an action.
       const available = latest ? latest[service.id] : null;
       const newer = Boolean(available) &&
         compareVersions(available.facts.version, service.version) > 0;
+      const actions = [];
       // A system component owns its config like a plugin does (ADR-0050); the
       // edit surface is the same schema form, opened from this row. Saving
       // restarts the component on the host, which is how it applies.
       if (service.hasConfig === true) {
-        const configure = document.createElement('button');
-        configure.type = 'button';
-        configure.className = 'ghost small';
-        configure.textContent = '配置';
-        configure.onclick = function () { openConfig(service.id); };
-        row.appendChild(configure);
+        actions.push({
+          label: '配置',
+          onClick: function () { openConfig(service.id); },
+        });
       }
-      const upgrade = document.createElement('button');
-      upgrade.type = 'button';
-      upgrade.className = 'ghost small';
-      upgrade.textContent = '升级';
-      upgrade.disabled = !newer;
-      upgrade.title = !available
-        ? '暂无可升级来源'
-        : (newer ? '升级到 v' + available.facts.version : '已是最新版本');
-      if (newer) {
-        upgrade.onclick = function () {
+      actions.push({
+        label: '升级',
+        kind: 'primary',
+        disabled: !newer,
+        title: !available
+          ? '暂无可升级来源'
+          : (newer ? '升级到 v' + available.facts.version : '已是最新版本'),
+        onClick: function (upgrade, identity) {
           systemCoreUpgrade(service, available, identity, upgrade, load);
-        };
-      }
-      row.appendChild(upgrade);
-      list.appendChild(row);
+        },
+      });
+      list.appendChild(buildRow({
+        id: service.id,
+        name: service.displayName || service.id,
+        version: service.version,
+        stateText: settingsSystemStateText(service.state),
+        tone: settingsSystemStateTone(service.state),
+        actions: actions,
+      }));
     });
     pending.forEach(function (id) {
       const facts = available[id].facts;
-      const row = document.createElement('div');
-      row.className = 'system-core-row is-available';
-      const glyph = document.createElement('span');
-      glyph.className = 'system-core-glyph';
-      glyph.setAttribute('aria-hidden', 'true');
-      glyph.textContent = (facts.name || facts.id || '?').slice(0, 1).toUpperCase();
-      row.appendChild(glyph);
-      const identity = document.createElement('div');
-      identity.className = 'system-core-identity';
-      const name = document.createElement('span');
-      name.className = 'system-core-name';
-      name.textContent = facts.name || facts.id;
-      identity.appendChild(name);
-      const ref = document.createElement('span');
-      ref.className = 'system-core-ref';
-      ref.textContent = facts.id + ' · v' + (facts.version || '?');
-      identity.appendChild(ref);
-      row.appendChild(identity);
-      const state = document.createElement('span');
-      state.className = 'system-core-state off';
-      state.textContent = '未安装';
-      row.appendChild(state);
-      const install = document.createElement('button');
-      install.type = 'button';
-      install.className = 'ghost small';
-      install.textContent = '安装';
-      install.onclick = function () {
-        systemCoreInstall(facts, identity, install, load);
-      };
-      row.appendChild(install);
-      list.appendChild(row);
+      list.appendChild(buildRow({
+        id: facts.id,
+        name: facts.name || facts.id,
+        version: facts.version,
+        catalogOnly: true,
+        stateText: '未安装',
+        tone: 'off',
+        actions: [{
+          label: '安装',
+          kind: 'primary',
+          onClick: function (install, identity) {
+            systemCoreInstall(facts, identity, install, load);
+          },
+        }],
+      }));
     });
   }
 
@@ -315,7 +347,11 @@ function systemComponentsPage() {
         if (latest) render(cores, latest);
       });
     }).catch(function (error) {
-      list.textContent = '读取系统组件失败：' + error.message;
+      list.textContent = '';
+      const failed = document.createElement('p');
+      failed.className = 'system-core-error';
+      failed.textContent = '读取系统组件失败：' + error.message;
+      list.appendChild(failed);
     });
   }
 
@@ -412,6 +448,14 @@ function settingsSystemStateText(state) {
     degraded: '降级',
   };
   return labels[state] || state || '未知';
+}
+
+/// The pill's colour follows the same state table as its word: one place to
+/// add a state, so the label and the tone cannot disagree.
+function settingsSystemStateTone(state) {
+  if (state === 'running') return 'on';
+  if (state === 'failed' || state === 'degraded') return 'bad';
+  return 'off';
 }
 
 function settingsValueText(value, kind) {
@@ -933,18 +977,23 @@ function showSettingsModal(data, initialGroup, onClose) {
   body.appendChild(aboutPage);
   pages[aboutGroup] = aboutPage;
 
-  // 宿主托管的 core 包（ADR-0050）：单独一页，不混在「关于」的末尾。
+  // 宿主托管的 core 包（ADR-0050）：单独一页，不混在「关于」的末尾。它讲的是
+  // 本机的安全边界（哪些宿主托管的包在跑、版本是多少），所以跟在「安全」
+  // 后面；「关于」仍然收尾。没有「安全」分组时退回分组末尾（关于之前）。
   const systemsGroup = '系统组件';
   const systemsTab = document.createElement('button');
   systemsTab.type = 'button';
   systemsTab.textContent = systemsGroup;
   systemsTab.onclick = function () { showTab(systemsGroup); };
-  tabs.appendChild(systemsTab);
+  const securityAt = groups.indexOf('安全');
+  const afterSecurity = securityAt >= 0 ? (groups[securityAt + 1] || null) : null;
+  const tabAnchor = afterSecurity ? tabButtons[afterSecurity] : aboutTab;
+  tabs.insertBefore(systemsTab, tabAnchor);
   tabButtons[systemsGroup] = systemsTab;
   const systemsPage = document.createElement('div');
   systemsPage.className = 'settings-tab';
   systemsPage.appendChild(systemComponentsPage());
-  body.appendChild(systemsPage);
+  body.insertBefore(systemsPage, afterSecurity ? pages[afterSecurity] : aboutPage);
   pages[systemsGroup] = systemsPage;
 
   boundedFetch('/api/v1/version', { credentials: 'same-origin', headers: authHeaders() })
