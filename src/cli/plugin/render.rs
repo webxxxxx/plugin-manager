@@ -41,5 +41,5 @@ pub(super) fn usage() {
     eprintln!(
         "       plugin bundle <dir> --key <pem> [-o <file|dir>] [--id <id>] [--name <display name>] [--version <semver>] [--exec <path>] [--desc <text>] [--key-id <id>] [--from-core] [--interpreter <name>] [--interpreter-version <constraint>] [--interpreter-arg <arg>] [--compat <device[,device...]>] [--platform <triple>] [--kind plugin|core] [--unsigned]"
     );
-    eprintln!("         --kind core stamps \"kind\": \"core\" into the manifest: the package is a host-managed system component and only installs with --core (the release CI derives it from CORE_LIST)");
+    eprintln!("         --kind core stamps \"kind\": \"core\" into the manifest: a host-managed system component, routed into data/cores from any install door (the release CI derives it from CORE_LIST)");
 }

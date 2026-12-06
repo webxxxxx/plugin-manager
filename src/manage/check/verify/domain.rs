@@ -24,7 +24,7 @@ pub fn verify_package_for(
 }
 
 /// [`verify_package_for`] on bytes the caller already holds.
-pub fn verify_bytes_for(
+pub(crate) fn verify_bytes_for(
     bytes: &[u8],
     domain: Domain,
     allow_insecure: bool,
@@ -118,9 +118,9 @@ mod tests {
         let error = ensure_kind_matches(Domain::Core, &manifest_with_kind(None))
             .expect_err("an undeclared package is a plugin");
         assert!(error.detail().contains("plugin package"), "{error}");
-        // The gate stays for the paths that cannot route (an import or a bundle
-        // transfer only knows the plugin half): a core declaration is refused
-        // there instead of landing in a plugin root.
+        // The gate stays for the doors that must not route: the buffered
+        // import, the staged writer's own invariant, and a plugin declaration
+        // inside the core domain.
         let error = ensure_kind_matches(Domain::Plugin, &manifest_with_kind(Some("core")))
             .expect_err("an import cannot route");
         assert!(error.detail().contains("kind: core"), "{error}");

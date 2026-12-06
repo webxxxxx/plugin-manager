@@ -25,9 +25,10 @@ pub struct Manifest {
     /// 包的种类（ADR-0050 修订）：`core` 是宿主托管的系统组件，缺省是普通插件。
     ///
     /// 打包器按 CI 的 `CORE_LIST` 写这个字段（`plugin bundle --kind core`）。
-    /// 宿主**不读它选安装域**——域仍由调用方给，它只负责拒绝装错半边：插件
-    /// 页与 `plugin install` 收不下 `kind: core`，core 域也收不下没有这个声明
-    /// 的包。缺省按插件处理，所以旧 core 包必须重打包才能再进 `data/cores`。
+    /// 宿主按它**路由**：声明 `core` 的包从任何安装入口（插件页上传、裸
+    /// `plugin install`、设置页）都落进 `data/cores`，core 域仍只接受这个声明；
+    /// 声明缺省或 `plugin` 的包永远不进 core 域（那是打包错误）。缺省按插件
+    /// 处理，所以旧 core 包必须重打包才能再进 `data/cores`。
     #[serde(default)]
     pub kind: Kind,
     /// Minimum svcd version this manifest is written for (`x.y.z`). A host

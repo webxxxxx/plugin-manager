@@ -233,6 +233,9 @@ impl BackupSink {
         }
         .plan()?;
         let staged = self.staged.take().expect("staged package");
+        if let Err(response) = super::refuse_core_package(&staged.manifest) {
+            return Ok(response);
+        }
         let applied = !self.no_config && self.config_data.is_some();
         let status = match install_staged(
             config,

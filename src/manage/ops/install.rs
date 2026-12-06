@@ -708,6 +708,25 @@ mod tests {
         installer.finish()
     }
 
+    /// A routed core is read back from staging before it commits; the read
+    /// re-checks `files[]`, so a tree that changed after it was verified is
+    /// refused instead of installed (ADR-0050 revision).
+    #[test]
+    fn reading_a_staged_tree_back_refuses_a_changed_file() {
+        let key = setup();
+        let bytes = package(&key);
+        let root = TempDir::new();
+        let staged = install_bytes(&bytes, root.path()).expect("staged");
+        let entry = staged.manifest.files.first().expect("declared file");
+        let path = staged.root.join(&entry.path);
+        fs::write(&path, vec![0u8; entry.size as usize]).expect("tamper");
+        let error = package_from_staged(&staged).expect_err("the tree changed");
+        assert!(
+            error.detail().contains("changed after it was verified"),
+            "{error}"
+        );
+    }
+
     /// A staged upgrade asks the volume for the new tree only (#329). The old
     /// copy is still on disk while the new one is staged, but its bytes already
     /// came out of `free`; asking for them again refused upgrades that fit

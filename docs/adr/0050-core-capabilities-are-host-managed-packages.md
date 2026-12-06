@@ -123,10 +123,13 @@ Decision 里「打开一条要写清谁可以调、调到什么 effect」的承�
 - **打包侧**：`plugin bundle --kind core` 把字段写进签名覆盖的 manifest，缺省不写
   （缺省 = 插件）。声明来自打包调用——plugins 仓库发布 CI 的 `CORE_LIST`
   （`mcp,store,...`），不是包自己的配置，作者不能靠改自己的仓库自封。
-- **宿主侧**：`verify` 先读声明、再选签名策略。`kind: core` 的包在任何入口都得到
-  core 域的策略（`RequiredCore`：`allow_insecure_install` 不覆盖），然后由
-  `install_package(Domain::Core)` 落盘。插件声明落在 core 域仍拒绝——那是打包
-  错误（发布包的 `core/` 里混进普通插件），不是另一个入口。
+- **宿主侧**：文件入口（`plugin install <file>`、install job、发布包 `core/`）在读清单
+  之后、验签之前就按声明选域，`kind: core` 直接得到 core 域的策略（`RequiredCore`：
+  `allow_insecure_install` 不覆盖）。流式上传入口先在插件策略下把包暂存到磁盘，
+  提交前再按 core 域重验（重算 `files[]` 哈希、重新验签，未签名直接拒），
+  通过才由 `install_package(Domain::Core)` 落盘——所以「宽松策略」最多只让字节进
+  暂存目录，永远进不了 `data/cores`。插件声明落在 core 域仍拒绝——那是打包错误
+  （发布包的 `core/` 里混进普通插件），不是另一个入口。
 - **跨域 id 冲突不变**：一个 id 只能属于一个域。`kind: core` 的包撞上已安装的
   同名插件时，安装事务仍报冲突；先卸载插件（`plugin uninstall <id>`）再装。
 - **代价（必须知道）**：声明决定「去哪」，不决定「信不信」。一个第三方包可以把

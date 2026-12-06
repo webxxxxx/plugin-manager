@@ -201,6 +201,24 @@ impl Daemon {
             self.config.settings.allow_insecure_install,
             &self.config.paths.trust_dir,
         )?;
+        // The request may name the identity it expects; both commit paths owe it
+        // the same answer, so the check lives above the route.
+        if let Some(requested) = install.expected_id.as_deref() {
+            if requested != staged.manifest.id() {
+                return Err(ProblemError::new(
+                    Problem::Internal,
+                    "staged id does not match the request",
+                ));
+            }
+        }
+        if let Some(requested) = install.expected_version.as_deref() {
+            if requested != staged.manifest.version {
+                return Err(ProblemError::new(
+                    Problem::Internal,
+                    "staged version does not match the request",
+                ));
+            }
+        }
         // A package that declares itself a system component commits through the
         // core transaction, whichever door it came in by (ADR-0050 revision):
         // landing it in a plugin root would make the console show it as a
@@ -242,6 +260,10 @@ impl Daemon {
             None,
             &self.config.paths.trust_dir,
         )?;
+        // Same preflight the plugin half runs: hooks policy, staged payload and
+        // the interpreter a script core needs — a routed core is not a shortcut
+        // past any of them (ADR-0050 revision).
+        let host_interpreter = plugin::prepare_staged(&staged, install.allow_hooks)?;
         self.reject_core_service(crate::manage::Domain::Core, &id, Some(&name))?;
 
         let was_running = self.host.is_running(&id);
@@ -262,7 +284,7 @@ impl Daemon {
                 &core,
                 install.strategy,
                 install.allow_hooks,
-                None,
+                host_interpreter,
                 None,
                 crate::manage::Domain::Core,
                 &mut hooks,
@@ -300,22 +322,6 @@ impl Daemon {
     ) -> Result<Status, ProblemError> {
         let id = staged.manifest.id().to_string();
         let version = staged.manifest.version.clone();
-        if let Some(requested) = install.expected_id.as_deref() {
-            if requested != id {
-                return Err(ProblemError::new(
-                    Problem::Internal,
-                    "staged id does not match the request",
-                ));
-            }
-        }
-        if let Some(requested) = install.expected_version.as_deref() {
-            if requested != version {
-                return Err(ProblemError::new(
-                    Problem::Internal,
-                    "staged version does not match the request",
-                ));
-            }
-        }
         self.reject_core_service(
             crate::manage::Domain::Plugin,
             &id,
