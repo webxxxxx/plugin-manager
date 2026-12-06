@@ -2,6 +2,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::Engine;
+use ed25519_dalek::{Signer, SigningKey};
+
 mod support;
 
 struct Sandbox {
@@ -1738,10 +1742,41 @@ fn sha256_hex(data: &[u8]) -> String {
     format!("{:x}", Sha256::digest(data))
 }
 
-/// An unsigned system-component package: manifest, one payload file, one
-/// config template. The release step trusts the release tree, so no signature
-/// is needed here.
-fn core_package(id: &str, version: &str) -> Vec<u8> {
+fn pem_from_public(key: &[u8; 32]) -> Vec<u8> {
+    const PREFIX: [u8; 12] = [
+        0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
+    ];
+    let mut der = PREFIX.to_vec();
+    der.extend_from_slice(key);
+    let body = BASE64.encode(der);
+    let mut pem = String::from("-----BEGIN PUBLIC KEY-----\n");
+    for chunk in body.as_bytes().chunks(64) {
+        pem.push_str(std::str::from_utf8(chunk).expect("base64 is ascii"));
+        pem.push('\n');
+    }
+    pem.push_str("-----END PUBLIC KEY-----\n");
+    pem.into_bytes()
+}
+
+/// Put a test publisher key into the sandbox's trust.d. The release step runs
+/// the same `verify` as `plugin install --core`, so a package in `core/` must
+/// be signed by a trusted key.
+fn test_trust_key(sandbox: &Sandbox) -> SigningKey {
+    let key = SigningKey::from_bytes(&[7u8; 32]);
+    let trust = sandbox.config_dir().join("trust.d");
+    fs::create_dir_all(&trust).expect("trust dir");
+    fs::write(
+        trust.join("test.pub"),
+        pem_from_public(&key.verifying_key().to_bytes()),
+    )
+    .expect("trust key");
+    key
+}
+
+/// A signed system-component package: manifest, one payload file, one config
+/// template. Entry order matters: `manifest.json` first, `signature.json`
+/// second.
+fn core_package(key: &SigningKey, id: &str, version: &str) -> Vec<u8> {
     let payload = b"#!/bin/sh\n";
     let config = b"model = \"x\"\n";
     let files = serde_json::json!([
@@ -1761,7 +1796,15 @@ fn core_package(id: &str, version: &str) -> Vec<u8> {
         "config": "config/config"
     })
     .to_string();
+    let signature = key.sign(manifest.as_bytes());
+    let signature = serde_json::json!({
+        "alg": "ed25519",
+        "keyId": "test",
+        "sig": BASE64.encode(signature.to_bytes())
+    })
+    .to_string();
     let mut tar = tar_file("manifest.json", manifest.as_bytes(), 0o644);
+    tar.extend(tar_file("signature.json", signature.as_bytes(), 0o644));
     tar.extend(tar_file("payload/bin/demo", payload, 0o755));
     tar.extend(tar_file("config/config", config, 0o644));
     tar.extend(std::iter::repeat_n(0u8, 1024));
@@ -1773,13 +1816,14 @@ fn core_package(id: &str, version: &str) -> Vec<u8> {
 #[test]
 fn self_install_releases_the_core_packages_shipped_next_to_the_binary() {
     let sandbox = Sandbox::new();
+    let key = test_trust_key(&sandbox);
     let release = sandbox.root.join("release");
     fs::create_dir_all(release.join("core")).expect("release tree");
     let exe = if cfg!(windows) { "svcd.exe" } else { "svcd" };
     fs::copy(env!("CARGO_BIN_EXE_svcd"), release.join(exe)).expect("copy svcd");
     fs::write(
         release.join("core").join("demo-1.0.0.spk"),
-        core_package("demo", "1.0.0"),
+        core_package(&key, "demo", "1.0.0"),
     )
     .expect("write package");
 
@@ -1823,13 +1867,14 @@ fn self_install_releases_the_core_packages_shipped_next_to_the_binary() {
 #[test]
 fn a_reinstall_without_a_core_directory_keeps_the_installed_components() {
     let sandbox = Sandbox::new();
+    let key = test_trust_key(&sandbox);
     let release = sandbox.root.join("release");
     fs::create_dir_all(release.join("core")).expect("release tree");
     let exe = if cfg!(windows) { "svcd.exe" } else { "svcd" };
     fs::copy(env!("CARGO_BIN_EXE_svcd"), release.join(exe)).expect("copy svcd");
     fs::write(
         release.join("core").join("demo-1.0.0.spk"),
-        core_package("demo", "1.0.0"),
+        core_package(&key, "demo", "1.0.0"),
     )
     .expect("write package");
     let prefix = sandbox.root.join("prefix");
@@ -1877,13 +1922,14 @@ fn a_reinstall_without_a_core_directory_keeps_the_installed_components() {
 #[test]
 fn a_user_mode_install_releases_the_shipped_core_packages() {
     let sandbox = Sandbox::new();
+    let key = test_trust_key(&sandbox);
     let release = sandbox.root.join("user-release");
     fs::create_dir_all(release.join("core")).expect("release tree");
     let exe = if cfg!(windows) { "svcd.exe" } else { "svcd" };
     fs::copy(env!("CARGO_BIN_EXE_svcd"), release.join(exe)).expect("copy svcd");
     fs::write(
         release.join("core").join("demo-1.0.0.spk"),
-        core_package("demo", "1.0.0"),
+        core_package(&key, "demo", "1.0.0"),
     )
     .expect("write package");
 
@@ -1911,4 +1957,65 @@ fn a_user_mode_install_releases_the_shipped_core_packages() {
         "1.0.0"
     );
     assert!(plugin.join("enabled").is_file());
+}
+
+/// An unsigned package in `core/` is refused by the same signature check as
+/// `plugin install --core`; the host install itself still succeeds, with a
+/// warning naming the file.
+#[test]
+fn an_unsigned_core_package_is_skipped_with_a_warning() {
+    let sandbox = Sandbox::new();
+    let release = sandbox.root.join("unsigned-release");
+    fs::create_dir_all(release.join("core")).expect("release tree");
+    let exe = if cfg!(windows) { "svcd.exe" } else { "svcd" };
+    fs::copy(env!("CARGO_BIN_EXE_svcd"), release.join(exe)).expect("copy svcd");
+    let payload = b"#!/bin/sh\n";
+    let manifest = serde_json::json!({
+        "schema": 1,
+        "id": "demo",
+        "name": "demo",
+        "version": "1.0.0",
+        "desc": "core demo",
+        "platform": support::target(),
+        "protocol": 1,
+        "exec": {"path": "payload/bin/demo"},
+        "files": [
+            {"path": "payload/bin/demo", "size": payload.len(), "sha256": sha256_hex(payload), "mode": 0o755}
+        ]
+    })
+    .to_string();
+    let mut spk = tar_file("manifest.json", manifest.as_bytes(), 0o644);
+    spk.extend(tar_file("payload/bin/demo", payload, 0o755));
+    spk.extend(std::iter::repeat_n(0u8, 1024));
+    fs::write(release.join("core").join("demo-1.0.0.spk"), spk).expect("write package");
+
+    let prefix = sandbox.root.join("prefix");
+    let installed = sandbox.run_at(
+        &release.join(exe),
+        &[
+            "--install",
+            "--prefix",
+            prefix.to_str().expect("utf8"),
+            "--no-service",
+        ],
+    );
+
+    assert_eq!(
+        installed.status.code(),
+        Some(0),
+        "stdout: {}\nstderr: {}",
+        stdout(&installed),
+        stderr(&installed)
+    );
+    assert!(
+        !stdout(&installed).contains("core: released"),
+        "{}",
+        stdout(&installed)
+    );
+    assert!(
+        stderr(&installed).contains("core: skipped demo-1.0.0.spk"),
+        "{}",
+        stderr(&installed)
+    );
+    assert!(!prefix.join("data").join("cores").join("demo").exists());
 }

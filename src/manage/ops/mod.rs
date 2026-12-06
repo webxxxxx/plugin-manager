@@ -12,6 +12,5 @@ pub mod install;
 pub mod install_plugin;
 pub mod mcp_guard;
 pub mod scan;
-pub(crate) mod spk_read;
 pub mod transfer;
 pub mod uninstall;

@@ -87,6 +87,23 @@ impl Config {
         )
     }
 
+    /// The installer's composition root.
+    ///
+    /// `svcd --install` / `svcd upgrade` have already resolved the document and
+    /// the directories (the shell must not redirect them, so they do not go
+    /// through [`Config::bootstrap`]), and they run before the daemon exists.
+    /// This derives the limits those steps read (the package-size ceiling and
+    /// the transfer deadline) without probing the machine.
+    pub(crate) fn from_install(settings: Settings, paths: Paths) -> Config {
+        Self::assemble(
+            settings,
+            None,
+            paths,
+            &ResourceProfile::default(),
+            std::collections::BTreeMap::new(),
+        )
+    }
+
     /// The `SVCD_<KEY>` values this process saw at bootstrap. Read once by the
     /// composition root (ADR-0019); faces report provenance from this snapshot
     /// instead of re-reading the process environment per request.

@@ -539,7 +539,6 @@
     "src/manage/ops/config_report.rs": "plugin",
     "src/manage/ops/core_release.rs": "plugin",
     "src/manage/ops/mcp_guard.rs": "plugin",
-    "src/manage/ops/spk_read.rs": "plugin",
     "src/manage/ops/config_form/mod.rs": "plugin",
     "src/manage/ops/config_form/json.rs": "plugin",
     "src/manage/ops/config_form/lines.rs": "plugin",

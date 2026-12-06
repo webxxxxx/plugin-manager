@@ -71,20 +71,24 @@ Decision 里「打开一条要写清谁可以调、调到什么 effect」的承�
 
 预装不再进二进制：**发布包自己带 `core/` 目录**（与 `svcd` 可执行文件同级），
 `svcd --install` / `svcd upgrade` 在**宿主安装/升级时**把 `core/*.spk` 释放到
-`data/cores/`（写 `current`、`enabled` 和配置模板），只做一次；daemon 启动不再
-落盘，所以重启不会复活操作员删掉的组件。
+`data/cores/`，只做一次；daemon 启动不再落盘，所以重启不会复活操作员删掉的组件。
+释放**复用通用 core 安装事务**：`manage::verify`（签名、平台、文件表）+ 
+`manage::install_package(Strategy::Replace, Domain::Core)`（空间计划、版本目录、
+`current`、配置模板、hooks、新装写 `enabled`）——与 `plugin install --core` /
+安装 job 逐字节相同，只在触发点上不同（daemon 未运行，不 commit 注册表）。
 
 核心包清单不在本仓库：`webxxxxx/plugins` 的 `docs/core.json` 是生成目录，
 `kind: "core"` 的每一行按 target 钉一个签名包（`url`、`file`、`publisher.keyId`）。
 发布流水线按当前 target 取行、下载、验签后放进发布包的 `core/`；构建侧不读清单，
 二进制里也不嵌包（体积门不再计入包字节）。
 
-信任边界是发布包本身（与二进制同一条投递链）：CI 在打包时验签，运行期释放只做
-结构校验（manifest、声明文件、路径、平台），不查 `trust.d`。不在发布包里的核心
-包走通用 core 安装：「设置 → 系统组件」显示「未安装」+「安装」，走宿主 install
-job（`domain=core`，验签/回滚与升级同一条路径）；离线也可以
+签名有两道：CI 打包时用仓库内的发布者公钥
+（`src/assets/signing.pub`）验一次；宿主安装/升级时再由安装事务对 `trust.d` 验
+一次（`--install` 会把发布者公钥种进 `trust.d`）。不在发布包里的核心包同样走
+通用 core 安装：「设置 → 系统组件」显示「未安装」+「安装」，走宿主 install job
+（`domain=core`，验签/回滚与升级同一条路径）；离线也可以
 `plugin install --core <file.spk>`。
 
 理由：包跟着宿主版本走、离线开箱可用，同时把「什么时候写 `data/cores`」收敛到
-宿主安装这一个动作，而不是每次启动。代价是发布流水线必须把 `core/` 打进归档
-（#639），且运行期没有第二道签名校验——包的可信度由 CI 与发布包完整性承担。
+宿主安装这一个动作，而不是每次启动；释放与手动安装只有一条事务，不会漂移。
+代价是发布流水线必须把 `core/` 打进归档（#639）。

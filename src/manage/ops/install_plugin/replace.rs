@@ -224,7 +224,7 @@ pub(super) fn install_replace_staged(
     let enabled_existed = plugin_dir.join("enabled").exists();
     let result = (|| {
         let (version_dir, enabled) = commit_staged(staged, plugin_dir, was_installed)?;
-        land_config_template(&manifest, plugin_dir, &version_dir)?;
+        copy_config_staged(&manifest, plugin_dir, &version_dir)?;
         let service = service_from_manifest(limits, &version_dir, &manifest, enabled, interpreter)?;
         run_post_install_manifest(&manifest, id, &version_dir, hooks)?;
         Ok(service)
