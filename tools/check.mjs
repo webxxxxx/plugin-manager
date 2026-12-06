@@ -567,7 +567,7 @@ if (tier === "guardrail") {
   // Every guardrail ships its own injection test: the check must go red on a
   // deliberately broken input before it earns a place here.
   let status = 0;
-  for (const script of ["check_spk.mjs", "check-console.mjs", "assemble-console.mjs", "check-flow-model.mjs"]) {
+  for (const script of ["check_spk.mjs", "check-console.mjs", "assemble-console.mjs", "check-flow-model.mjs", "minify-static.mjs"]) {
     console.log("check: running node tools/" + script + " --self-test");
     const result = spawnSync(process.execPath, [join(HERE, script), "--self-test"], {
       cwd: REPO,
@@ -585,6 +585,31 @@ if (tier === "guardrail") {
     }
     for (const line of lines(result.stdout).concat(lines(result.stderr))) console.log(line);
     if (result.status !== 0) status = result.status ?? 1;
+  }
+  // 二进制里嵌的是 `src/assets/static/` 的生成产物，不是模块源码：改了
+  // `src/assets/console/` 却没重新生成时，只有这一步会看见（#666）。
+  if (status === 0) {
+    console.log("check: running node tools/minify-static.mjs --check");
+    const result = spawnSync(
+      process.execPath,
+      [join(HERE, "minify-static.mjs"), "--check"],
+      {
+        cwd: REPO,
+        encoding: "utf8",
+        env: process.env,
+        timeout: COMPILE_TIMEOUT_MS,
+      },
+    );
+    if (result.error && result.error.code !== "ETIMEDOUT") {
+      console.error("check: cannot run minify-static --check: " + result.error.message);
+      process.exit(2);
+    }
+    if (timedOut(result)) {
+      reportTimeout(result);
+      process.exit(124);
+    }
+    for (const line of lines(result.stdout).concat(lines(result.stderr))) console.log(line);
+    status = result.status ?? 1;
   }
   console.log(status === 0 ? "check: ok (guardrail)" : "check: FAILED (guardrail)");
   process.exit(status);
