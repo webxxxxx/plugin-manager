@@ -243,7 +243,7 @@ src/
 
   face/                       L5 对外面：端点与投影
     mod.rs
-    api.rs           /api/v1；处理函数按域拆在同目录（api/{config,disk,dispatch,installs,logs,orchestrate,settings,tests,upgrade}）
+    api.rs           /api/v1；处理函数按域拆在同目录（api/{call,config,disk,dispatch,installs,logs,orchestrate,settings,tests,upgrade}）
     plugin_ui.rs     /plugin-ui 静态资源与实时路由的入口（#115/#122）
     static_site.rs   /static 静态站点：配置根、目录重定向、点文件与越界拒绝
     asset.rs         静态资源文件的 sans-IO 响应（ETag/304、file send；plugin UI 与 static 共用）
@@ -498,7 +498,7 @@ flowchart LR
 | 0034 插件配置 schema | `manage/model/config_schema` + `manage/ops/config_form` + `face/api/config` |
 | 0035 配置 schema v2 | `manage/model/config_schema/{tree,v2}` + `manage/ops/config_form` + `assets/console` |
 | 0036 桌面壳 wry + tao | `desktop/`（`gui` feature）+ 复用 `assets/console/index.html` 控制台 |
-| 0037 控制台 / 商店 / 安装/更新事务的 seam | `assets/console` + `face/api/{services,upgrade,installs}` + `face/install_job` + `selfinstall/upgrade`（商店侧在 webxxxxx/plugins） |
+| 0037 控制台 / 商店 / 安装/更新事务的 seam | `assets/console` + `face/api/{call,services,upgrade,installs}` + `face/install_job` + `selfinstall/upgrade`（商店侧在 webxxxxx/plugins） |
 | 0038 管理工具是控制面的投影 | `wire/control/management`（表）+ `face/mcp`（翻译）+ `daemon/tools`（并进 tools/list）；flow 的 `svcd.*` 目标走 `daemon/flow` 的控制队列（ADR-0054） |
 | 0039 插件管理动词进控制面 | `face/control`（方法）+ `daemon/plugins`（复用 manage）+ `manage/check/report`（verify 投影） |
 | 0041 控制通道 User 端点对本地用户开放 | `platform/host/acl`（Windows DACL）+ `wire/control/channel/platform`（Unix mode） |

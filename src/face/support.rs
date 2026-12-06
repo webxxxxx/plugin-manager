@@ -110,7 +110,22 @@ pub fn rpc_result(
     params: Value,
     budget: &CallBudget,
 ) -> Result<Value, RpcFailure> {
-    let response = match budget.deadline {
+    project_response(rpc_response(config, method, params, budget)?)
+}
+
+/// The raw control answer under a face request's budget.
+///
+/// Most callers want [`rpc_result`]`s typed projection; a caller that projects
+/// the capability result itself (the console call seam) needs the JSON-RPC error
+/// code, so this keeps the envelope while still honouring the deadline and the
+/// disconnect token.
+pub fn rpc_response(
+    config: &Path,
+    method: &str,
+    params: Value,
+    budget: &CallBudget,
+) -> Result<rpc::Response, RpcFailure> {
+    match budget.deadline {
         Some(deadline) => channel::request_within(config, method, params, deadline, || {
             budget
                 .cancel
@@ -133,8 +148,7 @@ pub fn rpc_result(
         } else {
             RpcFailure::unnamed(500, "internal", format!("svcd unreachable: {}", cause))
         }
-    })?;
-    project_response(response)
+    })
 }
 
 fn project_response(response: rpc::Response) -> Result<Value, RpcFailure> {

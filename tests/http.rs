@@ -30,6 +30,8 @@ pub(crate) use scenarios::*;
 mod auth;
 #[path = "http/backup_rules.rs"]
 mod backup_rules;
+#[path = "http/call.rs"]
+mod call;
 #[path = "http/config.rs"]
 mod config;
 #[path = "http/control.rs"]
