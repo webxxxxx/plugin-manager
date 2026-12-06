@@ -2975,6 +2975,15 @@ const CHECKS = [
       if (!detail.includes("if (STORE) attachChangelog(bodyScroll, variant.id || row.name);")) {
         throw new Error("the changelog is not attached only when the store is installed");
       }
+      // `attachChangelog` skips a container that is not in the document, so the
+      // call has to come after the dialog is mounted (#660). Before #646 the
+      // helper awaited a capability probe, which hid the wrong order; once it
+      // went synchronous the section silently disappeared.
+      const mounted = detail.indexOf("document.body.appendChild(modal);");
+      const attached = detail.indexOf("if (STORE) attachChangelog(bodyScroll");
+      if (mounted < 0 || attached < 0 || attached < mounted) {
+        throw new Error("the changelog attaches before the dialog is in the document");
+      }
       const core = functionBody(page, "attachCoreChangelog");
       for (const needle of ["if (!STORE", "container.isConnected", "kind: 'core'"]) {
         if (!core.includes(needle)) {
@@ -2984,10 +2993,13 @@ const CHECKS = [
       return "changelog sections attach from the store core, no capability probe";
     },
     mutate(page) {
-      return page.replace(
-        "  if (!STORE || !container.isConnected) return;",
-        "  if (false) return;",
-      );
+      // 把附加点挪回挂载点之前：这正是 #660 的坏输入。
+      return page
+        .replace("  document.body.appendChild(modal);", "  /* mount moved below */")
+        .replace(
+          "  if (STORE) attachChangelog(bodyScroll, variant.id || row.name);",
+          "  if (STORE) attachChangelog(bodyScroll, variant.id || row.name);\n  document.body.appendChild(modal);",
+        );
     },
   },
   {

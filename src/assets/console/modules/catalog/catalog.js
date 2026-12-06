@@ -1287,7 +1287,6 @@ function openCatalogDetail(row, variant, subject) {
   const more = catalogDetailMore(row, variant);
   if (more) bodyScroll.appendChild(more);
   panel.appendChild(bodyScroll);
-  if (STORE) attachChangelog(bodyScroll, variant.id || row.name);
 
   if (!plugin || update) {
     const actions = document.createElement('div');
@@ -1309,6 +1308,12 @@ function openCatalogDetail(row, variant, subject) {
   modal.onclick = function (event) { if (event.target === modal) closeDetail(); };
   modal.appendChild(panel);
   document.body.appendChild(modal);
+  // After the mount, on purpose: `attachChangelog` skips a container that is
+  // not in the document yet (#660). Before #646 the helper was async and
+  // awaited a capability probe, so the dialog had always mounted by the time
+  // it checked; once that await went away the guard hit every time and the
+  // section never appeared.
+  if (STORE) attachChangelog(bodyScroll, variant.id || row.name);
 }
 
 // The closed row that owns the README fetch. Everything it shows before the
