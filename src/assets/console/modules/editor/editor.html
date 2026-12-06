@@ -19,13 +19,9 @@
       <div class="fe-body">
         <aside class="fe-pane fe-left">
           <div class="fe-search">
-            <input id="feQuery" type="search" placeholder="搜索能力或分组…" autocomplete="off" aria-label="搜索能力" oninput="flowEditorSearch(this.value)">
+            <input id="feQuery" type="search" placeholder="搜索节点、能力或工具…" autocomplete="off" aria-label="搜索节点、能力或 MCP 工具" oninput="flowEditorSearch(this.value)">
           </div>
           <div class="fe-kinds" id="feKinds"></div>
-          <div class="fe-add-row">
-            <button type="button" class="ghost" onclick="flowEditorAddValue()" title="添加一个只求值 output 的值节点">＋ 值节点</button>
-            <button type="button" class="ghost" onclick="flowEditorAddMcpClient()" title="添加一个 MCP 客户端节点，在检查器里选 server 和工具">＋ MCP 客户端</button>
-          </div>
           <div class="fe-groups" id="feGroups"></div>
         </aside>
         <section class="fe-pane fe-canvas">

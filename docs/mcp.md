@@ -61,7 +61,7 @@ MCP 出站客户端是**宿主托管的 core 包**（[ADR-0050](adr/0050-core-ca
 - `POST /api/v1/mcp/tools` —— body `{ server, refresh? }`，宿主以 `tools/call` 调 `mcp.tools`，把能力值原样返回；组件没在跑是 409，包的工具错误是 502，返回的不是 MCP 工具结果也是 502，文本带原因。
 - 两者沿用 `/api/v1` 的认证与 CSRF 规则。
 
-编辑器（#616）只用这两个只读路由；server 的增删改在设置页。左侧「＋ MCP 客户端」直接插入一个空的 `mcp.call` 节点，每个节点在自己的检查器里独立选 server 与该 server 下的任意工具；目录里的工具行是带 server/tool 的快捷方式（#653）。保存流定义前编辑器会重新取一次 server/工具目录：组件未安装、未运行、server/工具未知、超时、鉴权或回环错误都会显示在节点与检查器里并拦住保存；工具没有可渲染的 `inputSchema` 时，`arguments` 退回原始 JSON 文本域。
+编辑器（#616）只用这两个只读路由；server 的增删改在设置页。左侧「节点」分类里的「MCP 客户端」插入一个空的 `mcp.call` 节点，每个节点在自己的检查器里独立选 server 与该 server 下的任意工具；目录里的工具行可以点击或拖到画布，拖拽会带上 server/tool 预填（#653/#657）。顶部搜索跨分类命中 MCP server 与工具，并自动展开命中的 server；每个 server 默认显示 50 个工具，超出用「显示更多」，搜索不受这个上限限制。保存流定义前编辑器会重新取一次 server/工具目录：组件未安装、未运行、server/工具未知、超时、鉴权或回环错误都会显示在节点与检查器里并拦住保存；工具没有可渲染的 `inputSchema` 时，`arguments` 退回原始 JSON 文本域。
 
 ## 回环
 
@@ -82,3 +82,4 @@ MCP 出站客户端是**宿主托管的 core 包**（[ADR-0050](adr/0050-core-ca
 - 宿主侧：[#615](https://github.com/webxxxxx/plugin-manager/issues/615)
 - 编辑器：[#616](https://github.com/webxxxxx/plugin-manager/issues/616)
 - MCP 客户端节点与入口文案：[#653](https://github.com/webxxxxx/plugin-manager/issues/653)
+- 编辑器目录分类、拖拽与全局搜索：[#657](https://github.com/webxxxxx/plugin-manager/issues/657)
