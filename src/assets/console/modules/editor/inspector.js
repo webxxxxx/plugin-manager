@@ -44,13 +44,22 @@ const FE_ISSUE_KIND = {
   'lint.unknown': '未知参数',
   'lint.type': '参数类型',
   'lint.enum': '参数取值',
-  'lint.ref': '引用'
+  'lint.ref': '引用',
+  'mcp.component': 'MCP 组件',
+  'mcp.server_missing': 'MCP server',
+  'mcp.server_unknown': 'MCP server',
+  'mcp.tools_failed': 'MCP 工具目录',
+  'mcp.tool_missing': 'MCP 工具',
+  'mcp.tool_unknown': 'MCP 工具',
+  'mcp.arguments_missing': 'MCP 参数',
+  'mcp.required': 'MCP 参数'
 };
 
 function feIssueLabel(issue) {
   const code = String((issue && issue.code) || '');
   if (FE_ISSUE_KIND[code]) return FE_ISSUE_KIND[code];
   if (code.indexOf('lint.') === 0) return '本地校验';
+  if (code.indexOf('mcp.') === 0) return 'MCP 工具';
   if (code.indexOf('flow.') === 0) return '服务端校验';
   return '校验';
 }
@@ -157,6 +166,8 @@ function feServerIssueChinese(issue) {
 function feIssueChinese(issue) {
   const code = String((issue && issue.code) || '');
   if (code.indexOf('lint.') === 0) return String((issue && issue.detail) || '');
+  // MCP 目录问题的 detail 已经是编辑器写的中文，不再过服务端英文正则。
+  if (code.indexOf('mcp.') === 0) return String((issue && issue.detail) || 'MCP 配置不可用');
   return feServerIssueChinese(issue);
 }
 
@@ -212,6 +223,60 @@ function flowEditorRefChip(path, onDrop) {
   return chip;
 }
 
+// 按 schema 类型出一个控件。input 槽和 MCP 工具参数共用这一份，避免两套
+// 表单对 string / integer / boolean / array / object / enum 的判断走样。
+function feSchemaControl(schema, value, change, focusKey) {
+  schema = schema || {};
+  if (schema.enum) {
+    const select = feEl('select');
+    select.appendChild(feEl('option', '', '（未填）')).value = '';
+    schema.enum.forEach(function (option) {
+      const item = feEl('option', '', String(option));
+      item.value = String(option);
+      if (value === option) item.selected = true;
+      select.appendChild(item);
+    });
+    select.onchange = function () { change(select.value, 'enum'); };
+    if (focusKey) select.setAttribute('data-fe-key', focusKey);
+    return select;
+  }
+  if (schema.type === 'boolean') {
+    const select = feEl('select');
+    [['', '（未填）'], ['true', 'true'], ['false', 'false']].forEach(function (pair) {
+      const item = feEl('option', '', pair[1]);
+      item.value = pair[0];
+      if (String(value) === pair[0]) item.selected = true;
+      select.appendChild(item);
+    });
+    if (focusKey) select.setAttribute('data-fe-key', focusKey);
+    select.onchange = function () { change(select.value, 'bool'); };
+    return select;
+  }
+  if (schema.type === 'integer' || schema.type === 'number') {
+    const input = feEl('input');
+    input.type = 'number';
+    input.value = value === undefined ? '' : String(value);
+    if (focusKey) input.setAttribute('data-fe-key', focusKey);
+    input.onchange = function () { change(input.value, 'number'); };
+    return input;
+  }
+  if (schema.type === 'array' || schema.type === 'object' || schema.properties ||
+    schema.oneOf || schema.anyOf || schema.allOf || schema.$ref) {
+    const area = feEl('textarea');
+    area.placeholder = schema.type === 'array' ? '[]' : '{}';
+    area.value = value === undefined ? '' : JSON.stringify(value, null, 2);
+    if (focusKey) area.setAttribute('data-fe-key', focusKey);
+    area.onchange = function () { change(area.value, 'json'); };
+    return area;
+  }
+  const input = feEl('input');
+  input.value = value === undefined ? '' : String(value);
+  input.placeholder = schema.type || 'value';
+  if (focusKey) input.setAttribute('data-fe-key', focusKey);
+  input.onchange = function () { change(input.value, 'string'); };
+  return input;
+}
+
 // 一个槽的控件：引用显示成 chip，否则按 schema 类型出控件。
 function flowEditorInputControl(docKey, step, port) {
   const slot = flowEditorSlot(step, port.key, port.whole);
@@ -224,7 +289,6 @@ function flowEditorInputControl(docKey, step, port) {
     }));
     return wrap;
   }
-  const schema = port.schema || {};
   const value = slot.kind === 'empty' ? undefined : slot.value;
   const change = function (raw, kind) {
     flowEditorSetInput(docKey, step.id, key, port.whole, raw, kind);
@@ -238,57 +302,7 @@ function flowEditorInputControl(docKey, step, port) {
     wrap.appendChild(area);
     return wrap;
   }
-  if (schema.enum) {
-    const select = feEl('select');
-    select.appendChild(feEl('option', '', '（未填）')).value = '';
-    schema.enum.forEach(function (option) {
-      const item = feEl('option', '', String(option));
-      item.value = String(option);
-      if (value === option) item.selected = true;
-      select.appendChild(item);
-    });
-    select.onchange = function () { change(select.value, 'enum'); };
-    select.setAttribute('data-fe-key', focusKey);
-    wrap.appendChild(select);
-    return wrap;
-  }
-  if (schema.type === 'boolean') {
-    const select = feEl('select');
-    [['', '（未填）'], ['true', 'true'], ['false', 'false']].forEach(function (pair) {
-      const item = feEl('option', '', pair[1]);
-      item.value = pair[0];
-      if (String(value) === pair[0]) item.selected = true;
-      select.appendChild(item);
-    });
-    select.setAttribute('data-fe-key', focusKey);
-    select.onchange = function () { change(select.value, 'bool'); };
-    wrap.appendChild(select);
-    return wrap;
-  }
-  if (schema.type === 'integer' || schema.type === 'number') {
-    const input = feEl('input');
-    input.type = 'number';
-    input.value = value === undefined ? '' : String(value);
-    input.setAttribute('data-fe-key', focusKey);
-    input.onchange = function () { change(input.value, 'number'); };
-    wrap.appendChild(input);
-    return wrap;
-  }
-  if (schema.type === 'array' || schema.type === 'object') {
-    const area = feEl('textarea');
-    area.placeholder = schema.type === 'array' ? '[]' : '{}';
-    area.value = value === undefined ? '' : JSON.stringify(value, null, 2);
-    area.setAttribute('data-fe-key', focusKey);
-    area.onchange = function () { change(area.value, 'json'); };
-    wrap.appendChild(area);
-    return wrap;
-  }
-  const input = feEl('input');
-  input.value = value === undefined ? '' : String(value);
-  input.placeholder = schema.type || 'value';
-  input.setAttribute('data-fe-key', focusKey);
-  input.onchange = function () { change(input.value, 'string'); };
-  wrap.appendChild(input);
+  wrap.appendChild(feSchemaControl(port.schema || {}, value, change, focusKey));
   return wrap;
 }
 
@@ -809,6 +823,284 @@ function flowEditorNeedsSection(docKey, step) {
   return needs;
 }
 
+function flowEditorMcpArguments(step) {
+  const input = step.input && typeof step.input === 'object' && !Array.isArray(step.input)
+    ? step.input
+    : {};
+  return input.arguments && typeof input.arguments === 'object' && !Array.isArray(input.arguments)
+    ? input.arguments
+    : {};
+}
+
+function flowEditorMcpSetArg(docKey, step, key, raw, kind) {
+  let value;
+  if (kind === 'json') {
+    if (String(raw).trim() === '') value = undefined;
+    else {
+      try {
+        value = JSON.parse(raw);
+      } catch (error) {
+        toast('JSON 解析失败，没有写入：' + error.message, 'err');
+        return;
+      }
+    }
+  } else if (kind === 'number') {
+    value = raw === '' ? undefined : Number(raw);
+  } else if (kind === 'bool') {
+    value = raw === '' ? undefined : raw === 'true';
+  } else if (kind === 'enum') {
+    value = raw === '' ? undefined : raw;
+  } else {
+    value = raw;
+  }
+  if (!step.input || typeof step.input !== 'object' || Array.isArray(step.input)) step.input = {};
+  const args = flowEditorMcpArguments(step);
+  if (value === undefined) delete args[key];
+  else args[key] = value;
+  step.input.arguments = args;
+  flowEditorMarkDirty(docKey);
+  flowEditorTouched();
+}
+
+function flowEditorMcpSetArgumentsJson(docKey, step, raw) {
+  if (!step.input || typeof step.input !== 'object' || Array.isArray(step.input)) step.input = {};
+  if (String(raw).trim() === '') {
+    step.input.arguments = {};
+  } else {
+    let parsed;
+    try {
+      parsed = JSON.parse(raw);
+    } catch (error) {
+      toast('arguments JSON 解析失败，没有写入：' + error.message, 'err');
+      return;
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      toast('arguments 必须是一个对象', 'err');
+      return;
+    }
+    step.input.arguments = parsed;
+  }
+  flowEditorMarkDirty(docKey);
+  flowEditorTouched();
+}
+
+function flowEditorMcpSelectServer(docKey, step, name) {
+  if (!step.input || typeof step.input !== 'object' || Array.isArray(step.input)) step.input = {};
+  if (name) step.input.server = name;
+  else delete step.input.server;
+  delete step.input.tool;
+  delete step.input.arguments;
+  flowEditorMarkDirty(docKey);
+  flowEditorTouched();
+  if (name) flowEditorMcpLoadTools(name, false, true);
+}
+
+function flowEditorMcpSelectTool(docKey, step, name) {
+  if (!step.input || typeof step.input !== 'object' || Array.isArray(step.input)) step.input = {};
+  if (name) step.input.tool = name;
+  else delete step.input.tool;
+  // 换工具后旧参数很可能不再匹配新 schema，保留会悄悄发出错误参数。
+  step.input.arguments = {};
+  flowEditorMarkDirty(docKey);
+  flowEditorTouched();
+}
+
+function flowEditorMcpArgControl(docKey, step, key, schema) {
+  const wrap = feEl('div');
+  const args = flowEditorMcpArguments(step);
+  const value = args[key];
+  if (value && typeof value === 'object' && typeof value.$from === 'string') {
+    wrap.appendChild(flowEditorRefChip(value.$from, function () {
+      if (!step.input || typeof step.input !== 'object' || Array.isArray(step.input)) step.input = {};
+      const next = flowEditorMcpArguments(step);
+      delete next[key];
+      step.input.arguments = next;
+      flowEditorMarkDirty(docKey);
+      flowEditorTouched();
+    }));
+    return wrap;
+  }
+  wrap.appendChild(feSchemaControl(schema || {}, value, function (raw, kind) {
+    flowEditorMcpSetArg(docKey, step, key, raw, kind);
+  }, 'mcp:' + docKey + ':' + step.id + ':' + key));
+  return wrap;
+}
+
+function flowEditorMcpForm(docKey, step) {
+  const sec = feEl('div', 'fe-sec');
+  const title = feEl('h3', '', 'MCP 工具');
+  title.appendChild(feEl('span', 'fe-form-flag', 'server + 工具 schema'));
+  sec.appendChild(title);
+  const mcp = flowEditorMcp();
+  const input = step.input && typeof step.input === 'object' && !Array.isArray(step.input)
+    ? step.input
+    : {};
+  if (!mcp || mcp.status === 'idle' || mcp.status === 'loading') {
+    sec.appendChild(feNote('读取 MCP server 目录…'));
+  } else if (mcp.status === 'error') {
+    sec.appendChild(feEl('p', 'fe-field-error', mcp.error));
+    const retry = feEl('button', 'ghost small', '重试');
+    retry.type = 'button';
+    retry.onclick = function () { flowEditorMcpLoadServers(true); };
+    sec.appendChild(retry);
+    const settings = feEl('button', 'ghost small', '去设置 → 系统组件配置');
+    settings.type = 'button';
+    settings.onclick = flowEditorOpenMcpSettings;
+    sec.appendChild(settings);
+  } else if (!mcp.servers.length) {
+    sec.appendChild(feNote('还没有配置 MCP server；去设置 → 系统组件配置 添加一个。'));
+    const settings = feEl('button', 'ghost small', '去设置 → 系统组件配置');
+    settings.type = 'button';
+    settings.onclick = flowEditorOpenMcpSettings;
+    sec.appendChild(settings);
+  }
+
+  const servers = mcp && Array.isArray(mcp.servers) ? mcp.servers : [];
+  const serverSelect = feEl('select');
+  serverSelect.appendChild(feEl('option', '', '（选择 server）')).value = '';
+  servers.forEach(function (server) {
+    const item = feEl('option', '', server.name + (flowEditorMcpTransport(server) ? ' · ' + flowEditorMcpTransport(server) : ''));
+    item.value = server.name;
+    if (input.server === server.name) item.selected = true;
+    serverSelect.appendChild(item);
+  });
+  if (typeof input.server === 'string' && input.server && !servers.some(function (server) { return server.name === input.server; })) {
+    const item = feEl('option', '', input.server + '（不在当前目录）');
+    item.value = input.server;
+    item.selected = true;
+    serverSelect.appendChild(item);
+  }
+  serverSelect.disabled = !mcp || mcp.status !== 'ready' || !servers.length;
+  serverSelect.value = typeof input.server === 'string' ? input.server : '';
+  serverSelect.onchange = function () { flowEditorMcpSelectServer(docKey, step, serverSelect.value); };
+  sec.appendChild(feFieldWithIssues('server', serverSelect, true, docKey, step, 'input/server'));
+
+  const toolsState = typeof input.server === 'string' && input.server ? flowEditorMcpToolState(input.server) : null;
+  // 打开已有 flow 时 server 目录可能比节点先到；这里补一次工具清单请求，
+  // 否则检查器会停在“读取工具清单…”而没有字段。
+  if (mcp && mcp.status === 'ready' && FLOW_EDITOR && !FLOW_EDITOR.busy &&
+    input.server && flowEditorMcpServer(input.server) && !toolsState) {
+    flowEditorMcpLoadTools(input.server, false, true);
+  }
+  const toolSelect = feEl('select');
+  toolSelect.appendChild(feEl('option', '', '（选择工具）')).value = '';
+  if (!input.server) {
+    const item = feEl('option', '', '先选择 server');
+    item.value = '';
+    toolSelect.appendChild(item);
+  } else if (!toolsState || toolsState.status === 'loading') {
+    const item = feEl('option', '', '读取工具清单…');
+    item.value = '';
+    toolSelect.appendChild(item);
+  } else if (toolsState.status === 'error') {
+    const item = feEl('option', '', '工具清单读取失败');
+    item.value = '';
+    toolSelect.appendChild(item);
+  } else {
+    toolsState.tools.forEach(function (tool) {
+      const item = feEl('option', '', tool.name + (tool.desc ? ' · ' + tool.desc : ''));
+      item.value = tool.name;
+      if (input.tool === tool.name) item.selected = true;
+      toolSelect.appendChild(item);
+    });
+    if (typeof input.tool === 'string' && input.tool && !flowEditorMcpTool(input.server, input.tool)) {
+      const item = feEl('option', '', input.tool + '（不在当前清单）');
+      item.value = input.tool;
+      item.selected = true;
+      toolSelect.appendChild(item);
+    }
+  }
+  toolSelect.disabled = !mcp || mcp.status !== 'ready' || !input.server || !toolsState || toolsState.status !== 'ready';
+  toolSelect.value = typeof input.tool === 'string' ? input.tool : '';
+  toolSelect.onchange = function () { flowEditorMcpSelectTool(docKey, step, toolSelect.value); };
+  const toolRow = feFieldWithIssues('tool', toolSelect, true, docKey, step, 'input/tool');
+  if (input.server) {
+    const refresh = feEl('button', 'ghost small', '刷新工具');
+    refresh.type = 'button';
+    refresh.onclick = function () { flowEditorMcpLoadTools(input.server, true, true); };
+    toolRow.querySelector('.ctl').appendChild(refresh);
+  }
+  sec.appendChild(toolRow);
+
+  if (!input.server) {
+    sec.appendChild(feNote('选择 server 与工具后，arguments 按工具的 inputSchema 生成。'));
+  } else if (!toolsState || toolsState.status === 'loading') {
+    sec.appendChild(feNote('读取工具清单…'));
+  } else if (toolsState.status === 'error') {
+    sec.appendChild(feEl('p', 'fe-field-error', toolsState.error));
+    const retry = feEl('button', 'ghost small', '重新取工具');
+    retry.type = 'button';
+    retry.onclick = function () { flowEditorMcpLoadTools(input.server, true, true); };
+    sec.appendChild(retry);
+    const settings = feEl('button', 'ghost small', '去设置 → 系统组件配置');
+    settings.type = 'button';
+    settings.onclick = flowEditorOpenMcpSettings;
+    sec.appendChild(settings);
+  } else if (!toolsState.tools.length) {
+    sec.appendChild(feNote('这个 server 没有暴露工具（tools 为空）。'));
+  } else if (!input.tool) {
+    sec.appendChild(feNote('还没有选择工具。'));
+  } else {
+    const tool = flowEditorMcpTool(input.server, input.tool);
+    if (!tool) {
+      sec.appendChild(feEl('p', 'fe-field-error', '工具 "' + input.tool + '" 不在当前工具清单里。'));
+    } else {
+      const schema = flowEditorMcpToolSchema(tool);
+      const wholeRef = input.arguments && typeof input.arguments === 'object' &&
+        typeof input.arguments.$from === 'string';
+      if (wholeRef) {
+        // 画布可以把整个 arguments 接到一个上游输出；这时不要再渲染字段，
+        // 否则空字段看起来像“没填”，写入时还会覆盖整块引用。
+        const row = feFieldRow('arguments', flowEditorRefChip(input.arguments.$from, function () {
+          if (!step.input || typeof step.input !== 'object' || Array.isArray(step.input)) step.input = {};
+          step.input.arguments = {};
+          flowEditorMarkDirty(docKey);
+          flowEditorTouched();
+        }));
+        sec.appendChild(row);
+        sec.appendChild(feNote('arguments 整块来自上游引用；断开后才会按工具 schema 生成字段。'));
+      } else if (!schema) {
+        const reason = tool.inputSchema
+          ? '工具的 inputSchema 没有可渲染的 properties'
+          : '工具没有声明 inputSchema';
+        sec.appendChild(feNote(reason + '：arguments 退回原始 JSON 文本域。'));
+        const area = feEl('textarea');
+        area.value = JSON.stringify(flowEditorMcpArguments(step), null, 2);
+        area.setAttribute('data-fe-key', 'mcp:' + docKey + ':' + step.id + ':arguments');
+        area.onchange = function () { flowEditorMcpSetArgumentsJson(docKey, step, area.value); };
+        const row = feFieldWithIssues('arguments', area, true, docKey, step, 'input/arguments');
+        sec.appendChild(row);
+      } else {
+        const required = Array.isArray(schema.required) ? schema.required : [];
+        Object.keys(schema.properties).forEach(function (key) {
+          const prop = schema.properties[key] || {};
+          const isRequired = required.indexOf(key) >= 0;
+          const control = flowEditorMcpArgControl(docKey, step, key, prop);
+          if (prop.description) control.appendChild(feNote(prop.description));
+          const row = feFieldRow(key, control, isRequired);
+          const ctl = row.querySelector('.ctl');
+          flowEditorFieldIssues(docKey, step, 'input/arguments/' + key).forEach(function (issue) {
+            ctl.appendChild(feEl('p', 'fe-field-error', feIssueChinese(issue)));
+          });
+          sec.appendChild(row);
+        });
+        sec.appendChild(feNote('参数按工具 inputSchema 生成；嵌套对象/数组仍用 JSON 文本域。'));
+      }
+    }
+  }
+
+  const timeout = feNumberInput(input.timeout_ms, '可选，毫秒');
+  timeout.onchange = function () {
+    if (!step.input || typeof step.input !== 'object' || Array.isArray(step.input)) step.input = {};
+    if (timeout.value === '') delete step.input.timeout_ms;
+    else step.input.timeout_ms = Number(timeout.value);
+    flowEditorMarkDirty(docKey);
+    flowEditorTouched();
+  };
+  sec.appendChild(feFieldWithIssues('timeout_ms', timeout, false, docKey, step, 'input/timeout_ms'));
+  return sec;
+}
+
 function flowEditorStepInspector(host, docKey, step) {
   const row = flowEditorRow(step.target);
   const facts = feEl('div', 'fe-sec');
@@ -870,28 +1162,32 @@ function flowEditorStepInspector(host, docKey, step) {
     return;
   }
 
-  const form = feEl('div', 'fe-sec');
-  const title = feEl('h3', '', '参数');
-  title.appendChild(feEl('span', 'fe-form-flag', '由 inputSchema 渲染'));
-  form.appendChild(title);
-  if (!row || !row.inputSchema) form.appendChild(feNote('这个目标没有声明 inputSchema：整个参数是一个整块 JSON，也没有字段级校验。'));
-  flowEditorInputs(step).forEach(function (port) {
-    const label = port.whole ? 'input' : port.key;
-    form.appendChild(feFieldRow(label, flowEditorInputControl(docKey, step, port), port.required));
-  });
-  flowEditorExtraKeys(step).forEach(function (key) {
-    const input = feEl('input');
-    input.value = typeof step.input[key] === 'string' ? step.input[key] : JSON.stringify(step.input[key]);
-    input.onchange = function () {
-      step.input[key] = input.value;
-      flowEditorMarkDirty(docKey);
-      flowEditorRender();
-    };
-    const line = feFieldRow(key, input);
-    line.querySelector('.ctl').appendChild(feNote('目录里没有这个键（本地校验会标出来）'));
-    form.appendChild(line);
-  });
-  host.appendChild(form);
+  if (step.target === 'mcp.call') {
+    host.appendChild(flowEditorMcpForm(docKey, step));
+  } else {
+    const form = feEl('div', 'fe-sec');
+    const title = feEl('h3', '', '参数');
+    title.appendChild(feEl('span', 'fe-form-flag', '由 inputSchema 渲染'));
+    form.appendChild(title);
+    if (!row || !row.inputSchema) form.appendChild(feNote('这个目标没有声明 inputSchema：整个参数是一个整块 JSON，也没有字段级校验。'));
+    flowEditorInputs(step).forEach(function (port) {
+      const label = port.whole ? 'input' : port.key;
+      form.appendChild(feFieldRow(label, flowEditorInputControl(docKey, step, port), port.required));
+    });
+    flowEditorExtraKeys(step).forEach(function (key) {
+      const input = feEl('input');
+      input.value = typeof step.input[key] === 'string' ? step.input[key] : JSON.stringify(step.input[key]);
+      input.onchange = function () {
+        step.input[key] = input.value;
+        flowEditorMarkDirty(docKey);
+        flowEditorRender();
+      };
+      const line = feFieldRow(key, input);
+      line.querySelector('.ctl').appendChild(feNote('目录里没有这个键（本地校验会标出来）'));
+      form.appendChild(line);
+    });
+    host.appendChild(form);
+  }
 
   const conditions = feEl('div', 'fe-sec');
   conditions.appendChild(feEl('h3', '', '条件'));
@@ -1168,10 +1464,12 @@ function flowEditorDocIssues(host, docKey) {
   if (!state) return;
   const server = state.issues.filter(function (issue) { return issue.docKey === docKey; });
   const local = state.lint.filter(function (issue) { return issue.docKey === docKey; });
-  if (!server.length && !local.length) return;
+  const mcp = (state.mcpIssues || []).filter(function (issue) { return issue.docKey === docKey; });
+  if (!server.length && !local.length && !mcp.length) return;
   const sec = feEl('div', 'fe-sec');
   sec.appendChild(feEl('h3', '', '这个流的问题'));
   sec.appendChild(flowEditorIssueList(server, false, docKey));
+  sec.appendChild(flowEditorIssueList(mcp, false, docKey));
   sec.appendChild(flowEditorIssueList(local, true, docKey));
   host.appendChild(sec);
 }

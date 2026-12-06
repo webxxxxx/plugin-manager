@@ -64,6 +64,16 @@ function openFlowEditor(flowId) {
     endPos: {},
     targets: [],
     targetIndex: {},
+    mcp: {
+      status: 'idle',
+      servers: [],
+      error: '',
+      openServer: null,
+      autoOpened: false,
+      tools: {},
+      serversPending: null
+    },
+    mcpIssues: [],
     query: '',
     kind: 'all',
     group: null,
@@ -187,6 +197,10 @@ function flowEditorBoot() {
     state.targetIndex = index;
     state.busy = false;
     flowEditorTouched();
+    // MCP 工具目录是第二套 schema 源（#616）：能力目录只有 `mcp.call`
+    // 一行，server 与工具必须从宿主只读路由另取。没有 MCP 步骤时它只
+    // 影响 MCP 标签页，不会拦住普通保存。
+    flowEditorMcpLoadServers();
   }).catch(function (error) {
     if (FLOW_EDITOR !== state) return;
     state.busy = false;
@@ -205,6 +219,7 @@ function flowEditorTouched() {
   state.checked = false;
   state.validation = { status: 'pending' };
   state.lint = flowEditorLintAll();
+  state.mcpIssues = flowEditorMcpIssues();
   flowEditorRender();
   flowEditorScheduleValidate(docKey);
 }
@@ -256,7 +271,7 @@ function flowEditorFieldIssues(docKey, step, field) {
   const index = steps.findIndex(function (item) { return item.id === step.id; });
   if (index < 0) return [];
   const prefix = '/flow/steps/' + index + '/' + field;
-  return (state.issues || []).filter(function (issue) {
+  return (state.issues || []).concat(state.mcpIssues || []).filter(function (issue) {
     return issue.docKey === docKey && issue.path &&
       (issue.path === prefix || issue.path.indexOf(prefix + '/') === 0);
   });
@@ -344,7 +359,9 @@ function flowEditorRow(target) {
 
 function flowEditorKindOf(row) {
   if (!row) return 'unknown';
-  if (String(row.service).indexOf('mcp-') === 0) return 'mcp';
+  // 宿主 core 包的 id 是 `mcp`（#615），不是 `mcp-xxx`；旧前缀也一并认，
+  // 免得目录里的 MCP 行落到 builtin 分类。
+  if (String(row.service) === 'mcp' || String(row.service).indexOf('mcp-') === 0) return 'mcp';
   if (row.kind === 'flow') return 'flow';
   if (row.kind === 'plugin') return 'plugin';
   return 'builtin';
@@ -640,7 +657,7 @@ function feCopyId(base, index) {
   return head + suffix;
 }
 
-function flowEditorAdd(docKey, target, point) {
+function flowEditorAdd(docKey, target, point, input) {
   const state = FLOW_EDITOR;
   if (!state) return;
   // 先固定这份文档的起止连接，避免第一次渲染把刚加的节点按根/叶自动连上。
@@ -650,7 +667,11 @@ function flowEditorAdd(docKey, target, point) {
     toast('目录里找不到能力 ' + target, 'err');
     return;
   }
-  const step = { id: feNextId(docKey), target: target, input: {} };
+  const step = {
+    id: feNextId(docKey),
+    target: target,
+    input: JSON.parse(JSON.stringify(input || {}))
+  };
   if (row.stream) step.stream = { mode: 'collect' };
   flowEditorEntry(docKey).model.addStep(step);
   const fromPoint = point && typeof point.x === 'number' && typeof point.y === 'number';
@@ -676,6 +697,329 @@ function flowEditorAddValue() {
   flowEditorTouched();
   toast('已加入值节点 ' + step.id + '：在检查器里写 output，不需要 target', 'ok');
   if (feIsNarrow() && FLOW_EDITOR.mobileTab !== 'canvas') flowEditorMobileTab('canvas');
+}
+
+// ---- MCP 工具目录（#616） ------------------------------------------------
+//
+// `flow.targets` 只有 `mcp.call` / `mcp.tools` 两个契约行；server 与具体工具
+// 是动态目录，由宿主只读路由提供：GET /api/v1/mcp/servers 与
+// POST /api/v1/mcp/tools。编辑器不为任何具体工具写特判，表单只按所选工具的
+// inputSchema 生成。加载期与 flow.validate 不联网（ADR-0050），所以保存前
+// 还要用同一对路由做一次 preflight，坏路径不能落盘。
+
+function flowEditorMcp() {
+  return FLOW_EDITOR ? FLOW_EDITOR.mcp : null;
+}
+
+function flowEditorIsMcpStep(step) {
+  // 编辑器只创建 mcp.call 节点；mcp.tools 是目录能力，不在这里当工具节点。
+  return !!step && step.target === 'mcp.call';
+}
+
+function flowEditorMcpErrorText(error) {
+  const message = (error && error.message) || '未知错误';
+  if (error && error.timeout) return '读取 MCP 目录超时：' + message;
+  if (error && error.status === 404) {
+    // /mcp/servers 的 404 有两种：组件没装，或装了但还没配置。宿主文本
+    // 已经区分；这里不要一律写成“未安装”。
+    return (/未安装/.test(message) ? 'MCP 系统组件未安装：' : 'MCP 配置不可用：') + message;
+  }
+  if (error && error.status === 409) {
+    return (/未运行/.test(message) ? 'MCP 系统组件未运行：' : 'MCP 配置不可用：') + message;
+  }
+  if (error && (error.status === 401 || error.status === 403)) return 'MCP 鉴权失败：' + message;
+  if (/超时|timeout/i.test(message)) return 'MCP 工具调用超时：' + message;
+  if (/鉴权|unauthorized|forbidden|(^|[^0-9])(401|403)([^0-9]|$)/i.test(message)) return 'MCP 鉴权失败：' + message;
+  if (/回环|loopback/i.test(message)) return 'MCP 回环拒绝：' + message;
+  return '读取 MCP 目录失败：' + message;
+}
+
+function flowEditorMcpServer(name) {
+  const mcp = flowEditorMcp();
+  if (!mcp || typeof name !== 'string') return null;
+  for (let i = 0; i < mcp.servers.length; i += 1) {
+    if (mcp.servers[i].name === name) return mcp.servers[i];
+  }
+  return null;
+}
+
+function flowEditorMcpTransport(server) {
+  const transport = server && server.transport;
+  if (transport === undefined || transport === null || transport === '') return '';
+  if (typeof transport === 'string') return transport;
+  try {
+    return JSON.stringify(transport);
+  } catch (error) {
+    return String(transport);
+  }
+}
+
+/// 读取 server 列表。`force` 会清掉工具缓存：设置页改过配置后，旧的工具
+/// 清单不能再被当成当前值。
+function flowEditorMcpLoadServers(force) {
+  const state = FLOW_EDITOR;
+  if (!state || !state.mcp) return Promise.resolve([]);
+  const mcp = state.mcp;
+  if (!force && mcp.serversPending) return mcp.serversPending;
+  if (!force && mcp.status === 'ready') return Promise.resolve(mcp.servers);
+  const seq = (mcp.serversSeq || 0) + 1;
+  mcp.serversSeq = seq;
+  if (force) mcp.serversPending = null;
+  mcp.status = 'loading';
+  mcp.error = '';
+  const request = api('/api/v1/mcp/servers', { timeout: 20000 }).then(function (body) {
+    if (FLOW_EDITOR !== state || mcp.serversSeq !== seq) return [];
+    const servers = (Array.isArray(body.servers) ? body.servers : []).filter(function (server) {
+      return server && typeof server.name === 'string' && server.name;
+    });
+    mcp.servers = servers;
+    mcp.status = 'ready';
+    mcp.error = '';
+    if (force) {
+      mcp.tools = {};
+      mcp.openServer = null;
+    }
+    if (mcp.openServer && !flowEditorMcpServer(mcp.openServer)) mcp.openServer = null;
+    flowEditorMcpRefreshIssues();
+    return servers;
+  }).catch(function (error) {
+    if (FLOW_EDITOR !== state || mcp.serversSeq !== seq) return [];
+    mcp.status = 'error';
+    mcp.error = flowEditorMcpErrorText(error);
+    flowEditorMcpRefreshIssues();
+    return [];
+  });
+  mcp.serversPending = request;
+  request.then(function () {
+    if (mcp.serversPending === request) mcp.serversPending = null;
+  });
+  return request;
+}
+
+function flowEditorMcpToolState(server) {
+  const mcp = flowEditorMcp();
+  return mcp && mcp.tools ? mcp.tools[server] : null;
+}
+
+function flowEditorMcpTool(server, tool) {
+  const state = flowEditorMcpToolState(server);
+  if (!state || state.status !== 'ready') return null;
+  for (let i = 0; i < state.tools.length; i += 1) {
+    if (state.tools[i].name === tool) return state.tools[i];
+  }
+  return null;
+}
+
+/// 读取一个 server 的工具清单。`refreshHost` 透传给宿主（true 让包重新拉取）；
+/// `forceLocal` 只控制编辑器是否复用本地缓存。
+function flowEditorMcpLoadTools(server, refreshHost, forceLocal) {
+  const state = FLOW_EDITOR;
+  if (!state || !state.mcp || !server || !flowEditorMcpServer(server)) return Promise.resolve(null);
+  const mcp = state.mcp;
+  const current = mcp.tools[server];
+  if (!forceLocal && current && current.status === 'ready') return Promise.resolve(current);
+  if (current && current.pending) return current.pending;
+  const seq = ((current && current.seq) || 0) + 1;
+  const entry = {
+    status: 'loading',
+    tools: current && current.tools ? current.tools : [],
+    error: '',
+    seq: seq,
+    pending: null
+  };
+  mcp.tools[server] = entry;
+  const body = refreshHost ? { server: server, refresh: true } : { server: server };
+  const request = api('/api/v1/mcp/tools', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+    timeout: 20000
+  }).then(function (result) {
+    if (FLOW_EDITOR !== state || mcp.tools[server] !== entry || entry.seq !== seq) return entry;
+    entry.tools = (Array.isArray(result.tools) ? result.tools : []).filter(function (tool) {
+      return tool && typeof tool.name === 'string' && tool.name;
+    });
+    entry.status = 'ready';
+    entry.error = '';
+    flowEditorMcpRefreshIssues();
+    return entry;
+  }).catch(function (error) {
+    if (FLOW_EDITOR !== state || mcp.tools[server] !== entry || entry.seq !== seq) return entry;
+    entry.status = 'error';
+    entry.error = flowEditorMcpErrorText(error);
+    flowEditorMcpRefreshIssues();
+    return entry;
+  }).then(function (value) {
+    entry.pending = null;
+    return value;
+  });
+  entry.pending = request;
+  return request;
+}
+
+function flowEditorMcpUsedServers() {
+  const state = FLOW_EDITOR;
+  const seen = {};
+  if (!state) return [];
+  Object.keys(state.docs).forEach(function (docKey) {
+    flowEditorSteps(docKey).forEach(function (step) {
+      if (!flowEditorIsMcpStep(step)) return;
+      const input = step.input && typeof step.input === 'object' ? step.input : {};
+      if (typeof input.server === 'string' && input.server.trim()) seen[input.server.trim()] = true;
+    });
+  });
+  return Object.keys(seen);
+}
+
+function flowEditorHasMcpSteps() {
+  const state = FLOW_EDITOR;
+  if (!state) return false;
+  return Object.keys(state.docs).some(function (docKey) {
+    return flowEditorSteps(docKey).some(flowEditorIsMcpStep);
+  });
+}
+
+/// 工具 schema 是否足以生成字段表单。没有 schema、schema 不是对象或没有
+/// properties 时都退回原始 JSON 文本域，并在检查器里说明原因。
+function flowEditorMcpToolSchema(tool) {
+  const schema = tool && tool.inputSchema;
+  if (!schema || typeof schema !== 'object' || Array.isArray(schema)) return null;
+  const props = schema.properties;
+  if (!props || typeof props !== 'object' || Array.isArray(props) || !Object.keys(props).length) return null;
+  return schema;
+}
+
+function flowEditorMcpIssue(list, docKey, step, path, code, detail) {
+  list.push({ docKey: docKey, step: step.id, path: path, code: code, detail: detail });
+}
+
+/// 目录/工具/schema 的即时反馈。它是本地问题，不混进服务端 issue；保存前
+/// 的 preflight 会先刷新目录，再调用同一个函数做最终拦截。
+function flowEditorMcpIssues() {
+  const state = FLOW_EDITOR;
+  const out = [];
+  if (!state) return out;
+  const mcp = state.mcp;
+  Object.keys(state.docs).forEach(function (docKey) {
+    flowEditorSteps(docKey).forEach(function (step, index) {
+      if (!flowEditorIsMcpStep(step)) return;
+      const base = '/flow/steps/' + index + '/input';
+      const input = step.input && typeof step.input === 'object' ? step.input : {};
+      if (!mcp || mcp.status === 'idle' || mcp.status === 'loading') return;
+      if (mcp.status === 'error') {
+        flowEditorMcpIssue(out, docKey, step, base, 'mcp.component', mcp.error);
+        return;
+      }
+      const server = typeof input.server === 'string' ? input.server.trim() : '';
+      if (!server) {
+        flowEditorMcpIssue(out, docKey, step, base + '/server', 'mcp.server_missing', '还没有选择 MCP server。');
+        return;
+      }
+      if (!flowEditorMcpServer(server)) {
+        flowEditorMcpIssue(out, docKey, step, base + '/server', 'mcp.server_unknown', 'server "' + server + '" 不在当前 MCP 配置里；去设置 → 系统组件配置 添加或改名。');
+        return;
+      }
+      const tools = flowEditorMcpToolState(server);
+      if (!tools || tools.status === 'loading') return;
+      if (tools.status === 'error') {
+        flowEditorMcpIssue(out, docKey, step, base + '/server', 'mcp.tools_failed', tools.error);
+        return;
+      }
+      const tool = typeof input.tool === 'string' ? input.tool.trim() : '';
+      if (!tool) {
+        flowEditorMcpIssue(out, docKey, step, base + '/tool', 'mcp.tool_missing', '还没有选择工具。');
+        return;
+      }
+      const row = flowEditorMcpTool(server, tool);
+      if (!row) {
+        flowEditorMcpIssue(out, docKey, step, base + '/tool', 'mcp.tool_unknown', '工具 "' + tool + '" 不在 server "' + server + '" 的当前工具清单里。');
+        return;
+      }
+      const schema = flowEditorMcpToolSchema(row);
+      const wholeRef = input.arguments && typeof input.arguments === 'object' &&
+        typeof input.arguments.$from === 'string';
+      if (!wholeRef && (!input.arguments || typeof input.arguments !== 'object' ||
+        Array.isArray(input.arguments))) {
+        flowEditorMcpIssue(
+          out,
+          docKey,
+          step,
+          base + '/arguments',
+          'mcp.arguments_missing',
+          'arguments 必须是对象（可以是工具 schema 生成的字段，或一个上游引用）。'
+        );
+        return;
+      }
+      if (!schema || wholeRef) return;
+      const args = input.arguments;
+      (Array.isArray(schema.required) ? schema.required : []).forEach(function (key) {
+        if (args[key] !== undefined) return;
+        flowEditorMcpIssue(
+          out,
+          docKey,
+          step,
+          base + '/arguments/' + key,
+          'mcp.required',
+          '工具 "' + tool + '" 的必填参数 ' + key + ' 没有填。'
+        );
+      });
+    });
+  });
+  return out;
+}
+
+function flowEditorMcpRefreshIssues() {
+  const state = FLOW_EDITOR;
+  if (!state) return;
+  state.mcpIssues = flowEditorMcpIssues();
+  flowEditorRender();
+}
+
+/// 保存/手动校验前的最终检查：先刷新 server 列表（可能已在设置页改动），
+/// 再让每个用到的 server 重新取工具清单，最后按最新目录判断。
+function flowEditorMcpPreflight(forceRefresh) {
+  const state = FLOW_EDITOR;
+  if (!state || !flowEditorHasMcpSteps()) return Promise.resolve([]);
+  return flowEditorMcpLoadServers(true).then(function () {
+    if (FLOW_EDITOR !== state || !state.mcp || state.mcp.status !== 'ready') {
+      return flowEditorMcpIssues();
+    }
+    const calls = flowEditorMcpUsedServers()
+      .filter(function (name) { return !!flowEditorMcpServer(name); })
+      .map(function (name) { return flowEditorMcpLoadTools(name, forceRefresh !== false, true); });
+    return Promise.all(calls).then(function () {
+      return FLOW_EDITOR === state ? flowEditorMcpIssues() : [];
+    });
+  });
+}
+
+function flowEditorMcpAddTool(server, tool) {
+  const state = FLOW_EDITOR;
+  if (!state) return;
+  const serverName = typeof server === 'string' ? server : (server && server.name);
+  const toolName = typeof tool === 'string' ? tool : (tool && tool.name);
+  if (!serverName || !toolName) return;
+  if (!flowEditorRow('mcp.call')) {
+    toast('MCP 能力还没有注册：先安装并启动系统组件 mcp', 'err');
+    return;
+  }
+  flowEditorAdd(feCurrentDocKey(), 'mcp.call', null, {
+    server: serverName,
+    tool: toolName,
+    arguments: {}
+  });
+}
+
+function flowEditorOpenMcpSettings() {
+  if (typeof openSettings === 'function') {
+    openSettings('系统组件', function () {
+      // 设置页是 server 的唯一编辑入口；关闭后重新取目录，避免编辑器继续
+      // 拿旧的工具清单做校验。没有改动时多取一次也无副作用。
+      if (FLOW_EDITOR) flowEditorMcpLoadServers(true);
+    });
+    return;
+  }
+  toast('去设置 → 系统组件配置 维护 MCP server', 'info');
 }
 
 function flowEditorCopyStep(docKey, id) {
@@ -1054,11 +1398,15 @@ function flowEditorLint(doc, docKey) {
     const schema = row && row.inputSchema;
     if (schema) {
       const props = schema.properties || {};
-      (schema.required || []).forEach(function (key) {
-        if (flowEditorSlot(step, key, false).kind === 'empty') {
-          found.push({ step: step.id, path: '/flow/steps/' + index + '/input/' + key, code: 'lint.required', detail: 'step "' + step.id + '": 必填参数 ' + key + ' 没有填' });
-        }
-      });
+      // MCP 步骤的 server / tool / arguments 由 MCP 目录检查（mcp.*）；这里
+      // 不再重复报 lint.required，避免同一处出两条提示。
+      if (!flowEditorIsMcpStep(step)) {
+        (schema.required || []).forEach(function (key) {
+          if (flowEditorSlot(step, key, false).kind === 'empty') {
+            found.push({ step: step.id, path: '/flow/steps/' + index + '/input/' + key, code: 'lint.required', detail: 'step "' + step.id + '": 必填参数 ' + key + ' 没有填' });
+          }
+        });
+      }
       Object.keys(step.input || {}).forEach(function (key) {
         if (key.charAt(0) === '$') return;
         const prop = props[key];
@@ -1132,7 +1480,8 @@ function flowEditorStepIssues(docKey, id) {
     return issue.docKey === docKey && flowEditorAttribute(issue).step === id;
   });
   const local = state.lint.filter(function (issue) { return issue.docKey === docKey && issue.step === id; });
-  return server.concat(local);
+  const mcp = (state.mcpIssues || []).filter(function (issue) { return issue.docKey === docKey && issue.step === id; });
+  return server.concat(local, mcp);
 }
 
 function flowEditorAttribute(issue) {
@@ -1172,7 +1521,7 @@ function flowEditorRender() {
   $('feMeta').textContent = (rootDoc.version || '') + ' · ' + flowEditorSteps(state.rootKey).length + ' 步' +
     (expanded ? ' · 展开 ' + expanded + ' 个子流' : '') +
     (dirty ? ' · ' + dirty + ' 份未保存' : '');
-  const total = state.issues.length + state.lint.length;
+  const total = state.issues.length + state.lint.length + (state.mcpIssues || []).length;
   const validating = state.validation && (state.validation.status === 'pending' || state.validation.status === 'checking');
   $('feStatus').textContent = state.busy
     ? '加载中…'
@@ -1218,6 +1567,7 @@ function flowEditorRenderCatalog() {
     // #636: the builtin `svc` surface is not offered for new nodes; existing
     // `svc.*` steps still resolve through `flowEditorRow` below.
     if (row.service === 'svc') return false;
+    if (state.kind !== 'mcp' && row.service === 'mcp') return false;
     if (state.kind !== 'all' && flowEditorKindOf(row) !== state.kind) return false;
     if (!query) return true;
     return (row.service + '.' + row.capability + ' ' + (row.desc || '')).toLowerCase().indexOf(query) >= 0;
@@ -1231,6 +1581,10 @@ function flowEditorRenderCatalog() {
   if (query && names.length && !state.group) state.group = names[0];
   const list = $('feGroups');
   list.textContent = '';
+  if (state.kind === 'mcp') {
+    flowEditorRenderMcpCatalog(list, query);
+    return;
+  }
   if (!names.length) {
     list.appendChild(feEl('p', 'fe-empty', state.busy ? '加载能力目录…' : '没有匹配的能力'));
     return;
@@ -1295,6 +1649,138 @@ function flowEditorRenderCatalog() {
   });
 }
 
+function flowEditorRenderMcpCatalog(list, query) {
+  const state = FLOW_EDITOR;
+  const mcp = state && state.mcp;
+  const head = feEl('div', 'fe-mcp-head');
+  const title = feEl('p', 'fe-mcp-title', 'MCP 工具');
+  head.appendChild(title);
+  head.appendChild(feEl('p', 'fe-note', 'server 列表只读；增删改在 设置 → 系统组件 → 配置。'));
+  const actions = feEl('div', 'fe-mcp-actions');
+  const refresh = feEl('button', 'ghost small', '刷新 server');
+  refresh.type = 'button';
+  refresh.onclick = function () { flowEditorMcpLoadServers(true); };
+  actions.appendChild(refresh);
+  const settings = feEl('button', 'ghost small', '去设置 → 系统组件配置');
+  settings.type = 'button';
+  settings.onclick = flowEditorOpenMcpSettings;
+  actions.appendChild(settings);
+  head.appendChild(actions);
+  list.appendChild(head);
+
+  if (!mcp || mcp.status === 'idle' || mcp.status === 'loading') {
+    list.appendChild(feEl('p', 'fe-empty', '读取 MCP server…'));
+    return;
+  }
+  if (mcp.status === 'error') {
+    list.appendChild(feEl('div', 'fe-warn', mcp.error));
+    const retry = feEl('button', 'ghost small', '重试');
+    retry.type = 'button';
+    retry.onclick = function () { flowEditorMcpLoadServers(true); };
+    list.appendChild(retry);
+    return;
+  }
+  if (!mcp.servers.length) {
+    list.appendChild(feEl('p', 'fe-empty', '还没有配置 MCP server。先去设置 → 系统组件 → 配置 添加一个 server。'));
+    return;
+  }
+
+  const servers = mcp.servers.filter(function (server) {
+    if (!query) return true;
+    if ((server.name + ' ' + flowEditorMcpTransport(server)).toLowerCase().indexOf(query) >= 0) return true;
+    const tools = mcp.tools[server.name];
+    return !!(tools && tools.tools && tools.tools.some(function (tool) {
+      return (tool.name + ' ' + (tool.desc || '')).toLowerCase().indexOf(query) >= 0;
+    }));
+  });
+  if (!servers.length) {
+    list.appendChild(feEl('p', 'fe-empty', '没有匹配的 MCP server 或工具'));
+    return;
+  }
+  if (mcp.openServer && !servers.some(function (server) { return server.name === mcp.openServer; })) {
+    mcp.openServer = null;
+  }
+  if (!mcp.openServer && !query) {
+    mcp.openServer = servers[0].name;
+    flowEditorMcpLoadTools(servers[0].name, false, true);
+  }
+
+  servers.forEach(function (server) {
+    const toolsState = mcp.tools[server.name];
+    const open = mcp.openServer === server.name;
+    const head = feEl('button', 'fe-cat-head' + (open ? ' on' : ''));
+    head.type = 'button';
+    head.setAttribute('aria-expanded', open ? 'true' : 'false');
+    head.appendChild(feEl('span', 'fe-cat-chev', '▸'));
+    head.appendChild(feEl('span', 'fe-cat-name', server.name));
+    const transport = flowEditorMcpTransport(server);
+    if (transport) head.appendChild(feTag(transport, 'mcp'));
+    const count = toolsState && toolsState.status === 'ready' ? toolsState.tools.length : '…';
+    head.appendChild(feEl('span', 'fe-cat-count', String(count)));
+    head.onclick = function () {
+      mcp.openServer = open ? null : server.name;
+      flowEditorRenderCatalog();
+      if (!open) flowEditorMcpLoadTools(server.name, false, true);
+    };
+    list.appendChild(head);
+    if (!open) return;
+
+    if (!toolsState || toolsState.status === 'loading') {
+      list.appendChild(feEl('p', 'fe-empty', '读取工具清单…'));
+      return;
+    }
+    if (toolsState.status === 'error') {
+      list.appendChild(feEl('div', 'fe-warn', toolsState.error));
+      const retry = feEl('button', 'ghost small', '重新取工具');
+      retry.type = 'button';
+      retry.onclick = function () { flowEditorMcpLoadTools(server.name, true, true); };
+      list.appendChild(retry);
+      return;
+    }
+    if (!toolsState.tools.length) {
+      list.appendChild(feEl('p', 'fe-empty', '这个 server 没有暴露工具（tools 为空）。'));
+      return;
+    }
+    const tools = toolsState.tools.filter(function (tool) {
+      if (!query) return true;
+      return (tool.name + ' ' + (tool.desc || '')).toLowerCase().indexOf(query) >= 0;
+    });
+    if (!tools.length) {
+      list.appendChild(feEl('p', 'fe-empty', '这个 server 没有匹配的工具'));
+      return;
+    }
+    tools.forEach(function (tool) {
+      const item = feEl('div', 'fe-cap fe-cap-tool');
+      item.tabIndex = 0;
+      item.setAttribute('role', 'button');
+      item.title = server.name + '.' + tool.name + (tool.desc ? ' · ' + tool.desc : '');
+      const main = feEl('div', 'fe-cap-main');
+      main.appendChild(feEl('div', 'fe-cap-name', tool.name));
+      main.appendChild(feEl('div', 'fe-cap-desc', tool.desc || ''));
+      if (!flowEditorMcpToolSchema(tool)) {
+        main.appendChild(feEl('div', 'fe-cap-desc', '没有 inputSchema：加入后用 JSON 文本域填 arguments'));
+      }
+      item.appendChild(main);
+      const add = feEl('button', 'fe-cap-add', '＋');
+      add.type = 'button';
+      add.title = '加入画布';
+      add.setAttribute('aria-label', '加入画布 ' + server.name + '.' + tool.name);
+      add.onclick = function (event) {
+        event.stopPropagation();
+        flowEditorMcpAddTool(server, tool);
+      };
+      item.appendChild(add);
+      item.onclick = function () { flowEditorMcpAddTool(server, tool); };
+      item.onkeydown = function (event) {
+        if (event.key !== 'Enter' && event.key !== ' ') return;
+        event.preventDefault();
+        flowEditorMcpAddTool(server, tool);
+      };
+      list.appendChild(item);
+    });
+  });
+}
+
 function flowEditorSearch(value) {
   if (!FLOW_EDITOR) return;
   FLOW_EDITOR.query = value;
@@ -1338,14 +1824,32 @@ function flowEditorValidate() {
   const run = function (index) {
     if (FLOW_EDITOR !== owner) return;
     if (index >= keys.length) {
-      owner.issues = issues;
-      owner.lint = flowEditorLintAll();
-      owner.checked = true;
-      owner.busy = false;
-      flowEditorRender();
-      const total = owner.issues.length + owner.lint.length;
-      if (total) feShowInspectorIfNarrow();
-      toast(total ? '校验：' + owner.issues.length + ' 条服务端 + ' + owner.lint.length + ' 条本地' : '校验通过', total ? 'err' : 'ok');
+      // 服务端校验只看契约，不联网；MCP 的工具目录要再走一次宿主只读路由，
+      // 否则“校验通过”会漏掉未安装 / 未运行 / 未知 server / 未知工具。
+      flowEditorMcpPreflight(true).then(function (mcpIssues) {
+        if (FLOW_EDITOR !== owner) return;
+        owner.issues = issues;
+        owner.lint = flowEditorLintAll();
+        owner.mcpIssues = mcpIssues;
+        owner.checked = true;
+        owner.busy = false;
+        const total = owner.issues.length + owner.lint.length + owner.mcpIssues.length;
+        owner.validation = { status: total ? 'invalid' : 'ok' };
+        flowEditorRender();
+        if (total) feShowInspectorIfNarrow();
+        toast(
+          total
+            ? '校验：' + owner.issues.length + ' 条服务端 + ' + owner.lint.length + ' 条本地 + ' + owner.mcpIssues.length + ' 条 MCP'
+            : '校验通过',
+          total ? 'err' : 'ok'
+        );
+      }).catch(function (error) {
+        if (FLOW_EDITOR !== owner) return;
+        owner.busy = false;
+        owner.validation = { status: 'error', detail: error.message };
+        flowEditorRender();
+        if (String(error.message) !== '需要登录') flowEditorFail('校验 MCP 目录失败：' + error.message);
+      });
       return;
     }
     const docKey = keys[index];
@@ -1370,6 +1874,43 @@ function flowEditorValidate() {
 }
 
 function flowEditorSave() {
+  const state = FLOW_EDITOR;
+  if (!state || state.busy) return;
+  if (!flowEditorHasMcpSteps()) {
+    flowEditorSaveNow();
+    return;
+  }
+  const owner = state;
+  state.busy = true;
+  if (state.validationTimer) {
+    clearTimeout(state.validationTimer);
+    state.validationTimer = null;
+  }
+  state.validationSeq += 1;
+  state.validation = { status: 'checking' };
+  $('feError').hidden = true;
+  flowEditorRender();
+  flowEditorMcpPreflight(true).then(function (issues) {
+    if (FLOW_EDITOR !== owner) return;
+    owner.mcpIssues = issues;
+    owner.busy = false;
+    if (issues.length) {
+      owner.validation = { status: 'invalid' };
+      flowEditorRender();
+      flowEditorFail('保存被拦住：' + issues.length + ' 个 MCP 配置问题；先处理节点或检查器里的提示。');
+      return;
+    }
+    flowEditorSaveNow();
+  }).catch(function (error) {
+    if (FLOW_EDITOR !== owner) return;
+    owner.busy = false;
+    owner.validation = { status: 'error', detail: error.message };
+    flowEditorRender();
+    if (String(error.message) !== '需要登录') flowEditorFail('保存前检查 MCP 目录失败：' + error.message);
+  });
+}
+
+function flowEditorSaveNow() {
   const state = FLOW_EDITOR;
   if (!state || state.busy) return;
   const owner = state;

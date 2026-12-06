@@ -82,6 +82,14 @@
       declared_triggers: [{ id: "every-5m", kind: "interval", every_secs: 300 }],
       triggers: [],
     },
+    {
+      id: "mcp-demo",
+      desc: "MCP 工具目录与工具 schema 表单（#616）",
+      state: "stopped",
+      enabled: false,
+      declared_triggers: [],
+      triggers: [],
+    },
   ];
 
   const runs = [
@@ -174,7 +182,72 @@
       inputSchema: { type: "object", properties: { path: { type: "string" } }, required: ["path"] },
       outputSchema: { type: "object", properties: { text: { type: "string" }, bytes: { type: "integer" } } },
     },
+    {
+      service: "mcp", capability: "tools", desc: "读取 MCP server 的工具清单", effect: "write",
+      idempotent: false, stream: false, state: "running", kind: "core", category: "mcp", hostManaged: true,
+      inputSchema: {
+        type: "object",
+        properties: { server: { type: "string" }, refresh: { type: "boolean" } },
+        required: ["server"],
+      },
+      outputSchema: { type: "object", properties: { tools: { type: "array" } } },
+    },
+    {
+      service: "mcp", capability: "call", desc: "调用 MCP server 的工具", effect: "write",
+      idempotent: false, stream: false, state: "running", kind: "core", category: "mcp", hostManaged: true,
+      inputSchema: {
+        type: "object",
+        properties: {
+          server: { type: "string" },
+          tool: { type: "string" },
+          arguments: { type: "object" },
+          timeout_ms: { type: "integer" },
+        },
+        required: ["server", "tool", "arguments"],
+      },
+      outputSchema: { type: "object" },
+    },
   ];
+
+  // #616：MCP server 与工具目录的本地夹具。真实宿主的形状是
+  // `{ servers: [{name, transport}] }` 与 `{ tools: [{name, desc?, inputSchema?}] }`。
+  const mcpServers = [
+    { name: "github", transport: "http" },
+    { name: "local", transport: "stdio" },
+    { name: "raw-only", transport: "stdio" },
+  ];
+  const mcpTools = {
+    github: [
+      {
+        name: "search_issues",
+        desc: "按关键字搜索 issue",
+        inputSchema: {
+          type: "object",
+          properties: {
+            query: { type: "string", description: "搜索关键字" },
+            limit: { type: "integer", description: "最多返回几条" },
+            includeClosed: { type: "boolean" },
+          },
+          required: ["query"],
+        },
+      },
+      {
+        name: "create_issue",
+        desc: "创建 issue",
+        inputSchema: {
+          type: "object",
+          properties: {
+            title: { type: "string" },
+            body: { type: "string" },
+            labels: { type: "array" },
+          },
+          required: ["title"],
+        },
+      },
+    ],
+    local: [],
+    "raw-only": [{ name: "dump", desc: "没有 inputSchema 的工具" }],
+  };
 
   const definitions = {
     "/api/v1/flows/daily-report/definition": {
@@ -235,6 +308,36 @@
       "每 5 分钟探测插件健康状态",
       [{ id: "every-5m", kind: "interval", every_secs: 300 }],
     ),
+    "/api/v1/flows/mcp-demo/definition": {
+      definition: {
+        schema: 1,
+        id: "mcp-demo",
+        version: "1.0.0",
+        desc: "MCP 工具节点：server + 工具 schema 表单",
+        flow: {
+          steps: [
+            {
+              id: "search",
+              target: "mcp.call",
+              input: {
+                server: "github",
+                tool: "search_issues",
+                arguments: { query: { $from: "/input/query" } },
+              },
+            },
+            {
+              id: "report",
+              target: "file.read",
+              needs: ["search"],
+              input: { path: "mcp-demo.txt" },
+              output: { text: { $from: "/reply/text" } },
+            },
+          ],
+          capability: { name: "run", desc: "搜索后读报告", output: "report", effect: "read", idempotent: true },
+        },
+      },
+      file: "flows/mcp-demo.json",
+    },
   };
 
   const json = (body, status) =>
@@ -259,13 +362,25 @@
     }
   };
 
-  window.fetch = function (input) {
+  window.fetch = function (input, init) {
     const path = pathOf(input);
     if (path === "/api/v1/services") return json({ services });
+    if (path === "/api/v1/settings") return json({ keys: [] });
     if (path === "/api/v1/compat") return json({ platform: "windows", device: "desktop" });
     if (path === "/api/v1/flows") return json({ flows });
     if (path === "/api/v1/flows/targets") return json({ targets });
     if (path === "/api/v1/flows/validate") return json({ ok: true, issues: [] });
+    if (path === "/api/v1/mcp/servers") return json({ servers: mcpServers });
+    if (path === "/api/v1/mcp/tools") {
+      let body = {};
+      try {
+        body = init && init.body ? JSON.parse(init.body) : {};
+      } catch (_) {}
+      if (!body.server || !Object.prototype.hasOwnProperty.call(mcpTools, body.server)) {
+        return json({ error: { code: "bad_gateway", message: "未知 MCP server：" + body.server } }, 502);
+      }
+      return json({ tools: mcpTools[body.server] });
+    }
     if (path === "/api/v1/runs") return json({ runs });
     if (path === "/api/v1/installs") return json({ jobs: [] });
     const resumeMatch = path.match(/^\/api\/v1\/runs\/([^/]+)\/resume$/);
