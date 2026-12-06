@@ -125,13 +125,13 @@ function pluginRootsField(entry, mark, unmark) {
   return wrap;
 }
 
-function openSettings() {
+function openSettings(group) {
   if (BUSY) return;
   closeMore();
   lock(true);
   api('/api/v1/settings').then(function (data) {
     lock(false);
-    showSettingsModal(data);
+    showSettingsModal(data, group);
   }).catch(function (error) {
     lock(false);
     toast('读取设置失败：' + error.message, 'err');
@@ -571,7 +571,7 @@ function settingsLabel(entry, extra) {
   return label;
 }
 
-function showSettingsModal(data) {
+function showSettingsModal(data, initialGroup) {
   const modal = document.createElement('div');
   modal.className = 'modal';
   const panel = document.createElement('div');
@@ -957,7 +957,8 @@ function showSettingsModal(data) {
     })
     .catch(function () { aboutVersion.textContent = '版本未知'; });
 
-  if (groups.length) showTab(groups[0]);
+  if (initialGroup && pages[initialGroup]) showTab(initialGroup);
+  else if (groups.length) showTab(groups[0]);
 
   const actions = document.createElement('div');
   actions.className = 'sheet-foot';

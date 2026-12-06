@@ -60,7 +60,7 @@ MCP 出站客户端是**宿主托管的 core 包**（[ADR-0050](adr/0050-core-ca
 - `POST /api/v1/mcp/tools` —— body `{ server, refresh? }`，宿主以 `tools/call` 调 `mcp.tools`，把能力值原样返回；组件没在跑是 409，包的工具错误是 502，返回的不是 MCP 工具结果也是 502，文本带原因。
 - 两者沿用 `/api/v1` 的认证与 CSRF 规则。
 
-编辑器（#616）只用这两个只读路由；server 的增删改在设置页。
+编辑器（#616）只用这两个只读路由；server 的增删改在设置页。保存流定义前编辑器会重新取一次 server/工具目录：组件未安装、未运行、server/工具未知、超时、鉴权或回环错误都会显示在节点与检查器里并拦住保存；工具没有可渲染的 `inputSchema` 时，`arguments` 退回原始 JSON 文本域。
 
 ## 回环
 

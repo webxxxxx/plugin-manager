@@ -125,6 +125,13 @@ function feNodeEl(docKey, step) {
   if (step.cache) meta.appendChild(feTag('cache', 'pure'));
   if (step.gate) meta.appendChild(feTag('gate', 'warn'));
   if (!row) meta.appendChild(feTag('目标未知', 'warn'));
+  const mcpIssue = issues.filter(function (issue) {
+    return String(issue.code || '').indexOf('mcp.') === 0;
+  })[0];
+  if (mcpIssue) {
+    meta.appendChild(feTag('MCP 配置', 'warn'));
+    node.title += ' · ' + mcpIssue.detail;
+  }
   node.appendChild(meta);
 
   node.appendChild(fePort('in'));

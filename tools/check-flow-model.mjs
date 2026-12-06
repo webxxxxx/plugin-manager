@@ -28,6 +28,17 @@ const targets = [
     kind: "core",
     inputSchema: { type: "object", properties: {} },
     outputSchema: { type: "object", properties: { version: { type: "string" } } }
+  },
+  {
+    service: "mcp",
+    capability: "call",
+    kind: "core",
+    inputSchema: {
+      type: "object",
+      properties: { server: { type: "string" }, tool: { type: "string" }, arguments: { type: "object" } },
+      required: ["server", "tool", "arguments"]
+    },
+    outputSchema: { type: "object" }
   }
 ];
 
@@ -89,6 +100,14 @@ function flow(steps, extra = {}) {
   assert.equal(view.nodes[1].isValue, true);
   assert.equal(view.nodes[1].kind, "value");
   assert.equal(view.sinks.slice().sort().join(","), "iso,value");
+}
+
+// 宿主 core 包的 id 是 `mcp`，不是 `mcp-xxx`：目录行必须投影成 MCP 节点。
+{
+  const definition = flow([{ id: "m", target: "mcp.call", input: { server: "gh", tool: "search", arguments: {} } }]);
+  const view = buildView(definition, targets);
+  assert.equal(view.nodes[0].kind, "mcp");
+  assert.equal(view.nodes[0].target, "mcp.call");
 }
 
 // 悬空引用变成 issue，而不是悄悄丢掉。
