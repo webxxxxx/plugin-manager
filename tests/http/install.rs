@@ -1337,3 +1337,51 @@ fn a_slow_install_does_not_stall_the_management_plane() {
         listed.body
     );
 }
+
+/// A system-component package uploaded through the plugin page installs as a
+/// system component: the manifest's `kind: core` routes it into `data/cores`,
+/// so the two doors cannot disagree about what a package is (ADR-0050
+/// revision).
+#[test]
+fn a_core_package_uploaded_as_a_plugin_installs_as_a_system_component() {
+    let mut sandbox = Sandbox::new();
+    let key = SigningKey::from_bytes(&[37u8; 32]);
+    fs::write(
+        sandbox.trust.join("test.pub"),
+        pem_from_public(&key.verifying_key().to_bytes()),
+    )
+    .expect("trust key");
+    let package = core_bundle(&key, "mcp", "1.0.0", None);
+    sandbox.start_daemon();
+    let address = sandbox.wait_for_http();
+
+    let installed = request(
+        &address,
+        "POST",
+        "/api/v1/plugins",
+        "application/octet-stream",
+        &package,
+    );
+    assert_eq!(installed.status, 200, "{}", installed.body);
+    assert_eq!(installed.body["id"], "mcp", "{}", installed.body);
+    assert_eq!(installed.body["version"], "1.0.0", "{}", installed.body);
+
+    let core = sandbox.data.join("cores").join("mcp");
+    assert!(
+        core.join("1.0.0").is_dir(),
+        "the routed package is not in data/cores: {}",
+        installed.body
+    );
+    assert_eq!(
+        fs::read_to_string(core.join("current")).expect("current pointer"),
+        "1.0.0"
+    );
+    assert!(
+        core.join("enabled").is_file(),
+        "a fresh system component is enabled for the next boot"
+    );
+    assert!(
+        !sandbox.data.join("plugins").join("mcp").exists(),
+        "a core package must never land in a plugin root"
+    );
+}

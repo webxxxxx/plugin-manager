@@ -7,6 +7,7 @@ MCP 出站客户端是**宿主托管的 core 包**（[ADR-0050](adr/0050-core-ca
 - **分发**：插件工程发布成 `kind=core` 的目录行（`webxxxxx/plugins#51`）。
 - **发布包**：核心包清单在 `webxxxxx/plugins` 仓的 `docs/core.json`（生成的目录，`kind: "core"` 行按 target 各一份）。发布流水线取匹配当前 target 的行、下载 `url`，用**宿主内置的发布者公钥** `src/assets/signing.pub` 验签（目录行里的 `publisher.keyId: signing` 是同一把），成功后把 `.spk` 放进发布包的 `core/` 目录（与 `svcd` 同级）。`svcd --install` / `svcd upgrade` 在宿主安装/升级时**走与 `plugin install --core` 相同的安装事务**（`manage::verify` + `install_package(Strategy::Replace)`：验签、空间计划、配置模板、hooks、新装写 `enabled`），装进 `data/cores/<id>/`——离线设备开箱可用。二进制里不嵌包，daemon 启动也不再落盘。
 - **清单外的包**：「设置 → 系统组件」列表里显示为「未安装」，点「安装」走宿主自己的 install job（`domain: "core"`）；离线也可以 `plugin install --core <file.spk>`。
+- **装错入口不会装错半边**：清单里声明了 `kind: "core"` 的包，从插件页上传或直接 `plugin install <file.spk>` 也会被路由到 `data/cores`（ADR-0050 修订），不再以「这是插件」拒绝；反过来，普通插件包放进 `core/` 或装进 core 域仍被拒绝。
 - **升级**：已装的行只升不降，走同一个 install job；失败回滚（#621）。
 - 发布包释放与 install job / `plugin install --core` 走同一条安装事务：都查 `trust.d` 验签（发布者公钥由 `--install` 种进去），都落在 `data/cores`，装完都出现在列表里。CI 在打包时另有一道验签。
 

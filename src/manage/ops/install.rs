@@ -576,6 +576,56 @@ pub fn load_staged(
     })
 }
 
+/// Read a staged tree back into a whole [`Package`]: manifest and signature
+/// files plus every declared payload file.
+///
+/// The streamed installer writes the tree chunk by chunk. A package that routes
+/// into the core domain commits through `install_package`, the one writer of a
+/// version directory (ADR-0050 revision), so the tree has to be whole again.
+/// Sizes and hashes are re-checked against `files[]`: staging validated them
+/// while streaming, so a mismatch here means the tree changed underneath.
+pub fn package_from_staged(staged: &StagedPackage) -> Result<Package, ProblemError> {
+    let read = |name: &str| {
+        let path = staged.root.join(name);
+        fs::read(&path)
+            .map_err(|error| Problem::Internal.error(format!("read {}: {}", path.display(), error)))
+    };
+    let manifest_bytes = read("manifest.json")?;
+    let signature_path = staged.root.join("signature.json");
+    let signature_bytes = match fs::read(&signature_path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(error) => {
+            return Err(Problem::Internal.error(format!(
+                "read {}: {}",
+                signature_path.display(),
+                error
+            )))
+        }
+    };
+    let mut files = Vec::with_capacity(staged.manifest.files.len());
+    for entry in &staged.manifest.files {
+        let data = read(&entry.path)?;
+        if data.len() as u64 != entry.size || hex_bytes(&Sha256::digest(&data)) != entry.sha256 {
+            return Err(Problem::Internal.error(format!(
+                "staged file changed after it was verified: {}",
+                entry.path
+            )));
+        }
+        files.push(FileData {
+            path: entry.path.clone(),
+            data,
+            mode: entry.mode,
+        });
+    }
+    Ok(Package {
+        manifest: staged.manifest.clone(),
+        manifest_bytes,
+        signature_bytes,
+        files,
+    })
+}
+
 fn write_one(path: &Path, data: &[u8], mode: u32) -> Result<(), ProblemError> {
     let mut handle = File::create(path).map_err(|error| {
         Problem::Internal.error(format!("create {}: {}", path.display(), error))

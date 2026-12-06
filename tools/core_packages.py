@@ -7,11 +7,16 @@ target (`platform`). The release job runs this once per matrix row, and the
 downloaded files go to `tools/package_release.py --core-dir`, which lays them
 under `core/` in the archive (ADR-0050, #640/#639).
 
-This script owns selection, download and the catalog's `size` check. The
-publisher signature is verified by the release job with the binary it just
-built (`plugin verify <file> --pubkey docs/signing.pub`), so no crypto lives
-here. A target with no catalog row is not an error: that archive ships no
-`core/` directory (for example macOS or the gnu variant no package targets).
+This script owns selection, download, the catalog's `size` check and the
+package's own `kind` declaration. The publisher signature is verified by the
+release job with the binary it just built (`plugin verify <file> --pubkey
+docs/signing.pub`), so no crypto lives here. A target with no catalog row is
+not an error: that archive ships no `core/` directory (for example macOS or the
+gnu variant no package targets).
+
+The `kind` check is what keeps `core/` and the host in agreement: the host
+routes `kind: core` packages into `data/cores` and refuses a plugin there, so a
+release must not ship a package the host would refuse (ADR-0050 revision).
 
 Usage:
     python3 tools/core_packages.py \\
@@ -28,6 +33,7 @@ import argparse
 import json
 import os
 import sys
+import tarfile
 import tempfile
 import urllib.request
 
@@ -84,6 +90,26 @@ def download(url, destination):
             handle.write(chunk)
 
 
+def declared_kind(path):
+    """The `kind` a package's manifest declares, from its first tar entry.
+
+    A `.spk` is an uncompressed tar whose first entry is `manifest.json`; the
+    release job only reads the declaration, so a `core/` package cannot ride a
+    mis-signed catalog row (the host would route it by the same field).
+    """
+    try:
+        with tarfile.open(path, "r:") as archive:
+            entry = archive.next()
+            if entry is None or entry.name != "manifest.json":
+                raise ValueError("manifest.json must be the first entry")
+            data = archive.extractfile(entry)
+            if data is None:
+                raise ValueError("manifest.json must be a regular file")
+            return json.load(data).get("kind")
+    except tarfile.TarError as error:
+        raise ValueError("not a tar package: {}".format(error))
+
+
 def fetch(catalog_source, target, outdir):
     """Download every core package for `target`; return the files in order."""
     rows = matching_rows(load_catalog(catalog_source), target)
@@ -111,6 +137,14 @@ def fetch(catalog_source, target, outdir):
         if actual != expected:
             raise ValueError(
                 "{}: downloaded {} bytes, the catalog says {}".format(name, actual, expected)
+            )
+        kind = declared_kind(destination)
+        if kind != CATALOG_KIND:
+            raise ValueError(
+                "{}: manifest kind is {!r}, but the catalog lists it as a {} package "
+                "(the plugins release must bundle it with `--kind core` / CORE_LIST)".format(
+                    name, kind, CATALOG_KIND
+                )
             )
         files.append(destination)
         print("core: {} {} -> {}".format(package_id, version, destination))
@@ -160,9 +194,20 @@ def selftest():
         other = "aarch64-unknown-linux-musl"
         name = "demo-1.0.0-x86_64-unknown-linux-musl.spk"
         package = os.path.join(temp, name)
+
+        def write_package(kind):
+            """A minimal .spk: `manifest.json` is the first tar entry."""
+            manifest = {"schema": 1, "id": "demo", "version": "1.0.0", "platform": target}
+            if kind is not None:
+                manifest["kind"] = kind
+            data = json.dumps(manifest).encode("utf-8")
+            with tarfile.open(package, "w") as archive:
+                info = tarfile.TarInfo("manifest.json")
+                info.size = len(data)
+                archive.addfile(info, io.BytesIO(data))
+
         try:
-            with open(package, "wb") as handle:
-                handle.write(b"spk bytes")
+            write_package("core")
 
             def catalog(rows):
                 path = os.path.join(temp, "core.json")
@@ -197,6 +242,20 @@ def selftest():
             empty = fetch(catalog([row(platform=other)]), target, out)
             expect("a target with no row downloads nothing", empty == [])
 
+            # The host routes on the declaration, so a release must not ship a
+            # package that never declared itself a system component.
+            write_package(None)
+            expect(
+                "a package without the core declaration must fail",
+                quiet(lambda: fetch(catalog([row()]), target, out)) == 1,
+            )
+            write_package("plugin")
+            expect(
+                "a package declared as a plugin must fail",
+                quiet(lambda: fetch(catalog([row()]), target, out)) == 1,
+            )
+            write_package("core")
+
             expect(
                 "a size mismatch must fail",
                 quiet(lambda: fetch(catalog([row(size=1)]), target, out)) == 1,
@@ -227,7 +286,7 @@ def selftest():
     if failed:
         print("self-test FAILED: " + ", ".join(failed))
         return 1
-    print("self-test: ok (9 cases)")
+    print("self-test: ok (11 cases)")
     return 0
 
 

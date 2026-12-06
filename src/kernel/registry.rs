@@ -59,11 +59,13 @@ pub fn valid_id(s: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
     Core,
     /// 由 .spk 安装路径写入（`kind=plugin`）；core 服务来自 `services.d`。
+    /// 缺省值就是它：清单不写 `kind` 的包是插件（ADR-0050 修订）。
+    #[default]
     Plugin,
 }
 

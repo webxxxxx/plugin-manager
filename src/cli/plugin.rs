@@ -57,6 +57,27 @@ mod tests {
         );
         assert!(parse(&args(&["bundle", "src", "--compat"])).is_err());
         assert!(parse(&args(&["bundle", "src", "--platform"])).is_err());
+        // `--kind core` is the packaging switch the release CI drives from
+        // CORE_LIST; the other spelling and the rejection of a third word are
+        // part of the contract (ADR-0050 revision).
+        assert_eq!(
+            parse(&args(&["bundle", "src", "--kind", "core"])).expect("core bundle"),
+            Command::Bundle(crate::manage::ops::bundle::Options {
+                dir: PathBuf::from("src"),
+                kind: crate::kernel::registry::Kind::Core,
+                ..Default::default()
+            })
+        );
+        assert_eq!(
+            parse(&args(&["bundle", "src", "--kind=core"])).expect("core bundle"),
+            Command::Bundle(crate::manage::ops::bundle::Options {
+                dir: PathBuf::from("src"),
+                kind: crate::kernel::registry::Kind::Core,
+                ..Default::default()
+            })
+        );
+        assert!(parse(&args(&["bundle", "src", "--kind", "kernel"])).is_err());
+        assert!(parse(&args(&["bundle", "src", "--kind"])).is_err());
         assert_eq!(
             parse(&args(&["bundle", "src", "--unsigned"])).expect("unsigned bundle"),
             Command::Bundle(crate::manage::ops::bundle::Options {
@@ -266,7 +287,8 @@ mod tests {
                 interpreter_args: Vec::new(),
                 compat: Vec::new(),
                 platform: None,
-                unsigned: false
+                unsigned: false,
+                kind: crate::kernel::registry::Kind::Plugin
             })
         );
         assert_eq!(
@@ -299,7 +321,8 @@ mod tests {
                 interpreter_args: vec!["-e".into()],
                 compat: Vec::new(),
                 platform: None,
-                unsigned: false
+                unsigned: false,
+                kind: crate::kernel::registry::Kind::Plugin
             })
         );
         assert!(parse(&args(&["bundle", "a", "b"])).is_err());

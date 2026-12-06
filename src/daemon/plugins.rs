@@ -201,8 +201,90 @@ impl Daemon {
             self.config.settings.allow_insecure_install,
             &self.config.paths.trust_dir,
         )?;
+        // A package that declares itself a system component commits through the
+        // core transaction, whichever door it came in by (ADR-0050 revision):
+        // landing it in a plugin root would make the console show it as a
+        // plugin and the core half refuse its id forever.
+        if staged.manifest.kind == crate::kernel::registry::Kind::Core {
+            return self.commit_routed_core(staged, install, call, clock);
+        }
         let host_interpreter = plugin::prepare_staged(&staged, allow_hooks)?;
         self.commit_staged_install(staged, host_interpreter, &install, call, clock)
+    }
+
+    /// Commit a staged package that routed into the core domain.
+    ///
+    /// The streaming path stages inside a plugin root, so the tree is read back
+    /// into the one writer of a core version directory (`install_package`). The
+    /// core policy is re-checked here: the upload path's looser signature mode
+    /// (and `allow_insecure_install`) must never hand the host unsigned code.
+    fn commit_routed_core(
+        &mut self,
+        staged: package::StagedPackage,
+        install: control::Install,
+        call: CallId,
+        clock: &Clock,
+    ) -> Result<Status, ProblemError> {
+        let id = staged.manifest.id().to_string();
+        let version = staged.manifest.version.clone();
+        let name = staged.manifest.name.clone();
+        let core = package::package_from_staged(&staged)?;
+        if core.signature_bytes.is_empty() {
+            return Err(ProblemError::new(
+                Problem::Invalid,
+                package::core_unsigned_message(None),
+            ));
+        }
+        package::check_signature(
+            &core.manifest_bytes,
+            &core.signature_bytes,
+            package::SignatureMode::RequiredCore,
+            None,
+            &self.config.paths.trust_dir,
+        )?;
+        self.reject_core_service(crate::manage::Domain::Core, &id, Some(&name))?;
+
+        let was_running = self.host.is_running(&id);
+        if was_running && install.strategy == Strategy::Replace {
+            self.host.stop_service(&id, clock)?;
+        }
+        let still_running = self.host.is_running(&id);
+        let mut poll = self.host.hook_pump();
+        let service = {
+            let mut hooks = crate::supervise::ops::hook::Runner::new(
+                &self.config.paths,
+                &self.config.limits,
+                &mut poll,
+            );
+            plugin::install_package(
+                &self.config.paths,
+                &self.config.limits,
+                &core,
+                install.strategy,
+                install.allow_hooks,
+                None,
+                None,
+                crate::manage::Domain::Core,
+                &mut hooks,
+            )
+            .map_err(crate::manage::InstallFailure::into_problem)?
+        };
+        // The staged tree was the transfer buffer: the core writer copied what
+        // it needs, so it goes away once the commit succeeded. A failed commit
+        // leaves it to the upload face, which removes staging on every error.
+        let _ = fs::remove_dir_all(&staged.root);
+        self.finish_install(
+            call,
+            &id,
+            &version,
+            true,
+            service,
+            still_running,
+            was_running,
+            false,
+            clock,
+        )
+        .map(|(status, _)| status)
     }
 
     /// 池里已经完成 verify + 解包的那一段（#554）：解释器与暂存树都就绪，

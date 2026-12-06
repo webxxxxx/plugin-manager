@@ -453,7 +453,8 @@ fn config_candidate(id: Option<Value>, params: &Value) -> Result<ConfigSource, r
 
 /// `plugin.bundle` takes absolute paths only: the daemon's working directory
 /// is not the caller's, so a relative `dir` / `out` / `key` would land
-/// somewhere nobody chose.
+/// somewhere nobody chose. It only builds plugins: a system component's `kind`
+/// comes from the release CI's CORE_LIST (ADR-0050 revision).
 #[allow(clippy::result_large_err)] // The response is the wire value.
 fn bundle_options(
     id: Option<Value>,
@@ -483,24 +484,23 @@ fn bundle_options(
         version: optional_string(params, "version"),
         exec: optional_string(params, "exec"),
         desc: optional_string(params, "desc"),
-        from_core: params
-            .get("fromCore")
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
+        from_core: optional_bool(params, "fromCore"),
         interpreter: optional_string(params, "interpreter"),
         interpreter_version: optional_string(params, "interpreterVersion"),
         interpreter_args: string_array(id.clone(), params, "interpreterArgs")?,
         compat: string_array(id.clone(), params, "compat")?,
         platform: optional_string(params, "platform"),
-        unsigned: params
-            .get("unsigned")
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
+        unsigned: optional_bool(params, "unsigned"),
+        kind: crate::kernel::registry::Kind::Plugin,
     })
 }
 
 fn optional_string(params: &Value, key: &str) -> Option<String> {
     params.get(key).and_then(Value::as_str).map(str::to_string)
+}
+
+fn optional_bool(params: &Value, key: &str) -> bool {
+    params.get(key).and_then(Value::as_bool).unwrap_or(false)
 }
 
 /// `svc.logs` and `flow.logs` share the tail parameters: `lines` in

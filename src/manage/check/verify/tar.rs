@@ -13,6 +13,26 @@ fn unsigned_message(mode: SignatureMode, second_entry: Option<&str>) -> String {
     }
 }
 
+/// The kind a package declares, read from the manifest entry alone.
+///
+/// The installer needs it *before* it picks the signature policy: a package
+/// that says `core` installs through the core transaction, whose policy has no
+/// insecure opt-in. Parsing the same bytes twice is the price; the full verify
+/// stays the only place that trusts the result (ADR-0050 revision).
+pub(crate) fn declared_kind(bytes: &[u8]) -> Result<crate::kernel::registry::Kind, ProblemError> {
+    let mut tar = Tar::new(bytes);
+    let header = tar
+        .next()?
+        .ok_or_else(|| Problem::Invalid.error("manifest.json is missing"))?;
+    if header.path != "manifest.json" {
+        return Err(Problem::Invalid.error("manifest.json must be the first entry"));
+    }
+    let data = header
+        .data
+        .ok_or_else(|| Problem::Invalid.error("manifest.json must be a regular file"))?;
+    Ok(parse_manifest(data)?.kind)
+}
+
 pub(super) fn verify_bytes_mode(
     bytes: &[u8],
     mode: SignatureMode,

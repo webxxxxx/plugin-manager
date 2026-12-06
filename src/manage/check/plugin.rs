@@ -171,6 +171,10 @@ pub struct Verified {
     /// missing or untrusted; the caller must log that fact on install.
     pub signature_verified: bool,
     pub interpreter: Option<Interpreter>,
+    /// The domain the package actually installs into. A `kind: core` manifest
+    /// routes to the core half even when the caller asked for a plugin, so the
+    /// commit has to use this value, not the requested one (ADR-0050 revision).
+    pub domain: Domain,
 }
 
 /// Run every check an install performs before it touches the plugin tree:
@@ -187,15 +191,16 @@ pub fn verify(
     allow_insecure: bool,
     opt_in_hooks: bool,
 ) -> Result<Verified, ProblemError> {
-    let (package, signature_verified) =
+    let (package, signature_verified, domain) =
         package::verify_package_for(path, domain, allow_insecure, &paths.trust_dir)?;
-    verify_package(paths, package, signature_verified, opt_in_hooks)
+    verify_package(paths, package, signature_verified, domain, opt_in_hooks)
 }
 
 fn verify_package(
     paths: &Paths,
     package: Package,
     signature_verified: bool,
+    domain: Domain,
     opt_in_hooks: bool,
 ) -> Result<Verified, ProblemError> {
     let devices = package
@@ -219,13 +224,16 @@ fn verify_package(
         package,
         signature_verified,
         interpreter,
+        domain,
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::manage::test_support::{install_test_trust, package_at, test_signing_key};
+    use crate::manage::test_support::{
+        core_package_at, install_test_trust, package_at, test_signing_key, unsigned_core_package_at,
+    };
     use crate::platform::test_support::TempDir;
 
     /// The comparator the upgrade gates share: numeric fields numerically, a
@@ -278,18 +286,24 @@ mod tests {
     #[test]
     fn an_unsigned_core_is_refused_even_when_unsigned_plugins_are_allowed() {
         let (temp, paths) = host();
-        let unsigned = write(
+        let unsigned_core = write(
             &temp,
-            "unsigned.spk",
-            &package_at("core-demo", "1.0.0", None),
+            "unsigned-core.spk",
+            &unsigned_core_package_at("core-demo", "1.0.0"),
         );
 
-        // The host-level opt-in is what an unsigned plugin needs...
-        verify(&paths, &unsigned, Domain::Plugin, true, false)
+        // The host-level opt-in is what an unsigned *plugin* needs...
+        let unsigned_plugin = write(
+            &temp,
+            "unsigned-plugin.spk",
+            &package_at("demo", "1.0.0", None),
+        );
+        verify(&paths, &unsigned_plugin, Domain::Plugin, true, false)
             .expect("unsigned plugin under allow_insecure_install");
+        assert!(verify(&paths, &unsigned_plugin, Domain::Plugin, false, false).is_err());
         // ...and it stops at the core domain, naming the reason instead of
         // sending the operator to a setting that cannot help.
-        let error = verify(&paths, &unsigned, Domain::Core, true, false)
+        let error = verify(&paths, &unsigned_core, Domain::Core, true, false)
             .err()
             .expect("an unsigned core is host code");
         assert!(error.detail().contains("system component"), "{error}");
@@ -299,15 +313,23 @@ mod tests {
                 .contains("allow_insecure_install covers plugins only"),
             "{error}"
         );
-        // Without the opt-in the plugin domain refuses it too.
-        assert!(verify(&paths, &unsigned, Domain::Plugin, false, false).is_err());
+        // The declaration routes the package to the core half, and the core
+        // policy has no insecure opt-in: the same upload that widens a plugin
+        // cannot hand the host an unsigned system component.
+        let error = verify(&paths, &unsigned_core, Domain::Plugin, true, false)
+            .err()
+            .expect("routing does not loosen the core policy");
+        assert!(error.detail().contains("system component"), "{error}");
 
         let signed = write(
             &temp,
             "signed.spk",
-            &package_at("core-demo", "1.0.0", Some(&test_signing_key())),
+            &core_package_at("core-demo", "1.0.0", &test_signing_key()),
         );
         verify(&paths, &signed, Domain::Core, true, false).expect("a host-signed core");
+        // The same package through the plugin door installs too: it routes.
+        verify(&paths, &signed, Domain::Plugin, true, false)
+            .expect("a core package routes to the core half");
     }
 
     /// Injection: a package whose signature does not verify is refused for both
@@ -320,22 +342,28 @@ mod tests {
         let broken = write(
             &temp,
             "broken.spk",
-            &package_at("core-demo", "1.0.0", Some(&rogue)),
+            &core_package_at("core-demo", "1.0.0", &rogue),
         );
         let error = verify(&paths, &broken, Domain::Core, true, false)
             .err()
             .expect("the manifest signature does not verify");
         assert!(error.detail().contains("signature is invalid"), "{error}");
-        // Without the opt-in the plugin domain refuses it as well. With the
-        // opt-in it is accepted, which is what "insecure" already means — the
-        // core domain is the one setting that does not widen.
+        // A plugin cannot claim the core signature policy either, and the
+        // insecure opt-in only widens signatures — a plugin package it accepts
+        // stays a plugin.
         assert!(verify(&paths, &broken, Domain::Plugin, false, false).is_err());
-        assert!(verify(&paths, &broken, Domain::Plugin, true, false).is_ok());
+        let broken_plugin = write(
+            &temp,
+            "broken-plugin.spk",
+            &package_at("demo", "1.0.0", Some(&rogue)),
+        );
+        assert!(verify(&paths, &broken_plugin, Domain::Plugin, false, false).is_err());
+        assert!(verify(&paths, &broken_plugin, Domain::Plugin, true, false).is_ok());
 
         let good = write(
             &temp,
             "good.spk",
-            &package_at("core-demo", "1.0.0", Some(&test_signing_key())),
+            &core_package_at("core-demo", "1.0.0", &test_signing_key()),
         );
         verify(&paths, &good, Domain::Core, true, false).expect("the trusted key installs it");
     }

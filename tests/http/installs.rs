@@ -175,6 +175,21 @@ fn scene() -> (Sandbox, String, usize) {
     (sandbox, address, demo.len())
 }
 
+/// [`scene`] with a package that declares `kind: core`: the fake store hands the
+/// host a system-component package, which is what the core install job expects.
+fn scene_core() -> (Sandbox, String, usize) {
+    let mut sandbox = Sandbox::new();
+    sandbox.start_daemon();
+    let address = sandbox.wait_for_http();
+
+    let key = SigningKey::from_bytes(&[0x5a; 32]);
+    let demo = core_bundle(&key, "demo", "1.0.0", Some(b"good template\n"));
+    let demo_path: PathBuf = sandbox.root.join("demo-1.0.0.spk");
+    fs::write(&demo_path, &demo).expect("demo package");
+    install_store(&sandbox, &address, &demo_path);
+    (sandbox, address, demo.len())
+}
+
 fn create(address: &str, size: usize) -> Response {
     let body = json!({
         "source": "catalog",
@@ -290,7 +305,7 @@ fn job_status(address: &str, job: u64) -> Value {
 /// plugin root (ADR-0050).
 #[test]
 fn a_core_install_job_lands_in_the_cores_domain() {
-    let (sandbox, address, size) = scene();
+    let (sandbox, address, size) = scene_core();
     let created = create_core(&address, size, "1.0.0");
     assert_eq!(created.status, 202, "{:?}", created.body);
     assert_eq!(created.body["job"]["domain"], "core", "{}", created.body);
@@ -345,7 +360,7 @@ fn a_core_install_job_lands_in_the_cores_domain() {
 /// mid-install rollback is unit-tested in `manage::ops::install_plugin`.
 #[test]
 fn a_core_install_job_upgrades_and_refuses_a_downgrade() {
-    let (sandbox, address, size) = scene();
+    let (sandbox, address, size) = scene_core();
     let key = SigningKey::from_bytes(&[0x5a; 32]);
     // `scene` embeds this path in the fake store; rewriting the file changes
     // what the next download hands the host.
@@ -354,7 +369,7 @@ fn a_core_install_job_upgrades_and_refuses_a_downgrade() {
     let job = start_core_install(&sandbox, &address, size, "1.0.0");
     wait_for(&sandbox, &address, job, &["done"]);
 
-    let next = plugin_bundle(&key, "demo", "1.1.0", Some(b"good template\n"), false);
+    let next = core_bundle(&key, "demo", "1.1.0", Some(b"good template\n"));
     fs::write(&package, &next).expect("1.1.0 package");
     let job = start_core_install(&sandbox, &address, next.len(), "1.1.0");
     let last = wait_for(&sandbox, &address, job, &["done"]);
@@ -383,7 +398,7 @@ fn a_core_install_job_upgrades_and_refuses_a_downgrade() {
 
     // A catalog that is behind must not roll a core back. The job reports the
     // refusal, and the installed version is still the one serving.
-    let older = plugin_bundle(&key, "demo", "0.9.0", Some(b"good template\n"), false);
+    let older = core_bundle(&key, "demo", "0.9.0", Some(b"good template\n"));
     fs::write(&package, &older).expect("0.9.0 package");
     let job = start_core_install(&sandbox, &address, older.len(), "0.9.0");
     let failed = wait_for_job_phase(&sandbox, &address, job, &["failed"]);

@@ -43,6 +43,10 @@ pub struct Options {
     /// host with `allow_insecure_install`, and `plugin verify` reports the
     /// signature as `missing`.
     pub unsigned: bool,
+    /// What the package is for: `core` is a host-managed system component
+    /// (ADR-0050 revision). Defaults to a plugin; the release CI derives it
+    /// from `CORE_LIST`, never from the package's own skeleton.
+    pub kind: crate::kernel::registry::Kind,
 }
 
 pub(super) fn assemble_manifest(
@@ -327,6 +331,18 @@ pub(super) fn assemble_manifest(
         Value::from(crate::kernel::schema::MAX_SCHEMA),
     );
     manifest.entry("protocol").or_insert_with(|| Value::from(1));
+    // The kind is decided by the packaging invocation, not by the authored
+    // skeleton: one release CI variable (`CORE_LIST`) is the switch, so a
+    // package cannot declare itself a system component. A plugin package keeps
+    // no field at all — absent means plugin (ADR-0050 revision).
+    match options.kind {
+        crate::kernel::registry::Kind::Core => {
+            manifest.insert("kind".into(), Value::String("core".into()));
+        }
+        crate::kernel::registry::Kind::Plugin => {
+            manifest.remove("kind");
+        }
+    }
     manifest.insert("id".into(), Value::String(id));
     manifest.insert("name".into(), Value::String(name));
     manifest.insert("version".into(), Value::String(version));

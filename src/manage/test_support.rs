@@ -162,6 +162,24 @@ pub(crate) fn setup() -> SigningKey {
     test_signing_key()
 }
 
+/// The same one-file payload as [`package_at`], declared `kind: core` and
+/// signed by `key`: the core domain refuses a package that never declared
+/// itself a system component (ADR-0050 revision), so every core fixture has to
+/// carry the declaration to test anything past that gate.
+pub(crate) fn core_package_at(id: &str, version: &str, key: &SigningKey) -> Vec<u8> {
+    let files: TestFiles = vec![("payload/bin/demo", native_payload(), 0o755)];
+    let manifest = core_manifest(id, version, crate::platform::target(), &files);
+    package_from(key, "test", &manifest, &files)
+}
+
+/// [`core_package_at`] without a signature, for the "insecure installs stop at
+/// the core domain" test.
+pub(crate) fn unsigned_core_package_at(id: &str, version: &str) -> Vec<u8> {
+    let files: TestFiles = vec![("payload/bin/demo", native_payload(), 0o755)];
+    let manifest = core_manifest(id, version, crate::platform::target(), &files);
+    unsigned_package_from(&manifest, &files)
+}
+
 pub(crate) type TestFiles = Vec<(&'static str, Vec<u8>, u32)>;
 
 pub(crate) fn manifest(platform: &str) -> (Vec<u8>, TestFiles) {
@@ -223,6 +241,7 @@ pub(crate) fn core_manifest(
         "desc": "core demo",
         "platform": platform,
         "protocol": 1,
+        "kind": "core",
         "exec": {"path": "payload/bin/demo"},
         "files": entries
     });

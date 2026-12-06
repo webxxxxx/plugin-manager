@@ -314,6 +314,7 @@ pub(super) fn parse(args: &[String]) -> Result<Command, ()> {
             let mut compat = Vec::new();
             let mut platform = None;
             let mut unsigned = false;
+            let mut kind = crate::kernel::registry::Kind::Plugin;
             let mut index = 1;
             while index < args.len() {
                 let arg = &args[index];
@@ -377,6 +378,10 @@ pub(super) fn parse(args: &[String]) -> Result<Command, ()> {
                     "--platform" => {
                         index += 1;
                         platform = Some(args.get(index).ok_or(())?.clone());
+                    }
+                    "--kind" => {
+                        index += 1;
+                        kind = parse_kind(args.get(index).ok_or(())?)?;
                     }
                     _ if arg.starts_with("--out=") => {
                         out = Some(PathBuf::from(
@@ -467,6 +472,9 @@ pub(super) fn parse(args: &[String]) -> Result<Command, ()> {
                                 .to_string(),
                         );
                     }
+                    _ if arg.starts_with("--kind=") => {
+                        kind = parse_kind(arg.strip_prefix("--kind=").expect("matched prefix"))?;
+                    }
                     _ if arg.starts_with('-') => return Err(()),
                     _ if dir.is_none() => dir = Some(PathBuf::from(arg)),
                     _ => return Err(()),
@@ -491,10 +499,22 @@ pub(super) fn parse(args: &[String]) -> Result<Command, ()> {
                     compat,
                     platform,
                     unsigned,
+                    kind,
                 })
             })
             .ok_or(())
         }
+        _ => Err(()),
+    }
+}
+
+/// `--kind` takes exactly the two words the manifest uses (ADR-0050 revision).
+/// The release CI passes `core` for the ids in `CORE_LIST`; everything else
+/// stays a plugin. Any other word is a usage error, not a fallback.
+fn parse_kind(value: &str) -> Result<crate::kernel::registry::Kind, ()> {
+    match value {
+        "plugin" => Ok(crate::kernel::registry::Kind::Plugin),
+        "core" => Ok(crate::kernel::registry::Kind::Core),
         _ => Err(()),
     }
 }

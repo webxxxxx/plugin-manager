@@ -63,6 +63,9 @@ pub fn prepare_staged(
     opt_in_hooks: bool,
 ) -> Result<Option<Interpreter>, ProblemError> {
     package::validate_manifest(&staged.manifest)?;
+    // The staged path is the plugin half; a package declaring `kind: core`
+    // is refused before the daemon stops anything (ADR-0050 revision).
+    crate::manage::check::verify::ensure_kind_matches(Domain::Plugin, &staged.manifest)?;
     ensure_hooks_allowed_manifest(&staged.manifest, opt_in_hooks)?;
     package::validate_staged_payload(&staged.manifest, &staged.root)?;
     resolve_interpreter(&staged.manifest, interpreter::check)
@@ -84,6 +87,10 @@ pub fn install_staged(
     // when the service is committed, so both paths report the same verdict.
     let id = staged.manifest.id().to_string();
     ensure_hooks_allowed_manifest(&staged.manifest, opt_in_hooks)?;
+    // `install_staged` is the commit of the plugin half: the import and upload
+    // flows build a staged package without going through `prepare_staged`, so
+    // the kind is checked here as well (ADR-0050 revision).
+    crate::manage::check::verify::ensure_kind_matches(Domain::Plugin, &staged.manifest)?;
 
     // The staged tree already sits in the root it will be renamed into: the
     // uploader chose that root before writing the first payload byte, so the

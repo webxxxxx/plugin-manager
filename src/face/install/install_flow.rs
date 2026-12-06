@@ -107,6 +107,10 @@ impl InstallFlow {
                     "id": summary.get("id").cloned().unwrap_or(Value::Null),
                     "version": summary.get("version").cloned().unwrap_or(Value::Null),
                     "state": summary.get("state").cloned().unwrap_or(Value::Null),
+                    // A `kind: core` upload is routed into the system-component
+                    // half (ADR-0050 revision); the console names the right
+                    // place instead of claiming a plugin was installed.
+                    "kind": summary.get("kind").cloned().unwrap_or(Value::Null),
                 }))
                 .unwrap_or_default();
                 http::response(200, "application/json", &body)

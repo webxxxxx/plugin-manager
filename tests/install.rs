@@ -1773,17 +1773,18 @@ fn test_trust_key(sandbox: &Sandbox) -> SigningKey {
     key
 }
 
-/// A signed system-component package: manifest, one payload file, one config
-/// template. Entry order matters: `manifest.json` first, `signature.json`
-/// second.
-fn core_package(key: &SigningKey, id: &str, version: &str) -> Vec<u8> {
+/// A signed package for the release tree: manifest, one payload file, one
+/// config template. `kind` is what the manifest declares (`None` writes no
+/// field, which is the plugin default). Entry order matters: `manifest.json`
+/// first, `signature.json` second.
+fn signed_package(key: &SigningKey, id: &str, version: &str, kind: Option<&str>) -> Vec<u8> {
     let payload = b"#!/bin/sh\n";
     let config = b"model = \"x\"\n";
     let files = serde_json::json!([
         {"path": "payload/bin/demo", "size": payload.len(), "sha256": sha256_hex(payload), "mode": 0o755},
         {"path": "config/config", "size": config.len(), "sha256": sha256_hex(config), "mode": 0o644}
     ]);
-    let manifest = serde_json::json!({
+    let mut manifest = serde_json::json!({
         "schema": 1,
         "id": id,
         "name": id,
@@ -1794,8 +1795,11 @@ fn core_package(key: &SigningKey, id: &str, version: &str) -> Vec<u8> {
         "exec": {"path": "payload/bin/demo"},
         "files": files,
         "config": "config/config"
-    })
-    .to_string();
+    });
+    if let Some(kind) = kind {
+        manifest["kind"] = serde_json::Value::String(kind.to_string());
+    }
+    let manifest = manifest.to_string();
     let signature = key.sign(manifest.as_bytes());
     let signature = serde_json::json!({
         "alg": "ed25519",
@@ -1809,6 +1813,11 @@ fn core_package(key: &SigningKey, id: &str, version: &str) -> Vec<u8> {
     tar.extend(tar_file("config/config", config, 0o644));
     tar.extend(std::iter::repeat_n(0u8, 1024));
     tar
+}
+
+/// A signed system-component package (`kind: core`).
+fn core_package(key: &SigningKey, id: &str, version: &str) -> Vec<u8> {
+    signed_package(key, id, version, Some("core"))
 }
 
 /// The release archive is `<svcd>` + `core/*.spk`; `--install` releases the
@@ -1978,6 +1987,7 @@ fn an_unsigned_core_package_is_skipped_with_a_warning() {
         "desc": "core demo",
         "platform": support::target(),
         "protocol": 1,
+        "kind": "core",
         "exec": {"path": "payload/bin/demo"},
         "files": [
             {"path": "payload/bin/demo", "size": payload.len(), "sha256": sha256_hex(payload), "mode": 0o755}
@@ -2016,6 +2026,55 @@ fn an_unsigned_core_package_is_skipped_with_a_warning() {
         stderr(&installed).contains("core: skipped demo-1.0.0.spk"),
         "{}",
         stderr(&installed)
+    );
+    assert!(!prefix.join("data").join("cores").join("demo").exists());
+}
+
+/// A signed package that never declared `kind: core` is not a system component:
+/// the release step skips it and says why, instead of writing plugin code into
+/// `data/cores` (ADR-0050 revision).
+#[test]
+fn a_signed_package_without_the_core_kind_is_skipped_with_a_warning() {
+    let sandbox = Sandbox::new();
+    let key = test_trust_key(&sandbox);
+    let release = sandbox.root.join("plugin-release");
+    fs::create_dir_all(release.join("core")).expect("release tree");
+    let exe = if cfg!(windows) { "svcd.exe" } else { "svcd" };
+    fs::copy(env!("CARGO_BIN_EXE_svcd"), release.join(exe)).expect("copy svcd");
+    fs::write(
+        release.join("core").join("demo-1.0.0.spk"),
+        signed_package(&key, "demo", "1.0.0", None),
+    )
+    .expect("write package");
+
+    let prefix = sandbox.root.join("prefix");
+    let installed = sandbox.run_at(
+        &release.join(exe),
+        &[
+            "--install",
+            "--prefix",
+            prefix.to_str().expect("utf8"),
+            "--no-service",
+        ],
+    );
+
+    assert_eq!(
+        installed.status.code(),
+        Some(0),
+        "stdout: {}\nstderr: {}",
+        stdout(&installed),
+        stderr(&installed)
+    );
+    assert!(
+        !stdout(&installed).contains("core: released"),
+        "{}",
+        stdout(&installed)
+    );
+    let warned = stderr(&installed);
+    assert!(warned.contains("core: skipped demo-1.0.0.spk"), "{warned}");
+    assert!(
+        warned.contains("plugin package"),
+        "the reason names the missing declaration: {warned}"
     );
     assert!(!prefix.join("data").join("cores").join("demo").exists());
 }

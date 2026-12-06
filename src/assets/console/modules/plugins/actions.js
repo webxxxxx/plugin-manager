@@ -149,6 +149,11 @@ function uploadInstall(file, backup, root) {
     if (!body) return;
     if (backup) {
       toast('已导入备份 ' + body.id + (body.configApplied ? '（含当前配置）' : ''), 'ok');
+    } else if (body.kind === 'core') {
+      // The manifest declared `kind: core`: the host routed the upload into the
+      // system-component half, so name that place instead of claiming a plugin
+      // (the plugin list will not show it).
+      toast('已安装系统组件 ' + body.id + ' ' + body.version + '（在 设置 → 系统组件 里管理）', 'ok');
     } else {
       toast('已安装 ' + body.id + ' ' + body.version, 'ok');
     }
