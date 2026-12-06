@@ -3741,6 +3741,37 @@ const CHECKS = [
     },
   },
   {
+    // 删除触发器是一次“替换既有定义”：服务端对 PUT /definition 要求 If-Match，
+    // 只重读却不带 revision 会被 409 拒绝（删除失败：If-Match is required …）。
+    id: "trigger-delete-sends-if-match",
+    run(page) {
+      const put = functionBody(page, "putFlowDefinition");
+      if (!put.includes("headers['If-Match'] = revision")) {
+        throw new Error("putFlowDefinition no longer sends If-Match, so every replacement is refused");
+      }
+      const editor = functionBody(page, "openTriggerEditor");
+      const start = editor.indexOf("title: '删除触发器'");
+      const done = editor.indexOf("已删除触发器", start);
+      if (start < 0 || done < 0) {
+        throw new Error("the trigger editor lost its delete action or its success toast");
+      }
+      const remove = editor.slice(start, done);
+      if (!remove.includes("putFlowDefinition(flowId, latestDefinition, latest.revision)")) {
+        throw new Error("删除触发器 must write through putFlowDefinition with the revision it just read");
+      }
+      if (/method:\s*'PUT'/.test(remove)) {
+        throw new Error("删除触发器 still issues a raw PUT that drops If-Match");
+      }
+      return "删除触发器 re-reads the definition and replaces it through putFlowDefinition with If-Match";
+    },
+    mutate(page) {
+      return page.replace(
+        "            return putFlowDefinition(flowId, latestDefinition, latest.revision);",
+        "            return api(flowDefinitionUrl(flowId), { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(latestDefinition) });",
+      );
+    },
+  },
+  {
     id: "flow-name-hover-and-delete",
     run(page) {
       const hover = cssRule(page, ".flow-name:hover:not(:disabled)");
