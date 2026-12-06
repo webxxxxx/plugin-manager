@@ -5,8 +5,8 @@
 // nobody can use must not be offered. Every value here comes from the control
 // plane (the roster plus the run records); nothing is invented to fill a card.
 let PAGE = 'plugins';
-// 页签记在地址栏 hash 里（#flows）：刷新、复制链接和前进/后退都回到同一页。
-// 插件页是默认页，不带 hash，地址栏保持干净。
+// 页签记在地址栏 hash 里（#flows）：刷新和复制链接都回到同一页；手改地址
+// 等 hash 变化也按同一规则切换。插件页是默认页，不带 hash，地址栏保持干净。
 const FLOW_PAGE_HASH = '#flows';
 let FLOW_AVAILABLE = null;
 let FLOW_ROSTER = [];
@@ -197,10 +197,14 @@ function rememberPage(page) {
 function applyPageLocation() {
   const page = pageFromLocation();
   if (!page || page === PAGE) return;
-  if (page === 'flows' && FLOW_AVAILABLE !== true) {
-    // 没有编排能力的构建不保留一个打不开的 #flows。
-    rememberPage('plugins');
-    return;
+  if (page === 'flows') {
+    if (FLOW_AVAILABLE === false) {
+      // 没有编排能力的构建不保留一个打不开的 #flows。
+      rememberPage('plugins');
+      return;
+    }
+    // 探针还没回来：先不动，等 probeOrchestration().then(applyPageLocation)。
+    if (FLOW_AVAILABLE !== true) return;
   }
   setPage(page);
 }
