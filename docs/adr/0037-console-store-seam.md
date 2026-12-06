@@ -268,3 +268,5 @@ classDef risk fill:#fdf0f0,stroke:#c94040,color:#0f172a
   字段填 `store`，下载能力是 `store.download`。
 - `?plugin=<id>` 深链由 `store-ui` 页面自己处理；控制台的版本格仍打开本地
   详情，不再依赖商店页。
+- 缺 `store` 时控制台不提示；`store-ui` 清单声明 `dependencies: ["store"]`，
+  宿主在 `svc.start store-ui` 时拒绝（`missing dependencies: store`，见 #649）。

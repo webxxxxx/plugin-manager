@@ -103,7 +103,6 @@ function renderTabs(plugins) {
   $('availableTab').hidden = !hasStore;
   $('updatesBtn').hidden = !hasStore;
   $('openStore').hidden = !hasStore;
-  $('storeMissing').hidden = hasStore;
   const busy = catalogView && CATALOG_LOADING;
   $('catalogRefresh').disabled = busy;
   $('catalogRefresh').classList.toggle('busy', busy);
@@ -150,7 +149,6 @@ function openStoreUI() {
   UPDATE_ONLY = false;
   render();
   if (!CATALOG) refreshCatalog();
-  toast('商店界面还没安装：在「可安装」里安装「插件商店」', 'info');
 }
 
 function setView(view) {

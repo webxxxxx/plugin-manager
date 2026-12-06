@@ -103,7 +103,8 @@ Decision 里「打开一条要写清谁可以调、调到什么 effect」的承�
   只升不卸。
 - **`store-ui`（kind=plugin）**：原商店页面原样保留，加一个很薄的代理进程；
   页面仍调自己的 `/rpc`，代理经 `svcd.call` 把同名能力转给 `store`。它可独立
-  安装/升级/卸载；没有 `store` 时页面给出「系统组件未安装」的可读错误。
+  安装/升级/卸载；清单声明 `dependencies: ["store"]`，`store` 缺失时宿主拒绝
+  启动 `store-ui`（`missing dependencies: store`），控制台不再额外提示缺组件。
 - **控制台**是宿主自己的面：目录/详情/更新日志走 `POST /api/v1/call`
   （`registry.call`），不再借 `plugin-store` 的 UI token；core 没有 UI 也能被
   控制台查询。
