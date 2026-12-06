@@ -89,7 +89,7 @@ mod tests {
     fn header(name: &str, size: usize, kind: u8) -> Vec<u8> {
         let mut block = vec![0u8; 512];
         block[..name.len()].copy_from_slice(name.as_bytes());
-        block[100..107].copy_from_slice(b"0000755");
+        block[100..107].copy_from_slice(b"0000644");
         block[124..135].copy_from_slice(format!("{size:011o}").as_bytes());
         block[156] = kind;
         block

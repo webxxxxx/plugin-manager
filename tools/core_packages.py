@@ -105,8 +105,10 @@ def fetch(catalog_source, target, outdir):
         destination = os.path.join(outdir, name)
         download(url, destination)
         expected = row.get("size")
+        if not isinstance(expected, int):
+            raise ValueError("{}: catalog entry has no size".format(name))
         actual = os.path.getsize(destination)
-        if isinstance(expected, int) and actual != expected:
+        if actual != expected:
             raise ValueError(
                 "{}: downloaded {} bytes, the catalog says {}".format(name, actual, expected)
             )
@@ -200,6 +202,10 @@ def selftest():
                 quiet(lambda: fetch(catalog([row(size=1)]), target, out)) == 1,
             )
             expect(
+                "a row without size must fail",
+                quiet(lambda: fetch(catalog([row(size=None)]), target, out)) == 1,
+            )
+            expect(
                 "an unsafe file name must fail",
                 quiet(lambda: fetch(catalog([row(file="../demo.spk")]), target, out)) == 1,
             )
@@ -221,7 +227,7 @@ def selftest():
     if failed:
         print("self-test FAILED: " + ", ".join(failed))
         return 1
-    print("self-test: ok (8 cases)")
+    print("self-test: ok (9 cases)")
     return 0
 
 
