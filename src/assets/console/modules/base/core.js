@@ -550,7 +550,8 @@ function showMain() {
   $('main').classList.remove('hidden');
   connectConsole();
   load().then(function () {
-    probeOrchestration();
+    // 能力探针有结果后再恢复 #flows：没有编排能力的构建要退回插件页。
+    probeOrchestration().then(applyPageLocation);
     resumeInstallJob();
     if (!DESKTOP_PENDING_PLUGIN) return;
     const pending = DESKTOP_PENDING_PLUGIN;

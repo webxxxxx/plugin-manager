@@ -31,5 +31,7 @@ document.addEventListener('visibilitychange', function () {
   }
   if (PAGE === 'flows') refreshFlows();
 });
+// 手改地址（以及历史导航产生的 hash 变化）时，页签跟着 hash 走（#659）。
+window.addEventListener('hashchange', applyPageLocation);
 window.addEventListener('scroll', hideSettingsTip, true);
 boot();

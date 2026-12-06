@@ -3191,6 +3191,96 @@ const CHECKS = [
     },
   },
   {
+    id: "page-tab-survives-reload",
+    run(page) {
+      if (!page.includes("const FLOW_PAGE_HASH = '#flows';")) {
+        throw new Error("the 编排 page has no stable #flows address");
+      }
+      if (!functionBody(page, "setPage").includes("rememberPage(page)")) {
+        throw new Error("switching tabs does not write the page into the address bar");
+      }
+      if (!functionBody(page, "rememberPage").includes("history.replaceState")) {
+        throw new Error("tab switches add history entries instead of replacing the current one");
+      }
+      if (!functionBody(page, "showMain").includes("probeOrchestration().then(applyPageLocation)")) {
+        throw new Error("#flows is restored before the daemon admits orchestration");
+      }
+      if (!/window\.addEventListener\('hashchange', applyPageLocation\)/.test(page)) {
+        throw new Error("editing the address bar does not switch pages");
+      }
+      // 真跑一遍地址栏逻辑：只查字符串会放过「判断取反、功能全坏」的改动。
+      const factory = new Function(
+        "location",
+        "history",
+        "FLOW_AVAILABLE",
+        "PAGE",
+        "setPage",
+        "const FLOW_PAGE_HASH = '#flows';\n" +
+          "function pageFromLocation() {" + functionBody(page, "pageFromLocation") + "}\n" +
+          "function rememberPage(page) {" + functionBody(page, "rememberPage") + "}\n" +
+          "function applyPageLocation() {" + functionBody(page, "applyPageLocation") + "}\n" +
+          "return { pageFromLocation, rememberPage, applyPageLocation };",
+      );
+      function world(hash, available, current) {
+        const calls = [];
+        const location = { hash, pathname: "/", search: "" };
+        const history = {
+          replaceState(state, title, url) {
+            calls.push(url);
+            const at = url.indexOf("#");
+            location.hash = at < 0 ? "" : url.slice(at);
+          },
+        };
+        const api = factory(location, history, available, current, function (next) {
+          calls.push("setPage:" + next);
+        });
+        return { api, calls, location };
+      }
+      if (world("", true, "plugins").api.pageFromLocation() !== "plugins") {
+        throw new Error("an empty hash is not the plugin page");
+      }
+      if (world("#flows", true, "plugins").api.pageFromLocation() !== "flows") {
+        throw new Error("#flows is not the 编排 page");
+      }
+      if (world("#elsewhere", true, "plugins").api.pageFromLocation() !== null) {
+        throw new Error("another anchor is stolen as a page");
+      }
+      const write = world("", true, "plugins");
+      write.api.rememberPage("flows");
+      write.api.rememberPage("flows");
+      if (write.calls.join(",") !== "/#flows" || write.location.hash !== "#flows") {
+        throw new Error("rememberPage does not write #flows exactly once");
+      }
+      const pending = world("#flows", null, "plugins");
+      pending.api.applyPageLocation();
+      if (pending.calls.length > 0 || pending.location.hash !== "#flows") {
+        throw new Error("a hashchange before the probe drops the deep link");
+      }
+      const unavailable = world("#flows", false, "plugins");
+      unavailable.api.applyPageLocation();
+      if (unavailable.calls.join(",") !== "/" || unavailable.location.hash !== "") {
+        throw new Error("a build without orchestration keeps #flows");
+      }
+      const restore = world("#flows", true, "plugins");
+      restore.api.applyPageLocation();
+      if (restore.calls.join(",") !== "setPage:flows") {
+        throw new Error("#flows does not open the 编排 page once the probe agrees");
+      }
+      const leave = world("", true, "flows");
+      leave.api.applyPageLocation();
+      if (leave.calls.join(",") !== "setPage:plugins") {
+        throw new Error("clearing the hash does not return to 插件");
+      }
+      return "#flows is written once on tab switch, restored after the probe, and a pending probe keeps the deep link";
+    },
+    mutate(page) {
+      return page.replace(
+        "if (location.hash === hash) return;",
+        "if (location.hash !== hash) return;",
+      );
+    },
+  },
+  {
     id: "run-drawer-renders-the-timeline",
     run(page) {
       const timeline = functionBody(page, "runTimeline");
