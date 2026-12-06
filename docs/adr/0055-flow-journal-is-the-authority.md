@@ -27,7 +27,8 @@ P1（[#673](https://github.com/webxxxxx/plugin-manager/issues/673)）用一次�
 
 ### 1. 一个权威：journal
 
-- 每条 run 一个 append-only `<data>/flow-runs/<run-id>.journal.jsonl`；
+- 每条 run 一个或多个 append-only segment：`<data>/flow-runs/<run-id>.journal.<first_seq>.jsonl`
+  + `journal.meta`；compact 时新增 segment、删旧段；
 - step 的输入/输出写内容寻址 blob，journal 只存 `sha256:` 引用；
 - `<run-id>.json` 是从 journal 重建的**只读快照**，服务列表/UI/审计；不是第二份真相；
 - 新 run 不再写 `<data>/flow-checkpoints/`；旧目录不迁移、不读、不自动删；
@@ -161,11 +162,32 @@ flow.recover <run> [--step <id>] [--item <n>] --retry | --fail | --success
 - 需要重开时，触发条件是：outer item 数很大且 child-run 开销实测不可接受、必须共享
   `/item` scope、或必须内层边界 prune。
 
-### 10. 保留/压缩
+### 10. 上限、压缩与保留
 
-- journal 跟随 `flow_runs_keep_days`；新增 `flow_journal_max_bytes`。
-- 终态 run 可先做全量 snapshot，再按保留策略整体删除（journal + record + blobs）。
-- snapshot 只在 step 边界写；需要 mid-loop 时用紧凑状态（状态位 + output 引用），
+- 上限是策略，不是硬 50k：
+
+  ```jsonc
+  "flow_journal_limit": {
+    "max_events": 50000,   // 0 = 不限
+    "max_bytes": 67108864, // 0 = 不限；只算 journal segments，不算 blob
+    "on_exceed": "compact | pause | fail"
+  }
+  ```
+
+  - 两个阈值先到先触发；计数在 snapshot / segment 切换后重置。
+  - 默认 `on_exceed = pause`。
+- **`pause`（默认）**：在下一次安全边界（step 或 loop item settle 后）进入
+  `paused(reason: journal_limit)`；不丢事件；允许当前 in-flight 批次少量溢出；
+  操作员用 `flow.journal.compact` 或提高上限后 resume。
+- **`compact`**：在安全边界写 snapshot（正常 step 边界；大 loop 允许 item 边界，
+  这是 compact 的例外），切新 segment，删掉 snapshot 之前的 segment；写
+  `journal.truncated{from,to}`。replay 在缺口处显式提示，`flow.resume --from`
+  指向被删区间时拒绝；不删未 snapshot 的尾部。
+- **`fail`**：终态失败，保留 journal 现场，不删。
+- 分段是硬要求：单文件 append-only 不能安全删前缀；用
+  `<run>.journal.<first_seq>.jsonl` + `journal.meta`。
+- 保留：终态 run 整体跟随 `flow_runs_keep_days`；压缩与 retention 是两件事。
+- snapshot 正常在 step 边界；mid-loop 用紧凑状态（状态位 + output 引用），
   2-bit bitmap 是二级优化，不是 v3 必需。
 
 ### 11. 当前实现与迁移
@@ -174,7 +196,7 @@ flow.recover <run> [--step <id>] [--item <n>] --retry | --fail | --success
   [#690](https://github.com/webxxxxx/plugin-manager/issues/690)。
 - 不迁移旧 checkpoint；旧 `flow-checkpoints/` 由用户自行归档/删除。
 - 删除 `flow_checkpoint` / `flow_checkpoint_max` / `flow_checkpoint_keep_days`；
-  新增 `flow_journal_fsync` / `flow_journal_max_bytes`。
+  新增 `flow_journal_fsync` / `flow_journal_limit`。
 - `flow.resume` 语义收窄为「已终态 run 的重跑」；新增 `flow.recover` / `flow.replay`。
 - `flow.checkpoints` / `flow.checkpoint.clean` 删除；`flow.runs` / `flow.run` 仍可用。
 
@@ -182,6 +204,8 @@ flow.recover <run> [--step <id>] [--item <n>] --retry | --fail | --success
 
 - `flow` 的持久状态从「可选 checkpoint」变成「必开 journal」；所有 run 都有恢复/审计
   时间线，但写入放大约 2–4 事件/step。
+- 上限默认 `pause`：存储有界，但超限 run 会停下等人工 compact/提额；`compact` 是
+  显式选择，审计会留 `journal.truncated` 缺口标记。
 - `flow.resume` 不再用于同一 run 的继续；控制面多了 `flow.recover`，语义更清楚。
 - `flow-semantics` §10 的 checkpoint 模型、§14 的 loop/repeat 限制、§12 的嵌套边界
   全部改写。

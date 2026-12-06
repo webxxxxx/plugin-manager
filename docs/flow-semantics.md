@@ -337,7 +337,7 @@ call policy 边界、旧定义怎么迁移”。没有答案的票按未定语�
 | 暂停 | `flow_pause_timeout_secs`（0 = 不限） | gate 等待 | 取消 run |
 | 缓存 | `flow_cache_max`（默认 10000） | 缓存条目 | LRU 淘汰；不影响正确性 |
 | 事件记录 | 每 step 256 条 / 64 KiB；每 run 256 KiB；队列 1 MiB | 记录的事件 | 丢弃并标 `events_truncated` / `events_dropped`；不失败 |
-| journal | `flow_journal_max_bytes` | 活跃 run 的 journal 字节 | 先压缩终态；不删活跃 run |
+| journal 上限 | `flow_journal_limit.max_events` / `max_bytes` | 活跃 journal segments | 默认 `pause`；`compact` 切段；`fail` 终态 |
 
 规则：
 
@@ -403,8 +403,8 @@ run 级预算失败（调用/字节）走“立即取消”路径：未 settle �
 
 ### 10.1 一个权威
 
-- 每条 run 一个 append-only `<data>/flow-runs/<run-id>.journal.jsonl`；step 的输入/输出
-  写内容寻址 blob，journal 只存 `sha256:` 引用。
+- 每条 run 一个或多个 append-only segment：`<data>/flow-runs/<run-id>.journal.<first_seq>.jsonl`
+  + `journal.meta`；step 的输入/输出写内容寻址 blob，journal 只存 `sha256:` 引用。
 - `<run-id>.json` 是从 journal 重建的**只读快照**（列表/UI/审计），不是第二份真相。
 - 新 run 不再写 `<data>/flow-checkpoints/`；旧目录不迁移、不读、不自动删。
 - `flow_checkpoint` / `flow_checkpoint_max` / `flow_checkpoint_keep_days` 删除；
@@ -505,7 +505,32 @@ flow.recover <run> [--step <id>] [--item <n>] --retry | --fail | --success
 - snapshot 只在 step 边界写；需要 mid-loop 时用紧凑状态（状态位 + output 引用），
   2-bit bitmap 是二级优化。
 
-### 10.7 嵌套
+### 10.7 上限与 compact
+
+- 上限是策略，不是硬 50k：
+
+  ```jsonc
+  "flow_journal_limit": {
+    "max_events": 50000,   // 0 = 不限
+    "max_bytes": 67108864, // 0 = 不限；只算 journal segments，不算 blob
+    "on_exceed": "compact | pause | fail"
+  }
+  ```
+
+- 两个阈值先到先触发；计数在 snapshot / segment 切换后重置。
+- **默认 `pause`**：在下一次安全边界（step 或 loop item settle 后）进入
+  `paused(reason: journal_limit)`；不丢事件；允许当前 in-flight 批次少量溢出；
+  操作员用 `flow.journal.compact` 或提高上限后 resume。
+- **`compact`**：在安全边界写 snapshot（正常 step 边界；大 loop 允许 item 边界），
+  切新 segment，删掉 snapshot 之前的 segment；写 `journal.truncated{from,to}`。
+  replay 在缺口处显式提示，`flow.resume --from` 指向被删区间时拒绝；不删未 snapshot
+  的尾部。
+- **`fail`**：终态失败，保留 journal 现场，不删。
+- 分段是硬要求：单文件 append-only 不能安全删前缀；用
+  `<run>.journal.<first_seq>.jsonl` + `journal.meta`。
+- `max_bytes` 只算 journal，不算 blob；视频等大对象仍由 retention 管。
+
+### 10.8 嵌套
 
 - v3 只支持 **subflow 嵌套**：outer loop step 调 child flow，child flow 内再 loop；
   child run 有自己的 journal/retention，父只保留 child run 的 output。
