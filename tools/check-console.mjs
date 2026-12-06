@@ -1283,6 +1283,30 @@ const CHECKS = [
     },
   },
   {
+    id: "catalog-refresh-forces-a-sync",
+    run(page) {
+      // The circled refresh on 可安装 / 待更新 must ask the store to sync the
+      // remote catalog (#59/#656); without `cache: false` it just re-reads the
+      // same cached rows and looks like a no-op.
+      const refresh = functionBody(page, "refreshCatalog");
+      if (!refresh.includes("storeSearch('plugin', true)")) {
+        throw new Error("the catalog refresh must ask the store for a fresh listing");
+      }
+      const search = functionBody(page, "storeSearch");
+      if (!search.includes("cache: fresh ? false : undefined")) {
+        throw new Error("storeSearch must pass `cache: false` only for an explicit refresh");
+      }
+      // 设置 → 系统组件 is a background read: it must not sync on every open.
+      if (functionBody(page, "systemCoreCatalog").includes("cache:")) {
+        throw new Error("the system components page must read the cache, not sync");
+      }
+      return "the catalog refresh forces a store sync and the core list stays cached";
+    },
+    mutate(page) {
+      return page.replace("storeSearch('plugin', true)", "storeSearch('plugin')");
+    },
+  },
+  {
     id: "console-has-no-store-token-path",
     run(page) {
       for (const retired of ["storeRpc", "storeToken", "STORE_TOKEN"]) {

@@ -237,13 +237,17 @@ async function storeCall(name, args, timeoutMs) {
 /// Every page of one store search. The store pages by count, and the console
 /// caps a directory at ten pages, so a caller gets the first page's metadata
 /// plus the concatenated items and keeps whatever fields it needs.
-async function storeSearch(kind) {
+async function storeSearch(kind, fresh) {
   const args = {
     kind: kind,
     page: 1,
     scope: 'device',
     platform: HOST.platform || undefined,
-    device: HOST.device || undefined
+    device: HOST.device || undefined,
+    // `cache: false` makes the store sync the remote catalog before it
+    // answers (#59), so an explicit refresh ends with the newest listing. Only
+    // the first page carries it: the rest read the cache the sync just wrote.
+    cache: fresh ? false : undefined
   };
   const first = await storeCall('store.search', args);
   let items = (first && first.items) || [];
@@ -261,7 +265,7 @@ async function refreshCatalog() {
   CATALOG_ERROR = null;
   render();
   try {
-    CATALOG = await storeSearch('plugin');
+    CATALOG = await storeSearch('plugin', true);
   } catch (error) {
     CATALOG = null;
     CATALOG_ERROR = error.message;
