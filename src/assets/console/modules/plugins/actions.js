@@ -78,8 +78,8 @@ function chooseInstallRoot(roots, subject, onPick, onCancel) {
   const dialog = openDialog({
     width: '520px',
     title: '装到哪个插件根？',
-    hint: '包 ' + subject.name + '（' + settingsBytesText(subject.size) +
-      '）。默认选中宿主本来会选的那个根；可以在设置里关掉“手动选择安装位置”。'
+    hint: '包 ' + subject.name + ' · ' + settingsBytesText(subject.size) +
+      '。默认选中宿主本来会选的那个根。'
   });
 
   const fits = roots.filter(function (root) {
@@ -93,7 +93,7 @@ function chooseInstallRoot(roots, subject, onPick, onCancel) {
   const preselected = smallest ? smallest.root : (roots[0] || {}).root;
 
   const list = document.createElement('div');
-  list.className = 'roots';
+  list.className = 'roots root-picker';
   let chosen = preselected;
   roots.forEach(function (root) {
     const row = document.createElement('label');
@@ -108,17 +108,39 @@ function chooseInstallRoot(roots, subject, onPick, onCancel) {
     radio.disabled = !usable;
     radio.onchange = function () { chosen = root.root; };
     row.appendChild(radio);
+    // Two lines per root: the path (mono, may wrap) above the numbers, so a
+    // long Windows path never squeezes the capacity note (#662).
+    const main = document.createElement('span');
+    main.className = 'root-picker-main';
     const path = document.createElement('span');
     path.className = 'root-row-path';
-    path.textContent = root.root + (root.default ? '（默认）' : '');
-    row.appendChild(path);
+    path.textContent = root.root;
+    if (root.default) {
+      const badge = document.createElement('span');
+      badge.className = 'root-picker-badge';
+      badge.textContent = '默认';
+      path.appendChild(badge);
+    }
     const note = document.createElement('span');
     note.className = 'roots-note';
-    note.textContent = room + ' · 已装 ' + (root.plugins || 0) + ' 个' + (usable ? '' : ' · 放不下');
-    row.appendChild(note);
+    note.textContent = room + ' · 已装 ' + (root.plugins || 0) + ' 个';
+    if (!usable) {
+      const blocked = document.createElement('span');
+      blocked.className = 'root-picker-blocked';
+      blocked.textContent = '放不下';
+      note.appendChild(document.createTextNode(' · '));
+      note.appendChild(blocked);
+    }
+    main.append(path, note);
+    row.appendChild(main);
     list.appendChild(row);
   });
-  dialog.body.appendChild(list);
+  // The setting lives one page away; the dialog says so once, below the list,
+  // instead of doubling the header hint (#662).
+  const foot = document.createElement('p');
+  foot.className = 'root-picker-foot';
+  foot.textContent = '不想每次选择？在设置里关掉「手动选择安装位置」。';
+  dialog.body.append(list, foot);
 
   dialog.actions.appendChild(button('取消', 'ghost', function () {
     dialog.close();
