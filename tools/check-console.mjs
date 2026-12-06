@@ -1267,33 +1267,11 @@ const CHECKS = [
     },
   },
   {
-    id: "store-missing-points-at-settings",
-    run(page) {
-      const tabs = functionBody(page, "renderTabs");
-      for (const needle of ["$('storeMissing').hidden = hasStore", "$('openStore').hidden = !hasStore"]) {
-        if (!tabs.includes(needle)) throw new Error("the missing-store state is not rendered: " + needle);
-      }
-      if (!page.includes("openSettings('系统组件')")) {
-        throw new Error("a missing store must point at the settings page");
-      }
-      if (page.includes("ensureStarted(STORE)")) {
-        throw new Error("a core store must never be started");
-      }
-      return "a missing store says so and offers 设置 → 系统组件";
-    },
-    mutate(page) {
-      return page.replace("$('storeMissing').hidden = hasStore;", "$('storeMissing').hidden = true;");
-    },
-  },
-  {
     id: "store-ui-is-the-store-page",
     run(page) {
       const open = functionBody(page, "openStoreUI");
-      for (const needle of ["plugin.id === 'store-ui'", "openPluginUI(page)", "refreshCatalog()"]) {
+      for (const needle of ["plugin.id === 'store-ui'", "openPluginUI(page)", "refreshCatalog()", "VIEW = 'available'"]) {
         if (!open.includes(needle)) throw new Error("the store page shortcut is not wired: " + needle);
-      }
-      if (!open.includes("可安装")) {
-        throw new Error("an absent store UI must point at 可安装");
       }
       return "the store page is the store-ui plugin row";
     },

@@ -139,12 +139,3 @@
   .catalog-actions { justify-content:flex-start; }
   .install-job { margin:10px 0 0; }
 }
-
-/* The catalog source is a host-managed core component (#646), so a missing
-   store is a first-class state: say what is missing and offer the settings
-   page that installs it, instead of silently hiding 可安装. */
-.store-missing { display:flex; align-items:center; gap:10px; margin:12px 24px 0; padding:10px 12px; border:1px solid #f0d3d3; border-radius:10px; background:#fff9f9; color:#8a3d3d; font-size:12.5px; }
-.store-missing span { min-width:0; }
-.store-missing button { flex:none; margin-left:auto; }
-.store-missing[hidden] { display:none; }
-.catalog-store { flex:none; height:40px; padding:0 14px; font-size:13px; }
