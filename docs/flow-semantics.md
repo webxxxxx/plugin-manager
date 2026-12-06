@@ -337,7 +337,7 @@ call policy 边界、旧定义怎么迁移”。没有答案的票按未定语�
 | 暂停 | `flow_pause_timeout_secs`（0 = 不限） | gate 等待 | 取消 run |
 | 缓存 | `flow_cache_max`（默认 10000） | 缓存条目 | LRU 淘汰；不影响正确性 |
 | 事件记录 | 每 step 256 条 / 64 KiB；每 run 256 KiB；队列 1 MiB | 记录的事件 | 丢弃并标 `events_truncated` / `events_dropped`；不失败 |
-| journal 上限 | `flow_journal_limit.max_events` / `max_bytes` | 活跃 journal segments | 默认 `pause`；`compact` 切段；`fail` 终态 |
+| journal 上限 | `flow_journal_max_events` / `flow_journal_max_bytes` | 活跃 journal segments | 默认 `pause`；`compact` 切段；`fail` 终态 |
 
 规则：
 
@@ -495,29 +495,29 @@ flow.recover <run> [--step <id>] [--item <n>] --retry | --fail | --success
 | `run.finished` | state、error | 终态 |
 | `notification.queued/sent/failed` | target、state | 通知 |
 | `output.pruned` | scope、output、reason | 保留策略删除 |
+| `journal.truncated` | from、to | compact 删旧段 |
 
 - 强制 fsync：`run.queued`、`step.dispatched`、`step.completed`、`run.finished`、
   `notification.queued`、`gate.paused` / `gate.approved`、`step.recovery_decided`。
 - `flow_journal_fsync = event | tick`；默认 `tick`；tick 的 commit 必须在 invoke / ack /
   外部可见动作之前。`event` 留给测试、排查与 tiny 档。
 - journal 写失败 fail closed：不派发，run 进 `paused(reason: storage)` 或 failed。
-- 单 run 上限 50,000 事件；超限写 `run.truncated` + snapshot，不静默丢。
-- snapshot 只在 step 边界写；需要 mid-loop 时用紧凑状态（状态位 + output 引用），
-  2-bit bitmap 是二级优化。
+- 单 run 的保留上限是策略（§10.7），不是硬 50,000；超限按 `on_exceed` 处理，不静默丢。
+- snapshot 正常在 step 边界写；compact 允许 loop item 边界，两者都只存紧凑状态
+  （状态位 + output 引用），不复制 per-item outputs。
 
 ### 10.7 上限与 compact
 
-- 上限是策略，不是硬 50k：
+- 上限是策略，不是硬 50k（`svcd.conf` 用扁平键）：
 
-  ```jsonc
-  "flow_journal_limit": {
-    "max_events": 50000,   // 0 = 不限
-    "max_bytes": 67108864, // 0 = 不限；只算 journal segments，不算 blob
-    "on_exceed": "compact | pause | fail"
-  }
+  ```ini
+  flow_journal_fsync = event | tick          # 默认 tick
+  flow_journal_max_events = 50000            # 0 = 不限
+  flow_journal_max_bytes = 67108864          # 0 = 不限；只算 journal segments，不算 blob
+  flow_journal_on_exceed = compact | pause | fail   # 默认 pause
   ```
 
-- 两个阈值先到先触发；计数在 snapshot / segment 切换后重置。
+- 两个阈值先到先触发；计数在 compact / segment 切换后按保留段重算。
 - **默认 `pause`**：在下一次安全边界（step 或 loop item settle 后）进入
   `paused(reason: journal_limit)`；不丢事件；允许当前 in-flight 批次少量溢出；
   操作员用 `flow.journal.compact` 或提高上限后 resume。
@@ -854,11 +854,11 @@ item 各算一次调用预算与并行名额。
 | 预算与队列 | `src/orchestrate/ops/engine/{admit,tick}.rs`、`run/dispatch.rs` |
 | 通知 | `src/orchestrate/ops/notify.rs` |
 
-### 14.2 v3 目标（ADR-0055，未实现）
+### 14.2 v3 目标（ADR-0055；journal store 已实现，#692 接引擎）
 
 | 目标 | 说明 |
 |---|---|
-| journal 唯一权威 | `<run>.journal.jsonl` + blob；`<run>.json` 只做派生快照 |
+| journal 唯一权威 | `<run>.journal.<first_seq>.jsonl` + `journal.meta` + blob；`<run>.json` 只做派生快照（#692 接线） |
 | 同一 run 恢复 | `queued` 重新入队；`paused` 恢复；`running` 按未知策略处理 |
 | `flow.recover` | 未知非幂等写的 retry / fail / success（success 必带 mapped output） |
 | 重放 | `flow.replay` audit + `flow.resume --from` result replay；不做 deterministic replay |
@@ -866,7 +866,8 @@ item 各算一次调用预算与并行名额。
 | 无历史兼容 | 删除 `flow_checkpoints` / `flow_checkpoint`；旧 checkpoint 不迁移 |
 
 实现前，`main` 的 v2 checkpoint 行为不变；`flow-semantics` §10 的 v3 契约以
-ADR-0055 为准。
+ADR-0055 为准。#691 已落 store/reader（分段、fsync、上限/compact、snapshot、
+读取器），run 行为切换、`<run>.json` 投影与 `flow.recover` 在 #692。
 
 ### 14.3 `[P0]` 历史决定（#625，已实现）
 
@@ -906,3 +907,7 @@ v2 已知偏差（v3 实现时一并消除）：
 - 2026-12-07：ADR-0055 改写 §10 为 journal/恢复/重放；§7 移除 checkpoint call policy；
   §9 增加 interrupted/recover 与 child run retention；§12 明确同一 flow 内嵌套 loop
   不做；§14 标出 v3 目标与当前 v2 的差异。
+- 2026-12-07：#691 落地 journal store（分段、fsync、上限/compact、snapshot、读取器）；
+  `svcd.conf` 用扁平键 `flow_journal_fsync` / `flow_journal_max_events` /
+  `flow_journal_max_bytes` / `flow_journal_on_exceed`，不再写 `flow_journal_limit`
+  对象。

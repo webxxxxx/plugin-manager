@@ -4,8 +4,9 @@
 
 Accepted（2026-12-07，#669）。扩展 [ADR-0052](0052-flow-is-a-composite-service.md)；
 取代 [flow-semantics](../flow-semantics.md) §10 的 checkpoint/resume 契约，以及 #625
-「loop/repeat 不作恢复点」的限制。本文是 v3 的目标契约；当前 `main` 仍是 v2
-checkpoint 实现，落地见 spec / 实现票。
+「loop/repeat 不作恢复点」的限制。本文是 v3 的目标契约；#691 已落 journal
+store/reader，引擎接线与 run 行为切换见 #692。当前 `main` 的 run 行为仍是 v2
+checkpoint。
 
 ## Context
 
@@ -65,7 +66,7 @@ P1（[#673](https://github.com/webxxxxx/plugin-manager/issues/673)）用一次�
 | `run.queued` | input、trigger、flow revision、binding | 入队、返回 run id 前 |
 | `run.started` | — | 开始调度 |
 | `step.admitted` | join、needs 终态、when | 准入判定后 |
-| `step.dispatched` | target、attempt、item、input、call id、capability version | `invoke` 前 |
+| `step.dispatched` | target、attempt、item、input、call id、capability version、revision | `invoke` 前 |
 | `step.completed` | state、output、class、detail | 调用完成后 |
 | `step.settled` | 终态、output、cached/resumed | 写回 run 记录/预算后 |
 | `gate.paused` / `gate.approved` | note | gate 进入/批准 |
@@ -74,9 +75,10 @@ P1（[#673](https://github.com/webxxxxx/plugin-manager/issues/673)）用一次�
 | `run.finished` | state、error | 终态 |
 | `notification.queued/sent/failed` | target、state | 通知 |
 | `output.pruned` | scope、output、reason | 保留策略删除 |
+| `journal.truncated` | from、to | compact 删旧段 |
 
 大对象不进 journal；`step.completed` / `step.settled` 的 output 是 blob 引用。
-单 run 上限 50,000 事件；超限写 `run.truncated` + snapshot，不静默丢。
+单 run 的保留上限是策略（§10），不是硬 50,000；超限按 `on_exceed` 处理，不静默丢。
 
 ### 4. fsync 与批处理
 
@@ -164,17 +166,16 @@ flow.recover <run> [--step <id>] [--item <n>] --retry | --fail | --success
 
 ### 10. 上限、压缩与保留
 
-- 上限是策略，不是硬 50k：
+- 上限是策略，不是硬 50k（`svcd.conf` 是扁平 `key = value`，不写 JSON 对象）：
 
-  ```jsonc
-  "flow_journal_limit": {
-    "max_events": 50000,   // 0 = 不限
-    "max_bytes": 67108864, // 0 = 不限；只算 journal segments，不算 blob
-    "on_exceed": "compact | pause | fail"
-  }
+  ```ini
+  flow_journal_fsync = event | tick          # 默认 tick
+  flow_journal_max_events = 50000            # 0 = 不限
+  flow_journal_max_bytes = 67108864          # 0 = 不限；只算 journal segments，不算 blob
+  flow_journal_on_exceed = compact | pause | fail   # 默认 pause
   ```
 
-  - 两个阈值先到先触发；计数在 snapshot / segment 切换后重置。
+  - 两个阈值先到先触发；计数在 compact / segment 切换后按保留段重算。
   - 默认 `on_exceed = pause`。
 - **`pause`（默认）**：在下一次安全边界（step 或 loop item settle 后）进入
   `paused(reason: journal_limit)`；不丢事件；允许当前 in-flight 批次少量溢出；
@@ -196,7 +197,8 @@ flow.recover <run> [--step <id>] [--item <n>] --retry | --fail | --success
   [#690](https://github.com/webxxxxx/plugin-manager/issues/690)。
 - 不迁移旧 checkpoint；旧 `flow-checkpoints/` 由用户自行归档/删除。
 - 删除 `flow_checkpoint` / `flow_checkpoint_max` / `flow_checkpoint_keep_days`；
-  新增 `flow_journal_fsync` / `flow_journal_limit`。
+  新增 `flow_journal_fsync` / `flow_journal_max_events` / `flow_journal_max_bytes` /
+  `flow_journal_on_exceed`。
 - `flow.resume` 语义收窄为「已终态 run 的重跑」；新增 `flow.recover` / `flow.replay`。
 - `flow.checkpoints` / `flow.checkpoint.clean` 删除；`flow.runs` / `flow.run` 仍可用。
 

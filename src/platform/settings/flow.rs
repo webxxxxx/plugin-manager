@@ -25,6 +25,66 @@ impl FlowStore {
     }
 }
 
+/// journal 强制事件的落盘时机（#691）。默认 `tick`：同一 tick 的强制事件
+/// append 后一次 commit，commit 必须在 invoke / ack 之前。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum JournalFsync {
+    Event,
+    #[default]
+    Tick,
+}
+
+impl JournalFsync {
+    pub fn parse(value: &str) -> Option<JournalFsync> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "event" => Some(JournalFsync::Event),
+            "tick" => Some(JournalFsync::Tick),
+            _ => None,
+        }
+    }
+}
+
+/// 超过 journal 上限时的动作（#691）。默认 `pause`，不悄悄丢审计。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum JournalOnExceed {
+    Compact,
+    #[default]
+    Pause,
+    Fail,
+}
+
+impl JournalOnExceed {
+    pub fn parse(value: &str) -> Option<JournalOnExceed> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "compact" => Some(JournalOnExceed::Compact),
+            "pause" => Some(JournalOnExceed::Pause),
+            "fail" => Some(JournalOnExceed::Fail),
+            _ => None,
+        }
+    }
+}
+
+/// journal 的 fsync 与上限（#691）。`max_events`/`max_bytes` 为 0 表示不限；
+/// `max_bytes` 只算 journal segments，不算 blob。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct JournalSettings {
+    pub fsync: JournalFsync,
+    pub max_events: u64,
+    pub max_bytes: u64,
+    pub on_exceed: JournalOnExceed,
+}
+
+impl Default for JournalSettings {
+    fn default() -> JournalSettings {
+        JournalSettings {
+            fsync: JournalFsync::Tick,
+            max_events: 50_000,
+            max_bytes: 64 * 1024 * 1024,
+            on_exceed: JournalOnExceed::Pause,
+        }
+    }
+}
+
 /// The resolved executor bounds plus the per-flow defaults (#490 section 1).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FlowSettings {
@@ -47,6 +107,8 @@ pub struct FlowSettings {
     pub checkpoint_max: usize,
     /// Checkpoint directories older than this are removed.
     pub checkpoint_keep_days: u32,
+    /// journal 的 fsync 与上限（#691）。
+    pub journal: JournalSettings,
     /// Steps one run may dispatch before it fails (default 1024, #578).
     pub max_steps_per_run: u32,
     /// Output bytes one run may accumulate (default 8 MiB, #578).
@@ -88,6 +150,16 @@ impl Settings {
             checkpoint_keep_days: self
                 .flow_checkpoint_keep_days
                 .unwrap_or_else(|| self.flow_runs_keep_days.unwrap_or(7)),
+            journal: JournalSettings {
+                fsync: self.flow_journal_fsync.unwrap_or_default(),
+                max_events: self
+                    .flow_journal_max_events
+                    .unwrap_or(JournalSettings::default().max_events),
+                max_bytes: self
+                    .flow_journal_max_bytes
+                    .unwrap_or(JournalSettings::default().max_bytes),
+                on_exceed: self.flow_journal_on_exceed.unwrap_or_default(),
+            },
             max_steps_per_run: self.flow_max_steps_per_run.unwrap_or(1024),
             max_bytes_per_run: self.flow_max_bytes_per_run.unwrap_or(8 * 1024 * 1024),
             max_run_secs: self.flow_max_run_secs.unwrap_or(0),
@@ -117,6 +189,10 @@ pub(super) fn is_key(key: &str) -> bool {
             | "flow_checkpoint"
             | "flow_checkpoint_max"
             | "flow_checkpoint_keep_days"
+            | "flow_journal_fsync"
+            | "flow_journal_max_events"
+            | "flow_journal_max_bytes"
+            | "flow_journal_on_exceed"
             | "flow_max_steps_per_run"
             | "flow_max_bytes_per_run"
             | "flow_max_run_secs"
@@ -178,6 +254,32 @@ pub(super) fn parse(
             .map(|value| settings.flow_checkpoint_max = Some(value as usize)),
         "flow_checkpoint_keep_days" => parse_range(value, key, index, 1, 365)
             .map(|value| settings.flow_checkpoint_keep_days = Some(value as u32)),
+        "flow_journal_fsync" => match JournalFsync::parse(value) {
+            Some(mode) => {
+                settings.flow_journal_fsync = Some(mode);
+                Ok(())
+            }
+            None => Err(format!(
+                "line {}: invalid flow_journal_fsync {:?} (event|tick)",
+                index + 1,
+                value
+            )),
+        },
+        "flow_journal_max_events" => parse_range(value, key, index, 0, 10_000_000)
+            .map(|value| settings.flow_journal_max_events = Some(value)),
+        "flow_journal_max_bytes" => parse_range(value, key, index, 0, 1_073_741_824)
+            .map(|value| settings.flow_journal_max_bytes = Some(value)),
+        "flow_journal_on_exceed" => match JournalOnExceed::parse(value) {
+            Some(action) => {
+                settings.flow_journal_on_exceed = Some(action);
+                Ok(())
+            }
+            None => Err(format!(
+                "line {}: invalid flow_journal_on_exceed {:?} (compact|pause|fail)",
+                index + 1,
+                value
+            )),
+        },
         "flow_max_steps_per_run" => parse_range(value, key, index, 1, 100_000)
             .map(|value| settings.flow_max_steps_per_run = Some(value as u32)),
         "flow_max_bytes_per_run" => parse_range(value, key, index, 1, 1_073_741_824)

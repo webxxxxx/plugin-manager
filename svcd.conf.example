@@ -168,6 +168,18 @@ bind = 127.0.0.1:8787
 # flow_checkpoint = off
 # flow_checkpoint_max = 64
 # flow_checkpoint_keep_days = 7
+# journal（#691）：run 的持久状态是 append-only journal（<data>/flow-runs/
+# <run>.journal.<first_seq>.jsonl + <run>.journal.meta），事件里的输入/输出只存
+# blob 引用。journal store 已实现；引擎接线在 #692，接线前这些键只被解析，
+# 不改变 run 行为。`flow_journal_fsync` 决定强制事件何时落盘：tick（默认）同一
+# tick 一次 commit，event 每条立即 fsync。上限是两个先到先触发的阈值（0 = 不限）；
+# `flow_journal_max_bytes` 只算 journal segments，不算 blob。
+# `flow_journal_on_exceed`：pause（默认）停在下一个安全边界等处理，compact 写
+# snapshot/切段/删旧段，fail 终态失败并保留现场。
+# flow_journal_fsync = tick
+# flow_journal_max_events = 50000
+# flow_journal_max_bytes = 67108864
+# flow_journal_on_exceed = pause
 # 单个 run 自己的预算：目标调用次数（1..100000）、累计输出字节（1..1 GiB）、
 # 墙钟秒数（0 = 不限，最大 86400）。步数或字节超限判 run failed，墙钟超时按取消处理。
 # flow_max_steps_per_run = 1024

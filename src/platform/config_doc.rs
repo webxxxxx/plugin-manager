@@ -90,6 +90,8 @@ mod tests {
             ("log_level", _) => "info",
             ("close_action", _) => "tray",
             ("flow_runs_store", _) => "file",
+            ("flow_journal_fsync", _) => "tick",
+            ("flow_journal_on_exceed", _) => "pause",
             ("host_blocking_threads", _) => "2",
             ("flow_retry_attempts", _) => "3",
             ("flow_target_concurrency", _) => "svc:4",

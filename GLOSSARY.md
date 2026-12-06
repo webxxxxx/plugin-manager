@@ -252,7 +252,7 @@ _Avoid_: 审批流、审批节点、断点
 _Avoid_: 顶层 run、主 run
 
 **子流（Subflow）**:
-一条 flow 的 step 以另一条 flow 的入口能力为 target 时，这次调用就是子流：复合服务与普通服务不可区分，所以可以继续嵌套。子流是独立的 run（自己的预算/并发/checkpoint/取消），记录里用 `parent_run`/`parent_step` 指回父；父取消或父 step 超时会级联取消子 run。详见 [docs/flow-subflows.md](docs/flow-subflows.md)。
+一条 flow 的 step 以另一条 flow 的入口能力为 target 时，这次调用就是子流：复合服务与普通服务不可区分，所以可以继续嵌套。子流是独立的 run（自己的预算/并发/journal 与保留/取消），记录里用 `parent_run`/`parent_step` 指回父；父取消或父 step 超时会级联取消子 run。详见 [docs/flow-subflows.md](docs/flow-subflows.md)。
 _Avoid_: 子图、内联子流程、嵌套 flow 语法
 
 **子运行（Child run）**:
@@ -264,7 +264,7 @@ step 的 `cache: true`：只读、无 stream 的步骤按 (target, 解析后的�
 _Avoid_: 记忆化、结果缓存、预计算
 
 **journal（运行日志）**:
-每条 run 的 append-only 事件日志 `<data>/flow-runs/<id>.journal.jsonl`；step 输入/输出走 blob，journal 只存 `sha256:` 引用。v3 里它是权威状态，`<run>.json` 是从它重建的只读快照（ADR-0055）。当前 `main` 仍是 v2 checkpoint，v3 未实现。
+每条 run 一个或多个 append-only 事件段 `<data>/flow-runs/<id>.journal.<first_seq>.jsonl`，加 `<id>.journal.meta` 与 `<id>.snapshot.<seq>.json`；step 输入/输出走 blob，journal 只存 `sha256:` 引用。v3 里它是权威状态，`<run>.json` 是从它重建的只读快照（ADR-0055）。store/reader 已落（#691），引擎接线与 `<run>.json` 投影见 #692；当前 `main` 的 run 行为仍是 v2 checkpoint。
 _Avoid_: 日志（`flows.log` 是审计线）、checkpoint
 
 **恢复（Recovery）**:

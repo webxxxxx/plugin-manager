@@ -30,6 +30,7 @@ use crate::platform::settings::FlowSettings;
 
 use super::calls::{StepCalls, StepDone, StepEventMsg, EVENT_QUEUE};
 use super::checkpoint::CheckpointStore;
+use super::journal::JournalStore;
 use super::log_line;
 use super::notify::Notifier;
 use super::run::{ActiveRun, RetryLimits, RunBudget, RunEnd, RunEnv};
@@ -128,6 +129,9 @@ pub struct Engine {
     target_in_flight: std::collections::BTreeMap<String, u32>,
     store: FileStore,
     checkpoints: CheckpointStore,
+    /// journal 根与配置（#691）。#692 才把 writer/reader 接进引擎；启动时先
+    /// 清掉上一次原子写失败留下的 `.tmp`。
+    journal: JournalStore,
     ring: Ring,
     log: Option<LogSink>,
     /// The directory `flows.log` lives in, for the fallback when the sink
@@ -172,6 +176,7 @@ impl Engine {
                 keep_days: settings.checkpoint_keep_days,
             },
         );
+        let journal = JournalStore::new(&config.paths.data_dir, settings.journal.into());
         let ring = Ring::new(128, 2 * 1024 * 1024);
         let log = LogSink::open(&config.paths.logs_dir, "flows", &config.limits).ok();
         let logs_dir = config.paths.logs_dir.clone();
@@ -211,6 +216,7 @@ impl Engine {
             target_in_flight: std::collections::BTreeMap::new(),
             store,
             checkpoints,
+            journal,
             ring,
             log,
             logs_dir,
@@ -247,6 +253,23 @@ impl Engine {
     /// event loop begins.
     pub fn restore(&mut self, clock: &Clock) {
         let now_ms = clock.epoch_ms();
+        // journal 的原子写在没有 writer 的启动阶段只会留下 `.tmp`；清掉它们，
+        // 不碰任何 segment/snapshot/meta。
+        match self.journal.cleanup_tmp() {
+            Ok(0) => {}
+            Ok(count) => log_line(
+                &mut self.log,
+                now_ms,
+                Level::Debug,
+                &format!("removed {count} journal temp file(s)"),
+            ),
+            Err(error) => log_line(
+                &mut self.log,
+                now_ms,
+                Level::Warn,
+                &format!("journal temp cleanup failed: {error}"),
+            ),
+        }
         let repaired = self.store.mark_interrupted(&iso8601(now_ms));
         let repaired_checkpoints = self.checkpoints.mark_interrupted(&iso8601(now_ms));
         if repaired_checkpoints > 0 {

@@ -29,8 +29,9 @@
 | 资源 | 内存预算（字节、百分比、自动）、CPU 预算（软闸 + 内核硬限）、workload 形状 | `svcd.conf`、`svc config tune` |
 
 > **v3 持久执行（目标契约）**：journal 成为 flow run 的权威状态，支持同一 run 恢复、
-> `flow.recover`、audit/result replay 与 loop item 级恢复；当前 `main` 仍是 v2
-> checkpoint。见 [ADR-0055](docs/adr/0055-flow-journal-is-the-authority.md)。实现后
+> `flow.recover`、audit/result replay 与 loop item 级恢复；journal store/reader 已落
+> （#691），引擎接线与 run 行为切换在 #692，当前 run 行为仍是 v2 checkpoint。
+> 见 [ADR-0055](docs/adr/0055-flow-journal-is-the-authority.md)。实现后
 > `flow.checkpoints` / `flow.checkpoint.clean` 与 `flow_checkpoint*` 配置会删除；
 > journal 上限默认 `pause`，`compact` 才切段丢旧前缀。
 
@@ -396,6 +397,10 @@ cpu_budget_percent = 90             # 软闸 + cgroup / Job Object 硬限
 | `flow_checkpoint` | off | 流的默认 checkpoint 开关；流里的 `checkpoint` 覆盖；开启后每步落盘，可跨重启恢复。 | 重启 daemon |
 | `flow_checkpoint_max` | 64（1..10000） | 最多保留多少个带 checkpoint 的 run。 | 重启 daemon |
 | `flow_checkpoint_keep_days` | 7（1..365，缺省跟随 `flow_runs_keep_days`） | checkpoint 目录最多保留几天；run 记录被淘汰时其 checkpoint 级联删除，所以实际窗口还受 `flow_runs_max`/`flow_runs_keep_days` 约束。 | 重启 daemon |
+| `flow_journal_fsync` | tick | 强制 journal 事件的落盘时机：`tick` 同一 tick 一次 commit（commit 仍在 invoke/ack 之前），`event` 每条立即 fsync。 | 重启 daemon |
+| `flow_journal_max_events` | 50000（0..10000000，0 = 不限） | 单 run 保留段的事件上限；到上限按 `flow_journal_on_exceed` 处理。 | 重启 daemon |
+| `flow_journal_max_bytes` | 67108864（0..1073741824，0 = 不限） | 单 run 保留段的字节上限，只算 journal segments、不算 blob；与事件上限先到先触发。 | 重启 daemon |
+| `flow_journal_on_exceed` | pause | 超过 journal 上限时：`pause` 停在下一个安全边界等处理，`compact` 写 snapshot/切段/删旧段，`fail` 终态失败并保留现场。 | 重启 daemon |
 | `flow_max_steps_per_run` | 1024（1..100000） | 一个 run 最多发起多少次目标调用（每次尝试算一次）；超过即该 run 失败，detail 带预算。 | 重启 daemon |
 | `flow_max_bytes_per_run` | 8388608（1..1073741824） | 一个 run 所有步骤输出累计的字节上限；超过即该 run 失败，detail 带预算。 | 重启 daemon |
 | `flow_max_run_secs` | 0（0..86400，0 = 不限） | 一个 run 从 started 起最多跑多少秒；超时按取消处理（与 `flow.cancel` 同一路径），已完成的步骤保留。 | 重启 daemon |

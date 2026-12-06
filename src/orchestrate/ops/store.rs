@@ -13,6 +13,8 @@ use std::path::{Path, PathBuf};
 use crate::orchestrate::model::run::{NotificationState, RunRecord, RunState};
 use crate::platform::clock::iso8601;
 
+use super::journal::RUNS_DIR;
+
 /// Retention bounds from `flow_runs_max` / `flow_runs_keep_days`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StoreLimits {
@@ -30,7 +32,7 @@ pub struct FileStore {
 impl FileStore {
     pub fn new(data_dir: &Path, limits: StoreLimits) -> FileStore {
         FileStore {
-            root: data_dir.join("flow-runs"),
+            root: data_dir.join(RUNS_DIR),
             limits,
         }
     }

@@ -81,6 +81,14 @@ pub struct Settings {
     pub flow_checkpoint: Option<bool>,
     pub flow_checkpoint_max: Option<usize>,
     pub flow_checkpoint_keep_days: Option<u32>,
+    /// journal 强制事件的落盘时机（`event` / `tick`，默认 tick，#691）。
+    pub flow_journal_fsync: Option<JournalFsync>,
+    /// 单 run 保留段的事件上限；0 = 不限（#691）。
+    pub flow_journal_max_events: Option<u64>,
+    /// 单 run 保留段的字节上限；0 = 不限（#691）。
+    pub flow_journal_max_bytes: Option<u64>,
+    /// 超过 journal 上限时的动作（compact / pause / fail，默认 pause，#691）。
+    pub flow_journal_on_exceed: Option<JournalOnExceed>,
     /// Steps one run may dispatch, 1..100000 (#578).
     pub flow_max_steps_per_run: Option<u32>,
     /// Output bytes one run may accumulate, 1..=1 GiB (#578).
@@ -275,7 +283,7 @@ mod values;
 
 pub use close_action::CloseAction;
 #[cfg_attr(not(feature = "flow"), allow(unused_imports))]
-pub use flow::{FlowSettings, FlowStore};
+pub use flow::{FlowSettings, FlowStore, JournalFsync, JournalOnExceed, JournalSettings};
 
 #[cfg(any(test, feature = "http"))]
 pub use values::parse_byte_size;

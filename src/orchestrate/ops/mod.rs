@@ -14,6 +14,7 @@ pub mod calls;
 pub mod checkpoint;
 pub mod engine;
 pub mod eval;
+pub mod journal;
 mod notify;
 pub mod resume;
 pub mod run;
