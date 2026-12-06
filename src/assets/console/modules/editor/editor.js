@@ -68,8 +68,8 @@ function openFlowEditor(flowId) {
       status: 'idle',
       servers: [],
       error: '',
-      statusCode: 0,
       openServer: null,
+      autoOpened: false,
       tools: {},
       serversPending: null
     },
@@ -271,7 +271,7 @@ function flowEditorFieldIssues(docKey, step, field) {
   const index = steps.findIndex(function (item) { return item.id === step.id; });
   if (index < 0) return [];
   const prefix = '/flow/steps/' + index + '/' + field;
-  return (state.issues || []).filter(function (issue) {
+  return (state.issues || []).concat(state.mcpIssues || []).filter(function (issue) {
     return issue.docKey === docKey && issue.path &&
       (issue.path === prefix || issue.path.indexOf(prefix + '/') === 0);
   });
@@ -711,6 +711,11 @@ function flowEditorMcp() {
   return FLOW_EDITOR ? FLOW_EDITOR.mcp : null;
 }
 
+function flowEditorIsMcpStep(step) {
+  // 编辑器只创建 mcp.call 节点；mcp.tools 是目录能力，不在这里当工具节点。
+  return !!step && step.target === 'mcp.call';
+}
+
 function flowEditorMcpErrorText(error) {
   const message = (error && error.message) || '未知错误';
   if (error && error.timeout) return '读取 MCP 目录超时：' + message;
@@ -723,6 +728,9 @@ function flowEditorMcpErrorText(error) {
     return (/未运行/.test(message) ? 'MCP 系统组件未运行：' : 'MCP 配置不可用：') + message;
   }
   if (error && (error.status === 401 || error.status === 403)) return 'MCP 鉴权失败：' + message;
+  if (/超时|timeout/i.test(message)) return 'MCP 工具调用超时：' + message;
+  if (/鉴权|unauthorized|forbidden|(^|[^0-9])(401|403)([^0-9]|$)/i.test(message)) return 'MCP 鉴权失败：' + message;
+  if (/回环|loopback/i.test(message)) return 'MCP 回环拒绝：' + message;
   return '读取 MCP 目录失败：' + message;
 }
 
@@ -759,7 +767,6 @@ function flowEditorMcpLoadServers(force) {
   if (force) mcp.serversPending = null;
   mcp.status = 'loading';
   mcp.error = '';
-  mcp.statusCode = 0;
   const request = api('/api/v1/mcp/servers', { timeout: 20000 }).then(function (body) {
     if (FLOW_EDITOR !== state || mcp.serversSeq !== seq) return [];
     const servers = (Array.isArray(body.servers) ? body.servers : []).filter(function (server) {
@@ -768,7 +775,6 @@ function flowEditorMcpLoadServers(force) {
     mcp.servers = servers;
     mcp.status = 'ready';
     mcp.error = '';
-    mcp.statusCode = 0;
     if (force) {
       mcp.tools = {};
       mcp.openServer = null;
@@ -780,7 +786,6 @@ function flowEditorMcpLoadServers(force) {
     if (FLOW_EDITOR !== state || mcp.serversSeq !== seq) return [];
     mcp.status = 'error';
     mcp.error = flowEditorMcpErrorText(error);
-    mcp.statusCode = (error && error.status) || 0;
     flowEditorMcpRefreshIssues();
     return [];
   });
@@ -805,26 +810,25 @@ function flowEditorMcpTool(server, tool) {
   return null;
 }
 
-/// 读取一个 server 的工具清单。`refresh` 透传给宿主（包内缓存；
-/// refresh:true 表示让包重新拉取）。`force` 只控制编辑器是否复用本地缓存。
-function flowEditorMcpLoadTools(server, refresh, force) {
+/// 读取一个 server 的工具清单。`refreshHost` 透传给宿主（true 让包重新拉取）；
+/// `forceLocal` 只控制编辑器是否复用本地缓存。
+function flowEditorMcpLoadTools(server, refreshHost, forceLocal) {
   const state = FLOW_EDITOR;
   if (!state || !state.mcp || !server || !flowEditorMcpServer(server)) return Promise.resolve(null);
   const mcp = state.mcp;
   const current = mcp.tools[server];
-  if (!force && current && current.status === 'ready') return Promise.resolve(current);
+  if (!forceLocal && current && current.status === 'ready') return Promise.resolve(current);
   if (current && current.pending) return current.pending;
   const seq = ((current && current.seq) || 0) + 1;
   const entry = {
     status: 'loading',
     tools: current && current.tools ? current.tools : [],
     error: '',
-    statusCode: 0,
     seq: seq,
     pending: null
   };
   mcp.tools[server] = entry;
-  const body = refresh ? { server: server, refresh: true } : { server: server };
+  const body = refreshHost ? { server: server, refresh: true } : { server: server };
   const request = api('/api/v1/mcp/tools', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -837,14 +841,12 @@ function flowEditorMcpLoadTools(server, refresh, force) {
     });
     entry.status = 'ready';
     entry.error = '';
-    entry.statusCode = 0;
     flowEditorMcpRefreshIssues();
     return entry;
   }).catch(function (error) {
     if (FLOW_EDITOR !== state || mcp.tools[server] !== entry || entry.seq !== seq) return entry;
     entry.status = 'error';
     entry.error = flowEditorMcpErrorText(error);
-    entry.statusCode = (error && error.status) || 0;
     flowEditorMcpRefreshIssues();
     return entry;
   }).then(function (value) {
@@ -861,7 +863,7 @@ function flowEditorMcpUsedServers() {
   if (!state) return [];
   Object.keys(state.docs).forEach(function (docKey) {
     flowEditorSteps(docKey).forEach(function (step) {
-      if (step.target !== 'mcp.call' && step.target !== 'mcp.tools') return;
+      if (!flowEditorIsMcpStep(step)) return;
       const input = step.input && typeof step.input === 'object' ? step.input : {};
       if (typeof input.server === 'string' && input.server.trim()) seen[input.server.trim()] = true;
     });
@@ -873,9 +875,7 @@ function flowEditorHasMcpSteps() {
   const state = FLOW_EDITOR;
   if (!state) return false;
   return Object.keys(state.docs).some(function (docKey) {
-    return flowEditorSteps(docKey).some(function (step) {
-      return step.target === 'mcp.call' || step.target === 'mcp.tools';
-    });
+    return flowEditorSteps(docKey).some(flowEditorIsMcpStep);
   });
 }
 
@@ -902,7 +902,7 @@ function flowEditorMcpIssues() {
   const mcp = state.mcp;
   Object.keys(state.docs).forEach(function (docKey) {
     flowEditorSteps(docKey).forEach(function (step, index) {
-      if (step.target !== 'mcp.call' && step.target !== 'mcp.tools') return;
+      if (!flowEditorIsMcpStep(step)) return;
       const base = '/flow/steps/' + index + '/input';
       const input = step.input && typeof step.input === 'object' ? step.input : {};
       if (!mcp || mcp.status === 'idle' || mcp.status === 'loading') return;
@@ -925,7 +925,6 @@ function flowEditorMcpIssues() {
         flowEditorMcpIssue(out, docKey, step, base + '/server', 'mcp.tools_failed', tools.error);
         return;
       }
-      if (step.target === 'mcp.tools') return;
       const tool = typeof input.tool === 'string' ? input.tool.trim() : '';
       if (!tool) {
         flowEditorMcpIssue(out, docKey, step, base + '/tool', 'mcp.tool_missing', '还没有选择工具。');
@@ -937,12 +936,22 @@ function flowEditorMcpIssues() {
         return;
       }
       const schema = flowEditorMcpToolSchema(row);
-      if (!schema) return;
-      if (input.arguments && typeof input.arguments === 'object' &&
-        typeof input.arguments.$from === 'string') return;
-      const args = input.arguments && typeof input.arguments === 'object' && !Array.isArray(input.arguments)
-        ? input.arguments
-        : {};
+      const wholeRef = input.arguments && typeof input.arguments === 'object' &&
+        typeof input.arguments.$from === 'string';
+      if (!wholeRef && (!input.arguments || typeof input.arguments !== 'object' ||
+        Array.isArray(input.arguments))) {
+        flowEditorMcpIssue(
+          out,
+          docKey,
+          step,
+          base + '/arguments',
+          'mcp.arguments_missing',
+          'arguments 必须是对象（可以是工具 schema 生成的字段，或一个上游引用）。'
+        );
+        return;
+      }
+      if (!schema || wholeRef) return;
+      const args = input.arguments;
       (Array.isArray(schema.required) ? schema.required : []).forEach(function (key) {
         if (args[key] !== undefined) return;
         flowEditorMcpIssue(
@@ -968,7 +977,7 @@ function flowEditorMcpRefreshIssues() {
 
 /// 保存/手动校验前的最终检查：先刷新 server 列表（可能已在设置页改动），
 /// 再让每个用到的 server 重新取工具清单，最后按最新目录判断。
-function flowEditorMcpPreflight(refresh) {
+function flowEditorMcpPreflight(forceRefresh) {
   const state = FLOW_EDITOR;
   if (!state || !flowEditorHasMcpSteps()) return Promise.resolve([]);
   return flowEditorMcpLoadServers(true).then(function () {
@@ -977,7 +986,7 @@ function flowEditorMcpPreflight(refresh) {
     }
     const calls = flowEditorMcpUsedServers()
       .filter(function (name) { return !!flowEditorMcpServer(name); })
-      .map(function (name) { return flowEditorMcpLoadTools(name, refresh !== false, true); });
+      .map(function (name) { return flowEditorMcpLoadTools(name, forceRefresh !== false, true); });
     return Promise.all(calls).then(function () {
       return FLOW_EDITOR === state ? flowEditorMcpIssues() : [];
     });
@@ -1003,7 +1012,11 @@ function flowEditorMcpAddTool(server, tool) {
 
 function flowEditorOpenMcpSettings() {
   if (typeof openSettings === 'function') {
-    openSettings('系统组件');
+    openSettings('系统组件', function () {
+      // 设置页是 server 的唯一编辑入口；关闭后重新取目录，避免编辑器继续
+      // 拿旧的工具清单做校验。没有改动时多取一次也无副作用。
+      if (FLOW_EDITOR) flowEditorMcpLoadServers(true);
+    });
     return;
   }
   toast('去设置 → 系统组件配置 维护 MCP server', 'info');
@@ -1385,9 +1398,9 @@ function flowEditorLint(doc, docKey) {
     const schema = row && row.inputSchema;
     if (schema) {
       const props = schema.properties || {};
-      // mcp.call 的 server / tool / arguments 由 MCP 目录检查（mcp.*）；这里
+      // MCP 步骤的 server / tool / arguments 由 MCP 目录检查（mcp.*）；这里
       // 不再重复报 lint.required，避免同一处出两条提示。
-      if (step.target !== 'mcp.call') {
+      if (!flowEditorIsMcpStep(step)) {
         (schema.required || []).forEach(function (key) {
           if (flowEditorSlot(step, key, false).kind === 'empty') {
             found.push({ step: step.id, path: '/flow/steps/' + index + '/input/' + key, code: 'lint.required', detail: 'step "' + step.id + '": 必填参数 ' + key + ' 没有填' });
@@ -1869,6 +1882,11 @@ function flowEditorSave() {
   }
   const owner = state;
   state.busy = true;
+  if (state.validationTimer) {
+    clearTimeout(state.validationTimer);
+    state.validationTimer = null;
+  }
+  state.validationSeq += 1;
   state.validation = { status: 'checking' };
   $('feError').hidden = true;
   flowEditorRender();

@@ -3736,10 +3736,13 @@ const CHECKS = [
         if (!catalog.includes(needle)) throw new Error("the MCP catalog lost " + needle);
       }
       const settings = functionBody(page, "flowEditorOpenMcpSettings");
-      if (!settings.includes("openSettings('系统组件')")) {
-        throw new Error("the MCP catalog no longer opens the system-components settings page");
+      for (const needle of ["openSettings('系统组件'", "flowEditorMcpLoadServers(true)"]) {
+        if (!settings.includes(needle)) throw new Error("the MCP catalog lost its settings round-trip: " + needle);
       }
-      return "MCP servers and tools come from the host's read-only routes and the settings entry opens the system-components tab";
+      if (!functionBody(page, "showSettingsModal").includes("onClose")) {
+        throw new Error("the settings sheet cannot notify the editor that the server config changed");
+      }
+      return "MCP servers and tools come from the host's read-only routes and closing settings re-reads the directory";
     },
     mutate(page) {
       return page.replace("'/api/v1/mcp/servers'", "'/api/v1/mcp/serverz'");
@@ -3770,6 +3773,7 @@ const CHECKS = [
         "flowEditorMcpToolSchema",
         "flowEditorMcpArgControl",
         "flowEditorMcpSetArgumentsJson",
+        "flowEditorMcpLoadTools(input.server",
         "arguments 退回原始 JSON 文本域",
         "schema.properties",
       ]) {
@@ -3789,7 +3793,7 @@ const CHECKS = [
     id: "flow-editor-mcp-errors-block-save",
     run(page) {
       const issues = functionBody(page, "flowEditorMcpIssues");
-      for (const needle of ["mcp.component", "mcp.server_unknown", "mcp.tools_failed", "mcp.tool_unknown", "mcp.required"]) {
+      for (const needle of ["mcp.component", "mcp.server_unknown", "mcp.tools_failed", "mcp.tool_unknown", "mcp.arguments_missing", "mcp.required"]) {
         if (!issues.includes(needle)) throw new Error("MCP preflight no longer reports " + needle);
       }
       const save = functionBody(page, "flowEditorSave");
@@ -3799,6 +3803,11 @@ const CHECKS = [
       const validate = functionBody(page, "flowEditorValidate");
       if (!validate.includes("flowEditorMcpPreflight")) {
         throw new Error("manual validation skips the MCP directory");
+      }
+      for (const name of ["flowEditorFieldIssues", "flowEditorDocIssues"]) {
+        if (!functionBody(page, name).includes("mcpIssues")) {
+          throw new Error(name + " drops the MCP issues");
+        }
       }
       const errorText = functionBody(page, "flowEditorMcpErrorText");
       for (const needle of ["error.timeout", "status === 404", "status === 409", "status === 401"]) {
@@ -3823,7 +3832,10 @@ const CHECKS = [
         [{ status: 404, message: "mcp 还没有配置" }, "MCP 配置不可用：mcp 还没有配置"],
         [{ status: 409, message: "mcp 系统组件未运行" }, "MCP 系统组件未运行：mcp 系统组件未运行"],
         [{ status: 401, message: "denied" }, "MCP 鉴权失败：denied"],
-        [{ status: 502, message: "loopback" }, "读取 MCP 目录失败：loopback"],
+        [{ status: 502, message: "upstream timeout" }, "MCP 工具调用超时：upstream timeout"],
+        [{ status: 502, message: "鉴权失败 401" }, "MCP 鉴权失败：鉴权失败 401"],
+        [{ status: 502, message: "loopback" }, "MCP 回环拒绝：loopback"],
+        [{ status: 502, message: "other" }, "读取 MCP 目录失败：other"],
       ];
       for (const [error, expected] of cases) {
         if (text(error) !== expected) throw new Error("MCP error text changed: " + text(error));
@@ -3832,6 +3844,71 @@ const CHECKS = [
     },
     mutate(page) {
       return page.replace("读取 MCP 目录超时：", "读取 MCP 超时：");
+    },
+  },
+  {
+    id: "flow-editor-mcp-issue-classification",
+    run(page) {
+      const factory = new Function(
+        "FLOW_EDITOR",
+        "flowEditorSteps",
+        "flowEditorIsMcpStep",
+        "flowEditorMcpIssue",
+        "flowEditorMcpServer",
+        "flowEditorMcpToolState",
+        "flowEditorMcpTool",
+        "flowEditorMcpToolSchema",
+        "function flowEditorMcpIssues() {" + functionBody(page, "flowEditorMcpIssues") + "}\nreturn flowEditorMcpIssues;",
+      );
+      const step = { id: "s1", target: "mcp.call", input: { server: "gh", tool: "search", arguments: {} } };
+      const server = { name: "gh", transport: "http" };
+      const tool = { name: "search", inputSchema: { type: "object", properties: { q: { type: "string" } }, required: ["q"] } };
+      const run = function (mcp, current) {
+        const state = { docs: { root: {} }, mcp: mcp, mcpIssues: [] };
+        const issues = [];
+        const classify = factory(
+          state,
+          function () { return [current || step]; },
+          function (at) { return !!at && (at.target === "mcp.call" || at.target === "mcp.tools"); },
+          function (out, docKey, at, path, code, detail) {
+            out.push({ docKey: docKey, step: at.id, path: path, code: code, detail: detail });
+          },
+          function (name) { return state.mcp.servers.find((item) => item.name === name) || null; },
+          function (name) { return state.mcp.tools[name] || null; },
+          function (name, wanted) { return name === "gh" && wanted === "search" ? tool : null; },
+          function (row) { return row && row.inputSchema && row.inputSchema.properties ? row.inputSchema : null; },
+        );
+        return classify().map((issue) => issue.code).join(",");
+      };
+      const base = { status: "ready", servers: [server], tools: { gh: { status: "ready", tools: [tool] } } };
+      if (run({ status: "error", error: "x", servers: [], tools: {} }, step) !== "mcp.component") {
+        throw new Error("a component failure is not classified");
+      }
+      if (run(Object.assign({}, base, { servers: [] }), step) !== "mcp.server_unknown") {
+        throw new Error("an unknown server is not classified");
+      }
+      if (run(Object.assign({}, base, { tools: { gh: { status: "error", error: "x", tools: [] } } }), step) !== "mcp.tools_failed") {
+        throw new Error("a failed tool directory is not classified");
+      }
+      if (run(base, { id: "s1", target: "mcp.call", input: { server: "gh", tool: "nope", arguments: {} } }) !== "mcp.tool_unknown") {
+        throw new Error("an unknown tool is not classified");
+      }
+      if (run(base, { id: "s1", target: "mcp.call", input: { server: "gh", tool: "search" } }) !== "mcp.arguments_missing") {
+        throw new Error("missing arguments is not classified");
+      }
+      if (run(base, { id: "s1", target: "mcp.call", input: { server: "gh", tool: "search", arguments: {} } }) !== "mcp.required") {
+        throw new Error("a missing required argument is not classified");
+      }
+      if (run(base, { id: "s1", target: "mcp.call", input: { server: "gh", tool: "search", arguments: { q: "x" } } }) !== "") {
+        throw new Error("a valid MCP call is still reported");
+      }
+      if (run(base, { id: "s1", target: "mcp.call", input: { server: "gh", tool: "search", arguments: { $from: "/input/q" } } }) !== "") {
+        throw new Error("a whole arguments reference is reported as missing");
+      }
+      return "MCP issue classification covers component/server/tool/arguments/required and accepts valid and whole-reference arguments";
+    },
+    mutate(page) {
+      return page.replace("'mcp.required'", "'mcp.needed'");
     },
   },
   {

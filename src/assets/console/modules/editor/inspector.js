@@ -51,6 +51,7 @@ const FE_ISSUE_KIND = {
   'mcp.tools_failed': 'MCP 工具目录',
   'mcp.tool_missing': 'MCP 工具',
   'mcp.tool_unknown': 'MCP 工具',
+  'mcp.arguments_missing': 'MCP 参数',
   'mcp.required': 'MCP 参数'
 };
 
@@ -975,6 +976,12 @@ function flowEditorMcpForm(docKey, step) {
   sec.appendChild(feFieldWithIssues('server', serverSelect, true, docKey, step, 'input/server'));
 
   const toolsState = typeof input.server === 'string' && input.server ? flowEditorMcpToolState(input.server) : null;
+  // 打开已有 flow 时 server 目录可能比节点先到；这里补一次工具清单请求，
+  // 否则检查器会停在“读取工具清单…”而没有字段。
+  if (mcp && mcp.status === 'ready' && FLOW_EDITOR && !FLOW_EDITOR.busy &&
+    input.server && flowEditorMcpServer(input.server) && !toolsState) {
+    flowEditorMcpLoadTools(input.server, false, true);
+  }
   const toolSelect = feEl('select');
   toolSelect.appendChild(feEl('option', '', '（选择工具）')).value = '';
   if (!input.server) {
@@ -1457,10 +1464,12 @@ function flowEditorDocIssues(host, docKey) {
   if (!state) return;
   const server = state.issues.filter(function (issue) { return issue.docKey === docKey; });
   const local = state.lint.filter(function (issue) { return issue.docKey === docKey; });
-  if (!server.length && !local.length) return;
+  const mcp = (state.mcpIssues || []).filter(function (issue) { return issue.docKey === docKey; });
+  if (!server.length && !local.length && !mcp.length) return;
   const sec = feEl('div', 'fe-sec');
   sec.appendChild(feEl('h3', '', '这个流的问题'));
   sec.appendChild(flowEditorIssueList(server, false, docKey));
+  sec.appendChild(flowEditorIssueList(mcp, false, docKey));
   sec.appendChild(flowEditorIssueList(local, true, docKey));
   host.appendChild(sec);
 }
