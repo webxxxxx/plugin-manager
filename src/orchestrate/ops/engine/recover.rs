@@ -10,7 +10,7 @@ use std::sync::Arc;
 use serde_json::Value;
 
 use crate::kernel::failure::{Class, Failure, Problem, ProblemError, Retry};
-use crate::orchestrate::model::run::{RunState, StepState};
+use crate::orchestrate::model::run::{RunState, StepState, PAUSE_INTERRUPTED, PAUSE_JOURNAL_LIMIT};
 use crate::orchestrate::model::Flow;
 use crate::orchestrate::ops::journal::{EventKind, JournalRead, RecoveryAction};
 use crate::orchestrate::ops::log_line;
@@ -90,7 +90,10 @@ impl Engine {
                 ),
             }
         }
-        for id in self.store.mark_interrupted_except(&iso8601(now_ms), &recovered) {
+        for id in self
+            .store
+            .mark_interrupted_except(&iso8601(now_ms), &recovered)
+        {
             log_line(
                 &mut self.log,
                 now_ms,
@@ -127,7 +130,7 @@ impl Engine {
         flows: &dyn FlowSource,
     ) {
         let now_ms = clock.epoch_ms();
-        let Some(flow_id) = queued_flow(read) else {
+        let Some(queued) = queued_fields(read) else {
             log_line(
                 &mut self.log,
                 now_ms,
@@ -136,18 +139,21 @@ impl Engine {
             );
             return;
         };
+        let flow_id = queued.flow;
         let Some((flow, binding)) = flows.plan(&flow_id) else {
             self.fail_orphan(id, now_ms, &flow_id);
             return;
         };
-        let input = queued_input(read)
+        let input = queued
+            .input
             .and_then(|blob| read_blob(&self.store, &blob))
             .unwrap_or(Value::Null);
-        let binding = queued_binding(read)
+        let binding = queued
+            .binding
             .and_then(|blob| read_blob(&self.store, &blob))
             .unwrap_or(binding);
-        let trigger = queued_trigger(read);
-        let parent = queued_parent(read);
+        let trigger = queued.trigger;
+        let parent = queued.parent;
         let mut run = ActiveRun::from_journal(
             id.to_string(),
             flow_id.clone(),
@@ -263,8 +269,8 @@ impl Engine {
             .notification
             .as_ref()
             .map_or(0, |notification| notification.attempts);
-        let key = key
-            .unwrap_or_else(|| crate::orchestrate::ops::notify::notification_key(id, kind));
+        let key =
+            key.unwrap_or_else(|| crate::orchestrate::ops::notify::notification_key(id, kind));
         self.notifier.enqueue(
             id.to_string(),
             flow,
@@ -331,12 +337,11 @@ impl Engine {
             return Err(Problem::UnknownService.error(format!("unknown run: {id}")));
         };
         if run.record.state != RunState::Paused
-            || run.record.pause_reason.as_deref() != Some("interrupted")
+            || run.record.pause_reason.as_deref() != Some(PAUSE_INTERRUPTED)
         {
             self.runs.insert(id.to_string(), run);
-            return Err(Problem::Conflict.error(format!(
-                "run {id} is not paused on an unknown side effect"
-            )));
+            return Err(Problem::Conflict
+                .error(format!("run {id} is not paused on an unknown side effect")));
         }
         let unknown: Vec<String> = run
             .record
@@ -349,9 +354,8 @@ impl Engine {
             Some(step) => {
                 if !unknown.iter().any(|known| known == step) {
                     self.runs.insert(id.to_string(), run);
-                    return Err(Problem::Conflict.error(format!(
-                        "step {step} is not an unknown in-flight step"
-                    )));
+                    return Err(Problem::Conflict
+                        .error(format!("step {step} is not an unknown in-flight step")));
                 }
                 vec![step.to_string()]
             }
@@ -359,14 +363,33 @@ impl Engine {
         };
         if targets.is_empty() {
             self.runs.insert(id.to_string(), run);
-            return Err(Problem::Conflict.error(format!(
-                "run {id} has no unknown in-flight step"
-            )));
+            return Err(Problem::Conflict.error(format!("run {id} has no unknown in-flight step")));
         }
         if action == RecoveryAction::Success && output.is_none() {
             self.runs.insert(id.to_string(), run);
             return Err(Problem::Invalid
                 .error("flow.recover --success requires --output (explicit null allowed)"));
+        }
+        if action == RecoveryAction::Retry {
+            // 子流（ADR-0044）：这一步可能刚调起一条 child run。重启后那条
+            // child 还在跑，re-attach 它的 reply 属于 #693；现在重试会再派一条
+            // 子 run，重复副作用。先让操作员处理在飞的 child。
+            let live_child = self
+                .runs
+                .values()
+                .find(|child| {
+                    child.record.parent_run.as_deref() == Some(id)
+                        && step.is_none_or(|step| child.record.parent_step.as_deref() == Some(step))
+                        && !child.record.state.is_finished()
+                })
+                .map(|child| child.record.id.clone());
+            if let Some(child) = live_child {
+                self.runs.insert(id.to_string(), run);
+                return Err(Problem::Conflict.error(format!(
+                    "step {} has a live child run {child}; cancel it or decide with --success before retrying",
+                    step.unwrap_or("<all>")
+                )));
+            }
         }
         // 恢复等同于把 run 放回运行名额：和 flow.approve 用同一套上限。
         let running_roots = self.running_roots();
@@ -445,10 +468,13 @@ impl Engine {
                     }
                 }
             }
-            // settle 边界可能又因为 journal 上限暂停；除此之外恢复即继续。
+            // --step 逐项裁决：还有别的未知 step 时保持暂停，等下一次
+            // flow.recover；全都裁决完（或只剩能自动结算的 completion）才继续。
+            let still_unknown = run.unknown_steps_remain();
             if rejected.is_none()
                 && !run.is_finished()
-                && run.record.pause_reason.as_deref() != Some("journal_limit")
+                && !still_unknown
+                && run.record.pause_reason.as_deref() != Some(PAUSE_JOURNAL_LIMIT)
             {
                 run.resume_after_recovery(now, now_ms, &mut env);
             }
@@ -482,10 +508,12 @@ impl Engine {
         let Some(mut run) = self.runs.remove(id) else {
             return Err(Problem::UnknownService.error(format!("unknown run: {id}")));
         };
-        if run.record.state.is_finished() {
+        if run.record.state != RunState::Paused {
             let state = run.record.state.as_str();
             self.runs.insert(id.to_string(), run);
-            return Err(Problem::Conflict.error(format!("run {id} is already {state}")));
+            return Err(Problem::Conflict.error(format!(
+                "run {id} is {state}; flow.journal.compact only serves paused runs"
+            )));
         }
         let Some(compact) = run.compact_state() else {
             self.runs.insert(id.to_string(), run);
@@ -498,7 +526,7 @@ impl Engine {
                 Ok(range) => {
                     // 只有 journal 上限暂停的 run 在 compact 之后继续；gate 暂停
                     // 仍然等 flow.approve。
-                    if run.record.pause_reason.as_deref() == Some("journal_limit") {
+                    if run.record.pause_reason.as_deref() == Some(PAUSE_JOURNAL_LIMIT) {
                         run.resume_after_compact(now_ms, &mut env);
                     }
                     Ok(range)
@@ -560,65 +588,46 @@ impl Engine {
     }
 }
 
-fn queued_flow(read: &JournalRead) -> Option<String> {
-    for event in read.events_after_snapshot().collect::<Vec<_>>().into_iter().rev() {
-        if let EventKind::RunQueued { flow, .. } = &event.kind {
-            if !flow.is_empty() {
-                return Some(flow.clone());
-            }
-        }
-    }
-    snapshot_flow(read)
+struct QueuedFields {
+    flow: String,
+    input: Option<String>,
+    binding: Option<String>,
+    trigger: crate::orchestrate::model::run::Trigger,
+    parent: Option<(String, String)>,
 }
 
-fn snapshot_flow(read: &JournalRead) -> Option<String> {
-    let record = read.snapshot.as_ref()?.state.get("record")?;
-    record.get("flow")?.as_str().map(str::to_string)
-}
-
-fn queued_input(read: &JournalRead) -> Option<String> {
-    for event in read.events_after_snapshot().collect::<Vec<_>>().into_iter().rev() {
-        if let EventKind::RunQueued { input, .. } = &event.kind {
-            return input.clone();
-        }
+/// 最后一条 run.queued 的字段；没有就是不可恢复。
+fn queued_fields(read: &JournalRead) -> Option<QueuedFields> {
+    let event = read
+        .events_after_snapshot()
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .find(|event| matches!(event.kind, EventKind::RunQueued { .. }))?;
+    let EventKind::RunQueued {
+        flow,
+        input,
+        trigger,
+        binding,
+        parent_run,
+        parent_step,
+        ..
+    } = &event.kind
+    else {
+        return None;
+    };
+    if flow.is_empty() {
+        return None;
     }
-    None
-}
-
-fn queued_binding(read: &JournalRead) -> Option<String> {
-    for event in read.events_after_snapshot().collect::<Vec<_>>().into_iter().rev() {
-        if let EventKind::RunQueued { binding, .. } = &event.kind {
-            return binding.clone();
-        }
-    }
-    None
-}
-
-fn queued_trigger(read: &JournalRead) -> crate::orchestrate::model::run::Trigger {
-    for event in read.events_after_snapshot().collect::<Vec<_>>().into_iter().rev() {
-        if let EventKind::RunQueued { trigger, .. } = &event.kind {
-            if let Ok(trigger) = serde_json::from_value(trigger.clone()) {
-                return trigger;
-            }
-        }
-    }
-    crate::orchestrate::model::run::Trigger::Manual {
-        source: "recovered".into(),
-    }
-}
-
-fn queued_parent(read: &JournalRead) -> Option<(String, String)> {
-    for event in read.events_after_snapshot().collect::<Vec<_>>().into_iter().rev() {
-        if let EventKind::RunQueued {
-            parent_run,
-            parent_step,
-            ..
-        } = &event.kind
-        {
-            if let (Some(parent_run), Some(parent_step)) = (parent_run, parent_step) {
-                return Some((parent_run.clone(), parent_step.clone()));
-            }
-        }
-    }
-    None
+    Some(QueuedFields {
+        flow: flow.clone(),
+        input: input.clone(),
+        binding: binding.clone(),
+        trigger: serde_json::from_value(trigger.clone()).unwrap_or(
+            crate::orchestrate::model::run::Trigger::Manual {
+                source: "recovered".into(),
+            },
+        ),
+        parent: parent_run.clone().zip(parent_step.clone()),
+    })
 }

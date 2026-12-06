@@ -8,7 +8,7 @@ impl ActiveRun {
         self.record.state = RunState::Paused;
         self.record.gate_step = Some(id.to_string());
         self.record.paused_at = Some(iso8601(clock.epoch_ms()));
-        self.record.pause_reason = Some("gate".into());
+        self.record.pause_reason = Some(crate::orchestrate::model::run::PAUSE_GATE.into());
         self.paused_mono_ms = Some(now.mono_ms);
         self.record_gate_paused(id, None, clock.epoch_ms(), env);
         save(&self.record, env);

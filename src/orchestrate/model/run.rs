@@ -38,6 +38,11 @@ impl RunState {
 }
 
 /// One step's state. `skipped` is not a failure class; it is a graph decision.
+/// RunRecord.pause_reason 的取值（#692）。旧记录为 None，按 gate 处理。
+pub const PAUSE_GATE: &str = "gate";
+pub const PAUSE_INTERRUPTED: &str = "interrupted";
+pub const PAUSE_JOURNAL_LIMIT: &str = "journal_limit";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum StepState {

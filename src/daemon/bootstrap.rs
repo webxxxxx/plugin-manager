@@ -310,9 +310,7 @@ pub fn run(conf: Option<PathBuf>) -> i32 {
     #[cfg(feature = "flow")]
     {
         // journal 是权威：先按 journal 恢复 run，再装 triggers（#692）。
-        let source = crate::supervise::ops::flow::PlanSource {
-            host: &daemon.host,
-        };
+        let source = crate::supervise::ops::flow::PlanSource { host: &daemon.host };
         daemon.engine.restore(&clock, &source);
     }
     crate::platform::host::signal::install();

@@ -409,7 +409,11 @@ fn flow_authoring_methods_parse() {
             json!({"id": "r-1", "action": "maybe"}),
             "retry|fail|success",
         ),
-        ("flow.recover", json!({"action": "retry"}), "requires id or run"),
+        (
+            "flow.recover",
+            json!({"action": "retry"}),
+            "requires id or run",
+        ),
         ("flow.journal.compact", json!({}), "requires id or run"),
     ] {
         let error = call(method, params).unwrap_err();

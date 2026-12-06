@@ -28,8 +28,8 @@ use super::log_line;
 use dispatch::release_target;
 
 pub(crate) use env::{RetryLimits, RunBudget, RunEnd, RunEnv};
-pub(crate) use journal::{put_blob, read_blob, RunJournal};
 use env::{MAX_LOOP_FAILURES, PREVIEW_BYTES};
+pub(crate) use journal::{put_blob, read_blob, RunJournal};
 
 mod checkpoint;
 mod control;
@@ -96,6 +96,18 @@ struct StepRun {
     journal_output: Option<String>,
     /// 恢复重试沿用的幂等键（#692）：同一 step/item 的每次 attempt 共用。
     idempotency: Option<String>,
+    /// 崩溃在 step.completed 之后、step.settled 之前：结果已经在 journal 里，
+    /// 恢复时直接按它结算，不重放调用（#692）。
+    recovered_completion: Option<RecoveredCompletion>,
+}
+
+/// journal 里已经记下的调用结果（#692）：恢复时只要跑 output 映射与结算。
+#[derive(Clone)]
+pub(super) struct RecoveredCompletion {
+    pub(super) state: StepState,
+    pub(super) output: Option<Value>,
+    pub(super) class: Option<String>,
+    pub(super) detail: Option<String>,
 }
 
 /// One loop item's lifecycle (#582). A filtered item never dispatches; a
@@ -175,6 +187,9 @@ pub(crate) struct ActiveRun {
     journal: Option<RunJournal>,
     /// 从 journal 恢复出来、还没分流未知 in-flight step（#692）。
     pending_triage: bool,
+    /// 这条 run 是从 journal 恢复出来的（#692）：级联取消要补上丢失的
+    /// parent_cancel token 的缺口。
+    recovered: bool,
     /// 子 run 暂停期间冻结的 step（#591 × #589）：不再判超时。
     pub(crate) suspended_steps: std::collections::BTreeSet<String>,
     end_outcome: Option<Result<Reply, Failure>>,
@@ -302,6 +317,7 @@ impl ActiveRun {
                     stream: None,
                     journal_output: None,
                     idempotency: None,
+                    recovered_completion: None,
                 },
             );
         }
@@ -342,6 +358,7 @@ impl ActiveRun {
             start_mono_ms: None,
             journal: None,
             pending_triage: false,
+            recovered: false,
         }
     }
 
@@ -365,16 +382,28 @@ impl ActiveRun {
         self.bytes
     }
 
+    /// 这条 run 是不是从 journal 恢复出来的（#692）。
+    pub(crate) fn recovered_flag(&self) -> bool {
+        self.recovered
+    }
+
     /// 恢复出来的暂停 run：暂停计时从重启这一刻重新开始（#692）。
     pub(crate) fn restart_pause_clock(&mut self, mono_ms: u64) {
         self.paused_mono_ms = Some(mono_ms);
+    }
+
+    /// 是否还有不能自动结算的未知 in-flight step（#692）：决定 --step 裁决
+    /// 之后 run 能不能继续。带 recovered_completion 的步骤由 triage 自动结算。
+    pub(crate) fn unknown_steps_remain(&self) -> bool {
+        self.steps
+            .values()
+            .any(|step| step.state == StepState::Running && step.recovered_completion.is_none())
     }
 
     /// 恢复出来的 run 是否还要分流未知 in-flight step（#692）。
     pub(crate) fn pending_triage(&self) -> bool {
         self.pending_triage
     }
-
 
     pub(crate) fn mark_started(&mut self, now_ms: u64, mono_ms: u64, env: &mut RunEnv) {
         self.record.state = RunState::Running;
@@ -416,30 +445,7 @@ impl ActiveRun {
                 return;
             }
             // #692：先把调用结果写进 journal，再结算。
-            let output = match &done.outcome {
-                Ok(value) => self.blob_for(value, now_ms, env),
-                Err(_) => None,
-            };
-            let (state, class, detail) = match &done.outcome {
-                Ok(_) => (StepState::Succeeded, None, None),
-                Err(failure) => (
-                    StepState::Failed,
-                    Some(failure.class.as_str().to_string()),
-                    Some(failure.detail.clone()),
-                ),
-            };
-            if !self.record_completed(
-                &done.step,
-                done.attempt,
-                Some(index as u64),
-                state,
-                output.as_deref(),
-                class.as_deref(),
-                detail.as_deref(),
-                false,
-                now_ms,
-                env,
-            ) {
+            if !self.record_result(&done, Some(index as u64), now_ms, env) {
                 return;
             }
             if !done.cached {
@@ -472,30 +478,7 @@ impl ActiveRun {
             return;
         }
         // #692：先把调用结果写进 journal，再结算。
-        let output = match &done.outcome {
-            Ok(value) => self.blob_for(value, now_ms, env),
-            Err(_) => None,
-        };
-        let (done_state, class, detail) = match &done.outcome {
-            Ok(_) => (StepState::Succeeded, None, None),
-            Err(failure) => (
-                StepState::Failed,
-                Some(failure.class.as_str().to_string()),
-                Some(failure.detail.clone()),
-            ),
-        };
-        if !self.record_completed(
-            &done.step,
-            done.attempt,
-            None,
-            done_state,
-            output.as_deref(),
-            class.as_deref(),
-            detail.as_deref(),
-            false,
-            now_ms,
-            env,
-        ) {
+        if !self.record_result(&done, None, now_ms, env) {
             return;
         }
         if !done.cached {

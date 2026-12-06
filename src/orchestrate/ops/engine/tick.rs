@@ -106,7 +106,8 @@ impl Engine {
                 matches!(
                     run.record.state,
                     RunState::Queued | RunState::Paused | RunState::Running
-                ) && run.parent_cancelled()
+                ) && (run.parent_cancelled()
+                    || (run.recovered_flag() && parent_finished(self, run)))
             })
             .map(|(id, _)| id.clone())
             .collect();
@@ -457,12 +458,7 @@ impl Engine {
     /// Evaluate the matching hook while the run still holds every step output,
     /// then queue the call. An input that cannot be evaluated settles the
     /// notification failed; the run state does not change.
-    pub(super) fn enqueue_notification(
-        &mut self,
-        run: &mut ActiveRun,
-        now: Now,
-        clock: &Clock,
-    ) {
+    pub(super) fn enqueue_notification(&mut self, run: &mut ActiveRun, now: Now, clock: &Clock) {
         let Some(notification) = run.record.notification.as_ref() else {
             return;
         };
@@ -480,12 +476,11 @@ impl Engine {
             Some(Ok(args)) => {
                 // 先写 `notification.queued`（含参数 blob 与去重键）再发送：
                 // 重启后 outbox 靠这两样重发（#692）。
-                let key =
-                    crate::orchestrate::ops::notify::notification_key(&run.record.id, kind);
+                let key = crate::orchestrate::ops::notify::notification_key(&run.record.id, kind);
                 // 写不进去就 fail closed：发出去的通知没有 durable 记录，
                 // 重启会静默丢掉。
-                let stored = crate::orchestrate::ops::run::put_blob(&self.store, &args)
-                    .and_then(|blob| {
+                let stored =
+                    crate::orchestrate::ops::run::put_blob(&self.store, &args).and_then(|blob| {
                         let event =
                             crate::orchestrate::ops::journal::EventKind::NotificationQueued {
                                 target: format!("{service}.{capability}"),
@@ -567,4 +562,20 @@ impl Engine {
         self.seq = self.seq.wrapping_add(1);
         format!("r-{}-{}-{}", self.boot_ms, self.pid, seq)
     }
+}
+
+/// 子 run 的父 run 已经终态（或记录已被删）：这条 child 不再有调用方，
+/// 不能继续跑（ADR-0044 的级联取消）。重启后 parent_cancel token 不在，
+/// 这条规则补上那个缺口。
+fn parent_finished(engine: &Engine, run: &ActiveRun) -> bool {
+    let Some(parent) = run.record.parent_run.as_deref() else {
+        return false;
+    };
+    if let Some(parent) = engine.runs.get(parent) {
+        return parent.record.state.is_finished();
+    }
+    // 记录不存在（测试里的假父 id、或已被删）不算终态：不猜，别误杀子 run。
+    engine
+        .get(parent)
+        .is_some_and(|record| record.state.is_finished())
 }

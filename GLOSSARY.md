@@ -264,11 +264,11 @@ step 的 `cache: true`：只读、无 stream 的步骤按 (target, 解析后的�
 _Avoid_: 记忆化、结果缓存、预计算
 
 **journal（运行日志）**:
-每条 run 一个或多个 append-only 事件段 `<data>/flow-runs/<id>.journal.<first_seq>.jsonl`，加 `<id>.journal.meta` 与 `<id>.snapshot.<seq>.json`；step 输入/输出走 blob，journal 只存 `sha256:` 引用。v3 里它是权威状态，`<run>.json` 是从它重建的只读快照（ADR-0055）。store/reader 已落（#691），引擎接线与 `<run>.json` 投影见 #692；当前 `main` 的 run 行为仍是 v2 checkpoint。
+每条 run 一个或多个 append-only 事件段 `<data>/flow-runs/<id>.journal.<first_seq>.jsonl`，加 `<id>.journal.meta` 与 `<id>.snapshot.<seq>.json`；step 输入/输出走 blob，journal 只存 `sha256:` 引用。v3 里它是权威状态，`<run>.json` 是从它重建的只读快照（ADR-0055）。store/reader 见 #691；#692 已把 writer/reader 接进引擎（启动恢复、`flow.recover`、通知 outbox），run 行为切到 journal；v2 checkpoint 只剩 `flow.resume`，待 #695 删除。
 _Avoid_: 日志（`flows.log` 是审计线）、checkpoint
 
 **恢复（Recovery）**:
-重启后**同一条 run 继续**：run id 不变，journal 续写；`queued` 重新入队、`paused` 恢复等待、`running` 的未知 step 按 `effect` / `idempotent` 分流。它不是 `flow.resume`——那是重跑、产出新 run（ADR-0055，v3 目标）。当前 v2 在重启时把 active run 标 failed。
+重启后**同一条 run 继续**：run id 不变，journal 续写；`queued` 重新入队、`paused` 恢复等待、`running` 的未知 step 按 `effect` / `idempotent` 分流。它不是 `flow.resume`——那是重跑、产出新 run（ADR-0055）。重启不再把 active run 标 failed：带 journal 的 run 从 journal 接回去（#692）。
 _Avoid_: resume、重连、重启
 
 **重跑（Rerun / Resume）**:

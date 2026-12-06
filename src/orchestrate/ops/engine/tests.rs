@@ -22,6 +22,7 @@ struct Call {
     flow: String,
     capability: String,
     arguments: Value,
+    idempotency: Option<String>,
     events: Option<crate::kernel::contract::EventSink>,
     done: ReplySink,
     token: CancelToken,
@@ -95,7 +96,7 @@ impl StepCalls for Fake {
         _timeout: Duration,
         events: Option<crate::kernel::contract::EventSink>,
         parent: Option<crate::kernel::contract::ParentRef>,
-        _idempotency: Option<&str>,
+        idempotency: Option<&str>,
         done: ReplySink,
     ) -> Result<CancelToken, CallError> {
         self.last_parent = parent;
@@ -111,6 +112,7 @@ impl StepCalls for Fake {
             flow: flow.to_string(),
             capability: capability.to_string(),
             arguments,
+            idempotency: idempotency.map(str::to_string),
             events,
             done,
             token: token.clone(),
@@ -151,8 +153,8 @@ impl Harness {
         }
     }
 
-    /// 模拟 daemon 重启（kill -9 后重新起来）：同一个 data 目录、新引擎、
-    /// 同一个时钟，按 journal 恢复。
+    /// 模拟 daemon 重启：丢掉进程内状态，同一个 data 目录起一个新引擎、同一个
+    /// 时钟，只按 journal 恢复（等价于 kill -9 后重新起来，但没有真的换进程）。
     fn restart(&mut self, flows: &dyn super::super::engine::FlowSource) {
         self.boot += 1;
         let config = Config::with_paths(self.settings.clone(), None, Paths::under(&self._dir.0));

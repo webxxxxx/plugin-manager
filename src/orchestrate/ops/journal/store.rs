@@ -171,7 +171,6 @@ impl JournalStore {
         runs
     }
 
-    /// 删除启动时残留的 `.tmp` 文件（原子写失败或进程崩溃留下的）。
     /// 删除一条 run 的全部 journal 文件（meta、各 segment、snapshot）。
     ///
     /// 只在调用方已经决定丢掉这条 run 的记录时使用（flow.run.delete /
@@ -205,6 +204,7 @@ impl JournalStore {
         Ok(removed)
     }
 
+    /// 删除启动时残留的 `.tmp` 文件（原子写失败或进程崩溃留下的）。
     /// 只应在没有 writer 的启动阶段调用。
     pub fn cleanup_tmp(&self) -> Result<usize, Error> {
         let entries = match fs::read_dir(&self.root) {

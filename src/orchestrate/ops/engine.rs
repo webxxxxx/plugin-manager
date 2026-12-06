@@ -256,8 +256,6 @@ impl Engine {
         }
     }
 
-
-
     /// Clear `flows.log` (and its rotations) through the sink that holds the
     /// open handle, then write the audit line into the file it just reopened.
     /// Going through the sink is what keeps the engine writing into the
@@ -304,7 +302,7 @@ impl Engine {
             .record
             .pause_reason
             .as_deref()
-            .is_some_and(|reason| reason != "gate")
+            .is_some_and(|reason| reason != crate::orchestrate::model::run::PAUSE_GATE)
         {
             self.runs.insert(id.to_string(), run);
             return None;
@@ -432,8 +430,10 @@ impl Engine {
             &mut self.journals,
         );
         if now.mono_ms >= self.next_gc_ms {
-            // 记录已被 retention 删掉的终态 journal 是孤儿：留着会让下次启动把
-            // 记录重建回来。删它们（#694 会把这条规则并进 retention）。
+            let removed = self.store.gc(clock.epoch_ms());
+            // 记录刚被 retention 删掉的终态 journal 是孤儿：留着会让下次启动把
+            // 记录重建回来。所以清理必须紧跟在本轮 gc 之后（#694 会把这条规则
+            // 并进 retention 本身）。
             for id in self.journal.runs() {
                 if self.store.load(&id).is_ok() {
                     continue;
@@ -460,7 +460,6 @@ impl Engine {
                     }
                 }
             }
-            let removed = self.store.gc(clock.epoch_ms());
             if removed > 0 {
                 log_line(
                     &mut self.log,

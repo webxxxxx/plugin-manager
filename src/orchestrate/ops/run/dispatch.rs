@@ -189,10 +189,7 @@ impl ActiveRun {
         let Some(input_blob) = self.blob_for(&input, clock.epoch_ms(), env) else {
             return true;
         };
-        let target_name = format!(
-            "{}.{}",
-            plan.target.service, plan.target.capability
-        );
+        let target_name = format!("{}.{}", plan.target.service, plan.target.capability);
         if !self.record_dispatched(
             id,
             Some(&target_name),

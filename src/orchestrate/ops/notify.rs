@@ -376,13 +376,26 @@ fn settle_succeeded(
     output_bytes: usize,
     finished_at: u64,
 ) {
-    let (target, kind) = record_notification(store, ring, &pending.run)
-        .map(|notification| (notification.target, notification.kind))
-        .unwrap_or_default();
+    let Some(notification) = record_notification(store, ring, &pending.run) else {
+        log_line(
+            log,
+            finished_at,
+            Level::Warn,
+            &format!(
+                "run {} notification record is gone; not journaling sent",
+                pending.run
+            ),
+        );
+        journals.remove(&pending.run);
+        return;
+    };
     settle_event(
         journals,
         &pending.run,
-        EventKind::NotificationSent { target, kind },
+        EventKind::NotificationSent {
+            target: notification.target,
+            kind: notification.kind,
+        },
         finished_at,
         log,
     );
@@ -424,15 +437,22 @@ pub(super) fn settle_failed(
     detail: String,
     finished_at: u64,
 ) {
-    let (target, kind) = record_notification(store, ring, run)
-        .map(|notification| (notification.target, notification.kind))
-        .unwrap_or_default();
+    let Some(notification) = record_notification(store, ring, run) else {
+        log_line(
+            log,
+            finished_at,
+            Level::Warn,
+            &format!("run {run} notification record is gone; not journaling failed"),
+        );
+        journals.remove(run);
+        return;
+    };
     settle_event(
         journals,
         run,
         EventKind::NotificationFailed {
-            target,
-            kind,
+            target: notification.target,
+            kind: notification.kind,
             class: class.clone(),
             detail: Some(detail.clone()),
         },

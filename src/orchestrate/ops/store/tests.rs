@@ -369,7 +369,10 @@ fn startup_repair_fails_queued_running_and_paused_records() {
         .save(&finished("r-done", "2026-12-03T10:00:02.000Z"))
         .expect("done");
 
-    let repaired = store.mark_interrupted_except("2026-12-03T12:00:00.000Z", &std::collections::BTreeSet::new());
+    let repaired = store.mark_interrupted_except(
+        "2026-12-03T12:00:00.000Z",
+        &std::collections::BTreeSet::new(),
+    );
     assert_eq!(repaired.len(), 3);
     for id in ["r-q", "r-r", "r-p"] {
         let record = store.load(id).expect("repaired");
@@ -509,7 +512,10 @@ fn startup_marks_a_pending_notification_failed_without_touching_the_run() {
     });
     store.save(&record).expect("save");
 
-    let repaired = store.fail_pending_notifications_except("2026-12-03T11:00:00.000Z", &std::collections::BTreeSet::new());
+    let repaired = store.fail_pending_notifications_except(
+        "2026-12-03T11:00:00.000Z",
+        &std::collections::BTreeSet::new(),
+    );
     assert_eq!(repaired, vec!["r-1-2-3".to_string()]);
     let loaded = store.load("r-1-2-3").expect("load");
     assert_eq!(loaded.state, RunState::Failed, "the run state is untouched");

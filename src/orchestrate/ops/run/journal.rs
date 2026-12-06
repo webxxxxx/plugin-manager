@@ -13,6 +13,7 @@ use std::sync::Arc;
 
 use crate::orchestrate::model::run::{
     Notification, NotificationState, RunError, RunRecord, RunState, StepState, Trigger,
+    PAUSE_INTERRUPTED, PAUSE_JOURNAL_LIMIT,
 };
 use crate::orchestrate::model::{Flow, RecoveryPolicy};
 use crate::orchestrate::ops::journal::{
@@ -24,7 +25,7 @@ use crate::orchestrate::ops::store::FileStore;
 use crate::platform::clock::{iso8601, Clock, Now};
 use crate::platform::log::Level;
 
-use super::{ActiveRun, RunEnv};
+use super::{eval_failure, ActiveRun, RecoveredCompletion, RunEnv};
 
 /// 一条 run 的 journal 写入端。写入失败后 writer 已中毒，调用方必须停下来。
 pub(crate) struct RunJournal {
@@ -64,7 +65,6 @@ impl RunJournal {
     ) -> Result<(u64, u64), JournalError> {
         self.writer.compact(state, now_ms)
     }
-
 }
 
 /// 把一次调用的输入/输出写进内容寻址 blob，返回 `sha256:` 引用。
@@ -401,10 +401,10 @@ impl ActiveRun {
                     &format!("run {} paused: {reason}", self.record.id),
                 );
                 self.record.state = RunState::Paused;
-                self.record.pause_reason = Some("journal_limit".into());
+                self.record.pause_reason = Some(PAUSE_JOURNAL_LIMIT.into());
                 self.record.paused_at = Some(iso8601(now_ms));
                 self.paused_mono_ms = Some(now.mono_ms);
-                self.record_paused("journal_limit", None, now_ms, env);
+                self.record_paused(PAUSE_JOURNAL_LIMIT, None, now_ms, env);
                 save_projection(&self.record, now_ms, env);
                 false
             }
@@ -454,7 +454,6 @@ impl ActiveRun {
     }
 }
 
-
 impl ActiveRun {
     /// 从 journal 重建一条 run（#692）：snapshot 先铺底，再按 snapshot 之后的
     /// 事件重放。返回的 run 还带着 `pending_triage`，未知 in-flight step 由
@@ -489,6 +488,7 @@ impl ActiveRun {
             None,
         );
         run.replay(read, store);
+        run.recovered = true;
         run
     }
 
@@ -613,7 +613,28 @@ impl ActiveRun {
                     }
                 }
             }
-            EventKind::StepCompleted { .. } => {}
+            EventKind::StepCompleted {
+                step,
+                item,
+                state,
+                output,
+                class,
+                detail,
+                ..
+            } => {
+                if item.is_some() {
+                    return;
+                }
+                let output = output.as_deref().and_then(|blob| read_blob(store, blob));
+                if let Some(step_run) = self.steps.get_mut(step) {
+                    step_run.recovered_completion = Some(RecoveredCompletion {
+                        state: *state,
+                        output,
+                        class: class.clone(),
+                        detail: detail.clone(),
+                    });
+                }
+            }
             EventKind::StepSettled {
                 step,
                 state,
@@ -626,12 +647,11 @@ impl ActiveRun {
                     // per-item 结算由 #693 重放；这里只保留 run 级记录。
                     return;
                 }
-                let value = output
-                    .as_deref()
-                    .and_then(|blob| read_blob(store, blob));
+                let value = output.as_deref().and_then(|blob| read_blob(store, blob));
                 if let Some(step_run) = self.steps.get_mut(step) {
                     step_run.state = *state;
                     step_run.journal_output = output.clone();
+                    step_run.recovered_completion = None;
                     if value.is_some() {
                         step_run.output = value.clone();
                     }
@@ -697,9 +717,7 @@ impl ActiveRun {
                 if item.is_some() || *action != RecoveryAction::Success {
                     return;
                 }
-                let value = output
-                    .as_deref()
-                    .and_then(|blob| read_blob(store, blob));
+                let value = output.as_deref().and_then(|blob| read_blob(store, blob));
                 if let Some(step_run) = self.steps.get_mut(step) {
                     step_run.state = StepState::Succeeded;
                     step_run.journal_output = output.clone();
@@ -783,7 +801,6 @@ impl ActiveRun {
     }
 }
 
-
 impl ActiveRun {
     /// 未知 in-flight step 的分流（ADR-0055 §5）：只读或幂等写自动重试；
     /// 非幂等写 / 契约缺失把同一条 run 停进 `paused(interrupted)`。
@@ -806,6 +823,15 @@ impl ActiveRun {
         let mut pause: Option<(String, String)> = None;
         let mut fail: Option<String> = None;
         for id in ids {
+            // 崩溃在 completion 之后：结果已经在 journal 里，直接结算，不重放。
+            let completion = self
+                .steps
+                .get(&id)
+                .and_then(|step| step.recovered_completion.clone());
+            if let Some(completion) = completion {
+                self.settle_recovered_completion(&id, completion, clock, env);
+                continue;
+            }
             let Some(step) = self.flow.step(&id) else {
                 continue;
             };
@@ -887,10 +913,10 @@ impl ActiveRun {
         env: &mut RunEnv,
     ) {
         self.record.state = RunState::Paused;
-        self.record.pause_reason = Some("interrupted".into());
+        self.record.pause_reason = Some(PAUSE_INTERRUPTED.into());
         self.record.paused_at = Some(iso8601(clock.epoch_ms()));
         self.paused_mono_ms = Some(now.mono_ms);
-        self.record_paused("interrupted", Some(step), clock.epoch_ms(), env);
+        self.record_paused(PAUSE_INTERRUPTED, Some(step), clock.epoch_ms(), env);
         log_line(
             env.log,
             clock.epoch_ms(),
@@ -953,7 +979,94 @@ impl ActiveRun {
         let Some(journal) = self.journal.as_mut() else {
             return Err("run has no journal writer".into());
         };
-        journal.compact(state, now_ms).map_err(|error| error.to_string())
+        journal
+            .compact(state, now_ms)
+            .map_err(|error| error.to_string())
+    }
+}
+
+impl ActiveRun {
+    /// 崩溃在 step.completed 之后、settle 之前：按 journal 里记下的结果结算。
+    /// output 映射重新求值（表达式封闭确定性，ADR-0055 §7），与正常完成同路。
+    fn settle_recovered_completion(
+        &mut self,
+        id: &str,
+        completion: RecoveredCompletion,
+        clock: &Clock,
+        env: &mut RunEnv,
+    ) {
+        let now_ms = clock.epoch_ms();
+        log_line(
+            env.log,
+            now_ms,
+            Level::Info,
+            &format!(
+                "run {} step {id} completed before the restart: settling from the journal",
+                self.record.id
+            ),
+        );
+        if completion.state == StepState::Succeeded {
+            let reply = completion.output.unwrap_or(Value::Null);
+            let mapped = match self.flow.step(id).and_then(|step| step.output.as_ref()) {
+                None => Ok(reply),
+                Some(mapping) => self.eval_output(mapping, &reply, None, None),
+            };
+            match mapped {
+                Ok(output) => self.succeed_step(id, output, now_ms, clock, env),
+                Err(error) => self.settle_failed(id, eval_failure(error), now_ms, clock, env),
+            }
+            return;
+        }
+        let class = completion
+            .class
+            .as_deref()
+            .and_then(Class::from_str)
+            .unwrap_or(Class::ImplementationError);
+        let failure = Failure::new(
+            class,
+            Retry::Never,
+            completion
+                .detail
+                .unwrap_or_else(|| "recovered an interrupted call result".into()),
+        );
+        self.settle_failed(id, failure, now_ms, clock, env);
+    }
+
+    /// 把一次 completion（调用结果）写进 journal；返回 false 表示已 fail closed。
+    pub(super) fn record_result(
+        &mut self,
+        done: &crate::orchestrate::ops::calls::StepDone,
+        item: Option<u64>,
+        now_ms: u64,
+        env: &mut RunEnv,
+    ) -> bool {
+        let output = match &done.outcome {
+            Ok(value) => self.blob_for(value, now_ms, env),
+            Err(_) => None,
+        };
+        if self.finished {
+            return false;
+        }
+        let (state, class, detail) = match &done.outcome {
+            Ok(_) => (StepState::Succeeded, None, None),
+            Err(failure) => (
+                StepState::Failed,
+                Some(failure.class.as_str().to_string()),
+                Some(failure.detail.clone()),
+            ),
+        };
+        self.record_completed(
+            &done.step,
+            done.attempt,
+            item,
+            state,
+            output.as_deref(),
+            class.as_deref(),
+            detail.as_deref(),
+            false,
+            now_ms,
+            env,
+        )
     }
 }
 

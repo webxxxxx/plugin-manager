@@ -500,7 +500,7 @@ pub const FLOW_TOOLS: &[ManagementTool] = &[
     ManagementTool {
         name: "svcd.flow_recover",
         description: "Resolve an unknown in-flight step of a paused run: retry, fail, or accept an operator-supplied mapped output (success requires output; explicit null allowed).",
-        input_schema: r#"{"type":"object","properties":{"id":{"type":"string"},"run":{"type":"string"},"step":{"type":"string"},"item":{"type":"integer"},"action":{"type":"string","enum":["retry","fail","success"]},"output":{},"note":{"type":"string"}},"required":["action"],"anyOf":[{"required":["id"]},{"required":["run"]}]}"#,
+        input_schema: r#"{"type":"object","properties":{"id":{"type":"string"},"run":{"type":"string"},"step":{"type":"string"},"action":{"type":"string","enum":["retry","fail","success"]},"output":{},"note":{"type":"string"}},"required":["action"],"anyOf":[{"required":["id"]},{"required":["run"]}]}"#,
         method: "flow.recover",
         tier: Endpoint::User,
         effect: ToolEffect::Write,
