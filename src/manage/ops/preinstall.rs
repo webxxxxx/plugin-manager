@@ -14,12 +14,19 @@ use crate::platform::paths::Paths;
 pub(crate) struct Preinstalled {
     pub id: &'static str,
     pub version: &'static str,
+    /// A preinstalled system component has no start/stop surface, so it is
+    /// enabled on landing: the host starts it like any enabled service.
+    pub enabled: bool,
     pub manifest: &'static [u8],
     pub files: &'static [(&'static str, &'static [u8])],
 }
 
-/// 这个构建预装哪些 core 包。MCP 与 sqlite3 接入时往这里加条目（#615 / #610）。
-pub(crate) const PREINSTALLED: &[Preinstalled] = &[];
+// 这个构建预装哪些 core 包。表由 build.rs 从发布物生成（`flow` 构建才有；
+// 未指定发布物时为空表）。MCP / sqlite3 的条目由各自的票接入。
+include!(concat!(env!("OUT_DIR"), "/core_packages.rs"));
+
+/// The `PREINSTALLED` table this build carries (see the generated file above).
+pub(crate) const PREINSTALLED: &[Preinstalled] = CORE_PACKAGES;
 
 /// 把 [`PREINSTALLED`] 落进 `data/cores`；返回真正写入的 `id@version`。
 pub(crate) fn preinstall_all(paths: &Paths) -> Result<Vec<String>, ProblemError> {
@@ -71,6 +78,10 @@ fn write_package(paths: &Paths, entry: &Preinstalled) -> Result<(), ProblemError
         entry.version,
     )
     .map_err(|error| Problem::Internal.error(format!("core preinstall: {error}")))?;
+    if entry.enabled {
+        std::fs::write(paths.cores_dir.join(entry.id).join("enabled"), [])
+            .map_err(|error| Problem::Internal.error(format!("core preinstall: {error}")))?;
+    }
     Ok(())
 }
 
@@ -82,6 +93,7 @@ mod tests {
         vec![Preinstalled {
             id: "core-demo",
             version: "1.0.0",
+            enabled: true,
             manifest: br#"{"schema":1,"id":"core-demo","version":"1.0.0"}"#,
             files: &[("payload/bin/agent", b"#!/bin/sh\n")],
         }]
@@ -104,6 +116,9 @@ mod tests {
                 .expect("current"),
             "1.0.0"
         );
+        // A preinstalled system component has no start/stop surface: landing it
+        // enabled is how the host starts it (ADR-0050).
+        assert!(paths.cores_dir.join("core-demo").join("enabled").exists());
     }
 
     #[test]

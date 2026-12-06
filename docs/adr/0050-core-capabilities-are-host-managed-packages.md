@@ -19,7 +19,7 @@ ADR-0049 把 MCP 做成 flow 作用域的客户端：配置跟着 flow 走、加
 - **包格式只有一种**：plugin manifest + payload。不新增 core 包格式，也不给 core 单独的 manifest schema。
 - **两个安装域，信任由宿主推导**：
   - `data/plugins/` —— 用户插件，可装可卸、互不调用；
-  - `data/cores/` —— 宿主托管。只接收**宿主发布者签名的包**，`flow` feature 预装（离线可用），没有 `flow` feature 时也可手动安装。
+  - `data/cores/` —— 宿主托管。只接收**宿主发布者签名的包**，`flow` feature 预装（离线可用），没有 `flow` feature 时也可手动安装。**2026-12-06 修订：预装改为 `ci/core-packages.json` 显式清单驱动，清单外的包走通用 core 安装；见文末「修订」。**
   - manifest 里声明 `kind` / 信任级别**一律按校验失败处理**——作者不能自封特权。
 - **展示与生命周期**：core 包**不进插件列表**，在「设置」里显示；**只支持升级**，没有启停与卸载。理由：它们是 flow 定义的前提，允许停会让已有 flow 静默坏掉。
 - **入口是 chrome，不是包行**：浏览/安装 plugin 仍在「插件 → 可安装 / 待更新」；core 包的版本与升级在「设置 → 系统组件」。**core 不进插件列表，也不进「待更新」**——否则"core 只能升、不能停"的语义会和插件行混在一起。不新增顶层「商店」导航。
@@ -66,3 +66,18 @@ ADR-0049 把 MCP 做成 flow 作用域的客户端：配置跟着 flow 走、加
 是 loss of per-capability scoping——有票据的插件能调任意 core 能力，与
 Decision 里「打开一条要写清谁可以调、调到什么 effect」的承诺相比是收窄了
 防护面。要恢复按能力限权，需要先给插件能力面加 effect 声明，另开票。
+
+## 修订（2026-12-06，MCP 的投递）
+
+预装保留，但改为**显式清单**驱动：仓库内的 `ci/core-packages.json` 列出随
+构建嵌入的核心包（每个条目钉一个 `id` + `version` + `platform` + `asset`）。
+清单里的包由发布流水线下载并验签，构建按 `SVCD_CORE_PACKAGE_<ID>` 嵌入，
+daemon 启动时幂等释放到 `data/cores/`（带 `enabled`），离线开箱可用。不在
+清单里的核心包走通用 core 安装：「设置 → 系统组件」列表显示「未安装」+
+「安装」，走宿主 install job（`domain=core`）；离线也可以
+`plugin install --core <file.spk>`。
+
+理由：给「随宿主发布」一个可审计、按目标可控的边界——不是把每个 core 包都
+塞进二进制（体积门 #322 已经红），也不是完全依赖联网；清单本身是体积门的
+输入。代价是清单里的包要为每个目标产出同平台的签名包；没有条目就用手动安装
+覆盖。

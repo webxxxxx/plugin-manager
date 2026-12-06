@@ -1329,6 +1329,50 @@ const CHECKS = [
     },
   },
   {
+    id: "system-core-catalog-rows-without-an-install-are-installable",
+    run(page) {
+      const body = functionBody(page, "systemComponentsPage");
+      for (const needle of [
+        "const pending = Object.keys(available)",
+        "systemCoreInstall(facts, identity, install, load)",
+        "state.textContent = '未安装';",
+      ]) {
+        if (!body.includes(needle)) {
+          throw new Error("a catalog-only system component must appear as an installable row: " + needle);
+        }
+      }
+      return "the one system-components list shows catalog-only rows with an install action";
+    },
+    mutate(page) {
+      return page.replace(
+        "systemCoreInstall(facts, identity, install, load)",
+        "systemCoreUpgrade(facts, null, identity, install, load)",
+      );
+    },
+  },
+  {
+    id: "system-core-install-uses-the-host-install-job",
+    run(page) {
+      const install = functionBody(page, "systemCoreInstall");
+      if (!install.includes("systemCoreUpgrade(")) {
+        throw new Error("an install must reuse the same core install job as an upgrade");
+      }
+      if (!install.includes("'install'")) {
+        throw new Error("an install must tell the row which action it is");
+      }
+      const upgrade = functionBody(page, "systemCoreUpgrade");
+      for (const needle of ["source: 'catalog'", "strategy: 'replace'", "domain: 'core'", "followInstallJob(body, {"]) {
+        if (!upgrade.includes(needle)) {
+          throw new Error("the install/upgrade job must be the host's core install job: " + needle);
+        }
+      }
+      return "installing and upgrading share the host's core install job";
+    },
+    mutate(page) {
+      return page.replace("reload, 'install');", "reload);");
+    },
+  },
+  {
     id: "store-token-recovers",
     async run(page) {
       const make = makeStoreRpc(page);

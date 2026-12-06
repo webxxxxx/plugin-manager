@@ -40,7 +40,7 @@ fn a_hook_with_an_interpreter_keeps_the_action_environment() {
         }),
     };
 
-    let command = hook_command("demo", "stop", &hook, &test_paths(), None, None);
+    let command = hook_command("demo", "stop", &hook, &test_paths(), None, None, None);
     let args: Vec<String> = command
         .get_args()
         .map(|argument| argument.to_string_lossy().to_string())
@@ -61,6 +61,51 @@ fn a_hook_with_an_interpreter_keeps_the_action_environment() {
         .any(|(key, _)| key.to_string_lossy() == "SVCD_PLUGIN_DIR"));
 }
 
+/// ADR-0050: only a host-managed core package learns the daemon's own
+/// listener. The package repeats the MCP loopback check at call time; a user
+/// plugin has no business knowing the host's bind.
+#[test]
+fn only_a_core_package_learns_the_hosts_own_bind() {
+    let hook = Hook {
+        path: "actions.sh".into(),
+        args: Vec::new(),
+        env: BTreeMap::new(),
+        timeout_ms: 1_000,
+        interpreter: None,
+    };
+    let paths = test_paths();
+    let core_dir = paths.cores_dir.join("mcp");
+    let command = hook_command(
+        "mcp",
+        "call",
+        &hook,
+        &paths,
+        Some(&core_dir),
+        None,
+        Some("127.0.0.1:8787"),
+    );
+    let bind = command
+        .get_envs()
+        .find(|(key, _)| key.to_string_lossy() == "SVCD_SELF_BIND")
+        .and_then(|(_, value)| value)
+        .map(|value| value.to_string_lossy().to_string());
+    assert_eq!(bind.as_deref(), Some("127.0.0.1:8787"));
+
+    let plugin_dir = paths.default_plugin_root().join("demo");
+    let command = hook_command(
+        "demo",
+        "call",
+        &hook,
+        &paths,
+        Some(&plugin_dir),
+        None,
+        Some("127.0.0.1:8787"),
+    );
+    assert!(!command
+        .get_envs()
+        .any(|(key, _)| key.to_string_lossy() == "SVCD_SELF_BIND"));
+}
+
 /// #312: a plugin is third-party code. It learns where to put its own files and
 /// nothing about the daemon's config (password hash, `trust.d`) or data tree.
 #[test]
@@ -75,7 +120,7 @@ fn a_plugin_child_learns_only_where_to_put_its_files() {
     let paths = test_paths();
     let plugin_dir = std::path::Path::new("/mnt/sd/plugins/demo");
 
-    let command = hook_command("demo", "stop", &hook, &paths, Some(plugin_dir), None);
+    let command = hook_command("demo", "stop", &hook, &paths, Some(plugin_dir), None, None);
     let env: BTreeMap<String, String> = command
         .get_envs()
         .filter_map(|(key, value)| {
@@ -146,6 +191,7 @@ fn a_plugin_child_receives_the_service_token() {
         &paths,
         Some(plugin_dir),
         Some("svc-token"),
+        None,
     );
     let token = command
         .get_envs()

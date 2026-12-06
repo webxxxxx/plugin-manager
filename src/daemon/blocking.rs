@@ -653,6 +653,7 @@ mod tests {
             paths,
             None,
             None,
+            None,
             limits,
             1024,
         );

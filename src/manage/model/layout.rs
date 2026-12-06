@@ -41,8 +41,30 @@ pub(crate) fn current_version_at(directory: &Path) -> Option<String> {
     }
 }
 
+/// The directory of an installed package, whichever domain owns it.
+///
+/// Ids are unique across domains (`ensure_domain_available` refuses a second
+/// owner), so the package is the one carrying a `current` pointer. Config lives
+/// beside it in both domains (`<root>/<id>/config`), which is why every config
+/// verb resolves through here instead of the plugin root alone (ADR-0050).
+pub fn package_dir(paths: &Paths, id: &str) -> Option<PathBuf> {
+    let plugins = plugin_dir(paths, id);
+    if plugins.join("current").is_file() {
+        return Some(plugins);
+    }
+    let cores = paths.cores_dir.join(id);
+    cores.join("current").is_file().then_some(cores)
+}
+
+/// The installed package directory and its current version.
+pub fn package_version(paths: &Paths, id: &str) -> Option<(PathBuf, String)> {
+    let directory = package_dir(paths, id)?;
+    let version = current_version_at(&directory)?;
+    Some((directory, version))
+}
+
 pub fn active_config(paths: &Paths, id: &str) -> Option<PathBuf> {
-    let path = plugin_dir(paths, id).join("config");
+    let path = package_dir(paths, id)?.join("config");
     path.is_file().then_some(path)
 }
 

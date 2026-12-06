@@ -394,8 +394,25 @@ pub fn install_package(
         } else {
             crate::kernel::registry::Kind::Plugin
         };
+        // A fresh system component is enabled on landing (the marker below is
+        // the same fact on disk); the daemon starts it after the install.
+        if domain == Domain::Core && !was_installed {
+            service.enabled = true;
+        }
         service
     });
+    // A core package has no start/stop surface (ADR-0050), so a fresh install
+    // is enabled: the host must start it for flows and the console to use its
+    // capabilities. A plugin keeps the historical "install does not arm
+    // autostart" rule.
+    if domain == Domain::Core && !was_installed && result.is_ok() {
+        let marker = plugin_dir.join("enabled");
+        if let Err(error) = fs::write(&marker, []) {
+            return Err(InstallFailure::from(
+                Problem::Internal.error(format!("enable system component {}: {}", id, error)),
+            ));
+        }
+    }
     record_location(paths, domain, &id, &plugin_dir, result.is_ok());
     result
 }

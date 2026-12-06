@@ -1,0 +1,82 @@
+# MCP 系统组件（宿主侧）
+
+MCP 出站客户端是**宿主托管的 core 包**（[ADR-0050](adr/0050-core-capabilities-are-host-managed-packages.md)）：与普通插件同一种 `.spk` 格式，由宿主发布者签名，装进 `<data>/cores/<id>/`，不进插件列表，只在「设置 → 系统组件」里看到与升级。包本身是 `id = mcp` 的插件工程，构建、签名与发布在 `webxxxxx/plugins` 仓（plugins#51）；本文只描述宿主这一半。
+
+## 装与升级
+
+- **分发**：插件工程发布成 `kind=core` 的目录行（`webxxxxx/plugins#51`）。
+- **嵌入清单**：`ci/core-packages.json` 显式列出随构建嵌入的核心包（每个条目钉一个 `id` + `version` + `platform` + `asset`）。清单里的包由发布流水线下载、验签后交给构建（`SVCD_CORE_PACKAGE_<ID>`），daemon 启动时幂等释放到 `data/cores/<id>/` 并写 `enabled`——离线设备开箱可用。
+- **清单外的包**：「设置 → 系统组件」列表里显示为「未安装」，点「安装」走宿主自己的 install job（`domain: "core"`）；离线也可以 `plugin install --core <file.spk>`。
+- **升级**：已装的行只升不降，走同一个 install job；失败回滚（#621）。
+- 清单与 CLI 安装的包走同一条安装事务；装完都会出现在列表里。
+
+## 配置
+
+配置归包，存在 `<data>/cores/mcp/config`，在「设置 → 系统组件 → 配置」里按 schema 表单编辑；没有 schema 时退回原文编辑器。形状（**数组**，宿主的 config schema v2 没有动态键的对象映射）：
+
+```json
+{
+  "servers": [
+    {
+      "name": "gh",
+      "transport": "http",
+      "url": "https://example.com/mcp",
+      "headers": { "Authorization": "Bearer …" },
+      "timeout_ms": 30000
+    },
+    {
+      "name": "local",
+      "transport": "stdio",
+      "command": "/usr/local/bin/some-mcp-server",
+      "args": ["--stdio"],
+      "env": {}
+    }
+  ],
+  "cache_ttl_s": 300
+}
+```
+
+- 凭据只存在于这份配置里，**永远不进 flow 定义**。
+- 服务名 `svc`、`svcd`、`mcp` 是宿主保留 id，不能用作 server 名。
+- 保存时先跑包的 `configCheck`，通过才落盘；坏候选保留上一份（`config.last-good` 规则）。
+- 保存后宿主**重启组件**让配置生效。新配置启动失败时，宿主把上一份配置放回去再启动（last-good），并把原因回报给控制台。
+
+## 能力面
+
+包的 manifest 声明两行能力，flow step 直接调，插件经 `svcd.call` 桥调：
+
+| 能力 | 入参 | 出参 | effect |
+| --- | --- | --- | --- |
+| `mcp.tools` | `{ server, refresh? }` | `{ tools: [{ name, desc?, inputSchema? }] }` | Write（见下） |
+| `mcp.call` | `{ server, tool, arguments, timeout_ms? }` | 解包后的能力值（`structuredContent` 优先，单 text JSON 次之，多块是 `{content:[…]}`） | Write |
+
+包能力的 effect 由宿主统一投影为 `Write`、非幂等（manifest 不能声明 effect），所以 `mcp.tools` 也不能做 flow step 缓存。要给 manifest 加 effect 声明是另一张票。
+
+## 工具目录（编辑器）
+
+宿主只转发、不缓存；缓存与网络都在包里：
+
+- `GET /api/v1/mcp/servers` —— `{ servers: [{ name, transport }] }`，**不含凭据**。组件未安装是 404，指向「设置 → 系统组件」。
+- `POST /api/v1/mcp/tools` —— body `{ server, refresh? }`，宿主以 `tools/call` 调 `mcp.tools`，把能力值原样返回；组件没在跑是 409，包的工具错误是 502，返回的不是 MCP 工具结果也是 502，文本带原因。
+- 两者沿用 `/api/v1` 的认证与 CSRF 规则。
+
+编辑器（#616）只用这两个只读路由；server 的增删改在设置页。
+
+## 回环
+
+包不得把 svcd 自己的 MCP/HTTP 面当作上游 server，否则一条 flow 会绕回宿主（带管理工具时还会带上 operator 权限）。判定分两半：
+
+- **保存期**（宿主）：server 的 url 命中宿主自己的监听端口、本机地址（loopback / `localhost` / 未指定地址 / 绑定 IP）且路径以 `/api/v1` 或 `/plugin-ui` 开头时拒绝；server 名是保留 id 时也拒绝。HTTP 配置保存与 `plugin editconfig` 都走这条。
+- **运行期**（包）：宿主 spawn core 包时注入 `SVCD_SELF_BIND=host:port`，包在调用前重复同一条判定，防止手改配置文件绕过保存期检查。
+
+外部 server 恰好也暴露叫 `flow.*` 的工具**不**算回环——那是外部执行，与本机 registry 无关。
+
+## 失败语义
+
+未知 server、未知工具、鉴权失败（401/403）、超时、结果超过 1 MiB、JSON-RPC 协议错误由包给出明确文本；超过内联上限的结果走 `$blob`，不截断。流式/进度事件暂不接 flow 的 `events`（包按请求-响应工作），需要时另开票。
+
+## 相关
+
+- 客户端包：[webxxxxx/plugins#51](https://github.com/webxxxxx/plugins/issues/51)
+- 宿主侧：[#615](https://github.com/webxxxxx/plugin-manager/issues/615)
+- 编辑器：[#616](https://github.com/webxxxxx/plugin-manager/issues/616)

@@ -17,9 +17,23 @@ use crate::manage::model::layout::active_config;
 use crate::manage::ops::config::replace_config;
 use crate::platform::paths::Paths;
 
-/// Apply one `{"values": {...}}` body. Returns how many keys the caller asked
-/// to change; a missing key leaves the document as it was, `null` removes it.
+/// Apply one `{"values": {...}}` body with no pre-write guard. Test-only: the
+/// production write path always passes the MCP loopback guard.
+#[cfg(test)]
 pub fn apply_form(paths: &Paths, id: &str, body: &[u8]) -> Result<usize, FormError> {
+    apply_form_with(paths, id, body, &|_| Ok(()))
+}
+
+/// [`apply_form`] with a pre-write guard over the resulting document. The guard
+/// sees the exact bytes that would be written, so a refusal leaves both the
+/// active config and `config.last-good` untouched (the MCP loopback rule uses
+/// this, ADR-0050).
+pub fn apply_form_with(
+    paths: &Paths,
+    id: &str,
+    body: &[u8],
+    guard: &dyn Fn(&[u8]) -> Result<(), crate::kernel::failure::ProblemError>,
+) -> Result<usize, FormError> {
     let schema = match load_schema(paths, id) {
         Ok(Some(schema)) => schema,
         Ok(None) => return Err(FormError::NoSchema),
@@ -173,6 +187,7 @@ pub fn apply_form(paths: &Paths, id: &str, body: &[u8]) -> Result<usize, FormErr
         next = replace_array_values(schema.format, &next, path, elements, node)
             .map_err(|reason| bad(&format!("写回配置失败：{reason}")))?;
     }
+    guard(next.as_bytes())?;
     replace_config(paths, id, next.as_bytes(), true)?;
     Ok(changes.len() + replacements.len())
 }

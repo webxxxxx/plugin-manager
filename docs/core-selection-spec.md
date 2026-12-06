@@ -54,6 +54,8 @@
 
 ### 1.6 core 服务与 plugin 的边界
 
+> **2026-12-06（ADR-0050）**：这一节的「core」指 `services.d` 里的 core 服务，仍然不是 `.spk`。宿主托管的 **core 包**（`data/cores/`，MCP / sqlite3 这类）是另一种东西：与插件同一种包格式、由宿主签名、只升不降、配置归包，见 [ADR-0050](adr/0050-core-capabilities-are-host-managed-packages.md) 与 [docs/mcp.md](mcp.md)。本节表格与「core 不接受 capabilities」那条只约束 core 服务。
+
 **core 服务是「直接声明的启动脚本或可执行文件」；plugin 是「标准 .spk 包」。两者是不同来源，不是同一包格式的两种模式。** 执行路径是共用的：plugin 可以在 manifest 里声明与 core 同形的 `lifecycle`，由同一个监督器跑 `start/stop/status`；区别仍在来源、信任与安装/配置 verbs，而不是「谁能有生命周期」。
 
 | | core 服务 | plugin |

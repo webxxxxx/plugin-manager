@@ -44,6 +44,8 @@ mod lifecycle;
 mod logs;
 #[path = "http/mcp.rs"]
 mod mcp;
+#[path = "http/mcp_component.rs"]
+mod mcp_component;
 #[path = "http/protocol.rs"]
 mod protocol;
 #[path = "http/schema.rs"]

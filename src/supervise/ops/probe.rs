@@ -34,12 +34,15 @@ impl Supervisor {
             .and_then(|slot| slot.service_token())
             .map(str::to_string);
         let mut poll = self.hook_pump();
+        let self_bind =
+            crate::manage::ops::mcp_guard::host_bind(self.config.settings.bind).to_string();
         status.details.probe = Some(run_status_hook(
             id,
             &hook,
             &self.config.paths,
             plugin_dir.as_deref().map(Path::new),
             token.as_deref(),
+            Some(&self_bind),
             &mut poll,
         ));
     }
@@ -73,6 +76,7 @@ fn run_status_hook(
     paths: &Paths,
     plugin_dir: Option<&Path>,
     token: Option<&str>,
+    self_bind: Option<&str>,
     poll: &mut dyn FnMut(),
 ) -> String {
     let output = match Capture::new(id, "status", paths) {
@@ -83,7 +87,7 @@ fn run_status_hook(
         Ok(file) => file,
         Err(error) => return format!("cannot create status output: {}", error),
     };
-    let mut command = hook_command(id, "status", hook, paths, plugin_dir, token);
+    let mut command = hook_command(id, "status", hook, paths, plugin_dir, token, self_bind);
     command
         .stdin(Stdio::null())
         .stdout(Stdio::from(file))

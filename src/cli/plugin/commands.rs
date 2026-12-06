@@ -311,6 +311,25 @@ fn edit_config(config: &Config, id: &str, print: bool, file: Option<&Path>, rese
         }
     };
 
+    // The same save-time loopback rule the console enforces for the MCP
+    // component (ADR-0050): a hand-edited config may not point the component
+    // back at svcd's own face.
+    let candidate = match &source {
+        plugin::ConfigSource::Text(text) => Some(text.clone()),
+        plugin::ConfigSource::File(path) => fs::read(path).ok(),
+        plugin::ConfigSource::Reset => None,
+    };
+    if let Some(candidate) = candidate {
+        if let Err(error) = crate::manage::ops::mcp_guard::validate(
+            id,
+            &candidate,
+            crate::manage::ops::mcp_guard::host_bind(config.settings.bind),
+        ) {
+            eprintln!("plugin: {}", error);
+            return EXIT_SERVICE_ERROR;
+        }
+    }
+
     match plugin::replace_config_from(&config.paths, id, source) {
         Ok(_) => {
             println!("config updated; restart the plugin to apply");
@@ -330,7 +349,8 @@ fn edit_with_editor(config: &Config, id: &str) -> Result<Vec<u8>, String> {
         .map_err(|error| format!("read config: {}", error))?
         .or_else(|| plugin::config_template(&config.paths, id).map(|(data, _)| data))
         .ok_or_else(|| format!("plugin {} has no config", id))?;
-    let directory = crate::kernel::layout::plugin_dir(&config.paths, id);
+    let directory = crate::manage::model::layout::package_dir(&config.paths, id)
+        .unwrap_or_else(|| crate::kernel::layout::plugin_dir(&config.paths, id));
     let temporary = directory.join(format!("config.edit.{}", std::process::id()));
     plugin::write_config(&temporary, &initial).map_err(|error| error.detail().to_string())?;
     let editor = std::env::var("EDITOR").unwrap_or_else(|_| "vi".into());

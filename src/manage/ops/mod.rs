@@ -9,7 +9,10 @@ pub mod export;
 pub mod export_plugin;
 pub mod install;
 pub mod install_plugin;
+pub mod mcp_guard;
 pub mod preinstall;
 pub mod scan;
+#[cfg(test)]
+mod spk_read;
 pub mod transfer;
 pub mod uninstall;

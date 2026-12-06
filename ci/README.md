@@ -4,6 +4,29 @@ The core binary has a hard budget: **2,000,000 B embedded**, **30,000,000 B desk
 (2026-11-12, from the volume-budget ticket). This directory holds the gate
 configuration; the workflow is .github/workflows/size.yml.
 
+## Embedded core packages
+
+`ci/core-packages.json` decides which host-managed core packages are embedded
+into the binary (ADR-0050). Each entry pins one package for one target:
+
+    {
+      "packages": [
+        { "id": "mcp", "version": "0.1.0", "platform": "x86_64-unknown-linux-musl",
+          "asset": "mcp-0.1.0-x86_64-unknown-linux-musl.spk", "release": "mcp-v0.1.0" }
+      ]
+    }
+
+- A listed package must be handed to the build as `SVCD_CORE_PACKAGE_<ID>`
+  (id uppercased, non-alphanumerics become `_`). The release job downloads the
+  `asset` from webxxxxx/plugins (`release` names the tag; #639 wires it),
+  verifies it, and sets the variable; the build fails if a listed entry has no
+  file, and checks that the manifest's id/version match the list.
+- A target with no entry embeds nothing; those packages are installed from
+  设置 → 系统组件 (the list shows「未安装」rows with an install button) or by
+  `plugin install --core`.
+- Embedded packages land in `data/cores/<id>/` at daemon start, idempotently,
+  with `enabled` set. See `docs/mcp.md`.
+
 ## What is measured
 
 - The single multicall binary (the three entry points are hardlinks to one file).

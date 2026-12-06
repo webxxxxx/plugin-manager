@@ -132,6 +132,7 @@ fn tool_call(
         timeout,
         host.config.paths.clone(),
         service.install_dir.as_ref().map(std::path::PathBuf::from),
+        Some(crate::manage::ops::mcp_guard::host_bind(host.config.settings.bind).to_string()),
         // There is no spawn, so there is no per-process authorization to
         // inherit (#618); a hook has no stdio channel to present one on either.
         None,

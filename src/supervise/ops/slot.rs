@@ -76,6 +76,9 @@ pub(crate) struct Slot {
     /// Where this plugin was installed (`<root>/<id>`), from the definition;
     /// `None` for a core service. Exported as `SVCD_PLUGIN_DIR` (#312).
     plugin_dir: Option<std::path::PathBuf>,
+    /// The daemon's own listener, exported to a host-managed core package as
+    /// `SVCD_SELF_BIND` so it can refuse a loopback MCP target (ADR-0050).
+    self_bind: Option<String>,
     limits: Arc<crate::platform::limits::Limits>,
     pub(crate) machine: Machine,
     exec: Exec,
@@ -183,6 +186,7 @@ impl Slot {
         Slot {
             id,
             plugin_dir: None,
+            self_bind: None,
             paths,
             limits,
             machine: Machine::new(restart),
@@ -353,6 +357,11 @@ impl Slot {
     /// From the definition, not the location index: both describe the same tree.
     pub(crate) fn set_plugin_dir(&mut self, plugin_dir: Option<std::path::PathBuf>) {
         self.plugin_dir = plugin_dir;
+    }
+
+    /// The daemon's own listener, for the core-package loopback guard.
+    pub(crate) fn set_self_bind(&mut self, self_bind: Option<String>) {
+        self.self_bind = self_bind;
     }
 
     /// Allow this slot to use the bridge (#618). Only a plugin slot is enabled:

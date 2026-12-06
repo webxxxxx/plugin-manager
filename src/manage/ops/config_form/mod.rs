@@ -18,11 +18,11 @@ use std::fs;
 use serde_json::{json, Value};
 
 use crate::kernel::failure::{Problem, ProblemError};
-use crate::kernel::layout::{check_path, plugin_dir};
+use crate::kernel::layout::check_path;
 use crate::manage::model::config_schema::{
     parse_schema, schema_path, ConfigField, ConfigFormat, ConfigSchema, FieldType, MAX_DEPTH,
 };
-use crate::manage::model::layout::{active_config, current_version};
+use crate::manage::model::layout::{active_config, package_version};
 use crate::manage::ops::scan::read_manifest;
 use crate::platform::paths::Paths;
 
@@ -76,7 +76,9 @@ impl From<ProblemError> for FormError {
     }
 }
 
+#[cfg(test)]
 pub use apply::apply_form;
+pub use apply::apply_form_with;
 
 pub fn read_form(paths: &Paths, id: &str) -> Result<FormView, FormError> {
     let Some(path) = active_config(paths, id) else {
@@ -197,10 +199,10 @@ pub(super) fn counts_for(
 }
 
 pub(super) fn load_schema(paths: &Paths, id: &str) -> Result<Option<ConfigSchema>, FormError> {
-    let Some(version) = current_version(paths, id) else {
+    let Some((root, version)) = package_version(paths, id) else {
         return Ok(None);
     };
-    let directory = plugin_dir(paths, id).join(version);
+    let directory = root.join(version);
     let manifest = read_manifest(&directory)?;
     let Some(path) = schema_path(&manifest, |candidate| directory.join(candidate).is_file()) else {
         return Ok(None);
@@ -504,11 +506,20 @@ pub(crate) fn expanded_fields(value: Value) -> Vec<ConfigField> {
 mod tests {
     use super::*;
     use crate::kernel::failure::Problem;
-    use crate::manage::test_support::{make_plugin, paths};
+    use crate::manage::test_support::{make_core_package, make_plugin, paths};
     use serde_json::json;
 
     fn write_schema(id: &str, schema: Value) {
-        let version_dir = plugin_dir(paths(), id).join("1.0.0");
+        let version_dir = crate::kernel::layout::plugin_dir(paths(), id).join("1.0.0");
+        write_schema_at(&version_dir, schema);
+    }
+
+    fn write_core_schema(id: &str, schema: Value) {
+        let version_dir = paths().cores_dir.join(id).join("1.0.0");
+        write_schema_at(&version_dir, schema);
+    }
+
+    fn write_schema_at(version_dir: &std::path::Path, schema: Value) {
         std::fs::create_dir_all(version_dir.join("config")).expect("schema dir");
         std::fs::write(
             version_dir.join("config/config.schema.json"),
@@ -519,6 +530,65 @@ mod tests {
 
     fn body(values: Value) -> Vec<u8> {
         serde_json::to_vec(&json!({ "values": values })).expect("body")
+    }
+
+    #[test]
+    fn a_schema_form_works_for_a_core_package() {
+        make_core_package("core-form", "{\"servers\":[]}", false);
+        write_core_schema(
+            "core-form",
+            json!({
+                "format": "json",
+                "fields": [{"key": "cache_ttl_s", "type": "integer"}]
+            }),
+        );
+        let view = read_form(paths(), "core-form").expect("view");
+        assert!(view.available);
+        assert_eq!(view.schema.format, ConfigFormat::Json);
+        apply_form(paths(), "core-form", &body(json!({"cache_ttl_s": 60})))
+            .expect("apply core form");
+        let active = active_config(paths(), "core-form").expect("active");
+        let value: Value =
+            serde_json::from_str(&std::fs::read_to_string(active).expect("read active"))
+                .expect("json");
+        assert_eq!(value["cache_ttl_s"], json!(60));
+        assert_eq!(value["servers"], json!([]));
+    }
+
+    #[test]
+    fn a_guarded_form_write_is_refused_before_it_touches_the_active_or_last_good_config() {
+        make_plugin("form-guarded", "{\"bind\":\"good\"}", false);
+        write_schema(
+            "form-guarded",
+            json!({
+                "format": "json",
+                "fields": [{"key": "bind", "type": "string", "required": true}]
+            }),
+        );
+        apply_form(paths(), "form-guarded", &body(json!({"bind": "second"}))).expect("first write");
+        let directory = crate::kernel::layout::plugin_dir(paths(), "form-guarded");
+        let active = directory.join("config");
+        let last_good = directory.join("config.last-good");
+        let active_before = std::fs::read(&active).expect("active");
+        let last_good_before = std::fs::read(&last_good).expect("last good");
+
+        let refusal = apply_form_with(
+            paths(),
+            "form-guarded",
+            &body(json!({"bind": "bad"})),
+            &|_| Err(Problem::Conflict.error("refused by the guard")),
+        )
+        .expect_err("guard refuses");
+        match refusal {
+            FormError::Problem(error) => assert_eq!(error.problem, Problem::Conflict),
+            other => panic!("unexpected error: {other:?}"),
+        }
+        assert_eq!(std::fs::read(&active).expect("active"), active_before);
+        assert_eq!(
+            std::fs::read(&last_good).expect("last good"),
+            last_good_before,
+            "a refused write must not promote the candidate to last-good"
+        );
     }
 
     #[test]

@@ -171,11 +171,12 @@ pub fn rpc(
     rpc_result(config, method, params, budget).map_err(|failure| failure.http_error())
 }
 
-pub fn require_plugin_result(
-    config: &Path,
+/// The status a gate needs: the kind and the install directory, if any.
+fn package_facts(
+    paths: &crate::platform::paths::Paths,
     id: &str,
     budget: &CallBudget,
-) -> Result<(), RpcFailure> {
+) -> Result<(String, Option<String>), RpcFailure> {
     if !crate::kernel::registry::valid_id(id) {
         return Err(RpcFailure::unnamed(
             404,
@@ -183,11 +184,31 @@ pub fn require_plugin_result(
             format!("unknown plugin: {}", id),
         ));
     }
-    let status = rpc_result(config, "svc.status", json!({ "id": id }), budget)?;
+    let status = rpc_result(
+        paths.control_dir(),
+        "svc.status",
+        json!({ "id": id }),
+        budget,
+    )?;
     let kind = status
         .pointer("/summary/kind")
         .and_then(Value::as_str)
-        .unwrap_or_default();
+        .unwrap_or_default()
+        .to_string();
+    let install_dir = status
+        .pointer("/summary/installDir")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    Ok((kind, install_dir))
+}
+
+/// Gate a plugin-only verb (logs, config export, uninstall).
+pub fn require_plugin_result(
+    paths: &crate::platform::paths::Paths,
+    id: &str,
+    budget: &CallBudget,
+) -> Result<(), RpcFailure> {
+    let (kind, _) = package_facts(paths, id, budget)?;
     if kind == "plugin" {
         Ok(())
     } else {
@@ -197,6 +218,27 @@ pub fn require_plugin_result(
             format!("not a plugin: {}", id),
         ))
     }
+}
+
+/// Gate a config verb: a plugin or a host-managed core package passes, and the
+/// bool says which install domain owns it. A `services.d` core definition does
+/// not (no package, no config verbs) — ADR-0050.
+pub fn require_package_result(
+    paths: &crate::platform::paths::Paths,
+    id: &str,
+    budget: &CallBudget,
+) -> Result<bool, RpcFailure> {
+    let (kind, install_dir) = package_facts(paths, id, budget)?;
+    let package = kind == "plugin" || install_dir.is_some();
+    if !package {
+        return Err(RpcFailure::unnamed(
+            404,
+            "not_found",
+            format!("not a plugin: {}", id),
+        ));
+    }
+    Ok(install_dir
+        .is_some_and(|directory| std::path::Path::new(&directory).starts_with(&paths.cores_dir)))
 }
 
 pub fn query_value(query: &str, key: &str) -> Option<String> {
