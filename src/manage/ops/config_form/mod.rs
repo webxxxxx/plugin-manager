@@ -76,7 +76,9 @@ impl From<ProblemError> for FormError {
     }
 }
 
+#[cfg(test)]
 pub use apply::apply_form;
+pub use apply::apply_form_with;
 
 pub fn read_form(paths: &Paths, id: &str) -> Result<FormView, FormError> {
     let Some(path) = active_config(paths, id) else {
@@ -551,6 +553,42 @@ mod tests {
                 .expect("json");
         assert_eq!(value["cache_ttl_s"], json!(60));
         assert_eq!(value["servers"], json!([]));
+    }
+
+    #[test]
+    fn a_guarded_form_write_is_refused_before_it_touches_the_active_or_last_good_config() {
+        make_plugin("form-guarded", "{\"bind\":\"good\"}", false);
+        write_schema(
+            "form-guarded",
+            json!({
+                "format": "json",
+                "fields": [{"key": "bind", "type": "string", "required": true}]
+            }),
+        );
+        apply_form(paths(), "form-guarded", &body(json!({"bind": "second"}))).expect("first write");
+        let directory = crate::kernel::layout::plugin_dir(paths(), "form-guarded");
+        let active = directory.join("config");
+        let last_good = directory.join("config.last-good");
+        let active_before = std::fs::read(&active).expect("active");
+        let last_good_before = std::fs::read(&last_good).expect("last good");
+
+        let refusal = apply_form_with(
+            paths(),
+            "form-guarded",
+            &body(json!({"bind": "bad"})),
+            &|_| Err(Problem::Conflict.error("refused by the guard")),
+        )
+        .expect_err("guard refuses");
+        match refusal {
+            FormError::Problem(error) => assert_eq!(error.problem, Problem::Conflict),
+            other => panic!("unexpected error: {other:?}"),
+        }
+        assert_eq!(std::fs::read(&active).expect("active"), active_before);
+        assert_eq!(
+            std::fs::read(&last_good).expect("last good"),
+            last_good_before,
+            "a refused write must not promote the candidate to last-good"
+        );
     }
 
     #[test]

@@ -95,8 +95,16 @@ impl Daemon {
         defer_start: bool,
         clock: &Clock,
     ) -> Result<(Status, Option<crate::supervise::ops::lifecycle::StartPlan>), ProblemError> {
+        let enabled = service.enabled;
+        let core = service.kind == crate::kernel::registry::Kind::Core;
         self.host.install(service, still_running)?;
-        if !defer_start && was_running && !still_running {
+        // A system component has no start/stop surface: a fresh install must
+        // start it or the settings row would show "stopped" and every
+        // `mcp.*` call would fail. A plugin keeps the old rule — only a
+        // service that was running before the upgrade is restarted, so an
+        // operator-stopped plugin stays stopped.
+        let should_start = !still_running && (was_running || (core && enabled));
+        if !defer_start && should_start {
             self.restart_after_install(call, id, clock);
         }
         self.bump_catalog();
@@ -108,7 +116,7 @@ impl Daemon {
         let status = self.host.status_for_id(id, clock.now()).ok_or_else(|| {
             ProblemError::new(Problem::UnknownPlugin, format!("unknown plugin: {}", id))
         })?;
-        let plan = if defer_start && was_running && !still_running {
+        let plan = if defer_start && should_start {
             match self.host.start_service_begin(id, clock) {
                 Ok(plan) => Some(plan),
                 Err(error) => {
@@ -131,16 +139,15 @@ impl Daemon {
     /// without this the plugin stays stopped until someone starts it by hand
     /// (#477).
     ///
+    /// A system component is always started here: it has no start surface.
+    ///
     /// A failed start is a warning, not a failed install: the new files are
     /// committed, and the returned status reports the plugin's real state.
     fn restart_after_install(&mut self, call: CallId, id: &str, clock: &Clock) {
         match self.host.start_service(id, clock) {
-            Ok(_) => info!(
-                "call={} plugin {}: started again after the upgrade",
-                call, id
-            ),
+            Ok(_) => info!("call={} {}: started after install", call, id),
             Err(error) => warn!(
-                "call={} plugin {}: installed, but could not start it again: {}",
+                "call={} plugin {}: installed, but could not start it: {}",
                 call, id, error
             ),
         }

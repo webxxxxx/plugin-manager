@@ -171,6 +171,28 @@ pub fn replace_config(
     Ok(())
 }
 
+/// Put a previously captured config back after a failed restart.
+///
+/// Unlike [`replace_config`], this does not copy the current file into
+/// `config.last-good`: the document being replaced is the one that just failed
+/// to start, and promoting it to last-good would leave the operator with a
+/// broken fallback. It also skips `configCheck` — the bytes were active before.
+pub fn restore_config(paths: &Paths, id: &str, data: &[u8]) -> Result<(), ProblemError> {
+    let Some(directory) = package_dir(paths, id) else {
+        return Err(Problem::UnknownPlugin.error(format!("unknown plugin: {}", id)));
+    };
+    if data.len() > 1024 * 1024 {
+        return Err(Problem::TooLarge.error("config exceeds 1 MiB"));
+    }
+    let _guard = config_lock();
+    let _lock = lock_config(paths, id)?;
+    let target = directory.join("config");
+    let temporary = directory.join(format!("config.restore.{}", std::process::id()));
+    write_config(&temporary, data)?;
+    fs::rename(&temporary, &target)
+        .map_err(|error| Problem::Internal.error(format!("restore config: {}", error)))
+}
+
 /// The one source a config write chose. The CLI, the HTTP PUT and the control
 /// method all resolve to this before taking the locks (#430).
 #[derive(Debug)]
@@ -270,6 +292,28 @@ mod tests {
     use crate::kernel::layout::plugin_dir;
     use crate::manage::model::layout::active_config;
     use crate::manage::test_support::*;
+
+    #[test]
+    fn restore_config_keeps_the_failed_document_out_of_last_good() {
+        make_plugin("restore", "old", false);
+        replace_config(paths(), "restore", b"good", false).expect("good");
+        replace_config(paths(), "restore", b"failed", false).expect("failed");
+        let directory = plugin_dir(paths(), "restore");
+        assert_eq!(
+            std::fs::read(directory.join("config.last-good")).expect("last good"),
+            b"good"
+        );
+        restore_config(paths(), "restore", b"good").expect("restore");
+        assert_eq!(
+            std::fs::read(active_config(paths(), "restore").expect("active")).expect("read"),
+            b"good"
+        );
+        assert_eq!(
+            std::fs::read(directory.join("config.last-good")).expect("last good"),
+            b"good",
+            "restore must not promote the document that failed to start"
+        );
+    }
 
     #[test]
     fn a_core_package_config_resolves_under_the_cores_domain() {

@@ -394,6 +394,11 @@ pub fn install_package(
         } else {
             crate::kernel::registry::Kind::Plugin
         };
+        // A fresh system component is enabled on landing (the marker below is
+        // the same fact on disk); the daemon starts it after the install.
+        if domain == Domain::Core && !was_installed {
+            service.enabled = true;
+        }
         service
     });
     // A core package has no start/stop surface (ADR-0050), so a fresh install

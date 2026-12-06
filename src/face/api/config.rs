@@ -7,9 +7,14 @@
 //! package has no start/stop surface of its own: that restart is the only way
 //! the new config takes effect.
 //!
-//! Split out of `api.rs` to keep that file inside the production-line budget.
-//! Both writers take the same config lock; the form path then defers to
-//! `manage::ops::config_form`, which runs `configCheck` and last-good.
+//! Two rules shape the write path:
+//!
+//! - The MCP loopback guard runs **before** the bytes are written, on the exact
+//!   document each writer would commit. A refusal therefore leaves the active
+//!   config and `config.last-good` untouched.
+//! - A restart failure rolls the previous bytes back **without** copying the
+//!   failed document into `config.last-good`; the operator keeps a fallback
+//!   that is known to have run.
 
 use super::*;
 
@@ -54,13 +59,16 @@ impl ApiFace {
             Ok(host_managed) => host_managed,
             Err(response) => return response,
         };
+        if let Err(error) = crate::manage::ops::mcp_guard::validate(id, body, self.self_bind()) {
+            return problem_error_response(&error);
+        }
         let previous = self.read_active_config(id);
         match plugin::replace_config_from(
             &self.config.paths,
             id,
             plugin::ConfigSource::Text(body.to_vec()),
         ) {
-            Ok(_) => self.after_save(budget, id, host_managed, previous, None),
+            Ok(_) => self.finish_save(budget, id, host_managed, previous, None),
             Err(error) => problem_error_response(&error),
         }
     }
@@ -72,7 +80,7 @@ impl ApiFace {
         };
         let previous = self.read_active_config(id);
         match plugin::replace_config_from(&self.config.paths, id, plugin::ConfigSource::Reset) {
-            Ok(_) => self.after_save(budget, id, host_managed, previous, None),
+            Ok(_) => self.finish_save(budget, id, host_managed, previous, None),
             Err(error) => problem_error_response(&error),
         }
     }
@@ -111,10 +119,13 @@ impl ApiFace {
                 Ok(lock) => lock,
                 Err(error) => return problem_error_response(&error),
             };
-            config_form::apply_form(&self.config.paths, id, body)
+            let bind = self.self_bind();
+            config_form::apply_form_with(&self.config.paths, id, body, &|bytes| {
+                crate::manage::ops::mcp_guard::validate(id, bytes, bind)
+            })
         };
         match result {
-            Ok(changed) => self.after_save(budget, id, host_managed, previous, Some(changed)),
+            Ok(changed) => self.finish_save(budget, id, host_managed, previous, Some(changed)),
             Err(FormError::NoConfig) => {
                 error_response(404, "not_found", &format!("plugin {} has no config", id))
             }
@@ -150,6 +161,16 @@ impl ApiFace {
         }
     }
 
+    /// The listener this host actually bound; the save-time loopback check uses
+    /// it rather than the requested bind (the no-password LAN fallback moves
+    /// the listener to loopback).
+    fn self_bind(&self) -> std::net::SocketAddr {
+        self.lan
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .bind
+    }
+
     /// The bytes of the active config, captured before a write so a failed
     /// restart can put them back.
     fn read_active_config(&self, id: &str) -> Option<Vec<u8>> {
@@ -160,7 +181,7 @@ impl ApiFace {
     /// component has no start/stop surface, so the host restarts it here; if
     /// the new config cannot serve, the previous one is restored and the
     /// component restarted again (last-good, ADR-0050).
-    fn after_save(
+    fn finish_save(
         &self,
         budget: &CallBudget,
         id: &str,
@@ -168,68 +189,37 @@ impl ApiFace {
         previous: Option<Vec<u8>>,
         changed: Option<usize>,
     ) -> Response {
-        // A saved MCP config may not point the component back at svcd's own
-        // face (ADR-0050). The check runs on the bytes that are now active, so
-        // it sees the whole document regardless of which writer produced it.
-        let bind = self
-            .lan
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .bind;
-        let current = self.read_active_config(id);
-        if let Err(error) = crate::manage::ops::mcp_guard::validate(
-            id,
-            current.as_deref().unwrap_or_default(),
-            bind,
-        ) {
-            let restored = self.restore_config(id, previous);
-            return error_response(
-                409,
-                "conflict",
-                &format!(
-                    "{}；{}",
-                    error.detail(),
-                    if restored {
-                        "已回滚上一份配置"
-                    } else {
-                        "回滚上一份配置失败，请检查配置文件"
-                    }
-                ),
-            );
-        }
         if !host_managed {
             return Response::json(200, &saved_body(changed, false));
         }
-        match self.restart_package(budget, id) {
-            Ok(()) => Response::json(200, &saved_body(changed, true)),
-            Err(failure) => {
-                let restored = self.restore_config(id, previous);
-                // Start the rolled-back config so the component is not left
-                // stopped; a failure here is reported inside the message.
-                let restart = self.restart_package(budget, id);
-                let outcome = match restart {
-                    Ok(()) => "the previous config is running again",
-                    Err(error) => {
-                        let _ = error;
-                        "the previous config was restored but the component did not start"
-                    }
-                };
-                error_response(
-                    502,
-                    "restart_failed",
-                    &format!(
-                        "{} did not start with the new config ({}); {}; {}",
-                        id,
-                        failure.message,
-                        if restored {
-                            outcome
-                        } else {
-                            "restoring the previous config failed"
-                        },
-                        "check the component log under 设置 → 系统组件"
-                    ),
-                )
-            }
+        let restart = || {
+            self.restart_package(budget, id)
+                .map_err(|failure| failure.message)
+        };
+        let restore = || self.restore_previous(id, previous.as_deref());
+        match restart_with_rollback(&restart, &restore) {
+            Restart::Restarted => Response::json(200, &saved_body(changed, true)),
+            Restart::RolledBack { running: true } => error_response(
+                502,
+                "restart_failed",
+                &format!("{} 没有用新配置起来；已回滚上一份配置并重新启动", id),
+            ),
+            Restart::RolledBack { running: false } => error_response(
+                502,
+                "restart_failed",
+                &format!(
+                    "{} 没有用新配置起来；已回滚上一份配置，但组件仍未启动，检查组件日志",
+                    id
+                ),
+            ),
+            Restart::RollbackFailed => error_response(
+                502,
+                "restart_failed",
+                &format!(
+                    "{} 没有用新配置起来，且回滚上一份配置失败；检查配置文件",
+                    id
+                ),
+            ),
         }
     }
 
@@ -247,12 +237,43 @@ impl ApiFace {
         .map(|_| ())
     }
 
-    fn restore_config(&self, id: &str, previous: Option<Vec<u8>>) -> bool {
-        let source = match previous {
-            Some(bytes) => plugin::ConfigSource::Text(bytes),
-            None => plugin::ConfigSource::Reset,
+    /// Put the captured bytes back without promoting the failed document to
+    /// last-good. With no captured bytes (a fresh config) the packaged template
+    /// is restored instead.
+    fn restore_previous(&self, id: &str, previous: Option<&[u8]>) -> bool {
+        let bytes = match previous {
+            Some(bytes) => Some(bytes.to_vec()),
+            None => plugin::config_template(&self.config.paths, id).map(|(bytes, _)| bytes),
         };
-        plugin::replace_config_from(&self.config.paths, id, source).is_ok()
+        let Some(bytes) = bytes else {
+            return false;
+        };
+        crate::manage::ops::config::restore_config(&self.config.paths, id, &bytes).is_ok()
+    }
+}
+
+/// What a save+restart did, so the response text and its tests agree.
+#[derive(Debug, PartialEq, Eq)]
+enum Restart {
+    Restarted,
+    RolledBack { running: bool },
+    RollbackFailed,
+}
+
+/// Restart, and on failure restore the previous config and try once more.
+/// Split out from the face so the sequence has a test seam without a daemon.
+fn restart_with_rollback(
+    restart: &dyn Fn() -> Result<(), String>,
+    restore: &dyn Fn() -> bool,
+) -> Restart {
+    if restart().is_ok() {
+        return Restart::Restarted;
+    }
+    if !restore() {
+        return Restart::RollbackFailed;
+    }
+    Restart::RolledBack {
+        running: restart().is_ok(),
     }
 }
 
@@ -265,4 +286,60 @@ fn saved_body(changed: Option<usize>, restarted: bool) -> Value {
         body["restarted"] = json!(true);
     }
     body
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_successful_restart_does_not_touch_the_previous_config() {
+        let outcome = restart_with_rollback(&|| Ok(()), &|| panic!("must not roll back"));
+        assert_eq!(outcome, Restart::Restarted);
+    }
+
+    #[test]
+    fn a_failed_restart_restores_and_restarts_again() {
+        let calls = std::cell::Cell::new(0);
+        let restart = || {
+            calls.set(calls.get() + 1);
+            if calls.get() == 1 {
+                Err("boom".into())
+            } else {
+                Ok(())
+            }
+        };
+        let restored = std::cell::Cell::new(false);
+        let outcome = restart_with_rollback(&restart, &|| {
+            restored.set(true);
+            true
+        });
+        assert_eq!(outcome, Restart::RolledBack { running: true });
+        assert!(restored.get());
+        assert_eq!(calls.get(), 2);
+    }
+
+    #[test]
+    fn a_restored_config_that_still_does_not_start_is_reported() {
+        let calls = std::cell::Cell::new(0);
+        let restart = || {
+            calls.set(calls.get() + 1);
+            Err("boom".into())
+        };
+        let outcome = restart_with_rollback(&restart, &|| true);
+        assert_eq!(outcome, Restart::RolledBack { running: false });
+        assert_eq!(calls.get(), 2);
+    }
+
+    #[test]
+    fn a_failed_restore_is_reported_without_a_second_restart() {
+        let calls = std::cell::Cell::new(0);
+        let restart = || {
+            calls.set(calls.get() + 1);
+            Err("boom".into())
+        };
+        let outcome = restart_with_rollback(&restart, &|| false);
+        assert_eq!(outcome, Restart::RollbackFailed);
+        assert_eq!(calls.get(), 1);
+    }
 }

@@ -163,7 +163,7 @@ function systemComponentsPage() {
   page.appendChild(head);
   const hint = document.createElement('p');
   hint.className = 'muted system-core-hint';
-  hint.textContent = '随 svcd 发布、由宿主托管，只能升级；它们不出现在插件列表里。';
+  hint.textContent = '宿主托管：未安装的可以安装，已装的只能升级；它们不出现在插件列表里。';
   page.appendChild(hint);
   const list = document.createElement('div');
   list.className = 'system-core-list';
@@ -174,21 +174,31 @@ function systemComponentsPage() {
   page.appendChild(list);
   function render(cores, latest) {
     list.textContent = '';
-    if (!cores.length) {
+    const available = latest || {};
+    const installed = {};
+    cores.forEach(function (service) { installed[service.id] = true; });
+    // The list is one place for both states: what this host already runs and
+    // what the store offers but the host has not installed yet (ADR-0050
+    // dropped preinstall for core packages; the generic core install job is
+    // the only delivery path). A row's state tells the two apart.
+    const pending = Object.keys(available).filter(function (id) {
+      return !installed[id];
+    }).sort();
+    if (!cores.length && !pending.length) {
       const empty = document.createElement('div');
       empty.className = 'system-core-empty';
       const emptyTitle = document.createElement('p');
       emptyTitle.className = 'system-core-empty-title';
-      emptyTitle.textContent = '这个构建没有预装系统组件';
+      emptyTitle.textContent = '没有可用的系统组件';
       empty.appendChild(emptyTitle);
       const emptyHint = document.createElement('p');
       emptyHint.className = 'muted';
-      emptyHint.textContent = '系统组件随 svcd 一起发布；有组件时它们会出现在这里，并且只能升级。';
+      emptyHint.textContent = '商店里有系统组件时它们会出现在这里；已安装的只能升级。';
       empty.appendChild(emptyHint);
       list.appendChild(empty);
       return;
     }
-    count.textContent = String(cores.length);
+    count.textContent = String(cores.length + pending.length);
     count.hidden = false;
     cores.forEach(function (service) {
       const row = document.createElement('div');
@@ -247,6 +257,40 @@ function systemComponentsPage() {
       row.appendChild(upgrade);
       list.appendChild(row);
     });
+    pending.forEach(function (id) {
+      const facts = available[id].facts;
+      const row = document.createElement('div');
+      row.className = 'system-core-row is-available';
+      const glyph = document.createElement('span');
+      glyph.className = 'system-core-glyph';
+      glyph.setAttribute('aria-hidden', 'true');
+      glyph.textContent = (facts.name || facts.id || '?').slice(0, 1).toUpperCase();
+      row.appendChild(glyph);
+      const identity = document.createElement('div');
+      identity.className = 'system-core-identity';
+      const name = document.createElement('span');
+      name.className = 'system-core-name';
+      name.textContent = facts.name || facts.id;
+      identity.appendChild(name);
+      const ref = document.createElement('span');
+      ref.className = 'system-core-ref';
+      ref.textContent = facts.id + ' · v' + (facts.version || '?');
+      identity.appendChild(ref);
+      row.appendChild(identity);
+      const state = document.createElement('span');
+      state.className = 'system-core-state off';
+      state.textContent = '未安装';
+      row.appendChild(state);
+      const install = document.createElement('button');
+      install.type = 'button';
+      install.className = 'ghost small';
+      install.textContent = '安装';
+      install.onclick = function () {
+        systemCoreInstall(facts, identity, install, load);
+      };
+      row.appendChild(install);
+      list.appendChild(row);
+    });
   }
 
   function load() {
@@ -298,14 +342,15 @@ function systemCoreCatalog() {
 
 /// Start the host install job for one core. The store only hands over bytes;
 /// the job owns the transaction, the signature gate and the rollback.
-function systemCoreUpgrade(service, available, identity, button, reload) {
+function systemCoreUpgrade(service, available, identity, button, reload, action) {
+  const installing = action === 'install';
   const facts = available.facts;
   if (!facts.size) {
-    toast('目录缺少包大小，无法升级', 'err');
+    toast(installing ? '目录缺少包大小，无法安装' : '目录缺少包大小，无法升级', 'err');
     return;
   }
   button.disabled = true;
-  button.textContent = '升级中…';
+  button.textContent = installing ? '安装中…' : '升级中…';
   const note = systemCoreNote(identity, '正在下载并安装 v' + facts.version + '…');
   const body = {
     source: 'catalog',
@@ -320,14 +365,14 @@ function systemCoreUpgrade(service, available, identity, button, reload) {
   };
   if (facts.device) body.device = facts.device;
   const failed = function (message) {
-    note.textContent = '升级失败：' + message;
+    note.textContent = (installing ? '安装失败：' : '升级失败：') + message;
     note.classList.add('err');
     button.disabled = false;
-    button.textContent = '升级';
+    button.textContent = installing ? '安装' : '升级';
   };
   followInstallJob(body, {
     done: function (job) {
-      toast('系统组件 ' + service.id + ' 已升级到 v' + (job.version || facts.version), 'ok');
+      toast('系统组件 ' + service.id + (installing ? ' 已安装 v' : ' 已升级到 v') + (job.version || facts.version), 'ok');
       reload();
     },
     failed: function (job) {
@@ -337,6 +382,13 @@ function systemCoreUpgrade(service, available, identity, button, reload) {
       failed(error.message);
     }
   });
+}
+
+/// Install one system component the store offers but the host does not run
+/// yet. Same transaction as an upgrade; the copy and the enabled marker are the
+/// only differences (the host writes `enabled` on a fresh core install).
+function systemCoreInstall(facts, identity, button, reload) {
+  systemCoreUpgrade({ id: facts.id }, { facts: facts }, identity, button, reload, 'install');
 }
 
 /// The inline line under one component's name: a failed upgrade has to stay on

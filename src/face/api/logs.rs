@@ -54,7 +54,7 @@ impl ApiFace {
     }
 
     fn logs_rpc(&self, budget: &CallBudget, id: &str, query: &str) -> Response {
-        if let Err(response) = self.require_package(budget, id) {
+        if let Err(response) = self.require_plugin(budget, id) {
             return response;
         }
         self.tail_log_rpc(id, query)
@@ -101,7 +101,7 @@ impl ApiFace {
 
     pub(super) fn logs_clear(&self, call: &ApiCall<'_>) -> Response {
         let id = call.param("id");
-        if let Err(response) = self.require_package(call.budget(), &id) {
+        if let Err(response) = self.require_plugin(call.budget(), &id) {
             return response;
         }
         self.clear_logs_rpc(call.budget(), Some(&id))

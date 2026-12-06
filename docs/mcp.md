@@ -4,9 +4,11 @@ MCP 出站客户端是**宿主托管的 core 包**（[ADR-0050](adr/0050-core-ca
 
 ## 装与升级
 
-- 首次可用性来自**预装**：`flow` 构建把宿主发布者签名的 `mcp-<version>-<target>.spk` 嵌进二进制，daemon 启动时幂等落到 `data/cores/mcp/`（同版本不重写，已装更高版本不回退），并写 `enabled` 标记，由宿主启动。
-- 之后的版本在「设置 → 系统组件」升级：只升不降，升级走宿主自己的 install job（`domain: "core"`），失败回滚。
-- 构建输入是环境变量 `SVCD_CORE_PACKAGE_MCP=<path to .spk>`；不设它（本地开发）或没有 `flow` feature 时预装表为空。发布 CI 负责先验签再把这个变量交给构建。
+- **分发**：插件工程发布成 `kind=core` 的目录行（`webxxxxx/plugins#51`）。
+- **嵌入清单**：`ci/core-packages.json` 显式列出随构建嵌入的核心包（每个条目钉一个 `id` + `version` + `platform` + `asset`）。清单里的包由发布流水线下载、验签后交给构建（`SVCD_CORE_PACKAGE_<ID>`），daemon 启动时幂等释放到 `data/cores/<id>/` 并写 `enabled`——离线设备开箱可用。
+- **清单外的包**：「设置 → 系统组件」列表里显示为「未安装」，点「安装」走宿主自己的 install job（`domain: "core"`）；离线也可以 `plugin install --core <file.spk>`。
+- **升级**：已装的行只升不降，走同一个 install job；失败回滚（#621）。
+- 清单与 CLI 安装的包走同一条安装事务；装完都会出现在列表里。
 
 ## 配置
 
@@ -55,7 +57,7 @@ MCP 出站客户端是**宿主托管的 core 包**（[ADR-0050](adr/0050-core-ca
 宿主只转发、不缓存；缓存与网络都在包里：
 
 - `GET /api/v1/mcp/servers` —— `{ servers: [{ name, transport }] }`，**不含凭据**。组件未安装是 404，指向「设置 → 系统组件」。
-- `POST /api/v1/mcp/tools` —— body `{ server, refresh? }`，宿主以 `tools/call` 调 `mcp.tools`，把能力值原样返回；组件没在跑是 409，包的工具错误是 502，文本带原因。
+- `POST /api/v1/mcp/tools` —— body `{ server, refresh? }`，宿主以 `tools/call` 调 `mcp.tools`，把能力值原样返回；组件没在跑是 409，包的工具错误是 502，返回的不是 MCP 工具结果也是 502，文本带原因。
 - 两者沿用 `/api/v1` 的认证与 CSRF 规则。
 
 编辑器（#616）只用这两个只读路由；server 的增删改在设置页。

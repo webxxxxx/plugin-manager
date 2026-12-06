@@ -9,9 +9,10 @@
 
 use super::*;
 
+use crate::manage::ops::mcp_guard;
 use crate::wire::message::tool::{tools_call_result, ToolReply};
 
-const MCP_ID: &str = crate::manage::ops::mcp_guard::MCP_ID;
+const MCP_ID: &str = mcp_guard::MCP_ID;
 
 impl ApiFace {
     /// `GET /api/v1/mcp/servers` — configured server names, no secrets.
@@ -42,7 +43,16 @@ impl ApiFace {
                 )
             }
         };
-        Response::json(200, &json!({ "servers": servers_of(&value) }))
+        let servers: Vec<Value> = mcp_guard::servers(&value)
+            .into_iter()
+            .map(|server| {
+                json!({
+                    "name": server.name,
+                    "transport": server.server.get("transport").cloned().unwrap_or(Value::Null),
+                })
+            })
+            .collect();
+        Response::json(200, &json!({ "servers": servers }))
     }
 
     /// `POST /api/v1/mcp/tools` — `{ server, refresh? }` forwarded to the
@@ -93,8 +103,13 @@ impl ApiFace {
                 ToolReply::Error(None) => {
                     error_response(502, "bad_gateway", "mcp.tools failed without a message")
                 }
-                // Not an MCP envelope: pass it through rather than hide data.
-                ToolReply::Raw => Response::json(200, &result),
+                // Not an MCP tool result. Returning it as success would hide a
+                // broken component, so it is a gateway failure to the caller.
+                ToolReply::Raw => error_response(
+                    502,
+                    "bad_gateway",
+                    "mcp.tools returned a result that is not an MCP tool result",
+                ),
             },
             Err(response) => response,
         }
@@ -120,81 +135,34 @@ impl ApiFace {
     }
 }
 
-/// The configured servers as `{name, transport}` rows, sorted by name. Both
-/// shapes are accepted while the package contract settles: an array of server
-/// objects (form-friendly) and the older object map.
-fn servers_of(value: &Value) -> Vec<Value> {
-    let mut rows = Vec::new();
-    match value.get("servers") {
-        Some(Value::Array(items)) => {
-            for item in items {
-                let Some(name) = item.get("name").and_then(Value::as_str) else {
-                    continue;
-                };
-                rows.push(json!({ "name": name, "transport": transport_of(item) }));
-            }
-        }
-        Some(Value::Object(map)) => {
-            for (name, item) in map {
-                rows.push(json!({ "name": name, "transport": transport_of(item) }));
-            }
-        }
-        _ => {}
-    }
-    rows.sort_by(|left, right| left["name"].as_str().cmp(&right["name"].as_str()));
-    rows
-}
-
-fn transport_of(server: &Value) -> &str {
-    server
-        .get("transport")
-        .and_then(Value::as_str)
-        .unwrap_or("http")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn the_array_shape_lists_servers_sorted_without_credentials() {
+    fn the_server_list_is_read_from_the_array_and_never_carries_credentials() {
         let value = json!({
             "servers": [
                 { "name": "zeta", "transport": "stdio", "url": "https://x", "headers": { "Authorization": "Bearer secret" } },
                 { "name": "alpha", "url": "https://y" }
             ]
         });
-        let rows = servers_of(&value);
-        assert_eq!(rows.len(), 2);
-        assert_eq!(rows[0]["name"], json!("alpha"));
-        assert_eq!(rows[0]["transport"], json!("http"));
-        assert_eq!(rows[1]["name"], json!("zeta"));
-        assert_eq!(rows[1]["transport"], json!("stdio"));
+        // The route builds the same rows as this loop.
+        let rows: Vec<Value> = mcp_guard::servers(&value)
+            .into_iter()
+            .map(|server| {
+                json!({
+                    "name": server.name,
+                    "transport": server.server.get("transport").cloned().unwrap_or(Value::Null),
+                })
+            })
+            .collect();
+        assert_eq!(rows[0]["name"], json!("zeta"));
+        assert_eq!(rows[0]["transport"], json!("stdio"));
+        assert_eq!(rows[1]["transport"], json!(null));
         assert!(
             !rows[0].to_string().contains("secret"),
             "the server list must not carry credentials: {rows:?}"
         );
-    }
-
-    #[test]
-    fn the_object_shape_is_accepted_while_the_contract_settles() {
-        let value = json!({
-            "servers": {
-                "one": { "transport": "stdio" },
-                "two": { "url": "https://y" }
-            }
-        });
-        let rows = servers_of(&value);
-        assert_eq!(rows[0]["name"], json!("one"));
-        assert_eq!(rows[0]["transport"], json!("stdio"));
-        assert_eq!(rows[1]["name"], json!("two"));
-        assert_eq!(rows[1]["transport"], json!("http"));
-    }
-
-    #[test]
-    fn a_config_without_servers_is_an_empty_list() {
-        assert!(servers_of(&json!({})).is_empty());
-        assert!(servers_of(&json!({ "servers": null })).is_empty());
-        assert!(servers_of(&json!({ "servers": [ { "url": "x" } ] })).is_empty());
     }
 }

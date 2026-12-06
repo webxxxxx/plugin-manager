@@ -26,34 +26,41 @@ pub const SELF_BIND_ENV: &str = "SVCD_SELF_BIND";
 /// service, `svcd` the management namespace, `mcp` this component.
 const RESERVED_SERVERS: &[&str] = &["svc", "svcd", "mcp"];
 
-/// The listener the host considers "its own" for the save-time check: the
-/// `SVCD_BIND` override, then `svcd.conf`, then the documented default.
+/// The listener the host considers "its own": the configured bind, or the
+/// documented default. The composition root resolves the value once; nothing
+/// in this module reads the process environment (`svcd.conf` already folds
+/// `SVCD_BIND` in — GLOSSARY「运行配置」).
 pub fn host_bind(configured: Option<SocketAddr>) -> SocketAddr {
-    std::env::var("SVCD_BIND")
-        .ok()
-        .and_then(|value| value.parse().ok())
-        .or(configured)
-        .unwrap_or_else(default_bind)
+    configured.unwrap_or_else(|| SocketAddr::from(([127, 0, 0, 1], 8787)))
 }
 
-/// The address the CLI and the console use when they validate a save. A daemon
-/// child may already carry `SVCD_SELF_BIND`; prefer it, then fall back to the
-/// daemon's own resolution.
-pub fn effective_bind(configured: Option<SocketAddr>) -> SocketAddr {
-    std::env::var(SELF_BIND_ENV)
-        .ok()
-        .and_then(|value| value.parse().ok())
-        .unwrap_or_else(|| host_bind(configured))
+/// The configured servers, in document order. The package contract is the
+/// array shape (`servers: [{ name, … }]`), because the host's config schema
+/// has no dynamic-key object mapping; one shape keeps the guard and the
+/// console route from drifting apart.
+pub struct Server<'a> {
+    pub name: &'a str,
+    pub server: &'a Value,
 }
 
-fn default_bind() -> SocketAddr {
-    SocketAddr::from(([127, 0, 0, 1], 8787))
+pub fn servers<'a>(value: &'a Value) -> Vec<Server<'a>> {
+    let Some(items) = value.get("servers").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(|item| {
+            item.get("name")
+                .and_then(Value::as_str)
+                .map(|name| Server { name, server: item })
+        })
+        .collect()
 }
 
 /// Refuse a config whose `servers[].url` points at svcd's own face.
 ///
 /// The document is only inspected when it parses as JSON; malformed JSON and
-/// missing `servers` are the package's `configCheck` business, not this rule.
+/// a missing `servers` are the package's `configCheck` business, not this rule.
 pub fn validate(id: &str, text: &[u8], bind: SocketAddr) -> Result<(), ProblemError> {
     if id != MCP_ID {
         return Ok(());
@@ -61,61 +68,34 @@ pub fn validate(id: &str, text: &[u8], bind: SocketAddr) -> Result<(), ProblemEr
     let Ok(value) = serde_json::from_slice::<Value>(text) else {
         return Ok(());
     };
-    let Some(servers) = value.get("servers") else {
-        return Ok(());
-    };
     let mut issues = Vec::new();
-    match servers {
-        Value::Array(items) => {
-            for item in items {
-                check_server(
-                    item.get("name").and_then(Value::as_str),
-                    item.get("url").and_then(Value::as_str),
-                    bind,
-                    &mut issues,
-                );
-            }
+    for server in servers(&value) {
+        if RESERVED_SERVERS.contains(&server.name) {
+            issues.push(format!(
+                "server 名 {} 是宿主保留 id，换一个名字",
+                server.name
+            ));
         }
-        Value::Object(map) => {
-            for (name, item) in map {
-                check_server(
-                    Some(name),
-                    item.get("url").and_then(Value::as_str),
-                    bind,
-                    &mut issues,
-                );
-            }
+        let Some(url) = server.server.get("url").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(target) = parse_http_url(url) else {
+            continue;
+        };
+        if target.port != bind.port() || !is_local_target(&target.host, bind) {
+            continue;
         }
-        _ => {}
+        if has_face_prefix(&target.path) {
+            issues.push(format!(
+                "server {} 指向 svcd 自己的 MCP/HTTP 面（{}），会形成回环",
+                server.name, url
+            ));
+        }
     }
     if issues.is_empty() {
         Ok(())
     } else {
-        Err(Problem::Invalid.error(issues.join("；")))
-    }
-}
-
-fn check_server(name: Option<&str>, url: Option<&str>, bind: SocketAddr, issues: &mut Vec<String>) {
-    if let Some(name) = name {
-        if RESERVED_SERVERS.contains(&name) {
-            issues.push(format!("server 名 {} 是宿主保留 id，换一个名字", name));
-        }
-    }
-    let Some(url) = url else {
-        return;
-    };
-    let Some(target) = parse_http_url(url) else {
-        return;
-    };
-    if target.port != bind.port() || !is_local_target(&target.host, bind) {
-        return;
-    }
-    if has_face_prefix(&target.path) {
-        issues.push(format!(
-            "server {} 指向 svcd 自己的 MCP/HTTP 面（{}），会形成回环",
-            name.unwrap_or("?"),
-            url
-        ));
+        Err(Problem::Conflict.error(issues.join("；")))
     }
 }
 
@@ -160,6 +140,11 @@ fn parse_http_url(raw: &str) -> Option<Target> {
 }
 
 fn is_local_target(host: &str, bind: SocketAddr) -> bool {
+    // A wildcard bind answers on every address this machine has, so the host
+    // cannot enumerate them cheaply; a URL on that port is treated as local.
+    if bind.ip().is_unspecified() {
+        return true;
+    }
     if host.eq_ignore_ascii_case("localhost") {
         return true;
     }
@@ -189,6 +174,13 @@ mod tests {
 
     fn config(servers: Value) -> Vec<u8> {
         serde_json::to_vec(&json!({ "servers": servers })).expect("config")
+    }
+
+    #[test]
+    fn the_default_bind_is_the_documented_loopback_listener() {
+        assert_eq!(host_bind(None).to_string(), "127.0.0.1:8787");
+        let configured: SocketAddr = "0.0.0.0:9000".parse().expect("bind");
+        assert_eq!(host_bind(Some(configured)), configured);
     }
 
     #[test]
@@ -247,17 +239,6 @@ mod tests {
     }
 
     #[test]
-    fn the_map_shape_is_checked_too() {
-        let error = validate(
-            MCP_ID,
-            &config(json!({ "self": { "url": "http://127.0.0.1:8787/api/v1" } })),
-            bind(),
-        )
-        .expect_err("map loopback");
-        assert!(error.detail().contains("回环"), "{error}");
-    }
-
-    #[test]
     fn other_packages_are_not_checked() {
         validate(
             "sqlite",
@@ -265,5 +246,41 @@ mod tests {
             bind(),
         )
         .expect("not mcp");
+    }
+
+    #[test]
+    fn a_wildcard_bind_covers_the_machines_other_addresses() {
+        let wildcard: SocketAddr = "0.0.0.0:8787".parse().expect("bind");
+        let error = validate(
+            MCP_ID,
+            &config(json!([{
+                "name": "lan",
+                "url": "http://192.168.1.5:8787/api/v1"
+            }])),
+            wildcard,
+        )
+        .expect_err("a wildcard bind answers on the LAN address too");
+        assert!(error.detail().contains("回环"), "{error}");
+        // A different port is not the host's face.
+        validate(
+            MCP_ID,
+            &config(json!([{
+                "name": "lan",
+                "url": "http://192.168.1.5:9000/api/v1"
+            }])),
+            wildcard,
+        )
+        .expect("another port is a different server");
+    }
+
+    #[test]
+    fn servers_skip_unnamed_entries_and_keep_document_order() {
+        let value = json!({ "servers": [
+            { "url": "ignored" },
+            { "name": "b" },
+            { "name": "a" }
+        ]});
+        let names: Vec<&str> = servers(&value).iter().map(|server| server.name).collect();
+        assert_eq!(names, vec!["b", "a"]);
     }
 }

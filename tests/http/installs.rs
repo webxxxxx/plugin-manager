@@ -325,6 +325,18 @@ fn a_core_install_job_lands_in_the_cores_domain() {
         .find(|service| service["id"] == "demo")
         .expect("the core service is listed");
     assert_eq!(demo["hostManaged"], true, "{demo}");
+    // A fresh system component has no start surface: the install must start it
+    // and land its config template, or the settings row would show "stopped"
+    // with no config entry (ADR-0050).
+    assert_eq!(
+        demo["state"], "running",
+        "a fresh system component must start after install: {demo}"
+    );
+    assert_eq!(demo["hasConfig"], true, "{demo}");
+    assert_eq!(
+        fs::read_to_string(core.join("config")).expect("core config"),
+        "good template\n"
+    );
 }
 
 /// The settings page's 升级 button drives this transaction: a core install job

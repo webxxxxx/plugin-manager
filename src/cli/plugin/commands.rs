@@ -323,7 +323,7 @@ fn edit_config(config: &Config, id: &str, print: bool, file: Option<&Path>, rese
         if let Err(error) = crate::manage::ops::mcp_guard::validate(
             id,
             &candidate,
-            crate::manage::ops::mcp_guard::effective_bind(config.settings.bind),
+            crate::manage::ops::mcp_guard::host_bind(config.settings.bind),
         ) {
             eprintln!("plugin: {}", error);
             return EXIT_SERVICE_ERROR;
