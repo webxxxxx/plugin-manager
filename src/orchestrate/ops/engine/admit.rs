@@ -31,7 +31,6 @@ impl Engine {
             return;
         }
         let id = self.next_id();
-        let checkpoint = enqueue.flow.checkpoint.unwrap_or(self.settings.checkpoint);
         let captured = crate::orchestrate::ops::run::capture_input(
             &self.store,
             &mut self.log,
@@ -49,7 +48,6 @@ impl Engine {
             enqueue.done,
             clock.epoch_ms(),
             self.settings.parallel_steps,
-            checkpoint,
             self.retention,
             self.budget.eval,
             enqueue.parent,
@@ -72,9 +70,6 @@ impl Engine {
                 )));
             }
             return;
-        }
-        if checkpoint {
-            self.save_checkpoint_meta(&run, "each", clock);
         }
         if let Err(error) = self.store.save(&run.record) {
             log_line(
@@ -135,7 +130,6 @@ impl Engine {
             ));
         }
         let id = self.next_id();
-        let checkpoint = flow.checkpoint.unwrap_or(self.settings.checkpoint);
         let captured = crate::orchestrate::ops::run::capture_input(
             &self.store,
             &mut self.log,
@@ -153,7 +147,6 @@ impl Engine {
             reply,
             clock.epoch_ms(),
             self.settings.parallel_steps,
-            checkpoint,
             self.retention,
             self.budget.eval,
             None,
@@ -173,9 +166,6 @@ impl Engine {
                 Retry::Never,
                 format!("run journal unavailable: {detail}"),
             ));
-        }
-        if checkpoint {
-            self.save_checkpoint_meta(&run, "each", clock);
         }
         if let Err(error) = self.store.save(&run.record) {
             log_line(

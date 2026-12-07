@@ -349,15 +349,8 @@ pub(crate) fn harden_directories(paths: &crate::platform::paths::Paths) -> std::
         // this daemon executes as SYSTEM.
         Acl::shared_read_only(true)?.apply_to_path(&dir)?;
     }
-    // Checkpoints hold resolved step inputs (secrets included), so the tree is
-    // owner-only rather than shared-read (#516/#525). Lean builds have no
-    // orchestrate store, so the directory is not created there.
-    #[cfg(feature = "flow")]
-    {
-        let checkpoints = paths.data_dir.join("flow-checkpoints");
-        std::fs::create_dir_all(&checkpoints)?;
-        Acl::private(true)?.apply_to_path(&checkpoints)?;
-    }
+    // 旧 checkpoint 目录不再创建或加固：v3 的 journal 在 flow-runs/ 下，
+    // 旧目录只保留「不读不写」的兼容说明（#695）。
     Ok(())
 }
 

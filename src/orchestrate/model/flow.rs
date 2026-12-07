@@ -109,8 +109,6 @@ pub struct Retention {
 pub struct Flow {
     /// Literal constants; never evaluated, so a `$` key inside one is data.
     pub consts: BTreeMap<String, Value>,
-    /// Per-flow checkpoint opt-in; `None` uses the global default.
-    pub checkpoint: Option<bool>,
     pub steps: Vec<Step>,
     pub capability: Option<Entry>,
     pub limits: Limits,

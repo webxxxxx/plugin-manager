@@ -107,7 +107,6 @@ function feServerIssueChinese(issue) {
   if (/capability\.desc is required/.test(detail)) return '入口能力缺少 desc';
   if (/capability\.inputSchema must be an object/.test(detail)) return '入口能力的 inputSchema 必须是对象';
   if (/capability may not use the svc\. prefix/.test(detail)) return '入口能力不能使用 svc. 前缀';
-  if (/checkpoint must be a boolean/.test(detail)) return 'flow.checkpoint 必须是布尔值';
   if (/flow\.const must be an object/.test(detail)) return 'flow.const 必须是对象';
   if (/flow\.limits must be an object/.test(detail)) return 'flow.limits 必须是对象';
   if ((match = /unknown flow\.limits field "([^"]+)"/.exec(detail))) return 'flow.limits 里有未知字段' + feQuoted(match[1]);
@@ -563,8 +562,7 @@ function flowEditorStartInspector(host, docKey) {
   }
   meta.appendChild(triggerBox);
   const facts = feEl('dl', 'fe-kv');
-  [['checkpoint', flow.checkpoint === undefined ? '继承全局' : String(flow.checkpoint)],
-    ['limits', flow.limits ? JSON.stringify(flow.limits) : '继承全局'],
+  [['limits', flow.limits ? JSON.stringify(flow.limits) : '继承全局'],
     ['on_complete', flow.on_complete ? '已配置' : '—'],
     ['on_error', flow.on_error ? '已配置' : '—']].forEach(function (pair) {
     facts.appendChild(feEl('dt', '', pair[0]));

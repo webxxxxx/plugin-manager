@@ -1100,7 +1100,6 @@ function runMeta(run) {
   }
   fact('触发器', triggerLabel(run.trigger));
   if (run.resumed_from) fact('重试自', run.resumed_from);
-  fact('checkpoint', !run.checkpoint ? '无' : run.checkpoint.mode === 'each' ? '按步' : '仅失败步');
   fact('排队', flowTime(run.queued_at));
   fact('开始', flowTime(run.started_at));
   if (run.state === 'paused' || run.gate_step) fact('闸门', run.gate_step || '—');
@@ -1126,9 +1125,8 @@ function runTimeline(run) {
   return list;
 }
 
-// 重试入口由 daemon 的 run-detail `retry` 计划决定（#556）：checkpoint 状态、
-// 会重跑的步骤和非幂等写都在计划里，控制台不再用 checkpoint.mode / 步骤状态
-// 重新推导一遍。
+// 重试入口由 daemon 的 run-detail `retry` 计划决定（#556）：journal 记录的
+// 状态、会重跑的步骤和非幂等写都在计划里，控制台不再自己推导一遍。
 function retryPlanFor(run, step) {
   if (!run || !run.retry || !run.retry.eligible) return null;
   const plans = run.retry.steps || [];
@@ -1142,7 +1140,7 @@ function canRetryStep(run, step) {
   return !!retryPlanFor(run, step);
 }
 
-// run 记录只在结束时落盘；重启中断的 run，步骤记录仍是 pending，而 checkpoint
+// run 记录只在结束时落盘；重启中断的 run，步骤记录仍是 pending，而 journal
 // 里是 running。计划说它可以恢复，时间线就按“中断”显示。
 function stepShownState(run, step) {
   if ((step.state === 'pending' || step.state === 'running') && retryPlanFor(run, step)) {
@@ -1162,7 +1160,7 @@ function stepRow(run, step) {
   if (canRetryStep(run, step)) {
     const retry = flowEl('button', 'step-retry');
     retry.type = 'button';
-    retry.title = '从 checkpoint 重试这一步';
+    retry.title = '从 journal 记录重试这一步';
     retry.setAttribute('aria-label', '重试步骤 ' + step.id);
     retry.innerHTML = STEP_RETRY_ICON;
     retry.onclick = function () { retryStep(run, step); };
@@ -1177,7 +1175,7 @@ function stepRow(run, step) {
   if (step.output_bytes !== undefined) meta.push('输出 ' + step.output_bytes + ' B');
   if (step.class) meta.push('类别 ' + step.class);
   if (step.skip_reason) meta.push('跳过：' + step.skip_reason);
-  if (step.resumed) meta.push('沿用 checkpoint');
+  if (step.resumed) meta.push('沿用 journal 记录');
   main.appendChild(flowEl('div', 'step-meta', meta.join(' · ')));
   if (step.output_preview) {
     main.appendChild(flowEl('div', 'preview' + (step.state === 'failed' ? ' bad' : ''), step.output_preview));
@@ -1282,7 +1280,7 @@ function retryStep(run, step) {
   const force = plan.force || [];
   // 并行 DAG 里“重试这一步”会连未完成的分支一起重跑；计划把完整集合列出来，
   // 需要 force 的非幂等写也在同一次确认里说清，不再先撞 409 再问一遍。
-  let message = '从 checkpoint 从步骤 ' + step.id + ' 继续？将重跑：' + rerun.join('、') + '。';
+  let message = '从 journal 记录的步骤 ' + step.id + ' 继续？将重跑：' + rerun.join('、') + '。';
   if (force.length) {
     message += '其中 ' + force.join('、') + ' 是非幂等写，会再次执行。';
   }

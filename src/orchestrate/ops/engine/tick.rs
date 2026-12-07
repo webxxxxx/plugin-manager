@@ -121,7 +121,6 @@ impl Engine {
             }
             let mut env = RunEnv {
                 store: &self.store,
-                checkpoints: &self.checkpoints,
                 log: &mut self.log,
                 done: self.done_tx.clone(),
                 events: self.event_tx.clone(),
@@ -151,7 +150,6 @@ impl Engine {
             };
             let mut env = RunEnv {
                 store: &self.store,
-                checkpoints: &self.checkpoints,
                 log: &mut self.log,
                 done: self.done_tx.clone(),
                 events: self.event_tx.clone(),
@@ -193,7 +191,6 @@ impl Engine {
             };
             let mut env = RunEnv {
                 store: &self.store,
-                checkpoints: &self.checkpoints,
                 log: &mut self.log,
                 done: self.done_tx.clone(),
                 events: self.event_tx.clone(),
@@ -241,7 +238,6 @@ impl Engine {
                 Ok(done) => {
                     let mut env = RunEnv {
                         store: &self.store,
-                        checkpoints: &self.checkpoints,
                         log: &mut self.log,
                         done: self.done_tx.clone(),
                         events: self.event_tx.clone(),
@@ -333,7 +329,6 @@ impl Engine {
             if binding_changed {
                 let mut env = RunEnv {
                     store: &self.store,
-                    checkpoints: &self.checkpoints,
                     log: &mut self.log,
                     done: self.done_tx.clone(),
                     events: self.event_tx.clone(),
@@ -354,7 +349,6 @@ impl Engine {
             }
             let mut env = RunEnv {
                 store: &self.store,
-                checkpoints: &self.checkpoints,
                 log: &mut self.log,
                 done: self.done_tx.clone(),
                 events: self.event_tx.clone(),
@@ -402,7 +396,6 @@ impl Engine {
         let end = {
             let mut env = RunEnv {
                 store: &self.store,
-                checkpoints: &self.checkpoints,
                 log: &mut self.log,
                 done: self.done_tx.clone(),
                 events: self.event_tx.clone(),
@@ -428,21 +421,6 @@ impl Engine {
         if let RunEnd::Finished(outcome) = end {
             if let Some(done) = run.reply.take() {
                 done(outcome);
-            }
-        }
-        if run.checkpoint_written() {
-            if let Some(finished) = run.record.finished_at.clone() {
-                if let Err(error) =
-                    self.checkpoints
-                        .mark_finished(&run.record.flow, &run.record.id, &finished)
-                {
-                    log_line(
-                        &mut self.log,
-                        clock.epoch_ms(),
-                        Level::Warn,
-                        &format!("run {} checkpoint finish failed: {error}", run.record.id),
-                    );
-                }
             }
         }
         self.ring.push(run.record.clone());

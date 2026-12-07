@@ -29,7 +29,6 @@ use crate::platform::log::{Level, LogSink};
 use crate::platform::settings::FlowSettings;
 
 use super::calls::{StepCalls, StepDone, StepEventMsg, EVENT_QUEUE};
-use super::checkpoint::CheckpointStore;
 use super::journal::JournalStore;
 use super::log_line;
 use super::notify::Notifier;
@@ -39,11 +38,11 @@ use super::run::{
 use super::store::{FileStore, Ring, StoreLimits};
 
 mod admit;
-mod checkpoint;
 mod launcher;
 mod recover;
 mod replay;
 mod resume;
+mod retry;
 mod tick;
 mod trigger;
 
@@ -137,7 +136,6 @@ pub struct Engine {
     /// 当前在途计数，只由在途调用持有（#585）。
     target_in_flight: std::collections::BTreeMap<String, u32>,
     store: FileStore,
-    checkpoints: CheckpointStore,
     /// journal 根与配置（#691）。#692 才把 writer/reader 接进引擎；启动时先
     /// 清掉上一次原子写失败留下的 `.tmp`。
     journal: JournalStore,
@@ -181,13 +179,6 @@ impl Engine {
                 keep_days: settings.runs_keep_days,
             },
         );
-        let checkpoints = CheckpointStore::new(
-            &config.paths.data_dir,
-            StoreLimits {
-                runs_max: settings.checkpoint_max,
-                keep_days: settings.checkpoint_keep_days,
-            },
-        );
         let journal = JournalStore::new(&config.paths.data_dir, settings.journal.into());
         let ring = Ring::new(128, 2 * 1024 * 1024);
         let log = LogSink::open(&config.paths.logs_dir, "flows", &config.limits).ok();
@@ -211,9 +202,9 @@ impl Engine {
             backoff_max_ms: settings.retry_backoff_max_ms,
         };
         let retention = RetentionSettings {
-            loop_items: settings.loop_items,
-            step_output: settings.step_output,
-            prune: settings.prune,
+            loop_items: settings.retention_loop_items,
+            step_output: settings.retention_step_output,
+            prune: settings.retention,
         };
         let target_limits = settings.target_concurrency.clone();
         let cache = crate::orchestrate::ops::cache::CacheStore::new(
@@ -233,7 +224,6 @@ impl Engine {
             suspended: std::collections::BTreeMap::new(),
             target_in_flight: std::collections::BTreeMap::new(),
             store,
-            checkpoints,
             journal,
             ring,
             log,
@@ -333,7 +323,6 @@ impl Engine {
         }
         let mut env = RunEnv {
             store: &self.store,
-            checkpoints: &self.checkpoints,
             log: &mut self.log,
             done: self.done_tx.clone(),
             events: self.event_tx.clone(),
@@ -487,36 +476,6 @@ impl Engine {
                     &format!("run store GC removed {removed} file(s)"),
                 );
             }
-            let kept: std::collections::BTreeSet<String> = self
-                .store
-                .scan()
-                .into_iter()
-                .map(|record| record.id)
-                .collect();
-            // An empty scan can also mean a transient read_dir failure; do
-            // not wipe every checkpoint in that case.
-            let orphans = if kept.is_empty() {
-                0
-            } else {
-                self.checkpoints.retain_runs(&kept)
-            };
-            if orphans > 0 {
-                log_line(
-                    &mut self.log,
-                    clock.epoch_ms(),
-                    Level::Debug,
-                    &format!("checkpoint GC removed {orphans} orphan(s)"),
-                );
-            }
-            let removed_checkpoints = self.checkpoints.gc(clock.epoch_ms());
-            if removed_checkpoints > 0 {
-                log_line(
-                    &mut self.log,
-                    clock.epoch_ms(),
-                    Level::Debug,
-                    &format!("checkpoint GC removed {removed_checkpoints} run(s)"),
-                );
-            }
             self.next_gc_ms = now.mono_ms + 3_600_000;
         }
     }
@@ -539,7 +498,6 @@ impl Engine {
         }
         let mut env = RunEnv {
             store: &self.store,
-            checkpoints: &self.checkpoints,
             log: &mut self.log,
             done: self.done_tx.clone(),
             events: self.event_tx.clone(),

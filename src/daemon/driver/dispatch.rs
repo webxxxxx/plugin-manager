@@ -201,42 +201,9 @@ impl Daemon {
                 }
             }
             #[cfg(feature = "flow")]
-            control::Command::FlowCheckpoints { flow } => rpc::ok(
-                id,
-                crate::supervise::ops::flow_admin::checkpoints(&self.host, flow.as_deref()),
-            ),
-            #[cfg(feature = "flow")]
-            control::Command::FlowCheckpointClean {
-                flow,
-                older_than_days,
-                all,
-            } => match crate::supervise::ops::flow_admin::clean_checkpoints(
-                &self.host,
-                clock,
-                flow.as_deref(),
-                older_than_days,
-                all,
-            ) {
-                Ok(value) => rpc::ok(id, value),
-                Err(error) => problem_response(id, -32023, error),
-            },
-            #[cfg(feature = "flow")]
             control::Command::FlowRun { run } => match self.engine.get(&run) {
                 Some(record) => {
-                    // The console may offer a per-step retry only when the run
-                    // kept a per-step checkpoint; expose the marker without
-                    // changing the persisted RunRecord schema.
-                    let checkpoint =
-                        self.engine
-                            .load_checkpoint(&record.flow, &record.id)
-                            .map(|checkpoint| {
-                                json!({
-                                    "mode": checkpoint.meta.mode,
-                                    "steps": checkpoint.steps.keys().cloned().collect::<Vec<_>>(),
-                                })
-                            });
                     let mut value = json!(record);
-                    value["checkpoint"] = checkpoint.unwrap_or(Value::Null);
                     value["retry"] = crate::supervise::ops::flow_admin::retry_projection(
                         &self.host,
                         &self.engine,

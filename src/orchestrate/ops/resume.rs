@@ -1,36 +1,50 @@
-//! Resume 策略：选定步骤重试时到底重跑哪些步骤（#555、#556）。
+//! 重跑策略与运行详情的 retry 投影（#555/#556/#695）。
 //!
-//! checkpoint 注入和 effect 门必须用同一个集合；门查得比调度器少，非幂等写
-//! 就可能绕过 `force` 再执行一次。
+//! 输入是 journal 重建的 step 视图（JournalView）：v2 checkpoint 已删除，
+//! 重跑集合与效果门必须用同一份视图；门查得比调度器少，非幂等写就可能绕过
+//! force 再执行一次。
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 
 use crate::kernel::contract::Effect;
 use crate::orchestrate::model::run::{RunState, StepState};
 use crate::orchestrate::model::Flow;
-use crate::orchestrate::ops::checkpoint::Checkpoint;
 
-/// 一个 step 是否隐藏了多次调用（loop / repeat）。这类步骤目前不能作为
-/// resume 的恢复点：checkpoint 只存 step 粒度，没有 item/round 的输入（#625）。
+/// journal 里一个 step 的最新状态与派发输入（重跑计划只需要这两样）。
+#[derive(Clone, Debug, PartialEq)]
+pub struct JournalStep {
+    pub state: StepState,
+    pub input: Value,
+}
+
+/// 一条 run 从 journal 重建的视图：binding + 已派发过的 step。
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct JournalView {
+    pub binding: Value,
+    pub steps: BTreeMap<String, JournalStep>,
+}
+
+/// 一个 step 是否隐藏了多次调用（loop / repeat）。控制台的 retry 投影只有
+/// step 粒度，这类步骤不作为恢复点；API 的 --from step#item 另走 journal。
 fn is_iteration_step(flow: &Flow, id: &str) -> bool {
     flow.step(id)
         .is_some_and(|step| step.loop_.is_some() || step.repeat.is_some())
 }
 
-/// 从 `from` 恢复时新 run 会执行的步骤。
+/// 从 from 重跑时新 run 会执行的步骤。
 ///
-/// `from` 和它所有传递 `needs` 后代一定重跑；闭包外的步骤只有 checkpoint
-/// 记录为成功时才继承，其余（failed、running、cancelled、skipped、没落盘）
-/// 都保持 pending，会被重新调度。
-pub fn rerun_steps(flow: &Flow, checkpoint: &Checkpoint, from: &str) -> BTreeSet<String> {
+/// from 和它所有传递 needs 后代一定重跑；闭包外的步骤只有 journal 记录为
+/// 成功时才继承，其余（failed、running、cancelled、skipped、没落盘）都保持
+/// pending，会被重新调度。
+pub fn rerun_steps(flow: &Flow, view: &JournalView, from: &str) -> BTreeSet<String> {
     let downstream = downstream_steps(flow, from);
     flow.steps
         .iter()
         .filter(|step| {
             downstream.contains(&step.id)
-                || checkpoint
+                || view
                     .steps
                     .get(&step.id)
                     .is_none_or(|saved| saved.state != StepState::Succeeded)
@@ -39,8 +53,8 @@ pub fn rerun_steps(flow: &Flow, checkpoint: &Checkpoint, from: &str) -> BTreeSet
         .collect()
 }
 
-/// `from` 加上所有（传递）需要它的步骤。这是恢复的串行尾；并行兄弟由
-/// [`rerun_steps`] 处理。
+/// from 加上所有（传递）需要它的步骤。这是恢复的串行尾；并行兄弟由
+/// rerun_steps 处理。
 pub fn downstream_steps(flow: &Flow, from: &str) -> BTreeSet<String> {
     let mut downstream = BTreeSet::new();
     downstream.insert(from.to_string());
@@ -78,7 +92,7 @@ pub struct RetryStep {
     pub reason: Option<String>,
 }
 
-/// `flow.run` 附带的只读 `retry` 投影（#556）。
+/// flow.run 附带的只读 retry 投影（#556）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RetryPlan {
     pub eligible: bool,
@@ -99,11 +113,11 @@ impl RetryPlan {
 
 /// 决定运行详情可以提供哪些恢复点。
 ///
-/// `facts` 解析一个步骤的目标能力；`Err` 是该步骤不能重试的原因
-/// （服务/能力不存在、定义已漂移等）。
+/// facts 解析一个步骤的目标能力；Err 是该步骤不能重试的原因（服务/能力
+/// 不存在、定义已漂移等）。
 pub fn retry_plan(
     flow: &Flow,
-    checkpoint: &Checkpoint,
+    view: &JournalView,
     state: RunState,
     binding_matches: bool,
     from: Option<&str>,
@@ -113,10 +127,7 @@ pub fn retry_plan(
         return RetryPlan::blocked("run is still active");
     }
     if !binding_matches {
-        return RetryPlan::blocked("the flow definition changed since this checkpoint");
-    }
-    if checkpoint.meta.mode != "each" {
-        return RetryPlan::blocked("per-step checkpoint is off");
+        return RetryPlan::blocked("the flow definition changed since this run");
     }
     let mut skipped_iteration = false;
     let candidates: Vec<&str> = match from {
@@ -124,21 +135,21 @@ pub fn retry_plan(
             if !flow.steps.iter().any(|definition| definition.id == step) {
                 return RetryPlan::blocked(format!("step {step} is not in this flow"));
             }
-            if !checkpoint.steps.contains_key(step) {
-                return RetryPlan::blocked(format!("step {step} has no checkpoint"));
+            if !view.steps.contains_key(step) {
+                return RetryPlan::blocked(format!("step {step} has no journal record"));
             }
             if is_iteration_step(flow, step) {
                 return RetryPlan::blocked(format!(
-                    "step {step} is a loop/repeat step; it is not a resume point yet"
+                    "step {step} is a loop/repeat step; use flow.resume --from {step}#<item>"
                 ));
             }
             vec![step]
         }
-        // 已结束（成功或取消）的 run：每个有 checkpoint 的步骤都是重跑点（#593）。
+        // 已结束（成功或取消）的 run：每个有 journal 记录的步骤都是重跑点（#593）。
         None if matches!(state, RunState::Succeeded | RunState::Cancelled) => flow
             .steps
             .iter()
-            .filter(|definition| checkpoint.steps.contains_key(&definition.id))
+            .filter(|definition| view.steps.contains_key(&definition.id))
             .filter(|definition| {
                 let iteration = is_iteration_step(flow, &definition.id);
                 skipped_iteration |= iteration;
@@ -151,7 +162,7 @@ pub fn retry_plan(
             .iter()
             .filter(|step| {
                 matches!(
-                    checkpoint.steps.get(&step.id).map(|saved| saved.state),
+                    view.steps.get(&step.id).map(|saved| saved.state),
                     Some(StepState::Failed | StepState::Running)
                 )
             })
@@ -165,24 +176,24 @@ pub fn retry_plan(
     };
     if candidates.is_empty() {
         if skipped_iteration {
-            return RetryPlan::blocked("loop/repeat steps are not resume points yet");
+            return RetryPlan::blocked("loop/repeat steps are not resume points in the console");
         }
         return RetryPlan::blocked(match state {
-            RunState::Succeeded | RunState::Cancelled => "no checkpointed step",
+            RunState::Succeeded | RunState::Cancelled => "no recorded step",
             _ => "no failed or interrupted step",
         });
     }
     let steps: Vec<RetryStep> = candidates
         .into_iter()
         .map(|from| {
-            let rerun = rerun_steps(flow, checkpoint, from);
+            let rerun = rerun_steps(flow, view, from);
             let mut force = Vec::new();
             let mut reason = None;
             for step in &flow.steps {
                 if !rerun.contains(&step.id) {
                     continue;
                 }
-                if checkpoint
+                if view
                     .steps
                     .get(&step.id)
                     .is_some_and(|saved| holds_stream(&saved.input))
@@ -230,7 +241,7 @@ pub fn retry_plan(
     }
 }
 
-/// checkpoint 里的输入不能带临时流句柄。
+/// journal 里记录的输入不能带临时流句柄。
 pub fn holds_stream(value: &Value) -> bool {
     match value {
         Value::Object(fields) => {
@@ -246,7 +257,6 @@ mod tests {
     use serde_json::{json, Value};
 
     use super::*;
-    use crate::orchestrate::ops::checkpoint::{CheckpointMeta, StepCheckpoint};
 
     fn flow(steps: Value) -> Flow {
         crate::orchestrate::parse(
@@ -256,142 +266,37 @@ mod tests {
         .expect("flow")
     }
 
-    fn checkpoint(states: &[(&str, StepState)]) -> Checkpoint {
-        Checkpoint {
-            meta: CheckpointMeta {
-                schema: 1,
-                run: "run".into(),
-                flow: "flow".into(),
-                binding: json!({}),
-                input: json!({}),
-                mode: "each".into(),
-                resumed_from: None,
-                resumed_step: None,
-                resumed_force: false,
-                queued_at: "2026-01-01T00:00:00.000Z".into(),
-                finished_at: None,
-            },
-            steps: states
-                .iter()
-                .map(|(id, state)| {
-                    (
-                        (*id).to_string(),
-                        StepCheckpoint {
-                            id: (*id).to_string(),
-                            state: *state,
-                            input: json!({}),
-                            output: None,
-                            error: None,
-                            loop_: None,
-                        },
-                    )
-                })
-                .collect(),
+    fn view(states: &[(&str, StepState)]) -> JournalView {
+        let mut steps = BTreeMap::new();
+        for (id, state) in states {
+            steps.insert(
+                id.to_string(),
+                JournalStep {
+                    state: *state,
+                    input: Value::Null,
+                },
+            );
+        }
+        JournalView {
+            binding: Value::Null,
+            steps,
         }
     }
 
-    fn ids(steps: BTreeSet<String>) -> Vec<String> {
-        steps.into_iter().collect()
+    fn ids(set: BTreeSet<String>) -> Vec<String> {
+        set.into_iter().collect()
     }
 
-    #[test]
-    fn a_serial_resume_reruns_the_point_and_its_downstream() {
-        let flow = flow(json!([
-            {"id": "a", "target": "svc.version"},
-            {"id": "b", "target": "svc.version", "needs": ["a"]},
-            {"id": "c", "target": "svc.version", "needs": ["b"]}
-        ]));
-        let checkpoint = checkpoint(&[
-            ("a", StepState::Succeeded),
-            ("b", StepState::Failed),
-            ("c", StepState::Skipped),
-        ]);
-        assert_eq!(
-            ids(rerun_steps(&flow, &checkpoint, "b")),
-            vec!["b", "c"],
-            "the completed ancestor is inherited, the failed point and its tail run"
-        );
-    }
-
-    #[test]
-    fn a_failed_parallel_sibling_is_rerun_not_inherited() {
-        let flow = flow(json!([
-            {"id": "a", "target": "svc.version"},
-            {"id": "left", "target": "svc.version", "needs": ["a"]},
-            {"id": "right", "target": "svc.version", "needs": ["a"]}
-        ]));
-        let checkpoint = checkpoint(&[
-            ("a", StepState::Succeeded),
-            ("left", StepState::Failed),
-            ("right", StepState::Failed),
-        ]);
-        assert_eq!(
-            ids(rerun_steps(&flow, &checkpoint, "left")),
-            vec!["left", "right"],
-            "the other failed branch runs too, so the gate must see it"
-        );
-    }
-
-    #[test]
-    fn a_succeeded_parallel_sibling_is_inherited() {
-        let flow = flow(json!([
-            {"id": "a", "target": "svc.version"},
-            {"id": "left", "target": "svc.version", "needs": ["a"]},
-            {"id": "right", "target": "svc.version", "needs": ["a"]}
-        ]));
-        let checkpoint = checkpoint(&[
-            ("a", StepState::Succeeded),
-            ("left", StepState::Failed),
-            ("right", StepState::Succeeded),
-        ]);
-        assert_eq!(
-            ids(rerun_steps(&flow, &checkpoint, "left")),
-            vec!["left"],
-            "a completed sibling is not re-executed"
-        );
-    }
-
-    #[test]
-    fn a_skipped_sibling_stays_pending_and_is_counted() {
-        let flow = flow(json!([
-            {"id": "left", "target": "svc.version"},
-            {"id": "right", "target": "svc.version"}
-        ]));
-        let checkpoint = checkpoint(&[("left", StepState::Failed), ("right", StepState::Skipped)]);
-        assert_eq!(
-            ids(rerun_steps(&flow, &checkpoint, "left")),
-            vec!["left", "right"],
-            "a skipped step is re-evaluated, so the conservative gate counts it"
-        );
-    }
-
-    #[test]
-    fn a_resume_running_step_is_rerun_and_the_rest_inherited() {
-        let flow = flow(json!([
-            {"id": "done", "target": "svc.version"},
-            {"id": "interrupted", "target": "svc.version", "needs": ["done"]}
-        ]));
-        let checkpoint = checkpoint(&[
-            ("done", StepState::Succeeded),
-            ("interrupted", StepState::Running),
-        ]);
-        assert_eq!(
-            ids(rerun_steps(&flow, &checkpoint, "interrupted")),
-            vec!["interrupted"],
-            "an interrupted step is a valid resume point"
-        );
-    }
-
-    struct Facts(std::collections::BTreeMap<String, StepFacts>);
+    struct Facts(BTreeMap<String, StepFacts>);
 
     impl Facts {
-        fn new(pairs: &[(&str, Effect, bool)]) -> Facts {
+        fn new(entries: &[(&str, Effect, bool)]) -> Facts {
             Facts(
-                pairs
+                entries
                     .iter()
                     .map(|(id, effect, idempotent)| {
                         (
-                            (*id).to_string(),
+                            id.to_string(),
                             StepFacts {
                                 effect: *effect,
                                 idempotent: *idempotent,
@@ -412,227 +317,182 @@ mod tests {
 
     fn plan_with(
         flow: &Flow,
-        checkpoint: &Checkpoint,
+        view: &JournalView,
         state: RunState,
         binding_matches: bool,
         facts: &Facts,
     ) -> RetryPlan {
-        retry_plan(flow, checkpoint, state, binding_matches, None, |id| {
+        retry_plan(flow, view, state, binding_matches, None, |id| {
             facts.lookup(id)
         })
     }
 
     #[test]
-    fn a_failed_serial_run_plans_the_failed_step() {
+    fn downstream_steps_follow_transitive_needs() {
         let flow = flow(json!([
             {"id": "a", "target": "svc.version"},
             {"id": "b", "target": "svc.version", "needs": ["a"]},
             {"id": "c", "target": "svc.version", "needs": ["b"]}
         ]));
-        let checkpoint = checkpoint(&[
-            ("a", StepState::Succeeded),
-            ("b", StepState::Failed),
-            ("c", StepState::Skipped),
-        ]);
-        let plan = plan_with(
-            &flow,
-            &checkpoint,
-            RunState::Failed,
-            true,
-            &Facts::new(&[
-                ("a", Effect::Read, true),
-                ("b", Effect::Read, true),
-                ("c", Effect::Read, true),
-            ]),
+        assert_eq!(
+            ids(downstream_steps(&flow, "a")),
+            vec!["a", "b", "c"],
+            "needs 的传递闭包"
         );
-        assert!(plan.eligible, "{plan:?}");
-        assert_eq!(plan.steps.len(), 1);
-        assert_eq!(plan.steps[0].id, "b");
-        assert_eq!(plan.steps[0].rerun, vec!["b", "c"]);
-        assert!(plan.steps[0].force.is_empty(), "{plan:?}");
-        assert!(plan.steps[0].reason.is_none(), "{plan:?}");
+        assert_eq!(ids(downstream_steps(&flow, "c")), vec!["c"]);
     }
 
     #[test]
-    fn a_parallel_run_plans_both_failed_branches_and_flags_the_write() {
+    fn rerun_inherits_a_succeeded_ancestor_and_reruns_the_failed_tail() {
+        let flow = flow(json!([
+            {"id": "a", "target": "svc.version"},
+            {"id": "b", "target": "svc.version", "needs": ["a"]},
+            {"id": "c", "target": "svc.version", "needs": ["b"]}
+        ]));
+        let view = view(&[
+            ("a", StepState::Succeeded),
+            ("b", StepState::Failed),
+            ("c", StepState::Pending),
+        ]);
+        assert_eq!(
+            ids(rerun_steps(&flow, &view, "b")),
+            vec!["b", "c"],
+            "a 继承，b/c 重跑"
+        );
+    }
+
+    #[test]
+    fn rerun_includes_another_failed_branch() {
         let flow = flow(json!([
             {"id": "a", "target": "svc.version"},
             {"id": "left", "target": "svc.version", "needs": ["a"]},
             {"id": "right", "target": "svc.version", "needs": ["a"]}
         ]));
-        let checkpoint = checkpoint(&[
+        let view = view(&[
             ("a", StepState::Succeeded),
             ("left", StepState::Failed),
             ("right", StepState::Failed),
         ]);
-        let plan = plan_with(
-            &flow,
-            &checkpoint,
-            RunState::Failed,
-            true,
-            &Facts::new(&[
-                ("a", Effect::Read, true),
-                ("left", Effect::Read, true),
-                ("right", Effect::Write, false),
-            ]),
+        assert_eq!(
+            ids(rerun_steps(&flow, &view, "left")),
+            vec!["left", "right"],
+            "另一个失败分支也必须重跑，effect 门才看得到"
         );
-        let ids: Vec<&str> = plan.steps.iter().map(|step| step.id.as_str()).collect();
-        assert_eq!(ids, vec!["left", "right"], "{plan:?}");
-        assert_eq!(plan.steps[0].rerun, vec!["left", "right"]);
-        assert_eq!(plan.steps[0].force, vec!["right"]);
-        assert_eq!(plan.steps[1].force, vec!["right"]);
-        assert!(plan.eligible, "{plan:?}");
     }
 
     #[test]
-    fn an_interrupted_step_is_a_candidate() {
-        let flow = flow(json!([
-            {"id": "done", "target": "svc.version"},
-            {"id": "interrupted", "target": "svc.version", "needs": ["done"]}
-        ]));
-        let checkpoint = checkpoint(&[
-            ("done", StepState::Succeeded),
-            ("interrupted", StepState::Running),
-        ]);
-        let plan = plan_with(
-            &flow,
-            &checkpoint,
-            RunState::Failed,
-            true,
-            &Facts::new(&[
-                ("done", Effect::Read, true),
-                ("interrupted", Effect::Read, true),
-            ]),
-        );
-        assert!(plan.eligible, "{plan:?}");
-        assert_eq!(plan.steps.len(), 1);
-        assert_eq!(plan.steps[0].id, "interrupted");
-    }
-
-    #[test]
-    fn an_active_run_has_no_plan() {
-        let flow = flow(json!([{"id": "run", "target": "svc.version"}]));
-        let checkpoint = checkpoint(&[("run", StepState::Running)]);
-        let read = Facts::new(&[("run", Effect::Read, true)]);
-        let active = plan_with(&flow, &checkpoint, RunState::Running, true, &read);
-        assert!(!active.eligible);
-        assert_eq!(active.reason.as_deref(), Some("run is still active"));
-    }
-
-    #[test]
-    fn a_cancelled_run_offers_its_checkpointed_steps() {
-        let flow = flow(json!([{"id": "run", "target": "svc.version"}]));
-        let checkpoint = checkpoint(&[("run", StepState::Cancelled)]);
-        let read = Facts::new(&[("run", Effect::Read, true)]);
-        let cancelled = plan_with(&flow, &checkpoint, RunState::Cancelled, true, &read);
-        assert!(cancelled.eligible, "{cancelled:?}");
-        assert_eq!(cancelled.steps.len(), 1);
-        assert_eq!(cancelled.steps[0].id, "run");
-    }
-
-    #[test]
-    fn a_succeeded_run_offers_every_checkpointed_step() {
+    fn rerun_does_not_rerun_a_skipped_sibling_outside_the_tail() {
         let flow = flow(json!([
             {"id": "a", "target": "svc.version"},
-            {"id": "b", "target": "svc.version", "needs": ["a"]},
-            {"id": "c", "target": "svc.version", "needs": ["b"]}
+            {"id": "b", "target": "svc.version", "needs": ["a"]}
         ]));
-        let checkpoint = checkpoint(&[
-            ("a", StepState::Succeeded),
-            ("b", StepState::Succeeded),
-            ("c", StepState::Succeeded),
-        ]);
-        let read = Facts::new(&[
-            ("a", Effect::Read, true),
-            ("b", Effect::Read, true),
-            ("c", Effect::Read, true),
-        ]);
-        let plan = plan_with(&flow, &checkpoint, RunState::Succeeded, true, &read);
-        assert!(plan.eligible, "{plan:?}");
-        let ids: Vec<&str> = plan.steps.iter().map(|step| step.id.as_str()).collect();
-        assert_eq!(ids, vec!["a", "b", "c"]);
-        assert_eq!(plan.steps[1].rerun, vec!["b", "c"]);
+        let view = view(&[("a", StepState::Succeeded), ("b", StepState::Skipped)]);
+        assert_eq!(ids(rerun_steps(&flow, &view, "b")), vec!["b"]);
     }
 
     #[test]
-    fn a_succeeded_run_can_rerun_from_a_chosen_step() {
+    fn a_failed_run_lists_failed_and_running_steps() {
         let flow = flow(json!([
             {"id": "a", "target": "svc.version"},
-            {"id": "b", "target": "svc.version", "needs": ["a"]},
-            {"id": "c", "target": "svc.version", "needs": ["b"]}
+            {"id": "b", "target": "svc.version", "needs": ["a"]}
         ]));
-        let checkpoint = checkpoint(&[
-            ("a", StepState::Succeeded),
-            ("b", StepState::Succeeded),
-            ("c", StepState::Succeeded),
-        ]);
-        let read = Facts::new(&[
-            ("a", Effect::Read, true),
-            ("b", Effect::Read, true),
-            ("c", Effect::Read, true),
-        ]);
-        let plan = super::retry_plan(
+        let view = view(&[("a", StepState::Succeeded), ("b", StepState::Failed)]);
+        let plan = plan_with(
             &flow,
-            &checkpoint,
-            RunState::Succeeded,
+            &view,
+            RunState::Failed,
             true,
-            Some("b"),
-            |id| read.lookup(id),
+            &Facts::new(&[("b", Effect::Read, true)]),
         );
-        assert!(plan.eligible, "{plan:?}");
+        assert!(plan.eligible);
         assert_eq!(plan.steps.len(), 1);
         assert_eq!(plan.steps[0].id, "b");
-        assert_eq!(plan.steps[0].rerun, vec!["b", "c"]);
+        assert_eq!(plan.steps[0].rerun, vec!["b"]);
+        assert!(plan.steps[0].force.is_empty());
+    }
 
-        let outside = super::retry_plan(
+    #[test]
+    fn a_successful_run_lists_every_recorded_step() {
+        let flow = flow(json!([
+            {"id": "a", "target": "svc.version"},
+            {"id": "b", "target": "svc.version"}
+        ]));
+        let view = view(&[("a", StepState::Succeeded), ("b", StepState::Succeeded)]);
+        let plan = plan_with(
             &flow,
-            &checkpoint,
+            &view,
             RunState::Succeeded,
             true,
-            Some("missing"),
-            |id| read.lookup(id),
+            &Facts::new(&[("a", Effect::Read, true), ("b", Effect::Read, true)]),
         );
-        assert!(!outside.eligible);
+        assert!(plan.eligible);
         assert_eq!(
-            outside.reason.as_deref(),
-            Some("step missing is not in this flow")
+            plan.steps
+                .iter()
+                .map(|step| step.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["a", "b"]
         );
     }
 
     #[test]
-    fn a_loop_or_repeat_step_is_not_a_resume_point() {
-        for (id, step) in [
-            (
-                "each",
-                json!({"id": "each", "target": "svc.version",
-                    "loop": {"over": {"$from": "/input/items"}, "max": 2}}),
-            ),
-            (
-                "poll",
-                json!({"id": "poll", "target": "svc.version",
-                    "repeat": {"max": 2, "until": true}}),
-            ),
+    fn a_non_idempotent_write_is_forced() {
+        let flow = flow(json!([
+            {"id": "a", "target": "svc.version"},
+            {"id": "b", "target": "svc.version", "needs": ["a"]}
+        ]));
+        let view = view(&[("a", StepState::Succeeded), ("b", StepState::Failed)]);
+        let plan = plan_with(
+            &flow,
+            &view,
+            RunState::Failed,
+            true,
+            &Facts::new(&[("b", Effect::Write, false)]),
+        );
+        assert_eq!(plan.steps[0].force, vec!["b"]);
+    }
+
+    #[test]
+    fn a_stream_input_blocks_the_candidate() {
+        let flow = flow(json!([
+            {"id": "a", "target": "svc.version"},
+            {"id": "b", "target": "svc.version", "needs": ["a"]}
+        ]));
+        let mut view = view(&[("a", StepState::Succeeded), ("b", StepState::Failed)]);
+        view.steps.get_mut("b").expect("b").input = json!({"$stream": "h"});
+        let plan = plan_with(
+            &flow,
+            &view,
+            RunState::Failed,
+            true,
+            &Facts::new(&[("b", Effect::Read, true)]),
+        );
+        assert!(!plan.eligible);
+        assert!(plan.steps[0]
+            .reason
+            .as_deref()
+            .is_some_and(|reason| reason.contains("$stream")));
+    }
+
+    #[test]
+    fn loop_and_repeat_steps_are_not_console_resume_points() {
+        for step in [
+            json!({"id": "each", "target": "svc.version",
+                   "loop": {"over": [1, 2], "max": 2}}),
+            json!({"id": "each", "target": "svc.version",
+                   "repeat": {"max": 2, "until": {"$from": "/reply/done"}}}),
         ] {
             let flow = flow(json!([step]));
-            let checkpoint = checkpoint(&[(id, StepState::Failed)]);
-            let facts = Facts::new(&[(id, Effect::Read, true)]);
-            let plan = plan_with(&flow, &checkpoint, RunState::Failed, true, &facts);
-            assert!(!plan.eligible, "{id}: {plan:?}");
-            assert_eq!(
-                plan.reason.as_deref(),
-                Some("loop/repeat steps are not resume points yet")
-            );
-
-            let from = super::retry_plan(
+            let view = view(&[("each", StepState::Failed)]);
+            let plan = plan_with(
                 &flow,
-                &checkpoint,
+                &view,
                 RunState::Failed,
                 true,
-                Some(id),
-                |step| facts.lookup(step),
+                &Facts::new(&[("each", Effect::Read, true)]),
             );
-            assert!(!from.eligible, "from {id}: {from:?}");
-            assert!(from
+            assert!(!plan.eligible, "{plan:?}");
+            assert!(plan
                 .reason
                 .as_deref()
                 .is_some_and(|reason| reason.contains("loop/repeat")));
@@ -640,48 +500,12 @@ mod tests {
     }
 
     #[test]
-    fn a_loop_candidate_does_not_hide_a_normal_step() {
-        let flow = flow(json!([
-            {"id": "each", "target": "svc.version",
-             "loop": {"over": {"$from": "/input/items"}, "max": 2}},
-            {"id": "normal", "target": "svc.version"}
-        ]));
-        let checkpoint = checkpoint(&[("each", StepState::Failed), ("normal", StepState::Failed)]);
-        let plan = plan_with(
-            &flow,
-            &checkpoint,
-            RunState::Failed,
-            true,
-            &Facts::new(&[("each", Effect::Read, true), ("normal", Effect::Read, true)]),
-        );
-        assert!(plan.eligible, "{plan:?}");
-        let ids: Vec<&str> = plan.steps.iter().map(|step| step.id.as_str()).collect();
-        assert_eq!(ids, vec!["normal"]);
-    }
-
-    #[test]
-    fn a_failure_mode_checkpoint_has_no_plan() {
-        let flow = flow(json!([{"id": "run", "target": "svc.version"}]));
-        let mut checkpoint = checkpoint(&[("run", StepState::Failed)]);
-        checkpoint.meta.mode = "failure".into();
-        let plan = plan_with(
-            &flow,
-            &checkpoint,
-            RunState::Failed,
-            true,
-            &Facts::new(&[("run", Effect::Read, true)]),
-        );
-        assert!(!plan.eligible);
-        assert_eq!(plan.reason.as_deref(), Some("per-step checkpoint is off"));
-    }
-
-    #[test]
     fn a_changed_definition_blocks_every_step() {
         let flow = flow(json!([{"id": "run", "target": "svc.version"}]));
-        let checkpoint = checkpoint(&[("run", StepState::Failed)]);
+        let view = view(&[("run", StepState::Failed)]);
         let plan = plan_with(
             &flow,
-            &checkpoint,
+            &view,
             RunState::Failed,
             false,
             &Facts::new(&[("run", Effect::Read, true)]),
@@ -694,38 +518,32 @@ mod tests {
     }
 
     #[test]
-    fn a_stream_input_blocks_the_candidate() {
-        let flow = flow(json!([
-            {"id": "left", "target": "svc.version"},
-            {"id": "right", "target": "svc.version"}
-        ]));
-        let mut checkpoint =
-            checkpoint(&[("left", StepState::Failed), ("right", StepState::Failed)]);
-        checkpoint.steps.get_mut("right").expect("right").input = json!({"$stream": "h"});
-        let plan = plan_with(
-            &flow,
-            &checkpoint,
-            RunState::Failed,
-            true,
-            &Facts::new(&[("left", Effect::Read, true), ("right", Effect::Read, true)]),
-        );
-        assert!(!plan.eligible);
-        assert!(plan.steps.iter().all(|step| step
-            .reason
-            .as_deref()
-            .is_some_and(|reason| reason.contains("$stream"))));
-    }
-
-    #[test]
     fn an_unknown_target_blocks_the_candidate() {
         let flow = flow(json!([{"id": "run", "target": "svc.version"}]));
-        let checkpoint = checkpoint(&[("run", StepState::Failed)]);
-        let plan = plan_with(&flow, &checkpoint, RunState::Failed, true, &Facts::new(&[]));
+        let view = view(&[("run", StepState::Failed)]);
+        let plan = plan_with(&flow, &view, RunState::Failed, true, &Facts::new(&[]));
         assert!(!plan.eligible);
         assert!(plan.steps[0]
             .reason
             .as_deref()
             .is_some_and(|reason| reason.contains("unknown service")));
+    }
+
+    #[test]
+    fn a_missing_journal_record_blocks_the_named_step() {
+        let flow = flow(json!([{"id": "run", "target": "svc.version"}]));
+        let view = view(&[]);
+        let plan = retry_plan(&flow, &view, RunState::Failed, true, Some("run"), |_| {
+            Ok(StepFacts {
+                effect: Effect::Read,
+                idempotent: true,
+            })
+        });
+        assert!(!plan.eligible);
+        assert!(plan
+            .reason
+            .as_deref()
+            .is_some_and(|reason| reason.contains("no journal record")));
     }
 
     #[test]

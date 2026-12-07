@@ -24,18 +24,13 @@ use crate::kernel::failure::{Problem, ProblemError};
 use crate::kernel::registry::{Kind, Service, COMPOSITE_TAG};
 use crate::orchestrate::model::run::StepState;
 use crate::orchestrate::model::RunRecord;
-use crate::orchestrate::ops::checkpoint::CheckpointStore;
 use crate::orchestrate::ops::engine::Engine;
-use crate::orchestrate::ops::resume::{retry_plan, StepFacts};
-use crate::orchestrate::ops::store::StoreLimits;
 use crate::platform::clock::Clock;
 use crate::supervise::model::definition::{self, DefinitionDir};
 
 mod read;
 
-pub(crate) use self::read::{
-    checkpoints, retry_projection, runs, targets, validate, validation_json,
-};
+pub(crate) use self::read::{retry_projection, runs, targets, validate, validation_json};
 
 use super::host::Supervisor;
 
@@ -293,35 +288,7 @@ pub(crate) fn prepare_delete(
             }
         }
     }
-    engine.remove_flow_checkpoints(id);
     Ok(PreparedDelete)
-}
-
-/// Remove finished checkpoints by flow/age/all (#518).
-pub(crate) fn clean_checkpoints(
-    host: &Supervisor,
-    clock: &Clock,
-    flow: Option<&str>,
-    older_than_days: Option<u32>,
-    all: bool,
-) -> Result<Value, ProblemError> {
-    if !all && older_than_days.is_none() {
-        return Err(Problem::Invalid.error("flow.checkpoint.clean needs older_than_days or all"));
-    }
-    let settings = host.config.settings.flow();
-    let store = CheckpointStore::new(
-        &host.config.paths.data_dir,
-        StoreLimits {
-            runs_max: settings.checkpoint_max,
-            keep_days: settings.checkpoint_keep_days,
-        },
-    );
-    let removed = store.clean(
-        flow,
-        if all { None } else { older_than_days },
-        clock.epoch_ms(),
-    );
-    Ok(json!({ "removed": removed }))
 }
 
 /// flow.replay（#693）：只读时间线与 verify。flow 定义从 supervisor 注册表取。

@@ -341,44 +341,10 @@ fn flow_authoring_methods_parse() {
     };
     assert!(!verify);
 
-    let Command::FlowCheckpoints { flow } = command("flow.checkpoints", json!({"flow": "digest"}))
-    else {
-        panic!("flow.checkpoints did not parse");
-    };
-    assert_eq!(flow.as_deref(), Some("digest"));
-
-    let Command::FlowCheckpointClean {
-        flow,
-        older_than_days,
-        all,
-    } = command(
-        "flow.checkpoint.clean",
-        json!({"flow": "digest", "older_than_days": 7}),
-    )
-    else {
-        panic!("flow.checkpoint.clean did not parse");
-    };
-    assert_eq!(flow.as_deref(), Some("digest"));
-    assert_eq!(older_than_days, Some(7));
-    assert!(!all);
-    let Command::FlowCheckpointClean { all, .. } =
-        command("flow.checkpoint.clean", json!({"all": true}))
-    else {
-        panic!("flow.checkpoint.clean all did not parse");
-    };
-    assert!(all);
-
     let Command::FlowResume { run, .. } = command("flow.resume", json!({"run": "r-1"})) else {
         panic!("flow.resume run alias did not parse");
     };
     assert_eq!(run, "r-1");
-    let Command::FlowCheckpointClean {
-        older_than_days, ..
-    } = command("flow.checkpoint.clean", json!({"older_than": 7}))
-    else {
-        panic!("older_than alias did not parse");
-    };
-    assert_eq!(older_than_days, Some(7));
 
     for (method, params, needle) in [
         (
@@ -395,16 +361,6 @@ fn flow_authoring_methods_parse() {
         ("flow.run.delete", json!({}), "requires id"),
         ("flow.runs.clear", json!({}), "requires flow"),
         ("flow.resume", json!({}), "requires id"),
-        (
-            "flow.checkpoint.clean",
-            json!({}),
-            "needs older_than_days or all",
-        ),
-        (
-            "flow.checkpoint.clean",
-            json!({"older_than_days": 0}),
-            "older_than_days",
-        ),
         ("flow.logs", json!({"lines": 2001}), "lines"),
         ("flow.logs", json!({"level": "loud"}), "unknown level"),
         (

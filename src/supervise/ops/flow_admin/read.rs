@@ -1,10 +1,11 @@
-//! 只读投影：validation、targets、runs、checkpoints 与重试视图。
+//! 只读投影：validation、targets、runs 与重试视图。
 
 use super::*;
 
 use std::collections::{HashMap, HashSet};
 
 use crate::kernel::registry::Registry;
+use crate::orchestrate::ops::resume::{retry_plan, StepFacts};
 use crate::platform::limits::Limits;
 use crate::wire::control::management;
 
@@ -536,36 +537,8 @@ pub(crate) fn runs(
     json!({ "runs": runs })
 }
 
-/// The checkpoints currently on disk (#518).
-pub(crate) fn checkpoints(host: &Supervisor, flow: Option<&str>) -> Value {
-    let settings = host.config.settings.flow();
-    let store = CheckpointStore::new(
-        &host.config.paths.data_dir,
-        StoreLimits {
-            runs_max: settings.checkpoint_max,
-            keep_days: settings.checkpoint_keep_days,
-        },
-    );
-    let rows: Vec<Value> = store
-        .scan()
-        .into_iter()
-        .filter(|meta| flow.is_none_or(|flow| meta.flow == flow))
-        .map(|meta| {
-            json!({
-                "run": meta.run,
-                "flow": meta.flow,
-                "mode": meta.mode,
-                "queued_at": meta.queued_at,
-                "finished_at": meta.finished_at,
-                "resumed_from": meta.resumed_from,
-            })
-        })
-        .collect();
-    json!({ "checkpoints": rows })
-}
-
 /// `flow.run` 附带的只读 `retry` 投影（#556）。它不会失败：run、flow 或
-/// checkpoint 解析不了时返回 `eligible: false` 和原因，运行详情照常渲染。
+/// journal 读不了时返回 `eligible: false` 和原因，运行详情照常渲染。
 pub(crate) fn retry_projection(host: &Supervisor, engine: &Engine, run: &str) -> Value {
     let Some(record) = engine.get(run) else {
         return retry_off(format!("unknown run: {run}"));
@@ -587,50 +560,44 @@ pub(crate) fn retry_projection(host: &Supervisor, engine: &Engine, run: &str) ->
     let Ok(flow) = crate::orchestrate::parse(&binding, &host.config.limits) else {
         return retry_off("the flow definition no longer parses".to_string());
     };
-    // #693：投影改读 journal；checkpoint 不再是重跑计划的来源。
-    let Some(checkpoint) = engine.journal_checkpoint(run) else {
+    // #693/#695：投影只读 journal，v2 checkpoint 已删除。
+    let Some(view) = engine.journal_view(run) else {
         return retry_off(format!("run {run} has no journal"));
     };
-    let plan = retry_plan(
-        &flow,
-        &checkpoint,
-        record.state,
-        checkpoint.meta.binding == binding,
-        None,
-        |id| {
-            let definition = flow
-                .steps
-                .iter()
-                .find(|step| step.id == id)
-                .ok_or_else(|| format!("step {id} is not in flow {}", record.flow))?;
-            let Some(step_target) = definition.target.as_ref() else {
-                // 值节点没有能力面：纯计算，按只读且幂等计（#601）。
-                return Ok(StepFacts {
-                    effect: Effect::Read,
-                    idempotent: true,
-                });
-            };
-            let Some(target) = host.registry.get(&step_target.service) else {
-                return Err(format!(
-                    "step {id} targets unknown service {}",
-                    step_target.service
-                ));
-            };
-            let Some(capability) = target
-                .contract
-                .capability(&CapabilityName::new(step_target.capability.clone()))
-            else {
-                return Err(format!(
-                    "step {id} targets unknown capability {}",
-                    step_target.capability
-                ));
-            };
-            Ok(StepFacts {
-                effect: capability.effect,
-                idempotent: capability.idempotent,
-            })
-        },
-    );
+    let binding_matches = view.binding == binding;
+    let plan = retry_plan(&flow, &view, record.state, binding_matches, None, |id| {
+        let definition = flow
+            .steps
+            .iter()
+            .find(|step| step.id == id)
+            .ok_or_else(|| format!("step {id} is not in flow {}", record.flow))?;
+        let Some(step_target) = definition.target.as_ref() else {
+            // 值节点没有能力面：纯计算，按只读且幂等计（#601）。
+            return Ok(StepFacts {
+                effect: Effect::Read,
+                idempotent: true,
+            });
+        };
+        let Some(target) = host.registry.get(&step_target.service) else {
+            return Err(format!(
+                "step {id} targets unknown service {}",
+                step_target.service
+            ));
+        };
+        let Some(capability) = target
+            .contract
+            .capability(&CapabilityName::new(step_target.capability.clone()))
+        else {
+            return Err(format!(
+                "step {id} targets unknown capability {}",
+                step_target.capability
+            ));
+        };
+        Ok(StepFacts {
+            effect: capability.effect,
+            idempotent: capability.idempotent,
+        })
+    });
     json!({
         "eligible": plan.eligible,
         "reason": plan.reason,
@@ -973,8 +940,8 @@ mod tests {
         let rows = targets_of(&registry(), None, None);
         let rows = rows["targets"].as_array().expect("targets array");
         let listed: Vec<&Value> = rows.iter().filter(|row| row["service"] == "svcd").collect();
-        assert_eq!(management::all().count(), 47);
-        assert_eq!(listed.len(), 47);
+        assert_eq!(management::all().count(), 45);
+        assert_eq!(listed.len(), 45);
 
         let services = listed
             .iter()

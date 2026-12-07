@@ -69,15 +69,6 @@ impl ActiveRun {
         record.repeat_ = repeat_summary;
         record.cached = false;
         self.copy_event_tally(id);
-        let error = RunError {
-            class: failure.class.as_str().to_string(),
-            detail: failure.detail.clone(),
-        };
-        if self.checkpoint {
-            self.persist_step(id, StepState::Failed, Some(error), now_ms, env);
-        } else {
-            self.persist_failure(Some((id, &error)), now_ms, env);
-        }
         self.record_settled(
             id, None, None, None, None, None, None, false, false, now_ms, env,
         );
@@ -200,7 +191,6 @@ impl ActiveRun {
         record.repeat_ = repeat_summary;
         record.cached = cached;
         self.copy_event_tally(id);
-        self.persist_step(id, StepState::Succeeded, None, now_ms, env);
         self.record_settled(
             id,
             None,

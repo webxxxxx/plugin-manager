@@ -6,21 +6,6 @@ use crate::orchestrate::model::RecoveryPolicy;
 use crate::platform::settings::{LoopItems, StepOutput};
 
 #[test]
-fn parses_the_checkpoint_opt_in() {
-    let mut value = minimal();
-    value["checkpoint"] = json!(true);
-    assert_eq!(parse(&value).expect("checkpoint").checkpoint, Some(true));
-
-    let mut value = minimal();
-    value["checkpoint"] = json!(null);
-    assert_eq!(parse(&value).expect("null checkpoint").checkpoint, None);
-
-    let mut value = minimal();
-    value["checkpoint"] = json!("yes");
-    assert_eq!(code(&value), Code::Schema);
-}
-
-#[test]
 fn parses_a_one_step_flow() {
     let parsed = parse(&minimal()).expect("valid");
     assert_eq!(parsed.steps.len(), 1);
@@ -125,24 +110,27 @@ fn retention_parses_at_flow_and_step_level() {
     assert_eq!(parsed.retention.loop_items, None);
     assert_eq!(parsed.retention.step_output, None);
 
-    // step 级覆盖；loop_items 只对 loop step 有意义。
+    // step 级覆盖；retention.loop_items 只对 loop step 有意义。
     let value = flow(json!([{
         "id": "each", "target": "svc.version",
         "loop": {"over": [1, 2], "max": 2},
-        "loop_items": "none", "step_output": "keep"
+        "retention": {"loop_items": "none", "step_output": "keep"}
     }]));
     let parsed = parse(&value).expect("step retention");
-    assert_eq!(parsed.steps[0].loop_items, Some(LoopItems::None));
-    assert_eq!(parsed.steps[0].step_output, Some(StepOutput::Keep));
+    assert_eq!(parsed.steps[0].retention.loop_items, Some(LoopItems::None));
+    assert_eq!(
+        parsed.steps[0].retention.step_output,
+        Some(StepOutput::Keep)
+    );
 
     // 值节点可以 drop 自己的 output。
     let value = flow(json!([{
-        "id": "value", "output": {"n": 1}, "step_output": "drop"
+        "id": "value", "output": {"n": 1}, "retention": {"step_output": "drop"}
     }]));
-    parse(&value).expect("a value node may set step_output");
+    parse(&value).expect("a value node may set retention.step_output");
 
     let mut value = flow(json!([{"id": "call", "target": "svc.version"}]));
-    value["steps"][0]["loop_items"] = json!("all");
+    value["steps"][0]["retention"] = json!({"loop_items": "all"});
     assert_eq!(code(&value), Code::Schema, "loop_items needs a loop");
     for (key, bad) in [
         ("loop_items", json!("some")),

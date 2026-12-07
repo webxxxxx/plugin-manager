@@ -441,11 +441,7 @@ fn a_failed_step_reports_its_detail_in_the_run_record() {
     let detail = request(&address, "GET", &detail_url, "", b"").body;
     assert_eq!(detail["state"], "failed", "{detail}");
     assert_eq!(detail["steps"][0]["state"], "failed", "{detail}");
-    assert_eq!(
-        detail["checkpoint"]["mode"], "failure",
-        "a flow without per-step checkpoint keeps only the failure checkpoint: {detail}"
-    );
-    // #693：重跑计划改读 journal，没有 per-step checkpoint 也能从失败步恢复。
+    // #693/#695：重跑计划只读 journal。
     let retry = &detail["retry"];
     assert_eq!(retry["eligible"], true, "{detail}");
     let planned = retry["steps"].as_array().expect("retry steps");
@@ -472,19 +468,18 @@ fn a_failed_step_reports_its_detail_in_the_run_record() {
     );
 }
 
-/// #518 的 checkpoint 在控制台里的重试入口：失败的 run 从失败步骤 resume，
-/// 已完成的祖先沿用 checkpoint，失败步及其后续步骤重新执行。
+/// #518/#693 的控制台重试入口：失败的 run 从失败步骤 resume，已完成的祖先
+/// 沿用 journal 记录，失败步及其后续步骤重新执行。
 #[test]
-fn a_checkpointed_failed_run_can_resume_from_the_failed_step() {
+fn a_failed_run_can_resume_from_the_failed_step() {
     let mut sandbox = Sandbox::new();
     let path = sandbox.config.join("services.d").join("resume.json");
     let flow = json!({
         "schema": 1,
         "id": "resume",
         "version": "1.0.0",
-        "desc": "checkpoint 重试",
+        "desc": "journal 重试",
         "flow": {
-            "checkpoint": true,
             "steps": [
                 {"id": "first", "target": "svc.version"},
                 {
@@ -527,12 +522,6 @@ fn a_checkpointed_failed_run_can_resume_from_the_failed_step() {
         },
     );
     let detail = request(&address, "GET", &detail_url, "", b"").body;
-    assert_eq!(detail["checkpoint"]["mode"], "each", "{detail}");
-    let steps = detail["checkpoint"]["steps"]
-        .as_array()
-        .expect("checkpoint steps");
-    assert!(steps.iter().any(|step| step == "first"), "{detail}");
-    assert!(steps.iter().any(|step| step == "second"), "{detail}");
     let retry = &detail["retry"];
     assert_eq!(retry["eligible"], true, "{detail}");
     let planned = retry["steps"].as_array().expect("retry steps");
@@ -768,7 +757,7 @@ fn a_flow_definition_can_be_read_and_replaced() {
     assert_eq!(stale.status, 409, "{}", stale.body);
 
     // #626: the top-level layout is editor metadata. Saving it must keep the
-    // `flow` section byte-identical (checkpoint binding) and only bump the
+    // `flow` section byte-identical (journal binding) and only bump the
     // revision.
     let after = request(&address, "GET", "/api/v1/flows/digest/definition", "", b"");
     let revision = after.body["revision"]
@@ -1230,7 +1219,6 @@ fn a_parallel_failed_branch_is_effect_gated_by_the_resume() {
         "version": "1.0.0",
         "desc": "并行重试门",
         "flow": {
-            "checkpoint": true,
             "steps": [
                 {"id": "first", "target": "svc.version"},
                 {"id": "left", "target": "file.read", "needs": ["first"],
@@ -1271,7 +1259,6 @@ fn a_parallel_failed_branch_is_effect_gated_by_the_resume() {
         },
     );
     let detail = request(&address, "GET", &detail_url, "", b"").body;
-    assert_eq!(detail["checkpoint"]["mode"], "each", "{detail}");
     let failed: Vec<&str> = detail["steps"]
         .as_array()
         .expect("steps")

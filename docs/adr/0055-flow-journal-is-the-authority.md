@@ -154,12 +154,13 @@ flow.recover <run> [--step <id>] [--item <n>] --retry | --fail | --success
 - **run 终态**：step output 按 `step_output = keep | drop` 处理；成功 run 默认
   `keep`，失败/取消默认 `keep`。删除顺序是 run 终态 → entry reply / notification →
   retention sweep → blob GC。
-- **配置**：全局默认 `flow_loop_items = all | failed | none`（默认 `failed`）、
-  `flow_step_output = keep | drop`（默认 `keep`）；流级 `flow.retention { loop_items,
-  step_output }`、step 级同名字段覆盖，默认值来自全局配置。`flow_prune = off` 是
-  调试用的 no-prune 总开关（磁盘会持续增长）。
+- **配置**：全局默认 `flow_retention_loop_items = all | failed | none`（默认
+  `failed`）、`flow_retention_step_output = keep | drop`（默认 `keep`）；流级
+  `flow.retention { loop_items, step_output }`、step 级 `retention` 对象覆盖，
+  默认值来自全局配置。`flow_retention = off` 是调试用的 no-prune 总开关
+  （磁盘会持续增长）。
 - **不做引用计数表 / consumer 图 / liveness 表 / 生产 pin**。debug session 自己持
-  fixture，或用 `flow_prune = off`。
+  fixture，或用 `flow_retention = off`。
 - `output.pruned` 只做逻辑删除；journal 保留，blob 由 store 的 GC 回收。GC 每次扫
   journal/snapshot，把引用归到 `(step, item)` 或「永不 prune」（输入、通知参数、
   记录文件），只有 owner 被 prune 的 output 引用才算死；因此跨 scope 共享的内容
@@ -209,13 +210,13 @@ flow.recover <run> [--step <id>] [--item <n>] --retry | --fail | --success
   [#690](https://github.com/webxxxxx/plugin-manager/issues/690)：store/reader 是
   #691；引擎接线与 run 行为切换是 #692（已落地）；loop item 级重放、`flow.replay`
   与 `--item` 是 #693（已落地）；retention/prune 是 #694（已落地）；删除 v2
-  checkpoint 是 #695。
-- 不迁移旧 checkpoint；旧 `flow-checkpoints/` 由用户自行归档/删除。
-- 删除 `flow_checkpoint` / `flow_checkpoint_max` / `flow_checkpoint_keep_days`；
+  checkpoint 是 #695（已落地）。
+- 不迁移旧 checkpoint；旧 `flow-checkpoints/` 不读不写，由用户自行归档/删除。
+- 已删除 `flow_checkpoint` / `flow_checkpoint_max` / `flow_checkpoint_keep_days`；
   新增 `flow_journal_fsync` / `flow_journal_max_events` / `flow_journal_max_bytes` /
-  `flow_journal_on_exceed`。
+  `flow_journal_on_exceed` 与 `flow_retention_*`。
 - `flow.resume` 语义收窄为「已终态 run 的重跑」；新增 `flow.recover` / `flow.replay`。
-- `flow.checkpoints` / `flow.checkpoint.clean` 删除；`flow.runs` / `flow.run` 仍可用。
+- `flow.checkpoints` / `flow.checkpoint.clean` 已删除；`flow.runs` / `flow.run` 仍可用。
 
 ## Consequences
 

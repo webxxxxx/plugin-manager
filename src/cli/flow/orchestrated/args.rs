@@ -39,10 +39,8 @@ pub(super) fn parse(args: &[String]) -> Result<Command, ()> {
         Some("delete") => parse_delete(&args[1..]),
         Some("migrate") => parse_migrate(&args[1..]),
         Some("approve") => parse_approve(&args[1..]),
-        Some("resume") => checkpoint::parse_resume(&args[1..]),
+        Some("resume") => resume::parse_resume(&args[1..]),
         Some("stats") => parse_stats(&args[1..]),
-        Some("checkpoints") => checkpoint::parse_checkpoints(&args[1..]),
-        Some("checkpoint") => checkpoint::parse_checkpoint(&args[1..]),
         _ => Err(()),
     }
 }
@@ -308,6 +306,4 @@ pub(super) fn usage() {
     eprintln!(
         "       flow stats [--flow <id>] [--since <dur>] [--json]   (dur: 30m/12h/7d; bare = days)"
     );
-    eprintln!("       flow checkpoints [--flow <id>]");
-    eprintln!("       flow checkpoint clean [--flow <id>] [--older-than N] [--all]");
 }

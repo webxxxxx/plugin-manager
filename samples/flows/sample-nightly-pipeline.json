@@ -4,7 +4,6 @@
   "version": "1.0.0",
   "desc": "每日流水线：定时扫描目录、逐个读取 .txt，生成并校验一份报告",
   "flow": {
-    "checkpoint": true,
     "limits": {"max_runs": 1, "max_parallel_steps": 2},
     "const": {
       "dir": ".",

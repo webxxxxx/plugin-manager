@@ -141,8 +141,7 @@
       started_at: iso(-3595000),
       finished_at: iso(-3590000),
       trigger: { kind: "cron", id: "every-morning" },
-      checkpoint: { mode: "each", steps: ["main"] },
-      retry: {
+        retry: {
         eligible: true,
         reason: null,
         steps: [{ id: "main", rerun: ["main"], force: [], reason: null }],
@@ -159,7 +158,6 @@
     queued_at: iso(-1000),
     started_at: iso(-900),
     trigger: { kind: "manual", source: "resume:run-20261204-080000" },
-    checkpoint: { mode: "each", steps: ["main"] },
     steps: [{ id: "main", state: "pending" }],
   };
 

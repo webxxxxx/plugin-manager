@@ -31,7 +31,6 @@ impl ActiveRun {
             None,
             now_ms,
             parallel_steps,
-            false,
             retention,
             eval_caps,
             None,
