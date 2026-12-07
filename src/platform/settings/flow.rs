@@ -226,9 +226,6 @@ pub(super) fn is_key(key: &str) -> bool {
             | "flow_runs_store"
             | "flow_runs_max"
             | "flow_runs_keep_days"
-            | "flow_checkpoint"
-            | "flow_checkpoint_max"
-            | "flow_checkpoint_keep_days"
             | "flow_journal_fsync"
             | "flow_journal_max_events"
             | "flow_journal_max_bytes"
@@ -282,9 +279,6 @@ pub(super) fn parse(
             .map(|value| settings.flow_runs_max = Some(value as usize)),
         "flow_runs_keep_days" => parse_range(value, key, index, 1, 365)
             .map(|value| settings.flow_runs_keep_days = Some(value as u32)),
-        // #695 删除了 v2 checkpoint；旧 svcd.conf 仍然可解析，键被忽略，
-        // 避免升级时 daemon 因为一个已废弃的键无法启动。
-        "flow_checkpoint" | "flow_checkpoint_max" | "flow_checkpoint_keep_days" => Ok(()),
         "flow_journal_fsync" => match JournalFsync::parse(value) {
             Some(mode) => {
                 settings.flow_journal_fsync = Some(mode);
