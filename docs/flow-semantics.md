@@ -475,9 +475,10 @@ loop/repeat 的恢复粒度是 item/round（#693）：
 - **result replay**：`flow.resume <run> [--from <step|step#item>] [--force]` 用 journal
   与 compact snapshot 里的上游输出重跑下游；产出新 run（`resumed_from` / `resumed_step` /
   `resumed_item`）。不再依赖 v2 checkpoint（#693）；compact 删掉的前缀从 snapshot 继承（#697）。
-- **失败不留 run**：resume 的 loop 种子校验（`loop.over` 非数组、item 越界、前缀 item
-  不可继承）或最终 record 写入失败时，刚提交的 run 从 `runs` / queue / record / journal
-  撤销，后续 tick 不再派发（#701）。`--from step#item` 的 item 必须小于 loop 元素数，
+- **失败不留 run**：resume 的 loop 种子校验（`loop.over` 非数组、item 越界）或最终
+  record 写入失败时，刚提交的 run 从 `runs` / queue / record / journal 撤销，后续 tick
+  不再派发（#701）；撤销失败返回 `Internal` 并记日志，不静默。已 prune 的前缀 item
+  仍在 submit 前报 `output_pruned`。`--from step#item` 的 item 必须小于 loop 元素数，
   `#len` 也算越界。
 - **verify replay**：`flow.replay <run> --verify` 用记录的输入重算 `input` /
   `output` 映射并与摘要比较；不一致报 `replay drift`。

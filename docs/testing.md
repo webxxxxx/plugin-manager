@@ -327,7 +327,7 @@ compact 之后的 `flow.resume`：被删前缀里的 step/item 结算只在 snap
 
 注意 loop item 复用需要 `flow_retention_loop_items = all`：默认 `failed` 会在成功 loop 边界 prune 成功项，`--from each#2` 正确报 `output_pruned`（`a_compacted_snapshot_keeps_a_pruned_loop_item_unavailable_to_resume`，并断言拒绝后不新增 run、下一次 tick 不派发）。`#len` 视为越界，见 `resume_rejects_an_item_at_or_past_the_end_of_the_loop`。
 
-#701 的 resume 失败回滚：`resume_rejects_an_item_at_or_past_the_end_of_the_loop` / `resume_rejects_a_non_array_loop_over_without_leaving_a_run` / `resume_rolls_back_when_the_final_record_write_fails`；最终 record 写失败由 `FileStore::fail_save_after_for_test` 注入真实 IO 错误。
+#701 的 resume 失败回滚：`resume_rejects_an_item_at_or_past_the_end_of_the_loop` / `resume_accepts_the_last_loop_item_index` / `resume_rejects_any_item_for_an_empty_loop` / `resume_rejects_a_non_array_loop_over_without_leaving_a_run` / `resume_rolls_back_when_the_final_record_write_fails`；最终 record 写失败由 `FileStore::fail_save_after_for_test` 注入 IO 错误。
 
 负向注入在 `orchestrate::ops::journal::tests`：`half_line_at_the_tail_is_ignored_then_repaired_on_reopen`、`a_corrupt_line_in_the_middle_fails_closed`（错误带 segment 与 line）、`a_half_written_snapshot_fails_closed_with_its_path`、`corrupt_meta_fails_closed_for_reader_and_writer`（含缺失 meta 的错误带文件名）。
 

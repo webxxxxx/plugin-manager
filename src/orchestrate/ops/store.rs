@@ -50,7 +50,7 @@ impl FileStore {
     }
 
     /// 测试注入：放行 `successful_saves` 次成功写入，随后让下一次 `save`
-    /// 返回真实 IO 错误。`usize::MAX` 表示关闭注入。
+    /// 返回一个 IO 错误。`usize::MAX` 表示关闭注入。
     #[cfg(test)]
     pub fn fail_save_after_for_test(&self, successful_saves: usize) {
         self.fail_save_after

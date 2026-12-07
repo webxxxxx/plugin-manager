@@ -500,10 +500,7 @@ fn resume_inherits_a_step_that_compaction_moved_into_the_snapshot() {
 
 #[test]
 fn resume_rejects_an_item_at_or_past_the_end_of_the_loop() {
-    let mut harness = Harness::new(Settings {
-        flow_retention_loop_items: Some(LoopItems::All),
-        ..settings()
-    });
+    let mut harness = Harness::new(settings());
     harness.fake = Fake::default().with_target("a.get", Effect::Read, true);
     let mut flows = Flows::new();
     let flow = json!({
@@ -537,11 +534,92 @@ fn resume_rejects_an_item_at_or_past_the_end_of_the_loop() {
             matches!(error.problem, crate::kernel::failure::Problem::Invalid),
             "{target}: {error:?}"
         );
+        assert!(
+            error.detail.contains("outside the loop"),
+            "must not be masked by output_pruned: {target}: {error:?}"
+        );
         assert_eq!(harness.engine.list().len(), before, "{target}");
         harness.fake.calls.clear();
         harness.tick();
         assert!(harness.fake.calls.is_empty(), "{target}");
     }
+}
+
+#[test]
+fn resume_accepts_the_last_loop_item_index() {
+    let mut harness = Harness::new(Settings {
+        flow_retention_loop_items: Some(LoopItems::All),
+        ..settings()
+    });
+    harness.fake = Fake::default().with_target("a.get", Effect::Read, true);
+    let mut flows = Flows::new();
+    let flow = json!({
+        "const": {"items": [10, 20, 30, 40]},
+        "steps": [{
+            "id": "each", "target": "a.get",
+            "loop": {"over": {"$from": "/const/items"}, "max": 4},
+            "input": {"item": {"$from": "/item"}},
+            "output": {"got": {"$from": "/reply/got"}}
+        }]
+    });
+    flows.add("f", &flow);
+    let binding = flow.clone();
+    let id = harness.submit("f", flow, binding, Value::Null);
+    for expected in [10, 20, 30, 40] {
+        harness.tick();
+        assert_eq!(harness.fake.calls[0].arguments["item"], json!(expected));
+        harness.fake.complete(json!({"got": expected + 1}));
+    }
+    harness.tick();
+
+    let resumed = try_resume(&mut harness, &flows, &id, Some("each#3"), true)
+        .expect("the last item index is valid");
+    let record = harness.engine.get(&resumed).expect("resumed record");
+    assert_eq!(record.resumed_item, Some(3));
+    harness.tick();
+    assert_eq!(harness.fake.calls.len(), 1, "only item 3 is dispatched");
+    assert_eq!(harness.fake.calls[0].arguments["item"], json!(40));
+    harness.fake.complete(json!({"got": 41}));
+    harness.tick();
+    assert_eq!(
+        harness.engine.get(&resumed).expect("record").state,
+        RunState::Succeeded
+    );
+}
+
+#[test]
+fn resume_rejects_any_item_for_an_empty_loop() {
+    let mut harness = Harness::new(settings());
+    harness.fake = Fake::default().with_target("a.get", Effect::Read, true);
+    let mut flows = Flows::new();
+    let flow = json!({
+        "const": {"items": []},
+        "steps": [{
+            "id": "each", "target": "a.get",
+            "loop": {"over": {"$from": "/const/items"}, "max": 4},
+            "input": {"item": {"$from": "/item"}}
+        }]
+    });
+    flows.add("f", &flow);
+    let binding = flow.clone();
+    let id = harness.submit("f", flow, binding, Value::Null);
+    harness.tick();
+    assert_eq!(
+        harness.engine.get(&id).expect("record").state,
+        RunState::Succeeded
+    );
+
+    let before = harness.engine.list().len();
+    let error = try_resume(&mut harness, &flows, &id, Some("each#0"), true)
+        .expect_err("an empty loop has no item index");
+    assert!(
+        matches!(error.problem, crate::kernel::failure::Problem::Invalid),
+        "{error:?}"
+    );
+    assert_eq!(harness.engine.list().len(), before);
+    harness.fake.calls.clear();
+    harness.tick();
+    assert!(harness.fake.calls.is_empty());
 }
 
 #[test]
@@ -611,6 +689,7 @@ fn resume_rolls_back_when_the_final_record_write_fails() {
     );
 
     let before = harness.engine.list().len();
+    let before_files = run_files(&harness);
     // submit_shared 的第一笔 record 写入放行，resume 的最终写回失败。
     harness.engine.store.fail_save_after_for_test(1);
     let error = try_resume(&mut harness, &flows, &id, None, true)
@@ -619,20 +698,28 @@ fn resume_rolls_back_when_the_final_record_write_fails() {
         matches!(error.problem, crate::kernel::failure::Problem::Internal),
         "{error:?}"
     );
-    let new_id = error
-        .detail
-        .split("resumed run ")
-        .nth(1)
-        .and_then(|rest| rest.split(' ').next())
-        .expect("the error names the rolled back run")
-        .to_string();
-    assert!(harness.engine.get(&new_id).is_none(), "record must be gone");
-    assert!(
-        journal_text(&harness, &new_id).is_empty(),
-        "journal must be gone"
+    assert_eq!(
+        run_files(&harness),
+        before_files,
+        "rollback must remove the new record and journal"
     );
     assert_eq!(harness.engine.list().len(), before);
     harness.fake.calls.clear();
     harness.tick();
     assert!(harness.fake.calls.is_empty());
+}
+
+/// `<data>/flow-runs` 顶层的文件（record / journal / snapshot）；不含 blobs 子目录。
+fn run_files(harness: &Harness) -> Vec<String> {
+    let dir = Paths::under(&harness._dir.0).data_dir.join("flow-runs");
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut files: Vec<String> = entries
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .collect();
+    files.sort();
+    files
 }

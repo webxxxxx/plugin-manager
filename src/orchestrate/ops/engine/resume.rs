@@ -156,7 +156,12 @@ impl Engine {
             force,
         );
         if let Err(error) = result {
-            self.discard_resumed_run(&new_id);
+            if let Err(rollback) = self.discard_resumed_run(&new_id) {
+                return Err(Problem::Internal.error(format!(
+                    "{}; rollback of resumed run {new_id} failed: {}",
+                    error.detail, rollback.detail
+                )));
+            }
             return Err(error);
         }
         Ok(new_id)
@@ -198,8 +203,9 @@ impl Engine {
     }
 
     /// 撤销 `submit_shared` 建的 run：runs / queue / record / journal 一起清，
-    /// 避免 resume 返回错误后下一次 tick 又把它跑起来（#701）。
-    fn discard_resumed_run(&mut self, id: &str) {
+    /// 避免 resume 返回错误后下一次 tick 又把它跑起来（#701）。删除失败不能
+    /// 静默：journal 是权威，遗留 journal 会在重启时把 run 重新入队。
+    fn discard_resumed_run(&mut self, id: &str) -> Result<(), ProblemError> {
         let queued = self.queue.iter().any(|queued| queued == id);
         self.runs.remove(id);
         if queued {
@@ -209,6 +215,7 @@ impl Engine {
         }
         // 先丢 writer，避免删完文件又被写回。
         self.journals.remove(id);
+        let mut failures = Vec::new();
         if let Err(error) = self.journal.remove(id) {
             log_line(
                 &mut self.log,
@@ -216,6 +223,7 @@ impl Engine {
                 Level::Warn,
                 &format!("rollback run {id} journal remove failed: {error}"),
             );
+            failures.push(format!("journal: {error}"));
         }
         if let Err(error) = self.store.remove(id) {
             log_line(
@@ -224,8 +232,16 @@ impl Engine {
                 Level::Warn,
                 &format!("rollback run {id} record remove failed: {error}"),
             );
+            failures.push(format!("record: {error}"));
         }
-        self.store.purge_unreferenced_blobs();
+        if failures.is_empty() {
+            Ok(())
+        } else {
+            Err(Problem::Internal.error(format!(
+                "resumed run {id} rollback incomplete ({})",
+                failures.join("; ")
+            )))
+        }
     }
 }
 
@@ -275,6 +291,21 @@ fn parse_target(
             return Err(Problem::Invalid.error(format!(
                 "step {step} is a repeat step; item resume is not supported"
             )));
+        }
+        // 记录里的 loop 汇总带总项数：先于 prune 预检拒绝越界，避免
+        // `#len` 在默认 retention 下被误报成 output_pruned（#701）。
+        let recorded_total = record
+            .steps
+            .iter()
+            .find(|record_step| record_step.id == step)
+            .and_then(|record_step| record_step.loop_.as_ref())
+            .map(|loop_| loop_.total as usize);
+        if let (Some(item), Some(total)) = (item, recorded_total) {
+            if item >= total {
+                return Err(Problem::Invalid.error(format!(
+                    "step {step}: item {item} is outside the loop ({total} items)"
+                )));
+            }
         }
     }
     Ok((step, item))
