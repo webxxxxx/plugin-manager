@@ -261,9 +261,14 @@ fn verify_run(
         )));
     };
     let input = queued
-        .input
-        .as_deref()
-        .and_then(|blob| read_blob(store, blob))
+        .input_value
+        .clone()
+        .or_else(|| {
+            queued
+                .input
+                .as_deref()
+                .and_then(|blob| read_blob(store, blob))
+        })
         .unwrap_or(Value::Null);
     let binding = queued
         .binding

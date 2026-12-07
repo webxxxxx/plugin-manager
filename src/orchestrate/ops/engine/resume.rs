@@ -68,9 +68,14 @@ impl Engine {
                 .error("the flow definition changed since this run; resume refused"));
         }
         let input = queued
-            .input
-            .as_deref()
-            .and_then(|blob| read_blob(&self.store, blob))
+            .input_value
+            .clone()
+            .or_else(|| {
+                queued
+                    .input
+                    .as_deref()
+                    .and_then(|blob| read_blob(&self.store, blob))
+            })
             .unwrap_or(Value::Null);
 
         let (target_step, target_item) = parse_target(record, &flow, from)?;

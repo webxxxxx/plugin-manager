@@ -145,8 +145,14 @@ impl Engine {
             return;
         };
         let input = queued
-            .input
-            .and_then(|blob| read_blob(&self.store, &blob))
+            .input_value
+            .clone()
+            .or_else(|| {
+                queued
+                    .input
+                    .as_deref()
+                    .and_then(|blob| read_blob(&self.store, blob))
+            })
             .unwrap_or(Value::Null);
         let binding = queued
             .binding
@@ -867,6 +873,8 @@ impl Engine {
 pub(super) struct QueuedFields {
     pub(super) flow: String,
     pub(super) input: Option<String>,
+    /// snapshot 兜底的输入值（旧 snapshot 没有 blob 引用时用 record 的预览）。
+    pub(super) input_value: Option<Value>,
     pub(super) binding: Option<String>,
     pub(super) trigger: crate::orchestrate::model::run::Trigger,
     pub(super) parent: Option<(String, String)>,
@@ -882,12 +890,15 @@ fn recovery_action_name(action: RecoveryAction) -> &'static str {
 }
 
 pub(super) fn queued_fields(read: &JournalRead) -> Option<QueuedFields> {
-    let event = read
+    let Some(event) = read
         .events_after_snapshot()
         .collect::<Vec<_>>()
         .into_iter()
         .rev()
-        .find(|event| matches!(event.kind, EventKind::RunQueued { .. }))?;
+        .find(|event| matches!(event.kind, EventKind::RunQueued { .. }))
+    else {
+        return snapshot_queued(read);
+    };
     let EventKind::RunQueued {
         flow,
         input,
@@ -906,6 +917,7 @@ pub(super) fn queued_fields(read: &JournalRead) -> Option<QueuedFields> {
     Some(QueuedFields {
         flow: flow.clone(),
         input: input.clone(),
+        input_value: None,
         binding: binding.clone(),
         trigger: serde_json::from_value(trigger.clone()).unwrap_or(
             crate::orchestrate::model::run::Trigger::Manual {
@@ -913,5 +925,59 @@ pub(super) fn queued_fields(read: &JournalRead) -> Option<QueuedFields> {
             },
         ),
         parent: parent_run.clone().zip(parent_step.clone()),
+    })
+}
+
+/// compact 之后 run.queued 已经不在 journal 里：从 snapshot 的 queued 字段恢复。
+fn snapshot_queued(read: &JournalRead) -> Option<QueuedFields> {
+    let state = &read.snapshot.as_ref()?.state;
+    let queued = state.get("queued");
+    let flow = queued
+        .and_then(|queued| queued.get("flow"))
+        .and_then(Value::as_str)
+        .or_else(|| {
+            state
+                .get("record")
+                .and_then(|record| record.get("flow"))
+                .and_then(Value::as_str)
+        })?
+        .to_string();
+    if flow.is_empty() {
+        return None;
+    }
+    let input = queued
+        .and_then(|queued| queued.get("input"))
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let input_value = match input {
+        Some(_) => None,
+        None => state
+            .get("record")
+            .and_then(|record| record.get("input_preview"))
+            .and_then(Value::as_str)
+            .and_then(|preview| serde_json::from_str(preview).ok()),
+    };
+    let trigger = queued
+        .and_then(|queued| queued.get("trigger"))
+        .and_then(|trigger| serde_json::from_value(trigger.clone()).ok())
+        .unwrap_or(crate::orchestrate::model::run::Trigger::Manual {
+            source: "recovered".into(),
+        });
+    let parent = queued.and_then(|queued| {
+        Some((
+            queued.get("parent_run")?.as_str()?.to_string(),
+            queued.get("parent_step")?.as_str()?.to_string(),
+        ))
+    });
+    Some(QueuedFields {
+        flow,
+        input,
+        input_value,
+        binding: queued
+            .and_then(|queued| queued.get("binding"))
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        trigger,
+        parent,
     })
 }

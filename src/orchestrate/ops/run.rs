@@ -254,6 +254,10 @@ pub(crate) struct ActiveRun {
     /// 这条 run 是从 journal 恢复出来的（#692）：级联取消要补上丢失的
     /// parent_cancel token 的缺口。
     recovered: bool,
+    /// run.queued 的输入/定义 blob 引用（#693）：compact 删掉 run.queued 之后，
+    /// snapshot 靠它们恢复 run 的输入与 flow 定义。
+    input_ref: Option<String>,
+    binding_ref: Option<String>,
     /// 子 run 暂停期间冻结的 step（#591 × #589）：不再判超时。
     pub(crate) suspended_steps: std::collections::BTreeSet<String>,
     end_outcome: Option<Result<Reply, Failure>>,
@@ -427,6 +431,8 @@ impl ActiveRun {
             journal: None,
             pending_triage: false,
             recovered: false,
+            input_ref: None,
+            binding_ref: None,
         }
     }
 

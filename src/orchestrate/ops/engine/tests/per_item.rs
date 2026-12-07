@@ -266,9 +266,11 @@ fn compacting_a_paused_loop_resumes_from_the_next_item() {
         .engine
         .compact_journal(&id, &clock)
         .expect("compact");
-    // 操作员按需 compact，直到跑完；每次都应该从下一个未完成 item 继续。
-    // 注意：compact 之后立刻 kill -9 的 snapshot 恢复路径还有缺陷，见票面
-    // 「未完成」——这里只覆盖同一进程内 compact 后继续。
+    // compact 之后立刻 kill -9：恢复必须从 snapshot 的 item 状态接上，
+    // 只补跑剩余 item，不从头再来。
+    harness.restart(&flows);
+    harness.fake = Fake::default().with_target("a.get", Effect::Read, true);
+    let mut calls_after = 0usize;
     let mut compactions = 0;
     for _ in 0..40 {
         let record = harness.engine.get(&id).expect("record");
@@ -291,11 +293,16 @@ fn compacting_a_paused_loop_resumes_from_the_next_item() {
                 .as_u64()
                 .expect("item");
             harness.fake.complete(json!({"got": item + 1}));
+            calls_after += 1;
             harness.tick();
         }
     }
-    assert!(compactions > 0);
-    let _ = completed;
+    let _ = compactions;
+    assert_eq!(
+        calls_after,
+        20 - completed,
+        "恢复只补跑未完成 item，不重跑 snapshot 里的前缀"
+    );
     let record = harness.engine.get(&id).expect("record");
     assert_eq!(record.state, RunState::Succeeded);
     let loop_record = record.steps[0].loop_.as_ref().expect("loop");

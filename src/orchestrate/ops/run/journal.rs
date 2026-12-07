@@ -100,6 +100,8 @@ impl ActiveRun {
         let input = put_blob(store, &input)?;
         let binding = (*self.binding).clone();
         let binding = put_blob(store, &binding)?;
+        self.input_ref = Some(input.clone());
+        self.binding_ref = Some(binding.clone());
         let kind = EventKind::RunQueued {
             flow: self.service.clone(),
             input: Some(input),
@@ -559,6 +561,15 @@ impl ActiveRun {
             "outputs": outputs,
             "loops": loops,
             "repeats": repeats,
+            // compact 会删掉 run.queued；把恢复 run 需要的几项留在 snapshot 里。
+            "queued": {
+                "flow": self.service,
+                "input": self.input_ref,
+                "binding": self.binding_ref,
+                "trigger": serde_json::to_value(&self.record.trigger).ok()?,
+                "parent_run": self.record.parent_run,
+                "parent_step": self.record.parent_step,
+            },
         }))
     }
 }
