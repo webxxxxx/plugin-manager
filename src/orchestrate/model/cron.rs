@@ -458,6 +458,12 @@ mod tests {
         let cron = parse("0 0 9 * * *", Some("+08:00")).expect("offset");
         // 2024-01-01T01:00:00Z 是 +08:00 的 09:00:00。
         assert_eq!(cron.next_after(NEW_YEAR_2024), Some(NEW_YEAR_2024 + 3600));
+        let with_seconds = parse("30 15 9 * * *", Some("+08:00")).expect("offset seconds");
+        // 09:15:30 +08:00 是 01:15:30Z。
+        assert_eq!(
+            with_seconds.next_after(NEW_YEAR_2024),
+            Some(NEW_YEAR_2024 + 3600 + 15 * 60 + 30)
+        );
         let negative = parse("0 0 20 * * *", Some("-05:00")).expect("offset");
         // 2024-01-01T01:00:00Z 是 -05:00 的 2023-12-31T20:00:00；本地 19:00
         // 之后的下一个 20:00 在一小时后。
