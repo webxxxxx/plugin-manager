@@ -63,3 +63,18 @@ step 就**调用一条子流**。复合服务在注册表与调用面上和普�
 
 每次 attempt、每个 loop item 的调用各产生**一条**子 run；旧记录保留，便于
 对比。父 step 的 `retry` 重放时会新建子 run，`parent_run`/`parent_step` 相同。
+
+## 崩溃恢复
+
+父 step 已 `step.dispatched`、reply 还没回来时 daemon 崩溃：恢复不能直接重试
+subflow step，否则会再建一条 child run（重复副作用）。引擎在恢复分流时先查
+`parent_run`/`parent_step` 反查已有的子 run：
+
+- 子 run 还在跑或已终态、父 step 又没有记录 completion：父 run 停在
+  `paused(interrupted)`，detail 点名 child run；操作员用 `flow.recover` 裁决
+  （或先取消子 run）。
+- 子 run 不存在（崩溃发生在 `invoke` 之前）：按普通未知 in-flight 分流，
+  只读/幂等写自动重试，此时才会新建 child run。
+
+真进程用例：`tests/http/durability.rs` 的 `real_sigkill_subflow_inflight_*`
+（child 自己的 compact 崩溃）与 `real_sigkill_subflow_intent_*`（invoke 前崩溃）。

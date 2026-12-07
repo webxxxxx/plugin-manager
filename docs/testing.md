@@ -296,15 +296,25 @@ http sandbox 在 `Sandbox::env` 里固定 `SVCD_PROBE_AVAILABLE_MEMORY`（8 GiB�
 |---|---|---|
 | `step.dispatched` 后 | `real_sigkill_after_dispatch_event` | `real_sigkill_after_dispatch_tick` |
 | 调用已发出、completion 未知（外部 `Child::kill`） | `real_sigkill_after_send_event` | `real_sigkill_after_send_tick` |
-| Writer + `recovery: auto`（至少一次重试） | `real_sigkill_idempotent_writer_event` | `real_sigkill_idempotent_writer_tick` |
+| Writer（插件能力固定 Write/非幂等）+ `recovery: auto` | `real_sigkill_auto_writer_event` | `real_sigkill_auto_writer_tick` |
 | Writer 非幂等（`paused(interrupted)`） | `real_sigkill_non_idempotent_writer_event` | `real_sigkill_non_idempotent_writer_tick` |
+| 写能力入口 `idempotent: true`（默认 recovery 自动重试） | `real_sigkill_idempotent_entry_event` | `real_sigkill_idempotent_entry_tick` |
+| 写能力入口 `idempotent: false`（`paused(interrupted)`） | `real_sigkill_non_idempotent_entry_event` | `real_sigkill_non_idempotent_entry_tick` |
 | `step.completed` 后、settled 前 | `real_sigkill_after_completion_event` | `real_sigkill_after_completion_tick` |
 | 前序 step settled 后、下游 dispatched 时（`needs`） | `real_sigkill_prior_settled_event` | `real_sigkill_prior_settled_tick` |
 | compact snapshot + meta 后 | `real_sigkill_after_snapshot_event` | `real_sigkill_after_snapshot_tick` |
 | compact 完成、旧段删掉后 | `real_sigkill_after_compact_event` | `real_sigkill_after_compact_tick` |
 | `notification.queued` 后 | `real_sigkill_after_notification_queued_event` | `real_sigkill_after_notification_queued_tick` |
+| loop item 边界写 snapshot 后 | `real_sigkill_loop_snapshot_event` | `real_sigkill_loop_snapshot_tick` |
+| repeat 第 1 轮 completed 后（多轮续跑） | `real_sigkill_repeat_rounds_event` | `real_sigkill_repeat_rounds_tick` |
+| subflow：父 compact 已结算 step 后 | `real_sigkill_subflow_compact_event` | `real_sigkill_subflow_compact_tick` |
+| subflow：child run compact 崩溃、父未拿到 reply | `real_sigkill_subflow_inflight_event` | `real_sigkill_subflow_inflight_tick` |
 
-step 形态覆盖：plain（dispatch/completion）、loop item（`real_sigkill_loop_completion_*`）、repeat round（`real_sigkill_repeat_completion_*`）、subflow（`real_sigkill_subflow_intent_*`）。
+step 形态覆盖：plain（dispatch/completion）、loop item（`real_sigkill_loop_completion_*` / `real_sigkill_loop_snapshot_*`）、repeat round（`real_sigkill_repeat_completion_*` / `real_sigkill_repeat_rounds_*`）、subflow（`real_sigkill_subflow_intent_*` / `real_sigkill_subflow_compact_*` / `real_sigkill_subflow_inflight_*`）。
+
+- loop 的 snapshot 格用回显 hook 让 item 值进入输出数组，断言恢复后输出顺序仍是 `[1,2,3]` 且已结算 item 不再调用。
+- repeat 多轮格用计数 hook 让 `until` 在第 3 轮收敛，断言 `repeat.rounds == 3`、三轮回各只派发/完成一次。
+- subflow 的 `*_inflight` 格崩溃在 child 自己的 compact 上：父 step 还停在 Running 时恢复，不能重派（会再建一条 child），必须停在 `paused(interrupted)` 等 `flow.recover`。
 
 tick 的“只丢未 commit 尾部”由 `real_sigkill_tick_drops_uncommitted_completion` / `real_sigkill_event_keeps_fsynced_completion` 覆盖：在 `step.completed` append 后、commit 前 SIGKILL，再按 `SVCD_TEST_FSYNC_LOG` 把 segment 截到已 fsync 前缀（模拟断电）。tick 丢掉 completed、重启重试；event 保留 completed、重启直接结算。跑法：
 
@@ -312,6 +322,8 @@ tick 的“只丢未 commit 尾部”由 `real_sigkill_tick_drops_uncommitted_co
 cargo test --test http durability::real_sigkill -- --test-threads=1   # Windows
 node tools/check.mjs linux  # WSL 侧跑同一组（串行，不要与 Windows 同时跑）
 ```
+
+compact 之后的 `flow.resume`：被删前缀里的 step 只能在 snapshot `record` 里看到结算，保留段没有可继承的输出；`resume_refuses_when_the_inherited_step_was_compacted_away` 断言 `--from` 需要继承它们时拒绝（409，错误点名 step），只有把该 step 一起重跑才允许。#697 才会从 snapshot 继承。
 
 负向注入在 `orchestrate::ops::journal::tests`：`half_line_at_the_tail_is_ignored_then_repaired_on_reopen`、`a_corrupt_line_in_the_middle_fails_closed`（错误带 segment 与 line）、`a_half_written_snapshot_fails_closed_with_its_path`、`corrupt_meta_fails_closed_for_reader_and_writer`（含缺失 meta 的错误带文件名）。
 

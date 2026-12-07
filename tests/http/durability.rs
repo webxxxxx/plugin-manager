@@ -309,6 +309,54 @@ fn hook_counting_script(calls: &Path) -> (&'static str, Vec<u8>) {
     }
 }
 
+/// 把调用输入原样回显：loop 的 item 值因此能进入输出数组。
+fn hook_echo_script(calls: &Path) -> (&'static str, Vec<u8>) {
+    if cfg!(windows) {
+        (
+            "echo.cmd",
+            format!(
+                "@echo off\r\nset /p line=\r\necho call>>\"{}\"\r\necho %line%\r\n",
+                calls.display()
+            )
+            .into_bytes(),
+        )
+    } else {
+        (
+            "echo.sh",
+            format!(
+                "#!/bin/sh\ndata=$(cat)\nprintf 'call\\n' >> '{calls}'\nprintf '%s' \"$data\"\n",
+                calls = calls.display()
+            )
+            .into_bytes(),
+        )
+    }
+}
+
+/// 每次调用回 `{"ok":true,"n":<调用序号>}`：repeat 的 `until` 靠它收敛。
+fn hook_round_script(calls: &Path, counter: &Path) -> (&'static str, Vec<u8>) {
+    if cfg!(windows) {
+        (
+            "round.cmd",
+            format!(
+                "@echo off\r\nset /p line=\r\necho call>>\"{calls}\"\r\nset n=0\r\nif exist \"{counter}\" set /p n=<\"{counter}\"\r\nset /a n+=1\r\n>\"{counter}\" echo %n%\r\necho {{\"ok\":true,\"n\":%n%}}\r\n",
+                calls = calls.display(),
+                counter = counter.display()
+            )
+            .into_bytes(),
+        )
+    } else {
+        (
+            "round.sh",
+            format!(
+                "#!/bin/sh\ncat >/dev/null\nprintf 'call\\n' >> '{calls}'\nn=0\nif [ -f '{counter}' ]; then n=$(cat '{counter}'); fi\nn=$((n+1))\nprintf '%s' \"$n\" > '{counter}'\nprintf '{{\"ok\":true,\"n\":%s}}' \"$n\"\n",
+                calls = calls.display(),
+                counter = counter.display()
+            )
+            .into_bytes(),
+        )
+    }
+}
+
 fn hook_blocking_script(calls: &Path, release: &Path) -> (&'static str, Vec<u8>) {
     if cfg!(windows) {
         (
@@ -333,21 +381,15 @@ fn hook_blocking_script(calls: &Path, release: &Path) -> (&'static str, Vec<u8>)
     }
 }
 
-fn daemon_with_hook_plugin(
+fn daemon_with_hook_script(
     flow: Value,
     extra: &str,
     crash_after: Option<&str>,
     capability: &str,
-    blocking: bool,
+    script: impl FnOnce(&Path) -> (&'static str, Vec<u8>),
 ) -> (Sandbox, String, PathBuf) {
     let mut sandbox = Sandbox::new();
     let calls = sandbox.root.join("calls.log");
-    let release = sandbox.root.join("release");
-    let hook = if blocking {
-        hook_blocking_script(&calls, &release)
-    } else {
-        hook_counting_script(&calls)
-    };
     let key = SigningKey::from_bytes(&[0x66; 32]);
     fs::write(
         sandbox.trust.join("test.pub"),
@@ -355,7 +397,14 @@ fn daemon_with_hook_plugin(
     )
     .expect("trust key");
     sandbox.allow_insecure_install_with(extra);
-    let package = hook_package(&key, "hold", capability, hook, "read", true);
+    let package = hook_package(
+        &key,
+        "hold",
+        capability,
+        script(&sandbox.root),
+        "read",
+        true,
+    );
     if let Some(point) = crash_after {
         sandbox.start_daemon_with_env("127.0.0.1:0", &[("SVCD_TEST_CRASH_AFTER", point)]);
     } else {
@@ -374,6 +423,24 @@ fn daemon_with_hook_plugin(
     reload(&sandbox);
     wait_flow(&address, "plain");
     (sandbox, address, calls)
+}
+
+fn daemon_with_hook_plugin(
+    flow: Value,
+    extra: &str,
+    crash_after: Option<&str>,
+    capability: &str,
+    blocking: bool,
+) -> (Sandbox, String, PathBuf) {
+    if blocking {
+        daemon_with_hook_script(flow, extra, crash_after, capability, |root| {
+            hook_blocking_script(&root.join("calls.log"), &root.join("release"))
+        })
+    } else {
+        daemon_with_hook_script(flow, extra, crash_after, capability, |root| {
+            hook_counting_script(&root.join("calls.log"))
+        })
+    }
 }
 
 fn data_flow_with_capability(sandbox: &Sandbox, id: &str, mut flow: Value, capability: Value) {
@@ -399,16 +466,11 @@ fn daemon_with_subflow(
     child: Value,
     extra: &str,
     crash_after: Option<&str>,
+    capability: Value,
 ) -> (Sandbox, String) {
     let mut sandbox = Sandbox::new();
     sandbox.allow_insecure_install_with(extra);
-    data_flow_with_capability(
-        &sandbox,
-        "child",
-        child,
-        json!({"name": "entry", "desc": "child entry", "output": "work",
-               "effect": "read", "idempotent": true}),
-    );
+    data_flow_with_capability(&sandbox, "child", child, capability);
     data_flow(&sandbox, "parent", parent);
     if let Some(point) = crash_after {
         sandbox.start_daemon_with_env("127.0.0.1:0", &[("SVCD_TEST_CRASH_AFTER", point)]);
@@ -459,6 +521,16 @@ fn child_flow() -> Value {
     json!({"steps": [{"id": "work", "target": "svc.version"}]})
 }
 
+fn read_entry() -> Value {
+    json!({"name": "entry", "desc": "child entry", "output": "work",
+           "effect": "read", "idempotent": true})
+}
+
+fn write_entry(idempotent: bool) -> Value {
+    json!({"name": "entry", "desc": "child entry", "output": "work",
+           "effect": "write", "idempotent": idempotent})
+}
+
 fn parent_flow() -> Value {
     json!({"steps": [{"id": "sub", "target": "child.entry"}]})
 }
@@ -469,6 +541,7 @@ fn real_kill_subflow_intent(mode: &str) {
         child_flow(),
         &fsync_line(mode),
         Some("step.dispatched"),
+        read_entry(),
     );
     trigger(&address, "parent");
     wait_dead(&mut sandbox);
@@ -548,21 +621,25 @@ fn auto_writer_flow() -> Value {
     json!({"recovery": "auto", "steps": [{"id": "write", "target": "hold.write"}]})
 }
 
-fn real_kill_idempotent_writer(mode: &str) {
-    let (mut sandbox, address, calls) = daemon_with_writer(
+/// 插件能力固定 `Write` / 非幂等，只有 `recovery: auto` 才自动重试；
+/// 幂等标志本身由 `real_kill_idempotent_entry` 覆盖。
+fn real_kill_auto_writer(mode: &str) {
+    let (mut sandbox, address, _calls) = daemon_with_writer(
         auto_writer_flow(),
         &fsync_line(mode),
         Some("step.dispatched"),
-        true,
+        false,
     );
     trigger(&address, "plain");
     wait_dead(&mut sandbox);
     let run = run_id_from_data(&sandbox);
     let address = restart(&mut sandbox);
     wait_run_state(&sandbox, &address, &run, "succeeded");
-    assert!(
-        call_count(&calls) >= 1,
-        "idempotent write must be retried ({mode})"
+    let after = journal_events(&sandbox, &run);
+    assert_eq!(
+        event_count(&after, "step.dispatched", "write"),
+        2,
+        "recovery: auto retries a non-idempotent write ({mode})"
     );
 }
 
@@ -979,13 +1056,101 @@ fn real_sigkill_subflow_intent_tick() {
     real_kill_subflow_intent("tick");
 }
 #[test]
-fn real_sigkill_idempotent_writer_event() {
-    real_kill_idempotent_writer("event");
+fn real_sigkill_auto_writer_event() {
+    real_kill_auto_writer("event");
 }
 
 #[test]
-fn real_sigkill_idempotent_writer_tick() {
-    real_kill_idempotent_writer("tick");
+fn real_sigkill_auto_writer_tick() {
+    real_kill_auto_writer("tick");
+}
+
+/// 能力契约写 `idempotent: true`：默认 recovery（pause）也允许自动重试。
+fn real_kill_idempotent_entry(mode: &str) {
+    let (mut sandbox, address) = daemon_with_subflow(
+        parent_flow(),
+        child_flow(),
+        &fsync_line(mode),
+        Some("step.dispatched"),
+        write_entry(true),
+    );
+    trigger(&address, "parent");
+    wait_dead(&mut sandbox);
+    let run = run_for_flow(&sandbox, "parent");
+    let address = restart(&mut sandbox);
+    wait_run_state(&sandbox, &address, &run, "succeeded");
+    let after = journal_events(&sandbox, &run);
+    assert_eq!(
+        event_count(&after, "step.dispatched", "sub"),
+        2,
+        "an idempotent write entry is retried ({mode})"
+    );
+    let dispatched = after
+        .iter()
+        .find(|event| event["type"] == "step.dispatched")
+        .expect("dispatched event");
+    assert!(
+        dispatched["idempotency"].is_string(),
+        "an idempotent entry carries an idempotency key ({mode}): {dispatched}"
+    );
+    let runs = request(&address, "GET", "/api/v1/runs", "", b"").body;
+    let children = runs["runs"]
+        .as_array()
+        .expect("runs")
+        .iter()
+        .filter(|row| row["flow"] == "child")
+        .count();
+    assert_eq!(
+        children, 1,
+        "the retry creates the child exactly once ({mode}): {runs}"
+    );
+}
+
+/// 同一张写能力契约、`idempotent: false`：默认 recovery 必须停下等操作员。
+fn real_kill_non_idempotent_entry(mode: &str) {
+    let (mut sandbox, address) = daemon_with_subflow(
+        parent_flow(),
+        child_flow(),
+        &fsync_line(mode),
+        Some("step.dispatched"),
+        write_entry(false),
+    );
+    trigger(&address, "parent");
+    wait_dead(&mut sandbox);
+    let run = run_for_flow(&sandbox, "parent");
+    let address = restart(&mut sandbox);
+    wait_run_state(&sandbox, &address, &run, "paused");
+    let runs = request(&address, "GET", "/api/v1/runs", "", b"").body;
+    let children = runs["runs"]
+        .as_array()
+        .expect("runs")
+        .iter()
+        .filter(|row| row["flow"] == "child")
+        .count();
+    assert_eq!(
+        children, 0,
+        "a non-idempotent entry is not retried ({mode}): {runs}"
+    );
+}
+
+#[test]
+fn real_sigkill_idempotent_entry_event() {
+    real_kill_idempotent_entry("event");
+}
+
+#[test]
+fn real_sigkill_idempotent_entry_tick() {
+    real_kill_idempotent_entry("tick");
+}
+
+#[test]
+fn real_sigkill_non_idempotent_entry_event() {
+    real_kill_non_idempotent_entry("event");
+}
+
+#[test]
+fn real_sigkill_non_idempotent_entry_tick() {
+    real_kill_non_idempotent_entry("tick");
 }
 
 #[test]
@@ -1132,4 +1297,257 @@ fn real_sigkill_tick_drops_uncommitted_completion() {
 #[test]
 fn real_sigkill_event_keeps_fsynced_completion() {
     real_kill_before_completion_commit("event", false);
+}
+
+fn loop_echo_flow() -> Value {
+    json!({"steps": [{
+        "id": "call", "target": "hold.hold",
+        "loop": {"over": [1, 2, 3], "max": 3, "parallel": 1},
+        "input": {"item": {"$from": "/item"}},
+        "output": {"got": {"$from": "/reply/item"}}
+    }]})
+}
+
+/// loop 的 item 边界写完 snapshot 后崩溃：从第一个未完成 item 继续，已成功
+/// item 不重复调用，输出数组顺序与 item 一致（#696）。
+fn real_kill_loop_snapshot(mode: &str) {
+    let (mut sandbox, address, calls) = daemon_with_hook_script(
+        loop_echo_flow(),
+        &compact_config(mode),
+        Some("snapshot"),
+        "hold",
+        |root| hook_echo_script(&root.join("calls.log")),
+    );
+    trigger(&address, "plain");
+    wait_dead(&mut sandbox);
+    let run = run_id_from_data(&sandbox);
+    assert!(
+        !snapshot_files(&sandbox).is_empty(),
+        "loop snapshot must be written before the crash ({mode})"
+    );
+
+    let address = restart(&mut sandbox);
+    wait_run_state(&sandbox, &address, &run, "succeeded");
+    assert_eq!(
+        call_count(&calls),
+        3,
+        "a settled loop item must not be dispatched again ({mode})"
+    );
+    let record = request(&address, "GET", &format!("/api/v1/runs/{run}"), "", b"").body;
+    let step = &record["steps"][0];
+    assert_eq!(step["state"], "succeeded");
+    let output: Value = serde_json::from_str(
+        step["output_preview"]
+            .as_str()
+            .expect("loop output preview"),
+    )
+    .expect("loop output");
+    assert_eq!(
+        output,
+        json!([{"got": 1}, {"got": 2}, {"got": 3}]),
+        "loop output order survives the snapshot recovery ({mode})"
+    );
+}
+
+#[test]
+fn real_sigkill_loop_snapshot_event() {
+    real_kill_loop_snapshot("event");
+}
+
+#[test]
+fn real_sigkill_loop_snapshot_tick() {
+    real_kill_loop_snapshot("tick");
+}
+
+fn subflow_chain_flow() -> Value {
+    json!({"steps": [
+        {"id": "a", "target": "child.entry"},
+        {"id": "b", "target": "child.entry", "needs": ["a"]},
+        {"id": "c", "target": "child.entry", "needs": ["b"]}
+    ]})
+}
+
+/// 父子流：父的 compact 删掉已结算 step 之后崩溃；恢复不能重新创建那些
+/// child run，也不能重跑已结算的父 step（#696）。
+fn real_kill_subflow_compact(mode: &str) {
+    let extra = format!(
+        "flow_journal_fsync = {mode}\nflow_journal_max_events = 8\nflow_journal_on_exceed = compact\n"
+    );
+    let (mut sandbox, address) = daemon_with_subflow(
+        subflow_chain_flow(),
+        child_flow(),
+        &extra,
+        Some("compact"),
+        read_entry(),
+    );
+    trigger(&address, "parent");
+    wait_dead(&mut sandbox);
+    let run = run_for_flow(&sandbox, "parent");
+    assert!(
+        !snapshot_files(&sandbox).is_empty(),
+        "parent compact snapshot must exist ({mode})"
+    );
+
+    let address = restart(&mut sandbox);
+    wait_run_state(&sandbox, &address, &run, "succeeded");
+    let record = request(&address, "GET", &format!("/api/v1/runs/{run}"), "", b"").body;
+    let steps = record["steps"].as_array().expect("steps");
+    assert_eq!(steps.len(), 3, "{record}");
+    for step in steps {
+        assert_eq!(step["state"], "succeeded", "{record}");
+        assert_eq!(
+            step["attempts"], 1,
+            "a compacted parent step must not run again ({mode}): {record}"
+        );
+    }
+    let runs = request(&address, "GET", "/api/v1/runs", "", b"").body;
+    let children: Vec<&Value> = runs["runs"]
+        .as_array()
+        .expect("runs")
+        .iter()
+        .filter(|row| row["flow"] == "child")
+        .collect();
+    assert_eq!(
+        children.len(),
+        3,
+        "the recovered parent must not create a child run twice ({mode}): {runs}"
+    );
+    for child in children {
+        let id = child["id"].as_str().expect("child id");
+        let state =
+            request(&address, "GET", &format!("/api/v1/runs/{id}"), "", b"").body["state"].clone();
+        assert_eq!(state, "succeeded", "child {id} must finish ({mode})");
+    }
+}
+
+#[test]
+fn real_sigkill_subflow_compact_event() {
+    real_kill_subflow_compact("event");
+}
+
+#[test]
+fn real_sigkill_subflow_compact_tick() {
+    real_kill_subflow_compact("tick");
+}
+
+fn repeat_rounds_flow() -> Value {
+    json!({"steps": [{
+        "id": "call", "target": "hold.hold",
+        "repeat": {"max": 3, "until": {"$eq": [{"$from": "/reply/n"}, 3]}}
+    }]})
+}
+
+fn round_values(events: &[Value], kind: &str) -> Vec<u64> {
+    events
+        .iter()
+        .filter(|event| event["type"] == kind)
+        .filter_map(|event| event["round"].as_u64())
+        .collect()
+}
+
+/// repeat 只完成第 1 轮就崩溃：恢复从第 2 轮接上，已完成的轮不重派，
+/// `repeat.rounds` 与最终输出一致（#696）。
+fn real_kill_repeat_rounds(mode: &str) {
+    let (mut sandbox, address, calls) = daemon_with_hook_script(
+        repeat_rounds_flow(),
+        &fsync_line(mode),
+        Some("step.completed"),
+        "hold",
+        |root| hook_round_script(&root.join("calls.log"), &root.join("round.txt")),
+    );
+    trigger(&address, "plain");
+    wait_dead(&mut sandbox);
+    let run = run_id_from_data(&sandbox);
+    let before = journal_events(&sandbox, &run);
+    assert_eq!(round_values(&before, "step.completed"), vec![1]);
+
+    let address = restart(&mut sandbox);
+    wait_run_state(&sandbox, &address, &run, "succeeded");
+    assert_eq!(
+        call_count(&calls),
+        3,
+        "round 1 must not be called again after recovery ({mode})"
+    );
+    let record = request(&address, "GET", &format!("/api/v1/runs/{run}"), "", b"").body;
+    let step = &record["steps"][0];
+    assert_eq!(step["state"], "succeeded");
+    assert_eq!(step["repeat"]["rounds"], 3, "{record}");
+    let output: Value = serde_json::from_str(
+        step["output_preview"]
+            .as_str()
+            .expect("repeat output preview"),
+    )
+    .expect("repeat output");
+    assert_eq!(output, json!({"ok": true, "n": 3}), "{record}");
+    let after = journal_events(&sandbox, &run);
+    assert_eq!(
+        round_values(&after, "step.completed"),
+        vec![1, 2, 3],
+        "each repeat round completes exactly once ({mode})"
+    );
+    assert_eq!(round_values(&after, "step.dispatched"), vec![1, 2, 3]);
+}
+
+#[test]
+fn real_sigkill_repeat_rounds_event() {
+    real_kill_repeat_rounds("event");
+}
+
+#[test]
+fn real_sigkill_repeat_rounds_tick() {
+    real_kill_repeat_rounds("tick");
+}
+
+/// crash 落在 child run 的 compact 上：父 run 还没拿到 reply。恢复不能重派
+/// 这条 subflow step（会再建一条 child），停下等 `flow.recover`（#696）。
+fn real_kill_subflow_inflight(mode: &str) {
+    let extra = format!(
+        "flow_journal_fsync = {mode}\nflow_journal_max_events = 6\nflow_journal_on_exceed = compact\n"
+    );
+    let (mut sandbox, address) = daemon_with_subflow(
+        parent_flow(),
+        child_flow(),
+        &extra,
+        Some("compact"),
+        read_entry(),
+    );
+    trigger(&address, "parent");
+    wait_dead(&mut sandbox);
+    let run = run_for_flow(&sandbox, "parent");
+
+    let address = restart(&mut sandbox);
+    wait_run_state(&sandbox, &address, &run, "paused");
+    let record = request(&address, "GET", &format!("/api/v1/runs/{run}"), "", b"").body;
+    assert_eq!(record["pause_reason"], "interrupted", "{record}");
+    assert_eq!(record["steps"][0]["state"], "running", "{record}");
+    assert_eq!(record["steps"][0]["attempts"], 1, "{record}");
+
+    let runs = request(&address, "GET", "/api/v1/runs", "", b"").body;
+    let children: Vec<&Value> = runs["runs"]
+        .as_array()
+        .expect("runs")
+        .iter()
+        .filter(|row| row["flow"] == "child")
+        .collect();
+    assert_eq!(
+        children.len(),
+        1,
+        "the recovered parent must not create a second child ({mode}): {runs}"
+    );
+    // 原来的 child 恢复后照常跑完；父 run 仍等操作员裁决。
+    let child = children[0]["id"].as_str().expect("child id");
+    wait_run_state(&sandbox, &address, child, "succeeded");
+    let state =
+        request(&address, "GET", &format!("/api/v1/runs/{run}"), "", b"").body["state"].clone();
+    assert_eq!(state, "paused", "{mode}");
+}
+
+#[test]
+fn real_sigkill_subflow_inflight_event() {
+    real_kill_subflow_inflight("event");
+}
+
+#[test]
+fn real_sigkill_subflow_inflight_tick() {
+    real_kill_subflow_inflight("tick");
 }
