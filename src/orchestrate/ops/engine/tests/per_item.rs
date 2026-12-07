@@ -238,6 +238,7 @@ fn compacting_a_paused_loop_resumes_from_the_next_item() {
     flows.add("f", &flow);
     let id = harness.submit("f", flow, json!({}), Value::Null);
     let mut paused = false;
+    let mut completed = 0usize;
     for _ in 0..100 {
         let record = harness.engine.get(&id).expect("record");
         if record.state == RunState::Paused {
@@ -255,12 +256,19 @@ fn compacting_a_paused_loop_resumes_from_the_next_item() {
                 .as_u64()
                 .expect("item");
             harness.fake.complete(json!({"got": item + 1}));
+            completed += 1;
             harness.tick();
         }
     }
     assert!(paused, "journal 上限应该在 item 边界停顿");
     let clock = harness.clock;
+    harness
+        .engine
+        .compact_journal(&id, &clock)
+        .expect("compact");
     // 操作员按需 compact，直到跑完；每次都应该从下一个未完成 item 继续。
+    // 注意：compact 之后立刻 kill -9 的 snapshot 恢复路径还有缺陷，见票面
+    // 「未完成」——这里只覆盖同一进程内 compact 后继续。
     let mut compactions = 0;
     for _ in 0..40 {
         let record = harness.engine.get(&id).expect("record");
@@ -287,6 +295,7 @@ fn compacting_a_paused_loop_resumes_from_the_next_item() {
         }
     }
     assert!(compactions > 0);
+    let _ = completed;
     let record = harness.engine.get(&id).expect("record");
     assert_eq!(record.state, RunState::Succeeded);
     let loop_record = record.steps[0].loop_.as_ref().expect("loop");
@@ -295,6 +304,122 @@ fn compacting_a_paused_loop_resumes_from_the_next_item() {
     assert_eq!(
         record.steps[0].output_preview.as_deref(),
         Some("[{\"got\":1},{\"got\":2},{\"got\":3},{\"got\":4},{\"got\":5},{\"got\":6},{\"got\":7},{\"got\":8},{\"got\":9},{\"got\":10},{\"got\":11},{\"got\":12},{\"got\":13},{\"got\":14},{\"got\":15},{\"got\":16},{\"got\":17},{\"got\":18},{\"got\":19},{\"got\":20}]")
+    );
+}
+
+#[test]
+fn retrying_loop_items_one_by_one_resumes_when_none_are_left() {
+    let mut harness = Harness::new(settings());
+    harness.fake = Fake::default().with_target("db.put", Effect::Write, false);
+    let mut flows = Flows::new();
+    let flow = json!({
+        "const": {"items": [1, 2]},
+        "steps": [{
+            "id": "each", "target": "db.put",
+            "loop": {"over": {"$from": "/const/items"}, "max": 2, "parallel": 2},
+            "input": {"item": {"$from": "/item"}}
+        }]
+    });
+    flows.add("f", &flow);
+    let id = harness.submit("f", flow, json!({}), Value::Null);
+    harness.tick();
+    assert_eq!(harness.fake.calls.len(), 2);
+    harness.restart(&flows);
+    harness.fake = Fake::default().with_target("db.put", Effect::Write, false);
+    harness.tick();
+    let now = harness.now;
+    let clock = harness.clock;
+    harness
+        .engine
+        .recover(
+            &id,
+            Some("each"),
+            Some(0),
+            RecoveryAction::Retry,
+            None,
+            None,
+            now,
+            &clock,
+        )
+        .expect("item 0 retried");
+    assert_eq!(
+        harness.engine.get(&id).expect("record").state,
+        RunState::Paused,
+        "item 1 仍未裁决"
+    );
+    harness
+        .engine
+        .recover(
+            &id,
+            Some("each"),
+            Some(1),
+            RecoveryAction::Retry,
+            None,
+            None,
+            now,
+            &clock,
+        )
+        .expect("item 1 retried");
+    assert_eq!(
+        harness.engine.get(&id).expect("record").state,
+        RunState::Running,
+        "全部裁决完必须恢复"
+    );
+    harness.tick();
+    assert_eq!(harness.fake.calls.len(), 2, "两项重新派发");
+    while !harness.fake.calls.is_empty() {
+        harness.fake.complete(json!({"ok": 1}));
+        harness.tick();
+    }
+    assert_eq!(
+        harness.engine.get(&id).expect("record").state,
+        RunState::Succeeded
+    );
+}
+
+#[test]
+fn recover_retries_an_unknown_repeat_round() {
+    let mut harness = Harness::new(settings());
+    harness.fake = Fake::default().with_target("a.put", Effect::Write, false);
+    let mut flows = Flows::new();
+    let flow = json!({
+        "steps": [{
+            "id": "poll", "target": "a.put",
+            "repeat": {"max": 5, "until": {"$eq": [{"$from": "/reply/done"}, true]}}
+        }]
+    });
+    flows.add("f", &flow);
+    let id = harness.submit("f", flow, json!({}), Value::Null);
+    harness.tick();
+    assert_eq!(harness.fake.calls.len(), 1, "第 1 轮在飞");
+    harness.restart(&flows);
+    harness.fake = Fake::default().with_target("a.put", Effect::Write, false);
+    harness.tick();
+    let record = harness.engine.get(&id).expect("record");
+    assert_eq!(record.state, RunState::Paused);
+    assert_eq!(record.pause_reason.as_deref(), Some("interrupted"));
+    let now = harness.now;
+    let clock = harness.clock;
+    harness
+        .engine
+        .recover(
+            &id,
+            None,
+            None,
+            RecoveryAction::Retry,
+            None,
+            None,
+            now,
+            &clock,
+        )
+        .expect("repeat round decided");
+    harness.tick();
+    assert_eq!(harness.fake.calls.len(), 1, "第 1 轮重新派发");
+    harness.fake.complete(json!({"done": true}));
+    harness.tick();
+    assert_eq!(
+        harness.engine.get(&id).expect("record").state,
+        RunState::Succeeded
     );
 }
 
@@ -316,8 +441,6 @@ fn recover_can_decide_one_loop_item_at_a_time() {
     harness.tick();
     assert_eq!(harness.fake.calls.len(), 2, "两项都在飞");
     harness.restart(&flows);
-    eprintln!("LIST {}", harness.engine.list().len());
-    eprintln!("LOG {}", harness.flow_log());
     eprintln!(
         "AFTER RESTART {:?}",
         harness
@@ -339,6 +462,20 @@ fn recover_can_decide_one_loop_item_at_a_time() {
     assert_eq!(record.pause_reason.as_deref(), Some("interrupted"));
     let now = harness.now;
     let clock = harness.clock;
+    // 越界的 item 被拒绝。
+    assert!(harness
+        .engine
+        .recover(
+            &id,
+            Some("each"),
+            Some(9),
+            RecoveryAction::Retry,
+            None,
+            None,
+            now,
+            &clock
+        )
+        .is_err());
     // 先裁决 item 0：成功（操作员给 mapped output）。
     harness
         .engine

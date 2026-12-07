@@ -63,6 +63,20 @@ impl ActiveRun {
             attempts[*index] = replay.attempts.get(index).copied().unwrap_or(0);
             match entry {
                 ItemReplay::SettledSucceeded { value, blob } => {
+                    if value.is_none() && blob.is_some() {
+                        self.settle_failed(
+                            id,
+                            Failure::new(
+                                Class::ImplementationError,
+                                Retry::Never,
+                                format!("output_pruned: loop item {index} of step {id}"),
+                            ),
+                            now_ms,
+                            clock,
+                            env,
+                        );
+                        return;
+                    }
                     status[*index] = LoopItemStatus::Done;
                     outputs[*index] = value.clone();
                     blobs[*index] = blob.clone();
@@ -348,7 +362,6 @@ impl ActiveRun {
         }
     }
 
-    /// `flow.recover --retry` 的 loop item 分支：退回 Pending，保留幂等键。
     /// 这一步是不是 loop step（#693）。
     pub(crate) fn is_loop_step(&self, id: &str) -> bool {
         self.flow.step(id).is_some_and(|step| step.loop_.is_some())
@@ -410,6 +423,12 @@ impl ActiveRun {
             loop_state.status[index] = LoopItemStatus::Pending;
             loop_state.attempts[index] = loop_state.attempts[index].saturating_sub(1);
             loop_state.retry_at[index] = None;
+        }
+        // 这一步重新变成可调度：否则 unknown_steps_remain 会一直认为它还是未知。
+        if let Some(step) = self.steps.get_mut(id) {
+            step.state = StepState::Pending;
+            step.current_index = None;
+            step.retry_at_ms = None;
         }
     }
 

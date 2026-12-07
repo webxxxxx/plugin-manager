@@ -364,6 +364,12 @@ impl Engine {
         self.store.read_blob(id)
     }
 
+    /// 测试用：走生产 blob 写入路径（#693）。
+    #[cfg(test)]
+    pub fn put_blob_for_test(&self, value: &serde_json::Value) -> Option<String> {
+        crate::orchestrate::ops::run::put_blob(&self.store, value).ok()
+    }
+
     /// 测试用：读回一条 run 的 journal（#693）。
     #[cfg(test)]
     pub fn journal_read_for_test(

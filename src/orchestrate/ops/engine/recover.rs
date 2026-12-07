@@ -475,6 +475,8 @@ impl Engine {
             let mut env = self.run_env();
             let mut rejected: Option<ProblemError> = None;
             for target in &targets {
+                // repeat 的未知轮标记必须一起清掉，否则 run 永远停在 paused。
+                run.clear_recovered_round(target);
                 let blob = match (&action, &output) {
                     (RecoveryAction::Success, Some(value)) => {
                         let bytes = crate::orchestrate::ops::json_bytes(value);

@@ -46,10 +46,16 @@ fn replay_returns_the_timeline_without_calling_capabilities() {
     let mut flows = Flows::new();
     let id = run_loop(&mut harness, &mut flows);
     let clock = harness.clock;
+    // replay 是只读的：不派发任何能力调用。
+    harness.fake.calls.clear();
     let value = harness
         .engine
         .replay(&id, false, &flows, &clock)
         .expect("replay");
+    assert!(
+        harness.fake.calls.is_empty(),
+        "replay must not call capabilities"
+    );
     assert_eq!(value["run"], id);
     let events = value["events"].as_array().expect("events");
     let types: Vec<&str> = events

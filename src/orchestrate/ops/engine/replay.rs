@@ -18,7 +18,7 @@ use crate::platform::clock::Clock;
 use super::recover::queued_fields;
 use super::{Engine, FlowSource};
 
-/// 时间线最多回多少条事件；更大的 run 用 `--events` 过滤或看 tail。
+/// 时间线最多回多少条事件；更大的 run 只回前这么多条并置 truncated。
 const MAX_TIMELINE_EVENTS: usize = 2_000;
 
 impl Engine {
@@ -49,7 +49,15 @@ impl Engine {
             "gap": read.gap.map(|gap| serde_json::json!({"from": gap.from, "to": gap.to})),
         });
         if verify {
-            let verified = verify_run(id, &read, flows, &self.store, self.budget.eval, clock)?;
+            let verified = verify_run(
+                id,
+                &read,
+                flows,
+                &self.store,
+                self.budget.eval,
+                self.settings.parallel_steps,
+                clock,
+            )?;
             value["drift"] = serde_json::json!(verified.drift);
             value["pruned"] = serde_json::json!(verified.pruned);
         }
@@ -240,6 +248,7 @@ fn verify_run(
     flows: &dyn FlowSource,
     store: &FileStore,
     eval_caps: super::super::eval::EvalCaps,
+    parallel_steps: u32,
     clock: &Clock,
 ) -> Result<Verified, ProblemError> {
     let Some(queued) = queued_fields(read) else {
@@ -269,7 +278,7 @@ fn verify_run(
         Arc::new(binding),
         input,
         queued.trigger,
-        4,
+        parallel_steps,
         eval_caps,
         read,
         store,
@@ -337,13 +346,25 @@ fn verify_run(
                 let (item_value, index) = match item {
                     Some(index) => {
                         if !loop_items.contains_key(step) {
-                            let items = definition
-                                .loop_
-                                .as_ref()
-                                .and_then(|loop_def| {
-                                    run.eval_value(&loop_def.over, None, None).ok()
-                                })
-                                .and_then(|value| value.as_array().cloned());
+                            let items = match definition.loop_.as_ref() {
+                                Some(loop_def) => {
+                                    match run.eval_value(&loop_def.over, None, None) {
+                                        Ok(value) => value.as_array().cloned(),
+                                        Err(error) => {
+                                            drift.push(serde_json::json!({
+                                                "step": step, "item": item, "round": round,
+                                                "kind": "input",
+                                                "detail": format!(
+                                                    "loop.over no longer evaluates: {}",
+                                                    error.detail
+                                                ),
+                                            }));
+                                            None
+                                        }
+                                    }
+                                }
+                                None => None,
+                            };
                             loop_items.insert(step.clone(), items);
                         }
                         let value = loop_items
@@ -399,11 +420,23 @@ fn verify_run(
         let (item_value, index) = match item {
             Some(index) => {
                 if !loop_items.contains_key(step) {
-                    let items = definition
-                        .loop_
-                        .as_ref()
-                        .and_then(|loop_def| run.eval_value(&loop_def.over, None, None).ok())
-                        .and_then(|value| value.as_array().cloned());
+                    let items = match definition.loop_.as_ref() {
+                        Some(loop_def) => match run.eval_value(&loop_def.over, None, None) {
+                            Ok(value) => value.as_array().cloned(),
+                            Err(error) => {
+                                drift.push(serde_json::json!({
+                                    "step": step, "item": item, "round": round,
+                                    "kind": "output",
+                                    "detail": format!(
+                                        "loop.over no longer evaluates: {}",
+                                        error.detail
+                                    ),
+                                }));
+                                None
+                            }
+                        },
+                        None => None,
+                    };
                     loop_items.insert(step.clone(), items);
                 }
                 let value = loop_items

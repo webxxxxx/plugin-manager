@@ -464,12 +464,15 @@ impl ActiveRun {
     /// 之后 run 能不能继续。带 recovered_completion 的步骤由 triage 自动结算。
     pub(crate) fn unknown_steps_remain(&self) -> bool {
         self.steps.values().any(|step| {
-            (step.state == StepState::Running && step.recovered_completion.is_none())
-                || step.recovered_round.is_some()
-                || step
-                    .loop_state
-                    .as_ref()
-                    .is_some_and(|loop_state| loop_state.status.contains(&LoopItemStatus::Inflight))
+            let loop_inflight = step
+                .loop_state
+                .as_ref()
+                .is_some_and(|loop_state| loop_state.status.contains(&LoopItemStatus::Inflight));
+            // loop step 没有在飞 item 时不算未知：剩下的 Pending 项会被调度。
+            let step_unknown = step.state == StepState::Running
+                && step.recovered_completion.is_none()
+                && (step.loop_state.is_none() || loop_inflight);
+            step_unknown || step.recovered_round.is_some() || loop_inflight
         })
     }
 

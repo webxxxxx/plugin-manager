@@ -182,7 +182,7 @@ pub enum Command {
         run: String,
         verify: bool,
     },
-    /// Continue a finished run from its checkpoint (#518).
+    /// 从一条已终态 run 的 journal 重跑下游，产出新 run（#518/#693）。
     #[cfg(feature = "flow")]
     FlowResume {
         run: String,

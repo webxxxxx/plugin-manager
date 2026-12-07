@@ -148,21 +148,9 @@ impl FlowSource for Flows {
 }
 
 /// 往 run 的 journal 段尾追加一条事件（模拟「进程在写事件前后的某一刻死掉」）。
-/// 直接写一个内容寻址 blob（模拟引擎在崩溃前已经写好的输出，#693 测试用）。
+/// 走生产的 blob 写入路径（#693 测试用）。
 fn put_test_blob(harness: &Harness, value: &Value) -> String {
-    use sha2::{Digest, Sha256};
-    let bytes = serde_json::to_vec(value).expect("json");
-    let mut hasher = Sha256::new();
-    hasher.update(&bytes);
-    let digest = hasher.finalize();
-    let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
-    let dir = Paths::under(&harness._dir.0)
-        .data_dir
-        .join("flow-runs")
-        .join("blobs");
-    std::fs::create_dir_all(&dir).expect("blobs");
-    std::fs::write(dir.join(&hex), &bytes).expect("blob");
-    format!("sha256:{hex}")
+    harness.engine.put_blob_for_test(value).expect("test blob")
 }
 
 fn append_journal(harness: &Harness, run: &str, mut event: Value) {

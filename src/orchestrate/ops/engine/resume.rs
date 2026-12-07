@@ -46,6 +46,13 @@ impl Engine {
                 Problem::Internal.error(format!("cannot read run {} journal: {other}", record.id))
             }
         })?;
+        if read.gap.is_some() {
+            // 没有 compact 解释的缺号：历史不完整，拒绝重跑而不是猜。
+            return Err(Problem::Conflict.error(format!(
+                "run {} journal has an unexplained gap; resume refused",
+                record.id
+            )));
+        }
         let Some(queued) = queued_fields(&read) else {
             return Err(
                 Problem::Invalid.error(format!("run {} journal has no run.queued", record.id))
@@ -66,9 +73,19 @@ impl Engine {
             .and_then(|blob| read_blob(&self.store, blob))
             .unwrap_or(Value::Null);
 
-        let (target_step, target_item) = parse_target(&read, record, &flow, from)?;
+        let (target_step, target_item) = parse_target(record, &flow, from)?;
         let settlements = settlements(&read, &self.store);
         let rerun = rerun_set(&flow, &target_step, &settlements.outputs);
+        // 已 prune 的输出不能被继承：显式拒绝，不静默重跑（ADR-0055 §8）。
+        if let Some(step) = settlements
+            .pruned
+            .iter()
+            .find(|step| !rerun.contains(*step))
+        {
+            return Err(Problem::Conflict.error(format!(
+                "output_pruned: step {step}'s recorded output is gone; pass --from to re-run it"
+            )));
+        }
         // $stream 输入不能 resume（#592）：按记录下来的派发输入检查。
         for (step, input) in settlements.inputs.iter() {
             if rerun.contains(step) && holds_stream(input) {
@@ -131,7 +148,6 @@ impl Engine {
 
 /// 把 `--from` 解析成 (step, item)；缺省从记录里找失败/未完成的那个 step。
 fn parse_target(
-    read: &JournalRead,
     record: &RunRecord,
     flow: &Flow,
     from: Option<&str>,
@@ -178,7 +194,6 @@ fn parse_target(
             )));
         }
     }
-    let _ = read;
     Ok((step, item))
 }
 
@@ -205,6 +220,8 @@ struct Settlements {
     attempts: BTreeMap<String, BTreeMap<usize, u32>>,
     /// 每个 step 最后一次派发的 mapped input（$stream 检查用）。
     inputs: BTreeMap<String, Value>,
+    /// 记录里成功但 blob 已不在的 step（prune）。
+    pruned: BTreeSet<String>,
 }
 
 fn settlements(
@@ -259,10 +276,17 @@ fn settlements(
                     }
                     None => {
                         if *state == StepState::Succeeded {
-                            if let Some(value) = value {
-                                settlements
-                                    .outputs
-                                    .insert(step.clone(), (value, output.clone()));
+                            match value {
+                                Some(value) => {
+                                    settlements
+                                        .outputs
+                                        .insert(step.clone(), (value, output.clone()));
+                                }
+                                None => {
+                                    if output.is_some() {
+                                        settlements.pruned.insert(step.clone());
+                                    }
+                                }
                             }
                         }
                     }

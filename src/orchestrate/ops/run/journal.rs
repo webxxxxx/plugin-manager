@@ -1229,6 +1229,7 @@ impl ActiveRun {
     /// `flow.recover --retry`：把未知 step 退回 Pending，保留幂等键与事件。
     pub(crate) fn reset_interrupted_step(&mut self, id: &str) {
         if let Some(step) = self.steps.get_mut(id) {
+            step.recovered_round = None;
             step.state = StepState::Pending;
             step.attempts = step.attempts.saturating_sub(1);
             step.retry_at_ms = None;

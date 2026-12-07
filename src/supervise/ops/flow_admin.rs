@@ -324,8 +324,7 @@ pub(crate) fn clean_checkpoints(
     Ok(json!({ "removed": removed }))
 }
 
-/// Resume a finished run from its checkpoint (#518).
-/// \`flow.replay\`（#693）：只读时间线与 verify。flow 定义从 supervisor 注册表取。
+/// flow.replay（#693）：只读时间线与 verify。flow 定义从 supervisor 注册表取。
 pub(crate) fn replay(
     host: &Supervisor,
     engine: &Engine,
@@ -337,6 +336,7 @@ pub(crate) fn replay(
     engine.replay(run, verify, &source, clock)
 }
 
+/// Resume a finished run：从 journal 继承上游输出、重跑 from 及下游（#693）。
 pub(crate) fn resume(
     host: &mut Supervisor,
     engine: &mut Engine,
@@ -419,9 +419,8 @@ pub(crate) fn resume(
         Some(item) => format!("{step}#{item}"),
         None => step.clone(),
     };
-    let resumed = engine
-        .resume_from_journal(&record, flow, binding, Some(&from_text), force, clock)
-        .map_err(|error| error)?;
+    let resumed =
+        engine.resume_from_journal(&record, flow, binding, Some(&from_text), force, clock)?;
     Ok(json!({
         "run_id": resumed,
         "resumed_from": run,
