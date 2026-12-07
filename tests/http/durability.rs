@@ -1073,3 +1073,63 @@ fn real_sigkill_prior_settled_event() {
 fn real_sigkill_prior_settled_tick() {
     real_kill_prior_settled("tick");
 }
+fn fsync_marker(path: &Path) -> (PathBuf, u64) {
+    let text = fs::read_to_string(path).expect("fsync log");
+    let last = text.lines().last().expect("at least one fsync");
+    let (file, len) = last.split_once('\t').expect("path\tlen");
+    (PathBuf::from(file), len.parse().expect("len"))
+}
+
+fn truncate_to(path: &Path, len: u64) {
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .expect("open segment");
+    file.set_len(len).expect("truncate segment");
+}
+
+fn real_kill_before_completion_commit(mode: &str, expect_retry: bool) {
+    let mut sandbox = Sandbox::new();
+    sandbox.allow_insecure_install_with(&fsync_line(mode));
+    let fsync_log = sandbox.root.join("fsync.log");
+    write_flow(&sandbox, "plain", plain_flow());
+    sandbox.start_daemon_with_env(
+        "127.0.0.1:0",
+        &[
+            ("SVCD_TEST_CRASH_AFTER", "step.completed_before_commit"),
+            ("SVCD_TEST_FSYNC_LOG", fsync_log.to_str().expect("utf8")),
+        ],
+    );
+    let address = sandbox.wait_for_http();
+    trigger(&address, "plain");
+    wait_dead(&mut sandbox);
+    let run = run_id_from_data(&sandbox);
+
+    let (segment, durable) = fsync_marker(&fsync_log);
+    assert!(
+        segment.starts_with(sandbox.data.join("flow-runs")),
+        "marker must name the run journal segment: {}",
+        segment.display()
+    );
+    truncate_to(&segment, durable);
+
+    let address = restart(&mut sandbox);
+    wait_run_state(&sandbox, &address, &run, "succeeded");
+    let after = journal_events(&sandbox, &run);
+    assert_eq!(settled_count(&after, "call"), 1);
+    assert_eq!(
+        event_count(&after, "step.dispatched", "call"),
+        if expect_retry { 2 } else { 1 },
+        "fsync mode decides whether the completed event survives the power cut ({mode})"
+    );
+}
+
+#[test]
+fn real_sigkill_tick_drops_uncommitted_completion() {
+    real_kill_before_completion_commit("tick", true);
+}
+
+#[test]
+fn real_sigkill_event_keeps_fsynced_completion() {
+    real_kill_before_completion_commit("event", false);
+}

@@ -304,7 +304,9 @@ http sandbox 在 `Sandbox::env` 里固定 `SVCD_PROBE_AVAILABLE_MEMORY`（8 GiB�
 | compact 完成、旧段删掉后 | `real_sigkill_after_compact_event` | `real_sigkill_after_compact_tick` |
 | `notification.queued` 后 | `real_sigkill_after_notification_queued_event` | `real_sigkill_after_notification_queued_tick` |
 
-step 形态覆盖：plain（dispatch/completion）、loop item（`real_sigkill_loop_completion_*`）、repeat round（`real_sigkill_repeat_completion_*`）、subflow（`real_sigkill_subflow_intent_*`）。跑法：
+step 形态覆盖：plain（dispatch/completion）、loop item（`real_sigkill_loop_completion_*`）、repeat round（`real_sigkill_repeat_completion_*`）、subflow（`real_sigkill_subflow_intent_*`）。
+
+tick 的“只丢未 commit 尾部”由 `real_sigkill_tick_drops_uncommitted_completion` / `real_sigkill_event_keeps_fsynced_completion` 覆盖：在 `step.completed` append 后、commit 前 SIGKILL，再按 `SVCD_TEST_FSYNC_LOG` 把 segment 截到已 fsync 前缀（模拟断电）。tick 丢掉 completed、重启重试；event 保留 completed、重启直接结算。跑法：
 
 ```sh
 cargo test --test http durability::real_sigkill -- --test-threads=1   # Windows
