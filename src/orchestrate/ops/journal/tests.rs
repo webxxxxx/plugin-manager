@@ -378,7 +378,14 @@ fn a_corrupt_line_in_the_middle_fails_closed() {
     fs::write(&segment, format!("{}\n", lines.join("\n"))).expect("write");
 
     match store.read("r-1") {
-        Err(Error::Corrupt { line, .. }) => assert_eq!(line, 2),
+        Err(Error::Corrupt { segment, line, .. }) => {
+            assert_eq!(line, 2);
+            assert!(
+                segment.to_string_lossy().contains("r-1.journal.1.jsonl"),
+                "corrupt error must name the segment: {}",
+                segment.display()
+            );
+        }
         other => panic!("expected a corrupt-line error, got {other:?}"),
     }
 }
@@ -391,8 +398,18 @@ fn corrupt_meta_fails_closed_for_reader_and_writer() {
     let meta = dir.0.join("flow-runs").join("r-1.journal.meta");
     fs::write(&meta, b"{").expect("corrupt meta");
 
-    assert!(matches!(store.read("r-1"), Err(Error::Meta(_))));
-    assert!(matches!(store.writer("r-1"), Err(Error::Meta(_))));
+    assert!(matches!(store.read("r-1"), Err(Error::Meta { .. })));
+    assert!(matches!(store.writer("r-1"), Err(Error::Meta { .. })));
+
+    fs::remove_file(&meta).expect("remove meta");
+    match store.read("r-1") {
+        Err(Error::Meta { path, .. }) => assert!(
+            path.ends_with("r-1.journal.meta"),
+            "missing meta error must name the file: {}",
+            path.display()
+        ),
+        other => panic!("a missing meta must fail closed, got {other:?}"),
+    }
 }
 
 #[test]
@@ -537,6 +554,31 @@ fn a_step_boundary_snapshot_keeps_the_events_for_audit() {
     assert!(read.truncations.is_empty());
     assert_eq!(read.events_after_snapshot().count(), 0);
     assert_eq!(segment_files(&dir, "r-1"), vec!["r-1.journal.1.jsonl"]);
+}
+
+#[test]
+fn a_half_written_snapshot_fails_closed_with_its_path() {
+    let dir = TempDir::new();
+    let store = make_store(&dir, paused());
+    let mut writer = store.writer("r-1").expect("open");
+    writer.append(started(), AT).expect("append");
+    writer
+        .snapshot(&json!({"steps": 1}), AT + 1)
+        .expect("snapshot");
+    drop(writer);
+
+    let path = dir.0.join("flow-runs").join("r-1.snapshot.1.json");
+    let bytes = fs::read(&path).expect("snapshot bytes");
+    fs::write(&path, &bytes[..bytes.len() / 2]).expect("truncate snapshot");
+
+    match store.read("r-1") {
+        Err(Error::Meta { path, .. }) => assert!(
+            path.ends_with("r-1.snapshot.1.json"),
+            "snapshot error must name the file and seq: {}",
+            path.display()
+        ),
+        other => panic!("a half-written snapshot must fail closed, got {other:?}"),
+    }
 }
 
 #[test]

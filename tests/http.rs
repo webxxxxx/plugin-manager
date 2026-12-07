@@ -2,6 +2,9 @@
 
 #[path = "http/checks.rs"]
 mod checks;
+#[cfg(feature = "flow")]
+#[path = "http/durability.rs"]
+mod durability;
 #[path = "http/fixtures.rs"]
 mod fixtures;
 #[cfg(feature = "flow")]
