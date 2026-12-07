@@ -22,6 +22,7 @@ pub mod catalog;
 #[cfg(feature = "http")]
 pub mod console;
 pub mod console_events;
+pub mod console_sse;
 pub mod console_ws;
 pub mod control;
 #[cfg(feature = "http")]

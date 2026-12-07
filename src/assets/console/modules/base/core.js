@@ -702,7 +702,8 @@ function applyConsoleSnapshot(snapshot) {
   if (snapshot.services && typeof applyServicesSnapshot === 'function') {
     applyServicesSnapshot(snapshot.services);
   }
-  if (typeof applyFlowsSnapshot === 'function') {
+  if (typeof applyFlowsSnapshot === 'function' &&
+      (typeof FLOW_EVENTS_LIVE === 'undefined' || !FLOW_EVENTS_LIVE)) {
     applyFlowsSnapshot(snapshot.flows || [], snapshot.runs || []);
   }
 }

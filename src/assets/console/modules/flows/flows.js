@@ -19,6 +19,10 @@ let FLOW_ERROR = null;
 let FLOW_QUERY = '';
 let RUN_DIALOG = null;
 let RUN_TIMER = null;
+let FLOW_EVENTS = null;
+var FLOW_EVENTS_LIVE = false;
+let FLOW_EVENTS_RETRY = null;
+let FLOW_EVENTS_ATTEMPT = 0;
 let RUN_HISTORY = null;
 let HISTORY_RUNS = null;
 const RUN_TAG = { queued:'warn', running:'info', paused:'warn', succeeded:'on', partial:'warn', failed:'bad', cancelled:'off' };
@@ -220,6 +224,7 @@ function setPage(page) {
   $('flowPage').classList.toggle('hidden', page !== 'flows');
   renderTopbar();
   if (page === 'flows') {
+    connectFlowEvents();
     if (!FLOW_LOADED) refreshFlows();
     else renderFlows();
   }
@@ -432,6 +437,23 @@ function runLifecycle(run) {
   return null;
 }
 
+// 操作列按整个 flow 的活跃 run 决定：有 running 就暂停全部，只有手动暂停的
+// 才给继续；单个 run 的入口在运行记录里。
+function flowRunAction(flowId) {
+  const runs = (FLOW_RUNS || []).filter(function (run) { return run.flow === flowId; });
+  const running = runs.filter(function (run) { return run.state === 'running'; });
+  if (running.length) {
+    return { kind: 'pause', label: '暂停', icon: 'pause', ids: running.map(function (run) { return run.id; }) };
+  }
+  const manual = runs.filter(function (run) {
+    return run.state === 'paused' && run.pause_reason === 'manual';
+  });
+  if (manual.length) {
+    return { kind: 'continue', label: '恢复', icon: 'resume', ids: manual.map(function (run) { return run.id; }) };
+  }
+  return null;
+}
+
 function flowRow(flow) {
   const tr = flowEl('tr');
   const lifecycle = flowLifecycle(flow);
@@ -510,13 +532,13 @@ function flowRow(flow) {
     title: '节点编辑器',
     run: function () { openFlowEditor(flow.id); }
   }));
-  const runAction = runLifecycle(run);
+  const runAction = flowRunAction(flow.id);
   if (runAction) {
     box.appendChild(rowActionButton({
       icon: runAction.icon,
-      label: runAction.label + ' ' + run.id,
-      title: runAction.kind === 'pause' ? '暂停这条运行（已派发的步骤继续收尾）' : '继续这条暂停的运行',
-      run: function () { actRun(run.id, runAction.kind); }
+      label: runAction.label + ' ' + flow.id,
+      title: runAction.kind === 'pause' ? '暂停该流的全部运行（已派发的步骤继续收尾）' : '继续该流手动暂停的运行',
+      run: function () { actRuns(runAction.ids, runAction.kind); }
     }));
   }
   box.appendChild(rowActionButton({
@@ -552,6 +574,19 @@ function actFlow(id, kind) {
     toast(label + ' ' + id + ' 失败：' + error.message, 'err');
   }).finally(function () {
     lock(false);
+    refreshFlows();
+  });
+}
+
+function actRuns(ids, kind) {
+  if (!ids || !ids.length) return;
+  Promise.all(ids.map(function (id) {
+    return api('/api/v1/runs/' + encodeURIComponent(id) + '/' + kind, { method: 'POST' });
+  })).then(function () {
+    toast((kind === 'pause' ? '暂停' : '恢复') + ' ' + ids.length + ' 条运行成功', 'ok');
+  }).catch(function (error) {
+    toast((kind === 'pause' ? '暂停' : '恢复') + '运行失败：' + error.message, 'err');
+  }).finally(function () {
     refreshFlows();
   });
 }
@@ -1115,7 +1150,7 @@ function openRunDetail(flowId, runId) {
     });
     RUN_DIALOG = { id: runId, dialog: handle };
     renderRunDetail(record);
-    if (RUN_DIALOG.active) startRunPoll();
+    if (RUN_DIALOG.active && !FLOW_EVENTS_LIVE) startRunPoll();
     handle.actions.appendChild(button('关闭', 'ghost', function () { handle.close(); }));
   }).catch(function (error) {
     if (String(error.message) !== '需要登录') toast('运行详情加载失败：' + error.message, 'err');
@@ -1127,6 +1162,9 @@ function renderRunDetail(run) {
   RUN_DIALOG.active = run.state === 'queued' || run.state === 'running' || run.state === 'paused';
   if (!RUN_DIALOG.active) stopRunPoll();
   const body = RUN_DIALOG.dialog.body;
+  const oldNote = body.querySelector('.run-approve-note');
+  const noteValue = oldNote ? oldNote.value : '';
+  const noteFocused = !!oldNote && document.activeElement === oldNote;
   body.textContent = '';
   body.appendChild(runHead(run));
   if (runDisplayState(run) === 'partial') {
@@ -1137,6 +1175,9 @@ function renderRunDetail(run) {
   if (run.error) body.appendChild(flowEl('div', 'preview bad', run.error.class + '：' + run.error.detail));
   if ((run.steps || []).length) body.appendChild(runTimeline(run));
   if (run.notification) body.appendChild(notificationRow(run.notification));
+  const nextNote = body.querySelector('.run-approve-note');
+  if (nextNote && noteValue) nextNote.value = noteValue;
+  if (nextNote && noteFocused) nextNote.focus();
 }
 
 function refreshRunDialog() {
@@ -1161,7 +1202,7 @@ function runHead(run) {
   const box = flowEl('div', 'run-title');
   box.appendChild(flowEl('span', 'run-id', run.id));
   box.appendChild(runStateTag(run));
-  if (run.state === 'paused') {
+  if (run.state === 'paused' && (run.pause_reason === 'gate' || !run.pause_reason)) {
     const approve = flowEl('div', 'run-approve');
     const note = flowEl('input');
     note.placeholder = '批准备注（可选）';
@@ -1625,6 +1666,42 @@ function openTrigger(flowId) {
   };
   dialog.actions.appendChild(cancel);
   dialog.actions.appendChild(submit);
+}
+
+// 编排页和运行详情共用一条 SSE；WS 只留插件/服务，不再往编排页推数据。
+function connectFlowEvents() {
+  if (location.protocol === 'file:' || typeof EventSource === 'undefined' || FLOW_EVENTS) return;
+  let source;
+  try {
+    source = new EventSource('/api/v1/flows/events');
+  } catch (_) {
+    return;
+  }
+  FLOW_EVENTS = source;
+  source.onopen = function () {
+    FLOW_EVENTS_LIVE = true;
+    FLOW_EVENTS_ATTEMPT = 0;
+    stopRunPoll();
+  };
+  source.onmessage = function (event) {
+    let snapshot;
+    try {
+      snapshot = JSON.parse(event.data);
+    } catch (_) {
+      return;
+    }
+    applyFlowsSnapshot(snapshot.flows || [], snapshot.runs || []);
+    if (RUN_DIALOG && RUN_DIALOG.active) refreshRunDialog();
+  };
+  source.onerror = function () {
+    FLOW_EVENTS_LIVE = false;
+    try { source.close(); } catch (_) {}
+    if (FLOW_EVENTS === source) FLOW_EVENTS = null;
+    const delay = FLOW_EVENTS_ATTEMPT === 0 ? 3000 : FLOW_EVENTS_ATTEMPT === 1 ? 10000 : 30000;
+    FLOW_EVENTS_ATTEMPT = Math.min(FLOW_EVENTS_ATTEMPT + 1, 2);
+    if (FLOW_EVENTS_RETRY) clearTimeout(FLOW_EVENTS_RETRY);
+    FLOW_EVENTS_RETRY = setTimeout(connectFlowEvents, delay);
+  };
 }
 
 // 运行详情只在 queued/running 时刷新；进入终态后 renderRunDetail 停止定时器。

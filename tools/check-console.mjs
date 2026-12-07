@@ -3538,13 +3538,15 @@ const CHECKS = [
         "type === 'snapshot'",
         "applyConsoleSnapshot",
         "startEventFallback",
+        "new EventSource('/api/v1/flows/events')",
+        "FLOW_EVENTS_LIVE",
       ]) {
         if (!page.includes(needle)) {
-          throw new Error("the console lost its global realtime channel: " + needle);
+          throw new Error("the console lost a realtime channel: " + needle);
         }
       }
-      if (/EventSource|\/api\/v1\/events/.test(page)) {
-        throw new Error("the console still carries the SSE fallback channel");
+      if (/\/api\/v1\/events/.test(page)) {
+        throw new Error("the console still carries the global SSE fallback channel");
       }
       if (/FLOW_TIMER|FLOW_POLL_MS|pollFlows/.test(page)) {
         throw new Error("the flows page still has its 2s polling loop");
@@ -3709,13 +3711,22 @@ const CHECKS = [
           throw new Error("the run lifecycle decision lost its " + needle);
         }
       }
+      const flowRun = functionBody(page, "flowRunAction");
+      for (const needle of [
+        "run.state === 'running'",
+        "run.pause_reason === 'manual'",
+      ]) {
+        if (!flowRun.includes(needle)) {
+          throw new Error("the flow-level run action lost its " + needle);
+        }
+      }
       const row = functionBody(page, "flowRow");
       for (const needle of [
         "const lifecycle = flowLifecycle(flow);",
-        "const runAction = runLifecycle(run);",
+        "const runAction = flowRunAction(flow.id);",
         "icon: runAction.icon",
-        "actRun(run.id, runAction.kind)",
-        "'暂停这条运行（已派发的步骤继续收尾）'",
+        "actRuns(runAction.ids, runAction.kind)",
+        "'暂停该流的全部运行（已派发的步骤继续收尾）'",
       ]) {
         if (!row.includes(needle)) {
           throw new Error("the flow action column lost its run pause/continue toggle: " + needle);

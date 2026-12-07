@@ -15,6 +15,7 @@ use serde_json::{json, Value};
 
 use crate::face::asset::AssetStream;
 use crate::face::console_events::ConsoleHub;
+use crate::face::console_sse::FlowSse;
 use crate::face::console_ws::ConsoleWs;
 use crate::face::install_job;
 use crate::kernel::schema::{MAX_PROTOCOL, MAX_SCHEMA};
@@ -270,6 +271,11 @@ impl ApiFace {
                 ),
             ))),
         }
+    }
+
+    /// `/api/v1/flows/events`：编排页与运行详情共用的 SSE 通道。
+    fn flow_events(&self) -> Exchange {
+        Exchange::Stream(Box::new(FlowSse::new(self.console.subscribe())))
     }
 
     fn rpc(&self, budget: &CallBudget, method: &str, params: Value) -> Result<Value, Response> {

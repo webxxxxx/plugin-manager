@@ -530,6 +530,17 @@ impl Engine {
         if paused {
             // 子 run 被操作员暂停时，父 step 的超时要跟着冻结（#589 × #591）。
             self.freeze_paused_child(id, now);
+            // 暂停父 run 时把活动子 run 一起停住；否则父 step 仍会被子 run
+            // 继续推进（numbers-demo 暂停后 numbers-part 还在跑）。
+            let children: Vec<String> = self
+                .runs
+                .iter()
+                .filter(|(_, child)| child.record.parent_run.as_deref() == Some(id))
+                .map(|(child, _)| child.clone())
+                .collect();
+            for child in children {
+                self.pause_run(&child, now, clock);
+            }
         }
         paused
     }
@@ -562,6 +573,18 @@ impl Engine {
         self.runs.insert(id.to_string(), run);
         if continued {
             self.restore_child_suspensions(now);
+            let children: Vec<String> = self
+                .runs
+                .iter()
+                .filter(|(_, child)| {
+                    child.record.parent_run.as_deref() == Some(id)
+                        && child.record.state == crate::orchestrate::model::RunState::Paused
+                })
+                .map(|(child, _)| child.clone())
+                .collect();
+            for child in children {
+                self.continue_run(&child, now, clock);
+            }
         }
         continued
     }
