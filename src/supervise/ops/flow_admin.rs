@@ -102,6 +102,12 @@ pub(crate) fn clear_runs(engine: &mut Engine, flow: &str) -> Result<Value, Probl
     Ok(json!({ "flow": flow, "removed": removed }))
 }
 
+/// Delete every finished run record of every flow; active runs stay.
+pub(crate) fn clear_all_runs(engine: &mut Engine) -> Result<Value, ProblemError> {
+    let removed = engine.clear_all_runs()?;
+    Ok(json!({ "removed": removed }))
+}
+
 /// One definition written to `<data>/flows`.
 pub(crate) struct Applied {
     pub id: String,

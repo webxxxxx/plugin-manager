@@ -1018,6 +1018,42 @@ function clearRuns(flowId) {
   });
 }
 
+function clearAllRuns() {
+  if (BUSY) return;
+  const finished = (FLOW_RUNS || []).filter(function (run) {
+    return run.state !== 'queued' && run.state !== 'running';
+  }).length;
+  if (!finished) {
+    toast('没有可清空的运行记录', 'info');
+    return;
+  }
+  confirmAction({
+    title: '清空所有运行数据',
+    message: '删除所有 flow 的 ' + finished + ' 条已结束运行记录，并清掉它们的 journal、snapshot 与 blob？运行中的记录会保留。',
+    confirmLabel: '清空全部'
+  }).then(function (ok) {
+    if (!ok) return;
+    lock(true);
+    return api('/api/v1/runs', { method: 'DELETE' })
+      .then(function (reply) {
+        toast('已清空 ' + Number(reply.removed || 0) + ' 条运行记录', 'ok');
+        return api('/api/v1/runs');
+      })
+      .then(function (data) {
+        FLOW_RUNS = data.runs || [];
+        HISTORY_RUNS = data.runs || [];
+        renderRunHistory();
+        refreshFlows();
+      })
+      .catch(function (error) {
+        if (String(error.message) !== '需要登录') toast('清空运行数据失败：' + error.message, 'err');
+      })
+      .finally(function () {
+        lock(false);
+      });
+  });
+}
+
 function openRunDetail(flowId, runId) {
   api('/api/v1/runs/' + encodeURIComponent(runId)).then(function (record) {
     if (RUN_DIALOG) RUN_DIALOG.dialog.close();

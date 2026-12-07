@@ -35,6 +35,7 @@ pub(super) static ROUTES: &[routes::ApiRouteDef] = &[
     ),
     routes::ApiRouteDef::api("DELETE", "/api/v1/flows/{id}", "flow_delete", false),
     routes::ApiRouteDef::api("GET", "/api/v1/runs", "flow_runs", false),
+    routes::ApiRouteDef::api("DELETE", "/api/v1/runs", "flow_runs_clear_all", false),
     routes::ApiRouteDef::api("GET", "/api/v1/runs/{id}", "flow_run", false),
     routes::ApiRouteDef::api("GET", "/api/v1/runs/{id}/input", "flow_run_input", false),
     routes::ApiRouteDef::api("DELETE", "/api/v1/runs/{id}", "flow_run_delete", false),
@@ -84,6 +85,10 @@ pub(super) static HANDLERS: &[(&str, HandlerKind)] = &[
     (
         "flow_runs_clear",
         HandlerKind::Response(ApiFace::flow_runs_clear),
+    ),
+    (
+        "flow_runs_clear_all",
+        HandlerKind::Response(ApiFace::flow_runs_clear_all),
     ),
     ("flow_trigger", HandlerKind::Response(ApiFace::flow_trigger)),
     ("flow_cancel", HandlerKind::Response(ApiFace::flow_cancel)),
@@ -240,6 +245,12 @@ impl ApiFace {
         )
     }
 
+    /// `DELETE /api/v1/runs`: clear the finished records of every flow,
+    /// including child runs and their journal/snapshot/blob files.
+    pub(super) fn flow_runs_clear_all(&self, call: &ApiCall<'_>) -> Response {
+        flow_rpc(self, call, "flow.runs.clear_all", json!({}))
+    }
+
     /// `POST /api/v1/flows/{id}/trigger`: queue one manual run. The body is
     /// `{"input": {...}}`; an absent body queues an empty object. A full queue
     /// comes back as the daemon's conflict, which the console shows as-is.
@@ -342,6 +353,9 @@ impl ApiFace {
         absent(call)
     }
     pub(super) fn flow_runs_clear(&self, call: &ApiCall<'_>) -> Response {
+        absent(call)
+    }
+    pub(super) fn flow_runs_clear_all(&self, call: &ApiCall<'_>) -> Response {
         absent(call)
     }
     pub(super) fn flow_trigger(&self, call: &ApiCall<'_>) -> Response {

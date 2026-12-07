@@ -54,6 +54,7 @@ pub(crate) fn parse(
         "flow.runs.clear" => Ok(Command::FlowRunsClear {
             flow: required_string(id, params, "flow", "flow.runs.clear requires flow")?,
         }),
+        "flow.runs.clear_all" => Ok(Command::FlowRunsClearAll),
         "flow.cancel" => Ok(Command::FlowCancel {
             run: required_string(id, params, "id", "flow.cancel requires id")?,
         }),

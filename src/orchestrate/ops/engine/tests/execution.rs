@@ -365,6 +365,35 @@ fn clear_runs_deletes_only_finished_records_of_that_flow() {
 }
 
 #[test]
+fn clear_all_runs_deletes_every_finished_record() {
+    let mut harness = Harness::new(settings());
+    harness.fake = Fake::default().with_target("svc.version", Effect::Read, true);
+    let flow = json!({"steps": [{"id": "run", "target": "svc.version"}]});
+    let mut run = |service: &str| {
+        let id = harness.submit(service, flow.clone(), json!({}), Value::Null);
+        harness.tick();
+        harness.fake.complete(json!({"text": "ok"}));
+        harness.tick();
+        id
+    };
+    let first = run("digest");
+    let second = run("other");
+
+    assert_eq!(harness.engine.clear_all_runs().expect("clear all"), 2);
+    assert!(harness.engine.get(&first).is_none());
+    assert!(harness.engine.get(&second).is_none());
+    assert_eq!(harness.engine.clear_all_runs().expect("second clear"), 0);
+
+    let active = harness.submit("digest", flow.clone(), json!({}), Value::Null);
+    assert_eq!(
+        harness.engine.clear_all_runs().expect("active clear"),
+        0,
+        "a queued record is still owned by the engine"
+    );
+    assert!(harness.engine.get(&active).is_some());
+}
+
+#[test]
 fn two_independent_steps_run_before_their_join() {
     let mut harness = Harness::new(settings());
     harness.fake = Fake::default()

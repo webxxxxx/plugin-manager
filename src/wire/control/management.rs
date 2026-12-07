@@ -398,6 +398,16 @@ pub const FLOW_TOOLS: &[ManagementTool] = &[
         timeout_secs: 60,
     },
     ManagementTool {
+        name: "svcd.flow_runs_clear_all",
+        description: "Delete every finished run record of every flow, including its journal, snapshot and unreferenced blobs; active runs stay.",
+        input_schema: r#"{"type":"object","properties":{}}"#,
+        method: "flow.runs.clear_all",
+        tier: Endpoint::Admin,
+        effect: ToolEffect::Write,
+        idempotent: false,
+        timeout_secs: 60,
+    },
+    ManagementTool {
         name: "svcd.flow_cancel",
         description: "Cancel a queued or running flow run.",
         input_schema: r#"{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}"#,

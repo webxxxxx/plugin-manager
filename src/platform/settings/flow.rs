@@ -143,6 +143,10 @@ pub struct FlowSettings {
     pub runs_max: usize,
     /// Finished run files older than this are removed.
     pub runs_keep_days: u32,
+    /// 内存 run ring 的条数上限；超过后按最旧淘汰。
+    pub runs_ring: usize,
+    /// 内存 run ring 的字节上限；与条数上限先到先淘汰。
+    pub runs_ring_bytes: usize,
     /// journal 的 fsync 与上限（#691）。
     pub journal: JournalSettings,
     /// loop 边界 item output 的默认保留策略；流/step 可覆盖（#694）。
@@ -187,6 +191,8 @@ impl Settings {
             store: self.flow_runs_store.unwrap_or(FlowStore::File),
             runs_max: self.flow_runs_max.unwrap_or(1_000),
             runs_keep_days: self.flow_runs_keep_days.unwrap_or(7),
+            runs_ring: self.flow_runs_ring.unwrap_or(128),
+            runs_ring_bytes: self.flow_runs_ring_bytes.unwrap_or(2 * 1024 * 1024),
             journal: JournalSettings {
                 fsync: self.flow_journal_fsync.unwrap_or_default(),
                 max_events: self
@@ -226,6 +232,8 @@ pub(super) fn is_key(key: &str) -> bool {
             | "flow_runs_store"
             | "flow_runs_max"
             | "flow_runs_keep_days"
+            | "flow_runs_ring"
+            | "flow_runs_ring_bytes"
             | "flow_journal_fsync"
             | "flow_journal_max_events"
             | "flow_journal_max_bytes"
@@ -279,6 +287,10 @@ pub(super) fn parse(
             .map(|value| settings.flow_runs_max = Some(value as usize)),
         "flow_runs_keep_days" => parse_range(value, key, index, 1, 365)
             .map(|value| settings.flow_runs_keep_days = Some(value as u32)),
+        "flow_runs_ring" => parse_range(value, key, index, 1, 100_000)
+            .map(|value| settings.flow_runs_ring = Some(value as usize)),
+        "flow_runs_ring_bytes" => parse_range(value, key, index, 1_048_576, 1_073_741_824)
+            .map(|value| settings.flow_runs_ring_bytes = Some(value as usize)),
         "flow_journal_fsync" => match JournalFsync::parse(value) {
             Some(mode) => {
                 settings.flow_journal_fsync = Some(mode);
