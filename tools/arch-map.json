@@ -730,6 +730,7 @@
     "src/orchestrate/ops/engine/tests/authority.rs": "orchestrate",
     "src/orchestrate/ops/engine/tests/value_nodes.rs": "orchestrate",
     "src/orchestrate/ops/engine/tests/children.rs": "orchestrate",
+    "src/orchestrate/ops/engine/tests/children_recovery.rs": "orchestrate",
     "src/orchestrate/ops/engine/tests/execution.rs": "orchestrate",
     "src/orchestrate/ops/engine/tests/loops.rs": "orchestrate",
     "src/orchestrate/ops/engine/tests/gates.rs": "orchestrate",

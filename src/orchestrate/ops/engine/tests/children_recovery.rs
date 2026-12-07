@@ -6,6 +6,7 @@
 
 use super::hybrid::HybridCalls;
 use super::*;
+use crate::orchestrate::ops::journal::RecoveryAction;
 
 fn child_flow() -> Value {
     json!({
@@ -239,6 +240,161 @@ fn a_failed_child_settles_the_parent_step() {
 }
 
 #[test]
+fn a_cancelled_child_settles_the_parent_step() {
+    let mut harness = Harness::new(settings());
+    let mut calls = hybrid(&harness);
+    let flow = single_step_flow(json!({"id": "call", "target": "child.run",
+                                        "retry": {"attempts": 1}}));
+    let flows = flows_for(&flow);
+    let parent = harness.submit("parent", flow, json!({}), json!({}));
+    run_until_child(&mut harness, &mut calls, &parent);
+    let child = child_of(&harness, &parent);
+
+    append_journal(
+        &harness,
+        &child.id,
+        json!({"type": "run.finished", "state": "cancelled"}),
+    );
+    harness.restart(&flows);
+    let mut calls = hybrid(&harness);
+    harness.advance(1);
+    harness.engine.tick(harness.now, &harness.clock, &mut calls);
+
+    let record = harness.engine.get(&parent).expect("parent");
+    assert_eq!(record.state, RunState::Failed, "{record:?}");
+    assert_eq!(
+        record.error.as_ref().map(|error| error.class.as_str()),
+        Some("cancelled")
+    );
+    assert_eq!(
+        journal_text(&harness, &parent)
+            .matches("\"type\":\"step.dispatched\"")
+            .count(),
+        1,
+        "终态 child 不该触发重派"
+    );
+}
+
+#[test]
+fn an_unreadable_child_fails_closed_and_refuses_retry() {
+    let mut harness = Harness::new(settings());
+    let mut calls = hybrid(&harness);
+    let flow = single_step_flow(json!({"id": "call", "target": "child.run"}));
+    let flows = flows_for(&flow);
+    let parent = harness.submit("parent", flow, json!({}), json!({}));
+    run_until_child(&mut harness, &mut calls, &parent);
+    let child = child_of(&harness, &parent);
+
+    // succeeded，但 reply blob 指向不存在的内容：读不回，不能重派。
+    append_journal(
+        &harness,
+        &child.id,
+        json!({"type": "run.finished", "state": "succeeded",
+               "output": format!("sha256:{}", "0".repeat(64))}),
+    );
+    harness.restart(&flows);
+    let mut calls = hybrid(&harness);
+    harness.advance(1);
+    harness.engine.tick(harness.now, &harness.clock, &mut calls);
+
+    let record = harness.engine.get(&parent).expect("parent");
+    assert_eq!(record.state, RunState::Paused, "{record:?}");
+    assert_eq!(record.pause_reason.as_deref(), Some("interrupted"));
+    assert!(
+        harness.flow_log().contains(&child.id),
+        "paused 的 detail 必须点名 child id: {}",
+        harness.flow_log()
+    );
+
+    let now = harness.now;
+    let clock = harness.clock;
+    let retried = harness.engine.recover(
+        &parent,
+        None,
+        None,
+        RecoveryAction::Retry,
+        None,
+        None,
+        now,
+        &clock,
+    );
+    assert!(
+        retried.is_err(),
+        "已有 child 绑定（读不回）时 --retry 必须拒绝"
+    );
+}
+
+#[test]
+fn a_compacted_paused_parent_keeps_the_child_binding() {
+    let mut harness = Harness::new(settings());
+    let mut calls = hybrid(&harness);
+    let flow = json!({"steps": [
+        {"id": "call", "target": "child.run"},
+        {"id": "gate", "target": "a.get", "gate": true}
+    ]});
+    let flows = flows_for(&flow);
+    let parent = harness.submit("parent", flow, json!({}), json!({}));
+    let mut paused = false;
+    for _ in 0..10 {
+        harness.advance(1);
+        harness.engine.tick(harness.now, &harness.clock, &mut calls);
+        paused = harness
+            .engine
+            .get(&parent)
+            .is_some_and(|record| record.state == RunState::Paused);
+        if paused
+            && harness
+                .engine
+                .list()
+                .iter()
+                .any(|run| run.parent_run.as_deref() == Some(parent.as_str()))
+        {
+            break;
+        }
+    }
+    assert!(paused, "gate 必须把父 run 停住");
+    let child = child_of(&harness, &parent);
+
+    harness
+        .engine
+        .compact_journal(&parent, &harness.clock)
+        .expect("compact paused parent");
+    assert!(
+        !journal_text(&harness, &parent).contains(&child.id),
+        "compact 之后 child 绑定应该只留在 snapshot 里"
+    );
+    assert!(
+        snapshot_text(&harness, &parent).contains(&child.id),
+        "snapshot 必须留下 child 绑定: {}",
+        snapshot_text(&harness, &parent)
+    );
+
+    harness.restart(&flows);
+    let mut calls = hybrid(&harness);
+    let now = harness.now;
+    let clock = harness.clock;
+    assert!(
+        harness.engine.approve(&parent, None, now, &clock).is_some(),
+        "gate 必须能批准"
+    );
+    tick_until_finished(&mut harness, &mut calls, &parent, json!({"ok": 1}));
+    assert_eq!(
+        harness.engine.get(&parent).expect("parent").state,
+        RunState::Succeeded
+    );
+    assert_eq!(
+        harness
+            .engine
+            .list()
+            .iter()
+            .filter(|run| run.parent_run.as_deref() == Some(parent.as_str()))
+            .count(),
+        1,
+        "snapshot 里的绑定必须让恢复 reattach 而不是重派"
+    );
+}
+
+#[test]
 fn a_loop_item_child_is_matched_by_item_after_restart() {
     let mut harness = Harness::new(settings());
     let mut calls = hybrid(&harness);
@@ -345,6 +501,21 @@ fn a_journal_without_child_binding_fails_closed() {
         1,
         "旧 journal 不该静默重派"
     );
+}
+
+fn snapshot_text(harness: &Harness, run: &str) -> String {
+    let dir = Paths::under(&harness._dir.0).data_dir.join("flow-runs");
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return String::new();
+    };
+    let mut text = String::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.starts_with(&format!("{run}.snapshot.")) {
+            text.push_str(&std::fs::read_to_string(entry.path()).unwrap_or_default());
+        }
+    }
+    text
 }
 
 /// 把父 journal 里 `step.dispatched` 的 child 字段删掉，模拟 #700 之前的 journal。

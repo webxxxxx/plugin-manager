@@ -83,7 +83,21 @@ impl Engine {
         if self.runs.contains_key(id) {
             return Some(ChildOutcome::Alive);
         }
-        let record = self.get(id)?;
+        let record = if let Some(record) = self.ring.get(id) {
+            record.clone()
+        } else {
+            match self.store.load(id) {
+                Ok(record) => record,
+                // 记录不存在 = child 从未创建；读失败/损坏 = 读不回，必须 fail
+                // closed，不能当成“没派发过”去重派。
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+                Err(error) => {
+                    return Some(ChildOutcome::Unreadable {
+                        detail: format!("child run {id} record is unreadable: {error}"),
+                    });
+                }
+            }
+        };
         match record.state {
             crate::orchestrate::model::RunState::Succeeded => {
                 let Some(blob) = record.reply_blob.as_deref() else {
@@ -160,7 +174,7 @@ impl Engine {
             if let Some((step_id, child)) = run.child_blocking_retry(step) {
                 self.runs.insert(id.to_string(), run);
                 return Err(Problem::Conflict.error(format!(
-                    "step {step_id} has child run {child} from this dispatch; settle the child before retrying"
+                    "step {step_id} has child run {child} from this dispatch; resolve this dispatch with --success (or cancel the child) before retrying"
                 )));
             }
         }

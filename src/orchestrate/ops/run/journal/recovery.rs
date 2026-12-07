@@ -152,7 +152,15 @@ impl ActiveRun {
                 .step(&id)
                 .and_then(|step| step.target.as_ref())
                 .map(|target| (target.service.clone(), target.capability.clone()))
-                .filter(|(service, _)| calls.is_composite(service));
+                .filter(|(service, _)| {
+                    // 当前定义可能已经变了；只要这次派发留下了 child 绑定，
+                    // 就仍按 subflow 处理（旧 journal 没有绑定，只能看定义）。
+                    calls.is_composite(service)
+                        || self
+                            .steps
+                            .get(&id)
+                            .is_some_and(|step| !step.children.is_empty())
+                });
             if let Some((service, capability)) = composite {
                 let child = self
                     .steps

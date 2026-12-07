@@ -205,7 +205,11 @@ impl ActiveRun {
         };
         let facts = calls.target(&target.service, &target.capability);
         let retryable = facts.is_some_and(|facts| facts.effect == Effect::Read || facts.idempotent);
-        let composite = calls.is_composite(&target.service);
+        let composite = calls.is_composite(&target.service)
+            || self
+                .steps
+                .get(id)
+                .is_some_and(|step| !step.children.is_empty());
         let mut pause: Option<String> = None;
         for index in dispatched {
             let key = ChildKey::Item(index as u64);
@@ -346,7 +350,11 @@ impl ActiveRun {
             let composite = step_def
                 .target
                 .as_ref()
-                .is_some_and(|target| calls.is_composite(&target.service));
+                .is_some_and(|target| calls.is_composite(&target.service))
+                || self
+                    .steps
+                    .get(id)
+                    .is_some_and(|step| !step.children.is_empty());
             if composite {
                 let key = ChildKey::Round(round);
                 let child = self

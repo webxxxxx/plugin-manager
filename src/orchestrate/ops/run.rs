@@ -133,10 +133,21 @@ pub(crate) enum ChildKey {
     Round(u64),
 }
 
+impl ChildKey {
+    /// 从 journal 事件的 `(item, round)` 还原派发键：两者互斥。
+    pub(crate) fn of(item: Option<u64>, round: Option<u64>) -> ChildKey {
+        match (item, round) {
+            (Some(item), _) => ChildKey::Item(item),
+            (_, Some(round)) => ChildKey::Round(round),
+            _ => ChildKey::Step,
+        }
+    }
+}
+
 /// 一次 child 结算尝试的结果（#700）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ChildSettle {
-    /// child 已终态并结算，或本来就不是本次要等的 child。
+    /// child 已终态并结算。
     Done,
     /// child 还在跑，继续等。
     Alive,

@@ -502,6 +502,17 @@ impl ActiveRun {
                 let mut entry = serde_json::Map::new();
                 entry.insert("step".into(), Value::String(id.clone()));
                 entry.insert("child".into(), Value::String(child.clone()));
+                let attempt = match key {
+                    super::super::ChildKey::Step => step.attempts,
+                    super::super::ChildKey::Item(index) => step
+                        .loop_state
+                        .as_ref()
+                        .and_then(|state| state.attempts.get(*index as usize))
+                        .copied()
+                        .unwrap_or(0),
+                    super::super::ChildKey::Round(_) => step.attempts,
+                };
+                entry.insert("attempt".into(), Value::from(attempt));
                 match key {
                     super::super::ChildKey::Step => {}
                     super::super::ChildKey::Item(index) => {

@@ -203,6 +203,28 @@ impl ActiveRun {
                     super::super::ChildKey::Step
                 };
                 step_run.children.insert(key, child.to_string());
+                // snapshot 的 record 是在 step 结算时写的，在飞 step 可能还是
+                // Pending；有 child 绑定说明它确实已派发，恢复要按 Running 处理
+                // （否则会把它当没派发过再派一条 child，重复副作用）。
+                step_run.state = StepState::Running;
+                step_run.deadline_ms = None;
+                step_run.token = None;
+                if let Some(attempt) = entry.get("attempt").and_then(Value::as_u64) {
+                    if matches!(
+                        key,
+                        super::super::ChildKey::Step | super::super::ChildKey::Round(_)
+                    ) {
+                        step_run.attempts = attempt as u32;
+                    }
+                }
+                let record_index = step_run.record_index;
+                let state = step_run.state;
+                let attempts = step_run.attempts;
+                let record = &mut self.record.steps[record_index];
+                record.state = state;
+                if !matches!(key, super::super::ChildKey::Item(_)) {
+                    record.attempts = attempts;
+                }
             }
         }
     }
@@ -266,12 +288,9 @@ impl ActiveRun {
                 ..
             } => {
                 if let (Some(step_run), Some(child)) = (self.steps.get_mut(step), child) {
-                    let key = match (item, round) {
-                        (Some(index), _) => super::super::ChildKey::Item(*index),
-                        (_, Some(round)) => super::super::ChildKey::Round(*round),
-                        _ => super::super::ChildKey::Step,
-                    };
-                    step_run.children.insert(key, child.clone());
+                    step_run
+                        .children
+                        .insert(super::super::ChildKey::of(*item, *round), child.clone());
                 }
                 if let Some(index) = item {
                     // #693：这一项进入在飞状态；后面的 completed 会覆盖它。
@@ -320,12 +339,9 @@ impl ActiveRun {
                 ..
             } => {
                 if let Some(step_run) = self.steps.get_mut(step) {
-                    let key = match (item, round) {
-                        (Some(index), _) => super::super::ChildKey::Item(*index),
-                        (_, Some(round)) => super::super::ChildKey::Round(*round),
-                        _ => super::super::ChildKey::Step,
-                    };
-                    step_run.children.remove(&key);
+                    step_run
+                        .children
+                        .remove(&super::super::ChildKey::of(*item, *round));
                 }
                 let value = output.as_deref().and_then(|blob| read_blob(store, blob));
                 if let Some(index) = item {
@@ -387,12 +403,9 @@ impl ActiveRun {
                 detail,
             } => {
                 if let Some(step_run) = self.steps.get_mut(step) {
-                    let key = match (item, round) {
-                        (Some(index), _) => super::super::ChildKey::Item(*index as u64),
-                        (_, Some(round)) => super::super::ChildKey::Round(*round),
-                        _ => super::super::ChildKey::Step,
-                    };
-                    step_run.children.remove(&key);
+                    step_run
+                        .children
+                        .remove(&super::super::ChildKey::of(*item, *round));
                 }
                 if let Some(index) = item {
                     if let Some(step_run) = self.steps.get_mut(step) {
