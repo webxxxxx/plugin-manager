@@ -323,7 +323,9 @@ cargo test --test http durability::real_sigkill -- --test-threads=1   # Windows
 node tools/check.mjs linux  # WSL 侧跑同一组（串行，不要与 Windows 同时跑）
 ```
 
-compact 之后的 `flow.resume`：被删前缀里的 step 只能在 snapshot `record` 里看到结算，保留段没有可继承的输出；`resume_refuses_when_the_inherited_step_was_compacted_away`（引擎层）与 `a_resume_that_needs_the_compacted_prefix_is_refused`（HTTP，409，错误点名 step）断言 `--from` 需要继承它们时拒绝，只有把该 step 一起重跑才允许。#697 才会从 snapshot 继承。
+compact 之后的 `flow.resume`：被删前缀里的 step/item 结算只在 snapshot 的 `record` / `outputs` / `loops` 里，`--from` 需要继承时从 snapshot 重用输出、只重跑目标与下游；snapshot 里缺 output 的 step/item 仍报 `output_pruned`。引擎层由 `resume_inherits_a_step_that_compaction_moved_into_the_snapshot` / `resume_from_item_inherits_loop_items_compacted_into_the_snapshot` / `resume_reports_output_pruned_when_the_snapshot_lost_the_step_output` / `resume_refuses_a_corrupt_snapshot_record` 覆盖；HTTP 层由 `a_resume_inherits_the_compacted_prefix` 覆盖。#697。
+
+注意 loop item 复用需要 `flow_retention_loop_items = all`：默认 `failed` 会在成功 loop 边界 prune 成功项，`--from each#2` 正确报 `output_pruned`（`a_compacted_snapshot_keeps_a_pruned_loop_item_unavailable_to_resume`）。
 
 负向注入在 `orchestrate::ops::journal::tests`：`half_line_at_the_tail_is_ignored_then_repaired_on_reopen`、`a_corrupt_line_in_the_middle_fails_closed`（错误带 segment 与 line）、`a_half_written_snapshot_fails_closed_with_its_path`、`corrupt_meta_fails_closed_for_reader_and_writer`（含缺失 meta 的错误带文件名）。
 
