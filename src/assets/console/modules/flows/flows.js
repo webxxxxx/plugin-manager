@@ -404,14 +404,28 @@ function saveUploadedFlow(id, definition) {
   });
 }
 
+// 流生命周期只有一个判断：状态格和新加的暂停/恢复都要按同一个 state 决定
+// 动作、文案和图标，避免两个入口各叫一套。
+function flowLifecycle(flow) {
+  const running = flow.state === 'running';
+  return {
+    running: running,
+    kind: running ? 'stop' : 'start',
+    label: running ? '暂停' : '恢复',
+    icon: running ? 'pause' : 'resume'
+  };
+}
+
 function flowRow(flow) {
   const tr = flowEl('tr');
+  const lifecycle = flowLifecycle(flow);
+  const running = lifecycle.running;
 
   const name = flowEl('td', 'flow-cell');
   const nameButton = flowEl('button', 'flow-name', flow.id);
   nameButton.type = 'button';
-  nameButton.title = '打开节点编辑器';
-  nameButton.onclick = function () { openFlowEditor(flow.id); };
+  nameButton.title = '查看并编辑流定义';
+  nameButton.onclick = function () { openDefinition(flow.id); };
   name.appendChild(nameButton);
   if (flow.desc) name.appendChild(flowEl('div', 'flow-desc', flow.desc));
 
@@ -420,10 +434,9 @@ function flowRow(flow) {
   // Start/stop belongs to the flow row (#485): the composite service keeps its
   // lifecycle here, and the plugin list never mixes flows in with plugins.
   const stateTag = flowTag(STATE_TEXT[flow.state] || flow.state, flow.state === 'running' ? 'on' : 'off');
-  const running = flow.state === 'running';
   stateTag.classList.add('click');
-  stateTag.title = running ? '点击停止' : '点击启动';
-  stateTag.onclick = function () { actFlow(flow.id, running ? 'stop' : 'start'); };
+  stateTag.title = running ? '点击暂停' : '点击恢复';
+  stateTag.onclick = function () { actFlow(flow.id, lifecycle.kind); };
   tags.appendChild(stateTag);
   const enabledTag = flowTag(flow.enabled ? '已启用' : '已停用', flow.enabled ? 'on' : 'off');
   enabledTag.classList.add('click');
@@ -482,10 +495,10 @@ function flowRow(flow) {
     run: function () { openFlowEditor(flow.id); }
   }));
   box.appendChild(rowActionButton({
-    icon: 'detail',
-    label: 'JSON 定义 ' + flow.id,
-    title: 'JSON 定义',
-    run: function () { openDefinition(flow.id); }
+    icon: lifecycle.icon,
+    label: lifecycle.label + ' ' + flow.id,
+    title: running ? '暂停（停止触发并取消活动 run）' : '恢复（重新装载触发器）',
+    run: function () { actFlow(flow.id, lifecycle.kind); }
   }));
   box.appendChild(rowActionButton({
     icon: 'history',
@@ -513,7 +526,7 @@ function flowRow(flow) {
 function actFlow(id, kind) {
   if (BUSY) return;
   lock(true);
-  const label = kind === 'start' ? '启动' : kind === 'stop' ? '停止' : kind === 'enable' ? '启用' : '停用';
+  const label = kind === 'start' ? '恢复' : kind === 'stop' ? '暂停' : kind === 'enable' ? '启用' : '停用';
   api('/api/v1/services/' + encodeURIComponent(id) + '/' + kind, { method: 'POST' }).then(function () {
     toast(label + ' ' + id + ' 成功', 'ok');
   }).catch(function (error) {
