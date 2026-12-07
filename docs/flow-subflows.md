@@ -12,9 +12,16 @@ step 就**调用一条子流**。复合服务在注册表与调用面上和普�
 |---|---|
 | `parent_run` | 调用它的父 run id |
 | `parent_step` | 父 run 里发起调用的 step id |
+| `parent_attempt` | 父 step 这一次派发的 attempt（1 起） |
+| `parent_item` | loop item 下标（非 loop 为 None） |
+| `parent_round` | repeat 轮次（非 repeat 为 None） |
 
-父记录**不**维护 children 列表：从子记录顺着 `parent_run` 反查即可，父记录
-保持不可变。`Trigger` 仍是 `Capability{call}`，不新增变体（旧 daemon 读新
+父 step 在派发前先定下子 run id，并把它连同 `(step, attempt, item|round)` 写进
+父 journal 的 `step.dispatched`（`child` 字段）；子 run 记录同时带上同组坐标。
+「同一次派发」以这两边对得上为准，恢复不靠按 step 反查历史 child 猜。
+
+父记录**不**维护 children 列表：子记录顺着 `parent_run`/`parent_step` 指回父，
+父记录保持不可变。`Trigger` 仍是 `Capability{call}`，不新增变体（旧 daemon 读新
 记录时不会因为未知枚举整条反序列化失败）。表达式面不新增 root：子 run id
 只进记录、不进值。
 
@@ -61,24 +68,32 @@ step 就**调用一条子流**。复合服务在注册表与调用面上和普�
 
 ## 重试与 loop
 
-每次 attempt、每个 loop item 的调用各产生**一条**子 run；旧记录保留，便于
-对比。父 step 的 `retry` 重放时会新建子 run，`parent_run`/`parent_step` 相同。
+每次 attempt、每个 loop item、每个 repeat round 的调用各产生**一条**子 run；
+旧记录保留，便于对比。父 step 的 `retry` 重放时新建子 run：`parent_run`/
+`parent_step` 相同，`parent_attempt`（或 item/round）区分是哪一次派发。
 
 ## 崩溃恢复
 
-父 step 已 `step.dispatched`、reply 还没回来时 daemon 崩溃：恢复不能直接重试
-subflow step，否则会再建一条 child run（重复副作用）。引擎在恢复分流时先查
-`parent_run`/`parent_step` 反查已有的子 run：
+父 step 派发前就把这次派发的 child id 写进 `step.dispatched`；恢复时按这个 id
+认「同一次派发」，不再按 step 反查历史 child：
 
-- 子 run 还活着、父 step 又没有记录 completion：父 run 停在
-  `paused(interrupted)`；daemon 日志的 detail 点名 child run（`flow.run` 只看
-  得到 `pause_reason: interrupted`）。操作员用 `flow.recover` 裁决：
-  `--success` 填入 child 的 output，或先取消 child 再 `--retry`。
-- 子 run 不存在（崩溃发生在 `invoke` 之前）：按普通未知 in-flight 分流，
-  只读/幂等写自动重试，此时才会新建 child run。
-- 上次 attempt 留下的终态 child 不算「这次派发过」：当前 attempt 崩在 `invoke`
-  之前时照常重试。child 已终态而父 step 没有 completion 的窗口（reply 丢失）
-  不在自动保护内，`--retry` 会再建一条 child，需要操作员自行判断。
+- **child 已终态**（succeeded / failed / cancelled）：把它当已经到达的 reply
+  结算父 step——成功走该 step 的 `output` 映射写 `step.completed`；失败按失败表
+  继承 class/detail 并走既有 `retry` / `on_error`。不重派，`step.dispatched` 不增加。
+- **child 还活着**：父 run 保持 Running，记住 child id（reattach），child 终态后
+  同一 tick 结算；child 自己停在闸门时沿用父链超时冻结。不会新建 child，也不会
+  因为「child 在跑」把父 run 暂停。
+- **child 从未创建**（journal 有 id，但没有对应的 run）：崩在 `invoke` 前后，
+  用同一个 child id 重派，不新增 attempt。
+- **读不回 child**（reply blob 已 prune / 记录不可读）：fail closed，父 run 停在
+  `paused(interrupted)` 并在 detail 里点名 child id；`flow.recover --retry` 对已有
+  child 绑定的 step 会拒绝，避免再建一条 child。
+- **旧 journal**（`step.dispatched` 没有 `child` 字段）：同样 fail closed 暂停，
+  由操作员用 `flow.recover` 裁决；不静默重派。
+
+loop 与 repeat 按 item / round 逐项对齐：同一 step 的多个 child 各自绑定自己的
+item/round，恢复只重派确实没有 child 的那一项，不再整步暂停。
 
 真进程用例：`tests/http/durability.rs` 的 `real_sigkill_subflow_inflight_*`
-（child 自己的 compact 崩溃）与 `real_sigkill_subflow_intent_*`（invoke 前崩溃）。
+（child 自己的 compact 崩溃后 reattach）与 `real_sigkill_subflow_intent_*`
+（invoke 前崩溃）。

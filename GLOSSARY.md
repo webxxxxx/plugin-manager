@@ -252,7 +252,7 @@ _Avoid_: 审批流、审批节点、断点
 _Avoid_: 顶层 run、主 run
 
 **子流（Subflow）**:
-一条 flow 的 step 以另一条 flow 的入口能力为 target 时，这次调用就是子流：复合服务与普通服务不可区分，所以可以继续嵌套。子流是独立的 run（自己的预算/并发/journal 与保留/取消），记录里用 `parent_run`/`parent_step` 指回父；父取消或父 step 超时会级联取消子 run。详见 [docs/flow-subflows.md](docs/flow-subflows.md)。
+一条 flow 的 step 以另一条 flow 的入口能力为 target 时，这次调用就是子流：复合服务与普通服务不可区分，所以可以继续嵌套。子流是独立的 run（自己的预算/并发/journal 与保留/取消），记录里用 `parent_run`/`parent_step` 指回父；父取消或父 step 超时会级联取消子 run。子 run 是「第几次派发」还由 `parent_attempt`、`parent_item`、`parent_round` 区分——父 step 派发前先把预分配的 child run id 与这组坐标写进自己的 `step.dispatched`，恢复按它认 child，不按 step 反查历史。详见 [docs/flow-subflows.md](docs/flow-subflows.md)。
 _Avoid_: 子图、内联子流程、嵌套 flow 语法
 
 **子运行（Child run）**:
