@@ -140,8 +140,14 @@
 
 ### 3.2 执行引擎
 
-**journal 是 P1 的第一交付，不是 run 记录的附属品。** 没有 append-only journal
-就没有暂停/恢复、SSE 重放和崩溃后的确定性；run 记录只是它的物化视图。
+**journal 的存储层已经有 v1 实现，v4 不重写。** 现有
+`src/orchestrate/ops/journal/` 约 2,496 行，已经落地 append-only segment、
+`journal.meta`、snapshot、fsync 策略、compact、gap 检测和 reader
+（[ADR-0055](../adr/0055-flow-journal-is-the-authority.md)）。
+
+P1-A 的工作是**提取/移植** store、reader、snapshot、fsync、compact，
+定义 v4 的事件 schema，接进 `src/flow`；不是从零写一套 append-only log。
+run 记录只是 journal 的物化视图，不是第二份真相。
 
 | ID | 需求 | 验收 |
 |---|---|---|
@@ -205,7 +211,7 @@
 | 阶段 | 内容 | 状态 |
 |---|---|---|
 | P0 | 文档、校验、Plan、哈希；`flow validate` v2 | **已完成**，提交 `059b320b`、`5f2bedea`，52 tests |
-| P1-A | run 状态机 + **journal** + SSE 事件流 | 未开始，第一优先级 |
+| P1-A | run 状态机 + **journal** + SSE 事件流 | v1 存储层已完成；v4 待提取/接线 |
 | P1-B | scheduler：边/join/region/subflow | 未开始 |
 | P1-C | capability router：bindings/retry/cache/stream | 未开始 |
 | P2 | 编辑器：模型/映射、画布/属性/试运行 | 未开始 |
@@ -254,7 +260,7 @@ CARGO_PROFILE_DEV_DEBUG=0 cargo test --features flow-v4 flow::
 ### 7.2 实现顺序
 
 1. **合 P0**：review `feat/flow-v4`，合 `main`，保留 `flow-v4` feature 默认关闭；
-2. **P1-A**：run 状态机 + journal + SSE（先能跑一条最小 task/value 图）；
+2. **P1-A**：提取 v1 journal 的 store/reader/snapshot/fsync/compact，接 v4 事件 schema；再接 run 状态机与 SSE（先能跑一条最小 task/value 图）；
 3. **P2-A**：编辑器模型层（`graph.nodes/edges`、`uses`/bindings、映射数据层）；
 4. **P1-B / P1-C**：scheduler（边/join/region/subflow）与 router（bindings/retry/cache/stream）；
 5. **P2-B**：画布/属性/映射交互/试运行；

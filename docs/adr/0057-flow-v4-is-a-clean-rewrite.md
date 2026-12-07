@@ -48,6 +48,9 @@ IR v2 规格存在结构性冲突：
 ### 2. 新模块边界
 
 - 新实现放 `src/flow/`，只依赖 `kernel` 与 `platform`，不依赖 `supervise`/`face`；
+- journal 的存储层是已验证资产：v4 提取 `orchestrate::ops::journal` 的
+  store/reader/snapshot/fsync/compact，只重定义 v4 事件 schema；不重写
+  append-only 存储与恢复算法；
 - 调用能力通过 `CapabilityRouter` seam，由 `daemon`/`supervise` 注入；
 - 旧 `src/orchestrate` 在迁移期只读保留，不接收新功能；切换完成后整块删除，
   不保留双实现、兼容字段或迁移脚本。
