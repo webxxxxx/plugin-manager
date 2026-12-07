@@ -181,6 +181,10 @@ impl Engine {
             .iter()
             .filter(|(_, run)| {
                 run.record.state == crate::orchestrate::model::RunState::Paused
+                    && run.record.pause_reason.as_deref().is_none_or(|reason| {
+                        reason == crate::orchestrate::model::run::PAUSE_GATE
+                            || reason == crate::orchestrate::model::run::PAUSE_MANUAL
+                    })
                     && run.paused_mono_ms.is_some_and(|paused| {
                         now.mono_ms.saturating_sub(paused) >= timeout.as_millis() as u64
                     })

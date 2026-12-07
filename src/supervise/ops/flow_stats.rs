@@ -261,6 +261,7 @@ mod tests {
             admission: None,
             output_bytes: None,
             output_preview: None,
+            input_preview: None,
             truncated: false,
             blob: None,
             events: Vec::new(),

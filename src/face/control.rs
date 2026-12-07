@@ -228,9 +228,22 @@ pub enum Command {
     FlowRunsClear {
         flow: String,
     },
+    /// Delete every finished run record of every flow.
+    #[cfg(feature = "flow")]
+    FlowRunsClearAll,
     /// Cancel a queued or running run.
     #[cfg(feature = "flow")]
     FlowCancel {
+        run: String,
+    },
+    /// Pause a running run; only later scheduling stops.
+    #[cfg(feature = "flow")]
+    FlowPause {
+        run: String,
+    },
+    /// Continue a run paused by an operator.
+    #[cfg(feature = "flow")]
+    FlowContinue {
         run: String,
     },
     /// Start one manual flow run (#499).

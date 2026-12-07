@@ -365,6 +365,112 @@ fn clear_runs_deletes_only_finished_records_of_that_flow() {
 }
 
 #[test]
+fn clear_all_runs_deletes_every_finished_record() {
+    let mut harness = Harness::new(settings());
+    harness.fake = Fake::default().with_target("svc.version", Effect::Read, true);
+    let flow = json!({"steps": [{"id": "run", "target": "svc.version"}]});
+    let mut run = |service: &str| {
+        let id = harness.submit(service, flow.clone(), json!({}), Value::Null);
+        harness.tick();
+        harness.fake.complete(json!({"text": "ok"}));
+        harness.tick();
+        id
+    };
+    let first = run("digest");
+    let second = run("other");
+
+    assert_eq!(harness.engine.clear_all_runs().expect("clear all"), 2);
+    assert!(harness.engine.get(&first).is_none());
+    assert!(harness.engine.get(&second).is_none());
+    assert_eq!(harness.engine.clear_all_runs().expect("second clear"), 0);
+
+    let active = harness.submit("digest", flow.clone(), json!({}), Value::Null);
+    assert_eq!(
+        harness.engine.clear_all_runs().expect("active clear"),
+        0,
+        "a queued record is still owned by the engine"
+    );
+    assert!(harness.engine.get(&active).is_some());
+}
+
+#[test]
+fn a_run_can_be_paused_and_continued_by_an_operator() {
+    let mut harness = Harness::new(settings());
+    harness.fake = Fake::default()
+        .with_target("a.get", Effect::Read, true)
+        .with_target("b.get", Effect::Read, true);
+    let flow = json!({"steps": [
+        step("first", "a.get"),
+        {"id": "second", "needs": ["first"], "target": "b.get"}
+    ]});
+    let id = harness.submit("f", flow, json!({}), Value::Null);
+    harness.tick();
+    assert_eq!(harness.fake.calls.len(), 1, "first step dispatched");
+
+    assert!(harness.engine.pause_run(&id, harness.now, &harness.clock));
+    let paused = harness.engine.get(&id).expect("run");
+    assert_eq!(paused.state, RunState::Paused);
+    assert_eq!(
+        paused.pause_reason.as_deref(),
+        Some(crate::orchestrate::model::run::PAUSE_MANUAL)
+    );
+
+    // 已派发的 first 仍收尾，但 second 在暂停期间不得派发。
+    harness.fake.complete(json!(1));
+    harness.tick();
+    assert!(
+        harness.fake.calls.is_empty(),
+        "no step may start while paused"
+    );
+    assert_eq!(
+        harness.engine.get(&id).expect("run").state,
+        RunState::Paused
+    );
+
+    assert!(harness
+        .engine
+        .continue_run(&id, harness.now, &harness.clock));
+    harness.tick();
+    assert_eq!(
+        harness.fake.calls.len(),
+        1,
+        "second dispatches after continue"
+    );
+    harness.fake.complete(json!(2));
+    harness.tick();
+    assert_eq!(
+        harness.engine.get(&id).expect("run").state,
+        RunState::Succeeded
+    );
+}
+
+#[test]
+fn the_ring_size_is_configurable() {
+    let mut settings = settings();
+    settings.flow_runs_ring = Some(2);
+    settings.flow_runs_ring_bytes = Some(64 * 1024 * 1024);
+    let mut harness = Harness::new(settings);
+    harness.fake = Fake::default().with_target("svc.version", Effect::Read, true);
+    let flow = json!({"steps": [{"id": "run", "target": "svc.version"}]});
+    for _ in 0..3 {
+        harness.submit("digest", flow.clone(), json!({}), Value::Null);
+        harness.tick();
+        harness.fake.complete(json!({"ok": true}));
+        harness.tick();
+    }
+    let listed = harness.engine.list();
+    assert_eq!(
+        listed.len(),
+        2,
+        "ring keeps only the configured two records"
+    );
+    assert!(
+        listed[0].queued_at >= listed[1].queued_at,
+        "the newest record is first"
+    );
+}
+
+#[test]
 fn two_independent_steps_run_before_their_join() {
     let mut harness = Harness::new(settings());
     harness.fake = Fake::default()

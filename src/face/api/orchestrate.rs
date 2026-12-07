@@ -35,6 +35,7 @@ pub(super) static ROUTES: &[routes::ApiRouteDef] = &[
     ),
     routes::ApiRouteDef::api("DELETE", "/api/v1/flows/{id}", "flow_delete", false),
     routes::ApiRouteDef::api("GET", "/api/v1/runs", "flow_runs", false),
+    routes::ApiRouteDef::api("DELETE", "/api/v1/runs", "flow_runs_clear_all", false),
     routes::ApiRouteDef::api("GET", "/api/v1/runs/{id}", "flow_run", false),
     routes::ApiRouteDef::api("GET", "/api/v1/runs/{id}/input", "flow_run_input", false),
     routes::ApiRouteDef::api("DELETE", "/api/v1/runs/{id}", "flow_run_delete", false),
@@ -45,6 +46,8 @@ pub(super) static ROUTES: &[routes::ApiRouteDef] = &[
         false,
     ),
     routes::ApiRouteDef::api("POST", "/api/v1/runs/{id}/cancel", "flow_cancel", false),
+    routes::ApiRouteDef::api("POST", "/api/v1/runs/{id}/pause", "flow_pause", false),
+    routes::ApiRouteDef::api("POST", "/api/v1/runs/{id}/continue", "flow_continue", false),
     routes::ApiRouteDef::json("POST", "/api/v1/runs/{id}/resume", "flow_resume"),
     routes::ApiRouteDef::json("POST", "/api/v1/runs/{id}/approve", "flow_approve"),
     routes::ApiRouteDef::json("POST", "/api/v1/flows/{id}/trigger", "flow_trigger"),
@@ -85,8 +88,17 @@ pub(super) static HANDLERS: &[(&str, HandlerKind)] = &[
         "flow_runs_clear",
         HandlerKind::Response(ApiFace::flow_runs_clear),
     ),
+    (
+        "flow_runs_clear_all",
+        HandlerKind::Response(ApiFace::flow_runs_clear_all),
+    ),
     ("flow_trigger", HandlerKind::Response(ApiFace::flow_trigger)),
     ("flow_cancel", HandlerKind::Response(ApiFace::flow_cancel)),
+    ("flow_pause", HandlerKind::Response(ApiFace::flow_pause)),
+    (
+        "flow_continue",
+        HandlerKind::Response(ApiFace::flow_continue),
+    ),
     ("flow_resume", HandlerKind::Response(ApiFace::flow_resume)),
     ("flow_approve", HandlerKind::Response(ApiFace::flow_approve)),
 ];
@@ -240,6 +252,12 @@ impl ApiFace {
         )
     }
 
+    /// `DELETE /api/v1/runs`: clear the finished records of every flow,
+    /// including child runs and their journal/snapshot/blob files.
+    pub(super) fn flow_runs_clear_all(&self, call: &ApiCall<'_>) -> Response {
+        flow_rpc(self, call, "flow.runs.clear_all", json!({}))
+    }
+
     /// `POST /api/v1/flows/{id}/trigger`: queue one manual run. The body is
     /// `{"input": {...}}`; an absent body queues an empty object. A full queue
     /// comes back as the daemon's conflict, which the console shows as-is.
@@ -262,6 +280,22 @@ impl ApiFace {
     /// refreshes instead of claiming it stopped something.
     pub(super) fn flow_cancel(&self, call: &ApiCall<'_>) -> Response {
         flow_rpc(self, call, "flow.cancel", json!({ "id": call.param("id") }))
+    }
+
+    /// `POST /api/v1/runs/{id}/pause`: stop scheduling new steps on a running
+    /// run. In-flight steps still settle; the run stays paused until continue.
+    pub(super) fn flow_pause(&self, call: &ApiCall<'_>) -> Response {
+        flow_rpc(self, call, "flow.pause", json!({ "id": call.param("id") }))
+    }
+
+    /// `POST /api/v1/runs/{id}/continue`: continue a run paused by an operator.
+    pub(super) fn flow_continue(&self, call: &ApiCall<'_>) -> Response {
+        flow_rpc(
+            self,
+            call,
+            "flow.continue",
+            json!({ "id": call.param("id") }),
+        )
     }
 
     /// `POST /api/v1/runs/{id}/resume`: continue a finished run from a step
@@ -344,10 +378,19 @@ impl ApiFace {
     pub(super) fn flow_runs_clear(&self, call: &ApiCall<'_>) -> Response {
         absent(call)
     }
+    pub(super) fn flow_runs_clear_all(&self, call: &ApiCall<'_>) -> Response {
+        absent(call)
+    }
     pub(super) fn flow_trigger(&self, call: &ApiCall<'_>) -> Response {
         absent(call)
     }
     pub(super) fn flow_cancel(&self, call: &ApiCall<'_>) -> Response {
+        absent(call)
+    }
+    pub(super) fn flow_pause(&self, call: &ApiCall<'_>) -> Response {
+        absent(call)
+    }
+    pub(super) fn flow_continue(&self, call: &ApiCall<'_>) -> Response {
         absent(call)
     }
     pub(super) fn flow_resume(&self, call: &ApiCall<'_>) -> Response {

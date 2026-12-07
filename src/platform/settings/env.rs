@@ -30,6 +30,8 @@ pub(crate) const ENV_KEYS: &[&str] = &[
     "flow_runs_store",
     "flow_runs_max",
     "flow_runs_keep_days",
+    "flow_runs_ring",
+    "flow_runs_ring_bytes",
     "flow_journal_fsync",
     "flow_journal_max_events",
     "flow_journal_max_bytes",

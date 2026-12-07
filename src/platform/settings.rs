@@ -78,6 +78,10 @@ pub struct Settings {
     pub flow_runs_max: Option<usize>,
     /// Finished run files older than this, 1..365 days.
     pub flow_runs_keep_days: Option<u32>,
+    /// 内存 run ring 的条数上限（1..=100000，默认 128）。
+    pub flow_runs_ring: Option<usize>,
+    /// 内存 run ring 的字节上限（1 MiB..=1 GiB，默认 2 MiB）。
+    pub flow_runs_ring_bytes: Option<usize>,
     /// journal 强制事件的落盘时机（`event` / `tick`，默认 tick，#691）。
     pub flow_journal_fsync: Option<JournalFsync>,
     /// 单 run 保留段的事件上限；0 = 不限（#691）。

@@ -266,6 +266,21 @@ fn flow_authoring_methods_parse() {
         panic!("flow.runs.clear did not parse");
     };
     assert_eq!(flow, "digest");
+    assert!(
+        matches!(
+            command("flow.runs.clear_all", json!({})),
+            Command::FlowRunsClearAll
+        ),
+        "flow.runs.clear_all did not parse"
+    );
+    let Command::FlowPause { run } = command("flow.pause", json!({"id": "r-1"})) else {
+        panic!("flow.pause did not parse");
+    };
+    assert_eq!(run, "r-1");
+    let Command::FlowContinue { run } = command("flow.continue", json!({"id": "r-1"})) else {
+        panic!("flow.continue did not parse");
+    };
+    assert_eq!(run, "r-1");
 
     let Command::FlowApprove { run, note } =
         command("flow.approve", json!({"id": "r-1", "note": "ok"}))

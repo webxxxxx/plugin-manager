@@ -126,7 +126,10 @@ function runFailures(run) {
 
 function runStateTag(run) {
   const state = runDisplayState(run);
-  const tag = flowTag(RUN_STATE_TEXT[state] || state, RUN_TAG[state] || 'off');
+  const text = state === 'paused' && run.pause_reason === 'manual'
+    ? '已暂停'
+    : (RUN_STATE_TEXT[state] || state);
+  const tag = flowTag(text, RUN_TAG[state] || 'off');
   if (state === 'partial') {
     const counts = runFailures(run);
     tag.title = '入口步骤成功，另有 ' + counts.failed + ' 个步骤失败、' + counts.skipped + ' 个跳过';
@@ -416,6 +419,19 @@ function flowLifecycle(flow) {
   };
 }
 
+// 操作列的暂停/恢复是 run 级动作：只有运行中的 run 能暂停，只有被操作员
+// 手动暂停的 run 能继续。gate/interrupted 的 paused 走各自审批/恢复入口。
+function runLifecycle(run) {
+  if (!run) return null;
+  if (run.state === 'running') {
+    return { kind: 'pause', label: '暂停', icon: 'pause' };
+  }
+  if (run.state === 'paused' && run.pause_reason === 'manual') {
+    return { kind: 'continue', label: '恢复', icon: 'resume' };
+  }
+  return null;
+}
+
 function flowRow(flow) {
   const tr = flowEl('tr');
   const lifecycle = flowLifecycle(flow);
@@ -494,12 +510,15 @@ function flowRow(flow) {
     title: '节点编辑器',
     run: function () { openFlowEditor(flow.id); }
   }));
-  box.appendChild(rowActionButton({
-    icon: lifecycle.icon,
-    label: lifecycle.label + ' ' + flow.id,
-    title: running ? '暂停（停止触发并取消活动 run）' : '恢复（重新装载触发器）',
-    run: function () { actFlow(flow.id, lifecycle.kind); }
-  }));
+  const runAction = runLifecycle(run);
+  if (runAction) {
+    box.appendChild(rowActionButton({
+      icon: runAction.icon,
+      label: runAction.label + ' ' + run.id,
+      title: runAction.kind === 'pause' ? '暂停这条运行（已派发的步骤继续收尾）' : '继续这条暂停的运行',
+      run: function () { actRun(run.id, runAction.kind); }
+    }));
+  }
   box.appendChild(rowActionButton({
     icon: 'history',
     label: '运行记录 ' + flow.id,
@@ -535,6 +554,30 @@ function actFlow(id, kind) {
     lock(false);
     refreshFlows();
   });
+}
+
+function actRun(id, kind) {
+  if (BUSY) return;
+  lock(true);
+  const label = kind === 'pause' ? '暂停' : '恢复';
+  api('/api/v1/runs/' + encodeURIComponent(id) + '/' + kind, { method: 'POST' })
+    .then(function () {
+      toast(label + ' ' + id + ' 成功', 'ok');
+    })
+    .catch(function (error) {
+      toast(label + ' ' + id + ' 失败：' + error.message, 'err');
+    })
+    .finally(function () {
+      lock(false);
+      refreshFlows();
+      if (RUN_HISTORY) {
+        api('/api/v1/runs').then(function (data) {
+          FLOW_RUNS = data.runs || [];
+          HISTORY_RUNS = data.runs || [];
+          renderRunHistory();
+        }).catch(function () {});
+      }
+    });
 }
 
 function deleteFlow(flow) {
@@ -946,6 +989,15 @@ function renderRunHistory() {
       title: '查看详情',
       run: function () { openRunDetail(state.flow, run.id); }
     }));
+    const runAction = runLifecycle(run);
+    if (runAction) {
+      actions.appendChild(rowActionButton({
+        icon: runAction.icon,
+        label: runAction.label + ' ' + run.id,
+        title: runAction.kind === 'pause' ? '暂停这条运行（已派发的步骤继续收尾）' : '继续这条暂停的运行',
+        run: function () { actRun(run.id, runAction.kind); }
+      }));
+    }
     const active = run.state === 'queued' || run.state === 'running';
     actions.appendChild(rowActionButton({
       icon: 'remove',
@@ -1011,6 +1063,35 @@ function clearRuns(flowId) {
       })
       .catch(function (error) {
         if (String(error.message) !== '需要登录') toast('清空运行记录失败：' + error.message, 'err');
+      })
+      .finally(function () {
+        lock(false);
+      });
+  });
+}
+
+function clearAllRuns() {
+  if (BUSY) return;
+  confirmAction({
+    title: '清空所有运行数据',
+    message: '删除所有 flow 的已结束运行记录，并清掉它们的 journal、snapshot 与 blob？运行中的记录会保留。',
+    confirmLabel: '清空全部'
+  }).then(function (ok) {
+    if (!ok) return;
+    lock(true);
+    return api('/api/v1/runs', { method: 'DELETE' })
+      .then(function (reply) {
+        toast('已清空 ' + Number(reply.removed || 0) + ' 条运行记录', 'ok');
+        return api('/api/v1/runs');
+      })
+      .then(function (data) {
+        FLOW_RUNS = data.runs || [];
+        HISTORY_RUNS = data.runs || [];
+        renderRunHistory();
+        refreshFlows();
+      })
+      .catch(function (error) {
+        if (String(error.message) !== '需要登录') toast('清空运行数据失败：' + error.message, 'err');
       })
       .finally(function () {
         lock(false);
@@ -1190,9 +1271,38 @@ function stepRow(run, step) {
   if (step.skip_reason) meta.push('跳过：' + step.skip_reason);
   if (step.resumed) meta.push('沿用 journal 记录');
   main.appendChild(flowEl('div', 'step-meta', meta.join(' · ')));
-  if (step.output_preview) {
-    main.appendChild(flowEl('div', 'preview' + (step.state === 'failed' ? ' bad' : ''), step.output_preview));
-  }
+  // 每步的输入/输出默认折叠；只有点按钮才在原来放输出的位置展开。
+  const io = flowEl('div', 'step-io');
+  const data = flowEl('pre', 'preview step-io-data');
+  data.hidden = true;
+  let shownKind = null;
+  const sources = {
+    input: step.input_preview || '',
+    output: step.output_preview || ''
+  };
+  Object.keys(sources).forEach(function (kind) {
+    const button = flowEl('button', 'step-io-btn', kind === 'input' ? '输入' : '输出');
+    button.type = 'button';
+    button.setAttribute('aria-label', (kind === 'input' ? '查看输入 ' : '查看输出 ') + step.id);
+    button.setAttribute('aria-expanded', 'false');
+    button.onclick = function () {
+      if (shownKind === kind) {
+        data.hidden = true;
+        shownKind = null;
+        button.setAttribute('aria-expanded', 'false');
+        return;
+      }
+      shownKind = kind;
+      data.textContent = sources[kind] || '（没有记录）';
+      data.hidden = false;
+      Array.prototype.forEach.call(io.querySelectorAll('.step-io-btn'), function (item) {
+        item.setAttribute('aria-expanded', item === button ? 'true' : 'false');
+      });
+    };
+    io.appendChild(button);
+  });
+  io.appendChild(data);
+  main.appendChild(io);
   if (step.detail) main.appendChild(flowEl('div', 'preview bad', step.detail));
   if (step.loop) main.appendChild(loopBlock(step.loop));
   row.appendChild(main);

@@ -212,6 +212,9 @@ pub fn generated(settings: &Settings) -> String {
          # flow_runs_store = file\n\
          # flow_runs_max = 1000\n\
          # flow_runs_keep_days = 7\n\
+         # 内存 ring：活跃 run 加最近记录，条数与字节先到先淘汰（`flow runs` 的数据源）。\n\
+         # flow_runs_ring = 128\n\
+         # flow_runs_ring_bytes = 2097152\n\
          # journal（#691）：强制事件何时落盘（tick 同一 tick 一次 commit，event\n\
          # 每条立即 fsync）；上限两个阈值先到先触发（0 = 不限，字节只算 journal\n\
          # segments）；超限动作 pause（默认）/ compact / fail。引擎已接线（#692）。\n\
