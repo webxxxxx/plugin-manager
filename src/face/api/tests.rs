@@ -934,6 +934,7 @@ fn orchestration_routes_are_registered_with_the_console_contract() {
     let face = face();
     for (method, path) in [
         ("GET", "/api/v1/flows"),
+        ("GET", "/api/v1/flows/events"),
         ("GET", "/api/v1/flows/logs"),
         ("GET", "/api/v1/flows/targets"),
         ("DELETE", "/api/v1/flows/logs"),
@@ -950,6 +951,10 @@ fn orchestration_routes_are_registered_with_the_console_contract() {
         let route = face
             .route(method, path)
             .unwrap_or_else(|| panic!("{method} {path} is not routed"));
+        if path == "/api/v1/flows/events" {
+            assert_eq!(route.dispatch, Dispatch::Inline, "SSE route");
+            continue;
+        }
         assert_eq!(route.dispatch, Dispatch::Blocking, "{method} {path}");
         if method == "POST" && path == "/api/v1/runs/r-1/resume" {
             assert!(matches!(route.body, BodyPolicy::Buffered { .. }));

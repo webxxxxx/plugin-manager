@@ -101,6 +101,9 @@ fn runs(engine: &Engine) -> Vec<Value> {
                 "error": run.error,
                 "resumed_from": run.resumed_from,
                 "resumed_force": run.resumed_force,
+                "pause_reason": run.pause_reason,
+                "gate_step": run.gate_step,
+                "paused_at": run.paused_at,
                 "failed_steps": failed,
                 "skipped_steps": skipped,
             })

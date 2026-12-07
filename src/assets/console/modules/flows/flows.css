@@ -37,7 +37,8 @@ button.trig:hover { border-color:#bfd0f4; background:#f7faff; color:var(--brand)
 .run-title { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
 .run-id { font-family:var(--mono); font-size:13px; font-weight:650; overflow-wrap:anywhere; }
 .run-approve { display:flex; align-items:center; gap:6px; }
-.run-approve-note { width:min(220px, 40vw); }
+.run-approve-note { width:min(240px, 40vw); padding:6px 9px; border:1px solid var(--line); border-radius:8px; background:#fff; color:var(--ink); font:inherit; font-size:12px; }
+.run-approve-note:focus { outline:2px solid rgba(47,111,237,.3); outline-offset:1px; border-color:var(--brand); }
 .run-meta { display:grid; grid-template-columns:1fr 1fr; gap:6px 12px; margin:12px 0; padding:10px 12px; background:#fafbfe; border:1px solid var(--line-soft); border-radius:10px; }
 .run-meta dt { color:var(--faint); font-size:11px; }
 .run-meta dd { margin:2px 0 0; font-size:12px; overflow-wrap:anywhere; }
