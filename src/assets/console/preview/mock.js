@@ -123,6 +123,15 @@
 
   const runs = [
     {
+      id: "run-20261204-090000",
+      flow: "daily-report",
+      state: "running",
+      queued_at: iso(-60000),
+      started_at: iso(-59000),
+      trigger: { kind: "manual" },
+      steps: [{ id: "main", state: "running", started_at: iso(-59000) }],
+    },
+    {
       id: "run-20261204-081500",
       flow: "daily-report",
       state: "succeeded",

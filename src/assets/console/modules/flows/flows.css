@@ -27,12 +27,10 @@ button.trig:hover { border-color:#bfd0f4; background:#f7faff; color:var(--brand)
 .trig-add:hover:not(:disabled) { border-color:var(--brand); color:var(--brand); background:#f7faff; }
 .trig-add:active:not(:disabled) { transform:none; }
 .flow-run { display:grid; grid-template-columns:88px minmax(0,1fr); align-items:center; column-gap:6px; }
-.flow-run-state { display:flex; min-width:0; }
-/* All run badges take the same width; the time text starts at the same x even
-   when one row says 运行中 and another 成功 (#704). */
-.flow-run-state .tag { width:100%; justify-content:center; }
-.flow-run-time { font-size:11.5px; font-variant-numeric:tabular-nums; white-space:nowrap; }
-.tag.run { background:var(--brand-soft); color:var(--brand); border-color:#d3e2ff; }
+.flow-run-state { display:flex; min-width:0; justify-content:center; }
+/* 徽标保持自然宽度、在固定列内居中；时间文本因此从同一个 x 开始（#704）。 */
+.flow-run-detail { font-size:11.5px; font-variant-numeric:tabular-nums; }
+.tag.info { background:var(--brand-soft); color:var(--brand); border-color:#d3e2ff; }
 /* The two icon actions always fit one line; nowrap also stops the table's
    auto layout from sizing the column for a single button and stacking them. */
 .flow-actions { display:flex; gap:6px; justify-content:flex-end; flex-wrap:nowrap; }
