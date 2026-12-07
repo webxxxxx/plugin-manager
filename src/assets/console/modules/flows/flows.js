@@ -1683,7 +1683,7 @@ function connectFlowEvents() {
     FLOW_EVENTS_ATTEMPT = 0;
     stopRunPoll();
   };
-  source.onmessage = function (event) {
+  source.addEventListener('snapshot', function (event) {
     let snapshot;
     try {
       snapshot = JSON.parse(event.data);
@@ -1692,7 +1692,7 @@ function connectFlowEvents() {
     }
     applyFlowsSnapshot(snapshot.flows || [], snapshot.runs || []);
     if (RUN_DIALOG && RUN_DIALOG.active) refreshRunDialog();
-  };
+  });
   source.onerror = function () {
     FLOW_EVENTS_LIVE = false;
     try { source.close(); } catch (_) {}
