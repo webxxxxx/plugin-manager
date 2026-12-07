@@ -26,7 +26,8 @@
 | 域 | 内容 |
 |---|---|
 | IR | `flow/2.0` 文档、校验、Plan、内容哈希 |
-| 执行引擎 | run 状态机、scheduler、capability router、journal、事件流、human wait、恢复 |
+| 执行引擎 | run 状态机、scheduler、capability router、事件流、human wait、恢复 |
+| Journal | append-only 事件、snapshot、`Last-Event-ID` 重放、保留/清理、同机崩溃恢复 |
 | 编辑器 | 画布、节点/连线、属性、参数映射、校验、试运行、布局持久化 |
 | 控制面 | `/api/v1/flows`、`/api/v1/runs` 的 v4 投影；console 编排页 |
 | CLI | 仍然叫 `flow`，不新增 `flow2`/`flow4` 命令 |
@@ -139,11 +140,14 @@
 
 ### 3.2 执行引擎
 
+**journal 是 P1 的第一交付，不是 run 记录的附属品。** 没有 append-only journal
+就没有暂停/恢复、SSE 重放和崩溃后的确定性；run 记录只是它的物化视图。
+
 | ID | 需求 | 验收 |
 |---|---|---|
 | ENG-1 | run 异步、持久 | 启动返回 id；刷新/重启可查 |
 | ENG-2 | run 状态机 | `queued/running/succeeded/failed/cancelled`；`paused(gate/wait_input/interrupted)` |
-| ENG-3 | journal 权威 | 事件 append-only；snapshot 只做物化 |
+| ENG-3 | journal 权威 | dispatch 前写 intent、完成后写 result；事件 append-only；snapshot 只做物化，可重建 |
 | ENG-4 | 事件流 | SSE 支持快照 + `Last-Event-ID` 重放 |
 | ENG-5 | 调度 | 边 `on/when`、join、region、subflow、跳过与 `partial` |
 | ENG-6 | capability router | `uses` → binding；timeout/retry/cache/stream；effect/idempotency 安全门 |
@@ -201,7 +205,9 @@
 | 阶段 | 内容 | 状态 |
 |---|---|---|
 | P0 | 文档、校验、Plan、哈希；`flow validate` v2 | **已完成**，提交 `059b320b`、`5f2bedea`，52 tests |
-| P1 | 执行引擎：run/journal/events、scheduler、router | 未开始 |
+| P1-A | run 状态机 + **journal** + SSE 事件流 | 未开始，第一优先级 |
+| P1-B | scheduler：边/join/region/subflow | 未开始 |
+| P1-C | capability router：bindings/retry/cache/stream | 未开始 |
 | P2 | 编辑器：模型/映射、画布/属性/试运行 | 未开始 |
 | P3 | human/wait、幂等提交、恢复 | 未开始 |
 | P4 | 控制面/console 切换，删除旧引擎与 v1 编辑器 | 未开始 |
