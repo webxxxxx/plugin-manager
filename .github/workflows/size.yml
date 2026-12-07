@@ -3,9 +3,10 @@ name: size
 # The size gate runs for pull requests, nightly, and by hand. A merge into main
 # does not re-measure what the nightly already covers (#320).
 #
-# Desktop rows measure the `--features gui` build, because that is what the
-# release archive ships (ADR-0036); measuring the default build would put the
-# 30 MB budget on a binary nobody downloads (#412, cf. #322).
+# Every row measures the build its release archive ships: the ARM embedded
+# rows are http-only (no flow), x86_64 keeps the default set, and desktop rows
+# use the `--features gui` build (ADR-0036). Measuring a different build would
+# put the budget on a binary nobody downloads (#412, cf. #322).
 on:
   pull_request:
   workflow_dispatch:
@@ -22,10 +23,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target:
-          - x86_64-unknown-linux-musl
-          - aarch64-unknown-linux-musl
-          - armv7-unknown-linux-musleabihf
+        include:
+          - target: x86_64-unknown-linux-musl
+            features: ""
+          # The two ARM embedded rows ship the http-only build, so measure
+          # that one instead of a leaner/bigger stand-in.
+          - target: aarch64-unknown-linux-musl
+            features: http
+          - target: armv7-unknown-linux-musleabihf
+            features: http
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -40,11 +46,25 @@ jobs:
       - name: Install cargo-zigbuild
         run: cargo install cargo-zigbuild --version 0.24.1 --locked
       - name: Build
-        run: cargo zigbuild --release --target ${{ matrix.target }}
-      - name: Assert orchestration is in the measured build
-        # The 2 MB budget is for the default features; a lean build would be
-        # smaller but would not be what a release ships.
-        run: python3 tools/check_features.py --binary "target/${{ matrix.target }}/release/svcd" --expect flow
+        env:
+          FEATURES: ${{ matrix.features }}
+        run: |
+          set -euo pipefail
+          args=()
+          if [ -n "$FEATURES" ]; then
+            args=(--no-default-features --features "$FEATURES")
+          fi
+          cargo zigbuild --release --target "${{ matrix.target }}" "${args[@]}"
+      - name: Assert the measured build matches the release
+        # The 2 MB budget is for what each row ships: x86_64 keeps the default
+        # set (flow included), the two ARM rows are http-only.
+        run: |
+          set -euo pipefail
+          if [ "${{ matrix.features }}" = "http" ]; then
+            python3 tools/check_features.py --binary "target/${{ matrix.target }}/release/svcd" --expect no-flow
+          else
+            python3 tools/check_features.py --binary "target/${{ matrix.target }}/release/svcd" --expect flow
+          fi
       - name: Measure
         run: |
           python3 tools/measure_size.py \

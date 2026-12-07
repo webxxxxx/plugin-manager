@@ -1558,15 +1558,99 @@ const CHECKS = [
       if (!body.includes("compareVersions(available.facts.version, service.version) > 0")) {
         throw new Error("the upgrade button must require a strictly newer catalog version");
       }
-      if (!body.includes("disabled: !newer,")) {
-        throw new Error("the upgrade button must start disabled until a newer version is known");
+      if (!/if \(newer\) \{\s*actions\.push\(\{\s*label: '升级'/.test(body)) {
+        throw new Error("the upgrade action must only be built for a strictly newer version");
       }
-      return "an upgrade is offered only for a strictly newer catalog version";
+      return "an upgrade action exists only for a strictly newer catalog version";
     },
     mutate(page) {
       return page.replace(
         "compareVersions(available.facts.version, service.version) > 0",
         "compareVersions(available.facts.version, service.version) >= 0",
+      );
+    },
+  },
+  {
+    id: "system-core-upgrade-is-hidden-not-disabled",
+    run(page) {
+      const body = functionBody(page, "systemComponentsPage");
+      if (body.includes("disabled: !newer")) {
+        throw new Error("the upgrade action must be hidden, not disabled, when the build is current");
+      }
+      return "a current system component has no upgrade button";
+    },
+    mutate(page) {
+      return page.replace(
+        "          label: '升级',\n          kind: 'primary',",
+        "          label: '升级',\n          kind: 'primary',\n          disabled: !newer,",
+      );
+    },
+  },
+  {
+    id: "system-core-rows-name-the-id-and-show-size",
+    run(page) {
+      const body = functionBody(page, "systemComponentsPage");
+      for (const needle of ["name: service.id", "name: facts.id"]) {
+        if (!body.includes(needle)) {
+          throw new Error("a system component row must be named by its id: " + needle);
+        }
+      }
+      // Both row shapes carry a size, from their own source; deleting either
+      // meta line is the regression this guards.
+      const installed = /name: service\.id,[\s\S]{0,700}?meta: metaParts\.join/;
+      const catalog = /name: facts\.id,[\s\S]{0,700}?meta: sizeText/;
+      if (!installed.test(body) || !catalog.test(body)) {
+        throw new Error("installed and catalog-only rows must each pass their size to the row");
+      }
+      if ((body.match(/settingsBytesText\(size\)/g) || []).length < 2) {
+        throw new Error("both row shapes must format the size they pass to the row");
+      }
+      return "system component rows show the id and the installed/package size";
+    },
+    mutate(page) {
+      return page.replace("meta: metaParts.join(' · '),", "meta: '',");
+    },
+  },
+  {
+    id: "system-core-size-is-rendered",
+    run(page) {
+      const row = functionBody(page, "buildRow");
+      if (!row.includes("if (spec.meta)") || !row.includes("meta.textContent = spec.meta")) {
+        throw new Error("buildRow must render the row's size/meta line");
+      }
+      return "the system component row renders the size/meta line";
+    },
+    mutate(page) {
+      return page.replace("    if (spec.meta) {", "    if (false) {");
+    },
+  },
+  {
+    id: "opening-a-plugin-does-not-announce-starting",
+    run(page) {
+      if (functionBody(page, "ensureStarted").includes("正在启动")) {
+        throw new Error("opening a plugin must not show a starting toast");
+      }
+      return "opening a plugin does not announce a start";
+    },
+    mutate(page) {
+      return page.replace(
+        "  lock(true);\n  try {\n    // 点插件就是直接进界面",
+        "  lock(true);\n  try {\n    toast('正在启动 ' + name + '…');\n    // 点插件就是直接进界面",
+      );
+    },
+  },
+  {
+    id: "desktop-open-does-not-announce-starting",
+    run(page) {
+      if (functionBody(page, "ensurePluginRunning").includes("正在启动")) {
+        throw new Error("the desktop open overlay must not say the plugin is starting");
+      }
+      return "the desktop open overlay does not announce a start";
+    },
+    mutate(page) {
+      return page.replace(
+        "    await api('/api/v1/services/' + encodeURIComponent(id) + '/start', { method: 'POST' });\n    setDesktopBoot('等待插件就绪…');",
+        "    await api('/api/v1/services/' + encodeURIComponent(id) + '/start', { method: 'POST' });\n    setDesktopBoot('正在启动插件…');",
       );
     },
   },

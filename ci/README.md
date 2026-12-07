@@ -20,8 +20,9 @@ signed package for one target:
 
 - Each package job runs, before `package_release.py`:
   1. `python3 tools/core_packages.py --catalog <raw core.json> --target <target>
-     --outdir incoming/core` — selects the rows for the target, downloads
-     `url`, checks the catalog's `size`, asserts the package's own manifest
+     --outdir incoming/core` — downloads the rows named by `PACKAGE_CORE_LIST`
+     (`mcp,store` by default; unset means every core, an empty value ships
+     none), checks the catalog's `size`, asserts the package's own manifest
      declares `"kind": "core"`, and writes `incoming/core/files.txt` (empty when
      the target has no row);
   2. `plugin verify <file> --pubkey src/assets/signing.pub` for every listed
