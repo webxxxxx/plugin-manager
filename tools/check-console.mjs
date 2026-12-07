@@ -3811,6 +3811,54 @@ const CHECKS = [
     },
   },
   {
+    id: "run-status-column-keeps-two-columns",
+    run(page) {
+      const row = functionBody(page, "flowRow");
+      for (const needle of [
+        "flowEl('span', 'flow-run-state')",
+        "'flow-run-time muted'",
+        "runState.appendChild(runStateTag(run))",
+        "flowDuration(run) + ' · ' + flowAgo",
+      ]) {
+        if (!row.includes(needle)) {
+          throw new Error("the run status cell lost its stable columns: " + needle);
+        }
+      }
+      const grid = cssRule(page, ".flow-run");
+      if (!grid || !/grid-template-columns:\s*88px/.test(grid)) {
+        throw new Error("the run status cell is not a fixed badge + time grid");
+      }
+      const badge = cssRule(page, ".flow-run-state .tag");
+      if (!badge || !/width:\s*100%/.test(badge)) {
+        throw new Error("run badges do not share one width");
+      }
+      const time = cssRule(page, ".flow-run-time");
+      if (!time || !/font-variant-numeric:\s*tabular-nums/.test(time)) {
+        throw new Error("run duration digits are not tabular, so the text jitters");
+      }
+      return "the run status cell keeps a fixed badge column and tabular time";
+    },
+    mutate(page) {
+      return page.replace("grid-template-columns:88px", "grid-template-columns:auto");
+    },
+  },
+  {
+    id: "running-run-badge-is-not-success-green",
+    run(page) {
+      if (!page.includes("running:'run'")) {
+        throw new Error("running still uses the success tag class");
+      }
+      const rule = cssRule(page, ".tag.run");
+      if (!rule || !/background:var\(--brand-soft\)/.test(rule) || !/color:var\(--brand\)/.test(rule)) {
+        throw new Error("the running tag has no blue style of its own");
+      }
+      return "running runs use a blue badge; success keeps the green one";
+    },
+    mutate(page) {
+      return page.replace("running:'run'", "running:'on'");
+    },
+  },
+  {
     id: "flow-state-labels-are-chinese",
     run(page) {
       const run = functionBody(page, "runStateTag");

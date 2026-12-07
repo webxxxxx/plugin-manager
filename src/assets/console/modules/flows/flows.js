@@ -21,7 +21,7 @@ let RUN_DIALOG = null;
 let RUN_TIMER = null;
 let RUN_HISTORY = null;
 let HISTORY_RUNS = null;
-const RUN_TAG = { queued:'warn', running:'on', paused:'warn', succeeded:'on', partial:'warn', failed:'bad', cancelled:'off' };
+const RUN_TAG = { queued:'warn', running:'run', paused:'warn', succeeded:'on', partial:'warn', failed:'bad', cancelled:'off' };
 const STEP_DOT = { succeeded:'ok', failed:'bad', running:'warn', pending:'off', skipped:'off', cancelled:'off', interrupted:'warn' };
 const STEP_TAG = { succeeded:'on', failed:'bad', running:'warn', pending:'off', skipped:'off', cancelled:'off', interrupted:'warn' };
 // The record keeps the wire states in English; the console speaks Chinese.
@@ -472,12 +472,12 @@ function flowRow(flow) {
   const last = flowEl('td');
   const run = latestRun(flow.id);
   const line = flowEl('div', 'flow-run');
-  if (run) {
-    line.appendChild(runStateTag(run));
-    line.appendChild(flowEl('span', 'muted', flowDuration(run) + ' · ' + flowAgo(run.finished_at || run.queued_at)));
-  } else {
-    line.appendChild(flowEl('span', 'muted', '还没有运行'));
-  }
+  // 状态徽标和时间各占一格：徽标宽度固定，时间数字等宽，四行才对得齐。
+  const runState = flowEl('span', 'flow-run-state');
+  if (run) runState.appendChild(runStateTag(run));
+  line.appendChild(runState);
+  line.appendChild(flowEl('span', 'flow-run-time muted',
+    run ? flowDuration(run) + ' · ' + flowAgo(run.finished_at || run.queued_at) : '还没有运行'));
   last.appendChild(line);
 
   const actions = flowEl('td');
