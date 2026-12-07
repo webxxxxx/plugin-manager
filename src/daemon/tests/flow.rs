@@ -308,7 +308,7 @@ fn a_reload_rearms_a_changed_definition_and_cancels_its_queued_runs() {
     // A changed definition arrives through the registry (what svc.reload does).
     let changed = json!({
         "steps": [{"id": "ping", "target": "svc.version"}],
-        "triggers": [{"id": "changed", "kind": "cron", "expr": "0 2 * * *"}]
+        "triggers": [{"id": "changed", "kind": "cron", "expr": "0 0 2 * * *"}]
     });
     daemon
         .host

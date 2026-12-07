@@ -1378,7 +1378,8 @@ fn a_flow_definition_boots_running_and_is_visible() {
 
     // `svc reload` reinstalls a changed definition and re-arms its plan.
     let mut changed = flow.clone();
-    changed["flow"]["triggers"][0] = json!({"id": "changed", "kind": "cron", "expr": "0 2 * * *"});
+    changed["flow"]["triggers"][0] =
+        json!({"id": "changed", "kind": "cron", "expr": "0 0 2 * * *"});
     fs::write(
         sandbox.config.join("services.d").join("nightly.json"),
         serde_json::to_vec_pretty(&changed).expect("serialize flow"),

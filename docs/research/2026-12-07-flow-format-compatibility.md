@@ -595,7 +595,7 @@ step 之间**没有依赖语法**，只能顺序执行；「并行」只在 job 
 | 9 | 表达式语言 | **任意 JS**（vm 沙箱） | `{{#id.field#}}` + Jinja2 + Python/JS 代码节点 | 受限表达式（宽松相等） | 封闭算子集（严格类型） | 纯取值/比较可翻译；`$if/$default/$map` 有对应；其余**拒绝** |
 | 10 | 表达式作用域 | 当前 item + 任意已执行节点（按名） | `<node_id>.<field>` + `sys.*` + 环境/会话变量 | 12 个上下文对象 | `/input /const /steps/<祖先> /reply /item /index /acc /chunk /run` | n8n「任意节点」→必须补 `needs`（否则加载期拒绝）；`sys.*`→`/run` 或丢弃 |
 | 11 | 触发器·手动 | `manualTrigger` 节点 | User Input start | `workflow_dispatch` | 入口能力（`capability`）+ `flow.trigger` | 手动触发→`capability`；`inputs`→`input_schema` |
-| 12 | 触发器·定时 | `scheduleTrigger`（6 段 cron/间隔，多条规则，错过策略） | `trigger-schedule` | `on.schedule`（5 段 cron，UTC） | `interval`/`cron`（5 段 + 固定 offset） | 6 段 cron 的秒段**必须整除**否则拒绝；错过策略丢弃 |
+| 12 | 触发器·定时 | `scheduleTrigger`（6 段 cron/间隔，多条规则，错过策略） | `trigger-schedule` | `on.schedule`（5 段 cron，UTC） | `interval`/`cron`（6 段 + 固定 offset，2026-12-08 #705 起） | n8n 6 段直接映射；GHA 5 段补秒 0；错过策略丢弃 |
 | 13 | 触发器·事件 | `webhook`/app trigger 节点 | `trigger-webhook`/`trigger-plugin` | 全部 `on.*` 事件 | **无** | 只能降级为「入口能力 + 外部调用」，或拒绝并报告 |
 | 14 | 错误策略（节点级） | `onError` 三态 + `continueOnFail` | `None`/`Default Value`/`Fail Branch` | step `continue-on-error` | `on_error: fail/continue` | `continueRegularOutput`/`Default Value`→`continue`；`stopWorkflow`→`fail` |
 | 15 | 错误分支 | `continueErrorOutput` 走额外端口 | Fail Branch（橙色边） | `if: failure()` 的后续 step | **部分**（`when` 可读 `/steps/<id>/status`·`class`） | 错误分支 step 用 `join: best_effort` + `when: {"$exists":"/steps/x/class"}`；读不到 detail、失败 step 无 output、run 终态记账不同 → 报告标不等价 |
@@ -964,7 +964,7 @@ jobs:
 
 | 现象 | 风险 | 处置 |
 |---|---|---|
-| n8n `scheduleTrigger` 用 **6 段 cron（带秒）** 或多条 Trigger Rule | 我们是 5 段 + 固定 offset，秒段无法表达 | 秒段为 0 → 降级为 5 段；非 0 → **拒绝**并报告；多条规则拆成多个 `triggers[]`（上限 8） |
+| n8n `scheduleTrigger` 用 **6 段 cron（带秒）** 或多条 Trigger Rule | 我们是 6 段 + 固定 offset（#705 起），秒段可直接表达 | 直接映射；GHA 5 段补秒 0；多条规则拆成多个 `triggers[]`（上限 8） |
 | GHA `on.schedule` 是 UTC；n8n 时区取 workflow/实例 | 时区不一致 → 触发时间整体偏移 | 必须显式要时区；缺失时**按 UTC 解释并写进报告**，不猜 |
 | n8n webhook / Dify webhook / GHA `on.push` 等**事件触发** | 我们**没有事件触发器** | 一律降级为「入口能力 + 外部调用」；不能自动变成定时器（会改变语义） |
 | n8n「错过执行」策略（补跑/丢弃） | 我们是队列 + 丢弃 | 丢弃语义与默认一致；补跑策略**报告为不支持** |

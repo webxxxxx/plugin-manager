@@ -14,7 +14,7 @@
     },
     "triggers": [
       {"id": "hourly", "kind": "interval", "every_secs": 3600},
-      {"id": "nightly", "kind": "cron", "expr": "0 3 * * *", "tz": "+08:00"}
+      {"id": "nightly", "kind": "cron", "expr": "0 0 3 * * *", "tz": "+08:00"}
     ],
     "steps": [
       {

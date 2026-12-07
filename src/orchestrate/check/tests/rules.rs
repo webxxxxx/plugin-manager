@@ -8,7 +8,7 @@ fn triggers_parse_interval_and_cron() {
         "steps": [step("ping", "svc.version")],
         "triggers": [
             {"id": "every-minute", "kind": "interval", "every_secs": 60},
-            {"id": "nightly", "kind": "cron", "expr": "0 2 * * *", "tz": "+08:00"}
+            {"id": "nightly", "kind": "cron", "expr": "0 0 2 * * *", "tz": "+08:00"}
         ]
     });
     let parsed = parse(&value).expect("valid triggers");
@@ -36,10 +36,11 @@ fn trigger_errors_use_flow_trigger() {
         json!({"id": "t", "kind": "interval", "every_secs": "60"}),
         json!({"id": "t", "kind": "interval", "every_secs": 60, "expr": "* * * * *"}),
         json!({"id": "t", "kind": "cron"}),
-        json!({"id": "t", "kind": "cron", "expr": "* * * * * *"}),
-        json!({"id": "t", "kind": "cron", "expr": "0 0 30 2 *"}),
-        json!({"id": "t", "kind": "cron", "expr": "0 2 * * *", "tz": "+15:00"}),
-        json!({"id": "t", "kind": "cron", "expr": "0 2 * * *", "tz": "Asia/Shanghai"}),
+        json!({"id": "t", "kind": "cron", "expr": "* * * * *"}),
+        json!({"id": "t", "kind": "cron", "expr": "* * * * * * *"}),
+        json!({"id": "t", "kind": "cron", "expr": "0 0 0 30 2 *"}),
+        json!({"id": "t", "kind": "cron", "expr": "0 0 2 * * *", "tz": "+15:00"}),
+        json!({"id": "t", "kind": "cron", "expr": "0 0 2 * * *", "tz": "Asia/Shanghai"}),
         json!({"kind": "interval", "every_secs": 60}),
         json!({"id": "Bad", "kind": "interval", "every_secs": 60}),
         json!({"id": "t", "kind": "interval", "every_secs": 60, "extra": 1}),
@@ -66,8 +67,8 @@ fn trigger_errors_use_flow_trigger() {
 }
 
 #[test]
-fn a_six_field_or_unknown_macro_is_a_trigger_error() {
-    for expr in ["0 0 0 * * *", "@reboot"] {
+fn a_five_field_or_unknown_macro_is_a_trigger_error() {
+    for expr in ["0 0 * * *", "@reboot"] {
         let mut value = minimal();
         value["triggers"] = json!([{"id": "t", "kind": "cron", "expr": expr}]);
         assert_eq!(code(&value), Code::Trigger, "{expr}");

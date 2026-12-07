@@ -100,7 +100,7 @@
       desc: "每天汇总插件日志并生成报告",
       state: "running",
       enabled: true,
-      declared_triggers: [{ id: "every-morning", kind: "cron", expr: "0 8 * * *" }],
+      declared_triggers: [{ id: "every-morning", kind: "cron", expr: "0 0 8 * * *" }],
       triggers: [{ id: "every-morning", kind: "cron", next_at: iso(3600 * 1000) }],
     },
     {
@@ -312,7 +312,7 @@
             { id: "notify", target: "svc.health", needs: ["scan"], timeout: 5 },
           ],
           capability: { name: "daily", desc: "每天生成一份报告", output: "notify", effect: "write", idempotent: false },
-          triggers: [{ id: "every-morning", kind: "cron", expr: "0 8 * * *" }],
+          triggers: [{ id: "every-morning", kind: "cron", expr: "0 0 8 * * *" }],
         },
       },
       file: "flows/daily-report.json",
