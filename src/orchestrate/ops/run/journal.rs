@@ -196,6 +196,7 @@ impl ActiveRun {
     }
 
     /// `step.settled`：写回 run 记录之后的终态与 mapped output。
+    #[allow(clippy::too_many_arguments)] // 事件字段逐列传入，拆结构体只多一层解包
     pub(crate) fn record_settled(
         &mut self,
         id: &str,
@@ -276,6 +277,7 @@ impl ActiveRun {
         self.append_forced(kind, now_ms, env)
     }
 
+    #[allow(clippy::too_many_arguments)] // 同上：恢复决定的字段直接对应事件列
     pub(crate) fn record_recovery(
         &mut self,
         id: &str,
