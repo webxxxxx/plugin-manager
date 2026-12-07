@@ -259,7 +259,7 @@ pub(super) const FLOW_KEYS: &[ConfKey] = &[
     },
     ConfKey {
         key: "flow_retry_backoff_max_ms",
-        label: "重试退避硬帽",
+        label: "重试退避上限",
         group: Group::Flow,
         kind: Kind::Count,
         default: "5000（0..30000，毫秒）",

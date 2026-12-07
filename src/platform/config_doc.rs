@@ -170,6 +170,14 @@ mod tests {
     }
 
     #[test]
+    fn the_retry_backoff_label_says_upper_bound() {
+        let entry = conf_keys()
+            .find(|entry| entry.key == "flow_retry_backoff_max_ms")
+            .expect("flow_retry_backoff_max_ms");
+        assert_eq!(entry.label, "重试退避上限");
+    }
+
+    #[test]
     fn every_key_has_a_unique_chinese_label() {
         let mut labels = BTreeSet::new();
         for entry in conf_keys() {
