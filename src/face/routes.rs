@@ -35,6 +35,8 @@ pub(crate) enum Endpoint {
     Logout,
     /// `/api/v1/ws`: the console's only realtime channel (#564).
     ConsoleWs,
+    /// `/api/v1/flows/events`: 编排页的独立 SSE 通道。
+    ConsoleFlowEvents,
     /// A macro-declared API route, identified by its handler name.
     Api(&'static str),
     /// A macro-declared pre-body route, identified by its handler name.
@@ -660,6 +662,16 @@ static MANUAL_SPECS: &[RouteSpec] = &[
         Owner::Api,
         GET,
         Pattern::Exact(&["/api/v1/ws"]),
+        Body::Streamed,
+        Run::Inline,
+        false,
+        0,
+    ),
+    row(
+        Endpoint::ConsoleFlowEvents,
+        Owner::Api,
+        GET,
+        Pattern::Exact(&["/api/v1/flows/events"]),
         Body::Streamed,
         Run::Inline,
         false,
