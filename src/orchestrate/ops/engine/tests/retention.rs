@@ -635,11 +635,17 @@ fn a_compacted_snapshot_keeps_a_pruned_loop_item_unavailable_to_resume() {
         journal_text(&harness, &id)
     );
 
+    let before = harness.engine.list().len();
     let error =
         resume(&mut harness, &flows, &id, Some("each#2"), true).expect_err("item 0/1 已被 prune");
     assert!(
         error.to_string().contains("output_pruned"),
         "must name output_pruned: {error}"
+    );
+    assert_eq!(
+        harness.engine.list().len(),
+        before,
+        "a refused resume must not leave a queued run behind"
     );
     assert!(resume(&mut harness, &flows, &id, Some("each#0"), true).is_ok());
 }

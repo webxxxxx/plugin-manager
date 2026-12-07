@@ -181,6 +181,18 @@ fn resume_from_item_inherits_loop_items_compacted_into_the_snapshot() {
         Some(r#"[{"got":11},{"got":21},{"got":31},{"got":41}]"#),
         "prefix items must inherit their old outputs"
     );
+
+    // snapshot 的 loop 状态损坏时 fail closed：不能把该 item 当 Pending 再静默派发。
+    edit_snapshot(&harness, &id, |snapshot| {
+        snapshot["state"]["loops"]["each"]["status"][0] = json!("bogus");
+    });
+    let error = try_resume(&mut harness, &flows, &id, Some("each#2"), true)
+        .expect_err("unknown loop status");
+    assert!(
+        matches!(error.problem, crate::kernel::failure::Problem::Internal),
+        "{error:?}"
+    );
+    assert!(error.detail.contains("status"), "{error:?}");
 }
 
 #[test]
@@ -295,6 +307,98 @@ fn resume_refuses_a_corrupt_snapshot_record() {
         "{error:?}"
     );
     assert!(error.detail.contains("snapshot"), "{error:?}");
+}
+
+/// snapshot 之后的 `output.pruned` 必须覆盖 snapshot 状态（逻辑删除优先）：
+/// 成功 run 的 step_output=drop 在最后一次 compact 之后写事件（#697）。
+#[test]
+fn resume_reports_output_pruned_when_a_step_is_pruned_after_the_snapshot() {
+    let mut harness = Harness::new(Settings {
+        flow_journal_max_events: Some(1),
+        flow_journal_on_exceed: Some(crate::platform::settings::JournalOnExceed::Compact),
+        ..settings()
+    });
+    harness.fake = Fake::default().with_target("a.get", Effect::Read, true);
+    let mut flows = Flows::new();
+    let flow = json!({
+        "retention": {"step_output": "drop"},
+        "steps": [
+            {"id": "one", "target": "a.get"},
+            {"id": "two", "target": "a.get", "needs": ["one"],
+             "input": {"from": {"$from": "/steps/one/output"}}}
+        ]
+    });
+    flows.add("f", &flow);
+    let binding = flow.clone();
+    let id = harness.submit("f", flow, binding, Value::Null);
+    harness.tick();
+    harness.fake.complete(json!({"n": 1}));
+    harness.tick();
+    harness.fake.complete(json!({"n": 2}));
+    harness.tick();
+    assert_eq!(
+        harness.engine.get(&id).expect("record").state,
+        RunState::Succeeded
+    );
+    assert!(
+        journal_text(&harness, &id).contains("journal.truncated"),
+        "the run must have compacted: {}",
+        journal_text(&harness, &id)
+    );
+
+    let error = try_resume(&mut harness, &flows, &id, Some("two"), true)
+        .expect_err("one was pruned after the snapshot");
+    assert!(
+        matches!(error.problem, crate::kernel::failure::Problem::Conflict),
+        "{error:?}"
+    );
+    assert!(error.detail.contains("output_pruned"), "{error:?}");
+    assert!(error.detail.contains("one"), "{error:?}");
+}
+
+/// snapshot 之后的 run scope 逻辑删除同样覆盖 baseline（#697）。
+#[test]
+fn resume_reports_output_pruned_after_a_run_scope_prune() {
+    let mut harness = Harness::new(Settings {
+        flow_journal_max_events: Some(1),
+        flow_journal_on_exceed: Some(crate::platform::settings::JournalOnExceed::Compact),
+        ..settings()
+    });
+    harness.fake = Fake::default().with_target("a.get", Effect::Read, true);
+    let mut flows = Flows::new();
+    let flow = json!({
+        "steps": [
+            {"id": "one", "target": "a.get"},
+            {"id": "two", "target": "a.get", "needs": ["one"]}
+        ]
+    });
+    flows.add("f", &flow);
+    let binding = flow.clone();
+    let id = harness.submit("f", flow, binding, Value::Null);
+    harness.tick();
+    harness.fake.complete(json!({"n": 1}));
+    harness.tick();
+    harness.fake.complete(json!({"n": 2}));
+    harness.tick();
+    append_journal(
+        &harness,
+        &id,
+        json!({
+            "type": "output.pruned",
+            "scope": "run",
+            "step": "one",
+            "reason": "test",
+        }),
+    );
+
+    let error =
+        try_resume(&mut harness, &flows, &id, Some("two"), true).expect_err("run scope prune");
+    assert!(
+        matches!(error.problem, crate::kernel::failure::Problem::Conflict),
+        "{error:?}"
+    );
+    assert!(error.detail.contains("output_pruned"), "{error:?}");
+    assert!(error.detail.contains("one"), "{error:?}");
 }
 
 fn try_resume(

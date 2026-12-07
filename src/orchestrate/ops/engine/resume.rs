@@ -107,6 +107,28 @@ impl Engine {
             .filter(|(id, _)| !rerun.contains(*id))
             .map(|(id, (value, blob))| (id.clone(), (value.clone(), blob.clone())))
             .collect();
+        let item_seeds = settlements
+            .items
+            .get(&target_step)
+            .cloned()
+            .unwrap_or_default();
+        let attempts = settlements
+            .attempts
+            .get(&target_step)
+            .cloned()
+            .unwrap_or_default();
+        // `seed_loop_from` 在 submit 之后才校验种子；先在这里拒绝 pruned item，
+        // 避免拒绝时已经留下一条入队的 new run（#697 review）。
+        if let Some(target) = target_item {
+            if let Some((index, _)) = item_seeds.iter().find(|(index, seed)| {
+                **index < target && seed.state == StepState::Succeeded && seed.unavailable()
+            }) {
+                return Err(Problem::Conflict.error(format!(
+                    "output_pruned: loop item {index} of step {target_step}; \
+                     pass --from to re-run it"
+                )));
+            }
+        }
 
         let new_id = self
             .submit_shared(
@@ -121,16 +143,6 @@ impl Engine {
                 clock,
             )
             .map_err(|failure| Problem::Internal.error(failure.detail))?;
-        let item_seeds = settlements
-            .items
-            .get(&target_step)
-            .cloned()
-            .unwrap_or_default();
-        let attempts = settlements
-            .attempts
-            .get(&target_step)
-            .cloned()
-            .unwrap_or_default();
         let Some(run) = self.runs.get_mut(&new_id) else {
             return Err(
                 Problem::Internal.error(format!("resumed run {new_id} disappeared before seeding"))
@@ -376,19 +388,19 @@ fn settlements(
 /// 的事件由调用方覆盖。
 fn snapshot_settlements(
     settlements: &mut Settlements,
-    state: &Value,
+    snapshot_state: &Value,
     store: &crate::orchestrate::ops::store::FileStore,
     pruned_steps: &BTreeSet<String>,
     pruned_items: &BTreeMap<String, BTreeSet<usize>>,
     pruned_run: bool,
 ) -> Result<(), ProblemError> {
-    let Some(record) = state.get("record") else {
+    let Some(record) = snapshot_state.get("record") else {
         return Err(Problem::Conflict.error("journal snapshot has no run record; resume refused"));
     };
     let record = serde_json::from_value::<RunRecord>(record.clone()).map_err(|error| {
         Problem::Internal.error(format!("journal snapshot record is corrupt: {error}"))
     })?;
-    let outputs = state.get("outputs").and_then(Value::as_object);
+    let outputs = snapshot_state.get("outputs").and_then(Value::as_object);
     for step in record
         .steps
         .iter()
@@ -415,7 +427,7 @@ fn snapshot_settlements(
             }
         }
     }
-    if let Some(loops) = state.get("loops").and_then(Value::as_object) {
+    if let Some(loops) = snapshot_state.get("loops").and_then(Value::as_object) {
         for (id, loop_state) in loops {
             let Some(status) = loop_state.get("status").and_then(Value::as_array) else {
                 continue;
@@ -424,7 +436,12 @@ fn snapshot_settlements(
             let failures = loop_state.get("failures").and_then(Value::as_array);
             let pruned = pruned_items.get(id);
             for (index, status) in status.iter().enumerate() {
-                let seed = match status.as_str().unwrap_or("pending") {
+                let Some(label) = status.as_str() else {
+                    return Err(Problem::Internal.error(format!(
+                        "journal snapshot loop {id} item {index} has a non-string status: {status}"
+                    )));
+                };
+                let seed = match label {
                     "done" => {
                         let blob = blobs
                             .and_then(|blobs| blobs.get(&index.to_string()))
@@ -474,7 +491,12 @@ fn snapshot_settlements(
                         pruned: pruned_run || pruned.is_some_and(|items| items.contains(&index)),
                     },
                     // pending / inflight 还没结算，不能造种子；留给新 run 重新派发。
-                    _ => continue,
+                    "pending" | "inflight" => continue,
+                    other => {
+                        return Err(Problem::Internal.error(format!(
+                            "journal snapshot loop {id} item {index} has an unknown status {other:?}"
+                        )));
+                    }
                 };
                 settlements
                     .items
