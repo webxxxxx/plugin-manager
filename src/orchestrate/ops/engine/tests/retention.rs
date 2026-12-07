@@ -647,6 +647,12 @@ fn a_compacted_snapshot_keeps_a_pruned_loop_item_unavailable_to_resume() {
         before,
         "a refused resume must not leave a queued run behind"
     );
+    harness.fake.calls.clear();
+    harness.tick();
+    assert!(
+        harness.fake.calls.is_empty(),
+        "a refused resume must not dispatch on the next tick"
+    );
     assert!(resume(&mut harness, &flows, &id, Some("each#0"), true).is_ok());
 }
 

@@ -14,9 +14,11 @@ use crate::kernel::failure::ProblemError;
 use crate::orchestrate::model::run::{RunRecord, StepState, Trigger};
 use crate::orchestrate::model::Flow;
 use crate::orchestrate::ops::journal::{EventKind, JournalRead, PruneScope};
+use crate::orchestrate::ops::log_line;
 use crate::orchestrate::ops::resume::{holds_stream, rerun_steps_from};
 use crate::orchestrate::ops::run::{read_blob, ItemSeed};
 use crate::platform::clock::Clock;
+use crate::platform::log::Level;
 
 use super::recover::queued_fields;
 use super::Engine;
@@ -143,25 +145,103 @@ impl Engine {
                 clock,
             )
             .map_err(|failure| Problem::Internal.error(failure.detail))?;
-        let Some(run) = self.runs.get_mut(&new_id) else {
+        let result = self.finish_resumed_run(
+            &new_id,
+            record,
+            &target_step,
+            target_item,
+            &inherited,
+            &item_seeds,
+            &attempts,
+            force,
+        );
+        if let Err(error) = result {
+            if let Err(rollback) = self.discard_resumed_run(&new_id) {
+                return Err(Problem::Internal.error(format!(
+                    "{}; rollback of resumed run {new_id} failed: {}",
+                    error.detail, rollback.detail
+                )));
+            }
+            return Err(error);
+        }
+        Ok(new_id)
+    }
+
+    /// 写回 resumed 元数据并种下继承输出。任何一步失败都由调用方撤销
+    /// 刚提交的 run（#701）。
+    #[allow(clippy::too_many_arguments)]
+    fn finish_resumed_run(
+        &mut self,
+        new_id: &str,
+        record: &RunRecord,
+        target_step: &str,
+        target_item: Option<usize>,
+        inherited: &BTreeMap<String, (Value, Option<String>)>,
+        item_seeds: &BTreeMap<usize, ItemSeed>,
+        attempts: &BTreeMap<usize, u32>,
+        force: bool,
+    ) -> Result<(), ProblemError> {
+        let Some(run) = self.runs.get_mut(new_id) else {
             return Err(
                 Problem::Internal.error(format!("resumed run {new_id} disappeared before seeding"))
             );
         };
         run.record.resumed_from = Some(record.id.clone());
-        run.record.resumed_step = Some(target_step.clone());
+        run.record.resumed_step = Some(target_step.to_string());
         run.record.resumed_item = target_item.map(|item| item as u64);
         run.record.resumed_force = force;
-        run.seed_inherited(&inherited);
+        run.seed_inherited(inherited);
         if let Some(item) = target_item {
-            run.seed_loop_from(&target_step, item, &item_seeds, &attempts)
+            run.seed_loop_from(target_step, item, item_seeds, attempts)
                 .map_err(|detail| Problem::Invalid.error(detail))?;
         }
         if let Err(error) = self.store.save(&run.record) {
             return Err(Problem::Internal
                 .error(format!("resumed run {new_id} record write failed: {error}")));
         }
-        Ok(new_id)
+        Ok(())
+    }
+
+    /// 撤销 `submit_shared` 建的 run：runs / queue / record / journal 一起清，
+    /// 避免 resume 返回错误后下一次 tick 又把它跑起来（#701）。删除失败不能
+    /// 静默：journal 是权威，遗留 journal 会在重启时把 run 重新入队。
+    fn discard_resumed_run(&mut self, id: &str) -> Result<(), ProblemError> {
+        let queued = self.queue.iter().any(|queued| queued == id);
+        self.runs.remove(id);
+        if queued {
+            self.queue.retain(|queued| queued != id);
+            self.queued
+                .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        }
+        // 先丢 writer，避免删完文件又被写回。
+        self.journals.remove(id);
+        let mut failures = Vec::new();
+        if let Err(error) = self.journal.remove(id) {
+            log_line(
+                &mut self.log,
+                0,
+                Level::Warn,
+                &format!("rollback run {id} journal remove failed: {error}"),
+            );
+            failures.push(format!("journal: {error}"));
+        }
+        if let Err(error) = self.store.remove(id) {
+            log_line(
+                &mut self.log,
+                0,
+                Level::Warn,
+                &format!("rollback run {id} record remove failed: {error}"),
+            );
+            failures.push(format!("record: {error}"));
+        }
+        if failures.is_empty() {
+            Ok(())
+        } else {
+            Err(Problem::Internal.error(format!(
+                "resumed run {id} rollback incomplete ({})",
+                failures.join("; ")
+            )))
+        }
     }
 }
 
@@ -211,6 +291,21 @@ fn parse_target(
             return Err(Problem::Invalid.error(format!(
                 "step {step} is a repeat step; item resume is not supported"
             )));
+        }
+        // 记录里的 loop 汇总带总项数：先于 prune 预检拒绝越界，避免
+        // `#len` 在默认 retention 下被误报成 output_pruned（#701）。
+        let recorded_total = record
+            .steps
+            .iter()
+            .find(|record_step| record_step.id == step)
+            .and_then(|record_step| record_step.loop_.as_ref())
+            .map(|loop_| loop_.total as usize);
+        if let (Some(item), Some(total)) = (item, recorded_total) {
+            if item >= total {
+                return Err(Problem::Invalid.error(format!(
+                    "step {step}: item {item} is outside the loop ({total} items)"
+                )));
+            }
         }
     }
     Ok((step, item))

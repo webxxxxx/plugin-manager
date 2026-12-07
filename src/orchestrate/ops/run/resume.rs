@@ -45,7 +45,7 @@ impl ActiveRun {
         let Some(items) = over.as_array().cloned() else {
             return Err(format!("step {id}: loop.over did not produce an array"));
         };
-        if item_index > items.len() {
+        if item_index >= items.len() {
             return Err(format!(
                 "step {id}: item {item_index} is outside the loop ({} items)",
                 items.len()

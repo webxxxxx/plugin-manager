@@ -10,6 +10,9 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+#[cfg(test)]
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use crate::orchestrate::model::run::{NotificationState, RunRecord, RunState};
 use crate::platform::clock::iso8601;
 
@@ -27,6 +30,8 @@ pub struct StoreLimits {
 pub struct FileStore {
     root: PathBuf,
     limits: StoreLimits,
+    #[cfg(test)]
+    fail_save_after: AtomicUsize,
 }
 
 impl FileStore {
@@ -34,12 +39,22 @@ impl FileStore {
         FileStore {
             root: data_dir.join(RUNS_DIR),
             limits,
+            #[cfg(test)]
+            fail_save_after: AtomicUsize::new(usize::MAX),
         }
     }
 
     #[cfg(test)]
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    /// 测试注入：放行 `successful_saves` 次成功写入，随后让下一次 `save`
+    /// 返回一个 IO 错误。`usize::MAX` 表示关闭注入。
+    #[cfg(test)]
+    pub fn fail_save_after_for_test(&self, successful_saves: usize) {
+        self.fail_save_after
+            .store(successful_saves, Ordering::SeqCst);
     }
 
     /// 写入一条内容寻址的输入 blob（#579）：`<root>/blobs/<hex>`，返回
@@ -95,6 +110,17 @@ impl FileStore {
 
     /// Write one record: temp file, 0640, then rename over the target.
     pub fn save(&self, record: &RunRecord) -> io::Result<()> {
+        #[cfg(test)]
+        {
+            let remaining = self.fail_save_after.load(Ordering::SeqCst);
+            if remaining != usize::MAX {
+                if remaining == 0 {
+                    self.fail_save_after.store(usize::MAX, Ordering::SeqCst);
+                    return Err(io::Error::other("injected run record write failure"));
+                }
+                self.fail_save_after.store(remaining - 1, Ordering::SeqCst);
+            }
+        }
         fs::create_dir_all(&self.root)?;
         let path = self.path(&record.id)?;
         let tmp = self.root.join(format!(".{}.tmp", record.id));
