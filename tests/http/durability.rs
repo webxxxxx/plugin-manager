@@ -521,6 +521,26 @@ fn child_flow() -> Value {
     json!({"steps": [{"id": "work", "target": "svc.version"}]})
 }
 
+/// 崩溃点之后最近一份 snapshot 的紧凑状态（journal 权威，投影 `.json` 可能
+/// 还没重写）。
+fn snapshot_state(sandbox: &Sandbox, run: &str) -> Value {
+    let dir = sandbox.data.join("flow-runs");
+    let mut files: Vec<_> = fs::read_dir(&dir)
+        .expect("flow-runs")
+        .filter_map(|entry| {
+            let path = entry.ok()?.path();
+            let name = path.file_name()?.to_str()?.to_string();
+            name.starts_with(&format!("{run}.snapshot."))
+                .then_some(path)
+        })
+        .collect();
+    files.sort();
+    let path = files.pop().expect("snapshot");
+    serde_json::from_str::<Value>(&fs::read_to_string(path).expect("snapshot"))
+        .expect("snapshot json")["state"]
+        .clone()
+}
+
 fn read_entry() -> Value {
     json!({"name": "entry", "desc": "child entry", "output": "work",
            "effect": "read", "idempotent": true})
@@ -566,7 +586,7 @@ fn real_kill_subflow_intent(mode: &str) {
     assert_eq!(
         event_count(&journal, "step.dispatched", "sub"),
         2,
-        "parent step is retried, child is not duplicated ({mode})"
+        "the parent step is retried after the crash before invoke ({mode})"
     );
 }
 
@@ -655,6 +675,9 @@ fn real_kill_non_idempotent_writer(mode: &str) {
     let run = run_id_from_data(&sandbox);
     let address = restart(&mut sandbox);
     wait_run_state(&sandbox, &address, &run, "paused");
+    let record = request(&address, "GET", &format!("/api/v1/runs/{run}"), "", b"").body;
+    assert_eq!(record["pause_reason"], "interrupted", "{record}");
+    assert_eq!(record["steps"][0]["state"], "running", "{record}");
 }
 
 fn fsync_line(mode: &str) -> String {
@@ -710,6 +733,14 @@ fn real_kill_completion(mode: &str) {
         "completion recovery must not call again ({mode})"
     );
     assert_eq!(settled_count(&after, "call"), 1);
+    let record = request(&address, "GET", &format!("/api/v1/runs/{run}"), "", b"").body;
+    let output = record["steps"][0]["output_preview"]
+        .as_str()
+        .expect("completion output");
+    assert!(
+        output.contains("\"version\""),
+        "completion recovery must settle the recorded output ({mode}): {output}"
+    );
 }
 
 fn two_step_flow() -> Value {
@@ -1085,13 +1116,19 @@ fn real_kill_idempotent_entry(mode: &str) {
         2,
         "an idempotent write entry is retried ({mode})"
     );
-    let dispatched = after
+    let keys: Vec<&str> = after
         .iter()
-        .find(|event| event["type"] == "step.dispatched")
-        .expect("dispatched event");
-    assert!(
-        dispatched["idempotency"].is_string(),
-        "an idempotent entry carries an idempotency key ({mode}): {dispatched}"
+        .filter(|event| event["type"] == "step.dispatched")
+        .filter_map(|event| event["idempotency"].as_str())
+        .collect();
+    assert_eq!(
+        keys.len(),
+        2,
+        "both dispatches carry a key ({mode}): {after:?}"
+    );
+    assert_eq!(
+        keys[0], keys[1],
+        "the retry must reuse the first attempt's idempotency key ({mode})"
     );
     let runs = request(&address, "GET", "/api/v1/runs", "", b"").body;
     let children = runs["runs"]
@@ -1120,6 +1157,10 @@ fn real_kill_non_idempotent_entry(mode: &str) {
     let run = run_for_flow(&sandbox, "parent");
     let address = restart(&mut sandbox);
     wait_run_state(&sandbox, &address, &run, "paused");
+    let record = request(&address, "GET", &format!("/api/v1/runs/{run}"), "", b"").body;
+    assert_eq!(record["pause_reason"], "interrupted", "{record}");
+    assert_eq!(record["steps"][0]["state"], "running", "{record}");
+    assert_eq!(record["steps"][0]["attempts"], 1, "{record}");
     let runs = request(&address, "GET", "/api/v1/runs", "", b"").body;
     let children = runs["runs"]
         .as_array()
@@ -1325,6 +1366,18 @@ fn real_kill_loop_snapshot(mode: &str) {
         !snapshot_files(&sandbox).is_empty(),
         "loop snapshot must be written before the crash ({mode})"
     );
+    // 崩溃必须落在 item 1 结算之后（第一个安全边界），而不是跑完整条 loop。
+    let before = journal_events(&sandbox, &run);
+    assert_eq!(
+        item_event_count(&before, "step.settled"),
+        1,
+        "the crash must land on the first loop item boundary ({mode}): {before:?}"
+    );
+    assert_eq!(
+        call_count(&calls),
+        1,
+        "only item 1 ran before the crash ({mode})"
+    );
 
     let address = restart(&mut sandbox);
     wait_run_state(&sandbox, &address, &run, "succeeded");
@@ -1386,6 +1439,21 @@ fn real_kill_subflow_compact(mode: &str) {
     assert!(
         !snapshot_files(&sandbox).is_empty(),
         "parent compact snapshot must exist ({mode})"
+    );
+    // 崩溃必须落在 b 结算之后、c 派发之前：否则这条用例测不到「compact 后
+    // 从 snapshot 接上已结算步骤」。
+    let before = snapshot_state(&sandbox, &run);
+    let steps = before["record"]["steps"]
+        .as_array()
+        .expect("snapshot steps");
+    assert_eq!(steps[0]["state"], "succeeded", "{before}");
+    assert_eq!(steps[1]["state"], "succeeded", "{before}");
+    assert_eq!(steps[2]["state"], "pending", "{before}");
+    assert!(
+        journal_events(&sandbox, &run)
+            .iter()
+            .any(|event| event["type"] == "journal.truncated"),
+        "the parent journal must explain the compacted gap ({mode})"
     );
 
     let address = restart(&mut sandbox);

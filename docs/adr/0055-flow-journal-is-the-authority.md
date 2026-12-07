@@ -108,6 +108,7 @@ P1（[#673](https://github.com/webxxxxx/plugin-manager/issues/673)）用一次�
 | `effect: Write` + `idempotent: true` | 带 idempotency key 自动重试 |
 | `effect: Write` + `idempotent: false` | 暂停同一 run（`paused` + `pause_reason: interrupted`） |
 | 契约缺失 / 目标消失 | 暂停同一 run |
+| subflow step 已有活着的 child run（`parent_run`/`parent_step` 反查） | 暂停同一 run；重试会再建一条 child。恢复动作见 [flow-subflows.md](../flow-subflows.md)「崩溃恢复」 |
 
 每流可有 `recovery: auto | pause | fail` 覆盖默认；默认 pause，与 ADR-0052
 「副作用不可撤销」一致。
@@ -195,8 +196,9 @@ flow.recover <run> [--step <id>] [--item <n>] --retry | --fail | --success
   操作员用 `flow.journal.compact` 或提高上限后 resume。
 - **`compact`**：在安全边界写 snapshot（正常 step 边界；大 loop 允许 item 边界，
   这是 compact 的例外），切新 segment，删掉 snapshot 之前的 segment；写
-  `journal.truncated{from,to}`。replay 在缺口处显式提示，`flow.resume --from`
-  指向被删区间时拒绝；不删未 snapshot 的尾部。
+  `journal.truncated{from,to}`。replay 在缺口处显式提示；`flow.resume` 需要
+  继承被删区间里的 step output 时拒绝（`--from` 那个 step 一起重跑则允许）；
+  不删未 snapshot 的尾部。
 - **`fail`**：终态失败，保留 journal 现场，不删。
 - 分段是硬要求：单文件 append-only 不能安全删前缀；用
   `<run>.journal.<first_seq>.jsonl` + `journal.meta`。

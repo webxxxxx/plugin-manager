@@ -314,7 +314,7 @@ step 形态覆盖：plain（dispatch/completion）、loop item（`real_sigkill_l
 
 - loop 的 snapshot 格用回显 hook 让 item 值进入输出数组，断言恢复后输出顺序仍是 `[1,2,3]` 且已结算 item 不再调用。
 - repeat 多轮格用计数 hook 让 `until` 在第 3 轮收敛，断言 `repeat.rounds == 3`、三轮回各只派发/完成一次。
-- subflow 的 `*_inflight` 格崩溃在 child 自己的 compact 上：父 step 还停在 Running 时恢复，不能重派（会再建一条 child），必须停在 `paused(interrupted)` 等 `flow.recover`。
+- subflow 的 `*_inflight` 格崩溃在 child 自己的 compact 上：父 step 还停在 Running 时恢复，不能重派（会再建一条 child），必须停在 `paused(interrupted)` 等 `flow.recover`。父 step 超时/取消级联由 `orchestrate::ops::engine::tests::children` 的 `a_paused_child_freezes_the_parent_step_timeout` / `a_cancelled_parent_token_cancels_the_child_run` / `a_paused_child_is_cancelled_by_its_parent` 覆盖。
 
 tick 的“只丢未 commit 尾部”由 `real_sigkill_tick_drops_uncommitted_completion` / `real_sigkill_event_keeps_fsynced_completion` 覆盖：在 `step.completed` append 后、commit 前 SIGKILL，再按 `SVCD_TEST_FSYNC_LOG` 把 segment 截到已 fsync 前缀（模拟断电）。tick 丢掉 completed、重启重试；event 保留 completed、重启直接结算。跑法：
 
@@ -323,7 +323,7 @@ cargo test --test http durability::real_sigkill -- --test-threads=1   # Windows
 node tools/check.mjs linux  # WSL 侧跑同一组（串行，不要与 Windows 同时跑）
 ```
 
-compact 之后的 `flow.resume`：被删前缀里的 step 只能在 snapshot `record` 里看到结算，保留段没有可继承的输出；`resume_refuses_when_the_inherited_step_was_compacted_away` 断言 `--from` 需要继承它们时拒绝（409，错误点名 step），只有把该 step 一起重跑才允许。#697 才会从 snapshot 继承。
+compact 之后的 `flow.resume`：被删前缀里的 step 只能在 snapshot `record` 里看到结算，保留段没有可继承的输出；`resume_refuses_when_the_inherited_step_was_compacted_away`（引擎层）与 `a_resume_that_needs_the_compacted_prefix_is_refused`（HTTP，409，错误点名 step）断言 `--from` 需要继承它们时拒绝，只有把该 step 一起重跑才允许。#697 才会从 snapshot 继承。
 
 负向注入在 `orchestrate::ops::journal::tests`：`half_line_at_the_tail_is_ignored_then_repaired_on_reopen`、`a_corrupt_line_in_the_middle_fails_closed`（错误带 segment 与 line）、`a_half_written_snapshot_fails_closed_with_its_path`、`corrupt_meta_fails_closed_for_reader_and_writer`（含缺失 meta 的错误带文件名）。
 

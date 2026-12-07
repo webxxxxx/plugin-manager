@@ -1525,3 +1525,81 @@ fn a_loop_over_a_subflow_records_one_child_run_per_item() {
         assert_eq!(child["parent_step"], "each", "{}", listed.body);
     }
 }
+
+/// compact 删掉上游结算之后，`flow.resume --from` 需要继承被删前缀时 409，
+/// 错误点名 step；把该 step 一起重跑则允许（#696）。
+#[test]
+fn a_resume_that_needs_the_compacted_prefix_is_refused() {
+    let mut sandbox = Sandbox::new();
+    sandbox.allow_insecure_install_with(
+        "flow_journal_max_events = 2\nflow_journal_on_exceed = compact\n",
+    );
+    let path = sandbox
+        .config
+        .join("services.d")
+        .join("compact-resume.json");
+    let flow = json!({
+        "schema": 1,
+        "id": "compact-resume",
+        "version": "1.0.0",
+        "desc": "compacted resume",
+        "flow": {
+            "steps": [
+                {"id": "one", "target": "svc.version"},
+                {"id": "two", "target": "svc.version", "needs": ["one"]}
+            ]
+        }
+    });
+    fs::write(path, serde_json::to_vec(&flow).expect("definition")).expect("write flow definition");
+    sandbox.start_daemon();
+    let address = sandbox.wait_for_http();
+    wait_for_state(&sandbox, &address, "compact-resume", "running");
+
+    let queued = request(
+        &address,
+        "POST",
+        "/api/v1/flows/compact-resume/trigger",
+        "application/json",
+        br#"{}"#,
+    );
+    assert_eq!(queued.status, 200, "{}", queued.body);
+    let run = queued.body["run_id"].as_str().expect("run id").to_string();
+    let detail_url = format!("/api/v1/runs/{run}");
+    wait_until_within(
+        &sandbox,
+        &format!("run {run} never finished"),
+        Duration::from_secs(20),
+        || {
+            let response = request(&address, "GET", &detail_url, "", b"");
+            response.body["state"] == "succeeded"
+        },
+        || {
+            format!(
+                "last run: {}",
+                request(&address, "GET", &detail_url, "", b"").body
+            )
+        },
+    );
+
+    let refused = request(
+        &address,
+        "POST",
+        &format!("/api/v1/runs/{run}/resume"),
+        "application/json",
+        br#"{"from":"two"}"#,
+    );
+    assert_eq!(refused.status, 409, "{}", refused.body);
+    let message = refused.body.to_string();
+    assert!(message.contains("compaction"), "{message}");
+    assert!(message.contains("one"), "{message}");
+
+    // 把被删前缀的 step 一起重跑就不需要继承。
+    let resumed = request(
+        &address,
+        "POST",
+        &format!("/api/v1/runs/{run}/resume"),
+        "application/json",
+        br#"{"from":"one"}"#,
+    );
+    assert_eq!(resumed.status, 200, "{}", resumed.body);
+}

@@ -82,7 +82,7 @@ impl Engine {
         let settlements = settlements(&read, &self.store);
         // snapshot 里的成功结算也算「有成功记录」：否则 rerun 集合会把 compact
         // 删掉的前缀全当成没跑过，静默重跑上游。
-        let compacted = compacted_prefix(&read);
+        let compacted = compacted_prefix(&read)?;
         let mut succeeded = settlements.succeeded.clone();
         succeeded.extend(compacted.iter().cloned());
         let rerun = rerun_steps_from(&flow, &target_step, &succeeded);
@@ -368,21 +368,23 @@ fn settlements(
 
 /// compact snapshot 里已经结算、但保留段里没有事件记录的 step：它们的输出
 /// 只剩 snapshot 的 blob 引用，resume 目前不能继承（#697）。
-fn compacted_prefix(read: &JournalRead) -> Vec<String> {
-    let Some(record) = read
-        .snapshot
-        .as_ref()
-        .and_then(|snapshot| snapshot.state.get("record"))
-    else {
-        return Vec::new();
+///
+/// snapshot 损坏时 fail closed：解析失败若当成「没有前缀」，rerun 集合会把
+/// 上游当没跑过，正好退回本函数要防的静默重跑。
+fn compacted_prefix(read: &JournalRead) -> Result<Vec<String>, ProblemError> {
+    let Some(snapshot) = read.snapshot.as_ref() else {
+        return Ok(Vec::new());
     };
-    let Ok(record) = serde_json::from_value::<RunRecord>(record.clone()) else {
-        return Vec::new();
+    let Some(record) = snapshot.state.get("record") else {
+        return Err(Problem::Conflict.error("journal snapshot has no run record; resume refused"));
     };
-    record
+    let record = serde_json::from_value::<RunRecord>(record.clone()).map_err(|error| {
+        Problem::Internal.error(format!("journal snapshot record is corrupt: {error}"))
+    })?;
+    Ok(record
         .steps
         .iter()
         .filter(|step| step.state == StepState::Succeeded)
         .map(|step| step.id.clone())
-        .collect()
+        .collect())
 }

@@ -554,8 +554,8 @@ loop/repeat 的恢复粒度是 item/round（#693）：
   操作员用 `flow.journal.compact` 或提高上限后 resume。
 - **`compact`**：在安全边界写 snapshot（正常 step 边界；大 loop 允许 item 边界），
   切新 segment，删掉 snapshot 之前的 segment；写 `journal.truncated{from,to}`。
-  replay 在缺口处显式提示，`flow.resume --from` 指向被删区间时拒绝；不删未 snapshot
-  的尾部。
+  replay 在缺口处显式提示；`flow.resume` 需要继承被删区间里的 output 时拒绝，
+  用 `--from` 把该 step 一起重跑则允许；不删未 snapshot 的尾部。
 - **`fail`**：终态失败，保留 journal 现场，不删。
 - 分段是硬要求：单文件 append-only 不能安全删前缀；用
   `<run>.journal.<first_seq>.jsonl` + `journal.meta`。
