@@ -126,6 +126,21 @@ fn target_concurrency_rejects_more_than_64_entries() {
 }
 
 #[test]
+fn removed_checkpoint_keys_are_unknown_now() {
+    // #698：不做历史迁移，旧 checkpoint 配置不再被静默忽略。
+    for key in [
+        "flow_checkpoint",
+        "flow_checkpoint_max",
+        "flow_checkpoint_keep_days",
+    ] {
+        assert!(
+            parse(&format!("{key} = 1\n"), Path::new(".")).is_err(),
+            "{key} must be rejected now"
+        );
+    }
+}
+
+#[test]
 fn flow_executor_keys_reject_values_outside_their_ranges() {
     for line in [
         "flow_max_runs = 0",
