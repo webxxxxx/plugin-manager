@@ -494,6 +494,15 @@ pub(crate) fn convert_lifecycle_hook(
     }))
 }
 
+/// 已安装包声明的 payload 大小（manifest `files` 之和）。
+///
+/// 只读一个 manifest，不遍历目录：控制台快照最多 250ms 一次，系统组件页
+/// 每次投影都要这个数字。读不到时返回 `None`（列表只是展示，不因此失败）。
+pub(crate) fn installed_size(version_dir: &Path) -> Option<u64> {
+    let manifest = read_manifest(version_dir).ok()?;
+    Some(manifest.files.iter().map(|file| file.size).sum())
+}
+
 pub(crate) fn read_manifest(version_dir: &Path) -> Result<package::Manifest, ProblemError> {
     let bytes = fs::read(version_dir.join("manifest.json"))
         .map_err(|error| Problem::Internal.error(format!("read manifest: {}", error)))?;

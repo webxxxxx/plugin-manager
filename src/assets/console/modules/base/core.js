@@ -128,7 +128,8 @@ async function ensureStarted(plugin) {
   if (current.state === 'running') return true;
   lock(true);
   try {
-    toast('正在启动 ' + name + '…');
+    // 点插件就是直接进界面：列表里的状态标签已经说明它在启动，不再弹
+    // 「正在启动」提示。
     await api('/api/v1/services/' + encodeURIComponent(plugin.id) + '/start', { method: 'POST' });
     await waitForPlugin(plugin.id, 60000);
     return true;
@@ -248,7 +249,7 @@ async function ensurePluginRunning(plugin) {
     if (!current) throw new Error('找不到插件 ' + id);
   }
   if (current.state !== 'running') {
-    setDesktopBoot('正在启动插件…');
+    // 状态过渡留在遮罩标题里，不再显示「正在启动插件」这行。
     await api('/api/v1/services/' + encodeURIComponent(id) + '/start', { method: 'POST' });
     current = await waitForPlugin(id, 60000);
   }

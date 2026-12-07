@@ -35,6 +35,7 @@
     kind: "core",
     displayName: "插件商店后端",
     version: "0.2.0",
+    size: 1783000,
     state: "running",
     hostManaged: true,
     hasConfig: true,

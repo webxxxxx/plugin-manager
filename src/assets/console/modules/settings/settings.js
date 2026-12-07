@@ -204,10 +204,13 @@ function systemComponentsPage() {
     version.textContent = 'v' + (spec.version || '?');
     titleLine.appendChild(version);
     identity.appendChild(titleLine);
-    const ref = document.createElement('span');
-    ref.className = 'system-core-ref';
-    ref.textContent = spec.id;
-    identity.appendChild(ref);
+    // 第二行只放附带事实（包大小）。主标题已经是 id，再重复一遍没有信息量。
+    if (spec.meta) {
+      const meta = document.createElement('span');
+      meta.className = 'system-core-ref';
+      meta.textContent = spec.meta;
+      identity.appendChild(meta);
+    }
     item.appendChild(identity);
 
     const state = document.createElement('span');
@@ -275,6 +278,11 @@ function systemComponentsPage() {
       const available = latest ? latest[service.id] : null;
       const newer = Boolean(available) &&
         compareVersions(available.facts.version, service.version) > 0;
+      // 安装大小优先用宿主读出来的（当前版本的 manifest），目录还没回来时
+      // 退回目录行里的包大小；两者都没有就不显示这一行。
+      const size = Number(service.size) > 0
+        ? Number(service.size)
+        : (available && Number(available.facts.size) > 0 ? Number(available.facts.size) : 0);
       const actions = [];
       // A system component owns its config like a plugin does (ADR-0050); the
       // edit surface is the same schema form, opened from this row. Saving
@@ -285,21 +293,21 @@ function systemComponentsPage() {
           onClick: function () { openConfig(service.id); },
         });
       }
-      actions.push({
-        label: '升级',
-        kind: 'primary',
-        disabled: !newer,
-        title: !available
-          ? '暂无可升级来源'
-          : (newer ? '升级到 v' + available.facts.version : '已是最新版本'),
-        onClick: function (upgrade, identity) {
-          systemCoreUpgrade(service, available, identity, upgrade, load);
-        },
-      });
+      // 只有严格更新的目录版本才出现「升级」；已是最新时这一行没有升级入口。
+      if (newer) {
+        actions.push({
+          label: '升级',
+          kind: 'primary',
+          onClick: function (upgrade, identity) {
+            systemCoreUpgrade(service, available, identity, upgrade, load);
+          },
+        });
+      }
       list.appendChild(buildRow({
         id: service.id,
-        name: service.displayName || service.id,
+        name: service.id,
         version: service.version,
+        meta: size > 0 ? settingsBytesText(size) : '',
         stateText: settingsSystemStateText(service.state),
         tone: settingsSystemStateTone(service.state),
         actions: actions,
@@ -307,10 +315,12 @@ function systemComponentsPage() {
     });
     pending.forEach(function (id) {
       const facts = available[id].facts;
+      const size = Number(facts.size) > 0 ? Number(facts.size) : 0;
       list.appendChild(buildRow({
         id: facts.id,
-        name: facts.name || facts.id,
+        name: facts.id,
         version: facts.version,
+        meta: size > 0 ? settingsBytesText(size) : '',
         catalogOnly: true,
         stateText: '未安装',
         tone: 'off',

@@ -1558,16 +1558,40 @@ const CHECKS = [
       if (!body.includes("compareVersions(available.facts.version, service.version) > 0")) {
         throw new Error("the upgrade button must require a strictly newer catalog version");
       }
-      if (!body.includes("disabled: !newer,")) {
-        throw new Error("the upgrade button must start disabled until a newer version is known");
+      const upgrade = body.indexOf("label: '升级'");
+      if (upgrade < 0) throw new Error("the system components page has no upgrade action");
+      if (!body.slice(Math.max(0, upgrade - 300), upgrade).includes("if (newer) {")) {
+        throw new Error("the upgrade action must only be built for a strictly newer version");
       }
-      return "an upgrade is offered only for a strictly newer catalog version";
+      if (body.includes("disabled: !newer")) {
+        throw new Error("the upgrade action is hidden, not just disabled, when the build is current");
+      }
+      return "an upgrade action exists only for a strictly newer catalog version";
     },
     mutate(page) {
       return page.replace(
         "compareVersions(available.facts.version, service.version) > 0",
         "compareVersions(available.facts.version, service.version) >= 0",
       );
+    },
+  },
+  {
+    id: "system-core-rows-name-the-id-and-show-size",
+    run(page) {
+      const body = functionBody(page, "systemComponentsPage");
+      for (const needle of [
+        "name: service.id",
+        "name: facts.id",
+        "settingsBytesText(size)",
+      ]) {
+        if (!body.includes(needle)) {
+          throw new Error("a system component row must be named by its id and carry its size: " + needle);
+        }
+      }
+      return "system component rows show the id and the installed/package size";
+    },
+    mutate(page) {
+      return page.replace("name: service.id", "name: service.displayName || service.id");
     },
   },
   {

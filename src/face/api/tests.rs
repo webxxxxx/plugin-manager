@@ -1037,3 +1037,59 @@ fn orchestration_routes_answer_404_without_the_feature() {
         assert_eq!(response.status, 404, "{method} {path}");
     }
 }
+
+#[test]
+fn a_host_managed_core_summary_carries_its_installed_size() {
+    let config = test_config("face-core-size");
+    let directory = config.paths.cores_dir.join("unit-test-core");
+    let version_dir = directory.join("1.0.0");
+    std::fs::create_dir_all(&version_dir).expect("version dir");
+    let digest = "0".repeat(64);
+    let manifest = json!({
+        "schema": 1,
+        "id": "unit-test-core",
+        "name": "unit-test-core",
+        "version": "1.0.0",
+        "desc": "core size test",
+        "platform": crate::platform::target(),
+        "protocol": 1,
+        "exec": {"path": "payload/demo", "ready": "exec"},
+        "files": [
+            {"path": "payload/demo", "size": 1200, "sha256": digest, "mode": 493},
+            {"path": "payload/data", "size": 300, "sha256": digest, "mode": 420}
+        ]
+    });
+    std::fs::write(version_dir.join("manifest.json"), manifest.to_string()).expect("manifest");
+    std::fs::write(
+        directory.join("current"),
+        b"1.0.0
+",
+    )
+    .expect("current");
+
+    let status = json!({
+        "summary": {
+            "id": "unit-test-core",
+            "kind": "core",
+            "version": "1.0.0",
+            "installDir": version_dir
+        }
+    });
+    let summary = project_service(&status, &config.paths).expect("summary");
+    assert_eq!(summary["hostManaged"], true);
+    assert_eq!(
+        summary["size"], 1500,
+        "the system components list shows the installed payload size: {summary}"
+    );
+
+    // Ordinary plugins stay size-free: the fact belongs to host-managed cores.
+    let plugin = json!({
+        "summary": {
+            "id": "demo",
+            "kind": "plugin",
+            "installDir": config.paths.default_plugin_root().join("demo")
+        }
+    });
+    let summary = project_service(&plugin, &config.paths).expect("summary");
+    assert_eq!(summary["size"], Value::Null);
+}

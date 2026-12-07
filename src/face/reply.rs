@@ -125,11 +125,24 @@ pub(crate) fn project_service(status: &Value, paths: &Paths) -> Option<Value> {
     // 由宿主信任；控制台据此把它从插件列表移到「设置 → 系统组件」。
     let host_managed =
         install_dir.is_some_and(|install_dir| install_dir.starts_with(&paths.cores_dir));
+    // 系统组件列表显示包大小：只对宿主托管的 core 读一次 manifest（`files`
+    // 之和），不遍历目录、也不进普通插件行。
+    let size = if host_managed {
+        summary_id.and_then(|id| {
+            let (directory, version) = crate::manage::model::layout::package_version(paths, id)?;
+            crate::manage::ops::scan::installed_size(&directory.join(version))
+        })
+    } else {
+        None
+    };
     let mut summary = status.get("summary").cloned()?;
     if let Some(object) = summary.as_object_mut() {
         object.insert("hasConfig".into(), Value::Bool(has_config));
         object.insert("hasUI".into(), Value::Bool(has_ui));
         object.insert("hostManaged".into(), Value::Bool(host_managed));
+        if let Some(size) = size {
+            object.insert("size".into(), json!(size));
+        }
         if let Some(id) = summary_id {
             if crate::manage::icon_asset(paths, id).is_some() {
                 object.insert(
