@@ -299,6 +299,8 @@ impl JournalWriter {
                 return Err(Error::Io(error));
             }
             self.dirty = false;
+            #[cfg(debug_assertions)]
+            crate::platform::test_fault::record_fsync(&self.path);
         }
         Ok(seq)
     }
@@ -317,6 +319,8 @@ impl JournalWriter {
             return Err(Error::Io(error));
         }
         self.dirty = false;
+        #[cfg(debug_assertions)]
+        crate::platform::test_fault::record_fsync(&self.path);
         Ok(())
     }
 
