@@ -18,6 +18,12 @@ The `kind` check is what keeps `core/` and the host in agreement: the host
 routes `kind: core` packages into `data/cores` and refuses a plugin there, so a
 release must not ship a package the host would refuse (ADR-0050 revision).
 
+Which cores ship is explicit: `PACKAGE_CORE_LIST` (comma-separated ids, e.g.
+`mcp,store`) selects them. It is deliberately not derived from the binary's
+features—a `flow` build ships the same cores as a lean one unless the list says
+otherwise. Unset keeps the historical behaviour (every `kind: core` row for the
+target); an empty value ships none.
+
 Usage:
     python3 tools/core_packages.py \\
         --catalog https://raw.githubusercontent.com/webxxxxx/plugins/main/docs/core.json \\
@@ -38,6 +44,7 @@ import tempfile
 import urllib.request
 
 CATALOG_KIND = "core"
+CORE_LIST_ENV = "PACKAGE_CORE_LIST"
 FILE_NAME = "files.txt"
 CHUNK = 1 << 20
 
@@ -56,15 +63,42 @@ def load_catalog(source):
         return json.load(handle)
 
 
-def matching_rows(catalog, target):
-    """The `kind: "core"` rows for one target, sorted by package id."""
+def core_list_from_env(environ=None):
+    """`PACKAGE_CORE_LIST` as a list of ids: `None` means every core."""
+    raw = (environ if environ is not None else os.environ).get(CORE_LIST_ENV)
+    if raw is None:
+        return None
+    return [part.strip() for part in raw.split(",") if part.strip()]
+
+
+def matching_rows(catalog, target, wanted=None):
+    """The `kind: "core"` rows for one target, sorted by package id.
+
+    `wanted` is the explicit `PACKAGE_CORE_LIST`: `None` keeps every row, a list
+    keeps only those ids. An id the catalog never mentions is a typo, not an
+    empty target, so it fails instead of silently shipping nothing.
+    """
     packages = catalog.get("packages")
     if not isinstance(packages, list):
         raise ValueError("catalog has no packages array")
+    known = {
+        str(row.get("id") or row.get("plugin"))
+        for row in packages
+        if isinstance(row, dict) and row.get("kind") == CATALOG_KIND
+    }
+    if wanted is not None:
+        missing = [package_id for package_id in wanted if package_id not in known]
+        if missing:
+            raise ValueError(
+                "{} names unknown core package(s): {}".format(CORE_LIST_ENV, ", ".join(missing))
+            )
     rows = [
         row
         for row in packages
-        if isinstance(row, dict) and row.get("kind") == CATALOG_KIND and row.get("platform") == target
+        if isinstance(row, dict)
+        and row.get("kind") == CATALOG_KIND
+        and row.get("platform") == target
+        and (wanted is None or str(row.get("id") or row.get("plugin")) in wanted)
     ]
     return sorted(rows, key=lambda row: str(row.get("id") or row.get("plugin")))
 
@@ -110,9 +144,9 @@ def declared_kind(path):
         raise ValueError("not a tar package: {}".format(error))
 
 
-def fetch(catalog_source, target, outdir):
-    """Download every core package for `target`; return the files in order."""
-    rows = matching_rows(load_catalog(catalog_source), target)
+def fetch(catalog_source, target, outdir, wanted=None):
+    """Download the selected core packages for `target`; return the files in order."""
+    rows = matching_rows(load_catalog(catalog_source), target, wanted)
     os.makedirs(outdir, exist_ok=True)
     seen = set()
     files = []
@@ -242,6 +276,31 @@ def selftest():
             empty = fetch(catalog([row(platform=other)]), target, out)
             expect("a target with no row downloads nothing", empty == [])
 
+            # Selection is the explicit `PACKAGE_CORE_LIST`, never a feature
+            # probe of the binary that will ship these packages.
+            selected = fetch(catalog([row(), row(id="other")]), target, out, wanted=["demo"])
+            expect(
+                "PACKAGE_CORE_LIST selects only the named package",
+                selected == [os.path.join(out, name)],
+            )
+            expect(
+                "an unknown package id fails",
+                quiet(lambda: fetch(catalog([row()]), target, out, wanted=["missing"])) == 1,
+            )
+            expect(
+                "an empty list ships no core",
+                fetch(catalog([row()]), target, out, wanted=[]) == [],
+            )
+            expect(
+                "the env list trims ids",
+                core_list_from_env({"PACKAGE_CORE_LIST": " mcp, store ,"}) == ["mcp", "store"],
+            )
+            expect("an unset env list means every core", core_list_from_env({}) is None)
+            expect(
+                "an empty env list means no core",
+                core_list_from_env({"PACKAGE_CORE_LIST": ""}) == [],
+            )
+
             # The host routes on the declaration, so a release must not ship a
             # package that never declared itself a system component.
             write_package(None)
@@ -286,7 +345,7 @@ def selftest():
     if failed:
         print("self-test FAILED: " + ", ".join(failed))
         return 1
-    print("self-test: ok (11 cases)")
+    print("self-test: ok (17 cases)")
     return 0
 
 
@@ -304,7 +363,7 @@ def main(argv=None):
         if not getattr(args, name):
             return fail("--{} is required".format(name))
     try:
-        fetch(args.catalog, args.target, args.outdir)
+        fetch(args.catalog, args.target, args.outdir, core_list_from_env())
     except (ValueError, OSError) as error:
         print("error: " + str(error), file=sys.stderr)
         return 1

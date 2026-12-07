@@ -105,8 +105,11 @@ entries (#428), plus an optional `core/` directory:
     core/*.spk          optional host-managed core packages (ADR-0050)
 
 `core/` is only present when the release job passes `--core-dir`.
-`tools/core_packages.py` downloads the rows from the plugins catalog
-(`docs/core.json`), `plugin verify --pubkey src/assets/signing.pub` checks each
+`tools/core_packages.py` downloads the rows named by `PACKAGE_CORE_LIST`
+(`mcp,store` by default; the repository variable overrides it) from the plugins
+catalog (`docs/core.json`). Selection is explicit and never probes the binary's
+features: a `flow` build and a lean build ship the same cores. `plugin verify
+--pubkey src/assets/signing.pub` checks each
 signature with the job's own binary (under qemu for cross rows; the key is the
 publisher key inside this repository, not one fetched from the plugins repo),
 and `package_release.py --core-dir incoming/core` packages them. On the host,
