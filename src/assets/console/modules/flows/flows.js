@@ -462,8 +462,8 @@ function flowRow(flow) {
   const name = flowEl('td', 'flow-cell');
   const nameButton = flowEl('button', 'flow-name', flow.id);
   nameButton.type = 'button';
-  nameButton.title = '查看并编辑流定义';
-  nameButton.onclick = function () { openDefinition(flow.id); };
+  nameButton.title = '打开节点编辑器';
+  nameButton.onclick = function () { openFlowEditor(flow.id); };
   name.appendChild(nameButton);
   if (flow.desc) name.appendChild(flowEl('div', 'flow-desc', flow.desc));
 
@@ -529,8 +529,8 @@ function flowRow(flow) {
   box.appendChild(rowActionButton({
     icon: 'edit',
     label: '编辑 ' + flow.id,
-    title: '节点编辑器',
-    run: function () { openFlowEditor(flow.id); }
+    title: '查看并编辑流定义',
+    run: function () { openDefinition(flow.id); }
   }));
   const runAction = flowRunAction(flow.id);
   if (runAction) {
