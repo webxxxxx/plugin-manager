@@ -518,6 +518,16 @@ pub const FLOW_TOOLS: &[ManagementTool] = &[
         timeout_secs: 120,
     },
     ManagementTool {
+        name: "svcd.flow_replay",
+        description: "Read-only replay of one run: the journal timeline, plus --verify recomputing input/output mappings and reporting replay drift.",
+        input_schema: r#"{"type":"object","properties":{"id":{"type":"string"},"run":{"type":"string"},"verify":{"type":"boolean"}},"anyOf":[{"required":["id"]},{"required":["run"]}]}"#,
+        method: "flow.replay",
+        tier: Endpoint::User,
+        effect: ToolEffect::Read,
+        idempotent: true,
+        timeout_secs: 30,
+    },
+    ManagementTool {
         name: "svcd.flow_checkpoints",
         description: "List the checkpoints on disk: run, flow, mode and timestamps.",
         input_schema: r#"{"type":"object","properties":{"flow":{"type":"string"}}}"#,

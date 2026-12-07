@@ -176,6 +176,12 @@ pub enum Command {
     FlowJournalCompact {
         run: String,
     },
+    /// 只读重放一条 run 的时间线；--verify 重算映射并报 drift（#693）。
+    #[cfg(feature = "flow")]
+    FlowReplay {
+        run: String,
+        verify: bool,
+    },
     /// Continue a finished run from its checkpoint (#518).
     #[cfg(feature = "flow")]
     FlowResume {

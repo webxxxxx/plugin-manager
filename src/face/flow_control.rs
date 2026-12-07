@@ -177,6 +177,25 @@ pub(crate) fn parse(
                 note: optional_string(params, "note"),
             })
         }
+        "flow.replay" => Ok(Command::FlowReplay {
+            run: params
+                .get("id")
+                .or_else(|| params.get("run"))
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .ok_or_else(|| {
+                    rpc::err_data(
+                        id.clone(),
+                        -32602,
+                        "flow.replay requires id or run",
+                        Problem::Invalid.error_data(),
+                    )
+                })?,
+            verify: params
+                .get("verify")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        }),
         "flow.journal.compact" => Ok(Command::FlowJournalCompact {
             run: params
                 .get("id")

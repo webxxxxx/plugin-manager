@@ -332,6 +332,9 @@ pub struct RunRecord {
     /// 重跑（或恢复）的起点 step（#593）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resumed_step: Option<String>,
+    /// 重跑的起点 loop item（#693，来自 --from step#item）；非 loop 恢复为 None。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resumed_item: Option<u64>,
     /// 子流的父 run / 父 step（#589）；顶层 run 为 None。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_run: Option<String>,

@@ -587,8 +587,9 @@ pub(crate) fn retry_projection(host: &Supervisor, engine: &Engine, run: &str) ->
     let Ok(flow) = crate::orchestrate::parse(&binding, &host.config.limits) else {
         return retry_off("the flow definition no longer parses".to_string());
     };
-    let Some(checkpoint) = engine.load_checkpoint(&record.flow, run) else {
-        return retry_off(format!("run {run} has no checkpoint"));
+    // #693：投影改读 journal；checkpoint 不再是重跑计划的来源。
+    let Some(checkpoint) = engine.journal_checkpoint(run) else {
+        return retry_off(format!("run {run} has no journal"));
     };
     let plan = retry_plan(
         &flow,
@@ -972,8 +973,8 @@ mod tests {
         let rows = targets_of(&registry(), None, None);
         let rows = rows["targets"].as_array().expect("targets array");
         let listed: Vec<&Value> = rows.iter().filter(|row| row["service"] == "svcd").collect();
-        assert_eq!(management::all().count(), 46);
-        assert_eq!(listed.len(), 46);
+        assert_eq!(management::all().count(), 47);
+        assert_eq!(listed.len(), 47);
 
         let services = listed
             .iter()

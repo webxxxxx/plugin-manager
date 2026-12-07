@@ -329,9 +329,8 @@ impl Engine {
         now: Now,
         clock: &Clock,
     ) -> Result<Value, ProblemError> {
-        if item.is_some() {
-            return Err(Problem::Invalid
-                .error("item-level recovery lands with #693; recover the whole step"));
+        if item.is_some() && step.is_none() {
+            return Err(Problem::Invalid.error("flow.recover --item requires --step"));
         }
         let Some(mut run) = self.runs.remove(id) else {
             return Err(Problem::UnknownService.error(format!("unknown run: {id}")));
@@ -342,6 +341,92 @@ impl Engine {
             self.runs.insert(id.to_string(), run);
             return Err(Problem::Conflict
                 .error(format!("run {id} is not paused on an unknown side effect")));
+        }
+        if action == RecoveryAction::Success && output.is_none() {
+            self.runs.insert(id.to_string(), run);
+            return Err(Problem::Invalid
+                .error("flow.recover --success requires --output (explicit null allowed)"));
+        }
+        // 恢复等同于把 run 放回运行名额：和 flow.approve 用同一套上限。
+        let running_roots = self.running_roots();
+        let per_flow = self
+            .running_by_flow()
+            .get(&run.record.flow)
+            .copied()
+            .unwrap_or(0);
+        if self.root_blocked(&run, running_roots) || per_flow >= self.per_flow_limit(&run) {
+            self.runs.insert(id.to_string(), run);
+            return Err(Problem::Conflict.error("no free run slot for recovery"));
+        }
+        let now_ms = clock.epoch_ms();
+        // #693：loop item / repeat round 的逐项裁决。
+        if let Some(step_id) = step {
+            if item.is_some() || run.is_loop_step(step_id) {
+                let unknown_items = run.unknown_loop_items(step_id);
+                if !run.is_loop_step(step_id) {
+                    self.runs.insert(id.to_string(), run);
+                    return Err(Problem::Conflict.error(format!(
+                        "step {step_id} is not a loop step; --item needs one"
+                    )));
+                }
+                let targets: Vec<usize> = match item {
+                    Some(index) => {
+                        let index = index as usize;
+                        if !unknown_items.contains(&index) {
+                            self.runs.insert(id.to_string(), run);
+                            return Err(Problem::Conflict.error(format!(
+                                "item {index} of step {step_id} is not an unknown in-flight item"
+                            )));
+                        }
+                        vec![index]
+                    }
+                    None => unknown_items,
+                };
+                if targets.is_empty() {
+                    self.runs.insert(id.to_string(), run);
+                    return Err(
+                        Problem::Conflict.error(format!("step {step_id} has no unknown loop item"))
+                    );
+                }
+                let result = self.recover_loop_items_action(
+                    &mut run,
+                    step_id,
+                    &targets,
+                    action,
+                    output.as_ref(),
+                    note.as_deref(),
+                    now,
+                    clock,
+                    now_ms,
+                );
+                let extra = serde_json::json!({
+                    "run": id,
+                    "action": recovery_action_name(action),
+                    "step": step_id,
+                    "items": targets,
+                });
+                return self.finish_recovery(run, id, result, now, clock, extra);
+            }
+            if let Some(round) = run.recovered_round(step_id) {
+                let result = self.recover_repeat_action(
+                    &mut run,
+                    step_id,
+                    round,
+                    action,
+                    output.as_ref(),
+                    note.as_deref(),
+                    now,
+                    clock,
+                    now_ms,
+                );
+                let extra = serde_json::json!({
+                    "run": id,
+                    "action": recovery_action_name(action),
+                    "step": step_id,
+                    "round": round,
+                });
+                return self.finish_recovery(run, id, result, now, clock, extra);
+            }
         }
         let unknown: Vec<String> = run
             .record
@@ -365,15 +450,10 @@ impl Engine {
             self.runs.insert(id.to_string(), run);
             return Err(Problem::Conflict.error(format!("run {id} has no unknown in-flight step")));
         }
-        if action == RecoveryAction::Success && output.is_none() {
-            self.runs.insert(id.to_string(), run);
-            return Err(Problem::Invalid
-                .error("flow.recover --success requires --output (explicit null allowed)"));
-        }
         if action == RecoveryAction::Retry {
             // 子流（ADR-0044）：这一步可能刚调起一条 child run。重启后那条
-            // child 还在跑，re-attach 它的 reply 属于 #693；现在重试会再派一条
-            // 子 run，重复副作用。先让操作员处理在飞的 child。
+            // child 还在跑；现在重试会再派一条子 run，重复副作用。先让操作员
+            // 处理在飞的 child（reply 重接属于 #693 的 replay 范围之外）。
             let live_child = self
                 .runs
                 .values()
@@ -391,18 +471,6 @@ impl Engine {
                 )));
             }
         }
-        // 恢复等同于把 run 放回运行名额：和 flow.approve 用同一套上限。
-        let running_roots = self.running_roots();
-        let per_flow = self
-            .running_by_flow()
-            .get(&run.record.flow)
-            .copied()
-            .unwrap_or(0);
-        if self.root_blocked(&run, running_roots) || per_flow >= self.per_flow_limit(&run) {
-            self.runs.insert(id.to_string(), run);
-            return Err(Problem::Conflict.error("no free run slot for recovery"));
-        }
-        let now_ms = clock.epoch_ms();
         let rejected = {
             let mut env = self.run_env();
             let mut rejected: Option<ProblemError> = None;
@@ -429,6 +497,7 @@ impl Engine {
                 };
                 if !run.record_recovery(
                     target,
+                    None,
                     None,
                     action,
                     blob.as_deref(),
@@ -494,13 +563,218 @@ impl Engine {
         Ok(serde_json::json!({
             "run": id,
             "state": state,
-            "action": match action {
-                RecoveryAction::Retry => "retry",
-                RecoveryAction::Fail => "fail",
-                RecoveryAction::Success => "success",
-            },
+            "action": recovery_action_name(action),
             "steps": targets,
         }))
+    }
+
+    /// loop item 的 retry/fail/success：一次裁决一个或多个 item。
+    #[allow(clippy::too_many_arguments)]
+    fn recover_loop_items_action(
+        &mut self,
+        run: &mut ActiveRun,
+        step: &str,
+        targets: &[usize],
+        action: RecoveryAction,
+        output: Option<&Value>,
+        note: Option<&str>,
+        now: Now,
+        clock: &Clock,
+        now_ms: u64,
+    ) -> Result<(), ProblemError> {
+        let value = output.cloned().unwrap_or(Value::Null);
+        if action == RecoveryAction::Success {
+            let bytes = crate::orchestrate::ops::json_bytes(&value);
+            if run.output_bytes().saturating_add(bytes) > self.budget.max_bytes {
+                return Err(Problem::Invalid.error(format!(
+                    "recovered output is {bytes} bytes; it would exceed flow_max_bytes_per_run = {}",
+                    self.budget.max_bytes
+                )));
+            }
+        }
+        let mut env = self.run_env();
+        for index in targets {
+            let blob = if action == RecoveryAction::Success {
+                match put_blob(env.store, &value) {
+                    Ok(blob) => Some(blob),
+                    Err(detail) => return Err(Problem::Internal.error(detail)),
+                }
+            } else {
+                None
+            };
+            if !run.record_recovery(
+                step,
+                Some(*index as u64),
+                None,
+                action,
+                blob.as_deref(),
+                note,
+                now_ms,
+                &mut env,
+            ) {
+                return Err(Problem::Internal.error("journal write failed"));
+            }
+            match action {
+                RecoveryAction::Retry => run.reset_loop_item(step, *index),
+                RecoveryAction::Fail => {
+                    let failure = Failure::new(
+                        Class::ImplementationError,
+                        Retry::Never,
+                        "interrupted, recovered by operator",
+                    );
+                    run.fail_loop_item(step, *index, failure, now, clock, &mut env);
+                }
+                RecoveryAction::Success => {
+                    run.record_completed(
+                        step,
+                        0,
+                        Some(*index as u64),
+                        StepState::Succeeded,
+                        blob.as_deref(),
+                        None,
+                        None,
+                        true,
+                        now_ms,
+                        &mut env,
+                    );
+                    run.mark_loop_item_done(step, *index, value.clone(), blob.clone());
+                    run.record_item_settled(
+                        step,
+                        *index,
+                        StepState::Succeeded,
+                        blob.as_deref(),
+                        None,
+                        None,
+                        now_ms,
+                        &mut env,
+                    );
+                }
+            }
+            if run.is_finished() {
+                break;
+            }
+        }
+        if !run.is_finished() {
+            run.settle_loop_if_ready(step, now, clock, &mut env);
+        }
+        Ok(())
+    }
+
+    /// repeat 停在未知轮次上的裁决。
+    #[allow(clippy::too_many_arguments)]
+    fn recover_repeat_action(
+        &mut self,
+        run: &mut ActiveRun,
+        step: &str,
+        round: u64,
+        action: RecoveryAction,
+        output: Option<&Value>,
+        note: Option<&str>,
+        _now: Now,
+        clock: &Clock,
+        now_ms: u64,
+    ) -> Result<(), ProblemError> {
+        let value = output.cloned().unwrap_or(Value::Null);
+        if action == RecoveryAction::Success {
+            let bytes = crate::orchestrate::ops::json_bytes(&value);
+            if run.output_bytes().saturating_add(bytes) > self.budget.max_bytes {
+                return Err(Problem::Invalid.error(format!(
+                    "recovered output is {bytes} bytes; it would exceed flow_max_bytes_per_run = {}",
+                    self.budget.max_bytes
+                )));
+            }
+        }
+        let mut env = self.run_env();
+        let blob = if action == RecoveryAction::Success {
+            match put_blob(env.store, &value) {
+                Ok(blob) => Some(blob),
+                Err(detail) => return Err(Problem::Internal.error(detail)),
+            }
+        } else {
+            None
+        };
+        if !run.record_recovery(
+            step,
+            None,
+            Some(round),
+            action,
+            blob.as_deref(),
+            note,
+            now_ms,
+            &mut env,
+        ) {
+            return Err(Problem::Internal.error("journal write failed"));
+        }
+        match action {
+            RecoveryAction::Retry => run.reset_repeat_round(step, round),
+            RecoveryAction::Fail => {
+                run.clear_recovered_round(step);
+                let failure = Failure::new(
+                    Class::ImplementationError,
+                    Retry::Never,
+                    "interrupted, recovered by operator",
+                );
+                run.settle_failed(step, failure, now_ms, clock, &mut env);
+            }
+            RecoveryAction::Success => {
+                run.record_completed(
+                    step,
+                    0,
+                    None,
+                    StepState::Succeeded,
+                    blob.as_deref(),
+                    None,
+                    None,
+                    true,
+                    now_ms,
+                    &mut env,
+                );
+                run.mark_operator(step);
+                run.clear_recovered_round(step);
+                run.succeed_step(step, value, now_ms, clock, &mut env);
+            }
+        }
+        Ok(())
+    }
+
+    /// 裁决之后：需要时继续 run；需要时收口。
+    fn finish_recovery(
+        &mut self,
+        mut run: ActiveRun,
+        id: &str,
+        result: Result<(), ProblemError>,
+        now: Now,
+        clock: &Clock,
+        mut extra: Value,
+    ) -> Result<Value, ProblemError> {
+        if let Err(error) = result {
+            if run.is_finished() {
+                let end = run.take_end();
+                self.finish_run(run, end, now, clock);
+            } else {
+                self.runs.insert(id.to_string(), run);
+            }
+            return Err(error);
+        }
+        let now_ms = clock.epoch_ms();
+        {
+            let mut env = self.run_env();
+            if !run.is_finished()
+                && !run.unknown_steps_remain()
+                && run.record.pause_reason.as_deref() != Some(PAUSE_JOURNAL_LIMIT)
+            {
+                run.resume_after_recovery(now, now_ms, &mut env);
+            }
+        }
+        let state = run.record.state.as_str();
+        if run.is_finished() {
+            let end = run.take_end();
+            self.finish_run(run, end, now, clock);
+        } else {
+            self.runs.insert(id.to_string(), run);
+        }
+        extra["state"] = serde_json::json!(state);
+        Ok(extra)
     }
 
     /// `flow.journal.compact`：手动压缩并继续（ADR-0055 §10）。
@@ -588,16 +862,24 @@ impl Engine {
     }
 }
 
-struct QueuedFields {
-    flow: String,
-    input: Option<String>,
-    binding: Option<String>,
-    trigger: crate::orchestrate::model::run::Trigger,
-    parent: Option<(String, String)>,
+pub(super) struct QueuedFields {
+    pub(super) flow: String,
+    pub(super) input: Option<String>,
+    pub(super) binding: Option<String>,
+    pub(super) trigger: crate::orchestrate::model::run::Trigger,
+    pub(super) parent: Option<(String, String)>,
 }
 
 /// 最后一条 run.queued 的字段；没有就是不可恢复。
-fn queued_fields(read: &JournalRead) -> Option<QueuedFields> {
+fn recovery_action_name(action: RecoveryAction) -> &'static str {
+    match action {
+        RecoveryAction::Retry => "retry",
+        RecoveryAction::Fail => "fail",
+        RecoveryAction::Success => "success",
+    }
+}
+
+pub(super) fn queued_fields(read: &JournalRead) -> Option<QueuedFields> {
     let event = read
         .events_after_snapshot()
         .collect::<Vec<_>>()

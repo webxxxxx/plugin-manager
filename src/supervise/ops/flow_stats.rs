@@ -300,6 +300,7 @@ mod tests {
             notification: None,
             resumed_from: None,
             resumed_step: None,
+            resumed_item: None,
             parent_run: None,
             parent_step: None,
             resumed_force: false,

@@ -121,6 +121,79 @@ impl StepCalls for Fake {
     }
 }
 
+/// 恢复时能重新解析的 flow 定义（模拟 supervisor 注册表）。
+struct Flows {
+    plans: BTreeMap<String, Value>,
+}
+
+impl Flows {
+    fn new() -> Flows {
+        Flows {
+            plans: BTreeMap::new(),
+        }
+    }
+
+    fn add(&mut self, service: &str, flow: &Value) {
+        self.plans.insert(service.to_string(), flow.clone());
+    }
+}
+
+impl FlowSource for Flows {
+    fn plan(&self, service: &str) -> Option<(crate::orchestrate::model::Flow, Value)> {
+        let flow = self.plans.get(service)?;
+        let parsed =
+            crate::orchestrate::parse(flow, &crate::platform::limits::test_default()).ok()?;
+        Some((parsed, flow.clone()))
+    }
+}
+
+/// 往 run 的 journal 段尾追加一条事件（模拟「进程在写事件前后的某一刻死掉」）。
+/// 直接写一个内容寻址 blob（模拟引擎在崩溃前已经写好的输出，#693 测试用）。
+fn put_test_blob(harness: &Harness, value: &Value) -> String {
+    use sha2::{Digest, Sha256};
+    let bytes = serde_json::to_vec(value).expect("json");
+    let mut hasher = Sha256::new();
+    hasher.update(&bytes);
+    let digest = hasher.finalize();
+    let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    let dir = Paths::under(&harness._dir.0)
+        .data_dir
+        .join("flow-runs")
+        .join("blobs");
+    std::fs::create_dir_all(&dir).expect("blobs");
+    std::fs::write(dir.join(&hex), &bytes).expect("blob");
+    format!("sha256:{hex}")
+}
+
+fn append_journal(harness: &Harness, run: &str, mut event: Value) {
+    use std::io::Write as _;
+    let dir = Paths::under(&harness._dir.0).data_dir.join("flow-runs");
+    let mut path = None;
+    let mut last_seq = 0u64;
+    for entry in std::fs::read_dir(&dir).expect("journal dir").flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if !name.starts_with(&format!("{run}.journal.")) || !name.ends_with(".jsonl") {
+            continue;
+        }
+        let text = std::fs::read_to_string(entry.path()).expect("journal");
+        for line in text.lines() {
+            if let Ok(event) = serde_json::from_str::<Value>(line) {
+                last_seq = last_seq.max(event["seq"].as_u64().unwrap_or(0));
+            }
+        }
+        path = Some(entry.path());
+    }
+    event["v"] = json!(1);
+    event["seq"] = json!(last_seq + 1);
+    event["at"] = json!("2026-12-07T00:00:00.000Z");
+    event["run"] = json!(run);
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(path.expect("journal segment"))
+        .expect("append");
+    writeln!(file, "{event}").expect("write event");
+}
+
 struct Harness {
     engine: Engine,
     clock: crate::platform::clock::Clock,
@@ -248,7 +321,10 @@ mod gates;
 mod hybrid;
 mod journal;
 mod loops;
+mod per_item;
 mod repeat;
+mod replay;
+mod resume;
 mod retry;
 mod triggers;
 mod value_nodes;

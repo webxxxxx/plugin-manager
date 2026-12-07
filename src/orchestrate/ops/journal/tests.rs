@@ -59,6 +59,7 @@ fn dispatched(step: &str) -> EventKind {
         capability_version: Some("1".into()),
         revision: Some(blob_ref('e')),
         idempotency: Some("r-1:fetch".into()),
+        round: None,
     }
 }
 
@@ -72,6 +73,7 @@ fn completed(step: &str) -> EventKind {
         class: None,
         detail: None,
         operator: false,
+        round: None,
     }
 }
 
@@ -240,6 +242,7 @@ fn an_invalid_blob_ref_is_rejected_before_write() {
         class: None,
         detail: None,
         operator: false,
+        round: None,
     };
     assert!(matches!(
         writer.append(bad, AT),
@@ -576,6 +579,7 @@ fn a_thousand_item_loop_compacts_and_continues() {
                     capability_version: None,
                     revision: None,
                     idempotency: None,
+                    round: None,
                 },
                 AT + item,
             )
@@ -591,6 +595,7 @@ fn a_thousand_item_loop_compacts_and_continues() {
                     class: None,
                     detail: None,
                     operator: false,
+                    round: None,
                 },
                 AT + item,
             )
@@ -688,9 +693,12 @@ fn every_event_variant_round_trips_the_schema() {
             step: "fetch".into(),
             state: StepState::Succeeded,
             item: Some(1),
+            round: Some(2),
             output: Some(blob_ref('b')),
             cached: false,
             resumed: false,
+            class: None,
+            detail: None,
         },
         EventKind::GatePaused {
             step: "approve".into(),
@@ -711,6 +719,7 @@ fn every_event_variant_round_trips_the_schema() {
         EventKind::StepRecoveryDecided {
             step: "fetch".into(),
             item: Some(2),
+            round: None,
             action: RecoveryAction::Success,
             output: Some(blob_ref('c')),
             note: Some("operator".into()),

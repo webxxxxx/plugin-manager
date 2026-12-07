@@ -184,6 +184,7 @@ impl Endpoint {
             | "flow.approve"
             | "flow.recover"
             | "flow.journal.compact"
+            | "flow.replay"
             | "flow.checkpoints"
             | "flow.stats"
             | "flow.estimate" => Endpoint::User,

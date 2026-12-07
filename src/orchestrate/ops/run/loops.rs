@@ -84,6 +84,7 @@ impl ActiveRun {
                     parallel,
                     status: vec![LoopItemStatus::Pending; len],
                     outputs: vec![None; len],
+                    blobs: vec![None; len],
                     attempts: vec![0; len],
                     retry_at: vec![None; len],
                     inflight: std::collections::BTreeSet::new(),
@@ -131,6 +132,17 @@ impl ActiveRun {
                         {
                             state.filtered += 1;
                         }
+                        self.record_item_settled(
+                            id,
+                            index,
+                            StepState::Skipped,
+                            None,
+                            None,
+                            None,
+                            clock.epoch_ms(),
+                            env,
+                        );
+                        self.journal_boundary(clock, env);
                         continue;
                     }
                     Err(error) => {
@@ -200,7 +212,13 @@ impl ActiveRun {
 
     /// Settle the step once every item is done or filtered and nothing is in
     /// flight. Outputs keep item order; filtered items are omitted.
-    fn finish_loop_if_settled(&mut self, id: &str, now: Now, clock: &Clock, env: &mut RunEnv) {
+    pub(super) fn finish_loop_if_settled(
+        &mut self,
+        id: &str,
+        now: Now,
+        clock: &Clock,
+        env: &mut RunEnv,
+    ) {
         let Some(state) = self.steps.get(id).and_then(|step| step.loop_state.as_ref()) else {
             return;
         };
@@ -226,7 +244,7 @@ impl ActiveRun {
 
     /// A loop item failed permanently: cancel the siblings in flight and fail
     /// the whole step (fail-fast, 488 §3).
-    pub(super) fn fail_loop_item(
+    pub(crate) fn fail_loop_item(
         &mut self,
         id: &str,
         index: usize,
@@ -269,6 +287,18 @@ impl ActiveRun {
                 state.status[index] = LoopItemStatus::Pending;
                 state.retry_at[index] = Some(now.mono_ms + backoff);
             }
+            // 这一项还要再派发：记一个 pending 结算，重放时知道它没被放弃。
+            self.record_item_settled(
+                id,
+                index,
+                StepState::Pending,
+                None,
+                Some(failure.class.as_str()),
+                Some(&failure.detail),
+                now_ms,
+                env,
+            );
+            self.journal_boundary(clock, env);
             return;
         }
         // #587: a tolerated failure keeps its null slot and the siblings keep
@@ -305,8 +335,29 @@ impl ActiveRun {
                     });
                 }
             }
+            self.record_item_settled(
+                id,
+                index,
+                StepState::Failed,
+                None,
+                Some(failure.class.as_str()),
+                Some(&failure.detail),
+                now_ms,
+                env,
+            );
+            self.journal_boundary(clock, env);
             return;
         }
+        self.record_item_settled(
+            id,
+            index,
+            StepState::Failed,
+            None,
+            Some(failure.class.as_str()),
+            Some(&failure.detail),
+            now_ms,
+            env,
+        );
         self.cancel_loop_inflight(id, env);
         if let Some(step) = self.steps.get_mut(id) {
             step.current_index = Some(index);

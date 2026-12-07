@@ -17,7 +17,7 @@ impl ActiveRun {
         }
     }
 
-    pub(super) fn eval_value(
+    pub(crate) fn eval_value(
         &self,
         expr: &crate::orchestrate::model::Expr,
         item: Option<&Value>,
@@ -87,7 +87,7 @@ impl ActiveRun {
         self.eval_bool(expr, None, None)
     }
 
-    pub(super) fn eval_output(
+    pub(crate) fn eval_output(
         &self,
         expr: &crate::orchestrate::model::Expr,
         reply: &Value,

@@ -25,7 +25,10 @@ use crate::orchestrate::ops::store::FileStore;
 use crate::platform::clock::{iso8601, Clock, Now};
 use crate::platform::log::Level;
 
-use super::{eval_failure, ActiveRun, RecoveredCompletion, RunEnv};
+use super::{
+    eval_failure, ActiveRun, ItemReplay, LoopReplay, RecoveredCompletion, RepeatReplay,
+    RoundReplay, RunEnv,
+};
 
 /// 一条 run 的 journal 写入端。写入失败后 writer 已中毒，调用方必须停下来。
 pub(crate) struct RunJournal {
@@ -163,6 +166,7 @@ impl ActiveRun {
             capability_version: None,
             revision: None,
             idempotency: idempotency.map(str::to_string),
+            round: item.is_none().then(|| self.repeat_round(id)).flatten(),
         };
         self.append_forced(kind, now_ms, env)
     }
@@ -191,33 +195,79 @@ impl ActiveRun {
             class: class.map(str::to_string),
             detail: detail.map(str::to_string),
             operator,
+            round: item.is_none().then(|| self.repeat_round(id)).flatten(),
         };
         self.append_forced(kind, now_ms, env)
     }
 
     /// `step.settled`：写回 run 记录之后的终态与 mapped output。
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn record_settled(
         &mut self,
         id: &str,
         item: Option<u64>,
+        round: Option<u64>,
+        state: Option<StepState>,
         output: Option<&str>,
+        class: Option<&str>,
+        detail: Option<&str>,
         cached: bool,
         resumed: bool,
         now_ms: u64,
         env: &mut RunEnv,
     ) {
-        let Some(state) = self.steps.get(id).map(|step| step.state) else {
+        let Some(state) = state.or_else(|| self.steps.get(id).map(|step| step.state)) else {
             return;
         };
         let kind = EventKind::StepSettled {
             step: id.to_string(),
             state,
             item,
+            round,
             output: output.map(str::to_string),
             cached,
             resumed,
+            class: class.map(str::to_string),
+            detail: detail.map(str::to_string),
         };
         self.append_plain(kind, now_ms, env);
+    }
+
+    /// loop item 的 `step.settled`（#693）：成功项带 mapped output，被容忍的
+    /// 失败项带类别/原因，过滤项是 `skipped`，可重试的失败项写 `pending`
+    /// （重放时知道这一项还要再派发）。
+    pub(crate) fn record_item_settled(
+        &mut self,
+        id: &str,
+        index: usize,
+        state: StepState,
+        output: Option<&str>,
+        class: Option<&str>,
+        detail: Option<&str>,
+        now_ms: u64,
+        env: &mut RunEnv,
+    ) {
+        self.record_settled(
+            id,
+            Some(index as u64),
+            None,
+            Some(state),
+            output,
+            class,
+            detail,
+            false,
+            false,
+            now_ms,
+            env,
+        );
+    }
+
+    /// repeat 的下一轮编号（1 起）；非 repeat step 为 `None`。
+    fn repeat_round(&self, id: &str) -> Option<u64> {
+        self.steps
+            .get(id)
+            .and_then(|step| step.repeat_state.as_ref())
+            .map(|state| u64::from(state.rounds) + 1)
     }
 
     pub(crate) fn record_gate_paused(
@@ -280,6 +330,7 @@ impl ActiveRun {
         &mut self,
         id: &str,
         item: Option<u64>,
+        round: Option<u64>,
         action: RecoveryAction,
         output: Option<&str>,
         note: Option<&str>,
@@ -289,6 +340,7 @@ impl ActiveRun {
         let kind = EventKind::StepRecoveryDecided {
             step: id.to_string(),
             item,
+            round,
             action,
             output: output.map(str::to_string),
             note: note.map(str::to_string),
@@ -446,10 +498,67 @@ impl ActiveRun {
                     .map(|blob| (id.clone(), Value::String(blob.clone())))
             })
             .collect();
+        let mut loops = serde_json::Map::new();
+        let mut repeats = serde_json::Map::new();
+        for (id, step) in &self.steps {
+            if let Some(loop_state) = step.loop_state.as_ref() {
+                let status: Vec<&str> = loop_state
+                    .status
+                    .iter()
+                    .map(|status| match status {
+                        super::LoopItemStatus::Pending => "pending",
+                        super::LoopItemStatus::Inflight => "inflight",
+                        super::LoopItemStatus::Done => "done",
+                        super::LoopItemStatus::Failed => "failed",
+                        super::LoopItemStatus::Filtered => "filtered",
+                    })
+                    .collect();
+                let blobs: serde_json::Map<String, Value> = loop_state
+                    .blobs
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, blob)| {
+                        blob.as_ref()
+                            .map(|blob| (index.to_string(), Value::String(blob.clone())))
+                    })
+                    .collect();
+                let failures: Vec<Value> = loop_state
+                    .failures
+                    .iter()
+                    .map(|failure| {
+                        serde_json::json!({
+                            "index": failure.index,
+                            "class": failure.class,
+                            "detail": failure.detail,
+                        })
+                    })
+                    .collect();
+                loops.insert(
+                    id.clone(),
+                    serde_json::json!({
+                        "status": status,
+                        "attempts": loop_state.attempts,
+                        "blobs": blobs,
+                        "filtered": loop_state.filtered,
+                        "succeeded": loop_state.succeeded,
+                        "failed": loop_state.failed,
+                        "failures": failures,
+                    }),
+                );
+            }
+            if let Some(repeat_state) = step.repeat_state.as_ref() {
+                repeats.insert(
+                    id.clone(),
+                    serde_json::json!({"rounds": repeat_state.rounds}),
+                );
+            }
+        }
         Some(serde_json::json!({
             "schema": 1,
             "record": serde_json::to_value(&self.record).ok()?,
             "outputs": outputs,
+            "loops": loops,
+            "repeats": repeats,
         }))
     }
 }
@@ -524,6 +633,8 @@ impl ActiveRun {
         self.record = record;
         self.record.queued_at = queued_at;
         let outputs = state.get("outputs").and_then(Value::as_object);
+        let loops = state.get("loops").and_then(Value::as_object).cloned();
+        let repeats = state.get("repeats").and_then(Value::as_object).cloned();
         for (id, step) in &mut self.steps {
             let record = &self.record.steps[step.record_index];
             step.state = record.state;
@@ -537,6 +648,80 @@ impl ActiveRun {
                     step.journal_output = Some(blob.to_string());
                     step.output = read_blob(store, blob);
                 }
+            }
+        }
+        // loop/repeat 的逐项/逐轮状态（#693）：outputs 只存 blob 引用。
+        if let Some(loops) = loops {
+            for (id, snapshot) in loops {
+                let Some(step_run) = self.steps.get_mut(&id) else {
+                    continue;
+                };
+                let mut replay = LoopReplay::default();
+                let failures: Vec<Value> = snapshot
+                    .get("failures")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                let status = snapshot
+                    .get("status")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                let blobs = snapshot.get("blobs").and_then(Value::as_object);
+                for (index, status) in status.iter().enumerate() {
+                    let entry = match status.as_str().unwrap_or("pending") {
+                        "done" => {
+                            let blob = blobs
+                                .and_then(|blobs| blobs.get(&index.to_string()))
+                                .and_then(Value::as_str)
+                                .map(str::to_string);
+                            ItemReplay::SettledSucceeded {
+                                value: blob.as_deref().and_then(|blob| read_blob(store, blob)),
+                                blob,
+                            }
+                        }
+                        "failed" => {
+                            let failure = failures.iter().find(|failure| {
+                                failure.get("index").and_then(Value::as_u64) == Some(index as u64)
+                            });
+                            ItemReplay::SettledFailed {
+                                class: failure
+                                    .and_then(|failure| failure.get("class"))
+                                    .and_then(Value::as_str)
+                                    .map(str::to_string),
+                                detail: failure
+                                    .and_then(|failure| failure.get("detail"))
+                                    .and_then(Value::as_str)
+                                    .map(str::to_string),
+                            }
+                        }
+                        "filtered" => ItemReplay::SettledSkipped,
+                        "inflight" => ItemReplay::Dispatched,
+                        _ => ItemReplay::SettledPending,
+                    };
+                    replay.items.insert(index, entry);
+                }
+                if let Some(attempts) = snapshot.get("attempts").and_then(Value::as_array) {
+                    for (index, attempt) in attempts.iter().enumerate() {
+                        if let Some(attempt) = attempt.as_u64() {
+                            replay.attempts.insert(index, attempt as u32);
+                        }
+                    }
+                }
+                step_run.loop_replay = Some(replay);
+            }
+        }
+        if let Some(repeats) = repeats {
+            for (id, snapshot) in repeats {
+                let Some(step_run) = self.steps.get_mut(&id) else {
+                    continue;
+                };
+                let rounds = snapshot.get("rounds").and_then(Value::as_u64).unwrap_or(0);
+                let mut replay = RepeatReplay::default();
+                for round in 1..=rounds {
+                    replay.settled.insert(round);
+                }
+                step_run.repeat_replay = Some(replay);
             }
         }
     }
@@ -589,10 +774,25 @@ impl ActiveRun {
                 target,
                 attempt,
                 item,
+                round,
                 ..
             } => {
-                // per-item 的运行态由 #693 重放；在那之前，有 item 在飞的 loop
-                // step 整体算「未知」（Read 自动重跑整步，写暂停）。
+                if let Some(index) = item {
+                    // #693：这一项进入在飞状态；后面的 completed 会覆盖它。
+                    if let Some(step_run) = self.steps.get_mut(step) {
+                        let replay = step_run.loop_replay.get_or_insert_with(LoopReplay::default);
+                        replay.items.insert(*index as usize, ItemReplay::Dispatched);
+                        let attempts = replay.attempts.entry(*index as usize).or_insert(0);
+                        *attempts = (*attempts).max(*attempt);
+                    }
+                } else if let Some(round) = round {
+                    if let Some(step_run) = self.steps.get_mut(step) {
+                        step_run
+                            .repeat_replay
+                            .get_or_insert_with(RepeatReplay::default)
+                            .dispatched_round = Some(*round);
+                    }
+                }
                 if !self.record.state.is_finished() {
                     self.record.state = RunState::Running;
                 }
@@ -620,16 +820,52 @@ impl ActiveRun {
                 output,
                 class,
                 detail,
+                round,
                 ..
             } => {
-                if item.is_some() {
+                let value = output.as_deref().and_then(|blob| read_blob(store, blob));
+                if let Some(index) = item {
+                    if let Some(step_run) = self.steps.get_mut(step) {
+                        step_run
+                            .loop_replay
+                            .get_or_insert_with(LoopReplay::default)
+                            .items
+                            .insert(
+                                *index as usize,
+                                ItemReplay::Completed {
+                                    state: *state,
+                                    reply: value,
+                                    class: class.clone(),
+                                    detail: detail.clone(),
+                                },
+                            );
+                    }
                     return;
                 }
-                let output = output.as_deref().and_then(|blob| read_blob(store, blob));
+                if let Some(round) = round {
+                    if let Some(step_run) = self.steps.get_mut(step) {
+                        let replay = step_run
+                            .repeat_replay
+                            .get_or_insert_with(RepeatReplay::default);
+                        replay.completed.insert(
+                            *round,
+                            RoundReplay {
+                                state: *state,
+                                reply: value,
+                                class: class.clone(),
+                                detail: detail.clone(),
+                            },
+                        );
+                        if replay.dispatched_round == Some(*round) {
+                            replay.dispatched_round = None;
+                        }
+                    }
+                    return;
+                }
                 if let Some(step_run) = self.steps.get_mut(step) {
                     step_run.recovered_completion = Some(RecoveredCompletion {
                         state: *state,
-                        output,
+                        output: value,
                         class: class.clone(),
                         detail: detail.clone(),
                     });
@@ -639,12 +875,46 @@ impl ActiveRun {
                 step,
                 state,
                 item,
+                round,
                 output,
                 cached,
                 resumed,
+                class,
+                detail,
             } => {
-                if item.is_some() {
-                    // per-item 结算由 #693 重放；这里只保留 run 级记录。
+                if let Some(index) = item {
+                    if let Some(step_run) = self.steps.get_mut(step) {
+                        let value = output.as_deref().and_then(|blob| read_blob(store, blob));
+                        let replayed = match state {
+                            StepState::Succeeded => ItemReplay::SettledSucceeded {
+                                value,
+                                blob: output.clone(),
+                            },
+                            StepState::Failed => ItemReplay::SettledFailed {
+                                class: class.clone(),
+                                detail: detail.clone(),
+                            },
+                            StepState::Skipped => ItemReplay::SettledSkipped,
+                            _ => ItemReplay::SettledPending,
+                        };
+                        step_run
+                            .loop_replay
+                            .get_or_insert_with(LoopReplay::default)
+                            .items
+                            .insert(*index as usize, replayed);
+                    }
+                    return;
+                }
+                if let Some(round) = round {
+                    if let Some(step_run) = self.steps.get_mut(step) {
+                        let replay = step_run
+                            .repeat_replay
+                            .get_or_insert_with(RepeatReplay::default);
+                        replay.settled.insert(*round);
+                        if replay.dispatched_round == Some(*round) {
+                            replay.dispatched_round = None;
+                        }
+                    }
                     return;
                 }
                 let value = output.as_deref().and_then(|blob| read_blob(store, blob));
@@ -783,10 +1053,11 @@ impl ActiveRun {
             .sum();
         self.bytes = outputs;
         self.budget_steps = self.steps.values().map(|step| step.attempts).sum();
-        let unknown = self
-            .steps
-            .values()
-            .any(|step| step.state == StepState::Running);
+        let unknown = self.steps.values().any(|step| {
+            step.state == StepState::Running
+                || step.loop_replay.is_some()
+                || step.repeat_replay.is_some()
+        });
         self.pending_triage = unknown && self.record.state == RunState::Running;
         for step in self.steps.values_mut() {
             if step.state == StepState::Running {
@@ -817,11 +1088,18 @@ impl ActiveRun {
         let ids: Vec<String> = self
             .steps
             .iter()
-            .filter(|(_, step)| step.state == StepState::Running)
+            .filter(|(_, step)| {
+                step.state == StepState::Running
+                    || step.loop_replay.is_some()
+                    || step.repeat_replay.is_some()
+            })
             .map(|(id, _)| id.clone())
             .collect();
         let mut pause: Option<(String, String)> = None;
         let mut fail: Option<String> = None;
+        // loop/repeat 分支已经自己决定停/继续；别再被末尾的「没有 pause 就恢复」
+        // 覆盖掉（#693）。
+        let mut item_decision = false;
         for id in ids {
             // 崩溃在 completion 之后：结果已经在 journal 里，直接结算，不重放。
             let completion = self
@@ -830,6 +1108,24 @@ impl ActiveRun {
                 .and_then(|step| step.recovered_completion.clone());
             if let Some(completion) = completion {
                 self.settle_recovered_completion(&id, completion, clock, env);
+                continue;
+            }
+            let replay = self
+                .steps
+                .get_mut(&id)
+                .and_then(|step| step.loop_replay.take());
+            if let Some(replay) = replay {
+                self.recover_loop_items(&id, replay, now, clock, env, calls);
+                item_decision |= self.record.state == RunState::Paused || self.finished;
+                continue;
+            }
+            let replay = self
+                .steps
+                .get_mut(&id)
+                .and_then(|step| step.repeat_replay.take());
+            if let Some(replay) = replay {
+                self.recover_repeat(&id, replay, now, clock, env, calls);
+                item_decision |= self.record.state == RunState::Paused || self.finished;
                 continue;
             }
             let Some(step) = self.flow.step(&id) else {
@@ -890,6 +1186,7 @@ impl ActiveRun {
         }
         match pause {
             Some((step, detail)) => self.pause_interrupted(&step, &detail, now, clock, env),
+            None if item_decision || self.finished => {}
             None => {
                 self.record.state = RunState::Running;
                 self.record.pause_reason = None;
@@ -904,7 +1201,7 @@ impl ActiveRun {
         }
     }
 
-    fn pause_interrupted(
+    pub(super) fn pause_interrupted(
         &mut self,
         step: &str,
         detail: &str,
