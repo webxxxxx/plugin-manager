@@ -137,7 +137,9 @@ flow.recover <run> [--step <id>] [--item <n>] --retry | --fail | --success
 - **audit replay**：`flow.replay <run>` 只读返回时间线（事件、step 输入/输出摘要、
   attempt/item/class/detail），不调用能力。
 - **result replay**：`flow.resume <run> --from <step|step#item>` 用记录的上游输出重跑
-  下游；产出新 run。
+  下游；产出新 run。`--from step#item` 的 item 必须小于 loop 元素数（`#len` 越界）；
+  resume 的 loop 种子校验或最终 record 写入失败时，刚提交的 run 必须从
+  `runs` / queue / record / journal 撤销，不留可执行的新 run（#701）。
 - **verify replay**：用记录的输入重算 `input`/`output` 映射，与记录摘要比较；不一致
   报 `replay drift`。
 - **不做 deterministic replay**：表达式封闭确定性，插件副作用不可重放；记录结果即可。
