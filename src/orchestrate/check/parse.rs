@@ -17,6 +17,7 @@ pub fn parse(value: &Value, limits: &crate::platform::limits::Limits) -> Result<
     let consts = parse_consts(object.get("const"))?;
     let checkpoint = parse_checkpoint(object.get("checkpoint"))?;
     let recovery = parse_recovery(object.get("recovery"))?;
+    let retention = parse_retention(object.get("retention"))?;
     let flow_limits = parse_limits(object.get("limits"))?;
     let raw = parse_steps(object.get("steps"))?;
     let graph = dag::build(&raw)?;
@@ -63,6 +64,7 @@ pub fn parse(value: &Value, limits: &crate::platform::limits::Limits) -> Result<
         on_complete,
         on_error,
         recovery,
+        retention,
     })
 }
 
@@ -291,10 +293,31 @@ pub(crate) fn parse_raw_step(value: &Value) -> Result<RawStep, Error> {
         None | Some(Value::Null) => None,
         Some(value) => Some(parse_repeat(value, &id)?),
     };
+    let loop_items = parse_loop_items(
+        object.get("loop_items"),
+        &format!("step \"{id}\": loop_items"),
+    )?;
+    let step_output = parse_step_output(
+        object.get("step_output"),
+        &format!("step \"{id}\": step_output"),
+    )?;
+    if loop_items.is_some() && loop_.is_none() {
+        return Err(Error::schema(format!(
+            "step \"{id}\": loop_items needs a loop; it only applies at a loop boundary"
+        )));
+    }
     // 值节点（#601）：没有 target 就没有调用，调用才有的字段一律没有定义。
     if target.is_none() {
         for key in [
-            "input", "timeout", "stream", "retry", "gate", "repeat", "loop", "cache",
+            "input",
+            "timeout",
+            "stream",
+            "retry",
+            "gate",
+            "repeat",
+            "loop",
+            "cache",
+            "loop_items",
         ] {
             if object.get(key).is_some_and(|value| !value.is_null()) {
                 return Err(Error::schema(format!(
@@ -326,6 +349,8 @@ pub(crate) fn parse_raw_step(value: &Value) -> Result<RawStep, Error> {
         on_error,
         repeat,
         cache,
+        loop_items,
+        step_output,
     })
 }
 
@@ -664,5 +689,7 @@ pub(crate) fn parse_step(
         on_error: raw.on_error,
         repeat,
         cache: raw.cache,
+        loop_items: raw.loop_items,
+        step_output: raw.step_output,
     })
 }

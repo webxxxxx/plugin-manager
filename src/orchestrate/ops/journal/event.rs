@@ -233,6 +233,10 @@ pub enum EventKind {
     #[serde(rename = "output.pruned")]
     OutputPruned {
         scope: PruneScope,
+        /// 被删输出所属的 step；GC 靠它把引用归属到 (step, item)。
+        step: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        item: Option<u64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         output: Option<String>,
         reason: String,

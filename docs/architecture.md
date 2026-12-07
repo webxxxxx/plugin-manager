@@ -218,10 +218,10 @@ src/
 
   orchestrate/                L3 领域·编排（#497 起有 model/ 与 check/）
     model/  expr.rs  step.rs  flow.rs  fanin.rs  run.rs
-    check/  error.rs  budget.rs  dag.rs  mapping.rs  scope.rs  expr.rs
-    ops/    eval.rs  calls.rs  run.rs  engine.rs  store.rs  checkpoint.rs   （#498；trigger #499；checkpoint #518）
+    check/  error.rs  budget.rs  dag.rs  mapping.rs  scope.rs  expr.rs  retention.rs
+    ops/    eval.rs  calls.rs  run.rs  engine.rs  store.rs  store/gc.rs  checkpoint.rs   （#498；trigger #499；checkpoint #518）
             journal/  event.rs  reader.rs  store.rs  config.rs                （#691，持久执行底座）
-            run/    active.rs  items.rs  journal.rs  journal/{events,replay,recovery}.rs （#692/#693）
+            run/    active.rs  items.rs  retention.rs  journal.rs  journal/{events,replay,recovery}.rs （#692/#693/#694）
             engine/ recover.rs  recover/triage.rs  replay.rs  resume.rs      （#692/#693）
 
   cluster/                    L3 领域·集群（同上）

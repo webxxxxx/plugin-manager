@@ -204,10 +204,14 @@ fn summarize(event: &Event, store: &FileStore) -> Value {
         }
         EventKind::OutputPruned {
             scope,
+            step,
+            item,
             output,
             reason,
         } => {
             row["scope"] = serde_json::json!(scope);
+            row["step"] = serde_json::json!(step);
+            row["item"] = serde_json::json!(item);
             row["reason"] = serde_json::json!(reason);
             row["output"] = serde_json::json!(output);
         }
@@ -284,6 +288,7 @@ fn verify_run(
         input,
         queued.trigger,
         parallel_steps,
+        crate::orchestrate::ops::run::RetentionSettings::default(),
         eval_caps,
         read,
         store,

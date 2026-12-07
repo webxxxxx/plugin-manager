@@ -12,7 +12,7 @@ use crate::kernel::failure::Problem;
 use crate::kernel::failure::ProblemError;
 use crate::orchestrate::model::run::{RunRecord, StepState, Trigger};
 use crate::orchestrate::model::Flow;
-use crate::orchestrate::ops::journal::{EventKind, JournalRead};
+use crate::orchestrate::ops::journal::{EventKind, JournalRead, PruneScope};
 use crate::orchestrate::ops::resume::{downstream_steps, holds_stream};
 use crate::orchestrate::ops::run::{read_blob, ItemSeed};
 use crate::platform::clock::Clock;
@@ -80,7 +80,7 @@ impl Engine {
 
         let (target_step, target_item) = parse_target(record, &flow, from)?;
         let settlements = settlements(&read, &self.store);
-        let rerun = rerun_set(&flow, &target_step, &settlements.outputs);
+        let rerun = rerun_set(&flow, &target_step, &settlements.succeeded);
         // 已 prune 的输出不能被继承：显式拒绝，不静默重跑（ADR-0055 §8）。
         if let Some(step) = settlements
             .pruned
@@ -202,15 +202,11 @@ fn parse_target(
     Ok((step, item))
 }
 
-fn rerun_set(
-    flow: &Flow,
-    target: &str,
-    outputs: &BTreeMap<String, (Value, Option<String>)>,
-) -> BTreeSet<String> {
+fn rerun_set(flow: &Flow, target: &str, succeeded: &BTreeSet<String>) -> BTreeSet<String> {
     let downstream = downstream_steps(flow, target);
     flow.steps
         .iter()
-        .filter(|step| downstream.contains(&step.id) || !outputs.contains_key(&step.id))
+        .filter(|step| downstream.contains(&step.id) || !succeeded.contains(&step.id))
         .map(|step| step.id.clone())
         .collect()
 }
@@ -219,6 +215,9 @@ fn rerun_set(
 struct Settlements {
     /// step 的最终 mapped output（settled{item: None, state: Succeeded}）。
     outputs: BTreeMap<String, (Value, Option<String>)>,
+    /// 记录里成功结算过的 step（含输出已 prune 的）：它们不该因为「输出没在
+    /// outputs 里」被误算进重跑集（#694）。
+    succeeded: BTreeSet<String>,
     /// loop step 的逐项结算。
     items: BTreeMap<String, BTreeMap<usize, ItemSeed>>,
     /// loop step 的逐项 attempt（派发次数）。
@@ -234,6 +233,33 @@ fn settlements(
     store: &crate::orchestrate::ops::store::FileStore,
 ) -> Settlements {
     let mut settlements = Settlements::default();
+    // 先收逻辑 prune：`output.pruned` 写在 settled 之后，blob 可能还在盘上
+    // （GC 尚未跑），所以不能只看「blob 是否读得回」（#694）。
+    let mut pruned_steps: BTreeSet<String> = BTreeSet::new();
+    let mut pruned_items: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
+    let mut pruned_run = false;
+    for event in read.events_after_snapshot() {
+        let EventKind::OutputPruned {
+            scope, step, item, ..
+        } = &event.kind
+        else {
+            continue;
+        };
+        match scope {
+            PruneScope::Item => {
+                if let Some(index) = item {
+                    pruned_items
+                        .entry(step.clone())
+                        .or_default()
+                        .insert(*index as usize);
+                }
+            }
+            PruneScope::Step => {
+                pruned_steps.insert(step.clone());
+            }
+            PruneScope::Run => pruned_run = true,
+        }
+    }
     for event in read.events_after_snapshot() {
         match &event.kind {
             EventKind::StepDispatched {
@@ -268,6 +294,9 @@ fn settlements(
                 let value = output.as_deref().and_then(|blob| read_blob(store, blob));
                 match item {
                     Some(index) => {
+                        let logical = pruned_items
+                            .get(step)
+                            .is_some_and(|indices| indices.contains(&(*index as usize)));
                         settlements.items.entry(step.clone()).or_default().insert(
                             *index as usize,
                             ItemSeed {
@@ -276,21 +305,30 @@ fn settlements(
                                 blob: output.clone(),
                                 class: class.clone(),
                                 detail: detail.clone(),
+                                pruned: logical,
                             },
                         );
                     }
                     None => {
-                        if *state == StepState::Succeeded {
-                            match value {
-                                Some(value) => {
-                                    settlements
-                                        .outputs
-                                        .insert(step.clone(), (value, output.clone()));
-                                }
-                                None => {
-                                    if output.is_some() {
-                                        settlements.pruned.insert(step.clone());
-                                    }
+                        if *state != StepState::Succeeded {
+                            continue;
+                        }
+                        settlements.succeeded.insert(step.clone());
+                        if pruned_steps.contains(step) {
+                            settlements.pruned.insert(step.clone());
+                            continue;
+                        }
+                        match value {
+                            Some(value) => {
+                                settlements
+                                    .outputs
+                                    .insert(step.clone(), (value, output.clone()));
+                            }
+                            None => {
+                                // 没有 prune 事件、blob 却已不在：也可能是 GC 之后
+                                // 的旧 journal；同样报 output_pruned。
+                                if output.is_some() {
+                                    settlements.pruned.insert(step.clone());
                                 }
                             }
                         }
@@ -299,6 +337,12 @@ fn settlements(
             }
             _ => {}
         }
+    }
+    if pruned_run {
+        settlements
+            .pruned
+            .extend(settlements.succeeded.iter().cloned());
+        settlements.outputs.clear();
     }
     settlements
 }

@@ -27,7 +27,7 @@ use crate::platform::log::Level;
 
 use super::{
     eval_failure, ActiveRun, ItemReplay, LoopReplay, RecoveredCompletion, RepeatReplay,
-    RoundReplay, RunEnv,
+    RetentionSettings, RoundReplay, RunEnv,
 };
 
 mod events;

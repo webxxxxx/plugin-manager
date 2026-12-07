@@ -399,9 +399,10 @@ run 级预算失败（调用/字节）走“立即取消”路径：未 settle �
 ## 10. journal、恢复与重放
 
 > 状态：**[ADR-0055](adr/0055-flow-journal-is-the-authority.md) v3 契约，已接线**。
-> journal 是 run 的权威：同一 run 跨重启恢复、`flow.recover`、通知 outbox 与
-> `flow.journal.compact` 已在 #692 落地；`flow.resume`（v2 checkpoint）与
-> loop item 级重放分属 #695 / #693，实现状态见 §14。
+> journal 是 run 的权威：同一 run 跨重启恢复、`flow.recover`、通知 outbox、
+> `flow.journal.compact`（#692）、loop item 级重放与 `flow.replay`（#693）、
+> retention/prune（#694）都已落地；只剩删除 v2 checkpoint/resume（#695），
+> 实现状态见 §14。
 
 ### 10.1 一个权威
 
@@ -483,18 +484,31 @@ loop/repeat 的恢复粒度是 item/round（#693）：
 
 ### 10.5 保留与 prune
 
-- **执行中**：每个 loop item 的 mapped output 写 blob + journal；snapshot 只存状态位，
-  不复制 per-item outputs。
-- **loop 边界**：成功 loop 的 item outputs 按 `loop_items = all | failed | none`，
-  默认 `failed`（删成功项、留失败/被容忍失败项）；失败项始终保留。
-- **run 终态**：step output 按 `step_output = keep | drop`；成功 run 默认 `keep`，
-  失败/取消默认 `keep`。顺序：run 终态 → entry reply / notification → retention sweep
-  → blob GC。
-- **不做引用计数 / consumer 图 / liveness 表 / 生产 pin**；debug session 自己持 fixture
-  或标记 no-prune。
-- `output.pruned` 只做逻辑删除；journal 保留，blob 走引用计数 GC。
-- 成功 run 的 step output 已 prune 时，`flow.resume --from` 需要它则拒绝
-  `output_pruned`；失败 run 默认保留。
+- **配置**：全局默认在 `svcd.conf`——`flow_loop_items = all | failed | none`
+  （默认 `failed`）、`flow_step_output = keep | drop`（默认 `keep`）、
+  `flow_prune = on | off`（调试总开关，默认 on）。流级写
+  `flow.retention { loop_items, step_output }`，step 级写
+  `steps[].loop_items` / `steps[].step_output`；step 覆盖流、流覆盖全局。
+- **执行中**：每个 loop item 的 mapped output 写 blob + journal；snapshot 只存状态位
+  与 blob 引用，不复制 per-item outputs。
+- **loop 边界**：只有成功的 loop 才 prune。`all` 全留；`failed`（默认）释放成功项、
+  留下失败/被容忍失败项的结算事件；`none` 同样释放成功项。失败 item 本来就没有
+  mapped output（输出位是 null），所以 `failed` 与 `none` 在 blob 层面相同；`none`
+  是显式的「不要任何 item 结果」声明。
+- **run 终态**：step output 按 `step_output` 处理；成功、失败、取消默认都是 `keep`。
+  顺序：run 终态 → entry reply / notification → retention sweep → blob GC。
+  `drop` 同时释放该 step 的 step output 与 loop item blobs。
+- **GC 不维护引用计数表**：每次 GC 扫 journal/snapshot，把引用归到 `(step, item)`
+  或「永不 prune」（run/step 输入、通知参数、记录文件）；只有 owner 被
+  `output.pruned` 标记的 output 引用才算死。同一内容被别的 scope 引用时不会误删；
+  解析不了的文件按「全部引用都活着」保守处理。终态 run 的记录被
+  `flow_runs_max` / `flow_runs_keep_days` 淘汰时 journal/snapshot 一起删，随后再跑
+  blob GC。
+- **debug no-prune**：`flow_prune = off` 时不写 `output.pruned`、也不删任何 output，
+  磁盘会持续增长；只用于排查。
+- 成功 run 的 output 已 prune 时，`flow.resume --from` 需要它则拒绝 `output_pruned`；
+  `flow.replay --verify` 的 `pruned` 列同样列出这些 blob。失败 run 的 step output
+  默认保留；但先前已成功结算的 loop 边界仍可能 prune 过 item。
 
 ### 10.6 事件与 fsync
 
@@ -511,7 +525,7 @@ loop/repeat 的恢复粒度是 item/round（#693）：
 | `step.recovery_decided` | retry/fail/success、output、note | `flow.recover` |
 | `run.finished` | state、error | 终态 |
 | `notification.queued/sent/failed` | target、state | 通知 |
-| `output.pruned` | scope、output、reason | 保留策略删除 |
+| `output.pruned` | scope、step、item、output、reason | 保留策略删除 |
 | `journal.truncated` | from、to | compact 删旧段 |
 
 - 强制 fsync：`run.queued`、`step.dispatched`、`step.completed`、`run.finished`、
@@ -879,15 +893,15 @@ item 各算一次调用预算与并行名额。
 | 同一 run 恢复 | `queued` 重新入队；`paused` 恢复；`running` 按未知策略处理；loop/repeat 从第一个未完成 item/round 继续（#692/#693） |
 | `flow.recover` | 未知非幂等写的 retry / fail / success（success 必带 mapped output）；`--item` 逐项裁决（#692/#693） |
 | 重放 | `flow.replay` audit + `--verify`，`flow.resume --from step#item` 读 journal 重跑（#693）；不做 deterministic replay |
-| 保留 | loop item 边界 `failed`；step output run 终态 `keep/drop`；无引用计数 |
+| 保留 | loop item 边界 `all/failed/none`（默认 `failed`）；step output run 终态 `keep/drop`；blob GC 按引用归属、不建引用计数表（#694） |
 | 无历史兼容 | 删除 `flow_checkpoints` / `flow_checkpoint`；旧 checkpoint 不迁移 |
 
 #691 已落 store/reader（分段、fsync、上限/compact、snapshot、读取器）；#692 把它们
 接进引擎：启动恢复（`queued` 重新入队、`paused(gate)` 保持暂停、
 `paused(interrupted)` 等 `flow.recover`、`running` 按 §10.3 分流）、`<run>.json`
 投影重建、通知 outbox（`notification.queued` 重发 + 幂等键）与
-`flow.journal.compact`。仍未做的是 loop/repeat 的 per-item 重放、
-`flow.replay` 与 `--item` 级恢复（#693），retention/prune（#694），以及删除
+`flow.journal.compact`；#693 落 loop/repeat 的 per-item 重放、`flow.replay` 与
+`--item` 级恢复；#694 落 retention/prune 与 blob GC。仍未做的是删除
 v2 checkpoint/resume（#695）。
 
 ### 14.3 `[P0]` 历史决定（#625，已实现）

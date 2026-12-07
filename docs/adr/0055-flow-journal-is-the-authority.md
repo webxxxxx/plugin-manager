@@ -77,7 +77,7 @@ P1（[#673](https://github.com/webxxxxx/plugin-manager/issues/673)）用一次�
 | `step.recovery_decided` | retry/fail/success、output、note | `flow.recover` |
 | `run.finished` | state、error | 终态 |
 | `notification.queued/sent/failed` | target、state | 通知 |
-| `output.pruned` | scope、output、reason | 保留策略删除 |
+| `output.pruned` | scope、step、item、output、reason | 保留策略删除 |
 | `journal.truncated` | from、to | compact 删旧段 |
 
 大对象不进 journal；`step.completed` / `step.settled` 的 output 是 blob 引用。
@@ -147,14 +147,23 @@ flow.recover <run> [--step <id>] [--item <n>] --retry | --fail | --success
 - **执行中**：每个 loop item 的 mapped output 写 blob + journal；snapshot 只存状态位，
   不复制 per-item outputs。
 - **loop 边界**：成功 loop 的 item outputs 按 `loop_items = all | failed | none`
-  处理，默认 `failed`（删成功项、留失败/被容忍失败项）；失败项始终保留。
+  处理，默认 `failed`（删成功项、留失败/被容忍失败项）；失败项始终保留。失败
+  item 没有 mapped output（输出位是 null），所以 `failed` 与 `none` 在 blob 层面
+  一致；`none` 表示显式不要任何 item 结果。
   item output 的唯一消费者是 loop step 自己的 output 映射，不需要引用计数。
 - **run 终态**：step output 按 `step_output = keep | drop` 处理；成功 run 默认
   `keep`，失败/取消默认 `keep`。删除顺序是 run 终态 → entry reply / notification →
   retention sweep → blob GC。
-- **不做引用计数 / consumer 图 / liveness 表 / 生产 pin**。debug session 自己持
-  fixture，或对目标 run 标记 no-prune。
-- `output.pruned` 只做逻辑删除；journal 保留，blob 走引用计数 GC；跨 scope 共享安全。
+- **配置**：全局默认 `flow_loop_items = all | failed | none`（默认 `failed`）、
+  `flow_step_output = keep | drop`（默认 `keep`）；流级 `flow.retention { loop_items,
+  step_output }`、step 级同名字段覆盖，默认值来自全局配置。`flow_prune = off` 是
+  调试用的 no-prune 总开关（磁盘会持续增长）。
+- **不做引用计数表 / consumer 图 / liveness 表 / 生产 pin**。debug session 自己持
+  fixture，或用 `flow_prune = off`。
+- `output.pruned` 只做逻辑删除；journal 保留，blob 由 store 的 GC 回收。GC 每次扫
+  journal/snapshot，把引用归到 `(step, item)` 或「永不 prune」（输入、通知参数、
+  记录文件），只有 owner 被 prune 的 output 引用才算死；因此跨 scope 共享的内容
+  不会被一个 scope 误删，也不需要持久化引用计数。
 - 成功 run 的 step output 已 prune 时，`flow.resume --from` 需要它则拒绝
   `output_pruned`；失败 run 默认保留。
 
@@ -199,7 +208,8 @@ flow.recover <run> [--step <id>] [--item <n>] --retry | --fail | --success
 - 本 ADR 是目标契约。实现票见 spec
   [#690](https://github.com/webxxxxx/plugin-manager/issues/690)：store/reader 是
   #691；引擎接线与 run 行为切换是 #692（已落地）；loop item 级重放、`flow.replay`
-  与 `--item` 是 #693；retention/prune 是 #694；删除 v2 checkpoint 是 #695。
+  与 `--item` 是 #693（已落地）；retention/prune 是 #694（已落地）；删除 v2
+  checkpoint 是 #695。
 - 不迁移旧 checkpoint；旧 `flow-checkpoints/` 由用户自行归档/删除。
 - 删除 `flow_checkpoint` / `flow_checkpoint_max` / `flow_checkpoint_keep_days`；
   新增 `flow_journal_fsync` / `flow_journal_max_events` / `flow_journal_max_bytes` /

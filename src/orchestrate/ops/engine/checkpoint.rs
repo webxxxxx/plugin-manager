@@ -197,6 +197,7 @@ impl Engine {
             clock.epoch_ms(),
             self.settings.parallel_steps,
             each,
+            self.retention,
             self.budget.eval,
             None,
             None,

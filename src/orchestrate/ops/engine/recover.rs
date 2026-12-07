@@ -170,6 +170,7 @@ impl Engine {
             input,
             trigger,
             self.settings.parallel_steps,
+            self.retention,
             self.budget.eval,
             read,
             &self.store,

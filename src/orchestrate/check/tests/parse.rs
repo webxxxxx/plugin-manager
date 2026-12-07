@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::orchestrate::model::RecoveryPolicy;
+use crate::platform::settings::{LoopItems, StepOutput};
 
 #[test]
 fn parses_the_checkpoint_opt_in() {
@@ -107,6 +108,50 @@ fn recovery_policy_parses_and_rejects_typos() {
         let mut value = minimal();
         value["recovery"] = bad.clone();
         assert_eq!(code(&value), Code::Schema, "{bad}");
+    }
+}
+
+#[test]
+fn retention_parses_at_flow_and_step_level() {
+    let mut value = minimal();
+    value["retention"] = json!({"loop_items": "all", "step_output": "drop"});
+    let parsed = parse(&value).expect("flow retention");
+    assert_eq!(parsed.retention.loop_items, Some(LoopItems::All));
+    assert_eq!(parsed.retention.step_output, Some(StepOutput::Drop));
+
+    let mut value = minimal();
+    value["retention"] = json!({});
+    let parsed = parse(&value).expect("empty retention");
+    assert_eq!(parsed.retention.loop_items, None);
+    assert_eq!(parsed.retention.step_output, None);
+
+    // step 级覆盖；loop_items 只对 loop step 有意义。
+    let value = flow(json!([{
+        "id": "each", "target": "svc.version",
+        "loop": {"over": [1, 2], "max": 2},
+        "loop_items": "none", "step_output": "keep"
+    }]));
+    let parsed = parse(&value).expect("step retention");
+    assert_eq!(parsed.steps[0].loop_items, Some(LoopItems::None));
+    assert_eq!(parsed.steps[0].step_output, Some(StepOutput::Keep));
+
+    // 值节点可以 drop 自己的 output。
+    let value = flow(json!([{
+        "id": "value", "output": {"n": 1}, "step_output": "drop"
+    }]));
+    parse(&value).expect("a value node may set step_output");
+
+    let mut value = flow(json!([{"id": "call", "target": "svc.version"}]));
+    value["steps"][0]["loop_items"] = json!("all");
+    assert_eq!(code(&value), Code::Schema, "loop_items needs a loop");
+    for (key, bad) in [
+        ("loop_items", json!("some")),
+        ("step_output", json!("prune")),
+        ("unknown", json!("x")),
+    ] {
+        let mut value = minimal();
+        value["retention"] = json!({key: bad});
+        assert_eq!(code(&value), Code::Schema, "flow.retention.{key}");
     }
 }
 

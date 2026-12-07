@@ -749,6 +749,8 @@ fn every_event_variant_round_trips_the_schema() {
         },
         EventKind::OutputPruned {
             scope: PruneScope::Item,
+            step: "fetch".into(),
+            item: Some(3),
             output: Some(blob_ref('d')),
             reason: "loop_items".into(),
         },

@@ -14,12 +14,14 @@ pub(crate) mod mapping;
 mod notify;
 mod parse;
 mod resolve;
+mod retention;
 pub(crate) mod scope;
 mod triggers;
 
 pub use self::parse::parse;
 pub use self::resolve::resolve;
 pub(crate) use self::resolve::*;
+pub(crate) use self::retention::{parse_loop_items, parse_retention, parse_step_output};
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -31,6 +33,7 @@ use crate::orchestrate::model::{
     Entry, Expr, Flow, Fold, Join, Limits, Loop, OnError, Repeat, RetryPolicy, Step, Stream,
     StreamMode, Target,
 };
+use crate::platform::settings::{LoopItems, StepOutput};
 
 pub(crate) use error::step_of;
 pub use error::{Code, Error};
@@ -43,10 +46,11 @@ use self::scope::Scope;
 
 /// Fields a flow may declare. A key outside this set is a load error instead of
 /// a silently ignored field (491 §6).
-const FLOW_FIELDS: [&str; 9] = [
+const FLOW_FIELDS: [&str; 10] = [
     "const",
     "checkpoint",
     "recovery",
+    "retention",
     "steps",
     "capability",
     "limits",
@@ -54,9 +58,24 @@ const FLOW_FIELDS: [&str; 9] = [
     "on_complete",
     "on_error",
 ];
-const STEP_FIELDS: [&str; 15] = [
-    "id", "needs", "target", "input", "output", "join", "when", "loop", "timeout", "retry",
-    "stream", "on_error", "gate", "repeat", "cache",
+const STEP_FIELDS: [&str; 17] = [
+    "id",
+    "needs",
+    "target",
+    "input",
+    "output",
+    "join",
+    "when",
+    "loop",
+    "timeout",
+    "retry",
+    "stream",
+    "on_error",
+    "gate",
+    "repeat",
+    "cache",
+    "loop_items",
+    "step_output",
 ];
 
 /// One flow the resolver removed from the registry.
@@ -83,6 +102,8 @@ pub(crate) struct RawStep {
     on_error: OnError,
     repeat: Option<RawRepeat>,
     cache: bool,
+    loop_items: Option<LoopItems>,
+    step_output: Option<StepOutput>,
 }
 
 pub(crate) struct RawRepeat {

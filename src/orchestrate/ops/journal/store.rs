@@ -177,31 +177,7 @@ impl JournalStore {
     /// flow.runs.clear，以及记录已被 retention 删掉的终态孤儿）；否则下一次
     /// 启动会把记录重建回来。
     pub fn remove(&self, run: &str) -> Result<bool, Error> {
-        valid_run_id(run)?;
-        let Ok(entries) = fs::read_dir(&self.root) else {
-            return Ok(false);
-        };
-        let mut removed = false;
-        let segment = format!("{run}.journal.");
-        let snapshot = format!("{run}.snapshot.");
-        for entry in entries.flatten() {
-            let name = entry.file_name();
-            let Some(name) = name.to_str() else {
-                continue;
-            };
-            let ours = name == format!("{run}.journal.meta")
-                || (name.starts_with(&segment) && name.ends_with(".jsonl"))
-                || (name.starts_with(&snapshot) && name.ends_with(".json"));
-            if !ours {
-                continue;
-            }
-            match fs::remove_file(entry.path()) {
-                Ok(()) => removed = true,
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => return Err(Error::Io(error)),
-            }
-        }
-        Ok(removed)
+        super::remove_run_files(&self.root, run)
     }
 
     /// 删除启动时残留的 `.tmp` 文件（原子写失败或进程崩溃留下的）。

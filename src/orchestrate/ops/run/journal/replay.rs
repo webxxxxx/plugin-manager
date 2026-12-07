@@ -15,6 +15,7 @@ impl ActiveRun {
         input: Value,
         trigger: Trigger,
         parallel_steps: u32,
+        retention: RetentionSettings,
         eval_caps: crate::orchestrate::ops::eval::EvalCaps,
         read: &JournalRead,
         store: &FileStore,
@@ -31,6 +32,7 @@ impl ActiveRun {
             now_ms,
             parallel_steps,
             false,
+            retention,
             eval_caps,
             None,
             None,
@@ -476,7 +478,12 @@ impl ActiveRun {
                     notification.finished_at = Some(event.at.clone());
                 }
             }
-            EventKind::OutputPruned { .. } | EventKind::JournalTruncated { .. } => {}
+            // 逻辑删除（#694）：compact 一个已 prune 的终态 run 时，snapshot
+            // 不能再把这些引用写回去，否则 GC 会永远认为它们还活着。
+            EventKind::OutputPruned {
+                scope, step, item, ..
+            } => self.apply_output_pruned(*scope, step, *item),
+            EventKind::JournalTruncated { .. } => {}
         }
     }
 

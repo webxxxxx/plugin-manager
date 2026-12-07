@@ -27,7 +27,7 @@ use super::eval::{evaluate_bool_in, evaluate_in, EvalCaps, EvalError, EvalWork, 
 use super::log_line;
 use dispatch::release_target;
 
-pub(crate) use env::{RetryLimits, RunBudget, RunEnd, RunEnv};
+pub(crate) use env::{RetentionSettings, RetryLimits, RunBudget, RunEnd, RunEnv};
 use env::{MAX_LOOP_FAILURES, PREVIEW_BYTES};
 pub(crate) use journal::{put_blob, read_blob, RunJournal};
 pub(crate) use settle::preview;
@@ -44,6 +44,7 @@ mod items;
 mod journal;
 mod loops;
 mod resume;
+mod retention;
 mod retry;
 mod schedule;
 mod settle;
@@ -162,6 +163,8 @@ pub(crate) struct ItemSeed {
     pub(crate) blob: Option<String>,
     pub(crate) class: Option<String>,
     pub(crate) detail: Option<String>,
+    /// 这一项的 output 被 `output.pruned` 逻辑删除（#694），不能当继承值。
+    pub(crate) pruned: bool,
 }
 
 /// journal 里已经记下的调用结果（#692）：恢复时只要跑 output 映射与结算。
@@ -227,6 +230,8 @@ pub(crate) struct ActiveRun {
     /// The flow opted into per-step checkpointing (flow.checkpoint or the
     /// global default).
     checkpoint: bool,
+    /// 输出保留配置（#694）：全局默认，流/step 在结算点覆盖。
+    retention: RetentionSettings,
     checkpoint_written: bool,
     failure_checkpointed: bool,
     pub(crate) resumed_step: Option<String>,
