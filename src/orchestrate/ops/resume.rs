@@ -39,16 +39,23 @@ fn is_iteration_step(flow: &Flow, id: &str) -> bool {
 /// 成功时才继承，其余（failed、running、cancelled、skipped、没落盘）都保持
 /// pending，会被重新调度。
 pub fn rerun_steps(flow: &Flow, view: &JournalView, from: &str) -> BTreeSet<String> {
+    let succeeded: BTreeSet<String> = view
+        .steps
+        .iter()
+        .filter(|(_, saved)| saved.state == StepState::Succeeded)
+        .map(|(id, _)| id.clone())
+        .collect();
+    rerun_steps_from(flow, from, &succeeded)
+}
+
+/// 共用重跑集合：`from` 的传递下游，加上 journal 里没有成功记录的步骤。
+/// 控制台的 retry 投影与真正的 `flow.resume` 用同一份规则，避免门查得比
+/// 调度器少（#555/#695）。
+pub fn rerun_steps_from(flow: &Flow, from: &str, succeeded: &BTreeSet<String>) -> BTreeSet<String> {
     let downstream = downstream_steps(flow, from);
     flow.steps
         .iter()
-        .filter(|step| {
-            downstream.contains(&step.id)
-                || view
-                    .steps
-                    .get(&step.id)
-                    .is_none_or(|saved| saved.state != StepState::Succeeded)
-        })
+        .filter(|step| downstream.contains(&step.id) || !succeeded.contains(&step.id))
         .map(|step| step.id.clone())
         .collect()
 }
@@ -115,7 +122,7 @@ impl RetryPlan {
 ///
 /// facts 解析一个步骤的目标能力；Err 是该步骤不能重试的原因（服务/能力
 /// 不存在、定义已漂移等）。
-pub fn retry_plan(
+pub fn plan_retry(
     flow: &Flow,
     view: &JournalView,
     state: RunState,
@@ -322,7 +329,7 @@ mod tests {
         binding_matches: bool,
         facts: &Facts,
     ) -> RetryPlan {
-        retry_plan(flow, view, state, binding_matches, None, |id| {
+        plan_retry(flow, view, state, binding_matches, None, |id| {
             facts.lookup(id)
         })
     }
@@ -533,7 +540,7 @@ mod tests {
     fn a_missing_journal_record_blocks_the_named_step() {
         let flow = flow(json!([{"id": "run", "target": "svc.version"}]));
         let view = view(&[]);
-        let plan = retry_plan(&flow, &view, RunState::Failed, true, Some("run"), |_| {
+        let plan = plan_retry(&flow, &view, RunState::Failed, true, Some("run"), |_| {
             Ok(StepFacts {
                 effect: Effect::Read,
                 idempotent: true,

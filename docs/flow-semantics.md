@@ -925,11 +925,11 @@ checkpoint/resume 及其配置、管理工具与控制台展示。
 - `docs/flow-subflows.md` 的 `flow stop` 改为 `flow cancel`。
 - GLOSSARY 补 `paused`，触发器不再写「事件触发」（只有 interval / cron / 手动）。
 
-v2 已知偏差（v3 实现时一并消除）：
+v2 已知偏差（v3 不再保留 v2 实现）：
 
 - 子 run 暂停时只冻结父 step 的 deadline，不冻结父 run 的墙钟。
 - resume 继承的输出不计入 `flow_max_bytes_per_run`。
-- 控制台的重试计划只接受 `each` 模式；CLI 的“不带 `--from`”可以用 `failure` 模式。
+- 控制台的重试计划已改读 journal，不再区分 `each` / `failure` 模式。
 
 ---
 

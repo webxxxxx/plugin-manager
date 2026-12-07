@@ -97,7 +97,8 @@ impl RecoveryPolicy {
 }
 
 /// 输出保留的流级覆盖（ADR-0055 §8，#694）：没写的项跟随全局
-/// `flow_loop_items` / `flow_step_output`，再往下的 step 级字段覆盖这里。
+/// `flow_retention_loop_items` / `flow_retention_step_output`，再往下的 step 级
+/// `retention` 对象覆盖这里。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Retention {
     pub loop_items: Option<LoopItems>,

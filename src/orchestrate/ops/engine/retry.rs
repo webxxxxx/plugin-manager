@@ -27,14 +27,24 @@ impl Engine {
         let mut steps: BTreeMap<String, JournalStep> = BTreeMap::new();
         // snapshot 里的 record 是 compact 之前的状态；事件只有 snapshot 之后的。
         if let Some(snapshot) = read.snapshot.as_ref() {
+            let inputs = snapshot.state.get("inputs").and_then(Value::as_object);
             if let Some(record) = snapshot.state.get("record") {
                 if let Ok(record) = serde_json::from_value::<RunRecord>(record.clone()) {
                     for step in record.steps {
+                        // Pending 只表示没跑过：它不该成为控制台的重跑点。
+                        if step.state == StepState::Pending {
+                            continue;
+                        }
+                        let input = inputs
+                            .and_then(|inputs| inputs.get(&step.id))
+                            .and_then(Value::as_str)
+                            .and_then(|blob| read_blob(&self.store, blob))
+                            .unwrap_or(Value::Null);
                         steps.insert(
                             step.id,
                             JournalStep {
                                 state: step.state,
-                                input: Value::Null,
+                                input,
                             },
                         );
                     }

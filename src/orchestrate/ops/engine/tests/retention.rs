@@ -337,7 +337,7 @@ fn the_debug_switch_keeps_every_output() {
     let journal = read(&harness, &id);
     assert!(
         prunes(&journal).is_empty(),
-        "flow_prune = off writes nothing"
+        "flow_retention = off writes nothing"
     );
     let settled = item_settlements(&journal);
     let output = step_blob(&journal);

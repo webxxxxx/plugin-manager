@@ -5,7 +5,7 @@ use super::*;
 use std::collections::{HashMap, HashSet};
 
 use crate::kernel::registry::Registry;
-use crate::orchestrate::ops::resume::{retry_plan, StepFacts};
+use crate::orchestrate::ops::resume::{plan_retry, StepFacts};
 use crate::platform::limits::Limits;
 use crate::wire::control::management;
 
@@ -565,7 +565,7 @@ pub(crate) fn retry_projection(host: &Supervisor, engine: &Engine, run: &str) ->
         return retry_off(format!("run {run} has no journal"));
     };
     let binding_matches = view.binding == binding;
-    let plan = retry_plan(&flow, &view, record.state, binding_matches, None, |id| {
+    let plan = plan_retry(&flow, &view, record.state, binding_matches, None, |id| {
         let definition = flow
             .steps
             .iter()

@@ -214,8 +214,7 @@ pub fn generated(settings: &Settings) -> String {
          # flow_runs_keep_days = 7\n\
          # journal（#691）：强制事件何时落盘（tick 同一 tick 一次 commit，event\n\
          # 每条立即 fsync）；上限两个阈值先到先触发（0 = 不限，字节只算 journal\n\
-         # segments）；超限动作 pause（默认）/ compact / fail。store 已实现，\n\
-         # 引擎接线在 #692，接线前这些键只被解析。\n\
+         # segments）；超限动作 pause（默认）/ compact / fail。引擎已接线（#692）。\n\
          # flow_journal_fsync = tick\n\
          # flow_journal_max_events = 50000\n\
          # flow_journal_max_bytes = 67108864\n\

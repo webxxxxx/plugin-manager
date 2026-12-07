@@ -368,7 +368,7 @@ impl ActiveRun {
     pub(crate) fn journal_boundary(&mut self, clock: &Clock, env: &mut RunEnv) -> bool {
         let now = clock.now();
         let now_ms = clock.epoch_ms();
-        let state = self.compact_state();
+        let state = self.compact_state(env.store);
         let Some(journal) = self.journal.as_mut() else {
             return true;
         };
@@ -428,9 +428,22 @@ impl ActiveRun {
         blob_or_fail(self, env, now_ms, value)
     }
 
-    /// snapshot 的紧凑状态：记录 + 已结算步骤的 output blob 引用。恢复只看这些
-    /// 就能接上（per-item output 不进 snapshot，ADR-0055 §8）。
-    pub(crate) fn compact_state(&self) -> Option<Value> {
+    /// snapshot 的紧凑状态：记录 + 已结算步骤的 output blob 引用 + 每步派发
+    /// 输入的 blob 引用。恢复只看这些就能接上（per-item output 不进 snapshot，
+    /// ADR-0055 §8）；输入 ref 让 compact 之后的 $stream 门仍能判断（#695）。
+    pub(crate) fn compact_state(
+        &self,
+        store: &crate::orchestrate::ops::store::FileStore,
+    ) -> Option<Value> {
+        let inputs: serde_json::Map<String, Value> = self
+            .steps
+            .iter()
+            .filter_map(|(id, step)| {
+                let input = step.current_input.as_ref()?;
+                let blob = super::put_blob(store, input).ok()?;
+                Some((id.clone(), Value::String(blob)))
+            })
+            .collect();
         let outputs: serde_json::Map<String, Value> = self
             .steps
             .iter()
@@ -498,6 +511,7 @@ impl ActiveRun {
         Some(serde_json::json!({
             "schema": 1,
             "record": serde_json::to_value(&self.record).ok()?,
+            "inputs": inputs,
             "outputs": outputs,
             "loops": loops,
             "repeats": repeats,

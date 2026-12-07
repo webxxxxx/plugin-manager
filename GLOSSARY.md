@@ -268,7 +268,7 @@ _Avoid_: 记忆化、结果缓存、预计算
 _Avoid_: 日志（`flows.log` 是审计线）、checkpoint
 
 **保留与 prune（Retention / prune）**:
-run 终态或 loop 成功边界按策略释放 output：`flow_loop_items`（`all` / `failed` / `none`，默认 `failed`）管 loop item，`flow_step_output`（`keep` / `drop`，默认 `keep`）管 step output；流级 `flow.retention` 与 step 级同名字段逐层覆盖。删除只写 `output.pruned` 事件做逻辑删除，blob 由 store 的 GC 按「owner 是否被 prune」回收；没有引用计数表。`flow_prune = off` 是调试用的 no-prune 开关（#694）。
+run 终态或 loop 成功边界按策略释放 output：`flow_retention_loop_items`（`all` / `failed` / `none`，默认 `failed`）管 loop item，`flow_retention_step_output`（`keep` / `drop`，默认 `keep`）管 step output；流级 `flow.retention` 与 step 级 `retention` 对象逐层覆盖。删除只写 `output.pruned` 事件做逻辑删除，blob 由 store 的 GC 按「owner 是否被 prune」回收；没有引用计数表。`flow_retention = off` 是调试用的 no-prune 开关（#694）。
 _Avoid_: 引用计数、TTL 删除、checkpoint 清理
 
 **逻辑删除（`output.pruned`）**:
