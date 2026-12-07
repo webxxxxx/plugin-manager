@@ -168,9 +168,9 @@ impl Engine {
                 .error("flow.recover --success requires --output (explicit null allowed)"));
         }
         if action == RecoveryAction::Retry {
-            // #700：这一步在 journal 里已经有本次派发的 child 绑定（读不回或
-            // 旧 journal 才可能停在 paused）。重派会再建一条 child，必须先让
-            // 操作员处理那条 child（--success / 取消后再重试）。
+            // #700：这一步在 journal 里已经有本次派发的 child 绑定（读不回才
+            // 可能停在 paused）。重派会再建一条 child，必须先让操作员处理那条
+            // child（--success / 取消后再重试）。
             if let Some((step_id, child)) = run.child_blocking_retry(step) {
                 self.runs.insert(id.to_string(), run);
                 return Err(Problem::Conflict.error(format!(

@@ -314,7 +314,7 @@ step 形态覆盖：plain（dispatch/completion）、loop item（`real_sigkill_l
 
 - loop 的 snapshot 格用回显 hook 让 item 值进入输出数组，断言恢复后输出顺序仍是 `[1,2,3]` 且已结算 item 不再调用。
 - repeat 多轮格用计数 hook 让 `until` 在第 3 轮收敛，断言 `repeat.rounds == 3`、三轮回各只派发/完成一次。
-- subflow 的 `*_inflight` 格崩溃在 child 自己的 compact 上：父 step 还停在 Running 时恢复，不能重派（会再建一条 child），而是 reattach 到原来那条 child；child 完成后父 step 用它的 reply 结算（#700）。`*_intent` 格崩在 invoke 前：父 journal 里已经有预分配的 child id，恢复用同一个 id 重派。父 step 超时/取消级联由 `orchestrate::ops::engine::tests::children` 的 `a_paused_child_freezes_the_parent_step_timeout` / `a_cancelled_parent_token_cancels_the_child_run` / `a_paused_child_is_cancelled_by_its_parent` 覆盖；reply 重接、loop item / repeat round 绑定与旧 journal fail closed 由 `orchestrate::ops::engine::tests::children_recovery` 覆盖。
+- subflow 的 `*_inflight` 格崩溃在 child 自己的 compact 上：父 step 还停在 Running 时恢复，不能重派（会再建一条 child），而是 reattach 到原来那条 child；child 完成后父 step 用它的 reply 结算（#700）。`*_intent` 格崩在 invoke 前：父 journal 里已经有预分配的 child id，恢复用同一个 id 重派。父 step 超时/取消级联由 `orchestrate::ops::engine::tests::children` 的 `a_paused_child_freezes_the_parent_step_timeout` / `a_cancelled_parent_token_cancels_the_child_run` / `a_paused_child_is_cancelled_by_its_parent` 覆盖；reply 重接与 loop item / repeat round 绑定由 `orchestrate::ops::engine::tests::children_recovery` 覆盖。
 
 tick 的“只丢未 commit 尾部”由 `real_sigkill_tick_drops_uncommitted_completion` / `real_sigkill_event_keeps_fsynced_completion` 覆盖：在 `step.completed` append 后、commit 前 SIGKILL，再按 `SVCD_TEST_FSYNC_LOG` 把 segment 截到已 fsync 前缀（模拟断电）。tick 丢掉 completed、重启重试；event 保留 completed、重启直接结算。跑法：
 

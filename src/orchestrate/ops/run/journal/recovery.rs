@@ -154,7 +154,7 @@ impl ActiveRun {
                 .map(|target| (target.service.clone(), target.capability.clone()))
                 .filter(|(service, _)| {
                     // 当前定义可能已经变了；只要这次派发留下了 child 绑定，
-                    // 就仍按 subflow 处理（旧 journal 没有绑定，只能看定义）。
+                    // 就仍按 subflow 处理。
                     calls.is_composite(service)
                         || self
                             .steps
@@ -162,13 +162,13 @@ impl ActiveRun {
                             .is_some_and(|step| !step.children.is_empty())
                 });
             if let Some((service, capability)) = composite {
-                let child = self
+                if let Some(child) = self
                     .steps
                     .get(&id)
                     .and_then(|step| step.children.get(&ChildKey::Step))
-                    .cloned();
-                match child {
-                    Some(child) => match outcomes.get(&child) {
+                    .cloned()
+                {
+                    match outcomes.get(&child) {
                         Some(outcome) => match self.settle_child(
                             &id,
                             ChildKey::Step,
@@ -207,20 +207,14 @@ impl ActiveRun {
                                 ),
                             );
                         }
-                    },
-                    None => {
-                        pause = Some((
-                            id.clone(),
-                            format!(
-                                "step {id} was dispatched before subflow child binding existed; resolve it with flow.recover"
-                            ),
-                        ));
                     }
+                    // reattach 或已结算都算「这一步有决定了」：别再记一条
+                    // “retried automatically” 的 run.resumed。
+                    item_decision = true;
+                    continue;
                 }
-                // reattach 或已结算都算「这一步有决定了」：别再记一条
-                // “retried automatically” 的 run.resumed。
-                item_decision = true;
-                continue;
+                // #702：旧 journal 没有 child 绑定，不再单独 fail closed；
+                // 落到下面的通用未知 step 分流（按 flow.recovery 决定重派或暂停）。
             }
             let Some(step) = self.flow.step(&id) else {
                 continue;
@@ -396,7 +390,7 @@ impl ActiveRun {
     }
 
     /// `flow.recover --retry` 的守卫（#700）：目标 step 还有本次派发的 child
-    /// 绑定时拒绝重派，避免再建一条 child。旧 journal 没有绑定，不挡。
+    /// 绑定时拒绝重派，避免再建一条 child。没有绑定的 step 不挡。
     pub(crate) fn child_blocking_retry(&self, step: Option<&str>) -> Option<(String, String)> {
         for (id, state) in &self.steps {
             if step.is_some_and(|target| target != id) {

@@ -473,36 +473,6 @@ fn a_repeat_round_child_is_matched_after_restart() {
     );
 }
 
-#[test]
-fn a_journal_without_child_binding_fails_closed() {
-    let mut harness = Harness::new(settings());
-    let mut calls = hybrid(&harness);
-    let flow = single_step_flow(json!({"id": "call", "target": "child.run"}));
-    let flows = flows_for(&flow);
-    let parent = harness.submit("parent", flow, json!({}), json!({}));
-    run_until_child(&mut harness, &mut calls, &parent);
-
-    strip_child_binding(&harness, &parent);
-    harness.restart(&flows);
-    let mut calls = hybrid(&harness);
-    harness.advance(1);
-    harness.engine.tick(harness.now, &harness.clock, &mut calls);
-
-    let record = harness.engine.get(&parent).expect("parent");
-    assert_eq!(record.state, RunState::Paused, "{record:?}");
-    assert_eq!(record.pause_reason.as_deref(), Some("interrupted"));
-    assert_eq!(
-        harness
-            .engine
-            .list()
-            .iter()
-            .filter(|run| run.parent_run.as_deref() == Some(parent.as_str()))
-            .count(),
-        1,
-        "旧 journal 不该静默重派"
-    );
-}
-
 fn snapshot_text(harness: &Harness, run: &str) -> String {
     let dir = Paths::under(&harness._dir.0).data_dir.join("flow-runs");
     let Ok(entries) = std::fs::read_dir(dir) else {
@@ -516,30 +486,4 @@ fn snapshot_text(harness: &Harness, run: &str) -> String {
         }
     }
     text
-}
-
-/// 把父 journal 里 `step.dispatched` 的 child 字段删掉，模拟 #700 之前的 journal。
-fn strip_child_binding(harness: &Harness, run: &str) {
-    let dir = Paths::under(&harness._dir.0).data_dir.join("flow-runs");
-    for entry in std::fs::read_dir(&dir).expect("journal dir").flatten() {
-        let name = entry.file_name().to_string_lossy().to_string();
-        if !name.starts_with(&format!("{run}.journal.")) || !name.ends_with(".jsonl") {
-            continue;
-        }
-        let text = std::fs::read_to_string(entry.path()).expect("journal");
-        let mut rewritten = String::new();
-        for line in text.lines() {
-            let Ok(mut event) = serde_json::from_str::<Value>(line) else {
-                continue;
-            };
-            if event["type"] == json!("step.dispatched") {
-                if let Some(object) = event.as_object_mut() {
-                    object.remove("child");
-                }
-            }
-            rewritten.push_str(&event.to_string());
-            rewritten.push('\n');
-        }
-        std::fs::write(entry.path(), rewritten).expect("rewrite journal");
-    }
 }

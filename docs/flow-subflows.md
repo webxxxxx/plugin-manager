@@ -88,8 +88,6 @@ step 就**调用一条子流**。复合服务在注册表与调用面上和普�
 - **读不回 child**（reply blob 已 prune / 记录不可读）：fail closed，父 run 停在
   `paused(interrupted)` 并在 detail 里点名 child id；`flow.recover --retry` 对已有
   child 绑定的 step 会拒绝，避免再建一条 child。
-- **旧 journal**（`step.dispatched` 没有 `child` 字段）：同样 fail closed 暂停，
-  由操作员用 `flow.recover` 裁决；不静默重派。
 
 loop 与 repeat 按 item / round 逐项对齐：同一 step 的多个 child 各自绑定自己的
 item/round，恢复只重派确实没有 child 的那一项，不再整步暂停。
