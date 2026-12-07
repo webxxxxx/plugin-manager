@@ -505,6 +505,15 @@ impl ActiveRun {
             .sum();
         self.bytes = outputs;
         self.budget_steps = self.steps.values().map(|step| step.attempts).sum();
+        // 已结算的 loop/repeat 不再需要逐项/逐轮恢复。snapshot 里仍可能留着
+        // 这些状态，若不丢掉，重启会把一个已成功的 loop 当未知 in-flight 再
+        // 恢复一次；item output 被 prune 后就会误报 output_pruned（#694/#696）。
+        for step in self.steps.values_mut() {
+            if step.state.is_settled() {
+                step.loop_replay = None;
+                step.repeat_replay = None;
+            }
+        }
         let unknown = self.steps.values().any(|step| {
             step.state == StepState::Running
                 || step.loop_replay.is_some()
