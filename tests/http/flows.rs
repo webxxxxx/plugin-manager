@@ -1526,10 +1526,10 @@ fn a_loop_over_a_subflow_records_one_child_run_per_item() {
     }
 }
 
-/// compact 删掉上游结算之后，`flow.resume --from` 需要继承被删前缀时 409，
-/// 错误点名 step；把该 step 一起重跑则允许（#696）。
+/// compact 删掉上游结算之后，`flow.resume --from` 从 snapshot 继承该 step，
+/// 只重跑目标及下游（#697）。
 #[test]
-fn a_resume_that_needs_the_compacted_prefix_is_refused() {
+fn a_resume_inherits_the_compacted_prefix() {
     let mut sandbox = Sandbox::new();
     sandbox.allow_insecure_install_with(
         "flow_journal_max_events = 2\nflow_journal_on_exceed = compact\n",
@@ -1581,25 +1581,51 @@ fn a_resume_that_needs_the_compacted_prefix_is_refused() {
         },
     );
 
-    let refused = request(
+    let resumed = request(
         &address,
         "POST",
         &format!("/api/v1/runs/{run}/resume"),
         "application/json",
         br#"{"from":"two"}"#,
     );
-    assert_eq!(refused.status, 409, "{}", refused.body);
-    let message = refused.body.to_string();
-    assert!(message.contains("compaction"), "{message}");
-    assert!(message.contains("one"), "{message}");
-
-    // 把被删前缀的 step 一起重跑就不需要继承。
-    let resumed = request(
-        &address,
-        "POST",
-        &format!("/api/v1/runs/{run}/resume"),
-        "application/json",
-        br#"{"from":"one"}"#,
-    );
     assert_eq!(resumed.status, 200, "{}", resumed.body);
+    let resumed_id = resumed.body["run_id"]
+        .as_str()
+        .expect("resumed run id")
+        .to_string();
+    assert_ne!(resumed_id, run);
+    assert_eq!(resumed.body["resumed_from"], run.as_str());
+
+    let resumed_url = format!("/api/v1/runs/{resumed_id}");
+    wait_until_within(
+        &sandbox,
+        &format!("resumed run {resumed_id} never finished"),
+        Duration::from_secs(20),
+        || {
+            let response = request(&address, "GET", &resumed_url, "", b"");
+            !matches!(response.body["state"].as_str(), Some("queued" | "running"))
+        },
+        || {
+            format!(
+                "last resumed run: {}",
+                request(&address, "GET", &resumed_url, "", b"").body
+            )
+        },
+    );
+    let detail = request(&address, "GET", &resumed_url, "", b"").body;
+    assert_eq!(detail["resumed_from"], run.as_str());
+    assert_eq!(detail["steps"][0]["id"], "one", "{detail}");
+    assert_eq!(
+        detail["steps"][0]["resumed"], true,
+        "the compacted ancestor is inherited: {detail}"
+    );
+    assert_eq!(detail["steps"][1]["id"], "two", "{detail}");
+    assert_eq!(
+        detail["steps"][1]["state"], "succeeded",
+        "the resumed step runs again: {detail}"
+    );
+    assert_eq!(
+        detail["steps"][1]["resumed"], false,
+        "two must rerun, not be inherited: {detail}"
+    );
 }
