@@ -1,17 +1,16 @@
-//! The 5-field POSIX cron parser and a self-contained Gregorian calendar.
+//! 6 段 cron 解析器与自带的公历换算。
 //!
-//! v1 deliberately has no IANA time zones and no DST: a trigger carries a fixed
-//! offset ("+HH:MM" / "-HH:MM", UTC by default), so "next fire" is a pure
-//! function of epoch seconds. The parser computes the next matching minute with
-//! an eight-year bound; the load-time trigger validator rejects an expression
-//! that never matches inside it (February 30) instead of firing forever.
+//! 字段顺序固定为 `秒 分 时 日 月 周`，秒段是新增的最小粒度。v1 仍然没有 IANA 时区与
+//! DST：触发器只带固定 offset（`+HH:MM` / `-HH:MM`，默认 UTC），所以“下一次触发”是
+//! epoch 秒的纯函数。解析器在八年窗口内找下一个匹配秒；加载期触发器校验会拒绝窗口内
+//! 永不匹配的表达式（例如 2 月 30 日），而不是让它无限挂着。
 //!
-//! No dependency is added: the field parser and the civil-date conversion are
-//! here, next to the schedule they serve.
+//! 不引入依赖：字段解析与公历换算都和它们服务的调度放在一起。
 
-/// A parsed, validated 5-field cron expression plus its fixed UTC offset.
+/// 一条解析并校验过的 6 段 cron 表达式，附带固定 UTC offset。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Cron {
+    seconds: Vec<u32>,
     minutes: Vec<u32>,
     hours: Vec<u32>,
     days: Vec<u32>,
@@ -33,18 +32,19 @@ impl Cron {
         "cron"
     }
 
-    /// The next matching minute strictly after "from_epoch_secs", in epoch
-    /// seconds, or None when nothing matches within eight years.
+    /// 严格晚于 `from_epoch_secs` 的下一个匹配秒（epoch 秒）；八年内没有匹配则返回
+    /// None。
     pub fn next_after(&self, from_epoch_secs: u64) -> Option<u64> {
-        // Work in local wall-clock seconds. The first candidate is the next
-        // whole minute, so arming at exactly a matching minute never fires
-        // immediately.
-        let local_from = from_epoch_secs as i64 + i64::from(self.offset_secs);
-        let start = (local_from.div_euclid(60) + 1) * 60;
+        // 在本地墙钟秒里计算。候选从“输入 + 1 秒”开始，所以在匹配秒上武装也不会
+        // 立刻触发。
+        let local_from = i64::try_from(from_epoch_secs)
+            .ok()?
+            .checked_add(i64::from(self.offset_secs))?;
+        let start = local_from.checked_add(1)?;
         let start_day = start.div_euclid(86_400);
         let start_sod = start.rem_euclid(86_400);
-        // 8 years covers every recurring Gregorian combination; a match that
-        // never appears inside the bound is impossible by definition.
+        // 八年覆盖所有会重复出现的公历组合；窗口内一次都不出现的匹配按定义就是
+        // 不可能的日期。
         for delta in 0..=(366 * 8 + 1) {
             let day = start_day + delta;
             let (_, month, day_of_month) = civil_from_days(day);
@@ -57,11 +57,16 @@ impl Cron {
             let earliest = if delta == 0 { start_sod } else { 0 };
             for &hour in &self.hours {
                 for &minute in &self.minutes {
-                    let sod = i64::from(hour) * 3600 + i64::from(minute) * 60;
-                    if sod < earliest {
-                        continue;
+                    for &second in &self.seconds {
+                        let sod =
+                            i64::from(hour) * 3600 + i64::from(minute) * 60 + i64::from(second);
+                        if sod < earliest {
+                            continue;
+                        }
+                        let epoch = i128::from(day) * 86_400 + i128::from(sod)
+                            - i128::from(self.offset_secs);
+                        return u64::try_from(epoch).ok();
                     }
-                    return Some((day * 86_400 + sod - i64::from(self.offset_secs)) as u64);
                 }
             }
         }
@@ -82,24 +87,26 @@ impl Cron {
     }
 }
 
-/// Parse one expression. "tz" is None (UTC) or a fixed "+HH:MM"/"-HH:MM".
+/// 解析一条表达式。`tz` 为 None（UTC）或固定偏移 `+HH:MM` / `-HH:MM`。
 pub fn parse(expr: &str, tz: Option<&str>) -> Result<Cron, String> {
     let offset_secs = parse_offset(tz)?;
     let expr = expr.trim();
     let expanded = macro_expand(expr)?;
     let fields: Vec<&str> = expanded.split_whitespace().collect();
-    if fields.len() != 5 {
+    if fields.len() != 6 {
         return Err(format!(
-            "cron expression must have 5 fields (minute hour dom month dow), got {}",
+            "cron expression must have 6 fields (second minute hour dom month dow), got {}",
             fields.len()
         ));
     }
-    let (minutes, _) = parse_field(fields[0], 0, 59, None, "minute")?;
-    let (hours, _) = parse_field(fields[1], 0, 23, None, "hour")?;
-    let (days, dom_star) = parse_field(fields[2], 1, 31, None, "day of month")?;
-    let (months, _) = parse_field(fields[3], 1, 12, Some(MONTHS), "month")?;
-    let (weekdays, dow_star) = parse_field(fields[4], 0, 7, Some(WEEKDAYS), "day of week")?;
-    if minutes.is_empty()
+    let (seconds, _) = parse_field(fields[0], 0, 59, None, "second")?;
+    let (minutes, _) = parse_field(fields[1], 0, 59, None, "minute")?;
+    let (hours, _) = parse_field(fields[2], 0, 23, None, "hour")?;
+    let (days, dom_star) = parse_field(fields[3], 1, 31, None, "day of month")?;
+    let (months, _) = parse_field(fields[4], 1, 12, Some(MONTHS), "month")?;
+    let (weekdays, dow_star) = parse_field(fields[5], 0, 7, Some(WEEKDAYS), "day of week")?;
+    if seconds.is_empty()
+        || minutes.is_empty()
         || hours.is_empty()
         || days.is_empty()
         || months.is_empty()
@@ -108,7 +115,7 @@ pub fn parse(expr: &str, tz: Option<&str>) -> Result<Cron, String> {
         return Err("cron field selects no value".into());
     }
     let mut weekdays = weekdays;
-    // POSIX accepts both 0 and 7 for Sunday.
+    // POSIX 同时接受 0 和 7 表示周日。
     for value in &mut weekdays {
         if *value == 7 {
             *value = 0;
@@ -117,6 +124,7 @@ pub fn parse(expr: &str, tz: Option<&str>) -> Result<Cron, String> {
     weekdays.sort_unstable();
     weekdays.dedup();
     Ok(Cron {
+        seconds,
         minutes,
         hours,
         days,
@@ -156,11 +164,11 @@ const WEEKDAYS: &[(&str, u32)] = &[
 fn macro_expand(expr: &str) -> Result<String, String> {
     let lower = expr.to_ascii_lowercase();
     let replacement = match lower.as_str() {
-        "@hourly" => "0 * * * *",
-        "@daily" => "0 0 * * *",
-        "@weekly" => "0 0 * * 0",
-        "@monthly" => "0 0 1 * *",
-        "@yearly" => "0 0 1 1 *",
+        "@hourly" => "0 0 * * * *",
+        "@daily" => "0 0 0 * * *",
+        "@weekly" => "0 0 0 * * 0",
+        "@monthly" => "0 0 0 1 * *",
+        "@yearly" => "0 0 0 1 1 *",
         _ if lower.starts_with('@') => return Err(format!("unknown cron macro \"{expr}\"")),
         _ => return Ok(expr.to_string()),
     };
@@ -326,41 +334,54 @@ mod tests {
     const NEW_YEAR_2024: u64 = 1_704_067_200;
 
     #[test]
-    fn every_minute_starts_at_the_next_minute() {
-        let cron = utc("* * * * *");
-        assert_eq!(cron.next_after(NEW_YEAR_2024), Some(NEW_YEAR_2024 + 60));
-        assert_eq!(cron.next_after(NEW_YEAR_2024 + 1), Some(NEW_YEAR_2024 + 60));
+    fn every_second_starts_at_the_next_second() {
+        let cron = utc("* * * * * *");
+        assert_eq!(cron.next_after(NEW_YEAR_2024), Some(NEW_YEAR_2024 + 1));
+        assert_eq!(cron.next_after(NEW_YEAR_2024 + 1), Some(NEW_YEAR_2024 + 2));
     }
 
     #[test]
-    fn a_daily_schedule_fires_on_the_named_minute() {
-        let cron = utc("30 2 * * *");
+    fn a_second_match_rolls_into_the_next_minute() {
+        let cron = utc("59 * * * * *");
+        assert_eq!(
+            cron.next_after(NEW_YEAR_2024 + 58),
+            Some(NEW_YEAR_2024 + 59)
+        );
+        assert_eq!(
+            cron.next_after(NEW_YEAR_2024 + 59),
+            Some(NEW_YEAR_2024 + 119)
+        );
+    }
+
+    #[test]
+    fn a_daily_schedule_fires_on_the_named_second() {
+        let cron = utc("30 15 2 * * *");
         assert_eq!(
             cron.next_after(NEW_YEAR_2024),
-            Some(NEW_YEAR_2024 + 2 * 3600 + 30 * 60)
+            Some(NEW_YEAR_2024 + 2 * 3600 + 15 * 60 + 30)
         );
-        // Arming exactly on the minute waits for tomorrow instead of firing now.
+        // 在匹配秒上武装时等到明天，而不是立刻再触发一次。
         assert_eq!(
-            cron.next_after(NEW_YEAR_2024 + 2 * 3600 + 30 * 60),
-            Some(NEW_YEAR_2024 + 86_400 + 2 * 3600 + 30 * 60)
+            cron.next_after(NEW_YEAR_2024 + 2 * 3600 + 15 * 60 + 30),
+            Some(NEW_YEAR_2024 + 86_400 + 2 * 3600 + 15 * 60 + 30)
         );
     }
 
     #[test]
     fn month_names_and_steps_are_supported() {
-        let cron = utc("0 0 1 JAN *");
+        let cron = utc("0 0 0 1 JAN *");
         assert_eq!(cron.next_after(NEW_YEAR_2024), Some(1_735_689_600));
-        let steps = utc("*/15 * * * *");
+        let steps = utc("*/15 * * * * *");
         assert_eq!(
             steps.next_after(NEW_YEAR_2024 + 1),
-            Some(NEW_YEAR_2024 + 900)
+            Some(NEW_YEAR_2024 + 15)
         );
     }
 
     #[test]
     fn a_leap_day_is_found_in_a_leap_year() {
-        let cron = utc("0 0 29 2 *");
-        // 2023-01-01T00:00:00Z -> 2024-02-29T00:00:00Z.
+        let cron = utc("0 0 0 29 2 *");
+        // 2023-01-01T00:00:00Z -> 2024-02-29T00:00:00Z。
         let from = 1_672_531_200;
         let next = cron.next_after(from).expect("leap day");
         assert_eq!(next, 1_709_164_800);
@@ -370,7 +391,7 @@ mod tests {
 
     #[test]
     fn month_end_and_impossible_dates_are_handled() {
-        let thirty_first = utc("0 0 31 * *");
+        let thirty_first = utc("0 0 0 31 * *");
         assert!(thirty_first.next_after(NEW_YEAR_2024).is_some());
         assert_eq!(
             civil_from_days((NEW_YEAR_2024 / 86_400) as i64),
@@ -379,12 +400,12 @@ mod tests {
         assert_eq!(days_in_month(2023, 2), 28);
         assert_eq!(days_in_month(2024, 2), 29);
         assert_eq!(days_in_month(2023, 4), 30);
-        // February 30 never exists.
-        assert!(parse("0 0 30 2 *", None)
+        // 2 月 30 日永远不存在。
+        assert!(parse("0 0 0 30 2 *", None)
             .expect("syntactically valid")
             .next_after(0)
             .is_none());
-        assert!(parse("0 0 31 4 *", None)
+        assert!(parse("0 0 0 31 4 *", None)
             .expect("syntactically valid")
             .next_after(0)
             .is_none());
@@ -392,25 +413,24 @@ mod tests {
 
     #[test]
     fn dom_and_dow_are_ors_when_both_are_restricted() {
-        // The first day of the month OR every Sunday.
-        let cron = utc("0 0 1 * 0");
-        // 2024-01-01 is a Monday. 2024-01-07 is the first Sunday.
+        // 每月 1 日或每个周日。
+        let cron = utc("0 0 0 1 * 0");
+        // 2024-01-01 是周一；2024-01-07 是第一个周日。
         assert_eq!(cron.next_after(NEW_YEAR_2024), Some(1_704_585_600));
-        // With a wildcard DOM, only Sunday matters.
-        let sundays = utc("0 0 * * 0");
+        // DOM 是通配符时只看周日。
+        let sundays = utc("0 0 0 * * 0");
         assert_eq!(sundays.next_after(NEW_YEAR_2024), Some(1_704_585_600));
-        // With a wildcard DOW, only the DOM matters.
-        let firsts = utc("0 0 1 * *");
+        // DOW 是通配符时只看当月 1 日。
+        let firsts = utc("0 0 0 1 * *");
         assert_eq!(firsts.next_after(NEW_YEAR_2024), Some(1_706_745_600));
     }
 
     #[test]
     fn a_stepped_day_of_month_still_filters_days() {
-        // Vixie keeps the star flag for "*/2", so the two day fields are ANDed
-        // and the step selects odd days instead of becoming "every day".
-        let cron = utc("0 0 */2 * *");
-        // 2024-01-01 is odd but its 00:00 has passed; the next match is
-        // 2024-01-03.
+        // Vixie 对 "*/2" 仍保留 star 标记，所以两个日期字段 AND，步进筛出奇数日，
+        // 而不是退化成“每天”。
+        let cron = utc("0 0 0 */2 * *");
+        // 2024-01-01 是奇数日，但它的 00:00 已过；下一次匹配是 2024-01-03。
         let first = cron.next_after(NEW_YEAR_2024).expect("odd day");
         assert_eq!(first, NEW_YEAR_2024 + 2 * 86_400);
         assert_eq!(cron.next_after(first), Some(first + 2 * 86_400));
@@ -418,16 +438,15 @@ mod tests {
 
     #[test]
     fn a_stepped_day_of_week_still_filters_days() {
-        // Every other weekday from Sunday: Sunday, Tuesday, Thursday, Saturday.
-        // 2024-01-02 is a Tuesday.
-        let cron = utc("0 0 * * */2");
+        // 从周日开始隔一个取一个：周日、周二、周四、周六。2024-01-02 是周二。
+        let cron = utc("0 0 0 * * */2");
         assert_eq!(cron.next_after(NEW_YEAR_2024), Some(NEW_YEAR_2024 + 86_400));
     }
 
     #[test]
     fn a_stepped_dom_and_a_restricted_dow_are_anded() {
-        // Odd days that are also Mondays: 2024-01-15.
-        let cron = utc("0 0 */2 * 1");
+        // 同时是周一和奇数日：2024-01-15。
+        let cron = utc("0 0 0 */2 * 1");
         assert_eq!(
             cron.next_after(NEW_YEAR_2024),
             Some(NEW_YEAR_2024 + 14 * 86_400)
@@ -436,12 +455,18 @@ mod tests {
 
     #[test]
     fn a_fixed_offset_shifts_the_wall_clock() {
-        let cron = parse("0 9 * * *", Some("+08:00")).expect("offset");
-        // 2024-01-01T01:00:00Z is 09:00 +08:00.
+        let cron = parse("0 0 9 * * *", Some("+08:00")).expect("offset");
+        // 2024-01-01T01:00:00Z 是 +08:00 的 09:00:00。
         assert_eq!(cron.next_after(NEW_YEAR_2024), Some(NEW_YEAR_2024 + 3600));
-        let negative = parse("0 20 * * *", Some("-05:00")).expect("offset");
-        // 2024-01-01T01:00:00Z is 2023-12-31T20:00 -05:00; the next 20:00
-        // after local 19:00 is one hour away.
+        let with_seconds = parse("30 15 9 * * *", Some("+08:00")).expect("offset seconds");
+        // 09:15:30 +08:00 是 01:15:30Z。
+        assert_eq!(
+            with_seconds.next_after(NEW_YEAR_2024),
+            Some(NEW_YEAR_2024 + 3600 + 15 * 60 + 30)
+        );
+        let negative = parse("0 0 20 * * *", Some("-05:00")).expect("offset");
+        // 2024-01-01T01:00:00Z 是 -05:00 的 2023-12-31T20:00:00；本地 19:00
+        // 之后的下一个 20:00 在一小时后。
         assert_eq!(
             negative.next_after(NEW_YEAR_2024),
             Some(NEW_YEAR_2024 + 3600)
@@ -449,37 +474,39 @@ mod tests {
     }
 
     #[test]
-    fn macros_expand_to_their_posix_equivalents() {
+    fn macros_expand_to_their_six_field_equivalents() {
         assert_eq!(
             macro_expand("@hourly").expect("macro"),
-            "0 * * * *".to_string()
+            "0 0 * * * *".to_string()
         );
-        assert_eq!(macro_expand("@DAILY").expect("macro"), "0 0 * * *");
-        assert_eq!(macro_expand("@weekly").expect("macro"), "0 0 * * 0");
-        assert_eq!(macro_expand("@monthly").expect("macro"), "0 0 1 * *");
-        assert_eq!(macro_expand("@yearly").expect("macro"), "0 0 1 1 *");
+        assert_eq!(macro_expand("@DAILY").expect("macro"), "0 0 0 * * *");
+        assert_eq!(macro_expand("@weekly").expect("macro"), "0 0 0 * * 0");
+        assert_eq!(macro_expand("@monthly").expect("macro"), "0 0 0 1 * *");
+        assert_eq!(macro_expand("@yearly").expect("macro"), "0 0 0 1 1 *");
         assert!(macro_expand("@reboot").is_err());
     }
 
     #[test]
-    fn invalid_fields_and_six_field_expressions_are_rejected() {
+    fn invalid_fields_and_five_or_seven_field_expressions_are_rejected() {
         for expr in [
             "* * * *",
-            "* * * * * *",
-            "60 * * * *",
-            "* 24 * * *",
-            "* * 0 * *",
-            "* * * 13 *",
-            "* * * * 8",
-            "*/0 * * * *",
-            "5-1 * * * *",
+            "* * * * *",
+            "* * * * * * *",
+            "60 * * * * *",
+            "* 60 * * * *",
+            "* * 24 * * *",
+            "* * * 0 * *",
+            "* * * * 13 *",
+            "* * * * * 8",
+            "*/0 * * * * *",
+            "5-1 * * * * *",
             "@reboot",
         ] {
             assert!(parse(expr, None).is_err(), "{expr} must be rejected");
         }
         for tz in ["+15:00", "-13:00", "+08:60", "+8:00", "Asia/Shanghai"] {
             assert!(
-                parse("0 0 * * *", Some(tz)).is_err(),
+                parse("0 0 0 * * *", Some(tz)).is_err(),
                 "{tz} must be rejected"
             );
         }
@@ -487,7 +514,7 @@ mod tests {
 
     #[test]
     fn seven_is_sunday_too() {
-        let cron = utc("0 0 * * 7");
+        let cron = utc("0 0 0 * * 7");
         assert_eq!(cron.next_after(NEW_YEAR_2024), Some(1_704_585_600));
     }
 

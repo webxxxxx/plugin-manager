@@ -595,7 +595,7 @@ step 之间**没有依赖语法**，只能顺序执行；「并行」只在 job 
 | 9 | 表达式语言 | **任意 JS**（vm 沙箱） | `{{#id.field#}}` + Jinja2 + Python/JS 代码节点 | 受限表达式（宽松相等） | 封闭算子集（严格类型） | 纯取值/比较可翻译；`$if/$default/$map` 有对应；其余**拒绝** |
 | 10 | 表达式作用域 | 当前 item + 任意已执行节点（按名） | `<node_id>.<field>` + `sys.*` + 环境/会话变量 | 12 个上下文对象 | `/input /const /steps/<祖先> /reply /item /index /acc /chunk /run` | n8n「任意节点」→必须补 `needs`（否则加载期拒绝）；`sys.*`→`/run` 或丢弃 |
 | 11 | 触发器·手动 | `manualTrigger` 节点 | User Input start | `workflow_dispatch` | 入口能力（`capability`）+ `flow.trigger` | 手动触发→`capability`；`inputs`→`input_schema` |
-| 12 | 触发器·定时 | `scheduleTrigger`（6 段 cron/间隔，多条规则，错过策略） | `trigger-schedule` | `on.schedule`（5 段 cron，UTC） | `interval`/`cron`（5 段 + 固定 offset） | 6 段 cron 的秒段**必须整除**否则拒绝；错过策略丢弃 |
+| 12 | 触发器·定时 | `scheduleTrigger`（6 段 cron/间隔，多条规则，错过策略） | `trigger-schedule` | `on.schedule`（5 段 cron，UTC） | `interval`/`cron`（6 段 + 固定 offset，2026-12-08 #705 起） | n8n 末位秒移到首位；GHA 5 段在首位补 0；错过策略丢弃 |
 | 13 | 触发器·事件 | `webhook`/app trigger 节点 | `trigger-webhook`/`trigger-plugin` | 全部 `on.*` 事件 | **无** | 只能降级为「入口能力 + 外部调用」，或拒绝并报告 |
 | 14 | 错误策略（节点级） | `onError` 三态 + `continueOnFail` | `None`/`Default Value`/`Fail Branch` | step `continue-on-error` | `on_error: fail/continue` | `continueRegularOutput`/`Default Value`→`continue`；`stopWorkflow`→`fail` |
 | 15 | 错误分支 | `continueErrorOutput` 走额外端口 | Fail Branch（橙色边） | `if: failure()` 的后续 step | **部分**（`when` 可读 `/steps/<id>/status`·`class`） | 错误分支 step 用 `join: best_effort` + `when: {"$exists":"/steps/x/class"}`；读不到 detail、失败 step 无 output、run 终态记账不同 → 报告标不等价 |
@@ -964,7 +964,7 @@ jobs:
 
 | 现象 | 风险 | 处置 |
 |---|---|---|
-| n8n `scheduleTrigger` 用 **6 段 cron（带秒）** 或多条 Trigger Rule | 我们是 5 段 + 固定 offset，秒段无法表达 | 秒段为 0 → 降级为 5 段；非 0 → **拒绝**并报告；多条规则拆成多个 `triggers[]`（上限 8） |
+| n8n `scheduleTrigger` 用 **6 段 cron（带秒）** 或多条 Trigger Rule | 我们是 6 段 + 固定 offset（#705 起），秒段在首位 | 把 n8n 末位秒移到首位；GHA 5 段在首位补 0；多条规则拆成多个 `triggers[]`（上限 8） |
 | GHA `on.schedule` 是 UTC；n8n 时区取 workflow/实例 | 时区不一致 → 触发时间整体偏移 | 必须显式要时区；缺失时**按 UTC 解释并写进报告**，不猜 |
 | n8n webhook / Dify webhook / GHA `on.push` 等**事件触发** | 我们**没有事件触发器** | 一律降级为「入口能力 + 外部调用」；不能自动变成定时器（会改变语义） |
 | n8n「错过执行」策略（补跑/丢弃） | 我们是队列 + 丢弃 | 丢弃语义与默认一致；补跑策略**报告为不支持** |
@@ -1158,7 +1158,7 @@ jobs:
 |---|---|---|
 | **未知节点** | **占位（`when:false` 值节点）+ 报告** | 保留图形状；不猜语义；下游 `join` 改写为 `no_failure`；`params_digest` 便于「同一节点被重复导入」时去重与人工比对。占比 > 50% 或含环 → 整体 **refused** |
 | **表达式不兼容** | **报错（拒绝该 step）+ 占位** | 翻译白名单只有：纯取值（`$json.x` / `$('#id#).field` / `value_selector`）、比较、`$if`、`$default`、`$len`、字符串方法里能一对一映射的少数几个。其余（任意 JS、Jinja2 控制流、正则、日期库、`$node[...].context`）**一律拒绝**。理由：静默错译是唯一不可接受的失败模式 |
-| **触发器不支持** | **报错（拒绝该触发器）+ 保留其余** | 事件类触发器无法降级（改成定时器会改变语义）。报告写 `unsupported: trigger`，并给出「已导出为入口能力，可由外部调用」的建议。cron 秒段非 0 也走这条 |
+| **触发器不支持** | **报错（拒绝该触发器）+ 保留其余** | 事件类触发器无法降级（改成定时器会改变语义）。报告写 `unsupported: trigger`，并给出「已导出为入口能力，可由外部调用」的建议。cron 秒段自 #705 起可直接表达，不再拒绝 |
 | **凭证缺失** | **忽略引用 + 报告 + 待填参数** | flow 无凭证字段；把 provider/model/token 引用写成 `input` 里的占位字符串（`"__fill__: twitterOAuth1Api"`）会让下游在运行前就必须改，而不是运行到一半才失败。**绝不写 secret 值**；遇到明文 secret 直接 refuse 并提示 |
 | **错误分支语义不同** | **自动生成 `status`/`class` 近似 + 报告标不等价** | 错误分支 → 普通 step：`needs: [<失败step>]`、`join: best_effort`、`when: {"$exists": "/steps/<id>/class"}`（或 `$eq` 判具体 class）；正常分支保持 `no_failure` + `when` 判 `status == "succeeded"`，两分支**各自一个 join**。**不自动**改失败 step 的 `on_error`——那会把 run 记成 `succeeded + partial`，必须由作者选。要求错误 detail/message → 拒绝 |
 | **循环/子流程边界** | **循环：能识别的形态才映射，否则拒绝；子流程：文件内可解析则递归导入，否则占位** | 循环只认三种形态：n8n `splitInBatches` 回边、Dify `iteration`（体内单调用）、Dify `loop`（能外提 loop 变量）。其余 → 拒绝。子流程：内联/同目录文件 → 递归导入（受 `MAX_FLOW_DEPTH=8`）；DB id/URL/跨包 tool → 占位 |

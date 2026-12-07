@@ -50,7 +50,7 @@ pub struct FlowTrigger {
 pub enum TriggerSpec {
     /// Fire every N seconds, first fire one interval after arming.
     Interval { every_secs: u64 },
-    /// A parsed 5-field POSIX expression with a fixed offset.
+    /// 一条解析过的 6 段表达式（秒 分 时 日 月 周），带固定 offset。
     Cron(Cron),
 }
 

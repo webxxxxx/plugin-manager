@@ -4021,6 +4021,25 @@ const CHECKS = [
     },
   },
   {
+    id: "trigger-cron-field-shows-six-fields",
+    run(page) {
+      const editor = functionBody(page, "openTriggerEditor");
+      for (const needle of [
+        "cron 用六段表达式（秒 分 时 日 月 周）",
+        "'cron 表达式（6 段：秒 分 时 日 月 周）'",
+        "expr.placeholder = '0 0 3 * * *';",
+      ]) {
+        if (!editor.includes(needle)) {
+          throw new Error("the cron trigger field no longer shows its six-field order: " + needle);
+        }
+      }
+      return "the cron trigger hint, label and placeholder all show 秒 分 时 日 月 周";
+    },
+    mutate(page) {
+      return page.replace("expr.placeholder = '0 0 3 * * *';", "expr.placeholder = '0 3 * * *';");
+    },
+  },
+  {
     // 删除触发器是一次“替换既有定义”：服务端对 PUT /definition 要求 If-Match，
     // 只重读却不带 revision 会被 409 拒绝（删除失败：If-Match is required …）。
     id: "trigger-delete-sends-if-match",

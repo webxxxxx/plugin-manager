@@ -239,8 +239,8 @@ impl Engine {
     }
 }
 
-/// The first fire of a freshly armed trigger: one full interval later for an
-/// interval, the next matching wall-clock minute for cron.
+/// 刚武装的触发器的首次触发：interval 等一个完整周期，cron 等下一个匹配的
+/// 墙钟秒（可以落在非整分）。
 fn first_fire(spec: &TriggerSpec, now: Now) -> u64 {
     match spec {
         TriggerSpec::Interval { every_secs } => now.mono_ms.saturating_add(every_secs * 1000),
@@ -291,13 +291,13 @@ mod tests {
     }
 
     #[test]
-    fn a_cron_first_fire_is_the_next_matching_minute() {
+    fn a_cron_first_fire_can_land_on_a_second() {
         let now = Now::at(10_000, 1_700_000_000);
         let cron =
-            crate::orchestrate::model::cron::parse("*/15 * * * *", None).expect("valid cron");
+            crate::orchestrate::model::cron::parse("*/15 * * * * *", None).expect("valid cron");
         let spec = TriggerSpec::Cron(cron);
-        // 1_700_000_000 is 22:13:20Z; the next quarter hour is 100 s away.
-        assert_eq!(first_fire(&spec, now), 110_000);
+        // 1_700_000_000 是 22:13:20Z；下一个 15 秒对齐点是 22:13:30Z，10 秒后。
+        assert_eq!(first_fire(&spec, now), 20_000);
     }
 
     #[test]

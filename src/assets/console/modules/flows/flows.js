@@ -806,7 +806,7 @@ function openTriggerEditor(flowId, triggerId) {
     const dialog = openDialog({
       className: 'trigger-dialog',
       title: (editing ? '修改触发器 · ' : '添加触发器 · ') + flowId,
-      hint: 'interval 按秒循环，cron 用五段表达式加可选时区；保存后立即 reload。'
+      hint: 'interval 按秒循环，cron 用六段表达式（秒 分 时 日 月 周）加可选时区；保存后立即 reload。'
         + (currentFlow && currentFlow.state !== 'running' ? ' 流当前已停止，启动后才会按触发器执行。' : '')
     });
     const form = flowEl('div', 'trigger-fields');
@@ -830,13 +830,13 @@ function openTriggerEditor(flowId, triggerId) {
     const expr = document.createElement('input');
     expr.type = 'text';
     expr.value = current.expr || '';
-    expr.placeholder = '0 3 * * *';
+    expr.placeholder = '0 0 3 * * *';
     const tz = document.createElement('input');
     tz.type = 'text';
     tz.value = current.tz || '';
     tz.placeholder = '+08:00（可空）';
     const intervalLabel = triggerFieldLabel('间隔秒数（1–604800）', every);
-    const exprLabel = triggerFieldLabel('cron 表达式', expr);
+    const exprLabel = triggerFieldLabel('cron 表达式（6 段：秒 分 时 日 月 周）', expr);
     const tzLabel = triggerFieldLabel('时区', tz);
     form.appendChild(triggerFieldLabel('id', idInput));
     form.appendChild(triggerFieldLabel('类型', kindSelect));
