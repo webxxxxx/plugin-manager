@@ -375,6 +375,16 @@ pub(super) fn effective(
             crate::platform::settings::JournalOnExceed::Pause => "pause",
             crate::platform::settings::JournalOnExceed::Fail => "fail",
         }),
+        "flow_loop_items" => json!(match settings.flow().loop_items {
+            crate::platform::settings::LoopItems::All => "all",
+            crate::platform::settings::LoopItems::Failed => "failed",
+            crate::platform::settings::LoopItems::None => "none",
+        }),
+        "flow_step_output" => json!(match settings.flow().step_output {
+            crate::platform::settings::StepOutput::Keep => "keep",
+            crate::platform::settings::StepOutput::Drop => "drop",
+        }),
+        "flow_prune" => json!(settings.flow().prune),
         "flow_max_steps_per_run" => json!(settings.flow().max_steps_per_run),
         "flow_max_bytes_per_run" => json!(settings.flow().max_bytes_per_run),
         "flow_max_run_secs" => json!(settings.flow().max_run_secs),

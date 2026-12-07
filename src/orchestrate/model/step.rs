@@ -2,6 +2,7 @@
 
 use super::expr::Expr;
 use super::fanin::Join;
+use crate::platform::settings::{LoopItems, StepOutput};
 
 /// `"<service>.<capability>"` split at the first dot. A service id never
 /// contains a dot, so the split is unambiguous (491 §2).
@@ -114,6 +115,10 @@ pub struct Step {
     pub repeat: Option<Repeat>,
     /// 参与步骤级缓存（#594）；只允许 `effect: Read` 的能力。
     pub cache: bool,
+    /// loop 成功边界释放 item output 的 step 级覆盖（#694）；只对 loop step 有效。
+    pub loop_items: Option<LoopItems>,
+    /// run 终态保留 step output 的 step 级覆盖（#694）。
+    pub step_output: Option<StepOutput>,
 }
 
 /// `repeat` 条件循环（#592）：每轮结算后求值 `until`，真则停；轮数到

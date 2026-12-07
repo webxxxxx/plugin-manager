@@ -18,7 +18,7 @@ use crate::orchestrate::model::run::{
 use crate::orchestrate::model::{Flow, RecoveryPolicy};
 use crate::orchestrate::ops::journal::{
     Boundary, Error as JournalError, Event, EventKind, JournalRead, JournalStore, JournalWriter,
-    RecoveryAction,
+    PruneScope, RecoveryAction,
 };
 use crate::orchestrate::ops::log_line;
 use crate::orchestrate::ops::store::FileStore;
@@ -27,7 +27,7 @@ use crate::platform::log::Level;
 
 use super::{
     eval_failure, ActiveRun, ItemReplay, LoopReplay, RecoveredCompletion, RepeatReplay,
-    RoundReplay, RunEnv,
+    RetentionSettings, RoundReplay, RunEnv,
 };
 
 mod events;

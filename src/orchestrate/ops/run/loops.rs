@@ -239,6 +239,8 @@ impl ActiveRun {
                 }
             })
             .collect();
+        // 成功边界才 prune（#694）；失败 loop 的输出留给恢复。
+        self.prune_loop_boundary(id, clock.epoch_ms(), env);
         self.succeed_step(id, Value::Array(outputs), now.mono_ms, clock, env);
     }
 

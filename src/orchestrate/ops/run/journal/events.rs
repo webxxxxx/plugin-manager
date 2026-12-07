@@ -180,6 +180,29 @@ impl ActiveRun {
         );
     }
 
+    /// `output.pruned`（#694）：只做逻辑删除，blob 由 store 的 GC 回收。
+    /// 写入失败按 journal 失败处理（fail closed），调用方拿 `false` 停下。
+    #[allow(clippy::too_many_arguments)] // 事件字段逐列传入，与 record_settled 一致
+    pub(crate) fn record_output_pruned(
+        &mut self,
+        scope: crate::orchestrate::ops::journal::PruneScope,
+        step: &str,
+        item: Option<u64>,
+        output: Option<&str>,
+        reason: &str,
+        now_ms: u64,
+        env: &mut RunEnv,
+    ) -> bool {
+        let kind = EventKind::OutputPruned {
+            scope,
+            step: step.to_string(),
+            item,
+            output: output.map(str::to_string),
+            reason: reason.to_string(),
+        };
+        self.append_plain(kind, now_ms, env)
+    }
+
     /// repeat 的下一轮编号（1 起）；非 repeat step 为 `None`。
     fn repeat_round(&self, id: &str) -> Option<u64> {
         self.steps

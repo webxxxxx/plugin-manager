@@ -33,7 +33,9 @@ use super::checkpoint::CheckpointStore;
 use super::journal::JournalStore;
 use super::log_line;
 use super::notify::Notifier;
-use super::run::{ActiveRun, RetryLimits, RunBudget, RunEnd, RunEnv, RunJournal};
+use super::run::{
+    ActiveRun, RetentionSettings, RetryLimits, RunBudget, RunEnd, RunEnv, RunJournal,
+};
 use super::store::{FileStore, Ring, StoreLimits};
 
 mod admit;
@@ -122,6 +124,8 @@ pub struct Engine {
     budget: RunBudget,
     /// 启动时从 settings 固化的重试上限（#584）。
     retry: RetryLimits,
+    /// 启动时从 settings 固化的输出保留默认值（#694）。
+    retention: RetentionSettings,
     /// 每 target 的进程级在途名额上限（#585）；空 = 不限。
     target_limits: std::collections::BTreeMap<String, u32>,
     /// 步骤级缓存（#594）。
@@ -206,6 +210,11 @@ impl Engine {
             attempts: settings.retry_attempts,
             backoff_max_ms: settings.retry_backoff_max_ms,
         };
+        let retention = RetentionSettings {
+            loop_items: settings.loop_items,
+            step_output: settings.step_output,
+            prune: settings.prune,
+        };
         let target_limits = settings.target_concurrency.clone();
         let cache = crate::orchestrate::ops::cache::CacheStore::new(
             &config.paths.data_dir,
@@ -217,6 +226,7 @@ impl Engine {
             settings,
             budget,
             retry,
+            retention,
             target_limits,
             cache,
             pause_timeout,
@@ -370,6 +380,24 @@ impl Engine {
         crate::orchestrate::ops::run::put_blob(&self.store, value).ok()
     }
 
+    /// 测试用：跑一次 blob GC（#694）；生产路径由每小时 retention 触发。
+    #[cfg(test)]
+    pub fn purge_blobs_for_test(&self) -> usize {
+        self.store.purge_unreferenced_blobs()
+    }
+
+    /// 测试用：blob 是否还在盘上（#694）。
+    #[cfg(test)]
+    pub fn blob_exists_for_test(&self, id: &str) -> bool {
+        self.store.read_blob(id).is_some()
+    }
+
+    /// 测试用：读回一条 blob 的 JSON 值（#694）。
+    #[cfg(test)]
+    pub fn read_blob_for_test(&self, id: &str) -> Option<serde_json::Value> {
+        crate::orchestrate::ops::run::read_blob(&self.store, id)
+    }
+
     /// 测试用：读回一条 run 的 journal（#693）。
     #[cfg(test)]
     pub fn journal_read_for_test(
@@ -447,36 +475,10 @@ impl Engine {
             &mut self.journals,
         );
         if now.mono_ms >= self.next_gc_ms {
-            let removed = self.store.gc(clock.epoch_ms());
-            // 记录刚被 retention 删掉的终态 journal 是孤儿：留着会让下次启动把
-            // 记录重建回来。所以清理必须紧跟在本轮 gc 之后（#694 会把这条规则
-            // 并进 retention 本身）。
-            for id in self.journal.runs() {
-                if self.store.load(&id).is_ok() {
-                    continue;
-                }
-                let terminal = self
-                    .journal
-                    .read(&id)
-                    .ok()
-                    .and_then(|read| read.events.last().cloned())
-                    .is_some_and(|event| {
-                        matches!(
-                            event.kind,
-                            crate::orchestrate::ops::journal::EventKind::RunFinished { .. }
-                        )
-                    });
-                if terminal {
-                    if let Err(error) = self.journal.remove(&id) {
-                        log_line(
-                            &mut self.log,
-                            clock.epoch_ms(),
-                            Level::Warn,
-                            &format!("run {id} orphan journal remove failed: {error}"),
-                        );
-                    }
-                }
-            }
+            // 记录与它的 journal 一起删（#694）：只删记录会让下次启动把终态 run
+            // 从 journal 重建回来。通知 outbox 还握着 writer 的 run 先跳过。
+            let skip: std::collections::BTreeSet<String> = self.journals.keys().cloned().collect();
+            let removed = self.store.gc_except(clock.epoch_ms(), &skip);
             if removed > 0 {
                 log_line(
                     &mut self.log,

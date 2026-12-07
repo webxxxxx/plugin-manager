@@ -435,6 +435,111 @@ fn gc_removes_finished_records_older_than_the_keep_window() {
 }
 
 #[test]
+fn retention_removes_the_journal_with_the_record() {
+    let dir = TempDir::new();
+    let store = store(&dir, 10, 3);
+    store
+        .save(&finished("r-old", "1970-01-01T00:00:00.000Z"))
+        .expect("old");
+    let root = dir.0.join("flow-runs");
+    let journal = root.join("r-old.journal.1.jsonl");
+    let settled = json!({
+        "v": 1, "seq": 1, "at": "1970-01-01T00:00:00.000Z", "run": "r-old",
+        "type": "step.settled", "step": "one", "state": "succeeded",
+    });
+    std::fs::write(&journal, format!("{settled}\n")).expect("journal");
+    // 另一个 run 的 journal 不能被一起删掉。
+    let keep = root.join("r-new.journal.1.jsonl");
+    std::fs::write(&keep, format!("{settled}\n")).expect("journal");
+
+    assert_eq!(store.gc(10 * DAY_MS), 1);
+    assert!(store.load("r-old").is_err());
+    assert!(!journal.exists(), "the record's journal goes with it");
+    assert!(keep.exists(), "an unrelated journal stays");
+}
+
+#[test]
+fn retention_keeps_a_run_whose_notification_is_still_pending() {
+    let dir = TempDir::new();
+    let store = store(&dir, 10, 3);
+    store
+        .save(&finished("r-pending", "1970-01-01T00:00:00.000Z"))
+        .expect("old");
+    let root = dir.0.join("flow-runs");
+    let journal = root.join("r-pending.journal.1.jsonl");
+    std::fs::write(&journal, "{}\n").expect("journal");
+    let skip: std::collections::BTreeSet<String> = ["r-pending".to_string()].into();
+    assert_eq!(store.gc_except(10 * DAY_MS, &skip), 0);
+    assert!(store.load("r-pending").is_ok());
+    assert!(journal.exists(), "the outbox still owns this journal");
+}
+
+#[test]
+fn gc_keeps_a_blob_shared_with_an_unpruned_scope() {
+    let dir = TempDir::new();
+    let store = store(&dir, 10, 7);
+    let shared = store.put_blob(b"identical output").expect("put");
+    let root = dir.0.join("flow-runs");
+    let path = root.join("r-shared.journal.1.jsonl");
+    let event = |seq: u64, kind: serde_json::Value| {
+        let mut event = kind;
+        event["v"] = json!(1);
+        event["seq"] = json!(seq);
+        event["at"] = json!("2026-12-07T00:00:00.000Z");
+        event["run"] = json!("r-shared");
+        event
+    };
+    let settled = |seq: u64, step: &str| {
+        event(
+            seq,
+            json!({
+                "type": "step.settled", "step": step,
+                "state": "succeeded", "output": shared,
+            }),
+        )
+    };
+    let prune = |seq: u64, step: &str| {
+        event(
+            seq,
+            json!({
+                "type": "output.pruned", "scope": "step", "step": step,
+                "output": shared, "reason": "step_output",
+            }),
+        )
+    };
+    std::fs::write(
+        &path,
+        format!(
+            "{}\n{}\n{}\n",
+            settled(1, "one"),
+            settled(2, "two"),
+            prune(3, "one")
+        ),
+    )
+    .expect("journal");
+    assert_eq!(store.purge_unreferenced_blobs(), 0);
+    assert_eq!(
+        store.read_blob(&shared),
+        Some(b"identical output".to_vec()),
+        "a blob shared with an unpruned step is alive"
+    );
+
+    std::fs::write(
+        &path,
+        format!(
+            "{}\n{}\n{}\n{}\n",
+            settled(1, "one"),
+            settled(2, "two"),
+            prune(3, "one"),
+            prune(4, "two")
+        ),
+    )
+    .expect("journal");
+    assert_eq!(store.purge_unreferenced_blobs(), 1);
+    assert_eq!(store.read_blob(&shared), None, "pruned in every scope");
+}
+
+#[test]
 fn run_ids_cannot_escape_the_directory() {
     let dir = TempDir::new();
     let store = store(&dir, 10, 7);

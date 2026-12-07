@@ -6,6 +6,8 @@ use super::*;
 fn loop_flow() -> Value {
     json!({
         "const": {"items": [1, 2, 3]},
+        // verify 断言「没有 prune」：这里显式保住 item output（#694）。
+        "retention": {"loop_items": "all"},
         "steps": [{
             "id": "each", "target": "a.get",
             "loop": {"over": {"$from": "/const/items"}, "max": 3},

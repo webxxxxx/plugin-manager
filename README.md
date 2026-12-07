@@ -401,6 +401,9 @@ cpu_budget_percent = 90             # 软闸 + cgroup / Job Object 硬限
 | `flow_journal_max_events` | 50000（0..10000000，0 = 不限） | 单 run 保留段的事件上限；到上限按 `flow_journal_on_exceed` 处理。 | 重启 daemon |
 | `flow_journal_max_bytes` | 67108864（0..1073741824，0 = 不限） | 单 run 保留段的字节上限，只算 journal segments、不算 blob；与事件上限先到先触发。 | 重启 daemon |
 | `flow_journal_on_exceed` | pause | 超过 journal 上限时：`pause` 停在下一个安全边界等处理，`compact` 写 snapshot/切段/删旧段，`fail` 终态失败并保留现场。 | 重启 daemon |
+| `flow_loop_items` | failed | 成功 loop 到边界时释放 item output：`all` 全留、`failed` 只留失败项、`none` 一项不留；流/step 可覆盖。 | 重启 daemon |
+| `flow_step_output` | keep | run 终态、reply/通知之后处理 step output：`keep` 保留、`drop` 删除并写 `output.pruned`；流/step 可覆盖。 | 重启 daemon |
+| `flow_prune` | on | 输出 prune 的总开关；`off` 时 loop 边界与终态都不删（调试用，磁盘会持续增长）。 | 重启 daemon |
 | `flow_max_steps_per_run` | 1024（1..100000） | 一个 run 最多发起多少次目标调用（每次尝试算一次）；超过即该 run 失败，detail 带预算。 | 重启 daemon |
 | `flow_max_bytes_per_run` | 8388608（1..1073741824） | 一个 run 所有步骤输出累计的字节上限；超过即该 run 失败，detail 带预算。 | 重启 daemon |
 | `flow_max_run_secs` | 0（0..86400，0 = 不限） | 一个 run 从 started 起最多跑多少秒；超时按取消处理（与 `flow.cancel` 同一路径），已完成的步骤保留。 | 重启 daemon |

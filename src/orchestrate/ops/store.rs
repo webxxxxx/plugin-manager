@@ -223,16 +223,32 @@ impl FileStore {
     /// Prune finished records by age and count. Queued/running files are never
     /// removed; an unreadable file is removed once it is older than the keep
     /// window. Returns how many files were removed.
+    #[cfg(test)]
     pub fn gc(&self, now_ms: u64) -> usize {
+        self.gc_except(now_ms, &std::collections::BTreeSet::new())
+    }
+
+    /// 与 gc 相同，但 skip 里的 run 原样保留（记录与 journal）。通知 outbox
+    /// 还握着这些 run 的 journal writer，删掉会让它在 append 时失败。
+    pub fn gc_except(&self, now_ms: u64, skip: &std::collections::BTreeSet<String>) -> usize {
         let Ok(entries) = fs::read_dir(&self.root) else {
             return 0;
         };
         let cutoff = iso8601(now_ms.saturating_sub(u64::from(self.limits.keep_days) * 86_400_000));
-        let mut finished: Vec<(String, PathBuf)> = Vec::new();
+        let mut finished: Vec<(String, String, PathBuf)> = Vec::new();
         let mut removed = 0;
         for entry in entries.flatten() {
             let path = entry.path();
             if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+                continue;
+            }
+            // journal 段与 snapshot 也以 .json 结尾，但它们不是 run 记录；
+            // 由 remove_run 按 run id 一起删，不能在这里按 mtime 误判。
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            if name.contains(".journal.") || name.contains(".snapshot.") {
                 continue;
             }
             let parsed = fs::read(&path)
@@ -240,11 +256,14 @@ impl FileStore {
                 .and_then(|bytes| serde_json::from_slice::<RunRecord>(&bytes).ok());
             match parsed {
                 Some(record) if record.state.is_finished() => {
+                    if skip.contains(&record.id) {
+                        continue;
+                    }
                     let stamp = record.finished_at.clone().unwrap_or_default();
                     if stamp < cutoff {
-                        removed += usize::from(fs::remove_file(&path).is_ok());
+                        removed += self.remove_run(&record.id, &path);
                     } else {
-                        finished.push((stamp, path));
+                        finished.push((stamp, record.id.clone(), path));
                     }
                 }
                 Some(_) => {}
@@ -257,7 +276,15 @@ impl FileStore {
                                 .unwrap_or(0);
                             let age_ms = now_ms.saturating_sub(mtime_ms);
                             if age_ms > u64::from(self.limits.keep_days) * 86_400_000 {
-                                removed += usize::from(fs::remove_file(&path).is_ok());
+                                let id = path
+                                    .file_stem()
+                                    .and_then(|stem| stem.to_str())
+                                    .unwrap_or_default()
+                                    .to_string();
+                                if skip.contains(&id) {
+                                    continue;
+                                }
+                                removed += self.remove_run(&id, &path);
                             }
                         }
                     }
@@ -266,8 +293,8 @@ impl FileStore {
         }
         finished.sort_by(|left, right| left.0.cmp(&right.0));
         while finished.len() > self.limits.runs_max {
-            let (_, path) = finished.remove(0);
-            removed += usize::from(fs::remove_file(&path).is_ok());
+            let (_, id, path) = finished.remove(0);
+            removed += self.remove_run(&id, &path);
         }
         // 输入 blob 只按「是否仍被记录引用」回收，不按 mtime：共享同一份
         // 输入的旧记录删掉后，新记录的一模一样的 blob 不能被误删（#579）。
@@ -275,83 +302,28 @@ impl FileStore {
         removed
     }
 
-    /// 删掉不再被任何记录引用的输入 blob；返回删除条数（#579）。
-    pub fn purge_unreferenced_blobs(&self) -> usize {
-        let dir = self.root.join("blobs");
-        let Ok(entries) = fs::read_dir(&dir) else {
+    /// 删一条记录并连带删它的 journal：记录没了而 journal 还在，下一次启动
+    /// 会把这条 run 从 journal 重建回来（#694，规则并进 retention 本身）。
+    fn remove_run(&self, id: &str, path: &Path) -> usize {
+        let removed = usize::from(fs::remove_file(path).is_ok());
+        if removed == 0 {
             return 0;
-        };
-        let mut referenced: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-        if let Ok(records) = fs::read_dir(&self.root) {
-            for entry in records.flatten() {
-                if entry.path().extension().and_then(|ext| ext.to_str()) != Some("json") {
-                    continue;
-                }
-                if let Ok(bytes) = fs::read(entry.path()) {
-                    if let Ok(record) = serde_json::from_slice::<RunRecord>(&bytes) {
-                        if let Some(id) = record.input_blob {
-                            if let Some(hex) = id.strip_prefix("sha256:") {
-                                referenced.insert(hex.to_string());
-                            }
-                        }
-                    }
-                }
-            }
         }
-        // journal 与 snapshot 里的 sha256: 引用同样是活引用（#692）：step 的输入/
-        // 输出与通知参数只存在 journal 里，记录文件看不到它们。
-        if let Ok(journal_files) = fs::read_dir(&self.root) {
-            for entry in journal_files.flatten() {
-                let name = entry.file_name();
-                let Some(name) = name.to_str() else {
-                    continue;
-                };
-                let journal = name.ends_with(".jsonl")
-                    || (name.contains(".snapshot.") && name.ends_with(".json"));
-                if !journal {
-                    continue;
-                }
-                if let Ok(bytes) = fs::read(entry.path()) {
-                    referenced.extend(blob_refs(&bytes));
-                }
-            }
-        }
-        let mut removed = 0;
-        for entry in entries.flatten() {
-            let name = entry.file_name();
-            let Some(name) = name.to_str() else {
-                continue;
-            };
-            if !referenced.contains(name) {
-                removed += usize::from(fs::remove_file(entry.path()).is_ok());
-            }
+        if let Err(error) = crate::orchestrate::ops::journal::remove_run_files(&self.root, id) {
+            // 删除失败不影响其他记录；最坏是下次启动多恢复一条终态 run。
+            let _ = error;
         }
         removed
     }
-}
 
-/// 从一段 journal/snapshot 文本里扫出所有 sha256:<64 hex> 引用。
-fn blob_refs(bytes: &[u8]) -> Vec<String> {
-    const PREFIX: &[u8] = b"sha256:";
-    let mut refs = Vec::new();
-    let mut at = 0;
-    while let Some(found) = bytes[at..]
-        .windows(PREFIX.len())
-        .position(|window| window == PREFIX)
-    {
-        let start = at + found + PREFIX.len();
-        let end = start + 64;
-        if end <= bytes.len() {
-            let hex = &bytes[start..end];
-            if hex.iter().all(u8::is_ascii_hexdigit) {
-                if let Ok(text) = std::str::from_utf8(hex) {
-                    refs.push(text.to_string());
-                }
-            }
-        }
-        at = start;
+    /// 删掉不再被活引用指向的 blob；返回删除条数（#579/#694）。
+    ///
+    /// 输入 blob 与 journal/snapshot 里的 input 引用永不 prune；output 引用
+    /// 由 owner 上的 output.pruned 决定，跨 scope 共享的内容不会被一个 scope
+    /// 误删。
+    pub fn purge_unreferenced_blobs(&self) -> usize {
+        gc::purge_unreferenced_blobs(&self.root)
     }
-    refs
 }
 
 /// The newest finished records, bounded by count and bytes (128 / 2 MiB).
@@ -458,5 +430,6 @@ fn record_bytes(record: &RunRecord) -> usize {
         .unwrap_or(0)
 }
 
+mod gc;
 #[cfg(test)]
 mod tests;

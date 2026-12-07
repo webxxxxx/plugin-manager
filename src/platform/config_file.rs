@@ -226,6 +226,12 @@ pub fn generated(settings: &Settings) -> String {
          # flow_journal_max_events = 50000\n\
          # flow_journal_max_bytes = 67108864\n\
          # flow_journal_on_exceed = pause\n\
+         # 保留策略（#694）：成功 loop 边界按 flow_loop_items 释放 item output\n\
+         # （all / failed / none）；run 终态按 flow_step_output 处理 step output\n\
+         # （keep / drop）；流/step 可覆盖；flow_prune = off 是调试开关。\n\
+         # flow_loop_items = failed\n\
+         # flow_step_output = keep\n\
+         # flow_prune = on\n\
          # 单个 run 自己的预算：目标调用次数（1..100000）、累计输出字节\n\
          # （1..1 GiB）、墙钟秒数（0 = 不限，最大 86400）；步数或字节超限判 failed，\n\
          # 墙钟超时按取消处理。\n\

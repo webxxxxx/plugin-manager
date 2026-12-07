@@ -447,6 +447,16 @@ impl Engine {
         }
         self.ring.push(run.record.clone());
         self.enqueue_notification(&mut run, now, clock);
+        // 顺序按 ADR-0055 §8：run 终态 → entry reply / 通知 → retention → GC。
+        if let Err(error) = run.prune_terminal_outputs(clock.epoch_ms()) {
+            // 已经终态，写不进去只留 blob（GC 会因引用尚在而保留），不改终态。
+            log_line(
+                &mut self.log,
+                clock.epoch_ms(),
+                Level::Warn,
+                &format!("run {} output prune failed: {error}", run.record.id),
+            );
+        }
         // 通知 outbox 还要往 journal 里写 sent/failed：有 pending 就留住 writer。
         if self.notifier.contains(&run.record.id) {
             if let Some(journal) = run.take_journal() {

@@ -10,6 +10,7 @@ use super::cron::Cron;
 use super::expr::Expr;
 use super::run::{NotificationKind, RunState};
 use super::step::{Step, Target};
+use crate::platform::settings::{LoopItems, StepOutput};
 
 /// The optional synchronous entrance (491 §5).
 #[derive(Clone, Debug, PartialEq)]
@@ -95,6 +96,14 @@ impl RecoveryPolicy {
     }
 }
 
+/// 输出保留的流级覆盖（ADR-0055 §8，#694）：没写的项跟随全局
+/// `flow_loop_items` / `flow_step_output`，再往下的 step 级字段覆盖这里。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Retention {
+    pub loop_items: Option<LoopItems>,
+    pub step_output: Option<StepOutput>,
+}
+
 /// A validated flow graph.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Flow {
@@ -110,6 +119,8 @@ pub struct Flow {
     pub on_error: Option<Notify>,
     /// 未知 in-flight step 的分流策略（#692）。
     pub recovery: RecoveryPolicy,
+    /// 输出保留的流级覆盖（#694）。
+    pub retention: Retention,
 }
 
 impl Flow {

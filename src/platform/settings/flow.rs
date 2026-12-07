@@ -64,6 +64,48 @@ impl JournalOnExceed {
     }
 }
 
+/// loop 边界 item output 的保留策略（ADR-0055 §8，#694）。
+///
+/// - `all`：全部保留；
+/// - `failed`（默认）：只留失败/被容忍失败项，成功项释放；
+/// - `none`：一项都不留（失败项也释放），显式选择才这么写。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LoopItems {
+    All,
+    #[default]
+    Failed,
+    None,
+}
+
+impl LoopItems {
+    pub fn parse(value: &str) -> Option<LoopItems> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "all" => Some(LoopItems::All),
+            "failed" => Some(LoopItems::Failed),
+            "none" => Some(LoopItems::None),
+            _ => None,
+        }
+    }
+}
+
+/// run 终态 step output 的保留策略（ADR-0055 §8，#694）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StepOutput {
+    #[default]
+    Keep,
+    Drop,
+}
+
+impl StepOutput {
+    pub fn parse(value: &str) -> Option<StepOutput> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "keep" => Some(StepOutput::Keep),
+            "drop" => Some(StepOutput::Drop),
+            _ => None,
+        }
+    }
+}
+
 /// journal 的 fsync 与上限（#691）。`max_events`/`max_bytes` 为 0 表示不限；
 /// `max_bytes` 只算 journal segments，不算 blob。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -109,6 +151,12 @@ pub struct FlowSettings {
     pub checkpoint_keep_days: u32,
     /// journal 的 fsync 与上限（#691）。
     pub journal: JournalSettings,
+    /// loop 边界 item output 的默认保留策略；流/step 可覆盖（#694）。
+    pub loop_items: LoopItems,
+    /// run 终态 step output 的默认保留策略；流/step 可覆盖（#694）。
+    pub step_output: StepOutput,
+    /// 关闭 prune 的调试开关；off 时 loop 边界与终态都不删 output（#694）。
+    pub prune: bool,
     /// Steps one run may dispatch before it fails (default 1024, #578).
     pub max_steps_per_run: u32,
     /// Output bytes one run may accumulate (default 8 MiB, #578).
@@ -160,6 +208,9 @@ impl Settings {
                     .unwrap_or(JournalSettings::default().max_bytes),
                 on_exceed: self.flow_journal_on_exceed.unwrap_or_default(),
             },
+            loop_items: self.flow_loop_items.unwrap_or_default(),
+            step_output: self.flow_step_output.unwrap_or_default(),
+            prune: self.flow_prune.unwrap_or(true),
             max_steps_per_run: self.flow_max_steps_per_run.unwrap_or(1024),
             max_bytes_per_run: self.flow_max_bytes_per_run.unwrap_or(8 * 1024 * 1024),
             max_run_secs: self.flow_max_run_secs.unwrap_or(0),
@@ -193,6 +244,9 @@ pub(super) fn is_key(key: &str) -> bool {
             | "flow_journal_max_events"
             | "flow_journal_max_bytes"
             | "flow_journal_on_exceed"
+            | "flow_loop_items"
+            | "flow_step_output"
+            | "flow_prune"
             | "flow_max_steps_per_run"
             | "flow_max_bytes_per_run"
             | "flow_max_run_secs"
@@ -276,6 +330,39 @@ pub(super) fn parse(
             }
             None => Err(format!(
                 "line {}: invalid flow_journal_on_exceed {:?} (compact|pause|fail)",
+                index + 1,
+                value
+            )),
+        },
+        "flow_loop_items" => match LoopItems::parse(value) {
+            Some(policy) => {
+                settings.flow_loop_items = Some(policy);
+                Ok(())
+            }
+            None => Err(format!(
+                "line {}: invalid flow_loop_items {:?} (all|failed|none)",
+                index + 1,
+                value
+            )),
+        },
+        "flow_step_output" => match StepOutput::parse(value) {
+            Some(policy) => {
+                settings.flow_step_output = Some(policy);
+                Ok(())
+            }
+            None => Err(format!(
+                "line {}: invalid flow_step_output {:?} (keep|drop)",
+                index + 1,
+                value
+            )),
+        },
+        "flow_prune" => match parse_bool(value) {
+            Some(value) => {
+                settings.flow_prune = Some(value);
+                Ok(())
+            }
+            None => Err(format!(
+                "line {}: invalid flow_prune {:?} (on|off)",
                 index + 1,
                 value
             )),

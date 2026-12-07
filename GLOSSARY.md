@@ -264,8 +264,16 @@ step 的 `cache: true`：只读、无 stream 的步骤按 (target, 解析后的�
 _Avoid_: 记忆化、结果缓存、预计算
 
 **journal（运行日志）**:
-每条 run 一个或多个 append-only 事件段 `<data>/flow-runs/<id>.journal.<first_seq>.jsonl`，加 `<id>.journal.meta` 与 `<id>.snapshot.<seq>.json`；step 输入/输出走 blob，journal 只存 `sha256:` 引用。v3 里它是权威状态，`<run>.json` 是从它重建的只读快照（ADR-0055）。store/reader 见 #691；#692 已把 writer/reader 接进引擎（启动恢复、`flow.recover`、通知 outbox），run 行为切到 journal；v2 checkpoint 只剩 `flow.resume`，待 #695 删除。
+每条 run 一个或多个 append-only 事件段 `<data>/flow-runs/<id>.journal.<first_seq>.jsonl`，加 `<id>.journal.meta` 与 `<id>.snapshot.<seq>.json`；step 输入/输出走 blob，journal 只存 `sha256:` 引用。v3 里它是权威状态，`<run>.json` 是从它重建的只读快照（ADR-0055）。store/reader 见 #691；#692 已把 writer/reader 接进引擎（启动恢复、`flow.recover`、通知 outbox），run 行为切到 journal；`flow.resume` 也在 #693 改成 journal 驱动；v2 checkpoint 的双实现待 #695 删除。
 _Avoid_: 日志（`flows.log` 是审计线）、checkpoint
+
+**保留与 prune（Retention / prune）**:
+run 终态或 loop 成功边界按策略释放 output：`flow_loop_items`（`all` / `failed` / `none`，默认 `failed`）管 loop item，`flow_step_output`（`keep` / `drop`，默认 `keep`）管 step output；流级 `flow.retention` 与 step 级同名字段逐层覆盖。删除只写 `output.pruned` 事件做逻辑删除，blob 由 store 的 GC 按「owner 是否被 prune」回收；没有引用计数表。`flow_prune = off` 是调试用的 no-prune 开关（#694）。
+_Avoid_: 引用计数、TTL 删除、checkpoint 清理
+
+**逻辑删除（`output.pruned`）**:
+一条 `output.pruned{scope: run|step|item, step, item, output, reason}` 事件：journal 照留，只标记这个 output 不再可继承。`flow.resume --from` 需要被删的输出时拒绝 `output_pruned`；`flow.replay --verify` 在 `pruned` 列列出（#694）。
+_Avoid_: 删事件、静默 null
 
 **恢复（Recovery）**:
 重启后**同一条 run 继续**：run id 不变，journal 续写；`queued` 重新入队、`paused` 恢复等待、`running` 的未知 step 按 `effect` / `idempotent` 分流。它不是 `flow.resume`——那是重跑、产出新 run（ADR-0055）。重启不再把 active run 标 failed：带 journal 的 run 从 journal 接回去（#692）。

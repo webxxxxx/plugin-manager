@@ -28,6 +28,25 @@ pub(crate) struct RunBudget {
     pub eval: EvalCaps,
 }
 
+/// 输出保留配置，启动时从 settings 固化（#694）。流/step 的覆盖在结算点解析。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RetentionSettings {
+    pub loop_items: crate::platform::settings::LoopItems,
+    pub step_output: crate::platform::settings::StepOutput,
+    /// 调试总开关；off 时 loop 边界与终态都不删 output。
+    pub prune: bool,
+}
+
+impl Default for RetentionSettings {
+    fn default() -> RetentionSettings {
+        RetentionSettings {
+            loop_items: crate::platform::settings::LoopItems::default(),
+            step_output: crate::platform::settings::StepOutput::default(),
+            prune: true,
+        }
+    }
+}
+
 /// 重试上限，启动时从 settings 固化（#584）。默认值只存在于 `FlowSettings`。
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct RetryLimits {

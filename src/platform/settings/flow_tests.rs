@@ -1,7 +1,7 @@
 //! Flow executor settings tests (#490). Split out to keep `settings.rs` in the
 //! source budget.
 
-use super::{parse, FlowStore, JournalFsync, JournalOnExceed, Settings};
+use super::{parse, FlowStore, JournalFsync, JournalOnExceed, LoopItems, Settings, StepOutput};
 use std::path::Path;
 
 #[test]
@@ -13,6 +13,7 @@ fn flow_executor_keys_use_their_documented_ranges() {
                     flow_journal_fsync = event\nflow_journal_max_events = 40000\n\
                     flow_journal_max_bytes = 33554432\n\
                     flow_journal_on_exceed = compact\n\
+                    flow_loop_items = all\nflow_step_output = drop\nflow_prune = off\n\
                     flow_max_steps_per_run = 2048\nflow_max_bytes_per_run = 16777216\n\
                     flow_max_run_secs = 600\nflow_max_eval_nodes = 123456\n\
                     flow_max_eval_walked_bytes = 1048576\nflow_max_eval_scans = 654321\n";
@@ -32,6 +33,9 @@ fn flow_executor_keys_use_their_documented_ranges() {
     assert_eq!(flow.journal.max_events, 40_000);
     assert_eq!(flow.journal.max_bytes, 33_554_432);
     assert_eq!(flow.journal.on_exceed, JournalOnExceed::Compact);
+    assert_eq!(flow.loop_items, LoopItems::All);
+    assert_eq!(flow.step_output, StepOutput::Drop);
+    assert!(!flow.prune);
     assert_eq!(flow.max_steps_per_run, 2048);
     assert_eq!(flow.max_bytes_per_run, 16_777_216);
     assert_eq!(flow.max_run_secs, 600);
@@ -67,6 +71,9 @@ fn flow_executor_keys_use_their_documented_ranges() {
     assert_eq!(defaults.journal.max_events, 50_000);
     assert_eq!(defaults.journal.max_bytes, 64 * 1024 * 1024);
     assert_eq!(defaults.journal.on_exceed, JournalOnExceed::Pause);
+    assert_eq!(defaults.loop_items, LoopItems::Failed);
+    assert_eq!(defaults.step_output, StepOutput::Keep);
+    assert!(defaults.prune);
     assert_eq!(defaults.max_steps_per_run, 1024);
     assert_eq!(defaults.max_bytes_per_run, 8 * 1024 * 1024);
     assert_eq!(defaults.max_run_secs, 0);
@@ -142,6 +149,9 @@ fn flow_executor_keys_reject_values_outside_their_ranges() {
         "flow_journal_max_events = 10000001",
         "flow_journal_max_bytes = 1073741825",
         "flow_journal_on_exceed = drop",
+        "flow_loop_items = some",
+        "flow_step_output = prune",
+        "flow_prune = maybe",
         "flow_max_steps_per_run = 0",
         "flow_max_steps_per_run = 100001",
         "flow_max_bytes_per_run = 0",

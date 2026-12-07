@@ -24,6 +24,7 @@
 #![cfg_attr(not(test), allow(dead_code))]
 
 use std::fmt;
+use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -38,7 +39,7 @@ mod tests;
 pub use config::{
     Boundary, FsyncMode, JournalConfig, JournalLimit, LimitCause, LimitHit, OnExceed,
 };
-pub use event::{Event, EventKind, RecoveryAction, MAX_EVENT_BYTES, SCHEMA};
+pub use event::{Event, EventKind, PruneScope, RecoveryAction, MAX_EVENT_BYTES, SCHEMA};
 #[allow(unused_imports)] // #692 从这里取 snapshot/truncation 类型
 pub use reader::{Gap, JournalRead, Snapshot, Truncation};
 #[allow(unused_imports)] // #692 从这里取 writer 类型
@@ -174,4 +175,37 @@ pub(super) fn snapshot_path(root: &Path, run: &str, seq: u64) -> PathBuf {
 
 pub(super) fn segment_path(root: &Path, run: &str, first_seq: u64) -> PathBuf {
     root.join(format!("{run}.journal.{first_seq}.jsonl"))
+}
+
+/// 删除一条 run 的全部 journal 文件（meta、各 segment、snapshot）。
+///
+/// 记录被 retention 删掉时由 store 一并调用（#694）；调用方负责确认这条 run
+/// 已经不需要恢复。
+pub(crate) fn remove_run_files(root: &Path, run: &str) -> Result<bool, Error> {
+    valid_run_id(run)?;
+    let Ok(entries) = fs::read_dir(root) else {
+        return Ok(false);
+    };
+    let mut removed = false;
+    let meta = format!("{run}.journal.meta");
+    let segment = format!("{run}.journal.");
+    let snapshot = format!("{run}.snapshot.");
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        let ours = name == meta
+            || (name.starts_with(&segment) && name.ends_with(".jsonl"))
+            || (name.starts_with(&snapshot) && name.ends_with(".json"));
+        if !ours {
+            continue;
+        }
+        match fs::remove_file(entry.path()) {
+            Ok(()) => removed = true,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(Error::Io(error)),
+        }
+    }
+    Ok(removed)
 }
