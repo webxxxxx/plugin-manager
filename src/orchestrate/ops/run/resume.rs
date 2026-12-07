@@ -67,7 +67,7 @@ impl ActiveRun {
             item_attempts[*index] = attempts.get(index).copied().unwrap_or(0);
             match seed.state {
                 StepState::Succeeded => {
-                    if seed.pruned || (seed.value.is_none() && seed.blob.is_some()) {
+                    if seed.unavailable() {
                         return Err(format!(
                             "output_pruned: loop item {index} of step {id}; pass --from to re-run it"
                         ));

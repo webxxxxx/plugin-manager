@@ -196,9 +196,9 @@ flow.recover <run> [--step <id>] [--item <n>] --retry | --fail | --success
   操作员用 `flow.journal.compact` 或提高上限后 resume。
 - **`compact`**：在安全边界写 snapshot（正常 step 边界；大 loop 允许 item 边界，
   这是 compact 的例外），切新 segment，删掉 snapshot 之前的 segment；写
-  `journal.truncated{from,to}`。replay 在缺口处显式提示；`flow.resume` 需要
-  继承被删区间里的 step output 时拒绝（`--from` 那个 step 一起重跑则允许）；
-  不删未 snapshot 的尾部。
+  `journal.truncated{from,to}`。replay 在缺口处显式提示；`flow.resume` 从
+  snapshot 继承被删区间里的 step/item output，已 prune 的输出仍拒绝
+  `output_pruned`；不删未 snapshot 的尾部。
 - **`fail`**：终态失败，保留 journal 现场，不删。
 - 分段是硬要求：单文件 append-only 不能安全删前缀；用
   `<run>.journal.<first_seq>.jsonl` + `journal.meta`。
@@ -212,7 +212,8 @@ flow.recover <run> [--step <id>] [--item <n>] --retry | --fail | --success
   [#690](https://github.com/webxxxxx/plugin-manager/issues/690)：store/reader 是
   #691；引擎接线与 run 行为切换是 #692（已落地）；loop item 级重放、`flow.replay`
   与 `--item` 是 #693（已落地）；retention/prune 是 #694（已落地）；删除 v2
-  checkpoint 是 #695（已落地）。
+  checkpoint 是 #695（已落地）；compact 后从 snapshot 继承 step/item output 是
+  #697（已落地）。
 - 不迁移旧 checkpoint；旧 `flow-checkpoints/` 不读不写，由用户自行归档/删除。
 - 已删除 `flow_checkpoint` / `flow_checkpoint_max` / `flow_checkpoint_keep_days`；
   新增 `flow_journal_fsync` / `flow_journal_max_events` / `flow_journal_max_bytes` /

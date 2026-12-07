@@ -450,8 +450,9 @@ impl ActiveRun {
     }
 
     /// snapshot 的紧凑状态：记录 + 已结算步骤的 output blob 引用 + 每步派发
-    /// 输入的 blob 引用。恢复只看这些就能接上（per-item output 不进 snapshot，
-    /// ADR-0055 §8）；输入 ref 让 compact 之后的 $stream 门仍能判断（#695）。
+    /// 输入的 blob 引用 + loop item 的状态位/blob 引用。恢复与 `flow.resume`
+    /// 都从这里铺底（per-item output 只存引用，ADR-0055 §8）；输入 ref 让 compact
+    /// 之后的 $stream 门仍能判断（#695），输出/item ref 让 resume 继承被删前缀（#697）。
     pub(crate) fn compact_state(
         &self,
         store: &crate::orchestrate::ops::store::FileStore,

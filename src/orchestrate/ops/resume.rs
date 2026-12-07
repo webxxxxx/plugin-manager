@@ -4,9 +4,9 @@
 //! 重跑集合与效果门必须用同一份视图；门查得比调度器少，非幂等写就可能绕过
 //! force 再执行一次。
 //!
-//! 视图看不到 compaction 删掉的前缀里有没有 output（只在 snapshot 里），
-//! 所以「需要继承被删区间」的可用性错误在 `resume_from_journal` 才报；和
-//! `output_pruned` 一样，投影仍可能给出一个最终 409 的候选。
+//! 视图看不到 snapshot 里的 output 与 prune 状态（只有 step 状态与派发输入），
+//! 所以「需要继承的输出已 prune」的可用性错误在 `resume_from_journal` 才报；
+//! 投影仍可能给出一个最终 409 的候选。
 
 use std::collections::{BTreeMap, BTreeSet};
 

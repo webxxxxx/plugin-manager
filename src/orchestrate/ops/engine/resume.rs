@@ -1,7 +1,8 @@
 //! journal 驱动的 `flow.resume`（#693）：用记录的上游输出重跑下游，产出新 run。
 //!
-//! 不再依赖 v2 checkpoint：旧 run 的 mapped output 从 `step.settled` 读，
-//! `--from step#item` 时 loop step 的前缀 item 复用 item 输出。
+//! 不再依赖 v2 checkpoint：结算视图先读 compact snapshot 的 `record` /
+//! `outputs` / `loops`（被删前缀的唯一记录），再用 snapshot 之后的事件覆盖；
+//! `--from step#item` 时 loop step 的前缀 item 复用 item 输出（#697）。
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -79,13 +80,9 @@ impl Engine {
             .unwrap_or(Value::Null);
 
         let (target_step, target_item) = parse_target(record, &flow, from)?;
-        let settlements = settlements(&read, &self.store);
-        // snapshot 里的成功结算也算「有成功记录」：否则 rerun 集合会把 compact
-        // 删掉的前缀全当成没跑过，静默重跑上游。
-        let compacted = compacted_prefix(&read)?;
-        let mut succeeded = settlements.succeeded.clone();
-        succeeded.extend(compacted.iter().cloned());
-        let rerun = rerun_steps_from(&flow, &target_step, &succeeded);
+        // snapshot 是结算基线：compact 删掉的前缀输出只能从它继承（#697）。
+        let settlements = settlements(&read, &self.store)?;
+        let rerun = rerun_steps_from(&flow, &target_step, &settlements.succeeded);
         // 已 prune 的输出不能被继承：显式拒绝，不静默重跑（ADR-0055 §8）。
         if let Some(step) = settlements
             .pruned
@@ -94,15 +91,6 @@ impl Engine {
         {
             return Err(Problem::Conflict.error(format!(
                 "output_pruned: step {step}'s recorded output is gone; pass --from to re-run it"
-            )));
-        }
-        // compact 删掉的前缀：这些 step 只在 snapshot record 里留下结算，
-        // 保留段里已经没有可继承的 journal 事件。静默丢下它们会让上游重跑，
-        // 所以显式拒绝；#697 才会从 snapshot 继承 output。
-        if let Some(step) = compacted.iter().find(|step| !rerun.contains(*step)) {
-            return Err(Problem::Conflict.error(format!(
-                "step {step} settled inside the journal interval removed by compaction; \
-                 its output cannot be inherited; resume refused (use --from {step} to re-run it)"
             )));
         }
         // $stream 输入不能 resume（#592）：按记录下来的派发输入检查。
@@ -119,6 +107,28 @@ impl Engine {
             .filter(|(id, _)| !rerun.contains(*id))
             .map(|(id, (value, blob))| (id.clone(), (value.clone(), blob.clone())))
             .collect();
+        let item_seeds = settlements
+            .items
+            .get(&target_step)
+            .cloned()
+            .unwrap_or_default();
+        let attempts = settlements
+            .attempts
+            .get(&target_step)
+            .cloned()
+            .unwrap_or_default();
+        // `seed_loop_from` 在 submit 之后才校验种子；先在这里拒绝 pruned item，
+        // 避免拒绝时已经留下一条入队的 new run（#697 review）。
+        if let Some(target) = target_item {
+            if let Some((index, _)) = item_seeds.iter().find(|(index, seed)| {
+                **index < target && seed.state == StepState::Succeeded && seed.unavailable()
+            }) {
+                return Err(Problem::Conflict.error(format!(
+                    "output_pruned: loop item {index} of step {target_step}; \
+                     pass --from to re-run it"
+                )));
+            }
+        }
 
         let new_id = self
             .submit_shared(
@@ -133,16 +143,6 @@ impl Engine {
                 clock,
             )
             .map_err(|failure| Problem::Internal.error(failure.detail))?;
-        let item_seeds = settlements
-            .items
-            .get(&target_step)
-            .cloned()
-            .unwrap_or_default();
-        let attempts = settlements
-            .attempts
-            .get(&target_step)
-            .cloned()
-            .unwrap_or_default();
         let Some(run) = self.runs.get_mut(&new_id) else {
             return Err(
                 Problem::Internal.error(format!("resumed run {new_id} disappeared before seeding"))
@@ -236,7 +236,7 @@ struct Settlements {
 fn settlements(
     read: &JournalRead,
     store: &crate::orchestrate::ops::store::FileStore,
-) -> Settlements {
+) -> Result<Settlements, ProblemError> {
     let mut settlements = Settlements::default();
     // 先收逻辑 prune：`output.pruned` 写在 settled 之后，blob 可能还在盘上
     // （GC 尚未跑），所以不能只看「blob 是否读得回」（#694）。
@@ -264,6 +264,18 @@ fn settlements(
             }
             PruneScope::Run => pruned_run = true,
         }
+    }
+    // compact 删掉的前缀只剩 snapshot 这一份记录：先铺成基线，保留段事件随后
+    // 覆盖它（#697）。snapshot 损坏时 fail closed，不能当成「没有前缀」。
+    if let Some(snapshot) = read.snapshot.as_ref() {
+        snapshot_settlements(
+            &mut settlements,
+            &snapshot.state,
+            store,
+            &pruned_steps,
+            &pruned_items,
+            pruned_run,
+        )?;
     }
     // snapshot 里的派发输入（#695）：compact 删掉了旧 segment，$stream 门
     // 不能因为输入事件不在了就失效。
@@ -362,29 +374,151 @@ fn settlements(
             .pruned
             .extend(settlements.succeeded.iter().cloned());
         settlements.outputs.clear();
+        for items in settlements.items.values_mut() {
+            for seed in items.values_mut() {
+                seed.pruned = true;
+            }
+        }
     }
-    settlements
+    Ok(settlements)
 }
 
-/// compact snapshot 里已经结算、但保留段里没有事件记录的 step：它们的输出
-/// 只剩 snapshot 的 blob 引用，resume 目前不能继承（#697）。
-///
-/// snapshot 损坏时 fail closed：解析失败若当成「没有前缀」，rerun 集合会把
-/// 上游当没跑过，正好退回本函数要防的静默重跑。
-fn compacted_prefix(read: &JournalRead) -> Result<Vec<String>, ProblemError> {
-    let Some(snapshot) = read.snapshot.as_ref() else {
-        return Ok(Vec::new());
-    };
-    let Some(record) = snapshot.state.get("record") else {
+/// 用 compact snapshot 铺结算基线（#697）：`record` 给出成功 step，`outputs`
+/// 给出 step 输出的 blob 引用，`loops` 给出逐项状态与 blob 引用。snapshot 之后
+/// 的事件由调用方覆盖。
+fn snapshot_settlements(
+    settlements: &mut Settlements,
+    snapshot_state: &Value,
+    store: &crate::orchestrate::ops::store::FileStore,
+    pruned_steps: &BTreeSet<String>,
+    pruned_items: &BTreeMap<String, BTreeSet<usize>>,
+    pruned_run: bool,
+) -> Result<(), ProblemError> {
+    let Some(record) = snapshot_state.get("record") else {
         return Err(Problem::Conflict.error("journal snapshot has no run record; resume refused"));
     };
     let record = serde_json::from_value::<RunRecord>(record.clone()).map_err(|error| {
         Problem::Internal.error(format!("journal snapshot record is corrupt: {error}"))
     })?;
-    Ok(record
+    let outputs = snapshot_state.get("outputs").and_then(Value::as_object);
+    for step in record
         .steps
         .iter()
         .filter(|step| step.state == StepState::Succeeded)
-        .map(|step| step.id.clone())
-        .collect())
+    {
+        settlements.succeeded.insert(step.id.clone());
+        let blob = outputs
+            .and_then(|outputs| outputs.get(&step.id))
+            .and_then(Value::as_str);
+        let value = blob.and_then(|blob| read_blob(store, blob));
+        if pruned_run || pruned_steps.contains(&step.id) {
+            settlements.pruned.insert(step.id.clone());
+            continue;
+        }
+        match (blob, value) {
+            (Some(blob), Some(value)) => {
+                settlements
+                    .outputs
+                    .insert(step.id.clone(), (value, Some(blob.to_string())));
+            }
+            // 成功记录还在、输出却读不回：只能是 prune 或 blob 丢失；两种都不能继承。
+            _ => {
+                settlements.pruned.insert(step.id.clone());
+            }
+        }
+    }
+    if let Some(loops) = snapshot_state.get("loops").and_then(Value::as_object) {
+        for (id, loop_state) in loops {
+            let Some(status) = loop_state.get("status").and_then(Value::as_array) else {
+                continue;
+            };
+            let blobs = loop_state.get("blobs").and_then(Value::as_object);
+            let failures = loop_state.get("failures").and_then(Value::as_array);
+            let pruned = pruned_items.get(id);
+            for (index, status) in status.iter().enumerate() {
+                let Some(label) = status.as_str() else {
+                    return Err(Problem::Internal.error(format!(
+                        "journal snapshot loop {id} item {index} has a non-string status: {status}"
+                    )));
+                };
+                let seed = match label {
+                    "done" => {
+                        let blob = blobs
+                            .and_then(|blobs| blobs.get(&index.to_string()))
+                            .and_then(Value::as_str);
+                        let value = blob.and_then(|blob| read_blob(store, blob));
+                        let lost = value.is_none();
+                        ItemSeed {
+                            state: StepState::Succeeded,
+                            value,
+                            blob: blob.map(str::to_string),
+                            class: None,
+                            detail: None,
+                            // done 却没有可读 blob：只能是 prune（null 输出也会写 blob）。
+                            pruned: pruned_run
+                                || pruned.is_some_and(|items| items.contains(&index))
+                                || lost,
+                        }
+                    }
+                    "failed" => {
+                        let failure = failures.and_then(|failures| {
+                            failures.iter().find(|failure| {
+                                failure.get("index").and_then(Value::as_u64) == Some(index as u64)
+                            })
+                        });
+                        ItemSeed {
+                            state: StepState::Failed,
+                            value: None,
+                            blob: None,
+                            class: failure
+                                .and_then(|failure| failure.get("class"))
+                                .and_then(Value::as_str)
+                                .map(str::to_string),
+                            detail: failure
+                                .and_then(|failure| failure.get("detail"))
+                                .and_then(Value::as_str)
+                                .map(str::to_string),
+                            pruned: pruned_run
+                                || pruned.is_some_and(|items| items.contains(&index)),
+                        }
+                    }
+                    "filtered" => ItemSeed {
+                        state: StepState::Skipped,
+                        value: None,
+                        blob: None,
+                        class: None,
+                        detail: None,
+                        pruned: pruned_run || pruned.is_some_and(|items| items.contains(&index)),
+                    },
+                    // pending / inflight 还没结算，不能造种子；留给新 run 重新派发。
+                    "pending" | "inflight" => continue,
+                    other => {
+                        return Err(Problem::Internal.error(format!(
+                            "journal snapshot loop {id} item {index} has an unknown status {other:?}"
+                        )));
+                    }
+                };
+                settlements
+                    .items
+                    .entry(id.clone())
+                    .or_default()
+                    .insert(index, seed);
+            }
+            if let Some(attempts) = loop_state.get("attempts").and_then(Value::as_array) {
+                for (index, attempt) in attempts.iter().enumerate() {
+                    if let Some(attempt) = attempt
+                        .as_u64()
+                        .and_then(|attempt| u32::try_from(attempt).ok())
+                    {
+                        settlements
+                            .attempts
+                            .entry(id.clone())
+                            .or_default()
+                            .insert(index, attempt);
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
 }
