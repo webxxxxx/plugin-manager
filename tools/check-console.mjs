@@ -3641,21 +3641,100 @@ const CHECKS = [
     },
   },
   {
+    id: "flow-name-opens-the-json-definition",
+    run(page) {
+      const row = functionBody(page, "flowRow");
+      if (!row.includes("nameButton.title = '查看并编辑流定义';")) {
+        throw new Error("the flow name no longer says it opens the definition");
+      }
+      if (!row.includes("nameButton.onclick = function () { openDefinition(flow.id); };")) {
+        throw new Error("the flow name no longer opens the JSON definition");
+      }
+      if ((row.match(/openDefinition\(/g) || []).length !== 1) {
+        throw new Error("the row has another JSON-definition entry besides the name");
+      }
+      if (row.includes("icon: 'detail'")) {
+        throw new Error("the JSON definition still has a row action");
+      }
+      return "the flow name is the only JSON-definition entry; the editor keeps its own action";
+    },
+    mutate(page) {
+      return page.replace(
+        "  nameButton.onclick = function () { openDefinition(flow.id); };",
+        "  nameButton.onclick = function () { openFlowEditor(flow.id); };",
+      );
+    },
+  },
+  {
+    id: "flow-actions-share-the-lifecycle",
+    run(page) {
+      const lifecycle = functionBody(page, "flowLifecycle");
+      for (const needle of [
+        "running ? 'stop' : 'start'",
+        "running ? '暂停' : '恢复'",
+        "running ? 'pause' : 'resume'",
+      ]) {
+        if (!lifecycle.includes(needle)) {
+          throw new Error("the lifecycle decision lost its " + needle);
+        }
+      }
+      const row = functionBody(page, "flowRow");
+      for (const needle of [
+        "const lifecycle = flowLifecycle(flow);",
+        "icon: lifecycle.icon",
+        "actFlow(flow.id, lifecycle.kind)",
+        "'暂停（停止触发并取消活动 run）'",
+      ]) {
+        if (!row.includes(needle)) {
+          throw new Error("the flow action column lost its lifecycle toggle: " + needle);
+        }
+      }
+      if (row.includes("icon: 'detail'")) {
+        throw new Error("the JSON definition still has a row action");
+      }
+      return "the action column and the state tag share one lifecycle decision; JSON has no row action";
+    },
+    mutate(page) {
+      return page.replace(
+        "    icon: lifecycle.icon,",
+        "    icon: 'detail',",
+      );
+    },
+  },
+  {
+    id: "flow-lifecycle-icons-are-defined",
+    run(page) {
+      for (const name of ["pause", "resume"]) {
+        if (!page.includes(name + ": '<svg")) {
+          throw new Error("the " + name + " icon is missing, so the button would be blank");
+        }
+      }
+      return "pause and resume both have real SVGs, not an empty row action";
+    },
+    mutate(page) {
+      return page.replace("  resume: '<svg", "  resumeMissing: '<svg");
+    },
+  },
+  {
     id: "flow-state-tag-is-the-lifecycle",
     run(page) {
       const row = functionBody(page, "flowRow");
-      for (const needle of ["stateTag.classList.add('click')", "actFlow(", "? 'stop' : 'start'"]) {
+      for (const needle of [
+        "const lifecycle = flowLifecycle(flow);",
+        "stateTag.classList.add('click')",
+        "stateTag.onclick = function () { actFlow(flow.id, lifecycle.kind); };",
+      ]) {
         if (!row.includes(needle)) {
-          throw new Error("the flow state tag lost its start/stop action: " + needle);
+          throw new Error("the flow state tag lost its lifecycle action: " + needle);
         }
       }
       if (!functionBody(page, "actFlow").includes("/api/v1/services/")) {
         throw new Error("the flow lifecycle call does not go through the service routes");
       }
-      return "the flow row's state tag starts and stops the flow";
+      return "the flow row's state tag toggles the same lifecycle as the action column";
     },
     mutate(page) {
-      return page.replace("  stateTag.classList.add('click');\n", "");
+      return page.replace("  stateTag.onclick = function () { actFlow(flow.id, lifecycle.kind); };\n", "");
     },
   },
   {
