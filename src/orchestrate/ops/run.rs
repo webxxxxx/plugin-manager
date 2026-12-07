@@ -87,6 +87,9 @@ struct StepRun {
     fixed_input: Option<Value>,
     when_checked: bool,
     loop_state: Option<LoopState>,
+    /// 已结算 loop 的容忍失败数（#696）：重启后 loop_state 不再重建，partial
+    /// 与记录仍需要它。
+    tolerated_failures: u32,
     current_index: Option<usize>,
     /// Shared with the call's event sink; read into the record at settle.
     tally: Arc<EventTally>,

@@ -114,6 +114,7 @@ impl ActiveRun {
                     fixed_input: None,
                     when_checked: false,
                     loop_state: None,
+                    tolerated_failures: 0,
                     current_index: None,
                     tally: Arc::new(EventTally::default()),
                     event_seq: 0,

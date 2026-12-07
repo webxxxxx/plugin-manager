@@ -161,6 +161,11 @@ impl ActiveRun {
             step.deadline_ms = None;
             step.token = None;
             step.current_index = None;
+            step.tolerated_failures = step
+                .loop_state
+                .as_ref()
+                .map(|state| state.failed)
+                .unwrap_or(0);
             let loop_summary = step.loop_state.as_ref().map(loop_record);
             let repeat_summary = step.repeat_state.as_ref().map(repeat_record);
             (
