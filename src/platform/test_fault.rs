@@ -27,6 +27,31 @@ pub(crate) fn crash_if(point: &str, step: Option<&str>) {
 #[cfg(not(debug_assertions))]
 pub(crate) fn crash_if(_point: &str, _step: Option<&str>) {}
 
+/// 每次成功 fsync 后把 segment 路径和长度追加到 `SVCD_TEST_FSYNC_LOG`，
+/// 让 tick/event 测试能只保留“已落盘前缀”模拟断电。
+#[cfg(debug_assertions)]
+pub(crate) fn record_fsync(path: &std::path::Path) {
+    use std::io::Write;
+
+    let Ok(log) = std::env::var("SVCD_TEST_FSYNC_LOG") else {
+        return;
+    };
+    let Ok(len) = std::fs::metadata(path).map(|meta| meta.len()) else {
+        return;
+    };
+    let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log)
+    else {
+        return;
+    };
+    let _ = writeln!(file, "{}\t{len}", path.display());
+}
+
+#[cfg(not(debug_assertions))]
+pub(crate) fn record_fsync(_path: &std::path::Path) {}
+
 #[cfg(debug_assertions)]
 fn crash_now() -> ! {
     #[cfg(unix)]

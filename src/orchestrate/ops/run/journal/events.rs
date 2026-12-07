@@ -335,7 +335,13 @@ impl ActiveRun {
             };
             (point, step)
         };
-        let result = journal.append(kind, now_ms).and_then(|()| journal.commit());
+        let appended = journal.append(kind, now_ms);
+        #[cfg(debug_assertions)]
+        if appended.is_ok() {
+            let before = format!("{}_before_commit", injected.0);
+            crate::platform::test_fault::crash_if(&before, injected.1.as_deref());
+        }
+        let result = appended.and_then(|()| journal.commit());
         match result {
             Ok(()) => {
                 #[cfg(debug_assertions)]
