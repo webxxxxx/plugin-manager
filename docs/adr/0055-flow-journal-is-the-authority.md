@@ -2,7 +2,8 @@
 
 ## Status
 
-Accepted（2026-12-07，#669）。扩展 [ADR-0052](0052-flow-is-a-composite-service.md)；
+Accepted（2026-12-07，#669）。扩展 [ADR-0052](0052-flow-is-a-composite-service.md)
+（其定位由 [ADR-0056](0056-flow-is-a-workflow-ir.md) 取代；本 ADR 的 journal 权威继续有效）；
 取代 [flow-semantics](../flow-semantics.md) §10 的 checkpoint/resume 契约，以及 #625
 「loop/repeat 不作恢复点」的限制。本文是 v3 的目标契约：journal store/reader 见
 #691；引擎接线（启动恢复、未知 in-flight 分流、`flow.recover`、通知 outbox、

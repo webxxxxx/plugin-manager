@@ -2,9 +2,10 @@
 
 ## Status
 
-Accepted（2026-12-06）。收口 #485–#601 的定位漂移。语义契约见
-[docs/flow-semantics.md](../flow-semantics.md)。本 ADR 只定边界与判断规则；其中标
-`[P0]` 的语义修正已在 #625 落地。
+Accepted（2026-12-06）。**Superseded by [ADR-0056](0056-flow-is-a-workflow-ir.md)（2026-12-07）**：
+flow 的定位从「复合服务」改为「通用工作流 IR」。本 ADR 保留为历史决策；其中屏障式就绪、
+`join` 只管准入、`on_error` 只管 run 终态、`partial` 只记录被容忍的失败、记录必须能独立
+解释 skip 这几条判据仍然有效，但「非目标」段不再作为格式设计的依据。
 
 本 ADR 不取代任何现有 ADR；定位部分收拢 [ADR-0011](0011-service-contract-is-the-only-composition-point.md)、
 [ADR-0014](0014-composite-service-v1-boundary.md)、[ADR-0045](0045-failure-authority-is-on-error.md)、
