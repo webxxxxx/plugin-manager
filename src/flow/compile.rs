@@ -1,9 +1,57 @@
-//! Plan 的静态部分。P0 只做内容哈希；拓扑已由 `validate` 检查，运行期 Plan
-//! 在 P1 加入。
+//! 从 `FlowDoc` 生成静态 Plan。
+//!
+//! Plan 只做拓扑：节点顺序、根、内容哈希。边/join 的准入由运行时按文档
+//! 解释；编辑器也可以用同一份 order 做布局。
 
+use std::collections::BTreeSet;
+
+use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use super::doc::FlowDoc;
+use super::validate::{self, Issue};
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Plan {
+    pub id: String,
+    pub version: String,
+    pub hash: String,
+    /// 拓扑序；self-edge 不参与。
+    pub order: Vec<String>,
+    /// 没有非 self 入边的节点。
+    pub roots: Vec<String>,
+}
+
+pub fn compile(doc: &FlowDoc) -> Result<Plan, Vec<Issue>> {
+    let issues = validate::validate(doc);
+    if !issues.is_empty() {
+        return Err(issues);
+    }
+
+    let order = validate::order(&doc.graph);
+    let incoming: BTreeSet<&str> = doc
+        .graph
+        .edges
+        .iter()
+        .filter(|edge| edge.from != edge.to)
+        .map(|edge| edge.to.as_str())
+        .collect();
+    let roots = doc
+        .graph
+        .nodes
+        .iter()
+        .filter(|node| !incoming.contains(node.id()))
+        .map(|node| node.id().to_string())
+        .collect();
+
+    Ok(Plan {
+        id: doc.id.clone(),
+        version: doc.version.clone(),
+        hash: content_hash(doc),
+        order,
+        roots,
+    })
+}
 
 /// 内容哈希：去掉 `layout`（编辑器坐标）与 `meta`（展示信息）后算。
 pub fn content_hash(doc: &FlowDoc) -> String {
@@ -36,11 +84,21 @@ mod tests {
             "contract": {},
             "interface": {},
             "graph": {
-                "nodes": [{"id": "only", "kind": "task", "uses": "http.get@1"}],
-                "edges": []
+                "nodes": [
+                    {"id": "fetch", "kind": "task", "uses": "http.get@1"},
+                    {"id": "build", "kind": "value", "out": {"body": {"$from": "/nodes/fetch/out"}}}
+                ],
+                "edges": [{"from": "fetch", "to": "build"}]
             }
         }))
         .expect("doc")
+    }
+
+    #[test]
+    fn compiles_the_topological_order_and_roots() {
+        let plan = compile(&doc()).expect("plan");
+        assert_eq!(plan.order, ["fetch", "build"]);
+        assert_eq!(plan.roots, ["fetch"]);
     }
 
     #[test]

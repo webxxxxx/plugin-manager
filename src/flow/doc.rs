@@ -9,7 +9,7 @@ use serde::de::{self, Deserializer, MapAccess, Visitor};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-pub const IR_MAJOR: &str = "flow/2";
+pub const IR_VERSION: &str = "flow/2.0";
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -33,12 +33,10 @@ pub struct FlowDoc {
 }
 
 impl FlowDoc {
-    pub fn major(&self) -> &str {
-        self.ir.split('.').next().unwrap_or("")
-    }
-
+    /// 当前 loader 只认 `flow/2.0`。minor 的兼容窗口等真有 2.1 时再开；
+    /// 现在接受任意 `flow/2.x` 会把未知 minor 的字段当成合法文档。
     pub fn supported(&self) -> bool {
-        self.major() == IR_MAJOR
+        self.ir == IR_VERSION
     }
 }
 

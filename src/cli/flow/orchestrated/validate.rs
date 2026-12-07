@@ -57,16 +57,28 @@ fn validate_v4(definition: &Value, estimate: bool, json: bool) -> Option<i32> {
         return Some(EXIT_USAGE);
     }
     match crate::flow::validate::parse(definition.clone()) {
-        Ok(doc) => {
-            let hash = crate::flow::compile::content_hash(&doc);
-            if json {
-                let out = json!({"ok": true, "ir": doc.ir, "hash": hash});
-                println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
-            } else {
-                println!("ok");
+        Ok(doc) => match crate::flow::compile::compile(&doc) {
+            Ok(plan) => {
+                if json {
+                    let out = json!({"ok": true, "ir": doc.ir, "plan": plan});
+                    println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+                } else {
+                    println!("ok");
+                }
+                Some(EXIT_OK)
             }
-            Some(EXIT_OK)
-        }
+            Err(issues) => {
+                if json {
+                    let out = json!({"ok": false, "issues": issues});
+                    println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+                } else {
+                    for issue in issues {
+                        println!("{}: {} ({})", issue.code, issue.detail, issue.path);
+                    }
+                }
+                Some(EXIT_SERVICE_ERROR)
+            }
+        },
         Err(issues) => {
             if json {
                 let out = json!({"ok": false, "issues": issues});

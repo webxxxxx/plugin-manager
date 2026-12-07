@@ -57,7 +57,7 @@ pub fn validate(doc: &FlowDoc) -> Vec<Issue> {
         issues.push(Issue::new(
             "/ir",
             "flow.ir",
-            format!("只支持 flow/2.x，收到 {}", doc.ir),
+            format!("只支持 flow/2.0，收到 {}", doc.ir),
         ));
     }
     if doc.id.trim().is_empty() {
@@ -276,7 +276,7 @@ fn validate_graph(
         }
     }
 
-    let order = topo_order(graph);
+    let order = order(graph);
     if order.len() != graph.nodes.len() {
         issues.push(Issue::new(
             format!("{path}/edges"),
@@ -539,7 +539,7 @@ fn graph_has(graph: &Graph, id: &str) -> bool {
     graph.nodes.iter().any(|node| node.id() == id)
 }
 
-fn topo_order(graph: &Graph) -> Vec<String> {
+pub(crate) fn order(graph: &Graph) -> Vec<String> {
     let mut indegree: BTreeMap<&str, usize> =
         graph.nodes.iter().map(|node| (node.id(), 0)).collect();
     let mut outgoing: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
@@ -611,6 +611,14 @@ mod tests {
         let mut value = valid();
         value["ir"] = json!("flow/1.9");
         let issues = parse(value).expect_err("v1");
+        assert!(issues.iter().any(|issue| issue.code == "flow.ir"));
+    }
+
+    #[test]
+    fn an_unknown_minor_is_rejected_until_it_is_supported() {
+        let mut value = valid();
+        value["ir"] = json!("flow/2.9");
+        let issues = parse(value).expect_err("minor");
         assert!(issues.iter().any(|issue| issue.code == "flow.ir"));
     }
 
