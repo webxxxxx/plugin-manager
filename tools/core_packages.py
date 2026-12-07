@@ -18,6 +18,12 @@ The `kind` check is what keeps `core/` and the host in agreement: the host
 routes `kind: core` packages into `data/cores` and refuses a plugin there, so a
 release must not ship a package the host would refuse (ADR-0050 revision).
 
+Which cores ship is explicit: `PACKAGE_CORE_LIST` (comma-separated ids, e.g.
+`mcp,store`) selects them. It is deliberately not derived from the binary's
+features—a `flow` build ships the same cores as a lean one unless the list says
+otherwise. Unset keeps the historical behaviour (every `kind: core` row for the
+target); an empty value ships none.
+
 Usage:
     python3 tools/core_packages.py \\
         --catalog https://raw.githubusercontent.com/webxxxxx/plugins/main/docs/core.json \\
@@ -38,6 +44,7 @@ import tempfile
 import urllib.request
 
 CATALOG_KIND = "core"
+CORE_LIST_ENV = "PACKAGE_CORE_LIST"
 FILE_NAME = "files.txt"
 CHUNK = 1 << 20
 
@@ -56,17 +63,56 @@ def load_catalog(source):
         return json.load(handle)
 
 
-def matching_rows(catalog, target):
-    """The `kind: "core"` rows for one target, sorted by package id."""
+def package_id(row):
+    """The id a catalog row installs as (`id`, falling back to `plugin`)."""
+    return str(row.get("id") or row.get("plugin"))
+
+
+def core_list_from_env(environ=None):
+    """`PACKAGE_CORE_LIST` as a list of ids: `None` means every core."""
+    raw = (environ if environ is not None else os.environ).get(CORE_LIST_ENV)
+    if raw is None:
+        return None
+    return [part.strip() for part in raw.split(",") if part.strip()]
+
+
+def matching_rows(catalog, target, wanted=None):
+    """The `kind: "core"` rows for one target, sorted by package id.
+
+    `wanted` is the explicit `PACKAGE_CORE_LIST`: `None` keeps every row, a list
+    keeps only those ids. An id the catalog never mentions is a typo, and an id
+    with no build for this target would silently shrink the archive, so both
+    fail instead of shipping less than the list asked for. A target with no
+    core rows at all (macOS) legitimately ships none.
+    """
     packages = catalog.get("packages")
     if not isinstance(packages, list):
         raise ValueError("catalog has no packages array")
+    core_rows = [
+        row for row in packages if isinstance(row, dict) and row.get("kind") == CATALOG_KIND
+    ]
+    known = {package_id(row) for row in core_rows}
+    if wanted is not None:
+        missing = [name for name in wanted if name not in known]
+        if missing:
+            raise ValueError(
+                "{} names unknown core package(s): {}".format(CORE_LIST_ENV, ", ".join(missing))
+            )
+        target_ids = {package_id(row) for row in core_rows if row.get("platform") == target}
+        if target_ids:
+            absent = [name for name in wanted if name not in target_ids]
+            if absent:
+                raise ValueError(
+                    "{} names package(s) with no {} build: {}".format(
+                        CORE_LIST_ENV, target, ", ".join(absent)
+                    )
+                )
     rows = [
         row
-        for row in packages
-        if isinstance(row, dict) and row.get("kind") == CATALOG_KIND and row.get("platform") == target
+        for row in core_rows
+        if row.get("platform") == target and (wanted is None or package_id(row) in wanted)
     ]
-    return sorted(rows, key=lambda row: str(row.get("id") or row.get("plugin")))
+    return sorted(rows, key=package_id)
 
 
 def safe_file(name):
@@ -110,24 +156,24 @@ def declared_kind(path):
         raise ValueError("not a tar package: {}".format(error))
 
 
-def fetch(catalog_source, target, outdir):
-    """Download every core package for `target`; return the files in order."""
-    rows = matching_rows(load_catalog(catalog_source), target)
+def fetch(catalog_source, target, outdir, wanted=None):
+    """Download the selected core packages for `target`; return the files in order."""
+    rows = matching_rows(load_catalog(catalog_source), target, wanted)
     os.makedirs(outdir, exist_ok=True)
     seen = set()
     files = []
     for row in rows:
-        package_id = row.get("id") or row.get("plugin")
-        version = row.get("version")
         name = row.get("file")
         if not safe_file(name):
             raise ValueError("unsafe package file: {!r}".format(name))
-        if package_id in seen:
-            raise ValueError("duplicate package for {} on {}".format(package_id, target))
-        seen.add(package_id)
+        identifier = package_id(row)
+        version = row.get("version")
+        if identifier in seen:
+            raise ValueError("duplicate package for {} on {}".format(identifier, target))
+        seen.add(identifier)
         url = row.get("url")
         if not isinstance(url, str) or not url.startswith(("http://", "https://")):
-            raise ValueError("{}: catalog entry has no url".format(package_id))
+            raise ValueError("{}: catalog entry has no url".format(identifier))
         destination = os.path.join(outdir, name)
         download(url, destination)
         expected = row.get("size")
@@ -147,12 +193,15 @@ def fetch(catalog_source, target, outdir):
                 )
             )
         files.append(destination)
-        print("core: {} {} -> {}".format(package_id, version, destination))
+        print("core: {} {} -> {}".format(identifier, version, destination))
     with open(os.path.join(outdir, FILE_NAME), "w", encoding="utf-8") as handle:
         for path in files:
             handle.write(path + "\n")
     if not files:
-        print("core: no package for {}".format(target))
+        if wanted == []:
+            print("core: {} is empty".format(CORE_LIST_ENV))
+        else:
+            print("core: no package for {}".format(target))
     return files
 
 
@@ -242,6 +291,70 @@ def selftest():
             empty = fetch(catalog([row(platform=other)]), target, out)
             expect("a target with no row downloads nothing", empty == [])
 
+            # Selection is the explicit `PACKAGE_CORE_LIST`, never a feature
+            # probe of the binary that will ship these packages.
+            selected = fetch(catalog([row(), row(id="other")]), target, out, wanted=["demo"])
+            expect(
+                "PACKAGE_CORE_LIST selects only the named package",
+                selected == [os.path.join(out, name)],
+            )
+            expect(
+                "an unknown package id fails",
+                quiet(lambda: fetch(catalog([row()]), target, out, wanted=["missing"])) == 1,
+            )
+            expect(
+                "an empty list ships no core",
+                fetch(catalog([row()]), target, out, wanted=[]) == [],
+            )
+            expect(
+                "the env list trims ids",
+                core_list_from_env({"PACKAGE_CORE_LIST": " mcp, store ,"}) == ["mcp", "store"],
+            )
+            expect("an unset env list means every core", core_list_from_env({}) is None)
+            expect(
+                "an empty env list means no core",
+                core_list_from_env({"PACKAGE_CORE_LIST": ""}) == [],
+            )
+            expect(
+                "a listed id with no build for the target fails",
+                quiet(
+                    lambda: fetch(
+                        catalog([row(), row(id="other", platform=other)]),
+                        target,
+                        out,
+                        wanted=["other"],
+                    )
+                )
+                == 1,
+            )
+
+            # The env var is the CI wiring: exercise `run`, not just `fetch`.
+            env_out = os.path.join(temp, "env-out")
+            quiet(
+                lambda: run(
+                    argparse.Namespace(
+                        catalog=catalog([row(), row(id="other")]), target=target, outdir=env_out
+                    ),
+                    {"PACKAGE_CORE_LIST": "demo"},
+                )
+            )
+            with open(os.path.join(env_out, FILE_NAME), encoding="utf-8") as handle:
+                env_listed = handle.read().splitlines()
+            expect(
+                "the env list reaches fetch through run",
+                env_listed == [os.path.join(env_out, name)],
+            )
+
+            empty_out = os.path.join(temp, "empty-out")
+            quiet(
+                lambda: run(
+                    argparse.Namespace(catalog=good, target=target, outdir=empty_out),
+                    {"PACKAGE_CORE_LIST": ""},
+                )
+            )
+            with open(os.path.join(empty_out, FILE_NAME), encoding="utf-8") as handle:
+                expect("an empty env ships nothing through run", handle.read() == "")
+
             # The host routes on the declaration, so a release must not ship a
             # package that never declared itself a system component.
             write_package(None)
@@ -286,12 +399,23 @@ def selftest():
     if failed:
         print("self-test FAILED: " + ", ".join(failed))
         return 1
-    print("self-test: ok (11 cases)")
+    print("self-test: ok (20 cases)")
     return 0
 
 
+def run(args, environ=None):
+    """The CLI action, split out so the selftest can exercise the env wiring."""
+    fetch(args.catalog, args.target, args.outdir, core_list_from_env(environ))
+
+
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Fetch the release's core packages.")
+    parser = argparse.ArgumentParser(
+        description="Fetch the release's core packages.",
+        epilog=(
+            "{} selects the ids to ship (comma-separated): unset ships every core "
+            "for the target, an empty value ships none.".format(CORE_LIST_ENV)
+        ),
+    )
     parser.add_argument("--catalog", help="catalog URL or path (docs/core.json)")
     parser.add_argument("--target", help="target triple to select rows for")
     parser.add_argument("--outdir", help="directory for the downloaded .spk files")
@@ -304,7 +428,7 @@ def main(argv=None):
         if not getattr(args, name):
             return fail("--{} is required".format(name))
     try:
-        fetch(args.catalog, args.target, args.outdir)
+        run(args)
     except (ValueError, OSError) as error:
         print("error: " + str(error), file=sys.stderr)
         return 1
