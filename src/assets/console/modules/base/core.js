@@ -110,7 +110,7 @@ async function ensureStarted(plugin) {
   if (current.state === 'starting' || current.state === 'stopping') {
     lock(true);
     try {
-      toast(current.state === 'starting' ? '正在等待 ' + name + ' 启动…' : '正在等待 ' + name + ' 停止…');
+      toast(current.state === 'starting' ? '正在等待 ' + name + ' 就绪…' : '正在等待 ' + name + ' 停止…');
       const started = Date.now();
       while (current.state === 'starting' || current.state === 'stopping') {
         if (Date.now() - started >= 60000) throw new Error('等待插件状态超时');
@@ -128,7 +128,7 @@ async function ensureStarted(plugin) {
   if (current.state === 'running') return true;
   lock(true);
   try {
-    toast('正在启动 ' + name + '…');
+    // 点插件就是直接进界面：列表里的状态标签已经说明状态，不再弹启动提示。
     await api('/api/v1/services/' + encodeURIComponent(plugin.id) + '/start', { method: 'POST' });
     await waitForPlugin(plugin.id, 60000);
     return true;
@@ -248,8 +248,9 @@ async function ensurePluginRunning(plugin) {
     if (!current) throw new Error('找不到插件 ' + id);
   }
   if (current.state !== 'running') {
-    setDesktopBoot('正在启动插件…');
+    // 遮罩只说等待就绪，不在点击插件时显示启动过程。
     await api('/api/v1/services/' + encodeURIComponent(id) + '/start', { method: 'POST' });
+    setDesktopBoot('等待插件就绪…');
     current = await waitForPlugin(id, 60000);
   }
   return current;

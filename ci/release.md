@@ -11,13 +11,13 @@ always build exactly the same targets with the same toolchain pins.
 
 | Platform | Target | Linked | Features | Archive |
 | --- | --- | --- | --- | --- |
-| Linux embedded | `x86_64-unknown-linux-musl` | static (static-pie) | `http` | `.tar.gz` |
-| Linux embedded | `aarch64-unknown-linux-musl` | static ET_EXEC | `http` | `.tar.gz` |
-| Linux embedded | `armv7-unknown-linux-musleabihf` | static ET_EXEC | `http` | `.tar.gz` |
-| Linux desktop | `x86_64-unknown-linux-gnu` | dynamic, glibc 2.35 floor | `http` + `gui` | `.tar.gz` |
-| Linux desktop | `aarch64-unknown-linux-gnu` | dynamic, glibc 2.35 floor | `http` | `.tar.gz` |
-| Windows | `x86_64-pc-windows-msvc` | MSVC | `http` + `gui` | `.zip` |
-| macOS | `universal2-apple-darwin` (arm64 + x86_64) | SDK 11.0 | `http` + `gui` | `.tar.gz` |
+| Linux embedded | `x86_64-unknown-linux-musl` | static (static-pie) | `http` + `flow` (default) | `.tar.gz` |
+| Linux embedded | `aarch64-unknown-linux-musl` | static ET_EXEC | `http` only (`--no-default-features`) | `.tar.gz` |
+| Linux embedded | `armv7-unknown-linux-musleabihf` | static ET_EXEC | `http` only (`--no-default-features`) | `.tar.gz` |
+| Linux desktop | `x86_64-unknown-linux-gnu` | dynamic, glibc 2.35 floor | `http` + `flow` + `gui` | `.tar.gz` |
+| Linux desktop | `aarch64-unknown-linux-gnu` | dynamic, glibc 2.35 floor | `http` + `flow` | `.tar.gz` |
+| Windows | `x86_64-pc-windows-msvc` | MSVC | `http` + `flow` + `gui` | `.zip` |
+| macOS | `universal2-apple-darwin` (arm64 + x86_64) | SDK 11.0 | `http` + `flow` + `gui` | `.tar.gz` |
 
 Pins are deliberate; bump them together after testing:
 
@@ -52,6 +52,11 @@ the desktop packages opt in. Three rows ship it:
 cross-linking WebKitGTK for arm64 from an x86_64 runner needs an arm64 sysroot
 that does not exist yet. It stays headless (and asserts it), so the shell cannot
 leak into a row that has not been proven.
+
+`flow` is in the default feature set, so every row above except the two ARM
+embedded rows builds with it. Those two pass
+`--no-default-features --features http` and the job asserts the binary has no
+flow marker: their archives ship the HTTP/MCP face without orchestration.
 
 "`--features gui` was on the command line" is not evidence the shell is in the
 file, so every row asserts the binary itself. `tools/check_features.py` greps for
@@ -105,8 +110,14 @@ entries (#428), plus an optional `core/` directory:
     core/*.spk          optional host-managed core packages (ADR-0050)
 
 `core/` is only present when the release job passes `--core-dir`.
-`tools/core_packages.py` downloads the rows from the plugins catalog
-(`docs/core.json`), `plugin verify --pubkey src/assets/signing.pub` checks each
+`tools/core_packages.py` downloads the rows named by `PACKAGE_CORE_LIST`
+(`mcp,store` by default; the repository variable overrides it) from the plugins
+catalog (`docs/core.json`). Selection is explicit and never probes the binary's
+features: a `flow` build and a lean build ship the same cores. An id the
+catalog does not know, or one with no build for the target, fails the job
+instead of silently shrinking the archive. In CI an empty repository variable
+falls back to `mcp,store`; set it to `,` to ship no cores. `plugin verify
+--pubkey src/assets/signing.pub` checks each
 signature with the job's own binary (under qemu for cross rows; the key is the
 publisher key inside this repository, not one fetched from the plugins repo),
 and `package_release.py --core-dir incoming/core` packages them. On the host,
@@ -203,6 +214,11 @@ deleted by hand.
       --extra LICENSE --extra svcd.conf.example \
       --outdir dist
 
+The two ARM embedded rows build lean:
+
+    cargo zigbuild --release --target aarch64-unknown-linux-musl \
+      --no-default-features --features http
+
 On Windows use `cargo build --release --target x86_64-pc-windows-msvc --features gui`
 and `python`, on macOS build `aarch64-apple-darwin` + `x86_64-apple-darwin` with
 `--features gui` and `lipo -create` them first. `tools/package_release.py` picks
@@ -212,8 +228,9 @@ After building a desktop row, check what actually landed in the binary:
 
     python3 tools/check_features.py --binary <path to svcd> --expect gui
 
-Use `--expect no-gui` for the embedded rows; the `--selftest` mode proves the
-checker rejects both wrong builds.
+Use `--expect no-gui` for the embedded rows, and `--expect no-flow` for the two
+ARM embedded rows; the `--selftest` mode proves the checker rejects both wrong
+builds.
 
 ## Directory migration (0.2.x)
 

@@ -29,6 +29,11 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # Which core packages every archive ships (comma-separated ids). Selection is
+  # explicit: it never looks at the binary's features, so a `flow` and a lean
+  # build ship the same cores. Override with the repository variable; the
+  # default is the host-managed catalog's mcp + store.
+  PACKAGE_CORE_LIST: ${{ vars.PACKAGE_CORE_LIST || 'mcp,store' }}
 
 jobs:
   preflight:
@@ -98,15 +103,21 @@ jobs:
             kind: static-any
             machine: "x86-64"
             emulator: ""
+          # The two 32/64-bit ARM embedded rows ship the lean build: HTTP/MCP
+          # only, no flow orchestration. `features: http` turns into
+          # `--no-default-features --features http` below; the rest keep the
+          # default `http,flow` set.
           - target: aarch64-unknown-linux-musl
             glibc: ""
             gui: false
+            features: http
             kind: static
             machine: "ARM aarch64"
             emulator: "qemu-aarch64-static"
           - target: armv7-unknown-linux-musleabihf
             glibc: ""
             gui: false
+            features: http
             kind: static
             machine: "ARM, EABI5"
             emulator: "qemu-arm-static"
@@ -129,6 +140,7 @@ jobs:
       GLIBC: ${{ matrix.glibc }}
       KIND: ${{ matrix.kind }}
       GUI: ${{ matrix.gui }}
+      FEATURES: ${{ matrix.features }}
       MACHINE: ${{ matrix.machine }}
       EMULATOR: ${{ matrix.emulator }}
       RUSTFLAGS: --remap-path-prefix=${{ github.workspace }}=/build
@@ -162,12 +174,15 @@ jobs:
           if [ -n "$GLIBC" ]; then
             zig_target="$TARGET.$GLIBC"
           fi
-          features=""
+          model=()
           if [ "$GUI" = "true" ]; then
-            features="--features gui"
+            model=(--features gui)
+          elif [ -n "$FEATURES" ]; then
+            # `features: http` rows are the lean embedded builds: no default
+            # features, so no flow orchestration and no flow-only deps.
+            model=(--no-default-features --features "$FEATURES")
           fi
-          # shellcheck disable=SC2086
-          cargo zigbuild --locked --release --target "$zig_target" $features
+          cargo zigbuild --locked --release --target "$zig_target" "${model[@]}"
       - name: Verify the binary
         run: |
           set -euo pipefail
@@ -227,7 +242,7 @@ jobs:
             fi
           fi
           stat -c '%n: %s B' "$binary"
-      - name: Assert the desktop shell matches the row
+      - name: Assert the build's features match the row
         # x86_64 gnu is the Linux desktop row and ships the shell (#42). Every
         # other row must stay gui-free, which is what keeps wry/tao out of the
         # embedded builds. aarch64 gnu needs an arm64 WebKitGTK sysroot; until
@@ -239,9 +254,13 @@ jobs:
             expect="gui"
           fi
           python3 tools/check_features.py --binary "$BINARY" --expect "$expect"
-          # Every release row is built with default features, so it must carry
-          # orchestration; the lean rows are exercised in test.yml.
-          python3 tools/check_features.py --binary "$BINARY" --expect flow
+          # `features: http` rows are built without default features, so they
+          # must not carry flow; every other release row keeps the default set.
+          if [ "$FEATURES" = "http" ]; then
+            python3 tools/check_features.py --binary "$BINARY" --expect no-flow
+          else
+            python3 tools/check_features.py --binary "$BINARY" --expect flow
+          fi
       - name: Install qemu-user-static
         if: matrix.emulator != ''
         run: |

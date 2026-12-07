@@ -147,9 +147,9 @@ const CORE_PACKAGE_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentC
 ///
 /// 最新版本来自插件商店的只读目录（`search(kind=core)`，ADR-0050「商店只有
 /// 检索」）：商店只给目录，升级本身仍走宿主自己的 install job
-/// （`POST /api/v1/installs`，`domain: "core"`）。目录拿不到——没装商店、旧
-/// 商店不认 `kind=core`、商店起不来——只是「暂无可升级来源」，已装的组件照常
-/// 列出。
+/// （`POST /api/v1/installs`，`domain: "core"`）。只有目录版本严格更新时才
+/// 显示升级按钮；目录拿不到——没装商店、旧商店不认 `kind=core`、商店起不来
+/// ——只是没有升级入口，已装组件照常列出。
 function systemComponentsPage() {
   const page = document.createElement('div');
   page.className = 'settings-card system-core-card';
@@ -166,7 +166,7 @@ function systemComponentsPage() {
   headText.appendChild(title);
   const hint = document.createElement('p');
   hint.className = 'muted system-core-hint';
-  hint.textContent = '宿主托管：未安装的可以安装，已装的只能升级；它们不出现在插件列表里。';
+  hint.textContent = '宿主托管：未安装的可以安装；有更新版本时可以升级；它们不出现在插件列表里。';
   headText.appendChild(hint);
   head.appendChild(headText);
   page.appendChild(head);
@@ -204,10 +204,15 @@ function systemComponentsPage() {
     version.textContent = 'v' + (spec.version || '?');
     titleLine.appendChild(version);
     identity.appendChild(titleLine);
-    const ref = document.createElement('span');
-    ref.className = 'system-core-ref';
-    ref.textContent = spec.id;
-    identity.appendChild(ref);
+    // 第二行只放附带事实（包大小 / 已是最新）。主标题已经是 id，再重复一遍
+    // 没有信息量；读屏靠 metaLabel 知道这个数字是包大小。
+    if (spec.meta) {
+      const meta = document.createElement('span');
+      meta.className = 'system-core-ref';
+      meta.textContent = spec.meta;
+      if (spec.metaLabel) meta.setAttribute('aria-label', spec.metaLabel);
+      identity.appendChild(meta);
+    }
     item.appendChild(identity);
 
     const state = document.createElement('span');
@@ -275,6 +280,10 @@ function systemComponentsPage() {
       const available = latest ? latest[service.id] : null;
       const newer = Boolean(available) &&
         compareVersions(available.facts.version, service.version) > 0;
+      // 只有宿主读出来的当前版本 payload 大小才算这一行的大小。目录行里的
+      // size 是「最新版本」的包，升级场景下和行上的旧版本对不上，不混用。
+      const size = Number(service.size) > 0 ? Number(service.size) : 0;
+      const sizeText = size > 0 ? settingsBytesText(size) : '';
       const actions = [];
       // A system component owns its config like a plugin does (ADR-0050); the
       // edit surface is the same schema form, opened from this row. Saving
@@ -285,21 +294,27 @@ function systemComponentsPage() {
           onClick: function () { openConfig(service.id); },
         });
       }
-      actions.push({
-        label: '升级',
-        kind: 'primary',
-        disabled: !newer,
-        title: !available
-          ? '暂无可升级来源'
-          : (newer ? '升级到 v' + available.facts.version : '已是最新版本'),
-        onClick: function (upgrade, identity) {
-          systemCoreUpgrade(service, available, identity, upgrade, load);
-        },
-      });
+      // 只有严格更新的目录版本才出现「升级」；已是最新时这一行没有升级入口。
+      if (newer) {
+        actions.push({
+          label: '升级',
+          kind: 'primary',
+          onClick: function (upgrade, identity) {
+            systemCoreUpgrade(service, available, identity, upgrade, load);
+          },
+        });
+      }
+      // Hide the action, not just disable it; keep the reason visible so
+      // "no button" does not read as a rendering bug.
+      const metaParts = [];
+      if (sizeText) metaParts.push(sizeText);
+      if (available && !newer) metaParts.push('已是最新');
       list.appendChild(buildRow({
         id: service.id,
-        name: service.displayName || service.id,
+        name: service.id,
         version: service.version,
+        meta: metaParts.join(' · '),
+        metaLabel: sizeText ? '包大小 ' + sizeText : '',
         stateText: settingsSystemStateText(service.state),
         tone: settingsSystemStateTone(service.state),
         actions: actions,
@@ -307,10 +322,14 @@ function systemComponentsPage() {
     });
     pending.forEach(function (id) {
       const facts = available[id].facts;
+      const size = Number(facts.size) > 0 ? Number(facts.size) : 0;
+      const sizeText = size > 0 ? settingsBytesText(size) : '';
       list.appendChild(buildRow({
         id: facts.id,
-        name: facts.name || facts.id,
+        name: facts.id,
         version: facts.version,
+        meta: sizeText,
+        metaLabel: sizeText ? '包大小 ' + sizeText : '',
         catalogOnly: true,
         stateText: '未安装',
         tone: 'off',
