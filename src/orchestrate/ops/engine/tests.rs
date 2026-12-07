@@ -278,6 +278,23 @@ fn entrance(output: &str) -> Value {
            "effect": "read", "idempotent": true})
 }
 
+fn journal_text(harness: &Harness, run: &str) -> String {
+    let dir = Paths::under(&harness._dir.0).data_dir.join("flow-runs");
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return String::new();
+    };
+    let mut text = String::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if !name.starts_with(&format!("{run}.journal.")) || !name.ends_with(".jsonl") {
+            continue;
+        }
+        text.push_str(&std::fs::read_to_string(entry.path()).unwrap_or_default());
+    }
+    text
+}
+
 fn settings() -> Settings {
     Settings::default()
 }

@@ -10,10 +10,12 @@ use crate::orchestrate::model::RecoveryPolicy;
 
 impl ActiveRun {
     /// 从重放状态重建 loop step，并按 §5 处理未知 item。
+    #[allow(clippy::too_many_arguments)] // 恢复路径逐项传入，与 triage 一致
     pub(super) fn recover_loop_items(
         &mut self,
         id: &str,
         replay: LoopReplay,
+        child: Option<&str>,
         now: Now,
         clock: &Clock,
         env: &mut RunEnv,
@@ -205,6 +207,15 @@ impl ActiveRun {
         let retryable = facts.is_some_and(|facts| facts.effect == Effect::Read || facts.idempotent);
         let mut pause: Option<String> = None;
         for index in dispatched {
+            // 这一项可能已经调起 child run：重试会再建一条，停给操作员。
+            if let Some(child) = child {
+                if pause.is_none() {
+                    pause = Some(format!(
+                        "step {id} has child run {child}; retrying would create a duplicate child run"
+                    ));
+                }
+                continue;
+            }
             let allow = match self.flow.recovery {
                 RecoveryPolicy::Auto => facts.is_some(),
                 RecoveryPolicy::Pause => retryable,
@@ -249,10 +260,12 @@ impl ActiveRun {
     }
 
     /// 从重放状态接上 repeat：已完成未结算的那一轮重新判定，未知轮按 §5 分流。
+    #[allow(clippy::too_many_arguments)] // 恢复路径逐项传入，与 triage 一致
     pub(super) fn recover_repeat(
         &mut self,
         id: &str,
         replay: RepeatReplay,
+        child: Option<&str>,
         now: Now,
         clock: &Clock,
         env: &mut RunEnv,
@@ -275,6 +288,23 @@ impl ActiveRun {
                 .target
                 .as_ref()
                 .and_then(|target| calls.target(&target.service, &target.capability));
+            // 这一轮可能已经调起 child run：重试会再建一条，停给操作员。
+            if let Some(child) = child {
+                if let Some(step_run) = self.steps.get_mut(id) {
+                    step_run.recovered_round = Some(round);
+                    step_run.facts = facts;
+                }
+                self.pause_interrupted(
+                    id,
+                    &format!(
+                        "step {id} has child run {child}; retrying would create a duplicate child run"
+                    ),
+                    now,
+                    clock,
+                    env,
+                );
+                return;
+            }
             let retryable =
                 facts.is_some_and(|facts| facts.effect == Effect::Read || facts.idempotent);
             let allow = match self.flow.recovery {

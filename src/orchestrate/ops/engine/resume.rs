@@ -80,7 +80,12 @@ impl Engine {
 
         let (target_step, target_item) = parse_target(record, &flow, from)?;
         let settlements = settlements(&read, &self.store);
-        let rerun = rerun_steps_from(&flow, &target_step, &settlements.succeeded);
+        // snapshot 里的成功结算也算「有成功记录」：否则 rerun 集合会把 compact
+        // 删掉的前缀全当成没跑过，静默重跑上游。
+        let compacted = compacted_prefix(&read)?;
+        let mut succeeded = settlements.succeeded.clone();
+        succeeded.extend(compacted.iter().cloned());
+        let rerun = rerun_steps_from(&flow, &target_step, &succeeded);
         // 已 prune 的输出不能被继承：显式拒绝，不静默重跑（ADR-0055 §8）。
         if let Some(step) = settlements
             .pruned
@@ -89,6 +94,15 @@ impl Engine {
         {
             return Err(Problem::Conflict.error(format!(
                 "output_pruned: step {step}'s recorded output is gone; pass --from to re-run it"
+            )));
+        }
+        // compact 删掉的前缀：这些 step 只在 snapshot record 里留下结算，
+        // 保留段里已经没有可继承的 journal 事件。静默丢下它们会让上游重跑，
+        // 所以显式拒绝；#697 才会从 snapshot 继承 output。
+        if let Some(step) = compacted.iter().find(|step| !rerun.contains(*step)) {
+            return Err(Problem::Conflict.error(format!(
+                "step {step} settled inside the journal interval removed by compaction; \
+                 its output cannot be inherited; resume refused (use --from {step} to re-run it)"
             )));
         }
         // $stream 输入不能 resume（#592）：按记录下来的派发输入检查。
@@ -350,4 +364,27 @@ fn settlements(
         settlements.outputs.clear();
     }
     settlements
+}
+
+/// compact snapshot 里已经结算、但保留段里没有事件记录的 step：它们的输出
+/// 只剩 snapshot 的 blob 引用，resume 目前不能继承（#697）。
+///
+/// snapshot 损坏时 fail closed：解析失败若当成「没有前缀」，rerun 集合会把
+/// 上游当没跑过，正好退回本函数要防的静默重跑。
+fn compacted_prefix(read: &JournalRead) -> Result<Vec<String>, ProblemError> {
+    let Some(snapshot) = read.snapshot.as_ref() else {
+        return Ok(Vec::new());
+    };
+    let Some(record) = snapshot.state.get("record") else {
+        return Err(Problem::Conflict.error("journal snapshot has no run record; resume refused"));
+    };
+    let record = serde_json::from_value::<RunRecord>(record.clone()).map_err(|error| {
+        Problem::Internal.error(format!("journal snapshot record is corrupt: {error}"))
+    })?;
+    Ok(record
+        .steps
+        .iter()
+        .filter(|step| step.state == StepState::Succeeded)
+        .map(|step| step.id.clone())
+        .collect())
 }

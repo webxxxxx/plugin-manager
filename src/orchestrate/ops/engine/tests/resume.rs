@@ -147,3 +147,75 @@ fn resume_refuses_when_the_definition_changed() {
         .expect_err("definition changed");
     assert!(error.detail.contains("definition changed"), "{error:?}");
 }
+
+fn try_resume(
+    harness: &mut Harness,
+    flows: &Flows,
+    id: &str,
+    from: Option<&str>,
+    force: bool,
+) -> Result<String, crate::kernel::failure::ProblemError> {
+    let record = harness.engine.get(id).expect("record");
+    let (flow, binding) = FlowSource::plan(flows, &record.flow).expect("flow plan");
+    let clock = harness.clock;
+    harness
+        .engine
+        .resume_from_journal(&record, flow, binding, from, force, &clock)
+}
+
+/// compact 把 `one` 的结算删进 snapshot 之后，`resume --from two` 不能再
+/// 假装能继承它：拒绝，而不是静默把上游重跑一遍（#696）。
+#[test]
+fn resume_refuses_when_the_inherited_step_was_compacted_away() {
+    let mut harness = Harness::new(Settings {
+        flow_journal_max_events: Some(2),
+        flow_journal_on_exceed: Some(crate::platform::settings::JournalOnExceed::Compact),
+        ..settings()
+    });
+    harness.fake = Fake::default().with_target("a.get", Effect::Read, true);
+    let mut flows = Flows::new();
+    let flow = json!({
+        "steps": [
+            {"id": "one", "target": "a.get"},
+            {"id": "two", "target": "a.get", "needs": ["one"],
+             "input": {"from": {"$from": "/steps/one/output"}}}
+        ]
+    });
+    flows.add("f", &flow);
+    let binding = flow.clone();
+    let id = harness.submit("f", flow, binding, Value::Null);
+    harness.tick();
+    harness.fake.complete(json!({"n": 1}));
+    harness.tick();
+    harness.fake.complete(json!({"n": 2}));
+    harness.tick();
+    let record = harness.engine.get(&id).expect("record");
+    assert_eq!(record.state, RunState::Succeeded);
+    assert!(
+        journal_text(&harness, &id).contains("journal.truncated"),
+        "the run must have compacted: {}",
+        journal_text(&harness, &id)
+    );
+    // snapshot 仍让重跑计划看到 one，但事件已经不在保留区间。
+    assert!(harness
+        .engine
+        .journal_view(&id)
+        .expect("view")
+        .steps
+        .contains_key("one"));
+
+    let error = try_resume(&mut harness, &flows, &id, Some("two"), true)
+        .expect_err("resume must refuse the compacted prefix");
+    assert!(
+        matches!(error.problem, crate::kernel::failure::Problem::Conflict),
+        "{error:?}"
+    );
+    let message = error.detail;
+    assert!(message.contains("compaction"), "{message}");
+    assert!(message.contains("one"), "{message}");
+
+    // 从 one 重跑就无需继承：允许。
+    let resumed = try_resume(&mut harness, &flows, &id, Some("one"), true)
+        .expect("resume from the compacted step");
+    assert_ne!(resumed, id);
+}

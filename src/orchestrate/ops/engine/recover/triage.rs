@@ -1,5 +1,7 @@
 //! 恢复后的未知 step 分流、裁决与收口。
 
+use std::collections::BTreeMap;
+
 use super::*;
 
 impl Engine {
@@ -20,9 +22,12 @@ impl Engine {
             let Some(mut run) = self.runs.remove(&id) else {
                 continue;
             };
+            // 子流：这一步已经调起 child run 时崩溃，重试会再建一条 child。
+            // 只看活着的 child：上一次 attempt 留下的终态 child 不算这次派发过。
+            let children = self.live_children(&id);
             {
                 let mut env = self.run_env();
-                run.triage(now, clock, &mut env, calls);
+                run.triage(now, clock, &mut env, calls, &children);
             }
             if run.is_finished() {
                 let end = run.take_end();
@@ -31,6 +36,28 @@ impl Engine {
                 self.runs.insert(id, run);
             }
         }
+    }
+
+    /// 父 run 下还活着的 child run（step id -> child run id）。
+    fn live_children(&self, parent: &str) -> BTreeMap<String, String> {
+        let mut children = BTreeMap::new();
+        for child in self.runs.values() {
+            if child.record.state.is_finished() {
+                continue;
+            }
+            let (Some(run), Some(step)) = (
+                child.record.parent_run.as_deref(),
+                child.record.parent_step.as_deref(),
+            ) else {
+                continue;
+            };
+            if run == parent {
+                children
+                    .entry(step.to_string())
+                    .or_insert_with(|| child.record.id.clone());
+            }
+        }
+        children
     }
 
     /// `flow.recover`：未知副作用的人工裁决（ADR-0055 §6）。

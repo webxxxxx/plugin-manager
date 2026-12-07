@@ -96,6 +96,7 @@ impl ActiveRun {
         clock: &Clock,
         env: &mut RunEnv,
         calls: &mut dyn crate::orchestrate::ops::calls::StepCalls,
+        children: &std::collections::BTreeMap<String, String>,
     ) {
         if !std::mem::take(&mut self.pending_triage) {
             return;
@@ -130,7 +131,8 @@ impl ActiveRun {
                 .get_mut(&id)
                 .and_then(|step| step.loop_replay.take());
             if let Some(replay) = replay {
-                self.recover_loop_items(&id, replay, now, clock, env, calls);
+                let child = children.get(&id).map(String::as_str);
+                self.recover_loop_items(&id, replay, child, now, clock, env, calls);
                 item_decision |= self.record.state == RunState::Paused || self.finished;
                 continue;
             }
@@ -139,8 +141,20 @@ impl ActiveRun {
                 .get_mut(&id)
                 .and_then(|step| step.repeat_replay.take());
             if let Some(replay) = replay {
-                self.recover_repeat(&id, replay, now, clock, env, calls);
+                let child = children.get(&id).map(String::as_str);
+                self.recover_repeat(&id, replay, child, now, clock, env, calls);
                 item_decision |= self.record.state == RunState::Paused || self.finished;
+                continue;
+            }
+            // 子流：这一步的 child run 还活着，重派会再建一条 child。
+            // completion / loop / repeat 分支已经先处理完，不会扣住可结算的结果。
+            if let Some(child) = children.get(&id) {
+                pause = Some((
+                    id.clone(),
+                    format!(
+                        "step {id} has child run {child}; retrying would create a duplicate child run"
+                    ),
+                ));
                 continue;
             }
             let Some(step) = self.flow.step(&id) else {

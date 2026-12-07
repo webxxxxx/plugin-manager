@@ -12,23 +12,6 @@ fn submit_armed(harness: &mut Harness, flows: &mut Flows, service: &str, flow: V
     harness.submit(service, flow, json!({}), Value::Null)
 }
 
-fn journal_text(harness: &Harness, run: &str) -> String {
-    let dir = Paths::under(&harness._dir.0).data_dir.join("flow-runs");
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return String::new();
-    };
-    let mut text = String::new();
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let Some(name) = name.to_str() else { continue };
-        if !name.starts_with(&format!("{run}.journal.")) || !name.ends_with(".jsonl") {
-            continue;
-        }
-        text.push_str(&std::fs::read_to_string(entry.path()).unwrap_or_default());
-    }
-    text
-}
-
 #[test]
 fn a_queued_run_is_reenqueued_on_the_same_id() {
     let mut harness = Harness::new(settings());
