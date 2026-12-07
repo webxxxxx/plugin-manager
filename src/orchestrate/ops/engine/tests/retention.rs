@@ -672,3 +672,271 @@ fn resume_refuses_a_pruned_loop_item_that_it_would_inherit() {
         resume(&mut harness, &flows, &id, Some("each#0"), true).expect("no inherited item");
     assert!(harness.engine.get(&resumed).is_some());
 }
+
+fn fake_targets() -> Fake {
+    Fake::default()
+        .with_target("a.get", Effect::Read, true)
+        .with_target("b.post", Effect::Read, true)
+}
+
+fn loop_then_after_flow(items: usize, max_failures: u32) -> Value {
+    json!({
+        "const": {"items": (0..items).collect::<Vec<_>>()},
+        "steps": [
+            {
+                "id": "each", "target": "a.get",
+                "loop": {
+                    "over": {"$from": "/const/items"},
+                    "max": items,
+                    "parallel": 1,
+                    "max_failures": max_failures,
+                },
+                "input": {"item": {"$from": "/item"}},
+                "output": {
+                    "got": {"$from": "/reply/got"},
+                    "item": {"$from": "/reply/item"},
+                },
+            },
+            {
+                "id": "after", "target": "b.post", "needs": ["each"],
+                "input": {"items": {"$from": "/steps/each/output"}},
+            }
+        ]
+    })
+}
+
+fn expected_items(items: usize) -> Value {
+    Value::Array(
+        (0..items)
+            .map(|index| json!({"got": index as u64 + 1, "item": index}))
+            .collect(),
+    )
+}
+
+/// 完成 loop 的全部 item，返回下游 after 收到的 items 参数。
+fn drive_loop_until_downstream(harness: &mut Harness, items: usize) -> Value {
+    harness.tick();
+    for _ in 0..items {
+        assert_eq!(
+            harness.fake.calls.len(),
+            1,
+            "parallel = 1, one item in flight"
+        );
+        let call = &harness.fake.calls[0];
+        assert_eq!(call.capability, "get", "loop item still dispatches a.get");
+        let item = call.arguments["item"].as_u64().expect("item");
+        harness
+            .fake
+            .complete_at(0, json!({"got": item + 1, "item": item}));
+        harness.tick();
+    }
+    for _ in 0..8 {
+        if let Some(call) = harness
+            .fake
+            .calls
+            .iter()
+            .find(|call| call.capability == "post")
+        {
+            return call.arguments["items"].clone();
+        }
+        harness.tick();
+    }
+    panic!("downstream after was not dispatched");
+}
+
+fn item_blobs(journal: &JournalRead) -> Vec<String> {
+    item_settlements(journal)
+        .values()
+        .filter(|(state, _)| *state == StepState::Succeeded)
+        .filter_map(|(_, blob)| blob.clone())
+        .collect()
+}
+
+fn item_prunes(journal: &JournalRead) -> usize {
+    prunes(journal)
+        .iter()
+        .filter(|(scope, step, _, _)| *scope == PruneScope::Item && step == "each")
+        .count()
+}
+
+/// 崩溃后恢复：成功 loop 的 item blob 已被 prune/GC，但 loop 的 output 数组
+/// 仍是下游 after 的输入，恢复必须原样把它交回去，且不能重跑已完成的 item。
+#[test]
+fn a_crash_after_loop_prune_keeps_the_output_recovery_needs() {
+    let mut harness = Harness::new(settings());
+    harness.fake = fake_targets();
+    let mut flows = Flows::new();
+    let id = submit_flow(&mut harness, &mut flows, loop_then_after_flow(4, 0));
+    let items = drive_loop_until_downstream(&mut harness, 4);
+    assert_eq!(items, expected_items(4), "loop output 是下游的输入");
+
+    let journal = read(&harness, &id);
+    assert_eq!(item_prunes(&journal), 4, "成功边界释放 4 个成功项");
+    let step_output = step_blob(&journal);
+    let pruned_items = item_blobs(&journal);
+    assert_eq!(pruned_items.len(), 4);
+    harness.engine.purge_blobs_for_test();
+    for blob in &pruned_items {
+        assert!(
+            !harness.engine.blob_exists_for_test(blob),
+            "per-item blob 已被 GC"
+        );
+    }
+    assert!(
+        harness.engine.blob_exists_for_test(&step_output),
+        "loop 的 output 数组必须留着，下游/恢复都要它"
+    );
+    assert_eq!(
+        harness.engine.read_blob_for_test(&step_output),
+        Some(expected_items(4))
+    );
+
+    // 崩溃：旧引擎直接 drop，新引擎只按 journal 恢复；after 的调用未知在飞。
+    harness.restart(&flows);
+    harness.fake = fake_targets();
+    harness.tick();
+    assert_eq!(harness.fake.calls.len(), 1, "未知 in-flight after 被重试");
+    assert_eq!(harness.fake.calls[0].capability, "post");
+    assert_eq!(
+        harness.fake.calls[0].arguments["items"],
+        expected_items(4),
+        "恢复后的 after 必须拿到同一份 loop 输出"
+    );
+    assert!(
+        harness
+            .fake
+            .calls
+            .iter()
+            .all(|call| call.capability != "get"),
+        "已完成的 loop item 不能重跑"
+    );
+
+    harness.fake.complete(json!({"ok": true}));
+    harness.tick();
+    let record = harness.engine.get(&id).expect("record");
+    assert_eq!(record.state, RunState::Succeeded);
+    // 崩溃不复活引用：prune 事件仍在，item blob 仍不在。
+    let journal = read(&harness, &id);
+    assert_eq!(item_prunes(&journal), 4);
+    harness.engine.purge_blobs_for_test();
+    for blob in &pruned_items {
+        assert!(!harness.engine.blob_exists_for_test(blob));
+    }
+    assert!(harness.engine.blob_exists_for_test(&step_output));
+}
+
+/// 失败恢复：loop 成功边界 prune 之后，下游失败、run 失败、进程崩溃；重启后
+/// flow.resume --from after 必须继承 loop 的输出并拿到同一份数据。
+#[test]
+fn a_failed_run_after_loop_prune_resumes_with_intact_data() {
+    let mut harness = Harness::new(settings());
+    harness.fake = fake_targets();
+    let mut flows = Flows::new();
+    let id = submit_flow(&mut harness, &mut flows, loop_then_after_flow(4, 0));
+    let items = drive_loop_until_downstream(&mut harness, 4);
+    assert_eq!(items, expected_items(4));
+
+    let journal = read(&harness, &id);
+    assert_eq!(item_prunes(&journal), 4);
+    let step_output = step_blob(&journal);
+    harness.engine.purge_blobs_for_test();
+
+    harness.fake.fail_at(
+        0,
+        Failure::new(
+            Class::ImplementationError,
+            Retry::Never,
+            "downstream failed",
+        ),
+    );
+    harness.tick();
+    assert_eq!(
+        harness.engine.get(&id).expect("record").state,
+        RunState::Failed
+    );
+
+    harness.restart(&flows);
+    harness.fake = fake_targets();
+    assert_eq!(
+        harness.engine.get(&id).expect("record").state,
+        RunState::Failed,
+        "崩溃恢复不能把失败 run 改回 running"
+    );
+    assert!(harness.engine.blob_exists_for_test(&step_output));
+
+    let resumed = resume(&mut harness, &flows, &id, Some("after"), true).expect("resume");
+    let record = harness.engine.get(&resumed).expect("resumed record");
+    assert!(record.steps[0].resumed, "loop 步骤继承，不重跑");
+    harness.tick();
+    assert_eq!(harness.fake.calls.len(), 1);
+    assert_eq!(harness.fake.calls[0].capability, "post");
+    assert_eq!(
+        harness.fake.calls[0].arguments["items"],
+        expected_items(4),
+        "resume 后下游仍拿到完整 loop 输出"
+    );
+    assert!(harness
+        .fake
+        .calls
+        .iter()
+        .all(|call| call.capability != "get"));
+    harness.fake.complete(json!({"ok": true}));
+    harness.tick();
+    assert_eq!(
+        harness.engine.get(&resumed).expect("record").state,
+        RunState::Succeeded
+    );
+}
+
+/// 同样崩溃两次，只把 prune 关掉：恢复出的下游数据必须与开启 prune 时一致，
+/// 差别只能是磁盘上的 item blob 是否还在。
+#[test]
+fn prune_off_and_prune_on_recover_to_the_same_downstream_data() {
+    let mut harness = Harness::new(settings());
+    harness.fake = fake_targets();
+    let mut flows = Flows::new();
+    let id = submit_flow(&mut harness, &mut flows, loop_then_after_flow(4, 0));
+    let items = drive_loop_until_downstream(&mut harness, 4);
+    assert_eq!(items, expected_items(4));
+    harness.restart(&flows);
+    harness.fake = fake_targets();
+    harness.tick();
+    let recovered_on = harness.fake.calls[0].arguments["items"].clone();
+    assert_eq!(recovered_on, expected_items(4));
+    harness.fake.complete(json!({"ok": true}));
+    harness.tick();
+    let on_record = harness.engine.get(&id).expect("record");
+    assert_eq!(on_record.state, RunState::Succeeded);
+    let on_preview = on_record.steps[1].output_preview.clone();
+
+    let mut settings = settings();
+    settings.flow_retention = Some(false);
+    let mut harness = Harness::new(settings);
+    harness.fake = fake_targets();
+    let mut flows = Flows::new();
+    let id = submit_flow(&mut harness, &mut flows, loop_then_after_flow(4, 0));
+    let items = drive_loop_until_downstream(&mut harness, 4);
+    assert_eq!(items, expected_items(4));
+    let journal = read(&harness, &id);
+    assert_eq!(item_prunes(&journal), 0, "prune off 不写 output.pruned");
+    let blobs = item_blobs(&journal);
+    harness.engine.purge_blobs_for_test();
+    for blob in &blobs {
+        assert!(
+            harness.engine.blob_exists_for_test(blob),
+            "prune off 时 per-item blob 必须保留"
+        );
+    }
+    harness.restart(&flows);
+    harness.fake = fake_targets();
+    harness.tick();
+    assert_eq!(harness.fake.calls[0].arguments["items"], recovered_on);
+    harness.fake.complete(json!({"ok": true}));
+    harness.tick();
+    let off_record = harness.engine.get(&id).expect("record");
+    assert_eq!(off_record.state, RunState::Succeeded);
+    assert_eq!(
+        off_record.steps[1].output_preview, on_preview,
+        "prune 开关不能改变恢复后的下游数据"
+    );
+}
