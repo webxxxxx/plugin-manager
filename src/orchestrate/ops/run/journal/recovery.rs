@@ -88,6 +88,28 @@ impl ActiveRun {
 }
 
 impl ActiveRun {
+    /// 这个 step 是否有从 journal 恢复出来的 completion（triage 会直接结算，
+    /// 不需要重试）。
+    pub(crate) fn has_recovered_completion(&self, id: &str) -> bool {
+        self.steps
+            .get(id)
+            .is_some_and(|step| step.recovered_completion.is_some())
+    }
+
+    /// 恢复时这一步已经有 child run：重试会再创建一条子 run，重复副作用。
+    /// 停进 `paused(interrupted)`，交给操作员裁决（`flow.recover`）。
+    pub(crate) fn pause_for_child(
+        &mut self,
+        step: &str,
+        detail: &str,
+        now: Now,
+        clock: &Clock,
+        env: &mut RunEnv,
+    ) {
+        self.pending_triage = false;
+        self.pause_interrupted(step, detail, now, clock, env);
+    }
+
     /// 未知 in-flight step 的分流（ADR-0055 §5）：只读或幂等写自动重试；
     /// 非幂等写 / 契约缺失把同一条 run 停进 `paused(interrupted)`。
     pub(crate) fn triage(

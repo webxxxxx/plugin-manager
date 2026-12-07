@@ -5,7 +5,9 @@
 //! 目录起一个新引擎，只靠 journal 接回去。
 
 use super::*;
+use crate::orchestrate::ops::engine::FlowSource;
 use crate::orchestrate::ops::journal::RecoveryAction;
+use crate::platform::settings::JournalOnExceed;
 
 fn submit_armed(harness: &mut Harness, flows: &mut Flows, service: &str, flow: Value) -> String {
     flows.add(service, &flow);
@@ -627,4 +629,64 @@ fn a_journal_limit_pause_can_be_compacted_and_resumed() {
         harness.engine.get(&id).expect("record").state,
         RunState::Succeeded
     );
+}
+
+/// compact 把 `one` 的结算删进 snapshot 之后，`resume --from two` 不能再
+/// 假装能继承它：拒绝，而不是静默把上游重跑一遍（#696）。
+#[test]
+fn resume_refuses_when_the_inherited_step_was_compacted_away() {
+    let mut harness = Harness::new(Settings {
+        flow_journal_max_events: Some(2),
+        flow_journal_on_exceed: Some(JournalOnExceed::Compact),
+        ..settings()
+    });
+    harness.fake = Fake::default().with_target("a.get", Effect::Read, true);
+    let mut flows = Flows::new();
+    let flow = json!({
+        "steps": [
+            {"id": "one", "target": "a.get"},
+            {"id": "two", "target": "a.get", "needs": ["one"],
+             "input": {"from": {"$from": "/steps/one/output"}}}
+        ]
+    });
+    flows.add("f", &flow);
+    let binding = flow.clone();
+    let id = harness.submit("f", flow, binding, Value::Null);
+    harness.tick();
+    harness.fake.complete(json!({"n": 1}));
+    harness.tick();
+    harness.fake.complete(json!({"n": 2}));
+    harness.tick();
+    let record = harness.engine.get(&id).expect("record");
+    assert_eq!(record.state, RunState::Succeeded);
+    assert!(
+        journal_text(&harness, &id).contains("journal.truncated"),
+        "the run must have compacted: {}",
+        journal_text(&harness, &id)
+    );
+    // snapshot 仍让重跑计划看到 one，但事件已经不在保留区间。
+    assert!(harness
+        .engine
+        .journal_view(&id)
+        .expect("view")
+        .steps
+        .contains_key("one"));
+
+    let (flow, binding) = FlowSource::plan(&flows, "f").expect("flow plan");
+    let clock = harness.clock;
+    let error = harness
+        .engine
+        .resume_from_journal(&record, flow, binding.clone(), Some("two"), true, &clock)
+        .expect_err("resume must refuse the compacted prefix");
+    let message = error.to_string();
+    assert!(message.contains("compaction"), "{message}");
+    assert!(message.contains("one"), "{message}");
+
+    // 从 one 重跑就无需继承：允许。
+    let (flow, _) = FlowSource::plan(&flows, "f").expect("flow plan");
+    let resumed = harness
+        .engine
+        .resume_from_journal(&record, flow, binding, Some("one"), true, &clock)
+        .expect("resume from the compacted step");
+    assert_ne!(resumed, id);
 }

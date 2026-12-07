@@ -1,6 +1,7 @@
 //! 恢复后的未知 step 分流、裁决与收口。
 
 use super::*;
+use crate::orchestrate::model::run::RunRecord;
 
 impl Engine {
     /// 恢复出来的 run 里未知的 in-flight step：按 ADR-0055 §5 分流。
@@ -20,6 +21,19 @@ impl Engine {
             let Some(mut run) = self.runs.remove(&id) else {
                 continue;
             };
+            // 子流：这一步已经调起 child run 时崩溃，重试会再建一条 child。
+            // 自动分流只认识能力契约，看不到别的 run，所以这里先拦下。
+            if let Some((step, child)) = self.pending_child(&run) {
+                let detail = format!(
+                    "step {step} has child run {child}; retrying would create a duplicate child run"
+                );
+                {
+                    let mut env = self.run_env();
+                    run.pause_for_child(&step, &detail, now, clock, &mut env);
+                }
+                self.runs.insert(id, run);
+                continue;
+            }
             {
                 let mut env = self.run_env();
                 run.triage(now, clock, &mut env, calls);
@@ -31,6 +45,33 @@ impl Engine {
                 self.runs.insert(id, run);
             }
         }
+    }
+
+    /// 父 run 里仍在 Running、且已经有 child run 的 subflow step。
+    ///
+    /// 活着的 child 在 `self.runs`，终态的 child 在 ring（恢复时终态 run 不进
+    /// `runs`）；ring 只留最近一批，找不到时再扫一遍 store。两种都算「已派发
+    /// 过」，不能再派一次。
+    fn pending_child(&self, run: &ActiveRun) -> Option<(String, String)> {
+        let parent = run.record.id.as_str();
+        let running: Vec<&str> = run
+            .record
+            .steps
+            .iter()
+            .filter(|step| step.state == StepState::Running)
+            .filter(|step| !run.has_recovered_completion(&step.id))
+            .map(|step| step.id.as_str())
+            .collect();
+        if running.is_empty() {
+            return None;
+        }
+        child_of(
+            self.runs.values().map(|child| &child.record),
+            parent,
+            &running,
+        )
+        .or_else(|| child_of(self.ring.iter(), parent, &running))
+        .or_else(|| child_of(self.store.scan().iter(), parent, &running))
     }
 
     /// `flow.recover`：未知副作用的人工裁决（ADR-0055 §6）。
@@ -579,4 +620,24 @@ impl Engine {
             &format!("run {id} failed: flow {flow_id} is no longer defined"),
         );
     }
+}
+
+/// 从一批 run 记录里找第一条「父 run = parent、父 step 在 running 里」的 child。
+fn child_of<'a>(
+    records: impl Iterator<Item = &'a RunRecord>,
+    parent: &str,
+    running: &[&str],
+) -> Option<(String, String)> {
+    for child in records {
+        if child.parent_run.as_deref() != Some(parent) {
+            continue;
+        }
+        let Some(step) = child.parent_step.as_deref() else {
+            continue;
+        };
+        if running.contains(&step) {
+            return Some((step.to_string(), child.id.clone()));
+        }
+    }
+    None
 }
