@@ -90,6 +90,20 @@ fn wait_dead(sandbox: &mut Sandbox) {
                 "daemon exited cleanly instead of crashing: {}",
                 sandbox.daemon_log()
             );
+            #[cfg(unix)]
+            assert_eq!(
+                status.signal(),
+                Some(libc::SIGKILL),
+                "daemon must die by SIGKILL, not a panic: {}",
+                sandbox.daemon_log()
+            );
+            #[cfg(windows)]
+            assert_eq!(
+                status.code(),
+                Some(1),
+                "daemon must die by TerminateProcess(1), not a panic: {}",
+                sandbox.daemon_log()
+            );
             return;
         }
         assert!(
@@ -225,6 +239,8 @@ fn hook_package(
     id: &str,
     capability: &str,
     hook: (&'static str, Vec<u8>),
+    effect: &str,
+    idempotent: bool,
 ) -> Vec<u8> {
     let (hook_name, hook_data) = hook;
     let hook_path = format!("hooks/{hook_name}");
@@ -256,6 +272,8 @@ fn hook_package(
             "name": capability,
             "desc": capability,
             "inputSchema": {"type": "object"},
+            "effect": effect,
+            "idempotent": idempotent,
             "hook": {"path": hook_path},
         }],
     });
@@ -289,14 +307,13 @@ fn hook_counting_script(calls: &Path) -> (&'static str, Vec<u8>) {
     }
 }
 
-fn hook_blocking_script(calls: &Path, entered: &Path, release: &Path) -> (&'static str, Vec<u8>) {
+fn hook_blocking_script(calls: &Path, release: &Path) -> (&'static str, Vec<u8>) {
     if cfg!(windows) {
         (
             "block.cmd",
             format!(
-                "@echo off\r\nset /p line=\r\necho call>>\"{calls}\"\r\necho x>\"{entered}\"\r\n:wait\r\nif exist \"{release}\" goto reply\r\nping -n 2 127.0.0.1 >nul\r\ngoto wait\r\n:reply\r\necho {{\"ok\":true}}\r\n",
+                "@echo off\r\nset /p line=\r\necho call>>\"{calls}\"\r\n:wait\r\nif exist \"{release}\" goto reply\r\nping -n 2 127.0.0.1 >nul\r\ngoto wait\r\n:reply\r\necho {{\"ok\":true}}\r\n",
                 calls = calls.display(),
-                entered = entered.display(),
                 release = release.display()
             )
             .into_bytes(),
@@ -305,9 +322,8 @@ fn hook_blocking_script(calls: &Path, entered: &Path, release: &Path) -> (&'stat
         (
             "block.sh",
             format!(
-                "#!/bin/sh\ncat >/dev/null\nprintf 'call\\n' >> '{calls}'\n: > '{entered}'\nwhile [ ! -f '{release}' ]; do sleep 0.05; done\nprintf '{{\"ok\":true}}'\n",
+                "#!/bin/sh\ncat >/dev/null\nprintf 'call\\n' >> '{calls}'\nwhile [ ! -f '{release}' ]; do sleep 0.05; done\nprintf '{{\"ok\":true}}'\n",
                 calls = calls.display(),
-                entered = entered.display(),
                 release = release.display()
             )
             .into_bytes(),
@@ -324,10 +340,9 @@ fn daemon_with_hook_plugin(
 ) -> (Sandbox, String, PathBuf) {
     let mut sandbox = Sandbox::new();
     let calls = sandbox.root.join("calls.log");
-    let entered = sandbox.root.join("entered");
     let release = sandbox.root.join("release");
     let hook = if blocking {
-        hook_blocking_script(&calls, &entered, &release)
+        hook_blocking_script(&calls, &release)
     } else {
         hook_counting_script(&calls)
     };
@@ -338,7 +353,7 @@ fn daemon_with_hook_plugin(
     )
     .expect("trust key");
     sandbox.allow_insecure_install_with(extra);
-    let package = hook_package(&key, "hold", capability, hook);
+    let package = hook_package(&key, "hold", capability, hook, "read", true);
     if let Some(point) = crash_after {
         sandbox.start_daemon_with_env("127.0.0.1:0", &[("SVCD_TEST_CRASH_AFTER", point)]);
     } else {
@@ -479,6 +494,90 @@ fn real_kill_subflow_intent(mode: &str) {
         "parent step is retried, child is not duplicated ({mode})"
     );
 }
+
+fn daemon_with_writer(
+    flow: Value,
+    extra: &str,
+    crash_after: Option<&str>,
+    idempotent: bool,
+) -> (Sandbox, String, PathBuf) {
+    let mut sandbox = Sandbox::new();
+    let calls = sandbox.root.join("calls.log");
+    let key = SigningKey::from_bytes(&[0x44; 32]);
+    fs::write(
+        sandbox.trust.join("test.pub"),
+        pem_from_public(&key.verifying_key().to_bytes()),
+    )
+    .expect("trust key");
+    sandbox.allow_insecure_install_with(extra);
+    let package = hook_package(
+        &key,
+        "hold",
+        "write",
+        hook_counting_script(&calls),
+        "write",
+        idempotent,
+    );
+    if let Some(point) = crash_after {
+        sandbox.start_daemon_with_env("127.0.0.1:0", &[("SVCD_TEST_CRASH_AFTER", point)]);
+    } else {
+        sandbox.start_daemon();
+    }
+    let address = sandbox.wait_for_http();
+    let installed = request(
+        &address,
+        "POST",
+        "/api/v1/plugins",
+        "application/octet-stream",
+        &package,
+    );
+    assert_eq!(installed.status, 200, "{}", installed.body);
+    data_flow(&sandbox, "plain", flow);
+    reload(&sandbox);
+    wait_flow(&address, "plain");
+    (sandbox, address, calls)
+}
+
+fn writer_flow() -> Value {
+    json!({"steps": [{"id": "write", "target": "hold.write"}]})
+}
+
+fn auto_writer_flow() -> Value {
+    json!({"recovery": "auto", "steps": [{"id": "write", "target": "hold.write"}]})
+}
+
+fn real_kill_idempotent_writer(mode: &str) {
+    let (mut sandbox, address, calls) = daemon_with_writer(
+        auto_writer_flow(),
+        &fsync_line(mode),
+        Some("step.dispatched"),
+        true,
+    );
+    trigger(&address, "plain");
+    wait_dead(&mut sandbox);
+    let run = run_id_from_data(&sandbox);
+    let address = restart(&mut sandbox);
+    wait_run_state(&sandbox, &address, &run, "succeeded");
+    assert!(
+        call_count(&calls) >= 1,
+        "idempotent write must be retried ({mode})"
+    );
+}
+
+fn real_kill_non_idempotent_writer(mode: &str) {
+    let (mut sandbox, address, _calls) = daemon_with_writer(
+        writer_flow(),
+        &fsync_line(mode),
+        Some("step.dispatched"),
+        false,
+    );
+    trigger(&address, "plain");
+    wait_dead(&mut sandbox);
+    let run = run_id_from_data(&sandbox);
+    let address = restart(&mut sandbox);
+    wait_run_state(&sandbox, &address, &run, "paused");
+}
+
 fn fsync_line(mode: &str) -> String {
     format!("flow_journal_fsync = {mode}\n")
 }
@@ -876,4 +975,23 @@ fn real_sigkill_subflow_intent_event() {
 #[test]
 fn real_sigkill_subflow_intent_tick() {
     real_kill_subflow_intent("tick");
+}
+#[test]
+fn real_sigkill_idempotent_writer_event() {
+    real_kill_idempotent_writer("event");
+}
+
+#[test]
+fn real_sigkill_idempotent_writer_tick() {
+    real_kill_idempotent_writer("tick");
+}
+
+#[test]
+fn real_sigkill_non_idempotent_writer_event() {
+    real_kill_non_idempotent_writer("event");
+}
+
+#[test]
+fn real_sigkill_non_idempotent_writer_tick() {
+    real_kill_non_idempotent_writer("tick");
 }

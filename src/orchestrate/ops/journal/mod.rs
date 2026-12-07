@@ -113,7 +113,7 @@ impl fmt::Display for Error {
                 write!(formatter, "journal snapshot is {bytes} bytes, limit {max}")
             }
             Error::Meta { path, detail } => {
-                write!(formatter, "journal meta {}: {detail}", path.display())
+                write!(formatter, "journal {}: {detail}", path.display())
             }
             Error::Corrupt {
                 segment,

@@ -324,17 +324,22 @@ impl ActiveRun {
         let Some(journal) = self.journal.as_mut() else {
             return true;
         };
-        let point = kind.type_name();
-        let step = match &kind {
-            EventKind::StepDispatched { step, .. }
-            | EventKind::StepCompleted { step, .. }
-            | EventKind::StepSettled { step, .. } => Some(step.clone()),
-            _ => None,
+        #[cfg(debug_assertions)]
+        let injected = {
+            let point = kind.type_name();
+            let step = match &kind {
+                EventKind::StepDispatched { step, .. }
+                | EventKind::StepCompleted { step, .. }
+                | EventKind::StepSettled { step, .. } => Some(step.clone()),
+                _ => None,
+            };
+            (point, step)
         };
         let result = journal.append(kind, now_ms).and_then(|()| journal.commit());
         match result {
             Ok(()) => {
-                crate::platform::test_fault::crash_if(point, step.as_deref());
+                #[cfg(debug_assertions)]
+                crate::platform::test_fault::crash_if(injected.0, injected.1.as_deref());
                 true
             }
             Err(error) => {

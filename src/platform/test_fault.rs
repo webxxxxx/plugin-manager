@@ -1,14 +1,14 @@
 //! 仅 debug 构建的确定性崩溃注入，供 #696 的真进程 kill 测试使用。
 //!
-//! 生产路径只在环境变量命中时触发；release 构建里函数直接返回。测试 daemon 用
-//! `SVCD_TEST_CRASH_AFTER=<event>`（可再加 `SVCD_TEST_CRASH_STEP=<step>`）在
-//! 指定事件落盘后立刻 `SIGKILL` 自己，避免用 sleep 去赌时序。
+//! 生产路径只在环境变量命中时触发；release 构建里 `crash_if` 是空函数，调用点
+//! 也由 `#[cfg(debug_assertions)]` 包住，不会把事件名/step 克隆带进 release。
+//! 测试 daemon 用 `SVCD_TEST_CRASH_AFTER=<event>`（可再加
+//! `SVCD_TEST_CRASH_STEP=<step>`）在指定事件落盘后立刻 `SIGKILL` 自己，避免用
+//! sleep 去赌时序。
 
 /// 事件/阶段名命中时立刻杀死当前进程。
+#[cfg(debug_assertions)]
 pub(crate) fn crash_if(point: &str, step: Option<&str>) {
-    if !cfg!(debug_assertions) {
-        return;
-    }
     let Ok(target) = std::env::var("SVCD_TEST_CRASH_AFTER") else {
         return;
     };
@@ -23,6 +23,11 @@ pub(crate) fn crash_if(point: &str, step: Option<&str>) {
     crash_now();
 }
 
+/// release 构建没有注入点。
+#[cfg(not(debug_assertions))]
+pub(crate) fn crash_if(_point: &str, _step: Option<&str>) {}
+
+#[cfg(debug_assertions)]
 fn crash_now() -> ! {
     #[cfg(unix)]
     {
