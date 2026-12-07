@@ -95,8 +95,8 @@ impl ActiveRun {
                 _ => {}
             }
         }
-        for index in item_index..len {
-            item_attempts[index] = attempts.get(&index).copied().unwrap_or(0);
+        for (index, attempt) in item_attempts.iter_mut().enumerate().skip(item_index) {
+            *attempt = attempts.get(&index).copied().unwrap_or(0);
         }
         if let Some(step) = self.steps.get_mut(id) {
             step.loop_state = Some(LoopState {

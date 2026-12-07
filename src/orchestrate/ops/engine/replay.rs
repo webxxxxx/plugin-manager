@@ -292,9 +292,9 @@ fn verify_run(
     let mut drift = Vec::new();
     let mut pruned = Vec::new();
     let mut loop_items: BTreeMap<String, Option<Vec<Value>>> = BTreeMap::new();
-    let mut settled: BTreeMap<(String, Option<u64>, Option<u64>), Option<Value>> = BTreeMap::new();
-    let mut replies: BTreeMap<(String, Option<u64>, Option<u64>), (Option<Value>, bool)> =
-        BTreeMap::new();
+    type ItemKey = (String, Option<u64>, Option<u64>);
+    let mut settled: BTreeMap<ItemKey, Option<Value>> = BTreeMap::new();
+    let mut replies: BTreeMap<ItemKey, (Option<Value>, bool)> = BTreeMap::new();
 
     for event in read.events_after_snapshot() {
         match &event.kind {

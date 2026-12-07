@@ -16,10 +16,10 @@ use crate::manage::{Domain, Strategy};
 use crate::platform::log::Level;
 use crate::wire::message::rpc;
 
-/// `svc.logs` defaults, shared by the wire parser. The CLI uses the same 200
-/// for `--lines`; the ceiling keeps one tool call from hauling a whole log
-/// file into a model's context.
-const DEFAULT_LOG_LINES: usize = 200;
+mod log;
+pub(crate) use log::log_tail;
+#[cfg(test)]
+pub(crate) use log::DEFAULT_LOG_LINES;
 
 /// One parsed control request: the id the response must echo, plus the
 /// command to run. The wire spelling is gone by the time this value exists.
@@ -522,42 +522,6 @@ fn optional_string(params: &Value, key: &str) -> Option<String> {
 
 fn optional_bool(params: &Value, key: &str) -> bool {
     params.get(key).and_then(Value::as_bool).unwrap_or(false)
-}
-
-/// `svc.logs` and `flow.logs` share the tail parameters: `lines` in
-/// `0..=MAX_TAIL_LINES` and a known `level`.
-#[allow(clippy::result_large_err)] // The response is the wire value.
-pub(crate) fn log_tail(
-    id: Option<Value>,
-    params: &Value,
-) -> Result<(usize, Option<Level>), rpc::Response> {
-    let level = match params.get("level").and_then(Value::as_str) {
-        Some(text) => Some(Level::parse(text).ok_or_else(|| {
-            rpc::err_data(
-                id.clone(),
-                -32602,
-                "unknown level",
-                Problem::Invalid.error_data(),
-            )
-        })?),
-        None => None,
-    };
-    let max = crate::platform::log::MAX_TAIL_LINES as u64;
-    let lines = match params.get("lines") {
-        Some(value) => value
-            .as_u64()
-            .filter(|lines| *lines <= max)
-            .ok_or_else(|| {
-                rpc::err_data(
-                    id,
-                    -32602,
-                    &format!("lines must be between 0 and {}", max),
-                    Problem::Invalid.error_data(),
-                )
-            })? as usize,
-        None => DEFAULT_LOG_LINES,
-    };
-    Ok((lines, level))
 }
 
 #[allow(clippy::result_large_err)] // The response is the wire value.
