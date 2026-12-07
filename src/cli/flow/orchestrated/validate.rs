@@ -6,6 +6,10 @@ pub(super) fn validate(config: &Config, path: &str, estimate: bool, json: bool) 
         Ok(definition) => definition,
         Err(code) => return code,
     };
+    #[cfg(feature = "flow-v4")]
+    if let Some(code) = validate_v4(&definition, estimate, json) {
+        return code;
+    }
     let method = if estimate {
         "flow.estimate"
     } else {
@@ -38,6 +42,43 @@ pub(super) fn validate(config: &Config, path: &str, estimate: bool, json: bool) 
         };
     }
     print_validation(&result)
+}
+
+/// `flow/2.x` 文档在本地校验，不经过 daemon：daemon 的 `flow.validate` 目前
+/// 只认 v1。CLI 名字仍是 `flow`，不新增 `flow4`。
+#[cfg(feature = "flow-v4")]
+fn validate_v4(definition: &Value, estimate: bool, json: bool) -> Option<i32> {
+    let ir = definition.get("ir")?.as_str()?;
+    if !ir.starts_with("flow/2.") {
+        return None;
+    }
+    if estimate {
+        eprintln!("flow: --estimate 暂不支持 flow/2.x");
+        return Some(EXIT_USAGE);
+    }
+    match crate::flow::validate::parse(definition.clone()) {
+        Ok(doc) => {
+            let hash = crate::flow::compile::content_hash(&doc);
+            if json {
+                let out = json!({"ok": true, "ir": doc.ir, "hash": hash});
+                println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+            } else {
+                println!("ok");
+            }
+            Some(EXIT_OK)
+        }
+        Err(issues) => {
+            if json {
+                let out = json!({"ok": false, "issues": issues});
+                println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+            } else {
+                for issue in issues {
+                    println!("{}: {} ({})", issue.code, issue.detail, issue.path);
+                }
+            }
+            Some(EXIT_SERVICE_ERROR)
+        }
+    }
 }
 
 /// 预检文本：先列问题，再给规模、target 与预算。

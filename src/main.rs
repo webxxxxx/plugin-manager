@@ -42,6 +42,8 @@ mod daemon;
 #[cfg(feature = "gui")]
 mod desktop;
 mod face;
+#[cfg(feature = "flow-v4")]
+mod flow;
 mod kernel;
 mod manage;
 #[cfg(feature = "flow")]

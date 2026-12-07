@@ -327,6 +327,11 @@
       "layer": "domain",
       "note": "#497：服务定义里的 flow 分支——静态模型（model/）、加载期校验与两阶段目标解析（check/）。只依赖 kernel；执行器与 run 记录是 #498 的 ops/"
     },
+    "flow": {
+      "concept": "orchestrate",
+      "layer": "domain",
+      "note": "ADR-0057：flow/2.0 的干净重写；迁移期与 orchestrate 并存，切换后删除旧模块"
+    },
     "cli": {
       "concept": "cli",
       "layer": "cli"
@@ -680,6 +685,10 @@
     "src/supervise/check/stop_reason.rs": "supervisor",
     "src/supervise/mod.rs": "supervise",
     "src/orchestrate/mod.rs": "orchestrate",
+    "src/flow/mod.rs": "flow",
+    "src/flow/doc.rs": "flow",
+    "src/flow/validate.rs": "flow",
+    "src/flow/compile.rs": "flow",
     "src/orchestrate/model/mod.rs": "orchestrate",
     "src/orchestrate/model/expr.rs": "orchestrate",
     "src/orchestrate/model/fanin.rs": "orchestrate",

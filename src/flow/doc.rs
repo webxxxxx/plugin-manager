@@ -1,0 +1,554 @@
+//! `flow/2.0` 的文档模型。
+//!
+//! 只放 IR 的静态形状：不读 registry、不解析 provider、不执行。
+
+use std::collections::BTreeMap;
+use std::fmt;
+
+use serde::de::{self, Deserializer, MapAccess, Visitor};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+pub const IR_MAJOR: &str = "flow/2";
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct FlowDoc {
+    pub ir: String,
+    pub id: String,
+    pub version: String,
+    #[serde(default)]
+    pub meta: Option<Meta>,
+    pub contract: Contract,
+    pub interface: Interface,
+    #[serde(default, rename = "const")]
+    pub constants: BTreeMap<String, Value>,
+    pub graph: Graph,
+    #[serde(default)]
+    pub extensions: BTreeMap<String, Value>,
+    #[serde(default)]
+    pub requires: Vec<String>,
+    #[serde(default)]
+    pub layout: Option<Value>,
+}
+
+impl FlowDoc {
+    pub fn major(&self) -> &str {
+        self.ir.split('.').next().unwrap_or("")
+    }
+
+    pub fn supported(&self) -> bool {
+        self.major() == IR_MAJOR
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Meta {
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub desc: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Contract {
+    #[serde(default)]
+    pub input: Value,
+    #[serde(default)]
+    pub output: Value,
+    #[serde(default)]
+    pub params: BTreeMap<String, Param>,
+    #[serde(default)]
+    pub secrets: Vec<Secret>,
+    #[serde(default)]
+    pub effect: Effect,
+    #[serde(default)]
+    pub idempotent: bool,
+    #[serde(default)]
+    pub limits: Limits,
+    #[serde(default)]
+    pub requirements: Requirements,
+    #[serde(default)]
+    pub recursion: Option<RecursionDecl>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Param {
+    pub schema: Value,
+    #[serde(default)]
+    pub default: Option<Value>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Secret {
+    pub name: String,
+    #[serde(default)]
+    pub required: bool,
+    #[serde(default)]
+    pub desc: String,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Effect {
+    #[default]
+    Read,
+    Write,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Limits {
+    #[serde(default)]
+    pub max_nodes: Option<u32>,
+    #[serde(default)]
+    pub max_depth: Option<u32>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Requirements {
+    #[serde(default)]
+    pub ui: UiRequirement,
+    #[serde(default)]
+    pub event_ingress: EventIngress,
+    #[serde(default)]
+    pub network: NetworkRequirement,
+    #[serde(default)]
+    pub memory: MemoryRequirement,
+    #[serde(default)]
+    pub storage: StorageRequirement,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum UiRequirement {
+    #[default]
+    Optional,
+    Required,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum EventIngress {
+    #[default]
+    Optional,
+    Required,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum NetworkRequirement {
+    #[default]
+    None,
+    Outbound,
+    Inbound,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryRequirement {
+    #[default]
+    Normal,
+    Small,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum StorageRequirement {
+    #[default]
+    Local,
+    Shared,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct RecursionDecl {
+    #[serde(default)]
+    pub measure: Option<String>,
+    #[serde(default)]
+    pub max_depth: Option<u32>,
+    #[serde(default)]
+    pub max_calls: Option<u32>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Interface {
+    #[serde(default)]
+    pub capability: Option<CapabilityEntry>,
+    #[serde(default)]
+    pub triggers: Vec<Trigger>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct CapabilityEntry {
+    pub name: String,
+    pub entry: String,
+    #[serde(default)]
+    pub output: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Trigger {
+    pub id: String,
+    pub kind: String,
+    #[serde(default)]
+    pub cron: Option<String>,
+    #[serde(default)]
+    pub tz: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Graph {
+    pub nodes: Vec<Node>,
+    #[serde(default)]
+    pub edges: Vec<Edge>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Node {
+    Task(TaskNode),
+    Value(ValueNode),
+    Region(RegionNode),
+    Subflow(SubflowNode),
+    Recursion(RecursionNode),
+    Human(HumanNode),
+    Wait(WaitNode),
+    Opaque(OpaqueNode),
+}
+
+impl Node {
+    pub fn common(&self) -> &NodeCommon {
+        match self {
+            Node::Task(node) => &node.common,
+            Node::Value(node) => &node.common,
+            Node::Region(node) => &node.common,
+            Node::Subflow(node) => &node.common,
+            Node::Recursion(node) => &node.common,
+            Node::Human(node) => &node.common,
+            Node::Wait(node) => &node.common,
+            Node::Opaque(node) => &node.common,
+        }
+    }
+
+    pub fn id(&self) -> &str {
+        &self.common().id
+    }
+
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Node::Task(_) => "task",
+            Node::Value(_) => "value",
+            Node::Region(_) => "region",
+            Node::Subflow(_) => "subflow",
+            Node::Recursion(_) => "recursion",
+            Node::Human(_) => "human",
+            Node::Wait(_) => "wait",
+            Node::Opaque(_) => "opaque",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+pub struct NodeCommon {
+    pub id: String,
+    #[serde(default)]
+    pub join: Join,
+    #[serde(default)]
+    pub on_error: OnError,
+    #[serde(default)]
+    pub extensions: BTreeMap<String, Value>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+pub struct TaskNode {
+    #[serde(flatten)]
+    pub common: NodeCommon,
+    pub uses: String,
+    #[serde(default = "empty_object", rename = "in")]
+    pub input: Value,
+    #[serde(default, rename = "out")]
+    pub output: Option<Value>,
+    #[serde(default)]
+    pub policy: Policy,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+pub struct ValueNode {
+    #[serde(flatten)]
+    pub common: NodeCommon,
+    #[serde(rename = "out")]
+    pub output: Value,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+pub struct RegionNode {
+    #[serde(flatten)]
+    pub common: NodeCommon,
+    pub mode: RegionMode,
+    #[serde(default, rename = "over")]
+    pub over: Option<Value>,
+    #[serde(default)]
+    pub max: Option<u32>,
+    #[serde(default)]
+    pub parallel: Option<u32>,
+    #[serde(default)]
+    pub max_failures: Option<u32>,
+    #[serde(default)]
+    pub body: Graph,
+    #[serde(default, rename = "out")]
+    pub output: Option<Value>,
+    #[serde(default)]
+    pub until: Option<Value>,
+    #[serde(default)]
+    pub state: Option<Value>,
+    #[serde(default)]
+    pub interval_ms: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RegionMode {
+    Sequence,
+    Parallel,
+    Map,
+    Loop,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+pub struct SubflowNode {
+    #[serde(flatten)]
+    pub common: NodeCommon,
+    pub flow: String,
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(default = "empty_object", rename = "in")]
+    pub input: Value,
+    #[serde(default, rename = "out")]
+    pub output: Option<Value>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+pub struct RecursionNode {
+    #[serde(flatten)]
+    pub common: NodeCommon,
+    pub mode: RecursionMode,
+    #[serde(default)]
+    pub max: Option<u32>,
+    #[serde(default)]
+    pub base: Option<Value>,
+    #[serde(default)]
+    pub base_out: Option<Value>,
+    #[serde(default)]
+    pub measure: Option<String>,
+    #[serde(default)]
+    pub until: Option<Value>,
+    #[serde(default)]
+    pub body: Graph,
+    #[serde(default, rename = "out")]
+    pub output: Option<Value>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RecursionMode {
+    Iterate,
+    Recurse,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+pub struct HumanNode {
+    #[serde(flatten)]
+    pub common: NodeCommon,
+    pub form: HumanForm,
+    #[serde(default)]
+    pub timeout_secs: Option<u64>,
+    #[serde(default)]
+    pub on_timeout: OnTimeout,
+    #[serde(default, rename = "out")]
+    pub output: Option<Value>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+pub struct HumanForm {
+    pub schema: Value,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum OnTimeout {
+    #[default]
+    Fail,
+    Cancel,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+pub struct WaitNode {
+    #[serde(flatten)]
+    pub common: NodeCommon,
+    #[serde(rename = "for")]
+    pub wait_for: WaitFor,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(untagged)]
+pub enum WaitFor {
+    Duration { duration_ms: u64 },
+    Signal { signal: String },
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+pub struct OpaqueNode {
+    #[serde(flatten)]
+    pub common: NodeCommon,
+    pub origin: OpaqueOrigin,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+pub struct OpaqueOrigin {
+    pub format: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+    #[serde(default)]
+    pub digest: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+pub struct Policy {
+    #[serde(default)]
+    pub timeout_secs: Option<u64>,
+    #[serde(default)]
+    pub retry: Option<RetryPolicy>,
+    #[serde(default)]
+    pub cache: Option<CachePolicy>,
+    #[serde(default)]
+    pub gate: bool,
+    #[serde(default)]
+    pub stream: Option<Value>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct RetryPolicy {
+    #[serde(default)]
+    pub attempts: Option<u8>,
+    #[serde(default)]
+    pub backoff_ms: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct CachePolicy {
+    #[serde(default)]
+    pub ttl_ms: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum OnError {
+    #[default]
+    Fail,
+    Continue,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Edge {
+    pub from: String,
+    pub to: String,
+    #[serde(default)]
+    pub on: EdgeOn,
+    #[serde(default)]
+    pub when: Option<Value>,
+    #[serde(default)]
+    pub port: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum EdgeOn {
+    #[default]
+    Success,
+    Failure,
+    Skipped,
+    Settled,
+}
+
+/// `join` 接受 `"all"`、`{"mode":"all"}` 与 `{"mode":"quorum","n":2}`。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub enum Join {
+    #[default]
+    All,
+    Any,
+    Quorum(u32),
+    BestEffort,
+    NoFailure,
+}
+
+impl<'de> Deserialize<'de> for Join {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct JoinVisitor;
+
+        impl<'de> Visitor<'de> for JoinVisitor {
+            type Value = Join;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("join mode string or object")
+            }
+
+            fn visit_str<E: de::Error>(self, value: &str) -> Result<Join, E> {
+                join_from_str(value).ok_or_else(|| E::custom(format!("unknown join mode {value}")))
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Join, A::Error> {
+                let mut mode: Option<String> = None;
+                let mut count: Option<u32> = None;
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "mode" => mode = Some(map.next_value()?),
+                        "n" | "count" => count = Some(map.next_value()?),
+                        other => {
+                            return Err(de::Error::custom(format!("unknown join field {other}")));
+                        }
+                    }
+                }
+                let mode = mode.ok_or_else(|| de::Error::custom("join object needs mode"))?;
+                match mode.as_str() {
+                    "quorum" => {
+                        let n = count.ok_or_else(|| de::Error::custom("quorum needs n"))?;
+                        Ok(Join::Quorum(n))
+                    }
+                    other => join_from_str(other)
+                        .ok_or_else(|| de::Error::custom(format!("unknown join mode {other}"))),
+                }
+            }
+        }
+
+        deserializer.deserialize_any(JoinVisitor)
+    }
+}
+
+fn join_from_str(value: &str) -> Option<Join> {
+    match value {
+        "all" => Some(Join::All),
+        "any" => Some(Join::Any),
+        "best_effort" => Some(Join::BestEffort),
+        "no_failure" => Some(Join::NoFailure),
+        _ => None,
+    }
+}
+
+fn empty_object() -> Value {
+    Value::Object(Default::default())
+}
