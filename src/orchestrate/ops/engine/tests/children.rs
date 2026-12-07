@@ -25,6 +25,7 @@ fn a_child_run_records_its_parent_run_and_step() {
         Invocation::new("run", json!({}), Duration::from_secs(5)).with_parent(ParentRef {
             run: "parent-1".into(),
             step: "call-child".into(),
+            ..Default::default()
         });
     let slot = harness.reply.clone();
     let done: ReplySink = Box::new(move |outcome| {
@@ -56,6 +57,7 @@ fn a_cancelled_parent_token_cancels_the_child_run() {
         Invocation::new("run", json!({}), Duration::from_secs(5)).with_parent(ParentRef {
             run: "parent-1".into(),
             step: "call-child".into(),
+            ..Default::default()
         });
     let cancel = invocation.cancel.clone();
     let slot = harness.reply.clone();
@@ -109,6 +111,7 @@ fn a_child_run_starts_while_the_root_limit_is_full() {
         Invocation::new("run", json!({}), Duration::from_secs(5)).with_parent(ParentRef {
             run: root,
             step: "one".into(),
+            ..Default::default()
         });
     let slot = harness.reply.clone();
     let done: ReplySink = Box::new(move |outcome| {
@@ -183,6 +186,7 @@ fn approving_a_paused_run_respects_the_root_limit_only_for_roots() {
         Invocation::new("run", json!({}), Duration::from_secs(5)).with_parent(ParentRef {
             run: "parent".into(),
             step: "one".into(),
+            ..Default::default()
         });
     let slot = harness.reply.clone();
     let done: ReplySink = Box::new(move |outcome| {
@@ -261,6 +265,7 @@ fn two_parents_calling_the_same_child_flow_serialize() {
         Invocation::new("run", json!({}), Duration::from_secs(5)).with_parent(ParentRef {
             run: "parent".into(),
             step: step.into(),
+            ..Default::default()
         })
     };
     first.call(parent("one"), None, done).expect("queued");
@@ -324,6 +329,7 @@ fn a_grandchild_records_the_child_as_its_parent() {
             Invocation::new("run", json!({}), Duration::from_secs(5)).with_parent(ParentRef {
                 run: parent,
                 step: "one".into(),
+                ..Default::default()
             }),
             None,
             done,
@@ -349,6 +355,7 @@ fn a_grandchild_records_the_child_as_its_parent() {
             Invocation::new("run", json!({}), Duration::from_secs(5)).with_parent(ParentRef {
                 run: child_id.clone(),
                 step: "run".into(),
+                ..Default::default()
             }),
             None,
             done,
@@ -394,6 +401,7 @@ fn a_paused_child_freezes_the_parent_step_timeout() {
         Invocation::new("run", json!({}), Duration::from_secs(30)).with_parent(ParentRef {
             run: parent.clone(),
             step: "one".into(),
+            ..Default::default()
         });
     let slot = harness.reply.clone();
     let done: ReplySink = Box::new(move |outcome| {
@@ -472,6 +480,7 @@ fn a_paused_child_is_cancelled_by_its_parent() {
         Invocation::new("run", json!({}), Duration::from_secs(5)).with_parent(ParentRef {
             run: "parent-1".into(),
             step: "call-child".into(),
+            ..Default::default()
         });
     let cancel = invocation.cancel.clone();
     let slot = harness.reply.clone();
@@ -521,6 +530,7 @@ fn a_queued_child_is_cancelled_before_admission() {
     let parent = ParentRef {
         run: "parent-1".into(),
         step: "call-child".into(),
+        ..Default::default()
     };
     let first_invocation =
         Invocation::new("run", json!({}), Duration::from_secs(5)).with_parent(parent.clone());

@@ -27,6 +27,9 @@ impl ActiveRun {
             binding: Some(binding),
             parent_run: self.record.parent_run.clone(),
             parent_step: self.record.parent_step.clone(),
+            parent_attempt: self.record.parent_attempt,
+            parent_item: self.record.parent_item,
+            parent_round: self.record.parent_round,
         };
         let mut journal =
             RunJournal::open(journal_store, &self.record.id).map_err(|error| error.to_string())?;
@@ -70,6 +73,7 @@ impl ActiveRun {
         item: Option<u64>,
         input: Option<&str>,
         idempotency: Option<&str>,
+        child: Option<&str>,
         now_ms: u64,
         env: &mut RunEnv,
     ) -> bool {
@@ -84,6 +88,7 @@ impl ActiveRun {
             revision: None,
             idempotency: idempotency.map(str::to_string),
             round: item.is_none().then(|| self.repeat_round(id)).flatten(),
+            child: child.map(str::to_string),
         };
         self.append_forced(kind, now_ms, env)
     }
@@ -294,12 +299,14 @@ impl ActiveRun {
         &mut self,
         state: RunState,
         error: Option<&RunError>,
+        output: Option<&str>,
         now_ms: u64,
         env: &mut RunEnv,
     ) -> bool {
         let kind = EventKind::RunFinished {
             state,
             error: error.cloned(),
+            output: output.map(str::to_string),
         };
         self.append_forced(kind, now_ms, env)
     }
@@ -474,6 +481,39 @@ impl ActiveRun {
                     .map(|blob| (id.clone(), Value::String(blob.clone())))
             })
             .collect();
+        // #700：compact 会删掉 `step.dispatched`，在飞 subflow 的 child 绑定必须
+        // 留在 snapshot 里，否则恢复会把它当成「没有绑定」而 fail closed。
+        let mut children: Vec<Value> = Vec::new();
+        for (id, step) in &self.steps {
+            for (key, child) in &step.children {
+                let live = match key {
+                    super::super::ChildKey::Step => step.state == StepState::Running,
+                    super::super::ChildKey::Item(index) => {
+                        step.loop_state
+                            .as_ref()
+                            .and_then(|state| state.status.get(*index as usize))
+                            == Some(&super::super::LoopItemStatus::Inflight)
+                    }
+                    super::super::ChildKey::Round(_) => step.state == StepState::Running,
+                };
+                if !live {
+                    continue;
+                }
+                let mut entry = serde_json::Map::new();
+                entry.insert("step".into(), Value::String(id.clone()));
+                entry.insert("child".into(), Value::String(child.clone()));
+                match key {
+                    super::super::ChildKey::Step => {}
+                    super::super::ChildKey::Item(index) => {
+                        entry.insert("item".into(), Value::from(*index));
+                    }
+                    super::super::ChildKey::Round(round) => {
+                        entry.insert("round".into(), Value::from(*round));
+                    }
+                }
+                children.push(Value::Object(entry));
+            }
+        }
         let mut loops = serde_json::Map::new();
         let mut repeats = serde_json::Map::new();
         for (id, step) in &self.steps {
@@ -523,9 +563,20 @@ impl ActiveRun {
                 );
             }
             if let Some(repeat_state) = step.repeat_state.as_ref() {
+                // 在飞的那一轮也要留 child 绑定（#700），否则 compact 之后
+                // 恢复只能把它当未知轮重派。
+                let dispatched = step
+                    .children
+                    .get(&super::super::ChildKey::Round(
+                        u64::from(repeat_state.rounds) + 1,
+                    ))
+                    .cloned();
                 repeats.insert(
                     id.clone(),
-                    serde_json::json!({"rounds": repeat_state.rounds}),
+                    serde_json::json!({
+                        "rounds": repeat_state.rounds,
+                        "child": dispatched,
+                    }),
                 );
             }
         }
@@ -534,6 +585,7 @@ impl ActiveRun {
             "record": serde_json::to_value(&self.record).ok()?,
             "inputs": inputs,
             "outputs": outputs,
+            "children": children,
             "loops": loops,
             "repeats": repeats,
             // compact 会删掉 run.queued；把恢复 run 需要的几项留在 snapshot 里。
@@ -544,6 +596,9 @@ impl ActiveRun {
                 "trigger": serde_json::to_value(&self.record.trigger).ok()?,
                 "parent_run": self.record.parent_run,
                 "parent_step": self.record.parent_step,
+                "parent_attempt": self.record.parent_attempt,
+                "parent_item": self.record.parent_item,
+                "parent_round": self.record.parent_round,
             },
         }))
     }

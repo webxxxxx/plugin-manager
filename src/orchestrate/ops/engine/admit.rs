@@ -30,7 +30,18 @@ impl Engine {
             }
             return;
         }
-        let id = self.next_id();
+        // #700：子流调用在父 step 派发前就定好了 child id；按它建 run，
+        // 同 id 已存在则不重复建（恢复时「同一次派发」的幂等创建）。
+        let parent = enqueue.parent;
+        let preallocated = parent.as_ref().and_then(|parent| parent.child.clone());
+        let id = match preallocated {
+            Some(id) if self.runs.contains_key(&id) || self.get(&id).is_some() => {
+                self.queued.fetch_sub(1, Ordering::SeqCst);
+                return;
+            }
+            Some(id) => id,
+            None => self.next_id(),
+        };
         let captured = crate::orchestrate::ops::run::capture_input(
             &self.store,
             &mut self.log,
@@ -50,9 +61,16 @@ impl Engine {
             self.settings.parallel_steps,
             self.retention,
             self.budget.eval,
-            enqueue.parent,
+            parent.clone(),
             enqueue.cancel,
         );
+        // 父 step 的这次派发坐标进 run 记录与 run.queued，便于 journal/snapshot
+        // 直接读出 (step, item, attempt) 绑定（#700）。
+        if let Some(parent) = parent {
+            run.record.parent_attempt = (parent.attempt > 0).then_some(parent.attempt);
+            run.record.parent_item = parent.item;
+            run.record.parent_round = parent.round;
+        }
         captured.apply(&mut run.record);
         if let Err(detail) = run.start_journal(&self.journal, &self.store, clock.epoch_ms()) {
             // journal 写不进去就 fail closed：不入队、不返回 run id。

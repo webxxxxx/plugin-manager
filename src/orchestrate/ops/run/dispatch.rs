@@ -40,6 +40,22 @@ impl ActiveRun {
         self.plan_for(self.flow.step(id)?)
     }
 
+    /// 这次派发在父 step 里的身份（#700）：loop item 用 item，repeat 用轮次，
+    /// 其余是普通 step。同一 key 的 child 绑定在子 run 收尾前一直有效。
+    fn dispatch_child_key(&self, id: &str, index: Option<usize>) -> ChildKey {
+        if let Some(index) = index {
+            return ChildKey::Item(index as u64);
+        }
+        match self
+            .steps
+            .get(id)
+            .and_then(|step| step.repeat_state.as_ref())
+        {
+            Some(repeat) => ChildKey::Round(u64::from(repeat.rounds) + 1),
+            None => ChildKey::Step,
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn dispatch(
         &mut self,
@@ -188,6 +204,23 @@ impl ActiveRun {
         let Some(input_blob) = self.blob_for(&input, clock.epoch_ms(), env) else {
             return true;
         };
+        // #700：子流 step 在这次派发前先定下 child run id，并与 attempt/item/round
+        // 一起写进 `step.dispatched`；恢复靠它确定性重接，而不是反查历史 child。
+        let child_key = self.dispatch_child_key(id, index);
+        let round = match child_key {
+            ChildKey::Round(round) => Some(round),
+            _ => None,
+        };
+        let composite = calls.is_composite(&plan.target.service);
+        let child = match self
+            .steps
+            .get_mut(id)
+            .and_then(|step| step.forced_children.remove(&child_key))
+        {
+            Some(child) => Some(child),
+            None if composite => Some(env.ids.mint()),
+            None => None,
+        };
         let target_name = format!("{}.{}", plan.target.service, plan.target.capability);
         if !self.record_dispatched(
             id,
@@ -196,11 +229,15 @@ impl ActiveRun {
             index.map(|index| index as u64),
             Some(&input_blob),
             idempotency.as_deref(),
+            child.as_deref(),
             clock.epoch_ms(),
             env,
         ) {
             // journal 写失败：fail closed，不派发。
             return true;
+        }
+        if let (Some(child), Some(step)) = (&child, self.steps.get_mut(id)) {
+            step.children.insert(child_key, child.clone());
         }
         // A declared stream policy accumulates this attempt's data events; a
         // retry creates a fresh accumulator, so fold restarts from null.
@@ -287,6 +324,10 @@ impl ActiveRun {
         let parent = crate::kernel::contract::ParentRef {
             run: self.record.id.clone(),
             step: id.to_string(),
+            attempt,
+            item: index.map(|index| index as u64),
+            round,
+            child: child.clone(),
         };
         match calls.invoke(
             &self.record.flow,
@@ -318,6 +359,10 @@ impl ActiveRun {
             }
             Err(error) => {
                 release_target(env, &plan.target.service);
+                // 调用没送出去：child 没有被创建，别把这次绑定留给恢复（#700）。
+                if let Some(step) = self.steps.get_mut(id) {
+                    step.children.remove(&child_key);
+                }
                 let failure = error.into_failure();
                 if let Some(index) = index {
                     if let Some(state) = self

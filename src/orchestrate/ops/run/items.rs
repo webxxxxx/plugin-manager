@@ -15,7 +15,7 @@ impl ActiveRun {
         &mut self,
         id: &str,
         replay: LoopReplay,
-        child: Option<&str>,
+        outcomes: &std::collections::BTreeMap<String, ChildOutcome>,
         now: Now,
         clock: &Clock,
         env: &mut RunEnv,
@@ -205,14 +205,68 @@ impl ActiveRun {
         };
         let facts = calls.target(&target.service, &target.capability);
         let retryable = facts.is_some_and(|facts| facts.effect == Effect::Read || facts.idempotent);
+        let composite = calls.is_composite(&target.service);
         let mut pause: Option<String> = None;
         for index in dispatched {
-            // 这一项可能已经调起 child run：重试会再建一条，停给操作员。
-            if let Some(child) = child {
-                if pause.is_none() {
-                    pause = Some(format!(
-                        "step {id} has child run {child}; retrying would create a duplicate child run"
-                    ));
+            let key = ChildKey::Item(index as u64);
+            if composite {
+                // #700：逐项按自己的 child 绑定结算，不再整步暂停。
+                let child = self
+                    .steps
+                    .get(id)
+                    .and_then(|step| step.children.get(&key))
+                    .cloned();
+                match child {
+                    Some(child) => match outcomes.get(&child) {
+                        Some(outcome) => {
+                            match self.settle_child(id, key, &child, outcome, now, clock, env) {
+                                ChildSettle::Alive => {
+                                    // 还在飞：计入 inflight，防止并发槽被重复占用。
+                                    if let Some(state) = self
+                                        .steps
+                                        .get_mut(id)
+                                        .and_then(|step| step.loop_state.as_mut())
+                                    {
+                                        state.inflight.insert(index);
+                                    }
+                                }
+                                ChildSettle::Blocked(detail) => pause = Some(detail),
+                                ChildSettle::Done => {}
+                            }
+                        }
+                        None => {
+                            // 这一项的 child 从未创建：复用同一个 id 重派。
+                            if let Some(state) = self.steps.get_mut(id) {
+                                state.children.remove(&key);
+                                state.forced_children.insert(key, child.clone());
+                            }
+                            if let Some(state) = self
+                                .steps
+                                .get_mut(id)
+                                .and_then(|step| step.loop_state.as_mut())
+                            {
+                                state.status[index] = LoopItemStatus::Pending;
+                                state.attempts[index] = state.attempts[index].saturating_sub(1);
+                            }
+                            log_line(
+                                env.log,
+                                clock.epoch_ms(),
+                                Level::Warn,
+                                &format!(
+                                    "run {} loop item {index} of step {id} dispatched child {child} but it was never created: redispatching",
+                                    self.record.id
+                                ),
+                            );
+                        }
+                    },
+                    None => {
+                        pause = Some(format!(
+                            "loop item {index} of step {id} was dispatched before subflow child binding existed; resolve it with flow.recover"
+                        ));
+                    }
+                }
+                if self.finished {
+                    return;
                 }
                 continue;
             }
@@ -265,7 +319,7 @@ impl ActiveRun {
         &mut self,
         id: &str,
         replay: RepeatReplay,
-        child: Option<&str>,
+        outcomes: &std::collections::BTreeMap<String, ChildOutcome>,
         now: Now,
         clock: &Clock,
         env: &mut RunEnv,
@@ -288,21 +342,77 @@ impl ActiveRun {
                 .target
                 .as_ref()
                 .and_then(|target| calls.target(&target.service, &target.capability));
-            // 这一轮可能已经调起 child run：重试会再建一条，停给操作员。
-            if let Some(child) = child {
-                if let Some(step_run) = self.steps.get_mut(id) {
-                    step_run.recovered_round = Some(round);
-                    step_run.facts = facts;
+            // #700：复合目标按这一轮记下的 child id 结算，不再按 step 反查。
+            let composite = step_def
+                .target
+                .as_ref()
+                .is_some_and(|target| calls.is_composite(&target.service));
+            if composite {
+                let key = ChildKey::Round(round);
+                let child = self
+                    .steps
+                    .get(id)
+                    .and_then(|step| step.children.get(&key))
+                    .cloned();
+                match child {
+                    Some(child) => match outcomes.get(&child) {
+                        Some(outcome) => {
+                            match self.settle_child(id, key, &child, outcome, now, clock, env) {
+                                ChildSettle::Alive => {
+                                    if let Some(step_run) = self.steps.get_mut(id) {
+                                        step_run.repeat_state = Some(RepeatState {
+                                            rounds: round.saturating_sub(1) as u32,
+                                            next_at_ms: None,
+                                        });
+                                        step_run.facts = facts;
+                                    }
+                                }
+                                ChildSettle::Blocked(detail) => {
+                                    if let Some(step_run) = self.steps.get_mut(id) {
+                                        step_run.recovered_round = Some(round);
+                                        step_run.facts = facts;
+                                    }
+                                    self.pause_interrupted(id, &detail, now, clock, env);
+                                }
+                                ChildSettle::Done => {}
+                            }
+                        }
+                        None => {
+                            // 这一轮的 child 从未创建：复用同一个 id 重派。
+                            if let Some(step_run) = self.steps.get_mut(id) {
+                                step_run.repeat_state = Some(RepeatState {
+                                    rounds: round.saturating_sub(1) as u32,
+                                    next_at_ms: None,
+                                });
+                                step_run.state = StepState::Pending;
+                                step_run.attempts = step_run.attempts.saturating_sub(1);
+                                step_run.facts = facts;
+                                step_run.retry_at_ms = None;
+                                step_run.children.remove(&key);
+                                step_run.forced_children.insert(key, child.clone());
+                            }
+                            log_line(
+                                env.log,
+                                clock.epoch_ms(),
+                                Level::Warn,
+                                &format!(
+                                    "run {} repeat round {round} of step {id} dispatched child {child} but it was never created: redispatching",
+                                    self.record.id
+                                ),
+                            );
+                        }
+                    },
+                    None => {
+                        let detail = format!(
+                            "repeat round {round} of step {id} was dispatched before subflow child binding existed; resolve it with flow.recover"
+                        );
+                        if let Some(step_run) = self.steps.get_mut(id) {
+                            step_run.recovered_round = Some(round);
+                            step_run.facts = facts;
+                        }
+                        self.pause_interrupted(id, &detail, now, clock, env);
+                    }
                 }
-                self.pause_interrupted(
-                    id,
-                    &format!(
-                        "step {id} has child run {child}; retrying would create a duplicate child run"
-                    ),
-                    now,
-                    clock,
-                    env,
-                );
                 return;
             }
             let retryable =

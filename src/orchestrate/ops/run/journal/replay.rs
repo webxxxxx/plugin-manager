@@ -168,7 +168,41 @@ impl ActiveRun {
                 for round in 1..=rounds {
                     replay.settled.insert(round);
                 }
+                // 在飞的那一轮：compact 后只能从 snapshot 读回它的 child 绑定（#700）。
+                if let Some(child) = snapshot.get("child").and_then(Value::as_str) {
+                    let round = rounds + 1;
+                    replay.dispatched_round = Some(round);
+                    step_run
+                        .children
+                        .insert(super::super::ChildKey::Round(round), child.to_string());
+                }
                 step_run.repeat_replay = Some(replay);
+            }
+        }
+        // 在飞 subflow 的 child 绑定（#700）：snapshot 的扁平表，key 与
+        // `step.dispatched` 的 item/round 对齐。
+        if let Some(children) = state.get("children").and_then(Value::as_array) {
+            for entry in children {
+                let Some(step) = entry.get("step").and_then(Value::as_str) else {
+                    continue;
+                };
+                let Some(child) = entry.get("child").and_then(Value::as_str) else {
+                    continue;
+                };
+                let Some(step_run) = self.steps.get_mut(step) else {
+                    continue;
+                };
+                let key = if let Some(item) = entry.get("item").and_then(Value::as_u64) {
+                    super::super::ChildKey::Item(item)
+                } else if let Some(round) = entry.get("round").and_then(Value::as_u64) {
+                    if let Some(replay) = step_run.repeat_replay.as_mut() {
+                        replay.dispatched_round = Some(round);
+                    }
+                    super::super::ChildKey::Round(round)
+                } else {
+                    super::super::ChildKey::Step
+                };
+                step_run.children.insert(key, child.to_string());
             }
         }
     }
@@ -180,6 +214,9 @@ impl ActiveRun {
                 trigger,
                 parent_run,
                 parent_step,
+                parent_attempt,
+                parent_item,
+                parent_round,
                 ..
             } => {
                 if !flow.is_empty() {
@@ -190,6 +227,9 @@ impl ActiveRun {
                 }
                 self.record.parent_run = parent_run.clone();
                 self.record.parent_step = parent_step.clone();
+                self.record.parent_attempt = *parent_attempt;
+                self.record.parent_item = *parent_item;
+                self.record.parent_round = *parent_round;
                 self.record.queued_at = event.at.clone();
             }
             EventKind::RunStarted => {
@@ -222,8 +262,17 @@ impl ActiveRun {
                 attempt,
                 item,
                 round,
+                child,
                 ..
             } => {
+                if let (Some(step_run), Some(child)) = (self.steps.get_mut(step), child) {
+                    let key = match (item, round) {
+                        (Some(index), _) => super::super::ChildKey::Item(*index),
+                        (_, Some(round)) => super::super::ChildKey::Round(*round),
+                        _ => super::super::ChildKey::Step,
+                    };
+                    step_run.children.insert(key, child.clone());
+                }
                 if let Some(index) = item {
                     // #693：这一项进入在飞状态；后面的 completed 会覆盖它。
                     if let Some(step_run) = self.steps.get_mut(step) {
@@ -270,6 +319,14 @@ impl ActiveRun {
                 round,
                 ..
             } => {
+                if let Some(step_run) = self.steps.get_mut(step) {
+                    let key = match (item, round) {
+                        (Some(index), _) => super::super::ChildKey::Item(*index),
+                        (_, Some(round)) => super::super::ChildKey::Round(*round),
+                        _ => super::super::ChildKey::Step,
+                    };
+                    step_run.children.remove(&key);
+                }
                 let value = output.as_deref().and_then(|blob| read_blob(store, blob));
                 if let Some(index) = item {
                     if let Some(step_run) = self.steps.get_mut(step) {
@@ -329,6 +386,14 @@ impl ActiveRun {
                 class,
                 detail,
             } => {
+                if let Some(step_run) = self.steps.get_mut(step) {
+                    let key = match (item, round) {
+                        (Some(index), _) => super::super::ChildKey::Item(*index as u64),
+                        (_, Some(round)) => super::super::ChildKey::Round(*round),
+                        _ => super::super::ChildKey::Step,
+                    };
+                    step_run.children.remove(&key);
+                }
                 if let Some(index) = item {
                     if let Some(step_run) = self.steps.get_mut(step) {
                         let value = output.as_deref().and_then(|blob| read_blob(store, blob));
@@ -447,9 +512,14 @@ impl ActiveRun {
                     self.record.steps[index].operator = true;
                 }
             }
-            EventKind::RunFinished { state, error } => {
+            EventKind::RunFinished {
+                state,
+                error,
+                output,
+            } => {
                 self.record.state = *state;
                 self.record.error = error.clone();
+                self.record.reply_blob = output.clone();
                 self.record.finished_at = Some(event.at.clone());
             }
             EventKind::NotificationQueued { target, kind, .. } => {

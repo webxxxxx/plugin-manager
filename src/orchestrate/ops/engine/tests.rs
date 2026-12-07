@@ -318,6 +318,7 @@ impl Harness {
 
 mod authority;
 mod children;
+mod children_recovery;
 mod eval_budget;
 mod events;
 mod execution;

@@ -41,6 +41,8 @@ impl Engine {
             target_in_flight: &mut self.target_in_flight,
             target_limits: &self.target_limits,
             cache: &self.cache,
+
+            ids: &self.ids,
         }
     }
 
@@ -164,9 +166,12 @@ impl Engine {
             &self.store,
             now_ms,
         );
-        if let Some((parent_run, parent_step)) = parent {
-            run.record.parent_run = Some(parent_run);
-            run.record.parent_step = Some(parent_step);
+        if let Some(parent) = parent {
+            run.record.parent_run = Some(parent.run);
+            run.record.parent_step = Some(parent.step);
+            run.record.parent_attempt = (parent.attempt > 0).then_some(parent.attempt);
+            run.record.parent_item = parent.item;
+            run.record.parent_round = parent.round;
         }
         match RunJournal::open(&self.journal, id) {
             Ok(journal) => run.attach_journal(journal),
@@ -291,7 +296,8 @@ pub(super) struct QueuedFields {
     pub(super) input_value: Option<Value>,
     pub(super) binding: Option<String>,
     pub(super) trigger: crate::orchestrate::model::run::Trigger,
-    pub(super) parent: Option<(String, String)>,
+    /// 父 run / step 与这次派发的坐标（#700）；顶层 run 为 None。
+    pub(super) parent: Option<crate::kernel::contract::ParentRef>,
 }
 
 /// 最后一条 run.queued 的字段；没有就是不可恢复。
@@ -320,6 +326,9 @@ pub(super) fn queued_fields(read: &JournalRead) -> Option<QueuedFields> {
         binding,
         parent_run,
         parent_step,
+        parent_attempt,
+        parent_item,
+        parent_round,
         ..
     } = &event.kind
     else {
@@ -338,7 +347,17 @@ pub(super) fn queued_fields(read: &JournalRead) -> Option<QueuedFields> {
                 source: "recovered".into(),
             },
         ),
-        parent: parent_run.clone().zip(parent_step.clone()),
+        parent: parent_run
+            .clone()
+            .zip(parent_step.clone())
+            .map(|(run, step)| crate::kernel::contract::ParentRef {
+                run,
+                step,
+                attempt: parent_attempt.unwrap_or(0),
+                item: *parent_item,
+                round: *parent_round,
+                child: None,
+            }),
     })
 }
 
@@ -378,10 +397,17 @@ fn snapshot_queued(read: &JournalRead) -> Option<QueuedFields> {
             source: "recovered".into(),
         });
     let parent = queued.and_then(|queued| {
-        Some((
-            queued.get("parent_run")?.as_str()?.to_string(),
-            queued.get("parent_step")?.as_str()?.to_string(),
-        ))
+        Some(crate::kernel::contract::ParentRef {
+            run: queued.get("parent_run")?.as_str()?.to_string(),
+            step: queued.get("parent_step")?.as_str()?.to_string(),
+            attempt: queued
+                .get("parent_attempt")
+                .and_then(Value::as_u64)
+                .map_or(0, |attempt| attempt as u32),
+            item: queued.get("parent_item").and_then(Value::as_u64),
+            round: queued.get("parent_round").and_then(Value::as_u64),
+            child: None,
+        })
     });
     Some(QueuedFields {
         flow,

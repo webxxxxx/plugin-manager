@@ -26,8 +26,8 @@ use crate::platform::clock::{iso8601, Clock, Now};
 use crate::platform::log::Level;
 
 use super::{
-    eval_failure, ActiveRun, ItemReplay, LoopReplay, RecoveredCompletion, RepeatReplay,
-    RetentionSettings, RoundReplay, RunEnv,
+    eval_failure, ActiveRun, ChildKey, ChildOutcome, ChildSettle, ItemReplay, LoopReplay,
+    RecoveredCompletion, RepeatReplay, RepeatState, RetentionSettings, RoundReplay, RunEnv,
 };
 
 mod events;

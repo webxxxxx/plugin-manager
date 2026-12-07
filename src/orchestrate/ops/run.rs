@@ -27,7 +27,7 @@ use super::eval::{evaluate_bool_in, evaluate_in, EvalCaps, EvalError, EvalWork, 
 use super::log_line;
 use dispatch::release_target;
 
-pub(crate) use env::{RetentionSettings, RetryLimits, RunBudget, RunEnd, RunEnv};
+pub(crate) use env::{RetentionSettings, RetryLimits, RunBudget, RunEnd, RunEnv, RunIds};
 use env::{MAX_LOOP_FAILURES, PREVIEW_BYTES};
 pub(crate) use journal::{put_blob, read_blob, RunJournal};
 pub(crate) use settle::preview;
@@ -103,6 +103,12 @@ struct StepRun {
     journal_output: Option<String>,
     /// 恢复重试沿用的幂等键（#692）：同一 step/item 的每次 attempt 共用。
     idempotency: Option<String>,
+    /// 这一次派发预分配给子 run 的 id（#700）。key 区分同一 step 的不同
+    /// attempt/item/round；恢复靠它认出「这次派发已经建了哪条 child」。
+    /// 只有复合目标会进这张表。
+    children: BTreeMap<ChildKey, String>,
+    /// 恢复时要求「复用这个 child id 再派发」的暂存（#700）。派发成功即消费。
+    forced_children: BTreeMap<ChildKey, String>,
     /// 崩溃在 step.completed 之后、step.settled 之前：结果已经在 journal 里，
     /// 恢复时直接按它结算，不重放调用（#692）。
     recovered_completion: Option<RecoveredCompletion>,
@@ -112,6 +118,45 @@ struct StepRun {
     repeat_replay: Option<RepeatReplay>,
     /// 暂停在某个未知 repeat 轮次上（#693）；等 flow.recover。
     recovered_round: Option<u64>,
+}
+
+/// 一次 subflow 派发的身份（#700）：同一 step 的 attempt 由 `step.attempts`
+/// 区分，item/round 进 key。父 journal 的 `step.dispatched` 与子 run 记录都
+/// 用这套坐标对齐。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum ChildKey {
+    /// 普通 step（非 loop / repeat）。
+    Step,
+    /// loop 的第 index 项。
+    Item(u64),
+    /// repeat 的第 round 轮（1 起）。
+    Round(u64),
+}
+
+/// 一次 child 结算尝试的结果（#700）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ChildSettle {
+    /// child 已终态并结算，或本来就不是本次要等的 child。
+    Done,
+    /// child 还在跑，继续等。
+    Alive,
+    /// 读不回 / 找不到 child：fail closed，由调用方暂停并点名。
+    Blocked(String),
+}
+
+/// 父 step 恢复时对已派发 child 的判定（#700）。
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum ChildOutcome {
+    /// child run 还在引擎里（queued / running / paused）。
+    Alive,
+    /// child 已经成功：用它终态 reply 结算父 step。
+    Succeeded(Value),
+    /// child 已失败：按既有失败策略结算父 step。
+    Failed { class: String, detail: String },
+    /// child 被外部取消（不是父取消的级联）。
+    Cancelled { detail: String },
+    /// child 记录在，但 reply / 记录读不回：fail closed，不静默重派。
+    Unreadable { detail: String },
 }
 
 /// loop item 在 journal 里的最后状态（#693）。

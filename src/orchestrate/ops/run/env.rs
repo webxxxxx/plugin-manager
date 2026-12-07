@@ -1,6 +1,6 @@
 //! The run call environment and terminal outcome (#518 split).
 
-use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Sender, SyncSender};
 use std::sync::Arc;
 
@@ -53,7 +53,32 @@ pub(crate) struct RetryLimits {
     pub backoff_max_ms: u64,
 }
 
+/// 进程内 run id 分配器。顶层 run 与预分配的子 run 走同一个序列，避免重号；
+/// 引擎重启后 boot_ms/pid 变化，自然与上一进程的 id 区分开。
+pub(crate) struct RunIds {
+    boot_ms: u64,
+    pid: u32,
+    seq: AtomicU64,
+}
+
+impl RunIds {
+    pub(crate) fn new(boot_ms: u64, pid: u32) -> RunIds {
+        RunIds {
+            boot_ms,
+            pid,
+            seq: AtomicU64::new(0),
+        }
+    }
+
+    pub(crate) fn mint(&self) -> String {
+        let seq = self.seq.fetch_add(1, Ordering::Relaxed);
+        format!("r-{}-{}-{}", self.boot_ms, self.pid, seq)
+    }
+}
+
 pub(crate) struct RunEnv<'a> {
+    /// 这次派发要创建子 run 时用的 id 分配器（#700）。
+    pub ids: &'a RunIds,
     pub store: &'a FileStore,
     pub log: &'a mut Option<LogSink>,
     pub done: Sender<StepDone>,

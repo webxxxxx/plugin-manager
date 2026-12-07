@@ -278,6 +278,10 @@ fn record(id: &str, state: RunState, queued_at: &str) -> RunRecord {
         resumed_force: false,
         parent_run: None,
         parent_step: None,
+        parent_attempt: None,
+        parent_item: None,
+        parent_round: None,
+        reply_blob: None,
     }
 }
 

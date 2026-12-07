@@ -369,10 +369,21 @@ impl ProgressToken {
 
 /// 子流的父引用：父 run 与父 step（#589）。只用于记录与取消传播，
 /// 不进表达式面。
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// #700 起还带上这次派发的坐标（attempt / item / round）与预分配给子 run 的
+/// id：子 run 的记录与 journal 靠它们指回「哪一次派发」，恢复才能确定性重接。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ParentRef {
     pub run: String,
     pub step: String,
+    /// 父 step 的 attempt（1 起）；非 flow 调用为 0。
+    pub attempt: u32,
+    /// loop item 下标。
+    pub item: Option<u64>,
+    /// repeat 轮次（1 起）。
+    pub round: Option<u64>,
+    /// 预分配给子 run 的 id；非复合调用为 `None`。
+    pub child: Option<String>,
 }
 
 /// 谁发起了这次调用。

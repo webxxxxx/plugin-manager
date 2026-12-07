@@ -60,6 +60,12 @@ impl ActiveRun {
             id,
             parent_run: parent.as_ref().map(|parent| parent.run.clone()),
             parent_step: parent.as_ref().map(|parent| parent.step.clone()),
+            parent_attempt: parent
+                .as_ref()
+                .and_then(|parent| (parent.attempt > 0).then_some(parent.attempt)),
+            parent_item: parent.as_ref().and_then(|parent| parent.item),
+            parent_round: parent.as_ref().and_then(|parent| parent.round),
+            reply_blob: None,
             flow: service.clone(),
             trigger,
             state: RunState::Queued,
@@ -122,6 +128,8 @@ impl ActiveRun {
                     stream: None,
                     journal_output: None,
                     idempotency: None,
+                    children: BTreeMap::new(),
+                    forced_children: BTreeMap::new(),
                     recovered_completion: None,
                     loop_replay: None,
                     repeat_replay: None,
@@ -263,6 +271,10 @@ impl ActiveRun {
             if !self.record_result(&done, Some(index as u64), now_ms, env) {
                 return;
             }
+            // 这一项已收尾，child 绑定失效（#700）。
+            if let Some(state) = self.steps.get_mut(&done.step) {
+                state.children.remove(&ChildKey::Item(index as u64));
+            }
             if !done.cached {
                 if let Some(service) = &service {
                     release_target(env, service);
@@ -295,6 +307,17 @@ impl ActiveRun {
         // #692：先把调用结果写进 journal，再结算。
         if !self.record_result(&done, None, now_ms, env) {
             return;
+        }
+        // 这一步已收尾，child 绑定失效（#700）；repeat 的 key 是轮次。
+        if let Some(state) = self.steps.get_mut(&done.step) {
+            state.children.remove(&ChildKey::Step);
+            let round = state
+                .repeat_state
+                .as_ref()
+                .map(|repeat| u64::from(repeat.rounds) + 1);
+            if let Some(round) = round {
+                state.children.remove(&ChildKey::Round(round));
+            }
         }
         if !done.cached {
             if let Some(service) = &service {

@@ -60,6 +60,7 @@ fn dispatched(step: &str) -> EventKind {
         revision: Some(blob_ref('e')),
         idempotency: Some("r-1:fetch".into()),
         round: None,
+        child: None,
     }
 }
 
@@ -622,6 +623,7 @@ fn a_thousand_item_loop_compacts_and_continues() {
                     revision: None,
                     idempotency: None,
                     round: None,
+                    child: None,
                 },
                 AT + item,
             )
@@ -654,6 +656,7 @@ fn a_thousand_item_loop_compacts_and_continues() {
             EventKind::RunFinished {
                 state: RunState::Succeeded,
                 error: None,
+                output: None,
             },
             AT + 1_000,
         )
@@ -720,6 +723,9 @@ fn every_event_variant_round_trips_the_schema() {
             binding: Some(blob_ref('f')),
             parent_run: None,
             parent_step: None,
+            parent_attempt: None,
+            parent_item: None,
+            parent_round: None,
         },
         EventKind::RunStarted,
         EventKind::StepAdmitted {
@@ -772,6 +778,7 @@ fn every_event_variant_round_trips_the_schema() {
                 class: "target_error".into(),
                 detail: "boom".into(),
             }),
+            output: None,
         },
         EventKind::NotificationQueued {
             target: "url.post".into(),

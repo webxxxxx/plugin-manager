@@ -51,6 +51,12 @@ pub trait StepCalls {
     /// The flow service's current binding, to detect a definition change before
     /// a queued run starts.
     fn binding(&self, service: &str) -> Option<Value>;
+
+    /// 目标服务是不是另一条 flow（子流，#700）。只有真实 registry 知道答案；
+    /// 测试替身默认 false，复合测试载体覆盖它。
+    fn is_composite(&self, _service: &str) -> bool {
+        false
+    }
     /// 目标服务的契约版本；进缓存键，升级后不命中旧值（#594）。
     /// 默认 `None`（测试替身可以不给）。
     fn version(&self, _service: &str) -> Option<String> {

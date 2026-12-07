@@ -190,7 +190,7 @@ fn summarize(event: &Event, store: &FileStore) -> Value {
             row["note"] = serde_json::json!(note);
             blob_summary(&mut row, "output", output.as_deref(), store);
         }
-        EventKind::RunFinished { state, error } => {
+        EventKind::RunFinished { state, error, .. } => {
             row["state"] = serde_json::json!(state);
             row["error"] = serde_json::json!(error);
         }

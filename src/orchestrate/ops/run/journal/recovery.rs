@@ -96,7 +96,7 @@ impl ActiveRun {
         clock: &Clock,
         env: &mut RunEnv,
         calls: &mut dyn crate::orchestrate::ops::calls::StepCalls,
-        children: &std::collections::BTreeMap<String, String>,
+        outcomes: &std::collections::BTreeMap<String, ChildOutcome>,
     ) {
         if !std::mem::take(&mut self.pending_triage) {
             return;
@@ -131,9 +131,9 @@ impl ActiveRun {
                 .get_mut(&id)
                 .and_then(|step| step.loop_replay.take());
             if let Some(replay) = replay {
-                let child = children.get(&id).map(String::as_str);
-                self.recover_loop_items(&id, replay, child, now, clock, env, calls);
-                item_decision |= self.record.state == RunState::Paused || self.finished;
+                self.recover_loop_items(&id, replay, outcomes, now, clock, env, calls);
+                item_decision |=
+                    self.record.state == RunState::Paused || self.finished || self.has_children();
                 continue;
             }
             let replay = self
@@ -141,20 +141,77 @@ impl ActiveRun {
                 .get_mut(&id)
                 .and_then(|step| step.repeat_replay.take());
             if let Some(replay) = replay {
-                let child = children.get(&id).map(String::as_str);
-                self.recover_repeat(&id, replay, child, now, clock, env, calls);
-                item_decision |= self.record.state == RunState::Paused || self.finished;
+                self.recover_repeat(&id, replay, outcomes, now, clock, env, calls);
+                item_decision |=
+                    self.record.state == RunState::Paused || self.finished || self.has_children();
                 continue;
             }
-            // 子流：这一步的 child run 还活着，重派会再建一条 child。
-            // completion / loop / repeat 分支已经先处理完，不会扣住可结算的结果。
-            if let Some(child) = children.get(&id) {
-                pause = Some((
-                    id.clone(),
-                    format!(
-                        "step {id} has child run {child}; retrying would create a duplicate child run"
-                    ),
-                ));
+            // #700：复合目标按这次派发记下的 child id 结算，不再按 step 反查。
+            let composite = self
+                .flow
+                .step(&id)
+                .and_then(|step| step.target.as_ref())
+                .map(|target| (target.service.clone(), target.capability.clone()))
+                .filter(|(service, _)| calls.is_composite(service));
+            if let Some((service, capability)) = composite {
+                let child = self
+                    .steps
+                    .get(&id)
+                    .and_then(|step| step.children.get(&ChildKey::Step))
+                    .cloned();
+                match child {
+                    Some(child) => match outcomes.get(&child) {
+                        Some(outcome) => match self.settle_child(
+                            &id,
+                            ChildKey::Step,
+                            &child,
+                            outcome,
+                            now,
+                            clock,
+                            env,
+                        ) {
+                            ChildSettle::Alive => {}
+                            ChildSettle::Blocked(detail) => pause = Some((id.clone(), detail)),
+                            ChildSettle::Done => {}
+                        },
+                        None => {
+                            // child 还从未创建出来（崩在 invoke 前后）：复用同一个
+                            // id 重派，不新增 attempt。
+                            let facts = calls.target(&service, &capability);
+                            if let Some(state) = self.steps.get_mut(&id) {
+                                state.state = StepState::Pending;
+                                state.attempts = state.attempts.saturating_sub(1);
+                                state.retry_at_ms = None;
+                                state.facts = facts;
+                                state.children.remove(&ChildKey::Step);
+                                state.forced_children.insert(ChildKey::Step, child.clone());
+                            }
+                            if let Some(index) = self.record_index(&id) {
+                                self.record.steps[index].state = StepState::Pending;
+                            }
+                            log_line(
+                                env.log,
+                                clock.epoch_ms(),
+                                Level::Warn,
+                                &format!(
+                                    "run {} step {id} dispatched child {child} but it was never created: redispatching",
+                                    self.record.id
+                                ),
+                            );
+                        }
+                    },
+                    None => {
+                        pause = Some((
+                            id.clone(),
+                            format!(
+                                "step {id} was dispatched before subflow child binding existed; resolve it with flow.recover"
+                            ),
+                        ));
+                    }
+                }
+                // reattach 或已结算都算「这一步有决定了」：别再记一条
+                // “retried automatically” 的 run.resumed。
+                item_decision = true;
                 continue;
             }
             let Some(step) = self.flow.step(&id) else {
@@ -309,5 +366,276 @@ impl ActiveRun {
         journal
             .compact(state, now_ms)
             .map_err(|error| error.to_string())
+    }
+}
+
+/// #700：子流 reply 重接与在飞 child 的结算。
+impl ActiveRun {
+    /// 这条 run 里所有已派发 subflow 的 child id（恢复时用来解析 child 状态）。
+    pub(crate) fn child_ids(&self) -> Vec<String> {
+        let mut ids: Vec<String> = self
+            .steps
+            .values()
+            .flat_map(|step| step.children.values().cloned())
+            .collect();
+        ids.sort();
+        ids.dedup();
+        ids
+    }
+
+    pub(crate) fn has_children(&self) -> bool {
+        self.steps.values().any(|step| !step.children.is_empty())
+    }
+
+    /// `flow.recover --retry` 的守卫（#700）：目标 step 还有本次派发的 child
+    /// 绑定时拒绝重派，避免再建一条 child。旧 journal 没有绑定，不挡。
+    pub(crate) fn child_blocking_retry(&self, step: Option<&str>) -> Option<(String, String)> {
+        for (id, state) in &self.steps {
+            if step.is_some_and(|target| target != id) {
+                continue;
+            }
+            if let Some((_, child)) = state.children.iter().next() {
+                return Some((id.clone(), child.clone()));
+            }
+        }
+        None
+    }
+
+    /// (step, key, child id)：当前仍挂着、且没有内存 token 的 subflow 派发。
+    /// 有 token 的派发还握着原来的 `ReplySink`，交给 `apply_done` 收尾；这里
+    /// 再结算会把 target 并发槽漏掉（token 的 done 到场后也会被当陈旧结果丢掉）。
+    pub(crate) fn unsettled_children(&self) -> Vec<(String, ChildKey, String)> {
+        let mut out = Vec::new();
+        for (id, step) in &self.steps {
+            for (key, child) in &step.children {
+                let live = match key {
+                    ChildKey::Item(index) => step
+                        .loop_state
+                        .as_ref()
+                        .is_some_and(|state| state.tokens.contains_key(&(*index as usize))),
+                    ChildKey::Round(_) | ChildKey::Step => step.token.is_some(),
+                };
+                if live {
+                    continue;
+                }
+                out.push((id.clone(), *key, child.clone()));
+            }
+        }
+        out
+    }
+
+    /// 对仍在飞的 child 做一次结算（#700）：终态就写 `step.completed` 并按
+    /// success/failed/cancelled 结算；活着就继续等；读不回来就 fail closed。
+    pub(crate) fn settle_ready_children(
+        &mut self,
+        outcomes: &std::collections::BTreeMap<String, ChildOutcome>,
+        now: Now,
+        clock: &Clock,
+        env: &mut RunEnv,
+    ) {
+        for (id, key, child) in self.unsettled_children() {
+            // 同一 tick 刚派发、还没过准入的 child 还没有 run 记录：下一 tick
+            // 再看。恢复路径里「从未创建」由 triage 负责重派，不在这里判死。
+            let Some(outcome) = outcomes.get(&child) else {
+                continue;
+            };
+            match self.settle_child(&id, key, &child, outcome, now, clock, env) {
+                ChildSettle::Done | ChildSettle::Alive => {}
+                ChildSettle::Blocked(detail) => {
+                    self.pause_interrupted(&id, &detail, now, clock, env);
+                    return;
+                }
+            }
+            if self.finished {
+                return;
+            }
+        }
+    }
+
+    /// 一个 child 的结算入口；调用方负责在 `Blocked` 时暂停 run。
+    pub(crate) fn settle_child(
+        &mut self,
+        id: &str,
+        key: ChildKey,
+        child: &str,
+        outcome: &ChildOutcome,
+        now: Now,
+        clock: &Clock,
+        env: &mut RunEnv,
+    ) -> ChildSettle {
+        match outcome {
+            ChildOutcome::Alive => ChildSettle::Alive,
+            ChildOutcome::Unreadable { detail } => ChildSettle::Blocked(detail.clone()),
+            ChildOutcome::Succeeded(reply) => {
+                self.settle_child_success(id, key, reply.clone(), now, clock, env);
+                ChildSettle::Done
+            }
+            ChildOutcome::Failed { class, detail } => {
+                // journal 只带 class/detail；重试形状按 class 的默认值还原，
+                // 让父 step 的 retry 策略与正常失败路径一致。
+                let class = Class::from_str(class).unwrap_or(Class::ImplementationError);
+                let failure = Failure::new(class, class.default_retry(), detail.clone());
+                self.settle_child_failure(id, key, failure, now, clock, env);
+                ChildSettle::Done
+            }
+            ChildOutcome::Cancelled { detail } => {
+                let failure = Failure::new(
+                    Class::Cancelled,
+                    Retry::Never,
+                    format!("child run {child} cancelled: {detail}"),
+                );
+                self.settle_child_failure(id, key, failure, now, clock, env);
+                ChildSettle::Done
+            }
+        }
+    }
+
+    fn child_attempt(&self, id: &str, key: ChildKey) -> u32 {
+        match key {
+            ChildKey::Item(index) => self
+                .steps
+                .get(id)
+                .and_then(|step| step.loop_state.as_ref())
+                .and_then(|state| state.attempts.get(index as usize))
+                .map(|attempt| *attempt)
+                .unwrap_or(0),
+            _ => self.steps.get(id).map(|step| step.attempts).unwrap_or(0),
+        }
+    }
+
+    fn set_round_for_child(&mut self, id: &str, key: ChildKey) {
+        if let ChildKey::Round(round) = key {
+            if let Some(step) = self.steps.get_mut(id) {
+                step.repeat_state = Some(RepeatState {
+                    rounds: round.saturating_sub(1) as u32,
+                    next_at_ms: None,
+                });
+            }
+        }
+    }
+
+    fn settle_child_success(
+        &mut self,
+        id: &str,
+        key: ChildKey,
+        reply: Value,
+        now: Now,
+        clock: &Clock,
+        env: &mut RunEnv,
+    ) {
+        let now_ms = clock.epoch_ms();
+        let attempt = self.child_attempt(id, key);
+        let Some(blob) = self.blob_for(&reply, now_ms, env) else {
+            return;
+        };
+        self.set_round_for_child(id, key);
+        let item = match key {
+            ChildKey::Item(index) => Some(index),
+            _ => None,
+        };
+        if !self.record_completed(
+            id,
+            attempt,
+            item,
+            StepState::Succeeded,
+            Some(&blob),
+            None,
+            None,
+            false,
+            now_ms,
+            env,
+        ) {
+            return;
+        }
+        if let Some(step) = self.steps.get_mut(id) {
+            step.children.remove(&key);
+        }
+        self.clear_child_live(id, key);
+        match key {
+            ChildKey::Item(index) => {
+                self.loop_item_succeeded(id, index as usize, reply, now, clock, env)
+            }
+            ChildKey::Round(_) => self.repeat_round_done(id, reply, now, clock, env),
+            ChildKey::Step => {
+                let output = match self.flow.step(id).and_then(|step| step.output.as_ref()) {
+                    None => reply,
+                    Some(mapping) => match self.eval_output(mapping, &reply, None, None) {
+                        Ok(output) => output,
+                        Err(error) => {
+                            self.fail_step(id, eval_failure(error), now, clock, env);
+                            return;
+                        }
+                    },
+                };
+                self.succeed_step(id, output, now_ms, clock, env);
+            }
+        }
+    }
+
+    fn settle_child_failure(
+        &mut self,
+        id: &str,
+        key: ChildKey,
+        failure: Failure,
+        now: Now,
+        clock: &Clock,
+        env: &mut RunEnv,
+    ) {
+        let now_ms = clock.epoch_ms();
+        let attempt = self.child_attempt(id, key);
+        self.set_round_for_child(id, key);
+        let item = match key {
+            ChildKey::Item(index) => Some(index),
+            _ => None,
+        };
+        let class = failure.class.as_str().to_string();
+        let detail = failure.detail.clone();
+        if !self.record_completed(
+            id,
+            attempt,
+            item,
+            StepState::Failed,
+            None,
+            Some(&class),
+            Some(&detail),
+            false,
+            now_ms,
+            env,
+        ) {
+            return;
+        }
+        if let Some(step) = self.steps.get_mut(id) {
+            step.children.remove(&key);
+        }
+        self.clear_child_live(id, key);
+        match key {
+            ChildKey::Item(index) => {
+                self.fail_loop_item(id, index as usize, failure, now, clock, env)
+            }
+            _ => self.fail_step(id, failure, now, clock, env),
+        }
+    }
+
+    /// child 收尾后清掉内存里的在飞痕迹：loop item 的 inflight/token/deadline，
+    /// 普通 step / repeat 的 token 与 deadline（#700）。
+    fn clear_child_live(&mut self, id: &str, key: ChildKey) {
+        let Some(step) = self.steps.get_mut(id) else {
+            return;
+        };
+        match key {
+            ChildKey::Item(index) => {
+                if let Some(state) = step.loop_state.as_mut() {
+                    let index = index as usize;
+                    state.inflight.remove(&index);
+                    state.tokens.remove(&index);
+                    state.deadlines.remove(&index);
+                    state.retry_at[index] = None;
+                }
+            }
+            ChildKey::Round(_) | ChildKey::Step => {
+                step.token = None;
+                step.deadline_ms = None;
+            }
+        }
     }
 }
