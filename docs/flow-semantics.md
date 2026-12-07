@@ -473,8 +473,8 @@ loop/repeat 的恢复粒度是 item/round（#693）：
 - **audit replay**：`flow.replay <run>` 只读返回时间线（事件、输入/输出摘要、
   attempt/item/round/class/detail），不调用能力（#693）。
 - **result replay**：`flow.resume <run> [--from <step|step#item>] [--force]` 用 journal
-  里的上游输出重跑下游；产出新 run（`resumed_from` / `resumed_step` /
-  `resumed_item`）。不再依赖 v2 checkpoint（#693）。
+  与 compact snapshot 里的上游输出重跑下游；产出新 run（`resumed_from` / `resumed_step` /
+  `resumed_item`）。不再依赖 v2 checkpoint（#693）；compact 删掉的前缀从 snapshot 继承（#697）。
 - **verify replay**：`flow.replay <run> --verify` 用记录的输入重算 `input` /
   `output` 映射并与摘要比较；不一致报 `replay drift`。
 - **不做 deterministic replay**：表达式封闭确定性，插件副作用不可重放；记录结果即可。
@@ -554,8 +554,8 @@ loop/repeat 的恢复粒度是 item/round（#693）：
   操作员用 `flow.journal.compact` 或提高上限后 resume。
 - **`compact`**：在安全边界写 snapshot（正常 step 边界；大 loop 允许 item 边界），
   切新 segment，删掉 snapshot 之前的 segment；写 `journal.truncated{from,to}`。
-  replay 在缺口处显式提示；`flow.resume` 需要继承被删区间里的 output 时拒绝，
-  用 `--from` 把该 step 一起重跑则允许；不删未 snapshot 的尾部。
+  replay 在缺口处显式提示；`flow.resume` 从 snapshot 继承被删区间里的 step/item
+  output，已 prune 的输出仍拒绝 `output_pruned`；不删未 snapshot 的尾部。
 - **`fail`**：终态失败，保留 journal 现场，不删。
 - 分段是硬要求：单文件 append-only 不能安全删前缀；用
   `<run>.journal.<first_seq>.jsonl` + `journal.meta`。

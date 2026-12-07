@@ -264,7 +264,7 @@ step 的 `cache: true`：只读、无 stream 的步骤按 (target, 解析后的�
 _Avoid_: 记忆化、结果缓存、预计算
 
 **journal（运行日志）**:
-每条 run 一个或多个 append-only 事件段 `<data>/flow-runs/<id>.journal.<first_seq>.jsonl`，加 `<id>.journal.meta` 与 `<id>.snapshot.<seq>.json`；step 输入/输出走 blob，journal 只存 `sha256:` 引用。v3 里它是权威状态，`<run>.json` 是从它重建的只读快照（ADR-0055）。store/reader 见 #691；#692 已把 writer/reader 接进引擎（启动恢复、`flow.recover`、通知 outbox），run 行为切到 journal；`flow.resume` 也在 #693 改成 journal 驱动；v2 checkpoint 的代码、配置、管理工具与控制台展示已在 #695 删除，旧目录不读不写。
+每条 run 一个或多个 append-only 事件段 `<data>/flow-runs/<id>.journal.<first_seq>.jsonl`，加 `<id>.journal.meta` 与 `<id>.snapshot.<seq>.json`；step 输入/输出走 blob，journal 只存 `sha256:` 引用。v3 里它是权威状态，`<run>.json` 是从它重建的只读快照（ADR-0055）。store/reader 见 #691；#692 已把 writer/reader 接进引擎（启动恢复、`flow.recover`、通知 outbox），run 行为切到 journal；`flow.resume` 也在 #693 改成 journal 驱动，compact 删掉的前缀从 snapshot 继承（#697）；v2 checkpoint 的代码、配置、管理工具与控制台展示已在 #695 删除，旧目录不读不写。
 _Avoid_: 日志（`flows.log` 是审计线）、checkpoint
 
 **保留与 prune（Retention / prune）**:
@@ -281,8 +281,7 @@ _Avoid_: resume、重连、重启
 
 **重跑（Rerun / Resume）**:
 `flow.resume <run> [--from <step>] [--force]`：从一条**已结束** run 的持久状态继续，产出**新 run**（`resumed_from` + `resumed_step`），旧记录只读。带 `--from` 时从任意有持久状态的 step 往下重跑：上游复用 mapped output，下游闭包重算；不带 `--from` 时沿用「失败/中断的那步往下」。binding 变了、或非幂等写没 `--force` 都会拒绝。重跑会绕过 step 缓存，否则旧缓存会让重跑变成空操作。v3 从 journal 读上游输出
-（#693），不再依赖 checkpoint；loop/repeat 不再是「不可恢复点」，`--from
-step#item` 从某一项继续。
+（#693），compact 删掉的前缀从 snapshot 继承（#697），不再依赖 checkpoint；loop/repeat 不再是「不可恢复点」，`--from step#item` 从某一项继续。
 _Avoid_: 回滚、原地重跑、重试一次
 
 **target 名额（Target slot）**:

@@ -616,6 +616,40 @@ fn a_restart_keeps_a_pruned_loop_item_unavailable_to_resume() {
     assert!(resume(&mut harness, &flows, &id, Some("each#0"), true).is_ok());
 }
 
+/// compact 把 loop 的 item 结算折进 snapshot，成功边界又 prune 了 item blob：
+/// `--from each#2` 需要继承 0/1 时必须报 output_pruned（#697）。
+#[test]
+fn a_compacted_snapshot_keeps_a_pruned_loop_item_unavailable_to_resume() {
+    let mut harness = Harness::new(Settings {
+        flow_journal_max_events: Some(1),
+        flow_journal_on_exceed: Some(crate::platform::settings::JournalOnExceed::Compact),
+        ..settings_with_loop_items(LoopItems::Failed)
+    });
+    harness.fake = Fake::default().with_target("a.get", Effect::Read, true);
+    let mut flows = Flows::new();
+    let id = submit_flow(&mut harness, &mut flows, loop_flow(4, 0));
+    drive_loop(&mut harness, &BTreeSet::new());
+    assert!(
+        journal_text(&harness, &id).contains("journal.truncated"),
+        "the run must have compacted: {}",
+        journal_text(&harness, &id)
+    );
+
+    let before = harness.engine.list().len();
+    let error =
+        resume(&mut harness, &flows, &id, Some("each#2"), true).expect_err("item 0/1 已被 prune");
+    assert!(
+        error.to_string().contains("output_pruned"),
+        "must name output_pruned: {error}"
+    );
+    assert_eq!(
+        harness.engine.list().len(),
+        before,
+        "a refused resume must not leave a queued run behind"
+    );
+    assert!(resume(&mut harness, &flows, &id, Some("each#0"), true).is_ok());
+}
+
 #[test]
 fn resume_refuses_a_pruned_upstream_step_output() {
     let mut harness = Harness::new(settings());

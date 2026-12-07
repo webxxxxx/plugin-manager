@@ -225,6 +225,13 @@ pub(crate) struct ItemSeed {
     pub(crate) pruned: bool,
 }
 
+impl ItemSeed {
+    /// 这一项的 output 是否已经不能继承：逻辑 prune，或 blob 引用读不回。
+    pub(crate) fn unavailable(&self) -> bool {
+        self.pruned || (self.value.is_none() && self.blob.is_some())
+    }
+}
+
 /// journal 里已经记下的调用结果（#692）：恢复时只要跑 output 映射与结算。
 #[derive(Clone)]
 pub(super) struct RecoveredCompletion {
