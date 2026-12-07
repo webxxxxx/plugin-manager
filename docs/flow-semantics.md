@@ -381,7 +381,7 @@ run 级预算失败（调用/字节）走“立即取消”路径：未 settle �
 - 一次批准只放行当前 step 的**第一次**派发；loop/repeat 后续的 item/round 不再停。
 - paused 不占 `flow_max_runs` / 每流名额；批准/继续时重新竞争名额，竞争失败返回 `None`。
 - 值节点不能声明 `gate`（加载期拒绝）；`cache` 命中也要先过闸。
-- `flow_pause_timeout_secs` 到期按取消处理（gate 与 manual；`interrupted` / `journal_limit` 仍按各自恢复路径超时）。
+- `flow_pause_timeout_secs` 到期按取消处理；`manual` 暂停不受它影响，gate / interrupted / journal_limit 仍按各自路径计时。
 - `interrupted` 的 `flow.recover` 动作见 §10.3；`gate` 仍只走 `flow.approve`。
 
 ### 9.3 子流
