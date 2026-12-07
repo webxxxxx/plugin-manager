@@ -471,6 +471,25 @@ fn the_ring_size_is_configurable() {
 }
 
 #[test]
+fn a_manual_pause_is_not_cancelled_by_the_pause_timeout() {
+    let mut settings = settings();
+    settings.flow_pause_timeout_secs = Some(1);
+    let mut harness = Harness::new(settings);
+    harness.fake = Fake::default().with_target("a.get", Effect::Read, true);
+    let flow = json!({"steps": [step("first", "a.get")]});
+    let id = harness.submit("f", flow, json!({}), Value::Null);
+    harness.tick();
+    assert!(harness.engine.pause_run(&id, harness.now, &harness.clock));
+    harness.advance(5);
+    harness.tick();
+    assert_eq!(
+        harness.engine.get(&id).expect("run").state,
+        RunState::Paused,
+        "manual pauses wait for the operator, not flow_pause_timeout_secs"
+    );
+}
+
+#[test]
 fn two_independent_steps_run_before_their_join() {
     let mut harness = Harness::new(settings());
     harness.fake = Fake::default()
