@@ -3811,6 +3811,58 @@ const CHECKS = [
     },
   },
   {
+    id: "run-status-column-keeps-two-columns",
+    run(page) {
+      const row = functionBody(page, "flowRow");
+      for (const needle of [
+        "flowEl('span', 'flow-run-state')",
+        "'flow-run-detail muted'",
+        "runState.appendChild(runStateTag(run))",
+        "flowDuration(run) + ' · ' + flowAgo",
+      ]) {
+        if (!row.includes(needle)) {
+          throw new Error("the run status cell lost its stable columns: " + needle);
+        }
+      }
+      if (!/const runState = flowEl\('span', 'flow-run-state'\);\s*if \(run\) runState\.appendChild\(runStateTag\(run\)\);\s*line\.appendChild\(runState\);/.test(row)) {
+        throw new Error("the empty run state cell is not appended on the no-run path");
+      }
+      const grid = cssRule(page, ".flow-run");
+      if (!grid || !/grid-template-columns:\s*\d+px\s+minmax\(0,\s*1fr\)/.test(grid)) {
+        throw new Error("the run status cell is not a fixed badge + detail grid");
+      }
+      const state = cssRule(page, ".flow-run-state");
+      if (!state || !/display:\s*flex/.test(state) || !/justify-content:\s*center/.test(state)) {
+        throw new Error("run badges are not centered in their fixed column");
+      }
+      const detail = cssRule(page, ".flow-run-detail");
+      if (!detail || !/font-variant-numeric:\s*tabular-nums/.test(detail)) {
+        throw new Error("run duration digits are not tabular, so the text jitters");
+      }
+      return "the run status cell keeps a fixed, centered badge column and tabular detail";
+    },
+    mutate(page) {
+      return page.replace("grid-template-columns:88px", "grid-template-columns:auto");
+    },
+  },
+  {
+    id: "running-run-badge-is-not-success-green",
+    run(page) {
+      const map = /const RUN_TAG = \{[^}]*\};/.exec(page);
+      if (!map || !map[0].includes("running:'info'")) {
+        throw new Error("running still uses the success tag class");
+      }
+      const rule = cssRule(page, ".tag.info");
+      if (!rule || !/background:var\(--brand-soft\)/.test(rule) || !/color:var\(--brand\)/.test(rule)) {
+        throw new Error("the running tag has no blue style of its own");
+      }
+      return "running runs use a blue badge; success keeps the green one";
+    },
+    mutate(page) {
+      return page.replace("running:'info'", "running:'on'");
+    },
+  },
+  {
     id: "flow-state-labels-are-chinese",
     run(page) {
       const run = functionBody(page, "runStateTag");
