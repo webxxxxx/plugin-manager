@@ -236,6 +236,16 @@ pub enum Command {
     FlowCancel {
         run: String,
     },
+    /// Pause a running run; only later scheduling stops.
+    #[cfg(feature = "flow")]
+    FlowPause {
+        run: String,
+    },
+    /// Continue a run paused by an operator.
+    #[cfg(feature = "flow")]
+    FlowContinue {
+        run: String,
+    },
     /// Start one manual flow run (#499).
     #[cfg(feature = "flow")]
     FlowTrigger {

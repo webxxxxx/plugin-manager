@@ -126,7 +126,10 @@ function runFailures(run) {
 
 function runStateTag(run) {
   const state = runDisplayState(run);
-  const tag = flowTag(RUN_STATE_TEXT[state] || state, RUN_TAG[state] || 'off');
+  const text = state === 'paused' && run.pause_reason === 'manual'
+    ? '已暂停'
+    : (RUN_STATE_TEXT[state] || state);
+  const tag = flowTag(text, RUN_TAG[state] || 'off');
   if (state === 'partial') {
     const counts = runFailures(run);
     tag.title = '入口步骤成功，另有 ' + counts.failed + ' 个步骤失败、' + counts.skipped + ' 个跳过';
@@ -416,6 +419,19 @@ function flowLifecycle(flow) {
   };
 }
 
+// 操作列的暂停/恢复是 run 级动作：只有运行中的 run 能暂停，只有被操作员
+// 手动暂停的 run 能继续。gate/interrupted 的 paused 走各自审批/恢复入口。
+function runLifecycle(run) {
+  if (!run) return null;
+  if (run.state === 'running') {
+    return { kind: 'pause', label: '暂停', icon: 'pause' };
+  }
+  if (run.state === 'paused' && run.pause_reason === 'manual') {
+    return { kind: 'continue', label: '恢复', icon: 'resume' };
+  }
+  return null;
+}
+
 function flowRow(flow) {
   const tr = flowEl('tr');
   const lifecycle = flowLifecycle(flow);
@@ -494,12 +510,15 @@ function flowRow(flow) {
     title: '节点编辑器',
     run: function () { openFlowEditor(flow.id); }
   }));
-  box.appendChild(rowActionButton({
-    icon: lifecycle.icon,
-    label: lifecycle.label + ' ' + flow.id,
-    title: running ? '暂停（停止触发并取消活动 run）' : '恢复（重新装载触发器）',
-    run: function () { actFlow(flow.id, lifecycle.kind); }
-  }));
+  const runAction = runLifecycle(run);
+  if (runAction) {
+    box.appendChild(rowActionButton({
+      icon: runAction.icon,
+      label: runAction.label + ' ' + run.id,
+      title: runAction.kind === 'pause' ? '暂停这条运行（已派发的步骤继续收尾）' : '继续这条暂停的运行',
+      run: function () { actRun(run.id, runAction.kind); }
+    }));
+  }
   box.appendChild(rowActionButton({
     icon: 'history',
     label: '运行记录 ' + flow.id,
@@ -535,6 +554,30 @@ function actFlow(id, kind) {
     lock(false);
     refreshFlows();
   });
+}
+
+function actRun(id, kind) {
+  if (BUSY) return;
+  lock(true);
+  const label = kind === 'pause' ? '暂停' : '恢复';
+  api('/api/v1/runs/' + encodeURIComponent(id) + '/' + kind, { method: 'POST' })
+    .then(function () {
+      toast(label + ' ' + id + ' 成功', 'ok');
+    })
+    .catch(function (error) {
+      toast(label + ' ' + id + ' 失败：' + error.message, 'err');
+    })
+    .finally(function () {
+      lock(false);
+      refreshFlows();
+      if (RUN_HISTORY) {
+        api('/api/v1/runs').then(function (data) {
+          FLOW_RUNS = data.runs || [];
+          HISTORY_RUNS = data.runs || [];
+          renderRunHistory();
+        }).catch(function () {});
+      }
+    });
 }
 
 function deleteFlow(flow) {
@@ -946,6 +989,15 @@ function renderRunHistory() {
       title: '查看详情',
       run: function () { openRunDetail(state.flow, run.id); }
     }));
+    const runAction = runLifecycle(run);
+    if (runAction) {
+      actions.appendChild(rowActionButton({
+        icon: runAction.icon,
+        label: runAction.label + ' ' + run.id,
+        title: runAction.kind === 'pause' ? '暂停这条运行（已派发的步骤继续收尾）' : '继续这条暂停的运行',
+        run: function () { actRun(run.id, runAction.kind); }
+      }));
+    }
     const active = run.state === 'queued' || run.state === 'running';
     actions.appendChild(rowActionButton({
       icon: 'remove',

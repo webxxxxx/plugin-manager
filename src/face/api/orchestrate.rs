@@ -46,6 +46,8 @@ pub(super) static ROUTES: &[routes::ApiRouteDef] = &[
         false,
     ),
     routes::ApiRouteDef::api("POST", "/api/v1/runs/{id}/cancel", "flow_cancel", false),
+    routes::ApiRouteDef::api("POST", "/api/v1/runs/{id}/pause", "flow_pause", false),
+    routes::ApiRouteDef::api("POST", "/api/v1/runs/{id}/continue", "flow_continue", false),
     routes::ApiRouteDef::json("POST", "/api/v1/runs/{id}/resume", "flow_resume"),
     routes::ApiRouteDef::json("POST", "/api/v1/runs/{id}/approve", "flow_approve"),
     routes::ApiRouteDef::json("POST", "/api/v1/flows/{id}/trigger", "flow_trigger"),
@@ -92,6 +94,11 @@ pub(super) static HANDLERS: &[(&str, HandlerKind)] = &[
     ),
     ("flow_trigger", HandlerKind::Response(ApiFace::flow_trigger)),
     ("flow_cancel", HandlerKind::Response(ApiFace::flow_cancel)),
+    ("flow_pause", HandlerKind::Response(ApiFace::flow_pause)),
+    (
+        "flow_continue",
+        HandlerKind::Response(ApiFace::flow_continue),
+    ),
     ("flow_resume", HandlerKind::Response(ApiFace::flow_resume)),
     ("flow_approve", HandlerKind::Response(ApiFace::flow_approve)),
 ];
@@ -275,6 +282,22 @@ impl ApiFace {
         flow_rpc(self, call, "flow.cancel", json!({ "id": call.param("id") }))
     }
 
+    /// `POST /api/v1/runs/{id}/pause`: stop scheduling new steps on a running
+    /// run. In-flight steps still settle; the run stays paused until continue.
+    pub(super) fn flow_pause(&self, call: &ApiCall<'_>) -> Response {
+        flow_rpc(self, call, "flow.pause", json!({ "id": call.param("id") }))
+    }
+
+    /// `POST /api/v1/runs/{id}/continue`: continue a run paused by an operator.
+    pub(super) fn flow_continue(&self, call: &ApiCall<'_>) -> Response {
+        flow_rpc(
+            self,
+            call,
+            "flow.continue",
+            json!({ "id": call.param("id") }),
+        )
+    }
+
     /// `POST /api/v1/runs/{id}/resume`: continue a finished run from a step
     /// journal (#518/#695). `from` chooses the step; without it the daemon picks
     /// the failed/interrupted one. `force` is the non-idempotent-write gate.
@@ -362,6 +385,12 @@ impl ApiFace {
         absent(call)
     }
     pub(super) fn flow_cancel(&self, call: &ApiCall<'_>) -> Response {
+        absent(call)
+    }
+    pub(super) fn flow_pause(&self, call: &ApiCall<'_>) -> Response {
+        absent(call)
+    }
+    pub(super) fn flow_continue(&self, call: &ApiCall<'_>) -> Response {
         absent(call)
     }
     pub(super) fn flow_resume(&self, call: &ApiCall<'_>) -> Response {

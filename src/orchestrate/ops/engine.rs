@@ -519,6 +519,59 @@ impl Engine {
         true
     }
 
+    /// 控制台：暂停一条 Running run。只停后续调度，已派发 step 继续收尾。
+    pub fn pause_run(&mut self, id: &str, now: Now, clock: &Clock) -> bool {
+        let Some(mut run) = self.runs.remove(id) else {
+            return false;
+        };
+        let mut env = RunEnv {
+            store: &self.store,
+            log: &mut self.log,
+            done: self.done_tx.clone(),
+            events: self.event_tx.clone(),
+            queue_bytes: self.event_queue_bytes.clone(),
+            budget: self.budget,
+            retry: self.retry,
+            target_in_flight: &mut self.target_in_flight,
+            target_limits: &self.target_limits,
+            cache: &self.cache,
+            ids: &self.ids,
+        };
+        let paused = run.pause_manual(now, clock, &mut env);
+        self.runs.insert(id.to_string(), run);
+        if paused {
+            // 子 run 被操作员暂停时，父 step 的超时要跟着冻结（#589 × #591）。
+            self.freeze_paused_child(id, now);
+        }
+        paused
+    }
+
+    /// 控制台：继续一条由操作员手动暂停的 run。
+    pub fn continue_run(&mut self, id: &str, now: Now, clock: &Clock) -> bool {
+        let Some(mut run) = self.runs.remove(id) else {
+            return false;
+        };
+        let mut env = RunEnv {
+            store: &self.store,
+            log: &mut self.log,
+            done: self.done_tx.clone(),
+            events: self.event_tx.clone(),
+            queue_bytes: self.event_queue_bytes.clone(),
+            budget: self.budget,
+            retry: self.retry,
+            target_in_flight: &mut self.target_in_flight,
+            target_limits: &self.target_limits,
+            cache: &self.cache,
+            ids: &self.ids,
+        };
+        let continued = run.continue_manual(now, clock, &mut env);
+        self.runs.insert(id.to_string(), run);
+        if continued {
+            self.restore_child_suspensions(now);
+        }
+        continued
+    }
+
     /// Daemon shutdown: cancel every queued and running run and write records.
     pub fn shutdown(&mut self, clock: &Clock) {
         let ids: Vec<String> = self.runs.keys().cloned().collect();

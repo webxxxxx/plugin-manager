@@ -42,6 +42,8 @@ impl RunState {
 pub const PAUSE_GATE: &str = "gate";
 pub const PAUSE_INTERRUPTED: &str = "interrupted";
 pub const PAUSE_JOURNAL_LIMIT: &str = "journal_limit";
+/// 操作员从控制台手动暂停的 run；与 gate/interrupted 不同，恢复时直接续跑。
+pub const PAUSE_MANUAL: &str = "manual";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

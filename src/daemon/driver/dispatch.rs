@@ -268,6 +268,32 @@ impl Daemon {
                 }
             }
             #[cfg(feature = "flow")]
+            control::Command::FlowPause { run } => {
+                if self.engine.pause_run(&run, now, clock) {
+                    rpc::ok(id, json!({ "paused": true }))
+                } else {
+                    rpc::err_data(
+                        id,
+                        -32001,
+                        &format!("run cannot be paused (not running): {run}"),
+                        Problem::Conflict.error_data(),
+                    )
+                }
+            }
+            #[cfg(feature = "flow")]
+            control::Command::FlowContinue { run } => {
+                if self.engine.continue_run(&run, now, clock) {
+                    rpc::ok(id, json!({ "continued": true }))
+                } else {
+                    rpc::err_data(
+                        id,
+                        -32001,
+                        &format!("run cannot be continued (not paused by operator): {run}"),
+                        Problem::Conflict.error_data(),
+                    )
+                }
+            }
+            #[cfg(feature = "flow")]
             control::Command::FlowCancel { run } => {
                 if self.engine.cancel(&run, clock) {
                     rpc::ok(id, json!({ "cancelled": true }))

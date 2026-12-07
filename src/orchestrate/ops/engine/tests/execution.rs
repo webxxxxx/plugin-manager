@@ -394,6 +394,57 @@ fn clear_all_runs_deletes_every_finished_record() {
 }
 
 #[test]
+fn a_run_can_be_paused_and_continued_by_an_operator() {
+    let mut harness = Harness::new(settings());
+    harness.fake = Fake::default()
+        .with_target("a.get", Effect::Read, true)
+        .with_target("b.get", Effect::Read, true);
+    let flow = json!({"steps": [
+        step("first", "a.get"),
+        {"id": "second", "needs": ["first"], "target": "b.get"}
+    ]});
+    let id = harness.submit("f", flow, json!({}), Value::Null);
+    harness.tick();
+    assert_eq!(harness.fake.calls.len(), 1, "first step dispatched");
+
+    assert!(harness.engine.pause_run(&id, harness.now, &harness.clock));
+    let paused = harness.engine.get(&id).expect("run");
+    assert_eq!(paused.state, RunState::Paused);
+    assert_eq!(
+        paused.pause_reason.as_deref(),
+        Some(crate::orchestrate::model::run::PAUSE_MANUAL)
+    );
+
+    // 已派发的 first 仍收尾，但 second 在暂停期间不得派发。
+    harness.fake.complete(json!(1));
+    harness.tick();
+    assert!(
+        harness.fake.calls.is_empty(),
+        "no step may start while paused"
+    );
+    assert_eq!(
+        harness.engine.get(&id).expect("run").state,
+        RunState::Paused
+    );
+
+    assert!(harness
+        .engine
+        .continue_run(&id, harness.now, &harness.clock));
+    harness.tick();
+    assert_eq!(
+        harness.fake.calls.len(),
+        1,
+        "second dispatches after continue"
+    );
+    harness.fake.complete(json!(2));
+    harness.tick();
+    assert_eq!(
+        harness.engine.get(&id).expect("run").state,
+        RunState::Succeeded
+    );
+}
+
+#[test]
 fn two_independent_steps_run_before_their_join() {
     let mut harness = Harness::new(settings());
     harness.fake = Fake::default()

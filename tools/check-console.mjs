@@ -3678,26 +3678,37 @@ const CHECKS = [
           throw new Error("the lifecycle decision lost its " + needle);
         }
       }
+      const runLifecycle = functionBody(page, "runLifecycle");
+      for (const needle of [
+        "run.state === 'running'",
+        "run.state === 'paused'",
+        "run.pause_reason === 'manual'",
+      ]) {
+        if (!runLifecycle.includes(needle)) {
+          throw new Error("the run lifecycle decision lost its " + needle);
+        }
+      }
       const row = functionBody(page, "flowRow");
       for (const needle of [
         "const lifecycle = flowLifecycle(flow);",
-        "icon: lifecycle.icon",
-        "actFlow(flow.id, lifecycle.kind)",
-        "'暂停（停止触发并取消活动 run）'",
+        "const runAction = runLifecycle(run);",
+        "icon: runAction.icon",
+        "actRun(run.id, runAction.kind)",
+        "'暂停这条运行（已派发的步骤继续收尾）'",
       ]) {
         if (!row.includes(needle)) {
-          throw new Error("the flow action column lost its lifecycle toggle: " + needle);
+          throw new Error("the flow action column lost its run pause/continue toggle: " + needle);
         }
       }
       if (row.includes("icon: 'detail'")) {
         throw new Error("the JSON definition still has a row action");
       }
-      return "the action column and the state tag share one lifecycle decision; JSON has no row action";
+      return "the action column pauses/continues the latest run; the state tag keeps the flow lifecycle; JSON has no row action";
     },
     mutate(page) {
       return page.replace(
-        "    icon: lifecycle.icon,",
-        "    icon: 'detail',",
+        "      icon: runAction.icon,",
+        "      icon: 'detail',",
       );
     },
   },

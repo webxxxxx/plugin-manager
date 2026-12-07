@@ -944,6 +944,8 @@ fn orchestration_routes_are_registered_with_the_console_contract() {
         ("GET", "/api/v1/runs/r-1"),
         ("DELETE", "/api/v1/runs/r-1"),
         ("POST", "/api/v1/runs/r-1/resume"),
+        ("POST", "/api/v1/runs/r-1/pause"),
+        ("POST", "/api/v1/runs/r-1/continue"),
     ] {
         let route = face
             .route(method, path)
@@ -1020,6 +1022,8 @@ fn orchestration_routes_answer_404_without_the_feature() {
         ("GET", "/api/v1/runs/r-1"),
         ("DELETE", "/api/v1/runs/r-1"),
         ("POST", "/api/v1/runs/r-1/cancel"),
+        ("POST", "/api/v1/runs/r-1/pause"),
+        ("POST", "/api/v1/runs/r-1/continue"),
         ("POST", "/api/v1/runs/r-1/resume"),
         ("POST", "/api/v1/flows/demo/trigger"),
     ] {

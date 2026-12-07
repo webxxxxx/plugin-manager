@@ -113,7 +113,7 @@ call policy 边界、旧定义怎么迁移”。没有答案的票按未定语�
 |---|---|---|
 | `queued` | 否 | 已入队，等并发/每流名额 |
 | `running` | 否 | 正在调度 |
-| `paused` | 否 | `pause_reason` 为 `gate` 时等 `flow.approve`；为 `interrupted` 时等 `flow.recover` |
+| `paused` | 否 | `pause_reason` 为 `gate` 时等 `flow.approve`；为 `interrupted` 时等 `flow.recover`；为 `manual` 时等操作员 `flow.continue` |
 | `succeeded` | 是 | 没有硬失败；有入口时入口成功 |
 | `failed` | 是 | 有硬失败，或入口被跳过 |
 | `cancelled` | 是 | 被用户/墙钟/父 run/暂停超时取消 |
