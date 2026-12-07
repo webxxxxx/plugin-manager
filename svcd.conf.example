@@ -162,6 +162,11 @@ bind = 127.0.0.1:8787
 # flow_runs_store = file
 # flow_runs_max = 1000
 # flow_runs_keep_days = 7
+# 内存 ring：`flow runs` 看的是活跃 run 加最近这个窗口；条数与字节先到先淘汰。
+# 子 run 多的流（一次上百条）可以调大 `flow_runs_ring`；只调条数不调字节时，
+# 仍会先按 `flow_runs_ring_bytes` 淘汰。
+# flow_runs_ring = 128
+# flow_runs_ring_bytes = 2097152
 # journal（#691）：run 的持久状态是 append-only journal（<data>/flow-runs/
 # <run>.journal.<first_seq>.jsonl + <run>.journal.meta），事件里的输入/输出只存
 # blob 引用。引擎已接线（#692）。`flow_journal_fsync` 决定强制事件何时落盘：

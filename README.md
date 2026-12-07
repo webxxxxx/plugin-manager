@@ -392,6 +392,8 @@ cpu_budget_percent = 90             # 软闸 + cgroup / Job Object 硬限
 | `flow_runs_store` | file（db 未实现） | run 记录的落盘方式。v1 只实现 file：`<data>/flow-runs/<run-id>.json`。 | 重启 daemon |
 | `flow_runs_max` | 1000（1..10000） | 磁盘上最多保留多少个已结束的 run 文件；启动与每小时按最旧删除。 | 重启 daemon |
 | `flow_runs_keep_days` | 7（1..365） | 已结束的 run 文件最多保留几天；queued/running 不删。超过 8 KiB 的 run 输入副本（`input_blob`）随记录一起保留与删除。 | 重启 daemon |
+| `flow_runs_ring` | 128（1..100000） | 内存 ring 保留多少条 run 记录（含子 run）；`flow runs` 只看活跃 run 加这个窗口。 | 重启 daemon |
+| `flow_runs_ring_bytes` | 2097152（1 MiB..1 GiB） | 内存 ring 的字节上限，与条数上限先到先淘汰。 | 重启 daemon |
 | `flow_journal_fsync` | tick | 强制 journal 事件的落盘时机：`tick` 同一 tick 一次 commit（commit 仍在 invoke/ack 之前），`event` 每条立即 fsync。 | 重启 daemon |
 | `flow_journal_max_events` | 50000（0..10000000，0 = 不限） | 单 run 保留段的事件上限；到上限按 `flow_journal_on_exceed` 处理。 | 重启 daemon |
 | `flow_journal_max_bytes` | 67108864（0..1073741824，0 = 不限） | 单 run 保留段的字节上限，只算 journal segments、不算 blob；与事件上限先到先触发。 | 重启 daemon |

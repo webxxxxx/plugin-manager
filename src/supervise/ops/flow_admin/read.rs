@@ -530,6 +530,14 @@ pub(crate) fn runs(
             if let Some(object) = value.as_object_mut() {
                 object.remove("input_preview");
                 object.remove("input_blob");
+                // step 的输入示意只属于单条详情；列表不背每步 8 KiB。
+                if let Some(steps) = object.get_mut("steps").and_then(Value::as_array_mut) {
+                    for step in steps {
+                        if let Some(step) = step.as_object_mut() {
+                            step.remove("input_preview");
+                        }
+                    }
+                }
             }
             value
         })
@@ -940,8 +948,8 @@ mod tests {
         let rows = targets_of(&registry(), None, None);
         let rows = rows["targets"].as_array().expect("targets array");
         let listed: Vec<&Value> = rows.iter().filter(|row| row["service"] == "svcd").collect();
-        assert_eq!(management::all().count(), 45);
-        assert_eq!(listed.len(), 45);
+        assert_eq!(management::all().count(), 46);
+        assert_eq!(listed.len(), 46);
 
         let services = listed
             .iter()

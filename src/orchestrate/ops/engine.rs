@@ -6,7 +6,7 @@
 //! admission counter and a channel, so a flow step calling another flow cannot
 //! re-enter the engine that is dispatching it.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, SyncSender, TryRecvError};
@@ -179,7 +179,7 @@ impl Engine {
             },
         );
         let journal = JournalStore::new(&config.paths.data_dir, settings.journal.into());
-        let ring = Ring::new(128, 2 * 1024 * 1024);
+        let ring = Ring::new(settings.runs_ring, settings.runs_ring_bytes);
         let log = LogSink::open(&config.paths.logs_dir, "flows", &config.limits).ok();
         let logs_dir = config.paths.logs_dir.clone();
         let (inbound_tx, inbound_rx) = std::sync::mpsc::channel();
@@ -519,6 +519,53 @@ impl Engine {
         true
     }
 
+    /// 控制台：暂停一条 Running run。只停后续调度，已派发 step 继续收尾。
+    pub fn pause_run(&mut self, id: &str, now: Now, clock: &Clock) -> bool {
+        let Some(mut run) = self.runs.remove(id) else {
+            return false;
+        };
+        let mut env = self.run_env();
+        let paused = run.pause_manual(now, clock, &mut env);
+        self.runs.insert(id.to_string(), run);
+        if paused {
+            // 子 run 被操作员暂停时，父 step 的超时要跟着冻结（#589 × #591）。
+            self.freeze_paused_child(id, now);
+        }
+        paused
+    }
+
+    /// 控制台：继续一条由操作员手动暂停的 run。
+    pub fn continue_run(&mut self, id: &str, now: Now, clock: &Clock) -> bool {
+        let Some(mut run) = self.runs.remove(id) else {
+            return false;
+        };
+        // 暂停不占名额；继续时要像 approve 一样重新竞争根/每流名额（#591）。
+        let manual = run.record.state == crate::orchestrate::model::RunState::Paused
+            && run.record.pause_reason.as_deref()
+                == Some(crate::orchestrate::model::run::PAUSE_MANUAL);
+        if !manual {
+            self.runs.insert(id.to_string(), run);
+            return false;
+        }
+        let running_roots = self.running_roots();
+        let per_flow = self
+            .running_by_flow()
+            .get(&run.record.flow)
+            .copied()
+            .unwrap_or(0);
+        if self.root_blocked(&run, running_roots) || per_flow >= self.per_flow_limit(&run) {
+            self.runs.insert(id.to_string(), run);
+            return false;
+        }
+        let mut env = self.run_env();
+        let continued = run.continue_manual(now, clock, &mut env);
+        self.runs.insert(id.to_string(), run);
+        if continued {
+            self.restore_child_suspensions(now);
+        }
+        continued
+    }
+
     /// Daemon shutdown: cancel every queued and running run and write records.
     pub fn shutdown(&mut self, clock: &Clock) {
         let ids: Vec<String> = self.runs.keys().cloned().collect();
@@ -600,23 +647,63 @@ impl Engine {
         Ok(())
     }
 
-    /// Delete every finished record of one flow. Active runs stay: the engine
-    /// still owns their records and will write the terminal state itself.
+    /// Delete every finished record of one flow, together with its descended
+    /// child runs. Active runs stay: the engine still owns their records and
+    /// will write the terminal state itself.
     pub fn clear_runs(&mut self, flow: &str) -> Result<usize, ProblemError> {
-        let mut ids = std::collections::BTreeSet::new();
+        // 记录可能只在 ring 里、只在磁盘上，或两边都有；先合成一张
+        // id -> (flow, parent_run) 的表，再按 parent_run 闭包收子 run。
+        let mut meta: BTreeMap<String, (String, Option<String>)> = BTreeMap::new();
         for record in self.store.scan() {
-            if record.flow.as_str() == flow {
-                ids.insert(record.id);
-            }
+            meta.insert(
+                record.id.clone(),
+                (record.flow.as_str().to_string(), record.parent_run.clone()),
+            );
         }
         for record in self.ring.iter() {
-            if record.flow.as_str() == flow {
-                ids.insert(record.id.clone());
+            meta.insert(
+                record.id.clone(),
+                (record.flow.as_str().to_string(), record.parent_run.clone()),
+            );
+        }
+        let mut ids: BTreeSet<String> = meta
+            .iter()
+            .filter(|(_, (candidate, _))| candidate == flow)
+            .map(|(id, _)| id.clone())
+            .collect();
+        loop {
+            let mut added = false;
+            for (id, (_, parent)) in &meta {
+                if let Some(parent) = parent {
+                    if ids.contains(parent) && ids.insert(id.clone()) {
+                        added = true;
+                    }
+                }
+            }
+            if !added {
+                break;
             }
         }
+
+        // 活跃 run 不能删；它们的祖先（父 run 记录）也必须留着，否则子 run
+        // 会指向一条已经不存在的父记录。
+        let mut protected: BTreeSet<String> = BTreeSet::new();
+        for id in &ids {
+            if !self.runs.contains_key(id) {
+                continue;
+            }
+            let mut cursor = Some(id.clone());
+            while let Some(current) = cursor {
+                if !protected.insert(current.clone()) {
+                    break;
+                }
+                cursor = meta.get(&current).and_then(|(_, parent)| parent.clone());
+            }
+        }
+
         let mut removed = 0;
         for id in ids {
-            if self.runs.contains_key(&id) {
+            if protected.contains(&id) {
                 continue;
             }
             let held = self.ring.remove(&id);
@@ -638,6 +725,23 @@ impl Engine {
         }
         // 清空一个 flow 的记录后，未被引用的输入副本一并删掉（#579）。
         self.store.purge_unreferenced_blobs();
+        Ok(removed)
+    }
+
+    /// 清空所有 flow 的已结束 run 记录（含子 run、journal/snapshot 与
+    /// 不再被引用的 blob）。活跃 run 保留，它们的父记录也不删。
+    pub fn clear_all_runs(&mut self) -> Result<usize, ProblemError> {
+        let mut flows: BTreeSet<String> = BTreeSet::new();
+        for record in self.store.scan() {
+            flows.insert(record.flow.as_str().to_string());
+        }
+        for record in self.ring.iter() {
+            flows.insert(record.flow.as_str().to_string());
+        }
+        let mut removed = 0;
+        for flow in flows {
+            removed += self.clear_runs(&flow)?;
+        }
         Ok(removed)
     }
 }

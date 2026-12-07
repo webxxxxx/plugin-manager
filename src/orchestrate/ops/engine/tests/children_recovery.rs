@@ -91,8 +91,7 @@ fn a_subflow_dispatch_records_the_child_binding() {
     let mut harness = Harness::new(settings());
     let mut calls = hybrid(&harness);
     let flow = single_step_flow(json!({"id": "call", "target": "child.run"}));
-    let flows = flows_for(&flow);
-    let parent = harness.submit("parent", flow, json!({}), json!({}));
+    let parent = harness.submit("parent", flow.clone(), json!({}), json!({}));
     run_until_child(&mut harness, &mut calls, &parent);
     tick_until_finished(&mut harness, &mut calls, &parent, json!({"ok": 1}));
 
@@ -125,7 +124,7 @@ fn a_finished_child_is_settled_after_restart_without_a_new_dispatch() {
     let mut calls = hybrid(&harness);
     let flow = single_step_flow(json!({"id": "call", "target": "child.run"}));
     let flows = flows_for(&flow);
-    let parent = harness.submit("parent", flow, json!({}), json!({}));
+    let parent = harness.submit("parent", flow.clone(), json!({}), json!({}));
     run_until_child(&mut harness, &mut calls, &parent);
     let child = child_of(&harness, &parent);
 
@@ -174,7 +173,7 @@ fn a_live_child_is_reattached_after_restart() {
     let mut calls = hybrid(&harness);
     let flow = single_step_flow(json!({"id": "call", "target": "child.run"}));
     let flows = flows_for(&flow);
-    let parent = harness.submit("parent", flow, json!({}), json!({}));
+    let parent = harness.submit("parent", flow.clone(), json!({}), json!({}));
     run_until_child(&mut harness, &mut calls, &parent);
 
     harness.restart(&flows);
@@ -209,7 +208,7 @@ fn a_failed_child_settles_the_parent_step() {
     let flow = single_step_flow(json!({"id": "call", "target": "child.run",
                                         "retry": {"attempts": 1}}));
     let flows = flows_for(&flow);
-    let parent = harness.submit("parent", flow, json!({}), json!({}));
+    let parent = harness.submit("parent", flow.clone(), json!({}), json!({}));
     run_until_child(&mut harness, &mut calls, &parent);
     let child = child_of(&harness, &parent);
 
@@ -246,7 +245,7 @@ fn a_cancelled_child_settles_the_parent_step() {
     let flow = single_step_flow(json!({"id": "call", "target": "child.run",
                                         "retry": {"attempts": 1}}));
     let flows = flows_for(&flow);
-    let parent = harness.submit("parent", flow, json!({}), json!({}));
+    let parent = harness.submit("parent", flow.clone(), json!({}), json!({}));
     run_until_child(&mut harness, &mut calls, &parent);
     let child = child_of(&harness, &parent);
 
@@ -281,7 +280,7 @@ fn an_unreadable_child_fails_closed_and_refuses_retry() {
     let mut calls = hybrid(&harness);
     let flow = single_step_flow(json!({"id": "call", "target": "child.run"}));
     let flows = flows_for(&flow);
-    let parent = harness.submit("parent", flow, json!({}), json!({}));
+    let parent = harness.submit("parent", flow.clone(), json!({}), json!({}));
     run_until_child(&mut harness, &mut calls, &parent);
     let child = child_of(&harness, &parent);
 
@@ -333,7 +332,7 @@ fn a_compacted_paused_parent_keeps_the_child_binding() {
         {"id": "gate", "target": "a.get", "gate": true}
     ]});
     let flows = flows_for(&flow);
-    let parent = harness.submit("parent", flow, json!({}), json!({}));
+    let parent = harness.submit("parent", flow.clone(), json!({}), json!({}));
     let mut paused = false;
     for _ in 0..10 {
         harness.advance(1);
@@ -403,7 +402,7 @@ fn a_loop_item_child_is_matched_by_item_after_restart() {
         "loop": {"over": {"$from": "/input"}, "max": 2, "parallel": 1}
     }));
     let flows = flows_for(&flow);
-    let parent = harness.submit("parent", flow, json!({}), json!(["a", "b"]));
+    let parent = harness.submit("parent", flow.clone(), json!({}), json!(["a", "b"]));
     run_until_child(&mut harness, &mut calls, &parent);
     let first = child_of(&harness, &parent);
 
@@ -453,7 +452,7 @@ fn a_repeat_round_child_is_matched_after_restart() {
         "repeat": {"max": 3, "until": {"$eq": [{"$from": "/reply/done"}, true]}}
     }));
     let flows = flows_for(&flow);
-    let parent = harness.submit("parent", flow, json!({}), json!({}));
+    let parent = harness.submit("parent", flow.clone(), json!({}), json!({}));
     run_until_child(&mut harness, &mut calls, &parent);
 
     harness.restart(&flows);
@@ -479,7 +478,7 @@ fn a_journal_without_child_binding_fails_closed() {
     let mut calls = hybrid(&harness);
     let flow = single_step_flow(json!({"id": "call", "target": "child.run"}));
     let flows = flows_for(&flow);
-    let parent = harness.submit("parent", flow, json!({}), json!({}));
+    let parent = harness.submit("parent", flow.clone(), json!({}), json!({}));
     run_until_child(&mut harness, &mut calls, &parent);
 
     strip_child_binding(&harness, &parent);
@@ -542,4 +541,51 @@ fn strip_child_binding(harness: &Harness, run: &str) {
         }
         std::fs::write(entry.path(), rewritten).expect("rewrite journal");
     }
+}
+
+/// #705：清空父 flow 的运行历史时，子 run 的记录、journal 与 blob refs
+/// 也要一起删；否则磁盘上会留下孤儿 journal/snapshot，blob 也永远不回收。
+#[test]
+fn clearing_parent_history_removes_child_records_and_journals() {
+    let mut harness = Harness::new(settings());
+    let mut calls = hybrid(&harness);
+    let flow = single_step_flow(json!({"id": "call", "target": "child.run"}));
+    let parent = harness.submit("parent", flow.clone(), json!({}), json!({}));
+    run_until_child(&mut harness, &mut calls, &parent);
+    tick_until_finished(&mut harness, &mut calls, &parent, json!({"ok": true}));
+    let child = child_of(&harness, &parent).id;
+    assert!(harness.engine.get(&parent).is_some(), "parent record");
+    assert!(harness.engine.get(&child).is_some(), "child record");
+
+    let dir = Paths::under(&harness._dir.0).data_dir.join("flow-runs");
+    let journal_files = |run: &str| {
+        std::fs::read_dir(&dir)
+            .expect("journal dir")
+            .flatten()
+            .filter(|entry| {
+                let name = entry.file_name().to_string_lossy().to_string();
+                name.starts_with(&format!("{run}.")) && name.contains(".journal.")
+            })
+            .count()
+    };
+    assert!(journal_files(&parent) > 0, "parent journal exists");
+    assert!(journal_files(&child) > 0, "child journal exists");
+    let snapshot = dir.join(format!("{parent}.snapshot.1.json"));
+    std::fs::write(&snapshot, "{}").expect("snapshot fixture");
+    let blob_dir = dir.join("blobs");
+    std::fs::create_dir_all(&blob_dir).expect("blob dir");
+    let blob = blob_dir.join("deadbeefdeadbeefdeadbeefdeadbeef");
+    std::fs::write(&blob, b"orphan").expect("blob fixture");
+    assert!(snapshot.exists() && blob.exists());
+
+    assert_eq!(harness.engine.clear_runs("parent").expect("clear"), 2);
+    assert!(
+        harness.engine.get(&parent).is_none(),
+        "parent record removed"
+    );
+    assert!(harness.engine.get(&child).is_none(), "child record removed");
+    assert_eq!(journal_files(&parent), 0, "parent journal removed");
+    assert_eq!(journal_files(&child), 0, "child journal removed");
+    assert!(!snapshot.exists(), "snapshot removed");
+    assert!(!blob.exists(), "unreferenced blob removed");
 }

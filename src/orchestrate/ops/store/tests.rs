@@ -262,6 +262,7 @@ fn record(id: &str, state: RunState, queued_at: &str) -> RunRecord {
             admission: None,
             output_bytes: Some(20),
             output_preview: Some("{\"ok\":true}".into()),
+            input_preview: None,
             truncated: false,
             blob: None,
             events: Vec::new(),

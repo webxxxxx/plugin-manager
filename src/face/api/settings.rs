@@ -361,6 +361,8 @@ pub(super) fn effective(
         }),
         "flow_runs_max" => json!(settings.flow().runs_max),
         "flow_runs_keep_days" => json!(settings.flow().runs_keep_days),
+        "flow_runs_ring" => json!(settings.flow().runs_ring),
+        "flow_runs_ring_bytes" => json!(settings.flow().runs_ring_bytes),
         "flow_journal_fsync" => json!(match settings.flow().journal.fsync {
             crate::platform::settings::JournalFsync::Event => "event",
             crate::platform::settings::JournalFsync::Tick => "tick",

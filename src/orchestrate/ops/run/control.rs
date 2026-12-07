@@ -14,6 +14,47 @@ impl ActiveRun {
         save(&self.record, env);
     }
 
+    /// 操作员从控制台暂停一条 Running run：只停调度，已派发的 step 照常
+    /// 收尾；不取消 run，也不动 trigger/flow 生命周期。
+    pub(crate) fn pause_manual(&mut self, now: Now, clock: &Clock, env: &mut RunEnv) -> bool {
+        if self.record.state != RunState::Running {
+            return false;
+        }
+        self.record.state = RunState::Paused;
+        self.record.pause_reason = Some(crate::orchestrate::model::run::PAUSE_MANUAL.into());
+        self.record.gate_step = None;
+        self.record.paused_at = Some(iso8601(clock.epoch_ms()));
+        self.paused_mono_ms = Some(now.mono_ms);
+        self.record_paused(
+            crate::orchestrate::model::run::PAUSE_MANUAL,
+            None,
+            clock.epoch_ms(),
+            env,
+        );
+        save(&self.record, env);
+        true
+    }
+
+    /// 继续一条操作员手动暂停的 run；暂停时长从墙钟预算里扣掉。
+    pub(crate) fn continue_manual(&mut self, now: Now, clock: &Clock, env: &mut RunEnv) -> bool {
+        if self.record.state != RunState::Paused
+            || self.record.pause_reason.as_deref()
+                != Some(crate::orchestrate::model::run::PAUSE_MANUAL)
+        {
+            return false;
+        }
+        if let (Some(start), Some(paused)) = (self.start_mono_ms, self.paused_mono_ms) {
+            self.start_mono_ms = Some(start + now.mono_ms.saturating_sub(paused));
+        }
+        self.record.state = RunState::Running;
+        self.record.pause_reason = None;
+        self.record.paused_at = None;
+        self.paused_mono_ms = None;
+        self.record_resumed(Some("manual continue"), None, clock.epoch_ms(), env);
+        save(&self.record, env);
+        true
+    }
+
     /// 批准当前闸门：回到 Running，并把暂停时长从墙钟预算里扣掉（#591）。
     pub(crate) fn approve(
         &mut self,

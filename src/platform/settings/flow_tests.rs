@@ -9,6 +9,7 @@ fn flow_executor_keys_use_their_documented_ranges() {
     let text = "flow_max_runs = 2\nflow_queue = 8\nflow_runs_per_flow = 3\n\
                     flow_parallel_steps = 4\nflow_runs_store = db\nflow_runs_max = 50\n\
                     flow_runs_keep_days = 2\n\
+                    flow_runs_ring = 256\nflow_runs_ring_bytes = 4194304\n\
                     flow_journal_fsync = event\nflow_journal_max_events = 40000\n\
                     flow_journal_max_bytes = 33554432\n\
                     flow_journal_on_exceed = compact\n\
@@ -26,6 +27,8 @@ fn flow_executor_keys_use_their_documented_ranges() {
     assert_eq!(flow.store, FlowStore::Db);
     assert_eq!(flow.runs_max, 50);
     assert_eq!(flow.runs_keep_days, 2);
+    assert_eq!(flow.runs_ring, 256);
+    assert_eq!(flow.runs_ring_bytes, 4_194_304);
     assert_eq!(flow.journal.fsync, JournalFsync::Event);
     assert_eq!(flow.journal.max_events, 40_000);
     assert_eq!(flow.journal.max_bytes, 33_554_432);
@@ -61,6 +64,8 @@ fn flow_executor_keys_use_their_documented_ranges() {
     assert_eq!(defaults.store, FlowStore::File);
     assert_eq!(defaults.runs_max, 1_000);
     assert_eq!(defaults.runs_keep_days, 7);
+    assert_eq!(defaults.runs_ring, 128);
+    assert_eq!(defaults.runs_ring_bytes, 2 * 1024 * 1024);
     assert_eq!(defaults.journal.fsync, JournalFsync::Tick);
     assert_eq!(defaults.journal.max_events, 50_000);
     assert_eq!(defaults.journal.max_bytes, 64 * 1024 * 1024);
@@ -150,6 +155,10 @@ fn flow_executor_keys_reject_values_outside_their_ranges() {
         "flow_parallel_steps = 0",
         "flow_runs_max = 10001",
         "flow_runs_keep_days = 366",
+        "flow_runs_ring = 0",
+        "flow_runs_ring = 100001",
+        "flow_runs_ring_bytes = 1048575",
+        "flow_runs_ring_bytes = 1073741825",
         "flow_runs_store = sqlite",
         "flow_journal_fsync = always",
         "flow_journal_max_events = 10000001",

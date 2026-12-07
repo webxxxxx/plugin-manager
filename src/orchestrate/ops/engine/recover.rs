@@ -29,7 +29,7 @@ pub trait FlowSource {
 }
 
 impl Engine {
-    fn run_env(&mut self) -> RunEnv<'_> {
+    pub(super) fn run_env(&mut self) -> RunEnv<'_> {
         RunEnv {
             store: &self.store,
             log: &mut self.log,

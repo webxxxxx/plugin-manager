@@ -3596,6 +3596,27 @@ const CHECKS = [
     },
   },
   {
+    id: "step-input-output-is-collapsed",
+    run(page) {
+      const step = functionBody(page, "stepRow");
+      for (const needle of [
+        "step.input_preview",
+        "step.output_preview",
+        "data.hidden = true",
+        "step-io-btn",
+        "shownKind === kind",
+      ]) {
+        if (!step.includes(needle)) {
+          throw new Error("the step row lost its collapsed input/output viewer: " + needle);
+        }
+      }
+      return "each step hides input/output until its button is clicked";
+    },
+    mutate(page) {
+      return page.split("data.hidden = true;").join("data.hidden = false;");
+    },
+  },
+  {
     id: "failed-step-shows-its-detail",
     run(page) {
       const step = functionBody(page, "stepRow");
@@ -3678,26 +3699,59 @@ const CHECKS = [
           throw new Error("the lifecycle decision lost its " + needle);
         }
       }
+      const runLifecycle = functionBody(page, "runLifecycle");
+      for (const needle of [
+        "run.state === 'running'",
+        "run.state === 'paused'",
+        "run.pause_reason === 'manual'",
+      ]) {
+        if (!runLifecycle.includes(needle)) {
+          throw new Error("the run lifecycle decision lost its " + needle);
+        }
+      }
       const row = functionBody(page, "flowRow");
       for (const needle of [
         "const lifecycle = flowLifecycle(flow);",
-        "icon: lifecycle.icon",
-        "actFlow(flow.id, lifecycle.kind)",
-        "'暂停（停止触发并取消活动 run）'",
+        "const runAction = runLifecycle(run);",
+        "icon: runAction.icon",
+        "actRun(run.id, runAction.kind)",
+        "'暂停这条运行（已派发的步骤继续收尾）'",
       ]) {
         if (!row.includes(needle)) {
-          throw new Error("the flow action column lost its lifecycle toggle: " + needle);
+          throw new Error("the flow action column lost its run pause/continue toggle: " + needle);
         }
       }
       if (row.includes("icon: 'detail'")) {
         throw new Error("the JSON definition still has a row action");
       }
-      return "the action column and the state tag share one lifecycle decision; JSON has no row action";
+      return "the action column pauses/continues the latest run; the state tag keeps the flow lifecycle; JSON has no row action";
     },
     mutate(page) {
       return page.replace(
-        "    icon: lifecycle.icon,",
-        "    icon: 'detail',",
+        "      icon: runAction.icon,",
+        "      icon: 'detail',",
+      );
+    },
+  },
+  {
+    id: "run-actions-follow-run-state",
+    run(page) {
+      const run = functionBody(page, "runLifecycle");
+      for (const needle of [
+        "run.state === 'running'",
+        "run.state === 'paused'",
+        "run.pause_reason === 'manual'",
+      ]) {
+        if (!run.includes(needle)) {
+          throw new Error("the run lifecycle decision lost its " + needle);
+        }
+      }
+      return "run pause/continue keys off the run state and the manual pause reason";
+    },
+    mutate(page) {
+      return page.replace(
+        "if (run.state === 'paused' && run.pause_reason === 'manual') {",
+        "if (false) {",
       );
     },
   },

@@ -204,6 +204,14 @@ impl ActiveRun {
         let Some(input_blob) = self.blob_for(&input, clock.epoch_ms(), env) else {
             return true;
         };
+        // 详情页要能按 step 查看输入；这里只留 8 KiB 示意，完整输入仍在
+        // journal 的 blob 里（#579）。
+        let input_text = serde_json::to_string(&input).unwrap_or_else(|_| "null".into());
+        let input_preview = super::settle::preview_text(&input_text);
+        if let Some(step) = self.steps.get(id) {
+            let index = step.record_index;
+            self.record.steps[index].input_preview = Some(input_preview);
+        }
         // #700：子流 step 在这次派发前先定下 child run id，并与 attempt/item/round
         // 一起写进 `step.dispatched`；恢复靠它确定性重接，而不是反查历史 child。
         let child_key = self.dispatch_child_key(id, index);
