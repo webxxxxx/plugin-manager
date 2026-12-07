@@ -68,7 +68,11 @@ fn latest_and_active(runs: Vec<RunRecord>) -> Vec<RunRecord> {
     runs.into_iter()
         .filter(|run| {
             let first = seen.insert(run.flow.clone());
-            first || matches!(run.state, RunState::Queued | RunState::Running)
+            first
+                || matches!(
+                    run.state,
+                    RunState::Queued | RunState::Running | RunState::Paused
+                )
         })
         .collect()
 }
