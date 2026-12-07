@@ -30,7 +30,32 @@ impl Engine {
             }
             return;
         }
-        let id = self.next_id();
+        // #700：子流调用在父 step 派发前就定好了 child id；按它建 run，
+        // 同 id 已存在则不重复建（恢复时「同一次派发」的幂等创建）。
+        let parent = enqueue.parent;
+        let preallocated = parent.as_ref().and_then(|parent| parent.child.clone());
+        if let Some(id) = preallocated.as_deref() {
+            if self.runs.contains_key(id) || self.get(id).is_some() {
+                // 防御：同一个预分配 id 又进了一次准入。不能静默丢掉，否则父 step
+                // 会一直等一个不会到来的 reply；fail closed 并把原因交回调用方。
+                self.queued.fetch_sub(1, Ordering::SeqCst);
+                log_line(
+                    &mut self.log,
+                    clock.epoch_ms(),
+                    Level::Error,
+                    &format!("child run {id} already exists; refusing a duplicate admission"),
+                );
+                if let Some(done) = enqueue.done {
+                    done(Err(Failure::new(
+                        Class::ImplementationError,
+                        Retry::Never,
+                        format!("child run {id} already exists; duplicate admission refused"),
+                    )));
+                }
+                return;
+            }
+        }
+        let id = preallocated.unwrap_or_else(|| self.next_id());
         let captured = crate::orchestrate::ops::run::capture_input(
             &self.store,
             &mut self.log,
@@ -50,7 +75,7 @@ impl Engine {
             self.settings.parallel_steps,
             self.retention,
             self.budget.eval,
-            enqueue.parent,
+            parent.clone(),
             enqueue.cancel,
         );
         captured.apply(&mut run.record);

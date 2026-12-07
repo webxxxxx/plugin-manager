@@ -67,16 +67,16 @@ P1（[#673](https://github.com/webxxxxx/plugin-manager/issues/673)）用一次�
 
 | 事件 | 关键字段 | 写入点 |
 |---|---|---|
-| `run.queued` | input、trigger、flow revision、binding | 入队、返回 run id 前 |
+| `run.queued` | input、trigger、flow revision、binding、父 run/step 与 `(attempt, item, round)` 坐标 | 入队、返回 run id 前 |
 | `run.started` | — | 开始调度 |
 | `step.admitted` | join、needs 终态、when | 准入判定后 |
-| `step.dispatched` | target、attempt、item、input、call id、capability version、revision | `invoke` 前 |
+| `step.dispatched` | target、attempt、item、round、input、call id、capability version、revision、预分配的 child run id | `invoke` 前 |
 | `step.completed` | state、output、class、detail | 调用完成后 |
 | `step.settled` | 终态、output、cached/resumed | 写回 run 记录/预算后 |
 | `gate.paused` / `gate.approved` | note | gate 进入/批准 |
 | `run.paused` / `run.resumed` | reason、from | 暂停/恢复 |
 | `step.recovery_decided` | retry/fail/success、output、note | `flow.recover` |
-| `run.finished` | state、error | 终态 |
+| `run.finished` | state、error、succeeded 的 reply blob | 终态 |
 | `notification.queued/sent/failed` | target、state | 通知 |
 | `output.pruned` | scope、step、item、output、reason | 保留策略删除 |
 | `journal.truncated` | from、to | compact 删旧段 |
@@ -109,7 +109,10 @@ P1（[#673](https://github.com/webxxxxx/plugin-manager/issues/673)）用一次�
 | `effect: Write` + `idempotent: true` | 带 idempotency key 自动重试 |
 | `effect: Write` + `idempotent: false` | 暂停同一 run（`paused` + `pause_reason: interrupted`） |
 | 契约缺失 / 目标消失 | 暂停同一 run |
-| subflow step 已有活着的 child run（`parent_run`/`parent_step` 反查） | 暂停同一 run；重试会再建一条 child。恢复动作见 [flow-subflows.md](../flow-subflows.md)「崩溃恢复」 |
+| subflow step 已派发、child 已终态 | 把 child 当已到达的 reply 结算父 step（成功走 output 映射，失败按失败表）；不重派。见 [flow-subflows.md](../flow-subflows.md)「崩溃恢复」 |
+| subflow step 已派发、child 还活着 | reattach：父 run 保持 Running、记住 child id，child 终态后同一 tick 结算 |
+| subflow step 已派发、child 从未创建 | 用同一个 child id 重派，不新增 attempt |
+| subflow step 已派发但读不回 child（reply blob 缺失/prune），或 journal 没有 child 绑定（旧记录） | 暂停同一 run 等 `flow.recover`；`--retry` 对已有 child 绑定的 step 返回 conflict |
 
 每流可有 `recovery: auto | pause | fail` 覆盖默认；默认 pause，与 ADR-0052
 「副作用不可撤销」一致。

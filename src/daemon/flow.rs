@@ -102,6 +102,10 @@ impl StepCalls for HostCalls<'_> {
             .map(|reference| reference.binding.clone())
     }
 
+    fn is_composite(&self, service: &str) -> bool {
+        self.binding(service).is_some()
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn invoke(
         &mut self,

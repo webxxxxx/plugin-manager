@@ -129,7 +129,7 @@ impl ActiveRun {
         self.end_outcome = Some(Err(failure.clone()));
         self.set_notification(now_ms);
         let error = self.record.error.clone();
-        self.record_finished(RunState::Failed, error.as_ref(), now_ms, env);
+        self.record_finished(RunState::Failed, error.as_ref(), None, now_ms, env);
         save(&self.record, env);
         log_line(
             env.log,
@@ -246,8 +246,26 @@ impl ActiveRun {
         self.record.finished_at = Some(iso8601(now_ms));
         self.set_notification(now_ms);
         self.finished = true;
+        // #700：把终态 reply 也写进 blob。父 step 恢复时靠它重接子流 reply；
+        // 写不进去只记错误（父侧会 fail closed），不改这条 run 的终态。
+        let reply_blob = match &outcome {
+            Ok(Reply::Value(value)) => match put_blob(env.store, value) {
+                Ok(blob) => Some(blob),
+                Err(detail) => {
+                    log_line(
+                        env.log,
+                        now_ms,
+                        Level::Error,
+                        &format!("run {} reply blob write failed: {detail}", self.record.id),
+                    );
+                    None
+                }
+            },
+            Err(_) => None,
+        };
+        self.record.reply_blob = reply_blob.clone();
         let error = self.record.error.clone();
-        self.record_finished(state, error.as_ref(), now_ms, env);
+        self.record_finished(state, error.as_ref(), reply_blob.as_deref(), now_ms, env);
         save(&self.record, env);
         let level = if state == RunState::Failed {
             Level::Error
@@ -487,7 +505,7 @@ impl ActiveRun {
         self.set_notification(now_ms);
         self.finished = true;
         self.cancelled = true;
-        self.record_finished(RunState::Cancelled, None, now_ms, env);
+        self.record_finished(RunState::Cancelled, None, None, now_ms, env);
         save(&self.record, env);
         log_line(
             env.log,

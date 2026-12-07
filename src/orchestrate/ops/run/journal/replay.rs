@@ -168,7 +168,63 @@ impl ActiveRun {
                 for round in 1..=rounds {
                     replay.settled.insert(round);
                 }
+                // 在飞的那一轮：compact 后只能从 snapshot 读回它的 child 绑定（#700）。
+                if let Some(child) = snapshot.get("child").and_then(Value::as_str) {
+                    let round = rounds + 1;
+                    replay.dispatched_round = Some(round);
+                    step_run
+                        .children
+                        .insert(super::super::ChildKey::Round(round), child.to_string());
+                }
                 step_run.repeat_replay = Some(replay);
+            }
+        }
+        // 在飞 subflow 的 child 绑定（#700）：snapshot 的扁平表，key 与
+        // `step.dispatched` 的 item/round 对齐。
+        if let Some(children) = state.get("children").and_then(Value::as_array) {
+            for entry in children {
+                let Some(step) = entry.get("step").and_then(Value::as_str) else {
+                    continue;
+                };
+                let Some(child) = entry.get("child").and_then(Value::as_str) else {
+                    continue;
+                };
+                let Some(step_run) = self.steps.get_mut(step) else {
+                    continue;
+                };
+                let key = if let Some(item) = entry.get("item").and_then(Value::as_u64) {
+                    super::super::ChildKey::Item(item)
+                } else if let Some(round) = entry.get("round").and_then(Value::as_u64) {
+                    if let Some(replay) = step_run.repeat_replay.as_mut() {
+                        replay.dispatched_round = Some(round);
+                    }
+                    super::super::ChildKey::Round(round)
+                } else {
+                    super::super::ChildKey::Step
+                };
+                step_run.children.insert(key, child.to_string());
+                // snapshot 的 record 是在 step 结算时写的，在飞 step 可能还是
+                // Pending；有 child 绑定说明它确实已派发，恢复要按 Running 处理
+                // （否则会把它当没派发过再派一条 child，重复副作用）。
+                step_run.state = StepState::Running;
+                step_run.deadline_ms = None;
+                step_run.token = None;
+                if let Some(attempt) = entry.get("attempt").and_then(Value::as_u64) {
+                    if matches!(
+                        key,
+                        super::super::ChildKey::Step | super::super::ChildKey::Round(_)
+                    ) {
+                        step_run.attempts = attempt as u32;
+                    }
+                }
+                let record_index = step_run.record_index;
+                let state = step_run.state;
+                let attempts = step_run.attempts;
+                let record = &mut self.record.steps[record_index];
+                record.state = state;
+                if !matches!(key, super::super::ChildKey::Item(_)) {
+                    record.attempts = attempts;
+                }
             }
         }
     }
@@ -180,6 +236,9 @@ impl ActiveRun {
                 trigger,
                 parent_run,
                 parent_step,
+                parent_attempt,
+                parent_item,
+                parent_round,
                 ..
             } => {
                 if !flow.is_empty() {
@@ -190,6 +249,9 @@ impl ActiveRun {
                 }
                 self.record.parent_run = parent_run.clone();
                 self.record.parent_step = parent_step.clone();
+                self.record.parent_attempt = *parent_attempt;
+                self.record.parent_item = *parent_item;
+                self.record.parent_round = *parent_round;
                 self.record.queued_at = event.at.clone();
             }
             EventKind::RunStarted => {
@@ -222,8 +284,14 @@ impl ActiveRun {
                 attempt,
                 item,
                 round,
+                child,
                 ..
             } => {
+                if let (Some(step_run), Some(child)) = (self.steps.get_mut(step), child) {
+                    step_run
+                        .children
+                        .insert(super::super::ChildKey::of(*item, *round), child.clone());
+                }
                 if let Some(index) = item {
                     // #693：这一项进入在飞状态；后面的 completed 会覆盖它。
                     if let Some(step_run) = self.steps.get_mut(step) {
@@ -270,6 +338,11 @@ impl ActiveRun {
                 round,
                 ..
             } => {
+                if let Some(step_run) = self.steps.get_mut(step) {
+                    step_run
+                        .children
+                        .remove(&super::super::ChildKey::of(*item, *round));
+                }
                 let value = output.as_deref().and_then(|blob| read_blob(store, blob));
                 if let Some(index) = item {
                     if let Some(step_run) = self.steps.get_mut(step) {
@@ -329,6 +402,11 @@ impl ActiveRun {
                 class,
                 detail,
             } => {
+                if let Some(step_run) = self.steps.get_mut(step) {
+                    step_run
+                        .children
+                        .remove(&super::super::ChildKey::of(*item, *round));
+                }
                 if let Some(index) = item {
                     if let Some(step_run) = self.steps.get_mut(step) {
                         let value = output.as_deref().and_then(|blob| read_blob(store, blob));
@@ -447,9 +525,14 @@ impl ActiveRun {
                     self.record.steps[index].operator = true;
                 }
             }
-            EventKind::RunFinished { state, error } => {
+            EventKind::RunFinished {
+                state,
+                error,
+                output,
+            } => {
                 self.record.state = *state;
                 self.record.error = error.clone();
+                self.record.reply_blob = output.clone();
                 self.record.finished_at = Some(event.at.clone());
             }
             EventKind::NotificationQueued { target, kind, .. } => {

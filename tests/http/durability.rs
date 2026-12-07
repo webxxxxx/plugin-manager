@@ -1143,7 +1143,9 @@ fn real_kill_idempotent_entry(mode: &str) {
     );
 }
 
-/// 同一张写能力契约、`idempotent: false`：默认 recovery 必须停下等操作员。
+/// 同一张写能力契约、`idempotent: false`：崩在 subflow 的 `invoke` 之前时，
+/// child 从未创建、没有任何副作用，按同一次派发重派是安全的（#700）；不再因为
+/// 入口写不幂等就把父 run 停下来。
 fn real_kill_non_idempotent_entry(mode: &str) {
     let (mut sandbox, address) = daemon_with_subflow(
         parent_flow(),
@@ -1156,10 +1158,9 @@ fn real_kill_non_idempotent_entry(mode: &str) {
     wait_dead(&mut sandbox);
     let run = run_for_flow(&sandbox, "parent");
     let address = restart(&mut sandbox);
-    wait_run_state(&sandbox, &address, &run, "paused");
+    wait_run_state(&sandbox, &address, &run, "succeeded");
     let record = request(&address, "GET", &format!("/api/v1/runs/{run}"), "", b"").body;
-    assert_eq!(record["pause_reason"], "interrupted", "{record}");
-    assert_eq!(record["steps"][0]["state"], "running", "{record}");
+    assert_eq!(record["steps"][0]["state"], "succeeded", "{record}");
     assert_eq!(record["steps"][0]["attempts"], 1, "{record}");
     let runs = request(&address, "GET", "/api/v1/runs", "", b"").body;
     let children = runs["runs"]
@@ -1169,8 +1170,8 @@ fn real_kill_non_idempotent_entry(mode: &str) {
         .filter(|row| row["flow"] == "child")
         .count();
     assert_eq!(
-        children, 0,
-        "a non-idempotent entry is not retried ({mode}): {runs}"
+        children, 1,
+        "the retried dispatch must still create exactly one child ({mode}): {runs}"
     );
 }
 
@@ -1566,8 +1567,8 @@ fn real_sigkill_repeat_rounds_tick() {
     real_kill_repeat_rounds("tick");
 }
 
-/// crash 落在 child run 的 compact 上：父 run 还没拿到 reply。恢复不能重派
-/// 这条 subflow step（会再建一条 child），停下等 `flow.recover`（#696）。
+/// crash 落在 child run 的 compact 上：父 run 还没拿到 reply。恢复要 reattach
+/// 到原来那条 child（不能重派），child 完成后父 step 用它的 reply 结算（#700）。
 fn real_kill_subflow_inflight(mode: &str) {
     let extra = format!(
         "flow_journal_fsync = {mode}\nflow_journal_max_events = 6\nflow_journal_on_exceed = compact\n"
@@ -1584,12 +1585,6 @@ fn real_kill_subflow_inflight(mode: &str) {
     let run = run_for_flow(&sandbox, "parent");
 
     let address = restart(&mut sandbox);
-    wait_run_state(&sandbox, &address, &run, "paused");
-    let record = request(&address, "GET", &format!("/api/v1/runs/{run}"), "", b"").body;
-    assert_eq!(record["pause_reason"], "interrupted", "{record}");
-    assert_eq!(record["steps"][0]["state"], "running", "{record}");
-    assert_eq!(record["steps"][0]["attempts"], 1, "{record}");
-
     let runs = request(&address, "GET", "/api/v1/runs", "", b"").body;
     let children: Vec<&Value> = runs["runs"]
         .as_array()
@@ -1602,12 +1597,16 @@ fn real_kill_subflow_inflight(mode: &str) {
         1,
         "the recovered parent must not create a second child ({mode}): {runs}"
     );
-    // 原来的 child 恢复后照常跑完；父 run 仍等操作员裁决。
+    // 原来的 child 恢复后照常跑完；父 run reattach，child 终态后同一 tick 结算。
     let child = children[0]["id"].as_str().expect("child id");
     wait_run_state(&sandbox, &address, child, "succeeded");
-    let state =
-        request(&address, "GET", &format!("/api/v1/runs/{run}"), "", b"").body["state"].clone();
-    assert_eq!(state, "paused", "{mode}");
+    wait_run_state(&sandbox, &address, &run, "succeeded");
+    let record = request(&address, "GET", &format!("/api/v1/runs/{run}"), "", b"").body;
+    assert_eq!(record["steps"][0]["state"], "succeeded", "{record}");
+    assert_eq!(
+        record["steps"][0]["attempts"], 1,
+        "reattach 不能再派发那条 subflow step（{mode}）: {record}"
+    );
 }
 
 #[test]

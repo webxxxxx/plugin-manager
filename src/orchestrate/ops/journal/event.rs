@@ -70,6 +70,13 @@ pub enum EventKind {
         parent_run: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         parent_step: Option<String>,
+        /// 这一次派发的坐标（#700），与父 journal 的 `step.dispatched` 对齐。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parent_attempt: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parent_item: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parent_round: Option<u64>,
     },
     #[serde(rename = "run.started")]
     RunStarted,
@@ -111,6 +118,10 @@ pub enum EventKind {
         /// repeat 的第几轮（1 起）；loop item 用 `item`，两者互斥（#693）。
         #[serde(default, skip_serializing_if = "Option::is_none")]
         round: Option<u64>,
+        /// 这次派发预分配给子 run 的 id（#700）；非复合调用缺省。
+        /// 父 step 恢复时靠它认出「这一次派发」已经创建了哪条 child。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        child: Option<String>,
     },
     #[serde(rename = "step.completed")]
     StepCompleted {
@@ -200,6 +211,9 @@ pub enum EventKind {
         state: RunState,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<RunError>,
+        /// succeeded run 的 reply blob 引用（#700）：子流父 step 的 reply 重接用。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output: Option<String>,
     },
     #[serde(rename = "notification.queued")]
     NotificationQueued {

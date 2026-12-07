@@ -299,7 +299,7 @@ http sandbox 在 `Sandbox::env` 里固定 `SVCD_PROBE_AVAILABLE_MEMORY`（8 GiB�
 | Writer（插件能力固定 Write/非幂等）+ `recovery: auto` | `real_sigkill_auto_writer_event` | `real_sigkill_auto_writer_tick` |
 | Writer 非幂等（`paused(interrupted)`） | `real_sigkill_non_idempotent_writer_event` | `real_sigkill_non_idempotent_writer_tick` |
 | 写能力入口 `idempotent: true`（默认 recovery 自动重试） | `real_sigkill_idempotent_entry_event` | `real_sigkill_idempotent_entry_tick` |
-| 写能力入口 `idempotent: false`（`paused(interrupted)`） | `real_sigkill_non_idempotent_entry_event` | `real_sigkill_non_idempotent_entry_tick` |
+| 写能力入口 `idempotent: false`（child 从未创建 → 按同一次派发重派） | `real_sigkill_non_idempotent_entry_event` | `real_sigkill_non_idempotent_entry_tick` |
 | `step.completed` 后、settled 前 | `real_sigkill_after_completion_event` | `real_sigkill_after_completion_tick` |
 | 前序 step settled 后、下游 dispatched 时（`needs`） | `real_sigkill_prior_settled_event` | `real_sigkill_prior_settled_tick` |
 | compact snapshot + meta 后 | `real_sigkill_after_snapshot_event` | `real_sigkill_after_snapshot_tick` |
@@ -308,13 +308,13 @@ http sandbox 在 `Sandbox::env` 里固定 `SVCD_PROBE_AVAILABLE_MEMORY`（8 GiB�
 | loop item 边界写 snapshot 后 | `real_sigkill_loop_snapshot_event` | `real_sigkill_loop_snapshot_tick` |
 | repeat 第 1 轮 completed 后（多轮续跑） | `real_sigkill_repeat_rounds_event` | `real_sigkill_repeat_rounds_tick` |
 | subflow：父 compact 已结算 step 后 | `real_sigkill_subflow_compact_event` | `real_sigkill_subflow_compact_tick` |
-| subflow：child run compact 崩溃、父未拿到 reply | `real_sigkill_subflow_inflight_event` | `real_sigkill_subflow_inflight_tick` |
+| subflow：child run compact 崩溃、父未拿到 reply（恢复 reattach） | `real_sigkill_subflow_inflight_event` | `real_sigkill_subflow_inflight_tick` |
 
 step 形态覆盖：plain（dispatch/completion）、loop item（`real_sigkill_loop_completion_*` / `real_sigkill_loop_snapshot_*`）、repeat round（`real_sigkill_repeat_completion_*` / `real_sigkill_repeat_rounds_*`）、subflow（`real_sigkill_subflow_intent_*` / `real_sigkill_subflow_compact_*` / `real_sigkill_subflow_inflight_*`）。
 
 - loop 的 snapshot 格用回显 hook 让 item 值进入输出数组，断言恢复后输出顺序仍是 `[1,2,3]` 且已结算 item 不再调用。
 - repeat 多轮格用计数 hook 让 `until` 在第 3 轮收敛，断言 `repeat.rounds == 3`、三轮回各只派发/完成一次。
-- subflow 的 `*_inflight` 格崩溃在 child 自己的 compact 上：父 step 还停在 Running 时恢复，不能重派（会再建一条 child），必须停在 `paused(interrupted)` 等 `flow.recover`。父 step 超时/取消级联由 `orchestrate::ops::engine::tests::children` 的 `a_paused_child_freezes_the_parent_step_timeout` / `a_cancelled_parent_token_cancels_the_child_run` / `a_paused_child_is_cancelled_by_its_parent` 覆盖。
+- subflow 的 `*_inflight` 格崩溃在 child 自己的 compact 上：父 step 还停在 Running 时恢复，不能重派（会再建一条 child），而是 reattach 到原来那条 child；child 完成后父 step 用它的 reply 结算（#700）。`*_intent` 格崩在 invoke 前：父 journal 里已经有预分配的 child id，恢复用同一个 id 重派。父 step 超时/取消级联由 `orchestrate::ops::engine::tests::children` 的 `a_paused_child_freezes_the_parent_step_timeout` / `a_cancelled_parent_token_cancels_the_child_run` / `a_paused_child_is_cancelled_by_its_parent` 覆盖；reply 重接、loop item / repeat round 绑定与旧 journal fail closed 由 `orchestrate::ops::engine::tests::children_recovery` 覆盖。
 
 tick 的“只丢未 commit 尾部”由 `real_sigkill_tick_drops_uncommitted_completion` / `real_sigkill_event_keeps_fsynced_completion` 覆盖：在 `step.completed` append 后、commit 前 SIGKILL，再按 `SVCD_TEST_FSYNC_LOG` 把 segment 截到已 fsync 前缀（模拟断电）。tick 丢掉 completed、重启重试；event 保留 completed、重启直接结算。跑法：
 

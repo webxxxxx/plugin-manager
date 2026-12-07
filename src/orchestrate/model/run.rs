@@ -340,6 +340,18 @@ pub struct RunRecord {
     pub parent_run: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_step: Option<String>,
+    /// 这一次派发的坐标（#700）：父 step 的 attempt、loop item、repeat round。
+    /// 与父 journal 的 `step.dispatched` 一起构成子 run 的确定性身份。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_attempt: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_item: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_round: Option<u64>,
+    /// 终态 reply 的 blob 引用（#700）：子 run 的父 step 崩溃后靠它重接 reply。
+    /// 只对 succeeded 且输出写成功的 run 有值；blob 缺失时父侧 fail closed。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_blob: Option<String>,
     /// The resume was forced past the effect gate.
     #[serde(default)]
     pub resumed_force: bool,

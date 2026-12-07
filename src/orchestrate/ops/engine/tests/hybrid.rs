@@ -74,6 +74,10 @@ impl StepCalls for HybridCalls {
         }
     }
 
+    fn is_composite(&self, service: &str) -> bool {
+        self.composites.contains_key(service)
+    }
+
     fn version(&self, service: &str) -> Option<String> {
         if self.composites.contains_key(service) {
             Some("1.0.0".into())

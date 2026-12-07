@@ -22,12 +22,11 @@ impl Engine {
             let Some(mut run) = self.runs.remove(&id) else {
                 continue;
             };
-            // 子流：这一步已经调起 child run 时崩溃，重试会再建一条 child。
-            // 只看活着的 child：上一次 attempt 留下的终态 child 不算这次派发过。
-            let children = self.live_children(&id);
+            // #700：按父 journal 里记下的 child id 解析「这次派发」的 child 状态。
+            let outcomes = self.child_outcomes(&run);
             {
                 let mut env = self.run_env();
-                run.triage(now, clock, &mut env, calls, &children);
+                run.triage(now, clock, &mut env, calls, &outcomes);
             }
             if run.is_finished() {
                 let end = run.take_end();
@@ -38,26 +37,103 @@ impl Engine {
         }
     }
 
-    /// 父 run 下还活着的 child run（step id -> child run id）。
-    fn live_children(&self, parent: &str) -> BTreeMap<String, String> {
-        let mut children = BTreeMap::new();
-        for child in self.runs.values() {
-            if child.record.state.is_finished() {
-                continue;
-            }
-            let (Some(run), Some(step)) = (
-                child.record.parent_run.as_deref(),
-                child.record.parent_step.as_deref(),
-            ) else {
+    /// 每轮 tick：在飞的 child 终态后结算父 step（#700）。父 run 保持 Running，
+    /// 不因「child 还在跑」暂停。
+    pub(crate) fn settle_awaiting_children(&mut self, now: Now, clock: &Clock) {
+        let ids: Vec<String> = self
+            .runs
+            .iter()
+            .filter(|(_, run)| {
+                run.record.state == crate::orchestrate::model::RunState::Running
+                    && run.has_children()
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in ids {
+            let Some(mut run) = self.runs.remove(&id) else {
                 continue;
             };
-            if run == parent {
-                children
-                    .entry(step.to_string())
-                    .or_insert_with(|| child.record.id.clone());
+            let outcomes = self.child_outcomes(&run);
+            {
+                let mut env = self.run_env();
+                run.settle_ready_children(&outcomes, now, clock, &mut env);
+            }
+            if run.is_finished() {
+                let end = run.take_end();
+                self.finish_run(run, end, now, clock);
+            } else {
+                self.runs.insert(id, run);
             }
         }
-        children
+    }
+
+    fn child_outcomes(
+        &self,
+        run: &ActiveRun,
+    ) -> BTreeMap<String, crate::orchestrate::ops::run::ChildOutcome> {
+        run.child_ids()
+            .into_iter()
+            .filter_map(|child| self.child_outcome(&child).map(|outcome| (child, outcome)))
+            .collect()
+    }
+
+    /// 一次 subflow 派发的 child 现在处于什么状态（#700）。
+    fn child_outcome(&self, id: &str) -> Option<crate::orchestrate::ops::run::ChildOutcome> {
+        use crate::orchestrate::ops::run::ChildOutcome;
+        if self.runs.contains_key(id) {
+            return Some(ChildOutcome::Alive);
+        }
+        let record = if let Some(record) = self.ring.get(id) {
+            record.clone()
+        } else {
+            match self.store.load(id) {
+                Ok(record) => record,
+                // 记录不存在 = child 从未创建；读失败/损坏 = 读不回，必须 fail
+                // closed，不能当成“没派发过”去重派。
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+                Err(error) => {
+                    return Some(ChildOutcome::Unreadable {
+                        detail: format!("child run {id} record is unreadable: {error}"),
+                    });
+                }
+            }
+        };
+        match record.state {
+            crate::orchestrate::model::RunState::Succeeded => {
+                let Some(blob) = record.reply_blob.as_deref() else {
+                    return Some(ChildOutcome::Unreadable {
+                        detail: format!("child run {id} finished without a reply blob"),
+                    });
+                };
+                let Some(value) = read_blob(&self.store, blob) else {
+                    return Some(ChildOutcome::Unreadable {
+                        detail: format!("child run {id} reply blob {blob} is unreadable"),
+                    });
+                };
+                Some(ChildOutcome::Succeeded(value))
+            }
+            crate::orchestrate::model::RunState::Failed => {
+                let error = record
+                    .error
+                    .unwrap_or(crate::orchestrate::model::run::RunError {
+                        class: "implementation_error".into(),
+                        detail: "child run failed without an error".into(),
+                    });
+                Some(ChildOutcome::Failed {
+                    class: error.class,
+                    detail: error.detail,
+                })
+            }
+            crate::orchestrate::model::RunState::Cancelled => Some(ChildOutcome::Cancelled {
+                detail: record
+                    .error
+                    .map(|error| error.detail)
+                    .unwrap_or_else(|| "cancelled".into()),
+            }),
+            other => Some(ChildOutcome::Unreadable {
+                detail: format!("child run {id} is {} but not loaded", other.as_str()),
+            }),
+        }
     }
 
     /// `flow.recover`：未知副作用的人工裁决（ADR-0055 §6）。
@@ -90,6 +166,17 @@ impl Engine {
             self.runs.insert(id.to_string(), run);
             return Err(Problem::Invalid
                 .error("flow.recover --success requires --output (explicit null allowed)"));
+        }
+        if action == RecoveryAction::Retry {
+            // #700：这一步在 journal 里已经有本次派发的 child 绑定（读不回或
+            // 旧 journal 才可能停在 paused）。重派会再建一条 child，必须先让
+            // 操作员处理那条 child（--success / 取消后再重试）。
+            if let Some((step_id, child)) = run.child_blocking_retry(step) {
+                self.runs.insert(id.to_string(), run);
+                return Err(Problem::Conflict.error(format!(
+                    "step {step_id} has child run {child} from this dispatch; resolve this dispatch with --success (or cancel the child) before retrying"
+                )));
+            }
         }
         // 恢复等同于把 run 放回运行名额：和 flow.approve 用同一套上限。
         let running_roots = self.running_roots();
@@ -193,27 +280,6 @@ impl Engine {
         if targets.is_empty() {
             self.runs.insert(id.to_string(), run);
             return Err(Problem::Conflict.error(format!("run {id} has no unknown in-flight step")));
-        }
-        if action == RecoveryAction::Retry {
-            // 子流（ADR-0044）：这一步可能刚调起一条 child run。重启后那条
-            // child 还在跑；现在重试会再派一条子 run，重复副作用。先让操作员
-            // 处理在飞的 child（reply 重接属于 #693 的 replay 范围之外）。
-            let live_child = self
-                .runs
-                .values()
-                .find(|child| {
-                    child.record.parent_run.as_deref() == Some(id)
-                        && step.is_none_or(|step| child.record.parent_step.as_deref() == Some(step))
-                        && !child.record.state.is_finished()
-                })
-                .map(|child| child.record.id.clone());
-            if let Some(child) = live_child {
-                self.runs.insert(id.to_string(), run);
-                return Err(Problem::Conflict.error(format!(
-                    "step {} has a live child run {child}; cancel it or decide with --success before retrying",
-                    step.unwrap_or("<all>")
-                )));
-            }
         }
         let rejected = {
             let mut env = self.run_env();

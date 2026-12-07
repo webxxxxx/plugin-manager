@@ -33,7 +33,7 @@ use super::journal::JournalStore;
 use super::log_line;
 use super::notify::Notifier;
 use super::run::{
-    ActiveRun, RetentionSettings, RetryLimits, RunBudget, RunEnd, RunEnv, RunJournal,
+    ActiveRun, RetentionSettings, RetryLimits, RunBudget, RunEnd, RunEnv, RunIds, RunJournal,
 };
 use super::store::{FileStore, Ring, StoreLimits};
 
@@ -144,10 +144,9 @@ pub struct Engine {
     /// The directory `flows.log` lives in, for the fallback when the sink
     /// could not be opened at startup.
     logs_dir: PathBuf,
-    boot_ms: u64,
     platform: crate::platform::limits::Limits,
-    pid: u32,
-    seq: u64,
+    /// 进程内 run id 分配器（#700）：子流派发前先从这里预分配 child id。
+    ids: RunIds,
     runs: BTreeMap<String, ActiveRun>,
     queue: VecDeque<String>,
     queued: Arc<AtomicUsize>,
@@ -228,10 +227,8 @@ impl Engine {
             ring,
             log,
             logs_dir,
-            boot_ms,
             platform: (*config.limits).clone(),
-            pid: std::process::id(),
-            seq: 0,
+            ids: RunIds::new(boot_ms, std::process::id()),
             runs: BTreeMap::new(),
             queue: VecDeque::new(),
             queued: Arc::new(AtomicUsize::new(0)),
@@ -332,6 +329,8 @@ impl Engine {
             target_in_flight: &mut self.target_in_flight,
             target_limits: &self.target_limits,
             cache: &self.cache,
+
+            ids: &self.ids,
         };
         let approved = run.approve(note, now, clock, &mut env);
         let state = run.record.state.as_str();
@@ -428,6 +427,8 @@ impl Engine {
         // the attempt is still Running.
         self.apply_events(now);
         self.apply_completions(now, clock);
+        // child 已经终态的父 step：先结算，再让父 run 继续调度（#700）。
+        self.settle_awaiting_children(now, clock);
         self.expire_pauses(now, clock);
         self.expire_child_cancels(now, clock);
         self.tick_paused_runs(now, clock);
@@ -451,6 +452,8 @@ impl Engine {
             self.tick_run(&id, now, clock, calls);
             self.freeze_paused_child(&id, now);
         }
+        // 本轮结束的 child：父 step 在同一个 tick 内结算（#700）。
+        self.settle_awaiting_children(now, clock);
         self.restore_child_suspensions(now);
         // Runs that finished in this pass have their notification queued; the
         // call starts in the same tick, after the reply was already delivered.
@@ -507,6 +510,8 @@ impl Engine {
             target_in_flight: &mut self.target_in_flight,
             target_limits: &self.target_limits,
             cache: &self.cache,
+
+            ids: &self.ids,
         };
         let detail = format!("run {id} cancelled");
         let end = run.cancel(clock.epoch_ms(), &mut env, &detail);
