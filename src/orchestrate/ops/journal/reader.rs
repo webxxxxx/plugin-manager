@@ -103,9 +103,10 @@ pub(super) fn read(root: &Path, run: &str) -> Result<JournalRead, Error> {
         (Some(meta), _) => meta,
         (None, true) => return Err(Error::NotFound(run.to_string())),
         (None, false) => {
-            return Err(Error::Meta(format!(
-                "{run}: segments exist without journal.meta"
-            )))
+            return Err(Error::Meta {
+                path: meta_path(root, run),
+                detail: "segments exist without journal.meta".to_string(),
+            })
         }
     };
 
@@ -237,14 +238,19 @@ pub(super) fn load_meta(root: &Path, run: &str) -> Result<Option<Meta>, Error> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(Error::Io(error)),
     };
-    let meta: Meta = serde_json::from_slice(&bytes)
-        .map_err(|error| Error::Meta(format!("{}: {error}", path.display())))?;
+    let meta: Meta = serde_json::from_slice(&bytes).map_err(|error| Error::Meta {
+        path: path.clone(),
+        detail: error.to_string(),
+    })?;
     validate_meta(&path, run, &meta)?;
     Ok(Some(meta))
 }
 
 pub(super) fn validate_meta(path: &Path, run: &str, meta: &Meta) -> Result<(), Error> {
-    let bad = |detail: String| Error::Meta(format!("{}: {detail}", path.display()));
+    let bad = |detail: String| Error::Meta {
+        path: path.to_path_buf(),
+        detail,
+    };
     if meta.v != SCHEMA {
         return Err(bad(format!("schema version {}, expected {SCHEMA}", meta.v)));
     }
@@ -289,25 +295,31 @@ pub(super) fn snapshot_file_name(run: &str, seq: u64) -> String {
 
 fn load_snapshot(root: &Path, meta: &Meta, seq: u64) -> Result<Snapshot, Error> {
     let path = snapshot_path(root, &meta.run, seq);
-    let bytes =
-        fs::read(&path).map_err(|error| Error::Meta(format!("{}: {error}", path.display())))?;
+    let bytes = fs::read(&path).map_err(|error| Error::Meta {
+        path: path.clone(),
+        detail: error.to_string(),
+    })?;
     if bytes.len() > MAX_SNAPSHOT_BYTES {
-        return Err(Error::Meta(format!(
-            "{}: snapshot is {} bytes, limit {MAX_SNAPSHOT_BYTES}",
-            path.display(),
-            bytes.len()
-        )));
+        return Err(Error::Meta {
+            path,
+            detail: format!(
+                "snapshot is {} bytes, limit {MAX_SNAPSHOT_BYTES}",
+                bytes.len()
+            ),
+        });
     }
-    let snapshot: Snapshot = serde_json::from_slice(&bytes)
-        .map_err(|error| Error::Meta(format!("{}: {error}", path.display())))?;
+    let snapshot: Snapshot = serde_json::from_slice(&bytes).map_err(|error| Error::Meta {
+        path: path.clone(),
+        detail: error.to_string(),
+    })?;
     if snapshot.v != SCHEMA || snapshot.run != meta.run || snapshot.seq != seq {
-        return Err(Error::Meta(format!(
-            "{}: snapshot does not match meta (v={}, run={:?}, seq={})",
-            path.display(),
-            snapshot.v,
-            snapshot.run,
-            snapshot.seq
-        )));
+        return Err(Error::Meta {
+            path,
+            detail: format!(
+                "snapshot does not match meta (v={}, run={:?}, seq={})",
+                snapshot.v, snapshot.run, snapshot.seq
+            ),
+        });
     }
     Ok(snapshot)
 }

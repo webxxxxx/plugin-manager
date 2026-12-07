@@ -69,8 +69,11 @@ pub enum Error {
         bytes: usize,
         max: usize,
     },
-    /// `journal.meta` 缺失或损坏；journal 宁可读不出也不猜。
-    Meta(String),
+    /// `journal.meta` / snapshot 缺失或损坏；journal 宁可读不出也不猜。
+    Meta {
+        path: PathBuf,
+        detail: String,
+    },
     /// segment 中间的行不是合法事件（半行只允许出现在最后一段尾部）。
     Corrupt {
         segment: PathBuf,
@@ -109,7 +112,9 @@ impl fmt::Display for Error {
             Error::SnapshotTooLarge { bytes, max } => {
                 write!(formatter, "journal snapshot is {bytes} bytes, limit {max}")
             }
-            Error::Meta(detail) => write!(formatter, "journal meta: {detail}"),
+            Error::Meta { path, detail } => {
+                write!(formatter, "journal meta {}: {detail}", path.display())
+            }
             Error::Corrupt {
                 segment,
                 line,

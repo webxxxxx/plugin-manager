@@ -484,6 +484,9 @@ impl Engine {
                             .and_then(|()| journal.commit())
                             .map_err(|error| error.to_string())
                     });
+                if stored.is_ok() {
+                    crate::platform::test_fault::crash_if("notification.queued", None);
+                }
                 if let Err(error) = stored {
                     log_line(
                         &mut self.log,

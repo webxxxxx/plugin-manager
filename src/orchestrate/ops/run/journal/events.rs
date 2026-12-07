@@ -324,9 +324,19 @@ impl ActiveRun {
         let Some(journal) = self.journal.as_mut() else {
             return true;
         };
+        let point = kind.type_name();
+        let step = match &kind {
+            EventKind::StepDispatched { step, .. }
+            | EventKind::StepCompleted { step, .. }
+            | EventKind::StepSettled { step, .. } => Some(step.clone()),
+            _ => None,
+        };
         let result = journal.append(kind, now_ms).and_then(|()| journal.commit());
         match result {
-            Ok(()) => true,
+            Ok(()) => {
+                crate::platform::test_fault::crash_if(point, step.as_deref());
+                true
+            }
             Err(error) => {
                 let detail = format!("journal write failed: {error}");
                 self.journal_storage_failed(&detail, now_ms, env);
