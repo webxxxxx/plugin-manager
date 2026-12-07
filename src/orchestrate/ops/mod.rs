@@ -11,7 +11,6 @@ use crate::platform::log::{format_line, Level, LogSink};
 mod bench;
 pub mod cache;
 pub mod calls;
-pub mod checkpoint;
 pub mod engine;
 pub mod eval;
 pub mod journal;

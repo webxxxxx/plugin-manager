@@ -31,7 +31,6 @@ impl ActiveRun {
             None,
             now_ms,
             parallel_steps,
-            false,
             retention,
             eval_caps,
             None,
@@ -73,6 +72,7 @@ impl ActiveRun {
         let queued_at = record.queued_at.clone();
         self.record = record;
         self.record.queued_at = queued_at;
+        let inputs = state.get("inputs").and_then(Value::as_object);
         let outputs = state.get("outputs").and_then(Value::as_object);
         let loops = state.get("loops").and_then(Value::as_object).cloned();
         let repeats = state.get("repeats").and_then(Value::as_object).cloned();
@@ -81,6 +81,12 @@ impl ActiveRun {
             step.state = record.state;
             step.attempts = record.attempts;
             step.started_at = record.started_at.clone();
+            if let Some(blob) = inputs
+                .and_then(|inputs| inputs.get(id))
+                .and_then(Value::as_str)
+            {
+                step.current_input = read_blob(store, blob);
+            }
             if record.state.is_settled() {
                 if let Some(blob) = outputs
                     .and_then(|outputs| outputs.get(id))

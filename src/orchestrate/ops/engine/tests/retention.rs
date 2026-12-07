@@ -12,7 +12,7 @@ const LOOP_ITEMS: usize = 1000;
 
 fn settings_with_loop_items(policy: LoopItems) -> Settings {
     let mut settings = settings();
-    settings.flow_loop_items = Some(policy);
+    settings.flow_retention_loop_items = Some(policy);
     settings
 }
 
@@ -312,7 +312,7 @@ fn step_output_drop_prunes_the_step_output_at_the_terminal_state() {
 #[test]
 fn the_debug_switch_keeps_every_output() {
     let mut settings = settings();
-    settings.flow_prune = Some(false);
+    settings.flow_retention = Some(false);
     let mut harness = Harness::new(settings);
     harness.fake = Fake::default().with_target("a.get", Effect::Read, true);
     let flow = json!({
@@ -337,7 +337,7 @@ fn the_debug_switch_keeps_every_output() {
     let journal = read(&harness, &id);
     assert!(
         prunes(&journal).is_empty(),
-        "flow_prune = off writes nothing"
+        "flow_retention = off writes nothing"
     );
     let settled = item_settlements(&journal);
     let output = step_blob(&journal);
@@ -449,7 +449,7 @@ fn a_step_override_beats_the_flow_retention() {
         "retention": {"loop_items": "all"},
         "steps": [{
             "id": "each", "target": "a.get",
-            "loop_items": "failed",
+            "retention": {"loop_items": "failed"},
             "loop": {"over": {"$from": "/const/items"}, "max": 2},
         }],
         "const": {"items": [1, 2]},
@@ -540,6 +540,80 @@ fn a_failed_loop_keeps_every_item_output_and_resumes() {
     // 失败 run 默认保留，resume 仍可用。
     let resumed = resume(&mut harness, &flows, &id, None, true).expect("resume");
     assert!(harness.engine.get(&resumed).is_some());
+}
+
+#[test]
+fn a_restart_keeps_the_prune_events_and_verify_reports_them() {
+    let mut harness = Harness::new(settings());
+    harness.fake = Fake::default().with_target("a.get", Effect::Read, true);
+    let mut flows = Flows::new();
+    let id = submit_flow(&mut harness, &mut flows, loop_flow(3, 0));
+    drive_loop(&mut harness, &BTreeSet::new());
+    harness.engine.purge_blobs_for_test();
+    harness.restart(&flows);
+
+    assert_eq!(
+        harness.engine.get(&id).expect("record").state,
+        RunState::Succeeded
+    );
+    let journal = read(&harness, &id);
+    assert_eq!(prunes(&journal).len(), 3, "prune 事件随 journal 保留");
+    let clock = harness.clock;
+    let verified = harness
+        .engine
+        .replay(&id, true, &flows, &clock)
+        .expect("verify");
+    assert!(
+        !verified["pruned"].as_array().expect("pruned").is_empty(),
+        "重启后 verify 仍能列出被 prune 的输出: {verified}"
+    );
+}
+
+#[test]
+fn a_restart_keeps_a_pruned_step_output_unavailable_to_resume() {
+    let mut harness = Harness::new(settings());
+    harness.fake = Fake::default().with_target("a.get", Effect::Read, true);
+    let flow = json!({
+        "retention": {"step_output": "drop"},
+        "steps": [
+            {"id": "one", "target": "a.get"},
+            {"id": "two", "target": "a.get", "needs": ["one"]}
+        ]
+    });
+    let mut flows = Flows::new();
+    let id = submit_flow(&mut harness, &mut flows, flow);
+    harness.tick();
+    harness.fake.complete(json!("first"));
+    harness.tick();
+    harness.fake.complete(json!("second"));
+    harness.tick();
+    harness.restart(&flows);
+
+    let error = resume(&mut harness, &flows, &id, Some("two"), true)
+        .expect_err("restart 不能把已 prune 的上游变回来");
+    assert!(
+        error.to_string().contains("output_pruned"),
+        "must name output_pruned: {error}"
+    );
+    assert!(resume(&mut harness, &flows, &id, Some("one"), true).is_ok());
+}
+
+#[test]
+fn a_restart_keeps_a_pruned_loop_item_unavailable_to_resume() {
+    let mut harness = Harness::new(settings());
+    harness.fake = Fake::default().with_target("a.get", Effect::Read, true);
+    let mut flows = Flows::new();
+    let id = submit_flow(&mut harness, &mut flows, loop_flow(4, 0));
+    drive_loop(&mut harness, &BTreeSet::new());
+    harness.restart(&flows);
+
+    let error =
+        resume(&mut harness, &flows, &id, Some("each#2"), true).expect_err("item 0/1 已被 prune");
+    assert!(
+        error.to_string().contains("output_pruned"),
+        "must name output_pruned: {error}"
+    );
+    assert!(resume(&mut harness, &flows, &id, Some("each#0"), true).is_ok());
 }
 
 #[test]

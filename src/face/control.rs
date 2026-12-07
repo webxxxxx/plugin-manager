@@ -189,18 +189,6 @@ pub enum Command {
         from: Option<String>,
         force: bool,
     },
-    /// The checkpoints currently on disk (#518).
-    #[cfg(feature = "flow")]
-    FlowCheckpoints {
-        flow: Option<String>,
-    },
-    /// Remove finished checkpoints by flow/age/all (#518).
-    #[cfg(feature = "flow")]
-    FlowCheckpointClean {
-        flow: Option<String>,
-        older_than_days: Option<u32>,
-        all: bool,
-    },
     /// List the flow definitions the daemon is running (#501).
     #[cfg(feature = "flow")]
     FlowList,

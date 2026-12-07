@@ -216,6 +216,13 @@ fn read_snapshot(
             }
         }
     }
+    if let Some(inputs) = state.get("inputs").and_then(serde_json::Value::as_object) {
+        for blob in inputs.values() {
+            if let Some(hex) = blob.as_str().and_then(hex_of) {
+                always.insert(hex);
+            }
+        }
+    }
     if let Some(outputs_) = state.get("outputs").and_then(serde_json::Value::as_object) {
         for (step, blob) in outputs_ {
             if let Some(hex) = blob.as_str().and_then(hex_of) {

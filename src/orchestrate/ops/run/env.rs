@@ -7,7 +7,6 @@ use std::sync::Arc;
 use crate::kernel::contract::Reply;
 use crate::kernel::failure::Failure;
 use crate::orchestrate::ops::calls::{StepDone, StepEventMsg};
-use crate::orchestrate::ops::checkpoint::CheckpointStore;
 use crate::orchestrate::ops::eval::EvalCaps;
 use crate::orchestrate::ops::store::FileStore;
 use crate::platform::log::LogSink;
@@ -56,7 +55,6 @@ pub(crate) struct RetryLimits {
 
 pub(crate) struct RunEnv<'a> {
     pub store: &'a FileStore,
-    pub checkpoints: &'a CheckpointStore,
     pub log: &'a mut Option<LogSink>,
     pub done: Sender<StepDone>,
     pub events: SyncSender<StepEventMsg>,

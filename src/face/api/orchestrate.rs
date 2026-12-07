@@ -1,6 +1,6 @@
 //! Orchestration routes (#501): the 编排 page reads the flow roster and the
 //! run records, queues one manual run, cancels a run and resumes a finished
-//! run from its checkpoint (#518).
+//! run from its journal (#518/#695).
 //!
 //! The rows live in this file rather than in the macro tables of
 //! `api.rs`: that file is at its line budget, and the rows are data. `ROUTES`
@@ -265,7 +265,7 @@ impl ApiFace {
     }
 
     /// `POST /api/v1/runs/{id}/resume`: continue a finished run from a step
-    /// checkpoint (#518). `from` chooses the step; without it the daemon picks
+    /// journal (#518/#695). `from` chooses the step; without it the daemon picks
     /// the failed/interrupted one. `force` is the non-idempotent-write gate.
     pub(super) fn flow_resume(&self, call: &ApiCall<'_>) -> Response {
         let (from, force) = match resume_options(call.body()) {

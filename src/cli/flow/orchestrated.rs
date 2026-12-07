@@ -12,7 +12,7 @@ use crate::platform::log::{Level, MAX_TAIL_LINES};
 use crate::wire::control::channel;
 
 mod args;
-mod checkpoint;
+mod resume;
 mod stats;
 mod validate;
 
@@ -78,14 +78,6 @@ enum Command {
         from: Option<String>,
         force: bool,
     },
-    Checkpoints {
-        flow: Option<String>,
-    },
-    CheckpointClean {
-        flow: Option<String>,
-        older_than_days: Option<u32>,
-        all: bool,
-    },
     Stats {
         flow: Option<String>,
         since_secs: Option<u64>,
@@ -124,19 +116,13 @@ pub fn run(args: Vec<String>) -> i32 {
         Command::Migrate { apply } => migrate(&config, apply),
         Command::Approve { run, note } => approve(&config, &run, note),
         Command::Resume { run, from, force } => {
-            checkpoint::resume(&config, &run, from.as_deref(), force)
+            resume::resume(&config, &run, from.as_deref(), force)
         }
         Command::Stats {
             flow,
             since_secs,
             json,
         } => stats(&config, flow.as_deref(), since_secs, json),
-        Command::Checkpoints { flow } => checkpoint::checkpoints(&config, flow.as_deref()),
-        Command::CheckpointClean {
-            flow,
-            older_than_days,
-            all,
-        } => checkpoint::clean_checkpoints(&config, flow.as_deref(), older_than_days, all),
     }
 }
 
@@ -636,36 +622,6 @@ mod tests {
                 force: true
             }
         );
-        assert_eq!(
-            parse(&args(&["checkpoints", "--flow", "digest"])).expect("checkpoints"),
-            Command::Checkpoints {
-                flow: Some("digest".into())
-            }
-        );
-        assert_eq!(
-            parse(&args(&[
-                "checkpoint",
-                "clean",
-                "--flow",
-                "digest",
-                "--older-than",
-                "7"
-            ]))
-            .expect("clean"),
-            Command::CheckpointClean {
-                flow: Some("digest".into()),
-                older_than_days: Some(7),
-                all: false
-            }
-        );
-        assert_eq!(
-            parse(&args(&["checkpoint", "clean", "--all"])).expect("clean all"),
-            Command::CheckpointClean {
-                flow: None,
-                older_than_days: None,
-                all: true
-            }
-        );
     }
 
     #[test]
@@ -833,10 +789,6 @@ mod tests {
             vec!["validate", "a", "b"],
             vec!["approve"],
             vec!["resume"],
-            vec!["checkpoint"],
-            vec!["checkpoint", "clean"],
-            vec!["checkpoint", "clean", "--older-than", "0"],
-            vec!["checkpoint", "nope"],
         ] {
             assert!(parse(&args(&values)).is_err(), "{values:?}");
         }

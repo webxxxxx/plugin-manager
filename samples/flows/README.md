@@ -29,7 +29,7 @@
 | `sample-fanout-quorum.json` | 多站点巡检 | 三路并行、`all_success` / `quorum` / `any_success` 三种汇合并存、`best_effort` 报告、无 target 的值节点收口、`$filter` / `$add` / `$if` |
 | `sample-loop-files.json` | 批量处理目录 | `loop` + `filter`、`/item` 与 `/index`、逐项输出映射、`$mul` / `$mod` |
 | `sample-stream-two-ways.json` | 实时事件流 | `url.sse` 的 `fold` 与 `collect`、`url.ws` 的 `collect`、`/acc` 的 `$default` 初值 |
-| `sample-nightly-pipeline.json` | 每日报告流水线 | `triggers`（interval + cron）、`checkpoint`、`limits`、循环读文件后写报告并校验 |
+| `sample-nightly-pipeline.json` | 每日报告流水线 | `triggers`（interval + cron）、`limits`、循环读文件后写报告并校验 |
 | `sample-operators.json` | 表达式速查（参考） | 一个输出映射里跑一遍 v1 的全部表达式算子 |
 
 `flow validate` 只做**静态**校验（schema、图、映射、目标能力是否存在），不检查目标
@@ -111,7 +111,7 @@ flow delete sample-svc-probe
    `sample-file-roundtrip`，每个都带条件门控和失败收口。
 4. 多路并行与“严格/过半/任意”判定看 `sample-fanout-quorum`；批量目录看
    `sample-loop-files`。
-5. 实时流看 `sample-stream-two-ways`；把触发器、checkpoint、循环和读写串成一条
+5. 实时流看 `sample-stream-two-ways`；把触发器、journal 恢复、循环和读写串成一条
    每日流水线看 `sample-nightly-pipeline`。
 
 ## 语义要点

@@ -122,9 +122,6 @@ impl ActiveRun {
         let error = self.record.error.clone();
         self.record_finished(RunState::Failed, error.as_ref(), now_ms, env);
         save(&self.record, env);
-        // A run-level failure has no failed step; this checkpoint is for
-        // audit only and flow.resume will refuse it (no Failed/Running step).
-        self.persist_failure(None, now_ms, env);
         log_line(
             env.log,
             now_ms,

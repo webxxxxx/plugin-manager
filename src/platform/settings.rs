@@ -78,9 +78,6 @@ pub struct Settings {
     pub flow_runs_max: Option<usize>,
     /// Finished run files older than this, 1..365 days.
     pub flow_runs_keep_days: Option<u32>,
-    pub flow_checkpoint: Option<bool>,
-    pub flow_checkpoint_max: Option<usize>,
-    pub flow_checkpoint_keep_days: Option<u32>,
     /// journal 强制事件的落盘时机（`event` / `tick`，默认 tick，#691）。
     pub flow_journal_fsync: Option<JournalFsync>,
     /// 单 run 保留段的事件上限；0 = 不限（#691）。
@@ -90,11 +87,11 @@ pub struct Settings {
     /// 超过 journal 上限时的动作（compact / pause / fail，默认 pause，#691）。
     pub flow_journal_on_exceed: Option<JournalOnExceed>,
     /// loop 边界 item output 保留策略（all / failed / none，默认 failed，#694）。
-    pub flow_loop_items: Option<LoopItems>,
+    pub flow_retention_loop_items: Option<LoopItems>,
     /// run 终态 step output 保留策略（keep / drop，默认 keep，#694）。
-    pub flow_step_output: Option<StepOutput>,
-    /// 关闭 prune 的调试开关（默认 on；off = 保留所有 output，#694）。
-    pub flow_prune: Option<bool>,
+    pub flow_retention_step_output: Option<StepOutput>,
+    /// 输出保留总开关（默认 on；off = 保留所有 output，调试用，#694）。
+    pub flow_retention: Option<bool>,
     /// Steps one run may dispatch, 1..100000 (#578).
     pub flow_max_steps_per_run: Option<u32>,
     /// Output bytes one run may accumulate, 1..=1 GiB (#578).

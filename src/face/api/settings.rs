@@ -361,9 +361,6 @@ pub(super) fn effective(
         }),
         "flow_runs_max" => json!(settings.flow().runs_max),
         "flow_runs_keep_days" => json!(settings.flow().runs_keep_days),
-        "flow_checkpoint" => json!(settings.flow().checkpoint),
-        "flow_checkpoint_max" => json!(settings.flow().checkpoint_max),
-        "flow_checkpoint_keep_days" => json!(settings.flow().checkpoint_keep_days),
         "flow_journal_fsync" => json!(match settings.flow().journal.fsync {
             crate::platform::settings::JournalFsync::Event => "event",
             crate::platform::settings::JournalFsync::Tick => "tick",
@@ -375,16 +372,16 @@ pub(super) fn effective(
             crate::platform::settings::JournalOnExceed::Pause => "pause",
             crate::platform::settings::JournalOnExceed::Fail => "fail",
         }),
-        "flow_loop_items" => json!(match settings.flow().loop_items {
+        "flow_retention_loop_items" => json!(match settings.flow().retention_loop_items {
             crate::platform::settings::LoopItems::All => "all",
             crate::platform::settings::LoopItems::Failed => "failed",
             crate::platform::settings::LoopItems::None => "none",
         }),
-        "flow_step_output" => json!(match settings.flow().step_output {
+        "flow_retention_step_output" => json!(match settings.flow().retention_step_output {
             crate::platform::settings::StepOutput::Keep => "keep",
             crate::platform::settings::StepOutput::Drop => "drop",
         }),
-        "flow_prune" => json!(settings.flow().prune),
+        "flow_retention" => json!(settings.flow().retention),
         "flow_max_steps_per_run" => json!(settings.flow().max_steps_per_run),
         "flow_max_bytes_per_run" => json!(settings.flow().max_bytes_per_run),
         "flow_max_run_secs" => json!(settings.flow().max_run_secs),

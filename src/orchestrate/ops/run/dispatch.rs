@@ -167,7 +167,6 @@ impl ActiveRun {
                 None => state.attempts,
             }
         };
-        self.persist_step(id, StepState::Running, None, clock.epoch_ms(), env);
         // #692：输入先写 blob，journal 只留引用；幂等键在第一次派发时定下，
         // 恢复重试沿用同一个键（至少一次投递靠它收敛）。
         let idempotency = if facts.idempotent {

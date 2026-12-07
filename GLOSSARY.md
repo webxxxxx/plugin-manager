@@ -264,11 +264,11 @@ step 的 `cache: true`：只读、无 stream 的步骤按 (target, 解析后的�
 _Avoid_: 记忆化、结果缓存、预计算
 
 **journal（运行日志）**:
-每条 run 一个或多个 append-only 事件段 `<data>/flow-runs/<id>.journal.<first_seq>.jsonl`，加 `<id>.journal.meta` 与 `<id>.snapshot.<seq>.json`；step 输入/输出走 blob，journal 只存 `sha256:` 引用。v3 里它是权威状态，`<run>.json` 是从它重建的只读快照（ADR-0055）。store/reader 见 #691；#692 已把 writer/reader 接进引擎（启动恢复、`flow.recover`、通知 outbox），run 行为切到 journal；`flow.resume` 也在 #693 改成 journal 驱动；v2 checkpoint 的双实现待 #695 删除。
+每条 run 一个或多个 append-only 事件段 `<data>/flow-runs/<id>.journal.<first_seq>.jsonl`，加 `<id>.journal.meta` 与 `<id>.snapshot.<seq>.json`；step 输入/输出走 blob，journal 只存 `sha256:` 引用。v3 里它是权威状态，`<run>.json` 是从它重建的只读快照（ADR-0055）。store/reader 见 #691；#692 已把 writer/reader 接进引擎（启动恢复、`flow.recover`、通知 outbox），run 行为切到 journal；`flow.resume` 也在 #693 改成 journal 驱动；v2 checkpoint 的代码、配置、管理工具与控制台展示已在 #695 删除，旧目录不读不写。
 _Avoid_: 日志（`flows.log` 是审计线）、checkpoint
 
 **保留与 prune（Retention / prune）**:
-run 终态或 loop 成功边界按策略释放 output：`flow_loop_items`（`all` / `failed` / `none`，默认 `failed`）管 loop item，`flow_step_output`（`keep` / `drop`，默认 `keep`）管 step output；流级 `flow.retention` 与 step 级同名字段逐层覆盖。删除只写 `output.pruned` 事件做逻辑删除，blob 由 store 的 GC 按「owner 是否被 prune」回收；没有引用计数表。`flow_prune = off` 是调试用的 no-prune 开关（#694）。
+run 终态或 loop 成功边界按策略释放 output：`flow_retention_loop_items`（`all` / `failed` / `none`，默认 `failed`）管 loop item，`flow_retention_step_output`（`keep` / `drop`，默认 `keep`）管 step output；流级 `flow.retention` 与 step 级 `retention` 对象逐层覆盖。删除只写 `output.pruned` 事件做逻辑删除，blob 由 store 的 GC 按「owner 是否被 prune」回收；没有引用计数表。`flow_retention = off` 是调试用的 no-prune 开关（#694）。
 _Avoid_: 引用计数、TTL 删除、checkpoint 清理
 
 **逻辑删除（`output.pruned`）**:
@@ -446,7 +446,7 @@ _Avoid_: 把能力值叫成回复信封 / payload
 _Avoid_: 工作流、pipeline；也不要拿「编排」当名词用——编排是动作，流是定义
 
 **编辑器布局（Layout）**:
-flow 定义顶层的可选 `layout`，保存节点位置与端点；只用于编辑器展示，不是 `flow` 段的一部分。engine 与 journal/checkpoint 的 binding 都不读它，所以移动节点不会让已有 run 的持久状态失效。
+flow 定义顶层的可选 `layout`，保存节点位置与端点；只用于编辑器展示，不是 `flow` 段的一部分。engine 与 journal 的 binding 都不读它，所以移动节点不会让已有 run 的持久状态失效。
 _Avoid_: 把 layout 放进 `flow` 段、把布局当语义
 
 **定义版本（Revision）**:

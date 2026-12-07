@@ -32,7 +32,6 @@ impl Engine {
     fn run_env(&mut self) -> RunEnv<'_> {
         RunEnv {
             store: &self.store,
-            checkpoints: &self.checkpoints,
             log: &mut self.log,
             done: self.done_tx.clone(),
             events: self.event_tx.clone(),
@@ -65,17 +64,6 @@ impl Engine {
                 Level::Warn,
                 &format!("journal temp cleanup failed: {error}"),
             ),
-        }
-        // 旧 checkpoint 的启动修复（v2 路径，#695 会删掉它）；journal 恢复
-        // 不看 checkpoint。
-        let repaired_checkpoints = self.checkpoints.mark_interrupted(&iso8601(now_ms));
-        if repaired_checkpoints > 0 {
-            log_line(
-                &mut self.log,
-                now_ms,
-                Level::Warn,
-                &format!("{repaired_checkpoints} checkpoint(s) marked interrupted"),
-            );
         }
         let mut recovered = BTreeSet::new();
         for id in self.journal.runs() {

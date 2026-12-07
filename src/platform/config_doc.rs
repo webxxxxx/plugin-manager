@@ -54,7 +54,12 @@ mod tests {
     ///
     /// 它们不进 README 表，也不许被重新加回 `CONF_KEYS`：出现在旧文档里时
     /// 只解释「现在实际用哪条路径」，不改任何行为。
-    const REMOVED_KEYS: &[&str] = &["boot_scan_wait_ms"];
+    const REMOVED_KEYS: &[&str] = &[
+        "boot_scan_wait_ms",
+        "flow_checkpoint",
+        "flow_checkpoint_max",
+        "flow_checkpoint_keep_days",
+    ];
 
     /// 已删除的旧路径键：解析器只把它们收集成 `IgnoredPathKey` 警告。
     const REMOVED_PATH_KEYS: &[&str] = &["services_dir", "temp_dir"];
@@ -92,9 +97,9 @@ mod tests {
             ("flow_runs_store", _) => "file",
             ("flow_journal_fsync", _) => "tick",
             ("flow_journal_on_exceed", _) => "pause",
-            ("flow_loop_items", _) => "failed",
-            ("flow_step_output", _) => "keep",
-            ("flow_prune", _) => "on",
+            ("flow_retention_loop_items", _) => "failed",
+            ("flow_retention_step_output", _) => "keep",
+            ("flow_retention", _) => "on",
             ("host_blocking_threads", _) => "2",
             ("flow_retry_attempts", _) => "3",
             ("flow_target_concurrency", _) => "svc:4",

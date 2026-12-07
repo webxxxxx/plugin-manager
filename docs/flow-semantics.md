@@ -1,13 +1,13 @@
 # 流（flow）语义：契约与决策表
 
-> 状态：**v1/v2 已实现**；**v3 持久执行是目标契约（[ADR-0055](adr/0055-flow-journal-is-the-authority.md)）**。
+> 状态：**v1/v2/v3 已实现**；v3 持久执行见 [ADR-0055](adr/0055-flow-journal-is-the-authority.md)。
 > 定位与边界见 [ADR-0052](adr/0052-flow-is-a-composite-service.md)。
 > 本文是契约，不是教程；示例里的 target 是示意，真实校验需要目标存在。
 > 表达式见 [flow-expressions.md](flow-expressions.md)，事件流见
 > [flow-streams.md](flow-streams.md)，子流见 [flow-subflows.md](flow-subflows.md)。
 
-**读法**：本文描述**目标契约**。§10 已按 ADR-0055 改写为 journal/恢复语义；当前
-`main` 仍是 v2 checkpoint，v3 未实现，差异以 §14 为准。`[P0]` 是 ADR-0052 的决定，
+**读法**：本文描述**当前契约**。§10 已按 ADR-0055 改写为 journal/恢复语义，v2
+checkpoint 已删除（#695）；差异以 §14 为准。`[P0]` 是 ADR-0052 的决定，
 已在 #625 落地；保留标记作为来源。
 
 ---
@@ -401,7 +401,7 @@ run 级预算失败（调用/字节）走“立即取消”路径：未 settle �
 > 状态：**[ADR-0055](adr/0055-flow-journal-is-the-authority.md) v3 契约，已接线**。
 > journal 是 run 的权威：同一 run 跨重启恢复、`flow.recover`、通知 outbox、
 > `flow.journal.compact`（#692）、loop item 级重放与 `flow.replay`（#693）、
-> retention/prune（#694）都已落地；只剩删除 v2 checkpoint/resume（#695），
+> retention/prune（#694）与删除 v2 checkpoint/resume（#695）都已落地；
 > 实现状态见 §14。
 
 ### 10.1 一个权威
@@ -409,9 +409,9 @@ run 级预算失败（调用/字节）走“立即取消”路径：未 settle �
 - 每条 run 一个或多个 append-only segment：`<data>/flow-runs/<run-id>.journal.<first_seq>.jsonl`
   + `journal.meta`；step 的输入/输出写内容寻址 blob，journal 只存 `sha256:` 引用。
 - `<run-id>.json` 是从 journal 重建的**只读快照**（列表/UI/审计），不是第二份真相。
-- 新 run 不再写 `<data>/flow-checkpoints/`；旧目录不迁移、不读、不自动删。
-- `flow_checkpoint` / `flow_checkpoint_max` / `flow_checkpoint_keep_days` 删除；
-  `flow.checkpoints` / `flow.checkpoint.clean` 删除。默认不做历史兼容。
+- 不再读写 `<data>/flow-checkpoints/`；旧目录不迁移、不自动删，由用户自行归档。
+- `flow_checkpoint` / `flow_checkpoint_max` / `flow_checkpoint_keep_days` 与
+  `flow.checkpoints` / `flow.checkpoint.clean` 已删除，不做历史兼容。
 
 ### 10.2 启动恢复
 
@@ -484,11 +484,11 @@ loop/repeat 的恢复粒度是 item/round（#693）：
 
 ### 10.5 保留与 prune
 
-- **配置**：全局默认在 `svcd.conf`——`flow_loop_items = all | failed | none`
-  （默认 `failed`）、`flow_step_output = keep | drop`（默认 `keep`）、
-  `flow_prune = on | off`（调试总开关，默认 on）。流级写
+- **配置**：全局默认在 `svcd.conf`——`flow_retention_loop_items = all | failed | none`
+  （默认 `failed`）、`flow_retention_step_output = keep | drop`（默认 `keep`）、
+  `flow_retention = on | off`（调试总开关，默认 on）。流级写
   `flow.retention { loop_items, step_output }`，step 级写
-  `steps[].loop_items` / `steps[].step_output`；step 覆盖流、流覆盖全局。
+  `steps[].retention { loop_items, step_output }`；step 覆盖流、流覆盖全局。
 - **执行中**：每个 loop item 的 mapped output 写 blob + journal；snapshot 只存状态位
   与 blob 引用，不复制 per-item outputs。
 - **loop 边界**：只有成功的 loop 才 prune。`all` 全留；`failed`（默认）释放成功项、
@@ -504,7 +504,7 @@ loop/repeat 的恢复粒度是 item/round（#693）：
   解析不了的文件按「全部引用都活着」保守处理。终态 run 的记录被
   `flow_runs_max` / `flow_runs_keep_days` 淘汰时 journal/snapshot 一起删，随后再跑
   blob GC。
-- **debug no-prune**：`flow_prune = off` 时不写 `output.pruned`、也不删任何 output，
+- **debug no-prune**：`flow_retention = off` 时不写 `output.pruned`、也不删任何 output，
   磁盘会持续增长；只用于排查。
 - 成功 run 的 output 已 prune 时，`flow.resume --from` 需要它则拒绝 `output_pruned`；
   `flow.replay --verify` 的 `pruned` 列同样列出这些 blob。失败 run 的 step output
@@ -871,7 +871,7 @@ item 各算一次调用预算与并行名额。
 
 ## 14. 实现状态与当前差异
 
-### 14.1 当前 main 已实现（v1/v2）
+### 14.1 当前 main 已实现（v1/v2/v3）
 
 | 规则 | 锚点 |
 |---|---|
@@ -879,13 +879,13 @@ item 各算一次调用预算与并行名额。
 | 五种 join、`when`、skip 传播 | 同上；`src/orchestrate/ops/run/settle.rs` |
 | `on_error` 失败权威、run 终态 | `src/orchestrate/ops/run/end.rs` |
 | 值节点 | `src/orchestrate/check/parse.rs`、`run/schedule.rs` |
-| loop / repeat / stream / cache / gate | `src/orchestrate/ops/run/{loops,retry,stream,checkpoint}.rs` |
-| checkpoint / resume（v2） | `src/orchestrate/ops/{checkpoint,resume}.rs`、`run/checkpoint.rs` |
+| loop / repeat / stream / cache / gate | `src/orchestrate/ops/run/{loops,retry,stream}.rs` |
+| journal 恢复 / 重放 / retention | `src/orchestrate/ops/{journal,run/journal,run/resume,run/retention,engine/resume,engine/replay,engine/retry,store/gc}.rs` |
 | 子流父子记录与取消 | `src/orchestrate/ops/{run.rs,engine/tick.rs}` |
 | 预算与队列 | `src/orchestrate/ops/engine/{admit,tick}.rs`、`run/dispatch.rs` |
 | 通知 | `src/orchestrate/ops/notify.rs` |
 
-### 14.2 v3 目标（ADR-0055；journal store 已实现，#692 接引擎）
+### 14.2 v3 实现状态（ADR-0055）
 
 | 目标 | 说明 |
 |---|---|
@@ -894,15 +894,15 @@ item 各算一次调用预算与并行名额。
 | `flow.recover` | 未知非幂等写的 retry / fail / success（success 必带 mapped output）；`--item` 逐项裁决（#692/#693） |
 | 重放 | `flow.replay` audit + `--verify`，`flow.resume --from step#item` 读 journal 重跑（#693）；不做 deterministic replay |
 | 保留 | loop item 边界 `all/failed/none`（默认 `failed`）；step output run 终态 `keep/drop`；blob GC 按引用归属、不建引用计数表（#694） |
-| 无历史兼容 | 删除 `flow_checkpoints` / `flow_checkpoint`；旧 checkpoint 不迁移 |
+| 无历史兼容 | `flow_checkpoints` / `flow_checkpoint` 已删除；旧 checkpoint 不迁移 |
 
 #691 已落 store/reader（分段、fsync、上限/compact、snapshot、读取器）；#692 把它们
 接进引擎：启动恢复（`queued` 重新入队、`paused(gate)` 保持暂停、
 `paused(interrupted)` 等 `flow.recover`、`running` 按 §10.3 分流）、`<run>.json`
 投影重建、通知 outbox（`notification.queued` 重发 + 幂等键）与
 `flow.journal.compact`；#693 落 loop/repeat 的 per-item 重放、`flow.replay` 与
-`--item` 级恢复；#694 落 retention/prune 与 blob GC。仍未做的是删除
-v2 checkpoint/resume（#695）。
+`--item` 级恢复；#694 落 retention/prune 与 blob GC；#695 删除 v2
+checkpoint/resume 及其配置、管理工具与控制台展示。
 
 ### 14.3 `[P0]` 历史决定（#625，已实现）
 
@@ -925,11 +925,11 @@ v2 checkpoint/resume（#695）。
 - `docs/flow-subflows.md` 的 `flow stop` 改为 `flow cancel`。
 - GLOSSARY 补 `paused`，触发器不再写「事件触发」（只有 interval / cron / 手动）。
 
-v2 已知偏差（v3 实现时一并消除）：
+v2 已知偏差（v3 不再保留 v2 实现）：
 
 - 子 run 暂停时只冻结父 step 的 deadline，不冻结父 run 的墙钟。
 - resume 继承的输出不计入 `flow_max_bytes_per_run`。
-- 控制台的重试计划只接受 `each` 模式；CLI 的“不带 `--from`”可以用 `failure` 模式。
+- 控制台的重试计划已改读 journal，不再区分 `each` / `failure` 模式。
 
 ---
 

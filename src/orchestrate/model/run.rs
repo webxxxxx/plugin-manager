@@ -276,7 +276,7 @@ pub struct StepRecord {
     pub events_dropped: u32,
     #[serde(default, rename = "loop", skip_serializing_if = "Option::is_none")]
     pub loop_: Option<LoopRecord>,
-    /// Inherited from a checkpoint instead of running again.
+    /// Inherited from the journal instead of running again.
     #[serde(default)]
     pub resumed: bool,
     /// 条件循环的轮数汇总（#592）；非 repeat step 为 None。

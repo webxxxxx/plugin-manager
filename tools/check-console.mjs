@@ -3415,7 +3415,7 @@ const CHECKS = [
       }
       const step = functionBody(page, "stepRow");
       if (!step.includes("canRetryStep(run, step)") || !step.includes("'step-retry'")) {
-        throw new Error("a planned step does not render the checkpoint retry action");
+        throw new Error("a planned step does not render the retry action");
       }
       if (!step.includes("stepShownState(run, step)")) {
         throw new Error("an interrupted step is not shown as such");

@@ -143,20 +143,14 @@ pub struct FlowSettings {
     pub runs_max: usize,
     /// Finished run files older than this are removed.
     pub runs_keep_days: u32,
-    /// Global default for flows that do not set \`checkpoint\`.
-    pub checkpoint: bool,
-    /// Checkpointed runs kept on disk.
-    pub checkpoint_max: usize,
-    /// Checkpoint directories older than this are removed.
-    pub checkpoint_keep_days: u32,
     /// journal 的 fsync 与上限（#691）。
     pub journal: JournalSettings,
     /// loop 边界 item output 的默认保留策略；流/step 可覆盖（#694）。
-    pub loop_items: LoopItems,
+    pub retention_loop_items: LoopItems,
     /// run 终态 step output 的默认保留策略；流/step 可覆盖（#694）。
-    pub step_output: StepOutput,
-    /// 关闭 prune 的调试开关；off 时 loop 边界与终态都不删 output（#694）。
-    pub prune: bool,
+    pub retention_step_output: StepOutput,
+    /// 输出保留的总开关；off 时 loop 边界与终态都不删 output（#694）。
+    pub retention: bool,
     /// Steps one run may dispatch before it fails (default 1024, #578).
     pub max_steps_per_run: u32,
     /// Output bytes one run may accumulate (default 8 MiB, #578).
@@ -193,11 +187,6 @@ impl Settings {
             store: self.flow_runs_store.unwrap_or(FlowStore::File),
             runs_max: self.flow_runs_max.unwrap_or(1_000),
             runs_keep_days: self.flow_runs_keep_days.unwrap_or(7),
-            checkpoint: self.flow_checkpoint.unwrap_or(false),
-            checkpoint_max: self.flow_checkpoint_max.unwrap_or(64),
-            checkpoint_keep_days: self
-                .flow_checkpoint_keep_days
-                .unwrap_or_else(|| self.flow_runs_keep_days.unwrap_or(7)),
             journal: JournalSettings {
                 fsync: self.flow_journal_fsync.unwrap_or_default(),
                 max_events: self
@@ -208,9 +197,9 @@ impl Settings {
                     .unwrap_or(JournalSettings::default().max_bytes),
                 on_exceed: self.flow_journal_on_exceed.unwrap_or_default(),
             },
-            loop_items: self.flow_loop_items.unwrap_or_default(),
-            step_output: self.flow_step_output.unwrap_or_default(),
-            prune: self.flow_prune.unwrap_or(true),
+            retention_loop_items: self.flow_retention_loop_items.unwrap_or_default(),
+            retention_step_output: self.flow_retention_step_output.unwrap_or_default(),
+            retention: self.flow_retention.unwrap_or(true),
             max_steps_per_run: self.flow_max_steps_per_run.unwrap_or(1024),
             max_bytes_per_run: self.flow_max_bytes_per_run.unwrap_or(8 * 1024 * 1024),
             max_run_secs: self.flow_max_run_secs.unwrap_or(0),
@@ -244,9 +233,9 @@ pub(super) fn is_key(key: &str) -> bool {
             | "flow_journal_max_events"
             | "flow_journal_max_bytes"
             | "flow_journal_on_exceed"
-            | "flow_loop_items"
-            | "flow_step_output"
-            | "flow_prune"
+            | "flow_retention_loop_items"
+            | "flow_retention_step_output"
+            | "flow_retention"
             | "flow_max_steps_per_run"
             | "flow_max_bytes_per_run"
             | "flow_max_run_secs"
@@ -293,21 +282,9 @@ pub(super) fn parse(
             .map(|value| settings.flow_runs_max = Some(value as usize)),
         "flow_runs_keep_days" => parse_range(value, key, index, 1, 365)
             .map(|value| settings.flow_runs_keep_days = Some(value as u32)),
-        "flow_checkpoint" => match parse_bool(value) {
-            Some(value) => {
-                settings.flow_checkpoint = Some(value);
-                Ok(())
-            }
-            None => Err(format!(
-                "line {}: invalid flow_checkpoint {:?} (on|off)",
-                index + 1,
-                value
-            )),
-        },
-        "flow_checkpoint_max" => parse_range(value, key, index, 1, 10_000)
-            .map(|value| settings.flow_checkpoint_max = Some(value as usize)),
-        "flow_checkpoint_keep_days" => parse_range(value, key, index, 1, 365)
-            .map(|value| settings.flow_checkpoint_keep_days = Some(value as u32)),
+        // #695 删除了 v2 checkpoint；旧 svcd.conf 仍然可解析，键被忽略，
+        // 避免升级时 daemon 因为一个已废弃的键无法启动。
+        "flow_checkpoint" | "flow_checkpoint_max" | "flow_checkpoint_keep_days" => Ok(()),
         "flow_journal_fsync" => match JournalFsync::parse(value) {
             Some(mode) => {
                 settings.flow_journal_fsync = Some(mode);
@@ -334,35 +311,35 @@ pub(super) fn parse(
                 value
             )),
         },
-        "flow_loop_items" => match LoopItems::parse(value) {
+        "flow_retention_loop_items" => match LoopItems::parse(value) {
             Some(policy) => {
-                settings.flow_loop_items = Some(policy);
+                settings.flow_retention_loop_items = Some(policy);
                 Ok(())
             }
             None => Err(format!(
-                "line {}: invalid flow_loop_items {:?} (all|failed|none)",
+                "line {}: invalid flow_retention_loop_items {:?} (all|failed|none)",
                 index + 1,
                 value
             )),
         },
-        "flow_step_output" => match StepOutput::parse(value) {
+        "flow_retention_step_output" => match StepOutput::parse(value) {
             Some(policy) => {
-                settings.flow_step_output = Some(policy);
+                settings.flow_retention_step_output = Some(policy);
                 Ok(())
             }
             None => Err(format!(
-                "line {}: invalid flow_step_output {:?} (keep|drop)",
+                "line {}: invalid flow_retention_step_output {:?} (keep|drop)",
                 index + 1,
                 value
             )),
         },
-        "flow_prune" => match parse_bool(value) {
+        "flow_retention" => match parse_bool(value) {
             Some(value) => {
-                settings.flow_prune = Some(value);
+                settings.flow_retention = Some(value);
                 Ok(())
             }
             None => Err(format!(
-                "line {}: invalid flow_prune {:?} (on|off)",
+                "line {}: invalid flow_retention {:?} (on|off)",
                 index + 1,
                 value
             )),

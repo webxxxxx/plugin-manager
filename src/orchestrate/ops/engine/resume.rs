@@ -13,7 +13,7 @@ use crate::kernel::failure::ProblemError;
 use crate::orchestrate::model::run::{RunRecord, StepState, Trigger};
 use crate::orchestrate::model::Flow;
 use crate::orchestrate::ops::journal::{EventKind, JournalRead, PruneScope};
-use crate::orchestrate::ops::resume::{downstream_steps, holds_stream};
+use crate::orchestrate::ops::resume::{holds_stream, rerun_steps_from};
 use crate::orchestrate::ops::run::{read_blob, ItemSeed};
 use crate::platform::clock::Clock;
 
@@ -80,7 +80,7 @@ impl Engine {
 
         let (target_step, target_item) = parse_target(record, &flow, from)?;
         let settlements = settlements(&read, &self.store);
-        let rerun = rerun_set(&flow, &target_step, &settlements.succeeded);
+        let rerun = rerun_steps_from(&flow, &target_step, &settlements.succeeded);
         // 已 prune 的输出不能被继承：显式拒绝，不静默重跑（ADR-0055 §8）。
         if let Some(step) = settlements
             .pruned
@@ -202,15 +202,6 @@ fn parse_target(
     Ok((step, item))
 }
 
-fn rerun_set(flow: &Flow, target: &str, succeeded: &BTreeSet<String>) -> BTreeSet<String> {
-    let downstream = downstream_steps(flow, target);
-    flow.steps
-        .iter()
-        .filter(|step| downstream.contains(&step.id) || !succeeded.contains(&step.id))
-        .map(|step| step.id.clone())
-        .collect()
-}
-
 #[derive(Default)]
 struct Settlements {
     /// step 的最终 mapped output（settled{item: None, state: Succeeded}）。
@@ -258,6 +249,20 @@ fn settlements(
                 pruned_steps.insert(step.clone());
             }
             PruneScope::Run => pruned_run = true,
+        }
+    }
+    // snapshot 里的派发输入（#695）：compact 删掉了旧 segment，$stream 门
+    // 不能因为输入事件不在了就失效。
+    if let Some(inputs) = read
+        .snapshot
+        .as_ref()
+        .and_then(|snapshot| snapshot.state.get("inputs"))
+        .and_then(Value::as_object)
+    {
+        for (step, blob) in inputs {
+            if let Some(value) = blob.as_str().and_then(|blob| read_blob(store, blob)) {
+                settlements.inputs.insert(step.clone(), value);
+            }
         }
     }
     for event in read.events_after_snapshot() {

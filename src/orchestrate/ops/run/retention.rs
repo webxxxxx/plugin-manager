@@ -21,7 +21,7 @@ impl ActiveRun {
     fn loop_items_policy(&self, id: &str) -> LoopItems {
         self.flow
             .step(id)
-            .and_then(|step| step.loop_items)
+            .and_then(|step| step.retention.loop_items)
             .or(self.flow.retention.loop_items)
             .unwrap_or(self.retention.loop_items)
     }
@@ -30,7 +30,7 @@ impl ActiveRun {
     fn step_output_policy(&self, id: &str) -> StepOutput {
         self.flow
             .step(id)
-            .and_then(|step| step.step_output)
+            .and_then(|step| step.retention.step_output)
             .or(self.flow.retention.step_output)
             .unwrap_or(self.retention.step_output)
     }

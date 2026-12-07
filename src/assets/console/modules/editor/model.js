@@ -2,7 +2,7 @@
 //
 // 这个文件不碰 DOM，可以被 `tools/check-flow-model.mjs` 在 Node 里直接执行。
 // layout 是 flow 定义顶层的展示字段（`definition.layout`），不是 `flow` 段的一部分：
-// `flow` 段是 checkpoint 的 binding，节点位置变化不应让它失效。
+// `flow` 段是 journal binding 的来源，节点位置变化不应让它失效。
 (function (global) {
   'use strict';
 

@@ -33,7 +33,6 @@ pub(crate) use journal::{put_blob, read_blob, RunJournal};
 pub(crate) use settle::preview;
 
 mod active;
-mod checkpoint;
 mod control;
 mod dispatch;
 mod end;
@@ -80,7 +79,7 @@ struct StepRun {
     class: Option<String>,
     detail: Option<String>,
     output: Option<Value>,
-    /// The mapped argument tree computed at dispatch; a checkpoint keeps it
+    /// The mapped argument tree computed at dispatch; the journal keeps it
     /// before the daemon resolves blob refs.
     current_input: Option<Value>,
     /// A resume pins the failing/selected step's stored input so a retry or a
@@ -227,14 +226,8 @@ pub(crate) struct ActiveRun {
     pub(crate) service: String,
     pub(crate) input: Value,
     pub(crate) reply: Option<ReplySink>,
-    /// The flow opted into per-step checkpointing (flow.checkpoint or the
-    /// global default).
-    checkpoint: bool,
     /// 输出保留配置（#694）：全局默认，流/step 在结算点覆盖。
     retention: RetentionSettings,
-    checkpoint_written: bool,
-    failure_checkpointed: bool,
-    pub(crate) resumed_step: Option<String>,
     steps: BTreeMap<String, StepRun>,
     order: Vec<String>,
     parallel_steps: usize,

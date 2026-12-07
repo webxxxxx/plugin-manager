@@ -508,7 +508,7 @@ impl Engine {
                 "run {id} is {state}; flow.journal.compact only serves paused runs"
             )));
         }
-        let Some(compact) = run.compact_state() else {
+        let Some(compact) = run.compact_state(&self.store) else {
             self.runs.insert(id.to_string(), run);
             return Err(Problem::Internal.error("cannot build the compact state"));
         };
