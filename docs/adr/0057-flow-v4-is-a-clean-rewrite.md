@@ -10,8 +10,9 @@ Accepted（2026-12-08）。取代 v1 的增量演进路线；不取代
 > IR 文档格式仍是 `flow/2.0`（[规格](../specs/2026-12-07-flow-ir-and-runtime.md)），
 > 两者不是同一个版本号。
 >
-> **本轮范围**：只建 `feat/flow-v4` 分支与本 ADR；实现从 P0 另开票，不在本轮
-> 落代码。CLI 不新增版本化命令，统一叫 `flow`。
+> **当前范围**：P0 已落（文档/校验/Plan，见
+> [交接](../handoff/2026-12-08-flow-v4.md)）；P1/P2 继续，不重开 v2/v3 地图。
+> CLI 不新增版本化命令，统一叫 `flow`。
 
 ## Context
 
@@ -56,8 +57,8 @@ IR v2 规格存在结构性冲突：
 
 ### 3. IR 与运行模型
 
-- 文档版本：`ir: "flow/2.0"`；同 major 向后兼容，minor 由 loader 接受
-  `<=` 自身。
+- 文档版本：`ir: "flow/2.0"`；当前只接受精确 `2.0`。minor 兼容窗口等真有
+  `2.1` 的字段语义再开；现在接受任意 `2.x` 会把未知 minor 当合法。
 - 节点：`task` / `value` / `region` / `subflow` / `recursion` / `human` /
   `wait` / `opaque`。
 - 边：`from` / `to` / `on` / `when` / `port`；条件只在边上。
@@ -79,7 +80,8 @@ IR v2 规格存在结构性冲突：
 6. **P5 边界**：edge 预算、serverless/worker 所需的释放/恢复接口（只做 seam，
    不实现平台）。
 
-每一步都必须有独立测试；在 P3 之前不合并到 `main`。
+每一步都必须有独立测试；P0 可以先以 feature-gated 形式合入 `main`，
+P1–P3 在 `feat/flow-v4` 上继续，P4 切换前不合并完整实现。
 
 ## Consequences
 
