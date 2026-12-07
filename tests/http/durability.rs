@@ -1,0 +1,999 @@
+//! #696：真进程 kill - 恢复矩阵（耐久性档）。
+//!
+//! 起真的 `svcd run --foreground` 子进程，用 `SVCD_TEST_CRASH_AFTER` 在指定
+//! journal/compact 点让 daemon 自己 SIGKILL，然后同 data 目录重启，断言恢复结果。
+//! 快速逻辑档仍在 `orchestrate::ops::engine::tests::retention`。
+#![cfg(feature = "flow")]
+
+use super::support::target;
+use super::*;
+#[cfg(unix)]
+use std::os::unix::process::ExitStatusExt;
+use std::path::{Path, PathBuf};
+
+fn write_flow(sandbox: &Sandbox, id: &str, flow: Value) {
+    let path = sandbox.config.join("services.d").join(format!("{id}.json"));
+    fs::write(
+        path,
+        serde_json::to_vec(&json!({
+            "schema": 1,
+            "id": id,
+            "version": "1.0.0",
+            "desc": "durability",
+            "flow": flow,
+        }))
+        .expect("flow definition"),
+    )
+    .expect("write flow");
+}
+
+fn daemon_with_flow(flow: Value, extra: &str, crash_after: Option<&str>) -> (Sandbox, String) {
+    let mut sandbox = Sandbox::new();
+    sandbox.allow_insecure_install_with(extra);
+    write_flow(&sandbox, "plain", flow);
+    if let Some(point) = crash_after {
+        sandbox.start_daemon_with_env("127.0.0.1:0", &[("SVCD_TEST_CRASH_AFTER", point)]);
+    } else {
+        sandbox.start_daemon();
+    }
+    let address = sandbox.wait_for_http();
+    (sandbox, address)
+}
+
+/// crash 可能发生在 trigger 的响应回来之前，所以只发请求、不依赖响应。
+fn trigger(address: &str, flow: &str) {
+    let mut stream = TcpStream::connect(address).expect("connect");
+    let body = "{}";
+    let head = format!(
+        "POST /api/v1/flows/{flow}/trigger HTTP/1.1\r\nHost: {address}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let _ = stream.write_all(head.as_bytes());
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+    let mut sink = Vec::new();
+    let _ = stream.read_to_end(&mut sink);
+}
+
+fn run_id_from_data(sandbox: &Sandbox) -> String {
+    let dir = sandbox.data.join("flow-runs");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let mut runs: Vec<String> = fs::read_dir(&dir)
+            .map(|entries| {
+                entries
+                    .filter_map(|entry| {
+                        let path = entry.ok()?.path();
+                        let name = path.file_name()?.to_str()?.to_string();
+                        (path.extension().is_some_and(|ext| ext == "json")
+                            && name.starts_with("r-")
+                            && !name.contains(".snapshot.")
+                            && !name.contains(".journal."))
+                        .then(|| name.trim_end_matches(".json").to_string())
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        runs.sort();
+        if let Some(run) = runs.pop() {
+            return run;
+        }
+        assert!(Instant::now() < deadline, "no run record under {dir:?}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn wait_dead(sandbox: &mut Sandbox) {
+    let mut child = sandbox.daemon.take().expect("daemon");
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        if let Some(status) = child.try_wait().expect("try_wait") {
+            assert!(
+                !status.success(),
+                "daemon exited cleanly instead of crashing: {}",
+                sandbox.daemon_log()
+            );
+            #[cfg(unix)]
+            assert_eq!(
+                status.signal(),
+                Some(libc::SIGKILL),
+                "daemon must die by SIGKILL, not a panic: {}",
+                sandbox.daemon_log()
+            );
+            #[cfg(windows)]
+            assert_eq!(
+                status.code(),
+                Some(1),
+                "daemon must die by TerminateProcess(1), not a panic: {}",
+                sandbox.daemon_log()
+            );
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "daemon did not crash: {}",
+            sandbox.daemon_log()
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn wait_run_state(sandbox: &Sandbox, address: &str, run: &str, want: &str) {
+    wait_until_within(
+        sandbox,
+        &format!("run {run} never became {want}"),
+        Duration::from_secs(20),
+        || request(address, "GET", &format!("/api/v1/runs/{run}"), "", b"").body["state"] == want,
+        || {
+            format!(
+                "last record: {}",
+                request(address, "GET", &format!("/api/v1/runs/{run}"), "", b"").body
+            )
+        },
+    );
+}
+
+fn restart(sandbox: &mut Sandbox) -> String {
+    sandbox.start_daemon();
+    sandbox.wait_for_http()
+}
+
+/// 读该 run 所有 journal 段的事件，按文件名 seq 排序。
+fn journal_events(sandbox: &Sandbox, run: &str) -> Vec<Value> {
+    let dir = sandbox.data.join("flow-runs");
+    let mut files: Vec<_> = fs::read_dir(&dir)
+        .expect("flow-runs")
+        .filter_map(|entry| {
+            let path = entry.ok()?.path();
+            let name = path.file_name()?.to_str()?.to_string();
+            name.starts_with(&format!("{run}.journal.")).then_some(path)
+        })
+        .collect();
+    files.sort();
+    files
+        .iter()
+        .flat_map(|path| {
+            fs::read_to_string(path)
+                .expect("journal")
+                .lines()
+                .filter(|line| !line.trim().is_empty())
+                .map(|line| serde_json::from_str::<Value>(line).expect("journal line"))
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+fn event_count(events: &[Value], kind: &str, step: &str) -> usize {
+    events
+        .iter()
+        .filter(|event| event["type"] == kind && event["step"] == step)
+        .count()
+}
+
+fn settled_count(events: &[Value], step: &str) -> usize {
+    event_count(events, "step.settled", step)
+}
+
+fn kind_count(events: &[Value], kind: &str) -> usize {
+    events.iter().filter(|event| event["type"] == kind).count()
+}
+
+fn wait_kind(sandbox: &Sandbox, run: &str, kind: &str, want: usize) {
+    wait_until_within(
+        sandbox,
+        &format!("journal {kind} never reached {want}"),
+        Duration::from_secs(10),
+        || kind_count(&journal_events(sandbox, run), kind) >= want,
+        || format!("journal: {:?}", journal_events(sandbox, run)),
+    );
+}
+
+fn plain_flow() -> Value {
+    json!({"steps": [{"id": "call", "target": "svc.version"}]})
+}
+
+fn data_flow(sandbox: &Sandbox, id: &str, flow: Value) {
+    let dir = sandbox.data.join("flows");
+    fs::create_dir_all(&dir).expect("flows dir");
+    fs::write(
+        dir.join(format!("{id}.json")),
+        serde_json::to_vec(&json!({
+            "schema": 1,
+            "id": id,
+            "version": "1.0.0",
+            "desc": "durability",
+            "flow": flow,
+        }))
+        .expect("flow definition"),
+    )
+    .expect("write data flow");
+}
+
+fn reload(sandbox: &Sandbox) {
+    let output = sandbox.run_svc(&["reload"]);
+    assert!(
+        output.status.success(),
+        "reload failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn wait_flow(address: &str, id: &str) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let roster = request(address, "GET", "/api/v1/flows", "", b"");
+        if roster.body["flows"]
+            .as_array()
+            .is_some_and(|rows| rows.iter().any(|row| row["id"] == id))
+        {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "flow {id} not loaded: {}",
+            roster.body
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+fn hook_package(
+    key: &SigningKey,
+    id: &str,
+    capability: &str,
+    hook: (&'static str, Vec<u8>),
+    effect: &str,
+    idempotent: bool,
+) -> Vec<u8> {
+    let (hook_name, hook_data) = hook;
+    let hook_path = format!("hooks/{hook_name}");
+    let exec_path = if cfg!(windows) {
+        "payload/bin/hold.cmd".to_string()
+    } else {
+        "payload/bin/hold.sh".to_string()
+    };
+    let exec = if cfg!(windows) {
+        b"@echo off\r\nexit /b 0\r\n".to_vec()
+    } else {
+        b"#!/bin/sh\nexit 0\n".to_vec()
+    };
+    let files = vec![
+        (exec_path.clone(), exec, 0o755),
+        (hook_path.clone(), hook_data, 0o755),
+    ];
+    let mut manifest = json!({
+        "schema": 1,
+        "id": id,
+        "name": id,
+        "version": "1.0.0",
+        "desc": "durability hook fixture",
+        "platform": target(),
+        "protocol": 1,
+        "modes": ["tool"],
+        "exec": {"path": exec_path, "args": [], "ready": "exec"},
+        "capabilities": [{
+            "name": capability,
+            "desc": capability,
+            "inputSchema": {"type": "object"},
+            "effect": effect,
+            "idempotent": idempotent,
+            "hook": {"path": hook_path},
+        }],
+    });
+    manifest["interpreter"] = if cfg!(windows) {
+        json!({"name": "cmd", "args": ["/C"]})
+    } else {
+        json!({"name": "sh"})
+    };
+    signed_package(key, manifest, &files)
+}
+
+fn hook_counting_script(calls: &Path) -> (&'static str, Vec<u8>) {
+    if cfg!(windows) {
+        (
+            "count.cmd",
+            format!(
+                "@echo off\r\nset /p line=\r\necho call>>\"{}\"\r\necho {{\"ok\":true}}\r\n",
+                calls.display()
+            )
+            .into_bytes(),
+        )
+    } else {
+        (
+            "count.sh",
+            format!(
+                "#!/bin/sh\ncat >/dev/null\nprintf 'call\\n' >> '{calls}'\nprintf '{{\"ok\":true}}'\n",
+                calls = calls.display()
+            )
+            .into_bytes(),
+        )
+    }
+}
+
+fn hook_blocking_script(calls: &Path, release: &Path) -> (&'static str, Vec<u8>) {
+    if cfg!(windows) {
+        (
+            "block.cmd",
+            format!(
+                "@echo off\r\nset /p line=\r\necho call>>\"{calls}\"\r\n:wait\r\nif exist \"{release}\" goto reply\r\nping -n 2 127.0.0.1 >nul\r\ngoto wait\r\n:reply\r\necho {{\"ok\":true}}\r\n",
+                calls = calls.display(),
+                release = release.display()
+            )
+            .into_bytes(),
+        )
+    } else {
+        (
+            "block.sh",
+            format!(
+                "#!/bin/sh\ncat >/dev/null\nprintf 'call\\n' >> '{calls}'\nwhile [ ! -f '{release}' ]; do sleep 0.05; done\nprintf '{{\"ok\":true}}'\n",
+                calls = calls.display(),
+                release = release.display()
+            )
+            .into_bytes(),
+        )
+    }
+}
+
+fn daemon_with_hook_plugin(
+    flow: Value,
+    extra: &str,
+    crash_after: Option<&str>,
+    capability: &str,
+    blocking: bool,
+) -> (Sandbox, String, PathBuf) {
+    let mut sandbox = Sandbox::new();
+    let calls = sandbox.root.join("calls.log");
+    let release = sandbox.root.join("release");
+    let hook = if blocking {
+        hook_blocking_script(&calls, &release)
+    } else {
+        hook_counting_script(&calls)
+    };
+    let key = SigningKey::from_bytes(&[0x66; 32]);
+    fs::write(
+        sandbox.trust.join("test.pub"),
+        pem_from_public(&key.verifying_key().to_bytes()),
+    )
+    .expect("trust key");
+    sandbox.allow_insecure_install_with(extra);
+    let package = hook_package(&key, "hold", capability, hook, "read", true);
+    if let Some(point) = crash_after {
+        sandbox.start_daemon_with_env("127.0.0.1:0", &[("SVCD_TEST_CRASH_AFTER", point)]);
+    } else {
+        sandbox.start_daemon();
+    }
+    let address = sandbox.wait_for_http();
+    let installed = request(
+        &address,
+        "POST",
+        "/api/v1/plugins",
+        "application/octet-stream",
+        &package,
+    );
+    assert_eq!(installed.status, 200, "{}", installed.body);
+    data_flow(&sandbox, "plain", flow);
+    reload(&sandbox);
+    wait_flow(&address, "plain");
+    (sandbox, address, calls)
+}
+
+fn data_flow_with_capability(sandbox: &Sandbox, id: &str, mut flow: Value, capability: Value) {
+    flow["capability"] = capability;
+    let dir = sandbox.data.join("flows");
+    fs::create_dir_all(&dir).expect("flows dir");
+    fs::write(
+        dir.join(format!("{id}.json")),
+        serde_json::to_vec(&json!({
+            "schema": 1,
+            "id": id,
+            "version": "1.0.0",
+            "desc": "durability",
+            "flow": flow,
+        }))
+        .expect("flow definition"),
+    )
+    .expect("write data flow");
+}
+
+fn daemon_with_subflow(
+    parent: Value,
+    child: Value,
+    extra: &str,
+    crash_after: Option<&str>,
+) -> (Sandbox, String) {
+    let mut sandbox = Sandbox::new();
+    sandbox.allow_insecure_install_with(extra);
+    data_flow_with_capability(
+        &sandbox,
+        "child",
+        child,
+        json!({"name": "entry", "desc": "child entry", "output": "work",
+               "effect": "read", "idempotent": true}),
+    );
+    data_flow(&sandbox, "parent", parent);
+    if let Some(point) = crash_after {
+        sandbox.start_daemon_with_env("127.0.0.1:0", &[("SVCD_TEST_CRASH_AFTER", point)]);
+    } else {
+        sandbox.start_daemon();
+    }
+    let address = sandbox.wait_for_http();
+    reload(&sandbox);
+    reload(&sandbox);
+    wait_flow(&address, "parent");
+    (sandbox, address)
+}
+
+fn run_for_flow(sandbox: &Sandbox, flow: &str) -> String {
+    let dir = sandbox.data.join("flow-runs");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let mut runs: Vec<String> = fs::read_dir(&dir)
+            .map(|entries| {
+                entries
+                    .filter_map(|entry| {
+                        let path = entry.ok()?.path();
+                        let name = path.file_name()?.to_str()?.to_string();
+                        if path.extension()?.to_str()? != "json"
+                            || !name.starts_with("r-")
+                            || name.contains(".snapshot.")
+                            || name.contains(".journal.")
+                        {
+                            return None;
+                        }
+                        let text = fs::read_to_string(&path).ok()?;
+                        let record: Value = serde_json::from_str(&text).ok()?;
+                        (record["flow"] == flow).then(|| name.trim_end_matches(".json").to_string())
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        runs.sort();
+        if let Some(run) = runs.pop() {
+            return run;
+        }
+        assert!(Instant::now() < deadline, "no run for flow {flow}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn child_flow() -> Value {
+    json!({"steps": [{"id": "work", "target": "svc.version"}]})
+}
+
+fn parent_flow() -> Value {
+    json!({"steps": [{"id": "sub", "target": "child.entry"}]})
+}
+
+fn real_kill_subflow_intent(mode: &str) {
+    let (mut sandbox, address) = daemon_with_subflow(
+        parent_flow(),
+        child_flow(),
+        &fsync_line(mode),
+        Some("step.dispatched"),
+    );
+    trigger(&address, "parent");
+    wait_dead(&mut sandbox);
+    let run = run_for_flow(&sandbox, "parent");
+
+    let address = restart(&mut sandbox);
+    wait_run_state(&sandbox, &address, &run, "succeeded");
+    let record = request(&address, "GET", &format!("/api/v1/runs/{run}"), "", b"").body;
+    assert_eq!(record["steps"][0]["state"], "succeeded");
+    let runs = request(&address, "GET", "/api/v1/runs", "", b"").body;
+    let children = runs["runs"]
+        .as_array()
+        .expect("runs")
+        .iter()
+        .filter(|run| run["flow"] == "child")
+        .count();
+    assert_eq!(
+        children, 1,
+        "subflow intent crash must create exactly one child run ({mode})"
+    );
+    let journal = journal_events(&sandbox, &run);
+    assert_eq!(
+        event_count(&journal, "step.dispatched", "sub"),
+        2,
+        "parent step is retried, child is not duplicated ({mode})"
+    );
+}
+
+fn daemon_with_writer(
+    flow: Value,
+    extra: &str,
+    crash_after: Option<&str>,
+    idempotent: bool,
+) -> (Sandbox, String, PathBuf) {
+    let mut sandbox = Sandbox::new();
+    let calls = sandbox.root.join("calls.log");
+    let key = SigningKey::from_bytes(&[0x44; 32]);
+    fs::write(
+        sandbox.trust.join("test.pub"),
+        pem_from_public(&key.verifying_key().to_bytes()),
+    )
+    .expect("trust key");
+    sandbox.allow_insecure_install_with(extra);
+    let package = hook_package(
+        &key,
+        "hold",
+        "write",
+        hook_counting_script(&calls),
+        "write",
+        idempotent,
+    );
+    if let Some(point) = crash_after {
+        sandbox.start_daemon_with_env("127.0.0.1:0", &[("SVCD_TEST_CRASH_AFTER", point)]);
+    } else {
+        sandbox.start_daemon();
+    }
+    let address = sandbox.wait_for_http();
+    let installed = request(
+        &address,
+        "POST",
+        "/api/v1/plugins",
+        "application/octet-stream",
+        &package,
+    );
+    assert_eq!(installed.status, 200, "{}", installed.body);
+    data_flow(&sandbox, "plain", flow);
+    reload(&sandbox);
+    wait_flow(&address, "plain");
+    (sandbox, address, calls)
+}
+
+fn writer_flow() -> Value {
+    json!({"steps": [{"id": "write", "target": "hold.write"}]})
+}
+
+fn auto_writer_flow() -> Value {
+    json!({"recovery": "auto", "steps": [{"id": "write", "target": "hold.write"}]})
+}
+
+fn real_kill_idempotent_writer(mode: &str) {
+    let (mut sandbox, address, calls) = daemon_with_writer(
+        auto_writer_flow(),
+        &fsync_line(mode),
+        Some("step.dispatched"),
+        true,
+    );
+    trigger(&address, "plain");
+    wait_dead(&mut sandbox);
+    let run = run_id_from_data(&sandbox);
+    let address = restart(&mut sandbox);
+    wait_run_state(&sandbox, &address, &run, "succeeded");
+    assert!(
+        call_count(&calls) >= 1,
+        "idempotent write must be retried ({mode})"
+    );
+}
+
+fn real_kill_non_idempotent_writer(mode: &str) {
+    let (mut sandbox, address, _calls) = daemon_with_writer(
+        writer_flow(),
+        &fsync_line(mode),
+        Some("step.dispatched"),
+        false,
+    );
+    trigger(&address, "plain");
+    wait_dead(&mut sandbox);
+    let run = run_id_from_data(&sandbox);
+    let address = restart(&mut sandbox);
+    wait_run_state(&sandbox, &address, &run, "paused");
+}
+
+fn fsync_line(mode: &str) -> String {
+    format!("flow_journal_fsync = {mode}\n")
+}
+
+fn real_kill_dispatch(mode: &str) {
+    let (mut sandbox, address) =
+        daemon_with_flow(plain_flow(), &fsync_line(mode), Some("step.dispatched"));
+    trigger(&address, "plain");
+    wait_dead(&mut sandbox);
+    let run = run_id_from_data(&sandbox);
+    let before = journal_events(&sandbox, &run);
+    assert_eq!(event_count(&before, "step.dispatched", "call"), 1);
+    assert_eq!(
+        settled_count(&before, "call"),
+        0,
+        "settled must be after the crash"
+    );
+
+    let address = restart(&mut sandbox);
+    wait_run_state(&sandbox, &address, &run, "succeeded");
+    let after = journal_events(&sandbox, &run);
+    assert_eq!(
+        event_count(&after, "step.dispatched", "call"),
+        2,
+        "dispatched crash is retried ({mode})"
+    );
+    assert_eq!(settled_count(&after, "call"), 1);
+}
+
+fn real_kill_completion(mode: &str) {
+    let (mut sandbox, address) =
+        daemon_with_flow(plain_flow(), &fsync_line(mode), Some("step.completed"));
+    trigger(&address, "plain");
+    wait_dead(&mut sandbox);
+    let run = run_id_from_data(&sandbox);
+    let before = journal_events(&sandbox, &run);
+    assert_eq!(event_count(&before, "step.dispatched", "call"), 1);
+    assert_eq!(event_count(&before, "step.completed", "call"), 1);
+    assert_eq!(
+        settled_count(&before, "call"),
+        0,
+        "completion is not settled yet ({mode})"
+    );
+
+    let address = restart(&mut sandbox);
+    wait_run_state(&sandbox, &address, &run, "succeeded");
+    let after = journal_events(&sandbox, &run);
+    assert_eq!(
+        event_count(&after, "step.dispatched", "call"),
+        1,
+        "completion recovery must not call again ({mode})"
+    );
+    assert_eq!(settled_count(&after, "call"), 1);
+}
+
+fn two_step_flow() -> Value {
+    json!({"steps": [
+        {"id": "first", "target": "svc.version"},
+        {"id": "second", "target": "svc.version"},
+    ]})
+}
+
+fn compact_config(mode: &str) -> String {
+    format!(
+        "flow_journal_fsync = {mode}\nflow_journal_max_events = 1\nflow_journal_on_exceed = compact\n"
+    )
+}
+
+fn snapshot_files(sandbox: &Sandbox) -> Vec<String> {
+    fs::read_dir(sandbox.data.join("flow-runs"))
+        .expect("flow-runs")
+        .filter_map(|entry| {
+            let name = entry.ok()?.file_name().to_str()?.to_string();
+            name.contains(".snapshot.").then_some(name)
+        })
+        .collect()
+}
+
+fn real_kill_snapshot(mode: &str) {
+    let (mut sandbox, address) =
+        daemon_with_flow(two_step_flow(), &compact_config(mode), Some("snapshot"));
+    trigger(&address, "plain");
+    wait_dead(&mut sandbox);
+    let run = run_id_from_data(&sandbox);
+    assert!(
+        !snapshot_files(&sandbox).is_empty(),
+        "snapshot must exist before recovery"
+    );
+    let before = journal_events(&sandbox, &run);
+    assert_eq!(settled_count(&before, "first"), 1);
+
+    let address = restart(&mut sandbox);
+    wait_run_state(&sandbox, &address, &run, "succeeded");
+    let record = request(&address, "GET", &format!("/api/v1/runs/{run}"), "", b"").body;
+    let steps = record["steps"].as_array().expect("steps");
+    let first = steps
+        .iter()
+        .find(|step| step["id"] == "first")
+        .expect("first");
+    let second = steps
+        .iter()
+        .find(|step| step["id"] == "second")
+        .expect("second");
+    assert_eq!(first["state"], "succeeded");
+    assert_eq!(
+        first["attempts"], 1,
+        "snapshot recovery must not replay first ({mode})"
+    );
+    assert_eq!(second["state"], "succeeded");
+    assert_eq!(second["attempts"], 1);
+}
+
+fn real_kill_compact(mode: &str) {
+    let (mut sandbox, address) =
+        daemon_with_flow(two_step_flow(), &compact_config(mode), Some("compact"));
+    trigger(&address, "plain");
+    wait_dead(&mut sandbox);
+    let run = run_id_from_data(&sandbox);
+    assert!(
+        !snapshot_files(&sandbox).is_empty(),
+        "compact snapshot must exist"
+    );
+
+    let address = restart(&mut sandbox);
+    wait_run_state(&sandbox, &address, &run, "succeeded");
+    let record = request(&address, "GET", &format!("/api/v1/runs/{run}"), "", b"").body;
+    let steps = record["steps"].as_array().expect("steps");
+    let first = steps
+        .iter()
+        .find(|step| step["id"] == "first")
+        .expect("first");
+    let second = steps
+        .iter()
+        .find(|step| step["id"] == "second")
+        .expect("second");
+    assert_eq!(first["state"], "succeeded");
+    assert_eq!(
+        first["attempts"], 1,
+        "compact recovery must not replay first ({mode})"
+    );
+    assert_eq!(second["state"], "succeeded");
+    assert_eq!(second["attempts"], 1);
+}
+
+#[test]
+fn real_sigkill_after_dispatch_event() {
+    real_kill_dispatch("event");
+}
+
+#[test]
+fn real_sigkill_after_dispatch_tick() {
+    real_kill_dispatch("tick");
+}
+
+#[test]
+fn real_sigkill_after_completion_event() {
+    real_kill_completion("event");
+}
+
+#[test]
+fn real_sigkill_after_completion_tick() {
+    real_kill_completion("tick");
+}
+
+#[test]
+fn real_sigkill_after_snapshot_event() {
+    real_kill_snapshot("event");
+}
+
+#[test]
+fn real_sigkill_after_snapshot_tick() {
+    real_kill_snapshot("tick");
+}
+
+#[test]
+fn real_sigkill_after_compact_event() {
+    real_kill_compact("event");
+}
+
+#[test]
+fn real_sigkill_after_compact_tick() {
+    real_kill_compact("tick");
+}
+
+fn call_count(path: &Path) -> usize {
+    fs::read_to_string(path)
+        .map(|text| text.lines().count())
+        .unwrap_or(0)
+}
+
+fn wait_calls(calls: &Path, want: usize) {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        if call_count(calls) >= want {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "call log {} never reached {want}: {:?}",
+            calls.display(),
+            fs::read_to_string(calls)
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn kill_daemon(sandbox: &mut Sandbox) {
+    let mut child = sandbox.daemon.take().expect("daemon");
+    child.kill().expect("kill daemon");
+    let _ = child.wait();
+}
+
+fn blocking_flow() -> Value {
+    json!({"recovery": "auto", "steps": [{"id": "hold", "target": "hold.hold"}]})
+}
+
+fn notification_flow() -> Value {
+    json!({
+        "steps": [{"id": "call", "target": "svc.version"}],
+        "on_complete": {"target": "hold.notify"}
+    })
+}
+
+fn real_kill_send(mode: &str) {
+    let (mut sandbox, address, calls) =
+        daemon_with_hook_plugin(blocking_flow(), &fsync_line(mode), None, "hold", true);
+    trigger(&address, "plain");
+    wait_calls(&calls, 1);
+    kill_daemon(&mut sandbox);
+
+    let address = restart(&mut sandbox);
+    wait_calls(&calls, 2);
+    fs::write(sandbox.root.join("release"), "go").expect("release");
+    let run = run_id_from_data(&sandbox);
+    wait_run_state(&sandbox, &address, &run, "succeeded");
+    assert!(
+        call_count(&calls) >= 2,
+        "send crash must be retried ({mode})"
+    );
+}
+
+fn real_kill_notification(mode: &str) {
+    let (mut sandbox, address, calls) = daemon_with_hook_plugin(
+        notification_flow(),
+        &fsync_line(mode),
+        Some("notification.queued"),
+        "notify",
+        false,
+    );
+    let response = request(
+        &address,
+        "POST",
+        "/api/v1/flows/plain/trigger",
+        "application/json",
+        b"{}",
+    );
+    assert_eq!(response.status, 200, "{}", response.body);
+    let run = response.body["run_id"]
+        .as_str()
+        .expect("run id")
+        .to_string();
+    wait_dead(&mut sandbox);
+    let before = journal_events(&sandbox, &run);
+    assert_eq!(
+        kind_count(&before, "notification.queued"),
+        1,
+        "queued event must be durable before the crash"
+    );
+
+    let address = restart(&mut sandbox);
+    wait_run_state(&sandbox, &address, &run, "succeeded");
+    wait_calls(&calls, 1);
+    wait_kind(&sandbox, &run, "notification.sent", 1);
+    let after = journal_events(&sandbox, &run);
+    assert_eq!(
+        kind_count(&after, "notification.sent"),
+        1,
+        "outbox must send the queued notification once ({mode})"
+    );
+    assert_eq!(call_count(&calls), 1);
+}
+
+#[test]
+fn real_sigkill_after_send_event() {
+    real_kill_send("event");
+}
+
+#[test]
+fn real_sigkill_after_send_tick() {
+    real_kill_send("tick");
+}
+
+#[test]
+fn real_sigkill_after_notification_queued_event() {
+    real_kill_notification("event");
+}
+
+#[test]
+fn real_sigkill_after_notification_queued_tick() {
+    real_kill_notification("tick");
+}
+
+fn loop_flow() -> Value {
+    json!({"steps": [{
+        "id": "call", "target": "svc.version",
+        "loop": {"over": [1, 2, 3], "max": 3, "parallel": 1}
+    }]})
+}
+
+fn repeat_flow() -> Value {
+    json!({"steps": [{
+        "id": "call", "target": "svc.version",
+        "repeat": {"max": 3, "until": {"$eq": [1, 1]}}
+    }]})
+}
+
+fn item_event_count(events: &[Value], kind: &str) -> usize {
+    events
+        .iter()
+        .filter(|event| event["type"] == kind && event["item"].is_number())
+        .count()
+}
+
+fn real_kill_loop_completion(mode: &str) {
+    let (mut sandbox, address) =
+        daemon_with_flow(loop_flow(), &fsync_line(mode), Some("step.completed"));
+    trigger(&address, "plain");
+    wait_dead(&mut sandbox);
+    let run = run_id_from_data(&sandbox);
+    let before = journal_events(&sandbox, &run);
+    assert_eq!(item_event_count(&before, "step.dispatched"), 1);
+    assert_eq!(item_event_count(&before, "step.completed"), 1);
+
+    let address = restart(&mut sandbox);
+    wait_run_state(&sandbox, &address, &run, "succeeded");
+    let after = journal_events(&sandbox, &run);
+    assert_eq!(
+        item_event_count(&after, "step.dispatched"),
+        3,
+        "completed item must not be dispatched again ({mode})"
+    );
+    assert_eq!(item_event_count(&after, "step.settled"), 3);
+    let record = request(&address, "GET", &format!("/api/v1/runs/{run}"), "", b"").body;
+    let step = &record["steps"][0];
+    assert_eq!(step["state"], "succeeded");
+}
+
+fn real_kill_repeat_completion(mode: &str) {
+    let (mut sandbox, address) =
+        daemon_with_flow(repeat_flow(), &fsync_line(mode), Some("step.completed"));
+    trigger(&address, "plain");
+    wait_dead(&mut sandbox);
+    let run = run_id_from_data(&sandbox);
+    let before = journal_events(&sandbox, &run);
+    assert_eq!(event_count(&before, "step.dispatched", "call"), 1);
+    assert_eq!(event_count(&before, "step.completed", "call"), 1);
+    assert_eq!(settled_count(&before, "call"), 0);
+
+    let address = restart(&mut sandbox);
+    wait_run_state(&sandbox, &address, &run, "succeeded");
+    let after = journal_events(&sandbox, &run);
+    assert_eq!(
+        event_count(&after, "step.dispatched", "call"),
+        1,
+        "completed repeat round must not be dispatched again ({mode})"
+    );
+    assert_eq!(event_count(&after, "step.completed", "call"), 1);
+    assert_eq!(settled_count(&after, "call"), 1);
+}
+
+#[test]
+fn real_sigkill_loop_completion_event() {
+    real_kill_loop_completion("event");
+}
+
+#[test]
+fn real_sigkill_loop_completion_tick() {
+    real_kill_loop_completion("tick");
+}
+
+#[test]
+fn real_sigkill_repeat_completion_event() {
+    real_kill_repeat_completion("event");
+}
+
+#[test]
+fn real_sigkill_repeat_completion_tick() {
+    real_kill_repeat_completion("tick");
+}
+#[test]
+fn real_sigkill_subflow_intent_event() {
+    real_kill_subflow_intent("event");
+}
+
+#[test]
+fn real_sigkill_subflow_intent_tick() {
+    real_kill_subflow_intent("tick");
+}
+#[test]
+fn real_sigkill_idempotent_writer_event() {
+    real_kill_idempotent_writer("event");
+}
+
+#[test]
+fn real_sigkill_idempotent_writer_tick() {
+    real_kill_idempotent_writer("tick");
+}
+
+#[test]
+fn real_sigkill_non_idempotent_writer_event() {
+    real_kill_non_idempotent_writer("event");
+}
+
+#[test]
+fn real_sigkill_non_idempotent_writer_tick() {
+    real_kill_non_idempotent_writer("tick");
+}

@@ -56,9 +56,10 @@ impl JournalStore {
             Some(meta) => meta,
             None => {
                 if !reader::list_segments(&self.root, run).is_empty() {
-                    return Err(Error::Meta(format!(
-                        "{run}: segments exist without journal.meta"
-                    )));
+                    return Err(Error::Meta {
+                        path: super::meta_path(&self.root, run),
+                        detail: "segments exist without journal.meta".to_string(),
+                    });
                 }
                 let meta = Meta {
                     v: SCHEMA,
@@ -443,6 +444,9 @@ impl JournalWriter {
             self.poisoned = true;
             return Err(error);
         }
+        // 测试注入点：snapshot + meta 已落盘，旧 segment 还没删。
+        #[cfg(debug_assertions)]
+        crate::platform::test_fault::crash_if("snapshot", None);
 
         for (first, path) in reader::list_segments(&self.root, &self.run) {
             if first < self.first_seq {
@@ -453,6 +457,9 @@ impl JournalWriter {
             let _ = fs::remove_file(path);
         }
         sync_dir(&self.root);
+        // 测试注入点：compact 已完成（旧 segment 已删、目录已 sync）。
+        #[cfg(debug_assertions)]
+        crate::platform::test_fault::crash_if("compact", None);
         Ok((from, seq))
     }
 

@@ -283,6 +283,35 @@ http sandbox 在 `Sandbox::env` 里固定 `SVCD_PROBE_AVAILABLE_MEMORY`（8 GiB�
 - `SVCD_TEST_SYSTEM_CONFIG_DIR`（仅 debug）把系统模式的配置目录指到 sandbox：装了真 svcd 的宿主上也能测「机器上没有已安装文档」这条路径，不读也不写 `/etc/svcd`、`%ProgramData%\svcd\config`。`--install --prefix` 遇到宿主已有文档时会沿用文档里的显式根（ADR-0023 Amendment），所以需要该前提的用例必须用它隔离。
 - SCM 的 `net localgroup svcd /add` 用退出码 2 表示“已存在”，Win32 1379 只在消息里；计划先容忍 2，再跑一次 `net localgroup svcd` 证明组确实存在。`tests/install.rs` 与 `install::tests` 都锁住这组顺序。
 
+### 真进程 kill 矩阵（#696）
+
+`tests/http/durability.rs` 起真的 `svcd run --foreground` 子进程。测试 daemon 在 debug 构建里认两个环境变量：
+
+- `SVCD_TEST_CRASH_AFTER=<point>`：命中指定点后立刻用 `SIGKILL` 杀死自己（Unix `kill(getpid(), SIGKILL)`，Windows `TerminateProcess`）；release 构建忽略。
+- `SVCD_TEST_CRASH_STEP=<step>`：可选，只在该 step 的事件上触发。
+
+测试随后同 data 目录重启 daemon，断言 journal/run 记录，不依赖 `sleep` 赌时序。故障点与测试名：
+
+| 故障点 | event | tick |
+|---|---|---|
+| `step.dispatched` 后 | `real_sigkill_after_dispatch_event` | `real_sigkill_after_dispatch_tick` |
+| 调用已发出、completion 未知（外部 `Child::kill`） | `real_sigkill_after_send_event` | `real_sigkill_after_send_tick` |
+| Writer + `recovery: auto`（至少一次重试） | `real_sigkill_idempotent_writer_event` | `real_sigkill_idempotent_writer_tick` |
+| Writer 非幂等（`paused(interrupted)`） | `real_sigkill_non_idempotent_writer_event` | `real_sigkill_non_idempotent_writer_tick` |
+| `step.completed` 后、settled 前 | `real_sigkill_after_completion_event` | `real_sigkill_after_completion_tick` |
+| compact snapshot + meta 后 | `real_sigkill_after_snapshot_event` | `real_sigkill_after_snapshot_tick` |
+| compact 完成、旧段删掉后 | `real_sigkill_after_compact_event` | `real_sigkill_after_compact_tick` |
+| `notification.queued` 后 | `real_sigkill_after_notification_queued_event` | `real_sigkill_after_notification_queued_tick` |
+
+step 形态覆盖：plain（dispatch/completion）、loop item（`real_sigkill_loop_completion_*`）、repeat round（`real_sigkill_repeat_completion_*`）、subflow（`real_sigkill_subflow_intent_*`）。跑法：
+
+```sh
+cargo test --test http durability::real_sigkill -- --test-threads=1   # Windows
+node tools/check.mjs linux  # WSL 侧跑同一组（串行，不要与 Windows 同时跑）
+```
+
+负向注入在 `orchestrate::ops::journal::tests`：`half_line_at_the_tail_is_ignored_then_repaired_on_reopen`、`a_corrupt_line_in_the_middle_fails_closed`（错误带 segment 与 line）、`a_half_written_snapshot_fails_closed_with_its_path`、`corrupt_meta_fails_closed_for_reader_and_writer`（含缺失 meta 的错误带文件名）。
+
 ### 异步等待与失败诊断
 
 - Windows 控制通道是每连接线程；`svcd.shutdown` 的回复可能与进程退出竞态而丢失，CLI 只读到 EOF。`daemon::shutdown_inner` 把 EOF / reset / broken pipe 当作 stop 成功（守护进程已退出），`tests/support::stop_daemon` 也允许请求失败但进程干净退出；只有管道根本建不起来才算 unreachable。

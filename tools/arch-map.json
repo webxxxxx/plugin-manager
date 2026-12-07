@@ -621,6 +621,7 @@
     "src/platform/storage/path.rs": "blob",
     "src/platform/storage/upload.rs": "blob",
     "src/platform/test_support.rs": "platform",
+    "src/platform/test_fault.rs": "platform",
     "src/selfinstall/execute.rs": "execute",
     "src/selfinstall/execute/path_env.rs": "execute",
     "src/selfinstall/execute/plan_exec.rs": "execute",

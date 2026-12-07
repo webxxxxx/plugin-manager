@@ -477,13 +477,18 @@ impl Engine {
                                 input: Some(blob),
                             };
                         let Some(journal) = run.journal_mut() else {
-                            return Ok(());
+                            return Ok(false);
                         };
                         journal
                             .append(event, clock.epoch_ms())
                             .and_then(|()| journal.commit())
+                            .map(|()| true)
                             .map_err(|error| error.to_string())
                     });
+                #[cfg(debug_assertions)]
+                if matches!(stored, Ok(true)) {
+                    crate::platform::test_fault::crash_if("notification.queued", None);
+                }
                 if let Err(error) = stored {
                     log_line(
                         &mut self.log,

@@ -24,6 +24,7 @@ pub mod paths;
 pub mod resources;
 pub mod settings;
 pub mod storage;
+pub(crate) mod test_fault;
 #[cfg(test)]
 pub(crate) mod test_support;
 pub mod token;
