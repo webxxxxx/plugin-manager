@@ -997,3 +997,79 @@ fn real_sigkill_non_idempotent_writer_event() {
 fn real_sigkill_non_idempotent_writer_tick() {
     real_kill_non_idempotent_writer("tick");
 }
+fn gate_first_flow() -> Value {
+    json!({"steps": [
+        {"id": "first", "target": "svc.version", "gate": true},
+        {"id": "second", "target": "svc.version", "needs": ["first"]},
+    ]})
+}
+
+fn approve(address: &str, run: &str) {
+    let mut stream = TcpStream::connect(address).expect("connect approve");
+    let body = r#"{"note":"go"}"#;
+    let head = format!(
+        "POST /api/v1/runs/{run}/approve HTTP/1.1\r\nHost: {address}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let _ = stream.write_all(head.as_bytes());
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+    let mut sink = Vec::new();
+    let _ = stream.read_to_end(&mut sink);
+}
+
+fn real_kill_prior_settled(mode: &str) {
+    let mut sandbox = Sandbox::new();
+    sandbox.allow_insecure_install_with(&fsync_line(mode));
+    write_flow(&sandbox, "plain", gate_first_flow());
+    sandbox.start_daemon_with_env(
+        "127.0.0.1:0",
+        &[
+            ("SVCD_TEST_CRASH_AFTER", "step.dispatched"),
+            ("SVCD_TEST_CRASH_STEP", "second"),
+        ],
+    );
+    let address = sandbox.wait_for_http();
+
+    let queued = request(
+        &address,
+        "POST",
+        "/api/v1/flows/plain/trigger",
+        "application/json",
+        b"{}",
+    );
+    assert_eq!(queued.status, 200, "{}", queued.body);
+    let run = queued.body["run_id"].as_str().expect("run id").to_string();
+    wait_run_state(&sandbox, &address, &run, "paused");
+    approve(&address, &run);
+    wait_dead(&mut sandbox);
+
+    let before = journal_events(&sandbox, &run);
+    assert_eq!(
+        settled_count(&before, "first"),
+        1,
+        "first must be settled before second is dispatched ({mode})"
+    );
+    assert_eq!(event_count(&before, "step.dispatched", "second"), 1);
+
+    let address = restart(&mut sandbox);
+    wait_run_state(&sandbox, &address, &run, "succeeded");
+    let after = journal_events(&sandbox, &run);
+    assert_eq!(
+        event_count(&after, "step.dispatched", "first"),
+        1,
+        "settled first step must not be replayed ({mode})"
+    );
+    assert_eq!(event_count(&after, "step.dispatched", "second"), 2);
+    assert_eq!(settled_count(&after, "first"), 1);
+    assert_eq!(settled_count(&after, "second"), 1);
+}
+
+#[test]
+fn real_sigkill_prior_settled_event() {
+    real_kill_prior_settled("event");
+}
+
+#[test]
+fn real_sigkill_prior_settled_tick() {
+    real_kill_prior_settled("tick");
+}
