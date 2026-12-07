@@ -7,6 +7,8 @@
 
 use super::support::target;
 use super::*;
+#[cfg(unix)]
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 
 fn write_flow(sandbox: &Sandbox, id: &str, flow: Value) {

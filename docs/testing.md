@@ -296,6 +296,8 @@ http sandbox 在 `Sandbox::env` 里固定 `SVCD_PROBE_AVAILABLE_MEMORY`（8 GiB�
 |---|---|---|
 | `step.dispatched` 后 | `real_sigkill_after_dispatch_event` | `real_sigkill_after_dispatch_tick` |
 | 调用已发出、completion 未知（外部 `Child::kill`） | `real_sigkill_after_send_event` | `real_sigkill_after_send_tick` |
+| Writer + `recovery: auto`（至少一次重试） | `real_sigkill_idempotent_writer_event` | `real_sigkill_idempotent_writer_tick` |
+| Writer 非幂等（`paused(interrupted)`） | `real_sigkill_non_idempotent_writer_event` | `real_sigkill_non_idempotent_writer_tick` |
 | `step.completed` 后、settled 前 | `real_sigkill_after_completion_event` | `real_sigkill_after_completion_tick` |
 | compact snapshot + meta 后 | `real_sigkill_after_snapshot_event` | `real_sigkill_after_snapshot_tick` |
 | compact 完成、旧段删掉后 | `real_sigkill_after_compact_event` | `real_sigkill_after_compact_tick` |
