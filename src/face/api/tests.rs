@@ -1045,34 +1045,37 @@ fn a_host_managed_core_summary_carries_its_installed_size() {
     let version_dir = directory.join("1.0.0");
     std::fs::create_dir_all(&version_dir).expect("version dir");
     let digest = "0".repeat(64);
-    let manifest = json!({
-        "schema": 1,
-        "id": "unit-test-core",
-        "name": "unit-test-core",
-        "version": "1.0.0",
-        "desc": "core size test",
-        "platform": crate::platform::target(),
-        "protocol": 1,
-        "exec": {"path": "payload/demo", "ready": "exec"},
-        "files": [
-            {"path": "payload/demo", "size": 1200, "sha256": digest, "mode": 493},
-            {"path": "payload/data", "size": 300, "sha256": digest, "mode": 420}
-        ]
-    });
-    std::fs::write(version_dir.join("manifest.json"), manifest.to_string()).expect("manifest");
+    let manifest = |id: &str| {
+        json!({
+            "schema": 1,
+            "id": id,
+            "name": id,
+            "version": "1.0.0",
+            "desc": "size test",
+            "platform": crate::platform::target(),
+            "protocol": 1,
+            "exec": {"path": "payload/demo", "ready": "exec"},
+            "files": [
+                {"path": "payload/demo", "size": 1200, "sha256": &digest, "mode": 493},
+                {"path": "payload/data", "size": 300, "sha256": &digest, "mode": 420}
+            ]
+        })
+    };
     std::fs::write(
-        directory.join("current"),
-        b"1.0.0
-",
+        version_dir.join("manifest.json"),
+        manifest("unit-test-core").to_string(),
     )
-    .expect("current");
+    .expect("manifest");
+    std::fs::write(directory.join("current"), "1.0.0\n").expect("current");
 
+    // The producer writes `<cores>/<id>` as `installDir` and the version beside
+    // it; the projection must read exactly that pair.
     let status = json!({
         "summary": {
             "id": "unit-test-core",
             "kind": "core",
             "version": "1.0.0",
-            "installDir": version_dir
+            "installDir": directory
         }
     });
     let summary = project_service(&status, &config.paths).expect("summary");
@@ -1082,14 +1085,31 @@ fn a_host_managed_core_summary_carries_its_installed_size() {
         "the system components list shows the installed payload size: {summary}"
     );
 
-    // Ordinary plugins stay size-free: the fact belongs to host-managed cores.
+    // A core whose manifest is gone still lists; it just has no size.
+    std::fs::remove_file(version_dir.join("manifest.json")).expect("remove manifest");
+    let summary = project_service(&status, &config.paths).expect("summary");
+    assert!(
+        summary.get("size").is_none(),
+        "an unreadable manifest must not invent a size: {summary}"
+    );
+
+    // Ordinary plugins stay size-free even when their manifest is readable.
+    let plugin_dir = config.paths.default_plugin_root().join("demo");
+    std::fs::create_dir_all(plugin_dir.join("1.0.0")).expect("plugin dir");
+    std::fs::write(
+        plugin_dir.join("1.0.0/manifest.json"),
+        manifest("demo").to_string(),
+    )
+    .expect("plugin manifest");
+    std::fs::write(plugin_dir.join("current"), "1.0.0\n").expect("plugin current");
     let plugin = json!({
         "summary": {
             "id": "demo",
             "kind": "plugin",
-            "installDir": config.paths.default_plugin_root().join("demo")
+            "version": "1.0.0",
+            "installDir": plugin_dir
         }
     });
     let summary = project_service(&plugin, &config.paths).expect("summary");
-    assert_eq!(summary["size"], Value::Null);
+    assert!(summary.get("size").is_none(), "{summary}");
 }

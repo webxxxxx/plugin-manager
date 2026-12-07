@@ -174,16 +174,15 @@ jobs:
           if [ -n "$GLIBC" ]; then
             zig_target="$TARGET.$GLIBC"
           fi
-          features=""
+          model=()
           if [ "$GUI" = "true" ]; then
-            features="--features gui"
+            model=(--features gui)
           elif [ -n "$FEATURES" ]; then
             # `features: http` rows are the lean embedded builds: no default
             # features, so no flow orchestration and no flow-only deps.
-            features="--no-default-features --features $FEATURES"
+            model=(--no-default-features --features "$FEATURES")
           fi
-          # shellcheck disable=SC2086
-          cargo zigbuild --locked --release --target "$zig_target" $features
+          cargo zigbuild --locked --release --target "$zig_target" "${model[@]}"
       - name: Verify the binary
         run: |
           set -euo pipefail
@@ -243,7 +242,7 @@ jobs:
             fi
           fi
           stat -c '%n: %s B' "$binary"
-      - name: Assert the desktop shell matches the row
+      - name: Assert the build's features match the row
         # x86_64 gnu is the Linux desktop row and ships the shell (#42). Every
         # other row must stay gui-free, which is what keeps wry/tao out of the
         # embedded builds. aarch64 gnu needs an arm64 WebKitGTK sysroot; until

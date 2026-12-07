@@ -126,12 +126,13 @@ pub(crate) fn project_service(status: &Value, paths: &Paths) -> Option<Value> {
     let host_managed =
         install_dir.is_some_and(|install_dir| install_dir.starts_with(&paths.cores_dir));
     // 系统组件列表显示包大小：只对宿主托管的 core 读一次 manifest（`files`
-    // 之和），不遍历目录、也不进普通插件行。
+    // 之和），不遍历目录、也不进普通插件行。版本用行上的 summary，不按 id
+    // 重新解析 `current`：升级替换指针时行上的版本才是一起展示的那一个。
+    let version = status.pointer("/summary/version").and_then(Value::as_str);
     let size = if host_managed {
-        summary_id.and_then(|id| {
-            let (directory, version) = crate::manage::model::layout::package_version(paths, id)?;
-            crate::manage::ops::scan::installed_size(&directory.join(version))
-        })
+        install_dir
+            .zip(version)
+            .and_then(|(directory, version)| installed_size(&directory.join(version)))
     } else {
         None
     };
@@ -156,6 +157,15 @@ pub(crate) fn project_service(status: &Value, paths: &Paths) -> Option<Value> {
         }
     }
     Some(summary)
+}
+
+/// 已安装包声明的 payload 大小（manifest `files` 之和）。
+///
+/// 只读一个 manifest，不遍历目录：控制台快照最多 250ms 一次。读不到时返回
+/// `None`，行照常列出、只是不显示大小。
+fn installed_size(version_dir: &Path) -> Option<u64> {
+    let manifest = crate::manage::ops::scan::read_manifest(version_dir).ok()?;
+    Some(manifest.files.iter().map(|file| file.size).sum())
 }
 
 /// The 1-based position of the configured root that holds `install_dir`, in the

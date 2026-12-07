@@ -285,7 +285,7 @@ JSON，`schema: 1`（唯一版本；旧线的 1/2/3 分级已合并，见 §1.8 
 ### 3.5 HTTP 管理 API
 
 - 前缀 `/api/v1`，JSON only（上传/下载为二进制），无 CORS；**覆盖 `svc` 的全部管理命令**：
-  - `GET /api/v1/services` → `{services:[summary + hasConfig + hasUI + icon]}`（§5.2 的 summary；`hasConfig` / `hasUI` 是 HTTP 列表附加项，表示活动配置与可打开 Web UI 是否存在；`icon` 是包声明图标的地址，没有图标时缺省）
+  - `GET /api/v1/services` → `{services:[summary + hasConfig + hasUI + hostManaged + size + icon]}`（§5.2 的 summary；`hasConfig` / `hasUI` 是 HTTP 列表附加项，表示活动配置与可打开 Web UI 是否存在；`hostManaged` 表示包住在 `data/cores`；`size` 只给宿主托管的 core，是已安装版本 manifest `files` 之和，读不到时缺省；`icon` 是包声明图标的地址，没有图标时缺省）
   - `GET /api/v1/services/{id}` → `{summary, details}`
   - `POST /api/v1/services/{id}/start` → 同步到 ready，返回 `{summary}`；超时 504
   - `POST /api/v1/services/{id}/stop` → 返回 `{summary}`
