@@ -10,6 +10,11 @@ use serde_json::json;
 
 const DAY_MS: u64 = 86_400_000;
 
+/// 测试里不带 skip 的 retention sweep（生产入口是 gc_except）。
+fn gc(store: &FileStore, now_ms: u64) -> usize {
+    store.gc_except(now_ms, &std::collections::BTreeSet::new())
+}
+
 #[test]
 fn a_record_without_input_preview_loads_with_defaults() {
     let record: RunRecord = serde_json::from_value(json!({
@@ -107,7 +112,7 @@ fn gc_keeps_blobs_referenced_only_by_a_journal() {
     });
     let line = format!("{dispatched}\n{settled}\n");
     std::fs::write(dir.0.join("flow-runs").join("r-j.journal.1.jsonl"), line).expect("journal");
-    store.gc(1_800_000_000_000);
+    gc(&store, 1_800_000_000_000);
     assert_eq!(
         store.read_blob(&input),
         Some(b"journal input".to_vec()),
@@ -138,7 +143,7 @@ fn gc_keeps_blobs_still_referenced_by_a_record() {
     record.input_blob = Some(id.clone());
     store.save(&record).expect("save");
 
-    store.gc(now_ms);
+    gc(&store, now_ms);
     assert_eq!(
         store.read_blob(&id),
         Some(b"live payload".to_vec()),
@@ -146,7 +151,7 @@ fn gc_keeps_blobs_still_referenced_by_a_record() {
     );
 
     store.remove("r-live").expect("remove");
-    store.gc(now_ms);
+    gc(&store, now_ms);
     assert_eq!(
         store.read_blob(&id),
         None,
@@ -181,7 +186,7 @@ fn gc_removes_expired_input_blobs() {
         .duration_since(std::time::UNIX_EPOCH)
         .expect("clock")
         .as_millis() as u64;
-    store.gc(now_ms);
+    gc(&store, now_ms);
     assert_eq!(store.read_blob(&id), None, "the expired blob is pruned");
 }
 
@@ -410,7 +415,7 @@ fn gc_keeps_the_newest_count_and_skips_active_records() {
         ))
         .expect("active");
 
-    let removed = store.gc(40 * DAY_MS);
+    let removed = gc(&store, 40 * DAY_MS);
     assert_eq!(removed, 3);
     let ids: Vec<String> = store.scan().into_iter().map(|record| record.id).collect();
     assert!(ids.contains(&"r-active".to_string()));
@@ -428,7 +433,7 @@ fn gc_removes_finished_records_older_than_the_keep_window() {
     store
         .save(&finished("r-new", "1970-01-09T00:00:00.000Z"))
         .expect("new");
-    let removed = store.gc(10 * DAY_MS);
+    let removed = gc(&store, 10 * DAY_MS);
     assert_eq!(removed, 1);
     assert!(store.load("r-old").is_err());
     assert!(store.load("r-new").is_ok());
@@ -452,7 +457,7 @@ fn retention_removes_the_journal_with_the_record() {
     let keep = root.join("r-new.journal.1.jsonl");
     std::fs::write(&keep, format!("{settled}\n")).expect("journal");
 
-    assert_eq!(store.gc(10 * DAY_MS), 1);
+    assert_eq!(gc(&store, 10 * DAY_MS), 1);
     assert!(store.load("r-old").is_err());
     assert!(!journal.exists(), "the record's journal goes with it");
     assert!(keep.exists(), "an unrelated journal stays");
@@ -537,6 +542,66 @@ fn gc_keeps_a_blob_shared_with_an_unpruned_scope() {
     .expect("journal");
     assert_eq!(store.purge_unreferenced_blobs(), 1);
     assert_eq!(store.read_blob(&shared), None, "pruned in every scope");
+}
+
+#[test]
+fn gc_prune_scope_is_per_run_not_just_step_and_item() {
+    let dir = TempDir::new();
+    let store = store(&dir, 10, 7);
+    let shared = store.put_blob(b"shared item output").expect("put");
+    let root = dir.0.join("flow-runs");
+    let event = |run: &str, seq: u64, kind: serde_json::Value| {
+        let mut event = kind;
+        event["v"] = json!(1);
+        event["seq"] = json!(seq);
+        event["at"] = json!("2026-12-07T00:00:00.000Z");
+        event["run"] = json!(run);
+        event
+    };
+    let settled = |run: &str, seq: u64| {
+        event(
+            run,
+            seq,
+            json!({
+                "type": "step.settled", "step": "each", "item": 0,
+                "state": "succeeded", "output": shared,
+            }),
+        )
+    };
+    let prune = |run: &str, seq: u64| {
+        event(
+            run,
+            seq,
+            json!({
+                "type": "output.pruned", "scope": "item", "step": "each", "item": 0,
+                "output": shared, "reason": "loop_items",
+            }),
+        )
+    };
+    std::fs::write(
+        root.join("r-a.journal.1.jsonl"),
+        format!("{}\n{}\n", settled("r-a", 1), prune("r-a", 2)),
+    )
+    .expect("journal a");
+    std::fs::write(
+        root.join("r-b.journal.1.jsonl"),
+        format!("{}\n", settled("r-b", 1)),
+    )
+    .expect("journal b");
+    assert_eq!(store.purge_unreferenced_blobs(), 0);
+    assert_eq!(
+        store.read_blob(&shared),
+        Some(b"shared item output".to_vec()),
+        "run A's prune must not delete run B's identical owner"
+    );
+
+    std::fs::write(
+        root.join("r-b.journal.1.jsonl"),
+        format!("{}\n{}\n", settled("r-b", 1), prune("r-b", 2)),
+    )
+    .expect("journal b");
+    assert_eq!(store.purge_unreferenced_blobs(), 1);
+    assert_eq!(store.read_blob(&shared), None);
 }
 
 #[test]

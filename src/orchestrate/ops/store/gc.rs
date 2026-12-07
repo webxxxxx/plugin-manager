@@ -2,13 +2,16 @@
 //!
 //! journal 是权威，但 output.pruned 只做逻辑删除：被 prune 的 blob 在事件与
 //! 旧 snapshot 里仍有 sha256: 引用，不能按「是否出现」判活。这里把每条引用
-//! 归到 (step, item) 或「永不 prune」两类：
+//! 归到 (run, step, item) 或「永不 prune」两类：
 //!
 //! - run 输入、step 输入、通知参数、记录文件里的引用：永不 prune；
-//! - step/item 的 output 引用：只有 owner 被 output.pruned 标记才算死。
+//! - step/item 的 output 引用：只有同一 run 的同一 owner 被 output.pruned
+//!   标记才算死。
 //!
-//! 这样同一份内容被另一个 scope 引用时不会误删（ADR-0055 §8「跨 scope 共享
-//! 安全」）。解析不了的 journal/snapshot 按「全部引用都活着」保守处理。
+//! owner 必须带 run：两条 run 恰好都有 step 叫 each、item 0 时，A 的 prune
+//! 不能把 B 的输出判死。同一份内容被另一个 scope 引用时也不会误删
+//! （ADR-0055 §8「跨 scope 共享安全」）。解析不了的 journal/snapshot 按
+//! 「全部引用都活着」保守处理。
 
 use std::collections::{BTreeSet, HashSet};
 use std::fs;
@@ -28,10 +31,8 @@ pub(super) fn purge_unreferenced_blobs(root: &Path) -> usize {
         let Some(name) = entry.file_name().to_str().map(str::to_string) else {
             continue;
         };
-        // 原子写的半成品由写入端自己清理；这里不跟写端抢文件。
-        if name.ends_with(".tmp") {
-            continue;
-        }
+        // GC 与 blob 写入都在引擎线程里，没有并发写端；崩溃留下的 <hex>.tmp
+        // 不在活引用集合里，随这一轮一起删掉。
         blobs.push((name, path));
     }
     if blobs.is_empty() {
@@ -39,9 +40,9 @@ pub(super) fn purge_unreferenced_blobs(root: &Path) -> usize {
     }
 
     let mut always: BTreeSet<String> = BTreeSet::new();
-    let mut outputs: Vec<(String, String, Option<u64>)> = Vec::new();
-    let mut pruned: BTreeSet<(String, Option<u64>)> = BTreeSet::new();
-    let mut pruned_run = false;
+    let mut outputs: Vec<(String, String, String, Option<u64>)> = Vec::new();
+    let mut pruned: BTreeSet<(String, String, Option<u64>)> = BTreeSet::new();
+    let mut pruned_runs: BTreeSet<String> = BTreeSet::new();
 
     let Ok(files) = fs::read_dir(root) else {
         // 连目录都读不到：不删任何东西。
@@ -101,22 +102,24 @@ pub(super) fn purge_unreferenced_blobs(root: &Path) -> usize {
                 } => match scope {
                     PruneScope::Item => {
                         if let Some(index) = item {
-                            pruned.insert((step.clone(), Some(*index)));
+                            pruned.insert((event.run.clone(), step.clone(), Some(*index)));
                         }
                     }
                     PruneScope::Step => {
-                        pruned.insert((step.clone(), None));
+                        pruned.insert((event.run.clone(), step.clone(), None));
                     }
-                    PruneScope::Run => pruned_run = true,
+                    PruneScope::Run => {
+                        pruned_runs.insert(event.run.clone());
+                    }
                 },
-                _ => collect_event_refs(&event.kind, &mut always, &mut outputs),
+                _ => collect_event_refs(&event.kind, &event.run, &mut always, &mut outputs),
             }
         }
     }
 
     let mut alive: BTreeSet<String> = always;
-    for (hex, step, item) in outputs {
-        if pruned_run || pruned.contains(&(step, item)) {
+    for (hex, run, step, item) in outputs {
+        if pruned_runs.contains(&run) || pruned.contains(&(run, step, item)) {
             continue;
         }
         alive.insert(hex);
@@ -133,8 +136,9 @@ pub(super) fn purge_unreferenced_blobs(root: &Path) -> usize {
 /// 一条事件里的引用；只有 output 会被 prune 影响。
 fn collect_event_refs(
     kind: &EventKind,
+    run: &str,
     always: &mut BTreeSet<String>,
-    outputs: &mut Vec<(String, String, Option<u64>)>,
+    outputs: &mut Vec<(String, String, String, Option<u64>)>,
 ) {
     fn put(always: &mut BTreeSet<String>, id: Option<&String>) {
         if let Some(hex) = id.and_then(|id| hex_of(id)) {
@@ -168,7 +172,7 @@ fn collect_event_refs(
             step, item, output, ..
         } => {
             if let Some(hex) = output.as_ref().and_then(|id| hex_of(id)) {
-                outputs.push((hex, step.clone(), *item));
+                outputs.push((hex, run.to_string(), step.clone(), *item));
             }
         }
         EventKind::NotificationQueued { input, .. } => put(always, input.as_ref()),
@@ -179,7 +183,7 @@ fn collect_event_refs(
 fn read_snapshot(
     path: &Path,
     always: &mut BTreeSet<String>,
-    outputs: &mut Vec<(String, String, Option<u64>)>,
+    outputs: &mut Vec<(String, String, String, Option<u64>)>,
 ) {
     let Ok(bytes) = fs::read(path) else {
         return;
@@ -190,6 +194,7 @@ fn read_snapshot(
         }
         return;
     };
+    let run = &snapshot.run;
     let state = &snapshot.state;
     if let Some(queued) = state.get("queued") {
         for key in ["input", "binding"] {
@@ -214,7 +219,7 @@ fn read_snapshot(
     if let Some(outputs_) = state.get("outputs").and_then(serde_json::Value::as_object) {
         for (step, blob) in outputs_ {
             if let Some(hex) = blob.as_str().and_then(hex_of) {
-                outputs.push((hex, step.clone(), None));
+                outputs.push((hex, run.clone(), step.clone(), None));
             }
         }
     }
@@ -231,7 +236,7 @@ fn read_snapshot(
                     continue;
                 };
                 if let Some(hex) = blob.as_str().and_then(hex_of) {
-                    outputs.push((hex, step.clone(), Some(index)));
+                    outputs.push((hex, run.clone(), step.clone(), Some(index)));
                 }
             }
         }

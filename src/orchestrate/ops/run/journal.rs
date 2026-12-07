@@ -18,7 +18,7 @@ use crate::orchestrate::model::run::{
 use crate::orchestrate::model::{Flow, RecoveryPolicy};
 use crate::orchestrate::ops::journal::{
     Boundary, Error as JournalError, Event, EventKind, JournalRead, JournalStore, JournalWriter,
-    PruneScope, RecoveryAction,
+    RecoveryAction,
 };
 use crate::orchestrate::ops::log_line;
 use crate::orchestrate::ops::store::FileStore;

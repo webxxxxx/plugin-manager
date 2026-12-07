@@ -492,8 +492,9 @@ loop/repeat 的恢复粒度是 item/round（#693）：
 - **执行中**：每个 loop item 的 mapped output 写 blob + journal；snapshot 只存状态位
   与 blob 引用，不复制 per-item outputs。
 - **loop 边界**：只有成功的 loop 才 prune。`all` 全留；`failed`（默认）释放成功项、
-  留下失败/被容忍失败项；`none` 连失败项的结果也不再保留。失败 item 本来就没有
-  mapped output（输出位是 null），保留的是它的结算事件（class/detail）。
+  留下失败/被容忍失败项的结算事件；`none` 同样释放成功项。失败 item 本来就没有
+  mapped output（输出位是 null），所以 `failed` 与 `none` 在 blob 层面相同；`none`
+  是显式的「不要任何 item 结果」声明。
 - **run 终态**：step output 按 `step_output` 处理；成功、失败、取消默认都是 `keep`。
   顺序：run 终态 → entry reply / notification → retention sweep → blob GC。
   `drop` 同时释放该 step 的 step output 与 loop item blobs。

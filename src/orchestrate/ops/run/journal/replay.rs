@@ -482,30 +482,7 @@ impl ActiveRun {
             // 不能再把这些引用写回去，否则 GC 会永远认为它们还活着。
             EventKind::OutputPruned {
                 scope, step, item, ..
-            } => match scope {
-                PruneScope::Item => {
-                    if let (Some(index), Some(state)) = (item, self.steps.get_mut(step)) {
-                        if let Some(loop_state) = state.loop_state.as_mut() {
-                            if let Some(slot) = loop_state.blobs.get_mut(*index as usize) {
-                                *slot = None;
-                            }
-                        }
-                    }
-                }
-                PruneScope::Step => {
-                    if let Some(state) = self.steps.get_mut(step) {
-                        state.journal_output = None;
-                    }
-                }
-                PruneScope::Run => {
-                    for state in self.steps.values_mut() {
-                        state.journal_output = None;
-                        if let Some(loop_state) = state.loop_state.as_mut() {
-                            loop_state.blobs.fill(None);
-                        }
-                    }
-                }
-            },
+            } => self.apply_output_pruned(*scope, step, *item),
             EventKind::JournalTruncated { .. } => {}
         }
     }

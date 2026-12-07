@@ -205,6 +205,81 @@ fn a_thousand_item_loop_keeps_only_the_failed_items_after_the_boundary() {
 }
 
 #[test]
+fn a_thousand_item_loop_with_step_output_drop_frees_every_blob() {
+    // 1000 项 + 每项 2 KiB（模拟视频片段）：loop 边界放掉成功项，终态 drop
+    // 再放掉聚合数组，成功后盘上不应再留下这个步骤的输出。
+    let mut harness = Harness::new(settings());
+    harness.fake = Fake::default().with_target("a.get", Effect::Read, true);
+    let mut flow = loop_flow(LOOP_ITEMS, 0);
+    flow["retention"] = json!({"step_output": "drop"});
+    let mut flows = Flows::new();
+    let id = submit_flow(&mut harness, &mut flows, flow);
+    drive_loop(&mut harness, &BTreeSet::new());
+    assert_eq!(
+        harness.engine.get(&id).expect("record").state,
+        RunState::Succeeded
+    );
+    let journal = read(&harness, &id);
+    let settled = item_settlements(&journal);
+    let output = step_blob(&journal);
+    harness.engine.purge_blobs_for_test();
+    for (index, (_, blob)) in &settled {
+        assert!(
+            !harness
+                .engine
+                .blob_exists_for_test(blob.as_ref().expect("item output")),
+            "item {index} output blob must be gone"
+        );
+    }
+    assert!(
+        !harness.engine.blob_exists_for_test(&output),
+        "step_output = drop frees the aggregate array at the terminal state"
+    );
+}
+
+#[test]
+fn large_item_outputs_are_released_at_the_boundary() {
+    // 模拟视频片段：每项 256 KiB，成功边界之后 item blob 应当全部释放，
+    // 只剩一步的 output 数组（下游值）与 journal 事件。
+    let mut harness = Harness::new(settings());
+    harness.fake = Fake::default().with_target("a.get", Effect::Read, true);
+    let mut flows = Flows::new();
+    let id = submit_flow(&mut harness, &mut flows, loop_flow(4, 0));
+    harness.tick();
+    for _ in 0..4 {
+        harness
+            .fake
+            .complete(json!({"frames": "x".repeat(256 * 1024), "item": 0}));
+        harness.tick();
+    }
+    assert_eq!(
+        harness.engine.get(&id).expect("record").state,
+        RunState::Succeeded
+    );
+    let journal = read(&harness, &id);
+    let settled = item_settlements(&journal);
+    assert_eq!(settled.len(), 4);
+    harness.engine.purge_blobs_for_test();
+    for (index, (_, blob)) in &settled {
+        assert!(
+            !harness
+                .engine
+                .blob_exists_for_test(blob.as_ref().expect("item output")),
+            "large item {index} output blob must be gone"
+        );
+    }
+    let output = step_blob(&journal);
+    assert!(harness.engine.blob_exists_for_test(&output));
+    assert_eq!(
+        harness
+            .engine
+            .read_blob_for_test(&output)
+            .and_then(|value| value.as_array().map(Vec::len)),
+        Some(4)
+    );
+}
+
+#[test]
 fn step_output_drop_prunes_the_step_output_at_the_terminal_state() {
     let mut harness = Harness::new(settings());
     harness.fake = Fake::default().with_target("a.get", Effect::Read, true);
@@ -273,6 +348,97 @@ fn the_debug_switch_keeps_every_output() {
             .blob_exists_for_test(blob.as_ref().expect("item output")));
     }
     assert!(harness.engine.blob_exists_for_test(&output));
+}
+
+#[test]
+fn the_flow_retention_beats_the_global_default() {
+    // 全局 all，但流里写 failed：流的显式选择生效。
+    let mut harness = Harness::new(settings_with_loop_items(LoopItems::All));
+    harness.fake = Fake::default().with_target("a.get", Effect::Read, true);
+    let flow = json!({
+        "retention": {"loop_items": "failed"},
+        "steps": [{
+            "id": "each", "target": "a.get",
+            "loop": {"over": {"$from": "/const/items"}, "max": 2},
+        }],
+        "const": {"items": [1, 2]},
+    });
+    let mut flows = Flows::new();
+    let id = submit_flow(&mut harness, &mut flows, flow);
+    harness.tick();
+    harness.fake.complete(json!("ok"));
+    harness.tick();
+    harness.fake.complete(json!("ok"));
+    harness.tick();
+    let journal = read(&harness, &id);
+    assert_eq!(
+        prunes(&journal)
+            .iter()
+            .filter(|(scope, _, _, _)| *scope == PruneScope::Item)
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn loop_items_none_prunes_successful_items_too() {
+    let mut harness = Harness::new(settings_with_loop_items(LoopItems::None));
+    harness.fake = Fake::default().with_target("a.get", Effect::Read, true);
+    let mut flows = Flows::new();
+    let id = submit_flow(&mut harness, &mut flows, loop_flow(3, 1));
+    let failed: BTreeSet<u64> = [1].into_iter().collect();
+    drive_loop(&mut harness, &failed);
+    let record = harness.engine.get(&id).expect("record");
+    assert_eq!(record.state, RunState::Succeeded);
+    let journal = read(&harness, &id);
+    let pruned: BTreeSet<u64> = prunes(&journal)
+        .iter()
+        .filter(|(scope, _, _, _)| *scope == PruneScope::Item)
+        .filter_map(|(_, _, item, _)| *item)
+        .collect();
+    assert_eq!(pruned, [0, 2].into_iter().collect::<BTreeSet<u64>>());
+    // 被容忍的失败位仍然是 null。
+    let output = step_blob(&journal);
+    let array = harness
+        .engine
+        .read_blob_for_test(&output)
+        .expect("step output");
+    assert!(array[1].is_null(), "{array}");
+}
+
+#[test]
+fn gc_does_not_delete_a_live_run_output_before_it_commits() {
+    // tick fsync 下 item settled 只写进文件、还没 fsync；GC 必须能看见它，
+    // 否则会在 run 继续跑的时候删掉一个仍要恢复的输出（#694）。
+    let mut harness = Harness::new(settings());
+    harness.fake = Fake::default().with_target("a.get", Effect::Read, true);
+    let mut flows = Flows::new();
+    let id = submit_flow(&mut harness, &mut flows, loop_flow(2, 0));
+    harness.tick();
+    harness
+        .fake
+        .complete(json!({"frames": "x".repeat(2048), "item": 0}));
+    harness.tick();
+    let journal = read(&harness, &id);
+    let settled = item_settlements(&journal);
+    let blob = settled[&0].1.clone().expect("first item output");
+    assert_eq!(
+        harness.engine.get(&id).expect("record").state,
+        RunState::Running
+    );
+    harness.engine.purge_blobs_for_test();
+    assert!(
+        harness.engine.blob_exists_for_test(&blob),
+        "a live run's uncommitted item output must survive GC"
+    );
+    harness
+        .fake
+        .complete(json!({"frames": "x".repeat(2048), "item": 1}));
+    harness.tick();
+    assert_eq!(
+        harness.engine.get(&id).expect("record").state,
+        RunState::Succeeded
+    );
 }
 
 #[test]

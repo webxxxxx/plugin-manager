@@ -50,18 +50,13 @@ impl ActiveRun {
         let Some(state) = self.steps.get(id).and_then(|step| step.loop_state.as_ref()) else {
             return;
         };
+        // 只处理 Done：失败 item 不写 mapped output（输出位是 null），它的
+        // 结算事件留在 journal 里，blob 层面 `failed` 与 `none` 因此相同。
         let targets: Vec<(usize, String)> = state
             .status
             .iter()
             .enumerate()
-            .filter(|(_, status)| match status {
-                LoopItemStatus::Done => true,
-                // `none` 是显式选择「一项都不留」；`failed` 保留失败项。
-                LoopItemStatus::Failed => policy == LoopItems::None,
-                LoopItemStatus::Pending | LoopItemStatus::Inflight | LoopItemStatus::Filtered => {
-                    false
-                }
-            })
+            .filter(|(_, status)| **status == LoopItemStatus::Done)
             .filter_map(|(index, _)| state.blobs[index].clone().map(|blob| (index, blob)))
             .collect();
         for (index, blob) in targets {
@@ -74,12 +69,35 @@ impl ActiveRun {
                 now_ms,
                 env,
             ) {
-                if let Some(state) = self
-                    .steps
-                    .get_mut(id)
-                    .and_then(|step| step.loop_state.as_mut())
-                {
-                    state.blobs[index] = None;
+                self.apply_output_pruned(PruneScope::Item, id, Some(index as u64));
+            }
+        }
+    }
+
+    /// 把一条逻辑 prune 落到内存状态：清掉对应 blob 引用，避免下一次 snapshot
+    /// 又把它写回去。journal 里的 settled 事件保持原样（审计/重放要）。
+    pub(crate) fn apply_output_pruned(&mut self, scope: PruneScope, step: &str, item: Option<u64>) {
+        match scope {
+            PruneScope::Item => {
+                if let (Some(index), Some(state)) = (item, self.steps.get_mut(step)) {
+                    if let Some(loop_state) = state.loop_state.as_mut() {
+                        if let Some(slot) = loop_state.blobs.get_mut(index as usize) {
+                            *slot = None;
+                        }
+                    }
+                }
+            }
+            PruneScope::Step => {
+                if let Some(state) = self.steps.get_mut(step) {
+                    state.journal_output = None;
+                }
+            }
+            PruneScope::Run => {
+                for state in self.steps.values_mut() {
+                    state.journal_output = None;
+                    if let Some(loop_state) = state.loop_state.as_mut() {
+                        loop_state.blobs.fill(None);
+                    }
                 }
             }
         }
@@ -143,20 +161,7 @@ impl ActiveRun {
                 .map_err(|error| format!("output.pruned commit failed: {error}"))?;
         }
         for (scope, step, item, _) in &plans {
-            if let Some(state) = self.steps.get_mut(step) {
-                match scope {
-                    PruneScope::Item => {
-                        if let (Some(loop_state), Some(index)) = (state.loop_state.as_mut(), item) {
-                            if let Some(slot) = loop_state.blobs.get_mut(*index as usize) {
-                                *slot = None;
-                            }
-                        }
-                    }
-                    PruneScope::Step | PruneScope::Run => {
-                        state.journal_output = None;
-                    }
-                }
-            }
+            self.apply_output_pruned(*scope, step, *item);
         }
         Ok(plans.len())
     }

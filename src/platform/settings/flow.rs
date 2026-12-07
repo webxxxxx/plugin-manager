@@ -67,8 +67,8 @@ impl JournalOnExceed {
 /// loop 边界 item output 的保留策略（ADR-0055 §8，#694）。
 ///
 /// - `all`：全部保留；
-/// - `failed`（默认）：只留失败/被容忍失败项，成功项释放；
-/// - `none`：一项都不留（失败项也释放），显式选择才这么写。
+/// - `failed`（默认）：只留失败/被容忍失败项的结算事件，成功项释放；
+/// - `none`：同样释放成功项（失败项没有 mapped output），显式选择才这么写。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum LoopItems {
     All,

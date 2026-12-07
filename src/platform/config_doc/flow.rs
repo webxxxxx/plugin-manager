@@ -164,7 +164,7 @@ pub(super) const FLOW_KEYS: &[ConfKey] = &[
         group: Group::Flow,
         kind: Kind::Enum,
         default: "failed",
-        doc: "成功 loop 到边界时按策略释放 item output：all 全留，failed 只留失败/被容忍失败项，none 一项都不留。失败 item 在 failed 策略下始终保留。流/step 可覆盖。",
+        doc: "成功 loop 到边界时按策略释放 item output：all 全留，failed 只留失败/被容忍失败项的结算事件，none 同样释放成功项（失败项没有 mapped output）。流/step 可覆盖。",
         recommend: "默认 failed；需要逐项审计 loop 结果时才改 all，none 只在输出确定不再需要时用。",
         editable_in_console: true,
         needs_restart: true,

@@ -222,14 +222,8 @@ impl FileStore {
 
     /// Prune finished records by age and count. Queued/running files are never
     /// removed; an unreadable file is removed once it is older than the keep
-    /// window. Returns how many files were removed.
-    #[cfg(test)]
-    pub fn gc(&self, now_ms: u64) -> usize {
-        self.gc_except(now_ms, &std::collections::BTreeSet::new())
-    }
-
-    /// 与 gc 相同，但 skip 里的 run 原样保留（记录与 journal）。通知 outbox
-    /// 还握着这些 run 的 journal writer，删掉会让它在 append 时失败。
+    /// window. Returns how many files were removed. Runs in skip keep their
+    /// record and journal (the notification outbox still owns the writer).
     pub fn gc_except(&self, now_ms: u64, skip: &std::collections::BTreeSet<String>) -> usize {
         let Ok(entries) = fs::read_dir(&self.root) else {
             return 0;
@@ -305,15 +299,13 @@ impl FileStore {
     /// 删一条记录并连带删它的 journal：记录没了而 journal 还在，下一次启动
     /// 会把这条 run 从 journal 重建回来（#694，规则并进 retention 本身）。
     fn remove_run(&self, id: &str, path: &Path) -> usize {
-        let removed = usize::from(fs::remove_file(path).is_ok());
-        if removed == 0 {
+        // 先删 journal 再删记录：反过来的话，记录删了而 journal 还在，下一次
+        // 启动会把这条终态 run 从 journal 重建回来（#694）。journal 删不掉就
+        // 保留记录，宁可少回收一条，也不制造幽灵 run。
+        if crate::orchestrate::ops::journal::remove_run_files(&self.root, id).is_err() {
             return 0;
         }
-        if let Err(error) = crate::orchestrate::ops::journal::remove_run_files(&self.root, id) {
-            // 删除失败不影响其他记录；最坏是下次启动多恢复一条终态 run。
-            let _ = error;
-        }
-        removed
+        usize::from(fs::remove_file(path).is_ok())
     }
 
     /// 删掉不再被活引用指向的 blob；返回删除条数（#579/#694）。
