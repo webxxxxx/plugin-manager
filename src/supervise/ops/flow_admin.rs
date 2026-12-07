@@ -26,7 +26,7 @@ use crate::orchestrate::model::run::StepState;
 use crate::orchestrate::model::RunRecord;
 use crate::orchestrate::ops::checkpoint::CheckpointStore;
 use crate::orchestrate::ops::engine::Engine;
-use crate::orchestrate::ops::resume::{holds_stream, rerun_steps, retry_plan, StepFacts};
+use crate::orchestrate::ops::resume::{retry_plan, StepFacts};
 use crate::orchestrate::ops::store::StoreLimits;
 use crate::platform::clock::Clock;
 use crate::supervise::model::definition::{self, DefinitionDir};
@@ -324,7 +324,19 @@ pub(crate) fn clean_checkpoints(
     Ok(json!({ "removed": removed }))
 }
 
-/// Resume a finished run from its checkpoint (#518).
+/// flow.replay（#693）：只读时间线与 verify。flow 定义从 supervisor 注册表取。
+pub(crate) fn replay(
+    host: &Supervisor,
+    engine: &Engine,
+    run: &str,
+    verify: bool,
+    clock: &Clock,
+) -> Result<Value, ProblemError> {
+    let source = crate::supervise::ops::flow::PlanSource { host };
+    engine.replay(run, verify, &source, clock)
+}
+
+/// Resume a finished run：从 journal 继承上游输出、重跑 from 及下游（#693）。
 pub(crate) fn resume(
     host: &mut Supervisor,
     engine: &mut Engine,
@@ -353,92 +365,37 @@ pub(crate) fn resume(
     };
     let flow = crate::orchestrate::parse(&binding, &host.config.limits)
         .map_err(|error| Problem::Invalid.error(error.to_string()))?;
-    let Some(checkpoint) = engine.load_checkpoint(&flow_id, run) else {
-        return Err(Problem::UnknownService.error(format!("run {run} has no checkpoint")));
-    };
-    if checkpoint.meta.binding != binding {
-        return Err(Problem::Conflict
-            .error("the flow definition changed since this checkpoint; resume refused"));
-    }
-    let step = match from {
-        Some(step) => {
-            if checkpoint.meta.mode != "each" {
-                return Err(Problem::Conflict.error(
-                    "resuming from a chosen step needs checkpoint on (flow.checkpoint=true)",
-                ));
-            }
-            step.to_string()
-        }
-        None => checkpoint
-            .steps
-            .values()
-            .find(|step| matches!(step.state, StepState::Failed | StepState::Running))
-            .map(|step| step.id.clone())
-            .ok_or_else(|| {
-                Problem::Conflict.error(format!("run {run} has no failed or interrupted step"))
-            })?,
-    };
-    let Some(definition) = flow.steps.iter().find(|definition| definition.id == step) else {
-        return Err(Problem::Invalid.error(format!("step {step} is not in flow {flow_id}")));
-    };
-    if definition.loop_.is_some() || definition.repeat.is_some() {
-        return Err(Problem::Conflict.error(format!(
-            "step {step} is a loop/repeat step; it is not a resume point yet"
-        )));
-    }
-    let Some(step_checkpoint) = checkpoint.steps.get(&step) else {
-        return Err(Problem::Invalid.error(format!("step {step} has no checkpoint")));
-    };
-    if holds_stream(&step_checkpoint.input) {
-        return Err(Problem::Conflict.error(format!(
-            "step {step} has a $stream input; it cannot be resumed"
-        )));
-    }
-    // 值节点没有 target：纯计算，不存在「写副作用」需要 force（#601）。
-    if let Some(step_target) = definition.target.as_ref() {
-        let Some(target) = host.registry.get(&step_target.service) else {
-            return Err(Problem::UnknownService.error(format!(
-                "step {step} targets unknown service \"{}\"",
-                step_target.service
-            )));
-        };
-        let Some(capability) = target
-            .contract
-            .capability(&CapabilityName::new(step_target.capability.clone()))
-        else {
-            return Err(Problem::UnknownService.error(format!(
-                "step {step} targets unknown capability \"{}\"",
-                step_target.capability
-            )));
-        };
-        if capability.effect == Effect::Write && !capability.idempotent && !force {
-            return Err(Problem::Conflict.error(format!(
-                "step {step} is a non-idempotent write; pass force to resume"
-            )));
-        }
-    }
-    for id in rerun_steps(&flow, &checkpoint, &step) {
-        if id == step {
-            continue;
-        }
-        let definition = flow
+    let (step, item) = resume_target(&flow, &record, from)?;
+    if item.is_some()
+        && !flow
             .steps
             .iter()
-            .find(|definition| definition.id == id)
-            .expect("rerun steps come from the flow");
-        if let Some(step_checkpoint) = checkpoint.steps.get(&id) {
-            if holds_stream(&step_checkpoint.input) {
-                return Err(Problem::Conflict.error(format!(
-                    "step {id} has a $stream input; it cannot be resumed"
-                )));
-            }
-        }
+            .find(|definition| definition.id == step)
+            .is_some_and(|definition| definition.loop_.is_some())
+    {
+        return Err(Problem::Invalid.error(format!(
+            "step {step} is not a loop step; --from step#item needs one"
+        )));
+    }
+    // 会重跑的集合：from 的下游，加上记录里没有成功输出的步骤。
+    let downstream = crate::orchestrate::ops::resume::downstream_steps(&flow, &step);
+    let rerun: Vec<_> = flow
+        .steps
+        .iter()
+        .filter(|definition| {
+            downstream.contains(&definition.id)
+                || record
+                    .step(&definition.id)
+                    .is_none_or(|known| known.state != StepState::Succeeded)
+        })
+        .collect();
+    for definition in rerun {
         // 值节点没有 target，重跑它不会重放副作用（#601）。
         if let Some(step_target) = definition.target.as_ref() {
             let Some(target) = host.registry.get(&step_target.service) else {
                 return Err(Problem::UnknownService.error(format!(
-                    "step {id} targets unknown service {}",
-                    step_target.service
+                    "step {} targets unknown service {}",
+                    definition.id, step_target.service
                 )));
             };
             let Some(capability) = target
@@ -446,21 +403,69 @@ pub(crate) fn resume(
                 .capability(&CapabilityName::new(step_target.capability.clone()))
             else {
                 return Err(Problem::UnknownService.error(format!(
-                    "step {id} targets unknown capability {}",
-                    step_target.capability
+                    "step {} targets unknown capability {}",
+                    definition.id, step_target.capability
                 )));
             };
             if capability.effect == Effect::Write && !capability.idempotent && !force {
                 return Err(Problem::Conflict.error(format!(
-                    "step {id} can be re-run by this resume and is a non-idempotent write; pass force to resume"
+                    "step {} can be re-run by this resume and is a non-idempotent write; pass force to resume",
+                    definition.id
                 )));
             }
         }
     }
-    let resumed = engine
-        .resume(flow_id, flow, binding, checkpoint, &step, force, clock)
-        .map_err(|failure| Problem::Internal.error(failure.detail))?;
-    Ok(json!({ "run_id": resumed, "resumed_from": run }))
+    let from_text = match item {
+        Some(item) => format!("{step}#{item}"),
+        None => step.clone(),
+    };
+    let resumed =
+        engine.resume_from_journal(&record, flow, binding, Some(&from_text), force, clock)?;
+    Ok(json!({
+        "run_id": resumed,
+        "resumed_from": run,
+        "resumed_step": step,
+        "resumed_item": item,
+    }))
+}
+
+/// 解析 --from（step 或 step#item）；缺省选失败/未完成的 step。
+fn resume_target(
+    flow: &crate::orchestrate::model::Flow,
+    record: &crate::orchestrate::model::run::RunRecord,
+    from: Option<&str>,
+) -> Result<(String, Option<u64>), ProblemError> {
+    let (step, item) = match from {
+        Some(text) => match text.split_once('#') {
+            Some((step, item)) => {
+                let index = item.parse::<u64>().map_err(|_| {
+                    Problem::Invalid
+                        .error(format!("resume --from item must be a number, got {item:?}"))
+                })?;
+                (step.to_string(), Some(index))
+            }
+            None => (text.to_string(), None),
+        },
+        None => {
+            let step = record
+                .steps
+                .iter()
+                .find(|step| step.state == StepState::Failed)
+                .or_else(|| record.steps.iter().find(|step| !step.state.is_settled()))
+                .map(|step| step.id.clone())
+                .ok_or_else(|| {
+                    Problem::Conflict.error(format!(
+                        "run {} has no failed or interrupted step; pass --from",
+                        record.id
+                    ))
+                })?;
+            (step, None)
+        }
+    };
+    if flow.steps.iter().all(|definition| definition.id != step) {
+        return Err(Problem::Invalid.error(format!("step {step} is not in this flow")));
+    }
+    Ok((step, item))
 }
 
 fn retry_off(reason: String) -> Value {

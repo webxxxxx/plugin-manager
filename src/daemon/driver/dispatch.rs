@@ -167,6 +167,19 @@ impl Daemon {
                 Err(error) => problem_response(id, -32023, error),
             },
             #[cfg(feature = "flow")]
+            control::Command::FlowReplay { run, verify } => {
+                match crate::supervise::ops::flow_admin::replay(
+                    &self.host,
+                    &self.engine,
+                    &run,
+                    verify,
+                    clock,
+                ) {
+                    Ok(value) => rpc::ok(id, value),
+                    Err(error) => problem_response(id, -32023, error),
+                }
+            }
+            #[cfg(feature = "flow")]
             control::Command::FlowJournalCompact { run } => {
                 match self.engine.compact_journal(&run, clock) {
                     Ok(value) => rpc::ok(id, value),

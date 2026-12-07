@@ -108,6 +108,9 @@ pub enum EventKind {
         /// 键，至少一次投递靠它收敛。能力契约是 `idempotent: true` 时才有。
         #[serde(default, skip_serializing_if = "Option::is_none")]
         idempotency: Option<String>,
+        /// repeat 的第几轮（1 起）；loop item 用 `item`，两者互斥（#693）。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        round: Option<u64>,
     },
     #[serde(rename = "step.completed")]
     StepCompleted {
@@ -126,6 +129,9 @@ pub enum EventKind {
         /// `flow.recover --success` 写出的完成：输出由操作员给出（#692）。
         #[serde(default)]
         operator: bool,
+        /// repeat 的第几轮（1 起）；loop item 用 `item`（#693）。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        round: Option<u64>,
     },
     #[serde(rename = "step.settled")]
     StepSettled {
@@ -133,6 +139,9 @@ pub enum EventKind {
         state: StepState,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         item: Option<u64>,
+        /// repeat 的第几轮（1 起）；loop item 用 `item`（#693）。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        round: Option<u64>,
         /// mapped output（下游 `/steps/<id>/output` 看到的值）的 blob。
         #[serde(default, skip_serializing_if = "Option::is_none")]
         output: Option<String>,
@@ -140,6 +149,11 @@ pub enum EventKind {
         cached: bool,
         #[serde(default)]
         resumed: bool,
+        /// item settle 的失败类别/原因（被容忍的 item 失败，供 replay 重建，#693）。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        class: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
     },
     #[serde(rename = "gate.paused")]
     GatePaused {
@@ -171,6 +185,9 @@ pub enum EventKind {
         step: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         item: Option<u64>,
+        /// repeat 的轮次；与 `item` 一样用于逐项/逐轮裁决（#693）。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        round: Option<u64>,
         action: RecoveryAction,
         /// `--success` 的 mapped output；其余动作缺省。
         #[serde(default, skip_serializing_if = "Option::is_none")]

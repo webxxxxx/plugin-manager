@@ -272,7 +272,9 @@ _Avoid_: 日志（`flows.log` 是审计线）、checkpoint
 _Avoid_: resume、重连、重启
 
 **重跑（Rerun / Resume）**:
-`flow.resume <run> [--from <step>] [--force]`：从一条**已结束** run 的持久状态继续，产出**新 run**（`resumed_from` + `resumed_step`），旧记录只读。带 `--from` 时从任意有持久状态的 step 往下重跑：上游复用 mapped output，下游闭包重算；不带 `--from` 时沿用「失败/中断的那步往下」。binding 变了、或非幂等写没 `--force` 都会拒绝。重跑会绕过 step 缓存，否则旧缓存会让重跑变成空操作。v3 用 journal，v2 用 checkpoint。
+`flow.resume <run> [--from <step>] [--force]`：从一条**已结束** run 的持久状态继续，产出**新 run**（`resumed_from` + `resumed_step`），旧记录只读。带 `--from` 时从任意有持久状态的 step 往下重跑：上游复用 mapped output，下游闭包重算；不带 `--from` 时沿用「失败/中断的那步往下」。binding 变了、或非幂等写没 `--force` 都会拒绝。重跑会绕过 step 缓存，否则旧缓存会让重跑变成空操作。v3 从 journal 读上游输出
+（#693），不再依赖 checkpoint；loop/repeat 不再是「不可恢复点」，`--from
+step#item` 从某一项继续。
 _Avoid_: 回滚、原地重跑、重试一次
 
 **target 名额（Target slot）**:

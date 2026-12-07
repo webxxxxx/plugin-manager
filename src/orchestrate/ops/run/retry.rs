@@ -288,5 +288,20 @@ impl ActiveRun {
                 repeat_state.next_at_ms = Some(now.mono_ms + interval_ms);
             }
         }
+        // #693：这一轮结算并继续；重放时从这里接下一轮。
+        self.record_settled(
+            id,
+            None,
+            Some(u64::from(rounds)),
+            Some(StepState::Pending),
+            None,
+            None,
+            None,
+            false,
+            false,
+            clock.epoch_ms(),
+            env,
+        );
+        self.journal_boundary(clock, env);
     }
 }

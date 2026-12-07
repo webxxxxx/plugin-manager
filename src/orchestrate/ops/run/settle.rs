@@ -78,7 +78,9 @@ impl ActiveRun {
         } else {
             self.persist_failure(Some((id, &error)), now_ms, env);
         }
-        self.record_settled(id, None, None, false, false, now_ms, env);
+        self.record_settled(
+            id, None, None, None, None, None, None, false, false, now_ms, env,
+        );
         self.journal_boundary(clock, env);
     }
 
@@ -113,6 +115,9 @@ impl ActiveRun {
                 }
             },
         };
+        // #693：这一项的 mapped output 落 blob，并写 item 级 settled；恢复时
+        // 已成功项直接复用，不再重新调用。
+        let blob = self.blob_for(&output, clock.epoch_ms(), env);
         if let Some(state) = self
             .steps
             .get_mut(id)
@@ -121,7 +126,22 @@ impl ActiveRun {
             state.status[index] = LoopItemStatus::Done;
             state.outputs[index] = Some(output);
             state.succeeded += 1;
+            state.blobs[index] = blob.clone();
         }
+        if let Some(blob) = blob {
+            self.record_item_settled(
+                id,
+                index,
+                StepState::Succeeded,
+                Some(&blob),
+                None,
+                None,
+                clock.epoch_ms(),
+                env,
+            );
+        }
+        // 大 loop 的 compact 需要在 item 边界触发（ADR-0055 §10，#693）。
+        self.journal_boundary(clock, env);
     }
 
     pub(crate) fn succeed_step(
@@ -181,7 +201,19 @@ impl ActiveRun {
         record.cached = cached;
         self.copy_event_tally(id);
         self.persist_step(id, StepState::Succeeded, None, now_ms, env);
-        self.record_settled(id, None, Some(&output_blob), cached, false, now_ms, env);
+        self.record_settled(
+            id,
+            None,
+            None,
+            None,
+            Some(&output_blob),
+            None,
+            None,
+            cached,
+            false,
+            now_ms,
+            env,
+        );
         self.journal_boundary(clock, env);
         if self.bytes > env.budget.max_bytes {
             self.failed_budget(
@@ -226,7 +258,9 @@ impl ActiveRun {
         if let Some(start) = started_ms {
             record.duration_ms = Some(now_ms.saturating_sub(start));
         }
-        self.record_settled(id, None, None, false, false, now_ms, env);
+        self.record_settled(
+            id, None, None, None, None, None, None, false, false, now_ms, env,
+        );
     }
 }
 
@@ -247,7 +281,7 @@ pub(super) fn loop_record(state: &LoopState) -> LoopRecord {
     }
 }
 
-pub(super) fn preview(value: &Value) -> (String, bool, Option<String>) {
+pub(crate) fn preview(value: &Value) -> (String, bool, Option<String>) {
     let (preview, truncated, _) = preview_parts(value);
     let blob = value
         .as_object()

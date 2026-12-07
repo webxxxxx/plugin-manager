@@ -1,0 +1,13 @@
+feat(store): split plugin-store into store core + store-ui proxy (#53)
+
+- plugins/store: the existing backend as a host-managed core package
+  (kind=core, id/store, 0.2.0); no web assets, config and the seven
+  capabilities stay; notification/cache identity renamed to store
+- plugins/store-ui: the original store page plus a thin proxy process
+  (id/store-ui, 0.1.0, minSvcd 0.1.91); every capability is forwarded to
+  store over svcd.call, text/error results keep the core's message
+- tests: 113 core (existing suite) and 7 UI (manifest drift, store/UI
+  capability-schema parity, result projection, page install contract);
+  packages build for windows-msvc; WSL runs the same suites
+- plugin-store itself is kept for one more step: plugin-manager #646 switches
+  the host/console to store and removes the old package

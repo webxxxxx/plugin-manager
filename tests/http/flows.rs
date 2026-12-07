@@ -445,28 +445,23 @@ fn a_failed_step_reports_its_detail_in_the_run_record() {
         detail["checkpoint"]["mode"], "failure",
         "a flow without per-step checkpoint keeps only the failure checkpoint: {detail}"
     );
-    assert_eq!(detail["retry"]["eligible"], false, "{detail}");
-    assert_eq!(detail["retry"]["steps"], json!([]), "{detail}");
-    assert!(
-        detail["retry"]["reason"]
-            .as_str()
-            .is_some_and(|text| text.contains("per-step checkpoint")),
-        "the retry projection says why it is off: {detail}"
-    );
-    let refused = request(
+    // #693：重跑计划改读 journal，没有 per-step checkpoint 也能从失败步恢复。
+    let retry = &detail["retry"];
+    assert_eq!(retry["eligible"], true, "{detail}");
+    let planned = retry["steps"].as_array().expect("retry steps");
+    assert_eq!(planned[0]["id"], "boom", "{detail}");
+    let resumed = request(
         &address,
         "POST",
         &format!("/api/v1/runs/{run}/resume"),
         "application/json",
         br#"{"from":"boom"}"#,
     );
-    assert_eq!(refused.status, 409, "{}", refused.body);
-    assert!(
-        refused.body["error"]["message"]
-            .as_str()
-            .is_some_and(|text| text.contains("checkpoint")),
-        "choosing a step requires per-step checkpoint: {}",
-        refused.body
+    assert_eq!(resumed.status, 200, "{}", resumed.body);
+    assert_ne!(
+        resumed.body["run_id"].as_str(),
+        Some(run.as_str()),
+        "resume produces a new run"
     );
     assert_eq!(detail["steps"][0]["class"], "implementation_error");
     assert!(

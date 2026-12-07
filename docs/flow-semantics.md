@@ -455,16 +455,31 @@ flow.recover <run> [--step <id>] [--item <n>] --retry | --fail | --success
 - `flow.approve` 只用于 gate；`flow.resume` 只用于重跑。
 - `flow_pause_timeout_secs` 继续管超时；默认 0 = 一直等。
 
+loop/repeat 的恢复粒度是 item/round（#693）：
+
+- loop 每项写 `step.dispatched{item}` / `step.completed{item}` /
+  `step.settled{item}`；repeat 每轮带 `round`。已成功项的 mapped
+  output 存在 blob 里，恢复时直接复用。
+- 重启后从第一个未完成 item/round 继续；已完成未结算的项按记录的 reply 重算
+  output 映射后结算，未知在飞项按 §10.3 的表格分流。
+- `flow.recover --step <id> --item <n>` 逐项裁决：还有未裁决的项时同一
+  run 保持 `paused(interrupted)`，全部裁决完才继续。
+- snapshot 只存紧凑 item 状态（状态位 + output 引用），不复制 outputs；
+  journal 上限可以在 item 边界触发 compact。
+
 ### 10.4 重放
 
 - **audit replay**：`flow.replay <run>` 只读返回时间线（事件、输入/输出摘要、
-  attempt/item/class/detail），不调用能力。
-- **result replay**：`flow.resume <run> --from <step|step#item>` 用记录的上游输出重跑
-  下游；产出新 run。
-- **verify replay**：用记录的输入重算 `input`/`output` 映射并与摘要比较；不一致报
-  `replay drift`。
+  attempt/item/round/class/detail），不调用能力（#693）。
+- **result replay**：`flow.resume <run> [--from <step|step#item>] [--force]` 用 journal
+  里的上游输出重跑下游；产出新 run（`resumed_from` / `resumed_step` /
+  `resumed_item`）。不再依赖 v2 checkpoint（#693）。
+- **verify replay**：`flow.replay <run> --verify` 用记录的输入重算 `input` /
+  `output` 映射并与摘要比较；不一致报 `replay drift`。
 - **不做 deterministic replay**：表达式封闭确定性，插件副作用不可重放；记录结果即可。
-- 已 prune 的输出，重放/重跑需要时显式报 `output_pruned`，不静默 null。
+- 已 prune 的输出，重放/重跑需要时显式报 `output_pruned`（verify 的 `pruned`
+  列），不静默 null。
+- 带 `$stream` 输入的步骤仍不能作为 resume 的起点。
 
 ### 10.5 保留与 prune
 
@@ -861,9 +876,9 @@ item 各算一次调用预算与并行名额。
 | 目标 | 说明 |
 |---|---|
 | journal 唯一权威 | `<run>.journal.<first_seq>.jsonl` + `journal.meta` + blob；`<run>.json` 只做派生快照（#692 接线） |
-| 同一 run 恢复 | `queued` 重新入队；`paused` 恢复；`running` 按未知策略处理 |
-| `flow.recover` | 未知非幂等写的 retry / fail / success（success 必带 mapped output） |
-| 重放 | `flow.replay` audit + `flow.resume --from` result replay；不做 deterministic replay |
+| 同一 run 恢复 | `queued` 重新入队；`paused` 恢复；`running` 按未知策略处理；loop/repeat 从第一个未完成 item/round 继续（#692/#693） |
+| `flow.recover` | 未知非幂等写的 retry / fail / success（success 必带 mapped output）；`--item` 逐项裁决（#692/#693） |
+| 重放 | `flow.replay` audit + `--verify`，`flow.resume --from step#item` 读 journal 重跑（#693）；不做 deterministic replay |
 | 保留 | loop item 边界 `failed`；step output run 终态 `keep/drop`；无引用计数 |
 | 无历史兼容 | 删除 `flow_checkpoints` / `flow_checkpoint`；旧 checkpoint 不迁移 |
 

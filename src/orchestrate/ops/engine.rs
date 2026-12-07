@@ -40,6 +40,8 @@ mod admit;
 mod checkpoint;
 mod launcher;
 mod recover;
+mod replay;
+mod resume;
 mod tick;
 mod trigger;
 
@@ -360,6 +362,21 @@ impl Engine {
     #[cfg(test)]
     pub fn read_input_blob(&self, id: &str) -> Option<Vec<u8>> {
         self.store.read_blob(id)
+    }
+
+    /// 测试用：走生产 blob 写入路径（#693）。
+    #[cfg(test)]
+    pub fn put_blob_for_test(&self, value: &serde_json::Value) -> Option<String> {
+        crate::orchestrate::ops::run::put_blob(&self.store, value).ok()
+    }
+
+    /// 测试用：读回一条 run 的 journal（#693）。
+    #[cfg(test)]
+    pub fn journal_read_for_test(
+        &self,
+        run: &str,
+    ) -> Option<crate::orchestrate::ops::journal::JournalRead> {
+        self.journal.read(run).ok()
     }
 
     /// Test accessor for the process-wide in-flight counters (#585).

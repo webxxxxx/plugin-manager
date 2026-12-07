@@ -329,6 +329,17 @@ fn flow_authoring_methods_parse() {
         panic!("flow.journal.compact did not parse");
     };
     assert_eq!(run, "r-1");
+    let Command::FlowReplay { run, verify } =
+        command("flow.replay", json!({"id": "r-1", "verify": true}))
+    else {
+        panic!("flow.replay did not parse");
+    };
+    assert_eq!(run, "r-1");
+    assert!(verify);
+    let Command::FlowReplay { verify, .. } = command("flow.replay", json!({"run": "r-1"})) else {
+        panic!("flow.replay run alias did not parse");
+    };
+    assert!(!verify);
 
     let Command::FlowCheckpoints { flow } = command("flow.checkpoints", json!({"flow": "digest"}))
     else {

@@ -2,16 +2,22 @@
 
 #[cfg(test)]
 use std::path::Path;
+#[cfg(test)]
 use std::sync::atomic::Ordering;
+#[cfg(test)]
 use std::sync::Arc;
+#[cfg(test)]
 use std::time::Duration;
 
 use serde_json::Value;
 
+#[cfg(test)]
 use crate::kernel::failure::{Class, Failure, Retry};
+#[cfg(test)]
 use crate::orchestrate::model::run::Trigger;
+#[cfg(test)]
 use crate::orchestrate::model::Flow;
-use crate::orchestrate::ops::checkpoint::{Checkpoint, CheckpointMeta};
+use crate::orchestrate::ops::checkpoint::{Checkpoint, CheckpointMeta, StepCheckpoint};
 use crate::orchestrate::ops::log_line;
 use crate::orchestrate::ops::run::ActiveRun;
 use crate::platform::clock::Clock;
@@ -64,8 +70,92 @@ impl Engine {
         self.checkpoints.load(flow, run).ok()
     }
 
+    /// 从 journal 重建一份 step 视图，供控制台的 retry 投影使用（#693）。
+    /// 这不是恢复源：恢复读 journal；这里只是让 v2 的 retry_plan 投影不再依赖
+    /// checkpoint 文件（#695 会把它整体换掉）。
+    pub fn journal_checkpoint(&self, run: &str) -> Option<Checkpoint> {
+        let read = self.journal.read(run).ok()?;
+        let queued = super::recover::queued_fields(&read)?;
+        let input = queued
+            .input
+            .as_deref()
+            .and_then(|blob| crate::orchestrate::ops::run::read_blob(&self.store, blob))
+            .unwrap_or(Value::Null);
+        let binding = queued
+            .binding
+            .as_deref()
+            .and_then(|blob| crate::orchestrate::ops::run::read_blob(&self.store, blob))
+            .unwrap_or(Value::Null);
+        let meta = CheckpointMeta {
+            schema: 1,
+            run: run.to_string(),
+            flow: queued.flow.clone(),
+            binding,
+            input,
+            mode: "each".to_string(),
+            resumed_from: None,
+            resumed_step: None,
+            resumed_force: false,
+            queued_at: read
+                .events
+                .first()
+                .map(|event| event.at.clone())
+                .unwrap_or_default(),
+            finished_at: None,
+        };
+        let mut steps: std::collections::BTreeMap<String, StepCheckpoint> =
+            std::collections::BTreeMap::new();
+        let mut inputs: std::collections::BTreeMap<String, Value> =
+            std::collections::BTreeMap::new();
+        for event in read.events_after_snapshot() {
+            match &event.kind {
+                crate::orchestrate::ops::journal::EventKind::StepDispatched {
+                    step,
+                    item: None,
+                    input,
+                    ..
+                } => {
+                    if let Some(value) = input
+                        .as_deref()
+                        .and_then(|blob| crate::orchestrate::ops::run::read_blob(&self.store, blob))
+                    {
+                        inputs.insert(step.clone(), value);
+                    }
+                }
+                crate::orchestrate::ops::journal::EventKind::StepSettled {
+                    step,
+                    state,
+                    item: None,
+                    output,
+                    ..
+                } => {
+                    let output = output.as_deref().and_then(|blob| {
+                        crate::orchestrate::ops::run::read_blob(&self.store, blob)
+                    });
+                    steps.insert(
+                        step.clone(),
+                        StepCheckpoint {
+                            id: step.clone(),
+                            state: *state,
+                            input: inputs.get(step).cloned().unwrap_or(Value::Null),
+                            output,
+                            error: None,
+                            loop_: None,
+                        },
+                    );
+                }
+                _ => {}
+            }
+        }
+        Some(Checkpoint { meta, steps })
+    }
+
     /// Continue a finished run from a checkpoint. The caller validates the
     /// binding, the resume step and the effect gate before this call.
+    ///
+    /// #693 起生产路径的 flow.resume 改读 journal；这条 v2 路径只剩单元测试
+    /// 在用，#695 会连同 checkpoint store 一起删掉。
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub fn resume(
         &mut self,

@@ -269,6 +269,7 @@ fn record(id: &str, state: RunState, queued_at: &str) -> RunRecord {
         notification: None,
         resumed_from: None,
         resumed_step: None,
+        resumed_item: None,
         resumed_force: false,
         parent_run: None,
         parent_step: None,

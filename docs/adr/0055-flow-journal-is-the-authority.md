@@ -6,8 +6,10 @@ Accepted（2026-12-07，#669）。扩展 [ADR-0052](0052-flow-is-a-composite-ser
 取代 [flow-semantics](../flow-semantics.md) §10 的 checkpoint/resume 契约，以及 #625
 「loop/repeat 不作恢复点」的限制。本文是 v3 的目标契约：journal store/reader 见
 #691；引擎接线（启动恢复、未知 in-flight 分流、`flow.recover`、通知 outbox、
-`flow.journal.compact`）已由 #692 落地。`main` 上的 run 行为已切到 journal（同一 run
-跨重启继续），v2 checkpoint/resume 仍保留给 `flow.resume`，由 #695 删除。
+`flow.journal.compact`）由 #692 落地；loop/repeat 的 per-item/per-round journal、
+恢复与 `flow.resume` / `flow.replay` 由 #693 落地。`main` 上的 run 行为已切到
+journal（同一 run 跨重启继续，loop 从第一个未完成 item 继续）；v2 checkpoint 的恢复
+路径只剩单元测试在用，由 #695 删除。
 
 ## Context
 

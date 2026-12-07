@@ -3,8 +3,11 @@
 use serde_json::Value;
 
 use crate::orchestrate::model::run::{RunError, StepState};
-use crate::orchestrate::ops::checkpoint::{Checkpoint, CheckpointMeta, StepCheckpoint};
+#[cfg(test)]
+use crate::orchestrate::ops::checkpoint::Checkpoint;
+use crate::orchestrate::ops::checkpoint::{CheckpointMeta, StepCheckpoint};
 use crate::orchestrate::ops::log_line;
+#[cfg(test)]
 use crate::orchestrate::ops::resume;
 use crate::platform::log::Level;
 
@@ -14,6 +17,9 @@ impl ActiveRun {
     /// Seed a resumed run: the failed/selected step keeps its stored input,
     /// completed steps outside the rerun set are inherited as succeeded, and
     /// every step in the shared rerun set starts pending again.
+    /// v2 checkpoint 的恢复种子（#518）。#693 起生产 resume 用 journal 种子；
+    /// 这条只剩单元测试在用，#695 删除。
+    #[cfg(test)]
     pub(crate) fn seed_resume(&mut self, checkpoint: &Checkpoint, from: &str) {
         self.resumed_step = Some(from.to_string());
         let rerun = resume::rerun_steps(&self.flow, checkpoint, from);

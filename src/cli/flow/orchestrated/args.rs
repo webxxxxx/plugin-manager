@@ -304,7 +304,7 @@ pub(super) fn usage() {
     eprintln!("       flow delete <id> [--force]");
     eprintln!("       flow migrate [--apply]   (default dry-run; moves legacy services.d flows to data/flows)");
     eprintln!("       flow approve <run> [--note <text>]");
-    eprintln!("       flow resume <run> [--from <step>] [--force]   (finished runs; --from reruns from any checkpointed step)");
+    eprintln!("       flow resume <run> [--from <step>[#<item>]] [--force]   (finished runs; --from reruns from a recorded step/item)");
     eprintln!(
         "       flow stats [--flow <id>] [--since <dur>] [--json]   (dur: 30m/12h/7d; bare = days)"
     );

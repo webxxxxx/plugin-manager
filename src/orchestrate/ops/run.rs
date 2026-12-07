@@ -30,6 +30,7 @@ use dispatch::release_target;
 pub(crate) use env::{RetryLimits, RunBudget, RunEnd, RunEnv};
 use env::{MAX_LOOP_FAILURES, PREVIEW_BYTES};
 pub(crate) use journal::{put_blob, read_blob, RunJournal};
+pub(crate) use settle::preview;
 
 mod checkpoint;
 mod control;
@@ -38,8 +39,10 @@ mod end;
 mod env;
 mod eval;
 mod events;
+mod items;
 mod journal;
 mod loops;
+mod resume;
 mod retry;
 mod schedule;
 mod settle;
@@ -99,6 +102,65 @@ struct StepRun {
     /// 崩溃在 step.completed 之后、step.settled 之前：结果已经在 journal 里，
     /// 恢复时直接按它结算，不重放调用（#692）。
     recovered_completion: Option<RecoveredCompletion>,
+    /// loop item 的逐项重放状态（#693）；恢复首 tick 消费。
+    loop_replay: Option<LoopReplay>,
+    /// repeat 的逐轮重放状态（#693）；恢复首 tick 消费。
+    repeat_replay: Option<RepeatReplay>,
+    /// 暂停在某个未知 repeat 轮次上（#693）；等 flow.recover。
+    recovered_round: Option<u64>,
+}
+
+/// loop item 在 journal 里的最后状态（#693）。
+#[derive(Clone)]
+pub(super) enum ItemReplay {
+    SettledSucceeded {
+        value: Option<Value>,
+        blob: Option<String>,
+    },
+    SettledFailed {
+        class: Option<String>,
+        detail: Option<String>,
+    },
+    SettledSkipped,
+    SettledPending,
+    Completed {
+        state: StepState,
+        reply: Option<Value>,
+        class: Option<String>,
+        detail: Option<String>,
+    },
+    Dispatched,
+}
+
+#[derive(Clone, Default)]
+pub(super) struct LoopReplay {
+    pub(super) items: BTreeMap<usize, ItemReplay>,
+    pub(super) attempts: BTreeMap<usize, u32>,
+}
+
+#[derive(Clone)]
+pub(super) struct RoundReplay {
+    pub(super) state: StepState,
+    pub(super) reply: Option<Value>,
+    pub(super) class: Option<String>,
+    pub(super) detail: Option<String>,
+}
+
+#[derive(Clone, Default)]
+pub(super) struct RepeatReplay {
+    pub(super) completed: BTreeMap<u64, RoundReplay>,
+    pub(super) settled: std::collections::BTreeSet<u64>,
+    pub(super) dispatched_round: Option<u64>,
+}
+
+/// 旧 run 里一个 loop item 的结算记录，用来给新 run 做种子（#693）。
+#[derive(Clone)]
+pub(crate) struct ItemSeed {
+    pub(crate) state: StepState,
+    pub(crate) value: Option<Value>,
+    pub(crate) blob: Option<String>,
+    pub(crate) class: Option<String>,
+    pub(crate) detail: Option<String>,
 }
 
 /// journal 里已经记下的调用结果（#692）：恢复时只要跑 output 映射与结算。
@@ -137,6 +199,8 @@ struct LoopState {
     status: Vec<LoopItemStatus>,
     /// Per-item output, filled when the item succeeds; `None` until then.
     outputs: Vec<Option<Value>>,
+    /// 每个成功项的 output blob 引用（#693）：snapshot 只存引用，不复制值。
+    blobs: Vec<Option<String>>,
     /// Dispatches per item; drives the per-item retry budget.
     attempts: Vec<u32>,
     /// Earliest retry time (monotonic ms) for a failed-but-retryable item.
@@ -190,6 +254,10 @@ pub(crate) struct ActiveRun {
     /// 这条 run 是从 journal 恢复出来的（#692）：级联取消要补上丢失的
     /// parent_cancel token 的缺口。
     recovered: bool,
+    /// run.queued 的输入/定义 blob 引用（#693）：compact 删掉 run.queued 之后，
+    /// snapshot 靠它们恢复 run 的输入与 flow 定义。
+    input_ref: Option<String>,
+    binding_ref: Option<String>,
     /// 子 run 暂停期间冻结的 step（#591 × #589）：不再判超时。
     pub(crate) suspended_steps: std::collections::BTreeSet<String>,
     end_outcome: Option<Result<Reply, Failure>>,
@@ -273,6 +341,7 @@ impl ActiveRun {
             notification: None,
             resumed_from: None,
             resumed_step: None,
+            resumed_item: None,
             resumed_force: false,
             gate_step: None,
             paused_at: None,
@@ -318,6 +387,9 @@ impl ActiveRun {
                     journal_output: None,
                     idempotency: None,
                     recovered_completion: None,
+                    loop_replay: None,
+                    repeat_replay: None,
+                    recovered_round: None,
                 },
             );
         }
@@ -359,6 +431,8 @@ impl ActiveRun {
             journal: None,
             pending_triage: false,
             recovered: false,
+            input_ref: None,
+            binding_ref: None,
         }
     }
 
@@ -395,9 +469,17 @@ impl ActiveRun {
     /// 是否还有不能自动结算的未知 in-flight step（#692）：决定 --step 裁决
     /// 之后 run 能不能继续。带 recovered_completion 的步骤由 triage 自动结算。
     pub(crate) fn unknown_steps_remain(&self) -> bool {
-        self.steps
-            .values()
-            .any(|step| step.state == StepState::Running && step.recovered_completion.is_none())
+        self.steps.values().any(|step| {
+            let loop_inflight = step
+                .loop_state
+                .as_ref()
+                .is_some_and(|loop_state| loop_state.status.contains(&LoopItemStatus::Inflight));
+            // loop step 没有在飞 item 时不算未知：剩下的 Pending 项会被调度。
+            let step_unknown = step.state == StepState::Running
+                && step.recovered_completion.is_none()
+                && (step.loop_state.is_none() || loop_inflight);
+            step_unknown || step.recovered_round.is_some() || loop_inflight
+        })
     }
 
     /// 恢复出来的 run 是否还要分流未知 in-flight step（#692）。
