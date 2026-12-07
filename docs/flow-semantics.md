@@ -367,18 +367,21 @@ call policy 边界、旧定义怎么迁移”。没有答案的票按未定语�
 run 级预算失败（调用/字节）走“立即取消”路径：未 settle 的步骤记 `cancelled`，run
 记 `failed`，不是逐级等待。
 
-### 9.2 暂停（gate 与 interrupted）
+### 9.2 暂停（gate / interrupted / manual）
 
-- `paused` 有两种 reason：
+- `paused` 有三种 reason：
   - `gate`：派发前停下，等 `flow.approve`；
-  - `interrupted`：`step.dispatched` 已落盘、result 未知的非幂等调用，等 `flow.recover`。
+  - `interrupted`：`step.dispatched` 已落盘、result 未知的非幂等调用，等 `flow.recover`；
+  - `manual`：操作员从控制台暂停，等 `flow.continue`；只停后续调度，已派发 step 照常收尾。
 - 派发前把整条 run 停进 `paused`，记 `gate_step` / `paused_at`；不派发新调用，已派发的
   按自己的 deadline 结算。
 - `flow.approve` 批准：回 `running`，`approvals` 追加一条，暂停时长从墙钟预算扣掉。
+- `flow.continue` 继续手动暂停：回 `running`，不取消、不重跑；暂停时长同样从墙钟预算扣掉。
+  重启后 manual paused run 保持 `paused`，仍可 `flow.continue`。
 - 一次批准只放行当前 step 的**第一次**派发；loop/repeat 后续的 item/round 不再停。
-- paused 不占 `flow_max_runs` / 每流名额；批准时重新竞争名额，竞争失败返回 `None`。
+- paused 不占 `flow_max_runs` / 每流名额；批准/继续时重新竞争名额，竞争失败返回 `None`。
 - 值节点不能声明 `gate`（加载期拒绝）；`cache` 命中也要先过闸。
-- `flow_pause_timeout_secs` 到期按取消处理。
+- `flow_pause_timeout_secs` 到期按取消处理（gate 与 manual；`interrupted` / `journal_limit` 仍按各自恢复路径超时）。
 - `interrupted` 的 `flow.recover` 动作见 §10.3；`gate` 仍只走 `flow.approve`。
 
 ### 9.3 子流

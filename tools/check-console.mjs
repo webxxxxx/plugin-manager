@@ -3596,6 +3596,27 @@ const CHECKS = [
     },
   },
   {
+    id: "step-input-output-is-collapsed",
+    run(page) {
+      const step = functionBody(page, "stepRow");
+      for (const needle of [
+        "step.input_preview",
+        "step.output_preview",
+        "data.hidden = true",
+        "step-io-btn",
+        "shownKind === kind",
+      ]) {
+        if (!step.includes(needle)) {
+          throw new Error("the step row lost its collapsed input/output viewer: " + needle);
+        }
+      }
+      return "each step hides input/output until its button is clicked";
+    },
+    mutate(page) {
+      return page.split("data.hidden = true;").join("data.hidden = false;");
+    },
+  },
+  {
     id: "failed-step-shows-its-detail",
     run(page) {
       const step = functionBody(page, "stepRow");
@@ -3709,6 +3730,28 @@ const CHECKS = [
       return page.replace(
         "      icon: runAction.icon,",
         "      icon: 'detail',",
+      );
+    },
+  },
+  {
+    id: "run-actions-follow-run-state",
+    run(page) {
+      const run = functionBody(page, "runLifecycle");
+      for (const needle of [
+        "run.state === 'running'",
+        "run.state === 'paused'",
+        "run.pause_reason === 'manual'",
+      ]) {
+        if (!run.includes(needle)) {
+          throw new Error("the run lifecycle decision lost its " + needle);
+        }
+      }
+      return "run pause/continue keys off the run state and the manual pause reason";
+    },
+    mutate(page) {
+      return page.replace(
+        "if (run.state === 'paused' && run.pause_reason === 'manual') {",
+        "if (false) {",
       );
     },
   },

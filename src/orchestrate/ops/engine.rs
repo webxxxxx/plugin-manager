@@ -524,19 +524,7 @@ impl Engine {
         let Some(mut run) = self.runs.remove(id) else {
             return false;
         };
-        let mut env = RunEnv {
-            store: &self.store,
-            log: &mut self.log,
-            done: self.done_tx.clone(),
-            events: self.event_tx.clone(),
-            queue_bytes: self.event_queue_bytes.clone(),
-            budget: self.budget,
-            retry: self.retry,
-            target_in_flight: &mut self.target_in_flight,
-            target_limits: &self.target_limits,
-            cache: &self.cache,
-            ids: &self.ids,
-        };
+        let mut env = self.run_env();
         let paused = run.pause_manual(now, clock, &mut env);
         self.runs.insert(id.to_string(), run);
         if paused {
@@ -551,19 +539,25 @@ impl Engine {
         let Some(mut run) = self.runs.remove(id) else {
             return false;
         };
-        let mut env = RunEnv {
-            store: &self.store,
-            log: &mut self.log,
-            done: self.done_tx.clone(),
-            events: self.event_tx.clone(),
-            queue_bytes: self.event_queue_bytes.clone(),
-            budget: self.budget,
-            retry: self.retry,
-            target_in_flight: &mut self.target_in_flight,
-            target_limits: &self.target_limits,
-            cache: &self.cache,
-            ids: &self.ids,
-        };
+        // 暂停不占名额；继续时要像 approve 一样重新竞争根/每流名额（#591）。
+        let manual = run.record.state == crate::orchestrate::model::RunState::Paused
+            && run.record.pause_reason.as_deref()
+                == Some(crate::orchestrate::model::run::PAUSE_MANUAL);
+        if !manual {
+            self.runs.insert(id.to_string(), run);
+            return false;
+        }
+        let running_roots = self.running_roots();
+        let per_flow = self
+            .running_by_flow()
+            .get(&run.record.flow)
+            .copied()
+            .unwrap_or(0);
+        if self.root_blocked(&run, running_roots) || per_flow >= self.per_flow_limit(&run) {
+            self.runs.insert(id.to_string(), run);
+            return false;
+        }
+        let mut env = self.run_env();
         let continued = run.continue_manual(now, clock, &mut env);
         self.runs.insert(id.to_string(), run);
         if continued {

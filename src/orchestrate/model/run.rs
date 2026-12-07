@@ -264,6 +264,9 @@ pub struct StepRecord {
     pub output_bytes: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_preview: Option<String>,
+    /// 这次派发的输入示意（序列化后前 8 KiB）；旧记录没有该字段。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_preview: Option<String>,
     #[serde(default)]
     pub truncated: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]

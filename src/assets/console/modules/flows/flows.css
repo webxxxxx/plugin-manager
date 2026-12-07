@@ -59,6 +59,12 @@ button.trig:hover { border-color:#bfd0f4; background:#f7faff; color:var(--brand)
 .step-retry:focus-visible { outline:2px solid rgba(47,111,237,.45); outline-offset:2px; }
 .step-time { margin-left:auto; color:var(--faint); font-size:11.5px; font-variant-numeric:tabular-nums; }
 .step-meta { color:var(--muted); font-size:11.5px; margin-top:2px; overflow-wrap:anywhere; }
+.step-io { display:flex; flex-wrap:wrap; gap:6px; margin-top:6px; }
+.step-io-btn { padding:2px 8px; border:1px solid var(--line-soft); border-radius:7px; background:#fff; color:var(--muted); font-size:11.5px; cursor:pointer; }
+.step-io-btn:hover { border-color:#dbe7ff; color:var(--brand); background:#eef4ff; }
+.step-io-btn[aria-expanded="true"] { border-color:var(--brand); color:var(--brand); background:#eef4ff; }
+.step-io-data { flex:0 0 100%; margin-top:0; }
+.step-io-data[hidden] { display:none; }
 .preview { margin-top:6px; padding:6px 9px; border:1px solid var(--line-soft); border-radius:8px; background:#fafbfe; font-family:var(--mono); font-size:11.5px; color:#41506a; white-space:pre-wrap; overflow-wrap:anywhere; }
 .preview.bad { background:var(--danger-soft); border-color:#f0cfcf; color:#8f2f2f; }
 .loop { margin-top:7px; border:1px dashed #d7dfec; border-radius:9px; padding:6px 10px; background:#fcfdff; }

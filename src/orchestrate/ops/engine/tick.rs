@@ -176,20 +176,21 @@ impl Engine {
         let Some(timeout) = self.pause_timeout else {
             return;
         };
-        let ids: Vec<String> =
-            self.runs
-                .iter()
-                .filter(|(_, run)| {
-                    run.record.state == crate::orchestrate::model::RunState::Paused
-                        && run.record.pause_reason.as_deref().is_none_or(|reason| {
-                            reason == crate::orchestrate::model::run::PAUSE_GATE
-                        })
-                        && run.paused_mono_ms.is_some_and(|paused| {
-                            now.mono_ms.saturating_sub(paused) >= timeout.as_millis() as u64
-                        })
-                })
-                .map(|(id, _)| id.clone())
-                .collect();
+        let ids: Vec<String> = self
+            .runs
+            .iter()
+            .filter(|(_, run)| {
+                run.record.state == crate::orchestrate::model::RunState::Paused
+                    && run.record.pause_reason.as_deref().is_none_or(|reason| {
+                        reason == crate::orchestrate::model::run::PAUSE_GATE
+                            || reason == crate::orchestrate::model::run::PAUSE_MANUAL
+                    })
+                    && run.paused_mono_ms.is_some_and(|paused| {
+                        now.mono_ms.saturating_sub(paused) >= timeout.as_millis() as u64
+                    })
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
         for id in ids {
             let Some(mut run) = self.runs.remove(&id) else {
                 continue;

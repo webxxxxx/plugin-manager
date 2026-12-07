@@ -530,6 +530,14 @@ pub(crate) fn runs(
             if let Some(object) = value.as_object_mut() {
                 object.remove("input_preview");
                 object.remove("input_blob");
+                // step 的输入示意只属于单条详情；列表不背每步 8 KiB。
+                if let Some(steps) = object.get_mut("steps").and_then(Value::as_array_mut) {
+                    for step in steps {
+                        if let Some(step) = step.as_object_mut() {
+                            step.remove("input_preview");
+                        }
+                    }
+                }
             }
             value
         })

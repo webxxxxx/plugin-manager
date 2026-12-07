@@ -570,6 +570,13 @@ fn clearing_parent_history_removes_child_records_and_journals() {
     };
     assert!(journal_files(&parent) > 0, "parent journal exists");
     assert!(journal_files(&child) > 0, "child journal exists");
+    let snapshot = dir.join(format!("{parent}.snapshot.1.json"));
+    std::fs::write(&snapshot, "{}").expect("snapshot fixture");
+    let blob_dir = dir.join("blobs");
+    std::fs::create_dir_all(&blob_dir).expect("blob dir");
+    let blob = blob_dir.join("deadbeefdeadbeefdeadbeefdeadbeef");
+    std::fs::write(&blob, b"orphan").expect("blob fixture");
+    assert!(snapshot.exists() && blob.exists());
 
     assert_eq!(harness.engine.clear_runs("parent").expect("clear"), 2);
     assert!(
@@ -579,4 +586,6 @@ fn clearing_parent_history_removes_child_records_and_journals() {
     assert!(harness.engine.get(&child).is_none(), "child record removed");
     assert_eq!(journal_files(&parent), 0, "parent journal removed");
     assert_eq!(journal_files(&child), 0, "child journal removed");
+    assert!(!snapshot.exists(), "snapshot removed");
+    assert!(!blob.exists(), "unreferenced blob removed");
 }

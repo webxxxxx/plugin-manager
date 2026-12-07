@@ -1072,16 +1072,9 @@ function clearRuns(flowId) {
 
 function clearAllRuns() {
   if (BUSY) return;
-  const finished = (FLOW_RUNS || []).filter(function (run) {
-    return run.state !== 'queued' && run.state !== 'running';
-  }).length;
-  if (!finished) {
-    toast('没有可清空的运行记录', 'info');
-    return;
-  }
   confirmAction({
     title: '清空所有运行数据',
-    message: '删除所有 flow 的 ' + finished + ' 条已结束运行记录，并清掉它们的 journal、snapshot 与 blob？运行中的记录会保留。',
+    message: '删除所有 flow 的已结束运行记录，并清掉它们的 journal、snapshot 与 blob？运行中的记录会保留。',
     confirmLabel: '清空全部'
   }).then(function (ok) {
     if (!ok) return;
@@ -1278,9 +1271,38 @@ function stepRow(run, step) {
   if (step.skip_reason) meta.push('跳过：' + step.skip_reason);
   if (step.resumed) meta.push('沿用 journal 记录');
   main.appendChild(flowEl('div', 'step-meta', meta.join(' · ')));
-  if (step.output_preview) {
-    main.appendChild(flowEl('div', 'preview' + (step.state === 'failed' ? ' bad' : ''), step.output_preview));
-  }
+  // 每步的输入/输出默认折叠；只有点按钮才在原来放输出的位置展开。
+  const io = flowEl('div', 'step-io');
+  const data = flowEl('pre', 'preview step-io-data');
+  data.hidden = true;
+  let shownKind = null;
+  const sources = {
+    input: step.input_preview || '',
+    output: step.output_preview || ''
+  };
+  Object.keys(sources).forEach(function (kind) {
+    const button = flowEl('button', 'step-io-btn', kind === 'input' ? '输入' : '输出');
+    button.type = 'button';
+    button.setAttribute('aria-label', (kind === 'input' ? '查看输入 ' : '查看输出 ') + step.id);
+    button.setAttribute('aria-expanded', 'false');
+    button.onclick = function () {
+      if (shownKind === kind) {
+        data.hidden = true;
+        shownKind = null;
+        button.setAttribute('aria-expanded', 'false');
+        return;
+      }
+      shownKind = kind;
+      data.textContent = sources[kind] || '（没有记录）';
+      data.hidden = false;
+      Array.prototype.forEach.call(io.querySelectorAll('.step-io-btn'), function (item) {
+        item.setAttribute('aria-expanded', item === button ? 'true' : 'false');
+      });
+    };
+    io.appendChild(button);
+  });
+  io.appendChild(data);
+  main.appendChild(io);
   if (step.detail) main.appendChild(flowEl('div', 'preview bad', step.detail));
   if (step.loop) main.appendChild(loopBlock(step.loop));
   row.appendChild(main);

@@ -445,6 +445,32 @@ fn a_run_can_be_paused_and_continued_by_an_operator() {
 }
 
 #[test]
+fn the_ring_size_is_configurable() {
+    let mut settings = settings();
+    settings.flow_runs_ring = Some(2);
+    settings.flow_runs_ring_bytes = Some(64 * 1024 * 1024);
+    let mut harness = Harness::new(settings);
+    harness.fake = Fake::default().with_target("svc.version", Effect::Read, true);
+    let flow = json!({"steps": [{"id": "run", "target": "svc.version"}]});
+    for _ in 0..3 {
+        harness.submit("digest", flow.clone(), json!({}), Value::Null);
+        harness.tick();
+        harness.fake.complete(json!({"ok": true}));
+        harness.tick();
+    }
+    let listed = harness.engine.list();
+    assert_eq!(
+        listed.len(),
+        2,
+        "ring keeps only the configured two records"
+    );
+    assert!(
+        listed[0].queued_at >= listed[1].queued_at,
+        "the newest record is first"
+    );
+}
+
+#[test]
 fn two_independent_steps_run_before_their_join() {
     let mut harness = Harness::new(settings());
     harness.fake = Fake::default()

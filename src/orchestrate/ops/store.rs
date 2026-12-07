@@ -344,7 +344,8 @@ impl FileStore {
     }
 }
 
-/// The newest finished records, bounded by count and bytes (128 / 2 MiB).
+/// The newest finished records, bounded by `flow_runs_ring` /
+/// `flow_runs_ring_bytes` (default 128 / 2 MiB).
 pub struct Ring {
     records: VecDeque<RunRecord>,
     bytes: usize,
