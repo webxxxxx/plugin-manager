@@ -299,7 +299,7 @@ http sandbox 在 `Sandbox::env` 里固定 `SVCD_PROBE_AVAILABLE_MEMORY`（8 GiB�
 | Writer（插件能力固定 Write/非幂等）+ `recovery: auto` | `real_sigkill_auto_writer_event` | `real_sigkill_auto_writer_tick` |
 | Writer 非幂等（`paused(interrupted)`） | `real_sigkill_non_idempotent_writer_event` | `real_sigkill_non_idempotent_writer_tick` |
 | 写能力入口 `idempotent: true`（默认 recovery 自动重试） | `real_sigkill_idempotent_entry_event` | `real_sigkill_idempotent_entry_tick` |
-| 写能力入口 `idempotent: false`（`paused(interrupted)`） | `real_sigkill_non_idempotent_entry_event` | `real_sigkill_non_idempotent_entry_tick` |
+| 写能力入口 `idempotent: false`（child 从未创建 → 按同一次派发重派） | `real_sigkill_non_idempotent_entry_event` | `real_sigkill_non_idempotent_entry_tick` |
 | `step.completed` 后、settled 前 | `real_sigkill_after_completion_event` | `real_sigkill_after_completion_tick` |
 | 前序 step settled 后、下游 dispatched 时（`needs`） | `real_sigkill_prior_settled_event` | `real_sigkill_prior_settled_tick` |
 | compact snapshot + meta 后 | `real_sigkill_after_snapshot_event` | `real_sigkill_after_snapshot_tick` |

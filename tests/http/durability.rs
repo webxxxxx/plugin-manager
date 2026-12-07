@@ -1143,7 +1143,9 @@ fn real_kill_idempotent_entry(mode: &str) {
     );
 }
 
-/// 同一张写能力契约、`idempotent: false`：默认 recovery 必须停下等操作员。
+/// 同一张写能力契约、`idempotent: false`：崩在 subflow 的 `invoke` 之前时，
+/// child 从未创建、没有任何副作用，按同一次派发重派是安全的（#700）；不再因为
+/// 入口写不幂等就把父 run 停下来。
 fn real_kill_non_idempotent_entry(mode: &str) {
     let (mut sandbox, address) = daemon_with_subflow(
         parent_flow(),
@@ -1156,10 +1158,9 @@ fn real_kill_non_idempotent_entry(mode: &str) {
     wait_dead(&mut sandbox);
     let run = run_for_flow(&sandbox, "parent");
     let address = restart(&mut sandbox);
-    wait_run_state(&sandbox, &address, &run, "paused");
+    wait_run_state(&sandbox, &address, &run, "succeeded");
     let record = request(&address, "GET", &format!("/api/v1/runs/{run}"), "", b"").body;
-    assert_eq!(record["pause_reason"], "interrupted", "{record}");
-    assert_eq!(record["steps"][0]["state"], "running", "{record}");
+    assert_eq!(record["steps"][0]["state"], "succeeded", "{record}");
     assert_eq!(record["steps"][0]["attempts"], 1, "{record}");
     let runs = request(&address, "GET", "/api/v1/runs", "", b"").body;
     let children = runs["runs"]
@@ -1169,8 +1170,8 @@ fn real_kill_non_idempotent_entry(mode: &str) {
         .filter(|row| row["flow"] == "child")
         .count();
     assert_eq!(
-        children, 0,
-        "a non-idempotent entry is not retried ({mode}): {runs}"
+        children, 1,
+        "the retried dispatch must still create exactly one child ({mode}): {runs}"
     );
 }
 
