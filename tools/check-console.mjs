@@ -3664,27 +3664,33 @@ const CHECKS = [
     },
   },
   {
-    id: "flow-name-opens-the-json-definition",
+    id: "flow-name-opens-the-editor-and-edit-opens-the-definition",
     run(page) {
       const row = functionBody(page, "flowRow");
-      if (!row.includes("nameButton.title = '查看并编辑流定义';")) {
-        throw new Error("the flow name no longer says it opens the definition");
+      if (!row.includes("nameButton.title = '打开节点编辑器';")) {
+        throw new Error("the flow name no longer says it opens the node editor");
       }
-      if (!row.includes("nameButton.onclick = function () { openDefinition(flow.id); };")) {
-        throw new Error("the flow name no longer opens the JSON definition");
+      if (!row.includes("nameButton.onclick = function () { openFlowEditor(flow.id); };")) {
+        throw new Error("the flow name no longer opens the node editor");
+      }
+      if (!row.includes("title: '查看并编辑流定义'")) {
+        throw new Error("the edit action no longer says it opens the definition");
+      }
+      if (!row.includes("run: function () { openDefinition(flow.id); }")) {
+        throw new Error("the edit action no longer opens the JSON definition");
+      }
+      if ((row.match(/openFlowEditor\(/g) || []).length !== 1) {
+        throw new Error("the row has another node-editor entry besides the name");
       }
       if ((row.match(/openDefinition\(/g) || []).length !== 1) {
-        throw new Error("the row has another JSON-definition entry besides the name");
+        throw new Error("the row has another JSON-definition entry besides the edit action");
       }
-      if (row.includes("icon: 'detail'")) {
-        throw new Error("the JSON definition still has a row action");
-      }
-      return "the flow name is the only JSON-definition entry; the editor keeps its own action";
+      return "the flow name opens the editor and the edit action opens the JSON definition";
     },
     mutate(page) {
       return page.replace(
-        "  nameButton.onclick = function () { openDefinition(flow.id); };",
-        "  nameButton.onclick = function () { openFlowEditor(flow.id); };",
+        "    run: function () { openDefinition(flow.id); }",
+        "    run: function () { openFlowEditor(flow.id); }",
       );
     },
   },
