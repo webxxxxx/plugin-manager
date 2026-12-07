@@ -510,6 +510,13 @@ impl ActiveRun {
         // 恢复一次；item output 被 prune 后就会误报 output_pruned（#694/#696）。
         for step in self.steps.values_mut() {
             if step.state.is_settled() {
+                if let Some(replay) = &step.loop_replay {
+                    step.tolerated_failures = replay
+                        .items
+                        .values()
+                        .filter(|item| matches!(item, ItemReplay::SettledFailed { .. }))
+                        .count() as u32;
+                }
                 step.loop_replay = None;
                 step.repeat_replay = None;
             }

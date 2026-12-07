@@ -71,10 +71,19 @@ impl ActiveRun {
                 return true;
             }
             step.state == StepState::Succeeded
-                && step
-                    .loop_state
-                    .as_ref()
-                    .is_some_and(|state| state.failed > 0)
+                && (step.tolerated_failures > 0
+                    || step
+                        .loop_state
+                        .as_ref()
+                        .is_some_and(|state| state.failed > 0)
+                    // 重启后已结算 loop 的运行时 loop_state 不再重建，但记录里的
+                    // loop 摘要仍在；partial 不能因此丢失（#696 review）。
+                    || self
+                        .record
+                        .steps
+                        .get(step.record_index)
+                        .and_then(|record| record.loop_.as_ref())
+                        .is_some_and(|summary| summary.failed > 0))
         })
     }
 
