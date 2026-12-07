@@ -91,7 +91,7 @@ pub(crate) fn dispatch(
                 "url request exceeded its budget",
             ));
         }
-        let (status, location, response_type, bytes, truncated) = execute(
+        let response = execute(
             &url,
             method,
             &payload,
@@ -99,15 +99,16 @@ pub(crate) fn dispatch(
             remaining,
             max_bytes,
         )?;
+        let status = response.status;
         if matches!(status, 301 | 302 | 303 | 307 | 308) {
-            let Some(location) = location else {
+            let Some(location) = response.location else {
                 return result(
                     paths,
                     &url,
-                    status,
-                    response_type.as_deref(),
-                    &bytes,
-                    truncated,
+                    response.status,
+                    response.content_type.as_deref(),
+                    &response.bytes,
+                    response.truncated,
                     max_bytes,
                 );
             };
@@ -129,10 +130,10 @@ pub(crate) fn dispatch(
         return result(
             paths,
             &url,
-            status,
-            response_type.as_deref(),
-            &bytes,
-            truncated,
+            response.status,
+            response.content_type.as_deref(),
+            &response.bytes,
+            response.truncated,
             max_bytes,
         );
     }
@@ -405,6 +406,15 @@ fn result(
     }))
 }
 
+/// 一次 HTTP 响应：状态行、重定向目标、内容类型与已截断的 body。
+struct HttpResponse {
+    status: u16,
+    location: Option<String>,
+    content_type: Option<String>,
+    bytes: Vec<u8>,
+    truncated: bool,
+}
+
 fn execute(
     url: &Url,
     method: &str,
@@ -412,7 +422,7 @@ fn execute(
     content_type: Option<&str>,
     timeout: Duration,
     max_bytes: usize,
-) -> Result<(u16, Option<String>, Option<String>, Vec<u8>, bool), Failure> {
+) -> Result<HttpResponse, Failure> {
     let agent = ureq::AgentBuilder::new()
         .timeout(timeout)
         .timeout_connect(timeout)
@@ -464,15 +474,18 @@ fn execute(
     read_response(response, max_bytes)
 }
 
-fn read_response(
-    response: ureq::Response,
-    max_bytes: usize,
-) -> Result<(u16, Option<String>, Option<String>, Vec<u8>, bool), Failure> {
+fn read_response(response: ureq::Response, max_bytes: usize) -> Result<HttpResponse, Failure> {
     let status = response.status();
     let location = response.header("location").map(str::to_string);
     let content_type = response.header("content-type").map(str::to_string);
     if status == 204 || status == 304 {
-        return Ok((status, location, content_type, Vec::new(), false));
+        return Ok(HttpResponse {
+            status,
+            location,
+            content_type,
+            bytes: Vec::new(),
+            truncated: false,
+        });
     }
     let mut bytes = Vec::new();
     response
@@ -482,7 +495,13 @@ fn read_response(
         .map_err(|error| failure(format!("read failed: {error}")))?;
     let truncated = bytes.len() > max_bytes;
     bytes.truncate(max_bytes);
-    Ok((status, location, content_type, bytes, truncated))
+    Ok(HttpResponse {
+        status,
+        location,
+        content_type,
+        bytes,
+        truncated,
+    })
 }
 
 fn transport_timed_out(error: &ureq::Transport) -> bool {
