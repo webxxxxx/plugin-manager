@@ -1296,7 +1296,8 @@
       .api('/api/v1/flows/' + encodeURIComponent(flow) + '/definition')
       .then(function (record) {
         if (!EDITOR || EDITOR.state !== instance) return;
-        instance.enterSubflowDoc(flow, record && (record.definition || record));
+        var revision = record && record.revision ? record.revision : null;
+        instance.enterSubflowDoc(flow, record && (record.definition || record), revision);
         instance.validate();
         render();
       })
@@ -1470,9 +1471,14 @@
           });
       };
     }
+    // revision 只属于这一次打开：不能从上一份文档的 options 继承，否则导入/新建
+    // 会把别人的版本号当成自己的 If-Match 发出去。
+    var stateOptions = Object.assign({}, activeOptions, {
+      revision: options && options.revision ? options.revision : null
+    });
     var stateInstance = new global.FlowV4Interaction.FlowV4EditorState(
       input === undefined ? undefined : input,
-      activeOptions
+      stateOptions
     );
     // 窄屏默认先给列表，避免一进来是一片空白画布。
     if (typeof global.innerWidth === 'number' && global.innerWidth <= 900) {

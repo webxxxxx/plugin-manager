@@ -120,7 +120,15 @@
   function FlowV4EditorState(doc, options) {
     options = options || {};
     var Doc = modelOf().FlowV4Doc;
-    this.doc = doc instanceof Doc ? doc : new Doc(doc === undefined ? undefined : doc);
+    // 打开已有流时 GET definition 会带 revision：它是保存时 If-Match 的令牌，
+    // 必须随文档一起带进编辑器，否则替换写入会被后端拒绝。
+    var revision = options.revision || null;
+    if (doc instanceof Doc) {
+      this.doc = doc;
+      if (revision) this.doc.revision = revision;
+    } else {
+      this.doc = new Doc(doc === undefined ? undefined : doc, { revision: revision });
+    }
     if (!this.doc.doc.id) {
       this.doc.setDocField('id', 'demo');
       this.doc.setDocField('version', '0.1.0');
@@ -406,7 +414,7 @@
   };
 
   /// 进入子流：把父文档/选择/视口压栈，画布与检查器切到子流文档。
-  FlowV4EditorState.prototype.enterSubflowDoc = function (flow, doc) {
+  FlowV4EditorState.prototype.enterSubflowDoc = function (flow, doc, revision) {
     var Doc = modelOf().FlowV4Doc;
     this.subflowStack.push({
       doc: this.doc,
@@ -415,7 +423,12 @@
       selection: this.selection,
       flow: flow
     });
-    this.doc = doc instanceof Doc ? doc : new Doc(doc === undefined ? undefined : doc);
+    if (doc instanceof Doc) {
+      this.doc = doc;
+      if (revision) this.doc.revision = revision;
+    } else {
+      this.doc = new Doc(doc === undefined ? undefined : doc, { revision: revision || null });
+    }
     this.graphPath = [];
     this.selection = null;
     this.connect = null;
