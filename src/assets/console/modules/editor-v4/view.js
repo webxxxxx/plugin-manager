@@ -1033,6 +1033,8 @@
         addOutputs('/nodes/' + item.id + '/out', row && row.outputSchema);
       } else if (isObject(item.out)) {
         Object.keys(item.out).forEach(function (key) {
+          // out 是单个表达式时（{"$reduce": [...]}），键是算子而不是字段。
+          if (key.charAt(0) === '$') return;
           pointers.push('/nodes/' + item.id + '/out/' + key);
         });
       }
@@ -1239,7 +1241,11 @@
   /// 可视化参数映射弹框：左上游、右下游，已有映射画线。
   function mapTargetKeys(state, node, section) {
     var keys = [];
-    if (isObject(node[section])) keys = Object.keys(node[section]);
+    if (isObject(node[section])) {
+      keys = Object.keys(node[section]).filter(function (key) {
+        return key.charAt(0) !== '$';
+      });
+    }
     var row = (state.catalog || []).filter(function (item) {
       return item.uses === node.uses;
     })[0];
