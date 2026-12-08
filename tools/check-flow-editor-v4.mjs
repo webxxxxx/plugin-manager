@@ -1,0 +1,359 @@
+#!/usr/bin/env node
+// #723（P2-A）：flow/2.0 编辑器模型层与参数映射数据层的回归测试。
+//
+// 四个模块都不碰 DOM，直接在 vm 里按 manifest 顺序执行：
+//   schema.js → mapping.js → model.js → validate.js
+//
+// 覆盖票面三条验收：不手写 JSON 配完线性图；映射错误定位到字段；保存/校验/
+// 加载往返不丢字段。另覆盖 layout 不进内容视图、remote 适配、8 种节点默认值。
+//
+//   node tools/check-flow-editor-v4.mjs
+//   node tools/check-flow-editor-v4.mjs --self-test   # 注入坏校验，证明会红
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import vm from "node:vm";
+import { spawnSync } from "node:child_process";
+import { tmpdir } from "node:os";
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const FILES = {
+  schema: process.env.FLOW_V4_SCHEMA_PATH || join(ROOT, "src/assets/console/modules/editor-v4/schema.js"),
+  mapping: process.env.FLOW_V4_MAPPING_PATH || join(ROOT, "src/assets/console/modules/editor-v4/mapping.js"),
+  model: process.env.FLOW_V4_MODEL_PATH || join(ROOT, "src/assets/console/modules/editor-v4/model.js"),
+  validate: process.env.FLOW_V4_VALIDATE_PATH || join(ROOT, "src/assets/console/modules/editor-v4/validate.js")
+};
+
+const context = vm.createContext({ console, Promise, Object, Array, JSON, Number, String, Math });
+for (const name of ["schema", "mapping", "model", "validate"]) {
+  vm.runInContext(readFileSync(FILES[name], "utf8"), context, { filename: FILES[name] });
+}
+const Schema = context.FlowV4Schema;
+const Mapping = context.FlowV4Mapping;
+const Model = context.FlowV4Model;
+const Validate = context.FlowV4Validate;
+
+const CATALOG = [
+  {
+    uses: "http.get@1",
+    inputSchema: {
+      type: "object",
+      properties: {
+        url: { type: "string" },
+        timeout: { type: "integer" },
+        headers: { type: "object", additionalProperties: { type: "string" } }
+      },
+      required: ["url"]
+    },
+    outputSchema: {
+      type: "object",
+      properties: { title: { type: "string" }, body: { type: "string" } }
+    }
+  },
+  {
+    uses: "notify@1",
+    inputSchema: {
+      type: "object",
+      properties: { text: { type: "string" }, level: { type: "string", enum: ["info", "warn"] } },
+      required: ["text"]
+    },
+    outputSchema: { type: "object", properties: { ok: { type: "boolean" } } }
+  }
+];
+
+function newDoc() {
+  const doc = new Model.FlowV4Doc();
+  doc.setDocPath(["id"], "demo");
+  doc.setDocPath(["version"], "1.0.0");
+  doc.setDocPath(["contract", "input"], {
+    type: "object",
+    properties: { url: { type: "string" } },
+    required: ["url"]
+  });
+  doc.setDocPath(["interface", "capability"], { name: "run", entry: "fetch" });
+  return doc;
+}
+
+// vm 里创建的数组/对象来自另一个 realm，深比较前先过一遍 JSON。
+function plain(value) {
+  return JSON.parse(JSON.stringify(value));
+}
+
+function codes(issues) {
+  return plain(issues).map((issue) => issue.code + " @" + issue.path);
+}
+
+function linearDoc() {
+  const doc = newDoc();
+  const fetch = doc.addNode("task", { id: "fetch", uses: "http.get@1" });
+  doc.setNodePath(fetch.id, ["in"], { url: Mapping.field("/input/url") });
+  const summary = doc.addNode("value", { id: "summary" });
+  doc.setNodePath(summary.id, ["out"], {
+    title: Mapping.field("/nodes/fetch/out/title"),
+    note: Mapping.withDefault(Mapping.field("/input/url"), Mapping.constant("n/a"))
+  });
+  doc.addEdge({ from: "fetch", to: "summary" });
+  doc.setDocPath(["interface", "capability", "output"], "summary");
+  return { doc, fetch, summary };
+}
+
+async function run() {
+  // ---- 1. 不手写 JSON 配完一条线性图 --------------------------------------
+  {
+    const { doc } = linearDoc();
+    assert.equal(doc.dirty, true);
+    const issues = Validate.local(doc, { catalog: CATALOG });
+    assert.deepEqual(codes(issues), [], "linear graph validates: " + codes(issues));
+    // 保存 → 加载：整份文档与 graph.lines 都不丢。
+    const text = doc.toText();
+    const loaded = Model.FlowV4Doc.fromJSON(text);
+    assert.deepEqual(plain(loaded.toJSON()), plain(doc.toJSON()), "round-trip keeps every field");
+    assert.deepEqual(plain(Validate.local(loaded, { catalog: CATALOG })), []);
+    // 加载后可移动节点，内容视图不变。
+    const before = loaded.contentText();
+    loaded.moveNode("fetch", 42, 24);
+    loaded.setDocPath(["meta", "title"], "演示");
+    loaded.setDocPath(["extensions", "note"], "x");
+    assert.equal(loaded.contentText(), before, "layout/meta/extensions do not change content");
+    assert.equal(loaded.position("fetch").x, 42);
+  }
+
+  // ---- 2. 映射错误定位到字段 --------------------------------------------
+  {
+    const { doc } = linearDoc();
+    doc.setNodePath("fetch", ["in"], { url: 42 });
+    let issues = Validate.local(doc, { catalog: CATALOG });
+    assert.deepEqual(codes(issues), ["editor.mapping.type @/graph/nodes/fetch/in/url"]);
+
+    doc.setNodePath("fetch", ["in"], {});
+    issues = Validate.local(doc, { catalog: CATALOG });
+    assert.deepEqual(codes(issues), ["editor.mapping.required @/graph/nodes/fetch/in/url"]);
+    assert.equal(Validate.locate(doc, issues[0].path).nodeId, "fetch");
+    assert.equal(Validate.locate(doc, issues[0].path).field, "in/url");
+
+    doc.setNodePath("fetch", ["in"], { url: Mapping.field("/missing/url") });
+    issues = Validate.local(doc, { catalog: CATALOG });
+    assert.deepEqual(codes(issues), ["editor.mapping.pointer @/graph/nodes/fetch/in/url/$from"]);
+
+    doc.setNodePath("fetch", ["in"], { url: { $add: ["a", 1] } });
+    issues = Validate.local(doc, { catalog: CATALOG });
+    assert.deepEqual(codes(issues), [
+      "editor.mapping.type @/graph/nodes/fetch/in/url/$add/0",
+      "editor.mapping.type @/graph/nodes/fetch/in/url"
+    ]);
+
+    // 未知/非单键算子。
+    doc.setNodePath("fetch", ["in"], { url: { $nope: 1 } });
+    issues = Validate.local(doc, { catalog: CATALOG });
+    assert.equal(issues[0].code, "editor.mapping.operator");
+
+    // 类型正确、enum 正确。
+    doc.setNodePath("fetch", ["in"], { url: Mapping.field("/input/url") });
+    doc.addNode("task", { id: "notify", uses: "notify@1", in: { text: "hi", level: "warn" } });
+    assert.deepEqual(plain(Validate.local(doc, { catalog: CATALOG })), []);
+
+    // $from 的终点类型参与校验：整数塞进 string 字段要报。
+    doc.setDocPath(["const", "port"], 8080);
+    doc.setNodePath("fetch", ["in"], { url: Mapping.field("/const/port") });
+    issues = Validate.local(doc, { catalog: CATALOG });
+    assert.deepEqual(codes(issues), ["editor.mapping.type @/graph/nodes/fetch/in/url"]);
+    doc.setDocPath(["const"], undefined);
+
+    // /reply 只在输出映射的作用域里；输入映射里出现要报。
+    doc.setNodePath("fetch", ["in"], { url: Mapping.field("/reply/title") });
+    issues = Validate.local(doc, { catalog: CATALOG });
+    assert.deepEqual(codes(issues), [
+      "editor.mapping.pointer @/graph/nodes/fetch/in/url/$from"
+    ]);
+    doc.setNodePath("fetch", ["in"], { url: Mapping.field("/input/url") });
+
+    // policy.stream 是开放对象（形状归后端），不能被当成未知字段。
+    doc.setNodePath("fetch", ["policy", "stream"], { mode: "collect", max_events: 10 });
+    doc.setNodePath("fetch", ["policy", "timeout_secs"], 5);
+    assert.deepEqual(plain(Validate.local(doc, { catalog: CATALOG })), []);
+  }
+
+  // ---- 3. 8 种节点默认值、schema 与图规则 --------------------------------
+  {
+    for (const kind of Schema.NODE_KINDS) {
+      const node = Schema.defaultFor(kind, "n-" + kind);
+      assert.equal(node.kind, kind);
+      assert.equal(node.id, "n-" + kind);
+      assert.ok(Schema.fieldsOf(kind).length >= Schema.COMMON_FIELDS.length);
+      for (const field of Schema.fieldsOf(kind)) {
+        assert.ok(field.label, kind + "." + field.key + " needs a label");
+        assert.ok(field.type, kind + "." + field.key + " needs a type");
+        if (!field.required) continue;
+        assert.ok(
+          node[field.key] !== undefined || field.type === "mapping",
+          kind + "." + field.key + " 是必填但默认值里没有"
+        );
+      }
+    }
+
+    // 合法表达式（$if/$exists/$len）不被误报，且 enum 会报。
+    const expr = linearDoc();
+    expr.doc.setNodePath("fetch", ["in"], {
+      url: { $if: [{ $exists: "/input/url" }, { $from: "/input/url" }, "https://fallback.test"] },
+      timeout: { $len: { $from: "/input/url" } }
+    });
+    expr.doc.addNode("task", { id: "notify", uses: "notify@1" });
+    expr.doc.setNodePath("notify", ["in"], { text: "hi", level: "info" });
+    assert.deepEqual(plain(Validate.local(expr.doc, { catalog: CATALOG })), []);
+    expr.doc.setNodePath("notify", ["in"], { text: "hi", level: "trace" });
+    assert.deepEqual(codes(Validate.local(expr.doc, { catalog: CATALOG })), [
+      "editor.mapping.enum @/graph/nodes/notify/in/level"
+    ]);
+
+    // 显式重复 id 不能被静默改名。
+    let duplicate = null;
+    try {
+      expr.doc.addNode("value", { id: "fetch", out: {} });
+    } catch (error) {
+      duplicate = error;
+    }
+    assert.ok(duplicate && /已存在/.test(duplicate.message));
+
+    // 边的未知字段。
+    const badEdge = linearDoc();
+    badEdge.doc.edges()[0].nope = 1;
+    assert.deepEqual(codes(Validate.local(badEdge.doc, { catalog: CATALOG })), [
+      "flow.schema @/graph/edges"
+    ]);
+
+    // graph.nodes 不是数组时不能静默通过。
+    const brokenGraph = linearDoc();
+    brokenGraph.doc.setDocPath(["graph", "nodes"], {});
+    assert.ok(
+      codes(Validate.local(brokenGraph.doc, { catalog: CATALOG })).includes(
+        "flow.schema @/graph"
+      )
+    );
+
+    const doc = newDoc();
+    doc.addNode("value", { id: "v", out: { ok: true } });
+    doc.addNode("task", { id: "t", uses: "http.get@1", in: { url: "https://example.test" } });
+    doc.addNode("region", { id: "r", mode: "sequence", body: { nodes: [{ id: "rb", kind: "value", out: {} }], edges: [] } });
+    doc.addNode("subflow", { id: "s", flow: "child" });
+    const recursion = doc.addNode("recursion", {
+      id: "rec",
+      mode: "iterate",
+      max: 3,
+      body: { nodes: [{ id: "rb2", kind: "value", out: {} }], edges: [] }
+    });
+    doc.addNode("human", { id: "h", form: { schema: { type: "object", properties: {} } } });
+    doc.addNode("wait", { id: "w", for: { duration_ms: 1 } });
+    doc.addNode("opaque", { id: "o", origin: { format: "n8n", type: "if" } });
+    doc.addEdge({ from: "rec", to: "rec" });
+    doc.setDocPath(["interface", "capability", "entry"], "v");
+    const issues = Validate.local(doc, { catalog: CATALOG });
+    assert.deepEqual(codes(issues), [], "all 8 kinds validate: " + codes(issues));
+    assert.equal(recursion.body.nodes.length, 1);
+
+    // 嵌套图里的 id 与顶层重复也要报（id 全定义唯一）。
+    const nested = newDoc();
+    nested.addNode("value", { id: "same", out: {} });
+    nested.addNode("region", {
+      id: "region",
+      mode: "sequence",
+      body: { nodes: [{ id: "same", kind: "value", out: {} }], edges: [] }
+    });
+    nested.setDocPath(["interface", "capability", "entry"], "same");
+    assert.ok(
+      codes(Validate.local(nested, { catalog: CATALOG })).some(function (item) {
+        return item.indexOf("flow.node.duplicate @/graph/nodes/region/body/nodes/same") === 0;
+      })
+    );
+
+    // self-edge 只允许 recursion。
+    const bad = newDoc();
+    bad.addNode("value", { id: "a", out: {} });
+    bad.addEdge({ from: "a", to: "a" });
+    bad.setDocPath(["interface", "capability", "entry"], "a");
+    assert.ok(codes(Validate.local(bad, { catalog: CATALOG })).includes("flow.edge.self @/graph/nodes/a"));
+
+    // 非 recursion 的环。
+    const cycle = newDoc();
+    cycle.addNode("value", { id: "a", out: {} });
+    cycle.addNode("value", { id: "b", out: {} });
+    cycle.addEdge({ from: "a", to: "b" });
+    cycle.addEdge({ from: "b", to: "a" });
+    cycle.setDocPath(["interface", "capability", "entry"], "a");
+    assert.ok(codes(Validate.local(cycle, { catalog: CATALOG })).includes("flow.edge.cycle @/graph/edges"));
+  }
+
+  // ---- 4. 映射构造器与分类 ----------------------------------------------
+  {
+    assert.deepEqual(plain(Mapping.field("/input/url")), { $from: "/input/url" });
+    assert.deepEqual(plain(Mapping.exists("/input/url")), { $exists: "/input/url" });
+    assert.deepEqual(plain(Mapping.withDefault(1, 0)), { $default: [1, 0] });
+    assert.equal(Mapping.classify(Mapping.field("/x")).kind, "field");
+    assert.equal(Mapping.classify({ $exists: "/x" }).kind, "exists");
+    assert.equal(Mapping.classify({ $add: [1, 2] }).kind, "expression");
+    assert.equal(Mapping.classify(3).kind, "constant");
+    assert.equal(Mapping.classify({ $from: "/x", extra: 1 }).invalid, true);
+  }
+
+  // ---- 5. 编辑操作：删节点清边与布局 --------------------------------------
+  {
+    const { doc } = linearDoc();
+    doc.moveNode("fetch", 1, 2);
+    assert.equal(doc.removeNode("fetch"), true);
+    assert.equal(doc.node("fetch"), null);
+    assert.deepEqual(plain(doc.edges()), []);
+    assert.equal(doc.position("fetch"), null);
+    assert.equal(doc.removeNode("fetch"), false);
+  }
+
+  // ---- 6. 后端 validate 适配 --------------------------------------------
+  {
+    const { doc } = linearDoc();
+    let seen = null;
+    const issues = await Validate.remote(doc, (payload) => {
+      seen = payload;
+      return { issues: [{ path: "/graph/nodes/fetch/uses", code: "flow.uses", detail: "bad" }] };
+    });
+    assert.equal(seen.ir, "flow/2.0");
+    assert.equal(issues.length, 1);
+    assert.equal(issues[0].path, "/graph/nodes/fetch/uses");
+    const located = Validate.locate(doc, issues[0].path);
+    assert.equal(located.kind, "node");
+    assert.equal(located.nodeId, "fetch");
+    assert.equal(located.field, "uses");
+    assert.deepEqual(plain(Validate.normalizeRemote([{ path: "/x", message: "m" }])), [
+      { path: "/x", code: "flow.remote", detail: "m" }
+    ]);
+  }
+
+  // ---- 7. 未识别节点字段被拒绝（与后端 flow.schema 对齐） ----------------
+  {
+    const { doc } = linearDoc();
+    doc.node("fetch").nope = 1;
+    const issues = Validate.local(doc, { catalog: CATALOG });
+    assert.deepEqual(codes(issues), ["flow.schema @/graph/nodes/fetch"]);
+  }
+}
+
+await run();
+console.log("flow-editor-v4: ok");
+
+if (process.argv.includes("--self-test")) {
+  // 注入测试：把「必填字段」检查关掉，子进程必须红；证明这条门不是永远绿。
+  const source = readFileSync(FILES.mapping, "utf8");
+  const broken = source.replace(
+    "if (!Object.prototype.hasOwnProperty.call(value, key)) {",
+    "if (false) {"
+  );
+  if (broken === source) throw new Error("self-test mutation did not apply");
+  const dir = mkdtempSync(join(tmpdir(), "flow-editor-v4-"));
+  const brokenPath = join(dir, "mapping.js");
+  writeFileSync(brokenPath, broken);
+  const child = spawnSync(process.execPath, [fileURLToPath(import.meta.url), "--no-selftest"], {
+    env: Object.assign({}, process.env, { FLOW_V4_MAPPING_PATH: brokenPath }),
+    encoding: "utf8"
+  });
+  rmSync(dir, { recursive: true, force: true });
+  if (child.status === 0) throw new Error("self-test: a broken validator still passed");
+  console.log("flow-editor-v4: selftest ok");
+}

@@ -567,7 +567,7 @@ if (tier === "guardrail") {
   // Every guardrail ships its own injection test: the check must go red on a
   // deliberately broken input before it earns a place here.
   let status = 0;
-  for (const script of ["check_spk.mjs", "check-console.mjs", "assemble-console.mjs", "check-flow-model.mjs", "minify-static.mjs"]) {
+  for (const script of ["check_spk.mjs", "check-console.mjs", "assemble-console.mjs", "check-flow-model.mjs", "check-flow-editor-v4.mjs", "minify-static.mjs"]) {
     console.log("check: running node tools/" + script + " --self-test");
     const result = spawnSync(process.execPath, [join(HERE, script), "--self-test"], {
       cwd: REPO,

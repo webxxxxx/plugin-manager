@@ -1,0 +1,258 @@
+// flow/2.0 编辑器模型（P2-A）：只维护一套 `graph.nodes/edges`，不碰 DOM，
+// 也不认识 v1 的 `flow.steps`。
+//
+// 文档对象就是磁盘上的 IR：`toJSON()` 返回可保存的整份文档；`contentJSON()`
+// 去掉 layout / meta / extensions，用它可以验证“移动节点不改变内容哈希”。
+// 编辑器状态（dirty / revision）只活在实例上，不写进文档。
+(function (global) {
+  'use strict';
+
+  function schema() {
+    return global.FlowV4Schema;
+  }
+
+  function isObject(value) {
+    return !!value && typeof value === 'object' && !Array.isArray(value);
+  }
+
+  function clone(value) {
+    return value === undefined ? undefined : JSON.parse(JSON.stringify(value));
+  }
+
+  function assertObject(value, what) {
+    if (!isObject(value)) throw new Error(what + ' 必须是对象');
+  }
+
+  function walkGraph(graph, visit) {
+    assertObject(graph, 'graph');
+    (graph.nodes || []).forEach(function (node) {
+      visit(node);
+      if (node.body && isObject(node.body)) walkGraph(node.body, visit);
+    });
+  }
+
+  function FlowV4Doc(input, options) {
+    options = options || {};
+    var doc;
+    if (input === undefined || input === null) {
+      doc = schema().emptyDoc(options.id || '');
+    } else if (typeof input === 'string') {
+      doc = JSON.parse(input);
+    } else {
+      doc = clone(input);
+    }
+    assertObject(doc, 'flow/2.0 文档');
+    if (doc.ir !== 'flow/2.0') {
+      throw new Error('编辑器只支持 flow/2.0，收到 ' + JSON.stringify(doc.ir));
+    }
+    assertObject(doc.graph, 'graph');
+    doc.graph.nodes = doc.graph.nodes || [];
+    doc.graph.edges = doc.graph.edges || [];
+    this.doc = doc;
+    this.revision = options.revision || null;
+    this.dirty = false;
+  }
+
+  FlowV4Doc.fromJSON = function (text, options) {
+    return new FlowV4Doc(text, options);
+  };
+
+  FlowV4Doc.prototype.graph = function () {
+    return this.doc.graph;
+  };
+
+  FlowV4Doc.prototype.nodes = function () {
+    return this.doc.graph.nodes;
+  };
+
+  FlowV4Doc.prototype.edges = function () {
+    return this.doc.graph.edges;
+  };
+
+  FlowV4Doc.prototype.node = function (id) {
+    var found = null;
+    walkGraph(this.doc.graph, function (node) {
+      if (!found && node.id === id) found = node;
+    });
+    return found;
+  };
+
+  FlowV4Doc.prototype.nodeIds = function () {
+    var ids = [];
+    walkGraph(this.doc.graph, function (node) {
+      ids.push(node.id);
+    });
+    return ids;
+  };
+
+  FlowV4Doc.prototype.walkNodes = function (visit) {
+    walkGraph(this.doc.graph, visit);
+  };
+
+  // ---- 内容视图 ----------------------------------------------------------
+
+  // content hash 只看这些：layout / meta / extensions 不进哈希（compile.rs）。
+  FlowV4Doc.prototype.contentJSON = function () {
+    var copy = clone(this.doc);
+    delete copy.layout;
+    delete copy.meta;
+    delete copy.extensions;
+    return copy;
+  };
+
+  FlowV4Doc.prototype.contentText = function () {
+    return JSON.stringify(this.contentJSON());
+  };
+
+  // ---- 编辑操作 ----------------------------------------------------------
+
+  FlowV4Doc.prototype.uniqueId = function (base) {
+    var used = {};
+    this.nodeIds().forEach(function (id) {
+      used[id] = true;
+    });
+    var stem = String(base || 'node').trim() || 'node';
+    if (!used[stem]) return stem;
+    var index = 2;
+    while (used[stem + '-' + index]) index += 1;
+    return stem + '-' + index;
+  };
+
+  FlowV4Doc.prototype.addNode = function (kind, fields) {
+    var patch = fields ? clone(fields) : {};
+    if (patch.id !== undefined && this.node(String(patch.id))) {
+      throw new Error('节点 id ' + patch.id + ' 已存在');
+    }
+    var id = patch.id ? String(patch.id) : this.uniqueId(kind);
+    var node = schema().defaultFor(kind, id);
+    Object.keys(patch).forEach(function (key) {
+      if (patch[key] !== undefined) node[key] = patch[key];
+    });
+    this.doc.graph.nodes.push(node);
+    this.dirty = true;
+    return node;
+  };
+
+  FlowV4Doc.prototype.removeNode = function (id) {
+    var nodes = this.doc.graph.nodes;
+    for (var index = 0; index < nodes.length; index += 1) {
+      if (nodes[index].id !== id) continue;
+      nodes.splice(index, 1);
+      this.doc.graph.edges = this.doc.graph.edges.filter(function (edge) {
+        return edge.from !== id && edge.to !== id;
+      });
+      if (this.doc.layout && this.doc.layout.nodes) delete this.doc.layout.nodes[id];
+      this.dirty = true;
+      return true;
+    }
+    return false;
+  };
+
+  FlowV4Doc.prototype.setNodeField = function (id, key, value) {
+    var node = this.node(id);
+    if (!node) throw new Error('节点 ' + id + ' 不存在');
+    if (value === undefined) delete node[key];
+    else node[key] = clone(value);
+    this.dirty = true;
+    return node;
+  };
+
+  FlowV4Doc.prototype.setNodePath = function (id, path, value) {
+    var node = this.node(id);
+    if (!node) throw new Error('节点 ' + id + ' 不存在');
+    var target = node;
+    for (var index = 0; index < path.length - 1; index += 1) {
+      var key = path[index];
+      if (!isObject(target[key])) target[key] = {};
+      target = target[key];
+    }
+    var last = path[path.length - 1];
+    if (value === undefined) delete target[last];
+    else target[last] = clone(value);
+    this.dirty = true;
+    return node;
+  };
+
+  FlowV4Doc.prototype.addEdge = function (edge) {
+    var value = clone(edge || {});
+    value.from = String(value.from || '');
+    value.to = String(value.to || '');
+    this.doc.graph.edges.push(value);
+    this.dirty = true;
+    return value;
+  };
+
+  FlowV4Doc.prototype.removeEdge = function (from, to, on) {
+    var edges = this.doc.graph.edges;
+    for (var index = 0; index < edges.length; index += 1) {
+      var edge = edges[index];
+      if (edge.from !== from || edge.to !== to) continue;
+      if (on !== undefined && (edge.on || 'success') !== on) continue;
+      edges.splice(index, 1);
+      this.dirty = true;
+      return true;
+    }
+    return false;
+  };
+
+  FlowV4Doc.prototype.setDocField = function (key, value) {
+    if (value === undefined) delete this.doc[key];
+    else this.doc[key] = clone(value);
+    this.dirty = true;
+  };
+
+  FlowV4Doc.prototype.setDocPath = function (path, value) {
+    var target = this.doc;
+    for (var index = 0; index < path.length - 1; index += 1) {
+      var key = path[index];
+      if (!isObject(target[key])) target[key] = {};
+      target = target[key];
+    }
+    var last = path[path.length - 1];
+    if (value === undefined) delete target[last];
+    else target[last] = clone(value);
+    this.dirty = true;
+  };
+
+  // ---- layout ------------------------------------------------------------
+
+  FlowV4Doc.prototype.layout = function () {
+    if (!isObject(this.doc.layout)) this.doc.layout = {};
+    if (!isObject(this.doc.layout.nodes)) this.doc.layout.nodes = {};
+    return this.doc.layout;
+  };
+
+  FlowV4Doc.prototype.position = function (id) {
+    var layout = isObject(this.doc.layout) ? this.doc.layout : null;
+    var position = layout && layout.nodes ? layout.nodes[id] : null;
+    if (!position) return null;
+    return { x: Number(position.x) || 0, y: Number(position.y) || 0 };
+  };
+
+  FlowV4Doc.prototype.moveNode = function (id, x, y) {
+    if (!this.node(id)) throw new Error('节点 ' + id + ' 不存在');
+    var layout = this.layout();
+    layout.nodes[id] = { x: Math.round(Number(x) || 0), y: Math.round(Number(y) || 0) };
+    this.dirty = true;
+    return layout.nodes[id];
+  };
+
+  // ---- 保存边界 ----------------------------------------------------------
+
+  FlowV4Doc.prototype.toJSON = function () {
+    return clone(this.doc);
+  };
+
+  FlowV4Doc.prototype.toText = function () {
+    return JSON.stringify(this.doc);
+  };
+
+  FlowV4Doc.prototype.markSaved = function (revision) {
+    this.dirty = false;
+    if (revision !== undefined) this.revision = revision;
+  };
+
+  global.FlowV4Model = {
+    FlowV4Doc: FlowV4Doc
+  };
+})(typeof globalThis !== 'undefined' ? globalThis : this);
