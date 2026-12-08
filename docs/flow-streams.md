@@ -101,7 +101,7 @@ collect/fold 当数据；二进制仍走 `$blob`，不会变成事件。
 ```
 
 - `/steps/events/output` 是 collect 出来的数组；`/steps/events/output/0` 是第一项。
-- `demo.digest` 是占位目标，换成你安装的插件能力；入参见 `flow targets` 的 `inputSchema`。
+- `demo.digest` 是占位目标，换成你安装的插件能力；入参见 `GET /api/v1/flows/targets` 的 `inputSchema`。
 - 没有事件时数组是 `[]`，step 仍然成功。
 
 ### fold：求和（以及“只留最后值”）
@@ -147,11 +147,13 @@ collect/fold 当数据；二进制仍走 `$blob`，不会变成事件。
 ```sh
 flow validate feed-digest.json     # 本地校验 flow/2.0 并编译 Plan，不连 daemon
 flow upsert   feed-digest.json     # 校验后写 <data>/flows/<id>.json
-flow runs     --flow feed-digest   # 用 run id 看 run 投影
+flow runs     --flow feed-digest   # 按流列出最近的 run
 flow run      feed-digest --binding 'url.sse@1=url#1' --input '{"topic":"news"}'
-flow show-run <run_id>
-flow targets  url                  # 看能力是否声明 stream 与入参 schema
+flow show-run <run_id>             # 看 run 投影（节点、暂停、输出）
 ```
+
+能力目录（`flow.targets`）没有 CLI 子命令：用 HTTP `GET /api/v1/flows/targets?service=url`
+或 MCP 工具 `svcd.flow_targets` 看能力是否声明 stream 与入参 schema。
 
 `flow.def.validate` / `flow.def.put` 的每条 issue 带 `code`、`detail` 与 `path`，只报候选文档
 自己的问题。运行时失败看 `flow.runs.get` 的节点 `error.class` 与 `flows.log`。`flows.log` 与其它日志共用 [ADR-0022](adr/0022-log-lines-carry-time-level-and-source.md)

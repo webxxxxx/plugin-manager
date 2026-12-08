@@ -1,10 +1,10 @@
 //! v4 flow/run 控制面路由（P4，#726）。
 //!
 //! 行入口 `/api/v1/flows`、`/api/v1/runs` 的字段按 `flow/2.0` 直接定形：
-//! 定义是文件投影，run 是 journal 投影，控制动作直接落到 run 线程。旧引擎的
-//! 路由（`/flows/logs`、`/runs/{id}/input`、`/runs/{id}/resume`、手动触发）
-//! 随 v1 一起消失，不保留只读视图；操作员暂停/继续按 v1 的语义恢复成
-//! `/runs/{id}/pause` 与 `/runs/{id}/continue`（ADR-0065 §8）。
+//! 定义是文件投影，run 是 journal 投影，控制动作直接落到 run 线程。这里是
+//! v4 的完整路由表；`resume` 与手动触发随 v1 删除（v4 手动触发就是
+//! `POST /api/v1/runs`），其余能力保留，包括编排日志、run 输入与操作员
+//! 暂停/继续（ADR-0065 §8）。
 //!
 //! 这些行放在这个文件里而不是 `api.rs` 的宏表：那张表到行数预算了，而这里是
 //! 数据。`ROUTES` 和 `HANDLERS` 相邻声明，路由与处理函数不会漂开；无 `flow`

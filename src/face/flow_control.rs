@@ -38,7 +38,7 @@ pub(crate) enum FlowCommand {
     DefValidate {
         definition: Value,
     },
-    /// 起一条 run；bindings 必填。
+    /// 起一条 run；`bindings` 必填但可为空对象（文档没有外部调用时）。
     RunsStart {
         flow: String,
         version: Option<String>,

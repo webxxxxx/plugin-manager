@@ -1,4 +1,4 @@
-//! `svc flow` 的参数解析与用法文本（v4，P4 #726）。
+//! `flow` 的参数解析与用法文本（v4，P4 #726）。
 
 use super::*;
 
@@ -128,9 +128,8 @@ pub(super) fn parse_run(args: &[String]) -> Result<Command, ()> {
         }
         index += 1;
     }
-    if bindings.is_empty() {
-        return Err(());
-    }
+    // bindings 可以为零：文档没有任何外部调用时（纯 human 流程），ADR-0065
+    // §6 允许空 bindings，起 run 时发 `{}`。
     Ok(Command::Run {
         flow: flow.ok_or(())?,
         version,

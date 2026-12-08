@@ -317,7 +317,8 @@ src/
 
 | 种类 | 模块 | 内部形态 | 允许依赖 |
 |---|---|---|---|
-| 领域 | manage · supervise · flow · cluster | `model/` → `check/` → `ops/` | kernel、wire、platform |
+| 领域 | manage · supervise · cluster | `model/` → `check/` → `ops/` | kernel、wire、platform |
+| 领域 | flow | `doc` → `validate` → `compile` → `engine`（`src/flow/`）；run 线程与宿主桥在 `daemon/flow_runtime/` | kernel、wire、platform |
 | 编解码 | wire | `message/` · `contract/` · `control/` · `ws/` | platform |
 | 适配 | server · face · cli · desktop | 不分层，保持薄 | 全部领域 + wire + kernel |
 | 内核 / 平台 | kernel · platform | 平铺，只有定义与判定 | platform（kernel）／无（platform） |
@@ -328,11 +329,12 @@ src/
 - `check/` 纯函数：校验、策略、上限 —— 不碰资源，最好测
 - `ops/` 真正干活：起进程、写文件、发请求 —— 最薄，最容易变
 
-三个特例，别硬套：
+四个特例，别硬套：
 
 - **内核**只有定义与判定（契约、目录、失败类别、预算），不许出现进程、socket、文件。
 - **平台**可以持有技术资源及其回收（日志轮转、临时文件、内容存储），但**不许出现服务、能力、调用这类领域概念**。
 - **`selfinstall`** 是宿主领域（注册服务、改 PATH、卸载器），内部只有 plan（算要做什么）→ execute（做），并且把「需要重启 daemon」作为**结果返回**，不许反调装配点。
+- **`flow`** 也不套三段：v4 只有一条「文档 → 校验 → 编译 → 执行」的链，对应 `src/flow/` 的 `doc` / `validate` / `compile` / `engine`；journal、trigger、run 投影是同一条链的配套模块。run 线程与宿主桥是 daemon 侧的 `flow_runtime/`（ADR-0065），不放进领域模块。
 
 ## 7. 依赖规则（五条不变量）
 
@@ -392,6 +394,7 @@ S4 的最终线程预算（#126 合并插件 stdio 反应器后：两条循环 +
 
 3. 在动词目录里，它是类型解析、纯判定，还是流程？
    类型解析 → model/   纯判定 → check/   流程 → ops/
+   （flow/ 例外：按 doc → validate → compile → engine 放，见 §6）
 ```
 
 ```mermaid

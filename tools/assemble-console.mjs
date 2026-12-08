@@ -332,7 +332,7 @@ function isEntryPoint() {
 
 if (isEntryPoint()) {
   const args = process.argv.slice(2);
-if (args.includes("--self-test")) {
+  if (args.includes("--self-test")) {
     try {
       const cases = selfTest();
       console.log(`assemble-console: selftest ok (${cases.length} guard cases)`);

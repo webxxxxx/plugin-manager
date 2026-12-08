@@ -36,7 +36,7 @@ fn runtime_keys_use_their_documented_ranges() {
 }
 
 #[test]
-fn removed_v1_flow_keys_are_unknown() {
+fn removed_v1_flow_keys_get_a_named_error() {
     for line in [
         "flow_queue = 64\n",
         "flow_runs_per_flow = 1\n",
@@ -47,17 +47,25 @@ fn removed_v1_flow_keys_are_unknown() {
         "flow_runs_ring = 128\n",
         "flow_runs_ring_bytes = 2097152\n",
         "flow_retention = on\n",
+        "flow_retention_loop_items = all\n",
+        "flow_retention_step_output = drop\n",
         "flow_max_steps_per_run = 1024\n",
         "flow_max_bytes_per_run = 8388608\n",
         "flow_max_run_secs = 0\n",
         "flow_max_eval_nodes = 8000000\n",
+        "flow_max_eval_walked_bytes = 4194304\n",
+        "flow_max_eval_scans = 16000000\n",
         "flow_retry_attempts = 3\n",
+        "flow_retry_backoff_max_ms = 500\n",
         "flow_target_concurrency = svc:4\n",
         "flow_pause_timeout_secs = 0\n",
         "flow_cache_max = 10000\n",
     ] {
         let error = parse(line, Path::new(".")).expect_err(line);
-        assert!(error.contains("unknown key"), "{line:?}: {error}");
+        assert!(
+            error.contains("已在 P4 删除") && error.contains("v4 只保留 flow_max_runs"),
+            "{line:?}: {error}"
+        );
     }
 }
 

@@ -60,7 +60,7 @@ node tools/check.mjs features                                       # 一次编�
 
 `svcd version` 把构建带上的特性打在构建行里（如 `svcd 0.1.91 (x86_64-unknown-linux-musl, protocol 3, features flow,http)`；lean 构建是 `features none`），`GET /api/v1/version` 以 `features` 数组返回同一份列表。控制台设置页按它隐藏未编译特性的分组：`编排` 跟 `flow`，`桌面` 跟 `gui`，所以 http-only 构建不会再显示改了也不生效的 tab。
 
-子流（step 调另一条 flow）是独立 run，父子关系与失败/取消语义见 [docs/flow-subflows.md](docs/flow-subflows.md)。v4 为每条 run 起一条推进线程，run 的持久状态是 append-only journal（`<data>/flow-runs/`）：恢复以 journal 为权威，崩溃中的在飞节点写成 paused，由操作员用 `flow.runs.recover` 裁决；`flows.log` 记录起点、暂停/继续/取消/恢复被接受与触发器开火。控制方法见上一节的 `svcd.flow_*` 表，语义见 [ADR-0065](docs/adr/0065-flow-control-plane-runtime.md)。
+子流（step 调另一条 flow）是独立 run，父子关系与失败/取消语义见 [docs/flow-subflows.md](docs/flow-subflows.md)。v4 为每条 run 起一条推进线程，run 的持久状态是 append-only journal（`<data>/flow-runs-v4/`）：恢复以 journal 为权威，崩溃中的在飞节点写成 paused，由操作员用 `flow.runs.recover` 裁决；`flows.log` 记录起点、暂停/继续/取消/恢复被接受与触发器开火。控制方法见上一节的 `svcd.flow_*` 表，语义见 [ADR-0065](docs/adr/0065-flow-control-plane-runtime.md)。
 
 ## 快速开始
 
@@ -272,7 +272,7 @@ headers:
 | `svcd.flow_def_arm` | `flow.def.arm` | Admin | `id`、`armed`（写 `<id>.config.json`，停用后触发器不进调度） |
 | `svcd.flow_targets` | `flow.targets` | User | `service?`（可被 `uses` 命中的能力：`effect`、`idempotent`、`stream`、`inputSchema?`、`outputSchema?`、`state`、`kind`、`category`） |
 | `svcd.flow_logs` | `flow.logs` | User | `lines?` 0..=2000、`level?`（读 `flows.log`） |
-| `svcd.flow_logs_clear` | `flow.logs.clear` | Admin | —（清空 `flows.log` 与轮转，写一行审计） |
+| `svcd.flow_logs_clear` | `flow.logs.clear` | Admin | —（清空 `flows.log` 与轮转：关句柄、删文件、重新打开；不写审计行） |
 | `svcd.flow_runs_start` | `flow.runs.start` | User | `flow`、`bindings`（`uses -> {provider}`）、`version?`、`input?`、`params?`、`trigger?` |
 | `svcd.flow_runs_list` | `flow.runs.list` | User | `flow?`、`limit?` 1..=1000 |
 | `svcd.flow_run` | `flow.runs.get` | User | `id` |
@@ -395,6 +395,8 @@ cpu_budget_percent = 90             # 软闸 + cgroup / Job Object 硬限
 | `flow_journal_max_events` | 50000（0..10000000，0 = 不限） | 单 run 保留段的事件上限；到上限按 `flow_journal_on_exceed` 处理。 | 重启 daemon |
 | `flow_journal_max_bytes` | 67108864（0..1073741824，0 = 不限） | 单 run 保留段的字节上限，只算 journal segments、不算 blob；与事件上限先到先触发。 | 重启 daemon |
 | `flow_journal_on_exceed` | pause | 超过 journal 上限时：`pause` 停在下一个安全边界等处理，`compact` 写 snapshot/切段/删旧段，`fail` 终态失败并保留现场。 | 重启 daemon |
+
+v4 只认上面 5 个 flow 键。v1 执行器的 22 个键（`flow_queue`、`flow_runs_per_flow`、`flow_parallel_steps`、`flow_runs_store`、`flow_runs_max`、`flow_runs_keep_days`、`flow_runs_ring`、`flow_runs_ring_bytes`、`flow_retention`、`flow_retention_loop_items`、`flow_retention_step_output`、`flow_max_steps_per_run`、`flow_max_bytes_per_run`、`flow_max_run_secs`、`flow_max_eval_nodes`、`flow_max_eval_walked_bytes`、`flow_max_eval_scans`、`flow_retry_attempts`、`flow_retry_backoff_max_ms`、`flow_target_concurrency`、`flow_pause_timeout_secs`、`flow_cache_max`）已删除，不迁移；旧配置里只要还留着其中一条，daemon 启动就会明确报「已在 P4 删除」并拒绝，不会按旧语义继续运行。
 
 #### 安全
 

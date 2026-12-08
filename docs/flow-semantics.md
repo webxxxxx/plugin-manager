@@ -28,7 +28,7 @@ flow 是一份 `flow/2.0` 工作流定义：加载期校验并编译成 Plan，�
 3. 编译 DAG：边决定依赖，`join` / `on_error` / `region` 的形状在这里确定；输出 Plan
    （`order` / `roots` / `hash`）。
 
-`svc flow validate` 与 HTTP `POST /api/v1/flows/validate` 都只做这三步；`svc flow upsert` 通过后
+`flow validate` 与 HTTP `POST /api/v1/flows/validate` 都只做这三步；`flow upsert` 通过后
 原子替换文件并让调度器重扫。
 
 ## 3. run 状态
@@ -68,15 +68,15 @@ flow 是一份 `flow/2.0` 工作流定义：加载期校验并编译成 Plan，�
 
 ## 6. journal、恢复与清理
 
-- 每条 run 一个或多个 append-only 事件段（`<data>/flow-runs/<run>.journal.<seq>.jsonl`），
+- 每条 run 一个或多个 append-only 事件段（`<data>/flow-runs-v4/<run>.journal.<seq>.jsonl`），
   加 `<run>.journal.meta` 与 `<run>.snapshot.<seq>.json`；节点输入/输出走 blob 引用。
 - 起跑时冻结 `<run>.flow.json` 文档快照：恢复用快照，不用当前 `flows/` 里同 id 的文档。
 - daemon 启动时 `FlowRuntime::recover` 重放未结束的 run：`queued` 重新入队、`paused` 恢复等待、
   `running` 的未知在飞调用写成 `paused(interrupted)`。
 - `flow.runs.delete` 删一条已结束 run；`flow.runs.clear [--flow]` 清掉已结束 run 的 journal、
   快照与无人引用的 blob；运行中的 run 跳过并在结果里报 `skipped`。
-- `flow.logs` / `flow.logs.clear` 读写审计线 `<logs>/flows.log`（ADR-0022 行格式，source 为
-  `flows`），不读 journal。
+- `flow.logs` 读审计线 `<logs>/flows.log`（ADR-0022 行格式，source 为 `flows`）；
+  `flow.logs.clear` 清空该文件与轮转（关句柄、删文件、重新打开），不写审计行；两者都不读 journal。
 
 ## 7. 触发器
 
@@ -108,7 +108,7 @@ flow 是一份 `flow/2.0` 工作流定义：加载期校验并编译成 Plan，�
 `flow.runs.cancel` / `flow.runs.pause` / `flow.runs.continue` / `flow.runs.delete` /
 `flow.runs.clear`。
 
-HTTP 面（`/api/v1/flows*`、`/api/v1/runs*`）与 CLI（`svc flow …`）是同一层投影；MCP 工具名
+HTTP 面（`/api/v1/flows*`、`/api/v1/runs*`）与 CLI（`flow …`）是同一层投影；MCP 工具名
 见 `src/wire/control/management.rs` 的 `FLOW_TOOLS`。
 
 ## 10. 非目标

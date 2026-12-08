@@ -619,6 +619,14 @@ function actFlowRuns(flow, action) {
   });
 }
 
+// DELETE 运行数据的回复都是 {deleted, skipped}：全量和按流共用同一份 toast 口径。
+function reportClearedRuns(reply) {
+  const deleted = reply && Array.isArray(reply.deleted) ? reply.deleted : [];
+  const skipped = reply && Array.isArray(reply.skipped) ? reply.skipped : [];
+  toast('已清空 ' + deleted.length + ' 条运行记录', 'ok');
+  if (skipped.length) toast(skipped.length + ' 条运行中的未删除', 'info');
+}
+
 // 清空所有已结束的运行记录：DELETE /api/v1/runs 返回 {deleted, skipped}，
 // 运行中的被后端跳过，页面照实报告被跳过的条数。
 function clearAllRuns() {
@@ -629,10 +637,26 @@ function clearAllRuns() {
   }).then(function (ok) {
     if (!ok) return;
     return flowPost('/api/v1/runs', undefined, 'DELETE').then(function (reply) {
-      const deleted = reply && Array.isArray(reply.deleted) ? reply.deleted : [];
-      const skipped = reply && Array.isArray(reply.skipped) ? reply.skipped : [];
-      toast('已清空 ' + deleted.length + ' 条运行记录', 'ok');
-      if (skipped.length) toast(skipped.length + ' 条运行中的未删除', 'info');
+      reportClearedRuns(reply);
+      refreshFlows();
+    }).catch(function (error) {
+      if (String(error.message) === '需要登录') return;
+      toast('清空运行数据失败：' + error.message, 'err');
+    });
+  });
+}
+
+// 按流清空已结束的运行记录：DELETE /api/v1/flows/{id}/runs 只处理这一条流，
+// 其它流的记录不动；运行中的 run 同样由后端跳过。
+function clearFlowRuns(flowId) {
+  confirmAction({
+    title: '清空这个流的运行数据？',
+    message: '删除 flow ' + flowId + ' 所有已结束 run 的 journal、snapshot 与 blob；运行中的记录会跳过。',
+    confirmLabel: '清空数据'
+  }).then(function (ok) {
+    if (!ok) return;
+    return flowPost('/api/v1/flows/' + encodeURIComponent(flowId) + '/runs', undefined, 'DELETE').then(function (reply) {
+      reportClearedRuns(reply);
       refreshFlows();
     }).catch(function (error) {
       if (String(error.message) === '需要登录') return;
@@ -1127,6 +1151,7 @@ function openRunHistory(flowId) {
   });
   const box = flowEl('div', 'run-history');
   dialog.body.appendChild(box);
+  dialog.actions.appendChild(button('清空已结束的运行记录', 'ghost', function () { clearFlowRuns(flowId); }));
   dialog.actions.appendChild(button('关闭', 'ghost', function () { dialog.close(); }));
   RUN_HISTORY = { flow: flowId, dialog: dialog, box: box, runs: [], loading: false };
   box.appendChild(flowEl('p', 'run-empty', '正在加载运行记录…'));
@@ -1886,10 +1911,10 @@ function runControls(run) {
   // 暂停/恢复与提交、审批、取消并存，按状态显隐：运行中能暂停，手动暂停
   // 才能恢复；gate/interrupted 等暂停原因仍走下面的 pausePanel。
   if (run.status === 'running') {
-    actions.appendChild(button('暂停运行', '', function () { pauseRun(run); }));
+    actions.appendChild(button('暂停运行', '', function () { actRun(run.run_id, 'pause'); }));
   }
   if (run.status === 'paused' && run.pause_reason === 'manual') {
-    actions.appendChild(button('恢复运行', '', function () { continueRun(run); }));
+    actions.appendChild(button('恢复运行', '', function () { actRun(run.run_id, 'continue'); }));
   }
   if (run.status === 'running' || run.status === 'queued') {
     actions.appendChild(button('取消运行', 'danger', function () { cancelRun(run); }));
@@ -2174,18 +2199,6 @@ function recoverRun(run) {
   if (noteInput && noteInput.value.trim()) body.note = noteInput.value.trim();
   flowPost('/api/v1/runs/' + encodeURIComponent(run.run_id) + '/recover', body).then(function () {
     controlDone('已提交恢复动作 ' + run.run_id);
-  }).catch(function (error) { controlFailed('恢复失败', error); });
-}
-
-function pauseRun(run) {
-  flowPost(runControlPath(run.run_id, 'pause')).then(function () {
-    controlDone('已暂停 ' + run.run_id);
-  }).catch(function (error) { controlFailed('暂停失败', error); });
-}
-
-function continueRun(run) {
-  flowPost(runControlPath(run.run_id, 'continue')).then(function () {
-    controlDone('已恢复 ' + run.run_id);
   }).catch(function (error) { controlFailed('恢复失败', error); });
 }
 

@@ -106,6 +106,40 @@ pub(super) fn is_key(key: &str) -> bool {
     )
 }
 
+/// P4 随 v1 执行器删除的 22 个配置键。
+///
+/// 保留这张表只为了给旧文档一条明确的启动错误（「已删除」而不是笼统的
+/// `unknown key`），不是兼容或迁移层：这些键不会被解析，也不会被写回。
+const REMOVED_KEYS: &[&str] = &[
+    "flow_queue",
+    "flow_runs_per_flow",
+    "flow_parallel_steps",
+    "flow_runs_store",
+    "flow_runs_max",
+    "flow_runs_keep_days",
+    "flow_runs_ring",
+    "flow_runs_ring_bytes",
+    "flow_retention",
+    "flow_retention_loop_items",
+    "flow_retention_step_output",
+    "flow_max_steps_per_run",
+    "flow_max_bytes_per_run",
+    "flow_max_run_secs",
+    "flow_max_eval_nodes",
+    "flow_max_eval_walked_bytes",
+    "flow_max_eval_scans",
+    "flow_retry_attempts",
+    "flow_retry_backoff_max_ms",
+    "flow_target_concurrency",
+    "flow_pause_timeout_secs",
+    "flow_cache_max",
+];
+
+/// 这个键是不是 v1 执行器的旧配置（已在 P4 删除）。
+pub(super) fn removed(key: &str) -> bool {
+    REMOVED_KEYS.contains(&key)
+}
+
 /// Parse one flow key; `None` means "not mine". Every value is range-checked.
 pub(super) fn parse(
     settings: &mut Settings,

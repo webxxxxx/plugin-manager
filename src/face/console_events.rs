@@ -57,9 +57,9 @@ impl ConsoleHub {
 
     /// 注册一个只读最新值的订阅者。新订阅者会唤醒 daemon 补一份快照。
     ///
-    /// 清掉旧快照是必要的：`since` / `next_at` 不参与去重，新连接如果直接
-    /// 拿到上一次语义变化时的帧，这两个时间会停在几秒/几分钟前。清掉后
-    /// daemon 会在合并窗口内重建并发送一份带当前时间的快照。
+    /// 清掉旧快照是必要的：`since` 不参与去重，新连接如果直接拿到上一次语义
+    /// 变化时的帧，这个时间会停在几秒前。清掉后 daemon 会在合并窗口内重建并
+    /// 发送一份带当前时间的快照。
     pub fn subscribe(self: &Arc<Self>) -> Subscription {
         self.subscribers.fetch_add(1, Ordering::AcqRel);
         *self.latest.lock().expect("console snapshot") = None;
@@ -72,9 +72,10 @@ impl ConsoleHub {
 
     /// 发布一份快照。只有语义状态变化才递增版本、发送；`version` 由 hub 注入。
     ///
-    /// `since` / `next_at` 是 `Now` 的整数秒换算，跨秒相位会 ±1 抖动；它们不
-    /// 是列表状态，不能因此唤醒所有订阅者。指纹里去掉这两个字段，完整帧仍
-    /// 带最新值，下一次真实变化一起更新。
+    /// `since` 是 `Now` 的整数秒换算，跨秒相位会 ±1 抖动；它不是列表状态，
+    /// 不能因此唤醒所有订阅者。指纹里去掉这个字段，完整帧仍带最新值，下一次
+    /// 真实变化一起更新。v4 的 flows 快照只剩 `runs` 投影（`FlowRuntime` 写
+    /// 的固定时间戳），没有按秒推进的字段。
     pub fn publish(&self, value: Value) {
         let fingerprint = stable_fingerprint(&value);
         let mut latest = self.latest.lock().expect("console snapshot");
@@ -151,20 +152,16 @@ impl Drop for Subscription {
     }
 }
 
-/// 去掉纯时间换算抖动字段后的指纹；其余字段（state/pid/last_run/…）原样保留。
+/// 去掉纯时间换算抖动字段后的指纹；其余字段（state/pid/…）原样保留。
+///
+/// v4 快照的 `flows` 恒为空数组，run 行只有固定的排队/结束时间戳，唯一会
+/// 跨秒抖动的仍然是服务的 `since`。
 fn stable_fingerprint(value: &Value) -> String {
     let mut stable = value.clone();
     if let Some(services) = stable.get_mut("services").and_then(Value::as_array_mut) {
         for service in services {
             if let Some(object) = service.as_object_mut() {
                 object.remove("since");
-            }
-        }
-    }
-    if let Some(flows) = stable.get_mut("flows").and_then(Value::as_array_mut) {
-        for flow in flows {
-            if let Some(object) = flow.as_object_mut() {
-                object.remove("next_at");
             }
         }
     }
@@ -267,29 +264,6 @@ mod tests {
             subscription.poll().is_some(),
             "a real state change still publishes"
         );
-    }
-
-    #[test]
-    fn a_flow_next_at_tick_alone_does_not_publish() {
-        let hub = Arc::new(ConsoleHub::new());
-        let mut subscription = hub.subscribe();
-        hub.publish(json!({
-            "services": [],
-            "flows": [{"id": "f", "state": "running", "next_at": 10, "last_run": null}],
-        }));
-        assert!(subscription.poll().is_some());
-
-        hub.publish(json!({
-            "services": [],
-            "flows": [{"id": "f", "state": "running", "next_at": 11, "last_run": null}],
-        }));
-        assert!(subscription.poll().is_none(), "next_at jitter only");
-
-        hub.publish(json!({
-            "services": [],
-            "flows": [{"id": "f", "state": "running", "next_at": 11, "last_run": 12}],
-        }));
-        assert!(subscription.poll().is_some(), "a fired trigger publishes");
     }
 
     fn _assert_arc_send() {

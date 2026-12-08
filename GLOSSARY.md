@@ -292,7 +292,7 @@ _Avoid_: 子任务、子作业
 _Avoid_: 记忆化、结果缓存、预计算
 
 **journal（运行日志）**:
-每条 run 一个或多个 append-only 事件段 `<data>/flow-runs/<id>.journal.<first_seq>.jsonl`，加 `<id>.journal.meta` 与 `<id>.snapshot.<seq>.json`；节点输入/输出走 blob，journal 只存 `sha256:` 引用。它是 run 的权威状态：启动时从 journal 恢复，控制面与控制台只是投影（ADR-0055 / ADR-0065）。删除/清空运行数据时 journal、起跑文档快照与无人引用的 blob 一起删。
+每条 run 一个或多个 append-only 事件段 `<data>/flow-runs-v4/<id>.journal.<first_seq>.jsonl`，加 `<id>.journal.meta` 与 `<id>.snapshot.<seq>.json`；节点输入/输出走 blob，journal 只存 `sha256:` 引用。它是 run 的权威状态：启动时从 journal 恢复，控制面与控制台只是投影（ADR-0055 / ADR-0065）。删除/清空运行数据时 journal、起跑文档快照与无人引用的 blob 一起删。
 _Avoid_: 日志（`flows.log` 是审计线）、checkpoint
 
 **恢复（Recovery）**:

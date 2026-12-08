@@ -390,7 +390,17 @@ pub fn parse(text: &str, base: &Path) -> Result<Settings, String> {
                     )
                 })?)
             }
-            other => return Err(format!("line {}: unknown key {:?}", index + 1, other)),
+            other => {
+                // v1 执行器的键在 P4 删除：给出「已删除」，而不是把旧文档
+                // 误报成拼错的 unknown key。
+                if flow::removed(other) {
+                    return Err(format!(
+                        "line {}: {other} 已在 P4 删除；v4 只保留 flow_max_runs 与 4 个 journal 键",
+                        index + 1
+                    ));
+                }
+                return Err(format!("line {}: unknown key {:?}", index + 1, other));
+            }
         }
     }
     // One size, stated one way. Both keys in one document is ambiguous — the

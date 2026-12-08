@@ -1,4 +1,4 @@
-//! `svc flow` 各子命令：v4 控制面的 CLI 前端（P4，#726）。
+//! `flow` 各子命令：v4 控制面的 CLI 前端（P4，#726）。
 //!
 //! 一个子命令对应一个 `flow.*` 控制方法：CLI 只解析参数、渲染回复，规则都在
 //! daemon 里。`validate` 是唯一不依赖 daemon 的动词：它在本地按当前部署档
@@ -531,8 +531,8 @@ fn usage() {
          \x20 upsert <file> [--if-match TOKEN] 校验后原子替换定义\n\
          \x20 delete <id>                      删除一份定义\n\
          \x20 runs [--flow ID] [--limit N]     列出最近的 run\n\
-         \x20 run <id> --binding uses=provider... [--input JSON] [--params JSON] [--version V]\n\
-         \x20                                  起一条 run（bindings 必填）\n\
+         \x20 run <id> [--binding uses=provider...] [--input JSON] [--params JSON] [--version V]\n\
+         \x20                                  起一条 run（文档没有外部调用时 bindings 可为空）\n\
          \x20 show-run <run>                   显示一条 run 记录\n\
          \x20 cancel <run> [--reason TEXT]     取消一条 run\n\
          \x20 pause <run>                      暂停一条 running 的 run\n\
@@ -611,6 +611,17 @@ mod tests {
                 ],
                 input: Some(json!({"a": 1})),
                 params: Some(json!({"b": 2})),
+            }
+        );
+        // 文档没有外部调用时允许零个 `--binding`（ADR-0065 §6）。
+        assert_eq!(
+            parse(&args(&["run", "digest"])).expect("empty bindings"),
+            Command::Run {
+                flow: "digest".into(),
+                version: None,
+                bindings: Vec::new(),
+                input: None,
+                params: None,
             }
         );
         assert_eq!(
@@ -718,7 +729,6 @@ mod tests {
             vec!["delete"],
             vec!["runs", "--limit", "0"],
             vec!["runs", "--limit", "1001"],
-            vec!["run", "digest"],
             vec!["run", "digest", "--binding", "no-uses"],
             vec!["submit", "r-1", "w-1"],
             vec!["signal", "r-1", "w-1", "--payload", "oops"],

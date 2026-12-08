@@ -532,6 +532,21 @@ impl FlowRuntime {
         }
     }
 
+    /// 记一条触发跳过：审计线（`record`）与控制台可读的 `flows.log` 各一行。
+    /// 跳过不等于摘掉武装项——起跑失败/绑定歧义下一轮还可以再试。
+    fn skip_trigger(&mut self, flow: &str, trigger_id: &str, level: Level, detail: &str) {
+        let message = format!("flow {flow} 的触发器 {trigger_id} 跳过：{detail}");
+        record(level, &message);
+        self.log.line(level, &message);
+    }
+
+    /// 跳过并摘掉已经无效的武装项（定义删了、版本对不上、触发器没了）。
+    fn disarm_trigger(&mut self, key: &(String, String, String), detail: &str) {
+        let (flow, _, trigger_id) = key;
+        self.skip_trigger(flow, trigger_id, Level::Warn, detail);
+        self.triggers.remove(key);
+    }
+
     fn fire_trigger(
         &mut self,
         host: &Supervisor,
@@ -550,42 +565,18 @@ impl FlowRuntime {
                 Ok(doc) if doc.version == version => doc,
                 Ok(doc) => {
                     let detail = format!("当前定义版本是 {}，等重扫", doc.version);
-                    record(
-                        Level::Warn,
-                        &format!("flow {flow}@{version} 的触发器 {trigger_id} 跳过：{detail}"),
-                    );
-                    self.log.line(
-                        Level::Warn,
-                        &format!("flow {flow} 的触发器 {trigger_id} 跳过：{detail}"),
-                    );
-                    self.triggers.remove(&key);
+                    self.disarm_trigger(&key, &detail);
                     return;
                 }
                 Err(issues) => {
                     let detail = format!("定义不合法 {}", describe_issues(&issues));
-                    record(
-                        Level::Warn,
-                        &format!("flow {flow} 的触发器 {trigger_id} 跳过：{detail}"),
-                    );
-                    self.log.line(
-                        Level::Warn,
-                        &format!("flow {flow} 的触发器 {trigger_id} 跳过：{detail}"),
-                    );
-                    self.triggers.remove(&key);
+                    self.disarm_trigger(&key, &detail);
                     return;
                 }
             },
             Err(error) => {
                 let detail = format!("定义读不出来：{error}");
-                record(
-                    Level::Warn,
-                    &format!("flow {flow} 的触发器 {trigger_id} 跳过：{detail}"),
-                );
-                self.log.line(
-                    Level::Warn,
-                    &format!("flow {flow} 的触发器 {trigger_id} 跳过：{detail}"),
-                );
-                self.triggers.remove(&key);
+                self.disarm_trigger(&key, &detail);
                 return;
             }
         };
@@ -593,11 +584,7 @@ impl FlowRuntime {
             .into_iter()
             .find(|schedule| schedule.id == trigger_id)
         else {
-            self.log.line(
-                Level::Warn,
-                &format!("flow {flow} 的触发器 {trigger_id} 跳过：定义里已经没有这条触发器"),
-            );
-            self.triggers.remove(&key);
+            self.disarm_trigger(&key, "定义里已经没有这条触发器");
             return;
         };
         // 先重新武装再起 run：起跑失败不该让同一条触发在下一轮重复开火。
@@ -619,14 +606,7 @@ impl FlowRuntime {
         let bindings = match bindings_for_trigger(&host.registry, doc) {
             Ok(bindings) => bindings,
             Err(detail) => {
-                record(
-                    Level::Warn,
-                    &format!("flow {} 的触发器 {} 跳过：{}", doc.id, schedule.id, detail),
-                );
-                self.log.line(
-                    Level::Warn,
-                    &format!("flow {} 的触发器 {} 跳过：{detail}", doc.id, schedule.id),
-                );
+                self.skip_trigger(&doc.id, &schedule.id, Level::Warn, &detail);
                 return;
             }
         };
@@ -634,14 +614,7 @@ impl FlowRuntime {
             Ok(value) => value,
             Err(error) => {
                 let detail = format!("bindings 序列化失败：{error}");
-                record(
-                    Level::Warn,
-                    &format!("flow {} 的触发器 {} 跳过：{detail}", doc.id, schedule.id),
-                );
-                self.log.line(
-                    Level::Warn,
-                    &format!("flow {} 的触发器 {} 跳过：{detail}", doc.id, schedule.id),
-                );
+                self.skip_trigger(&doc.id, &schedule.id, Level::Warn, &detail);
                 return;
             }
         };
@@ -665,14 +638,8 @@ impl FlowRuntime {
                 );
             }
             Err(error) => {
-                record(
-                    Level::Warn,
-                    &format!("flow {} 的触发器 {} 跳过：{error}", doc.id, schedule.id),
-                );
-                self.log.line(
-                    Level::Warn,
-                    &format!("flow {} 的触发器 {} 跳过：{error}", doc.id, schedule.id),
-                );
+                let detail = format!("{error}");
+                self.skip_trigger(&doc.id, &schedule.id, Level::Warn, &detail);
             }
         }
     }

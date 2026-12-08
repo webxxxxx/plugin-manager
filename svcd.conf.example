@@ -157,7 +157,7 @@ bind = 127.0.0.1:8787
 # `flow_max_runs` 是并发「根 run」数的硬顶：子流（step 调另一条 flow）产生的
 # 子 run 不计入。
 # flow_max_runs = 4
-# journal（#691）：run 的持久状态是 append-only journal（<data>/flow-runs/
+# journal（#691）：run 的持久状态是 append-only journal（<data>/flow-runs-v4/
 # <run>.journal.<first_seq>.jsonl + <run>.journal.meta），事件里的输入/输出只存
 # blob 引用。`flow_journal_fsync` 决定强制事件何时落盘：tick（默认）同一 tick
 # 一次 commit，event 每条立即 fsync。上限是两个先到先触发的阈值（0 = 不限）；
@@ -168,6 +168,14 @@ bind = 127.0.0.1:8787
 # flow_journal_max_events = 50000
 # flow_journal_max_bytes = 67108864
 # flow_journal_on_exceed = pause
+# v4 只认上面 5 个 flow 键。v1 执行器的 22 个键（flow_queue、flow_runs_per_flow、
+# flow_parallel_steps、flow_runs_store、flow_runs_max、flow_runs_keep_days、
+# flow_runs_ring、flow_runs_ring_bytes、flow_retention、flow_retention_loop_items、
+# flow_retention_step_output、flow_max_steps_per_run、flow_max_bytes_per_run、
+# flow_max_run_secs、flow_max_eval_nodes、flow_max_eval_walked_bytes、
+# flow_max_eval_scans、flow_retry_attempts、flow_retry_backoff_max_ms、
+# flow_target_concurrency、flow_pause_timeout_secs、flow_cache_max）已删除，
+# 不迁移；旧配置里留着任一旧键会被启动拒绝。
 
 # Logs. `logs_dir` is one of the three roots above; the platform default is
 # used only when the file does not name it.

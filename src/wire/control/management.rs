@@ -283,7 +283,7 @@ pub const MANAGEMENT_TOOLS: &[ManagementTool] = &[
 pub const FLOW_TOOLS: &[ManagementTool] = &[
     ManagementTool {
         name: "svcd.flow_defs",
-        description: "List the flow/2.0 definitions in data/flows: version, validity, triggers, revision and armed state.",
+        description: "列出 data/flows 里的 flow/2.0 定义：版本、是否合法与 issues、触发器、revision 与 armed。",
         input_schema: r#"{"type":"object","properties":{}}"#,
         method: "flow.defs",
         tier: Endpoint::User,
@@ -292,7 +292,7 @@ pub const FLOW_TOOLS: &[ManagementTool] = &[
     },
     ManagementTool {
         name: "svcd.flow_def",
-        description: "Show one flow/2.0 definition document and its revision token, for editing.",
+        description: "读取一份 flow/2.0 定义原文与 revision 令牌，供编辑器修改。",
         input_schema: r#"{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}"#,
         method: "flow.def",
         tier: Endpoint::User,
@@ -301,7 +301,7 @@ pub const FLOW_TOOLS: &[ManagementTool] = &[
     },
     ManagementTool {
         name: "svcd.flow_def_put",
-        description: "Validate and atomically replace one flow/2.0 definition; revision is the optimistic concurrency token.",
+        description: "校验后原子替换一份 flow/2.0 定义；revision 是乐观并发令牌。",
         input_schema: r#"{"type":"object","properties":{"id":{"type":"string"},"definition":{"type":"object"},"revision":{"type":"string"}},"required":["id","definition"]}"#,
         method: "flow.def.put",
         tier: Endpoint::Admin,
@@ -310,7 +310,7 @@ pub const FLOW_TOOLS: &[ManagementTool] = &[
     },
     ManagementTool {
         name: "svcd.flow_def_delete",
-        description: "Delete one flow/2.0 definition from data/flows; active runs keep their pinned document.",
+        description: "删除 data/flows 里的一份 flow/2.0 定义；已起的 run 保留它 pin 住的文档。",
         input_schema: r#"{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}"#,
         method: "flow.def.delete",
         tier: Endpoint::Admin,
@@ -319,7 +319,7 @@ pub const FLOW_TOOLS: &[ManagementTool] = &[
     },
     ManagementTool {
         name: "svcd.flow_def_validate",
-        description: "Validate a flow/2.0 definition without writing it; returns every issue and, when valid, the compiled plan.",
+        description: "只校验一份 flow/2.0 定义、不落盘；返回全部 issue，合法时附编译后的 Plan。",
         input_schema: r#"{"type":"object","properties":{"definition":{"type":"object"}},"required":["definition"]}"#,
         method: "flow.def.validate",
         tier: Endpoint::User,
@@ -328,7 +328,7 @@ pub const FLOW_TOOLS: &[ManagementTool] = &[
     },
     ManagementTool {
         name: "svcd.flow_def_arm",
-        description: "Arm or disarm one flow's triggers; a disarmed flow stays out of the schedule.",
+        description: "启用或停用一条 flow 的触发器开关；停用后不再进调度，手动起 run 不受影响。",
         input_schema: r#"{"type":"object","properties":{"id":{"type":"string"},"armed":{"type":"boolean"}},"required":["id","armed"]}"#,
         method: "flow.def.arm",
         tier: Endpoint::Admin,
@@ -337,7 +337,7 @@ pub const FLOW_TOOLS: &[ManagementTool] = &[
     },
     ManagementTool {
         name: "svcd.flow_targets",
-        description: "List the step targets a flow may call, with effect, idempotency and input schemas.",
+        description: "列出 flow 节点可以调用的目标：effect、幂等、stream 与入参 schema。",
         input_schema: r#"{"type":"object","properties":{"service":{"type":"string"}}}"#,
         method: "flow.targets",
         tier: Endpoint::User,
@@ -346,7 +346,7 @@ pub const FLOW_TOOLS: &[ManagementTool] = &[
     },
     ManagementTool {
         name: "svcd.flow_logs",
-        description: "Tail the engine log (flows.log): schedule, steps and completion notifications.",
+        description: "读取 v4 运行时写的 flows.log：run 起点、暂停/继续/取消/恢复被接受、触发器开火与被跳过、恢复跳过；可按级别过滤。",
         input_schema: r#"{"type":"object","properties":{"lines":{"type":"integer","minimum":0,"maximum":2000},"level":{"type":"string","enum":["error","warn","info","debug","trace"]}}}"#,
         method: "flow.logs",
         tier: Endpoint::User,
@@ -355,7 +355,7 @@ pub const FLOW_TOOLS: &[ManagementTool] = &[
     },
     ManagementTool {
         name: "svcd.flow_logs_clear",
-        description: "Delete the engine log (flows.log) and its rotations; the reset writes a fresh audit line.",
+        description: "清空 flows.log 与轮转文件：关句柄、删文件、重新打开；不写审计行，清空结果只回控制面。",
         input_schema: r#"{"type":"object","properties":{}}"#,
         method: "flow.logs.clear",
         tier: Endpoint::Admin,
@@ -364,7 +364,7 @@ pub const FLOW_TOOLS: &[ManagementTool] = &[
     },
     ManagementTool {
         name: "svcd.flow_runs_start",
-        description: "Start one flow/2.0 run with explicit uses-to-provider bindings; returns its run id.",
+        description: "按显式 uses→provider 绑定起一条 flow/2.0 run，返回 run id；文档没有外部调用时 bindings 可为空对象。",
         input_schema: r#"{"type":"object","properties":{"flow":{"type":"string"},"version":{"type":"string"},"input":{"type":"object"},"params":{"type":"object"},"bindings":{"type":"object"},"trigger":{"type":"object"}},"required":["flow","bindings"]}"#,
         method: "flow.runs.start",
         tier: Endpoint::User,
@@ -373,7 +373,7 @@ pub const FLOW_TOOLS: &[ManagementTool] = &[
     },
     ManagementTool {
         name: "svcd.flow_runs_list",
-        description: "List recent flow runs, optionally filtered by flow and capped by limit.",
+        description: "列出最近的 run，可按 flow 过滤并限制条数。",
         input_schema: r#"{"type":"object","properties":{"flow":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":1000}}}"#,
         method: "flow.runs.list",
         tier: Endpoint::User,
@@ -382,7 +382,7 @@ pub const FLOW_TOOLS: &[ManagementTool] = &[
     },
     ManagementTool {
         name: "svcd.flow_run",
-        description: "Show one flow run record by id.",
+        description: "按 id 读取一条 run 的完整投影。",
         input_schema: r#"{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}"#,
         method: "flow.runs.get",
         tier: Endpoint::User,
@@ -391,7 +391,7 @@ pub const FLOW_TOOLS: &[ManagementTool] = &[
     },
     ManagementTool {
         name: "svcd.flow_run_input",
-        description: "Show the full input of one flow run; a truncated input is read back from its blob.",
+        description: "读取一条 run 起跑时留下的完整输入；被截断的输入从 blob 读回。",
         input_schema: r#"{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}"#,
         method: "flow.runs.input",
         tier: Endpoint::User,
@@ -400,7 +400,7 @@ pub const FLOW_TOOLS: &[ManagementTool] = &[
     },
     ManagementTool {
         name: "svcd.flow_run_submit",
-        description: "Submit form values to one waiting human node of a paused run.",
+        description: "向暂停 run 的一个等待中人工节点提交表单值。",
         input_schema: r#"{"type":"object","properties":{"id":{"type":"string"},"wait_id":{"type":"string"},"values":{"type":"object"}},"required":["id","wait_id","values"]}"#,
         method: "flow.runs.submit",
         tier: Endpoint::User,
@@ -409,7 +409,7 @@ pub const FLOW_TOOLS: &[ManagementTool] = &[
     },
     ManagementTool {
         name: "svcd.flow_run_approve",
-        description: "Approve one waiting human gate of a paused run.",
+        description: "批准暂停 run 的一个等待中人工闸门。",
         input_schema: r#"{"type":"object","properties":{"id":{"type":"string"},"wait_id":{"type":"string"}},"required":["id","wait_id"]}"#,
         method: "flow.runs.approve",
         tier: Endpoint::User,
@@ -418,7 +418,7 @@ pub const FLOW_TOOLS: &[ManagementTool] = &[
     },
     ManagementTool {
         name: "svcd.flow_run_signal",
-        description: "Deliver a signal payload to one waiting node of a paused run.",
+        description: "向暂停 run 的一个等待中节点投递信号 payload。",
         input_schema: r#"{"type":"object","properties":{"id":{"type":"string"},"wait_id":{"type":"string"},"payload":{}},"required":["id","wait_id"]}"#,
         method: "flow.runs.signal",
         tier: Endpoint::User,
@@ -427,7 +427,7 @@ pub const FLOW_TOOLS: &[ManagementTool] = &[
     },
     ManagementTool {
         name: "svcd.flow_run_recover",
-        description: "Resolve an unknown in-flight node of a paused run: retry, fail, or accept an operator-supplied output (success allows an explicit null).",
+        description: "裁决暂停 run 的一个未知在飞节点：retry、fail，或接受操作员给出的 output（success 允许显式 null）。",
         input_schema: r#"{"type":"object","properties":{"id":{"type":"string"},"node":{"type":"string"},"action":{"type":"string","enum":["retry","fail","success"]},"output":{},"note":{"type":"string"}},"required":["id","node","action"]}"#,
         method: "flow.runs.recover",
         tier: Endpoint::User,
@@ -436,7 +436,7 @@ pub const FLOW_TOOLS: &[ManagementTool] = &[
     },
     ManagementTool {
         name: "svcd.flow_cancel",
-        description: "Cancel a running or paused flow run.",
+        description: "取消一条运行中或已暂停的 run。",
         input_schema: r#"{"type":"object","properties":{"id":{"type":"string"},"reason":{"type":"string"}},"required":["id"]}"#,
         method: "flow.runs.cancel",
         tier: Endpoint::User,
@@ -445,7 +445,7 @@ pub const FLOW_TOOLS: &[ManagementTool] = &[
     },
     ManagementTool {
         name: "svcd.flow_pause",
-        description: "Pause a running flow run after its in-flight calls settle; later nodes wait for flow_continue.",
+        description: "在已派发调用收尾后暂停一条运行中的 run；后续节点等 flow_continue。",
         input_schema: r#"{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}"#,
         method: "flow.runs.pause",
         tier: Endpoint::User,
@@ -454,7 +454,7 @@ pub const FLOW_TOOLS: &[ManagementTool] = &[
     },
     ManagementTool {
         name: "svcd.flow_continue",
-        description: "Continue a run paused by an operator without re-running completed nodes.",
+        description: "继续一条被操作员暂停的 run，不重跑已完成节点。",
         input_schema: r#"{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}"#,
         method: "flow.runs.continue",
         tier: Endpoint::User,
@@ -463,7 +463,7 @@ pub const FLOW_TOOLS: &[ManagementTool] = &[
     },
     ManagementTool {
         name: "svcd.flow_run_delete",
-        description: "Delete one finished flow run record; an active run is a conflict.",
+        description: "删除一条已结束 run 的记录；运行中的是 409。",
         input_schema: r#"{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}"#,
         method: "flow.runs.delete",
         tier: Endpoint::Admin,
@@ -472,7 +472,7 @@ pub const FLOW_TOOLS: &[ManagementTool] = &[
     },
     ManagementTool {
         name: "svcd.flow_runs_clear",
-        description: "Delete every finished run of one flow, or of every flow when flow is omitted; active runs stay.",
+        description: "删除一条 flow（省略 flow 时全部 flow）已结束 run 的运行数据；运行中的保留。",
         input_schema: r#"{"type":"object","properties":{"flow":{"type":"string"}}}"#,
         method: "flow.runs.clear",
         tier: Endpoint::Admin,

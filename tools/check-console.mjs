@@ -4048,12 +4048,18 @@ const CHECKS = [
       const clear = functionBody(page, "clearAllRuns");
       for (const needle of [
         "flowPost('/api/v1/runs', undefined, 'DELETE')",
-        "Array.isArray(reply.deleted)",
-        "Array.isArray(reply.skipped)",
-        "运行中的未删除",
+        "reportClearedRuns(reply)",
         "refreshFlows()",
       ]) {
         if (!clear.includes(needle)) throw new Error("清空数据 lost " + needle);
+      }
+      const report = functionBody(page, "reportClearedRuns");
+      for (const needle of [
+        "Array.isArray(reply.deleted)",
+        "Array.isArray(reply.skipped)",
+        "运行中的未删除",
+      ]) {
+        if (!report.includes(needle)) throw new Error("清空数据反馈 lost " + needle);
       }
       return "the toolbar keeps 日志 (openFlowLogs) and 清空数据 (DELETE /api/v1/runs, deleted/skipped feedback)";
     },
@@ -4131,35 +4137,62 @@ const CHECKS = [
     },
   },
   {
+    id: "flow-run-history-clears-one-flow",
+    run(page) {
+      // 运行记录弹框恢复 v1 的「清空已结束的运行记录」：按流 DELETE，确认后
+      // 按 {deleted, skipped} 报告并刷新。
+      const open = functionBody(page, "openRunHistory");
+      for (const needle of ["清空已结束的运行记录", "clearFlowRuns(flowId)"]) {
+        if (!open.includes(needle)) throw new Error("the run history dialog lost " + needle);
+      }
+      const clear = functionBody(page, "clearFlowRuns");
+      for (const needle of [
+        "confirmAction(",
+        "encodeURIComponent(flowId) + '/runs'",
+        "undefined, 'DELETE'",
+        "reportClearedRuns(reply)",
+        "refreshFlows()",
+      ]) {
+        if (!clear.includes(needle)) throw new Error("per-flow run clear lost " + needle);
+      }
+      return "the run history dialog clears one flow's finished runs through DELETE /api/v1/flows/{id}/runs and reports deleted/skipped";
+    },
+    mutate(page) {
+      return page.replace(
+        "encodeURIComponent(flowId) + '/runs', undefined, 'DELETE'",
+        "encodeURIComponent(flowId), undefined, 'DELETE'",
+      );
+    },
+  },
+  {
     id: "flow-detail-pauses-and-continues",
     run(page) {
       // 详情里的暂停/恢复与 submit/approve/signal/recover/cancel 并存，
-      // 按状态显隐（manual 暂停才给恢复）。
+      // 按状态显隐（manual 暂停才给恢复），并且与运行记录行共用 actRun。
       const controls = functionBody(page, "runControls");
       for (const needle of [
         "run.status === 'running'",
-        "pauseRun(run)",
+        "actRun(run.run_id, 'pause')",
         "run.status === 'paused' && run.pause_reason === 'manual'",
-        "continueRun(run)",
+        "actRun(run.run_id, 'continue')",
       ]) {
         if (!controls.includes(needle)) throw new Error("the run detail controls lost " + needle);
       }
-      const pause = functionBody(page, "pauseRun");
-      for (const needle of ["runControlPath(run.run_id, 'pause')", "controlDone("]) {
-        if (!pause.includes(needle)) throw new Error("pauseRun lost " + needle);
+      if (page.includes("function pauseRun(") || page.includes("function continueRun(")) {
+        throw new Error("the run detail must reuse actRun, not keep a second pause/continue pair");
       }
-      const cont = functionBody(page, "continueRun");
-      for (const needle of ["runControlPath(run.run_id, 'continue')", "controlDone("]) {
-        if (!cont.includes(needle)) throw new Error("continueRun lost " + needle);
+      const act = functionBody(page, "actRun");
+      for (const needle of ["runControlPath(runId, kind)", "refreshRuns()", "refreshRunDialog()"]) {
+        if (!act.includes(needle)) throw new Error("actRun lost " + needle);
       }
       const panel = functionBody(page, "pausePanel");
       if (!panel.includes("run.pause_reason === 'manual'")) {
         throw new Error("a manually paused run still falls through to the unknown pause panel");
       }
-      return "a running run offers 暂停, a manually paused run offers 恢复, and the manual pause has its own panel";
+      return "a running run offers 暂停, a manually paused run offers 恢复, both through actRun, and the manual pause has its own panel";
     },
     mutate(page) {
-      return page.replace("pauseRun(run);", "cancelRun(run);");
+      return page.replace("actRun(run.run_id, 'pause')", "cancelRun(run)");
     },
   },
   {
