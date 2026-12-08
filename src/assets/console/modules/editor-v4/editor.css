@@ -157,13 +157,15 @@
 /* 参数引用入口与可视化映射弹框。 */
 .fv4-map-dialog { position:fixed; inset:0; z-index:60; display:flex; align-items:center; justify-content:center; background:rgba(15,25,40,.3); }
 .fv4-map-card { width:min(900px,94vw); max-height:84vh; overflow:auto; background:var(--surface); border-radius:14px; box-shadow:0 18px 48px rgba(20,35,60,.24); padding:14px 16px; }
-.fv4-map-columns { display:grid; grid-template-columns:220px minmax(0,1fr) 220px; gap:10px; position:relative; min-height:260px; }
-.fv4-map-side { display:flex; flex-direction:column; gap:4px; max-height:52vh; overflow:auto; }
-.fv4-map-pick { text-align:left; border:1px solid #e3e9f2; background:#fff; border-radius:7px; padding:4px 6px; font-family:var(--mono); font-size:11px; cursor:pointer; overflow:hidden; text-overflow:ellipsis; }
+.fv4-map-columns { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:32px; position:relative; min-height:320px; }
+.fv4-map-side { display:flex; flex-direction:column; gap:4px; max-height:56vh; overflow:auto; position:relative; z-index:1; }
+.fv4-map-pick { display:flex; align-items:center; width:100%; height:30px; padding:0 8px; text-align:left; color:var(--text); border:1px solid #e3e9f2; background:#fff; border-radius:7px; font-family:var(--mono); font-size:11.5px; cursor:pointer; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.fv4-map-pick:hover { border-color:#b9caf3; background:#f7faff; }
 .fv4-map-pick.on { border-color:var(--brand); background:var(--brand-soft); color:var(--brand); }
-.fv4-map-wires { width:100%; height:100%; min-height:260px; }
-.fv4-map-wires line { stroke:var(--brand); stroke-width:1.6; }
-.fv4-map-cut { cursor:pointer; }
-.fv4-map-cut rect { fill:#fff; stroke:var(--danger); }
-.fv4-map-cut text { fill:var(--danger); font-size:11px; text-anchor:middle; font-weight:700; }
+.fv4-map-pick.fv4-mapped { border-color:#b9caf3; }
+.fv4-map-wires { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; z-index:0; }
+.fv4-map-wire { fill:none; stroke:var(--brand); stroke-width:1.6; }
+.fv4-map-cuts { position:absolute; inset:0; pointer-events:none; z-index:2; }
+.fv4-map-cut { position:absolute; transform:translate(-50%,-50%); width:20px; height:20px; display:flex; align-items:center; justify-content:center; padding:0; border:1px solid var(--danger); border-radius:50%; background:#fff; color:var(--danger); font-weight:700; font-size:12px; cursor:pointer; pointer-events:auto; }
+.fv4-map-cut:hover { background:var(--danger-soft); }
 .fv4-map-visual { display:flex; justify-content:flex-end; margin:0 0 4px; }
