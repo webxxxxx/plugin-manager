@@ -44,11 +44,11 @@ mod bridge;
 mod console_events;
 mod driver;
 #[cfg(feature = "flow")]
-mod flow;
-#[cfg(feature = "flow")]
 mod flow_api;
 #[cfg(feature = "flow")]
 mod flow_runtime;
+#[cfg(feature = "flow")]
+mod flow_targets;
 mod pending;
 mod plugins;
 mod shutdown;
@@ -115,9 +115,6 @@ struct Daemon {
     /// 控制台的 host → client 快照总线（#557）。事件循环发布，SSE 面订阅。
     #[cfg_attr(not(feature = "http"), allow(dead_code))]
     pub(crate) console: Arc<ConsoleHub>,
-    /// The flow executor (#498): queue, per-flow caps, run records.
-    #[cfg(feature = "flow")]
-    pub(crate) engine: crate::orchestrate::ops::engine::Engine,
     /// v4 控制面运行时（#726）：run 注册表、恢复与宿主桥。每个 run 一条线程，
     /// 事件循环只在这里派发它的 provider 请求。
     #[cfg(feature = "flow")]
@@ -125,7 +122,7 @@ struct Daemon {
     /// `svcd.*` step calls waiting for a control-channel reply (#636). The
     /// event loop polls the receivers; no worker thread blocks on them.
     #[cfg(feature = "flow")]
-    pub(crate) control_waiters: Vec<flow::ControlWaiter>,
+    pub(crate) control_waiters: Vec<flow_runtime::ControlWaiter>,
     /// 宿主自己的有界阻塞池（#551）：纯 I/O 命令与异步命令的池阶段。
     pub(crate) blocking: blocking::BoundedPool<blocking::HostTask>,
     /// 异步命令的 pending 表（#554）：池完成结果在这里推进下一段。
@@ -158,7 +155,6 @@ impl Daemon {
                 paths
             },
         ));
-        let boot_ms = crate::platform::clock::Clock::boot().epoch_ms();
         Self::new_with_raw(
             registry,
             rx,
@@ -169,7 +165,6 @@ impl Daemon {
             Arc::new(ConsoleHub::new()),
             Arc::new(crate::platform::host::wake::Wake::new()),
             FlowWiring::default(),
-            boot_ms,
         )
     }
 
@@ -184,10 +179,7 @@ impl Daemon {
         console: Arc<ConsoleHub>,
         wake: Arc<crate::platform::host::wake::Wake>,
         flow: FlowWiring,
-        boot_ms: u64,
     ) -> Self {
-        #[cfg(not(feature = "flow"))]
-        let _ = boot_ms;
         #[cfg(not(feature = "flow"))]
         let _ = flow;
         #[cfg(not(feature = "http"))]
@@ -204,20 +196,10 @@ impl Daemon {
                 }
             })
         };
-        #[cfg(feature = "flow")]
-        let engine = crate::orchestrate::ops::engine::Engine::new(&config, boot_ms);
-        #[cfg(feature = "flow")]
-        let mut host = Supervisor::new(config.clone(), registry, raw_hub, notifier);
-        #[cfg(not(feature = "flow"))]
         let mut host = Supervisor::new(config.clone(), registry, raw_hub, notifier);
         // 装配期给的是控制面与 HTTP 共用的唤醒闩；v4 运行时也拿同一个，
         // worker 投递宿主请求后能立刻叫醒事件循环。
         host.set_wake(wake);
-        #[cfg(feature = "flow")]
-        host.register_launcher(
-            crate::kernel::registry::COMPOSITE_TAG,
-            engine.handle().launcher(),
-        );
         #[cfg(feature = "flow")]
         let flow_runtime = flow_runtime::FlowRuntime::new(
             &config,
@@ -245,8 +227,6 @@ impl Daemon {
             #[cfg(feature = "http")]
             bus,
             console,
-            #[cfg(feature = "flow")]
-            engine,
             #[cfg(feature = "flow")]
             flow: flow_runtime,
             #[cfg(feature = "flow")]

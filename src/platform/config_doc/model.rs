@@ -44,8 +44,6 @@ impl Group {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Enum,
-    /// 自由文本：控制台给一个输入框，不猜格式。
-    Text,
     Bytes,
     Seconds,
     Count,
@@ -60,7 +58,6 @@ impl Kind {
     pub fn code(self) -> &'static str {
         match self {
             Kind::Enum => "enum",
-            Kind::Text => "text",
             Kind::Bytes => "bytes",
             Kind::Seconds => "seconds",
             Kind::Count => "count",
@@ -81,13 +78,8 @@ pub fn enum_options(key: &str) -> &'static [&'static str] {
         "profile" => &["auto", "edge", "pc", "server"],
         "log_level" => &["error", "warn", "info", "debug", "trace"],
         "close_action" => &["tray", "hide", "quit"],
-        // `db` is parsed but refused at startup, so the console offers what a
-        // running daemon can actually use.
-        "flow_runs_store" => &["file"],
         "flow_journal_fsync" => &["tick", "event"],
         "flow_journal_on_exceed" => &["pause", "compact", "fail"],
-        "flow_retention_loop_items" => &["all", "failed", "none"],
-        "flow_retention_step_output" => &["keep", "drop"],
         _ => &[],
     }
 }

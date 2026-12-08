@@ -777,8 +777,51 @@ fn flow_without_a_subcommand_prints_usage() {
     assert_eq!(output.status.code(), Some(64));
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("usage: flow"), "{stderr}");
-    assert!(stderr.contains("flow trigger"), "{stderr}");
-    assert!(stderr.contains("flow upsert"), "{stderr}");
+    assert!(stderr.contains("run <id> --binding"), "{stderr}");
+    assert!(stderr.contains("validate <file>"), "{stderr}");
+}
+
+/// `flow validate` 是唯一不依赖 daemon 的动词：本地校验 flow/2.0 并编译 Plan。
+#[test]
+fn flow_validate_checks_a_v4_document_locally() {
+    let sandbox = Sandbox::new();
+    let path = sandbox.root.join("demo.flow.json");
+    fs::write(
+        &path,
+        serde_json::to_vec_pretty(&json!({
+            "ir": "flow/2.0",
+            "id": "demo",
+            "version": "1.0.0",
+            "contract": {},
+            "interface": {},
+            "graph": {
+                "nodes": [{"id": "fetch", "kind": "task", "uses": "http.get@1"}],
+                "edges": []
+            }
+        }))
+        .expect("encode"),
+    )
+    .expect("write flow");
+    let output = sandbox.run_as("flow", &["validate", path.to_str().expect("path")]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(stdout(&output), "ok\n");
+
+    // v1 文档明确拒绝：v1 执行器已经删除，不再发给 daemon。
+    let legacy = sandbox.root.join("legacy.flow.json");
+    fs::write(
+        &legacy,
+        r#"{"schema":1,"id":"demo","version":"1.0.0","desc":"x","flow":{"steps":[]}}"#,
+    )
+    .expect("write v1 flow");
+    let output = sandbox.run_as("flow", &["validate", legacy.to_str().expect("path")]);
+    assert_eq!(output.status.code(), Some(64));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("flow/2.0"), "{stderr}");
 }
 
 #[test]
@@ -786,6 +829,20 @@ fn flow_reports_an_unreachable_daemon() {
     let sandbox = Sandbox::new();
     let output = sandbox.run_as("flow", &["list"]);
     assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("unreachable"), "{stderr}");
+}
+
+#[test]
+fn flow_run_reports_an_unreachable_daemon() {
+    let sandbox = Sandbox::new();
+    let output = sandbox.run_as("flow", &["run", "demo", "--binding", "svc.version@1=svc"]);
+    assert_eq!(
+        output.status.code(),
+        Some(2),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("unreachable"), "{stderr}");
 }

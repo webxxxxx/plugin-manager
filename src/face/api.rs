@@ -36,10 +36,10 @@ mod call;
 mod config;
 mod disk;
 mod dispatch;
+mod flow;
 mod installs;
 mod logs;
 mod mcp;
-mod orchestrate;
 mod settings;
 mod upgrade;
 
@@ -207,7 +207,7 @@ pub(crate) fn route_defs() -> impl Iterator<Item = &'static crate::face::routes:
         .iter()
         .chain(API_JSON_ROUTES)
         .chain(API_QUIET_ROUTES)
-        .chain(orchestrate::ROUTES)
+        .chain(flow::ROUTES)
 }
 
 /// The management API face.

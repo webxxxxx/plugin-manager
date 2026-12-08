@@ -116,29 +116,10 @@ pub enum Command {
     /// Restart the daemon itself (user mode) or answer how to restart it.
     RestartDaemon,
     ToolCall(ToolCall),
-    /// v4 控制面（#726）：定义存储、run 起点与控制动作。方法名与 v1 的
-    /// `flow.*` 并存，旧引擎删除时一起清掉。装箱是因为 `Command` 的其它分支
-    /// 都很小，v4 的参数表不该把整个枚举撑大。
+    /// v4 控制面（#726）：定义存储、run 起点与控制动作。装箱是因为
+    /// `Command` 的其它分支都很小，v4 的参数表不该把整个枚举撑大。
     #[cfg(feature = "flow")]
     FlowV4(Box<super::flow_control::FlowCommand>),
-    /// List the flow runs the engine knows (active plus recent). The optional
-    /// filters narrow the ring without paging it (#508).
-    #[cfg(feature = "flow")]
-    FlowRuns {
-        flow: Option<String>,
-        state: Option<String>,
-        limit: Option<usize>,
-    },
-    /// Validate one candidate flow definition without writing it (#508).
-    #[cfg(feature = "flow")]
-    FlowValidate {
-        definition: Value,
-    },
-    /// The step targets a flow definition may name (#508).
-    #[cfg(feature = "flow")]
-    FlowTargets {
-        service: Option<String>,
-    },
     /// The engine's own log, `flows.log` (#508).
     #[cfg(feature = "flow")]
     FlowLogs {
@@ -148,110 +129,6 @@ pub enum Command {
     /// Clear the engine's own log (#553); admin-only.
     #[cfg(feature = "flow")]
     FlowLogsClear,
-    /// Write one flow definition into `<data>/flows` and reload (#508).
-    #[cfg(feature = "flow")]
-    FlowUpsert(Value, crate::supervise::ops::flow_admin::Precondition),
-    /// Delete one flow definition and reload (#508).
-    #[cfg(feature = "flow")]
-    FlowDelete {
-        id: String,
-        force: bool,
-    },
-    /// Move legacy `services.d` flow files into `data/flows` (#619).
-    #[cfg(feature = "flow")]
-    FlowMigrate(bool),
-    /// 批准一条暂停 run 的人工闸门（#591）。
-    #[cfg(feature = "flow")]
-    FlowApprove {
-        run: String,
-        note: Option<String>,
-    },
-    /// 裁决未知 in-flight step（#692）：重试 / 判失败 / 给成功输出。
-    #[cfg(feature = "flow")]
-    FlowRecover {
-        run: String,
-        step: Option<String>,
-        item: Option<u64>,
-        action: crate::orchestrate::ops::journal::RecoveryAction,
-        output: Option<Value>,
-        note: Option<String>,
-    },
-    /// 手动压缩一条暂停 run 的 journal（#692）。
-    #[cfg(feature = "flow")]
-    FlowJournalCompact {
-        run: String,
-    },
-    /// 只读重放一条 run 的时间线；--verify 重算映射并报 drift（#693）。
-    #[cfg(feature = "flow")]
-    FlowReplay {
-        run: String,
-        verify: bool,
-    },
-    /// 从一条已终态 run 的 journal 重跑下游，产出新 run（#518/#693）。
-    #[cfg(feature = "flow")]
-    FlowResume {
-        run: String,
-        from: Option<String>,
-        force: bool,
-    },
-    /// List the flow definitions the daemon is running (#501).
-    #[cfg(feature = "flow")]
-    FlowList,
-    /// One stored flow definition, for the console editor (#536).
-    #[cfg(feature = "flow")]
-    FlowGet {
-        flow: String,
-    },
-    /// One run record by id.
-    #[cfg(feature = "flow")]
-    FlowRun {
-        run: String,
-    },
-    /// 一条 run 的完整输入（#579）：超限输入存在 `input_blob` 里，这里按 id 读回。
-    #[cfg(feature = "flow")]
-    FlowRunInput {
-        run: String,
-    },
-    /// dry-run 预检：扇出规模、目标与预算的静态估计（#581）。
-    #[cfg(feature = "flow")]
-    FlowEstimate {
-        definition: Value,
-    },
-    /// 只读聚合：按 flow / target 的调用次数与耗时（#580）。
-    #[cfg(feature = "flow")]
-    FlowStats {
-        flow: Option<String>,
-        since_secs: Option<u64>,
-    },
-    /// Delete one finished run record (#543).
-    #[cfg(feature = "flow")]
-    FlowRunDelete {
-        run: String,
-    },
-    /// Delete every finished run record of every flow.
-    #[cfg(feature = "flow")]
-    FlowRunsClearAll,
-    /// Cancel a queued or running run.
-    #[cfg(feature = "flow")]
-    FlowCancel {
-        run: String,
-    },
-    /// Pause a running run; only later scheduling stops.
-    #[cfg(feature = "flow")]
-    FlowPause {
-        run: String,
-    },
-    /// Continue a run paused by an operator.
-    #[cfg(feature = "flow")]
-    FlowContinue {
-        run: String,
-    },
-    /// Start one manual flow run (#499).
-    #[cfg(feature = "flow")]
-    FlowTrigger {
-        flow: String,
-        input: Value,
-    },
 }
 
 /// A parsed plugin.install / plugin.install_staged request.

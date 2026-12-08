@@ -79,29 +79,23 @@ impl fmt::Display for DeploymentProfile {
     }
 }
 
-/// 一个档位的 flow 硬上限。
+/// 一个档位的 v4 硬上限。
 ///
-/// 覆盖 §23.3 里能落到 v4 的维度：静态图规模（节点、深度，加载期拒绝文档）、
-/// 运行期预算（调用数、并行、journal 事件与字节、缓存）。§23.3 的 loop items
-/// 在 v4 没有对应节点（循环由 `recursion` 的 `max_calls` 表达），事件缓冲的
-/// 上限仍是引擎常量（每 step 256 条 / 64 KiB、每 run 256 KiB），两者都不在这里
-/// 伪造一个没有消费方的字段。
+/// 覆盖 §23.3 里能落到 v4 的维度：静态图规模（节点、深度，加载期拒绝文档）
+/// 与 journal 上限。v1 的调用数、并行 step、缓存条目随 v1 执行器删除；§23.3
+/// 的 loop items 在 v4 没有对应节点（循环由 `recursion` 的 `max_calls` 表达），
+/// 事件缓冲的上级仍是引擎常量（每 step 256 条 / 64 KiB、每 run 256 KiB），
+/// 都不在这里伪造一个没有消费方的字段。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Caps {
     /// 展开后可加载的节点数。
     pub max_nodes: u32,
-    /// 一条 run 允许的调用数。
-    pub max_calls_per_run: u32,
-    /// 一条 run 同时在飞的 step 数。
-    pub max_parallel_steps: u32,
     /// 图深度。
     pub max_depth: u32,
     /// 单 run journal 保留段的事件上限。
     pub journal_max_events: u64,
     /// 单 run journal 保留段的字节上限。
     pub journal_max_bytes: u64,
-    /// 步骤缓存条目上限。
-    pub cache_entries: u32,
 }
 
 impl Caps {
@@ -111,30 +105,21 @@ impl Caps {
         match profile {
             DeploymentProfile::Edge => Caps {
                 max_nodes: 64,
-                max_calls_per_run: 256,
-                max_parallel_steps: 2,
                 max_depth: 8,
                 journal_max_events: 5_000,
                 journal_max_bytes: MIB,
-                cache_entries: 100,
             },
             DeploymentProfile::Pc => Caps {
                 max_nodes: 128,
-                max_calls_per_run: 1024,
-                max_parallel_steps: 8,
                 max_depth: 32,
                 journal_max_events: 50_000,
                 journal_max_bytes: 16 * MIB,
-                cache_entries: 1000,
             },
             DeploymentProfile::Server => Caps {
                 max_nodes: 128,
-                max_calls_per_run: 1024,
-                max_parallel_steps: 32,
                 max_depth: 64,
                 journal_max_events: 200_000,
                 journal_max_bytes: 64 * MIB,
-                cache_entries: 10_000,
             },
         }
     }
@@ -154,12 +139,9 @@ impl Caps {
         };
         Caps {
             max_nodes: scale(u64::from(table.max_nodes), 8) as u32,
-            max_calls_per_run: scale(u64::from(table.max_calls_per_run), 32) as u32,
-            max_parallel_steps: scale(u64::from(table.max_parallel_steps), 1) as u32,
             max_depth: scale(u64::from(table.max_depth), 2) as u32,
             journal_max_events: scale(table.journal_max_events, 1_000),
             journal_max_bytes: scale(table.journal_max_bytes, 256 * 1024),
-            cache_entries: scale(u64::from(table.cache_entries), 16) as u32,
         }
     }
 
@@ -168,43 +150,26 @@ impl Caps {
     pub fn unbounded() -> Caps {
         Caps {
             max_nodes: u32::MAX,
-            max_calls_per_run: u32::MAX,
-            max_parallel_steps: u32::MAX,
             max_depth: u32::MAX,
             journal_max_events: u64::MAX,
             journal_max_bytes: u64::MAX,
-            cache_entries: u32::MAX,
         }
     }
 
-    /// 按档位给出有效的 flow 配置。
+    /// 按档位给出有效的 v4 配置。
     ///
     /// 两条规则：
     /// - **未写的键**沿用文档默认值，但被档位上限压低（不记改写）：默认值
     ///   不是 operator 的承诺，压低它不需要解释。
     /// - **写进文档的值**只能收窄；超上限的被夹取并记一条
     ///   [`Override`]（原因 `profile-cap`）进启动报告，operator 才看得见
-    ///   「我写的 64 并行为什么变成 2」。
+    ///   「我写的值为什么变小了」。
     ///
     /// `0` 表示不限的键（journal 事件与字节）与硬上限冲突时上限优先，且记
     /// 一次改写——它确实是 operator 写的值。
     pub fn derive_flow(self, settings: &Settings) -> (FlowSettings, Vec<Override>) {
         let mut flow = settings.flow();
         let mut overrides = Vec::new();
-        flow.parallel_steps = settle(
-            settings.flow_parallel_steps.map(u64::from),
-            u64::from(self.max_parallel_steps),
-            u64::from(flow.parallel_steps),
-            "flow_parallel_steps",
-            &mut overrides,
-        ) as u32;
-        flow.max_steps_per_run = settle(
-            settings.flow_max_steps_per_run.map(u64::from),
-            u64::from(self.max_calls_per_run),
-            u64::from(flow.max_steps_per_run),
-            "flow_max_steps_per_run",
-            &mut overrides,
-        ) as u32;
         flow.journal.max_events = unlimited_or_settle(
             settings.flow_journal_max_events,
             self.journal_max_events,
@@ -219,32 +184,7 @@ impl Caps {
             "flow_journal_max_bytes",
             &mut overrides,
         );
-        flow.cache_max = settle(
-            settings.flow_cache_max.map(u64::from),
-            u64::from(self.cache_entries),
-            flow.cache_max as u64,
-            "flow_cache_max",
-            &mut overrides,
-        ) as usize;
         (flow, overrides)
-    }
-}
-
-/// 未写：默认值被档位压低，不记改写；写了：超上限就夹取并记一笔。
-fn settle(
-    configured: Option<u64>,
-    cap: u64,
-    default: u64,
-    key: &'static str,
-    overrides: &mut Vec<Override>,
-) -> u64 {
-    match configured {
-        None => default.min(cap),
-        Some(value) if value > cap => {
-            overrides.push(Override::new(key, value, cap, OverrideReason::ProfileCap));
-            cap
-        }
-        Some(value) => value,
     }
 }
 
@@ -317,32 +257,26 @@ mod tests {
     fn the_table_matches_the_spec() {
         let edge = Caps::table(DeploymentProfile::Edge);
         assert_eq!(edge.max_nodes, 64);
-        assert_eq!(edge.max_calls_per_run, 256);
-        assert_eq!(edge.max_parallel_steps, 2);
         assert_eq!(edge.journal_max_bytes, MIB);
-        assert_eq!(edge.cache_entries, 100);
         assert_eq!(edge.max_depth, 8);
 
         let server = Caps::table(DeploymentProfile::Server);
-        assert_eq!(server.max_parallel_steps, 32);
+        assert_eq!(server.max_nodes, 128);
         assert_eq!(server.max_depth, 64);
+        assert_eq!(server.journal_max_bytes, 64 * MIB);
     }
 
     #[test]
     fn a_smaller_budget_shrinks_the_table_but_never_below_the_floor() {
         let half = Caps::for_budget(DeploymentProfile::Edge, 64 * MIB);
-        assert_eq!(half.max_parallel_steps, 1);
         assert_eq!(half.max_nodes, 32);
         assert_eq!(half.journal_max_bytes, 512 * 1024);
 
         let tiny = Caps::for_budget(DeploymentProfile::Edge, 1);
-        assert_eq!(tiny.max_parallel_steps, 1);
         assert_eq!(tiny.max_nodes, 8);
-        assert_eq!(tiny.max_calls_per_run, 32);
         assert_eq!(tiny.max_depth, 2);
         assert_eq!(tiny.journal_max_bytes, 256 * 1024);
         assert_eq!(tiny.journal_max_events, 1_000);
-        assert_eq!(tiny.cache_entries, 16);
     }
 
     #[test]
@@ -358,19 +292,11 @@ mod tests {
 
         let (edge, overrides) = Caps::table(DeploymentProfile::Edge).derive_flow(&settings);
         assert!(overrides.is_empty(), "defaults are not rewrites");
-        assert_eq!(edge.parallel_steps, 2);
-        assert_eq!(edge.max_steps_per_run, 256);
         assert_eq!(edge.journal.max_events, 5_000);
         assert_eq!(edge.journal.max_bytes, MIB);
-        assert_eq!(edge.cache_max, 100);
 
         let (server, overrides) = Caps::table(DeploymentProfile::Server).derive_flow(&settings);
         assert!(overrides.is_empty());
-        assert_eq!(server.parallel_steps, document_defaults.parallel_steps);
-        assert_eq!(
-            server.max_steps_per_run,
-            document_defaults.max_steps_per_run
-        );
         assert_eq!(
             server.journal.max_events,
             document_defaults.journal.max_events
@@ -379,34 +305,25 @@ mod tests {
             server.journal.max_bytes,
             document_defaults.journal.max_bytes
         );
-        assert_eq!(server.cache_max, document_defaults.cache_max);
     }
 
     #[test]
     fn clamping_records_every_rewrite() {
         let settings = Settings {
-            flow_parallel_steps: Some(64),
-            flow_max_steps_per_run: Some(100_000),
             flow_journal_max_events: Some(1_000_000),
             flow_journal_max_bytes: Some(0),
-            flow_cache_max: Some(1_000_000),
             ..Settings::default()
         };
         let (clamped, overrides) = Caps::table(DeploymentProfile::Edge).derive_flow(&settings);
-        assert_eq!(clamped.parallel_steps, 2);
-        assert_eq!(clamped.max_steps_per_run, 256);
         assert_eq!(clamped.journal.max_events, 5_000);
         assert_eq!(clamped.journal.max_bytes, MIB);
-        assert_eq!(clamped.cache_max, 100);
-        assert_eq!(overrides.len(), 5);
-        assert_eq!(overrides[0].key, "flow_parallel_steps");
-        assert_eq!(overrides[0].configured, 64);
-        assert_eq!(overrides[0].effective, 2);
-        assert_eq!(overrides[2].key, "flow_journal_max_events");
-        assert_eq!(overrides[2].configured, 1_000_000);
-        assert_eq!(overrides[2].effective, 5_000);
-        assert_eq!(overrides[3].key, "flow_journal_max_bytes");
-        assert_eq!(overrides[3].configured, 0);
+        assert_eq!(overrides.len(), 2);
+        assert_eq!(overrides[0].key, "flow_journal_max_events");
+        assert_eq!(overrides[0].configured, 1_000_000);
+        assert_eq!(overrides[0].effective, 5_000);
+        assert_eq!(overrides[1].key, "flow_journal_max_bytes");
+        assert_eq!(overrides[1].configured, 0);
+        assert_eq!(overrides[1].effective, MIB);
         assert!(overrides
             .iter()
             .all(|row| row.reason == OverrideReason::ProfileCap));
@@ -415,20 +332,14 @@ mod tests {
     #[test]
     fn values_inside_the_caps_are_left_alone() {
         let settings = Settings {
-            flow_parallel_steps: Some(2),
-            flow_max_steps_per_run: Some(100),
             flow_journal_max_events: Some(1_000),
             flow_journal_max_bytes: Some(512 * 1024),
-            flow_cache_max: Some(50),
             ..Settings::default()
         };
         let (clamped, overrides) = Caps::table(DeploymentProfile::Edge).derive_flow(&settings);
         assert!(overrides.is_empty());
-        assert_eq!(clamped.parallel_steps, 2);
-        assert_eq!(clamped.max_steps_per_run, 100);
         assert_eq!(clamped.journal.max_events, 1_000);
         assert_eq!(clamped.journal.max_bytes, 512 * 1024);
-        assert_eq!(clamped.cache_max, 50);
     }
 
     #[test]

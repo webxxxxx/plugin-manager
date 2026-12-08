@@ -30,11 +30,6 @@ pub struct Cron {
 }
 
 impl Cron {
-    /// 这种触发器的线上名字（v1 的 `TriggerSpec::kind` 用它）。
-    pub fn kind(&self) -> &'static str {
-        "cron"
-    }
-
     /// 严格晚于 `from_epoch_secs` 的下一个匹配秒（epoch 秒）；八年内没有匹配则返回
     /// None。
     pub fn next_after(&self, from_epoch_secs: u64) -> Option<u64> {

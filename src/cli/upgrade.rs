@@ -1,7 +1,7 @@
 //! `svcd upgrade`: check, or apply a local/remote release.
 //!
 //! The download half lives in the `store` core package; this module only parses the
-//! flags, orchestrates through `selfinstall::upgrade`, and renders the answer.
+//! flags, coordinates through `selfinstall::upgrade`, and renders the answer.
 
 /// Parse the flags and run the command. `usage` is the caller's top-level help;
 /// an unknown flag prints it instead of inventing a second copy.

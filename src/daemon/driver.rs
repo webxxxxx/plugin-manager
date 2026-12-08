@@ -37,7 +37,7 @@ impl Daemon {
         self.next_console_at = now.mono_ms.saturating_add(250);
         #[cfg(feature = "flow")]
         let snapshot =
-            crate::daemon::console_events::snapshot(&self.host, &self.engine, now, &self.config);
+            crate::daemon::console_events::snapshot(&self.host, &self.flow, now, &self.config);
         #[cfg(not(feature = "flow"))]
         let snapshot = crate::daemon::console_events::snapshot(&self.host, now, &self.config);
         self.console.publish(snapshot);
@@ -64,36 +64,11 @@ impl Daemon {
             if self.host.take_rescan_request() {
                 self.begin_reload_internal();
             }
-            // The engine runs after the supervisor pump so step completions
-            // fired by that pump are already in its queue. Step calls go back
-            // through the supervisor, never around it.
+            // v4 控制面：worker 的 provider 请求在这里派发。管理调用与
+            // CLI/MCP 走同一条控制面路径（`dispatch_control`），每个 run
+            // 线程只在自己那边阻塞。
             #[cfg(feature = "flow")]
             {
-                self.watchdog.beat(watchdog::Phase::FlowSync);
-                let started = Instant::now();
-                // Reconcile flow definitions first (boot/reload/rescan), then
-                // let the engine fire the triggers that are now due.
-                crate::supervise::ops::flow::sync(&mut self.host, &mut self.engine, clock);
-                log::note_slow("flow sync", started);
-                self.watchdog.beat(watchdog::Phase::EngineTick);
-                let started = Instant::now();
-                let mut calls = super::flow::HostCalls {
-                    host: &mut self.host,
-                    paths: &self.config.paths,
-                    blocking: &self.blocking,
-                    control: Vec::new(),
-                };
-                self.engine.tick(now, clock, &mut calls);
-                let control = calls.take_control();
-                drop(calls);
-                self.dispatch_control(clock, control);
-                log::note_slow("engine tick", started);
-            }
-            #[cfg(feature = "flow")]
-            {
-                // v4 控制面：worker 的 provider 请求在这里派发。管理调用与 v1
-                // 走同一条控制面路径（`dispatch_control`），每个 run 线程只
-                // 在自己那边阻塞。
                 let control = self.flow.pump(&mut self.host, &self.blocking);
                 self.dispatch_control(clock, control);
                 self.flow.tick(&self.host);
@@ -112,7 +87,6 @@ impl Daemon {
                 let host_wait = self.host.next_wait(now);
                 #[cfg(feature = "flow")]
                 let wait = host_wait
-                    .min(self.engine.next_wait(now))
                     // 触发器的下一次开火并入 wait：整秒触发不会被心跳粒度拖后。
                     .min(
                         self.flow
@@ -151,8 +125,6 @@ impl Daemon {
         }
         #[cfg(feature = "flow")]
         self.flow.shutdown();
-        #[cfg(feature = "flow")]
-        self.engine.shutdown(clock);
         self.host.stop_all(clock);
         self.blocking.shutdown();
         self.drain_completions(clock);
@@ -241,16 +213,6 @@ impl Daemon {
                 self.begin_reload(call, id, incoming.reply);
                 return;
             }
-            #[cfg(feature = "flow")]
-            control::Command::FlowUpsert(definition, precondition) => {
-                self.begin_flow_upsert(definition, precondition, call, id, incoming.reply);
-                return;
-            }
-            #[cfg(feature = "flow")]
-            control::Command::FlowDelete { id: flow, force } => {
-                self.begin_flow_delete(flow, force, call, id, incoming.reply, clock);
-                return;
-            }
             other => other,
         };
         // 纯 I/O 命令整体搬进宿主阻塞池（#551）：日志 tail、配置读写、
@@ -334,8 +296,7 @@ impl Daemon {
     }
 }
 
-/// One lifecycle verb a service id can take. Composite (flow) services go to
-/// the flow lifecycle; slot-backed services go to the supervisor.
+/// One lifecycle verb a service id can take.
 #[derive(Clone, Copy)]
 pub(in crate::daemon) enum ServiceOp {
     Start,

@@ -28,12 +28,6 @@ pub const RESERVED_ID: &str = "svc";
 /// one `tools/list`: a service named `svcd` would collide with `svcd.start`.
 pub const RESERVED_DAEMON_ID: &str = "svcd";
 
-/// The launcher tag a flow service carries (#497). The loader registers the
-/// service with this tag; #498 registers the launcher that answers calls, so
-/// until then a call fails with `ImplementationError` ("no launcher is
-/// registered for tag \"composite\"").
-pub const COMPOSITE_TAG: &str = "composite";
-
 /// Whether `id` names something the daemon owns rather than a manageable
 /// service. Reserved ids (svc, svcd, builtin file/script/url) are rejected by
 /// `services.d` definitions.
@@ -411,11 +405,8 @@ fn duplicate_message(id: &str, display_name: &Option<String>, existing: &Service
     )
 }
 
-/// The loaded services, keyed by id. `Clone` exists for management methods that
-/// must validate a candidate definition without mutating the live registry
-/// (`flow.validate` / `flow.upsert`, #508): the clone runs the loader's own
-/// resolve pass, so validation and load cannot drift.
-#[derive(Clone, Default)]
+/// The loaded services, keyed by id.
+#[derive(Default)]
 pub struct Registry {
     services: BTreeMap<String, Service>,
 }

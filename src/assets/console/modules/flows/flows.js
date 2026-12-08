@@ -752,7 +752,7 @@ function uploadFlowFile(file) {
     try {
       openV4Editor(definition, {});
     } catch (error) {
-      // 导入的是 v1 文档（flow.steps）或结构不合法时，编辑器会拒绝并抛错。
+      // 导入的是 v1 文档或结构不合法时，编辑器会拒绝并抛错。
       toast('导入失败：' + (error && error.message ? error.message : error), 'err');
       return;
     }

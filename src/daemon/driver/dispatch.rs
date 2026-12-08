@@ -42,14 +42,7 @@ impl Daemon {
             }
             control::Command::Version => rpc::ok(id, json!({ "version": self.catalog.version() })),
             control::Command::List => {
-                // Only the flow overlay mutates the list; the lean build reads it
-                // and answers.
-                #[cfg_attr(not(feature = "flow"), allow(unused_mut))]
-                let mut statuses = self.host.statuses(now);
-                #[cfg(feature = "flow")]
-                for status in &mut statuses {
-                    crate::supervise::ops::flow::overlay(&self.engine, status, now);
-                }
+                let statuses = self.host.statuses(now);
                 rpc::ok(id, json!({"services": statuses}))
             }
             control::Command::Status { service, probe } => {
@@ -58,8 +51,6 @@ impl Daemon {
                         if probe {
                             self.host.probe_status(&service, &mut status);
                         }
-                        #[cfg(feature = "flow")]
-                        crate::supervise::ops::flow::overlay(&self.engine, &mut status, now);
                         rpc::ok(id, status_json(status))
                     }
                     None => rpc::err_data(
@@ -82,46 +73,6 @@ impl Daemon {
                 Err(error) => problem_response(id, -32023, error),
             },
             #[cfg(feature = "flow")]
-            control::Command::FlowList => rpc::ok(
-                id,
-                crate::supervise::ops::flow::list(&self.host, &self.engine, clock.now()),
-            ),
-            #[cfg(feature = "flow")]
-            control::Command::FlowGet { flow } => {
-                match crate::supervise::ops::flow_definition::definition(&self.host, &flow) {
-                    Ok(value) => rpc::ok(id, value),
-                    Err(error) => problem_response(id, -32023, error),
-                }
-            }
-            #[cfg(feature = "flow")]
-            control::Command::FlowRuns { flow, state, limit } => rpc::ok(
-                id,
-                crate::supervise::ops::flow_admin::runs(
-                    &self.engine,
-                    flow.as_deref(),
-                    state.as_deref(),
-                    limit,
-                ),
-            ),
-            #[cfg(feature = "flow")]
-            control::Command::FlowValidate { definition } => rpc::ok(
-                id,
-                crate::supervise::ops::flow_admin::validation_json(
-                    &crate::supervise::ops::flow_admin::validate(&self.host, &definition),
-                ),
-            ),
-            #[cfg(feature = "flow")]
-            control::Command::FlowEstimate { definition } => rpc::ok(
-                id,
-                crate::supervise::ops::flow_estimate::estimate(&self.host, &definition),
-            ),
-            #[cfg(feature = "flow")]
-            control::Command::FlowTargets { service } => rpc::ok(
-                id,
-                crate::supervise::ops::flow_admin::targets(&self.host, service.as_deref()),
-            ),
-            #[cfg(feature = "flow")]
-            #[cfg(feature = "flow")]
             control::Command::FlowLogs { lines, level } => blocking::Job::Logs {
                 config: self.config.clone(),
                 base: blocking::LogBase::Flow,
@@ -139,191 +90,6 @@ impl Daemon {
                     Problem::Internal.error(format!("clear flows.log: {}", error)),
                 ),
             },
-            #[cfg(feature = "flow")]
-            control::Command::FlowApprove { run, note } => {
-                match self.engine.approve(&run, note, now, clock) {
-                    Some(value) => rpc::ok(id, value),
-                    None => problem_response(
-                        id,
-                        -32023,
-                        Problem::Conflict.error("run is not paused at a gate"),
-                    ),
-                }
-            }
-            #[cfg(feature = "flow")]
-            control::Command::FlowRecover {
-                run,
-                step,
-                item,
-                action,
-                output,
-                note,
-            } => match self.engine.recover(
-                &run,
-                step.as_deref(),
-                item,
-                action,
-                output,
-                note,
-                now,
-                clock,
-            ) {
-                Ok(value) => rpc::ok(id, value),
-                Err(error) => problem_response(id, -32023, error),
-            },
-            #[cfg(feature = "flow")]
-            control::Command::FlowReplay { run, verify } => {
-                match crate::supervise::ops::flow_admin::replay(
-                    &self.host,
-                    &self.engine,
-                    &run,
-                    verify,
-                    clock,
-                ) {
-                    Ok(value) => rpc::ok(id, value),
-                    Err(error) => problem_response(id, -32023, error),
-                }
-            }
-            #[cfg(feature = "flow")]
-            control::Command::FlowJournalCompact { run } => {
-                match self.engine.compact_journal(&run, clock) {
-                    Ok(value) => rpc::ok(id, value),
-                    Err(error) => problem_response(id, -32023, error),
-                }
-            }
-            #[cfg(feature = "flow")]
-            control::Command::FlowResume { run, from, force } => {
-                match crate::supervise::ops::flow_admin::resume(
-                    &mut self.host,
-                    &mut self.engine,
-                    clock,
-                    &run,
-                    from.as_deref(),
-                    force,
-                ) {
-                    Ok(value) => rpc::ok(id, value),
-                    Err(error) => problem_response(id, -32023, error),
-                }
-            }
-            #[cfg(feature = "flow")]
-            control::Command::FlowRun { run } => match self.engine.get(&run) {
-                Some(record) => {
-                    let mut value = json!(record);
-                    value["retry"] = crate::supervise::ops::flow_admin::retry_projection(
-                        &self.host,
-                        &self.engine,
-                        &run,
-                    );
-                    rpc::ok(id, value)
-                }
-                None => rpc::err_data(
-                    id,
-                    -32001,
-                    &format!("unknown run: {}", run),
-                    Problem::UnknownService.error_data(),
-                ),
-            },
-            #[cfg(feature = "flow")]
-            control::Command::FlowStats { flow, since_secs } => {
-                let filter = crate::supervise::ops::flow_stats::Filter { flow, since_secs };
-                rpc::ok(
-                    id,
-                    crate::supervise::ops::flow_stats::aggregate(
-                        &self.engine.history(),
-                        &filter,
-                        clock.epoch_ms(),
-                    ),
-                )
-            }
-            #[cfg(feature = "flow")]
-            control::Command::FlowRunInput { run } => match self.engine.read_run_input(&run) {
-                Ok(input) => rpc::ok(id, json!({ "run": run, "input": input })),
-                Err(crate::orchestrate::ops::engine::RunInputError::UnknownRun) => rpc::err_data(
-                    id,
-                    -32001,
-                    &format!("unknown run: {}", run),
-                    Problem::UnknownService.error_data(),
-                ),
-                Err(crate::orchestrate::ops::engine::RunInputError::Unavailable) => rpc::err_data(
-                    id,
-                    -32002,
-                    &format!("run input is not available: {}", run),
-                    Problem::Internal.error_data(),
-                ),
-            },
-            #[cfg(feature = "flow")]
-            control::Command::FlowRunDelete { run } => {
-                match crate::supervise::ops::flow_admin::delete_run(&mut self.engine, &run) {
-                    Ok(value) => rpc::ok(id, value),
-                    Err(error) => problem_response(id, -32023, error),
-                }
-            }
-            #[cfg(feature = "flow")]
-            control::Command::FlowRunsClearAll => {
-                match crate::supervise::ops::flow_admin::clear_all_runs(&mut self.engine) {
-                    Ok(value) => rpc::ok(id, value),
-                    Err(error) => problem_response(id, -32023, error),
-                }
-            }
-            #[cfg(feature = "flow")]
-            control::Command::FlowPause { run } => {
-                if self.engine.pause_run(&run, now, clock) {
-                    rpc::ok(id, json!({ "paused": true }))
-                } else {
-                    rpc::err_data(
-                        id,
-                        -32001,
-                        &format!("run cannot be paused (not running): {run}"),
-                        Problem::Conflict.error_data(),
-                    )
-                }
-            }
-            #[cfg(feature = "flow")]
-            control::Command::FlowContinue { run } => {
-                if self.engine.continue_run(&run, now, clock) {
-                    rpc::ok(id, json!({ "continued": true }))
-                } else {
-                    rpc::err_data(
-                        id,
-                        -32001,
-                        &format!("run cannot be continued (not paused by operator): {run}"),
-                        Problem::Conflict.error_data(),
-                    )
-                }
-            }
-            #[cfg(feature = "flow")]
-            control::Command::FlowCancel { run } => {
-                if self.engine.cancel(&run, clock) {
-                    rpc::ok(id, json!({ "cancelled": true }))
-                } else {
-                    rpc::err_data(
-                        id,
-                        -32001,
-                        &format!("unknown run: {}", run),
-                        Problem::UnknownService.error_data(),
-                    )
-                }
-            }
-            #[cfg(feature = "flow")]
-            control::Command::FlowTrigger { flow, input } => {
-                match crate::supervise::ops::flow::trigger(
-                    &mut self.host,
-                    &mut self.engine,
-                    &flow,
-                    input,
-                    clock,
-                ) {
-                    Ok(value) => rpc::ok(id, value),
-                    Err(error) => problem_response(id, -32003, error),
-                }
-            }
-            #[cfg(feature = "flow")]
-            control::Command::FlowMigrate(apply) => {
-                match crate::supervise::ops::flow_migrate::migrate(&mut self.host, apply) {
-                    Ok(value) => rpc::ok(id, value),
-                    Err(error) => problem_response(id, -32023, error),
-                }
-            }
             control::Command::InstallStaged(install) => {
                 match self.install_staged(install, call, clock) {
                     Ok(status) => rpc::ok(id, status_json(status)),
@@ -527,7 +293,7 @@ impl Daemon {
     pub(in crate::daemon) fn dispatch_control(
         &mut self,
         clock: &Clock,
-        calls: Vec<crate::daemon::flow::ControlCall>,
+        calls: Vec<crate::daemon::flow_runtime::ControlCall>,
     ) {
         for call in calls {
             // A synchronous command may already have queued its reply for an
@@ -554,7 +320,7 @@ impl Daemon {
                 move || wake.notify()
             });
             self.control_waiters
-                .push(crate::daemon::flow::ControlWaiter {
+                .push(crate::daemon::flow_runtime::ControlWaiter {
                     rx,
                     done: Some(call.done),
                     cancel: call.cancel,
@@ -665,7 +431,7 @@ fn problem_class(problem: Problem) -> Class {
 #[cfg(all(test, feature = "flow"))]
 mod tests {
     use super::*;
-    use crate::daemon::flow::ControlWaiter;
+    use crate::daemon::flow_runtime::ControlWaiter;
     use crate::kernel::contract::CancelToken;
     use crate::kernel::registry::Registry;
     use serde_json::json;
@@ -765,7 +531,7 @@ mod tests {
         let (done_tx, done_rx) = std::sync::mpsc::channel();
         daemon.dispatch_control(
             &crate::platform::clock::Clock::boot(),
-            vec![crate::daemon::flow::ControlCall {
+            vec![crate::daemon::flow_runtime::ControlCall {
                 method: "svc.list",
                 params: json!({}),
                 done: Box::new(move |outcome| {
@@ -803,7 +569,7 @@ mod tests {
         let (done_tx, done_rx) = std::sync::mpsc::channel();
         daemon.dispatch_control(
             &crate::platform::clock::Clock::boot(),
-            vec![crate::daemon::flow::ControlCall {
+            vec![crate::daemon::flow_runtime::ControlCall {
                 method: "svc.list",
                 params: json!({}),
                 done: Box::new(move |outcome| {

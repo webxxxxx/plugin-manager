@@ -1,6 +1,4 @@
 use std::collections::BTreeMap;
-#[cfg(feature = "flow")]
-use std::collections::BTreeSet;
 use std::fs;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -37,8 +35,7 @@ pub(crate) struct Supervisor {
     pub(crate) persisted: BTreeMap<String, (State, Option<u32>, u32)>,
     /// Boot identity captured once; every runtime record carries it.
     boot_id: Option<String>,
-    /// Cheap fingerprint of the definition roots (`services.d` plus
-    /// `data/flows`); a change triggers a reconcile.
+    /// Cheap fingerprint of `services.d`; a change triggers a reconcile.
     pub(crate) definitions_fingerprint: Vec<(String, u64, u64)>,
     /// periodic rescan 只登记请求，由 daemon 的 pending 表执行。
     pub(crate) rescan_requested: bool,
@@ -53,15 +50,6 @@ pub(crate) struct Supervisor {
     stdio: crate::wire::contract::stdio::Target,
     /// Set whenever the registry projection changed; compose drains it.
     pub(crate) catalog_dirty: bool,
-    /// Flow ids already seen by a reconcile pass (#499). A newly loaded enabled
-    /// flow starts once; a manually stopped flow stays stopped on reload.
-    #[cfg(feature = "flow")]
-    pub(crate) flow_known: BTreeSet<String>,
-    /// Where each loaded definition file came from. `flow.list` projects this
-    /// as `source` so a legacy `services.d` flow is visible as such.
-    #[cfg(feature = "flow")]
-    pub(crate) definition_origins:
-        BTreeMap<String, crate::supervise::model::definition::DefinitionOrigin>,
     pub(crate) reactor: Option<Arc<Reactor>>,
     /// One place that turns a definition into a slot.
     pub(crate) factory: SlotFactory,
@@ -125,10 +113,6 @@ impl Supervisor {
             stdio: crate::wire::contract::stdio::Target::threaded(),
             bridge_rx,
             catalog_dirty: false,
-            #[cfg(feature = "flow")]
-            flow_known: BTreeSet::new(),
-            #[cfg(feature = "flow")]
-            definition_origins: BTreeMap::new(),
             reactor: None,
             factory,
         }
@@ -138,76 +122,9 @@ impl Supervisor {
         self.registry.get(id)
     }
 
-    /// Replace the projection of where each definition came from. The loader
-    /// computes it; a reload applies it together with the desired registry.
-    #[cfg(feature = "flow")]
-    pub(crate) fn set_definition_origins(
-        &mut self,
-        origins: BTreeMap<String, crate::supervise::model::definition::DefinitionOrigin>,
-    ) {
-        self.definition_origins = origins;
-    }
-
-    /// The root a loaded definition came from, when a file declared it.
-    #[cfg(feature = "flow")]
-    pub(crate) fn definition_origin(
-        &self,
-        id: &str,
-    ) -> Option<&crate::supervise::model::definition::DefinitionOrigin> {
-        self.definition_origins.get(id)
-    }
-
-    /// Record that `flow migrate --apply` moved a definition. The registry is
-    /// unchanged (the same flow wins before and after), so only the source
-    /// projection needs to follow the file immediately.
-    #[cfg(feature = "flow")]
-    pub(crate) fn record_migrated_origin(&mut self, id: &str) {
-        self.definition_origins.insert(
-            id.to_string(),
-            crate::supervise::model::definition::DefinitionOrigin {
-                directory: crate::supervise::model::definition::DefinitionDir::Flows,
-                file: format!("{id}.json"),
-            },
-        );
-    }
-
     /// Take one inbound `svcd.call` a slot queued for the daemon (#618).
     pub(crate) fn next_bridge_call(&mut self) -> Option<crate::supervise::ops::slot::BridgeCall> {
         self.bridge_rx.try_recv().ok()
-    }
-
-    /// Mark a launcher-backed composite service (a flow) running or stopped.
-    /// A flow has no slot: its lifecycle flag and its timers belong to the
-    /// engine, but the registry's state field is the one status projects.
-    #[cfg(feature = "flow")]
-    pub(crate) fn set_flow_state(&mut self, id: &str, running: bool, epoch_secs: u64) {
-        if let Some(service) = self.registry.get_mut(id) {
-            if running {
-                service.state = State::Running;
-                service.pid = None;
-                service.since = Some(epoch_secs);
-                service.ready_since = Some(epoch_secs);
-                service.next_at = None;
-                service.failures = 0;
-            } else {
-                service.state = State::Stopped;
-                service.pid = None;
-                service.since = None;
-                service.ready_since = None;
-                service.next_at = None;
-            }
-        }
-        self.catalog_dirty = true;
-    }
-
-    /// Whether the registry marks this launcher-backed service running. Slots
-    /// keep their own machine; this is the flow/composite facet.
-    #[cfg(feature = "flow")]
-    pub(crate) fn marked_running(&self, id: &str) -> bool {
-        self.registry
-            .get(id)
-            .map(|service| service.state == State::Running)
-            .unwrap_or(false)
     }
 
     pub(crate) fn is_running(&self, id: &str) -> bool {
@@ -453,20 +370,6 @@ impl Supervisor {
                 }
                 Err(error) => error!("{}: cannot persist state: {}", id, error),
             }
-        }
-    }
-
-    /// Register one more launcher after construction. Assembly calls this once
-    /// the flow engine (which owns the tag) exists; the `Arc` is still uniquely
-    /// held at that point.
-    #[cfg(feature = "flow")]
-    pub(crate) fn register_launcher(
-        &mut self,
-        tag: impl Into<String>,
-        launcher: Box<dyn crate::kernel::contract::Launcher>,
-    ) {
-        if let Some(launchers) = Arc::get_mut(&mut self.launchers) {
-            launchers.register(tag, launcher);
         }
     }
 

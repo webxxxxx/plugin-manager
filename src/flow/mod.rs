@@ -1,6 +1,6 @@
 //! flow v4：通用工作流 IR 的文档、校验、静态编译、执行引擎与控制面运行时。
 //!
-//! 旧 `orchestrate` 在迁移期保留；v4 达到行为对等后整块替换（#726）。
+//! v4 的唯一实现（#726）：定义、编译、运行、journal 与触发器都在这里。
 
 pub mod binding;
 pub mod catalog;

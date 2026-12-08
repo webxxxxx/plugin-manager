@@ -14,12 +14,12 @@ svcd 是一个**服务的运行时**：把定义或 `.spk` 变成服务，让服
 
 **横向**是系统对服务做的四件事；**纵向**是代码的六个层。
 
-| 层 | 管理 manage | 监督 supervise | 编排 orchestrate | 集群 cluster |
+| 层 | 管理 manage | 监督 supervise | 编排 flow | 集群 cluster |
 |---|---|---|---|---|
 | 装配点 | `daemon.rs` / `main.rs`：把下面所有层装起来，不含业务 | | | |
 | **L5 对外面** | 命令 | 状态查询 | 流的定义 | 节点列表 |
 | **L4 服务器** | `control`（命令行通道）· `http` · `mcp` · 准入——**一行共用** | | | |
-| **L3 领域** | `manage` | `supervise` | `orchestrate` | `cluster` |
+| **L3 领域** | `manage` | `supervise` | `flow` | `cluster` |
 | **L2 内核** | 契约 · 目录 · 调用 · 失败 · 投影——**一行共用** | | | |
 | **L1 线格式** | 消息信封 · 契约线（stdio/raw）· 控制线 · WS 帧——**一行共用** | | | |
 | **L0 平台** | 路径 · 日志 · 配置 · 进程/线程 · 设备兼容 · 内容存储——**一行共用** | | | |
@@ -43,7 +43,7 @@ flowchart TB
     end
 
     server["L4 服务器<br/>control · http · mcp · auth"]
-    domain["L3 领域<br/>manage · supervise · orchestrate · cluster"]
+    domain["L3 领域<br/>manage · supervise · flow · cluster"]
     kernel["L2 内核<br/>契约 · 目录 · 调用 · 失败 · 投影"]
     wire["L1 线格式<br/>消息 · 契约线 · 控制线 · WS"]
     platform["L0 平台<br/>路径 · 日志 · 配置 · 进程/线程 · 存储"]
@@ -89,7 +89,7 @@ flowchart TB
 |---|---|---|
 | **管理** manage | `.spk` 或定义 → 服务；改配置、卸载 | 有 |
 | **监督** supervise | 让服务在本机活着：启停、崩溃重启、daemon 重启后接管 | **有（唯一跑通的）** |
-| **编排** orchestrate | 多个服务组合：并行/串行/汇合/定时；组合体本身又是一个服务 | 加载期模型/两阶段校验（#497）+ 事件循环里的执行器与 run 记录（#498）；触发器 #499、通知 #500、控制台 #501、journal 恢复/重放 #691–#695 |
+| **编排** flow | 工作流：`flow/2.0` 定义、DAG 调度、触发器与 journal 恢复；run 不是注册表里的服务 | v4 控制面运行时（ADR-0065）：`flow.defs` / `flow.runs.*` 控制方法、控制台编排页与 v4 编辑器；v1 `orchestrate` 实现已删除（#726） |
 | **集群** cluster | 决定服务在哪台机器上运行 | 无 |
 
 `storage` 不是动词，也不是一个领域：它是这四件事共用的**调用基础设施**——大参数不进帧、只传引用（`$blob`），真正的字节存在平台层的内容存储里。见第 5、6 节。
@@ -132,14 +132,14 @@ stateDiagram-v2
 |---|---|---|
 | 本机进程（stdio） | `supervise` | 有 |
 | 内置（svcd 自己的 core 服务） | `supervise` | 有 |
-| 复合流（一条编排） | `orchestrate` | 有（ADR-0052；目标形态见 ADR-0056） |
+| 工作流（一条 flow） | `flow` | 有（ADR-0057 / ADR-0065；v4 不再是注册表里的复合服务，ADR-0052 已 superseded） |
 | 远程节点 | `cluster` | 无 |
 
 由此得到三条免费的性质：
 
-- **复合服务不需要新机制**：它只是「用编排实现的服务」，在目录、能力面、监督眼里和普通服务一样。
-- **递归免费**：复合服务里可以再放复合服务。
-- **远程对编排透明**：编排只认契约，不知道背后是本机还是远程。
+- **v1 的复合服务模型已删除**：flow 不再注册成服务、没有 launcher 与生命周期；run 由 `FlowRuntime` 自己推进（ADR-0065）。
+- **递归由 `subflow` 节点表达**：子 run 与父 run 各自有 journal，父子关系由事件记录（见 `docs/flow-subflows.md`）。
+- **远程对编排透明仍是方向**：flow 只认 `uses`/绑定，背后是本机还是远程由绑定解析决定。
 
 ### 4.1 接口形状（ADR-0013）
 
@@ -216,13 +216,16 @@ src/
     check/  restart.rs  backoff.rs  oneshot.rs  reconcile.rs
     ops/    host.rs  lifecycle.rs  rescan.rs  probe.rs  invoke.rs  factory.rs  slot.rs  hook.rs  restart.rs
 
-  orchestrate/                L3 领域·编排（#497 起有 model/ 与 check/）
-    model/  expr.rs  step.rs  flow.rs  fanin.rs  run.rs
-    check/  error.rs  budget.rs  dag.rs  mapping.rs  scope.rs  expr.rs  retention.rs
-    ops/    eval.rs  calls.rs  run.rs  engine.rs  store.rs  store/gc.rs   （#498；trigger #499；journal #691–#695）
-            journal/  event.rs  reader.rs  store.rs  config.rs                （#691，持久执行底座）
-            run/    active.rs  items.rs  retention.rs  journal.rs  journal/{events,replay,recovery}.rs （#692/#693/#694）
-            engine/ recover.rs  recover/triage.rs  replay.rs  resume.rs  retry.rs （#692/#693/#695）
+  flow/                       L3 领域·编排（ADR-0057 / ADR-0065；P4 #726 起唯一实现）
+    mod.rs
+    doc.rs  validate.rs  compile.rs  loader.rs  store.rs  catalog.rs  deployment.rs
+    binding.rs  provider.rs  policy.rs  params.rs  expr.rs  form.rs
+    event.rs  run.rs  runlog.rs  stream.rs  worker.rs
+    journal/  mod.rs  store.rs  reader.rs  config.rs
+    feed/     mod.rs  live.rs                run 事件的 SSE 重放与实时订阅
+    engine/   mod.rs  scheduler / pause / frame 测试
+    run/      mod.rs 与 run 投影测试
+    loader/   定义加载测试
 
   cluster/                    L3 领域·集群（同上）
     model/  node.rs  placement.rs
@@ -246,7 +249,7 @@ src/
 
   face/                       L5 对外面：端点与投影
     mod.rs
-    api.rs           /api/v1；处理函数按域拆在同目录（api/{call,config,disk,dispatch,installs,logs,orchestrate,settings,tests,upgrade}）
+    api.rs           /api/v1；处理函数按域拆在同目录（api/{call,config,disk,dispatch,flow,installs,logs,settings,tests,upgrade}）
     plugin_ui.rs     /plugin-ui 静态资源与实时路由的入口（#115/#122）
     static_site.rs   /static 静态站点：配置根、目录重定向、点文件与越界拒绝
     asset.rs         静态资源文件的 sans-IO 响应（ETag/304、file send；plugin UI 与 static 共用）
@@ -304,7 +307,7 @@ src/
 
 **step 6（#170）已按本树整文件搬迁**：文件进了对应目录但内容没切。`api.rs` 已在 #173 拆完端点、#205 整文件溶解（连接驱动与每连接循环 → `server/http/thread_loop.rs`，装配 → `daemon.rs`，目标树里不再有它）；`platform/storage` 的五文件已在 #175 拆完（`meta` / `path` / `upload` / `part` / `gc`）；`supervise` 的 `model/` 与 `ops/` 已整文件落位（#176）；`check/` 已落 `backoff` / `restart`（#178）、`oneshot`（#191）与 `reconcile` 的纯判定（#192）；`manage` 的 `check/` 与 `ops/` 已整文件落位（#177）；`plugin.rs` 的第一、二切片已落地（扫描 → `manage/ops/scan.rs` #186；布局 → `manage/model/layout.rs`、config → `manage/ops/config.rs` #187；安装生命周期 → `manage/ops/install_plugin.rs` #188；check 段 → `manage/check/plugin.rs` #189；导出与 uninstall → `manage/ops/{export_plugin,uninstall}.rs` #190）；`package.rs` 三段已拆完：清单类型 → `model/manifest.rs`（#181）、tar 编解码 → `model/ustar.rs`（#182）、校验与 manifest 解析 → `check/verify.rs`（#184）、staging 与导出计划 → `ops/{install,export}.rs`（#185）。两个壳已在 #227 溶解：`package.rs` 与 `plugin.rs` 的 54 个测试按被测模块落回 `check/verify.rs` / `ops/install.rs` / `model/ustar.rs` / `ops/scan.rs` / `check/plugin.rs` / `ops/config.rs` / `ops/install_plugin.rs`，共用的包与插件树构造器收进 `manage/test_support.rs`（与 `platform/test_support.rs` 同构），`src/manage/{package,plugin}.rs` 不再存在。`wire/ws/{frame,accept}.rs` 已从 `server/http/wire.rs` 与 `face/uichannel.rs` 收进 L1（#206：帧与握手是字节格式，L4/L5 不再持有）。`selfinstall/` 已拆成 `plan.rs`（纯决定：`InstallPlan` / `SelfInstallPlan` 与五个平台的计划构造）与 `execute.rs`（输入构造、副作用、平台分派），`mod.rs` 只做显式再导出（#207）。装配点也不再是一个文件：#228–#230 把 4543 行的 `daemon.rs` 拆成 `daemon/` 的八个文件，监督逻辑（接管、落盘、重扫、启停、探针、载体选择）进 `supervise/ops`，`daemon/` 只剩装配、控制通道循环、MCP 投影与跨域编排，`dep-lint` V8 守住这条线。
 
-`orchestrate/` 已有 #497 的 `model/`、`check/` 与 #498 的 `ops/`（表达式求值、调度器、file run store、composite launcher）；#499 加触发器，#500 加完成通知，#691–#694 加 journal store（分段事件、fsync、snapshot/compact 与读取器）、恢复/重放与 retention，#695 删除 v2 checkpoint；`cluster/` 仍不建：**目录在第一个文件出现时创建**，不建空壳。
+`flow/` 是 v4 的唯一实现：定义加载/校验/编译、DAG 调度、journal（分段事件、fsync、snapshot/compact）、触发器、provider 绑定与 run 投影都在这里（ADR-0057 / ADR-0065）。daemon 侧的 `flow_runtime/` 只做 run 线程、宿主桥与控制方法投影；v1 的 `orchestrate/`、`supervise::ops::flow*`、`flow.steps` 配置与 v1 编辑器已在 #726 删除。`cluster/` 仍不建：**目录在第一个文件出现时创建**，不建空壳。
 
 构建特性（#494）：`flow` 是独立 feature，默认与 `http` 一起开；`gui` 只加桌面壳，不隐含编排；`--no-default-features` 的 lean 构建既没有 HTTP 面也没有编排，读到 `flow` 定义时给出明确拒绝原因而不是静默接受。builtin `file` / `script` 不依赖 `flow`，lean 构建同样注册并用 `<data>/temp` + 配置追加绑定（调用方数据目录按调用时加）；`url` 服务始终注册，但整个 HTTP/TLS 客户端跟随 `flow`：lean 构建的 `tools/list` 不暴露 `url.*`，直接调用返回 `missing_dependency`（消息点名需要 `flow` feature）。`node tools/check.mjs features` 编译默认 / lean / http-only / flow-only（Windows 再加 gui），`tools/check_features.py --expect flow|no-flow` 读构建产物里的标记，矩阵与标记互补。运行时视图在 `platform/features.rs`（#527）：`svcd version` 打印它，`/api/v1/version` 以 `features` 数组返回它，设置页按它隐藏未编译特性的分组（`编排` → `flow`，`桌面` → `gui`）。
 
@@ -314,7 +317,7 @@ src/
 
 | 种类 | 模块 | 内部形态 | 允许依赖 |
 |---|---|---|---|
-| 领域 | manage · supervise · orchestrate · cluster | `model/` → `check/` → `ops/` | kernel、wire、platform |
+| 领域 | manage · supervise · flow · cluster | `model/` → `check/` → `ops/` | kernel、wire、platform |
 | 编解码 | wire | `message/` · `contract/` · `control/` · `ws/` | platform |
 | 适配 | server · face · cli · desktop | 不分层，保持薄 | 全部领域 + wire + kernel |
 | 内核 / 平台 | kernel · platform | 平铺，只有定义与判定 | platform（kernel）／无（platform） |
@@ -368,7 +371,7 @@ src/
 | S5 | 失败投影 | 领域 ↔ 对外面 | 3（HTTP / CLI / MCP） | **已完成**（#149/#150 控制通道 `Problem`/`data` 与 HTTP 投影；#151 把 face-local 的安装/导入/配置/trust/blob 错误改成 typed，`package/plugin/trust/transfer/blob/interpreter/hook/bundle` 在抛出处给类别，face 只按类型投影（管理失败一张 `Problem → HTTP` 表，存储/请求体/阻塞池各自带窄类别），不再按 message 猜状态） |
 | S6 | 进程与管道 | 监督/线格式 ↔ 平台 | 2（unix / windows） | **已完成**：**#141 把进程宿主收进 `platform/host/process`**（unix 进程组 / Windows Job，服务与 hook 的组、父死保护都在 `configure` 里；**#332 / ADR-0031 让 Unix 的停止不止于进程组：`request_stop` 先按 `/proc` 父链快照 `setsid` 出去的子孙，polite / kill 两段一起发信号**）；**ADR-0028 让插件 stdio 在 Windows 也走反应器（IOCP，每插件零线程）**；**#142 起管道也是一个真 seam：`stdio`（`Plan` / `Target`）按 `Ready`/`protocol` 开管道（Unix 匿名、Windows overlapped 命名）、把父端交给反应器或读线程**，宿主差异只在 `wire/contract/stdio/platform/{unix,windows}.rs`（`O_CLOEXEC`/`O_NONBLOCK` 与 `CreatePipe`/句柄继承），`supervise/ops/{slot,hook}.rs` 的 stdio 段无平台 cfg；**#143 把控制通道收进 `ControlChannel` seam**：`wire/control/channel/platform/{unix,windows}.rs`，`wire/control/channel.rs` 无平台 cfg，`daemon.rs` 只剩一条 `bind_server`；**#144 删掉 `svcd.token`，控制通道按端点 ACL 分两档**：Unix `svcd.sock` 0660 / `svcd-admin.sock` 0600，Windows 两条管道各自显式 protected DACL（当前用户或 `svcd` 组），`install-service` 建组，客户端按方法选端点、未知方法 fail closed 到 admin；**#342 的能力钩子登记为这条 seam 的第二个直接 stdio 用户：只把 stdin 接管道，stdout/stderr 落临时文件（`supervise/ops/hook_proc.rs`），`dep-lint` 的 V5 为此多了一条注入用例** |
 | S7 | 配置来源 | 所有模块 ↔ 配置 | 1 生产 + 测试 | **设计已定**（ADR-0019：`Config{settings, settings_path, paths, limits, resources}` 在组合根派生一次；ADR-0023：三个根与 `config_file` 物化，daemon 的 `ensure_conf` 让生成/补齐的文档本次生效；ADR-0026：内存预算探测只在 bootstrap，`with_paths`/`with_resources` 注入 profile；env 只在 bootstrap 读，`SVCD_<KEY>` 覆盖所有键） |
-| S8 | 时钟 | 监督/编排 ↔ 时间 | 1 生产 + 测试（`Clock::boot()`；测试直接构造 `Now`） | **已完成（#160）**（[ADR-0020](adr/0020-time-is-a-parameter-not-a-trait.md)）：时刻成对 `Now{mono_ms, epoch_secs, epoch_frac_ms}`（`src/platform/clock.rs`；#561 起带亚秒，换算只在最后取整一次），`Clock::boot()` 在组合根构造一次、以参数进 `event_loop`；`Clock::epoch_ms()` 同一实例给日志行提供毫秒时间（[ADR-0022](adr/0022-log-lines-carry-time-level-and-source.md)）；`event_loop` 拆成 `drain` / `tick(now)` / `next_wait(now)`；`Status::live`、`persist_states`、`adopt_runtime` 改吃同一对，删掉 `now_epoch_secs` / `epoch_of` / `ms_of` 的实时重读；`rescan_interval_ms` 进 `Settings`（env 覆盖只在 bootstrap；`boot_scan_wait_ms` 已于 2026-11-22 删除，见 ADR-0005 修订）；循环定时器改为模块级单测，`tests/daemon.rs` 的 11 秒睡眠删除 |
+| S8 | 时钟 | 监督/flow ↔ 时间 | 1 生产 + 测试（`Clock::boot()`；测试直接构造 `Now`） | **已完成（#160）**（[ADR-0020](adr/0020-time-is-a-parameter-not-a-trait.md)）：时刻成对 `Now{mono_ms, epoch_secs, epoch_frac_ms}`（`src/platform/clock.rs`；#561 起带亚秒，换算只在最后取整一次），`Clock::boot()` 在组合根构造一次、以参数进 `event_loop`；`Clock::epoch_ms()` 同一实例给日志行提供毫秒时间（[ADR-0022](adr/0022-log-lines-carry-time-level-and-source.md)）；`event_loop` 拆成 `drain` / `tick(now)` / `next_wait(now)`；`Status::live`、`persist_states`、`adopt_runtime` 改吃同一对，删掉 `now_epoch_secs` / `epoch_of` / `ms_of` 的实时重读；`rescan_interval_ms` 进 `Settings`（env 覆盖只在 bootstrap；`boot_scan_wait_ms` 已于 2026-11-22 删除，见 ADR-0005 修订）；循环定时器改为模块级单测，`tests/daemon.rs` 的 11 秒睡眠删除 |
 | S9 | 准入 | 服务器 ↔ 认证 | 4（token / bearer / cookie / 本机免认证） | **已完成（#171）**（[ADR-0021](adr/0021-admission-is-one-decision-point.md)）：server → face 之间只有一个判断点 `server/auth/admission.rs` 的 `Admission`（`admit` / `admit_plugin`），拒绝按 `Rejected::{Unauthorized, Unavailable}` 类别投影；本机免认证是一条真实 adapter；`lan` 退回会话与限速；`plugin_token_valid` 走进同一个 `Admission`；两个入口（`server/http/server.rs` 的 poll loop 与 `server/http/thread_loop.rs` 的线程驱动）不再各自 `match authenticate` |
 
 开 seam 的顺序：**S1（含 S5 失败类别）→ S4 → S3 → S6 → S7/S8**；**S1 / S3 / S4 / S5 / S6 / S7 / S8 / S9 已完成；§12 step 6 也已完成。** 剩下的都是后续拆分票与产品线；S2 等集群真正开始再开。
@@ -384,7 +387,7 @@ S4 的最终线程预算（#126 合并插件 stdio 反应器后：两条循环 +
 
 2. 它是「四种运行载体的公共规则」还是「某一种载体的做法」？
    公共规则   → kernel/
-   某一种载体 → manage/ supervise/ orchestrate/ cluster/
+   某一种载体 → manage/ supervise/ flow/ cluster/
    技术资源   → platform/（例如内容存储、日志文件）
 
 3. 在动词目录里，它是类型解析、纯判定，还是流程？
@@ -416,8 +419,8 @@ flowchart TD
 | 一个 HTTP 端点 | `face/routes.rs` 一行 + handler | 引擎、领域、其他面 |
 | 一个流式端点 | 同上，返回 sans-IO stream handler（连接仍归 server） | 引擎（今天要改两个引擎） |
 | 一种新协议（gRPC / MQTT / WS 控制面） | 新建 `server/xxx/` + `face/xxx_*.rs` | supervision、manage、编排、集群 |
-| 一种汇合策略 | `orchestrate/model` + `check` | 执行器、契约、监督 |
-| 一种触发器 | `orchestrate/ops` + `server` 一个入口 | 流模型、复合 |
+| 一种汇合策略 | `flow/validate` + `compile` | 执行器、契约、监督 |
+| 一种触发器 | `flow/trigger` + `flow_runtime` 的调度 tick | 流模型、定义存储 |
 | 一种运行载体（WASM / 容器） | 新模块实现契约 | 管理、编排、集群、对外面 |
 
 ## 11. 今天的文件怎么进这棵树
@@ -453,7 +456,7 @@ flowchart TD
 | 5 | 配置与时钟（S7 / S8） | 模块级测试不再起 daemon | **S7 完成（#157/#158）**：`Config`/`Paths` 注入 + contract，`Settings`/`Limits` 收口、无进程级缓存；**S8 完成（#160）**：`Now`/`Clock` + 循环拆壳，时间只从参数来，两个 cadence 进 `Settings` |
 | 6 | 目录按本文件重排（纯搬家） | 编译与测试全绿 | **完成（#170）**：三批把 40+ 个顶层文件整搬进 `platform/` `wire/` `manage/` `supervise/` `selfinstall/` `server/` `face/` `cli/`；文件内容不切，`model/check/ops` 等拆分仍是后续票 |
 
-当前：0 / 1 / 2 / 3 / 4 / 5 / 6 全部完成；`orchestrate/` 与 `cluster/` 等第一个文件出现时再建。
+当前：0 / 1 / 2 / 3 / 4 / 5 / 6 全部完成；`cluster/` 等第一个文件出现时再建。
 
 ```mermaid
 flowchart LR
@@ -511,7 +514,7 @@ flowchart LR
 
 命名（2026-11-16 定）：
 
-1. 四个动词：**管理 / 监督 / 编排 / 集群**（manage / supervise / orchestrate / cluster）。
+1. 四个动词：**管理 / 监督 / 编排 / 集群**（manage / supervise / flow / cluster；编排的目录名是 `flow`）。
 2. 内核层：**kernel**；技术底座：**platform**。
 3. 内容存储不是独立领域，归 `platform/storage`；`$blob` 引用语义归 `kernel/contract`。
 

@@ -1555,8 +1555,6 @@ fn a_raw_peer_that_dies_while_the_layer_is_still_starting_loses_the_channel() {
 }
 mod bridge;
 mod call;
-#[cfg(feature = "flow")]
-mod flow;
 mod one_shot;
 mod plugins;
 mod reload;

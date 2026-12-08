@@ -224,6 +224,9 @@ impl Daemon {
                 self.flow.arm(&id, armed).map_err(config_error)?;
                 Ok(json!({ "id": id, "armed": armed }))
             }
+            FlowCommand::Targets { service } => {
+                Ok(super::flow_targets::targets(&self.host, service.as_deref()))
+            }
         }
     }
 

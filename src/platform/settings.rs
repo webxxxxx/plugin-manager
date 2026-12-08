@@ -12,7 +12,6 @@
 //! once when the document is loaded. The environment wins over the file; an
 //! empty variable means "not set".
 
-use std::collections::BTreeMap;
 use std::fs;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -41,8 +40,8 @@ pub struct IgnoredPathKey {
 pub struct Settings {
     /// HTTP listener address. Default: `127.0.0.1:8787`.
     pub bind: Option<SocketAddr>,
-    /// Root for input: `svcd.conf`, `services.d` (core definitions; legacy
-    /// flows are still read), `trust.d`, `compat.conf`.
+    /// Root for input: `svcd.conf`, `services.d` (core definitions), `trust.d`,
+    /// `compat.conf`.
     pub config_dir: Option<PathBuf>,
     /// Root for runtime state: `plugins`, `flows`, `temp`, `run`.
     pub data_dir: Option<PathBuf>,
@@ -60,29 +59,13 @@ pub struct Settings {
     pub temp_retention_secs: Option<u64>,
     /// How often the supervisor scans `temp_dir`. `0` disables cleanup.
     pub temp_cleanup_interval_secs: Option<u64>,
-    /// How often the supervisor compares the definition-root fingerprint
-    /// (`services.d` plus `<data>/flows`) and reconciles. Milliseconds; `0`
-    /// disables the periodic rescan. Default: 5000.
+    /// How often the supervisor compares the `services.d` fingerprint and
+    /// reconciles. Milliseconds; `0` disables the periodic rescan. Default:
+    /// 5000.
     pub rescan_interval_ms: Option<u64>,
     pub boot_scan_wait_ms: Option<u64>,
     /// Global concurrent flow runs, 1..64 (#490). Requires a restart.
     pub flow_max_runs: Option<usize>,
-    /// Global queued flow runs, 1..1024; a full queue answers Busy.
-    pub flow_queue: Option<usize>,
-    /// Default concurrent runs per flow, 1..16; `flow.limits` overrides.
-    pub flow_runs_per_flow: Option<u32>,
-    /// Default steps in flight per run, 1..64; `flow.limits` overrides.
-    pub flow_parallel_steps: Option<u32>,
-    /// `file` is the only implemented store; `db` is parsed and refused at boot.
-    pub flow_runs_store: Option<FlowStore>,
-    /// Finished run files kept on disk, 1..10000.
-    pub flow_runs_max: Option<usize>,
-    /// Finished run files older than this, 1..365 days.
-    pub flow_runs_keep_days: Option<u32>,
-    /// 内存 run ring 的条数上限（1..=100000，默认 128）。
-    pub flow_runs_ring: Option<usize>,
-    /// 内存 run ring 的字节上限（1 MiB..=1 GiB，默认 2 MiB）。
-    pub flow_runs_ring_bytes: Option<usize>,
     /// journal 强制事件的落盘时机（`event` / `tick`，默认 tick，#691）。
     pub flow_journal_fsync: Option<JournalFsync>,
     /// 单 run 保留段的事件上限；0 = 不限（#691）。
@@ -91,34 +74,6 @@ pub struct Settings {
     pub flow_journal_max_bytes: Option<u64>,
     /// 超过 journal 上限时的动作（compact / pause / fail，默认 pause，#691）。
     pub flow_journal_on_exceed: Option<JournalOnExceed>,
-    /// loop 边界 item output 保留策略（all / failed / none，默认 failed，#694）。
-    pub flow_retention_loop_items: Option<LoopItems>,
-    /// run 终态 step output 保留策略（keep / drop，默认 keep，#694）。
-    pub flow_retention_step_output: Option<StepOutput>,
-    /// 输出保留总开关（默认 on；off = 保留所有 output，调试用，#694）。
-    pub flow_retention: Option<bool>,
-    /// Steps one run may dispatch, 1..100000 (#578).
-    pub flow_max_steps_per_run: Option<u32>,
-    /// Output bytes one run may accumulate, 1..=1 GiB (#578).
-    pub flow_max_bytes_per_run: Option<usize>,
-    /// Wall-clock limit for one run in seconds, 0..=86400; 0 = no limit (#578).
-    pub flow_max_run_secs: Option<u32>,
-    /// 单条 run 的求值节点上限，1..=100000000（#604）。
-    pub flow_max_eval_nodes: Option<usize>,
-    /// 单条 run 的 `$reduce` 尺寸检查累计字节上限，1..=1 GiB（#604）。
-    pub flow_max_eval_walked_bytes: Option<usize>,
-    /// 单条 run 的数组元素扫描上限，1..=100000000（#604）。
-    pub flow_max_eval_scans: Option<usize>,
-    /// Attempts per step, 1..=10, default 3 (#584); stream steps default to 1.
-    pub flow_retry_attempts: Option<u32>,
-    /// Hard cap on a step's retry backoff, 0..=30000 ms, default 5000 (#584).
-    pub flow_retry_backoff_max_ms: Option<u32>,
-    /// 每 target 的在途上限列表 `<service>:<count>`（#585）；未设置 = 不限。
-    pub flow_target_concurrency: Option<BTreeMap<String, u32>>,
-    /// 闸门最多等多久 `flow.approve`，0..=86400；0 = 不限（#591）。
-    pub flow_pause_timeout_secs: Option<u32>,
-    /// 步骤缓存最多保留多少条，1..=1_000_000，默认 10000（#594）。
-    pub flow_cache_max: Option<u32>,
     pub file_roots: Option<Vec<PathBuf>>,
     pub script_allow: Option<Vec<PathBuf>>,
     /// Per-service log directory; empty uses the platform default.
@@ -294,9 +249,7 @@ mod values;
 
 pub use close_action::CloseAction;
 #[cfg_attr(not(feature = "flow"), allow(unused_imports))]
-pub use flow::{
-    FlowSettings, FlowStore, JournalFsync, JournalOnExceed, JournalSettings, LoopItems, StepOutput,
-};
+pub use flow::{FlowSettings, JournalFsync, JournalOnExceed, JournalSettings};
 
 #[cfg(any(test, feature = "http"))]
 pub use values::parse_byte_size;

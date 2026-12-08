@@ -468,7 +468,7 @@ fn the_settings_screen_drops_groups_whose_feature_is_not_built() {
     assert_eq!(
         keys.iter().any(|key| key.starts_with("flow_")),
         cfg!(feature = "flow"),
-        "the 编排 tab follows the orchestrate feature"
+        "the 编排 tab follows the flow feature"
     );
     assert_eq!(
         keys.contains(&"close_action"),

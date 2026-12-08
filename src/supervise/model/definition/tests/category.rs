@@ -1,4 +1,4 @@
-//! flow 定义顶层 `category` 的加载期规则（#513）。
+//! 定义顶层 `category` 的加载期规则（#513）。
 //!
 //! 从 `definition/tests.rs` 拆出来：那个文件已贴着 1,200 行的总预算，而这一组
 //! 规则与解析器其余测试相对独立。
@@ -8,14 +8,14 @@ use super::*;
 use crate::platform::test_support::TempDir;
 use serde_json::json;
 
-/// 分类是 flow 定义顶层的作者声明（#513）：与清单同一条 slug 规则，
-/// 加载后随 Service 进注册表；没声明落到 `other`。
+/// 分类是定义顶层的作者声明（#513）：与清单同一条 slug 规则，加载后随
+/// Service 进注册表；没声明落到 `other`。
 #[test]
-fn a_flow_category_is_an_optional_lowercase_slug() {
+fn a_category_is_an_optional_lowercase_slug() {
     let dir = TempDir::new();
-    let mut definition = flow_definition("digest");
-    definition["category"] = json!("operations");
-    write_definition(&dir, "digest", definition);
+    let mut service = definition("digest");
+    service["category"] = json!("operations");
+    write_definition(&dir, "digest", service);
     let loaded = load(&dir);
     assert!(loaded.issues.is_empty(), "{:?}", loaded.issues);
     assert_eq!(
@@ -28,7 +28,7 @@ fn a_flow_category_is_an_optional_lowercase_slug() {
     );
 
     let undeclared = TempDir::new();
-    write_definition(&undeclared, "digest", flow_definition("digest"));
+    write_definition(&undeclared, "digest", definition("digest"));
     let loaded = load(&undeclared);
     assert_eq!(
         loaded
@@ -41,7 +41,7 @@ fn a_flow_category_is_an_optional_lowercase_slug() {
 }
 
 #[test]
-fn a_flow_category_with_the_wrong_shape_is_rejected() {
+fn a_category_with_the_wrong_shape_is_rejected() {
     for category in [
         json!("Operations"),
         json!("a_flow"),
@@ -49,9 +49,9 @@ fn a_flow_category_with_the_wrong_shape_is_rejected() {
         json!("a".repeat(33)),
     ] {
         let dir = TempDir::new();
-        let mut definition = flow_definition("digest");
-        definition["category"] = category.clone();
-        write_definition(&dir, "digest", definition);
+        let mut service = definition("digest");
+        service["category"] = category.clone();
+        write_definition(&dir, "digest", service);
         let loaded = load(&dir);
         assert!(loaded.registry.get("digest").is_none(), "{category}");
         assert!(

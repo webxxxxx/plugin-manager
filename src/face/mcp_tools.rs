@@ -413,11 +413,6 @@ mod tests {
             // A renamed or dropped control method must fail here, not at call
             // time: the table and the wire parser are two spellings of one
             // capability set.
-            assert!(
-                tool.timeout_secs > 0,
-                "{} must declare a positive step timeout",
-                tool.name
-            );
             let request = rpc::Request {
                 jsonrpc: "2.0".into(),
                 id: Some(json!(1)),
@@ -436,8 +431,13 @@ mod tests {
                         "flow": "demo",
                         "older_than_days": 1,
                         "definition": {},
-                        // flow.recover 的必填动作（#692）。
-                        "action": "retry"
+                        // v4 控制方法的必填参数。
+                        "action": "retry",
+                        "wait_id": "w-1",
+                        "node": "call",
+                        "armed": true,
+                        "bindings": {"svc.version@1": {"provider": "svc"}},
+                        "values": {}
                     })
                 },
             };

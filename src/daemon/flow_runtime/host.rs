@@ -10,7 +10,6 @@ use std::time::Duration;
 use serde_json::Value;
 
 use crate::daemon::blocking::{BoundedPool, HostTask};
-use crate::daemon::flow::ControlCall;
 use crate::flow::binding::{
     Bindings, ResolvedBinding, CLASS_CONTRACT, CLASS_MISSING, CLASS_PROVIDER_UNKNOWN,
 };
@@ -25,6 +24,9 @@ use crate::kernel::failure::{Class, Failure, Rejection, RetryShape};
 use crate::supervise::ops::host::Supervisor;
 use crate::supervise::ops::invoke::{self, Outcome};
 use crate::wire::control::management;
+use crate::wire::message::tool::{tools_call_result, ToolReply};
+
+use super::control::ControlCall;
 
 /// worker → daemon 的一条请求。每个 worker 同一时刻最多一条在途。
 pub(in crate::daemon) enum HostRequest {
@@ -249,7 +251,7 @@ pub(super) fn call(
         let message = match outcome {
             Ok(Reply::Value(value)) => {
                 if slot_reply {
-                    match crate::daemon::flow::step_value(value) {
+                    match step_value(value) {
                         Ok(value) => CallMessage::Done(Ok(value)),
                         Err(failure) => CallMessage::Done(Err(failure_error(failure))),
                     }
@@ -342,5 +344,59 @@ pub(super) fn dispatch(
             let _ = reply.send(resolve(host, &uses, &bindings));
         }
         HostRequest::Call(request) => call(host, blocking, control, request),
+    }
+}
+
+/// Project a slot reply, which is an MCP tools/call result, to the capability
+/// value. Only slots take this path: a launcher already answers with a value.
+/// The projection rule itself lives in `wire::message::tool`; only the failure
+/// mapping is the flow boundary's (#620).
+pub(in crate::daemon) fn step_value(value: Value) -> Result<Value, Failure> {
+    match tools_call_result(&value) {
+        ToolReply::Value(projected) => Ok(projected),
+        ToolReply::Raw => Ok(value),
+        ToolReply::Error(detail) => Err(Failure::new(
+            Class::ImplementationError,
+            crate::kernel::failure::Retry::Never,
+            detail.unwrap_or_else(|| "the plugin reported an error".into()),
+        )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_projected_value_is_the_step_value() {
+        assert_eq!(
+            step_value(json!({
+                "content": [{"type":"text","text":"{\"ok\":true}"}],
+                "isError": false
+            }))
+            .expect("value"),
+            json!({"ok":true})
+        );
+    }
+
+    #[test]
+    fn an_error_result_is_a_step_failure() {
+        let failure = step_value(json!({
+            "content": [{"type":"text","text":"disk full"}],
+            "isError": true
+        }))
+        .expect_err("failure");
+        assert_eq!(failure.class, Class::ImplementationError);
+        assert_eq!(failure.retry, crate::kernel::failure::Retry::Never);
+        assert!(failure.detail.contains("disk full"), "{}", failure.detail);
+    }
+
+    #[test]
+    fn a_plain_value_passes_through() {
+        assert_eq!(
+            step_value(json!({"version":"0.1"})).expect("value"),
+            json!({"version":"0.1"})
+        );
     }
 }

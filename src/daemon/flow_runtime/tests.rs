@@ -822,3 +822,65 @@ fn a_disarmed_flow_keeps_its_triggers_out_of_the_schedule() {
     );
     harness.runtime.shutdown();
 }
+
+/// #632：tool-only 包没有槽，flow step 通过一次性的 capability hook 调用它。
+/// v1 引擎的同名测试随引擎删除，这条检查 v4 宿主桥的 `Outcome::ToolHook`
+/// 分支仍然走得通。
+#[test]
+fn a_step_calls_a_tool_only_provider_through_its_hook() {
+    use crate::kernel::registry::{Hook, Modes};
+
+    let mut harness = Harness::new();
+    let root = harness._dir.path().join("tool");
+    std::fs::create_dir_all(&root).expect("hook tree");
+    #[cfg(unix)]
+    let (path, interpreter) = {
+        let path = root.join("echo.sh");
+        std::fs::write(&path, "#!/bin/sh\ncat\n").expect("hook script");
+        (
+            path,
+            Some(crate::kernel::registry::Interpreter {
+                path: "/bin/sh".into(),
+                args: Vec::new(),
+            }),
+        )
+    };
+    #[cfg(not(unix))]
+    let (path, interpreter) = {
+        let path = root.join("echo.cmd");
+        std::fs::write(&path, "@echo off\r\nset /p line=\r\necho %line%\r\n").expect("hook script");
+        (path, None)
+    };
+    let hook = Hook {
+        path: path.to_string_lossy().to_string(),
+        args: Vec::new(),
+        env: std::collections::BTreeMap::new(),
+        timeout_ms: 5_000,
+        interpreter,
+    };
+    let mut service = provider("tool", "echo", "1.0.0");
+    service.kind = crate::kernel::registry::Kind::Plugin;
+    let mut exec = crate::kernel::fixtures::test_exec();
+    exec.modes = Modes {
+        service: false,
+        tool: true,
+    };
+    service.exec = Some(exec);
+    service.capability_hooks.insert("echo".into(), hook);
+    service.install_dir = Some(root.to_string_lossy().to_string());
+    harness
+        .host
+        .registry
+        .insert(service)
+        .expect("tool provider");
+
+    let run = harness.start(
+        task_doc("echo-run", "echo@1"),
+        json!({"echo@1": {"provider": "tool"}}),
+    );
+    let view = harness.terminal(&run);
+    assert_eq!(view.status, RunStatus::Succeeded, "{view:?}");
+    let node = view.nodes.get("call").expect("call node");
+    assert_eq!(node.state, NodeState::Succeeded, "{node:?}");
+    assert_eq!(node.output, Some(json!({})), "{node:?}");
+}

@@ -32,9 +32,8 @@ pub(crate) fn normalize(path: &Path) -> PathBuf {
 pub struct Paths {
     pub config_dir: PathBuf,
     pub services_dir: PathBuf,
-    /// Flow definitions live under the data root (ADR-0050): `services.d` still
-    /// holds core definitions and is read for legacy flows, but every write
-    /// goes here.
+    /// v4 flow/2.0 definitions live under the data root (ADR-0057 / ADR-0065);
+    /// `services.d` holds core definitions only.
     pub flows_dir: PathBuf,
     pub temp_dir: PathBuf,
     pub run_dir: PathBuf,

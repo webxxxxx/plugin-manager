@@ -13,7 +13,6 @@
 // 文件按列出的顺序拼接，再注入薄壳的对应标记。
 //
 //   node tools/assemble-console.mjs              打印可读整页
-//   node tools/assemble-console.mjs --preview    生成本地预览页 preview.html
 //   node tools/assemble-console.mjs --self-test  证明各道校验会拒绝坏树
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -191,40 +190,6 @@ export function assembleConsole({ root = ROOT } = {}) {
   return normalize(assemble({ shell, fragments }));
 }
 
-/// 本地预览页：CSS/JS 用相对路径直接引用模块文件，body 由片段拼成。
-/// 生产页不使用它；它只是让人用 file:// 打开就能看布局，数据由
-/// `preview/mock.js` 在本地补齐。
-export function assemblePreview({ root = ROOT } = {}) {
-  const { shell, manifest, fragments } = readSources(root);
-  ensureScriptCompiles(fragments.scripts.join("\n"));
-  const styleAt = shell.indexOf("<style>");
-  if (styleAt < 0) fail(`${CONSOLE_DIR}/${SHELL} has no <style> block to preview`);
-  const head = shell
-    .slice(0, styleAt)
-    .trimEnd()
-    .replace('href="/assets/favicon.svg"', 'href="favicon.svg"');
-  const links = manifest.styles
-    .map((entry) => `<link rel="stylesheet" href="${entry}">`)
-    .join("\n");
-  const scripts = manifest.scripts
-    .map((entry) => `<script src="${entry}"></script>`)
-    .join("\n");
-  const body = fragments.body.join("\n").replace(/src="\/assets\//g, 'src="');
-  return [
-    head,
-    "<!-- 本地预览：由 node tools/assemble-console.mjs --preview 生成，勿直接改；CSS/JS 走相对路径，数据由 preview/mock.js 提供。 -->",
-    links,
-    "</head>",
-    "<body>",
-    body,
-    '<script src="preview/mock.js"></script>',
-    scripts,
-    "</body>",
-    "</html>",
-    "",
-  ].join("\n");
-}
-
 function writeTree(root, files) {
   const dir = join(root, CONSOLE_DIR);
   for (const [relativePath, content] of Object.entries(files)) {
@@ -288,17 +253,6 @@ export function selfTest() {
       if (!page.includes(wanted)) throw new Error("selftest: happy path is missing " + JSON.stringify(wanted));
     }
     cases.push("happy path");
-    const preview = assemblePreview({ root });
-    for (const wanted of [
-      '<link rel="stylesheet" href="modules/base/base.css">',
-      '<script src="preview/mock.js"></script>',
-      '<script src="modules/base/base.js"></script>',
-      "<body>\n<p>hi</p>\n<script src=\"preview/mock.js\"></script>",
-    ]) {
-      if (!preview.includes(wanted)) throw new Error("selftest: preview is missing " + JSON.stringify(wanted));
-    }
-    if (preview.includes("/assets/")) throw new Error("selftest: preview still points at absolute /assets/");
-    cases.push("preview");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -378,21 +332,7 @@ function isEntryPoint() {
 
 if (isEntryPoint()) {
   const args = process.argv.slice(2);
-  if (args.includes("--preview")) {
-    const rest = args.filter((arg) => arg !== "--preview");
-    if (rest.length > 0) {
-      console.error("assemble-console: --preview takes no other arguments");
-      process.exit(2);
-    }
-    try {
-      const target = join(ROOT, CONSOLE_DIR, "preview.html");
-      writeFileSync(target, assemblePreview());
-      console.log(`assemble-console: 已生成 ${CONSOLE_DIR}/preview.html`);
-    } catch (error) {
-      console.error(error.message);
-      process.exit(1);
-    }
-  } else if (args.includes("--self-test")) {
+if (args.includes("--self-test")) {
     try {
       const cases = selfTest();
       console.log(`assemble-console: selftest ok (${cases.length} guard cases)`);

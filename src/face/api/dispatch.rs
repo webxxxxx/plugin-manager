@@ -10,7 +10,7 @@ pub(super) fn handler_for(name: &str) -> Option<HandlerKind> {
         .iter()
         .chain(API_JSON_HANDLERS)
         .chain(API_QUIET_HANDLERS)
-        .chain(orchestrate::HANDLERS)
+        .chain(flow::HANDLERS)
         .find(|(candidate, _)| *candidate == name)
         .map(|(_, handler)| *handler)
 }

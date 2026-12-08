@@ -1,5 +1,5 @@
 // flow/2.0 编辑器模型（P2-A）：只维护一套 `graph.nodes/edges`，不碰 DOM，
-// 也不认识 v1 的 `flow.steps`。
+// 也不认识 v1 的步骤文档。
 //
 // 文档对象就是磁盘上的 IR：`toJSON()` 返回可保存的整份文档；`contentJSON()`
 // 去掉 layout / meta / extensions，用它可以验证“移动节点不改变内容哈希”。

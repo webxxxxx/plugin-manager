@@ -66,7 +66,7 @@ pub fn parse(value: Value) -> Result<FlowDoc, Vec<Issue>> {
     }
 }
 
-/// v1 文档（`flow.steps`，没有 `ir`）与 `flow/1.x` 在这里明确拒绝：
+/// v1 文档（没有 `ir`）与 `flow/1.x` 在这里明确拒绝：
 /// 不转换、不静默升级。旧文件只能被重写成 `flow/2.0`。
 fn legacy(value: &Value) -> Option<Issue> {
     let object = value.as_object()?;
@@ -81,12 +81,12 @@ fn legacy(value: &Value) -> Option<Issue> {
         None if object.contains_key("steps") => Some(Issue::new(
             "/ir",
             "flow.ir",
-            "v1 的 flow.steps 文档不再支持：只接受 flow/2.0，不转换、不迁移",
+            "v1 文档不再支持：只接受 flow/2.0，不转换、不迁移",
         )),
         None => Some(Issue::new(
             "/ir",
             "flow.ir",
-            "缺少 ir：只接受 flow/2.0；v1 的 flow.steps 文档不再支持",
+            "缺少 ir：只接受 flow/2.0；v1 文档不再支持",
         )),
     }
 }
@@ -948,7 +948,7 @@ mod tests {
 
     #[test]
     fn a_steps_document_without_ir_is_rejected_as_v1() {
-        // v1 的 `flow.steps` 文档没有 `ir`：必须在 schema 之前就明确拒绝，
+        // v1 文档没有 `ir`：必须在 schema 之前就明确拒绝，
         // 不能报成「缺字段」那种让人以为补个字段就行的错误。
         let issues = parse(json!({
             "id": "legacy",
@@ -959,7 +959,7 @@ mod tests {
         assert_eq!(issues.len(), 1);
         assert_eq!(issues[0].code, "flow.ir");
         assert!(
-            issues[0].detail.contains("flow.steps"),
+            issues[0].detail.contains("v1 文档不再支持"),
             "{}",
             issues[0].detail
         );

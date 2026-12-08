@@ -74,110 +74,6 @@ impl Daemon {
                 }
                 continue;
             }
-            #[cfg(feature = "flow")]
-            if let pending::Command::FlowUpsert(flow) = &mut entry.command {
-                let mut response = None;
-                let mut keep = false;
-                match &mut flow.phase {
-                    pending::FlowPhase::UpsertReload(reload, prepared) => {
-                        match self.advance_reload_state(reload, clock) {
-                            None => keep = true,
-                            Some(_) => match crate::supervise::ops::flow_admin::accept_upsert(
-                                &self.host,
-                                &prepared.applied.id,
-                            ) {
-                                Ok(()) => {
-                                    response = Some(rpc::ok(
-                                        entry.id.clone(),
-                                        json!({
-                                            "id": prepared.applied.id,
-                                            "replaced": prepared.applied.replaced,
-                                            "path": prepared.applied.path,
-                                        }),
-                                    ));
-                                }
-                                Err(error) => {
-                                    crate::supervise::ops::flow_admin::restore_upsert(prepared);
-                                    match self.host.reload_begin() {
-                                        Ok(plan) => {
-                                            flow.phase = pending::FlowPhase::UpsertRollback(
-                                                pending::PendingReload::from_plan(plan),
-                                                error,
-                                            );
-                                            keep = true;
-                                        }
-                                        Err(reload_error) => {
-                                            log::record(
-                                                log::Level::Error,
-                                                &format!(
-                                                    "flow.upsert: rollback reload failed: {}",
-                                                    reload_error.detail()
-                                                ),
-                                            );
-                                            response = Some(problem_response(
-                                                entry.id.clone(),
-                                                -32023,
-                                                error,
-                                            ));
-                                        }
-                                    }
-                                }
-                            },
-                        }
-                    }
-                    pending::FlowPhase::UpsertRollback(reload, error) => {
-                        match self.advance_reload_state(reload, clock) {
-                            None => keep = true,
-                            Some(_) => {
-                                let error = std::mem::replace(
-                                    error,
-                                    Problem::Internal.error("flow rollback finished"),
-                                );
-                                response = Some(problem_response(entry.id.clone(), -32023, error));
-                            }
-                        }
-                    }
-                    pending::FlowPhase::DeleteReload(_) => {}
-                }
-                match response {
-                    Some(response) => {
-                        entry.reply.send(rpc::to_line(&stamp_call(response, call)));
-                    }
-                    None => {
-                        if keep {
-                            self.pending.insert(call, entry);
-                        }
-                    }
-                }
-                continue;
-            }
-            #[cfg(feature = "flow")]
-            if let pending::Command::FlowDelete(flow) = &mut entry.command {
-                let mut response = None;
-                let mut keep = false;
-                if let pending::FlowPhase::DeleteReload(reload) = &mut flow.phase {
-                    match self.advance_reload_state(reload, clock) {
-                        None => keep = true,
-                        Some(_) => {
-                            response = Some(rpc::ok(
-                                entry.id.clone(),
-                                json!({ "id": flow.id, "deleted": true }),
-                            ));
-                        }
-                    }
-                }
-                match response {
-                    Some(response) => {
-                        entry.reply.send(rpc::to_line(&stamp_call(response, call)));
-                    }
-                    None => {
-                        if keep {
-                            self.pending.insert(call, entry);
-                        }
-                    }
-                }
-                continue;
-            }
             let code = pending::Command::error_code(&entry.command);
             let outcome: Option<Result<Status, ProblemError>> = match &mut entry.command {
                 pending::Command::Start { plan } => {
@@ -224,10 +120,6 @@ impl Daemon {
                 // keeps the match exhaustive.
                 pending::Command::Reload(_) => None,
                 pending::Command::InstallStart { .. } => None,
-                #[cfg(feature = "flow")]
-                pending::Command::FlowUpsert(_) => None,
-                #[cfg(feature = "flow")]
-                pending::Command::FlowDelete(_) => None,
             };
             match outcome {
                 Some(Ok(status)) => {
@@ -291,9 +183,6 @@ impl Daemon {
             if !state.applied {
                 let desired = std::mem::take(&mut state.desired);
                 let (added, updated) = self.host.apply_definitions(desired);
-                #[cfg(feature = "flow")]
-                self.host
-                    .set_definition_origins(std::mem::take(&mut state.origins));
                 state.added = added;
                 state.updated = updated;
                 state.starts = state
@@ -341,8 +230,6 @@ impl Daemon {
             }
             self.host.sweep_runtime_records();
             self.bump_catalog();
-            #[cfg(feature = "flow")]
-            crate::supervise::ops::flow::sync(&mut self.host, &mut self.engine, clock);
             done = Some(json!({
                 "added": state.added.clone(),
                 "removed": state.removed.clone(),

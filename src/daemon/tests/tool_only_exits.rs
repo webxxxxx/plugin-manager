@@ -81,7 +81,7 @@ fn a_tool_only_package_is_absent_from_every_service_list() {
         #[cfg(feature = "flow")]
         let snapshot = crate::daemon::console_events::snapshot(
             &daemon.host,
-            &daemon.engine,
+            &daemon.flow,
             now(),
             &daemon.config,
         );
@@ -235,7 +235,7 @@ fn an_ordinary_plugin_still_appears_on_every_surface() {
         #[cfg(feature = "flow")]
         let snapshot = crate::daemon::console_events::snapshot(
             &daemon.host,
-            &daemon.engine,
+            &daemon.flow,
             now(),
             &daemon.config,
         );

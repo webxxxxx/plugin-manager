@@ -805,24 +805,24 @@ fn the_thread_term_counts_the_loops_not_the_connections() {
     assert_eq!(more.threads(), limits.threads());
 }
 
-/// 部署档上限是 flow 预算的最后一层：写大了被夹回去，并在报告里留一行
-/// `profile-cap`，operator 能看出「我写的 64 并行为什么变成 2」（#727）。
+/// 部署档上限是 journal 预算的最后一层：写大了被夹回去，并在报告里留一行
+/// `profile-cap`，operator 能看出「我写的值为什么变小了」（#727）。
 #[test]
 fn the_deployment_profile_clamps_flow_budgets_and_reports_each_rewrite() {
     use crate::platform::profile::DeploymentProfile;
 
     let settings = Settings {
         mem_budget_bytes: Some(128 * MIB),
-        flow_parallel_steps: Some(64),
-        flow_cache_max: Some(1_000_000),
+        flow_journal_max_events: Some(1_000_000),
+        flow_journal_max_bytes: Some(0),
         ..Settings::default()
     };
     let derived = derive_with(&settings, &ResourceProfile::default());
 
     assert_eq!(derived.deployment.profile, DeploymentProfile::Edge);
-    assert_eq!(derived.deployment.caps.max_parallel_steps, 2);
-    assert_eq!(derived.flow.parallel_steps, 2);
-    assert_eq!(derived.flow.cache_max, 100);
+    assert_eq!(derived.deployment.caps.journal_max_events, 5_000);
+    assert_eq!(derived.flow.journal.max_events, 5_000);
+    assert_eq!(derived.flow.journal.max_bytes, MIB);
 
     let clips: Vec<_> = derived
         .report
@@ -831,12 +831,14 @@ fn the_deployment_profile_clamps_flow_budgets_and_reports_each_rewrite() {
         .filter(|note| note.reason == OverrideReason::ProfileCap)
         .collect();
     assert_eq!(clips.len(), 2, "two rewrites: {clips:?}");
-    assert!(clips.iter().any(|note| note.key == "flow_parallel_steps"
-        && note.configured == 64
-        && note.effective == 2));
     assert!(clips
         .iter()
-        .any(|note| note.key == "flow_cache_max" && note.effective == 100));
+        .any(|note| note.key == "flow_journal_max_events"
+            && note.configured == 1_000_000
+            && note.effective == 5_000));
+    assert!(clips
+        .iter()
+        .any(|note| note.key == "flow_journal_max_bytes" && note.effective == MIB));
 }
 
 /// 显式指定的档位优先于内存预算推导；预算只缩放档位表。
@@ -852,7 +854,7 @@ fn an_explicit_profile_beats_the_budget_derivation() {
     let derived = derive_with(&settings, &ResourceProfile::default());
 
     assert_eq!(derived.deployment.profile, DeploymentProfile::Server);
-    assert_eq!(derived.deployment.caps.max_parallel_steps, 32);
+    assert_eq!(derived.deployment.caps.max_nodes, 128);
     assert!(!derived
         .report
         .notes

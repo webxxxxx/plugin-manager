@@ -5,19 +5,18 @@
 //! matched the `flow.` prefix; an unknown suffix here is the same `-32601` the
 //! main parser's default arm returns.
 
-use serde_json::{json, Value};
+use serde_json::Value;
 
 use crate::flow::event::RecoveryAction;
 use crate::kernel::failure::Problem;
-use crate::supervise::ops::flow_admin::Precondition;
 use crate::wire::message::rpc;
 
 use super::control::{log_tail, required_string, Command};
 
 /// v4 控制面命令（#726）。
 ///
-/// 方法名用 `flow.def*` / `flow.runs.*`，与 v1 的 `flow.list` / `flow.runs`
-/// 并存到旧引擎删除；两边不共享参数形状，免得一个改名把另一边的调用点带崩。
+/// 方法名用 `flow.def*` / `flow.runs.*`；v1 的 `flow.list` / `flow.runs` 已
+/// 随旧引擎删除，控制面现在只有这一套名字。
 #[derive(Debug)]
 pub(crate) enum FlowCommand {
     /// flows 目录的 roster。
@@ -104,6 +103,10 @@ pub(crate) enum FlowCommand {
         id: String,
         armed: bool,
     },
+    /// 可被 `uses` 命中的步骤目标（P4 起由 daemon 直接投影 registry）。
+    Targets {
+        service: Option<String>,
+    },
 }
 
 /// Parse one `flow.*` request.
@@ -117,220 +120,14 @@ pub(crate) fn parse(
     // 先留一份，别让后续错误丢成无名。
     let rpc_id = id.clone();
     match method {
-        "flow.list" => Ok(Command::FlowList),
-        "flow.get" => Ok(Command::FlowGet {
-            flow: required_string(id, params, "id", "flow.get requires id")?,
-        }),
-        "flow.runs" => Ok(Command::FlowRuns {
-            flow: optional_string(params, "flow"),
-            state: run_state(id.clone(), params)?,
-            limit: run_limit(id.clone(), params)?,
-        }),
-        "flow.run" => Ok(Command::FlowRun {
-            run: required_string(id, params, "id", "flow.run requires id")?,
-        }),
-        "flow.run.input" => Ok(Command::FlowRunInput {
-            run: required_string(id, params, "id", "flow.run.input requires id")?,
-        }),
-        "flow.estimate" => Ok(Command::FlowEstimate {
-            definition: required_object(
-                id,
-                params,
-                "definition",
-                "flow.estimate requires a definition object",
-            )?,
-        }),
-        "flow.stats" => Ok(Command::FlowStats {
-            flow: optional_string(params, "flow"),
-            since_secs: optional_u64(id.clone(), params, "since_secs")?,
-        }),
-        "flow.run.delete" => Ok(Command::FlowRunDelete {
-            run: required_string(id, params, "id", "flow.run.delete requires id")?,
-        }),
-        "flow.runs.clear_all" => Ok(Command::FlowRunsClearAll),
-        "flow.cancel" => Ok(Command::FlowCancel {
-            run: required_string(id, params, "id", "flow.cancel requires id")?,
-        }),
-        "flow.pause" => Ok(Command::FlowPause {
-            run: required_string(id, params, "id", "flow.pause requires id")?,
-        }),
-        "flow.continue" => Ok(Command::FlowContinue {
-            run: required_string(id, params, "id", "flow.continue requires id")?,
-        }),
-        "flow.trigger" => {
-            let flow = required_string(id.clone(), params, "flow", "flow.trigger requires flow")?;
-            let input = match params.get("input") {
-                None | Some(Value::Null) => json!({}),
-                Some(value) if value.is_object() => value.clone(),
-                Some(_) => {
-                    return Err(rpc::err_data(
-                        id,
-                        -32602,
-                        "flow.trigger input must be a JSON object",
-                        Problem::Invalid.error_data(),
-                    ))
-                }
-            };
-            Ok(Command::FlowTrigger { flow, input })
-        }
-        "flow.validate" => Ok(Command::FlowValidate {
-            definition: required_object(
-                id,
-                params,
-                "definition",
-                "flow.validate requires a definition object",
-            )?,
-        }),
-        "flow.targets" => Ok(Command::FlowTargets {
+        "flow.targets" => Ok(v4(FlowCommand::Targets {
             service: optional_string(params, "service"),
-        }),
+        })),
         "flow.logs" => {
             let (lines, level) = log_tail(id, params)?;
             Ok(Command::FlowLogs { lines, level })
         }
         "flow.logs.clear" => Ok(Command::FlowLogsClear),
-        "flow.upsert" => Ok(Command::FlowUpsert(
-            required_object(
-                id,
-                params,
-                "definition",
-                "flow.upsert requires a definition object",
-            )?,
-            Precondition {
-                if_match: optional_string(params, "if_match"),
-                required: params
-                    .get("require_if_match")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false),
-            },
-        )),
-        "flow.delete" => Ok(Command::FlowDelete {
-            id: required_string(id.clone(), params, "id", "flow.delete requires id")?,
-            force: params
-                .get("force")
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
-        }),
-        "flow.migrate" => Ok(Command::FlowMigrate(
-            params
-                .get("apply")
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
-        )),
-        "flow.approve" => Ok(Command::FlowApprove {
-            run: params
-                .get("id")
-                .or_else(|| params.get("run"))
-                .and_then(Value::as_str)
-                .map(str::to_string)
-                .ok_or_else(|| {
-                    rpc::err_data(
-                        id.clone(),
-                        -32602,
-                        "flow.approve requires id or run",
-                        Problem::Invalid.error_data(),
-                    )
-                })?,
-            note: optional_string(params, "note"),
-        }),
-        "flow.recover" => {
-            let action = match params.get("action").and_then(Value::as_str) {
-                Some("retry") => crate::orchestrate::ops::journal::RecoveryAction::Retry,
-                Some("fail") => crate::orchestrate::ops::journal::RecoveryAction::Fail,
-                Some("success") => crate::orchestrate::ops::journal::RecoveryAction::Success,
-                Some(other) => {
-                    return Err(rpc::err_data(
-                        id.clone(),
-                        -32602,
-                        &format!("flow.recover action must be retry|fail|success, got {other:?}"),
-                        Problem::Invalid.error_data(),
-                    ))
-                }
-                None => {
-                    return Err(rpc::err_data(
-                        id.clone(),
-                        -32602,
-                        "flow.recover requires action: retry|fail|success",
-                        Problem::Invalid.error_data(),
-                    ))
-                }
-            };
-            Ok(Command::FlowRecover {
-                run: params
-                    .get("id")
-                    .or_else(|| params.get("run"))
-                    .and_then(Value::as_str)
-                    .map(str::to_string)
-                    .ok_or_else(|| {
-                        rpc::err_data(
-                            id.clone(),
-                            -32602,
-                            "flow.recover requires id or run",
-                            Problem::Invalid.error_data(),
-                        )
-                    })?,
-                step: optional_string(params, "step"),
-                item: params.get("item").and_then(Value::as_u64),
-                action,
-                // 显式 null 也是一次合法输出（ADR-0055 §6）：只有键不存在才是缺。
-                output: params.get("output").cloned(),
-                note: optional_string(params, "note"),
-            })
-        }
-        "flow.replay" => Ok(Command::FlowReplay {
-            run: params
-                .get("id")
-                .or_else(|| params.get("run"))
-                .and_then(Value::as_str)
-                .map(str::to_string)
-                .ok_or_else(|| {
-                    rpc::err_data(
-                        id.clone(),
-                        -32602,
-                        "flow.replay requires id or run",
-                        Problem::Invalid.error_data(),
-                    )
-                })?,
-            verify: params
-                .get("verify")
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
-        }),
-        "flow.journal.compact" => Ok(Command::FlowJournalCompact {
-            run: params
-                .get("id")
-                .or_else(|| params.get("run"))
-                .and_then(Value::as_str)
-                .map(str::to_string)
-                .ok_or_else(|| {
-                    rpc::err_data(
-                        id.clone(),
-                        -32602,
-                        "flow.journal.compact requires id or run",
-                        Problem::Invalid.error_data(),
-                    )
-                })?,
-        }),
-        "flow.resume" => Ok(Command::FlowResume {
-            run: params
-                .get("id")
-                .or_else(|| params.get("run"))
-                .and_then(Value::as_str)
-                .map(str::to_string)
-                .ok_or_else(|| {
-                    rpc::err_data(
-                        id.clone(),
-                        -32602,
-                        "flow.resume requires id or run",
-                        Problem::Invalid.error_data(),
-                    )
-                })?,
-            from: optional_string(params, "from"),
-            force: params
-                .get("force")
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
-        }),
         "flow.defs" => Ok(v4(FlowCommand::Defs)),
         "flow.def" => Ok(v4(FlowCommand::Def {
             id: required_string(id, params, "id", "flow.def requires id")?,
@@ -512,30 +309,9 @@ fn required_bool(
     }
 }
 
-/// 把 v4 命令装进 `Command`；装箱让 v1 的小分支不被 v4 的参数表撑大。
+/// 把 v4 命令装进 `Command`；装箱让 `Command` 的其它分支不被 v4 的参数表撑大。
 fn v4(command: FlowCommand) -> Command {
     Command::FlowV4(Box::new(command))
-}
-
-/// 可选的正整数秒（`flow.stats` 的 `since_secs`）；0 与负数都算非法。
-#[allow(clippy::result_large_err)] // The response is the wire value.
-fn optional_u64(
-    id: Option<Value>,
-    params: &Value,
-    key: &str,
-) -> Result<Option<u64>, rpc::Response> {
-    match params.get(key) {
-        None | Some(Value::Null) => Ok(None),
-        Some(value) => match value.as_u64().filter(|value| *value > 0) {
-            Some(value) => Ok(Some(value)),
-            None => Err(rpc::err_data(
-                id,
-                -32602,
-                &format!("{key} must be a positive integer"),
-                Problem::Invalid.error_data(),
-            )),
-        },
-    }
 }
 
 #[allow(clippy::result_large_err)] // The response is the wire value, not an allocation per request.
@@ -556,33 +332,7 @@ fn required_object(
     }
 }
 
-/// The five run states `flow.runs` may filter on. An unknown state is a
-/// parameter error, not an empty result that reads as "no runs".
-const RUN_STATES: [&str; 6] = [
-    "queued",
-    "running",
-    "paused",
-    "succeeded",
-    "failed",
-    "cancelled",
-];
-
-#[allow(clippy::result_large_err)] // The response is the wire value.
-fn run_state(id: Option<Value>, params: &Value) -> Result<Option<String>, rpc::Response> {
-    match params.get("state") {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::String(state)) if RUN_STATES.contains(&state.as_str()) => {
-            Ok(Some(state.clone()))
-        }
-        Some(_) => Err(rpc::err_data(
-            id,
-            -32602,
-            &format!("state must be one of {}", RUN_STATES.join(", ")),
-            Problem::Invalid.error_data(),
-        )),
-    }
-}
-
+/// `flow.runs.list` 的 `limit` 上限；daemon 侧同一份上限。
 const MAX_RUN_FILTER: u64 = 1000;
 
 #[allow(clippy::result_large_err)] // The response is the wire value.

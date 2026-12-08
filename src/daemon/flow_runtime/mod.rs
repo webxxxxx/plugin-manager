@@ -10,6 +10,7 @@
 //! run 是 journal，不是内存对象：进程重启后 [`FlowRuntime::recover`] 逐条重放，
 //! 未结束的重新起线程继续跑（引擎自己会把崩溃中的在飞调用写成 paused）。
 
+mod control;
 mod host;
 mod log;
 mod worker;
@@ -26,7 +27,6 @@ use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::daemon::blocking::{BoundedPool, HostTask};
-use crate::daemon::flow::ControlCall;
 use crate::flow::binding::{self, BindRequest, Bindings};
 use crate::flow::catalog::Catalog;
 use crate::flow::compile::{self, Plan};
@@ -53,6 +53,8 @@ use crate::supervise::ops::host::Supervisor;
 
 use host::HostRequest;
 use worker::{Command, RunSpec};
+
+pub(in crate::daemon) use control::{ControlCall, ControlWaiter};
 
 /// `GET /api/v1/runs` 默认一页多少条。
 pub const RUNS_PAGE: usize = 50;

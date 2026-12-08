@@ -152,9 +152,15 @@ fn serves_the_embedded_console() {
         html.contains("function confirmAction") && html.contains("alertdialog"),
         "deletes ask in the console dialog"
     );
+    // 只看插件列表的表头：编排页的运行记录表另有「运行」列。
+    let plugin_head = html
+        .split("id=\"thead\"")
+        .nth(1)
+        .and_then(|rest| rest.split("</thead>").next())
+        .unwrap_or_default();
     assert!(
-        html.contains(r#"<th scope="col">状态</th>"#)
-            && !html.contains(r#"<th scope="col">运行</th>"#),
+        plugin_head.contains(r#"<th scope="col">状态</th>"#)
+            && !plugin_head.contains(r#"<th scope="col">运行</th>"#),
         "the plugin list names the state column 状态"
     );
     // Entering the app and its config are separate entries: the name/tile opens
@@ -300,9 +306,6 @@ fn serves_the_embedded_console() {
             && !html.contains("function canRetryStep")
             && !html.contains("function retryPlanFor")
             && !html.contains("function retryStep")
-            && !html.contains("function openTrigger")
-            && !html.contains("function openTriggerEditor")
-            && !html.contains("function openRunHistory")
             && !html.contains("?force=1")
             && html.contains("function connectConsole")
             && html.contains("new WebSocket(")

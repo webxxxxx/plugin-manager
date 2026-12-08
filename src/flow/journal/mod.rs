@@ -1,6 +1,6 @@
 //! v4 run 的 journal 存储（P1-A，#720）。
 //!
-//! 存储层从 v1 的 `orchestrate::ops::journal` 移植：append-only segment、
+//! 存储层从 v1 实现移植：append-only segment、
 //! `journal.meta`、snapshot、fsync 策略、compact、gap 检测与 reader 的行为不变；
 //! 事件 schema 换成 [`crate::flow::event`] 的 v4 形状（ADR-0055）。
 //!

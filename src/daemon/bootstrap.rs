@@ -56,12 +56,6 @@ pub fn run(conf: Option<PathBuf>) -> i32 {
     // from the value `ensure_conf` just materialized keeps the first start on
     // the same roots as every later start (ADR-0023).
     let config = Arc::new(preloaded.rebind(settings, Some(config_path.clone())));
-    // #490: the database backend is a config value and an enum branch only.
-    // Refuse it at startup instead of quietly writing files under a `db` value.
-    if config.settings.flow().store == crate::platform::settings::FlowStore::Db {
-        eprintln!("svcd: flow_runs_store = db is not implemented in this version; use file");
-        return 1;
-    }
     // One clock for the whole run: the log writer keeps a copy for its time
     // column, the supervisor loop keeps the `Now` pairs (ADR-0022).
     let clock = Clock::boot();
@@ -146,16 +140,9 @@ pub fn run(conf: Option<PathBuf>) -> i32 {
         warn!("boot_scan_wait_ms is ignored: services.d is scanned at boot without waiting");
     }
 
-    let mut loaded = definition::load_services(
-        &config.paths.services_dir,
-        &config.paths.flows_dir,
-        &config.limits,
-    );
+    let mut loaded = definition::load_services(&config.paths.services_dir, &config.limits);
     for issue in &loaded.issues {
         warn!("warning: {}", issue);
-    }
-    for notice in &loaded.notices {
-        warn!("{}", notice);
     }
 
     // The default plugin root is created here so its volume can be measured
@@ -190,15 +177,6 @@ pub fn run(conf: Option<PathBuf>) -> i32 {
         if let Err(error) = loaded.registry.insert(service) {
             warn!("plugin: {}", error);
         }
-    }
-
-    // Second phase for flow definitions: targets may live in a plugin that was
-    // only just scanned, and a flow cycle is only visible once every file (and
-    // plugin) is in the registry. Rejected flows are dropped individually.
-    let flow_issues =
-        definition::resolve_flow_services(&mut loaded.registry, &loaded.sources, &config.limits);
-    for issue in &flow_issues {
-        warn!("warning: {}", issue);
     }
 
     // The supervisor's pending management queue depth is derived with the rest
@@ -291,11 +269,8 @@ pub fn run(conf: Option<PathBuf>) -> i32 {
         console,
         wake,
         flow,
-        clock.epoch_ms(),
     );
     daemon.host.set_raw_hub(raw_hub.clone());
-    #[cfg(feature = "flow")]
-    daemon.host.set_definition_origins(loaded.sources);
     {
         let reactor = match Reactor::start() {
             Ok(reactor) => Some(reactor),
@@ -314,24 +289,11 @@ pub fn run(conf: Option<PathBuf>) -> i32 {
     }
     daemon.host.adopt_runtime(clock.now());
     daemon.host.sweep_runtime_records();
-    // Repair interrupted run files and seed the management ring before the
-    // loop starts (`queued`/`running` files cannot be resumed, #490).
-    #[cfg(feature = "flow")]
-    {
-        // journal 是权威：先按 journal 恢复 run，再装 triggers（#692）。
-        let source = crate::supervise::ops::flow::PlanSource { host: &daemon.host };
-        daemon.engine.restore(&clock, &source);
-    }
     crate::platform::host::signal::install();
     daemon.host.start_enabled(&clock);
     // v4 run 以 journal 为权威：服务起来之后重放未结束的 run，把线程接回去。
     #[cfg(feature = "flow")]
     daemon.flow.recover();
-    // Composite services have no slot, so the supervisor's boot-start pass
-    // skips them; the flow engine installs their triggers and marks them
-    // Running here.
-    #[cfg(feature = "flow")]
-    crate::supervise::ops::flow::sync(&mut daemon.host, &mut daemon.engine, &clock);
     daemon.event_loop(&clock);
     // The supervisor loop has returned and no reply can arrive after this
     // point. The server loop drains queued control replies before the process

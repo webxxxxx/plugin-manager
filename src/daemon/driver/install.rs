@@ -267,8 +267,6 @@ impl Daemon {
                     deadline: Instant::now() + pending::INSTALL_DEADLINE,
                     command: pending::Command::Reload(pending::PendingReload {
                         desired: plan.desired,
-                        #[cfg(feature = "flow")]
-                        origins: plan.origins,
                         stops: plan.stops,
                         stop: None,
                         removed: plan.removed,
@@ -295,98 +293,6 @@ impl Daemon {
         }
         let (sender, _receiver) = std::sync::mpsc::channel();
         self.begin_reload(call, None, channel::Reply::plain(sender));
-    }
-
-    #[cfg(feature = "flow")]
-    pub(crate) fn begin_flow_upsert(
-        &mut self,
-        definition: Value,
-        precondition: crate::supervise::ops::flow_admin::Precondition,
-        call: CallId,
-        id: Option<Value>,
-        reply: channel::Reply,
-    ) {
-        let prepared = match crate::supervise::ops::flow_admin::prepare_upsert(
-            &self.host,
-            &definition,
-            &precondition,
-        ) {
-            Ok(prepared) => prepared,
-            Err(error) => {
-                let response = problem_response(id, -32023, error);
-                reply.send(rpc::to_line(&stamp_call(response, call)));
-                return;
-            }
-        };
-        match self.host.reload_begin() {
-            Ok(plan) => {
-                let flow = prepared.applied.id.clone();
-                self.pending.insert(
-                    call,
-                    pending::PendingEntry {
-                        reply,
-                        id,
-                        deadline: Instant::now() + pending::INSTALL_DEADLINE,
-                        command: pending::Command::FlowUpsert(pending::PendingFlow {
-                            id: flow,
-                            phase: pending::FlowPhase::UpsertReload(
-                                pending::PendingReload::from_plan(plan),
-                                prepared,
-                            ),
-                        }),
-                    },
-                );
-            }
-            Err(error) => {
-                crate::supervise::ops::flow_admin::restore_upsert(&prepared);
-                let response = problem_response(id, -32023, error);
-                reply.send(rpc::to_line(&stamp_call(response, call)));
-            }
-        }
-    }
-
-    #[cfg(feature = "flow")]
-    pub(crate) fn begin_flow_delete(
-        &mut self,
-        flow: String,
-        force: bool,
-        call: CallId,
-        id: Option<Value>,
-        reply: channel::Reply,
-        clock: &Clock,
-    ) {
-        match crate::supervise::ops::flow_admin::prepare_delete(
-            &mut self.host,
-            &mut self.engine,
-            clock,
-            &flow,
-            force,
-        ) {
-            Ok(_) => match self.host.reload_begin() {
-                Ok(plan) => self.pending.insert(
-                    call,
-                    pending::PendingEntry {
-                        reply,
-                        id,
-                        deadline: Instant::now() + pending::INSTALL_DEADLINE,
-                        command: pending::Command::FlowDelete(pending::PendingFlow {
-                            id: flow,
-                            phase: pending::FlowPhase::DeleteReload(
-                                pending::PendingReload::from_plan(plan),
-                            ),
-                        }),
-                    },
-                ),
-                Err(error) => {
-                    let response = problem_response(id, -32023, error);
-                    reply.send(rpc::to_line(&stamp_call(response, call)));
-                }
-            },
-            Err(error) => {
-                let response = problem_response(id, -32023, error);
-                reply.send(rpc::to_line(&stamp_call(response, call)));
-            }
-        }
     }
 
     /// install 的第一段：登记 pending，把 verify 交给宿主池。
@@ -427,8 +333,8 @@ impl Daemon {
         }
     }
 
-    /// start/stop/restart 的入口：flow 仍同步（它们不等待 slot），其余登记
-    /// pending，由 `advance_lifecycles` 在后续轮次推进。
+    /// start/stop/restart 的入口：只登记 pending，由 `advance_lifecycles`
+    /// 在后续轮次推进。
     pub(crate) fn begin_lifecycle(
         &mut self,
         op: ServiceOp,
@@ -438,27 +344,6 @@ impl Daemon {
         reply: channel::Reply,
         clock: &Clock,
     ) {
-        #[cfg(feature = "flow")]
-        if crate::supervise::ops::flow::is_flow(&self.host, &service) {
-            use crate::supervise::ops::flow;
-            let (host, engine) = (&mut self.host, &mut self.engine);
-            let result = match op {
-                ServiceOp::Start => flow::start(host, engine, &service, clock),
-                ServiceOp::Stop => flow::stop(host, engine, &service, clock),
-                ServiceOp::Restart => flow::restart(host, engine, &service, clock),
-            };
-            let code = match op {
-                ServiceOp::Start => -32003,
-                ServiceOp::Stop => -32004,
-                ServiceOp::Restart => -32010,
-            };
-            let response = match result {
-                Ok(status) => rpc::ok(id, status_json(status)),
-                Err(error) => problem_response(id, code, error),
-            };
-            reply.send(rpc::to_line(&stamp_call(response, call)));
-            return;
-        }
         let command = match op {
             ServiceOp::Start => match self.host.start_service_begin(&service, clock) {
                 Ok(plan) => pending::Command::Start { plan },
