@@ -462,6 +462,15 @@ pub const FLOW_TOOLS: &[ManagementTool] = &[
         idempotent: false,
     },
     ManagementTool {
+        name: "svcd.flow_compact",
+        description: "压缩一条停在 journal 上限的 run 的 journal 并继续；已经 compact 到底时是 409。",
+        input_schema: r#"{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}"#,
+        method: "flow.runs.compact",
+        tier: Endpoint::User,
+        effect: ToolEffect::Write,
+        idempotent: false,
+    },
+    ManagementTool {
         name: "svcd.flow_run_delete",
         description: "删除一条已结束 run 的记录；运行中的是 409。",
         input_schema: r#"{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}"#,

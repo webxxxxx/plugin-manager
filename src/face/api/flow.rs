@@ -58,6 +58,8 @@ pub(super) static ROUTES: &[routes::ApiRouteDef] = &[
     routes::ApiRouteDef::json("POST", "/api/v1/runs/{id}/cancel", "flow_cancel"),
     routes::ApiRouteDef::json("POST", "/api/v1/runs/{id}/pause", "flow_pause"),
     routes::ApiRouteDef::json("POST", "/api/v1/runs/{id}/continue", "flow_continue"),
+    // 压缩 paused(journal_limit) 的 journal 并继续（#800）。
+    routes::ApiRouteDef::json("POST", "/api/v1/runs/{id}/compact", "flow_compact"),
     routes::ApiRouteDef::json("POST", "/api/v1/runs/{id}/submit", "flow_submit"),
     routes::ApiRouteDef::json("POST", "/api/v1/runs/{id}/approve", "flow_approve"),
     routes::ApiRouteDef::json("POST", "/api/v1/runs/{id}/signal", "flow_signal"),
@@ -120,6 +122,7 @@ pub(super) static HANDLERS: &[(&str, HandlerKind)] = &[
         "flow_continue",
         HandlerKind::Response(ApiFace::flow_continue),
     ),
+    ("flow_compact", HandlerKind::Response(ApiFace::flow_compact)),
     ("flow_submit", HandlerKind::Response(ApiFace::flow_submit)),
     ("flow_approve", HandlerKind::Response(ApiFace::flow_approve)),
     ("flow_signal", HandlerKind::Response(ApiFace::flow_signal)),
@@ -388,14 +391,26 @@ impl ApiFace {
         )
     }
 
-    /// `POST /api/v1/runs/{id}/continue`：继续一条 `paused(manual)` 的 run。
-    /// 其它暂停原因（gate / wait_input / wait / interrupted）走各自入口，
-    /// 这里回 409；恢复不重跑已完成节点。
+    /// `POST /api/v1/runs/{id}/continue`：继续一条 `paused(manual)` 的 run；
+    /// `paused(journal_limit)` 会先 compact 再继续。其它暂停原因（gate /
+    /// wait_input / wait / interrupted）走各自入口，这里回 409；恢复不重跑
+    /// 已完成节点。
     pub(super) fn flow_continue(&self, call: &ApiCall<'_>) -> Response {
         flow_rpc_accepted(
             self,
             call,
             "flow.runs.continue",
+            json!({ "id": call.param("id") }),
+        )
+    }
+
+    /// `POST /api/v1/runs/{id}/compact`：压缩一条 `paused(journal_limit)` 的
+    /// journal 并继续；其它状态是 409，已经 compact 到底也是 409。
+    pub(super) fn flow_compact(&self, call: &ApiCall<'_>) -> Response {
+        flow_rpc_accepted(
+            self,
+            call,
+            "flow.runs.compact",
             json!({ "id": call.param("id") }),
         )
     }
@@ -553,6 +568,9 @@ impl ApiFace {
         absent(call)
     }
     pub(super) fn flow_continue(&self, call: &ApiCall<'_>) -> Response {
+        absent(call)
+    }
+    pub(super) fn flow_compact(&self, call: &ApiCall<'_>) -> Response {
         absent(call)
     }
     pub(super) fn flow_submit(&self, call: &ApiCall<'_>) -> Response {

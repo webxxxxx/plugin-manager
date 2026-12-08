@@ -42,7 +42,7 @@ use super::event::{
 };
 use super::expr::{self, EvalErrorKind, Expr, Limits, Scope};
 use super::form;
-use super::journal::{Boundary, Error as JournalError, JournalStore};
+use super::journal::{Error as JournalError, JournalStore, LimitHit};
 use super::policy::{self, CallCache, Clock, CompiledPolicy};
 use super::provider::{CallContext, CallError, Retry};
 use super::run::{ChildRef, NodeState, PauseReason, RunError, RunStatus, RunView};
@@ -50,8 +50,12 @@ use super::runlog::{LogError, RunLog};
 use super::stream::StreamSink;
 
 mod error;
+mod execute;
+mod limit;
 mod scope;
 
+use execute::execute;
+pub use limit::compact_journal;
 use scope::human_output;
 
 /// 能力调用 seam：run 起点解析一次，之后按解析结果派发。
@@ -79,8 +83,12 @@ pub use error::EngineError;
 enum NodeError {
     Run(RunError),
     Fatal(EngineError),
-    /// human / wait / gate 让整条 run 停进了 `paused`；向上展开，不结算节点。
+    /// human / wait / gate / journal 上限让整条 run 停进了 `paused`；向上展开，
+    /// 不结算节点、不写 run 终态。
     Paused,
+    /// journal 上限已经按 `on_exceed = fail` 判死；向上展开时把 error 交给
+    /// `execute`，等整张图的祖先节点都结算完再写 `run.failed`。
+    Halted(RunError),
     /// 子 run 停进了 paused；父 subflow 节点要把暂停信息写进父 run。
     ChildPaused(Box<ChildPause>),
 }
@@ -94,6 +102,8 @@ struct ChildPause {
     form: Option<Value>,
     deadline_ms: Option<u64>,
     signal: Option<String>,
+    /// 子 run 因 journal 上限暂停时的现场，原样转发给父视图。
+    journal_limit: Option<LimitHit>,
 }
 
 impl From<RunError> for NodeError {
@@ -298,6 +308,7 @@ fn append_manual_pause(log: &mut RunLog, epoch_ms: u64) -> Result<(), LogError> 
             signal: None,
             child_run: None,
             child_wait_id: None,
+            journal_limit: None,
         }),
         epoch_ms,
     )?;
@@ -380,6 +391,7 @@ fn enter_running(
                     signal: None,
                     child_run: None,
                     child_wait_id: None,
+                    journal_limit: None,
                 }),
                 epoch_ms,
             )?;
@@ -434,6 +446,11 @@ fn enter_running(
                     }
                     Ok(progressed)
                 }
+                // journal 上限暂停只由 `flow.runs.compact`（或 continue 的
+                // compact+continue）恢复：compact 成功后先写 `run.resumed` 再
+                // drive。这里绝不自动放行，否则重启/普通 drive 会绕过操作员，
+                // 变成「跑一个节点再暂停」的空转。
+                Some(PauseReason::JournalLimit) => Ok(false),
                 None => Err(EngineError::Invalid(
                     "run 在 paused 状态却没有 pause_reason".into(),
                 )),
@@ -595,89 +612,6 @@ fn first_unsafe_in_flight(view: &RunView, doc: &FlowDoc, prepared: &Prepared) ->
             }
         })
         .cloned()
-}
-
-/// 起跑到下一次暂停或终态；调用前 run 必须是 `running`。
-fn execute<R: CapabilityRouter>(
-    log: &mut RunLog,
-    doc: &FlowDoc,
-    plan: &Plan,
-    router: &mut R,
-    env: &mut Drive<'_>,
-    resolved: BTreeMap<String, ResolvedBinding>,
-    prepared: Prepared,
-) -> Result<RunView, EngineError> {
-    let frame = Frame {
-        input: log.view().input.clone().unwrap_or(Value::Null),
-        params: log
-            .view()
-            .params
-            .clone()
-            .unwrap_or_else(|| Value::Object(Default::default())),
-        consts: doc.constants.clone(),
-        item: None,
-        index: None,
-        state: None,
-        frame: None,
-        result: None,
-        child: None,
-    };
-    let run_deadline = env.deadline_ms;
-    let mut engine = Engine {
-        log,
-        router,
-        clock: env.clock,
-        cache: env.cache,
-        catalog: env.catalog,
-        resolved,
-        epoch_ms: env.epoch_ms,
-        recursion: env.recursion.clone(),
-        event_prefix: None,
-        cancel: env.cancel.clone(),
-        pause_token: env.pause.clone(),
-        eval_limits: env.eval,
-        deadline_ms: env.deadline_ms,
-    };
-    let seed = seed_for_prefix(engine.log.view(), None, engine.log.store())?;
-    let result = match engine.run_graph(
-        doc,
-        &prepared,
-        &doc.graph,
-        &plan.order,
-        &frame,
-        &BTreeMap::new(),
-        &seed,
-    ) {
-        Ok(result) => result,
-        Err(EngineError::Cancelled) => {
-            let timed_out = run_deadline.is_some_and(|deadline| engine.clock.now_ms() >= deadline);
-            let reason = if timed_out { "timeout" } else { "cancelled" };
-            engine.log.append(
-                EventKind::RunCancelled(RunCancelled {
-                    reason: Some(reason.into()),
-                }),
-                engine.epoch_ms,
-            )?;
-            engine.log.commit()?;
-            return Ok(engine.log.view().clone());
-        }
-        Err(error) => return Err(error),
-    };
-    if result.paused {
-        return Ok(engine.log.view().clone());
-    }
-    let terminal = match &result.error {
-        Some(error) => Terminal::Failed(error.clone()),
-        None => match output_of(doc, &result) {
-            Ok(output) => Terminal::Succeeded {
-                output,
-                partial: result.partial,
-            },
-            Err(error) => Terminal::Failed(error),
-        },
-    };
-    engine.finish(terminal)?;
-    Ok(engine.log.view().clone())
 }
 
 /// human 表单提交；同一个 `wait_id` 重复投递只返回当前视图。
@@ -1110,6 +1044,7 @@ fn child_pause_of(run_id: &str, view: &RunView) -> Result<ChildPause, EngineErro
         form: view.form.clone(),
         deadline_ms: view.deadline_ms,
         signal: view.signal.clone(),
+        journal_limit: view.journal_limit,
     })
 }
 
@@ -1136,6 +1071,7 @@ fn child_pause_event(parent_event: &str, info: &ChildPause) -> RunPaused {
             signal: None,
             child_run: Some(info.child_run.clone()),
             child_wait_id: None,
+            journal_limit: None,
         }
     } else {
         RunPaused {
@@ -1151,6 +1087,7 @@ fn child_pause_event(parent_event: &str, info: &ChildPause) -> RunPaused {
             signal: info.signal.clone(),
             child_run: Some(info.child_run.clone()),
             child_wait_id: info.child_wait_id.clone(),
+            journal_limit: info.journal_limit,
         }
     }
 }
@@ -1594,6 +1531,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
                 signal,
                 child_run: None,
                 child_wait_id: None,
+                journal_limit: None,
             }),
             self.epoch_ms,
         )?;
@@ -1649,6 +1587,8 @@ struct GraphResult {
     partial: bool,
     /// 图里有人停进了 `paused`；run 终态不能写。
     paused: bool,
+    /// journal 上限判死：等当前图展开后由 `execute` 写 `run.failed`。
+    halted: Option<RunError>,
 }
 
 impl GraphResult {
@@ -1660,6 +1600,19 @@ impl GraphResult {
             error: None,
             partial: false,
             paused: true,
+            halted: None,
+        }
+    }
+
+    fn halted(error: RunError) -> GraphResult {
+        GraphResult {
+            values: BTreeMap::new(),
+            nodes: BTreeMap::new(),
+            sinks: Value::Null,
+            error: None,
+            partial: false,
+            paused: false,
+            halted: Some(error),
         }
     }
 }
@@ -1822,6 +1775,8 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
                     Err(NodeError::Fatal(error)) => return Err(error),
                     // 暂停要把整条 run 交回调用方；当前图不再写任何终态。
                     Err(NodeError::Paused) => return Ok(GraphResult::paused()),
+                    // journal 上限判死：把 error 带回 `execute`，展开后再写终态。
+                    Err(NodeError::Halted(error)) => return Ok(GraphResult::halted(error)),
                     Err(NodeError::ChildPaused(_)) => {
                         return Err(EngineError::Invalid(
                             "子 run 暂停只能由 subflow 节点处理".into(),
@@ -1876,6 +1831,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
             error: untolerated,
             partial,
             paused: false,
+            halted: None,
         })
     }
 
@@ -2069,6 +2025,12 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
             }
             Err(NodeError::Fatal(error)) => Err(NodeError::Fatal(error)),
             Err(NodeError::Paused) => Err(NodeError::Paused),
+            // journal 上限判死：先结算 region 包装节点，再交给外层展开。
+            Err(NodeError::Halted(error)) => {
+                let attempt = self.attempt_of(&region.common.id);
+                self.fail_node(&region.common.id, attempt, error.clone())?;
+                Err(NodeError::Halted(error))
+            }
             Err(NodeError::ChildPaused(_)) => Err(NodeError::Fatal(EngineError::Invalid(
                 "子 run 暂停只能由 subflow 节点处理".into(),
             ))),
@@ -2252,6 +2214,9 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
             self.log.store(),
         )?;
         match self.run_graph(doc, prepared, body, &order, frame, outer, &seed) {
+            Ok(result) if result.halted.is_some() => {
+                Err(NodeError::Halted(result.halted.expect("halted")))
+            }
             Ok(result) if result.paused => Err(NodeError::Paused),
             Ok(result) => Ok(result),
             Err(error) => Err(NodeError::Fatal(error)),
@@ -2292,6 +2257,12 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
             }
             Err(NodeError::Fatal(error)) => Err(NodeError::Fatal(error)),
             Err(NodeError::Paused) => Err(NodeError::Paused),
+            // journal 上限判死：先结算 recursion 包装节点，再交给外层展开。
+            Err(NodeError::Halted(error)) => {
+                let attempt = self.attempt_of(&id);
+                self.fail_node(&id, attempt, error.clone())?;
+                Err(NodeError::Halted(error))
+            }
             Err(NodeError::ChildPaused(_)) => Err(NodeError::Fatal(EngineError::Invalid(
                 "子 run 暂停只能由 subflow 节点处理".into(),
             ))),
@@ -2686,6 +2657,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
                 Err(NodeError::Run(failure)) => failure,
                 Err(NodeError::Fatal(error)) => return Err(NodeError::Fatal(error)),
                 Err(NodeError::Paused) => return Err(NodeError::Paused),
+                Err(NodeError::Halted(error)) => return Err(NodeError::Halted(error)),
                 Err(NodeError::ChildPaused(info)) => {
                     self.pause_child(&info, &event)?;
                     return Err(NodeError::Paused);
@@ -3247,45 +3219,6 @@ impl<R: CapabilityRouter> Executor<'_, R> {
         Ok(())
     }
 
-    fn succeed(
-        &mut self,
-        id: &str,
-        attempt: u32,
-        output: Value,
-        cached: bool,
-    ) -> Result<(), NodeError> {
-        self.log.append(
-            EventKind::NodeSucceeded(NodeSucceeded {
-                node: id.to_string(),
-                attempt,
-                output: Some(output),
-                blob: None,
-                preview: None,
-                cached,
-            }),
-            self.epoch_ms,
-        )?;
-        match self.log.boundary(self.epoch_ms)? {
-            Boundary::Continue | Boundary::Compacted { .. } => Ok(()),
-            Boundary::Paused(_) | Boundary::Failed(_) => Err(NodeError::Fatal(
-                EngineError::Unsupported("journal 达到上限；retention 策略归 P4".into()),
-            )),
-        }
-    }
-
-    fn fail(&mut self, id: &str, attempt: u32, error: RunError) -> Result<Value, NodeError> {
-        self.log.append(
-            EventKind::NodeFailed(NodeFailed {
-                node: id.to_string(),
-                attempt,
-                error: error.clone(),
-            }),
-            self.epoch_ms,
-        )?;
-        self.log.commit()?;
-        Err(NodeError::Run(error))
-    }
-
     fn eval_mapping(&self, mapping: &Value, reply: Option<&Value>) -> Result<Value, RunError> {
         eval(mapping, self.frame, self.nodes, reply, &self.eval_limits)
     }
@@ -3405,18 +3338,6 @@ fn sinks_of(graph: &Graph, outcomes: &BTreeMap<String, Outcome>) -> Value {
             .unwrap_or(Value::Null);
     }
     Value::Object(map)
-}
-
-fn output_of(doc: &FlowDoc, result: &GraphResult) -> Result<Value, RunError> {
-    if let Some(entry) = &doc.interface.capability {
-        if let Some(id) = &entry.output {
-            return result.values.get(id).cloned().ok_or_else(|| RunError {
-                class: "implementation_error".into(),
-                detail: format!("回复节点 {id} 没有成功输出"),
-            });
-        }
-    }
-    Ok(result.sinks.clone())
 }
 
 fn frame_object(input: &Value, output: Option<&Value>, depth: u32, measure: Option<i64>) -> Value {
@@ -3601,6 +3522,9 @@ fn eval_bool(
 mod blob_tests;
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod journal_limit_tests;
 
 #[cfg(test)]
 mod pause_tests;

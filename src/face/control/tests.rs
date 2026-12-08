@@ -291,6 +291,10 @@ fn flow_v4_methods_parse() {
         FlowCommand::RunContinue { id } if id == "r-1"
     ));
     assert!(matches!(
+        flow_command("flow.runs.compact", json!({"id": "r-1"})),
+        FlowCommand::RunCompact { id } if id == "r-1"
+    ));
+    assert!(matches!(
         flow_command("flow.runs.delete", json!({"id": "r-1"})),
         FlowCommand::RunDelete { id } if id == "r-1"
     ));
@@ -352,6 +356,7 @@ fn flow_v4_methods_parse() {
         ("flow.runs.cancel", json!({}), "requires id"),
         ("flow.runs.pause", json!({}), "requires id"),
         ("flow.runs.continue", json!({}), "requires id"),
+        ("flow.runs.compact", json!({}), "requires id"),
         ("flow.runs.delete", json!({}), "requires id"),
         ("flow.runs.input", json!({}), "requires id"),
         (

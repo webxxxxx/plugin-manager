@@ -155,6 +155,36 @@ fn svcd(uses: &str) -> Value {
     json!({ uses: {"provider": "svcd"} })
 }
 
+/// journal 上限很小的配置（#800）：事件数 5 在第一个 value 节点结算后到顶，
+/// 超限动作保持默认 `pause`。
+fn write_journal_limit_conf(sandbox: &Sandbox) -> std::path::PathBuf {
+    let conf = sandbox.config.join("journal-limit.conf");
+    fs::write(
+        &conf,
+        "bind = 127.0.0.1:0\nprofile = server\nmem_budget_bytes = 2147483648\nflow_journal_max_events = 5\n",
+    )
+    .expect("write journal limit conf");
+    conf
+}
+
+/// 两个串行 value 节点：事件数上限 5 时 a 结算后停，compact 后 b 再跑完。
+fn two_value_flow(id: &str) -> Value {
+    json!({
+        "ir": "flow/2.0",
+        "id": id,
+        "version": "1.0.0",
+        "contract": {},
+        "interface": {},
+        "graph": {
+            "nodes": [
+                {"id": "a", "kind": "value", "out": {"step": "a"}},
+                {"id": "b", "kind": "value", "out": {"step": "b"}}
+            ],
+            "edges": [{"from": "a", "to": "b"}]
+        }
+    })
+}
+
 /// 每秒触发一次的值流；用来验证触发器开关真的进了调度。
 fn tick_flow(id: &str) -> Value {
     json!({
@@ -570,6 +600,187 @@ fn an_operator_pause_and_continue_round_trip_over_http() {
     assert_eq!(finished["status"], json!("succeeded"));
     assert_eq!(finished["nodes"]["slow"]["attempts"], json!(1));
     assert_eq!(finished["nodes"]["done"]["attempts"], json!(1));
+}
+
+/// journal 上限暂停的 HTTP 往返（#800）：视图带 pause_reason=journal_limit 与
+/// 上限现场；POST /runs/{id}/compact 回 202，compact 后 run 跑到 succeeded。
+#[test]
+fn a_journal_limit_pause_compacts_over_http_and_finishes() {
+    let mut sandbox = Sandbox::new();
+    let conf = write_journal_limit_conf(&sandbox);
+    sandbox.start_daemon_with_conf(&conf);
+    let address = sandbox.wait_for_http();
+    assert_eq!(
+        put_definition(&address, "limit", &two_value_flow("limit"), None).status,
+        200
+    );
+
+    let started = start_run(&address, "limit", json!({}));
+    assert_eq!(started.status, 202, "{}", started.body);
+    let run = started.body["run_id"].as_str().expect("run_id").to_string();
+
+    let paused = wait_for_run(&sandbox, &address, &run, "paused");
+    assert_eq!(paused["pause_reason"], json!("journal_limit"), "{paused}");
+    // 边界在 run 级，没有暂停节点；a 已结算，b 还没派发。
+    assert_eq!(paused["pause_node"], Value::Null, "{paused}");
+    assert_eq!(paused["nodes"]["a"]["state"], json!("succeeded"));
+    assert!(paused["nodes"]["b"].is_null(), "上限后不能再派发：{paused}");
+    let hit = &paused["journal_limit"];
+    assert_eq!(hit["events"], json!(5), "{paused}");
+    assert_eq!(hit["cause"], json!("events"), "{paused}");
+    assert!(
+        hit["bytes"].as_u64().unwrap_or_default() > 0,
+        "上限现场要带字节数：{paused}"
+    );
+
+    let compacted = request(
+        &address,
+        "POST",
+        &format!("/api/v1/runs/{run}/compact"),
+        "application/json",
+        b"{}",
+    );
+    assert_eq!(compacted.status, 202, "{}", compacted.body);
+    assert_eq!(compacted.body["run_id"], json!(run));
+    assert_eq!(compacted.body["accepted"], json!(true));
+
+    let finished = wait_for_run(&sandbox, &address, &run, "succeeded");
+    assert_eq!(
+        finished["nodes"]["b"]["state"],
+        json!("succeeded"),
+        "{finished}"
+    );
+    assert!(finished["journal_limit"].is_null(), "{finished}");
+
+    // 终态再 compact 是 409；不知道的 run 是 404。
+    let again = request(
+        &address,
+        "POST",
+        &format!("/api/v1/runs/{run}/compact"),
+        "application/json",
+        b"{}",
+    );
+    assert_eq!(again.status, 409, "{}", again.body);
+    let unknown = request(
+        &address,
+        "POST",
+        "/api/v1/runs/no-such-run/compact",
+        "application/json",
+        b"{}",
+    );
+    assert_eq!(unknown.status, 404, "{}", unknown.body);
+}
+
+/// `flow.runs.continue` 对 journal_limit 的 run 先 compact 再继续（#800）。
+#[test]
+fn continue_on_a_journal_limit_pause_compacts_first_over_http() {
+    let mut sandbox = Sandbox::new();
+    let conf = write_journal_limit_conf(&sandbox);
+    sandbox.start_daemon_with_conf(&conf);
+    let address = sandbox.wait_for_http();
+    assert_eq!(
+        put_definition(&address, "limit", &two_value_flow("limit"), None).status,
+        200
+    );
+    let started = start_run(&address, "limit", json!({}));
+    let run = started.body["run_id"].as_str().expect("run_id").to_string();
+    let paused = wait_for_run(&sandbox, &address, &run, "paused");
+    assert_eq!(paused["pause_reason"], json!("journal_limit"), "{paused}");
+
+    let continued = request(
+        &address,
+        "POST",
+        &format!("/api/v1/runs/{run}/continue"),
+        "application/json",
+        b"{}",
+    );
+    assert_eq!(continued.status, 202, "{}", continued.body);
+    assert_eq!(continued.body["accepted"], json!(true));
+
+    let finished = wait_for_run(&sandbox, &address, &run, "succeeded");
+    assert_eq!(
+        finished["nodes"]["a"]["state"],
+        json!("succeeded"),
+        "{finished}"
+    );
+    assert_eq!(
+        finished["nodes"]["b"]["state"],
+        json!("succeeded"),
+        "{finished}"
+    );
+}
+
+/// compact 只服务 paused(journal_limit)：running 与其它暂停原因都回 409（#800）。
+#[test]
+fn compact_is_a_conflict_outside_a_journal_limit_pause() {
+    let (sandbox, address) = daemon_with_web_event_plugin(0x53);
+    assert_eq!(
+        put_definition(&address, "manual", &slow_flow("manual"), None).status,
+        200
+    );
+    let started = start_run(&address, "manual", json!({"slow@1": {"provider": "demo"}}));
+    assert_eq!(started.status, 202, "{}", started.body);
+    let run = started.body["run_id"].as_str().expect("run_id").to_string();
+
+    // 慢调用在飞：run 是 running，compact 没有对象。
+    let last = std::cell::RefCell::new(Value::Null);
+    wait_until_within(
+        &sandbox,
+        &format!("run {run} never dispatched the slow call"),
+        Duration::from_secs(20),
+        || {
+            *last.borrow_mut() = run_record(&address, &run);
+            last.borrow()["nodes"]["slow"]["state"] == "started"
+        },
+        || format!("last run: {}", last.borrow()),
+    );
+    let running = request(
+        &address,
+        "POST",
+        &format!("/api/v1/runs/{run}/compact"),
+        "application/json",
+        b"{}",
+    );
+    assert_eq!(running.status, 409, "{}", running.body);
+    let cancelled = request(
+        &address,
+        "POST",
+        &format!("/api/v1/runs/{run}/cancel?reason=test"),
+        "application/json",
+        b"{}",
+    );
+    assert_eq!(cancelled.status, 202, "{}", cancelled.body);
+    wait_for_run(&sandbox, &address, &run, "cancelled");
+
+    // 其它暂停原因（wait_input）也不是 journal_limit。
+    assert_eq!(
+        put_definition(&address, "gate", &human_flow("gate"), None).status,
+        200
+    );
+    let started = start_run(&address, "gate", json!({}));
+    let gate = started.body["run_id"].as_str().expect("run_id").to_string();
+    let paused = wait_for_run(&sandbox, &address, &gate, "paused");
+    assert_eq!(paused["pause_reason"], json!("wait_input"), "{paused}");
+    let conflicted = request(
+        &address,
+        "POST",
+        &format!("/api/v1/runs/{gate}/compact"),
+        "application/json",
+        b"{}",
+    );
+    assert_eq!(conflicted.status, 409, "{}", conflicted.body);
+
+    // 它自己的恢复入口仍然可用。
+    let wait_id = paused["wait_id"].as_str().expect("wait_id").to_string();
+    let submitted = request(
+        &address,
+        "POST",
+        &format!("/api/v1/runs/{gate}/submit"),
+        "application/json",
+        &body(&json!({"wait_id": wait_id, "values": {"ok": true}})),
+    );
+    assert_eq!(submitted.status, 202, "{}", submitted.body);
+    wait_for_run(&sandbox, &address, &gate, "succeeded");
 }
 
 #[test]

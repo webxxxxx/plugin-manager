@@ -57,7 +57,7 @@ pub(super) const FLOW_KEYS: &[ConfKey] = &[
         group: Group::Flow,
         kind: Kind::Enum,
         default: "pause",
-        doc: "超过 journal 上限时：pause 停在下一个安全边界等处理，compact 写 snapshot/切段/删旧段，fail 终态失败并保留现场。",
+        doc: "超过 journal 上限时：pause 停在下一个安全边界等 flow.runs.compact（continue 会先 compact 再继续），compact 写 snapshot/切段/删旧段，fail 终态失败（class=limit）并保留现场。",
         recommend: "默认 pause；确认审计可截断的 flow 再改 compact。",
         editable_in_console: true,
         needs_restart: true,

@@ -87,6 +87,10 @@ pub(crate) enum FlowCommand {
     RunContinue {
         id: String,
     },
+    /// 压缩一条 `paused(journal_limit)` 的 journal 并继续（#800）。
+    RunCompact {
+        id: String,
+    },
     RunDelete {
         id: String,
     },
@@ -247,6 +251,9 @@ pub(crate) fn parse(
         })),
         "flow.runs.continue" => Ok(v4(FlowCommand::RunContinue {
             id: required_string(id, params, "id", "flow.runs.continue requires id")?,
+        })),
+        "flow.runs.compact" => Ok(v4(FlowCommand::RunCompact {
+            id: required_string(id, params, "id", "flow.runs.compact requires id")?,
         })),
         "flow.runs.delete" => Ok(v4(FlowCommand::RunDelete {
             id: required_string(id, params, "id", "flow.runs.delete requires id")?,

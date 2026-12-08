@@ -4208,6 +4208,45 @@ const CHECKS = [
     },
   },
   {
+    id: "flow-journal-limit-shows-the-hit-and-compacts",
+    run(page) {
+      // #800：journal_limit 暂停在详情里给上限现场（events/bytes/cause）与
+      // 「压缩 journal 并继续」按钮，按钮走 POST /runs/{id}/compact。
+      const meta = functionBody(page, "runMeta");
+      for (const needle of ["run.journal_limit", "journalLimitText(run.journal_limit)"]) {
+        if (!meta.includes(needle)) throw new Error("the run detail lost " + needle);
+      }
+      const panel = functionBody(page, "pausePanel");
+      for (const needle of [
+        "run.pause_reason === 'journal_limit'",
+        "journalLimitText(run.journal_limit)",
+        "compactRun(run)",
+      ]) {
+        if (!panel.includes(needle)) throw new Error("the journal-limit pause panel lost " + needle);
+      }
+      const readout = functionBody(page, "journalLimitText");
+      for (const needle of ["limit.events", "limit.bytes", "limit.cause === 'bytes'"]) {
+        if (!readout.includes(needle)) throw new Error("the journal-limit readout lost " + needle);
+      }
+      const compact = functionBody(page, "compactRun");
+      for (const needle of [
+        "runControlPath(run.run_id, 'compact')",
+        "flowPost(",
+        "refreshRuns()",
+        "refreshRunDialog()",
+      ]) {
+        if (!compact.includes(needle)) throw new Error("compactRun lost " + needle);
+      }
+      return "journal_limit 暂停显示 events/bytes/cause，并通过 POST /runs/{id}/compact 压缩后继续";
+    },
+    mutate(page) {
+      return page.replace(
+        "runControlPath(run.run_id, 'compact')",
+        "runControlPath(run.run_id, 'continue')",
+      );
+    },
+  },
+  {
     id: "flow-trigger-editor-writes-the-definition",
     run(page) {
       // 触发器编辑：整份读 definition，改 interface.triggers，带 If-Match 写回；
@@ -4459,7 +4498,7 @@ const CHECKS = [
       if (!node.includes("NODE_STATE_TEXT[node.state]")) {
         throw new Error("the node state tag prints the wire state instead of Chinese");
       }
-      for (const label of ["排队中", "运行中", "部分成功", "已取消", "跳过", "中断待恢复", "等待填写表单", "等待审批", "等待信号"]) {
+      for (const label of ["排队中", "运行中", "部分成功", "已取消", "跳过", "中断待恢复", "等待填写表单", "等待审批", "等待信号", "journal 达到上限"]) {
         if (!page.includes(label)) throw new Error("the console has no Chinese label " + label);
       }
       return "run, node and pause states read in Chinese";

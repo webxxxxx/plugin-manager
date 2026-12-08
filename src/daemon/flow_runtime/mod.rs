@@ -10,6 +10,7 @@
 //! run 是 journal，不是内存对象：进程重启后 [`FlowRuntime::recover`] 逐条重放，
 //! 未结束的重新起线程继续跑（引擎自己会把崩溃中的在飞调用写成 paused）。
 
+mod compact;
 mod control;
 mod host;
 mod log;
@@ -173,6 +174,10 @@ pub enum ControlError {
     NotRunning(String),
     /// run 不是操作员暂停（manual），`flow.runs.continue` 没有对象。
     NotManualPaused(String),
+    /// run 不是 `paused(journal_limit)`，没有可 compact 的 journal。
+    NotJournalLimit(String),
+    /// journal 已经 compact 到底，再 compact 也删不掉事件。
+    JournalLimitBottom(String),
     /// `wait_id` 不对：重复提交或过期令牌。
     StaleWait(String),
     /// 运行中的 run 不能删除。
@@ -848,36 +853,6 @@ impl FlowRuntime {
             .map_err(|_| ControlError::NotActive(run.to_string()))?;
         self.log
             .line(Level::Info, &format!("run {run}: 操作员暂停已接受"));
-        Ok(())
-    }
-
-    /// 操作员继续：只对 `paused(manual)` 的 run 有效（其它状态 409）。
-    ///
-    /// 先清令牌再投递 [`Command::Continue`]；worker 收到后重走 `engine::drive`，
-    /// 写 `run.resumed` 并从暂停处继续派发，不重跑已完成节点。
-    pub fn continue_run(&mut self, run: &str) -> Result<(), ControlError> {
-        let Some(active) = self.runs.get(run) else {
-            return Err(self.inactive(run));
-        };
-        {
-            let view = lock(&active.view);
-            match view.status {
-                RunStatus::Paused if view.pause_reason == Some(PauseReason::Manual) => {}
-                RunStatus::Paused | RunStatus::Running | RunStatus::Queued => {
-                    return Err(ControlError::NotManualPaused(run.to_string()))
-                }
-                RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled => {
-                    return Err(ControlError::Finished(run.to_string()))
-                }
-            }
-        }
-        active.pause.resume();
-        active
-            .commands
-            .send(Command::Continue)
-            .map_err(|_| ControlError::NotActive(run.to_string()))?;
-        self.log
-            .line(Level::Info, &format!("run {run}: 操作员继续已接受"));
         Ok(())
     }
 
