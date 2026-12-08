@@ -1,0 +1,828 @@
+//! `flow/2.0` 的加载期校验。
+//!
+//! 只做静态规则：文档形状、图引用、环、join/on 组合、节点约束、预算上限。
+//! 能力存在性与 provider 绑定属于编译期/运行期。
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+use serde::Serialize;
+use serde_json::Value;
+
+use super::doc::{
+    Edge, EdgeOn, FlowDoc, Graph, HumanNode, Join, Node, OnTimeout, RegionMode, TaskNode, WaitFor,
+};
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Issue {
+    pub path: String,
+    pub code: String,
+    pub detail: String,
+}
+
+impl Issue {
+    pub fn new(
+        path: impl Into<String>,
+        code: impl Into<String>,
+        detail: impl Into<String>,
+    ) -> Self {
+        Issue {
+            path: path.into(),
+            code: code.into(),
+            detail: detail.into(),
+        }
+    }
+}
+
+/// 反序列化 + 静态校验；失败时一次返回全部可发现的问题。
+pub fn parse(value: Value) -> Result<FlowDoc, Vec<Issue>> {
+    let doc: FlowDoc = serde_json::from_value(value).map_err(|error| {
+        vec![Issue::new(
+            "$",
+            "flow.schema",
+            format!("flow/2.0 文档形状不合法：{error}"),
+        )]
+    })?;
+    let issues = validate(&doc);
+    if issues.is_empty() {
+        Ok(doc)
+    } else {
+        Err(issues)
+    }
+}
+
+pub fn validate(doc: &FlowDoc) -> Vec<Issue> {
+    let mut issues = Vec::new();
+
+    if !doc.supported() {
+        issues.push(Issue::new(
+            "/ir",
+            "flow.ir",
+            format!("只支持 flow/2.0，收到 {}", doc.ir),
+        ));
+    }
+    if doc.id.trim().is_empty() {
+        issues.push(Issue::new("/id", "flow.id", "id 不能为空"));
+    }
+    if doc.version.trim().is_empty() {
+        issues.push(Issue::new("/version", "flow.version", "version 不能为空"));
+    }
+    validate_contract(doc, &mut issues);
+
+    let mut total = 0usize;
+    let mut max_depth = 0u32;
+    let mut ids = BTreeSet::new();
+    validate_graph(
+        &doc.graph,
+        "/graph",
+        1,
+        &mut total,
+        &mut max_depth,
+        &mut ids,
+        &mut issues,
+    );
+
+    if let Some(limit) = doc.contract.limits.max_nodes {
+        if total > limit as usize {
+            issues.push(Issue::new(
+                "/graph",
+                "flow.limit.nodes",
+                format!("展开后节点数 {total} 超过 max_nodes {limit}"),
+            ));
+        }
+    }
+    if let Some(limit) = doc.contract.limits.max_depth {
+        if max_depth > limit {
+            issues.push(Issue::new(
+                "/graph",
+                "flow.limit.depth",
+                format!("图深度 {max_depth} 超过 max_depth {limit}"),
+            ));
+        }
+    }
+
+    if let Some(entry) = &doc.interface.capability {
+        if entry.name.trim().is_empty() {
+            issues.push(Issue::new(
+                "/interface/capability/name",
+                "flow.entry",
+                "capability name 不能为空",
+            ));
+        }
+        if !graph_has(&doc.graph, &entry.entry) {
+            issues.push(Issue::new(
+                "/interface/capability/entry",
+                "flow.entry",
+                format!("入口节点 {} 不存在", entry.entry),
+            ));
+        }
+        if let Some(output) = &entry.output {
+            if !graph_has(&doc.graph, output) {
+                issues.push(Issue::new(
+                    "/interface/capability/output",
+                    "flow.output",
+                    format!("回复节点 {output} 不存在"),
+                ));
+            }
+        }
+    }
+
+    let mut trigger_ids = BTreeSet::new();
+    for trigger in &doc.interface.triggers {
+        if trigger.id.trim().is_empty() {
+            issues.push(Issue::new(
+                "/interface/triggers",
+                "flow.trigger",
+                "trigger id 不能为空",
+            ));
+        } else if !trigger_ids.insert(trigger.id.clone()) {
+            issues.push(Issue::new(
+                "/interface/triggers",
+                "flow.trigger",
+                format!("trigger id {} 重复", trigger.id),
+            ));
+        }
+        if trigger.kind == "schedule" && trigger.cron.is_none() {
+            issues.push(Issue::new(
+                "/interface/triggers",
+                "flow.trigger",
+                format!("schedule 触发器 {} 缺少 cron", trigger.id),
+            ));
+        }
+    }
+
+    issues
+}
+
+fn validate_contract(doc: &FlowDoc, issues: &mut Vec<Issue>) {
+    for (name, param) in &doc.contract.params {
+        if name.trim().is_empty() {
+            issues.push(Issue::new(
+                "/contract/params",
+                "flow.param",
+                "参数名不能为空",
+            ));
+        }
+        if !param.schema.is_object() {
+            issues.push(Issue::new(
+                format!("/contract/params/{name}/schema"),
+                "flow.param",
+                "参数 schema 必须是 JSON Schema 对象",
+            ));
+        }
+    }
+    let mut names = BTreeSet::new();
+    for secret in &doc.contract.secrets {
+        if secret.name.trim().is_empty() {
+            issues.push(Issue::new(
+                "/contract/secrets",
+                "flow.secret",
+                "secret name 不能为空",
+            ));
+        } else if !names.insert(secret.name.clone()) {
+            issues.push(Issue::new(
+                "/contract/secrets",
+                "flow.secret",
+                format!("secret name {} 重复", secret.name),
+            ));
+        }
+    }
+}
+
+fn validate_graph(
+    graph: &Graph,
+    path: &str,
+    depth: u32,
+    total: &mut usize,
+    max_depth: &mut u32,
+    ids: &mut BTreeSet<String>,
+    issues: &mut Vec<Issue>,
+) {
+    *max_depth = (*max_depth).max(depth);
+
+    if graph.nodes.is_empty() {
+        issues.push(Issue::new(
+            format!("{path}/nodes"),
+            "flow.graph.empty",
+            "graph 至少需要一个节点",
+        ));
+        return;
+    }
+
+    for node in &graph.nodes {
+        *total += 1;
+        let id = node.id();
+        if id.trim().is_empty() {
+            issues.push(Issue::new(
+                format!("{path}/nodes"),
+                "flow.node.id",
+                "节点 id 不能为空",
+            ));
+        } else if !ids.insert(id.to_string()) {
+            issues.push(Issue::new(
+                format!("{path}/nodes/{id}"),
+                "flow.node.duplicate",
+                format!("节点 id {id} 在整个定义里重复"),
+            ));
+        }
+        validate_node(node, path, depth, total, max_depth, ids, issues);
+    }
+
+    let graph_ids: BTreeSet<&str> = graph.nodes.iter().map(Node::id).collect();
+    let mut self_edges: BTreeMap<String, usize> = BTreeMap::new();
+
+    for edge in &graph.edges {
+        if !graph_ids.contains(edge.from.as_str()) {
+            issues.push(Issue::new(
+                format!("{path}/edges"),
+                "flow.edge.from",
+                format!("边引用不存在的源节点 {}", edge.from),
+            ));
+            continue;
+        }
+        if !graph_ids.contains(edge.to.as_str()) {
+            issues.push(Issue::new(
+                format!("{path}/edges"),
+                "flow.edge.to",
+                format!("边引用不存在的目标节点 {}", edge.to),
+            ));
+            continue;
+        }
+        if edge.from == edge.to {
+            *self_edges.entry(edge.to.clone()).or_default() += 1;
+        }
+        validate_edge(edge, path, &graph.nodes, issues);
+    }
+
+    for node in &graph.nodes {
+        let id = node.id();
+        if node.kind() == "recursion" {
+            match self_edges.get(id).copied().unwrap_or(0) {
+                1 => {}
+                0 => issues.push(Issue::new(
+                    format!("{path}/nodes/{id}"),
+                    "flow.recursion.self_edge",
+                    format!("recursion 节点 {id} 必须恰好有一条 self-edge"),
+                )),
+                n => issues.push(Issue::new(
+                    format!("{path}/nodes/{id}"),
+                    "flow.recursion.self_edge",
+                    format!("recursion 节点 {id} 有 {n} 条 self-edge"),
+                )),
+            }
+        } else if self_edges.get(id).copied().unwrap_or(0) > 0 {
+            issues.push(Issue::new(
+                format!("{path}/nodes/{id}"),
+                "flow.edge.self",
+                format!("只有 recursion 节点允许 self-edge，{} 不是", node.kind()),
+            ));
+        }
+    }
+
+    let order = order(graph);
+    if order.len() != graph.nodes.len() {
+        issues.push(Issue::new(
+            format!("{path}/edges"),
+            "flow.edge.cycle",
+            "图内存在环；只有 recursion 的 self-edge 允许",
+        ));
+        return;
+    }
+}
+
+fn validate_node(
+    node: &Node,
+    path: &str,
+    depth: u32,
+    total: &mut usize,
+    max_depth: &mut u32,
+    ids: &mut BTreeSet<String>,
+    issues: &mut Vec<Issue>,
+) {
+    let node_path = format!("{path}/nodes/{}", node.id());
+    if !node.common().extra.is_empty() {
+        let keys: Vec<&str> = node.common().extra.keys().map(String::as_str).collect();
+        issues.push(Issue::new(
+            node_path.clone(),
+            "flow.schema",
+            format!("节点 {} 有未知字段：{}", node.id(), keys.join(", ")),
+        ));
+    }
+    match node {
+        Node::Task(task) => validate_task(task, &node_path, issues),
+        Node::Value(value) => {
+            if !value.output.is_object() {
+                issues.push(Issue::new(
+                    format!("{node_path}/out"),
+                    "flow.value.out",
+                    "value 节点的 out 必须是对象映射",
+                ));
+            }
+        }
+        Node::Region(region) => {
+            match region.mode {
+                RegionMode::Map if region.over.is_none() => issues.push(Issue::new(
+                    format!("{node_path}/over"),
+                    "flow.region.over",
+                    "map 区域需要 over",
+                )),
+                RegionMode::Loop if region.until.is_none() => issues.push(Issue::new(
+                    format!("{node_path}/until"),
+                    "flow.region.until",
+                    "loop 区域需要 until",
+                )),
+                _ => {}
+            }
+            if let Some(max) = region.max {
+                if max == 0 || max > 1000 {
+                    issues.push(Issue::new(
+                        format!("{node_path}/max"),
+                        "flow.region.max",
+                        "max 必须在 1..=1000",
+                    ));
+                }
+            }
+            if let Some(parallel) = region.parallel {
+                if parallel == 0 || parallel > 64 {
+                    issues.push(Issue::new(
+                        format!("{node_path}/parallel"),
+                        "flow.region.parallel",
+                        "parallel 必须在 1..=64",
+                    ));
+                }
+            }
+            validate_graph(
+                &region.body,
+                &format!("{node_path}/body"),
+                depth + 1,
+                total,
+                max_depth,
+                ids,
+                issues,
+            );
+        }
+        Node::Subflow(subflow) => {
+            if subflow.flow.trim().is_empty() {
+                issues.push(Issue::new(
+                    format!("{node_path}/flow"),
+                    "flow.subflow.flow",
+                    "subflow.flow 不能为空",
+                ));
+            }
+        }
+        Node::Recursion(recursion) => {
+            if recursion.body.nodes.is_empty() {
+                issues.push(Issue::new(
+                    format!("{node_path}/body"),
+                    "flow.recursion.body",
+                    "recursion.body 不能为空",
+                ));
+            }
+            if recursion.mode == super::doc::RecursionMode::Iterate
+                && recursion.max.is_none()
+                && recursion.until.is_none()
+            {
+                issues.push(Issue::new(
+                    node_path.clone(),
+                    "flow.recursion.bound",
+                    "iterate 递归需要 max 或 until",
+                ));
+            }
+            if recursion.mode == super::doc::RecursionMode::Recurse {
+                for (field, missing) in [
+                    ("base", recursion.base.is_none()),
+                    ("next", recursion.next.is_none()),
+                    ("combine", recursion.combine.is_none()),
+                    ("measure", recursion.measure.is_none()),
+                ] {
+                    if missing {
+                        issues.push(Issue::new(
+                            format!("{node_path}/{field}"),
+                            "flow.recursion.shape",
+                            format!("recurse 递归需要 {field}"),
+                        ));
+                    }
+                }
+            }
+            validate_graph(
+                &recursion.body,
+                &format!("{node_path}/body"),
+                depth + 1,
+                total,
+                max_depth,
+                ids,
+                issues,
+            );
+        }
+        Node::Human(human) => validate_human(human, &node_path, issues),
+        Node::Wait(wait) => match wait.wait_for {
+            WaitFor::Duration { duration_ms } if duration_ms == 0 => issues.push(Issue::new(
+                format!("{node_path}/for/duration_ms"),
+                "flow.wait.duration",
+                "duration_ms 必须大于 0",
+            )),
+            WaitFor::Signal { ref signal } if signal.trim().is_empty() => issues.push(Issue::new(
+                format!("{node_path}/for/signal"),
+                "flow.wait.signal",
+                "signal 不能为空",
+            )),
+            _ => {}
+        },
+        Node::Opaque(opaque) => {
+            if opaque.origin.format.trim().is_empty() || opaque.origin.kind.trim().is_empty() {
+                issues.push(Issue::new(
+                    format!("{node_path}/origin"),
+                    "flow.opaque.origin",
+                    "opaque 节点需要 origin.format 与 origin.type",
+                ));
+            }
+        }
+    }
+}
+
+fn validate_task(task: &TaskNode, path: &str, issues: &mut Vec<Issue>) {
+    let Some((capability, major)) = task.uses.rsplit_once('@') else {
+        issues.push(Issue::new(
+            format!("{path}/uses"),
+            "flow.uses",
+            "uses 必须是 <capability>@<major>",
+        ));
+        return;
+    };
+    if capability.trim().is_empty() || capability.chars().any(char::is_whitespace) {
+        issues.push(Issue::new(
+            format!("{path}/uses"),
+            "flow.uses",
+            "uses 的能力名不能为空或含空白",
+        ));
+    }
+    if major.parse::<u32>().is_err() {
+        issues.push(Issue::new(
+            format!("{path}/uses"),
+            "flow.uses",
+            "uses 的 major 必须是整数",
+        ));
+    }
+    if task.policy.gate && task.policy.stream.is_some() {
+        issues.push(Issue::new(
+            format!("{path}/policy"),
+            "flow.policy.gate_stream",
+            "gate 与 stream 不能同时声明",
+        ));
+    }
+    if let Some(retry) = task.policy.retry {
+        if retry.attempts == Some(0) {
+            issues.push(Issue::new(
+                format!("{path}/policy/retry/attempts"),
+                "flow.policy.retry",
+                "attempts 至少为 1",
+            ));
+        }
+    }
+}
+
+fn validate_human(human: &HumanNode, path: &str, issues: &mut Vec<Issue>) {
+    if !human.form.schema.is_object() {
+        issues.push(Issue::new(
+            format!("{path}/form/schema"),
+            "flow.human.form",
+            "form.schema 必须是 JSON Schema 对象",
+        ));
+    }
+    if human.timeout_secs == Some(0) {
+        issues.push(Issue::new(
+            format!("{path}/timeout_secs"),
+            "flow.human.timeout",
+            "timeout_secs 必须大于 0",
+        ));
+    }
+    if human.on_timeout == OnTimeout::Cancel {
+        issues.push(Issue::new(
+            format!("{path}/on_timeout"),
+            "flow.human.timeout",
+            "v2 只支持 on_timeout: fail",
+        ));
+    }
+}
+
+fn validate_edge(edge: &Edge, path: &str, nodes: &[Node], issues: &mut Vec<Issue>) {
+    let Some(target) = nodes.iter().find(|node| node.id() == edge.to) else {
+        return;
+    };
+    match (target.common().join, edge.on) {
+        (Join::All, EdgeOn::Success) => {}
+        (Join::All, other) => issues.push(Issue::new(
+            format!("{path}/edges"),
+            "flow.join.edge",
+            format!("join=all 不能接 on={other:?} 的边"),
+        )),
+        (Join::NoFailure, EdgeOn::Failure) => issues.push(Issue::new(
+            format!("{path}/edges"),
+            "flow.join.edge",
+            "join=no_failure 不能接 failure 边",
+        )),
+        _ => {}
+    }
+    if let Some(port) = &edge.port {
+        if port.trim().is_empty() {
+            issues.push(Issue::new(
+                format!("{path}/edges"),
+                "flow.edge.port",
+                "port 不能为空字符串",
+            ));
+        }
+    }
+    if let Some(when) = &edge.when {
+        if !when.is_object() && !when.is_boolean() {
+            issues.push(Issue::new(
+                format!("{path}/edges"),
+                "flow.edge.when",
+                "when 必须是表达式对象或布尔值",
+            ));
+        }
+    }
+}
+
+fn graph_has(graph: &Graph, id: &str) -> bool {
+    graph.nodes.iter().any(|node| node.id() == id)
+}
+
+pub(crate) fn order(graph: &Graph) -> Vec<String> {
+    let mut indegree: BTreeMap<&str, usize> =
+        graph.nodes.iter().map(|node| (node.id(), 0)).collect();
+    let mut outgoing: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+
+    for edge in &graph.edges {
+        if edge.from == edge.to {
+            continue;
+        }
+        if !indegree.contains_key(edge.from.as_str()) || !indegree.contains_key(edge.to.as_str()) {
+            continue;
+        }
+        *indegree.entry(&edge.to).or_default() += 1;
+        outgoing.entry(&edge.from).or_default().push(&edge.to);
+    }
+
+    let mut ready: VecDeque<&str> = indegree
+        .iter()
+        .filter(|(_, degree)| **degree == 0)
+        .map(|(id, _)| *id)
+        .collect();
+    let mut order = Vec::with_capacity(graph.nodes.len());
+    while let Some(id) = ready.pop_front() {
+        order.push(id.to_string());
+        if let Some(children) = outgoing.get(id) {
+            for child in children {
+                if let Some(degree) = indegree.get_mut(child) {
+                    *degree -= 1;
+                    if *degree == 0 {
+                        ready.push_back(child);
+                    }
+                }
+            }
+        }
+    }
+    order
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn valid() -> Value {
+        json!({
+            "ir": "flow/2.0",
+            "id": "demo",
+            "version": "1.0.0",
+            "contract": {},
+            "interface": {},
+            "graph": {
+                "nodes": [
+                    {"id": "fetch", "kind": "task", "uses": "http.get@1"},
+                    {"id": "build", "kind": "value", "out": {"body": {"$from": "/nodes/fetch/out"}}}
+                ],
+                "edges": [{"from": "fetch", "to": "build"}]
+            }
+        })
+    }
+
+    #[test]
+    fn a_minimal_document_parses() {
+        let doc = parse(valid()).expect("valid");
+        assert_eq!(doc.id, "demo");
+        assert!(doc.supported());
+    }
+
+    #[test]
+    fn a_flow_1_document_is_rejected() {
+        let mut value = valid();
+        value["ir"] = json!("flow/1.9");
+        let issues = parse(value).expect_err("v1");
+        assert!(issues.iter().any(|issue| issue.code == "flow.ir"));
+    }
+
+    #[test]
+    fn an_unknown_minor_is_rejected_until_it_is_supported() {
+        let mut value = valid();
+        value["ir"] = json!("flow/2.9");
+        let issues = parse(value).expect_err("minor");
+        assert!(issues.iter().any(|issue| issue.code == "flow.ir"));
+    }
+
+    #[test]
+    fn duplicate_node_ids_are_rejected() {
+        let mut value = valid();
+        value["graph"]["nodes"] = json!([
+            {"id": "same", "kind": "task", "uses": "http.get@1"},
+            {"id": "same", "kind": "value", "out": {}}
+        ]);
+        value["graph"]["edges"] = json!([]);
+        let issues = parse(value).expect_err("duplicate");
+        assert!(issues
+            .iter()
+            .any(|issue| issue.code == "flow.node.duplicate"));
+    }
+
+    #[test]
+    fn a_cycle_is_rejected() {
+        let mut value = valid();
+        value["graph"]["edges"] = json!([
+            {"from": "fetch", "to": "build"},
+            {"from": "build", "to": "fetch"}
+        ]);
+        let issues = parse(value).expect_err("cycle");
+        assert!(issues.iter().any(|issue| issue.code == "flow.edge.cycle"));
+    }
+
+    #[test]
+    fn uses_must_carry_an_integer_major() {
+        let mut value = valid();
+        value["graph"]["nodes"][0]["uses"] = json!("http.get");
+        let issues = parse(value).expect_err("uses");
+        assert!(issues.iter().any(|issue| issue.code == "flow.uses"));
+    }
+
+    #[test]
+    fn a_recursion_node_needs_exactly_one_self_edge() {
+        let mut value = valid();
+        value["graph"]["nodes"].as_array_mut().unwrap().push(json!({
+            "id": "again",
+            "kind": "recursion",
+            "mode": "iterate",
+            "max": 3,
+            "body": {"nodes": [], "edges": []}
+        }));
+        value["graph"]["edges"] = json!([
+            {"from": "fetch", "to": "build"},
+            {"from": "build", "to": "again"}
+        ]);
+        let issues = parse(value).expect_err("self edge");
+        assert!(issues
+            .iter()
+            .any(|issue| issue.code == "flow.recursion.self_edge"));
+    }
+
+    #[test]
+    fn quorum_join_is_accepted() {
+        let mut value = valid();
+        value["graph"]["nodes"][1]["join"] = json!({"mode": "quorum", "n": 1});
+        parse(value).expect("quorum");
+    }
+
+    fn codes(value: Value) -> Vec<String> {
+        parse(value)
+            .expect_err("expected issues")
+            .into_iter()
+            .map(|issue| issue.code)
+            .collect()
+    }
+
+    #[test]
+    fn an_edge_to_a_missing_target_is_rejected() {
+        let mut value = valid();
+        value["graph"]["edges"] = json!([{"from": "fetch", "to": "ghost"}]);
+        assert!(codes(value).iter().any(|code| code == "flow.edge.to"));
+    }
+
+    #[test]
+    fn a_self_edge_on_a_task_is_rejected() {
+        let mut value = valid();
+        value["graph"]["edges"] = json!([{"from": "fetch", "to": "fetch"}]);
+        assert!(codes(value).iter().any(|code| code == "flow.edge.self"));
+    }
+
+    #[test]
+    fn an_empty_graph_is_rejected() {
+        let mut value = valid();
+        value["graph"] = json!({"nodes": [], "edges": []});
+        assert!(codes(value).iter().any(|code| code == "flow.graph.empty"));
+    }
+
+    #[test]
+    fn unknown_fields_are_rejected() {
+        let mut value = valid();
+        value["surprise"] = json!(true);
+        assert!(codes(value).iter().any(|code| code == "flow.schema"));
+    }
+
+    #[test]
+    fn a_value_node_needs_an_object_mapping() {
+        let mut value = valid();
+        value["graph"]["nodes"][1]["out"] = json!("body");
+        assert!(codes(value).iter().any(|code| code == "flow.value.out"));
+    }
+
+    #[test]
+    fn a_map_region_needs_over() {
+        let mut value = valid();
+        value["graph"]["nodes"].as_array_mut().unwrap().push(json!({
+            "id": "each",
+            "kind": "region",
+            "mode": "map",
+            "body": {"nodes": [{"id": "t", "kind": "task", "uses": "http.get@1"}], "edges": []}
+        }));
+        assert!(codes(value).iter().any(|code| code == "flow.region.over"));
+    }
+
+    #[test]
+    fn a_human_node_needs_a_schema_object() {
+        let mut value = valid();
+        value["graph"]["nodes"][1] = json!({
+            "id": "build",
+            "kind": "human",
+            "form": {"schema": true}
+        });
+        assert!(codes(value).iter().any(|code| code == "flow.human.form"));
+    }
+
+    #[test]
+    fn a_zero_duration_wait_is_rejected() {
+        let mut value = valid();
+        value["graph"]["nodes"][1] = json!({
+            "id": "build",
+            "kind": "wait",
+            "for": {"duration_ms": 0}
+        });
+        assert!(codes(value).iter().any(|code| code == "flow.wait.duration"));
+    }
+
+    #[test]
+    fn a_schedule_trigger_needs_cron() {
+        let mut value = valid();
+        value["interface"] = json!({"triggers": [{"id": "nightly", "kind": "schedule"}]});
+        assert!(codes(value).iter().any(|code| code == "flow.trigger"));
+    }
+
+    #[test]
+    fn the_entry_node_must_exist() {
+        let mut value = valid();
+        value["interface"] = json!({"capability": {"name": "run", "entry": "ghost"}});
+        assert!(codes(value).iter().any(|code| code == "flow.entry"));
+    }
+
+    #[test]
+    fn the_node_budget_is_enforced() {
+        let mut value = valid();
+        value["contract"] = json!({"limits": {"max_nodes": 1}});
+        assert!(codes(value).iter().any(|code| code == "flow.limit.nodes"));
+    }
+
+    #[test]
+    fn unknown_node_fields_are_rejected_instead_of_dropped() {
+        let mut value = valid();
+        value["graph"]["nodes"][0]["surprise"] = json!(1);
+        assert!(codes(value).iter().any(|code| code == "flow.schema"));
+    }
+
+    #[test]
+    fn ids_are_unique_across_region_bodies() {
+        let mut value = valid();
+        value["graph"]["nodes"].as_array_mut().unwrap().push(json!({
+            "id": "each",
+            "kind": "region",
+            "mode": "sequence",
+            "body": {"nodes": [{"id": "fetch", "kind": "task", "uses": "http.get@1"}], "edges": []}
+        }));
+        assert!(codes(value)
+            .iter()
+            .any(|code| code == "flow.node.duplicate"));
+    }
+
+    #[test]
+    fn recurse_needs_its_frame_fields() {
+        let mut value = valid();
+        value["graph"]["nodes"].as_array_mut().unwrap().push(json!({
+            "id": "again",
+            "kind": "recursion",
+            "mode": "recurse",
+            "body": {"nodes": [{"id": "t", "kind": "task", "uses": "http.get@1"}], "edges": []}
+        }));
+        value["graph"]["edges"] = json!([
+            {"from": "fetch", "to": "build"},
+            {"from": "build", "to": "again"},
+            {"from": "again", "to": "again"}
+        ]);
+        let issues = codes(value);
+        assert!(issues.iter().any(|code| code == "flow.recursion.shape"));
+    }
+}
