@@ -314,6 +314,39 @@ function run() {
     assert.ok(state.render().issues.includes('data-action="issue"'));
   }
 
+  // ---- 后端校验为准：同一份内容用后端 issues，改动后回退本地 ------------
+  {
+    const state = newState();
+    const nodes = branchGraph(state);
+    state.doc.setNodePath(nodes.fetch.id, ["in"], { url: 42 });
+    assert.ok(state.validate().length > 0, "local validation reports the bad field");
+    state.setRemoteIssues([]);
+    assert.deepEqual(plain(state.issues), [], "backend valid clears local false positives");
+    state.doc.setNodePath(nodes.fetch.id, ["in"], { url: 43 });
+    assert.ok(state.validate().length > 0, "edited doc falls back to local validation");
+    state.setRemoteIssues([{ path: "/graph/nodes/x", code: "flow.remote", detail: "x" }]);
+    assert.deepEqual(plain(state.issues), [
+      { path: "/graph/nodes/x", code: "flow.remote", detail: "x" }
+    ], "backend issues replace local ones");
+  }
+
+  // ---- 映射指针不把 out 里的算子键当字段 --------------------------------
+  {
+    const state = newState();
+    const sum = state.addNode("value");
+    state.doc.setNodeField(sum.id, "out", { $reduce: [] });
+    const total = state.addNode("value");
+    state.beginConnect(sum.id, 0, 0);
+    state.connectTo(total.id);
+    state.openMapDialog(total.id, "out");
+    const dialog = state.render().mapDialog;
+    assert.ok(dialog.includes("/nodes/" + sum.id + "/out"), "operator out still offers the whole value");
+    assert.ok(!dialog.includes("$reduce"), "operator key is not listed as an output field");
+    state.closeMapDialog();
+    state.openMapDialog(sum.id, "out");
+    assert.ok(!state.render().mapDialog.includes('data-key="$reduce"'), "operator key is not a target field");
+  }
+
   // ---- 验收 3：布局持久化 / 嵌套 body ------------------------------------
   {
     const state = newState();
@@ -1214,6 +1247,13 @@ if (process.argv.includes("--self-test")) {
     "body && Array.isArray(body.flows) ? body.flows : []"
   );
   if (noArrayFlows === editorSource) throw new Error("flow-array mutation did not apply");
+  const noPointerFilter = source.replace("if (key.charAt(0) === '$') return;", "");
+  if (noPointerFilter === source) throw new Error("operator-filter mutation did not apply");
+  const noRemoteAuthority = interactionSource.replace(
+    "this.issues = remoteFresh ? (this.remoteIssues || []).slice() : local;",
+    "this.issues = local;"
+  );
+  if (noRemoteAuthority === interactionSource) throw new Error("remote-authority mutation did not apply");
   const noHumanAdd = source.replace('data-action="human-schema-add"', 'data-action="none"');
   if (noHumanAdd === source) throw new Error("human-schema mutation did not apply");
   const noEdgeDelete = source.replace(
@@ -1230,6 +1270,8 @@ if (process.argv.includes("--self-test")) {
   const noExprButtonPath = join(dir2, "view-no-expr-button.js");
   const noHumanAddPath = join(dir2, "view-no-human-schema.js");
   const noArrayFlowsPath = join(dir2, "editor-no-array-flows.js");
+  const noPointerFilterPath = join(dir2, "view-no-pointer-filter.js");
+  const noRemoteAuthorityPath = join(dir2, "interaction-no-remote-authority.js");
   writeFileSync(noToolsPath, noTools);
   writeFileSync(noEdgeDeletePath, noEdgeDelete);
   writeFileSync(expandedPath, expandedDefault);
@@ -1238,6 +1280,8 @@ if (process.argv.includes("--self-test")) {
   writeFileSync(noExprButtonPath, noExprButton);
   writeFileSync(noHumanAddPath, noHumanAdd);
   writeFileSync(noArrayFlowsPath, noArrayFlows);
+  writeFileSync(noPointerFilterPath, noPointerFilter);
+  writeFileSync(noRemoteAuthorityPath, noRemoteAuthority);
   writeFileSync(noFromPath, noFrom);
   writeFileSync(noRestorePath, noRestore);
   writeFileSync(wrongMcpPath, wrongMcp);
@@ -1285,6 +1329,14 @@ if (process.argv.includes("--self-test")) {
     env: Object.assign({}, process.env, { FLOW_V4_EDITOR_PATH: noArrayFlowsPath }),
     encoding: "utf8"
   });
+  const noPointerFilterRun = spawnSync(process.execPath, [fileURLToPath(import.meta.url)], {
+    env: Object.assign({}, process.env, { FLOW_V4_VIEW_PATH: noPointerFilterPath }),
+    encoding: "utf8"
+  });
+  const noRemoteAuthorityRun = spawnSync(process.execPath, [fileURLToPath(import.meta.url)], {
+    env: Object.assign({}, process.env, { FLOW_V4_INTERACTION_PATH: noRemoteAuthorityPath }),
+    encoding: "utf8"
+  });
   rmSync(dir2, { recursive: true, force: true });
   if (noRestoreRun.status === 0 || !String(noRestoreRun.stderr).includes("parent doc restored")) {
     throw new Error("self-test: a broken subflow restore still passed");
@@ -1327,6 +1379,18 @@ if (process.argv.includes("--self-test")) {
     !String(noArrayFlowsRun.stderr).includes("bare /api/v1/flows array")
   ) {
     throw new Error("self-test: an editor that drops bare array flows still passed");
+  }
+  if (
+    noPointerFilterRun.status === 0 ||
+    !String(noPointerFilterRun.stderr).includes("operator key is not listed")
+  ) {
+    throw new Error("self-test: operator keys still listed as fields");
+  }
+  if (
+    noRemoteAuthorityRun.status === 0 ||
+    !String(noRemoteAuthorityRun.stderr).includes("backend valid clears local false positives")
+  ) {
+    throw new Error("self-test: backend validation is not authoritative");
   }
   console.log("flow-v4-editor: selftest ok");
 }

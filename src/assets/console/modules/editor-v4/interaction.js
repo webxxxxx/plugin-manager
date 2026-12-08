@@ -145,6 +145,7 @@
     this.connect = null;
     this.issues = [];
     this.remoteIssues = [];
+    this.remoteFor = '';
     this.run = { status: 'idle', events: [], activeNode: null, failedNode: null, pause: null };
     this.message = '';
     this.error = false;
@@ -421,6 +422,7 @@
     this.viewport = { x: 40, y: 40, zoom: 1 };
     this.issues = [];
     this.remoteIssues = [];
+    this.remoteFor = '';
     this.message = '已展开子流 ' + flow;
     return this;
   };
@@ -859,7 +861,11 @@
   };
 
   FlowV4EditorState.prototype.validate = function () {
-    this.issues = validateOf().local(this.doc, { catalog: this.catalog }).concat(this.remoteIssues || []);
+    var local = validateOf().local(this.doc, { catalog: this.catalog });
+    // 后端校验是权威：同一份内容的后端结果直接替代本地提示；文档改过
+    // 之后 fingerprint 不匹配，回到本地即时校验，直到下一次后端校验。
+    var remoteFresh = this.remoteFor && this.remoteFor === this.doc.contentText();
+    this.issues = remoteFresh ? (this.remoteIssues || []).slice() : local;
     if (!this.issues.length) {
       this.highlightField = '';
       this.error = false;
@@ -870,6 +876,7 @@
 
   FlowV4EditorState.prototype.setRemoteIssues = function (issues) {
     this.remoteIssues = (issues || []).slice();
+    this.remoteFor = this.doc.contentText();
     return this.validate();
   };
 
