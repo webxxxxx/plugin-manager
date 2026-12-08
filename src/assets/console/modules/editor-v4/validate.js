@@ -99,6 +99,7 @@
       nodes: nodeRoots(doc, catalog)
     };
     if (extra && extra.reply !== undefined) roots.reply = extra.reply;
+    if (extra && extra.frame !== undefined) roots.frame = extra.frame;
     return {
       roots: roots,
       nodeIds: allNodeIds(doc),
@@ -267,10 +268,16 @@
     var row = node && node.kind === 'task' ? catalog[node.uses] : null;
     var expected = field.expressionSchema || null;
     var extra = { path: at };
+    if (options.frame !== undefined) extra.frame = options.frame;
     if (!expected && field.key === 'in') expected = row ? row.inputSchema || null : null;
-    if (!expected && field.key === 'out') {
-      expected = row ? row.outputSchema || null : null;
-      if (node && node.kind === 'task') extra.reply = row ? row.outputSchema || {} : {};
+    if (field.key === 'out') {
+      if (node && node.kind === 'task') {
+        expected = row ? row.outputSchema || null : null;
+        extra.reply = row ? row.outputSchema || {} : {};
+      } else if (node && node.kind === 'human') {
+        // human 的 out 引用 /reply/<field>，reply 形状就是 form.schema。
+        extra.reply = node.form && node.form.schema ? node.form.schema : { type: 'object', properties: {} };
+      }
     }
     var context = contextFor(options.doc, catalog, extra);
     mapping().validate(value, expected, context).forEach(function (item) {
@@ -280,7 +287,29 @@
 
   // ---- 图与节点 ----------------------------------------------------------
 
+  /// recursion body 里的 /frame/input 来自 in 的初值与 next 的键；初值能给出
+  /// 具体类型，next 才出现的键按 any 处理。
+  function recursionFrameSchema(node) {
+    var properties = {};
+    Object.keys(isObject(node.in) ? node.in : {}).forEach(function (key) {
+      properties[key] = literalSchema(node.in[key]);
+    });
+    Object.keys(isObject(node.next) ? node.next : {}).forEach(function (key) {
+      if (properties[key] === undefined) properties[key] = {};
+    });
+    return {
+      type: 'object',
+      properties: {
+        input: { type: 'object', properties: properties }
+      }
+    };
+  }
+
   function graphIssues(graph, path, issues, options) {
+    // 进入 recursion 的 body 时建立 frame 作用域；region body 沿用外层 frame。
+    if (options.node && options.node.kind === 'recursion') {
+      options = Object.assign({}, options, { frame: recursionFrameSchema(options.node) });
+    }
     if (!isObject(graph)) {
       issues.push(issue(path, 'flow.graph', 'graph 必须是对象'));
       return;
@@ -341,7 +370,8 @@
         doc: options.doc,
         catalog: options.catalog,
         ids: options.ids,
-        node: node
+        node: node,
+        frame: options.frame
       };
       fieldIssues(node, field, at, issues, fieldOptions);
     });
@@ -563,7 +593,9 @@
   }
 
   function layoutIssues(doc, issues) {
-    if (doc.layout === undefined) return;
+    // layout 可以缺省或显式 null（样例 aggregate-part 就是 null）；两者都
+    // 表示还没存布局，不是非法结构。
+    if (doc.layout === undefined || doc.layout === null) return;
     if (!isObject(doc.layout)) {
       issues.push(issue('/layout', 'editor.layout', 'layout 必须是对象'));
       return;

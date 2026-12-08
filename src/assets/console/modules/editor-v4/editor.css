@@ -18,6 +18,7 @@
 .fv4-canvas-pane { position:relative; min-height:0; overflow:hidden; }
 .fv4-canvas-host { position:absolute; inset:0; display:flex; flex-direction:column; }
 .fv4-canvas-head { display:flex; align-items:center; gap:8px; padding:8px 10px; border-bottom:1px solid var(--line-soft); flex-wrap:wrap; }
+.fv4-canvas-actions { margin-left:auto; display:flex; align-items:center; gap:6px; }
 .fv4-breadcrumb { display:flex; align-items:center; gap:2px; font-size:12px; }
 .fv4-breadcrumb button { border:none; background:none; color:var(--brand); cursor:pointer; font:inherit; padding:2px 4px; border-radius:6px; }
 .fv4-breadcrumb button:hover { background:var(--brand-soft); }

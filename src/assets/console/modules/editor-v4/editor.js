@@ -529,6 +529,9 @@
         if (state().subflowStack.length) state().leaveSubflow();
         else if (state().graphPath.length) state().leaveGraph(state().graphPath.length - 1);
         render();
+      } else if (action === 'arrange-graph') {
+        state().arrangeGraph();
+        render();
       } else if (action === 'leave-subflow') {
         leaveSubflowTo(Number(target.getAttribute('data-depth')));
       } else if (action === 'leave-all') {
@@ -783,15 +786,18 @@
         if (state().connect) return;
         var world = worldPoint(event);
         var id = node.getAttribute('data-node');
-        var position = state().doc.position(id);
+        var position = state().nodePosition(id);
         state().selectNode(id);
         drag = {
           kind: 'node',
           id: id,
           startX: world.x,
           startY: world.y,
-          originX: position ? position.x : 0,
-          originY: position ? position.y : 0
+          clientX: event.clientX,
+          clientY: event.clientY,
+          moved: false,
+          originX: position.x,
+          originY: position.y
         };
         event.preventDefault();
         render();
@@ -802,6 +808,16 @@
     document.addEventListener('pointermove', function (event) {
       if (!drag || !EDITOR || !EDITOR.state) return;
       if (drag.kind === 'node') {
+        // 点击不拖动不写 layout；只有超过 3px 才进入拖动，避免点节点就跳位。
+        if (!drag.moved) {
+          if (
+            Math.abs(event.clientX - drag.clientX) < 3 &&
+            Math.abs(event.clientY - drag.clientY) < 3
+          ) {
+            return;
+          }
+          drag.moved = true;
+        }
         var world = worldPoint(event);
         state().moveNode(
           drag.id,
@@ -832,6 +848,7 @@
         }
         render();
       } else if (current.kind === 'node') {
+        if (!current.moved) return;
         state().validate();
         render();
       }
@@ -1182,7 +1199,10 @@
       .api('/api/v1/flows')
       .then(function (body) {
         if (!EDITOR || EDITOR.state !== instance) return;
-        instance.setFlows(body && Array.isArray(body.flows) ? body.flows : []);
+        // /api/v1/flows 直接返回数组；兼容旧投影的 {flows: []} 形状。
+        instance.setFlows(
+          Array.isArray(body) ? body : body && Array.isArray(body.flows) ? body.flows : []
+        );
         render();
       })
       .catch(function () {

@@ -53,6 +53,8 @@
   }
 
   function positionOf(state, node, index) {
+    // 与拖动共用 state.nodePosition，保证没有 layout 的节点点击前后位置一致。
+    if (state && typeof state.nodePosition === "function") return state.nodePosition(node.id);
     var position = state.doc.position(node.id);
     if (position) return position;
     return {
@@ -615,6 +617,9 @@
         ? '<button type="button" class="ghost fv4-mini fv4-back" data-action="back">← 返回</button>'
         : '') +
       breadcrumb(state) +
+      '<span class="fv4-canvas-actions">' +
+      '<button type="button" class="ghost fv4-mini" data-action="arrange-graph" title="按依赖分层整理节点，并行与汇合不再叠在一起">整理</button>' +
+      '</span>' +
       '</div>' +
       '<div class="fv4-canvas-wrap">' +
       '<svg class="fv4-canvas" data-action="canvas" width="100%" height="100%">' +
@@ -977,6 +982,21 @@
     return seen;
   }
 
+  /// 当前 graph 所在的最内层 recursion；body 里的 /frame/input 由它提供。
+  function enclosingRecursion(state) {
+    var graph = state.doc.graph();
+    var found = null;
+    (state.graphPath || []).forEach(function (id) {
+      var node = (graph.nodes || []).filter(function (item) {
+        return item.id === id;
+      })[0];
+      if (!node) return;
+      if (node.kind === 'recursion') found = node;
+      if (isObject(node.body)) graph = node.body;
+    });
+    return found;
+  }
+
   function availablePointers(state, node, section) {
     var doc = state.doc;
     var graph = graphOf(state);
@@ -1018,16 +1038,37 @@
         addOutputs('/nodes/' + item.id + '/out', row && row.outputSchema);
       } else if (isObject(item.out)) {
         Object.keys(item.out).forEach(function (key) {
+          // out 是单个表达式时（{"$reduce": [...]}），键是算子而不是字段。
+          if (key.charAt(0) === '$') return;
           pointers.push('/nodes/' + item.id + '/out/' + key);
         });
       }
     });
-    if (section === 'out' && node.kind === 'task') {
+    // recursion body 的 frame 输入：初值与 next 的键都能引用。
+    var recursion = enclosingRecursion(state);
+    if (recursion) {
+      pointers.push('/frame/input');
+      var frameKeys = [];
+      Object.keys(isObject(recursion.in) ? recursion.in : {}).forEach(function (key) {
+        frameKeys.push(key);
+      });
+      Object.keys(isObject(recursion.next) ? recursion.next : {}).forEach(function (key) {
+        if (frameKeys.indexOf(key) < 0) frameKeys.push(key);
+      });
+      frameKeys.forEach(function (key) {
+        pointers.push('/frame/input/' + key);
+      });
+    }
+    if (section === 'out' && (node.kind === 'task' || node.kind === 'human')) {
       pointers.push('/reply');
-      var own = catalog.filter(function (candidate) {
-        return candidate.uses === node.uses;
-      })[0];
-      addOutputs('/reply', own && own.outputSchema);
+      if (node.kind === 'task') {
+        var own = catalog.filter(function (candidate) {
+          return candidate.uses === node.uses;
+        })[0];
+        addOutputs('/reply', own && own.outputSchema);
+      } else {
+        addOutputs('/reply', node.form && node.form.schema);
+      }
     }
     return pointers;
   }
@@ -1205,7 +1246,11 @@
   /// 可视化参数映射弹框：左上游、右下游，已有映射画线。
   function mapTargetKeys(state, node, section) {
     var keys = [];
-    if (isObject(node[section])) keys = Object.keys(node[section]);
+    if (isObject(node[section])) {
+      keys = Object.keys(node[section]).filter(function (key) {
+        return key.charAt(0) !== '$';
+      });
+    }
     var row = (state.catalog || []).filter(function (item) {
       return item.uses === node.uses;
     })[0];

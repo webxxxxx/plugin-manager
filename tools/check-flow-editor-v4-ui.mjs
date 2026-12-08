@@ -314,6 +314,39 @@ function run() {
     assert.ok(state.render().issues.includes('data-action="issue"'));
   }
 
+  // ---- 后端校验为准：同一份内容用后端 issues，改动后回退本地 ------------
+  {
+    const state = newState();
+    const nodes = branchGraph(state);
+    state.doc.setNodePath(nodes.fetch.id, ["in"], { url: 42 });
+    assert.ok(state.validate().length > 0, "local validation reports the bad field");
+    state.setRemoteIssues([]);
+    assert.deepEqual(plain(state.issues), [], "backend valid clears local false positives");
+    state.doc.setNodePath(nodes.fetch.id, ["in"], { url: 43 });
+    assert.ok(state.validate().length > 0, "edited doc falls back to local validation");
+    state.setRemoteIssues([{ path: "/graph/nodes/x", code: "flow.remote", detail: "x" }]);
+    assert.deepEqual(plain(state.issues), [
+      { path: "/graph/nodes/x", code: "flow.remote", detail: "x" }
+    ], "backend issues replace local ones");
+  }
+
+  // ---- 映射指针不把 out 里的算子键当字段 --------------------------------
+  {
+    const state = newState();
+    const sum = state.addNode("value");
+    state.doc.setNodeField(sum.id, "out", { $reduce: [] });
+    const total = state.addNode("value");
+    state.beginConnect(sum.id, 0, 0);
+    state.connectTo(total.id);
+    state.openMapDialog(total.id, "out");
+    const dialog = state.render().mapDialog;
+    assert.ok(dialog.includes("/nodes/" + sum.id + "/out"), "operator out still offers the whole value");
+    assert.ok(!dialog.includes("$reduce"), "operator key is not listed as an output field");
+    state.closeMapDialog();
+    state.openMapDialog(sum.id, "out");
+    assert.ok(!state.render().mapDialog.includes('data-key="$reduce"'), "operator key is not a target field");
+  }
+
   // ---- 验收 3：布局持久化 / 嵌套 body ------------------------------------
   {
     const state = newState();
@@ -329,6 +362,31 @@ function run() {
     assert.equal(state.nodes().length, 1, "back to root");
     assert.equal(state.doc.node(inner.id).id, inner.id);
     assert.equal(state.doc.graphAt([region.id]).nodes.length, 1);
+  }
+
+  // ---- 默认位置不落盘；「整理」按 DAG 分层 ------------------------------
+  {
+    const state = newState();
+    const nodes = branchGraph(state);
+    // 模拟 aggregate：只有个别节点有 layout，其余走默认位置。
+    state.doc.setDocPath(["layout"], null);
+    assert.deepEqual(plain(state.nodePosition(nodes.fetch.id)), { x: 40, y: 40 });
+    assert.equal(state.doc.position(nodes.fetch.id), null, "default position is not persisted");
+    assert.ok(
+      state.render().canvas.includes('data-action="arrange-graph"'),
+      "canvas has the arrange button"
+    );
+
+    state.arrangeGraph();
+    const fetch = plain(state.nodePosition(nodes.fetch.id));
+    const left = plain(state.nodePosition(nodes.left.id));
+    const right = plain(state.nodePosition(nodes.right.id));
+    const join = plain(state.nodePosition(nodes.join.id));
+    assert.ok(fetch.x < left.x, "dependency is left of its branches");
+    assert.equal(left.x, right.x, "parallel branches share a column");
+    assert.notEqual(left.y, right.y, "parallel branches do not overlap");
+    assert.ok(join.x > left.x, "join is after both branches");
+    assert.equal(join.y, fetch.y, "single-node layers are vertically centred");
   }
 
   // ---- 8 种节点表单 / wait / 表达式模式 / 输出字段选择 --------------------
@@ -383,6 +441,37 @@ function run() {
       assert.deepEqual(
         plain(humanState.doc.node(human.id).form.schema.required),
         ["approved"]
+      );
+    }
+
+    // human out 的 /reply 与 recursion body 的 /frame/input 作用域。
+    {
+      const humanState = newState();
+      const human = humanState.addNode("human");
+      humanState.doc.setNodePath(human.id, ["form", "schema"], {
+        type: "object",
+        properties: { approved: { type: "boolean" } }
+      });
+      humanState.doc.setNodePath(human.id, ["out"], {
+        approved: { $from: "/reply/approved" }
+      });
+      humanState.selectNode(human.id);
+      assert.ok(
+        humanState.render().inspector.includes("/reply/approved"),
+        "human out offers reply pointer"
+      );
+
+      const recState = newState();
+      const rec = recState.addNode("recursion");
+      recState.doc.setNodePath(rec.id, ["in"], { n: 0 });
+      recState.doc.setNodePath(rec.id, ["next"], { n: 0 });
+      assert.equal(recState.enterGraph(rec.id), true, "enter recursion body");
+      const inner = recState.addNode("value");
+      recState.doc.setNodePath(inner.id, ["out"], { x: { $from: "/frame/input/n" } });
+      recState.selectNode(inner.id);
+      assert.ok(
+        recState.render().inspector.includes("/frame/input/n"),
+        "recursion body offers frame pointer"
       );
     }
 
@@ -725,16 +814,23 @@ function run() {
     assert.ok(state.render().inspector.includes("展开子流"), "subflow inspector enters the child");
     assert.ok(state.render().canvas.includes('data-action="enter-subflow"'), "subflow canvas tool");
     const parentId = state.doc.doc.id;
+    const parentDirty = state.doc.dirty;
     state.enterSubflowDoc("child", {
       ir: "flow/2.0",
       id: "child",
       version: "1.0.0",
+      layout: null,
       contract: {},
       interface: {},
       graph: { nodes: [{ id: "inner", kind: "value" }], edges: [] }
     });
     assert.equal(state.doc.doc.id, "child", "active doc switched to the subflow");
     assert.equal(state.nodes().length, 1);
+    assert.equal(state.doc.dirty, false, "the subflow doc starts clean");
+    assert.ok(
+      !state.validate().some(function (item) { return item.code === "editor.layout"; }),
+      "layout:null is not an editor.layout error"
+    );
     assert.ok(state.render().canvas.includes('data-node="inner"'), "child graph is editable");
     assert.ok(state.render().canvas.includes("子流 child"), "breadcrumb shows the subflow");
     assert.ok(state.render().canvas.includes('data-action="back"'), "back entry while nested");
@@ -743,6 +839,7 @@ function run() {
     assert.equal(state.nodes().length, 2);
     assert.equal(state.leaveSubflow(), true);
     assert.equal(state.doc.doc.id, parentId, "parent doc restored");
+    assert.equal(state.doc.dirty, parentDirty, "entering/leaving does not dirty the parent");
     assert.ok(!state.render().canvas.includes('data-action="back"'), "no back entry at root");
   }
 
@@ -963,10 +1060,10 @@ function run() {
   }
 }
 
-run();
+await run();
 
 // ---- DOM 冒烟：用最小 fake DOM 跑 open/render/close，抓 editor.js 的运行时错误 ----
-{
+await (async () => {
   function fakeElement(id) {
     return {
       id: id,
@@ -1068,10 +1165,28 @@ run();
   for (const name of ["util", "schema", "mapping", "model", "validate", "view", "interaction"]) {
     vm.runInContext(readFileSync(FILES[name], "utf8"), domContext, { filename: FILES[name] });
   }
-  const editorPath = join(DIR, "editor.js");
+  const editorPath = process.env.FLOW_V4_EDITOR_PATH || join(DIR, "editor.js");
   vm.runInContext(readFileSync(editorPath, "utf8"), domContext, { filename: editorPath });
+  // /api/v1/flows 返回裸数组；编辑器左侧「流」必须能显示。
+  domContext.api = function (path) {
+    if (path === "/api/v1/flows") {
+      return Promise.resolve([
+        { id: "alpha", version: "1.0.0" },
+        { id: "beta", version: "1.0.0" }
+      ]);
+    }
+    if (path === "/api/v1/flows/targets") return Promise.resolve({ targets: [] });
+    if (path === "/api/v1/mcp/servers") return Promise.resolve({ servers: [] });
+    return Promise.resolve({});
+  };
   const instance = domContext.FlowV4Editor.open();
   assert.ok(instance, "editor opens");
+  await new Promise(function (resolve) { setTimeout(resolve, 0); });
+  instance.setKind("flow");
+  assert.ok(
+    instance.render().catalog.includes("alpha"),
+    "a bare /api/v1/flows array reaches the left flow catalog"
+  );
   assert.ok(elements.fv4Head.innerHTML.includes("demo"), "head rendered");
   assert.ok(elements.fv4Canvas.innerHTML.includes("fv4-canvas"), "canvas rendered");
   assert.ok(elements.fv4Catalog.innerHTML.includes("data-kind"), "left catalog rendered");
@@ -1090,7 +1205,7 @@ run();
   assert.ok(elements.fv4ExprBody.innerHTML.includes("$from"), "reference panel rendered");
   domContext.FlowV4EditorExpressionHelp(false);
   assert.equal(elements.fv4ExprHelp.hidden, true, "expression help closed");
-}
+})();
 
 console.log("flow-v4-editor: ok");
 
@@ -1159,6 +1274,19 @@ if (process.argv.includes("--self-test")) {
   if (noMapEntry === source) throw new Error("map-entry mutation did not apply");
   const noExprButton = source.replace('data-action="open-expr-dialog"', 'data-action="none"');
   if (noExprButton === source) throw new Error("expr-view mutation did not apply");
+  const editorSource = readFileSync(join(DIR, "editor.js"), "utf8");
+  const noArrayFlows = editorSource.replace(
+    "Array.isArray(body) ? body : body && Array.isArray(body.flows) ? body.flows : []",
+    "body && Array.isArray(body.flows) ? body.flows : []"
+  );
+  if (noArrayFlows === editorSource) throw new Error("flow-array mutation did not apply");
+  const noPointerFilter = source.replace("if (key.charAt(0) === '$') return;", "");
+  if (noPointerFilter === source) throw new Error("operator-filter mutation did not apply");
+  const noRemoteAuthority = interactionSource.replace(
+    "this.issues = remoteFresh ? (this.remoteIssues || []).slice() : local;",
+    "this.issues = local;"
+  );
+  if (noRemoteAuthority === interactionSource) throw new Error("remote-authority mutation did not apply");
   const noHumanAdd = source.replace('data-action="human-schema-add"', 'data-action="none"');
   if (noHumanAdd === source) throw new Error("human-schema mutation did not apply");
   const noEdgeDelete = source.replace(
@@ -1174,6 +1302,9 @@ if (process.argv.includes("--self-test")) {
   const noFromPath = join(dir2, "schema-no-from.js");
   const noExprButtonPath = join(dir2, "view-no-expr-button.js");
   const noHumanAddPath = join(dir2, "view-no-human-schema.js");
+  const noArrayFlowsPath = join(dir2, "editor-no-array-flows.js");
+  const noPointerFilterPath = join(dir2, "view-no-pointer-filter.js");
+  const noRemoteAuthorityPath = join(dir2, "interaction-no-remote-authority.js");
   writeFileSync(noToolsPath, noTools);
   writeFileSync(noEdgeDeletePath, noEdgeDelete);
   writeFileSync(expandedPath, expandedDefault);
@@ -1181,6 +1312,9 @@ if (process.argv.includes("--self-test")) {
   writeFileSync(noMapEntryPath, noMapEntry);
   writeFileSync(noExprButtonPath, noExprButton);
   writeFileSync(noHumanAddPath, noHumanAdd);
+  writeFileSync(noArrayFlowsPath, noArrayFlows);
+  writeFileSync(noPointerFilterPath, noPointerFilter);
+  writeFileSync(noRemoteAuthorityPath, noRemoteAuthority);
   writeFileSync(noFromPath, noFrom);
   writeFileSync(noRestorePath, noRestore);
   writeFileSync(wrongMcpPath, wrongMcp);
@@ -1224,6 +1358,18 @@ if (process.argv.includes("--self-test")) {
     env: Object.assign({}, process.env, { FLOW_V4_VIEW_PATH: noHumanAddPath }),
     encoding: "utf8"
   });
+  const noArrayFlowsRun = spawnSync(process.execPath, [fileURLToPath(import.meta.url)], {
+    env: Object.assign({}, process.env, { FLOW_V4_EDITOR_PATH: noArrayFlowsPath }),
+    encoding: "utf8"
+  });
+  const noPointerFilterRun = spawnSync(process.execPath, [fileURLToPath(import.meta.url)], {
+    env: Object.assign({}, process.env, { FLOW_V4_VIEW_PATH: noPointerFilterPath }),
+    encoding: "utf8"
+  });
+  const noRemoteAuthorityRun = spawnSync(process.execPath, [fileURLToPath(import.meta.url)], {
+    env: Object.assign({}, process.env, { FLOW_V4_INTERACTION_PATH: noRemoteAuthorityPath }),
+    encoding: "utf8"
+  });
   rmSync(dir2, { recursive: true, force: true });
   if (noRestoreRun.status === 0 || !String(noRestoreRun.stderr).includes("parent doc restored")) {
     throw new Error("self-test: a broken subflow restore still passed");
@@ -1260,6 +1406,24 @@ if (process.argv.includes("--self-test")) {
   }
   if (noHumanAddRun.status === 0 || !String(noHumanAddRun.stderr).includes("human schema add field")) {
     throw new Error("self-test: missing human schema add still passed");
+  }
+  if (
+    noArrayFlowsRun.status === 0 ||
+    !String(noArrayFlowsRun.stderr).includes("bare /api/v1/flows array")
+  ) {
+    throw new Error("self-test: an editor that drops bare array flows still passed");
+  }
+  if (
+    noPointerFilterRun.status === 0 ||
+    !String(noPointerFilterRun.stderr).includes("operator key is not listed")
+  ) {
+    throw new Error("self-test: operator keys still listed as fields");
+  }
+  if (
+    noRemoteAuthorityRun.status === 0 ||
+    !String(noRemoteAuthorityRun.stderr).includes("backend valid clears local false positives")
+  ) {
+    throw new Error("self-test: backend validation is not authoritative");
   }
   console.log("flow-v4-editor: selftest ok");
 }
