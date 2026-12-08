@@ -272,20 +272,20 @@ fn unlimited_or_settle(
 
 /// 档位与上限一起传：加载期检查与运行期预算都读这一份。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Envelope {
+pub struct DeploymentCaps {
     pub profile: DeploymentProfile,
     pub caps: Caps,
 }
 
-impl Envelope {
-    pub fn new(profile: DeploymentProfile, caps: Caps) -> Envelope {
-        Envelope { profile, caps }
+impl DeploymentCaps {
+    pub fn new(profile: DeploymentProfile, caps: Caps) -> DeploymentCaps {
+        DeploymentCaps { profile, caps }
     }
 
     /// 不限：只给「已准入」路径与结构测试。
     #[cfg(test)]
-    pub fn unbounded() -> Envelope {
-        Envelope {
+    pub fn unbounded() -> DeploymentCaps {
+        DeploymentCaps {
             profile: DeploymentProfile::Server,
             caps: Caps::unbounded(),
         }
@@ -360,6 +360,7 @@ mod tests {
         assert!(overrides.is_empty(), "defaults are not rewrites");
         assert_eq!(edge.parallel_steps, 2);
         assert_eq!(edge.max_steps_per_run, 256);
+        assert_eq!(edge.journal.max_events, 5_000);
         assert_eq!(edge.journal.max_bytes, MIB);
         assert_eq!(edge.cache_max, 100);
 
@@ -369,6 +370,10 @@ mod tests {
         assert_eq!(
             server.max_steps_per_run,
             document_defaults.max_steps_per_run
+        );
+        assert_eq!(
+            server.journal.max_events,
+            document_defaults.journal.max_events
         );
         assert_eq!(
             server.journal.max_bytes,
@@ -382,6 +387,7 @@ mod tests {
         let settings = Settings {
             flow_parallel_steps: Some(64),
             flow_max_steps_per_run: Some(100_000),
+            flow_journal_max_events: Some(1_000_000),
             flow_journal_max_bytes: Some(0),
             flow_cache_max: Some(1_000_000),
             ..Settings::default()
@@ -389,14 +395,18 @@ mod tests {
         let (clamped, overrides) = Caps::table(DeploymentProfile::Edge).derive_flow(&settings);
         assert_eq!(clamped.parallel_steps, 2);
         assert_eq!(clamped.max_steps_per_run, 256);
+        assert_eq!(clamped.journal.max_events, 5_000);
         assert_eq!(clamped.journal.max_bytes, MIB);
         assert_eq!(clamped.cache_max, 100);
-        assert_eq!(overrides.len(), 4);
+        assert_eq!(overrides.len(), 5);
         assert_eq!(overrides[0].key, "flow_parallel_steps");
         assert_eq!(overrides[0].configured, 64);
         assert_eq!(overrides[0].effective, 2);
-        assert_eq!(overrides[2].key, "flow_journal_max_bytes");
-        assert_eq!(overrides[2].configured, 0);
+        assert_eq!(overrides[2].key, "flow_journal_max_events");
+        assert_eq!(overrides[2].configured, 1_000_000);
+        assert_eq!(overrides[2].effective, 5_000);
+        assert_eq!(overrides[3].key, "flow_journal_max_bytes");
+        assert_eq!(overrides[3].configured, 0);
         assert!(overrides
             .iter()
             .all(|row| row.reason == OverrideReason::ProfileCap));
@@ -407,6 +417,7 @@ mod tests {
         let settings = Settings {
             flow_parallel_steps: Some(2),
             flow_max_steps_per_run: Some(100),
+            flow_journal_max_events: Some(1_000),
             flow_journal_max_bytes: Some(512 * 1024),
             flow_cache_max: Some(50),
             ..Settings::default()
@@ -415,6 +426,7 @@ mod tests {
         assert!(overrides.is_empty());
         assert_eq!(clamped.parallel_steps, 2);
         assert_eq!(clamped.max_steps_per_run, 100);
+        assert_eq!(clamped.journal.max_events, 1_000);
         assert_eq!(clamped.journal.max_bytes, 512 * 1024);
         assert_eq!(clamped.cache_max, 50);
     }

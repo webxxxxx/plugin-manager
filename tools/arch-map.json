@@ -72,6 +72,11 @@
       "concept": "platform/config",
       "layer": "platform"
     },
+    "profile": {
+      "concept": "platform/config",
+      "layer": "platform",
+      "note": "部署档上限（#727）：edge/pc/server 的 flow 预算上限，内存预算做硬天花板"
+    },
     "resources": {
       "concept": "platform/resources",
       "layer": "platform",
@@ -580,6 +585,7 @@
     "src/platform/config_edit.rs": "config_edit",
     "src/platform/config_file.rs": "config_file",
     "src/platform/features.rs": "features",
+    "src/platform/profile.rs": "profile",
     "src/platform/host/acl.rs": "platform",
     "src/platform/host/console.rs": "platform",
     "src/platform/host/cpu.rs": "platform",
@@ -712,6 +718,8 @@
     "src/flow/journal/store.rs": "flow",
     "src/flow/journal/reader.rs": "flow",
     "src/flow/journal/tests.rs": "flow",
+    "src/flow/deployment.rs": "flow",
+    "src/flow/worker.rs": "flow",
     "src/orchestrate/model/mod.rs": "orchestrate",
     "src/orchestrate/model/expr.rs": "orchestrate",
     "src/orchestrate/model/fanin.rs": "orchestrate",

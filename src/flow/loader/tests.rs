@@ -7,7 +7,7 @@ use crate::flow::catalog::FlowCatalog;
 use crate::flow::doc::FlowDoc;
 use crate::flow::loader::validate_with_catalog;
 use crate::flow::validate;
-use crate::platform::profile::Envelope;
+use crate::platform::profile::DeploymentCaps;
 
 struct Catalog {
     flows: BTreeMap<String, FlowDoc>,
@@ -70,14 +70,14 @@ fn recursive_doc(id: &str, group: &str, calls: &str) -> Value {
 }
 
 fn codes(doc: &FlowDoc, catalog: &Catalog) -> Vec<String> {
-    validate_with_catalog(doc, catalog, &Envelope::unbounded())
+    validate_with_catalog(doc, catalog, &DeploymentCaps::unbounded())
         .into_iter()
         .map(|issue| issue.code)
         .collect()
 }
 
 #[test]
-fn an_edge_envelope_rejects_a_document_above_its_caps() {
+fn an_edge_deployment_rejects_a_document_above_its_caps() {
     use crate::platform::profile::{Caps, DeploymentProfile};
 
     let doc = parse(json!({
@@ -89,7 +89,7 @@ fn an_edge_envelope_rejects_a_document_above_its_caps() {
         "graph": {"nodes": [{"id": "a", "kind": "task", "uses": "a@1"}], "edges": []}
     }));
     let flows = catalog(std::slice::from_ref(&doc));
-    let edge = Envelope::new(
+    let edge = DeploymentCaps::new(
         DeploymentProfile::Edge,
         Caps::table(DeploymentProfile::Edge),
     );
@@ -98,7 +98,7 @@ fn an_edge_envelope_rejects_a_document_above_its_caps() {
         issues.iter().any(|issue| issue.code == "flow.limit.nodes"),
         "{issues:?}"
     );
-    assert!(validate_with_catalog(&doc, &flows, &Envelope::unbounded()).is_empty());
+    assert!(validate_with_catalog(&doc, &flows, &DeploymentCaps::unbounded()).is_empty());
 }
 
 #[test]
@@ -106,7 +106,8 @@ fn a_declared_recursion_pair_passes() {
     let a = parse(recursive_doc("a", "g", "b"));
     let b = parse(recursive_doc("b", "g", "a"));
     assert!(
-        validate_with_catalog(&a, &catalog(&[a.clone(), b]), &Envelope::unbounded()).is_empty()
+        validate_with_catalog(&a, &catalog(&[a.clone(), b]), &DeploymentCaps::unbounded())
+            .is_empty()
     );
 }
 
@@ -172,7 +173,7 @@ fn a_single_element_self_recursion_passes() {
     assert!(validate_with_catalog(
         &a,
         &catalog(std::slice::from_ref(&a)),
-        &Envelope::unbounded()
+        &DeploymentCaps::unbounded()
     )
     .is_empty());
 }
@@ -268,7 +269,8 @@ fn a_non_recursive_subflow_is_allowed() {
         }
     }));
     assert!(
-        validate_with_catalog(&a, &catalog(&[a.clone(), b]), &Envelope::unbounded()).is_empty()
+        validate_with_catalog(&a, &catalog(&[a.clone(), b]), &DeploymentCaps::unbounded())
+            .is_empty()
     );
 }
 
@@ -295,6 +297,7 @@ fn subflow_retry_is_allowed_on_idempotent_targets() {
     b["contract"]["idempotent"] = json!(true);
     let b = parse(b);
     assert!(
-        validate_with_catalog(&a, &catalog(&[a.clone(), b]), &Envelope::unbounded()).is_empty()
+        validate_with_catalog(&a, &catalog(&[a.clone(), b]), &DeploymentCaps::unbounded())
+            .is_empty()
     );
 }

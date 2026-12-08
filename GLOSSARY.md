@@ -268,7 +268,7 @@ _Avoid_: 轮次号、上下文快照
 _Avoid_: 父暂停复制、子 run 代理
 
 **worker 释放（Worker release）**:
-部署层可以杀掉执行 run 的进程、按需再唤起一个新的。释放判定在 `flow::worker::release`：终态与暂停（含 `interrupted`）安全，`running` / `queued` 不安全——在飞调用的裁决属于恢复策略（ADR-0061 的 effect/idempotent 分流），释放不替它裁决，也不静默丢。唤起不新增状态机：打开 journal、从暂停或未决处继续，就是 daemon 重启的同一条恢复路径。平台侧只通过 `WorkerHost` 注入；单机部署用 `flow::worker::Standalone`，断网、无账号也能释放与唤起，本仓库不含平台代理与空闲计时器。见 #746。
+部署层可以杀掉执行 run 的进程、按需再唤起一个新的。释放判定在 `flow::worker::release`：终态与暂停（含 `interrupted`）安全，`running` / `queued` 不安全——在飞调用的裁决属于恢复策略（ADR-0061 的 effect/idempotent 分流），释放不替它裁决，也不静默丢。唤起不新增状态机：打开 journal、从暂停或未决处继续，就是 daemon 重启的同一条恢复路径。平台侧只通过 `WorkerHost` 注入；单机部署用 `flow::worker::Standalone`，断网、无账号也能释放与唤起，本仓库不含平台代理与空闲计时器。单实现 seam 的例外说明见 [ADR-0064](docs/adr/0064-worker-release-wake-seam.md)。
 _Avoid_: 关闭、重启（那是进程生命周期）、空闲调度（seam 不做调度）
 
 **根 run（Root run）**:

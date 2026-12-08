@@ -13,11 +13,11 @@ Accepted（2026-12-08，#727 / P5-A）。新配置键 `profile`；不改内存�
 ## Decision
 
 - **`profile` 是运行时配置键**：`edge` / `pc` / `server` / `auto`（默认）。`auto` 由内存预算推导：<256 MiB → `edge`，<2 GiB → `pc`，否则 `server`。编译期能力（feature 裁剪）仍决定「这个二进制能不能提供某能力」，档位不替代它。
-- **档位给出 `Caps`**：展开节点、单 run 调用、并行 step、图深度、journal 事件与字节、缓存条目。§23.3 的 loop items 在 v4 没有对应节点（循环由 `recursion.max_calls` 表达），事件缓冲仍是引擎常量（每 step 256 条 / 64 KiB、每 run 256 KiB）——两个没有消费方的维度不伪造字段。数值取自 §23.3，标 provisional，校准由 #747 的实测负责。
+- **档位给出 `Caps`**：展开节点、单 run 调用、并行 step、图深度、journal 事件与字节、缓存条目。§23.3 里还有两个维度没有接线，如实记为欠账：`loop items`——v4 规格 §5 有 `loop` 节点，但当前 `src/flow/doc.rs` 的 `Node` 枚举还没有它（规格与实现先于本 ADR 就漂移），等节点落地后再接；`事件缓冲`——引擎仍用常量（每 step 256 条 / 64 KiB、每 run 256 KiB），未按档位下发。两项都进入 #747 的校准范围，不在本 ADR 里伪造没有消费方的字段。数值取自 §23.3，标 provisional。
 - **内存预算是硬天花板**：预算低于档位预期时 `Caps` 线性缩小并保留下限；预算高于预期时档位表不放大——档位是部署承诺，调大预算不会把 edge 变成 server。
 - **默认值被压低不记改写，显式值被夹取要记改写**：未写的键取 `min(文档默认, 档位上限)`；写进文档且超上限的值被夹取，启动报告里记一条 `profile-cap`（`svc status --resources` 可读，日志逐条输出）。夹取面是五个键：`flow_parallel_steps`、`flow_max_steps_per_run`、`flow_journal_max_events`、`flow_journal_max_bytes`、`flow_cache_max`。
 - **加载期检查**：`contract.limits` 超过档位上限 → `flow.limit.nodes` / `flow.limit.depth`；`contract.requirements` 按 §2 的五个字段检查，能判定的四条各给一个错误码：`ui: required` 在 edge 拒绝（§23.4 edge 允许 API-only），`event_ingress: required` 只在 server 被承认（§23.2），`network: inbound` 在 edge 拒绝（§23.2 edge 的 HTTP API 是「可选（LAN）」），`storage: shared` 一律拒绝（平台存储只在 hosted 形态）。`memory` 是文档自述的档位（默认 `normal`），不是对宿主的要求，不拒绝。
-- **入口**：`flow validate`（v4 本地路径）先过档位检查再编译；v4 loader 的 `validate_with_catalog` 接收 `Envelope`，P4 接控制面时由组合根传入。
+- **入口**：`flow validate`（v4 本地路径）先过档位检查再编译；v4 loader 的 `validate_with_catalog` 接收 `DeploymentCaps`，P4 接控制面时由组合根传入。
 
 ## Considered options
 
@@ -31,4 +31,4 @@ Accepted（2026-12-08，#727 / P5-A）。新配置键 `profile`；不改内存�
 - 新键出现在 `README.md` 的配置表、`svcd.conf.example`、`config_doc`（设置页）与 `svc status --resources`；改档位需要重启 daemon。
 - 术语要分开：`DeploymentProfile`（部署承诺）vs `platform::resources::ResourceProfile`（本机探测）vs 内存预算 vs 调用预算，已写进 `GLOSSARY.md`「部署档」。
 - 档位表是 provisional：实测校准（#747）可能调整数值，改表不需要改代码结构。
-- v4 引擎接控制面（P4）之前，加载期检查只经 `flow validate` 的本地路径生效；P4 接线时必须把 `Envelope` 传给 loader，否则这道检查在 daemon 路径上不生效。
+- v4 引擎接控制面（P4）之前，加载期检查只经 `flow validate` 的本地路径生效；P4 接线时必须把 `DeploymentCaps` 传给 loader，否则这道检查在 daemon 路径上不生效。

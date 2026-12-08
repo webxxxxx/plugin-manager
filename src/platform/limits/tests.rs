@@ -819,8 +819,8 @@ fn the_deployment_profile_clamps_flow_budgets_and_reports_each_rewrite() {
     };
     let derived = derive_with(&settings, &ResourceProfile::default());
 
-    assert_eq!(derived.envelope.profile, DeploymentProfile::Edge);
-    assert_eq!(derived.envelope.caps.max_parallel_steps, 2);
+    assert_eq!(derived.deployment.profile, DeploymentProfile::Edge);
+    assert_eq!(derived.deployment.caps.max_parallel_steps, 2);
     assert_eq!(derived.flow.parallel_steps, 2);
     assert_eq!(derived.flow.cache_max, 100);
 
@@ -851,8 +851,8 @@ fn an_explicit_profile_beats_the_budget_derivation() {
     };
     let derived = derive_with(&settings, &ResourceProfile::default());
 
-    assert_eq!(derived.envelope.profile, DeploymentProfile::Server);
-    assert_eq!(derived.envelope.caps.max_parallel_steps, 32);
+    assert_eq!(derived.deployment.profile, DeploymentProfile::Server);
+    assert_eq!(derived.deployment.caps.max_parallel_steps, 32);
     assert!(!derived
         .report
         .notes

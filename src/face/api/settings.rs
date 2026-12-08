@@ -309,7 +309,7 @@ pub(super) fn effective(
     match key {
         "mem_budget_bytes" => json!(config.resources.budget_bytes()),
         "workload" => json!(config.resources.workload.as_str()),
-        "profile" => json!(config.envelope.profile.as_str()),
+        "profile" => json!(config.deployment.profile.as_str()),
         "mem_budget_percent" => json!(settings.mem_budget_percent),
         "cpu_budget_percent" => json!(limits.cpu_budget_percent),
         "request_stack_bytes" => json!(limits.request_stack_bytes),
@@ -392,8 +392,8 @@ pub(super) fn effective(
         "flow_retry_backoff_max_ms" => json!(config.flow.retry_backoff_max_ms),
         "flow_pause_timeout_secs" => json!(config.flow.pause_timeout_secs),
         "flow_cache_max" => json!(config.flow.cache_max),
-        "flow_target_concurrency" => json!(settings
-            .flow()
+        "flow_target_concurrency" => json!(config
+            .flow
             .target_concurrency
             .iter()
             .map(|(service, count)| format!("{service}:{count}"))

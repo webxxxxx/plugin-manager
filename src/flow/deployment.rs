@@ -18,21 +18,21 @@
 //!
 //! 每条都带 `flow.requirement.*` 错误码与规格出处，编辑器能直接显示。
 
-use crate::platform::profile::{DeploymentProfile, Envelope};
+use crate::platform::profile::{DeploymentCaps, DeploymentProfile};
 
 use super::doc::{EventIngress, FlowDoc, NetworkRequirement, StorageRequirement, UiRequirement};
 use super::validate::Issue;
 
 /// 文档在当前部署档下不可加载的问题；空 = 通过。
-pub fn check(doc: &FlowDoc, envelope: &Envelope) -> Vec<Issue> {
+pub fn check(doc: &FlowDoc, deployment: &DeploymentCaps) -> Vec<Issue> {
     let mut issues = Vec::new();
-    static_limits(doc, envelope, &mut issues);
-    requirements(doc, envelope, &mut issues);
+    static_limits(doc, deployment, &mut issues);
+    requirements(doc, deployment, &mut issues);
     issues
 }
 
-fn static_limits(doc: &FlowDoc, envelope: &Envelope, issues: &mut Vec<Issue>) {
-    let caps = envelope.caps;
+fn static_limits(doc: &FlowDoc, deployment: &DeploymentCaps, issues: &mut Vec<Issue>) {
+    let caps = deployment.caps;
     if let Some(limit) = doc.contract.limits.max_nodes {
         if limit > caps.max_nodes {
             issues.push(Issue::new(
@@ -40,7 +40,7 @@ fn static_limits(doc: &FlowDoc, envelope: &Envelope, issues: &mut Vec<Issue>) {
                 "flow.limit.nodes",
                 format!(
                     "max_nodes {limit} 超过部署档 {} 的上限 {}",
-                    envelope.profile, caps.max_nodes
+                    deployment.profile, caps.max_nodes
                 ),
             ));
         }
@@ -52,16 +52,16 @@ fn static_limits(doc: &FlowDoc, envelope: &Envelope, issues: &mut Vec<Issue>) {
                 "flow.limit.depth",
                 format!(
                     "max_depth {limit} 超过部署档 {} 的上限 {}",
-                    envelope.profile, caps.max_depth
+                    deployment.profile, caps.max_depth
                 ),
             ));
         }
     }
 }
 
-fn requirements(doc: &FlowDoc, envelope: &Envelope, issues: &mut Vec<Issue>) {
+fn requirements(doc: &FlowDoc, deployment: &DeploymentCaps, issues: &mut Vec<Issue>) {
     let required = &doc.contract.requirements;
-    if required.ui == UiRequirement::Required && envelope.profile == DeploymentProfile::Edge {
+    if required.ui == UiRequirement::Required && deployment.profile == DeploymentProfile::Edge {
         issues.push(Issue::new(
             "/contract/requirements/ui",
             "flow.requirement.ui",
@@ -69,19 +69,19 @@ fn requirements(doc: &FlowDoc, envelope: &Envelope, issues: &mut Vec<Issue>) {
         ));
     }
     if required.event_ingress == EventIngress::Required
-        && envelope.profile != DeploymentProfile::Server
+        && deployment.profile != DeploymentProfile::Server
     {
         issues.push(Issue::new(
             "/contract/requirements/event_ingress",
             "flow.requirement.event_ingress",
             format!(
                 "部署档 {} 不保证事件入站（§23.2 只有 server 承诺）；声明 event_ingress: required 需要 server",
-                envelope.profile
+                deployment.profile
             ),
         ));
     }
     if required.network == NetworkRequirement::Inbound
-        && envelope.profile == DeploymentProfile::Edge
+        && deployment.profile == DeploymentProfile::Edge
     {
         issues.push(Issue::new(
             "/contract/requirements/network",
@@ -119,20 +119,20 @@ mod tests {
         .expect("doc")
     }
 
-    fn envelope(profile: DeploymentProfile) -> Envelope {
-        Envelope::new(profile, Caps::table(profile))
+    fn deployment(profile: DeploymentProfile) -> DeploymentCaps {
+        DeploymentCaps::new(profile, Caps::table(profile))
     }
 
     #[test]
     fn limits_inside_the_profile_pass() {
         let doc = doc(json!({"limits": {"max_nodes": 64, "max_depth": 8}}));
-        assert!(check(&doc, &envelope(DeploymentProfile::Edge)).is_empty());
+        assert!(check(&doc, &deployment(DeploymentProfile::Edge)).is_empty());
     }
 
     #[test]
     fn a_node_claim_above_the_profile_is_rejected_with_the_cap() {
         let doc = doc(json!({"limits": {"max_nodes": 65}}));
-        let issues = check(&doc, &envelope(DeploymentProfile::Edge));
+        let issues = check(&doc, &deployment(DeploymentProfile::Edge));
         assert_eq!(issues.len(), 1);
         assert_eq!(issues[0].code, "flow.limit.nodes");
         assert_eq!(issues[0].path, "/contract/limits/max_nodes");
@@ -147,35 +147,35 @@ mod tests {
     #[test]
     fn the_same_document_fits_a_wider_profile() {
         let doc = doc(json!({"limits": {"max_nodes": 65, "max_depth": 9}}));
-        assert!(check(&doc, &envelope(DeploymentProfile::Server)).is_empty());
-        assert_eq!(check(&doc, &envelope(DeploymentProfile::Edge)).len(), 2);
+        assert!(check(&doc, &deployment(DeploymentProfile::Server)).is_empty());
+        assert_eq!(check(&doc, &deployment(DeploymentProfile::Edge)).len(), 2);
     }
 
     #[test]
     fn edge_rejects_a_ui_requirement() {
         let doc = doc(json!({"requirements": {"ui": "required"}}));
-        let issues = check(&doc, &envelope(DeploymentProfile::Edge));
+        let issues = check(&doc, &deployment(DeploymentProfile::Edge));
         assert_eq!(issues.len(), 1);
         assert_eq!(issues[0].code, "flow.requirement.ui");
-        assert!(check(&doc, &envelope(DeploymentProfile::Pc)).is_empty());
+        assert!(check(&doc, &deployment(DeploymentProfile::Pc)).is_empty());
     }
 
     #[test]
     fn only_server_promises_event_ingress() {
         let doc = doc(json!({"requirements": {"event_ingress": "required"}}));
-        assert_eq!(check(&doc, &envelope(DeploymentProfile::Edge)).len(), 1);
-        assert_eq!(check(&doc, &envelope(DeploymentProfile::Pc)).len(), 1);
-        assert!(check(&doc, &envelope(DeploymentProfile::Server)).is_empty());
+        assert_eq!(check(&doc, &deployment(DeploymentProfile::Edge)).len(), 1);
+        assert_eq!(check(&doc, &deployment(DeploymentProfile::Pc)).len(), 1);
+        assert!(check(&doc, &deployment(DeploymentProfile::Server)).is_empty());
     }
 
     #[test]
     fn edge_rejects_inbound_network() {
         let doc = doc(json!({"requirements": {"network": "inbound"}}));
-        let issues = check(&doc, &envelope(DeploymentProfile::Edge));
+        let issues = check(&doc, &deployment(DeploymentProfile::Edge));
         assert_eq!(issues.len(), 1);
         assert_eq!(issues[0].code, "flow.requirement.network");
-        assert!(check(&doc, &envelope(DeploymentProfile::Pc)).is_empty());
-        assert!(check(&doc, &envelope(DeploymentProfile::Server)).is_empty());
+        assert!(check(&doc, &deployment(DeploymentProfile::Pc)).is_empty());
+        assert!(check(&doc, &deployment(DeploymentProfile::Server)).is_empty());
     }
 
     #[test]
@@ -186,7 +186,7 @@ mod tests {
             DeploymentProfile::Pc,
             DeploymentProfile::Server,
         ] {
-            assert!(check(&doc, &envelope(profile)).is_empty(), "{profile}");
+            assert!(check(&doc, &deployment(profile)).is_empty(), "{profile}");
         }
     }
 
@@ -198,19 +198,19 @@ mod tests {
             DeploymentProfile::Pc,
             DeploymentProfile::Server,
         ] {
-            let issues = check(&shared, &envelope(profile));
+            let issues = check(&shared, &deployment(profile));
             assert_eq!(issues.len(), 1, "{profile}");
             assert_eq!(issues[0].code, "flow.requirement.storage");
         }
         let local = doc(json!({"requirements": {"storage": "local"}}));
-        assert!(check(&local, &envelope(DeploymentProfile::Edge)).is_empty());
+        assert!(check(&local, &deployment(DeploymentProfile::Edge)).is_empty());
     }
 
     #[test]
     fn memory_is_a_claim_not_a_host_requirement() {
         // `memory` 默认就是 `normal`；把它当宿主需求会在 edge 上拒掉所有文档。
         let claimed = doc(json!({"requirements": {"memory": "normal"}}));
-        assert!(check(&claimed, &envelope(DeploymentProfile::Edge)).is_empty());
+        assert!(check(&claimed, &deployment(DeploymentProfile::Edge)).is_empty());
     }
 
     #[test]
@@ -221,13 +221,13 @@ mod tests {
             DeploymentProfile::Pc,
             DeploymentProfile::Server,
         ] {
-            assert!(check(&doc, &envelope(profile)).is_empty(), "{profile}");
+            assert!(check(&doc, &deployment(profile)).is_empty(), "{profile}");
         }
     }
 
     #[test]
-    fn an_unbounded_envelope_accepts_every_claim() {
+    fn an_unbounded_deployment_accepts_every_claim() {
         let doc = doc(json!({"limits": {"max_nodes": 1_000_000, "max_depth": 1_000}}));
-        assert!(check(&doc, &Envelope::unbounded()).is_empty());
+        assert!(check(&doc, &DeploymentCaps::unbounded()).is_empty());
     }
 }

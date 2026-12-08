@@ -93,7 +93,7 @@ pub fn derive_with(settings: &settings::Settings, profile: &ResourceProfile) -> 
     notes.extend(clips);
     Derived {
         limits,
-        envelope: crate::platform::profile::Envelope::new(deployment, caps),
+        deployment: crate::platform::profile::DeploymentCaps::new(deployment, caps),
         flow,
         report: ResourceReport {
             profile: profile.clone(),

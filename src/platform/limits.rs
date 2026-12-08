@@ -101,7 +101,7 @@ pub struct Derived {
     pub limits: Limits,
     pub report: ResourceReport,
     /// 部署档与档位上限：加载期检查与运行期预算都读它（#727）。
-    pub envelope: crate::platform::profile::Envelope,
+    pub deployment: crate::platform::profile::DeploymentCaps,
     /// 按部署档夹取后的 flow 配置；`Settings::flow()` 保留 operator 写的原值。
     pub flow: crate::platform::settings::FlowSettings,
 }

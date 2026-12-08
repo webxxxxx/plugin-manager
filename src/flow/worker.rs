@@ -20,6 +20,9 @@
 //! 「现在能不能杀」与「起来之后恢复什么」。因此离线证明是结构性的：本模块
 //! 没有网络/平台代码，`Standalone` 的两个方法只返回 `Ok(())`，单机路径上
 //! 除了本地 journal 不触碰任何东西。
+//!
+//! 单实现 seam 的例外说明与 P4 接线要求见
+//! [ADR-0064](../../docs/adr/0064-worker-release-wake-seam.md)。
 
 use super::run::{RunStatus, RunView};
 
