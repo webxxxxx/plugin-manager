@@ -1,20 +1,20 @@
 //! v4 控制面的 daemon 侧（P4，#726）：把 `FlowCommand` 落到 FlowStore / FlowRuntime。
 //!
-//! 这一层只做「校验 + 投影」：定义的读写在校验后原子替换；run 的启动在执行前
-//! 强制走同一条 loader 路径（结构 + 部署档 + 跨 flow 递归组），绑定在 run 起点
-//! 解析并冻结。控制动作先对内存投影做快照校验，再投递给 run 线程。
+//! 这一层只做「校验 + 投影」：定义的读写在校验后原子替换；run 的启动只把原始
+//! 请求交给 [`crate::daemon::flow_runtime::FlowRuntime::start`]，校验、绑定与
+//! 参数解析都在运行时里（与触发器共用同一条路径）。控制动作先对内存投影做
+//! 快照校验，再投递给 run 线程。
 
 use serde_json::{json, Value};
 
 use crate::face::flow_control::FlowCommand;
-use crate::flow::binding::{self, Bindings};
 use crate::flow::compile;
 use crate::flow::loader;
 use crate::flow::store::{FlowStore, StoreError};
 use crate::flow::validate;
 use crate::kernel::failure::{Problem, ProblemError};
 
-use super::flow_runtime::{ControlError, StartRequest};
+use super::flow_runtime::{ControlError, StartError, StartRequest};
 use super::Daemon;
 
 impl Daemon {
@@ -123,72 +123,17 @@ impl Daemon {
                 bindings,
                 trigger,
             } => {
-                let store = self.flow_store();
-                let stored = store.read(&flow).map_err(store_error)?;
-                let doc = stored
-                    .doc
-                    .map_err(|issues| ProblemError::new(Problem::Invalid, describe(&issues)))?;
-                if let Some(version) = version {
-                    if version != doc.version {
-                        return Err(ProblemError::new(
-                            Problem::Conflict,
-                            format!("flow {flow} 的版本是 {}，不是 {version}", doc.version),
-                        ));
-                    }
-                }
-                let catalog = store.catalog();
-                let issues = loader::validate_with_catalog(&doc, &catalog, &self.config.deployment);
-                if !issues.is_empty() {
-                    return Err(ProblemError::new(Problem::Invalid, describe(&issues)));
-                }
-                let parsed = Bindings::parse(&bindings).map_err(|error| {
-                    ProblemError::new(
-                        Problem::Invalid,
-                        format!("bindings 不合法：{}", error.detail),
-                    )
-                })?;
-                let requirements = binding::requirements(&doc);
-                // 显式绑定：每条 `uses` 都必须有 provider，不猜默认。空对象只在
-                // 文档没有任何外部调用（例如纯 human 流程）时成立——那种 run
-                // 没有可歧义的目标，强行要一个假绑定只会挡住它。
-                let missing: Vec<String> = requirements
-                    .into_iter()
-                    .filter(|uses| !parsed.0.contains_key(uses))
-                    .collect();
-                if !missing.is_empty() {
-                    return Err(ProblemError::new(
-                        Problem::Invalid,
-                        format!("缺少绑定：{}", missing.join(", ")),
-                    ));
-                }
-                let plan = compile::compile(&doc)
-                    .map_err(|issues| ProblemError::new(Problem::Invalid, describe(&issues)))?;
-                // 参数在起跑前解析：缺值/类型不符是客户端错误，不落 run。
-                let params = crate::flow::params::resolve(&doc, params.as_ref())
-                    .map_err(|error| ProblemError::new(Problem::Invalid, error.detail))?;
-                // 绑定也要在起跑前真正解析一次：未注册/契约不符不能等到 worker
-                // 里才失败——那会先写 run.queued 再写 run.failed。
-                for uses in binding::requirements(&doc) {
-                    self.flow
-                        .check_binding(&self.host, &uses, &parsed)
-                        .map_err(|error| ProblemError::new(Problem::Invalid, error.detail))?;
-                }
-                let run_id = self
-                    .flow
-                    .start(
-                        doc,
-                        plan,
-                        catalog,
-                        StartRequest {
-                            input,
-                            params: Some(params),
-                            bindings,
-                            trigger,
-                        },
-                    )
-                    .map_err(|error| {
-                        ProblemError::new(Problem::Internal, format!("起不了 run：{error}"))
-                    })?;
+                // 校验、绑定解析与参数解析全部在 `FlowRuntime::start` 里：
+                // HTTP 与触发器只有这一条起跑路径，这里只转成原始请求。
+                let request = StartRequest {
+                    flow,
+                    version,
+                    input,
+                    params,
+                    bindings,
+                    trigger,
+                };
+                let run_id = self.flow.start(&self.host, request).map_err(start_error)?;
                 Ok(json!({ "run_id": run_id }))
             }
             FlowCommand::RunsList { flow, limit } => {
@@ -303,10 +248,22 @@ fn control_error(run: &str, error: ControlError) -> ProblemError {
     }
 }
 
-fn describe(issues: &[crate::flow::validate::Issue]) -> String {
-    issues
-        .iter()
-        .map(|issue| format!("{} {} ({})", issue.path, issue.code, issue.detail))
-        .collect::<Vec<_>>()
-        .join("; ")
+/// `StartError` → `Problem`：客户端能改的归 400/404/409，其余是 daemon 的
+/// 问题。`Busy` 也归 409：同一条路径在并发到顶时明确拒绝，不排队。
+fn start_error(error: StartError) -> ProblemError {
+    let problem = match &error {
+        StartError::UnknownFlow(_) => Problem::UnknownService,
+        StartError::Invalid(_) => Problem::Invalid,
+        StartError::Conflict(_) | StartError::Busy(_) => Problem::Conflict,
+        StartError::Exhausted | StartError::Io(_) => Problem::Internal,
+    };
+    let detail = match &error {
+        StartError::UnknownFlow(id) => format!("没有 flow {id}"),
+        StartError::Invalid(detail) | StartError::Conflict(detail) => detail.clone(),
+        StartError::Busy(max) => {
+            format!("同时推进的 run 已达上限 {max}（flow_max_runs）")
+        }
+        StartError::Exhausted | StartError::Io(_) => format!("起不了 run：{error}"),
+    };
+    ProblemError::new(problem, detail)
 }

@@ -592,6 +592,7 @@
     "src/platform/config_edit.rs": "config_edit",
     "src/platform/config_file.rs": "config_file",
     "src/platform/cron.rs": "platform",
+    "src/platform/schedule.rs": "platform",
     "src/platform/features.rs": "features",
     "src/platform/profile.rs": "profile",
     "src/platform/host/acl.rs": "platform",

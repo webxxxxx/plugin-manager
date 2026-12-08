@@ -4,15 +4,16 @@
 //! - `schedule`：`cron` 是 6 段表达式（秒 分 时 日 月 周），`tz` 是固定偏移
 //!   `+HH:MM` / `-HH:MM`（缺省 UTC）。没有 IANA 时区与 DST，所以“下一次触发”
 //!   是 epoch 毫秒上的纯函数。
-//! - `interval`：`every_secs`（>= 1）是周期；下一次从触发时刻起算，不补停机
-//!   期间错过的次数。
+//! - `interval`：`every_secs`（1..=604800，一周）是周期；不声明 `tz` / `cron`，
+//!   下一次从触发时刻起算，不补停机期间错过的次数。
 //!
-//! cron 解析器是系统级能力（`platform::cron`），v1 与 v4 共用同一份。这个模块
-//! 只做静态换算：daemon 的 `FlowRuntime` 每 30 秒（或定义保存/删除后）重扫
-//! 文档，按 [`TriggerPlan::next_after`] 武装，到点起 run。加载期校验与调度共用
-//! [`parse`]，两处对“什么是合法触发器”不会漂移。
+//! cron 解析器是系统级能力（`platform::cron`），v1 与 v4 共用同一份；v4 的调度
+//! 计划（cron + 固定周期）放在 `platform::schedule`。这个模块只做静态换算：
+//! daemon 的 `FlowRuntime` 每 30 秒（或定义保存/删除后）重扫文档，按
+//! [`TriggerPlan::next_after`] 武装，到点起 run。加载期校验与调度共用 [`parse`]，
+//! 两处对“什么是合法触发器”不会漂移。
 
-use crate::platform::cron::{self, Cron};
+use crate::platform::schedule::{self, Schedule};
 
 use super::doc::{FlowDoc, Trigger};
 
@@ -23,14 +24,6 @@ pub struct TriggerPlan {
     schedule: Schedule,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum Schedule {
-    /// `cron` + 固定 offset。
-    Cron(Cron),
-    /// 固定周期（秒）。
-    Every(u64),
-}
-
 /// trigger 无法变成调度计划的原因；加载期校验按变体投影成 issue code。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Error {
@@ -38,17 +31,15 @@ pub enum Error {
     Kind(String),
     /// `schedule` 的 `cron` / `tz` 解析失败、缺少 cron，或带了 interval 字段。
     Cron(String),
-    /// `interval` 的 `every_secs` 缺失、为 0，或同时声明了 `cron`。
+    /// `interval` 的 `every_secs` 缺失、为 0 或超过 604800，声明了 `tz`，或同时
+    /// 声明了 `cron`。
     Interval(String),
 }
 
 impl TriggerPlan {
     /// IR 里声明的 kind（`schedule` / `interval`）；写进 `run.queued.trigger`。
     pub fn kind(&self) -> &'static str {
-        match self.schedule {
-            Schedule::Cron(_) => "schedule",
-            Schedule::Every(_) => "interval",
-        }
+        self.schedule.kind()
     }
 
     /// 严格晚于 `now_ms` 的下一次触发（epoch 毫秒）。
@@ -56,12 +47,7 @@ impl TriggerPlan {
     /// - `schedule`：cron 的最小粒度是秒，返回值总是整秒；
     /// - `interval`：从 `now_ms` 起算一个完整周期，不与整秒对齐。
     pub fn next_after(&self, now_ms: u64) -> Option<u64> {
-        match &self.schedule {
-            Schedule::Cron(cron) => cron
-                .next_after(now_ms / 1000)
-                .map(|seconds| seconds.saturating_mul(1000)),
-            Schedule::Every(secs) => Some(now_ms.saturating_add(secs.saturating_mul(1000))),
-        }
+        self.schedule.next_after_ms(now_ms)
     }
 }
 
@@ -96,21 +82,14 @@ fn parse_schedule(trigger: &Trigger) -> Result<Schedule, Error> {
             trigger.id
         )));
     };
-    let cron = cron::parse(expr, trigger.tz.as_deref()).map_err(|detail| {
+    // 八年窗口内一次都不匹配的表达式（例如 2 月 30 日）在 platform 的
+    // `cron_schedule` 里就拒绝，否则它只会安静地永远不触发。
+    schedule::cron_schedule(expr, trigger.tz.as_deref()).map_err(|detail| {
         Error::Cron(format!(
             "schedule 触发器 {} 的 cron 不合法：{detail}",
             trigger.id
         ))
-    })?;
-    // 八年窗口内一次都不匹配的表达式（例如 2 月 30 日）在加载期就拒绝，
-    // 否则它只会安静地永远不触发。
-    if cron.next_after(0).is_none() {
-        return Err(Error::Cron(format!(
-            "schedule 触发器 {} 的 cron 在八年窗口内没有任何匹配",
-            trigger.id
-        )));
-    }
-    Ok(Schedule::Cron(cron))
+    })
 }
 
 fn parse_interval(trigger: &Trigger) -> Result<Schedule, Error> {
@@ -120,19 +99,22 @@ fn parse_interval(trigger: &Trigger) -> Result<Schedule, Error> {
             trigger.id
         )));
     }
+    // `tz` 只属于 schedule 的 cron 墙钟；interval 按 epoch 起算一个完整周期，
+    // 没有墙钟可偏移，声明了就是写错模型，直接拒绝。
+    if trigger.tz.is_some() {
+        return Err(Error::Interval(format!(
+            "interval 触发器 {} 不能声明 tz（tz 只用于 schedule）",
+            trigger.id
+        )));
+    }
     let Some(secs) = trigger.every_secs else {
         return Err(Error::Interval(format!(
             "interval 触发器 {} 缺少 every_secs",
             trigger.id
         )));
     };
-    if secs == 0 {
-        return Err(Error::Interval(format!(
-            "interval 触发器 {} 的 every_secs 必须 >= 1",
-            trigger.id
-        )));
-    }
-    Ok(Schedule::Every(secs))
+    schedule::every(secs)
+        .map_err(|detail| Error::Interval(format!("interval 触发器 {}：{detail}", trigger.id)))
 }
 
 /// 文档里所有可调度的 trigger。非法条目由加载期校验拒绝；这里跳过它们，
@@ -268,6 +250,27 @@ mod tests {
             );
             assert!(plan(&doc(vec![trigger])).is_empty());
         }
+    }
+
+    #[test]
+    fn an_interval_trigger_rejects_a_time_zone() {
+        // `tz` 只描述 schedule 的 cron 墙钟；interval 按 epoch 走，带了就是写错。
+        let mut trigger = interval(Some(15), None);
+        trigger.tz = Some("+08:00".to_string());
+        assert!(matches!(parse(&trigger), Err(Error::Interval(_))));
+        assert!(plan(&doc(vec![trigger])).is_empty());
+    }
+
+    #[test]
+    fn an_interval_trigger_is_capped_at_one_week_like_v1() {
+        assert!(matches!(
+            parse(&interval(Some(604_801), None)),
+            Err(Error::Interval(_))
+        ));
+        // v1 的上限 604800 是合法值：满一周的周期照常解析。
+        let plan = parse(&interval(Some(604_800), None)).expect("一周");
+        assert_eq!(plan.kind(), "interval");
+        assert_eq!(plan.next_after(1_000), Some(1_000 + 604_800_000));
     }
 
     #[test]

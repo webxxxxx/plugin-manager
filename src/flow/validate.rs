@@ -34,6 +34,18 @@ impl Issue {
     }
 }
 
+/// 把一组 issue 压成一行：`<path> <code> (<detail>)`，多条用 `; ` 分隔。
+///
+/// `StoreError` 的 Display、run 起点的错误与调度日志共用这一种形状；不要在
+/// 调用方各拼一份。
+pub fn describe_issues(issues: &[Issue]) -> String {
+    issues
+        .iter()
+        .map(|issue| format!("{} {} ({})", issue.path, issue.code, issue.detail))
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
 /// 反序列化 + 静态校验；失败时一次返回全部可发现的问题。
 pub fn parse(value: Value) -> Result<FlowDoc, Vec<Issue>> {
     if let Some(issue) = legacy(&value) {

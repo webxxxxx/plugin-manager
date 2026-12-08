@@ -3539,6 +3539,228 @@ const CHECKS = [
     },
   },
   {
+    id: "flow-editor-run-uses-the-control-plane",
+    run(page) {
+      // ED-7 / §6.6：试运行必须拿到页面注入的 transport；只传 revision 的
+      // 编辑器会一直提示「没有 run transport」。
+      const open = functionBody(page, "openFlowDocument");
+      for (const needle of ["record.revision", "openV4Editor(definition, options)"]) {
+        if (!open.includes(needle)) {
+          throw new Error("opening a flow no longer hands the revision to the editor: " + needle);
+        }
+      }
+      const entry = functionBody(page, "openV4Editor");
+      for (const needle of [
+        "createFlowRunTransport(",
+        "options.run = run",
+        "run.attach(",
+        "FLOW_EDITOR_TRANSPORT.stop()",
+      ]) {
+        if (!entry.includes(needle)) {
+          throw new Error("the editor entry does not inject the run transport: " + needle);
+        }
+      }
+      if (!page.includes("if (state()) state().stopRun();")) {
+        throw new Error("closing the editor does not stop the run transport");
+      }
+      const factory = functionBody(page, "createFlowRunTransport");
+      for (const needle of [
+        "transport.start = function",
+        "先给 flow 起个 id",
+        "saveFlowDefinition(",
+        "定义已被别处修改，请重新打开",
+        "error.status === 409",
+        "gatherBindings(doc, targets)",
+        "input: {}",
+        "flowPost('/api/v1/runs', body)",
+        "/events",
+        "AbortController",
+        "transport.stop = function",
+        "abortRunStream(",
+        "openRunStream(",
+        "transport.submit = function",
+        "transport.approve = function",
+        "transport.signal = function",
+        "transport.recover = function",
+        "transport.cancel = function",
+      ]) {
+        if (!factory.includes(needle)) throw new Error("the run transport lost " + needle);
+      }
+      const save = functionBody(page, "saveFlowDefinition");
+      for (const needle of ["'/definition'", "'If-Match'", "'PUT'"]) {
+        if (!save.includes(needle)) throw new Error("the trial run no longer saves the canvas first: " + needle);
+      }
+      const saveAt = factory.indexOf("saveFlowDefinition(");
+      const runAt = factory.indexOf("flowPost('/api/v1/runs', body)");
+      if (saveAt < 0 || runAt < 0 || saveAt > runAt) {
+        throw new Error("the trial run starts before the canvas was saved");
+      }
+      if (!page.includes("试运行：先保存当前画布")) {
+        throw new Error("the trial run never explains that it saves the canvas first");
+      }
+      return "试运行先按 revision 保存画布，再 POST /runs，并复用详情面板的 SSE 与暂停动作路由";
+    },
+    mutate(page) {
+      return page.replace("options.run = run;", "options.run = null;");
+    },
+  },
+  {
+    id: "flow-editor-run-shares-the-sse-parser",
+    run(page) {
+      // 编辑器试运行与运行详情共用一份 SSE 帧解析；再写一份 TextDecoder
+      // 就是两套续传/事件语义，迟早在其中一边漂开。
+      const decoders = page.match(/new TextDecoder\(/g) || [];
+      if (decoders.length !== 1) {
+        throw new Error("the SSE parser must have exactly one implementation, found " + decoders.length);
+      }
+      const handlers = page.match(/function handleRunFrame\(/g) || [];
+      if (handlers.length !== 1) {
+        throw new Error("handleRunFrame must stay the only frame parser, found " + handlers.length);
+      }
+      const factory = functionBody(page, "createFlowRunTransport");
+      if (factory.includes("new TextDecoder(") || factory.includes("getReader()")) {
+        throw new Error("the editor transport duplicated the SSE reader");
+      }
+      if (!factory.includes("openRunStream(")) {
+        throw new Error("the editor transport does not reuse the run detail's openRunStream");
+      }
+      const frame = functionBody(page, "handleRunFrame");
+      if (!frame.includes("state.onEvent(event, parsed)")) {
+        throw new Error("the shared frame parser never hands events to the transport's onEvent");
+      }
+      const open = functionBody(page, "openRunStream");
+      for (const needle of ["'/events'", "new AbortController()", "pumpRunStream(state, response.body.getReader())"]) {
+        if (!open.includes(needle)) throw new Error("the shared run event stream lost " + needle);
+      }
+      return "编辑器试运行与运行详情共用 handleRunFrame/openRunStream 这一份 SSE 解析，没有第二份 TextDecoder";
+    },
+    mutate(page) {
+      return page.replace(
+        "function handleRunFrame(",
+        "function handleRunFrameDuplicate(state, frame) { new TextDecoder(); }\nfunction handleRunFrame(",
+      );
+    },
+  },
+  {
+    id: "flow-trigger-has-a-manual-run-entry",
+    run(page) {
+      // D3：trigger 按 v4 语义保留，chip 只是展示，旁边必须有「立即触发」。
+      const cell = functionBody(page, "flowTriggerCell");
+      for (const needle of ["flowEl('div', 'flow-trigger')", "triggerActionButton(flow, trigger)"]) {
+        if (!cell.includes(needle)) throw new Error("the trigger chip has no manual run entry: " + needle);
+      }
+      const action = functionBody(page, "triggerActionButton");
+      for (const needle of ["'flow-trigger-run'", "'立即触发'", "triggerFlowNow(flow, trigger"]) {
+        if (!action.includes(needle)) throw new Error("the 立即触发 button lost " + needle);
+      }
+      const trigger = functionBody(page, "triggerFlowNow");
+      for (const needle of [
+        "flowPost('/api/v1/runs', body)",
+        "trigger: { id: trigger.id, kind: trigger.kind }",
+        "gatherBindings(definition, result[1])",
+        "refreshRuns()",
+        "toast(",
+      ]) {
+        if (!trigger.includes(needle)) throw new Error("立即触发 does not go through the control plane: " + needle);
+      }
+      return "每个触发器 chip 旁有「立即触发」：POST /runs 带 trigger.id/kind，成功后刷新运行列表";
+    },
+    mutate(page) {
+      return page.replace(
+        "trigger: { id: trigger.id, kind: trigger.kind }",
+        "trigger: { id: trigger.id }",
+      );
+    },
+  },
+  {
+    id: "flow-bindings-are-derived-from-the-definition",
+    run(page) {
+      // 试运行/触发没有表单可选 provider：唯一 provider 预填、多个拒绝、
+      // 没有 uses 传 {}。这里真跑一遍 docBindings，而不是只查字符串。
+      const factory = new Function(
+        "usesList",
+        "targetMatchesUses",
+        "function docBindings(doc, targets) {" + functionBody(page, "docBindings") + "}\nreturn docBindings;",
+      );
+      const rows = [
+        { service: "svc", capability: "cap", major: 1 },
+        { service: "other", capability: "cap", major: 1 },
+      ];
+      const matches = function (row, key) {
+        const major = row.major === undefined || row.major === null ? 1 : row.major;
+        return String(row.capability) + "@" + major === key ||
+          String(row.service) + "." + String(row.capability) + "@" + major === key;
+      };
+      const bind = function (uses) {
+        return factory(function () { return uses; }, matches);
+      };
+      if (JSON.stringify(bind([])({}, rows)) !== "{}") {
+        throw new Error("a flow without external calls must send bindings {}");
+      }
+      const single = bind(["svc.cap@1"])({}, [rows[0]]);
+      if (JSON.stringify(single) !== '{"svc.cap@1":{"provider":"svc"}}') {
+        throw new Error("a single provider is not prefilled into bindings");
+      }
+      let multiple = "";
+      try {
+        bind(["cap@1"])({}, rows);
+      } catch (error) {
+        multiple = error.message;
+      }
+      if (!multiple.includes("先手动起 run 选 provider")) {
+        throw new Error("multiple providers are not refused with a manual-run hint");
+      }
+      let missing = "";
+      try {
+        bind(["svc.cap@1"])({}, null);
+      } catch (error) {
+        missing = error.message;
+      }
+      if (!missing.includes("先手动起 run 选 provider")) {
+        throw new Error("a missing capability catalog is not refused with a manual-run hint");
+      }
+      const gather = functionBody(page, "gatherBindings");
+      if (!gather.includes("arguments.length > 1") || !gather.includes("docBindings(")) {
+        throw new Error("gatherBindings(doc, targets) does not route to the definition-derived bindings");
+      }
+      if (!functionBody(page, "createFlowRunTransport").includes("gatherBindings(doc, targets)")) {
+        throw new Error("the trial run does not derive bindings from the canvas");
+      }
+      if (!functionBody(page, "triggerFlowNow").includes("gatherBindings(definition, result[1])")) {
+        throw new Error("立即触发 does not derive bindings from the definition");
+      }
+      return "bindings 从 uses 推导：唯一 provider 预填、多/null 拒绝并提示先手动起 run，无外部调用传 {}";
+    },
+    mutate(page) {
+      return page.replace(
+        "  if (!uses.length) return {};",
+        "  if (!uses.length) return { missing: true };",
+      );
+    },
+  },
+  {
+    id: "flow-start-dialog-closes-before-opening-detail",
+    run(page) {
+      // 起 run 的成功路径必须先把起 run 对话框关掉，再打开运行详情。
+      const submit = functionBody(page, "submitRun");
+      const close = submit.indexOf("ui.dialog.close()");
+      const detail = submit.indexOf("openRunDetail(runId)");
+      if (close < 0 || detail < 0) {
+        throw new Error("a successful 起 run no longer opens the run detail");
+      }
+      if (close > detail) {
+        throw new Error("the start dialog is closed after the run detail opens");
+      }
+      return "起 run 成功后先关起 run 对话框，再打开运行详情";
+    },
+    mutate(page) {
+      return page.replace(
+        "    ui.dialog.close();\n    if (runId) openRunDetail(runId);",
+        "    if (runId) openRunDetail(runId);\n    ui.dialog.close();",
+      );
+    },
+  },
+  {
     id: "one-console-channel-updates-the-lists",
     run(page) {
       for (const needle of [
@@ -3703,7 +3925,10 @@ const CHECKS = [
       return "the start dialog builds input/params/bindings from the definition and the capability catalog";
     },
     mutate(page) {
-      return page.replace("flowPost('/api/v1/runs', body)", "flowPost('/api/v1/flows', body)");
+      return page.replace(
+        "  flowPost('/api/v1/runs', body).then(function (reply) {",
+        "  flowPost('/api/v1/flows', body).then(function (reply) {",
+      );
     },
   },
   {
@@ -3827,7 +4052,7 @@ const CHECKS = [
       for (const needle of ["RUN_STREAM_BACKOFF", "openRunStream(state)"]) {
         if (!schedule.includes(needle)) throw new Error("the SSE reconnect lost " + needle);
       }
-      const stop = functionBody(page, "stopRunStream");
+      const stop = functionBody(page, "stopRunStream") + functionBody(page, "abortRunStream");
       for (const needle of ["controller.abort()", "FLOW_EVENTS_LIVE = false"]) {
         if (!stop.includes(needle)) throw new Error("closing the run detail does not stop its stream: " + needle);
       }
@@ -3960,8 +4185,8 @@ const CHECKS = [
     },
     mutate(page) {
       return page.replace(
-        "  triggers.forEach(function (trigger) { list.appendChild(triggerChip(trigger)); });",
-        "  triggers.forEach(function (trigger) { list.appendChild(triggerChip(trigger)); });\n  if (!triggers.length) list.appendChild(flowEl('span', 'muted', '无自动触发器'));",
+        "  triggers.forEach(function (trigger) {\n    const line = flowEl('div', 'flow-trigger');",
+        "  if (!triggers.length) list.appendChild(flowEl('span', 'muted', '无自动触发器'));\n  triggers.forEach(function (trigger) {\n    const line = flowEl('div', 'flow-trigger');",
       );
     },
   },

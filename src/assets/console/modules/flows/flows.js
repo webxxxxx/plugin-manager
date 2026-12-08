@@ -2,6 +2,7 @@
 // flow/2.0 控制台。数据全部来自 v4 控制面：
 //   GET  /api/v1/flows                         定义清单（含 valid/issues/triggers）
 //   GET  /api/v1/flows/{id}/definition         打开编辑器用的原始文档
+//   PUT  /api/v1/flows/{id}/definition         编辑器「试运行」先保存画布
 //   POST /api/v1/runs                          起 run（bindings 必填）
 //   GET  /api/v1/runs?flow=&limit=             运行列表
 //   POST /api/v1/runs/{id}/{submit,approve,signal,recover,cancel}
@@ -26,6 +27,8 @@ let RUN_FILTER = '';
 let FLOW_TARGETS = null;
 let RUN_DIALOG = null;
 let RUN_STREAM = null;
+// 当前编辑器实例的试运行 transport；切换文档时用它断掉上一份画布的 run 流。
+let FLOW_EDITOR_TRANSPORT = null;
 // core.js 用它决定 WS 快照是否覆盖运行详情：SSE 在线时详情以 SSE 为准。
 let FLOW_EVENTS_LIVE = false;
 const FLOW_RUN_LIMIT = 200;
@@ -334,11 +337,56 @@ function triggerChip(trigger) {
   return flowEl('span', 'trig', parts.join(' · '));
 }
 
+// v4 的 trigger 是控制面里的一个入口，不是只读展示：每个 chip 旁边都能按
+// 该触发器语义立即起一次 run（POST /runs 带 trigger.id/kind）。
+function triggerActionButton(flow, trigger) {
+  const run = flowEl('button', 'flow-trigger-run', '立即触发');
+  run.type = 'button';
+  run.title = '按这个触发器立即起一个 run';
+  run.onclick = function () { triggerFlowNow(flow, trigger, run); };
+  return run;
+}
+
+function triggerFlowNow(flow, trigger, button) {
+  if (button) button.disabled = true;
+  const definitionPromise = api('/api/v1/flows/' + encodeURIComponent(flow.id) + '/definition');
+  const targetsPromise = loadFlowTargets().catch(function () { return null; });
+  Promise.all([definitionPromise, targetsPromise]).then(function (result) {
+    const record = result[0] || {};
+    const definition = record.definition !== undefined ? record.definition : record;
+    // bindings 与试运行共用同一套推导：唯一 provider 预填，多个就拒绝并
+    // 提示先手动起 run 选（trigger 动作不替用户挑 provider）。
+    const bindings = gatherBindings(definition, result[1]);
+    const body = {
+      flow: flow.id,
+      bindings: bindings,
+      trigger: { id: trigger.id, kind: trigger.kind }
+    };
+    const version = definition.version || flow.version;
+    if (version) body.version = version;
+    return flowPost('/api/v1/runs', body);
+  }).then(function (reply) {
+    const runId = reply && reply.run_id;
+    toast('已触发 ' + flow.id + (runId ? '，run ' + runId : ''), 'ok');
+    refreshRuns();
+  }).catch(function (error) {
+    if (String(error.message) === '需要登录') return;
+    toast('触发失败：' + error.message, 'err');
+  }).finally(function () {
+    if (button) button.disabled = false;
+  });
+}
+
 function flowTriggerCell(flow) {
   const cell = flowEl('td');
   const list = flowEl('div', 'flow-triggers');
   const triggers = flow.triggers || [];
-  triggers.forEach(function (trigger) { list.appendChild(triggerChip(trigger)); });
+  triggers.forEach(function (trigger) {
+    const line = flowEl('div', 'flow-trigger');
+    line.appendChild(triggerChip(trigger));
+    line.appendChild(triggerActionButton(flow, trigger));
+    list.appendChild(line);
+  });
   cell.appendChild(list);
   return cell;
 }
@@ -402,17 +450,32 @@ function flowRow(flow) {
 // ---- 新建 / 打开 / 删除定义 ------------------------------------------------
 
 function openV4Editor(input, options) {
-  if (typeof window.openFlowV4Editor === 'function') {
-    return window.openFlowV4Editor(input, options);
+  options = options || {};
+  // 每个打开都配一份 per-open 的试运行 transport：新画布 / 导入没有
+  // revision，start 时会用文档 id 先建定义。编辑器契约：
+  // options.run = { start, stop, submit, approve, signal, recover, cancel }。
+  const run = options.run || createFlowRunTransport(
+    input && typeof input === 'object' ? input.id : null,
+    options.revision
+  );
+  options.run = run;
+  if (typeof window.openFlowV4Editor !== 'function') {
+    toast('flow/2.0 编辑器没有加载', 'err');
+    return null;
   }
-  toast('flow/2.0 编辑器没有加载', 'err');
-  return null;
+  // 先让编辑器接受文档、成功换上新实例，再断上一份画布的 run 事件流：
+  // 导入坏文档时编辑器会抛错，还开着的旧编辑器不能被顺手停掉。
+  const instance = run.attach(window.openFlowV4Editor(input, options));
+  if (FLOW_EDITOR_TRANSPORT && FLOW_EDITOR_TRANSPORT !== run) FLOW_EDITOR_TRANSPORT.stop();
+  FLOW_EDITOR_TRANSPORT = run;
+  return instance;
 }
 
 function openFlowDocument(flowId) {
   api('/api/v1/flows/' + encodeURIComponent(flowId) + '/definition').then(function (record) {
     const definition = record && record.definition !== undefined ? record.definition : record;
-    const options = record && record.revision ? { revision: record.revision } : {};
+    const revision = record && record.revision ? record.revision : null;
+    const options = revision ? { revision: revision } : {};
     openV4Editor(definition, options);
   }).catch(function (error) {
     if (String(error.message) === '需要登录') return;
@@ -548,15 +611,15 @@ function deleteFlow(flow) {
 
 // ---- HTTP 小工具 -----------------------------------------------------------
 
-async function flowPost(path, body, method) {
+async function flowPost(path, body, method, extraHeaders) {
   const options = {
     method: method || 'POST',
     credentials: 'same-origin',
-    headers: authHeaders()
+    headers: authHeaders(extraHeaders)
   };
   // 只有带 JSON 的调用才声明 Content-Type；无 body 的 POST/DELETE 不声明。
   if (body !== undefined) {
-    options.headers = authHeaders({ 'Content-Type': 'application/json' });
+    options.headers = authHeaders(Object.assign({ 'Content-Type': 'application/json' }, extraHeaders || {}));
     options.body = JSON.stringify(body);
   }
   return boundedFetch(path, options, async function (response) {
@@ -925,7 +988,29 @@ function renderBindingRows(container, uses, targets) {
   });
 }
 
-function gatherBindings(container) {
+// 试运行与「立即触发」没有起 run 表单可点：bindings 从文档的 uses 推导。
+// 唯一 provider 直接预填；多个或没有 provider 都拒绝——provider 是 run 的
+// 属性，控制台不替用户猜，提示先手动起 run 选。没有外部调用时传 {}。
+function docBindings(doc, targets) {
+  const uses = usesList(doc);
+  if (!uses.length) return {};
+  if (!targets) throw new Error('能力目录加载失败，先手动起 run 选 provider');
+  const bindings = {};
+  uses.forEach(function (usesKey) {
+    const candidates = targets.filter(function (row) { return targetMatchesUses(row, usesKey); });
+    if (candidates.length === 1) {
+      bindings[usesKey] = { provider: candidates[0].service };
+      return;
+    }
+    if (!candidates.length) throw new Error('找不到 ' + usesKey + ' 的 provider，先手动起 run 选 provider');
+    throw new Error(usesKey + ' 有多个 provider，先手动起 run 选 provider');
+  });
+  return bindings;
+}
+
+function gatherBindings(container, targets) {
+  // 两个参数：试运行 / 立即触发按文档推导，没有表单可选 provider。
+  if (arguments.length > 1) return docBindings(container, targets);
   const jsonArea = container.querySelector('[data-bindings-json]');
   if (jsonArea) {
     let parsed;
@@ -996,6 +1081,175 @@ function submitRun(ui) {
     ui.submit.disabled = false;
     ui.cancel.disabled = false;
   });
+}
+
+// ---- 编辑器试运行 transport ------------------------------------------------
+//
+// 编辑器契约（editor-v4/interaction.js 的 startRun/runAction）：
+//   start(docJson, { onEvent, onError })，可选 stop/submit/approve/signal/
+//   recover/cancel。编辑器只管状态机，HTTP 与 SSE 全在这里。
+//
+// 试运行 = 先保存当前画布再跑：编辑器里没保存的改动也要被执行，所以 start
+// 先 PUT /api/v1/flows/{id}/definition（带打开时的 revision），成功后再
+// POST /api/v1/runs。revision 过期时拒绝覆盖，提示重新打开。
+
+function saveFlowDefinition(doc, revision) {
+  const headers = revision ? { 'If-Match': revision } : null;
+  return flowPost('/api/v1/flows/' + encodeURIComponent(doc.id) + '/definition', doc, 'PUT', headers);
+}
+
+function createFlowRunTransport(flowId, revision) {
+  const transport = {
+    id: flowId,
+    revision: revision || null,
+    editor: null,
+    hooks: null,
+    runId: null,
+    stream: null,
+    // 每次 start / stop 自增；迟到的异步结果不能把已关闭的流再打开。
+    token: 0
+  };
+
+  // 编辑器实例在 openV4Editor 之后挂上：doc.revision 会随保存更新。
+  transport.attach = function (instance) {
+    transport.editor = instance || null;
+    return transport;
+  };
+
+  transport.currentRevision = function () {
+    const doc = transport.editor && transport.editor.doc;
+    if (doc && doc.revision) return doc.revision;
+    return transport.revision;
+  };
+
+  // 起 run 失败交给编辑器消息区（onError 会把这次试运行标成 failed）。
+  transport.fail = function (detail) {
+    const hooks = transport.hooks;
+    if (hooks && typeof hooks.onError === 'function') hooks.onError({ detail: detail });
+    else toast(detail, 'err');
+  };
+
+  // 事件流交给详情面板的 openRunStream（GET /api/v1/runs/{id}/events 的 SSE）；
+  // 连接用的 AbortController 也由那份读取逻辑创建，这里只保存句柄并停止。
+  transport.stopStream = function () {
+    const stream = transport.stream;
+    transport.stream = null;
+    abortRunStream(stream);
+  };
+
+  transport.stop = function () {
+    transport.token += 1;
+    transport.stopStream();
+    transport.hooks = null;
+  };
+
+  transport.start = function (doc, hooks) {
+    transport.hooks = hooks || {};
+    transport.token += 1;
+    const token = transport.token;
+    transport.stopStream();
+    if (!doc || !doc.id) {
+      transport.fail('先给 flow 起个 id');
+      return;
+    }
+    toast('试运行：先保存当前画布，再起 run', 'info');
+    const revision = transport.currentRevision();
+    saveFlowDefinition(doc, revision).then(function (saved) {
+      if (transport.token !== token) return null;
+      const nextRevision = saved && (saved.revision || saved.etag);
+      if (nextRevision) transport.revision = nextRevision;
+      const instance = transport.editor;
+      if (instance && instance.doc && typeof instance.doc.markSaved === 'function') {
+        instance.doc.markSaved(transport.revision);
+      }
+      return loadFlowTargets().catch(function () { return null; }).then(function (targets) {
+        if (transport.token !== token) return null;
+        const body = {
+          flow: doc.id,
+          bindings: gatherBindings(doc, targets),
+          input: {}
+        };
+        if (doc.version) body.version = doc.version;
+        return flowPost('/api/v1/runs', body);
+      });
+    }).then(function (reply) {
+      if (transport.token !== token || !reply) return;
+      const runId = reply.run_id;
+      if (!runId) throw new Error('控制面没有返回 run_id');
+      transport.runId = runId;
+      refreshRuns();
+      transport.stream = {
+        id: runId,
+        lastEventId: 0,
+        controller: null,
+        retry: 0,
+        closed: false,
+        timer: null,
+        refresh: null,
+        // 帧解析只有 handleRunFrame 一份；它把每条 JSON 事件原样交到这里。
+        onEvent: function (eventName, event) {
+          const bus = transport.hooks;
+          if (bus && typeof bus.onEvent === 'function') bus.onEvent(event);
+          const type = event && event.type;
+          if (type === 'run.succeeded' || type === 'run.failed' || type === 'run.cancelled') {
+            transport.stopStream();
+          }
+        }
+      };
+      openRunStream(transport.stream);
+    }).catch(function (error) {
+      if (transport.token !== token) return;
+      if (String(error.message) === '需要登录') return;
+      if (error && error.status === 409) {
+        transport.fail('定义已被别处修改，请重新打开');
+        return;
+      }
+      transport.fail(error && error.message ? error.message : String(error));
+    });
+  };
+
+  // 暂停态动作：编辑器已经校验过 wait_id / form，这里直接落到 run 路由。
+  transport.control = function (label, path, body) {
+    if (!transport.runId) {
+      toast('还没有起过 run，先点「运行」', 'err');
+      return;
+    }
+    const url = '/api/v1/runs/' + encodeURIComponent(transport.runId) + '/' + path;
+    flowPost(url, body).then(function () {
+      toast('已' + label + ' ' + transport.runId, 'ok');
+      refreshRuns();
+    }).catch(function (error) {
+      if (String(error.message) === '需要登录') return;
+      toast(label + '失败：' + error.message, 'err');
+    });
+  };
+
+  transport.submit = function (waitId, values) {
+    transport.control('提交表单', 'submit', { wait_id: waitId, values: values || {} });
+  };
+
+  transport.approve = function (waitId) {
+    transport.control('批准', 'approve', { wait_id: waitId });
+  };
+
+  transport.signal = function (waitId, payload) {
+    const body = { wait_id: waitId };
+    if (payload !== undefined) body.payload = payload;
+    transport.control('发送信号', 'signal', body);
+  };
+
+  transport.recover = function (node, action, output, note) {
+    const body = { node: node, action: action };
+    if (output !== undefined) body.output = output;
+    if (note) body.note = note;
+    transport.control('提交恢复', 'recover', body);
+  };
+
+  transport.cancel = function () {
+    transport.control('请求取消', 'cancel?reason=' + encodeURIComponent('编辑器停止试运行'));
+  };
+
+  return transport;
 }
 
 // ---- run 详情 --------------------------------------------------------------
@@ -1505,10 +1759,9 @@ function startRunStream(runId) {
   openRunStream(state);
 }
 
-function stopRunStream() {
-  const state = RUN_STREAM;
-  RUN_STREAM = null;
-  FLOW_EVENTS_LIVE = false;
+// 断开一条 run 事件流：详情面板与编辑器试运行共用同一套收尾（清重连/
+// 刷新计时器、中止正在读的 fetch）。调用方负责自己那份全局状态。
+function abortRunStream(state) {
   if (!state) return;
   state.closed = true;
   if (state.timer) {
@@ -1522,6 +1775,14 @@ function stopRunStream() {
   if (state.controller) {
     try { state.controller.abort(); } catch (_) {}
   }
+}
+
+function stopRunStream() {
+  const state = RUN_STREAM;
+  RUN_STREAM = null;
+  FLOW_EVENTS_LIVE = false;
+  if (!state) return;
+  abortRunStream(state);
 }
 
 function openRunStream(state) {
@@ -1541,10 +1802,17 @@ function openRunStream(state) {
     if (!state || state.closed) return null;
     if (response.status === 401) {
       showLogin();
-      stopRunStream();
+      if (state === RUN_STREAM) stopRunStream();
+      else abortRunStream(state);
+      if (typeof state.onError === 'function') state.onError({ detail: '需要登录' });
       return null;
     }
-    if (!response.ok) throw new Error('事件流 HTTP ' + response.status);
+    if (!response.ok) {
+      const failure = new Error('事件流 HTTP ' + response.status);
+      // HTTP 拒绝不是断网：重连不会让它变好，编辑器试运行直接收尾。
+      failure.fatal = true;
+      throw failure;
+    }
     if (!response.body || typeof response.body.getReader !== 'function') {
       throw new Error('这个浏览器读不了 run 事件流');
     }
@@ -1553,6 +1821,18 @@ function openRunStream(state) {
   }).catch(function (error) {
     if (!state || state.closed) return;
     if (error && error.name === 'AbortError') return;
+    if (typeof state.onError === 'function') {
+      // 编辑器试运行没有详情面板兜底：HTTP 失败立即报；网络中断给重连
+      // 预算（RUN_STREAM_BACKOFF）用完之后再报。
+      if (error && error.fatal) {
+        state.onError({ detail: error.message });
+        return;
+      }
+      if (state.retry >= RUN_STREAM_BACKOFF.length) {
+        state.onError({ detail: 'run 事件流中断' });
+        return;
+      }
+    }
     scheduleRunStream(state);
   });
 }
@@ -1606,6 +1886,12 @@ function handleRunFrame(state, frame) {
   try {
     parsed = JSON.parse(data);
   } catch (_) {
+    return;
+  }
+  // 编辑器试运行走这同一条帧解析：把 JSON 事件原样交给 transport 的
+  // onEvent，由编辑器状态机收尾；详情面板继续走下面的投影刷新。
+  if (typeof state.onEvent === 'function') {
+    state.onEvent(event, parsed);
     return;
   }
   if (event === 'snapshot') {

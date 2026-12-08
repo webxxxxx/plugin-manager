@@ -13,7 +13,6 @@ use serde_json::json;
 
 use super::*;
 use crate::daemon::blocking::{self, BoundedPool, HostTask};
-use crate::flow::compile;
 use crate::flow::store::FlowStore;
 use crate::flow::validate;
 use crate::kernel::contract::{Capability, Effect, Reply};
@@ -63,22 +62,31 @@ impl Harness {
         }
     }
 
-    fn start(&mut self, doc: serde_json::Value, bindings: serde_json::Value) -> String {
+    /// 起 run：直接走 HTTP 与触发器共用的 `start_doc`，文档在这里已经读好。
+    fn start_request(flow: &str, bindings: serde_json::Value) -> StartRequest {
+        StartRequest {
+            flow: flow.to_string(),
+            version: None,
+            input: None,
+            params: None,
+            bindings,
+            trigger: None,
+        }
+    }
+
+    fn start_result(
+        &mut self,
+        doc: serde_json::Value,
+        bindings: serde_json::Value,
+    ) -> Result<String, StartError> {
+        let flow = doc["id"].as_str().expect("flow id").to_string();
         let doc = validate::parse(doc).expect("doc");
-        let plan = compile::compile(&doc).expect("plan");
         self.runtime
-            .start(
-                doc,
-                plan,
-                Catalog::new(),
-                StartRequest {
-                    input: None,
-                    params: None,
-                    bindings,
-                    trigger: None,
-                },
-            )
-            .expect("start")
+            .start_doc(&self.host, doc, Harness::start_request(&flow, bindings))
+    }
+
+    fn start(&mut self, doc: serde_json::Value, bindings: serde_json::Value) -> String {
+        self.start_result(doc, bindings).expect("start")
     }
 
     /// 推进到 `until` 成立：每轮回答一次宿主请求（管理工具调用）。
@@ -284,16 +292,102 @@ fn a_cancel_on_a_paused_run_terminates_it() {
 }
 
 #[test]
-fn a_missing_binding_fails_the_run_before_any_call() {
+fn start_reads_the_definition_by_id_and_runs_it() {
     let mut harness = Harness::new();
-    let run = harness.start(task_doc("hello", "services@0"), json!({}));
-    let view = harness.terminal(&run);
-    assert_eq!(view.status, RunStatus::Failed);
-    assert_eq!(
-        view.error.expect("run.failed").class,
-        crate::flow::binding::CLASS_MISSING
+    write_flow(&harness, &human_doc("gate"));
+    let run = harness
+        .runtime
+        .start(
+            &harness.host,
+            StartRequest {
+                flow: "gate".to_string(),
+                version: Some("1.0.0".to_string()),
+                input: None,
+                params: None,
+                bindings: json!({}),
+                trigger: None,
+            },
+        )
+        .expect("start");
+    assert_eq!(harness.paused(&run).flow, "gate");
+    harness.runtime.shutdown();
+}
+
+#[test]
+fn an_unknown_flow_is_reported_before_a_run_is_written() {
+    let mut harness = Harness::new();
+    let error = harness
+        .runtime
+        .start(
+            &harness.host,
+            StartRequest {
+                flow: "nope".to_string(),
+                version: None,
+                input: None,
+                params: None,
+                bindings: json!({}),
+                trigger: None,
+            },
+        )
+        .expect_err("没有这条 flow");
+    assert!(
+        matches!(&error, StartError::UnknownFlow(id) if id == "nope"),
+        "{error:?}"
     );
+    assert!(harness.runtime.runs(None, 50).is_empty());
+}
+
+#[test]
+fn a_version_pin_mismatch_is_refused_before_a_run_is_written() {
+    let mut harness = Harness::new();
+    write_flow(&harness, &human_doc("gate"));
+    let error = harness
+        .runtime
+        .start(
+            &harness.host,
+            StartRequest {
+                flow: "gate".to_string(),
+                version: Some("9.9.9".to_string()),
+                input: None,
+                params: None,
+                bindings: json!({}),
+                trigger: None,
+            },
+        )
+        .expect_err("版本不符");
+    assert!(matches!(error, StartError::Conflict(_)), "{error:?}");
+    assert!(harness.runtime.runs(None, 50).is_empty());
+}
+
+#[test]
+fn a_missing_binding_is_refused_before_a_run_is_written() {
+    let mut harness = Harness::new();
+    let error = harness
+        .start_result(task_doc("hello", "services@0"), json!({}))
+        .expect_err("缺少绑定");
+    assert!(
+        matches!(&error, StartError::Invalid(detail) if detail.contains("services@0")),
+        "{error:?}"
+    );
+    // 拒绝发生在写 `run.queued` 之前：没有留下一条注定失败的 run。
+    assert!(harness.runtime.runs(None, 50).is_empty());
     assert!(harness.answered.is_empty());
+}
+
+#[test]
+fn an_unregistered_provider_is_refused_before_a_run_is_written() {
+    let mut harness = Harness::new();
+    let error = harness
+        .start_result(
+            task_doc("hello", "services@0"),
+            json!({"services@0": {"provider": "missing"}}),
+        )
+        .expect_err("provider 未注册");
+    assert!(
+        matches!(&error, StartError::Invalid(detail) if detail.contains("missing")),
+        "{error:?}"
+    );
+    assert!(harness.runtime.runs(None, 50).is_empty());
 }
 
 #[test]
@@ -414,6 +508,25 @@ fn a_trigger_run_carries_the_auto_binding() {
     );
     let run = runs[0].run_id.clone();
     wait_terminal(&mut harness, &run);
+    harness.runtime.shutdown();
+}
+
+#[test]
+fn a_trigger_is_skipped_without_panicking_when_flow_max_runs_is_reached() {
+    let mut harness = Harness::new();
+    // 上限收成 1：先占一条停在 human 节点的 run，触发到点时只记 warn。
+    harness.runtime.max_runs = 1;
+    let parked = harness.start(human_doc("gate"), json!({}));
+    harness.paused(&parked);
+    write_flow(&harness, &interval_doc("poll"));
+    harness.runtime.flows_changed();
+    let t0 = 1_700_000_000_000u64;
+    harness.runtime.tick_at(&harness.host, t0);
+    // poll 在 t0 + 2s 到点；并发已满，本次触发被跳过，不新增 run、不 panic。
+    harness.runtime.tick_at(&harness.host, t0 + 2_000);
+    let runs = harness.runtime.runs(None, 50);
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    assert_eq!(runs[0].run_id, parked);
     harness.runtime.shutdown();
 }
 

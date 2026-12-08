@@ -328,14 +328,11 @@ impl fmt::Display for StoreError {
                 "文档 id {doc_id:?} 与文件名 {path_id:?} 不一致"
             ),
             StoreError::Invalid { id, issues } => {
-                write!(formatter, "flow {id} 校验失败：")?;
-                for (index, issue) in issues.iter().enumerate() {
-                    if index > 0 {
-                        write!(formatter, "; ")?;
-                    }
-                    write!(formatter, "{} {} ({})", issue.path, issue.code, issue.detail)?;
-                }
-                Ok(())
+                write!(
+                    formatter,
+                    "flow {id} 校验失败：{}",
+                    validate::describe_issues(issues)
+                )
             }
             StoreError::Conflict {
                 id,

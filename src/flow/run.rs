@@ -147,6 +147,18 @@ pub struct RunView {
     /// 有被 `on_error: continue` 容忍的失败（含区域/子流传播上来的）。
     #[serde(default)]
     pub partial: bool,
+    /// 排队时间（`run.queued` 的事件时间，ISO-8601）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queued_at: Option<String>,
+    /// 开始执行时间（`run.started`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<String>,
+    /// 终态时间（`run.succeeded|failed|cancelled`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_at: Option<String>,
+    /// 起跑时的触发来源（手动为空；定时触发是 `{id, kind}`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trigger: Option<Value>,
     /// 已经处理到的最后一个事件序号。
     pub last_seq: u64,
 }
@@ -187,6 +199,10 @@ impl RunView {
             output: None,
             error: None,
             partial: false,
+            queued_at: Some(event.at.clone()),
+            started_at: None,
+            finished_at: None,
+            trigger: queued.trigger.clone(),
             last_seq: event.seq,
         })
     }
@@ -240,7 +256,8 @@ pub fn apply(view: &mut RunView, event: &Event) -> Result<(), ProjectionError> {
             })
         }
         EventKind::RunStarted => {
-            transition(view, RunStatus::Queued, RunStatus::Running, "run.started")?
+            transition(view, RunStatus::Queued, RunStatus::Running, "run.started")?;
+            view.started_at = Some(event.at.clone());
         }
         EventKind::RunBound(bound) => {
             if view.status != RunStatus::Queued {
@@ -306,6 +323,7 @@ pub fn apply(view: &mut RunView, event: &Event) -> Result<(), ProjectionError> {
             ensure_no_in_flight(view)?;
             view.output = succeeded.output.clone();
             view.partial = succeeded.partial;
+            view.finished_at = Some(event.at.clone());
         }
         EventKind::RunFailed(failed) => {
             // `Queued` 也合法：run 起点解析绑定失败时，run 还没 started 就已经
@@ -322,6 +340,7 @@ pub fn apply(view: &mut RunView, event: &Event) -> Result<(), ProjectionError> {
             ensure_no_in_flight(view)?;
             view.status = RunStatus::Failed;
             view.error = Some(failed.error.clone());
+            view.finished_at = Some(event.at.clone());
             close_wait(view);
             clear_pause(view);
         }

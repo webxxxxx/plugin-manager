@@ -66,7 +66,7 @@ pub(super) fn resolve(
     uses: &str,
     bindings: &Bindings,
 ) -> Result<ResolvedBinding, RunError> {
-    let Some((capability, major)) = uses.rsplit_once('@') else {
+    let Some((capability, _major)) = uses.rsplit_once('@') else {
         return Err(RunError {
             class: "binding_invalid".to_string(),
             detail: format!("uses {uses:?} 必须是 <capability>@<major>"),
@@ -112,18 +112,15 @@ pub(super) fn resolve(
             detail: format!("provider {provider:?} 的契约里没有能力 {capability:?}"),
         });
     };
-    let wanted: u64 = major.parse().unwrap_or(u64::MAX);
-    match contract_major(&service.contract.version) {
-        Some(actual) if actual == wanted => {}
-        actual => {
-            return Err(RunError {
-                class: CLASS_CONTRACT.to_string(),
-                detail: format!(
-                    "provider {provider:?} 的契约版本 {} 对不上 {uses}（实际主版本 {actual:?}）",
-                    service.contract.version
-                ),
-            })
-        }
+    if !major_matches(uses, &service.contract.version) {
+        return Err(RunError {
+            class: CLASS_CONTRACT.to_string(),
+            detail: format!(
+                "provider {provider:?} 的契约版本 {} 对不上 {uses}（实际主版本 {:?}）",
+                service.contract.version,
+                contract_major(&service.contract.version),
+            ),
+        });
     }
     Ok(ResolvedBinding {
         provider,
@@ -140,8 +137,20 @@ pub(super) fn resolve(
 }
 
 /// 契约版本的主版本；`"1.2.3"` → `1`。解析不出来返回 `None`（不猜）。
-pub(super) fn contract_major(version: &str) -> Option<u64> {
+fn contract_major(version: &str) -> Option<u64> {
     version.split('.').next()?.parse().ok()
+}
+
+/// `uses: "<capability>@<major>"` 声明的主版本；形状不对或解析不出来返回
+/// `None`（不猜）。
+pub(super) fn declared_major(uses: &str) -> Option<u64> {
+    uses.rsplit_once('@')?.1.parse().ok()
+}
+
+/// provider 的契约版本是否满足 `uses` 声明的主版本。run 起点的 [`resolve`]
+/// 与触发器的候选筛选（`bindings_for_trigger`）共用这一份比较，不各写一套。
+pub(super) fn major_matches(uses: &str, contract_version: &str) -> bool {
+    declared_major(uses).is_some_and(|wanted| contract_major(contract_version) == Some(wanted))
 }
 
 /// 把一次调用交给 registry / 管理工具。`svcd.*` 走控制面：调用排队后由

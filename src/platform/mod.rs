@@ -24,6 +24,8 @@ pub mod log;
 pub mod paths;
 pub mod profile;
 pub mod resources;
+#[cfg(feature = "flow")]
+pub(crate) mod schedule;
 pub mod settings;
 pub mod storage;
 pub(crate) mod test_fault;

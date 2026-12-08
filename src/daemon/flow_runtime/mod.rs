@@ -37,8 +37,9 @@ use crate::flow::loader;
 use crate::flow::policy::{Clock, SystemClock};
 use crate::flow::run::{PauseReason, RunError, RunStatus, RunView};
 use crate::flow::runlog::{LogError, RunLog};
-use crate::flow::store::FlowStore;
+use crate::flow::store::{FlowStore, StoreError};
 use crate::flow::trigger::{self, TriggerPlan};
+use crate::flow::validate::describe_issues;
 use crate::kernel::contract::CapabilityName;
 use crate::kernel::registry::Registry;
 use crate::platform::config::Config;
@@ -47,7 +48,7 @@ use crate::platform::log::{self, Level};
 use crate::platform::profile::DeploymentCaps;
 use crate::supervise::ops::host::Supervisor;
 
-use host::{contract_major, HostRequest};
+use host::HostRequest;
 use worker::{Command, RunSpec};
 
 /// `GET /api/v1/runs` 默认一页多少条。
@@ -57,11 +58,17 @@ pub const RUNS_PAGE: usize = 50;
 /// 并跳过停机期间错过的触发。
 const TRIGGER_SCAN_MS: u64 = 30_000;
 
-/// 起一条 run 的输入；`bindings` 是调用方给的原始 JSON，原样写进 `run.queued`。
+/// 起一条 run 的原始请求：HTTP 层与触发器都只填这里，校验与解析全部在
+/// [`FlowRuntime::start_doc`] 里做，两个入口不会各自漏掉一步。
 pub struct StartRequest {
+    /// 目标 flow id；`start_doc` 以文档为准，`start` 用它读文档。
+    pub flow: String,
+    /// 调用方读到的版本；给了就必须与起跑用的文档一致（版本 pin）。
+    pub version: Option<String>,
     pub input: Option<Value>,
-    /// 已经解析好的 `contract.params`（默认值 + 给定值）。
+    /// 调用方给的原参数；缺省全部用 `contract.params` 的默认值。
     pub params: Option<Value>,
+    /// 原始 `uses → provider` JSON；触发器由 registry 唯一确定后序列化进来。
     pub bindings: Value,
     pub trigger: Option<Value>,
 }
@@ -99,10 +106,16 @@ struct ActiveRun {
     cancel: Cancel,
 }
 
-/// run 起点失败：id 撞名、并发到顶或 journal 写不进去。客户端错误在控制方法里
-/// 先拒绝。
+/// run 起点失败；HTTP 层按变体投影成 `Problem`，触发器只记日志后跳过。
 #[derive(Debug)]
 pub enum StartError {
+    /// 没有这条 flow。
+    UnknownFlow(String),
+    /// 请求本身不合法：文档无效、bindings/params 不合法或绑定预检不过。
+    Invalid(String),
+    /// 版本 pin 不符：调用方读到的版本已经不是起跑要用的版本。
+    Conflict(String),
+    /// 连续生成的 run id 都已被占用。
     Exhausted,
     /// 同时推进的 run 已达上限。
     Busy(usize),
@@ -112,6 +125,9 @@ pub enum StartError {
 impl std::fmt::Display for StartError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            StartError::UnknownFlow(id) => write!(formatter, "flow {id} 不存在"),
+            StartError::Invalid(detail) => formatter.write_str(detail),
+            StartError::Conflict(detail) => formatter.write_str(detail),
             StartError::Exhausted => formatter.write_str("连续生成的 run id 都已被占用"),
             StartError::Busy(max) => {
                 write!(formatter, "同时推进的 run 已达上限 {max}（flow_max_runs）")
@@ -165,30 +181,89 @@ impl FlowRuntime {
         }
     }
 
-    /// 控制面起 run 前的绑定预检：和 worker 的 `resolve` 同一条规则。
-    /// 未注册 provider / 契约不符在写任何事件之前就拒绝。
-    pub fn check_binding(
-        &self,
-        host: &Supervisor,
-        uses: &str,
-        bindings: &crate::flow::binding::Bindings,
-    ) -> Result<(), RunError> {
-        host::resolve(host, uses, bindings).map(|_| ())
-    }
-
-    /// 起一条 run：写完 `run.queued` 与文档快照就返回 id，推进在独立线程上。
+    /// 起一条 run：按 id 读文档，然后走 [`FlowRuntime::start_doc`]。
+    /// 读完就交给同一条起跑路径，HTTP 层与调度器不会各有一份校验。
     pub fn start(
         &mut self,
-        doc: FlowDoc,
-        plan: Plan,
-        catalog: Catalog,
+        host: &Supervisor,
         request: StartRequest,
     ) -> Result<String, StartError> {
+        let stored = self
+            .flows
+            .read(&request.flow)
+            .map_err(|error| match &error {
+                StoreError::NotFound(_) => StartError::UnknownFlow(request.flow.clone()),
+                // 文件在但读不成合法定义（id 不合法或不是 JSON）：和校验失败
+                // 一样归请求错误，不把它说成 daemon 故障。
+                StoreError::InvalidId(_) | StoreError::Corrupt { .. } => {
+                    StartError::Invalid(error.to_string())
+                }
+                _ => StartError::Io(error.to_string()),
+            })?;
+        let doc = stored
+            .doc
+            .map_err(|issues| StartError::Invalid(describe_issues(&issues)))?;
+        self.start_doc(host, doc, request)
+    }
+
+    /// 起一条 run 的唯一路径：文档已经读好（HTTP 从 store 读，触发器从重扫
+    /// 的文档读），之后一律是版本 pin → 校验 → 绑定 → 参数 → 编译 → 并发
+    /// 准入 → `run.queued` → 文档快照 → 线程。
+    ///
+    /// 所有拒绝都发生在写 `run.queued` 之前：不会留下一条永远 queued 的 run，
+    /// 也不会先写事件再报客户端错误。
+    pub(in crate::daemon) fn start_doc(
+        &mut self,
+        host: &Supervisor,
+        doc: FlowDoc,
+        request: StartRequest,
+    ) -> Result<String, StartError> {
+        // 版本 pin：调用方读到的版本必须就是这次起跑用的版本。
+        if let Some(version) = request.version.as_deref() {
+            if version != doc.version {
+                return Err(StartError::Conflict(format!(
+                    "flow {} 的版本是 {}，不是 {version}",
+                    doc.id, doc.version
+                )));
+            }
+        }
+        let catalog = self.flows.catalog();
+        let issues = loader::validate_with_catalog(&doc, &catalog, &self.deployment);
+        if !issues.is_empty() {
+            return Err(StartError::Invalid(describe_issues(&issues)));
+        }
+        let bindings = Bindings::parse(&request.bindings)
+            .map_err(|error| StartError::Invalid(format!("bindings 不合法：{}", error.detail)))?;
+        let requirements = binding::requirements(&doc);
+        // 显式绑定：每条 `uses` 都必须有 provider，不猜默认。空对象只在文档
+        // 没有任何外部调用（例如纯 human 流程）时成立。
+        let missing: Vec<String> = requirements
+            .iter()
+            .filter(|uses| !bindings.0.contains_key(*uses))
+            .cloned()
+            .collect();
+        if !missing.is_empty() {
+            return Err(StartError::Invalid(format!(
+                "缺少绑定：{}",
+                missing.join(", ")
+            )));
+        }
+        // 未注册 / 契约不符在写事件之前就拒绝：和 worker 的 `resolve` 同一条
+        // 规则，不能等 worker 启动后才先写 `run.queued` 再写 `run.failed`。
+        for uses in &requirements {
+            host::resolve(host, uses, &bindings)
+                .map_err(|error| StartError::Invalid(error.detail))?;
+        }
+        // 参数在起跑前解析：缺值/类型不符是请求错误，不落 run。
+        let params = crate::flow::params::resolve(&doc, request.params.as_ref())
+            .map_err(|error| StartError::Invalid(error.detail))?;
+        let plan = compile::compile(&doc)
+            .map_err(|issues| StartError::Invalid(describe_issues(&issues)))?;
         let active = self.active_runs();
         if active >= self.max_runs {
             return Err(StartError::Busy(self.max_runs));
         }
-        let (run_id, log) = self.create_run(&doc, &request)?;
+        let (run_id, log) = self.create_run(&doc, &params, &request)?;
         if let Err(error) = self.pin_doc(&run_id, &doc) {
             self.discard(&run_id);
             return Err(StartError::Io(error));
@@ -402,7 +477,7 @@ impl FlowRuntime {
                         Level::Warn,
                         &format!(
                             "flow {flow} 的触发器 {trigger_id} 跳过：定义不合法 {}",
-                            describe(&issues)
+                            describe_issues(&issues)
                         ),
                     );
                     self.triggers.remove(&key);
@@ -437,33 +512,10 @@ impl FlowRuntime {
         self.start_trigger(host, &doc, &schedule);
     }
 
-    /// 触发一次 run：与 `POST /runs` 同一条路径（校验 → 编译 → 参数 → 绑定 →
-    /// start），只是 bindings 由 registry 唯一确定、input 为空。
+    /// 触发一次 run：把无人调用方确定的 bindings 包成 [`StartRequest`]，交给
+    /// [`FlowRuntime::start_doc`]——与 `POST /runs` 同一条校验/起跑路径。
+    /// 并发到顶、绑定歧义、文档失效都只记一条 warn 并跳过本次触发。
     fn start_trigger(&mut self, host: &Supervisor, doc: &FlowDoc, schedule: &TriggerPlan) {
-        let catalog = self.flows.catalog();
-        let issues = loader::validate_with_catalog(doc, &catalog, &self.deployment);
-        if !issues.is_empty() {
-            log::record(
-                Level::Warn,
-                &format!(
-                    "flow {} 的触发器 {} 跳过：定义校验失败 {}",
-                    doc.id,
-                    schedule.id,
-                    describe(&issues)
-                ),
-            );
-            return;
-        }
-        if self.active_runs() >= self.max_runs {
-            log::record(
-                Level::Warn,
-                &format!(
-                    "flow {} 的触发器 {} 跳过：同时推进的 run 已达上限 {}（flow_max_runs）",
-                    doc.id, schedule.id, self.max_runs
-                ),
-            );
-            return;
-        }
         let bindings = match bindings_for_trigger(&host.registry, doc) {
             Ok(bindings) => bindings,
             Err(detail) => {
@@ -487,51 +539,22 @@ impl FlowRuntime {
                 return;
             }
         };
-        let params = match crate::flow::params::resolve(doc, None) {
-            Ok(params) => params,
-            Err(error) => {
-                log::record(
-                    Level::Warn,
-                    &format!(
-                        "flow {} 的触发器 {} 跳过：参数解析失败 {}：{}",
-                        doc.id, schedule.id, error.class, error.detail
-                    ),
-                );
-                return;
-            }
-        };
-        let plan = match compile::compile(doc) {
-            Ok(plan) => plan,
-            Err(issues) => {
-                log::record(
-                    Level::Warn,
-                    &format!(
-                        "flow {} 的触发器 {} 跳过：编译失败 {}",
-                        doc.id,
-                        schedule.id,
-                        describe(&issues)
-                    ),
-                );
-                return;
-            }
-        };
         let request = StartRequest {
+            flow: doc.id.clone(),
+            version: Some(doc.version.clone()),
             input: None,
-            params: Some(params),
+            params: None,
             bindings,
             trigger: Some(json!({"id": schedule.id, "kind": schedule.kind()})),
         };
-        match self.start(doc.clone(), plan, catalog, request) {
+        match self.start_doc(host, doc.clone(), request) {
             Ok(run) => log::record(
                 Level::Info,
                 &format!("flow {} 的触发器 {} 起了 run {run}", doc.id, schedule.id),
             ),
             Err(error) => log::record(
                 Level::Warn,
-                &format!(
-                    "flow {} 的触发器 {} 起不了 run：{error}",
-                    doc.id, schedule.id
-                ),
+                &format!("flow {} 的触发器 {} 跳过：{error}", doc.id, schedule.id),
             ),
         }
     }
@@ -753,16 +776,19 @@ impl FlowRuntime {
             .map_err(|_| ControlError::NotActive(run.to_string()))
     }
 
+    /// 写 `run.queued`：`params` 是已经解析好的 `/params`（默认值 + 给定值），
+    /// `bindings` 保留调用方给的原始 JSON，恢复时原样写回。
     fn create_run(
         &mut self,
         doc: &FlowDoc,
+        params: &Value,
         request: &StartRequest,
     ) -> Result<(String, RunLog), StartError> {
         let queued = RunQueued {
             flow: doc.id.clone(),
             version: doc.version.clone(),
             input: request.input.clone(),
-            params: request.params.clone(),
+            params: Some(params.clone()),
             trigger: request.trigger.clone(),
             bindings: Some(request.bindings.clone()),
         };
@@ -888,13 +914,15 @@ impl FlowRuntime {
 /// 里声明了该能力且契约主版本匹配的 service，加上宿主自身的 `svcd`（管理工具
 /// 不参与版本匹配）；恰好 1 个才绑，0 个或多个都拒绝。
 /// 没有调用方可以问「用哪个 provider」时，也绝不猜一个默认。
+///
+/// 「契约主版本匹配」只有 [`host::major_matches`] 一份实现，这里与 run 起点的
+/// `host::resolve` 共用，不各写一套比较。
 fn bindings_for_trigger(registry: &Registry, doc: &FlowDoc) -> Result<Bindings, String> {
     let mut bindings = BTreeMap::new();
     for uses in binding::requirements(doc) {
-        let Some((capability, major)) = uses.rsplit_once('@') else {
+        let Some((capability, _major)) = uses.rsplit_once('@') else {
             return Err(format!("uses {uses:?} 必须是 <capability>@<major>"));
         };
-        let wanted: u64 = major.parse().unwrap_or(u64::MAX);
         let mut candidates: Vec<&str> = registry
             .values()
             .filter(|service| {
@@ -902,7 +930,7 @@ fn bindings_for_trigger(registry: &Registry, doc: &FlowDoc) -> Result<Bindings, 
                     .contract
                     .capability(&CapabilityName::new(capability))
                     .is_some()
-                    && contract_major(&service.contract.version) == Some(wanted)
+                    && host::major_matches(&uses, &service.contract.version)
             })
             .map(|service| service.id.as_str())
             .collect();
@@ -921,9 +949,10 @@ fn bindings_for_trigger(registry: &Registry, doc: &FlowDoc) -> Result<Bindings, 
                 );
             }
             [] => {
+                let wanted = host::declared_major(&uses).unwrap_or(u64::MAX);
                 return Err(format!(
                     "{uses} 没有任何 provider 声明该能力（契约主版本 {wanted}）"
-                ))
+                ));
             }
             providers => {
                 return Err(format!(
@@ -935,14 +964,6 @@ fn bindings_for_trigger(registry: &Registry, doc: &FlowDoc) -> Result<Bindings, 
         }
     }
     Ok(Bindings(bindings))
-}
-
-fn describe(issues: &[crate::flow::validate::Issue]) -> String {
-    issues
-        .iter()
-        .map(|issue| format!("{} {} ({})", issue.path, issue.code, issue.detail))
-        .collect::<Vec<_>>()
-        .join("; ")
 }
 
 fn awaiting(view: &RunView, run: &str, wait_id: &str) -> Result<(), ControlError> {
