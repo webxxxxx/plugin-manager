@@ -63,6 +63,8 @@ IR v2 规格存在结构性冲突：
   `2.1` 的字段语义再开；现在接受任意 `2.x` 会把未知 minor 当合法。
 - 节点：`task` / `value` / `region` / `subflow` / `recursion` / `human` /
   `wait` / `opaque`。
+- 递归是三家通用特征的落脚点：n8n 的回边循环、Dify 的 iteration/loop、
+  GHA 的 reusable workflow 调用。
 - 边：`from` / `to` / `on` / `when` / `port`；条件只在边上。
 - `join`：`all` / `any` / `quorum(n)` / `best_effort` / `no_failure`。
 - 能力需求：节点写 `uses: "<capability>@<major>"`；provider 由 run 起点的

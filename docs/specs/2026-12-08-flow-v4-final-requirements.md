@@ -93,7 +93,8 @@
 - `value`：只求值 `out`，不派发。
 - `region`：`sequence` / `parallel` / `map` / `loop`，body 是完整 graph。
 - `subflow`：调用另一条 flow 的 capability。
-- `recursion`：`iterate` / `recurse`，恰好一条 self-edge。
+- `recursion`：`iterate` / `recurse`，恰好一条 self-edge；递归是三大平台通用特征的落脚点
+  （n8n 回边循环、Dify iteration/loop、GHA reusable workflow 调用）。
 - `human`：`form.schema`，进入 `paused(wait_input)`。
 - `wait`：时间或信号。
 - `opaque`：能加载、不能执行；standalone 拒绝。
@@ -117,7 +118,7 @@
 
 ### 2.5 版本与哈希
 
-- 内容哈希去掉 `layout` 与 `meta`。
+- 内容哈希去掉 `layout`、`meta` 与 `extensions`。
 - Plan 只含 `order`、`roots`、`hash`；join/边准入由运行时解释。
 - 不可变版本、run 绑定版本在 P4 接控制面时落地。
 
@@ -131,7 +132,7 @@
 |---|---|---|
 | IR-1 | 解析 `flow/2.0` 文档 | 合法文档得到 `FlowDoc`；未知字段被拒绝 |
 | IR-2 | 8 种节点 | 每种节点能加载；非法字段被拒绝 |
-| IR-3 | 边与 join | 边引用存在、祖先关系、环规则、join/on 组合被校验 |
+| IR-3 | 边与 join | 边引用存在、环规则、join/on 组合被校验 |
 | IR-4 | contract/interface | 入口/回复节点存在；触发器形状合法 |
 | IR-5 | `uses` 语法 | 非 `<capability>@<major>` 拒绝 |
 | IR-6 | 结构化 issue | 每条带 `path/code/detail`，能定位到节点 |
@@ -210,7 +211,7 @@ run 记录只是 journal 的物化视图，不是第二份真相。
 
 | 阶段 | 内容 | 状态 |
 |---|---|---|
-| P0 | 文档、校验、Plan、哈希；`flow validate` v2 | **已完成**，提交 `059b320b`、`5f2bedea`，`src/flow` 22 tests |
+| P0 | 文档、校验、Plan、哈希；`flow validate` v2 | **已完成**，提交 `059b320b`、`5f2bedea`，`src/flow` 26 tests |
 | P1-A | run 状态机 + **journal** + SSE 事件流 | v1 存储层已完成；v4 待提取/接线 |
 | P1-B | scheduler：边/join/region/subflow | 未开始 |
 | P1-C | capability router：bindings/retry/cache/stream | 未开始 |
@@ -219,13 +220,13 @@ run 记录只是 journal 的物化视图，不是第二份真相。
 | P4 | 控制面/console 切换，删除旧引擎与 v1 编辑器 | 未开始 |
 | P5 | edge 预算、worker seam | 未开始 |
 
-P0 代码在 `feat/flow-v4`，直接编进 `flow` feature（没有单独开关）；尚未合 `main`。
+P0 代码在 `feat/flow-v4`，直接编进 `flow` feature（没有单独开关）；已随 #719 合入 `main`。
 
 ### P0 已验收
 
 ```sh
 CARGO_PROFILE_DEV_DEBUG=0 cargo test flow::
-# 63 passed
+# 70 passed
 ```
 
 ---
