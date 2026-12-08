@@ -389,7 +389,9 @@
           var rowValue =
             rowKind === 'mcp'
               ? row.getAttribute('data-server') + '/' + row.getAttribute('data-tool')
-              : row.getAttribute('data-uses') || row.getAttribute('data-kind');
+              : rowKind === 'flow'
+                ? row.getAttribute('data-flow')
+                : row.getAttribute('data-uses') || row.getAttribute('data-kind');
           state().selectRow(rowKind, rowValue);
           var catalog = $('fv4Catalog');
           if (catalog) catalog.innerHTML = state().render().catalog;
