@@ -162,6 +162,18 @@ run 记录只是 journal 的物化视图，不是第二份真相。
 | ENG-8 | 取消/恢复 | 取消即时；崩溃后同机恢复；非幂等 in-flight 进 `paused(interrupted)` |
 | ENG-9 | 预算/背压 | 节点数、深度、步数、字节、并发有上限；满了不静默丢 |
 
+#### ENG-6 实现口径（P1-C，#722）
+
+细节与取舍见 [ADR-0058](../adr/0058-capability-router.md)。摘要：
+
+- bindings 形状是 `{"<capability>@<major>": {"provider": "<provider id>"}}`，严格解析；P5 之前不做 fallback 与健康替换。
+- run 起点一次解析全部 `uses`（含 nested body），先写 `run.bound`（barrier）再写 `run.started`；缺失、provider 未注册或契约不符在写事件前拒绝，run 留在 `queued`，不落默认 provider。
+- 同一 IR 换 provider 只改 bindings；run 飞行中不替换，恢复只读 `run.bound`。
+- `retry.attempts` 是总派发次数；只有只读或幂等写可以自动重试，非幂等写的 `retry.attempts > 1` 在 run 起点拒绝。
+- `timeout` 是协作式 deadline（provider 负责中止）；`cache` 只读、非 stream、单值 ≤1 MiB、只活在这次 `engine::run` 调用里；`stream` 沿用 v1 的 collect/fold 形状。
+- 崩溃恢复：in-flight 只读/幂等写重派发；非幂等写留在 `paused(interrupted)` 等 P3。
+- 破坏性：没有 `run.bound` 的旧 P1-A paused run 不能续跑，显式拒绝、不迁移。
+
 ### 3.3 编辑器
 
 | ID | 需求 | 验收 |
@@ -212,9 +224,9 @@ run 记录只是 journal 的物化视图，不是第二份真相。
 | 阶段 | 内容 | 状态 |
 |---|---|---|
 | P0 | 文档、校验、Plan、哈希；`flow validate` v2 | **已完成**，提交 `059b320b`、`5f2bedea`，`src/flow` 26 tests |
-| P1-A | run 状态机 + **journal** + SSE 事件流 | v1 存储层已完成；v4 待提取/接线 |
+| P1-A | run 状态机 + **journal** + SSE 事件流 | **已完成**（#720，merge `5b715d40`） |
 | P1-B | scheduler：边/join/region/subflow | 未开始 |
-| P1-C | capability router：bindings/retry/cache/stream | 未开始 |
+| P1-C | capability router：bindings/retry/cache/stream | **已完成**（#722） |
 | P2 | 编辑器：模型/映射、画布/属性/试运行 | 未开始 |
 | P3 | human/wait、幂等提交、恢复 | 未开始 |
 | P4 | 控制面/console 切换，删除旧引擎与 v1 编辑器 | 未开始 |

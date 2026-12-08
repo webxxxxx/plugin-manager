@@ -444,6 +444,14 @@ _Avoid_: 把能力值叫成回复信封 / payload
 一组步骤及其依赖关系，加上每步的输入输出映射；它是一份可被包装成服务的编排定义，存储在 `<data>/flows/<id>.json`（`services.d` 里的旧 flow 仍可读，`flow migrate` 搬到新目录）。
 _Avoid_: 工作流、pipeline；也不要拿「编排」当名词用——编排是动作，流是定义
 
+**能力绑定（Capability binding）**:
+`flow/2.0` 里把 `task.uses`（`<capability>@<major>`）解析到具体 provider 的清单：`{"<capability>@<major>": {"provider": "<provider id>"}}`。run 起点一次解析、写进 `run.bound`，飞行中不替换；缺失绑定或 provider 未注册就明确失败，不落默认 provider。P5 之前不做 fallback，免费实现不会静默换成付费。见 [ADR-0058](docs/adr/0058-capability-router.md)。
+_Avoid_: target、服务 id（v1 的 `<service>.<capability>` 是另一套）
+
+**能力路由（Capability router）**:
+v4 执行引擎里「`uses` → provider 调用」的那层：run 起点解析绑定，派发时按节点策略执行 timeout/retry/cache/stream，并在派发前过 effect/idempotency 安全门（只有只读或幂等写自动重试）。策略口径见 [ADR-0058](docs/adr/0058-capability-router.md)。
+_Avoid_: 调度器（边/join 是 scheduler 的事）
+
 **编辑器布局（Layout）**:
 flow 定义顶层的可选 `layout`，保存节点位置与端点；只用于编辑器展示，不是 `flow` 段的一部分。engine 与 journal 的 binding 都不读它，所以移动节点不会让已有 run 的持久状态失效。
 _Avoid_: 把 layout 放进 `flow` 段、把布局当语义
