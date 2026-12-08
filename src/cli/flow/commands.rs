@@ -57,6 +57,10 @@ enum Command {
     Continue {
         run: String,
     },
+    /// 压缩 `paused(journal_limit)` 的 journal 并继续（#800）。
+    Compact {
+        run: String,
+    },
     Submit {
         run: String,
         wait_id: String,
@@ -120,6 +124,7 @@ pub fn run(args: Vec<String>) -> i32 {
         Command::Cancel { run, reason } => cancel(&config, &run, reason),
         Command::Pause { run } => pause(&config, &run),
         Command::Continue { run } => continue_run(&config, &run),
+        Command::Compact { run } => compact(&config, &run),
         Command::Submit {
             run,
             wait_id,
@@ -357,6 +362,16 @@ fn continue_run(config: &Config, run: &str) -> i32 {
     )
 }
 
+/// `paused(journal_limit)` 的恢复入口：压缩 journal 后由 worker 继续。
+fn compact(config: &Config, run: &str) -> i32 {
+    accepted(
+        config,
+        "flow.runs.compact",
+        json!({ "id": run }),
+        "compacted",
+    )
+}
+
 fn submit(config: &Config, run: &str, wait_id: &str, values: Value) -> i32 {
     accepted(
         config,
@@ -537,6 +552,7 @@ fn usage() {
          \x20 cancel <run> [--reason TEXT]     取消一条 run\n\
          \x20 pause <run>                      暂停一条 running 的 run\n\
          \x20 continue <run>                   继续操作员暂停的 run\n\
+         \x20 compact <run>                    压缩 journal_limit 暂停的 run 并继续\n\
          \x20 submit <run> <wait_id> --values JSON\n\
          \x20                                  向等待中的人工节点提交表单值\n\
          \x20 approve <run> <wait_id>          批准一个人工闸门\n\
@@ -642,6 +658,10 @@ mod tests {
         assert_eq!(
             parse(&args(&["continue", "r-1"])).expect("continue"),
             Command::Continue { run: "r-1".into() }
+        );
+        assert_eq!(
+            parse(&args(&["compact", "r-1"])).expect("compact"),
+            Command::Compact { run: "r-1".into() }
         );
         assert_eq!(
             parse(&args(&[

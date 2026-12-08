@@ -14,6 +14,7 @@ pub(super) fn parse(args: &[String]) -> Result<Command, ()> {
         Some("cancel") => parse_cancel(&args[1..]),
         Some("pause") => one_id(&args[1..]).map(|run| Command::Pause { run }),
         Some("continue") => one_id(&args[1..]).map(|run| Command::Continue { run }),
+        Some("compact") => one_id(&args[1..]).map(|run| Command::Compact { run }),
         Some("submit") => parse_submit(&args[1..]),
         Some("approve") => parse_approve(&args[1..]),
         Some("signal") => parse_signal(&args[1..]),

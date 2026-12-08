@@ -1105,7 +1105,7 @@ function actRun(runId, kind) {
 }
 
 // journal 上限暂停的操作员动作（#800）：压缩 journal 由 run 线程完成并继续；
-// 409 表示状态不对或已经 compact 到底，把 daemon 的 detail 原样给操作员。
+// 409 表示状态不对（不是 paused(journal_limit)），把 daemon 的 detail 原样给操作员。
 function compactRun(run) {
   flowPost(runControlPath(run.run_id, 'compact')).then(function () {
     toast('已压缩 journal 并继续 ' + run.run_id, 'ok');

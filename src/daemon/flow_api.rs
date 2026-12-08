@@ -297,10 +297,6 @@ fn control_error(run: &str, error: ControlError) -> ProblemError {
             Problem::Conflict,
             format!("run {run} 不在 paused(journal_limit)，没有可 compact 的 journal"),
         ),
-        ControlError::JournalLimitBottom(_) => ProblemError::new(
-            Problem::Conflict,
-            format!("journal_limit：run {run} 的 journal 已 compact 到底，无法再释放空间"),
-        ),
         ControlError::StaleWait(_) => ProblemError::new(
             Problem::Conflict,
             format!("wait_id 已过期或不属于 run {run}"),

@@ -1133,7 +1133,10 @@ fn advance_child<R: CapabilityRouter>(
         && view.form == paused.form
         && view.deadline_ms == paused.deadline_ms
         && view.signal == paused.signal
-        && view.wait_id == paused.wait_id;
+        && view.wait_id == paused.wait_id
+        // 子 run 再次超限时计数会变：漏比 journal_limit 会让父视图一直显示
+        // 旧的 events/bytes（#800 review）。
+        && view.journal_limit == paused.journal_limit;
     if unchanged {
         return Ok(false);
     }
@@ -2942,37 +2945,6 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
             .get(&event)
             .map(|node| node.attempts)
             .unwrap_or(1)
-    }
-
-    fn succeed_node(&mut self, id: &str, attempt: u32, output: Value) -> Result<(), NodeError> {
-        let event = self.event_id(id);
-        self.log.append(
-            EventKind::NodeSucceeded(NodeSucceeded {
-                node: event,
-                attempt,
-                output: Some(output),
-                blob: None,
-                preview: None,
-                cached: false,
-            }),
-            self.epoch_ms,
-        )?;
-        self.log.commit()?;
-        Ok(())
-    }
-
-    fn fail_node(&mut self, id: &str, attempt: u32, error: RunError) -> Result<(), NodeError> {
-        let event = self.event_id(id);
-        self.log.append(
-            EventKind::NodeFailed(NodeFailed {
-                node: event,
-                attempt,
-                error,
-            }),
-            self.epoch_ms,
-        )?;
-        self.log.commit()?;
-        Ok(())
     }
 
     /// recursion 的 `out` 只读 `/result`（规格 §7.4.10 作用域表）。

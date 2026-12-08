@@ -176,8 +176,6 @@ pub enum ControlError {
     NotManualPaused(String),
     /// run 不是 `paused(journal_limit)`，没有可 compact 的 journal。
     NotJournalLimit(String),
-    /// journal 已经 compact 到底，再 compact 也删不掉事件。
-    JournalLimitBottom(String),
     /// `wait_id` 不对：重复提交或过期令牌。
     StaleWait(String),
     /// 运行中的 run 不能删除。

@@ -454,7 +454,7 @@ pub const FLOW_TOOLS: &[ManagementTool] = &[
     },
     ManagementTool {
         name: "svcd.flow_continue",
-        description: "继续一条被操作员暂停的 run，不重跑已完成节点。",
+        description: "继续一条暂停的 run，不重跑已完成节点：manual 暂停直接继续，journal_limit 暂停先 compact journal 再继续。",
         input_schema: r#"{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}"#,
         method: "flow.runs.continue",
         tier: Endpoint::User,
@@ -463,7 +463,7 @@ pub const FLOW_TOOLS: &[ManagementTool] = &[
     },
     ManagementTool {
         name: "svcd.flow_compact",
-        description: "压缩一条停在 journal 上限的 run 的 journal 并继续；已经 compact 到底时是 409。",
+        description: "压缩一条停在 journal 上限的 run 的 journal 并继续；其它状态是 409。",
         input_schema: r#"{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}"#,
         method: "flow.runs.compact",
         tier: Endpoint::User,

@@ -9,6 +9,7 @@ use std::rc::Rc;
 
 use serde_json::json;
 
+use crate::flow::catalog::Catalog;
 use crate::flow::compile::{self, Plan};
 use crate::flow::doc::FlowDoc;
 use crate::flow::engine::{compact_journal, drive, Drive};
@@ -64,9 +65,14 @@ fn config_with_events(max_events: u64, on_exceed: OnExceed) -> JournalConfig {
 }
 
 fn doc(nodes: serde_json::Value, edges: serde_json::Value) -> (FlowDoc, Plan) {
+    doc_with_id("demo", nodes, edges)
+}
+
+/// 指定 flow id 的文档；subflow 用例按 id 放进 catalog。
+fn doc_with_id(id: &str, nodes: serde_json::Value, edges: serde_json::Value) -> (FlowDoc, Plan) {
     let value = json!({
         "ir": "flow/2.0",
-        "id": "demo",
+        "id": id,
         "version": "1.0.0",
         "contract": {},
         "interface": {},
@@ -109,6 +115,22 @@ fn region_value() -> (FlowDoc, Plan) {
                 "edges": []
             },
             "out": {"$from": "/nodes/inner/out/v"}
+        }]),
+        json!([]),
+    )
+}
+
+/// region body 里的 value 求值失败：包装节点走 `fail_node` 结算。
+fn failing_region() -> (FlowDoc, Plan) {
+    doc(
+        json!([{
+            "id": "r",
+            "kind": "region",
+            "mode": "sequence",
+            "body": {
+                "nodes": [{"id": "inner", "kind": "value", "out": {"$add": ["不是数字", 1]}}],
+                "edges": []
+            }
         }]),
         json!([]),
     )
@@ -265,4 +287,201 @@ fn compact_refuses_a_run_that_is_not_paused_at_the_journal_limit() {
         .map(|event| event.kind)
         .collect();
     assert_eq!(events.len(), 1);
+}
+
+#[test]
+fn a_region_wrapper_settle_that_crosses_the_limit_pauses_before_continuing() {
+    // queued / bound / started / r.started / inner.started / inner.succeeded = 6，
+    // 第 7 条事件是 r.succeeded：包装节点结算正好越过上限。修复前它不过边界，
+    // run 会带着超限 journal 继续并成功（#800 review）。
+    let dir = TempDir::new();
+    let store = JournalStore::new(&dir.0, config_with_events(7, OnExceed::Pause));
+    let mut log = run_log(&store);
+    let mut clock = FakeClock::new(AT);
+    let (doc, plan) = region_value();
+    let mut set = ProviderSet::new();
+    let mut cache = CallCache::new();
+    let mut env = Drive::new(&mut clock, &mut cache, AT);
+
+    let paused = drive(&mut log, &doc, &plan, &mut set, &mut env).expect("pause");
+    assert_eq!(paused.status, RunStatus::Paused);
+    assert_eq!(paused.pause_reason, Some(PauseReason::JournalLimit));
+    assert_eq!(paused.nodes["r"].state, NodeState::Succeeded);
+    let hit = paused.journal_limit.expect("上限现场");
+    assert_eq!(hit.events, 7);
+    assert_eq!(hit.cause, LimitCause::Events);
+
+    let finished = compact_journal(&mut log, &doc, &plan, &mut set, &mut env).expect("compact");
+    assert_eq!(finished.status, RunStatus::Succeeded);
+    assert_eq!(finished.journal_limit, None);
+}
+
+#[test]
+fn on_exceed_fail_at_a_region_wrapper_settle_writes_the_limit_terminal() {
+    let dir = TempDir::new();
+    let store = JournalStore::new(&dir.0, config_with_events(7, OnExceed::Fail));
+    let mut log = run_log(&store);
+    let mut clock = FakeClock::new(AT);
+    let (doc, plan) = region_value();
+    let mut set = ProviderSet::new();
+    let mut cache = CallCache::new();
+    let mut env = Drive::new(&mut clock, &mut cache, AT);
+
+    let finished = drive(&mut log, &doc, &plan, &mut set, &mut env).expect("terminal");
+    assert_eq!(finished.status, RunStatus::Failed);
+    assert_eq!(finished.error.as_ref().expect("error").class, "limit");
+    assert_eq!(finished.nodes["r"].state, NodeState::Succeeded);
+}
+
+#[test]
+fn a_region_wrapper_failure_that_crosses_the_limit_pauses_first() {
+    // 第 6 条是 inner.failed，第 7 条是 r.failed：失败结算走 `fail_node`，同样
+    // 要过边界；修复前 run 直接落 eval_failed，不会先停 journal_limit。
+    let dir = TempDir::new();
+    let store = JournalStore::new(&dir.0, config_with_events(7, OnExceed::Pause));
+    let mut log = run_log(&store);
+    let mut clock = FakeClock::new(AT);
+    let (doc, plan) = failing_region();
+    let mut set = ProviderSet::new();
+    let mut cache = CallCache::new();
+    let mut env = Drive::new(&mut clock, &mut cache, AT);
+
+    let paused = drive(&mut log, &doc, &plan, &mut set, &mut env).expect("pause");
+    assert_eq!(paused.status, RunStatus::Paused);
+    assert_eq!(paused.pause_reason, Some(PauseReason::JournalLimit));
+    assert_eq!(paused.nodes["r"].state, NodeState::Failed);
+
+    let finished = compact_journal(&mut log, &doc, &plan, &mut set, &mut env).expect("compact");
+    assert_eq!(finished.status, RunStatus::Failed);
+    assert_eq!(finished.error.as_ref().expect("error").class, "eval_failed");
+}
+
+#[test]
+fn compact_of_a_region_pause_resumes_without_the_crash_branch() {
+    // 上限 6 落在 inner.succeeded：暂停时 region 包装节点还停在 started。
+    // 修复前 compact 先写 run.resumed，drive 把 started 的包装节点当崩溃现场，
+    // 补写 paused(interrupted)+resumed；多出的两条事件让 r.succeeded 又到上限，
+    // run 立刻再停一次（#800 review）。
+    let dir = TempDir::new();
+    let store = JournalStore::new(&dir.0, config_with_events(6, OnExceed::Pause));
+    let mut log = run_log(&store);
+    let mut clock = FakeClock::new(AT);
+    let (doc, plan) = region_value();
+    let mut set = ProviderSet::new();
+    let mut cache = CallCache::new();
+    let mut env = Drive::new(&mut clock, &mut cache, AT);
+
+    let paused = drive(&mut log, &doc, &plan, &mut set, &mut env).expect("pause");
+    assert_eq!(paused.pause_reason, Some(PauseReason::JournalLimit));
+    assert_eq!(paused.nodes["r"].state, NodeState::Started);
+
+    let finished = compact_journal(&mut log, &doc, &plan, &mut set, &mut env).expect("compact");
+    assert_eq!(finished.status, RunStatus::Succeeded);
+    assert_eq!(finished.nodes["r"].state, NodeState::Succeeded);
+    assert_eq!(finished.journal_limit, None);
+    // 没有崩溃分支的 paused(interrupted)。
+    let events = log.store().read("r-1").expect("journal").events;
+    assert!(
+        !events.iter().any(|event| matches!(
+            &event.kind,
+            EventKind::RunPaused(paused) if paused.reason == PauseReason::Interrupted
+        )),
+        "compact 恢复不应补写 paused(interrupted)"
+    );
+}
+
+/// 三层 subflow 链：父 run → mid → leaf；leaf 只有一个 value 节点，事件数
+/// 上限 5 时在它结算后停。最深层（leaf）才是超限的 journal。
+#[test]
+fn a_three_level_subflow_chain_compacts_the_deepest_journal_first() {
+    let (leaf, _) = doc_with_id(
+        "leaf",
+        json!([{"id": "a", "kind": "value", "out": {"step": "a"}}]),
+        json!([]),
+    );
+    let (mid, _) = doc_with_id(
+        "mid",
+        json!([{"id": "g", "kind": "subflow", "flow": "leaf"}]),
+        json!([]),
+    );
+    let (parent, plan) = doc_with_id(
+        "demo",
+        json!([{"id": "s", "kind": "subflow", "flow": "mid"}]),
+        json!([]),
+    );
+    let mut catalog = Catalog::new();
+    catalog.insert(mid);
+    catalog.insert(leaf);
+    let dir = TempDir::new();
+    let store = JournalStore::new(&dir.0, config_with_events(5, OnExceed::Pause));
+    let mut log = run_log(&store);
+    let mut clock = FakeClock::new(AT);
+    let mut set = ProviderSet::new();
+    let mut cache = CallCache::new();
+    let mut env = Drive::new(&mut clock, &mut cache, AT);
+    env.catalog = Some(&catalog);
+
+    let paused = drive(&mut log, &parent, &plan, &mut set, &mut env).expect("pause");
+    assert_eq!(paused.status, RunStatus::Paused);
+    assert_eq!(paused.pause_reason, Some(PauseReason::JournalLimit));
+    let mid_run = paused.child_run.clone().expect("mid run");
+    assert_eq!(mid_run, "r-1.s.1.mid");
+    let mid_view = crate::flow::runlog::replay(&store, &mid_run).expect("mid");
+    let leaf_run = mid_view.child_run.clone().expect("leaf run");
+    assert_eq!(leaf_run, "r-1.s.1.mid.g.1.leaf");
+    assert_eq!(mid_view.pause_reason, Some(PauseReason::JournalLimit));
+
+    // 只 compact 父 run：worker 要递归到 leaf，逐层压完再逐层 drive。
+    let finished = compact_journal(&mut log, &parent, &plan, &mut set, &mut env).expect("compact");
+    assert_eq!(finished.status, RunStatus::Succeeded);
+    assert_eq!(finished.journal_limit, None);
+    let mid_after = crate::flow::runlog::replay(&store, &mid_run).expect("mid after");
+    assert_eq!(mid_after.status, RunStatus::Succeeded);
+    let leaf_after = crate::flow::runlog::replay(&store, &leaf_run).expect("leaf after");
+    assert_eq!(leaf_after.status, RunStatus::Succeeded);
+}
+
+/// 子 run compact 后再次超限时计数会变：父视图必须跟着更新（#800 review）。
+#[test]
+fn a_child_repausing_at_a_higher_count_updates_the_parent_view() {
+    let (leaf, _) = doc_with_id(
+        "leaf",
+        json!([
+            {"id": "a", "kind": "value", "out": {"step": "a"}},
+            {"id": "b", "kind": "value", "out": {"step": "b"}},
+            {"id": "c", "kind": "value", "out": {"step": "c"}}
+        ]),
+        json!([{"from": "a", "to": "b"}, {"from": "b", "to": "c"}]),
+    );
+    let (root, plan) = doc_with_id(
+        "demo",
+        json!([{"id": "g", "kind": "subflow", "flow": "leaf"}]),
+        json!([]),
+    );
+    let mut catalog = Catalog::new();
+    catalog.insert(leaf);
+    let dir = TempDir::new();
+    let store = JournalStore::new(&dir.0, config_with_events(5, OnExceed::Pause));
+    let mut log = run_log(&store);
+    let mut clock = FakeClock::new(AT);
+    let mut set = ProviderSet::new();
+    let mut cache = CallCache::new();
+    let mut env = Drive::new(&mut clock, &mut cache, AT);
+    env.catalog = Some(&catalog);
+
+    let paused = drive(&mut log, &root, &plan, &mut set, &mut env).expect("pause");
+    let child_run = paused.child_run.clone().expect("child run");
+    assert_eq!(paused.journal_limit.expect("hit").events, 5);
+
+    // leaf 的 a 结算后停（5）；compact 后 b、c 结算，c 把计数推到 6。
+    let after = compact_journal(&mut log, &root, &plan, &mut set, &mut env).expect("compact");
+    assert_eq!(after.status, RunStatus::Paused);
+    assert_eq!(after.pause_reason, Some(PauseReason::JournalLimit));
+    assert_eq!(
+        after.journal_limit.expect("new hit").events,
+        6,
+        "父视图必须显示子 run 的新计数"
+    );
+    let child_after = crate::flow::runlog::replay(&store, &child_run).expect("child");
+    assert_eq!(child_after.journal_limit.expect("child hit").events, 6);
 }

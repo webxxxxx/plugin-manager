@@ -405,7 +405,7 @@ impl ApiFace {
     }
 
     /// `POST /api/v1/runs/{id}/compact`：压缩一条 `paused(journal_limit)` 的
-    /// journal 并继续；其它状态是 409，已经 compact 到底也是 409。
+    /// journal 并继续；其它状态是 409。
     pub(super) fn flow_compact(&self, call: &ApiCall<'_>) -> Response {
         flow_rpc_accepted(
             self,

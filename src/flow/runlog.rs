@@ -193,13 +193,13 @@ impl RunLog {
 
     /// 操作员 compact（#800）：用当前投影写 snapshot、切段、删旧段。
     ///
-    /// 返回 `(from, to)`：被删掉的连续 seq。`from > to` 表示没有可删的事件
-    /// （已经 compact 到底）；调用方据此提示操作员，而不是空转。
-    pub fn compact(&mut self, epoch_ms: u64) -> Result<(u64, u64), LogError> {
+    /// 只由 `paused(journal_limit)` 的 compact 路径调用：这种 run 的 journal
+    /// 里一定有 `run.paused` 事件，所以「没有可删的事件」不是一种状态。
+    pub fn compact(&mut self, epoch_ms: u64) -> Result<(), LogError> {
         let state = self.state()?;
-        let range = self.writer.compact(&state, epoch_ms)?;
+        self.writer.compact(&state, epoch_ms)?;
         self.sync_last_seq();
-        Ok(range)
+        Ok(())
     }
 
     /// 当前投影的序列化状态；snapshot / compact 与边界 compact 共用一份。

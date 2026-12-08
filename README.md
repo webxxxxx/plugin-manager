@@ -285,7 +285,7 @@ headers:
 | `svcd.flow_cancel` | `flow.runs.cancel` | User | `id`、`reason?` |
 | `svcd.flow_pause` | `flow.runs.pause` | User | `id`（操作员暂停：已派发调用收尾，下一次派发前停下） |
 | `svcd.flow_continue` | `flow.runs.continue` | User | `id`（继续 manual 暂停，不重跑已完成节点；`journal_limit` 暂停先 compact 再继续） |
-| `svcd.flow_compact` | `flow.runs.compact` | User | `id`（压缩 `paused(journal_limit)` 的 journal 并继续；已到底 409） |
+| `svcd.flow_compact` | `flow.runs.compact` | User | `id`（压缩 `paused(journal_limit)` 的 journal 并继续；其它状态 409） |
 | `svcd.flow_run_delete` | `flow.runs.delete` | Admin | `id`（只删已结束的 run） |
 | `svcd.flow_runs_clear` | `flow.runs.clear` | Admin | `flow?`（清空已结束 run 的 journal / 快照 / blob；运行中的跳过） |
 
