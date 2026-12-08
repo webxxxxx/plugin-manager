@@ -1290,11 +1290,35 @@
       '<label class="fv4-field"><span>输出节点</span>' +
       pick(['interface', 'capability', 'output'], capability.output) +
       '</label>' +
-      '<label class="fv4-field fv4-field-complex"><span>触发器（JSON 数组）</span><textarea class="fv4-json" rows="4" data-action="set-doc" data-path="' +
-      jsonAttr(['interface', 'triggers']) +
-      '" data-type="json">' +
-      esc(jsonText(triggers)) +
-      '</textarea></label></div>'
+      '<div class="fv4-field fv4-field-complex"><span>触发器</span>' +
+      (triggers.length
+        ? triggers
+            .map(function (trigger, index) {
+              function input(key, placeholder, value) {
+                return (
+                  '<input class="fv4-inline" data-action="set-doc" data-path="' +
+                  jsonAttr(['interface', 'triggers', String(index), key]) +
+                  '" data-type="string" placeholder="' +
+                  attr(placeholder) +
+                  '" value="' +
+                  attr(value || '') +
+                  '">'
+                );
+              }
+              return (
+                '<div class="fv4-trigger-row">' +
+                input('id', 'id', trigger.id) +
+                input('kind', 'schedule', trigger.kind) +
+                input('cron', '0 2 * * *', trigger.cron) +
+                input('tz', 'Asia/Shanghai', trigger.tz) +
+                '<button type="button" class="fv4-icon-btn danger" data-action="remove-trigger" data-index="' +
+                index +
+                '" title="删除触发器" aria-label="删除触发器">×</button></div>'
+              );
+            })
+            .join('')
+        : '<p class="fv4-note">还没有触发器。</p>') +
+      '<button type="button" class="ghost fv4-mini" data-action="add-trigger">添加触发器</button></div></div>'
     );
   }
 
@@ -1330,6 +1354,55 @@
     );
   }
 
+  /// 契约：效果/幂等/运行要求等固定枚举。
+  function contractEditor(state) {
+    var doc = state.doc.doc;
+    var contract = isObject(doc.contract) ? doc.contract : {};
+    var requirements = isObject(contract.requirements) ? contract.requirements : {};
+    function select(path, values, current) {
+      return (
+        '<select data-action="set-doc" data-path="' +
+        jsonAttr(path) +
+        '" data-type="string">' +
+        values
+          .map(function (value) {
+            return (
+              '<option value="' + attr(value) + '"' + (value === current ? ' selected' : '') + '>' + esc(value) + '</option>'
+            );
+          })
+          .join('') +
+        '</select>'
+      );
+    }
+    return (
+      '<h4 class="fv4-subtitle">契约</h4>' +
+      '<label class="fv4-field"><span>效果 effect</span>' +
+      select(['contract', 'effect'], ['read', 'write'], contract.effect || 'read') +
+      '</label>' +
+      '<label class="fv4-field"><span>幂等 idempotent</span><input type="checkbox" data-action="set-doc" data-path="' +
+      jsonAttr(['contract', 'idempotent']) +
+      '" data-type="boolean"' +
+      (contract.idempotent ? ' checked' : '') +
+      '></label>' +
+      '<h4 class="fv4-subtitle">运行要求</h4>' +
+      '<label class="fv4-field"><span>UI</span>' +
+      select(['contract', 'requirements', 'ui'], ['optional', 'required'], requirements.ui || 'optional') +
+      '</label>' +
+      '<label class="fv4-field"><span>事件入口</span>' +
+      select(['contract', 'requirements', 'event_ingress'], ['optional', 'required'], requirements.event_ingress || 'optional') +
+      '</label>' +
+      '<label class="fv4-field"><span>网络</span>' +
+      select(['contract', 'requirements', 'network'], ['none', 'outbound', 'inbound'], requirements.network || 'none') +
+      '</label>' +
+      '<label class="fv4-field"><span>内存</span>' +
+      select(['contract', 'requirements', 'memory'], ['small', 'normal'], requirements.memory || 'normal') +
+      '</label>' +
+      '<label class="fv4-field"><span>存储</span>' +
+      select(['contract', 'requirements', 'storage'], ['local', 'shared'], requirements.storage || 'local') +
+      '</label>'
+    );
+  }
+
   function inspector(state) {
     var selection = state.selection;
     if (!selection) {
@@ -1345,6 +1418,7 @@
         '<label class="fv4-field"><span>contract.input（JSON）</span><textarea class="fv4-json" rows="5" data-action="set-doc" data-path="[&quot;contract&quot;,&quot;input&quot;]" data-type="json">' +
         esc(jsonText(state.doc.doc.contract && state.doc.doc.contract.input)) +
         '</textarea></label>' +
+        contractEditor(state) +
         interfaceEditor(state) +
         globalsEditor(state) +
         '<p class="fv4-note">选中节点编辑属性；选中边编辑 on/port/when。' +
