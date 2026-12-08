@@ -1,12 +1,12 @@
 #!/usr/bin/env node
-// #724（P2-B）：flow/2.0 编辑器画布/交互/映射/试运行的回归测试。
+// #724（P2-B）：flow/2.0 编辑器画布/交互/映射/试运行的回归测试（UI 轴）。
 //
 // 视图与状态机都是纯 JS（view.js / interaction.js），不依赖浏览器；这里按
 // manifest 顺序在 vm 里加载，覆盖票面三条验收：
 //   从空白画出分支+汇合图并试运行 / 布局移动不改内容 / 校验错误跳到节点。
 //
-//   node tools/check-flow-v4-editor.mjs
-//   node tools/check-flow-v4-editor.mjs --self-test   # 注入坏转义，证明会红
+//   node tools/check-flow-editor-v4-ui.mjs
+//   node tools/check-flow-editor-v4-ui.mjs --self-test   # 注入坏转义，证明会红
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -32,7 +32,6 @@ for (const name of ["util", "schema", "mapping", "model", "validate", "view", "i
 }
 const Model = context.FlowV4Model;
 const Interaction = context.FlowV4Interaction;
-const View = context.FlowV4View;
 
 const CATALOG = [
   {
@@ -242,11 +241,18 @@ run();
       listeners: {},
       attrs: {},
       classList: {
-        add: function () {},
-        remove: function () {},
-        toggle: function () {},
-        contains: function () {
-          return false;
+        set: {},
+        add: function (name) {
+          this.set[name] = true;
+        },
+        remove: function (name) {
+          delete this.set[name];
+        },
+        toggle: function (name) {
+          this.set[name] = !this.set[name];
+        },
+        contains: function (name) {
+          return !!this.set[name];
         }
       },
       hidden: false,
@@ -336,14 +342,15 @@ run();
   assert.ok(elements.fv4Head.innerHTML.includes("demo"), "head rendered");
   assert.ok(elements.fv4Canvas.innerHTML.includes("fv4-palette"), "canvas palette rendered");
   assert.ok(elements.fv4Inspector.innerHTML.includes("文档"), "inspector rendered");
+  assert.equal(elements.fv4Editor.classList.contains("hidden"), false, "open removed hidden");
   instance.addNode("value");
   instance.validate();
   elements.fv4Canvas.innerHTML = "";
   // 直接调用公开 validate 走一遍渲染路径。
-  domContext.FlowV4Editor.validate();
+  domContext.FlowV4EditorValidate();
   assert.ok(elements.fv4Canvas.innerHTML.includes("fv4-canvas"), "canvas re-rendered");
-  domContext.FlowV4Editor.close();
-  assert.equal(elements.fv4Editor.hidden, false, "fake classList has no hidden tracking");
+  domContext.FlowV4EditorClose();
+  assert.equal(elements.fv4Editor.classList.contains("hidden"), true, "close hid the shell");
 }
 
 console.log("flow-v4-editor: ok");
@@ -361,6 +368,8 @@ if (process.argv.includes("--self-test")) {
     encoding: "utf8"
   });
   rmSync(dir, { recursive: true, force: true });
-  if (child.status === 0) throw new Error("self-test: a broken escaper still passed");
+  if (child.status === 0 || !String(child.stderr).includes("html.canvas")) {
+    throw new Error("self-test: a broken escaper still passed");
+  }
   console.log("flow-v4-editor: selftest ok");
 }

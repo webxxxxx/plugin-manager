@@ -404,7 +404,7 @@
     }
     return (
       '<input class="fv4-inline" data-type="' +
-      (field.type === 'uses' ? 'string' : 'string') +
+      'string' +
       '"' +
       data +
       ' value="' +
@@ -620,7 +620,7 @@
       '<select data-action="edge-when-field" data-edge="' +
       index +
       '" data-type="string">' +
-      options(['(不设置)'].concat(availablePointers(state, target || { id: edge.to }, 'when')), '') +
+      options([global.FlowV4View.EDGE_UNSET].concat(availablePointers(state, target || { id: edge.to }, 'when')), '') +
       '</select>' +
       '<textarea class="fv4-json" rows="3" data-action="edge-when" data-edge="' +
       index +
@@ -748,14 +748,7 @@
   }
 
   global.FlowV4View = {
-    render: render,
-    canvas: canvas,
-    inspector: inspector,
-    issues: issues,
-    runPanel: runPanel,
-    head: head,
-    nodeBoxes: nodeBoxes,
-    edgePath: edgePath,
-    escape: esc
+    EDGE_UNSET: '(不设置)',
+    render: render
   };
 })(typeof globalThis !== 'undefined' ? globalThis : this);

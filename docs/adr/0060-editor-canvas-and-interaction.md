@@ -46,7 +46,7 @@ P2-B 不能等 P4，也不能用测试桩冒充真实后端。v1 编辑器在 P4
 ### 3. 交互
 
 - 顶部 palette 覆盖 8 种节点；添加时写 `layout.nodes.<id>`。
-- 节点拖动写 layout；释放后重新校验；`contentJSON()` 不变。
+- 节点拖动写 layout；释放后重新校验；`contentJSON()` / `contentText()` 不变。
 - 右侧端口按下开始连线，释放到目标节点建 `success` 边；自连/重复边拒绝。
 - 选中边可改 `on` / `port` / `when`；`join` 属于目标节点，属性面板跳过去改。
 - region / recursion 双击进入 body，面包屑回根图；嵌套 graph 的编辑走
@@ -88,10 +88,10 @@ P2-B 不能等 P4，也不能用测试桩冒充真实后端。v1 编辑器在 P4
 
 ### 6. 测试
 
-`tools/check-flow-v4-editor.mjs` 进 `node tools/check.mjs guardrail`：
+`tools/check-flow-editor-v4-ui.mjs` 进 `node tools/check.mjs guardrail`：
 
 - 从空白用 `addNode`/`connect` 画出分支 + 汇合（join any）并本地校验通过；
-- 移动节点后 `contentJSON()` 不变；
+- 移动节点后 `contentJSON()` / `contentText()` 不变；
 - 映射/图错误经 `local()` 定位，`jumpToIssue()` 选中节点并高亮字段；
 - 边 on/when 编辑与 join 非法组合提示；
 - 映射模式切换/默认值/增删键；

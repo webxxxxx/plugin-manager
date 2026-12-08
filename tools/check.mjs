@@ -7,7 +7,7 @@
 //   node tools/check.mjs lint             cargo clippy --all-targets -- -D warnings
 //   node tools/check.mjs fmt              rustfmt --check on every src/ and tests/ file
 //   node tools/check.mjs size             src/**/*.rs 文件行数预算（size-lint.mjs）
-//   node tools/check.mjs guardrail        tools/{check_spk,check-console,assemble-console,check-flow-model,check-flow-editor-v4,check-flow-v4-editor}.mjs --self-test（校验器注入测试）
+//   node tools/check.mjs guardrail        tools/{check_spk,check-console,assemble-console,check-flow-model,check-flow-editor-v4,check-flow-editor-v4-ui}.mjs --self-test（校验器注入测试）
 //   node tools/check.mjs no-default       cargo check --no-default-features --bin svcd
 //   node tools/check.mjs features         compile the feature matrix (default/lean/http/flow[/gui])
 //   node tools/check.mjs cross [target]   cargo check --target <target> --all-targets
@@ -567,7 +567,7 @@ if (tier === "guardrail") {
   // Every guardrail ships its own injection test: the check must go red on a
   // deliberately broken input before it earns a place here.
   let status = 0;
-  for (const script of ["check_spk.mjs", "check-console.mjs", "assemble-console.mjs", "check-flow-model.mjs", "check-flow-editor-v4.mjs", "check-flow-v4-editor.mjs", "minify-static.mjs"]) {
+  for (const script of ["check_spk.mjs", "check-console.mjs", "assemble-console.mjs", "check-flow-model.mjs", "check-flow-editor-v4.mjs", "check-flow-editor-v4-ui.mjs", "minify-static.mjs"]) {
     console.log("check: running node tools/" + script + " --self-test");
     const result = spawnSync(process.execPath, [join(HERE, script), "--self-test"], {
       cwd: REPO,

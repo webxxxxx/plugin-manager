@@ -74,6 +74,3 @@
 .fv4-error, .fv4-output { margin:0 0 8px; padding:8px; border-radius:8px; font-family:var(--mono); font-size:11px; white-space:pre-wrap; overflow-wrap:anywhere; }
 .fv4-error { background:var(--danger-soft); color:#8a2f2f; }
 .fv4-output { background:#f5f8ff; }
-@media (max-width:1200px) {
-  .fv4-body { grid-template-columns:minmax(0,1fr); grid-template-rows:minmax(320px,1fr) minmax(240px,40vh); }
-}

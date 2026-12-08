@@ -50,6 +50,7 @@
     this.remoteIssues = [];
     this.run = { status: 'idle', events: [], activeNode: null, failedNode: null };
     this.message = '';
+    this.error = false;
     this.highlightField = '';
     this.transport = null;
     this.running = false;
@@ -71,8 +72,9 @@
     return this.doc.node(id);
   };
 
-  FlowV4EditorState.prototype.setMessage = function (message) {
+  FlowV4EditorState.prototype.setMessage = function (message, isError) {
     this.message = message || '';
+    this.error = !!isError;
     return this;
   };
 
@@ -170,14 +172,14 @@
     var from = this.connect.from;
     this.connect = null;
     if (!from || !targetId || from === targetId) {
-      this.message = '不能连到自身';
+      this.setMessage('不能连到自身', true);
       return false;
     }
     var existing = this.edges().some(function (edge) {
       return edge.from === from && edge.to === targetId;
     });
     if (existing) {
-      this.message = '这条边已经存在';
+      this.setMessage('这条边已经存在', true);
       return false;
     }
     this.doc.addEdgeAt(this.graphPath, { from: from, to: targetId });
@@ -237,11 +239,11 @@
     try {
       value = coerce(type, raw);
     } catch (error) {
-      this.message = '值不合法：' + error.message;
+      this.setMessage('值不合法：' + error.message, true);
       return false;
     }
     this.doc.setNodePath(id, path, value);
-    this.message = '已修改 ' + id + ' / ' + path.join('/');
+    this.setMessage('已修改 ' + id + ' / ' + path.join('/'));
     return true;
   };
 
@@ -249,7 +251,7 @@
     try {
       this.doc.setDocPath(path, coerce(type, raw));
     } catch (error) {
-      this.message = '值不合法：' + error.message;
+      this.setMessage('值不合法：' + error.message, true);
       return false;
     }
     return true;
@@ -265,7 +267,7 @@
       this.doc.dirty = true;
       return true;
     } catch (error) {
-      this.message = '值不合法：' + error.message;
+      this.setMessage('值不合法：' + error.message, true);
       return false;
     }
   };
@@ -350,7 +352,7 @@
     if (!node) return false;
     var mapping = isObject(node[section]) ? clone(node[section]) : {};
     if (mapping[key] !== undefined) {
-      this.message = '字段 ' + key + ' 已存在';
+      this.setMessage('字段 ' + key + ' 已存在', true);
       return false;
     }
     mapping[key] = mappingOf().field('/input');
@@ -366,7 +368,7 @@
 
   FlowV4EditorState.prototype.validate = function () {
     this.issues = validateOf().local(this.doc, { catalog: this.catalog }).concat(this.remoteIssues || []);
-    this.message = this.issues.length ? '本地校验发现 ' + this.issues.length + ' 个问题' : '本地校验通过';
+    this.setMessage(this.issues.length ? '本地校验发现 ' + this.issues.length + ' 个问题' : '本地校验通过');
     return this.issues;
   };
 
@@ -401,15 +403,15 @@
       this.graphPath = pathTo(this.doc, located.nodeId);
       this.selection = { kind: 'node', id: located.nodeId };
       this.highlightField = located.field || '';
-      this.message = '定位到 ' + located.nodeId + ' / ' + (located.field || issue.code);
+      this.setMessage('定位到 ' + located.nodeId + ' / ' + (located.field || issue.code));
       return true;
     }
     if (located.kind === 'edges') {
       this.selection = null;
-      this.message = '问题在图上（' + issue.code + '），请检查连线';
+      this.setMessage('问题在图上（' + issue.code + '），请检查连线');
       return true;
     }
-    this.message = '问题在文档级：' + issue.code;
+    this.setMessage('问题在文档级：' + issue.code);
     return false;
   };
 
@@ -418,7 +420,7 @@
   FlowV4EditorState.prototype.startRun = function (transport, onUpdate) {
     this.transport = transport || null;
     if (!this.transport || typeof this.transport.start !== 'function') {
-      this.message = '没有 run transport（P4 接控制面后可用）';
+      this.setMessage('没有 run transport（P4 接控制面后可用）', true);
       return false;
     }
     var self = this;
@@ -436,7 +438,7 @@
         if (onUpdate) onUpdate();
       }
     });
-    this.message = '已启动 run';
+    this.setMessage('已启动 run');
     return true;
   };
 
@@ -470,7 +472,7 @@
         this.run.failedNode = payload.node || null;
         this.graphPath = pathTo(this.doc, this.run.failedNode);
         this.selection = { kind: 'node', id: this.run.failedNode };
-        this.message = '节点 ' + this.run.failedNode + ' 失败';
+        this.setMessage('节点 ' + this.run.failedNode + ' 失败', true);
       }
     } else if (type === 'run.succeeded') {
       this.run.status = 'succeeded';
@@ -494,7 +496,6 @@
   };
 
   global.FlowV4Interaction = {
-    FlowV4EditorState: FlowV4EditorState,
-    pathTo: pathTo
+    FlowV4EditorState: FlowV4EditorState
   };
 })(typeof globalThis !== 'undefined' ? globalThis : this);

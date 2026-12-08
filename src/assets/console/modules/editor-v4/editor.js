@@ -36,7 +36,7 @@
     $('fv4Inspector').innerHTML = view.inspector;
     $('fv4Issues').innerHTML = view.issues;
     $('fv4Run').innerHTML = view.run;
-    error(state().message && /不合法|错误|失败/.test(state().message) ? state().message : '');
+    error(state().error ? state().message : '');
     var stop = $('fv4Stop');
     if (stop) stop.hidden = !state().running;
   }
@@ -196,18 +196,10 @@
         state().setEdgeMapping(Number(target.getAttribute('data-edge')), 'when', parseJson(target.value));
         refresh();
       } else if (action === 'edge-when-field') {
-        if (target.value && target.value !== '(不设置)') {
+        if (target.value && target.value !== global.FlowV4View.EDGE_UNSET) {
           state().setEdgeMapping(Number(target.getAttribute('data-edge')), 'when', { $from: target.value });
           refresh();
         }
-      } else if (type === 'wait-kind') {
-        var forPath = JSON.parse(target.getAttribute('data-path') || '[]');
-        setNode(
-          target.getAttribute('data-node'),
-          forPath,
-          'json',
-          target.value === 'duration_ms' ? { duration_ms: 1000 } : { signal: '' }
-        );
       }
     });
 
@@ -244,7 +236,7 @@
       drag = { kind: 'pan', startX: event.clientX, startY: event.clientY };
     });
     document.addEventListener('pointermove', function (event) {
-      if (!drag) return;
+      if (!drag || !EDITOR || !EDITOR.state) return;
       if (drag.kind === 'node') {
         var world = worldPoint(event);
         state().moveNode(
@@ -265,7 +257,7 @@
       }
     });
     document.addEventListener('pointerup', function (event) {
-      if (!drag) return;
+      if (!drag || !EDITOR || !EDITOR.state) return;
       var current = drag;
       drag = null;
       if (current.kind === 'connect') {
@@ -289,7 +281,7 @@
     }, { passive: false });
 
     document.addEventListener('keydown', function (event) {
-      if (!EDITOR || $('fv4Editor').classList.contains('hidden')) return;
+      if (!EDITOR || !EDITOR.state || $('fv4Editor').classList.contains('hidden')) return;
       if (event.key === 'Escape') {
         var tagName = (event.target.tagName || '').toLowerCase();
         if (tagName === 'input' || tagName === 'textarea' || tagName === 'select') return;
@@ -325,17 +317,18 @@
     });
   }
 
-  function open(input) {
+  function open(input, options) {
     var shell = $('fv4Editor');
     if (!shell) return null;
     bind();
+    var previous = EDITOR && EDITOR.options ? EDITOR.options : null;
     var stateInstance = new global.FlowV4Interaction.FlowV4EditorState(
       input === undefined ? undefined : input,
-      EDITOR ? EDITOR.options : {}
+      options || previous || {}
     );
     EDITOR = {
       state: stateInstance,
-      options: EDITOR ? EDITOR.options : {},
+      options: options || previous || {},
       validateSeq: 0
     };
     shell.classList.remove('hidden');
@@ -345,10 +338,7 @@
     return stateInstance;
   }
 
-  function openWith(input, options) {
-    EDITOR = { state: null, options: options || {} };
-    return open(input);
-  }
+
 
   function close() {
     var shell = $('fv4Editor');
@@ -356,7 +346,7 @@
     if (state().doc.dirty && !global.confirm('文档有未保存修改，仍要关闭？')) return;
     shell.classList.add('hidden');
     document.documentElement.classList.remove('fe-open');
-    state().stopRun();
+    if (state()) state().stopRun();
     EDITOR = EDITOR ? { state: null, options: EDITOR.options } : null;
   }
 
@@ -421,24 +411,8 @@
     render();
   }
 
-  function subscribe() {
-    return state();
-  }
-
   global.FlowV4Editor = {
-    open: open,
-    openWith: openWith,
-    close: close,
-    save: save,
-    openFile: openFile,
-    validate: validate,
-    run: run,
-    stop: stop,
-    state: subscribe,
-    setOptions: function (options) {
-      EDITOR = EDITOR || { state: null, options: {} };
-      EDITOR.options = options || {};
-    }
+    open: open
   };
 
   global.openFlowV4Editor = function () {
