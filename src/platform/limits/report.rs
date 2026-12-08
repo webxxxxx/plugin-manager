@@ -20,6 +20,8 @@ pub enum OverrideReason {
     InvariantShrink,
     /// The build's budget ceiling tightened the configured budget.
     BuildCap,
+    /// 部署档的硬上限夹取了配置值（#727）。
+    ProfileCap,
 }
 
 impl OverrideReason {
@@ -29,6 +31,7 @@ impl OverrideReason {
             OverrideReason::BelowFloor => "below-floor",
             OverrideReason::InvariantShrink => "invariant-shrink",
             OverrideReason::BuildCap => "build-cap",
+            OverrideReason::ProfileCap => "profile-cap",
         }
     }
 }

@@ -5,6 +5,7 @@
 
 use std::time::Duration;
 
+use crate::platform::profile::{Caps, DeploymentProfile};
 use crate::platform::resources::{budget, ResourceProfile, Workload, WorkloadSource};
 use crate::platform::settings;
 
@@ -82,8 +83,25 @@ pub fn derive_with(settings: &settings::Settings, profile: &ResourceProfile) -> 
     solve_connections(&mut limits, budget.quantized, settings);
     let refusal = apply_invariant(&mut limits, budget.quantized, &mut notes);
     let worst_case = limits.worst_case_bytes();
+    // 部署档：未配置时按内存预算推导；档位上限只夹取 flow 预算，不动内存预算
+    // 本身（那是 ADR-0026 的账）。每次夹取记一条 `profile-cap` 覆盖说明。
+    let deployment = settings
+        .profile
+        .unwrap_or_else(|| DeploymentProfile::from_budget(budget.quantized));
+    let caps = Caps::for_budget(deployment, budget.quantized);
+    let (flow, clips) = caps.derive_flow(settings);
+    for clip in clips {
+        notes.push(Override::new(
+            clip.key,
+            clip.configured,
+            clip.effective,
+            OverrideReason::ProfileCap,
+        ));
+    }
     Derived {
         limits,
+        envelope: crate::platform::profile::Envelope::new(deployment, caps),
+        flow,
         report: ResourceReport {
             profile: profile.clone(),
             budget,

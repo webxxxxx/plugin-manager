@@ -170,7 +170,8 @@ pub struct Engine {
 
 impl Engine {
     pub fn new(config: &Config, boot_ms: u64) -> Engine {
-        let settings = config.settings.flow();
+        // 部署档夹取后的值；`settings.flow()` 是 operator 写的原值（#727）。
+        let settings = config.flow.clone();
         let store = FileStore::new(
             &config.paths.data_dir,
             StoreLimits {

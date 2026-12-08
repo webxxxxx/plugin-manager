@@ -78,6 +78,7 @@ impl Kind {
 pub fn enum_options(key: &str) -> &'static [&'static str] {
     match key {
         "workload" => &["tiny", "interactive", "streaming"],
+        "profile" => &["auto", "edge", "pc", "server"],
         "log_level" => &["error", "warn", "info", "debug", "trace"],
         "close_action" => &["tray", "hide", "quit"],
         // `db` is parsed but refused at startup, so the console offers what a

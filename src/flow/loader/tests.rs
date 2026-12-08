@@ -7,6 +7,7 @@ use crate::flow::catalog::FlowCatalog;
 use crate::flow::doc::FlowDoc;
 use crate::flow::loader::validate_with_catalog;
 use crate::flow::validate;
+use crate::platform::profile::Envelope;
 
 struct Catalog {
     flows: BTreeMap<String, FlowDoc>,
@@ -69,7 +70,7 @@ fn recursive_doc(id: &str, group: &str, calls: &str) -> Value {
 }
 
 fn codes(doc: &FlowDoc, catalog: &Catalog) -> Vec<String> {
-    validate_with_catalog(doc, catalog)
+    validate_with_catalog(doc, catalog, &Envelope::unbounded())
         .into_iter()
         .map(|issue| issue.code)
         .collect()
@@ -79,7 +80,9 @@ fn codes(doc: &FlowDoc, catalog: &Catalog) -> Vec<String> {
 fn a_declared_recursion_pair_passes() {
     let a = parse(recursive_doc("a", "g", "b"));
     let b = parse(recursive_doc("b", "g", "a"));
-    assert!(validate_with_catalog(&a, &catalog(&[a.clone(), b])).is_empty());
+    assert!(
+        validate_with_catalog(&a, &catalog(&[a.clone(), b]), &Envelope::unbounded()).is_empty()
+    );
 }
 
 #[test]
@@ -141,7 +144,12 @@ fn a_version_pin_must_resolve_to_its_version() {
 #[test]
 fn a_single_element_self_recursion_passes() {
     let a = parse(recursive_doc("a", "g", "a"));
-    assert!(validate_with_catalog(&a, &catalog(std::slice::from_ref(&a))).is_empty());
+    assert!(validate_with_catalog(
+        &a,
+        &catalog(std::slice::from_ref(&a)),
+        &Envelope::unbounded()
+    )
+    .is_empty());
 }
 
 #[test]
@@ -234,7 +242,9 @@ fn a_non_recursive_subflow_is_allowed() {
             "edges": []
         }
     }));
-    assert!(validate_with_catalog(&a, &catalog(&[a.clone(), b])).is_empty());
+    assert!(
+        validate_with_catalog(&a, &catalog(&[a.clone(), b]), &Envelope::unbounded()).is_empty()
+    );
 }
 
 #[test]
@@ -259,5 +269,7 @@ fn subflow_retry_is_allowed_on_idempotent_targets() {
     b["contract"]["effect"] = json!("write");
     b["contract"]["idempotent"] = json!(true);
     let b = parse(b);
-    assert!(validate_with_catalog(&a, &catalog(&[a.clone(), b])).is_empty());
+    assert!(
+        validate_with_catalog(&a, &catalog(&[a.clone(), b]), &Envelope::unbounded()).is_empty()
+    );
 }

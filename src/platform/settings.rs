@@ -17,6 +17,7 @@ use std::fs;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
+use crate::platform::profile::DeploymentProfile;
 use crate::platform::resources::Workload;
 
 mod parse;
@@ -208,6 +209,9 @@ pub struct Settings {
     /// How the budget is spent. Absent derives the shape from the budget:
     /// below 512 MiB `tiny`, below 2 GiB `interactive`, otherwise `streaming`.
     pub workload: Option<Workload>,
+    /// 部署档：`edge` / `pc` / `server`。未设（`auto`）时按内存预算推导；
+    /// 显式设置只决定 flow 预算的档位上限，不改内存预算本身。
+    pub profile: Option<DeploymentProfile>,
     /// Probe inputs stated by the document. Each one is taken as written and
     /// the matching OS read is skipped, which is how a container with an
     /// unhelpful `/proc` — or a reproduction of someone else's machine — states

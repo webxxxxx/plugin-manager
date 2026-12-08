@@ -4,12 +4,13 @@ use super::*;
 use crate::flow::compile::Plan;
 use crate::flow::doc::FlowDoc;
 use crate::flow::validate::Issue;
+use crate::platform::profile::Envelope;
 pub(super) fn validate(config: &Config, path: &str, estimate: bool, json: bool) -> i32 {
     let definition = match read_definition(path) {
         Ok(definition) => definition,
         Err(code) => return code,
     };
-    if let Some(code) = validate_v4(&definition, estimate, json) {
+    if let Some(code) = validate_v4(&definition, config, estimate, json) {
         return code;
     }
     let method = if estimate {
@@ -48,7 +49,7 @@ pub(super) fn validate(config: &Config, path: &str, estimate: bool, json: bool) 
 
 /// `flow/2.x` 文档在本地校验，不经过 daemon：daemon 的 `flow.validate` 目前
 /// 只认 v1。CLI 名字仍是 `flow`，不新增 `flow4`。
-fn validate_v4(definition: &Value, estimate: bool, json: bool) -> Option<i32> {
+fn validate_v4(definition: &Value, config: &Config, estimate: bool, json: bool) -> Option<i32> {
     if !is_v4(definition) {
         return None;
     }
@@ -56,7 +57,7 @@ fn validate_v4(definition: &Value, estimate: bool, json: bool) -> Option<i32> {
         eprintln!("flow: --estimate 暂不支持 flow/2.x");
         return Some(EXIT_USAGE);
     }
-    match check_v4(definition.clone()) {
+    match check_v4(definition.clone(), &config.envelope) {
         Ok((doc, plan)) => Some(print_plan(&doc, &plan, json)),
         Err(issues) => Some(print_issues(&issues, json)),
     }
@@ -70,8 +71,15 @@ fn is_v4(definition: &Value) -> bool {
 }
 
 /// 本地校验 + 编译，返回文档与 Plan；不打印，便于单元测试。
-fn check_v4(definition: Value) -> Result<(FlowDoc, Plan), Vec<Issue>> {
+///
+/// `envelope` 是当前部署档的上限（#727）：`contract.limits` 与
+/// `contract.requirements` 在编译前先过这一层，超限的文档在本地就被拒绝。
+fn check_v4(definition: Value, envelope: &Envelope) -> Result<(FlowDoc, Plan), Vec<Issue>> {
     let doc = crate::flow::validate::parse(definition)?;
+    let issues = crate::flow::envelope::check(&doc, envelope);
+    if !issues.is_empty() {
+        return Err(issues);
+    }
     let plan = crate::flow::compile::compile(&doc)?;
     Ok((doc, plan))
 }
@@ -238,7 +246,7 @@ mod tests {
 
     #[test]
     fn a_v4_document_compiles_a_plan() {
-        let (doc, plan) = check_v4(definition()).expect("plan");
+        let (doc, plan) = check_v4(definition(), &Envelope::unbounded()).expect("plan");
         assert_eq!(doc.ir, "flow/2.0");
         assert_eq!(plan.order, ["fetch"]);
     }
@@ -247,7 +255,20 @@ mod tests {
     fn a_v4_document_with_issues_returns_their_codes() {
         let mut value = definition();
         value["graph"]["nodes"][0]["uses"] = json!("http.get");
-        let issues = check_v4(value).expect_err("issues");
+        let issues = check_v4(value, &Envelope::unbounded()).expect_err("issues");
         assert!(issues.iter().any(|issue| issue.code == "flow.uses"));
+    }
+
+    #[test]
+    fn an_edge_envelope_rejects_a_document_above_its_caps() {
+        use crate::platform::profile::{Caps, DeploymentProfile};
+        let edge = Envelope::new(
+            DeploymentProfile::Edge,
+            Caps::table(DeploymentProfile::Edge),
+        );
+        let mut value = definition();
+        value["contract"]["limits"] = json!({"max_nodes": 100});
+        let issues = check_v4(value, &edge).expect_err("issues");
+        assert!(issues.iter().any(|issue| issue.code == "flow.limit.nodes"));
     }
 }

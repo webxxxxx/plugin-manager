@@ -38,6 +38,17 @@ pub const CONF_KEYS: &[ConfKey] = &[
         needs_restart: true,
     },
     ConfKey {
+        key: "profile",
+        label: "部署档",
+        group: Group::Resources,
+        kind: Kind::Enum,
+        default: "auto（按内存预算推导：<256 MiB edge，<2 GiB pc，否则 server）",
+        doc: "flow 运行期预算的档位上限：edge / pc / server。档位只夹取 flow_* 与加载期文档上限，不改内存预算本身。",
+        recommend: "一般留 auto；要固定一台设备的预算档位时显式写 edge/pc/server。",
+        editable_in_console: true,
+        needs_restart: true,
+    },
+    ConfKey {
         key: "cpu_budget_percent",
         label: "CPU 预算百分比",
         group: Group::Resources,
