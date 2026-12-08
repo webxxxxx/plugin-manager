@@ -1,6 +1,9 @@
 //! `flow validate` 的请求、估算渲染与校验打印。
 
 use super::*;
+use crate::flow::compile::Plan;
+use crate::flow::doc::FlowDoc;
+use crate::flow::validate::Issue;
 pub(super) fn validate(config: &Config, path: &str, estimate: bool, json: bool) -> i32 {
     let definition = match read_definition(path) {
         Ok(definition) => definition,
@@ -46,49 +49,67 @@ pub(super) fn validate(config: &Config, path: &str, estimate: bool, json: bool) 
 /// `flow/2.x` 文档在本地校验，不经过 daemon：daemon 的 `flow.validate` 目前
 /// 只认 v1。CLI 名字仍是 `flow`，不新增 `flow4`。
 fn validate_v4(definition: &Value, estimate: bool, json: bool) -> Option<i32> {
-    let ir = definition.get("ir")?.as_str()?;
-    if !ir.starts_with("flow/2.") {
+    if !is_v4(definition) {
         return None;
     }
     if estimate {
         eprintln!("flow: --estimate 暂不支持 flow/2.x");
         return Some(EXIT_USAGE);
     }
-    match crate::flow::validate::parse(definition.clone()) {
-        Ok(doc) => match crate::flow::compile::compile(&doc) {
-            Ok(plan) => {
-                if json {
-                    let out = json!({"ok": true, "ir": doc.ir, "plan": plan});
-                    println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
-                } else {
-                    println!("ok");
-                }
-                Some(EXIT_OK)
-            }
-            Err(issues) => {
-                if json {
-                    let out = json!({"ok": false, "issues": issues});
-                    println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
-                } else {
-                    for issue in issues {
-                        println!("{}: {} ({})", issue.code, issue.detail, issue.path);
-                    }
-                }
-                Some(EXIT_SERVICE_ERROR)
-            }
-        },
-        Err(issues) => {
-            if json {
-                let out = json!({"ok": false, "issues": issues});
-                println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
-            } else {
-                for issue in issues {
-                    println!("{}: {} ({})", issue.code, issue.detail, issue.path);
-                }
-            }
-            Some(EXIT_SERVICE_ERROR)
+    match check_v4(definition.clone()) {
+        Ok((doc, plan)) => Some(print_plan(&doc, &plan, json)),
+        Err(issues) => Some(print_issues(&issues, json)),
+    }
+}
+
+fn is_v4(definition: &Value) -> bool {
+    definition
+        .get("ir")
+        .and_then(Value::as_str)
+        .is_some_and(|ir| ir.starts_with("flow/2."))
+}
+
+/// 本地校验 + 编译，返回文档与 Plan；不打印，便于单元测试。
+fn check_v4(definition: Value) -> Result<(FlowDoc, Plan), Vec<Issue>> {
+    let doc = crate::flow::validate::parse(definition)?;
+    let plan = crate::flow::compile::compile(&doc)?;
+    Ok((doc, plan))
+}
+
+fn print_plan(doc: &FlowDoc, plan: &Plan, json: bool) -> i32 {
+    if !json {
+        println!("ok");
+        return EXIT_OK;
+    }
+    let out = json!({"ok": true, "ir": doc.ir, "plan": plan});
+    match serde_json::to_string_pretty(&out) {
+        Ok(text) => {
+            println!("{text}");
+            EXIT_OK
+        }
+        Err(error) => {
+            eprintln!("flow: 无法渲染结果：{error}");
+            EXIT_SERVICE_ERROR
         }
     }
+}
+
+fn print_issues(issues: &[Issue], json: bool) -> i32 {
+    if json {
+        let out = json!({"ok": false, "issues": issues});
+        match serde_json::to_string_pretty(&out) {
+            Ok(text) => println!("{text}"),
+            Err(error) => {
+                eprintln!("flow: 无法渲染结果：{error}");
+                return EXIT_SERVICE_ERROR;
+            }
+        }
+    } else {
+        for issue in issues {
+            println!("{}: {} ({})", issue.code, issue.detail, issue.path);
+        }
+    }
+    EXIT_SERVICE_ERROR
 }
 
 /// 预检文本：先列问题，再给规模、target 与预算。
@@ -188,5 +209,45 @@ pub(super) fn flag(value: &Value, key: &str) -> &'static str {
         "yes"
     } else {
         "no"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn definition() -> Value {
+        json!({
+            "ir": "flow/2.0",
+            "id": "demo",
+            "version": "1.0.0",
+            "contract": {},
+            "interface": {},
+            "graph": {
+                "nodes": [{"id": "fetch", "kind": "task", "uses": "http.get@1"}],
+                "edges": []
+            }
+        })
+    }
+
+    #[test]
+    fn v1_documents_stay_with_the_daemon() {
+        assert!(!is_v4(&json!({"ir": "flow/1.9"})));
+        assert!(is_v4(&definition()));
+    }
+
+    #[test]
+    fn a_v4_document_compiles_a_plan() {
+        let (doc, plan) = check_v4(definition()).expect("plan");
+        assert_eq!(doc.ir, "flow/2.0");
+        assert_eq!(plan.order, ["fetch"]);
+    }
+
+    #[test]
+    fn a_v4_document_with_issues_returns_their_codes() {
+        let mut value = definition();
+        value["graph"]["nodes"][0]["uses"] = json!("http.get");
+        let issues = check_v4(value).expect_err("issues");
+        assert!(issues.iter().any(|issue| issue.code == "flow.uses"));
     }
 }

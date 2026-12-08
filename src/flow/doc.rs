@@ -169,7 +169,9 @@ pub enum StorageRequirement {
 #[serde(deny_unknown_fields)]
 pub struct RecursionDecl {
     #[serde(default)]
-    pub measure: Option<String>,
+    pub group: Option<String>,
+    #[serde(default)]
+    pub measure: Option<Value>,
     #[serde(default)]
     pub max_depth: Option<u32>,
     #[serde(default)]
@@ -267,6 +269,10 @@ pub struct NodeCommon {
     pub on_error: OnError,
     #[serde(default)]
     pub extensions: BTreeMap<String, Value>,
+    /// 节点结构没定义的字段。加载期拒绝（`flow.schema`），避免静默丢字段；
+    /// `flatten` 之后不能靠 `deny_unknown_fields`，只能在这里收口。
+    #[serde(default, flatten)]
+    pub extra: BTreeMap<String, Value>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
@@ -349,9 +355,13 @@ pub struct RecursionNode {
     #[serde(default)]
     pub base_out: Option<Value>,
     #[serde(default)]
-    pub measure: Option<String>,
+    pub measure: Option<Value>,
     #[serde(default)]
     pub until: Option<Value>,
+    #[serde(default)]
+    pub next: Option<Value>,
+    #[serde(default)]
+    pub combine: Option<Value>,
     #[serde(default)]
     pub body: Graph,
     #[serde(default, rename = "out")]
