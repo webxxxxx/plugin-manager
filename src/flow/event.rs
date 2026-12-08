@@ -118,6 +118,9 @@ pub struct RunPaused {
 pub struct RunSucceeded {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output: Option<Value>,
+    /// 有被 `on_error: continue` 容忍的失败时为真。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub partial: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

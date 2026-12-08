@@ -97,6 +97,9 @@ pub struct RunView {
     pub output: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<RunError>,
+    /// 有被 `on_error: continue` 容忍的失败。
+    #[serde(default)]
+    pub partial: bool,
     /// 已经处理到的最后一个事件序号。
     pub last_seq: u64,
 }
@@ -126,6 +129,7 @@ impl RunView {
             nodes: BTreeMap::new(),
             output: None,
             error: None,
+            partial: false,
             last_seq: event.seq,
         })
     }
@@ -201,6 +205,7 @@ pub fn apply(view: &mut RunView, event: &Event) -> Result<(), ProjectionError> {
             )?;
             ensure_no_in_flight(view)?;
             view.output = succeeded.output.clone();
+            view.partial = succeeded.partial;
         }
         EventKind::RunFailed(failed) => {
             if !matches!(view.status, RunStatus::Running | RunStatus::Paused) {
@@ -497,6 +502,7 @@ mod tests {
                 5,
                 EventKind::RunSucceeded(RunSucceeded {
                     output: Some(json!({"done": true})),
+                    partial: false,
                 }),
             ),
         ];
@@ -575,7 +581,13 @@ mod tests {
                     reason: "edge not armed".into(),
                 }),
             ),
-            event(4, EventKind::RunSucceeded(RunSucceeded { output: None })),
+            event(
+                4,
+                EventKind::RunSucceeded(RunSucceeded {
+                    output: None,
+                    partial: false,
+                }),
+            ),
         ];
         let view = project(&events).expect("view");
         assert_eq!(view.nodes["send"].state, NodeState::Skipped);
@@ -612,7 +624,13 @@ mod tests {
         let events = vec![
             queued(),
             event(2, EventKind::RunStarted),
-            event(3, EventKind::RunSucceeded(RunSucceeded { output: None })),
+            event(
+                3,
+                EventKind::RunSucceeded(RunSucceeded {
+                    output: None,
+                    partial: false,
+                }),
+            ),
             event(4, EventKind::RunStarted),
         ];
         assert!(matches!(
@@ -630,7 +648,13 @@ mod tests {
             queued(),
             event(2, EventKind::RunStarted),
             event(3, started("fetch", 1)),
-            event(4, EventKind::RunSucceeded(RunSucceeded { output: None })),
+            event(
+                4,
+                EventKind::RunSucceeded(RunSucceeded {
+                    output: None,
+                    partial: false,
+                }),
+            ),
         ];
         assert!(matches!(
             project(&events),

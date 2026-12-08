@@ -266,6 +266,11 @@ pub struct Scope<'a> {
     /// 节点 id → 该节点的 `out` 对象。
     pub nodes: &'a BTreeMap<String, Value>,
     pub reply: Option<&'a Value>,
+    /// map 区域内的当前元素与下标。
+    pub item: Option<&'a Value>,
+    pub index: Option<usize>,
+    /// loop 区域内的上一轮状态。
+    pub state: Option<&'a Value>,
 }
 
 /// 求值失败的类别；`MissingPath` 是唯一能被 `$default`/`$exists` 接住的。
@@ -474,6 +479,27 @@ fn resolve(tokens: &[String], scope: &Scope<'_>) -> Result<Value, EvalError> {
                 .ok_or_else(|| EvalError::missing("/reply 不在此作用域"))?;
             walk(value, rest, "reply")
         }
+        "item" => {
+            let value = scope
+                .item
+                .ok_or_else(|| EvalError::missing("/item 不在此作用域"))?;
+            walk(value, rest, "item")
+        }
+        "index" => {
+            if !rest.is_empty() {
+                return Err(EvalError::missing("/index 没有子路径"));
+            }
+            let index = scope
+                .index
+                .ok_or_else(|| EvalError::missing("/index 不在此作用域"))?;
+            Ok(Value::from(index))
+        }
+        "state" => {
+            let value = scope
+                .state
+                .ok_or_else(|| EvalError::missing("/state 不在此作用域"))?;
+            walk(value, rest, "state")
+        }
         other => Err(EvalError::missing(format!("未知路径根 {other:?}"))),
     }
 }
@@ -611,6 +637,9 @@ mod tests {
             consts: &NO_CONSTS,
             nodes,
             reply,
+            item: None,
+            index: None,
+            state: None,
         }
     }
 

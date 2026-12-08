@@ -142,8 +142,14 @@ mod tests {
     #[test]
     fn a_new_subscriber_gets_a_snapshot_and_later_events_only() {
         let (_dir, store, mut log) = started_run();
-        log.append(EventKind::RunSucceeded(RunSucceeded { output: None }), AT)
-            .expect("done");
+        log.append(
+            EventKind::RunSucceeded(RunSucceeded {
+                output: None,
+                partial: false,
+            }),
+            AT,
+        )
+        .expect("done");
         log.commit().expect("commit");
 
         let replay = connect(&store, "r-1", None).expect("replay");
@@ -156,8 +162,14 @@ mod tests {
     #[test]
     fn a_reconnect_only_gets_events_after_its_last_id() {
         let (_dir, store, mut log) = started_run();
-        log.append(EventKind::RunSucceeded(RunSucceeded { output: None }), AT)
-            .expect("done");
+        log.append(
+            EventKind::RunSucceeded(RunSucceeded {
+                output: None,
+                partial: false,
+            }),
+            AT,
+        )
+        .expect("done");
         log.commit().expect("commit");
 
         let replay = connect(&store, "r-1", Some(3)).expect("replay");
@@ -179,8 +191,14 @@ mod tests {
         let first = connect(&store, "r-1", None).expect("first");
         assert_eq!(first.last_seq, 4);
 
-        log.append(EventKind::RunSucceeded(RunSucceeded { output: None }), AT)
-            .expect("done");
+        log.append(
+            EventKind::RunSucceeded(RunSucceeded {
+                output: None,
+                partial: false,
+            }),
+            AT,
+        )
+        .expect("done");
         log.commit().expect("commit");
 
         let second = connect(&store, "r-1", Some(first.last_seq)).expect("second");
@@ -259,6 +277,7 @@ mod tests {
         log.append(
             EventKind::RunSucceeded(RunSucceeded {
                 output: Some(json!({"ok": true})),
+                partial: false,
             }),
             AT,
         )

@@ -65,6 +65,7 @@ fn node_succeeded(node: &str) -> EventKind {
 fn succeeded() -> EventKind {
     EventKind::RunSucceeded(RunSucceeded {
         output: Some(json!({"done": true})),
+        partial: false,
     })
 }
 
