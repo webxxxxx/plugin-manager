@@ -1088,18 +1088,17 @@
     }
     return (
       '<div class="fv4-modal" data-map-dialog="1" role="dialog" aria-modal="true" aria-label="参数映射">' +
-      '<div class="fv4-modal-card fv4-modal-wide"><header class="fv4-modal-head"><strong class="fv4-modal-title">参数映射 · ' +
+      '<div class="fv4-dialog fv4-dialog-wide"><header class="fv4-dialog-head"><h2 class="fv4-dialog-title">参数映射 · ' +
       esc(node.id) +
       ' · ' +
       esc(dialog.section) +
-      '</strong><button type="button" class="ghost fv4-mini fv4-modal-close" data-action="close-map-dialog">关闭</button></header>' +
-      '<p class="fv4-note">' +
+      '</h2><p class="fv4-dialog-hint">' +
       (dialog.key
         ? '点左侧参数直接引用到字段 <code>' + esc(dialog.key) + '</code>；'
         : '点左侧上游参数或全局变量，再点右侧下游字段即可接线；') +
       '点连线中间的 × 断开。' +
       (state.mapPending ? ' 已选：<code>' + esc(state.mapPending) + '</code>' : '') +
-      '</p><div class="fv4-map-columns" data-role="map-columns">' +
+      '</p></header><div class="fv4-dialog-body"><div class="fv4-map-columns" data-role="map-columns">' +
       '<div class="fv4-map-side" data-side="left"><div class="fv4-cat-title">上游参数</div>' +
       pointerButtons(upstream) +
       '<div class="fv4-cat-title">全局变量</div>' +
@@ -1126,7 +1125,7 @@
         : '<p class="fv4-note">（没有可映射字段）</p>') +
       '</div><svg class="fv4-map-wires" data-role="wires" aria-hidden="true"></svg>' +
       '<div class="fv4-map-cuts" data-role="cuts"></div>' +
-      '</div></div></div>'
+      '</div></div><footer class="fv4-dialog-foot"><button type="button" class="ghost fv4-mini" data-action="close-map-dialog">关闭</button></footer></div></div>'
     );
   }
 
