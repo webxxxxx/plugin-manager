@@ -58,6 +58,12 @@ impl Paths {
         Self::resolve_with(settings, |name| std::env::var_os(name))
     }
 
+    /// v4 run journal 的根。v1 的 `<data>/flow-runs/` 是另一种格式（每条 run
+    /// 一个 JSON + 不同的事件 schema），不参与扫描，也不做迁移。
+    pub fn flow_runs_dir(&self) -> PathBuf {
+        self.data_dir.join("flow-runs-v4")
+    }
+
     /// The environment lookup is a parameter so the priority chain can be
     /// tested without mutating process state. The installer also calls this
     /// with a clean boot environment (only `SVCD_CONFIG_DIR`), so install and

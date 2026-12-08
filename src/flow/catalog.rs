@@ -70,7 +70,10 @@ mod tests {
             "version": version,
             "contract": {},
             "interface": {},
-            "graph": {"nodes": [], "edges": []}
+            "graph": {
+                "nodes": [{"id": "t", "kind": "task", "uses": "echo@1"}],
+                "edges": []
+            }
         }))
         .expect("doc")
     }

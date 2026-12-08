@@ -39,6 +39,11 @@ impl JournalStore {
         }
     }
 
+    /// journal 根目录；控制面把 run 的文档快照放在它旁边。
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
     /// 打开一条 run 的写入端；没有 journal 时建立 meta 与第一段。
     pub fn writer(&self, run: &str) -> Result<JournalWriter, Error> {
         valid_run_id(run)?;
@@ -143,6 +148,80 @@ impl JournalStore {
     pub fn read(&self, run: &str) -> Result<super::JournalRead, Error> {
         reader::read(&self.root, run)
     }
+
+    /// 根目录里有 journal 的全部 run id，按 id 排序；启动恢复与 roster 用。
+    pub fn list_runs(&self) -> Vec<String> {
+        let Ok(dir) = fs::read_dir(&self.root) else {
+            return Vec::new();
+        };
+        let mut runs = Vec::new();
+        for item in dir.flatten() {
+            let name = item.file_name();
+            let Some(name) = name.to_str() else { continue };
+            let Some(stem) = name.strip_suffix(".journal.meta") else {
+                continue;
+            };
+            if valid_run_id(stem).is_ok() {
+                runs.push(stem.to_string());
+            }
+        }
+        runs.sort();
+        runs
+    }
+
+    /// 删除一条 run 的全部文件（meta、snapshot、段）；返回是否删掉了东西。
+    pub fn remove(&self, run: &str) -> Result<bool, Error> {
+        valid_run_id(run)?;
+        let mut removed = false;
+        for path in self.files(run) {
+            match fs::remove_file(&path) {
+                Ok(()) => removed = true,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Ok(removed)
+    }
+
+    /// 这条 run 在根目录里的文件；只认三种命名，`run` 里带点也不会误删邻居。
+    fn files(&self, run: &str) -> Vec<PathBuf> {
+        let Ok(dir) = fs::read_dir(&self.root) else {
+            return Vec::new();
+        };
+        let prefix = format!("{run}.");
+        let mut paths = Vec::new();
+        for item in dir.flatten() {
+            let name = item.file_name();
+            let Some(name) = name.to_str() else { continue };
+            let Some(rest) = name.strip_prefix(&prefix) else {
+                continue;
+            };
+            if belongs(rest) {
+                paths.push(item.path());
+            }
+        }
+        paths
+    }
+}
+
+/// `<run>.` 之后的文件名是否是 journal 的三种文件之一。
+fn belongs(rest: &str) -> bool {
+    if rest == "journal.meta" {
+        return true;
+    }
+    if let Some(seq) = rest
+        .strip_prefix("journal.")
+        .and_then(|rest| rest.strip_suffix(".jsonl"))
+    {
+        return seq.parse::<u64>().is_ok();
+    }
+    if let Some(seq) = rest
+        .strip_prefix("snapshot.")
+        .and_then(|rest| rest.strip_suffix(".json"))
+    {
+        return seq.parse::<u64>().is_ok();
+    }
+    false
 }
 
 /// 一条 run 的 journal 写入端。所有错误都必须由调用方 fail closed。

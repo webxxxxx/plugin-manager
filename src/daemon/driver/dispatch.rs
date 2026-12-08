@@ -77,6 +77,11 @@ impl Daemon {
                 status_response(id, -32005, self.host.set_enabled(&service, false, clock))
             }
             #[cfg(feature = "flow")]
+            control::Command::FlowV4(command) => match self.flow_command(*command) {
+                Ok(value) => rpc::ok(id, value),
+                Err(error) => problem_response(id, -32023, error),
+            },
+            #[cfg(feature = "flow")]
             control::Command::FlowList => rpc::ok(
                 id,
                 crate::supervise::ops::flow::list(&self.host, &self.engine, clock.now()),

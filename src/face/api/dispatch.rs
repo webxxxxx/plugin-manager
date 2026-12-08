@@ -89,6 +89,9 @@ impl Face for ApiFace {
             Endpoint::ConsoleFlowEvents => {
                 done.complete(self.flow_events());
             }
+            Endpoint::RunEvents => {
+                done.complete(self.run_events(&request, &matched));
+            }
             Endpoint::Login => {
                 done.complete(Exchange::Response(self.login(&request)));
             }

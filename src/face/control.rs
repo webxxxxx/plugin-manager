@@ -116,6 +116,11 @@ pub enum Command {
     /// Restart the daemon itself (user mode) or answer how to restart it.
     RestartDaemon,
     ToolCall(ToolCall),
+    /// v4 控制面（#726）：定义存储、run 起点与控制动作。方法名与 v1 的
+    /// `flow.*` 并存，旧引擎删除时一起清掉。装箱是因为 `Command` 的其它分支
+    /// 都很小，v4 的参数表不该把整个枚举撑大。
+    #[cfg(feature = "flow")]
+    FlowV4(Box<super::flow_control::FlowCommand>),
     /// List the flow runs the engine knows (active plus recent). The optional
     /// filters narrow the ring without paging it (#508).
     #[cfg(feature = "flow")]

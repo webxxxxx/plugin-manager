@@ -89,6 +89,15 @@ impl Daemon {
                 self.dispatch_control(clock, control);
                 log::note_slow("engine tick", started);
             }
+            #[cfg(feature = "flow")]
+            {
+                // v4 控制面：worker 的 provider 请求在这里派发。管理调用与 v1
+                // 走同一条控制面路径（`dispatch_control`），每个 run 线程只
+                // 在自己那边阻塞。
+                let control = self.flow.pump(&mut self.host, &self.blocking);
+                self.dispatch_control(clock, control);
+                self.flow.tick();
+            }
             #[cfg(feature = "http")]
             self.publish_console(now, clock);
             self.sync_catalog();
@@ -134,6 +143,8 @@ impl Daemon {
                 );
             }
         }
+        #[cfg(feature = "flow")]
+        self.flow.shutdown();
         #[cfg(feature = "flow")]
         self.engine.shutdown(clock);
         self.host.stop_all(clock);

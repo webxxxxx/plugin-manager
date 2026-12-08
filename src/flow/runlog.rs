@@ -50,6 +50,12 @@ impl From<ProjectionError> for LogError {
     }
 }
 
+/// 每条外部事件写完后的同步观察者：控制面用它实时推事件。
+///
+/// 观察者在 `append` 写盘成功后调用，必须短小且不能阻塞（它跑在推进 run 的
+/// 那条线程上）。
+pub type EventTap = Box<dyn Fn(&Event) + Send>;
+
 /// 一条 run 的 journal 写入端与当前投影。
 pub struct RunLog {
     writer: JournalWriter,
@@ -57,6 +63,7 @@ pub struct RunLog {
     run_id: String,
     /// 创建这条 run 的 store；subflow 起子 run 时复用同一份配置。
     store: JournalStore,
+    tap: Option<EventTap>,
 }
 
 impl RunLog {
@@ -82,6 +89,7 @@ impl RunLog {
             view,
             run_id: run_id.to_string(),
             store: store.clone(),
+            tap: None,
         })
     }
 
@@ -95,7 +103,14 @@ impl RunLog {
             view,
             run_id: run_id.to_string(),
             store: store.clone(),
+            tap: None,
         })
+    }
+
+    /// 订阅这条 run 的外部事件。观察者在 `append` 写盘成功后同步调用，
+    /// 必须短小且不能阻塞（它跑在推进 run 的那条线程上）。
+    pub fn watch(&mut self, tap: impl Fn(&Event) + Send + 'static) {
+        self.tap = Some(Box::new(tap));
     }
 
     /// 这条 run 所属的 journal store。
@@ -115,6 +130,9 @@ impl RunLog {
         let event = self.writer.append(kind, epoch_ms)?;
         debug_assert_eq!(event, candidate);
         self.view = next_view;
+        if let Some(tap) = &self.tap {
+            tap(&event);
+        }
         Ok(event)
     }
 

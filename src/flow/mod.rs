@@ -30,7 +30,6 @@ pub mod policy;
 #[allow(dead_code)]
 pub mod provider;
 #[allow(dead_code)]
-#[allow(dead_code)]
 pub mod run;
 #[allow(dead_code)]
 pub mod runlog;

@@ -276,6 +276,7 @@ impl super::CapabilityRouter for FakeRouter {
 
     fn call(
         &mut self,
+        _uses: &str,
         binding: &ResolvedBinding,
         input: &Value,
         _ctx: &mut CallContext<'_>,

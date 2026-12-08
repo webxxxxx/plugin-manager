@@ -127,6 +127,7 @@ impl CapabilityRouter for ProviderSet {
 
     fn call(
         &mut self,
+        uses: &str,
         binding: &ResolvedBinding,
         input: &Value,
         ctx: &mut CallContext<'_>,
@@ -137,7 +138,8 @@ impl CapabilityRouter for ProviderSet {
                 format!("provider {} 没有注册", binding.provider),
             ));
         };
-        if decl.version != binding.version
+        if decl.requirement != uses
+            || decl.version != binding.version
             || decl.effect != binding.effect
             || decl.idempotent != binding.idempotent
             || decl.stream != binding.stream
@@ -145,7 +147,7 @@ impl CapabilityRouter for ProviderSet {
             return Err(CallError::never(
                 "provider_changed",
                 format!(
-                    "provider {} 在 run 绑定后变了（绑定 {} / effect {:?} / idempotent {} / stream {}）",
+                    "provider {} 在 run 绑定后变了（需求 {uses} / 绑定 {} / effect {:?} / idempotent {} / stream {}）",
                     binding.provider, binding.version, binding.effect, binding.idempotent, binding.stream
                 ),
             ));

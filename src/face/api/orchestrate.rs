@@ -1,27 +1,21 @@
-//! Orchestration routes (#501): the 编排 page reads the flow roster and the
-//! run records, queues one manual run, cancels a run and resumes a finished
-//! run from its journal (#518/#695).
+//! v4 flow/run 控制面路由（P4，#726）。
 //!
-//! The rows live in this file rather than in the macro tables of
-//! `api.rs`: that file is at its line budget, and the rows are data. `ROUTES`
-//! and `HANDLERS` are declared next to each other so a route and its handler
-//! cannot drift apart, and `route_defs()` / `handler_for` chain them into the
-//! one table like every macro-declared row.
+//! 行入口 `/api/v1/flows`、`/api/v1/runs` 的字段按 `flow/2.0` 直接定形：
+//! 定义是文件投影，run 是 journal 投影，控制动作直接落到 run 线程。旧引擎的
+//! 路由（`/flows/logs`、`/runs/{id}/input`、pause/continue/resume、手动触发）
+//! 随 v1 一起消失，不保留只读视图。
 //!
-//! A build without the `orchestrate` feature keeps the routes and answers 404.
-//! The console probes `GET /api/v1/flows` and hides the tab when the daemon has
-//! no orchestration, which is the one answer a 404 gives unambiguously.
+//! 这些行放在这个文件里而不是 `api.rs` 的宏表：那张表到行数预算了，而这里是
+//! 数据。`ROUTES` 和 `HANDLERS` 相邻声明，路由与处理函数不会漂开；无 `flow`
+//! feature 的构建保留路由、逐个回 404（控制台据此隐藏页签）。
 
 use super::*;
 
 pub(super) static ROUTES: &[routes::ApiRouteDef] = &[
     routes::ApiRouteDef::api("GET", "/api/v1/flows", "flow_list", false),
-    routes::ApiRouteDef::api("GET", "/api/v1/flows/logs", "flow_logs", false),
-    // 编辑器要的两次读（#607）：能力目录与 dry-run 校验。两者都是"读"的活，
-    // 但 validate 要带一份定义，所以它是带 JSON body 的 POST。
+    // 编辑器要的能力目录：读 registry，不是 v1 的 flow 定义。
     routes::ApiRouteDef::api("GET", "/api/v1/flows/targets", "flow_targets", false),
     routes::ApiRouteDef::json("POST", "/api/v1/flows/validate", "flow_validate"),
-    routes::ApiRouteDef::api("DELETE", "/api/v1/flows/logs", "flow_logs_clear", false),
     routes::ApiRouteDef::api(
         "GET",
         "/api/v1/flows/{id}/definition",
@@ -34,36 +28,23 @@ pub(super) static ROUTES: &[routes::ApiRouteDef] = &[
         "flow_definition_put",
     ),
     routes::ApiRouteDef::api("DELETE", "/api/v1/flows/{id}", "flow_delete", false),
+    routes::ApiRouteDef::json("POST", "/api/v1/runs", "flow_run_start"),
     routes::ApiRouteDef::api("GET", "/api/v1/runs", "flow_runs", false),
-    routes::ApiRouteDef::api("DELETE", "/api/v1/runs", "flow_runs_clear_all", false),
     routes::ApiRouteDef::api("GET", "/api/v1/runs/{id}", "flow_run", false),
-    routes::ApiRouteDef::api("GET", "/api/v1/runs/{id}/input", "flow_run_input", false),
     routes::ApiRouteDef::api("DELETE", "/api/v1/runs/{id}", "flow_run_delete", false),
-    routes::ApiRouteDef::api(
-        "DELETE",
-        "/api/v1/flows/{id}/runs",
-        "flow_runs_clear",
-        false,
-    ),
-    routes::ApiRouteDef::api("POST", "/api/v1/runs/{id}/cancel", "flow_cancel", false),
-    routes::ApiRouteDef::api("POST", "/api/v1/runs/{id}/pause", "flow_pause", false),
-    routes::ApiRouteDef::api("POST", "/api/v1/runs/{id}/continue", "flow_continue", false),
-    routes::ApiRouteDef::json("POST", "/api/v1/runs/{id}/resume", "flow_resume"),
+    routes::ApiRouteDef::json("POST", "/api/v1/runs/{id}/cancel", "flow_cancel"),
+    routes::ApiRouteDef::json("POST", "/api/v1/runs/{id}/submit", "flow_submit"),
     routes::ApiRouteDef::json("POST", "/api/v1/runs/{id}/approve", "flow_approve"),
-    routes::ApiRouteDef::json("POST", "/api/v1/flows/{id}/trigger", "flow_trigger"),
+    routes::ApiRouteDef::json("POST", "/api/v1/runs/{id}/signal", "flow_signal"),
+    routes::ApiRouteDef::json("POST", "/api/v1/runs/{id}/recover", "flow_recover"),
 ];
 
 pub(super) static HANDLERS: &[(&str, HandlerKind)] = &[
     ("flow_list", HandlerKind::Response(ApiFace::flow_list)),
-    ("flow_logs", HandlerKind::Response(ApiFace::flow_logs)),
     ("flow_targets", HandlerKind::Response(ApiFace::flow_targets)),
     (
         "flow_validate",
         HandlerKind::Response(ApiFace::flow_validate),
-    ),
-    (
-        "flow_logs_clear",
-        HandlerKind::Response(ApiFace::flow_logs_clear),
     ),
     (
         "flow_definition",
@@ -74,61 +55,33 @@ pub(super) static HANDLERS: &[(&str, HandlerKind)] = &[
         HandlerKind::Response(ApiFace::flow_definition_put),
     ),
     ("flow_delete", HandlerKind::Response(ApiFace::flow_delete)),
+    (
+        "flow_run_start",
+        HandlerKind::Response(ApiFace::flow_run_start),
+    ),
     ("flow_runs", HandlerKind::Response(ApiFace::flow_runs)),
     ("flow_run", HandlerKind::Response(ApiFace::flow_run)),
-    (
-        "flow_run_input",
-        HandlerKind::Response(ApiFace::flow_run_input),
-    ),
     (
         "flow_run_delete",
         HandlerKind::Response(ApiFace::flow_run_delete),
     ),
-    (
-        "flow_runs_clear",
-        HandlerKind::Response(ApiFace::flow_runs_clear),
-    ),
-    (
-        "flow_runs_clear_all",
-        HandlerKind::Response(ApiFace::flow_runs_clear_all),
-    ),
-    ("flow_trigger", HandlerKind::Response(ApiFace::flow_trigger)),
     ("flow_cancel", HandlerKind::Response(ApiFace::flow_cancel)),
-    ("flow_pause", HandlerKind::Response(ApiFace::flow_pause)),
-    (
-        "flow_continue",
-        HandlerKind::Response(ApiFace::flow_continue),
-    ),
-    ("flow_resume", HandlerKind::Response(ApiFace::flow_resume)),
+    ("flow_submit", HandlerKind::Response(ApiFace::flow_submit)),
     ("flow_approve", HandlerKind::Response(ApiFace::flow_approve)),
+    ("flow_signal", HandlerKind::Response(ApiFace::flow_signal)),
+    ("flow_recover", HandlerKind::Response(ApiFace::flow_recover)),
 ];
 
 #[cfg(feature = "flow")]
 impl ApiFace {
-    /// `GET /api/v1/flows`: the roster the 编排 tab lists (state, triggers,
-    /// entry). One call per refresh instead of a status request per service.
+    /// `GET /api/v1/flows`：flows 目录的 roster。
     pub(super) fn flow_list(&self, call: &ApiCall<'_>) -> Response {
-        flow_rpc(self, call, "flow.list", json!({}))
+        flow_rpc(self, call, "flow.defs", json!({}))
     }
 
-    /// `GET /api/v1/flows/logs`: the engine's `flows.log` tail as plain text,
-    /// with the same `lines` / `level` query as the other log endpoints. The
-    /// console's log viewer opens it from the 编排 header (#536).
-    pub(super) fn flow_logs(&self, call: &ApiCall<'_>) -> Response {
-        self.tail_log_rpc("flows", call.query())
-    }
-
-    /// `DELETE /api/v1/flows/logs`: clear the engine's `flows.log`. The clear
-    /// runs through the sink that holds the open handle, so the engine keeps
-    /// writing into the visible file (#553). A daemon that removed nothing
-    /// answers 404, like the daemon and plugin log clears.
-    pub(super) fn flow_logs_clear(&self, call: &ApiCall<'_>) -> Response {
-        self.clear_log_rpc(call.budget(), "flow.logs.clear", json!({}), "flows")
-    }
-
-    /// `GET /api/v1/flows/targets`：所有可被 step 调用的能力，附上 step 需要的事实
-    /// （effect、幂等、stream、入参与输出 schema）。目录一次取全量，控制台在浏览器里
-    /// 过滤；`?service=<id>` 给只想看一个服务的调用方收窄。
+    /// `GET /api/v1/flows/targets`：所有可被 `uses` 命中的能力，附上调用的
+    /// 事实（effect、幂等、stream、入参与输出 schema）。目录一次取全量，
+    /// 控制台在浏览器里过滤；`?service=<id>` 收窄到一个服务。
     pub(super) fn flow_targets(&self, call: &ApiCall<'_>) -> Response {
         let mut params = json!({});
         if let Some(service) = support::query_value(call.query(), "service") {
@@ -137,201 +90,226 @@ impl ApiFace {
         flow_rpc(self, call, "flow.targets", params)
     }
 
-    /// `POST /api/v1/flows/validate`：拿一份定义对活 registry 做 dry-run。body 就是
-    /// 定义本身，和下面的 `PUT` 一样；被拒是 200 + `ok: false` 加 issue，不是 4xx——
-    /// 调用方在改草稿，issue 就是它要的答案。
+    /// `POST /api/v1/flows/validate`：只校验不落盘。body 是定义本身；
+    /// 有 issue 也是 200 + `issues`，调用方在改草稿，issue 就是它要的答案。
     pub(super) fn flow_validate(&self, call: &ApiCall<'_>) -> Response {
-        let definition: Value = match serde_json::from_slice::<Value>(call.body()) {
-            Ok(value) if value.is_object() => value,
-            _ => return bad_request("the body must be a JSON flow definition"),
+        let definition = match json_object(call.body()) {
+            Ok(definition) => definition,
+            Err(response) => return response,
         };
         flow_rpc(
             self,
             call,
-            "flow.validate",
+            "flow.def.validate",
             json!({ "definition": definition }),
         )
     }
 
-    /// `GET /api/v1/flows/{id}/definition`: the stored document, for the
-    /// console's definition editor (#536), plus the `revision` the editor must
-    /// send back as `If-Match`. Unknown or non-flow ids are the daemon's
-    /// 404/409, not an invented empty document.
+    /// `GET /api/v1/flows/{id}/definition`：原始文档 + `revision`。无效文档
+    /// 也照样返回（编辑器要能打开它修），`valid`/`issues` 说明哪里不对。
     pub(super) fn flow_definition(&self, call: &ApiCall<'_>) -> Response {
-        flow_rpc(self, call, "flow.get", json!({ "id": call.param("id") }))
+        flow_rpc(self, call, "flow.def", json!({ "id": call.param("id") }))
     }
 
-    /// `PUT /api/v1/flows/{id}/definition`: replace the stored document. The
-    /// body is the definition itself; its id must match the path so a typo
-    /// cannot land under a different flow. Replacing an existing flow requires
-    /// `If-Match` (the GET revision), so a stale editor cannot overwrite it;
-    /// creating a new flow may omit it. The daemon validates and reloads, and
-    /// puts the previous bytes back if the loader rejects it.
+    /// `PUT /api/v1/flows/{id}/definition`：校验后原子替换。替换已有定义要带
+    /// `If-Match`（GET 返回的 revision），过期编辑器不能覆盖别人的改动；
+    /// 新建可以不带。定义的 `id` 必须与路径一致。
     pub(super) fn flow_definition_put(&self, call: &ApiCall<'_>) -> Response {
         let id = call.param("id");
-        let if_match = call
-            .header("if-match")
-            .map(|value| value.trim().trim_matches('"').to_string())
-            .filter(|value| !value.is_empty());
-        let definition: Value = match serde_json::from_slice(call.body()) {
-            Ok(value) => value,
-            Err(_) => return bad_request("the body must be a JSON flow definition"),
+        let definition = match json_object(call.body()) {
+            Ok(definition) => definition,
+            Err(response) => return response,
         };
-        if !definition.is_object() {
-            return bad_request("the body must be a JSON flow definition");
-        }
         if definition.get("id").and_then(Value::as_str) != Some(id.as_str()) {
             return bad_request("the definition id must match the path");
         }
+        let revision = call
+            .header("if-match")
+            .map(|value| value.trim().trim_matches('"').to_string())
+            .filter(|value| !value.is_empty());
         flow_rpc(
             self,
             call,
-            "flow.upsert",
-            json!({
-                "definition": definition,
-                "if_match": if_match,
-                "require_if_match": true
-            }),
+            "flow.def.put",
+            json!({ "id": id, "definition": definition, "revision": revision }),
         )
     }
 
-    /// `DELETE /api/v1/flows/{id}`: remove the stored definition. The console
-    /// sends `force=1` after its own confirmation, which also cancels queued or
-    /// running runs; a caller that omits it gets the daemon's conflict instead.
+    /// `DELETE /api/v1/flows/{id}`：删除定义本身；run 记录不在这里删。
     pub(super) fn flow_delete(&self, call: &ApiCall<'_>) -> Response {
-        let force = support::query_bool(call.query(), "force").unwrap_or(false);
         flow_rpc(
             self,
             call,
-            "flow.delete",
-            json!({ "id": call.param("id"), "force": force }),
-        )
-    }
-
-    /// `GET /api/v1/runs`: active runs plus the recent ring (`flow.runs`).
-    pub(super) fn flow_runs(&self, call: &ApiCall<'_>) -> Response {
-        flow_rpc(self, call, "flow.runs", json!({}))
-    }
-
-    /// `GET /api/v1/runs/{id}`: one record, including the steps the drawer
-    /// renders. An unknown id is the daemon's 404, not an empty record.
-    pub(super) fn flow_run(&self, call: &ApiCall<'_>) -> Response {
-        flow_rpc(self, call, "flow.run", json!({ "id": call.param("id") }))
-    }
-
-    /// `GET /api/v1/runs/{id}/input`：一条 run 的完整输入（#579）。截断过的
-    /// 输入从 `input_blob` 读回；未知 run 与读不回的输入都按 daemon 的错误回。
-    pub(super) fn flow_run_input(&self, call: &ApiCall<'_>) -> Response {
-        flow_rpc(
-            self,
-            call,
-            "flow.run.input",
+            "flow.def.delete",
             json!({ "id": call.param("id") }),
         )
     }
 
-    /// `DELETE /api/v1/runs/{id}`: remove one finished record. The engine
-    /// refuses a queued/running run, which is the console's disabled delete.
+    /// `POST /api/v1/runs`：`{flow, version?, input?, bindings, trigger?}`。
+    /// `bindings` 必填（`uses → provider`），daemon 只解析不猜默认。
+    pub(super) fn flow_run_start(&self, call: &ApiCall<'_>) -> Response {
+        let body = match json_object(call.body()) {
+            Ok(body) => body,
+            Err(response) => return response,
+        };
+        let Some(flow) = body.get("flow").and_then(Value::as_str) else {
+            return bad_request("flow is required");
+        };
+        if flow.is_empty() {
+            return bad_request("flow must be a non-empty id");
+        }
+        let Some(bindings) = body.get("bindings") else {
+            return bad_request("bindings is required: uses -> provider");
+        };
+        if !bindings.is_object() {
+            return bad_request("bindings must be a JSON object");
+        }
+        let mut params = json!({ "flow": flow, "bindings": bindings });
+        if let Some(version) = body.get("version") {
+            params["version"] = version.clone();
+        }
+        if let Some(input) = body.get("input") {
+            params["input"] = input.clone();
+        }
+        if let Some(trigger) = body.get("trigger") {
+            params["trigger"] = trigger.clone();
+        }
+        flow_rpc_accepted(self, call, "flow.runs.start", params)
+    }
+
+    /// `GET /api/v1/runs?flow=&limit=`：active + 已结束，按时间倒序。
+    pub(super) fn flow_runs(&self, call: &ApiCall<'_>) -> Response {
+        let mut params = json!({});
+        if let Some(flow) = support::query_value(call.query(), "flow") {
+            params["flow"] = json!(flow);
+        }
+        if let Some(limit) = support::query_value(call.query(), "limit") {
+            match limit.parse::<u64>() {
+                Ok(limit) if (1..=1000).contains(&limit) => params["limit"] = json!(limit),
+                _ => return bad_request("limit must be between 1 and 1000"),
+            }
+        }
+        flow_rpc(self, call, "flow.runs.list", params)
+    }
+
+    /// `GET /api/v1/runs/{id}`：一条 run 的完整投影（状态、节点、暂停、输出）。
+    pub(super) fn flow_run(&self, call: &ApiCall<'_>) -> Response {
+        flow_rpc(
+            self,
+            call,
+            "flow.runs.get",
+            json!({ "id": call.param("id") }),
+        )
+    }
+
+    /// `DELETE /api/v1/runs/{id}`：删一条已结束 run 的 journal；运行中的拒绝。
     pub(super) fn flow_run_delete(&self, call: &ApiCall<'_>) -> Response {
         flow_rpc(
             self,
             call,
-            "flow.run.delete",
+            "flow.runs.delete",
             json!({ "id": call.param("id") }),
         )
     }
 
-    /// `DELETE /api/v1/flows/{id}/runs`: clear the finished records of one
-    /// flow. Active runs stay, because the engine still owns their records.
-    pub(super) fn flow_runs_clear(&self, call: &ApiCall<'_>) -> Response {
-        flow_rpc(
-            self,
-            call,
-            "flow.runs.clear",
-            json!({ "flow": call.param("id") }),
-        )
-    }
-
-    /// `DELETE /api/v1/runs`: clear the finished records of every flow,
-    /// including child runs and their journal/snapshot/blob files.
-    pub(super) fn flow_runs_clear_all(&self, call: &ApiCall<'_>) -> Response {
-        flow_rpc(self, call, "flow.runs.clear_all", json!({}))
-    }
-
-    /// `POST /api/v1/flows/{id}/trigger`: queue one manual run. The body is
-    /// `{"input": {...}}`; an absent body queues an empty object. A full queue
-    /// comes back as the daemon's conflict, which the console shows as-is.
-    pub(super) fn flow_trigger(&self, call: &ApiCall<'_>) -> Response {
-        let input = match trigger_input(call.body()) {
-            Ok(input) => input,
-            Err(response) => return response,
-        };
-        flow_rpc(
-            self,
-            call,
-            "flow.trigger",
-            json!({ "flow": call.param("id"), "input": input }),
-        )
-    }
-
-    /// `POST /api/v1/runs/{id}/cancel`: ask the engine to cancel a queued or
-    /// running run. The engine only cancels runs it still holds, so a run that
-    /// finished just before the click is the daemon's 404 and the console
-    /// refreshes instead of claiming it stopped something.
+    /// `POST /api/v1/runs/{id}/cancel`：`?reason=` 可选。已经结束的 run 是
+    /// daemon 的 409，控制台刷新而不是声称取消了什么。
     pub(super) fn flow_cancel(&self, call: &ApiCall<'_>) -> Response {
-        flow_rpc(self, call, "flow.cancel", json!({ "id": call.param("id") }))
+        let mut params = json!({ "id": call.param("id") });
+        if let Some(reason) = support::query_value(call.query(), "reason") {
+            params["reason"] = json!(reason);
+        }
+        flow_rpc_accepted(self, call, "flow.runs.cancel", params)
     }
 
-    /// `POST /api/v1/runs/{id}/pause`: stop scheduling new steps on a running
-    /// run. In-flight steps still settle; the run stays paused until continue.
-    pub(super) fn flow_pause(&self, call: &ApiCall<'_>) -> Response {
-        flow_rpc(self, call, "flow.pause", json!({ "id": call.param("id") }))
-    }
-
-    /// `POST /api/v1/runs/{id}/continue`: continue a run paused by an operator.
-    pub(super) fn flow_continue(&self, call: &ApiCall<'_>) -> Response {
-        flow_rpc(
+    /// `POST /api/v1/runs/{id}/submit`：`{wait_id, values}`。暂停的 run 收到
+    /// 提交后在 run 线程上继续；重复提交由 journal 的 `closed_waits` 去重。
+    pub(super) fn flow_submit(&self, call: &ApiCall<'_>) -> Response {
+        let body = match json_object(call.body()) {
+            Ok(body) => body,
+            Err(response) => return response,
+        };
+        let Some(wait_id) = body.get("wait_id").and_then(Value::as_str) else {
+            return bad_request("wait_id is required");
+        };
+        let Some(values) = body.get("values") else {
+            return bad_request("values is required");
+        };
+        if !values.is_object() {
+            return bad_request("values must be a JSON object");
+        }
+        flow_rpc_accepted(
             self,
             call,
-            "flow.continue",
-            json!({ "id": call.param("id") }),
+            "flow.runs.submit",
+            json!({ "id": call.param("id"), "wait_id": wait_id, "values": values }),
         )
     }
 
-    /// `POST /api/v1/runs/{id}/resume`: continue a finished run from a step
-    /// journal (#518/#695). `from` chooses the step; without it the daemon picks
-    /// the failed/interrupted one. `force` is the non-idempotent-write gate.
-    pub(super) fn flow_resume(&self, call: &ApiCall<'_>) -> Response {
-        let (from, force) = match resume_options(call.body()) {
-            Ok(options) => options,
+    /// `POST /api/v1/runs/{id}/approve`：`{wait_id}`，批准一个 `gate`。
+    pub(super) fn flow_approve(&self, call: &ApiCall<'_>) -> Response {
+        let body = match json_object(call.body()) {
+            Ok(body) => body,
             Err(response) => return response,
         };
-        let mut params = json!({ "id": call.param("id"), "force": force });
-        if let Some(from) = from {
-            params["from"] = json!(from);
-        }
-        flow_rpc(self, call, "flow.resume", params)
+        let Some(wait_id) = body.get("wait_id").and_then(Value::as_str) else {
+            return bad_request("wait_id is required");
+        };
+        flow_rpc_accepted(
+            self,
+            call,
+            "flow.runs.approve",
+            json!({ "id": call.param("id"), "wait_id": wait_id }),
+        )
     }
 
-    /// `POST /api/v1/runs/{id}/approve`: release a run paused at a gate. The
-    /// body is optional `{"note": "..."}`; the daemon's `flow.approve` keeps the
-    /// paused/running state machine.
-    pub(super) fn flow_approve(&self, call: &ApiCall<'_>) -> Response {
-        let note = match approve_note(call.body()) {
-            Ok(note) => note,
+    /// `POST /api/v1/runs/{id}/signal`：`{wait_id, payload?}`，给一个 `wait` 节点
+    /// 投递信号；payload 原样进事件，不解释。
+    pub(super) fn flow_signal(&self, call: &ApiCall<'_>) -> Response {
+        let body = match json_object(call.body()) {
+            Ok(body) => body,
             Err(response) => return response,
         };
-        let mut params = json!({ "id": call.param("id") });
-        if let Some(note) = note {
-            params["note"] = json!(note);
+        let Some(wait_id) = body.get("wait_id").and_then(Value::as_str) else {
+            return bad_request("wait_id is required");
+        };
+        flow_rpc_accepted(
+            self,
+            call,
+            "flow.runs.signal",
+            json!({
+                "id": call.param("id"),
+                "wait_id": wait_id,
+                "payload": body.get("payload").cloned().unwrap_or(Value::Null),
+            }),
+        )
+    }
+
+    /// `POST /api/v1/runs/{id}/recover`：`{node, action, output?, note?}`。
+    /// 只对 `paused(interrupted)` 的 run 有效，三种裁决由引擎执行。
+    pub(super) fn flow_recover(&self, call: &ApiCall<'_>) -> Response {
+        let body = match json_object(call.body()) {
+            Ok(body) => body,
+            Err(response) => return response,
+        };
+        let Some(node) = body.get("node").and_then(Value::as_str) else {
+            return bad_request("node is required");
+        };
+        let Some(action) = body.get("action").and_then(Value::as_str) else {
+            return bad_request("action is required: retry | fail | success");
+        };
+        let mut params = json!({
+            "id": call.param("id"),
+            "node": node,
+            "action": action,
+        });
+        if let Some(output) = body.get("output") {
+            params["output"] = output.clone();
         }
-        // Distinguish an unknown run (404) from a known run that is not paused
-        // (409), which is what the console's two error paths expect.
-        let probe = flow_rpc(self, call, "flow.run", json!({ "id": call.param("id") }));
-        if probe.status != 200 {
-            return probe;
+        if let Some(note) = body.get("note") {
+            params["note"] = note.clone();
         }
-        flow_rpc(self, call, "flow.approve", params)
+        flow_rpc_accepted(self, call, "flow.runs.recover", params)
     }
 }
 
@@ -342,16 +320,10 @@ impl ApiFace {
     pub(super) fn flow_list(&self, call: &ApiCall<'_>) -> Response {
         absent(call)
     }
-    pub(super) fn flow_logs(&self, call: &ApiCall<'_>) -> Response {
-        absent(call)
-    }
     pub(super) fn flow_targets(&self, call: &ApiCall<'_>) -> Response {
         absent(call)
     }
     pub(super) fn flow_validate(&self, call: &ApiCall<'_>) -> Response {
-        absent(call)
-    }
-    pub(super) fn flow_logs_clear(&self, call: &ApiCall<'_>) -> Response {
         absent(call)
     }
     pub(super) fn flow_definition(&self, call: &ApiCall<'_>) -> Response {
@@ -363,40 +335,31 @@ impl ApiFace {
     pub(super) fn flow_delete(&self, call: &ApiCall<'_>) -> Response {
         absent(call)
     }
+    pub(super) fn flow_run_start(&self, call: &ApiCall<'_>) -> Response {
+        absent(call)
+    }
     pub(super) fn flow_runs(&self, call: &ApiCall<'_>) -> Response {
         absent(call)
     }
     pub(super) fn flow_run(&self, call: &ApiCall<'_>) -> Response {
         absent(call)
     }
-    pub(super) fn flow_run_input(&self, call: &ApiCall<'_>) -> Response {
-        absent(call)
-    }
     pub(super) fn flow_run_delete(&self, call: &ApiCall<'_>) -> Response {
-        absent(call)
-    }
-    pub(super) fn flow_runs_clear(&self, call: &ApiCall<'_>) -> Response {
-        absent(call)
-    }
-    pub(super) fn flow_runs_clear_all(&self, call: &ApiCall<'_>) -> Response {
-        absent(call)
-    }
-    pub(super) fn flow_trigger(&self, call: &ApiCall<'_>) -> Response {
         absent(call)
     }
     pub(super) fn flow_cancel(&self, call: &ApiCall<'_>) -> Response {
         absent(call)
     }
-    pub(super) fn flow_pause(&self, call: &ApiCall<'_>) -> Response {
-        absent(call)
-    }
-    pub(super) fn flow_continue(&self, call: &ApiCall<'_>) -> Response {
-        absent(call)
-    }
-    pub(super) fn flow_resume(&self, call: &ApiCall<'_>) -> Response {
+    pub(super) fn flow_submit(&self, call: &ApiCall<'_>) -> Response {
         absent(call)
     }
     pub(super) fn flow_approve(&self, call: &ApiCall<'_>) -> Response {
+        absent(call)
+    }
+    pub(super) fn flow_signal(&self, call: &ApiCall<'_>) -> Response {
+        absent(call)
+    }
+    pub(super) fn flow_recover(&self, call: &ApiCall<'_>) -> Response {
         absent(call)
     }
 }
@@ -411,72 +374,24 @@ fn flow_rpc(face: &ApiFace, call: &ApiCall<'_>, method: &str, params: Value) -> 
     }
 }
 
-/// The approve body: absent/`{}` means no note; `{"note": "..."}` is passed
-/// through to the engine.
+/// 起 run / 投递控制动作是异步的：202 表示「已接受」，结果看 run 投影。
 #[cfg(feature = "flow")]
-fn approve_note(body: &[u8]) -> Result<Option<String>, Response> {
-    if body.is_empty() {
-        return Ok(None);
-    }
-    let parsed: Value = match serde_json::from_slice(body) {
-        Ok(parsed) => parsed,
-        Err(_) => return Err(bad_request("the body must be JSON")),
-    };
-    if !parsed.is_object() {
-        return Err(bad_request("the body must be a JSON object"));
-    }
-    match parsed.get("note") {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::String(note)) => Ok(Some(note.clone())),
-        Some(_) => Err(bad_request("note must be a string")),
+fn flow_rpc_accepted(face: &ApiFace, call: &ApiCall<'_>, method: &str, params: Value) -> Response {
+    match face.rpc(call.budget(), method, params) {
+        Ok(value) => Response::json(202, &value),
+        Err(response) => response,
     }
 }
 
-/// The manual-run body: `{"input": {...}}`, or nothing for `{}`.
 #[cfg(feature = "flow")]
-fn trigger_input(body: &[u8]) -> Result<Value, Response> {
-    if body.is_empty() {
-        return Ok(json!({}));
+fn json_object(body: &[u8]) -> Result<Value, Response> {
+    let value: Value =
+        serde_json::from_slice(body).map_err(|_| bad_request("the body must be a JSON object"))?;
+    if value.is_object() {
+        Ok(value)
+    } else {
+        Err(bad_request("the body must be a JSON object"))
     }
-    let parsed: Value = match serde_json::from_slice(body) {
-        Ok(parsed) => parsed,
-        Err(_) => return Err(bad_request("the body must be JSON")),
-    };
-    if !parsed.is_object() {
-        return Err(bad_request("the body must be a JSON object"));
-    }
-    match parsed.get("input") {
-        None | Some(Value::Null) => Ok(json!({})),
-        Some(Value::Object(_)) => Ok(parsed["input"].clone()),
-        Some(_) => Err(bad_request("input must be a JSON object")),
-    }
-}
-
-/// The resume body: `{"from": "<step>", "force": true}`. Both keys are
-/// optional; without `from` the daemon resumes at the failed/interrupted step.
-#[cfg(feature = "flow")]
-fn resume_options(body: &[u8]) -> Result<(Option<String>, bool), Response> {
-    if body.is_empty() {
-        return Ok((None, false));
-    }
-    let parsed: Value = match serde_json::from_slice(body) {
-        Ok(parsed) => parsed,
-        Err(_) => return Err(bad_request("the body must be JSON")),
-    };
-    if !parsed.is_object() {
-        return Err(bad_request("the body must be a JSON object"));
-    }
-    let from = match parsed.get("from") {
-        None | Some(Value::Null) => None,
-        Some(Value::String(step)) if !step.is_empty() => Some(step.clone()),
-        Some(_) => return Err(bad_request("from must be a non-empty step id")),
-    };
-    let force = match parsed.get("force") {
-        None | Some(Value::Null) => false,
-        Some(Value::Bool(force)) => *force,
-        Some(_) => return Err(bad_request("force must be a boolean")),
-    };
-    Ok((from, force))
 }
 
 #[cfg(feature = "flow")]

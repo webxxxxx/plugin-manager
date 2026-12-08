@@ -7,11 +7,82 @@
 
 use serde_json::{json, Value};
 
+use crate::flow::event::RecoveryAction;
 use crate::kernel::failure::Problem;
 use crate::supervise::ops::flow_admin::Precondition;
 use crate::wire::message::rpc;
 
 use super::control::{log_tail, required_string, Command};
+
+/// v4 控制面命令（#726）。
+///
+/// 方法名用 `flow.def*` / `flow.runs.*`，与 v1 的 `flow.list` / `flow.runs`
+/// 并存到旧引擎删除；两边不共享参数形状，免得一个改名把另一边的调用点带崩。
+#[derive(Debug)]
+pub(crate) enum FlowCommand {
+    /// flows 目录的 roster。
+    Defs,
+    /// 一条定义的原始文档 + 版本令牌。
+    Def {
+        id: String,
+    },
+    /// 校验后原子替换；`revision` 是乐观并发令牌。
+    DefSave {
+        id: String,
+        definition: Value,
+        revision: Option<String>,
+    },
+    DefDelete {
+        id: String,
+    },
+    /// 只校验不落盘；返回 issues（有 issue 也是正常结果）。
+    DefValidate {
+        definition: Value,
+    },
+    /// 起一条 run；bindings 必填。
+    RunsStart {
+        flow: String,
+        version: Option<String>,
+        input: Option<Value>,
+        bindings: Value,
+        trigger: Option<Value>,
+    },
+    RunsList {
+        flow: Option<String>,
+        limit: Option<usize>,
+    },
+    Run {
+        id: String,
+    },
+    RunSubmit {
+        id: String,
+        wait_id: String,
+        values: Value,
+    },
+    RunApprove {
+        id: String,
+        wait_id: String,
+    },
+    RunSignal {
+        id: String,
+        wait_id: String,
+        payload: Option<Value>,
+    },
+    RunRecover {
+        id: String,
+        node: String,
+        action: RecoveryAction,
+        output: Option<Value>,
+        note: Option<String>,
+    },
+    RunCancel {
+        id: String,
+        reason: Option<String>,
+    },
+    RunDelete {
+        id: String,
+    },
+}
 
 /// Parse one `flow.*` request.
 #[allow(clippy::result_large_err)] // The response is the wire value, not an allocation per request.
@@ -20,6 +91,9 @@ pub(crate) fn parse(
     id: Option<Value>,
     params: &Value,
 ) -> Result<Command, rpc::Response> {
+    // 错误帧里始终带请求 id；v4 的复合命令要消费 `id` 再报参数错误，
+    // 先留一份，别让后续错误丢成无名。
+    let rpc_id = id.clone();
     match method {
         "flow.list" => Ok(Command::FlowList),
         "flow.get" => Ok(Command::FlowGet {
@@ -238,6 +312,122 @@ pub(crate) fn parse(
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
         }),
+        "flow.defs" => Ok(v4(FlowCommand::Defs)),
+        "flow.def" => Ok(v4(FlowCommand::Def {
+            id: required_string(id, params, "id", "flow.def requires id")?,
+        })),
+        "flow.def.put" => {
+            let id = required_string(id.clone(), params, "id", "flow.def.put requires id")?;
+            Ok(v4(FlowCommand::DefSave {
+                id,
+                definition: required_object(
+                    rpc_id.clone(),
+                    params,
+                    "definition",
+                    "flow.def.put requires definition",
+                )?,
+                revision: optional_string(params, "revision"),
+            }))
+        }
+        "flow.def.delete" => Ok(v4(FlowCommand::DefDelete {
+            id: required_string(id, params, "id", "flow.def.delete requires id")?,
+        })),
+        "flow.def.validate" => Ok(v4(FlowCommand::DefValidate {
+            definition: required_object(
+                id,
+                params,
+                "definition",
+                "flow.def.validate requires definition",
+            )?,
+        })),
+        "flow.runs.start" => {
+            let flow =
+                required_string(id.clone(), params, "flow", "flow.runs.start requires flow")?;
+            Ok(v4(FlowCommand::RunsStart {
+                flow,
+                version: optional_string(params, "version"),
+                input: params.get("input").cloned(),
+                bindings: required_object(
+                    rpc_id.clone(),
+                    params,
+                    "bindings",
+                    "flow.runs.start requires bindings (uses -> provider)",
+                )?,
+                trigger: params.get("trigger").cloned(),
+            }))
+        }
+        "flow.runs.list" => Ok(v4(FlowCommand::RunsList {
+            flow: optional_string(params, "flow"),
+            limit: run_limit(id, params)?,
+        })),
+        "flow.runs.get" => Ok(v4(FlowCommand::Run {
+            id: required_string(id, params, "id", "flow.runs.get requires id")?,
+        })),
+        "flow.runs.submit" => {
+            let id = required_string(id.clone(), params, "id", "flow.runs.submit requires id")?;
+            Ok(v4(FlowCommand::RunSubmit {
+                wait_id: required_string(
+                    rpc_id.clone(),
+                    params,
+                    "wait_id",
+                    "flow.runs.submit requires wait_id",
+                )?,
+                values: required_object(
+                    rpc_id.clone(),
+                    params,
+                    "values",
+                    "flow.runs.submit requires values",
+                )?,
+                id,
+            }))
+        }
+        "flow.runs.approve" => {
+            let id = required_string(id.clone(), params, "id", "flow.runs.approve requires id")?;
+            Ok(v4(FlowCommand::RunApprove {
+                wait_id: required_string(
+                    rpc_id.clone(),
+                    params,
+                    "wait_id",
+                    "flow.runs.approve requires wait_id",
+                )?,
+                id,
+            }))
+        }
+        "flow.runs.signal" => {
+            let id = required_string(id.clone(), params, "id", "flow.runs.signal requires id")?;
+            Ok(v4(FlowCommand::RunSignal {
+                wait_id: required_string(
+                    rpc_id.clone(),
+                    params,
+                    "wait_id",
+                    "flow.runs.signal requires wait_id",
+                )?,
+                payload: params.get("payload").cloned(),
+                id,
+            }))
+        }
+        "flow.runs.recover" => {
+            let id = required_string(id.clone(), params, "id", "flow.runs.recover requires id")?;
+            Ok(v4(FlowCommand::RunRecover {
+                node: required_string(
+                    rpc_id.clone(),
+                    params,
+                    "node",
+                    "flow.runs.recover requires node",
+                )?,
+                action: recovery_action(rpc_id.clone(), params)?,
+                output: params.get("output").cloned(),
+                note: optional_string(params, "note"),
+                id,
+            }))
+        }
+        "flow.runs.cancel" => Ok(v4(FlowCommand::RunCancel {
+            id: required_string(id, params, "id", "flow.runs.cancel requires id")?,
+            reason: optional_string(params, "reason"),
+        })),
+        "flow.runs.delete" => Ok(v4(FlowCommand::RunDelete {
+            id: required_string(id, params, "id", "flow.runs.delete requires id")?,
+        })),
         _ => Err(rpc::err_data(
             id,
             -32601,
@@ -247,8 +437,29 @@ pub(crate) fn parse(
     }
 }
 
+/// `flow.runs.recover` 的 `action`：只有三种裁决，未知值直接报参数错误。
+#[allow(clippy::result_large_err)]
+fn recovery_action(id: Option<Value>, params: &Value) -> Result<RecoveryAction, rpc::Response> {
+    match params.get("action").and_then(Value::as_str) {
+        Some("retry") => Ok(RecoveryAction::Retry),
+        Some("fail") => Ok(RecoveryAction::Fail),
+        Some("success") => Ok(RecoveryAction::Success),
+        _ => Err(rpc::err_data(
+            id,
+            -32602,
+            "action must be retry, fail or success",
+            Problem::Invalid.error_data(),
+        )),
+    }
+}
+
 fn optional_string(params: &Value, key: &str) -> Option<String> {
     params.get(key).and_then(Value::as_str).map(str::to_string)
+}
+
+/// 把 v4 命令装进 `Command`；装箱让 v1 的小分支不被 v4 的参数表撑大。
+fn v4(command: FlowCommand) -> Command {
+    Command::FlowV4(Box::new(command))
 }
 
 /// 可选的正整数秒（`flow.stats` 的 `since_secs`）；0 与负数都算非法。

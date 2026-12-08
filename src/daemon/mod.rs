@@ -26,6 +26,16 @@ pub use bootstrap::run;
 
 pub use shutdown::{shutdown, shutdown_quiet};
 
+/// 装配期交给 HTTP 面与 v4 运行时的流事件接线。
+///
+/// 没有 `flow` feature 时是空结构：装配点照常传一个，构建里没有流。
+/// 两个使用者必须拿同一个 `Arc<Hub>`：worker 写、SSE 读。
+#[derive(Default, Clone)]
+pub(crate) struct FlowWiring {
+    #[cfg(feature = "flow")]
+    pub hub: Option<Arc<crate::flow::feed::Hub>>,
+}
+
 mod assembly;
 mod blocking;
 mod bootstrap;
@@ -35,6 +45,10 @@ mod console_events;
 mod driver;
 #[cfg(feature = "flow")]
 mod flow;
+#[cfg(feature = "flow")]
+mod flow_api;
+#[cfg(feature = "flow")]
+mod flow_runtime;
 mod pending;
 mod plugins;
 mod shutdown;
@@ -104,6 +118,10 @@ struct Daemon {
     /// The flow executor (#498): queue, per-flow caps, run records.
     #[cfg(feature = "flow")]
     pub(crate) engine: crate::orchestrate::ops::engine::Engine,
+    /// v4 控制面运行时（#726）：run 注册表、恢复与宿主桥。每个 run 一条线程，
+    /// 事件循环只在这里派发它的 provider 请求。
+    #[cfg(feature = "flow")]
+    pub(crate) flow: flow_runtime::FlowRuntime,
     /// `svcd.*` step calls waiting for a control-channel reply (#636). The
     /// event loop polls the receivers; no worker thread blocks on them.
     #[cfg(feature = "flow")]
@@ -149,6 +167,8 @@ impl Daemon {
             config,
             Arc::new(EventBus::new()),
             Arc::new(ConsoleHub::new()),
+            Arc::new(crate::platform::host::wake::Wake::new()),
+            FlowWiring::default(),
             boot_ms,
         )
     }
@@ -162,10 +182,14 @@ impl Daemon {
         config: Arc<Config>,
         bus: Arc<EventBus>,
         console: Arc<ConsoleHub>,
+        wake: Arc<crate::platform::host::wake::Wake>,
+        flow: FlowWiring,
         boot_ms: u64,
     ) -> Self {
         #[cfg(not(feature = "flow"))]
         let _ = boot_ms;
+        #[cfg(not(feature = "flow"))]
+        let _ = flow;
         #[cfg(not(feature = "http"))]
         let _ = &bus;
         let notifier: Notifier = {
@@ -185,11 +209,20 @@ impl Daemon {
         #[cfg(feature = "flow")]
         let mut host = Supervisor::new(config.clone(), registry, raw_hub, notifier);
         #[cfg(not(feature = "flow"))]
-        let host = Supervisor::new(config.clone(), registry, raw_hub, notifier);
+        let mut host = Supervisor::new(config.clone(), registry, raw_hub, notifier);
+        // 装配期给的是控制面与 HTTP 共用的唤醒闩；v4 运行时也拿同一个，
+        // worker 投递宿主请求后能立刻叫醒事件循环。
+        host.set_wake(wake);
         #[cfg(feature = "flow")]
         host.register_launcher(
             crate::kernel::registry::COMPOSITE_TAG,
             engine.handle().launcher(),
+        );
+        #[cfg(feature = "flow")]
+        let flow_runtime = flow_runtime::FlowRuntime::new(
+            &config,
+            host.wake.clone(),
+            flow.hub.clone().unwrap_or_default(),
         );
         // 宿主阻塞池：tiny 一条、其余两条 worker，队列上限由池自己钉住；空闲时停在 condvar 上。
         let (completion_tx, completion_rx) =
@@ -214,6 +247,8 @@ impl Daemon {
             console,
             #[cfg(feature = "flow")]
             engine,
+            #[cfg(feature = "flow")]
+            flow: flow_runtime,
             #[cfg(feature = "flow")]
             control_waiters: Vec::new(),
             blocking,

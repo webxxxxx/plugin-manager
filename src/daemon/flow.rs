@@ -199,7 +199,7 @@ impl StepCalls for HostCalls<'_> {
 /// value. Only slots take this path: a launcher already answers with a value.
 /// The projection rule itself lives in `wire::message::tool`; only the failure
 /// mapping is the flow boundary's (#620).
-fn step_value(value: Value) -> Result<Value, Failure> {
+pub(in crate::daemon) fn step_value(value: Value) -> Result<Value, Failure> {
     match tools_call_result(&value) {
         ToolReply::Value(projected) => Ok(projected),
         ToolReply::Raw => Ok(value),

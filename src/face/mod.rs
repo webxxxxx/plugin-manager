@@ -47,6 +47,8 @@ pub mod prebody;
 pub mod reply;
 #[cfg(feature = "http")]
 pub mod routes;
+#[cfg(all(feature = "http", feature = "flow"))]
+pub mod run_sse;
 #[cfg(feature = "http")]
 pub mod static_site;
 #[cfg(feature = "http")]

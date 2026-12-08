@@ -54,9 +54,11 @@ use super::stream::StreamSink;
 pub trait CapabilityRouter {
     /// `uses` → provider 声明；缺失/未注册/契约不满足都返回明确错误。
     fn resolve(&mut self, uses: &str, bindings: &Bindings) -> Result<ResolvedBinding, RunError>;
-    /// 一次派发。`deadline_ms` 是 run 内的绝对时间，provider 负责在内部中止。
+    /// 一次派发。`uses` 是这次调用的需求（绑定只记 provider，不记需求），
+    /// `deadline_ms` 是 run 内的绝对时间，provider 负责在内部中止。
     fn call(
         &mut self,
+        uses: &str,
         binding: &ResolvedBinding,
         input: &Value,
         ctx: &mut CallContext<'_>,
@@ -3077,7 +3079,8 @@ impl<R: CapabilityRouter> Executor<'_, R> {
                         None
                     },
                 };
-                self.router.call(binding, &call_input, &mut context)
+                self.router
+                    .call(&task.uses, binding, &call_input, &mut context)
             };
             let stream_error = sink.as_mut().and_then(|sink| sink.error().cloned());
             let stream_value = sink.map(StreamSink::finish);

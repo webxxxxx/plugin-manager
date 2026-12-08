@@ -1,0 +1,556 @@
+//! v4 控制面运行时（P4，#726）：run 注册表、恢复与宿主桥的接线。
+//!
+//! 分工：
+//! - **daemon 事件循环**（[`FlowRuntime::pump`]）独占 `Supervisor`，只做「把
+//!   worker 的请求派发掉」，从不阻塞；
+//! - **每条 run 一个线程**（`worker`）持有 `RunLog`，同步推进引擎，等控制动作；
+//! - **HTTP/CLI** 经控制方法读写这里；读走内存投影，写在控制方法里先做
+//!   快照校验再投递。
+//!
+//! run 是 journal，不是内存对象：进程重启后 [`FlowRuntime::recover`] 逐条重放，
+//! 未结束的重新起线程继续跑（引擎自己会把崩溃中的在飞调用写成 paused）。
+
+mod host;
+mod worker;
+
+use std::collections::BTreeMap;
+use std::io::Write;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use serde_json::Value;
+
+use crate::daemon::blocking::{BoundedPool, HostTask};
+use crate::daemon::flow::ControlCall;
+use crate::flow::catalog::Catalog;
+use crate::flow::compile::{self, Plan};
+use crate::flow::doc::FlowDoc;
+use crate::flow::engine::Cancel;
+use crate::flow::event::{EventKind, RunFailed, RunQueued};
+use crate::flow::feed::Hub;
+use crate::flow::journal::{JournalConfig, JournalStore};
+use crate::flow::policy::{Clock, SystemClock};
+use crate::flow::run::{PauseReason, RunError, RunStatus, RunView};
+use crate::flow::runlog::{LogError, RunLog};
+use crate::flow::store::FlowStore;
+use crate::platform::config::Config;
+use crate::platform::host::wake::Wake;
+use crate::platform::log::{self, Level};
+use crate::supervise::ops::host::Supervisor;
+
+use host::HostRequest;
+use worker::{Command, RunSpec};
+
+/// `GET /api/v1/runs` 默认一页多少条。
+pub const RUNS_PAGE: usize = 50;
+
+/// 起一条 run 的输入；`bindings` 是调用方给的原始 JSON，原样写进 `run.queued`。
+pub struct StartRequest {
+    pub input: Option<Value>,
+    pub bindings: Value,
+    pub trigger: Option<Value>,
+}
+
+pub struct FlowRuntime {
+    journal: JournalStore,
+    flows: FlowStore,
+    hub: Arc<Hub>,
+    requests: mpsc::Receiver<HostRequest>,
+    worker_requests: mpsc::Sender<HostRequest>,
+    wake: Arc<Wake>,
+    runs: BTreeMap<String, ActiveRun>,
+    next_id: AtomicU64,
+}
+
+struct ActiveRun {
+    view: Arc<Mutex<RunView>>,
+    commands: mpsc::Sender<Command>,
+    done: mpsc::Receiver<()>,
+    handle: JoinHandle<()>,
+    cancel: Cancel,
+}
+
+/// run 起点失败：id 撞名或 journal 写不进去。客户端错误在控制方法里先拒绝。
+#[derive(Debug)]
+pub enum StartError {
+    Exhausted,
+    Io(String),
+}
+
+impl std::fmt::Display for StartError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            StartError::Exhausted => formatter.write_str("连续生成的 run id 都已被占用"),
+            StartError::Io(detail) => formatter.write_str(detail),
+        }
+    }
+}
+
+/// 控制动作被运行时拒绝的原因；HTTP/CLI 按它投影状态码。
+#[derive(Debug, PartialEq, Eq)]
+pub enum ControlError {
+    /// 没有这条 run。
+    UnknownRun(String),
+    /// 有 journal，但当前没有线程在推进它。
+    NotActive(String),
+    /// run 已经结束；控制动作没有意义。
+    Finished(String),
+    /// run 不在暂停态（还在跑或还没开始）。
+    NotPaused(String),
+    /// `wait_id` 不对：重复提交或过期令牌。
+    StaleWait(String),
+    /// 运行中的 run 不能删除。
+    Busy(String),
+    /// 读写 journal 本身失败。
+    Io(String),
+}
+
+impl FlowRuntime {
+    pub fn new(config: &Config, wake: Arc<Wake>, hub: Arc<Hub>) -> FlowRuntime {
+        let journal = JournalStore::new(
+            &config.paths.flow_runs_dir(),
+            JournalConfig::from(config.flow.journal),
+        );
+        let flows = FlowStore::new(config.paths.flows_dir.clone());
+        let (worker_requests, requests) = mpsc::channel();
+        FlowRuntime {
+            journal,
+            flows,
+            hub,
+            requests,
+            worker_requests,
+            wake,
+            runs: BTreeMap::new(),
+            next_id: AtomicU64::new(0),
+        }
+    }
+
+    /// 起一条 run：写完 `run.queued` 与文档快照就返回 id，推进在独立线程上。
+    pub fn start(
+        &mut self,
+        doc: FlowDoc,
+        plan: Plan,
+        catalog: Catalog,
+        request: StartRequest,
+    ) -> Result<String, StartError> {
+        let (run_id, log) = self.create_run(&doc, &request)?;
+        if let Err(error) = self.pin_doc(&run_id, &doc) {
+            self.discard(&run_id);
+            return Err(StartError::Io(error));
+        }
+        if !self.spawn(run_id.clone(), doc, plan, catalog, log) {
+            return Err(StartError::Io("run 线程起不来".to_string()));
+        }
+        Ok(run_id)
+    }
+
+    /// 进程重启后把未结束的 run 接上：重放 journal、读回起跑时的文档快照。
+    pub fn recover(&mut self) {
+        let catalog = self.flows.catalog();
+        for run_id in self.journal.list_runs() {
+            let view = match crate::flow::runlog::replay(&self.journal, &run_id) {
+                Ok(view) => view,
+                Err(error) => {
+                    log::record(
+                        Level::Warn,
+                        &format!("flow run {run_id}: 重放失败，跳过：{error}"),
+                    );
+                    continue;
+                }
+            };
+            if view.status.is_terminal() {
+                continue;
+            }
+            let doc = match self.pinned_doc(&run_id) {
+                Some(doc) => doc,
+                None => {
+                    self.fail_orphan(&run_id, "flow_missing", "run 的文档快照不见了，无法恢复");
+                    continue;
+                }
+            };
+            let plan = match compile::compile(&doc) {
+                Ok(plan) => plan,
+                Err(issues) => {
+                    self.fail_orphan(
+                        &run_id,
+                        "invalid",
+                        &format!("恢复时文档校验失败：{issues:?}"),
+                    );
+                    continue;
+                }
+            };
+            let log = match RunLog::open(&self.journal, &run_id) {
+                Ok(log) => log,
+                Err(error) => {
+                    log::record(
+                        Level::Warn,
+                        &format!("flow run {run_id}: 打开失败，跳过：{error}"),
+                    );
+                    continue;
+                }
+            };
+            self.spawn(run_id, doc, plan, catalog.clone(), log);
+        }
+    }
+
+    /// 事件循环每轮调用：派发 worker 的宿主请求。管理调用排进 `control`，
+    /// 由 `Daemon::dispatch_control` 注入控制面（和 CLI/MCP 同一条路径）。
+    pub fn pump(
+        &mut self,
+        host: &mut Supervisor,
+        blocking: &BoundedPool<HostTask>,
+    ) -> Vec<ControlCall> {
+        let mut control = Vec::new();
+        while let Ok(request) = self.requests.try_recv() {
+            host::dispatch(host, blocking, request, &mut control);
+        }
+        control
+    }
+
+    /// 回收已经结束的 run 线程；控制方法只需读 journal，不必再持有线程。
+    pub fn tick(&mut self) {
+        let finished: Vec<String> = self
+            .runs
+            .iter()
+            .filter(|(_, active)| active.done.try_recv().is_ok())
+            .map(|(run, _)| run.clone())
+            .collect();
+        for run in finished {
+            if let Some(active) = self.runs.remove(&run) {
+                let _ = active.handle.join();
+            }
+        }
+    }
+
+    /// active 优先；已结束的从 journal 重放。
+    pub fn view(&self, run: &str) -> Option<RunView> {
+        if let Some(active) = self.runs.get(run) {
+            return Some(lock(&active.view).clone());
+        }
+        crate::flow::runlog::replay(&self.journal, run).ok()
+    }
+
+    /// roster：active + 已结束，按 run id 倒序（id 以毫秒时间戳开头）。
+    pub fn runs(&self, flow: Option<&str>, limit: usize) -> Vec<RunView> {
+        let mut rows: Vec<RunView> = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
+        for (run, active) in self.runs.iter().rev() {
+            let view = lock(&active.view).clone();
+            if matches!(flow, Some(flow) if view.flow != flow) {
+                continue;
+            }
+            seen.insert(run.clone());
+            rows.push(view);
+        }
+        for run in self.journal.list_runs().into_iter().rev() {
+            if rows.len() >= limit {
+                break;
+            }
+            if seen.contains(&run) {
+                continue;
+            }
+            let Ok(view) = crate::flow::runlog::replay(&self.journal, &run) else {
+                continue;
+            };
+            if matches!(flow, Some(flow) if view.flow != flow) {
+                continue;
+            }
+            rows.push(view);
+        }
+        rows.truncate(limit);
+        rows
+    }
+
+    pub fn submit(&mut self, run: &str, wait_id: &str, values: Value) -> Result<(), ControlError> {
+        self.deliver(
+            run,
+            |view| awaiting(view, run, wait_id),
+            Command::Submit {
+                wait_id: wait_id.to_string(),
+                values,
+            },
+        )
+    }
+
+    pub fn approve(&mut self, run: &str, wait_id: &str) -> Result<(), ControlError> {
+        self.deliver(
+            run,
+            |view| awaiting(view, run, wait_id),
+            Command::Approve {
+                wait_id: wait_id.to_string(),
+            },
+        )
+    }
+
+    pub fn signal(
+        &mut self,
+        run: &str,
+        wait_id: &str,
+        payload: Option<Value>,
+    ) -> Result<(), ControlError> {
+        self.deliver(
+            run,
+            |view| awaiting(view, run, wait_id),
+            Command::Signal {
+                wait_id: wait_id.to_string(),
+                payload,
+            },
+        )
+    }
+
+    pub fn recover_node(
+        &mut self,
+        run: &str,
+        node: &str,
+        action: crate::flow::event::RecoveryAction,
+        output: Option<Value>,
+        note: Option<String>,
+    ) -> Result<(), ControlError> {
+        self.deliver(
+            run,
+            |view| {
+                if view.status != RunStatus::Paused
+                    || view.pause_reason != Some(PauseReason::Interrupted)
+                {
+                    return Err(ControlError::NotPaused(run.to_string()));
+                }
+                Ok(())
+            },
+            Command::Recover {
+                node: node.to_string(),
+                action,
+                output,
+                note,
+            },
+        )
+    }
+
+    pub fn cancel(&mut self, run: &str, reason: Option<String>) -> Result<(), ControlError> {
+        let Some(active) = self.runs.get(run) else {
+            let Some(view) = self.view(run) else {
+                return Err(ControlError::UnknownRun(run.to_string()));
+            };
+            return if view.status.is_terminal() {
+                Err(ControlError::Finished(run.to_string()))
+            } else {
+                Err(ControlError::NotActive(run.to_string()))
+            };
+        };
+        if lock(&active.view).status.is_terminal() {
+            return Err(ControlError::Finished(run.to_string()));
+        }
+        active.cancel.cancel();
+        active
+            .commands
+            .send(Command::Cancel { reason })
+            .map_err(|_| ControlError::NotActive(run.to_string()))
+    }
+
+    /// 删除一条已结束 run 的 journal 与文档快照；运行中的拒绝。
+    pub fn delete(&mut self, run: &str) -> Result<(), ControlError> {
+        if let Some(active) = self.runs.get(run) {
+            if !lock(&active.view).status.is_terminal() {
+                return Err(ControlError::Busy(run.to_string()));
+            }
+        }
+        if let Some(active) = self.runs.remove(run) {
+            let _ = active.handle.join();
+        }
+        let removed = self
+            .journal
+            .remove(run)
+            .map_err(|error| ControlError::Io(error.to_string()))?;
+        let _ = std::fs::remove_file(self.pinned_path(run));
+        self.hub.forget(run);
+        if !removed {
+            return Err(ControlError::UnknownRun(run.to_string()));
+        }
+        Ok(())
+    }
+
+    /// daemon 关停：能退出的线程等它退出；卡在 provider 调用上的线程无法中断，
+    /// 进程退出会带走它（journal 已经落盘，下次启动照常恢复）。
+    pub fn shutdown(&mut self) {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let runs = std::mem::take(&mut self.runs);
+        for (_, active) in runs {
+            active.cancel.cancel();
+            let _ = active.commands.send(Command::Shutdown);
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if active.done.recv_timeout(remaining).is_ok() {
+                let _ = active.handle.join();
+            }
+        }
+    }
+
+    fn deliver(
+        &mut self,
+        run: &str,
+        check: impl FnOnce(&RunView) -> Result<(), ControlError>,
+        command: Command,
+    ) -> Result<(), ControlError> {
+        let Some(active) = self.runs.get(run) else {
+            let Some(view) = self.view(run) else {
+                return Err(ControlError::UnknownRun(run.to_string()));
+            };
+            return if view.status.is_terminal() {
+                Err(ControlError::Finished(run.to_string()))
+            } else {
+                Err(ControlError::NotActive(run.to_string()))
+            };
+        };
+        check(&lock(&active.view))?;
+        active
+            .commands
+            .send(command)
+            .map_err(|_| ControlError::NotActive(run.to_string()))
+    }
+
+    fn create_run(
+        &mut self,
+        doc: &FlowDoc,
+        request: &StartRequest,
+    ) -> Result<(String, RunLog), StartError> {
+        let queued = RunQueued {
+            flow: doc.id.clone(),
+            version: doc.version.clone(),
+            input: request.input.clone(),
+            trigger: request.trigger.clone(),
+            bindings: Some(request.bindings.clone()),
+        };
+        for _ in 0..8 {
+            let run_id = self.next_run_id();
+            match RunLog::create(&self.journal, &run_id, queued.clone(), SystemClock.now_ms()) {
+                Ok(mut log) => {
+                    let _ = log.commit();
+                    return Ok((run_id, log));
+                }
+                Err(LogError::Corrupt(_)) => continue,
+                Err(error) => return Err(StartError::Io(error.to_string())),
+            }
+        }
+        Err(StartError::Exhausted)
+    }
+
+    fn next_run_id(&self) -> String {
+        let seq = self.next_id.fetch_add(1, Ordering::Relaxed);
+        format!("run-{}-{seq}", SystemClock.now_ms())
+    }
+
+    fn spawn(
+        &mut self,
+        run_id: String,
+        doc: FlowDoc,
+        plan: Plan,
+        catalog: Catalog,
+        log: RunLog,
+    ) -> bool {
+        let view = Arc::new(Mutex::new(log.view().clone()));
+        let cancel = Cancel::new();
+        let (commands, command_rx) = mpsc::channel();
+        let (done, done_rx) = mpsc::channel();
+        let spec = RunSpec {
+            run_id: run_id.clone(),
+            flow: doc.id.clone(),
+            doc,
+            plan,
+            catalog,
+            log,
+            view: view.clone(),
+            hub: self.hub.clone(),
+            cancel: cancel.clone(),
+            requests: self.worker_requests.clone(),
+            wake: self.wake.clone(),
+            commands: command_rx,
+            done,
+        };
+        match worker::spawn(spec) {
+            Ok(handle) => {
+                self.runs.insert(
+                    run_id,
+                    ActiveRun {
+                        view,
+                        commands,
+                        done: done_rx,
+                        handle,
+                        cancel,
+                    },
+                );
+                true
+            }
+            Err(error) => {
+                log::record(
+                    Level::Error,
+                    &format!("flow run {run_id}: 线程起不来：{error}"),
+                );
+                self.discard(&run_id);
+                false
+            }
+        }
+    }
+
+    /// 起跑失败时把刚建的 journal 清掉，不留一条永远 queued 的 run。
+    fn discard(&mut self, run: &str) {
+        let _ = self.journal.remove(run);
+        let _ = std::fs::remove_file(self.pinned_path(run));
+    }
+
+    fn pinned_path(&self, run: &str) -> PathBuf {
+        self.journal.root().join(format!("{run}.flow.json"))
+    }
+
+    /// run 起跑时把文档冻结在 journal 目录旁边：恢复用的是这份快照，
+    /// 不是「当前目录里同 id 的那份」（后者可能已经被改过）。
+    fn pin_doc(&self, run: &str, doc: &FlowDoc) -> Result<(), String> {
+        std::fs::create_dir_all(self.journal.root()).map_err(|error| error.to_string())?;
+        let bytes = serde_json::to_vec_pretty(doc).map_err(|error| error.to_string())?;
+        let path = self.pinned_path(run);
+        let mut file = std::fs::File::create(&path).map_err(|error| error.to_string())?;
+        file.write_all(&bytes).map_err(|error| error.to_string())?;
+        file.sync_all().map_err(|error| error.to_string())
+    }
+
+    fn pinned_doc(&self, run: &str) -> Option<FlowDoc> {
+        let bytes = std::fs::read(self.pinned_path(run)).ok()?;
+        let value: Value = serde_json::from_slice(&bytes).ok()?;
+        crate::flow::validate::parse(value).ok()
+    }
+
+    /// 恢复不了的 run 落一个终态，别让它永远挂在 queued/running 上。
+    fn fail_orphan(&self, run: &str, class: &str, detail: &str) {
+        let Ok(mut log) = RunLog::open(&self.journal, run) else {
+            return;
+        };
+        let _ = log.append(
+            EventKind::RunFailed(RunFailed {
+                error: RunError {
+                    class: class.to_string(),
+                    detail: detail.to_string(),
+                },
+            }),
+            SystemClock.now_ms(),
+        );
+        let _ = log.commit();
+    }
+}
+
+fn awaiting(view: &RunView, run: &str, wait_id: &str) -> Result<(), ControlError> {
+    match view.status {
+        RunStatus::Paused if view.wait_id.as_deref() == Some(wait_id) => Ok(()),
+        RunStatus::Paused => Err(ControlError::StaleWait(run.to_string())),
+        RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled => {
+            Err(ControlError::Finished(run.to_string()))
+        }
+        _ => Err(ControlError::NotPaused(run.to_string())),
+    }
+}
+
+fn lock(view: &Mutex<RunView>) -> std::sync::MutexGuard<'_, RunView> {
+    view.lock().unwrap_or_else(|error| error.into_inner())
+}
+
+#[cfg(test)]
+mod tests;

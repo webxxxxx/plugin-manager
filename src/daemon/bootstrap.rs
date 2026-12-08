@@ -227,6 +227,13 @@ pub fn run(conf: Option<PathBuf>) -> i32 {
     // root only hands over the control plumbing it owns.
     let bus = Arc::new(EventBus::new());
     let console = Arc::new(crate::face::console_events::ConsoleHub::new());
+    // 流事件环：worker 写、SSE 读，两个面必须拿同一个 Arc。
+    #[cfg(feature = "flow")]
+    let flow = crate::daemon::FlowWiring {
+        hub: Some(Arc::new(crate::flow::feed::Hub::new())),
+    };
+    #[cfg(not(feature = "flow"))]
+    let flow = crate::daemon::FlowWiring::default();
     #[cfg(feature = "http")]
     let stream_budget = crate::server::http::budget::StreamBudget::new();
     #[cfg(feature = "http")]
@@ -236,6 +243,7 @@ pub fn run(conf: Option<PathBuf>) -> i32 {
         control,
         bus.clone(),
         console.clone(),
+        flow.clone(),
         stream_budget,
     ) {
         Ok(api) => Some(api),
@@ -281,10 +289,11 @@ pub fn run(conf: Option<PathBuf>) -> i32 {
         config.clone(),
         bus,
         console,
+        wake,
+        flow,
         clock.epoch_ms(),
     );
     daemon.host.set_raw_hub(raw_hub.clone());
-    daemon.host.set_wake(wake);
     #[cfg(feature = "flow")]
     daemon.host.set_definition_origins(loaded.sources);
     {
@@ -315,6 +324,9 @@ pub fn run(conf: Option<PathBuf>) -> i32 {
     }
     crate::platform::host::signal::install();
     daemon.host.start_enabled(&clock);
+    // v4 run 以 journal 为权威：服务起来之后重放未结束的 run，把线程接回去。
+    #[cfg(feature = "flow")]
+    daemon.flow.recover();
     // Composite services have no slot, so the supervisor's boot-start pass
     // skips them; the flow engine installs their triggers and marks them
     // Running here.

@@ -66,6 +66,8 @@ fn daemon_with_settings(
         config,
         Arc::new(crate::face::uichannel::EventBus::new()),
         Arc::new(crate::face::console_events::ConsoleHub::new()),
+        Arc::new(crate::platform::host::wake::Wake::new()),
+        crate::daemon::FlowWiring::default(),
         1_700_000_000_000,
     );
     (daemon, dir)
