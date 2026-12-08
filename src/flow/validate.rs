@@ -681,4 +681,102 @@ mod tests {
         value["graph"]["nodes"][1]["join"] = json!({"mode": "quorum", "n": 1});
         parse(value).expect("quorum");
     }
+
+    fn codes(value: Value) -> Vec<String> {
+        parse(value)
+            .expect_err("expected issues")
+            .into_iter()
+            .map(|issue| issue.code)
+            .collect()
+    }
+
+    #[test]
+    fn an_edge_to_a_missing_target_is_rejected() {
+        let mut value = valid();
+        value["graph"]["edges"] = json!([{"from": "fetch", "to": "ghost"}]);
+        assert!(codes(value).iter().any(|code| code == "flow.edge.to"));
+    }
+
+    #[test]
+    fn a_self_edge_on_a_task_is_rejected() {
+        let mut value = valid();
+        value["graph"]["edges"] = json!([{"from": "fetch", "to": "fetch"}]);
+        assert!(codes(value).iter().any(|code| code == "flow.edge.self"));
+    }
+
+    #[test]
+    fn an_empty_graph_is_rejected() {
+        let mut value = valid();
+        value["graph"] = json!({"nodes": [], "edges": []});
+        assert!(codes(value).iter().any(|code| code == "flow.graph.empty"));
+    }
+
+    #[test]
+    fn unknown_fields_are_rejected() {
+        let mut value = valid();
+        value["surprise"] = json!(true);
+        assert!(codes(value).iter().any(|code| code == "flow.schema"));
+    }
+
+    #[test]
+    fn a_value_node_needs_an_object_mapping() {
+        let mut value = valid();
+        value["graph"]["nodes"][1]["out"] = json!("body");
+        assert!(codes(value).iter().any(|code| code == "flow.value.out"));
+    }
+
+    #[test]
+    fn a_map_region_needs_over() {
+        let mut value = valid();
+        value["graph"]["nodes"].as_array_mut().unwrap().push(json!({
+            "id": "each",
+            "kind": "region",
+            "mode": "map",
+            "body": {"nodes": [{"id": "t", "kind": "task", "uses": "http.get@1"}], "edges": []}
+        }));
+        assert!(codes(value).iter().any(|code| code == "flow.region.over"));
+    }
+
+    #[test]
+    fn a_human_node_needs_a_schema_object() {
+        let mut value = valid();
+        value["graph"]["nodes"][1] = json!({
+            "id": "build",
+            "kind": "human",
+            "form": {"schema": true}
+        });
+        assert!(codes(value).iter().any(|code| code == "flow.human.form"));
+    }
+
+    #[test]
+    fn a_zero_duration_wait_is_rejected() {
+        let mut value = valid();
+        value["graph"]["nodes"][1] = json!({
+            "id": "build",
+            "kind": "wait",
+            "for": {"duration_ms": 0}
+        });
+        assert!(codes(value).iter().any(|code| code == "flow.wait.duration"));
+    }
+
+    #[test]
+    fn a_schedule_trigger_needs_cron() {
+        let mut value = valid();
+        value["interface"] = json!({"triggers": [{"id": "nightly", "kind": "schedule"}]});
+        assert!(codes(value).iter().any(|code| code == "flow.trigger"));
+    }
+
+    #[test]
+    fn the_entry_node_must_exist() {
+        let mut value = valid();
+        value["interface"] = json!({"capability": {"name": "run", "entry": "ghost"}});
+        assert!(codes(value).iter().any(|code| code == "flow.entry"));
+    }
+
+    #[test]
+    fn the_node_budget_is_enforced() {
+        let mut value = valid();
+        value["contract"] = json!({"limits": {"max_nodes": 1}});
+        assert!(codes(value).iter().any(|code| code == "flow.limit.nodes"));
+    }
 }

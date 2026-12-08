@@ -24,9 +24,6 @@ http = []
 # (#527). Its third-party dependencies are ureq 2 for plain HTTPS, rustls +
 # webpki-roots for the streaming client, and sha1 for the WebSocket handshake.
 flow = ["dep:ureq", "dep:url", "dep:rustls", "dep:webpki-roots", "dep:sha1"]
-# flow v4：`flow/2.0` 的干净重写（ADR-0057）。迁移期与 `flow` 并存；切到 v4
-# 后删掉旧 `orchestrate`，这个 feature 变成唯一实现。
-flow-v4 = ["flow"]
 # `svc ui`: the desktop WebView shell, tray icon and desktop shortcuts. It is
 # deliberately not in `default`: only desktop packages opt in, so an embedded
 # build never resolves wry/tao/tray-icon. `gui` implies `http` because the
