@@ -19,9 +19,13 @@
 .fv4-cat-body { overflow:auto; padding:6px 8px 18px; display:flex; flex-direction:column; gap:8px; scrollbar-gutter:stable; }
 .fv4-cat-section { display:flex; flex-direction:column; gap:2px; }
 .fv4-cat-title { font-size:10.5px; color:var(--faint); font-weight:700; letter-spacing:.06em; padding:4px 8px; text-transform:uppercase; }
-.fv4-cat-group { display:flex; flex-direction:column; gap:2px; }
+.fv4-cat-group { display:flex; flex-direction:column; gap:1px; }
 .fv4-left .fv4-cat-head { display:flex; align-items:center; justify-content:flex-start; gap:6px; width:100%; height:30px; border:0; border-radius:7px; background:transparent; padding:0 8px; font:inherit; font-size:12px; font-weight:700; color:#475569; cursor:pointer; }
-.fv4-left .fv4-cat-head:hover { background:#eef3fb; color:var(--brand); }
+.fv4-left .fv4-cat-head:hover { background:transparent; color:var(--brand); }
+.fv4-cat-group > .fv4-cat-row { position:relative; margin-left:20px; }
+.fv4-cat-group > .fv4-cat-row::before { content:''; position:absolute; left:-10px; top:6px; bottom:6px; width:1px; border-radius:1px; background:#e6ecf6; }
+.fv4-cat-group > .fv4-cat-row:hover::before,
+.fv4-cat-group > .fv4-cat-row.fv4-row-selected::before { background:#b9caf3; }
 .fv4-cat-chev { color:var(--faint); width:12px; font-size:10px; }
 .fv4-cat-count { margin-left:auto; color:var(--faint); font-weight:600; font-size:11px; }
 .fv4-cat-row { display:flex; align-items:center; gap:8px; min-height:44px; border:1px solid transparent; border-radius:9px; padding:5px 8px; cursor:grab; user-select:none; touch-action:manipulation; }
@@ -131,6 +135,8 @@
   #fv4Editor[data-mobile-tab="side"] .fv4-side { display:block; height:calc(100dvh - 150px); overflow:auto; }
   .fv4-cat-head-bar { padding:8px; }
   .fv4-left .fv4-cat-row { min-height:52px; padding:7px 10px; }
+  .fv4-cat-group > .fv4-cat-row { margin-left:16px; }
+  .fv4-cat-group > .fv4-cat-row::before { left:-8px; }
   .fv4-left .fv4-cat-add { width:32px; height:32px; font-size:17px; }
   .fv4-cat-name { font-size:13.5px; }
   .fv4-cat-desc { font-size:11.5px; }
