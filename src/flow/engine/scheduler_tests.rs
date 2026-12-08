@@ -1252,7 +1252,7 @@ fn subflow_recursion_measure_must_decrease_across_calls() {
 
 #[test]
 fn a_subflow_retries_after_failure() {
-    let (doc, plan) = subflow_parent("child", json!({"retry": {"attempts": 2}}));
+    let (doc, plan) = subflow_parent("child", json!({"retry": {"attempts": 2, "backoff_ms": 25}}));
     let mut catalog = Catalog::default();
     catalog.flows.insert("child".into(), child_flow());
     let fixture = fixture();
@@ -1286,10 +1286,14 @@ fn a_subflow_retries_after_failure() {
     assert_eq!(view.status, RunStatus::Succeeded);
     assert_eq!(view.nodes["s"].attempts, 2);
     let events = fixture.store.read("r-1").expect("read").events;
-    assert!(events.iter().any(|event| matches!(
-        &event.kind,
-        EventKind::NodeAttemptFailed(failed) if failed.node == "s"
-    )));
+    let failed = events
+        .iter()
+        .find_map(|event| match &event.kind {
+            EventKind::NodeAttemptFailed(failed) if failed.node == "s" => Some(failed),
+            _ => None,
+        })
+        .expect("attempt failed event");
+    assert_eq!(failed.retry_in_ms, 25);
     let first = replay(&fixture.store, "r-1.s.1.child").expect("first child");
     assert_eq!(first.status, RunStatus::Failed);
     let second = replay(&fixture.store, "r-1.s.2.child").expect("second child");
@@ -1420,4 +1424,70 @@ fn a_subflow_timeout_cancels_the_child() {
     assert_eq!(view.nodes["s"].state, NodeState::Failed);
     let child = replay(&fixture.store, "r-1.s.1.child2").expect("child");
     assert_eq!(child.status, RunStatus::Cancelled);
+    let events = fixture
+        .store
+        .read("r-1.s.1.child2")
+        .expect("child events")
+        .events;
+    assert!(events.iter().any(|event| matches!(
+        &event.kind,
+        EventKind::RunCancelled(cancelled) if cancelled.reason.as_deref() == Some("timeout")
+    )));
+}
+
+#[test]
+fn a_non_idempotent_write_subflow_cannot_retry() {
+    let (doc, plan) = subflow_parent("child", json!({"retry": {"attempts": 2}}));
+    let child = flow(json!({
+        "ir": "flow/2.0",
+        "id": "child",
+        "version": "1.0.0",
+        "contract": {"effect": "write", "idempotent": false},
+        "interface": {},
+        "graph": {
+            "nodes": [{"id": "v", "kind": "value", "out": {}}],
+            "edges": []
+        }
+    }))
+    .0;
+    let mut catalog = Catalog::default();
+    catalog.flows.insert("child".into(), child);
+    let fixture = fixture();
+    let mut log = start(&fixture, Value::Null);
+    let error = run_with_catalog(
+        &mut log,
+        &doc,
+        &plan,
+        &mut FakeRouter::ok(Value::Null),
+        &mut SystemClock,
+        &mut CallCache::new(),
+        Some(&catalog),
+        AT,
+    )
+    .expect_err("unsafe retry");
+    assert!(matches!(error, EngineError::Rejected(_)));
+    assert_eq!(fixture.store.read("r-1").expect("read").events.len(), 1);
+}
+
+#[test]
+fn a_deterministic_child_failure_is_not_retried() {
+    let (doc, plan) = subflow_parent("child", json!({"retry": {"attempts": 2}}));
+    let mut catalog = Catalog::default();
+    catalog.flows.insert("child".into(), child_flow());
+    let fixture = fixture();
+    let mut log = start(&fixture, Value::Null);
+    let view = run_with_catalog(
+        &mut log,
+        &doc,
+        &plan,
+        &mut FakeRouter::fail("implementation_error"),
+        &mut SystemClock,
+        &mut CallCache::new(),
+        Some(&catalog),
+        AT,
+    )
+    .expect("run");
+    assert_eq!(view.status, RunStatus::Failed);
+    assert_eq!(view.nodes["s"].attempts, 1);
+    assert!(replay(&fixture.store, "r-1.s.2.child").is_err());
 }

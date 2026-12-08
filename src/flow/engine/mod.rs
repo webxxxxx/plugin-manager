@@ -1016,6 +1016,25 @@ fn prepare_graph(
                             subflow.flow
                         )));
                     }
+                    let attempts = subflow
+                        .policy
+                        .retry
+                        .as_ref()
+                        .and_then(|retry| retry.attempts)
+                        .unwrap_or(1);
+                    if u32::from(attempts) > 1
+                        && child.contract.effect == Effect::Write
+                        && !child.contract.idempotent
+                    {
+                        return Err(EngineError::Rejected(RunError {
+                            class: "policy_retry_unsafe".into(),
+                            detail: format!(
+                                "非幂等写子流 {}（节点 {}）不能重试",
+                                child.id,
+                                node.id()
+                            ),
+                        }));
+                    }
                 }
             }
             other => {
@@ -1380,6 +1399,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
                     clock: self.clock,
                     cache: self.cache,
                     cancel: self.cancel.as_ref(),
+                    run_deadline: self.deadline_ms,
                     epoch_ms: self.epoch_ms,
                     prefix: self.event_prefix.clone(),
                 };
@@ -1418,6 +1438,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
                     clock: self.clock,
                     cache: self.cache,
                     cancel: self.cancel.as_ref(),
+                    run_deadline: self.deadline_ms,
                     epoch_ms: self.epoch_ms,
                     prefix: self.event_prefix.clone(),
                 };
@@ -2039,14 +2060,18 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
                 "subflow 需要 FlowCatalog；P4 接控制面".into(),
             )));
         };
-        let child_doc = catalog
-            .resolve(&subflow.flow, subflow.version.as_deref())
-            .ok_or_else(|| {
-                NodeError::Run(RunError {
+        let child_doc = match catalog.resolve(&subflow.flow, subflow.version.as_deref()) {
+            Some(doc) => doc,
+            None => {
+                let failure = RunError {
                     class: "subflow_not_found".into(),
                     detail: format!("找不到 flow {}", subflow.flow),
-                })
-            })?;
+                };
+                let attempt = self.start_node(&id, admission)?;
+                self.fail_node(&id, attempt, failure.clone())?;
+                return Err(NodeError::Run(failure));
+            }
+        };
         let attempts = subflow
             .policy
             .retry
@@ -2083,32 +2108,30 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
         let total = attempts.max(existing + 1);
         let mut remaining = total - existing;
         while remaining > 0 {
+            if self.cancelled() {
+                return Err(NodeError::Fatal(EngineError::Cancelled));
+            }
             remaining -= 1;
             let attempt = self.start_node(&id, admission.clone())?;
             let deadline = timeout_ms.map(|timeout| self.clock.now_ms().saturating_add(timeout));
             let outcome = self.drive_subflow(&child_doc, subflow, frame, nodes, attempt, deadline);
             let failure = match outcome {
                 Ok(child) => {
-                    let timed_out =
-                        deadline.is_some_and(|deadline| self.clock.now_ms() >= deadline);
-                    if !timed_out {
-                        let value = match &subflow.output {
-                            Some(mapping) => eval(mapping, frame, nodes, Some(&child.value))?,
-                            None => child.value,
-                        };
-                        self.succeed_node(&id, attempt, value.clone())?;
-                        return Ok(NodeOutput {
-                            value,
-                            partial: child.partial,
-                        });
-                    }
-                    timeout_failure(&id, deadline)
+                    let value = match &subflow.output {
+                        Some(mapping) => eval(mapping, frame, nodes, Some(&child.value))?,
+                        None => child.value,
+                    };
+                    self.succeed_node(&id, attempt, value.clone())?;
+                    return Ok(NodeOutput {
+                        value,
+                        partial: child.partial,
+                    });
                 }
                 Err(NodeError::Run(failure)) => failure,
                 Err(NodeError::Fatal(error)) => return Err(NodeError::Fatal(error)),
                 Err(NodeError::Paused) => return Err(NodeError::Paused),
             };
-            if remaining > 0 {
+            if remaining > 0 && retryable(&failure) {
                 self.attempt_failed(&id, attempt, &failure, backoff)?;
                 self.clock.sleep(backoff);
                 continue;
@@ -2505,6 +2528,8 @@ struct Executor<'a, R: CapabilityRouter> {
     cache: &'a mut CallCache,
     /// 协作式取消令牌；每次派发前检查。
     cancel: Option<&'a Cancel>,
+    /// 父 subflow 的 run deadline；provider deadline 取它与节点自身 timeout 的较小值。
+    run_deadline: Option<u64>,
     epoch_ms: u64,
     /// recursion body 的帧前缀；事件 id 用 `<prefix>/<id>`。
     prefix: Option<String>,
@@ -2561,9 +2586,14 @@ impl<R: CapabilityRouter> Executor<'_, R> {
                 }
             }
 
-            let deadline_ms = policy
+            let own_deadline = policy
                 .timeout_ms
                 .map(|timeout| self.clock.now_ms().saturating_add(timeout));
+            // provider 拿到的是「节点 timeout」与「父 subflow deadline」的较小值。
+            let deadline_ms = match (own_deadline, self.run_deadline) {
+                (Some(own), Some(run)) => Some(own.min(run)),
+                (own, run) => own.or(run),
+            };
             let mut sink = policy.stream.as_ref().map(StreamSink::new);
             let outcome = {
                 let mut callback = |chunk: Value| -> Result<(), RunError> {
@@ -2855,12 +2885,34 @@ fn frame_object(input: &Value, output: Option<&Value>, depth: u32, measure: Opti
     Value::Object(map)
 }
 
+/// 确定性失败不重试（规格：`Retry::Never` 的同一类错误不再派发）。
+fn retryable(error: &RunError) -> bool {
+    !matches!(
+        error.class.as_str(),
+        "implementation_error"
+            | "limit"
+            | "binding_missing"
+            | "provider_unknown"
+            | "provider_contract"
+            | "subflow_invalid"
+            | "subflow_not_found"
+            | "unsupported"
+            | "invalid_expression"
+            | "eval_failed"
+            | "not_paused"
+            | "stale_recovery"
+            | "stale_wait"
+            | "invalid_input"
+            | "cancelled"
+    )
+}
+
 /// 子 run deadline 到点时的父节点失败。
-fn timeout_failure(node: &str, deadline: Option<u64>) -> RunError {
+fn timeout_failure(subject: &str, deadline: Option<u64>) -> RunError {
     RunError {
         class: "timeout".into(),
         detail: format!(
-            "节点 {node} 在 deadline {} 之后仍未完成",
+            "节点 {subject} 在 deadline {} 之后仍未完成",
             deadline.unwrap_or_default()
         ),
     }
