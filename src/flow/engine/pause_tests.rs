@@ -94,6 +94,7 @@ fn run_log(store: &JournalStore, bindings: Option<Value>) -> RunLog {
             flow: "demo".into(),
             version: "1.0.0".into(),
             input: None,
+            params: None,
             trigger: None,
             bindings,
         },

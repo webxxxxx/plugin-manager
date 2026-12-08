@@ -585,3 +585,15 @@ _Avoid_: 网关、代理、RPC 通道（会和 UI 的 `/plugin-ui/{id}/rpc` 混�
 **服务令牌（service token）**:
 宿主 spawn 一个插件时发给它的一次性随机票据（`SVCD_PLUGIN_TOKEN`），把「这条 stdio 属于哪个插件」变成可出示的授权。只活在这一次 spawn，重装/reload 即换新；不是页面 token（`/plugin-ui/{id}/{token}/` 那张），也不落盘。
 _Avoid_: API key、密码、会话、UI token
+
+**宿主桥（host bridge）**:
+run 线程与 daemon 事件循环之间的请求/回送通道：worker 发 `resolve` / `call`，事件循环用 `Supervisor` 派发 provider 调用，结果与数据块经 mpsc 回到 worker。`Supervisor` 只归事件循环所有，worker 从不直接持有它（ADR-0065）。
+_Avoid_: 回调、代理层、RPC
+
+**起跑文档快照（pinned doc）**:
+run 起跑时冻结在 journal 目录旁的 `<run>.flow.json`：恢复用的是这份快照，不是当前 `flows/` 里同 id 的文档。定义改了、删了都不影响已起的 run（ADR-0065）。
+_Avoid_: 缓存、草稿、迁移副本
+
+**事件环（feed ring）**:
+每条 run 最近 2048 条事件的进程内副本，SSE 用它做增量；journal 才是权威历史，环里缺口或 daemon 重启时回 journal 重放（ADR-0065）。
+_Avoid_: 事件队列、消息总线、缓存

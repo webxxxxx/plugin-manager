@@ -113,6 +113,9 @@ pub struct RunQueued {
     pub version: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input: Option<Value>,
+    /// 起跑时解析好的 `contract.params`（含默认值）；`/params` 作用域的来源。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub params: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trigger: Option<Value>,
     /// 调用方给的绑定清单（未解析）；解析结果在 `run.bound`。
@@ -266,6 +269,7 @@ mod tests {
                 flow: "demo".into(),
                 version: "1.0.0".into(),
                 input: Some(json!({"x": 1})),
+                params: None,
                 trigger: None,
                 bindings: None,
             }),

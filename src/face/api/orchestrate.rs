@@ -171,6 +171,9 @@ impl ApiFace {
         if let Some(input) = body.get("input") {
             params["input"] = input.clone();
         }
+        if let Some(params_body) = body.get("params") {
+            params["params"] = params_body.clone();
+        }
         if let Some(trigger) = body.get("trigger") {
             params["trigger"] = trigger.clone();
         }

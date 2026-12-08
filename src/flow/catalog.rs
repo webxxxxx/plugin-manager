@@ -29,20 +29,14 @@ impl Catalog {
         self.docs.insert(doc.id.clone(), doc);
     }
 
+    #[cfg(test)]
     pub fn get(&self, flow: &str) -> Option<&FlowDoc> {
         self.docs.get(flow)
     }
 
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.docs.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.docs.is_empty()
-    }
-
-    pub fn iter(&self) -> impl Iterator<Item = (&String, &FlowDoc)> {
-        self.docs.iter()
     }
 }
 

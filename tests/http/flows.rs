@@ -149,8 +149,12 @@ fn a_v1_definition_file_is_listed_invalid_and_can_be_replaced() {
     assert_eq!(opened.body["valid"], json!(false));
     assert!(opened.body["definition"]["flow"]["steps"].is_array());
 
-    // 换成 flow/2.0 后 roster 转绿。
-    let saved = put_definition(&address, "legacy", &task_flow("legacy"), None);
+    // 换成 flow/2.0 后 roster 转绿；替换已有文件要带读到的 revision。
+    let revision = opened.body["revision"]
+        .as_str()
+        .expect("legacy revision")
+        .to_string();
+    let saved = put_definition(&address, "legacy", &task_flow("legacy"), Some(&revision));
     assert_eq!(saved.status, 200, "{}", saved.body);
     let roster = request(&address, "GET", "/api/v1/flows", "", b"");
     let legacy = roster
@@ -520,4 +524,59 @@ fn a_recover_on_a_run_that_is_not_interrupted_is_a_conflict() {
     );
     assert_eq!(refused.status, 409, "{}", refused.body);
     assert_eq!(run_record(&address, &run)["status"], json!("paused"));
+}
+
+#[test]
+fn declared_params_are_resolved_and_reach_the_run_scope() {
+    let mut sandbox = Sandbox::new();
+    sandbox.start_daemon();
+    let address = sandbox.wait_for_http();
+    let flow = json!({
+        "ir": "flow/2.0",
+        "id": "param",
+        "version": "1.0.0",
+        "contract": {"params": {"city": {"schema": {"type": "string"}, "default": "Paris"}}},
+        "interface": {},
+        "graph": {
+            "nodes": [{"id": "out", "kind": "value", "out": {"city": {"$from": "/params/city"}}}],
+            "edges": []
+        }
+    });
+    assert_eq!(put_definition(&address, "param", &flow, None).status, 200);
+
+    let started = start_run(&address, "param", json!({}));
+    assert_eq!(started.status, 202, "{}", started.body);
+    let run = started.body["run_id"].as_str().expect("run_id").to_string();
+    assert_eq!(
+        wait_for_run(&sandbox, &address, &run, "succeeded")["output"],
+        json!({"city": "Paris"})
+    );
+
+    let started = request(
+        &address,
+        "POST",
+        "/api/v1/runs",
+        "application/json",
+        &body(&json!({
+            "flow": "param",
+            "bindings": {},
+            "params": {"city": "Rome"}
+        })),
+    );
+    assert_eq!(started.status, 202, "{}", started.body);
+    let run = started.body["run_id"].as_str().expect("run_id").to_string();
+    assert_eq!(
+        wait_for_run(&sandbox, &address, &run, "succeeded")["output"],
+        json!({"city": "Rome"})
+    );
+
+    // 未声明的参数是客户端错误，不落 run。
+    let refused = request(
+        &address,
+        "POST",
+        "/api/v1/runs",
+        "application/json",
+        &body(&json!({"flow": "param", "bindings": {}, "params": {"other": 1}})),
+    );
+    assert_eq!(refused.status, 400, "{}", refused.body);
 }

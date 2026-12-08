@@ -151,12 +151,4 @@ impl Hub {
     pub fn forget(&self, run: &str) {
         self.lock().remove(run);
     }
-
-    pub fn len(&self) -> usize {
-        self.lock().len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.lock().is_empty()
-    }
 }

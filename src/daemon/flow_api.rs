@@ -116,6 +116,7 @@ impl Daemon {
                 flow,
                 version,
                 input,
+                params,
                 bindings,
                 trigger,
             } => {
@@ -159,6 +160,16 @@ impl Daemon {
                 }
                 let plan = compile::compile(&doc)
                     .map_err(|issues| ProblemError::new(Problem::Invalid, describe(&issues)))?;
+                // 参数在起跑前解析：缺值/类型不符是客户端错误，不落 run。
+                let params = crate::flow::params::resolve(&doc, params.as_ref())
+                    .map_err(|error| ProblemError::new(Problem::Invalid, error.detail))?;
+                // 绑定也要在起跑前真正解析一次：未注册/契约不符不能等到 worker
+                // 里才失败——那会先写 run.queued 再写 run.failed。
+                for uses in binding::requirements(&doc) {
+                    self.flow
+                        .check_binding(&self.host, &uses, &parsed)
+                        .map_err(|error| ProblemError::new(Problem::Invalid, error.detail))?;
+                }
                 let run_id = self
                     .flow
                     .start(
@@ -167,6 +178,7 @@ impl Daemon {
                         catalog,
                         StartRequest {
                             input,
+                            params: Some(params),
                             bindings,
                             trigger,
                         },
@@ -253,7 +265,7 @@ fn unknown_run(run: &str) -> ProblemError {
 fn store_error(error: StoreError) -> ProblemError {
     let problem = match &error {
         StoreError::NotFound(_) => Problem::UnknownService,
-        StoreError::Conflict { .. } => Problem::Conflict,
+        StoreError::Conflict { .. } | StoreError::RevisionRequired { .. } => Problem::Conflict,
         StoreError::InvalidId(_)
         | StoreError::IdMismatch { .. }
         | StoreError::Invalid { .. }

@@ -50,6 +50,8 @@ pub const RUNS_PAGE: usize = 50;
 /// 起一条 run 的输入；`bindings` 是调用方给的原始 JSON，原样写进 `run.queued`。
 pub struct StartRequest {
     pub input: Option<Value>,
+    /// 已经解析好的 `contract.params`（默认值 + 给定值）。
+    pub params: Option<Value>,
     pub bindings: Value,
     pub trigger: Option<Value>,
 }
@@ -63,6 +65,9 @@ pub struct FlowRuntime {
     wake: Arc<Wake>,
     runs: BTreeMap<String, ActiveRun>,
     next_id: AtomicU64,
+    /// 同时推进的 run 上限（`flow_max_runs`）。到顶后起 run 直接 409，
+    /// 不排队：排队会让「已接受」这个答复变成未定。
+    max_runs: usize,
 }
 
 struct ActiveRun {
@@ -73,10 +78,13 @@ struct ActiveRun {
     cancel: Cancel,
 }
 
-/// run 起点失败：id 撞名或 journal 写不进去。客户端错误在控制方法里先拒绝。
+/// run 起点失败：id 撞名、并发到顶或 journal 写不进去。客户端错误在控制方法里
+/// 先拒绝。
 #[derive(Debug)]
 pub enum StartError {
     Exhausted,
+    /// 同时推进的 run 已达上限。
+    Busy(usize),
     Io(String),
 }
 
@@ -84,6 +92,9 @@ impl std::fmt::Display for StartError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             StartError::Exhausted => formatter.write_str("连续生成的 run id 都已被占用"),
+            StartError::Busy(max) => {
+                write!(formatter, "同时推进的 run 已达上限 {max}（flow_max_runs）")
+            }
             StartError::Io(detail) => formatter.write_str(detail),
         }
     }
@@ -125,7 +136,19 @@ impl FlowRuntime {
             wake,
             runs: BTreeMap::new(),
             next_id: AtomicU64::new(0),
+            max_runs: config.flow.max_runs,
         }
+    }
+
+    /// 控制面起 run 前的绑定预检：和 worker 的 `resolve` 同一条规则。
+    /// 未注册 provider / 契约不符在写任何事件之前就拒绝。
+    pub fn check_binding(
+        &self,
+        host: &Supervisor,
+        uses: &str,
+        bindings: &crate::flow::binding::Bindings,
+    ) -> Result<(), RunError> {
+        host::resolve(host, uses, bindings).map(|_| ())
     }
 
     /// 起一条 run：写完 `run.queued` 与文档快照就返回 id，推进在独立线程上。
@@ -136,6 +159,14 @@ impl FlowRuntime {
         catalog: Catalog,
         request: StartRequest,
     ) -> Result<String, StartError> {
+        let active = self
+            .runs
+            .values()
+            .filter(|active| !lock(&active.view).status.is_terminal())
+            .count();
+        if active >= self.max_runs {
+            return Err(StartError::Busy(self.max_runs));
+        }
         let (run_id, log) = self.create_run(&doc, &request)?;
         if let Err(error) = self.pin_doc(&run_id, &doc) {
             self.discard(&run_id);
@@ -150,6 +181,7 @@ impl FlowRuntime {
     /// 进程重启后把未结束的 run 接上：重放 journal、读回起跑时的文档快照。
     pub fn recover(&mut self) {
         let catalog = self.flows.catalog();
+        let mut resumable = Vec::new();
         for run_id in self.journal.list_runs() {
             let view = match crate::flow::runlog::replay(&self.journal, &run_id) {
                 Ok(view) => view,
@@ -192,6 +224,24 @@ impl FlowRuntime {
                     continue;
                 }
             };
+            resumable.push((run_id, view, doc, plan, log));
+        }
+        // 唤起通知先于恢复：平台侧的状态外化在 journal 之前，恢复本身仍以
+        // journal 为权威（DEP-2 / ADR-0064）。
+        let views: Vec<RunView> = resumable.iter().map(|item| item.1.clone()).collect();
+        let mut host = crate::flow::worker::Standalone;
+        match crate::flow::worker::wake(&mut host, &views) {
+            Ok(report) if !report.resume.is_empty() => log::record(
+                Level::Info,
+                &format!("flow: 唤起后恢复 {} 条 run", report.resume.len()),
+            ),
+            Ok(_) => {}
+            Err(detail) => log::record(
+                Level::Warn,
+                &format!("flow: 唤起通知失败（继续用本地 journal）：{detail}"),
+            ),
+        }
+        for (run_id, _view, doc, plan, log) in resumable {
             self.spawn(run_id, doc, plan, catalog.clone(), log);
         }
     }
@@ -373,7 +423,32 @@ impl FlowRuntime {
 
     /// daemon 关停：能退出的线程等它退出；卡在 provider 调用上的线程无法中断，
     /// 进程退出会带走它（journal 已经落盘，下次启动照常恢复）。
+    ///
+    /// 关停就是一次「释放」请求：先问 seam 现在能不能杀；running/queued 的 run
+    /// 会被它标成 blocked——那不是错误，daemon 仍会退出，只是这些 run 的恢复
+    /// 走崩溃路径（ADR-0061 的 effect/idempotent 分流）。
     pub fn shutdown(&mut self) {
+        let views: Vec<RunView> = self
+            .runs
+            .values()
+            .map(|active| lock(&active.view).clone())
+            .collect();
+        let mut host = crate::flow::worker::Standalone;
+        let report = crate::flow::worker::release(&mut host, &views);
+        if !report.safe() {
+            let first = report
+                .blocked
+                .first()
+                .map(|blocked| format!("{}（{:?}）", blocked.run, blocked.status))
+                .unwrap_or_default();
+            log::record(
+                Level::Warn,
+                &format!(
+                    "flow: {} 条 run 不能安全释放，按崩溃恢复处理；首个：{first}",
+                    report.blocked.len()
+                ),
+            );
+        }
         let deadline = Instant::now() + Duration::from_secs(3);
         let runs = std::mem::take(&mut self.runs);
         for (_, active) in runs {
@@ -418,6 +493,7 @@ impl FlowRuntime {
             flow: doc.id.clone(),
             version: doc.version.clone(),
             input: request.input.clone(),
+            params: request.params.clone(),
             trigger: request.trigger.clone(),
             bindings: Some(request.bindings.clone()),
         };
@@ -425,7 +501,9 @@ impl FlowRuntime {
             let run_id = self.next_run_id();
             match RunLog::create(&self.journal, &run_id, queued.clone(), SystemClock.now_ms()) {
                 Ok(mut log) => {
-                    let _ = log.commit();
+                    // `run.queued` 没落盘就不能对外承认这条 run。
+                    log.commit()
+                        .map_err(|error| StartError::Io(error.to_string()))?;
                     return Ok((run_id, log));
                 }
                 Err(LogError::Corrupt(_)) => continue,

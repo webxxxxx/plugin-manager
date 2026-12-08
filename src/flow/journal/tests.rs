@@ -38,6 +38,7 @@ fn queued() -> EventKind {
         flow: "demo".into(),
         version: "1.0.0".into(),
         input: Some(json!({"x": 1})),
+        params: None,
         trigger: None,
         bindings: None,
     })
@@ -167,6 +168,7 @@ fn big_queued() -> EventKind {
         flow: "demo".into(),
         version: "1.0.0".into(),
         input: Some(json!("x".repeat(70 * 1024))),
+        params: None,
         trigger: None,
         bindings: None,
     })

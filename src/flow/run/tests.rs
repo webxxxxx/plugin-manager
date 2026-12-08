@@ -14,6 +14,7 @@ fn queued() -> Event {
             flow: "demo".into(),
             version: "1.0.0".into(),
             input: Some(json!({"x": 1})),
+            params: None,
             trigger: None,
             bindings: None,
         }),
@@ -198,10 +199,13 @@ fn recovery_decisions_settle_an_interrupted_node() {
     ));
     let view = project(&events).expect("fail");
     assert_eq!(view.nodes["send"].state, NodeState::Failed);
-    assert!(view.nodes["send"]
-        .error
-        .as_ref()
-        .is_some_and(|error| error.detail.contains("manual")));
+    assert_eq!(
+        view.nodes["send"].error,
+        Some(RunError {
+            class: "interrupted".into(),
+            detail: "interrupted, recovered by operator: manual".into(),
+        })
+    );
 
     let mut events = interrupted();
     events.push(event(

@@ -134,6 +134,7 @@ fn queued(input: Value) -> RunQueued {
         flow: "demo".into(),
         version: "1.0.0".into(),
         input: if input.is_null() { None } else { Some(input) },
+        params: None,
         trigger: None,
         bindings: None,
     }

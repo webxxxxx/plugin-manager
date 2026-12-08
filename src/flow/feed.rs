@@ -113,6 +113,7 @@ mod tests {
             flow: "demo".into(),
             version: "1.0.0".into(),
             input: None,
+            params: None,
             trigger: None,
             bindings: None,
         }

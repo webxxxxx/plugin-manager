@@ -130,6 +130,9 @@ pub struct RunView {
     pub closed_waits: BTreeSet<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input: Option<Value>,
+    /// 起跑时解析好的 `contract.params`；`/params` 作用域读它。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub params: Option<Value>,
     /// 调用方给的绑定清单（未解析）；`run.queued` 里的原样视图。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub requested_bindings: Option<Value>,
@@ -177,6 +180,7 @@ impl RunView {
             approved: BTreeSet::new(),
             closed_waits: BTreeSet::new(),
             input: queued.input.clone(),
+            params: queued.params.clone(),
             requested_bindings: queued.bindings.clone(),
             bindings: None,
             nodes: BTreeMap::new(),
@@ -192,7 +196,8 @@ impl RunView {
     }
 }
 
-/// 从第一条事件开始重放整条 run。
+/// 从第一条事件开始重放整条 run（测试入口）。
+#[cfg(test)]
 pub fn project(events: &[Event]) -> Result<RunView, ProjectionError> {
     let (first, rest) = events.split_first().ok_or(ProjectionError::Empty)?;
     let mut view = RunView::begin(first)?;
@@ -628,6 +633,8 @@ fn kind_name(kind: &EventKind) -> &'static str {
 /// 状态机拒绝一条事件的原因。读 journal 时它等价于「坏数据」，调用方应 fail closed。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ProjectionError {
+    /// 事件序列是空的（只有测试的重放入口会构造）。
+    #[cfg_attr(not(test), allow(dead_code))]
     Empty,
     Schema {
         found: u32,

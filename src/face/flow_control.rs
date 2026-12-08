@@ -44,6 +44,7 @@ pub(crate) enum FlowCommand {
         flow: String,
         version: Option<String>,
         input: Option<Value>,
+        params: Option<Value>,
         bindings: Value,
         trigger: Option<Value>,
     },
@@ -347,6 +348,7 @@ pub(crate) fn parse(
                 flow,
                 version: optional_string(params, "version"),
                 input: params.get("input").cloned(),
+                params: params.get("params").cloned(),
                 bindings: required_object(
                     rpc_id.clone(),
                     params,

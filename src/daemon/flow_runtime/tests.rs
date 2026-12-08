@@ -72,6 +72,7 @@ impl Harness {
                 Catalog::new(),
                 StartRequest {
                     input: None,
+                    params: None,
                     bindings,
                     trigger: None,
                 },

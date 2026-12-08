@@ -41,10 +41,6 @@ impl FlowStore {
         FlowStore { dir: dir.into() }
     }
 
-    pub fn dir(&self) -> &Path {
-        &self.dir
-    }
-
     /// 全部能跑的文档；坏文件不进来。子流解析与递归组检查只看这份快照。
     pub fn catalog(&self) -> Catalog {
         let mut catalog = Catalog::new();
@@ -161,6 +157,12 @@ impl FlowStore {
                     actual: current.unwrap_or_default(),
                 });
             }
+        } else if let Some(actual) = current {
+            // 替换已有定义必须带 revision：不带令牌的写入会静默覆盖别人的改动。
+            return Err(StoreError::RevisionRequired {
+                id: id.to_string(),
+                actual,
+            });
         }
         let bytes = serde_json::to_vec_pretty(&doc).map_err(|error| StoreError::Encode {
             id: id.to_string(),
@@ -293,6 +295,11 @@ pub enum StoreError {
         expected: String,
         actual: String,
     },
+    /// 替换已有定义却没带 `revision`。
+    RevisionRequired {
+        id: String,
+        actual: String,
+    },
     Corrupt {
         id: String,
         detail: String,
@@ -305,21 +312,6 @@ pub enum StoreError {
         path: PathBuf,
         detail: String,
     },
-}
-
-impl StoreError {
-    /// 4xx 语义：调用方能用修正输入解决。IO/编码错误不是。
-    pub fn is_client_error(&self) -> bool {
-        matches!(
-            self,
-            StoreError::NotFound(_)
-                | StoreError::InvalidId(_)
-                | StoreError::IdMismatch { .. }
-                | StoreError::Invalid { .. }
-                | StoreError::Conflict { .. }
-                | StoreError::Corrupt { .. }
-        )
-    }
 }
 
 impl fmt::Display for StoreError {
@@ -351,6 +343,10 @@ impl fmt::Display for StoreError {
             } => write!(
                 formatter,
                 "flow {id} 已被改动：期望版本 {expected:?}，当前 {actual:?}"
+            ),
+            StoreError::RevisionRequired { id, actual } => write!(
+                formatter,
+                "flow {id} 已存在（当前版本 {actual:?}）：替换时必须带 If-Match / revision"
             ),
             StoreError::Corrupt { id, detail } => {
                 write!(formatter, "flow {id} 不是合法 JSON：{detail}")
@@ -604,6 +600,21 @@ mod tests {
     }
 
     #[test]
+    fn replacing_a_flow_without_a_revision_is_refused() {
+        let (_dir, store) = store();
+        store
+            .write("a", &doc("a"), None, &unbounded())
+            .expect("write");
+        let error = store
+            .write("a", &doc("a"), None, &unbounded())
+            .expect_err("缺令牌");
+        assert!(
+            matches!(error, StoreError::RevisionRequired { .. }),
+            "{error}"
+        );
+    }
+
+    #[test]
     fn a_document_whose_id_differs_from_its_file_is_rejected() {
         let (_dir, store) = store();
         let error = store
@@ -648,7 +659,7 @@ mod tests {
             store.read("broken"),
             Err(StoreError::Corrupt { .. })
         ));
-        assert!(store.catalog().is_empty(), "坏文档不进 catalog");
+        assert_eq!(store.catalog().len(), 0, "坏文档不进 catalog");
     }
 
     #[test]

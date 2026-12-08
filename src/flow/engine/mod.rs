@@ -160,7 +160,8 @@ enum NodePlan {
 
 type Prepared = BTreeMap<String, NodePlan>;
 
-/// 用系统时钟和一次性的 run 内缓存推进一条 run。
+/// 用系统时钟和一次性的 run 内缓存推进一条 run（测试入口）。
+#[cfg(test)]
 pub fn run<R: CapabilityRouter>(
     log: &mut RunLog,
     doc: &FlowDoc,
@@ -173,7 +174,8 @@ pub fn run<R: CapabilityRouter>(
     run_with(log, doc, plan, router, &mut clock, &mut cache, epoch_ms)
 }
 
-/// 显式注入时钟与缓存；测试与 P4 的事件循环用这一层。
+/// 显式注入时钟与缓存（测试入口）。
+#[cfg(test)]
 pub fn run_with<R: CapabilityRouter>(
     log: &mut RunLog,
     doc: &FlowDoc,
@@ -187,8 +189,9 @@ pub fn run_with<R: CapabilityRouter>(
     drive(log, doc, plan, router, &mut env)
 }
 
-/// 带 subflow catalog 的入口；`catalog` 为 `None` 时带 subflow 的文档在 run
-/// 起点就被拒绝。
+/// 带 subflow catalog 的入口（测试入口）；`catalog` 为 `None` 时带 subflow
+/// 的文档在 run 起点就被拒绝。
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub fn run_with_catalog<R: CapabilityRouter>(
     log: &mut RunLog,
@@ -274,11 +277,6 @@ pub fn drive<R: CapabilityRouter>(
     router: &mut R,
     env: &mut Drive<'_>,
 ) -> Result<RunView, EngineError> {
-    if !doc.contract.params.is_empty() {
-        return Err(EngineError::Unsupported(
-            "contract.params 由 P4 的 run 启动参数注入；本阶段不接受带参数的文档".into(),
-        ));
-    }
     if log.view().is_terminal() {
         return Ok(log.view().clone());
     }
@@ -554,7 +552,11 @@ fn execute<R: CapabilityRouter>(
 ) -> Result<RunView, EngineError> {
     let frame = Frame {
         input: log.view().input.clone().unwrap_or(Value::Null),
-        params: json!({}),
+        params: log
+            .view()
+            .params
+            .clone()
+            .unwrap_or_else(|| Value::Object(Default::default())),
         consts: doc.constants.clone(),
         item: None,
         index: None,
@@ -1469,10 +1471,6 @@ fn prepare_graph(
     Ok(())
 }
 
-fn contains_pause(doc: &FlowDoc) -> bool {
-    graph_has_pause(&doc.graph)
-}
-
 /// 连同 subflow 目标一起检查；用 (id, version) 去重防循环引用。
 fn contains_pause_deep(
     doc: &FlowDoc,
@@ -1619,7 +1617,6 @@ enum Outcome {
 struct GraphResult {
     /// 本图成功节点的原始输出（不含外层祖先）。
     values: BTreeMap<String, Value>,
-    outcomes: BTreeMap<String, Outcome>,
     /// 供表达式使用的包络：节点 id → `{"out": ...}` 或 `{"error": {...}}`。
     nodes: BTreeMap<String, Value>,
     /// body sink 的值：单 sink 取其值，多 sink 为对象。
@@ -1636,7 +1633,6 @@ impl GraphResult {
     fn paused() -> GraphResult {
         GraphResult {
             values: BTreeMap::new(),
-            outcomes: BTreeMap::new(),
             nodes: BTreeMap::new(),
             sinks: Value::Null,
             error: None,
@@ -1844,7 +1840,6 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
             .collect();
         Ok(GraphResult {
             values,
-            outcomes,
             nodes,
             sinks,
             error: untolerated,
@@ -1868,7 +1863,6 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
             Node::Value(value) => {
                 let mut executor = Executor {
                     log: self.log,
-                    doc,
                     frame,
                     nodes,
                     router: self.router,
@@ -1908,7 +1902,6 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
                 };
                 let mut executor = Executor {
                     log: self.log,
-                    doc,
                     frame,
                     nodes,
                     router: self.router,
@@ -2706,13 +2699,8 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
         deadline: Option<u64>,
         child_override: Option<String>,
     ) -> Result<NodeOutput, NodeError> {
-        if !child_doc.contract.params.is_empty() {
-            return Err(NodeError::Run(RunError {
-                class: "subflow_invalid".into(),
-                detail: format!("子流 {} 带 contract.params；启动参数归 P4", child_doc.id),
-            }));
-        }
         let input = eval(&subflow.input, frame, nodes, None)?;
+        let params = crate::flow::params::resolve(child_doc, None).map_err(NodeError::Run)?;
         // child run id 必须标识「父 run + 父节点（含帧坐标）+ attempt」；
         // 帧里的同一 subflow 节点每项/每轮都是不同的 child。`/` 先编码。
         let parent_event = self.event_id(&subflow.common.id);
@@ -2741,6 +2729,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
             flow: child_doc.id.clone(),
             version: child_doc.version.clone(),
             input: Some(input),
+            params: Some(params),
             trigger: None,
             bindings: None,
         };
@@ -2988,7 +2977,6 @@ impl Clone for Terminal {
 
 struct Executor<'a, R: CapabilityRouter> {
     log: &'a mut RunLog,
-    doc: &'a FlowDoc,
     frame: &'a Frame,
     /// 表达式作用域里的节点包络（id → `{out|error}`）。
     nodes: &'a BTreeMap<String, Value>,
