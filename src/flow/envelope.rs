@@ -8,13 +8,19 @@
 //! - `contract.requirements` 要求了档位不保证的能力 → 拒绝（FR-12.6
 //!   「编译期检查 requirements，不支持则拒绝」）。
 //!
-//! 需求矩阵只落规格写死的两条：`ui` 与 `event_ingress`。`network` / `memory`
-//! / `storage` 在 §23.2 里没有按 profile 给保证（`storage: shared` 是 mode
-//! 层的事，不是档位层），这里不发明规则。
+//! 需求矩阵（`requirements` 的五个字段）只落规格能判定的部分：
+//!
+//! - `ui: required` 在 edge 拒绝（§23.4 edge 允许 API-only）；
+//! - `event_ingress: required` 只在 server 被承认（§23.2 只有 server 承诺入站）；
+//! - `network: inbound` 在 edge 拒绝（§23.2 edge 的 HTTP API 是「可选（LAN）」）；
+//! - `storage: shared` 一律拒绝（平台存储只在 hosted 形态，部署档只有本地库）；
+//! - `memory` 是文档自述的档位（默认 `normal`），不构成对宿主的要求，不拒绝。
+//!
+//! 每条都带 `flow.requirement.*` 错误码与规格出处，编辑器能直接显示。
 
 use crate::platform::profile::{DeploymentProfile, Envelope};
 
-use super::doc::{EventIngress, FlowDoc, UiRequirement};
+use super::doc::{EventIngress, FlowDoc, NetworkRequirement, StorageRequirement, UiRequirement};
 use super::validate::Issue;
 
 /// 文档在当前部署档下不可加载的问题；空 = 通过。
@@ -74,6 +80,24 @@ fn requirements(doc: &FlowDoc, envelope: &Envelope, issues: &mut Vec<Issue>) {
             ),
         ));
     }
+    if required.network == NetworkRequirement::Inbound
+        && envelope.profile == DeploymentProfile::Edge
+    {
+        issues.push(Issue::new(
+            "/contract/requirements/network",
+            "flow.requirement.network",
+            "edge 档的入站面是可选的（§23.2 HTTP API「可选（LAN）」）；声明 network: inbound 需要 pc/server",
+        ));
+    }
+    if required.storage == StorageRequirement::Shared {
+        issues.push(Issue::new(
+            "/contract/requirements/storage",
+            "flow.requirement.storage",
+            "平台存储只在 hosted 形态提供；本仓库的部署档只有本地库（file/SQLite）",
+        ));
+    }
+    // `memory` 是文档自述的资源档位（默认 `normal`），不是宿主必须提供的能力，
+    // 因此不做拒绝；真正约束它的是静态上限与运行期预算。
 }
 
 #[cfg(test)]
@@ -142,6 +166,51 @@ mod tests {
         assert_eq!(check(&doc, &envelope(DeploymentProfile::Edge)).len(), 1);
         assert_eq!(check(&doc, &envelope(DeploymentProfile::Pc)).len(), 1);
         assert!(check(&doc, &envelope(DeploymentProfile::Server)).is_empty());
+    }
+
+    #[test]
+    fn edge_rejects_inbound_network() {
+        let doc = doc(json!({"requirements": {"network": "inbound"}}));
+        let issues = check(&doc, &envelope(DeploymentProfile::Edge));
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].code, "flow.requirement.network");
+        assert!(check(&doc, &envelope(DeploymentProfile::Pc)).is_empty());
+        assert!(check(&doc, &envelope(DeploymentProfile::Server)).is_empty());
+    }
+
+    #[test]
+    fn outbound_network_is_fine_everywhere() {
+        let doc = doc(json!({"requirements": {"network": "outbound"}}));
+        for profile in [
+            DeploymentProfile::Edge,
+            DeploymentProfile::Pc,
+            DeploymentProfile::Server,
+        ] {
+            assert!(check(&doc, &envelope(profile)).is_empty(), "{profile}");
+        }
+    }
+
+    #[test]
+    fn shared_storage_needs_a_hosted_platform() {
+        let shared = doc(json!({"requirements": {"storage": "shared"}}));
+        for profile in [
+            DeploymentProfile::Edge,
+            DeploymentProfile::Pc,
+            DeploymentProfile::Server,
+        ] {
+            let issues = check(&shared, &envelope(profile));
+            assert_eq!(issues.len(), 1, "{profile}");
+            assert_eq!(issues[0].code, "flow.requirement.storage");
+        }
+        let local = doc(json!({"requirements": {"storage": "local"}}));
+        assert!(check(&local, &envelope(DeploymentProfile::Edge)).is_empty());
+    }
+
+    #[test]
+    fn memory_is_a_claim_not_a_host_requirement() {
+        // `memory` 默认就是 `normal`；把它当宿主需求会在 edge 上拒掉所有文档。
+        let claimed = doc(json!({"requirements": {"memory": "normal"}}));
+        assert!(check(&claimed, &envelope(DeploymentProfile::Edge)).is_empty());
     }
 
     #[test]

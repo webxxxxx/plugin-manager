@@ -369,15 +369,18 @@ call policy 边界、旧定义怎么迁移”。没有答案的票按未定语�
 
 ### 8.1 部署档（#727）
 
-上表默认值的**出处是部署档**（`svcd.conf` 的 `profile`，默认 `auto` 按内存预算推导；
-档位表见 [flow IR 与 runtime 规格](specs/2026-12-07-flow-ir-and-runtime.md) §23.3）。
-三层预算与档位的关系是：
+上表的**硬上限**由部署档给出（`svcd.conf` 的 `profile`，默认 `auto` 按内存预算推导；
+档位表见 [flow IR 与 runtime 规格](specs/2026-12-07-flow-ir-and-runtime.md) §23.3）；
+默认值仍是文档里的默认，只是被档位上限压低。关系是：
 
-- **默认值**来自档位表，不产生覆盖说明；写进 `svcd.conf` 的值只能收窄，超出的被夹取，
-  启动报告里的原因记 `profile-cap`（`svc status --resources` 可看）。
-- **加载期**：文档 `contract.limits` 超过档位上限，或 `contract.requirements` 要求了档位
-  不保证的能力（edge 不保证 UI、只有 server 承诺事件入站），加载被拒，错误码分别是
-  `flow.limit.nodes` / `flow.limit.depth` 与 `flow.requirement.*`。
+- **默认值**取 `min(文档默认, 档位上限)`，不产生覆盖说明；写进 `svcd.conf` 的值只能
+  收窄，超出的被夹取，启动报告里的原因记 `profile-cap`（`svc status --resources` 可看）。
+  夹取面：`flow_parallel_steps`、`flow_max_steps_per_run`、`flow_journal_max_events`、
+  `flow_journal_max_bytes`、`flow_cache_max`。
+- **加载期**：文档 `contract.limits` 超过档位上限 → `flow.limit.nodes` / `flow.limit.depth`；
+  `contract.requirements` 要求档位不保证的能力时也拒绝（`flow.requirement.*`）：
+  `ui: required` 在 edge、`event_ingress: required` 在 edge/pc、`network: inbound` 在 edge、
+  `storage: shared` 一律（平台存储只在 hosted 形态）。`memory` 是自述档位，不拒绝。
 - **数值是 provisional**：档位表按 §23.3 接线，真实标定由实测票收敛；调大内存预算不会
   让 edge 变成 server，档位上限是部署承诺。
 

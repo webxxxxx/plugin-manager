@@ -90,14 +90,7 @@ pub fn derive_with(settings: &settings::Settings, profile: &ResourceProfile) -> 
         .unwrap_or_else(|| DeploymentProfile::from_budget(budget.quantized));
     let caps = Caps::for_budget(deployment, budget.quantized);
     let (flow, clips) = caps.derive_flow(settings);
-    for clip in clips {
-        notes.push(Override::new(
-            clip.key,
-            clip.configured,
-            clip.effective,
-            OverrideReason::ProfileCap,
-        ));
-    }
+    notes.extend(clips);
     Derived {
         limits,
         envelope: crate::platform::profile::Envelope::new(deployment, caps),

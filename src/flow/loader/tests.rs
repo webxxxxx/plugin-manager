@@ -77,6 +77,31 @@ fn codes(doc: &FlowDoc, catalog: &Catalog) -> Vec<String> {
 }
 
 #[test]
+fn an_edge_envelope_rejects_a_document_above_its_caps() {
+    use crate::platform::profile::{Caps, DeploymentProfile};
+
+    let doc = parse(json!({
+        "ir": "flow/2.0",
+        "id": "big",
+        "version": "1.0.0",
+        "contract": {"limits": {"max_nodes": 100}},
+        "interface": {},
+        "graph": {"nodes": [{"id": "a", "kind": "task", "uses": "a@1"}], "edges": []}
+    }));
+    let flows = catalog(std::slice::from_ref(&doc));
+    let edge = Envelope::new(
+        DeploymentProfile::Edge,
+        Caps::table(DeploymentProfile::Edge),
+    );
+    let issues = validate_with_catalog(&doc, &flows, &edge);
+    assert!(
+        issues.iter().any(|issue| issue.code == "flow.limit.nodes"),
+        "{issues:?}"
+    );
+    assert!(validate_with_catalog(&doc, &flows, &Envelope::unbounded()).is_empty());
+}
+
+#[test]
 fn a_declared_recursion_pair_passes() {
     let a = parse(recursive_doc("a", "g", "b"));
     let b = parse(recursive_doc("b", "g", "a"));

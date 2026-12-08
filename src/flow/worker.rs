@@ -14,6 +14,12 @@
 //!   `engine::recover` / `drive` 完成。
 //! - [`Standalone`]：本仓库提供的唯一 host 实现——状态就在本地 journal，
 //!   断网、无账号也能释放与唤起。
+//!
+//! **不在这里做的事**：停接新 run、等在飞结算、flush journal——它们分别属于
+//! 准入队列、调度器与 `RunLog::commit`，调用方按现有路径做；seam 只回答
+//! 「现在能不能杀」与「起来之后恢复什么」。因此离线证明是结构性的：本模块
+//! 没有网络/平台代码，`Standalone` 的两个方法只返回 `Ok(())`，单机路径上
+//! 除了本地 journal 不触碰任何东西。
 
 use super::run::{RunStatus, RunView};
 
@@ -95,11 +101,17 @@ pub fn release<H: WorkerHost + ?Sized>(host: &mut H, runs: &[RunView]) -> Releas
 }
 
 fn blocked_run(run: &RunView) -> Option<Blocked> {
+    if run.status.is_terminal() || run.status == RunStatus::Paused {
+        return None;
+    }
     let detail = match run.status {
-        RunStatus::Queued => "排队中：先 cancel 或等它开始",
+        RunStatus::Queued => "排队中：先 cancel 或等它开始".to_string(),
         RunStatus::Running => {
-            "在飞：先等它结算或 cancel；崩溃恢复口径见 ADR-0061（effect/idempotent 分流），释放不替它裁决"
+            "在飞：先等它结算或 cancel；cancel 会把它落到终态，之后可释放。被中断节点的 \
+             effect/idempotent 裁决发生在唤起后的恢复路径（ADR-0061），释放不替它裁决"
+                .to_string()
         }
+        // 终态与暂停已在上面排除。
         RunStatus::Paused | RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled => {
             return None
         }
@@ -107,7 +119,7 @@ fn blocked_run(run: &RunView) -> Option<Blocked> {
     Some(Blocked {
         run: run.run_id.clone(),
         status: run.status,
-        detail: detail.to_string(),
+        detail,
     })
 }
 
