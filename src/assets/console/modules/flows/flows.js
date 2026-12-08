@@ -10,13 +10,14 @@
 //   POST /api/v1/runs/{id}/{pause,continue}    暂停 / 恢复（只对手动暂停的 run 恢复）
 //   POST /api/v1/runs/{id}/{submit,approve,signal,recover,cancel}
 //   GET  /api/v1/runs/{id}/events              SSE，id 是 journal seq
-// 页签的工具栏保留旧页的「日志」（global.openFlowLogs）与「清空数据」入口。
+// 编排子页签的工具栏保留旧页的「日志」（global.openFlowLogs）与「清空数据」入口。
 // 页签只在 daemon 答得出 /api/v1/flows 时出现：没有 flow feature 的构建回 404，
 // 一个打不开的页签不该被展示。编辑入口统一交给 v4 编辑器（global.openFlowV4Editor）。
 let PAGE = 'plugins';
-// 页签记在地址栏 hash 里（#flows / #runs）：刷新和复制链接都回到同一页。
+// 编排页内的子页签：编排（定义清单）/ 运行（run 记录）。
+let FLOW_VIEW = 'flows';
+// 页签记在地址栏 hash 里（#flows）：刷新和复制链接都回到同一页。
 const FLOW_PAGE_HASH = '#flows';
-const RUN_PAGE_HASH = '#runs';
 let FLOW_AVAILABLE = null;
 let FLOW_ROSTER = [];
 let FLOW_RUNS = [];
@@ -130,17 +131,16 @@ function runControlPath(runId, kind) {
 
 // ---- 页签与地址栏 ----------------------------------------------------------
 
-// 只有 #flows / #runs 和空 hash 是页签；其它锚点留给浏览器，不抢。
+// 只有 #flows 和空 hash 是页签；其它锚点留给浏览器，不抢。
 function pageFromLocation() {
   if (location.hash === FLOW_PAGE_HASH) return 'flows';
-  if (location.hash === RUN_PAGE_HASH) return 'runs';
   if (location.hash) return null;
   return 'plugins';
 }
 
 // replaceState 不新增历史条目：页签切换不算导航，刷新/复制地址能回到同一页。
 function rememberPage(page) {
-  const hash = page === 'flows' ? FLOW_PAGE_HASH : (page === 'runs' ? RUN_PAGE_HASH : '');
+  const hash = page === 'flows' ? FLOW_PAGE_HASH : '';
   if (location.hash === hash) return;
   const url = location.pathname + location.search + hash;
   try {
@@ -154,9 +154,9 @@ function rememberPage(page) {
 function applyPageLocation() {
   const page = pageFromLocation();
   if (!page || page === PAGE) return;
-  if (page === 'flows' || page === 'runs') {
+  if (page === 'flows') {
     if (FLOW_AVAILABLE === false) {
-      // 没有编排能力的构建不保留一个打不开的 #flows / #runs。
+      // 没有编排能力的构建不保留一个打不开的 #flows。
       rememberPage('plugins');
       return;
     }
@@ -167,21 +167,32 @@ function applyPageLocation() {
 }
 
 function setPage(page) {
-  if ((page === 'flows' || page === 'runs') && FLOW_AVAILABLE !== true) return;
+  if (page === 'flows' && FLOW_AVAILABLE !== true) return;
   PAGE = page;
   rememberPage(page);
   $('pluginPage').classList.toggle('hidden', page !== 'plugins');
   $('flowPage').classList.toggle('hidden', page !== 'flows');
-  $('runPage').classList.toggle('hidden', page !== 'runs');
   renderTopbar();
   if (page === 'flows') {
     if (!FLOW_LOADED) refreshFlows();
     else renderFlows();
-  } else if (page === 'runs') {
-    // 运行页要最新状态：首次进入连同定义清单一起拉，之后只换运行列表。
-    if (!FLOW_LOADED) refreshFlows();
-    else refreshRuns();
+    setFlowView(FLOW_VIEW);
   }
+}
+
+// 编排卡片内的子页签：定义清单 / 运行记录。两个视图和两组工具栏都在同一张
+// 卡片里，切换只动 hidden，不重建页面，也不改地址栏。
+function setFlowView(view) {
+  const runs = view === 'runs';
+  FLOW_VIEW = runs ? 'runs' : 'flows';
+  $('flowViewFlows').hidden = runs;
+  $('flowViewRuns').hidden = !runs;
+  $('flowToolsFlows').hidden = runs;
+  $('flowToolsRuns').hidden = !runs;
+  $('flowTabFlows').classList.toggle('on', !runs);
+  $('flowTabRuns').classList.toggle('on', runs);
+  $('flowTabFlows').setAttribute('aria-selected', String(!runs));
+  $('flowTabRuns').setAttribute('aria-selected', String(runs));
 }
 
 function renderTopbar() {
@@ -190,17 +201,11 @@ function renderTopbar() {
   bar.hidden = FLOW_AVAILABLE !== true;
   $('pagePluginsCount').textContent = String((LAST_PLUGINS || []).length);
   $('pageFlowsCount').textContent = String((FLOW_ROSTER || []).length);
-  // 运行数只在拉过运行列表之后才可信；探针只拿定义清单。
-  $('pageRunsCount').textContent = String((FLOW_RUNS || []).length);
-  $('pageRunsCount').hidden = !FLOW_LOADED;
   const flows = PAGE === 'flows';
-  const runs = PAGE === 'runs';
-  $('pagePlugins').classList.toggle('active', !flows && !runs);
+  $('pagePlugins').classList.toggle('active', !flows);
   $('pageFlows').classList.toggle('active', flows);
-  $('pageRuns').classList.toggle('active', runs);
-  $('pagePlugins').setAttribute('aria-selected', String(!flows && !runs));
+  $('pagePlugins').setAttribute('aria-selected', String(!flows));
   $('pageFlows').setAttribute('aria-selected', String(flows));
-  $('pageRuns').setAttribute('aria-selected', String(runs));
 }
 
 function probeOrchestration() {
@@ -318,7 +323,7 @@ function applyFlowsSnapshot(flows, runs) {
   if (nextFlows.length) FLOW_ROSTER = nextFlows;
   if (nextRuns.length) FLOW_RUNS = nextRuns;
   FLOW_LOADED = true;
-  if (PAGE === 'flows' || PAGE === 'runs') {
+  if (PAGE === 'flows') {
     renderFlows();
     refreshRunDialog();
     refreshRunHistory();
@@ -353,10 +358,6 @@ function renderFlows() {
   $('flowError').textContent = FLOW_ERROR ? '加载编排失败：' + FLOW_ERROR : '';
   $('flowCount').textContent = String(flows.length);
   $('flowCount').hidden = flows.length === 0;
-  const invalid = all.filter(function (flow) { return flow.valid === false; }).length;
-  $('flowSummary').textContent = all.length === 0 ? ''
-    : (FLOW_QUERY.trim() ? flows.length + '/' + all.length + ' · ' : '') +
-      (invalid ? invalid + ' 个无效定义' : '定义全部有效');
   const rows = $('flowRows');
   rows.textContent = '';
   flows.forEach(function (flow) { rows.appendChild(flowRow(flow)); });
@@ -1143,7 +1144,6 @@ function renderRuns() {
   $('runCount').hidden = runs.length === 0;
   $('runEmpty').classList.toggle('hidden', runs.length > 0);
   $('runTableWrap').classList.toggle('hidden', runs.length === 0);
-  renderTopbar();
 }
 
 // ---- 运行记录对话框（旧页的操作列入口） -----------------------------------
