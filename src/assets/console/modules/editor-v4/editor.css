@@ -177,18 +177,21 @@
 .fv4-expr-suggest button:hover { background:#f3f6fb; }
 .fv4-expr-suggest code { color:var(--brand); font-size:11.5px; }
 .fv4-expr-suggest small { color:var(--muted); font-size:10.5px; }
-/* 统一弹框：表达式参考与参数映射共用同一套遮罩/卡片/标题。 */
+/* 统一弹框：与「流定义」弹框一致的头/滚动体/底部操作区。 */
 .fv4-modal { position:fixed; inset:0; z-index:60; display:flex; align-items:center; justify-content:center; background:rgba(15,25,40,.3); }
-.fv4-modal-card { width:min(760px,92vw); max-height:84vh; overflow:auto; background:var(--surface); border-radius:14px; box-shadow:0 18px 48px rgba(20,35,60,.24); padding:14px 16px; }
-.fv4-modal-card.fv4-modal-wide { width:min(960px,94vw); }
-.fv4-modal-head { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:6px; }
-.fv4-modal-title { font-size:15px; font-weight:700; }
-.fv4-modal-close { flex:0 0 auto; }
+.fv4-dialog { width:min(780px,94vw); max-height:84vh; display:flex; flex-direction:column; background:var(--surface); border-radius:14px; box-shadow:0 18px 48px rgba(20,35,60,.24); overflow:hidden; }
+.fv4-dialog.fv4-dialog-wide { width:min(960px,94vw); }
+.fv4-dialog-head { padding:16px 18px 10px; display:flex; flex-direction:column; gap:6px; }
+.fv4-dialog-title { margin:0; font-size:16px; font-weight:700; }
+.fv4-dialog-hint { margin:0; color:var(--muted); font-size:12px; line-height:1.5; }
+.fv4-dialog-body { min-height:0; overflow:auto; padding:0 18px; }
+.fv4-dialog-panel { border:1px solid var(--line); border-radius:10px; background:#fff; overflow:hidden; }
+.fv4-dialog-foot { padding:12px 18px 16px; display:flex; justify-content:flex-end; gap:8px; }
 #fv4Head { display:flex; flex-wrap:wrap; align-items:center; gap:2px 10px; }
 .fv4-sep { color:var(--faint); }
 .fv4-expr-list { display:flex; flex-direction:column; }
 .fv4-expr-headrow, .fv4-expr-row { display:grid; grid-template-columns:150px minmax(0,1fr) 300px; gap:12px; align-items:start; padding:8px 6px; border-bottom:1px solid var(--line-soft); }
-.fv4-expr-headrow { font-size:11px; color:var(--muted); font-weight:600; position:sticky; top:0; background:var(--surface); z-index:1; }
+.fv4-expr-headrow { font-size:11px; color:var(--muted); font-weight:600; background:var(--surface); }
 .fv4-expr-row:hover { background:#f8fbff; }
 .fv4-expr-op { display:flex; flex-direction:column; gap:2px; }
 .fv4-expr-op code { font-family:var(--mono); color:var(--brand); font-size:12.5px; font-weight:600; }
