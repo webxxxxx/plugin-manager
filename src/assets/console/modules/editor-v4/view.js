@@ -260,7 +260,7 @@
 
   function catalogSection(state) {
     var rows = (state.catalog || []).filter(function (row) {
-      return row.service !== 'mcp' && catalogMatches(state, row);
+      return row.service !== 'mcp' && row.service !== 'svc' && catalogMatches(state, row);
     });
     var groups = {};
     rows.forEach(function (row) {
@@ -1109,7 +1109,9 @@
     return (
       '<span class="fv4-doc-id">' + esc(state.doc.doc.id || '(未命名)') + '</span>' +
       '<span class="fv4-doc-version">v' + esc(state.doc.doc.version || '') + '</span>' +
-      '<span class="fv4-dirty">' + (state.doc.dirty ? '未保存' : '已保存') + '</span>' +
+      '<span class="fv4-dirty">' +
+      (state.docDirty && state.docDirty() ? '未保存' : '已保存') +
+      '</span>' +
       (state.message ? '<span class="fv4-message">' + esc(state.message) + '</span>' : '')
     );
   }

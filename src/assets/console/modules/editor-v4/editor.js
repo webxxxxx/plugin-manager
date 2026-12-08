@@ -6,6 +6,7 @@
   'use strict';
 
   var EDITOR = null;
+  var mcpRequests = {};
 
   function $(id) {
     return document.getElementById(id);
@@ -40,6 +41,14 @@
     $('fv4Run').innerHTML = view.run;
     var shell = $('fv4Editor');
     if (shell) shell.setAttribute('data-mobile-tab', state().mobileTab || 'canvas');
+    Array.prototype.forEach.call(
+      document.querySelectorAll('.fv4-mobile-tabs [data-mobile]'),
+      function (button) {
+        var on = button.getAttribute('data-mobile') === (state().mobileTab || 'canvas');
+        button.classList.toggle('on', on);
+        button.setAttribute('aria-selected', on ? 'true' : 'false');
+      }
+    );
     error(state().error ? state().message : '');
     var stop = $('fv4Stop');
     if (stop) stop.hidden = !state().running;
@@ -185,11 +194,9 @@
       } else if (action === 'enter-subflow') {
         enterSubflow(target.getAttribute('data-flow'));
       } else if (action === 'leave-subflow') {
-        state().leaveSubflowTo(Number(target.getAttribute('data-depth')));
-        refresh();
+        leaveSubflowTo(Number(target.getAttribute('data-depth')));
       } else if (action === 'leave-all') {
-        state().leaveSubflowTo(0);
-        refresh();
+        leaveSubflowTo(0);
       } else if (action === 'toggle-mcp') {
         toggleMcp(target.getAttribute('data-server'));
       } else if (action === 'add-mcp') {
@@ -416,9 +423,22 @@
 
     root.addEventListener('input', function (event) {
       if (event.target && event.target.id === 'fv4Search') {
-        state().setQuery(event.target.value);
+        var value = event.target.value;
+        state().setQuery(value);
         var catalog = $('fv4Catalog');
-        if (catalog) catalog.innerHTML = state().render().catalog;
+        if (catalog) {
+          catalog.innerHTML = state().render().catalog;
+          // 重绘包含搜索框自身，恢复焦点与光标才能连续输入。
+          var search = $('fv4Search');
+          if (search) {
+            search.focus();
+            try {
+              search.setSelectionRange(value.length, value.length);
+            } catch (ignored) {
+              // 非 text 输入在旧浏览器上不支持 selection，忽略。
+            }
+          }
+        }
       }
     });
 
@@ -518,6 +538,36 @@
     });
   }
 
+  function leaveSubflowTo(depth) {
+    var instance = state();
+    if (!instance) return;
+    var keep = Math.max(0, Math.floor(Number(depth) || 0));
+    var popped = instance.subflowStack.slice(keep);
+    var dirty = popped.some(function (frame) {
+      return frame.doc.dirty;
+    });
+    if (dirty) {
+      if (typeof global.confirmAction === 'function') {
+        global
+          .confirmAction({
+            title: '放弃未保存的改动？',
+            message: '当前子流有未保存的修改，返回会丢掉这些改动。',
+            confirmLabel: '放弃并返回'
+          })
+          .then(function (ok) {
+            if (ok) {
+              instance.leaveSubflowTo(keep);
+              refresh();
+            }
+          });
+        return;
+      }
+      if (!global.confirm('当前子流有未保存修改，仍要返回？')) return;
+    }
+    instance.leaveSubflowTo(keep);
+    refresh();
+  }
+
   function enterSubflow(flow) {
     var instance = state();
     if (!instance) return;
@@ -551,7 +601,8 @@
       render();
       return;
     }
-    if (typeof global.api !== 'function') return;
+    if (typeof global.api !== 'function' || mcpRequests[server]) return;
+    mcpRequests[server] = true;
     global
       .api('/api/v1/mcp/tools', {
         method: 'POST',
@@ -570,6 +621,9 @@
           true
         );
         render();
+      })
+      .then(function () {
+        mcpRequests[server] = false;
       });
   }
 
@@ -588,14 +642,9 @@
   }
 
   function loadCatalog(instance) {
-    var request;
-    try {
-      if (typeof global.api !== 'function') return;
-      request = global.api('/api/v1/flows/targets');
-    } catch (failure) {
-      return;
-    }
-    Promise.resolve(request)
+    if (typeof global.api !== 'function') return;
+    global
+      .api('/api/v1/flows/targets')
       .then(function (body) {
         if (!EDITOR || EDITOR.state !== instance) return;
         instance.setCatalog(body && Array.isArray(body.targets) ? body.targets : []);
@@ -640,11 +689,18 @@
     var shell = $('fv4Editor');
     if (!shell || shell.classList.contains('hidden')) return;
     if (!force && state() && state().docDirty()) {
+      var instance = state();
+      var dirtyCount =
+        (instance.doc.dirty ? 1 : 0) +
+        instance.subflowStack.filter(function (frame) {
+          return frame.doc.dirty;
+        }).length;
+      var message = '有 ' + dirtyCount + ' 份流定义还没保存，关闭编辑器会丢掉这些改动。';
       if (typeof global.confirmAction === 'function') {
         global
           .confirmAction({
             title: '放弃未保存的改动？',
-            message: '有未保存的改动，关闭编辑器会丢掉这些改动。',
+            message: message,
             confirmLabel: '放弃并关闭'
           })
           .then(function (ok) {
@@ -652,7 +708,7 @@
           });
         return;
       }
-      if (!global.confirm('文档有未保存修改，仍要关闭？')) return;
+      if (!global.confirm(message)) return;
     }
     shell.classList.add('hidden');
     document.documentElement.classList.remove('fe-open');

@@ -24,7 +24,7 @@ const FILES = {
   model: join(DIR, "model.js"),
   validate: join(DIR, "validate.js"),
   view: process.env.FLOW_V4_VIEW_PATH || join(DIR, "view.js"),
-  interaction: join(DIR, "interaction.js")
+  interaction: process.env.FLOW_V4_INTERACTION_PATH || join(DIR, "interaction.js")
 };
 const context = vm.createContext({ console, Promise, Object, Array, JSON, Number, String, Math });
 for (const name of ["util", "schema", "mapping", "model", "validate", "view", "interaction"]) {
@@ -695,6 +695,33 @@ if (process.argv.includes("--self-test")) {
   }
   if (childRuns.status === 0 || !String(childRuns.stderr).includes("child run hint")) {
     throw new Error("self-test: a missing child-run hint still passed");
+  }
+  // 注入测试 3：子流返回不恢复父文档，子进程必须在「parent doc restored」红。
+  const interactionSource = readFileSync(FILES.interaction, "utf8");
+  const noRestore = interactionSource.replace("    this.doc = frame.doc;", "    this.doc = this.doc;");
+  if (noRestore === interactionSource) throw new Error("subflow-restore mutation did not apply");
+  // 注入测试 4：MCP 工具固定用 @1，子进程必须在 mcp.call@2 断言上红。
+  const wrongMcp = interactionSource.replace("'mcp.call@' + major", "'mcp.call@1'");
+  if (wrongMcp === interactionSource) throw new Error("mcp-major mutation did not apply");
+  const dir2 = mkdtempSync(join(tmpdir(), "flow-v4-editor-sub-"));
+  const noRestorePath = join(dir2, "interaction-no-restore.js");
+  const wrongMcpPath = join(dir2, "interaction-wrong-mcp.js");
+  writeFileSync(noRestorePath, noRestore);
+  writeFileSync(wrongMcpPath, wrongMcp);
+  const noRestoreRun = spawnSync(process.execPath, [fileURLToPath(import.meta.url)], {
+    env: Object.assign({}, process.env, { FLOW_V4_INTERACTION_PATH: noRestorePath }),
+    encoding: "utf8"
+  });
+  const wrongMcpRun = spawnSync(process.execPath, [fileURLToPath(import.meta.url)], {
+    env: Object.assign({}, process.env, { FLOW_V4_INTERACTION_PATH: wrongMcpPath }),
+    encoding: "utf8"
+  });
+  rmSync(dir2, { recursive: true, force: true });
+  if (noRestoreRun.status === 0 || !String(noRestoreRun.stderr).includes("parent doc restored")) {
+    throw new Error("self-test: a broken subflow restore still passed");
+  }
+  if (wrongMcpRun.status === 0 || !String(wrongMcpRun.stderr).includes("mcp.call")) {
+    throw new Error("self-test: a wrong mcp uses still passed");
   }
   console.log("flow-v4-editor: selftest ok");
 }

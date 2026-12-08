@@ -203,7 +203,18 @@
   };
 
   FlowV4EditorState.prototype.setCatalog = function (rows) {
-    this.catalog = Array.isArray(rows) ? rows : [];
+    // targets 行没有 uses：这里统一补 `<service>.<capability>@<major>`，
+    // 校验与视图都按同一份索引工作。
+    this.catalog = (Array.isArray(rows) ? rows : []).map(function (row) {
+      if (!row || row.uses) return row;
+      var copy = {};
+      Object.keys(row).forEach(function (key) {
+        copy[key] = row[key];
+      });
+      var major = row.major === undefined || row.major === null ? 1 : row.major;
+      copy.uses = String(row.service || '') + '.' + String(row.capability || '') + '@' + major;
+      return copy;
+    });
     return this;
   };
 
@@ -283,7 +294,7 @@
 
   /// 返回到保留 `depth` 层子流的位置；0 表示回到根图。
   FlowV4EditorState.prototype.leaveSubflowTo = function (depth) {
-    var keep = Math.max(0, Number(depth) || 0);
+    var keep = Math.max(0, Math.floor(Number(depth) || 0));
     while (this.subflowStack.length > keep) this.leaveSubflow();
     if (keep === 0) this.graphPath = [];
     return this;
