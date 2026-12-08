@@ -136,6 +136,11 @@ async function run() {
     // 仓库样例能正常跑；编辑器校验也必须同口径（recursion frame + human reply）。
     const sample = JSON.parse(readFileSync(join(ROOT, "samples/flows/aggregate.flow.json"), "utf8"));
     assert.deepEqual(plain(Validate.local(sample, { catalog: CATALOG })), []);
+    // 子流样例显式 layout:null；缺省布局不是校验错误。
+    const childSample = JSON.parse(
+      readFileSync(join(ROOT, "samples/flows/aggregate-part.flow.json"), "utf8")
+    );
+    assert.deepEqual(plain(Validate.local(childSample, { catalog: CATALOG })), []);
     // 加载持久化 layout 后位置可读；读 layout 不应把文档标脏。
     const layoutDoc = linearDoc().doc;
     layoutDoc.setDocPath(["layout"], { schema: 1, positions: { fetch: { x: 7, y: 8 } } });

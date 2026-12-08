@@ -593,7 +593,9 @@
   }
 
   function layoutIssues(doc, issues) {
-    if (doc.layout === undefined) return;
+    // layout 可以缺省或显式 null（样例 aggregate-part 就是 null）；两者都
+    // 表示还没存布局，不是非法结构。
+    if (doc.layout === undefined || doc.layout === null) return;
     if (!isObject(doc.layout)) {
       issues.push(issue('/layout', 'editor.layout', 'layout 必须是对象'));
       return;
