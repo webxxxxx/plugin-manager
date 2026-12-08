@@ -691,6 +691,7 @@
     "src/flow/compile.rs": "flow",
     "src/flow/event.rs": "flow",
     "src/flow/expr.rs": "flow",
+    "src/flow/feed.rs": "flow",
     "src/flow/engine.rs": "flow",
     "src/flow/run.rs": "flow",
     "src/flow/runlog.rs": "flow",

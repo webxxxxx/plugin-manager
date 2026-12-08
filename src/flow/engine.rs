@@ -14,7 +14,7 @@ use super::compile::Plan;
 use super::doc::{EdgeOn, FlowDoc, Node, Policy};
 use super::event::{EventKind, NodeFailed, NodeStarted, NodeSucceeded, RunFailed, RunSucceeded};
 use super::expr::{self, Expr, Scope};
-use super::run::{RunError, RunView};
+use super::run::{NodeState, PauseReason, RunError, RunStatus, RunView};
 use super::runlog::{LogError, RunLog};
 
 /// 能力调用 seam：P1-A 只定义它，真实 bindings/retry/cache/stream 归 P1-C。
@@ -52,11 +52,16 @@ impl From<LogError> for EngineError {
     }
 }
 
-/// 跑一条已经创建好 `run.queued` 的 run。
+/// 推进一条 run 到终态。
 ///
-/// 返回的视图是终态：`succeeded`、`failed` 或 `cancelled`（P1-A 不会自己
-/// 取消）。执行失败不是 `Err`——失败已经写进 journal，`Err` 只表示基础设施
-/// 出错或文档超出范围。
+/// - `queued`：写 `run.started` 后从头跑；
+/// - `paused(interrupted)` 且没有 in-flight 节点：写 `run.resumed`，跳过已成功
+///   的节点继续（崩溃恢复的续跑）；
+/// - 已经在执行（`running`）或其它暂停原因：返回 `Unsupported`，由 P3/P4 接；
+/// - 终态：原样返回。
+///
+/// 执行失败不是 `Err`——失败已经写进 journal，`Err` 只表示基础设施出错或文档
+/// 超出范围。
 pub fn run<R: CapabilityRouter>(
     log: &mut RunLog,
     doc: &FlowDoc,
@@ -65,13 +70,56 @@ pub fn run<R: CapabilityRouter>(
     epoch_ms: u64,
 ) -> Result<RunView, EngineError> {
     ensure_chain(doc, plan)?;
-    log.append(EventKind::RunStarted, epoch_ms)?;
+    match log.view().status {
+        RunStatus::Queued => {
+            log.append(EventKind::RunStarted, epoch_ms)?;
+        }
+        RunStatus::Paused if log.view().pause_reason == Some(PauseReason::Interrupted) => {
+            if log
+                .view()
+                .nodes
+                .values()
+                .any(|node| node.state == NodeState::Started)
+            {
+                return Err(EngineError::Unsupported(
+                    "in-flight 节点的恢复语义归 P3（幂等/重试决策）".into(),
+                ));
+            }
+            log.append(EventKind::RunResumed, epoch_ms)?;
+        }
+        RunStatus::Paused => {
+            return Err(EngineError::Unsupported(
+                "只有 interrupted 暂停可以续跑".into(),
+            ))
+        }
+        RunStatus::Running => {
+            return Err(EngineError::Unsupported(
+                "run 已在执行；崩溃恢复先调用 recover".into(),
+            ))
+        }
+        RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled => {
+            return Ok(log.view().clone())
+        }
+    }
 
     let input = log.view().input.clone().unwrap_or(Value::Null);
     let params = json!({});
-    let mut outputs: BTreeMap<String, Value> = BTreeMap::new();
+    let mut outputs: BTreeMap<String, Value> = log
+        .view()
+        .nodes
+        .iter()
+        .filter(|(_, node)| node.state == NodeState::Succeeded)
+        .filter_map(|(id, node)| node.output.clone().map(|output| (id.clone(), output)))
+        .collect();
 
     for id in &plan.order {
+        match log.view().nodes.get(id).map(|node| node.state) {
+            Some(NodeState::Succeeded) | Some(NodeState::Skipped) => continue,
+            Some(NodeState::Started) => {
+                return Err(EngineError::Unsupported(format!("节点 {id} 仍在执行")))
+            }
+            Some(NodeState::Failed) | None => {}
+        }
         let node = doc
             .graph
             .nodes
@@ -222,9 +270,10 @@ fn ensure_chain(doc: &FlowDoc, plan: &Plan) -> Result<(), EngineError> {
 mod tests {
     use super::*;
     use crate::flow::compile;
-    use crate::flow::event::RunQueued;
+    use crate::flow::event::{EventKind, NodeStarted, NodeSucceeded, RunQueued};
     use crate::flow::journal::{FsyncMode, JournalConfig, JournalLimit, JournalStore, OnExceed};
-    use crate::flow::runlog::{replay, RunLog};
+    use crate::flow::run::{PauseReason, RunStatus};
+    use crate::flow::runlog::{recover, replay, RunLog};
     use crate::flow::validate;
     use crate::platform::test_support::TempDir;
     use serde_json::json;
@@ -389,5 +438,86 @@ mod tests {
         assert_eq!(replayed, view);
         let reopened = RunLog::open(&store, "r-1").expect("open");
         assert_eq!(reopened.view(), &view);
+    }
+
+    #[test]
+    fn a_crash_between_nodes_resumes_from_the_journal() {
+        let (doc, plan) = doc(
+            json!([
+                {"id": "a", "kind": "value", "out": {"y": {"$from": "/input/x"}}},
+                {"id": "b", "kind": "value", "out": {"z": {"$from": "/nodes/a/out/y"}}}
+            ]),
+            json!([{"from": "a", "to": "b"}]),
+        );
+        let dir = TempDir::new();
+        let store = JournalStore::new(&dir.0, paused());
+        {
+            // 模拟进程在 a 完成、b 还没开始之间退出：run 停在 running。
+            let mut log = run_log(&store, json!({"x": 5}));
+            log.append(EventKind::RunStarted, AT).expect("started");
+            log.append(
+                EventKind::NodeStarted(NodeStarted {
+                    node: "a".into(),
+                    attempt: 1,
+                }),
+                AT,
+            )
+            .expect("node started");
+            log.append(
+                EventKind::NodeSucceeded(NodeSucceeded {
+                    node: "a".into(),
+                    attempt: 1,
+                    output: Some(json!({"y": 5})),
+                }),
+                AT,
+            )
+            .expect("node succeeded");
+            log.commit().expect("commit");
+        }
+
+        let recovered = recover(&store, "r-1", AT).expect("recover");
+        assert_eq!(recovered.status, RunStatus::Paused);
+        assert_eq!(recovered.pause_reason, Some(PauseReason::Interrupted));
+
+        let mut log = RunLog::open(&store, "r-1").expect("open");
+        let view =
+            run(&mut log, &doc, &plan, &mut FakeRouter::ok(Value::Null), AT).expect("resume");
+        assert_eq!(view.status, RunStatus::Succeeded);
+        assert_eq!(view.nodes["b"].output, Some(json!({"z": 5})));
+    }
+
+    #[test]
+    fn a_crash_with_an_in_flight_node_refuses_to_resume() {
+        let (doc, plan) = doc(
+            json!([{"id": "a", "kind": "task", "uses": "echo@1"}]),
+            json!([]),
+        );
+        let dir = TempDir::new();
+        let store = JournalStore::new(&dir.0, paused());
+        {
+            let mut log = run_log(&store, Value::Null);
+            log.append(EventKind::RunStarted, AT).expect("started");
+            log.append(
+                EventKind::NodeStarted(NodeStarted {
+                    node: "a".into(),
+                    attempt: 1,
+                }),
+                AT,
+            )
+            .expect("node started");
+            log.commit().expect("commit");
+        }
+
+        let recovered = recover(&store, "r-1", AT).expect("recover");
+        assert_eq!(recovered.status, RunStatus::Paused);
+        assert_eq!(
+            recovered.nodes["a"].state,
+            crate::flow::run::NodeState::Started
+        );
+
+        let mut log = RunLog::open(&store, "r-1").expect("open");
+        let error = run(&mut log, &doc, &plan, &mut FakeRouter::ok(Value::Null), AT)
+            .expect_err("in-flight");
+        assert!(matches!(error, EngineError::Unsupported(_)));
     }
 }

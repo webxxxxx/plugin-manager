@@ -13,6 +13,8 @@ pub mod event;
 #[allow(dead_code)]
 pub mod expr;
 #[allow(dead_code)]
+pub mod feed;
+#[allow(dead_code)]
 pub mod journal;
 #[allow(dead_code)]
 pub mod run;
