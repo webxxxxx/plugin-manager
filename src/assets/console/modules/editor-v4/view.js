@@ -422,7 +422,9 @@
               .join('')
           : '';
         return (
-          '<div class="fv4-cat-group"><button type="button" class="fv4-cat-head" data-action="toggle-group" data-group="' +
+          '<div class="fv4-cat-group' +
+          (expanded ? ' fv4-open' : '') +
+          '"><button type="button" class="fv4-cat-head" data-action="toggle-group" data-group="' +
           attr(name) +
           '" aria-expanded="' +
           (expanded ? 'true' : 'false') +
@@ -496,7 +498,9 @@
               : '<div class="fv4-cat-empty">没有工具或还没加载</div>'
             : '';
           return (
-            '<div class="fv4-cat-group"><button type="button" class="fv4-cat-head" data-action="toggle-mcp" data-server="' +
+            '<div class="fv4-cat-group' +
+            (open ? ' fv4-open' : '') +
+            '"><button type="button" class="fv4-cat-head" data-action="toggle-mcp" data-server="' +
             attr(name) +
             '" aria-expanded="' +
             (open ? 'true' : 'false') +
@@ -592,7 +596,7 @@
       '</svg>' +
       '<div class="fv4-canvas-empty"' +
       ((graph.nodes || []).length ? ' hidden' : '') +
-      '>从上方添加节点，拖右侧端口连线</div>' +
+      '><strong>还没有节点</strong><span>从节点列表添加节点，再从右侧端口拖线到目标节点</span><button type="button" class="ghost fv4-mini" data-action="show-catalog">去添加节点</button></div>' +
       '</div>' +
       '<p class="fv4-hint">拖节点移动；从右侧端口拖到目标节点连线；滚轮缩放；Delete 删除选中；双击 region/recursion 进入 body。</p>'
     );
@@ -837,13 +841,18 @@
         addPath(base + '/' + key, props[key], depth + 1);
       });
     }
-    addPath('/input', (doc.doc.contract && doc.doc.contract.input) || {}, 0);
-    Object.keys(doc.doc.contract.params || {}).forEach(function (name) {
-      addPath('/params/' + name, (doc.doc.contract.params[name] || {}).schema || {}, 0);
-    });
-    Object.keys(doc.doc.const || {}).forEach(function (name) {
-      pointers.push('/const/' + name);
-    });
+    var ancestors = ancestorIds(state, node.id);
+    var hasUpstream = Object.keys(ancestors).length > 0;
+    // 已连线的节点/边只允许取上游输出；没有上游时才退回输入与全局参数。
+    if (!hasUpstream) {
+      addPath('/input', (doc.doc.contract && doc.doc.contract.input) || {}, 0);
+      Object.keys(doc.doc.contract.params || {}).forEach(function (name) {
+        addPath('/params/' + name, (doc.doc.contract.params[name] || {}).schema || {}, 0);
+      });
+      Object.keys(doc.doc.const || {}).forEach(function (name) {
+        pointers.push('/const/' + name);
+      });
+    }
     function addOutputs(base, schema) {
       if (!schema || !isObject(schema.properties)) return;
       Object.keys(schema.properties).forEach(function (key) {
@@ -851,7 +860,6 @@
       });
     }
     var catalog = state.catalog || [];
-    var ancestors = ancestorIds(state, node.id);
     (graph.nodes || []).forEach(function (item) {
       if (item.id === node.id || !ancestors[item.id]) return;
       pointers.push('/nodes/' + item.id + '/out');
@@ -1255,7 +1263,7 @@
 
   function issues(state) {
     if (!state.issues || !state.issues.length) {
-      return '<p class="fv4-note fv4-ok">本地校验通过</p>';
+      return '<p class="fv4-note fv4-ok">校验通过</p>';
     }
     return (
       '<ol class="fv4-issues">' +
@@ -1458,14 +1466,18 @@
   }
 
   function head(state) {
-    return (
-      '<span class="fv4-doc-id">' + esc(state.doc.doc.id || '(未命名)') + '</span>' +
-      '<span class="fv4-doc-version">v' + esc(state.doc.doc.version || '') + '</span>' +
+    var doc = state.doc.doc;
+    var parts = ['<span class="fv4-doc-id">文档 ' + esc(doc.id || '未命名') + '</span>'];
+    if (doc.version) {
+      parts.push('<span class="fv4-doc-version">v' + esc(doc.version) + '</span>');
+    }
+    parts.push(
       '<span class="fv4-dirty">' +
-      (state.docDirty && state.docDirty() ? '未保存' : '已保存') +
-      '</span>' +
-      (state.message ? '<span class="fv4-message">' + esc(state.message) + '</span>' : '')
+        (state.docDirty && state.docDirty() ? '未保存' : '已保存') +
+        '</span>'
     );
+    if (state.message) parts.push('<span class="fv4-message">' + esc(state.message) + '</span>');
+    return parts.join('<span class="fv4-sep">·</span>');
   }
 
   function render(state) {

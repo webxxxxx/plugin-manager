@@ -43,23 +43,24 @@
     var schema = global.FlowV4Schema;
     if (!body || !schema || !schema.EXPRESSIONS) return;
     body.innerHTML =
-      '<table class="fv4-expr-table"><thead><tr><th>算子</th><th>说明</th><th>示例</th></tr></thead><tbody>' +
+      '<div class="fv4-expr-list">' +
+      '<div class="fv4-expr-headrow"><span>算子</span><span>说明</span><span>示例（点一下复制）</span></div>' +
       schema.EXPRESSIONS.map(function (item) {
         return (
-          '<tr><td><code>' +
+          '<div class="fv4-expr-row"><div class="fv4-expr-op"><code>' +
           esc(item.op) +
-          '</code><br><small>' +
+          '</code><small>' +
           esc(item.label) +
-          '</small></td><td>' +
+          '</small></div><div class="fv4-expr-desc">' +
           esc(item.detail) +
-          '</td><td><code class="fv4-expr-example" data-expr-example="' +
+          '</div><button type="button" class="fv4-expr-snippet" data-expr-example="' +
           esc(item.example) +
-          '">' +
+          '" title="复制示例"><code>' +
           esc(item.example) +
-          '</code></td></tr>'
+          '</code></button></div>'
         );
       }).join('') +
-      '</tbody></table>';
+      '</div>';
   }
 
   function expressionHelp(force) {
@@ -426,6 +427,14 @@
         state().disconnectMap(target.getAttribute('data-key'));
         state().validate();
         render();
+      } else if (action === 'show-catalog') {
+        if (typeof global.innerWidth === 'number' && global.innerWidth <= 900) {
+          state().setMobileTab('left');
+          render();
+        } else {
+          var search = $('fv4Search');
+          if (search) search.focus();
+        }
       } else if (action === 'canvas') {
         if (state().connect) state().cancelConnect();
         else state().clearSelection();
@@ -890,7 +899,7 @@
         try {
           open(JSON.parse(String(reader.result)));
         } catch (parseError) {
-          error('打开失败：' + parseError.message);
+          error('导入失败：' + parseError.message);
         }
       };
       reader.readAsText(file);
@@ -1030,13 +1039,37 @@
     if (!shell) return null;
     bind();
     var previous = EDITOR && EDITOR.options ? EDITOR.options : null;
+    var activeOptions = options || previous || {};
+    if (!activeOptions.validate && typeof global.api === 'function') {
+      activeOptions.validate = function (doc) {
+        return global
+          .api('/api/v1/flows/validate', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(doc)
+          })
+          .then(function (result) {
+            return ((result && result.issues) || []).map(function (issue) {
+              return {
+                code: issue.code || 'flow.validate',
+                path: issue.path || '',
+                detail: issue.detail || issue.message || ''
+              };
+            });
+          });
+      };
+    }
     var stateInstance = new global.FlowV4Interaction.FlowV4EditorState(
       input === undefined ? undefined : input,
-      options || previous || {}
+      activeOptions
     );
+    // 窄屏默认先给列表，避免一进来是一片空白画布。
+    if (typeof global.innerWidth === 'number' && global.innerWidth <= 900) {
+      stateInstance.setMobileTab('left');
+    }
     EDITOR = {
       state: stateInstance,
-      options: options || previous || {},
+      options: activeOptions,
       validateSeq: 0
     };
     if (!stateInstance.catalog || !stateInstance.catalog.length) loadCatalog(stateInstance);
@@ -1095,9 +1128,68 @@
     URL.revokeObjectURL(link.href);
     instance.doc.markSaved();
     instance.setMessage(
-      instance.subflowStack.length ? '已下载子流 JSON（根图需返回后下载）' : '已下载 JSON'
+      instance.subflowStack.length ? '已导出子流 JSON（根图需返回后导出）' : '已导出 JSON'
     );
     render();
+  }
+
+  function saveToServer() {
+    var instance = state();
+    if (!instance) return Promise.resolve(false);
+    var document = instance.doc.doc || {};
+    var id = String(document.id || '').trim();
+    if (!id) {
+      error('文档 id 为空，无法保存');
+      return Promise.resolve(false);
+    }
+    if (typeof global.api !== 'function') {
+      error('保存需要控制面 API');
+      return Promise.resolve(false);
+    }
+    var headers = { 'content-type': 'application/json' };
+    if (instance.doc.revision) headers['if-match'] = instance.doc.revision;
+    error('');
+    instance.setMessage('保存中…');
+    render();
+    var endpoint = '/api/v1/flows/' + encodeURIComponent(id) + '/definition';
+    return global
+      .api(endpoint, {
+        method: 'PUT',
+        headers: headers,
+        body: instance.doc.toText()
+      })
+      .then(function (saved) {
+        var revision = saved && (saved.revision || saved.etag);
+        if (revision !== undefined) {
+          instance.doc.markSaved(revision);
+          instance.setMessage('已保存 ' + id);
+          render();
+          return true;
+        }
+        return global
+          .api(endpoint)
+          .then(function (found) {
+            instance.doc.markSaved(found && found.revision);
+            instance.setMessage('已保存 ' + id);
+            render();
+            return true;
+          })
+          .catch(function () {
+            instance.doc.markSaved();
+            instance.setMessage('已保存 ' + id + '（revision 未刷新）');
+            render();
+            return true;
+          });
+      })
+      .catch(function (failure) {
+        var detail =
+          (failure && failure.data && failure.data.message) ||
+          (failure && failure.message) ||
+          String(failure);
+        instance.setMessage('保存失败：' + detail, true);
+        render();
+        return false;
+      });
   }
 
   function openFile() {
@@ -1109,6 +1201,7 @@
     if (!instance) return Promise.resolve([]);
     instance.validate();
     render();
+    if (instance.issues.length) tab('issues');
     var transport = EDITOR && EDITOR.options ? EDITOR.options.validate : null;
     if (!transport) return Promise.resolve(instance.issues);
     var seq = ++EDITOR.validateSeq;
@@ -1117,12 +1210,14 @@
         if (EDITOR && seq === EDITOR.validateSeq) {
           instance.setRemoteIssues(issues || []);
           render();
+          if (instance.issues.length) tab('issues');
         }
         return instance.issues;
       })
       .catch(function (failure) {
         instance.setMessage('后端校验失败：' + (failure && failure.message ? failure.message : failure));
         render();
+        tab('issues');
         return instance.issues;
       });
   }
@@ -1154,6 +1249,7 @@
   global.FlowV4EditorClose = close;
   global.FlowV4EditorExpressionHelp = expressionHelp;
   global.FlowV4EditorSave = save;
+  global.FlowV4EditorSaveToServer = saveToServer;
   global.FlowV4EditorOpenFile = openFile;
   global.FlowV4EditorValidate = validate;
   global.FlowV4EditorRun = run;

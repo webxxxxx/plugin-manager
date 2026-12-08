@@ -322,6 +322,8 @@ function run() {
     const inner = state.addNode("value");
     assert.equal(state.nodes().length, 1);
     assert.ok(state.render().canvas.includes("根图"));
+    assert.ok(state.render().canvas.includes('data-action="show-catalog"'), "empty canvas add entry");
+    assert.ok(state.render().canvas.includes("从节点列表添加节点"), "empty canvas hint");
     assert.ok(state.render().canvas.includes(region.id));
     state.leaveGraph(0);
     assert.equal(state.nodes().length, 1, "back to root");
@@ -414,6 +416,14 @@ function run() {
     state.doc.setNodeField(nodes.left.id, "join", "all");
     state.selectEdge(0);
     assert.ok(state.render().inspector.includes('data-action="edge-when"'), "edge when editor");
+    assert.ok(
+      state.render().inspector.includes("/nodes/" + state.edges()[0].from + "/out"),
+      "edge when offers upstream output"
+    );
+    assert.ok(
+      !state.render().inspector.includes('value="/input"'),
+      "edge when excludes non-upstream input"
+    );
     state.setEdgeField(0, "on", "string", "failure");
     const joinIssues = state.validate().filter(function (issue) {
       return issue.code === "flow.join.edge";
@@ -476,7 +486,10 @@ function run() {
     assert.ok(!html.catalog.includes(">全部<"), "all chip removed");
     assert.ok(html.catalog.includes('aria-expanded="false"'), "groups start collapsed");
     assert.ok(!html.catalog.includes('data-uses="http.get@1"'), "collapsed group hides rows");
+    state.toggleGroup("临时组");
     state.toggleGroup("能力");
+    assert.equal(state.leftGroups["临时组"], undefined, "only one group expanded");
+    assert.equal(state.leftGroups["能力"], true, "new group expanded");
     assert.ok(state.render().catalog.includes('data-uses="http.get@1"'), "expanded group shows uses");
     assert.ok(state.render().catalog.includes('data-action="add-row"'), "explicit add button");
     assert.ok(!state.render().catalog.includes('data-action="add-node"'), "row click no longer adds");
@@ -574,8 +587,17 @@ function run() {
     const dialog = state.render().mapDialog;
     assert.ok(dialog.includes("/nodes/" + src.id + "/out"), "ancestor output listed");
     assert.ok(!dialog.includes("/nodes/" + other.id + "/out"), "unconnected node hidden");
-    assert.ok(dialog.includes("/input"), "input stays available");
+    assert.ok(!dialog.includes('data-pointer="/input"'), "connected node hides input params");
     state.closeMapDialog();
+    const loose = state.addNode("task");
+    state.doc.setNodeField(loose.id, "uses", "http.get@1");
+    state.openMapDialog(loose.id, "in");
+    assert.ok(
+      state.render().mapDialog.includes('data-pointer="/input"'),
+      "unconnected node keeps input params"
+    );
+    state.closeMapDialog();
+    state.selectNode(node.id);
     state.doc.setNodePath(node.id, ["in", "url"], { $from: "/input" });
     const html = state.render().inspector;
     assert.ok(html.includes("fv4-map-slot"), "mapping value slot");
