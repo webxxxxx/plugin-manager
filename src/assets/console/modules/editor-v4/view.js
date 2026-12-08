@@ -977,6 +977,21 @@
     return seen;
   }
 
+  /// 当前 graph 所在的最内层 recursion；body 里的 /frame/input 由它提供。
+  function enclosingRecursion(state) {
+    var graph = state.doc.graph();
+    var found = null;
+    (state.graphPath || []).forEach(function (id) {
+      var node = (graph.nodes || []).filter(function (item) {
+        return item.id === id;
+      })[0];
+      if (!node) return;
+      if (node.kind === 'recursion') found = node;
+      if (isObject(node.body)) graph = node.body;
+    });
+    return found;
+  }
+
   function availablePointers(state, node, section) {
     var doc = state.doc;
     var graph = graphOf(state);
@@ -1022,12 +1037,31 @@
         });
       }
     });
-    if (section === 'out' && node.kind === 'task') {
+    // recursion body 的 frame 输入：初值与 next 的键都能引用。
+    var recursion = enclosingRecursion(state);
+    if (recursion) {
+      pointers.push('/frame/input');
+      var frameKeys = [];
+      Object.keys(isObject(recursion.in) ? recursion.in : {}).forEach(function (key) {
+        frameKeys.push(key);
+      });
+      Object.keys(isObject(recursion.next) ? recursion.next : {}).forEach(function (key) {
+        if (frameKeys.indexOf(key) < 0) frameKeys.push(key);
+      });
+      frameKeys.forEach(function (key) {
+        pointers.push('/frame/input/' + key);
+      });
+    }
+    if (section === 'out' && (node.kind === 'task' || node.kind === 'human')) {
       pointers.push('/reply');
-      var own = catalog.filter(function (candidate) {
-        return candidate.uses === node.uses;
-      })[0];
-      addOutputs('/reply', own && own.outputSchema);
+      if (node.kind === 'task') {
+        var own = catalog.filter(function (candidate) {
+          return candidate.uses === node.uses;
+        })[0];
+        addOutputs('/reply', own && own.outputSchema);
+      } else {
+        addOutputs('/reply', node.form && node.form.schema);
+      }
     }
     return pointers;
   }

@@ -15,7 +15,7 @@
   var COMPARISONS = ['$eq', '$ne', '$lt', '$le', '$gt', '$ge'];
   var LOGIC = ['$and', '$or', '$not'];
   var ARITHMETIC = ['$add', '$sub', '$mul', '$div', '$mod'];
-  var ROOTS = ['input', 'params', 'const', 'nodes', 'reply'];
+  var ROOTS = ['input', 'params', 'const', 'nodes', 'reply', 'frame'];
 
   var isObject = global.FlowV4Util.isObject;
   var clone = global.FlowV4Util.clone;

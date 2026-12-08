@@ -133,6 +133,9 @@ async function run() {
     const loaded = Model.FlowV4Doc.fromJSON(readFileSync(fixturePath, "utf8"));
     assert.deepEqual(plain(loaded.toJSON()), plain(fixture));
     assert.deepEqual(plain(Validate.local(loaded, { catalog: CATALOG })), []);
+    // 仓库样例能正常跑；编辑器校验也必须同口径（recursion frame + human reply）。
+    const sample = JSON.parse(readFileSync(join(ROOT, "samples/flows/aggregate.flow.json"), "utf8"));
+    assert.deepEqual(plain(Validate.local(sample, { catalog: CATALOG })), []);
     // 加载持久化 layout 后位置可读；读 layout 不应把文档标脏。
     const layoutDoc = linearDoc().doc;
     layoutDoc.setDocPath(["layout"], { schema: 1, positions: { fetch: { x: 7, y: 8 } } });
@@ -234,6 +237,14 @@ async function run() {
     assert.deepEqual(codes(Validate.local(valueDoc.doc, { catalog: CATALOG })), [
       "editor.mapping.pointer @/graph/nodes/summary/out/x/$from"
     ]);
+
+    // /frame 只在 recursion body 里有作用域。
+    doc.setNodePath("fetch", ["in"], { url: Mapping.field("/input/url") });
+    doc.setNodePath("fetch", ["out"], { x: Mapping.field("/frame/input/n") });
+    assert.deepEqual(codes(Validate.local(doc, { catalog: CATALOG })), [
+      "editor.mapping.pointer @/graph/nodes/fetch/out/x/$from"
+    ]);
+    doc.setNodePath("fetch", ["out"], undefined);
 
     // 边的 on 枚举与 interface 为空对象/空值都不该静默通过或抛异常。
     const edgeDoc = linearDoc();
