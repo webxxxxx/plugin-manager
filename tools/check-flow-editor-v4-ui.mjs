@@ -359,7 +359,17 @@ function run() {
     state.selectNode(nodes.fetch.id);
     const outHtml = state.render().inspector;
     assert.ok(outHtml.includes("/reply/title"), "reply child pointer offered");
-    assert.ok(outHtml.includes("/nodes/" + nodes.left.id + "/out/branch"), "node output child pointer offered");
+    assert.ok(
+      !outHtml.includes("/nodes/" + nodes.left.id + "/out/branch"),
+      "downstream output hidden"
+    );
+    state.selectNode(nodes.left.id);
+    state.openMapDialog(nodes.left.id, "out");
+    assert.ok(
+      state.render().mapDialog.includes("/nodes/" + nodes.fetch.id + "/out"),
+      "ancestor output offered"
+    );
+    state.closeMapDialog();
 
     // 平行边：同一对节点允许不同 on，但同 on 拒绝。
     state.selectEdge(0);
@@ -547,6 +557,32 @@ function run() {
     assert.equal(state.leaveSubflow(), true);
     assert.equal(state.doc.doc.id, parentId, "parent doc restored");
     assert.ok(!state.render().canvas.includes('data-action="back"'), "no back entry at root");
+  }
+
+  // ---- 映射只列已连上游；单行映射 + 图标 --------------------------------
+  {
+    const state = newState();
+    const src = state.addNode("value");
+    state.doc.setNodePath(src.id, ["out"], { v: 1 });
+    const other = state.addNode("value");
+    state.doc.setNodePath(other.id, ["out"], { v: 2 });
+    const node = state.addNode("task");
+    state.doc.setNodeField(node.id, "uses", "http.get@1");
+    connect(state, src.id, node.id);
+    state.selectNode(node.id);
+    state.openMapDialog(node.id, "in");
+    const dialog = state.render().mapDialog;
+    assert.ok(dialog.includes("/nodes/" + src.id + "/out"), "ancestor output listed");
+    assert.ok(!dialog.includes("/nodes/" + other.id + "/out"), "unconnected node hidden");
+    assert.ok(dialog.includes("/input"), "input stays available");
+    state.closeMapDialog();
+    state.doc.setNodePath(node.id, ["in", "url"], { $from: "/input" });
+    const html = state.render().inspector;
+    assert.ok(html.includes("fv4-map-slot"), "mapping value slot");
+    assert.ok(html.includes("fv4-icon-btn"), "icon buttons");
+    assert.ok(html.includes('data-action="open-map-dialog"'), "reference icon");
+    assert.ok(html.includes('data-action="map-remove"'), "delete icon");
+    assert.ok(html.includes('data-action="map-add"'), "add icon");
   }
 
   // ---- MCP 目录 -----------------------------------------------------------
@@ -978,7 +1014,7 @@ if (process.argv.includes("--self-test")) {
   ) {
     throw new Error("self-test: missing region.next field still passed");
   }
-  if (noMapEntryRun.status === 0 || !String(noMapEntryRun.stderr).includes("reference entry")) {
+  if (noMapEntryRun.status === 0 || !String(noMapEntryRun.stderr).includes("reference")) {
     throw new Error("self-test: missing map reference entry still passed");
   }
   if (noFromRun.status === 0 || !String(noFromRun.stderr).includes("expression reference has $from")) {
