@@ -1054,6 +1054,10 @@
       input === undefined ? undefined : input,
       activeOptions
     );
+    // 窄屏默认先给列表，避免一进来是一片空白画布。
+    if (typeof global.innerWidth === 'number' && global.innerWidth <= 900) {
+      stateInstance.setMobileTab('left');
+    }
     EDITOR = {
       state: stateInstance,
       options: activeOptions,
