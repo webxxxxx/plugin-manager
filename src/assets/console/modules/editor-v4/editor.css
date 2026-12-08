@@ -28,7 +28,8 @@
 .fv4-cat-main { display:flex; flex-direction:column; min-width:0; flex:1 1 auto; }
 .fv4-cat-name { font-size:12.5px; font-weight:600; color:var(--text); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .fv4-cat-desc { font-family:var(--mono); font-size:10.5px; color:var(--faint); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.fv4-cat-add { color:var(--brand); font-weight:800; padding:0 2px; }
+.fv4-cat-add { color:var(--brand); font-weight:800; padding:0 4px; border:none; background:none; cursor:pointer; font:inherit; }
+.fv4-cat-row.fv4-row-selected { border-color:#b9caf3; background:var(--brand-soft); }
 .fv4-cat-tag { font-size:10px; border-radius:999px; padding:1px 6px; background:#eef2f8; color:#5a6879; font-weight:600; }
 .fv4-effect-write { background:#fff2e8; color:#9a5a18; }
 .fv4-cat-empty { color:var(--faint); font-size:12px; padding:8px 6px; }
@@ -118,3 +119,51 @@
 /* 选中节点/连线后的操作条。 */
 .fv4-tools { display:flex; flex-wrap:wrap; gap:6px; margin:0 0 10px; }
 .fv4-tools .fv4-mini { height:26px; }
+
+/* 连线命中区 / 选中后的中点删除按钮；节点右上角操作条。 */
+.fv4-edge-hit { fill:none; stroke:transparent; stroke-width:16; cursor:pointer; }
+.fv4-edge-delete { cursor:pointer; }
+.fv4-edge-delete circle { fill:#fff; stroke:var(--danger); stroke-width:1.6; }
+.fv4-edge-delete text { fill:var(--danger); font-size:12px; text-anchor:middle; font-weight:700; }
+.fv4-node-tools { opacity:0; transition:opacity .12s; }
+.fv4-node.fv4-selected .fv4-node-tools { opacity:1; }
+.fv4-tool { cursor:pointer; }
+.fv4-tool rect { fill:#fff; stroke:#d9e1ee; stroke-width:1.2; }
+.fv4-tool:hover rect { stroke:var(--brand); }
+.fv4-tool text { fill:#5d6a7c; font-size:12px; text-anchor:middle; font-weight:700; }
+.fv4-tool-close:hover rect { stroke:var(--danger); }
+.fv4-tool-close:hover text { fill:var(--danger); }
+
+/* 参数映射：字段行高亮（引用走手行尾按钮/弹框）。 */
+.fv4-map-row.fv4-map-over { border-color:var(--brand); background:var(--brand-soft); }
+
+/* 表达式：插入算子、自动补全、参考面板。 */
+.fv4-expr-insert { width:100%; border:1px solid #dfe6f1; border-radius:8px; padding:3px 6px; font:inherit; font-size:11.5px; background:#fff; color:var(--muted); }
+.fv4-expr-suggest { position:fixed; z-index:40; min-width:180px; max-height:220px; overflow:auto; background:#fff; border:1px solid #dbe5f4; border-radius:10px; box-shadow:0 8px 24px rgba(30,50,90,.14); padding:4px; }
+.fv4-expr-suggest button { display:flex; align-items:baseline; gap:6px; width:100%; border:none; background:none; padding:4px 6px; border-radius:6px; font:inherit; cursor:pointer; text-align:left; }
+.fv4-expr-suggest button:hover { background:#f3f6fb; }
+.fv4-expr-suggest code { color:var(--brand); font-size:11.5px; }
+.fv4-expr-suggest small { color:var(--muted); font-size:10.5px; }
+.fv4-expr-help { position:fixed; inset:0; z-index:50; display:flex; align-items:center; justify-content:center; background:rgba(15,25,40,.28); }
+.fv4-expr-card { width:min(760px,92vw); max-height:80vh; overflow:auto; background:var(--surface); border-radius:14px; box-shadow:0 18px 48px rgba(20,35,60,.24); padding:14px 16px; }
+.fv4-expr-head { display:flex; align-items:center; justify-content:space-between; margin-bottom:6px; }
+.fv4-expr-table { width:100%; border-collapse:collapse; font-size:12px; }
+.fv4-expr-table th, .fv4-expr-table td { text-align:left; vertical-align:top; border-bottom:1px solid var(--line-soft); padding:6px 8px; }
+.fv4-expr-table th { color:var(--muted); font-weight:600; }
+.fv4-expr-table code { font-family:var(--mono); color:var(--brand); font-size:11.5px; }
+.fv4-expr-example { display:inline-block; cursor:copy; background:#f7faff; border:1px solid #e3ebf8; border-radius:6px; padding:2px 5px; word-break:break-all; }
+.fv4-expr-table small { color:var(--faint); }
+
+/* 参数引用入口与可视化映射弹框。 */
+.fv4-map-dialog { position:fixed; inset:0; z-index:60; display:flex; align-items:center; justify-content:center; background:rgba(15,25,40,.3); }
+.fv4-map-card { width:min(900px,94vw); max-height:84vh; overflow:auto; background:var(--surface); border-radius:14px; box-shadow:0 18px 48px rgba(20,35,60,.24); padding:14px 16px; }
+.fv4-map-columns { display:grid; grid-template-columns:220px minmax(0,1fr) 220px; gap:10px; position:relative; min-height:260px; }
+.fv4-map-side { display:flex; flex-direction:column; gap:4px; max-height:52vh; overflow:auto; }
+.fv4-map-pick { text-align:left; border:1px solid #e3e9f2; background:#fff; border-radius:7px; padding:4px 6px; font-family:var(--mono); font-size:11px; cursor:pointer; overflow:hidden; text-overflow:ellipsis; }
+.fv4-map-pick.on { border-color:var(--brand); background:var(--brand-soft); color:var(--brand); }
+.fv4-map-wires { width:100%; height:100%; min-height:260px; }
+.fv4-map-wires line { stroke:var(--brand); stroke-width:1.6; }
+.fv4-map-cut { cursor:pointer; }
+.fv4-map-cut rect { fill:#fff; stroke:var(--danger); }
+.fv4-map-cut text { fill:var(--danger); font-size:11px; text-anchor:middle; font-weight:700; }
+.fv4-map-visual { display:flex; justify-content:flex-end; margin:0 0 4px; }

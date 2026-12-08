@@ -79,6 +79,9 @@
 
   var GRAPH_FIELD = { key: 'body', label: 'body 图', type: 'graph', required: false };
 
+  // subflow 只执行 timeout/retry；cache/gate/stream 由加载期拒绝，不放进表单。
+  var SUBFLOW_POLICY_FIELDS = POLICY_FIELDS.slice(0, 2);
+
   var KIND_FIELDS = {
     task: [
       {
@@ -116,13 +119,15 @@
         help: 'loop 模式必填'
       },
       { key: 'state', label: '循环状态', type: 'mapping' },
+      { key: 'next', label: '下一轮输入', type: 'mapping' },
       { key: 'interval_ms', label: '循环间隔（ms）', type: 'integer', min: 0 }
     ],
     subflow: [
       { key: 'flow', label: '子流 id', type: 'string', required: true },
       { key: 'version', label: '版本', type: 'string' },
       { key: 'in', label: '输入映射', type: 'mapping', default: {} },
-      { key: 'out', label: '输出映射', type: 'mapping' }
+      { key: 'out', label: '输出映射', type: 'mapping' },
+      { key: 'policy', label: '调用策略', type: 'object', fields: POLICY_FIELDS }
     ],
     recursion: [
       {
@@ -133,7 +138,10 @@
         required: true,
         default: 'iterate'
       },
+      { key: 'in', label: '首轮状态', type: 'mapping' },
       { key: 'max', label: '最大轮数', type: 'integer', min: 1 },
+      { key: 'max_depth', label: '最大深度（recurse）', type: 'integer', min: 1, max: 64 },
+      { key: 'max_calls', label: '总调用上限', type: 'integer', min: 1, max: 10000 },
       { key: 'base', label: '初始值', type: 'mapping' },
       { key: 'base_out', label: '初始值映射', type: 'mapping' },
       { key: 'measure', label: '度量', type: 'mapping' },
@@ -255,12 +263,36 @@
     };
   }
 
+  // 表达式参考：编辑器「表达式参考」面板与输入补全共用这一份表。
+  var EXPRESSIONS = [
+    { op: '$from', label: '引用字段', detail: '按 JSON Pointer 取一个值', example: '{"$from": "/input/url"}' },
+    { op: '$exists', label: '存在判断', detail: '指针存在则为 true；读失败节点输出前先守卫', example: '{"$exists": "/nodes/a/out"}' },
+    { op: '$len', label: '长度', detail: '数组/字符串长度，返回整数', example: '{"$len": {"$from": "/input/items"}}' },
+    { op: '$if', label: '条件选择', detail: '三个操作数：条件、为真值、为假值', example: '{"$if": [{"$eq": [1, 1]}, "yes", "no"]}' },
+    { op: '$default', label: '默认值', detail: '两个操作数：主值、主值缺失时的回退值', example: '{"$default": [{"$from": "/input/x"}, "fallback"]}' },
+    { op: '$eq', label: '相等', detail: '比较两个操作数是否相等', example: '{"$eq": [{"$from": "/nodes/a/out"}, true]}' },
+    { op: '$ne', label: '不等', detail: '比较两个操作数是否不相等', example: '{"$ne": [{"$from": "/input/x"}, 0]}' },
+    { op: '$lt', label: '小于', detail: '数字/字符串比较', example: '{"$lt": [{"$from": "/input/n"}, 10]}' },
+    { op: '$le', label: '小于等于', detail: '数字/字符串比较', example: '{"$le": [{"$from": "/input/n"}, 10]}' },
+    { op: '$gt', label: '大于', detail: '数字/字符串比较', example: '{"$gt": [{"$from": "/input/n"}, 0]}' },
+    { op: '$ge', label: '大于等于', detail: '数字/字符串比较', example: '{"$ge": [{"$from": "/input/n"}, 0]}' },
+    { op: '$and', label: '逻辑与', detail: '操作数数组全为 true 才为 true', example: '{"$and": [{"$exists": "/input/a"}, {"$gt": [{"$from": "/input/a"}, 0]}]}' },
+    { op: '$or', label: '逻辑或', detail: '操作数数组任一为 true 即为 true', example: '{"$or": [{"$eq": [{"$from": "/input/x"}, 1]}, {"$eq": [{"$from": "/input/x"}, 2]}]}' },
+    { op: '$not', label: '逻辑非', detail: '一个布尔操作数取反', example: '{"$not": {"$exists": "/input/x"}}' },
+    { op: '$add', label: '加', detail: '两个数字操作数相加', example: '{"$add": [{"$from": "/input/a"}, 1]}' },
+    { op: '$sub', label: '减', detail: '两个数字操作数相减', example: '{"$sub": [{"$from": "/input/a"}, 1]}' },
+    { op: '$mul', label: '乘', detail: '两个数字操作数相乘', example: '{"$mul": [{"$from": "/input/a"}, 2]}' },
+    { op: '$div', label: '除', detail: '两个数字操作数相除', example: '{"$div": [{"$from": "/input/a"}, 2]}' },
+    { op: '$mod', label: '取余', detail: '两个数字操作数取余', example: '{"$mod": [{"$from": "/input/a"}, 2]}' }
+  ];
+
   global.FlowV4Schema = {
     NODE_KINDS: NODE_KINDS,
     KIND_LABELS: KIND_LABELS,
     COMMON_FIELDS: COMMON_FIELDS,
     KIND_FIELDS: KIND_FIELDS,
     EDGE_FIELDS: EDGE_FIELDS,
+    EXPRESSIONS: EXPRESSIONS,
     fieldsOf: fieldsOf,
     fieldOf: fieldOf,
     defaultFor: defaultFor,
