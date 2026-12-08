@@ -22,7 +22,7 @@
 //! 仍应自己早停，否则它只是在返回后被判超时。
 
 use std::cell::Cell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::rc::Rc;
 
@@ -209,11 +209,17 @@ pub fn run_with_catalog<R: CapabilityRouter>(
                 }
             };
             let prepared = prepare(doc, &resolved, catalog)?;
+            // recursion body 的节点事件带帧前缀（`<prefix>/<id>`）；恢复判断
+            // 必须按去掉前缀后的逻辑 id 匹配，否则 in-flight 的非幂等写会漏检。
+            let started: BTreeSet<&str> = log
+                .view()
+                .nodes
+                .iter()
+                .filter(|(_, node)| node.state == NodeState::Started)
+                .map(|(id, _)| logical_node_id(id))
+                .collect();
             let unsafe_in_flight = prepared.iter().any(|(id, plan)| {
-                log.view()
-                    .nodes
-                    .get(id)
-                    .is_some_and(|node| node.state == NodeState::Started)
+                started.contains(id.as_str())
                     && matches!(plan, NodePlan::Task { binding, .. } if !binding.retry_safe())
             });
             if unsafe_in_flight {
@@ -372,7 +378,7 @@ fn prepare_graph(
                         .policy
                         .retry
                         .as_ref()
-                        .is_some_and(|retry| retry.attempts.unwrap_or(0) > 0)
+                        .is_some_and(|retry| retry.attempts.unwrap_or(1) > 1)
                 {
                     return Err(EngineError::Unsupported(format!(
                         "subflow policy（节点 {}）的 timeout/retry/gate/stream 归 P3；cache 在加载期拒绝",
@@ -1932,6 +1938,11 @@ fn frame_event_id(prefix: Option<&str>, id: &str) -> String {
         Some(prefix) => format!("{prefix}/{id}"),
         None => id.to_string(),
     }
+}
+
+/// 去掉帧前缀后的图节点 id；用于 run 视图与 prepare 的对齐。
+fn logical_node_id(id: &str) -> &str {
+    id.rsplit_once('/').map(|(_, id)| id).unwrap_or(id)
 }
 
 /// 帧前缀：嵌套时叠加 `parent/<node>#<frame>`。

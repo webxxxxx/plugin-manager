@@ -11,12 +11,12 @@ use crate::flow::binding::{Bindings, ResolvedBinding};
 use crate::flow::compile::{self, Plan};
 use crate::flow::doc::{Effect, FlowDoc};
 use crate::flow::engine::{run, run_with_catalog, EngineError, FlowCatalog};
-use crate::flow::event::{EventKind, NodeStarted, RunQueued};
+use crate::flow::event::{EventKind, NodeStarted, RunBound, RunQueued};
 use crate::flow::journal::{FsyncMode, JournalConfig, JournalLimit, JournalStore, OnExceed};
 use crate::flow::policy::{CallCache, SystemClock};
 use crate::flow::provider::{CallContext, CallError, Retry};
-use crate::flow::run::{NodeState, RunError, RunStatus, RunView};
-use crate::flow::runlog::{replay, RunLog};
+use crate::flow::run::{NodeState, PauseReason, RunError, RunStatus, RunView};
+use crate::flow::runlog::{recover, replay, RunLog};
 use crate::flow::validate;
 use crate::platform::test_support::TempDir;
 
@@ -913,6 +913,19 @@ fn a_recursion_node_can_feed_a_downstream_node() {
     let view = drive(&mut log, &doc, &plan, &mut FakeRouter::ok(Value::Null)).expect("run");
     assert_eq!(view.status, RunStatus::Succeeded);
     assert_eq!(view.output, Some(json!({"y": 2})));
+    let events = fixture.store.read("r-1").expect("read").events;
+    let started: Vec<String> = events
+        .iter()
+        .filter_map(|event| match &event.kind {
+            EventKind::NodeStarted(started) => Some(started.node.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        started.contains(&"after".to_string()),
+        "前缀未恢复：{started:?}"
+    );
+    assert!(!started.iter().any(|id| id.ends_with("/after")));
 }
 
 #[test]
@@ -1169,8 +1182,111 @@ fn a_subflow_policy_is_rejected_before_any_event() {
     );
     let fixture = fixture();
     let mut log = start(&fixture, Value::Null);
-    let error =
-        drive(&mut log, &doc, &plan, &mut FakeRouter::ok(Value::Null)).expect_err("subflow policy");
+    let catalog = Catalog::default();
+    let error = run_with_catalog(
+        &mut log,
+        &doc,
+        &plan,
+        &mut FakeRouter::ok(Value::Null),
+        &mut SystemClock,
+        &mut CallCache::new(),
+        Some(&catalog),
+        AT,
+    )
+    .expect_err("subflow policy");
+    assert!(matches!(error, EngineError::Unsupported(_)));
+    assert_eq!(fixture.store.read("r-1").expect("read").events.len(), 1);
+}
+
+#[test]
+fn a_prefixed_in_flight_write_blocks_resume() {
+    let (doc, plan) = doc(
+        json!([{
+            "id": "poll",
+            "kind": "recursion",
+            "mode": "iterate",
+            "in": {"x": 1},
+            "until": {"$eq": [1, 1]},
+            "max": 2,
+            "body": {
+                "nodes": [{
+                    "id": "call",
+                    "kind": "task",
+                    "uses": "write@1",
+                    "in": {"x": {"$from": "/frame/input/x"}}
+                }],
+                "edges": []
+            }
+        }]),
+        json!([{"from": "poll", "to": "poll"}]),
+    );
+    let fixture = fixture();
+    let binding = ResolvedBinding {
+        provider: "fake".into(),
+        version: "1.0.0".into(),
+        effect: Effect::Write,
+        idempotent: false,
+        stream: false,
+    };
+    {
+        let mut log = start(&fixture, Value::Null);
+        log.append(
+            EventKind::RunBound(RunBound {
+                bindings: BTreeMap::from([("write@1".to_string(), binding)]),
+            }),
+            AT,
+        )
+        .expect("bound");
+        log.append(EventKind::RunStarted, AT).expect("started");
+        log.append(
+            EventKind::NodeStarted(NodeStarted {
+                node: "poll#1/call".into(),
+                attempt: 1,
+                admission: None,
+            }),
+            AT,
+        )
+        .expect("in flight");
+        log.commit().expect("commit");
+    }
+    let recovered = recover(&fixture.store, "r-1", AT).expect("recover");
+    assert_eq!(recovered.pause_reason, Some(PauseReason::Interrupted));
+
+    let before = fixture.store.read("r-1").expect("read").events.len();
+    let mut log = RunLog::open(&fixture.store, "r-1").expect("open");
+    let view = run(&mut log, &doc, &plan, &mut FakeRouter::ok(Value::Null), AT).expect("run");
+    assert_eq!(view.status, RunStatus::Paused);
+    assert_eq!(
+        fixture.store.read("r-1").expect("read").events.len(),
+        before,
+        "不安全 in-flight 写不应写 run.resumed"
+    );
+}
+
+#[test]
+fn a_subflow_retry_is_rejected_before_any_event() {
+    let (doc, plan) = doc(
+        json!([{
+            "id": "call",
+            "kind": "subflow",
+            "flow": "other",
+            "policy": {"retry": {"attempts": 2}}
+        }]),
+        json!([]),
+    );
+    let fixture = fixture();
+    let mut log = start(&fixture, Value::Null);
+    let error = run_with_catalog(
+        &mut log,
+        &doc,
+        &plan,
+        &mut FakeRouter::ok(Value::Null),
+        &mut SystemClock,
+        &mut CallCache::new(),
+        Some(&Catalog::default()),
+        AT,
+    )
+    .expect_err("subflow retry");
     assert!(matches!(error, EngineError::Unsupported(_)));
     assert_eq!(fixture.store.read("r-1").expect("read").events.len(), 1);
 }
