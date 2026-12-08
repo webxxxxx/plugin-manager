@@ -451,7 +451,9 @@
         state().selectEdge(Number(target.getAttribute('data-edge')));
         render();
       } else if (action === 'add-row') {
-        if (target.getAttribute('data-add-mcp')) {
+        if (target.getAttribute('data-add-subflow')) {
+          state().addSubflowNode(target.getAttribute('data-add-subflow'));
+        } else if (target.getAttribute('data-add-mcp')) {
           state().addMcpTool(target.getAttribute('data-add-server'), target.getAttribute('data-add-tool'));
         } else if (target.getAttribute('data-add-uses')) {
           state().addFromRow({ uses: target.getAttribute('data-add-uses') });
@@ -833,7 +835,9 @@
         : null;
       if (addButton) {
         event.preventDefault();
-        if (addButton.getAttribute('data-add-mcp')) {
+        if (addButton.getAttribute('data-add-subflow')) {
+          state().addSubflowNode(addButton.getAttribute('data-add-subflow'));
+        } else if (addButton.getAttribute('data-add-mcp')) {
           state().addMcpTool(
             addButton.getAttribute('data-add-server'),
             addButton.getAttribute('data-add-tool')
@@ -1034,6 +1038,20 @@
       });
   }
 
+  function loadFlows(instance) {
+    if (typeof global.api !== 'function') return;
+    global
+      .api('/api/v1/flows')
+      .then(function (body) {
+        if (!EDITOR || EDITOR.state !== instance) return;
+        instance.setFlows(body && Array.isArray(body.flows) ? body.flows : []);
+        render();
+      })
+      .catch(function () {
+        // 流列表加载失败不阻塞编辑；仍可手动填 flow id。
+      });
+  }
+
   function open(input, options) {
     var shell = $('fv4Editor');
     if (!shell) return null;
@@ -1073,6 +1091,7 @@
       validateSeq: 0
     };
     if (!stateInstance.catalog || !stateInstance.catalog.length) loadCatalog(stateInstance);
+    if (!stateInstance.flows || !stateInstance.flows.length) loadFlows(stateInstance);
     loadMcp(stateInstance);
     shell.classList.remove('hidden');
     document.documentElement.classList.add('fe-open');

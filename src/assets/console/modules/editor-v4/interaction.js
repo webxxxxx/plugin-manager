@@ -110,6 +110,7 @@
       this.doc.setDocField('version', '0.1.0');
     }
     this.catalog = options.catalog || [];
+    this.flows = options.flows || [];
     this.query = '';
     this.kind = 'capability';
     this.leftSelected = null;
@@ -192,6 +193,19 @@
     this.selection = { kind: 'node', id: id };
     this.message = '已添加 ' + kind + ' 节点';
     return node;
+  };
+
+  FlowV4EditorState.prototype.setFlows = function (flows) {
+    this.flows = (Array.isArray(flows) ? flows : []).filter(function (flow) {
+      return flow && typeof flow.id === 'string' && flow.id;
+    });
+    return this;
+  };
+
+  /// 直接添加一个引用已定义流的 subflow 节点。
+  FlowV4EditorState.prototype.addSubflowNode = function (flowId) {
+    if (!flowId) return null;
+    return this.addNode('subflow', undefined, undefined, { flow: flowId });
   };
 
   /// 左侧列表的一行：能力行生成带 uses 的 task，节点类型行按 kind 创建。

@@ -333,6 +333,10 @@
 
   function kindSection(state) {
     var query = String(state.query || '').trim().toLowerCase();
+    var flows = (state.flows || []).filter(function (flow) {
+      if (!query) return true;
+      return (String(flow.id) + ' ' + String(flow.desc || '')).toLowerCase().indexOf(query) >= 0;
+    });
     return (
       '<div class="fv4-cat-section" data-role="kinds">' +
       '<div class="fv4-cat-title">节点</div>' +
@@ -363,6 +367,32 @@
           );
         })
         .join('') +
+      (flows.length
+        ? '<div class="fv4-cat-title">已有流</div>' +
+          flows
+            .map(function (flow) {
+              return (
+                '<div class="fv4-cat-row fv4-cat-flow" data-flow-row="' +
+                attr(flow.id) +
+                '" title="' +
+                attr(flow.desc || flow.id) +
+                '"><span class="fv4-cat-main"><span class="fv4-cat-name">' +
+                esc(flow.id) +
+                '</span><span class="fv4-cat-desc">' +
+                esc(flow.desc || '') +
+                '</span></span>' +
+                (flow.state
+                  ? '<span class="fv4-cat-tag">' + esc(flow.state) + '</span>'
+                  : '') +
+                '<button type="button" class="fv4-cat-add" data-action="add-row" data-add-subflow="' +
+                attr(flow.id) +
+                '" title="添加为子流" aria-label="添加 ' +
+                attr(flow.id) +
+                ' 为子流">＋</button></div>'
+              );
+            })
+            .join('')
+        : '') +
       '</div>'
     );
   }
