@@ -129,6 +129,42 @@
     return '<div class="fv4-breadcrumb">' + parts.join('') + '</div>';
   }
 
+  function nodeTools(state, node) {
+    if (!selected(state, 'node', node.id)) return '';
+    var buttons = [
+      '<g class="fv4-tool" data-action="duplicate-node" role="button" tabindex="0" aria-label="复制节点"><title>复制节点</title><rect width="22" height="20" rx="6"></rect><text x="11" y="14">⧉</text></g>'
+    ];
+    if (node.kind === 'region' || node.kind === 'recursion') {
+      buttons.push(
+        '<g class="fv4-tool" data-action="enter-body" data-node="' +
+          attr(node.id) +
+          '" role="button" tabindex="0" aria-label="展开分组"><title>展开分组</title><rect width="22" height="20" rx="6"></rect><text x="11" y="14">▸</text></g>'
+      );
+    } else if (node.kind === 'subflow') {
+      buttons.push(
+        '<g class="fv4-tool" data-action="enter-subflow" data-node="' +
+          attr(node.id) +
+          '" data-flow="' +
+          attr(node.flow) +
+          '" role="button" tabindex="0" aria-label="展开子流"><title>展开子流</title><rect width="22" height="20" rx="6"></rect><text x="11" y="14">▸</text></g>'
+      );
+    }
+    buttons.push(
+      '<g class="fv4-tool fv4-tool-close" data-action="delete-selection" role="button" tabindex="0" aria-label="删除节点"><title>删除节点</title><rect width="22" height="20" rx="6"></rect><text x="11" y="14">✕</text></g>'
+    );
+    return (
+      '<g class="fv4-node-tools" transform="translate(' +
+      (NODE_W - buttons.length * 24) +
+      ',-27)">' +
+      buttons
+        .map(function (html, index) {
+          return '<g transform="translate(' + index * 24 + ',0)">' + html + '</g>';
+        })
+        .join('') +
+      '</g>'
+    );
+  }
+
   function nodeSvg(state, boxes, key, node) {
     var box = boxes[node.id];
     if (!box) return '';
@@ -180,6 +216,7 @@
         ? '<circle class="fv4-issue-dot" cx="' + (NODE_W - 12) + '" cy="12" r="5"></circle>'
         : '') +
       ports +
+      nodeTools(state, node) +
       '</g>'
     );
   }
@@ -195,12 +232,18 @@
     var label = edge.on && edge.on !== 'success' ? edge.on : '';
     if (edge.when !== undefined) label = (label ? label + ' · ' : '') + 'when';
     var mid = edgeMidpoint(from, to);
+    var selected =
+      state.selection && state.selection.kind === 'edge' && state.selection.index === index;
     return (
       '<g class="' +
       classes.join(' ') +
       '" data-action="edge" data-edge="' +
       index +
       '">' +
+      // 加宽的透明命中区：细线本身不好点（旧版整条边可点）。
+      '<path class="fv4-edge-hit" d="' +
+      edgePath(from, to) +
+      '"></path>' +
       '<path class="fv4-edge-line" d="' +
       edgePath(from, to) +
       '"></path>' +
@@ -212,6 +255,19 @@
           '">' +
           esc(label) +
           '</text>'
+        : '') +
+      (selected
+        ? '<g class="fv4-edge-delete" data-action="delete-edge" data-edge="' +
+          index +
+          '" role="button" tabindex="0" aria-label="删除连线"><circle cx="' +
+          mid.x +
+          '" cy="' +
+          mid.y +
+          '" r="10"></circle><text x="' +
+          mid.x +
+          '" y="' +
+          (mid.y + 4) +
+          '">✕</text></g>'
         : '') +
       '</g>'
     );
@@ -237,11 +293,16 @@
   }
 
   function kindSection(state) {
+    var query = String(state.query || '').trim().toLowerCase();
     return (
       '<div class="fv4-cat-section" data-role="kinds">' +
       '<div class="fv4-cat-title">节点</div>' +
       schemaOf()
-        .NODE_KINDS.map(function (kind) {
+        .NODE_KINDS.filter(function (kind) {
+          if (!query) return true;
+          return (kindLabel(kind) + ' ' + kind).toLowerCase().indexOf(query) >= 0;
+        })
+        .map(function (kind) {
           return (
             '<div class="fv4-cat-row fv4-cat-kind" draggable="true" data-action="add-node" data-kind="' +
             attr(kind) +
@@ -278,7 +339,7 @@
     var open = state.leftGroups || {};
     return names
       .map(function (name) {
-        var expanded = open[name] !== false;
+        var expanded = open[name] === true;
         var body = expanded
           ? groups[name]
               .map(function (row) {
@@ -323,10 +384,23 @@
 
   function mcpSection(state) {
     var servers = state.mcpServers || [];
-    if (!servers.length) return '';
+    var query = String(state.query || '').trim().toLowerCase();
+    if (!servers.length) return '<div class="fv4-cat-empty">没有 MCP server（在设置里配置）</div>';
+    var filtered = servers.filter(function (server) {
+      if (!query) return true;
+      var name = server.name || String(server);
+      var tools = state.mcpTools[name] || [];
+      return (
+        name.toLowerCase().indexOf(query) >= 0 ||
+        tools.some(function (tool) {
+          return String(tool.name || '').toLowerCase().indexOf(query) >= 0;
+        })
+      );
+    });
+    if (!filtered.length) return '<div class="fv4-cat-empty">没有匹配的 MCP 工具</div>';
     return (
       '<div class="fv4-cat-section" data-role="mcp"><div class="fv4-cat-title">MCP</div>' +
-      servers
+      filtered
         .map(function (server) {
           var name = server.name || String(server);
           var tools = state.mcpTools[name] || [];
@@ -370,11 +444,11 @@
   }
 
   function catalogPane(state) {
-    var kind = state.kind || 'all';
+    var kind = state.kind || 'capability';
     var chips = [
-      ['all', '全部'],
       ['node', '节点'],
-      ['capability', '能力']
+      ['capability', '能力'],
+      ['mcp', 'MCP']
     ];
     return (
       '<div class="fv4-cat-head-bar"><input id="fv4Search" type="search" class="fv4-cat-search" placeholder="搜索节点、能力或 MCP 工具…" value="' +
@@ -394,9 +468,9 @@
         })
         .join('') +
       '</div></div><div class="fv4-cat-body">' +
-      (kind === 'capability' ? '' : kindSection(state)) +
-      (kind === 'node' ? '' : catalogSection(state)) +
-      (kind === 'node' ? '' : mcpSection(state)) +
+      (kind === 'node' ? kindSection(state) : '') +
+      (kind === 'capability' ? catalogSection(state) : '') +
+      (kind === 'mcp' ? mcpSection(state) : '') +
       '</div>'
     );
   }

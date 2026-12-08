@@ -111,7 +111,7 @@
     }
     this.catalog = options.catalog || [];
     this.query = '';
-    this.kind = 'all';
+    this.kind = 'capability';
     this.leftGroups = {};
     this.mobileTab = 'canvas';
     this.subflowStack = [];
@@ -224,12 +224,12 @@
   };
 
   FlowV4EditorState.prototype.setKind = function (kind) {
-    this.kind = ['all', 'node', 'capability'].indexOf(kind) >= 0 ? kind : 'all';
+    this.kind = ['node', 'capability', 'mcp'].indexOf(kind) >= 0 ? kind : 'capability';
     return this;
   };
 
   FlowV4EditorState.prototype.toggleGroup = function (name) {
-    this.leftGroups[name] = this.leftGroups[name] === false;
+    this.leftGroups[name] = !(this.leftGroups[name] === true);
     return this;
   };
 
@@ -356,6 +356,13 @@
     var id = this.selection.id;
     var removed = this.doc.removeNode(id);
     if (removed) this.clearSelection();
+    return removed;
+  };
+
+  FlowV4EditorState.prototype.removeEdge = function (index) {
+    var removed = this.doc.removeEdgeAt(this.graphPath, index);
+    this.selection = null;
+    this.message = removed ? '已删除连线' : '连线不存在';
     return removed;
   };
 

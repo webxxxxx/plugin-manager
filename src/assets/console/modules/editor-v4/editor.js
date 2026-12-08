@@ -191,6 +191,10 @@
       } else if (action === 'delete-selection') {
         state().removeSelection();
         refresh();
+      } else if (action === 'delete-edge') {
+        state().removeEdge(Number(target.getAttribute('data-edge')));
+        state().validate();
+        render();
       } else if (action === 'enter-subflow') {
         enterSubflow(target.getAttribute('data-flow'));
       } else if (action === 'leave-subflow') {
@@ -342,6 +346,10 @@
     var canvas = $('fv4Canvas');
     var drag = null;
     canvas.addEventListener('pointerdown', function (event) {
+      // 工具条与连线（含删除按钮）不启动画布拖拽，点击交给 click 委托。
+      if (event.target.closest('.fv4-tool, .fv4-edge-delete, [data-action="edge"]')) {
+        return;
+      }
       var port = event.target.closest('[data-port="out"]');
       if (port) {
         var point = worldPoint(event);

@@ -456,18 +456,24 @@ function run() {
     assert.deepEqual(plain({ x: state.viewport.x, y: state.viewport.y }), { x: 10, y: -5 });
   }
 
-  // ---- 左侧目录：节点类型 + 能力分组 / 搜索 / 点击添加 ---------------------
+  // ---- 左侧目录：节点 / 能力 / MCP 页签，分组默认折叠 ---------------------
   {
     const state = newState();
     let html = state.render();
-    assert.ok(html.catalog.includes("data-kind"), "node kinds in the left list");
-    assert.ok(html.catalog.includes('data-uses="http.get@1"'), "capability uses in the left list");
-    assert.ok(html.catalog.includes("http"), "capability grouped by service");
+    assert.ok(html.catalog.includes('data-kind="node"'), "node chip");
+    assert.ok(html.catalog.includes('data-kind="capability"'), "capability chip");
+    assert.ok(html.catalog.includes('data-kind="mcp"'), "mcp chip");
+    assert.ok(!html.catalog.includes(">全部<"), "all chip removed");
+    assert.ok(html.catalog.includes('aria-expanded="false"'), "groups start collapsed");
+    assert.ok(!html.catalog.includes('data-uses="http.get@1"'), "collapsed group hides rows");
+    state.toggleGroup("能力");
+    assert.ok(state.render().catalog.includes('data-uses="http.get@1"'), "expanded group shows uses");
     state.setQuery("zzz");
     assert.ok(!state.render().catalog.includes("http.get@1"), "search hides non-matches");
     state.setQuery("");
     state.setKind("node");
     assert.ok(!state.render().catalog.includes("http.get@1"), "node chip hides capabilities");
+    assert.ok(state.render().catalog.includes('data-kind="value"'), "node chip lists kinds");
     state.setKind("capability");
     assert.ok(!state.render().catalog.includes('data-kind="value"'), "capability chip hides kinds");
     const node = state.addFromRow({ uses: "http.get@1" });
@@ -484,8 +490,11 @@ function run() {
     connect(state, left.id, right.id);
     state.selectNode(right.id);
     let html = state.render();
-    assert.ok(html.inspector.includes("复制节点"), "node toolbar has duplicate");
-    assert.ok(html.inspector.includes("删除节点"), "node toolbar has delete");
+    assert.ok(html.inspector.includes("复制节点"), "node inspector has duplicate");
+    assert.ok(html.inspector.includes("删除节点"), "node inspector has delete");
+    assert.ok(html.canvas.includes("fv4-node-tools"), "node tools on the canvas");
+    assert.ok(html.canvas.includes('data-action="duplicate-node"'), "canvas copy button");
+    assert.ok(html.canvas.includes('data-action="delete-selection"'), "canvas delete button");
     const before = state.nodes().length;
     const copy = state.duplicateSelection();
     assert.ok(copy, "duplicate returns the new node");
@@ -493,14 +502,17 @@ function run() {
     assert.notEqual(copy.id, right.id);
     state.selectEdge(0);
     html = state.render();
-    assert.ok(html.inspector.includes("删除连线"), "edge toolbar has delete");
-    state.removeSelection();
+    assert.ok(html.inspector.includes("删除连线"), "edge inspector has delete");
+    assert.ok(html.canvas.includes("fv4-edge-hit"), "edge has a wide hit area");
+    assert.ok(html.canvas.includes('data-action="delete-edge"'), "edge middle delete button");
+    state.removeEdge(0);
     assert.equal(state.edges().length, 0, "edge deleted");
 
     const subflow = state.addNode("subflow");
     state.doc.setNodeField(subflow.id, "flow", "child");
     state.selectNode(subflow.id);
-    assert.ok(state.render().inspector.includes("展开子流"), "subflow toolbar enters the child");
+    assert.ok(state.render().inspector.includes("展开子流"), "subflow inspector enters the child");
+    assert.ok(state.render().canvas.includes('data-action="enter-subflow"'), "subflow canvas tool");
     const parentId = state.doc.doc.id;
     state.enterSubflowDoc("child", {
       ir: "flow/2.0",
@@ -527,6 +539,7 @@ function run() {
       CATALOG.concat([{ service: "mcp", capability: "call", major: 2, desc: "MCP call" }])
     );
     state.setMcpServers([{ name: "shell" }]);
+    state.setKind("mcp");
     assert.ok(!state.render().catalog.includes("data-action=\"add-mcp\""), "no tools before open");
     state.setMcpTools("shell", [{ name: "run", description: "run a command" }]);
     state.toggleMcpServer("shell");
@@ -534,6 +547,8 @@ function run() {
     assert.ok(html.includes('data-action="add-mcp"'), "mcp tool row");
     assert.ok(html.includes("shell") && html.includes("run"));
     assert.ok(!html.includes('data-uses="mcp.call@2"'), "mcp.call is not duplicated in capabilities");
+    state.setKind("capability");
+    assert.ok(!state.render().catalog.includes("add-mcp"), "mcp section only under its tab");
     const node = state.addMcpTool("shell", "run");
     assert.equal(node.uses, "mcp.call@2");
     assert.deepEqual(plain(node.in), { server: "shell", tool: "run", arguments: {} });
@@ -706,6 +721,27 @@ if (process.argv.includes("--self-test")) {
   const dir2 = mkdtempSync(join(tmpdir(), "flow-v4-editor-sub-"));
   const noRestorePath = join(dir2, "interaction-no-restore.js");
   const wrongMcpPath = join(dir2, "interaction-wrong-mcp.js");
+  const noTools = source.replace(
+    "    if (!selected(state, 'node', node.id)) return '';",
+    "    return '';"
+  );
+  if (noTools === source) throw new Error("node-tools mutation did not apply");
+  const expandedDefault = source.replace(
+    "var expanded = open[name] === true;",
+    "var expanded = open[name] !== false;"
+  );
+  if (expandedDefault === source) throw new Error("collapsed-default mutation did not apply");
+  const noEdgeDelete = source.replace(
+    'data-action="delete-edge"',
+    'data-action="none"'
+  );
+  if (noEdgeDelete === source) throw new Error("edge-delete mutation did not apply");
+  const noToolsPath = join(dir2, "view-no-tools.js");
+  const noEdgeDeletePath = join(dir2, "view-no-edge-delete.js");
+  const expandedPath = join(dir2, "view-expanded-default.js");
+  writeFileSync(noToolsPath, noTools);
+  writeFileSync(noEdgeDeletePath, noEdgeDelete);
+  writeFileSync(expandedPath, expandedDefault);
   writeFileSync(noRestorePath, noRestore);
   writeFileSync(wrongMcpPath, wrongMcp);
   const noRestoreRun = spawnSync(process.execPath, [fileURLToPath(import.meta.url)], {
@@ -716,12 +752,36 @@ if (process.argv.includes("--self-test")) {
     env: Object.assign({}, process.env, { FLOW_V4_INTERACTION_PATH: wrongMcpPath }),
     encoding: "utf8"
   });
+  const noToolsRun = spawnSync(process.execPath, [fileURLToPath(import.meta.url)], {
+    env: Object.assign({}, process.env, { FLOW_V4_VIEW_PATH: noToolsPath }),
+    encoding: "utf8"
+  });
+  const noEdgeDeleteRun = spawnSync(process.execPath, [fileURLToPath(import.meta.url)], {
+    env: Object.assign({}, process.env, { FLOW_V4_VIEW_PATH: noEdgeDeletePath }),
+    encoding: "utf8"
+  });
+  const expandedRun = spawnSync(process.execPath, [fileURLToPath(import.meta.url)], {
+    env: Object.assign({}, process.env, { FLOW_V4_VIEW_PATH: expandedPath }),
+    encoding: "utf8"
+  });
   rmSync(dir2, { recursive: true, force: true });
   if (noRestoreRun.status === 0 || !String(noRestoreRun.stderr).includes("parent doc restored")) {
     throw new Error("self-test: a broken subflow restore still passed");
   }
   if (wrongMcpRun.status === 0 || !String(wrongMcpRun.stderr).includes("mcp.call")) {
     throw new Error("self-test: a wrong mcp uses still passed");
+  }
+  if (noToolsRun.status === 0 || !String(noToolsRun.stderr).includes("node tools on the canvas")) {
+    throw new Error("self-test: missing node tools still passed");
+  }
+  if (
+    noEdgeDeleteRun.status === 0 ||
+    !String(noEdgeDeleteRun.stderr).includes("edge middle delete button")
+  ) {
+    throw new Error("self-test: missing edge delete still passed");
+  }
+  if (expandedRun.status === 0 || !String(expandedRun.stderr).includes("groups start collapsed")) {
+    throw new Error("self-test: default-expanded groups still passed");
   }
   console.log("flow-v4-editor: selftest ok");
 }
