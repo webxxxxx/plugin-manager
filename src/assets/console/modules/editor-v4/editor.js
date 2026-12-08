@@ -890,7 +890,7 @@
         try {
           open(JSON.parse(String(reader.result)));
         } catch (parseError) {
-          error('打开失败：' + parseError.message);
+          error('导入失败：' + parseError.message);
         }
       };
       reader.readAsText(file);
@@ -1030,13 +1030,33 @@
     if (!shell) return null;
     bind();
     var previous = EDITOR && EDITOR.options ? EDITOR.options : null;
+    var activeOptions = options || previous || {};
+    if (!activeOptions.validate && typeof global.api === 'function') {
+      activeOptions.validate = function (doc) {
+        return global
+          .api('/api/v1/flows/validate', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(doc)
+          })
+          .then(function (result) {
+            return ((result && result.issues) || []).map(function (issue) {
+              return {
+                code: issue.code || 'flow.validate',
+                path: issue.path || '',
+                detail: issue.detail || issue.message || ''
+              };
+            });
+          });
+      };
+    }
     var stateInstance = new global.FlowV4Interaction.FlowV4EditorState(
       input === undefined ? undefined : input,
-      options || previous || {}
+      activeOptions
     );
     EDITOR = {
       state: stateInstance,
-      options: options || previous || {},
+      options: activeOptions,
       validateSeq: 0
     };
     if (!stateInstance.catalog || !stateInstance.catalog.length) loadCatalog(stateInstance);
@@ -1095,7 +1115,7 @@
     URL.revokeObjectURL(link.href);
     instance.doc.markSaved();
     instance.setMessage(
-      instance.subflowStack.length ? '已下载子流 JSON（根图需返回后下载）' : '已下载 JSON'
+      instance.subflowStack.length ? '已导出子流 JSON（根图需返回后导出）' : '已导出 JSON'
     );
     render();
   }
@@ -1109,6 +1129,7 @@
     if (!instance) return Promise.resolve([]);
     instance.validate();
     render();
+    if (instance.issues.length) tab('issues');
     var transport = EDITOR && EDITOR.options ? EDITOR.options.validate : null;
     if (!transport) return Promise.resolve(instance.issues);
     var seq = ++EDITOR.validateSeq;
@@ -1117,12 +1138,14 @@
         if (EDITOR && seq === EDITOR.validateSeq) {
           instance.setRemoteIssues(issues || []);
           render();
+          if (instance.issues.length) tab('issues');
         }
         return instance.issues;
       })
       .catch(function (failure) {
         instance.setMessage('后端校验失败：' + (failure && failure.message ? failure.message : failure));
         render();
+        tab('issues');
         return instance.issues;
       });
   }

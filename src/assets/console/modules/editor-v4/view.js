@@ -837,13 +837,18 @@
         addPath(base + '/' + key, props[key], depth + 1);
       });
     }
-    addPath('/input', (doc.doc.contract && doc.doc.contract.input) || {}, 0);
-    Object.keys(doc.doc.contract.params || {}).forEach(function (name) {
-      addPath('/params/' + name, (doc.doc.contract.params[name] || {}).schema || {}, 0);
-    });
-    Object.keys(doc.doc.const || {}).forEach(function (name) {
-      pointers.push('/const/' + name);
-    });
+    var ancestors = ancestorIds(state, node.id);
+    var hasUpstream = Object.keys(ancestors).length > 0;
+    // 已连线的节点/边只允许取上游输出；没有上游时才退回输入与全局参数。
+    if (!hasUpstream) {
+      addPath('/input', (doc.doc.contract && doc.doc.contract.input) || {}, 0);
+      Object.keys(doc.doc.contract.params || {}).forEach(function (name) {
+        addPath('/params/' + name, (doc.doc.contract.params[name] || {}).schema || {}, 0);
+      });
+      Object.keys(doc.doc.const || {}).forEach(function (name) {
+        pointers.push('/const/' + name);
+      });
+    }
     function addOutputs(base, schema) {
       if (!schema || !isObject(schema.properties)) return;
       Object.keys(schema.properties).forEach(function (key) {
@@ -851,7 +856,6 @@
       });
     }
     var catalog = state.catalog || [];
-    var ancestors = ancestorIds(state, node.id);
     (graph.nodes || []).forEach(function (item) {
       if (item.id === node.id || !ancestors[item.id]) return;
       pointers.push('/nodes/' + item.id + '/out');
@@ -1255,7 +1259,7 @@
 
   function issues(state) {
     if (!state.issues || !state.issues.length) {
-      return '<p class="fv4-note fv4-ok">本地校验通过</p>';
+      return '<p class="fv4-note fv4-ok">校验通过</p>';
     }
     return (
       '<ol class="fv4-issues">' +

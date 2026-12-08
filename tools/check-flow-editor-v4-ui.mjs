@@ -414,6 +414,14 @@ function run() {
     state.doc.setNodeField(nodes.left.id, "join", "all");
     state.selectEdge(0);
     assert.ok(state.render().inspector.includes('data-action="edge-when"'), "edge when editor");
+    assert.ok(
+      state.render().inspector.includes("/nodes/" + state.edges()[0].from + "/out"),
+      "edge when offers upstream output"
+    );
+    assert.ok(
+      !state.render().inspector.includes('value="/input"'),
+      "edge when excludes non-upstream input"
+    );
     state.setEdgeField(0, "on", "string", "failure");
     const joinIssues = state.validate().filter(function (issue) {
       return issue.code === "flow.join.edge";
@@ -574,8 +582,17 @@ function run() {
     const dialog = state.render().mapDialog;
     assert.ok(dialog.includes("/nodes/" + src.id + "/out"), "ancestor output listed");
     assert.ok(!dialog.includes("/nodes/" + other.id + "/out"), "unconnected node hidden");
-    assert.ok(dialog.includes("/input"), "input stays available");
+    assert.ok(!dialog.includes('data-pointer="/input"'), "connected node hides input params");
     state.closeMapDialog();
+    const loose = state.addNode("task");
+    state.doc.setNodeField(loose.id, "uses", "http.get@1");
+    state.openMapDialog(loose.id, "in");
+    assert.ok(
+      state.render().mapDialog.includes('data-pointer="/input"'),
+      "unconnected node keeps input params"
+    );
+    state.closeMapDialog();
+    state.selectNode(node.id);
     state.doc.setNodePath(node.id, ["in", "url"], { $from: "/input" });
     const html = state.render().inspector;
     assert.ok(html.includes("fv4-map-slot"), "mapping value slot");
