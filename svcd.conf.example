@@ -163,8 +163,9 @@ bind = 127.0.0.1:8787
 # blob 引用。`flow_journal_fsync` 决定强制事件何时落盘：tick（默认）同一 tick
 # 一次 commit，event 每条立即 fsync。上限是两个先到先触发的阈值（0 = 不限）；
 # `flow_journal_max_bytes` 只算 journal segments，不算 blob。
-# `flow_journal_on_exceed`：pause（默认）停在下一个安全边界等处理，compact 写
-# snapshot/切段/删旧段，fail 终态失败并保留现场。
+# `flow_journal_on_exceed`：pause（默认）停在下一个安全边界等操作员
+# `flow.runs.compact`（`flow.runs.continue` 会先 compact 再继续），compact 写
+# snapshot/切段/删旧段，fail 终态失败（class=limit）并保留 journal 现场。
 # flow_journal_fsync = tick
 # flow_journal_max_events = 50000
 # flow_journal_max_bytes = 67108864

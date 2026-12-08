@@ -205,6 +205,11 @@ impl Daemon {
                 .continue_run(&id)
                 .map(|()| accepted(&id))
                 .map_err(|error| control_error(&id, error)),
+            FlowCommand::RunCompact { id } => self
+                .flow
+                .compact(&id)
+                .map(|()| accepted(&id))
+                .map_err(|error| control_error(&id, error)),
             FlowCommand::RunDelete { id } => self
                 .flow
                 .delete(&id)
@@ -287,6 +292,10 @@ fn control_error(run: &str, error: ControlError) -> ProblemError {
         ControlError::NotManualPaused(_) => ProblemError::new(
             Problem::Conflict,
             format!("run {run} 不是操作员暂停（manual），没有可继续的暂停"),
+        ),
+        ControlError::NotJournalLimit(_) => ProblemError::new(
+            Problem::Conflict,
+            format!("run {run} 不在 paused(journal_limit)，没有可 compact 的 journal"),
         ),
         ControlError::StaleWait(_) => ProblemError::new(
             Problem::Conflict,

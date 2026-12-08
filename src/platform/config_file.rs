@@ -207,7 +207,8 @@ pub fn generated(settings: &Settings) -> String {
          # flow_max_runs = 4\n\
          # journal（#691）：强制事件何时落盘（tick 同一 tick 一次 commit，event\n\
          # 每条立即 fsync）；上限两个阈值先到先触发（0 = 不限，字节只算 journal\n\
-         # segments）；超限动作 pause（默认）/ compact / fail。\n\
+         # segments）；超限动作 pause（默认，停在安全边界等\n\
+         # flow.runs.compact）/ compact / fail（class=limit，保留现场）。\n\
          # flow_journal_fsync = tick\n\
          # flow_journal_max_events = 50000\n\
          # flow_journal_max_bytes = 67108864\n\

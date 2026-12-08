@@ -248,7 +248,7 @@ _Avoid_: 错误码、错误信息、异常
 _Avoid_: 审批流、审批节点、断点
 
 **暂停（Paused）**:
-run 的一种状态，`pause_reason` 区分 `gate` / `wait_input` / `wait` / `interrupted` / `manual`。不同原因走不同入口恢复：gate 用 `flow.runs.approve`，human/wait 用 `flow.runs.submit` / `flow.runs.signal`，interrupted 用 `flow.runs.recover`，manual 用 `flow.runs.continue`。见 [ADR-0061](docs/adr/0061-human-wait-and-recovery.md) 与 [ADR-0065](docs/adr/0065-flow-control-plane-runtime.md)。
+run 的一种状态，`pause_reason` 区分 `gate` / `wait_input` / `wait` / `interrupted` / `manual` / `journal_limit`。不同原因走不同入口恢复：gate 用 `flow.runs.approve`，human/wait 用 `flow.runs.submit` / `flow.runs.signal`，interrupted 用 `flow.runs.recover`，manual 用 `flow.runs.continue`，journal_limit 用 `flow.runs.compact`（`flow.runs.continue` 等价于 compact+continue）。见 [ADR-0061](docs/adr/0061-human-wait-and-recovery.md) 与 [ADR-0065](docs/adr/0065-flow-control-plane-runtime.md)。
 _Avoid_: 挂起、阻塞、等待队列
 
 **操作员暂停（Manual pause，v4）**:
@@ -500,7 +500,7 @@ _Avoid_: 绑定（binding 是 `uses` → provider 的解析）、模板
 _Avoid_: 模板、绑定
 
 **运行（Run）**:
-一条 flow 的一次执行，身份是 `run_id`；状态 queued → running → paused（gate / interrupted / manual）→ succeeded / failed / cancelled。暂停原因决定恢复入口：gate 用 `flow.runs.approve`，interrupted 用 `flow.runs.recover`，manual 用 `flow.runs.continue`。run 的权威状态在 journal 里，控制面投影出 `RunView`。
+一条 flow 的一次执行，身份是 `run_id`；状态 queued → running → paused（gate / wait_input / wait / interrupted / manual / journal_limit）→ succeeded / failed / cancelled。暂停原因决定恢复入口：gate 用 `flow.runs.approve`，interrupted 用 `flow.runs.recover`，manual 用 `flow.runs.continue`，journal_limit 用 `flow.runs.compact`。run 的权威状态在 journal 里，控制面投影出 `RunView`。
 _Avoid_: 任务、job、实例
 
 **运行记录（Run record）**:

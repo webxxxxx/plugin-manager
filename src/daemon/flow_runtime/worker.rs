@@ -52,6 +52,9 @@ pub(in crate::daemon) enum Command {
     Pause,
     /// 操作员继续：令牌已经清掉，重走 `drive` 写 `run.resumed` 并恢复派发。
     Continue,
+    /// 操作员 compact（#800）：compact `paused(journal_limit)` 的 journal，
+    /// 成功后写 `run.resumed` 并继续；其它状态由引擎拒绝，run 保持原样。
+    Compact,
     /// daemon 正在关闭：只退出线程，run 保持已落盘的状态。
     Shutdown,
 }
@@ -144,6 +147,13 @@ fn run(mut spec: RunSpec) {
             Wait::Command(Command::Pause) | Wait::Command(Command::Continue) => Some(
                 engine::drive(&mut log, &spec.doc, &spec.plan, &mut bridge, &mut env),
             ),
+            Wait::Command(Command::Compact) => Some(engine::compact_journal(
+                &mut log,
+                &spec.doc,
+                &spec.plan,
+                &mut bridge,
+                &mut env,
+            )),
             Wait::Command(Command::Submit { wait_id, values }) => Some(engine::submit(
                 &mut log,
                 &spec.doc,

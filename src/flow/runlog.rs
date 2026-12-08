@@ -176,23 +176,42 @@ impl RunLog {
 
     /// 把当前视图写成 snapshot；返回它折叠到的 seq。
     pub fn snapshot(&mut self, epoch_ms: u64) -> Result<u64, LogError> {
-        let state = serde_json::to_value(&self.view)
-            .map_err(|error| LogError::Corrupt(format!("视图无法序列化: {error}")))?;
+        let state = self.state()?;
         Ok(self.writer.snapshot(&state, epoch_ms)?)
     }
 
     /// 到达安全边界：没超限返回 `Continue`；超限按配置 compact / pause / fail。
     /// compact 用的紧凑状态就是当前视图。
     pub fn boundary(&mut self, epoch_ms: u64) -> Result<Boundary, LogError> {
-        let state = serde_json::to_value(&self.view)
-            .map_err(|error| LogError::Corrupt(format!("视图无法序列化: {error}")))?;
+        let state = self.state()?;
         let boundary = self.writer.boundary(Some(&state), epoch_ms)?;
         if matches!(boundary, Boundary::Compacted { .. }) {
-            // compact 在 journal 里追加了一条 `journal.truncated`；它是内部事件，
-            // 视图不消费内容，但 seq 必须跟上，否则下一条 append 会对不上。
-            self.view.last_seq = self.writer.next_seq() - 1;
+            self.sync_last_seq();
         }
         Ok(boundary)
+    }
+
+    /// 操作员 compact（#800）：用当前投影写 snapshot、切段、删旧段。
+    ///
+    /// 只由 `paused(journal_limit)` 的 compact 路径调用：这种 run 的 journal
+    /// 里一定有 `run.paused` 事件，所以「没有可删的事件」不是一种状态。
+    pub fn compact(&mut self, epoch_ms: u64) -> Result<(), LogError> {
+        let state = self.state()?;
+        self.writer.compact(&state, epoch_ms)?;
+        self.sync_last_seq();
+        Ok(())
+    }
+
+    /// 当前投影的序列化状态；snapshot / compact 与边界 compact 共用一份。
+    fn state(&self) -> Result<Value, LogError> {
+        serde_json::to_value(&self.view)
+            .map_err(|error| LogError::Corrupt(format!("视图无法序列化: {error}")))
+    }
+
+    /// compact 会追加一条 `journal.truncated`：内部事件，视图不消费内容，但
+    /// seq 必须跟上，否则下一条 append 会对不上。
+    fn sync_last_seq(&mut self) {
+        self.view.last_seq = self.writer.next_seq() - 1;
     }
 
     pub fn view(&self) -> &RunView {

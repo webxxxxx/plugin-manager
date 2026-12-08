@@ -13,6 +13,7 @@ use serde_json::Value;
 
 use super::binding::ResolvedBinding;
 use super::event::{BlobRef, Event, EventKind, RecoveryAction, SCHEMA};
+use super::journal::LimitHit;
 
 mod projection;
 pub use projection::ProjectionError;
@@ -53,6 +54,9 @@ pub enum PauseReason {
     /// 操作员暂停：不再派发新节点，等 `flow.runs.continue`；已经派发的调用
     /// 照常收尾。
     Manual,
+    /// journal 达到保留上限（#800）：停在安全边界，等操作员
+    /// `flow.runs.compact`（`flow.runs.continue` 也会先 compact 再继续）。
+    JournalLimit,
 }
 
 /// run 或节点失败的类别与细节；`class` 是稳定的机器可读分类。
@@ -137,6 +141,10 @@ pub struct RunView {
     /// 子 run 的暂停令牌。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub child_wait_id: Option<String>,
+    /// journal 上限现场（#800）：`pause_reason = journal_limit` 时的
+    /// events/bytes/cause，原样来自 store；其它暂停原因没有。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub journal_limit: Option<LimitHit>,
     /// 父 subflow 节点 → 正在续跑的子 run；恢复父 run 时复用同一 child，
     /// 不再按新 attempt 重新开一条。
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -214,6 +222,7 @@ impl RunView {
             signal: None,
             child_run: None,
             child_wait_id: None,
+            journal_limit: None,
             children: BTreeMap::new(),
             approved: BTreeSet::new(),
             closed_waits: BTreeSet::new(),
@@ -329,6 +338,7 @@ pub fn apply(view: &mut RunView, event: &Event) -> Result<(), ProjectionError> {
             view.signal = paused.signal.clone();
             view.child_run = paused.child_run.clone();
             view.child_wait_id = paused.child_wait_id.clone();
+            view.journal_limit = paused.journal_limit;
         }
         EventKind::RunResumed => {
             transition(view, RunStatus::Paused, RunStatus::Running, "run.resumed")?;
@@ -680,6 +690,7 @@ fn clear_pause(view: &mut RunView) {
     view.signal = None;
     view.child_run = None;
     view.child_wait_id = None;
+    view.journal_limit = None;
 }
 
 fn kind_name(kind: &EventKind) -> &'static str {

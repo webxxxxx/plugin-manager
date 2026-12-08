@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::binding::ResolvedBinding;
+use super::journal::LimitHit;
 use super::run::{PauseReason, RunError};
 
 /// 事件 schema 版本。读到别的版本按损坏处理（fail closed）。
@@ -197,6 +198,9 @@ pub struct RunPaused {
     /// 子 run 的暂停令牌。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub child_wait_id: Option<String>,
+    /// journal 上限现场（#800）；只在 `reason = journal_limit` 时出现。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub journal_limit: Option<LimitHit>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

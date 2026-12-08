@@ -6,8 +6,8 @@
       "total": 840
     },
     "src/daemon/flow_runtime/mod.rs": {
-      "production": 1259,
-      "total": 1259
+      "production": 1231,
+      "total": 1231
     },
     "src/daemon/tests.rs": {
       "production": 0,
@@ -26,8 +26,8 @@
       "total": 1182
     },
     "src/flow/engine/mod.rs": {
-      "production": 3614,
-      "total": 3614
+      "production": 3508,
+      "total": 3508
     },
     "src/flow/engine/scheduler_tests.rs": {
       "production": 1498,

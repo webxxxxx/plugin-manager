@@ -37,7 +37,7 @@ flow 是一份 `flow/2.0` 工作流定义：加载期校验并编译成 Plan，�
 |---|---|---|
 | `queued` | 否 | 已受理，等并发名额 |
 | `running` | 否 | 正在派发 / 结算节点 |
-| `paused` | 否 | `pause_reason` 为 `gate` / `wait_input` / `wait` / `interrupted` / `manual` |
+| `paused` | 否 | `pause_reason` 为 `gate` / `wait_input` / `wait` / `interrupted` / `manual` / `journal_limit` |
 | `succeeded` | 是 | 所有可达节点结算且 run 没有被 `on_error: fail` 判失败 |
 | `failed` | 是 | 有不可容忍的失败 |
 | `cancelled` | 是 | 被 `flow.runs.cancel` 或父 run 级联取消 |
@@ -54,6 +54,7 @@ flow 是一份 `flow/2.0` 工作流定义：加载期校验并编译成 Plan，�
 | `wait` | `flow.runs.signal <run> <wait_id> --payload JSON`，或到期自动继续 |
 | `interrupted` | `flow.runs.recover <run> <node> --action retry\|fail\|success [--output]` |
 | `manual` | `flow.runs.continue <run>` |
+| `journal_limit` | `flow.runs.compact <run>`（压缩 journal 后继续；`flow.runs.continue` 等价于 compact+continue） |
 
 `wait_id` 是一次性令牌（`<node>#<attempt>`，gate 是 `<node>#gate`）：首次提交获胜，重复提交
 幂等返回视图，过期/未知令牌报冲突。操作员暂停只停新派发，已派发调用照常收尾；继续不重跑
@@ -115,7 +116,7 @@ flow 是一份 `flow/2.0` 工作流定义：加载期校验并编译成 Plan，�
 | `flow_journal_fsync` | 强制事件落盘时机：`tick` 同一 tick 一次 commit，`event` 每条立即 fsync |
 | `flow_journal_max_events` | 单 run 保留段事件上限（0 = 不限） |
 | `flow_journal_max_bytes` | 单 run 保留段字节上限（0 = 不限；只算 segments） |
-| `flow_journal_on_exceed` | 超限动作：`pause` / `compact` / `fail` |
+| `flow_journal_on_exceed` | 超限动作：`pause`（默认，停在安全边界等 `flow.runs.compact`）/ `compact` / `fail`（终态失败，class=`limit`，保留现场） |
 | `flow_journal_max_event_bytes` | 单条 journal 事件的序列化字节上限（默认 64 KiB；大输出走 blob，一般不必调高）；内联投影也受它约束 |
 | `flow_output_inline_bytes` | 输出内联上限（默认 8192；0 = 一律 blob；上限 1 MiB）；超过就写 blob，事件/视图只留引用 + preview；与单事件上限谁先到谁生效 |
 | `flow_eval_max_ops` | 一次表达式求值的步数上限（默认 100000） |
@@ -134,8 +135,8 @@ flow 是一份 `flow/2.0` 工作流定义：加载期校验并编译成 Plan，�
 `flow.def.arm` / `flow.targets` / `flow.logs` / `flow.logs.clear` /
 `flow.runs.start` / `flow.runs.list` / `flow.runs.get` / `flow.runs.input` /
 `flow.runs.submit` / `flow.runs.approve` / `flow.runs.signal` / `flow.runs.recover` /
-`flow.runs.cancel` / `flow.runs.pause` / `flow.runs.continue` / `flow.runs.delete` /
-`flow.runs.clear`。
+`flow.runs.cancel` / `flow.runs.pause` / `flow.runs.continue` /
+`flow.runs.compact` / `flow.runs.delete` / `flow.runs.clear`。
 
 HTTP 面（`/api/v1/flows*`、`/api/v1/runs*`）与 CLI（`flow …`）是同一层投影；MCP 工具名
 见 `src/wire/control/management.rs` 的 `FLOW_TOOLS`。唯一例外是

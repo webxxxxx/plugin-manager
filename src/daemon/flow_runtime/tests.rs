@@ -19,7 +19,7 @@ use crate::flow::validate;
 use crate::kernel::contract::{Capability, Effect, Reply};
 use crate::kernel::registry::{contract_for, Carrier, Registry, Service};
 use crate::platform::paths::Paths;
-use crate::platform::settings::Settings;
+use crate::platform::settings::{JournalOnExceed, Settings};
 use crate::platform::test_support::TempDir;
 use crate::wire::contract::rawhub::RawHub;
 
@@ -35,12 +35,22 @@ struct Harness {
 
 impl Harness {
     fn new() -> Harness {
+        Harness::with_settings(Settings::default())
+    }
+
+    /// journal 上限很小 + 指定超限动作（#800）：事件数在第一个 value 节点
+    /// 结算后到顶。
+    fn with_journal(max_events: u64, on_exceed: JournalOnExceed) -> Harness {
+        Harness::with_settings(Settings {
+            flow_journal_max_events: Some(max_events),
+            flow_journal_on_exceed: Some(on_exceed),
+            ..Settings::default()
+        })
+    }
+
+    fn with_settings(settings: Settings) -> Harness {
         let dir = TempDir::with_prefix("flow-runtime");
-        let config = Arc::new(Config::with_paths(
-            Settings::default(),
-            None,
-            Paths::under(dir.path()),
-        ));
+        let config = Arc::new(Config::with_paths(settings, None, Paths::under(dir.path())));
         let wake = Arc::new(Wake::new());
         let mut host = Supervisor::new(
             config.clone(),
@@ -150,6 +160,24 @@ fn two_task_doc(id: &str, uses: &str) -> serde_json::Value {
                 {"id": "second", "kind": "task", "uses": uses}
             ],
             "edges": [{"from": "first", "to": "second"}]
+        }
+    })
+}
+
+/// 两个串行 value 节点：事件数上限 5 时第一个节点结算后停（#800）。
+fn two_value_doc(id: &str) -> serde_json::Value {
+    json!({
+        "ir": "flow/2.0",
+        "id": id,
+        "version": "1.0.0",
+        "contract": {},
+        "interface": {},
+        "graph": {
+            "nodes": [
+                {"id": "a", "kind": "value", "out": {"step": "a"}},
+                {"id": "b", "kind": "value", "out": {"step": "b"}}
+            ],
+            "edges": [{"from": "a", "to": "b"}]
         }
     })
 }
@@ -389,6 +417,102 @@ fn continue_refuses_a_run_paused_for_another_reason() {
         .submit(&run, &wait_id, json!({"ok": true}))
         .expect("submit");
     assert_eq!(harness.terminal(&run).status, RunStatus::Succeeded);
+}
+
+/// journal 上限暂停 → 视图带现场 → compact 后跑到成功（#800）。
+#[test]
+fn a_journal_limit_pause_shows_the_hit_and_compact_finishes_the_run() {
+    let mut harness = Harness::with_journal(5, JournalOnExceed::Pause);
+    let run = harness.start(two_value_doc("limit"), json!({}));
+    let paused = harness.serve(&run, |view| {
+        view.status == RunStatus::Paused && view.pause_reason == Some(PauseReason::JournalLimit)
+    });
+    // 边界在 run 级，没有暂停节点；a 已结算，b 还没派发。
+    assert_eq!(paused.pause_node, None);
+    let hit = paused.journal_limit.expect("上限现场");
+    assert_eq!(hit.events, 5);
+    assert_eq!(hit.cause, crate::flow::journal::LimitCause::Events);
+    assert!(hit.bytes > 0);
+    assert_eq!(paused.nodes["a"].state, NodeState::Succeeded);
+    assert!(!paused.nodes.contains_key("b"));
+
+    harness.runtime.compact(&run).expect("compact");
+    let finished = harness.terminal(&run);
+    assert_eq!(finished.status, RunStatus::Succeeded);
+    assert_eq!(finished.nodes["b"].state, NodeState::Succeeded);
+    assert_eq!(finished.journal_limit, None);
+}
+
+/// `flow.runs.continue` 对 journal_limit 的 run 等价于 compact+continue。
+#[test]
+fn continue_on_a_journal_limit_run_compacts_first() {
+    let mut harness = Harness::with_journal(5, JournalOnExceed::Pause);
+    let run = harness.start(two_value_doc("continue-limit"), json!({}));
+    harness.serve(&run, |view| {
+        view.pause_reason == Some(PauseReason::JournalLimit)
+    });
+    harness.runtime.continue_run(&run).expect("continue");
+    let finished = harness.terminal(&run);
+    assert_eq!(finished.status, RunStatus::Succeeded);
+    assert_eq!(finished.nodes["b"].state, NodeState::Succeeded);
+}
+
+/// 只有 paused(journal_limit) 能 compact：running / 其它暂停原因是 409，
+/// 未知 run 是 404 的来源。
+#[test]
+fn compact_refuses_a_running_run_and_another_pause_reason() {
+    let mut harness = Harness::new();
+    let run = harness.start(
+        two_task_doc("compact-running", "services@0"),
+        svcd("services@0"),
+    );
+    let reply = hold_first_call(&mut harness);
+    assert_eq!(
+        harness.runtime.view(&run).expect("view").status,
+        RunStatus::Running
+    );
+    assert_eq!(
+        harness.runtime.compact(&run).expect_err("running"),
+        ControlError::NotJournalLimit(run.clone())
+    );
+    (reply)(Ok(Reply::Value(json!({"ok": true}))));
+    assert_eq!(harness.terminal(&run).status, RunStatus::Succeeded);
+
+    // gate 暂停不是 journal_limit：compact 也是 409。
+    let gate = harness.start(human_doc("gate"), json!({}));
+    harness.paused(&gate);
+    assert_eq!(
+        harness.runtime.compact(&gate).expect_err("gate"),
+        ControlError::NotJournalLimit(gate.clone())
+    );
+    assert_eq!(
+        harness.runtime.compact("no-such-run").expect_err("unknown"),
+        ControlError::UnknownRun("no-such-run".to_string())
+    );
+    let wait_id = harness
+        .runtime
+        .view(&gate)
+        .expect("view")
+        .wait_id
+        .expect("wait_id");
+    harness
+        .runtime
+        .submit(&gate, &wait_id, json!({"ok": true}))
+        .expect("submit");
+    assert_eq!(harness.terminal(&gate).status, RunStatus::Succeeded);
+}
+
+/// `on_exceed = fail`：节点结算后直接落 failed，class = limit。
+#[test]
+fn on_exceed_fail_lands_a_limit_terminal() {
+    let mut harness = Harness::with_journal(5, JournalOnExceed::Fail);
+    let run = harness.start(two_value_doc("limit-fail"), json!({}));
+    let finished = harness.terminal(&run);
+    assert_eq!(finished.status, RunStatus::Failed);
+    let error = finished.error.expect("error");
+    assert_eq!(error.class, "limit");
+    assert!(error.detail.contains("events=5"), "{error:?}");
+    assert!(!finished.nodes.contains_key("b"));
 }
 
 #[test]

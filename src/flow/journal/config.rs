@@ -86,14 +86,28 @@ impl From<crate::platform::settings::JournalSettings> for JournalConfig {
 }
 
 /// 先触发的那一个阈值。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum LimitCause {
     Events,
     Bytes,
 }
 
+impl LimitCause {
+    /// 稳定的机器可读拼写；与 serde 的 `snake_case` 一致，日志与视图共用。
+    pub fn as_str(self) -> &'static str {
+        match self {
+            LimitCause::Events => "events",
+            LimitCause::Bytes => "bytes",
+        }
+    }
+}
+
 /// 超限现场。`events`/`bytes` 是触发时的计数，用来说明为什么停。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+///
+/// 它原样进 `run.paused(journal_limit)` 的 payload 与 `RunView`：控制台报
+/// 「为什么停」只用 store 给的计数，不在引擎里另算一份（#800）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct LimitHit {
     pub events: u64,
     pub bytes: u64,

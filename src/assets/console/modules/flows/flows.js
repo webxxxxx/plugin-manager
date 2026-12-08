@@ -47,7 +47,8 @@ const NODE_STATE_TEXT = {
   started: '运行中', succeeded: '成功', failed: '失败', skipped: '跳过', pending: '待重试', cancelled: '已取消'
 };
 const PAUSE_TEXT = {
-  gate: '等待审批', wait_input: '等待填写表单', wait: '等待信号', interrupted: '中断待恢复', manual: '手动暂停'
+  gate: '等待审批', wait_input: '等待填写表单', wait: '等待信号', interrupted: '中断待恢复', manual: '手动暂停',
+  journal_limit: 'journal 达到上限'
 };
 // flow/2.0 的 tz 是固定偏移（后端另认 UTC / Z）；这里只校验形状，
 // 偏移范围的真伪由保存时的后端校验兜底。
@@ -1103,6 +1104,19 @@ function actRun(runId, kind) {
   });
 }
 
+// journal 上限暂停的操作员动作（#800）：压缩 journal 由 run 线程完成并继续；
+// 409 表示状态不对（不是 paused(journal_limit)），把 daemon 的 detail 原样给操作员。
+function compactRun(run) {
+  flowPost(runControlPath(run.run_id, 'compact')).then(function () {
+    toast('已压缩 journal 并继续 ' + run.run_id, 'ok');
+    refreshRuns();
+    refreshRunDialog();
+  }).catch(function (error) {
+    if (String(error.message) === '需要登录') return;
+    toast('压缩 journal 失败：' + error.message, 'err');
+  });
+}
+
 // ---- 起 run ----------------------------------------------------------------
 
 function openRunDialog(flowId) {
@@ -1740,6 +1754,8 @@ function runMeta(run) {
   metaField(list, '最后事件', String(run.last_seq));
   metaField(list, '暂停原因', run.pause_reason ? (PAUSE_TEXT[run.pause_reason] || run.pause_reason) : '--');
   metaField(list, '暂停节点', run.pause_node || '--');
+  // journal 上限现场（#800）：events/bytes/cause 原样来自 RunView.journal_limit。
+  if (run.journal_limit) metaField(list, 'journal 上限现场', journalLimitText(run.journal_limit));
   metaField(list, 'wait_id', run.wait_id || '--');
   metaField(list, '子 run', run.child_run || '--');
   if (run.deadline_ms) metaField(list, '截止', flowTime(run.deadline_ms));
@@ -1799,10 +1815,25 @@ function pausePanel(run) {
     panel.appendChild(button('执行恢复', '', function () { recoverRun(run); }));
   } else if (run.pause_reason === 'manual') {
     panel.appendChild(flowEl('p', 'run-pause-title', '手动暂停：点上方「恢复运行」继续执行。'));
+  } else if (run.pause_reason === 'journal_limit') {
+    // 上限现场由 daemon 的 journal store 给（events/bytes/先到的阈值），
+    // 压缩后由同一个控制方法直接继续，不需要再点一次恢复。
+    panel.appendChild(flowEl('p', 'run-pause-title',
+      'journal 达到保留上限（' + journalLimitText(run.journal_limit) + '）：压缩 journal 后继续执行。'));
+    panel.appendChild(button('压缩 journal 并继续', '', function () { compactRun(run); }));
   } else {
     panel.appendChild(flowEl('p', 'run-pause-title', '暂停原因未知；先刷新查看控制面状态。'));
   }
   return panel;
+}
+
+// journal 上限现场的单行文本；缺字段时显示 --，不编造计数。
+function journalLimitText(limit) {
+  if (!limit || typeof limit !== 'object') return '--';
+  const cause = limit.cause === 'bytes' ? '字节数' : '事件数';
+  return 'events=' + (limit.events === undefined ? '--' : String(limit.events))
+    + '，bytes=' + (limit.bytes === undefined ? '--' : String(limit.bytes))
+    + '，先到：' + cause;
 }
 
 function formField(name, schema, required) {

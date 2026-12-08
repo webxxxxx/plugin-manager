@@ -236,6 +236,37 @@ v4 采用同构做法，journal 回到「事件信封」而不是「数据容器
   投影的紧凑形式。事件字段是 `#[serde(default)]`，没有 blob 字段的旧 v4 事件
   按内联读，不新增迁移层。
 
+### 13. journal 上限边界（#800）
+
+`flow_journal_max_events` / `flow_journal_max_bytes` 的判定在 store
+（`JournalWriter::boundary`）；引擎只在**节点结算点**（`node.succeeded` /
+`node.failed` 之后）接上它，loop/region 内部的节点与 region / recursion /
+subflow 的包装节点都用同一个结算边界，不另开检查点。空间/事件计数以 store 为
+准，引擎不复制阈值逻辑。
+
+- `pause`（默认）：写 `run.paused(reason=journal_limit, node=null)`，payload 带
+  `journal_limit: {events, bytes, cause}`（`cause` 是 `events` / `bytes`）；
+  `RunView.pause_reason` 与 `RunView.journal_limit` 原样投影。run 保持可恢复，
+  事件一条不丢。**不会自动继续**（重启恢复也只停在 paused），必须由操作员处理。
+- `fail`：写 `run.failed(class=limit)`，detail 带 events/bytes/cause；journal
+  现场保留，`flow.runs.recover` 不服务这种失败。
+- `compact`：到边界就写 snapshot/切段/删旧段，沿用 store 既有语义。
+
+操作员 compact 是 `flow.runs.compact`（HTTP `POST /api/v1/runs/{id}/compact`，
+202 + `{run_id, accepted}`），只服务 `paused(journal_limit)`：worker 用当前投影
+当 snapshot 调 `JournalWriter::compact`，写 `run.resumed` 后由 compact 专用的
+恢复入口继续，不重走 `running` 的崩溃分流（region / recursion 的包装节点还停在
+started，那是暂停的落点，不是崩溃现场）。状态校验只读运行中的内存投影，journal
+的读取与压缩全部在 worker 上做；其它状态 409。暂停现场在子 run 上时，命令仍投给
+父 run 的线程：worker 递归到最深层（孙 run）先 compact 它的 journal，再逐层
+`drive`，父 run 随 `advance_child` 恢复。`flow.runs.continue` 对
+`journal_limit` 的 run 等价于 compact+continue（同一条命令）；`manual` 暂停仍是
+清令牌后继续，gate / wait_input / wait / interrupted 走各自入口。
+
+视图/控制台：`RunView` 多一个可选的 `journal_limit` 现场；运行详情在
+`journal_limit` 暂停时显示 events/bytes/cause 与「压缩 journal 并继续」按钮
+（走上面的端点）。MCP 表相应补 `svcd.flow_compact`。
+
 ## 后果
 
 - `src/flow` 的 `#[allow(dead_code)]` 在控制面接线后删除；

@@ -7,7 +7,7 @@ Accepted（2026-12-07，#669）。扩展 [ADR-0052](0052-flow-is-a-composite-ser
 取代 [flow-semantics](../flow-semantics.md) §10 的 checkpoint/resume 契约，以及 #625
 「loop/repeat 不作恢复点」的限制。本文是 v3 的目标契约：journal store/reader 见
 #691；引擎接线（启动恢复、未知 in-flight 分流、`flow.recover`、通知 outbox、
-`flow.journal.compact`）由 #692 落地；loop/repeat 的 per-item/per-round journal、
+`flow.runs.compact`）由 #692 落地；loop/repeat 的 per-item/per-round journal、
 恢复与 `flow.resume` / `flow.replay` 由 #693 落地。`main` 上的 run 行为已切到
 journal（同一 run 跨重启继续，loop 从第一个未完成 item 继续）；v2 checkpoint 的恢复
 路径只剩单元测试在用，由 #695 删除。
@@ -199,8 +199,11 @@ flow.recover <run> [--step <id>] [--item <n>] --retry | --fail | --success
   - 两个阈值先到先触发；计数在 compact / segment 切换后按保留段重算。
   - 默认 `on_exceed = pause`。
 - **`pause`（默认）**：在下一次安全边界（step 或 loop item settle 后）进入
-  `paused(reason: journal_limit)`；不丢事件；允许当前 in-flight 批次少量溢出；
-  操作员用 `flow.journal.compact` 或提高上限后 resume。
+  `paused(reason: journal_limit)`；不丢事件；允许当前 in-flight 批次少量溢出。
+  暂停**不会自动放行**：重启恢复、普通 `drive`、甚至提高上限配置都不会让它继续
+  （重启后仍停在 `paused`），恢复只经 `flow.runs.compact`（压缩 journal 后继续）；
+  `flow.runs.continue` 对 `journal_limit` 等价于 compact+continue，与 `manual`
+  暂停的「清令牌继续」共用同一个控制入口。
 - **`compact`**：在安全边界写 snapshot（正常 step 边界；大 loop 允许 item 边界，
   这是 compact 的例外），切新 segment，删掉 snapshot 之前的 segment；写
   `journal.truncated{from,to}`。replay 在缺口处显式提示；`flow.resume` 从
@@ -232,8 +235,9 @@ flow.recover <run> [--step <id>] [--item <n>] --retry | --fail | --success
 
 - `flow` 的持久状态从「可选 checkpoint」变成「必开 journal」；所有 run 都有恢复/审计
   时间线，但写入放大约 2–4 事件/step。
-- 上限默认 `pause`：存储有界，但超限 run 会停下等人工 compact/提额；`compact` 是
-  显式选择，审计会留 `journal.truncated` 缺口标记。
+- 上限默认 `pause`：存储有界，但超限 run 会停下等人工 `flow.runs.compact`（提额
+  不会自动放行已暂停的 run）；`compact` 是显式选择，审计会留 `journal.truncated`
+  缺口标记。
 - `flow.resume` 不再用于同一 run 的继续；控制面多了 `flow.recover`，语义更清楚。
 - `flow-semantics` §10 的 checkpoint 模型、§14 的 loop/repeat 限制、§12 的嵌套边界
   全部改写。

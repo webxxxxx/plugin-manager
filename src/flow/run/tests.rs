@@ -106,6 +106,7 @@ fn pause_and_resume_keep_the_reason() {
                 signal: None,
                 child_run: None,
                 child_wait_id: None,
+                journal_limit: None,
             }),
         ),
     ];
@@ -136,6 +137,7 @@ fn cancel_settles_started_nodes_and_closes_the_wait() {
                 signal: None,
                 child_run: None,
                 child_wait_id: None,
+                journal_limit: None,
             }),
         ),
         event(
@@ -170,6 +172,7 @@ fn recovery_decisions_settle_an_interrupted_node() {
                     signal: None,
                     child_run: None,
                     child_wait_id: None,
+                    journal_limit: None,
                 }),
             ),
         ]
@@ -302,6 +305,7 @@ fn cancel_is_terminal_from_paused() {
                 signal: None,
                 child_run: None,
                 child_wait_id: None,
+                journal_limit: None,
             }),
         ),
         event(
