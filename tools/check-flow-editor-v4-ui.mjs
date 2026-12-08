@@ -640,6 +640,36 @@ function run() {
       "edge when has insert-operator select"
     );
   }
+
+  // ---- 参数引用入口与可视化映射弹框 --------------------------------------
+  {
+    const state = newState();
+    const node = state.addNode("task");
+    state.doc.setNodeField(node.id, "uses", "http.get@1");
+    state.doc.setNodePath(node.id, ["in", "url"], { $from: "/input/url" });
+    state.selectNode(node.id);
+    assert.ok(
+      state.render().inspector.includes('data-action="open-map-dialog"'),
+      "reference entry on mapping row"
+    );
+    state.openMapDialog(node.id, "in");
+    let dialog = state.render().mapDialog;
+    assert.ok(dialog.includes("上游参数"), "upstream params section");
+    assert.ok(dialog.includes("全局变量"), "global vars section");
+    assert.ok(dialog.includes('data-action="map-source"'), "source items");
+    assert.ok(dialog.includes('data-action="map-target"'), "target fields");
+    assert.ok(dialog.includes('data-map-line="url"'), "existing mapping wire");
+    state.pickMapSource("/input/url");
+    assert.equal(state.mapPending, "/input/url");
+    state.connectMap("token", "/input/url");
+    assert.equal(state.doc.node(node.id).in.token.$from, "/input/url");
+    assert.ok(state.render().mapDialog.includes('data-map-line="token"'), "new wire");
+    state.disconnectMap("token");
+    assert.equal(state.doc.node(node.id).in.token, undefined, "wire removed");
+    state.openMapDialog(node.id, "in", "url");
+    state.pickMapSource("/input/url");
+    assert.equal(state.mapDialog, null, "target entry closes after pick");
+  }
 }
 
 run();
@@ -834,8 +864,10 @@ if (process.argv.includes("--self-test")) {
     ""
   );
   if (noFrom === schemaSource) throw new Error("expression-ref mutation did not apply");
-  const noPointer = source.replace('data-pointer="', 'data-pointer-off="');
+  const noPointer = source.split('data-pointer="').join('data-pointer-off="');
   if (noPointer === source) throw new Error("mapping-pointer mutation did not apply");
+  const noMapEntry = source.split('data-action="open-map-dialog"').join('data-action="none"');
+  if (noMapEntry === source) throw new Error("map-entry mutation did not apply");
   const noEdgeDelete = source.replace(
     'data-action="delete-edge"',
     'data-action="none"'
@@ -846,12 +878,14 @@ if (process.argv.includes("--self-test")) {
   const expandedPath = join(dir2, "view-expanded-default.js");
   const noRegionNextPath = join(dir2, "schema-no-region-next.js");
   const noPointerPath = join(dir2, "view-no-pointer.js");
+  const noMapEntryPath = join(dir2, "view-no-map-entry.js");
   const noFromPath = join(dir2, "schema-no-from.js");
   writeFileSync(noToolsPath, noTools);
   writeFileSync(noEdgeDeletePath, noEdgeDelete);
   writeFileSync(expandedPath, expandedDefault);
   writeFileSync(noRegionNextPath, noRegionNext);
   writeFileSync(noPointerPath, noPointer);
+  writeFileSync(noMapEntryPath, noMapEntry);
   writeFileSync(noFromPath, noFrom);
   writeFileSync(noRestorePath, noRestore);
   writeFileSync(wrongMcpPath, wrongMcp);
@@ -887,6 +921,10 @@ if (process.argv.includes("--self-test")) {
     env: Object.assign({}, process.env, { FLOW_V4_SCHEMA_PATH: noFromPath }),
     encoding: "utf8"
   });
+  const noMapEntryRun = spawnSync(process.execPath, [fileURLToPath(import.meta.url)], {
+    env: Object.assign({}, process.env, { FLOW_V4_VIEW_PATH: noMapEntryPath }),
+    encoding: "utf8"
+  });
   rmSync(dir2, { recursive: true, force: true });
   if (noRestoreRun.status === 0 || !String(noRestoreRun.stderr).includes("parent doc restored")) {
     throw new Error("self-test: a broken subflow restore still passed");
@@ -914,6 +952,12 @@ if (process.argv.includes("--self-test")) {
   }
   if (noPointerRun.status === 0 || !String(noPointerRun.stderr).includes("pointer chip value")) {
     throw new Error("self-test: missing mapping drag chips still passed");
+  }
+  if (
+    noMapEntryRun.status === 0 ||
+    !String(noMapEntryRun.stderr).includes("reference entry on mapping row")
+  ) {
+    throw new Error("self-test: missing map reference entry still passed");
   }
   if (noFromRun.status === 0 || !String(noFromRun.stderr).includes("expression reference has $from")) {
     throw new Error("self-test: missing expression reference still passed");
