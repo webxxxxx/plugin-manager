@@ -123,10 +123,10 @@ fn runtime_keys_use_their_documented_ranges() {
 
 #[test]
 fn retention_keys_use_their_documented_values_and_defaults() {
-    // #801：三个策略键恢复 v1 的取值；默认 all / keep 只解释、不删任何输出。
+    // #801：三个策略键恢复 v1 的取值；默认 failed（与 v1 一致）/ keep。
     let defaults = Settings::default().flow().retention;
     assert!(defaults.enabled);
-    assert_eq!(defaults.loop_items, LoopItems::All);
+    assert_eq!(defaults.loop_items, LoopItems::Failed);
     assert_eq!(defaults.step_output, StepOutput::Keep);
 
     let text = concat!(
