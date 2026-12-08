@@ -493,6 +493,16 @@ function run() {
     assert.ok(state.render().catalog.includes('data-uses="http.get@1"'), "expanded group shows uses");
     assert.ok(state.render().catalog.includes('data-action="add-row"'), "explicit add button");
     assert.ok(!state.render().catalog.includes('data-action="add-node"'), "row click no longer adds");
+    state.setFlows([{ id: "child", desc: "子流示例", state: "running" }]);
+    state.setKind("node");
+    assert.ok(
+      state.render().catalog.includes('data-add-subflow="child"'),
+      "defined flows are listed for subflow"
+    );
+    const subflowNode = state.addSubflowNode("child");
+    assert.equal(subflowNode.kind, "subflow");
+    assert.equal(subflowNode.flow, "child");
+    state.setKind("capability");
     state.selectRow("capability", "http.get@1");
     assert.ok(state.render().catalog.includes("fv4-row-selected"), "row click selects only");
     state.setQuery("zzz");
