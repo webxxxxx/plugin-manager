@@ -419,9 +419,7 @@
       .map(function (field) {
         if (field.key === 'id') {
           return (
-            '<label class="fv4-field"><span>节点 id</span><input class="fv4-inline" data-action="set-node" data-node="' +
-            attr(node.id) +
-            '" data-path="["id"]" data-type="string" value="' +
+            '<label class="fv4-field"><span>节点 id</span><input class="fv4-inline" readonly title="节点 id 创建后只读；改名迁移归 P4" value="' +
             attr(node.id) +
             '"></label>'
           );
@@ -460,11 +458,34 @@
     Object.keys(doc.doc.const || {}).forEach(function (name) {
       pointers.push('/const/' + name);
     });
+    function addOutputs(base, schema) {
+      if (!schema || !isObject(schema.properties)) return;
+      Object.keys(schema.properties).forEach(function (key) {
+        pointers.push(base + '/' + key);
+      });
+    }
+    var catalog = state.catalog || [];
     (graph.nodes || []).forEach(function (item) {
       if (item.id === node.id && section === 'out') return;
       pointers.push('/nodes/' + item.id + '/out');
+      if (item.kind === 'task') {
+        var row = catalog.filter(function (candidate) {
+          return candidate.uses === item.uses;
+        })[0];
+        addOutputs('/nodes/' + item.id + '/out', row && row.outputSchema);
+      } else if (isObject(item.out)) {
+        Object.keys(item.out).forEach(function (key) {
+          pointers.push('/nodes/' + item.id + '/out/' + key);
+        });
+      }
     });
-    if (section === 'out' && node.kind === 'task') pointers.push('/reply');
+    if (section === 'out' && node.kind === 'task') {
+      pointers.push('/reply');
+      var own = catalog.filter(function (candidate) {
+        return candidate.uses === node.uses;
+      })[0];
+      addOutputs('/reply', own && own.outputSchema);
+    }
     return pointers;
   }
 
@@ -488,7 +509,7 @@
     if (isObject(value) && value.$default) return 'default';
     var classified = mappingOf().classify(value);
     if (classified.kind === 'field') return 'field';
-    if (classified.kind === 'operator') return 'expression';
+    if (classified.kind === 'expression' || classified.kind === 'exists') return 'expression';
     return 'constant';
   }
 
@@ -521,7 +542,7 @@
             attr(section) +
             '" data-key="' +
             attr(key) +
-            '" data-type="json">' +
+            '" data-type="json" data-mode="default">' +
             esc(jsonText(value.$default && value.$default[0])) +
             '</textarea>' +
             '<textarea class="fv4-json" rows="2" data-action="map-fallback" data-node="' +
@@ -530,7 +551,7 @@
             attr(section) +
             '" data-key="' +
             attr(key) +
-            '" data-type="json">' +
+            '" data-type="json" data-mode="constant">' +
             esc(jsonText(value.$default && value.$default[1])) +
             '</textarea>';
         } else {
@@ -541,7 +562,9 @@
             attr(section) +
             '" data-key="' +
             attr(key) +
-            '" data-type="json">' +
+            '" data-type="json" data-mode="' +
+            attr(mode) +
+            '">' +
             esc(jsonText(value)) +
             '</textarea>';
         }

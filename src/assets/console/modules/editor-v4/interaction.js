@@ -151,7 +151,7 @@
 
   FlowV4EditorState.prototype.beginConnect = function (id, x, y) {
     if (!this.doc.node(id)) return this;
-    this.connect = { from: id, x1: 0, y1: 0, x2: x || 0, y2: y || 0 };
+    this.connect = { from: id, x1: x || 0, y1: y || 0, x2: x || 0, y2: y || 0 };
     return this;
   };
 
@@ -176,7 +176,7 @@
       return false;
     }
     var existing = this.edges().some(function (edge) {
-      return edge.from === from && edge.to === targetId;
+      return edge.from === from && edge.to === targetId && (edge.on || 'success') === 'success';
     });
     if (existing) {
       this.setMessage('这条边已经存在', true);
@@ -224,7 +224,10 @@
       return type === 'integer' ? Math.round(number) : number;
     }
     if (type === 'boolean') return raw === true || raw === 'true' || raw === 'on';
-    if (type === 'json') return raw === '' ? undefined : JSON.parse(raw);
+    if (type === 'json') {
+      if (typeof raw !== 'string') return raw;
+      return raw === '' ? undefined : JSON.parse(raw);
+    }
     if (type === 'join') {
       if (raw === 'quorum') return { mode: 'quorum', n: 2 };
       return raw;
@@ -260,6 +263,11 @@
   FlowV4EditorState.prototype.setEdgeField = function (index, key, type, raw) {
     var edge = this.edges()[index];
     if (!edge) return false;
+    if (key === 'port' && (raw === '' || raw === undefined)) {
+      delete edge.port;
+      this.doc.dirty = true;
+      return true;
+    }
     try {
       var value = coerce(type, raw);
       if (value === undefined) delete edge[key];
@@ -323,7 +331,13 @@
       return this.setMapping(nodeId, section, key, mappingOf().withDefault(inner === undefined ? '' : inner, ''));
     }
     if (mode === 'expression') {
-      return this.setMapping(nodeId, section, key, isObject(current) ? current : { $from: '/input' });
+      if (isObject(current) && !current.$from && !current.$default) {
+        return this.setMapping(nodeId, section, key, current);
+      }
+      var inner = current === undefined ? '' : clone(current);
+      return this.setMapping(nodeId, section, key, {
+        $if: [{ $exists: '/input' }, inner, inner]
+      });
     }
     return this.setMapping(nodeId, section, key, '');
   };

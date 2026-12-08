@@ -66,12 +66,16 @@
     return state().toWorld(event.clientX - rect.left, event.clientY - rect.top);
   }
 
-  function parseJson(raw) {
-    if (raw === '' || raw === undefined) return undefined;
+  // 表达式/默认值模式必须是 JSON；常量模式允许直接输入纯文本。
+  function parseJsonField(target, mode) {
+    if (target.value === '') return { ok: true, value: undefined };
     try {
-      return JSON.parse(raw);
+      return { ok: true, value: JSON.parse(target.value) };
     } catch (parseError) {
-      return String(raw);
+      if (mode === 'constant') return { ok: true, value: String(target.value) };
+      state().setMessage('JSON 不合法：' + parseError.message, true);
+      render();
+      return { ok: false };
     }
   }
 
@@ -177,23 +181,29 @@
         );
         refresh();
       } else if (action === 'map-value') {
+        var mapParsed = parseJsonField(target, target.getAttribute('data-mode') || 'expression');
+        if (!mapParsed.ok) return;
         state().setMappingValue(
           target.getAttribute('data-node'),
           target.getAttribute('data-section'),
           target.getAttribute('data-key'),
-          parseJson(target.value)
+          mapParsed.value
         );
         refresh();
       } else if (action === 'map-fallback') {
+        var fallbackParsed = parseJsonField(target, 'constant');
+        if (!fallbackParsed.ok) return;
         state().setMappingFallback(
           target.getAttribute('data-node'),
           target.getAttribute('data-section'),
           target.getAttribute('data-key'),
-          parseJson(target.value)
+          fallbackParsed.value
         );
         refresh();
       } else if (action === 'edge-when') {
-        state().setEdgeMapping(Number(target.getAttribute('data-edge')), 'when', parseJson(target.value));
+        var whenParsed = parseJsonField(target, 'expression');
+        if (!whenParsed.ok) return;
+        state().setEdgeMapping(Number(target.getAttribute('data-edge')), 'when', whenParsed.value);
         refresh();
       } else if (action === 'edge-when-field') {
         if (target.value && target.value !== global.FlowV4View.EDGE_UNSET) {

@@ -170,6 +170,74 @@ function run() {
     assert.equal(state.doc.graphAt([region.id]).nodes.length, 1);
   }
 
+  // ---- 8 种节点表单 / wait / 表达式模式 / 输出字段选择 --------------------
+  {
+    const kinds = ["task", "value", "region", "subflow", "recursion", "human", "wait", "opaque"];
+    kinds.forEach(function (kind) {
+      const state = newState();
+      const node = state.addNode(kind);
+      state.selectNode(node.id);
+      const html = state.render();
+      assert.ok(html.inspector.includes("fv4-field"), kind + " 属性表单");
+      assert.ok(html.inspector.includes("readonly"), kind + " id 只读");
+      if (kind === "wait") {
+        assert.ok(html.inspector.includes('data-action="set-wait-kind"'), "wait kind select");
+        assert.equal(state.setNodeValue(node.id, ["for"], "json", { signal: "go" }), true);
+        assert.deepEqual(plain(state.doc.node(node.id)["for"]), { signal: "go" });
+      }
+    });
+
+    const state = newState();
+    const nodes = branchGraph(state);
+    // 表达式模式：从字段切过去要变成操作数，并保持 expression 模式。
+    state.setMappingMode(nodes.fetch.id, "in", "url", "expression");
+    const expression = state.doc.node(nodes.fetch.id).in.url;
+    assert.ok(expression.$if, "expression template is an operator");
+    state.selectNode(nodes.fetch.id);
+    assert.ok(state.render().inspector.includes('data-mode="expression"'), "expression textarea");
+    // 输出字段选择器展开 catalog 子字段。
+    state.doc.setNodePath(nodes.fetch.id, ["out"], { title: { $from: "/reply/title" } });
+    state.selectNode(nodes.fetch.id);
+    const outHtml = state.render().inspector;
+    assert.ok(outHtml.includes("/reply/title"), "reply child pointer offered");
+    assert.ok(outHtml.includes("/nodes/" + nodes.left.id + "/out/branch"), "node output child pointer offered");
+
+    // 平行边：同一对节点允许不同 on，但同 on 拒绝。
+    state.selectEdge(0);
+    state.setEdgeField(0, "on", "string", "failure");
+    state.beginConnect(nodes.fetch.id, 10, 20);
+    assert.equal(state.connect.x1, 10);
+    assert.equal(state.connect.y1, 20);
+    assert.equal(state.connectTo(nodes.left.id), true);
+    assert.equal(state.edges().length, 5);
+    state.beginConnect(nodes.fetch.id, 0, 0);
+    assert.equal(state.connectTo(nodes.left.id), false, "same on duplicate rejected");
+
+    // port 清空删除字段，而不是写空字符串。
+    state.selectEdge(0);
+    state.setEdgeField(0, "port", "string", "body");
+    state.setEdgeField(0, "port", "string", "");
+    assert.equal(state.edges()[0].port, undefined);
+
+    // 没有 transport 时明确失败；stop 会转给 transport。
+    const noTransport = newState();
+    assert.equal(noTransport.startRun(null), false);
+    assert.ok(noTransport.message.includes("P4"));
+    let stopped = false;
+    const runState = newState();
+    assert.equal(
+      runState.startRun({
+        start: function () {},
+        stop: function () {
+          stopped = true;
+        }
+      }),
+      true
+    );
+    runState.stopRun();
+    assert.equal(stopped, true);
+  }
+
   // ---- 边属性 / 映射编辑 / 非法组合 --------------------------------------
   {
     const state = newState();
