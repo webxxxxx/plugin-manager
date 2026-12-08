@@ -166,6 +166,11 @@
     $('fv4Inspector').innerHTML = view.inspector;
     $('fv4Issues').innerHTML = view.issues;
     $('fv4Run').innerHTML = view.run;
+    var mapDialog = $('fv4MapDialog');
+    if (mapDialog) {
+      mapDialog.innerHTML = view.mapDialog || '';
+      mapDialog.hidden = !view.mapDialog;
+    }
     renderExprHelp();
     var shell = $('fv4Editor');
     if (shell) shell.setAttribute('data-mobile-tab', state().mobileTab || 'canvas');
@@ -325,6 +330,29 @@
         render();
       } else if (action === 'set-kind') {
         state().setKind(target.getAttribute('data-kind'));
+        render();
+      } else if (action === 'open-map-dialog') {
+        state().openMapDialog(
+          target.getAttribute('data-node'),
+          target.getAttribute('data-section'),
+          target.getAttribute('data-key')
+        );
+        render();
+      } else if (action === 'close-map-dialog') {
+        state().closeMapDialog();
+        render();
+      } else if (action === 'map-source') {
+        state().pickMapSource(target.getAttribute('data-pointer'));
+        render();
+      } else if (action === 'map-target') {
+        if (state().mapPending) {
+          state().connectMap(target.getAttribute('data-key'), state().mapPending);
+          state().validate();
+          render();
+        }
+      } else if (action === 'disconnect-map') {
+        state().disconnectMap(target.getAttribute('data-key'));
+        state().validate();
         render();
       } else if (action === 'canvas') {
         state().clearSelection();

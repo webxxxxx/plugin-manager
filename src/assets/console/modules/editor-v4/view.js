@@ -927,10 +927,127 @@
           attr(key) +
           '">×</button>' +
           control +
+          '<button type="button" class="ghost fv4-mini" data-action="open-map-dialog" data-node="' +
+          attr(node.id) +
+          '" data-section="' +
+          attr(section) +
+          '" data-key="' +
+          attr(key) +
+          '">引用</button>' +
           '</div>'
         );
       })
       .join('');
+  }
+
+  /// 可视化参数映射弹框：左上游、右下游，已有映射画线。
+  function mapTargetKeys(state, node, section) {
+    var keys = [];
+    if (isObject(node[section])) keys = Object.keys(node[section]);
+    var row = (state.catalog || []).filter(function (item) {
+      return item.uses === node.uses;
+    })[0];
+    var schema = row && (section === 'out' ? row.outputSchema : row.inputSchema);
+    var props = schema && schema.properties;
+    if (isObject(props)) {
+      Object.keys(props).forEach(function (key) {
+        if (keys.indexOf(key) < 0) keys.push(key);
+      });
+    }
+    return keys;
+  }
+
+  function mapDialogHtml(state) {
+    var dialog = state.mapDialog;
+    if (!dialog) return '';
+    var node = state.doc.node(dialog.node);
+    if (!node) return '';
+    var pointers = availablePointers(state, node, dialog.section);
+    var keys = mapTargetKeys(state, node, dialog.section);
+    var mapping = isObject(node[dialog.section]) ? node[dialog.section] : {};
+    var upstream = pointers.filter(function (pointer) {
+      return !/^\/(const|params)/.test(pointer);
+    });
+    var globals = pointers.filter(function (pointer) {
+      return /^\/(const|params)/.test(pointer);
+    });
+    function pointerButtons(list) {
+      return list
+        .map(function (pointer) {
+          return (
+            '<button type="button" class="fv4-map-pick' +
+            (state.mapPending === pointer ? ' on' : '') +
+            '" data-action="map-source" data-pointer="' +
+            attr(pointer) +
+            '">' +
+            esc(pointer) +
+            '</button>'
+          );
+        })
+        .join('');
+    }
+    var wires = keys
+      .map(function (key, index) {
+        var value = mapping[key];
+        if (!value || typeof value.$from !== 'string') return '';
+        var left = pointers.indexOf(value.$from);
+        if (left < 0) return '';
+        var y1 = left * 26 + 18;
+        var y2 = index * 26 + 18;
+        return (
+          '<line data-map-line="' +
+          attr(key) +
+          '" x1="226" y1="' +
+          y1 +
+          '" x2="414" y2="' +
+          y2 +
+          '"></line>' +
+          '<g class="fv4-map-cut" data-action="disconnect-map" data-key="' +
+          attr(key) +
+          '" role="button" tabindex="0" aria-label="断开 ' +
+          attr(key) +
+          '"><rect x="310" y="' +
+          (y2 - 8) +
+          '" width="16" height="16" rx="4"></rect><text x="318" y="' +
+          (y2 + 4) +
+          '">×</text></g>'
+        );
+      })
+      .join('');
+    return (
+      '<div class="fv4-map-dialog" data-map-dialog="1" role="dialog" aria-modal="true" aria-label="参数映射">' +
+      '<div class="fv4-map-card"><header class="fv4-expr-head"><strong>参数映射 · ' +
+      esc(node.id) +
+      ' · ' +
+      esc(dialog.section) +
+      '</strong><button type="button" class="ghost fv4-mini" data-action="close-map-dialog">关闭</button></header>' +
+      '<p class="fv4-note">' +
+      (dialog.key
+        ? '点左侧参数直接引用到字段 <code>' + esc(dialog.key) + '</code>；'
+        : '点左侧上游参数或全局变量，再点右侧下游字段即可接线；') +
+      '点连线中间的 × 断开。' +
+      (state.mapPending ? ' 已选：<code>' + esc(state.mapPending) + '</code>' : '') +
+      '</p><div class="fv4-map-columns">' +
+      '<div class="fv4-map-side"><div class="fv4-cat-title">上游参数</div>' +
+      pointerButtons(upstream) +
+      '<div class="fv4-cat-title">全局变量</div>' +
+      pointerButtons(globals) +
+      '</div><svg class="fv4-map-wires" viewBox="0 0 640 400" preserveAspectRatio="none">' +
+      wires +
+      '</svg><div class="fv4-map-side"><div class="fv4-cat-title">下游字段</div>' +
+      keys
+        .map(function (key) {
+          return (
+            '<button type="button" class="fv4-map-pick" data-action="map-target" data-key="' +
+            attr(key) +
+            '">' +
+            esc(key) +
+            '</button>'
+          );
+        })
+        .join('') +
+      '</div></div></div></div>'
+    );
   }
 
   function mappingEditor(state, node, field, path) {
@@ -939,6 +1056,11 @@
     var pointers = availablePointers(state, node, section);
     return (
       '<div class="fv4-map">' +
+      '<div class="fv4-map-visual"><button type="button" class="ghost fv4-mini" data-action="open-map-dialog" data-node="' +
+      attr(node.id) +
+      '" data-section="' +
+      attr(section) +
+      '">可视化映射</button></div>' +
       '<div class="fv4-map-source" aria-label="可拖入映射的字段">' +
       pointers
         .map(function (pointer) {
@@ -1297,6 +1419,7 @@
     return {
       head: head(state),
       catalog: catalogPane(state),
+      mapDialog: mapDialogHtml(state),
       canvas: canvas(state),
       inspector: inspector(state),
       issues: issues(state),

@@ -115,6 +115,8 @@
     this.leftSelected = null;
     this.leftGroups = {};
     this.mobileTab = 'canvas';
+    this.mapDialog = null;
+    this.mapPending = '';
     this.subflowStack = [];
     this.mcpServers = [];
     this.mcpTools = {};
@@ -236,6 +238,49 @@
       value: String(value === undefined || value === null ? '' : value)
     };
     return this;
+  };
+
+  /// 可视化参数映射弹框：左上游、右下游，点击两项即接线。
+  FlowV4EditorState.prototype.openMapDialog = function (nodeId, section, key) {
+    if (!this.doc.node(nodeId)) return this;
+    this.mapDialog = { node: nodeId, section: section || 'in', key: key || '' };
+    this.mapPending = '';
+    return this;
+  };
+
+  FlowV4EditorState.prototype.closeMapDialog = function () {
+    this.mapDialog = null;
+    this.mapPending = '';
+    return this;
+  };
+
+  FlowV4EditorState.prototype.pickMapSource = function (pointer) {
+    var dialog = this.mapDialog;
+    if (!dialog) return this;
+    this.mapPending = String(pointer || '');
+    if (dialog.key && this.mapPending) {
+      this.connectMap(dialog.key, this.mapPending);
+      this.mapDialog = null;
+      this.mapPending = '';
+    }
+    return this;
+  };
+
+  FlowV4EditorState.prototype.connectMap = function (key, pointer) {
+    var dialog = this.mapDialog;
+    if (!dialog || !key || !pointer) return false;
+    this.doc.setNodePath(dialog.node, [dialog.section, key], { $from: String(pointer) });
+    this.mapPending = '';
+    this.setMessage('已引用 ' + pointer + ' → ' + key);
+    return true;
+  };
+
+  FlowV4EditorState.prototype.disconnectMap = function (key) {
+    var dialog = this.mapDialog;
+    if (!dialog || !key) return false;
+    this.doc.setNodePath(dialog.node, [dialog.section, key], undefined);
+    this.setMessage('已断开 ' + key);
+    return true;
   };
 
   FlowV4EditorState.prototype.toggleGroup = function (name) {
