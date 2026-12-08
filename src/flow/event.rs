@@ -5,8 +5,9 @@
 //! run 视图由 [`crate::flow::run::project`] 从事件重建。
 //!
 //! 事件是 run 的唯一事实源；P1-C 增加了 `run.bound` 与
-//! `node.attempt_failed`。非 test 构建仍只由测试驱动，P4 接线后删除
-//! `mod.rs` 的 dead-code 豁免（#726）。
+//! `node.attempt_failed`，P3（#725）增加了 `node.recovered` 以及
+//! `run.paused` 的 `node` / `deadline_ms` / `signal` 字段。
+//! 非 test 构建仍只由测试驱动，P4 接线后删除 `mod.rs` 的 dead-code 豁免（#726）。
 
 use std::collections::BTreeMap;
 
@@ -59,6 +60,7 @@ impl Event {
                 | EventKind::NodeStarted(_)
                 | EventKind::NodeSucceeded(_)
                 | EventKind::NodeFailed(_)
+                | EventKind::NodeRecovered(_)
         )
     }
 }
@@ -95,6 +97,9 @@ pub enum EventKind {
     NodeFailed(NodeFailed),
     #[serde(rename = "node.skipped")]
     NodeSkipped(NodeSkipped),
+    /// 操作员对 in-flight 节点的恢复裁决（`flow.recover`）。
+    #[serde(rename = "node.recovered")]
+    NodeRecovered(NodeRecovered),
     /// journal 内部事件：compact 后旧段被折算成 snapshot，缺口由它解释。
     #[serde(rename = "journal.truncated")]
     JournalTruncated(JournalTruncated),
@@ -124,12 +129,21 @@ pub struct RunBound {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RunPaused {
     pub reason: PauseReason,
+    /// 停在哪个节点。gate 也记，但 gate 还没写 `node.started`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<String>,
+    /// 本次暂停的一次性令牌；提交/批准/信号都按它幂等。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wait_id: Option<String>,
+    /// human 的表单 schema（原样进事件，供控制台渲染）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub form: Option<Value>,
+    /// 超时/wait 的绝对毫秒时间。
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub deadline: Option<String>,
+    pub deadline_ms: Option<u64>,
+    /// wait 的信号名。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signal: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -205,6 +219,31 @@ pub struct NodeSkipped {
 pub struct JournalTruncated {
     pub from: u64,
     pub to: u64,
+}
+
+/// 操作员对未知 in-flight 节点的裁决。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecoveryAction {
+    /// 重新派发；attempt 继续递增，重试预算不重置。
+    Retry,
+    /// 结算为失败，detail 写明是操作员裁决。
+    Fail,
+    /// 用操作员给的 mapped output 直接结算，不再跑 `out` 映射。
+    Success,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct NodeRecovered {
+    pub node: String,
+    /// 被裁决的那次 attempt。
+    pub attempt: u32,
+    pub action: RecoveryAction,
+    /// `success` 必带；`null` 也是显式值。`retry` / `fail` 不带。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 #[cfg(test)]

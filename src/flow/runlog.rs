@@ -8,9 +8,9 @@ use std::fmt;
 
 use crate::platform::clock::iso8601;
 
-use super::event::{Event, EventKind, RunPaused, RunQueued};
+use super::event::{Event, EventKind, RunQueued};
 use super::journal::{Boundary, Error as JournalError, JournalRead, JournalStore, JournalWriter};
-use super::run::{apply, PauseReason, ProjectionError, RunStatus, RunView};
+use super::run::{apply, ProjectionError, RunView};
 
 /// journal 写入与投影错误的合并类型。
 pub enum LogError {
@@ -148,25 +148,6 @@ impl RunLog {
     pub fn view(&self) -> &RunView {
         &self.view
     }
-}
-
-/// boot 时的恢复：还在 `running` 的 run 一定经历过进程退出，转入
-/// `paused(interrupted)`；已经终态或已暂停的 run 原样返回。
-pub fn recover(store: &JournalStore, run_id: &str, epoch_ms: u64) -> Result<RunView, LogError> {
-    let mut log = RunLog::open(store, run_id)?;
-    if log.view().status == RunStatus::Running {
-        log.append(
-            EventKind::RunPaused(RunPaused {
-                reason: PauseReason::Interrupted,
-                wait_id: None,
-                form: None,
-                deadline: None,
-            }),
-            epoch_ms,
-        )?;
-        log.commit()?;
-    }
-    Ok(log.view().clone())
 }
 
 /// `RunView` 的重放入口，测试与恢复共用。

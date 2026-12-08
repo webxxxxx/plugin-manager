@@ -135,6 +135,112 @@ function run() {
     assert.ok(state.render().run.includes(nodes.fetch.id));
   }
 
+  // ---- P3：human/wait/gate 暂停、提交、恢复与取消 ------------------------
+  {
+    const state = newState();
+    const human = state.addNode("human");
+    const wait = state.addNode("wait");
+    const calls = [];
+    state.startRun({
+      start: function (doc, sink) {
+        sink.onEvent({ type: "run.started" });
+        sink.onEvent({
+          type: "run.paused",
+          payload: {
+            reason: "wait_input",
+            node: human.id,
+            wait_id: human.id + "#1",
+            form: { type: "object", required: ["ok"], properties: { ok: { type: "boolean" } } }
+          }
+        });
+      },
+      submit: function (waitId, values) {
+        calls.push(["submit", waitId, values]);
+      },
+      approve: function (waitId) {
+        calls.push(["approve", waitId]);
+      },
+      signal: function (waitId, payload) {
+        calls.push(["signal", waitId, payload]);
+      },
+      recover: function (node, action, output) {
+        calls.push(["recover", node, action, output]);
+      },
+      cancel: function () {
+        calls.push(["cancel"]);
+      }
+    });
+    assert.equal(state.run.status, "paused");
+    assert.equal(state.run.pause.reason, "wait_input");
+    const humanHtml = state.render().run;
+    assert.ok(humanHtml.includes('data-action="submit-wait"'), "human form submit");
+    assert.ok(humanHtml.includes('data-field="ok"'), "human form field");
+
+    // 缺必填与类型不对都不投递。
+    assert.equal(state.submitRun({}), false);
+    assert.equal(state.submitRun({ ok: "yes" }), false);
+    assert.equal(calls.length, 0);
+    assert.equal(state.submitRun({ ok: true }), true);
+    assert.deepEqual(plain(calls[0]), ["submit", human.id + "#1", { ok: true }]);
+
+    function pause(reason, extra) {
+      state.run = {
+        status: "paused",
+        events: [],
+        activeNode: null,
+        failedNode: null,
+        pause: Object.assign({ reason: reason }, extra || {})
+      };
+      return state.render().run;
+    }
+
+    // gate 批准。
+    let html = pause("gate", { node: wait.id, wait_id: wait.id + "#gate" });
+    assert.ok(html.includes('data-action="approve-wait"'));
+    assert.equal(state.approveRun(), true);
+    assert.deepEqual(plain(calls[1]), ["approve", wait.id + "#gate"]);
+
+    // wait 信号；时长等待没有信号输入。
+    html = pause("wait", { node: wait.id, wait_id: wait.id + "#1", signal: "go" });
+    assert.ok(html.includes("go"));
+    assert.equal(state.signalRun({ value: 1 }), true);
+    assert.deepEqual(plain(calls[2]), ["signal", wait.id + "#1", { value: 1 }]);
+    html = pause("wait", { node: wait.id, wait_id: wait.id + "#2", deadline_ms: 0 });
+    assert.ok(!html.includes('data-role="signal-payload"'));
+    assert.ok(html.includes("1970-01-01T00:00:00.000Z"));
+
+    // interrupted：success 必须带 output；retry/fail 不带。
+    html = pause("interrupted", { node: human.id });
+    assert.ok(html.includes('data-action="recover-wait"'));
+    assert.equal(state.recoverRun(human.id, "success", undefined), false);
+    assert.equal(state.recoverRun(human.id, "retry"), true);
+    assert.deepEqual(plain(calls[3]), ["recover", human.id, "retry", null]);
+
+    // 取消。
+    assert.equal(state.cancelRun(), true);
+    assert.deepEqual(plain(calls[4]), ["cancel"]);
+
+    // 表单字段名进 HTML 前必须转义。
+    html = pause("wait_input", {
+      wait_id: "w",
+      form: { type: "object", properties: { "<img>": { type: "string" } } }
+    });
+    assert.ok(!html.includes("<img&gt;"), "form field label is escaped");
+    assert.ok(html.includes("&lt;img&gt;"));
+
+    // 没有 transport 时给出明确提示，不伪造动作。
+    const bare = newState();
+    bare.run = {
+      status: "paused",
+      events: [],
+      activeNode: null,
+      failedNode: null,
+      pause: { reason: "gate", node: "t", wait_id: "t#gate" }
+    };
+    assert.equal(bare.approveRun(), false);
+    assert.ok(bare.message.includes("approve transport"), bare.message);
+  }
+
   // ---- 验收 2：校验错误跳到具体节点 --------------------------------------
   {
     const state = newState();
@@ -436,7 +542,9 @@ if (process.argv.includes("--self-test")) {
     encoding: "utf8"
   });
   rmSync(dir, { recursive: true, force: true });
-  if (child.status === 0 || !String(child.stderr).includes("html.canvas")) {
+  const stderr = String(child.stderr);
+  const red = stderr.includes("html.canvas") || stderr.includes("form field label is escaped");
+  if (child.status === 0 || !red) {
     throw new Error("self-test: a broken escaper still passed");
   }
   console.log("flow-v4-editor: selftest ok");
