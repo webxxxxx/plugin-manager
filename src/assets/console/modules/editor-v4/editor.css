@@ -9,6 +9,10 @@
 .fv4-breadcrumb button { border:none; background:none; color:var(--brand); cursor:pointer; font:inherit; padding:2px 4px; border-radius:6px; }
 .fv4-breadcrumb button:hover { background:var(--brand-soft); }
 .fv4-subtitle { margin:14px 0 6px; font-size:11px; color:var(--muted); font-weight:700; letter-spacing:.04em; text-transform:uppercase; }
+.fv4-issue-banner { display:flex; flex-direction:column; gap:2px; margin:0 0 8px; padding:8px 10px; border:1px solid #f0d4d4; border-left:3px solid var(--danger); border-radius:8px; background:#fffafa; color:#8a2f2f; font-size:11.5px; line-height:1.5; }
+.fv4-issue-banner code { font-family:var(--mono); font-size:10.5px; color:#a23b3b; }
+.fv4-doc-flagged > .fv4-pane-head .fv4-title { color:var(--danger); }
+.fv4-node.fv4-selected.fv4-has-issue .fv4-box { stroke:var(--danger); stroke-width:2.6; }
 .fv4-pane-head { display:flex; align-items:center; justify-content:space-between; gap:8px; margin:0 0 8px; }
 .fv4-pane-head .fv4-title { margin:0; }
 .fv4-code-editor { width:100%; min-height:360px; resize:vertical; font-family:var(--mono); font-size:11.5px; line-height:1.5; }

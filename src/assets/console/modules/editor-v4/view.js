@@ -1475,12 +1475,34 @@
     return '<div class="fv4-pane-head"><h3 class="fv4-title">' + title + '</h3>' + codeToggle(state) + '</div>';
   }
 
+  function docIssueBanner(state) {
+    var found = null;
+    (state.issues || []).some(function (issue) {
+      var path = String(issue.path || '');
+      if (path.indexOf('/nodes/') < 0 && !/^\/graph\/edges/.test(path)) {
+        found = issue;
+        return true;
+      }
+      return false;
+    });
+    if (!found) return '';
+    return (
+      '<p class="fv4-issue-banner"><code>' +
+      esc(found.code) +
+      '</code><span>' +
+      esc(found.detail || '') +
+      '</span></p>'
+    );
+  }
+
   function inspector(state) {
     var selection = state.selection;
     if (!selection) {
+      var banner = docIssueBanner(state);
       return (
-        '<div class="fv4-pane-body">' +
+        '<div class="fv4-pane-body' + (banner ? ' fv4-doc-flagged' : '') + '">' +
         paneHead(state, '文档') +
+        banner +
         (state.codeMode
           ? codeEditor(state)
           : '<label class="fv4-field"><span>流 id</span><input class="fv4-inline" data-action="set-doc" data-path="[&quot;id&quot;]" data-type="string" value="' +
@@ -1543,7 +1565,7 @@
             '"><code>' +
             esc(issue.code) +
             '</code><span>' +
-            esc(issue.path) +
+            esc(issue.path || '文档级') +
             '</span><small>' +
             esc(issue.detail) +
             '</small></button></li>'

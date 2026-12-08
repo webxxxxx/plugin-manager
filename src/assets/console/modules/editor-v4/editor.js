@@ -499,6 +499,7 @@
         render();
       } else if (action === 'issue') {
         state().jumpToIssue(Number(target.getAttribute('data-index')));
+        tab('inspector');
         render();
       } else if (action === 'map-add') {
         var wrap = target.closest('.fv4-map-add');
