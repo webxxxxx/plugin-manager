@@ -4,7 +4,18 @@
 
 pub mod compile;
 pub mod doc;
+// v4 引擎要等 P4 接控制面才有二进制调用方；在那之前这些模块只由测试驱动，
+// 非 test 构建仍有未用项。P4 接线后删除这些豁免（#726）。
+#[allow(dead_code)]
+pub mod engine;
+#[allow(dead_code)]
 pub mod event;
+#[allow(dead_code)]
+pub mod expr;
+#[allow(dead_code)]
 pub mod journal;
+#[allow(dead_code)]
 pub mod run;
+#[allow(dead_code)]
+pub mod runlog;
 pub mod validate;

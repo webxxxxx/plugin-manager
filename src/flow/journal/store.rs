@@ -262,11 +262,11 @@ impl JournalWriter {
         self.dirty
     }
 
-    /// 追加一条事件，返回它的 `seq`。`epoch_ms` 由调用方从时钟取。
+    /// 追加一条事件，返回带着 seq/at 的完整事件（调用方用它更新投影）。
     ///
     /// 写失败后 writer 中毒：半行可能已经留在段里，不能继续追加；调用方必须
     /// 停下来重新打开。`event` 模式下强制事件在返回前已经 fsync。
-    pub fn append(&mut self, kind: EventKind, epoch_ms: u64) -> Result<u64, Error> {
+    pub fn append(&mut self, kind: EventKind, epoch_ms: u64) -> Result<Event, Error> {
         if self.poisoned {
             return Err(Error::Poisoned);
         }
@@ -285,7 +285,6 @@ impl JournalWriter {
             self.poisoned = true;
             return Err(Error::Io(error));
         }
-        let seq = self.next_seq;
         self.next_seq += 1;
         self.events += 1;
         self.bytes += bytes;
@@ -300,7 +299,7 @@ impl JournalWriter {
             #[cfg(debug_assertions)]
             crate::platform::test_fault::record_fsync(&self.path);
         }
-        Ok(seq)
+        Ok(event)
     }
 
     /// 把截至现在的强制事件落盘。`tick` 模式必须在 invoke / ack / 外部可见动作

@@ -6,8 +6,6 @@
 //!
 //! P1-A 进行中：执行循环接入前非 test 构建允许暂时未用；接线完成后删除豁免。
 
-#![allow(dead_code)]
-
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 

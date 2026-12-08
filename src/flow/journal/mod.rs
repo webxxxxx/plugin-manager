@@ -17,8 +17,6 @@
 //! P1-A 进行中：执行循环与 SSE 接线还在同一张票的后续提交里，接入前非 test
 //! 构建允许暂时未用；接线完成后删除这条豁免。
 
-#![allow(dead_code)]
-
 use std::fmt;
 use std::fs;
 use std::io;

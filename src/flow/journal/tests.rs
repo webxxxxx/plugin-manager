@@ -131,9 +131,10 @@ fn append_after_reopen_continues_the_sequence() {
     }
     let store = JournalStore::new(&dir.0, paused());
     let mut writer = store.writer("r-1").expect("writer");
-    let seq = writer.append(started(), AT).expect("append");
+    let event = writer.append(started(), AT).expect("append");
     writer.commit().expect("commit");
-    assert_eq!(seq, 2);
+    assert_eq!(event.seq, 2);
+    assert_eq!(event.kind, EventKind::RunStarted);
 
     let read = store.read("r-1").expect("read");
     assert_eq!(read.events.len(), 2);
