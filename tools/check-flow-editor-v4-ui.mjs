@@ -512,6 +512,15 @@ function run() {
     assert.ok(html.canvas.includes('data-action="delete-edge"'), "edge middle delete button");
     state.removeEdge(0);
     assert.equal(state.edges().length, 0, "edge deleted");
+    assert.ok(state.render().canvas.includes("fv4-port-hit"), "port hit areas");
+
+    const rec = state.addNode("recursion");
+    state.beginConnect(rec.id, 0, 0);
+    assert.equal(state.connectTo(rec.id), true, "recursion self loop allowed");
+    assert.ok(state.render().canvas.includes('data-self="1"'), "self loop renders");
+    const val = state.addNode("value");
+    state.beginConnect(val.id, 0, 0);
+    assert.equal(state.connectTo(val.id), false, "non-recursion self loop rejected");
 
     const subflow = state.addNode("subflow");
     state.doc.setNodeField(subflow.id, "flow", "child");
@@ -677,6 +686,7 @@ function run() {
     let dialog = state.render().mapDialog;
     assert.ok(dialog.includes("上游参数"), "upstream params section");
     assert.ok(dialog.includes("全局变量"), "global vars section");
+    assert.ok(dialog.includes("fv4-modal"), "unified modal shell");
     assert.ok(dialog.includes('data-role="map-columns"'), "two-column layout");
     assert.ok(dialog.includes('data-side="left"'), "left column");
     assert.ok(dialog.includes('data-side="right"'), "right column");

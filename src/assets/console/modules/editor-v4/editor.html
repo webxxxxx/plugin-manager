@@ -37,11 +37,11 @@
         </aside>
       </div>
       <div id="fv4MapDialog"></div>
-      <div class="fv4-expr-help" id="fv4ExprHelp" hidden>
-        <div class="fv4-expr-card" role="dialog" aria-modal="true" aria-label="表达式参考">
-          <header class="fv4-expr-head">
-            <strong>表达式参考</strong>
-            <button type="button" class="ghost fv4-mini" onclick="FlowV4EditorExpressionHelp(false)">关闭</button>
+      <div class="fv4-modal" id="fv4ExprHelp" hidden>
+        <div class="fv4-modal-card" role="dialog" aria-modal="true" aria-label="表达式参考">
+          <header class="fv4-modal-head">
+            <strong class="fv4-modal-title">表达式参考</strong>
+            <button type="button" class="ghost fv4-mini fv4-modal-close" onclick="FlowV4EditorExpressionHelp(false)">关闭</button>
           </header>
           <p class="fv4-note">表达式是闭算子集 + JSON Pointer；点示例可复制到剪贴板。</p>
           <div id="fv4ExprBody"></div>

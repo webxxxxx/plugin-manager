@@ -409,10 +409,16 @@
         state().validate();
         render();
       } else if (action === 'canvas') {
-        state().clearSelection();
+        if (state().connect) state().cancelConnect();
+        else state().clearSelection();
         render();
       } else if (action === 'node') {
-        state().selectNode(target.getAttribute('data-node'));
+        if (state().connect) {
+          state().connectTo(target.getAttribute('data-node'));
+          state().validate();
+        } else {
+          state().selectNode(target.getAttribute('data-node'));
+        }
         render();
       } else if (action === 'edge') {
         state().selectEdge(Number(target.getAttribute('data-edge')));
@@ -616,6 +622,8 @@
       }
       var node = event.target.closest('[data-action="node"]');
       if (node) {
+        // 已有一条待连的线：这次点击由 click 委托完成连线，不启动节点拖动。
+        if (state().connect) return;
         var world = worldPoint(event);
         var id = node.getAttribute('data-node');
         var position = state().doc.position(id);
@@ -661,8 +669,10 @@
       drag = null;
       if (current.kind === 'connect') {
         var target = event.target.closest('[data-node]');
-        state().connectTo(target ? target.getAttribute('data-node') : '');
-        state().validate();
+        if (target) {
+          state().connectTo(target.getAttribute('data-node'));
+          state().validate();
+        }
         render();
       } else if (current.kind === 'node') {
         state().validate();
