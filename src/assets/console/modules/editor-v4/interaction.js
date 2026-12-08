@@ -134,6 +134,7 @@
     this.mobileTab = 'canvas';
     this.mapDialog = null;
     this.mapPending = '';
+    this.exprDialog = null;
     this.subflowStack = [];
     this.mcpServers = [];
     this.mcpTools = {};
@@ -299,6 +300,46 @@
     this.mapDialog = null;
     this.mapPending = '';
     return this;
+  };
+
+  /// expression 的完整编辑弹框：行内是单行摘要，这里读写全文。
+  FlowV4EditorState.prototype.openExprDialog = function (nodeId, section, key) {
+    if (!this.doc.node(nodeId)) return this;
+    var value = this.mappingValue(nodeId, section, key);
+    var text = value === undefined || value === null ? '' : JSON.stringify(value, null, 2);
+    this.exprDialog = {
+      node: nodeId,
+      section: section || 'in',
+      key: key || '',
+      text: text,
+      error: ''
+    };
+    return this;
+  };
+
+  FlowV4EditorState.prototype.closeExprDialog = function () {
+    this.exprDialog = null;
+    return this;
+  };
+
+  FlowV4EditorState.prototype.saveExprDialog = function (raw) {
+    var dialog = this.exprDialog;
+    if (!dialog) return false;
+    var text = String(raw === undefined || raw === null ? '' : raw).trim();
+    if (!text) {
+      dialog.error = '表达式不能为空';
+      return false;
+    }
+    var value;
+    try {
+      value = JSON.parse(text);
+    } catch (error) {
+      dialog.error = 'JSON 不合法：' + error.message;
+      return false;
+    }
+    this.setMappingValue(dialog.node, dialog.section, dialog.key, value);
+    this.exprDialog = null;
+    return true;
   };
 
   FlowV4EditorState.prototype.pickMapSource = function (pointer) {
@@ -730,6 +771,21 @@
 
   FlowV4EditorState.prototype.removeMappingKey = function (nodeId, section, key) {
     return this.setMapping(nodeId, section, key, undefined);
+  };
+
+  /// 人工节点的表单 schema：每次改一项都重建 properties/required，再整块写回。
+  FlowV4EditorState.prototype.updateHumanSchema = function (nodeId, mutate) {
+    var node = this.doc.node(nodeId);
+    if (!node) return false;
+    var form = isObject(node.form) ? clone(node.form) : {};
+    var schema = isObject(form.schema) ? clone(form.schema) : { type: 'object', properties: {} };
+    if (!isObject(schema.properties)) schema.properties = {};
+    if (!Array.isArray(schema.required)) schema.required = [];
+    schema.type = 'object';
+    mutate(schema);
+    form.schema = schema;
+    this.doc.setNodePath(nodeId, ['form'], form);
+    return true;
   };
 
   // ---- 校验 / 定位 ------------------------------------------------------
