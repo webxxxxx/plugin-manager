@@ -16,7 +16,7 @@ use crate::flow::journal::{FsyncMode, JournalConfig, JournalLimit, JournalStore,
 use crate::flow::policy::{CallCache, SystemClock};
 use crate::flow::provider::{CallContext, CallError, Retry};
 use crate::flow::run::{NodeState, PauseReason, RunError, RunStatus, RunView};
-use crate::flow::runlog::{recover, replay, RunLog};
+use crate::flow::runlog::{replay, RunLog};
 use crate::flow::validate;
 use crate::platform::test_support::TempDir;
 
@@ -629,7 +629,7 @@ fn a_subflow_runs_a_child_run_from_the_catalog() {
     .expect("run");
     assert_eq!(view.nodes["s"].output, Some(json!({"r": 7})));
 
-    let child_view = replay(&fixture.store, "r-1.1.demo").expect("child journal");
+    let child_view = replay(&fixture.store, "r-1.s.1.demo").expect("child journal");
     assert_eq!(child_view.status, RunStatus::Succeeded);
     assert_eq!(child_view.output, Some(json!({"y": 7})));
 }
@@ -709,9 +709,13 @@ fn a_map_item_that_skips_a_previously_run_node_stays_consistent() {
 }
 
 #[test]
-fn unsupported_nodes_are_rejected_before_any_event() {
+fn opaque_nodes_are_rejected_before_any_event() {
     let (doc, plan) = doc(
-        json!([{"id": "ask", "kind": "human", "form": {"schema": {}}}]),
+        json!([{
+            "id": "x",
+            "kind": "opaque",
+            "origin": {"format": "n8n", "type": "http"}
+        }]),
         json!([]),
     );
     let fixture = fixture();
@@ -723,7 +727,7 @@ fn unsupported_nodes_are_rejected_before_any_event() {
 }
 
 #[test]
-fn a_gate_policy_is_rejected_before_any_event() {
+fn a_gate_policy_pauses_before_any_dispatch() {
     let (doc, plan) = doc(
         json!([{
             "id": "t",
@@ -735,9 +739,10 @@ fn a_gate_policy_is_rejected_before_any_event() {
     );
     let fixture = fixture();
     let mut log = start(&fixture, Value::Null);
-    let error = drive(&mut log, &doc, &plan, &mut FakeRouter::ok(Value::Null)).expect_err("gate");
-    assert!(matches!(error, EngineError::Unsupported(_)));
-    assert_eq!(fixture.store.read("r-1").expect("read").events.len(), 1);
+    let view = drive(&mut log, &doc, &plan, &mut FakeRouter::ok(Value::Null)).expect("gate");
+    assert_eq!(view.status, RunStatus::Paused);
+    assert_eq!(view.pause_reason, Some(PauseReason::Gate));
+    assert_eq!(view.nodes.len(), 0);
 }
 
 #[test]
@@ -1199,7 +1204,7 @@ fn a_subflow_policy_is_rejected_before_any_event() {
 }
 
 #[test]
-fn a_prefixed_in_flight_write_blocks_resume() {
+fn a_prefixed_retry_safe_in_flight_can_resume() {
     let (doc, plan) = doc(
         json!([{
             "id": "poll",
@@ -1212,7 +1217,7 @@ fn a_prefixed_in_flight_write_blocks_resume() {
                 "nodes": [{
                     "id": "call",
                     "kind": "task",
-                    "uses": "write@1",
+                    "uses": "read@1",
                     "in": {"x": {"$from": "/frame/input/x"}}
                 }],
                 "edges": []
@@ -1224,15 +1229,15 @@ fn a_prefixed_in_flight_write_blocks_resume() {
     let binding = ResolvedBinding {
         provider: "fake".into(),
         version: "1.0.0".into(),
-        effect: Effect::Write,
-        idempotent: false,
+        effect: Effect::Read,
+        idempotent: true,
         stream: false,
     };
     {
         let mut log = start(&fixture, Value::Null);
         log.append(
             EventKind::RunBound(RunBound {
-                bindings: BTreeMap::from([("write@1".to_string(), binding)]),
+                bindings: BTreeMap::from([("read@1".to_string(), binding)]),
             }),
             AT,
         )
@@ -1249,18 +1254,15 @@ fn a_prefixed_in_flight_write_blocks_resume() {
         .expect("in flight");
         log.commit().expect("commit");
     }
-    let recovered = recover(&fixture.store, "r-1", AT).expect("recover");
-    assert_eq!(recovered.pause_reason, Some(PauseReason::Interrupted));
 
-    let before = fixture.store.read("r-1").expect("read").events.len();
     let mut log = RunLog::open(&fixture.store, "r-1").expect("open");
     let view = run(&mut log, &doc, &plan, &mut FakeRouter::ok(Value::Null), AT).expect("run");
-    assert_eq!(view.status, RunStatus::Paused);
-    assert_eq!(
-        fixture.store.read("r-1").expect("read").events.len(),
-        before,
-        "不安全 in-flight 写不应写 run.resumed"
-    );
+    // 只读 in-flight 可以自动重派发；旧实现把带前缀的 id 当未知节点，会误停在 paused。
+    assert_ne!(view.status, RunStatus::Paused);
+    let events = fixture.store.read("r-1").expect("read").events;
+    assert!(events
+        .iter()
+        .any(|event| matches!(event.kind, EventKind::RunResumed)));
 }
 
 #[test]

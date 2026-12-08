@@ -14,7 +14,7 @@ use crate::flow::policy::{self, CallCache, Clock};
 use crate::flow::provider::stub::{decl, permanent, transient, ScriptedProvider};
 use crate::flow::provider::{CallContext, CallError, Provider, ProviderDecl, ProviderSet};
 use crate::flow::run::{PauseReason, RunError, RunStatus, RunView};
-use crate::flow::runlog::{recover, replay, RunLog};
+use crate::flow::runlog::{replay, RunLog};
 use crate::flow::stream;
 use crate::flow::validate;
 use crate::platform::test_support::TempDir;
@@ -721,10 +721,6 @@ fn a_non_idempotent_in_flight_crash_stays_paused() {
     let store = JournalStore::new(&dir.0, config());
     bound_and_in_flight(&store, "test:send", Effect::Write, false);
 
-    let recovered = recover(&store, "r-1", AT).expect("recover");
-    assert_eq!(recovered.status, RunStatus::Paused);
-    assert_eq!(recovered.pause_reason, Some(PauseReason::Interrupted));
-
     let mut log = RunLog::open(&store, "r-1").expect("open");
     let provider = ScriptedProvider::replying(
         decl("test:send", "echo@1", Effect::Write, false, false),
@@ -750,7 +746,6 @@ fn an_idempotent_in_flight_crash_is_redispatched() {
     let store = JournalStore::new(&dir.0, config());
     bound_and_in_flight(&store, "test:echo", Effect::Read, true);
 
-    recover(&store, "r-1", AT).expect("recover");
     let mut log = RunLog::open(&store, "r-1").expect("open");
     let provider = ScriptedProvider::replying(echo(), json!({"ok": true}));
     let calls = provider.calls();
@@ -789,7 +784,6 @@ fn a_crash_from_before_binding_resolution_is_rejected() {
         .expect("in flight");
         log.commit().expect("commit");
     }
-    recover(&store, "r-1", AT).expect("recover");
     let mut log = RunLog::open(&store, "r-1").expect("open");
     let mut set = ProviderSet::new();
     set.insert(ScriptedProvider::replying(echo(), json!({})));
@@ -819,7 +813,7 @@ fn a_value_only_run_needs_no_bindings() {
 }
 
 #[test]
-fn gate_pauses_are_left_to_p3() {
+fn a_gate_policy_pauses_the_run() {
     let (doc, plan) = doc(
         json!([{
             "id": "t",
@@ -839,9 +833,10 @@ fn gate_pauses_are_left_to_p3() {
     let mut set = ProviderSet::new();
     set.insert(ScriptedProvider::replying(echo(), json!({})));
     let mut clock = FakeClock::new(AT);
-    let error = drive(&mut log, &doc, &plan, &mut set, &mut clock).expect_err("gate");
-    assert!(matches!(error, EngineError::Unsupported(_)));
-    assert_eq!(store.read("r-1").expect("read").events.len(), 1);
+    let view = drive(&mut log, &doc, &plan, &mut set, &mut clock).expect("gate");
+    assert_eq!(view.status, RunStatus::Paused);
+    assert_eq!(view.pause_reason, Some(PauseReason::Gate));
+    assert_eq!(view.wait_id.as_deref(), Some("t#gate"));
 }
 
 #[test]
@@ -889,7 +884,6 @@ fn a_provider_changed_after_binding_is_rejected() {
     let dir = TempDir::new();
     let store = JournalStore::new(&dir.0, config());
     bound_and_in_flight(&store, "test:echo", Effect::Read, true);
-    recover(&store, "r-1", AT).expect("recover");
 
     let mut log = RunLog::open(&store, "r-1").expect("open");
     let mut changed = echo();
@@ -1019,7 +1013,6 @@ fn a_recovery_redispatch_does_not_reset_the_retry_budget() {
         .expect("attempt 2");
         log.commit().expect("commit");
     }
-    recover(&store, "r-1", AT).expect("recover");
     let mut log = RunLog::open(&store, "r-1").expect("open");
     let provider = ScriptedProvider::new(echo(), vec![Err(transient("still busy"))]);
     let calls = provider.calls();

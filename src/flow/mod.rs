@@ -19,6 +19,8 @@ pub mod expr;
 #[allow(dead_code)]
 pub mod feed;
 #[allow(dead_code)]
+pub mod form;
+#[allow(dead_code)]
 pub mod journal;
 #[allow(dead_code)]
 pub mod loader;

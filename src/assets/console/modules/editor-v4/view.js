@@ -723,9 +723,150 @@
     );
   }
 
+  function formField(name, schema, required) {
+    schema = isObject(schema) ? schema : {};
+    var kind = Array.isArray(schema.type)
+      ? schema.type.filter(function (type) {
+          return type !== 'null';
+        })[0]
+      : schema.type;
+    var control = '';
+    if (Array.isArray(schema.enum)) {
+      control =
+        '<select data-field="' +
+        attr(name) +
+        '" data-kind="enum">' +
+        schema.enum
+          .map(function (value) {
+            return (
+              '<option value="' + attr(JSON.stringify(value)) + '">' + esc(JSON.stringify(value)) + '</option>'
+            );
+          })
+          .join('') +
+        '</select>';
+    } else if (kind === 'boolean') {
+      control = '<input type="checkbox" data-field="' + attr(name) + '" data-kind="boolean">';
+    } else if (kind === 'number' || kind === 'integer') {
+      control = '<input type="number" data-field="' + attr(name) + '" data-kind="' + attr(kind) + '">';
+    } else if (kind === 'string') {
+      control = '<input type="text" data-field="' + attr(name) + '" data-kind="string">';
+    } else {
+      control =
+        '<textarea data-field="' +
+        attr(name) +
+        '" data-kind="json" placeholder="JSON"></textarea>';
+    }
+    return (
+      '<label class="fv4-field"><span>' +
+      esc(name) +
+      (required ? ' *' : '') +
+      '</span>' +
+      control +
+      '</label>'
+    );
+  }
+
+  function humanForm(pause) {
+    var schema = isObject(pause.form) ? pause.form : {};
+    var props = isObject(schema.properties) ? schema.properties : {};
+    var required = Array.isArray(schema.required) ? schema.required : [];
+    var fields = Object.keys(props)
+      .map(function (name) {
+        return formField(name, props[name], required.indexOf(name) >= 0);
+      })
+      .join('');
+    return (
+      '<div class="fv4-human-form">' +
+      fields +
+      '<button type="button" class="primary fv4-mini" data-action="submit-wait">提交</button>' +
+      '</div>'
+    );
+  }
+
+  function pausePanel(pause, state) {
+    var node = '';
+    if (pause.node) {
+      node =
+        ' · 节点 <button type="button" class="ghost fv4-mini" data-action="node" data-node="' +
+        attr(pause.node) +
+        '">' +
+        esc(pause.node) +
+        '</button>';
+    }
+    var head = '<div class="fv4-pause-title">暂停：' + esc(pause.reason) + node + '</div>';
+    if (pause.reason === 'wait_input') {
+      return '<div class="fv4-pause">' + head + humanForm(pause) + '</div>';
+    }
+    if (pause.reason === 'gate') {
+      return (
+        '<div class="fv4-pause">' +
+        head +
+        '<button type="button" class="primary fv4-mini" data-action="approve-wait">批准</button>' +
+        '</div>'
+      );
+    }
+    if (pause.reason === 'wait') {
+      var until =
+        pause.deadline_ms === null || pause.deadline_ms === undefined
+          ? ''
+          : new Date(pause.deadline_ms).toISOString();
+      var hint = pause.signal ? '等待信号 ' + esc(pause.signal) : '等待到 ' + esc(until);
+      return (
+        '<div class="fv4-pause">' +
+        head +
+        '<div class="fv4-pause-hint">' +
+        hint +
+        '</div>' +
+        (pause.signal
+          ? '<input type="text" data-role="signal-payload" placeholder="信号值（JSON，可空）">' +
+            '<button type="button" class="primary fv4-mini" data-action="signal-wait">发送信号</button>'
+          : '') +
+        '</div>'
+      );
+    }
+    if (pause.reason === 'interrupted') {
+      var pending = state && typeof state.pendingNodes === 'function' ? state.pendingNodes() : [];
+      var picker = pending.length
+        ? '<select data-role="recover-node">' +
+          pending
+            .map(function (id) {
+              return (
+                '<option value="' +
+                attr(id) +
+                '"' +
+                (id === pause.node ? ' selected' : '') +
+                '>' +
+                esc(id) +
+                '</option>'
+              );
+            })
+            .join('') +
+          '</select>'
+        : '<input type="text" data-role="recover-node" placeholder="节点 id" value="' +
+          attr(pause.node || '') +
+          '">';
+      return (
+        '<div class="fv4-pause">' +
+        head +
+        picker +
+        '<div class="fv4-pause-hint">未知副作用：重试、判失败，或用 output 直接结算</div>' +
+        '<textarea data-role="recover-output" placeholder="success 的 output（JSON，可空）"></textarea>' +
+        '<button type="button" class="ghost fv4-mini" data-action="recover-wait" data-recover="retry">重试</button>' +
+        '<button type="button" class="ghost fv4-mini" data-action="recover-wait" data-recover="fail">判失败</button>' +
+        '<button type="button" class="ghost fv4-mini" data-action="recover-wait" data-recover="success">按 output 成功</button>' +
+        '</div>'
+      );
+    }
+    return '<div class="fv4-pause">' + head + '</div>';
+  }
+
   function runPanel(state) {
-    var run = state.run || { status: 'idle', events: [] };
+    var run = state.run || { status: 'idle', events: [], pause: null };
     var events = (run.events || []).slice(-30).reverse();
+    var cancel =
+      run.status === 'running' || run.status === 'paused'
+        ? '<button type="button" class="ghost fv4-mini" data-action="cancel-run">取消 run</button>'
+        : '';
     return (
       '<div class="fv4-run-status">状态：' +
       esc(run.status) +
@@ -736,7 +877,10 @@
           esc(run.failedNode) +
           '</button>'
         : '') +
+      ' ' +
+      cancel +
       '</div>' +
+      (run.pause ? pausePanel(run.pause, state) : '') +
       (run.error ? '<pre class="fv4-error">' + esc(run.error.detail || run.error) + '</pre>' : '') +
       (run.output !== undefined
         ? '<pre class="fv4-output">' + esc(JSON.stringify(run.output, null, 2)) + '</pre>'

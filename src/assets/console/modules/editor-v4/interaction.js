@@ -33,6 +33,74 @@
     return util().clone(value);
   }
 
+  // ---- human 表单（P3）：只支持引擎 form.schema 的同一份子集 ------------
+  function typeOk(type, value) {
+    if (type === 'null') return value === null;
+    if (type === 'boolean') return typeof value === 'boolean';
+    if (type === 'object') return isObject(value);
+    if (type === 'array') return Array.isArray(value);
+    if (type === 'string') return typeof value === 'string';
+    if (type === 'number') return typeof value === 'number' && isFinite(value);
+    if (type === 'integer') return typeof value === 'number' && isFinite(value) && value % 1 === 0;
+    return true;
+  }
+
+  function formError(schema, values) {
+    if (!isObject(schema)) return null;
+    var props = isObject(schema.properties) ? schema.properties : {};
+    var required = Array.isArray(schema.required) ? schema.required : [];
+    var name;
+    for (var r = 0; r < required.length; r += 1) {
+      name = required[r];
+      if (!Object.prototype.hasOwnProperty.call(values, name)) return '字段 ' + name + ' 必填';
+    }
+    if (schema.additionalProperties === false) {
+      for (name in values) {
+        if (Object.prototype.hasOwnProperty.call(values, name) && !Object.prototype.hasOwnProperty.call(props, name)) {
+          return '字段 ' + name + ' 不认识';
+        }
+      }
+    }
+    for (name in values) {
+      if (!Object.prototype.hasOwnProperty.call(values, name)) continue;
+      var field = props[name];
+      if (!isObject(field)) continue;
+      var value = values[name];
+      if (Array.isArray(field.type)) {
+        var any = false;
+        for (var t = 0; t < field.type.length; t += 1) {
+          if (typeOk(field.type[t], value)) any = true;
+        }
+        if (!any) return '字段 ' + name + ' 类型不对';
+      } else if (field.type && !typeOk(field.type, value)) {
+        return '字段 ' + name + ' 类型不对';
+      }
+      if (Array.isArray(field.enum)) {
+        var hit = false;
+        for (var e = 0; e < field.enum.length; e += 1) {
+          if (JSON.stringify(field.enum[e]) === JSON.stringify(value)) hit = true;
+        }
+        if (!hit) return '字段 ' + name + ' 不在允许的取值里';
+      }
+      if (Object.prototype.hasOwnProperty.call(field, 'const') && JSON.stringify(field.const) !== JSON.stringify(value)) {
+        return '字段 ' + name + ' 必须等于 ' + JSON.stringify(field.const);
+      }
+      if (typeof value === 'string') {
+        if (typeof field.minLength === 'number' && value.length < field.minLength) return '字段 ' + name + ' 太短';
+        if (typeof field.maxLength === 'number' && value.length > field.maxLength) return '字段 ' + name + ' 太长';
+      }
+      if (typeof value === 'number') {
+        if (typeof field.minimum === 'number' && value < field.minimum) return '字段 ' + name + ' 小于最小值';
+        if (typeof field.maximum === 'number' && value > field.maximum) return '字段 ' + name + ' 大于最大值';
+      }
+      if (Array.isArray(value)) {
+        if (typeof field.minItems === 'number' && value.length < field.minItems) return '字段 ' + name + ' 项太少';
+        if (typeof field.maxItems === 'number' && value.length > field.maxItems) return '字段 ' + name + ' 项太多';
+      }
+    }
+    return null;
+  }
+
   function FlowV4EditorState(doc, options) {
     options = options || {};
     var Doc = modelOf().FlowV4Doc;
@@ -48,7 +116,7 @@
     this.connect = null;
     this.issues = [];
     this.remoteIssues = [];
-    this.run = { status: 'idle', events: [], activeNode: null, failedNode: null };
+    this.run = { status: 'idle', events: [], activeNode: null, failedNode: null, pause: null };
     this.message = '';
     this.error = false;
     this.highlightField = '';
@@ -439,7 +507,7 @@
     }
     var self = this;
     this.running = true;
-    this.run = { status: 'running', events: [], activeNode: null, failedNode: null };
+    this.run = { status: 'running', events: [], activeNode: null, failedNode: null, pause: null };
     this.transport.start(this.doc.toJSON(), {
       onEvent: function (event) {
         self.handleRunEvent(event);
@@ -462,6 +530,81 @@
     return this;
   };
 
+  // ---- 暂停 / 提交 / 恢复（P3） -----------------------------------------
+
+  FlowV4EditorState.prototype.runAction = function (name, args) {
+    if (!this.transport || typeof this.transport[name] !== 'function') {
+      this.setMessage('没有 ' + name + ' transport（P4 接控制面后可用）', true);
+      return false;
+    }
+    try {
+      this.transport[name].apply(this.transport, args);
+    } catch (error) {
+      this.setMessage(String((error && error.message) || error), true);
+      return false;
+    }
+    return true;
+  };
+
+  FlowV4EditorState.prototype.submitRun = function (values) {
+    var pause = this.run.pause;
+    if (!pause || pause.reason !== 'wait_input') {
+      this.setMessage('run 没有在等表单', true);
+      return false;
+    }
+    var error = formError(pause.form, values || {});
+    if (error) {
+      this.setMessage(error, true);
+      return false;
+    }
+    if (!this.runAction('submit', [pause.wait_id, values || {}])) return false;
+    this.setMessage('已提交');
+    return true;
+  };
+
+  FlowV4EditorState.prototype.approveRun = function () {
+    var pause = this.run.pause;
+    if (!pause || pause.reason !== 'gate') {
+      this.setMessage('run 没有在等审批', true);
+      return false;
+    }
+    if (!this.runAction('approve', [pause.wait_id])) return false;
+    this.setMessage('已批准');
+    return true;
+  };
+
+  FlowV4EditorState.prototype.signalRun = function (payload) {
+    var pause = this.run.pause;
+    if (!pause || pause.reason !== 'wait' || !pause.signal) {
+      this.setMessage('run 没有在等信号', true);
+      return false;
+    }
+    if (!this.runAction('signal', [pause.wait_id, payload])) return false;
+    this.setMessage('已发送信号');
+    return true;
+  };
+
+  FlowV4EditorState.prototype.recoverRun = function (node, action, output, note) {
+    var pause = this.run.pause;
+    if (!pause || pause.reason !== 'interrupted') {
+      this.setMessage('run 没有在等恢复裁决', true);
+      return false;
+    }
+    if (action === 'success' && output === undefined) {
+      this.setMessage('success 必须带 output', true);
+      return false;
+    }
+    if (!this.runAction('recover', [node, action, output, note])) return false;
+    this.setMessage('已记录恢复裁决');
+    return true;
+  };
+
+  FlowV4EditorState.prototype.cancelRun = function () {
+    if (!this.runAction('cancel', [])) return false;
+    this.setMessage('已请求取消');
+    return true;
+  };
+
   function eventType(event) {
     return event && (event.type || (event.kind && event.kind.type) || event.kind);
   }
@@ -478,6 +621,24 @@
     if (this.run.events.length > 200) this.run.events.shift();
     if (type === 'run.started' || type === 'run.resumed') {
       this.run.status = 'running';
+      this.run.pause = null;
+      this.running = true;
+    } else if (type === 'run.paused') {
+      this.run.status = 'paused';
+      this.running = false;
+      this.run.activeNode = null;
+      this.run.pause = {
+        reason: payload.reason || '',
+        node: payload.node || null,
+        wait_id: payload.wait_id || null,
+        form: payload.form || null,
+        deadline_ms: payload.deadline_ms === undefined ? null : payload.deadline_ms,
+        signal: payload.signal || null
+      };
+      if (payload.node && this.doc.node(payload.node)) {
+        this.graphPath = pathTo(this.doc, payload.node);
+      }
+      this.setMessage(pauseMessage(this.run.pause));
     } else if (type === 'node.started') {
       this.run.activeNode = payload.node || null;
     } else if (type === 'node.succeeded' || type === 'node.failed') {
@@ -491,17 +652,59 @@
     } else if (type === 'run.succeeded') {
       this.run.status = 'succeeded';
       this.run.output = payload.output;
+      this.run.pause = null;
       this.running = false;
     } else if (type === 'run.failed') {
       this.run.status = 'failed';
       this.run.error = payload.error || { detail: 'run failed' };
+      this.run.pause = null;
       this.running = false;
     } else if (type === 'run.cancelled') {
       this.run.status = 'cancelled';
+      this.run.pause = null;
       this.running = false;
     }
     return this;
   };
+
+  /// 崩溃恢复里还没裁决的节点：从当前 run 事件流推导；事件流从
+  /// `run.paused(interrupted)` 开始时退回暂停事件给的落点。
+  FlowV4EditorState.prototype.pendingNodes = function () {
+    var started = {};
+    var order = [];
+    (this.run.events || []).forEach(function (event) {
+      var type = eventType(event);
+      var payload = eventPayload(event);
+      if (!payload || !payload.node) return;
+      if (type === 'node.started') {
+        if (!started[payload.node]) order.push(payload.node);
+        started[payload.node] = true;
+      } else if (
+        type === 'node.succeeded' ||
+        type === 'node.failed' ||
+        type === 'node.skipped' ||
+        type === 'node.recovered'
+      ) {
+        started[payload.node] = false;
+      }
+    });
+    var pending = order.filter(function (id) {
+      return started[id];
+    });
+    if (!pending.length && this.run.pause && this.run.pause.node) {
+      pending.push(this.run.pause.node);
+    }
+    return pending;
+  };
+
+  function pauseMessage(pause) {
+    if (!pause) return '';
+    if (pause.reason === 'wait_input') return '等待表单输入';
+    if (pause.reason === 'gate') return '等待审批';
+    if (pause.reason === 'wait') return pause.signal ? '等待信号 ' + pause.signal : '等待到点';
+    if (pause.reason === 'interrupted') return '崩溃恢复：需要裁决 in-flight 节点';
+    return 'run 已暂停';
+  }
 
   // ---- 渲染 --------------------------------------------------------------
 

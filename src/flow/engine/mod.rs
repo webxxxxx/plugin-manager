@@ -22,23 +22,27 @@
 //! 仍应自己早停，否则它只是在返回后被判超时。
 
 use std::cell::Cell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fmt;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 use serde_json::{json, Map, Value};
 
 use super::binding::{self, Bindings, ResolvedBinding};
 use super::compile::{compile, Plan};
 use super::doc::{
-    Edge, EdgeOn, FlowDoc, Graph, Join, Node, OnError, RecursionDecl, RecursionMode, RecursionNode,
-    RegionMode, RegionNode, SubflowNode, TaskNode,
+    Edge, EdgeOn, FlowDoc, Graph, HumanNode, Join, Node, OnError, OnTimeout, RecursionDecl,
+    RecursionMode, RecursionNode, RegionMode, RegionNode, SubflowNode, TaskNode, WaitFor, WaitNode,
 };
 use super::event::{
-    EventKind, NodeAttemptFailed, NodeFailed, NodeSkipped, NodeStarted, NodeSucceeded, RunBound,
-    RunFailed, RunQueued, RunSucceeded,
+    EventKind, NodeAttemptFailed, NodeFailed, NodeRecovered, NodeSkipped, NodeStarted,
+    NodeSucceeded, RecoveryAction, RunBound, RunCancelled, RunFailed, RunPaused, RunQueued,
+    RunSucceeded,
 };
 use super::expr::{self, Expr, Scope};
+use super::form;
 use super::journal::{Boundary, JournalStore};
 use super::policy::{self, CallCache, Clock, CompiledPolicy};
 use super::provider::{CallContext, CallError, Retry};
@@ -71,6 +75,8 @@ pub enum EngineError {
     Rejected(RunError),
     /// plan 与文档不一致等内部错误。
     Invalid(String),
+    /// 取消令牌命中：引擎已写 `run.cancelled`，调用方应返回当前视图。
+    Cancelled,
 }
 
 impl fmt::Display for EngineError {
@@ -80,6 +86,7 @@ impl fmt::Display for EngineError {
             EngineError::Unsupported(detail) => formatter.write_str(detail),
             EngineError::Rejected(error) => write!(formatter, "{}: {}", error.class, error.detail),
             EngineError::Invalid(detail) => formatter.write_str(detail),
+            EngineError::Cancelled => formatter.write_str("run 已按取消令牌终止"),
         }
     }
 }
@@ -102,6 +109,8 @@ impl From<LogError> for EngineError {
 enum NodeError {
     Run(RunError),
     Fatal(EngineError),
+    /// human / wait / gate 让整条 run 停进了 `paused`；向上展开，不结算节点。
+    Paused,
 }
 
 impl From<RunError> for NodeError {
@@ -130,6 +139,8 @@ enum NodePlan {
         binding: ResolvedBinding,
         policy: CompiledPolicy,
     },
+    Human,
+    Wait,
 }
 
 type Prepared = BTreeMap<String, NodePlan>;
@@ -157,7 +168,8 @@ pub fn run_with<R: CapabilityRouter>(
     cache: &mut CallCache,
     epoch_ms: u64,
 ) -> Result<RunView, EngineError> {
-    run_with_catalog(log, doc, plan, router, clock, cache, None, epoch_ms)
+    let mut env = Drive::new(clock, cache, epoch_ms);
+    drive(log, doc, plan, router, &mut env)
 }
 
 /// 带 subflow catalog 的入口；`catalog` 为 `None` 时带 subflow 的文档在 run
@@ -173,19 +185,90 @@ pub fn run_with_catalog<R: CapabilityRouter>(
     catalog: Option<&dyn FlowCatalog>,
     epoch_ms: u64,
 ) -> Result<RunView, EngineError> {
+    let mut env = Drive::new(clock, cache, epoch_ms);
+    env.catalog = catalog;
+    drive(log, doc, plan, router, &mut env)
+}
+
+/// 协作式取消令牌：一个 run 一个，跨线程置位，引擎在派发边界检查。
+#[derive(Clone, Default)]
+pub struct Cancel(Arc<AtomicBool>);
+
+impl Cancel {
+    pub fn new() -> Cancel {
+        Cancel::default()
+    }
+
+    pub fn cancel(&self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
+/// 驱动一次 run 的环境。P4 的事件循环为每条 run 构造一份。
+pub struct Drive<'a> {
+    pub clock: &'a mut dyn Clock,
+    pub cache: &'a mut CallCache,
+    pub catalog: Option<&'a dyn FlowCatalog>,
+    pub cancel: Option<Cancel>,
+    pub epoch_ms: u64,
+}
+
+impl<'a> Drive<'a> {
+    pub fn new(clock: &'a mut dyn Clock, cache: &'a mut CallCache, epoch_ms: u64) -> Drive<'a> {
+        Drive {
+            clock,
+            cache,
+            catalog: None,
+            cancel: None,
+            epoch_ms,
+        }
+    }
+}
+
+/// 把 run 推进到下一次暂停或终态。
+///
+/// `queued` 解析绑定并开跑；`paused` 处理到点/超时/已结算的暂停；
+/// `running` 按 in-flight 契约做崩溃分流；终态原样返回。
+pub fn drive<R: CapabilityRouter>(
+    log: &mut RunLog,
+    doc: &FlowDoc,
+    plan: &Plan,
+    router: &mut R,
+    env: &mut Drive<'_>,
+) -> Result<RunView, EngineError> {
     if !doc.contract.params.is_empty() {
         return Err(EngineError::Unsupported(
             "contract.params 由 P4 的 run 启动参数注入；本阶段不接受带参数的文档".into(),
         ));
     }
+    if log.view().is_terminal() {
+        return Ok(log.view().clone());
+    }
 
-    let (prepared, resolved) = match log.view().status {
+    let resolved = resolved_bindings(log, doc, router)?;
+    let prepared = prepare(doc, &resolved, env.catalog)?;
+    if !enter_running(log, doc, &prepared, &resolved, env)? {
+        return Ok(log.view().clone());
+    }
+    execute(log, doc, plan, router, env, resolved, prepared)
+}
+
+/// 把 `queued` / `paused` / `running` 收口到 `running`；返回 `false` 表示
+/// 本次没有可执行进展（仍在暂停或已取消）。
+fn enter_running(
+    log: &mut RunLog,
+    doc: &FlowDoc,
+    prepared: &Prepared,
+    resolved: &BTreeMap<String, ResolvedBinding>,
+    env: &mut Drive<'_>,
+) -> Result<bool, EngineError> {
+    let epoch_ms = env.epoch_ms;
+    match log.view().status {
         RunStatus::Queued => {
-            let resolved = match log.view().bindings.clone() {
-                Some(bindings) => bindings,
-                None => resolve_bindings(log, doc, router)?,
-            };
-            let prepared = prepare(doc, &resolved, catalog)?;
             if log.view().bindings.is_none() {
                 log.append(
                     EventKind::RunBound(RunBound {
@@ -195,55 +278,238 @@ pub fn run_with_catalog<R: CapabilityRouter>(
                 )?;
             }
             log.append(EventKind::RunStarted, epoch_ms)?;
-            (prepared, resolved)
-        }
-        RunStatus::Paused if log.view().pause_reason == Some(PauseReason::Interrupted) => {
-            let resolved = match log.view().bindings.clone() {
-                Some(resolved) => resolved,
-                None if binding::requirements(doc).is_empty() => BTreeMap::new(),
-                None => {
-                    return Err(EngineError::Rejected(RunError {
-                        class: binding::CLASS_MISSING.into(),
-                        detail: "run 没有绑定解析结果（旧 P1-A journal），不能继续".into(),
-                    }))
-                }
-            };
-            let prepared = prepare(doc, &resolved, catalog)?;
-            // recursion body 的节点事件带帧前缀（`<prefix>/<id>`）；恢复判断
-            // 必须按去掉前缀后的逻辑 id 匹配，否则 in-flight 的非幂等写会漏检。
-            let started: BTreeSet<&str> = log
-                .view()
-                .nodes
-                .iter()
-                .filter(|(_, node)| node.state == NodeState::Started)
-                .map(|(id, _)| logical_node_id(id))
-                .collect();
-            let unsafe_in_flight = prepared.iter().any(|(id, plan)| {
-                started.contains(id.as_str())
-                    && matches!(plan, NodePlan::Task { binding, .. } if !binding.retry_safe())
-            });
-            if unsafe_in_flight {
-                // 非幂等写已经可能发生；停在 paused(interrupted) 等人工决定。
-                return Ok(log.view().clone());
-            }
-            log.append(EventKind::RunResumed, epoch_ms)?;
-            (prepared, resolved)
-        }
-        RunStatus::Paused => {
-            return Err(EngineError::Unsupported(
-                "只有 interrupted 暂停可以续跑".into(),
-            ))
+            log.commit()?;
+            Ok(true)
         }
         RunStatus::Running => {
-            return Err(EngineError::Unsupported(
-                "run 已在执行；崩溃恢复先调用 recover".into(),
-            ))
+            if in_flight(log.view()).is_empty() {
+                // 进程可能死在两次派发之间：没有未知副作用，直接继续。
+                return Ok(true);
+            }
+            let unsafe_node = first_unsafe_in_flight(log.view(), doc, prepared);
+            log.append(
+                EventKind::RunPaused(RunPaused {
+                    reason: PauseReason::Interrupted,
+                    node: unsafe_node.clone(),
+                    wait_id: None,
+                    form: None,
+                    deadline_ms: None,
+                    signal: None,
+                }),
+                epoch_ms,
+            )?;
+            if unsafe_node.is_some() {
+                log.commit()?;
+                return Ok(false);
+            }
+            // in-flight 全是只读/幂等写/human/wait：记一次中断后自动重派发。
+            log.append(EventKind::RunResumed, epoch_ms)?;
+            log.commit()?;
+            Ok(true)
         }
-        RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled => {
-            return Ok(log.view().clone())
+        RunStatus::Paused => {
+            if paused_node_is_settled(log.view()) {
+                log.append(EventKind::RunResumed, epoch_ms)?;
+                log.commit()?;
+                return Ok(true);
+            }
+            match log.view().pause_reason {
+                Some(PauseReason::Interrupted) => {
+                    if unsafe_in_flight(log.view(), doc, prepared) {
+                        return Ok(false);
+                    }
+                    log.append(EventKind::RunResumed, epoch_ms)?;
+                    log.commit()?;
+                    Ok(true)
+                }
+                Some(PauseReason::Gate) => Ok(false),
+                Some(PauseReason::WaitInput) => {
+                    let progressed = human_timeout(log, doc, env, epoch_ms)?;
+                    if progressed && log.view().status == RunStatus::Paused {
+                        log.append(EventKind::RunResumed, epoch_ms)?;
+                        log.commit()?;
+                    }
+                    Ok(progressed)
+                }
+                Some(PauseReason::Wait) => {
+                    let progressed = wait_wake(log, doc, env, epoch_ms)?;
+                    if progressed && log.view().status == RunStatus::Paused {
+                        log.append(EventKind::RunResumed, epoch_ms)?;
+                        log.commit()?;
+                    }
+                    Ok(progressed)
+                }
+                None => Err(EngineError::Invalid(
+                    "run 在 paused 状态却没有 pause_reason".into(),
+                )),
+            }
         }
-    };
+        RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled => Ok(false),
+    }
+}
 
+/// human 超时：`fail` 结算节点，`cancel` 直接把 run 落终态。
+fn human_timeout(
+    log: &mut RunLog,
+    doc: &FlowDoc,
+    env: &mut Drive<'_>,
+    epoch_ms: u64,
+) -> Result<bool, EngineError> {
+    let Some(deadline) = log.view().deadline_ms else {
+        return Ok(false);
+    };
+    if env.clock.now_ms() < deadline {
+        return Ok(false);
+    }
+    let node = log
+        .view()
+        .pause_node
+        .clone()
+        .ok_or_else(|| EngineError::Invalid("wait_input 暂停没有节点".into()))?;
+    let human = human_node(doc, &node)?;
+    let attempt = view_attempt(log.view(), &node);
+    match human.on_timeout {
+        OnTimeout::Fail => {
+            // 先结算节点，再由 `enter_running` 补 `run.resumed`；进程死在两者
+            // 之间时，下一次 drive 看到「暂停节点已结算」也会继续。
+            log.append(
+                EventKind::NodeFailed(NodeFailed {
+                    node: node.clone(),
+                    attempt,
+                    error: RunError {
+                        class: "timeout".into(),
+                        detail: format!("人工节点 {node} 在 {deadline} 前没有提交"),
+                    },
+                }),
+                epoch_ms,
+            )?;
+            log.commit()?;
+            Ok(true)
+        }
+        OnTimeout::Cancel => {
+            log.append(
+                EventKind::RunCancelled(RunCancelled {
+                    reason: Some("human timeout".into()),
+                }),
+                epoch_ms,
+            )?;
+            log.commit()?;
+            Ok(false)
+        }
+    }
+}
+
+/// wait：duration 到点自动结算；signal 等 `signal()`。
+fn wait_wake(
+    log: &mut RunLog,
+    doc: &FlowDoc,
+    env: &mut Drive<'_>,
+    epoch_ms: u64,
+) -> Result<bool, EngineError> {
+    if log.view().signal.is_some() {
+        return Ok(false);
+    }
+    let Some(deadline) = log.view().deadline_ms else {
+        return Ok(false);
+    };
+    if env.clock.now_ms() < deadline {
+        return Ok(false);
+    }
+    let node = log
+        .view()
+        .pause_node
+        .clone()
+        .ok_or_else(|| EngineError::Invalid("wait 暂停没有节点".into()))?;
+    let duration_ms = match wait_node(doc, &node)?.wait_for {
+        WaitFor::Duration { duration_ms } => duration_ms,
+        WaitFor::Signal { .. } => return Ok(false),
+    };
+    settle_wait(log, &node, duration_ms, epoch_ms)?;
+    Ok(true)
+}
+
+fn settle_wait(
+    log: &mut RunLog,
+    node: &str,
+    duration_ms: u64,
+    epoch_ms: u64,
+) -> Result<(), EngineError> {
+    let attempt = view_attempt(log.view(), node);
+    log.append(
+        EventKind::NodeSucceeded(NodeSucceeded {
+            node: node.to_string(),
+            attempt,
+            output: Some(json!({"waited_ms": duration_ms})),
+            cached: false,
+        }),
+        epoch_ms,
+    )?;
+    log.commit()?;
+    Ok(())
+}
+
+fn paused_node_is_settled(view: &RunView) -> bool {
+    // 只有 human / wait 的暂停会因为节点结算而继续；interrupted 的 pause_node
+    // 只是给 UI 的落点，不能拿它判断「可以恢复」。
+    if !matches!(
+        view.pause_reason,
+        Some(PauseReason::WaitInput | PauseReason::Wait)
+    ) {
+        return false;
+    }
+    view.pause_node.as_ref().is_some_and(|node| {
+        view.nodes
+            .get(node)
+            .is_some_and(|node| node.state != NodeState::Started)
+    })
+}
+
+fn in_flight(view: &RunView) -> Vec<&String> {
+    view.nodes
+        .iter()
+        .filter(|(_, node)| node.state == NodeState::Started)
+        .map(|(id, _)| id)
+        .collect()
+}
+
+/// in-flight 里有没有不能自动重派发的节点。
+fn unsafe_in_flight(view: &RunView, doc: &FlowDoc, prepared: &Prepared) -> bool {
+    first_unsafe_in_flight(view, doc, prepared).is_some()
+}
+
+/// 第一个不能自动重派发的 in-flight 节点；暂停事件用它给 UI 一个落点。
+fn first_unsafe_in_flight(view: &RunView, doc: &FlowDoc, prepared: &Prepared) -> Option<String> {
+    in_flight(view)
+        .into_iter()
+        .find(|id| {
+            // recursion body 的节点事件带帧前缀（`<prefix>/<id>`）；判断必须按
+            // 去掉前缀后的逻辑 id 找 prepare/文档，否则非幂等写会漏检。
+            let logical = logical_node_id(id);
+            match prepared.get(logical) {
+                Some(NodePlan::Task { binding, .. }) => !binding.retry_safe(),
+                Some(NodePlan::Value | NodePlan::Human | NodePlan::Wait) => false,
+                None => match find_node(doc, logical) {
+                    // 子流的结果在另一条 run 里，未知即不安全；区域/递归本身幂等，
+                    // body 里不安全的 started 节点会各自出现在 in-flight 里。
+                    Some(Node::Subflow(_)) => true,
+                    Some(Node::Region(_) | Node::Recursion(_)) => false,
+                    _ => true,
+                },
+            }
+        })
+        .cloned()
+}
+
+/// 起跑到下一次暂停或终态；调用前 run 必须是 `running`。
+fn execute<R: CapabilityRouter>(
+    log: &mut RunLog,
+    doc: &FlowDoc,
+    plan: &Plan,
+    router: &mut R,
+    env: &mut Drive<'_>,
+    resolved: BTreeMap<String, ResolvedBinding>,
+    prepared: Prepared,
+) -> Result<RunView, EngineError> {
     let frame = Frame {
         input: log.view().input.clone().unwrap_or(Value::Null),
         params: json!({}),
@@ -258,17 +524,18 @@ pub fn run_with_catalog<R: CapabilityRouter>(
     let mut engine = Engine {
         log,
         router,
-        clock,
-        cache,
-        catalog,
+        clock: env.clock,
+        cache: env.cache,
+        catalog: env.catalog,
         resolved,
-        epoch_ms,
-        child_runs: 0,
+        epoch_ms: env.epoch_ms,
         recursion: None,
         event_prefix: None,
+        cancel: env.cancel.clone(),
+        iterative_depth: 0,
     };
     let seed = seed_from_view(engine.log.view());
-    let result = engine.run_graph(
+    let result = match engine.run_graph(
         doc,
         &prepared,
         &doc.graph,
@@ -276,7 +543,23 @@ pub fn run_with_catalog<R: CapabilityRouter>(
         &frame,
         &BTreeMap::new(),
         &seed,
-    )?;
+    ) {
+        Ok(result) => result,
+        Err(EngineError::Cancelled) => {
+            engine.log.append(
+                EventKind::RunCancelled(RunCancelled {
+                    reason: Some("cancelled".into()),
+                }),
+                engine.epoch_ms,
+            )?;
+            engine.log.commit()?;
+            return Ok(engine.log.view().clone());
+        }
+        Err(error) => return Err(error),
+    };
+    if result.paused {
+        return Ok(engine.log.view().clone());
+    }
     let terminal = match &result.error {
         Some(error) => Terminal::Failed(error.clone()),
         None => match output_of(doc, &result) {
@@ -289,6 +572,314 @@ pub fn run_with_catalog<R: CapabilityRouter>(
     };
     engine.finish(terminal)?;
     Ok(engine.log.view().clone())
+}
+
+/// human 表单提交；同一个 `wait_id` 重复投递只返回当前视图。
+pub fn submit<R: CapabilityRouter>(
+    log: &mut RunLog,
+    doc: &FlowDoc,
+    plan: &Plan,
+    router: &mut R,
+    env: &mut Drive<'_>,
+    wait_id: &str,
+    values: Value,
+) -> Result<RunView, EngineError> {
+    let view = log.view().clone();
+    if view.closed_waits.contains(wait_id) {
+        return Ok(view);
+    }
+    require_wait(&view, PauseReason::WaitInput, wait_id)?;
+    let node_id = view
+        .pause_node
+        .clone()
+        .ok_or_else(|| stale_wait(wait_id, "暂停没有节点"))?;
+    if view
+        .nodes
+        .get(&node_id)
+        .is_some_and(|node| node.state != NodeState::Started)
+    {
+        // 崩溃窗口：提交已写 node.succeeded、run.resumed 还没写。补 resume 后
+        // 继续，重复投递不会再次执行，也不再报「节点不在 started」。
+        log.append(EventKind::RunResumed, env.epoch_ms)?;
+        log.commit()?;
+        return drive(log, doc, plan, router, env);
+    }
+    let human = human_node(doc, &node_id)?;
+    form::check(&human.form.schema, &values).map_err(EngineError::Rejected)?;
+    let output = human_output(doc, human, &view, &values)?;
+    let attempt = view_attempt(&view, &node_id);
+    log.append(
+        EventKind::NodeSucceeded(NodeSucceeded {
+            node: node_id,
+            attempt,
+            output: Some(output),
+            cached: false,
+        }),
+        env.epoch_ms,
+    )?;
+    log.commit()?;
+    drive(log, doc, plan, router, env)
+}
+
+/// gate 批准；批准记录由 `run.resumed` 的投影推导。
+pub fn approve<R: CapabilityRouter>(
+    log: &mut RunLog,
+    doc: &FlowDoc,
+    plan: &Plan,
+    router: &mut R,
+    env: &mut Drive<'_>,
+    wait_id: &str,
+) -> Result<RunView, EngineError> {
+    let view = log.view().clone();
+    if view.closed_waits.contains(wait_id) {
+        return Ok(view);
+    }
+    require_wait(&view, PauseReason::Gate, wait_id)?;
+    log.append(EventKind::RunResumed, env.epoch_ms)?;
+    log.commit()?;
+    drive(log, doc, plan, router, env)
+}
+
+/// wait 的信号投递；信号值就是节点输出。
+pub fn signal<R: CapabilityRouter>(
+    log: &mut RunLog,
+    doc: &FlowDoc,
+    plan: &Plan,
+    router: &mut R,
+    env: &mut Drive<'_>,
+    wait_id: &str,
+    payload: Option<Value>,
+) -> Result<RunView, EngineError> {
+    let view = log.view().clone();
+    if view.closed_waits.contains(wait_id) {
+        return Ok(view);
+    }
+    require_wait(&view, PauseReason::Wait, wait_id)?;
+    let node_id = view
+        .pause_node
+        .clone()
+        .ok_or_else(|| stale_wait(wait_id, "暂停没有节点"))?;
+    if view
+        .nodes
+        .get(&node_id)
+        .is_some_and(|node| node.state != NodeState::Started)
+    {
+        // 同 submit：信号已结算但 run.resumed 未写时补 resume。
+        log.append(EventKind::RunResumed, env.epoch_ms)?;
+        log.commit()?;
+        return drive(log, doc, plan, router, env);
+    }
+    let wait = wait_node(doc, &node_id)?;
+    let WaitFor::Signal { signal } = &wait.wait_for else {
+        return Err(stale_wait(wait_id, "这次等待不是信号"));
+    };
+    if view.signal.as_deref() != Some(signal.as_str()) {
+        return Err(stale_wait(
+            wait_id,
+            &format!("信号名不是 {}", view.signal.clone().unwrap_or_default()),
+        ));
+    }
+    let attempt = view_attempt(&view, &node_id);
+    log.append(
+        EventKind::NodeSucceeded(NodeSucceeded {
+            node: node_id,
+            attempt,
+            output: Some(payload.unwrap_or(Value::Null)),
+            cached: false,
+        }),
+        env.epoch_ms,
+    )?;
+    log.commit()?;
+    drive(log, doc, plan, router, env)
+}
+
+/// 操作员对 `paused(interrupted)` 里的 in-flight 节点做裁决。
+///
+/// `output` 的 `None` 表示调用方没带值（`success` 会拒绝）；显式 `null` 是
+/// `Some(Value::Null)`，可以合法结算。
+#[allow(clippy::too_many_arguments)]
+pub fn recover<R: CapabilityRouter>(
+    log: &mut RunLog,
+    doc: &FlowDoc,
+    plan: &Plan,
+    router: &mut R,
+    env: &mut Drive<'_>,
+    node: &str,
+    action: RecoveryAction,
+    output: Option<Value>,
+    note: Option<String>,
+) -> Result<RunView, EngineError> {
+    let view = log.view().clone();
+    if view.status != RunStatus::Paused || view.pause_reason != Some(PauseReason::Interrupted) {
+        return Err(EngineError::Rejected(RunError {
+            class: "not_paused".into(),
+            detail: "只有 paused(interrupted) 可以裁决".into(),
+        }));
+    }
+    if action == RecoveryAction::Success && output.is_none() {
+        return Err(EngineError::Rejected(RunError {
+            class: "invalid_input".into(),
+            detail: "success 必须带显式 output（null 也算显式）".into(),
+        }));
+    }
+    let attempt = view
+        .nodes
+        .get(node)
+        .filter(|node| node.state == NodeState::Started)
+        .map(|node| node.attempts)
+        .ok_or_else(|| {
+            EngineError::Rejected(RunError {
+                class: "stale_recovery".into(),
+                detail: format!("节点 {node} 不在 in-flight 里，无法裁决"),
+            })
+        })?;
+    log.append(
+        EventKind::NodeRecovered(NodeRecovered {
+            node: node.to_string(),
+            attempt,
+            action,
+            output,
+            note,
+        }),
+        env.epoch_ms,
+    )?;
+    log.commit()?;
+    drive(log, doc, plan, router, env)
+}
+
+/// 取消：任何非终态 run 直接落 `cancelled`；重复取消返回当前视图。
+pub fn cancel(
+    log: &mut RunLog,
+    reason: Option<String>,
+    epoch_ms: u64,
+) -> Result<RunView, EngineError> {
+    if log.view().is_terminal() {
+        return Ok(log.view().clone());
+    }
+    log.append(EventKind::RunCancelled(RunCancelled { reason }), epoch_ms)?;
+    log.commit()?;
+    Ok(log.view().clone())
+}
+
+fn require_wait(view: &RunView, reason: PauseReason, wait_id: &str) -> Result<(), EngineError> {
+    if view.status != RunStatus::Paused || view.pause_reason != Some(reason) {
+        return Err(EngineError::Rejected(RunError {
+            class: "not_paused".into(),
+            detail: format!("run 不在 {reason:?} 暂停（当前 {:?}）", view.pause_reason),
+        }));
+    }
+    if view.wait_id.as_deref() != Some(wait_id) {
+        return Err(stale_wait(wait_id, "不是当前暂停令牌"));
+    }
+    Ok(())
+}
+
+fn stale_wait(wait_id: &str, detail: &str) -> EngineError {
+    EngineError::Rejected(RunError {
+        class: "stale_wait".into(),
+        detail: format!("{wait_id}: {detail}"),
+    })
+}
+
+fn view_attempt(view: &RunView, node: &str) -> u32 {
+    view.nodes.get(node).map(|node| node.attempts).unwrap_or(1)
+}
+
+/// 绑定来源：`run.bound` 优先；只有 `queued` 才重新解析。
+fn resolved_bindings<R: CapabilityRouter>(
+    log: &RunLog,
+    doc: &FlowDoc,
+    router: &mut R,
+) -> Result<BTreeMap<String, ResolvedBinding>, EngineError> {
+    if let Some(bindings) = log.view().bindings.clone() {
+        return Ok(bindings);
+    }
+    if log.view().status == RunStatus::Queued {
+        return resolve_bindings(log, doc, router);
+    }
+    if binding::requirements(doc).is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    Err(EngineError::Rejected(RunError {
+        class: binding::CLASS_MISSING.into(),
+        detail: "run 没有绑定解析结果（旧 P1-A journal），不能继续".into(),
+    }))
+}
+
+/// human 的 `values` → `/reply` 作用域 → 节点 `out` 映射。
+fn human_output(
+    doc: &FlowDoc,
+    human: &HumanNode,
+    view: &RunView,
+    values: &Value,
+) -> Result<Value, EngineError> {
+    let Some(mapping) = &human.output else {
+        return Ok(values.clone());
+    };
+    let frame = Frame {
+        input: view.input.clone().unwrap_or(Value::Null),
+        params: json!({}),
+        consts: doc.constants.clone(),
+        item: None,
+        index: None,
+        state: None,
+        frame: None,
+        result: None,
+        child: None,
+    };
+    let nodes = node_values(view);
+    eval(mapping, &frame, &nodes, Some(values)).map_err(EngineError::Rejected)
+}
+
+/// 视图里已结算节点的表达式包络（id → `{out|error}`）。
+fn node_values(view: &RunView) -> BTreeMap<String, Value> {
+    view.nodes
+        .iter()
+        .filter_map(|(id, node)| match node.state {
+            NodeState::Succeeded => Some((id.clone(), json!({"out": node.output.clone()}))),
+            NodeState::Failed => Some((id.clone(), json!({"error": node.error.clone()}))),
+            _ => None,
+        })
+        .collect()
+}
+
+fn find_node<'a>(doc: &'a FlowDoc, id: &str) -> Option<&'a Node> {
+    fn walk<'a>(graph: &'a Graph, id: &str) -> Option<&'a Node> {
+        for node in &graph.nodes {
+            if node.id() == id {
+                return Some(node);
+            }
+            match node {
+                Node::Region(region) => {
+                    if let Some(found) = walk(&region.body, id) {
+                        return Some(found);
+                    }
+                }
+                Node::Recursion(recursion) => {
+                    if let Some(found) = walk(&recursion.body, id) {
+                        return Some(found);
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+    walk(&doc.graph, id)
+}
+
+fn human_node<'a>(doc: &'a FlowDoc, id: &str) -> Result<&'a HumanNode, EngineError> {
+    match find_node(doc, id) {
+        Some(Node::Human(human)) => Ok(human),
+        _ => Err(EngineError::Invalid(format!("节点 {id} 不是 human"))),
+    }
+}
+
+fn wait_node<'a>(doc: &'a FlowDoc, id: &str) -> Result<&'a WaitNode, EngineError> {
+    match find_node(doc, id) {
+        Some(Node::Wait(wait)) => Ok(wait),
+        _ => Err(EngineError::Invalid(format!("节点 {id} 不是 wait"))),
+    }
 }
 
 fn resolve_bindings<R: CapabilityRouter>(
@@ -312,21 +903,25 @@ fn resolve_bindings<R: CapabilityRouter>(
     Ok(resolved)
 }
 
-/// 预计算整棵树（含 region body）里的 value/task；其余节点在写事件前拒绝。
+/// 预计算整棵树（含 region body）里的 value/task/human/wait；其余节点在写事件前拒绝。
 fn prepare(
     doc: &FlowDoc,
     resolved: &BTreeMap<String, ResolvedBinding>,
     catalog: Option<&dyn FlowCatalog>,
 ) -> Result<Prepared, EngineError> {
     let mut nodes = BTreeMap::new();
-    prepare_graph(&doc.graph, resolved, catalog, &mut nodes)?;
+    prepare_graph(&doc.graph, resolved, catalog, false, &mut nodes)?;
     Ok(nodes)
 }
 
+/// `iterative`：当前图在 map/loop/recurse 的某一轮里。P3 的暂停恢复只有根图
+/// 与 sequence/parallel body 有确定坐标；迭代 body 里的暂停会重新跑上一轮，
+/// 在 run 起点就拒绝，等帧坐标 journal（后续票）再放开。
 fn prepare_graph(
     graph: &Graph,
     resolved: &BTreeMap<String, ResolvedBinding>,
     catalog: Option<&dyn FlowCatalog>,
+    iterative: bool,
     nodes: &mut Prepared,
 ) -> Result<(), EngineError> {
     for node in &graph.nodes {
@@ -335,9 +930,9 @@ fn prepare_graph(
                 nodes.insert(node.id().to_string(), NodePlan::Value);
             }
             Node::Task(task) => {
-                if task.policy.gate {
+                if iterative && task.policy.gate {
                     return Err(EngineError::Unsupported(format!(
-                        "gate 归 P3（节点 {}）",
+                        "map/loop/recursion body 里的 gate 暂停需要帧坐标（节点 {}）",
                         task.common.id
                     )));
                 }
@@ -350,6 +945,30 @@ fn prepare_graph(
                 let policy =
                     policy::compile(&task.policy, &binding).map_err(EngineError::Rejected)?;
                 nodes.insert(node.id().to_string(), NodePlan::Task { binding, policy });
+            }
+            Node::Human(human) => {
+                if iterative {
+                    return Err(EngineError::Unsupported(format!(
+                        "map/loop/recursion body 里的 human 暂停需要帧坐标（节点 {}）",
+                        human.common.id
+                    )));
+                }
+                form::supported(&human.form.schema).map_err(|detail| {
+                    EngineError::Rejected(RunError {
+                        class: "invalid_schema".into(),
+                        detail: format!("节点 {} 的 form.schema：{detail}", human.common.id),
+                    })
+                })?;
+                nodes.insert(node.id().to_string(), NodePlan::Human);
+            }
+            Node::Wait(wait) => {
+                if iterative {
+                    return Err(EngineError::Unsupported(format!(
+                        "map/loop/recursion body 里的 wait 暂停需要帧坐标（节点 {}）",
+                        wait.common.id
+                    )));
+                }
+                nodes.insert(node.id().to_string(), NodePlan::Wait);
             }
             Node::Region(region) => {
                 if region.parallel.is_some() {
@@ -364,10 +983,12 @@ fn prepare_graph(
                         region.common.id
                     )));
                 }
-                prepare_graph(&region.body, resolved, catalog, nodes)?;
+                let body_iterative =
+                    iterative || matches!(region.mode, RegionMode::Map | RegionMode::Loop);
+                prepare_graph(&region.body, resolved, catalog, body_iterative, nodes)?;
             }
             Node::Recursion(recursion) => {
-                prepare_graph(&recursion.body, resolved, catalog, nodes)?;
+                prepare_graph(&recursion.body, resolved, catalog, true, nodes)?;
             }
             Node::Subflow(subflow) => {
                 if subflow.policy.timeout_secs.is_some()
@@ -381,20 +1002,30 @@ fn prepare_graph(
                         .is_some_and(|retry| retry.attempts.unwrap_or(1) > 1)
                 {
                     return Err(EngineError::Unsupported(format!(
-                        "subflow policy（节点 {}）的 timeout/retry/gate/stream 归 P3；cache 在加载期拒绝",
+                        "subflow policy（节点 {}）的 timeout/retry 归 #732；cache/gate/stream 在加载期拒绝",
                         subflow.common.id
                     )));
                 }
-                if catalog.is_none() {
+                let Some(catalog) = catalog else {
                     return Err(EngineError::Unsupported(format!(
                         "subflow（节点 {}）需要 FlowCatalog；P4 接控制面",
                         node.id()
                     )));
+                };
+                // 子 run 的暂停没有跨 run 传播；目标 flow 里只要可能有暂停就拒绝。
+                if let Some(child) = catalog.resolve(&subflow.flow, subflow.version.as_deref()) {
+                    if contains_pause(&child) {
+                        return Err(EngineError::Unsupported(format!(
+                            "subflow（节点 {}）的目标 flow {} 含暂停节点；跨 run 暂停恢复归后续票",
+                            node.id(),
+                            subflow.flow
+                        )));
+                    }
                 }
             }
             other => {
                 return Err(EngineError::Unsupported(format!(
-                    "P1-B 不执行 {}（节点 {}）",
+                    "P3 不执行 {}（节点 {}）",
                     other.kind(),
                     other.id()
                 )))
@@ -402,6 +1033,20 @@ fn prepare_graph(
         }
     }
     Ok(())
+}
+
+fn contains_pause(doc: &FlowDoc) -> bool {
+    graph_has_pause(&doc.graph)
+}
+
+fn graph_has_pause(graph: &Graph) -> bool {
+    graph.nodes.iter().any(|node| match node {
+        Node::Human(_) | Node::Wait(_) => true,
+        Node::Task(task) => task.policy.gate,
+        Node::Region(region) => graph_has_pause(&region.body),
+        Node::Recursion(recursion) => graph_has_pause(&recursion.body),
+        _ => false,
+    })
 }
 
 /// 表达式作用域里的节点值 + 区域变量。
@@ -430,11 +1075,45 @@ struct Engine<'a, R: CapabilityRouter> {
     /// run 起点的解析结果；子流复用同一份 provider 声明。
     resolved: BTreeMap<String, ResolvedBinding>,
     epoch_ms: u64,
-    child_runs: u64,
     /// 当前 run 所在的跨 flow 递归帧；普通 run 是 `None`。
     recursion: Option<RecursionCtx>,
     /// recursion body 里事件 id 的帧前缀（`<node>#<round|frame>`）。
     event_prefix: Option<String>,
+    /// 协作式取消令牌；派发边界检查。
+    cancel: Option<Cancel>,
+    /// 当前在 map/loop/recurse body 里的嵌套深度；迭代 body 不能复用
+    /// 上一次执行的节点结果（同一节点会在下一轮重新派发）。
+    iterative_depth: u32,
+}
+
+impl<'a, R: CapabilityRouter> Engine<'a, R> {
+    fn cancelled(&self) -> bool {
+        self.cancel.as_ref().is_some_and(Cancel::is_cancelled)
+    }
+
+    fn pause(
+        &mut self,
+        reason: PauseReason,
+        node: &str,
+        wait_id: String,
+        form: Option<Value>,
+        deadline_ms: Option<u64>,
+        signal: Option<String>,
+    ) -> Result<(), NodeError> {
+        self.log.append(
+            EventKind::RunPaused(RunPaused {
+                reason,
+                node: Some(node.to_string()),
+                wait_id: Some(wait_id),
+                form,
+                deadline_ms,
+                signal,
+            }),
+            self.epoch_ms,
+        )?;
+        self.log.commit()?;
+        Ok(())
+    }
 }
 
 /// 跨 flow 递归组的运行期帧：组名、根 run、深度、度量、共享调用数。
@@ -467,6 +1146,22 @@ struct GraphResult {
     error: Option<RunError>,
     /// 有被容忍的失败。
     partial: bool,
+    /// 图里有人停进了 `paused`；run 终态不能写。
+    paused: bool,
+}
+
+impl GraphResult {
+    fn paused() -> GraphResult {
+        GraphResult {
+            values: BTreeMap::new(),
+            outcomes: BTreeMap::new(),
+            nodes: BTreeMap::new(),
+            sinks: Value::Null,
+            error: None,
+            partial: false,
+            paused: true,
+        }
+    }
 }
 
 struct NodeOutput {
@@ -490,7 +1185,9 @@ fn seed_from_view(view: &RunView) -> Seed {
             })),
             NodeState::Skipped => Outcome::Skipped,
             // Started 的节点不 seed：按新 attempt 重新执行（是否安全由 run 起点判）。
-            NodeState::Started => continue,
+            // Pending 是操作员选 retry 后的等派发状态，同样不 seed。
+            // Cancelled 只出现在终态 run，不会走到这里。
+            NodeState::Started | NodeState::Pending | NodeState::Cancelled => continue,
         };
         outcomes.insert(id.clone(), outcome);
     }
@@ -532,6 +1229,9 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
         let mut partial = false;
 
         loop {
+            if self.cancelled() {
+                return Err(EngineError::Cancelled);
+            }
             let mut progressed = false;
             for id in order {
                 if outcomes.contains_key(id) {
@@ -599,6 +1299,8 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
                         continue;
                     }
                     Err(NodeError::Fatal(error)) => return Err(error),
+                    // 暂停要把整条 run 交回调用方；当前图不再写任何终态。
+                    Err(NodeError::Paused) => return Ok(GraphResult::paused()),
                 };
                 if next.partial {
                     partial = true;
@@ -648,6 +1350,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
             sinks,
             error: untolerated,
             partial,
+            paused: false,
         })
     }
 
@@ -672,6 +1375,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
                     router: self.router,
                     clock: self.clock,
                     cache: self.cache,
+                    cancel: self.cancel.as_ref(),
                     epoch_ms: self.epoch_ms,
                     prefix: self.event_prefix.clone(),
                 };
@@ -682,6 +1386,19 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
                 })
             }
             Node::Task(task) => {
+                if task.policy.gate && !self.log.view().approved.contains(&task.common.id) {
+                    // gate 在派发前停整条 run；不写 node.started，批准后按首次派发开始。
+                    let wait_id = format!("{}#gate", task.common.id);
+                    self.pause(
+                        PauseReason::Gate,
+                        &task.common.id,
+                        wait_id,
+                        None,
+                        None,
+                        None,
+                    )?;
+                    return Err(NodeError::Paused);
+                }
                 let Some(NodePlan::Task { binding, policy }) = prepared.get(node.id()) else {
                     return Err(NodeError::Fatal(EngineError::Invalid(format!(
                         "task 节点 {} 没有预计算",
@@ -696,6 +1413,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
                     router: self.router,
                     clock: self.clock,
                     cache: self.cache,
+                    cancel: self.cancel.as_ref(),
                     epoch_ms: self.epoch_ms,
                     prefix: self.event_prefix.clone(),
                 };
@@ -705,6 +1423,8 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
                     partial: false,
                 })
             }
+            Node::Human(_) => self.exec_human(node, admission),
+            Node::Wait(_) => self.exec_wait(node, admission),
             Node::Region(region) => {
                 self.exec_region(doc, prepared, region, frame, nodes, admission)
             }
@@ -713,11 +1433,64 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
             }
             Node::Subflow(subflow) => self.exec_subflow(doc, subflow, frame, nodes, admission),
             other => Err(NodeError::Fatal(EngineError::Unsupported(format!(
-                "P1-B 不执行 {}（节点 {}）",
+                "P3 不执行 {}（节点 {}）",
                 other.kind(),
                 other.id()
             )))),
         }
+    }
+
+    fn exec_human(&mut self, node: &Node, admission: Value) -> Result<NodeOutput, NodeError> {
+        let Node::Human(human) = node else {
+            return Err(NodeError::Fatal(EngineError::Invalid(
+                "exec_human 收到的不是 human".into(),
+            )));
+        };
+        let id = human.common.id.clone();
+        let attempt = self.start_node(&id, admission)?;
+        let wait_id = format!("{id}#{attempt}");
+        let deadline_ms = human.timeout_secs.map(|secs| {
+            self.clock
+                .now_ms()
+                .saturating_add(secs.saturating_mul(1_000))
+        });
+        self.pause(
+            PauseReason::WaitInput,
+            &id,
+            wait_id,
+            Some(human.form.schema.clone()),
+            deadline_ms,
+            None,
+        )?;
+        Err(NodeError::Paused)
+    }
+
+    fn exec_wait(&mut self, node: &Node, admission: Value) -> Result<NodeOutput, NodeError> {
+        let Node::Wait(wait) = node else {
+            return Err(NodeError::Fatal(EngineError::Invalid(
+                "exec_wait 收到的不是 wait".into(),
+            )));
+        };
+        let id = wait.common.id.clone();
+        let attempt = self.start_node(&id, admission)?;
+        let wait_id = format!("{id}#{attempt}");
+        match &wait.wait_for {
+            WaitFor::Duration { duration_ms } => {
+                let deadline = self.clock.now_ms().saturating_add(*duration_ms);
+                self.pause(PauseReason::Wait, &id, wait_id, None, Some(deadline), None)?;
+            }
+            WaitFor::Signal { signal } => {
+                self.pause(
+                    PauseReason::Wait,
+                    &id,
+                    wait_id,
+                    None,
+                    None,
+                    Some(signal.clone()),
+                )?;
+            }
+        }
+        Err(NodeError::Paused)
     }
 
     fn exec_region(
@@ -749,6 +1522,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
                 Err(NodeError::Run(failure))
             }
             Err(NodeError::Fatal(error)) => Err(NodeError::Fatal(error)),
+            Err(NodeError::Paused) => Err(NodeError::Paused),
         }
     }
 
@@ -819,7 +1593,10 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
             item_frame.item = Some(item.clone());
             item_frame.index = Some(index);
             item_frame.state = None;
-            let body = self.run_body(doc, prepared, &region.body, &item_frame, nodes)?;
+            self.iterative_depth += 1;
+            let body = self.run_body(doc, prepared, &region.body, &item_frame, nodes);
+            self.iterative_depth -= 1;
+            let body = body?;
             if let Some(error) = body.error {
                 failures += 1;
                 if failures > failures_allowed {
@@ -862,7 +1639,10 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
         for _ in 0..max {
             let mut round = frame.clone();
             round.state = Some(state.clone());
-            let body = self.run_body(doc, prepared, &region.body, &round, nodes)?;
+            self.iterative_depth += 1;
+            let body = self.run_body(doc, prepared, &region.body, &round, nodes);
+            self.iterative_depth -= 1;
+            let body = body?;
             if let Some(error) = body.error {
                 return Err(NodeError::Run(error));
             }
@@ -907,8 +1687,16 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
                 "区域 body 有环".into(),
             )));
         }
-        self.run_graph(doc, prepared, body, &order, frame, outer, &Seed::default())
-            .map_err(NodeError::Fatal)
+        let seed = if self.iterative_depth == 0 {
+            seed_from_view(self.log.view())
+        } else {
+            Seed::default()
+        };
+        match self.run_graph(doc, prepared, body, &order, frame, outer, &seed) {
+            Ok(result) if result.paused => Err(NodeError::Paused),
+            Ok(result) => Ok(result),
+            Err(error) => Err(NodeError::Fatal(error)),
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -944,6 +1732,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
                 Err(NodeError::Run(failure))
             }
             Err(NodeError::Fatal(error)) => Err(NodeError::Fatal(error)),
+            Err(NodeError::Paused) => Err(NodeError::Paused),
         }
     }
 
@@ -989,7 +1778,9 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
                 &recursion.common.id,
                 iteration + 1,
             ));
+            self.iterative_depth += 1;
             let body = self.run_body(doc, prepared, &recursion.body, &round, nodes);
+            self.iterative_depth -= 1;
             self.event_prefix = previous_prefix;
             let body = body?;
             if let Some(error) = body.error {
@@ -1178,7 +1969,10 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
             }
         }
 
-        let body = self.run_body(doc, prepared, &recursion.body, &round, nodes)?;
+        self.iterative_depth += 1;
+        let body = self.run_body(doc, prepared, &recursion.body, &round, nodes);
+        self.iterative_depth -= 1;
+        let body = body?;
         if let Some(error) = body.error {
             return Err(NodeError::Run(error));
         }
@@ -1236,14 +2030,13 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
         admission: Value,
     ) -> Result<NodeOutput, NodeError> {
         let id = subflow.common.id.clone();
-        self.start_node(&id, admission)?;
-        match self.drive_subflow(subflow, frame, nodes) {
+        let attempt = self.start_node(&id, admission)?;
+        match self.drive_subflow(subflow, frame, nodes, attempt) {
             Ok(child) => {
                 let value = match &subflow.output {
                     Some(mapping) => eval(mapping, frame, nodes, Some(&child.value))?,
                     None => child.value,
                 };
-                let attempt = self.attempt_of(&id);
                 self.succeed_node(&id, attempt, value.clone())?;
                 Ok(NodeOutput {
                     value,
@@ -1251,11 +2044,12 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
                 })
             }
             Err(NodeError::Run(failure)) => {
-                let attempt = self.attempt_of(&id);
                 self.fail_node(&id, attempt, failure.clone())?;
                 Err(NodeError::Run(failure))
             }
             Err(NodeError::Fatal(error)) => Err(NodeError::Fatal(error)),
+            // 子流目标含暂停节点的文档在 run 起点已拒绝；这里防御性透传。
+            Err(NodeError::Paused) => Err(NodeError::Paused),
         }
     }
 
@@ -1264,6 +2058,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
         subflow: &SubflowNode,
         frame: &Frame,
         nodes: &BTreeMap<String, Value>,
+        attempt: u32,
     ) -> Result<NodeOutput, NodeError> {
         let Some(catalog) = self.catalog else {
             return Err(NodeError::Fatal(EngineError::Unsupported(
@@ -1279,11 +2074,13 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
                 })
             })?;
         let input = eval(&subflow.input, frame, nodes, None)?;
-        self.child_runs += 1;
+        // child run id 必须标识「父 run + 父节点 + attempt」，重试/恢复才会
+        // 拿到新 id，而不会撞上上一轮留下的 child journal。
         let run_id = format!(
-            "{}.{}.{}",
+            "{}.{}.{}.{}",
             self.log.view().run_id,
-            self.child_runs,
+            subflow.common.id,
+            attempt,
             child_doc.id
         );
         let recursion = self.subflow_recursion(&child_doc, &input)?;
@@ -1526,9 +2323,10 @@ fn drive_child<R: CapabilityRouter>(
         catalog,
         resolved: resolved.clone(),
         epoch_ms,
-        child_runs: 0,
         recursion,
         event_prefix: None,
+        cancel: None,
+        iterative_depth: 0,
     };
     let result = engine.run_graph(
         &doc,
@@ -1539,6 +2337,13 @@ fn drive_child<R: CapabilityRouter>(
         &BTreeMap::new(),
         &Seed::default(),
     )?;
+    if result.paused {
+        // 子 run 的暂停没有跨 run 传播；目标 flow 里含暂停节点在父 run 起点
+        // 已被拒绝，走到这里说明文档在 run 中途变了，按基础设施错误处理。
+        return Err(NodeError::Fatal(EngineError::Unsupported(format!(
+            "子 run {run_id} 停进了 paused；跨 run 暂停恢复归后续票"
+        ))));
+    }
     let terminal = match &result.error {
         Some(error) => Terminal::Failed(error.clone()),
         None => match output_of(&doc, &result) {
@@ -1585,6 +2390,8 @@ struct Executor<'a, R: CapabilityRouter> {
     router: &'a mut R,
     clock: &'a mut dyn Clock,
     cache: &'a mut CallCache,
+    /// 协作式取消令牌；每次派发前检查。
+    cancel: Option<&'a Cancel>,
     epoch_ms: u64,
     /// recursion body 的帧前缀；事件 id 用 `<prefix>/<id>`。
     prefix: Option<String>,
@@ -1623,6 +2430,9 @@ impl<R: CapabilityRouter> Executor<'_, R> {
         // 重派发不重置预算，预算已用尽时只允许那一次、不再重试。
         let last_attempt = policy.attempts.max(attempt);
         loop {
+            if self.cancel.is_some_and(Cancel::is_cancelled) {
+                return Err(NodeError::Fatal(EngineError::Cancelled));
+            }
             self.start(&event, attempt, admission.clone())?;
 
             let call_input = match self.eval_mapping(&task.input, None) {
@@ -2027,6 +2837,9 @@ fn eval_bool(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod pause_tests;
 
 #[cfg(test)]
 mod scheduler_tests;

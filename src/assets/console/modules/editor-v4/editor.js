@@ -84,6 +84,52 @@
     refresh();
   }
 
+  /// 暂停面板里的 JSON 输入：空串等价于「没有值」。
+  function jsonValue(target) {
+    if (!target) return { ok: true, value: undefined };
+    var text = String(target.value === undefined || target.value === null ? '' : target.value).trim();
+    if (text === '') return { ok: true, value: undefined };
+    try {
+      return { ok: true, value: JSON.parse(text) };
+    } catch (parseError) {
+      state().setMessage('JSON 不合法：' + parseError.message, true);
+      render();
+      return { ok: false };
+    }
+  }
+
+  /// 按 view.js 的 data-field/data-kind 收集 human 表单；JSON 字段先解析。
+  function collectForm(form) {
+    var values = {};
+    if (!form || typeof form.querySelectorAll !== 'function') return values;
+    var inputs = form.querySelectorAll('[data-field]');
+    for (var i = 0; i < inputs.length; i += 1) {
+      var input = inputs[i];
+      var name = input.getAttribute('data-field');
+      var kind = input.getAttribute('data-kind');
+      var value;
+      if (kind === 'boolean') {
+        value = !!input.checked;
+      } else if (kind === 'number' || kind === 'integer') {
+        if (input.value === undefined || input.value === '') continue;
+        value = Number(input.value);
+      } else if (kind === 'enum' || kind === 'json') {
+        if (input.value === undefined || String(input.value).trim() === '') continue;
+        try {
+          value = JSON.parse(input.value);
+        } catch (parseError) {
+          state().setMessage('字段 ' + name + ' 的 JSON 不合法：' + parseError.message, true);
+          render();
+          return null;
+        }
+      } else {
+        value = input.value === undefined ? '' : input.value;
+      }
+      values[name] = value;
+    }
+    return values;
+  }
+
   var bound = false;
   function bind() {
     if (bound) return;
@@ -129,6 +175,39 @@
       } else if (action === 'map-remove') {
         state().removeMappingKey(target.getAttribute('data-node'), target.getAttribute('data-section'), target.getAttribute('data-key'));
         refresh();
+      } else if (action === 'submit-wait') {
+        var values = collectForm(target.closest('.fv4-human-form'));
+        if (values) {
+          state().submitRun(values);
+          render();
+        }
+      } else if (action === 'approve-wait') {
+        state().approveRun();
+        render();
+      } else if (action === 'signal-wait') {
+        var signalWrap = target.closest('.fv4-pause');
+        var payload = jsonValue(signalWrap && signalWrap.querySelector('[data-role="signal-payload"]'));
+        if (payload.ok) {
+          state().signalRun(payload.value);
+          render();
+        }
+      } else if (action === 'recover-wait') {
+        var recoverWrap = target.closest('.fv4-pause');
+        var output = jsonValue(recoverWrap && recoverWrap.querySelector('[data-role="recover-output"]'));
+        var nodeInput = recoverWrap && recoverWrap.querySelector('[data-role="recover-node"]');
+        var pause = state().run.pause;
+        var recoverNode = (nodeInput && nodeInput.value) || (pause && pause.node);
+        if (output.ok && recoverNode) {
+          state().recoverRun(
+            recoverNode,
+            target.getAttribute('data-recover') || 'retry',
+            output.value
+          );
+          render();
+        }
+      } else if (action === 'cancel-run') {
+        state().cancelRun();
+        render();
       }
     });
 

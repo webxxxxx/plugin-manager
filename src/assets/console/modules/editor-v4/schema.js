@@ -161,7 +161,7 @@
         key: 'on_timeout',
         label: '超时处理',
         type: 'enum',
-        values: ['fail'],
+        values: ['fail', 'cancel'],
         default: 'fail'
       },
       { key: 'out', label: '输出映射', type: 'mapping' }
