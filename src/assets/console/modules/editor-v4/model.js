@@ -276,6 +276,34 @@
     this.dirty = true;
   };
 
+  /// 按 path 取/建数组；不存在就创建空数组。
+  FlowV4Doc.prototype.ensureArrayAt = function (path) {
+    var target = this.doc;
+    for (var index = 0; index < path.length - 1; index += 1) {
+      var key = path[index];
+      if (!isObject(target[key])) target[key] = {};
+      target = target[key];
+    }
+    var last = path[path.length - 1];
+    if (!Array.isArray(target[last])) target[last] = [];
+    return target[last];
+  };
+
+  FlowV4Doc.prototype.appendAt = function (path, value) {
+    var items = this.ensureArrayAt(path);
+    items.push(clone(value));
+    this.dirty = true;
+    return items[items.length - 1];
+  };
+
+  FlowV4Doc.prototype.removeAt = function (path, index) {
+    var items = this.ensureArrayAt(path);
+    if (index < 0 || index >= items.length) return false;
+    items.splice(index, 1);
+    this.dirty = true;
+    return true;
+  };
+
   // ---- layout ------------------------------------------------------------
 
   FlowV4Doc.prototype.ensureLayout = function () {

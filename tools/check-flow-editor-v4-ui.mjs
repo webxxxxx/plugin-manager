@@ -485,7 +485,8 @@ function run() {
     state.clearSelection();
     const html = state.render().inspector;
     assert.ok(html.includes("入口能力"), "interface capability field");
-    assert.ok(html.includes("触发器（JSON 数组）"), "interface triggers field");
+    assert.ok(html.includes("触发器"), "interface triggers field");
+    assert.ok(html.includes("添加触发器"), "trigger add button");
     assert.ok(html.includes("常量 const（JSON 对象）"), "global const field");
     assert.ok(html.includes("部署参数 contract.params（JSON 对象）"), "global params field");
     assert.ok(html.includes("最大节点数 max_nodes"), "limits max_nodes field");
@@ -494,8 +495,19 @@ function run() {
     assert.equal(plain(state.doc.doc.contract.limits.max_nodes), 128);
     assert.equal(state.setDocValue(["contract", "limits", "max_nodes"], "integer", ""), true);
     assert.equal(state.doc.doc.contract.limits.max_nodes, undefined);
+    assert.ok(html.includes("效果 effect"), "contract effect field");
+    assert.ok(html.includes("运行要求"), "contract requirements section");
+    assert.ok(html.includes("事件入口"), "contract event ingress field");
     state.doc.setDocPath(["interface", "capability", "name"], "run");
     assert.equal(plain(state.doc.doc.interface.capability.name), "run");
+    state.addTrigger();
+    assert.equal(state.doc.doc.interface.triggers.length, 1);
+    state.doc.setDocPath(["interface", "triggers", "0", "id"], "daily");
+    assert.equal(state.doc.doc.interface.triggers[0].id, "daily");
+    state.removeTrigger(0);
+    assert.equal(state.doc.doc.interface.triggers.length, 0);
+    assert.equal(state.setDocValue(["contract", "effect"], "string", "write"), true);
+    assert.equal(state.doc.doc.contract.effect, "write");
     state.doc.setDocPath(["const"], { apiBase: "https://example.test" });
     assert.equal(plain(state.doc.doc.const.apiBase), "https://example.test");
   }

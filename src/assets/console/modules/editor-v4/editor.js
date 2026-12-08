@@ -450,6 +450,12 @@
       } else if (action === 'edge') {
         state().selectEdge(Number(target.getAttribute('data-edge')));
         render();
+      } else if (action === 'add-trigger') {
+        state().addTrigger();
+        refresh();
+      } else if (action === 'remove-trigger') {
+        state().removeTrigger(Number(target.getAttribute('data-index')));
+        refresh();
       } else if (action === 'add-row') {
         if (target.getAttribute('data-add-subflow')) {
           state().addSubflowNode(target.getAttribute('data-add-subflow'));
@@ -579,7 +585,8 @@
         var nodeValue = type === 'boolean' ? target.checked : target.value;
         setNode(target.getAttribute('data-node'), path, type, nodeValue);
       } else if (action === 'set-doc') {
-        state().setDocValue(JSON.parse(target.getAttribute('data-path') || '[]'), type, target.value);
+        var raw = target.type === 'checkbox' ? (target.checked ? 'true' : 'false') : target.value;
+        state().setDocValue(JSON.parse(target.getAttribute('data-path') || '[]'), type, raw);
         refresh();
       } else if (action === 'set-edge') {
         state().setEdgeField(Number(target.getAttribute('data-edge')), target.getAttribute('data-key'), type, target.value);
