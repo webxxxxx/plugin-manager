@@ -116,6 +116,11 @@
 /* 窄屏：列表 / 画布 / 属性 三页签，行为与旧编辑器的 mobile tabs 一致。 */
 @media (max-width: 900px) {
   .fv4-mobile-tabs { display:flex; gap:4px; padding:6px 10px; border-bottom:1px solid var(--line-soft); background:var(--surface); }
+  .fe-head { align-items:flex-start; padding:8px 10px; gap:6px; }
+  .fe-title { font-size:14px; }
+  .fe-meta { width:100%; font-size:11.5px; }
+  .fe-actions { width:100%; margin-left:0; justify-content:flex-start; flex-wrap:wrap; gap:6px; }
+  .fe-actions button { height:30px; padding:0 9px; font-size:12px; border-radius:8px; }
   .fv4-mobile-tabs button { flex:1 1 0; height:30px; border:1px solid #e3e9f2; border-radius:8px; background:#fff; color:#5d6a7c; font:inherit; font-size:12px; cursor:pointer; }
   .fv4-mobile-tabs button.on { border-color:#b9caf3; background:var(--brand-soft); color:var(--brand); font-weight:600; }
   .fv4-body { display:block; padding:8px; }
@@ -129,6 +134,9 @@
   .fv4-left .fv4-cat-add { width:32px; height:32px; font-size:17px; }
   .fv4-cat-name { font-size:13.5px; }
   .fv4-cat-desc { font-size:11.5px; }
+  .fv4-expr-headrow, .fv4-expr-row { grid-template-columns:1fr; gap:4px; }
+  .fv4-expr-headrow span:not(:first-child) { display:none; }
+  .fv4-expr-snippet code { white-space:normal; word-break:break-all; }
 }
 
 /* 选中节点/连线后的操作条。 */
@@ -166,12 +174,19 @@
 .fv4-modal-head { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:6px; }
 .fv4-modal-title { font-size:15px; font-weight:700; }
 .fv4-modal-close { flex:0 0 auto; }
-.fv4-expr-table { width:100%; border-collapse:collapse; font-size:12px; }
-.fv4-expr-table th, .fv4-expr-table td { text-align:left; vertical-align:top; border-bottom:1px solid var(--line-soft); padding:6px 8px; }
-.fv4-expr-table th { color:var(--muted); font-weight:600; }
-.fv4-expr-table code { font-family:var(--mono); color:var(--brand); font-size:11.5px; }
-.fv4-expr-example { display:inline-block; cursor:copy; background:#f7faff; border:1px solid #e3ebf8; border-radius:6px; padding:2px 5px; word-break:break-all; }
-.fv4-expr-table small { color:var(--faint); }
+#fv4Head { display:flex; flex-wrap:wrap; align-items:center; gap:2px 10px; }
+#fv4Head > span + span::before { content:'·'; margin-right:6px; color:var(--faint); }
+.fv4-expr-list { display:flex; flex-direction:column; }
+.fv4-expr-headrow, .fv4-expr-row { display:grid; grid-template-columns:150px minmax(0,1fr) 300px; gap:12px; align-items:start; padding:8px 6px; border-bottom:1px solid var(--line-soft); }
+.fv4-expr-headrow { font-size:11px; color:var(--muted); font-weight:600; position:sticky; top:0; background:var(--surface); z-index:1; }
+.fv4-expr-row:hover { background:#f8fbff; }
+.fv4-expr-op { display:flex; flex-direction:column; gap:2px; }
+.fv4-expr-op code { font-family:var(--mono); color:var(--brand); font-size:12.5px; font-weight:600; }
+.fv4-expr-op small { color:var(--faint); font-size:11px; }
+.fv4-expr-desc { font-size:12px; color:var(--text); line-height:1.5; }
+.fv4-expr-snippet { display:block; width:100%; min-width:0; text-align:left; border:1px solid #e3ebf8; background:#f8fbff; border-radius:7px; padding:5px 7px; cursor:pointer; overflow:hidden; font:inherit; }
+.fv4-expr-snippet code { display:block; font-family:var(--mono); font-size:11px; color:#33415c; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.fv4-expr-snippet:hover { border-color:var(--brand); background:#f2f7ff; }
 
 /* 参数引用入口与可视化映射弹框。 */
 .fv4-map-columns { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:32px; position:relative; min-height:320px; }
