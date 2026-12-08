@@ -77,6 +77,24 @@ fn runtime_keys_use_their_documented_ranges() {
     assert_eq!(flow.journal.max_bytes, 33_554_432);
     assert_eq!(flow.journal.on_exceed, JournalOnExceed::Compact);
     assert_eq!(flow.journal.max_event_bytes, 64 * 1024);
+    assert_eq!(flow.output_inline_bytes, 8 * 1024);
+
+    // #798：输出内联上限 0 合法（一律 blob），1 MiB 是上限，越界拒绝。
+    for (text, expected) in [
+        ("flow_output_inline_bytes = 0\n", 0),
+        ("flow_output_inline_bytes = 8193\n", 8_193),
+        ("flow_output_inline_bytes = 1048576\n", 1_048_576),
+    ] {
+        let parsed = parse(text, Path::new(".")).expect(text);
+        assert_eq!(parsed.flow().output_inline_bytes, expected, "{text}");
+    }
+    for text in [
+        "flow_output_inline_bytes = 1048577\n",
+        "flow_output_inline_bytes = -1\n",
+        "flow_output_inline_bytes = wide\n",
+    ] {
+        assert!(parse(text, Path::new(".")).is_err(), "{text}");
+    }
 
     let larger_events =
         parse("flow_journal_max_event_bytes = 2097152\n", Path::new(".")).expect("parse");
@@ -97,6 +115,7 @@ fn runtime_keys_use_their_documented_ranges() {
     assert_eq!(defaults.journal.max_events, 50_000);
     assert_eq!(defaults.journal.max_bytes, 64 * 1024 * 1024);
     assert_eq!(defaults.journal.on_exceed, JournalOnExceed::Pause);
+    assert_eq!(defaults.output_inline_bytes, 8 * 1024);
 }
 
 #[test]
@@ -145,6 +164,8 @@ fn out_of_range_values_are_rejected() {
         "flow_journal_max_event_bytes = 0",
         "flow_journal_max_event_bytes = 16777217",
         "flow_journal_max_event_bytes = -1",
+        "flow_output_inline_bytes = 1048577",
+        "flow_output_inline_bytes = -1",
     ] {
         assert!(
             parse(&format!("{line}\n"), Path::new(".")).is_err(),

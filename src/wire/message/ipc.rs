@@ -24,11 +24,10 @@ pub const CALL_FRAME_MAX: usize = 1024 * 1024;
 /// One catalog page. Pages are intentionally smaller than a call frame so a
 /// page is never the reason the MCP bridge hits its output limit.
 pub const CATALOG_PAGE_MAX: usize = 256 * 1024;
-/// The legacy/local management channel carries JSON-RPC envelopes. 4 MiB covers
-/// a `flow.runs.get` projection whose nodes keep the outputs of a large task
-/// (#792: a ~1 MB file text appears both on its node and in the enclosing
-/// region), while staying small enough for one transient buffer.
-pub const LOCAL_FRAME_MAX: usize = 4 * 1024 * 1024;
+/// 本机管理通道（UDS / 命名管道）的单帧上限。管理帧只跑 JSON-RPC 信封，
+/// 大对象走 blob 数据面（`/api/v1/runs/{id}/blobs/{digest}` 直接读盘），
+/// 所以与插件 stdio 的 1 MiB 分帧保持一致。
+pub const LOCAL_FRAME_MAX: usize = 1024 * 1024;
 /// Backwards-compatible default for call sites that have not chosen a class.
 pub const MAX_FRAME_BYTES: usize = CALL_FRAME_MAX;
 

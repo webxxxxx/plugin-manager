@@ -44,6 +44,11 @@ impl JournalStore {
         &self.root
     }
 
+    /// 输出内联上限（#798）：投影在 `RunLog` 里做，阈值与 journal 配置同源。
+    pub fn output_inline_bytes(&self) -> usize {
+        self.config.output_inline_bytes
+    }
+
     /// 打开一条 run 的写入端；没有 journal 时建立 meta 与第一段。
     pub fn writer(&self, run: &str) -> Result<JournalWriter, Error> {
         valid_run_id(run)?;
@@ -171,7 +176,7 @@ impl JournalStore {
         runs
     }
 
-    /// 删除一条 run 的全部文件（meta、snapshot、段）；返回是否删掉了东西。
+    /// 删除一条 run 的全部文件（meta、snapshot、段）与输出 blob；返回是否删掉了东西。
     pub fn remove(&self, run: &str) -> Result<bool, Error> {
         valid_run_id(run)?;
         let mut removed = false;
@@ -182,6 +187,8 @@ impl JournalStore {
                 Err(error) => return Err(error.into()),
             }
         }
+        // blob 归属 run 目录：journal、快照与 blob 一起删，不留孤儿。
+        removed |= self.remove_blobs(run)?;
         Ok(removed)
     }
 

@@ -140,6 +140,8 @@ mod tests {
                 node: "a".into(),
                 attempt: 1,
                 output: None,
+                blob: None,
+                preview: None,
                 cached: false,
             }),
             AT,
@@ -154,6 +156,8 @@ mod tests {
         log.append(
             EventKind::RunSucceeded(RunSucceeded {
                 output: None,
+                blob: None,
+                preview: None,
                 partial: false,
             }),
             AT,
@@ -174,6 +178,8 @@ mod tests {
         log.append(
             EventKind::RunSucceeded(RunSucceeded {
                 output: None,
+                blob: None,
+                preview: None,
                 partial: false,
             }),
             AT,
@@ -203,6 +209,8 @@ mod tests {
         log.append(
             EventKind::RunSucceeded(RunSucceeded {
                 output: None,
+                blob: None,
+                preview: None,
                 partial: false,
             }),
             AT,
@@ -280,6 +288,8 @@ mod tests {
                 node: "a".into(),
                 attempt: 1,
                 output: None,
+                blob: None,
+                preview: None,
                 cached: false,
             }),
             AT,
@@ -289,6 +299,8 @@ mod tests {
         log.append(
             EventKind::RunSucceeded(RunSucceeded {
                 output: Some(json!({"ok": true})),
+                blob: None,
+                preview: None,
                 partial: false,
             }),
             AT,

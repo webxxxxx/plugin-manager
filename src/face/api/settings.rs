@@ -365,6 +365,7 @@ pub(super) fn effective(
             crate::platform::settings::JournalOnExceed::Fail => "fail",
         }),
         "flow_journal_max_event_bytes" => json!(config.flow.journal.max_event_bytes),
+        "flow_output_inline_bytes" => json!(config.flow.output_inline_bytes),
         "flow_eval_max_ops" => json!(config.flow.eval.max_ops),
         "flow_eval_max_collection_items" => json!(config.flow.eval.max_collection_items),
         "flow_eval_max_reduce_bytes" => json!(config.flow.eval.max_reduce_bytes),

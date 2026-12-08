@@ -48,6 +48,13 @@ pub(super) static ROUTES: &[routes::ApiRouteDef] = &[
     routes::ApiRouteDef::api("GET", "/api/v1/runs/{id}", "flow_run", false),
     routes::ApiRouteDef::api("DELETE", "/api/v1/runs/{id}", "flow_run_delete", false),
     routes::ApiRouteDef::api("GET", "/api/v1/runs/{id}/input", "flow_run_input", false),
+    // 输出 blob：按需读回完整值，不走控制帧（#798）。
+    routes::ApiRouteDef::api(
+        "GET",
+        "/api/v1/runs/{id}/blobs/{digest}",
+        "flow_run_blob",
+        false,
+    ),
     routes::ApiRouteDef::json("POST", "/api/v1/runs/{id}/cancel", "flow_cancel"),
     routes::ApiRouteDef::json("POST", "/api/v1/runs/{id}/pause", "flow_pause"),
     routes::ApiRouteDef::json("POST", "/api/v1/runs/{id}/continue", "flow_continue"),
@@ -100,6 +107,10 @@ pub(super) static HANDLERS: &[(&str, HandlerKind)] = &[
     (
         "flow_run_input",
         HandlerKind::Response(ApiFace::flow_run_input),
+    ),
+    (
+        "flow_run_blob",
+        HandlerKind::Response(ApiFace::flow_run_blob),
     ),
     ("flow_cancel", HandlerKind::Response(ApiFace::flow_cancel)),
     ("flow_pause", HandlerKind::Response(ApiFace::flow_pause)),
@@ -298,6 +309,29 @@ impl ApiFace {
         )
     }
 
+    /// `GET /api/v1/runs/{id}/blobs/{digest}`：按需读回一条输出 blob 的完整
+    /// JSON。digest 是 64 位 hex，也接受带 `sha256:` 前缀的完整引用；face 直接
+    /// 读 `<flow-runs-dir>/<run>/blobs/<hex>`，**不走控制帧**，所以大输出不受
+    /// 本机管理帧限制。run id 与 digest 都先校验，路径穿越回 400。
+    pub(super) fn flow_run_blob(&self, call: &ApiCall<'_>) -> Response {
+        use crate::flow::journal::{Error as JournalError, JournalConfig, JournalStore};
+        let store = JournalStore::new(
+            &self.config.paths.flow_runs_dir(),
+            JournalConfig::from_flow(&self.config.flow),
+        );
+        match store.read_blob(&call.param("id"), &call.param("digest")) {
+            Ok(bytes) => Response::new(200, "application/json", bytes)
+                .with_header("Cache-Control", "no-store"),
+            Err(error @ (JournalError::InvalidRunId(_) | JournalError::InvalidBlobId(_))) => {
+                error_response(400, "bad_request", &error.to_string())
+            }
+            Err(JournalError::NoBlob { .. }) => {
+                error_response(404, "not_found", "no such output blob")
+            }
+            Err(error) => error_response(500, "internal", &error.to_string()),
+        }
+    }
+
     /// `DELETE /api/v1/runs`：清空全部已结束 run 的运行数据；运行中的 run
     /// 保留并在 `skipped` 里返回。
     pub(super) fn flow_runs_clear(&self, call: &ApiCall<'_>) -> Response {
@@ -486,6 +520,9 @@ impl ApiFace {
         absent(call)
     }
     pub(super) fn flow_run_input(&self, call: &ApiCall<'_>) -> Response {
+        absent(call)
+    }
+    pub(super) fn flow_run_blob(&self, call: &ApiCall<'_>) -> Response {
         absent(call)
     }
     pub(super) fn flow_run_delete(&self, call: &ApiCall<'_>) -> Response {

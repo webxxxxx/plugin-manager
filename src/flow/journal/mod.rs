@@ -21,6 +21,7 @@ use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 
+mod blob;
 mod config;
 mod reader;
 mod store;
@@ -86,6 +87,18 @@ pub enum Error {
         expected: String,
         found: String,
     },
+    /// blob 引用不是 `sha256:<64 hex>`；读端在拼路径前就拒绝。
+    InvalidBlobId(String),
+    /// 事件引用的 blob 不在 run 的 blob 目录里（可能被删了，或 run 已删除）。
+    NoBlob {
+        run: String,
+        id: String,
+    },
+    /// blob 存在但读不出来或内容对不上引用（字节数不符 / 不是 JSON）。
+    Blob {
+        id: String,
+        detail: String,
+    },
 }
 
 impl fmt::Display for Error {
@@ -118,6 +131,9 @@ impl fmt::Display for Error {
             Error::RunMismatch { expected, found } => {
                 write!(formatter, "journal run {found:?}, expected {expected:?}")
             }
+            Error::InvalidBlobId(id) => write!(formatter, "invalid blob id {id:?}"),
+            Error::NoBlob { run, id } => write!(formatter, "run {run} has no blob {id}"),
+            Error::Blob { id, detail } => write!(formatter, "blob {id}: {detail}"),
         }
     }
 }

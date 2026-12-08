@@ -61,6 +61,57 @@ fn slow_flow(id: &str) -> Value {
     })
 }
 
+/// 输出文本超过默认内联上限（8 KiB）的 value flow：#798 的 blob 投影与
+/// `/api/v1/runs/{id}/blobs/{digest}` 端点用它验收。
+fn big_value_flow(id: &str) -> Value {
+    json!({
+        "ir": "flow/2.0",
+        "id": id,
+        "version": "1.0.0",
+        "contract": {},
+        "interface": {},
+        "graph": {
+            "nodes": [{"id": "big", "kind": "value", "out": {"text": "x".repeat(BIG_CHARS)}}],
+            "edges": []
+        }
+    })
+}
+
+/// 大输出文本长度；JSON 序列化后是 `{"text":"xxx…"}`，明显超过 8 KiB。
+const BIG_CHARS: usize = 16 * 1024;
+
+fn big_value() -> Value {
+    json!({"text": "x".repeat(BIG_CHARS)})
+}
+
+fn blob_digest(row: &Value) -> String {
+    let id = row["blob"]["id"].as_str().expect("blob id");
+    id.strip_prefix("sha256:").expect("sha256 ref").to_string()
+}
+
+fn blob_endpoint(address: &str, run: &str, digest: &str) -> Response {
+    request(
+        address,
+        "GET",
+        &format!("/api/v1/runs/{run}/blobs/{digest}"),
+        "",
+        b"",
+    )
+}
+
+fn put_big_flow(address: &str) {
+    assert_eq!(
+        put_definition(address, "big", &big_value_flow("big"), None).status,
+        200
+    );
+}
+
+fn start_big(address: &str) -> String {
+    let started = start_run(address, "big", json!({}));
+    assert_eq!(started.status, 202, "{}", started.body);
+    started.body["run_id"].as_str().expect("run_id").to_string()
+}
+
 fn body(value: &Value) -> Vec<u8> {
     serde_json::to_vec(value).expect("json body")
 }
@@ -956,4 +1007,88 @@ fn the_armed_switch_toggles_the_roster_and_stops_triggers() {
         },
         || format!("last runs: {}", last.borrow()),
     );
+}
+
+/// #798：超限输出只以 blob + preview 进 run 视图；完整值由 face 直接读盘，
+/// 不走控制帧。
+#[test]
+fn a_big_output_is_projected_and_the_blob_endpoint_reads_it_back() {
+    let mut sandbox = Sandbox::new();
+    sandbox.start_daemon();
+    let address = sandbox.wait_for_http();
+    put_big_flow(&address);
+    let run = start_big(&address);
+    let finished = wait_for_run(&sandbox, &address, &run, "succeeded");
+
+    let node = &finished["nodes"]["big"];
+    assert!(
+        node.get("output").is_none() || node["output"].is_null(),
+        "超限输出不能内联进 run 视图：{node}"
+    );
+    let blob = &node["blob"];
+    let id = blob["id"].as_str().expect("blob id");
+    assert!(id.starts_with("sha256:") && id.len() == 7 + 64, "{id}");
+    assert!(
+        blob["bytes"].as_u64().expect("blob bytes") > 8 * 1024,
+        "{blob}"
+    );
+    let preview = node["preview"].as_str().expect("preview");
+    assert!(preview.starts_with("{\"text\":\"xxx"), "{preview}");
+    assert!(preview.len() <= 8 * 1024, "{}", preview.len());
+    assert!(
+        serde_json::to_vec(&finished).expect("run view").len() < 1024 * 1024,
+        "run 视图必须装得下 1 MiB 本机管理帧"
+    );
+
+    // 完整值：64 位 hex 与带 `sha256:` 前缀的引用都可读。
+    let digest = blob_digest(node);
+    for requested in [digest.clone(), id.to_string()] {
+        let read = blob_endpoint(&address, &run, &requested);
+        assert_eq!(read.status, 200, "{}", read.body);
+        assert_eq!(read.body, big_value(), "读回的必须是完整输出");
+    }
+
+    // 形状不对是 400；合法 hex 但文件不存在是 404；路径穿越按 400/404 拒绝。
+    assert_eq!(blob_endpoint(&address, &run, "not-a-digest").status, 400);
+    assert_eq!(blob_endpoint(&address, &run, &"0".repeat(64)).status, 404);
+    let traversal = blob_endpoint(&address, &run, "..%2F..%2Fescape").status;
+    assert!(
+        traversal == 400 || traversal == 404,
+        "路径穿越应被拒绝，得到 {traversal}"
+    );
+    assert_eq!(
+        blob_endpoint(&address, "run-does-not-exist", &digest).status,
+        404
+    );
+}
+
+/// #798：删除/清空 run 时连同 `<run>/blobs/` 一起删，blob 不跨 run 回收。
+#[test]
+fn deleting_or_clearing_a_run_removes_its_blobs() {
+    let mut sandbox = Sandbox::new();
+    sandbox.start_daemon();
+    let address = sandbox.wait_for_http();
+
+    put_big_flow(&address);
+    // 单条删除。
+    let run = start_big(&address);
+    let finished = wait_for_run(&sandbox, &address, &run, "succeeded");
+    let digest = blob_digest(&finished["nodes"]["big"]);
+    let dir = sandbox.data.join("flow-runs-v4").join(&run);
+    assert!(dir.join("blobs").is_dir(), "{}", dir.display());
+    let deleted = request(&address, "DELETE", &format!("/api/v1/runs/{run}"), "", b"");
+    assert_eq!(deleted.status, 200, "{}", deleted.body);
+    assert!(!dir.exists(), "run 目录应连同 blobs 一起删除");
+    assert_eq!(blob_endpoint(&address, &run, &digest).status, 404);
+
+    // 按流清空已结束 run。
+    let run = start_big(&address);
+    let finished = wait_for_run(&sandbox, &address, &run, "succeeded");
+    let digest = blob_digest(&finished["nodes"]["big"]);
+    let dir = sandbox.data.join("flow-runs-v4").join(&run);
+    assert!(dir.join("blobs").is_dir());
+    let cleared = request(&address, "DELETE", "/api/v1/flows/big/runs", "", b"");
+    assert_eq!(cleared.status, 200, "{}", cleared.body);
+    assert!(!dir.exists(), "清空应连同 blobs 一起删除");
+    assert_eq!(blob_endpoint(&address, &run, &digest).status, 404);
 }

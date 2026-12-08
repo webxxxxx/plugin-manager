@@ -193,6 +193,33 @@ artifact，开关是操作员的本地状态，分两个文件，保存定义不
   「整体替换」被移除；重新启用后按 `next_after(now)` 重新武装，停机期间错过的
   照旧不补跑。手动 `POST /api/v1/runs` 不读这个开关，一直可用。
 
+### 12. 输出 blob 投影（#798）
+
+v1 的 journal 事件先写内容寻址 blob，记录只存字节数、8 KiB preview 与引用；
+v4 采用同构做法，journal 回到「事件信封」而不是「数据容器」：
+
+- **事件形状**：`node.succeeded` / `run.succeeded` 的输出序列化后超过
+  `flow_output_inline_bytes`（默认 8 KiB，0 = 一律 blob，上限 1 MiB，部署档位
+  再夹取）时，完整值先写 `<journal-root>/<run>/blobs/<sha256 hex>`（临时文件 +
+  rename，同内容去重），事件只带 `blob: {id: "sha256:<64 hex>", bytes}` 与前
+  8 KiB `preview`，`output` 为 `None`；未超限仍内联。`RunView.nodes[id]` 与
+  `RunView.output` 同步投影出同样的 `blob` / `preview`。
+- **恢复**：seed（暂停恢复、崩溃恢复、submit/approve/signal/recover 之后重跑）
+  遇到 blob 引用时按 run 读回完整值；读不到（缺失、字节数不符、不是 JSON）按
+  `journal_corrupt` fail closed，绝不把 preview 当输出继续跑。human 输出映射
+  与子流 reply 走同一份读回逻辑。
+- **按需读取**：`GET /api/v1/runs/{id}/blobs/{digest}` 在 face 直接读盘（run
+  id 与 64 位 hex 都校验，路径穿越拒绝；也接受带 `sha256:` 前缀的完整引用），
+  返回完整 JSON。它不走控制帧，所以大输出不受本机管理帧限制，
+  `LOCAL_FRAME_MAX` 回到 1 MiB。
+- **归属**：blob 属于 run 目录；`flow.runs.delete`、`flow.runs.clear` 与
+  `clear_finished` 删除 journal/起跑快照时连同 `blobs/` 一起删，不做跨 run GC
+  与 retention（v4 的删除边界就是 run 目录）。
+- **与 v1 的对应**：v1 用 `output_bytes` / `output_preview` / `truncated` /
+  `blob` 四件套表达同一件事；v4 的 `BlobRef {id, bytes}` + `preview` 是同一
+  投影的紧凑形式。事件字段是 `#[serde(default)]`，没有 blob 字段的旧 v4 事件
+  按内联读，不新增迁移层。
+
 ## 后果
 
 - `src/flow` 的 `#[allow(dead_code)]` 在控制面接线后删除；

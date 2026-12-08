@@ -6,7 +6,7 @@ use std::io::Write as _;
 use serde_json::json;
 
 use super::*;
-use crate::flow::event::{EventKind, NodeStarted, NodeSucceeded, RunQueued, RunSucceeded};
+use crate::flow::event::{BlobRef, EventKind, NodeStarted, NodeSucceeded, RunQueued, RunSucceeded};
 use crate::platform::test_support::TempDir;
 
 const AT: u64 = 1_700_000_000_000;
@@ -63,6 +63,8 @@ fn node_succeeded(node: &str) -> EventKind {
         node: node.into(),
         attempt: 1,
         output: Some(json!({"ok": true})),
+        blob: None,
+        preview: None,
         cached: false,
     })
 }
@@ -70,6 +72,8 @@ fn node_succeeded(node: &str) -> EventKind {
 fn succeeded() -> EventKind {
     EventKind::RunSucceeded(RunSucceeded {
         output: Some(json!({"done": true})),
+        blob: None,
+        preview: None,
         partial: false,
     })
 }
@@ -198,6 +202,7 @@ fn the_event_size_cap_is_fixed_by_the_run_configuration() {
             on_exceed: OnExceed::Pause,
         },
         max_event_bytes: 2 * 1024 * 1024,
+        ..JournalConfig::default()
     };
     let text = "x".repeat(1024 * 1024);
     let kind = || {
@@ -288,4 +293,67 @@ fn a_sequence_gap_is_reported() {
     fs::write(&path, text.replacen("\"seq\":2", "\"seq\":5", 1)).expect("write");
     let read = store.read("r-1").expect("read");
     assert_eq!(read.gap.map(|gap| (gap.from, gap.to)), Some((2, 4)));
+}
+
+#[test]
+fn blobs_are_content_addressed_and_removed_with_the_run() {
+    let dir = TempDir::new();
+    let store = JournalStore::new(&dir.0, paused());
+    let first = store.put_blob("r-1", b"{\"ok\":true}").expect("put blob");
+    let second = store.put_blob("r-1", b"{\"ok\":true}").expect("put blob");
+    assert_eq!(first, second, "同一内容只有一份");
+    let hex = first.strip_prefix("sha256:").expect("ref");
+    assert_eq!(hex.len(), 64);
+    assert!(hex.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    let files = fs::read_dir(dir.0.join("r-1").join("blobs"))
+        .expect("blob dir")
+        .count();
+    assert_eq!(files, 1, "重复写入不产生第二份文件");
+
+    assert_eq!(
+        store.read_blob("r-1", &first).expect("read"),
+        b"{\"ok\":true}"
+    );
+    let value = store
+        .read_blob_value(
+            "r-1",
+            &BlobRef {
+                id: first.clone(),
+                bytes: 11,
+            },
+        )
+        .expect("value");
+    assert_eq!(value, json!({"ok": true}));
+
+    // 读端先校验形状：run id 与 blob id 都不能穿越路径，缺失/截断都 fail closed。
+    assert!(matches!(
+        store.read_blob("../escape", &first),
+        Err(Error::InvalidRunId(_))
+    ));
+    assert!(matches!(
+        store.read_blob("r-1", "../../etc/passwd"),
+        Err(Error::InvalidBlobId(_))
+    ));
+    assert!(matches!(
+        store.read_blob("r-2", &first),
+        Err(Error::NoBlob { .. })
+    ));
+    assert!(matches!(
+        store.read_blob_value(
+            "r-1",
+            &BlobRef {
+                id: first.clone(),
+                bytes: 999,
+            },
+        ),
+        Err(Error::Blob { .. })
+    ));
+
+    // 删除 run 连带 blob 目录，不留孤儿。
+    assert!(store.remove("r-1").expect("remove"));
+    assert!(!dir.0.join("r-1").exists(), "run 目录应被清掉");
+    assert!(matches!(
+        store.read_blob("r-1", &first),
+        Err(Error::NoBlob { .. })
+    ));
 }

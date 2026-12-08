@@ -248,6 +248,10 @@ fn fail(log: &mut RunLog, error: EngineError, epoch_ms: u64) {
             class: "unsupported".to_string(),
             detail,
         },
+        EngineError::Corrupt(detail) => crate::flow::run::RunError {
+            class: "journal_corrupt".to_string(),
+            detail,
+        },
         EngineError::Log(error) => {
             crate::platform::log::record(
                 crate::platform::log::Level::Warn,

@@ -6,11 +6,13 @@
 
 use std::fmt;
 
+use serde_json::Value;
+
 use crate::platform::clock::iso8601;
 
-use super::event::{Event, EventKind, RunQueued};
+use super::event::{preview_text, BlobRef, Event, EventKind, RunQueued};
 use super::journal::{Boundary, Error as JournalError, JournalRead, JournalStore, JournalWriter};
-use super::run::{apply, ProjectionError, RunView};
+use super::run::{apply, NodeView, ProjectionError, RunView};
 
 /// journal 写入与投影错误的合并类型。
 pub enum LogError {
@@ -122,7 +124,18 @@ impl RunLog {
     ///
     /// 先写后校验会把非法事件永久留在 journal 里；所以顺序是「组装候选事件 →
     /// 在副本上 apply → 写盘 → 用候选视图替换」。
+    ///
+    /// 大输出在这里统一投影：`NodeSucceeded` / `RunSucceeded` 的 `output`
+    /// 序列化后超过 `flow_output_inline_bytes` 时先写成 run 的 blob，事件只留
+    /// `blob` 引用 + 8 KiB preview。引擎、控制动作、子流/递归/cache 都经过
+    /// 这个入口，所以投影只有这一处。
     pub fn append(&mut self, kind: EventKind, epoch_ms: u64) -> Result<Event, LogError> {
+        let kind = project(
+            kind,
+            &self.store,
+            &self.run_id,
+            self.store.output_inline_bytes(),
+        )?;
         let seq = self.writer.next_seq();
         let candidate = Event::new(seq, iso8601(epoch_ms), self.run_id.clone(), kind.clone());
         let mut next_view = self.view.clone();
@@ -171,6 +184,100 @@ impl RunLog {
 /// `RunView` 的重放入口，测试与恢复共用。
 pub fn replay(store: &JournalStore, run_id: &str) -> Result<RunView, LogError> {
     rebuild(&store.read(run_id)?)
+}
+
+/// 节点投影的完整输出：内联值原样用，blob 引用从 run 的 blob 目录读回。
+///
+/// 恢复（seed）与 human 输出映射都必须拿完整值；读不到时返回错误，调用方
+/// fail closed，不能把 preview 当输出继续跑。
+pub fn resolved_node_output(
+    store: &JournalStore,
+    run: &str,
+    node: &NodeView,
+) -> Result<Value, JournalError> {
+    resolve_output(store, run, node.output.as_ref(), node.blob.as_ref())
+}
+
+/// run 投影的完整输出（子流 reply、恢复入口共用）。
+pub fn resolved_run_output(store: &JournalStore, view: &RunView) -> Result<Value, JournalError> {
+    resolve_output(
+        store,
+        &view.run_id,
+        view.output.as_ref(),
+        view.blob.as_ref(),
+    )
+}
+
+fn resolve_output(
+    store: &JournalStore,
+    run: &str,
+    inline: Option<&Value>,
+    blob: Option<&BlobRef>,
+) -> Result<Value, JournalError> {
+    match blob {
+        Some(blob) => store.read_blob_value(run, blob),
+        None => Ok(inline.cloned().unwrap_or(Value::Null)),
+    }
+}
+
+/// 输出投影：超过内联上限就写 blob，返回引用与 preview；未超限返回 `None`
+/// 表示继续内联。序列化只做一次，preview 从同一份字节里截。
+fn project(
+    kind: EventKind,
+    store: &JournalStore,
+    run: &str,
+    inline_bytes: usize,
+) -> Result<EventKind, LogError> {
+    match kind {
+        EventKind::NodeSucceeded(mut succeeded) => {
+            if let Some(output) = succeeded.output.take() {
+                match project_output(store, run, inline_bytes, &output)? {
+                    Some((blob, preview)) => {
+                        succeeded.blob = Some(blob);
+                        succeeded.preview = Some(preview);
+                    }
+                    None => succeeded.output = Some(output),
+                }
+            }
+            Ok(EventKind::NodeSucceeded(succeeded))
+        }
+        EventKind::RunSucceeded(mut succeeded) => {
+            if let Some(output) = succeeded.output.take() {
+                match project_output(store, run, inline_bytes, &output)? {
+                    Some((blob, preview)) => {
+                        succeeded.blob = Some(blob);
+                        succeeded.preview = Some(preview);
+                    }
+                    None => succeeded.output = Some(output),
+                }
+            }
+            Ok(EventKind::RunSucceeded(succeeded))
+        }
+        other => Ok(other),
+    }
+}
+
+fn project_output(
+    store: &JournalStore,
+    run: &str,
+    inline_bytes: usize,
+    value: &Value,
+) -> Result<Option<(BlobRef, String)>, LogError> {
+    let bytes = serde_json::to_vec(value)
+        .map_err(|error| LogError::Corrupt(format!("输出无法序列化: {error}")))?;
+    if inline_bytes != 0 && bytes.len() <= inline_bytes {
+        return Ok(None);
+    }
+    let text = std::str::from_utf8(&bytes)
+        .map_err(|error| LogError::Corrupt(format!("输出不是 UTF-8 JSON: {error}")))?;
+    let id = store.put_blob(run, &bytes)?;
+    Ok(Some((
+        BlobRef {
+            id,
+            bytes: bytes.len(),
+        },
+        preview_text(text),
+    )))
 }
 
 /// 从读取结果重建视图：有 snapshot 就从 snapshot 起，否则从 `run.queued` 起。

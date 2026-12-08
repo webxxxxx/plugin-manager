@@ -1,8 +1,8 @@
 //! v4 运行时的配置行（P4，#726）。
 //!
 //! v1 的队列、每流并发、run 记录保留、重试、target 并发与缓存键随 v1 执行器
-//! 删除；这里文档化 v4 `FlowRuntime` 读取的九个键：并发、journal 五键与
-//! 表达式求值上限三键（#792）。
+//! 删除；这里文档化 v4 `FlowRuntime` 读取的十个键：并发、journal 五键、
+//! 输出内联上限（#798）与表达式求值上限三键（#792）。
 
 use super::{ConfKey, Group, Kind};
 
@@ -68,8 +68,19 @@ pub(super) const FLOW_KEYS: &[ConfKey] = &[
         group: Group::Flow,
         kind: Kind::Bytes,
         default: "65536（1..16777216）",
-        doc: "单条 journal 事件的序列化字节上限；节点输出随 node.succeeded 落 journal，超过它 run 会停在 journal 不可写。上限在 run 创建时固定，改配置只影响新 run。",
-        recommend: "默认 64 KiB；把 1 MiB 文件读回节点输出时要超过 1 MiB（例如 4194304）。",
+        doc: "单条 journal 事件的序列化字节上限；大节点输出先写内容寻址 blob，事件只留 8 KiB preview 与引用，只有内联的 run 输入或操作员裁决输出才可能逼近它。超过它 run 会停在 journal 不可写。上限在 run 创建时固定，改配置只影响新 run。",
+        recommend: "默认 64 KiB；节点输出走 blob（flow_output_inline_bytes）后一般不必调高。",
+        editable_in_console: true,
+        needs_restart: true,
+    },
+    ConfKey {
+        key: "flow_output_inline_bytes",
+        label: "输出内联上限",
+        group: Group::Flow,
+        kind: Kind::Bytes,
+        default: "8192（0..1048576；0 = 一律 blob）",
+        doc: "节点/run 输出序列化后超过它时写 <journal-root>/<run>/blobs/<sha256>，事件与 run 视图只留 blob 引用 + 前 8 KiB preview；未超限仍内联。恢复与子流续跑从 blob 读回完整值，读不到按 journal 损坏失败。",
+        recommend: "默认 8 KiB；控制台只看 preview 时不必改；想把 journal 压得更小可以调低，0 表示一律走 blob。",
         editable_in_console: true,
         needs_restart: true,
     },

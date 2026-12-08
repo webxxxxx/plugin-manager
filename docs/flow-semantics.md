@@ -70,12 +70,22 @@ flow 是一份 `flow/2.0` 工作流定义：加载期校验并编译成 Plan，�
 
 - 每条 run 一个或多个 append-only 事件段（`<data>/flow-runs-v4/<run>.journal.<seq>.jsonl`），
   加 `<run>.journal.meta` 与 `<run>.snapshot.<seq>.json`；单条事件上限由
-  `flow_journal_max_event_bytes` 配置（默认 64 KiB，run 创建时写进 meta；节点输出大时调高）。
+  `flow_journal_max_event_bytes` 配置（默认 64 KiB，run 创建时写进 meta）。
+- 输出 blob 投影（#798）：`node.succeeded` / `run.succeeded` 的输出序列化后超过
+  `flow_output_inline_bytes`（默认 8 KiB，0 = 一律 blob）时，完整值先写成内容寻址
+  blob `<data>/flow-runs-v4/<run>/blobs/<sha256 hex>`，事件与 run 视图只留
+  `blob: {id, bytes}` + 前 8 KiB `preview`；未超限仍内联成 `output`。恢复 seed
+  （暂停/崩溃恢复、submit/approve/signal/recover 之后重跑）与 human 输出映射、
+  子流 reply 都从 blob 读回完整值，缺失/损坏按 `journal_corrupt` 失败，不会把
+  preview 当输出继续跑。`GET /api/v1/runs/{id}/blobs/{digest}` 在 face 直接读盘
+  （run id 与 64 位 hex 都校验，路径穿越拒绝），返回完整 JSON，不走控制帧；
+  `flow.runs.get` 只有 preview + 引用。
 - 起跑时冻结 `<run>.flow.json` 文档快照：恢复用快照，不用当前 `flows/` 里同 id 的文档。
 - daemon 启动时 `FlowRuntime::recover` 重放未结束的 run：`queued` 重新入队、`paused` 恢复等待、
   `running` 的未知在飞调用写成 `paused(interrupted)`。
 - `flow.runs.delete` 删一条已结束 run；`flow.runs.clear [--flow]` 清掉已结束 run 的 journal、
-  快照与无人引用的 blob；运行中的 run 跳过并在结果里报 `skipped`。
+  起跑文档快照与 `<run>/blobs/`；运行中的 run 跳过并在结果里报 `skipped`。blob 归属
+  run 目录，不做跨 run GC。
 - `flow.logs` 读审计线 `<logs>/flows.log`（ADR-0022 行格式，source 为 `flows`）；
   `flow.logs.clear` 清空该文件与轮转（关句柄、删文件、重新打开），不写审计行；两者都不读 journal。
 
@@ -96,14 +106,15 @@ flow 是一份 `flow/2.0` 工作流定义：加载期校验并编译成 Plan，�
 | `flow_journal_max_events` | 单 run 保留段事件上限（0 = 不限） |
 | `flow_journal_max_bytes` | 单 run 保留段字节上限（0 = 不限；只算 segments） |
 | `flow_journal_on_exceed` | 超限动作：`pause` / `compact` / `fail` |
-| `flow_journal_max_event_bytes` | 单条 journal 事件的序列化字节上限（默认 64 KiB；节点输出大时调高） |
+| `flow_journal_max_event_bytes` | 单条 journal 事件的序列化字节上限（默认 64 KiB；大输出走 blob，一般不必调高） |
+| `flow_output_inline_bytes` | 输出内联上限（默认 8192；0 = 一律 blob；上限 1 MiB）；超过就写 blob，事件/视图只留引用 + preview |
 | `flow_eval_max_ops` | 一次表达式求值的步数上限（默认 100000） |
 | `flow_eval_max_collection_items` | `$split`/`$map`/`$filter`/`$reduce`/`$flatten`/`$join` 单次集合项数上限（默认 1000） |
 | `flow_eval_max_reduce_bytes` | `$reduce` 累加值的序列化字节上限（默认 1 MiB） |
 
-求值预算可配（#792）：部署档（`profile`）夹取 journal 的三个上限与这三个
-求值上限——未写的键按档位压低默认值，写超的键被夹取并在启动报告里记
-`profile-cap`。`stream.fold` 仍用默认上限，不读 daemon 配置。v4 没有 v1 的队列、
+求值预算可配（#792）：部署档（`profile`）夹取 journal 的三个上限、输出内联
+上限与这三个求值上限——未写的键按档位压低默认值，写超的键被夹取并在启动报告
+里记 `profile-cap`。输出内联上限的档位值：edge 4 KiB、pc 16 KiB、server 64 KiB。`stream.fold` 仍用默认上限，不读 daemon 配置。v4 没有 v1 的队列、
 每流并发、run 记录保留、重试上限、target 并发与缓存键；旧 `flow_max_eval_*`
 （run 级预算）已随 v1 执行器删除，与现在的单次求值上限不是一组键。
 
@@ -117,7 +128,9 @@ flow 是一份 `flow/2.0` 工作流定义：加载期校验并编译成 Plan，�
 `flow.runs.clear`。
 
 HTTP 面（`/api/v1/flows*`、`/api/v1/runs*`）与 CLI（`flow …`）是同一层投影；MCP 工具名
-见 `src/wire/control/management.rs` 的 `FLOW_TOOLS`。
+见 `src/wire/control/management.rs` 的 `FLOW_TOOLS`。唯一例外是
+`GET /api/v1/runs/{id}/blobs/{digest}`：它按需读回投影里的完整输出，由 face 直接读盘，
+不经过控制方法，所以不受控制帧大小限制。
 
 ## 10. 非目标
 

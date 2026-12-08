@@ -23,7 +23,6 @@
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -50,6 +49,7 @@ use super::run::{ChildRef, NodeState, PauseReason, RunError, RunStatus, RunView}
 use super::runlog::{LogError, RunLog};
 use super::stream::StreamSink;
 
+mod error;
 mod scope;
 
 use scope::human_output;
@@ -72,44 +72,8 @@ pub trait CapabilityRouter {
 /// subflow 的 flow 来源；loader 与引擎共用（P4 接控制面时实现）。
 pub use super::catalog::FlowCatalog;
 
-/// 执行循环在「不能跑」和「跑出失败」之外的基础设施错误。
-pub enum EngineError {
-    Log(LogError),
-    /// 文档形状超出当前阶段的范围（不是运行失败）。
-    Unsupported(String),
-    /// run 起点的绑定或策略拒绝；没有写任何事件，run 仍在 `queued`。
-    Rejected(RunError),
-    /// plan 与文档不一致等内部错误。
-    Invalid(String),
-    /// 取消令牌命中：引擎已写 `run.cancelled`，调用方应返回当前视图。
-    Cancelled,
-}
-
-impl fmt::Display for EngineError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            EngineError::Log(error) => write!(formatter, "{error}"),
-            EngineError::Unsupported(detail) => formatter.write_str(detail),
-            EngineError::Rejected(error) => write!(formatter, "{}: {}", error.class, error.detail),
-            EngineError::Invalid(detail) => formatter.write_str(detail),
-            EngineError::Cancelled => formatter.write_str("run 已按取消令牌终止"),
-        }
-    }
-}
-
-impl fmt::Debug for EngineError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Display::fmt(self, formatter)
-    }
-}
-
-impl std::error::Error for EngineError {}
-
-impl From<LogError> for EngineError {
-    fn from(error: LogError) -> EngineError {
-        EngineError::Log(error)
-    }
-}
+/// 引擎的基础设施错误（类型定义见 `engine/error.rs`）。
+pub use error::EngineError;
 
 /// 节点执行失败的两类：可写进 journal 的业务失败，与必须中止的基础设施错误。
 enum NodeError {
@@ -147,6 +111,13 @@ impl From<EngineError> for NodeError {
 impl From<LogError> for NodeError {
     fn from(error: LogError) -> NodeError {
         NodeError::Fatal(EngineError::Log(error))
+    }
+}
+
+/// blob 读回失败与写 journal 失败同级：节点不能带着一个读不回来的投影继续跑。
+impl From<JournalError> for NodeError {
+    fn from(error: JournalError) -> NodeError {
+        NodeError::Fatal(EngineError::Corrupt(error.to_string()))
     }
 }
 
@@ -564,6 +535,8 @@ fn settle_wait(
             node: node.to_string(),
             attempt,
             output: Some(json!({"waited_ms": duration_ms})),
+            blob: None,
+            preview: None,
             cached: false,
         }),
         epoch_ms,
@@ -665,7 +638,7 @@ fn execute<R: CapabilityRouter>(
         eval_limits: env.eval,
         deadline_ms: env.deadline_ms,
     };
-    let seed = seed_for_prefix(engine.log.view(), None);
+    let seed = seed_for_prefix(engine.log.view(), None, engine.log.store())?;
     let result = match engine.run_graph(
         doc,
         &prepared,
@@ -762,6 +735,7 @@ pub fn submit<R: CapabilityRouter>(
         event_prefix_of(&node_id),
         &values,
         &env.eval,
+        log.store(),
     )?;
     let attempt = view_attempt(&view, &node_id);
     log.append(
@@ -769,6 +743,8 @@ pub fn submit<R: CapabilityRouter>(
             node: node_id,
             attempt,
             output: Some(output),
+            blob: None,
+            preview: None,
             cached: false,
         }),
         env.epoch_ms,
@@ -873,6 +849,8 @@ pub fn signal<R: CapabilityRouter>(
             node: node_id,
             attempt,
             output: Some(payload.unwrap_or(Value::Null)),
+            blob: None,
+            preview: None,
             cached: false,
         }),
         env.epoch_ms,
@@ -1698,28 +1676,36 @@ fn event_prefix_of(id: &str) -> Option<&str> {
 ///
 /// 帧前缀是事件 id 的坐标：root 是 `None`，`map#2`、`loop#3`、
 /// `recursion#1`（嵌套时叠加）。恢复时每个 frame 只看自己的事件，
-/// 不会拿别的 item/round/frame 的输出。
-fn seed_for_prefix(view: &RunView, prefix: Option<&str>) -> Seed {
+/// 不会拿别的 item/round/frame 的输出。大输出在视图里只有 blob 引用，
+/// 这里按 run 读回完整值——下游拿到的是完整值，不是 preview。
+fn seed_for_prefix(
+    view: &RunView,
+    prefix: Option<&str>,
+    store: &JournalStore,
+) -> Result<Seed, EngineError> {
     let mut outcomes = BTreeMap::new();
     for (id, node) in &view.nodes {
         if event_prefix_of(id) != prefix {
             continue;
         }
-        let outcome = match node.state {
-            NodeState::Succeeded => Outcome::Succeeded(node.output.clone().unwrap_or(Value::Null)),
-            NodeState::Failed => Outcome::Failed(node.error.clone().unwrap_or(RunError {
-                class: "unknown".into(),
-                detail: format!("节点 {id} 失败了但没有 error"),
-            })),
-            NodeState::Skipped => Outcome::Skipped,
-            // Started 的节点不 seed：暂停/崩溃窗口由调用方先结算再重跑。
-            // Pending 是操作员选 retry 后的等派发状态，同样不 seed。
-            // Cancelled 只出现在终态 run，不会走到这里。
-            NodeState::Started | NodeState::Pending | NodeState::Cancelled => continue,
-        };
+        let outcome =
+            match node.state {
+                NodeState::Succeeded => Outcome::Succeeded(
+                    crate::flow::runlog::resolved_node_output(store, &view.run_id, node)?,
+                ),
+                NodeState::Failed => Outcome::Failed(node.error.clone().unwrap_or(RunError {
+                    class: "unknown".into(),
+                    detail: format!("节点 {id} 失败了但没有 error"),
+                })),
+                NodeState::Skipped => Outcome::Skipped,
+                // Started 的节点不 seed：暂停/崩溃窗口由调用方先结算再重跑。
+                // Pending 是操作员选 retry 后的等派发状态，同样不 seed。
+                // Cancelled 只出现在终态 run，不会走到这里。
+                NodeState::Started | NodeState::Pending | NodeState::Cancelled => continue,
+            };
         outcomes.insert(logical_node_id(id).to_string(), outcome);
     }
-    Seed { outcomes }
+    Ok(Seed { outcomes })
 }
 
 impl<'a, R: CapabilityRouter> Engine<'a, R> {
@@ -2254,7 +2240,11 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
                 "区域 body 有环".into(),
             )));
         }
-        let seed = seed_for_prefix(self.log.view(), self.event_prefix.as_deref());
+        let seed = seed_for_prefix(
+            self.log.view(),
+            self.event_prefix.as_deref(),
+            self.log.store(),
+        )?;
         match self.run_graph(doc, prepared, body, &order, frame, outer, &seed) {
             Ok(result) if result.paused => Err(NodeError::Paused),
             Ok(result) => Ok(result),
@@ -2829,7 +2819,8 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
         }
         match child_view.status {
             RunStatus::Succeeded => Ok(NodeOutput {
-                value: child_view.output.unwrap_or(Value::Null),
+                // 子 run 的输出可能已经 blob 投影；父节点拿到完整 reply。
+                value: crate::flow::runlog::resolved_run_output(&store, &child_view)?,
                 partial: child_view.partial,
             }),
             RunStatus::Failed => Err(NodeError::Run(child_view.error.unwrap_or(RunError {
@@ -2966,6 +2957,8 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
                 node: event,
                 attempt,
                 output: Some(output),
+                blob: None,
+                preview: None,
                 cached: false,
             }),
             self.epoch_ms,
@@ -3008,6 +3001,8 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
         let event = match terminal {
             Terminal::Succeeded { output, partial } => EventKind::RunSucceeded(RunSucceeded {
                 output: Some(output),
+                blob: None,
+                preview: None,
                 partial,
             }),
             Terminal::Failed(error) => EventKind::RunFailed(RunFailed { error }),
@@ -3242,6 +3237,8 @@ impl<R: CapabilityRouter> Executor<'_, R> {
                 node: id.to_string(),
                 attempt,
                 output: Some(output),
+                blob: None,
+                preview: None,
                 cached,
             }),
             self.epoch_ms,
@@ -3578,6 +3575,8 @@ fn eval_bool(
         })
 }
 
+#[cfg(test)]
+mod blob_tests;
 #[cfg(test)]
 mod tests;
 

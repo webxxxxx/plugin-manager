@@ -185,7 +185,7 @@ impl FlowRuntime {
     pub fn new(config: &Config, wake: Arc<Wake>, hub: Arc<Hub>) -> FlowRuntime {
         let journal = JournalStore::new(
             &config.paths.flow_runs_dir(),
-            JournalConfig::from(config.flow.journal),
+            JournalConfig::from_flow(&config.flow),
         );
         let flows_dir = config.paths.flows_dir.clone();
         let flows = FlowStore::new(flows_dir.clone());

@@ -98,6 +98,8 @@ pub struct Caps {
     pub journal_max_bytes: u64,
     /// 单条 journal 事件的序列化字节上限（#792）。
     pub journal_max_event_bytes: u64,
+    /// 节点/run 输出内联进 journal 事件的字节上限（#798）；0 = 一律 blob。
+    pub output_inline_bytes: u64,
     /// 一次表达式求值的步数上限（#792）。
     pub eval_max_ops: usize,
     /// 集合算子一次处理的项数上限（#792）。
@@ -121,6 +123,7 @@ impl Caps {
                 journal_max_events: 5_000,
                 journal_max_bytes: MIB,
                 journal_max_event_bytes: 64 * 1024,
+                output_inline_bytes: 4 * 1024,
                 eval_max_ops: 50_000,
                 eval_max_collection_items: 1_000,
                 eval_max_reduce_bytes: MIB as usize,
@@ -131,6 +134,7 @@ impl Caps {
                 journal_max_events: 50_000,
                 journal_max_bytes: 16 * MIB,
                 journal_max_event_bytes: MIB,
+                output_inline_bytes: 16 * 1024,
                 eval_max_ops: 1_000_000,
                 eval_max_collection_items: 10_000,
                 eval_max_reduce_bytes: 16 * MIB as usize,
@@ -141,6 +145,7 @@ impl Caps {
                 journal_max_events: 200_000,
                 journal_max_bytes: 64 * MIB,
                 journal_max_event_bytes: 16 * MIB,
+                output_inline_bytes: 64 * 1024,
                 eval_max_ops: 10_000_000,
                 eval_max_collection_items: 1_000_000,
                 eval_max_reduce_bytes: 1024 * MIB as usize,
@@ -167,6 +172,7 @@ impl Caps {
             journal_max_events: scale(table.journal_max_events, 1_000),
             journal_max_bytes: scale(table.journal_max_bytes, 256 * 1024),
             journal_max_event_bytes: scale(table.journal_max_event_bytes, 4 * 1024),
+            output_inline_bytes: scale(table.output_inline_bytes, 1024),
             eval_max_ops: scale(table.eval_max_ops as u64, 10_000) as usize,
             eval_max_collection_items: scale(table.eval_max_collection_items as u64, 10) as usize,
             eval_max_reduce_bytes: scale(table.eval_max_reduce_bytes as u64, 64 * 1024) as usize,
@@ -182,6 +188,7 @@ impl Caps {
             journal_max_events: u64::MAX,
             journal_max_bytes: u64::MAX,
             journal_max_event_bytes: u64::MAX,
+            output_inline_bytes: u64::MAX,
             eval_max_ops: usize::MAX,
             eval_max_collection_items: usize::MAX,
             eval_max_reduce_bytes: usize::MAX,
@@ -198,8 +205,9 @@ impl Caps {
     ///   「我写的值为什么变小了」。
     ///
     /// `0` 表示不限的键（journal 事件与字节）与硬上限冲突时上限优先，且记
-    /// 一次改写——它确实是 operator 写的值。单条事件上限与三个求值上限不接受
-    /// 0，按 `settle` 收窄：未写的键压低默认值，写超的键夹取并记 `profile-cap`。
+    /// 一次改写——它确实是 operator 写的值。单条事件上限、输出内联上限与三个
+    /// 求值上限按 `settle` 收窄：未写的键压低默认值，写超的键夹取并记
+    /// `profile-cap`。输出内联上限的 0 是「一律写 blob」，是合法收窄而非改写。
     pub fn derive_flow(self, settings: &Settings) -> (FlowSettings, Vec<Override>) {
         let mut flow = settings.flow();
         let mut overrides = Vec::new();
@@ -224,6 +232,14 @@ impl Caps {
             "flow_journal_max_event_bytes",
             &mut overrides,
         );
+        // #798：0 是合法值（一律 blob），所以只按上限收窄；未写的键压低默认值。
+        flow.output_inline_bytes = settle(
+            settings.flow_output_inline_bytes,
+            self.output_inline_bytes,
+            flow.output_inline_bytes as u64,
+            "flow_output_inline_bytes",
+            &mut overrides,
+        ) as usize;
         flow.eval.max_ops = settle_usize(
             settings.flow_eval_max_ops,
             self.eval_max_ops,
@@ -356,6 +372,7 @@ mod tests {
         assert_eq!(edge.journal_max_bytes, MIB);
         assert_eq!(edge.max_depth, 8);
         assert_eq!(edge.journal_max_event_bytes, 64 * 1024);
+        assert_eq!(edge.output_inline_bytes, 4 * 1024);
         assert_eq!(edge.eval_max_ops, 50_000);
         assert_eq!(edge.eval_max_collection_items, 1_000);
         assert_eq!(edge.eval_max_reduce_bytes, MIB as usize);
@@ -365,6 +382,7 @@ mod tests {
         assert_eq!(server.max_depth, 64);
         assert_eq!(server.journal_max_bytes, 64 * MIB);
         assert_eq!(server.journal_max_event_bytes, 16 * MIB);
+        assert_eq!(server.output_inline_bytes, 64 * 1024);
         assert_eq!(server.eval_max_ops, 10_000_000);
         assert_eq!(server.eval_max_collection_items, 1_000_000);
         assert_eq!(server.eval_max_reduce_bytes, 1024 * MIB as usize);
@@ -378,6 +396,7 @@ mod tests {
         assert_eq!(caps.journal_max_events, u64::MAX);
         assert_eq!(caps.journal_max_bytes, u64::MAX);
         assert_eq!(caps.journal_max_event_bytes, u64::MAX);
+        assert_eq!(caps.output_inline_bytes, u64::MAX);
         assert_eq!(caps.eval_max_ops, usize::MAX);
         assert_eq!(caps.eval_max_collection_items, usize::MAX);
         assert_eq!(caps.eval_max_reduce_bytes, usize::MAX);
@@ -389,6 +408,7 @@ mod tests {
         assert_eq!(half.max_nodes, 32);
         assert_eq!(half.journal_max_bytes, 512 * 1024);
         assert_eq!(half.journal_max_event_bytes, 32 * 1024);
+        assert_eq!(half.output_inline_bytes, 2 * 1024);
         assert_eq!(half.eval_max_ops, 25_000);
         assert_eq!(half.eval_max_collection_items, 500);
         assert_eq!(half.eval_max_reduce_bytes, 512 * 1024);
@@ -399,6 +419,7 @@ mod tests {
         assert_eq!(tiny.journal_max_bytes, 256 * 1024);
         assert_eq!(tiny.journal_max_events, 1_000);
         assert_eq!(tiny.journal_max_event_bytes, 4 * 1024);
+        assert_eq!(tiny.output_inline_bytes, 1024);
         assert_eq!(tiny.eval_max_ops, 10_000);
         assert_eq!(tiny.eval_max_collection_items, 10);
         assert_eq!(tiny.eval_max_reduce_bytes, 64 * 1024);
@@ -420,6 +441,11 @@ mod tests {
         assert_eq!(edge.journal.max_events, 5_000);
         assert_eq!(edge.journal.max_bytes, MIB);
         assert_eq!(edge.journal.max_event_bytes, 64 * 1024);
+        assert_eq!(
+            edge.output_inline_bytes,
+            4 * 1024,
+            "edge lowers the default"
+        );
         assert_eq!(edge.eval.max_ops, 50_000, "edge lowers the eval default");
         assert_eq!(
             edge.eval.max_collection_items,
@@ -444,6 +470,10 @@ mod tests {
             server.journal.max_event_bytes,
             document_defaults.journal.max_event_bytes
         );
+        assert_eq!(
+            server.output_inline_bytes,
+            document_defaults.output_inline_bytes
+        );
         assert_eq!(server.eval, document_defaults.eval);
     }
 
@@ -453,6 +483,7 @@ mod tests {
             flow_journal_max_events: Some(1_000_000),
             flow_journal_max_bytes: Some(0),
             flow_journal_max_event_bytes: Some(100_000),
+            flow_output_inline_bytes: Some(1_000_000),
             flow_eval_max_ops: Some(100_000),
             flow_eval_max_collection_items: Some(5_000),
             flow_eval_max_reduce_bytes: Some(8 * MIB as usize),
@@ -462,10 +493,11 @@ mod tests {
         assert_eq!(clamped.journal.max_events, 5_000);
         assert_eq!(clamped.journal.max_bytes, MIB);
         assert_eq!(clamped.journal.max_event_bytes, 64 * 1024);
+        assert_eq!(clamped.output_inline_bytes, 4 * 1024);
         assert_eq!(clamped.eval.max_ops, 50_000);
         assert_eq!(clamped.eval.max_collection_items, 1_000);
         assert_eq!(clamped.eval.max_reduce_bytes, MIB as usize);
-        assert_eq!(overrides.len(), 6);
+        assert_eq!(overrides.len(), 7);
         assert_eq!(overrides[0].key, "flow_journal_max_events");
         assert_eq!(overrides[0].configured, 1_000_000);
         assert_eq!(overrides[0].effective, 5_000);
@@ -475,15 +507,18 @@ mod tests {
         assert_eq!(overrides[2].key, "flow_journal_max_event_bytes");
         assert_eq!(overrides[2].configured, 100_000);
         assert_eq!(overrides[2].effective, 64 * 1024);
-        assert_eq!(overrides[3].key, "flow_eval_max_ops");
-        assert_eq!(overrides[3].configured, 100_000);
-        assert_eq!(overrides[3].effective, 50_000);
-        assert_eq!(overrides[4].key, "flow_eval_max_collection_items");
-        assert_eq!(overrides[4].configured, 5_000);
-        assert_eq!(overrides[4].effective, 1_000);
-        assert_eq!(overrides[5].key, "flow_eval_max_reduce_bytes");
-        assert_eq!(overrides[5].configured, 8 * MIB);
-        assert_eq!(overrides[5].effective, MIB);
+        assert_eq!(overrides[3].key, "flow_output_inline_bytes");
+        assert_eq!(overrides[3].configured, 1_000_000);
+        assert_eq!(overrides[3].effective, 4 * 1024);
+        assert_eq!(overrides[4].key, "flow_eval_max_ops");
+        assert_eq!(overrides[4].configured, 100_000);
+        assert_eq!(overrides[4].effective, 50_000);
+        assert_eq!(overrides[5].key, "flow_eval_max_collection_items");
+        assert_eq!(overrides[5].configured, 5_000);
+        assert_eq!(overrides[5].effective, 1_000);
+        assert_eq!(overrides[6].key, "flow_eval_max_reduce_bytes");
+        assert_eq!(overrides[6].configured, 8 * MIB);
+        assert_eq!(overrides[6].effective, MIB);
         assert!(overrides
             .iter()
             .all(|row| row.reason == OverrideReason::ProfileCap));
@@ -495,6 +530,7 @@ mod tests {
             flow_journal_max_events: Some(1_000),
             flow_journal_max_bytes: Some(512 * 1024),
             flow_journal_max_event_bytes: Some(16 * 1024),
+            flow_output_inline_bytes: Some(2_048),
             flow_eval_max_ops: Some(40_000),
             flow_eval_max_collection_items: Some(500),
             flow_eval_max_reduce_bytes: Some(512 * 1024),
@@ -505,9 +541,22 @@ mod tests {
         assert_eq!(clamped.journal.max_events, 1_000);
         assert_eq!(clamped.journal.max_bytes, 512 * 1024);
         assert_eq!(clamped.journal.max_event_bytes, 16 * 1024);
+        assert_eq!(clamped.output_inline_bytes, 2_048);
         assert_eq!(clamped.eval.max_ops, 40_000);
         assert_eq!(clamped.eval.max_collection_items, 500);
         assert_eq!(clamped.eval.max_reduce_bytes, 512 * 1024);
+    }
+
+    #[test]
+    fn a_zero_inline_cap_is_a_choice_not_a_rewrite() {
+        // 0 = 一律写 blob；它是合法收窄，档位不把它当「写超」。
+        let settings = Settings {
+            flow_output_inline_bytes: Some(0),
+            ..Settings::default()
+        };
+        let (flow, overrides) = Caps::table(DeploymentProfile::Edge).derive_flow(&settings);
+        assert!(overrides.is_empty());
+        assert_eq!(flow.output_inline_bytes, 0);
     }
 
     #[test]

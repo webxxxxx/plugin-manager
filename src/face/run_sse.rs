@@ -279,7 +279,7 @@ impl ApiFace {
         let run = matched.param("id").map(decode).unwrap_or_default();
         let store = JournalStore::new(
             &self.config.paths.flow_runs_dir(),
-            crate::flow::journal::JournalConfig::from(self.config.flow.journal),
+            crate::flow::journal::JournalConfig::from_flow(&self.config.flow),
         );
         let last = http::header(&request.headers, "last-event-id")
             .and_then(|value| value.trim().parse::<u64>().ok());

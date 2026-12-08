@@ -2080,6 +2080,34 @@ function deleteRun(run) {
   });
 }
 
+// blob 投影（#798）：视图里只有 preview + 引用；「查看完整输出」按需向 face
+// 直接读盘（不经过控制帧，大输出不受帧限制）。
+function blobDigest(blob) {
+  return String((blob && blob.id) || '').replace(/^sha256:/, '');
+}
+
+function openFullOutput(run, blob) {
+  const digest = blobDigest(blob);
+  if (!digest) return;
+  api('/api/v1/runs/' + encodeURIComponent(run.run_id) + '/blobs/' + encodeURIComponent(digest)).then(function (value) {
+    const dialog = openDialog({
+      title: '完整输出',
+      hint: (blob.bytes || 0) + ' 字节（完整值只按需读取，列表里只保留 preview）。',
+      className: 'run-dialog',
+      width: '900px'
+    });
+    dialog.body.appendChild(flowEl('pre', 'preview', JSON.stringify(value, null, 2)));
+    dialog.actions.appendChild(button('关闭', 'ghost', function () { dialog.close(); }));
+  }).catch(function (error) {
+    if (String(error.message) === '需要登录') return;
+    toast('完整输出读取失败：' + error.message, 'err');
+  });
+}
+
+function fullOutputButton(run, blob) {
+  return button('查看完整输出', 'ghost', function () { openFullOutput(run, blob); });
+}
+
 function runNodes(run) {
   const section = flowEl('section', 'run-section');
   section.appendChild(flowEl('h3', 'run-section-title', '节点'));
@@ -2109,6 +2137,9 @@ function runNodes(run) {
     const outputCell = flowEl('td');
     if (node.error) {
       outputCell.appendChild(flowEl('div', 'preview bad', (node.error.class ? node.error.class + '：' : '') + (node.error.detail || '')));
+    } else if (node.blob) {
+      outputCell.appendChild(flowEl('pre', 'preview', node.preview || ''));
+      outputCell.appendChild(fullOutputButton(run, node.blob));
     } else if (node.output !== undefined && node.output !== null) {
       outputCell.appendChild(flowEl('pre', 'preview', JSON.stringify(node.output, null, 2)));
     } else {
@@ -2136,13 +2167,16 @@ function failureCounts(run) {
 function runResult(run) {
   const section = flowEl('section', 'run-section');
   section.appendChild(flowEl('h3', 'run-section-title', '输出'));
-  if (run.output !== undefined && run.output !== null) {
+  if (run.blob) {
+    section.appendChild(flowEl('pre', 'preview', run.preview || ''));
+    section.appendChild(fullOutputButton(run, run.blob));
+  } else if (run.output !== undefined && run.output !== null) {
     section.appendChild(flowEl('pre', 'preview', JSON.stringify(run.output, null, 2)));
   }
   if (run.error) {
     section.appendChild(flowEl('div', 'preview bad', (run.error.class ? run.error.class + '：' : '') + (run.error.detail || '')));
   }
-  if ((run.output === undefined || run.output === null) && !run.error) {
+  if (!run.blob && (run.output === undefined || run.output === null) && !run.error) {
     section.appendChild(flowEl('p', 'run-empty', 'run 还没有输出。'));
   }
   if (run.partial) {
