@@ -516,7 +516,7 @@ fn validate_node(
                 issues.push(Issue::new(
                     format!("{node_path}/policy/gate"),
                     "flow.subflow.policy",
-                    "subflow 的 gate 归 P3",
+                    "subflow 不支持 gate",
                 ));
             }
             if subflow.policy.stream.is_some() {
