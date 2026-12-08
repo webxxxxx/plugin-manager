@@ -1151,6 +1151,7 @@
     error('');
     instance.setMessage('保存中…');
     render();
+    instance.doc.normalizeLayout();
     var endpoint = '/api/v1/flows/' + encodeURIComponent(id) + '/definition';
     return global
       .api(endpoint, {
