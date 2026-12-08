@@ -515,9 +515,104 @@
     return removed;
   };
 
+  /// 节点当前实际显示位置：有 layout 用 layout，没有则按节点序号给默认格位。
+  /// 拖动与视图必须共用这一份，否则点击没有 layout 的节点会从 (0,0) 起拖。
+  FlowV4EditorState.prototype.nodePosition = function (id) {
+    var saved = this.doc.position(id);
+    if (saved) return saved;
+    var nodes = this.graph().nodes || [];
+    var index = -1;
+    for (var i = 0; i < nodes.length; i += 1) {
+      if (nodes[i].id === id) {
+        index = i;
+        break;
+      }
+    }
+    if (index < 0) return { x: 0, y: 0 };
+    return {
+      x: 40 + (index % 4) * 240,
+      y: 40 + Math.floor(index / 4) * 120
+    };
+  };
+
   FlowV4EditorState.prototype.moveNode = function (id, x, y) {
     if (!this.doc.node(id)) return this;
     this.doc.moveNode(id, x, y);
+    return this;
+  };
+
+  /// 画布「整理」：按 DAG 分层（Kahn）。并行的同层节点纵向居中，汇合节点
+  /// 排在所有依赖之后；自环忽略，异常环放到最后兜底，避免所有节点叠在 0,0。
+  FlowV4EditorState.prototype.arrangeGraph = function () {
+    var graph = this.graph();
+    var nodes = graph.nodes || [];
+    if (!nodes.length) {
+      this.setMessage('没有节点可整理');
+      return this;
+    }
+    var ids = nodes.map(function (node) {
+      return node.id;
+    });
+    var known = {};
+    ids.forEach(function (id) {
+      known[id] = true;
+    });
+    var layer = {};
+    var indegree = {};
+    var next = {};
+    ids.forEach(function (id) {
+      layer[id] = 0;
+      indegree[id] = 0;
+      next[id] = [];
+    });
+    (graph.edges || []).forEach(function (edge) {
+      if (!edge || edge.from === edge.to) return;
+      if (!known[edge.from] || !known[edge.to]) return;
+      next[edge.from].push(edge.to);
+      indegree[edge.to] += 1;
+    });
+    var queue = ids.filter(function (id) {
+      return indegree[id] === 0;
+    });
+    while (queue.length) {
+      var id = queue.shift();
+      next[id].forEach(function (to) {
+        layer[to] = Math.max(layer[to], layer[id] + 1);
+        indegree[to] -= 1;
+        if (indegree[to] === 0) queue.push(to);
+      });
+    }
+    // 非自环的环不合法；仍然给一个不重叠的兜底层级，不要把节点都放回 0。
+    var fallback = 0;
+    ids.forEach(function (id) {
+      if (indegree[id] > 0) fallback = Math.max(fallback, layer[id] + 1);
+    });
+    ids.forEach(function (id) {
+      if (indegree[id] > 0) {
+        layer[id] = fallback;
+        fallback += 1;
+      }
+    });
+    var groups = {};
+    ids.forEach(function (id) {
+      (groups[layer[id]] = groups[layer[id]] || []).push(id);
+    });
+    var layers = Object.keys(groups)
+      .map(Number)
+      .sort(function (left, right) {
+        return left - right;
+      });
+    var rows = layers.reduce(function (max, key) {
+      return Math.max(max, groups[key].length);
+    }, 1);
+    layers.forEach(function (key) {
+      var group = groups[key];
+      var top = 40 + (rows - group.length) * 52;
+      group.forEach(function (id, index) {
+        this.doc.moveNode(id, 40 + key * 260, top + index * 104);
+      }, this);
+    }, this);
+    this.setMessage('已整理 ' + ids.length + ' 个节点');
     return this;
   };
 

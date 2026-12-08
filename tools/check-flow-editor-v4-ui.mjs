@@ -364,6 +364,31 @@ function run() {
     assert.equal(state.doc.graphAt([region.id]).nodes.length, 1);
   }
 
+  // ---- 默认位置不落盘；「整理」按 DAG 分层 ------------------------------
+  {
+    const state = newState();
+    const nodes = branchGraph(state);
+    // 模拟 aggregate：只有个别节点有 layout，其余走默认位置。
+    state.doc.setDocPath(["layout"], null);
+    assert.deepEqual(plain(state.nodePosition(nodes.fetch.id)), { x: 40, y: 40 });
+    assert.equal(state.doc.position(nodes.fetch.id), null, "default position is not persisted");
+    assert.ok(
+      state.render().canvas.includes('data-action="arrange-graph"'),
+      "canvas has the arrange button"
+    );
+
+    state.arrangeGraph();
+    const fetch = plain(state.nodePosition(nodes.fetch.id));
+    const left = plain(state.nodePosition(nodes.left.id));
+    const right = plain(state.nodePosition(nodes.right.id));
+    const join = plain(state.nodePosition(nodes.join.id));
+    assert.ok(fetch.x < left.x, "dependency is left of its branches");
+    assert.equal(left.x, right.x, "parallel branches share a column");
+    assert.notEqual(left.y, right.y, "parallel branches do not overlap");
+    assert.ok(join.x > left.x, "join is after both branches");
+    assert.equal(join.y, fetch.y, "single-node layers are vertically centred");
+  }
+
   // ---- 8 种节点表单 / wait / 表达式模式 / 输出字段选择 --------------------
   {
     const kinds = ["task", "value", "region", "subflow", "recursion", "human", "wait", "opaque"];

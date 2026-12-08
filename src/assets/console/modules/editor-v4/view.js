@@ -53,6 +53,8 @@
   }
 
   function positionOf(state, node, index) {
+    // 与拖动共用 state.nodePosition，保证没有 layout 的节点点击前后位置一致。
+    if (state && typeof state.nodePosition === "function") return state.nodePosition(node.id);
     var position = state.doc.position(node.id);
     if (position) return position;
     return {
@@ -615,6 +617,9 @@
         ? '<button type="button" class="ghost fv4-mini fv4-back" data-action="back">← 返回</button>'
         : '') +
       breadcrumb(state) +
+      '<span class="fv4-canvas-actions">' +
+      '<button type="button" class="ghost fv4-mini" data-action="arrange-graph" title="按依赖分层整理节点，并行与汇合不再叠在一起">整理</button>' +
+      '</span>' +
       '</div>' +
       '<div class="fv4-canvas-wrap">' +
       '<svg class="fv4-canvas" data-action="canvas" width="100%" height="100%">' +
