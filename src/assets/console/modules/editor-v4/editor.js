@@ -770,21 +770,25 @@
 
     root.addEventListener('dragstart', function (event) {
       var mcpRow = event.target.closest('[data-row="mcp"]');
-      var row = mcpRow || event.target.closest('[data-uses],[data-kind]');
+      var flowRow = event.target.closest('[data-row="flow"]');
+      var row = mcpRow || flowRow || event.target.closest('[data-uses],[data-kind]');
       if (!row || !event.dataTransfer) return;
-      event.dataTransfer.setData(
-        'text/plain',
-        mcpRow
-          ? JSON.stringify({
-              mcp: true,
-              server: mcpRow.getAttribute('data-server') || '',
-              tool: mcpRow.getAttribute('data-tool') || ''
-            })
-          : JSON.stringify({
-              uses: row.getAttribute('data-uses') || '',
-              kind: row.getAttribute('data-kind') || 'task'
-            })
-      );
+      var payload;
+      if (mcpRow) {
+        payload = {
+          mcp: true,
+          server: mcpRow.getAttribute('data-server') || '',
+          tool: mcpRow.getAttribute('data-tool') || ''
+        };
+      } else if (flowRow) {
+        payload = { subflow: flowRow.getAttribute('data-flow') || '' };
+      } else {
+        payload = {
+          uses: row.getAttribute('data-uses') || '',
+          kind: row.getAttribute('data-kind') || 'task'
+        };
+      }
+      event.dataTransfer.setData('text/plain', JSON.stringify(payload));
       event.dataTransfer.effectAllowed = 'copy';
     });
 
@@ -805,6 +809,7 @@
       var rect = canvasRect();
       var point = state().toWorld(event.clientX - rect.left, event.clientY - rect.top);
       if (payload.mcp) state().addMcpTool(payload.server, payload.tool, point.x, point.y);
+      else if (payload.subflow) state().addSubflowNode(payload.subflow, point.x, point.y);
       else state().addFromRow(payload, point.x, point.y);
       refresh();
     });

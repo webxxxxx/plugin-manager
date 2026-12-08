@@ -384,17 +384,20 @@
       '<div class="fv4-cat-section" data-role="flows"><div class="fv4-cat-title">流</div>' +
       flows
         .map(function (flow) {
+          var selectedRow =
+            state.leftSelected && state.leftSelected.kind === 'flow' && state.leftSelected.value === flow.id;
           return (
-            '<div class="fv4-cat-row fv4-cat-flow" data-flow-row="' +
+            '<div class="fv4-cat-row fv4-cat-flow' +
+            (selectedRow ? ' fv4-row-selected' : '') +
+            '" draggable="true" data-row="flow" data-flow="' +
             attr(flow.id) +
-            '" title="' +
+            '" role="button" tabindex="0" title="' +
             attr(flow.desc || flow.id) +
             '"><span class="fv4-cat-main"><span class="fv4-cat-name">' +
             esc(flow.id) +
             '</span><span class="fv4-cat-desc">' +
             esc(flow.desc || '') +
             '</span></span>' +
-            (flow.state ? '<span class="fv4-cat-tag">' + esc(flow.state) + '</span>' : '') +
             '<button type="button" class="fv4-cat-add" data-action="add-row" data-add-subflow="' +
             attr(flow.id) +
             '" title="添加为子流" aria-label="添加 ' +
