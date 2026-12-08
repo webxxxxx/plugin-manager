@@ -254,7 +254,7 @@
   };
 
   FlowV4EditorState.prototype.setKind = function (kind) {
-    this.kind = ['node', 'capability', 'mcp'].indexOf(kind) >= 0 ? kind : 'capability';
+    this.kind = ['node', 'flow', 'capability', 'mcp'].indexOf(kind) >= 0 ? kind : 'capability';
     return this;
   };
 

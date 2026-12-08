@@ -163,7 +163,7 @@
           attr(node.id) +
           '" role="button" tabindex="0" aria-label="展开分组"><title>展开分组</title><rect width="22" height="20" rx="6"></rect><text x="11" y="14">▸</text></g>'
       );
-    } else if (node.kind === 'subflow') {
+    } else if (node.kind === 'subflow' && node.flow) {
       buttons.push(
         '<g class="fv4-tool" data-action="enter-subflow" data-node="' +
           attr(node.id) +
@@ -333,10 +333,6 @@
 
   function kindSection(state) {
     var query = String(state.query || '').trim().toLowerCase();
-    var flows = (state.flows || []).filter(function (flow) {
-      if (!query) return true;
-      return (String(flow.id) + ' ' + String(flow.desc || '')).toLowerCase().indexOf(query) >= 0;
-    });
     return (
       '<div class="fv4-cat-section" data-role="kinds">' +
       '<div class="fv4-cat-title">节点</div>' +
@@ -367,32 +363,46 @@
           );
         })
         .join('') +
-      (flows.length
-        ? '<div class="fv4-cat-title">已有流</div>' +
-          flows
-            .map(function (flow) {
-              return (
-                '<div class="fv4-cat-row fv4-cat-flow" data-flow-row="' +
-                attr(flow.id) +
-                '" title="' +
-                attr(flow.desc || flow.id) +
-                '"><span class="fv4-cat-main"><span class="fv4-cat-name">' +
-                esc(flow.id) +
-                '</span><span class="fv4-cat-desc">' +
-                esc(flow.desc || '') +
-                '</span></span>' +
-                (flow.state
-                  ? '<span class="fv4-cat-tag">' + esc(flow.state) + '</span>'
-                  : '') +
-                '<button type="button" class="fv4-cat-add" data-action="add-row" data-add-subflow="' +
-                attr(flow.id) +
-                '" title="添加为子流" aria-label="添加 ' +
-                attr(flow.id) +
-                ' 为子流">＋</button></div>'
-              );
-            })
-            .join('')
-        : '') +
+      '</div>'
+    );
+  }
+
+  function flowSection(state) {
+    var query = String(state.query || '').trim().toLowerCase();
+    var flows = (state.flows || []).filter(function (flow) {
+      if (!query) return true;
+      return (String(flow.id) + ' ' + String(flow.desc || '')).toLowerCase().indexOf(query) >= 0;
+    });
+    if (!flows.length) {
+      return (
+        '<div class="fv4-cat-empty">' +
+        (query ? '没有匹配的流' : '没有已定义的流') +
+        '</div>'
+      );
+    }
+    return (
+      '<div class="fv4-cat-section" data-role="flows"><div class="fv4-cat-title">流</div>' +
+      flows
+        .map(function (flow) {
+          return (
+            '<div class="fv4-cat-row fv4-cat-flow" data-flow-row="' +
+            attr(flow.id) +
+            '" title="' +
+            attr(flow.desc || flow.id) +
+            '"><span class="fv4-cat-main"><span class="fv4-cat-name">' +
+            esc(flow.id) +
+            '</span><span class="fv4-cat-desc">' +
+            esc(flow.desc || '') +
+            '</span></span>' +
+            (flow.state ? '<span class="fv4-cat-tag">' + esc(flow.state) + '</span>' : '') +
+            '<button type="button" class="fv4-cat-add" data-action="add-row" data-add-subflow="' +
+            attr(flow.id) +
+            '" title="添加为子流" aria-label="添加 ' +
+            attr(flow.id) +
+            ' 为子流">＋</button></div>'
+          );
+        })
+        .join('') +
       '</div>'
     );
   }
@@ -552,11 +562,12 @@
     var kind = state.kind || 'capability';
     var chips = [
       ['node', '节点'],
+      ['flow', '流'],
       ['capability', '能力'],
       ['mcp', 'MCP']
     ];
     return (
-      '<div class="fv4-cat-head-bar"><input id="fv4Search" type="search" class="fv4-cat-search" placeholder="搜索节点、能力或 MCP 工具…" value="' +
+      '<div class="fv4-cat-head-bar"><input id="fv4Search" type="search" class="fv4-cat-search" placeholder="搜索节点、流、能力或 MCP 工具…" value="' +
       attr(state.query || '') +
       '" autocomplete="off" aria-label="搜索节点、能力或 MCP 工具"><div class="fv4-cat-chips">' +
       chips
@@ -574,6 +585,7 @@
         .join('') +
       '</div></div><div class="fv4-cat-body">' +
       (kind === 'node' ? kindSection(state) : '') +
+      (kind === 'flow' ? flowSection(state) : '') +
       (kind === 'capability' ? catalogSection(state) : '') +
       (kind === 'mcp' ? mcpSection(state) : '') +
       '</div>'
@@ -669,6 +681,25 @@
       '" data-path="' +
       jsonAttr(path) +
       '"';
+    if (node.kind === 'subflow' && field.key === 'flow' && state.flows && state.flows.length) {
+      var ids = state.flows.map(function (flow) {
+        return flow.id;
+      });
+      if (value && ids.indexOf(value) < 0) ids.push(value);
+      return (
+        '<select' +
+        data +
+        ' data-type="string"><option value="">（选择子流）</option>' +
+        ids
+          .map(function (id) {
+            return (
+              '<option value="' + attr(id) + '"' + (id === value ? ' selected' : '') + '>' + esc(id) + '</option>'
+            );
+          })
+          .join('') +
+        '</select>'
+      );
+    }
     if (field.type === 'mapping') return mappingEditor(state, node, field, path);
     if (field.type === 'graph') {
       return (
@@ -1238,7 +1269,7 @@
         attr(node.id) +
         '">展开分组</button>';
     }
-    if (node.kind === 'subflow') {
+    if (node.kind === 'subflow' && node.flow) {
       html +=
         '<button type="button" class="ghost fv4-mini" data-action="enter-subflow" data-node="' +
         attr(node.id) +
