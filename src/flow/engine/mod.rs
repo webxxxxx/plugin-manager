@@ -152,11 +152,10 @@ pub fn run<R: CapabilityRouter>(
     doc: &FlowDoc,
     plan: &Plan,
     router: &mut R,
-    epoch_ms: u64,
 ) -> Result<RunView, EngineError> {
     let mut clock = policy::SystemClock;
     let mut cache = CallCache::new();
-    run_with(log, doc, plan, router, &mut clock, &mut cache, epoch_ms)
+    run_with(log, doc, plan, router, &mut clock, &mut cache)
 }
 
 /// 显式注入时钟与缓存（测试入口）。
@@ -168,9 +167,8 @@ pub fn run_with<R: CapabilityRouter>(
     router: &mut R,
     clock: &mut dyn Clock,
     cache: &mut CallCache,
-    epoch_ms: u64,
 ) -> Result<RunView, EngineError> {
-    let mut env = Drive::new(clock, cache, epoch_ms);
+    let mut env = Drive::new(clock, cache);
     drive(log, doc, plan, router, &mut env)
 }
 
@@ -186,9 +184,8 @@ pub fn run_with_catalog<R: CapabilityRouter>(
     clock: &mut dyn Clock,
     cache: &mut CallCache,
     catalog: Option<&dyn FlowCatalog>,
-    epoch_ms: u64,
 ) -> Result<RunView, EngineError> {
-    let mut env = Drive::new(clock, cache, epoch_ms);
+    let mut env = Drive::new(clock, cache);
     env.catalog = catalog;
     drive(log, doc, plan, router, &mut env)
 }
@@ -250,7 +247,6 @@ pub struct Drive<'a> {
     pub pause: Option<Pause>,
     /// 表达式求值上限；worker 从 `flow_eval_*` 配置填进来，子 run/子流继承。
     pub eval: Limits,
-    pub epoch_ms: u64,
     /// 子 run 的协作式 deadline；root run 是 `None`。
     deadline_ms: Option<u64>,
     /// 跨 flow 递归组上下文；只有父 subflow 在组内时才设置。
@@ -258,7 +254,7 @@ pub struct Drive<'a> {
 }
 
 impl<'a> Drive<'a> {
-    pub fn new(clock: &'a mut dyn Clock, cache: &'a mut CallCache, epoch_ms: u64) -> Drive<'a> {
+    pub fn new(clock: &'a mut dyn Clock, cache: &'a mut CallCache) -> Drive<'a> {
         Drive {
             clock,
             cache,
@@ -266,7 +262,6 @@ impl<'a> Drive<'a> {
             cancel: None,
             pause: None,
             eval: Limits::default(),
-            epoch_ms,
             deadline_ms: None,
             recursion: None,
         }
@@ -283,7 +278,6 @@ impl<'a> Drive<'a> {
             cancel: self.cancel.clone(),
             pause: self.pause.clone(),
             eval: self.eval,
-            epoch_ms: self.epoch_ms,
             deadline_ms: None,
             recursion: None,
         }
@@ -333,7 +327,7 @@ pub fn drive<R: CapabilityRouter>(
     // 操作员暂停：run 还在 `running` 就先把整条 run 停进 `paused(manual)`，
     // 不做任何新的解析或派发。已经派发的调用已经在上一次 `drive` 里收尾。
     if log.view().status == RunStatus::Running && env.pause.as_ref().is_some_and(Pause::is_paused) {
-        append_manual_pause(log, env.epoch_ms).map_err(EngineError::Log)?;
+        append_manual_pause(log, env.clock.now_ms()).map_err(EngineError::Log)?;
         return Ok(log.view().clone());
     }
 
@@ -360,7 +354,7 @@ fn enter_running(
     resolved: &BTreeMap<String, ResolvedBinding>,
     env: &mut Drive<'_>,
 ) -> Result<bool, EngineError> {
-    let epoch_ms = env.epoch_ms;
+    let epoch_ms = env.clock.now_ms();
     match log.view().status {
         RunStatus::Queued => {
             if log.view().bindings.is_none() {
@@ -656,7 +650,7 @@ pub fn submit<R: CapabilityRouter>(
     {
         // 崩溃窗口：提交已写 node.succeeded、run.resumed 还没写。补 resume 后
         // 继续，重复投递不会再次执行，也不再报「节点不在 started」。
-        log.append(EventKind::RunResumed, env.epoch_ms)?;
+        log.append(EventKind::RunResumed, env.clock.now_ms())?;
         log.commit()?;
         return drive(log, doc, plan, router, env);
     }
@@ -681,7 +675,7 @@ pub fn submit<R: CapabilityRouter>(
             preview: None,
             cached: false,
         }),
-        env.epoch_ms,
+        env.clock.now_ms(),
     )?;
     log.commit()?;
     drive(log, doc, plan, router, env)
@@ -717,7 +711,7 @@ pub fn approve<R: CapabilityRouter>(
             ChildRoute::Approve,
         );
     }
-    log.append(EventKind::RunResumed, env.epoch_ms)?;
+    log.append(EventKind::RunResumed, env.clock.now_ms())?;
     log.commit()?;
     drive(log, doc, plan, router, env)
 }
@@ -763,7 +757,7 @@ pub fn signal<R: CapabilityRouter>(
         .is_some_and(|node| node.state != NodeState::Started)
     {
         // 同 submit：信号已结算但 run.resumed 未写时补 resume。
-        log.append(EventKind::RunResumed, env.epoch_ms)?;
+        log.append(EventKind::RunResumed, env.clock.now_ms())?;
         log.commit()?;
         return drive(log, doc, plan, router, env);
     }
@@ -787,7 +781,7 @@ pub fn signal<R: CapabilityRouter>(
             preview: None,
             cached: false,
         }),
-        env.epoch_ms,
+        env.clock.now_ms(),
     )?;
     log.commit()?;
     drive(log, doc, plan, router, env)
@@ -879,7 +873,7 @@ pub fn recover<R: CapabilityRouter>(
             output,
             note,
         }),
-        env.epoch_ms,
+        env.clock.now_ms(),
     )?;
     log.commit()?;
     drive(log, doc, plan, router, env)
@@ -1122,7 +1116,7 @@ fn advance_child<R: CapabilityRouter>(
         )?
     };
     if child_view.is_terminal() {
-        log.append(EventKind::RunResumed, env.epoch_ms)?;
+        log.append(EventKind::RunResumed, env.clock.now_ms())?;
         log.commit()?;
         return Ok(true);
     }
@@ -1142,8 +1136,8 @@ fn advance_child<R: CapabilityRouter>(
     }
     // 子暂停信息变了（例如提交后进入下一次等待）：先 resume 清旧令牌，再
     // 以新令牌 pause；中间没有派发。
-    log.append(EventKind::RunResumed, env.epoch_ms)?;
-    write_child_pause(log, paused, env.epoch_ms)?;
+    log.append(EventKind::RunResumed, env.clock.now_ms())?;
+    write_child_pause(log, paused, env.clock.now_ms())?;
     Ok(false)
 }
 
@@ -1482,7 +1476,6 @@ struct Engine<'a, R: CapabilityRouter> {
     catalog: Option<&'a dyn FlowCatalog>,
     /// run 起点的解析结果；子流复用同一份 provider 声明。
     resolved: BTreeMap<String, ResolvedBinding>,
-    epoch_ms: u64,
     /// 当前 run 所在的跨 flow 递归帧；普通 run 是 `None`。
     recursion: Option<RecursionCtx>,
     /// recursion body 里事件 id 的帧前缀（`<node>#<round|frame>`）。
@@ -1536,7 +1529,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
                 child_wait_id: None,
                 journal_limit: None,
             }),
-            self.epoch_ms,
+            self.clock.now_ms(),
         )?;
         self.log.commit()?;
         Ok(())
@@ -1552,7 +1545,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
         write_child_pause(
             self.log,
             child_pause_event(parent_event, info),
-            self.epoch_ms,
+            self.clock.now_ms(),
         )
         .map_err(NodeError::Fatal)?;
         Ok(())
@@ -1747,7 +1740,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
                                 reason: "准入条件不满足".into(),
                                 admission: Some(admission.record),
                             }),
-                            self.epoch_ms,
+                            self.clock.now_ms(),
                         )?;
                     }
                     outcomes.insert(id.clone(), Outcome::Skipped);
@@ -1853,7 +1846,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
         // 在飞节点；`run.paused(manual)` 只写这一次，`NodeError::Paused` 沿
         // run_graph → execute 把控制权交回调用方。
         if self.pause_requested() {
-            append_manual_pause(self.log, self.epoch_ms)?;
+            append_manual_pause(self.log, self.clock.now_ms())?;
             return Err(NodeError::Paused);
         }
         match node {
@@ -1868,7 +1861,6 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
                     cancel: self.cancel.as_ref(),
                     pause: self.pause_token.as_ref(),
                     run_deadline: self.deadline_ms,
-                    epoch_ms: self.epoch_ms,
                     eval_limits: self.eval_limits,
                     prefix: self.event_prefix.clone(),
                 };
@@ -1909,7 +1901,6 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
                     cancel: self.cancel.as_ref(),
                     pause: self.pause_token.as_ref(),
                     run_deadline: self.deadline_ms,
-                    epoch_ms: self.epoch_ms,
                     eval_limits: self.eval_limits,
                     prefix: self.event_prefix.clone(),
                 };
@@ -2625,7 +2616,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
             }
             // 操作员暂停：上一个 child 已经收尾（终态或暂停），不再开下一条。
             if self.pause_requested() {
-                append_manual_pause(self.log, self.epoch_ms)?;
+                append_manual_pause(self.log, self.clock.now_ms())?;
                 return Err(NodeError::Paused);
             }
             remaining -= 1;
@@ -2712,7 +2703,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
             attempt,
             error,
             retry_in_ms,
-            self.epoch_ms,
+            self.clock.now_ms(),
         )?;
         Ok(())
     }
@@ -2762,11 +2753,13 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
             trigger: None,
             bindings: None,
         };
-        let mut child_log = open_child_log(&store, &run_id, queued, &self.resolved, self.epoch_ms)
-            .map_err(|error| match error {
-                EngineError::Rejected(rejected) => NodeError::Run(rejected),
-                other => NodeError::Fatal(other),
-            })?;
+        let mut child_log =
+            open_child_log(&store, &run_id, queued, &self.resolved, self.clock.now_ms()).map_err(
+                |error| match error {
+                    EngineError::Rejected(rejected) => NodeError::Run(rejected),
+                    other => NodeError::Fatal(other),
+                },
+            )?;
         let child_view = {
             let mut child_env = Drive {
                 clock: self.clock,
@@ -2775,7 +2768,6 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
                 cancel: self.cancel.clone(),
                 pause: self.pause_token.clone(),
                 eval: self.eval_limits,
-                epoch_ms: self.epoch_ms,
                 recursion,
                 deadline_ms: deadline,
             };
@@ -2931,7 +2923,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
                 attempt,
                 admission: Some(admission),
             }),
-            self.epoch_ms,
+            self.clock.now_ms(),
         )?;
         self.log.commit()?;
         Ok(attempt)
@@ -2973,7 +2965,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
             }),
             Terminal::Failed(error) => EventKind::RunFailed(RunFailed { error }),
         };
-        self.log.append(event, self.epoch_ms)?;
+        self.log.append(event, self.clock.now_ms())?;
         self.log.commit()?;
         Ok(())
     }
@@ -3010,7 +3002,6 @@ struct Executor<'a, R: CapabilityRouter> {
     pause: Option<&'a Pause>,
     /// 子 subflow 的 run deadline；provider deadline 取它与节点自身 timeout 的较小值。
     run_deadline: Option<u64>,
-    epoch_ms: u64,
     /// 表达式求值上限；与父 [`Engine`] 同一份。
     eval_limits: Limits,
     /// recursion body 的帧前缀；事件 id 用 `<prefix>/<id>`。
@@ -3056,7 +3047,7 @@ impl<R: CapabilityRouter> Executor<'_, R> {
             // 操作员暂停：上一次 attempt 已经收尾（成功就返回了，失败则写在
             // `node.attempt_failed` 里），下一次派发前停整条 run。
             if self.pause.is_some_and(Pause::is_paused) {
-                append_manual_pause(self.log, self.epoch_ms)?;
+                append_manual_pause(self.log, self.clock.now_ms())?;
                 return Err(NodeError::Paused);
             }
             self.start(&event, attempt, admission.clone())?;
@@ -3140,7 +3131,7 @@ impl<R: CapabilityRouter> Executor<'_, R> {
                 attempt,
                 &error,
                 policy.backoff_ms,
-                self.epoch_ms,
+                self.clock.now_ms(),
             )?;
             self.clock.sleep(policy.backoff_ms);
             attempt += 1;
@@ -3184,7 +3175,7 @@ impl<R: CapabilityRouter> Executor<'_, R> {
                 attempt,
                 admission: Some(admission),
             }),
-            self.epoch_ms,
+            self.clock.now_ms(),
         )?;
         // intent 必须先落盘再产生副作用（ADR-0055）。
         self.log.commit()?;

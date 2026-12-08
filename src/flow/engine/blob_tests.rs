@@ -128,7 +128,7 @@ fn drive_to_gate(log: &mut RunLog, doc: &FlowDoc, plan: &Plan) -> RunView {
     let mut set = ProviderSet::new();
     let mut clock = FakeClock::new(AT);
     let mut cache = CallCache::new();
-    let mut env = Drive::new(&mut clock, &mut cache, AT);
+    let mut env = Drive::new(&mut clock, &mut cache);
     let view = drive(log, doc, plan, &mut set, &mut env).expect("pause");
     assert_eq!(view.status, RunStatus::Paused);
     assert_eq!(view.pause_reason, Some(PauseReason::WaitInput));
@@ -166,7 +166,7 @@ fn a_restart_seeds_the_full_blob_value_not_the_preview() {
     let mut set = ProviderSet::new();
     let mut clock = FakeClock::new(AT);
     let mut cache = CallCache::new();
-    let mut env = Drive::new(&mut clock, &mut cache, AT);
+    let mut env = Drive::new(&mut clock, &mut cache);
     let view = submit(
         &mut log,
         &doc,
@@ -206,7 +206,7 @@ fn a_missing_blob_fails_closed_instead_of_seeding_the_preview() {
     let mut set = ProviderSet::new();
     let mut clock = FakeClock::new(AT);
     let mut cache = CallCache::new();
-    let mut env = Drive::new(&mut clock, &mut cache, AT);
+    let mut env = Drive::new(&mut clock, &mut cache);
     let error = submit(
         &mut log,
         &doc,
@@ -243,7 +243,7 @@ fn the_inline_limit_is_measured_on_the_serialized_value() {
     let mut set = ProviderSet::new();
     let mut clock = FakeClock::new(AT);
     let mut cache = CallCache::new();
-    let mut env = Drive::new(&mut clock, &mut cache, AT);
+    let mut env = Drive::new(&mut clock, &mut cache);
     let view = drive(&mut log, &doc, &plan, &mut set, &mut env).expect("run");
     assert_eq!(view.status, RunStatus::Succeeded);
 
@@ -273,7 +273,7 @@ fn a_zero_inline_limit_projects_every_output() {
     let mut set = ProviderSet::new();
     let mut clock = FakeClock::new(AT);
     let mut cache = CallCache::new();
-    let mut env = Drive::new(&mut clock, &mut cache, AT);
+    let mut env = Drive::new(&mut clock, &mut cache);
     let view = drive(&mut log, &doc, &plan, &mut set, &mut env).expect("run");
     assert_eq!(view.status, RunStatus::Succeeded);
     let blob = view.nodes["t"].blob.clone().expect("node blob");
@@ -308,7 +308,7 @@ fn drive_with(log: &mut RunLog, doc: &FlowDoc, plan: &Plan, catalog: Option<&Cat
     let mut set = ProviderSet::new();
     let mut clock = FakeClock::new(AT);
     let mut cache = CallCache::new();
-    let mut env = Drive::new(&mut clock, &mut cache, AT);
+    let mut env = Drive::new(&mut clock, &mut cache);
     env.catalog = catalog.map(|catalog| catalog as &dyn FlowCatalog);
     drive(log, doc, plan, &mut set, &mut env).expect("drive")
 }
@@ -324,7 +324,7 @@ fn submit_with(
     let mut set = ProviderSet::new();
     let mut clock = FakeClock::new(AT);
     let mut cache = CallCache::new();
-    let mut env = Drive::new(&mut clock, &mut cache, AT);
+    let mut env = Drive::new(&mut clock, &mut cache);
     env.catalog = catalog.map(|catalog| catalog as &dyn FlowCatalog);
     submit(log, doc, plan, &mut set, &mut env, wait_id, values).expect("submit")
 }
@@ -341,7 +341,7 @@ fn recover_with(
     let mut set = ProviderSet::new();
     let mut clock = FakeClock::new(AT);
     let mut cache = CallCache::new();
-    let mut env = Drive::new(&mut clock, &mut cache, AT);
+    let mut env = Drive::new(&mut clock, &mut cache);
     env.catalog = catalog.map(|catalog| catalog as &dyn FlowCatalog);
     recover(
         log, doc, plan, &mut set, &mut env, node, action, output, None,
