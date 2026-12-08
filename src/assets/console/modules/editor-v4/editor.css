@@ -144,9 +144,13 @@
 .fv4-expr-suggest button:hover { background:#f3f6fb; }
 .fv4-expr-suggest code { color:var(--brand); font-size:11.5px; }
 .fv4-expr-suggest small { color:var(--muted); font-size:10.5px; }
-.fv4-expr-help { position:fixed; inset:0; z-index:50; display:flex; align-items:center; justify-content:center; background:rgba(15,25,40,.28); }
-.fv4-expr-card { width:min(760px,92vw); max-height:80vh; overflow:auto; background:var(--surface); border-radius:14px; box-shadow:0 18px 48px rgba(20,35,60,.24); padding:14px 16px; }
-.fv4-expr-head { display:flex; align-items:center; justify-content:space-between; margin-bottom:6px; }
+/* 统一弹框：表达式参考与参数映射共用同一套遮罩/卡片/标题。 */
+.fv4-modal { position:fixed; inset:0; z-index:60; display:flex; align-items:center; justify-content:center; background:rgba(15,25,40,.3); }
+.fv4-modal-card { width:min(760px,92vw); max-height:84vh; overflow:auto; background:var(--surface); border-radius:14px; box-shadow:0 18px 48px rgba(20,35,60,.24); padding:14px 16px; }
+.fv4-modal-card.fv4-modal-wide { width:min(960px,94vw); }
+.fv4-modal-head { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:6px; }
+.fv4-modal-title { font-size:15px; font-weight:700; }
+.fv4-modal-close { flex:0 0 auto; }
 .fv4-expr-table { width:100%; border-collapse:collapse; font-size:12px; }
 .fv4-expr-table th, .fv4-expr-table td { text-align:left; vertical-align:top; border-bottom:1px solid var(--line-soft); padding:6px 8px; }
 .fv4-expr-table th { color:var(--muted); font-weight:600; }
@@ -155,8 +159,6 @@
 .fv4-expr-table small { color:var(--faint); }
 
 /* 参数引用入口与可视化映射弹框。 */
-.fv4-map-dialog { position:fixed; inset:0; z-index:60; display:flex; align-items:center; justify-content:center; background:rgba(15,25,40,.3); }
-.fv4-map-card { width:min(900px,94vw); max-height:84vh; overflow:auto; background:var(--surface); border-radius:14px; box-shadow:0 18px 48px rgba(20,35,60,.24); padding:14px 16px; }
 .fv4-map-columns { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:32px; position:relative; min-height:320px; }
 .fv4-map-side { display:flex; flex-direction:column; gap:4px; max-height:56vh; overflow:auto; position:relative; z-index:1; }
 .fv4-map-pick { display:flex; align-items:center; width:100%; height:30px; padding:0 8px; text-align:left; color:var(--text); border:1px solid #e3e9f2; background:#fff; border-radius:7px; font-family:var(--mono); font-size:11.5px; cursor:pointer; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
@@ -169,3 +171,7 @@
 .fv4-map-cut { position:absolute; transform:translate(-50%,-50%); width:20px; height:20px; display:flex; align-items:center; justify-content:center; padding:0; border:1px solid var(--danger); border-radius:50%; background:#fff; color:var(--danger); font-weight:700; font-size:12px; cursor:pointer; pointer-events:auto; }
 .fv4-map-cut:hover { background:var(--danger-soft); }
 .fv4-map-visual { display:flex; justify-content:flex-end; margin:0 0 4px; }
+
+/* 端口命中区：透明大圆，方便拖拽/点击连线。 */
+.fv4-port-hit { fill:#fff; fill-opacity:0; stroke:none; pointer-events:all; cursor:crosshair; }
+.fv4-edge.fv4-self .fv4-edge-line { stroke:#7c95c9; }

@@ -79,6 +79,28 @@
   }
 
   function edgePath(from, to) {
+    if (from === to) {
+      // 自环（recursion）：从右端口出、从左端口回，绕到节点上方。
+      var loopY = from.y - 70;
+      return (
+        'M' +
+        (from.x + from.w - 10) +
+        ',' +
+        (from.y + from.h / 2) +
+        ' C' +
+        (from.x + from.w + 80) +
+        ',' +
+        loopY +
+        ' ' +
+        (from.x - 80) +
+        ',' +
+        loopY +
+        ' ' +
+        (from.x + 10) +
+        ',' +
+        (from.y + from.h / 2)
+      );
+    }
     var x1 = from.x + from.w;
     var y1 = from.y + from.h / 2;
     var x2 = to.x;
@@ -88,6 +110,7 @@
   }
 
   function edgeMidpoint(from, to) {
+    if (from === to) return { x: from.x + from.w / 2, y: from.y - 44 };
     return {
       x: (from.x + from.w + to.x) / 2,
       y: (from.y + from.h / 2 + to.y + to.h / 2) / 2
@@ -176,6 +199,18 @@
     if (state.run && state.run.activeNode === node.id) classes.push('fv4-active');
     var subtitle = node.kind === 'task' ? node.uses || '(未选能力)' : node.kind === 'subflow' ? node.flow || '(未选子流)' : '';
     var ports =
+      '<circle class="fv4-port-hit" cx="0" cy="' +
+      NODE_H / 2 +
+      '" r="14" data-port="in" data-node="' +
+      attr(node.id) +
+      '"></circle>' +
+      '<circle class="fv4-port-hit" cx="' +
+      NODE_W +
+      '" cy="' +
+      NODE_H / 2 +
+      '" r="14" data-port="out" data-node="' +
+      attr(node.id) +
+      '"></circle>' +
       '<circle class="fv4-port fv4-port-in" cx="0" cy="' +
       NODE_H / 2 +
       '" r="6" data-port="in" data-node="' +
@@ -226,6 +261,8 @@
     var to = boxes[edge.to];
     if (!from || !to) return '';
     var classes = ['fv4-edge'];
+    var selfLoop = from === to;
+    if (selfLoop) classes.push('fv4-self');
     if (state.selection && state.selection.kind === 'edge' && state.selection.index === index) {
       classes.push('fv4-selected');
     }
@@ -239,7 +276,9 @@
       classes.join(' ') +
       '" data-action="edge" data-edge="' +
       index +
-      '">' +
+      '"' +
+      (selfLoop ? ' data-self="1"' : '') +
+      '>' +
       // 加宽的透明命中区：细线本身不好点（旧版整条边可点）。
       '<path class="fv4-edge-hit" d="' +
       edgePath(from, to) +
@@ -990,12 +1029,12 @@
         .join('');
     }
     return (
-      '<div class="fv4-map-dialog" data-map-dialog="1" role="dialog" aria-modal="true" aria-label="参数映射">' +
-      '<div class="fv4-map-card"><header class="fv4-expr-head"><strong>参数映射 · ' +
+      '<div class="fv4-modal" data-map-dialog="1" role="dialog" aria-modal="true" aria-label="参数映射">' +
+      '<div class="fv4-modal-card fv4-modal-wide"><header class="fv4-modal-head"><strong class="fv4-modal-title">参数映射 · ' +
       esc(node.id) +
       ' · ' +
       esc(dialog.section) +
-      '</strong><button type="button" class="ghost fv4-mini" data-action="close-map-dialog">关闭</button></header>' +
+      '</strong><button type="button" class="ghost fv4-mini fv4-modal-close" data-action="close-map-dialog">关闭</button></header>' +
       '<p class="fv4-note">' +
       (dialog.key
         ? '点左侧参数直接引用到字段 <code>' + esc(dialog.key) + '</code>；'

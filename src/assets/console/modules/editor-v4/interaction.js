@@ -466,9 +466,17 @@
     if (!this.connect) return false;
     var from = this.connect.from;
     this.connect = null;
-    if (!from || !targetId || from === targetId) {
-      this.setMessage('不能连到自身', true);
+    if (!from || !targetId) {
+      this.setMessage('没有选中连线目标', true);
       return false;
+    }
+    var selfLoop = from === targetId;
+    if (selfLoop) {
+      var selfNode = this.doc.node(from);
+      if (!selfNode || selfNode.kind !== 'recursion') {
+        this.setMessage('只有 recursion 节点允许自环', true);
+        return false;
+      }
     }
     var existing = this.edges().some(function (edge) {
       return edge.from === from && edge.to === targetId && (edge.on || 'success') === 'success';
@@ -480,7 +488,7 @@
     this.doc.addEdgeAt(this.graphPath, { from: from, to: targetId });
     var index = this.edges().length - 1;
     this.selection = { kind: 'edge', index: index };
-    this.message = '已连线 ' + from + ' → ' + targetId;
+    this.message = '已连线 ' + from + (selfLoop ? ' ↺' : ' → ' + targetId);
     return true;
   };
 
