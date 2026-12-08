@@ -303,15 +303,24 @@
           return (kindLabel(kind) + ' ' + kind).toLowerCase().indexOf(query) >= 0;
         })
         .map(function (kind) {
+          var selectedRow =
+            state.leftSelected && state.leftSelected.kind === 'node' && state.leftSelected.value === kind;
           return (
-            '<div class="fv4-cat-row fv4-cat-kind" draggable="true" data-action="add-node" data-kind="' +
+            '<div class="fv4-cat-row fv4-cat-kind' +
+            (selectedRow ? ' fv4-row-selected' : '') +
+            '" draggable="true" data-row="node" data-kind="' +
             attr(kind) +
             '" role="button" tabindex="0">' +
             '<span class="fv4-cat-main"><span class="fv4-cat-name">' +
             esc(kindLabel(kind)) +
             '</span><span class="fv4-cat-desc">' +
             esc(kind) +
-            '</span></span><span class="fv4-cat-add" aria-hidden="true">＋</span></div>'
+            '</span></span>' +
+            '<button type="button" class="fv4-cat-add" data-action="add-row" data-add-kind="' +
+            attr(kind) +
+            '" aria-label="添加' +
+            attr(kindLabel(kind)) +
+            '">＋</button></div>'
           );
         })
         .join('') +
@@ -345,8 +354,14 @@
               .map(function (row) {
                 var uses = catalogUses(row);
                 var effect = row.effect ? String(row.effect) : '';
+                var selectedRow =
+                  state.leftSelected &&
+                  state.leftSelected.kind === 'capability' &&
+                  state.leftSelected.value === uses;
                 return (
-                  '<div class="fv4-cat-row fv4-cat-cap" draggable="true" data-action="add-node" data-uses="' +
+                  '<div class="fv4-cat-row fv4-cat-cap' +
+                  (selectedRow ? ' fv4-row-selected' : '') +
+                  '" draggable="true" data-row="capability" data-uses="' +
                   attr(uses) +
                   '" role="button" tabindex="0" title="' +
                   attr(uses + (row.desc ? ' · ' + row.desc : '')) +
@@ -358,7 +373,11 @@
                   (effect
                     ? '<span class="fv4-cat-tag fv4-effect-' + attr(effect) + '">' + esc(effect) + '</span>'
                     : '') +
-                  '<span class="fv4-cat-add" aria-hidden="true">＋</span></div>'
+                  '<button type="button" class="fv4-cat-add" data-action="add-row" data-add-uses="' +
+                  attr(uses) +
+                  '" aria-label="添加 ' +
+                  attr(uses) +
+                  '">＋</button></div>'
                 );
               })
               .join('')
@@ -409,8 +428,14 @@
             ? tools.length
               ? tools
                   .map(function (tool) {
+                    var selectedRow =
+                      state.leftSelected &&
+                      state.leftSelected.kind === 'mcp' &&
+                      state.leftSelected.value === name + '/' + tool.name;
                     return (
-                      '<div class="fv4-cat-row fv4-cat-cap" draggable="true" data-action="add-mcp" data-server="' +
+                      '<div class="fv4-cat-row fv4-cat-cap' +
+                      (selectedRow ? ' fv4-row-selected' : '') +
+                      '" draggable="true" data-row="mcp" data-server="' +
                       attr(name) +
                       '" data-tool="' +
                       attr(tool.name) +
@@ -418,7 +443,14 @@
                       esc(tool.name) +
                       '</span><span class="fv4-cat-desc">' +
                       esc(tool.description || '') +
-                      '</span></span><span class="fv4-cat-add" aria-hidden="true">＋</span></div>'
+                      '</span></span>' +
+                      '<button type="button" class="fv4-cat-add" data-action="add-row" data-add-mcp="1" data-add-server="' +
+                      attr(name) +
+                      '" data-add-tool="' +
+                      attr(tool.name) +
+                      '" aria-label="添加 ' +
+                      attr(name + '/' + tool.name) +
+                      '">＋</button></div>'
                     );
                   })
                   .join('')
@@ -593,6 +625,24 @@
         );
       }
       return '<div class="fv4-object">' + children + '</div>';
+    }
+    if (field.type === 'uses') {
+      var known = [];
+      (state.catalog || []).forEach(function (row) {
+        var uses = catalogUses(row);
+        if (uses && known.indexOf(uses) < 0) known.push(uses);
+      });
+      if (known.length) {
+        var selectedUses = value === undefined || value === null ? '' : String(value);
+        if (selectedUses && known.indexOf(selectedUses) < 0) known.unshift(selectedUses);
+        return (
+          '<select data-type="string"' +
+          data +
+          '><option value="">（选择能力）</option>' +
+          options(known, selectedUses) +
+          '</select>'
+        );
+      }
     }
     if (field.type === 'enum') {
       return '<select data-type="string"' + data + '>' + options(field.values || [], value) + '</select>';
@@ -801,6 +851,19 @@
             '" data-type="json" data-mode="constant">' +
             esc(jsonText(value.$default && value.$default[1])) +
             '</textarea>';
+        } else if (mode === 'constant') {
+          // 常量直接输入文本；看起来像 JSON 的由编辑器解析，不逼用户写引号。
+          var literal = typeof value === 'string' ? value : jsonText(value);
+          control =
+            '<input class="fv4-inline" data-action="map-value" data-node="' +
+            attr(node.id) +
+            '" data-section="' +
+            attr(section) +
+            '" data-key="' +
+            attr(key) +
+            '" data-type="json" data-mode="constant" value="' +
+            attr(literal) +
+            '">';
         } else {
           control =
             '<textarea class="fv4-json" rows="2" data-action="map-value" data-node="' +
@@ -819,7 +882,15 @@
           state.highlightField === section + '/' + key ||
           String(state.highlightField).indexOf(section + '/' + key + '/') === 0;
         return (
-          '<div class="fv4-map-row' + (flagged ? ' fv4-flagged' : '') + '">' +
+          '<div class="fv4-map-row' +
+          (flagged ? ' fv4-flagged' : '') +
+          ' fv4-map-target" data-map-target="1" data-node="' +
+          attr(node.id) +
+          '" data-section="' +
+          attr(section) +
+          '" data-key="' +
+          attr(key) +
+          '">' +
           '<code class="fv4-map-key">' +
           esc(key) +
           '</code>' +
@@ -849,8 +920,22 @@
   function mappingEditor(state, node, field, path) {
     var section = path[0];
     var mapping = fieldValue(state, node, path);
+    var pointers = availablePointers(state, node, section);
     return (
       '<div class="fv4-map">' +
+      '<div class="fv4-map-source" aria-label="可拖入映射的字段">' +
+      pointers
+        .map(function (pointer) {
+          return (
+            '<span class="fv4-map-chip" draggable="true" data-pointer="' +
+            attr(pointer) +
+            '" title="拖到下面的字段行">' +
+            esc(pointer) +
+            '</span>'
+          );
+        })
+        .join('') +
+      '</div>' +
       mappingRows(state, node, field, section, mapping) +
       '<div class="fv4-map-add">' +
       '<input class="fv4-inline" data-role="map-key" data-node="' +

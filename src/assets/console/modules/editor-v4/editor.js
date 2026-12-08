@@ -161,7 +161,20 @@
         return;
       }
       var target = event.target.closest('[data-action]');
-      if (!target) return;
+      if (!target) {
+        var row = event.target.closest('[data-row]');
+        if (row) {
+          var rowKind = row.getAttribute('data-row');
+          var rowValue =
+            rowKind === 'mcp'
+              ? row.getAttribute('data-server') + '/' + row.getAttribute('data-tool')
+              : row.getAttribute('data-uses') || row.getAttribute('data-kind');
+          state().selectRow(rowKind, rowValue);
+          var catalog = $('fv4Catalog');
+          if (catalog) catalog.innerHTML = state().render().catalog;
+        }
+        return;
+      }
       var action = target.getAttribute('data-action');
       if (action === 'toggle-group') {
         state().toggleGroup(target.getAttribute('data-group'));
@@ -178,12 +191,13 @@
       } else if (action === 'edge') {
         state().selectEdge(Number(target.getAttribute('data-edge')));
         render();
-      } else if (action === 'add-node') {
-        var uses = target.getAttribute('data-uses');
-        if (uses) {
-          state().addFromRow({ uses: uses });
+      } else if (action === 'add-row') {
+        if (target.getAttribute('data-add-mcp')) {
+          state().addMcpTool(target.getAttribute('data-add-server'), target.getAttribute('data-add-tool'));
+        } else if (target.getAttribute('data-add-uses')) {
+          state().addFromRow({ uses: target.getAttribute('data-add-uses') });
         } else {
-          state().addNode(target.getAttribute('data-kind'));
+          state().addNode(target.getAttribute('data-add-kind'));
         }
         refresh();
       } else if (action === 'duplicate-node') {
@@ -451,7 +465,16 @@
     });
 
     root.addEventListener('dragstart', function (event) {
-      var mcpRow = event.target.closest('[data-action="add-mcp"]');
+      var chip = event.target.closest('[data-pointer]');
+      if (chip && event.dataTransfer) {
+        event.dataTransfer.setData(
+          'text/plain',
+          JSON.stringify({ pointer: chip.getAttribute('data-pointer') })
+        );
+        event.dataTransfer.effectAllowed = 'copy';
+        return;
+      }
+      var mcpRow = event.target.closest('[data-row="mcp"]');
       var row = mcpRow || event.target.closest('[data-uses],[data-kind]');
       if (!row || !event.dataTransfer) return;
       event.dataTransfer.setData(
@@ -491,22 +514,72 @@
       refresh();
     });
 
+    // 参数映射：把「可引用字段」拖到字段行上，直接写成 $from。
+    root.addEventListener('dragover', function (event) {
+      var target = event.target.closest('[data-map-target]');
+      if (!target) return;
+      event.preventDefault();
+      if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
+      target.classList.add('fv4-map-over');
+    });
+    root.addEventListener('dragleave', function (event) {
+      var target = event.target.closest ? event.target.closest('[data-map-target]') : null;
+      if (target) target.classList.remove('fv4-map-over');
+    });
+    root.addEventListener('drop', function (event) {
+      var target = event.target.closest('[data-map-target]');
+      if (!target) return;
+      event.preventDefault();
+      target.classList.remove('fv4-map-over');
+      var raw = event.dataTransfer ? event.dataTransfer.getData('text/plain') : '';
+      var payload;
+      try {
+        payload = JSON.parse(raw || '{}');
+      } catch (parseError) {
+        return;
+      }
+      if (!payload.pointer) return;
+      state().setMappingField(
+        target.getAttribute('data-node'),
+        target.getAttribute('data-section'),
+        target.getAttribute('data-key'),
+        payload.pointer
+      );
+      refresh();
+    });
+
     root.addEventListener('keydown', function (event) {
       if (event.key !== 'Enter' && event.key !== ' ') return;
-      var mcpRow = event.target.closest ? event.target.closest('[data-action="add-mcp"]') : null;
-      if (mcpRow) {
+      var addButton = event.target.closest
+        ? event.target.closest('[data-action="add-row"]')
+        : null;
+      if (addButton) {
         event.preventDefault();
-        state().addMcpTool(mcpRow.getAttribute('data-server'), mcpRow.getAttribute('data-tool'));
+        if (addButton.getAttribute('data-add-mcp')) {
+          state().addMcpTool(
+            addButton.getAttribute('data-add-server'),
+            addButton.getAttribute('data-add-tool')
+          );
+        } else if (addButton.getAttribute('data-add-uses')) {
+          state().addFromRow({ uses: addButton.getAttribute('data-add-uses') });
+        } else {
+          state().addNode(addButton.getAttribute('data-add-kind'));
+        }
         refresh();
         return;
       }
-      var row = event.target.closest ? event.target.closest('[data-action="add-node"]') : null;
+      var row = event.target.closest ? event.target.closest('[data-row]') : null;
       if (!row) return;
       event.preventDefault();
-      var uses = row.getAttribute('data-uses');
-      if (uses) state().addFromRow({ uses: uses });
-      else state().addNode(row.getAttribute('data-kind'));
-      refresh();
+      var rowKind = row.getAttribute('data-row');
+      state().selectRow(
+        rowKind,
+        rowKind === 'mcp'
+          ? row.getAttribute('data-server') + '/' + row.getAttribute('data-tool')
+          : row.getAttribute('data-uses') || row.getAttribute('data-kind')
+      );
+      var catalog = $('fv4Catalog');
+      if (catalog) catalog.innerHTML = state().render().catalog;
     });
 
     document.addEventListener('keydown', function (event) {

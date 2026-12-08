@@ -28,7 +28,8 @@
 .fv4-cat-main { display:flex; flex-direction:column; min-width:0; flex:1 1 auto; }
 .fv4-cat-name { font-size:12.5px; font-weight:600; color:var(--text); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .fv4-cat-desc { font-family:var(--mono); font-size:10.5px; color:var(--faint); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.fv4-cat-add { color:var(--brand); font-weight:800; padding:0 2px; }
+.fv4-cat-add { color:var(--brand); font-weight:800; padding:0 4px; border:none; background:none; cursor:pointer; font:inherit; }
+.fv4-cat-row.fv4-row-selected { border-color:#b9caf3; background:var(--brand-soft); }
 .fv4-cat-tag { font-size:10px; border-radius:999px; padding:1px 6px; background:#eef2f8; color:#5a6879; font-weight:600; }
 .fv4-effect-write { background:#fff2e8; color:#9a5a18; }
 .fv4-cat-empty { color:var(--faint); font-size:12px; padding:8px 6px; }
@@ -132,3 +133,8 @@
 .fv4-tool text { fill:#5d6a7c; font-size:12px; text-anchor:middle; font-weight:700; }
 .fv4-tool-close:hover rect { stroke:var(--danger); }
 .fv4-tool-close:hover text { fill:var(--danger); }
+
+/* 参数映射：可拖字段 chip 与字段行高亮。 */
+.fv4-map-source { display:flex; flex-wrap:wrap; gap:4px; margin:0 0 6px; }
+.fv4-map-chip { font-family:var(--mono); font-size:10.5px; padding:2px 6px; border:1px dashed #b9caf3; border-radius:999px; color:var(--brand); cursor:grab; background:#f7faff; }
+.fv4-map-row.fv4-map-over { border-color:var(--brand); background:var(--brand-soft); }
