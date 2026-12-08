@@ -202,6 +202,7 @@
       cut.setAttribute('data-action', 'disconnect-map');
       cut.setAttribute('data-key', target.getAttribute('data-key'));
       cut.setAttribute('aria-label', '断开 ' + target.getAttribute('data-key'));
+      cut.title = '断开映射';
       cut.textContent = '×';
       cut.style.left = mid + 'px';
       cut.style.top = (y1 + y2) / 2 + 'px';

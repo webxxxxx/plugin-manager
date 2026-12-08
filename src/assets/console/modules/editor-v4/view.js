@@ -298,7 +298,7 @@
       (selected
         ? '<g class="fv4-edge-delete" data-action="delete-edge" data-edge="' +
           index +
-          '" role="button" tabindex="0" aria-label="删除连线"><circle cx="' +
+          '" role="button" tabindex="0" aria-label="删除连线" title="删除连线"><title>删除连线</title><circle cx="' +
           mid.x +
           '" cy="' +
           mid.y +
@@ -765,12 +765,32 @@
         }
         var flagged =
           state.highlightField === field.key || String(state.highlightField).indexOf(field.key + '/') === 0;
+        var control = controlFor(state, node, field, [field.key]);
+        if (field.type === 'mapping') {
+          return (
+            '<div class="fv4-field' +
+            (flagged ? ' fv4-flagged' : '') +
+            '"><span class="fv4-field-label">' +
+            esc(field.label || field.key) +
+            (field.required ? ' *' : '') +
+            '<button type="button" class="fv4-icon-btn fv4-label-icon" data-action="open-map-dialog" data-node="' +
+            attr(node.id) +
+            '" data-section="' +
+            attr(field.key) +
+            '" title="可视化映射" aria-label="可视化映射">⇄</button>' +
+            '</span>' +
+            control +
+            '</div>'
+          );
+        }
         return (
-          '<label class="fv4-field' + (flagged ? ' fv4-flagged' : '') + '"><span>' +
+          '<label class="fv4-field' +
+          (flagged ? ' fv4-flagged' : '') +
+          '"><span>' +
           esc(field.label || field.key) +
           (field.required ? ' *' : '') +
           '</span>' +
-          controlFor(state, node, field, [field.key]) +
+          control +
           '</label>'
         );
       })
@@ -1099,11 +1119,6 @@
     var mapping = fieldValue(state, node, path);
     return (
       '<div class="fv4-map">' +
-      '<div class="fv4-map-visual"><button type="button" class="ghost fv4-mini" data-action="open-map-dialog" data-node="' +
-      attr(node.id) +
-      '" data-section="' +
-      attr(section) +
-      '">可视化映射</button></div>' +
       mappingRows(state, node, field, section, mapping) +
       '<div class="fv4-map-add">' +
       '<input class="fv4-inline" data-role="map-key" data-node="' +
