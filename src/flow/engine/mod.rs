@@ -41,7 +41,7 @@ use super::event::{
     NodeSucceeded, RecoveryAction, RunBound, RunCancelled, RunFailed, RunPaused, RunQueued,
     RunSucceeded,
 };
-use super::expr::{self, Expr, Scope};
+use super::expr::{self, Expr, Limits, Scope};
 use super::form;
 use super::journal::{Boundary, Error as JournalError, JournalStore};
 use super::policy::{self, CallCache, Clock, CompiledPolicy};
@@ -49,6 +49,10 @@ use super::provider::{CallContext, CallError, Retry};
 use super::run::{ChildRef, NodeState, PauseReason, RunError, RunStatus, RunView};
 use super::runlog::{LogError, RunLog};
 use super::stream::StreamSink;
+
+mod scope;
+
+use scope::human_output;
 
 /// 能力调用 seam：run 起点解析一次，之后按解析结果派发。
 pub trait CapabilityRouter {
@@ -263,6 +267,8 @@ pub struct Drive<'a> {
     pub cancel: Option<Cancel>,
     /// 操作员暂停令牌；派发边界检查。子 run 共享父 run 的令牌。
     pub pause: Option<Pause>,
+    /// 表达式求值上限；worker 从 `flow_eval_*` 配置填进来，子 run/子流继承。
+    pub eval: Limits,
     pub epoch_ms: u64,
     /// 子 run 的协作式 deadline；root run 是 `None`。
     deadline_ms: Option<u64>,
@@ -278,6 +284,7 @@ impl<'a> Drive<'a> {
             catalog: None,
             cancel: None,
             pause: None,
+            eval: Limits::default(),
             epoch_ms,
             deadline_ms: None,
             recursion: None,
@@ -294,6 +301,7 @@ impl<'a> Drive<'a> {
             catalog: self.catalog,
             cancel: self.cancel.clone(),
             pause: self.pause.clone(),
+            eval: self.eval,
             epoch_ms: self.epoch_ms,
             deadline_ms: None,
             recursion: None,
@@ -654,6 +662,7 @@ fn execute<R: CapabilityRouter>(
         event_prefix: None,
         cancel: env.cancel.clone(),
         pause_token: env.pause.clone(),
+        eval_limits: env.eval,
         deadline_ms: env.deadline_ms,
     };
     let seed = seed_for_prefix(engine.log.view(), None);
@@ -746,7 +755,14 @@ pub fn submit<R: CapabilityRouter>(
     }
     let human = human_node(doc, &node_id)?;
     form::check(&human.form.schema, &values).map_err(EngineError::Rejected)?;
-    let output = human_output(doc, human, &view, event_prefix_of(&node_id), &values)?;
+    let output = human_output(
+        doc,
+        human,
+        &view,
+        event_prefix_of(&node_id),
+        &values,
+        &env.eval,
+    )?;
     let attempt = view_attempt(&view, &node_id);
     log.append(
         EventKind::NodeSucceeded(NodeSucceeded {
@@ -1300,70 +1316,6 @@ fn resolved_bindings<R: CapabilityRouter>(
     }))
 }
 
-/// human 的 `values` → `/reply` 作用域 → 节点 `out` 映射。
-///
-/// 暂停可能发生在帧里（`map#2/ask`）；映射里的 `/nodes/<id>/out` 仍用逻辑
-/// id，作用域取当前帧 + 祖先帧，同 id 以最近的帧为准。
-fn human_output(
-    doc: &FlowDoc,
-    human: &HumanNode,
-    view: &RunView,
-    frame_prefix: Option<&str>,
-    values: &Value,
-) -> Result<Value, EngineError> {
-    let Some(mapping) = &human.output else {
-        return Ok(values.clone());
-    };
-    let frame = Frame {
-        input: view.input.clone().unwrap_or(Value::Null),
-        params: json!({}),
-        consts: doc.constants.clone(),
-        item: None,
-        index: None,
-        state: None,
-        frame: None,
-        result: None,
-        child: None,
-    };
-    let nodes = node_scope(view, frame_prefix);
-    eval(mapping, &frame, &nodes, Some(values)).map_err(EngineError::Rejected)
-}
-
-/// 当前帧 + 祖先帧的已结算节点包络；越近的帧覆盖越远的，键是逻辑 id。
-fn node_scope(view: &RunView, frame: Option<&str>) -> BTreeMap<String, Value> {
-    let mut rows: Vec<(usize, String, Value)> = view
-        .nodes
-        .iter()
-        .filter_map(|(id, node)| {
-            let prefix = event_prefix_of(id);
-            if !prefix_visible(frame, prefix) {
-                return None;
-            }
-            let outcome = match node.state {
-                NodeState::Succeeded => json!({"out": node.output.clone()}),
-                NodeState::Failed => json!({"error": node.error.clone()}),
-                _ => return None,
-            };
-            let depth = prefix
-                .map(|prefix| prefix.matches('/').count() + 1)
-                .unwrap_or(0);
-            Some((depth, logical_node_id(id).to_string(), outcome))
-        })
-        .collect();
-    // 祖先先写、当前帧后写：同 id 以更近的帧为准。
-    rows.sort_by_key(|(depth, _, _)| *depth);
-    rows.into_iter().map(|(_, id, value)| (id, value)).collect()
-}
-
-fn prefix_visible(frame: Option<&str>, prefix: Option<&str>) -> bool {
-    match (frame, prefix) {
-        (None, None) => true,
-        (None, Some(_)) => false,
-        (Some(_), None) => true,
-        (Some(frame), Some(prefix)) => frame == prefix || frame.starts_with(&format!("{prefix}/")),
-    }
-}
-
 fn find_node<'a>(doc: &'a FlowDoc, id: &str) -> Option<&'a Node> {
     fn walk<'a>(graph: &'a Graph, id: &str) -> Option<&'a Node> {
         for node in &graph.nodes {
@@ -1621,6 +1573,8 @@ struct Engine<'a, R: CapabilityRouter> {
     cancel: Option<Cancel>,
     /// 操作员暂停令牌；派发边界检查。
     pause_token: Option<Pause>,
+    /// 表达式求值上限；从 [`Drive::eval`] 复制，子流/帧共用同一份。
+    eval_limits: Limits,
     /// 子 run 的协作式 deadline（父 subflow 的 timeout）；派发边界检查。
     deadline_ms: Option<u64>,
 }
@@ -1828,13 +1782,14 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
                     continue;
                 }
 
-                let admission = match admit(node, &incoming, &outcomes, &nodes, frame) {
-                    Ok(admission) => admission,
-                    Err(failure) => {
-                        error = Some(failure);
-                        break;
-                    }
-                };
+                let admission =
+                    match admit(node, &incoming, &outcomes, &nodes, frame, &self.eval_limits) {
+                        Ok(admission) => admission,
+                        Err(failure) => {
+                            error = Some(failure);
+                            break;
+                        }
+                    };
                 if !admission.admitted {
                     let event = self.event_id(id);
                     if !self.log.view().nodes.contains_key(&event) {
@@ -1963,6 +1918,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
                     pause: self.pause_token.as_ref(),
                     run_deadline: self.deadline_ms,
                     epoch_ms: self.epoch_ms,
+                    eval_limits: self.eval_limits,
                     prefix: self.event_prefix.clone(),
                 };
                 let output = executor.value(value, admission)?;
@@ -2003,6 +1959,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
                     pause: self.pause_token.as_ref(),
                     run_deadline: self.deadline_ms,
                     epoch_ms: self.epoch_ms,
+                    eval_limits: self.eval_limits,
                     prefix: self.event_prefix.clone(),
                 };
                 let output = executor.task(task, binding, policy, admission)?;
@@ -2139,7 +2096,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
             return Err(NodeError::Run(error));
         }
         let value = match &region.output {
-            Some(mapping) => eval(mapping, frame, &body.nodes, None)?,
+            Some(mapping) => eval(mapping, frame, &body.nodes, None, &self.eval_limits)?,
             None => body.sinks.clone(),
         };
         Ok(NodeOutput {
@@ -2157,7 +2114,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
         nodes: &BTreeMap<String, Value>,
     ) -> Result<NodeOutput, NodeError> {
         let over = match &region.over {
-            Some(over) => eval(over, frame, nodes, None)?,
+            Some(over) => eval(over, frame, nodes, None, &self.eval_limits)?,
             None => {
                 return Err(NodeError::Run(RunError {
                     class: "implementation_error".into(),
@@ -2213,7 +2170,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
             }
             partial |= body.partial;
             let value = match &region.output {
-                Some(mapping) => eval(mapping, &item_frame, &body.nodes, None)?,
+                Some(mapping) => eval(mapping, &item_frame, &body.nodes, None, &self.eval_limits)?,
                 None => body.sinks.clone(),
             };
             outputs.push(value);
@@ -2257,16 +2214,16 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
                 return Err(NodeError::Run(error));
             }
             partial |= body.partial;
-            if eval_bool(until, &round, &body.nodes)? {
+            if eval_bool(until, &round, &body.nodes, &self.eval_limits)? {
                 let value = match &region.output {
-                    Some(mapping) => eval(mapping, &round, &body.nodes, None)?,
+                    Some(mapping) => eval(mapping, &round, &body.nodes, None, &self.eval_limits)?,
                     // 停止时不再计算 next；输出「本轮开始时的 /state」。
                     None => state,
                 };
                 return Ok(NodeOutput { value, partial });
             }
             let next = match &region.next {
-                Some(mapping) => eval(mapping, &round, &body.nodes, None)?,
+                Some(mapping) => eval(mapping, &round, &body.nodes, None, &self.eval_limits)?,
                 None => body.sinks.clone(),
             };
             if !next.is_object() {
@@ -2375,7 +2332,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
         {
             frame.input.clone()
         } else {
-            eval(&recursion.input, frame, nodes, None)?
+            eval(&recursion.input, frame, nodes, None, &self.eval_limits)?
         };
         let mut partial = false;
         for iteration in 0..max {
@@ -2402,8 +2359,8 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
             round.frame = Some(json!({"input": state, "output": output, "depth": 0}));
 
             let stop = match (&recursion.until, when) {
-                (Some(until), _) => eval_bool(until, &round, &body.nodes)?,
-                (None, Some(when)) => !eval_bool(when, &round, &body.nodes)?,
+                (Some(until), _) => eval_bool(until, &round, &body.nodes, &self.eval_limits)?,
+                (None, Some(when)) => !eval_bool(when, &round, &body.nodes, &self.eval_limits)?,
                 (None, None) => unreachable!("前面已经拒绝没有终止条件的 iterate"),
             };
             if stop {
@@ -2414,7 +2371,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
                 return Ok(NodeOutput { value, partial });
             }
             state = match &recursion.next {
-                Some(next) => eval(next, &round, &body.nodes, None)?,
+                Some(next) => eval(next, &round, &body.nodes, None, &self.eval_limits)?,
                 None => output,
             };
         }
@@ -2442,7 +2399,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
         {
             frame.input.clone()
         } else {
-            eval(&recursion.input, frame, nodes, None)?
+            eval(&recursion.input, frame, nodes, None, &self.eval_limits)?
         };
         let mut calls = 0u32;
         let mut partial = false;
@@ -2543,7 +2500,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
         round.frame = Some(frame_object(&input, None, depth, None));
         let measure = match &recursion.measure {
             Some(mapping) => {
-                let value = eval(mapping, &round, nodes, None)?;
+                let value = eval(mapping, &round, nodes, None, &self.eval_limits)?;
                 let value = value.as_i64().ok_or_else(|| {
                     NodeError::Run(RunError {
                         class: "implementation_error".into(),
@@ -2565,14 +2522,15 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
         };
 
         if let Some(base) = &recursion.base {
-            if eval_bool(base, &round, nodes)? {
+            if eval_bool(base, &round, nodes, &self.eval_limits)? {
                 let Some(base_out) = &recursion.base_out else {
                     return Err(NodeError::Run(RunError {
                         class: "implementation_error".into(),
                         detail: "recurse 缺少 base_out".into(),
                     }));
                 };
-                return eval(base_out, &round, nodes, None).map_err(NodeError::from);
+                return eval(base_out, &round, nodes, None, &self.eval_limits)
+                    .map_err(NodeError::from);
             }
         }
 
@@ -2591,7 +2549,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
 
         // self-edge 的 when 为假 = 本帧提前返回（不再压栈）。
         if let Some(when) = self_edge.and_then(|edge| edge.when.as_ref()) {
-            if !eval_bool(when, &round, &body.nodes)? {
+            if !eval_bool(when, &round, &body.nodes, &self.eval_limits)? {
                 return Ok(output);
             }
         }
@@ -2601,7 +2559,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
                 detail: "recurse 缺少 next".into(),
             }));
         };
-        let child_input = eval(next, &round, &body.nodes, None)?;
+        let child_input = eval(next, &round, &body.nodes, None, &self.eval_limits)?;
         let child = self.recurse_frame(
             doc,
             prepared,
@@ -2623,7 +2581,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
                 detail: "recurse 缺少 combine".into(),
             }));
         };
-        eval(combine, &round, &body.nodes, None).map_err(NodeError::from)
+        eval(combine, &round, &body.nodes, None, &self.eval_limits).map_err(NodeError::from)
     }
 
     fn exec_subflow(
@@ -2718,7 +2676,9 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
             let failure = match outcome {
                 Ok(child) => {
                     let value = match &subflow.output {
-                        Some(mapping) => eval(mapping, frame, nodes, Some(&child.value))?,
+                        Some(mapping) => {
+                            eval(mapping, frame, nodes, Some(&child.value), &self.eval_limits)?
+                        }
                         None => child.value,
                     };
                     self.succeed_node(&id, attempt, value.clone())?;
@@ -2797,7 +2757,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
         deadline: Option<u64>,
         child_override: Option<String>,
     ) -> Result<NodeOutput, NodeError> {
-        let input = eval(&subflow.input, frame, nodes, None)?;
+        let input = eval(&subflow.input, frame, nodes, None, &self.eval_limits)?;
         let params = crate::flow::params::resolve(child_doc, None).map_err(NodeError::Run)?;
         // child run id 必须标识「父 run + 父节点（含帧坐标）+ attempt」；
         // 帧里的同一 subflow 节点每项/每轮都是不同的 child。`/` 先编码。
@@ -2843,6 +2803,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
                 catalog: self.catalog,
                 cancel: self.cancel.clone(),
                 pause: self.pause_token.clone(),
+                eval: self.eval_limits,
                 epoch_ms: self.epoch_ms,
                 recursion,
                 deadline_ms: deadline,
@@ -2909,7 +2870,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
         match (&self.recursion, decl) {
             (None, None) => Ok(None),
             (None, Some(decl)) => {
-                let measure = measure_of(child, decl, input)?;
+                let measure = measure_of(child, decl, input, &self.eval_limits)?;
                 Ok(Some(RecursionCtx {
                     group: decl.group.clone().unwrap_or_else(|| child.id.clone()),
                     depth: 0,
@@ -2942,7 +2903,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
                         detail: format!("递归调用数超过 max_calls={}", parent.max_calls),
                     }));
                 }
-                let measure = measure_of(child, decl, input)?;
+                let measure = measure_of(child, decl, input, &self.eval_limits)?;
                 if measure >= parent.measure {
                     return Err(NodeError::Run(RunError {
                         class: "implementation_error".into(),
@@ -3040,7 +3001,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
             result: Some(result),
             child: None,
         };
-        eval(mapping, &frame, &BTreeMap::new(), None)
+        eval(mapping, &frame, &BTreeMap::new(), None, &self.eval_limits)
     }
 
     fn finish(&mut self, terminal: Terminal) -> Result<(), EngineError> {
@@ -3086,9 +3047,11 @@ struct Executor<'a, R: CapabilityRouter> {
     cancel: Option<&'a Cancel>,
     /// 操作员暂停令牌；每次派发前检查（重试的第二次派发也算一次新派发）。
     pause: Option<&'a Pause>,
-    /// 父 subflow 的 run deadline；provider deadline 取它与节点自身 timeout 的较小值。
+    /// 子 subflow 的 run deadline；provider deadline 取它与节点自身 timeout 的较小值。
     run_deadline: Option<u64>,
     epoch_ms: u64,
+    /// 表达式求值上限；与父 [`Engine`] 同一份。
+    eval_limits: Limits,
     /// recursion body 的帧前缀；事件 id 用 `<prefix>/<id>`。
     prefix: Option<String>,
 }
@@ -3305,7 +3268,7 @@ impl<R: CapabilityRouter> Executor<'_, R> {
     }
 
     fn eval_mapping(&self, mapping: &Value, reply: Option<&Value>) -> Result<Value, RunError> {
-        eval(mapping, self.frame, self.nodes, reply)
+        eval(mapping, self.frame, self.nodes, reply, &self.eval_limits)
     }
 }
 
@@ -3324,6 +3287,7 @@ fn admit(
     outcomes: &BTreeMap<String, Outcome>,
     nodes: &BTreeMap<String, Value>,
     frame: &Frame,
+    limits: &Limits,
 ) -> Result<Admission, RunError> {
     let mut armed = 0usize;
     let mut no_failure = true;
@@ -3339,7 +3303,7 @@ fn admit(
         // `when` 只在 `on` 命中时求值：失败源上的 success 边即使带 when，也不该
         // 因为读不到 `/out` 把整条 run 拖成实现错误。
         let when_match = match &edge.when {
-            Some(when) if on_match => eval_bool(when, frame, nodes)?,
+            Some(when) if on_match => eval_bool(when, frame, nodes, limits)?,
             Some(_) => false,
             None => true,
         };
@@ -3530,7 +3494,12 @@ fn run_id_component(id: &str) -> String {
 }
 
 /// 跨 flow 递归的帧度量：只读 `/input`（run 没有 `/params`）。
-fn measure_of(doc: &FlowDoc, decl: &RecursionDecl, input: &Value) -> Result<i64, NodeError> {
+fn measure_of(
+    doc: &FlowDoc,
+    decl: &RecursionDecl,
+    input: &Value,
+    limits: &Limits,
+) -> Result<i64, NodeError> {
     let Some(mapping) = &decl.measure else {
         return Err(NodeError::Run(RunError {
             class: "implementation_error".into(),
@@ -3548,7 +3517,7 @@ fn measure_of(doc: &FlowDoc, decl: &RecursionDecl, input: &Value) -> Result<i64,
         result: None,
         child: None,
     };
-    let value = eval(mapping, &frame, &BTreeMap::new(), None)?;
+    let value = eval(mapping, &frame, &BTreeMap::new(), None, limits)?;
     value.as_i64().ok_or_else(|| {
         NodeError::Run(RunError {
             class: "implementation_error".into(),
@@ -3562,6 +3531,7 @@ fn eval(
     frame: &Frame,
     nodes: &BTreeMap<String, Value>,
     reply: Option<&Value>,
+    limits: &Limits,
 ) -> Result<Value, RunError> {
     let expression = Expr::parse(mapping).map_err(|error| RunError {
         class: "invalid_expression".into(),
@@ -3582,7 +3552,7 @@ fn eval(
         acc: None,
         chunk: None,
     };
-    expr::eval(&expression, &scope).map_err(|error| RunError {
+    expr::eval_with_limits(&expression, &scope, limits).map_err(|error| RunError {
         class: "eval_failed".into(),
         detail: error.detail,
     })
@@ -3592,8 +3562,9 @@ fn eval_bool(
     mapping: &Value,
     frame: &Frame,
     nodes: &BTreeMap<String, Value>,
+    limits: &Limits,
 ) -> Result<bool, RunError> {
-    eval(mapping, frame, nodes, None)?
+    eval(mapping, frame, nodes, None, limits)?
         .as_bool()
         .ok_or_else(|| RunError {
             class: "eval_failed".into(),

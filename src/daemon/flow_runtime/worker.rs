@@ -16,6 +16,7 @@ use crate::flow::compile::Plan;
 use crate::flow::doc::FlowDoc;
 use crate::flow::engine::{self, CapabilityRouter, Drive, EngineError};
 use crate::flow::event::{Event, RecoveryAction};
+use crate::flow::expr::Limits;
 use crate::flow::feed::Hub;
 use crate::flow::policy::{CallCache, Clock, SystemClock};
 use crate::flow::provider::{CallContext, CallError, Retry};
@@ -68,6 +69,8 @@ pub(in crate::daemon) struct RunSpec {
     pub cancel: engine::Cancel,
     /// 操作员暂停令牌；与 daemon 侧共享，worker 在派发边界检查。
     pub pause: engine::Pause,
+    /// 表达式求值上限；来自 daemon 的 `flow_eval_*` 配置。
+    pub eval: Limits,
     pub requests: Sender<HostRequest>,
     pub wake: Arc<Wake>,
     pub commands: Receiver<Command>,
@@ -111,6 +114,7 @@ fn run(mut spec: RunSpec) {
     env.catalog = Some(&spec.catalog);
     env.cancel = Some(spec.cancel.clone());
     env.pause = Some(spec.pause.clone());
+    env.eval = spec.eval;
 
     let mut view = match engine::drive(&mut log, &spec.doc, &spec.plan, &mut bridge, &mut env) {
         Ok(view) => Some(view),

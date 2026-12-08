@@ -29,6 +29,10 @@ pub(crate) const ENV_KEYS: &[&str] = &[
     "flow_journal_max_events",
     "flow_journal_max_bytes",
     "flow_journal_on_exceed",
+    "flow_journal_max_event_bytes",
+    "flow_eval_max_ops",
+    "flow_eval_max_collection_items",
+    "flow_eval_max_reduce_bytes",
     "file_roots",
     "script_allow",
     // Removed from behavior (ADR-0005 amendment); kept so an existing

@@ -69,7 +69,8 @@ flow 是一份 `flow/2.0` 工作流定义：加载期校验并编译成 Plan，�
 ## 6. journal、恢复与清理
 
 - 每条 run 一个或多个 append-only 事件段（`<data>/flow-runs-v4/<run>.journal.<seq>.jsonl`），
-  加 `<run>.journal.meta` 与 `<run>.snapshot.<seq>.json`；节点输入/输出走 blob 引用。
+  加 `<run>.journal.meta` 与 `<run>.snapshot.<seq>.json`；单条事件上限由
+  `flow_journal_max_event_bytes` 配置（默认 64 KiB，run 创建时写进 meta；节点输出大时调高）。
 - 起跑时冻结 `<run>.flow.json` 文档快照：恢复用快照，不用当前 `flows/` 里同 id 的文档。
 - daemon 启动时 `FlowRuntime::recover` 重放未结束的 run：`queued` 重新入队、`paused` 恢复等待、
   `running` 的未知在飞调用写成 `paused(interrupted)`。

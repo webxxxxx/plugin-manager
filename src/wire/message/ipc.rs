@@ -24,8 +24,11 @@ pub const CALL_FRAME_MAX: usize = 1024 * 1024;
 /// One catalog page. Pages are intentionally smaller than a call frame so a
 /// page is never the reason the MCP bridge hits its output limit.
 pub const CATALOG_PAGE_MAX: usize = 256 * 1024;
-/// The legacy/local management channel carries small JSON-RPC envelopes.
-pub const LOCAL_FRAME_MAX: usize = 1024 * 1024;
+/// The legacy/local management channel carries JSON-RPC envelopes. 4 MiB covers
+/// a `flow.runs.get` projection whose nodes keep the outputs of a large task
+/// (#792: a ~1 MB file text appears both on its node and in the enclosing
+/// region), while staying small enough for one transient buffer.
+pub const LOCAL_FRAME_MAX: usize = 4 * 1024 * 1024;
 /// Backwards-compatible default for call sites that have not chosen a class.
 pub const MAX_FRAME_BYTES: usize = CALL_FRAME_MAX;
 

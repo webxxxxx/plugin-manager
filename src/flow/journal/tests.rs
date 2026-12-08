@@ -19,6 +19,7 @@ fn paused() -> JournalConfig {
             max_bytes: 0,
             on_exceed: OnExceed::Pause,
         },
+        ..JournalConfig::default()
     }
 }
 
@@ -30,6 +31,7 @@ fn compacting(max_events: u64) -> JournalConfig {
             max_bytes: 0,
             on_exceed: OnExceed::Compact,
         },
+        ..JournalConfig::default()
     }
 }
 
@@ -181,6 +183,49 @@ fn an_oversized_event_is_rejected() {
     let mut writer = store.writer("r-1").expect("writer");
     let error = writer.append(big_queued(), AT).expect_err("too large");
     assert!(matches!(error, Error::EventTooLarge { .. }));
+}
+
+/// #792：单条事件上限是 run 创建时写进 meta 的配置，调高后 1 MB 级节点
+/// 输出可以落盘；重开时配置变了也以 meta 为准。
+#[test]
+fn the_event_size_cap_is_fixed_by_the_run_configuration() {
+    let dir = TempDir::new();
+    let config = JournalConfig {
+        fsync: FsyncMode::Tick,
+        limit: JournalLimit {
+            max_events: 0,
+            max_bytes: 0,
+            on_exceed: OnExceed::Pause,
+        },
+        max_event_bytes: 2 * 1024 * 1024,
+    };
+    let text = "x".repeat(1024 * 1024);
+    let kind = || {
+        EventKind::RunQueued(RunQueued {
+            flow: "demo".into(),
+            version: "1.0.0".into(),
+            input: Some(json!(text.clone())),
+            params: None,
+            trigger: None,
+            bindings: None,
+        })
+    };
+
+    let store = JournalStore::new(&dir.0, config);
+    let mut writer = store.writer("r-2").expect("writer");
+    writer.append(kind(), AT).expect("large event fits");
+    writer.commit().expect("commit");
+    drop(writer);
+
+    let read = store.read("r-2").expect("read");
+    assert_eq!(read.events.len(), 1);
+    assert_eq!(read.events[0].kind, kind());
+
+    // 原配置只有 64 KiB：meta 记住的上限仍然生效，不按调用方的新配置。
+    let reopened = JournalStore::new(&dir.0, JournalConfig::default());
+    let mut writer = reopened.writer("r-2").expect("reopen");
+    writer.append(kind(), AT).expect("meta bound still applies");
+    writer.commit().expect("commit");
 }
 
 #[test]

@@ -61,6 +61,7 @@ fn config() -> JournalConfig {
             max_bytes: 0,
             on_exceed: OnExceed::Pause,
         },
+        ..JournalConfig::default()
     }
 }
 

@@ -1,7 +1,57 @@
 //! v4 运行时配置测试（P4，#726）。
 
-use super::{parse, JournalFsync, JournalOnExceed, Settings};
+use super::{parse, EvalSettings, JournalFsync, JournalOnExceed, Settings};
 use std::path::Path;
+
+#[test]
+fn eval_limits_default_and_read_from_the_document() {
+    let defaults = Settings::default().flow().eval;
+    assert_eq!(
+        defaults,
+        EvalSettings {
+            max_ops: 100_000,
+            max_collection_items: 1_000,
+            max_reduce_bytes: 1024 * 1024,
+        }
+    );
+
+    let text = concat!(
+        "flow_eval_max_ops = 5000000\n",
+        "flow_eval_max_collection_items = 200000\n",
+        "flow_eval_max_reduce_bytes = 2097152\n",
+    );
+    let flow = parse(text, Path::new(".")).expect("parse").flow();
+    assert_eq!(flow.eval.max_ops, 5_000_000);
+    assert_eq!(flow.eval.max_collection_items, 200_000);
+    assert_eq!(flow.eval.max_reduce_bytes, 2_097_152);
+
+    // 只写一个键时，其余两个保持默认值。
+    let partial = parse("flow_eval_max_ops = 250000\n", Path::new("."))
+        .expect("parse")
+        .flow();
+    assert_eq!(partial.eval.max_ops, 250_000);
+    assert_eq!(partial.eval.max_collection_items, 1_000);
+    assert_eq!(partial.eval.max_reduce_bytes, 1024 * 1024);
+}
+
+#[test]
+fn eval_limits_reject_out_of_range_values() {
+    for line in [
+        "flow_eval_max_ops = 0",
+        "flow_eval_max_ops = 10000001",
+        "flow_eval_max_ops = -1",
+        "flow_eval_max_collection_items = 0",
+        "flow_eval_max_collection_items = 1000001",
+        "flow_eval_max_reduce_bytes = 0",
+        "flow_eval_max_reduce_bytes = 1073741825",
+        "flow_eval_max_reduce_bytes = 1.5",
+    ] {
+        assert!(
+            parse(&format!("{line}\n"), Path::new(".")).is_err(),
+            "{line}"
+        );
+    }
+}
 
 #[test]
 fn runtime_keys_use_their_documented_ranges() {
@@ -17,6 +67,11 @@ fn runtime_keys_use_their_documented_ranges() {
     assert_eq!(flow.journal.max_events, 40_000);
     assert_eq!(flow.journal.max_bytes, 33_554_432);
     assert_eq!(flow.journal.on_exceed, JournalOnExceed::Compact);
+    assert_eq!(flow.journal.max_event_bytes, 64 * 1024);
+
+    let larger_events =
+        parse("flow_journal_max_event_bytes = 2097152\n", Path::new(".")).expect("parse");
+    assert_eq!(larger_events.flow().journal.max_event_bytes, 2_097_152);
 
     // journal 的两个阈值也允许 0 = 不限。
     let unlimited = parse(
@@ -78,6 +133,9 @@ fn out_of_range_values_are_rejected() {
         "flow_journal_max_events = 10000001",
         "flow_journal_max_bytes = 1073741825",
         "flow_journal_on_exceed = ignore",
+        "flow_journal_max_event_bytes = 0",
+        "flow_journal_max_event_bytes = 16777217",
+        "flow_journal_max_event_bytes = -1",
     ] {
         assert!(
             parse(&format!("{line}\n"), Path::new(".")).is_err(),

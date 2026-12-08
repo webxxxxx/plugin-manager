@@ -98,11 +98,12 @@ fn settings_get_reports_values_sources_and_metadata() {
     assert_eq!(response.status, 200, "{:?}", response.body);
     let keys = response.body["keys"].as_array().expect("keys");
     // 路由必须投影当前构建能应用的每个配置键；config_doc 的守卫保证表是诚实的，
-    // 这里再钉住投影的条数。基线 63：62 加上 `profile`（#727）。编排组（5 个键，
-    // #726）跟随 `flow`，桌面组（`close_action`）跟随 `gui`，所以 http-only 构建
-    // 两组都不出现——控制台按这个 payload 的 group 生成一个 tab。builtin 的
-    // `file` / `script` 白名单位于安全组，始终存在。
-    let optional = if cfg!(feature = "flow") { 5 } else { 0 };
+    // 这里再钉住投影的条数。基线 63：62 加上 `profile`（#727）。编排组（9 个键：
+    // #726 的 5 个加 #792 的 1 个 journal 单事件上限与 3 个求值上限）跟随 `flow`，
+    // 桌面组（`close_action`）跟随 `gui`，所以 http-only 构建两组都不出现——控制台
+    // 按这个 payload 的 group 生成一个 tab。builtin 的 `file` / `script` 白名单位于
+    // 安全组，始终存在。
+    let optional = if cfg!(feature = "flow") { 9 } else { 0 };
     let desktop = if cfg!(feature = "gui") { 1 } else { 0 };
     assert_eq!(
         keys.len(),
@@ -140,6 +141,20 @@ fn settings_get_reports_values_sources_and_metadata() {
             json!(["tick", "event"])
         );
         assert_eq!(by_key("flow_max_runs")["effective"], json!(4));
+        // #792：四个新上限进设置面，默认值就是历史常量。
+        assert_eq!(
+            by_key("flow_journal_max_event_bytes")["effective"],
+            json!(65536)
+        );
+        assert_eq!(by_key("flow_eval_max_ops")["effective"], json!(100000));
+        assert_eq!(
+            by_key("flow_eval_max_collection_items")["effective"],
+            json!(1000)
+        );
+        assert_eq!(
+            by_key("flow_eval_max_reduce_bytes")["effective"],
+            json!(1048576)
+        );
     }
     assert_eq!(log_level["editable"], true);
     assert_eq!(log_level["label"], "日志级别");

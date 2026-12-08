@@ -319,6 +319,18 @@
       }
       return { type: 'any', issues: [] };
     }
+    if (name === '$split') {
+      var splitParts = operandArray(operand, 2, '$split', context);
+      if (splitParts.issues) return { type: 'array', issues: splitParts.issues };
+      var splitIssues = infer(operand[0], withPath(context, '$split/0'))
+        .issues
+        .concat(infer(operand[1], withPath(context, '$split/1')).issues);
+      return { type: 'array', issues: splitIssues };
+    }
+    if (name === '$number') {
+      var numberOperand = infer(operand, withPath(context, '$number'));
+      return { type: 'number', issues: numberOperand.issues };
+    }
     if (name === '$from') {
       if (typeof operand !== 'string') {
         return { type: 'any', issues: [issue('editor.mapping.operator', '$from 需要 JSON Pointer 字符串', path)] };

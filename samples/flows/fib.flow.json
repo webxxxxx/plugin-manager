@@ -1,0 +1,50 @@
+{
+  "ir": "flow/2.0",
+  "id": "fib",
+  "version": "1.0.0",
+  "meta": {
+    "title": "尾递归斐波那契",
+    "desc": "用 recursion（recurse）的尾递归状态 {a,b,k} 计算 fib(n)；输入 {\"n\": N}。",
+    "tags": ["sample", "recursion"]
+  },
+  "contract": {
+    "input": {
+      "type": "object",
+      "required": ["n"],
+      "properties": {"n": {"type": "integer", "minimum": 0}}
+    },
+    "output": {"type": "integer"}
+  },
+  "interface": {},
+  "graph": {
+    "nodes": [
+      {
+        "id": "fib",
+        "kind": "recursion",
+        "mode": "recurse",
+        "in": {
+          "a": 0,
+          "b": 1,
+          "k": {"$from": "/input/n"}
+        },
+        "base": {"$le": [{"$from": "/frame/input/k"}, 0]},
+        "base_out": {"$from": "/frame/input/a"},
+        "next": {
+          "a": {"$from": "/frame/input/b"},
+          "b": {
+            "$add": [
+              {"$from": "/frame/input/a"},
+              {"$from": "/frame/input/b"}
+            ]
+          },
+          "k": {"$sub": [{"$from": "/frame/input/k"}, 1]}
+        },
+        "combine": {"$from": "/child/out"},
+        "measure": {"$from": "/frame/input/k"},
+        "max_depth": 40,
+        "max_calls": 64
+      }
+    ],
+    "edges": [{"from": "fib", "to": "fib"}]
+  }
+}

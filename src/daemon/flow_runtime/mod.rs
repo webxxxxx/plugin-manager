@@ -34,6 +34,7 @@ use crate::flow::config;
 use crate::flow::doc::FlowDoc;
 use crate::flow::engine::{Cancel, Pause};
 use crate::flow::event::{EventKind, RunFailed, RunQueued};
+use crate::flow::expr::Limits;
 use crate::flow::feed::Hub;
 use crate::flow::journal::{JournalConfig, JournalStore};
 use crate::flow::loader;
@@ -105,6 +106,8 @@ pub struct FlowRuntime {
     /// 加载期已经按这份部署档校验过定义；触发起 run 时用同一份上限，
     /// 不在调度器里另造一套口径。
     deployment: DeploymentCaps,
+    /// 表达式求值上限（`flow_eval_*`）；每条 run 的 worker 都拿这一份。
+    eval: Limits,
 }
 
 struct ActiveRun {
@@ -205,6 +208,7 @@ impl FlowRuntime {
             trigger_plans: BTreeMap::new(),
             triggers_scan_at_ms: None,
             deployment: config.deployment,
+            eval: config.flow.eval.into(),
         }
     }
 
@@ -1067,6 +1071,7 @@ impl FlowRuntime {
             hub: self.hub.clone(),
             cancel: cancel.clone(),
             pause: pause.clone(),
+            eval: self.eval,
             requests: self.worker_requests.clone(),
             wake: self.wake.clone(),
             commands: command_rx,

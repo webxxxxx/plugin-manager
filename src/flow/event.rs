@@ -20,7 +20,8 @@ use super::run::{PauseReason, RunError};
 /// 事件 schema 版本。读到别的版本按损坏处理（fail closed）。
 pub const SCHEMA: u32 = 1;
 
-/// 单行上限。超过它的值必须先写成 blob；宁可拒绝也不写一条放不下的审计。
+/// 单条事件的默认上限。journal 用 `flow_journal_max_event_bytes` 按 run 覆盖
+/// （run 创建时写进 `journal.meta`）；写端超过上限会拒绝而不是写半条审计。
 pub const MAX_EVENT_BYTES: usize = 64 * 1024;
 
 /// 一条 journal 事件。`type` + `payload` 由 [`EventKind`] 平铺在同一层。

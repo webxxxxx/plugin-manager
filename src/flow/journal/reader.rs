@@ -28,6 +28,14 @@ pub(super) struct Meta {
     /// 仍然保留的最早 seq。compact 之后等于 `snapshot_seq + 1`；只做 step
     /// 边界 snapshot 时保持 1，因为旧段还留着给审计。
     pub first_seq: u64,
+    /// 单条事件的序列化上限（#792）；run 创建时固定，读写两端都以它为准。
+    /// 旧 meta 没有这个字段时用 [`MAX_EVENT_BYTES`]。
+    #[serde(default = "default_max_event_bytes")]
+    pub max_event_bytes: usize,
+}
+
+fn default_max_event_bytes() -> usize {
+    MAX_EVENT_BYTES
 }
 
 /// 一次 snapshot 的紧凑状态。
@@ -92,6 +100,7 @@ pub(super) fn read(root: &Path, run: &str) -> Result<JournalRead, Error> {
         0 => None,
         seq => Some(load_snapshot(root, &meta, seq)?),
     };
+    let max_event_bytes = meta.max_event_bytes;
 
     let mut events = Vec::new();
     let mut truncations = Vec::new();
@@ -125,14 +134,14 @@ pub(super) fn read(root: &Path, run: &str) -> Result<JournalRead, Error> {
                 tail_dropped_bytes += bytes.len() as u64;
                 break;
             }
-            if bytes.len() > MAX_EVENT_BYTES + 1 {
+            if bytes.len() > max_event_bytes + 1 {
                 return Err(Error::Corrupt {
                     segment: path.clone(),
                     line,
                     detail: format!(
                         "line is {} bytes, limit {}",
                         bytes.len() - 1,
-                        MAX_EVENT_BYTES
+                        max_event_bytes
                     ),
                 });
             }

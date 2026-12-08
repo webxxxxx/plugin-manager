@@ -168,7 +168,21 @@ bind = 127.0.0.1:8787
 # flow_journal_max_events = 50000
 # flow_journal_max_bytes = 67108864
 # flow_journal_on_exceed = pause
-# v4 只认上面 5 个 flow 键。v1 执行器的 22 个键（flow_queue、flow_runs_per_flow、
+# 单条事件的序列化上限（#792）：节点输出随 node.succeeded 写进 journal，默认
+# 64 KiB 只够小值；要读回 1 MB 级文件并继续用 $split 聚合时调到 2097152。
+# 上限在 run 创建时写进 journal.meta，改配置只影响新 run，老 run 仍按原上限。
+# flow_journal_max_event_bytes = 65536
+# 表达式求值上限（#792）：默认值与历史上写死的常量一致，这里可以按 flow 的
+# 输入规模调高。`flow_eval_max_ops` 是一次求值的表达式节点步数（集合算子的
+# 逐项求值也计入）；`flow_eval_max_collection_items` 是 `$split`/`$map`/
+# `$filter`/`$reduce`/`$flatten`/`$join` 一次处理的项数（$split 的结果项数
+# 也受它约束）；`flow_eval_max_reduce_bytes` 是 `$reduce` 累加器的序列化
+# 字节上限。`stream.fold` 始终用默认值，不受这三个键影响。
+# 例：按行聚合 1 MB 的文本（约 14 万项）时把前两个键调高。
+# flow_eval_max_ops = 100000
+# flow_eval_max_collection_items = 1000
+# flow_eval_max_reduce_bytes = 1048576
+# v4 只认上面 9 个 flow 键。v1 执行器的 22 个键（flow_queue、flow_runs_per_flow、
 # flow_parallel_steps、flow_runs_store、flow_runs_max、flow_runs_keep_days、
 # flow_runs_ring、flow_runs_ring_bytes、flow_retention、flow_retention_loop_items、
 # flow_retention_step_output、flow_max_steps_per_run、flow_max_bytes_per_run、

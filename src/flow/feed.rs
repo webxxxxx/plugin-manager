@@ -94,6 +94,7 @@ mod tests {
                 max_bytes: 0,
                 on_exceed: OnExceed::Pause,
             },
+            ..JournalConfig::default()
         }
     }
 
@@ -105,6 +106,7 @@ mod tests {
                 max_bytes: 0,
                 on_exceed: OnExceed::Compact,
             },
+            ..JournalConfig::default()
         }
     }
 
