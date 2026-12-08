@@ -580,6 +580,9 @@ function run() {
     const html = state.render().inspector;
     assert.ok(html.includes("fv4-map-slot"), "mapping value slot");
     assert.ok(html.includes("fv4-icon-btn"), "icon buttons");
+    assert.ok(html.includes("fv4-label-icon"), "mapping label icon");
+    assert.ok(html.includes('title="可视化映射"'), "mapping icon tooltip");
+    assert.ok(!html.includes("fv4-map-visual"), "no text visual button");
     assert.ok(html.includes('data-action="open-map-dialog"'), "reference icon");
     assert.ok(html.includes('data-action="map-remove"'), "delete icon");
     assert.ok(html.includes('data-action="map-add"'), "add icon");

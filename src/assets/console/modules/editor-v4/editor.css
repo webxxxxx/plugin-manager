@@ -176,7 +176,8 @@
 .fv4-map-cuts { position:absolute; inset:0; pointer-events:none; z-index:2; }
 .fv4-map-cut { position:absolute; transform:translate(-50%,-50%); width:20px; height:20px; display:flex; align-items:center; justify-content:center; padding:0; border:1px solid var(--danger); border-radius:50%; background:#fff; color:var(--danger); font-weight:700; font-size:12px; cursor:pointer; pointer-events:auto; }
 .fv4-map-cut:hover { background:var(--danger-soft); }
-.fv4-map-visual { display:flex; justify-content:flex-end; margin:0 0 4px; }
+.fv4-field-label { display:flex; align-items:center; gap:4px; min-width:0; }
+.fv4-label-icon { width:20px; height:20px; flex:0 0 auto; font-size:12px; }
 
 /* 端口命中区：透明大圆，方便拖拽/点击连线。 */
 .fv4-port-hit { fill:#fff; fill-opacity:0; stroke:none; pointer-events:all; cursor:crosshair; }
