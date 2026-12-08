@@ -551,6 +551,29 @@ function run() {
     assert.ok(nodeState.render().inspector.includes('data-path="[&quot;join&quot;]"'), "node form back");
   }
 
+  // ---- 问题定位 ----------------------------------------------------------
+  {
+    const state = newState();
+    state.issues = [{ code: "definition", path: "", detail: "invalid definition: missing field schema" }];
+    state.clearSelection();
+    assert.equal(state.jumpToIssue(0), true);
+    assert.equal(state.selection, null, "doc issue keeps selection clear");
+    const html = state.render().inspector;
+    assert.ok(html.includes("fv4-issue-banner"), "doc issue banner");
+    assert.ok(html.includes("missing field"), "doc issue detail");
+    assert.ok(html.includes("fv4-doc-flagged"), "doc title flagged");
+
+    const nodeState = newState();
+    const node = nodeState.addNode("value");
+    nodeState.issues = [
+      { code: "flow.test", path: "/graph/nodes/" + node.id + "/join", detail: "bad join" }
+    ];
+    assert.equal(nodeState.jumpToIssue(0), true);
+    assert.equal(nodeState.selection.id, node.id, "issue selects node");
+    assert.ok(nodeState.render().inspector.includes("fv4-flagged"), "node field flagged");
+    assert.ok(nodeState.render().canvas.includes("fv4-has-issue"), "node issue class");
+  }
+
   // ---- 左侧目录：节点 / 能力 / MCP 页签，分组默认折叠 ---------------------
   {
     const state = newState();

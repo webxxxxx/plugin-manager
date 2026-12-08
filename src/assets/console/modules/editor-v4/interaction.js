@@ -843,12 +843,16 @@
       return true;
     }
     if (located.kind === 'edges') {
-      this.selection = null;
-      this.setMessage('问题在图上（' + issue.code + '），请检查连线');
+      var match = /^\/graph\/edges\/(\d+)/.exec(String(issue.path || ''));
+      this.selection = match ? { kind: 'edge', index: Number(match[1]) } : null;
+      this.highlightField = located.field || '';
+      this.setMessage('问题在图上（' + issue.code + '）');
       return true;
     }
-    this.setMessage('问题在文档级：' + issue.code);
-    return false;
+    this.selection = null;
+    this.highlightField = located.field || '';
+    this.setMessage('问题在文档级：' + (issue.detail || issue.code), true);
+    return true;
   };
 
   // ---- 试运行 ------------------------------------------------------------
