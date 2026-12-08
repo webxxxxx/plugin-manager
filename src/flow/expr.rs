@@ -255,7 +255,7 @@ fn operands<const N: usize>(
         parsed.push(Expr::parse(item)?);
     }
     // 长度已在上面校验。
-    Ok(parsed.try_into().ok().expect("operand count was checked"))
+    Ok(parsed.try_into().expect("operand count was checked"))
 }
 
 /// 求值作用域。`/nodes/<id>/out` 读的是调用方给进 `nodes` 的节点输出。
@@ -271,6 +271,10 @@ pub struct Scope<'a> {
     pub index: Option<usize>,
     /// loop 区域内的上一轮状态。
     pub state: Option<&'a Value>,
+    /// `stream.fold` 的累加值；只在 fold 表达式里可见，首个块之前是 `None`。
+    pub acc: Option<&'a Value>,
+    /// `stream.fold` 的当前块；只在 fold 表达式里可见。
+    pub chunk: Option<&'a Value>,
 }
 
 /// 求值失败的类别；`MissingPath` 是唯一能被 `$default`/`$exists` 接住的。
@@ -322,6 +326,30 @@ impl std::error::Error for EvalError {}
 pub fn eval(expr: &Expr, scope: &Scope<'_>) -> Result<Value, EvalError> {
     let mut budget = Budget { steps: 0 };
     eval_with(expr, scope, &mut budget)
+}
+
+/// `stream.fold` 的求值作用域：只读 `/acc` 与 `/chunk`，其它根不可见。
+pub fn eval_fold(
+    expression: &Expr,
+    acc: Option<&Value>,
+    chunk: &Value,
+) -> Result<Value, EvalError> {
+    static NULL: Value = Value::Null;
+    static NO_CONSTS: BTreeMap<String, Value> = BTreeMap::new();
+    static NO_NODES: BTreeMap<String, Value> = BTreeMap::new();
+    let scope = Scope {
+        input: &NULL,
+        params: &NULL,
+        consts: &NO_CONSTS,
+        nodes: &NO_NODES,
+        reply: None,
+        item: None,
+        index: None,
+        state: None,
+        acc,
+        chunk: Some(chunk),
+    };
+    eval(expression, &scope)
 }
 
 struct Budget {
@@ -509,11 +537,23 @@ fn resolve(tokens: &[String], scope: &Scope<'_>) -> Result<Value, EvalError> {
                 .ok_or_else(|| EvalError::missing("/state 不在此作用域"))?;
             walk(value, rest, "state")
         }
+        "acc" => {
+            let value = scope
+                .acc
+                .ok_or_else(|| EvalError::missing("/acc 不在此作用域"))?;
+            walk(value, rest, "acc")
+        }
+        "chunk" => {
+            let value = scope
+                .chunk
+                .ok_or_else(|| EvalError::missing("/chunk 不在此作用域"))?;
+            walk(value, rest, "chunk")
+        }
         other => Err(EvalError::missing(format!("未知路径根 {other:?}"))),
     }
 }
 
-fn walk<'a>(value: &'a Value, tokens: &[String], root: &str) -> Result<Value, EvalError> {
+fn walk(value: &Value, tokens: &[String], root: &str) -> Result<Value, EvalError> {
     let mut current = value;
     for token in tokens {
         current = match current {
@@ -649,6 +689,8 @@ mod tests {
             item: None,
             index: None,
             state: None,
+            acc: None,
+            chunk: None,
         }
     }
 

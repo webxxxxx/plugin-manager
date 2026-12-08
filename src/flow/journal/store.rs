@@ -25,6 +25,7 @@ use super::{
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// 一个数据目录下的 journal 根。构造不碰磁盘；`writer` 才打开 run 的文件。
+#[derive(Clone)]
 pub struct JournalStore {
     root: PathBuf,
     config: JournalConfig,

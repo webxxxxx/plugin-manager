@@ -55,6 +55,8 @@ pub struct RunLog {
     writer: JournalWriter,
     view: RunView,
     run_id: String,
+    /// 创建这条 run 的 store；subflow 起子 run 时复用同一份配置。
+    store: JournalStore,
 }
 
 impl RunLog {
@@ -79,6 +81,7 @@ impl RunLog {
             writer,
             view,
             run_id: run_id.to_string(),
+            store: store.clone(),
         })
     }
 
@@ -91,7 +94,13 @@ impl RunLog {
             writer,
             view,
             run_id: run_id.to_string(),
+            store: store.clone(),
         })
+    }
+
+    /// 这条 run 所属的 journal store。
+    pub fn store(&self) -> &JournalStore {
+        &self.store
     }
 
     /// 追加一条事件：先在视图副本上校验转移，通过后才写 journal。

@@ -4,11 +4,16 @@
 //! `seq`/`at` 由 journal 盖章，这里只定义形状；事件是 run 的唯一事实源，
 //! run 视图由 [`crate::flow::run::project`] 从事件重建。
 //!
-//! P1-A 进行中：执行循环接入前非 test 构建允许暂时未用；接线完成后删除豁免。
+//! 事件是 run 的唯一事实源；P1-C 增加了 `run.bound` 与
+//! `node.attempt_failed`。非 test 构建仍只由测试驱动，P4 接线后删除
+//! `mod.rs` 的 dead-code 豁免（#726）。
+
+use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::binding::ResolvedBinding;
 use super::run::{PauseReason, RunError};
 
 /// 事件 schema 版本。读到别的版本按损坏处理（fail closed）。
@@ -44,6 +49,7 @@ impl Event {
         matches!(
             self.kind,
             EventKind::RunQueued(_)
+                | EventKind::RunBound(_)
                 | EventKind::RunStarted
                 | EventKind::RunPaused(_)
                 | EventKind::RunResumed
@@ -63,6 +69,9 @@ impl Event {
 pub enum EventKind {
     #[serde(rename = "run.queued")]
     RunQueued(RunQueued),
+    /// run 起点解析出的 provider 绑定；写在 `run.started` 之前。
+    #[serde(rename = "run.bound")]
+    RunBound(RunBound),
     #[serde(rename = "run.started")]
     RunStarted,
     #[serde(rename = "run.paused")]
@@ -77,6 +86,9 @@ pub enum EventKind {
     RunCancelled(RunCancelled),
     #[serde(rename = "node.started")]
     NodeStarted(NodeStarted),
+    /// attempt 失败但还有下一次；节点保持 started，不落终态。
+    #[serde(rename = "node.attempt_failed")]
+    NodeAttemptFailed(NodeAttemptFailed),
     #[serde(rename = "node.succeeded")]
     NodeSucceeded(NodeSucceeded),
     #[serde(rename = "node.failed")]
@@ -98,9 +110,15 @@ pub struct RunQueued {
     pub input: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trigger: Option<Value>,
-    /// run 起点解析出的 bindings；飞行中不替换。
+    /// 调用方给的绑定清单（未解析）；解析结果在 `run.bound`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bindings: Option<Value>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RunBound {
+    /// `uses` → 解析结果；飞行中不替换。
+    pub bindings: BTreeMap<String, ResolvedBinding>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -145,11 +163,25 @@ pub struct NodeStarted {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct NodeAttemptFailed {
+    pub node: String,
+    /// 这次失败的 attempt 序号。
+    pub attempt: u32,
+    pub error: RunError,
+    /// 下一次派发前的退避。
+    #[serde(default)]
+    pub retry_in_ms: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct NodeSucceeded {
     pub node: String,
     pub attempt: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output: Option<Value>,
+    /// 输出来自 run 内缓存、没有派发 provider。
+    #[serde(default)]
+    pub cached: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -235,5 +267,58 @@ mod tests {
             }),
         )
         .is_barrier());
+    }
+
+    #[test]
+    fn binding_and_retry_events_round_trip() {
+        let mut bindings = std::collections::BTreeMap::new();
+        bindings.insert(
+            "echo@1".to_string(),
+            super::super::binding::ResolvedBinding {
+                provider: "test:echo".into(),
+                version: "1.0.0".into(),
+                effect: super::super::doc::Effect::Read,
+                idempotent: true,
+                stream: false,
+            },
+        );
+        let bound = Event::new(
+            2,
+            "2026-12-08T00:00:01Z".into(),
+            "r-1".into(),
+            EventKind::RunBound(RunBound {
+                bindings: bindings.clone(),
+            }),
+        );
+        assert!(bound.is_barrier());
+        let text = serde_json::to_value(&bound).expect("json");
+        assert_eq!(text["type"], "run.bound");
+        assert_eq!(
+            text["payload"]["bindings"]["echo@1"]["provider"],
+            "test:echo"
+        );
+        assert_eq!(serde_json::from_value::<Event>(text).expect("event"), bound);
+
+        let failed = Event::new(
+            3,
+            "2026-12-08T00:00:02Z".into(),
+            "r-1".into(),
+            EventKind::NodeAttemptFailed(NodeAttemptFailed {
+                node: "echo".into(),
+                attempt: 1,
+                error: RunError {
+                    class: "busy".into(),
+                    detail: "try again".into(),
+                },
+                retry_in_ms: 250,
+            }),
+        );
+        assert!(!failed.is_barrier());
+        let text = serde_json::to_value(&failed).expect("json");
+        assert_eq!(text["type"], "node.attempt_failed");
+        assert_eq!(
+            serde_json::from_value::<Event>(text).expect("event"),
+            failed
+        );
     }
 }

@@ -1,6 +1,6 @@
 //! 事件重放：SSE 与断线重连需要的「快照 + Last-Event-ID 之后的事件」。
 //!
-//! P1-A 只做库内的读取端；HTTP 传输与实时追加归 P4——那时 daemon 持有
+//! 读取端在库内；HTTP 传输与实时追加归 P4——那时 daemon 持有
 //! `RunLog`，`connect` 先把 replay 交给客户端，随后的 append 再推过去。
 
 use super::event::{Event, EventKind};
@@ -133,6 +133,7 @@ mod tests {
                 node: "a".into(),
                 attempt: 1,
                 output: None,
+                cached: false,
             }),
             AT,
         )
@@ -272,6 +273,7 @@ mod tests {
                 node: "a".into(),
                 attempt: 1,
                 output: None,
+                cached: false,
             }),
             AT,
         )

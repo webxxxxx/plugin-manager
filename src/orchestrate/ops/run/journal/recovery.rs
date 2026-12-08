@@ -461,6 +461,7 @@ impl ActiveRun {
     }
 
     /// 一个 child 的结算入口；调用方负责在 `Blocked` 时暂停 run。
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn settle_child(
         &mut self,
         id: &str,
@@ -505,7 +506,7 @@ impl ActiveRun {
                 .get(id)
                 .and_then(|step| step.loop_state.as_ref())
                 .and_then(|state| state.attempts.get(index as usize))
-                .map(|attempt| *attempt)
+                .copied()
                 .unwrap_or(0),
             _ => self.steps.get(id).map(|step| step.attempts).unwrap_or(0),
         }
