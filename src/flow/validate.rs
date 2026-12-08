@@ -36,6 +36,9 @@ impl Issue {
 
 /// 反序列化 + 静态校验；失败时一次返回全部可发现的问题。
 pub fn parse(value: Value) -> Result<FlowDoc, Vec<Issue>> {
+    if let Some(issue) = legacy(&value) {
+        return Err(vec![issue]);
+    }
     let doc: FlowDoc = serde_json::from_value(value).map_err(|error| {
         vec![Issue::new(
             "$",
@@ -48,6 +51,31 @@ pub fn parse(value: Value) -> Result<FlowDoc, Vec<Issue>> {
         Ok(doc)
     } else {
         Err(issues)
+    }
+}
+
+/// v1 文档（`flow.steps`，没有 `ir`）与 `flow/1.x` 在这里明确拒绝：
+/// 不转换、不静默升级。旧文件只能被重写成 `flow/2.0`。
+fn legacy(value: &Value) -> Option<Issue> {
+    let object = value.as_object()?;
+    match object.get("ir") {
+        Some(Value::String(ir)) if ir.starts_with("flow/2.") => None,
+        Some(Value::String(ir)) => Some(Issue::new(
+            "/ir",
+            "flow.ir",
+            format!("只支持 flow/2.0，收到 {ir}；v1 文档不迁移"),
+        )),
+        Some(_) => Some(Issue::new("/ir", "flow.ir", "ir 必须是字符串")),
+        None if object.contains_key("steps") => Some(Issue::new(
+            "/ir",
+            "flow.ir",
+            "v1 的 flow.steps 文档不再支持：只接受 flow/2.0，不转换、不迁移",
+        )),
+        None => Some(Issue::new(
+            "/ir",
+            "flow.ir",
+            "缺少 ir：只接受 flow/2.0；v1 的 flow.steps 文档不再支持",
+        )),
     }
 }
 
@@ -893,6 +921,70 @@ mod tests {
         value["ir"] = json!("flow/1.9");
         let issues = parse(value).expect_err("v1");
         assert!(issues.iter().any(|issue| issue.code == "flow.ir"));
+    }
+
+    #[test]
+    fn a_steps_document_without_ir_is_rejected_as_v1() {
+        // v1 的 `flow.steps` 文档没有 `ir`：必须在 schema 之前就明确拒绝，
+        // 不能报成「缺字段」那种让人以为补个字段就行的错误。
+        let issues = parse(json!({
+            "id": "legacy",
+            "version": "1",
+            "steps": [{"id": "s", "target": "svc.cap"}]
+        }))
+        .expect_err("v1");
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].code, "flow.ir");
+        assert!(
+            issues[0].detail.contains("flow.steps"),
+            "{}",
+            issues[0].detail
+        );
+    }
+
+    #[test]
+    fn a_document_without_ir_is_rejected() {
+        let mut value = valid();
+        value.as_object_mut().expect("object").remove("ir");
+        let issues = parse(value).expect_err("no ir");
+        assert!(issues.iter().any(|issue| issue.code == "flow.ir"));
+    }
+
+    #[test]
+    fn join_serializes_back_into_the_form_that_parses() {
+        // Join 的反序列化手写（小写字符串 + quorum 对象），序列化必须对称；
+        // 否则控制面写出的文件自己读不回来。
+        for (nodes, edges) in [
+            (
+                json!([{"id": "a", "kind": "task", "uses": "x@1", "join": "any"}]),
+                json!([]),
+            ),
+            (
+                json!([
+                    {"id": "a", "kind": "task", "uses": "x@1"},
+                    {"id": "b", "kind": "task", "uses": "x@1"},
+                    {"id": "c", "kind": "task", "uses": "x@1", "join": {"mode": "quorum", "n": 2}}
+                ]),
+                json!([{"from": "a", "to": "c"}, {"from": "b", "to": "c"}]),
+            ),
+            (
+                json!([{"id": "a", "kind": "task", "uses": "x@1"}]),
+                json!([]),
+            ),
+        ] {
+            let value = json!({
+                "ir": "flow/2.0",
+                "id": "demo",
+                "version": "1.0.0",
+                "contract": {},
+                "interface": {},
+                "graph": {"nodes": nodes, "edges": edges}
+            });
+            let doc = parse(value).expect("doc");
+            let encoded = serde_json::to_value(&doc).expect("encode");
+            let again = parse(encoded).expect("round trip");
+            assert_eq!(again, doc);
+        }
     }
 
     #[test]

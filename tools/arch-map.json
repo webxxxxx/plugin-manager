@@ -719,6 +719,7 @@
     "src/flow/journal/reader.rs": "flow",
     "src/flow/journal/tests.rs": "flow",
     "src/flow/deployment.rs": "flow",
+    "src/flow/store.rs": "flow",
     "src/flow/worker.rs": "flow",
     "src/orchestrate/model/mod.rs": "orchestrate",
     "src/orchestrate/model/expr.rs": "orchestrate",
