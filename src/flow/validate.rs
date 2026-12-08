@@ -150,6 +150,20 @@ pub fn validate(doc: &FlowDoc) -> Vec<Issue> {
                 format!("schedule 触发器 {} 缺少 cron", trigger.id),
             ));
         }
+        if trigger.kind == "cron" && trigger.cron.is_none() {
+            issues.push(Issue::new(
+                "/interface/triggers",
+                "flow.trigger",
+                format!("cron 触发器 {} 缺少表达式", trigger.id),
+            ));
+        }
+        if trigger.kind == "interval" && trigger.every_secs.is_none() {
+            issues.push(Issue::new(
+                "/interface/triggers",
+                "flow.trigger",
+                format!("interval 触发器 {} 缺少 every_secs", trigger.id),
+            ));
+        }
     }
 
     issues

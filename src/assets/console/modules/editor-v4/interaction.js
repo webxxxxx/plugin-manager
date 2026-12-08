@@ -220,7 +220,11 @@
 
   /// 直接添加一个引用已定义流的 subflow 节点。
   FlowV4EditorState.prototype.addTrigger = function () {
-    this.doc.appendAt(['interface', 'triggers'], { id: '', kind: 'schedule', cron: '', tz: '' });
+    this.doc.appendAt(['interface', 'triggers'], {
+      id: '',
+      kind: 'interval',
+      every_secs: 3600
+    });
     this.message = '已添加触发器';
     return this;
   };
