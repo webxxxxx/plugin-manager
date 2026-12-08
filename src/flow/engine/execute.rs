@@ -15,7 +15,6 @@ use super::{
 use crate::flow::binding::ResolvedBinding;
 use crate::flow::compile::Plan;
 use crate::flow::doc::FlowDoc;
-use crate::flow::event::{EventKind, RunCancelled};
 use crate::flow::run::{RunError, RunView};
 use crate::flow::runlog::RunLog;
 
@@ -74,14 +73,8 @@ pub(super) fn execute<R: CapabilityRouter>(
         Err(EngineError::Cancelled) => {
             let timed_out = run_deadline.is_some_and(|deadline| engine.clock.now_ms() >= deadline);
             let reason = if timed_out { "timeout" } else { "cancelled" };
-            engine.log.append(
-                EventKind::RunCancelled(RunCancelled {
-                    reason: Some(reason.into()),
-                }),
-                engine.epoch_ms,
-            )?;
-            engine.log.commit()?;
-            return Ok(engine.log.view().clone());
+            // 取消也是终态：与显式 cancel 同一条路径，输出保留策略照样生效。
+            return super::cancel(engine.log, Some(reason.into()), engine.epoch_ms);
         }
         Err(error) => return Err(error),
     };

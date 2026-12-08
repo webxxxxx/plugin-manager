@@ -399,11 +399,14 @@ cpu_budget_percent = 90             # 软闸 + cgroup / Job Object 硬限
 | `flow_journal_on_exceed` | pause | 超过 journal 上限时：`pause` 停在下一个安全边界等操作员 `flow.runs.compact`（`flow.runs.continue` 会先 compact 再继续），`compact` 写 snapshot/切段/删旧段，`fail` 终态失败并保留现场。 | 重启 daemon |
 | `flow_journal_max_event_bytes` | 65536（1..16777216） | 单条 journal 事件的序列化字节上限；大节点输出先写 blob（见 `flow_output_inline_bytes`），事件只留 preview + 引用，一般不必调高。内联投影也受它约束：按真实序列化后的事件判断，放不下就改走 blob，preview 也随之收缩。超过它 run 会停在 journal 不可写。上限在 run 创建时写进 `journal.meta`，改配置只影响新 run。 | 重启 daemon |
 | `flow_output_inline_bytes` | 8192（0..1048576，0 = 一律 blob） | 节点/run 输出序列化后超过它时写内容寻址 blob（`<data>/flow-runs-v4/<run>/blobs/<sha256>`），事件与 run 视图只留 `blob` 引用 + preview（默认前 8 KiB）；未超限仍内联。与单事件上限互相独立、谁先到谁生效。恢复、human 映射从 blob 读回完整值，缺失/损坏按 `journal_corrupt` 失败；子流 reply 读不回时父 run 暂停为 `paused(interrupted)` 等 `flow.recover`（ADR-0055）。视图节点 preview 合计受 256 KiB 预算约束，保证装进 1 MiB 本机帧。部署档位会夹取（edge 4096 / pc 16384 / server 65536）。 | 重启 daemon |
+| `flow_retention` | on | 输出保留与 prune 的总开关（#801）：`off` 时 loop 边界与 run 终态都不删输出、不写 `output.pruned`（调试用，blob 会持续增长）。 | 重启 daemon |
+| `flow_retention_loop_items` | failed（all / failed / none） | 成功 loop（`region.mode = loop`）到边界时释放 item 的 node output blob：`all` 全留、`failed` 只留有失败节点的 item、`none` 成功结算的 item 一个不留。写 `output.pruned(scope=loop_item)`；失败 loop 不 prune。 | 重启 daemon |
+| `flow_retention_step_output` | keep（keep / drop） | run 终态之后处理 node output blob：`keep` 全留；`drop` 删除除 run 最终输出之外的所有 node blob，写 `output.pruned(scope=step)`。run 输出本身始终保留；视图清 `blob`、保留 `preview` 并标 `pruned`，被删的 blob 端点返回 404。 | 重启 daemon |
 | `flow_eval_max_ops` | 100000（1..10000000） | 一次表达式求值的步数上限，集合算子的逐项求值也计入；`submit`/`signal` 等控制动作走同一份配置。 | 重启 daemon |
 | `flow_eval_max_collection_items` | 1000（1..1000000） | `$split`/`$map`/`$filter`/`$reduce`/`$flatten`/`$join` 一次最多处理的项数；`$split` 的结果项数同样受它约束。 | 重启 daemon |
 | `flow_eval_max_reduce_bytes` | 1048576（1..1073741824） | `$reduce` 初始值与每轮累加值的序列化字节上限；`stream.fold` 始终用默认值。 | 重启 daemon |
 
-v4 只认上面 10 个 flow 键。v1 执行器的 22 个键（`flow_queue`、`flow_runs_per_flow`、`flow_parallel_steps`、`flow_runs_store`、`flow_runs_max`、`flow_runs_keep_days`、`flow_runs_ring`、`flow_runs_ring_bytes`、`flow_retention`、`flow_retention_loop_items`、`flow_retention_step_output`、`flow_max_steps_per_run`、`flow_max_bytes_per_run`、`flow_max_run_secs`、`flow_max_eval_nodes`、`flow_max_eval_walked_bytes`、`flow_max_eval_scans`、`flow_retry_attempts`、`flow_retry_backoff_max_ms`、`flow_target_concurrency`、`flow_pause_timeout_secs`、`flow_cache_max`）已删除，不迁移；旧配置里只要还留着其中一条，daemon 启动就会明确报「已在 P4 删除」并拒绝，不会按旧语义继续运行。
+v4 只认上面 13 个 flow 键。v1 执行器的 19 个键（`flow_queue`、`flow_runs_per_flow`、`flow_parallel_steps`、`flow_runs_store`、`flow_runs_max`、`flow_runs_keep_days`、`flow_runs_ring`、`flow_runs_ring_bytes`、`flow_max_steps_per_run`、`flow_max_bytes_per_run`、`flow_max_run_secs`、`flow_max_eval_nodes`、`flow_max_eval_walked_bytes`、`flow_max_eval_scans`、`flow_retry_attempts`、`flow_retry_backoff_max_ms`、`flow_target_concurrency`、`flow_pause_timeout_secs`、`flow_cache_max`）已删除，不迁移；旧配置里只要还留着其中一条，daemon 启动就会明确报「已在 P4 删除」并拒绝，不会按旧语义继续运行。`flow_retention*` 三键随 #801 恢复为全局策略，v1 的流/step 级 `retention` 覆盖**没有**恢复（v4 IR 无该字段，需要另开票）。
 
 #### 安全
 

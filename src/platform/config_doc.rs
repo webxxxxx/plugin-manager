@@ -92,6 +92,8 @@ mod tests {
             ("close_action", _) => "tray",
             ("flow_journal_fsync", _) => "tick",
             ("flow_journal_on_exceed", _) => "pause",
+            ("flow_retention_loop_items", _) => "failed",
+            ("flow_retention_step_output", _) => "drop",
             ("host_blocking_threads", _) => "2",
             (_, Kind::Enum) => unreachable!("every enum key is listed above"),
             (_, Kind::Bytes) => "1048576",

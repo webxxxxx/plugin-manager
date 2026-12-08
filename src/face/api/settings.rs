@@ -366,6 +366,16 @@ pub(super) fn effective(
         }),
         "flow_journal_max_event_bytes" => json!(config.flow.journal.max_event_bytes),
         "flow_output_inline_bytes" => json!(config.flow.output_inline_bytes),
+        "flow_retention" => json!(config.flow.retention.enabled),
+        "flow_retention_loop_items" => json!(match config.flow.retention.loop_items {
+            crate::platform::settings::LoopItems::All => "all",
+            crate::platform::settings::LoopItems::Failed => "failed",
+            crate::platform::settings::LoopItems::None => "none",
+        }),
+        "flow_retention_step_output" => json!(match config.flow.retention.step_output {
+            crate::platform::settings::StepOutput::Keep => "keep",
+            crate::platform::settings::StepOutput::Drop => "drop",
+        }),
         "flow_eval_max_ops" => json!(config.flow.eval.max_ops),
         "flow_eval_max_collection_items" => json!(config.flow.eval.max_collection_items),
         "flow_eval_max_reduce_bytes" => json!(config.flow.eval.max_reduce_bytes),

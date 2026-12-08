@@ -49,6 +49,11 @@ impl JournalStore {
         self.config.output_inline_bytes
     }
 
+    /// 输出保留策略（#801）：loop 边界与 run 终态按它决定 prune。
+    pub fn retention(&self) -> crate::platform::settings::RetentionSettings {
+        self.config.retention
+    }
+
     /// 打开一条 run 的写入端；没有 journal 时建立 meta 与第一段。
     pub fn writer(&self, run: &str) -> Result<JournalWriter, Error> {
         valid_run_id(run)?;

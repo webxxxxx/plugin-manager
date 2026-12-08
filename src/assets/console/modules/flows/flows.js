@@ -2166,6 +2166,11 @@ function runNodes(run) {
     const outputCell = flowEl('td');
     if (node.error) {
       outputCell.appendChild(flowEl('div', 'preview bad', (node.error.class ? node.error.class + '：' : '') + (node.error.detail || '')));
+    } else if (node.pruned) {
+      // 输出保留策略（#801）：完整 blob 已删，只剩审计用的 preview；不再给
+      // 「查看完整输出」，否则只会打到 404。
+      outputCell.appendChild(flowEl('div', 'preview', '输出已按保留策略删除'));
+      if (node.preview) outputCell.appendChild(flowEl('pre', 'preview', node.preview));
     } else if (node.blob) {
       outputCell.appendChild(flowEl('pre', 'preview', node.preview || ''));
       outputCell.appendChild(fullOutputButton(run, node.blob));
@@ -2207,6 +2212,9 @@ function runResult(run) {
   }
   if (!run.blob && (run.output === undefined || run.output === null) && !run.error) {
     section.appendChild(flowEl('p', 'run-empty', 'run 还没有输出。'));
+  }
+  if (run.pruned) {
+    section.appendChild(flowEl('p', 'run-note', '部分节点的输出已按保留策略删除（只保留 preview）；run 最终输出不受影响。'));
   }
   if (run.partial) {
     const counts = failureCounts(run);

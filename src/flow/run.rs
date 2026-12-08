@@ -16,6 +16,8 @@ use super::event::{BlobRef, Event, EventKind, RecoveryAction, SCHEMA};
 use super::journal::LimitHit;
 
 mod projection;
+mod prune;
+use projection::kind_name;
 pub use projection::ProjectionError;
 
 /// run 的对外状态。`paused` 的具体原因在 [`RunView::pause_reason`]。
@@ -102,6 +104,9 @@ pub struct NodeView {
     /// 可能为空，完整值仍在 `blob` 指向的文件里。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preview: Option<String>,
+    /// 输出已按保留策略删除（#801）：`blob` 已清掉、`preview` 保留；旧 journal 为 false。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pruned: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<RunError>,
 }
@@ -176,6 +181,9 @@ pub struct RunView {
     /// blob 投影时的输出预览（完整序列化文本的前 8 KiB）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preview: Option<String>,
+    /// 至少一个节点输出被保留策略删掉（#801）；run 最终输出本身永不 prune。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pruned: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<RunError>,
     /// 有被 `on_error: continue` 容忍的失败（含区域/子流传播上来的）。
@@ -234,6 +242,7 @@ impl RunView {
             output: None,
             blob: None,
             preview: None,
+            pruned: false,
             error: None,
             partial: false,
             queued_at: Some(event.at.clone()),
@@ -295,7 +304,12 @@ pub fn apply(view: &mut RunView, event: &Event) -> Result<(), ProjectionError> {
             found: event.seq,
         });
     }
-    if view.is_terminal() && !matches!(event.kind, EventKind::JournalTruncated(_)) {
+    if view.is_terminal()
+        && !matches!(
+            event.kind,
+            EventKind::JournalTruncated(_) | EventKind::OutputPruned(_)
+        )
+    {
         return Err(ProjectionError::Unexpected {
             status: view.status,
             event: kind_name(&event.kind),
@@ -446,6 +460,7 @@ pub fn apply(view: &mut RunView, event: &Event) -> Result<(), ProjectionError> {
                     output: None,
                     blob: None,
                     preview: None,
+                    pruned: false,
                     error: None,
                 },
             );
@@ -517,6 +532,7 @@ pub fn apply(view: &mut RunView, event: &Event) -> Result<(), ProjectionError> {
                     output: None,
                     blob: None,
                     preview: None,
+                    pruned: false,
                     error: None,
                 },
             );
@@ -580,6 +596,9 @@ pub fn apply(view: &mut RunView, event: &Event) -> Result<(), ProjectionError> {
                 }
             }
         }
+        // 保留策略的逻辑删除（#801）：允许出现在运行中（loop 边界）与终态
+        // 之后（run 终态 prune；事件写在 run.succeeded 之后，与 v1 顺序一致）。
+        EventKind::OutputPruned(pruned) => prune::apply(view, pruned)?,
         // compact 把旧段折叠成 snapshot 时写下的缺口标记；视图不消费它。
         EventKind::JournalTruncated(_) => {}
     }
@@ -691,26 +710,6 @@ fn clear_pause(view: &mut RunView) {
     view.child_run = None;
     view.child_wait_id = None;
     view.journal_limit = None;
-}
-
-fn kind_name(kind: &EventKind) -> &'static str {
-    match kind {
-        EventKind::RunQueued(_) => "run.queued",
-        EventKind::RunBound(_) => "run.bound",
-        EventKind::RunStarted => "run.started",
-        EventKind::RunPaused(_) => "run.paused",
-        EventKind::RunResumed => "run.resumed",
-        EventKind::RunSucceeded(_) => "run.succeeded",
-        EventKind::RunFailed(_) => "run.failed",
-        EventKind::RunCancelled(_) => "run.cancelled",
-        EventKind::NodeStarted(_) => "node.started",
-        EventKind::NodeAttemptFailed(_) => "node.attempt_failed",
-        EventKind::NodeSucceeded(_) => "node.succeeded",
-        EventKind::NodeFailed(_) => "node.failed",
-        EventKind::NodeSkipped(_) => "node.skipped",
-        EventKind::NodeRecovered(_) => "node.recovered",
-        EventKind::JournalTruncated(_) => "journal.truncated",
-    }
 }
 
 #[cfg(test)]

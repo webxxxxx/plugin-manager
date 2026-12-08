@@ -6,9 +6,31 @@
 
 use std::fmt;
 
-use crate::flow::event::SCHEMA;
+use crate::flow::event::{EventKind, SCHEMA};
 
 use super::RunStatus;
+
+/// 事件在错误信息里的稳定名字；投影拒绝一条事件时用它解释。
+pub(super) fn kind_name(kind: &EventKind) -> &'static str {
+    match kind {
+        EventKind::RunQueued(_) => "run.queued",
+        EventKind::RunBound(_) => "run.bound",
+        EventKind::RunStarted => "run.started",
+        EventKind::RunPaused(_) => "run.paused",
+        EventKind::RunResumed => "run.resumed",
+        EventKind::RunSucceeded(_) => "run.succeeded",
+        EventKind::RunFailed(_) => "run.failed",
+        EventKind::RunCancelled(_) => "run.cancelled",
+        EventKind::NodeStarted(_) => "node.started",
+        EventKind::NodeAttemptFailed(_) => "node.attempt_failed",
+        EventKind::NodeSucceeded(_) => "node.succeeded",
+        EventKind::NodeFailed(_) => "node.failed",
+        EventKind::NodeSkipped(_) => "node.skipped",
+        EventKind::NodeRecovered(_) => "node.recovered",
+        EventKind::OutputPruned(_) => "output.pruned",
+        EventKind::JournalTruncated(_) => "journal.truncated",
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ProjectionError {

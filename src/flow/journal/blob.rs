@@ -11,18 +11,19 @@
 //! 归属是 run 目录：删除/清空 run 时连同 `blobs/` 一起删，不做跨 run GC；
 //! 启动时清扫没有 journal 的孤儿 run 目录（旧删除顺序或掉电留下的空壳）。
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
 use std::path::PathBuf;
 
 use serde_json::Value;
 
-use crate::flow::event::{blob_hex, BlobRef};
+use crate::flow::event::{blob_hex, BlobRef, EventKind};
+use crate::flow::run::RunView;
 use crate::platform::log::{record, Level};
 
 use super::store::write_atomic;
-use super::{valid_run_id, Error, JournalStore};
+use super::{valid_run_id, Error, JournalRead, JournalStore};
 
 impl JournalStore {
     /// `<journal-root>/<run>`：这条 run 的 blob 归属目录。
@@ -116,6 +117,53 @@ impl JournalStore {
         Ok(removed)
     }
 
+    /// 按这条 run 的 journal 回收输出 blob，返回删除的文件数（#801）。
+    ///
+    /// 引用归属按「当前 journal 里还有没有非 prune 的 owner」判断：
+    /// `node.succeeded` / `run.succeeded` 的 blob 各算一个 owner（run 输出是
+    /// `run`），`output.pruned` 只摘掉它点名的那一个。同一 digest 被另一个
+    /// 节点或 run 输出引用时，owner 集合非空，文件保留；只有最后一个 owner
+    /// 也被 prune 才删。snapshot 里的视图引用同样算 owner（compact 后旧事件
+    /// 可能已经不在段里）。
+    ///
+    /// 读不出 snapshot 或不认识的状态时不做删除（保守：宁留勿删）。
+    pub fn gc_run_blobs(&self, run: &str) -> Result<usize, Error> {
+        let read = self.read(run)?;
+        // 有缺口或未提交的尾巴时引用集合不可信：这一轮不删任何文件。
+        if read.gap.is_some() || read.tail_dropped_bytes > 0 {
+            return Ok(0);
+        }
+        let Some(live) = live_output_blobs(&read) else {
+            return Ok(0);
+        };
+        let dir = self.blob_dir(run);
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(0),
+            Err(error) => return Err(error.into()),
+        };
+        let mut removed = 0usize;
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            // 只碰内容寻址文件；临时文件等留给各自的失败路径清理。
+            let Some(hex) = blob_hex(name) else {
+                continue;
+            };
+            if live.contains(&hex.to_ascii_lowercase()) {
+                continue;
+            }
+            match fs::remove_file(entry.path()) {
+                Ok(()) => removed += 1,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Ok(removed)
+    }
+
     /// 清扫 journal 根下没有 journal 文件的 run 目录，返回被删掉的 run id。
     ///
     /// 旧删除顺序或掉电可能留下只有 `blobs/` 的目录：没有 journal 就再也无法
@@ -163,4 +211,61 @@ fn sha256_hex(bytes: &[u8]) -> String {
         let _ = write!(hex, "{byte:02x}");
     }
     hex
+}
+
+/// 当前 journal 仍引用的输出 digest（小写 hex）。
+///
+/// 每个输出引用按 owner 计数：`node.succeeded` 归属节点、`run.succeeded`
+/// 归属 `run`；`output.pruned` 摘掉它点名的节点 owner。snapshot 里的视图引用
+/// 也先算进来（compact 后旧事件可能已删）。snapshot 解析失败返回 `None`：
+/// 读不懂状态时不删任何文件。
+fn live_output_blobs(read: &JournalRead) -> Option<BTreeSet<String>> {
+    fn put(owners: &mut BTreeMap<String, BTreeSet<String>>, blob: &BlobRef, owner: String) {
+        if let Some(hex) = blob_hex(&blob.id) {
+            owners
+                .entry(hex.to_ascii_lowercase())
+                .or_default()
+                .insert(owner);
+        }
+    }
+    let mut owners: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    if let Some(snapshot) = &read.snapshot {
+        let view: RunView = serde_json::from_value(snapshot.state.clone()).ok()?;
+        for (id, node) in &view.nodes {
+            if let Some(blob) = &node.blob {
+                put(&mut owners, blob, format!("n:{id}"));
+            }
+        }
+        if let Some(blob) = &view.blob {
+            put(&mut owners, blob, "run".to_string());
+        }
+    }
+    for event in &read.events {
+        match &event.kind {
+            EventKind::NodeSucceeded(succeeded) => {
+                if let Some(blob) = &succeeded.blob {
+                    put(&mut owners, blob, format!("n:{}", succeeded.node));
+                }
+            }
+            EventKind::RunSucceeded(succeeded) => {
+                if let Some(blob) = &succeeded.blob {
+                    put(&mut owners, blob, "run".to_string());
+                }
+            }
+            EventKind::OutputPruned(pruned) => {
+                let owner = format!("n:{}", pruned.node);
+                for set in owners.values_mut() {
+                    set.remove(&owner);
+                }
+            }
+            _ => {}
+        }
+    }
+    Some(
+        owners
+            .into_iter()
+            .filter(|(_, set)| !set.is_empty())
+            .map(|(hex, _)| hex)
+            .collect(),
+    )
 }

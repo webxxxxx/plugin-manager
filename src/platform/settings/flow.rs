@@ -1,9 +1,10 @@
-//! v4 运行时的配置（P4，#726）：并发根 run 上限、journal 与表达式求值上限。
+//! v4 运行时的配置（P4，#726）：并发根 run 上限、journal、输出保留与表达式
+//! 求值上限。
 //!
 //! v1 的队列、每流并发、run 记录保留、重试、target 并发与缓存键都跟着 v1
-//! 执行器删除了；这里只留 v4 `FlowRuntime` 真正读取的三组。
+//! 执行器删除了；这里只留 v4 `FlowRuntime` 真正读取的四组。
 
-use super::values::parse_range;
+use super::values::{parse_bool, parse_range};
 use super::Settings;
 
 /// journal 强制事件的落盘时机（#691）。默认 `tick`：同一 tick 的强制事件
@@ -41,6 +42,72 @@ impl JournalOnExceed {
             "pause" => Some(JournalOnExceed::Pause),
             "fail" => Some(JournalOnExceed::Fail),
             _ => None,
+        }
+    }
+}
+
+/// loop 边界 item output 的保留策略（#801，随 v1 #694 恢复）。
+///
+/// - `failed`（默认，与 v1 一致）：只保留有失败节点的 item，成功 item 的
+///   blob 释放；
+/// - `all`：全部保留；
+/// - `none`：成功结算的 item 输出全部释放。
+///
+/// v4 只有 `region.mode = loop` 的每轮算一个 item；失败 loop 不 prune。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LoopItems {
+    All,
+    #[default]
+    Failed,
+    None,
+}
+
+impl LoopItems {
+    pub fn parse(value: &str) -> Option<LoopItems> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "all" => Some(LoopItems::All),
+            "failed" => Some(LoopItems::Failed),
+            "none" => Some(LoopItems::None),
+            _ => None,
+        }
+    }
+}
+
+/// run 终态 node output blob 的保留策略（#801）：`keep` 全留，`drop` 只留 run
+/// 最终输出。run 输出本身永远保留。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StepOutput {
+    #[default]
+    Keep,
+    Drop,
+}
+
+impl StepOutput {
+    pub fn parse(value: &str) -> Option<StepOutput> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "keep" => Some(StepOutput::Keep),
+            "drop" => Some(StepOutput::Drop),
+            _ => None,
+        }
+    }
+}
+
+/// 输出保留策略（#801，ADR-0065 §14）。策略键不是容量：部署档位不夹取它，
+/// 由 operator 显式选择。`enabled = false`（`flow_retention = off`）时两个
+/// 粒度都不 prune，只用于调试。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RetentionSettings {
+    pub enabled: bool,
+    pub loop_items: LoopItems,
+    pub step_output: StepOutput,
+}
+
+impl Default for RetentionSettings {
+    fn default() -> RetentionSettings {
+        RetentionSettings {
+            enabled: true,
+            loop_items: LoopItems::Failed,
+            step_output: StepOutput::Keep,
         }
     }
 }
@@ -121,6 +188,8 @@ pub struct FlowSettings {
     /// 事件与视图只留引用 + preview。0 = 一律 blob。它不保证事件放得下：
     /// 投影还会按 `max_event_bytes` 校验真实事件大小，放不下改走 blob。
     pub output_inline_bytes: usize,
+    /// 输出保留策略（#801）：loop 边界与 run 终态是否删 blob。
+    pub retention: RetentionSettings,
     /// 表达式求值上限（#792）；`submit`/`signal` 等控制动作走同一份。
     pub eval: EvalSettings,
 }
@@ -147,6 +216,11 @@ impl Settings {
             output_inline_bytes: self
                 .flow_output_inline_bytes
                 .unwrap_or(OUTPUT_INLINE_BYTES_DEFAULT) as usize,
+            retention: RetentionSettings {
+                enabled: self.flow_retention.unwrap_or(true),
+                loop_items: self.flow_retention_loop_items.unwrap_or_default(),
+                step_output: self.flow_retention_step_output.unwrap_or_default(),
+            },
             eval: EvalSettings {
                 max_ops: self.flow_eval_max_ops.unwrap_or(eval.max_ops),
                 max_collection_items: self
@@ -171,13 +245,16 @@ pub(super) fn is_key(key: &str) -> bool {
             | "flow_journal_on_exceed"
             | "flow_journal_max_event_bytes"
             | "flow_output_inline_bytes"
+            | "flow_retention"
+            | "flow_retention_loop_items"
+            | "flow_retention_step_output"
             | "flow_eval_max_ops"
             | "flow_eval_max_collection_items"
             | "flow_eval_max_reduce_bytes"
     )
 }
 
-/// P4 随 v1 执行器删除的 22 个配置键。
+/// P4 随 v1 执行器删除的 19 个配置键。
 ///
 /// 保留这张表只为了给旧文档一条明确的启动错误（「已删除」而不是笼统的
 /// `unknown key`），不是兼容或迁移层：这些键不会被解析，也不会被写回。
@@ -190,9 +267,6 @@ const REMOVED_KEYS: &[&str] = &[
     "flow_runs_keep_days",
     "flow_runs_ring",
     "flow_runs_ring_bytes",
-    "flow_retention",
-    "flow_retention_loop_items",
-    "flow_retention_step_output",
     "flow_max_steps_per_run",
     "flow_max_bytes_per_run",
     "flow_max_run_secs",
@@ -244,6 +318,40 @@ pub(super) fn parse(
         // 部署档位会在这个区间内再夹一次。
         "flow_output_inline_bytes" => parse_range(value, key, index, 0, OUTPUT_INLINE_BYTES_MAX)
             .map(|value| settings.flow_output_inline_bytes = Some(value)),
+        // #801：输出保留策略。三个键都是策略选择，不是容量，部署档位不夹取。
+        "flow_retention" => match parse_bool(value) {
+            Some(enabled) => {
+                settings.flow_retention = Some(enabled);
+                Ok(())
+            }
+            None => Err(format!(
+                "line {}: invalid flow_retention {:?} (on|off)",
+                index + 1,
+                value
+            )),
+        },
+        "flow_retention_loop_items" => match LoopItems::parse(value) {
+            Some(policy) => {
+                settings.flow_retention_loop_items = Some(policy);
+                Ok(())
+            }
+            None => Err(format!(
+                "line {}: invalid flow_retention_loop_items {:?} (all|failed|none)",
+                index + 1,
+                value
+            )),
+        },
+        "flow_retention_step_output" => match StepOutput::parse(value) {
+            Some(policy) => {
+                settings.flow_retention_step_output = Some(policy);
+                Ok(())
+            }
+            None => Err(format!(
+                "line {}: invalid flow_retention_step_output {:?} (keep|drop)",
+                index + 1,
+                value
+            )),
+        },
         "flow_journal_on_exceed" => match JournalOnExceed::parse(value) {
             Some(action) => {
                 settings.flow_journal_on_exceed = Some(action);

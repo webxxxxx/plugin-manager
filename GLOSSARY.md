@@ -292,12 +292,16 @@ _Avoid_: 子任务、子作业
 _Avoid_: 记忆化、结果缓存、预计算
 
 **journal（运行日志）**:
-每条 run 一个或多个 append-only 事件段 `<data>/flow-runs-v4/<id>.journal.<first_seq>.jsonl`，加 `<id>.journal.meta` 与 `<id>.snapshot.<seq>.json`；节点/run 输出超过内联上限时走 blob，journal 只存 `sha256:` 引用与 preview。它是 run 的权威状态：启动时从 journal 恢复，控制面与控制台只是投影（ADR-0055 / ADR-0065）。删除/清空运行数据时 journal、起跑文档快照与 `<run>/blobs/` 一起删；blob 归属 run 目录，不做跨 run GC。
+每条 run 一个或多个 append-only 事件段 `<data>/flow-runs-v4/<id>.journal.<first_seq>.jsonl`，加 `<id>.journal.meta` 与 `<id>.snapshot.<seq>.json`；节点/run 输出超过内联上限时走 blob，journal 只存 `sha256:` 引用与 preview。它是 run 的权威状态：启动时从 journal 恢复，控制面与控制台只是投影（ADR-0055 / ADR-0065）。删除/清空运行数据时 journal、起跑文档快照与 `<run>/blobs/` 一起删；blob 归属 run 目录，不做跨 run GC（run 内的输出保留/prune 见「输出保留 / prune」）。
 _Avoid_: 日志（`flows.log` 是审计线）、checkpoint
 
 **blob 投影（Blob projection）**:
 `node.succeeded` / `run.succeeded` 的输出序列化后超过 `flow_output_inline_bytes`（默认 8 KiB，0 = 一律 blob）时，完整值写 `<data>/flow-runs-v4/<run>/blobs/<sha256 hex>`，事件与 `RunView` 只留 `blob: {id, bytes}` + 前 8 KiB `preview`；未超限仍内联成 `output`。完整值按需从 `GET /api/v1/runs/{id}/blobs/{digest}` 读取；恢复/子流续跑从 blob 读回完整值，读不到按 `journal_corrupt` 失败（不拿 preview 顶替）。见 [ADR-0065](docs/adr/0065-flow-control-plane-runtime.md) §12。
-_Avoid_: 截断输出、把 preview 当完整值、blob GC（v4 只按 run 目录归属删除）
+_Avoid_: 截断输出、把 preview 当完整值
+
+**输出保留 / prune（Output retention / prune）**:
+按 `flow_retention*` 三个全局策略释放已结算输出 blob 的机制（#801）：成功 loop 到边界按 `flow_retention_loop_items`（`failed` 默认，与 v1 一致 / `all` / `none`）处理每轮 item 的 node 输出，run 终态按 `flow_retention_step_output`（`keep` 默认 / `drop`）处理 node 输出；run 最终输出永远保留，失败 loop 不 prune。只做**逻辑删除**：写一条 `output.pruned{scope, node, item, blob, reason}` 审计事件，历史事件与 journal 原样保留；视图清 `blob`、保留 `preview` 并标 `pruned`，被删的 blob 端点返回 404，控制台显示「输出已按保留策略删除」。blob 文件由按 run 的引用扫描回收：同一 digest 还被别的节点或 run 输出引用时不删。`flow_retention = off` 时完全不 prune。见 [ADR-0065](docs/adr/0065-flow-control-plane-runtime.md) §14。
+_Avoid_: 物理删除历史事件、按 digest 出现与否判活、跨 run GC
 
 **恢复（Recovery）**:
 重启后**同一条 run 继续**：run id 不变，journal 续写；`queued` 重新入队、`paused` 恢复等待、`running` 的未知节点写成 `paused(interrupted)` 等操作员裁决（`flow.runs.recover`）。重启不把带 journal 的 run 标 failed。

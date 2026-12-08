@@ -1,4 +1,5 @@
-//! 输出 blob 投影（#798）：阈值边界、恢复时读回完整值、缺失 blob 的 fail closed。
+//! 输出 blob 投影与保留策略（#798 / #801）：阈值边界、恢复时读回完整值、
+//! 缺失 blob 的 fail closed，以及 loop 边界 / run 终态的 prune 与 blob 回收。
 //!
 //! 这些用例直接走引擎 API（不经过 daemon），阈值来自 `JournalConfig`，
 //! 与生产同一条 `RunLog::append` 投影路径。
@@ -15,13 +16,14 @@ use serde_json::{json, Value};
 use crate::flow::compile::{self, Plan};
 use crate::flow::doc::FlowDoc;
 use crate::flow::engine::{drive, recover, submit, Drive, EngineError, FlowCatalog};
-use crate::flow::event::{BlobRef, RecoveryAction, RunQueued};
+use crate::flow::event::{BlobRef, EventKind, PruneScope, RecoveryAction, RunQueued};
 use crate::flow::journal::{JournalConfig, JournalStore};
 use crate::flow::policy::{CallCache, Clock};
 use crate::flow::provider::ProviderSet;
 use crate::flow::run::{NodeState, PauseReason, RunStatus, RunView};
 use crate::flow::runlog::{resolved_node_output, resolved_run_output, RunLog};
 use crate::flow::validate;
+use crate::platform::settings::{LoopItems, RetentionSettings, StepOutput};
 use crate::platform::test_support::TempDir;
 
 const AT: u64 = 1_700_000_000_000;
@@ -705,4 +707,286 @@ fn a_missing_subflow_reply_pauses_the_parent_for_recovery() {
         RunStatus::Succeeded,
         "旧 child 不会被改写"
     );
+}
+
+// ---- 输出保留与 prune（#801） ---------------------------------------------
+
+fn retention_config(output_inline_bytes: usize, retention: RetentionSettings) -> JournalConfig {
+    let mut config = config(output_inline_bytes);
+    config.retention = retention;
+    config
+}
+
+fn policy(loop_items: LoopItems, step_output: StepOutput) -> RetentionSettings {
+    RetentionSettings {
+        enabled: true,
+        loop_items,
+        step_output,
+    }
+}
+
+/// journal 里全部 prune 事件，按写入顺序。
+fn prune_events(store: &JournalStore, run: &str) -> Vec<crate::flow::event::OutputPruned> {
+    store
+        .read(run)
+        .expect("read journal")
+        .events
+        .into_iter()
+        .filter_map(|event| match event.kind {
+            EventKind::OutputPruned(pruned) => Some(pruned),
+            _ => None,
+        })
+        .collect()
+}
+
+fn blob_files(store: &JournalStore, run: &str) -> Vec<String> {
+    let dir = store.root().join(run).join("blobs");
+    let Ok(entries) = fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter_map(|entry| entry.file_name().to_str().map(str::to_string))
+        .collect()
+}
+
+/// 两轮 loop：`big` 每轮输出同一份大文本；第 2 轮还有一个被 `on_error:
+/// continue` 容忍的失败节点（值节点求值失败）。`until` 在第 2 轮开始时成立，
+/// 所以成功结算两轮后停。
+fn loop_with_failure(text: &str) -> (FlowDoc, Plan) {
+    doc(
+        json!([{
+            "id": "loop",
+            "kind": "region",
+            "mode": "loop",
+            "state": {"n": 0},
+            "until": {"$ge": [{"$from": "/state/n"}, 1]},
+            "max": 3,
+            "body": {
+                "nodes": [
+                    {"id": "start", "kind": "value", "out": {"ok": true}},
+                    {"id": "big", "kind": "value", "out": {"text": text}},
+                    {
+                        "id": "bad",
+                        "kind": "value",
+                        "on_error": "continue",
+                        "out": {"$add": ["不是数字", 1]}
+                    }
+                ],
+                "edges": [{
+                    "from": "start",
+                    "to": "bad",
+                    "when": {"$ge": [{"$from": "/state/n"}, 1]}
+                }]
+            },
+            "next": {"n": {"$add": [{"$from": "/state/n"}, 1]}}
+        }]),
+        json!([]),
+    )
+}
+
+/// `loop_items = none`：成功 loop 的每一轮 item 输出都释放，blob 文件被 GC 删掉；
+/// 包装节点（loop 自己）仍按 step_output 处理，不在这里 prune。
+#[test]
+fn loop_items_none_releases_every_item_output() {
+    let text = "n".repeat(BIG_CHARS);
+    let (doc, plan) = doc(
+        json!([{
+            "id": "loop",
+            "kind": "region",
+            "mode": "loop",
+            "state": {"n": 0},
+            "until": {"$ge": [{"$from": "/state/n"}, 1]},
+            "max": 3,
+            "body": {
+                "nodes": [
+                    {"id": "big", "kind": "value", "out": {"text": text}},
+                    {"id": "inc", "kind": "value",
+                     "out": {"n": {"$add": [{"$from": "/state/n"}, 1]}}}
+                ],
+                "edges": []
+            },
+            "next": {"n": {"$from": "/nodes/inc/out/n"}}
+        }]),
+        json!([]),
+    );
+    let dir = TempDir::new();
+    let store = JournalStore::new(
+        &dir.0,
+        retention_config(8 * 1024, policy(LoopItems::None, StepOutput::Keep)),
+    );
+    let mut log = run_log(&store);
+    let view = drive_with(&mut log, &doc, &plan, None);
+    assert_eq!(view.status, RunStatus::Succeeded);
+
+    for round in 1..=2 {
+        let node = &view.nodes[&format!("loop#{round}/big")];
+        assert!(node.pruned, "第 {round} 轮 big 应被 prune");
+        assert!(node.blob.is_none(), "pruned 节点不能再带 blob 引用");
+        assert_eq!(
+            node.preview.as_deref().map(str::len),
+            Some(8 * 1024),
+            "preview 保留（v1 口径）"
+        );
+        assert!(
+            !view.nodes[&format!("loop#{round}/inc")].pruned,
+            "没有 blob 的小输出不写 prune 事件"
+        );
+    }
+    assert!(view.pruned, "RunView 暴露 pruned");
+    assert!(!view.nodes["loop"].pruned, "loop 包装节点留给 step_output");
+    assert!(
+        blob_files(&store, "r-1").is_empty(),
+        "两个 item 的唯一 blob 已回收"
+    );
+
+    let events = prune_events(&store, "r-1");
+    assert_eq!(events.len(), 2, "{events:?}");
+    assert_eq!(events[0].scope, PruneScope::LoopItem);
+    assert_eq!(events[0].item, Some(1));
+    assert_eq!(events[0].node, "loop#1/big");
+    assert_eq!(events[0].reason, "loop_items");
+    assert!(events[0]
+        .blob
+        .as_ref()
+        .is_some_and(|blob| blob.bytes > 8 * 1024));
+    assert_eq!(events[1].item, Some(2));
+}
+
+/// `loop_items = failed`：有失败节点的 item 保留输出；成功 item 释放。
+/// 两轮 `big` 的内容相同（同一 digest），第 2 轮仍引用它，GC 不能误删。
+#[test]
+fn loop_items_failed_keeps_the_failed_round_and_never_deletes_a_shared_digest() {
+    let text = "f".repeat(BIG_CHARS);
+    let (doc, plan) = loop_with_failure(&text);
+    let dir = TempDir::new();
+    let store = JournalStore::new(
+        &dir.0,
+        retention_config(8 * 1024, policy(LoopItems::Failed, StepOutput::Keep)),
+    );
+    let mut log = run_log(&store);
+    let view = drive_with(&mut log, &doc, &plan, None);
+    assert_eq!(view.status, RunStatus::Succeeded);
+    assert!(view.nodes["loop#2/bad"].state == NodeState::Failed);
+    assert!(
+        view.nodes["loop#1/big"].pruned && view.nodes["loop#1/big"].blob.is_none(),
+        "第 1 轮没有失败节点，failed 策略下它应被释放"
+    );
+    assert!(
+        !view.nodes["loop#2/big"].pruned && view.nodes["loop#2/big"].blob.is_some(),
+        "第 2 轮有失败节点，big 的输出必须保留"
+    );
+    let kept = view.nodes["loop#2/big"].blob.clone().expect("kept blob");
+    assert_eq!(
+        resolved_node_output(&store, "r-1", &view.nodes["loop#2/big"]).expect("read kept"),
+        json!({"text": text})
+    );
+    assert_eq!(
+        blob_files(&store, "r-1"),
+        vec![kept.id.strip_prefix("sha256:").expect("hex").to_string()],
+        "同一 digest 还被第 2 轮引用，文件必须保留"
+    );
+    let events = prune_events(&store, "r-1");
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(events[0].node, "loop#1/big");
+    assert_eq!(events[0].item, Some(1));
+}
+
+/// `flow_retention = off`：loop 与终态策略都不生效，不写 prune、不删 blob。
+#[test]
+fn retention_off_keeps_every_output() {
+    let text = "o".repeat(BIG_CHARS);
+    let (doc, plan) = loop_with_failure(&text);
+    let dir = TempDir::new();
+    let store = JournalStore::new(
+        &dir.0,
+        retention_config(
+            8 * 1024,
+            RetentionSettings {
+                enabled: false,
+                loop_items: LoopItems::None,
+                step_output: StepOutput::Drop,
+            },
+        ),
+    );
+    let mut log = run_log(&store);
+    let view = drive_with(&mut log, &doc, &plan, None);
+    assert_eq!(view.status, RunStatus::Succeeded);
+    assert!(!view.pruned);
+    assert!(view.nodes.values().all(|node| !node.pruned));
+    assert!(
+        view.nodes["loop#1/big"].blob.is_some() && view.nodes["loop#2/big"].blob.is_some(),
+        "总开关 off 时两个 item 的输出都保留"
+    );
+    assert_eq!(blob_files(&store, "r-1").len(), 1, "同内容只有一份文件");
+    assert!(prune_events(&store, "r-1").is_empty());
+}
+
+/// run 终态 `step_output = drop`：node blob 删除并写 `scope = step` 的
+/// `output.pruned`；run 最终输出（这里内联）不受影响。
+#[test]
+fn step_output_drop_releases_node_blobs_at_the_terminal_state() {
+    let text = "d".repeat(BIG_CHARS);
+    let (doc, plan) = doc(
+        json!([
+            {"id": "big", "kind": "value", "out": {"text": text}},
+            {"id": "reply", "kind": "value", "out": {"done": true}}
+        ]),
+        json!([{"from": "big", "to": "reply"}]),
+    );
+    let dir = TempDir::new();
+    let store = JournalStore::new(
+        &dir.0,
+        retention_config(8 * 1024, policy(LoopItems::All, StepOutput::Drop)),
+    );
+    let mut log = run_log(&store);
+    let view = drive_with(&mut log, &doc, &plan, None);
+    assert_eq!(view.status, RunStatus::Succeeded);
+    assert_eq!(
+        view.output,
+        Some(json!({"done": true})),
+        "run 输出仍是完整值"
+    );
+    let big = &view.nodes["big"];
+    assert!(big.pruned && big.blob.is_none() && big.preview.is_some());
+    assert!(!view.nodes["reply"].pruned, "内联输出没有 blob，无需 prune");
+    assert!(view.pruned);
+    assert!(blob_files(&store, "r-1").is_empty(), "node blob 应被回收");
+    let events = prune_events(&store, "r-1");
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(events[0].scope, PruneScope::Step);
+    assert_eq!(events[0].reason, "step_output");
+    assert_eq!(events[0].node, "big");
+    assert!(events[0].item.is_none());
+}
+
+/// run 最终输出与 node 输出内容相同（同一 digest）：终态 prune 只摘掉 node
+/// 的引用，run 输出的 owner 还在，文件不能删。
+#[test]
+fn the_run_output_keeps_a_digest_that_a_pruned_node_also_referenced() {
+    let text = "s".repeat(BIG_CHARS);
+    let (doc, plan) = doc(
+        json!([{"id": "big", "kind": "value", "out": {"text": text}}]),
+        json!([]),
+    );
+    let dir = TempDir::new();
+    let store = JournalStore::new(
+        &dir.0,
+        retention_config(8 * 1024, policy(LoopItems::All, StepOutput::Drop)),
+    );
+    let mut log = run_log(&store);
+    let view = drive_with(&mut log, &doc, &plan, None);
+    assert_eq!(view.status, RunStatus::Succeeded);
+    assert!(view.nodes["big"].pruned, "node 输出引用被清掉");
+    assert!(view.blob.is_some(), "run 输出仍是 blob");
+    assert_eq!(
+        resolved_run_output(&store, &view).expect("run output"),
+        json!({"text": text})
+    );
+    assert_eq!(
+        blob_files(&store, "r-1").len(),
+        1,
+        "run 输出与 node 同 digest"
+    );
+    assert_eq!(prune_events(&store, "r-1").len(), 1);
 }

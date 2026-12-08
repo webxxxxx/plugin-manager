@@ -275,6 +275,8 @@ fn fail(log: &mut RunLog, error: EngineError, epoch_ms: u64) {
         epoch_ms,
     );
     let _ = log.commit();
+    // 终态之后按输出保留策略收口；写不进 prune 事件时 blob 原样留着。
+    let _ = engine::prune_terminal(log, epoch_ms);
 }
 
 /// worker 侧 router：把 resolve / call 送回 daemon 事件循环。

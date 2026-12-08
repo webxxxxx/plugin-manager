@@ -1133,7 +1133,6 @@ impl FlowRuntime {
         let value: Value = serde_json::from_slice(&bytes).ok()?;
         crate::flow::validate::parse(value).ok()
     }
-
     /// 恢复不了的 run 落一个终态，别让它永远挂在 queued/running 上。
     fn fail_orphan(&mut self, run: &str, class: &str, detail: &str) {
         self.log.line(
@@ -1153,6 +1152,7 @@ impl FlowRuntime {
             SystemClock.now_ms(),
         );
         let _ = log.commit();
+        let _ = crate::flow::engine::prune_terminal(&mut log, SystemClock.now_ms());
     }
 }
 

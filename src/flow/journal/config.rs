@@ -3,13 +3,16 @@
 //! `svcd.conf` 用扁平键：`flow_journal_fsync`、`flow_journal_max_events`、
 //! `flow_journal_max_bytes`、`flow_journal_on_exceed`、
 //! `flow_journal_max_event_bytes`，加上输出内联上限
-//! `flow_output_inline_bytes`（#798，与 journal 配置同一份 `FlowSettings`）。
-//! 这里与 [`crate::platform::settings::JournalSettings`] 一一对应，store 只认
-//! 这份解析后的配置。
+//! `flow_output_inline_bytes` 与输出保留三键 `flow_retention*`（#798 / #801，
+//! 与 journal 配置同一份 `FlowSettings`）。这里与
+//! [`crate::platform::settings::JournalSettings`] 一一对应，store 只认这份
+//! 解析后的配置。
 
-// 配置词汇由 platform::settings 拥有（`FlowSettings.journal` 的类型）；store
-// 只借用同一组枚举，避免两套 `tick/pause` 变体各写一份。
-pub use crate::platform::settings::{JournalFsync as FsyncMode, JournalOnExceed as OnExceed};
+// 配置词汇由 platform::settings 拥有（`FlowSettings` 的类型）；store 只借用
+// 同一组枚举，避免两套 `tick/pause` 变体各写一份。
+pub use crate::platform::settings::{
+    JournalFsync as FsyncMode, JournalOnExceed as OnExceed, RetentionSettings,
+};
 
 use crate::flow::event::MAX_EVENT_BYTES;
 
@@ -47,6 +50,10 @@ pub struct JournalConfig {
     /// 检查真实序列化后的事件，放不下就改走 blob（并压缩 preview），避免两个
     /// 配置互相独立时写出 writer 拒绝的事件。
     pub output_inline_bytes: usize,
+    /// 输出保留策略（#801）：loop 边界与 run 终态释放哪些输出 blob。
+    /// 放在这里是因为引擎每条路径都能从 `RunLog::store()` 拿到同一份配置，
+    /// 子 run 也继承同一个 store；它不写进 `journal.meta`，改配置只影响新写入。
+    pub retention: RetentionSettings,
 }
 
 impl Default for JournalConfig {
@@ -56,16 +63,18 @@ impl Default for JournalConfig {
             limit: JournalLimit::default(),
             max_event_bytes: MAX_EVENT_BYTES,
             output_inline_bytes: crate::platform::settings::OUTPUT_INLINE_BYTES_DEFAULT as usize,
+            retention: RetentionSettings::default(),
         }
     }
 }
 
 impl JournalConfig {
     /// 从 daemon 的有效配置取：journal 键 + 同一份 `FlowSettings` 里的
-    /// 输出内联上限（它不写进 `journal.meta`，每个 append 按当前配置投影）。
+    /// 输出内联上限与保留策略（两者都不写进 `journal.meta`，按当前配置生效）。
     pub fn from_flow(flow: &crate::platform::settings::FlowSettings) -> JournalConfig {
         let mut config = JournalConfig::from(flow.journal);
         config.output_inline_bytes = flow.output_inline_bytes;
+        config.retention = flow.retention;
         config
     }
 }
@@ -81,6 +90,7 @@ impl From<crate::platform::settings::JournalSettings> for JournalConfig {
             },
             max_event_bytes: settings.max_event_bytes as usize,
             output_inline_bytes: crate::platform::settings::OUTPUT_INLINE_BYTES_DEFAULT as usize,
+            retention: RetentionSettings::default(),
         }
     }
 }
