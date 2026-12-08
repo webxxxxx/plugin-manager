@@ -3512,10 +3512,13 @@ const CHECKS = [
         }
       }
       const create = functionBody(page, "openFlowCompose");
-      for (const needle of ["openV4Editor(emptyFlowDoc(id, version), {})", "[A-Za-z0-9._-]{0,63}"]) {
+      for (const needle of ["closeFlowAdd()", "openV4Editor(emptyFlowDoc('', '0.1.0'), {})"]) {
         if (!create.includes(needle)) {
           throw new Error("creating a flow no longer opens the v4 editor with a flow/2.0 document: " + needle);
         }
+      }
+      if (create.includes("openDialog(")) {
+        throw new Error("新建 flow still asks for id/version before opening the editor");
       }
       const entry = functionBody(page, "openV4Editor");
       // 编辑器全局入口必须带参数转交；页面只走这一个入口，不再有
@@ -4117,6 +4120,9 @@ const CHECKS = [
       for (const needle of ["flowRunAction(flow.id)", "actFlowRuns(flow, runAction)", "openRunHistory(flow.id)"]) {
         if (!row.includes(needle)) throw new Error("the flow row lost " + needle);
       }
+      if (row.includes("label: '只看这个流的运行'")) {
+        throw new Error("the flow row still carries the duplicate history action");
+      }
       return "the row 暂停/恢复 batches every running (or manually paused) run and reports per-run results";
     },
     mutate(page) {
@@ -4131,7 +4137,7 @@ const CHECKS = [
     run(page) {
       // 操作列「运行记录」：状态、排队时间、耗时、触发器、操作五列。
       const open = functionBody(page, "openRunHistory");
-      for (const needle of ["'运行记录 · ' + flowId", "openDialog(", "run-history", "refreshRunHistory()"]) {
+      for (const needle of ["'运行记录 · ' + flowId", "openDialog(", "run-history", "refreshRunHistory()", "width: 'min(720px, 96vw)'"]) {
         if (!open.includes(needle)) throw new Error("the run history dialog lost " + needle);
       }
       const url = functionBody(page, "runHistoryUrl");
@@ -4163,7 +4169,7 @@ const CHECKS = [
       // 运行记录弹框恢复 v1 的「清空已结束的运行记录」：按流 DELETE，确认后
       // 按 {deleted, skipped} 报告并刷新。
       const open = functionBody(page, "openRunHistory");
-      for (const needle of ["清空已结束的运行记录", "clearFlowRuns(flowId)"]) {
+      for (const needle of ["button('清空'", "clearFlowRuns(flowId)", "清空已结束的运行记录，运行中的不能删"]) {
         if (!open.includes(needle)) throw new Error("the run history dialog lost " + needle);
       }
       const clear = functionBody(page, "clearFlowRuns");
@@ -4228,8 +4234,21 @@ const CHECKS = [
         "saveFlowDefinition(nextDefinition, revision)",
         "failure.status === 409",
         "重新打开触发器编辑器",
+        "width: 'min(680px, 96vw)'",
+        "if (!triggerId) addDraft(triggerDraft(null), true)",
       ]) {
         if (!open.includes(needle)) throw new Error("the trigger editor lost " + needle);
+      }
+      if (open.includes("hint:")) {
+        throw new Error("the trigger dialog still carries the long schedule/interval hint");
+      }
+      const rowGrid = cssRule(page, ".trigger-row");
+      if (!rowGrid || !/grid-template-columns/.test(rowGrid) || !/align-items:end/.test(rowGrid)) {
+        throw new Error("trigger rows are not an aligned grid");
+      }
+      const scheduleGrid = cssRule(page, ".trigger-schedule");
+      if (!scheduleGrid || !/grid-column:3/.test(scheduleGrid) || !/grid-template-columns/.test(scheduleGrid)) {
+        throw new Error("schedule fields are not aligned in the parameter column");
       }
       const row = functionBody(page, "triggerRow");
       for (const needle of [

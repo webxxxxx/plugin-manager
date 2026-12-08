@@ -528,10 +528,8 @@ function flowRow(flow) {
     icon: 'history', label: '运行记录 ' + flow.id, title: '运行记录',
     run: function () { openRunHistory(flow.id); }
   }));
-  buttons.appendChild(rowActionButton({
-    icon: 'history', label: '只看这个流的运行', title: '在运行列表里筛选这个流',
-    run: function () { RUN_FILTER = flow.id; renderRunFilterOptions(); refreshRuns(); }
-  }));
+  // 「只看这个流的运行」与「运行记录」曾经共用 history 图标，操作列里出现
+  // 两个一模一样的时钟；筛选入口统一放到运行子页签的「按流筛选」。
   buttons.appendChild(rowActionButton({
     icon: 'remove', label: '删除定义', title: '删除这份 flow 定义', danger: true,
     run: function () { deleteFlow(flow); }
@@ -728,48 +726,9 @@ function emptyFlowDoc(id, version) {
 
 function openFlowCompose() {
   closeFlowAdd();
-  const dialog = openDialog({
-    title: '新建 flow',
-    hint: 'flow/2.0 定义先给 id 与版本，画布保存后才会写入 flows 目录。',
-    className: 'flow-new-dialog'
-  });
-  const idField = flowEl('label', 'flow-field');
-  idField.appendChild(flowEl('span', 'flow-field-name', '流 id'));
-  const idInput = document.createElement('input');
-  idInput.type = 'text';
-  idInput.placeholder = '例如 nightly-report';
-  idField.appendChild(idInput);
-  const versionField = flowEl('label', 'flow-field');
-  versionField.appendChild(flowEl('span', 'flow-field-name', '版本'));
-  const versionInput = document.createElement('input');
-  versionInput.type = 'text';
-  versionInput.value = '0.1.0';
-  versionField.appendChild(versionInput);
-  const error = flowEl('p', 'dialog-error');
-  error.hidden = true;
-  dialog.body.appendChild(idField);
-  dialog.body.appendChild(versionField);
-  dialog.body.appendChild(error);
-  const cancel = button('取消', 'ghost', function () { dialog.close(); });
-  const create = button('打开编辑器', '', function () {
-    const id = idInput.value.trim();
-    const version = versionInput.value.trim();
-    if (!/^[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}$/.test(id)) {
-      error.textContent = '流 id 只允许 1~64 个 ASCII 字母、数字、-、_、.，且不能以 . 开头';
-      error.hidden = false;
-      return;
-    }
-    if (!version) {
-      error.textContent = '版本不能为空';
-      error.hidden = false;
-      return;
-    }
-    dialog.close();
-    openV4Editor(emptyFlowDoc(id, version), {});
-  });
-  dialog.actions.appendChild(cancel);
-  dialog.actions.appendChild(create);
-  idInput.focus();
+  // 新建不再先问 id/版本：直接进编辑器，这两项在文档属性里填；id 不合法
+  // 时由保存路径上的校验兜底，不再维护第二份 id 规则。
+  openV4Editor(emptyFlowDoc('', '0.1.0'), {});
 }
 
 function uploadFlowFile(file) {
@@ -971,10 +930,8 @@ function openTriggerEditor(flowId, triggerId) {
     const revision = record && record.revision ? record.revision : null;
     const dialog = openDialog({
       title: '触发器 · ' + flowId,
-      hint: 'schedule 用 6 段 cron（秒 分 时 日 月 周）加可选固定偏移；interval 用 1–604800 秒。'
-        + '保存后立即生效；只影响自动触发，手动执行不受影响。',
       className: 'trigger-dialog',
-      width: 'min(900px, 96vw)'
+      width: 'min(680px, 96vw)'
     });
     const list = flowEl('div', 'trigger-fields');
     dialog.body.appendChild(list);
@@ -995,7 +952,9 @@ function openTriggerEditor(flowId, triggerId) {
       return handle;
     }
     definitionTriggers(definition).forEach(function (trigger) { addDraft(triggerDraft(trigger), false); });
-    // 没有触发器时不自动塞一行空行：保存就应该保持「没有触发器」。
+    // 从「+ 触发器」进来时直接带一行可填的触发器，不再先给空弹框再点一次
+    // 弹框里的「+ 触发器」；编辑已有条目时不加空行。
+    if (!triggerId) addDraft(triggerDraft(null), true);
     const focused = rows.filter(function (row) { return triggerId && row.id === triggerId; })[0];
     if (focused) focused.focus();
 
@@ -1161,14 +1120,16 @@ function openRunHistory(flowId) {
     title: '运行记录 · ' + flowId,
     hint: '按排队时间倒序，最多显示最近 ' + FLOW_RUN_LIMIT + ' 条；删除只移除记录，运行中的不能删。',
     className: 'run-history-dialog',
-    width: 'min(860px, 96vw)',
+    width: 'min(720px, 96vw)',
     onClose: function () {
       if (RUN_HISTORY && RUN_HISTORY.dialog === dialog) RUN_HISTORY = null;
     }
   });
   const box = flowEl('div', 'run-history');
   dialog.body.appendChild(box);
-  dialog.actions.appendChild(button('清空已结束的运行记录', 'ghost', function () { clearFlowRuns(flowId); }));
+  const clear = button('清空', 'ghost', function () { clearFlowRuns(flowId); });
+  clear.title = '清空已结束的运行记录，运行中的不能删';
+  dialog.actions.appendChild(clear);
   dialog.actions.appendChild(button('关闭', 'ghost', function () { dialog.close(); }));
   RUN_HISTORY = { flow: flowId, dialog: dialog, box: box, runs: [], loading: false };
   box.appendChild(flowEl('p', 'run-empty', '正在加载运行记录…'));
