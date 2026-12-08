@@ -437,8 +437,8 @@
       if (node.timeout_secs === 0) {
         issues.push(issue(at + '/timeout_secs', 'flow.human.timeout', 'timeout_secs 必须大于 0'));
       }
-      if (node.on_timeout === 'cancel') {
-        issues.push(issue(at + '/on_timeout', 'flow.human.timeout', 'v2 只支持 on_timeout: fail'));
+      if (node.on_timeout !== undefined && node.on_timeout !== 'fail' && node.on_timeout !== 'cancel') {
+        issues.push(issue(at + '/on_timeout', 'flow.human.timeout', 'on_timeout 只能是 fail 或 cancel'));
       }
     }
     if (node.kind === 'opaque') {

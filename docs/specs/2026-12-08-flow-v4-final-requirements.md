@@ -95,8 +95,8 @@
 - `subflow`：调用另一条 flow 的 capability。
 - `recursion`：`iterate` / `recurse`，恰好一条 self-edge；递归是三大平台通用特征的落脚点
   （n8n 回边循环、Dify iteration/loop、GHA reusable workflow 调用）。
-- `human`：`form.schema`，进入 `paused(wait_input)`。
-- `wait`：时间或信号。
+- `human`：`form.schema`，进入 `paused(wait_input)`；提交按 `wait_id` 幂等，`out` 映射用 `/reply` 求值。
+- `wait`：时间（`duration_ms`）或信号（`signal`）；进入 `paused(wait)`，到点或信号到达后继续。
 - `opaque`：能加载、不能执行；standalone 拒绝。
 
 边是条件唯一载体：
@@ -153,7 +153,7 @@ run 记录只是 journal 的物化视图，不是第二份真相。
 | ID | 需求 | 验收 |
 |---|---|---|
 | ENG-1 | run 异步、持久 | 启动返回 id；刷新/重启可查 |
-| ENG-2 | run 状态机 | `queued/running/succeeded/failed/cancelled`；`paused(gate/wait_input/interrupted)` |
+| ENG-2 | run 状态机 | `queued/running/succeeded/failed/cancelled`；`paused(gate/wait_input/wait/interrupted)` |
 | ENG-3 | journal 权威 | dispatch 前写 intent、完成后写 result；事件 append-only；snapshot 只做物化，可重建 |
 | ENG-4 | 事件流 | SSE 支持快照 + `Last-Event-ID` 重放 |
 | ENG-5 | 调度 | 边 `on/when`、join、region、subflow、跳过与 `partial` |
@@ -173,6 +173,33 @@ run 记录只是 journal 的物化视图，不是第二份真相。
 - `timeout` 是协作式 deadline（provider 负责中止），引擎在返回后还会检查一次，已过点按 timeout 失败；`cache` 只读、非 stream、单值 ≤1 MiB、只活在这次 `engine::run` 调用里；`stream` 沿用 v1 的 collect/fold 形状。
 - 崩溃恢复：in-flight 只读/幂等写重派发；非幂等写留在 `paused(interrupted)` 等 P3。
 - 破坏性：没有 `run.bound` 的旧 P1-A paused run 不能续跑，显式拒绝、不迁移。
+
+#### ENG-7 / ENG-8 实现口径（P3，#725）
+
+细节与取舍见 [ADR-0061](../adr/0061-human-wait-and-recovery.md)。摘要：
+
+- 暂停 reason 四种：`gate` / `wait_input` / `wait` / `interrupted`。`run.paused`
+  带 `node`、`wait_id`（一次性令牌）、`form`、`deadline_ms`、`signal`；`RunView`
+  另存 `approved` 与 `closed_waits` 两个派生态，重启后从 journal 重放。
+- gate 在派发前暂停，不写 `node.started`，一次批准只放行该节点首次派发；
+  human / wait 先写 `node.started` 再暂停。提交/信号/到时/超时在暂停态结算节点，
+  下一次 `drive` 补 `run.resumed`，进程死在两者之间也能续上。
+- human：`form.schema` 只支持 JSON Schema 编辑器子集
+  （type/enum/const/properties/required/additionalProperties/items/长度/范围），
+  不支持的断言关键字在 run 起点拒绝。提交按 `wait_id` 幂等：首次获胜，
+  已关闭令牌返回当前视图，未知令牌拒绝 `stale_wait`；`out` 映射用 `/reply` 求值。
+- wait：`duration_ms` 由注入的 `Clock` 到点自动结算，输出
+  `{"waited_ms": n}`；`signal` 等 `signal(wait_id, payload)`，节点输出就是 payload。
+- 超时：`human.timeout_secs` 到期按 `on_timeout`；`fail` 结算节点后按失败边/
+  `on_error` 走，`cancel` 直接把 run 落 `cancelled`（P0 的「只支持 fail」解除）。
+- 恢复：`running` 的 in-flight 节点按 effect/idempotency 分流——只读与幂等写自动
+  重派发，非幂等写与 subflow 留在 `paused(interrupted)`；`recover(node,
+  retry|fail|success)` 写 `node.recovered`，retry 保留 attempts，success 必带
+  显式 output；全部裁决完自动继续。
+- 取消：`run.cancelled` 把 started 节点结算为 `cancelled`，重复取消返回当前视图；
+  `Cancel` 令牌在派发边界协作式生效。
+- 边界：暂停只保证根图与 `sequence`/`parallel` region body；迭代 body 与子流
+  目标里的暂停在 run 起点拒绝，帧坐标与跨 run 暂停传播转 #731。
 
 ### 3.3 编辑器
 
@@ -248,11 +275,13 @@ run 记录只是 journal 的物化视图，不是第二份真相。
 |---|---|---|
 | P0 | 文档、校验、Plan、哈希；`flow validate` v2 | **已完成**，提交 `059b320b`、`5f2bedea`，`src/flow` 26 tests |
 | P1-A | run 状态机 + **journal** + SSE 事件流 | **已完成**（#720，merge `5b715d40`） |
-| P1-B | scheduler：边/join/region/subflow | 未开始 |
-| P1-C | capability router：bindings/retry/cache/stream | **已完成**（#722） |
+| P1-B | scheduler：边/join/region/subflow | **已完成**（#721，merge `53d866d2`） |
+| P1-C | capability router：bindings/retry/cache/stream | **已完成**（#722，merge `9799baa1`） |
+| P1-D | recursion 引擎执行（iterate / recurse / self-edge） | **已完成**（#728，merge `a47e1d33`） |
+| P1-E | recursion loader 组检查（SCC / 基例 / 版本闭环） | **已完成**（#729，merge `f8cd3ae2`） |
 | P2-A | 编辑器模型层与参数映射数据层 | **已完成**（#723） |
 | P2-B | 画布/属性/映射交互/试运行 | **已完成**（#724） |
-| P3 | human/wait、幂等提交、恢复 | 未开始 |
+| P3 | human/wait、幂等提交、恢复 | **已完成**（#725） |
 | P4 | 控制面/console 切换，删除旧引擎与 v1 编辑器 | 未开始 |
 | P5 | edge 预算、worker seam | 未开始 |
 

@@ -9,7 +9,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::doc::{
-    Edge, EdgeOn, FlowDoc, Graph, HumanNode, Join, Node, OnTimeout, RegionMode, TaskNode, WaitFor,
+    Edge, EdgeOn, FlowDoc, Graph, HumanNode, Join, Node, RegionMode, TaskNode, WaitFor,
 };
 use super::stream::StreamPolicy;
 
@@ -743,13 +743,6 @@ fn validate_human(human: &HumanNode, path: &str, issues: &mut Vec<Issue>) {
             format!("{path}/timeout_secs"),
             "flow.human.timeout",
             "timeout_secs 必须大于 0",
-        ));
-    }
-    if human.on_timeout == OnTimeout::Cancel {
-        issues.push(Issue::new(
-            format!("{path}/on_timeout"),
-            "flow.human.timeout",
-            "v2 只支持 on_timeout: fail",
         ));
     }
 }

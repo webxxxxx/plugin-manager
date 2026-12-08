@@ -6,14 +6,14 @@
 //!
 //! P1-A 进行中：执行循环接入前非 test 构建允许暂时未用；接线完成后删除豁免。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::binding::ResolvedBinding;
-use super::event::{Event, EventKind, SCHEMA};
+use super::event::{Event, EventKind, RecoveryAction, SCHEMA};
 
 /// run 的对外状态。`paused` 的具体原因在 [`RunView::pause_reason`]。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -44,6 +44,8 @@ pub enum PauseReason {
     Gate,
     /// `human` 节点等表单。
     WaitInput,
+    /// `wait` 节点等时间或信号。
+    Wait,
     /// 崩溃恢复时未决的派发。
     Interrupted,
 }
@@ -63,6 +65,10 @@ pub enum NodeState {
     Succeeded,
     Failed,
     Skipped,
+    /// 操作员选了 `retry`：等下一次派发，attempts 保留。
+    Pending,
+    /// run 被取消时仍未结算的节点。
+    Cancelled,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -85,10 +91,26 @@ pub struct RunView {
     pub status: RunStatus,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pause_reason: Option<PauseReason>,
+    /// 暂停所在的节点。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pause_node: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wait_id: Option<String>,
+    /// human 表单 schema，原样来自 `run.paused`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub deadline: Option<String>,
+    pub form: Option<Value>,
+    /// 超时/wait 的绝对毫秒时间。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deadline_ms: Option<u64>,
+    /// wait 的信号名。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signal: Option<String>,
+    /// gate 已批准的节点：同一节点后续派发不再暂停。
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub approved: BTreeSet<String>,
+    /// 已经消费的暂停令牌；重复提交据此幂等。
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub closed_waits: BTreeSet<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input: Option<Value>,
     /// 调用方给的绑定清单（未解析）；`run.queued` 里的原样视图。
@@ -127,8 +149,13 @@ impl RunView {
             version: queued.version.clone(),
             status: RunStatus::Queued,
             pause_reason: None,
+            pause_node: None,
             wait_id: None,
-            deadline: None,
+            form: None,
+            deadline_ms: None,
+            signal: None,
+            approved: BTreeSet::new(),
+            closed_waits: BTreeSet::new(),
             input: queued.input.clone(),
             requested_bindings: queued.bindings.clone(),
             bindings: None,
@@ -208,14 +235,24 @@ pub fn apply(view: &mut RunView, event: &Event) -> Result<(), ProjectionError> {
         EventKind::RunPaused(paused) => {
             transition(view, RunStatus::Running, RunStatus::Paused, "run.paused")?;
             view.pause_reason = Some(paused.reason);
+            view.pause_node = paused.node.clone();
             view.wait_id = paused.wait_id.clone();
-            view.deadline = paused.deadline.clone();
+            view.form = paused.form.clone();
+            view.deadline_ms = paused.deadline_ms;
+            view.signal = paused.signal.clone();
         }
         EventKind::RunResumed => {
             transition(view, RunStatus::Paused, RunStatus::Running, "run.resumed")?;
-            view.pause_reason = None;
-            view.wait_id = None;
-            view.deadline = None;
+            // gate 的批准靠暂停状态推导：一次批准只放行该节点的首次派发。
+            if view.pause_reason == Some(PauseReason::Gate) {
+                if let Some(node) = view.pause_node.clone() {
+                    view.approved.insert(node);
+                }
+            }
+            if let Some(wait_id) = view.wait_id.clone() {
+                view.closed_waits.insert(wait_id);
+            }
+            clear_pause(view);
         }
         EventKind::RunSucceeded(succeeded) => {
             transition(
@@ -238,6 +275,8 @@ pub fn apply(view: &mut RunView, event: &Event) -> Result<(), ProjectionError> {
             ensure_no_in_flight(view)?;
             view.status = RunStatus::Failed;
             view.error = Some(failed.error.clone());
+            close_wait(view);
+            clear_pause(view);
         }
         EventKind::RunCancelled(cancelled) => {
             if view.is_terminal() {
@@ -246,7 +285,15 @@ pub fn apply(view: &mut RunView, event: &Event) -> Result<(), ProjectionError> {
                     event: "run.cancelled",
                 });
             }
-            ensure_no_in_flight(view)?;
+            // 取消是即时终态：还没结算的 started 节点在投影里统一记 cancelled，
+            // 不再要求调用方先逐个写 node.* 事件（P3 的取消语义）。
+            for node in view.nodes.values_mut() {
+                if node.state == NodeState::Started {
+                    node.state = NodeState::Cancelled;
+                }
+            }
+            close_wait(view);
+            clear_pause(view);
             view.status = RunStatus::Cancelled;
             if let Some(reason) = &cancelled.reason {
                 view.error = Some(RunError {
@@ -291,7 +338,7 @@ pub fn apply(view: &mut RunView, event: &Event) -> Result<(), ProjectionError> {
             node.error = Some(failed.error.clone());
         }
         EventKind::NodeSucceeded(succeeded) => {
-            require_running(view, "node.succeeded")?;
+            require_settling(view, &succeeded.node, "node.succeeded")?;
             let node = running_node(view, &succeeded.node, "node.succeeded")?;
             if node.attempts != succeeded.attempt {
                 return Err(ProjectionError::Node {
@@ -304,7 +351,7 @@ pub fn apply(view: &mut RunView, event: &Event) -> Result<(), ProjectionError> {
             node.output = succeeded.output.clone();
         }
         EventKind::NodeFailed(failed) => {
-            require_running(view, "node.failed")?;
+            require_settling(view, &failed.node, "node.failed")?;
             let node = running_node(view, &failed.node, "node.failed")?;
             if node.attempts != failed.attempt {
                 return Err(ProjectionError::Node {
@@ -334,6 +381,65 @@ pub fn apply(view: &mut RunView, event: &Event) -> Result<(), ProjectionError> {
                     error: None,
                 },
             );
+        }
+        EventKind::NodeRecovered(recovered) => {
+            if view.status != RunStatus::Paused
+                || view.pause_reason != Some(PauseReason::Interrupted)
+            {
+                return Err(ProjectionError::Unexpected {
+                    status: view.status,
+                    event: "node.recovered",
+                });
+            }
+            let Some(node) = view.nodes.get_mut(&recovered.node) else {
+                return Err(ProjectionError::Node {
+                    node: recovered.node.clone(),
+                    event: "node.recovered",
+                    detail: "节点没有 started 记录".into(),
+                });
+            };
+            if node.state != NodeState::Started || node.attempts != recovered.attempt {
+                return Err(ProjectionError::Node {
+                    node: recovered.node.clone(),
+                    event: "node.recovered",
+                    detail: format!(
+                        "只能裁决 started 的当前 attempt（状态 {:?} / attempt {}）",
+                        node.state, node.attempts
+                    ),
+                });
+            }
+            let note = recovered.note.clone().unwrap_or_default();
+            match recovered.action {
+                RecoveryAction::Retry => {
+                    // 保留 attempts：下一次派发接着递增，重试预算不重置。
+                    node.state = NodeState::Pending;
+                    node.output = None;
+                    node.error = None;
+                }
+                RecoveryAction::Fail => {
+                    node.state = NodeState::Failed;
+                    node.error = Some(RunError {
+                        class: "interrupted".into(),
+                        detail: if note.is_empty() {
+                            "interrupted, recovered by operator".into()
+                        } else {
+                            format!("interrupted, recovered by operator: {note}")
+                        },
+                    });
+                }
+                RecoveryAction::Success => {
+                    let Some(output) = recovered.output.clone() else {
+                        return Err(ProjectionError::Node {
+                            node: recovered.node.clone(),
+                            event: "node.recovered",
+                            detail: "success 必须带显式 output".into(),
+                        });
+                    };
+                    node.state = NodeState::Succeeded;
+                    node.output = Some(output);
+                    node.error = None;
+                }
+            }
         }
         // compact 把旧段折叠成 snapshot 时写下的缺口标记；视图不消费它。
         EventKind::JournalTruncated(_) => {}
@@ -367,6 +473,30 @@ fn require_running(view: &RunView, event: &'static str) -> Result<(), Projection
         });
     }
     Ok(())
+}
+
+/// 暂停中的 human/wait 节点可以被提交、信号或超时结算：这是暂停的正常出口。
+fn require_settling(
+    view: &RunView,
+    node: &str,
+    event: &'static str,
+) -> Result<(), ProjectionError> {
+    if view.status == RunStatus::Running {
+        return Ok(());
+    }
+    if view.status == RunStatus::Paused
+        && matches!(
+            view.pause_reason,
+            Some(PauseReason::WaitInput | PauseReason::Wait)
+        )
+        && view.pause_node.as_deref() == Some(node)
+    {
+        return Ok(());
+    }
+    Err(ProjectionError::Unexpected {
+        status: view.status,
+        event,
+    })
 }
 
 fn running_node<'a>(
@@ -405,6 +535,22 @@ fn ensure_no_in_flight(view: &RunView) -> Result<(), ProjectionError> {
     Ok(())
 }
 
+/// 把当前暂停令牌记入已消费集合；幂等提交靠它区分「重复投递」与「过期令牌」。
+fn close_wait(view: &mut RunView) {
+    if let Some(wait_id) = view.wait_id.clone() {
+        view.closed_waits.insert(wait_id);
+    }
+}
+
+fn clear_pause(view: &mut RunView) {
+    view.pause_reason = None;
+    view.pause_node = None;
+    view.wait_id = None;
+    view.form = None;
+    view.deadline_ms = None;
+    view.signal = None;
+}
+
 fn kind_name(kind: &EventKind) -> &'static str {
     match kind {
         EventKind::RunQueued(_) => "run.queued",
@@ -420,6 +566,7 @@ fn kind_name(kind: &EventKind) -> &'static str {
         EventKind::NodeSucceeded(_) => "node.succeeded",
         EventKind::NodeFailed(_) => "node.failed",
         EventKind::NodeSkipped(_) => "node.skipped",
+        EventKind::NodeRecovered(_) => "node.recovered",
         EventKind::JournalTruncated(_) => "journal.truncated",
     }
 }
@@ -558,9 +705,11 @@ mod tests {
                 3,
                 EventKind::RunPaused(RunPaused {
                     reason: PauseReason::WaitInput,
+                    node: Some("approve".into()),
                     wait_id: Some("w-1".into()),
                     form: Some(json!({"type": "object"})),
-                    deadline: None,
+                    deadline_ms: Some(1),
+                    signal: None,
                 }),
             ),
         ];
@@ -571,6 +720,108 @@ mod tests {
         apply(&mut view, &event(4, EventKind::RunResumed)).expect("resume");
         assert_eq!(view.status, RunStatus::Running);
         assert_eq!(view.pause_reason, None);
+        assert!(view.closed_waits.contains("w-1"));
+    }
+
+    #[test]
+    fn cancel_settles_started_nodes_and_closes_the_wait() {
+        let events = vec![
+            queued(),
+            event(2, EventKind::RunStarted),
+            event(3, started("approve", 1)),
+            event(
+                4,
+                EventKind::RunPaused(RunPaused {
+                    reason: PauseReason::WaitInput,
+                    node: Some("approve".into()),
+                    wait_id: Some("approve#1".into()),
+                    form: Some(json!({"type": "object"})),
+                    deadline_ms: None,
+                    signal: None,
+                }),
+            ),
+            event(
+                5,
+                EventKind::RunCancelled(RunCancelled {
+                    reason: Some("user".into()),
+                }),
+            ),
+        ];
+        let view = project(&events).expect("view");
+        assert_eq!(view.status, RunStatus::Cancelled);
+        assert_eq!(view.nodes["approve"].state, NodeState::Cancelled);
+        assert!(view.closed_waits.contains("approve#1"));
+        assert_eq!(view.pause_reason, None);
+    }
+
+    #[test]
+    fn recovery_decisions_settle_an_interrupted_node() {
+        fn interrupted() -> Vec<Event> {
+            vec![
+                queued(),
+                event(2, EventKind::RunStarted),
+                event(3, started("send", 1)),
+                event(
+                    4,
+                    EventKind::RunPaused(RunPaused {
+                        reason: PauseReason::Interrupted,
+                        node: Some("send".into()),
+                        wait_id: None,
+                        form: None,
+                        deadline_ms: None,
+                        signal: None,
+                    }),
+                ),
+            ]
+        }
+        let retry = event(
+            5,
+            EventKind::NodeRecovered(crate::flow::event::NodeRecovered {
+                node: "send".into(),
+                attempt: 1,
+                action: RecoveryAction::Retry,
+                output: None,
+                note: None,
+            }),
+        );
+        let mut events = interrupted();
+        events.push(retry);
+        let view = project(&events).expect("retry");
+        assert_eq!(view.nodes["send"].state, NodeState::Pending);
+        assert_eq!(view.nodes["send"].attempts, 1);
+
+        let mut events = interrupted();
+        events.push(event(
+            5,
+            EventKind::NodeRecovered(crate::flow::event::NodeRecovered {
+                node: "send".into(),
+                attempt: 1,
+                action: RecoveryAction::Fail,
+                output: None,
+                note: Some("manual".into()),
+            }),
+        ));
+        let view = project(&events).expect("fail");
+        assert_eq!(view.nodes["send"].state, NodeState::Failed);
+        assert!(view.nodes["send"]
+            .error
+            .as_ref()
+            .is_some_and(|error| error.detail.contains("manual")));
+
+        let mut events = interrupted();
+        events.push(event(
+            5,
+            EventKind::NodeRecovered(crate::flow::event::NodeRecovered {
+                node: "send".into(),
+                attempt: 1,
+                action: RecoveryAction::Success,
+                output: Some(json!({"ok": true})),
+                note: None,
+            }),
+        ));
+        let view = project(&events).expect("success");
+        assert_eq!(view.nodes["send"].state, NodeState::Succeeded);
+        assert_eq!(view.nodes["send"].output, Some(json!({"ok": true})));
     }
 
     #[test]
@@ -639,9 +890,11 @@ mod tests {
                 3,
                 EventKind::RunPaused(RunPaused {
                     reason: PauseReason::Interrupted,
+                    node: None,
                     wait_id: None,
                     form: None,
-                    deadline: None,
+                    deadline_ms: None,
+                    signal: None,
                 }),
             ),
             event(

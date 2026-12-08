@@ -15,7 +15,7 @@ use crate::flow::event::{EventKind, NodeStarted, RunQueued};
 use crate::flow::journal::{FsyncMode, JournalConfig, JournalLimit, JournalStore, OnExceed};
 use crate::flow::policy::{CallCache, SystemClock};
 use crate::flow::provider::{CallContext, CallError, Retry};
-use crate::flow::run::{NodeState, RunError, RunStatus, RunView};
+use crate::flow::run::{NodeState, PauseReason, RunError, RunStatus, RunView};
 use crate::flow::runlog::{replay, RunLog};
 use crate::flow::validate;
 use crate::platform::test_support::TempDir;
@@ -629,7 +629,7 @@ fn a_subflow_runs_a_child_run_from_the_catalog() {
     .expect("run");
     assert_eq!(view.nodes["s"].output, Some(json!({"r": 7})));
 
-    let child_view = replay(&fixture.store, "r-1.1.demo").expect("child journal");
+    let child_view = replay(&fixture.store, "r-1.s.1.demo").expect("child journal");
     assert_eq!(child_view.status, RunStatus::Succeeded);
     assert_eq!(child_view.output, Some(json!({"y": 7})));
 }
@@ -709,9 +709,13 @@ fn a_map_item_that_skips_a_previously_run_node_stays_consistent() {
 }
 
 #[test]
-fn unsupported_nodes_are_rejected_before_any_event() {
+fn opaque_nodes_are_rejected_before_any_event() {
     let (doc, plan) = doc(
-        json!([{"id": "ask", "kind": "human", "form": {"schema": {}}}]),
+        json!([{
+            "id": "x",
+            "kind": "opaque",
+            "origin": {"format": "n8n", "type": "http"}
+        }]),
         json!([]),
     );
     let fixture = fixture();
@@ -723,7 +727,7 @@ fn unsupported_nodes_are_rejected_before_any_event() {
 }
 
 #[test]
-fn a_gate_policy_is_rejected_before_any_event() {
+fn a_gate_policy_pauses_before_any_dispatch() {
     let (doc, plan) = doc(
         json!([{
             "id": "t",
@@ -735,9 +739,10 @@ fn a_gate_policy_is_rejected_before_any_event() {
     );
     let fixture = fixture();
     let mut log = start(&fixture, Value::Null);
-    let error = drive(&mut log, &doc, &plan, &mut FakeRouter::ok(Value::Null)).expect_err("gate");
-    assert!(matches!(error, EngineError::Unsupported(_)));
-    assert_eq!(fixture.store.read("r-1").expect("read").events.len(), 1);
+    let view = drive(&mut log, &doc, &plan, &mut FakeRouter::ok(Value::Null)).expect("gate");
+    assert_eq!(view.status, RunStatus::Paused);
+    assert_eq!(view.pause_reason, Some(PauseReason::Gate));
+    assert_eq!(view.nodes.len(), 0);
 }
 
 #[test]
