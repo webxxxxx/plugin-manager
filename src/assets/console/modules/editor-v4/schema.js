@@ -289,7 +289,9 @@
     { op: '$reduce', label: '归约', detail: '三个操作数：数组、初始值、归约表达式（/acc、/item、/index）', example: '{"$reduce": [{"$from": "/input/items"}, 0, {"$add": [{"$from": "/acc"}, {"$from": "/item/n"}]}]}' },
     { op: '$flatten', label: '展平', detail: '一层展平数组的数组', example: '{"$flatten": [[1, 2], [3]]}' },
     { op: '$join', label: '连接字符串', detail: '两个操作数：字符串数组、分隔符', example: '{"$join": [["a", "b"], "-"]}' },
-    { op: '$concat', label: '拼接字符串', detail: '多个字符串操作数按顺序拼接', example: '{"$concat": ["a", "-", "b"]}' }
+    { op: '$concat', label: '拼接字符串', detail: '多个字符串操作数按顺序拼接', example: '{"$concat": ["a", "-", "b"]}' },
+    { op: '$split', label: '切分字符串', detail: '两个操作数：文本、非空分隔符；返回字符串数组，项数受求值集合上限约束', example: '{"$split": [{"$from": "/nodes/file/out/text"}, ","]}' },
+    { op: '$number', label: '转数字', detail: 'JSON number 原样返回；数字字符串先按整数、再按小数解析', example: '{"$number": {"$from": "/item"}}' }
   ];
 
   global.FlowV4Schema = {

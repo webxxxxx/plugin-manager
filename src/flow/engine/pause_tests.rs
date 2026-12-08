@@ -17,7 +17,7 @@ use crate::flow::engine::{
 use crate::flow::event::{
     EventKind, NodeStarted, NodeSucceeded, RecoveryAction, RunBound, RunQueued,
 };
-use crate::flow::journal::{FsyncMode, JournalConfig, JournalLimit, JournalStore, OnExceed};
+use crate::flow::journal::{JournalConfig, JournalStore};
 use crate::flow::policy::{CallCache, Clock};
 use crate::flow::provider::stub::{decl, transient, ScriptedProvider};
 use crate::flow::provider::{CallContext, CallError, Provider, ProviderDecl, ProviderSet};
@@ -55,14 +55,10 @@ impl Clock for FakeClock {
 }
 
 fn config() -> JournalConfig {
-    JournalConfig {
-        fsync: FsyncMode::Tick,
-        limit: JournalLimit {
-            max_events: 0,
-            max_bytes: 0,
-            on_exceed: OnExceed::Pause,
-        },
-    }
+    let mut config = JournalConfig::default();
+    config.limit.max_events = 0;
+    config.limit.max_bytes = 0;
+    config
 }
 
 fn doc(nodes: Value, edges: Value) -> (FlowDoc, Plan) {

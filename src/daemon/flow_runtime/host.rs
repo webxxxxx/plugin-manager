@@ -55,6 +55,26 @@ pub(in crate::daemon) enum CallMessage {
     Done(Result<Value, CallError>),
 }
 
+/// `uses` 里的能力名（去掉 `@<major>` 后缀）。
+fn uses_capability(uses: &str) -> &str {
+    uses.rsplit_once('@')
+        .map(|(capability, _)| capability)
+        .unwrap_or(uses)
+}
+
+/// 把 `uses` 的能力名归一到 provider 契约里的裸名。
+///
+/// 契约只存裸能力名（`file` 服务的 `read`）；编辑器与文档还允许写
+/// `<service>.<capability>`（`file.read`）。前缀与 provider 不一致时原样保留，
+/// 让契约检查报出写错的那条 `uses`，而不是猜一个近似能力。
+fn capability_name<'a>(provider: &str, capability: &'a str) -> &'a str {
+    capability
+        .strip_prefix(provider)
+        .and_then(|rest| rest.strip_prefix('.'))
+        .filter(|rest| !rest.is_empty())
+        .unwrap_or(capability)
+}
+
 /// `uses: "<capability>@<major>"` → provider 声明。
 ///
 /// 规则（ADR-0058 的宿主侧实现）：
@@ -68,7 +88,7 @@ pub(super) fn resolve(
     uses: &str,
     bindings: &Bindings,
 ) -> Result<ResolvedBinding, RunError> {
-    let Some((capability, _major)) = uses.rsplit_once('@') else {
+    let Some(capability) = uses.rsplit_once('@').map(|(capability, _)| capability) else {
         return Err(RunError {
             class: "binding_invalid".to_string(),
             detail: format!("uses {uses:?} 必须是 <capability>@<major>"),
@@ -82,7 +102,8 @@ pub(super) fn resolve(
     };
     let provider = request.provider.clone();
     if provider == management::SERVICE {
-        let Some(tool) = management::find(capability) else {
+        let name = capability_name(management::SERVICE, capability);
+        let Some(tool) = management::find(name) else {
             return Err(RunError {
                 class: CLASS_CONTRACT.to_string(),
                 detail: format!("svcd 没有管理工具 {capability}"),
@@ -105,10 +126,8 @@ pub(super) fn resolve(
             detail: format!("provider {provider:?} 没有注册"),
         });
     };
-    let Some(declared) = service
-        .contract
-        .capability(&CapabilityName::new(capability))
-    else {
+    let name = capability_name(&provider, capability);
+    let Some(declared) = service.contract.capability(&CapabilityName::new(name)) else {
         return Err(RunError {
             class: CLASS_CONTRACT.to_string(),
             detail: format!("provider {provider:?} 的契约里没有能力 {capability:?}"),
@@ -171,12 +190,10 @@ pub(super) fn call(
         deadline_ms,
         reply,
     } = request;
-    let capability = uses
-        .rsplit_once('@')
-        .map(|(capability, _)| capability.to_string())
-        .unwrap_or_else(|| uses.clone());
+    let capability = uses_capability(&uses).to_string();
     if binding.provider == management::SERVICE {
-        let Some(tool) = management::find(&capability) else {
+        let name = capability_name(management::SERVICE, &capability);
+        let Some(tool) = management::find(name) else {
             let _ = reply.send(CallMessage::Done(Err(CallError::never(
                 "provider_unknown",
                 format!("svcd 没有管理工具 {capability}"),
@@ -207,10 +224,8 @@ pub(super) fn call(
         return;
     };
     // 绑定是 run 起点的快照；provider 在 run 期间变了就不能再派发。
-    let changed = match target
-        .contract
-        .capability(&CapabilityName::new(&capability))
-    {
+    let name = capability_name(&binding.provider, &capability);
+    let changed = match target.contract.capability(&CapabilityName::new(name)) {
         None => true,
         Some(declared) => {
             target.contract.version != binding.version
@@ -243,7 +258,7 @@ pub(super) fn call(
     } else {
         None
     };
-    let invocation = Invocation::new(capability, input, timeout).with_caller(Caller::Flow(flow));
+    let invocation = Invocation::new(name, input, timeout).with_caller(Caller::Flow(flow));
     // 插件 slot 的回复是 MCP tools/call 结果，不是能力值；launcher 已经回值。
     let slot_reply = target.impl_ref.is_none();
     let immediate = reply.clone();
@@ -398,5 +413,17 @@ mod tests {
             step_value(json!({"version":"0.1"})).expect("value"),
             json!({"version":"0.1"})
         );
+    }
+
+    #[test]
+    fn both_qualified_and_bare_capability_names_resolve_to_the_contract_name() {
+        assert_eq!(uses_capability("file.read@0"), "file.read");
+        assert_eq!(uses_capability("read"), "read");
+        assert_eq!(capability_name("file", "file.read"), "read");
+        assert_eq!(capability_name("file", "read"), "read");
+        assert_eq!(capability_name("svcd", "svcd.version"), "version");
+        // 前缀不是 provider 时原样返回，由契约检查报错，不猜近似能力。
+        assert_eq!(capability_name("file", "url.get"), "url.get");
+        assert_eq!(capability_name("file", "file.read.deep"), "read.deep");
     }
 }

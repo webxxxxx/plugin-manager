@@ -1,13 +1,16 @@
-//! journal 的配置词汇（#691）：fsync 时机、保留上限与安全边界动作。
+//! journal 的配置词汇（#691）：fsync 时机、保留上限、单事件上限与安全边界动作。
 //!
 //! `svcd.conf` 用扁平键：`flow_journal_fsync`、`flow_journal_max_events`、
-//! `flow_journal_max_bytes`、`flow_journal_on_exceed`。这里与
+//! `flow_journal_max_bytes`、`flow_journal_on_exceed`、
+//! `flow_journal_max_event_bytes`。这里与
 //! [`crate::platform::settings::JournalSettings`] 一一对应，store 只认这份解析
 //! 后的配置。
 
 // 配置词汇由 platform::settings 拥有（`FlowSettings.journal` 的类型）；store
 // 只借用同一组枚举，避免两套 `tick/pause` 变体各写一份。
 pub use crate::platform::settings::{JournalFsync as FsyncMode, JournalOnExceed as OnExceed};
+
+use crate::flow::event::MAX_EVENT_BYTES;
 
 /// 保留上限。0 表示不限；`max_bytes` 只算 journal segments，不算 blob。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,10 +32,23 @@ impl Default for JournalLimit {
 }
 
 /// journal 的完整配置。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct JournalConfig {
     pub fsync: FsyncMode,
     pub limit: JournalLimit,
+    /// 单条事件的序列化上限（#792）。journal 的 run 创建时写进 meta，之后
+    /// 读写两端都以 meta 为准；改配置只影响新 run。
+    pub max_event_bytes: usize,
+}
+
+impl Default for JournalConfig {
+    fn default() -> JournalConfig {
+        JournalConfig {
+            fsync: FsyncMode::default(),
+            limit: JournalLimit::default(),
+            max_event_bytes: MAX_EVENT_BYTES,
+        }
+    }
 }
 
 impl From<crate::platform::settings::JournalSettings> for JournalConfig {
@@ -44,6 +60,7 @@ impl From<crate::platform::settings::JournalSettings> for JournalConfig {
                 max_bytes: settings.max_bytes,
                 on_exceed: settings.on_exceed,
             },
+            max_event_bytes: settings.max_event_bytes as usize,
         }
     }
 }
@@ -95,5 +112,9 @@ mod tests {
         assert_eq!(OnExceed::default(), OnExceed::Pause);
         assert_eq!(JournalConfig::default().limit.max_events, 50_000);
         assert_eq!(JournalConfig::default().limit.max_bytes, 64 * 1024 * 1024);
+        assert_eq!(
+            JournalConfig::default().max_event_bytes,
+            crate::flow::event::MAX_EVENT_BYTES
+        );
     }
 }

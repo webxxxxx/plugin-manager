@@ -14,7 +14,7 @@ use crate::flow::compile::{self, Plan};
 use crate::flow::doc::{Effect, FlowDoc};
 use crate::flow::engine::{run, run_with_catalog, EngineError, FlowCatalog};
 use crate::flow::event::{EventKind, NodeStarted, RunBound, RunQueued};
-use crate::flow::journal::{FsyncMode, JournalConfig, JournalLimit, JournalStore, OnExceed};
+use crate::flow::journal::{JournalConfig, JournalStore};
 use crate::flow::policy::{CallCache, Clock, SystemClock};
 use crate::flow::provider::{CallContext, CallError, Retry};
 use crate::flow::run::{NodeState, PauseReason, RunError, RunStatus, RunView};
@@ -25,14 +25,10 @@ use crate::platform::test_support::TempDir;
 const AT: u64 = 1_700_000_000_000;
 
 fn config() -> JournalConfig {
-    JournalConfig {
-        fsync: FsyncMode::Tick,
-        limit: JournalLimit {
-            max_events: 0,
-            max_bytes: 0,
-            on_exceed: OnExceed::Pause,
-        },
-    }
+    let mut config = JournalConfig::default();
+    config.limit.max_events = 0;
+    config.limit.max_bytes = 0;
+    config
 }
 
 fn doc(nodes: Value, edges: Value) -> (FlowDoc, Plan) {

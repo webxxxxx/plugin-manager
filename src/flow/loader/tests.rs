@@ -301,3 +301,113 @@ fn subflow_retry_is_allowed_on_idempotent_targets() {
             .is_empty()
     );
 }
+
+/// 仓库里的两份样例（`samples/flows/`）必须一直可加载：用 `include_str!`
+/// 直接测样例文件本身，避免样例与校验器各改各的。
+#[test]
+fn the_sample_flows_parse_compile_and_pass_the_catalog_checks() {
+    fn load(text: &str) -> FlowDoc {
+        parse(serde_json::from_str(text).expect("sample is JSON"))
+    }
+    fn kinds(graph: &crate::flow::doc::Graph, out: &mut std::collections::BTreeSet<&'static str>) {
+        for node in &graph.nodes {
+            out.insert(node.kind());
+            match node {
+                crate::flow::doc::Node::Region(region) => kinds(&region.body, out),
+                crate::flow::doc::Node::Recursion(recursion) => kinds(&recursion.body, out),
+                _ => {}
+            }
+        }
+    }
+
+    let aggregate = load(include_str!("../../../samples/flows/aggregate.flow.json"));
+    let part = load(include_str!(
+        "../../../samples/flows/aggregate-part.flow.json"
+    ));
+    let fib = load(include_str!("../../../samples/flows/fib.flow.json"));
+
+    assert_eq!(aggregate.id, "aggregate");
+    assert_eq!(aggregate.version, "1.0.0");
+    assert_eq!(part.id, "aggregate-part");
+    assert_eq!(fib.id, "fib");
+
+    // 所有可执行节点类型都出现在聚合样例里（opaque 是迁移占位，不参与）。
+    let mut seen = std::collections::BTreeSet::new();
+    kinds(&aggregate.graph, &mut seen);
+    assert_eq!(
+        seen,
+        std::collections::BTreeSet::from([
+            "human",
+            "recursion",
+            "region",
+            "subflow",
+            "task",
+            "value",
+            "wait",
+        ])
+    );
+
+    // 装载与编译：单文档校验 + 部署档检查 + 跨 flow 递归组检查。
+    let catalog = catalog(std::slice::from_ref(&part));
+    for doc in [&aggregate, &part, &fib] {
+        let issues = validate_with_catalog(doc, &catalog, &DeploymentCaps::unbounded());
+        assert!(issues.is_empty(), "{}: {issues:?}", doc.id);
+        crate::flow::compile::compile(doc).expect("sample compiles");
+    }
+
+    // 绑定需求与样例声明一致：两个内置 file 能力。
+    assert_eq!(
+        crate::flow::binding::requirements(&aggregate),
+        vec!["file.list@0".to_string(), "file.read@0".to_string()]
+    );
+    assert!(crate::flow::binding::requirements(&fib).is_empty());
+
+    // recon 形状：region 同时有并发与串行；loop 是 iterate 且有 self-edge。
+    let regions: Vec<_> = aggregate
+        .graph
+        .nodes
+        .iter()
+        .filter_map(|node| match node {
+            crate::flow::doc::Node::Region(region) => Some(region),
+            _ => None,
+        })
+        .collect();
+    assert!(regions
+        .iter()
+        .any(|region| region.mode == crate::flow::doc::RegionMode::Parallel));
+    assert!(regions
+        .iter()
+        .any(|region| region.mode == crate::flow::doc::RegionMode::Sequence));
+    assert!(aggregate
+        .graph
+        .edges
+        .iter()
+        .any(|edge| edge.from == "loop" && edge.to == "loop"));
+    let recursion = aggregate
+        .graph
+        .nodes
+        .iter()
+        .find_map(|node| match node {
+            crate::flow::doc::Node::Recursion(recursion) => Some(recursion),
+            _ => None,
+        })
+        .expect("aggregate 有 recursion");
+    assert_eq!(
+        recursion.effective_mode(),
+        crate::flow::doc::RecursionMode::Iterate
+    );
+    let fib_node = fib
+        .graph
+        .nodes
+        .iter()
+        .find_map(|node| match node {
+            crate::flow::doc::Node::Recursion(recursion) => Some(recursion),
+            _ => None,
+        })
+        .expect("fib 只有 recursion");
+    assert_eq!(
+        fib_node.effective_mode(),
+        crate::flow::doc::RecursionMode::Recurse
+    );
+    assert_eq!(fib_node.max_depth, Some(40));
+}

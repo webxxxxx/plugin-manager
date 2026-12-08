@@ -1,0 +1,464 @@
+//! 仓库样例 flow 的集成测试（#792）：聚合（含崩溃恢复）与尾递归斐波那契。
+//!
+//! 样例定义用 `include_str!` 直接读 `samples/flows/`，测的就是仓库里那份文件；
+//! 每个等待点都盯一个可观察状态（journal 投影出来的 `status` / `pause_reason` /
+//! `wait_id` / 节点 `state`），不用固定 sleep 撞时序。
+#![cfg(feature = "flow")]
+
+use super::*;
+
+const AGGREGATE: &str = include_str!("../../samples/flows/aggregate.flow.json");
+const AGGREGATE_PART: &str = include_str!("../../samples/flows/aggregate-part.flow.json");
+const FIB: &str = include_str!("../../samples/flows/fib.flow.json");
+
+/// 数字文件：131072 行、每行 7 位数字 + 换行，恰好 1,048,576 字节（1 MiB）。
+/// 内置 `file.read` 只拒绝 `>` 1 MiB，所以这个大小正好能读回。
+const LINES: u64 = 131_072;
+const LINE_STRIDE: u64 = 7_919;
+const LINE_MODULUS: u64 = 1_000_000;
+
+fn numbers_text() -> String {
+    use std::fmt::Write as _;
+    let mut text = String::with_capacity(1024 * 1024);
+    for line in 0..LINES {
+        let value = (line * LINE_STRIDE) % LINE_MODULUS;
+        writeln!(&mut text, "{value:07}").expect("write numbers");
+    }
+    assert_eq!(text.len(), 1024 * 1024, "样例文件必须恰好 1 MiB");
+    text
+}
+
+/// 期望和直接从生成的文本算，和样例文件是同一份输入。
+fn numbers_sum() -> i64 {
+    numbers_text()
+        .lines()
+        .map(|line| line.parse::<i64>().expect("数字行"))
+        .sum()
+}
+
+/// `total` 的期望：sum + serial + 5050 + 10 + 1000 + 7。
+fn aggregate_output(sum: i64) -> Value {
+    json!({
+        "sum": sum,
+        "serial": sum + 1,
+        "loop": 5050,
+        "bonus": 10,
+        "gate": 1000,
+        "signal": 7,
+        "total": sum + (sum + 1) + 5050 + 10 + 1000 + 7,
+    })
+}
+
+fn file_bindings() -> Value {
+    json!({
+        "file.read@0": {"provider": "file"},
+        "file.list@0": {"provider": "file"},
+    })
+}
+
+fn body(value: &Value) -> Vec<u8> {
+    serde_json::to_vec(value).expect("json body")
+}
+
+fn put_definition(address: &str, id: &str, definition: &str) -> Response {
+    request(
+        address,
+        "PUT",
+        &format!("/api/v1/flows/{id}/definition"),
+        "application/json",
+        definition.as_bytes(),
+    )
+}
+
+fn start_run(address: &str, flow: &str, bindings: Value, input: Value) -> Response {
+    request(
+        address,
+        "POST",
+        "/api/v1/runs",
+        "application/json",
+        &body(&json!({"flow": flow, "bindings": bindings, "input": input})),
+    )
+}
+
+fn run_record(address: &str, run: &str) -> Value {
+    request(address, "GET", &format!("/api/v1/runs/{run}"), "", b"").body
+}
+
+/// 等一条 run 到达某状态；返回最后一次读到的记录。
+fn wait_for_status(sandbox: &Sandbox, address: &str, run: &str, want: &str) -> Value {
+    let last = std::cell::RefCell::new(Value::Null);
+    wait_until_within(
+        sandbox,
+        &format!("run {run} never reached {want}"),
+        Duration::from_secs(60),
+        || {
+            *last.borrow_mut() = run_record(address, run);
+            last.borrow()["status"] == want
+        },
+        || format!("last run: {}", last.borrow()),
+    );
+    last.into_inner()
+}
+
+/// 等 `paused(reason)`；`signal` 给定时还要求暂停信号名一致（wait 节点）。
+fn wait_for_pause(
+    sandbox: &Sandbox,
+    address: &str,
+    run: &str,
+    reason: &str,
+    signal: Option<&str>,
+) -> Value {
+    let last = std::cell::RefCell::new(Value::Null);
+    wait_until_within(
+        sandbox,
+        &format!("run {run} never paused with {reason}"),
+        Duration::from_secs(60),
+        || {
+            *last.borrow_mut() = run_record(address, run);
+            let record = last.borrow();
+            record["status"] == "paused"
+                && record["pause_reason"] == reason
+                && signal.is_none_or(|signal| record["signal"] == signal)
+        },
+        || format!("last run: {}", last.borrow()),
+    );
+    last.into_inner()
+}
+
+fn wait_id_of(record: &Value) -> String {
+    record["wait_id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("paused run has no wait_id: {record}"))
+        .to_string()
+}
+
+fn submit(address: &str, run: &str, wait_id: &str, values: Value) -> Response {
+    request(
+        address,
+        "POST",
+        &format!("/api/v1/runs/{run}/submit"),
+        "application/json",
+        &body(&json!({"wait_id": wait_id, "values": values})),
+    )
+}
+
+fn signal(address: &str, run: &str, wait_id: &str, payload: Value) -> Response {
+    request(
+        address,
+        "POST",
+        &format!("/api/v1/runs/{run}/signal"),
+        "application/json",
+        &body(&json!({"wait_id": wait_id, "payload": payload})),
+    )
+}
+
+/// 写一个自定义 daemon 配置：`bind` 交给 conf（`start_daemon_with_conf` 不设
+/// `SVCD_BIND`），其余行由测试给。
+fn write_conf(sandbox: &Sandbox, name: &str, extra: &str) -> std::path::PathBuf {
+    let conf = sandbox.config.join(name);
+    fs::write(&conf, format!("bind = 127.0.0.1:0\n{extra}")).expect("write conf");
+    conf
+}
+
+/// 样例固定用 server 档和 2 GiB 内存预算：档位会夹取 `flow_eval_*` 与
+/// journal 上限，不钉住档位就会随宿主内存变化（1 MiB 文件输出需要更大的
+/// 单事件上限）。
+const SAMPLE_PROFILE: &str = "profile = server\nmem_budget_bytes = 2147483648\n";
+
+/// 固定 server 档（见 [`SAMPLE_PROFILE`]），只调高单条 journal 事件上限：
+/// 默认 64 KiB 放不下读回的 1 MiB 文本。求值上限保持默认，所以 `$split`
+/// 会撞 1000 项上限。
+fn write_event_cap_conf(sandbox: &Sandbox) -> std::path::PathBuf {
+    write_conf(
+        sandbox,
+        "flow-event-cap.conf",
+        &format!("{SAMPLE_PROFILE}flow_journal_max_event_bytes = 4194304\n"),
+    )
+}
+
+/// aggregate 走完全程需要的上限：事件上限 + 求值上限。
+fn write_limits_conf(sandbox: &Sandbox) -> std::path::PathBuf {
+    write_conf(
+        sandbox,
+        "flow-eval-limits.conf",
+        &format!(
+            "{SAMPLE_PROFILE}flow_journal_max_event_bytes = 4194304\n\
+             flow_eval_max_ops = 5000000\n\
+             flow_eval_max_collection_items = 200000\n"
+        ),
+    )
+}
+
+fn put_aggregate_samples(address: &str) {
+    // 先写子流：PUT 会在写入时按当前 catalog 校验 subflow 引用。
+    assert_eq!(
+        put_definition(address, "aggregate-part", AGGREGATE_PART).status,
+        200,
+        "aggregate-part definition"
+    );
+    assert_eq!(
+        put_definition(address, "aggregate", AGGREGATE).status,
+        200,
+        "aggregate definition"
+    );
+}
+
+fn write_numbers_file(sandbox: &Sandbox) {
+    let dir = sandbox.data.join("flows").join("aggregate").join("data");
+    fs::create_dir_all(&dir).expect("flow data dir");
+    fs::write(dir.join("numbers.txt"), numbers_text()).expect("numbers file");
+}
+
+fn start_aggregate(address: &str) -> String {
+    let started = start_run(address, "aggregate", file_bindings(), json!({}));
+    assert_eq!(started.status, 202, "{}", started.body);
+    started.body["run_id"].as_str().expect("run_id").to_string()
+}
+
+/// 驱动 aggregate 走完 human 与 wait：submit 批准 → signal 投递 `go`。
+fn drive_aggregate_to_success(sandbox: &Sandbox, address: &str, run: &str) -> Value {
+    let gate = wait_for_pause(sandbox, address, run, "wait_input", None);
+    let gate_wait = wait_id_of(&gate);
+    let submitted = submit(address, run, &gate_wait, json!({"approved": true}));
+    assert_eq!(submitted.status, 202, "{}", submitted.body);
+
+    let wait = wait_for_pause(sandbox, address, run, "wait", Some("go"));
+    let wait_id = wait_id_of(&wait);
+    let signalled = signal(address, run, &wait_id, json!({"amount": 7}));
+    assert_eq!(signalled.status, 202, "{}", signalled.body);
+
+    wait_for_status(sandbox, address, run, "succeeded")
+}
+
+#[test]
+fn the_aggregate_sample_runs_with_the_configured_eval_limits() {
+    let mut sandbox = Sandbox::new();
+    let conf = write_limits_conf(&sandbox);
+    sandbox.start_daemon_with_conf(&conf);
+    let address = sandbox.wait_for_http();
+    put_aggregate_samples(&address);
+    write_numbers_file(&sandbox);
+
+    let run = start_aggregate(&address);
+    let finished = drive_aggregate_to_success(&sandbox, &address, &run);
+    assert_eq!(
+        finished["output"],
+        aggregate_output(numbers_sum()),
+        "{}",
+        finished
+    );
+
+    // 递归 body 的帧事件确实存在：iterate 第 100 轮的 step 只派发一次。
+    for round in [1, 50, 100] {
+        let event = format!("loop#{round}/step");
+        assert_eq!(
+            finished["nodes"][&event]["state"], "succeeded",
+            "{event} missing: {finished}"
+        );
+        assert_eq!(finished["nodes"][&event]["attempts"], 1, "{event}");
+    }
+    // 串行 region 与 subflow 各结算一次。
+    assert_eq!(finished["nodes"]["serial"]["state"], "succeeded");
+    assert_eq!(finished["nodes"]["part"]["state"], "succeeded");
+    assert_eq!(finished["nodes"]["numbers"]["attempts"], 1);
+    assert_eq!(finished["nodes"]["list"]["attempts"], 1);
+    assert_eq!(finished["nodes"]["sum"]["attempts"], 1);
+    assert_eq!(finished["nodes"]["part"]["attempts"], 1);
+    assert_eq!(finished["nodes"]["gate"]["attempts"], 1);
+}
+
+/// 默认求值上限（集合 1000 项）下，同一份样例必须明确失败：证明 daemon 真的把
+/// 配置透传进了引擎，而不是继续用写死的常量。事件上限单独调高，否则会先撞
+/// journal 的单事件上限、测不到求值上限。
+#[test]
+fn the_aggregate_sample_hits_the_default_collection_limit() {
+    let mut sandbox = Sandbox::new();
+    let conf = write_event_cap_conf(&sandbox);
+    sandbox.start_daemon_with_conf(&conf);
+    let address = sandbox.wait_for_http();
+    put_aggregate_samples(&address);
+    write_numbers_file(&sandbox);
+
+    let run = start_aggregate(&address);
+    let failed = wait_for_status(&sandbox, &address, &run, "failed");
+    assert_eq!(failed["error"]["class"], "limit", "{failed}");
+    let detail = failed["error"]["detail"]
+        .as_str()
+        .unwrap_or_else(|| panic!("failed run has no detail: {failed}"));
+    assert!(detail.contains("超过 1000 项"), "{detail}");
+}
+
+#[test]
+fn a_killed_daemon_recovers_the_aggregate_at_the_human_gate() {
+    let mut sandbox = Sandbox::new();
+    let conf = write_limits_conf(&sandbox);
+    sandbox.start_daemon_with_conf(&conf);
+    let address = sandbox.wait_for_http();
+    put_aggregate_samples(&address);
+    write_numbers_file(&sandbox);
+
+    let run = start_aggregate(&address);
+    let gate = wait_for_pause(&sandbox, &address, &run, "wait_input", None);
+    let gate_wait = wait_id_of(&gate);
+
+    // 硬杀：不给优雅退出的机会，全靠 journal + 文档快照恢复。
+    sandbox
+        .daemon
+        .as_mut()
+        .expect("daemon")
+        .kill()
+        .expect("kill daemon");
+    if let Some(mut child) = sandbox.daemon.take() {
+        let _ = child.wait();
+    }
+    sandbox.start_daemon_with_conf(&conf);
+    let address = sandbox.wait_for_http();
+
+    // 重启后仍是同一个 wait_input 暂停、同一个 wait_id；不重跑已结算的节点。
+    let recovered = request_when_ready(&address, "GET", &format!("/api/v1/runs/{run}"), "", b"");
+    assert_eq!(recovered.status, 200, "{}", recovered.body);
+    assert_eq!(recovered.body["status"], "paused");
+    assert_eq!(recovered.body["pause_reason"], "wait_input");
+    assert_eq!(recovered.body["wait_id"], json!(gate_wait));
+    for node in ["numbers", "list", "sum", "serial", "loop", "part", "gate"] {
+        assert_eq!(
+            recovered.body["nodes"][node]["attempts"], 1,
+            "{node} attempts reset after recovery: {}",
+            recovered.body
+        );
+    }
+
+    let finished = drive_aggregate_to_success(&sandbox, &address, &run);
+    assert_eq!(
+        finished["output"],
+        aggregate_output(numbers_sum()),
+        "{finished}"
+    );
+    // 恢复后继续走完，先前结算过的节点仍是一次 attempt。
+    for node in ["numbers", "list", "sum", "serial", "loop", "part", "gate"] {
+        assert_eq!(finished["nodes"][node]["attempts"], 1, "{node}");
+    }
+}
+
+/// in-flight 崩溃窗口：慢调用已经写 `node.started`、还没结算时硬杀。非幂等
+/// 写不能在恢复时自动重派发，引擎把它收口成 `paused(interrupted)`，由操作员
+/// 裁决；`file.read` 这类只读调用走同一条恢复路径但会自动重派发，所以不单测。
+#[test]
+fn a_killed_daemon_reports_an_in_flight_call_as_interrupted() {
+    let (mut sandbox, address) = daemon_with_web_event_plugin(0x63);
+    let flow = json!({
+        "ir": "flow/2.0",
+        "id": "slowcall",
+        "version": "1.0.0",
+        "contract": {},
+        "interface": {},
+        "graph": {
+            "nodes": [{"id": "slow", "kind": "task", "uses": "slow@1"}],
+            "edges": []
+        }
+    });
+    assert_eq!(
+        put_definition(
+            &address,
+            "slowcall",
+            &serde_json::to_string(&flow).expect("flow json")
+        )
+        .status,
+        200
+    );
+    let started = start_run(
+        &address,
+        "slowcall",
+        json!({"slow@1": {"provider": "demo"}}),
+        json!({}),
+    );
+    assert_eq!(started.status, 202, "{}", started.body);
+    let run = started.body["run_id"].as_str().expect("run_id").to_string();
+
+    // 测试插件的 slow 能力睡 5 秒；`node.started` 落盘后才动手，窗口是确定的。
+    let last = std::cell::RefCell::new(Value::Null);
+    wait_until_within(
+        &sandbox,
+        "slow call was never dispatched",
+        Duration::from_secs(20),
+        || {
+            *last.borrow_mut() = run_record(&address, &run);
+            last.borrow()["nodes"]["slow"]["state"] == "started"
+        },
+        || format!("last run: {}", last.borrow()),
+    );
+    sandbox
+        .daemon
+        .as_mut()
+        .expect("daemon")
+        .kill()
+        .expect("kill daemon");
+    if let Some(mut child) = sandbox.daemon.take() {
+        let _ = child.wait();
+    }
+    sandbox.start_daemon();
+    let address = sandbox.wait_for_http();
+    // 重启后插件要重新就绪，recover 之后的 `drive` 会再次解析绑定。
+    let service = request(&address, "POST", "/api/v1/services/demo/start", "", b"");
+    assert_eq!(service.status, 200, "{}", service.body);
+
+    let paused = wait_for_pause(&sandbox, &address, &run, "interrupted", None);
+    assert_eq!(paused["pause_node"], "slow");
+    assert_eq!(paused["nodes"]["slow"]["state"], "started");
+    assert_eq!(paused["nodes"]["slow"]["attempts"], 1);
+
+    // in-flight 暂停没有 wait_id（等操作员裁决的节点令牌在裁决时才生成）；
+    // 但暂停状态与 attempts 落在 journal 里，再硬杀一次也必须原样恢复。
+    sandbox
+        .daemon
+        .as_mut()
+        .expect("daemon")
+        .kill()
+        .expect("kill daemon");
+    if let Some(mut child) = sandbox.daemon.take() {
+        let _ = child.wait();
+    }
+    sandbox.start_daemon();
+    let address = sandbox.wait_for_http();
+    let service = request(&address, "POST", "/api/v1/services/demo/start", "", b"");
+    assert_eq!(service.status, 200, "{}", service.body);
+    let paused = wait_for_pause(&sandbox, &address, &run, "interrupted", None);
+    assert_eq!(paused["pause_node"], "slow");
+    assert_eq!(paused["nodes"]["slow"]["state"], "started");
+    assert_eq!(paused["nodes"]["slow"]["attempts"], 1);
+
+    let recovered = request(
+        &address,
+        "POST",
+        &format!("/api/v1/runs/{run}/recover"),
+        "application/json",
+        &body(&json!({
+            "node": "slow",
+            "action": "success",
+            "output": {"ok": true},
+        })),
+    );
+    assert_eq!(recovered.status, 202, "{}", recovered.body);
+    let finished = wait_for_status(&sandbox, &address, &run, "succeeded");
+    assert_eq!(finished["output"], json!({"ok": true}), "{finished}");
+    assert_eq!(finished["nodes"]["slow"]["state"], "succeeded");
+    assert_eq!(finished["nodes"]["slow"]["attempts"], 1);
+}
+
+#[test]
+fn the_fibonacci_sample_computes_tail_recursion() {
+    let mut sandbox = Sandbox::new();
+    sandbox.start_daemon();
+    let address = sandbox.wait_for_http();
+    assert_eq!(put_definition(&address, "fib", FIB).status, 200);
+
+    for (n, expected) in [(15, 610), (20, 6765)] {
+        let started = start_run(&address, "fib", json!({}), json!({"n": n}));
+        assert_eq!(started.status, 202, "{}", started.body);
+        let run = started.body["run_id"].as_str().expect("run_id").to_string();
+        let finished = wait_for_status(&sandbox, &address, &run, "succeeded");
+        assert_eq!(finished["output"], json!(expected), "fib({n})");
+        assert_eq!(finished["nodes"]["fib"]["state"], "succeeded");
+        assert_eq!(finished["nodes"]["fib"]["attempts"], 1);
+    }
+}

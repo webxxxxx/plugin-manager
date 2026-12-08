@@ -322,7 +322,7 @@ cpu_budget_percent = 90             # 软闸 + cgroup / Job Object 硬限
 | `mem_budget_bytes` | auto（可用内存 25%，受构建上限约束） | 本进程可规划的峰值内存。`auto` 按可用内存折扣；写数字则按原样（只被构建上限压低）。 | 重启 daemon |
 | `mem_budget_percent` | 未设（与 mem_budget_bytes 二选一） | 用可用内存的百分比表达同一件事，1..100，每次启动重新解析。 | 重启 daemon |
 | `workload` | 由预算派生（<512 MiB tiny，<2 GiB interactive，否则 streaming） | 预算怎么花：tiny / interactive / streaming。它决定各键的派生份额，不决定预算大小。 | 重启 daemon |
-| `profile` | auto（按内存预算推导：<256 MiB edge、<2 GiB pc、否则 server） | flow 运行期预算的档位上限：edge / pc / server。档位夹取 5 个 `flow_*` 键与加载期文档上限，不改内存预算本身。 | 重启 daemon |
+| `profile` | auto（按内存预算推导：<256 MiB edge、<2 GiB pc、否则 server） | flow 运行期预算的档位上限：edge / pc / server。档位夹取 6 个 `flow_*` 键（journal 的三个上限与三个求值上限）与加载期文档上限，不改内存预算本身。 | 重启 daemon |
 | `cpu_budget_percent` | 0（不设限） | 本进程可用的 CPU 份额，0..100；>0 时装平台硬限（cgroup cpu.max / Job Object）并在超限时拒绝新连接。 | 重启 daemon |
 | `request_stack_bytes` | 128/192/256 KiB（tiny/interactive/streaming） | 每个请求线程的栈。不随预算变，只随 shape 变。 | 重启 daemon |
 | `io_stack_bytes` | 64/96/128 KiB（tiny/interactive/streaming） | 每个 IO 线程的栈。 | 重启 daemon |
@@ -395,8 +395,12 @@ cpu_budget_percent = 90             # 软闸 + cgroup / Job Object 硬限
 | `flow_journal_max_events` | 50000（0..10000000，0 = 不限） | 单 run 保留段的事件上限；到上限按 `flow_journal_on_exceed` 处理。 | 重启 daemon |
 | `flow_journal_max_bytes` | 67108864（0..1073741824，0 = 不限） | 单 run 保留段的字节上限，只算 journal segments、不算 blob；与事件上限先到先触发。 | 重启 daemon |
 | `flow_journal_on_exceed` | pause | 超过 journal 上限时：`pause` 停在下一个安全边界等处理，`compact` 写 snapshot/切段/删旧段，`fail` 终态失败并保留现场。 | 重启 daemon |
+| `flow_journal_max_event_bytes` | 65536（1..16777216） | 单条 journal 事件的序列化字节上限；节点输出随 `node.succeeded` 落盘，超过它 run 会停在 journal 不可写。上限在 run 创建时写进 `journal.meta`，改配置只影响新 run。 | 重启 daemon |
+| `flow_eval_max_ops` | 100000（1..10000000） | 一次表达式求值的步数上限，集合算子的逐项求值也计入；`submit`/`signal` 等控制动作走同一份配置。 | 重启 daemon |
+| `flow_eval_max_collection_items` | 1000（1..1000000） | `$split`/`$map`/`$filter`/`$reduce`/`$flatten`/`$join` 一次最多处理的项数；`$split` 的结果项数同样受它约束。 | 重启 daemon |
+| `flow_eval_max_reduce_bytes` | 1048576（1..1073741824） | `$reduce` 初始值与每轮累加值的序列化字节上限；`stream.fold` 始终用默认值。 | 重启 daemon |
 
-v4 只认上面 5 个 flow 键。v1 执行器的 22 个键（`flow_queue`、`flow_runs_per_flow`、`flow_parallel_steps`、`flow_runs_store`、`flow_runs_max`、`flow_runs_keep_days`、`flow_runs_ring`、`flow_runs_ring_bytes`、`flow_retention`、`flow_retention_loop_items`、`flow_retention_step_output`、`flow_max_steps_per_run`、`flow_max_bytes_per_run`、`flow_max_run_secs`、`flow_max_eval_nodes`、`flow_max_eval_walked_bytes`、`flow_max_eval_scans`、`flow_retry_attempts`、`flow_retry_backoff_max_ms`、`flow_target_concurrency`、`flow_pause_timeout_secs`、`flow_cache_max`）已删除，不迁移；旧配置里只要还留着其中一条，daemon 启动就会明确报「已在 P4 删除」并拒绝，不会按旧语义继续运行。
+v4 只认上面 9 个 flow 键。v1 执行器的 22 个键（`flow_queue`、`flow_runs_per_flow`、`flow_parallel_steps`、`flow_runs_store`、`flow_runs_max`、`flow_runs_keep_days`、`flow_runs_ring`、`flow_runs_ring_bytes`、`flow_retention`、`flow_retention_loop_items`、`flow_retention_step_output`、`flow_max_steps_per_run`、`flow_max_bytes_per_run`、`flow_max_run_secs`、`flow_max_eval_nodes`、`flow_max_eval_walked_bytes`、`flow_max_eval_scans`、`flow_retry_attempts`、`flow_retry_backoff_max_ms`、`flow_target_concurrency`、`flow_pause_timeout_secs`、`flow_cache_max`）已删除，不迁移；旧配置里只要还留着其中一条，daemon 启动就会明确报「已在 P4 删除」并拒绝，不会按旧语义继续运行。
 
 #### 安全
 

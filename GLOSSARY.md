@@ -224,7 +224,7 @@ svcd 可占用本机 CPU 的比例，键是 `cpu_budget_percent`（0..100，默�
 _Avoid_: CPU 配额（那是 cgroup 的量）、限速（那是调用级别的）、线程数
 
 **部署档（Deployment profile）**:
-v4 运行期的档位：`edge` / `pc` / `server`，键是 `svcd.conf` 的 `profile`，未设（`auto`）时按内存预算推导（<256 MiB edge、<2 GiB pc、否则 server）。档位给出一组硬上限（见 [flow IR 与 runtime 规格](docs/specs/2026-12-07-flow-ir-and-runtime.md) §23.3）：**`flow_journal_max_events`、`flow_journal_max_bytes` 这两个键**写超的值被夹取并在启动报告里记 `profile-cap`；文档的 `contract.limits` 超上限、或 `contract.requirements` 要求档位不保证的能力时，加载期拒绝（错误码 `flow.limit.*` / `flow.requirement.*`）。它不改内存预算（那是另一本账），也不是本机探测结果——代码里那个叫 `resources::ResourceProfile`，本词条对应的类型是 `profile::DeploymentProfile`。数值暂为 provisional，校准见 #747。
+v4 运行期的档位：`edge` / `pc` / `server`，键是 `svcd.conf` 的 `profile`，未设（`auto`）时按内存预算推导（<256 MiB edge、<2 GiB pc、否则 server）。档位给出一组硬上限（见 [flow IR 与 runtime 规格](docs/specs/2026-12-07-flow-ir-and-runtime.md) §23.3）：**journal 的三个上限（`flow_journal_max_events` / `flow_journal_max_bytes` / `flow_journal_max_event_bytes`）与三个求值上限（`flow_eval_max_*`）**写超的值被夹取并在启动报告里记 `profile-cap`；文档的 `contract.limits` 超上限、或 `contract.requirements` 要求档位不保证的能力时，加载期拒绝（错误码 `flow.limit.*` / `flow.requirement.*`）。它不改内存预算（那是另一本账），也不是本机探测结果——代码里那个叫 `resources::ResourceProfile`，本词条对应的类型是 `profile::DeploymentProfile`。数值暂为 provisional，校准见 #747。
 _Avoid_: 内存预算（两回事）、资源档位
 
 **负载形状（Workload shape）**:
@@ -462,6 +462,10 @@ _Avoid_: 步骤、step（v1 的名字）、任务（`task` 只是其中一种 ki
 **能力绑定（Capability binding）**:
 `flow/2.0` 里把 `task.uses`（`<capability>@<major>`）解析到具体 provider 的清单：`{"<capability>@<major>": {"provider": "<provider id>"}}`。run 起点一次解析、写进 `run.bound`，飞行中不替换；缺失绑定或 provider 未注册就明确失败，不落默认 provider。P5 之前不做 fallback，免费实现不会静默换成付费。见 [ADR-0058](docs/adr/0058-capability-router.md)。
 _Avoid_: target、服务 id（v1 的 `<service>.<capability>` 是另一套）
+
+**`uses`（能力引用）**:
+`task.uses` 的字符串 `<capability>@<major>`，例如 `file.read@0`。内置能力在契约里是裸能力名（`read`）；编辑器按 `<service>.<capability>` 生成（`file.read`），运行时两种写法都接受，宿主按 provider id 把 `<service>.` 前缀归一掉（`file.read` → `read`），前缀与 provider 不符时原样保留、由契约检查报错。版本段是主版本，必须与 provider 契约版本匹配。
+_Avoid_: 把 `<service>.<capability>` 当成唯一写法、把裸能力名当成另一个字段
 
 **能力路由（Capability router）**:
 v4 执行引擎里「`uses` → provider 调用」的那层：run 起点解析绑定，派发时按节点策略执行 timeout/retry/cache/stream，并在派发前过 effect/idempotency 安全门（只有只读或幂等写自动重试）。策略口径见 [ADR-0058](docs/adr/0058-capability-router.md)。

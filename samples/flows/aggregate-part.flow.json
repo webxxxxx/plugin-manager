@@ -1,0 +1,28 @@
+{
+  "ir": "flow/2.0",
+  "id": "aggregate-part",
+  "version": "1.0.0",
+  "meta": {
+    "title": "聚合样例的子流",
+    "desc": "只产出一个常量对象，作为 aggregate 的 subflow 结果（bonus = 10）。",
+    "tags": ["sample", "subflow"]
+  },
+  "contract": {
+    "input": {"type": "object"},
+    "output": {
+      "type": "object",
+      "properties": {"bonus": {"type": "number"}}
+    }
+  },
+  "interface": {},
+  "graph": {
+    "nodes": [
+      {
+        "id": "bonus",
+        "kind": "value",
+        "out": {"bonus": 10}
+      }
+    ],
+    "edges": []
+  }
+}

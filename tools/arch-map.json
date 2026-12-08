@@ -507,9 +507,14 @@
     "src/flow/engine/mod.rs": "flow",
     "src/flow/engine/pause_tests.rs": "flow",
     "src/flow/engine/scheduler_tests.rs": "flow",
+    "src/flow/engine/scope.rs": "flow",
     "src/flow/engine/tests.rs": "flow",
     "src/flow/event.rs": "flow",
     "src/flow/expr.rs": "flow",
+    "src/flow/expr/error.rs": "flow",
+    "src/flow/expr/limits.rs": "flow",
+    "src/flow/expr/tests.rs": "flow",
+    "src/flow/expr/value.rs": "flow",
     "src/flow/feed.rs": "flow",
     "src/flow/feed/live.rs": "flow",
     "src/flow/form.rs": "flow",
@@ -808,6 +813,7 @@
     "src/wire/sse.rs": "wire",
     "src/wire/ws/accept.rs": "wire",
     "src/wire/ws/frame.rs": "wire",
-    "src/wire/ws/mod.rs": "wire"
+    "src/wire/ws/mod.rs": "wire",
+    "src/flow/validate/legacy.rs": "flow"
   }
 }

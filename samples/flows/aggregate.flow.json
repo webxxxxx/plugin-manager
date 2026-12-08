@@ -1,0 +1,226 @@
+{
+  "ir": "flow/2.0",
+  "id": "aggregate",
+  "version": "1.0.0",
+  "meta": {
+    "title": "1 MiB 数字文件聚合",
+    "desc": "读一行一个数字的文本并按行求和；覆盖 task/value/region（并发与串行）/recursion/subflow/human/wait。",
+    "tags": ["sample", "aggregate", "crash-recovery"]
+  },
+  "contract": {
+    "input": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "相对 <data>/flows/aggregate/data 的文件名；缺省 numbers.txt"
+        }
+      }
+    },
+    "output": {
+      "type": "object",
+      "properties": {
+        "sum": {"type": "number"},
+        "serial": {"type": "number"},
+        "loop": {"type": "number"},
+        "bonus": {"type": "number"},
+        "gate": {"type": "number"},
+        "signal": {"type": "number"},
+        "total": {"type": "number"}
+      }
+    }
+  },
+  "interface": {},
+  "graph": {
+    "nodes": [
+      {
+        "id": "io",
+        "kind": "region",
+        "mode": "parallel",
+        "body": {
+          "nodes": [
+            {
+              "id": "numbers",
+              "kind": "task",
+              "uses": "file.read@0",
+              "in": {
+                "path": {
+                  "$if": [
+                    {"$exists": "/input/path"},
+                    {"$from": "/input/path"},
+                    "numbers.txt"
+                  ]
+                }
+              }
+            },
+            {
+              "id": "list",
+              "kind": "task",
+              "uses": "file.list@0",
+              "in": {"path": "."}
+            }
+          ],
+          "edges": []
+        }
+      },
+      {
+        "id": "sum",
+        "kind": "value",
+        "out": {
+          "$reduce": [
+            {
+              "$map": [
+                {
+                  "$filter": [
+                    {
+                      "$split": [
+                        {"$from": "/nodes/io/out/numbers/text"},
+                        "\n"
+                      ]
+                    },
+                    {"$ne": [{"$from": "/item"}, ""]}
+                  ]
+                },
+                {"$number": {"$from": "/item"}}
+              ]
+            },
+            0,
+            {"$add": [{"$from": "/acc"}, {"$from": "/item"}]}
+          ]
+        }
+      },
+      {
+        "id": "serial",
+        "kind": "region",
+        "mode": "sequence",
+        "body": {
+          "nodes": [
+            {
+              "id": "carry",
+              "kind": "value",
+              "out": {"n": {"$from": "/nodes/sum/out"}}
+            },
+            {
+              "id": "bump",
+              "kind": "value",
+              "out": {
+                "n": {"$add": [{"$from": "/nodes/carry/out/n"}, 1]}
+              }
+            }
+          ],
+          "edges": [{"from": "carry", "to": "bump"}]
+        },
+        "out": {"$from": "/nodes/bump/out/n"}
+      },
+      {
+        "id": "loop",
+        "kind": "recursion",
+        "mode": "iterate",
+        "in": {"n": 0, "sum": 0},
+        "until": {"$ge": [{"$from": "/nodes/step/out/n"}, 100]},
+        "next": {
+          "n": {"$from": "/nodes/step/out/n"},
+          "sum": {"$from": "/nodes/step/out/sum"}
+        },
+        "max": 200,
+        "body": {
+          "nodes": [
+            {
+              "id": "step",
+              "kind": "value",
+              "out": {
+                "n": {"$add": [{"$from": "/frame/input/n"}, 1]},
+                "sum": {
+                  "$add": [
+                    {"$from": "/frame/input/sum"},
+                    {"$add": [{"$from": "/frame/input/n"}, 1]}
+                  ]
+                }
+              }
+            }
+          ],
+          "edges": []
+        }
+      },
+      {
+        "id": "part",
+        "kind": "subflow",
+        "flow": "aggregate-part",
+        "version": "1.0.0",
+        "in": {}
+      },
+      {
+        "id": "gate",
+        "kind": "human",
+        "form": {
+          "schema": {
+            "type": "object",
+            "required": ["approved"],
+            "additionalProperties": false,
+            "properties": {
+              "approved": {"type": "boolean", "title": "批准"}
+            }
+          }
+        },
+        "out": {"approved": {"$from": "/reply/approved"}}
+      },
+      {
+        "id": "pause",
+        "kind": "wait",
+        "for": {"signal": "go"}
+      },
+      {
+        "id": "total",
+        "kind": "value",
+        "out": {
+          "sum": {"$from": "/nodes/sum/out"},
+          "serial": {"$from": "/nodes/serial/out"},
+          "loop": {"$from": "/nodes/loop/out/sum"},
+          "bonus": {"$from": "/nodes/part/out/bonus"},
+          "gate": {
+            "$if": [{"$from": "/nodes/gate/out/approved"}, 1000, 0]
+          },
+          "signal": {"$from": "/nodes/pause/out/amount"},
+          "total": {
+            "$add": [
+              {
+                "$add": [
+                  {
+                    "$add": [
+                      {
+                        "$add": [
+                          {
+                            "$add": [
+                              {"$from": "/nodes/sum/out"},
+                              {"$from": "/nodes/serial/out"}
+                            ]
+                          },
+                          {"$from": "/nodes/loop/out/sum"}
+                        ]
+                      },
+                      {"$from": "/nodes/part/out/bonus"}
+                    ]
+                  },
+                  {
+                    "$if": [{"$from": "/nodes/gate/out/approved"}, 1000, 0]
+                  }
+                ]
+              },
+              {"$from": "/nodes/pause/out/amount"}
+            ]
+          }
+        }
+      }
+    ],
+    "edges": [
+      {"from": "io", "to": "sum"},
+      {"from": "sum", "to": "serial"},
+      {"from": "serial", "to": "loop"},
+      {"from": "loop", "to": "part"},
+      {"from": "part", "to": "gate"},
+      {"from": "gate", "to": "pause"},
+      {"from": "pause", "to": "total"},
+      {"from": "loop", "to": "loop"}
+    ]
+  }
+}

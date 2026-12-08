@@ -14,7 +14,7 @@ use serde_json::Value;
 
 use crate::platform::clock::iso8601;
 
-use crate::flow::event::{Event, EventKind, JournalTruncated, MAX_EVENT_BYTES};
+use crate::flow::event::{Event, EventKind, JournalTruncated};
 
 use super::config::{Boundary, FsyncMode, JournalConfig, LimitCause, LimitHit, OnExceed};
 use super::reader::{self, Meta, Snapshot};
@@ -69,6 +69,7 @@ impl JournalStore {
                     snapshot_seq: 0,
                     snapshot: None,
                     first_seq: 1,
+                    max_event_bytes: self.config.max_event_bytes,
                 };
                 write_meta(&self.root, &meta)?;
                 meta
@@ -128,6 +129,7 @@ impl JournalStore {
             root: self.root.clone(),
             run: run.to_string(),
             config: self.config,
+            max_event_bytes: meta.max_event_bytes,
             file,
             path,
             segment_first,
@@ -229,6 +231,8 @@ pub struct JournalWriter {
     root: PathBuf,
     run: String,
     config: JournalConfig,
+    /// 单条事件上限；从 meta 读，run 创建后不随配置变化。
+    max_event_bytes: usize,
     file: File,
     path: PathBuf,
     /// 当前段的 `first_seq`。
@@ -263,10 +267,10 @@ impl JournalWriter {
         let event = Event::new(self.next_seq, iso8601(epoch_ms), self.run.clone(), kind);
         let mut line = serde_json::to_vec(&event)
             .map_err(|error| Error::Io(io::Error::new(io::ErrorKind::InvalidData, error)))?;
-        if line.len() > MAX_EVENT_BYTES {
+        if line.len() > self.max_event_bytes {
             return Err(Error::EventTooLarge {
                 bytes: line.len(),
-                max: MAX_EVENT_BYTES,
+                max: self.max_event_bytes,
             });
         }
         line.push(b'\n');
@@ -370,6 +374,7 @@ impl JournalWriter {
             snapshot_seq: seq,
             snapshot: Some(reader::snapshot_file_name(&self.run, seq)),
             first_seq: self.first_seq,
+            max_event_bytes: self.max_event_bytes,
         };
         write_meta(&self.root, &meta)?;
         self.snapshot_seq = seq;
@@ -431,6 +436,7 @@ impl JournalWriter {
             snapshot_seq: seq,
             snapshot: Some(reader::snapshot_file_name(&self.run, seq)),
             first_seq: seq + 1,
+            max_event_bytes: self.max_event_bytes,
         };
         if let Err(error) = write_meta(&self.root, &meta) {
             // 新段与 truncated 已经落盘，meta 失败后内存状态与磁盘不一致：

@@ -81,11 +81,11 @@ impl fmt::Display for DeploymentProfile {
 
 /// 一个档位的 v4 硬上限。
 ///
-/// 覆盖 §23.3 里能落到 v4 的维度：静态图规模（节点、深度，加载期拒绝文档）
-/// 与 journal 上限。v1 的调用数、并行 step、缓存条目随 v1 执行器删除；§23.3
-/// 的 loop items 在 v4 没有对应节点（循环由 `recursion` 的 `max_calls` 表达），
-/// 事件缓冲的上级仍是引擎常量（每 step 256 条 / 64 KiB、每 run 256 KiB），
-/// 都不在这里伪造一个没有消费方的字段。
+/// 覆盖 §23.3 里能落到 v4 的维度：静态图规模（节点、深度，加载期拒绝文档）、
+/// journal 上限与表达式求值预算。v1 的调用数、并行 step、缓存条目随 v1 执行器
+/// 删除；§23.3 的 loop items 在 v4 没有对应节点（循环由 `recursion` 的
+/// `max_calls` 表达），事件缓冲的上级仍是引擎常量（每 step 256 条 / 64 KiB、
+/// 每 run 256 KiB），都不在这里伪造一个没有消费方的字段。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Caps {
     /// 展开后可加载的节点数。
@@ -96,11 +96,23 @@ pub struct Caps {
     pub journal_max_events: u64,
     /// 单 run journal 保留段的字节上限。
     pub journal_max_bytes: u64,
+    /// 单条 journal 事件的序列化字节上限（#792）。
+    pub journal_max_event_bytes: u64,
+    /// 一次表达式求值的步数上限（#792）。
+    pub eval_max_ops: usize,
+    /// 集合算子一次处理的项数上限（#792）。
+    pub eval_max_collection_items: usize,
+    /// `$reduce` 累加值的序列化字节上限（#792）。
+    pub eval_max_reduce_bytes: usize,
 }
 
 impl Caps {
     /// §23.3 的档位表（provisional，校准见 #747）。`server` 的 journal 与缓存
     /// 在规格里是「可配」，这里取一个宽容默认。
+    ///
+    /// 求值预算按档位放大约一个数量级：edge 只允许小表达式，pc 能跑中等批处理，
+    /// server 允许到配置解析上限（例如 1 MiB 文本按行聚合的十几万项）。这些值
+    /// 仍是 provisional，由 #747 的实测校准。
     pub fn table(profile: DeploymentProfile) -> Caps {
         match profile {
             DeploymentProfile::Edge => Caps {
@@ -108,18 +120,30 @@ impl Caps {
                 max_depth: 8,
                 journal_max_events: 5_000,
                 journal_max_bytes: MIB,
+                journal_max_event_bytes: 64 * 1024,
+                eval_max_ops: 50_000,
+                eval_max_collection_items: 1_000,
+                eval_max_reduce_bytes: MIB as usize,
             },
             DeploymentProfile::Pc => Caps {
                 max_nodes: 128,
                 max_depth: 32,
                 journal_max_events: 50_000,
                 journal_max_bytes: 16 * MIB,
+                journal_max_event_bytes: MIB,
+                eval_max_ops: 1_000_000,
+                eval_max_collection_items: 10_000,
+                eval_max_reduce_bytes: 16 * MIB as usize,
             },
             DeploymentProfile::Server => Caps {
                 max_nodes: 128,
                 max_depth: 64,
                 journal_max_events: 200_000,
                 journal_max_bytes: 64 * MIB,
+                journal_max_event_bytes: 16 * MIB,
+                eval_max_ops: 10_000_000,
+                eval_max_collection_items: 1_000_000,
+                eval_max_reduce_bytes: 1024 * MIB as usize,
             },
         }
     }
@@ -142,6 +166,10 @@ impl Caps {
             max_depth: scale(u64::from(table.max_depth), 2) as u32,
             journal_max_events: scale(table.journal_max_events, 1_000),
             journal_max_bytes: scale(table.journal_max_bytes, 256 * 1024),
+            journal_max_event_bytes: scale(table.journal_max_event_bytes, 4 * 1024),
+            eval_max_ops: scale(table.eval_max_ops as u64, 10_000) as usize,
+            eval_max_collection_items: scale(table.eval_max_collection_items as u64, 10) as usize,
+            eval_max_reduce_bytes: scale(table.eval_max_reduce_bytes as u64, 64 * 1024) as usize,
         }
     }
 
@@ -153,6 +181,10 @@ impl Caps {
             max_depth: u32::MAX,
             journal_max_events: u64::MAX,
             journal_max_bytes: u64::MAX,
+            journal_max_event_bytes: u64::MAX,
+            eval_max_ops: usize::MAX,
+            eval_max_collection_items: usize::MAX,
+            eval_max_reduce_bytes: usize::MAX,
         }
     }
 
@@ -166,7 +198,8 @@ impl Caps {
     ///   「我写的值为什么变小了」。
     ///
     /// `0` 表示不限的键（journal 事件与字节）与硬上限冲突时上限优先，且记
-    /// 一次改写——它确实是 operator 写的值。
+    /// 一次改写——它确实是 operator 写的值。单条事件上限与三个求值上限不接受
+    /// 0，按 `settle` 收窄：未写的键压低默认值，写超的键夹取并记 `profile-cap`。
     pub fn derive_flow(self, settings: &Settings) -> (FlowSettings, Vec<Override>) {
         let mut flow = settings.flow();
         let mut overrides = Vec::new();
@@ -184,8 +217,71 @@ impl Caps {
             "flow_journal_max_bytes",
             &mut overrides,
         );
+        flow.journal.max_event_bytes = settle(
+            settings.flow_journal_max_event_bytes,
+            self.journal_max_event_bytes,
+            flow.journal.max_event_bytes,
+            "flow_journal_max_event_bytes",
+            &mut overrides,
+        );
+        flow.eval.max_ops = settle_usize(
+            settings.flow_eval_max_ops,
+            self.eval_max_ops,
+            flow.eval.max_ops,
+            "flow_eval_max_ops",
+            &mut overrides,
+        );
+        flow.eval.max_collection_items = settle_usize(
+            settings.flow_eval_max_collection_items,
+            self.eval_max_collection_items,
+            flow.eval.max_collection_items,
+            "flow_eval_max_collection_items",
+            &mut overrides,
+        );
+        flow.eval.max_reduce_bytes = settle_usize(
+            settings.flow_eval_max_reduce_bytes,
+            self.eval_max_reduce_bytes,
+            flow.eval.max_reduce_bytes,
+            "flow_eval_max_reduce_bytes",
+            &mut overrides,
+        );
         (flow, overrides)
     }
+}
+
+/// 只能收窄、不能写 0 的键：未写时按档位压低默认值（不记改写），写超时夹取
+/// 并记一次 [`Override`]。`0` 在这里是解析阶段就拒绝的非法值。
+fn settle(
+    configured: Option<u64>,
+    cap: u64,
+    default: u64,
+    key: &'static str,
+    overrides: &mut Vec<Override>,
+) -> u64 {
+    match configured {
+        None => default.min(cap),
+        Some(value) if value > cap => {
+            overrides.push(Override::new(key, value, cap, OverrideReason::ProfileCap));
+            cap
+        }
+        Some(value) => value,
+    }
+}
+
+fn settle_usize(
+    configured: Option<usize>,
+    cap: usize,
+    default: usize,
+    key: &'static str,
+    overrides: &mut Vec<Override>,
+) -> usize {
+    settle(
+        configured.map(|value| value as u64),
+        cap as u64,
+        default as u64,
+        key,
+        overrides,
+    ) as usize
 }
 
 /// `0` 在这些键上表示「不限」；硬上限优先，并记一次改写。
@@ -259,11 +355,32 @@ mod tests {
         assert_eq!(edge.max_nodes, 64);
         assert_eq!(edge.journal_max_bytes, MIB);
         assert_eq!(edge.max_depth, 8);
+        assert_eq!(edge.journal_max_event_bytes, 64 * 1024);
+        assert_eq!(edge.eval_max_ops, 50_000);
+        assert_eq!(edge.eval_max_collection_items, 1_000);
+        assert_eq!(edge.eval_max_reduce_bytes, MIB as usize);
 
         let server = Caps::table(DeploymentProfile::Server);
         assert_eq!(server.max_nodes, 128);
         assert_eq!(server.max_depth, 64);
         assert_eq!(server.journal_max_bytes, 64 * MIB);
+        assert_eq!(server.journal_max_event_bytes, 16 * MIB);
+        assert_eq!(server.eval_max_ops, 10_000_000);
+        assert_eq!(server.eval_max_collection_items, 1_000_000);
+        assert_eq!(server.eval_max_reduce_bytes, 1024 * MIB as usize);
+    }
+
+    #[test]
+    fn unbounded_caps_every_new_field_at_its_maximum() {
+        let caps = Caps::unbounded();
+        assert_eq!(caps.max_nodes, u32::MAX);
+        assert_eq!(caps.max_depth, u32::MAX);
+        assert_eq!(caps.journal_max_events, u64::MAX);
+        assert_eq!(caps.journal_max_bytes, u64::MAX);
+        assert_eq!(caps.journal_max_event_bytes, u64::MAX);
+        assert_eq!(caps.eval_max_ops, usize::MAX);
+        assert_eq!(caps.eval_max_collection_items, usize::MAX);
+        assert_eq!(caps.eval_max_reduce_bytes, usize::MAX);
     }
 
     #[test]
@@ -271,12 +388,20 @@ mod tests {
         let half = Caps::for_budget(DeploymentProfile::Edge, 64 * MIB);
         assert_eq!(half.max_nodes, 32);
         assert_eq!(half.journal_max_bytes, 512 * 1024);
+        assert_eq!(half.journal_max_event_bytes, 32 * 1024);
+        assert_eq!(half.eval_max_ops, 25_000);
+        assert_eq!(half.eval_max_collection_items, 500);
+        assert_eq!(half.eval_max_reduce_bytes, 512 * 1024);
 
         let tiny = Caps::for_budget(DeploymentProfile::Edge, 1);
         assert_eq!(tiny.max_nodes, 8);
         assert_eq!(tiny.max_depth, 2);
         assert_eq!(tiny.journal_max_bytes, 256 * 1024);
         assert_eq!(tiny.journal_max_events, 1_000);
+        assert_eq!(tiny.journal_max_event_bytes, 4 * 1024);
+        assert_eq!(tiny.eval_max_ops, 10_000);
+        assert_eq!(tiny.eval_max_collection_items, 10);
+        assert_eq!(tiny.eval_max_reduce_bytes, 64 * 1024);
     }
 
     #[test]
@@ -294,6 +419,16 @@ mod tests {
         assert!(overrides.is_empty(), "defaults are not rewrites");
         assert_eq!(edge.journal.max_events, 5_000);
         assert_eq!(edge.journal.max_bytes, MIB);
+        assert_eq!(edge.journal.max_event_bytes, 64 * 1024);
+        assert_eq!(edge.eval.max_ops, 50_000, "edge lowers the eval default");
+        assert_eq!(
+            edge.eval.max_collection_items,
+            document_defaults.eval.max_collection_items
+        );
+        assert_eq!(
+            edge.eval.max_reduce_bytes,
+            document_defaults.eval.max_reduce_bytes
+        );
 
         let (server, overrides) = Caps::table(DeploymentProfile::Server).derive_flow(&settings);
         assert!(overrides.is_empty());
@@ -305,6 +440,11 @@ mod tests {
             server.journal.max_bytes,
             document_defaults.journal.max_bytes
         );
+        assert_eq!(
+            server.journal.max_event_bytes,
+            document_defaults.journal.max_event_bytes
+        );
+        assert_eq!(server.eval, document_defaults.eval);
     }
 
     #[test]
@@ -312,18 +452,38 @@ mod tests {
         let settings = Settings {
             flow_journal_max_events: Some(1_000_000),
             flow_journal_max_bytes: Some(0),
+            flow_journal_max_event_bytes: Some(100_000),
+            flow_eval_max_ops: Some(100_000),
+            flow_eval_max_collection_items: Some(5_000),
+            flow_eval_max_reduce_bytes: Some(8 * MIB as usize),
             ..Settings::default()
         };
         let (clamped, overrides) = Caps::table(DeploymentProfile::Edge).derive_flow(&settings);
         assert_eq!(clamped.journal.max_events, 5_000);
         assert_eq!(clamped.journal.max_bytes, MIB);
-        assert_eq!(overrides.len(), 2);
+        assert_eq!(clamped.journal.max_event_bytes, 64 * 1024);
+        assert_eq!(clamped.eval.max_ops, 50_000);
+        assert_eq!(clamped.eval.max_collection_items, 1_000);
+        assert_eq!(clamped.eval.max_reduce_bytes, MIB as usize);
+        assert_eq!(overrides.len(), 6);
         assert_eq!(overrides[0].key, "flow_journal_max_events");
         assert_eq!(overrides[0].configured, 1_000_000);
         assert_eq!(overrides[0].effective, 5_000);
         assert_eq!(overrides[1].key, "flow_journal_max_bytes");
         assert_eq!(overrides[1].configured, 0);
         assert_eq!(overrides[1].effective, MIB);
+        assert_eq!(overrides[2].key, "flow_journal_max_event_bytes");
+        assert_eq!(overrides[2].configured, 100_000);
+        assert_eq!(overrides[2].effective, 64 * 1024);
+        assert_eq!(overrides[3].key, "flow_eval_max_ops");
+        assert_eq!(overrides[3].configured, 100_000);
+        assert_eq!(overrides[3].effective, 50_000);
+        assert_eq!(overrides[4].key, "flow_eval_max_collection_items");
+        assert_eq!(overrides[4].configured, 5_000);
+        assert_eq!(overrides[4].effective, 1_000);
+        assert_eq!(overrides[5].key, "flow_eval_max_reduce_bytes");
+        assert_eq!(overrides[5].configured, 8 * MIB);
+        assert_eq!(overrides[5].effective, MIB);
         assert!(overrides
             .iter()
             .all(|row| row.reason == OverrideReason::ProfileCap));
@@ -334,12 +494,20 @@ mod tests {
         let settings = Settings {
             flow_journal_max_events: Some(1_000),
             flow_journal_max_bytes: Some(512 * 1024),
+            flow_journal_max_event_bytes: Some(16 * 1024),
+            flow_eval_max_ops: Some(40_000),
+            flow_eval_max_collection_items: Some(500),
+            flow_eval_max_reduce_bytes: Some(512 * 1024),
             ..Settings::default()
         };
         let (clamped, overrides) = Caps::table(DeploymentProfile::Edge).derive_flow(&settings);
         assert!(overrides.is_empty());
         assert_eq!(clamped.journal.max_events, 1_000);
         assert_eq!(clamped.journal.max_bytes, 512 * 1024);
+        assert_eq!(clamped.journal.max_event_bytes, 16 * 1024);
+        assert_eq!(clamped.eval.max_ops, 40_000);
+        assert_eq!(clamped.eval.max_collection_items, 500);
+        assert_eq!(clamped.eval.max_reduce_bytes, 512 * 1024);
     }
 
     #[test]

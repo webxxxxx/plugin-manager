@@ -1,7 +1,7 @@
-//! v4 运行时的配置（P4，#726）：并发根 run 上限与 journal。
+//! v4 运行时的配置（P4，#726）：并发根 run 上限、journal 与表达式求值上限。
 //!
-//! v1 的队列、每流并发、run 记录保留、求值预算、重试、target 并发与缓存键
-//! 都跟着 v1 执行器删除了；这里只留 v4 `FlowRuntime` 真正读取的两组。
+//! v1 的队列、每流并发、run 记录保留、重试、target 并发与缓存键都跟着 v1
+//! 执行器删除了；这里只留 v4 `FlowRuntime` 真正读取的三组。
 
 use super::values::parse_range;
 use super::Settings;
@@ -45,23 +45,61 @@ impl JournalOnExceed {
     }
 }
 
+/// journal 保留段的事件数默认值；0 才是「不限」。
+pub const JOURNAL_MAX_EVENTS_DEFAULT: u64 = 50_000;
+/// journal 保留段的字节数默认值；0 才是「不限」。
+pub const JOURNAL_MAX_BYTES_DEFAULT: u64 = 64 * 1024 * 1024;
+/// 单条 journal 事件的序列化字节默认上限（#792）。
+pub const JOURNAL_MAX_EVENT_BYTES_DEFAULT: u64 = 64 * 1024;
+/// 一次表达式求值的步数默认上限（#792）。
+pub const EVAL_MAX_OPS_DEFAULT: usize = 100_000;
+/// 集合算子一次处理的项数默认上限（#792）。
+pub const EVAL_MAX_COLLECTION_ITEMS_DEFAULT: usize = 1_000;
+/// `$reduce` 累加值的序列化字节默认上限（#792）。
+pub const EVAL_MAX_REDUCE_BYTES_DEFAULT: usize = 1024 * 1024;
+
 /// journal 的 fsync 与上限（#691）。`max_events`/`max_bytes` 为 0 表示不限；
-/// `max_bytes` 只算 journal segments，不算 blob。
+/// `max_bytes` 只算 journal segments，不算 blob。`max_event_bytes` 是单条事件
+/// 的序列化上限（#792：节点输出超过 64 KiB 时聚合样例需要调高它）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct JournalSettings {
     pub fsync: JournalFsync,
     pub max_events: u64,
     pub max_bytes: u64,
     pub on_exceed: JournalOnExceed,
+    pub max_event_bytes: u64,
 }
 
 impl Default for JournalSettings {
     fn default() -> JournalSettings {
         JournalSettings {
             fsync: JournalFsync::Tick,
-            max_events: 50_000,
-            max_bytes: 64 * 1024 * 1024,
+            max_events: JOURNAL_MAX_EVENTS_DEFAULT,
+            max_bytes: JOURNAL_MAX_BYTES_DEFAULT,
             on_exceed: JournalOnExceed::Pause,
+            max_event_bytes: JOURNAL_MAX_EVENT_BYTES_DEFAULT,
+        }
+    }
+}
+
+/// 表达式求值上限（#792）。默认值与 `flow::expr::Limits` 的默认值一致；
+/// daemon 用这组配置放宽，`stream.fold` 不读它。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EvalSettings {
+    /// 一次求值允许的表达式节点步数。
+    pub max_ops: usize,
+    /// 集合算子一次最多处理的项数。
+    pub max_collection_items: usize,
+    /// `$reduce` 累加器的序列化字节上限。
+    pub max_reduce_bytes: usize,
+}
+
+impl Default for EvalSettings {
+    fn default() -> EvalSettings {
+        EvalSettings {
+            max_ops: EVAL_MAX_OPS_DEFAULT,
+            max_collection_items: EVAL_MAX_COLLECTION_ITEMS_DEFAULT,
+            max_reduce_bytes: EVAL_MAX_REDUCE_BYTES_DEFAULT,
         }
     }
 }
@@ -73,11 +111,14 @@ pub struct FlowSettings {
     pub max_runs: usize,
     /// journal 的 fsync 与上限（#691）。
     pub journal: JournalSettings,
+    /// 表达式求值上限（#792）；`submit`/`signal` 等控制动作走同一份。
+    pub eval: EvalSettings,
 }
 
 impl Settings {
     /// v4 运行时的配置。解析已经做过范围校验，这里只填默认值。
     pub fn flow(&self) -> FlowSettings {
+        let eval = EvalSettings::default();
         FlowSettings {
             max_runs: self.flow_max_runs.unwrap_or(4),
             journal: JournalSettings {
@@ -89,6 +130,18 @@ impl Settings {
                     .flow_journal_max_bytes
                     .unwrap_or(JournalSettings::default().max_bytes),
                 on_exceed: self.flow_journal_on_exceed.unwrap_or_default(),
+                max_event_bytes: self
+                    .flow_journal_max_event_bytes
+                    .unwrap_or(JournalSettings::default().max_event_bytes),
+            },
+            eval: EvalSettings {
+                max_ops: self.flow_eval_max_ops.unwrap_or(eval.max_ops),
+                max_collection_items: self
+                    .flow_eval_max_collection_items
+                    .unwrap_or(eval.max_collection_items),
+                max_reduce_bytes: self
+                    .flow_eval_max_reduce_bytes
+                    .unwrap_or(eval.max_reduce_bytes),
             },
         }
     }
@@ -103,6 +156,10 @@ pub(super) fn is_key(key: &str) -> bool {
             | "flow_journal_max_events"
             | "flow_journal_max_bytes"
             | "flow_journal_on_exceed"
+            | "flow_journal_max_event_bytes"
+            | "flow_eval_max_ops"
+            | "flow_eval_max_collection_items"
+            | "flow_eval_max_reduce_bytes"
     )
 }
 
@@ -165,6 +222,10 @@ pub(super) fn parse(
             .map(|value| settings.flow_journal_max_events = Some(value)),
         "flow_journal_max_bytes" => parse_range(value, key, index, 0, 1_073_741_824)
             .map(|value| settings.flow_journal_max_bytes = Some(value)),
+        // 单条事件的序列化上限（#792）：节点输出（例如 1 MB 文件读回）随
+        // `node.succeeded` 落 journal；默认 64 KiB，按单节点输出规模调高。
+        "flow_journal_max_event_bytes" => parse_range(value, key, index, 1, 16_777_216)
+            .map(|value| settings.flow_journal_max_event_bytes = Some(value)),
         "flow_journal_on_exceed" => match JournalOnExceed::parse(value) {
             Some(action) => {
                 settings.flow_journal_on_exceed = Some(action);
@@ -176,6 +237,14 @@ pub(super) fn parse(
                 value
             )),
         },
+        // #792：求值上限不再写死。步数与集合项数是计数，字节是 `$reduce`
+        // 累加器的序列化体积；三者都取正数（0 会让表达式寸步难行）。
+        "flow_eval_max_ops" => parse_range(value, key, index, 1, 10_000_000)
+            .map(|value| settings.flow_eval_max_ops = Some(value as usize)),
+        "flow_eval_max_collection_items" => parse_range(value, key, index, 1, 1_000_000)
+            .map(|value| settings.flow_eval_max_collection_items = Some(value as usize)),
+        "flow_eval_max_reduce_bytes" => parse_range(value, key, index, 1, 1_073_741_824)
+            .map(|value| settings.flow_eval_max_reduce_bytes = Some(value as usize)),
         _ => return None,
     };
     Some(result)

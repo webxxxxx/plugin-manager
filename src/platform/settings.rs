@@ -74,6 +74,14 @@ pub struct Settings {
     pub flow_journal_max_bytes: Option<u64>,
     /// 超过 journal 上限时的动作（compact / pause / fail，默认 pause，#691）。
     pub flow_journal_on_exceed: Option<JournalOnExceed>,
+    /// 单条 journal 事件的序列化字节上限（#792）；默认 64 KiB。
+    pub flow_journal_max_event_bytes: Option<u64>,
+    /// 一次表达式求值的步数上限（#792）；默认 100000。
+    pub flow_eval_max_ops: Option<usize>,
+    /// 集合算子一次最多处理的项数（#792）；默认 1000。
+    pub flow_eval_max_collection_items: Option<usize>,
+    /// `$reduce` 累加器的字节上限（#792）；默认 1 MiB。
+    pub flow_eval_max_reduce_bytes: Option<usize>,
     pub file_roots: Option<Vec<PathBuf>>,
     pub script_allow: Option<Vec<PathBuf>>,
     /// Per-service log directory; empty uses the platform default.
@@ -249,7 +257,10 @@ mod values;
 
 pub use close_action::CloseAction;
 #[cfg_attr(not(feature = "flow"), allow(unused_imports))]
-pub use flow::{FlowSettings, JournalFsync, JournalOnExceed, JournalSettings};
+pub use flow::{
+    EvalSettings, FlowSettings, JournalFsync, JournalOnExceed, JournalSettings,
+    EVAL_MAX_COLLECTION_ITEMS_DEFAULT, EVAL_MAX_OPS_DEFAULT, EVAL_MAX_REDUCE_BYTES_DEFAULT,
+};
 
 #[cfg(any(test, feature = "http"))]
 pub use values::parse_byte_size;

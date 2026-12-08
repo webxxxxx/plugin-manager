@@ -9,14 +9,19 @@
 
 use std::collections::BTreeMap;
 
-use serde_json::{Map, Number, Value};
+use serde_json::{Map, Value};
 
-/// 一次求值的上限，防止恶意文档用巨大数组把加载/执行拖住。
-const MAX_OPS: usize = 100_000;
-/// 集合算子一次最多处理的项数（与 v1 对齐）。
-const MAX_COLLECTION_ITEMS: usize = 1000;
-/// `$reduce` 累加器的体积上限（与 v1 对齐）。
-const MAX_REDUCE_ACC_BYTES: usize = 1024 * 1024;
+mod error;
+mod limits;
+mod value;
+
+pub use error::{EvalError, EvalErrorKind};
+pub use limits::Limits;
+
+use value::{
+    bool_value, collection, json_size, kind, number_from_f64, number_value, number_value_of,
+    op_name,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CompareOp {
@@ -135,6 +140,13 @@ pub enum Expr {
         array: Box<Expr>,
         sep: Box<Expr>,
     },
+    /// `{"$split": [text, separator]}` → 字符串数组；分隔符不能为空。
+    Split {
+        text: Box<Expr>,
+        separator: Box<Expr>,
+    },
+    /// `{"$number": value}` → JSON number；数字字符串按整数优先解析。
+    Number(Box<Expr>),
 }
 
 /// 表达式不合法：加载期就该拒绝，运行期再遇到等价于文档被改坏。
@@ -244,6 +256,14 @@ impl Expr {
                     sep: Box::new(sep),
                 })
             }
+            "$split" => {
+                let [text, separator] = operands(operand, name, 2)?;
+                Ok(Expr::Split {
+                    text: Box::new(text),
+                    separator: Box::new(separator),
+                })
+            }
+            "$number" => Ok(Expr::Number(Box::new(Expr::parse(operand)?))),
             other => {
                 if let Some(op) = CompareOp::from_name(other) {
                     let [left, right] = operands(operand, other, 2)?;
@@ -345,54 +365,21 @@ pub struct Scope<'a> {
     pub chunk: Option<&'a Value>,
 }
 
-/// 求值失败的类别；`MissingPath` 是唯一能被 `$default`/`$exists` 接住的。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum EvalErrorKind {
-    MissingPath,
-    TypeMismatch,
-    Evaluation,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct EvalError {
-    pub kind: EvalErrorKind,
-    pub detail: String,
-}
-
-impl EvalError {
-    fn missing(detail: impl Into<String>) -> EvalError {
-        EvalError {
-            kind: EvalErrorKind::MissingPath,
-            detail: detail.into(),
-        }
-    }
-
-    fn type_mismatch(detail: impl Into<String>) -> EvalError {
-        EvalError {
-            kind: EvalErrorKind::TypeMismatch,
-            detail: detail.into(),
-        }
-    }
-
-    fn evaluation(detail: impl Into<String>) -> EvalError {
-        EvalError {
-            kind: EvalErrorKind::Evaluation,
-            detail: detail.into(),
-        }
-    }
-}
-
-impl std::fmt::Display for EvalError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(&self.detail)
-    }
-}
-
-impl std::error::Error for EvalError {}
-
-/// 在 `scope` 上求值。
+/// 在 `scope` 上求值，使用[`Limits::default`]（`stream.fold` 与测试的默认口径）。
 pub fn eval(expr: &Expr, scope: &Scope<'_>) -> Result<Value, EvalError> {
-    let mut budget = Budget { steps: 0 };
+    eval_with_limits(expr, scope, &Limits::default())
+}
+
+/// 在 `scope` 上求值，上限由调用方给（daemon 从 `flow_eval_*` 配置透传）。
+pub fn eval_with_limits(
+    expr: &Expr,
+    scope: &Scope<'_>,
+    limits: &Limits,
+) -> Result<Value, EvalError> {
+    let mut budget = Budget {
+        steps: 0,
+        limits: *limits,
+    };
     eval_with(expr, scope, &mut budget)
 }
 
@@ -425,13 +412,17 @@ pub fn eval_fold(
 
 struct Budget {
     steps: usize,
+    limits: Limits,
 }
 
 impl Budget {
     fn tick(&mut self) -> Result<(), EvalError> {
         self.steps += 1;
-        if self.steps > MAX_OPS {
-            return Err(EvalError::evaluation(format!("表达式超过 {MAX_OPS} 步")));
+        if self.steps > self.limits.max_ops {
+            return Err(EvalError::limit(format!(
+                "表达式超过 {} 步",
+                self.limits.max_ops
+            )));
         }
         Ok(())
     }
@@ -538,7 +529,7 @@ fn eval_with(expr: &Expr, scope: &Scope<'_>, budget: &mut Budget) -> Result<Valu
         },
         Expr::Map { over, each } => {
             let over_value = eval_with(over, scope, budget)?;
-            let items = collection("$map", &over_value)?;
+            let items = collection("$map", &over_value, budget.limits.max_collection_items)?;
             let mut out = Vec::with_capacity(items.len());
             for (index, item) in items.iter().enumerate() {
                 let inner = Scope {
@@ -552,7 +543,7 @@ fn eval_with(expr: &Expr, scope: &Scope<'_>, budget: &mut Budget) -> Result<Valu
         }
         Expr::Filter { over, predicate } => {
             let over_value = eval_with(over, scope, budget)?;
-            let items = collection("$filter", &over_value)?;
+            let items = collection("$filter", &over_value, budget.limits.max_collection_items)?;
             let mut out = Vec::new();
             for (index, item) in items.iter().enumerate() {
                 let inner = Scope {
@@ -575,11 +566,12 @@ fn eval_with(expr: &Expr, scope: &Scope<'_>, budget: &mut Budget) -> Result<Valu
         }
         Expr::Reduce { over, init, each } => {
             let over_value = eval_with(over, scope, budget)?;
-            let items = collection("$reduce", &over_value)?;
+            let items = collection("$reduce", &over_value, budget.limits.max_collection_items)?;
+            let max_bytes = budget.limits.max_reduce_bytes;
             let mut acc = eval_with(init, scope, budget)?;
-            if json_size(&acc) > MAX_REDUCE_ACC_BYTES {
-                return Err(EvalError::evaluation(format!(
-                    "$reduce 初始值超过 {MAX_REDUCE_ACC_BYTES} 字节"
+            if json_size(&acc) > max_bytes {
+                return Err(EvalError::limit(format!(
+                    "$reduce 初始值超过 {max_bytes} 字节"
                 )));
             }
             for (index, item) in items.iter().enumerate() {
@@ -597,9 +589,9 @@ fn eval_with(expr: &Expr, scope: &Scope<'_>, budget: &mut Budget) -> Result<Valu
                         ))
                     })?
                 };
-                if json_size(&next) > MAX_REDUCE_ACC_BYTES {
-                    return Err(EvalError::evaluation(format!(
-                        "$reduce 累加值超过 {MAX_REDUCE_ACC_BYTES} 字节"
+                if json_size(&next) > max_bytes {
+                    return Err(EvalError::limit(format!(
+                        "$reduce 累加值超过 {max_bytes} 字节"
                     )));
                 }
                 acc = next;
@@ -608,7 +600,8 @@ fn eval_with(expr: &Expr, scope: &Scope<'_>, budget: &mut Budget) -> Result<Valu
         }
         Expr::Flatten(operand) => {
             let value = eval_with(operand, scope, budget)?;
-            let items = collection("$flatten", &value)?;
+            let items = collection("$flatten", &value, budget.limits.max_collection_items)?;
+            let max_items = budget.limits.max_collection_items;
             let mut out = Vec::new();
             for item in items {
                 let Value::Array(inner) = item else {
@@ -619,10 +612,8 @@ fn eval_with(expr: &Expr, scope: &Scope<'_>, budget: &mut Budget) -> Result<Valu
                 };
                 out.extend(inner.iter().cloned());
             }
-            if out.len() > MAX_COLLECTION_ITEMS {
-                return Err(EvalError::evaluation(format!(
-                    "$flatten 超过 {MAX_COLLECTION_ITEMS} 项"
-                )));
+            if out.len() > max_items {
+                return Err(EvalError::limit(format!("$flatten 超过 {max_items} 项")));
             }
             Ok(Value::Array(out))
         }
@@ -649,7 +640,7 @@ fn eval_with(expr: &Expr, scope: &Scope<'_>, budget: &mut Budget) -> Result<Valu
                     kind(&sep)
                 )));
             };
-            let items = collection("$join", &array)?;
+            let items = collection("$join", &array, budget.limits.max_collection_items)?;
             let mut parts = Vec::with_capacity(items.len());
             for item in items {
                 let Value::String(text) = item else {
@@ -661,6 +652,40 @@ fn eval_with(expr: &Expr, scope: &Scope<'_>, budget: &mut Budget) -> Result<Valu
                 parts.push(text.as_str());
             }
             Ok(Value::String(parts.join(&sep)))
+        }
+        Expr::Split { text, separator } => {
+            let text = eval_with(text, scope, budget)?;
+            let separator = eval_with(separator, scope, budget)?;
+            let Value::String(text) = text else {
+                return Err(EvalError::type_mismatch(format!(
+                    "$split 的文本需要字符串，收到 {}",
+                    kind(&text)
+                )));
+            };
+            let Value::String(separator) = separator else {
+                return Err(EvalError::type_mismatch(format!(
+                    "$split 的分隔符需要字符串，收到 {}",
+                    kind(&separator)
+                )));
+            };
+            if separator.is_empty() {
+                return Err(EvalError::evaluation("$split 的分隔符不能为空"));
+            }
+            let max_items = budget.limits.max_collection_items;
+            // 边切边记：超过上限立刻返回，只保留 max_items + 1 项，避免先把
+            // 超长文本的全部切片收集起来再判断（1 MiB 文本会有十几万项）。
+            let mut parts = Vec::new();
+            for part in text.split(separator.as_str()) {
+                parts.push(Value::String(part.to_string()));
+                if parts.len() > max_items {
+                    return Err(EvalError::limit(format!("$split 超过 {max_items} 项")));
+                }
+            }
+            Ok(Value::Array(parts))
+        }
+        Expr::Number(operand) => {
+            let value = eval_with(operand, scope, budget)?;
+            number_value_of(value)
         }
     }
 }
@@ -836,259 +861,5 @@ fn deep_eq(left: &Value, right: &Value) -> bool {
     }
 }
 
-fn bool_value(value: &Value, name: &str) -> Result<bool, EvalError> {
-    value
-        .as_bool()
-        .ok_or_else(|| EvalError::type_mismatch(format!("{name} 需要布尔，收到 {}", kind(value))))
-}
-
-fn number_value(value: &Value, name: &str) -> Result<f64, EvalError> {
-    value
-        .as_f64()
-        .ok_or_else(|| EvalError::type_mismatch(format!("{name} 需要数字，收到 {}", kind(value))))
-}
-
-fn op_name(op: ArithmeticOp) -> &'static str {
-    match op {
-        ArithmeticOp::Add => "$add",
-        ArithmeticOp::Sub => "$sub",
-        ArithmeticOp::Mul => "$mul",
-        ArithmeticOp::Div => "$div",
-        ArithmeticOp::Mod => "$mod",
-    }
-}
-
-/// 整数值的结果写回整数，避免 `1 + 2` 变成 `3.0`。
-fn number_from_f64(value: f64) -> Result<Value, EvalError> {
-    if !value.is_finite() {
-        return Err(EvalError::evaluation("算术结果不是有限数"));
-    }
-    if value.fract() == 0.0 && value >= i64::MIN as f64 && value <= i64::MAX as f64 {
-        return Ok(Value::from(value as i64));
-    }
-    Number::from_f64(value)
-        .map(Value::Number)
-        .ok_or_else(|| EvalError::evaluation("算术结果不是有限数"))
-}
-
-fn kind(value: &Value) -> &'static str {
-    match value {
-        Value::Null => "null",
-        Value::Bool(_) => "boolean",
-        Value::Number(_) => "number",
-        Value::String(_) => "string",
-        Value::Array(_) => "array",
-        Value::Object(_) => "object",
-    }
-}
-
-fn collection<'a>(name: &str, value: &'a Value) -> Result<&'a Vec<Value>, EvalError> {
-    let Some(items) = value.as_array() else {
-        return Err(EvalError::type_mismatch(format!(
-            "{name} 需要一个数组，收到 {}",
-            kind(value)
-        )));
-    };
-    if items.len() > MAX_COLLECTION_ITEMS {
-        return Err(EvalError::evaluation(format!(
-            "{name} 超过 {MAX_COLLECTION_ITEMS} 项"
-        )));
-    }
-    Ok(items)
-}
-
-fn json_size(value: &Value) -> usize {
-    serde_json::to_vec(value)
-        .map(|bytes| bytes.len())
-        .unwrap_or(0)
-}
-
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    static NO_PARAMS: Value = Value::Null;
-    static NO_CONSTS: BTreeMap<String, Value> = BTreeMap::new();
-
-    fn scope<'a>(
-        input: &'a Value,
-        nodes: &'a BTreeMap<String, Value>,
-        reply: Option<&'a Value>,
-    ) -> Scope<'a> {
-        Scope {
-            input,
-            params: &NO_PARAMS,
-            consts: &NO_CONSTS,
-            nodes,
-            reply,
-            item: None,
-            index: None,
-            state: None,
-            frame: None,
-            result: None,
-            child: None,
-            acc: None,
-            chunk: None,
-        }
-    }
-
-    fn run(value: Value, input: &Value) -> Result<Value, EvalError> {
-        let nodes = BTreeMap::new();
-        let expr = Expr::parse(&value).expect("expr");
-        eval(&expr, &scope(input, &nodes, None))
-    }
-
-    #[test]
-    fn scalars_arrays_and_objects_evaluate_structurally() {
-        assert_eq!(
-            run(json!({"a": [1, {"b": true}]}), &json!({})),
-            Ok(json!({"a": [1, {"b": true}]}))
-        );
-    }
-
-    #[test]
-    fn from_reads_input_and_nodes_out() {
-        let nodes = BTreeMap::from([(
-            "fetch".to_string(),
-            serde_json::json!({"out": {"body": "ok"}}),
-        )]);
-        let input = json!({"url": "https://example"});
-        let expr = Expr::parse(
-            &json!({"u": {"$from": "/input/url"}, "b": {"$from": "/nodes/fetch/out/body"}}),
-        )
-        .expect("expr");
-        let value = eval(&expr, &scope(&input, &nodes, None)).expect("value");
-        assert_eq!(value, json!({"u": "https://example", "b": "ok"}));
-    }
-
-    #[test]
-    fn reply_is_only_visible_when_in_scope() {
-        let input = json!({});
-        let nodes = BTreeMap::new();
-        let expr = Expr::parse(&json!({"$from": "/reply/body"})).expect("expr");
-        assert!(eval(&expr, &scope(&input, &nodes, None)).is_err());
-        let reply = json!({"body": "ok"});
-        let value = eval(&expr, &scope(&input, &nodes, Some(&reply))).expect("value");
-        assert_eq!(value, json!("ok"));
-    }
-
-    #[test]
-    fn exist_and_default_catch_missing_paths() {
-        assert_eq!(
-            run(json!({"$exists": "/input/missing"}), &json!({})),
-            Ok(json!(false))
-        );
-        assert_eq!(
-            run(
-                json!({"$default": [{"$from": "/input/missing"}, "fb"]}),
-                &json!({})
-            ),
-            Ok(json!("fb"))
-        );
-        assert_eq!(
-            run(
-                json!({"$default": [{"$from": "/input/x"}, "fb"]}),
-                &json!({"x": 1})
-            ),
-            Ok(json!(1))
-        );
-    }
-
-    #[test]
-    fn comparison_and_logic_are_strict() {
-        assert_eq!(run(json!({"$eq": [1, 1.0]}), &json!({})), Ok(json!(true)));
-        assert_eq!(
-            run(
-                json!({"$and": [{"$eq": [1, 1]}, {"$gt": ["b", "a"]}]}),
-                &json!({})
-            ),
-            Ok(json!(true))
-        );
-        assert!(run(json!({"$and": [true, 1]}), &json!({})).is_err());
-        assert!(run(json!({"$gt": [1, "a"]}), &json!({})).is_err());
-    }
-
-    #[test]
-    fn if_is_lazy_and_needs_a_boolean_condition() {
-        assert_eq!(
-            run(
-                json!({"$if": [true, 1, {"$from": "/input/none"}]}),
-                &json!({})
-            ),
-            Ok(json!(1))
-        );
-        assert!(run(json!({"$if": [1, 1, 2]}), &json!({})).is_err());
-    }
-
-    #[test]
-    fn arithmetic_and_len_work_on_their_types() {
-        assert_eq!(run(json!({"$add": [1, 2]}), &json!({})), Ok(json!(3)));
-        assert!(run(json!({"$div": [1, 0]}), &json!({})).is_err());
-        assert_eq!(run(json!({"$len": [1, 2, 3]}), &json!({})), Ok(json!(3)));
-        assert_eq!(run(json!({"$len": "abc"}), &json!({})), Ok(json!(3)));
-    }
-
-    #[test]
-    fn pointers_unescape_json_pointer_tokens() {
-        let input = json!({"a/b": {"~x": 1}});
-        assert_eq!(
-            run(json!({"$from": "/input/a~1b/~0x"}), &input),
-            Ok(json!(1))
-        );
-    }
-
-    #[test]
-    fn collection_operators_cover_the_v1_shapes() {
-        let input = json!({"items": [{"n": 1}, {"n": 2}, {"n": 3}]});
-        assert_eq!(
-            run(
-                json!({"$map": [{"$from": "/input/items"}, {"$from": "/item/n"}]}),
-                &input
-            ),
-            Ok(json!([1, 2, 3]))
-        );
-        assert_eq!(
-            run(
-                json!({"$filter": [{"$from": "/input/items"}, {"$gt": [{"$from": "/item/n"}, 1]}]}),
-                &input
-            ),
-            Ok(json!([{"n": 2}, {"n": 3}]))
-        );
-        assert_eq!(
-            run(
-                json!({"$reduce": [{"$from": "/input/items"}, 0,
-                    {"$add": [{"$from": "/acc"}, {"$from": "/item/n"}]}]}),
-                &input
-            ),
-            Ok(json!(6))
-        );
-        assert_eq!(
-            run(json!({"$map": [[10, 20], {"$from": "/index"}]}), &json!({})),
-            Ok(json!([0, 1]))
-        );
-        assert_eq!(
-            run(json!({"$flatten": [[1, 2], [3]]}), &json!({})),
-            Ok(json!([1, 2, 3]))
-        );
-        assert_eq!(
-            run(json!({"$join": [["a", "b"], "-"]}), &json!({})),
-            Ok(json!("a-b"))
-        );
-        assert_eq!(
-            run(json!({"$concat": ["a", "b"]}), &json!({})),
-            Ok(json!("ab"))
-        );
-        assert!(run(json!({"$filter": [[1], 1]}), &json!({})).is_err());
-        assert!(run(json!({"$map": [1, {"$from": "/item"}]}), &json!({})).is_err());
-    }
-
-    #[test]
-    fn unknown_operators_are_rejected_at_parse_time() {
-        assert!(Expr::parse(&json!({"$nope": [1]}))
-            .expect_err("unknown")
-            .detail
-            .contains("未知算子"));
-        assert!(Expr::parse(&json!({"$from": "input/x"})).is_err());
-    }
-}
+mod tests;

@@ -1,7 +1,8 @@
 //! v4 运行时的配置行（P4，#726）。
 //!
-//! v1 的队列、每流并发、run 记录保留、求值预算、重试、target 并发与缓存键
-//! 随 v1 执行器删除；这里只文档化 v4 `FlowRuntime` 读取的五个键。
+//! v1 的队列、每流并发、run 记录保留、重试、target 并发与缓存键随 v1 执行器
+//! 删除；这里文档化 v4 `FlowRuntime` 读取的九个键：并发、journal 五键与
+//! 表达式求值上限三键（#792）。
 
 use super::{ConfKey, Group, Kind};
 
@@ -58,6 +59,50 @@ pub(super) const FLOW_KEYS: &[ConfKey] = &[
         default: "pause",
         doc: "超过 journal 上限时：pause 停在下一个安全边界等处理，compact 写 snapshot/切段/删旧段，fail 终态失败并保留现场。",
         recommend: "默认 pause；确认审计可截断的 flow 再改 compact。",
+        editable_in_console: true,
+        needs_restart: true,
+    },
+    ConfKey {
+        key: "flow_journal_max_event_bytes",
+        label: "journal 单事件上限",
+        group: Group::Flow,
+        kind: Kind::Bytes,
+        default: "65536（1..16777216）",
+        doc: "单条 journal 事件的序列化字节上限；节点输出随 node.succeeded 落 journal，超过它 run 会停在 journal 不可写。上限在 run 创建时固定，改配置只影响新 run。",
+        recommend: "默认 64 KiB；把 1 MiB 文件读回节点输出时要超过 1 MiB（例如 4194304）。",
+        editable_in_console: true,
+        needs_restart: true,
+    },
+    ConfKey {
+        key: "flow_eval_max_ops",
+        label: "求值步数上限",
+        group: Group::Flow,
+        kind: Kind::Count,
+        default: "100000（1..10000000）",
+        doc: "一次表达式求值最多走多少步；集合算子的逐项求值也计入。默认挡住恶意文档，读大文件聚合时可调高。",
+        recommend: "默认 100000；十几万项的 $split/$map/$reduce 链建议 5000000 以上，按单值节点规模估算。",
+        editable_in_console: true,
+        needs_restart: true,
+    },
+    ConfKey {
+        key: "flow_eval_max_collection_items",
+        label: "求值集合项数上限",
+        group: Group::Flow,
+        kind: Kind::Count,
+        default: "1000（1..1000000）",
+        doc: "$split/$map/$filter/$reduce/$flatten/$join 一次最多处理多少项；$split 的结果项数同样受它约束。",
+        recommend: "默认 1000；按行解析十几万行的文件时调到 200000 以上。",
+        editable_in_console: true,
+        needs_restart: true,
+    },
+    ConfKey {
+        key: "flow_eval_max_reduce_bytes",
+        label: "求值累加器上限",
+        group: Group::Flow,
+        kind: Kind::Bytes,
+        default: "1048576（1..1073741824）",
+        doc: "$reduce 初始值与每一轮累加值的序列化字节上限，防止把整个集合拼进累加器；stream.fold 始终用默认值。",
+        recommend: "默认 1 MiB；累加器只存数字或短字符串时不必上调。",
         editable_in_console: true,
         needs_restart: true,
     },
