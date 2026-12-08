@@ -166,7 +166,7 @@ fn a_human_in_a_loop_body_resumes_from_the_same_round() {
     let mut set = ProviderSet::new();
     let mut clock = FakeClock::new(AT);
     let mut cache = CallCache::new();
-    let mut env = Drive::new(&mut clock, &mut cache, AT);
+    let mut env = Drive::new(&mut clock, &mut cache);
 
     let view = drive(&mut log, &doc, &plan, &mut set, &mut env).expect("pause");
     assert_eq!(view.pause_node.as_deref(), Some("loop#2/ask"));
@@ -176,7 +176,7 @@ fn a_human_in_a_loop_body_resumes_from_the_same_round() {
     drop(env);
     drop(log);
     let mut log = open(&store);
-    let mut env = Drive::new(&mut clock, &mut cache, AT);
+    let mut env = Drive::new(&mut clock, &mut cache);
     let view = drive(&mut log, &doc, &plan, &mut set, &mut env).expect("still paused");
     assert_eq!(view.wait_id.as_deref(), Some(wait_id.as_str()));
     assert_eq!(view.nodes["loop#1/inc"].attempts, 1);
@@ -239,7 +239,7 @@ fn a_human_in_a_map_body_resumes_and_reads_outer_scope() {
     let mut set = ProviderSet::new();
     let mut clock = FakeClock::new(AT);
     let mut cache = CallCache::new();
-    let mut env = Drive::new(&mut clock, &mut cache, AT);
+    let mut env = Drive::new(&mut clock, &mut cache);
 
     let view = drive(&mut log, &doc, &plan, &mut set, &mut env).expect("pause");
     assert_eq!(view.pause_node.as_deref(), Some("m#2/ask"));
@@ -248,7 +248,7 @@ fn a_human_in_a_map_body_resumes_and_reads_outer_scope() {
     drop(env);
     drop(log);
     let mut log = RunLog::open(&store, "r-2").expect("open");
-    let mut env = Drive::new(&mut clock, &mut cache, AT);
+    let mut env = Drive::new(&mut clock, &mut cache);
     let view = drive(&mut log, &doc, &plan, &mut set, &mut env).expect("still paused");
     assert_eq!(view.wait_id.as_deref(), Some(wait_id.as_str()));
     assert_eq!(view.nodes["m#1/pass"].attempts, 1);
@@ -300,7 +300,7 @@ fn an_iterate_body_resumes_from_the_paused_round() {
     let mut set = ProviderSet::new();
     let mut clock = FakeClock::new(AT);
     let mut cache = CallCache::new();
-    let mut env = Drive::new(&mut clock, &mut cache, AT);
+    let mut env = Drive::new(&mut clock, &mut cache);
 
     let view = drive(&mut log, &doc, &plan, &mut set, &mut env).expect("pause");
     assert_eq!(view.pause_node.as_deref(), Some("poll#2/ask"));
@@ -308,7 +308,7 @@ fn an_iterate_body_resumes_from_the_paused_round() {
     drop(env);
     drop(log);
     let mut log = open(&store);
-    let mut env = Drive::new(&mut clock, &mut cache, AT);
+    let mut env = Drive::new(&mut clock, &mut cache);
     let view = drive(&mut log, &doc, &plan, &mut set, &mut env).expect("still paused");
     assert_eq!(view.wait_id.as_deref(), Some(wait_id.as_str()));
     let view = submit(
@@ -372,7 +372,7 @@ fn a_recurse_body_resumes_from_the_paused_frame() {
     let mut set = ProviderSet::new();
     let mut clock = FakeClock::new(AT);
     let mut cache = CallCache::new();
-    let mut env = Drive::new(&mut clock, &mut cache, AT);
+    let mut env = Drive::new(&mut clock, &mut cache);
 
     let view = drive(&mut log, &doc, &plan, &mut set, &mut env).expect("pause");
     assert_eq!(view.pause_node.as_deref(), Some("sum#1/ask"));
@@ -380,7 +380,7 @@ fn a_recurse_body_resumes_from_the_paused_frame() {
     drop(env);
     drop(log);
     let mut log = RunLog::open(&store, "r-3").expect("open");
-    let mut env = Drive::new(&mut clock, &mut cache, AT);
+    let mut env = Drive::new(&mut clock, &mut cache);
     let view = drive(&mut log, &doc, &plan, &mut set, &mut env).expect("still paused");
     assert_eq!(view.wait_id.as_deref(), Some(wait_id.as_str()));
     assert_eq!(view.nodes["sum#0/hold"].attempts, 1);
@@ -422,7 +422,7 @@ fn a_crash_before_the_pause_event_repauses_the_human_node() {
     let mut set = ProviderSet::new();
     let mut clock = FakeClock::new(AT);
     let mut cache = CallCache::new();
-    let mut env = Drive::new(&mut clock, &mut cache, AT);
+    let mut env = Drive::new(&mut clock, &mut cache);
     let view = drive(&mut log, &doc, &plan, &mut set, &mut env).expect("triage");
     assert_eq!(view.status, RunStatus::Paused);
     assert_eq!(view.pause_reason, Some(PauseReason::WaitInput));
@@ -446,7 +446,7 @@ fn a_malformed_binding_view_cannot_resume_a_paused_run() {
     set.insert(ScriptedProvider::replying(echo(), json!({})));
     let mut clock = FakeClock::new(AT);
     let mut cache = CallCache::new();
-    let mut env = Drive::new(&mut clock, &mut cache, AT);
+    let mut env = Drive::new(&mut clock, &mut cache);
     let error = drive(&mut log, &doc, &plan, &mut set, &mut env).expect_err("no bindings");
     match error {
         EngineError::Rejected(error) => {
@@ -465,7 +465,7 @@ fn a_view_projection_keeps_the_pause_ledger() {
     let mut set = ProviderSet::new();
     let mut clock = FakeClock::new(AT);
     let mut cache = CallCache::new();
-    let mut env = Drive::new(&mut clock, &mut cache, AT);
+    let mut env = Drive::new(&mut clock, &mut cache);
     drive(&mut log, &doc, &plan, &mut set, &mut env).expect("pause");
     submit(
         &mut log,
@@ -510,7 +510,7 @@ fn wait_and_gate_in_a_loop_body_use_frame_qualified_ids() {
     let mut clock = FakeClock::new(AT);
     let now = clock.handle();
     let mut cache = CallCache::new();
-    let mut env = Drive::new(&mut clock, &mut cache, AT);
+    let mut env = Drive::new(&mut clock, &mut cache);
     let view = drive(&mut log, &wait_doc, &wait_plan, &mut set, &mut env).expect("wait pause");
     assert_eq!(view.pause_node.as_deref(), Some("loop#1/w"));
     now.set(AT + 1_000);
@@ -548,7 +548,7 @@ fn wait_and_gate_in_a_loop_body_use_frame_qualified_ids() {
     set.insert(provider);
     let mut clock = FakeClock::new(AT);
     let mut cache = CallCache::new();
-    let mut env = Drive::new(&mut clock, &mut cache, AT);
+    let mut env = Drive::new(&mut clock, &mut cache);
     let view = drive(&mut log, &gate_doc, &gate_plan, &mut set, &mut env).expect("gate pause");
     assert_eq!(view.pause_node.as_deref(), Some("g"));
     assert_eq!(view.wait_id.as_deref(), Some("g#gate"));
@@ -600,7 +600,7 @@ fn a_subflow_pause_propagates_to_the_parent() {
     let mut set = ProviderSet::new();
     let mut clock = FakeClock::new(AT);
     let mut cache = CallCache::new();
-    let mut env = Drive::new(&mut clock, &mut cache, AT);
+    let mut env = Drive::new(&mut clock, &mut cache);
     env.catalog = Some(&catalog);
 
     let view = drive(&mut log, &parent, &plan, &mut set, &mut env).expect("pause");
@@ -643,7 +643,7 @@ fn a_subflow_pause_survives_a_parent_reopen() {
         let mut set = ProviderSet::new();
         let mut clock = FakeClock::new(AT);
         let mut cache = CallCache::new();
-        let mut env = Drive::new(&mut clock, &mut cache, AT);
+        let mut env = Drive::new(&mut clock, &mut cache);
         env.catalog = Some(&catalog);
         let view = drive(&mut log, &parent, &plan, &mut set, &mut env).expect("pause");
         wait_id = view.wait_id.clone().expect("wait");
@@ -652,7 +652,7 @@ fn a_subflow_pause_survives_a_parent_reopen() {
     let mut set = ProviderSet::new();
     let mut clock = FakeClock::new(AT);
     let mut cache = CallCache::new();
-    let mut env = Drive::new(&mut clock, &mut cache, AT);
+    let mut env = Drive::new(&mut clock, &mut cache);
     env.catalog = Some(&catalog);
     let view = drive(&mut log, &parent, &plan, &mut set, &mut env).expect("still paused");
     assert_eq!(view.status, RunStatus::Paused);
@@ -700,7 +700,7 @@ fn a_nested_subflow_pause_routes_through_each_run() {
     let mut set = ProviderSet::new();
     let mut clock = FakeClock::new(AT);
     let mut cache = CallCache::new();
-    let mut env = Drive::new(&mut clock, &mut cache, AT);
+    let mut env = Drive::new(&mut clock, &mut cache);
     env.catalog = Some(&catalog);
 
     let view = drive(&mut log, &parent, &plan, &mut set, &mut env).expect("pause");
@@ -739,7 +739,7 @@ fn a_child_timeout_fails_the_parent_subflow_node() {
     let mut clock = FakeClock::new(AT);
     let now = clock.handle();
     let mut cache = CallCache::new();
-    let mut env = Drive::new(&mut clock, &mut cache, AT);
+    let mut env = Drive::new(&mut clock, &mut cache);
     env.catalog = Some(&catalog);
     let view = drive(&mut log, &parent, &plan, &mut set, &mut env).expect("pause");
     assert_eq!(view.deadline_ms, Some(AT + 5_000));
@@ -765,7 +765,7 @@ fn a_cancelled_parent_cancels_the_paused_child() {
     let mut set = ProviderSet::new();
     let mut clock = FakeClock::new(AT);
     let mut cache = CallCache::new();
-    let mut env = Drive::new(&mut clock, &mut cache, AT);
+    let mut env = Drive::new(&mut clock, &mut cache);
     env.catalog = Some(&catalog);
     drive(&mut log, &parent, &plan, &mut set, &mut env).expect("pause");
     let view = cancel(&mut log, Some("user".into()), AT).expect("cancel");
@@ -843,7 +843,7 @@ fn a_child_interrupted_crash_is_decided_through_the_parent() {
     set.insert(provider);
     let mut clock = FakeClock::new(AT);
     let mut cache = CallCache::new();
-    let mut env = Drive::new(&mut clock, &mut cache, AT);
+    let mut env = Drive::new(&mut clock, &mut cache);
     env.catalog = Some(&catalog);
 
     let view = drive(&mut log, &parent, &plan, &mut set, &mut env).expect("pause");
@@ -899,7 +899,7 @@ fn a_crashed_subflow_is_unsafe_and_waits_for_a_decision() {
     let mut set = ProviderSet::new();
     let mut clock = FakeClock::new(AT);
     let mut cache = CallCache::new();
-    let mut env = Drive::new(&mut clock, &mut cache, AT);
+    let mut env = Drive::new(&mut clock, &mut cache);
     env.catalog = Some(&catalog);
     let view = drive(&mut log, &doc, &plan, &mut set, &mut env).expect("triage");
     assert_eq!(view.status, RunStatus::Paused);
@@ -932,7 +932,7 @@ fn a_paused_wait_survives_a_reopen() {
         let mut set = ProviderSet::new();
         let mut clock = FakeClock::new(AT);
         let mut cache = CallCache::new();
-        let mut env = Drive::new(&mut clock, &mut cache, AT);
+        let mut env = Drive::new(&mut clock, &mut cache);
         drive(&mut log, &doc, &plan, &mut set, &mut env).expect("pause");
     }
     let mut log = open(&store);
@@ -940,7 +940,7 @@ fn a_paused_wait_survives_a_reopen() {
     let mut clock = FakeClock::new(AT);
     let now = clock.handle();
     let mut cache = CallCache::new();
-    let mut env = Drive::new(&mut clock, &mut cache, AT);
+    let mut env = Drive::new(&mut clock, &mut cache);
     let view = drive(&mut log, &doc, &plan, &mut set, &mut env).expect("still paused");
     assert_eq!(view.status, RunStatus::Paused);
     now.set(AT + 5_000);
@@ -998,7 +998,7 @@ fn a_subflow_inside_a_map_body_gets_one_child_per_item() {
     let mut set = ProviderSet::new();
     let mut clock = FakeClock::new(AT);
     let mut cache = CallCache::new();
-    let mut env = Drive::new(&mut clock, &mut cache, AT);
+    let mut env = Drive::new(&mut clock, &mut cache);
     env.catalog = Some(&catalog);
 
     let view = drive(&mut log, &parent, &plan, &mut set, &mut env).expect("run");

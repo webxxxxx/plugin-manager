@@ -170,7 +170,7 @@ fn a_small_event_limit_pauses_at_the_node_settle_and_compact_finishes_the_run() 
     let (_dir, _store, mut log, mut clock, doc, plan) = setup(OnExceed::Pause, two_values());
     let mut set = ProviderSet::new();
     let mut cache = CallCache::new();
-    let mut env = Drive::new(&mut clock, &mut cache, AT);
+    let mut env = Drive::new(&mut clock, &mut cache);
 
     let paused = drive(&mut log, &doc, &plan, &mut set, &mut env).expect("pause");
     assert_eq!(paused.status, RunStatus::Paused);
@@ -203,7 +203,7 @@ fn on_exceed_fail_writes_a_limit_terminal_and_keeps_the_journal() {
     let (_dir, _store, mut log, mut clock, doc, plan) = setup(OnExceed::Fail, two_values());
     let mut set = ProviderSet::new();
     let mut cache = CallCache::new();
-    let mut env = Drive::new(&mut clock, &mut cache, AT);
+    let mut env = Drive::new(&mut clock, &mut cache);
 
     let finished = drive(&mut log, &doc, &plan, &mut set, &mut env).expect("terminal");
     assert_eq!(finished.status, RunStatus::Failed);
@@ -225,7 +225,7 @@ fn the_fail_settle_path_also_hits_the_boundary_and_compacts_back_to_the_run_fail
     let (_dir, _store, mut log, mut clock, doc, plan) = setup(OnExceed::Pause, failing_value());
     let mut set = ProviderSet::new();
     let mut cache = CallCache::new();
-    let mut env = Drive::new(&mut clock, &mut cache, AT);
+    let mut env = Drive::new(&mut clock, &mut cache);
 
     // 节点失败后同样过边界：先停 journal_limit，而不是直接落 run.failed。
     let paused = drive(&mut log, &doc, &plan, &mut set, &mut env).expect("pause");
@@ -249,7 +249,7 @@ fn on_exceed_fail_inside_a_region_settles_the_wrapper_before_the_terminal() {
     let (doc, plan) = region_value();
     let mut set = ProviderSet::new();
     let mut cache = CallCache::new();
-    let mut env = Drive::new(&mut clock, &mut cache, AT);
+    let mut env = Drive::new(&mut clock, &mut cache);
 
     let finished = drive(&mut log, &doc, &plan, &mut set, &mut env).expect("terminal");
     assert_eq!(finished.status, RunStatus::Failed);
@@ -265,7 +265,7 @@ fn compact_refuses_a_run_that_is_not_paused_at_the_journal_limit() {
     let (_dir, _store, mut log, mut clock, doc, plan) = setup(OnExceed::Pause, failing_value());
     let mut set = ProviderSet::new();
     let mut cache = CallCache::new();
-    let mut env = Drive::new(&mut clock, &mut cache, AT);
+    let mut env = Drive::new(&mut clock, &mut cache);
 
     // 还没跑过：queued 的 run 不能 compact。
     let error = compact_journal(&mut log, &doc, &plan, &mut set, &mut env)
@@ -301,7 +301,7 @@ fn a_region_wrapper_settle_that_crosses_the_limit_pauses_before_continuing() {
     let (doc, plan) = region_value();
     let mut set = ProviderSet::new();
     let mut cache = CallCache::new();
-    let mut env = Drive::new(&mut clock, &mut cache, AT);
+    let mut env = Drive::new(&mut clock, &mut cache);
 
     let paused = drive(&mut log, &doc, &plan, &mut set, &mut env).expect("pause");
     assert_eq!(paused.status, RunStatus::Paused);
@@ -325,7 +325,7 @@ fn on_exceed_fail_at_a_region_wrapper_settle_writes_the_limit_terminal() {
     let (doc, plan) = region_value();
     let mut set = ProviderSet::new();
     let mut cache = CallCache::new();
-    let mut env = Drive::new(&mut clock, &mut cache, AT);
+    let mut env = Drive::new(&mut clock, &mut cache);
 
     let finished = drive(&mut log, &doc, &plan, &mut set, &mut env).expect("terminal");
     assert_eq!(finished.status, RunStatus::Failed);
@@ -344,7 +344,7 @@ fn a_region_wrapper_failure_that_crosses_the_limit_pauses_first() {
     let (doc, plan) = failing_region();
     let mut set = ProviderSet::new();
     let mut cache = CallCache::new();
-    let mut env = Drive::new(&mut clock, &mut cache, AT);
+    let mut env = Drive::new(&mut clock, &mut cache);
 
     let paused = drive(&mut log, &doc, &plan, &mut set, &mut env).expect("pause");
     assert_eq!(paused.status, RunStatus::Paused);
@@ -369,7 +369,7 @@ fn compact_of_a_region_pause_resumes_without_the_crash_branch() {
     let (doc, plan) = region_value();
     let mut set = ProviderSet::new();
     let mut cache = CallCache::new();
-    let mut env = Drive::new(&mut clock, &mut cache, AT);
+    let mut env = Drive::new(&mut clock, &mut cache);
 
     let paused = drive(&mut log, &doc, &plan, &mut set, &mut env).expect("pause");
     assert_eq!(paused.pause_reason, Some(PauseReason::JournalLimit));
@@ -418,7 +418,7 @@ fn a_three_level_subflow_chain_compacts_the_deepest_journal_first() {
     let mut clock = FakeClock::new(AT);
     let mut set = ProviderSet::new();
     let mut cache = CallCache::new();
-    let mut env = Drive::new(&mut clock, &mut cache, AT);
+    let mut env = Drive::new(&mut clock, &mut cache);
     env.catalog = Some(&catalog);
 
     let paused = drive(&mut log, &parent, &plan, &mut set, &mut env).expect("pause");
@@ -466,7 +466,7 @@ fn a_child_repausing_at_a_higher_count_updates_the_parent_view() {
     let mut clock = FakeClock::new(AT);
     let mut set = ProviderSet::new();
     let mut cache = CallCache::new();
-    let mut env = Drive::new(&mut clock, &mut cache, AT);
+    let mut env = Drive::new(&mut clock, &mut cache);
     env.catalog = Some(&catalog);
 
     let paused = drive(&mut log, &root, &plan, &mut set, &mut env).expect("pause");

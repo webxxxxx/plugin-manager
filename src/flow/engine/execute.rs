@@ -52,7 +52,6 @@ pub(super) fn execute<R: CapabilityRouter>(
         cache: env.cache,
         catalog: env.catalog,
         resolved,
-        epoch_ms: env.epoch_ms,
         recursion: env.recursion.clone(),
         event_prefix: None,
         cancel: env.cancel.clone(),
@@ -78,7 +77,7 @@ pub(super) fn execute<R: CapabilityRouter>(
                 EventKind::RunCancelled(RunCancelled {
                     reason: Some(reason.into()),
                 }),
-                engine.epoch_ms,
+                engine.clock.now_ms(),
             )?;
             engine.log.commit()?;
             return Ok(engine.log.view().clone());
