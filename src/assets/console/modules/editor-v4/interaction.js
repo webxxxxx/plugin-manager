@@ -633,7 +633,9 @@
         wait_id: payload.wait_id || null,
         form: payload.form || null,
         deadline_ms: payload.deadline_ms === undefined ? null : payload.deadline_ms,
-        signal: payload.signal || null
+        signal: payload.signal || null,
+        child_run: payload.child_run || null,
+        child_wait_id: payload.child_wait_id || null
       };
       if (payload.node && this.doc.node(payload.node)) {
         this.graphPath = pathTo(this.doc, payload.node);

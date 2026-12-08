@@ -209,6 +209,18 @@ function run() {
     assert.ok(!html.includes('data-role="signal-payload"'));
     assert.ok(html.includes("1970-01-01T00:00:00.000Z"));
 
+    // subflow 子 run 的暂停：父面板显示子 run 与令牌，动作仍走父 transport。
+    html = pause("wait_input", {
+      node: "s",
+      wait_id: "r-1.s.1.demo#ask#1",
+      child_run: "r-1.s.1.demo",
+      child_wait_id: "ask#1",
+      form: { type: "object", properties: { ok: { type: "boolean" } } }
+    });
+    assert.ok(html.includes("子 run"), "child run hint");
+    assert.ok(html.includes("r-1.s.1.demo"), "child run id");
+    assert.ok(html.includes('data-action="submit-wait"'));
+
     // interrupted：success 必须带 output；retry/fail 不带。
     html = pause("interrupted", { node: human.id });
     assert.ok(html.includes('data-action="recover-wait"'));

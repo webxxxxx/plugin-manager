@@ -198,8 +198,12 @@ run 记录只是 journal 的物化视图，不是第二份真相。
   显式 output；全部裁决完自动继续。
 - 取消：`run.cancelled` 把 started 节点结算为 `cancelled`，重复取消返回当前视图；
   `Cancel` 令牌在派发边界协作式生效。
-- 边界：暂停只保证根图与 `sequence`/`parallel` region body；迭代 body 与子流
-  目标里的暂停在 run 起点拒绝，帧坐标与跨 run 暂停传播转 #731。
+- 边界：#731 已用帧坐标补齐 `map`/`loop`/`recursion` body 的暂停恢复
+  （事件 id 前缀 + 按帧播种），并让 subflow 子 run 的暂停向父 run 传播
+  （父 `run.paused` 带 `child_run`/`child_wait_id`，提交/信号/裁决路由到子
+  run，恢复复用同一 child，取消级联，见
+  [ADR-0062](../adr/0062-frame-coordinates-and-child-pause.md)）；仍不支持跨
+  flow 递归组成员里的暂停（组上下文不落 journal）。
 
 ### 3.3 编辑器
 

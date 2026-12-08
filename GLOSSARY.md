@@ -255,6 +255,14 @@ _Avoid_: 任务 id、审批码
 `paused(interrupted)` 里操作员对未知 in-flight 节点的 `retry` / `fail` / `success`：retry 保留 attempts 重新派发，fail 结算为失败，success 必须带显式 output。还有不安全节点没裁决时 run 保持暂停，全部裁决完自动继续（[ADR-0061](docs/adr/0061-human-wait-and-recovery.md)）。
 _Avoid_: 重试按钮、强制成功
 
+**帧坐标（Frame，v4）**:
+`map` 的 item、`loop` 的 round、`recursion` 的 round/depth 写进事件 id 前缀（`loop#2/ask`）；恢复时每个帧只播种自己的已结算节点，`loop`/`recursion` 的 state/measure 从帧输出重新推导，不重跑已完成的轮次（[ADR-0062](docs/adr/0062-frame-coordinates-and-child-pause.md)）。
+_Avoid_: 轮次号、上下文快照
+
+**子 run 暂停（Child pause，v4）**:
+子 run 停进 `paused` 时父 run 的 `run.paused` 带 `child_run` 与 `child_wait_id`：提交/批准/信号/裁决路由到子 run，子 run 终态后父 run 用同一个 child run 继续；父取消级联取消子 run。父 run 恢复时 `children` 映射记住父节点 attempt 与 child run，避免重开一条新的。
+_Avoid_: 父暂停复制、子 run 代理
+
 **根 run（Root run）**:
 没有 `parent_run` 的 run：能力入口、手动触发、定时触发。只有根 run 计入 `flow_max_runs`；子 run 不占这条名额，但仍受 `flow_queue` 与每流上限约束（[ADR-0044](docs/adr/0044-subflow-admission-and-depth.md)）。
 _Avoid_: 顶层 run、主 run

@@ -175,18 +175,17 @@ Rust 与编辑器本地校验同步放开。
   provider 可用自己的 deadline 提前退出。
 - 暂停中的 run 不需要执行线程也能取消，这是 UI「取消等待中的 run」的主路径。
 
-### 8. P3 边界
+### 8. P3 边界（#731 已补）
 
-- 暂停只保证在根图与 `sequence` / `parallel` region body：恢复时从 `RunView`
-  复用已结算节点，重新执行一次 body。`map` / `loop` / `recursion` 的 body 会在
-  同一节点 id 上重复执行，`RunView` 只保留最新一轮结果，没有 item/round/frame
-  坐标就会拿错轮次的输出；这类文档在 run 起点直接拒绝。
-- `subflow` 的目标 flow 含暂停节点时，父 run 起点拒绝：子 run 的暂停没有传播
-  到父 run 的通道（P1-B 的子 run 是同步驱动到终态的）。同一条 flow 作为根 run
-  仍可正常暂停。
-- 上面两条的完整恢复（帧坐标 + 跨 run 暂停传播）转给 #731
-  「P3 后续：迭代 body 与跨 run 的暂停恢复（帧坐标）」；#725 只交付根图与
-  sequence/parallel body 的端到端语义，并把拒绝写成明确的 run 起点错误。
+- ~~暂停只保证根图与 sequence/parallel body；迭代 body 在 run 起点拒绝。~~
+  #731 用帧坐标补齐：`map`/`loop`/`recursion` body 的事件 id 带帧前缀，
+  按帧播种后续跑（见 [ADR-0062](0062-frame-coordinates-and-child-pause.md)）。
+- ~~subflow 目标 flow 含暂停节点时父 run 起点拒绝。~~ #731 让父 run 的
+  `run.paused` 携带 `child_run` / `child_wait_id`，提交/批准/信号/裁决路由到
+  子 run，恢复时复用同一个 child run；取消级联。
+- 仍存在的边界：跨 flow 递归组（`contract.recursion` 成员）里的暂停继续在
+  run 起点拒绝——组的 calls/measure 计数不落 journal；子 run 暂停后无法恢复
+  父组上下文。
 - 全局 `flow_pause_timeout_secs` 这类配置、HTTP/CLI/console transport 与真实
   cancel 令牌接线归 P4。
 

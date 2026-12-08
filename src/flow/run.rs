@@ -71,6 +71,13 @@ pub enum NodeState {
     Cancelled,
 }
 
+/// 子 run 的暂停/恢复引用：父节点 attempt 与 child run id。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ChildRef {
+    pub attempt: u32,
+    pub run_id: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct NodeView {
     pub state: NodeState,
@@ -105,6 +112,16 @@ pub struct RunView {
     /// wait 的信号名。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signal: Option<String>,
+    /// 暂停发生在子 run 里时，子 run 的 id。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub child_run: Option<String>,
+    /// 子 run 的暂停令牌。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub child_wait_id: Option<String>,
+    /// 父 subflow 节点 → 正在续跑的子 run；恢复父 run 时复用同一 child，
+    /// 不再按新 attempt 重新开一条。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub children: BTreeMap<String, ChildRef>,
     /// gate 已批准的节点：同一节点后续派发不再暂停。
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub approved: BTreeSet<String>,
@@ -154,6 +171,9 @@ impl RunView {
             form: None,
             deadline_ms: None,
             signal: None,
+            child_run: None,
+            child_wait_id: None,
+            children: BTreeMap::new(),
             approved: BTreeSet::new(),
             closed_waits: BTreeSet::new(),
             input: queued.input.clone(),
@@ -240,6 +260,8 @@ pub fn apply(view: &mut RunView, event: &Event) -> Result<(), ProjectionError> {
             view.form = paused.form.clone();
             view.deadline_ms = paused.deadline_ms;
             view.signal = paused.signal.clone();
+            view.child_run = paused.child_run.clone();
+            view.child_wait_id = paused.child_wait_id.clone();
         }
         EventKind::RunResumed => {
             transition(view, RunStatus::Paused, RunStatus::Running, "run.resumed")?;
@@ -251,6 +273,21 @@ pub fn apply(view: &mut RunView, event: &Event) -> Result<(), ProjectionError> {
             }
             if let Some(wait_id) = view.wait_id.clone() {
                 view.closed_waits.insert(wait_id);
+            }
+            // 父 run 从子 run 暂停里续跑：记下父节点 attempt 与 child run，
+            // 重跑父图时复用同一条 child，不按新 attempt 另开一条。
+            if let (Some(child), Some(node)) = (view.child_run.clone(), view.pause_node.clone()) {
+                if let Some(entry) = view.nodes.get(&node) {
+                    if entry.state == NodeState::Started {
+                        view.children.insert(
+                            node,
+                            ChildRef {
+                                attempt: entry.attempts,
+                                run_id: child,
+                            },
+                        );
+                    }
+                }
             }
             clear_pause(view);
         }
@@ -324,6 +361,7 @@ pub fn apply(view: &mut RunView, event: &Event) -> Result<(), ProjectionError> {
                     error: None,
                 },
             );
+            view.children.remove(&started.node);
         }
         EventKind::NodeAttemptFailed(failed) => {
             require_running(view, "node.attempt_failed")?;
@@ -339,29 +377,38 @@ pub fn apply(view: &mut RunView, event: &Event) -> Result<(), ProjectionError> {
         }
         EventKind::NodeSucceeded(succeeded) => {
             require_settling(view, &succeeded.node, "node.succeeded")?;
-            let node = running_node(view, &succeeded.node, "node.succeeded")?;
-            if node.attempts != succeeded.attempt {
-                return Err(ProjectionError::Node {
-                    node: succeeded.node.clone(),
-                    event: "node.succeeded",
-                    detail: format!("attempt 应为 {}，收到 {}", node.attempts, succeeded.attempt),
-                });
+            {
+                let node = running_node(view, &succeeded.node, "node.succeeded")?;
+                if node.attempts != succeeded.attempt {
+                    return Err(ProjectionError::Node {
+                        node: succeeded.node.clone(),
+                        event: "node.succeeded",
+                        detail: format!(
+                            "attempt 应为 {}，收到 {}",
+                            node.attempts, succeeded.attempt
+                        ),
+                    });
+                }
+                node.state = NodeState::Succeeded;
+                node.output = succeeded.output.clone();
             }
-            node.state = NodeState::Succeeded;
-            node.output = succeeded.output.clone();
+            view.children.remove(&succeeded.node);
         }
         EventKind::NodeFailed(failed) => {
             require_settling(view, &failed.node, "node.failed")?;
-            let node = running_node(view, &failed.node, "node.failed")?;
-            if node.attempts != failed.attempt {
-                return Err(ProjectionError::Node {
-                    node: failed.node.clone(),
-                    event: "node.failed",
-                    detail: format!("attempt 应为 {}，收到 {}", node.attempts, failed.attempt),
-                });
+            {
+                let node = running_node(view, &failed.node, "node.failed")?;
+                if node.attempts != failed.attempt {
+                    return Err(ProjectionError::Node {
+                        node: failed.node.clone(),
+                        event: "node.failed",
+                        detail: format!("attempt 应为 {}，收到 {}", node.attempts, failed.attempt),
+                    });
+                }
+                node.state = NodeState::Failed;
+                node.error = Some(failed.error.clone());
             }
-            node.state = NodeState::Failed;
-            node.error = Some(failed.error.clone());
+            view.children.remove(&failed.node);
         }
         EventKind::NodeSkipped(skipped) => {
             require_running(view, "node.skipped")?;
@@ -549,6 +596,8 @@ fn clear_pause(view: &mut RunView) {
     view.form = None;
     view.deadline_ms = None;
     view.signal = None;
+    view.child_run = None;
+    view.child_wait_id = None;
 }
 
 fn kind_name(kind: &EventKind) -> &'static str {
@@ -710,6 +759,8 @@ mod tests {
                     form: Some(json!({"type": "object"})),
                     deadline_ms: Some(1),
                     signal: None,
+                    child_run: None,
+                    child_wait_id: None,
                 }),
             ),
         ];
@@ -738,6 +789,8 @@ mod tests {
                     form: Some(json!({"type": "object"})),
                     deadline_ms: None,
                     signal: None,
+                    child_run: None,
+                    child_wait_id: None,
                 }),
             ),
             event(
@@ -770,6 +823,8 @@ mod tests {
                         form: None,
                         deadline_ms: None,
                         signal: None,
+                        child_run: None,
+                        child_wait_id: None,
                     }),
                 ),
             ]
@@ -895,6 +950,8 @@ mod tests {
                     form: None,
                     deadline_ms: None,
                     signal: None,
+                    child_run: None,
+                    child_wait_id: None,
                 }),
             ),
             event(
