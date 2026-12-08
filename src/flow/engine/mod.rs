@@ -6,7 +6,7 @@
 //!   事件之前拒绝，run 留在 `queued`。
 //! - `paused(interrupted)`：只使用 `run.bound` 里持久化的结果，不重新解析；
 //!   in-flight 节点只有只读或幂等写才会自动重派发。非幂等写停在 `paused`，
-//!   等 P3 的人工 retry/fail。
+//!   等人工 retry/fail 裁决。
 //!
 //! 调度（P1-B）：入边源全部 settle 后，逐边算 `on_match && when_match`，再按
 //! join 汇总；失败边只决定谁接着跑，run 终态由节点的 `on_error` 决定（`fail`
@@ -915,7 +915,7 @@ fn prepare(
     Ok(nodes)
 }
 
-/// `iterative`：当前图在 map/loop/recurse 的某一轮里。P3 的暂停恢复只有根图
+/// `iterative`：当前图在 map/loop/recurse 的某一轮里。暂停恢复只有根图
 /// 与 sequence/parallel body 有确定坐标；迭代 body 里的暂停会重新跑上一轮，
 /// 在 run 起点就拒绝，等帧坐标 journal（后续票）再放开。
 fn prepare_graph(
@@ -1039,7 +1039,7 @@ fn prepare_graph(
             }
             other => {
                 return Err(EngineError::Unsupported(format!(
-                    "P3 不执行 {}（节点 {}）",
+                    "引擎不执行 {}（节点 {}）",
                     other.kind(),
                     other.id()
                 )))
@@ -1458,7 +1458,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
             }
             Node::Subflow(subflow) => self.exec_subflow(doc, subflow, frame, nodes, admission),
             other => Err(NodeError::Fatal(EngineError::Unsupported(format!(
-                "P3 不执行 {}（节点 {}）",
+                "引擎不执行 {}（节点 {}）",
                 other.kind(),
                 other.id()
             )))),
@@ -2162,13 +2162,12 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
         error: &RunError,
         retry_in_ms: u64,
     ) -> Result<(), NodeError> {
-        self.log.append(
-            EventKind::NodeAttemptFailed(NodeAttemptFailed {
-                node: self.event_id(id),
-                attempt,
-                error: error.clone(),
-                retry_in_ms,
-            }),
+        append_attempt_failed(
+            self.log,
+            self.event_id(id),
+            attempt,
+            error,
+            retry_in_ms,
             self.epoch_ms,
         )?;
         Ok(())
@@ -2645,13 +2644,12 @@ impl<R: CapabilityRouter> Executor<'_, R> {
             if !retry_allowed {
                 return self.fail(&event, attempt, error);
             }
-            self.log.append(
-                EventKind::NodeAttemptFailed(NodeAttemptFailed {
-                    node: event.clone(),
-                    attempt,
-                    error,
-                    retry_in_ms: policy.backoff_ms,
-                }),
+            append_attempt_failed(
+                self.log,
+                event.clone(),
+                attempt,
+                &error,
+                policy.backoff_ms,
                 self.epoch_ms,
             )?;
             self.clock.sleep(policy.backoff_ms);
@@ -2883,6 +2881,27 @@ fn frame_object(input: &Value, output: Option<&Value>, depth: u32, measure: Opti
         map.insert("measure".into(), Value::from(measure));
     }
     Value::Object(map)
+}
+
+/// 写 `node.attempt_failed`；task 与 subflow 重试共用同一事件形状。
+fn append_attempt_failed(
+    log: &mut RunLog,
+    node: String,
+    attempt: u32,
+    error: &RunError,
+    retry_in_ms: u64,
+    epoch_ms: u64,
+) -> Result<(), LogError> {
+    log.append(
+        EventKind::NodeAttemptFailed(NodeAttemptFailed {
+            node,
+            attempt,
+            error: error.clone(),
+            retry_in_ms,
+        }),
+        epoch_ms,
+    )?;
+    Ok(())
 }
 
 /// 确定性失败不重试（规格：`Retry::Never` 的同一类错误不再派发）。
