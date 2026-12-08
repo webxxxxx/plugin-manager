@@ -16,7 +16,7 @@ use super::catalog::FlowCatalog;
 use super::doc::{FlowDoc, Graph, Node};
 use super::validate::{self, Issue};
 
-/// 单文档校验 + 跨 flow 递归组检查；有空 issue 才返回 `Ok`。
+/// 单文档校验 + 跨 flow 递归组检查；返回的 issue 为空才算通过。
 pub fn validate_with_catalog(doc: &FlowDoc, catalog: &dyn FlowCatalog) -> Vec<Issue> {
     let mut issues = validate::validate(doc);
     if !issues.is_empty() {
@@ -25,8 +25,9 @@ pub fn validate_with_catalog(doc: &FlowDoc, catalog: &dyn FlowCatalog) -> Vec<Is
     let mut docs = BTreeMap::new();
     let mut edges = BTreeMap::new();
     collect(doc, catalog, &mut docs, &mut edges, &mut issues);
-    for component in components(&edges) {
-        check_component(&component, &docs, &edges, &mut issues);
+    let mut groups: BTreeMap<String, usize> = BTreeMap::new();
+    for (index, component) in components(&edges).into_iter().enumerate() {
+        check_component(&component, &docs, &edges, &mut groups, index, &mut issues);
     }
     issues
 }
@@ -93,6 +94,8 @@ fn check_component(
     members: &[String],
     docs: &BTreeMap<String, FlowDoc>,
     edges: &BTreeMap<String, BTreeSet<String>>,
+    groups: &mut BTreeMap<String, usize>,
+    index: usize,
     issues: &mut Vec<Issue>,
 ) {
     let self_loop = members.len() == 1
@@ -102,20 +105,21 @@ fn check_component(
     if members.len() == 1 && !self_loop {
         return;
     }
-    let mut group: Option<String> = None;
+    let path = cycle_path(members);
+    let mut component_group: Option<String> = None;
     for member in members {
         let Some(doc) = docs.get(member) else {
             continue;
         };
         let Some(decl) = doc.contract.recursion.as_ref() else {
             issues.push(issue(format!(
-                "递归组成员 {member} 未声明 contract.recursion"
+                "递归组成员 {member} 未声明 contract.recursion（环：{path}）"
             )));
             continue;
         };
         let name = decl.group.clone().unwrap_or_else(|| doc.id.clone());
-        match &group {
-            None => group = Some(name),
+        match &component_group {
+            None => component_group = Some(name),
             Some(existing) if existing != &name => issues.push(issue(format!(
                 "递归组 group 不一致：{existing} vs {name}（成员 {member}）"
             ))),
@@ -133,25 +137,44 @@ fn check_component(
             )));
         }
     }
+    if let Some(group) = component_group {
+        if let Some(previous) = groups.insert(group.clone(), index) {
+            if previous != index {
+                issues.push(issue(format!(
+                    "group {group} 同时出现在两个递归 SCC；一个 group 只能对应一个环"
+                )));
+            }
+        }
+    }
 }
 
-/// 基例可达性：把「指向组内 flow 的 subflow 节点」当成不存在，看入口还能不能
-/// 到 `interface.capability.output`。没有 capability/output 时不做检查。
+fn cycle_path(members: &[String]) -> String {
+    let mut path = members.join(" -> ");
+    if let Some(first) = members.first() {
+        path.push_str(" -> ");
+        path.push_str(first);
+    }
+    path
+}
+
+/// 基例可达性：把「子树里出现组内 subflow」的顶层节点当成不存在，看入口还能
+/// 不能到 `interface.capability.output`。
+///
+/// 这是保守近似：region/recursion 的 body 里只要出现组内调用，整个容器节点就
+/// 不参与基例计算；静态上无法判断该调用是否一定执行，宁严勿松。
 fn has_base_case(doc: &FlowDoc, group: &[String]) -> bool {
     let Some(capability) = &doc.interface.capability else {
-        return true;
+        return false;
     };
     let Some(output) = &capability.output else {
-        return true;
+        return false;
     };
     let removed: BTreeSet<&str> = doc
         .graph
         .nodes
         .iter()
-        .filter_map(|node| match node {
-            Node::Subflow(subflow) if group.contains(&subflow.flow) => Some(node.id()),
-            _ => None,
-        })
+        .filter(|node| contains_group_call(node, group))
+        .map(|node| node.id())
         .collect();
     if removed.contains(capability.entry.as_str()) {
         return false;
@@ -173,6 +196,24 @@ fn has_base_case(doc: &FlowDoc, group: &[String]) -> bool {
         }
     }
     false
+}
+
+/// 节点的子树里是否出现指向组内的 subflow。
+fn contains_group_call(node: &Node, group: &[String]) -> bool {
+    match node {
+        Node::Subflow(subflow) => group.contains(&subflow.flow),
+        Node::Region(region) => region
+            .body
+            .nodes
+            .iter()
+            .any(|node| contains_group_call(node, group)),
+        Node::Recursion(recursion) => recursion
+            .body
+            .nodes
+            .iter()
+            .any(|node| contains_group_call(node, group)),
+        _ => false,
+    }
 }
 
 struct Tarjan<'a> {
