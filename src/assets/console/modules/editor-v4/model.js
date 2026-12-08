@@ -18,6 +18,26 @@
     if (!isObject(value)) throw new Error(what + ' 必须是对象');
   }
 
+  /// 统一成后端 layout schema：`{schema:1, positions:{id:{x,y}}}`；旧编辑器的
+  /// `layout.nodes` 在加载/保存前就地转换，未知字段丢弃。
+  function normalizeLayout(doc) {
+    if (!isObject(doc.layout)) return;
+    var layout = doc.layout;
+    if (isObject(layout.nodes)) {
+      var positions = isObject(layout.positions) ? layout.positions : {};
+      Object.keys(layout.nodes).forEach(function (id) {
+        if (!isObject(positions[id])) positions[id] = layout.nodes[id];
+      });
+      layout.positions = positions;
+      delete layout.nodes;
+    }
+    layout.schema = 1;
+    if (!isObject(layout.positions)) layout.positions = {};
+    Object.keys(layout).forEach(function (key) {
+      if (key !== 'schema' && key !== 'positions' && key !== 'end') delete layout[key];
+    });
+  }
+
   function walkGraph(graph, visit) {
     assertObject(graph, 'graph');
     global.FlowV4Util.eachNode(graph, visit);
@@ -40,6 +60,7 @@
     assertObject(doc.graph, 'graph');
     doc.graph.nodes = doc.graph.nodes || [];
     doc.graph.edges = doc.graph.edges || [];
+    normalizeLayout(doc);
     this.doc = doc;
     this.revision = options.revision || null;
     this.dirty = false;
@@ -138,7 +159,7 @@
     graph.edges = (graph.edges || []).filter(function (edge) {
       return edge.from !== id && edge.to !== id;
     });
-    if (this.doc.layout && this.doc.layout.nodes) delete this.doc.layout.nodes[id];
+    if (this.doc.layout && this.doc.layout.positions) delete this.doc.layout.positions[id];
     this.dirty = true;
     return true;
   };
@@ -246,7 +267,12 @@
     var target = this.doc;
     for (var index = 0; index < path.length - 1; index += 1) {
       var key = path[index];
-      if (!isObject(target[key])) target[key] = {};
+      var nextKey = path[index + 1];
+      if (/^\d+$/.test(nextKey)) {
+        if (!Array.isArray(target[key])) target[key] = [];
+      } else if (!isObject(target[key]) || Array.isArray(target[key])) {
+        target[key] = {};
+      }
       target = target[key];
     }
     var last = path[path.length - 1];
@@ -255,23 +281,57 @@
     this.dirty = true;
   };
 
+  /// 按 path 取/建数组；不存在就创建空数组。
+  FlowV4Doc.prototype.ensureArrayAt = function (path) {
+    var target = this.doc;
+    for (var index = 0; index < path.length - 1; index += 1) {
+      var key = path[index];
+      if (!isObject(target[key])) target[key] = {};
+      target = target[key];
+    }
+    var last = path[path.length - 1];
+    if (!Array.isArray(target[last])) target[last] = [];
+    return target[last];
+  };
+
+  FlowV4Doc.prototype.appendAt = function (path, value) {
+    var items = this.ensureArrayAt(path);
+    items.push(clone(value));
+    this.dirty = true;
+    return items[items.length - 1];
+  };
+
+  FlowV4Doc.prototype.removeAt = function (path, index) {
+    var items = this.ensureArrayAt(path);
+    if (index < 0 || index >= items.length) return false;
+    items.splice(index, 1);
+    this.dirty = true;
+    return true;
+  };
+
   // ---- layout ------------------------------------------------------------
 
   FlowV4Doc.prototype.ensureLayout = function () {
     if (!isObject(this.doc.layout)) this.doc.layout = {};
-    if (!isObject(this.doc.layout.nodes)) this.doc.layout.nodes = {};
+    this.doc.layout.schema = 1;
+    if (!isObject(this.doc.layout.positions)) this.doc.layout.positions = {};
     return this.doc.layout;
   };
 
   FlowV4Doc.prototype.layout = function () {
-    if (!isObject(this.doc.layout)) return { nodes: {} };
-    if (!isObject(this.doc.layout.nodes)) return { nodes: {} };
+    if (!isObject(this.doc.layout)) return { schema: 1, positions: {} };
     return this.doc.layout;
+  };
+
+  /// 保存边界：把内存里的 layout 再规范一次（旧会话/旧文件也能写回后端）。
+  FlowV4Doc.prototype.normalizeLayout = function () {
+    normalizeLayout(this.doc);
+    return this;
   };
 
   FlowV4Doc.prototype.position = function (id) {
     var layout = isObject(this.doc.layout) ? this.doc.layout : null;
-    var position = layout && layout.nodes ? layout.nodes[id] : null;
+    var position = layout && layout.positions ? layout.positions[id] : null;
     if (!position) return null;
     return { x: Number(position.x) || 0, y: Number(position.y) || 0 };
   };
@@ -279,9 +339,9 @@
   FlowV4Doc.prototype.moveNode = function (id, x, y) {
     if (!this.node(id)) throw new Error('节点 ' + id + ' 不存在');
     var layout = this.ensureLayout();
-    layout.nodes[id] = { x: Math.round(Number(x) || 0), y: Math.round(Number(y) || 0) };
+    layout.positions[id] = { x: Math.round(Number(x) || 0), y: Math.round(Number(y) || 0) };
     this.dirty = true;
-    return layout.nodes[id];
+    return layout.positions[id];
   };
 
   // ---- 保存边界 ----------------------------------------------------------

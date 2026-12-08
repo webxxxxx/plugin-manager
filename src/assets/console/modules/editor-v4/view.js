@@ -163,7 +163,7 @@
           attr(node.id) +
           '" role="button" tabindex="0" aria-label="展开分组"><title>展开分组</title><rect width="22" height="20" rx="6"></rect><text x="11" y="14">▸</text></g>'
       );
-    } else if (node.kind === 'subflow') {
+    } else if (node.kind === 'subflow' && node.flow) {
       buttons.push(
         '<g class="fv4-tool" data-action="enter-subflow" data-node="' +
           attr(node.id) +
@@ -335,7 +335,6 @@
     var query = String(state.query || '').trim().toLowerCase();
     return (
       '<div class="fv4-cat-section" data-role="kinds">' +
-      '<div class="fv4-cat-title">节点</div>' +
       schemaOf()
         .NODE_KINDS.filter(function (kind) {
           if (!query) return true;
@@ -360,6 +359,49 @@
             '" aria-label="添加' +
             attr(kindLabel(kind)) +
             '">＋</button></div>'
+          );
+        })
+        .join('') +
+      '</div>'
+    );
+  }
+
+  function flowSection(state) {
+    var query = String(state.query || '').trim().toLowerCase();
+    var flows = (state.flows || []).filter(function (flow) {
+      if (!query) return true;
+      return (String(flow.id) + ' ' + String(flow.desc || '')).toLowerCase().indexOf(query) >= 0;
+    });
+    if (!flows.length) {
+      return (
+        '<div class="fv4-cat-empty">' +
+        (query ? '没有匹配的流' : '没有已定义的流') +
+        '</div>'
+      );
+    }
+    return (
+      '<div class="fv4-cat-section" data-role="flows">' +
+      flows
+        .map(function (flow) {
+          var selectedRow =
+            state.leftSelected && state.leftSelected.kind === 'flow' && state.leftSelected.value === flow.id;
+          return (
+            '<div class="fv4-cat-row fv4-cat-flow' +
+            (selectedRow ? ' fv4-row-selected' : '') +
+            '" draggable="true" data-row="flow" data-flow="' +
+            attr(flow.id) +
+            '" role="button" tabindex="0" title="' +
+            attr(flow.desc || flow.id) +
+            '"><span class="fv4-cat-main"><span class="fv4-cat-name">' +
+            esc(flow.id) +
+            '</span><span class="fv4-cat-desc">' +
+            esc(flow.desc || '') +
+            '</span></span>' +
+            '<button type="button" class="fv4-cat-add" data-action="add-row" data-add-subflow="' +
+            attr(flow.id) +
+            '" title="添加为子流" aria-label="添加 ' +
+            attr(flow.id) +
+            ' 为子流">＋</button></div>'
           );
         })
         .join('') +
@@ -459,7 +501,7 @@
     });
     if (!filtered.length) return '<div class="fv4-cat-empty">没有匹配的 MCP 工具</div>';
     return (
-      '<div class="fv4-cat-section" data-role="mcp"><div class="fv4-cat-title">MCP</div>' +
+      '<div class="fv4-cat-section" data-role="mcp">' +
       filtered
         .map(function (server) {
           var name = server.name || String(server);
@@ -519,14 +561,15 @@
   }
 
   function catalogPane(state) {
-    var kind = state.kind || 'capability';
+    var kind = state.kind || 'node';
     var chips = [
       ['node', '节点'],
+      ['flow', '流'],
       ['capability', '能力'],
       ['mcp', 'MCP']
     ];
     return (
-      '<div class="fv4-cat-head-bar"><input id="fv4Search" type="search" class="fv4-cat-search" placeholder="搜索节点、能力或 MCP 工具…" value="' +
+      '<div class="fv4-cat-head-bar"><input id="fv4Search" type="search" class="fv4-cat-search" placeholder="搜索节点、流、能力或 MCP 工具…" value="' +
       attr(state.query || '') +
       '" autocomplete="off" aria-label="搜索节点、能力或 MCP 工具"><div class="fv4-cat-chips">' +
       chips
@@ -544,6 +587,7 @@
         .join('') +
       '</div></div><div class="fv4-cat-body">' +
       (kind === 'node' ? kindSection(state) : '') +
+      (kind === 'flow' ? flowSection(state) : '') +
       (kind === 'capability' ? catalogSection(state) : '') +
       (kind === 'mcp' ? mcpSection(state) : '') +
       '</div>'
@@ -639,6 +683,25 @@
       '" data-path="' +
       jsonAttr(path) +
       '"';
+    if (node.kind === 'subflow' && field.key === 'flow' && state.flows && state.flows.length) {
+      var ids = state.flows.map(function (flow) {
+        return flow.id;
+      });
+      if (value && ids.indexOf(value) < 0) ids.push(value);
+      return (
+        '<select' +
+        data +
+        ' data-type="string"><option value="">（选择子流）</option>' +
+        ids
+          .map(function (id) {
+            return (
+              '<option value="' + attr(id) + '"' + (id === value ? ' selected' : '') + '>' + esc(id) + '</option>'
+            );
+          })
+          .join('') +
+        '</select>'
+      );
+    }
     if (field.type === 'mapping') return mappingEditor(state, node, field, path);
     if (field.type === 'graph') {
       return (
@@ -1088,18 +1151,17 @@
     }
     return (
       '<div class="fv4-modal" data-map-dialog="1" role="dialog" aria-modal="true" aria-label="参数映射">' +
-      '<div class="fv4-modal-card fv4-modal-wide"><header class="fv4-modal-head"><strong class="fv4-modal-title">参数映射 · ' +
+      '<div class="fv4-dialog fv4-dialog-wide"><header class="fv4-dialog-head"><h2 class="fv4-dialog-title">参数映射 · ' +
       esc(node.id) +
       ' · ' +
       esc(dialog.section) +
-      '</strong><button type="button" class="ghost fv4-mini fv4-modal-close" data-action="close-map-dialog">关闭</button></header>' +
-      '<p class="fv4-note">' +
+      '</h2><p class="fv4-dialog-hint">' +
       (dialog.key
         ? '点左侧参数直接引用到字段 <code>' + esc(dialog.key) + '</code>；'
         : '点左侧上游参数或全局变量，再点右侧下游字段即可接线；') +
       '点连线中间的 × 断开。' +
       (state.mapPending ? ' 已选：<code>' + esc(state.mapPending) + '</code>' : '') +
-      '</p><div class="fv4-map-columns" data-role="map-columns">' +
+      '</p></header><div class="fv4-dialog-body"><div class="fv4-map-columns" data-role="map-columns">' +
       '<div class="fv4-map-side" data-side="left"><div class="fv4-cat-title">上游参数</div>' +
       pointerButtons(upstream) +
       '<div class="fv4-cat-title">全局变量</div>' +
@@ -1126,7 +1188,7 @@
         : '<p class="fv4-note">（没有可映射字段）</p>') +
       '</div><svg class="fv4-map-wires" data-role="wires" aria-hidden="true"></svg>' +
       '<div class="fv4-map-cuts" data-role="cuts"></div>' +
-      '</div></div></div>'
+      '</div></div><footer class="fv4-dialog-foot"><button type="button" class="ghost fv4-mini" data-action="close-map-dialog">关闭</button></footer></div></div>'
     );
   }
 
@@ -1155,11 +1217,7 @@
     var target = nodeById(graphOf(state), edge.to);
     return (
       '<div class="fv4-pane-body">' +
-      '<h3 class="fv4-title">边 ' +
-      esc(edge.from) +
-      ' → ' +
-      esc(edge.to) +
-      '</h3>' +
+      paneHead(state, '边 ' + esc(edge.from) + ' → ' + esc(edge.to)) +
       selectionTools(state, 'edge') +
       '<label class="fv4-field"><span>条件 on</span><select data-action="set-edge" data-edge="' +
       index +
@@ -1209,7 +1267,7 @@
         attr(node.id) +
         '">展开分组</button>';
     }
-    if (node.kind === 'subflow') {
+    if (node.kind === 'subflow' && node.flow) {
       html +=
         '<button type="button" class="ghost fv4-mini" data-action="enter-subflow" data-node="' +
         attr(node.id) +
@@ -1220,23 +1278,246 @@
     return html + '</div>';
   }
 
+  /// 文档级 interface：入口 capability 与 triggers。
+  function interfaceEditor(state) {
+    var doc = state.doc.doc;
+    var surface = isObject(doc.interface) ? doc.interface : {};
+    var capability = isObject(surface.capability) ? surface.capability : {};
+    var triggers = surface.triggers === undefined ? [] : surface.triggers;
+    var ids = [];
+    (graphOf(state).nodes || []).forEach(function (node) {
+      ids.push(node.id);
+    });
+    function pick(path, current) {
+      var value = current ? String(current) : '';
+      var items = ids.slice();
+      if (value && items.indexOf(value) < 0) items.push(value);
+      return (
+        '<select data-action="set-doc" data-path="' +
+        jsonAttr(path) +
+        '" data-type="string"><option value="">（不设置）</option>' +
+        items
+          .map(function (id) {
+            return (
+              '<option value="' + attr(id) + '"' + (id === value ? ' selected' : '') + '>' + esc(id) + '</option>'
+            );
+          })
+          .join('') +
+        '</select>'
+      );
+    }
+    return (
+      '<div class="fv4-doc-section"><h4 class="fv4-subtitle">接口</h4>' +
+      '<label class="fv4-field"><span>入口能力</span><input class="fv4-inline" data-action="set-doc" data-path="' +
+      jsonAttr(['interface', 'capability', 'name']) +
+      '" data-type="string" placeholder="run" value="' +
+      attr(capability.name || '') +
+      '"></label>' +
+      '<label class="fv4-field"><span>入口节点</span>' +
+      pick(['interface', 'capability', 'entry'], capability.entry) +
+      '</label>' +
+      '<label class="fv4-field"><span>输出节点</span>' +
+      pick(['interface', 'capability', 'output'], capability.output) +
+      '</label>' +
+      '<div class="fv4-field fv4-field-complex"><span>触发器</span>' +
+      (triggers.length
+        ? triggers
+            .map(function (trigger, index) {
+              var kind = trigger.kind === 'cron' || trigger.kind === 'schedule' ? trigger.kind : 'interval';
+              function field(key, type, placeholder, value) {
+                return (
+                  '<input class="fv4-inline" data-action="set-doc" data-path="' +
+                  jsonAttr(['interface', 'triggers', String(index), key]) +
+                  '" data-type="' +
+                  type +
+                  '" placeholder="' +
+                  attr(placeholder) +
+                  '" value="' +
+                  attr(value === undefined || value === null ? '' : value) +
+                  '">'
+                );
+              }
+              var kindSelect =
+                '<select data-action="set-doc" data-path="' +
+                jsonAttr(['interface', 'triggers', String(index), 'kind']) +
+                '" data-type="string">' +
+                ['interval', 'cron', 'schedule']
+                  .map(function (value) {
+                    return '<option value="' + value + '"' + (value === kind ? ' selected' : '') + '>' + value + '</option>';
+                  })
+                  .join('') +
+                '</select>';
+              return (
+                '<div class="fv4-trigger-card"><div class="fv4-trigger-row">' +
+                field('id', 'string', 'id', trigger.id) +
+                kindSelect +
+                '<button type="button" class="fv4-icon-btn danger" data-action="remove-trigger" data-index="' +
+                index +
+                '" title="删除触发器" aria-label="删除触发器">×</button></div>' +
+                '<div class="fv4-trigger-row fv4-trigger-extra">' +
+                (kind === 'interval'
+                  ? field('every_secs', 'integer', '间隔秒数 1–604800', trigger.every_secs || 3600)
+                  : field('cron', 'string', 'cron 表达式（秒 分 时 日 月 周）', trigger.cron) +
+                    field('tz', 'string', '时区（可空）', trigger.tz)) +
+                '</div></div>'
+              );
+            })
+            .join('')
+        : '<p class="fv4-note">还没有触发器。</p>') +
+      '<button type="button" class="ghost fv4-mini" data-action="add-trigger">添加触发器</button></div></div>'
+    );
+  }
+
+  /// 全局变量：const 常量与 contract.params 部署参数。
+  function globalsEditor(state) {
+    var doc = state.doc.doc;
+    var consts = doc.const === undefined ? {} : doc.const;
+    var params = doc.contract && doc.contract.params !== undefined ? doc.contract.params : {};
+    var limits = doc.contract && doc.contract.limits ? doc.contract.limits : {};
+    return (
+      '<h4 class="fv4-subtitle">全局变量</h4>' +
+      '<label class="fv4-field fv4-field-complex"><span>常量 const（JSON 对象）</span><textarea class="fv4-json" rows="4" data-action="set-doc" data-path="' +
+      jsonAttr(['const']) +
+      '" data-type="json" placeholder=\'{"apiBase": "https://example.test"}\'>' +
+      esc(jsonText(consts)) +
+      '</textarea></label>' +
+      '<label class="fv4-field fv4-field-complex"><span>部署参数 contract.params（JSON 对象）</span><textarea class="fv4-json" rows="4" data-action="set-doc" data-path="' +
+      jsonAttr(['contract', 'params']) +
+      '" data-type="json" placeholder=\'{"region": {"schema": {"type": "string"}}}\'>' +
+      esc(jsonText(params)) +
+      '</textarea></label>' +
+      '<h4 class="fv4-subtitle">运行上限</h4>' +
+      '<label class="fv4-field"><span>最大节点数 max_nodes</span><input class="fv4-inline" type="number" min="1" data-action="set-doc" data-path="' +
+      jsonAttr(['contract', 'limits', 'max_nodes']) +
+      '" data-type="integer" title="不得超过部署档上限" value="' +
+      (limits.max_nodes === undefined ? '' : attr(limits.max_nodes)) +
+      '"></label>' +
+      '<label class="fv4-field"><span>最大深度 max_depth</span><input class="fv4-inline" type="number" min="1" data-action="set-doc" data-path="' +
+      jsonAttr(['contract', 'limits', 'max_depth']) +
+      '" data-type="integer" title="不得超过部署档上限" value="' +
+      (limits.max_depth === undefined ? '' : attr(limits.max_depth)) +
+      '"></label>'
+    );
+  }
+
+  /// 契约：效果/幂等/运行要求等固定枚举。
+  function contractEditor(state) {
+    var doc = state.doc.doc;
+    var contract = isObject(doc.contract) ? doc.contract : {};
+    var requirements = isObject(contract.requirements) ? contract.requirements : {};
+    function select(path, values, current) {
+      return (
+        '<select data-action="set-doc" data-path="' +
+        jsonAttr(path) +
+        '" data-type="string">' +
+        values
+          .map(function (value) {
+            return (
+              '<option value="' + attr(value) + '"' + (value === current ? ' selected' : '') + '>' + esc(value) + '</option>'
+            );
+          })
+          .join('') +
+        '</select>'
+      );
+    }
+    return (
+      '<h4 class="fv4-subtitle">契约</h4>' +
+      '<label class="fv4-field"><span>效果 effect</span>' +
+      select(['contract', 'effect'], ['read', 'write'], contract.effect || 'read') +
+      '</label>' +
+      '<label class="fv4-field"><span>幂等 idempotent</span><input type="checkbox" data-action="set-doc" data-path="' +
+      jsonAttr(['contract', 'idempotent']) +
+      '" data-type="boolean"' +
+      (contract.idempotent ? ' checked' : '') +
+      '></label>' +
+      '<h4 class="fv4-subtitle">运行要求</h4>' +
+      '<label class="fv4-field"><span>UI</span>' +
+      select(['contract', 'requirements', 'ui'], ['optional', 'required'], requirements.ui || 'optional') +
+      '</label>' +
+      '<label class="fv4-field"><span>事件入口</span>' +
+      select(['contract', 'requirements', 'event_ingress'], ['optional', 'required'], requirements.event_ingress || 'optional') +
+      '</label>' +
+      '<label class="fv4-field"><span>网络</span>' +
+      select(['contract', 'requirements', 'network'], ['none', 'outbound', 'inbound'], requirements.network || 'none') +
+      '</label>' +
+      '<label class="fv4-field"><span>内存</span>' +
+      select(['contract', 'requirements', 'memory'], ['small', 'normal'], requirements.memory || 'normal') +
+      '</label>' +
+      '<label class="fv4-field"><span>存储</span>' +
+      select(['contract', 'requirements', 'storage'], ['local', 'shared'], requirements.storage || 'local') +
+      '</label>'
+    );
+  }
+
+  function codeToggle(state) {
+    var label = state.codeMode ? '返回表单' : '查看代码';
+    return (
+      '<button type="button" class="fv4-icon-btn" onclick="FlowV4EditorToggleCode()" title="' +
+      label +
+      '" aria-label="' +
+      label +
+      '">' +
+      (state.codeMode ? '▤' : '{}') +
+      '</button>'
+    );
+  }
+
+  function codeEditor(state) {
+    return (
+      '<textarea class="fv4-json fv4-code-editor" data-action="code-input" spellcheck="false" aria-label="代码模式">' +
+      esc(state.codeJSON()) +
+      '</textarea>'
+    );
+  }
+
+  function paneHead(state, title) {
+    return '<div class="fv4-pane-head"><h3 class="fv4-title">' + title + '</h3>' + codeToggle(state) + '</div>';
+  }
+
+  function docIssueBanner(state) {
+    var found = null;
+    (state.issues || []).some(function (issue) {
+      var path = String(issue.path || '');
+      if (path.indexOf('/nodes/') < 0 && !/^\/graph\/edges/.test(path)) {
+        found = issue;
+        return true;
+      }
+      return false;
+    });
+    if (!found) return '';
+    return (
+      '<p class="fv4-issue-banner"><code>' +
+      esc(found.code) +
+      '</code><span>' +
+      esc(found.detail || '') +
+      '</span></p>'
+    );
+  }
+
   function inspector(state) {
     var selection = state.selection;
     if (!selection) {
+      var banner = docIssueBanner(state);
       return (
-        '<div class="fv4-pane-body">' +
-        '<h3 class="fv4-title">文档</h3>' +
-        '<label class="fv4-field"><span>流 id</span><input class="fv4-inline" data-action="set-doc" data-path="[&quot;id&quot;]" data-type="string" value="' +
-        attr(state.doc.doc.id) +
-        '"></label>' +
-        '<label class="fv4-field"><span>版本</span><input class="fv4-inline" data-action="set-doc" data-path="[&quot;version&quot;]" data-type="string" value="' +
-        attr(state.doc.doc.version) +
-        '"></label>' +
-        '<label class="fv4-field"><span>contract.input（JSON）</span><textarea class="fv4-json" rows="5" data-action="set-doc" data-path="[&quot;contract&quot;,&quot;input&quot;]" data-type="json">' +
-        esc(jsonText(state.doc.doc.contract && state.doc.doc.contract.input)) +
-        '</textarea></label>' +
-        '<p class="fv4-note">选中节点编辑属性；选中边编辑 on/port/when。' +
-        '入口 capability 与 layout 由画布/保存维护。</p>' +
+        '<div class="fv4-pane-body' + (banner ? ' fv4-doc-flagged' : '') + '">' +
+        paneHead(state, '文档') +
+        banner +
+        (state.codeMode
+          ? codeEditor(state)
+          : '<label class="fv4-field"><span>流 id</span><input class="fv4-inline" data-action="set-doc" data-path="[&quot;id&quot;]" data-type="string" value="' +
+            attr(state.doc.doc.id) +
+            '"></label>' +
+            '<label class="fv4-field"><span>版本</span><input class="fv4-inline" data-action="set-doc" data-path="[&quot;version&quot;]" data-type="string" value="' +
+            attr(state.doc.doc.version) +
+            '"></label>' +
+            '<label class="fv4-field"><span>contract.input（JSON）</span><textarea class="fv4-json" rows="5" data-action="set-doc" data-path="[&quot;contract&quot;,&quot;input&quot;]" data-type="json">' +
+            esc(jsonText(state.doc.doc.contract && state.doc.doc.contract.input)) +
+            '</textarea></label>' +
+            contractEditor(state) +
+            interfaceEditor(state) +
+            globalsEditor(state) +
+            '<p class="fv4-note">选中节点编辑属性；选中边编辑 on/port/when。' +
+            '入口 capability 与 layout 由画布/保存维护。</p>') +
         '</div>'
       );
     }
@@ -1244,19 +1525,27 @@
       var graph = graphOf(state);
       var edge = (graph.edges || [])[selection.index];
       if (!edge) return '<div class="fv4-pane-body"><p class="fv4-note">边已不存在。</p></div>';
+      if (state.codeMode) {
+        return (
+          '<div class="fv4-pane-body">' +
+          paneHead(state, '边 ' + esc(edge.from) + ' → ' + esc(edge.to)) +
+          codeEditor(state) +
+          '</div>'
+        );
+      }
       return edgeInspector(state, edge, selection.index);
     }
     var node = state.doc.node(selection.id);
     if (!node) return '<div class="fv4-pane-body"><p class="fv4-note">节点已不存在。</p></div>';
     return (
       '<div class="fv4-pane-body">' +
-      '<h3 class="fv4-title">' +
-      esc(node.id) +
-      ' <span class="fv4-tag">' +
-      esc(kindLabel(node.kind)) +
-      '</span></h3>' +
-      selectionTools(state, 'node') +
-      nodeFields(state, node) +
+      paneHead(
+        state,
+        esc(node.id) + ' <span class="fv4-tag">' + esc(kindLabel(node.kind)) + '</span>'
+      ) +
+      (state.codeMode
+        ? codeEditor(state)
+        : selectionTools(state, 'node') + nodeFields(state, node)) +
       '</div>'
     );
   }
@@ -1275,7 +1564,7 @@
             '"><code>' +
             esc(issue.code) +
             '</code><span>' +
-            esc(issue.path) +
+            esc(issue.path || '文档级') +
             '</span><small>' +
             esc(issue.detail) +
             '</small></button></li>'

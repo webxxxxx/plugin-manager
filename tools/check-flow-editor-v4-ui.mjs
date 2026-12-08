@@ -341,6 +341,9 @@ function run() {
       const html = state.render();
       assert.ok(html.inspector.includes("fv4-field"), kind + " 属性表单");
       assert.ok(html.inspector.includes("readonly"), kind + " id 只读");
+      if (kind === "region") {
+        assert.ok(html.inspector.includes("并发数"), "region parallel field");
+      }
       if (kind === "wait") {
         assert.ok(html.inspector.includes('data-action="set-wait-kind"'), "wait kind select");
         assert.equal(state.setNodeValue(node.id, ["for"], "json", { signal: "go" }), true);
@@ -476,13 +479,120 @@ function run() {
     assert.deepEqual(plain({ x: state.viewport.x, y: state.viewport.y }), { x: 10, y: -5 });
   }
 
+  // ---- 文档接口 ----------------------------------------------------------
+  {
+    const state = newState();
+    state.clearSelection();
+    const html = state.render().inspector;
+    assert.ok(html.includes("入口能力"), "interface capability field");
+    assert.ok(html.includes("触发器"), "interface triggers field");
+    assert.ok(html.includes("添加触发器"), "trigger add button");
+    assert.ok(html.includes("常量 const（JSON 对象）"), "global const field");
+    assert.ok(html.includes("部署参数 contract.params（JSON 对象）"), "global params field");
+    assert.ok(html.includes("最大节点数 max_nodes"), "limits max_nodes field");
+    assert.ok(html.includes("最大深度 max_depth"), "limits max_depth field");
+    assert.equal(state.setDocValue(["contract", "limits", "max_nodes"], "integer", "128"), true);
+    assert.equal(plain(state.doc.doc.contract.limits.max_nodes), 128);
+    assert.equal(state.setDocValue(["contract", "limits", "max_nodes"], "integer", ""), true);
+    assert.equal(state.doc.doc.contract.limits.max_nodes, undefined);
+    assert.ok(html.includes("效果 effect"), "contract effect field");
+    assert.ok(html.includes("运行要求"), "contract requirements section");
+    assert.ok(html.includes("事件入口"), "contract event ingress field");
+    state.doc.setDocPath(["interface", "capability", "name"], "run");
+    assert.equal(plain(state.doc.doc.interface.capability.name), "run");
+    state.addTrigger();
+    assert.equal(state.doc.doc.interface.triggers.length, 1);
+    state.doc.setDocPath(["interface", "triggers", "0", "id"], "daily");
+    assert.equal(state.doc.doc.interface.triggers[0].id, "daily");
+    const triggerHtml = state.render().inspector;
+    assert.ok(triggerHtml.includes('<option value="interval"'), "trigger kind select");
+    assert.ok(triggerHtml.includes("间隔秒数"), "interval trigger field");
+    state.doc.setDocPath(["interface", "triggers", "0", "kind"], "cron");
+    assert.ok(state.render().inspector.includes("cron 表达式"), "cron trigger field");
+    state.removeTrigger(0);
+    assert.equal(state.doc.doc.interface.triggers.length, 0);
+    assert.equal(state.setDocValue(["contract", "effect"], "string", "write"), true);
+    assert.equal(state.doc.doc.contract.effect, "write");
+    state.doc.setDocPath(["const"], { apiBase: "https://example.test" });
+    assert.equal(plain(state.doc.doc.const.apiBase), "https://example.test");
+  }
+
+  // ---- 属性面板表单/代码双模式 ------------------------------------------
+  {
+    const state = newState();
+    state.clearSelection();
+    assert.ok(
+      state.render().inspector.includes('onclick="FlowV4EditorToggleCode()"'),
+      "code mode toggle"
+    );
+    state.toggleCode();
+    assert.ok(
+      state.render().inspector.includes("fv4-code-editor"),
+      "code editor renders"
+    );
+    assert.ok(state.codeJSON().includes('"ir": "flow/2.0"'), "document code");
+    const parsed = JSON.parse(state.codeJSON());
+    parsed.version = "9.9.9";
+    assert.equal(state.applyCode(JSON.stringify(parsed)), true);
+    assert.equal(state.doc.doc.version, "9.9.9");
+    state.toggleCode();
+    assert.ok(state.render().inspector.includes('value="9.9.9"'), "form sees code edit");
+
+    const nodeState = newState();
+    const node = nodeState.addNode("value");
+    nodeState.selectNode(node.id);
+    nodeState.toggleCode();
+    assert.ok(nodeState.codeJSON().includes('"kind": "value"'), "node code");
+    const nodeCode = JSON.parse(nodeState.codeJSON());
+    nodeCode.join = "any";
+    assert.equal(nodeState.applyCode(JSON.stringify(nodeCode)), true);
+    nodeState.toggleCode();
+    assert.equal(nodeState.doc.node(node.id).join, "any");
+    assert.ok(nodeState.render().inspector.includes('data-path="[&quot;join&quot;]"'), "node form back");
+  }
+
+  // ---- 问题定位 ----------------------------------------------------------
+  {
+    const state = newState();
+    state.issues = [{ code: "definition", path: "", detail: "invalid definition: missing field schema" }];
+    state.clearSelection();
+    assert.equal(state.jumpToIssue(0), true);
+    assert.equal(state.selection, null, "doc issue keeps selection clear");
+    const html = state.render().inspector;
+    assert.ok(html.includes("fv4-issue-banner"), "doc issue banner");
+    assert.ok(html.includes("missing field"), "doc issue detail");
+    assert.ok(html.includes("fv4-doc-flagged"), "doc title flagged");
+
+    const nodeState = newState();
+    const node = nodeState.addNode("value");
+    nodeState.issues = [
+      { code: "flow.test", path: "/graph/nodes/" + node.id + "/join", detail: "bad join" }
+    ];
+    assert.equal(nodeState.jumpToIssue(0), true);
+    assert.equal(nodeState.selection.id, node.id, "issue selects node");
+    assert.ok(nodeState.render().inspector.includes("fv4-flagged"), "node field flagged");
+    assert.ok(nodeState.render().canvas.includes("fv4-has-issue"), "node issue class");
+    nodeState.issues = [];
+    nodeState.highlightField = "join";
+    nodeState.validate();
+    assert.equal(nodeState.highlightField, "", "highlight clears after pass");
+    assert.ok(!nodeState.render().inspector.includes("fv4-flagged"), "node field restored");
+  }
+
   // ---- 左侧目录：节点 / 能力 / MCP 页签，分组默认折叠 ---------------------
   {
     const state = newState();
     let html = state.render();
     assert.ok(html.catalog.includes('data-kind="node"'), "node chip");
     assert.ok(html.catalog.includes('data-kind="capability"'), "capability chip");
+    assert.ok(html.catalog.includes('data-kind="flow"'), "flow chip");
     assert.ok(html.catalog.includes('data-kind="mcp"'), "mcp chip");
+    assert.ok(
+      html.catalog.includes('fv4-chip on" data-action="set-kind" data-kind="node"'),
+      "node chip is selected by default"
+    );
+    state.setKind("capability");
+    html = state.render();
     assert.ok(!html.catalog.includes(">全部<"), "all chip removed");
     assert.ok(html.catalog.includes('aria-expanded="false"'), "groups start collapsed");
     assert.ok(!html.catalog.includes('data-uses="http.get@1"'), "collapsed group hides rows");
@@ -493,6 +603,34 @@ function run() {
     assert.ok(state.render().catalog.includes('data-uses="http.get@1"'), "expanded group shows uses");
     assert.ok(state.render().catalog.includes('data-action="add-row"'), "explicit add button");
     assert.ok(!state.render().catalog.includes('data-action="add-node"'), "row click no longer adds");
+    state.setFlows([{ id: "child", desc: "子流示例", state: "running" }]);
+    state.setKind("flow");
+    assert.ok(
+      state.render().catalog.includes('data-add-subflow="child"'),
+      "defined flows are listed for subflow"
+    );
+    assert.ok(
+      state.render().catalog.includes('data-row="flow"') &&
+        state.render().catalog.includes('draggable="true"'),
+      "flow rows are draggable"
+    );
+    assert.ok(!state.render().catalog.includes("running"), "flow rows hide runtime state");
+    state.selectRow("flow", "child");
+    assert.ok(state.render().catalog.includes("fv4-row-selected"), "flow row selects");
+    const blankSubflow = state.addNode("subflow");
+    state.selectNode(blankSubflow.id);
+    assert.ok(
+      state.render().inspector.includes("（选择子流）"),
+      "subflow flow is a select"
+    );
+    assert.ok(
+      !state.render().inspector.includes('data-action="enter-subflow"'),
+      "blank subflow has no expand"
+    );
+    const subflowNode = state.addSubflowNode("child");
+    assert.equal(subflowNode.kind, "subflow");
+    assert.equal(subflowNode.flow, "child");
+    state.setKind("capability");
     state.selectRow("capability", "http.get@1");
     assert.ok(state.render().catalog.includes("fv4-row-selected"), "row click selects only");
     state.setQuery("zzz");
@@ -501,6 +639,7 @@ function run() {
     state.setKind("node");
     assert.ok(!state.render().catalog.includes("http.get@1"), "node chip hides capabilities");
     assert.ok(state.render().catalog.includes('data-kind="value"'), "node chip lists kinds");
+    assert.ok(state.render().catalog.includes("占位"), "opaque row is marked placeholder");
     assert.ok(state.render().catalog.includes('data-row="node"'), "node rows selectable");
     state.setKind("capability");
     assert.ok(!state.render().catalog.includes('data-kind="value"'), "capability chip hides kinds");
@@ -749,6 +888,7 @@ function run() {
     assert.ok(dialog.includes("上游参数"), "upstream params section");
     assert.ok(dialog.includes("全局变量"), "global vars section");
     assert.ok(dialog.includes("fv4-modal"), "unified modal shell");
+    assert.ok(dialog.includes("fv4-dialog"), "unified dialog structure");
     assert.ok(dialog.includes('data-role="map-columns"'), "two-column layout");
     assert.ok(dialog.includes('data-side="left"'), "left column");
     assert.ok(dialog.includes('data-side="right"'), "right column");

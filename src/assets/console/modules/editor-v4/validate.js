@@ -568,15 +568,17 @@
       issues.push(issue('/layout', 'editor.layout', 'layout 必须是对象'));
       return;
     }
-    if (doc.layout.nodes === undefined) return;
-    if (!isObject(doc.layout.nodes)) {
-      issues.push(issue('/layout/nodes', 'editor.layout', 'layout.nodes 必须是对象'));
+    if (doc.layout.schema !== 1) {
+      issues.push(issue('/layout/schema', 'editor.layout', 'layout.schema 必须是 1'));
+    }
+    if (!isObject(doc.layout.positions)) {
+      issues.push(issue('/layout/positions', 'editor.layout', 'layout.positions 必须是对象'));
       return;
     }
-    Object.keys(doc.layout.nodes).forEach(function (id) {
-      var position = doc.layout.nodes[id];
+    Object.keys(doc.layout.positions).forEach(function (id) {
+      var position = doc.layout.positions[id];
       if (!isObject(position) || typeof position.x !== 'number' || typeof position.y !== 'number') {
-        issues.push(issue('/layout/nodes/' + id, 'editor.layout', '节点位置需要数字 x/y'));
+        issues.push(issue('/layout/positions/' + id, 'editor.layout', '节点位置需要数字 x/y'));
       }
     });
   }

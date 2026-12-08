@@ -39,13 +39,17 @@
       </div>
       <div id="fv4MapDialog"></div>
       <div class="fv4-modal" id="fv4ExprHelp" hidden>
-        <div class="fv4-modal-card fv4-modal-wide" role="dialog" aria-modal="true" aria-label="表达式参考">
-          <header class="fv4-modal-head">
-            <strong class="fv4-modal-title">表达式参考</strong>
-            <button type="button" class="ghost fv4-mini fv4-modal-close" onclick="FlowV4EditorExpressionHelp(false)">关闭</button>
+        <div class="fv4-dialog" role="dialog" aria-modal="true" aria-label="表达式参考">
+          <header class="fv4-dialog-head">
+            <h2 class="fv4-dialog-title">表达式参考</h2>
+            <p class="fv4-dialog-hint">闭算子集 + JSON Pointer；点示例可复制到剪贴板。</p>
           </header>
-          <p class="fv4-note">表达式是闭算子集 + JSON Pointer；点示例可复制到剪贴板。</p>
-          <div id="fv4ExprBody"></div>
+          <div class="fv4-dialog-body">
+            <div class="fv4-dialog-panel" id="fv4ExprBody"></div>
+          </div>
+          <footer class="fv4-dialog-foot">
+            <button type="button" class="ghost fv4-mini" onclick="FlowV4EditorExpressionHelp(false)">关闭</button>
+          </footer>
         </div>
       </div>
       <div class="fv4-expr-suggest" id="fv4ExprSuggest" hidden></div>

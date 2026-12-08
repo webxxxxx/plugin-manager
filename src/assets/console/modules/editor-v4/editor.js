@@ -53,11 +53,11 @@
           esc(item.label) +
           '</small></div><div class="fv4-expr-desc">' +
           esc(item.detail) +
-          '</div><button type="button" class="fv4-expr-snippet" data-expr-example="' +
+          '</div><div class="fv4-expr-snippet" data-expr-example="' +
           esc(item.example) +
-          '" title="复制示例"><code>' +
+          '" role="button" tabindex="0" title="复制示例（右下角可拖拽放大）"><code>' +
           esc(item.example) +
-          '</code></button></div>'
+          '</code></div></div>'
         );
       }).join('') +
       '</div>';
@@ -389,7 +389,9 @@
           var rowValue =
             rowKind === 'mcp'
               ? row.getAttribute('data-server') + '/' + row.getAttribute('data-tool')
-              : row.getAttribute('data-uses') || row.getAttribute('data-kind');
+              : rowKind === 'flow'
+                ? row.getAttribute('data-flow')
+                : row.getAttribute('data-uses') || row.getAttribute('data-kind');
           state().selectRow(rowKind, rowValue);
           var catalog = $('fv4Catalog');
           if (catalog) catalog.innerHTML = state().render().catalog;
@@ -450,8 +452,16 @@
       } else if (action === 'edge') {
         state().selectEdge(Number(target.getAttribute('data-edge')));
         render();
+      } else if (action === 'add-trigger') {
+        state().addTrigger();
+        refresh();
+      } else if (action === 'remove-trigger') {
+        state().removeTrigger(Number(target.getAttribute('data-index')));
+        refresh();
       } else if (action === 'add-row') {
-        if (target.getAttribute('data-add-mcp')) {
+        if (target.getAttribute('data-add-subflow')) {
+          state().addSubflowNode(target.getAttribute('data-add-subflow'));
+        } else if (target.getAttribute('data-add-mcp')) {
           state().addMcpTool(target.getAttribute('data-add-server'), target.getAttribute('data-add-tool'));
         } else if (target.getAttribute('data-add-uses')) {
           state().addFromRow({ uses: target.getAttribute('data-add-uses') });
@@ -491,6 +501,7 @@
         render();
       } else if (action === 'issue') {
         state().jumpToIssue(Number(target.getAttribute('data-index')));
+        tab('inspector');
         render();
       } else if (action === 'map-add') {
         var wrap = target.closest('.fv4-map-add');
@@ -576,8 +587,14 @@
         var path = JSON.parse(target.getAttribute('data-path') || '[]');
         var nodeValue = type === 'boolean' ? target.checked : target.value;
         setNode(target.getAttribute('data-node'), path, type, nodeValue);
+      } else if (action === 'code-input') {
+        if (state().applyCode(target.value)) {
+          state().validate();
+        }
+        render();
       } else if (action === 'set-doc') {
-        state().setDocValue(JSON.parse(target.getAttribute('data-path') || '[]'), type, target.value);
+        var raw = target.type === 'checkbox' ? (target.checked ? 'true' : 'false') : target.value;
+        state().setDocValue(JSON.parse(target.getAttribute('data-path') || '[]'), type, raw);
         refresh();
       } else if (action === 'set-edge') {
         state().setEdgeField(Number(target.getAttribute('data-edge')), target.getAttribute('data-key'), type, target.value);
@@ -753,21 +770,25 @@
 
     root.addEventListener('dragstart', function (event) {
       var mcpRow = event.target.closest('[data-row="mcp"]');
-      var row = mcpRow || event.target.closest('[data-uses],[data-kind]');
+      var flowRow = event.target.closest('[data-row="flow"]');
+      var row = mcpRow || flowRow || event.target.closest('[data-uses],[data-kind]');
       if (!row || !event.dataTransfer) return;
-      event.dataTransfer.setData(
-        'text/plain',
-        mcpRow
-          ? JSON.stringify({
-              mcp: true,
-              server: mcpRow.getAttribute('data-server') || '',
-              tool: mcpRow.getAttribute('data-tool') || ''
-            })
-          : JSON.stringify({
-              uses: row.getAttribute('data-uses') || '',
-              kind: row.getAttribute('data-kind') || 'task'
-            })
-      );
+      var payload;
+      if (mcpRow) {
+        payload = {
+          mcp: true,
+          server: mcpRow.getAttribute('data-server') || '',
+          tool: mcpRow.getAttribute('data-tool') || ''
+        };
+      } else if (flowRow) {
+        payload = { subflow: flowRow.getAttribute('data-flow') || '' };
+      } else {
+        payload = {
+          uses: row.getAttribute('data-uses') || '',
+          kind: row.getAttribute('data-kind') || 'task'
+        };
+      }
+      event.dataTransfer.setData('text/plain', JSON.stringify(payload));
       event.dataTransfer.effectAllowed = 'copy';
     });
 
@@ -788,6 +809,7 @@
       var rect = canvasRect();
       var point = state().toWorld(event.clientX - rect.left, event.clientY - rect.top);
       if (payload.mcp) state().addMcpTool(payload.server, payload.tool, point.x, point.y);
+      else if (payload.subflow) state().addSubflowNode(payload.subflow, point.x, point.y);
       else state().addFromRow(payload, point.x, point.y);
       refresh();
     });
@@ -833,7 +855,9 @@
         : null;
       if (addButton) {
         event.preventDefault();
-        if (addButton.getAttribute('data-add-mcp')) {
+        if (addButton.getAttribute('data-add-subflow')) {
+          state().addSubflowNode(addButton.getAttribute('data-add-subflow'));
+        } else if (addButton.getAttribute('data-add-mcp')) {
           state().addMcpTool(
             addButton.getAttribute('data-add-server'),
             addButton.getAttribute('data-add-tool')
@@ -945,6 +969,11 @@
   function enterSubflow(flow) {
     var instance = state();
     if (!instance) return;
+    if (!flow) {
+      instance.setMessage('请先在属性面板选择子流', true);
+      render();
+      return;
+    }
     if (typeof global.api !== 'function') {
       instance.setMessage('子流定义需要控制面 API', true);
       render();
@@ -1034,6 +1063,20 @@
       });
   }
 
+  function loadFlows(instance) {
+    if (typeof global.api !== 'function') return;
+    global
+      .api('/api/v1/flows')
+      .then(function (body) {
+        if (!EDITOR || EDITOR.state !== instance) return;
+        instance.setFlows(body && Array.isArray(body.flows) ? body.flows : []);
+        render();
+      })
+      .catch(function () {
+        // 流列表加载失败不阻塞编辑；仍可手动填 flow id。
+      });
+  }
+
   function open(input, options) {
     var shell = $('fv4Editor');
     if (!shell) return null;
@@ -1073,10 +1116,10 @@
       validateSeq: 0
     };
     if (!stateInstance.catalog || !stateInstance.catalog.length) loadCatalog(stateInstance);
+    if (!stateInstance.flows || !stateInstance.flows.length) loadFlows(stateInstance);
     loadMcp(stateInstance);
     shell.classList.remove('hidden');
     document.documentElement.classList.add('fe-open');
-    stateInstance.validate();
     render();
     return stateInstance;
   }
@@ -1151,6 +1194,7 @@
     error('');
     instance.setMessage('保存中…');
     render();
+    instance.doc.normalizeLayout();
     var endpoint = '/api/v1/flows/' + encodeURIComponent(id) + '/definition';
     return global
       .api(endpoint, {
@@ -1186,6 +1230,9 @@
           (failure && failure.data && failure.data.message) ||
           (failure && failure.message) ||
           String(failure);
+        if (String(detail).indexOf('missing field `schema`') >= 0) {
+          detail += '（当前控制面仍按旧定义格式校验；v4 控制面接线前请先导出 JSON）';
+        }
         instance.setMessage('保存失败：' + detail, true);
         render();
         return false;
@@ -1250,6 +1297,12 @@
   };
   global.FlowV4EditorClose = close;
   global.FlowV4EditorExpressionHelp = expressionHelp;
+  global.FlowV4EditorToggleCode = function () {
+    if (!EDITOR || !EDITOR.state) return;
+    EDITOR.state.toggleCode();
+    render();
+  };
+
   global.FlowV4EditorSave = save;
   global.FlowV4EditorSaveToServer = saveToServer;
   global.FlowV4EditorOpenFile = openFile;
