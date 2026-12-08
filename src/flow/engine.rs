@@ -71,6 +71,11 @@ pub fn run<R: CapabilityRouter>(
     epoch_ms: u64,
 ) -> Result<RunView, EngineError> {
     ensure_chain(doc, plan)?;
+    if !doc.contract.params.is_empty() {
+        return Err(EngineError::Unsupported(
+            "P1-A 不计算 contract.params；带参数的文档归 P1-C".into(),
+        ));
+    }
     match log.view().status {
         RunStatus::Queued => {
             log.append(EventKind::RunStarted, epoch_ms)?;
@@ -103,11 +108,6 @@ pub fn run<R: CapabilityRouter>(
         }
     }
 
-    if !doc.contract.params.is_empty() {
-        return Err(EngineError::Unsupported(
-            "P1-A 不计算 contract.params；带参数的文档归 P1-C".into(),
-        ));
-    }
     let input = log.view().input.clone().unwrap_or(Value::Null);
     let params = json!({});
     let mut outputs: BTreeMap<String, Value> = log
@@ -194,12 +194,6 @@ fn execute<R: CapabilityRouter>(
     match node {
         Node::Value(value) => eval_mapping(&value.output, input, params, doc, outputs, None),
         Node::Task(task) => {
-            if !plain_policy(&task.policy) {
-                return Err(RunError {
-                    class: "unsupported_policy".into(),
-                    detail: format!("P1-A 不执行 policy（节点 {}）", task.common.id),
-                });
-            }
             let call_input = eval_mapping(&task.input, input, params, doc, outputs, None)?;
             let reply = router.call(&task.uses, &call_input)?;
             match &task.output {
@@ -277,6 +271,30 @@ fn ensure_chain(doc: &FlowDoc, plan: &Plan) -> Result<(), EngineError> {
                 "P1-A 只执行线性图，边 {} -> {} 不在链上",
                 edge.from, edge.to
             )));
+        }
+    }
+    for id in &plan.order {
+        let node = doc
+            .graph
+            .nodes
+            .iter()
+            .find(|node| node.id() == id)
+            .ok_or_else(|| EngineError::Unsupported(format!("plan 里的节点 {id} 不在图里")))?;
+        match node {
+            Node::Value(_) => {}
+            Node::Task(task) if plain_policy(&task.policy) => {}
+            Node::Task(task) => {
+                return Err(EngineError::Unsupported(format!(
+                    "P1-A 不执行 policy（节点 {}）；retry/timeout 归 P1-C",
+                    task.common.id
+                )))
+            }
+            other => {
+                return Err(EngineError::Unsupported(format!(
+                    "P1-A 只执行 task/value，收到 {}",
+                    other.kind()
+                )))
+            }
         }
     }
     Ok(())
@@ -535,5 +553,27 @@ mod tests {
         let error = run(&mut log, &doc, &plan, &mut FakeRouter::ok(Value::Null), AT)
             .expect_err("in-flight");
         assert!(matches!(error, EngineError::Unsupported(_)));
+    }
+
+    #[test]
+    fn a_task_with_policy_is_rejected_before_any_event() {
+        let (doc, plan) = doc(
+            json!([{
+                "id": "t",
+                "kind": "task",
+                "uses": "echo@1",
+                "policy": {"timeout_secs": 5}
+            }]),
+            json!([]),
+        );
+        let dir = TempDir::new();
+        let store = JournalStore::new(&dir.0, paused());
+        let mut log = run_log(&store, Value::Null);
+        let error = run(&mut log, &doc, &plan, &mut FakeRouter::ok(Value::Null), AT)
+            .expect_err("policy");
+        assert!(matches!(error, EngineError::Unsupported(_)));
+        // 拒绝发生在写 run.started 之前：journal 里只有 run.queued。
+        let read = store.read("r-1").expect("read");
+        assert_eq!(read.events.len(), 1);
     }
 }
