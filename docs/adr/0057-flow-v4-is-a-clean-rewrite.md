@@ -54,9 +54,8 @@ IR v2 规格存在结构性冲突：
 - 调用能力通过 `CapabilityRouter` seam，由 `daemon`/`supervise` 注入；
 - 旧 `src/orchestrate` 在迁移期只读保留，不接收新功能；切换完成后整块删除，
   不保留双实现、兼容字段或迁移脚本。
-- 迁移期用 Cargo feature `flow-v4` 单独编译新模块；CLI 不新增版本化命令，
-  统一叫 `flow`（当前仍由旧实现提供，P3 切换后指向新实现）。切换完成后删除
-  `flow-v4` feature。
+- 新模块直接编进 `flow` feature，不新开构建开关；CLI 不新增版本化命令，统一叫
+  `flow`。
 
 ### 3. IR 与运行模型
 
@@ -88,9 +87,10 @@ P1–P3 在 `feat/flow-v4` 上继续，P4 切换前不合并完整实现。
 
 ## Consequences
 
-- 迁移期存在 `orchestrate`（旧）与 `flow`（新）两套代码，CI 必须同时编译；
-  这是分支内的临时状态，P3 结束时删除旧模块，不留第二套实现。
-- 现有 flow 文档不自动迁移；v4 loader 对 `flow/1.x` 明确拒绝，由调用方重新导入。
+- 迁移期存在 `orchestrate`（旧）与 `flow`（新）两套代码，都在 `flow` feature 下编译；
+  被 v4 覆盖的旧代码随替换删除，P4 整块删除，不留第二套实现。
+- 现有 flow 文档不迁移、不转换；v4 loader 对 `flow/1.x` 明确拒绝，旧实现继续服务 v1，
+  直到 P4 与旧引擎一起删除。
 - 迁移期旧编辑器仍编辑 v1 文档；P2 新建 v4 编辑器，P4 切换后旧编辑器删除，
   不保留双格式编辑。
 - 旧的 journal 数据不读；新 run 使用新事件格式，避免把 v1 的恢复语义带进 v4。
