@@ -416,6 +416,15 @@ pub(crate) fn targets(host: &Supervisor, only: Option<&str>) -> Value {
     targets_of(&host.registry, only, Some(&host.config.paths.cores_dir))
 }
 
+/// `version` 的主版本号；解析不了时按 1 处理（编辑器只拿它拼 uses）。
+fn major_of(version: &str) -> u64 {
+    version
+        .split('.')
+        .next()
+        .and_then(|part| part.parse().ok())
+        .unwrap_or(1)
+}
+
 /// [`targets`] 的纯函数部分。
 pub(crate) fn targets_of(registry: &Registry, only: Option<&str>, cores: Option<&Path>) -> Value {
     let mut rows = Vec::new();
@@ -427,6 +436,8 @@ pub(crate) fn targets_of(registry: &Registry, only: Option<&str>, cores: Option<
             let mut row = json!({
                 "service": management::SERVICE,
                 "capability": capability,
+                "version": env!("CARGO_PKG_VERSION"),
+                "major": major_of(env!("CARGO_PKG_VERSION")),
                 "desc": tool.description,
                 "effect": tool.effect.as_str(),
                 "idempotent": tool.idempotent,
@@ -468,6 +479,9 @@ pub(crate) fn targets_of(registry: &Registry, only: Option<&str>, cores: Option<
             let mut row = json!({
                 "service": service.id,
                 "capability": capability.name.as_str(),
+                // v4 编辑器按 `<service>.<capability>@<major>` 生成 uses。
+                "version": &service.version,
+                "major": major_of(&service.version),
                 "desc": capability.desc,
                 "effect": effect_str(capability.effect),
                 "idempotent": capability.idempotent,

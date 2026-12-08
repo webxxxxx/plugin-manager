@@ -110,6 +110,12 @@
       this.doc.setDocField('version', '0.1.0');
     }
     this.catalog = options.catalog || [];
+    this.query = '';
+    this.kind = 'all';
+    this.leftGroups = {};
+    this.mobileTab = 'canvas';
+    this.subflowDocs = {};
+    this.expandedSubflows = {};
     this.selection = null;
     this.graphPath = [];
     this.viewport = { x: 40, y: 40, zoom: 1 };
@@ -167,9 +173,11 @@
     return this;
   };
 
-  FlowV4EditorState.prototype.addNode = function (kind, x, y) {
+  FlowV4EditorState.prototype.addNode = function (kind, x, y, fields) {
     var id = this.doc.uniqueId(kind);
-    var node = this.doc.addNodeAt(this.graphPath, kind, { id: id });
+    var patch = fields || {};
+    patch.id = id;
+    var node = this.doc.addNodeAt(this.graphPath, kind, patch);
     var at = x === undefined || y === undefined ? null : { x: x, y: y };
     if (!at) {
       var nodes = this.nodes();
@@ -179,6 +187,73 @@
     this.selection = { kind: 'node', id: id };
     this.message = '已添加 ' + kind + ' 节点';
     return node;
+  };
+
+  /// 左侧列表的一行：能力行生成带 uses 的 task，节点类型行按 kind 创建。
+  FlowV4EditorState.prototype.addFromRow = function (row, x, y) {
+    var payload = row || {};
+    if (payload.uses) {
+      var task = this.addNode('task', x, y, { uses: String(payload.uses) });
+      this.message = '已添加 ' + payload.uses;
+      return task;
+    }
+    return this.addNode(payload.kind || 'task', x, y);
+  };
+
+  FlowV4EditorState.prototype.setCatalog = function (rows) {
+    this.catalog = Array.isArray(rows) ? rows : [];
+    return this;
+  };
+
+  FlowV4EditorState.prototype.setQuery = function (value) {
+    this.query = String(value === undefined || value === null ? '' : value);
+    return this;
+  };
+
+  FlowV4EditorState.prototype.setKind = function (kind) {
+    this.kind = ['all', 'node', 'capability'].indexOf(kind) >= 0 ? kind : 'all';
+    return this;
+  };
+
+  FlowV4EditorState.prototype.toggleGroup = function (name) {
+    this.leftGroups[name] = this.leftGroups[name] === false;
+    return this;
+  };
+
+  FlowV4EditorState.prototype.setMobileTab = function (name) {
+    this.mobileTab = ['left', 'canvas', 'side'].indexOf(name) >= 0 ? name : 'canvas';
+    return this;
+  };
+
+  /// 复制选中的节点（不带边），id 加 `-copy` 后缀并保证唯一。
+  FlowV4EditorState.prototype.duplicateSelection = function () {
+    if (!this.selection || this.selection.kind !== 'node') return null;
+    var source = this.doc.node(this.selection.id);
+    if (!source) return null;
+    var clone = JSON.parse(JSON.stringify(source));
+    var id = String(source.id) + '-copy';
+    var index = 2;
+    while (this.doc.node(id)) {
+      id = String(source.id) + '-copy' + index;
+      index += 1;
+    }
+    clone.id = id;
+    var position = this.doc.position(source.id) || { x: 0, y: 0 };
+    this.doc.addNodeAt(this.graphPath, clone.kind, clone);
+    this.doc.moveNode(id, position.x + 32, position.y + 32);
+    this.selection = { kind: 'node', id: id };
+    this.message = '已复制 ' + source.id + ' → ' + id;
+    return this.doc.node(id);
+  };
+
+  FlowV4EditorState.prototype.setSubflowDoc = function (flow, doc) {
+    this.subflowDocs[flow] = doc;
+    return this;
+  };
+
+  FlowV4EditorState.prototype.toggleSubflow = function (id) {
+    this.expandedSubflows[id] = !this.expandedSubflows[id];
+    return this;
   };
 
   FlowV4EditorState.prototype.removeSelection = function () {

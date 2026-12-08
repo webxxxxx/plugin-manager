@@ -12,7 +12,15 @@
         </div>
       </header>
       <p class="fe-error" id="fv4Error" hidden></p>
+      <nav class="fv4-mobile-tabs" role="tablist" aria-label="编辑器视图">
+        <button type="button" role="tab" data-mobile="left" aria-selected="false">列表</button>
+        <button type="button" role="tab" data-mobile="canvas" aria-selected="true" class="on">画布</button>
+        <button type="button" role="tab" data-mobile="side" aria-selected="false">属性</button>
+      </nav>
       <div class="fv4-body">
+        <aside class="fe-pane fv4-left" data-role="catalog">
+          <div id="fv4Catalog" class="fv4-left-body"></div>
+        </aside>
         <section class="fe-pane fv4-canvas-pane">
           <div id="fv4Canvas" class="fv4-canvas-host"></div>
         </section>

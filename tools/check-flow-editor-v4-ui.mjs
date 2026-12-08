@@ -455,6 +455,60 @@ function run() {
     state.panBy(10, -5);
     assert.deepEqual(plain({ x: state.viewport.x, y: state.viewport.y }), { x: 10, y: -5 });
   }
+
+  // ---- 左侧目录：节点类型 + 能力分组 / 搜索 / 点击添加 ---------------------
+  {
+    const state = newState();
+    let html = state.render();
+    assert.ok(html.catalog.includes("data-kind"), "node kinds in the left list");
+    assert.ok(html.catalog.includes('data-uses="http.get@1"'), "capability uses in the left list");
+    assert.ok(html.catalog.includes("http"), "capability grouped by service");
+    state.setQuery("zzz");
+    assert.ok(!state.render().catalog.includes("http.get@1"), "search hides non-matches");
+    state.setQuery("");
+    state.setKind("node");
+    assert.ok(!state.render().catalog.includes("http.get@1"), "node chip hides capabilities");
+    state.setKind("capability");
+    assert.ok(!state.render().catalog.includes('data-kind="value"'), "capability chip hides kinds");
+    const node = state.addFromRow({ uses: "http.get@1" });
+    assert.equal(node.kind, "task");
+    assert.equal(node.uses, "http.get@1");
+    assert.equal(state.selection.kind, "node");
+  }
+
+  // ---- 选中操作条 / 复制节点 / 删除连线 / 子流展开 ------------------------
+  {
+    const state = newState();
+    const left = state.addNode("value", 0, 0);
+    const right = state.addNode("value", 240, 0);
+    connect(state, left.id, right.id);
+    state.selectNode(right.id);
+    let html = state.render();
+    assert.ok(html.inspector.includes("复制节点"), "node toolbar has duplicate");
+    assert.ok(html.inspector.includes("删除节点"), "node toolbar has delete");
+    const before = state.nodes().length;
+    const copy = state.duplicateSelection();
+    assert.ok(copy, "duplicate returns the new node");
+    assert.equal(state.nodes().length, before + 1);
+    assert.notEqual(copy.id, right.id);
+    state.selectEdge(0);
+    html = state.render();
+    assert.ok(html.inspector.includes("删除连线"), "edge toolbar has delete");
+    state.removeSelection();
+    assert.equal(state.edges().length, 0, "edge deleted");
+
+    const subflow = state.addNode("subflow");
+    state.doc.setNodeField(subflow.id, "flow", "child");
+    state.setSubflowDoc("child", { nodes: [{ id: "inner" }] });
+    state.selectNode(subflow.id);
+    state.toggleSubflow(subflow.id);
+    html = state.render();
+    assert.ok(html.inspector.includes("折叠子流"), "subflow toolbar toggles");
+    assert.ok(html.canvas.includes("fv4-subflow-open"), "subflow expanded in canvas");
+    assert.ok(html.canvas.includes("inner"), "child nodes visible");
+    state.toggleSubflow(subflow.id);
+    assert.ok(!state.render().canvas.includes("fv4-subflow-open"), "subflow collapsed");
+  }
 }
 
 run();
@@ -519,7 +573,7 @@ run();
       }
     };
   }
-  const ids = ["fv4Editor", "fv4Head", "fv4Canvas", "fv4Inspector", "fv4Issues", "fv4Run", "fv4Stop", "fv4Error", "fv4File"];
+  const ids = ["fv4Editor", "fv4Head", "fv4Catalog", "fv4Canvas", "fv4Inspector", "fv4Issues", "fv4Run", "fv4Stop", "fv4Error", "fv4File"];
   const elements = {};
   ids.forEach(function (id) {
     elements[id] = fakeElement(id);
@@ -567,7 +621,8 @@ run();
   const instance = domContext.FlowV4Editor.open();
   assert.ok(instance, "editor opens");
   assert.ok(elements.fv4Head.innerHTML.includes("demo"), "head rendered");
-  assert.ok(elements.fv4Canvas.innerHTML.includes("fv4-palette"), "canvas palette rendered");
+  assert.ok(elements.fv4Canvas.innerHTML.includes("fv4-canvas"), "canvas rendered");
+  assert.ok(elements.fv4Catalog.innerHTML.includes("data-kind"), "left catalog rendered");
   assert.ok(elements.fv4Inspector.innerHTML.includes("文档"), "inspector rendered");
   assert.equal(elements.fv4Editor.classList.contains("hidden"), false, "open removed hidden");
   instance.addNode("value");

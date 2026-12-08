@@ -119,23 +119,36 @@
     return '<div class="fv4-breadcrumb">' + parts.join('') + '</div>';
   }
 
-  function palette() {
+  function subflowOpen(state, node) {
+    if (node.kind !== 'subflow') return '';
+    var open = state.expandedSubflows && state.expandedSubflows[node.id];
+    var doc = open && state.subflowDocs && state.subflowDocs[node.flow];
+    if (!doc) return '';
+    var graph = doc.graph || doc;
+    var items = (graph.nodes || []).slice(0, 8);
+    var height = 22 + items.length * 16;
     return (
-      '<div class="fv4-palette">' +
-      schemaOf()
-        .NODE_KINDS.map(function (kind) {
+      '<g class="fv4-subflow-open">' +
+      '<rect class="fv4-subflow-rect" x="8" y="' +
+      (NODE_H + 6) +
+      '" width="' +
+      (NODE_W - 16) +
+      '" height="' +
+      height +
+      '" rx="8"></rect>' +
+      '<text class="fv4-subflow-title" x="16" y="' +
+      (NODE_H + 24) +
+      '">子流 ' +
+      esc(node.flow) +
+      '（只读）</text>' +
+      items
+        .map(function (item, index) {
           return (
-            '<button type="button" class="fv4-kind" data-action="add-node" data-kind="' +
-            attr(kind) +
-            '" title="添加' +
-            attr(kindLabel(kind)) +
-            '">' +
-            esc(kindLabel(kind)) +
-            '</button>'
+            '<text class="fv4-subflow-item" x="20" y="' + (NODE_H + 40 + index * 16) + '">' + esc(item.id || '') + '</text>'
           );
         })
         .join('') +
-      '</div>'
+      '</g>'
     );
   }
 
@@ -190,6 +203,7 @@
         ? '<circle class="fv4-issue-dot" cx="' + (NODE_W - 12) + '" cy="12" r="5"></circle>'
         : '') +
       ports +
+      subflowOpen(state, node) +
       '</g>'
     );
   }
@@ -227,6 +241,141 @@
     );
   }
 
+  function catalogUses(row) {
+    if (row && row.uses) return String(row.uses);
+    var major = row && row.major !== undefined && row.major !== null ? row.major : 1;
+    return String((row && row.service) || '') + '.' + String((row && row.capability) || '') + '@' + major;
+  }
+
+  function catalogGroupName(row) {
+    return String((row && (row.service || row.capability)) || '能力');
+  }
+
+  function catalogMatches(state, row) {
+    var query = String(state.query || '').trim().toLowerCase();
+    if (!query) return true;
+    return [catalogUses(row), row.desc || '', row.capability || '', row.service || '']
+      .join(' ')
+      .toLowerCase()
+      .indexOf(query) >= 0;
+  }
+
+  function kindSection(state) {
+    return (
+      '<div class="fv4-cat-section" data-role="kinds">' +
+      '<div class="fv4-cat-title">节点</div>' +
+      schemaOf()
+        .NODE_KINDS.map(function (kind) {
+          return (
+            '<div class="fv4-cat-row fv4-cat-kind" draggable="true" data-action="add-node" data-kind="' +
+            attr(kind) +
+            '" role="button" tabindex="0">' +
+            '<span class="fv4-cat-main"><span class="fv4-cat-name">' +
+            esc(kindLabel(kind)) +
+            '</span><span class="fv4-cat-desc">' +
+            esc(kind) +
+            '</span></span><span class="fv4-cat-add" aria-hidden="true">＋</span></div>'
+          );
+        })
+        .join('') +
+      '</div>'
+    );
+  }
+
+  function catalogSection(state) {
+    var rows = (state.catalog || []).filter(function (row) {
+      return catalogMatches(state, row);
+    });
+    var groups = {};
+    rows.forEach(function (row) {
+      var name = catalogGroupName(row);
+      (groups[name] = groups[name] || []).push(row);
+    });
+    var names = Object.keys(groups).sort();
+    if (!names.length) {
+      return (
+        '<div class="fv4-cat-empty">' +
+        (state.catalog && state.catalog.length ? '没有匹配的能力' : '能力目录为空或未加载') +
+        '</div>'
+      );
+    }
+    var open = state.leftGroups || {};
+    return names
+      .map(function (name) {
+        var expanded = open[name] !== false;
+        var body = expanded
+          ? groups[name]
+              .map(function (row) {
+                var uses = catalogUses(row);
+                var effect = row.effect ? String(row.effect) : '';
+                return (
+                  '<div class="fv4-cat-row fv4-cat-cap" draggable="true" data-action="add-node" data-uses="' +
+                  attr(uses) +
+                  '" role="button" tabindex="0" title="' +
+                  attr(uses + (row.desc ? ' · ' + row.desc : '')) +
+                  '"><span class="fv4-cat-main"><span class="fv4-cat-name">' +
+                  esc(row.capability || uses) +
+                  '</span><span class="fv4-cat-desc">' +
+                  esc(row.desc || '') +
+                  '</span></span>' +
+                  (effect
+                    ? '<span class="fv4-cat-tag fv4-effect-' + attr(effect) + '">' + esc(effect) + '</span>'
+                    : '') +
+                  '<span class="fv4-cat-add" aria-hidden="true">＋</span></div>'
+                );
+              })
+              .join('')
+          : '';
+        return (
+          '<div class="fv4-cat-group"><button type="button" class="fv4-cat-head" data-action="toggle-group" data-group="' +
+          attr(name) +
+          '" aria-expanded="' +
+          (expanded ? 'true' : 'false') +
+          '"><span class="fv4-cat-chev">' +
+          (expanded ? '▾' : '▸') +
+          '</span><span class="fv4-cat-name">' +
+          esc(name) +
+          '</span><span class="fv4-cat-count">' +
+          groups[name].length +
+          '</span></button>' +
+          body +
+          '</div>'
+        );
+      })
+      .join('');
+  }
+
+  function catalogPane(state) {
+    var kind = state.kind || 'all';
+    var chips = [
+      ['all', '全部'],
+      ['node', '节点'],
+      ['capability', '能力']
+    ];
+    return (
+      '<div class="fv4-cat-head-bar"><input id="fv4Search" type="search" class="fv4-cat-search" placeholder="搜索节点或能力…" value="' +
+      attr(state.query || '') +
+      '" autocomplete="off" aria-label="搜索节点或能力"><div class="fv4-cat-chips">' +
+      chips
+        .map(function (pair) {
+          return (
+            '<button type="button" class="fv4-chip' +
+            (kind === pair[0] ? ' on' : '') +
+            '" data-action="set-kind" data-kind="' +
+            pair[0] +
+            '">' +
+            pair[1] +
+            '</button>'
+          );
+        })
+        .join('') +
+      '</div></div><div class="fv4-cat-body">' +
+      (kind === 'capability' ? '' : kindSection(state)) +
+      (kind === 'node' ? '' : catalogSection(state)) +
+      '</div>'
+    );
+  }
+
   function canvas(state) {
     var graph = graphOf(state);
     var boxes = nodeBoxes(state);
@@ -245,7 +394,6 @@
     return (
       '<div class="fv4-canvas-head">' +
       breadcrumb(state) +
-      palette() +
       '</div>' +
       '<div class="fv4-canvas-wrap">' +
       '<svg class="fv4-canvas" data-action="canvas" width="100%" height="100%">' +
@@ -629,6 +777,7 @@
       ' → ' +
       esc(edge.to) +
       '</h3>' +
+      selectionTools(state, 'edge') +
       '<label class="fv4-field"><span>条件 on</span><select data-action="set-edge" data-edge="' +
       index +
       '" data-key="on" data-type="string">' +
@@ -656,6 +805,37 @@
         : '目标节点不存在') +
       '</p></div>'
     );
+  }
+
+  function selectionTools(state, kind) {
+    if (kind === 'edge') {
+      return (
+        '<div class="fv4-tools"><button type="button" class="ghost fv4-mini danger" data-action="delete-selection">删除连线</button></div>'
+      );
+    }
+    var node = state.doc.node(state.selection.id);
+    if (!node) return '';
+    var html =
+      '<div class="fv4-tools"><button type="button" class="ghost fv4-mini" data-action="duplicate-node">复制节点</button>' +
+      '<button type="button" class="ghost fv4-mini danger" data-action="delete-selection">删除节点</button>';
+    if (node.kind === 'region' || node.kind === 'recursion') {
+      html +=
+        '<button type="button" class="ghost fv4-mini" data-action="enter-body" data-node="' +
+        attr(node.id) +
+        '">展开分组</button>';
+    }
+    if (node.kind === 'subflow') {
+      var open = state.expandedSubflows && state.expandedSubflows[node.id];
+      html +=
+        '<button type="button" class="ghost fv4-mini" data-action="toggle-subflow" data-node="' +
+        attr(node.id) +
+        '" data-flow="' +
+        attr(node.flow) +
+        '">' +
+        (open ? '折叠子流' : '展开子流') +
+        '</button>';
+    }
+    return html + '</div>';
   }
 
   function inspector(state) {
@@ -693,6 +873,7 @@
       ' <span class="fv4-tag">' +
       esc(kindLabel(node.kind)) +
       '</span></h3>' +
+      selectionTools(state, 'node') +
       nodeFields(state, node) +
       '</div>'
     );
@@ -914,6 +1095,7 @@
   function render(state) {
     return {
       head: head(state),
+      catalog: catalogPane(state),
       canvas: canvas(state),
       inspector: inspector(state),
       issues: issues(state),
