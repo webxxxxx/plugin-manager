@@ -3353,6 +3353,9 @@ const CHECKS = [
       if (!/<button[^>]*id="pageFlows"[^>]*onclick="setPage\('flows'\)"/.test(page)) {
         throw new Error("the 编排 tab does not open the flows page");
       }
+      if (!/<button[^>]*id="pageRuns"[^>]*onclick="setPage\('runs'\)"/.test(page)) {
+        throw new Error("the 运行 tab does not open the runs page");
+      }
       const probe = functionBody(page, "probeOrchestration");
       if (!probe.includes("'/api/v1/flows'")) {
         throw new Error("the tab is shown without asking the daemon whether it has orchestration");
@@ -3363,7 +3366,7 @@ const CHECKS = [
       if (!functionBody(page, "setPage").includes("FLOW_AVAILABLE !== true")) {
         throw new Error("the flows page opens even when the daemon has no orchestration");
       }
-      return "the 编排 tab appears only after /api/v1/flows answers; a 404 keeps it hidden";
+      return "the 编排 / 运行 tabs appear only after /api/v1/flows answers; a 404 keeps both hidden";
     },
     mutate(page) {
       return page.replace(
@@ -3398,6 +3401,7 @@ const CHECKS = [
         "PAGE",
         "setPage",
         "const FLOW_PAGE_HASH = '#flows';\n" +
+          "const RUN_PAGE_HASH = '#runs';\n" +
           "function pageFromLocation() {" + functionBody(page, "pageFromLocation") + "}\n" +
           "function rememberPage(page) {" + functionBody(page, "rememberPage") + "}\n" +
           "function applyPageLocation() {" + functionBody(page, "applyPageLocation") + "}\n" +
@@ -3424,6 +3428,9 @@ const CHECKS = [
       if (world("#flows", true, "plugins").api.pageFromLocation() !== "flows") {
         throw new Error("#flows is not the 编排 page");
       }
+      if (world("#runs", true, "plugins").api.pageFromLocation() !== "runs") {
+        throw new Error("#runs is not the 运行 page");
+      }
       if (world("#elsewhere", true, "plugins").api.pageFromLocation() !== null) {
         throw new Error("another anchor is stolen as a page");
       }
@@ -3433,27 +3440,48 @@ const CHECKS = [
       if (write.calls.join(",") !== "/#flows" || write.location.hash !== "#flows") {
         throw new Error("rememberPage does not write #flows exactly once");
       }
+      const writeRuns = world("", true, "plugins");
+      writeRuns.api.rememberPage("runs");
+      writeRuns.api.rememberPage("runs");
+      if (writeRuns.calls.join(",") !== "/#runs" || writeRuns.location.hash !== "#runs") {
+        throw new Error("rememberPage does not write #runs exactly once");
+      }
       const pending = world("#flows", null, "plugins");
       pending.api.applyPageLocation();
       if (pending.calls.length > 0 || pending.location.hash !== "#flows") {
         throw new Error("a hashchange before the probe drops the deep link");
+      }
+      const pendingRuns = world("#runs", null, "plugins");
+      pendingRuns.api.applyPageLocation();
+      if (pendingRuns.calls.length > 0 || pendingRuns.location.hash !== "#runs") {
+        throw new Error("a hashchange before the probe drops the #runs deep link");
       }
       const unavailable = world("#flows", false, "plugins");
       unavailable.api.applyPageLocation();
       if (unavailable.calls.join(",") !== "/" || unavailable.location.hash !== "") {
         throw new Error("a build without orchestration keeps #flows");
       }
+      const unavailableRuns = world("#runs", false, "plugins");
+      unavailableRuns.api.applyPageLocation();
+      if (unavailableRuns.calls.join(",") !== "/" || unavailableRuns.location.hash !== "") {
+        throw new Error("a build without orchestration keeps #runs");
+      }
       const restore = world("#flows", true, "plugins");
       restore.api.applyPageLocation();
       if (restore.calls.join(",") !== "setPage:flows") {
         throw new Error("#flows does not open the 编排 page once the probe agrees");
+      }
+      const restoreRuns = world("#runs", true, "plugins");
+      restoreRuns.api.applyPageLocation();
+      if (restoreRuns.calls.join(",") !== "setPage:runs") {
+        throw new Error("#runs does not open the 运行 page once the probe agrees");
       }
       const leave = world("", true, "flows");
       leave.api.applyPageLocation();
       if (leave.calls.join(",") !== "setPage:plugins") {
         throw new Error("clearing the hash does not return to 插件");
       }
-      return "#flows is written once on tab switch, restored after the probe, and a pending probe keeps the deep link";
+      return "#flows / #runs are written once on tab switch, restored after the probe, and a pending probe keeps the deep link";
     },
     mutate(page) {
       return page.replace(
@@ -4026,10 +4054,9 @@ const CHECKS = [
     },
   },
   {
-    id: "flow-toolbar-restores-logs-and-clear",
+    id: "flow-toolbar-keeps-logs-and-runs-toolbar-clears",
     run(page) {
-      // P4 只换执行引擎：旧页工具栏的「日志」「清空数据」都还在，且入口
-      // 与旧页一样挂在 catalog-controls 里。
+      // 「日志」跟着编排页；「清空数据」只作用于运行记录，跟着运行页。
       if (!page.includes("function openFlowLogs(")) {
         throw new Error("the toolbar 日志 button points at a missing global.openFlowLogs");
       }
@@ -4042,8 +4069,20 @@ const CHECKS = [
       if (!/<button[^>]*id="flowLogsOpen"[^>]*onclick="openFlowLogs\(\)"/.test(tools)) {
         throw new Error("the toolbar lost the 日志 button");
       }
-      if (!/<button[^>]*id="flowRunsClear"[^>]*onclick="clearAllRuns\(\)"/.test(tools)) {
-        throw new Error("the toolbar lost the 清空数据 button");
+      if (tools.includes('id="flowRunsClear"')) {
+        throw new Error("the 清空数据 button still sits on the 编排 toolbar");
+      }
+      const runControls = page.indexOf('class="catalog-controls"', page.indexOf('id="runPage"'));
+      const runTable = page.indexOf('id="runTableWrap"', runControls);
+      if (runControls < 0 || runTable < 0) {
+        throw new Error("the 运行 page has no toolbar of its own");
+      }
+      const runTools = page.slice(runControls, runTable);
+      for (const needle of ['id="runFlowFilter"', 'id="runRefresh"']) {
+        if (!runTools.includes(needle)) throw new Error("the 运行 toolbar lost " + needle);
+      }
+      if (!/<button[^>]*id="flowRunsClear"[^>]*onclick="clearAllRuns\(\)"/.test(runTools)) {
+        throw new Error("the 运行 toolbar lost the 清空数据 button");
       }
       const clear = functionBody(page, "clearAllRuns");
       for (const needle of [
@@ -4366,15 +4405,57 @@ const CHECKS = [
       if (!page.includes('id="flowRows"') || !page.includes('id="runRows"')) {
         throw new Error("the page lost one of its two v4 lists (definitions / runs)");
       }
-      if (page.indexOf('id="flowRuns"') < page.indexOf('id="flowTableWrap"')) {
-        throw new Error("the run list is drawn above the definition list");
+      if (tools.includes('id="flowRunsClear"')) {
+        throw new Error("the run-only clear action still sits on the flow toolbar");
       }
-      return "the 编排 page is the plugin list card with a definition table and a run list below it";
+      // 运行记录是独立页签：定义清单卡片里不能再出现运行表格。
+      if (!/<section class="card list-card hidden" id="runPage">/.test(page)) {
+        throw new Error("the runs list has no page of its own");
+      }
+      const flowAt = page.indexOf('id="flowPage"');
+      const runAt = page.indexOf('id="runPage"');
+      if (runAt < flowAt) {
+        throw new Error("the run page is drawn above the flow page");
+      }
+      if (page.slice(flowAt, runAt).includes('id="runRows"')) {
+        throw new Error("the run list is still nested inside the 编排 page");
+      }
+      const editorAt = page.indexOf('class="flow-editor hidden"');
+      if (editorAt < runAt) {
+        throw new Error("the flow editor does not sit after both page cards");
+      }
+      const runCard = page.slice(runAt, editorAt);
+      for (const needle of ['id="runFlowFilter"', 'id="runRefresh"', 'id="flowRunsClear"', 'id="runRows"', 'id="runEmpty"']) {
+        if (!runCard.includes(needle)) throw new Error("the 运行 page lost its " + needle);
+      }
+      return "the 编排 page is the plugin list card with a definition table; 运行 is its own tab with the run list and run-only toolbar";
     },
     mutate(page) {
       return page.replace(
         'class="card list-card hidden" id="flowPage"',
         'class="orchestration hidden" id="flowPage"',
+      );
+    },
+  },
+  {
+    id: "flow-editor-is-a-fixed-layer",
+    run(page) {
+      const layer = cssRule(page, ".flow-editor");
+      if (!layer) throw new Error("the editor has no .flow-editor layer rule");
+      for (const declaration of ["position:fixed", "inset:0", "display:flex", "flex-direction:column"]) {
+        if (!layer.includes(declaration)) {
+          throw new Error("the editor layer is missing " + declaration);
+        }
+      }
+      if (!cssRule(page, ".flow-editor.hidden")) {
+        throw new Error("closing the editor leaves the fixed layer in the page");
+      }
+      return "the flow editor opens as a fixed full-screen layer instead of a block under the run list";
+    },
+    mutate(page) {
+      return page.replace(
+        ".flow-editor { position:fixed;",
+        ".flow-editor { position:absolute;",
       );
     },
   },
