@@ -478,6 +478,14 @@ _Avoid_: 工作目录（那是 `script.run` 的 cwd）、沙箱根
 流对外的 0/1 个同步能力。有入口的流可被 `tools/call` 调用，没有入口的流只能被触发器启动。
 _Avoid_: 端口、endpoint
 
+**编辑器模型（Editor model）**:
+v4 编辑器的唯一数据模型：直接持有磁盘上的 `flow/2.0` 文档（`graph.nodes/edges`、`uses`、`layout`），没有 `flow.steps` 或第二套内部结构。`toJSON()` 可保存，`contentJSON()` 去掉 `layout`/`meta`/`extensions`（与内容哈希一致）。见 [ADR-0059](docs/adr/0059-editor-model-and-mapping-layer.md)。
+_Avoid_: 编辑器状态、第二套 schema
+
+**参数映射数据层（Mapping layer）**:
+v4 编辑器里处理 `in`/`out`/`when` 值的纯数据层：构造字段选择、常量、表达式、默认值，并按目标 schema 做类型/必填校验；映射值就是 IR 里的 JSON，不引入第二种序列化。见 [ADR-0059](docs/adr/0059-editor-model-and-mapping-layer.md)。
+_Avoid_: 绑定（binding 是 `uses` → provider 的解析）、模板
+
 **映射（Mapping）**:
 用值文法构造的输入/输出对象；引用写作 `{"$from": "<RFC 6901 JSON Pointer>"}`，根固定为 `/input`、`/const/<name>`、`/steps/<id>`（输出映射另有 `/reply`）。`$map` / `$filter` 在数组上逐项求值；`/item` 与 `/index` 只在逐项表达式里可见（`$map`、`$filter`、`$reduce.each`、loop 的 filter/input），`/acc` 只在 `$reduce.each` 与 `stream.fold` 里可见。`$flatten` 把「数组的数组」拍平一层（元素必须是数组，不是就失败）：`scenes` 步骤对每个章节 loop 一次后，输出是「每章一个场景数组」，`{"$flatten": [{"$from": "/steps/scenes/output"}]}` 才把它摊成一个场景数组，下游 loop 才能按单个场景迭代。`$concat` 拼接字符串，`$join` 用分隔符连接字符串数组，`$reduce` 对数组折叠（`/acc` 可见，每轮 acc ≤1 MiB）；三者与全部算子的形状/失败码见 [docs/flow-expressions.md](docs/flow-expressions.md)。
 _Avoid_: 模板、绑定

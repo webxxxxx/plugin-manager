@@ -187,6 +187,17 @@ run 记录只是 journal 的物化视图，不是第二份真相。
 | ED-7 | 试运行 | 编辑器内启动 run、看事件、定位失败节点 |
 | ED-8 | 单一模型 | 编辑器不再读写 `flow.steps`；P4 后删除 v1 编辑路径 |
 
+#### ED-2 / ED-4 / ED-5 / ED-8 实现口径（P2-A，#723）
+
+细节见 [ADR-0059](../adr/0059-editor-model-and-mapping-layer.md)。摘要：
+
+- 新增 `src/assets/console/modules/editor-v4/{schema,mapping,model,validate}.js`：纯数据层、不碰 DOM，经 `console.manifest.json` 加载，P2-B 的画布/检查器消费。
+- 编辑器持有的文档就是磁盘上的 `flow/2.0` JSON；`contentJSON()` 去掉 `layout`/`meta`/`extensions`，移动节点不改内容哈希；不引入 `flow.steps`。
+- `schema.js` 是 8 种节点、边、策略字段的唯一字段表（类型/必填/枚举），检查器与校验共用。
+- `mapping.js` 提供字段/常量/表达式/默认值构造器与类型校验；指针作用域 `/input`、`/params`、`/const`、`/nodes/<id>/out`，输出映射另有 `/reply`；issue 精确到字段。
+- `validate.js` 本地校验的 code/path 与 `src/flow/validate.rs` 对齐；`remote()` 接后端 `flow validate`（P4 注入 transport），`locate()` 把 issue 映射回节点/字段。
+- P2-A 不做 DOM、画布、undo/redo 与试运行；那些归 P2-B。
+
 ### 3.4 控制面与 CLI
 
 | ID | 需求 | 验收 |
@@ -227,7 +238,8 @@ run 记录只是 journal 的物化视图，不是第二份真相。
 | P1-A | run 状态机 + **journal** + SSE 事件流 | **已完成**（#720，merge `5b715d40`） |
 | P1-B | scheduler：边/join/region/subflow | 未开始 |
 | P1-C | capability router：bindings/retry/cache/stream | **已完成**（#722） |
-| P2 | 编辑器：模型/映射、画布/属性/试运行 | 未开始 |
+| P2-A | 编辑器模型层与参数映射数据层 | **已完成**（#723） |
+| P2-B | 画布/属性/映射交互/试运行 | 未开始（#724） |
 | P3 | human/wait、幂等提交、恢复 | 未开始 |
 | P4 | 控制面/console 切换，删除旧引擎与 v1 编辑器 | 未开始 |
 | P5 | edge 预算、worker seam | 未开始 |
