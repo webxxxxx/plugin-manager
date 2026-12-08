@@ -123,6 +123,7 @@ mod tests {
             EventKind::NodeStarted(NodeStarted {
                 node: "a".into(),
                 attempt: 1,
+                admission: None,
             }),
             AT,
         )
@@ -236,6 +237,7 @@ mod tests {
             EventKind::NodeStarted(NodeStarted {
                 node: "a".into(),
                 attempt: 1,
+                admission: None,
             }),
             AT,
         )
@@ -260,6 +262,7 @@ mod tests {
             EventKind::NodeStarted(NodeStarted {
                 node: "a".into(),
                 attempt: 1,
+                admission: None,
             }),
             AT,
         )

@@ -51,6 +51,7 @@ fn node_started(node: &str) -> EventKind {
     EventKind::NodeStarted(NodeStarted {
         node: node.into(),
         attempt: 1,
+        admission: None,
     })
 }
 

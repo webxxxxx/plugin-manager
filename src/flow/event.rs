@@ -118,7 +118,7 @@ pub struct RunPaused {
 pub struct RunSucceeded {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output: Option<Value>,
-    /// 有被 `on_error: continue` 容忍的失败时为真。
+    /// 有被 `on_error: continue` 容忍的失败（含区域/子流内部传播上来的）。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub partial: bool,
 }
@@ -137,8 +137,11 @@ pub struct RunCancelled {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct NodeStarted {
     pub node: String,
-    /// 第几次尝试，从 1 开始；重试会再发一条。
+    /// 第几次尝试/轮次，从 1 开始；同一节点在 loop/map 每轮再次执行都会递增。
     pub attempt: u32,
+    /// 准入记录：join 模式与每条入边的 on/when/armed（IR 规格 §6）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub admission: Option<Value>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -161,6 +164,9 @@ pub struct NodeSkipped {
     pub node: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub reason: String,
+    /// 跳过时的准入记录（含各边 armed 与 join 结果）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub admission: Option<Value>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -225,6 +231,7 @@ mod tests {
             EventKind::NodeSkipped(NodeSkipped {
                 node: "x".into(),
                 reason: String::new(),
+                admission: None,
             }),
         )
         .is_barrier());

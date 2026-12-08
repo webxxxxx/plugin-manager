@@ -97,7 +97,7 @@ pub struct RunView {
     pub output: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<RunError>,
-    /// 有被 `on_error: continue` 容忍的失败。
+    /// 有被 `on_error: continue` 容忍的失败（含区域/子流传播上来的）。
     #[serde(default)]
     pub partial: bool,
     /// 已经处理到的最后一个事件序号。
@@ -481,6 +481,7 @@ mod tests {
         EventKind::NodeStarted(NodeStarted {
             node: node.into(),
             attempt,
+            admission: None,
         })
     }
 
@@ -579,6 +580,7 @@ mod tests {
                 EventKind::NodeSkipped(NodeSkipped {
                     node: "send".into(),
                     reason: "edge not armed".into(),
+                    admission: None,
                 }),
             ),
             event(

@@ -263,7 +263,7 @@ pub struct Scope<'a> {
     pub input: &'a Value,
     pub params: &'a Value,
     pub consts: &'a BTreeMap<String, Value>,
-    /// 节点 id → 该节点的 `out` 对象。
+    /// 节点 id → `{"out": ...}`（成功）或 `{"error": {...}}`（失败）。
     pub nodes: &'a BTreeMap<String, Value>,
     pub reply: Option<&'a Value>,
     /// map 区域内的当前元素与下标。
@@ -461,16 +461,25 @@ fn resolve(tokens: &[String], scope: &Scope<'_>) -> Result<Value, EvalError> {
             let Some(id) = rest.first() else {
                 return Err(EvalError::missing("/nodes 需要节点 id"));
             };
-            let out = scope
+            let entry = scope
                 .nodes
                 .get(id)
-                .ok_or_else(|| EvalError::missing(format!("/nodes/{id} 还没有输出")))?;
-            match rest.get(1).map(String::as_str) {
-                Some("out") => walk(out, &rest[2..], "nodes"),
-                Some(other) => Err(EvalError::missing(format!(
-                    "/nodes/{id}/{other} 不是可读字段（只有 out）"
+                .ok_or_else(|| EvalError::missing(format!("/nodes/{id} 还没有结果")))?;
+            let Some(field) = rest.get(1).map(String::as_str) else {
+                return Err(EvalError::missing(format!(
+                    "/nodes/{id} 需要 /out 或 /error"
+                )));
+            };
+            match field {
+                "out" | "error" => {
+                    let value = entry
+                        .get(field)
+                        .ok_or_else(|| EvalError::missing(format!("/nodes/{id}/{field} 不存在")))?;
+                    walk(value, &rest[2..], "nodes")
+                }
+                other => Err(EvalError::missing(format!(
+                    "/nodes/{id}/{other} 不是可读字段（只有 out/error）"
                 ))),
-                None => Err(EvalError::missing(format!("/nodes/{id} 缺少 /out"))),
             }
         }
         "reply" => {
@@ -659,7 +668,10 @@ mod tests {
 
     #[test]
     fn from_reads_input_and_nodes_out() {
-        let nodes = BTreeMap::from([("fetch".to_string(), json!({"body": "ok"}))]);
+        let nodes = BTreeMap::from([(
+            "fetch".to_string(),
+            serde_json::json!({"out": {"body": "ok"}}),
+        )]);
         let input = json!({"url": "https://example"});
         let expr = Expr::parse(
             &json!({"u": {"$from": "/input/url"}, "b": {"$from": "/nodes/fetch/out/body"}}),
