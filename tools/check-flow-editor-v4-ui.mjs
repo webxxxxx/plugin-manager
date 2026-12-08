@@ -499,15 +499,44 @@ function run() {
 
     const subflow = state.addNode("subflow");
     state.doc.setNodeField(subflow.id, "flow", "child");
-    state.setSubflowDoc("child", { nodes: [{ id: "inner" }] });
     state.selectNode(subflow.id);
-    state.toggleSubflow(subflow.id);
-    html = state.render();
-    assert.ok(html.inspector.includes("折叠子流"), "subflow toolbar toggles");
-    assert.ok(html.canvas.includes("fv4-subflow-open"), "subflow expanded in canvas");
-    assert.ok(html.canvas.includes("inner"), "child nodes visible");
-    state.toggleSubflow(subflow.id);
-    assert.ok(!state.render().canvas.includes("fv4-subflow-open"), "subflow collapsed");
+    assert.ok(state.render().inspector.includes("展开子流"), "subflow toolbar enters the child");
+    const parentId = state.doc.doc.id;
+    state.enterSubflowDoc("child", {
+      ir: "flow/2.0",
+      id: "child",
+      version: "1.0.0",
+      contract: {},
+      interface: {},
+      graph: { nodes: [{ id: "inner", kind: "value" }], edges: [] }
+    });
+    assert.equal(state.doc.doc.id, "child", "active doc switched to the subflow");
+    assert.equal(state.nodes().length, 1);
+    assert.ok(state.render().canvas.includes('data-node="inner"'), "child graph is editable");
+    assert.ok(state.render().canvas.includes("子流 child"), "breadcrumb shows the subflow");
+    state.addNode("value");
+    assert.equal(state.nodes().length, 2);
+    assert.equal(state.leaveSubflow(), true);
+    assert.equal(state.doc.doc.id, parentId, "parent doc restored");
+  }
+
+  // ---- MCP 目录 -----------------------------------------------------------
+  {
+    const state = newState();
+    state.setCatalog(
+      CATALOG.concat([{ service: "mcp", capability: "call", major: 2, desc: "MCP call" }])
+    );
+    state.setMcpServers([{ name: "shell" }]);
+    assert.ok(!state.render().catalog.includes("data-action=\"add-mcp\""), "no tools before open");
+    state.setMcpTools("shell", [{ name: "run", description: "run a command" }]);
+    state.toggleMcpServer("shell");
+    const html = state.render().catalog;
+    assert.ok(html.includes('data-action="add-mcp"'), "mcp tool row");
+    assert.ok(html.includes("shell") && html.includes("run"));
+    assert.ok(!html.includes('data-uses="mcp.call@2"'), "mcp.call is not duplicated in capabilities");
+    const node = state.addMcpTool("shell", "run");
+    assert.equal(node.uses, "mcp.call@2");
+    assert.deepEqual(plain(node.in), { server: "shell", tool: "run", arguments: {} });
   }
 }
 

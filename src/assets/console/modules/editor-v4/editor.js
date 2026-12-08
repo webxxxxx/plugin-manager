@@ -182,8 +182,19 @@
       } else if (action === 'delete-selection') {
         state().removeSelection();
         refresh();
-      } else if (action === 'toggle-subflow') {
-        toggleSubflow(target.getAttribute('data-node'), target.getAttribute('data-flow'));
+      } else if (action === 'enter-subflow') {
+        enterSubflow(target.getAttribute('data-flow'));
+      } else if (action === 'leave-subflow') {
+        state().leaveSubflowTo(Number(target.getAttribute('data-depth')));
+        refresh();
+      } else if (action === 'leave-all') {
+        state().leaveSubflowTo(0);
+        refresh();
+      } else if (action === 'toggle-mcp') {
+        toggleMcp(target.getAttribute('data-server'));
+      } else if (action === 'add-mcp') {
+        state().addMcpTool(target.getAttribute('data-server'), target.getAttribute('data-tool'));
+        refresh();
       } else if (action === 'enter-body') {
         state().enterGraph(target.getAttribute('data-node'));
         render();
@@ -412,12 +423,22 @@
     });
 
     root.addEventListener('dragstart', function (event) {
-      var row = event.target.closest('[data-uses],[data-kind]');
+      var mcpRow = event.target.closest('[data-action="add-mcp"]');
+      var row = mcpRow || event.target.closest('[data-uses],[data-kind]');
       if (!row || !event.dataTransfer) return;
-      event.dataTransfer.setData('text/plain', JSON.stringify({
-        uses: row.getAttribute('data-uses') || '',
-        kind: row.getAttribute('data-kind') || 'task'
-      }));
+      event.dataTransfer.setData(
+        'text/plain',
+        mcpRow
+          ? JSON.stringify({
+              mcp: true,
+              server: mcpRow.getAttribute('data-server') || '',
+              tool: mcpRow.getAttribute('data-tool') || ''
+            })
+          : JSON.stringify({
+              uses: row.getAttribute('data-uses') || '',
+              kind: row.getAttribute('data-kind') || 'task'
+            })
+      );
       event.dataTransfer.effectAllowed = 'copy';
     });
 
@@ -437,12 +458,20 @@
       }
       var rect = canvasRect();
       var point = state().toWorld(event.clientX - rect.left, event.clientY - rect.top);
-      state().addFromRow(payload, point.x, point.y);
+      if (payload.mcp) state().addMcpTool(payload.server, payload.tool, point.x, point.y);
+      else state().addFromRow(payload, point.x, point.y);
       refresh();
     });
 
     root.addEventListener('keydown', function (event) {
       if (event.key !== 'Enter' && event.key !== ' ') return;
+      var mcpRow = event.target.closest ? event.target.closest('[data-action="add-mcp"]') : null;
+      if (mcpRow) {
+        event.preventDefault();
+        state().addMcpTool(mcpRow.getAttribute('data-server'), mcpRow.getAttribute('data-tool'));
+        refresh();
+        return;
+      }
       var row = event.target.closest ? event.target.closest('[data-action="add-node"]') : null;
       if (!row) return;
       event.preventDefault();
@@ -489,34 +518,73 @@
     });
   }
 
-  function toggleSubflow(id, flow) {
+  function enterSubflow(flow) {
     var instance = state();
     if (!instance) return;
-    if (!instance.subflowDocs[flow]) {
-      if (typeof global.api !== 'function') {
-        instance.setMessage('子流定义需要控制面 API', true);
-        render();
-        return;
-      }
-      global
-        .api('/api/v1/flows/' + encodeURIComponent(flow) + '/definition')
-        .then(function (record) {
-          if (!EDITOR || EDITOR.state !== instance) return;
-          instance.setSubflowDoc(flow, record && (record.definition || record));
-          instance.toggleSubflow(id);
-          render();
-        })
-        .catch(function (failure) {
-          instance.setMessage(
-            '子流加载失败：' + (failure && failure.message ? failure.message : failure),
-            true
-          );
-          render();
-        });
+    if (typeof global.api !== 'function') {
+      instance.setMessage('子流定义需要控制面 API', true);
+      render();
       return;
     }
-    instance.toggleSubflow(id);
-    render();
+    global
+      .api('/api/v1/flows/' + encodeURIComponent(flow) + '/definition')
+      .then(function (record) {
+        if (!EDITOR || EDITOR.state !== instance) return;
+        instance.enterSubflowDoc(flow, record && (record.definition || record));
+        instance.validate();
+        render();
+      })
+      .catch(function (failure) {
+        instance.setMessage(
+          '子流加载失败：' + (failure && failure.message ? failure.message : failure),
+          true
+        );
+        render();
+      });
+  }
+
+  function toggleMcp(server) {
+    var instance = state();
+    if (!instance) return;
+    if (instance.mcpOpen[server] || instance.mcpTools[server]) {
+      instance.toggleMcpServer(server);
+      render();
+      return;
+    }
+    if (typeof global.api !== 'function') return;
+    global
+      .api('/api/v1/mcp/tools', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ server: server })
+      })
+      .then(function (body) {
+        if (!EDITOR || EDITOR.state !== instance) return;
+        instance.setMcpTools(server, body && Array.isArray(body.tools) ? body.tools : []);
+        instance.toggleMcpServer(server);
+        render();
+      })
+      .catch(function (failure) {
+        instance.setMessage(
+          'MCP 工具加载失败：' + (failure && failure.message ? failure.message : failure),
+          true
+        );
+        render();
+      });
+  }
+
+  function loadMcp(instance) {
+    if (typeof global.api !== 'function') return;
+    global
+      .api('/api/v1/mcp/servers')
+      .then(function (body) {
+        if (!EDITOR || EDITOR.state !== instance) return;
+        instance.setMcpServers(body && Array.isArray(body.servers) ? body.servers : []);
+        render();
+      })
+      .catch(function () {
+        // MCP 是可选目录：拉不到就只保留能力目录，不阻塞编辑器。
+      });
   }
 
   function loadCatalog(instance) {
@@ -558,6 +626,7 @@
       validateSeq: 0
     };
     if (!stateInstance.catalog || !stateInstance.catalog.length) loadCatalog(stateInstance);
+    loadMcp(stateInstance);
     shell.classList.remove('hidden');
     document.documentElement.classList.add('fe-open');
     stateInstance.validate();
@@ -570,7 +639,7 @@
   function close(force) {
     var shell = $('fv4Editor');
     if (!shell || shell.classList.contains('hidden')) return;
-    if (!force && state() && state().doc.dirty) {
+    if (!force && state() && state().docDirty()) {
       if (typeof global.confirmAction === 'function') {
         global
           .confirmAction({
@@ -604,7 +673,9 @@
     document.body.removeChild(link);
     URL.revokeObjectURL(link.href);
     instance.doc.markSaved();
-    instance.setMessage('已下载 JSON');
+    instance.setMessage(
+      instance.subflowStack.length ? '已下载子流 JSON（根图需返回后下载）' : '已下载 JSON'
+    );
     render();
   }
 
