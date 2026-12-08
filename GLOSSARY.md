@@ -263,6 +263,10 @@ _Avoid_: 轮次号、上下文快照
 子 run 停进 `paused` 时父 run 的 `run.paused` 带 `child_run` 与 `child_wait_id`：提交/批准/信号/裁决路由到子 run，子 run 终态后父 run 用同一个 child run 继续；父取消级联取消子 run。父 run 恢复时 `children` 映射记住父节点 attempt 与 child run，避免重开一条新的。
 _Avoid_: 父暂停复制、子 run 代理
 
+**worker 释放（Worker release）**:
+部署层可以杀掉执行 run 的进程、按需再唤起一个新的。释放判定在 `flow::worker::release`：终态与暂停（含 `interrupted`）安全，`running` / `queued` 不安全——在飞调用的裁决属于恢复策略（ADR-0061 的 effect/idempotent 分流），释放不替它裁决，也不静默丢。唤起不新增状态机：打开 journal、从暂停或未决处继续，就是 daemon 重启的同一条恢复路径。平台侧只通过 `WorkerHost` 注入；单机部署用 `flow::worker::Standalone`，断网、无账号也能释放与唤起，本仓库不含平台代理与空闲计时器。见 #746。
+_Avoid_: 关闭、重启（那是进程生命周期）、空闲调度（seam 不做调度）
+
 **根 run（Root run）**:
 没有 `parent_run` 的 run：能力入口、手动触发、定时触发。只有根 run 计入 `flow_max_runs`；子 run 不占这条名额，但仍受 `flow_queue` 与每流上限约束（[ADR-0044](docs/adr/0044-subflow-admission-and-depth.md)）。
 _Avoid_: 顶层 run、主 run

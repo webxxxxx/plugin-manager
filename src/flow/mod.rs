@@ -35,3 +35,6 @@ pub mod runlog;
 #[allow(dead_code)]
 pub mod stream;
 pub mod validate;
+// worker 释放/唤起 seam（#746）：P4 接控制面之前只有测试驱动。
+#[allow(dead_code)]
+pub mod worker;
