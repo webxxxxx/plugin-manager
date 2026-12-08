@@ -11,6 +11,11 @@
 > 2. 执行包可选**对外暴露哪些能力**；
 > 3. 一套平台定义的 **UI Schema**，可渲染到 Web，也可编译到 Native（app 用 native 更高效），
 >    支持人工节点表单、自定义菜单与自定义组件。
+>
+> **2026-12-08 深化**：UI 框架的协议选型（A2UI v1.0 profile）、PageManifest 分层、
+> 渲染器（Web/Native）、主题/i18n/a11y 与版本协商，见
+> [通用 UI 框架：PageManifest、A2UI profile 与双端渲染器](2026-12-08-general-ui-framework.md)。
+> 本文 §3 保留为当时的草案，不再作为实现口径。
 
 ---
 

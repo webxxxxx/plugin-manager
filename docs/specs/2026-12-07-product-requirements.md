@@ -8,6 +8,7 @@
 > [从 IR 到应用](../research/2026-12-07-ir-to-app-compiler-runtime.md)、
 > [平台发现/生成/健康](../research/2026-12-07-platform-discovery-generation-health.md)、
 > [支付与余额](../research/2026-12-07-payments-and-balance.md)、
+> [通用 UI 框架](../research/2026-12-08-general-ui-framework.md)、
 > [ADR-0056](../adr/0056-flow-is-a-workflow-ir.md)。
 >
 > 冲突时：**需求以本文为准，实现细节以 IR/Runtime 规格为准。**
@@ -324,7 +325,9 @@ IR/Service 做复杂应用；平台提供发现、生成、依赖治理、质量
 | FR-15.7 | UI Schema 版本化；旧 app 与渲染器能力协商 | 升级不白屏 |
 
 > 执行模式/导出/UI 框架属于**发布清单**，不进 IR。详见
-> [执行模式与通用 UI 框架](../research/2026-12-07-execution-modes-and-ui-framework.md)。
+> [执行模式与通用 UI 框架](../research/2026-12-07-execution-modes-and-ui-framework.md)（草案）与
+> [通用 UI 框架：PageManifest、A2UI profile 与双端渲染器](../research/2026-12-08-general-ui-framework.md)
+> （2026-12-08 调研；D19 已拍板：Web 用 JS DOM + Native 用 Rust）。
 
 ---
 
@@ -481,6 +484,7 @@ run 不持久；没有事件流；edge 另写一套 runtime。
 | [从 IR 到应用](../research/2026-12-07-ir-to-app-compiler-runtime.md) | 编译器/打包器/分发器 |
 | [平台发现/生成/健康](../research/2026-12-07-platform-discovery-generation-health.md) | 搜索/生成/健康/替换/质量 |
 | [支付与余额](../research/2026-12-07-payments-and-balance.md) | 支付/账本/结算/抽成 |
+| [通用 UI 框架](../research/2026-12-08-general-ui-framework.md) | FR-15 的协议、PageManifest、Web/Native 渲染器与版本协商调研（D19 已拍板） |
 | [ADR-0056](../adr/0056-flow-is-a-workflow-ir.md) | flow 是通用工作流 IR |
 
 ---
@@ -494,3 +498,6 @@ run 不持久；没有事件流；edge 另写一套 runtime。
   FR-15 通用 UI 框架（Web/Native）；新增 D11–D13 与 P2/P3 范围。
 - 2026-12-07：v2 整合。明确 **核心实现语言 Rust**（不引入第二实现语言；Wasm 仅作为
   可选插件 ABI）；移除与产品需求无关的实现讨论；P1 验收只保留产品行为。
+- 2026-12-08：FR-15 实现调研完成，见
+  [通用 UI 框架](../research/2026-12-08-general-ui-framework.md)；D19 拍板
+  “Web 用 JS DOM、Native 用 Rust”，Rust→Wasm 单实现仅保留附属视图 spike。需求本身未变。
