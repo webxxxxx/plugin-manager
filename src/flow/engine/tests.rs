@@ -950,7 +950,7 @@ fn a_run_that_takes_time_records_a_non_zero_duration() {
     assert_eq!(
         view.started_at.as_deref(),
         Some("2023-11-14T22:13:20.000Z"),
-        "started_at is the drive start"
+        "started_at is the run.started write time"
     );
     assert_eq!(
         view.finished_at.as_deref(),

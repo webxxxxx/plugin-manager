@@ -32,6 +32,7 @@ impl<R: CapabilityRouter> Executor<'_, R> {
         output: Value,
         cached: bool,
     ) -> Result<(), NodeError> {
+        let now = self.clock.now_ms();
         self.log.append(
             EventKind::NodeSucceeded(NodeSucceeded {
                 node: id.to_string(),
@@ -41,12 +42,12 @@ impl<R: CapabilityRouter> Executor<'_, R> {
                 preview: None,
                 cached,
             }),
-            self.clock.now_ms(),
+            now,
         )?;
-        match self.log.boundary(self.clock.now_ms())? {
+        match self.log.boundary(now)? {
             Boundary::Continue | Boundary::Compacted { .. } => Ok(()),
             Boundary::Paused(hit) => {
-                pause_at_limit(self.log, self.clock.now_ms(), hit)?;
+                pause_at_limit(self.log, now, hit)?;
                 Err(NodeError::Paused)
             }
             // 终态要等当前图的祖先节点结算完才能写（region/subflow 的包装节点
@@ -63,19 +64,20 @@ impl<R: CapabilityRouter> Executor<'_, R> {
         attempt: u32,
         error: RunError,
     ) -> Result<Value, NodeError> {
+        let now = self.clock.now_ms();
         self.log.append(
             EventKind::NodeFailed(NodeFailed {
                 node: id.to_string(),
                 attempt,
                 error: error.clone(),
             }),
-            self.clock.now_ms(),
+            now,
         )?;
         self.log.commit()?;
-        match self.log.boundary(self.clock.now_ms())? {
+        match self.log.boundary(now)? {
             Boundary::Continue | Boundary::Compacted { .. } => {}
             Boundary::Paused(hit) => {
-                pause_at_limit(self.log, self.clock.now_ms(), hit)?;
+                pause_at_limit(self.log, now, hit)?;
                 return Err(NodeError::Paused);
             }
             Boundary::Failed(hit) => return Err(NodeError::Halted(limit_error(hit))),
@@ -194,8 +196,9 @@ pub fn compact_journal<R: CapabilityRouter>(
     require_journal_limit(log.view())?;
     let view = log.view().clone();
     let Some(child_run) = view.child_run.clone() else {
-        log.compact(env.clock.now_ms())?;
-        log.append(EventKind::RunResumed, env.clock.now_ms())?;
+        let now = env.clock.now_ms();
+        log.compact(now)?;
+        log.append(EventKind::RunResumed, now)?;
         log.commit()?;
         // 不重走 `enter_running`：region/recursion 的包装节点还停在 started，
         // 那是暂停的落点不是崩溃现场；`running` 分流会补写

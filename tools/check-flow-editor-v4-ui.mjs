@@ -139,6 +139,13 @@ function run() {
     seeded.setDocPath(["id"], "rev-demo");
     const fromDoc = new Interaction.FlowV4EditorState(seeded, { revision: "rev-1" });
     assert.equal(fromDoc.doc.revision, "rev-1", "an existing FlowV4Doc keeps the opened revision");
+    seeded.revision = "stale";
+    const cleared = new Interaction.FlowV4EditorState(seeded, {});
+    assert.equal(
+      cleared.doc.revision,
+      null,
+      "opening without a revision clears the stale token"
+    );
     const fromValue = new Interaction.FlowV4EditorState(
       {
         ir: "flow/2.0",
@@ -919,6 +926,7 @@ function run() {
     assert.ok(state.render().canvas.includes('data-action="enter-subflow"'), "subflow canvas tool");
     const parentId = state.doc.doc.id;
     const parentDirty = state.doc.dirty;
+    state.doc.revision = "parent-rev";
     state.enterSubflowDoc("child", {
       ir: "flow/2.0",
       id: "child",
@@ -944,6 +952,7 @@ function run() {
     assert.equal(state.nodes().length, 2);
     assert.equal(state.leaveSubflow(), true);
     assert.equal(state.doc.doc.id, parentId, "parent doc restored");
+    assert.equal(state.doc.revision, "parent-rev", "parent revision restored with the parent doc");
     assert.equal(state.doc.dirty, parentDirty, "entering/leaving does not dirty the parent");
     assert.ok(!state.render().canvas.includes('data-action="back"'), "no back entry at root");
   }
@@ -1490,6 +1499,14 @@ await (async () => {
   frames.shift()();
   assert.ok(elements.fv4Head.innerHTML.includes("9.9.9"), "the deferred frame applies the change");
 
+  const reopened = domContext.FlowV4Editor.open();
+  assert.ok(reopened, "editor reopens");
+  assert.equal(
+    reopened.doc.revision,
+    null,
+    "open() does not inherit the previous revision"
+  );
+
   domContext.FlowV4EditorClose();
   assert.equal(elements.fv4Editor.classList.contains("hidden"), true, "close hid the shell");
   domContext.FlowV4EditorExpressionHelp(true);
@@ -1538,10 +1555,7 @@ if (process.argv.includes("--self-test")) {
   // 注入测试 4：MCP 工具固定用 @1，子进程必须在 mcp.call@2 断言上红。
   const wrongMcp = interactionSource.replace("'mcp.call@' + major", "'mcp.call@1'");
   if (wrongMcp === interactionSource) throw new Error("mcp-major mutation did not apply");
-  const noRevision = interactionSource.replace(
-    "if (revision) this.doc.revision = revision;",
-    ""
-  );
+  const noRevision = interactionSource.replace("doc.revision = token;", "");
   if (noRevision === interactionSource) throw new Error("revision mutation did not apply");
   const dir2 = mkdtempSync(join(tmpdir(), "flow-v4-editor-sub-"));
   const noRestorePath = join(dir2, "interaction-no-restore.js");
@@ -1627,6 +1641,17 @@ if (process.argv.includes("--self-test")) {
       assertion: "defer the repaint",
       mutate: function (text) {
         return text.replace("schedulePaint('full')", "render()");
+      }
+    },
+    {
+      file: "editor-inherit-revision.js",
+      mutation: "revision-inherit mutation did not apply",
+      assertion: "does not inherit the previous revision",
+      mutate: function (text) {
+        return text.replace(
+          "revision: options && options.revision ? options.revision : null",
+          "revision: activeOptions.revision || null"
+        );
       }
     }
   ];

@@ -354,7 +354,6 @@ fn enter_running(
     resolved: &BTreeMap<String, ResolvedBinding>,
     env: &mut Drive<'_>,
 ) -> Result<bool, EngineError> {
-    let epoch_ms = env.clock.now_ms();
     match log.view().status {
         RunStatus::Queued => {
             if log.view().bindings.is_none() {
@@ -362,10 +361,10 @@ fn enter_running(
                     EventKind::RunBound(RunBound {
                         bindings: resolved.clone(),
                     }),
-                    epoch_ms,
+                    env.clock.now_ms(),
                 )?;
             }
-            log.append(EventKind::RunStarted, epoch_ms)?;
+            log.append(EventKind::RunStarted, env.clock.now_ms())?;
             log.commit()?;
             Ok(true)
         }
@@ -387,20 +386,20 @@ fn enter_running(
                     child_wait_id: None,
                     journal_limit: None,
                 }),
-                epoch_ms,
+                env.clock.now_ms(),
             )?;
             if unsafe_node.is_some() {
                 log.commit()?;
                 return Ok(false);
             }
             // in-flight 全是只读/幂等写/human/wait：记一次中断后自动重派发。
-            log.append(EventKind::RunResumed, epoch_ms)?;
+            log.append(EventKind::RunResumed, env.clock.now_ms())?;
             log.commit()?;
             Ok(true)
         }
         RunStatus::Paused => {
             if paused_node_is_settled(log.view()) {
-                log.append(EventKind::RunResumed, epoch_ms)?;
+                log.append(EventKind::RunResumed, env.clock.now_ms())?;
                 log.commit()?;
                 return Ok(true);
             }
@@ -409,7 +408,7 @@ fn enter_running(
                     if unsafe_in_flight(log.view(), doc, prepared) {
                         return Ok(false);
                     }
-                    log.append(EventKind::RunResumed, epoch_ms)?;
+                    log.append(EventKind::RunResumed, env.clock.now_ms())?;
                     log.commit()?;
                     Ok(true)
                 }
@@ -420,22 +419,22 @@ fn enter_running(
                     if env.pause.as_ref().is_some_and(Pause::is_paused) {
                         return Ok(false);
                     }
-                    log.append(EventKind::RunResumed, epoch_ms)?;
+                    log.append(EventKind::RunResumed, env.clock.now_ms())?;
                     log.commit()?;
                     Ok(true)
                 }
                 Some(PauseReason::WaitInput) => {
-                    let progressed = human_timeout(log, doc, env, epoch_ms)?;
+                    let progressed = human_timeout(log, doc, env, env.clock.now_ms())?;
                     if progressed && log.view().status == RunStatus::Paused {
-                        log.append(EventKind::RunResumed, epoch_ms)?;
+                        log.append(EventKind::RunResumed, env.clock.now_ms())?;
                         log.commit()?;
                     }
                     Ok(progressed)
                 }
                 Some(PauseReason::Wait) => {
-                    let progressed = wait_wake(log, doc, env, epoch_ms)?;
+                    let progressed = wait_wake(log, doc, env, env.clock.now_ms())?;
                     if progressed && log.view().status == RunStatus::Paused {
-                        log.append(EventKind::RunResumed, epoch_ms)?;
+                        log.append(EventKind::RunResumed, env.clock.now_ms())?;
                         log.commit()?;
                     }
                     Ok(progressed)
@@ -1136,8 +1135,9 @@ fn advance_child<R: CapabilityRouter>(
     }
     // 子暂停信息变了（例如提交后进入下一次等待）：先 resume 清旧令牌，再
     // 以新令牌 pause；中间没有派发。
-    log.append(EventKind::RunResumed, env.clock.now_ms())?;
-    write_child_pause(log, paused, env.clock.now_ms())?;
+    let now = env.clock.now_ms();
+    log.append(EventKind::RunResumed, now)?;
+    write_child_pause(log, paused, now)?;
     Ok(false)
 }
 
