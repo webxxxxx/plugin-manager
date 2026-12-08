@@ -114,8 +114,10 @@
     this.kind = 'all';
     this.leftGroups = {};
     this.mobileTab = 'canvas';
-    this.subflowDocs = {};
-    this.expandedSubflows = {};
+    this.subflowStack = [];
+    this.mcpServers = [];
+    this.mcpTools = {};
+    this.mcpOpen = {};
     this.selection = null;
     this.graphPath = [];
     this.viewport = { x: 40, y: 40, zoom: 1 };
@@ -201,7 +203,18 @@
   };
 
   FlowV4EditorState.prototype.setCatalog = function (rows) {
-    this.catalog = Array.isArray(rows) ? rows : [];
+    // targets 行没有 uses：这里统一补 `<service>.<capability>@<major>`，
+    // 校验与视图都按同一份索引工作。
+    this.catalog = (Array.isArray(rows) ? rows : []).map(function (row) {
+      if (!row || row.uses) return row;
+      var copy = {};
+      Object.keys(row).forEach(function (key) {
+        copy[key] = row[key];
+      });
+      var major = row.major === undefined || row.major === null ? 1 : row.major;
+      copy.uses = String(row.service || '') + '.' + String(row.capability || '') + '@' + major;
+      return copy;
+    });
     return this;
   };
 
@@ -246,14 +259,91 @@
     return this.doc.node(id);
   };
 
-  FlowV4EditorState.prototype.setSubflowDoc = function (flow, doc) {
-    this.subflowDocs[flow] = doc;
+  /// 进入子流：把父文档/选择/视口压栈，画布与检查器切到子流文档。
+  FlowV4EditorState.prototype.enterSubflowDoc = function (flow, doc) {
+    var Doc = modelOf().FlowV4Doc;
+    this.subflowStack.push({
+      doc: this.doc,
+      graphPath: this.graphPath,
+      viewport: this.viewport,
+      selection: this.selection,
+      flow: flow
+    });
+    this.doc = doc instanceof Doc ? doc : new Doc(doc === undefined ? undefined : doc);
+    this.graphPath = [];
+    this.selection = null;
+    this.connect = null;
+    this.viewport = { x: 40, y: 40, zoom: 1 };
+    this.issues = [];
+    this.remoteIssues = [];
+    this.message = '已展开子流 ' + flow;
     return this;
   };
 
-  FlowV4EditorState.prototype.toggleSubflow = function (id) {
-    this.expandedSubflows[id] = !this.expandedSubflows[id];
+  FlowV4EditorState.prototype.leaveSubflow = function () {
+    var frame = this.subflowStack.pop();
+    if (!frame) return false;
+    this.doc = frame.doc;
+    this.graphPath = frame.graphPath;
+    this.viewport = frame.viewport;
+    this.selection = frame.selection;
+    this.connect = null;
+    this.message = '已返回 ' + (frame.flow || '根图');
+    return true;
+  };
+
+  /// 返回到保留 `depth` 层子流的位置；0 表示回到根图。
+  FlowV4EditorState.prototype.leaveSubflowTo = function (depth) {
+    var keep = Math.max(0, Math.floor(Number(depth) || 0));
+    while (this.subflowStack.length > keep) this.leaveSubflow();
+    if (keep === 0) this.graphPath = [];
     return this;
+  };
+
+  /// 根文档或任意子流层有未保存修改。
+  FlowV4EditorState.prototype.docDirty = function () {
+    if (this.doc.dirty) return true;
+    return this.subflowStack.some(function (frame) {
+      return frame.doc.dirty;
+    });
+  };
+
+  FlowV4EditorState.prototype.setMcpServers = function (servers) {
+    this.mcpServers = Array.isArray(servers) ? servers : [];
+    return this;
+  };
+
+  FlowV4EditorState.prototype.setMcpTools = function (server, tools) {
+    this.mcpTools[server] = Array.isArray(tools) ? tools : [];
+    return this;
+  };
+
+  FlowV4EditorState.prototype.toggleMcpServer = function (server) {
+    this.mcpOpen[server] = !this.mcpOpen[server];
+    return this;
+  };
+
+  /// MCP 工具行：生成 mcp.call task，in 预填 server/tool/arguments。
+  FlowV4EditorState.prototype.addMcpTool = function (server, tool, x, y) {
+    var row = null;
+    (this.catalog || []).some(function (candidate) {
+      if (candidate.service === 'mcp' && candidate.capability === 'call') {
+        row = candidate;
+        return true;
+      }
+      return false;
+    });
+    if (!row) {
+      this.setMessage('MCP 能力还没有注册（flow.targets 缺 mcp.call）', true);
+      return null;
+    }
+    var major = row.major === undefined || row.major === null ? 1 : row.major;
+    var node = this.addNode('task', x, y, {
+      uses: 'mcp.call@' + major,
+      in: { server: server, tool: tool, arguments: {} }
+    });
+    this.message = '已添加 MCP ' + server + '/' + tool;
+    return node;
   };
 
   FlowV4EditorState.prototype.removeSelection = function () {

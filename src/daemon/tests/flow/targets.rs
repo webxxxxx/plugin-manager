@@ -44,7 +44,16 @@ fn flow_targets_lists_callable_capabilities() {
             .is_some_and(|version| !version.is_empty()),
         "{push}"
     );
-    assert!(push["major"].as_u64().is_some(), "{push}");
+    assert!(
+        push["major"].as_u64().is_some_and(|major| {
+            push["version"]
+                .as_str()
+                .and_then(|version| version.split('.').next())
+                .and_then(|part| part.parse::<u64>().ok())
+                == Some(major)
+        }),
+        "{push}"
+    );
     assert!(push["inputSchema"].is_object(), "{push}");
 
     let events = rows

@@ -6,6 +6,7 @@
   'use strict';
 
   var EDITOR = null;
+  var mcpRequests = {};
 
   function $(id) {
     return document.getElementById(id);
@@ -40,6 +41,14 @@
     $('fv4Run').innerHTML = view.run;
     var shell = $('fv4Editor');
     if (shell) shell.setAttribute('data-mobile-tab', state().mobileTab || 'canvas');
+    Array.prototype.forEach.call(
+      document.querySelectorAll('.fv4-mobile-tabs [data-mobile]'),
+      function (button) {
+        var on = button.getAttribute('data-mobile') === (state().mobileTab || 'canvas');
+        button.classList.toggle('on', on);
+        button.setAttribute('aria-selected', on ? 'true' : 'false');
+      }
+    );
     error(state().error ? state().message : '');
     var stop = $('fv4Stop');
     if (stop) stop.hidden = !state().running;
@@ -182,8 +191,17 @@
       } else if (action === 'delete-selection') {
         state().removeSelection();
         refresh();
-      } else if (action === 'toggle-subflow') {
-        toggleSubflow(target.getAttribute('data-node'), target.getAttribute('data-flow'));
+      } else if (action === 'enter-subflow') {
+        enterSubflow(target.getAttribute('data-flow'));
+      } else if (action === 'leave-subflow') {
+        leaveSubflowTo(Number(target.getAttribute('data-depth')));
+      } else if (action === 'leave-all') {
+        leaveSubflowTo(0);
+      } else if (action === 'toggle-mcp') {
+        toggleMcp(target.getAttribute('data-server'));
+      } else if (action === 'add-mcp') {
+        state().addMcpTool(target.getAttribute('data-server'), target.getAttribute('data-tool'));
+        refresh();
       } else if (action === 'enter-body') {
         state().enterGraph(target.getAttribute('data-node'));
         render();
@@ -405,19 +423,42 @@
 
     root.addEventListener('input', function (event) {
       if (event.target && event.target.id === 'fv4Search') {
-        state().setQuery(event.target.value);
+        var value = event.target.value;
+        state().setQuery(value);
         var catalog = $('fv4Catalog');
-        if (catalog) catalog.innerHTML = state().render().catalog;
+        if (catalog) {
+          catalog.innerHTML = state().render().catalog;
+          // 重绘包含搜索框自身，恢复焦点与光标才能连续输入。
+          var search = $('fv4Search');
+          if (search) {
+            search.focus();
+            try {
+              search.setSelectionRange(value.length, value.length);
+            } catch (ignored) {
+              // 非 text 输入在旧浏览器上不支持 selection，忽略。
+            }
+          }
+        }
       }
     });
 
     root.addEventListener('dragstart', function (event) {
-      var row = event.target.closest('[data-uses],[data-kind]');
+      var mcpRow = event.target.closest('[data-action="add-mcp"]');
+      var row = mcpRow || event.target.closest('[data-uses],[data-kind]');
       if (!row || !event.dataTransfer) return;
-      event.dataTransfer.setData('text/plain', JSON.stringify({
-        uses: row.getAttribute('data-uses') || '',
-        kind: row.getAttribute('data-kind') || 'task'
-      }));
+      event.dataTransfer.setData(
+        'text/plain',
+        mcpRow
+          ? JSON.stringify({
+              mcp: true,
+              server: mcpRow.getAttribute('data-server') || '',
+              tool: mcpRow.getAttribute('data-tool') || ''
+            })
+          : JSON.stringify({
+              uses: row.getAttribute('data-uses') || '',
+              kind: row.getAttribute('data-kind') || 'task'
+            })
+      );
       event.dataTransfer.effectAllowed = 'copy';
     });
 
@@ -437,12 +478,20 @@
       }
       var rect = canvasRect();
       var point = state().toWorld(event.clientX - rect.left, event.clientY - rect.top);
-      state().addFromRow(payload, point.x, point.y);
+      if (payload.mcp) state().addMcpTool(payload.server, payload.tool, point.x, point.y);
+      else state().addFromRow(payload, point.x, point.y);
       refresh();
     });
 
     root.addEventListener('keydown', function (event) {
       if (event.key !== 'Enter' && event.key !== ' ') return;
+      var mcpRow = event.target.closest ? event.target.closest('[data-action="add-mcp"]') : null;
+      if (mcpRow) {
+        event.preventDefault();
+        state().addMcpTool(mcpRow.getAttribute('data-server'), mcpRow.getAttribute('data-tool'));
+        refresh();
+        return;
+      }
       var row = event.target.closest ? event.target.closest('[data-action="add-node"]') : null;
       if (!row) return;
       event.preventDefault();
@@ -489,45 +538,113 @@
     });
   }
 
-  function toggleSubflow(id, flow) {
+  function leaveSubflowTo(depth) {
     var instance = state();
     if (!instance) return;
-    if (!instance.subflowDocs[flow]) {
-      if (typeof global.api !== 'function') {
-        instance.setMessage('子流定义需要控制面 API', true);
-        render();
+    var keep = Math.max(0, Math.floor(Number(depth) || 0));
+    var popped = instance.subflowStack.slice(keep);
+    var dirty = popped.some(function (frame) {
+      return frame.doc.dirty;
+    });
+    if (dirty) {
+      if (typeof global.confirmAction === 'function') {
+        global
+          .confirmAction({
+            title: '放弃未保存的改动？',
+            message: '当前子流有未保存的修改，返回会丢掉这些改动。',
+            confirmLabel: '放弃并返回'
+          })
+          .then(function (ok) {
+            if (ok) {
+              instance.leaveSubflowTo(keep);
+              refresh();
+            }
+          });
         return;
       }
-      global
-        .api('/api/v1/flows/' + encodeURIComponent(flow) + '/definition')
-        .then(function (record) {
-          if (!EDITOR || EDITOR.state !== instance) return;
-          instance.setSubflowDoc(flow, record && (record.definition || record));
-          instance.toggleSubflow(id);
-          render();
-        })
-        .catch(function (failure) {
-          instance.setMessage(
-            '子流加载失败：' + (failure && failure.message ? failure.message : failure),
-            true
-          );
-          render();
-        });
+      if (!global.confirm('当前子流有未保存修改，仍要返回？')) return;
+    }
+    instance.leaveSubflowTo(keep);
+    refresh();
+  }
+
+  function enterSubflow(flow) {
+    var instance = state();
+    if (!instance) return;
+    if (typeof global.api !== 'function') {
+      instance.setMessage('子流定义需要控制面 API', true);
+      render();
       return;
     }
-    instance.toggleSubflow(id);
-    render();
+    global
+      .api('/api/v1/flows/' + encodeURIComponent(flow) + '/definition')
+      .then(function (record) {
+        if (!EDITOR || EDITOR.state !== instance) return;
+        instance.enterSubflowDoc(flow, record && (record.definition || record));
+        instance.validate();
+        render();
+      })
+      .catch(function (failure) {
+        instance.setMessage(
+          '子流加载失败：' + (failure && failure.message ? failure.message : failure),
+          true
+        );
+        render();
+      });
+  }
+
+  function toggleMcp(server) {
+    var instance = state();
+    if (!instance) return;
+    if (instance.mcpOpen[server] || instance.mcpTools[server]) {
+      instance.toggleMcpServer(server);
+      render();
+      return;
+    }
+    if (typeof global.api !== 'function' || mcpRequests[server]) return;
+    mcpRequests[server] = true;
+    global
+      .api('/api/v1/mcp/tools', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ server: server })
+      })
+      .then(function (body) {
+        if (!EDITOR || EDITOR.state !== instance) return;
+        instance.setMcpTools(server, body && Array.isArray(body.tools) ? body.tools : []);
+        instance.toggleMcpServer(server);
+        render();
+      })
+      .catch(function (failure) {
+        instance.setMessage(
+          'MCP 工具加载失败：' + (failure && failure.message ? failure.message : failure),
+          true
+        );
+        render();
+      })
+      .then(function () {
+        mcpRequests[server] = false;
+      });
+  }
+
+  function loadMcp(instance) {
+    if (typeof global.api !== 'function') return;
+    global
+      .api('/api/v1/mcp/servers')
+      .then(function (body) {
+        if (!EDITOR || EDITOR.state !== instance) return;
+        instance.setMcpServers(body && Array.isArray(body.servers) ? body.servers : []);
+        render();
+      })
+      .catch(function () {
+        // MCP 是可选目录：拉不到就只保留能力目录，不阻塞编辑器。
+      });
   }
 
   function loadCatalog(instance) {
-    var request;
-    try {
-      if (typeof global.api !== 'function') return;
-      request = global.api('/api/v1/flows/targets');
-    } catch (failure) {
-      return;
-    }
-    Promise.resolve(request)
+    if (typeof global.api !== 'function') return;
+    global
+      .api('/api/v1/flows/targets')
       .then(function (body) {
         if (!EDITOR || EDITOR.state !== instance) return;
         instance.setCatalog(body && Array.isArray(body.targets) ? body.targets : []);
@@ -558,6 +675,7 @@
       validateSeq: 0
     };
     if (!stateInstance.catalog || !stateInstance.catalog.length) loadCatalog(stateInstance);
+    loadMcp(stateInstance);
     shell.classList.remove('hidden');
     document.documentElement.classList.add('fe-open');
     stateInstance.validate();
@@ -570,12 +688,19 @@
   function close(force) {
     var shell = $('fv4Editor');
     if (!shell || shell.classList.contains('hidden')) return;
-    if (!force && state() && state().doc.dirty) {
+    if (!force && state() && state().docDirty()) {
+      var instance = state();
+      var dirtyCount =
+        (instance.doc.dirty ? 1 : 0) +
+        instance.subflowStack.filter(function (frame) {
+          return frame.doc.dirty;
+        }).length;
+      var message = '有 ' + dirtyCount + ' 份流定义还没保存，关闭编辑器会丢掉这些改动。';
       if (typeof global.confirmAction === 'function') {
         global
           .confirmAction({
             title: '放弃未保存的改动？',
-            message: '有未保存的改动，关闭编辑器会丢掉这些改动。',
+            message: message,
             confirmLabel: '放弃并关闭'
           })
           .then(function (ok) {
@@ -583,7 +708,7 @@
           });
         return;
       }
-      if (!global.confirm('文档有未保存修改，仍要关闭？')) return;
+      if (!global.confirm(message)) return;
     }
     shell.classList.add('hidden');
     document.documentElement.classList.remove('fe-open');
@@ -604,7 +729,9 @@
     document.body.removeChild(link);
     URL.revokeObjectURL(link.href);
     instance.doc.markSaved();
-    instance.setMessage('已下载 JSON');
+    instance.setMessage(
+      instance.subflowStack.length ? '已下载子流 JSON（根图需返回后下载）' : '已下载 JSON'
+    );
     render();
   }
 
