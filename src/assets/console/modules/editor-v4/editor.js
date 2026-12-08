@@ -383,6 +383,10 @@
         render();
       } else if (action === 'enter-subflow') {
         enterSubflow(target.getAttribute('data-flow'));
+      } else if (action === 'back') {
+        if (state().subflowStack.length) state().leaveSubflow();
+        else if (state().graphPath.length) state().leaveGraph(state().graphPath.length - 1);
+        render();
       } else if (action === 'leave-subflow') {
         leaveSubflowTo(Number(target.getAttribute('data-depth')));
       } else if (action === 'leave-all') {
