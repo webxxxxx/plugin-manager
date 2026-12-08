@@ -135,11 +135,18 @@ async function run() {
     assert.deepEqual(plain(Validate.local(loaded, { catalog: CATALOG })), []);
     // 加载持久化 layout 后位置可读；读 layout 不应把文档标脏。
     const layoutDoc = linearDoc().doc;
-    layoutDoc.setDocPath(["layout"], { nodes: { fetch: { x: 7, y: 8 } } });
+    layoutDoc.setDocPath(["layout"], { schema: 1, positions: { fetch: { x: 7, y: 8 } } });
     const reloaded = Model.FlowV4Doc.fromJSON(layoutDoc.toText());
     assert.deepEqual(plain(reloaded.position("fetch")), { x: 7, y: 8 });
     assert.equal(reloaded.dirty, false);
     assert.equal(reloaded.contentText(), layoutDoc.contentText());
+    const legacy = linearDoc().doc;
+    legacy.setDocPath(["layout"], { nodes: { fetch: { x: 1, y: 2 } } });
+    const migrated = Model.FlowV4Doc.fromJSON(legacy.toText());
+    assert.deepEqual(plain(migrated.toJSON().layout), {
+      schema: 1,
+      positions: { fetch: { x: 1, y: 2 } }
+    });
   }
 
   // ---- 2. 映射错误定位到字段 --------------------------------------------
