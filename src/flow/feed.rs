@@ -1,12 +1,16 @@
-//! 事件重放：SSE 与断线重连需要的「快照 + Last-Event-ID 之后的事件」。
+//! 事件重放与实时事件环：SSE 与断线重连需要的「快照 + Last-Event-ID 之后的事件」。
 //!
-//! 读取端在库内；HTTP 传输与实时追加归 P4——那时 daemon 持有
-//! `RunLog`，`connect` 先把 replay 交给客户端，随后的 append 再推过去。
+//! 读取端在库内：`connect` 从 journal 重放历史；[`Hub`] 是同一批事件的进程内
+//! 实时副本（worker 写、SSE 读），只保留最近 [`RING_EVENTS`] 条。实时环缺口
+//! 不静默：`Feed::after` 用 `gap` 告诉读端「回到 journal 重放」。
 
 use super::event::{Event, EventKind};
 use super::journal::{JournalRead, JournalStore};
 use super::run::RunView;
 use super::runlog::{rebuild, LogError};
+
+mod live;
+pub use live::Hub;
 
 /// 一次重连要发给客户端的东西。
 #[derive(Debug)]
@@ -109,6 +113,7 @@ mod tests {
             flow: "demo".into(),
             version: "1.0.0".into(),
             input: None,
+            params: None,
             trigger: None,
             bindings: None,
         }

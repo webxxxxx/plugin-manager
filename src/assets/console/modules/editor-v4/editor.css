@@ -1,4 +1,11 @@
 /* flow/2.0 编辑器（P2-B）的增量样式；外壳复用 editor/editor.css 的 .fe-*。 */
+/* #726：v1 编辑器删除后这些基础布局仍要留下，先把编辑器真正复用的五条抄进
+   本文件；其余 .fe-* 只属于 v1 画布，不再继承。 */
+.fe-head { display:flex; align-items:center; gap:10px; padding:10px 16px; background:var(--surface); border-bottom:1px solid var(--line); flex-wrap:wrap; }
+.fe-actions { margin-left:auto; display:flex; align-items:center; gap:8px; }
+.fe-error { margin:10px 16px 0; padding:8px 12px; border:1px solid #e3b4b4; background:var(--danger-soft); color:#8a2f2f; border-radius:10px; font-size:12.5px; }
+.fe-body { flex:1 1 auto; min-height:0; display:grid; grid-template-columns:276px minmax(0,1fr) 360px; gap:10px; padding:10px 16px 14px; }
+.fe-pane { background:var(--surface); border:1px solid var(--line); border-radius:var(--radius); box-shadow:var(--shadow-card); min-height:0; display:flex; flex-direction:column; overflow:hidden; }
 .fv4-field.fv4-flagged > span { color:var(--danger); }
 .fv4-map-row.fv4-flagged { border-color:#e3b4b4; background:var(--danger-soft); }
 .fv4-body { flex:1 1 auto; min-height:0; display:grid; grid-template-columns:270px minmax(0,1fr) 380px; gap:10px; padding:10px 16px 14px; }

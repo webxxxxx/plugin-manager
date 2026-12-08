@@ -4,23 +4,14 @@ use super::*;
 use crate::platform::test_support::TempDir;
 use serde_json::json;
 mod category;
-mod storage;
 
 fn services_dir(dir: &TempDir) -> PathBuf {
     dir.0.join("services.d")
 }
 
-fn flows_dir(dir: &TempDir) -> PathBuf {
-    dir.0.join("flows")
-}
-
-/// The production entry point with both definition roots under one temp tree.
+/// The production entry point with `services.d` under one temp tree.
 fn load(dir: &TempDir) -> Loaded {
-    load_services(
-        &services_dir(dir),
-        &flows_dir(dir),
-        &crate::platform::limits::test_default(),
-    )
+    load_services(&services_dir(dir), &crate::platform::limits::test_default())
 }
 
 fn write_definition(dir: &TempDir, name: &str, definition: Value) {
@@ -30,15 +21,6 @@ fn write_definition(dir: &TempDir, name: &str, definition: Value) {
         serde_json::to_vec_pretty(&definition).expect("serialize definition"),
     )
     .expect("write definition");
-}
-
-fn write_flows_definition(dir: &TempDir, name: &str, definition: Value) {
-    fs::create_dir_all(flows_dir(dir)).expect("create flows");
-    fs::write(
-        flows_dir(dir).join(format!("{}.json", name)),
-        serde_json::to_vec_pretty(&definition).expect("serialize definition"),
-    )
-    .expect("write flow definition");
 }
 
 fn disable_definition(dir: &TempDir, id: &str) {
@@ -111,7 +93,6 @@ fn definition(id: &str) -> Value {
 fn load_issue_display_names_the_file_or_the_directory() {
     let issue = LoadIssue {
         file: Some("demo.json".into()),
-        directory: DefinitionDir::Services,
         id: "demo".into(),
         reason: "bad definition".into(),
     };
@@ -119,11 +100,10 @@ fn load_issue_display_names_the_file_or_the_directory() {
 
     let issue = LoadIssue {
         file: None,
-        directory: DefinitionDir::Flows,
         id: String::new(),
-        reason: "cannot read flows".into(),
+        reason: "cannot read services.d".into(),
     };
-    assert_eq!(issue.to_string(), "flows: cannot read flows");
+    assert_eq!(issue.to_string(), "services.d: cannot read services.d");
 }
 
 #[test]
@@ -830,260 +810,29 @@ fn rejects_a_symlinked_script() {
     assert!(loaded.issues[0].reason.contains("symlink"));
 }
 
-fn flow_definition(id: &str) -> Value {
-    json!({
-        "schema": 1,
-        "id": id,
-        "version": "1.0.0",
-        "desc": "demo flow",
-        "flow": {"steps": [{"id": "ping", "target": "svc.version"}]}
-    })
-}
-
-#[cfg(feature = "flow")]
-fn flow_with_capability(id: &str, target: &str) -> Value {
-    json!({
-        "schema": 1,
-        "id": id,
-        "version": "1.0.0",
-        "desc": "demo flow",
-        "flow": {
-            "steps": [{"id": "run", "target": target}],
-            "capability": {
-                "name": "run", "desc": "run", "output": "run",
-                "effect": "read", "idempotent": true
-            }
-        }
-    })
-}
-
-#[cfg(feature = "flow")]
-use crate::kernel::contract::{Capability, CapabilityName, Effect};
-
-#[cfg(feature = "flow")]
-fn service_with_capability(id: &str, capability: &str) -> Service {
-    let limits = crate::platform::limits::test_default();
-    let contract = crate::kernel::registry::contract_for(
-        id,
-        "1.0.0",
-        vec![Capability {
-            name: CapabilityName::new(capability),
-            stream: false,
-            desc: "test".into(),
-            input_schema: None,
-            output_schema: None,
-            effect: Effect::Read,
-            idempotent: true,
-        }],
-        crate::kernel::registry::Carrier::Slot,
-        &limits,
-    );
-    let mut service = Service::builtin_svc(&limits);
-    service.id = id.to_string();
-    service.version = "1.0.0".into();
-    service.contract = contract;
-    service.impl_ref = None;
-    service
-}
-
-#[cfg(feature = "flow")]
+/// v1 的 flow 文档没有 `exec`：v1 加载器删除后它必须被明确拒绝，不能悄悄
+/// 当成一个没有进程的 core 服务加载。
 #[test]
-fn loads_a_flow_as_a_core_service_without_exec() {
+fn a_v1_flow_definition_is_rejected_without_exec() {
     let dir = TempDir::new();
-    write_definition(&dir, "nightly", flow_definition("nightly"));
+    write_definition(
+        &dir,
+        "nightly",
+        json!({
+            "schema": 1,
+            "id": "nightly",
+            "version": "1.0.0",
+            "desc": "demo flow",
+            "flow": {"steps": [{"id": "ping", "target": "svc.version"}]}
+        }),
+    );
 
     let loaded = load(&dir);
 
-    assert!(loaded.issues.is_empty(), "{:?}", loaded.issues);
-    let service = loaded.registry.get("nightly").expect("flow service");
-    assert_eq!(service.kind, Kind::Core);
-    assert!(service.exec.is_none());
-    assert_eq!(
-        service
-            .impl_ref
-            .as_ref()
-            .map(|reference| reference.tag.as_str()),
-        Some("composite")
-    );
-    assert_eq!(service.state, State::Stopped);
-    assert_eq!(service.restart, Restart::Never);
-    assert!(service.contract.surface().is_empty());
-    assert!(service.deps.is_empty());
-}
-
-#[test]
-fn a_definition_declares_exactly_one_carrier() {
-    let mut both = flow_definition("demo");
-    both["exec"] = json!({"path": absolute_exec()});
-    let mut neither = flow_definition("empty");
-    neither.as_object_mut().expect("object").remove("flow");
-
-    for body in [both, neither] {
-        let dir = TempDir::new();
-        let id = body["id"].as_str().expect("id").to_string();
-        write_definition(&dir, &id, body);
-
-        let loaded = load(&dir);
-
-        assert_eq!(loaded.issues.len(), 1, "{:?}", loaded.issues);
-        assert!(
-            loaded.issues[0].reason.contains("flow.forbidden"),
-            "{}",
-            loaded.issues[0].reason
-        );
-    }
-}
-
-#[test]
-fn a_flow_may_not_carry_process_fields() {
-    for (field, value) in [
-        ("protocol", json!(1)),
-        ("lifecycle", json!({"stop": {"path": absolute_exec()}})),
-        ("restart", json!("always")),
-        ("remain_after_exit", json!(true)),
-        ("dependencies", json!(["other"])),
-    ] {
-        let dir = TempDir::new();
-        let mut body = flow_definition("demo");
-        body[field] = value;
-        write_definition(&dir, "demo", body);
-
-        let loaded = load(&dir);
-
-        assert_eq!(loaded.issues.len(), 1, "{field}: {:?}", loaded.issues);
-        assert!(
-            loaded.issues[0].reason.contains("flow.forbidden")
-                && loaded.issues[0].reason.contains(field),
-            "{field}: {}",
-            loaded.issues[0].reason
-        );
-    }
-}
-
-#[test]
-fn a_flow_rejects_an_invalid_trigger() {
-    let dir = TempDir::new();
-    let mut body = flow_definition("demo");
-    body["flow"]["triggers"] = json!([{"kind": "interval", "every_secs": 60}]);
-    write_definition(&dir, "demo", body);
-
-    let loaded = load(&dir);
-
-    assert_eq!(loaded.issues.len(), 1);
+    assert!(loaded.registry.get("nightly").is_none());
+    assert_eq!(loaded.issues.len(), 1, "{:?}", loaded.issues);
     assert!(
-        loaded.issues[0].reason.contains("flow.trigger"),
-        "{}",
-        loaded.issues[0].reason
-    );
-    assert!(loaded.registry.get("demo").is_none());
-}
-
-#[cfg(feature = "flow")]
-#[test]
-fn a_flow_notification_target_must_exist_after_the_plugin_scan() {
-    let dir = TempDir::new();
-    let mut body = flow_definition("demo");
-    body["flow"]["on_complete"] = json!({"target": "mailer.send"});
-    write_definition(&dir, "demo", body);
-    let mut loaded = load(&dir);
-    let issues = resolve_flow_services(
-        &mut loaded.registry,
-        &loaded.sources,
-        &crate::platform::limits::test_default(),
-    );
-    assert_eq!(issues.len(), 1, "{issues:?}");
-    assert!(
-        issues[0].reason.contains("flow.notify"),
-        "{}",
-        issues[0].reason
-    );
-}
-
-#[cfg(feature = "flow")]
-#[test]
-fn a_flow_target_may_be_added_after_the_files_load() {
-    let dir = TempDir::new();
-    let mut body = flow_definition("digest");
-    body["flow"]["steps"][0]["target"] = json!("weather.get");
-    write_definition(&dir, "digest", body);
-    let mut loaded = load(&dir);
-    // The plugin scan inserts after services.d, exactly like bootstrap.
-    loaded
-        .registry
-        .insert(service_with_capability("weather", "get"))
-        .expect("plugin service");
-
-    let issues = resolve_flow_services(
-        &mut loaded.registry,
-        &loaded.sources,
-        &crate::platform::limits::test_default(),
-    );
-
-    assert!(issues.is_empty(), "{issues:?}");
-    assert_eq!(
-        loaded.registry.get("digest").expect("flow").deps,
-        vec!["weather"]
-    );
-}
-
-#[cfg(feature = "flow")]
-#[test]
-fn a_flow_with_a_missing_target_is_removed_with_the_file_name() {
-    let dir = TempDir::new();
-    let mut body = flow_definition("digest");
-    body["flow"]["steps"][0]["target"] = json!("nope.get");
-    write_definition(&dir, "digest", body);
-    let mut loaded = load(&dir);
-
-    let issues = resolve_flow_services(
-        &mut loaded.registry,
-        &loaded.sources,
-        &crate::platform::limits::test_default(),
-    );
-
-    assert_eq!(issues.len(), 1, "{issues:?}");
-    assert_eq!(issues[0].file.as_deref(), Some("digest.json"));
-    assert!(
-        issues[0].reason.contains("flow.target"),
-        "{}",
-        issues[0].reason
-    );
-    assert!(loaded.registry.get("digest").is_none());
-}
-
-#[cfg(feature = "flow")]
-#[test]
-fn a_flow_cycle_between_files_is_rejected() {
-    let dir = TempDir::new();
-    write_definition(&dir, "a", flow_with_capability("a", "b.run"));
-    write_definition(&dir, "b", flow_with_capability("b", "a.run"));
-    let loaded = load(&dir);
-
-    // Both flows derive their dependency while they load, so the existing
-    // registry cycle sweep catches the pair before the second phase runs.
-    assert_eq!(loaded.issues.len(), 2, "{:?}", loaded.issues);
-    assert!(loaded
-        .issues
-        .iter()
-        .all(|issue| issue.reason.contains("flow.edge")));
-    assert!(loaded.registry.get("a").is_none());
-    assert!(loaded.registry.get("b").is_none());
-}
-
-#[cfg(not(feature = "flow"))]
-#[test]
-fn a_lean_build_rejects_flow_definitions_with_the_marker() {
-    let dir = TempDir::new();
-    write_definition(&dir, "nightly", flow_definition("nightly"));
-
-    let loaded = load(&dir);
-
-    assert_eq!(loaded.issues.len(), 1);
-    // Pinned so `tools/check_features.py` cannot silently stop matching.
-    assert!(
-        loaded.issues[0]
-            .reason
-            .contains("this build has no orchestration"),
+        loaded.issues[0].reason.contains("missing field exec"),
         "{}",
         loaded.issues[0].reason
     );

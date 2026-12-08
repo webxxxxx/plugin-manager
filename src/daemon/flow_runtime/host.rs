@@ -1,0 +1,402 @@
+//! run worker 与 daemon 之间的宿主桥（P4，#726）。
+//!
+//! 引擎是同步的：每个 run 在自己的线程上阻塞地调用 provider。`Supervisor`
+//! 只能由 daemon 事件循环独占，所以一次调用变成「worker 发请求 → 事件循环
+//! 派发 → 结果回送」。worker 只阻塞自己的线程，事件循环从不阻塞。
+
+use std::sync::mpsc::Sender;
+use std::time::Duration;
+
+use serde_json::Value;
+
+use crate::daemon::blocking::{BoundedPool, HostTask};
+use crate::flow::binding::{
+    Bindings, ResolvedBinding, CLASS_CONTRACT, CLASS_MISSING, CLASS_PROVIDER_UNKNOWN,
+};
+use crate::flow::doc::Effect;
+use crate::flow::policy::{Clock, SystemClock};
+use crate::flow::provider::{CallError, Retry};
+use crate::flow::run::RunError;
+use crate::kernel::contract::{
+    Caller, CancelToken, CapabilityName, EventKind, EventSink, Invocation, Reply, ReplySink,
+};
+use crate::kernel::failure::{Class, Failure, Rejection, RetryShape};
+use crate::supervise::ops::host::Supervisor;
+use crate::supervise::ops::invoke::{self, Outcome};
+use crate::wire::control::management;
+use crate::wire::message::tool::{tools_call_result, ToolReply};
+
+use super::control::ControlCall;
+
+/// worker → daemon 的一条请求。每个 worker 同一时刻最多一条在途。
+pub(in crate::daemon) enum HostRequest {
+    /// run 起点的绑定解析：读 registry，不改任何状态。
+    Resolve {
+        uses: String,
+        bindings: Bindings,
+        reply: Sender<Result<ResolvedBinding, RunError>>,
+    },
+    /// 一次 provider 调用。
+    Call(CallRequest),
+}
+
+pub(in crate::daemon) struct CallRequest {
+    pub flow: String,
+    pub uses: String,
+    pub binding: ResolvedBinding,
+    pub input: Value,
+    pub deadline_ms: Option<u64>,
+    pub reply: Sender<CallMessage>,
+}
+
+/// 一次调用回给 worker 的消息：数据块先来，`Done` 收尾。
+pub(in crate::daemon) enum CallMessage {
+    Stream(Value),
+    Done(Result<Value, CallError>),
+}
+
+/// `uses: "<capability>@<major>"` → provider 声明。
+///
+/// 规则（ADR-0058 的宿主侧实现）：
+/// - bindings 里没有这条 `uses` → `binding_missing`，不落默认 provider；
+/// - provider 不在 registry → `provider_unknown`；
+/// - provider 的契约没有这条能力、或契约主版本与 `uses` 的 major 不符 →
+///   `provider_contract`；
+/// - `svcd`（管理工具）是宿主自身，能力表就是管理工具表，不参与版本匹配。
+pub(super) fn resolve(
+    host: &Supervisor,
+    uses: &str,
+    bindings: &Bindings,
+) -> Result<ResolvedBinding, RunError> {
+    let Some((capability, _major)) = uses.rsplit_once('@') else {
+        return Err(RunError {
+            class: "binding_invalid".to_string(),
+            detail: format!("uses {uses:?} 必须是 <capability>@<major>"),
+        });
+    };
+    let Some(request) = bindings.0.get(uses) else {
+        return Err(RunError {
+            class: CLASS_MISSING.to_string(),
+            detail: format!("bindings 里没有 {uses:?}；不猜默认 provider"),
+        });
+    };
+    let provider = request.provider.clone();
+    if provider == management::SERVICE {
+        let Some(tool) = management::find(capability) else {
+            return Err(RunError {
+                class: CLASS_CONTRACT.to_string(),
+                detail: format!("svcd 没有管理工具 {capability}"),
+            });
+        };
+        return Ok(ResolvedBinding {
+            provider,
+            version: env!("CARGO_PKG_VERSION").to_string(),
+            effect: match tool.effect {
+                management::ToolEffect::Read => Effect::Read,
+                management::ToolEffect::Write => Effect::Write,
+            },
+            idempotent: tool.idempotent,
+            stream: false,
+        });
+    }
+    let Some(service) = host.registry.get(&provider) else {
+        return Err(RunError {
+            class: CLASS_PROVIDER_UNKNOWN.to_string(),
+            detail: format!("provider {provider:?} 没有注册"),
+        });
+    };
+    let Some(declared) = service
+        .contract
+        .capability(&CapabilityName::new(capability))
+    else {
+        return Err(RunError {
+            class: CLASS_CONTRACT.to_string(),
+            detail: format!("provider {provider:?} 的契约里没有能力 {capability:?}"),
+        });
+    };
+    if !major_matches(uses, &service.contract.version) {
+        return Err(RunError {
+            class: CLASS_CONTRACT.to_string(),
+            detail: format!(
+                "provider {provider:?} 的契约版本 {} 对不上 {uses}（实际主版本 {:?}）",
+                service.contract.version,
+                contract_major(&service.contract.version),
+            ),
+        });
+    }
+    Ok(ResolvedBinding {
+        provider,
+        version: service.contract.version.clone(),
+        effect: match declared.effect {
+            crate::kernel::contract::Effect::Pure | crate::kernel::contract::Effect::Read => {
+                Effect::Read
+            }
+            crate::kernel::contract::Effect::Write => Effect::Write,
+        },
+        idempotent: declared.idempotent,
+        stream: declared.stream,
+    })
+}
+
+/// 契约版本的主版本；`"1.2.3"` → `1`。解析不出来返回 `None`（不猜）。
+fn contract_major(version: &str) -> Option<u64> {
+    version.split('.').next()?.parse().ok()
+}
+
+/// `uses: "<capability>@<major>"` 声明的主版本；形状不对或解析不出来返回
+/// `None`（不猜）。
+pub(super) fn declared_major(uses: &str) -> Option<u64> {
+    uses.rsplit_once('@')?.1.parse().ok()
+}
+
+/// provider 的契约版本是否满足 `uses` 声明的主版本。run 起点的 [`resolve`]
+/// 与触发器的候选筛选（`bindings_for_trigger`）共用这一份比较，不各写一套。
+pub(super) fn major_matches(uses: &str, contract_version: &str) -> bool {
+    declared_major(uses).is_some_and(|wanted| contract_major(contract_version) == Some(wanted))
+}
+
+/// 把一次调用交给 registry / 管理工具。`svcd.*` 走控制面：调用排队后由
+/// `Daemon::dispatch_control` 注入成普通命令，回复再回到 worker。
+pub(super) fn call(
+    host: &mut Supervisor,
+    blocking: &BoundedPool<HostTask>,
+    control: &mut Vec<ControlCall>,
+    request: CallRequest,
+) {
+    let CallRequest {
+        flow,
+        uses,
+        binding,
+        input,
+        deadline_ms,
+        reply,
+    } = request;
+    let capability = uses
+        .rsplit_once('@')
+        .map(|(capability, _)| capability.to_string())
+        .unwrap_or_else(|| uses.clone());
+    if binding.provider == management::SERVICE {
+        let Some(tool) = management::find(&capability) else {
+            let _ = reply.send(CallMessage::Done(Err(CallError::never(
+                "provider_unknown",
+                format!("svcd 没有管理工具 {capability}"),
+            ))));
+            return;
+        };
+        let done: ReplySink = Box::new(move |outcome| {
+            let message = match outcome {
+                Ok(Reply::Value(value)) => CallMessage::Done(Ok(value)),
+                Err(failure) => CallMessage::Done(Err(failure_error(failure))),
+            };
+            let _ = reply.send(message);
+        });
+        control.push(ControlCall {
+            method: tool.method,
+            params: input,
+            done,
+            cancel: CancelToken::default(),
+        });
+        return;
+    }
+
+    let Some(target) = host.registry.get(&binding.provider).cloned() else {
+        let _ = reply.send(CallMessage::Done(Err(CallError::never(
+            "provider_unknown",
+            format!("provider {:?} 已经不在 registry 里", binding.provider),
+        ))));
+        return;
+    };
+    // 绑定是 run 起点的快照；provider 在 run 期间变了就不能再派发。
+    let changed = match target
+        .contract
+        .capability(&CapabilityName::new(&capability))
+    {
+        None => true,
+        Some(declared) => {
+            target.contract.version != binding.version
+                || has_effect(declared.effect) != binding.effect
+                || declared.idempotent != binding.idempotent
+                || declared.stream != binding.stream
+        }
+    };
+    if changed {
+        let _ = reply.send(CallMessage::Done(Err(CallError::never(
+            "provider_changed",
+            format!(
+                "provider {} 在 run 绑定后变了（需求 {uses} / 绑定版本 {}）",
+                binding.provider, binding.version
+            ),
+        ))));
+        return;
+    }
+
+    let timeout = timeout_for(deadline_ms, target.contract.limits.default_timeout);
+    // 只有绑定声明 stream 才接数据块；其余调用不注册事件消费者。
+    let events = if binding.stream {
+        let sink = reply.clone();
+        let sink: EventSink = Box::new(move |event| {
+            if event.kind == EventKind::Data {
+                let _ = sink.send(CallMessage::Stream(event.data));
+            }
+        });
+        Some(sink)
+    } else {
+        None
+    };
+    let invocation = Invocation::new(capability, input, timeout).with_caller(Caller::Flow(flow));
+    // 插件 slot 的回复是 MCP tools/call 结果，不是能力值；launcher 已经回值。
+    let slot_reply = target.impl_ref.is_none();
+    let immediate = reply.clone();
+    let done: ReplySink = Box::new(move |outcome| {
+        let message = match outcome {
+            Ok(Reply::Value(value)) => {
+                if slot_reply {
+                    match step_value(value) {
+                        Ok(value) => CallMessage::Done(Ok(value)),
+                        Err(failure) => CallMessage::Done(Err(failure_error(failure))),
+                    }
+                } else {
+                    CallMessage::Done(Ok(value))
+                }
+            }
+            Err(failure) => CallMessage::Done(Err(failure_error(failure))),
+        };
+        let _ = reply.send(message);
+    });
+    match invoke::call(host, &target, invocation, None, events, done) {
+        Outcome::Started => {}
+        Outcome::ToolHook(task) => crate::daemon::blocking::submit_hook(blocking, task),
+        Outcome::NoRuntime => {
+            let _ = immediate.send(CallMessage::Done(Err(CallError::transient(
+                Class::NotRunning.as_str(),
+                format!("service {:?} 没有 runtime", binding.provider),
+            ))));
+        }
+        Outcome::BuiltinFailed(failure) | Outcome::SlotFailed(failure) => {
+            let _ = immediate.send(CallMessage::Done(Err(failure_error(failure))));
+        }
+        Outcome::Rejected(rejection) => {
+            let _ = immediate.send(CallMessage::Done(Err(rejection_error(rejection))));
+        }
+    }
+}
+
+fn has_effect(effect: crate::kernel::contract::Effect) -> Effect {
+    match effect {
+        crate::kernel::contract::Effect::Pure | crate::kernel::contract::Effect::Read => {
+            Effect::Read
+        }
+        crate::kernel::contract::Effect::Write => Effect::Write,
+    }
+}
+
+/// 节点 deadline 是 run 内的绝对毫秒；没有声明时用服务的默认超时。
+fn timeout_for(deadline_ms: Option<u64>, fallback: Duration) -> Duration {
+    match deadline_ms {
+        Some(deadline) => {
+            Duration::from_millis(deadline.saturating_sub(SystemClock.now_ms())).max(MIN_TIMEOUT)
+        }
+        None => fallback,
+    }
+}
+
+/// 0 毫秒的超时在若干实现里等于「不超时」；下限保成 1ms，语义才一致。
+const MIN_TIMEOUT: Duration = Duration::from_millis(1);
+
+fn failure_error(failure: Failure) -> CallError {
+    let retry = match failure.retry.shape() {
+        RetryShape::Retryable => Retry::Transient,
+        RetryShape::Never => Retry::Never,
+    };
+    CallError {
+        error: RunError {
+            class: failure.class.as_str().to_string(),
+            detail: failure.detail,
+        },
+        retry,
+    }
+}
+
+fn rejection_error(rejection: Rejection) -> CallError {
+    let detail = match &rejection {
+        Rejection::UnknownCapability { capability } => {
+            format!("能力 {capability:?} 不在契约里")
+        }
+        Rejection::BadArguments { detail } => detail.clone(),
+    };
+    CallError::never(rejection.as_str(), detail)
+}
+
+/// 事件循环一侧：把 worker 的请求派发掉。管理调用排进 `control`，由
+/// `Daemon::dispatch_control` 走后继的控制通道。
+pub(super) fn dispatch(
+    host: &mut Supervisor,
+    blocking: &BoundedPool<HostTask>,
+    request: HostRequest,
+    control: &mut Vec<ControlCall>,
+) {
+    match request {
+        HostRequest::Resolve {
+            uses,
+            bindings,
+            reply,
+        } => {
+            let _ = reply.send(resolve(host, &uses, &bindings));
+        }
+        HostRequest::Call(request) => call(host, blocking, control, request),
+    }
+}
+
+/// Project a slot reply, which is an MCP tools/call result, to the capability
+/// value. Only slots take this path: a launcher already answers with a value.
+/// The projection rule itself lives in `wire::message::tool`; only the failure
+/// mapping is the flow boundary's (#620).
+pub(in crate::daemon) fn step_value(value: Value) -> Result<Value, Failure> {
+    match tools_call_result(&value) {
+        ToolReply::Value(projected) => Ok(projected),
+        ToolReply::Raw => Ok(value),
+        ToolReply::Error(detail) => Err(Failure::new(
+            Class::ImplementationError,
+            crate::kernel::failure::Retry::Never,
+            detail.unwrap_or_else(|| "the plugin reported an error".into()),
+        )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_projected_value_is_the_step_value() {
+        assert_eq!(
+            step_value(json!({
+                "content": [{"type":"text","text":"{\"ok\":true}"}],
+                "isError": false
+            }))
+            .expect("value"),
+            json!({"ok":true})
+        );
+    }
+
+    #[test]
+    fn an_error_result_is_a_step_failure() {
+        let failure = step_value(json!({
+            "content": [{"type":"text","text":"disk full"}],
+            "isError": true
+        }))
+        .expect_err("failure");
+        assert_eq!(failure.class, Class::ImplementationError);
+        assert_eq!(failure.retry, crate::kernel::failure::Retry::Never);
+        assert!(failure.detail.contains("disk full"), "{}", failure.detail);
+    }
+
+    #[test]
+    fn a_plain_value_passes_through() {
+        assert_eq!(
+            step_value(json!({"version":"0.1"})).expect("value"),
+            json!({"version":"0.1"})
+        );
+    }
+}

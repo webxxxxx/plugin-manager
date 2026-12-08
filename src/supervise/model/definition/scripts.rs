@@ -12,7 +12,7 @@ pub(super) fn load_scripts(
     dir: &Path,
     registry: &mut Registry,
     issues: &mut Vec<LoadIssue>,
-    sources: &BTreeMap<String, DefinitionOrigin>,
+    sources: &BTreeMap<String, String>,
     limits: &crate::platform::limits::Limits,
 ) {
     let entries = match fs::read_dir(dir) {
@@ -23,7 +23,6 @@ pub(super) fn load_scripts(
         Err(error) => {
             issues.push(LoadIssue {
                 file: None,
-                directory: DefinitionDir::Services,
                 id: String::new(),
                 reason: format!("cannot read scripts: {}", error),
             });
@@ -51,7 +50,6 @@ pub(super) fn load_scripts(
             .map(str::to_string);
         let fail = |id: &str, reason: String| LoadIssue {
             file: file.clone(),
-            directory: DefinitionDir::Services,
             id: id.to_string(),
             reason,
         };
@@ -92,7 +90,10 @@ pub(super) fn load_scripts(
             continue;
         }
         if let Some(source) = sources.get(&id) {
-            issues.push(fail(&id, format!("id already defined by {}", source)));
+            issues.push(fail(
+                &id,
+                format!("id already defined by services.d/{}", source),
+            ));
             continue;
         }
         if registry.get(&id).is_some() {

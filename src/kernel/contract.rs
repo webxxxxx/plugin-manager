@@ -367,25 +367,6 @@ impl ProgressToken {
     }
 }
 
-/// 子流的父引用：父 run 与父 step（#589）。只用于记录与取消传播，
-/// 不进表达式面。
-///
-/// #700 起还带上这次派发的坐标（attempt / item / round）与预分配给子 run 的
-/// id：子 run 的记录与 journal 靠它们指回「哪一次派发」，恢复才能确定性重接。
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ParentRef {
-    pub run: String,
-    pub step: String,
-    /// 父 step 的 attempt（1 起）；非 flow 调用为 0。
-    pub attempt: u32,
-    /// loop item 下标。
-    pub item: Option<u64>,
-    /// repeat 轮次（1 起）。
-    pub round: Option<u64>,
-    /// 预分配给子 run 的 id；非复合调用为 `None`。
-    pub child: Option<String>,
-}
-
 /// 谁发起了这次调用。
 ///
 /// 流和插件各有自己的数据目录，builtin 用它决定默认根；外部调用（MCP /
@@ -437,12 +418,6 @@ pub struct Invocation {
     /// 号。它只停在宿主内部——插件帧的 `params._meta` 仍然只有 progressToken。
     pub trace: Option<String>,
     pub cancel: CancelToken,
-    /// 父 run / 父 step；每个 step 调用都会填，只有复合服务（子流）会用到（#589）。
-    ///
-    /// 类型在 lean 构建里也要编（`Invocation` 是共享信封），但只有一个 feature
-    /// 会读写它。
-    #[cfg_attr(not(feature = "flow"), allow(dead_code))]
-    pub parent: Option<ParentRef>,
 }
 
 impl Invocation {
@@ -457,7 +432,6 @@ impl Invocation {
             progress: None,
             trace: None,
             cancel: CancelToken::default(),
-            parent: None,
         }
     }
 
@@ -465,13 +439,6 @@ impl Invocation {
     #[cfg_attr(not(feature = "flow"), allow(dead_code))]
     pub fn with_caller(mut self, caller: Caller) -> Invocation {
         self.caller = Some(caller);
-        self
-    }
-
-    /// 标记这次调用是父 run 的哪一步发起的（#589）。
-    #[cfg_attr(not(feature = "flow"), allow(dead_code))]
-    pub fn with_parent(mut self, parent: ParentRef) -> Invocation {
-        self.parent = Some(parent);
         self
     }
 
@@ -515,16 +482,6 @@ pub enum EventKind {
     /// 真实生产者是 #521 的 `url.sse` / `url.ws`。
     #[cfg_attr(not(feature = "flow"), allow(dead_code))]
     Data,
-}
-
-impl EventKind {
-    #[cfg_attr(not(feature = "flow"), allow(dead_code))]
-    pub fn as_str(self) -> &'static str {
-        match self {
-            EventKind::Progress => "progress",
-            EventKind::Data => "data",
-        }
-    }
 }
 
 /// 一次调用的事件投递回调。与 `done` 同层：实现可以在 `call` 返回后继续投递，

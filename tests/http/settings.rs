@@ -98,12 +98,11 @@ fn settings_get_reports_values_sources_and_metadata() {
     assert_eq!(response.status, 200, "{:?}", response.body);
     let keys = response.body["keys"].as_array().expect("keys");
     // 路由必须投影当前构建能应用的每个配置键；config_doc 的守卫保证表是诚实的，
-    // 这里再钉住投影的条数。基线 63：62 加上 `profile`（#727）。编排组（27 个键，
-    // #490/#518/#519/#520/#522/#578/#584/#585/#591/#594/#606/#691）跟随
-    // `orchestrate`，桌面组（`close_action`）跟随 `gui`，所以 http-only 构建两组
-    // 都不出现——控制台按这个 payload 的 group 生成一个 tab。builtin 的 `file` /
-    // `script` 白名单位于安全组，始终存在。
-    let optional = if cfg!(feature = "flow") { 27 } else { 0 };
+    // 这里再钉住投影的条数。基线 63：62 加上 `profile`（#727）。编排组（5 个键，
+    // #726）跟随 `flow`，桌面组（`close_action`）跟随 `gui`，所以 http-only 构建
+    // 两组都不出现——控制台按这个 payload 的 group 生成一个 tab。builtin 的
+    // `file` / `script` 白名单位于安全组，始终存在。
+    let optional = if cfg!(feature = "flow") { 5 } else { 0 };
     let desktop = if cfg!(feature = "gui") { 1 } else { 0 };
     assert_eq!(
         keys.len(),
@@ -114,7 +113,7 @@ fn settings_get_reports_values_sources_and_metadata() {
         keys.iter()
             .any(|entry| entry["key"].as_str().unwrap_or("").starts_with("flow_")),
         cfg!(feature = "flow"),
-        "the 编排 tab follows the orchestrate feature"
+        "the 编排 tab follows the flow feature"
     );
     assert_eq!(
         keys.iter().any(|entry| entry["key"] == "close_action"),
@@ -136,7 +135,11 @@ fn settings_get_reports_values_sources_and_metadata() {
         json!(["error", "warn", "info", "debug", "trace"])
     );
     if cfg!(feature = "flow") {
-        assert_eq!(by_key("flow_runs_store")["options"], json!(["file"]));
+        assert_eq!(
+            by_key("flow_journal_fsync")["options"],
+            json!(["tick", "event"])
+        );
+        assert_eq!(by_key("flow_max_runs")["effective"], json!(4));
     }
     assert_eq!(log_level["editable"], true);
     assert_eq!(log_level["label"], "日志级别");

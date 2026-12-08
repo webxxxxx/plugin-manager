@@ -353,17 +353,6 @@ pub(super) fn effective(
         "log_level" => json!(limits.log_level.as_str().trim().to_ascii_lowercase()),
         "rescan_interval_ms" => json!(settings.rescan_interval_ms()),
         "flow_max_runs" => json!(config.flow.max_runs),
-        "flow_queue" => json!(config.flow.queue),
-        "flow_runs_per_flow" => json!(config.flow.runs_per_flow),
-        "flow_parallel_steps" => json!(config.flow.parallel_steps),
-        "flow_runs_store" => json!(match config.flow.store {
-            crate::platform::settings::FlowStore::File => "file",
-            crate::platform::settings::FlowStore::Db => "db",
-        }),
-        "flow_runs_max" => json!(config.flow.runs_max),
-        "flow_runs_keep_days" => json!(config.flow.runs_keep_days),
-        "flow_runs_ring" => json!(config.flow.runs_ring),
-        "flow_runs_ring_bytes" => json!(config.flow.runs_ring_bytes),
         "flow_journal_fsync" => json!(match config.flow.journal.fsync {
             crate::platform::settings::JournalFsync::Event => "event",
             crate::platform::settings::JournalFsync::Tick => "tick",
@@ -375,30 +364,6 @@ pub(super) fn effective(
             crate::platform::settings::JournalOnExceed::Pause => "pause",
             crate::platform::settings::JournalOnExceed::Fail => "fail",
         }),
-        "flow_retention_loop_items" => json!(match config.flow.retention_loop_items {
-            crate::platform::settings::LoopItems::All => "all",
-            crate::platform::settings::LoopItems::Failed => "failed",
-            crate::platform::settings::LoopItems::None => "none",
-        }),
-        "flow_retention_step_output" => json!(match config.flow.retention_step_output {
-            crate::platform::settings::StepOutput::Keep => "keep",
-            crate::platform::settings::StepOutput::Drop => "drop",
-        }),
-        "flow_retention" => json!(config.flow.retention),
-        "flow_max_steps_per_run" => json!(config.flow.max_steps_per_run),
-        "flow_max_bytes_per_run" => json!(config.flow.max_bytes_per_run),
-        "flow_max_run_secs" => json!(config.flow.max_run_secs),
-        "flow_retry_attempts" => json!(config.flow.retry_attempts),
-        "flow_retry_backoff_max_ms" => json!(config.flow.retry_backoff_max_ms),
-        "flow_pause_timeout_secs" => json!(config.flow.pause_timeout_secs),
-        "flow_cache_max" => json!(config.flow.cache_max),
-        "flow_target_concurrency" => json!(config
-            .flow
-            .target_concurrency
-            .iter()
-            .map(|(service, count)| format!("{service}:{count}"))
-            .collect::<Vec<_>>()
-            .join(",")),
         "temp_retention_secs" => json!(settings.temp_retention().as_secs()),
         "temp_cleanup_interval_secs" => json!(settings.temp_cleanup_interval().as_secs()),
         "bind" => json!(bind),

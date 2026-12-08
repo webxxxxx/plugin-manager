@@ -16,13 +16,11 @@ default = ["http", "flow"]
 # HTTP management API, embedded console, plugin web UI, LAN auth and MCP HTTP.
 # Disable for a small embedded supervisor: `--no-default-features`.
 http = []
-# Flow orchestration (#497): parse and validate `flow` services, and (from #498
-# on) schedule them. It deliberately does not depend on `http`: an embedded
-# supervisor can serve flows through the control channel without the web face,
-# and the lean build leaves the whole domain out. The feature is called
-# `flow`; the domain module keeps its architecture name, `orchestrate/`
-# (#527). Its third-party dependencies are ureq 2 for plain HTTPS, rustls +
-# webpki-roots for the streaming client, and sha1 for the WebSocket handshake.
+# 编排 flow（#497）：解析、校验、编译并运行 flow/2.0 文档。有意不依赖 `http`：
+# 嵌入式 supervisor 可以只经控制通道提供编排，lean 构建则整个领域不编进来。
+# feature 名叫 `flow`；领域模块在 `src/flow/`（v4；v1 的 `orchestrate/` 已在
+# #726 删除）。第三方依赖是 ureq 2（明文 HTTPS）、rustls + webpki-roots
+# （流式客户端）与 sha1（WebSocket 握手）。
 flow = ["dep:ureq", "dep:url", "dep:rustls", "dep:webpki-roots", "dep:sha1"]
 # `svc ui`: the desktop WebView shell, tray icon and desktop shortcuts. It is
 # deliberately not in `default`: only desktop packages opt in, so an embedded

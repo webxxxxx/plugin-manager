@@ -7,17 +7,12 @@ use crate::kernel::registry::{Service, State};
 use crate::manage as plugin;
 use crate::supervise::check::reconcile;
 use crate::supervise::model::definition;
-#[cfg(feature = "flow")]
-use crate::supervise::model::definition::DefinitionOrigin;
 use crate::supervise::model::runtime::{self};
 use crate::supervise::ops::host::Supervisor;
 
 /// 一次 reload 的扫描结果：定义已 merge 好，还没停/启任何服务。
 pub(crate) struct ReloadPlan {
     pub(crate) desired: BTreeMap<String, Service>,
-    /// Where each desired definition file came from, for `flow.list`'s source.
-    #[cfg(feature = "flow")]
-    pub(crate) origins: BTreeMap<String, DefinitionOrigin>,
     /// 还在跑的 stale 服务：调用方先停，再调 `reload_remove`。
     pub(crate) stops: Vec<String>,
     /// 已经移除的 stale（原本就不活跃，begin 里直接清掉）。
@@ -47,26 +42,12 @@ impl Supervisor {
         std::mem::take(&mut self.rescan_requested)
     }
 
-    /// Ask the daemon for a reconcile pass on its next tick. Used after a
-    /// command already changed definition files outside the reload state
-    /// machine (for example `flow migrate --apply`).
-    #[cfg(feature = "flow")]
-    pub(crate) fn request_rescan(&mut self) {
-        self.rescan_requested = true;
-    }
-
     /// 扫描 `services.d` 与插件根并算 desired/stale；不等待任何进程。
     pub(crate) fn reload_begin(&mut self) -> Result<ReloadPlan, ProblemError> {
-        let mut loaded = definition::load_services(
-            &self.config.paths.services_dir,
-            &self.config.paths.flows_dir,
-            &self.config.limits,
-        );
+        let mut loaded =
+            definition::load_services(&self.config.paths.services_dir, &self.config.limits);
         for issue in &loaded.issues {
             warn!("reload: warning: {}", issue);
-        }
-        for notice in &loaded.notices {
-            warn!("reload: {}", notice);
         }
         let (plugins, warnings) = plugin::scan(&self.config.paths, &self.config.limits);
         for warning in warnings {
@@ -82,16 +63,6 @@ impl Supervisor {
             }
         }
         self.registry.configure_builtins(&self.config);
-        // Flow targets may live in a plugin, so the second phase runs after the
-        // merge; a rejected flow is dropped and its dependants fail their own
-        // target check in the next pass.
-        for issue in definition::resolve_flow_services(
-            &mut loaded.registry,
-            &loaded.sources,
-            &self.config.limits,
-        ) {
-            warn!("reload: warning: {}", issue);
-        }
         let desired =
             reconcile::merge_desired(loaded.registry.managed_values().cloned(), Vec::new());
         let stale = reconcile::stale_ids(
@@ -102,8 +73,6 @@ impl Supervisor {
         );
         let mut plan = ReloadPlan {
             desired,
-            #[cfg(feature = "flow")]
-            origins: loaded.sources,
             stops: Vec::new(),
             removed: Vec::new(),
         };
@@ -209,15 +178,13 @@ impl Supervisor {
     }
 }
 
-/// Name + mtime + size of every entry in both definition roots. Cheap enough to
-/// poll; any create/delete/edit changes it and triggers a reconcile. The root
-/// is part of the name so moving a flow between roots is a visible change and
-/// equal file names cannot cancel out.
+/// Name + mtime + size of every entry in `services.d`. Cheap enough to poll;
+/// any create/delete/edit changes it and triggers a reconcile. v4 的 flow 定义
+/// 由 `FlowRuntime` 自己重扫 `<data>/flows`，不经过这里。
 pub(crate) fn definitions_fingerprint(
     paths: &crate::platform::paths::Paths,
 ) -> Vec<(String, u64, u64)> {
     let mut fingerprint = directory_fingerprint(&paths.services_dir, "services.d");
-    fingerprint.extend(directory_fingerprint(&paths.flows_dir, "flows"));
     fingerprint.sort();
     fingerprint
 }

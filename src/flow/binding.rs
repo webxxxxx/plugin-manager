@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::doc::{Effect, FlowDoc, Graph, Node};
+#[cfg(test)]
 use super::provider::ProviderSet;
 use super::run::RunError;
 
@@ -77,6 +78,8 @@ impl Bindings {
 }
 
 /// 把一条 `uses` 解析成 provider 声明。缺失、未注册、契约不一致都明确失败。
+/// 这是测试替身的参考实现；生产的解析在 daemon 的宿主桥（registry → ResolvedBinding）。
+#[cfg(test)]
 pub fn resolve(
     uses: &str,
     bindings: &Bindings,

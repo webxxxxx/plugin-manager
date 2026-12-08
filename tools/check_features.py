@@ -7,10 +7,9 @@ not evidence of what ended up in the file:
 * `gui` (ADR-0036): the non-gui `svc ui` branch prints a notice; a build where
   the desktop shell replaced that branch does not contain it. The wording is
   pinned by an integration test in `tests/cli.rs`.
-* `flow` (#497): a lean build compiles a fixed rejection message for
-  `flow` definitions; the default build compiles the orchestrate module and
-  never that branch. The wording is pinned by a unit test under
-  `#[cfg(not(feature = "flow"))]` in `src/supervise/model/definition/flow.rs`.
+* `flow` (#497): a lean build compiles a fixed rejection message for the
+  `flow` CLI; the default build compiles the flow module and never that
+  branch. The wording is pinned by the non-flow arm of `src/cli/flow.rs`.
 
 Usage:
     python3 tools/check_features.py --binary target/release/svcd --expect gui
@@ -32,8 +31,8 @@ import tempfile
 # (`svc_ui_without_the_desktop_shell_prints_the_marker` in `tests/cli.rs`).
 GUI_MARKER = b"this build has no desktop UI"
 
-# Keep in sync with `NO_FLOW` in `src/supervise/model/definition/flow.rs` and
-# with `a_lean_build_rejects_flow_definitions_with_the_marker` in its tests.
+# Keep in sync with the `#[cfg(not(feature = "flow"))]` arm of
+# `src/cli/flow.rs`.
 FLOW_MARKER = b"this build has no orchestration"
 
 EXPECTATIONS = ("gui", "no-gui", "flow", "no-flow")
@@ -111,7 +110,7 @@ def selftest():
         with open(headless, "wb") as handle:
             handle.write(b"\x7fELF\x00\x00" + GUI_MARKER + b"; rebuild with --features gui\x00")
         with open(flow_build, "wb") as handle:
-            handle.write(b"\x7fELF\x00\x00flow orchestrate composite\x00")
+            handle.write(b"\x7fELF\x00\x00flow runtime composite\x00")
         with open(lean, "wb") as handle:
             handle.write(b"\x7fELF\x00\x00" + FLOW_MARKER + b"\x00")
         cases = [

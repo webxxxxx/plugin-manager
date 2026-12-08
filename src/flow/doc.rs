@@ -6,7 +6,8 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use serde::de::{self, Deserializer, MapAccess, Visitor};
-use serde::{Deserialize, Serialize};
+use serde::ser::SerializeStruct;
+use serde::{Deserialize, Serialize, Serializer};
 use serde_json::Value;
 
 pub const IR_VERSION: &str = "flow/2.0";
@@ -215,6 +216,7 @@ pub struct Trigger {
     pub cron: Option<String>,
     #[serde(default)]
     pub tz: Option<String>,
+    /// `interval` 触发器的周期（秒，>= 1）；`schedule` 用它没有意义。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub every_secs: Option<u64>,
 }
@@ -275,7 +277,7 @@ impl Node {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub struct NodeCommon {
     pub id: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Join::is_default")]
     pub join: Join,
     #[serde(default)]
     pub on_error: OnError,
@@ -536,7 +538,7 @@ pub enum EdgeOn {
 }
 
 /// `join` 接受 `"all"`、`{"mode":"all"}` 与 `{"mode":"quorum","n":2}`。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Join {
     #[default]
     All,
@@ -544,6 +546,32 @@ pub enum Join {
     Quorum(u32),
     BestEffort,
     NoFailure,
+}
+
+impl Join {
+    /// 默认的 `all` 不落盘：文档里省略即是它，编辑器与手写文件都保持精简。
+    fn is_default(&self) -> bool {
+        *self == Join::All
+    }
+}
+
+/// 序列化必须与 [`Join`] 的反序列化对称：小写字符串，`quorum` 是对象。
+/// 这里手写而不是 `derive`，否则 `"All"` 这种变体名会被写进文件、再读不回来。
+impl Serialize for Join {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Join::Quorum(n) => {
+                let mut object = serializer.serialize_struct("Join", 2)?;
+                object.serialize_field("mode", "quorum")?;
+                object.serialize_field("n", n)?;
+                object.end()
+            }
+            Join::All => serializer.serialize_str("all"),
+            Join::Any => serializer.serialize_str("any"),
+            Join::BestEffort => serializer.serialize_str("best_effort"),
+            Join::NoFailure => serializer.serialize_str("no_failure"),
+        }
+    }
 }
 
 impl<'de> Deserialize<'de> for Join {

@@ -36,10 +36,10 @@ mod call;
 mod config;
 mod disk;
 mod dispatch;
+mod flow;
 mod installs;
 mod logs;
 mod mcp;
-mod orchestrate;
 mod settings;
 mod upgrade;
 
@@ -207,17 +207,21 @@ pub(crate) fn route_defs() -> impl Iterator<Item = &'static crate::face::routes:
         .iter()
         .chain(API_JSON_ROUTES)
         .chain(API_QUIET_ROUTES)
-        .chain(orchestrate::ROUTES)
+        .chain(flow::ROUTES)
 }
 
 /// The management API face.
 pub struct ApiFace {
-    config: Arc<Config>,
+    pub(super) config: Arc<Config>,
     lan: Arc<Mutex<Lan>>,
     jobs: Arc<install_job::Jobs>,
     /// The console's host → client snapshot bus. The daemon publishes; the
     /// `/api/v1/ws` handler subscribes.
     console: Arc<ConsoleHub>,
+    /// v4 run 的实时事件环（#726）：daemon 的 worker 写，`/runs/{id}/events`
+    /// 读。与 journal 分工：journal 是权威历史，这里只放最新的一段。
+    #[cfg(feature = "flow")]
+    pub(super) flow: Option<Arc<crate::flow::feed::Hub>>,
 }
 
 impl ApiFace {
@@ -227,7 +231,16 @@ impl ApiFace {
             lan,
             jobs: Arc::new(install_job::Jobs::new()),
             console,
+            #[cfg(feature = "flow")]
+            flow: None,
         }
+    }
+
+    /// 装配期注入流事件环；和 daemon 的 worker 共用同一个 `Arc`。
+    #[cfg(feature = "flow")]
+    pub fn with_flow_hub(mut self, hub: Arc<crate::flow::feed::Hub>) -> ApiFace {
+        self.flow = Some(hub);
+        self
     }
 
     /// `/api/v1/ws`：控制台唯一的实时通道（#564）。

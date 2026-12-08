@@ -53,10 +53,10 @@ bind = 127.0.0.1:8787
 # close_action = tray
 #
 # The three roots. Everything else derives from them:
-#   config_dir -> svcd.conf, services.d/ (core definitions; legacy flows are
-#                 still read), trust.d/, compat.conf
-#   data_dir   -> temp/, run/ (control socket and http.port), flows/ (flow
-#                 definitions; the only writable location for one), and
+#   config_dir -> svcd.conf, services.d/ (core definitions), trust.d/,
+#                 compat.conf
+#   data_dir   -> temp/, run/ (control socket and http.port), flows/ (v4 flow
+#                 definitions), and
 #                 plugins/ unless plugins_dir below lists other roots
 #   logs_dir   -> svcd.log, <id>.log, <id>-hooks.log, stats.log
 # Defaults: /etc/svcd (Linux config), /Library/Application Support/svcd/config
@@ -140,45 +140,27 @@ bind = 127.0.0.1:8787
 # temp_cleanup_interval_secs = 300
 
 # Supervisor loop cadence, in milliseconds. `rescan_interval_ms` compares the
-# definition roots (`services.d` and `<data>/flows`) and reconciles (0 = never
-# rescan; `svc reload` still works). The daemon scans them once at boot without
+# `services.d` and reconciles (0 = never rescan; `svc reload` still works).
+# The daemon scans it once at boot without
 # waiting; a late mount is picked up by the rescan. Default: 5000. The legacy
 # `SVCD_RESCAN_INTERVAL_MS` env var still overrides it at startup.
 # rescan_interval_ms = 5000
 
-# 部署档（#727）：flow 运行期预算的档位上限。edge / pc / server；未设 = auto，
+# 部署档（#727）：v4 运行期的档位上限。edge / pc / server；未设 = auto，
 # 按内存预算推导（<256 MiB 判 edge、<2 GiB 判 pc、否则 server）。档位给上限；
-# `flow_parallel_steps` / `flow_max_steps_per_run` / `flow_journal_max_events` /
-# `flow_journal_max_bytes` / `flow_cache_max` 只能收窄，写超的值被夹取并在启动
-# 报告里记 `profile-cap`。它不改内存预算本身（ADR-0026 的账），也不改编译期
-# 内存天花板（MEM_LEVEL）。
+# `flow_journal_max_events` / `flow_journal_max_bytes` 只能收窄，写超的值被
+# 夹取并在启动报告里记 `profile-cap`。它不改内存预算本身（ADR-0026 的账），
+# 也不改编译期内存天花板（MEM_LEVEL）。
 # profile = auto
 
-# Orchestration executor (#490). Every value requires a restart.
+# v4 运行时（#726）。Every value requires a restart.
 # `flow_max_runs` 是并发「根 run」数的硬顶：子流（step 调另一条 flow）产生的
-# 子 run 不计入，但仍受 `flow_queue`（满队列回 busy）与每流上限约束。每流的
-# 默认值是 `flow_runs_per_flow` 与 `flow_parallel_steps`；定义里的 `flow.limits`
-# 可以抬高它们，但 `flow_max_runs` 仍只管根 run 的总数。
-# `flow_runs_store` 用 `file`（run 记录在 <data>/flow-runs/ 下）；`db` 会在启动时
-# 被解析并拒绝，直到数据库后端落地。
-# 已结束的 run 记录按 `flow_runs_max` 个文件和 `flow_runs_keep_days` 天保留；
-# 超过 8 KiB 的 run 输入副本（`input_blob`）随记录一起保留，删除记录时一并清理。
+# 子 run 不计入。
 # flow_max_runs = 4
-# flow_queue = 64
-# flow_runs_per_flow = 1
-# flow_parallel_steps = 8
-# flow_runs_store = file
-# flow_runs_max = 1000
-# flow_runs_keep_days = 7
-# 内存 ring：`flow runs` 看的是活跃 run 加最近这个窗口；条数与字节先到先淘汰。
-# 子 run 多的流（一次上百条）可以调大 `flow_runs_ring`；只调条数不调字节时，
-# 仍会先按 `flow_runs_ring_bytes` 淘汰。
-# flow_runs_ring = 128
-# flow_runs_ring_bytes = 2097152
-# journal（#691）：run 的持久状态是 append-only journal（<data>/flow-runs/
+# journal（#691）：run 的持久状态是 append-only journal（<data>/flow-runs-v4/
 # <run>.journal.<first_seq>.jsonl + <run>.journal.meta），事件里的输入/输出只存
-# blob 引用。引擎已接线（#692）。`flow_journal_fsync` 决定强制事件何时落盘：
-# tick（默认）同一 tick 一次 commit，event 每条立即 fsync。上限是两个先到先触发的阈值（0 = 不限）；
+# blob 引用。`flow_journal_fsync` 决定强制事件何时落盘：tick（默认）同一 tick
+# 一次 commit，event 每条立即 fsync。上限是两个先到先触发的阈值（0 = 不限）；
 # `flow_journal_max_bytes` 只算 journal segments，不算 blob。
 # `flow_journal_on_exceed`：pause（默认）停在下一个安全边界等处理，compact 写
 # snapshot/切段/删旧段，fail 终态失败并保留现场。
@@ -186,29 +168,14 @@ bind = 127.0.0.1:8787
 # flow_journal_max_events = 50000
 # flow_journal_max_bytes = 67108864
 # flow_journal_on_exceed = pause
-# 保留策略（ADR-0055 §8）：成功 loop 到边界时按 flow_retention_loop_items
-# 释放 item output（all / failed / none，默认 failed，失败项保留）；run 终态、
-# reply 与通知之后按 flow_retention_step_output 处理 step output（keep / drop，
-# 默认 keep）。流/step 的 retention 对象可覆盖；flow_retention = off 是调试开关。
-# flow_retention_loop_items = failed
-# flow_retention_step_output = keep
-# flow_retention = on
-# 单个 run 自己的预算：目标调用次数（1..100000）、累计输出字节（1..1 GiB）、
-# 墙钟秒数（0 = 不限，最大 86400）。步数或字节超限判 run failed，墙钟超时按取消处理。
-# flow_max_steps_per_run = 1024
-# flow_max_bytes_per_run = 8388608
-# flow_max_run_secs = 0
-# 表达式求值的预算（#604）：节点数（1..100000000）、$reduce 尺寸检查累计字节
-# （1..1 GiB）、数组元素扫描量（1..100000000）。超限判 run failed。逐项上限
-# 不等于总量上限：一条流反复求值的总量由这三条约束，撞上限就拆分这条流。
-# flow_max_eval_nodes = 8000000
-# flow_max_eval_walked_bytes = 134217728
-# flow_max_eval_scans = 8000000
-# flow_retry_attempts = 3
-# flow_retry_backoff_max_ms = 5000
-# flow_target_concurrency = svc:4
-# flow_pause_timeout_secs = 0
-# flow_cache_max = 10000
+# v4 只认上面 5 个 flow 键。v1 执行器的 22 个键（flow_queue、flow_runs_per_flow、
+# flow_parallel_steps、flow_runs_store、flow_runs_max、flow_runs_keep_days、
+# flow_runs_ring、flow_runs_ring_bytes、flow_retention、flow_retention_loop_items、
+# flow_retention_step_output、flow_max_steps_per_run、flow_max_bytes_per_run、
+# flow_max_run_secs、flow_max_eval_nodes、flow_max_eval_walked_bytes、
+# flow_max_eval_scans、flow_retry_attempts、flow_retry_backoff_max_ms、
+# flow_target_concurrency、flow_pause_timeout_secs、flow_cache_max）已删除，
+# 不迁移；旧配置里留着任一旧键会被启动拒绝。
 
 # Logs. `logs_dir` is one of the three roots above; the platform default is
 # used only when the file does not name it.
@@ -471,6 +438,5 @@ bind = 127.0.0.1:8787
 # services_dir and flows_dir are derived and cannot be set: services.d is
 # <config_dir>/services.d (Linux /etc/svcd/services.d, macOS
 # /Library/Application Support/svcd/config/services.d, Windows
-# C:\ProgramData\svcd\config\services.d) and flows is <data_dir>/flows.
-# A flow in services.d is still loaded during the transition; `flow migrate`
-# moves it to <data_dir>/flows, which is the only place a write lands.
+# C:\ProgramData\svcd\config\services.d) and v4 flow definitions live in
+# <data_dir>/flows.

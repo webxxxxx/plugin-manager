@@ -1,0 +1,320 @@
+//! v4 控制面的 daemon 侧（P4，#726）：把 `FlowCommand` 落到 FlowStore / FlowRuntime。
+//!
+//! 这一层只做「校验 + 投影」：定义的读写在校验后原子替换；run 的启动只把原始
+//! 请求交给 [`crate::daemon::flow_runtime::FlowRuntime::start`]，校验、绑定与
+//! 参数解析都在运行时里（与触发器共用同一条路径）。控制动作先对内存投影做
+//! 快照校验，再投递给 run 线程。
+
+use serde_json::{json, Value};
+
+use crate::face::flow_control::FlowCommand;
+use crate::flow::compile;
+use crate::flow::config::{self, ConfigError};
+use crate::flow::loader;
+use crate::flow::store::{FlowStore, StoreError};
+use crate::flow::validate;
+use crate::kernel::failure::{Problem, ProblemError};
+
+use super::flow_runtime::{ControlError, StartError, StartRequest};
+use super::Daemon;
+
+impl Daemon {
+    pub(in crate::daemon) fn flow_command(
+        &mut self,
+        command: FlowCommand,
+    ) -> Result<Value, ProblemError> {
+        match command {
+            FlowCommand::Defs => Ok(Value::Array(
+                self.flow_store()
+                    .list(&self.config.deployment)
+                    .into_iter()
+                    .map(|entry| {
+                        // 开关是旁路状态：`FlowStore::list` 不读它，投影时补上。
+                        // 读失败按启用处理（`config::read` 记 warn），roster 不会
+                        // 因为一个坏配置把整条 flow 藏掉。
+                        let armed =
+                            config::read(&self.config.paths.flows_dir, &entry.id).triggers_armed;
+                        json!({
+                            "id": entry.id,
+                            "version": entry.version,
+                            "valid": entry.valid,
+                            "issues": entry.issues,
+                            "triggers": entry.triggers,
+                            "revision": entry.revision,
+                            "updated_at": entry.updated_at,
+                            "armed": armed,
+                        })
+                    })
+                    .collect(),
+            )),
+            FlowCommand::Def { id } => {
+                let store = self.flow_store();
+                let stored = store.read(&id).map_err(store_error)?;
+                let (valid, issues) = match &stored.doc {
+                    Ok(doc) => {
+                        let issues = loader::validate_with_catalog(
+                            doc,
+                            &store.catalog(),
+                            &self.config.deployment,
+                        );
+                        (issues.is_empty(), issues)
+                    }
+                    Err(issues) => (false, issues.clone()),
+                };
+                Ok(json!({
+                    "id": id,
+                    "definition": stored.value,
+                    "revision": stored.revision,
+                    "updated_at": stored.updated_at,
+                    "valid": valid,
+                    "issues": issues,
+                }))
+            }
+            FlowCommand::DefSave {
+                id,
+                definition,
+                revision,
+            } => {
+                let stored = self
+                    .flow_store()
+                    .write(
+                        &id,
+                        &definition,
+                        revision.as_deref(),
+                        &self.config.deployment,
+                    )
+                    .map_err(store_error)?;
+                // 定义变了：让调度器下一轮 tick 重扫触发器并重新武装。
+                self.flow.flows_changed();
+                Ok(json!({
+                    "id": id,
+                    "revision": stored.revision,
+                    "updated_at": stored.updated_at,
+                }))
+            }
+            FlowCommand::DefDelete { id } => {
+                self.flow_store().delete(&id).map_err(store_error)?;
+                self.flow.flows_changed();
+                Ok(json!({ "deleted": true }))
+            }
+            FlowCommand::DefValidate { definition } => {
+                let store = self.flow_store();
+                match validate::parse(definition) {
+                    Ok(doc) => {
+                        let issues = loader::validate_with_catalog(
+                            &doc,
+                            &store.catalog(),
+                            &self.config.deployment,
+                        );
+                        let plan = if issues.is_empty() {
+                            compile::compile(&doc).ok().map(|plan| {
+                                json!({
+                                    "order": plan.order,
+                                    "roots": plan.roots,
+                                    "hash": plan.hash,
+                                })
+                            })
+                        } else {
+                            None
+                        };
+                        Ok(json!({ "issues": issues, "plan": plan }))
+                    }
+                    Err(issues) => Ok(json!({ "issues": issues, "plan": null })),
+                }
+            }
+            FlowCommand::RunsStart {
+                flow,
+                version,
+                input,
+                params,
+                bindings,
+                trigger,
+            } => {
+                // 校验、绑定解析与参数解析全部在 `FlowRuntime::start` 里：
+                // HTTP 与触发器只有这一条起跑路径，这里只转成原始请求。
+                let request = StartRequest {
+                    flow,
+                    version,
+                    input,
+                    params,
+                    bindings,
+                    trigger,
+                };
+                let run_id = self.flow.start(&self.host, request).map_err(start_error)?;
+                Ok(json!({ "run_id": run_id }))
+            }
+            FlowCommand::RunsList { flow, limit } => {
+                let rows = self.flow.runs(
+                    flow.as_deref(),
+                    limit.unwrap_or(super::flow_runtime::RUNS_PAGE),
+                );
+                serde_json::to_value(rows)
+                    .map_err(|error| ProblemError::new(Problem::Internal, error.to_string()))
+            }
+            FlowCommand::Run { id } => match self.flow.view(&id) {
+                Some(view) => serde_json::to_value(view)
+                    .map_err(|error| ProblemError::new(Problem::Internal, error.to_string())),
+                None => Err(unknown_run(&id)),
+            },
+            FlowCommand::RunSubmit {
+                id,
+                wait_id,
+                values,
+            } => self
+                .flow
+                .submit(&id, &wait_id, values)
+                .map(|()| accepted(&id))
+                .map_err(|error| control_error(&id, error)),
+            FlowCommand::RunApprove { id, wait_id } => self
+                .flow
+                .approve(&id, &wait_id)
+                .map(|()| accepted(&id))
+                .map_err(|error| control_error(&id, error)),
+            FlowCommand::RunSignal {
+                id,
+                wait_id,
+                payload,
+            } => self
+                .flow
+                .signal(&id, &wait_id, payload)
+                .map(|()| accepted(&id))
+                .map_err(|error| control_error(&id, error)),
+            FlowCommand::RunRecover {
+                id,
+                node,
+                action,
+                output,
+                note,
+            } => self
+                .flow
+                .recover_node(&id, &node, action, output, note)
+                .map(|()| accepted(&id))
+                .map_err(|error| control_error(&id, error)),
+            FlowCommand::RunCancel { id, reason } => self
+                .flow
+                .cancel(&id, reason)
+                .map(|()| accepted(&id))
+                .map_err(|error| control_error(&id, error)),
+            FlowCommand::RunPause { id } => self
+                .flow
+                .pause(&id)
+                .map(|()| accepted(&id))
+                .map_err(|error| control_error(&id, error)),
+            FlowCommand::RunContinue { id } => self
+                .flow
+                .continue_run(&id)
+                .map(|()| accepted(&id))
+                .map_err(|error| control_error(&id, error)),
+            FlowCommand::RunDelete { id } => self
+                .flow
+                .delete(&id)
+                .map(|()| json!({ "deleted": true }))
+                .map_err(|error| control_error(&id, error)),
+            FlowCommand::RunInput { id } => match self.flow.input(&id) {
+                Some(input) => Ok(input),
+                None => Err(unknown_run(&id)),
+            },
+            FlowCommand::RunsClear { flow } => {
+                serde_json::to_value(self.flow.clear_finished(flow.as_deref()))
+                    .map_err(|error| ProblemError::new(Problem::Internal, error.to_string()))
+            }
+            FlowCommand::DefArm { id, armed } => {
+                // 不存在的 flow 是 404，不是「写一份没人读的配置」。
+                self.flow_store().read(&id).map_err(store_error)?;
+                self.flow.arm(&id, armed).map_err(config_error)?;
+                Ok(json!({ "id": id, "armed": armed }))
+            }
+            FlowCommand::Targets { service } => {
+                Ok(super::flow_targets::targets(&self.host, service.as_deref()))
+            }
+        }
+    }
+
+    fn flow_store(&self) -> FlowStore {
+        FlowStore::new(self.config.paths.flows_dir.clone())
+    }
+}
+
+fn accepted(run: &str) -> Value {
+    json!({ "run_id": run, "accepted": true })
+}
+
+fn unknown_run(run: &str) -> ProblemError {
+    ProblemError::new(Problem::UnknownService, format!("没有 run {run}"))
+}
+
+/// 旁路配置的错误投影：id 不合法是客户端错误，读写文件失败是 daemon 的问题。
+fn config_error(error: ConfigError) -> ProblemError {
+    let problem = match &error {
+        ConfigError::InvalidId(_) => Problem::Invalid,
+        ConfigError::Io { .. } | ConfigError::Encode { .. } => Problem::Internal,
+    };
+    ProblemError::new(problem, error.to_string())
+}
+
+/// store 的错误投影：客户端能改的归 400/404/409，其余是 daemon 的问题。
+fn store_error(error: StoreError) -> ProblemError {
+    let problem = match &error {
+        StoreError::NotFound(_) => Problem::UnknownService,
+        StoreError::Conflict { .. } | StoreError::RevisionRequired { .. } => Problem::Conflict,
+        StoreError::InvalidId(_)
+        | StoreError::IdMismatch { .. }
+        | StoreError::Invalid { .. }
+        | StoreError::Corrupt { .. } => Problem::Invalid,
+        StoreError::Encode { .. } | StoreError::Io { .. } => Problem::Internal,
+    };
+    ProblemError::new(problem, error.to_string())
+}
+
+fn control_error(run: &str, error: ControlError) -> ProblemError {
+    match error {
+        ControlError::UnknownRun(_) => unknown_run(run),
+        ControlError::NotActive(_) => ProblemError::new(
+            Problem::Conflict,
+            format!("run {run} 没有推进线程（daemon 正在恢复或关闭）"),
+        ),
+        ControlError::Finished(_) => {
+            ProblemError::new(Problem::Conflict, format!("run {run} 已经结束"))
+        }
+        ControlError::NotPaused(_) => ProblemError::new(
+            Problem::Conflict,
+            format!("run {run} 不在暂停状态，控制动作没有意义"),
+        ),
+        ControlError::NotRunning(_) => ProblemError::new(
+            Problem::Conflict,
+            format!("run {run} 不在运行状态，不能暂停"),
+        ),
+        ControlError::NotManualPaused(_) => ProblemError::new(
+            Problem::Conflict,
+            format!("run {run} 不是操作员暂停（manual），没有可继续的暂停"),
+        ),
+        ControlError::StaleWait(_) => ProblemError::new(
+            Problem::Conflict,
+            format!("wait_id 已过期或不属于 run {run}"),
+        ),
+        ControlError::Busy(_) => {
+            ProblemError::new(Problem::Conflict, format!("run {run} 还在运行"))
+        }
+        ControlError::Io(detail) => ProblemError::new(Problem::Internal, detail),
+    }
+}
+
+/// `StartError` → `Problem`：客户端能改的归 400/404/409，其余是 daemon 的
+/// 问题。`Busy` 也归 409：同一条路径在并发到顶时明确拒绝，不排队。
+fn start_error(error: StartError) -> ProblemError {
+    let problem = match &error {
+        StartError::UnknownFlow(_) => Problem::UnknownService,
+        StartError::Invalid(_) => Problem::Invalid,
+        StartError::Conflict(_) | StartError::Busy(_) => Problem::Conflict,
+        StartError::Exhausted | StartError::Io(_) => Problem::Internal,
+    };
+    let detail = match &error {
+        StartError::UnknownFlow(id) => format!("没有 flow {id}"),
+        StartError::Invalid(detail) | StartError::Conflict(detail) => detail.clone(),
+        StartError::Busy(max) => {
+            format!("同时推进的 run 已达上限 {max}（flow_max_runs）")
+        }
+        StartError::Exhausted | StartError::Io(_) => format!("起不了 run：{error}"),
+    };
+    ProblemError::new(problem, detail)
+}

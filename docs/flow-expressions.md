@@ -2,8 +2,8 @@
 
 flow 的输入/输出映射、`when`、`loop.filter`、`repeat.until`、`$reduce.each` 都走同一套值文法：
 `{"$from": "<JSON Pointer>"}` 引用，其余 JSON 是字面量。**算子集是封闭的**，
-求值严格（不做隐式类型转换）；这里只列 v1 的全部算子，新增算子要先改
-`src/orchestrate/check/expr.rs` 的清单与本文档。
+求值严格（不做隐式类型转换）；这里列出当前全部算子，新增算子要先改
+`src/flow/expr.rs` 的清单与本文档。
 
 ## 算子表
 

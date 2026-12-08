@@ -1,8 +1,10 @@
 //! 控制台事件总线的快照构建（#557）。
 //!
 //! 快照必须和同一时刻的 REST 投影一致：`services` 走 `/api/v1/services` 的
-//! 同一套投影，`flows` 走 `flow.list`；`runs` 保留 ring 里全部 run 的摘要
-//! （不含 steps），这样运行记录弹框里的 run 终态也能随 SSE 更新。
+//! 同一套投影；`runs` 走 v4 `FlowRuntime` 的内存投影（`run_id` 行），这样运行
+//! 记录弹框里的 run 终态也能随 SSE 更新。定义清单不放进快照：v4 的 roster
+//! 要读盘校验，编排页按需请求 `/api/v1/flows`，由 `flows.js` 自己合并（空数组
+//! 不会清掉已加载的列表）。
 
 use serde_json::{json, Value};
 
@@ -11,28 +13,21 @@ use crate::platform::config::Config;
 use crate::supervise::ops::host::Supervisor;
 
 #[cfg(feature = "flow")]
-use crate::orchestrate::model::run::StepState;
-#[cfg(feature = "flow")]
-use crate::orchestrate::ops::engine::Engine;
+use crate::daemon::flow_runtime::{FlowRuntime, RUNS_PAGE};
 
 #[cfg(feature = "flow")]
-pub(super) fn snapshot(host: &Supervisor, engine: &Engine, now: Now, config: &Config) -> Value {
-    let mut statuses = host.statuses(now);
-    for status in &mut statuses {
-        crate::supervise::ops::flow::overlay(engine, status, now);
-    }
+pub(super) fn snapshot(host: &Supervisor, flow: &FlowRuntime, now: Now, config: &Config) -> Value {
     json!({
-        "services": services(&statuses, config),
-        "flows": flows(host, engine, now),
-        "runs": runs(engine),
+        "services": services(&host.statuses(now), config),
+        "flows": Vec::<Value>::new(),
+        "runs": runs(flow),
     })
 }
 
 #[cfg(not(feature = "flow"))]
 pub(super) fn snapshot(host: &Supervisor, now: Now, config: &Config) -> Value {
-    let statuses = host.statuses(now);
     json!({
-        "services": services(&statuses, config),
+        "services": services(&host.statuses(now), config),
         "flows": Vec::<Value>::new(),
         "runs": Vec::<Value>::new(),
     })
@@ -48,49 +43,11 @@ fn services(statuses: &[crate::kernel::projection::Status], config: &Config) -> 
         .collect()
 }
 
-#[cfg(feature = "flow")]
-fn flows(host: &Supervisor, engine: &Engine, now: Now) -> Value {
-    crate::supervise::ops::flow::list(host, engine, now)
-        .get("flows")
-        .cloned()
-        .unwrap_or_else(|| json!([]))
-}
-
 /// 列表只要摘要：控制台表格与运行记录弹框不读 steps，详情单独取。
 #[cfg(feature = "flow")]
-fn runs(engine: &Engine) -> Vec<Value> {
-    engine
-        .list()
-        .into_iter()
-        .map(|run| {
-            let failed = run
-                .steps
-                .iter()
-                .filter(|step| step.state == StepState::Failed)
-                .count();
-            let skipped = run
-                .steps
-                .iter()
-                .filter(|step| step.state == StepState::Skipped)
-                .count();
-            json!({
-                "id": run.id,
-                "flow": run.flow,
-                "state": run.state,
-                "partial": run.partial,
-                "queued_at": run.queued_at,
-                "started_at": run.started_at,
-                "finished_at": run.finished_at,
-                "trigger": run.trigger,
-                "error": run.error,
-                "resumed_from": run.resumed_from,
-                "resumed_force": run.resumed_force,
-                "pause_reason": run.pause_reason,
-                "gate_step": run.gate_step,
-                "paused_at": run.paused_at,
-                "failed_steps": failed,
-                "skipped_steps": skipped,
-            })
-        })
+fn runs(flow: &FlowRuntime) -> Vec<Value> {
+    flow.runs(None, RUNS_PAGE)
+        .iter()
+        .filter_map(|view| serde_json::to_value(view).ok())
         .collect()
 }

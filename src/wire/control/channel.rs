@@ -151,42 +151,15 @@ impl Endpoint {
     /// admin. Unknown methods fail closed onto the admin endpoint.
     pub fn for_method(method: &str) -> Endpoint {
         match method {
-            "svcd.ping"
-            | "svcd.compat"
-            | "svcd.reload"
-            | "registry.tools"
-            | "tools/list"
-            | "registry.version"
-            | "registry.call"
-            | "tools/call"
-            | "svc.list"
-            | "services"
-            | "svc.status"
-            | "svc.start"
-            | "svc.stop"
-            | "svc.restart"
-            | "svc.reload"
-            | "svc.logs"
-            | "plugin.where"
-            | "plugin.config"
-            | "auth.status"
-            | "flow.list"
-            | "flow.get"
-            | "flow.runs"
-            | "flow.run"
-            | "flow.run.input"
-            | "flow.cancel"
-            | "flow.trigger"
-            | "flow.validate"
-            | "flow.targets"
-            | "flow.logs"
-            | "flow.resume"
-            | "flow.approve"
-            | "flow.recover"
-            | "flow.journal.compact"
-            | "flow.replay"
-            | "flow.stats"
-            | "flow.estimate" => Endpoint::User,
+            "svcd.ping" | "svcd.compat" | "svcd.reload" | "registry.tools" | "tools/list"
+            | "registry.version" | "registry.call" | "tools/call" | "svc.list" | "services"
+            | "svc.status" | "svc.start" | "svc.stop" | "svc.restart" | "svc.reload"
+            | "svc.logs" | "plugin.where" | "plugin.config" | "auth.status" | "flow.defs"
+            | "flow.def" | "flow.def.validate" | "flow.targets" | "flow.logs"
+            | "flow.runs.start" | "flow.runs.list" | "flow.runs.get" | "flow.runs.input"
+            | "flow.runs.submit" | "flow.runs.approve" | "flow.runs.signal"
+            | "flow.runs.recover" | "flow.runs.cancel" | "flow.runs.pause"
+            | "flow.runs.continue" => Endpoint::User,
             _ => Endpoint::Admin,
         }
     }
@@ -595,8 +568,10 @@ mod tests {
             "svc.restart",
             "registry.tools",
             "registry.call",
-            "flow.trigger",
-            "flow.get",
+            "flow.defs",
+            "flow.def",
+            "flow.runs.start",
+            "flow.runs.list",
         ] {
             assert_eq!(Endpoint::for_method(method), Endpoint::User, "{method}");
         }
@@ -607,7 +582,11 @@ mod tests {
             "svc.disable",
             "auth.passwd",
             "svcd.shutdown",
+            "flow.def.put",
+            "flow.def.delete",
+            "flow.def.arm",
             "flow.logs.clear",
+            "flow.runs.clear",
             "an.unknown.method",
         ] {
             assert_eq!(Endpoint::for_method(method), Endpoint::Admin, "{method}");

@@ -105,21 +105,6 @@ pub struct Details {
     /// state.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub probe: Option<String>,
-    /// Timer triggers of a running flow (#499); empty for every other service.
-    /// Added with serde defaults so older readers keep the same shape.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub triggers: Vec<TriggerStatus>,
-}
-
-/// One armed flow trigger, projected for `svc status` (#499).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TriggerStatus {
-    pub id: String,
-    pub kind: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub next_at: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_run: Option<u64>,
 }
 
 impl Status {
@@ -153,7 +138,6 @@ impl Status {
                 restart: None,
                 unkillable: false,
                 probe: None,
-                triggers: Vec::new(),
             },
         }
     }
@@ -352,54 +336,6 @@ mod tests {
         assert!(value["details"]["config"].is_null());
         assert!(value["details"]["restart"].is_null());
         assert_eq!(value["details"]["unkillable"], false);
-    }
-
-    #[test]
-    fn a_status_without_triggers_omits_the_key_and_legacy_json_still_loads() {
-        let value = serde_json::to_value(Status::of(&test_service())).expect("serialize");
-        assert!(
-            !value["details"]
-                .as_object()
-                .expect("details")
-                .contains_key("triggers"),
-            "an empty trigger list must not add a key: {value}"
-        );
-
-        let legacy = serde_json::json!({
-            "summary": {
-                "id": "demo", "kind": "core", "state": "stopped",
-                "enabled": false, "pid": null, "since": null, "version": "1.0.0"
-            },
-            "details": {
-                "dependencies": [], "last_exit": null, "next_at": null,
-                "ready_since": null, "failures": 0, "config": null,
-                "restart": null, "unkillable": false
-            }
-        });
-        let status: Status = serde_json::from_value(legacy).expect("old shape loads");
-        assert!(status.details.triggers.is_empty());
-    }
-
-    #[test]
-    fn a_running_flow_projects_its_triggers() {
-        let mut status = Status::of(&test_service());
-        status.details.triggers.push(TriggerStatus {
-            id: "nightly".into(),
-            kind: "cron".into(),
-            next_at: Some(1_700_000_060),
-            last_run: None,
-        });
-        let value = serde_json::to_value(&status).expect("serialize");
-        assert_eq!(value["details"]["triggers"][0]["id"], "nightly");
-        assert_eq!(value["details"]["triggers"][0]["next_at"], 1_700_000_060u64);
-        assert!(
-            value["details"]["triggers"][0]
-                .as_object()
-                .expect("trigger")
-                .get("last_run")
-                .is_none(),
-            "a trigger that never ran omits last_run"
-        );
     }
 
     fn live() -> Live {

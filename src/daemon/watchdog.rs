@@ -25,8 +25,6 @@ const STACK_BYTES: usize = 64 * 1024;
 pub(crate) enum Phase {
     Drain,
     HostTick,
-    FlowSync,
-    EngineTick,
     Idle,
 }
 
@@ -35,8 +33,6 @@ impl Phase {
         match self {
             Phase::Drain => "drain",
             Phase::HostTick => "host.tick",
-            Phase::FlowSync => "flow.sync",
-            Phase::EngineTick => "engine.tick",
             Phase::Idle => "idle-wait",
         }
     }
@@ -45,9 +41,7 @@ impl Phase {
         match self {
             Phase::Drain => 0,
             Phase::HostTick => 1,
-            Phase::FlowSync => 2,
-            Phase::EngineTick => 3,
-            Phase::Idle => 4,
+            Phase::Idle => 2,
         }
     }
 
@@ -55,8 +49,6 @@ impl Phase {
         match code {
             0 => Phase::Drain,
             1 => Phase::HostTick,
-            2 => Phase::FlowSync,
-            3 => Phase::EngineTick,
             _ => Phase::Idle,
         }
     }
@@ -245,7 +237,7 @@ mod tests {
         let off = Watchdog::new(false);
         assert!(!off.is_running());
         // 关闭时没有心跳对象，`beat` 必须是空操作而不是 panic。
-        off.beat(Phase::EngineTick);
+        off.beat(Phase::HostTick);
         assert!(Watchdog::new(true).is_running());
     }
 
@@ -277,7 +269,7 @@ mod tests {
         heartbeat.beat(Phase::HostTick);
         assert!(heartbeat.age_ms() < WARN_MS);
         assert_eq!(heartbeat.phase(), Phase::HostTick);
-        heartbeat.beat(Phase::EngineTick);
-        assert_eq!(heartbeat.phase(), Phase::EngineTick);
+        heartbeat.beat(Phase::Idle);
+        assert_eq!(heartbeat.phase(), Phase::Idle);
     }
 }

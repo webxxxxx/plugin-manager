@@ -468,7 +468,7 @@ fn the_settings_screen_drops_groups_whose_feature_is_not_built() {
     assert_eq!(
         keys.iter().any(|key| key.starts_with("flow_")),
         cfg!(feature = "flow"),
-        "the 编排 tab follows the orchestrate feature"
+        "the 编排 tab follows the flow feature"
     );
     assert_eq!(
         keys.contains(&"close_action"),
@@ -934,50 +934,52 @@ fn orchestration_routes_are_registered_with_the_console_contract() {
     let face = face();
     for (method, path) in [
         ("GET", "/api/v1/flows"),
-        ("GET", "/api/v1/flows/events"),
         ("GET", "/api/v1/flows/logs"),
         ("GET", "/api/v1/flows/targets"),
-        ("DELETE", "/api/v1/flows/logs"),
+        ("GET", "/api/v1/flows/demo/definition"),
         ("DELETE", "/api/v1/flows/demo"),
         ("DELETE", "/api/v1/flows/demo/runs"),
+        ("DELETE", "/api/v1/flows/logs"),
         ("GET", "/api/v1/runs"),
-        ("DELETE", "/api/v1/runs"),
         ("GET", "/api/v1/runs/r-1"),
+        ("GET", "/api/v1/runs/r-1/input"),
+        ("DELETE", "/api/v1/runs"),
         ("DELETE", "/api/v1/runs/r-1"),
-        ("POST", "/api/v1/runs/r-1/resume"),
-        ("POST", "/api/v1/runs/r-1/pause"),
-        ("POST", "/api/v1/runs/r-1/continue"),
     ] {
         let route = face
             .route(method, path)
             .unwrap_or_else(|| panic!("{method} {path} is not routed"));
-        if path == "/api/v1/flows/events" {
-            assert_eq!(route.dispatch, Dispatch::Inline, "SSE route");
-            continue;
-        }
         assert_eq!(route.dispatch, Dispatch::Blocking, "{method} {path}");
-        if method == "POST" && path == "/api/v1/runs/r-1/resume" {
-            assert!(matches!(route.body, BodyPolicy::Buffered { .. }));
-        } else {
-            assert_eq!(route.body, BodyPolicy::Empty, "{method} {path}");
-        }
+        assert_eq!(route.body, BodyPolicy::Empty, "{method} {path}");
     }
-    let cancel = face
-        .route("POST", "/api/v1/runs/r-1/cancel")
-        .expect("cancel route");
-    assert_eq!(cancel.body, BodyPolicy::Empty);
-    // The trigger carries the input object in the body, so the server buffers
-    // it before the handler sees it.
-    let trigger = face
-        .route("POST", "/api/v1/flows/demo/trigger")
-        .expect("trigger route");
-    assert!(matches!(trigger.body, BodyPolicy::Buffered { .. }));
-    // 校验要带候选定义，所以同样要缓冲 body（#607）。
-    let validate = face
-        .route("POST", "/api/v1/flows/validate")
-        .expect("validate route");
-    assert_eq!(validate.dispatch, Dispatch::Blocking);
-    assert!(matches!(validate.body, BodyPolicy::Buffered { .. }));
+    for (method, path) in [
+        ("POST", "/api/v1/flows/validate"),
+        ("PUT", "/api/v1/flows/demo/definition"),
+        ("PUT", "/api/v1/flows/demo/armed"),
+        ("POST", "/api/v1/runs"),
+        ("POST", "/api/v1/runs/r-1/cancel"),
+        ("POST", "/api/v1/runs/r-1/pause"),
+        ("POST", "/api/v1/runs/r-1/continue"),
+        ("POST", "/api/v1/runs/r-1/submit"),
+        ("POST", "/api/v1/runs/r-1/approve"),
+        ("POST", "/api/v1/runs/r-1/signal"),
+        ("POST", "/api/v1/runs/r-1/recover"),
+    ] {
+        let route = face
+            .route(method, path)
+            .unwrap_or_else(|| panic!("{method} {path} is not routed"));
+        assert_eq!(route.dispatch, Dispatch::Blocking, "{method} {path}");
+        assert!(
+            matches!(route.body, BodyPolicy::Buffered { .. }),
+            "{method} {path}"
+        );
+    }
+    // 两条 SSE：编排页快照与一条 run 的事件流，都在 server loop 上流式写出。
+    for path in ["/api/v1/flows/events", "/api/v1/runs/r-1/events"] {
+        let route = face.route("GET", path).expect("SSE route");
+        assert_eq!(route.dispatch, Dispatch::Inline, "{path}");
+        assert!(matches!(route.body, BodyPolicy::Streamed), "{path}");
+    }
 }
 
 /// 不带定义的 validate 在碰到 daemon 之前就答掉：控制台要能分开"请求不合法"与
@@ -1019,18 +1021,25 @@ fn orchestration_routes_answer_404_without_the_feature() {
         ("GET", "/api/v1/flows/logs"),
         ("GET", "/api/v1/flows/targets"),
         ("POST", "/api/v1/flows/validate"),
-        ("DELETE", "/api/v1/flows/logs"),
+        ("GET", "/api/v1/flows/demo/definition"),
+        ("PUT", "/api/v1/flows/demo/definition"),
+        ("PUT", "/api/v1/flows/demo/armed"),
         ("DELETE", "/api/v1/flows/demo"),
         ("DELETE", "/api/v1/flows/demo/runs"),
+        ("DELETE", "/api/v1/flows/logs"),
+        ("POST", "/api/v1/runs"),
         ("GET", "/api/v1/runs"),
-        ("DELETE", "/api/v1/runs"),
         ("GET", "/api/v1/runs/r-1"),
+        ("GET", "/api/v1/runs/r-1/input"),
+        ("DELETE", "/api/v1/runs"),
         ("DELETE", "/api/v1/runs/r-1"),
         ("POST", "/api/v1/runs/r-1/cancel"),
         ("POST", "/api/v1/runs/r-1/pause"),
         ("POST", "/api/v1/runs/r-1/continue"),
-        ("POST", "/api/v1/runs/r-1/resume"),
-        ("POST", "/api/v1/flows/demo/trigger"),
+        ("POST", "/api/v1/runs/r-1/submit"),
+        ("POST", "/api/v1/runs/r-1/approve"),
+        ("POST", "/api/v1/runs/r-1/signal"),
+        ("POST", "/api/v1/runs/r-1/recover"),
     ] {
         let route = face
             .route(method, path)

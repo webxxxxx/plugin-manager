@@ -10,8 +10,8 @@
 `flow.targets` 的每一行带 `stream` 字段，声明该能力是否会在调用期间投递
 `EventKind::Data`。首个真实生产者是 builtin `url.sse` / `url.ws`（#521）；**管线目前不
 强制“目标必须声明 stream: true”**，这条交叉校验留到 #521 之后。在它落地之前，
-`stream` 定义能过 schema 与加载期第 1 段校验，但 `flow.validate` / `flow.upsert` 的第 2 段
-会因目标不存在被拒，所以下面的 `url.sse` 示例在那之前只是示意。把 `target` 换成你实际
+`stream` 定义能过 schema 与加载期校验；daemon 侧的 `flow.def.validate` 还会按当前 registry 检查
+`uses` 目标是否存在，所以下面的 `url.sse` 示例要求目标已安装。把 `target` 换成你实际
 安装的、声明了 `stream: true` 的能力即可。
 
 `flow.targets` 的每一行还可能带 `outputSchema`（#607）：内置能力都已声明，插件在
@@ -101,7 +101,7 @@ collect/fold 当数据；二进制仍走 `$blob`，不会变成事件。
 ```
 
 - `/steps/events/output` 是 collect 出来的数组；`/steps/events/output/0` 是第一项。
-- `demo.digest` 是占位目标，换成你安装的插件能力；入参见 `flow targets` 的 `inputSchema`。
+- `demo.digest` 是占位目标，换成你安装的插件能力；入参见 `GET /api/v1/flows/targets` 的 `inputSchema`。
 - 没有事件时数组是 `[]`，step 仍然成功。
 
 ### fold：求和（以及“只留最后值”）
@@ -137,7 +137,7 @@ collect/fold 当数据；二进制仍走 `$blob`，不会变成事件。
 ```
 
 第三个 data 事件会让该 step 在 settle 时以 `implementation_error` / `never` 失败，run 的
-`flow.runs` / `flow show` 里能看到 step 的 `class`。run 记录的 `events[]`（`<data>/flow-runs/<run-id>.json` 的 `steps[].events`）仍按自己的
+`flow.runs.list` / `flow.runs.get` 里能看到节点的 `error.class`。run journal 的事件仍按自己的
 上限（每条 8 KiB 预览、每 step 256 条 / 64 KiB、每 run 256 KiB）保存，**与 collect 的上限互相
 独立**：记录可以丢弃条目（`events_truncated` / `events_dropped`），collect 不会因为记录
 被截断而少数据。反过来，collect 溢出也不会把已经记录的事件抹掉。
@@ -145,29 +145,23 @@ collect/fold 当数据；二进制仍走 `$blob`，不会变成事件。
 ## 从命令行验证与触发
 
 ```sh
-flow validate feed-digest.json     # 不写盘，跑加载器两段校验
-flow upsert   feed-digest.json     # 写 <data>/flows/<id>.json 并 reload
-flow migrate                    # 把旧 services.d flow 搬到 <data>/flows（默认 dry-run）
-flow migrate --apply
-flow trigger  feed-digest --input '{"topic":"news"}'
-flow runs     --flow feed-digest
-flow stats    --flow feed-digest --since 7d   # 按 flow / target 聚合耗时与调用
-flow validate feed-digest.json --estimate    # dry-run 预检：扇出、target、预算
-flow show     r-<boot>-<pid>-<seq>
-flow targets  url                  # 看能力是否声明 stream 与入参 schema
+flow validate feed-digest.json     # 本地校验 flow/2.0 并编译 Plan，不连 daemon
+flow upsert   feed-digest.json     # 校验后写 <data>/flows/<id>.json
+flow runs     --flow feed-digest   # 按流列出最近的 run
+flow run      feed-digest --binding 'url.sse@1=url#1' --input '{"topic":"news"}'
+flow show-run <run_id>             # 看 run 投影（节点、暂停、输出）
 ```
 
-`flow.validate` / `flow.upsert` 的 `detail` 会指出是 schema（字段形状）、`Limit`（数值越界）
-还是 `Map`（fold 读到了不许读的根）问题。`flow.validate` 的每条 issue 除 `code`、`detail`
-外，能定位时还带 `flow`、`step` 与 `path`（如 `/flow/steps/2/target`），并且只报候选自己
-引起的问题——registry 里别的流原有毛病不会混进结果（#607）。运行时失败看 `flow show` 的
-step `class` 与 `flows.log`。`flows.log` 与其它日志共用 [ADR-0022](adr/0022-log-lines-carry-time-level-and-source.md)
+能力目录（`flow.targets`）没有 CLI 子命令：用 HTTP `GET /api/v1/flows/targets?service=url`
+或 MCP 工具 `svcd.flow_targets` 看能力是否声明 stream 与入参 schema。
+
+`flow.def.validate` / `flow.def.put` 的每条 issue 带 `code`、`detail` 与 `path`，只报候选文档
+自己的问题。运行时失败看 `flow.runs.get` 的节点 `error.class` 与 `flows.log`。`flows.log` 与其它日志共用 [ADR-0022](adr/0022-log-lines-carry-time-level-and-source.md)
 的行契约：`<RFC3339 毫秒> <LEVEL> <source> <message>`，source 为 `flows`。因此
 `svc logs --all` 的合并排序、控制台日志弹框的级别筛选都同样适用；老的无级别行仍按原样
 透出，不参与过滤。
 
-可加载的完整定义见 [samples/flows](../samples/flows/README.md)；其中
-`sample-stream-two-ways` 同时用了 `url.sse` 的 fold 与 collect、以及 `url.ws` 的 collect。
+可加载的完整定义由编辑器生成或直接写 `<data>/flows/<id>.json`。
 
 ## 常见错误
 

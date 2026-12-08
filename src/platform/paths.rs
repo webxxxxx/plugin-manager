@@ -32,9 +32,8 @@ pub(crate) fn normalize(path: &Path) -> PathBuf {
 pub struct Paths {
     pub config_dir: PathBuf,
     pub services_dir: PathBuf,
-    /// Flow definitions live under the data root (ADR-0050): `services.d` still
-    /// holds core definitions and is read for legacy flows, but every write
-    /// goes here.
+    /// v4 flow/2.0 definitions live under the data root (ADR-0057 / ADR-0065);
+    /// `services.d` holds core definitions only.
     pub flows_dir: PathBuf,
     pub temp_dir: PathBuf,
     pub run_dir: PathBuf,
@@ -56,6 +55,12 @@ impl Paths {
     /// default. Every derived directory follows its root.
     pub fn resolve(settings: &Settings) -> Paths {
         Self::resolve_with(settings, |name| std::env::var_os(name))
+    }
+
+    /// v4 run journal 的根。v1 的 `<data>/flow-runs/` 是另一种格式（每条 run
+    /// 一个 JSON + 不同的事件 schema），不参与扫描，也不做迁移。
+    pub fn flow_runs_dir(&self) -> PathBuf {
+        self.data_dir.join("flow-runs-v4")
     }
 
     /// The environment lookup is a parameter so the priority chain can be

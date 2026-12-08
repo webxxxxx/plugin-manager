@@ -1,0 +1,202 @@
+# ADR-0065：v4 控制面运行时——每条 run 一条线程，宿主调用回到事件循环
+
+- 状态：已采纳（P4，#726）
+- 日期：2026-12-08
+
+## 背景
+
+`flow/2.0` 的引擎（P1–P3）是**同步**的：`drive` 一路跑到下一次暂停或终态，
+provider 调用、重试退避（`Clock::sleep`）都发生在调用线程上。`Supervisor`
+只能由 daemon 事件循环独占（registry、slot、控制通道的 tier 检查都在那里）。
+v1 是把「异步调用 + 事件循环推进」写进引擎换来的非阻塞；v4 不重复那套。
+
+控制面还要给出：run 异步、持久、刷新/重启可查；SSE 断线重连不丢事件；
+同一 `uses` 能选 provider；旧 v1 引擎与编辑器在本阶段删除。
+
+## 决策
+
+### 1. 每条 run 一条线程
+
+daemon 事件循环只做「派发宿主请求」，从不阻塞。一条 run 的推进
+（`RunLog`、`Drive`、`clock.sleep`）在自己的线程上：
+
+- 线程持有 `RunLog`（唯一写者）、文档、`Plan`、`Catalog`、取消令牌；
+- 线程从不碰 `Supervisor`，只通过**宿主桥**发请求；
+- daemon 关停时给每条 run 发 `Shutdown`；卡在 provider 调用上的线程无法中断，
+  进程退出会带走它——journal 已落盘，下次启动恢复。
+
+并发上界就是同时在跑的**根** run 数，由 `flow_max_runs` 做准入（子流产生的
+子 run 不计入，部署档的内存预算已经约束它）；没有全局 run 队列，v1 执行器的
+其余队列/保留参数随 v1 删除。
+
+### 2. 宿主桥：provider 调用回到事件循环
+
+worker 发 `HostRequest`（`Resolve` / `Call`），事件循环每轮 `pump` 一次：
+
+- `Resolve`：读 registry 的契约（能力、effect、幂等、stream、版本），
+  返回 `ResolvedBinding`；`svcd`（管理工具）是宿主自身，不参与版本匹配；
+- `Call`：登记成一次 `invoke::call`；插件 slot 的回复投影成能力值，
+  `svcd.*` 走 `dispatch_control`（和 CLI/MCP 同一条控制路径），
+  结果、数据块通过 mpsc 回到 worker。
+
+worker 在节点 deadline 内等回复；超时返回**可重试的 timeout** 并丢弃回复通道
+（provider 仍可能在跑，结果无人接收）。事件循环永不阻塞。
+
+`uses` 的 major 与 provider 契约版本的主版本必须一致（`provider_contract`）；
+run 起点解析一次、写 `run.bound`，飞行中不替换、不 fallback。
+
+### 3. run 是 journal；起跑文档另存一份快照
+
+`RunView` 永远由 journal 投影而来。除此之外，run 起跑时把文档冻结在
+`<journal-root>/<run>.flow.json`：恢复用的是这份快照，不是「当前目录里同 id
+的那份」——定义改了、删了都不影响已起的 run（§2.5「不可变版本」）。
+
+journal 根是 `<data>/flow-runs-v4`，与 v1 的 `<data>/flow-runs/` 分开扫描，
+不迁移、不兼容。SSE 的 `Last-Event-ID` 就是 journal 的 `seq`。
+
+### 4. 事件流：先 replay 再增量
+
+`GET /api/v1/runs/{id}/events` 连接时从 journal 重放 `Last-Event-ID` 之后的
+事件（新订阅者先拿一帧 `snapshot`），随后从进程内事件环（`flow::feed::Hub`，
+每条 run 最近 2048 条）取增量。环里缺口或没有环（daemon 重启过）时回到
+journal；续传点已被 compact 掉时退回全量重放并补新快照，不静默丢事件。
+
+### 5. 控制动作是异步接受
+
+`submit` / `approve` / `signal` / `recover` / `cancel` 先对内存投影做快照校验
+（run 未知/已结束/不在暂停/`wait_id` 不符 → 409），再投递给 run 线程，HTTP 回
+202。`pause` / `continue` 同一套接受语义，令牌与派发边界见 §8。真正裁决在引擎
+里（`closed_waits` 去重、状态机拒绝），客户端以 run 投影
+与事件流为准。事件循环不会为等一次控制动作而阻塞。
+
+### 6. 显式绑定
+
+`POST /api/v1/runs` 必须带 `bindings`（`uses → provider`），daemon 只解析与
+校验。文档没有任何外部调用（例如纯 human 流程）时允许空对象：那种 run 没有
+可歧义的目标，强行要一个假绑定只会挡住它。缺任何一条 `uses` 都是 400。
+
+### 7. triggers：调度与无人调用方的绑定
+
+`interface.triggers` 在 v4 有两种：`kind = "schedule"`（`cron` 是 6 段表达式，
+`tz` 只接受固定偏移 `+HH:MM` / `-HH:MM`，缺省 UTC）与 `kind = "interval"`
+（`every_secs` 取 1..=604800，与 v1 同一条边界；不声明 `tz` / `cron`，从触发
+时刻起算一个完整周期）。没有 IANA 时区与 DST，所以「下一次触发」是 epoch 毫秒
+上的纯函数。6 段 cron 解析器是系统级能力，放在 `platform::cron`，v1 与 v4 共用
+同一份；v4 的调度计划（cron + 固定周期）放在 `platform::schedule`，加载期与
+调度共用同一条解析路径，八年窗口内一次都不匹配的表达式在加载期拒绝。
+
+`FlowRuntime` 每 30 秒重扫一遍 `flows` 目录，定义保存/删除时
+（`DefSave` / `DefDelete` → `flows_changed`）立即置脏、下一轮重扫。重扫把每份
+文档的 trigger 武装成 `(flow, version, trigger_id) → next_fire_ms`；到点起 run
+与 `POST /runs` 落到同一个入口 `FlowRuntime::start_doc`：
+
+1. 版本 pin（给了 `version` 就必须等于起跑文档的版本）；
+2. `validate_with_catalog`（结构 + `DeploymentCaps` + 跨 flow 递归组）；
+3. `Bindings::parse`，并检查每条 `uses` 都有绑定（空 bindings 只在文档没有任何
+   外部调用时成立）；
+4. 对每条 `uses` 调 `host::resolve` 预检（未注册 / 契约不符在写事件之前拒绝）；
+5. `params::resolve` → `compile` → `flow_max_runs` 并发准入；
+6. 写 `run.queued`（`params` 是已解析的默认值 + 给定值）→ pin 文档 → spawn。
+
+HTTP 入口只把原始请求包成 `StartRequest` 调 `FlowRuntime::start`（读文档后转给
+`start_doc`），触发器入口由 registry 唯一确定 bindings 后同样调 `start_doc`；
+校验、绑定与参数解析不再有两份。run 的 `trigger` 写
+`{"id": <trigger.id>, "kind": <schedule|interval>}`；`params` 只取文档默认值
+（无调用方可填）。同时推进的 run 到了 `flow_max_runs` 上限时记一条 warn 并跳过
+本次触发，不排队。
+
+**停机期间错过的不补跑**：启动时没有旧状态，全部按 `next_after(now)` 重新
+武装；运行中重扫只在计划变化时重新计算，计划没变就保留已武装的时刻——否则
+interval 的周期会被每 30 秒的重扫不断推后。下一轮开火时间并入事件循环的
+`wait`（`FlowRuntime::next_wait`），整秒触发不会被心跳粒度拖后。
+
+**无人调用方的绑定**是 §6「显式绑定」在触发场景下的唯一合理解释：没有调用方
+可以问「用哪个 provider」，所以逐条 `uses` 在 `host.registry` 里找**声明了该
+能力且契约主版本匹配**的 service；恰好 1 个才绑定，0 个或多个都拒绝这次触发
+（`Level::Warn`，不起 run）。候选筛选与 run 起点的 `host::resolve` 共用
+`host::major_matches` 这一份主版本比较，不各写一套。不猜默认，也不因为「只有
+一个候选」之类的巧合绕过显式规则——候选唯一是 registry 的事实，不是调用方的
+选择。
+
+### 8. 操作员暂停（manual pause）
+
+v1 的暂停/恢复在 v4 保留：`flow.runs.pause` / `flow.runs.continue`（HTTP
+`POST /api/v1/runs/{id}/pause` / `POST /api/v1/runs/{id}/continue`，均回 202
+`{run_id, accepted: true}`）。语义与 v1 对齐：
+
+- **只有 `running` 的 run 可暂停，只有 `paused(manual)` 的 run 可继续**；其它
+  状态是 409（没有推进线程、已结束、暂停原因不是 manual 各有明确错误），
+  未知 run 是 404。gate / wait_input / wait / interrupted 的暂停仍走各自入口
+  （`approve` / `submit` / `signal` / `recover`），不混用。
+- **协作式，不抢杀**：每条 run 一份共享令牌 `engine::Pause`（`Arc<AtomicBool>`），
+  daemon 控制方法置位/清除；worker 只在**派发边界**检查——`Engine::exec_node`
+  入口（所有节点派发前）与 `Executor::task` 的重试循环、subflow 的重试循环
+  （下一次 attempt/child 之前）。检查命中时引擎写 `run.paused(reason=manual,
+  node=None, wait_id=None, …)` 并把控制权交回 `drive`，正在执行的调用一律
+  让它结算完；`run.paused` 只写一次，重复 `drive` 不会重复记事件。
+- **暂停不写节点事件**：检查发生在 `node.started` 之前，所以暂停投影里没有
+  多出来的在飞节点；恢复时 `seed` 只播种已结算节点，暂停点之前的节点成功
+  输出原样复用，不重跑。
+- **继续**：`drive` 见到 `paused(manual)` 且令牌已清时写 `run.resumed` 并从
+  暂停处继续；令牌还在则原样返回暂停视图。暂停状态落盘后 daemon 重启也保持
+  `paused(manual)`，令牌不持久化（重启后本来就没有请求在飞），`continue`
+  清一个已经为假的令牌即可继续。
+- **子 run 共享令牌**：父 run 的暂停会让子 run 也停在它的派发边界，父投影
+  带 `child_run`；继续时同一个令牌被清掉，`advance_child` 把子 run 跑到终态
+  再续父图。`cancel` 优先于暂停：先清暂停令牌再落 `cancelled`。
+
+### 9. 编排日志（`flows.log`）
+
+v4 运行时是 `flows.log` 的唯一写入端（v1 删除后不再有第二个写者），文件在
+`<logs>/flows.log`，行格式沿用 ADR-0022 的 `<stamp> <LEVEL> <source> <message>`，
+source 固定 `flows`。`daemon/blocking.rs` 的 `LogBase::Flow` tail 与
+`GET /api/v1/flows/logs?level=` 直接按这份文件读，所以级别列不能改形状：
+
+- **写入点**：run 起点（flow/run/trigger 三要素）、pause/continue/cancel/recover
+  被接受、触发开火与被跳过（含原因）、恢复跳过（`fail_orphan`）、worker 起不来。
+  消息是给人读的审计线，不参与控制逻辑；
+- **fail-open**：`LogSink` 打不开只记一条平台 warn，daemon 照常启动；写失败也
+  只降级成平台 warn，不把控制动作连带失败；
+- **读**：`GET /api/v1/flows/logs?lines=&level=` 复用平台 `tail_log`（与
+  `GET /api/v1/logs` 同一份行过滤）；控制方法 `flow.logs` 继续走 blocking tail
+  路径，只读文件；
+- **清空**：`DELETE /api/v1/flows/logs` → `flow.logs.clear` → v4 sink 的
+  `reset()`：先关句柄再删文件/轮转，然后重新打开；daemon 里已经拿着的写端不
+  会出现「删了还在写」（#262）。
+
+### 10. 清空运行数据
+
+`flow.runs.clear`（`{flow?}`）落到 `FlowRuntime::clear_finished`：删除**终态**
+run 的 journal 与 `<run>.flow.json` 文档快照，返回 `{deleted, skipped}`。
+`running / queued / paused` 的 run 保留并计入 `skipped`——正在推进的 journal
+删不得；终态但文件删不掉（Windows 上句柄未释放是典型原因）的也计入
+`skipped` 并写一条 `flows.log`。终态但线程还没被 `reap` 回收的 run 先 join
+再删，和单条 `delete` 同一条顺序。
+
+HTTP 两个入口共用这个方法：`DELETE /api/v1/runs`（全部 flow）与
+`DELETE /api/v1/flows/{id}/runs`（按流）。按流清空只处理那条流，别的流既不
+删也不报。
+
+### 11. 触发器开关（armed）
+
+「启用/停用」在 v4 是每条 flow 的旁路配置：`<data>/flows/<id>.config.json`，
+内容 `{"triggers_armed": bool}`，**文件不存在 = 启用**。定义是编辑器保存的
+artifact，开关是操作员的本地状态，分两个文件，保存定义不会把「已停用」冲掉。
+`.config` 后缀因此是 flow id 的保留名，`FlowStore` 的 id 规则会拒绝它，定义与
+配置同目录也不会互相覆盖。
+
+- roster `GET /api/v1/flows` 每行带 `armed`；`FlowStore::list` 不读配置，
+  daemon 的 `flow.defs` 投影时补。读失败按启用处理并记 warn（fail-open）。
+- 控制方法 `flow.def.arm`（`{id, armed}`）/ HTTP `PUT /api/v1/flows/{id}/armed`
+  原子写配置文件，然后 `flows_changed()` 让调度器下一轮重扫。
+- 调度器重扫时跳过 `armed = false` 的 flow：不武装它的触发器，已武装的随
+  「整体替换」被移除；重新启用后按 `next_after(now)` 重新武装，停机期间错过的
+  照旧不补跑。手动 `POST /api/v1/runs` 不读这个开关，一直可用。
+
+## 后果
+
+- `src/flow` 的 `#[allow(dead_code)]` 在控制面接线后删除；
+- 控制面读走内存投影、写走控制方法；HTTP 层不持有 daemon 状态；
+- 旧的 `orchestrate` 引擎、v1 路由、v1 编辑器与 `flow.steps` 配置随 P4 删除；
+- 崩溃恢复测试从「注入 crash 点」改为「真杀 daemon + 重启」：v4 的恢复依据
+  只有 journal 与文档快照，没有进程内状态可注入。

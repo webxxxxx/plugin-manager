@@ -90,15 +90,9 @@ mod tests {
             ("profile", _) => "auto",
             ("log_level", _) => "info",
             ("close_action", _) => "tray",
-            ("flow_runs_store", _) => "file",
             ("flow_journal_fsync", _) => "tick",
             ("flow_journal_on_exceed", _) => "pause",
-            ("flow_retention_loop_items", _) => "failed",
-            ("flow_retention_step_output", _) => "keep",
-            ("flow_retention", _) => "on",
             ("host_blocking_threads", _) => "2",
-            ("flow_retry_attempts", _) => "3",
-            ("flow_target_concurrency", _) => "svc:4",
             (_, Kind::Enum) => unreachable!("every enum key is listed above"),
             (_, Kind::Bytes) => "1048576",
             (_, Kind::Seconds) => "60",
@@ -113,7 +107,6 @@ mod tests {
                 }
             }
             (_, Kind::PasswordHash) => "pbkdf2-sha256$10000$c2FsdA==$aGFzaA==",
-            (_, Kind::Text) => "text",
         }
     }
 
@@ -152,10 +145,9 @@ mod tests {
             // `max_package_bytes` is a policy cap the operator may raise (a
             // package over it can never be installed), not detail derived from
             // the memory budget (#290).
-            // Two policy caps are operator choices, not budget-derived detail:
-            // a package over `max_package_bytes` can never be installed (#290),
-            // and `flow_queue` is the orchestration queue bound (#490).
-            let policy_cap = matches!(entry.key, "max_package_bytes" | "flow_queue");
+            // One policy cap is an operator choice, not budget-derived detail:
+            // a package over `max_package_bytes` can never be installed (#290).
+            let policy_cap = matches!(entry.key, "max_package_bytes");
             let derived = (entry.key.starts_with("max_") && !policy_cap)
                 || (entry.key.ends_with("_queue") && !policy_cap)
                 || entry.key.ends_with("_stack_bytes")
@@ -168,14 +160,6 @@ mod tests {
                 );
             }
         }
-    }
-
-    #[test]
-    fn the_retry_backoff_label_says_upper_bound() {
-        let entry = conf_keys()
-            .find(|entry| entry.key == "flow_retry_backoff_max_ms")
-            .expect("flow_retry_backoff_max_ms");
-        assert_eq!(entry.label, "重试退避上限");
     }
 
     #[test]
@@ -225,7 +209,6 @@ mod tests {
                 entry.key
             );
         }
-        assert_eq!(enum_options("flow_runs_store"), &["file"]);
     }
 
     #[test]

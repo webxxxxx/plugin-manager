@@ -10,7 +10,6 @@
 | `plugins/` | 已安装插件页、列表与行操作、上传/安装、配置表单、日志、导出/快捷方式 |
 | `catalog/` | 可安装/待更新视图的渲染、store RPC、详情弹框、README/changelog Markdown |
 | `flows/` | 编排页、流行、定义/触发器编辑器、运行记录与运行详情 |
-| `editor/` | 节点编辑器全屏层：按服务分组的能力目录、start/step/end 画布与手动起止连线、子流红框展开、schema 表单检查器、连接校验与保存 |
 | `editor-v4/` | flow/2.0 编辑器：P2-A 的 schema/model/mapping/validate 数据层，P2-B 的画布、检查器、映射编辑与运行面板（transport 归 P4）；画布/检查器 view 为纯字符串，编辑器状态在 interaction 里 |
 | `settings/` | 设置面板、插件根目录、关于/信任、检查更新 |
 
@@ -33,20 +32,6 @@
 - 会禁用按钮的操作必须在失败/超时后把按钮恢复（触发对话框用的是 `finally`）。
 
 `check-console.mjs` 的 `management-requests-are-bounded` / `timeouts-are-not-a-dead-session` / `trigger-buttons-recover` 守住这几条；新增直接 `fetch` 会变红。
-
-## 本地预览
-
-想直接用浏览器打开看布局，运行：
-
-```sh
-node tools/assemble-console.mjs --preview
-```
-
-然后打开 `../preview.html`。它用相对路径 `<link>` / `<script src>` 引用这里的模块文件，不经过拼装；`../preview/mock.js` 在 `file://`（或带 `?preview=1`）下把 `/api/v1/services`、`/api/v1/flows`、`/api/v1/runs` 等接口换成示例数据。没有 mock 时 `boot()` 会因 `fetch` 失败停在登录页。
-
-- 改 CSS/JS 后刷新即可；改 body 片段或 `console.manifest.json` 顺序后要重跑 `--preview`。
-- mock 只覆盖首屏列表、编排列表/运行记录和流定义；配置/安装/删除等写操作会提示“未 mock”。
-- 生产页仍由 `minify-static` 生成单资产，不会加载 `preview/mock.js`。
 
 改完任一模块后：
 

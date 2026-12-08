@@ -224,8 +224,8 @@ svcd 可占用本机 CPU 的比例，键是 `cpu_budget_percent`（0..100，默�
 _Avoid_: CPU 配额（那是 cgroup 的量）、限速（那是调用级别的）、线程数
 
 **部署档（Deployment profile）**:
-flow 运行期预算的档位：`edge` / `pc` / `server`，键是 `svcd.conf` 的 `profile`，未设（`auto`）时按内存预算推导（<256 MiB edge、<2 GiB pc、否则 server）。档位给出一组硬上限（见 [flow IR 与 runtime 规格](docs/specs/2026-12-07-flow-ir-and-runtime.md) §23.3）：**`flow_parallel_steps`、`flow_max_steps_per_run`、`flow_journal_max_events`、`flow_journal_max_bytes`、`flow_cache_max` 这五个键**写超的值被夹取并在启动报告里记 `profile-cap`；文档的 `contract.limits` 超上限、或 `contract.requirements` 要求档位不保证的能力时，加载期拒绝（错误码 `flow.limit.*` / `flow.requirement.*`）。它不改内存预算（那是另一本账），也不是本机探测结果——代码里那个叫 `resources::ResourceProfile`，本词条对应的类型是 `profile::DeploymentProfile`。数值暂为 provisional，校准见 #747。
-_Avoid_: 资源档位、`MEM_LEVEL` 档位（那是编译期内存天花板）、机器档（那是 `ResourceProfile` 探测结果）
+v4 运行期的档位：`edge` / `pc` / `server`，键是 `svcd.conf` 的 `profile`，未设（`auto`）时按内存预算推导（<256 MiB edge、<2 GiB pc、否则 server）。档位给出一组硬上限（见 [flow IR 与 runtime 规格](docs/specs/2026-12-07-flow-ir-and-runtime.md) §23.3）：**`flow_journal_max_events`、`flow_journal_max_bytes` 这两个键**写超的值被夹取并在启动报告里记 `profile-cap`；文档的 `contract.limits` 超上限、或 `contract.requirements` 要求档位不保证的能力时，加载期拒绝（错误码 `flow.limit.*` / `flow.requirement.*`）。它不改内存预算（那是另一本账），也不是本机探测结果——代码里那个叫 `resources::ResourceProfile`，本词条对应的类型是 `profile::DeploymentProfile`。数值暂为 provisional，校准见 #747。
+_Avoid_: 内存预算（两回事）、资源档位
 
 **负载形状（Workload shape）**:
 `tiny | interactive | streaming`，决定内存预算怎么花（并发份额、单体份额、流与在途份额），不决定花多少。默认由量化后的预算推导（< 512 MiB → tiny，< 2 GiB → interactive，否则 streaming），`svcd.conf` 的 `workload` 可以显式覆盖；状态里标明它是「推导得到」还是「人工指定」。形状在收缩之后仍保持区分：连接数不再是份额，而是按不变量剩下的余量反推，所以**单体越小、同样预算放下的连接越多**（tiny 最多，interactive 单体最大），streaming 用更小的单体换更多长连接。
@@ -244,12 +244,16 @@ _Avoid_: 内存估算、容量模型、OOM 防护
 _Avoid_: 错误码、错误信息、异常
 
 **人工闸门（Human gate）**:
-step 的 `gate: true`：派发该 step 之前整条 run 进入 `paused`，控制面 `flow.approve <run> [--note]` 批准后对该节点持续有效（v4 只在该节点首次派发前停一次）。暂停不占 `flow_max_runs` 名额、不计入 `flow_max_run_secs`；`flow_pause_timeout_secs` 到期按取消处理。daemon 重启时暂停中的 run 保持暂停（v4；见 [ADR-0061](docs/adr/0061-human-wait-and-recovery.md)），运行中 run 的未知 in-flight 按 effect/idempotent 分流。暂停只停新派发，已派发的调用让其结算完。
+`task` 节点的 `policy.gate: true`：派发该节点之前整条 run 进入 `paused(gate)`，控制面 `flow.runs.approve <run> <wait_id>` 批准后对该节点持续有效。暂停不占 `flow_max_runs` 名额；daemon 重启时暂停中的 run 保持暂停。暂停只停新派发，已派发的调用让其结算完。见 [ADR-0061](docs/adr/0061-human-wait-and-recovery.md)。
+_Avoid_: 审批流、审批节点、断点
 
 **暂停（Paused）**:
-gate 等待中的 run 状态；不占 `flow_max_runs` 名额、不计墙钟，`flow.approve` 后回 `running`，`flow_pause_timeout_secs` 到期按取消处理。v4 的暂停 reason 是 `gate` / `wait_input` / `wait` / `interrupted`，见 [ADR-0061](docs/adr/0061-human-wait-and-recovery.md)。
+run 的一种状态，`pause_reason` 区分 `gate` / `wait_input` / `wait` / `interrupted` / `manual`。不同原因走不同入口恢复：gate 用 `flow.runs.approve`，human/wait 用 `flow.runs.submit` / `flow.runs.signal`，interrupted 用 `flow.runs.recover`，manual 用 `flow.runs.continue`。见 [ADR-0061](docs/adr/0061-human-wait-and-recovery.md) 与 [ADR-0065](docs/adr/0065-flow-control-plane-runtime.md)。
 _Avoid_: 挂起、阻塞、等待队列
-_Avoid_: 审批流、审批节点、断点
+
+**操作员暂停（Manual pause，v4）**:
+操作员经控制方法 `flow.runs.pause`（HTTP `POST /api/v1/runs/{id}/pause`）把一条 `running` 的 run 停成 `paused(manual)`：只停新派发，已派发的调用继续收尾，暂停在下一个派发边界生效且只写一次 `run.paused`。只有 `paused(manual)` 的 run 能被 `flow.runs.continue`（HTTP `POST /api/v1/runs/{id}/continue`）继续；其它暂停原因走各自入口，其它状态 409。继续写 `run.resumed` 并从暂停处恢复派发，已完成节点不重跑。暂停/继续都是异步接受（202），以 run 投影为准；daemon 重启后 manual 暂停保持 `paused`，仍可继续。子 run 共享同一个暂停令牌。
+_Avoid_: 挂起、冻结、强杀
 
 **等待令牌（wait_id，v4）**:
 `human` / `wait` / gate 每次暂停发的一次性令牌：`<node>#<attempt>`，gate 是 `<node>#gate`。提交/批准/信号按它幂等：首次获胜，已关闭的令牌返回当前视图，未知令牌拒绝 `stale_wait`。
@@ -272,52 +276,35 @@ _Avoid_: 父暂停复制、子 run 代理
 _Avoid_: 关闭、重启（那是进程生命周期）、空闲调度（seam 不做调度）
 
 **根 run（Root run）**:
-没有 `parent_run` 的 run：能力入口、手动触发、定时触发。只有根 run 计入 `flow_max_runs`；子 run 不占这条名额，但仍受 `flow_queue` 与每流上限约束（[ADR-0044](docs/adr/0044-subflow-admission-and-depth.md)）。
+没有父 run 的 run：手动起跑或触发器起跑。只有根 run 计入 `flow_max_runs`；`subflow` 节点产生的子 run 不占这条名额。
 _Avoid_: 顶层 run、主 run
 
 **子流（Subflow）**:
-一条 flow 的 step 以另一条 flow 的入口能力为 target 时，这次调用就是子流：复合服务与普通服务不可区分，所以可以继续嵌套。子流是独立的 run（自己的预算/并发/journal 与保留/取消），记录里用 `parent_run`/`parent_step` 指回父；父取消或父 step 超时会级联取消子 run。子 run 是「第几次派发」还由 `parent_attempt`、`parent_item`、`parent_round` 区分——父 step 派发前先把预分配的 child run id 与这组坐标写进自己的 `step.dispatched`，恢复按它认 child，不按 step 反查历史。详见 [docs/flow-subflows.md](docs/flow-subflows.md)。
+`subflow` 节点用同一份 `uses`/绑定机制起另一条 flow：它不是注册表里的服务，子 run 有独立的 journal 与暂停令牌，记录里用 `parent_run`/`parent_step`/`parent_attempt` 等坐标指回父；父取消或父节点超时会级联取消子 run。详见 [docs/flow-subflows.md](docs/flow-subflows.md)。
 _Avoid_: 子图、内联子流程、嵌套 flow 语法
 
 **子运行（Child run）**:
-被父 run 的一个 step 调起来的 run。终态与父 step 的关系见 [docs/flow-subflows.md](docs/flow-subflows.md) 的失败表；子 run 被取消不反推父 run 状态。子 run 不计入 `flow_max_runs`（只数根 run），但仍受队列与每流上限约束；调用链静态深度上限 8 见 [ADR-0044](docs/adr/0044-subflow-admission-and-depth.md)。
+被父 run 的 `subflow` 节点调起来的 run。终态与父节点的关系见 [docs/flow-subflows.md](docs/flow-subflows.md) 的失败表；子 run 被取消不反推父 run 状态。子 run 不计入 `flow_max_runs`；调用链静态深度上限 8 见 [ADR-0044](docs/adr/0044-subflow-admission-and-depth.md)。
 _Avoid_: 子任务、子作业
 
-**步骤缓存（Step cache）**:
-step 的 `cache: true`：只读、无 stream 的步骤按 (target, 解析后的输入, 服务 binding) 的内容哈希复用输出——命中不派发、不耗预算与 target 名额；只有**整步全部命中**才在记录里记 `cached`（混合 loop 不算）；条目在 `<data>/flow-cache/<前两位>/<hash>.json`，超过 1 MiB 不缓存，超过 `flow_cache_max` 按最久未用淘汰。写能力在加载期拒绝，`repeat` / `stream` 不能与 `cache` 同用。
+**节点缓存（Node cache）**:
+`task` 节点的 `policy.cache.ttl_ms`：只读、无 stream 的调用按 (uses, 解析后的输入, 绑定) 复用输出；写能力在加载期拒绝，`region` / `stream` 不能与 cache 同用。进程内缓存，条目随 run 结束释放。
 _Avoid_: 记忆化、结果缓存、预计算
 
 **journal（运行日志）**:
-每条 run 一个或多个 append-only 事件段 `<data>/flow-runs/<id>.journal.<first_seq>.jsonl`，加 `<id>.journal.meta` 与 `<id>.snapshot.<seq>.json`；step 输入/输出走 blob，journal 只存 `sha256:` 引用。v3 里它是权威状态，`<run>.json` 是从它重建的只读快照（ADR-0055）。store/reader 见 #691；#692 已把 writer/reader 接进引擎（启动恢复、`flow.recover`、通知 outbox），run 行为切到 journal；`flow.resume` 也在 #693 改成 journal 驱动，compact 删掉的前缀从 snapshot 继承（#697）；v2 checkpoint 的代码、配置、管理工具与控制台展示已在 #695 删除，旧目录不读不写。
+每条 run 一个或多个 append-only 事件段 `<data>/flow-runs-v4/<id>.journal.<first_seq>.jsonl`，加 `<id>.journal.meta` 与 `<id>.snapshot.<seq>.json`；节点输入/输出走 blob，journal 只存 `sha256:` 引用。它是 run 的权威状态：启动时从 journal 恢复，控制面与控制台只是投影（ADR-0055 / ADR-0065）。删除/清空运行数据时 journal、起跑文档快照与无人引用的 blob 一起删。
 _Avoid_: 日志（`flows.log` 是审计线）、checkpoint
 
-**保留与 prune（Retention / prune）**:
-run 终态或 loop 成功边界按策略释放 output：`flow_retention_loop_items`（`all` / `failed` / `none`，默认 `failed`）管 loop item，`flow_retention_step_output`（`keep` / `drop`，默认 `keep`）管 step output；流级 `flow.retention` 与 step 级 `retention` 对象逐层覆盖。删除只写 `output.pruned` 事件做逻辑删除，blob 由 store 的 GC 按「owner 是否被 prune」回收；没有引用计数表。`flow_retention = off` 是调试用的 no-prune 开关（#694）。
-_Avoid_: 引用计数、TTL 删除、checkpoint 清理
-
-**逻辑删除（`output.pruned`）**:
-一条 `output.pruned{scope: run|step|item, step, item, output, reason}` 事件：journal 照留，只标记这个 output 不再可继承。`flow.resume --from` 需要被删的输出时拒绝 `output_pruned`；`flow.replay --verify` 在 `pruned` 列列出（#694）。
-_Avoid_: 删事件、静默 null
-
 **恢复（Recovery）**:
-重启后**同一条 run 继续**：run id 不变，journal 续写；`queued` 重新入队、`paused` 恢复等待、`running` 的未知 step 按 `effect` / `idempotent` 分流。它不是 `flow.resume`——那是重跑、产出新 run（ADR-0055）。重启不再把 active run 标 failed：带 journal 的 run 从 journal 接回去（#692）。
+重启后**同一条 run 继续**：run id 不变，journal 续写；`queued` 重新入队、`paused` 恢复等待、`running` 的未知节点写成 `paused(interrupted)` 等操作员裁决（`flow.runs.recover`）。重启不把带 journal 的 run 标 failed。
 _Avoid_: resume、重连、重启
 
-**重跑（Rerun / Resume）**:
-`flow.resume <run> [--from <step>] [--force]`：从一条**已结束** run 的持久状态继续，产出**新 run**（`resumed_from` + `resumed_step`），旧记录只读。带 `--from` 时从任意有持久状态的 step 往下重跑：上游复用 mapped output，下游闭包重算；不带 `--from` 时沿用「失败/中断的那步往下」。binding 变了、或非幂等写没 `--force` 都会拒绝。重跑会绕过 step 缓存，否则旧缓存会让重跑变成空操作。v3 从 journal 读上游输出
-（#693），compact 删掉的前缀从 snapshot 继承（#697），不再依赖 checkpoint；loop/repeat 不再是「不可恢复点」，`--from step#item` 从某一项继续。
-_Avoid_: 回滚、原地重跑、重试一次
-
-**target 名额（Target slot）**:
-按 target 服务计的进程级在途调用上限（`flow_target_concurrency = svc:4,other:8`，默认不限）。名额只由在途调用持有：满了就不派发，step 留在 Pending、不占 `flow_parallel_steps`、不失败；完成/超时/取消时释放。等待者不持名额，所以跨 target 不会成环。
-_Avoid_: 限流、速率限制、并发池
-
 **失败策略（Failure policy）**:
-step 的 `on_error`：`fail`（默认）让失败按 join 与 run 终态传播；`continue` 仍把 step 记为 Failed、输出仍缺席、下游 join 仍按 Failed 判，但**不再让 run 因此失败**（`partial` 为 true）；入口 step 不能用 `continue`。loop 的 `max_failures` 是同一策略在 item 级的形态：容忍的失败在输出里占 null 位，超过上限才让 step 失败。有入口的流同样适用：`capability` 只决定返回值是哪个步骤，不赦免任何 `fail` 步骤（[ADR-0045](docs/adr/0045-failure-authority-is-on-error.md)）。
-_Avoid_: 忽略错误、吞异常、可选步骤
+节点公共字段 `on_error`：`fail`（默认）让失败沿边与 run 终态传播；`continue` 仍把节点记为 Failed、输出缺席，但**不再让 run 因此失败**（`partial` 为 true）。`region` 的 `max_failures` 是同一策略在 item 级的形态：容忍的失败在输出里占 null 位，超过上限才让 region 失败（[ADR-0045](docs/adr/0045-failure-authority-is-on-error.md)）。
+_Avoid_: 忽略错误、吞异常、可选节点
 
 **重试（Retry）**:
-编排对可重试失败类别的有限重放。资格由类别决定（`Retry::Never` 不重放），安全门强制（只有 `Read` 或幂等写才自动重试）；生效次数 = step 的 `retry.attempts` > stream 的默认 1 > 全局 `flow_retry_attempts`（默认 3）；退避 = 类别建议值 → step 的 `retry.backoff_ms` 覆盖 → 全局 `flow_retry_backoff_max_ms` 夹帽（默认 5000ms）。每次重试都算一次 run 预算与一次 `attempts`。
+对可重试失败类别的有限重放。资格由类别决定（`Retry::Never` 不重放），安全门强制（只有 `Read` 或幂等写才自动重试）；次数与退避来自节点的 `policy.retry`（`attempts` / `backoff_ms`），stream 调用默认 1 次。每次重试都算一次 `attempts`。
 _Avoid_: 自动恢复、补偿、重排
 
 **健康（Health）**:
@@ -465,8 +452,12 @@ _Avoid_: 端口探活、健康检查（那是 status/probe 的事）
 _Avoid_: 把能力值叫成回复信封 / payload
 
 **流（Flow）**:
-一组步骤及其依赖关系，加上每步的输入输出映射；它是一份可被包装成服务的编排定义，存储在 `<data>/flows/<id>.json`（`services.d` 里的旧 flow 仍可读，`flow migrate` 搬到新目录）。
-_Avoid_: 工作流、pipeline；也不要拿「编排」当名词用——编排是动作，流是定义
+`flow/2.0` 定义，存储在 `<data>/flows/<id>.json`：节点图、`uses` 绑定、契约与触发器。加载期校验并编译出 Plan；运行期每条 run 一条线程推进，journal 是权威。flow 不是注册表里的服务（ADR-0057 / ADR-0065）。
+_Avoid_: 工作流、pipeline（英文可用 workflow）；复合服务（v1 的模型，已删除）
+
+**节点（Node）**:
+flow 图里的一项，`kind` 有 `task`（`uses` 调用）、`value`（只求值 `out`）、`region`（对数组/区域跑子图，含 loop）、`subflow`（跑另一条 flow）、`recursion`（受 `contract.recursion` 约束的自调用）、`human`（人工表单/闸门）、`wait`（等信号/超时）与 `opaque`（编辑器保留未知节点）。节点公共字段是 `id` / `join` / `on_error` / `extensions`；`task` 另有 `in`/`out`/`policy`（timeout/retry/cache/gate/stream）。
+_Avoid_: 步骤、step（v1 的名字）、任务（`task` 只是其中一种 kind）
 
 **能力绑定（Capability binding）**:
 `flow/2.0` 里把 `task.uses`（`<capability>@<major>`）解析到具体 provider 的清单：`{"<capability>@<major>": {"provider": "<provider id>"}}`。run 起点一次解析、写进 `run.bound`，飞行中不替换；缺失绑定或 provider 未注册就明确失败，不落默认 provider。P5 之前不做 fallback，免费实现不会静默换成付费。见 [ADR-0058](docs/adr/0058-capability-router.md)。
@@ -484,26 +475,12 @@ _Avoid_: 把 layout 放进 `flow` 段、把布局当语义
 `GET /api/v1/flows/{id}/definition` 返回的整份文档内容哈希（`sha256:...`），用于 `If-Match`。替换已有流时必须带当前 revision；新建可以省略。见 #626。
 _Avoid_: ETag、版本号（`version` 是定义里的作者版本，不是这个）
 
-**步骤（Step）**:
-流图里的一个节点：目标 `<service>.<capability>`、输入映射、可选输出映射、`needs` 与 `join`（以及 `when` / `loop`）。步骤 id 进 JSON Pointer，charset 与 service id 相同。步骤的 `/reply` 是能力值：内置与复合入口直接给值，插件的 MCP 工具结果由 daemon 投影（`structuredContent` 优先、单 text 按 JSON、`isError` 即失败）。步骤的 data 事件策略（`stream`）见 [docs/flow-streams.md](docs/flow-streams.md)。
-
-省略 `target` 的步骤是**值节点**：不派发调用，只求值 `output`，结果就是它的值；不占并发名额、不计调用预算、不参与依赖，唯一失败是表达式错（[ADR-0046](docs/adr/0046-value-nodes.md)）。`input` / `timeout` / `stream` / `retry` / `gate` / `repeat` / `loop` / `cache` 只对调用步骤有意义，值节点带上它们会被加载期拒绝。
-_Avoid_: 节点、任务、stage
-
-**collect / fold**:
-step 把调用期间收到的 data 事件折成单值的两种 `stream.mode`：`collect` 收集成有界数组；`fold` 用 `/acc` 与 `/chunk` 两个表达式归约。省略 `stream` 时只记录事件、不改输出。边界、失败口径与示例见 [docs/flow-streams.md](docs/flow-streams.md)。
-_Avoid_: 收集模式 / 聚合模式（用 `stream.mode`）
-
 **调用方数据目录（Caller data directory）**:
 builtin `file` / `script` 在没有配置时的默认根：流调用是 `<data>/flows/<flowId>/data`，插件调用是 `<data>/plugins/<pluginId>/data`（插件→builtin 反向调用尚未开放）。首次调用时创建，删除流或卸载插件不清理。外部调用（MCP / CLI / API）没有这个目录，只有 `<data>/temp` 与 `file_roots` / `script_allow` 的追加项。
 _Avoid_: 工作目录（那是 `script.run` 的 cwd）、沙箱根
 
-**入口（Entrance）**:
-流对外的 0/1 个同步能力。有入口的流可被 `tools/call` 调用，没有入口的流只能被触发器启动。
-_Avoid_: 端口、endpoint
-
 **编辑器模型（Editor model）**:
-v4 编辑器的唯一数据模型：直接持有磁盘上的 `flow/2.0` 文档（`graph.nodes/edges`、`uses`、`layout`），没有 `flow.steps` 或第二套内部结构。`toJSON()` 可保存，`contentJSON()` 去掉 `layout`/`meta`/`extensions`（与内容哈希一致）。见 [ADR-0059](docs/adr/0059-editor-model-and-mapping-layer.md)。
+v4 编辑器的唯一数据模型：直接持有磁盘上的 `flow/2.0` 文档（`graph.nodes/edges`、`uses`、`layout`），没有 v1 的步骤文档或第二套内部结构。`toJSON()` 可保存，`contentJSON()` 去掉 `layout`/`meta`/`extensions`（与内容哈希一致）。见 [ADR-0059](docs/adr/0059-editor-model-and-mapping-layer.md)。
 _Avoid_: 编辑器状态、第二套 schema
 
 **参数映射数据层（Mapping layer）**:
@@ -511,48 +488,28 @@ v4 编辑器里处理 `in`/`out`/`when` 值的纯数据层：构造字段选择�
 _Avoid_: 绑定（binding 是 `uses` → provider 的解析）、模板
 
 **映射（Mapping）**:
-用值文法构造的输入/输出对象；引用写作 `{"$from": "<RFC 6901 JSON Pointer>"}`。v1 的根是 `/input`、`/const/<name>`、`/steps/<id>`（输出映射另有 `/reply`）；v4（`flow/2.0`）是 `/input`、`/params`、`/const`、`/nodes/<id>/out`，输出映射另有 `/reply`，见「参数映射数据层」。`$map` / `$filter` 在数组上逐项求值；`/item` 与 `/index` 只在逐项表达式里可见（`$map`、`$filter`、`$reduce.each`、loop 的 filter/input），`/acc` 只在 `$reduce.each` 与 `stream.fold` 里可见。`$flatten` 把「数组的数组」拍平一层（元素必须是数组，不是就失败）：`scenes` 步骤对每个章节 loop 一次后，输出是「每章一个场景数组」，`{"$flatten": [{"$from": "/steps/scenes/output"}]}` 才把它摊成一个场景数组，下游 loop 才能按单个场景迭代。`$concat` 拼接字符串，`$join` 用分隔符连接字符串数组，`$reduce` 对数组折叠（`/acc` 可见，每轮 acc ≤1 MiB）；三者与全部算子的形状/失败码见 [docs/flow-expressions.md](docs/flow-expressions.md)。
+用值文法构造的输入/输出对象；引用写作 `{"$from": "<RFC 6901 JSON Pointer>"}`，根是 `/input`、`/params`、`/const`、`/nodes/<id>/out`，输出映射另有 `/reply`，见「参数映射数据层」。`$map` / `$filter` 在数组上逐项求值；`/item` 与 `/index` 只在逐项表达式里可见（`$map`、`$filter`、`$reduce.each`、region 的 filter/input），`/acc` 只在 `$reduce.each` 与 `stream.fold` 里可见。`$flatten` 把「数组的数组」拍平一层（元素必须是数组，不是就失败）；`$concat` 拼接字符串，`$join` 用分隔符连接字符串数组，`$reduce` 对数组折叠（`/acc` 可见，每轮 acc ≤1 MiB）；三者与全部算子的形状/失败码见 [docs/flow-expressions.md](docs/flow-expressions.md)。
 _Avoid_: 模板、绑定
 
-**条件（Condition）**:
-step 的布尔守卫；false 让该步 skipped，求值失败让该步 failed。
-_Avoid_: 分支节点（v1 没有分支节点）、if 节点
-
-**循环（Loop）**:
-对数组的 for-each，项数受 `loop.max` 约束；循环体是单个 step。`loop.parallel`（1..=64，默认 1）决定同时在途的 item 数：大于 1 时各 item 的完成顺序不定，输出仍按 item 顺序；每个 item 计入 `flow_parallel_steps` 与 run 预算，单项失败按 `retry` 重试、重试耗尽才计入失败。`loop.max_failures`（0..=max，默认 0 = fail-fast）容忍少量 item 永久失败：容忍的失败在输出里占 null 位，失败数超过上限才 fail-fast 取消其余在途 item。`parallel > 1` 时副作用的发生顺序不再等于 item 顺序。
-_Avoid_: 迭代器、foreach 节点、批处理
-
-**条件循环（Repeat）**:
-step 的 `repeat`：同一个能力重复调用，每轮结算后求值 `until`（`/reply` 可见），真则停；输出是最后一轮的 reply，`max`（1..=1000）是轮数上限，到上限仍不成立判 `ImplementationError`；`interval_ms`（0..=60000）是两轮之间的等待。循环体只能是这一个 step，不能与 `loop` / `stream` 同用。
-_Avoid_: while、until 循环、轮询节点
-
-**复合服务（Composite service）**:
-用一条流实现的服务。对监督、注册表与各个对外面来说，它与普通服务没有区别，因此可以被再次组合。
-_Avoid_: 复合插件（会被误读成一种新的 `kind`）
-
 **运行（Run）**:
-一条流的一次执行，身份是 `r-<boot_ms>-<pid>-<seq>`；状态 queued → running → succeeded/failed/cancelled，`partial` 是记录标志而不是终态。
+一条 flow 的一次执行，身份是 `run_id`；状态 queued → running → paused（gate / interrupted / manual）→ succeeded / failed / cancelled。暂停原因决定恢复入口：gate 用 `flow.runs.approve`，interrupted 用 `flow.runs.recover`，manual 用 `flow.runs.continue`。run 的权威状态在 journal 里，控制面投影出 `RunView`。
 _Avoid_: 任务、job、实例
 
-**求值预算（Evaluation budget）**:
-一条 run 共享的表达式求值上界：节点访问数、数组元素扫描量，以及 `$reduce` 尺寸检查走过的序列化字节（[ADR-0047](docs/adr/0047-evaluation-budget.md)）。超限以 `implementation_error` 失败。它与 `flow_max_steps_per_run`（调用预算）是两笔账：值节点不派发调用、不计调用预算，但消耗求值预算。
-
 **运行记录（Run record）**:
-一次 run 的落盘形状（schema 1，`<data>/flow-runs/<run-id>.json`）：trigger、时间、步骤状态与输出预览（前 8 KiB）、错误与通知槽。内存 ring 只是最近记录的缓存。v3 里它是由 journal 重建的只读快照；v2 里它是记录本身。
+控制面从 journal 投影出的 `RunView`：run 状态、暂停原因/节点、`bindings`、节点状态与输出、错误与时间。`GET /api/v1/runs` 返回列表，`GET /api/v1/runs/{id}` 返回单条；删除/清空运行数据删的是 journal、起跑文档快照与 blob，不是另一份记录文件。
 _Avoid_: 日志（`flows.log` 是审计线）、checkpoint
 
-**运行预算（Run budget）**:
-一次 run 允许消耗的步骤调用数、输出字节数与墙钟秒数。默认 1024 次调用 / 8 MiB / 不限，分别由 `flow_max_steps_per_run` / `flow_max_bytes_per_run` / `flow_max_run_secs` 配置（#578）；与定义期的静态上限、循环的 `loop.max` 是三层。
-_Avoid_: 限流、配额
-
 **触发器（Trigger）**:
-让一条流在某个时刻运行的规则（`interval` / `cron` 定时，或手动触发）。
-_Avoid_: 定时任务、cron、调度
+`interface.triggers` 里一条调度规则，两种 `kind`：`schedule`（`cron` 是 6 段「秒 分 时 日 月 周」，`tz` 只接受固定偏移 `+HH:MM` / `-HH:MM`，缺省 UTC）与 `interval`（`every_secs` 取 1..=604800，不声明 `tz` / `cron`，按触发时刻起算一个完整周期）。daemon 每 30 秒或定义变更后重扫，到点起 run；触发没有调用方，所以每条 `uses` 必须恰好有一个 provider 声明该能力且契约主版本匹配，否则拒绝本次触发；停机期间错过的不补跑。cron 解析器是系统级能力（`platform::cron`）。见 [ADR-0065](docs/adr/0065-flow-control-plane-runtime.md)。
+_Avoid_: 定时任务；把 `cron` 当 kind（v4 里 `cron` 只是 `schedule` 的表达式字段）；调度（调度是执行动作）
 
-**汇合（Fan-in）**:
-多个并发调用如何合成一个结果：全成功、任一成功、法定数、尽力而为、无失败（succeeded
-或 skipped 放行，failed 拒绝）。
-_Avoid_: 聚合、join、reduce
+**触发器开关（armed）**:
+每条 flow 的旁路配置 `<data>/flows/<id>.config.json` 里的 `triggers_armed`：文件不存在 = 启用。停用只影响触发器（调度器重扫时跳过这条 flow，已武装的触发被移除），手动 `POST /api/v1/runs` 不受影响；重新启用后按当前时刻重新武装，停机期间错过的不补跑。`GET /api/v1/flows` 的 roster 行上的 `armed` 就是它；`flow.def.arm` / `PUT /api/v1/flows/{id}/armed` 写配置文件。定义与配置分文件保存，保存定义不会把开关冲回默认值。见 [ADR-0065](docs/adr/0065-flow-control-plane-runtime.md) §11。
+_Avoid_: enabled（那是服务启停）、暂停（那是 run 的状态）
+
+**编排日志（flows.log）**:
+v4 运行时独占写入的审计线文件 `<logs>/flows.log`：每行 `<stamp> <LEVEL> <source> <message>`（ADR-0022），source 固定 `flows`，记录 run 起点（flow/run/trigger）、暂停/继续/取消/恢复被接受、触发开火与跳过、恢复跳过与 worker 起不来。`GET /api/v1/flows/logs?lines=&level=` 复用平台日志的 tail 与级别过滤；`DELETE /api/v1/flows/logs` 走 v4 sink 的清空（先关句柄再删，Windows 上不会写进已删除的 inode）。打开失败是 fail-open，只记平台 warn。见 [ADR-0065](docs/adr/0065-flow-control-plane-runtime.md) §9。
+_Avoid_: 运行记录（journal 的投影）、svcd.log
 
 **放置（Placement）**:
 决定一个服务实例在哪个节点上运行。
@@ -563,15 +520,15 @@ _Avoid_: 调度（「调度」同时会被触发器占用，两个意思一律�
 _Avoid_: 设备型号、arch、ABI 版本号、白名单
 
 **reload（`svc reload`）**:
-重新扫描 `services.d`、`<data>/flows` 与插件目录并对账：新增的定义按 `enabled` 启动，删除的定义停掉并遗忘，修改的定义在下次 start 生效。daemon 也会按固定节奏（默认 5s，可配置）比对目录指纹自动做同一件事；`svc reload` 是手动立即触发。它不是 restart，不碰运行中的进程。
+重新扫描 `services.d` 与插件目录并对账：新增的定义按 `enabled` 启动，删除的定义停掉并遗忘，修改的定义在下次 start 生效。daemon 也会按固定节奏（默认 5s，可配置）比对目录指纹自动做同一件事；`svc reload` 是手动立即触发。flow 定义由 `FlowRuntime` 自己重扫，不经过这条路径。它不是 restart，不碰运行中的进程。
 _Avoid_: refresh、rescan（作为用户命令时）
 
 **MCP 出站（outbound MCP）**:
 svcd 作为**客户端**调用外部 MCP server 的能力：`mcp.tools` 取工具清单、`mcp.call` 调用工具。契约里只有这两个能力，工具不注册成能力；工具目录在编辑期发现，加载期与校验期不联网（ADR-0049）。
 _Avoid_: MCP 客户端插件、MCP 代理、聚合器
 
-**节点配置（flow 专属配置）**:
-跟着一条 flow 走的、不进 flow 定义的节点参数，放在与定义同目录的 `<id>.config.json`（MCP 的 url/headers/token 在这里）。它随 flow 生命周期存在，但**不属于 bundle**、不随分发走（ADR-0049）。
+**flow 旁路配置（flow config）**:
+跟着一条 flow 走、不进 flow 定义的宿主侧状态，放在与定义同目录的 `<id>.config.json`（目前只有 `triggers_armed`）。它随 flow 存在，但**不属于 bundle**、不随分发走（ADR-0049）。
 _Avoid_: 全局配置、服务配置、凭据表
 
 **回环（loop）**:
@@ -585,3 +542,15 @@ _Avoid_: 网关、代理、RPC 通道（会和 UI 的 `/plugin-ui/{id}/rpc` 混�
 **服务令牌（service token）**:
 宿主 spawn 一个插件时发给它的一次性随机票据（`SVCD_PLUGIN_TOKEN`），把「这条 stdio 属于哪个插件」变成可出示的授权。只活在这一次 spawn，重装/reload 即换新；不是页面 token（`/plugin-ui/{id}/{token}/` 那张），也不落盘。
 _Avoid_: API key、密码、会话、UI token
+
+**宿主桥（host bridge）**:
+run 线程与 daemon 事件循环之间的请求/回送通道：worker 发 `resolve` / `call`，事件循环用 `Supervisor` 派发 provider 调用，结果与数据块经 mpsc 回到 worker。`Supervisor` 只归事件循环所有，worker 从不直接持有它（ADR-0065）。
+_Avoid_: 回调、代理层、RPC
+
+**起跑文档快照（pinned doc）**:
+run 起跑时冻结在 journal 目录旁的 `<run>.flow.json`：恢复用的是这份快照，不是当前 `flows/` 里同 id 的文档。定义改了、删了都不影响已起的 run（ADR-0065）。
+_Avoid_: 缓存、草稿、迁移副本
+
+**事件环（feed ring）**:
+每条 run 最近 2048 条事件的进程内副本，SSE 用它做增量；journal 才是权威历史，环里缺口或 daemon 重启时回 journal 重放（ADR-0065）。
+_Avoid_: 事件队列、消息总线、缓存

@@ -7,20 +7,21 @@ use std::rc::Rc;
 
 use serde_json::{json, Value};
 
-use crate::flow::binding::ResolvedBinding;
+use crate::flow::binding::{Bindings, ResolvedBinding};
 use crate::flow::compile::{self, Plan};
 use crate::flow::doc::{Effect, FlowDoc};
 use crate::flow::engine::{
-    approve, cancel, drive, recover, signal, submit, Cancel, Drive, EngineError,
+    approve, cancel, drive, recover, signal, submit, Cancel, CapabilityRouter, Drive, EngineError,
+    Pause,
 };
 use crate::flow::event::{
     EventKind, NodeStarted, NodeSucceeded, RecoveryAction, RunBound, RunQueued,
 };
 use crate::flow::journal::{FsyncMode, JournalConfig, JournalLimit, JournalStore, OnExceed};
 use crate::flow::policy::{CallCache, Clock};
-use crate::flow::provider::stub::{decl, ScriptedProvider};
+use crate::flow::provider::stub::{decl, transient, ScriptedProvider};
 use crate::flow::provider::{CallContext, CallError, Provider, ProviderDecl, ProviderSet};
-use crate::flow::run::{NodeState, PauseReason, RunStatus};
+use crate::flow::run::{NodeState, PauseReason, RunError, RunStatus};
 use crate::flow::runlog::RunLog;
 use crate::flow::validate;
 use crate::platform::test_support::TempDir;
@@ -94,6 +95,7 @@ fn run_log(store: &JournalStore, bindings: Option<Value>) -> RunLog {
             flow: "demo".into(),
             version: "1.0.0".into(),
             input: None,
+            params: None,
             trigger: None,
             bindings,
         },
@@ -983,4 +985,216 @@ fn a_sequence_region_crashed_mid_body_is_redispatched() {
     assert_eq!(view.status, RunStatus::Succeeded);
     assert_eq!(calls.borrow().len(), 1);
     assert_eq!(view.nodes["t"].attempts, 2);
+}
+
+// ---- P4（#726）：操作员暂停（manual） ----
+
+/// 第一次 provider 调用返回前请求暂停；记录派发次数，用来断言「已派发的
+/// 调用收尾后不再发起下一次调用」。
+struct PauseOnFirstCall {
+    set: ProviderSet,
+    pause: Pause,
+    calls: usize,
+}
+
+impl CapabilityRouter for PauseOnFirstCall {
+    fn resolve(&mut self, uses: &str, bindings: &Bindings) -> Result<ResolvedBinding, RunError> {
+        self.set.resolve(uses, bindings)
+    }
+
+    fn call(
+        &mut self,
+        uses: &str,
+        binding: &ResolvedBinding,
+        input: &Value,
+        ctx: &mut CallContext<'_>,
+    ) -> Result<Value, CallError> {
+        self.calls += 1;
+        let reply = self.set.call(uses, binding, input, ctx);
+        // 只在第一次调用后请求暂停；恢复后的调用是「继续跑」的证据，不能
+        // 再次置位，否则紧接着的父派发边界又会被停住。
+        if self.calls == 1 {
+            self.pause.pause();
+        }
+        reply
+    }
+}
+
+fn two_task_doc() -> (FlowDoc, Plan) {
+    doc(
+        json!([
+            {"id": "first", "kind": "task", "uses": "echo@1"},
+            {"id": "second", "kind": "task", "uses": "echo@1"}
+        ]),
+        json!([{"from": "first", "to": "second"}]),
+    )
+}
+
+fn child_two_task_doc() -> FlowDoc {
+    validate::parse(json!({
+        "ir": "flow/2.0", "id": "child", "version": "1.0.0",
+        "contract": {}, "interface": {},
+        "graph": {
+            "nodes": [
+                {"id": "c1", "kind": "task", "uses": "echo@1"},
+                {"id": "c2", "kind": "task", "uses": "echo@1"}
+            ],
+            "edges": [{"from": "c1", "to": "c2"}]
+        }
+    }))
+    .expect("child doc")
+}
+
+#[test]
+fn an_operator_pause_stops_before_the_next_dispatch_and_resumes() {
+    let (doc, plan) = two_task_doc();
+    let dir = TempDir::new();
+    let store = JournalStore::new(&dir.0, config());
+    let mut log = run_log(&store, Some(bindings(&[("echo@1", "test:echo")])));
+    let mut set = ProviderSet::new();
+    set.insert(ScriptedProvider::new(
+        echo(),
+        vec![Ok(json!({"n": 1})), Ok(json!({"n": 2}))],
+    ));
+    let mut router = PauseOnFirstCall {
+        set,
+        pause: Pause::new(),
+        calls: 0,
+    };
+    let mut clock = FakeClock::new(AT);
+    let mut cache = CallCache::new();
+    let mut env = Drive::new(&mut clock, &mut cache, AT);
+    env.pause = Some(router.pause.clone());
+
+    let paused = drive(&mut log, &doc, &plan, &mut router, &mut env).expect("pause");
+    assert_eq!(paused.status, RunStatus::Paused);
+    assert_eq!(paused.pause_reason, Some(PauseReason::Manual));
+    // 暂停发生在派发边界：没有具体节点，也没有等待令牌。
+    assert_eq!(paused.pause_node, None);
+    assert_eq!(paused.wait_id, None);
+    // 已派发的节点成功；下一个节点连 `node.started` 都没写。
+    assert_eq!(paused.nodes["first"].state, NodeState::Succeeded);
+    assert_eq!(paused.nodes.get("second"), None);
+    assert_eq!(router.calls, 1);
+
+    // 令牌还在：再 drive 不派发、也不重复记暂停。
+    let again = drive(&mut log, &doc, &plan, &mut router, &mut env).expect("still paused");
+    assert_eq!(again.status, RunStatus::Paused);
+    assert_eq!(again.last_seq, paused.last_seq);
+    assert_eq!(router.calls, 1);
+
+    // 继续（清令牌）：写 run.resumed，从暂停处派发第二个节点，不重跑第一个。
+    router.pause.resume();
+    let resumed = drive(&mut log, &doc, &plan, &mut router, &mut env).expect("resume");
+    assert_eq!(resumed.status, RunStatus::Succeeded);
+    assert_eq!(resumed.nodes["first"].attempts, 1);
+    assert_eq!(resumed.nodes["second"].attempts, 1);
+    assert_eq!(router.calls, 2);
+}
+
+#[test]
+fn an_operator_pause_between_attempts_does_not_dispatch_the_next_attempt() {
+    let (doc, plan) = doc(
+        json!([{
+            "id": "t",
+            "kind": "task",
+            "uses": "echo@1",
+            "policy": {"retry": {"attempts": 2, "backoff_ms": 10}}
+        }]),
+        json!([]),
+    );
+    let dir = TempDir::new();
+    let store = JournalStore::new(&dir.0, config());
+    let mut log = run_log(&store, Some(bindings(&[("echo@1", "test:echo")])));
+    let mut set = ProviderSet::new();
+    set.insert(ScriptedProvider::new(
+        echo(),
+        vec![Err(transient("busy")), Ok(json!({"ok": true}))],
+    ));
+    let mut router = PauseOnFirstCall {
+        set,
+        pause: Pause::new(),
+        calls: 0,
+    };
+    let mut clock = FakeClock::new(AT);
+    let mut cache = CallCache::new();
+    let mut env = Drive::new(&mut clock, &mut cache, AT);
+    env.pause = Some(router.pause.clone());
+
+    let paused = drive(&mut log, &doc, &plan, &mut router, &mut env).expect("pause");
+    assert_eq!(paused.status, RunStatus::Paused);
+    assert_eq!(paused.pause_reason, Some(PauseReason::Manual));
+    // 第一次 attempt 的失败已落盘，第二次 attempt 没有再派发。
+    assert_eq!(paused.nodes["t"].attempts, 1);
+    assert_eq!(paused.nodes["t"].state, NodeState::Started);
+    assert_eq!(router.calls, 1);
+
+    router.pause.resume();
+    let resumed = drive(&mut log, &doc, &plan, &mut router, &mut env).expect("resume");
+    assert_eq!(resumed.status, RunStatus::Succeeded);
+    assert_eq!(resumed.nodes["t"].attempts, 2);
+    assert_eq!(router.calls, 2);
+}
+
+#[test]
+fn a_parent_pause_stops_the_shared_child_at_its_dispatch_boundary() {
+    let mut catalog = crate::flow::catalog::Catalog::new();
+    catalog.insert(child_two_task_doc());
+    let (parent, plan) = doc(
+        json!([
+            {"id": "start", "kind": "value", "out": {}},
+            // 被跳过的 task 只为声明 echo@1 绑定；子 run 继承父 run 的解析结果。
+            {"id": "warm", "kind": "task", "uses": "echo@1"},
+            {"id": "s", "kind": "subflow", "flow": "child"}
+        ]),
+        json!([
+            {"from": "start", "to": "warm", "when": false},
+            {"from": "start", "to": "s"}
+        ]),
+    );
+    let dir = TempDir::new();
+    let store = JournalStore::new(&dir.0, config());
+    let mut log = run_log(&store, Some(bindings(&[("echo@1", "test:echo")])));
+    let mut set = ProviderSet::new();
+    set.insert(ScriptedProvider::new(
+        echo(),
+        vec![Ok(json!({"n": 1})), Ok(json!({"n": 2}))],
+    ));
+    let mut router = PauseOnFirstCall {
+        set,
+        pause: Pause::new(),
+        calls: 0,
+    };
+    let mut clock = FakeClock::new(AT);
+    let mut cache = CallCache::new();
+    let mut env = Drive::new(&mut clock, &mut cache, AT);
+    env.catalog = Some(&catalog);
+    env.pause = Some(router.pause.clone());
+
+    // 父 run 在 subflow 节点里跑子 run；第一次子调用返回后令牌置位。
+    let paused = drive(&mut log, &parent, &plan, &mut router, &mut env).expect("pause");
+    assert_eq!(paused.status, RunStatus::Paused, "{paused:?}");
+    assert_eq!(paused.pause_reason, Some(PauseReason::Manual));
+    assert_eq!(paused.child_run.as_deref(), Some("r-1.s.1.child"));
+    assert_eq!(router.calls, 1);
+    let child_run = paused.child_run.clone().expect("child run");
+    // 子 run 与父共享令牌：停在 c2 的派发边界，c2 连 node.started 都没有。
+    let child = crate::flow::runlog::replay(&store, &child_run).expect("child journal");
+    assert_eq!(child.status, RunStatus::Paused);
+    assert_eq!(child.pause_reason, Some(PauseReason::Manual));
+    assert_eq!(child.nodes["c1"].state, NodeState::Succeeded);
+    assert!(!child.nodes.contains_key("c2"));
+    // 令牌还在：父子都不推进（calls 不涨）。
+    let again = drive(&mut log, &parent, &plan, &mut router, &mut env).expect("still paused");
+    assert_eq!(again.status, RunStatus::Paused);
+    assert_eq!(router.calls, 1);
+
+    // 继续：同一个令牌被清掉，子 run 先续跑到终态，父再收口到成功。
+    router.pause.resume();
+    let resumed = drive(&mut log, &parent, &plan, &mut router, &mut env).expect("resume");
+    assert_eq!(resumed.status, RunStatus::Succeeded, "{resumed:?}");
+    assert_eq!(router.calls, 2);
+    let child = crate::flow::runlog::replay(&store, &child_run).expect("child journal");
+    assert_eq!(child.status, RunStatus::Succeeded);
+    assert_eq!(child.nodes["c2"].attempts, 1);
 }

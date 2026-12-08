@@ -1290,8 +1290,10 @@
     open: open
   };
 
-  global.openFlowV4Editor = function () {
-    return open();
+  // 页面把「要打开的文档 + revision」从这里传进来；参数必须转交，否则
+  // 编排页打开已有流会得到空 demo 文档。
+  global.openFlowV4Editor = function (input, options) {
+    return open(input, options);
   };
   global.FlowV4EditorClose = close;
   global.FlowV4EditorExpressionHelp = expressionHelp;

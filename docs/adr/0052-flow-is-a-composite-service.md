@@ -2,8 +2,10 @@
 
 ## Status
 
-Accepted（2026-12-06）。**Superseded by [ADR-0056](0056-flow-is-a-workflow-ir.md)（2026-12-07）**：
-flow 的定位从「复合服务」改为「通用工作流 IR」。本 ADR 保留为历史决策；其中屏障式就绪、
+Accepted（2026-12-06）。**Superseded by [ADR-0056](0056-flow-is-a-workflow-ir.md)（2026-12-07）
+与 [ADR-0065](0065-flow-control-plane-runtime.md)（2026-12-08）**：flow 的定位从「复合服务」
+改为「通用工作流 IR」，v4 运行时更不再是注册表里的复合服务；v1 的 composite launcher
+与 `supervise::ops::flow*` 已在 #726 删除。本 ADR 保留为历史决策；其中屏障式就绪、
 `join` 只管准入、`on_error` 只管 run 终态、`partial` 只记录被容忍的失败、记录必须能独立
 解释 skip 这几条判据仍然有效，但「非目标」段不再作为格式设计的依据。
 

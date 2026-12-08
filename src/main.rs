@@ -46,8 +46,6 @@ mod face;
 mod flow;
 mod kernel;
 mod manage;
-#[cfg(feature = "flow")]
-mod orchestrate;
 mod platform;
 mod selfinstall;
 mod server;

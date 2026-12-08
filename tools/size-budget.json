@@ -5,9 +5,13 @@
       "production": 629,
       "total": 840
     },
+    "src/daemon/flow_runtime/mod.rs": {
+      "production": 1259,
+      "total": 1259
+    },
     "src/daemon/tests.rs": {
       "production": 0,
-      "total": 1572
+      "total": 1563
     },
     "src/face/blob.rs": {
       "production": 752,
@@ -20,6 +24,26 @@
     "src/face/routes.rs": {
       "production": 945,
       "total": 1182
+    },
+    "src/flow/engine/mod.rs": {
+      "production": 3614,
+      "total": 3614
+    },
+    "src/flow/engine/scheduler_tests.rs": {
+      "production": 1498,
+      "total": 1498
+    },
+    "src/flow/expr.rs": {
+      "production": 905,
+      "total": 1094
+    },
+    "src/flow/run.rs": {
+      "production": 717,
+      "total": 717
+    },
+    "src/flow/validate.rs": {
+      "production": 899,
+      "total": 1475
     },
     "src/selfinstall/plan.rs": {
       "production": 830,

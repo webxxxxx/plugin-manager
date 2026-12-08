@@ -15,6 +15,7 @@ pub mod config_doc;
 #[cfg(feature = "http")]
 pub mod config_edit;
 pub mod config_file;
+pub(crate) mod cron;
 pub mod features;
 pub mod host;
 pub mod limits;
@@ -23,6 +24,8 @@ pub mod log;
 pub mod paths;
 pub mod profile;
 pub mod resources;
+#[cfg(feature = "flow")]
+pub(crate) mod schedule;
 pub mod settings;
 pub mod storage;
 pub(crate) mod test_fault;

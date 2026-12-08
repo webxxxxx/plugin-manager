@@ -37,6 +37,8 @@ pub(crate) enum Endpoint {
     ConsoleWs,
     /// `/api/v1/flows/events`: 编排页的独立 SSE 通道。
     ConsoleFlowEvents,
+    /// `/api/v1/runs/{id}/events`: 一条 run 的事件流（P4，#726）。
+    RunEvents,
     /// A macro-declared API route, identified by its handler name.
     Api(&'static str),
     /// A macro-declared pre-body route, identified by its handler name.
@@ -357,12 +359,15 @@ fn compile_pattern(path: &'static str) -> Pattern {
     Pattern::Segments(Box::leak(segments.into_boxed_slice()))
 }
 
+mod sse;
+
 /// The complete route table: hand-written protocol rows plus the API face's
 /// macro rows. Built once; every request reads the leaked slice.
 fn specs() -> &'static [RouteSpec] {
     static BUILT: OnceLock<&'static [RouteSpec]> = OnceLock::new();
     BUILT.get_or_init(|| {
         let mut rows: Vec<RouteSpec> = MANUAL_SPECS.to_vec();
+        rows.extend(sse::SPECS.iter().copied());
         rows.extend(crate::face::api::route_defs().map(ApiRouteDef::spec));
         rows.extend(crate::face::prebody::route_defs().map(ApiRouteDef::spec));
         let leaked: &'static [RouteSpec] = Box::leak(rows.into_boxed_slice());
@@ -655,26 +660,6 @@ static MANUAL_SPECS: &[RouteSpec] = &[
         Body::Empty,
         Run::Inline,
         true,
-        0,
-    ),
-    row(
-        Endpoint::ConsoleWs,
-        Owner::Api,
-        GET,
-        Pattern::Exact(&["/api/v1/ws"]),
-        Body::Streamed,
-        Run::Inline,
-        false,
-        0,
-    ),
-    row(
-        Endpoint::ConsoleFlowEvents,
-        Owner::Api,
-        GET,
-        Pattern::Exact(&["/api/v1/flows/events"]),
-        Body::Streamed,
-        Run::Inline,
-        false,
         0,
     ),
     row(
@@ -1032,7 +1017,10 @@ mod tests {
             ("POST", "/api/v1/trust/demo", "DELETE"),
             ("POST", "/api/v1/export/demo", "GET"),
             ("GET", "/api/v1/import", "POST"),
-            ("PATCH", "/api/v1/flows/logs", "GET, DELETE"),
+            // v4 控制面：PATCH 只命中 /flows/{id}（DELETE）；run 的动作路由
+            // 只有 POST，GET 是 405 而不是 404。
+            ("PATCH", "/api/v1/flows/demo", "DELETE"),
+            ("GET", "/api/v1/runs/r-1/submit", "POST"),
             ("POST", "/api/v1/blobs/demo", "GET"),
             ("GET", "/api/v1/blobs/uploads", "POST"),
             ("PATCH", "/api/v1/blobs/uploads/demo", "GET, DELETE"),

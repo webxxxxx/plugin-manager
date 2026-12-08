@@ -152,9 +152,15 @@ fn serves_the_embedded_console() {
         html.contains("function confirmAction") && html.contains("alertdialog"),
         "deletes ask in the console dialog"
     );
+    // 只看插件列表的表头：编排页的运行记录表另有「运行」列。
+    let plugin_head = html
+        .split("id=\"thead\"")
+        .nth(1)
+        .and_then(|rest| rest.split("</thead>").next())
+        .unwrap_or_default();
     assert!(
-        html.contains(r#"<th scope="col">状态</th>"#)
-            && !html.contains(r#"<th scope="col">运行</th>"#),
+        plugin_head.contains(r#"<th scope="col">状态</th>"#)
+            && !plugin_head.contains(r#"<th scope="col">运行</th>"#),
         "the plugin list names the state column 状态"
     );
     // Entering the app and its config are separate entries: the name/tile opens
@@ -262,40 +268,49 @@ fn serves_the_embedded_console() {
             && !html.contains("tag click auto"),
         "the autostart cell is a switch, not a boot tag"
     );
-    // The 编排 tab is a page of the same shell (#501): hidden until
-    // /api/v1/flows answers, it lists the roster, edits a definition in a
-    // dialog and opens the run detail in a dialog; the row itself is not a
-    // click target (#536).
+    // 编排 tab 是同一个 shell 里的第二页（#726）：daemon 答得出 /api/v1/flows
+    // 才出现；它列 flow/2.0 定义、用 v4 编辑器打开、用 /api/v1/runs 起 run，
+    // run 详情走 run 级 SSE（fetch + Last-Event-ID）。v1 的定义 textarea、
+    // trigger/日志抽屉与 retry plan 都不该再出现在页面里。
     assert!(
         html.contains("id=\"pageFlows\"")
             && html.contains("id=\"flowPage\"")
             && html.contains("function probeOrchestration")
             && html.contains("/api/v1/flows")
             && html.contains("/api/v1/runs")
-            && html.contains("function openDefinition")
+            && html.contains("/flows/targets")
+            && html.contains("function openFlowDocument")
             && html.contains("/definition")
+            && html.contains("function openV4Editor")
             && html.contains("function deleteFlow")
-            && html.contains("?force=1")
+            && html.contains("undefined,'DELETE'")
+            && html.contains("function openRunDialog")
+            && html.contains("function loadStartContext")
+            && html.contains("function renderParamFields")
+            && html.contains("function renderBindingRows")
+            && html.contains("function usesList")
             && html.contains("function openRunDetail")
-            && html.contains("openRunDetail(flow.id")
-            && html.contains("function canRetryStep")
-            && html.contains("function retryPlanFor")
-            && html.contains("run.retry")
-            && html.contains("function retryStep")
-            && html.contains("/resume")
-            && html.contains("step-retry")
-            && html.contains("function openRunHistory")
-            && html.contains("function deleteRun")
-            && html.contains("function clearRuns")
-            && html.contains("function openTriggerEditor")
-            && html.contains("function openTrigger")
-            && html.contains("执行一次")
-            && html.contains("function openFlowLogs")
-            && html.contains("/api/v1/flows/logs")
+            && html.contains("function renderRunDetail")
+            && html.contains("function runNodes")
+            && html.contains("function submitRun")
+            && html.contains("function approveRun")
+            && html.contains("function signalRun")
+            && html.contains("function recoverRun")
+            && html.contains("function cancelRun")
+            && html.contains("function openRunStream")
+            && html.contains("function handleRunFrame")
+            && html.contains("function clearFlowRuns")
+            && html.contains("清空已结束的运行记录")
+            && html.contains("Last-Event-ID")
+            && html.contains("/events'")
+            && !html.contains("EventSource")
+            && !html.contains("function canRetryStep")
+            && !html.contains("function retryPlanFor")
+            && !html.contains("function retryStep")
+            && !html.contains("?force=1")
             && html.contains("function connectConsole")
             && html.contains("new WebSocket(")
             && html.contains("'/api/v1/ws'")
-            && !html.contains("EventSource")
             && html.contains("function applyFlowsSnapshot")
             && html.contains("function applyServicesSnapshot")
             && html.contains("function applyConsoleSnapshot")
@@ -306,10 +321,10 @@ fn serves_the_embedded_console() {
             && html.contains("id=\"flowAddMenu\"")
             && html.contains("function openFlowCompose")
             && html.contains("function pickFlowFile")
-            && html.contains("declared_triggers")
+            && html.contains("function uploadFlowFile")
             && !html.contains("1 入口")
             && !html.contains("tr.onclick"),
-        "the console lists flows, edits definitions and opens runs in dialogs"
+        "the console lists flow/2.0 definitions, opens the v4 editor and starts/controls runs"
     );
     // On a phone the card's icon sits on the same left edge as the labels
     // below it (#367).

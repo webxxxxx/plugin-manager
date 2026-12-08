@@ -14,31 +14,52 @@
             <svg class="catalog-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
             <input class="catalog-search" id="flowQuery" type="search" placeholder="搜索编排…" autocomplete="off" aria-label="搜索编排" oninput="setFlowQuery(this.value)">
           </div>
-          <button type="button" id="flowEditorOpen" class="ghost flow-log-btn" onclick="openFlowEditor()" title="打开节点编辑器" aria-label="打开节点编辑器">编辑器</button>
-          <button type="button" id="flowV4EditorOpen" class="ghost flow-log-btn" onclick="openFlowV4Editor()" title="flow/2.0 编辑器（P2-B 迁移期入口）" aria-label="打开 flow/2.0 编辑器">v4 编辑器</button>
-          <button type="button" id="flowLogs" class="ghost flow-log-btn" onclick="openFlowLogs()" title="查看编排日志" aria-label="查看编排日志">日志</button>
-          <button type="button" id="flowRunsClear" class="ghost flow-log-btn" onclick="clearAllRuns()" title="清空所有 flow 的运行数据（记录、journal、snapshot、blob）" aria-label="清空所有运行数据">清空数据</button>
+          <button type="button" id="flowLogsOpen" class="ghost flow-log-btn" onclick="openFlowLogs()" title="查看编排日志" aria-label="查看编排日志">日志</button>
+          <button type="button" id="flowRunsClear" class="ghost flow-log-btn" onclick="clearAllRuns()" title="清空所有已结束的运行记录；运行中的记录会保留" aria-label="清空运行数据">清空数据</button>
           <span class="menu-wrap flow-add-wrap">
             <button type="button" id="flowAdd" class="catalog-upload" onclick="toggleFlowAdd(event)" aria-haspopup="menu" aria-expanded="false">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
-              添加
+              新建
             </button>
             <div class="menu hidden" id="flowAddMenu" role="menu">
-              <button role="menuitem" onclick="pickFlowFile()">上传</button>
-              <button role="menuitem" onclick="openFlowCompose()">录入</button>
+              <button role="menuitem" onclick="openFlowCompose()">新建 flow</button>
+              <button role="menuitem" onclick="pickFlowFile()">导入 JSON</button>
             </div>
           </span>
         </div>
       </div>
       <div class="tablewrap flows" id="flowTableWrap">
         <table>
-          <thead><tr><th scope="col">流名称</th><th scope="col">状态</th><th scope="col">触发器</th><th scope="col">运行状态</th><th scope="col">操作</th></tr></thead>
+          <thead><tr><th scope="col">流名称</th><th scope="col">版本</th><th scope="col">状态</th><th scope="col">校验</th><th scope="col">触发器</th><th scope="col">更新时间</th><th scope="col">操作</th></tr></thead>
           <tbody id="flowRows"></tbody>
         </table>
       </div>
       <div id="flowEmpty" class="empty hidden">
         <div class="empty-art" aria-hidden="true">∅</div>
         <p class="empty-title">还没有编排流</p>
-        <p class="muted">在 data/flows 里加一条 flow 定义，reload 之后就会出现在这里。</p>
+        <p class="muted">在 flows 目录里放一份 flow/2.0 定义，刷新之后就会出现在这里。</p>
       </div>
+
+      <section class="flow-runs" id="flowRuns" aria-label="运行记录">
+        <div class="flow-runs-head">
+          <h3>运行</h3>
+          <span class="count" id="runCount" hidden>0</span>
+          <label class="flow-run-filter">按流筛选
+            <select id="runFlowFilter" onchange="setRunFlowFilter(this.value)">
+              <option value="">全部</option>
+            </select>
+          </label>
+          <button type="button" id="runRefresh" class="ghost flow-btn" onclick="refreshRuns()">刷新运行</button>
+        </div>
+        <div class="tablewrap runs" id="runTableWrap">
+          <table>
+            <thead><tr><th scope="col">运行</th><th scope="col">流</th><th scope="col">状态</th><th scope="col">暂停</th><th scope="col">节点</th><th scope="col">操作</th></tr></thead>
+            <tbody id="runRows"></tbody>
+          </table>
+        </div>
+        <div id="runEmpty" class="empty hidden">
+          <p class="empty-title">还没有运行</p>
+          <p class="muted">从上面的流点「运行」，新 run 就会出现在这里。</p>
+        </div>
+      </section>
     </section>

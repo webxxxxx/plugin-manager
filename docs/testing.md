@@ -139,15 +139,6 @@ daemon，比纯 `Limits` 单测更接近用户报的「设置过小崩溃」。
 
 性能数字是机器相关的；不要拿不同 runner 的绝对值当门槛，只做同机相对比较。
 
-表达式的单元级基准在 `orchestrate::ops::bench`（`#[ignore]`，默认不跑）：
-
-```sh
-cargo test --release --bin svcd -- --ignored bench_flow --nocapture
-```
-
-它量一次 `orchestrate::parse`、`Flow::clone`、单 mapping、1000 项 `$map`/`$reduce`
-与增长 acc 的 `$reduce`；同样只做同机、同 release profile 的前后比较。
-
 ## 6. 命令
 
 > `[profile.test] debug = 0` 试过：cargo 的 test profile 本来就不带 debuginfo（输出 `[unoptimized]`），
@@ -162,7 +153,7 @@ node tools/check.mjs integration            # 每个 tests/*.rs 一个 cargo、�
 node tools/check.mjs full                   # 单测 8 线程，然后跑 integration；--parallel 才全并行
 node tools/check.mjs no-default             # 只编 --no-default-features 的 bin，警告预算 0
 node tools/check.mjs features               # 编译矩阵：default / lean / http / flow（Windows 另加 gui）
-node tools/check.mjs test orchestrate::      # 编排模型/求值/调度器/file store 单测（#497/#498）
+node tools/check.mjs test flow::             # flow 定义/编译/引擎/journal/触发器单测（#726）
 node tools/check.mjs --selftest             # target 发现 + 空目录 + feature 矩阵的注入测试
 node tools/check.mjs fmt                    # rustfmt --check 全仓（CI guardrails 同款）
 python3 tools/check_workflows.py --selftest # 工作流 YAML 门的注入测试：坏 YAML 必须红
@@ -282,54 +273,6 @@ http sandbox 在 `Sandbox::env` 里固定 `SVCD_PROBE_AVAILABLE_MEMORY`（8 GiB�
 - Windows 用户安装会写 `HKCU\Environment\Path`；测试设置 `SVCD_TEST_NO_USER_PATH=1` 跳过，避免污染开发者环境。
 - `SVCD_TEST_SYSTEM_CONFIG_DIR`（仅 debug）把系统模式的配置目录指到 sandbox：装了真 svcd 的宿主上也能测「机器上没有已安装文档」这条路径，不读也不写 `/etc/svcd`、`%ProgramData%\svcd\config`。`--install --prefix` 遇到宿主已有文档时会沿用文档里的显式根（ADR-0023 Amendment），所以需要该前提的用例必须用它隔离。
 - SCM 的 `net localgroup svcd /add` 用退出码 2 表示“已存在”，Win32 1379 只在消息里；计划先容忍 2，再跑一次 `net localgroup svcd` 证明组确实存在。`tests/install.rs` 与 `install::tests` 都锁住这组顺序。
-
-### 真进程 kill 矩阵（#696）
-
-`tests/http/durability.rs` 起真的 `svcd run --foreground` 子进程。测试 daemon 在 debug 构建里认两个环境变量：
-
-- `SVCD_TEST_CRASH_AFTER=<point>`：命中指定点后立刻用 `SIGKILL` 杀死自己（Unix `kill(getpid(), SIGKILL)`，Windows `TerminateProcess`）；release 构建忽略。
-- `SVCD_TEST_CRASH_STEP=<step>`：可选，只在该 step 的事件上触发。
-
-测试随后同 data 目录重启 daemon，断言 journal/run 记录，不依赖 `sleep` 赌时序。故障点与测试名：
-
-| 故障点 | event | tick |
-|---|---|---|
-| `step.dispatched` 后 | `real_sigkill_after_dispatch_event` | `real_sigkill_after_dispatch_tick` |
-| 调用已发出、completion 未知（外部 `Child::kill`） | `real_sigkill_after_send_event` | `real_sigkill_after_send_tick` |
-| Writer（插件能力固定 Write/非幂等）+ `recovery: auto` | `real_sigkill_auto_writer_event` | `real_sigkill_auto_writer_tick` |
-| Writer 非幂等（`paused(interrupted)`） | `real_sigkill_non_idempotent_writer_event` | `real_sigkill_non_idempotent_writer_tick` |
-| 写能力入口 `idempotent: true`（默认 recovery 自动重试） | `real_sigkill_idempotent_entry_event` | `real_sigkill_idempotent_entry_tick` |
-| 写能力入口 `idempotent: false`（child 从未创建 → 按同一次派发重派） | `real_sigkill_non_idempotent_entry_event` | `real_sigkill_non_idempotent_entry_tick` |
-| `step.completed` 后、settled 前 | `real_sigkill_after_completion_event` | `real_sigkill_after_completion_tick` |
-| 前序 step settled 后、下游 dispatched 时（`needs`） | `real_sigkill_prior_settled_event` | `real_sigkill_prior_settled_tick` |
-| compact snapshot + meta 后 | `real_sigkill_after_snapshot_event` | `real_sigkill_after_snapshot_tick` |
-| compact 完成、旧段删掉后 | `real_sigkill_after_compact_event` | `real_sigkill_after_compact_tick` |
-| `notification.queued` 后 | `real_sigkill_after_notification_queued_event` | `real_sigkill_after_notification_queued_tick` |
-| loop item 边界写 snapshot 后 | `real_sigkill_loop_snapshot_event` | `real_sigkill_loop_snapshot_tick` |
-| repeat 第 1 轮 completed 后（多轮续跑） | `real_sigkill_repeat_rounds_event` | `real_sigkill_repeat_rounds_tick` |
-| subflow：父 compact 已结算 step 后 | `real_sigkill_subflow_compact_event` | `real_sigkill_subflow_compact_tick` |
-| subflow：child run compact 崩溃、父未拿到 reply（恢复 reattach） | `real_sigkill_subflow_inflight_event` | `real_sigkill_subflow_inflight_tick` |
-
-step 形态覆盖：plain（dispatch/completion）、loop item（`real_sigkill_loop_completion_*` / `real_sigkill_loop_snapshot_*`）、repeat round（`real_sigkill_repeat_completion_*` / `real_sigkill_repeat_rounds_*`）、subflow（`real_sigkill_subflow_intent_*` / `real_sigkill_subflow_compact_*` / `real_sigkill_subflow_inflight_*`）。
-
-- loop 的 snapshot 格用回显 hook 让 item 值进入输出数组，断言恢复后输出顺序仍是 `[1,2,3]` 且已结算 item 不再调用。
-- repeat 多轮格用计数 hook 让 `until` 在第 3 轮收敛，断言 `repeat.rounds == 3`、三轮回各只派发/完成一次。
-- subflow 的 `*_inflight` 格崩溃在 child 自己的 compact 上：父 step 还停在 Running 时恢复，不能重派（会再建一条 child），而是 reattach 到原来那条 child；child 完成后父 step 用它的 reply 结算（#700）。`*_intent` 格崩在 invoke 前：父 journal 里已经有预分配的 child id，恢复用同一个 id 重派。父 step 超时/取消级联由 `orchestrate::ops::engine::tests::children` 的 `a_paused_child_freezes_the_parent_step_timeout` / `a_cancelled_parent_token_cancels_the_child_run` / `a_paused_child_is_cancelled_by_its_parent` 覆盖；reply 重接、loop item / repeat round 绑定与旧 journal fail closed 由 `orchestrate::ops::engine::tests::children_recovery` 覆盖。
-
-tick 的“只丢未 commit 尾部”由 `real_sigkill_tick_drops_uncommitted_completion` / `real_sigkill_event_keeps_fsynced_completion` 覆盖：在 `step.completed` append 后、commit 前 SIGKILL，再按 `SVCD_TEST_FSYNC_LOG` 把 segment 截到已 fsync 前缀（模拟断电）。tick 丢掉 completed、重启重试；event 保留 completed、重启直接结算。跑法：
-
-```sh
-cargo test --test http durability::real_sigkill -- --test-threads=1   # Windows
-node tools/check.mjs linux  # WSL 侧跑同一组（串行，不要与 Windows 同时跑）
-```
-
-compact 之后的 `flow.resume`：被删前缀里的 step/item 结算只在 snapshot 的 `record` / `outputs` / `loops` 里，`--from` 需要继承时从 snapshot 重用输出、只重跑目标与下游；snapshot 里缺 output 的 step/item 仍报 `output_pruned`。引擎层由 `resume_inherits_a_step_that_compaction_moved_into_the_snapshot` / `resume_from_item_inherits_loop_items_compacted_into_the_snapshot` / `resume_reports_output_pruned_when_the_snapshot_lost_the_step_output` / `resume_reports_output_pruned_when_a_step_is_pruned_after_the_snapshot` / `resume_reports_output_pruned_after_a_run_scope_prune` / `resume_refuses_a_corrupt_snapshot_record` 覆盖；HTTP 层由 `a_resume_inherits_the_compacted_prefix` 覆盖。#697。
-
-注意 loop item 复用需要 `flow_retention_loop_items = all`：默认 `failed` 会在成功 loop 边界 prune 成功项，`--from each#2` 正确报 `output_pruned`（`a_compacted_snapshot_keeps_a_pruned_loop_item_unavailable_to_resume`，并断言拒绝后不新增 run、下一次 tick 不派发）。`#len` 视为越界，见 `resume_rejects_an_item_at_or_past_the_end_of_the_loop`。
-
-#701 的 resume 失败回滚：`resume_rejects_an_item_at_or_past_the_end_of_the_loop` / `resume_accepts_the_last_loop_item_index` / `resume_rejects_any_item_for_an_empty_loop` / `resume_rejects_a_non_array_loop_over_without_leaving_a_run` / `resume_rolls_back_when_the_final_record_write_fails`；最终 record 写失败由 `FileStore::fail_save_after_for_test` 注入 IO 错误。
-
-负向注入在 `orchestrate::ops::journal::tests`：`half_line_at_the_tail_is_ignored_then_repaired_on_reopen`、`a_corrupt_line_in_the_middle_fails_closed`（错误带 segment 与 line）、`a_half_written_snapshot_fails_closed_with_its_path`、`corrupt_meta_fails_closed_for_reader_and_writer`（含缺失 meta 的错误带文件名）。
 
 ### 异步等待与失败诊断
 

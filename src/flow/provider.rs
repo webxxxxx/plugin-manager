@@ -6,12 +6,16 @@
 //! `CallContext::deadline_ms` 传给 provider，由 provider 在调用内部中止；同步
 //! 调用没有抢占，引擎不会在 provider 返回后再把结果改判成超时。
 
-use std::collections::BTreeMap;
-
 use serde_json::Value;
 
+#[cfg(test)]
+use std::collections::BTreeMap;
+
+#[cfg(test)]
 use super::binding::{self, Bindings, ResolvedBinding};
+#[cfg(test)]
 use super::doc::Effect;
+#[cfg(test)]
 use super::engine::CapabilityRouter;
 use super::run::RunError;
 
@@ -55,6 +59,7 @@ impl CallError {
 /// provider 对一条能力需求的声明。一个 provider 只实现一个需求；
 /// `requirement` 必须与绑定使用的 `uses` 完全一致。
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg(test)]
 pub struct ProviderDecl {
     /// provider id，例如 `builtin:url.get`。
     pub id: String,
@@ -76,18 +81,21 @@ pub struct CallContext<'a> {
     pub sink: Option<&'a mut dyn FnMut(Value) -> Result<(), RunError>>,
 }
 
-/// 宿主侧的一条能力实现。
+/// 宿主侧的一条能力实现（测试替身用；生产在 daemon 的宿主桥）。
+#[cfg(test)]
 pub trait Provider {
     fn decl(&self) -> &ProviderDecl;
     fn call(&mut self, input: &Value, ctx: &mut CallContext<'_>) -> Result<Value, CallError>;
 }
 
-/// 进程内的 provider 集合；P4 把 registry 适配成这个形状。
+/// 进程内的 provider 集合（测试用；P4 的生产 router 在 daemon 的宿主桥）。
+#[cfg(test)]
 #[derive(Default)]
 pub struct ProviderSet {
     providers: BTreeMap<String, Box<dyn Provider>>,
 }
 
+#[cfg(test)]
 impl ProviderSet {
     pub fn new() -> ProviderSet {
         ProviderSet::default()
@@ -120,6 +128,7 @@ impl ProviderSet {
 
 /// router：解析 `uses`，按解析结果派发。策略执行在引擎里，provider 集合
 /// 只负责「找实现 + 调一次」。
+#[cfg(test)]
 impl CapabilityRouter for ProviderSet {
     fn resolve(&mut self, uses: &str, bindings: &Bindings) -> Result<ResolvedBinding, RunError> {
         binding::resolve(uses, bindings, self)
@@ -127,6 +136,7 @@ impl CapabilityRouter for ProviderSet {
 
     fn call(
         &mut self,
+        uses: &str,
         binding: &ResolvedBinding,
         input: &Value,
         ctx: &mut CallContext<'_>,
@@ -137,7 +147,8 @@ impl CapabilityRouter for ProviderSet {
                 format!("provider {} 没有注册", binding.provider),
             ));
         };
-        if decl.version != binding.version
+        if decl.requirement != uses
+            || decl.version != binding.version
             || decl.effect != binding.effect
             || decl.idempotent != binding.idempotent
             || decl.stream != binding.stream
@@ -145,7 +156,7 @@ impl CapabilityRouter for ProviderSet {
             return Err(CallError::never(
                 "provider_changed",
                 format!(
-                    "provider {} 在 run 绑定后变了（绑定 {} / effect {:?} / idempotent {} / stream {}）",
+                    "provider {} 在 run 绑定后变了（需求 {uses} / 绑定 {} / effect {:?} / idempotent {} / stream {}）",
                     binding.provider, binding.version, binding.effect, binding.idempotent, binding.stream
                 ),
             ));

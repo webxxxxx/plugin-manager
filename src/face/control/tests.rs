@@ -3,6 +3,9 @@
 
 use super::*;
 
+use crate::face::flow_control::FlowCommand;
+use crate::flow::event::RecoveryAction;
+
 #[allow(clippy::result_large_err)] // Same shape as the production parser under test.
 fn call(method: &str, params: Value) -> Result<Call, rpc::Response> {
     parse(rpc::Request {
@@ -155,64 +158,58 @@ fn log_tail_defaults_and_bounds() {
 }
 
 #[test]
-fn flow_authoring_methods_parse() {
+fn flow_v4_methods_parse() {
     let definition = json!({
-        "schema": 1,
+        "ir": "flow/2.0",
         "id": "digest",
         "version": "1.0.0",
-        "desc": "nightly digest",
-        "flow": {"steps": [{"id": "ping", "target": "svc.version"}]}
+        "contract": {},
+        "interface": {},
+        "graph": {"nodes": [], "edges": []}
     });
+    let flow_command = |method: &str, params: Value| {
+        let Command::FlowV4(command) = command(method, params) else {
+            panic!("{method} did not parse as a v4 command");
+        };
+        *command
+    };
 
-    let Command::FlowValidate { definition: parsed } =
-        command("flow.validate", json!({"definition": definition}))
-    else {
-        panic!("flow.validate did not parse");
-    };
-    assert_eq!(parsed["id"], "digest");
-
-    let Command::FlowUpsert(parsed, precondition) =
-        command("flow.upsert", json!({"definition": definition}))
-    else {
-        panic!("flow.upsert did not parse");
-    };
-    assert_eq!(parsed["id"], "digest");
-    assert!(precondition.if_match.is_none());
-    assert!(!precondition.required);
-
-    let Command::FlowUpsert(_, precondition) = command(
-        "flow.upsert",
-        json!({"definition": definition, "if_match": "sha256:abc", "require_if_match": true}),
-    ) else {
-        panic!("flow.upsert with if_match did not parse");
-    };
-    assert_eq!(precondition.if_match.as_deref(), Some("sha256:abc"));
-    assert!(precondition.required);
-
-    let Command::FlowEstimate { definition: parsed } =
-        command("flow.estimate", json!({"definition": definition}))
-    else {
-        panic!("flow.estimate did not parse");
-    };
-    assert_eq!(parsed["id"], "digest");
-
-    let Command::FlowStats { flow, since_secs } =
-        command("flow.stats", json!({"flow": "digest", "since_secs": 3600}))
-    else {
-        panic!("flow.stats did not parse");
-    };
-    assert_eq!(flow.as_deref(), Some("digest"));
-    assert_eq!(since_secs, Some(3600));
-
-    let Command::FlowTargets { service } = command("flow.targets", json!({"service": "plug"}))
-    else {
-        panic!("flow.targets did not parse");
-    };
-    assert_eq!(service.as_deref(), Some("plug"));
-    let Command::FlowTargets { service } = command("flow.targets", json!({})) else {
-        panic!("flow.targets without a filter did not parse");
-    };
-    assert!(service.is_none());
+    assert!(matches!(
+        flow_command("flow.defs", json!({})),
+        FlowCommand::Defs
+    ));
+    assert!(matches!(
+        flow_command("flow.def", json!({"id": "digest"})),
+        FlowCommand::Def { id } if id == "digest"
+    ));
+    assert!(matches!(
+        flow_command(
+            "flow.def.put",
+            json!({"id": "digest", "definition": definition, "revision": "sha256:abc"}),
+        ),
+        FlowCommand::DefSave { id, revision: Some(revision), .. }
+            if id == "digest" && revision == "sha256:abc"
+    ));
+    assert!(matches!(
+        flow_command("flow.def.delete", json!({"id": "digest"})),
+        FlowCommand::DefDelete { id } if id == "digest"
+    ));
+    assert!(matches!(
+        flow_command("flow.def.validate", json!({"definition": definition})),
+        FlowCommand::DefValidate { .. }
+    ));
+    assert!(matches!(
+        flow_command("flow.def.arm", json!({"id": "digest", "armed": false})),
+        FlowCommand::DefArm { id, armed: false } if id == "digest"
+    ));
+    assert!(matches!(
+        flow_command("flow.targets", json!({"service": "plug"})),
+        FlowCommand::Targets { service: Some(service) } if service == "plug"
+    ));
+    assert!(matches!(
+        flow_command("flow.targets", json!({})),
+        FlowCommand::Targets { service: None }
+    ));
 
     let Command::FlowLogs { lines, level } =
         command("flow.logs", json!({"lines": 10, "level": "info"}))
@@ -221,182 +218,154 @@ fn flow_authoring_methods_parse() {
     };
     assert_eq!(lines, 10);
     assert_eq!(level, Some(Level::Info));
+    assert!(matches!(
+        command("flow.logs.clear", json!({})),
+        Command::FlowLogsClear
+    ));
 
-    let Command::FlowLogsClear = command("flow.logs.clear", json!({})) else {
-        panic!("flow.logs.clear did not parse");
-    };
-
-    let Command::FlowDelete { id, force } =
-        command("flow.delete", json!({"id": "digest", "force": true}))
-    else {
-        panic!("flow.delete did not parse");
-    };
-    assert_eq!(id, "digest");
-    assert!(force);
-
-    let Command::FlowMigrate(apply) = command("flow.migrate", json!({})) else {
-        panic!("flow.migrate did not parse");
-    };
-    assert!(!apply, "flow.migrate is a dry run by default");
-    let Command::FlowMigrate(apply) = command("flow.migrate", json!({"apply": true})) else {
-        panic!("flow.migrate --apply did not parse");
-    };
-    assert!(apply);
-
-    let Command::FlowRuns { flow, state, limit } = command(
-        "flow.runs",
-        json!({"flow": "digest", "state": "running", "limit": 5}),
-    ) else {
-        panic!("flow.runs did not parse");
-    };
-    assert_eq!(flow.as_deref(), Some("digest"));
-    assert_eq!(state.as_deref(), Some("running"));
-    assert_eq!(limit, Some(5));
-    let Command::FlowRuns { flow, state, limit } = command("flow.runs", json!({})) else {
-        panic!("flow.runs without filters did not parse");
-    };
-    assert!(flow.is_none() && state.is_none() && limit.is_none());
-
-    let Command::FlowRunDelete { run } = command("flow.run.delete", json!({"id": "r-1"})) else {
-        panic!("flow.run.delete did not parse");
-    };
-    assert_eq!(run, "r-1");
-    let Command::FlowRunsClear { flow } = command("flow.runs.clear", json!({"flow": "digest"}))
-    else {
-        panic!("flow.runs.clear did not parse");
-    };
-    assert_eq!(flow, "digest");
-    assert!(
-        matches!(
-            command("flow.runs.clear_all", json!({})),
-            Command::FlowRunsClearAll
+    assert!(matches!(
+        flow_command(
+            "flow.runs.start",
+            json!({
+                "flow": "digest",
+                "version": "1.0.0",
+                "input": {"a": 1},
+                "params": {"p": 1},
+                "bindings": {"svc.version@1": {"provider": "svc"}}
+            }),
         ),
-        "flow.runs.clear_all did not parse"
-    );
-    let Command::FlowPause { run } = command("flow.pause", json!({"id": "r-1"})) else {
-        panic!("flow.pause did not parse");
-    };
-    assert_eq!(run, "r-1");
-    let Command::FlowContinue { run } = command("flow.continue", json!({"id": "r-1"})) else {
-        panic!("flow.continue did not parse");
-    };
-    assert_eq!(run, "r-1");
-
-    let Command::FlowApprove { run, note } =
-        command("flow.approve", json!({"id": "r-1", "note": "ok"}))
-    else {
-        panic!("flow.approve did not parse");
-    };
-    assert_eq!(run, "r-1");
-    assert_eq!(note.as_deref(), Some("ok"));
-    let Command::FlowApprove { note, .. } = command("flow.approve", json!({"run": "r-1"})) else {
-        panic!("flow.approve accepts run");
-    };
-    assert!(note.is_none());
-    let Command::FlowResume { run, from, force } = command(
-        "flow.resume",
-        json!({"id": "r-1", "from": "second", "force": true}),
-    ) else {
-        panic!("flow.resume did not parse");
-    };
-    assert_eq!(run, "r-1");
-    assert_eq!(from.as_deref(), Some("second"));
-    assert!(force);
-    let Command::FlowResume { from, force, .. } = command("flow.resume", json!({"id": "r-1"}))
-    else {
-        panic!("flow.resume without options did not parse");
-    };
-    assert!(from.is_none() && !force);
-
-    // #692：flow.recover 的三动作与「显式 null 也是一次成功输出」。
-    use crate::orchestrate::ops::journal::RecoveryAction;
-    let Command::FlowRecover {
-        run,
-        step,
-        item,
-        action,
-        output,
-        note,
-    } = command(
-        "flow.recover",
-        json!({"id": "r-1", "step": "two", "item": 3, "action": "success",
-               "output": null, "note": "checked"}),
-    )
-    else {
-        panic!("flow.recover did not parse");
-    };
-    assert_eq!(run, "r-1");
-    assert_eq!(step.as_deref(), Some("two"));
-    assert_eq!(item, Some(3));
-    assert_eq!(action, RecoveryAction::Success);
-    assert_eq!(output, Some(Value::Null), "显式 null 是合法输出");
-    assert_eq!(note.as_deref(), Some("checked"));
-    let Command::FlowRecover { action, output, .. } =
-        command("flow.recover", json!({"run": "r-1", "action": "retry"}))
-    else {
-        panic!("flow.recover retry did not parse");
-    };
-    assert_eq!(action, RecoveryAction::Retry);
-    assert!(output.is_none(), "没给 output 就是 None");
-    let Command::FlowJournalCompact { run } =
-        command("flow.journal.compact", json!({"run": "r-1"}))
-    else {
-        panic!("flow.journal.compact did not parse");
-    };
-    assert_eq!(run, "r-1");
-    let Command::FlowReplay { run, verify } =
-        command("flow.replay", json!({"id": "r-1", "verify": true}))
-    else {
-        panic!("flow.replay did not parse");
-    };
-    assert_eq!(run, "r-1");
-    assert!(verify);
-    let Command::FlowReplay { verify, .. } = command("flow.replay", json!({"run": "r-1"})) else {
-        panic!("flow.replay run alias did not parse");
-    };
-    assert!(!verify);
-
-    let Command::FlowResume { run, .. } = command("flow.resume", json!({"run": "r-1"})) else {
-        panic!("flow.resume run alias did not parse");
-    };
-    assert_eq!(run, "r-1");
+        FlowCommand::RunsStart { flow, version: Some(version), bindings, trigger: None, .. }
+            if flow == "digest" && version == "1.0.0" && bindings["svc.version@1"]["provider"] == "svc"
+    ));
+    assert!(matches!(
+        flow_command("flow.runs.list", json!({"flow": "digest", "limit": 5})),
+        FlowCommand::RunsList { flow: Some(flow), limit: Some(5) } if flow == "digest"
+    ));
+    assert!(matches!(
+        flow_command("flow.runs.list", json!({})),
+        FlowCommand::RunsList {
+            flow: None,
+            limit: None
+        }
+    ));
+    assert!(matches!(
+        flow_command("flow.runs.get", json!({"id": "r-1"})),
+        FlowCommand::Run { id } if id == "r-1"
+    ));
+    assert!(matches!(
+        flow_command(
+            "flow.runs.submit",
+            json!({"id": "r-1", "wait_id": "w-1", "values": {"ok": true}}),
+        ),
+        FlowCommand::RunSubmit { id, wait_id, .. } if id == "r-1" && wait_id == "w-1"
+    ));
+    assert!(matches!(
+        flow_command("flow.runs.approve", json!({"id": "r-1", "wait_id": "w-1"})),
+        FlowCommand::RunApprove { id, wait_id } if id == "r-1" && wait_id == "w-1"
+    ));
+    assert!(matches!(
+        flow_command(
+            "flow.runs.signal",
+            json!({"id": "r-1", "wait_id": "w-1", "payload": {"x": 1}}),
+        ),
+        FlowCommand::RunSignal { id, wait_id, payload: Some(_) } if id == "r-1" && wait_id == "w-1"
+    ));
+    assert!(matches!(
+        flow_command(
+            "flow.runs.recover",
+            json!({"id": "r-1", "node": "call", "action": "success", "output": null}),
+        ),
+        FlowCommand::RunRecover { id, node, action: RecoveryAction::Success, output: Some(Value::Null), .. }
+            if id == "r-1" && node == "call"
+    ));
+    assert!(matches!(
+        flow_command("flow.runs.cancel", json!({"id": "r-1", "reason": "ops"})),
+        FlowCommand::RunCancel { id, reason: Some(_) } if id == "r-1"
+    ));
+    assert!(matches!(
+        flow_command("flow.runs.pause", json!({"id": "r-1"})),
+        FlowCommand::RunPause { id } if id == "r-1"
+    ));
+    assert!(matches!(
+        flow_command("flow.runs.continue", json!({"id": "r-1"})),
+        FlowCommand::RunContinue { id } if id == "r-1"
+    ));
+    assert!(matches!(
+        flow_command("flow.runs.delete", json!({"id": "r-1"})),
+        FlowCommand::RunDelete { id } if id == "r-1"
+    ));
+    assert!(matches!(
+        flow_command("flow.runs.input", json!({"id": "r-1"})),
+        FlowCommand::RunInput { id } if id == "r-1"
+    ));
+    assert!(matches!(
+        flow_command("flow.runs.clear", json!({"flow": "digest"})),
+        FlowCommand::RunsClear { flow: Some(flow) } if flow == "digest"
+    ));
+    assert!(matches!(
+        flow_command("flow.runs.clear", json!({})),
+        FlowCommand::RunsClear { flow: None }
+    ));
 
     for (method, params, needle) in [
+        ("flow.def", json!({}), "requires id"),
         (
-            "flow.validate",
-            json!({"definition": "text"}),
-            "definition object",
+            "flow.def.put",
+            json!({"definition": definition}),
+            "requires id",
         ),
         (
-            "flow.upsert",
-            json!({"definition": []}),
-            "definition object",
+            "flow.def.put",
+            json!({"id": "digest"}),
+            "requires definition",
         ),
-        ("flow.delete", json!({}), "requires id"),
-        ("flow.run.delete", json!({}), "requires id"),
-        ("flow.runs.clear", json!({}), "requires flow"),
-        ("flow.resume", json!({}), "requires id"),
+        ("flow.def.delete", json!({}), "requires id"),
+        ("flow.def.validate", json!({}), "requires definition"),
+        ("flow.def.arm", json!({"id": "digest"}), "requires armed"),
+        (
+            "flow.runs.start",
+            json!({"flow": "digest"}),
+            "requires bindings",
+        ),
+        ("flow.runs.get", json!({}), "requires id"),
+        (
+            "flow.runs.submit",
+            json!({"id": "r-1", "values": {}}),
+            "requires wait_id",
+        ),
+        (
+            "flow.runs.approve",
+            json!({"id": "r-1"}),
+            "requires wait_id",
+        ),
+        ("flow.runs.signal", json!({"id": "r-1"}), "requires wait_id"),
+        (
+            "flow.runs.recover",
+            json!({"id": "r-1", "node": "call", "action": "maybe"}),
+            "retry, fail or success",
+        ),
+        (
+            "flow.runs.recover",
+            json!({"id": "r-1", "action": "retry"}),
+            "requires node",
+        ),
+        ("flow.runs.cancel", json!({}), "requires id"),
+        ("flow.runs.pause", json!({}), "requires id"),
+        ("flow.runs.continue", json!({}), "requires id"),
+        ("flow.runs.delete", json!({}), "requires id"),
+        ("flow.runs.input", json!({}), "requires id"),
+        (
+            "flow.runs.list",
+            json!({"limit": 0}),
+            "limit must be between",
+        ),
+        (
+            "flow.runs.list",
+            json!({"limit": 1001}),
+            "limit must be between",
+        ),
         ("flow.logs", json!({"lines": 2001}), "lines"),
         ("flow.logs", json!({"level": "loud"}), "unknown level"),
-        (
-            "flow.runs",
-            json!({"state": "done"}),
-            "state must be one of",
-        ),
-        ("flow.runs", json!({"limit": 0}), "limit must be between"),
-        ("flow.runs", json!({"limit": 1001}), "limit must be between"),
-        ("flow.recover", json!({"id": "r-1"}), "requires action"),
-        (
-            "flow.recover",
-            json!({"id": "r-1", "action": "maybe"}),
-            "retry|fail|success",
-        ),
-        (
-            "flow.recover",
-            json!({"action": "retry"}),
-            "requires id or run",
-        ),
-        ("flow.journal.compact", json!({}), "requires id or run"),
     ] {
         let error = call(method, params).unwrap_err();
         let error = error.error.expect("error");

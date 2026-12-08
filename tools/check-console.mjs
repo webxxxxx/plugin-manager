@@ -2723,14 +2723,16 @@ const CHECKS = [
         }
       }
       // 每个请求都要过这条截止；storeCall 也走 api/boundedFetch，没有直接 fetch。
+      // 例外是 run 事件流：SSE 是一条长连接，15 秒的响应体截止会把它当超时，
+      // 所以它自己用 AbortController 在关闭详情时断开，只允许出在 openRunStream。
       const raw = (page.match(/[^A-Za-z]fetch\(/g) || []).length;
       const inside = function (name) {
         return (functionBody(page, name).match(/[^A-Za-z]fetch\(/g) || []).length;
       };
-      const allowed = inside("boundedFetch");
+      const allowed = inside("boundedFetch") + inside("openRunStream");
       if (raw !== allowed) {
         throw new Error(
-          "a request still calls fetch directly (" + raw + " raw call(s), " + allowed + " inside boundedFetch): route it through boundedFetch",
+          "a request still calls fetch directly (" + raw + " raw call(s), " + allowed + " inside boundedFetch/openRunStream): route it through boundedFetch",
         );
       }
       return "每个管理请求都走同一条截止，连响应体也不例外";
@@ -2846,32 +2848,31 @@ const CHECKS = [
     },
   },
   {
-    id: "trigger-buttons-recover",
+    id: "start-run-buttons-recover",
     run(page) {
-      const open = functionBody(page, "openTrigger");
-      for (const needle of ["submit.disabled = true", "cancel.disabled = true", "flowPost("]) {
+      const open = functionBody(page, "submitRun");
+      for (const needle of ["ui.submit.disabled = true", "ui.cancel.disabled = true", "flowPost('/api/v1/runs', body)"]) {
         if (!open.includes(needle)) {
-          throw new Error("the trigger dialog no longer binds its buttons to the POST: " + needle);
+          throw new Error("the start dialog no longer binds its buttons to the POST: " + needle);
         }
       }
-      // 只认紧跟在 flowPost 之后的那条 finally：后面再加别的 finally 也不能让
-      // 这条断言变空。
+      // 只认紧跟在 flowPost 之后的那条 finally：后面再加别的 finally 不能让它变空。
       const at = open.indexOf(".finally(", open.indexOf("flowPost("));
       if (at < 0) {
-        throw new Error("the trigger POST has no failure path that always runs");
+        throw new Error("the start POST has no failure path that always runs");
       }
       const recovery = open.slice(at);
-      for (const needle of ["submit.disabled = false", "cancel.disabled = false"]) {
+      for (const needle of ["ui.submit.disabled = false", "ui.cancel.disabled = false"]) {
         if (!recovery.includes(needle)) {
-          throw new Error("a failed or timed-out trigger leaves the dialog disabled: " + needle);
+          throw new Error("a failed or timed-out start leaves the dialog disabled: " + needle);
         }
       }
-      return "a trigger that fails or times out gives 执行 and 取消 back";
+      return "a start that fails or times out gives 起 run and 取消 back";
     },
     mutate(page) {
       return page.replace(
-        "    }).finally(function () {\n      // 被拒绝、连不上或超时的 daemon",
-        "    }).catch(function () {\n      // 被拒绝、连不上或超时的 daemon",
+        "  }).finally(function () {\n    // 失败时对话框还开着，按钮必须还回来，否则没法重试。",
+        "  }).catch(function () {\n    // 失败时对话框还开着，按钮必须还回来，否则没法重试。",
       );
     },
   },
@@ -3462,71 +3463,301 @@ const CHECKS = [
     },
   },
   {
-    id: "run-drawer-renders-the-timeline",
+    id: "flow-roster-shows-validity-issues-and-triggers",
     run(page) {
-      const timeline = functionBody(page, "runTimeline");
-      if (!timeline.includes("timeline") || !timeline.includes("stepRow")) {
-        throw new Error("the drawer does not build a timeline of steps");
+      const row = functionBody(page, "flowRow");
+      for (const needle of [
+        "flow.valid === false",
+        "flowIssueList(flow)",
+        "flowTriggerCell(flow)",
+        "flow.version || '--'",
+        "flowAgo(flow.updated_at)",
+        "openFlowDocument(flow.id)",
+        "openRunDialog(flow.id)",
+        "deleteFlow(flow)",
+      ]) {
+        if (!row.includes(needle)) throw new Error("the v4 roster row lost " + needle);
       }
-      const step = functionBody(page, "stepRow");
-      for (const needle of ["'step ' +", "'dot'", "step.attempts", "duration_ms", "output_preview"]) {
-        if (!step.includes(needle)) throw new Error("a step row lost its " + needle);
+      const issues = functionBody(page, "flowIssueList");
+      for (const needle of ["issue.detail", "issue.path", "issues.slice(0, 3)"]) {
+        if (!issues.includes(needle)) throw new Error("an invalid definition lost its issue summary: " + needle);
       }
-      const loop = functionBody(page, "loopBlock");
-      for (const needle of ["details", "failures", "filtered", "succeeded"]) {
-        if (!loop.includes(needle)) throw new Error("the loop block lost its " + needle);
+      const triggers = functionBody(page, "flowTriggerCell");
+      for (const needle of ["flowEl('div', 'flow-triggers')", "triggers.forEach(", "triggerChip(trigger)"]) {
+        if (!triggers.includes(needle)) throw new Error("the trigger column lost " + needle);
       }
-      if (!functionBody(page, "notificationRow").includes("notification.state")) {
-        throw new Error("the notification row is not projected");
+      const chip = functionBody(page, "triggerChip");
+      for (const needle of ["trigger.kind", "trigger.cron", "trigger.tz"]) {
+        if (!chip.includes(needle)) throw new Error("a trigger chip lost " + needle);
       }
-      return "the drawer shows every step with duration, attempts, class and preview, loop details and the notification";
+      if (page.includes("无自动触发器")) {
+        throw new Error("a flow without triggers still writes an empty placeholder");
+      }
+      return "the roster shows id/version/validity, the issue summary, triggers and the updated time";
     },
     mutate(page) {
-      return page.replace("  row.appendChild(flowEl('span', 'dot'));\n", "");
+      return page.replace("nameCell.appendChild(flowIssueList(flow));", "");
     },
   },
   {
-    id: "retry-entry-comes-from-the-daemon-plan",
+    id: "flow-open-and-create-go-through-the-v4-editor",
     run(page) {
-      const plan = functionBody(page, "retryPlanFor");
-      for (const needle of ["run.retry", "run.retry.eligible", "plans[i].reason"]) {
-        if (!plan.includes(needle)) {
-          throw new Error("the retry gate lost its " + needle + ": the console must render the daemon's retry plan, not re-derive it");
+      const open = functionBody(page, "openFlowDocument");
+      for (const needle of ["/definition", "record.definition", "openV4Editor(definition, options)"]) {
+        if (!open.includes(needle)) {
+          throw new Error("opening a flow no longer loads its definition into the v4 editor: " + needle);
         }
       }
-      if (!functionBody(page, "canRetryStep").includes("retryPlanFor(run, step)")) {
-        throw new Error("canRetryStep bypasses the daemon's retry plan");
-      }
-      const step = functionBody(page, "stepRow");
-      if (!step.includes("canRetryStep(run, step)") || !step.includes("'step-retry'")) {
-        throw new Error("a planned step does not render the retry action");
-      }
-      if (!step.includes("stepShownState(run, step)")) {
-        throw new Error("an interrupted step is not shown as such");
-      }
-      if (!functionBody(page, "stepShownState").includes("'interrupted'")) {
-        throw new Error("the interrupted step state is gone");
-      }
-      if (!functionBody(page, "renderRunDetail").includes("runTimeline(run)")) {
-        throw new Error("the run detail does not pass the retry plan into the timeline");
-      }
-      const retry = functionBody(page, "retryStep");
-      for (const needle of ["plan.rerun", "plan.force", "非幂等写", "force.length > 0"]) {
-        if (!retry.includes(needle)) {
-          throw new Error("the retry confirmation lost its " + needle);
+      const create = functionBody(page, "openFlowCompose");
+      for (const needle of ["openV4Editor(emptyFlowDoc(id, version), {})", "[A-Za-z0-9._-]{0,63}"]) {
+        if (!create.includes(needle)) {
+          throw new Error("creating a flow no longer opens the v4 editor with a flow/2.0 document: " + needle);
         }
       }
-      const resume = functionBody(page, "resumeRun");
-      for (const needle of ["'/resume'", "force: force", "non-idempotent write", "openRunDetail"]) {
-        if (!resume.includes(needle)) {
-          throw new Error("the retry action lost its " + needle);
+      const entry = functionBody(page, "openV4Editor");
+      // 编辑器全局入口必须带参数转交；页面只走这一个入口，不再有
+      // `FlowV4Editor.open` 的兜底分支。
+      for (const needle of ["window.openFlowV4Editor(input, options)"]) {
+        if (!entry.includes(needle)) {
+          throw new Error("the page no longer reaches global.openFlowV4Editor: " + needle);
         }
       }
-      if (!cssRule(page, ".step-retry")) throw new Error("the retry icon has no style");
-      return "the retry entry renders the daemon's plan, including interrupted steps and the full re-run set";
+      if (entry.includes("FlowV4Editor.open(")) {
+        throw new Error("the page still carries the wrapper-bug fallback");
+      }
+      const upload = functionBody(page, "uploadFlowFile");
+      for (const needle of ["JSON.parse(", "openV4Editor(definition, {})"]) {
+        if (!upload.includes(needle)) throw new Error("importing a JSON definition lost " + needle);
+      }
+      if (page.includes("openFlowEditor(flow.id)")) {
+        throw new Error("the page still opens the v1 node editor");
+      }
+      return "new, open and import all hand a flow/2.0 document to the v4 editor";
     },
     mutate(page) {
-      return page.replace("run.retry.eligible", "true");
+      return page.replace("openV4Editor(definition, options);", "openFlowEditor(flowId);");
+    },
+  },
+  {
+    id: "flow-editor-run-uses-the-control-plane",
+    run(page) {
+      // ED-7 / §6.6：试运行必须拿到页面注入的 transport；只传 revision 的
+      // 编辑器会一直提示「没有 run transport」。
+      const open = functionBody(page, "openFlowDocument");
+      for (const needle of ["record.revision", "openV4Editor(definition, options)"]) {
+        if (!open.includes(needle)) {
+          throw new Error("opening a flow no longer hands the revision to the editor: " + needle);
+        }
+      }
+      const entry = functionBody(page, "openV4Editor");
+      for (const needle of [
+        "createFlowRunTransport(",
+        "options.run = run",
+        "run.attach(",
+        "FLOW_EDITOR_TRANSPORT.stop()",
+      ]) {
+        if (!entry.includes(needle)) {
+          throw new Error("the editor entry does not inject the run transport: " + needle);
+        }
+      }
+      if (!page.includes("if (state()) state().stopRun();")) {
+        throw new Error("closing the editor does not stop the run transport");
+      }
+      const factory = functionBody(page, "createFlowRunTransport");
+      for (const needle of [
+        "transport.start = function",
+        "先给 flow 起个 id",
+        "saveFlowDefinition(",
+        "定义已被别处修改，请重新打开",
+        "error.status === 409",
+        "gatherBindings(doc, targets)",
+        "input: {}",
+        "flowPost('/api/v1/runs', body)",
+        "/events",
+        "AbortController",
+        "transport.stop = function",
+        "abortRunStream(",
+        "openRunStream(",
+        "transport.submit = function",
+        "transport.approve = function",
+        "transport.signal = function",
+        "transport.recover = function",
+        "transport.cancel = function",
+      ]) {
+        if (!factory.includes(needle)) throw new Error("the run transport lost " + needle);
+      }
+      const save = functionBody(page, "saveFlowDefinition");
+      for (const needle of ["'/definition'", "'If-Match'", "'PUT'"]) {
+        if (!save.includes(needle)) throw new Error("the trial run no longer saves the canvas first: " + needle);
+      }
+      const saveAt = factory.indexOf("saveFlowDefinition(");
+      const runAt = factory.indexOf("flowPost('/api/v1/runs', body)");
+      if (saveAt < 0 || runAt < 0 || saveAt > runAt) {
+        throw new Error("the trial run starts before the canvas was saved");
+      }
+      if (!page.includes("试运行：先保存当前画布")) {
+        throw new Error("the trial run never explains that it saves the canvas first");
+      }
+      return "试运行先按 revision 保存画布，再 POST /runs，并复用详情面板的 SSE 与暂停动作路由";
+    },
+    mutate(page) {
+      return page.replace("options.run = run;", "options.run = null;");
+    },
+  },
+  {
+    id: "flow-editor-run-shares-the-sse-parser",
+    run(page) {
+      // 编辑器试运行与运行详情共用一份 SSE 帧解析；再写一份 TextDecoder
+      // 就是两套续传/事件语义，迟早在其中一边漂开。
+      const decoders = page.match(/new TextDecoder\(/g) || [];
+      if (decoders.length !== 1) {
+        throw new Error("the SSE parser must have exactly one implementation, found " + decoders.length);
+      }
+      const handlers = page.match(/function handleRunFrame\(/g) || [];
+      if (handlers.length !== 1) {
+        throw new Error("handleRunFrame must stay the only frame parser, found " + handlers.length);
+      }
+      const factory = functionBody(page, "createFlowRunTransport");
+      if (factory.includes("new TextDecoder(") || factory.includes("getReader()")) {
+        throw new Error("the editor transport duplicated the SSE reader");
+      }
+      if (!factory.includes("openRunStream(")) {
+        throw new Error("the editor transport does not reuse the run detail's openRunStream");
+      }
+      const frame = functionBody(page, "handleRunFrame");
+      if (!frame.includes("state.onEvent(event, parsed)")) {
+        throw new Error("the shared frame parser never hands events to the transport's onEvent");
+      }
+      const open = functionBody(page, "openRunStream");
+      for (const needle of ["'/events'", "new AbortController()", "pumpRunStream(state, response.body.getReader())"]) {
+        if (!open.includes(needle)) throw new Error("the shared run event stream lost " + needle);
+      }
+      return "编辑器试运行与运行详情共用 handleRunFrame/openRunStream 这一份 SSE 解析，没有第二份 TextDecoder";
+    },
+    mutate(page) {
+      return page.replace(
+        "function handleRunFrame(",
+        "function handleRunFrameDuplicate(state, frame) { new TextDecoder(); }\nfunction handleRunFrame(",
+      );
+    },
+  },
+  {
+    id: "flow-trigger-has-a-manual-run-entry",
+    run(page) {
+      // D3：trigger 按 v4 语义保留，chip 只是展示，旁边必须有「立即触发」。
+      const cell = functionBody(page, "flowTriggerCell");
+      for (const needle of ["flowEl('div', 'flow-trigger')", "triggerActionButton(flow, trigger)"]) {
+        if (!cell.includes(needle)) throw new Error("the trigger chip has no manual run entry: " + needle);
+      }
+      const action = functionBody(page, "triggerActionButton");
+      for (const needle of ["'flow-trigger-run'", "'立即触发'", "triggerFlowNow(flow, trigger"]) {
+        if (!action.includes(needle)) throw new Error("the 立即触发 button lost " + needle);
+      }
+      const trigger = functionBody(page, "triggerFlowNow");
+      for (const needle of [
+        "flowPost('/api/v1/runs', body)",
+        "trigger: { id: trigger.id, kind: trigger.kind }",
+        "gatherBindings(definition, result[1])",
+        "refreshRuns()",
+        "toast(",
+      ]) {
+        if (!trigger.includes(needle)) throw new Error("立即触发 does not go through the control plane: " + needle);
+      }
+      return "每个触发器 chip 旁有「立即触发」：POST /runs 带 trigger.id/kind，成功后刷新运行列表";
+    },
+    mutate(page) {
+      return page.replace(
+        "trigger: { id: trigger.id, kind: trigger.kind }",
+        "trigger: { id: trigger.id }",
+      );
+    },
+  },
+  {
+    id: "flow-bindings-are-derived-from-the-definition",
+    run(page) {
+      // 试运行/触发没有表单可选 provider：唯一 provider 预填、多个拒绝、
+      // 没有 uses 传 {}。这里真跑一遍 docBindings，而不是只查字符串。
+      const factory = new Function(
+        "usesList",
+        "targetMatchesUses",
+        "function docBindings(doc, targets) {" + functionBody(page, "docBindings") + "}\nreturn docBindings;",
+      );
+      const rows = [
+        { service: "svc", capability: "cap", major: 1 },
+        { service: "other", capability: "cap", major: 1 },
+      ];
+      const matches = function (row, key) {
+        const major = row.major === undefined || row.major === null ? 1 : row.major;
+        return String(row.capability) + "@" + major === key ||
+          String(row.service) + "." + String(row.capability) + "@" + major === key;
+      };
+      const bind = function (uses) {
+        return factory(function () { return uses; }, matches);
+      };
+      if (JSON.stringify(bind([])({}, rows)) !== "{}") {
+        throw new Error("a flow without external calls must send bindings {}");
+      }
+      const single = bind(["svc.cap@1"])({}, [rows[0]]);
+      if (JSON.stringify(single) !== '{"svc.cap@1":{"provider":"svc"}}') {
+        throw new Error("a single provider is not prefilled into bindings");
+      }
+      let multiple = "";
+      try {
+        bind(["cap@1"])({}, rows);
+      } catch (error) {
+        multiple = error.message;
+      }
+      if (!multiple.includes("先手动起 run 选 provider")) {
+        throw new Error("multiple providers are not refused with a manual-run hint");
+      }
+      let missing = "";
+      try {
+        bind(["svc.cap@1"])({}, null);
+      } catch (error) {
+        missing = error.message;
+      }
+      if (!missing.includes("先手动起 run 选 provider")) {
+        throw new Error("a missing capability catalog is not refused with a manual-run hint");
+      }
+      const gather = functionBody(page, "gatherBindings");
+      if (!gather.includes("arguments.length > 1") || !gather.includes("docBindings(")) {
+        throw new Error("gatherBindings(doc, targets) does not route to the definition-derived bindings");
+      }
+      if (!functionBody(page, "createFlowRunTransport").includes("gatherBindings(doc, targets)")) {
+        throw new Error("the trial run does not derive bindings from the canvas");
+      }
+      if (!functionBody(page, "triggerFlowNow").includes("gatherBindings(definition, result[1])")) {
+        throw new Error("立即触发 does not derive bindings from the definition");
+      }
+      return "bindings 从 uses 推导：唯一 provider 预填、多/null 拒绝并提示先手动起 run，无外部调用传 {}";
+    },
+    mutate(page) {
+      return page.replace(
+        "  if (!uses.length) return {};",
+        "  if (!uses.length) return { missing: true };",
+      );
+    },
+  },
+  {
+    id: "flow-start-dialog-closes-before-opening-detail",
+    run(page) {
+      // 起 run 的成功路径必须先把起 run 对话框关掉，再打开运行详情。
+      const submit = functionBody(page, "submitRun");
+      const close = submit.indexOf("ui.dialog.close()");
+      const detail = submit.indexOf("openRunDetail(runId)");
+      if (close < 0 || detail < 0) {
+        throw new Error("a successful 起 run no longer opens the run detail");
+      }
+      if (close > detail) {
+        throw new Error("the start dialog is closed after the run detail opens");
+      }
+      return "起 run 成功后先关起 run 对话框，再打开运行详情";
+    },
+    mutate(page) {
+      return page.replace(
+        "    ui.dialog.close();\n    if (runId) openRunDetail(runId);",
+        "    if (runId) openRunDetail(runId);\n    ui.dialog.close();",
+      );
     },
   },
   {
@@ -3538,11 +3769,22 @@ const CHECKS = [
         "type === 'snapshot'",
         "applyConsoleSnapshot",
         "startEventFallback",
-        "new EventSource('/api/v1/flows/events')",
         "FLOW_EVENTS_LIVE",
       ]) {
         if (!page.includes(needle)) {
           throw new Error("the console lost a realtime channel: " + needle);
+        }
+      }
+      // 运行详情走 run 级 SSE：EventSource 断线重连不会带 Last-Event-ID，
+      // 所以页面必须自己用 fetch 读流并带上续传点。
+      for (const needle of [
+        "/api/v1/runs/' + encodeURIComponent(state.id) + '/events'",
+        "Last-Event-ID",
+        "getReader()",
+        "TextDecoder",
+      ]) {
+        if (!page.includes(needle)) {
+          throw new Error("the run event stream lost its resume point: " + needle);
         }
       }
       if (/\/api\/v1\/events/.test(page)) {
@@ -3552,7 +3794,7 @@ const CHECKS = [
         throw new Error("the flows page still has its 2s polling loop");
       }
       const flows = functionBody(page, "applyFlowsSnapshot");
-      for (const needle of ["FLOW_ROSTER", "FLOW_RUNS", "renderRunHistory"]) {
+      for (const needle of ["FLOW_ROSTER", "FLOW_RUNS", "renderFlows"]) {
         if (!flows.includes(needle)) {
           throw new Error("the flows snapshot does not update " + needle);
         }
@@ -3564,10 +3806,10 @@ const CHECKS = [
         }
       }
       const detail = functionBody(page, "refreshRunDialog");
-      if (!detail.includes("RUN_DIALOG.active") || !detail.includes("stopRunPoll")) {
-        throw new Error("the run detail still polls after it reached a terminal state");
+      if (!detail.includes("isTerminalStatus(run.status)") || !detail.includes("stopRunStream()")) {
+        throw new Error("the run detail keeps its stream open after the run reached a terminal state");
       }
-      return "one WebSocket drives the plugin, flow and run lists; SSE is only the fallback";
+      return "one WebSocket drives the plugin list; a run's SSE carries its own Last-Event-ID";
     },
     mutate(page) {
       return page.replace("new WebSocket(", "null");
@@ -3598,220 +3840,481 @@ const CHECKS = [
     },
   },
   {
-    id: "step-input-output-is-collapsed",
+    id: "run-list-follows-the-selected-flow",
     run(page) {
-      const step = functionBody(page, "stepRow");
-      for (const needle of [
-        "step.input_preview",
-        "step.output_preview",
-        "data.hidden = true",
-        "step-io-btn",
-        "shownKind === kind",
-      ]) {
-        if (!step.includes(needle)) {
-          throw new Error("the step row lost its collapsed input/output viewer: " + needle);
-        }
+      const url = functionBody(page, "runListUrl");
+      for (const needle of ["/api/v1/runs?limit=", "encodeURIComponent(RUN_FILTER)"]) {
+        if (!url.includes(needle)) throw new Error("the run list URL lost " + needle);
       }
-      return "each step hides input/output until its button is clicked";
+      const filter = functionBody(page, "setRunFlowFilter");
+      for (const needle of ["RUN_FILTER = value", "refreshRuns()"]) {
+        if (!filter.includes(needle)) throw new Error("the run filter lost " + needle);
+      }
+      const render = functionBody(page, "renderRuns");
+      for (const needle of ["run.flow === RUN_FILTER", "runRow(run)"]) {
+        if (!render.includes(needle)) throw new Error("the run list no longer filters by flow: " + needle);
+      }
+      const row = functionBody(page, "runRow");
+      for (const needle of ["runStateTag(run)", "runPauseText(run)", "openRunDetail(run.run_id)", "run.partial"]) {
+        if (!row.includes(needle)) throw new Error("the run row lost " + needle);
+      }
+      return "the run list asks the control plane for one flow and renders its status, pause and detail entry";
     },
     mutate(page) {
-      return page.split("data.hidden = true;").join("data.hidden = false;");
+      return page.replace("run.flow === RUN_FILTER", "true");
     },
   },
   {
-    id: "failed-step-shows-its-detail",
+    id: "run-detail-shows-nodes-and-errors",
     run(page) {
-      const step = functionBody(page, "stepRow");
-      if (!step.includes("step.detail")) {
-        throw new Error("失败步骤没有显示 detail，排查时只能看到类别");
+      const detail = functionBody(page, "renderRunDetail");
+      for (const needle of ["runHead(run)", "runMeta(run)", "runControls(run)", "runNodes(run)", "runResult(run)"]) {
+        if (!detail.includes(needle)) throw new Error("the run detail lost its " + needle);
       }
-      if (!/flowEl\([^)]*step\.detail/.test(step)) {
-        throw new Error("detail 必须经 flowEl 当文本渲染，不能拼进 HTML");
+      const nodes = functionBody(page, "runNodes");
+      for (const needle of ["nodeStateTag(node)", "node.error.detail", "node.output", "JSON.stringify(node.output"]) {
+        if (!nodes.includes(needle)) throw new Error("the node table lost " + needle);
       }
-      return "失败步骤在运行详情里显示失败原因";
+      if (!/flowEl\('div', 'preview bad'/.test(nodes)) {
+        throw new Error("节点错误必须经 flowEl 当文本渲染，不能拼进 HTML");
+      }
+      const result = functionBody(page, "runResult");
+      for (const needle of ["run.error", "run.output", "flowEl('pre', 'preview'"]) {
+        if (!result.includes(needle)) throw new Error("the run result lost " + needle);
+      }
+      return "the run detail projects nodes, per-node errors, the final output and the run error";
     },
     mutate(page) {
       return page.replace(
-        "  if (step.detail) main.appendChild(flowEl('div', 'preview bad', step.detail));\n",
+        "outputCell.appendChild(flowEl('div', 'preview bad',",
+        "outputCell.appendChild(flowEl('div', 'preview',",
+      );
+    },
+  },
+  {
+    id: "flow-start-dialog-builds-params-and-bindings",
+    run(page) {
+      const open = functionBody(page, "openRunDialog");
+      for (const needle of ["loadStartContext(ui)", "inputArea", "paramsBox", "bindingsBox"]) {
+        if (!open.includes(needle)) throw new Error("the start dialog lost " + needle);
+      }
+      const load = functionBody(page, "loadStartContext");
+      for (const needle of ["/definition", "loadFlowTargets()", "renderParamFields(", "renderBindingRows(", "usesList("]) {
+        if (!load.includes(needle)) throw new Error("the start dialog no longer loads the definition and catalog: " + needle);
+      }
+      const params = functionBody(page, "renderParamFields");
+      for (const needle of ["param.schema", "param.default", "Object.keys(params)"]) {
+        if (!params.includes(needle)) throw new Error("the params form ignores contract.params: " + needle);
+      }
+      const field = functionBody(page, "paramField");
+      for (const needle of ["schema.enum", "type === 'boolean'", "type === 'object'", "JSON.stringify(fallback"]) {
+        if (!field.includes(needle)) throw new Error("a param field lost its " + needle);
+      }
+      const bindings = functionBody(page, "renderBindingRows");
+      for (const needle of ["targetMatchesUses(row, usesKey)", "candidates.length === 1", "candidates.length > 1", "dataset.bindingsJson"]) {
+        if (!bindings.includes(needle)) throw new Error("the bindings form lost " + needle);
+      }
+      const submit = functionBody(page, "submitRun");
+      for (const needle of ["flowPost('/api/v1/runs', body)", "bindings: bindings", "gatherParams(", "gatherBindings("]) {
+        if (!submit.includes(needle)) throw new Error("起 run 的提交路径丢了 " + needle);
+      }
+      const post = functionBody(page, "flowPost");
+      if (!post.includes("boundedFetch(") || !post.includes("refusalOf(response)")) {
+        throw new Error("起 run 的错误没有按 API 的错误 envelope 显示");
+      }
+      return "the start dialog builds input/params/bindings from the definition and the capability catalog";
+    },
+    mutate(page) {
+      return page.replace(
+        "  flowPost('/api/v1/runs', body).then(function (reply) {",
+        "  flowPost('/api/v1/flows', body).then(function (reply) {",
+      );
+    },
+  },
+  {
+    id: "orchestration-page-has-no-v1-routes",
+    run(page) {
+      // v1 的路由已经删掉：页面里再出现这些路径就是点下去 404 的死入口。
+      // `/api/v1/flows/logs` 归插件页的日志入口管，不在这条检查的范围里。
+      // P4 复审把「暂停/恢复」作为 v4 的 run 控制动作放回页面：路径由
+      // runControlPath 拼成 `/api/v1/runs/{id}/{pause,continue}`，不是 v1
+      // 的 flow 级路由；下面的 v1 清单因此没有 pause/continue，字面量检查
+      // 也不会误伤新入口。
+      for (const stale of [
+        "'/trigger'",
+        "'/pause'",
+        "'/continue'",
+        "'/resume'",
+        "flowDefinitionUrl",
+        "'/api/v1/flows/events'",
+      ]) {
+        if (page.includes(stale)) {
+          throw new Error("the 编排 page still carries the v1 route or field " + stale);
+        }
+      }
+      if (functionBody(page, "flowRow").includes("openFlowLogs(")) {
+        throw new Error("the flow row still opens the v1 logs drawer");
+      }
+      if (/api\('\/api\/v1\/runs'/.test(page)) {
+        throw new Error("the page still deletes the whole run collection (v1 DELETE /runs)");
+      }
+      if (/openFlowEditor\(flow\.id\)/.test(page)) {
+        throw new Error("the page still opens the v1 node editor");
+      }
+      return "the 编排 page only names v4 routes; the v1 trigger/resume/events paths are gone, pause/continue stay run-scoped";
+    },
+    mutate(page) {
+      return page.replace("function flowEl(", "const OLD_FLOW_ROUTE = '/trigger';\nfunction flowEl(");
+    },
+  },
+  {
+    id: "run-controls-follow-the-pause-reason",
+    run(page) {
+      const controls = functionBody(page, "runControls");
+      for (const needle of [
+        "run.status === 'running' || run.status === 'queued'",
+        "cancelRun(run)",
+        "isTerminalStatus(run.status)",
+        "deleteRun(run)",
+        "pausePanel(run)",
+      ]) {
+        if (!controls.includes(needle)) throw new Error("the run controls lost " + needle);
+      }
+      const panel = functionBody(page, "pausePanel");
+      for (const needle of [
+        "run.pause_reason === 'gate'",
+        "approveRun(run)",
+        "run.pause_reason === 'wait_input'",
+        "runFormFields(run.form)",
+        "submitRunForm(run)",
+        "run.pause_reason === 'wait'",
+        "signalRun(run, payload)",
+        "run.pause_reason === 'interrupted'",
+        "recoverFields(run)",
+        "recoverRun(run)",
+      ]) {
+        if (!panel.includes(needle)) throw new Error("the pause panel lost " + needle);
+      }
+      const approve = functionBody(page, "approveRun");
+      for (const needle of ["'/approve'", "wait_id: waitId", "flowPost("]) {
+        if (!approve.includes(needle)) throw new Error("approve lost " + needle);
+      }
+      const submit = functionBody(page, "submitRunForm");
+      for (const needle of ["'/submit'", "values: values", "gatherFormValues(panel)"]) {
+        if (!submit.includes(needle)) throw new Error("form submit lost " + needle);
+      }
+      const signal = functionBody(page, "signalRun");
+      for (const needle of ["'/signal'", "body.payload"]) {
+        if (!signal.includes(needle)) throw new Error("signal lost " + needle);
+      }
+      const recover = functionBody(page, "recoverRun");
+      for (const needle of ["'/recover'", "node: node ? node.value", "body.output"]) {
+        if (!recover.includes(needle)) throw new Error("recover lost " + needle);
+      }
+      const cancel = functionBody(page, "cancelRun");
+      for (const needle of ["'/cancel?reason='", "confirmAction("]) {
+        if (!cancel.includes(needle)) throw new Error("cancel lost " + needle);
+      }
+      const remove = functionBody(page, "deleteRun");
+      for (const needle of ["'/api/v1/runs/'", "undefined, 'DELETE'", "confirmAction("]) {
+        if (!remove.includes(needle)) throw new Error("run delete lost " + needle);
+      }
+      return "暂停态按 pause_reason 给 approve/form/signal/recover；运行中能取消，终态能删记录";
+    },
+    mutate(page) {
+      return page.replace("run.pause_reason === 'wait_input'", "run.pause_reason === 'wait-input'");
+    },
+  },
+  {
+    id: "flow-toolbar-restores-logs-and-clear",
+    run(page) {
+      // P4 只换执行引擎：旧页工具栏的「日志」「清空数据」都还在，且入口
+      // 与旧页一样挂在 catalog-controls 里。
+      if (!page.includes("function openFlowLogs(")) {
+        throw new Error("the toolbar 日志 button points at a missing global.openFlowLogs");
+      }
+      const controls = page.indexOf('class="catalog-controls"');
+      const table = page.indexOf('id="flowTableWrap"', controls);
+      if (controls < 0 || table < 0) {
+        throw new Error("the flow toolbar or the definition table is gone");
+      }
+      const tools = page.slice(controls, table);
+      if (!/<button[^>]*id="flowLogsOpen"[^>]*onclick="openFlowLogs\(\)"/.test(tools)) {
+        throw new Error("the toolbar lost the 日志 button");
+      }
+      if (!/<button[^>]*id="flowRunsClear"[^>]*onclick="clearAllRuns\(\)"/.test(tools)) {
+        throw new Error("the toolbar lost the 清空数据 button");
+      }
+      const clear = functionBody(page, "clearAllRuns");
+      for (const needle of [
+        "flowPost('/api/v1/runs', undefined, 'DELETE')",
+        "reportClearedRuns(reply)",
+        "refreshFlows()",
+      ]) {
+        if (!clear.includes(needle)) throw new Error("清空数据 lost " + needle);
+      }
+      const report = functionBody(page, "reportClearedRuns");
+      for (const needle of [
+        "Array.isArray(reply.deleted)",
+        "Array.isArray(reply.skipped)",
+        "运行中的未删除",
+      ]) {
+        if (!report.includes(needle)) throw new Error("清空数据反馈 lost " + needle);
+      }
+      return "the toolbar keeps 日志 (openFlowLogs) and 清空数据 (DELETE /api/v1/runs, deleted/skipped feedback)";
+    },
+    mutate(page) {
+      return page.replace(
+        "flowPost('/api/v1/runs', undefined, 'DELETE')",
+        "flowPost('/api/v1/flows/clear', undefined, 'DELETE')",
+      );
+    },
+  },
+  {
+    id: "flow-row-pause-resume-batches-runs",
+    run(page) {
+      // 老页的操作列暂停/恢复是 flow 级批量动作：running → 逐条 pause，
+      // 手动 paused → 逐条 continue；结果汇总成一条 toast。
+      const action = functionBody(page, "flowRunAction");
+      for (const needle of [
+        "run.status === 'running'",
+        "run.status === 'paused'",
+        "run.pause_reason === 'manual'",
+        "ids: running.map(function (run) { return run.run_id; })",
+      ]) {
+        if (!action.includes(needle)) throw new Error("flowRunAction lost " + needle);
+      }
+      const act = functionBody(page, "actFlowRuns");
+      for (const needle of ["Promise.all(", "runControlPath(runId, action.kind)", "aggregateRunActions(", "refreshFlows()"]) {
+        if (!act.includes(needle)) throw new Error("the batch pause/resume lost " + needle);
+      }
+      const summary = functionBody(page, "aggregateRunActions");
+      for (const needle of ["failed.length", "条成功", "条失败"]) {
+        if (!summary.includes(needle)) throw new Error("the batch summary lost " + needle);
+      }
+      const row = functionBody(page, "flowRow");
+      for (const needle of ["flowRunAction(flow.id)", "actFlowRuns(flow, runAction)", "openRunHistory(flow.id)"]) {
+        if (!row.includes(needle)) throw new Error("the flow row lost " + needle);
+      }
+      return "the row 暂停/恢复 batches every running (or manually paused) run and reports per-run results";
+    },
+    mutate(page) {
+      return page.replace(
+        "      ids: running.map(function (run) { return run.run_id; })",
+        "      ids: []",
+      );
+    },
+  },
+  {
+    id: "flow-run-history-dialog",
+    run(page) {
+      // 操作列「运行记录」：状态、排队时间、耗时、触发器、操作五列。
+      const open = functionBody(page, "openRunHistory");
+      for (const needle of ["'运行记录 · ' + flowId", "openDialog(", "run-history", "refreshRunHistory()"]) {
+        if (!open.includes(needle)) throw new Error("the run history dialog lost " + needle);
+      }
+      const url = functionBody(page, "runHistoryUrl");
+      for (const needle of ["/api/v1/runs?limit=", "FLOW_RUN_LIMIT", "encodeURIComponent(flowId)"]) {
+        if (!url.includes(needle)) throw new Error("the run history URL lost " + needle);
+      }
+      const render = functionBody(page, "renderRunHistory");
+      for (const needle of [
+        "'状态'", "'排队'", "'耗时'", "'触发器'",
+        "runStateTag(run)",
+        "flowTime(run.queued_at)",
+        "flowDuration(run)",
+        "triggerLabel(run.trigger)",
+        "openRunDetail(run.run_id)",
+        "runLifecycle(run)",
+        "deleteRun(run)",
+      ]) {
+        if (!render.includes(needle)) throw new Error("the run history row lost " + needle);
+      }
+      return "运行记录 lists status / queued_at / duration / trigger / actions for one flow";
+    },
+    mutate(page) {
+      return page.replace("flowTime(run.queued_at)", "flowTime(run.started_at)");
+    },
+  },
+  {
+    id: "flow-run-history-clears-one-flow",
+    run(page) {
+      // 运行记录弹框恢复 v1 的「清空已结束的运行记录」：按流 DELETE，确认后
+      // 按 {deleted, skipped} 报告并刷新。
+      const open = functionBody(page, "openRunHistory");
+      for (const needle of ["清空已结束的运行记录", "clearFlowRuns(flowId)"]) {
+        if (!open.includes(needle)) throw new Error("the run history dialog lost " + needle);
+      }
+      const clear = functionBody(page, "clearFlowRuns");
+      for (const needle of [
+        "confirmAction(",
+        "encodeURIComponent(flowId) + '/runs'",
+        "undefined, 'DELETE'",
+        "reportClearedRuns(reply)",
+        "refreshFlows()",
+      ]) {
+        if (!clear.includes(needle)) throw new Error("per-flow run clear lost " + needle);
+      }
+      return "the run history dialog clears one flow's finished runs through DELETE /api/v1/flows/{id}/runs and reports deleted/skipped";
+    },
+    mutate(page) {
+      return page.replace(
+        "encodeURIComponent(flowId) + '/runs', undefined, 'DELETE'",
+        "encodeURIComponent(flowId), undefined, 'DELETE'",
+      );
+    },
+  },
+  {
+    id: "flow-detail-pauses-and-continues",
+    run(page) {
+      // 详情里的暂停/恢复与 submit/approve/signal/recover/cancel 并存，
+      // 按状态显隐（manual 暂停才给恢复），并且与运行记录行共用 actRun。
+      const controls = functionBody(page, "runControls");
+      for (const needle of [
+        "run.status === 'running'",
+        "actRun(run.run_id, 'pause')",
+        "run.status === 'paused' && run.pause_reason === 'manual'",
+        "actRun(run.run_id, 'continue')",
+      ]) {
+        if (!controls.includes(needle)) throw new Error("the run detail controls lost " + needle);
+      }
+      if (page.includes("function pauseRun(") || page.includes("function continueRun(")) {
+        throw new Error("the run detail must reuse actRun, not keep a second pause/continue pair");
+      }
+      const act = functionBody(page, "actRun");
+      for (const needle of ["runControlPath(runId, kind)", "refreshRuns()", "refreshRunDialog()"]) {
+        if (!act.includes(needle)) throw new Error("actRun lost " + needle);
+      }
+      const panel = functionBody(page, "pausePanel");
+      if (!panel.includes("run.pause_reason === 'manual'")) {
+        throw new Error("a manually paused run still falls through to the unknown pause panel");
+      }
+      return "a running run offers 暂停, a manually paused run offers 恢复, both through actRun, and the manual pause has its own panel";
+    },
+    mutate(page) {
+      return page.replace("actRun(run.run_id, 'pause')", "cancelRun(run)");
+    },
+  },
+  {
+    id: "flow-trigger-editor-writes-the-definition",
+    run(page) {
+      // 触发器编辑：整份读 definition，改 interface.triggers，带 If-Match 写回；
+      // 409 时不覆盖，提示重新打开。
+      const open = functionBody(page, "openTriggerEditor");
+      for (const needle of [
+        "/definition",
+        "nextDefinition.interface.triggers = next",
+        "saveFlowDefinition(nextDefinition, revision)",
+        "failure.status === 409",
+        "重新打开触发器编辑器",
+      ]) {
+        if (!open.includes(needle)) throw new Error("the trigger editor lost " + needle);
+      }
+      const row = functionBody(page, "triggerRow");
+      for (const needle of [
+        "kind === 'schedule'",
+        "cron.split(/\\s+/).length !== 6",
+        "FLOW_TZ_PATTERN.test(tz)",
+        "Number.isInteger(secs) || secs < 1 || secs > 604800",
+        "trigger.every_secs = secs",
+      ]) {
+        if (!row.includes(needle)) throw new Error("the trigger row lost " + needle);
+      }
+      const cell = functionBody(page, "flowTriggerCell");
+      for (const needle of ["openTriggerEditor(flow.id, trigger.id)", "openTriggerEditor(flow.id, null)"]) {
+        if (!cell.includes(needle)) throw new Error("the trigger column lost " + needle);
+      }
+      return "触发器的 chip 与「+ 触发器」都打开同一个编辑器；schedule 校验 6 段 cron，interval 校验 1–604800 秒";
+    },
+    mutate(page) {
+      return page.replace(
+        "saveFlowDefinition(nextDefinition, revision)",
+        "saveFlowDefinition(nextDefinition, null)",
+      );
+    },
+  },
+  {
+    id: "flow-armed-switch-hides-without-the-field",
+    run(page) {
+      // 旧页「启用/停用」= armed 开关；字段缺失时隐藏而不是画一个假开关。
+      const cell = functionBody(page, "flowArmedCell");
+      for (const needle of [
+        "flow.armed === undefined",
+        "flow.armed === true",
+        "setAttribute('role', 'switch')",
+        "aria-checked",
+        "手动执行不受影响",
+      ]) {
+        if (!cell.includes(needle)) throw new Error("the armed switch lost " + needle);
+      }
+      const set = functionBody(page, "setFlowArmed");
+      for (const needle of [
+        "encodeURIComponent(flow.id) + '/armed'",
+        "{ armed: armed }",
+        "'PUT'",
+        "reply.armed",
+      ]) {
+        if (!set.includes(needle)) throw new Error("the armed toggle lost " + needle);
+      }
+      if (!functionBody(page, "flowRow").includes("flowArmedCell(flow)")) {
+        throw new Error("the roster row does not render the armed switch");
+      }
+      if (!page.includes('<th scope="col">状态</th>')) {
+        throw new Error("the roster has no 状态 column for the armed switch");
+      }
+      return "the roster toggles armed with PUT /flows/{id}/armed, explains manual runs are unaffected, and hides when armed is missing";
+    },
+    mutate(page) {
+      return page.replace(
+        "  if (flow.armed === undefined || flow.armed === null) return cell;\n",
         "",
       );
     },
   },
   {
-    id: "trigger-form-follows-the-schema",
+    id: "run-events-stream-resumes-with-last-event-id",
     run(page) {
-      const fields = functionBody(page, "triggerFields");
-      if (!fields.includes("schema.properties") || !fields.includes("schema.required")) {
-        throw new Error("the trigger form ignores the entry's inputSchema");
+      const open = functionBody(page, "openRunStream");
+      for (const needle of [
+        "'/api/v1/runs/' + encodeURIComponent(state.id) + '/events'",
+        "headers['Last-Event-ID'] = String(state.lastEventId)",
+        "AbortController",
+        "signal: controller.signal",
+        "response.body.getReader()",
+      ]) {
+        if (!open.includes(needle)) throw new Error("the run SSE lost " + needle);
       }
-      if (!fields.includes("JSON.parse(area.value)")) {
-        throw new Error("a flow without fields has no JSON input path");
+      const pump = functionBody(page, "pumpRunStream");
+      for (const needle of ["TextDecoder", "indexOf('\\n\\n')", "handleRunFrame(state, frame)"]) {
+        if (!pump.includes(needle)) throw new Error("the SSE frame parser lost " + needle);
       }
-      const open = functionBody(page, "openTrigger");
-      if (!open.includes("/api/v1/flows/") || !open.includes("'/trigger'")) {
-        throw new Error("the dialog does not queue the run through the flow route");
+      const frame = functionBody(page, "handleRunFrame");
+      for (const needle of [
+        "line.indexOf('id:') === 0",
+        "state.lastEventId = Number(",
+        "event === 'snapshot'",
+        "renderRunDetail(parsed)",
+      ]) {
+        if (!frame.includes(needle)) throw new Error("the SSE handler lost " + needle);
       }
-      if (!open.includes("status === 409")) {
-        throw new Error("a full queue is not reported as a conflict");
+      const schedule = functionBody(page, "scheduleRunStream");
+      for (const needle of ["RUN_STREAM_BACKOFF", "openRunStream(state)"]) {
+        if (!schedule.includes(needle)) throw new Error("the SSE reconnect lost " + needle);
       }
-      return "the trigger dialog builds its fields from inputSchema, falls back to JSON, and posts to the flow route";
+      const stop = functionBody(page, "stopRunStream") + functionBody(page, "abortRunStream");
+      for (const needle of ["controller.abort()", "FLOW_EVENTS_LIVE = false"]) {
+        if (!stop.includes(needle)) throw new Error("closing the run detail does not stop its stream: " + needle);
+      }
+      return "the run stream reads SSE with fetch, remembers journal seq from id: and sends Last-Event-ID on reconnect";
     },
     mutate(page) {
-      return page.replace(
-        "  const required = schema && Array.isArray(schema.required) ? schema.required : [];",
-        "  const required = [];",
-      );
-    },
-  },
-  {
-    id: "flow-name-opens-the-editor-and-edit-opens-the-definition",
-    run(page) {
-      const row = functionBody(page, "flowRow");
-      if (!row.includes("nameButton.title = '打开节点编辑器';")) {
-        throw new Error("the flow name no longer says it opens the node editor");
-      }
-      if (!row.includes("nameButton.onclick = function () { openFlowEditor(flow.id); };")) {
-        throw new Error("the flow name no longer opens the node editor");
-      }
-      if (!row.includes("title: '查看并编辑流定义'")) {
-        throw new Error("the edit action no longer says it opens the definition");
-      }
-      if (!row.includes("run: function () { openDefinition(flow.id); }")) {
-        throw new Error("the edit action no longer opens the JSON definition");
-      }
-      if ((row.match(/openFlowEditor\(/g) || []).length !== 1) {
-        throw new Error("the row has another node-editor entry besides the name");
-      }
-      if ((row.match(/openDefinition\(/g) || []).length !== 1) {
-        throw new Error("the row has another JSON-definition entry besides the edit action");
-      }
-      return "the flow name opens the editor and the edit action opens the JSON definition";
-    },
-    mutate(page) {
-      return page.replace(
-        "    run: function () { openDefinition(flow.id); }",
-        "    run: function () { openFlowEditor(flow.id); }",
-      );
-    },
-  },
-  {
-    id: "flow-actions-share-the-lifecycle",
-    run(page) {
-      const lifecycle = functionBody(page, "flowLifecycle");
-      for (const needle of [
-        "running ? 'stop' : 'start'",
-        "running ? '暂停' : '恢复'",
-        "running ? 'pause' : 'resume'",
-      ]) {
-        if (!lifecycle.includes(needle)) {
-          throw new Error("the lifecycle decision lost its " + needle);
-        }
-      }
-      const runLifecycle = functionBody(page, "runLifecycle");
-      for (const needle of [
-        "run.state === 'running'",
-        "run.state === 'paused'",
-        "run.pause_reason === 'manual'",
-      ]) {
-        if (!runLifecycle.includes(needle)) {
-          throw new Error("the run lifecycle decision lost its " + needle);
-        }
-      }
-      const flowRun = functionBody(page, "flowRunAction");
-      for (const needle of [
-        "run.state === 'running'",
-        "run.pause_reason === 'manual'",
-      ]) {
-        if (!flowRun.includes(needle)) {
-          throw new Error("the flow-level run action lost its " + needle);
-        }
-      }
-      const row = functionBody(page, "flowRow");
-      for (const needle of [
-        "const lifecycle = flowLifecycle(flow);",
-        "const runAction = flowRunAction(flow.id);",
-        "icon: runAction.icon",
-        "actRuns(runAction.ids, runAction.kind)",
-        "'暂停该流的全部运行（已派发的步骤继续收尾）'",
-      ]) {
-        if (!row.includes(needle)) {
-          throw new Error("the flow action column lost its run pause/continue toggle: " + needle);
-        }
-      }
-      if (row.includes("icon: 'detail'")) {
-        throw new Error("the JSON definition still has a row action");
-      }
-      return "the action column pauses/continues the latest run; the state tag keeps the flow lifecycle; JSON has no row action";
-    },
-    mutate(page) {
-      return page.replace(
-        "      icon: runAction.icon,",
-        "      icon: 'detail',",
-      );
-    },
-  },
-  {
-    id: "run-actions-follow-run-state",
-    run(page) {
-      const run = functionBody(page, "runLifecycle");
-      for (const needle of [
-        "run.state === 'running'",
-        "run.state === 'paused'",
-        "run.pause_reason === 'manual'",
-      ]) {
-        if (!run.includes(needle)) {
-          throw new Error("the run lifecycle decision lost its " + needle);
-        }
-      }
-      return "run pause/continue keys off the run state and the manual pause reason";
-    },
-    mutate(page) {
-      return page.replace(
-        "if (run.state === 'paused' && run.pause_reason === 'manual') {",
-        "if (false) {",
-      );
-    },
-  },
-  {
-    id: "flow-lifecycle-icons-are-defined",
-    run(page) {
-      for (const name of ["pause", "resume"]) {
-        if (!page.includes(name + ": '<svg")) {
-          throw new Error("the " + name + " icon is missing, so the button would be blank");
-        }
-      }
-      return "pause and resume both have real SVGs, not an empty row action";
-    },
-    mutate(page) {
-      return page.replace("  resume: '<svg", "  resumeMissing: '<svg");
-    },
-  },
-  {
-    id: "flow-state-tag-is-the-lifecycle",
-    run(page) {
-      const row = functionBody(page, "flowRow");
-      for (const needle of [
-        "const lifecycle = flowLifecycle(flow);",
-        "stateTag.classList.add('click')",
-        "stateTag.onclick = function () { actFlow(flow.id, lifecycle.kind); };",
-      ]) {
-        if (!row.includes(needle)) {
-          throw new Error("the flow state tag lost its lifecycle action: " + needle);
-        }
-      }
-      if (!functionBody(page, "actFlow").includes("/api/v1/services/")) {
-        throw new Error("the flow lifecycle call does not go through the service routes");
-      }
-      return "the flow row's state tag toggles the same lifecycle as the action column";
-    },
-    mutate(page) {
-      return page.replace("  stateTag.onclick = function () { actFlow(flow.id, lifecycle.kind); };\n", "");
+      return page.replace("  if (state.lastEventId > 0) headers['Last-Event-ID'] = String(state.lastEventId);\n", "");
     },
   },
   {
     id: "flow-table-scrolls-on-a-phone",
     run(page) {
-      const block = mediaBlock(page, "max-width:760px");
+      const block = mediaBlock(page, "max-width: 760px");
       if (!block || !block.includes(".tablewrap.flows")) {
         throw new Error("the flow table has no phone layout of its own");
       }
@@ -3834,7 +4337,7 @@ const CHECKS = [
     },
   },
   {
-    id: "flow-page-matches-the-plugin-list",
+    id: "flow-page-matches-the-v4-shell",
     run(page) {
       if (!/<section class="card list-card hidden" id="flowPage">/.test(page)) {
         throw new Error("the flow page is not the plugin page's list card");
@@ -3848,72 +4351,31 @@ const CHECKS = [
         throw new Error("the refresh icon must sit between the flow summary and the search/actions");
       }
       const tools = page.slice(controls, page.indexOf('id="flowTableWrap"', controls));
-      for (const needle of [
-        'id="flowQuery"',
-        'class="ghost flow-log-btn"',
-        'class="catalog-upload"',
-        'id="flowAdd"',
-      ]) {
+      for (const needle of ['id="flowQuery"', 'class="catalog-upload"', 'id="flowAdd"', 'id="flowAddMenu"']) {
         if (!tools.includes(needle)) throw new Error("the flow toolbar lost its " + needle);
       }
       if (page.includes("flow-layout") || page.includes("flow-list-card")) {
         throw new Error("the flow list still draws its own card inside the shell");
       }
-      for (const stale of ["未武装", "最近 run", "run 详情"]) {
-        if (page.includes(stale)) throw new Error("the flow page still says " + stale);
+      for (const stale of ['id="flowLogs"', 'id="flowEditorOpen"']) {
+        if (page.includes(stale)) throw new Error("the flow page still carries the v1 control " + stale);
       }
-      if (!page.includes("运行状态") || !page.includes("运行详情")) {
-        throw new Error("the flow page did not adopt the new run terms");
-      }
-      if (!page.includes('<th scope="col">流名称</th>') || page.includes('<th scope="col">流</th>')) {
+      if (!page.includes('<th scope="col">流名称</th>')) {
         throw new Error("the first flow column is not named 流名称");
       }
-      const row = functionBody(page, "flowRow");
-      for (const needle of ["rowActionButton(", "icon: 'play'", "icon: 'history'", "icon: 'remove'", "danger: true", "openRunHistory(flow.id)"]) {
-        if (!row.includes(needle)) throw new Error("the flow action column is not icon-only: " + needle);
+      if (!page.includes('id="flowRows"') || !page.includes('id="runRows"')) {
+        throw new Error("the page lost one of its two v4 lists (definitions / runs)");
       }
-      return "the flow page uses the plugin list card, toolbar, terms and icon actions";
+      if (page.indexOf('id="flowRuns"') < page.indexOf('id="flowTableWrap"')) {
+        throw new Error("the run list is drawn above the definition list");
+      }
+      return "the 编排 page is the plugin list card with a definition table and a run list below it";
     },
     mutate(page) {
       return page.replace(
         'class="card list-card hidden" id="flowPage"',
         'class="orchestration hidden" id="flowPage"',
       );
-    },
-  },
-  {
-    id: "run-status-column-keeps-two-columns",
-    run(page) {
-      const row = functionBody(page, "flowRow");
-      for (const needle of [
-        "flowEl('span', 'flow-run-state')",
-        "'flow-run-detail muted'",
-        "runState.appendChild(runStateTag(run))",
-        "flowDuration(run) + ' · ' + flowAgo",
-      ]) {
-        if (!row.includes(needle)) {
-          throw new Error("the run status cell lost its stable columns: " + needle);
-        }
-      }
-      if (!/const runState = flowEl\('span', 'flow-run-state'\);\s*if \(run\) runState\.appendChild\(runStateTag\(run\)\);\s*line\.appendChild\(runState\);/.test(row)) {
-        throw new Error("the empty run state cell is not appended on the no-run path");
-      }
-      const grid = cssRule(page, ".flow-run");
-      if (!grid || !/grid-template-columns:\s*\d+px\s+minmax\(0,\s*1fr\)/.test(grid)) {
-        throw new Error("the run status cell is not a fixed badge + detail grid");
-      }
-      const state = cssRule(page, ".flow-run-state");
-      if (!state || !/display:\s*flex/.test(state) || !/justify-content:\s*center/.test(state)) {
-        throw new Error("run badges are not centered in their fixed column");
-      }
-      const detail = cssRule(page, ".flow-run-detail");
-      if (!detail || !/font-variant-numeric:\s*tabular-nums/.test(detail)) {
-        throw new Error("run duration digits are not tabular, so the text jitters");
-      }
-      return "the run status cell keeps a fixed, centered badge column and tabular detail";
-    },
-    mutate(page) {
-      return page.replace("grid-template-columns:88px", "grid-template-columns:auto");
     },
   },
   {
@@ -3937,60 +4399,43 @@ const CHECKS = [
     id: "flow-state-labels-are-chinese",
     run(page) {
       const run = functionBody(page, "runStateTag");
-      if (!run.includes("RUN_STATE_TEXT[state]")) {
+      if (!run.includes("RUN_STATE_TEXT[run.status]")) {
         throw new Error("the run state tag prints the wire state instead of Chinese");
       }
-      const step = functionBody(page, "stepRow");
-      for (const needle of ["STEP_STATE_TEXT[shown]", "'尝试 '", " 次"]) {
-        if (!step.includes(needle)) throw new Error("the step row lost its Chinese state text: " + needle);
+      const node = functionBody(page, "nodeStateTag");
+      if (!node.includes("NODE_STATE_TEXT[node.state]")) {
+        throw new Error("the node state tag prints the wire state instead of Chinese");
       }
-      if (!functionBody(page, "notificationRow").includes("RUN_STATE_TEXT[notification.state]")) {
-        throw new Error("the notification prints the wire state instead of Chinese");
+      const pause = functionBody(page, "runPauseText");
+      for (const needle of ["PAUSE_TEXT[run.pause_reason]", "run.pause_node"]) {
+        if (!pause.includes(needle)) throw new Error("the pause text lost " + needle);
       }
-      for (const label of ["排队中", "部分成功", "已取消", "跳过", "中断", "尝试 "]) {
+      for (const label of ["排队中", "运行中", "部分成功", "已取消", "跳过", "中断待恢复", "等待填写表单"]) {
         if (!page.includes(label)) throw new Error("the console has no Chinese label " + label);
       }
-      return "run, step and notification states read in Chinese";
+      return "run, node and pause states read in Chinese";
     },
     mutate(page) {
-      return page.replace("RUN_STATE_TEXT[state]", "state");
+      return page.replace("RUN_STATE_TEXT[run.status]", "run.status");
     },
   },
   {
     id: "flow-trigger-column-omits-empty-placeholder",
     run(page) {
-      const row = functionBody(page, "flowRow");
-      if (row.includes("无自动触发器")) {
+      const cell = functionBody(page, "flowTriggerCell");
+      if (cell.includes("无自动触发器")) {
         throw new Error("a flow without triggers still writes an empty placeholder");
       }
-      if (!row.includes("triggerList.appendChild(addTrigger);")) {
-        throw new Error("the flow row lost its add-trigger button");
+      const chip = functionBody(page, "triggerChip");
+      for (const needle of ["trigger.kind", "trigger.cron", "trigger.tz"]) {
+        if (!chip.includes(needle)) throw new Error("a trigger chip lost " + needle);
       }
-      return "a flow without triggers only shows the add button";
+      return "a flow without triggers shows an empty cell; chips carry kind/cron/tz when present";
     },
     mutate(page) {
       return page.replace(
-        "  triggerList.appendChild(addTrigger);",
-        "  triggerList.appendChild(flowEl('span', 'muted', '无自动触发器'));   triggerList.appendChild(addTrigger);",
-      );
-    },
-  },
-  {
-    id: "flow-trigger-cell-keeps-table-layout",
-    run(page) {
-      const row = functionBody(page, "flowRow");
-      if (!row.includes("const triggers = flowEl('td');")) {
-        throw new Error("the trigger cell stopped being a table cell");
-      }
-      if (!row.includes("flowEl('div', 'flow-triggers')") || !row.includes("triggers.appendChild(triggerList);")) {
-        throw new Error("the trigger strip is not the cell's flex child");
-      }
-      return "the trigger strip lives inside a real td, so vertical-align centers it";
-    },
-    mutate(page) {
-      return page.replace(
-        "const triggers = flowEl('td');",
-        "const triggers = flowEl('td', 'flow-triggers');",
+        "  triggers.forEach(function (trigger) {\n    const line = flowEl('div', 'flow-trigger');",
+        "  if (!triggers.length) list.appendChild(flowEl('span', 'muted', '无自动触发器'));\n  triggers.forEach(function (trigger) {\n    const line = flowEl('div', 'flow-trigger');",
       );
     },
   },
@@ -4011,72 +4456,6 @@ const CHECKS = [
     },
   },
   {
-    id: "trigger-add-hover-is-quiet",
-    run(page) {
-      const add = cssRule(page, ".trig-add:hover:not(:disabled)");
-      if (!add || !/background:\s*#f7faff/.test(add) || !/color:\s*var\(--brand\)/.test(add)) {
-        throw new Error("the add-trigger button still inherits the primary button hover fill");
-      }
-      if (page.includes(".trig-add:hover {")) {
-        throw new Error("the bare add-trigger hover rule is back");
-      }
-      return "the add-trigger button hovers with the quiet tint, not the primary fill";
-    },
-    mutate(page) {
-      return page.replace(".trig-add:hover:not(:disabled) {", ".trig-add:hover {");
-    },
-  },
-  {
-    id: "trigger-cron-field-shows-six-fields",
-    run(page) {
-      const editor = functionBody(page, "openTriggerEditor");
-      for (const needle of [
-        "cron 用六段表达式（秒 分 时 日 月 周）",
-        "'cron 表达式（6 段：秒 分 时 日 月 周）'",
-        "expr.placeholder = '0 0 3 * * *';",
-      ]) {
-        if (!editor.includes(needle)) {
-          throw new Error("the cron trigger field no longer shows its six-field order: " + needle);
-        }
-      }
-      return "the cron trigger hint, label and placeholder all show 秒 分 时 日 月 周";
-    },
-    mutate(page) {
-      return page.replace("expr.placeholder = '0 0 3 * * *';", "expr.placeholder = '0 3 * * *';");
-    },
-  },
-  {
-    // 删除触发器是一次“替换既有定义”：服务端对 PUT /definition 要求 If-Match，
-    // 只重读却不带 revision 会被 409 拒绝（删除失败：If-Match is required …）。
-    id: "trigger-delete-sends-if-match",
-    run(page) {
-      const put = functionBody(page, "putFlowDefinition");
-      if (!put.includes("headers['If-Match'] = revision")) {
-        throw new Error("putFlowDefinition no longer sends If-Match, so every replacement is refused");
-      }
-      const editor = functionBody(page, "openTriggerEditor");
-      const start = editor.indexOf("title: '删除触发器'");
-      const done = editor.indexOf("已删除触发器", start);
-      if (start < 0 || done < 0) {
-        throw new Error("the trigger editor lost its delete action or its success toast");
-      }
-      const remove = editor.slice(start, done);
-      if (!remove.includes("putFlowDefinition(flowId, latestDefinition, latest.revision)")) {
-        throw new Error("删除触发器 must write through putFlowDefinition with the revision it just read");
-      }
-      if (/method:\s*'PUT'/.test(remove)) {
-        throw new Error("删除触发器 still issues a raw PUT that drops If-Match");
-      }
-      return "删除触发器 re-reads the definition and replaces it through putFlowDefinition with If-Match";
-    },
-    mutate(page) {
-      return page.replace(
-        "            return putFlowDefinition(flowId, latestDefinition, latest.revision);",
-        "            return api(flowDefinitionUrl(flowId), { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(latestDefinition) });",
-      );
-    },
-  },
-  {
     id: "flow-name-hover-and-delete",
     run(page) {
       const hover = cssRule(page, ".flow-name:hover:not(:disabled)");
@@ -4087,10 +4466,10 @@ const CHECKS = [
         throw new Error("the bare flow-name hover rule is back");
       }
       const del = functionBody(page, "deleteFlow");
-      for (const needle of ["confirmAction(", "'?force=1'", "{ method: 'DELETE' }"]) {
+      for (const needle of ["confirmAction(", "'/api/v1/flows/' + encodeURIComponent(flow.id)", "undefined, 'DELETE'"]) {
         if (!del.includes(needle)) throw new Error("the row delete is not wired: " + needle);
       }
-      return "the name only underlines on hover and the row deletes through the confirmed API call";
+      return "the name only underlines on hover and the row deletes through the confirmed v4 API call";
     },
     mutate(page) {
       return page.replace(".flow-name:hover:not(:disabled) {", ".flow-name:hover {");
@@ -4121,88 +4500,17 @@ const CHECKS = [
     },
   },
   {
-    id: "flow-editor-value-node-fields-are-named",
-    run(page) {
-      const text = functionBody(page, "feServerIssueChinese");
-      if (!text.includes("output must be an object mapping")) {
-        throw new Error("the output mapping error has no specific Chinese translation");
-      }
-      if (!text.includes("has no target, so")) {
-        throw new Error("the value-node field error is still translated generically");
-      }
-      if (!text.includes("值节点不能带调用字段")) {
-        throw new Error("the value-node field error does not name the offending field");
-      }
-      const step = functionBody(page, "flowEditorStepInspector");
-      for (const needle of ["值节点不能带调用字段", "清理调用字段", "flowEditorFieldIssues"]) {
-        if (!step.includes(needle)) throw new Error("value-node cleanup lost " + needle);
-      }
-      return "a call-only field on a value node is named and can be cleaned from the inspector";
-    },
-    mutate(page) {
-      return page.replace("清理调用字段", "清理字段");
-    },
-  },
-  {
-    id: "flow-editor-value-node-and-capability-lifecycle",
-    run(page) {
-      const entries = functionBody(page, "flowEditorNodeEntries");
-      for (const needle of ["'值节点'", "flowEditorAddValue", "'MCP 客户端'", "flowEditorAddMcpClient"]) {
-        if (!entries.includes(needle)) throw new Error("the node category lost " + needle);
-      }
-      const add = functionBody(page, "flowEditorAddValue");
-      for (const needle of ["addStep", "output", "feSelectNode", "value: { $from: '/input' }"]) {
-        if (!add.includes(needle)) throw new Error("value-node add lost " + needle);
-      }
-      const start = functionBody(page, "flowEditorStartInspector");
-      if (!start.includes("删除入口能力")) {
-        throw new Error("the capability section has no delete action");
-      }
-      for (const needle of ["capOutput", "flow.capability.output"]) {
-        if (!start.includes(needle)) throw new Error("capability output binding lost " + needle);
-      }
-      return "capability can be deleted and repointed; the node category adds value nodes";
-    },
-    mutate(page) {
-      return page.replace("add: flowEditorAddValue", "add: valueNodeAdd");
-    },
-  },
-  {
-    id: "run-gate-approval",
-    run(page) {
-      if (!page.includes("paused: '等待审批'")) {
-        throw new Error("the run state table lost the paused label");
-      }
-      const head = functionBody(page, "runHead");
-      for (const needle of ["run.state === 'paused'", "approveRun", "批准"]) {
-        if (!head.includes(needle)) throw new Error("run head lost " + needle);
-      }
-      const approve = functionBody(page, "approveRun");
-      for (const needle of ["'/approve'", "flowPost", "批准失败", "refreshRunDialog"]) {
-        if (!approve.includes(needle)) throw new Error("approve action lost " + needle);
-      }
-      const detail = functionBody(page, "renderRunDetail");
-      if (!detail.includes("run.state === 'paused'")) {
-        throw new Error("paused runs no longer keep the detail poll alive");
-      }
-      return "paused runs show an approve action and keep polling until the gate is released";
-    },
-    mutate(page) {
-      return page.replace("'/approve'", "'/approve-nope'");
-    },
-  },
-  {
     id: "run-partial-note-has-space-and-no-verdict",
     run(page) {
       const note = cssRule(page, ".run-note");
       if (!note || !/margin:\s*12px 0 10px/.test(note)) {
         throw new Error("the partial note is still cramped under the yellow state tag");
       }
-      const detail = functionBody(page, "renderRunDetail");
-      if (detail.includes("因此不是完整成功")) {
+      const result = functionBody(page, "runResult");
+      if (result.includes("因此不是完整成功")) {
         throw new Error("the partial note still repeats the verdict in words");
       }
-      if (!detail.includes("个步骤失败、") || !detail.includes("个跳过。")) {
+      if (!result.includes("个步骤失败、") || !result.includes("个跳过。")) {
         throw new Error("the partial note lost its failure/skip counts");
       }
       return "the partial note has breathing room and states only the counts";
@@ -4212,790 +4520,6 @@ const CHECKS = [
         "  .run-note { margin:12px 0 10px; padding:",
         "  .run-note { margin:0 0 10px; padding:",
       );
-    },
-  },
-  {
-    id: "manual-trigger-opens-detail-immediately",
-    run(page) {
-      const trigger = functionBody(page, "openTrigger");
-      const close = trigger.indexOf("dialog.close();");
-      const open = trigger.indexOf("openRunDetail(flow.id, reply.run_id);");
-      if (close < 0 || open < 0 || close > open) {
-        throw new Error("the trigger dialog must close before the run detail opens");
-      }
-      if (/refreshFlows\(\)\.then\(function \(\) \{/.test(trigger)) {
-        throw new Error("the run detail still waits for the roster refresh");
-      }
-      return "a successful trigger closes the dialog and opens the run detail at once";
-    },
-    mutate(page) {
-      return page.replace(
-        "      openRunDetail(flow.id, reply.run_id);",
-        "      refreshFlows().then(function () { openRunDetail(flow.id, reply.run_id); });",
-      );
-    },
-  },
-  {
-    id: "run-history-dialog-wires-view-delete-and-clear",
-    run(page) {
-      for (const name of ["openRunHistory", "renderRunHistory", "deleteRun", "clearRuns"]) {
-        functionBody(page, name);
-      }
-      const render = functionBody(page, "renderRunHistory");
-      for (const needle of ["historyRunsForFlow", "runStateTag", "rowActionButton", "icon: 'detail'", "icon: 'remove'", "disabled: active"]) {
-        if (!render.includes(needle)) throw new Error("the run history row lost " + needle);
-      }
-      const snapshot = functionBody(page, "applyFlowsSnapshot");
-      for (const needle of ["HISTORY_RUNS", "byId"]) {
-        if (!snapshot.includes(needle)) {
-          throw new Error("the snapshot can shrink an open run history: " + needle);
-        }
-      }
-      const open = functionBody(page, "openRunHistory");
-      if (!open.includes("HISTORY_RUNS = data.runs")) {
-        throw new Error("the history dialog does not keep its own full run list");
-      }
-      const del = functionBody(page, "deleteRun");
-      for (const needle of ["confirmAction(", "method: 'DELETE'", "/api/v1/runs/"]) {
-        if (!del.includes(needle)) throw new Error("the run delete is not wired: " + needle);
-      }
-      const clear = functionBody(page, "clearRuns");
-      for (const needle of ["confirmAction(", "method: 'DELETE'", "/runs", "removed"]) {
-        if (!clear.includes(needle)) throw new Error("the run clear is not wired: " + needle);
-      }
-      return "run history renders every record with view/delete and a confirmed clear";
-    },
-    mutate(page) {
-      return page.replace(
-        "function openRunHistory(flowId) {",
-        "function openRunHistoryRenamed(flowId) {",
-      );
-    },
-  },
-  {
-    id: "flow-editor-catalog-groups-and-drop",
-    run(page) {
-      const catalog = functionBody(page, "flowEditorRenderCatalog");
-      for (const needle of [
-        "(groups[row.service] = groups[row.service] || []).push(row)",
-        "state.group = open ? null : name",
-        "item.draggable = true",
-        "flowEditorAdd(feCurrentDocKey(), full, null)",
-      ]) {
-        if (!catalog.includes(needle)) {
-          throw new Error("the editor catalog lost its grouped/drag wiring: " + needle);
-        }
-      }
-      const drop = functionBody(page, "flowEditorDrop");
-      for (const needle of ["event.dataTransfer", "[data-doc-scope]", "feDragSpec", "spec.input", "spec.target"]) {
-        if (!drop.includes(needle)) throw new Error("the editor drop path is not wired: " + needle);
-      }
-      for (const name of ["feStartNode", "feEndNode"]) functionBody(page, name);
-      const scroll = cssRule(page, ".fe-scroll");
-      if (!scroll || !/overflow:auto/.test(scroll)) {
-        throw new Error("the canvas is not a two-direction scroller");
-      }
-      return "the catalog groups capabilities, opens one at a time, and drops them onto the canvas";
-    },
-    mutate(page) {
-      return page.replace("item.draggable = true;", "item.draggable = false;");
-    },
-  },
-  {
-    id: "flow-editor-hides-builtin-svc",
-    run(page) {
-      const catalog = functionBody(page, "flowEditorRenderCatalog");
-      if (!catalog.includes("row.service === 'svc'")) {
-        throw new Error("the catalog still offers the builtin svc surface");
-      }
-      return "the editor catalog hides the builtin svc group (#636)";
-    },
-    mutate(page) {
-      return page.replace("row.service === 'svc'", "row.service === 'svc-hidden'");
-    },
-  },
-  {
-    id: "flow-editor-mcp-directory-routes",
-    run(page) {
-      const servers = functionBody(page, "flowEditorMcpLoadServers");
-      for (const needle of ["'/api/v1/mcp/servers'", "mcp.servers", "mcp.status = 'ready'"]) {
-        if (!servers.includes(needle)) throw new Error("the MCP server directory lost " + needle);
-      }
-      const tools = functionBody(page, "flowEditorMcpLoadTools");
-      for (const needle of ["'/api/v1/mcp/tools'", "method: 'POST'", "refresh: true"]) {
-        if (!tools.includes(needle)) throw new Error("the MCP tool directory lost " + needle);
-      }
-      const catalog = functionBody(page, "flowEditorRenderMcpCatalog");
-      for (const needle of ["flowEditorMcpSettingsButton", "flowEditorRenderMcpServers"]) {
-        if (!catalog.includes(needle)) throw new Error("the MCP catalog lost " + needle);
-      }
-      const serverItems = functionBody(page, "flowEditorRenderMcpServerItems");
-      for (const needle of ["server.name", "flowEditorMcpLoadTools"]) {
-        if (!serverItems.includes(needle)) throw new Error("the MCP server list lost " + needle);
-      }
-      const toolRow = functionBody(page, "flowEditorRenderMcpToolRow");
-      for (const needle of ["flowEditorMcpAddTool", "server.name"]) {
-        if (!toolRow.includes(needle)) throw new Error("the MCP tool row lost " + needle);
-      }
-
-      const settings = functionBody(page, "flowEditorOpenMcpSettings");
-      for (const needle of ["openSettings('系统组件'", "flowEditorMcpLoadServers(true)"]) {
-        if (!settings.includes(needle)) throw new Error("the MCP catalog lost its settings round-trip: " + needle);
-      }
-      if (!functionBody(page, "showSettingsModal").includes("onClose")) {
-        throw new Error("the settings sheet cannot notify the editor that the server config changed");
-      }
-      return "MCP servers and tools come from the host's read-only routes and closing settings re-reads the directory";
-    },
-    mutate(page) {
-      return page.replace("'/api/v1/mcp/servers'", "'/api/v1/mcp/serverz'");
-    },
-  },
-  {
-    id: "flow-editor-mcp-tool-add-prefill",
-    run(page) {
-      const add = functionBody(page, "flowEditorMcpAddTool");
-      for (const needle of ["'mcp.call'", "server: serverName", "tool: toolName", "arguments: {}", "flowEditorAdd("]) {
-        if (!add.includes(needle)) throw new Error("the MCP tool row lost " + needle);
-      }
-      const generic = functionBody(page, "flowEditorAdd");
-      if (!generic.includes("JSON.parse(JSON.stringify(input || {}))")) {
-        throw new Error("the generic add path no longer pre-fills step input");
-      }
-      return "clicking a tool adds an mcp.call node with server, tool and an empty arguments object pre-filled";
-    },
-    mutate(page) {
-      return page.replace("server: serverName,", "server: 'other',");
-    },
-  },
-  {
-    id: "flow-editor-mcp-client-node",
-    run(page) {
-      const entries = functionBody(page, "flowEditorNodeEntries");
-      for (const needle of ["'MCP 客户端'", "flowEditorAddMcpClient"]) {
-        if (!entries.includes(needle)) throw new Error("the node category lost " + needle);
-      }
-      const group = functionBody(page, "flowEditorRenderNodeGroup");
-      for (const needle of ["entry.add()", "state.nodeOpen", "flowEditorNodeMatches"]) {
-        if (!group.includes(needle)) throw new Error("the node category is not renderable: " + needle);
-      }
-      const add = functionBody(page, "flowEditorAddMcpClient");
-      for (const needle of ["'mcp.call'", "flowEditorAdd(", "{}", "'MCP 客户端'"]) {
-        if (!add.includes(needle)) throw new Error("the MCP client node lost " + needle);
-      }
-      const generic = functionBody(page, "flowEditorAdd");
-      if (!generic.includes("label || target")) {
-        throw new Error("the add path cannot show the MCP client label");
-      }
-      const form = functionBody(page, "flowEditorMcpForm");
-      for (const needle of ["serverSelect", "toolSelect", "flowEditorMcpSelectServer", "flowEditorMcpSelectTool"]) {
-        if (!form.includes(needle)) throw new Error("each MCP client node cannot choose its own server/tool: " + needle);
-      }
-      return "an empty MCP client node opens the per-node server/tool/schema form";
-    },
-    mutate(page) {
-      return page.replace("add: flowEditorAddMcpClient", "add: clientNodeAdd");
-    },
-  },
-  {
-    id: "flow-editor-node-category",
-    run(page) {
-      const catalog = functionBody(page, "flowEditorRenderCatalog");
-      for (const needle of ["['node', '节点']", "flowEditorRenderNodeGroup", "searchMode ? 'all' : state.kind"]) {
-        if (!catalog.includes(needle)) throw new Error("the catalog lost the node category: " + needle);
-      }
-      if (page.includes("fe-add-row")) throw new Error("the old bare add row is still present");
-      const group = functionBody(page, "flowEditorRenderNodeGroup");
-      for (const needle of ["'节点'", "feTag('新建'", "state.nodeOpen", "entry.add()"]) {
-        if (!group.includes(needle)) throw new Error("the node group lost " + needle);
-      }
-      return "值节点 and MCP 客户端 live in one 节点 category, open at the top of 全部";
-    },
-    mutate(page) {
-      return page.replace("['node', '节点']", "['node', '节点X']");
-    },
-  },
-  {
-    id: "flow-editor-mcp-collapse-and-drag",
-    run(page) {
-      const servers = functionBody(page, "flowEditorRenderMcpServerItems");
-      for (const needle of [
-        "!mcp.autoOpened && mcp.servers.length === 1",
-        "mcp.openServer = mcp.servers[0].name",
-        "mcp.autoOpened = true",
-        "mcp.openServer = open ? null : server.name",
-        "const open = search ? true : mcp.openServer === server.name",
-        "fe-cat-static",
-      ]) {
-        if (!servers.includes(needle)) throw new Error("the MCP server accordion lost " + needle);
-      }
-      const row = functionBody(page, "flowEditorRenderMcpToolRow");
-      for (const needle of [
-        "item.draggable = true",
-        "target: 'mcp.call'",
-        "JSON.stringify(payload)",
-        "server: server.name",
-        "tool: tool.name",
-        "arguments: {}",
-      ]) {
-        if (!row.includes(needle)) throw new Error("the MCP tool drag lost " + needle);
-      }
-      const drop = functionBody(page, "flowEditorDrop");
-      for (const needle of ["feDragSpec", "spec.input", "spec.label"]) {
-        if (!drop.includes(needle)) throw new Error("the drop path lost " + needle);
-      }
-      return "MCP servers open one at a time and tool rows carry server/tool through drag";
-    },
-    mutate(page) {
-      const row = functionBody(page, "flowEditorRenderMcpToolRow");
-      const broken = row.replace("item.draggable = true;", "item.draggable = false;");
-      return page.replace(row, broken);
-    },
-  },
-  {
-    id: "flow-editor-mcp-show-more",
-    run(page) {
-      const servers = functionBody(page, "flowEditorRenderMcpServerItems");
-      for (const needle of [
-        "FE_MCP_TOOL_PAGE",
-        "item.tools.slice(0, limit)",
-        "显示更多（剩余 ",
-        "mcp.toolLimits[server.name]",
-        "limit + FE_MCP_TOOL_PAGE",
-        "search ? (item.nameMatch ? item.tools : item.matched)",
-      ]) {
-        if (!servers.includes(needle)) throw new Error("the MCP tool page lost " + needle);
-      }
-      return "a long tool list shows 50 at a time with 显示更多, and search bypasses the page";
-    },
-    mutate(page) {
-      return page.replace("item.tools.slice(0, limit)", "item.tools.slice(0, 999)");
-    },
-  },
-  {
-    id: "flow-editor-mcp-global-search",
-    run(page) {
-      const catalog = functionBody(page, "flowEditorRenderCatalog");
-      for (const needle of ["searchMode ? 'all' : state.kind", "flowEditorRenderMcpSearch", "flowEditorMcpPending"]) {
-        if (!catalog.includes(needle)) throw new Error("the global search lost " + needle);
-      }
-      const search = functionBody(page, "flowEditorRenderMcpSearch");
-      for (const needle of ["flowEditorMcpMatchingServers", "'MCP 工具'"]) {
-        if (!search.includes(needle)) throw new Error("the MCP search section lost " + needle);
-      }
-      const matching = functionBody(page, "flowEditorMcpMatchingServers");
-      for (const needle of ["server.name", "tool.name", "tool.desc", "flowEditorMcpLoadTools"]) {
-        if (!matching.includes(needle)) throw new Error("the MCP search matching lost " + needle);
-      }
-      const items = functionBody(page, "flowEditorRenderMcpServerItems");
-      for (const needle of ["search ? true : mcp.openServer", "fe-cat-static"]) {
-        if (!items.includes(needle)) throw new Error("search no longer expands the matching MCP servers: " + needle);
-      }
-      for (const needle of ["搜索节点、能力或工具…", "搜索节点、能力或 MCP 工具"]) {
-        if (!page.includes(needle)) throw new Error("the search box still advertises capabilities only: " + needle);
-      }
-      return "a query searches every category and opens the matching MCP server";
-    },
-    mutate(page) {
-      return page.replace("searchMode ? 'all' : state.kind", "searchMode ? state.kind : state.kind");
-    },
-  },
-  {
-    id: "flow-editor-mcp-catalog-copy",
-    run(page) {
-      for (const old of ["去设置 → 系统组件配置", "设置 → 系统组件 → 配置"]) {
-        if (page.includes(old)) throw new Error("the MCP entry still shows the full settings path");
-      }
-      const catalog = functionBody(page, "flowEditorRenderMcpCatalog");
-      for (const needle of [
-        "'server 在设置里配置；点工具加入预配置节点。'",
-        "'刷新'",
-        "flowEditorMcpSettingsButton",
-      ]) {
-        if (!catalog.includes(needle)) throw new Error("the MCP catalog lost " + needle);
-      }
-      if (!functionBody(page, "flowEditorRenderMcpServers").includes("'还没有 MCP server。'")) {
-        throw new Error("the MCP catalog lost its short empty state");
-      }
-      if (catalog.includes("刷新 server")) throw new Error("the refresh action still says server");
-      return "the MCP catalog uses one short note, a short empty state and a compact refresh";
-    },
-    mutate(page) {
-      const catalog = functionBody(page, "flowEditorRenderMcpCatalog");
-      const note = "'server 在设置里配置；点工具加入预配置节点。'";
-      const broken = catalog.replace(note, "'server 列表只读；增删改在 设置 → 系统组件 → 配置。'");
-      return page.replace(catalog, broken);
-    },
-  },
-  {
-    id: "flow-editor-mcp-settings-button",
-    run(page) {
-      const button = functionBody(page, "flowEditorMcpSettingsButton");
-      for (const needle of ["'配置 server'", "flowEditorOpenMcpSettings"]) {
-        if (!button.includes(needle)) throw new Error("the MCP settings button lost " + needle);
-      }
-      return "the shared MCP settings button keeps its short label and opens the settings sheet";
-    },
-    mutate(page) {
-      const button = functionBody(page, "flowEditorMcpSettingsButton");
-      const broken = button.replace("'配置 server'", "'去设置 → 系统组件配置'");
-      return page.replace(button, broken);
-    },
-  },
-  {
-    id: "flow-editor-mcp-inspector-copy",
-    run(page) {
-      const form = functionBody(page, "flowEditorMcpForm");
-      for (const needle of ["MCP 客户端", "flowEditorMcpSettingsButton", "还没有 MCP server。"]) {
-        if (!form.includes(needle)) throw new Error("the MCP inspector lost " + needle);
-      }
-      if (form.includes("去设置 → 系统组件配置")) {
-        throw new Error("the MCP inspector still shows the full settings path");
-      }
-      return "the MCP inspector names the client node and uses the short entry and empty state";
-    },
-    mutate(page) {
-      const form = functionBody(page, "flowEditorMcpForm");
-      const broken = form.replace("'MCP 客户端'", "'MCP 工具'");
-      return page.replace(form, broken);
-    },
-  },
-  {
-    id: "flow-editor-mcp-tool-schema-form",
-    run(page) {
-      const form = functionBody(page, "flowEditorMcpForm");
-      for (const needle of [
-        "flowEditorMcpToolSchema",
-        "flowEditorMcpArgControl",
-        "flowEditorMcpSetArgumentsJson",
-        "flowEditorMcpLoadTools(input.server",
-        "arguments 退回原始 JSON 文本域",
-        "schema.properties",
-      ]) {
-        if (!form.includes(needle)) throw new Error("the MCP arguments form lost " + needle);
-      }
-      const arg = functionBody(page, "flowEditorMcpArgControl");
-      for (const needle of ["feSchemaControl", "flowEditorMcpSetArg", "flowEditorRefChip"]) {
-        if (!arg.includes(needle)) throw new Error("the MCP argument control lost " + needle);
-      }
-      return "tool inputSchema drives the arguments form; a tool without properties falls back to the JSON textarea";
-    },
-    mutate(page) {
-      return page.replace("arguments 退回原始 JSON 文本域", "arguments 退回 JSON");
-    },
-  },
-  {
-    id: "flow-editor-mcp-errors-block-save",
-    run(page) {
-      const issues = functionBody(page, "flowEditorMcpIssues");
-      for (const needle of ["mcp.component", "mcp.server_unknown", "mcp.tools_failed", "mcp.tool_unknown", "mcp.arguments_missing", "mcp.required"]) {
-        if (!issues.includes(needle)) throw new Error("MCP preflight no longer reports " + needle);
-      }
-      const save = functionBody(page, "flowEditorSave");
-      for (const needle of ["flowEditorHasMcpSteps", "flowEditorMcpPreflight", "保存被拦住"]) {
-        if (!save.includes(needle)) throw new Error("MCP preflight no longer gates save: " + needle);
-      }
-      const validate = functionBody(page, "flowEditorValidate");
-      if (!validate.includes("flowEditorMcpPreflight")) {
-        throw new Error("manual validation skips the MCP directory");
-      }
-      for (const name of ["flowEditorFieldIssues", "flowEditorDocIssues"]) {
-        if (!functionBody(page, name).includes("mcpIssues")) {
-          throw new Error(name + " drops the MCP issues");
-        }
-      }
-      const errorText = functionBody(page, "flowEditorMcpErrorText");
-      for (const needle of ["error.timeout", "status === 404", "status === 409", "status === 401"]) {
-        if (!errorText.includes(needle)) throw new Error("MCP failures lost their actionable text: " + needle);
-      }
-      return "missing component/server/tool/argument issues are reported and both save and validate run the MCP preflight";
-    },
-    mutate(page) {
-      return page.replace("保存被拦住", "保存失败");
-    },
-  },
-  {
-    id: "flow-editor-mcp-error-text",
-    run(page) {
-      const factory = new Function(
-        "function flowEditorMcpErrorText(error) {" + functionBody(page, "flowEditorMcpErrorText") + "}\nreturn flowEditorMcpErrorText;",
-      );
-      const text = factory();
-      const cases = [
-        [{ timeout: true, message: "slow" }, "读取 MCP 目录超时：slow"],
-        [{ status: 404, message: "mcp 系统组件未安装" }, "MCP 系统组件未安装：mcp 系统组件未安装"],
-        [{ status: 404, message: "mcp 还没有配置" }, "MCP 配置不可用：mcp 还没有配置"],
-        [{ status: 409, message: "mcp 系统组件未运行" }, "MCP 系统组件未运行：mcp 系统组件未运行"],
-        [{ status: 401, message: "denied" }, "MCP 鉴权失败：denied"],
-        [{ status: 502, message: "upstream timeout" }, "MCP 工具调用超时：upstream timeout"],
-        [{ status: 502, message: "鉴权失败 401" }, "MCP 鉴权失败：鉴权失败 401"],
-        [{ status: 502, message: "loopback" }, "MCP 回环拒绝：loopback"],
-        [{ status: 502, message: "other" }, "读取 MCP 目录失败：other"],
-      ];
-      for (const [error, expected] of cases) {
-        if (text(error) !== expected) throw new Error("MCP error text changed: " + text(error));
-      }
-      return "MCP failures keep distinct, actionable text for timeout, missing/unconfigured component, stopped component, auth and gateway errors";
-    },
-    mutate(page) {
-      return page.replace("读取 MCP 目录超时：", "读取 MCP 超时：");
-    },
-  },
-  {
-    id: "flow-editor-mcp-issue-classification",
-    run(page) {
-      const factory = new Function(
-        "FLOW_EDITOR",
-        "flowEditorSteps",
-        "flowEditorIsMcpStep",
-        "flowEditorMcpIssue",
-        "flowEditorMcpServer",
-        "flowEditorMcpToolState",
-        "flowEditorMcpTool",
-        "flowEditorMcpToolSchema",
-        "function flowEditorMcpIssues() {" + functionBody(page, "flowEditorMcpIssues") + "}\nreturn flowEditorMcpIssues;",
-      );
-      const step = { id: "s1", target: "mcp.call", input: { server: "gh", tool: "search", arguments: {} } };
-      const server = { name: "gh", transport: "http" };
-      const tool = { name: "search", inputSchema: { type: "object", properties: { q: { type: "string" } }, required: ["q"] } };
-      const run = function (mcp, current) {
-        const state = { docs: { root: {} }, mcp: mcp, mcpIssues: [] };
-        const issues = [];
-        const classify = factory(
-          state,
-          function () { return [current || step]; },
-          function (at) { return !!at && (at.target === "mcp.call" || at.target === "mcp.tools"); },
-          function (out, docKey, at, path, code, detail) {
-            out.push({ docKey: docKey, step: at.id, path: path, code: code, detail: detail });
-          },
-          function (name) { return state.mcp.servers.find((item) => item.name === name) || null; },
-          function (name) { return state.mcp.tools[name] || null; },
-          function (name, wanted) { return name === "gh" && wanted === "search" ? tool : null; },
-          function (row) { return row && row.inputSchema && row.inputSchema.properties ? row.inputSchema : null; },
-        );
-        return classify().map((issue) => issue.code).join(",");
-      };
-      const base = { status: "ready", servers: [server], tools: { gh: { status: "ready", tools: [tool] } } };
-      if (run({ status: "error", error: "x", servers: [], tools: {} }, step) !== "mcp.component") {
-        throw new Error("a component failure is not classified");
-      }
-      if (run(Object.assign({}, base, { servers: [] }), step) !== "mcp.server_unknown") {
-        throw new Error("an unknown server is not classified");
-      }
-      if (run(Object.assign({}, base, { tools: { gh: { status: "error", error: "x", tools: [] } } }), step) !== "mcp.tools_failed") {
-        throw new Error("a failed tool directory is not classified");
-      }
-      if (run(base, { id: "s1", target: "mcp.call", input: { server: "gh", tool: "nope", arguments: {} } }) !== "mcp.tool_unknown") {
-        throw new Error("an unknown tool is not classified");
-      }
-      if (run(base, { id: "s1", target: "mcp.call", input: { server: "gh", tool: "search" } }) !== "mcp.arguments_missing") {
-        throw new Error("missing arguments is not classified");
-      }
-      if (run(base, { id: "s1", target: "mcp.call", input: { server: "gh", tool: "search", arguments: {} } }) !== "mcp.required") {
-        throw new Error("a missing required argument is not classified");
-      }
-      if (run(base, { id: "s1", target: "mcp.call", input: { server: "gh", tool: "search", arguments: { q: "x" } } }) !== "") {
-        throw new Error("a valid MCP call is still reported");
-      }
-      if (run(base, { id: "s1", target: "mcp.call", input: { server: "gh", tool: "search", arguments: { $from: "/input/q" } } }) !== "") {
-        throw new Error("a whole arguments reference is reported as missing");
-      }
-      return "MCP issue classification covers component/server/tool/arguments/required and accepts valid and whole-reference arguments";
-    },
-    mutate(page) {
-      return page.replace("'mcp.required'", "'mcp.needed'");
-    },
-  },
-  {
-    id: "flow-editor-mcp-keyboard-and-empty-states",
-    run(page) {
-      const toolRow = functionBody(page, "flowEditorRenderMcpToolRow");
-      for (const needle of ["item.tabIndex = 0", "event.key !== 'Enter'"]) {
-        if (!toolRow.includes(needle)) throw new Error("the MCP tool row lost " + needle);
-      }
-      const servers = functionBody(page, "flowEditorRenderMcpServerItems");
-      if (!servers.includes("这个 server 没有暴露工具（tools 为空）。")) {
-        throw new Error("the MCP server list lost its empty state");
-      }
-      if (!functionBody(page, "flowEditorRenderMcpCatalog").includes("flowEditorMcpLoadServers(true)")) {
-        throw new Error("the MCP catalog lost its refresh action");
-      }
-      const toolCss = cssRule(page, ".fe-cap-tool");
-      if (!toolCss || !/cursor:pointer/.test(toolCss)) {
-        throw new Error("MCP tool rows are not styled as clickable rows");
-      }
-      return "MCP server/tool rows are keyboard reachable, show an empty state, and expose a refresh action";
-    },
-    mutate(page) {
-      return page.replace("这个 server 没有暴露工具（tools 为空）。", "这个 server 没有工具。");
-    },
-  },
-  {
-    id: "flow-editor-canvas-connections-copy-and-subflow",
-    run(page) {
-      const node = functionBody(page, "feNodeEl");
-      for (const needle of ["feNodeTools", "fePort('in')", "feConnStart"]) {
-        if (!node.includes(needle)) throw new Error("the step node lost " + needle);
-      }
-      const tools = functionBody(page, "feNodeTools");
-      for (const needle of ["'fe-node-tools'", "flowEditorCopyStep", "flowEditorExpand", "flowEditorDeleteStep"]) {
-        if (!tools.includes(needle)) throw new Error("the node toolbar lost " + needle);
-      }
-      const copy = functionBody(page, "flowEditorCopyStep");
-      for (const needle of ["copy.id = copyId", "at.y + index * 20"]) {
-        if (!copy.includes(needle)) throw new Error("the copy action lost " + needle);
-      }
-      if (!functionBody(page, "feCopyId").includes("'copy' + index")) {
-        throw new Error("copies no longer get the copyN id suffix");
-      }
-      const edges = functionBody(page, "feRedrawEdges");
-      for (const needle of ["fe-edge-del", "feSameSelection", "flowEditorDeleteEdge"]) {
-        if (!edges.includes(needle)) throw new Error("the edge layer lost " + needle);
-      }
-      const shell = functionBody(page, "openFlowEditor");
-      for (const needle of ["'Delete'", "flowEditorDeleteEdge(state.selection.docKey"]) {
-        if (!shell.includes(needle)) throw new Error("Delete is not wired to the selected edge: " + needle);
-      }
-      const group = functionBody(page, "feGroupEl");
-      for (const needle of ["fe-group-collapse", "flowEditorCollapse"]) {
-        if (!group.includes(needle)) throw new Error("the expanded group lost " + needle);
-      }
-      const collapse = functionBody(page, "flowEditorCollapse");
-      for (const needle of ["delete state.expanded[key]", "flowEditorRender"]) {
-        if (!collapse.includes(needle)) throw new Error("collapse is not wired: " + needle);
-      }
-      const groupCss = cssRule(page, ".fe-group");
-      if (!groupCss || !/border:2px solid #d9534f/.test(groupCss)) {
-        throw new Error("the expanded subflow lost its red border");
-      }
-      const selected = cssRule(page, ".fe-edge.sel .fe-edge-line");
-      if (!selected || !/stroke:var\(--brand\)/.test(selected)) {
-        throw new Error("a selected connection no longer highlights");
-      }
-      return "nodes copy/expand/delete, connections select and delete, and a subflow expands under a red border";
-    },
-    mutate(page) {
-      return page.replace("copy.id = copyId;", "copy.id = source.id;");
-    },
-  },
-  {
-    id: "flow-editor-manual-start-end-connections",
-    run(page) {
-      const edges = functionBody(page, "flowEditorEdges");
-      for (const needle of ["feEnsureLinks", "links.start", "links.end"]) {
-        if (!edges.includes(needle)) throw new Error("canvas edges no longer come from the manual start/end links: " + needle);
-      }
-      const links = functionBody(page, "feEnsureLinks");
-      for (const needle of ["degree.incoming", "degree.outgoing", "links.start[step.id]", "links.end[step.id]"]) {
-        if (!links.includes(needle)) throw new Error("the start/end link inference lost " + needle);
-      }
-      for (const name of ["flowEditorStartLink", "flowEditorEndLink"]) {
-        const body = functionBody(page, name);
-        if (!body.includes("flowEditorTouched")) throw new Error(name + " is not wired to validation");
-      }
-      const lint = functionBody(page, "flowEditorLint");
-      if (lint.includes("lint.connection.")) {
-        throw new Error("unconnected steps are still rejected by the editor lint");
-      }
-      if (!lint.includes("lint.ref")) {
-        throw new Error("the editor lint lost its dangling-reference check");
-      }
-      const related = functionBody(page, "feRelatedEdgeKeys");
-      for (const needle of ["edge.from === sel.id", "edge.to === sel.id"]) {
-        if (!related.includes(needle)) throw new Error("a selected node no longer claims its upstream/downstream edges: " + needle);
-      }
-      const redraw = functionBody(page, "feRedrawEdges");
-      for (const needle of ["feRelatedEdgeKeys", "classList.add('related')"]) {
-        if (!redraw.includes(needle)) throw new Error("the related-edge highlight lost " + needle);
-      }
-      const refCss = cssRule(page, ".fe-edge-ref.related .fe-edge-line");
-      const needsCss = cssRule(page, ".fe-edge-needs.related .fe-edge-line");
-      if (!refCss || !/stroke:#2f7a53/.test(refCss) ||
-        !needsCss || !/stroke:#5f6f85/.test(needsCss)) {
-        throw new Error("related edges do not use the darker versions of their normal colors");
-      }
-      return "start/end are decorations, isolated steps stay valid, and selected nodes darken their edges";
-    },
-    mutate(page) {
-      return page.replace("code: 'lint.ref'", "code: 'lint.connection.in'");
-    },
-  },
-  {
-    id: "flow-editor-edge-delete-icon-only-on-selection",
-    run(page) {
-      const redraw = functionBody(page, "feRedrawEdges");
-      const selectedAt = redraw.indexOf("const selected = feSameSelection(");
-      const guardAt = redraw.indexOf("if (selected) {");
-      const deleteAt = redraw.indexOf("class: 'fe-edge-del'");
-      if (selectedAt < 0 || guardAt < 0 || deleteAt < 0 || deleteAt < guardAt) {
-        throw new Error("the edge delete icon is not gated by the selected edge");
-      }
-      if (!redraw.includes("group.classList.add('sel')")) {
-        throw new Error("the selected edge no longer gets the selected class");
-      }
-      return "the red delete icon appears only on the selected edge, not on node-related highlights";
-    },
-    mutate(page) {
-      return page.replace("if (selected) {", "if (true) {");
-    },
-  },
-  {
-    id: "flow-editor-edge-delete-follows-curve",
-    run(page) {
-      const redraw = functionBody(page, "feRedrawEdges");
-      if (!redraw.includes("const center = feEdgeMidpoint(x1, y1, x2, y2)")) {
-        throw new Error("edge labels and the delete icon still use the chord midpoint");
-      }
-      if (!redraw.includes("x: center.x") || !redraw.includes("y: center.y - 7")) {
-        throw new Error("the edge label is not placed on the curve");
-      }
-      if (!redraw.includes("translate(' + center.x + ',' + center.y + ')'")) {
-        throw new Error("the delete icon is not placed on the curve");
-      }
-      const api = new Function(
-        "function feEdgeControlX(x1, x2) {" + functionBody(page, "feEdgeControlX") + "}\n" +
-          "function feEdgePoint(x1, y1, x2, y2, t) {" + functionBody(page, "feEdgePoint") + "}\n" +
-          "function feEdgeMidpoint(x1, y1, x2, y2) {" + functionBody(page, "feEdgeMidpoint") + "}\n" +
-          "return { feEdgeControlX, feEdgePoint, feEdgeMidpoint };",
-      )();
-      const right = api.feEdgeMidpoint(100, 100, 500, 300);
-      if (Math.abs(right.x - 297.9) > 0.5 || Math.abs(right.y - 203.9) > 0.5) {
-        throw new Error("a rightward edge midpoint is " + right.x + "," + right.y + ", not the arc midpoint");
-      }
-      const straight = api.feEdgeMidpoint(100, 100, 500, 100);
-      if (Math.abs(straight.x - 300) > 0.01 || straight.y !== 100) {
-        throw new Error("a straight edge midpoint is " + straight.x + "," + straight.y + ", not the line midpoint");
-      }
-      const left = api.feEdgeMidpoint(500, 100, 100, 300);
-      if (Math.abs(left.x - 447.5) > 0.5 || Math.abs(left.y - 266.8) > 0.5) {
-        throw new Error("a leftward edge midpoint is " + left.x + "," + left.y + ", not the arc midpoint");
-      }
-      return "the delete icon and edge label sit at the arc midpoint of the drawn edge, straight or curved";
-    },
-    mutate(page) {
-      return page.replace(
-        "  let walked = 0;",
-        "  return { x: (x1 + x2) / 2, y: (y1 + y2) / 2 };\n  let walked = 0;",
-      );
-    },
-  },
-  {
-    id: "flow-editor-validation-errors-are-chinese",
-    run(page) {
-      const server = functionBody(page, "feServerIssueChinese");
-      if (!server.includes("FE_ISSUE_KIND")) {
-        throw new Error("server validation details are shown without the Chinese translation layer");
-      }
-      const issueText = functionBody(page, "feIssueChinese");
-      if (!issueText.includes("feServerIssueChinese(issue)")) {
-        throw new Error("server issues no longer go through the Chinese summary");
-      }
-      const list = functionBody(page, "flowEditorIssueList");
-      for (const needle of ["feIssueChinese(issue)", "feIssueLabel(issue)", "data-issue-detail"]) {
-        if (!list.includes(needle)) throw new Error("the issue list lost " + needle);
-      }
-      if (list.includes("feEl('span', '', issue.detail)")) {
-        throw new Error("the issue list still prints the raw English detail");
-      }
-      return "server validation details render as Chinese summaries with the raw text kept off-screen";
-    },
-    mutate(page) {
-      return page.replace("const text = feEl('span', '', feIssueChinese(issue));", "const text = feEl('span', '', issue.detail);");
-    },
-  },
-  {
-    id: "flow-editor-server-validation-is-authoritative",
-    run(page) {
-      const touched = functionBody(page, "flowEditorTouched");
-      if (!touched.includes("flowEditorScheduleValidate")) {
-        throw new Error("edits no longer schedule a server validation");
-      }
-      const schedule = functionBody(page, "flowEditorScheduleValidate");
-      for (const needle of ["/api/v1/flows/validate'", "validationSeq", "state.validation"]) {
-        if (!schedule.includes(needle)) throw new Error("server validation lost " + needle);
-      }
-      const field = functionBody(page, "feFieldWithIssues");
-      if (!field.includes("flowEditorFieldIssues")) {
-        throw new Error("field errors no longer come from the server issue path");
-      }
-      const issues = functionBody(page, "flowEditorFieldIssues");
-      for (const needle of ["/flow/steps/", "issue.path", "prefix"]) {
-        if (!issues.includes(needle)) throw new Error("field issue mapping lost " + needle);
-      }
-      const save = functionBody(page, "flowEditorSave");
-      if (save.includes("issues.length || lint.length")) {
-        throw new Error("local lint still blocks a save the server accepted");
-      }
-      for (const needle of ["'join/mode'", "'retry/attempts'", "'stream.fold.acc'", "'loop/max'"]) {
-        if (!page.includes(needle)) throw new Error("inspector no longer covers " + needle);
-      }
-      return "edits schedule an authoritative /flows/validate and map issue paths back to fields";
-    },
-    mutate(page) {
-      return page.replace("flowEditorScheduleValidate(docKey);", "flowEditorRender();");
-    },
-  },
-  {
-    id: "flow-editor-mobile-tabs",
-    run(page) {
-      const apply = functionBody(page, "feApplyMobileTab");
-      for (const needle of ["data-mobile-tab", "aria-selected", "state.mobileTab"]) {
-        if (!apply.includes(needle)) throw new Error("mobile tab wiring lost " + needle);
-      }
-      const tab = functionBody(page, "flowEditorMobileTab");
-      for (const needle of ["'canvas'", "flowEditorRender()", "flowEditorRenderCatalog()", "flowEditorRenderInspector()"]) {
-        if (!tab.includes(needle)) throw new Error("mobile tab switching lost " + needle);
-      }
-      const narrow = functionBody(page, "feIsNarrow");
-      if (!/max-width:1100px/.test(narrow)) throw new Error("mobile detection no longer uses the 1100px breakpoint");
-      const mobile = mediaBlock(page, "max-width:1100px");
-      for (const needle of [".fe-mobile-tabs { display:flex;", '.flow-editor[data-mobile-tab="canvas"] .fe-canvas', ".fe-legend { display:none; }"]) {
-        if (!mobile || !mobile.includes(needle)) throw new Error("the narrow layout lost " + needle);
-      }
-      return "narrow screens get 能力/画布/属性 tabs with one full-height pane at a time";
-    },
-    mutate(page) {
-      return page.replace("function feApplyMobileTab(", "function feApplyMobileTabRenamed(");
-    },
-  },
-  {
-    id: "flow-editor-group-ports-stay-on-the-header",
-    run(page) {
-      if (!page.includes(".fe-group > .fe-port-in, .fe-group > .fe-port-out { top:17px")) {
-        throw new Error("the group header port rule is not scoped to the group's own ports");
-      }
-      if (page.includes(".fe-group .fe-port-in") || page.includes(".fe-group .fe-port-out")) {
-        throw new Error("a descendant port selector still moves every child node's ports to the group header line");
-      }
-      const base = cssRule(page, ".fe-port-in");
-      if (!base || !/top:50%/.test(base)) {
-        throw new Error("ordinary step ports no longer sit at the vertical center");
-      }
-      return "only the group header ports use top:17px; child node ports stay centered";
-    },
-    mutate(page) {
-      return page.replace(".fe-group > .fe-port-in", ".fe-group .fe-port-in");
-    },
-  },
-  {
-    id: "flow-editor-related-edges-flow-green-dots",
-    run(page) {
-      const dotCss = cssRule(page, ".fe-edge-dot");
-      if (!dotCss || !/fill:#22c55e/.test(dotCss)) {
-        throw new Error("the flowing dots lost their green fill");
-      }
-      const redraw = functionBody(page, "feRedrawEdges");
-      for (const needle of ["feAddFlowDots", "classList.add('related')", "feAddFlowDots(group, d)"]) {
-        if (!redraw.includes(needle)) throw new Error("related edges are no longer given flow dots: " + needle);
-      }
-      const dots = functionBody(page, "feAddFlowDots");
-      for (const needle of ["animateMotion", "repeatCount", "path: pathData", "fe-edge-dot"]) {
-        if (!dots.includes(needle)) throw new Error("the flow-dot animation lost " + needle);
-      }
-      return "related edges use darker line colors and two green dots flow from source to target";
-    },
-    mutate(page) {
-      return page.replace("feSvg('animateMotion'", "feSvg('motion'");
     },
   },
 ];

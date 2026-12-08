@@ -202,53 +202,16 @@ pub fn generated(settings: &Settings) -> String {
          # static_root = /srv/www/public\n\
          temp_retention_secs = 7200\n\
          temp_cleanup_interval_secs = 300\n\
-         # 编排执行器：并发根 run 数（1..64；子流产生的子 run 不计入）、\n\
-         # 排队 run 数（1..1024）、每流/每 run 默认值、run 记录存储与保留；\n\
-         # `db` 在本版本启动时被拒绝。\n\
+         # v4 运行时（#726）：并发根 run 数（1..64；子流产生的子 run 不计入）。\n\
+         # v4 只认这 5 个 flow 键；v1 的 22 个旧键已删除，旧配置会被拒绝（不迁移）。\n\
          # flow_max_runs = 4\n\
-         # flow_queue = 64\n\
-         # flow_runs_per_flow = 1\n\
-         # flow_parallel_steps = 8\n\
-         # flow_runs_store = file\n\
-         # flow_runs_max = 1000\n\
-         # flow_runs_keep_days = 7\n\
-         # 内存 ring：活跃 run 加最近记录，条数与字节先到先淘汰（`flow runs` 的数据源）。\n\
-         # flow_runs_ring = 128\n\
-         # flow_runs_ring_bytes = 2097152\n\
          # journal（#691）：强制事件何时落盘（tick 同一 tick 一次 commit，event\n\
          # 每条立即 fsync）；上限两个阈值先到先触发（0 = 不限，字节只算 journal\n\
-         # segments）；超限动作 pause（默认）/ compact / fail。引擎已接线（#692）。\n\
+         # segments）；超限动作 pause（默认）/ compact / fail。\n\
          # flow_journal_fsync = tick\n\
          # flow_journal_max_events = 50000\n\
          # flow_journal_max_bytes = 67108864\n\
          # flow_journal_on_exceed = pause\n\
-         # 保留策略（#694）：成功 loop 边界按 flow_retention_loop_items 释放 item\n\
-         # output（all / failed / none）；run 终态按 flow_retention_step_output\n\
-         # 处理 step output（keep / drop）；流/step 的 retention 可覆盖；\n\
-         # flow_retention = off 是调试开关。\n\
-         # flow_retention_loop_items = failed\n\
-         # flow_retention_step_output = keep\n\
-         # flow_retention = on\n\
-         # 单个 run 自己的预算：目标调用次数（1..100000）、累计输出字节\n\
-         # （1..1 GiB）、墙钟秒数（0 = 不限，最大 86400）；步数或字节超限判 failed，\n\
-         # 墙钟超时按取消处理。\n\
-         # flow_max_steps_per_run = 1024\n\
-         # flow_max_bytes_per_run = 8388608\n\
-         # flow_max_run_secs = 0\n\
-         # 表达式求值的预算（#604）：节点数、$reduce 尺寸检查累计字节、数组元素\n\
-         # 扫描量；超限判 run failed。逐项上限不等于总量上限。\n\
-         # flow_max_eval_nodes = 8000000\n\
-         # flow_max_eval_walked_bytes = 134217728\n\
-         # flow_max_eval_scans = 8000000\n\
-         # flow_retry_attempts = 3\n\
-         # flow_retry_backoff_max_ms = 5000\n\
-         # 每 target 服务计的进程级在途名额（逗号分隔的 <service>:<count>；\n\
-         # 不写 = 不限）：超限的 step 留在 Pending，不占并行槽、不失败。\n\
-         # flow_target_concurrency = \n\
-         # 人工闸门（step 的 gate: true）最多等多久批准，0 = 不限。\n\
-         # flow_pause_timeout_secs = 0\n\
-         # 只读步骤缓存（step 的 cache: true）条目上限，超限按最久未用淘汰。\n\
-         # flow_cache_max = 10000\n\
          # Derived, read-only layout:\n\
          #   services.d = {services}\n\
          #   flows      = {flows}   (flow definitions; writes land here)\n\
