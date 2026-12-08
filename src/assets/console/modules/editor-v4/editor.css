@@ -118,3 +118,17 @@
 /* 选中节点/连线后的操作条。 */
 .fv4-tools { display:flex; flex-wrap:wrap; gap:6px; margin:0 0 10px; }
 .fv4-tools .fv4-mini { height:26px; }
+
+/* 连线命中区 / 选中后的中点删除按钮；节点右上角操作条。 */
+.fv4-edge-hit { fill:none; stroke:transparent; stroke-width:16; cursor:pointer; }
+.fv4-edge-delete { cursor:pointer; }
+.fv4-edge-delete circle { fill:#fff; stroke:var(--danger); stroke-width:1.6; }
+.fv4-edge-delete text { fill:var(--danger); font-size:12px; text-anchor:middle; font-weight:700; }
+.fv4-node-tools { opacity:0; transition:opacity .12s; }
+.fv4-node.fv4-selected .fv4-node-tools { opacity:1; }
+.fv4-tool { cursor:pointer; }
+.fv4-tool rect { fill:#fff; stroke:#d9e1ee; stroke-width:1.2; }
+.fv4-tool:hover rect { stroke:var(--brand); }
+.fv4-tool text { fill:#5d6a7c; font-size:12px; text-anchor:middle; font-weight:700; }
+.fv4-tool-close:hover rect { stroke:var(--danger); }
+.fv4-tool-close:hover text { fill:var(--danger); }
