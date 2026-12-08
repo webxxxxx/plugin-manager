@@ -1298,6 +1298,26 @@
     );
   }
 
+  /// 全局变量：const 常量与 contract.params 部署参数。
+  function globalsEditor(state) {
+    var doc = state.doc.doc;
+    var consts = doc.const === undefined ? {} : doc.const;
+    var params = doc.contract && doc.contract.params !== undefined ? doc.contract.params : {};
+    return (
+      '<h4 class="fv4-subtitle">全局变量</h4>' +
+      '<label class="fv4-field fv4-field-complex"><span>常量 const（JSON 对象）</span><textarea class="fv4-json" rows="4" data-action="set-doc" data-path="' +
+      jsonAttr(['const']) +
+      '" data-type="json" placeholder=\'{"apiBase": "https://example.test"}\'>' +
+      esc(jsonText(consts)) +
+      '</textarea></label>' +
+      '<label class="fv4-field fv4-field-complex"><span>部署参数 contract.params（JSON 对象）</span><textarea class="fv4-json" rows="4" data-action="set-doc" data-path="' +
+      jsonAttr(['contract', 'params']) +
+      '" data-type="json" placeholder=\'{"region": {"schema": {"type": "string"}}}\'>' +
+      esc(jsonText(params)) +
+      '</textarea></label>'
+    );
+  }
+
   function inspector(state) {
     var selection = state.selection;
     if (!selection) {
@@ -1314,6 +1334,7 @@
         esc(jsonText(state.doc.doc.contract && state.doc.doc.contract.input)) +
         '</textarea></label>' +
         interfaceEditor(state) +
+        globalsEditor(state) +
         '<p class="fv4-note">选中节点编辑属性；选中边编辑 on/port/when。' +
         '入口 capability 与 layout 由画布/保存维护。</p>' +
         '</div>'
