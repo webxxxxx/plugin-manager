@@ -79,6 +79,9 @@
 
   var GRAPH_FIELD = { key: 'body', label: 'body 图', type: 'graph', required: false };
 
+  // subflow 只执行 timeout/retry；cache/gate/stream 由加载期拒绝，不放进表单。
+  var SUBFLOW_POLICY_FIELDS = POLICY_FIELDS.slice(0, 2);
+
   var KIND_FIELDS = {
     task: [
       {
@@ -116,13 +119,15 @@
         help: 'loop 模式必填'
       },
       { key: 'state', label: '循环状态', type: 'mapping' },
+      { key: 'next', label: '下一轮输入', type: 'mapping' },
       { key: 'interval_ms', label: '循环间隔（ms）', type: 'integer', min: 0 }
     ],
     subflow: [
       { key: 'flow', label: '子流 id', type: 'string', required: true },
       { key: 'version', label: '版本', type: 'string' },
       { key: 'in', label: '输入映射', type: 'mapping', default: {} },
-      { key: 'out', label: '输出映射', type: 'mapping' }
+      { key: 'out', label: '输出映射', type: 'mapping' },
+      { key: 'policy', label: '调用策略', type: 'object', fields: POLICY_FIELDS }
     ],
     recursion: [
       {
@@ -133,7 +138,10 @@
         required: true,
         default: 'iterate'
       },
+      { key: 'in', label: '首轮状态', type: 'mapping' },
       { key: 'max', label: '最大轮数', type: 'integer', min: 1 },
+      { key: 'max_depth', label: '最大深度（recurse）', type: 'integer', min: 1, max: 64 },
+      { key: 'max_calls', label: '总调用上限', type: 'integer', min: 1, max: 10000 },
       { key: 'base', label: '初始值', type: 'mapping' },
       { key: 'base_out', label: '初始值映射', type: 'mapping' },
       { key: 'measure', label: '度量', type: 'mapping' },

@@ -112,6 +112,7 @@
     this.catalog = options.catalog || [];
     this.query = '';
     this.kind = 'capability';
+    this.leftSelected = null;
     this.leftGroups = {};
     this.mobileTab = 'canvas';
     this.subflowStack = [];
@@ -225,6 +226,15 @@
 
   FlowV4EditorState.prototype.setKind = function (kind) {
     this.kind = ['node', 'capability', 'mcp'].indexOf(kind) >= 0 ? kind : 'capability';
+    return this;
+  };
+
+  /// 左侧列表里单击只选中行；加节点必须拖拽或点行内「＋」。
+  FlowV4EditorState.prototype.selectRow = function (kind, value) {
+    this.leftSelected = {
+      kind: kind,
+      value: String(value === undefined || value === null ? '' : value)
+    };
     return this;
   };
 
