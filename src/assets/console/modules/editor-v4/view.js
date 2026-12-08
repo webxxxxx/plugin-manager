@@ -422,7 +422,9 @@
               .join('')
           : '';
         return (
-          '<div class="fv4-cat-group"><button type="button" class="fv4-cat-head" data-action="toggle-group" data-group="' +
+          '<div class="fv4-cat-group' +
+          (expanded ? ' fv4-open' : '') +
+          '"><button type="button" class="fv4-cat-head" data-action="toggle-group" data-group="' +
           attr(name) +
           '" aria-expanded="' +
           (expanded ? 'true' : 'false') +
@@ -496,7 +498,9 @@
               : '<div class="fv4-cat-empty">没有工具或还没加载</div>'
             : '';
           return (
-            '<div class="fv4-cat-group"><button type="button" class="fv4-cat-head" data-action="toggle-mcp" data-server="' +
+            '<div class="fv4-cat-group' +
+            (open ? ' fv4-open' : '') +
+            '"><button type="button" class="fv4-cat-head" data-action="toggle-mcp" data-server="' +
             attr(name) +
             '" aria-expanded="' +
             (open ? 'true' : 'false') +
@@ -1462,14 +1466,18 @@
   }
 
   function head(state) {
-    return (
-      '<span class="fv4-doc-id">' + esc(state.doc.doc.id || '(未命名)') + '</span>' +
-      '<span class="fv4-doc-version">v' + esc(state.doc.doc.version || '') + '</span>' +
+    var doc = state.doc.doc;
+    var parts = ['<span class="fv4-doc-id">文档 ' + esc(doc.id || '未命名') + '</span>'];
+    if (doc.version) {
+      parts.push('<span class="fv4-doc-version">v' + esc(doc.version) + '</span>');
+    }
+    parts.push(
       '<span class="fv4-dirty">' +
-      (state.docDirty && state.docDirty() ? '未保存' : '已保存') +
-      '</span>' +
-      (state.message ? '<span class="fv4-message">' + esc(state.message) + '</span>' : '')
+        (state.docDirty && state.docDirty() ? '未保存' : '已保存') +
+        '</span>'
     );
+    if (state.message) parts.push('<span class="fv4-message">' + esc(state.message) + '</span>');
+    return parts.join('<span class="fv4-sep">·</span>');
   }
 
   function render(state) {
