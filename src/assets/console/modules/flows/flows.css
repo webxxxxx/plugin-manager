@@ -104,13 +104,17 @@
 /* ---- 触发器编辑弹框 ------------------------------------------------------ */
 .trigger-dialog .dialog-body { max-height:65vh; overflow-y:auto; }
 .trigger-fields { display:flex; flex-direction:column; gap:8px; margin-bottom:6px; }
-.trigger-row { display:flex; align-items:flex-end; flex-wrap:wrap; gap:8px; padding:8px 10px; border:1px solid var(--line-soft); border-radius:10px; background:#fbfcfe; }
-.trigger-field { display:flex; flex-direction:column; gap:4px; font-size:11px; color:var(--muted); }
+/* 一行触发器是四列网格：id / 类型 / 参数 / 删除。标签在上、控件在下，
+   align-items:end 让两行的输入框底边和「删除」按钮始终齐平。 */
+.trigger-row { display:grid; grid-template-columns:160px 104px minmax(0,1fr) 52px; align-items:end; gap:10px; padding:10px; border:1px solid var(--line-soft); border-radius:10px; background:#fbfcfe; }
+.trigger-field { display:flex; flex-direction:column; gap:4px; min-width:0; font-size:11px; color:var(--muted); }
 .trigger-field-name { color:#48566a; font-size:11px; white-space:nowrap; }
-.trigger-field input, .trigger-field select { height:30px; border:1px solid #dbe2ec; border-radius:7px; padding:0 8px; background:#fff; color:var(--text); font:inherit; font-size:12px; }
+.trigger-field input, .trigger-field select { width:100%; height:30px; border:1px solid #dbe2ec; border-radius:7px; padding:0 8px; background:#fff; color:var(--text); font:inherit; font-size:12px; }
 .trigger-field select { padding:0 6px; }
-.trigger-schedule, .trigger-interval { display:flex; align-items:flex-end; gap:8px; flex-wrap:wrap; }
-.trigger-remove { height:30px; padding:0 10px; border:1px solid #f0cfcf; border-radius:7px; background:var(--danger-soft); color:#8f2f2f; font-size:12px; cursor:pointer; }
+.trigger-schedule { grid-column:3; display:grid; grid-template-columns:minmax(0,1.4fr) minmax(0,1fr); align-items:end; gap:8px; }
+.trigger-interval { grid-column:3; display:flex; align-items:flex-end; gap:8px; }
+.trigger-interval > .trigger-field { flex:1 1 auto; }
+.trigger-remove { grid-column:4; justify-self:stretch; height:30px; padding:0 10px; border:1px solid #f0cfcf; border-radius:7px; background:var(--danger-soft); color:#8f2f2f; font-size:12px; cursor:pointer; }
 .trigger-remove:hover { background:#fbe1e1; }
 .trig-edit { cursor:pointer; }
 .trig-edit:hover { border-color:#c7d8f7; background:#f3f7ff; color:var(--brand); }
@@ -134,6 +138,10 @@
 }
 
 @media (max-width: 760px) {
+  .trigger-row { grid-template-columns:minmax(0,1fr) 96px; }
+  .trigger-row > .trigger-schedule,
+  .trigger-row > .trigger-interval { grid-column:1 / -1; }
+  .trigger-row > .trigger-remove { grid-column:1 / -1; justify-self:start; }
   .flow-subtabs { gap:16px; }
   .tablewrap.flows { overflow-x:auto; }
   .tablewrap.flows table { display:table; min-width:660px; }
