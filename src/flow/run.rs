@@ -12,6 +12,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::binding::ResolvedBinding;
 use super::event::{Event, EventKind, SCHEMA};
 
 /// run 的对外状态。`paused` 的具体原因在 [`RunView::pause_reason`]。
@@ -90,8 +91,12 @@ pub struct RunView {
     pub deadline: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input: Option<Value>,
+    /// 调用方给的绑定清单（未解析）；`run.queued` 里的原样视图。
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub bindings: Option<Value>,
+    pub requested_bindings: Option<Value>,
+    /// run 起点解析出的 provider 绑定；`run.bound` 写入，恢复时原样使用。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bindings: Option<BTreeMap<String, ResolvedBinding>>,
     pub nodes: BTreeMap<String, NodeView>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output: Option<Value>,
@@ -122,7 +127,8 @@ impl RunView {
             wait_id: None,
             deadline: None,
             input: queued.input.clone(),
-            bindings: queued.bindings.clone(),
+            requested_bindings: queued.bindings.clone(),
+            bindings: None,
             nodes: BTreeMap::new(),
             output: None,
             error: None,
@@ -180,6 +186,21 @@ pub fn apply(view: &mut RunView, event: &Event) -> Result<(), ProjectionError> {
         EventKind::RunStarted => {
             transition(view, RunStatus::Queued, RunStatus::Running, "run.started")?
         }
+        EventKind::RunBound(bound) => {
+            if view.status != RunStatus::Queued {
+                return Err(ProjectionError::Unexpected {
+                    status: view.status,
+                    event: "run.bound",
+                });
+            }
+            if view.bindings.is_some() {
+                return Err(ProjectionError::Unexpected {
+                    status: view.status,
+                    event: "run.bound",
+                });
+            }
+            view.bindings = Some(bound.bindings.clone());
+        }
         EventKind::RunPaused(paused) => {
             transition(view, RunStatus::Running, RunStatus::Paused, "run.paused")?;
             view.pause_reason = Some(paused.reason);
@@ -231,11 +252,15 @@ pub fn apply(view: &mut RunView, event: &Event) -> Result<(), ProjectionError> {
         }
         EventKind::NodeStarted(started) => {
             require_running(view, "node.started")?;
-            let attempts = view
-                .nodes
-                .get(&started.node)
-                .map(|node| node.attempts)
-                .unwrap_or(0);
+            let previous = view.nodes.get(&started.node);
+            let attempts = previous.map(|node| node.attempts).unwrap_or(0);
+            if previous.is_some_and(|node| node.state != NodeState::Started) {
+                return Err(ProjectionError::Node {
+                    node: started.node.clone(),
+                    event: "node.started",
+                    detail: "只有已开始、还没落终态的节点可以再派发".into(),
+                });
+            }
             if started.attempt != attempts + 1 {
                 return Err(ProjectionError::Node {
                     node: started.node.clone(),
@@ -252,6 +277,18 @@ pub fn apply(view: &mut RunView, event: &Event) -> Result<(), ProjectionError> {
                     error: None,
                 },
             );
+        }
+        EventKind::NodeAttemptFailed(failed) => {
+            require_running(view, "node.attempt_failed")?;
+            let node = running_node(view, &failed.node, "node.attempt_failed")?;
+            if node.attempts != failed.attempt {
+                return Err(ProjectionError::Node {
+                    node: failed.node.clone(),
+                    event: "node.attempt_failed",
+                    detail: format!("attempt 应为 {}，收到 {}", node.attempts, failed.attempt),
+                });
+            }
+            node.error = Some(failed.error.clone());
         }
         EventKind::NodeSucceeded(succeeded) => {
             require_running(view, "node.succeeded")?;
@@ -371,6 +408,7 @@ fn ensure_no_in_flight(view: &RunView) -> Result<(), ProjectionError> {
 fn kind_name(kind: &EventKind) -> &'static str {
     match kind {
         EventKind::RunQueued(_) => "run.queued",
+        EventKind::RunBound(_) => "run.bound",
         EventKind::RunStarted => "run.started",
         EventKind::RunPaused(_) => "run.paused",
         EventKind::RunResumed => "run.resumed",
@@ -378,6 +416,7 @@ fn kind_name(kind: &EventKind) -> &'static str {
         EventKind::RunFailed(_) => "run.failed",
         EventKind::RunCancelled(_) => "run.cancelled",
         EventKind::NodeStarted(_) => "node.started",
+        EventKind::NodeAttemptFailed(_) => "node.attempt_failed",
         EventKind::NodeSucceeded(_) => "node.succeeded",
         EventKind::NodeFailed(_) => "node.failed",
         EventKind::NodeSkipped(_) => "node.skipped",
@@ -448,8 +487,8 @@ impl std::error::Error for ProjectionError {}
 mod tests {
     use super::*;
     use crate::flow::event::{
-        NodeFailed, NodeSkipped, NodeStarted, NodeSucceeded, RunCancelled, RunFailed, RunPaused,
-        RunQueued, RunSucceeded,
+        NodeAttemptFailed, NodeFailed, NodeSkipped, NodeStarted, NodeSucceeded, RunBound,
+        RunCancelled, RunFailed, RunPaused, RunQueued, RunSucceeded,
     };
     use serde_json::json;
 
@@ -491,6 +530,7 @@ mod tests {
                     node: "fetch".into(),
                     attempt: 1,
                     output: Some(json!({"ok": true})),
+                    cached: false,
                 }),
             ),
             event(
@@ -681,5 +721,148 @@ mod tests {
         let text = serde_json::to_value(&view).expect("json");
         let back: RunView = serde_json::from_value(text).expect("view");
         assert_eq!(back, view);
+    }
+
+    #[test]
+    fn run_bound_records_the_resolved_bindings() {
+        let mut bound = BTreeMap::new();
+        bound.insert(
+            "echo@1".to_string(),
+            ResolvedBinding {
+                provider: "test:echo".into(),
+                version: "1.0.0".into(),
+                effect: crate::flow::doc::Effect::Read,
+                idempotent: true,
+                stream: false,
+            },
+        );
+        let mut first = queued();
+        if let EventKind::RunQueued(queued) = &mut first.kind {
+            queued.bindings = Some(json!({"echo@1": {"provider": "test:echo"}}));
+        }
+        let events = vec![
+            first,
+            event(
+                2,
+                EventKind::RunBound(RunBound {
+                    bindings: bound.clone(),
+                }),
+            ),
+            event(3, EventKind::RunStarted),
+        ];
+        let view = project(&events).expect("view");
+        assert_eq!(view.bindings, Some(bound));
+        assert_eq!(
+            view.requested_bindings,
+            Some(json!({"echo@1": {"provider": "test:echo"}}))
+        );
+    }
+
+    #[test]
+    fn run_bound_after_start_is_rejected() {
+        let mut bound = BTreeMap::new();
+        bound.insert(
+            "echo@1".to_string(),
+            ResolvedBinding {
+                provider: "test:echo".into(),
+                version: "1.0.0".into(),
+                effect: crate::flow::doc::Effect::Read,
+                idempotent: true,
+                stream: false,
+            },
+        );
+        let events = vec![
+            queued(),
+            event(2, EventKind::RunStarted),
+            event(3, EventKind::RunBound(RunBound { bindings: bound })),
+        ];
+        assert!(matches!(
+            project(&events),
+            Err(ProjectionError::Unexpected { .. })
+        ));
+    }
+
+    #[test]
+    fn a_retry_keeps_the_node_started_until_the_final_attempt() {
+        let events = vec![
+            queued(),
+            event(2, EventKind::RunStarted),
+            event(3, started("fetch", 1)),
+            event(
+                4,
+                EventKind::NodeAttemptFailed(NodeAttemptFailed {
+                    node: "fetch".into(),
+                    attempt: 1,
+                    error: RunError {
+                        class: "busy".into(),
+                        detail: "try again".into(),
+                    },
+                    retry_in_ms: 250,
+                }),
+            ),
+            event(5, started("fetch", 2)),
+            event(
+                6,
+                EventKind::NodeSucceeded(NodeSucceeded {
+                    node: "fetch".into(),
+                    attempt: 2,
+                    output: Some(json!({"ok": true})),
+                    cached: false,
+                }),
+            ),
+            event(
+                7,
+                EventKind::RunSucceeded(RunSucceeded {
+                    output: Some(json!({"ok": true})),
+                }),
+            ),
+        ];
+        let view = project(&events).expect("view");
+        assert_eq!(view.status, RunStatus::Succeeded);
+        assert_eq!(view.nodes["fetch"].state, NodeState::Succeeded);
+        assert_eq!(view.nodes["fetch"].attempts, 2);
+    }
+
+    #[test]
+    fn starting_a_skipped_node_is_rejected() {
+        let events = vec![
+            queued(),
+            event(2, EventKind::RunStarted),
+            event(
+                3,
+                EventKind::NodeSkipped(NodeSkipped {
+                    node: "fetch".into(),
+                    reason: "condition".into(),
+                }),
+            ),
+            event(4, started("fetch", 1)),
+        ];
+        assert!(matches!(
+            project(&events),
+            Err(ProjectionError::Node { .. })
+        ));
+    }
+
+    #[test]
+    fn redispatching_a_settled_node_is_rejected() {
+        let events = vec![
+            queued(),
+            event(2, EventKind::RunStarted),
+            event(3, started("fetch", 1)),
+            event(
+                4,
+                EventKind::NodeSucceeded(NodeSucceeded {
+                    node: "fetch".into(),
+                    attempt: 1,
+                    output: None,
+                    cached: false,
+                }),
+            ),
+            event(5, started("fetch", 2)),
+        ];
+        assert!(matches!(
+            project(&events),
+            Err(ProjectionError::Node { .. })
+        ));
     }
 }

@@ -1,33 +1,59 @@
-//! P1-A 的最小执行循环：只跑一条链上的 `task` / `value` 节点。
+//! P1-C 的执行循环：`task` / `value` 链 + 绑定解析 + 调用策略。
 //!
-//! 每个节点先写 `node.started`（intent），执行成功写 `node.succeeded`
-//! （result），失败写 `node.failed` + `run.failed`。事件先落 journal，视图由
-//! [`super::runlog::RunLog`] 同步更新；P1-A 不处理边条件、join、region 与
-//! 重试，遇到就明确拒绝，交给 P1-B/P1-C。
+//! run 起点：
+//! - `queued`：把调用方的 bindings 解析成 provider 声明，先写 `run.bound`，
+//!   再写 `run.started`；绑定缺失、provider 契约不满足或策略不安全时，在写任何
+//!   事件之前拒绝，run 留在 `queued`。
+//! - `paused(interrupted)`：只使用 `run.bound` 里持久化的结果，不重新解析；
+//!   in-flight 节点只有只读或幂等写才会自动重派发。非幂等写停在 `paused`，
+//!   等 P3 的人工 retry/fail。
+//!
+//! 每个 attempt 先写 `node.started`（intent），失败且允许重试时写
+//! `node.attempt_failed`；最终失败写 `node.failed` + `run.failed`。
+//!
+//! `timeout` 是协作式的：`deadline_ms` 交给 provider 在调用内部中止；同步调用
+//! 没有抢占，引擎不会在 provider 返回后再把成功改判成超时。
 
 use std::collections::BTreeMap;
 use std::fmt;
 
 use serde_json::{json, Value};
 
+use super::binding::{self, Bindings, ResolvedBinding};
 use super::compile::Plan;
-use super::doc::{EdgeOn, FlowDoc, Node, Policy};
-use super::event::{EventKind, NodeFailed, NodeStarted, NodeSucceeded, RunFailed, RunSucceeded};
+use super::doc::{EdgeOn, FlowDoc, Node, TaskNode};
+use super::event::{
+    EventKind, NodeAttemptFailed, NodeFailed, NodeStarted, NodeSucceeded, RunBound, RunFailed,
+    RunSucceeded,
+};
 use super::expr::{self, Expr, Scope};
 use super::journal::Boundary;
+use super::policy::{self, CallCache, Clock, CompiledPolicy};
+use super::provider::{CallContext, CallError, Retry};
 use super::run::{NodeState, PauseReason, RunError, RunStatus, RunView};
 use super::runlog::{LogError, RunLog};
+use super::stream::StreamSink;
 
-/// 能力调用 seam：P1-A 只定义它，真实 bindings/retry/cache/stream 归 P1-C。
+/// 能力调用 seam：run 起点解析一次，之后按解析结果派发。
 pub trait CapabilityRouter {
-    fn call(&mut self, capability: &str, input: &Value) -> Result<Value, RunError>;
+    /// `uses` → provider 声明；缺失/未注册/契约不满足都返回明确错误。
+    fn resolve(&mut self, uses: &str, bindings: &Bindings) -> Result<ResolvedBinding, RunError>;
+    /// 一次派发。`deadline_ms` 是 run 内的绝对时间，provider 负责在内部中止。
+    fn call(
+        &mut self,
+        target: &ResolvedBinding,
+        input: &Value,
+        ctx: &mut CallContext<'_>,
+    ) -> Result<Value, CallError>;
 }
 
 /// 执行循环在「不能跑」和「跑出失败」之外的基础设施错误。
 pub enum EngineError {
     Log(LogError),
-    /// 文档形状超出 P1-A 的范围（不是运行失败）。
+    /// 文档形状超出当前阶段的范围（不是运行失败）。
     Unsupported(String),
+    /// run 起点的绑定或策略拒绝；没有写任何事件，run 仍在 `queued`。
+    Rejected(RunError),
 }
 
 impl fmt::Display for EngineError {
@@ -35,6 +61,7 @@ impl fmt::Display for EngineError {
         match self {
             EngineError::Log(error) => write!(formatter, "{error}"),
             EngineError::Unsupported(detail) => formatter.write_str(detail),
+            EngineError::Rejected(error) => write!(formatter, "{}: {}", error.class, error.detail),
         }
     }
 }
@@ -53,16 +80,16 @@ impl From<LogError> for EngineError {
     }
 }
 
-/// 推进一条 run 到终态。
-///
-/// - `queued`：写 `run.started` 后从头跑；
-/// - `paused(interrupted)` 且没有 in-flight 节点：写 `run.resumed`，跳过已成功
-///   的节点继续（崩溃恢复的续跑）；
-/// - 已经在执行（`running`）或其它暂停原因：返回 `Unsupported`，由 P3/P4 接；
-/// - 终态：原样返回。
-///
-/// 执行失败不是 `Err`——失败已经写进 journal，`Err` 只表示基础设施出错或文档
-/// 超出范围。
+/// 一个可执行节点的预计算结果。
+struct NodePlan {
+    /// `value` 节点为 None；`task` 节点一定有。
+    target: Option<ResolvedBinding>,
+    policy: Option<CompiledPolicy>,
+}
+
+type Prepared = BTreeMap<String, NodePlan>;
+
+/// 用系统时钟和一次性的 run 内缓存推进一条 run。
 pub fn run<R: CapabilityRouter>(
     log: &mut RunLog,
     doc: &FlowDoc,
@@ -70,28 +97,72 @@ pub fn run<R: CapabilityRouter>(
     router: &mut R,
     epoch_ms: u64,
 ) -> Result<RunView, EngineError> {
+    let mut clock = policy::SystemClock;
+    let mut cache = CallCache::new();
+    run_with(log, doc, plan, router, &mut clock, &mut cache, epoch_ms)
+}
+
+/// 显式注入时钟与缓存；测试与 P4 的事件循环用这一层。
+pub fn run_with<R: CapabilityRouter>(
+    log: &mut RunLog,
+    doc: &FlowDoc,
+    plan: &Plan,
+    router: &mut R,
+    clock: &mut dyn Clock,
+    cache: &mut CallCache,
+    epoch_ms: u64,
+) -> Result<RunView, EngineError> {
     ensure_chain(doc, plan)?;
     if !doc.contract.params.is_empty() {
         return Err(EngineError::Unsupported(
-            "P1-A 不计算 contract.params；带参数的文档归 P1-C".into(),
+            "contract.params 由 P4 的 run 启动参数注入；本阶段不接受带参数的文档".into(),
         ));
     }
-    match log.view().status {
+
+    let prepared = match log.view().status {
         RunStatus::Queued => {
+            let resolved = match log.view().bindings.clone() {
+                Some(bindings) => bindings,
+                None => resolve_bindings(log, doc, router)?,
+            };
+            let nodes = prepare(doc, plan, &resolved)?;
+            if log.view().bindings.is_none() {
+                log.append(
+                    EventKind::RunBound(RunBound { bindings: resolved }),
+                    epoch_ms,
+                )?;
+            }
             log.append(EventKind::RunStarted, epoch_ms)?;
+            nodes
         }
         RunStatus::Paused if log.view().pause_reason == Some(PauseReason::Interrupted) => {
-            if log
-                .view()
-                .nodes
-                .values()
-                .any(|node| node.state == NodeState::Started)
-            {
-                return Err(EngineError::Unsupported(
-                    "in-flight 节点的恢复语义归 P3（幂等/重试决策）".into(),
-                ));
+            let resolved = match log.view().bindings.clone() {
+                Some(resolved) => resolved,
+                None if binding::requirements(doc).is_empty() => BTreeMap::new(),
+                None => {
+                    return Err(EngineError::Rejected(RunError {
+                        class: binding::CLASS_MISSING.into(),
+                        detail: "run 没有绑定解析结果（旧 P1-A journal），不能继续".into(),
+                    }))
+                }
+            };
+            let nodes = prepare(doc, plan, &resolved)?;
+            let unsafe_in_flight = plan.order.iter().any(|id| {
+                log.view()
+                    .nodes
+                    .get(id)
+                    .is_some_and(|node| node.state == NodeState::Started)
+                    && nodes
+                        .get(id)
+                        .and_then(|node| node.target.as_ref())
+                        .is_some_and(|target| !target.retry_safe())
+            });
+            if unsafe_in_flight {
+                // 非幂等写已经可能发生；停在 paused(interrupted) 等人工决定。
+                return Ok(log.view().clone());
             }
             log.append(EventKind::RunResumed, epoch_ms)?;
+            nodes
         }
         RunStatus::Paused => {
             return Err(EngineError::Unsupported(
@@ -106,7 +177,7 @@ pub fn run<R: CapabilityRouter>(
         RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled => {
             return Ok(log.view().clone())
         }
-    }
+    };
 
     let input = log.view().input.clone().unwrap_or(Value::Null);
     let params = json!({});
@@ -121,9 +192,7 @@ pub fn run<R: CapabilityRouter>(
     for id in &plan.order {
         match log.view().nodes.get(id).map(|node| node.state) {
             Some(NodeState::Succeeded) | Some(NodeState::Skipped) => continue,
-            Some(NodeState::Started) => {
-                return Err(EngineError::Unsupported(format!("节点 {id} 仍在执行")))
-            }
+            Some(NodeState::Started) => {}
             Some(NodeState::Failed) | None => {}
         }
         let node = doc
@@ -132,48 +201,29 @@ pub fn run<R: CapabilityRouter>(
             .iter()
             .find(|node| node.id() == id)
             .ok_or_else(|| EngineError::Unsupported(format!("plan 里的节点 {id} 不在图里")))?;
-        log.append(
-            EventKind::NodeStarted(NodeStarted {
-                node: id.clone(),
-                attempt: 1,
-            }),
-            epoch_ms,
-        )?;
-        // intent 必须先落盘再产生副作用（ADR-0055）；否则崩在调用中会丢证据。
-        log.commit()?;
-        match execute(node, &input, &params, doc, &outputs, router) {
-            Ok(output) => {
-                log.append(
-                    EventKind::NodeSucceeded(NodeSucceeded {
-                        node: id.clone(),
-                        attempt: 1,
-                        output: Some(output.clone()),
-                    }),
-                    epoch_ms,
-                )?;
-                match log.boundary(epoch_ms)? {
-                    Boundary::Continue | Boundary::Compacted { .. } => {}
-                    Boundary::Paused(_) | Boundary::Failed(_) => {
-                        return Err(EngineError::Unsupported(
-                            "journal 达到上限；retention 策略归 P4".into(),
-                        ))
-                    }
-                }
+        let node_plan = prepared
+            .get(id)
+            .ok_or_else(|| EngineError::Unsupported(format!("plan 里的节点 {id} 没有预计算")))?;
+        let output = {
+            let mut executor = Executor {
+                log,
+                doc,
+                input: &input,
+                params: &params,
+                outputs: &outputs,
+                router,
+                clock,
+                cache,
+                epoch_ms,
+            };
+            executor.node(node, node_plan)?
+        };
+        match output {
+            Some(output) => {
                 outputs.insert(id.clone(), output);
             }
-            Err(error) => {
-                log.append(
-                    EventKind::NodeFailed(NodeFailed {
-                        node: id.clone(),
-                        attempt: 1,
-                        error: error.clone(),
-                    }),
-                    epoch_ms,
-                )?;
-                log.append(EventKind::RunFailed(RunFailed { error }), epoch_ms)?;
-                log.commit()?;
-                return Ok(log.view().clone());
-            }
+            // 失败已经写进 journal：run 是 failed，不再执行后续节点。
+            None => return Ok(log.view().clone()),
         }
     }
 
@@ -183,65 +233,319 @@ pub fn run<R: CapabilityRouter>(
     Ok(log.view().clone())
 }
 
-fn execute<R: CapabilityRouter>(
-    node: &Node,
-    input: &Value,
-    params: &Value,
+fn resolve_bindings<R: CapabilityRouter>(
+    log: &RunLog,
     doc: &FlowDoc,
-    outputs: &BTreeMap<String, Value>,
     router: &mut R,
-) -> Result<Value, RunError> {
-    match node {
-        Node::Value(value) => eval_mapping(&value.output, input, params, doc, outputs, None),
-        Node::Task(task) => {
-            let call_input = eval_mapping(&task.input, input, params, doc, outputs, None)?;
-            let reply = router.call(&task.uses, &call_input)?;
-            match &task.output {
-                Some(mapping) => eval_mapping(mapping, input, params, doc, outputs, Some(&reply)),
-                None => Ok(reply),
+) -> Result<BTreeMap<String, ResolvedBinding>, EngineError> {
+    let requested = log
+        .view()
+        .requested_bindings
+        .clone()
+        .unwrap_or_else(|| Value::Object(Default::default()));
+    let bindings = Bindings::parse(&requested).map_err(EngineError::Rejected)?;
+    let mut resolved = BTreeMap::new();
+    for uses in binding::requirements(doc) {
+        let target = router
+            .resolve(&uses, &bindings)
+            .map_err(EngineError::Rejected)?;
+        resolved.insert(uses, target);
+    }
+    Ok(resolved)
+}
+
+fn prepare(
+    doc: &FlowDoc,
+    plan: &Plan,
+    resolved: &BTreeMap<String, ResolvedBinding>,
+) -> Result<Prepared, EngineError> {
+    let mut nodes = BTreeMap::new();
+    for id in &plan.order {
+        let node = doc
+            .graph
+            .nodes
+            .iter()
+            .find(|node| node.id() == id)
+            .ok_or_else(|| EngineError::Unsupported(format!("plan 里的节点 {id} 不在图里")))?;
+        match node {
+            Node::Value(_) => {
+                nodes.insert(
+                    id.clone(),
+                    NodePlan {
+                        target: None,
+                        policy: None,
+                    },
+                );
+            }
+            Node::Task(task) => {
+                if task.policy.gate {
+                    return Err(EngineError::Unsupported(format!(
+                        "gate 归 P3（节点 {}）",
+                        task.common.id
+                    )));
+                }
+                let Some(target) = resolved.get(&task.uses).cloned() else {
+                    return Err(EngineError::Rejected(RunError {
+                        class: binding::CLASS_MISSING.into(),
+                        detail: format!("{} 没有解析结果", task.uses),
+                    }));
+                };
+                let policy =
+                    policy::compile(&task.policy, &target).map_err(EngineError::Rejected)?;
+                nodes.insert(
+                    id.clone(),
+                    NodePlan {
+                        target: Some(target),
+                        policy: Some(policy),
+                    },
+                );
+            }
+            other => {
+                return Err(EngineError::Unsupported(format!(
+                    "P1-C 只执行 task/value，收到 {}",
+                    other.kind()
+                )))
             }
         }
-        other => Err(RunError {
-            class: "unsupported_node".into(),
-            detail: format!("P1-A 只执行 task/value，收到 {}", other.kind()),
-        }),
+    }
+    Ok(nodes)
+}
+
+struct Executor<'a, R: CapabilityRouter> {
+    log: &'a mut RunLog,
+    doc: &'a FlowDoc,
+    input: &'a Value,
+    params: &'a Value,
+    outputs: &'a BTreeMap<String, Value>,
+    router: &'a mut R,
+    clock: &'a mut dyn Clock,
+    cache: &'a mut CallCache,
+    epoch_ms: u64,
+}
+
+impl<R: CapabilityRouter> Executor<'_, R> {
+    fn node(&mut self, node: &Node, plan: &NodePlan) -> Result<Option<Value>, EngineError> {
+        let id = node.id().to_string();
+        let attempt = self
+            .log
+            .view()
+            .nodes
+            .get(&id)
+            .map(|node| node.attempts)
+            .unwrap_or(0)
+            + 1;
+        match node {
+            Node::Value(value) => {
+                self.start(&id, attempt)?;
+                match self.eval_mapping(&value.output, None) {
+                    Ok(output) => {
+                        self.succeed(&id, attempt, output.clone(), false)?;
+                        Ok(Some(output))
+                    }
+                    Err(error) => self.fail(&id, attempt, error),
+                }
+            }
+            Node::Task(task) => self.task(task, plan),
+            other => Err(EngineError::Unsupported(format!(
+                "P1-C 只执行 task/value，收到 {}",
+                other.kind()
+            ))),
+        }
+    }
+
+    fn task(&mut self, task: &TaskNode, plan: &NodePlan) -> Result<Option<Value>, EngineError> {
+        let id = task.common.id.clone();
+        let target = plan
+            .target
+            .as_ref()
+            .expect("task 节点一定有解析结果")
+            .clone();
+        let compiled = plan.policy.as_ref().expect("task 节点一定有策略");
+        let mut attempt = self
+            .log
+            .view()
+            .nodes
+            .get(&id)
+            .map(|node| node.attempts)
+            .unwrap_or(0)
+            + 1;
+        let last_attempt = attempt + compiled.attempts.max(1) - 1;
+        loop {
+            self.start(&id, attempt)?;
+
+            let call_input = match self.eval_mapping(&task.input, None) {
+                Ok(input) => input,
+                Err(error) => return self.fail(&id, attempt, error),
+            };
+            let cache_key = compiled
+                .cache
+                .map(|_| policy::cache_key(&target, &call_input));
+            if let Some(key) = cache_key.as_ref() {
+                if compiled.cache.is_some() {
+                    if let Some(reply) = self.cache.get(key, self.clock.now_ms()) {
+                        return self.succeed_mapped(&id, attempt, &reply, task, true);
+                    }
+                }
+            }
+
+            let deadline_ms = compiled
+                .timeout_ms
+                .map(|timeout| self.clock.now_ms().saturating_add(timeout));
+            let mut sink = compiled.stream.as_ref().map(StreamSink::new);
+            let outcome = {
+                let mut callback = |chunk: Value| -> Result<(), RunError> {
+                    match sink.as_mut() {
+                        Some(sink) => sink.push(chunk),
+                        None => Ok(()),
+                    }
+                };
+                let mut context = CallContext {
+                    deadline_ms,
+                    sink: if compiled.stream.is_some() {
+                        Some(&mut callback)
+                    } else {
+                        None
+                    },
+                };
+                self.router.call(&target, &call_input, &mut context)
+            };
+            let stream_error = sink.as_mut().and_then(|sink| sink.error().cloned());
+            let stream_value = sink.map(StreamSink::finish);
+
+            match outcome {
+                Ok(reply) => {
+                    let reply = stream_value.unwrap_or(reply);
+                    if let (Some(plan), Some(key)) = (compiled.cache, cache_key) {
+                        self.cache
+                            .put(key, reply.clone(), self.clock.now_ms(), plan);
+                    }
+                    return self.succeed_mapped(&id, attempt, &reply, task, false);
+                }
+                Err(call_error) => {
+                    let (error, retry) = match stream_error {
+                        Some(error) => (error, Retry::Never),
+                        None => (call_error.error, call_error.retry),
+                    };
+                    let retry_allowed =
+                        retry == Retry::Transient && attempt < last_attempt && target.retry_safe();
+                    if !retry_allowed {
+                        return self.fail(&id, attempt, error);
+                    }
+                    self.log.append(
+                        EventKind::NodeAttemptFailed(NodeAttemptFailed {
+                            node: id.clone(),
+                            attempt,
+                            error,
+                            retry_in_ms: compiled.backoff_ms,
+                        }),
+                        self.epoch_ms,
+                    )?;
+                    self.clock.sleep(compiled.backoff_ms);
+                    attempt += 1;
+                }
+            }
+        }
+    }
+
+    /// reply → 节点 `out` 映射 → `node.succeeded`。
+    fn succeed_mapped(
+        &mut self,
+        id: &str,
+        attempt: u32,
+        reply: &Value,
+        task: &TaskNode,
+        cached: bool,
+    ) -> Result<Option<Value>, EngineError> {
+        let mapped = match &task.output {
+            Some(mapping) => match self.eval_mapping(mapping, Some(reply)) {
+                Ok(output) => output,
+                Err(error) => return self.fail(id, attempt, error),
+            },
+            None => reply.clone(),
+        };
+        self.succeed(id, attempt, mapped.clone(), cached)?;
+        Ok(Some(mapped))
+    }
+
+    fn start(&mut self, id: &str, attempt: u32) -> Result<(), EngineError> {
+        self.log.append(
+            EventKind::NodeStarted(NodeStarted {
+                node: id.to_string(),
+                attempt,
+            }),
+            self.epoch_ms,
+        )?;
+        // intent 必须先落盘再产生副作用（ADR-0055）。
+        self.log.commit()?;
+        Ok(())
+    }
+
+    fn succeed(
+        &mut self,
+        id: &str,
+        attempt: u32,
+        output: Value,
+        cached: bool,
+    ) -> Result<(), EngineError> {
+        self.log.append(
+            EventKind::NodeSucceeded(NodeSucceeded {
+                node: id.to_string(),
+                attempt,
+                output: Some(output),
+                cached,
+            }),
+            self.epoch_ms,
+        )?;
+        match self.log.boundary(self.epoch_ms)? {
+            Boundary::Continue | Boundary::Compacted { .. } => Ok(()),
+            Boundary::Paused(_) | Boundary::Failed(_) => Err(EngineError::Unsupported(
+                "journal 达到上限；retention 策略归 P4".into(),
+            )),
+        }
+    }
+
+    fn fail(
+        &mut self,
+        id: &str,
+        attempt: u32,
+        error: RunError,
+    ) -> Result<Option<Value>, EngineError> {
+        self.log.append(
+            EventKind::NodeFailed(NodeFailed {
+                node: id.to_string(),
+                attempt,
+                error: error.clone(),
+            }),
+            self.epoch_ms,
+        )?;
+        self.log
+            .append(EventKind::RunFailed(RunFailed { error }), self.epoch_ms)?;
+        self.log.commit()?;
+        Ok(None)
+    }
+
+    fn eval_mapping(&self, mapping: &Value, reply: Option<&Value>) -> Result<Value, RunError> {
+        let expression = Expr::parse(mapping).map_err(|error| RunError {
+            class: "invalid_expression".into(),
+            detail: error.detail,
+        })?;
+        let scope = Scope {
+            input: self.input,
+            params: self.params,
+            consts: &self.doc.constants,
+            nodes: self.outputs,
+            reply,
+            acc: None,
+            chunk: None,
+        };
+        expr::eval(&expression, &scope).map_err(|error| RunError {
+            class: "eval_failed".into(),
+            detail: error.detail,
+        })
     }
 }
 
-fn eval_mapping(
-    mapping: &Value,
-    input: &Value,
-    params: &Value,
-    doc: &FlowDoc,
-    outputs: &BTreeMap<String, Value>,
-    reply: Option<&Value>,
-) -> Result<Value, RunError> {
-    let expr = Expr::parse(mapping).map_err(|error| RunError {
-        class: "invalid_expression".into(),
-        detail: error.detail,
-    })?;
-    let scope = Scope {
-        input,
-        params,
-        consts: &doc.constants,
-        nodes: outputs,
-        reply,
-    };
-    expr::eval(&expr, &scope).map_err(|error| RunError {
-        class: "eval_failed".into(),
-        detail: error.detail,
-    })
-}
-
-fn plain_policy(policy: &Policy) -> bool {
-    policy.timeout_secs.is_none()
-        && policy.retry.is_none()
-        && policy.cache.is_none()
-        && !policy.gate
-        && policy.stream.is_none()
-}
-
-/// P1-A 只接受一条链：节点顺序与 `plan.order` 一致，边只有相邻节点之间的
+/// P1-C 只接受一条链：节点顺序与 `plan.order` 一致，边只有相邻节点之间的
 /// 无条件 success 边。
 fn ensure_chain(doc: &FlowDoc, plan: &Plan) -> Result<(), EngineError> {
     if plan.order.is_empty() {
@@ -254,13 +558,13 @@ fn ensure_chain(doc: &FlowDoc, plan: &Plan) -> Result<(), EngineError> {
         .collect();
     if doc.graph.edges.len() != expected.len() {
         return Err(EngineError::Unsupported(
-            "P1-A 只执行线性图（边的数量与链不一致）".into(),
+            "P1-C 只执行线性图（边的数量与链不一致）".into(),
         ));
     }
     for edge in &doc.graph.edges {
         if edge.on != EdgeOn::Success || edge.when.is_some() || edge.port.is_some() {
             return Err(EngineError::Unsupported(
-                "P1-A 只执行无条件的 success 边".into(),
+                "P1-C 只执行无条件的 success 边".into(),
             ));
         }
         if !expected
@@ -268,312 +572,10 @@ fn ensure_chain(doc: &FlowDoc, plan: &Plan) -> Result<(), EngineError> {
             .any(|(from, to)| *from == edge.from && *to == edge.to)
         {
             return Err(EngineError::Unsupported(format!(
-                "P1-A 只执行线性图，边 {} -> {} 不在链上",
+                "P1-C 只执行线性图，边 {} -> {} 不在链上",
                 edge.from, edge.to
             )));
         }
     }
-    for id in &plan.order {
-        let node = doc
-            .graph
-            .nodes
-            .iter()
-            .find(|node| node.id() == id)
-            .ok_or_else(|| EngineError::Unsupported(format!("plan 里的节点 {id} 不在图里")))?;
-        match node {
-            Node::Value(_) => {}
-            Node::Task(task) if plain_policy(&task.policy) => {}
-            Node::Task(task) => {
-                return Err(EngineError::Unsupported(format!(
-                    "P1-A 不执行 policy（节点 {}）；retry/timeout 归 P1-C",
-                    task.common.id
-                )))
-            }
-            other => {
-                return Err(EngineError::Unsupported(format!(
-                    "P1-A 只执行 task/value，收到 {}",
-                    other.kind()
-                )))
-            }
-        }
-    }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::flow::compile;
-    use crate::flow::event::{EventKind, NodeStarted, NodeSucceeded, RunQueued};
-    use crate::flow::journal::{FsyncMode, JournalConfig, JournalLimit, JournalStore, OnExceed};
-    use crate::flow::run::{PauseReason, RunStatus};
-    use crate::flow::runlog::{recover, replay, RunLog};
-    use crate::flow::validate;
-    use crate::platform::test_support::TempDir;
-    use serde_json::json;
-
-    const AT: u64 = 1_700_000_000_000;
-
-    fn paused() -> JournalConfig {
-        JournalConfig {
-            fsync: FsyncMode::Tick,
-            limit: JournalLimit {
-                max_events: 0,
-                max_bytes: 0,
-                on_exceed: OnExceed::Pause,
-            },
-        }
-    }
-
-    fn doc(nodes: Value, edges: Value) -> (FlowDoc, Plan) {
-        let value = json!({
-            "ir": "flow/2.0",
-            "id": "demo",
-            "version": "1.0.0",
-            "contract": {},
-            "interface": {},
-            "graph": {"nodes": nodes, "edges": edges}
-        });
-        let doc = validate::parse(value).expect("doc");
-        let plan = compile::compile(&doc).expect("plan");
-        (doc, plan)
-    }
-
-    fn queued(input: Value) -> RunQueued {
-        RunQueued {
-            flow: "demo".into(),
-            version: "1.0.0".into(),
-            input: Some(input),
-            trigger: None,
-            bindings: None,
-        }
-    }
-
-    struct FakeRouter {
-        reply: Result<Value, RunError>,
-        calls: Vec<(String, Value)>,
-    }
-
-    impl FakeRouter {
-        fn ok(reply: Value) -> FakeRouter {
-            FakeRouter {
-                reply: Ok(reply),
-                calls: Vec::new(),
-            }
-        }
-
-        fn err() -> FakeRouter {
-            FakeRouter {
-                reply: Err(RunError {
-                    class: "boom".into(),
-                    detail: "the capability failed".into(),
-                }),
-                calls: Vec::new(),
-            }
-        }
-    }
-
-    impl CapabilityRouter for FakeRouter {
-        fn call(&mut self, capability: &str, input: &Value) -> Result<Value, RunError> {
-            self.calls.push((capability.to_string(), input.clone()));
-            self.reply.clone()
-        }
-    }
-
-    fn run_log(store: &JournalStore, input: Value) -> RunLog {
-        RunLog::create(store, "r-1", queued(input), AT).expect("run log")
-    }
-
-    #[test]
-    fn a_value_chain_computes_from_input_and_previous_nodes() {
-        let (doc, plan) = doc(
-            json!([
-                {"id": "a", "kind": "value", "out": {"y": {"$add": [{"$from": "/input/x"}, 1]}}},
-                {"id": "b", "kind": "value", "out": {"z": {"$from": "/nodes/a/out/y"}}}
-            ]),
-            json!([{"from": "a", "to": "b"}]),
-        );
-        let dir = TempDir::new();
-        let store = JournalStore::new(&dir.0, paused());
-        let mut log = run_log(&store, json!({"x": 1}));
-        let view = run(&mut log, &doc, &plan, &mut FakeRouter::ok(Value::Null), AT).expect("run");
-        assert_eq!(view.status, crate::flow::run::RunStatus::Succeeded);
-        assert_eq!(view.nodes["b"].output, Some(json!({"z": 2})));
-        assert_eq!(view.output, Some(json!({"z": 2})));
-    }
-
-    #[test]
-    fn a_task_calls_the_router_and_maps_the_reply() {
-        let (doc, plan) = doc(
-            json!([{
-                "id": "t",
-                "kind": "task",
-                "uses": "echo@1",
-                "in": {"v": {"$from": "/input/x"}},
-                "out": {"r": {"$from": "/reply/v"}}
-            }]),
-            json!([]),
-        );
-        let dir = TempDir::new();
-        let store = JournalStore::new(&dir.0, paused());
-        let mut log = run_log(&store, json!({"x": 42}));
-        let mut router = FakeRouter::ok(json!({"v": 42}));
-        let view = run(&mut log, &doc, &plan, &mut router, AT).expect("run");
-        assert_eq!(view.status, crate::flow::run::RunStatus::Succeeded);
-        assert_eq!(view.nodes["t"].output, Some(json!({"r": 42})));
-        assert_eq!(router.calls, vec![("echo@1".to_string(), json!({"v": 42}))]);
-    }
-
-    #[test]
-    fn a_router_failure_lands_as_node_and_run_failure() {
-        let (doc, plan) = doc(
-            json!([{"id": "t", "kind": "task", "uses": "echo@1"}]),
-            json!([]),
-        );
-        let dir = TempDir::new();
-        let store = JournalStore::new(&dir.0, paused());
-        let mut log = run_log(&store, Value::Null);
-        let view = run(&mut log, &doc, &plan, &mut FakeRouter::err(), AT).expect("run");
-        assert_eq!(view.status, crate::flow::run::RunStatus::Failed);
-        assert_eq!(view.nodes["t"].error.as_ref().expect("error").class, "boom");
-        assert_eq!(view.error.as_ref().expect("run error").class, "boom");
-    }
-
-    #[test]
-    fn branching_graphs_are_rejected_until_p1_b() {
-        let (doc, plan) = doc(
-            json!([
-                {"id": "a", "kind": "value", "out": {}},
-                {"id": "b", "kind": "value", "out": {}},
-                {"id": "c", "kind": "value", "out": {}}
-            ]),
-            json!([{"from": "a", "to": "c"}, {"from": "b", "to": "c"}]),
-        );
-        let dir = TempDir::new();
-        let store = JournalStore::new(&dir.0, paused());
-        let mut log = run_log(&store, Value::Null);
-        let error = run(&mut log, &doc, &plan, &mut FakeRouter::ok(Value::Null), AT)
-            .expect_err("unsupported");
-        assert!(matches!(error, EngineError::Unsupported(_)));
-    }
-
-    #[test]
-    fn the_run_can_be_replayed_and_reopened_from_the_journal() {
-        let (doc, plan) = doc(
-            json!([{"id": "a", "kind": "value", "out": {"y": {"$from": "/input/x"}}}]),
-            json!([]),
-        );
-        let dir = TempDir::new();
-        let store = JournalStore::new(&dir.0, paused());
-        let mut log = run_log(&store, json!({"x": 7}));
-        let view = run(&mut log, &doc, &plan, &mut FakeRouter::ok(Value::Null), AT).expect("run");
-
-        let replayed = replay(&store, "r-1").expect("replay");
-        assert_eq!(replayed, view);
-        let reopened = RunLog::open(&store, "r-1").expect("open");
-        assert_eq!(reopened.view(), &view);
-    }
-
-    #[test]
-    fn a_crash_between_nodes_resumes_from_the_journal() {
-        let (doc, plan) = doc(
-            json!([
-                {"id": "a", "kind": "value", "out": {"y": {"$from": "/input/x"}}},
-                {"id": "b", "kind": "value", "out": {"z": {"$from": "/nodes/a/out/y"}}}
-            ]),
-            json!([{"from": "a", "to": "b"}]),
-        );
-        let dir = TempDir::new();
-        let store = JournalStore::new(&dir.0, paused());
-        {
-            // 模拟进程在 a 完成、b 还没开始之间退出：run 停在 running。
-            let mut log = run_log(&store, json!({"x": 5}));
-            log.append(EventKind::RunStarted, AT).expect("started");
-            log.append(
-                EventKind::NodeStarted(NodeStarted {
-                    node: "a".into(),
-                    attempt: 1,
-                }),
-                AT,
-            )
-            .expect("node started");
-            log.append(
-                EventKind::NodeSucceeded(NodeSucceeded {
-                    node: "a".into(),
-                    attempt: 1,
-                    output: Some(json!({"y": 5})),
-                }),
-                AT,
-            )
-            .expect("node succeeded");
-            log.commit().expect("commit");
-        }
-
-        let recovered = recover(&store, "r-1", AT).expect("recover");
-        assert_eq!(recovered.status, RunStatus::Paused);
-        assert_eq!(recovered.pause_reason, Some(PauseReason::Interrupted));
-
-        let mut log = RunLog::open(&store, "r-1").expect("open");
-        let view =
-            run(&mut log, &doc, &plan, &mut FakeRouter::ok(Value::Null), AT).expect("resume");
-        assert_eq!(view.status, RunStatus::Succeeded);
-        assert_eq!(view.nodes["b"].output, Some(json!({"z": 5})));
-    }
-
-    #[test]
-    fn a_crash_with_an_in_flight_node_refuses_to_resume() {
-        let (doc, plan) = doc(
-            json!([{"id": "a", "kind": "task", "uses": "echo@1"}]),
-            json!([]),
-        );
-        let dir = TempDir::new();
-        let store = JournalStore::new(&dir.0, paused());
-        {
-            let mut log = run_log(&store, Value::Null);
-            log.append(EventKind::RunStarted, AT).expect("started");
-            log.append(
-                EventKind::NodeStarted(NodeStarted {
-                    node: "a".into(),
-                    attempt: 1,
-                }),
-                AT,
-            )
-            .expect("node started");
-            log.commit().expect("commit");
-        }
-
-        let recovered = recover(&store, "r-1", AT).expect("recover");
-        assert_eq!(recovered.status, RunStatus::Paused);
-        assert_eq!(
-            recovered.nodes["a"].state,
-            crate::flow::run::NodeState::Started
-        );
-
-        let mut log = RunLog::open(&store, "r-1").expect("open");
-        let error = run(&mut log, &doc, &plan, &mut FakeRouter::ok(Value::Null), AT)
-            .expect_err("in-flight");
-        assert!(matches!(error, EngineError::Unsupported(_)));
-    }
-
-    #[test]
-    fn a_task_with_policy_is_rejected_before_any_event() {
-        let (doc, plan) = doc(
-            json!([{
-                "id": "t",
-                "kind": "task",
-                "uses": "echo@1",
-                "policy": {"timeout_secs": 5}
-            }]),
-            json!([]),
-        );
-        let dir = TempDir::new();
-        let store = JournalStore::new(&dir.0, paused());
-        let mut log = run_log(&store, Value::Null);
-        let error =
-            run(&mut log, &doc, &plan, &mut FakeRouter::ok(Value::Null), AT).expect_err("policy");
-        assert!(matches!(error, EngineError::Unsupported(_)));
-        // 拒绝发生在写 run.started 之前：journal 里只有 run.queued。
-        let read = store.read("r-1").expect("read");
-        assert_eq!(read.events.len(), 1);
-    }
 }

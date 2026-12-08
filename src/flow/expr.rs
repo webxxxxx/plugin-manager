@@ -266,6 +266,10 @@ pub struct Scope<'a> {
     /// 节点 id → 该节点的 `out` 对象。
     pub nodes: &'a BTreeMap<String, Value>,
     pub reply: Option<&'a Value>,
+    /// `stream.fold` 的累加值；只在 fold 表达式里可见，首个块之前是 `None`。
+    pub acc: Option<&'a Value>,
+    /// `stream.fold` 的当前块；只在 fold 表达式里可见。
+    pub chunk: Option<&'a Value>,
 }
 
 /// 求值失败的类别；`MissingPath` 是唯一能被 `$default`/`$exists` 接住的。
@@ -474,6 +478,18 @@ fn resolve(tokens: &[String], scope: &Scope<'_>) -> Result<Value, EvalError> {
                 .ok_or_else(|| EvalError::missing("/reply 不在此作用域"))?;
             walk(value, rest, "reply")
         }
+        "acc" => {
+            let value = scope
+                .acc
+                .ok_or_else(|| EvalError::missing("/acc 不在此作用域"))?;
+            walk(value, rest, "acc")
+        }
+        "chunk" => {
+            let value = scope
+                .chunk
+                .ok_or_else(|| EvalError::missing("/chunk 不在此作用域"))?;
+            walk(value, rest, "chunk")
+        }
         other => Err(EvalError::missing(format!("未知路径根 {other:?}"))),
     }
 }
@@ -611,6 +627,8 @@ mod tests {
             consts: &NO_CONSTS,
             nodes,
             reply,
+            acc: None,
+            chunk: None,
         }
     }
 

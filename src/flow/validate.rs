@@ -11,6 +11,7 @@ use serde_json::Value;
 use super::doc::{
     Edge, EdgeOn, FlowDoc, Graph, HumanNode, Join, Node, OnTimeout, RegionMode, TaskNode, WaitFor,
 };
+use super::stream::StreamPolicy;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Issue {
@@ -469,6 +470,29 @@ fn validate_task(task: &TaskNode, path: &str, issues: &mut Vec<Issue>) {
             "gate 与 stream 不能同时声明",
         ));
     }
+    if task.policy.timeout_secs == Some(0) {
+        issues.push(Issue::new(
+            format!("{path}/policy/timeout_secs"),
+            "flow.policy.timeout",
+            "timeout_secs 必须大于 0",
+        ));
+    }
+    if task.policy.cache.is_some() && task.policy.stream.is_some() {
+        issues.push(Issue::new(
+            format!("{path}/policy"),
+            "flow.policy.cache_stream",
+            "cache 与 stream 不能同时声明",
+        ));
+    }
+    if let Some(stream) = &task.policy.stream {
+        if let Err(error) = StreamPolicy::parse(stream) {
+            issues.push(Issue::new(
+                format!("{path}/policy/stream"),
+                "flow.policy.stream",
+                error.detail,
+            ));
+        }
+    }
     if let Some(retry) = task.policy.retry {
         if retry.attempts == Some(0) {
             issues.push(Issue::new(
@@ -824,5 +848,30 @@ mod tests {
         ]);
         let issues = codes(value);
         assert!(issues.iter().any(|code| code == "flow.recursion.shape"));
+    }
+
+    #[test]
+    fn a_zero_timeout_is_rejected() {
+        let mut value = valid();
+        value["graph"]["nodes"][0]["policy"] = json!({"timeout_secs": 0});
+        assert!(codes(value)
+            .iter()
+            .any(|code| code == "flow.policy.timeout"));
+    }
+
+    #[test]
+    fn cache_and_stream_together_are_rejected_at_load() {
+        let mut value = valid();
+        value["graph"]["nodes"][0]["policy"] = json!({"cache": {}, "stream": {"mode": "collect"}});
+        assert!(codes(value)
+            .iter()
+            .any(|code| code == "flow.policy.cache_stream"));
+    }
+
+    #[test]
+    fn an_unknown_stream_field_is_rejected() {
+        let mut value = valid();
+        value["graph"]["nodes"][0]["policy"] = json!({"stream": {"mode": "collect", "drop": true}});
+        assert!(codes(value).iter().any(|code| code == "flow.policy.stream"));
     }
 }

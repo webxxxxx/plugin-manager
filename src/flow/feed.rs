@@ -132,6 +132,7 @@ mod tests {
                 node: "a".into(),
                 attempt: 1,
                 output: None,
+                cached: false,
             }),
             AT,
         )
@@ -251,6 +252,7 @@ mod tests {
                 node: "a".into(),
                 attempt: 1,
                 output: None,
+                cached: false,
             }),
             AT,
         )
