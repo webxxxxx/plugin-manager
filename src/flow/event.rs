@@ -144,6 +144,12 @@ pub struct RunPaused {
     /// wait 的信号名。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signal: Option<String>,
+    /// 暂停发生在子 run 里时，子 run 的 id；提交/信号/裁决都路由到它。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub child_run: Option<String>,
+    /// 子 run 的暂停令牌。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub child_wait_id: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

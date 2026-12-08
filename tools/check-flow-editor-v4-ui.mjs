@@ -209,6 +209,18 @@ function run() {
     assert.ok(!html.includes('data-role="signal-payload"'));
     assert.ok(html.includes("1970-01-01T00:00:00.000Z"));
 
+    // subflow 子 run 的暂停：父面板显示子 run 与令牌，动作仍走父 transport。
+    html = pause("wait_input", {
+      node: "s",
+      wait_id: "r-1.s.1.demo#ask#1",
+      child_run: "r-1.s.1.demo",
+      child_wait_id: "ask#1",
+      form: { type: "object", properties: { ok: { type: "boolean" } } }
+    });
+    assert.ok(html.includes("子 run"), "child run hint");
+    assert.ok(html.includes("r-1.s.1.demo"), "child run id");
+    assert.ok(html.includes('data-action="submit-wait"'));
+
     // interrupted：success 必须带 output；retry/fail 不带。
     html = pause("interrupted", { node: human.id });
     assert.ok(html.includes('data-action="recover-wait"'));
@@ -571,15 +583,24 @@ run();
 console.log("flow-v4-editor: ok");
 
 if (process.argv.includes("--self-test")) {
-  // 注入测试：把 HTML 转义里的 `<` 换回原字符，子进程必须在转义断言上红。
+  // 注入测试 1：把 HTML 转义里的 `<` 换回原字符，子进程必须在转义断言上红。
   const source = readFileSync(FILES.view, "utf8");
   const broken = source.replace(".replace(/</g, '&lt;')", ".replace(/</g, '<')");
   if (broken === source) throw new Error("self-test mutation did not apply");
+  // 注入测试 2：把子 run 暂停提示整段关掉，子进程必须在 child run 断言上红。
+  const childBroken = source.replace("if (pause.child_run) {", "if (false) {");
+  if (childBroken === source) throw new Error("child-run mutation did not apply");
   const dir = mkdtempSync(join(tmpdir(), "flow-v4-editor-"));
   const brokenPath = join(dir, "view.js");
+  const childPath = join(dir, "view-child.js");
   writeFileSync(brokenPath, broken);
+  writeFileSync(childPath, childBroken);
   const child = spawnSync(process.execPath, [fileURLToPath(import.meta.url)], {
     env: Object.assign({}, process.env, { FLOW_V4_VIEW_PATH: brokenPath }),
+    encoding: "utf8"
+  });
+  const childRuns = spawnSync(process.execPath, [fileURLToPath(import.meta.url)], {
+    env: Object.assign({}, process.env, { FLOW_V4_VIEW_PATH: childPath }),
     encoding: "utf8"
   });
   rmSync(dir, { recursive: true, force: true });
@@ -587,6 +608,9 @@ if (process.argv.includes("--self-test")) {
   const red = stderr.includes("html.canvas") || stderr.includes("form field label is escaped");
   if (child.status === 0 || !red) {
     throw new Error("self-test: a broken escaper still passed");
+  }
+  if (childRuns.status === 0 || !String(childRuns.stderr).includes("child run hint")) {
+    throw new Error("self-test: a missing child-run hint still passed");
   }
   console.log("flow-v4-editor: selftest ok");
 }

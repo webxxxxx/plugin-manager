@@ -794,6 +794,13 @@
         '</button>';
     }
     var head = '<div class="fv4-pause-title">暂停：' + esc(pause.reason) + node + '</div>';
+    if (pause.child_run) {
+      head +=
+        '<div class="fv4-pause-hint">子 run：' +
+        esc(pause.child_run) +
+        (pause.child_wait_id ? ' · 令牌 ' + esc(pause.child_wait_id) : '') +
+        '</div>';
+    }
     if (pause.reason === 'wait_input') {
       return '<div class="fv4-pause">' + head + humanForm(pause) + '</div>';
     }

@@ -22,7 +22,7 @@
 //! 仍应自己早停，否则它只是在返回后被判超时。
 
 use std::cell::Cell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -43,10 +43,10 @@ use super::event::{
 };
 use super::expr::{self, Expr, Scope};
 use super::form;
-use super::journal::{Boundary, JournalStore};
+use super::journal::{Boundary, Error as JournalError, JournalStore};
 use super::policy::{self, CallCache, Clock, CompiledPolicy};
 use super::provider::{CallContext, CallError, Retry};
-use super::run::{NodeState, PauseReason, RunError, RunStatus, RunView};
+use super::run::{ChildRef, NodeState, PauseReason, RunError, RunStatus, RunView};
 use super::runlog::{LogError, RunLog};
 use super::stream::StreamSink;
 
@@ -111,6 +111,19 @@ enum NodeError {
     Fatal(EngineError),
     /// human / wait / gate 让整条 run 停进了 `paused`；向上展开，不结算节点。
     Paused,
+    /// 子 run 停进了 paused；父 subflow 节点要把暂停信息写进父 run。
+    ChildPaused(Box<ChildPause>),
+}
+
+/// 子 run 的一次暂停；父 run 的 `run.paused` 由它派生。
+#[derive(Clone)]
+struct ChildPause {
+    child_run: String,
+    child_wait_id: Option<String>,
+    reason: PauseReason,
+    form: Option<Value>,
+    deadline_ms: Option<u64>,
+    signal: Option<String>,
 }
 
 impl From<RunError> for NodeError {
@@ -215,6 +228,10 @@ pub struct Drive<'a> {
     pub catalog: Option<&'a dyn FlowCatalog>,
     pub cancel: Option<Cancel>,
     pub epoch_ms: u64,
+    /// 子 run 的协作式 deadline；root run 是 `None`。
+    deadline_ms: Option<u64>,
+    /// 跨 flow 递归组上下文；只有父 subflow 在组内时才设置。
+    recursion: Option<RecursionCtx>,
 }
 
 impl<'a> Drive<'a> {
@@ -225,6 +242,21 @@ impl<'a> Drive<'a> {
             catalog: None,
             cancel: None,
             epoch_ms,
+            deadline_ms: None,
+            recursion: None,
+        }
+    }
+
+    /// 子 run 的驱动环境：共享时钟/缓存/catalog/取消令牌，不带父组递归帧。
+    fn child(&mut self) -> Drive<'_> {
+        Drive {
+            clock: self.clock,
+            cache: self.cache,
+            catalog: self.catalog,
+            cancel: self.cancel.clone(),
+            epoch_ms: self.epoch_ms,
+            deadline_ms: None,
+            recursion: None,
         }
     }
 }
@@ -251,6 +283,12 @@ pub fn drive<R: CapabilityRouter>(
 
     let resolved = resolved_bindings(log, doc, router)?;
     let prepared = prepare(doc, &resolved, env.catalog)?;
+    if log.view().status == RunStatus::Paused && log.view().child_run.is_some() {
+        if !advance_child(log, doc, router, env)? {
+            return Ok(log.view().clone());
+        }
+        return execute(log, doc, plan, router, env, resolved, prepared);
+    }
     if !enter_running(log, doc, &prepared, &resolved, env)? {
         return Ok(log.view().clone());
     }
@@ -295,6 +333,8 @@ fn enter_running(
                     form: None,
                     deadline_ms: None,
                     signal: None,
+                    child_run: None,
+                    child_wait_id: None,
                 }),
                 epoch_ms,
             )?;
@@ -521,6 +561,7 @@ fn execute<R: CapabilityRouter>(
         result: None,
         child: None,
     };
+    let run_deadline = env.deadline_ms;
     let mut engine = Engine {
         log,
         router,
@@ -529,13 +570,12 @@ fn execute<R: CapabilityRouter>(
         catalog: env.catalog,
         resolved,
         epoch_ms: env.epoch_ms,
-        recursion: None,
+        recursion: env.recursion.clone(),
         event_prefix: None,
         cancel: env.cancel.clone(),
-        deadline_ms: None,
-        iterative_depth: 0,
+        deadline_ms: env.deadline_ms,
     };
-    let seed = seed_from_view(engine.log.view());
+    let seed = seed_for_prefix(engine.log.view(), None);
     let result = match engine.run_graph(
         doc,
         &prepared,
@@ -547,9 +587,11 @@ fn execute<R: CapabilityRouter>(
     ) {
         Ok(result) => result,
         Err(EngineError::Cancelled) => {
+            let timed_out = run_deadline.is_some_and(|deadline| engine.clock.now_ms() >= deadline);
+            let reason = if timed_out { "timeout" } else { "cancelled" };
             engine.log.append(
                 EventKind::RunCancelled(RunCancelled {
-                    reason: Some("cancelled".into()),
+                    reason: Some(reason.into()),
                 }),
                 engine.epoch_ms,
             )?;
@@ -590,6 +632,22 @@ pub fn submit<R: CapabilityRouter>(
         return Ok(view);
     }
     require_wait(&view, PauseReason::WaitInput, wait_id)?;
+    if let Some(child_run) = view.child_run.clone() {
+        let child_wait = view
+            .child_wait_id
+            .clone()
+            .ok_or_else(|| stale_wait(wait_id, "子 run 暂停没有令牌"))?;
+        return route_child_wait(
+            log,
+            doc,
+            plan,
+            router,
+            env,
+            &child_run,
+            &child_wait,
+            ChildRoute::Submit(values),
+        );
+    }
     let node_id = view
         .pause_node
         .clone()
@@ -607,7 +665,7 @@ pub fn submit<R: CapabilityRouter>(
     }
     let human = human_node(doc, &node_id)?;
     form::check(&human.form.schema, &values).map_err(EngineError::Rejected)?;
-    let output = human_output(doc, human, &view, &values)?;
+    let output = human_output(doc, human, &view, event_prefix_of(&node_id), &values)?;
     let attempt = view_attempt(&view, &node_id);
     log.append(
         EventKind::NodeSucceeded(NodeSucceeded {
@@ -636,6 +694,22 @@ pub fn approve<R: CapabilityRouter>(
         return Ok(view);
     }
     require_wait(&view, PauseReason::Gate, wait_id)?;
+    if let Some(child_run) = view.child_run.clone() {
+        let child_wait = view
+            .child_wait_id
+            .clone()
+            .ok_or_else(|| stale_wait(wait_id, "子 run 暂停没有令牌"))?;
+        return route_child_wait(
+            log,
+            doc,
+            plan,
+            router,
+            env,
+            &child_run,
+            &child_wait,
+            ChildRoute::Approve,
+        );
+    }
     log.append(EventKind::RunResumed, env.epoch_ms)?;
     log.commit()?;
     drive(log, doc, plan, router, env)
@@ -656,6 +730,22 @@ pub fn signal<R: CapabilityRouter>(
         return Ok(view);
     }
     require_wait(&view, PauseReason::Wait, wait_id)?;
+    if let Some(child_run) = view.child_run.clone() {
+        let child_wait = view
+            .child_wait_id
+            .clone()
+            .ok_or_else(|| stale_wait(wait_id, "子 run 暂停没有令牌"))?;
+        return route_child_wait(
+            log,
+            doc,
+            plan,
+            router,
+            env,
+            &child_run,
+            &child_wait,
+            ChildRoute::Signal(payload),
+        );
+    }
     let node_id = view
         .pause_node
         .clone()
@@ -723,6 +813,44 @@ pub fn recover<R: CapabilityRouter>(
             detail: "success 必须带显式 output（null 也算显式）".into(),
         }));
     }
+    if let Some(child_run) = view.child_run.clone() {
+        // 父 API 的 node 是 subflow 节点；裁决落到子 run 里第一个 in-flight
+        // 节点，重复调用会把剩下的节点逐个裁决完。
+        let (child_doc, child_plan) = child_document(
+            doc,
+            view.pause_node.as_deref().unwrap_or_default(),
+            env.catalog,
+        )?;
+        let store = log.store().clone();
+        let mut child_log = RunLog::open(&store, &child_run)?;
+        let child_node = child_log
+            .view()
+            .nodes
+            .iter()
+            .find(|(_, node)| node.state == NodeState::Started)
+            .map(|(id, _)| id.clone())
+            .ok_or_else(|| {
+                EngineError::Rejected(RunError {
+                    class: "stale_recovery".into(),
+                    detail: "子 run 没有 in-flight 节点".into(),
+                })
+            })?;
+        {
+            let mut child_env = env.child();
+            recover(
+                &mut child_log,
+                &child_doc,
+                &child_plan,
+                router,
+                &mut child_env,
+                &child_node,
+                action,
+                output,
+                note,
+            )?;
+        }
+        return drive(log, doc, plan, router, env);
+    }
     let attempt = view
         .nodes
         .get(node)
@@ -749,6 +877,7 @@ pub fn recover<R: CapabilityRouter>(
 }
 
 /// 取消：任何非终态 run 直接落 `cancelled`；重复取消返回当前视图。
+/// 暂停/运行在子 run 上时先级联取消子 run（有界：每层只认 child_run）。
 pub fn cancel(
     log: &mut RunLog,
     reason: Option<String>,
@@ -756,6 +885,28 @@ pub fn cancel(
 ) -> Result<RunView, EngineError> {
     if log.view().is_terminal() {
         return Ok(log.view().clone());
+    }
+    let store = log.store().clone();
+    let mut cursor = log.view().child_run.clone();
+    let mut depth = 0;
+    while let Some(child) = cursor {
+        depth += 1;
+        if depth > 64 {
+            break;
+        }
+        let Ok(mut child_log) = RunLog::open(&store, &child) else {
+            break;
+        };
+        cursor = child_log.view().child_run.clone();
+        if !child_log.view().is_terminal() {
+            child_log.append(
+                EventKind::RunCancelled(RunCancelled {
+                    reason: reason.clone(),
+                }),
+                epoch_ms,
+            )?;
+            child_log.commit()?;
+        }
     }
     log.append(EventKind::RunCancelled(RunCancelled { reason }), epoch_ms)?;
     log.commit()?;
@@ -786,6 +937,267 @@ fn view_attempt(view: &RunView, node: &str) -> u32 {
     view.nodes.get(node).map(|node| node.attempts).unwrap_or(1)
 }
 
+/// 父 run 暂停在子 run 上的时候，找到父文档里对应的 subflow 节点。
+fn subflow_of_pause<'a>(
+    doc: &'a FlowDoc,
+    pause_node: &str,
+) -> Result<&'a SubflowNode, EngineError> {
+    match find_node(doc, logical_node_id(pause_node)) {
+        Some(Node::Subflow(subflow)) => Ok(subflow),
+        _ => Err(EngineError::Invalid(format!(
+            "暂停节点 {pause_node} 不是 subflow"
+        ))),
+    }
+}
+
+/// 解析并编译一个 subflow 的目标文档。
+fn child_document_for(
+    subflow: &SubflowNode,
+    catalog: Option<&dyn FlowCatalog>,
+) -> Result<(FlowDoc, Plan), EngineError> {
+    let Some(catalog) = catalog else {
+        return Err(EngineError::Unsupported(
+            "子 run 暂停需要 FlowCatalog；P4 接控制面".into(),
+        ));
+    };
+    let child = catalog
+        .resolve(&subflow.flow, subflow.version.as_deref())
+        .ok_or_else(|| {
+            EngineError::Rejected(RunError {
+                class: "subflow_not_found".into(),
+                detail: format!("找不到 flow {}", subflow.flow),
+            })
+        })?;
+    let plan = compile(&child).map_err(|issues| {
+        EngineError::Rejected(RunError {
+            class: "subflow_invalid".into(),
+            detail: format!("子流 {} 校验失败（{} 个 issue）", child.id, issues.len()),
+        })
+    })?;
+    Ok((child, plan))
+}
+
+/// 根据父 run 的暂停节点解析子 flow，并编译它的 Plan。
+fn child_document(
+    doc: &FlowDoc,
+    pause_node: &str,
+    catalog: Option<&dyn FlowCatalog>,
+) -> Result<(FlowDoc, Plan), EngineError> {
+    child_document_for(subflow_of_pause(doc, pause_node)?, catalog)
+}
+
+/// 子 run 已存在就接着写；新建时补 `run.bound` / `run.started`。
+fn open_child_log(
+    store: &JournalStore,
+    run_id: &str,
+    queued: RunQueued,
+    resolved: &BTreeMap<String, ResolvedBinding>,
+    epoch_ms: u64,
+) -> Result<RunLog, EngineError> {
+    match store.read(run_id) {
+        Ok(_) => {
+            let mut log = RunLog::open(store, run_id)?;
+            if log.view().status == RunStatus::Queued {
+                log.append(
+                    EventKind::RunBound(RunBound {
+                        bindings: resolved.clone(),
+                    }),
+                    epoch_ms,
+                )?;
+                log.append(EventKind::RunStarted, epoch_ms)?;
+                log.commit()?;
+            }
+            Ok(log)
+        }
+        Err(JournalError::NotFound(_)) => {
+            let mut log = RunLog::create(store, run_id, queued, epoch_ms)?;
+            log.append(
+                EventKind::RunBound(RunBound {
+                    bindings: resolved.clone(),
+                }),
+                epoch_ms,
+            )?;
+            log.append(EventKind::RunStarted, epoch_ms)?;
+            log.commit()?;
+            Ok(log)
+        }
+        Err(error) => Err(EngineError::Log(LogError::from(error))),
+    }
+}
+
+fn child_pause_of(run_id: &str, view: &RunView) -> Result<ChildPause, EngineError> {
+    Ok(ChildPause {
+        child_run: run_id.to_string(),
+        child_wait_id: view.wait_id.clone(),
+        reason: view
+            .pause_reason
+            .ok_or_else(|| EngineError::Invalid("子 run 在 paused 却没有 reason".into()))?,
+        form: view.form.clone(),
+        deadline_ms: view.deadline_ms,
+        signal: view.signal.clone(),
+    })
+}
+
+/// 父 run 的 `run.paused`：`node` 是父 subflow 的事件 id，`child_*` 指向子 run。
+fn write_child_pause(
+    log: &mut RunLog,
+    paused: RunPaused,
+    epoch_ms: u64,
+) -> Result<(), EngineError> {
+    log.append(EventKind::RunPaused(paused), epoch_ms)?;
+    log.commit()?;
+    Ok(())
+}
+
+/// 父暂停在子 run 上时的 `run.paused` 内容；子暂停变化时调用方据此比对。
+fn child_pause_event(parent_event: &str, info: &ChildPause) -> RunPaused {
+    if info.reason == PauseReason::Interrupted {
+        RunPaused {
+            reason: PauseReason::Interrupted,
+            node: Some(parent_event.to_string()),
+            wait_id: None,
+            form: None,
+            deadline_ms: None,
+            signal: None,
+            child_run: Some(info.child_run.clone()),
+            child_wait_id: None,
+        }
+    } else {
+        RunPaused {
+            reason: info.reason,
+            node: Some(parent_event.to_string()),
+            wait_id: Some(format!(
+                "{}#{}",
+                info.child_run,
+                info.child_wait_id.as_deref().unwrap_or("child")
+            )),
+            form: info.form.clone(),
+            deadline_ms: info.deadline_ms,
+            signal: info.signal.clone(),
+            child_run: Some(info.child_run.clone()),
+            child_wait_id: info.child_wait_id.clone(),
+        }
+    }
+}
+
+/// 打开子 run，驱动到终态或下一次暂停；终态时父 run 补 `run.resumed`。
+fn advance_child<R: CapabilityRouter>(
+    log: &mut RunLog,
+    doc: &FlowDoc,
+    router: &mut R,
+    env: &mut Drive<'_>,
+) -> Result<bool, EngineError> {
+    let view = log.view().clone();
+    let child_run = view
+        .child_run
+        .clone()
+        .ok_or_else(|| EngineError::Invalid("父 run 没有 child_run".into()))?;
+    let parent_event = view
+        .pause_node
+        .clone()
+        .ok_or_else(|| EngineError::Invalid("父子暂停没有 node".into()))?;
+    let (child_doc, child_plan) = child_document(doc, &parent_event, env.catalog)?;
+    let store = log.store().clone();
+    let mut child_log = RunLog::open(&store, &child_run)?;
+    let child_view = {
+        let mut child_env = env.child();
+        drive(
+            &mut child_log,
+            &child_doc,
+            &child_plan,
+            router,
+            &mut child_env,
+        )?
+    };
+    if child_view.is_terminal() {
+        log.append(EventKind::RunResumed, env.epoch_ms)?;
+        log.commit()?;
+        return Ok(true);
+    }
+    let info = child_pause_of(&child_run, &child_view)?;
+    let paused = child_pause_event(&parent_event, &info);
+    let unchanged = view.pause_reason == Some(paused.reason)
+        && view.child_wait_id == paused.child_wait_id
+        && view.form == paused.form
+        && view.deadline_ms == paused.deadline_ms
+        && view.signal == paused.signal
+        && view.wait_id == paused.wait_id;
+    if unchanged {
+        return Ok(false);
+    }
+    // 子暂停信息变了（例如提交后进入下一次等待）：先 resume 清旧令牌，再
+    // 以新令牌 pause；中间没有派发。
+    log.append(EventKind::RunResumed, env.epoch_ms)?;
+    write_child_pause(log, paused, env.epoch_ms)?;
+    Ok(false)
+}
+
+/// 父 run 暂停在子 run 上时的提交/信号/裁决：路由到子 run。
+#[allow(clippy::too_many_arguments)]
+fn route_child_wait<R: CapabilityRouter>(
+    log: &mut RunLog,
+    doc: &FlowDoc,
+    plan: &Plan,
+    router: &mut R,
+    env: &mut Drive<'_>,
+    child_run: &str,
+    child_wait: &str,
+    route: ChildRoute,
+) -> Result<RunView, EngineError> {
+    let view = log.view().clone();
+    let (child_doc, child_plan) = child_document(
+        doc,
+        view.pause_node.as_deref().unwrap_or_default(),
+        env.catalog,
+    )?;
+    let store = log.store().clone();
+    let mut child_log = RunLog::open(&store, child_run)?;
+    {
+        let mut child_env = env.child();
+        match route {
+            ChildRoute::Submit(values) => {
+                submit(
+                    &mut child_log,
+                    &child_doc,
+                    &child_plan,
+                    router,
+                    &mut child_env,
+                    child_wait,
+                    values,
+                )?;
+            }
+            ChildRoute::Approve => {
+                approve(
+                    &mut child_log,
+                    &child_doc,
+                    &child_plan,
+                    router,
+                    &mut child_env,
+                    child_wait,
+                )?;
+            }
+            ChildRoute::Signal(payload) => {
+                signal(
+                    &mut child_log,
+                    &child_doc,
+                    &child_plan,
+                    router,
+                    &mut child_env,
+                    child_wait,
+                    payload,
+                )?;
+            }
+        }
+    }
+    drive(log, doc, plan, router, env)
+}
+
+enum ChildRoute {
+    Submit(Value),
+    Approve,
+    Signal(Option<Value>),
+}
+
 /// 绑定来源：`run.bound` 优先；只有 `queued` 才重新解析。
 fn resolved_bindings<R: CapabilityRouter>(
     log: &RunLog,
@@ -808,10 +1220,14 @@ fn resolved_bindings<R: CapabilityRouter>(
 }
 
 /// human 的 `values` → `/reply` 作用域 → 节点 `out` 映射。
+///
+/// 暂停可能发生在帧里（`map#2/ask`）；映射里的 `/nodes/<id>/out` 仍用逻辑
+/// id，作用域取当前帧 + 祖先帧，同 id 以最近的帧为准。
 fn human_output(
     doc: &FlowDoc,
     human: &HumanNode,
     view: &RunView,
+    frame_prefix: Option<&str>,
     values: &Value,
 ) -> Result<Value, EngineError> {
     let Some(mapping) = &human.output else {
@@ -828,20 +1244,43 @@ fn human_output(
         result: None,
         child: None,
     };
-    let nodes = node_values(view);
+    let nodes = node_scope(view, frame_prefix);
     eval(mapping, &frame, &nodes, Some(values)).map_err(EngineError::Rejected)
 }
 
-/// 视图里已结算节点的表达式包络（id → `{out|error}`）。
-fn node_values(view: &RunView) -> BTreeMap<String, Value> {
-    view.nodes
+/// 当前帧 + 祖先帧的已结算节点包络；越近的帧覆盖越远的，键是逻辑 id。
+fn node_scope(view: &RunView, frame: Option<&str>) -> BTreeMap<String, Value> {
+    let mut rows: Vec<(usize, String, Value)> = view
+        .nodes
         .iter()
-        .filter_map(|(id, node)| match node.state {
-            NodeState::Succeeded => Some((id.clone(), json!({"out": node.output.clone()}))),
-            NodeState::Failed => Some((id.clone(), json!({"error": node.error.clone()}))),
-            _ => None,
+        .filter_map(|(id, node)| {
+            let prefix = event_prefix_of(id);
+            if !prefix_visible(frame, prefix) {
+                return None;
+            }
+            let outcome = match node.state {
+                NodeState::Succeeded => json!({"out": node.output.clone()}),
+                NodeState::Failed => json!({"error": node.error.clone()}),
+                _ => return None,
+            };
+            let depth = prefix
+                .map(|prefix| prefix.matches('/').count() + 1)
+                .unwrap_or(0);
+            Some((depth, logical_node_id(id).to_string(), outcome))
         })
-        .collect()
+        .collect();
+    // 祖先先写、当前帧后写：同 id 以更近的帧为准。
+    rows.sort_by_key(|(depth, _, _)| *depth);
+    rows.into_iter().map(|(_, id, value)| (id, value)).collect()
+}
+
+fn prefix_visible(frame: Option<&str>, prefix: Option<&str>) -> bool {
+    match (frame, prefix) {
+        (None, None) => true,
+        (None, Some(_)) => false,
+        (Some(_), None) => true,
+        (Some(frame), Some(prefix)) => frame == prefix || frame.starts_with(&format!("{prefix}/")),
+    }
 }
 
 fn find_node<'a>(doc: &'a FlowDoc, id: &str) -> Option<&'a Node> {
@@ -870,14 +1309,14 @@ fn find_node<'a>(doc: &'a FlowDoc, id: &str) -> Option<&'a Node> {
 }
 
 fn human_node<'a>(doc: &'a FlowDoc, id: &str) -> Result<&'a HumanNode, EngineError> {
-    match find_node(doc, id) {
+    match find_node(doc, logical_node_id(id)) {
         Some(Node::Human(human)) => Ok(human),
         _ => Err(EngineError::Invalid(format!("节点 {id} 不是 human"))),
     }
 }
 
 fn wait_node<'a>(doc: &'a FlowDoc, id: &str) -> Result<&'a WaitNode, EngineError> {
-    match find_node(doc, id) {
+    match find_node(doc, logical_node_id(id)) {
         Some(Node::Wait(wait)) => Ok(wait),
         _ => Err(EngineError::Invalid(format!("节点 {id} 不是 wait"))),
     }
@@ -911,18 +1350,14 @@ fn prepare(
     catalog: Option<&dyn FlowCatalog>,
 ) -> Result<Prepared, EngineError> {
     let mut nodes = BTreeMap::new();
-    prepare_graph(&doc.graph, resolved, catalog, false, &mut nodes)?;
+    prepare_graph(&doc.graph, resolved, catalog, &mut nodes)?;
     Ok(nodes)
 }
 
-/// `iterative`：当前图在 map/loop/recurse 的某一轮里。暂停恢复只有根图
-/// 与 sequence/parallel body 有确定坐标；迭代 body 里的暂停会重新跑上一轮，
-/// 在 run 起点就拒绝，等帧坐标 journal（后续票）再放开。
 fn prepare_graph(
     graph: &Graph,
     resolved: &BTreeMap<String, ResolvedBinding>,
     catalog: Option<&dyn FlowCatalog>,
-    iterative: bool,
     nodes: &mut Prepared,
 ) -> Result<(), EngineError> {
     for node in &graph.nodes {
@@ -931,12 +1366,6 @@ fn prepare_graph(
                 nodes.insert(node.id().to_string(), NodePlan::Value);
             }
             Node::Task(task) => {
-                if iterative && task.policy.gate {
-                    return Err(EngineError::Unsupported(format!(
-                        "map/loop/recursion body 里的 gate 暂停需要帧坐标（节点 {}）",
-                        task.common.id
-                    )));
-                }
                 let Some(binding) = resolved.get(&task.uses).cloned() else {
                     return Err(EngineError::Rejected(RunError {
                         class: binding::CLASS_MISSING.into(),
@@ -948,12 +1377,6 @@ fn prepare_graph(
                 nodes.insert(node.id().to_string(), NodePlan::Task { binding, policy });
             }
             Node::Human(human) => {
-                if iterative {
-                    return Err(EngineError::Unsupported(format!(
-                        "map/loop/recursion body 里的 human 暂停需要帧坐标（节点 {}）",
-                        human.common.id
-                    )));
-                }
                 form::supported(&human.form.schema).map_err(|detail| {
                     EngineError::Rejected(RunError {
                         class: "invalid_schema".into(),
@@ -962,13 +1385,7 @@ fn prepare_graph(
                 })?;
                 nodes.insert(node.id().to_string(), NodePlan::Human);
             }
-            Node::Wait(wait) => {
-                if iterative {
-                    return Err(EngineError::Unsupported(format!(
-                        "map/loop/recursion body 里的 wait 暂停需要帧坐标（节点 {}）",
-                        wait.common.id
-                    )));
-                }
+            Node::Wait(_) => {
                 nodes.insert(node.id().to_string(), NodePlan::Wait);
             }
             Node::Region(region) => {
@@ -984,12 +1401,10 @@ fn prepare_graph(
                         region.common.id
                     )));
                 }
-                let body_iterative =
-                    iterative || matches!(region.mode, RegionMode::Map | RegionMode::Loop);
-                prepare_graph(&region.body, resolved, catalog, body_iterative, nodes)?;
+                prepare_graph(&region.body, resolved, catalog, nodes)?;
             }
             Node::Recursion(recursion) => {
-                prepare_graph(&recursion.body, resolved, catalog, true, nodes)?;
+                prepare_graph(&recursion.body, resolved, catalog, nodes)?;
             }
             Node::Subflow(subflow) => {
                 if subflow.policy.cache.is_some()
@@ -1007,13 +1422,16 @@ fn prepare_graph(
                         node.id()
                     )));
                 };
-                // 子 run 的暂停没有跨 run 传播；目标 flow 里只要可能有暂停就拒绝。
+                // 目标 flow 可以含暂停节点：子 run 的暂停会向父 run 传播
+                // （见 `exec_subflow` / `advance_child`）。跨 flow 递归组的
+                // calls/measure 不落 journal，组内暂停暂不支持。
                 if let Some(child) = catalog.resolve(&subflow.flow, subflow.version.as_deref()) {
-                    if contains_pause(&child) {
+                    if child.contract.recursion.is_some()
+                        && contains_pause_deep(&child, Some(catalog), &mut BTreeSet::new())
+                    {
                         return Err(EngineError::Unsupported(format!(
-                            "subflow（节点 {}）的目标 flow {} 含暂停节点；跨 run 暂停恢复归后续票",
-                            node.id(),
-                            subflow.flow
+                            "跨 flow 递归组成员 {} 含暂停节点；组上下文不落 journal，暂停恢复归后续",
+                            child.id
                         )));
                     }
                     let attempts = subflow
@@ -1051,6 +1469,35 @@ fn prepare_graph(
 
 fn contains_pause(doc: &FlowDoc) -> bool {
     graph_has_pause(&doc.graph)
+}
+
+/// 连同 subflow 目标一起检查；用 (id, version) 去重防循环引用。
+fn contains_pause_deep(
+    doc: &FlowDoc,
+    catalog: Option<&dyn FlowCatalog>,
+    seen: &mut BTreeSet<(String, String)>,
+) -> bool {
+    if !seen.insert((doc.id.clone(), doc.version.clone())) {
+        return false;
+    }
+    graph_has_pause(&doc.graph) || graph_has_pause_through_subflows(&doc.graph, catalog, seen)
+}
+
+fn graph_has_pause_through_subflows(
+    graph: &Graph,
+    catalog: Option<&dyn FlowCatalog>,
+    seen: &mut BTreeSet<(String, String)>,
+) -> bool {
+    graph.nodes.iter().any(|node| match node {
+        Node::Region(region) => graph_has_pause_through_subflows(&region.body, catalog, seen),
+        Node::Recursion(recursion) => {
+            graph_has_pause_through_subflows(&recursion.body, catalog, seen)
+        }
+        Node::Subflow(subflow) => catalog
+            .and_then(|catalog| catalog.resolve(&subflow.flow, subflow.version.as_deref()))
+            .is_some_and(|child| contains_pause_deep(&child, catalog, seen)),
+        _ => false,
+    })
 }
 
 fn graph_has_pause(graph: &Graph) -> bool {
@@ -1097,9 +1544,6 @@ struct Engine<'a, R: CapabilityRouter> {
     cancel: Option<Cancel>,
     /// 子 run 的协作式 deadline（父 subflow 的 timeout）；派发边界检查。
     deadline_ms: Option<u64>,
-    /// 当前在 map/loop/recurse body 里的嵌套深度；迭代 body 不能复用
-    /// 上一次执行的节点结果（同一节点会在下一轮重新派发）。
-    iterative_depth: u32,
 }
 
 impl<'a, R: CapabilityRouter> Engine<'a, R> {
@@ -1131,10 +1575,23 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
                 form,
                 deadline_ms,
                 signal,
+                child_run: None,
+                child_wait_id: None,
             }),
             self.epoch_ms,
         )?;
         self.log.commit()?;
+        Ok(())
+    }
+
+    /// 子 run 暂停时，父 run 的 `run.paused`：node 是父 subflow 的事件 id。
+    fn pause_child(&mut self, info: &ChildPause, parent_event: &str) -> Result<(), NodeError> {
+        write_child_pause(
+            self.log,
+            child_pause_event(parent_event, info),
+            self.epoch_ms,
+        )
+        .map_err(NodeError::Fatal)?;
         Ok(())
     }
 }
@@ -1197,9 +1654,21 @@ struct Seed {
     outcomes: BTreeMap<String, Outcome>,
 }
 
-fn seed_from_view(view: &RunView) -> Seed {
+fn event_prefix_of(id: &str) -> Option<&str> {
+    id.rsplit_once('/').map(|(prefix, _)| prefix)
+}
+
+/// 从视图里取出**某一帧**的已结算节点，键还原成逻辑 id。
+///
+/// 帧前缀是事件 id 的坐标：root 是 `None`，`map#2`、`loop#3`、
+/// `recursion#1`（嵌套时叠加）。恢复时每个 frame 只看自己的事件，
+/// 不会拿别的 item/round/frame 的输出。
+fn seed_for_prefix(view: &RunView, prefix: Option<&str>) -> Seed {
     let mut outcomes = BTreeMap::new();
     for (id, node) in &view.nodes {
+        if event_prefix_of(id) != prefix {
+            continue;
+        }
         let outcome = match node.state {
             NodeState::Succeeded => Outcome::Succeeded(node.output.clone().unwrap_or(Value::Null)),
             NodeState::Failed => Outcome::Failed(node.error.clone().unwrap_or(RunError {
@@ -1207,12 +1676,12 @@ fn seed_from_view(view: &RunView) -> Seed {
                 detail: format!("节点 {id} 失败了但没有 error"),
             })),
             NodeState::Skipped => Outcome::Skipped,
-            // Started 的节点不 seed：按新 attempt 重新执行（是否安全由 run 起点判）。
+            // Started 的节点不 seed：暂停/崩溃窗口由调用方先结算再重跑。
             // Pending 是操作员选 retry 后的等派发状态，同样不 seed。
             // Cancelled 只出现在终态 run，不会走到这里。
             NodeState::Started | NodeState::Pending | NodeState::Cancelled => continue,
         };
-        outcomes.insert(id.clone(), outcome);
+        outcomes.insert(logical_node_id(id).to_string(), outcome);
     }
     Seed { outcomes }
 }
@@ -1324,6 +1793,11 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
                     Err(NodeError::Fatal(error)) => return Err(error),
                     // 暂停要把整条 run 交回调用方；当前图不再写任何终态。
                     Err(NodeError::Paused) => return Ok(GraphResult::paused()),
+                    Err(NodeError::ChildPaused(_)) => {
+                        return Err(EngineError::Invalid(
+                            "子 run 暂停只能由 subflow 节点处理".into(),
+                        ))
+                    }
                 };
                 if next.partial {
                     partial = true;
@@ -1411,7 +1885,8 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
             }
             Node::Task(task) => {
                 if task.policy.gate && !self.log.view().approved.contains(&task.common.id) {
-                    // gate 在派发前停整条 run；不写 node.started，批准后按首次派发开始。
+                    // gate 在派发前停整条 run；批准按逻辑节点记（一次批准覆盖
+                    // 后续帧/轮次），暂停事件不带帧前缀，因为还没派发。
                     let wait_id = format!("{}#gate", task.common.id);
                     self.pause(
                         PauseReason::Gate,
@@ -1473,7 +1948,8 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
         };
         let id = human.common.id.clone();
         let attempt = self.start_node(&id, admission)?;
-        let wait_id = format!("{id}#{attempt}");
+        let event = self.event_id(&id);
+        let wait_id = format!("{event}#{attempt}");
         let deadline_ms = human.timeout_secs.map(|secs| {
             self.clock
                 .now_ms()
@@ -1481,7 +1957,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
         });
         self.pause(
             PauseReason::WaitInput,
-            &id,
+            &event,
             wait_id,
             Some(human.form.schema.clone()),
             deadline_ms,
@@ -1498,16 +1974,24 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
         };
         let id = wait.common.id.clone();
         let attempt = self.start_node(&id, admission)?;
-        let wait_id = format!("{id}#{attempt}");
+        let event = self.event_id(&id);
+        let wait_id = format!("{event}#{attempt}");
         match &wait.wait_for {
             WaitFor::Duration { duration_ms } => {
                 let deadline = self.clock.now_ms().saturating_add(*duration_ms);
-                self.pause(PauseReason::Wait, &id, wait_id, None, Some(deadline), None)?;
+                self.pause(
+                    PauseReason::Wait,
+                    &event,
+                    wait_id,
+                    None,
+                    Some(deadline),
+                    None,
+                )?;
             }
             WaitFor::Signal { signal } => {
                 self.pause(
                     PauseReason::Wait,
-                    &id,
+                    &event,
                     wait_id,
                     None,
                     None,
@@ -1548,6 +2032,9 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
             }
             Err(NodeError::Fatal(error)) => Err(NodeError::Fatal(error)),
             Err(NodeError::Paused) => Err(NodeError::Paused),
+            Err(NodeError::ChildPaused(_)) => Err(NodeError::Fatal(EngineError::Invalid(
+                "子 run 暂停只能由 subflow 节点处理".into(),
+            ))),
         }
     }
 
@@ -1618,9 +2105,14 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
             item_frame.item = Some(item.clone());
             item_frame.index = Some(index);
             item_frame.state = None;
-            self.iterative_depth += 1;
+            let previous_prefix = self.event_prefix.clone();
+            self.event_prefix = Some(frame_prefix(
+                previous_prefix.as_deref(),
+                &region.common.id,
+                index as u32 + 1,
+            ));
             let body = self.run_body(doc, prepared, &region.body, &item_frame, nodes);
-            self.iterative_depth -= 1;
+            self.event_prefix = previous_prefix;
             let body = body?;
             if let Some(error) = body.error {
                 failures += 1;
@@ -1661,12 +2153,17 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
         let max = region.max.unwrap_or(1_000);
         let mut state = region.state.clone().unwrap_or_else(|| json!({}));
         let mut partial = false;
-        for _ in 0..max {
+        for round_index in 0..max {
             let mut round = frame.clone();
             round.state = Some(state.clone());
-            self.iterative_depth += 1;
+            let previous_prefix = self.event_prefix.clone();
+            self.event_prefix = Some(frame_prefix(
+                previous_prefix.as_deref(),
+                &region.common.id,
+                round_index + 1,
+            ));
             let body = self.run_body(doc, prepared, &region.body, &round, nodes);
-            self.iterative_depth -= 1;
+            self.event_prefix = previous_prefix;
             let body = body?;
             if let Some(error) = body.error {
                 return Err(NodeError::Run(error));
@@ -1712,11 +2209,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
                 "区域 body 有环".into(),
             )));
         }
-        let seed = if self.iterative_depth == 0 {
-            seed_from_view(self.log.view())
-        } else {
-            Seed::default()
-        };
+        let seed = seed_for_prefix(self.log.view(), self.event_prefix.as_deref());
         match self.run_graph(doc, prepared, body, &order, frame, outer, &seed) {
             Ok(result) if result.paused => Err(NodeError::Paused),
             Ok(result) => Ok(result),
@@ -1758,6 +2251,9 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
             }
             Err(NodeError::Fatal(error)) => Err(NodeError::Fatal(error)),
             Err(NodeError::Paused) => Err(NodeError::Paused),
+            Err(NodeError::ChildPaused(_)) => Err(NodeError::Fatal(EngineError::Invalid(
+                "子 run 暂停只能由 subflow 节点处理".into(),
+            ))),
         }
     }
 
@@ -1803,9 +2299,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
                 &recursion.common.id,
                 iteration + 1,
             ));
-            self.iterative_depth += 1;
             let body = self.run_body(doc, prepared, &recursion.body, &round, nodes);
-            self.iterative_depth -= 1;
             self.event_prefix = previous_prefix;
             let body = body?;
             if let Some(error) = body.error {
@@ -1994,9 +2488,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
             }
         }
 
-        self.iterative_depth += 1;
         let body = self.run_body(doc, prepared, &recursion.body, &round, nodes);
-        self.iterative_depth -= 1;
         let body = body?;
         if let Some(error) = body.error {
             return Err(NodeError::Run(error));
@@ -2055,6 +2547,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
         admission: Value,
     ) -> Result<NodeOutput, NodeError> {
         let id = subflow.common.id.clone();
+        let event = self.event_id(&id);
         let Some(catalog) = self.catalog else {
             return Err(NodeError::Fatal(EngineError::Unsupported(
                 "subflow 需要 FlowCatalog；P4 接控制面".into(),
@@ -2107,14 +2600,28 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
         let existing = self.node_attempts(&id);
         let total = attempts.max(existing + 1);
         let mut remaining = total - existing;
+        // 从子 run 的暂停里恢复：复用记录的父节点 attempt 与 child run，
+        // 不再按新 attempt 另开一条。
+        let mut reuse = self.reuse_child(&event, existing);
         while remaining > 0 {
             if self.cancelled() {
                 return Err(NodeError::Fatal(EngineError::Cancelled));
             }
             remaining -= 1;
-            let attempt = self.start_node(&id, admission.clone())?;
+            let (attempt, child_override) = match reuse.take() {
+                Some(child) => (child.attempt, Some(child.run_id)),
+                None => (self.start_node(&id, admission.clone())?, None),
+            };
             let deadline = timeout_ms.map(|timeout| self.clock.now_ms().saturating_add(timeout));
-            let outcome = self.drive_subflow(&child_doc, subflow, frame, nodes, attempt, deadline);
+            let outcome = self.drive_subflow(
+                &child_doc,
+                subflow,
+                frame,
+                nodes,
+                attempt,
+                deadline,
+                child_override,
+            );
             let failure = match outcome {
                 Ok(child) => {
                     let value = match &subflow.output {
@@ -2130,6 +2637,10 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
                 Err(NodeError::Run(failure)) => failure,
                 Err(NodeError::Fatal(error)) => return Err(NodeError::Fatal(error)),
                 Err(NodeError::Paused) => return Err(NodeError::Paused),
+                Err(NodeError::ChildPaused(info)) => {
+                    self.pause_child(&info, &event)?;
+                    return Err(NodeError::Paused);
+                }
             };
             if remaining > 0 && retryable(&failure) {
                 self.attempt_failed(&id, attempt, &failure, backoff)?;
@@ -2155,6 +2666,15 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
             .unwrap_or(0)
     }
 
+    fn reuse_child(&self, event: &str, existing: u32) -> Option<ChildRef> {
+        let child = self.log.view().children.get(event)?.clone();
+        let node = self.log.view().nodes.get(event)?;
+        (node.state == NodeState::Started
+            && node.attempts == child.attempt
+            && child.attempt == existing)
+            .then_some(child)
+    }
+
     fn attempt_failed(
         &mut self,
         id: &str,
@@ -2173,6 +2693,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn drive_subflow(
         &mut self,
         child_doc: &FlowDoc,
@@ -2181,32 +2702,111 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
         nodes: &BTreeMap<String, Value>,
         attempt: u32,
         deadline: Option<u64>,
+        child_override: Option<String>,
     ) -> Result<NodeOutput, NodeError> {
+        if !child_doc.contract.params.is_empty() {
+            return Err(NodeError::Run(RunError {
+                class: "subflow_invalid".into(),
+                detail: format!("子流 {} 带 contract.params；启动参数归 P4", child_doc.id),
+            }));
+        }
         let input = eval(&subflow.input, frame, nodes, None)?;
-        // child run id 必须标识「父 run + 父节点 + attempt」，重试/恢复才会
-        // 拿到新 id，而不会撞上上一轮留下的 child journal。
-        let run_id = format!(
-            "{}.{}.{}.{}",
-            self.log.view().run_id,
-            subflow.common.id,
-            attempt,
-            child_doc.id
-        );
+        // child run id 必须标识「父 run + 父节点（含帧坐标）+ attempt」；
+        // 帧里的同一 subflow 节点每项/每轮都是不同的 child。`/` 先编码。
+        let parent_event = self.event_id(&subflow.common.id);
+        let run_id = child_override.unwrap_or_else(|| {
+            format!(
+                "{}.{}.{}.{}",
+                self.log.view().run_id,
+                run_id_component(&parent_event),
+                attempt,
+                child_doc.id
+            )
+        });
         let recursion = self.subflow_recursion(child_doc, &input)?;
-        drive_child(
-            self.log.store(),
-            child_doc.clone(),
-            input,
-            run_id,
-            &mut *self.router,
-            &mut *self.clock,
-            &mut *self.cache,
-            self.catalog,
-            &self.resolved,
-            recursion,
-            deadline,
-            self.epoch_ms,
-        )
+        let child_plan = compile(child_doc).map_err(|issues| {
+            NodeError::Run(RunError {
+                class: "subflow_invalid".into(),
+                detail: format!(
+                    "子流 {} 校验失败（{} 个 issue）",
+                    child_doc.id,
+                    issues.len()
+                ),
+            })
+        })?;
+        let store = self.log.store().clone();
+        let queued = RunQueued {
+            flow: child_doc.id.clone(),
+            version: child_doc.version.clone(),
+            input: Some(input),
+            trigger: None,
+            bindings: None,
+        };
+        let mut child_log = open_child_log(&store, &run_id, queued, &self.resolved, self.epoch_ms)
+            .map_err(|error| match error {
+                EngineError::Rejected(rejected) => NodeError::Run(rejected),
+                other => NodeError::Fatal(other),
+            })?;
+        let child_view = {
+            let mut child_env = Drive {
+                clock: self.clock,
+                cache: self.cache,
+                catalog: self.catalog,
+                cancel: self.cancel.clone(),
+                epoch_ms: self.epoch_ms,
+                recursion,
+                deadline_ms: deadline,
+            };
+            drive(
+                &mut child_log,
+                child_doc,
+                &child_plan,
+                self.router,
+                &mut child_env,
+            )
+            .map_err(|error| match error {
+                // 子流的绑定/策略拒绝按节点失败收口，不升级为父 run 的
+                // 基础设施错误。
+                EngineError::Rejected(rejected) => NodeError::Run(rejected),
+                other => NodeError::Fatal(other),
+            })?
+        };
+        if !child_view.is_terminal() {
+            return Err(NodeError::ChildPaused(Box::new(
+                child_pause_of(&run_id, &child_view).map_err(NodeError::Fatal)?,
+            )));
+        }
+        match child_view.status {
+            RunStatus::Succeeded => Ok(NodeOutput {
+                value: child_view.output.unwrap_or(Value::Null),
+                partial: child_view.partial,
+            }),
+            RunStatus::Failed => Err(NodeError::Run(child_view.error.unwrap_or(RunError {
+                class: "subflow_failed".into(),
+                detail: format!("子 run {run_id} 失败但没有 error"),
+            }))),
+            RunStatus::Cancelled => {
+                let timed_out = child_view
+                    .error
+                    .as_ref()
+                    .is_some_and(|error| error.detail == "timeout")
+                    || deadline.is_some_and(|deadline| self.clock.now_ms() >= deadline);
+                if timed_out {
+                    Err(NodeError::Run(timeout_failure(&run_id, deadline)))
+                } else {
+                    Err(NodeError::Run(RunError {
+                        class: "cancelled".into(),
+                        detail: child_view
+                            .error
+                            .map(|error| error.detail)
+                            .unwrap_or_else(|| format!("子 run {run_id} 被取消")),
+                    }))
+                }
+            }
+            other => Err(NodeError::Fatal(EngineError::Invalid(format!(
+                "子 run {run_id} 停在了 {other:?}"
+            )))),
+        }
     }
 
     /// 跨 flow 递归组的帧推进：进入组、校验度量/深度/调用数，或普通子流。
@@ -2364,138 +2964,6 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
         self.log.append(event, self.epoch_ms)?;
         self.log.commit()?;
         Ok(())
-    }
-}
-
-/// 起一条子 run 并把子流跑到终态；子 run 用自己的 journal，不共享父 run 的事件。
-#[allow(clippy::too_many_arguments)]
-fn drive_child<R: CapabilityRouter>(
-    store: &JournalStore,
-    doc: FlowDoc,
-    input: Value,
-    run_id: String,
-    router: &mut R,
-    clock: &mut dyn Clock,
-    cache: &mut CallCache,
-    catalog: Option<&dyn FlowCatalog>,
-    resolved: &BTreeMap<String, ResolvedBinding>,
-    recursion: Option<RecursionCtx>,
-    deadline: Option<u64>,
-    epoch_ms: u64,
-) -> Result<NodeOutput, NodeError> {
-    if !doc.contract.params.is_empty() {
-        return Err(NodeError::Run(RunError {
-            class: "subflow_invalid".into(),
-            detail: format!("子流 {} 带 contract.params；启动参数归 P4", doc.id),
-        }));
-    }
-    let plan = compile(&doc).map_err(|issues| {
-        NodeError::Run(RunError {
-            class: "subflow_invalid".into(),
-            detail: format!("子流 {} 校验失败（{} 个 issue）", doc.id, issues.len()),
-        })
-    })?;
-    let prepared = prepare(&doc, resolved, catalog).map_err(|error| match error {
-        // 子流缺绑定是这一节点的失败，不是父 run 的基础设施错误。
-        EngineError::Rejected(rejected) => NodeError::Run(rejected),
-        other => NodeError::Fatal(other),
-    })?;
-    let queued = RunQueued {
-        flow: doc.id.clone(),
-        version: doc.version.clone(),
-        input: Some(input.clone()),
-        trigger: None,
-        bindings: None,
-    };
-    let mut log = RunLog::create(store, &run_id, queued, epoch_ms)?;
-    log.append(
-        EventKind::RunBound(RunBound {
-            bindings: resolved.clone(),
-        }),
-        epoch_ms,
-    )?;
-    log.append(EventKind::RunStarted, epoch_ms)?;
-    let frame = Frame {
-        input,
-        params: json!({}),
-        consts: doc.constants.clone(),
-        item: None,
-        index: None,
-        state: None,
-        frame: None,
-        result: None,
-        child: None,
-    };
-    let mut engine = Engine {
-        log: &mut log,
-        router,
-        clock,
-        cache,
-        catalog,
-        resolved: resolved.clone(),
-        epoch_ms,
-        recursion,
-        event_prefix: None,
-        cancel: None,
-        deadline_ms: deadline,
-        iterative_depth: 0,
-    };
-    let result = match engine.run_graph(
-        &doc,
-        &prepared,
-        &doc.graph,
-        &plan.order,
-        &frame,
-        &BTreeMap::new(),
-        &Seed::default(),
-    ) {
-        Ok(result) => result,
-        Err(EngineError::Cancelled) => {
-            let timed_out = deadline.is_some_and(|deadline| engine.clock.now_ms() >= deadline);
-            let reason = if timed_out { "timeout" } else { "cancelled" };
-            engine.log.append(
-                EventKind::RunCancelled(RunCancelled {
-                    reason: Some(reason.into()),
-                }),
-                epoch_ms,
-            )?;
-            engine.log.commit()?;
-            let failure = if timed_out {
-                timeout_failure(&run_id, deadline)
-            } else {
-                RunError {
-                    class: "cancelled".into(),
-                    detail: format!("子 run {run_id} 已取消"),
-                }
-            };
-            return Err(NodeError::Run(failure));
-        }
-        Err(error) => return Err(NodeError::Fatal(error)),
-    };
-    if result.paused {
-        // 子 run 的暂停没有跨 run 传播；目标 flow 里含暂停节点在父 run 起点
-        // 已被拒绝，走到这里说明文档在 run 中途变了，按基础设施错误处理。
-        return Err(NodeError::Fatal(EngineError::Unsupported(format!(
-            "子 run {run_id} 停进了 paused；跨 run 暂停恢复归后续票"
-        ))));
-    }
-    let terminal = match &result.error {
-        Some(error) => Terminal::Failed(error.clone()),
-        None => match output_of(&doc, &result) {
-            Ok(output) => Terminal::Succeeded {
-                output,
-                partial: result.partial,
-            },
-            Err(error) => Terminal::Failed(error),
-        },
-    };
-    engine.finish(terminal.clone())?;
-    match terminal {
-        Terminal::Succeeded { output, partial } => Ok(NodeOutput {
-            value: output,
-            partial,
-        }),
-        Terminal::Failed(error) => Err(NodeError::Run(error)),
     }
 }
 
@@ -2958,6 +3426,11 @@ fn frame_prefix(parent: Option<&str>, node: &str, frame: u32) -> String {
     }
 }
 
+/// 帧限定的事件 id 进 child run id 前做文件名安全编码（`/` 是路径分隔符）。
+fn run_id_component(id: &str) -> String {
+    id.replace('%', "%25").replace('/', "%2F")
+}
+
 /// 跨 flow 递归的帧度量：只读 `/input`（run 没有 `/params`）。
 fn measure_of(doc: &FlowDoc, decl: &RecursionDecl, input: &Value) -> Result<i64, NodeError> {
     let Some(mapping) = &decl.measure else {
@@ -3035,6 +3508,9 @@ mod tests;
 
 #[cfg(test)]
 mod pause_tests;
+
+#[cfg(test)]
+mod frame_tests;
 
 #[cfg(test)]
 mod scheduler_tests;

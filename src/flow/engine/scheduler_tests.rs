@@ -616,7 +616,10 @@ fn a_loop_region_stops_at_until_with_state() {
     let mut log = start(&fixture, Value::Null);
     let view = drive(&mut log, &doc, &plan, &mut FakeRouter::ok(Value::Null)).expect("run");
     assert_eq!(view.output, Some(json!({"n": 2})));
-    assert_eq!(view.nodes["step"].attempts, 3);
+    // loop 的每一轮是独立帧：step 每轮一个新事件 id，不再共用一个 attempts。
+    for round in 1..=3 {
+        assert_eq!(view.nodes[&format!("poll#{round}/step")].attempts, 1);
+    }
 }
 
 #[test]
@@ -781,7 +784,7 @@ fn a_map_item_that_skips_a_previously_run_node_stays_consistent() {
     let view = drive(&mut log, &doc, &plan, &mut FakeRouter::ok(Value::Null)).expect("run");
     assert_eq!(view.status, RunStatus::Succeeded);
     assert_eq!(view.output, Some(json!([{"y": 1}, Value::Null])));
-    assert_eq!(view.nodes["b"].attempts, 1);
+    assert_eq!(view.nodes["m#1/b"].attempts, 1);
 }
 
 #[test]
