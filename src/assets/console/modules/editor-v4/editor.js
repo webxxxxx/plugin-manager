@@ -43,23 +43,24 @@
     var schema = global.FlowV4Schema;
     if (!body || !schema || !schema.EXPRESSIONS) return;
     body.innerHTML =
-      '<table class="fv4-expr-table"><thead><tr><th>算子</th><th>说明</th><th>示例</th></tr></thead><tbody>' +
+      '<div class="fv4-expr-list">' +
+      '<div class="fv4-expr-headrow"><span>算子</span><span>说明</span><span>示例（点一下复制）</span></div>' +
       schema.EXPRESSIONS.map(function (item) {
         return (
-          '<tr><td><code>' +
+          '<div class="fv4-expr-row"><div class="fv4-expr-op"><code>' +
           esc(item.op) +
-          '</code><br><small>' +
+          '</code><small>' +
           esc(item.label) +
-          '</small></td><td>' +
+          '</small></div><div class="fv4-expr-desc">' +
           esc(item.detail) +
-          '</td><td><code class="fv4-expr-example" data-expr-example="' +
+          '</div><button type="button" class="fv4-expr-snippet" data-expr-example="' +
           esc(item.example) +
-          '">' +
+          '" title="复制示例"><code>' +
           esc(item.example) +
-          '</code></td></tr>'
+          '</code></button></div>'
         );
       }).join('') +
-      '</tbody></table>';
+      '</div>';
   }
 
   function expressionHelp(force) {
