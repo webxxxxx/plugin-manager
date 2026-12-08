@@ -211,10 +211,12 @@ pub struct CapabilityEntry {
 pub struct Trigger {
     pub id: String,
     pub kind: String,
-    #[serde(default)]
+    #[serde(default, alias = "expr")]
     pub cron: Option<String>,
     #[serde(default)]
     pub tz: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub every_secs: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]

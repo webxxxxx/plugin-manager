@@ -504,6 +504,11 @@ function run() {
     assert.equal(state.doc.doc.interface.triggers.length, 1);
     state.doc.setDocPath(["interface", "triggers", "0", "id"], "daily");
     assert.equal(state.doc.doc.interface.triggers[0].id, "daily");
+    const triggerHtml = state.render().inspector;
+    assert.ok(triggerHtml.includes('<option value="interval"'), "trigger kind select");
+    assert.ok(triggerHtml.includes("间隔秒数"), "interval trigger field");
+    state.doc.setDocPath(["interface", "triggers", "0", "kind"], "cron");
+    assert.ok(state.render().inspector.includes("cron 表达式"), "cron trigger field");
     state.removeTrigger(0);
     assert.equal(state.doc.doc.interface.triggers.length, 0);
     assert.equal(state.setDocValue(["contract", "effect"], "string", "write"), true);

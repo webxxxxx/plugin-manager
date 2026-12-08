@@ -1324,26 +1324,43 @@
       (triggers.length
         ? triggers
             .map(function (trigger, index) {
-              function input(key, placeholder, value) {
+              var kind = trigger.kind === 'cron' || trigger.kind === 'schedule' ? trigger.kind : 'interval';
+              function field(key, type, placeholder, value) {
                 return (
                   '<input class="fv4-inline" data-action="set-doc" data-path="' +
                   jsonAttr(['interface', 'triggers', String(index), key]) +
-                  '" data-type="string" placeholder="' +
+                  '" data-type="' +
+                  type +
+                  '" placeholder="' +
                   attr(placeholder) +
                   '" value="' +
-                  attr(value || '') +
+                  attr(value === undefined || value === null ? '' : value) +
                   '">'
                 );
               }
+              var kindSelect =
+                '<select data-action="set-doc" data-path="' +
+                jsonAttr(['interface', 'triggers', String(index), 'kind']) +
+                '" data-type="string">' +
+                ['interval', 'cron', 'schedule']
+                  .map(function (value) {
+                    return '<option value="' + value + '"' + (value === kind ? ' selected' : '') + '>' + value + '</option>';
+                  })
+                  .join('') +
+                '</select>';
               return (
-                '<div class="fv4-trigger-row">' +
-                input('id', 'id', trigger.id) +
-                input('kind', 'schedule', trigger.kind) +
-                input('cron', '0 2 * * *', trigger.cron) +
-                input('tz', 'Asia/Shanghai', trigger.tz) +
+                '<div class="fv4-trigger-card"><div class="fv4-trigger-row">' +
+                field('id', 'string', 'id', trigger.id) +
+                kindSelect +
                 '<button type="button" class="fv4-icon-btn danger" data-action="remove-trigger" data-index="' +
                 index +
-                '" title="删除触发器" aria-label="删除触发器">×</button></div>'
+                '" title="删除触发器" aria-label="删除触发器">×</button></div>' +
+                '<div class="fv4-trigger-row fv4-trigger-extra">' +
+                (kind === 'interval'
+                  ? field('every_secs', 'integer', '间隔秒数 1–604800', trigger.every_secs || 3600)
+                  : field('cron', 'string', 'cron 表达式（秒 分 时 日 月 周）', trigger.cron) +
+                    field('tz', 'string', '时区（可空）', trigger.tz)) +
+                '</div></div>'
               );
             })
             .join('')

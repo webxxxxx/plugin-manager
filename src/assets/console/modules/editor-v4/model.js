@@ -267,7 +267,12 @@
     var target = this.doc;
     for (var index = 0; index < path.length - 1; index += 1) {
       var key = path[index];
-      if (!isObject(target[key])) target[key] = {};
+      var nextKey = path[index + 1];
+      if (/^\d+$/.test(nextKey)) {
+        if (!Array.isArray(target[key])) target[key] = [];
+      } else if (!isObject(target[key]) || Array.isArray(target[key])) {
+        target[key] = {};
+      }
       target = target[key];
     }
     var last = path[path.length - 1];
