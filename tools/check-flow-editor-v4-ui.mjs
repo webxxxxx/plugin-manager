@@ -1022,6 +1022,33 @@ function run() {
     );
   }
 
+  // ---- 整个 out 是表达式 / field 手填任意指针 --------------------------
+  {
+    const state = newState();
+    const node = state.addNode("value");
+    state.doc.setNodeField(node.id, "out", { $from: "/nodes/bump/out/n" });
+    state.selectNode(node.id);
+    const html = state.render().inspector;
+    assert.ok(html.includes('<code class="fv4-map-key">表达式</code>'), "expression out row");
+    assert.ok(!html.includes('<code class="fv4-map-key">$from</code>'), "operator key is not a field");
+    assert.ok(html.includes('data-mode="expression"'), "expression out input");
+    state.openExprDialog(node.id, "out", "");
+    assert.ok(state.render().exprDialog.includes("表达式 · out"), "section expression dialog");
+    assert.equal(state.saveExprDialog('{"$add": [1, 2]}'), true);
+    assert.deepEqual(plain(state.doc.node(node.id).out), { $add: [1, 2] });
+
+    const task = state.addNode("task");
+    state.doc.setNodeField(task.id, "uses", "http.get@1");
+    state.doc.setNodePath(task.id, ["in"], { url: { $from: "/input/url" } });
+    state.selectNode(task.id);
+    const taskHtml = state.render().inspector;
+    assert.ok(taskHtml.includes('data-action="map-field"'), "field pointer control");
+    assert.ok(
+      !/<select[^>]*data-action="map-field"/.test(taskHtml),
+      "field pointer is a plain input, not a select"
+    );
+  }
+
   // ---- 参数引用入口与可视化映射弹框 --------------------------------------
   {
     const state = newState();
@@ -1282,6 +1309,11 @@ if (process.argv.includes("--self-test")) {
   if (noArrayFlows === editorSource) throw new Error("flow-array mutation did not apply");
   const noPointerFilter = source.replace("if (key.charAt(0) === '$') return;", "");
   if (noPointerFilter === source) throw new Error("operator-filter mutation did not apply");
+  const noExprSection = source.replace(
+    "if (mappingKeys.length === 1 && mappingKeys[0].charAt(0) === '$') {",
+    "if (false) {"
+  );
+  if (noExprSection === source) throw new Error("expression-section mutation did not apply");
   const noRemoteAuthority = interactionSource.replace(
     "this.issues = remoteFresh ? (this.remoteIssues || []).slice() : local;",
     "this.issues = local;"
@@ -1305,6 +1337,7 @@ if (process.argv.includes("--self-test")) {
   const noArrayFlowsPath = join(dir2, "editor-no-array-flows.js");
   const noPointerFilterPath = join(dir2, "view-no-pointer-filter.js");
   const noRemoteAuthorityPath = join(dir2, "interaction-no-remote-authority.js");
+  const noExprSectionPath = join(dir2, "view-no-expr-section.js");
   writeFileSync(noToolsPath, noTools);
   writeFileSync(noEdgeDeletePath, noEdgeDelete);
   writeFileSync(expandedPath, expandedDefault);
@@ -1315,6 +1348,7 @@ if (process.argv.includes("--self-test")) {
   writeFileSync(noArrayFlowsPath, noArrayFlows);
   writeFileSync(noPointerFilterPath, noPointerFilter);
   writeFileSync(noRemoteAuthorityPath, noRemoteAuthority);
+  writeFileSync(noExprSectionPath, noExprSection);
   writeFileSync(noFromPath, noFrom);
   writeFileSync(noRestorePath, noRestore);
   writeFileSync(wrongMcpPath, wrongMcp);
@@ -1368,6 +1402,10 @@ if (process.argv.includes("--self-test")) {
   });
   const noRemoteAuthorityRun = spawnSync(process.execPath, [fileURLToPath(import.meta.url)], {
     env: Object.assign({}, process.env, { FLOW_V4_INTERACTION_PATH: noRemoteAuthorityPath }),
+    encoding: "utf8"
+  });
+  const noExprSectionRun = spawnSync(process.execPath, [fileURLToPath(import.meta.url)], {
+    env: Object.assign({}, process.env, { FLOW_V4_VIEW_PATH: noExprSectionPath }),
     encoding: "utf8"
   });
   rmSync(dir2, { recursive: true, force: true });
@@ -1424,6 +1462,12 @@ if (process.argv.includes("--self-test")) {
     !String(noRemoteAuthorityRun.stderr).includes("backend valid clears local false positives")
   ) {
     throw new Error("self-test: backend validation is not authoritative");
+  }
+  if (
+    noExprSectionRun.status === 0 ||
+    !String(noExprSectionRun.stderr).includes("expression out row")
+  ) {
+    throw new Error("self-test: a whole-section expression still renders as a field");
   }
   console.log("flow-v4-editor: selftest ok");
 }

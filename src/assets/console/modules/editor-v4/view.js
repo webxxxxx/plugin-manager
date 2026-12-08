@@ -1073,19 +1073,19 @@
     return pointers;
   }
 
-  function fieldSelect(state, node, section, key, pointers, current) {
-    var list = pointers.slice();
-    if (current && list.indexOf(current) < 0) list.unshift(current);
+  // field 不再锁死成已知指针下拉：wait 等节点的输出字段运行时才知道，
+  // 允许直接手填 /nodes/<id>/out/<field>。
+  function fieldInput(node, section, key, current) {
     return (
-      '<select data-action="map-field" data-node="' +
+      '<input class="fv4-inline" data-action="map-field" data-node="' +
       attr(node.id) +
       '" data-section="' +
       attr(section) +
       '" data-key="' +
       attr(key) +
-      '" data-type="string">' +
-      options(list, current) +
-      '</select>'
+      '" data-type="string" value="' +
+      attr(current || '') +
+      '" placeholder="/nodes/a/out 或 /input/x">'
     );
   }
 
@@ -1112,6 +1112,20 @@
     );
   }
 
+  function exprViewButton(node, section, key) {
+    return (
+      '<button type="button" class="fv4-icon-btn" data-action="open-expr-dialog" data-node="' +
+      attr(node.id) +
+      '" data-section="' +
+      attr(section) +
+      '" data-key="' +
+      attr(key) +
+      '" title="查看/编辑表达式" aria-label="查看表达式">' +
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg>' +
+      '</button>'
+    );
+  }
+
   function mappingRows(state, node, field, section, mapping) {
     // null/undefined 是「还没配映射」，不是非法结构；按空对象展示，避免
     // 文本框里出现字面量 null 和一句吓人的类型错误。
@@ -1128,14 +1142,36 @@
         '</textarea>'
       );
     }
-    var pointers = availablePointers(state, node, section);
-    return Object.keys(mapping)
+    var mappingKeys = Object.keys(mapping);
+    // out/in 整个就是一个算子对象（没有字段名）时，不能拆成字段行；显示成
+    // 一行「表达式」，弹框读写整个 section。
+    if (mappingKeys.length === 1 && mappingKeys[0].charAt(0) === '$') {
+      return (
+        '<div class="fv4-map-row fv4-map-target" data-map-target="1" data-node="' +
+        attr(node.id) +
+        '" data-section="' +
+        attr(section) +
+        '" data-key="">' +
+        '<code class="fv4-map-key">表达式</code>' +
+        '<span class="fv4-tag">expression</span>' +
+        '<div class="fv4-map-slot"><input class="fv4-inline" data-action="map-value" data-node="' +
+        attr(node.id) +
+        '" data-section="' +
+        attr(section) +
+        '" data-key="" data-type="json" data-mode="expression" value="' +
+        attr(jsonInline(mapping)) +
+        '" placeholder=\'{"$from": "/nodes/a/out"}\'></div>' +
+        exprViewButton(node, section, '') +
+        '<span></span></div>'
+      );
+    }
+    return mappingKeys
       .map(function (key) {
         var value = mapping[key];
         var mode = mappingMode(value);
         var control = '';
         if (mode === 'field') {
-          control = fieldSelect(state, node, section, key, pointers, value.$from);
+          control = fieldInput(node, section, key, value.$from);
         } else if (mode === 'default') {
           control =
             '<textarea class="fv4-json" rows="2" data-action="map-value" data-node="' +
@@ -1188,15 +1224,7 @@
         // expression 用「查看」图标打开编辑弹框；其它模式保持引用参数弹框。
         var refControl =
           mode === 'expression'
-            ? '<button type="button" class="fv4-icon-btn" data-action="open-expr-dialog" data-node="' +
-              attr(node.id) +
-              '" data-section="' +
-              attr(section) +
-              '" data-key="' +
-              attr(key) +
-              '" title="查看/编辑表达式" aria-label="查看表达式">' +
-              '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg>' +
-              '</button>'
+            ? exprViewButton(node, section, key)
             : '<button type="button" class="fv4-icon-btn" data-action="open-map-dialog" data-node="' +
               attr(node.id) +
               '" data-section="' +
@@ -1271,9 +1299,9 @@
     return (
       '<div class="fv4-modal" data-expr-dialog="1" role="dialog" aria-modal="true" aria-label="编辑表达式">' +
       '<div class="fv4-dialog fv4-dialog-wide"><header class="fv4-dialog-head"><h2 class="fv4-dialog-title">表达式 · ' +
-      esc(dialog.key) +
-      '</h2><p class="fv4-dialog-hint">JSON 表达式；点「保存」写回字段 <code>' +
-      esc(dialog.section + '/' + dialog.key) +
+      esc(dialog.key || dialog.section) +
+      '</h2><p class="fv4-dialog-hint">JSON 表达式；点「保存」写回 <code>' +
+      esc(dialog.key ? dialog.section + '/' + dialog.key : dialog.section) +
       '</code>。</p></header><div class="fv4-dialog-body"><div class="fv4-expr-dialog">' +
       expressionInsert() +
       '<textarea class="fv4-json" rows="10" data-role="expr-text" data-type="json">' +
