@@ -45,6 +45,19 @@ impl JournalOnExceed {
     }
 }
 
+/// journal 保留段的事件数默认值；0 才是「不限」。
+pub const JOURNAL_MAX_EVENTS_DEFAULT: u64 = 50_000;
+/// journal 保留段的字节数默认值；0 才是「不限」。
+pub const JOURNAL_MAX_BYTES_DEFAULT: u64 = 64 * 1024 * 1024;
+/// 单条 journal 事件的序列化字节默认上限（#792）。
+pub const JOURNAL_MAX_EVENT_BYTES_DEFAULT: u64 = 64 * 1024;
+/// 一次表达式求值的步数默认上限（#792）。
+pub const EVAL_MAX_OPS_DEFAULT: usize = 100_000;
+/// 集合算子一次处理的项数默认上限（#792）。
+pub const EVAL_MAX_COLLECTION_ITEMS_DEFAULT: usize = 1_000;
+/// `$reduce` 累加值的序列化字节默认上限（#792）。
+pub const EVAL_MAX_REDUCE_BYTES_DEFAULT: usize = 1024 * 1024;
+
 /// journal 的 fsync 与上限（#691）。`max_events`/`max_bytes` 为 0 表示不限；
 /// `max_bytes` 只算 journal segments，不算 blob。`max_event_bytes` 是单条事件
 /// 的序列化上限（#792：节点输出超过 64 KiB 时聚合样例需要调高它）。
@@ -61,10 +74,10 @@ impl Default for JournalSettings {
     fn default() -> JournalSettings {
         JournalSettings {
             fsync: JournalFsync::Tick,
-            max_events: 50_000,
-            max_bytes: 64 * 1024 * 1024,
+            max_events: JOURNAL_MAX_EVENTS_DEFAULT,
+            max_bytes: JOURNAL_MAX_BYTES_DEFAULT,
             on_exceed: JournalOnExceed::Pause,
-            max_event_bytes: 64 * 1024,
+            max_event_bytes: JOURNAL_MAX_EVENT_BYTES_DEFAULT,
         }
     }
 }
@@ -84,9 +97,9 @@ pub struct EvalSettings {
 impl Default for EvalSettings {
     fn default() -> EvalSettings {
         EvalSettings {
-            max_ops: 100_000,
-            max_collection_items: 1_000,
-            max_reduce_bytes: 1024 * 1024,
+            max_ops: EVAL_MAX_OPS_DEFAULT,
+            max_collection_items: EVAL_MAX_COLLECTION_ITEMS_DEFAULT,
+            max_reduce_bytes: EVAL_MAX_REDUCE_BYTES_DEFAULT,
         }
     }
 }

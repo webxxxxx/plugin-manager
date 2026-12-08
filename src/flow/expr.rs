@@ -419,7 +419,7 @@ impl Budget {
     fn tick(&mut self) -> Result<(), EvalError> {
         self.steps += 1;
         if self.steps > self.limits.max_ops {
-            return Err(EvalError::evaluation(format!(
+            return Err(EvalError::limit(format!(
                 "表达式超过 {} 步",
                 self.limits.max_ops
             )));
@@ -570,7 +570,7 @@ fn eval_with(expr: &Expr, scope: &Scope<'_>, budget: &mut Budget) -> Result<Valu
             let max_bytes = budget.limits.max_reduce_bytes;
             let mut acc = eval_with(init, scope, budget)?;
             if json_size(&acc) > max_bytes {
-                return Err(EvalError::evaluation(format!(
+                return Err(EvalError::limit(format!(
                     "$reduce 初始值超过 {max_bytes} 字节"
                 )));
             }
@@ -590,7 +590,7 @@ fn eval_with(expr: &Expr, scope: &Scope<'_>, budget: &mut Budget) -> Result<Valu
                     })?
                 };
                 if json_size(&next) > max_bytes {
-                    return Err(EvalError::evaluation(format!(
+                    return Err(EvalError::limit(format!(
                         "$reduce 累加值超过 {max_bytes} 字节"
                     )));
                 }
@@ -613,9 +613,7 @@ fn eval_with(expr: &Expr, scope: &Scope<'_>, budget: &mut Budget) -> Result<Valu
                 out.extend(inner.iter().cloned());
             }
             if out.len() > max_items {
-                return Err(EvalError::evaluation(format!(
-                    "$flatten 超过 {max_items} 项"
-                )));
+                return Err(EvalError::limit(format!("$flatten 超过 {max_items} 项")));
             }
             Ok(Value::Array(out))
         }
@@ -674,12 +672,14 @@ fn eval_with(expr: &Expr, scope: &Scope<'_>, budget: &mut Budget) -> Result<Valu
                 return Err(EvalError::evaluation("$split 的分隔符不能为空"));
             }
             let max_items = budget.limits.max_collection_items;
-            let parts: Vec<Value> = text
-                .split(separator.as_str())
-                .map(|part| Value::String(part.to_string()))
-                .collect();
-            if parts.len() > max_items {
-                return Err(EvalError::evaluation(format!("$split 超过 {max_items} 项")));
+            // 边切边记：超过上限立刻返回，只保留 max_items + 1 项，避免先把
+            // 超长文本的全部切片收集起来再判断（1 MiB 文本会有十几万项）。
+            let mut parts = Vec::new();
+            for part in text.split(separator.as_str()) {
+                parts.push(Value::String(part.to_string()));
+                if parts.len() > max_items {
+                    return Err(EvalError::limit(format!("$split 超过 {max_items} 项")));
+                }
             }
             Ok(Value::Array(parts))
         }

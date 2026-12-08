@@ -257,7 +257,10 @@ mod values;
 
 pub use close_action::CloseAction;
 #[cfg_attr(not(feature = "flow"), allow(unused_imports))]
-pub use flow::{EvalSettings, FlowSettings, JournalFsync, JournalOnExceed, JournalSettings};
+pub use flow::{
+    EvalSettings, FlowSettings, JournalFsync, JournalOnExceed, JournalSettings,
+    EVAL_MAX_COLLECTION_ITEMS_DEFAULT, EVAL_MAX_OPS_DEFAULT, EVAL_MAX_REDUCE_BYTES_DEFAULT,
+};
 
 #[cfg(any(test, feature = "http"))]
 pub use values::parse_byte_size;

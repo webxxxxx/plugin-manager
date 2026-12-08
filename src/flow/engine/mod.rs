@@ -41,7 +41,7 @@ use super::event::{
     NodeSucceeded, RecoveryAction, RunBound, RunCancelled, RunFailed, RunPaused, RunQueued,
     RunSucceeded,
 };
-use super::expr::{self, Expr, Limits, Scope};
+use super::expr::{self, EvalErrorKind, Expr, Limits, Scope};
 use super::form;
 use super::journal::{Boundary, Error as JournalError, JournalStore};
 use super::policy::{self, CallCache, Clock, CompiledPolicy};
@@ -3553,7 +3553,13 @@ fn eval(
         chunk: None,
     };
     expr::eval_with_limits(&expression, &scope, limits).map_err(|error| RunError {
-        class: "eval_failed".into(),
+        // 求值预算撞上限是确定性失败，单独归到 `limit`；类型/路径等其它求值
+        // 错误仍是 `eval_failed`。
+        class: match error.kind {
+            EvalErrorKind::Limit => "limit",
+            _ => "eval_failed",
+        }
+        .into(),
         detail: error.detail,
     })
 }

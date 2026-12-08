@@ -1,7 +1,16 @@
 //! v4 运行时配置测试（P4，#726）。
 
-use super::{parse, EvalSettings, JournalFsync, JournalOnExceed, Settings};
+use super::{parse, EvalSettings, JournalFsync, JournalOnExceed, JournalSettings, Settings};
 use std::path::Path;
+
+#[test]
+fn an_empty_document_derives_the_same_defaults_as_the_settings_values() {
+    // `flow()` 与各 Settings 结构的默认值必须是同一份常量：解析没写任何键时，
+    // 两边不能分叉。
+    let flow = parse("", Path::new(".")).expect("parse").flow();
+    assert_eq!(flow.eval, EvalSettings::default());
+    assert_eq!(flow.journal, JournalSettings::default());
+}
 
 #[test]
 fn eval_limits_default_and_read_from_the_document() {

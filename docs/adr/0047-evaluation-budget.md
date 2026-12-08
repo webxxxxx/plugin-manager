@@ -21,3 +21,11 @@
 - 流式 `stream.fold` 的求值不在 run 的预算里（它的回调不持有 `ActiveRun`），仍由 `max_events` / `max_bytes` / `MAX_STREAM_VALUE_BYTES` 约束。要统一得先把 run 的计数传进事件 sink。
 - 默认值来自时延经验（正常单次映射是千级节点）而不是别的上限推导：从「语言允许的最大值」推导预算会自指——合法的不会被拦，调大调用预算时还会自动放大。调大这三条意味着接受更长的 tick 占用；错误信息带生效值，撞上限时先看是不是该拆流。
 - `flow_max_steps_per_run` 仍然只数调用；值节点不计它，值节点的成本由本预算承担。
+
+> **2026-12-09 #792 修订（不改上面的历史决策）**：v4 由 #792 改为
+> `flow_eval_max_*`（`flow_eval_max_ops` / `flow_eval_max_collection_items` /
+> `flow_eval_max_reduce_bytes`），默认值沿用 v4 原先写死的 100,000 步 / 1,000 项 /
+> 1 MiB，并与 `platform::settings`、`expr::Limits` 共用同一份常量。它们与本节旧的
+> run 级 `flow_max_eval_*`（默认 8,000,000 节点 / 128 MiB / 8,000,000 扫描，随 v1
+> 执行器删除）不是同一组键，语义与数值都不同；旧键仍按「已删除键」拒绝。本 ADR
+> 保留当时的决策与理由，供追溯。

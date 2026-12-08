@@ -5,7 +5,7 @@
 
 | 文件 | 用途 |
 |---|---|
-| `aggregate.flow.json` + `aggregate-part.flow.json` | 读一行一个数字的 1 MB 文本并按行聚合；覆盖 task / value / region（并发与串行）/ recursion / subflow / human / wait，并演示崩溃恢复 |
+| `aggregate.flow.json` + `aggregate-part.flow.json` | 读一行一个数字的 1 MiB 文本并按行聚合；覆盖 task / value / region（并发与串行）/ recursion / subflow / human / wait，并演示崩溃恢复 |
 | `fib.flow.json` | 用 `recursion`（`recurse` 模式）的尾递归状态 `{a,b,k}` 计算 `fib(n)` |
 
 ## 导入
@@ -41,21 +41,25 @@ cp samples/flows/fib.flow.json         <data>/flows/fib.json
 
 ```sh
 mkdir -p <data>/flows/aggregate/data
-# 14 万行、每行 6 位数字，约 980 KB（内置 file.read 的上限是 1 MiB）
-awk 'BEGIN { for (i = 0; i < 140000; i++) printf "%06d\n", (i * 7919) % 1000000 }' \
+# 131072 行、每行 7 位数字 + 换行，恰好 1,048,576 字节（1 MiB）；
+# 内置 file.read 只拒绝大于 1 MiB 的文件。
+awk 'BEGIN { for (i = 0; i < 131072; i++) printf "%07d\n", (i * 7919) % 1000000 }' \
   > <data>/flows/aggregate/data/numbers.txt
 ```
 
-任何「一行一个数字」的文本都可以；测试里的期望和由同一公式在
+任何「一行一个数字」的文本都可以；测试里的期望和由同一份生成内容在
 `tests/http/flow_samples.rs` 里独立算出。
 
-运行前把求值上限调高（默认集合 1000 项挡不住 14 万行；见 `svcd.conf.example`）：
+运行前把样例用的档位与求值上限调高（默认集合 1000 项挡不住 13 万行；
+档位会夹取这些上限，所以固定用 `server`；见 `svcd.conf.example`）：
 
 ```ini
 bind = 127.0.0.1:8787
-# 文件读回的 980 KB 文本要作为 node.succeeded 的完整输出落 journal（默认 64 KiB
-# 的单事件上限会拒绝它），聚合的集合项数也超过默认 1000。
-flow_journal_max_event_bytes = 2097152
+# 样例的 1 MiB 文本与 region 投影超过默认 64 KiB 的单事件上限，也给
+# 聚合留出 13 万项的集合预算。档位必须够大，否则写超的值会被 profile 夹取。
+profile = server
+mem_budget_bytes = 2147483648
+flow_journal_max_event_bytes = 4194304
 flow_eval_max_ops = 5000000
 flow_eval_max_collection_items = 200000
 # flow_eval_max_reduce_bytes 保持默认 1 MiB 即可

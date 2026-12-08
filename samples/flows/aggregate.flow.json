@@ -3,7 +3,7 @@
   "id": "aggregate",
   "version": "1.0.0",
   "meta": {
-    "title": "1 MB 数字文件聚合",
+    "title": "1 MiB 数字文件聚合",
     "desc": "读一行一个数字的文本并按行求和；覆盖 task/value/region（并发与串行）/recursion/subflow/human/wait。",
     "tags": ["sample", "aggregate", "crash-recovery"]
   },

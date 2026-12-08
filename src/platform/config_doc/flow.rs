@@ -69,7 +69,7 @@ pub(super) const FLOW_KEYS: &[ConfKey] = &[
         kind: Kind::Bytes,
         default: "65536（1..16777216）",
         doc: "单条 journal 事件的序列化字节上限；节点输出随 node.succeeded 落 journal，超过它 run 会停在 journal 不可写。上限在 run 创建时固定，改配置只影响新 run。",
-        recommend: "默认 64 KiB；把 1 MB 文件读回节点输出时要超过 1 MiB（例如 2097152）。",
+        recommend: "默认 64 KiB；把 1 MiB 文件读回节点输出时要超过 1 MiB（例如 4194304）。",
         editable_in_console: true,
         needs_restart: true,
     },

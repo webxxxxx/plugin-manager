@@ -11,24 +11,28 @@ const AGGREGATE: &str = include_str!("../../samples/flows/aggregate.flow.json");
 const AGGREGATE_PART: &str = include_str!("../../samples/flows/aggregate-part.flow.json");
 const FIB: &str = include_str!("../../samples/flows/fib.flow.json");
 
-/// 数字文件：14 万行、每行 6 位数字，约 980 KB（内置 `file.read` 上限 1 MiB）。
-const LINES: u64 = 140_000;
+/// 数字文件：131072 行、每行 7 位数字 + 换行，恰好 1,048,576 字节（1 MiB）。
+/// 内置 `file.read` 只拒绝 `>` 1 MiB，所以这个大小正好能读回。
+const LINES: u64 = 131_072;
 const LINE_STRIDE: u64 = 7_919;
 const LINE_MODULUS: u64 = 1_000_000;
 
 fn numbers_text() -> String {
     use std::fmt::Write as _;
-    let mut text = String::with_capacity(LINES as usize * 7);
+    let mut text = String::with_capacity(1024 * 1024);
     for line in 0..LINES {
         let value = (line * LINE_STRIDE) % LINE_MODULUS;
-        writeln!(&mut text, "{value:06}").expect("write numbers");
+        writeln!(&mut text, "{value:07}").expect("write numbers");
     }
+    assert_eq!(text.len(), 1024 * 1024, "样例文件必须恰好 1 MiB");
     text
 }
 
+/// 期望和直接从生成的文本算，和样例文件是同一份输入。
 fn numbers_sum() -> i64 {
-    (0..LINES)
-        .map(|line| ((line * LINE_STRIDE) % LINE_MODULUS) as i64)
+    numbers_text()
+        .lines()
+        .map(|line| line.parse::<i64>().expect("数字行"))
         .sum()
 }
 
@@ -156,13 +160,19 @@ fn write_conf(sandbox: &Sandbox, name: &str, extra: &str) -> std::path::PathBuf 
     conf
 }
 
-/// 只调高单条 journal 事件上限：默认 64 KiB 放不下读回的 980 KB 文本。
-/// 求值上限保持默认，所以 `$split` 会撞 1000 项上限。
+/// 样例固定用 server 档和 2 GiB 内存预算：档位会夹取 `flow_eval_*` 与
+/// journal 上限，不钉住档位就会随宿主内存变化（1 MiB 文件输出需要更大的
+/// 单事件上限）。
+const SAMPLE_PROFILE: &str = "profile = server\nmem_budget_bytes = 2147483648\n";
+
+/// 固定 server 档（见 [`SAMPLE_PROFILE`]），只调高单条 journal 事件上限：
+/// 默认 64 KiB 放不下读回的 1 MiB 文本。求值上限保持默认，所以 `$split`
+/// 会撞 1000 项上限。
 fn write_event_cap_conf(sandbox: &Sandbox) -> std::path::PathBuf {
     write_conf(
         sandbox,
         "flow-event-cap.conf",
-        "flow_journal_max_event_bytes = 2097152\n",
+        &format!("{SAMPLE_PROFILE}flow_journal_max_event_bytes = 4194304\n"),
     )
 }
 
@@ -171,9 +181,11 @@ fn write_limits_conf(sandbox: &Sandbox) -> std::path::PathBuf {
     write_conf(
         sandbox,
         "flow-eval-limits.conf",
-        "flow_journal_max_event_bytes = 2097152\n\
-         flow_eval_max_ops = 5000000\n\
-         flow_eval_max_collection_items = 200000\n",
+        &format!(
+            "{SAMPLE_PROFILE}flow_journal_max_event_bytes = 4194304\n\
+             flow_eval_max_ops = 5000000\n\
+             flow_eval_max_collection_items = 200000\n"
+        ),
     )
 }
 
@@ -250,6 +262,9 @@ fn the_aggregate_sample_runs_with_the_configured_eval_limits() {
     assert_eq!(finished["nodes"]["part"]["state"], "succeeded");
     assert_eq!(finished["nodes"]["numbers"]["attempts"], 1);
     assert_eq!(finished["nodes"]["list"]["attempts"], 1);
+    assert_eq!(finished["nodes"]["sum"]["attempts"], 1);
+    assert_eq!(finished["nodes"]["part"]["attempts"], 1);
+    assert_eq!(finished["nodes"]["gate"]["attempts"], 1);
 }
 
 /// 默认求值上限（集合 1000 项）下，同一份样例必须明确失败：证明 daemon 真的把
@@ -266,6 +281,7 @@ fn the_aggregate_sample_hits_the_default_collection_limit() {
 
     let run = start_aggregate(&address);
     let failed = wait_for_status(&sandbox, &address, &run, "failed");
+    assert_eq!(failed["error"]["class"], "limit", "{failed}");
     let detail = failed["error"]["detail"]
         .as_str()
         .unwrap_or_else(|| panic!("failed run has no detail: {failed}"));
@@ -304,7 +320,13 @@ fn a_killed_daemon_recovers_the_aggregate_at_the_human_gate() {
     assert_eq!(recovered.body["status"], "paused");
     assert_eq!(recovered.body["pause_reason"], "wait_input");
     assert_eq!(recovered.body["wait_id"], json!(gate_wait));
-    assert_eq!(recovered.body["nodes"]["numbers"]["attempts"], 1);
+    for node in ["numbers", "list", "sum", "serial", "loop", "part", "gate"] {
+        assert_eq!(
+            recovered.body["nodes"][node]["attempts"], 1,
+            "{node} attempts reset after recovery: {}",
+            recovered.body
+        );
+    }
 
     let finished = drive_aggregate_to_success(&sandbox, &address, &run);
     assert_eq!(
@@ -312,6 +334,10 @@ fn a_killed_daemon_recovers_the_aggregate_at_the_human_gate() {
         aggregate_output(numbers_sum()),
         "{finished}"
     );
+    // 恢复后继续走完，先前结算过的节点仍是一次 attempt。
+    for node in ["numbers", "list", "sum", "serial", "loop", "part", "gate"] {
+        assert_eq!(finished["nodes"][node]["attempts"], 1, "{node}");
+    }
 }
 
 /// in-flight 崩溃窗口：慢调用已经写 `node.started`、还没结算时硬杀。非幂等
@@ -381,6 +407,26 @@ fn a_killed_daemon_reports_an_in_flight_call_as_interrupted() {
     assert_eq!(paused["nodes"]["slow"]["state"], "started");
     assert_eq!(paused["nodes"]["slow"]["attempts"], 1);
 
+    // in-flight 暂停没有 wait_id（等操作员裁决的节点令牌在裁决时才生成）；
+    // 但暂停状态与 attempts 落在 journal 里，再硬杀一次也必须原样恢复。
+    sandbox
+        .daemon
+        .as_mut()
+        .expect("daemon")
+        .kill()
+        .expect("kill daemon");
+    if let Some(mut child) = sandbox.daemon.take() {
+        let _ = child.wait();
+    }
+    sandbox.start_daemon();
+    let address = sandbox.wait_for_http();
+    let service = request(&address, "POST", "/api/v1/services/demo/start", "", b"");
+    assert_eq!(service.status, 200, "{}", service.body);
+    let paused = wait_for_pause(&sandbox, &address, &run, "interrupted", None);
+    assert_eq!(paused["pause_node"], "slow");
+    assert_eq!(paused["nodes"]["slow"]["state"], "started");
+    assert_eq!(paused["nodes"]["slow"]["attempts"], 1);
+
     let recovered = request(
         &address,
         "POST",
@@ -396,6 +442,7 @@ fn a_killed_daemon_reports_an_in_flight_call_as_interrupted() {
     let finished = wait_for_status(&sandbox, &address, &run, "succeeded");
     assert_eq!(finished["output"], json!({"ok": true}), "{finished}");
     assert_eq!(finished["nodes"]["slow"]["state"], "succeeded");
+    assert_eq!(finished["nodes"]["slow"]["attempts"], 1);
 }
 
 #[test]

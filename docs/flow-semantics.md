@@ -96,9 +96,16 @@ flow 是一份 `flow/2.0` 工作流定义：加载期校验并编译成 Plan，�
 | `flow_journal_max_events` | 单 run 保留段事件上限（0 = 不限） |
 | `flow_journal_max_bytes` | 单 run 保留段字节上限（0 = 不限；只算 segments） |
 | `flow_journal_on_exceed` | 超限动作：`pause` / `compact` / `fail` |
+| `flow_journal_max_event_bytes` | 单条 journal 事件的序列化字节上限（默认 64 KiB；节点输出大时调高） |
+| `flow_eval_max_ops` | 一次表达式求值的步数上限（默认 100000） |
+| `flow_eval_max_collection_items` | `$split`/`$map`/`$filter`/`$reduce`/`$flatten`/`$join` 单次集合项数上限（默认 1000） |
+| `flow_eval_max_reduce_bytes` | `$reduce` 累加值的序列化字节上限（默认 1 MiB） |
 
-部署档（`profile`）只夹取 journal 的两个上限；v4 没有 v1 的队列、每流并发、run 记录保留、
-求值预算、重试上限、target 并发与缓存键。
+求值预算可配（#792）：部署档（`profile`）夹取 journal 的三个上限与这三个
+求值上限——未写的键按档位压低默认值，写超的键被夹取并在启动报告里记
+`profile-cap`。`stream.fold` 仍用默认上限，不读 daemon 配置。v4 没有 v1 的队列、
+每流并发、run 记录保留、重试上限、target 并发与缓存键；旧 `flow_max_eval_*`
+（run 级预算）已随 v1 执行器删除，与现在的单次求值上限不是一组键。
 
 ## 9. 控制面方法
 

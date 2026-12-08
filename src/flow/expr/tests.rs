@@ -222,11 +222,17 @@ fn limits_come_from_the_caller_defaulting_to_the_documented_values() {
             max_reduce_bytes: 1024 * 1024,
         }
     );
+    // 默认值与 settings 是同一份常量：改一处不会让两边分叉。
+    assert_eq!(
+        Limits::default(),
+        crate::platform::settings::EvalSettings::default().into()
+    );
 
     // 集合上限：默认 1000 项挡住 1001 项的 $map，调高后放行。
     let items: Vec<Value> = (0..1001).map(Value::from).collect();
     let expression = Expr::parse(&json!({"$map": [items, {"$from": "/item"}]})).expect("expr");
-    assert!(eval_with_limits(&expression, &scope, &Limits::default()).is_err());
+    let error = eval_with_limits(&expression, &scope, &Limits::default()).expect_err("limit");
+    assert_eq!(error.kind, EvalErrorKind::Limit);
     let wide = Limits {
         max_collection_items: 2000,
         ..Limits::default()
@@ -242,7 +248,8 @@ fn limits_come_from_the_caller_defaulting_to_the_documented_values() {
         max_collection_items: 1,
         ..Limits::default()
     };
-    assert!(eval_with_limits(&split, &scope, &narrow).is_err());
+    let error = eval_with_limits(&split, &scope, &narrow).expect_err("split limit");
+    assert_eq!(error.kind, EvalErrorKind::Limit);
 
     // 步数上限：默认放行的小表达式在 max_ops=3 下超限。
     let eager = Expr::parse(&json!({"$map": [[0, 1, 2], {"$add": [{"$from": "/item"}, 1]}]}))
@@ -251,7 +258,8 @@ fn limits_come_from_the_caller_defaulting_to_the_documented_values() {
         max_ops: 3,
         ..Limits::default()
     };
-    assert!(eval_with_limits(&eager, &scope, &tiny).is_err());
+    let error = eval_with_limits(&eager, &scope, &tiny).expect_err("ops limit");
+    assert_eq!(error.kind, EvalErrorKind::Limit);
 
     // $reduce 累加器字节上限：默认 1 MiB 放行，收紧到 4 字节后失败。
     let reduce = Expr::parse(&json!({"$reduce": [[1], "seed",
@@ -262,7 +270,25 @@ fn limits_come_from_the_caller_defaulting_to_the_documented_values() {
         max_reduce_bytes: 4,
         ..Limits::default()
     };
-    assert!(eval_with_limits(&reduce, &scope, &narrow).is_err());
+    let error = eval_with_limits(&reduce, &scope, &narrow).expect_err("reduce limit");
+    assert_eq!(error.kind, EvalErrorKind::Limit);
+}
+
+#[test]
+fn split_stops_at_the_limit_without_collecting_every_slice() {
+    // 超长文本 + 很小的集合上限：实现必须在切到第 max+1 项时就失败，而不是
+    // 先 collect 全部切片（这里会有 40 万项）再判断。
+    let text = "1,".repeat(400_000);
+    let expression = Expr::parse(&json!({"$split": [text, ","]})).expect("expr");
+    let input = json!({});
+    let nodes = BTreeMap::new();
+    let scope = scope(&input, &nodes, None);
+    let narrow = Limits {
+        max_collection_items: 10,
+        ..Limits::default()
+    };
+    let error = eval_with_limits(&expression, &scope, &narrow).expect_err("split limit");
+    assert_eq!(error.kind, EvalErrorKind::Limit);
 }
 
 #[test]

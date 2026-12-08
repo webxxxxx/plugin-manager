@@ -13,18 +13,18 @@ flow 的输入/输出映射、`when`、region/recursion 的终止条件、`$redu
 | `$exists` | `{"$exists": "/input/x"}` | 指针是否存在 | 同上 | — |
 | `$eq/$ne/$lt/$le/$gt/$ge` | `[a, b]` | 比较；`lt/gt` 只接受同为 number 或同为 string | 字面量类型，`flow.expr` | `TypeMismatch` |
 | `$len` | `x` | 数组项数或字符串字符数 | `flow.expr` | `TypeMismatch` |
-| `$flatten` | `x` | 拍平一层（元素必须是数组） | 字面量元素类型与项数，`flow.expr` | `TypeMismatch`；结果超集合上限 → `Evaluation` |
+| `$flatten` | `x` | 拍平一层（元素必须是数组） | 字面量元素类型与项数，`flow.expr` | `TypeMismatch`；结果超集合上限 → `Limit` |
 | `$concat` | `[a, b, ...]`（≥2） | 全部 string，按序拼接 | 元数与字面量类型，`flow.expr` | `TypeMismatch` |
-| `$join` | `[array, sep]` | 全 string 数组按 `sep` 连接；空数组 → `""` | 形状、字面量类型 | `TypeMismatch`；数组超集合上限 → `Evaluation` |
-| `$split` | `[text, sep]` | 按非空 `sep` 切分字符串，返回字符串数组 | 元数，`flow.expr` | `TypeMismatch`（非字符串）；空分隔符或结果超集合上限 → `Evaluation` |
+| `$join` | `[array, sep]` | 全 string 数组按 `sep` 连接；空数组 → `""` | 形状、字面量类型 | `TypeMismatch`；数组超集合上限 → `Limit` |
+| `$split` | `[text, sep]` | 按非空 `sep` 切分字符串，返回字符串数组 | 元数，`flow.expr` | `TypeMismatch`（非字符串）；空分隔符 → `Evaluation`；结果超集合上限 → `Limit`（边切边计数） |
 | `$number` | `value` | JSON number 原样返回；数字字符串 trim 后先 i64、再 f64 解析 | 形状，`flow.expr` | `TypeMismatch`（非数字/字符串）；非法文本、非有限数 → `Evaluation` |
-| `$reduce` | `[over, init, each]` | 对数组折叠；`each` 可见 `/acc`、`/item`、`/index`（以及 `/input`/`/const`/`/nodes`） | 元数、`over` 字面量类型 | `TypeMismatch`（`over` 非数组）；`Evaluation`（item 出错、acc 超限）→ 节点以 `implementation_error` 失败 |
+| `$reduce` | `[over, init, each]` | 对数组折叠；`each` 可见 `/acc`、`/item`、`/index`（以及 `/input`/`/const`/`/nodes`） | 元数、`over` 字面量类型 | `TypeMismatch`（`over` 非数组）；item 出错 → `Evaluation`（节点 `eval_failed`）；acc 超限 → `Limit`（节点 `limit`） |
 | `$and/$or/$not` | `[a, b, ...]` / `x` | 布尔 | `flow.expr` | `TypeMismatch` |
 | `$add/$sub/$mul/$div/$mod` | `[a, b]` | 数值 | `flow.expr` | `TypeMismatch`/除零 |
 | `$if` | `[condition, then, else]` | 惰性 | `flow.expr` | 条件非布尔 |
 | `$default` | `[value, fallback]` | `value` 缺席（`Missing`）时用 fallback | `flow.expr` | — |
-| `$map` | `[over, each]` | 逐项映射，`/item`/`/index` 可见；受集合上限约束 | `flow.expr` | `TypeMismatch`；超集合上限 → `Evaluation` |
-| `$filter` | `[over, predicate]` | 逐项过滤；受集合上限约束 | `flow.expr` | `TypeMismatch`；超集合上限 → `Evaluation` |
+| `$map` | `[over, each]` | 逐项映射，`/item`/`/index` 可见；受集合上限约束 | `flow.expr` | `TypeMismatch`；超集合上限 → `Limit` |
+| `$filter` | `[over, predicate]` | 逐项过滤；受集合上限约束 | `flow.expr` | `TypeMismatch`；超集合上限 → `Limit` |
 
 `/item`、`/index` 只在逐项表达式里可见；`/acc` 只在 `$reduce.each` 与
 `stream.fold` 的表达式里可见；`/reply` 只在 human 节点的 `out` 映射里可见；
@@ -41,17 +41,19 @@ flow 的输入/输出映射、`when`、region/recursion 的终止条件、`$redu
 | `flow_eval_max_collection_items` | 1000 | `$split`/`$map`/`$filter`/`$reduce`/`$flatten`/`$join` 一次处理的项数；`$split` 的结果项数也受它约束 |
 | `flow_eval_max_reduce_bytes` | 1048576 | `$reduce` 初始值与每轮累加值的序列化字节上限 |
 
-默认值与历史上写死的常量一致。1 MB 文本（约 14 万行）的聚合样例把前两个键
+默认值与历史上写死的常量一致。1 MiB 文本（约 13 万行）的聚合样例把前两个键
 调高（见 `samples/flows/aggregate.flow.json` 与 `samples/flows/README.md`）。
-`stream.fold` 始终用默认值，不读 daemon 配置。
+`stream.fold` 始终用默认值，不读 daemon 配置。三类预算超限在表达式层是
+`Limit`；引擎把节点失败类映射为 `limit`（不可重试），其它求值错误仍是
+`eval_failed`。
 
 ## `$reduce` 的边界
 
 - `over` 的项数受 `flow_eval_max_collection_items` 约束（默认 1000），超限在运行期
-  判 `Evaluation`，节点以 `implementation_error` 失败、不重试。
+  判 `Limit`，节点以 `limit` 失败、不重试。
 - 每一轮的新 `acc`（包括 `init`）序列化后不得超过 `flow_eval_max_reduce_bytes`
   （默认 1 MiB，与 `stream.fold` 的 acc 上限默认值相同）；超限让节点以
-  `implementation_error`/`Never` 失败，不重试。
+  `limit`/`Never` 失败，不重试。
 - `each` 出错时 detail 带 `item <index>`，便于定位是哪一项炸的。
 - 与 `stream.fold` 的分工：`$reduce` 折叠**值**（数组 → 值），`stream.fold` 折叠
   **事件流**（data 事件 → 值）；两者共享 `/acc` 语义，但作用域互不相同。

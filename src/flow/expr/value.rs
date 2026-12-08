@@ -90,7 +90,7 @@ pub(super) fn collection<'a>(
         )));
     };
     if items.len() > max_items {
-        return Err(EvalError::evaluation(format!("{name} 超过 {max_items} 项")));
+        return Err(EvalError::limit(format!("{name} 超过 {max_items} 项")));
     }
     Ok(items)
 }

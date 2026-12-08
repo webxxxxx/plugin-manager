@@ -148,7 +148,8 @@ bind = 127.0.0.1:8787
 
 # 部署档（#727）：v4 运行期的档位上限。edge / pc / server；未设 = auto，
 # 按内存预算推导（<256 MiB 判 edge、<2 GiB 判 pc、否则 server）。档位给上限；
-# `flow_journal_max_events` / `flow_journal_max_bytes` 只能收窄，写超的值被
+# `flow_journal_max_events` / `flow_journal_max_bytes` /
+# `flow_journal_max_event_bytes` 与三个 `flow_eval_*` 只能收窄，写超的值被
 # 夹取并在启动报告里记 `profile-cap`。它不改内存预算本身（ADR-0026 的账），
 # 也不改编译期内存天花板（MEM_LEVEL）。
 # profile = auto
@@ -169,7 +170,8 @@ bind = 127.0.0.1:8787
 # flow_journal_max_bytes = 67108864
 # flow_journal_on_exceed = pause
 # 单条事件的序列化上限（#792）：节点输出随 node.succeeded 写进 journal，默认
-# 64 KiB 只够小值；要读回 1 MB 级文件并继续用 $split 聚合时调到 2097152。
+# 64 KiB 只够小值；要读回 1 MiB 级文件并继续用 $split 聚合时调到 4194304
+# （样例的文本同时出现在节点与 region 投影里，2 MiB 不够）。
 # 上限在 run 创建时写进 journal.meta，改配置只影响新 run，老 run 仍按原上限。
 # flow_journal_max_event_bytes = 65536
 # 表达式求值上限（#792）：默认值与历史上写死的常量一致，这里可以按 flow 的
@@ -178,7 +180,7 @@ bind = 127.0.0.1:8787
 # `$filter`/`$reduce`/`$flatten`/`$join` 一次处理的项数（$split 的结果项数
 # 也受它约束）；`flow_eval_max_reduce_bytes` 是 `$reduce` 累加器的序列化
 # 字节上限。`stream.fold` 始终用默认值，不受这三个键影响。
-# 例：按行聚合 1 MB 的文本（约 14 万项）时把前两个键调高。
+# 例：按行聚合 1 MiB 的文本（约 13 万项）时把前两个键调高。
 # flow_eval_max_ops = 100000
 # flow_eval_max_collection_items = 1000
 # flow_eval_max_reduce_bytes = 1048576

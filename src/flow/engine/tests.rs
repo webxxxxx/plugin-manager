@@ -816,6 +816,48 @@ fn a_value_only_run_needs_no_bindings() {
 }
 
 #[test]
+fn an_expression_that_exceeds_the_budget_fails_as_limit() {
+    let items: Vec<Value> = (0..1001).map(Value::from).collect();
+    let (doc, plan) = doc(
+        json!([{
+            "id": "v",
+            "kind": "value",
+            "out": {"$map": [items, {"$from": "/item"}]}
+        }]),
+        json!([]),
+    );
+    let dir = TempDir::new();
+    let store = JournalStore::new(&dir.0, config());
+    let mut log = run_log(&store, Value::Null, None);
+    let mut set = ProviderSet::new();
+    let mut clock = FakeClock::new(AT);
+    let view = drive(&mut log, &doc, &plan, &mut set, &mut clock).expect("run");
+    assert_eq!(view.status, RunStatus::Failed);
+    let error = view.error.as_ref().expect("error");
+    assert_eq!(error.class, "limit", "{error:?}");
+}
+
+#[test]
+fn other_expression_errors_stay_eval_failed() {
+    let (doc, plan) = doc(
+        json!([{
+            "id": "v",
+            "kind": "value",
+            "out": {"$add": ["不是数字", 1]}
+        }]),
+        json!([]),
+    );
+    let dir = TempDir::new();
+    let store = JournalStore::new(&dir.0, config());
+    let mut log = run_log(&store, Value::Null, None);
+    let mut set = ProviderSet::new();
+    let mut clock = FakeClock::new(AT);
+    let view = drive(&mut log, &doc, &plan, &mut set, &mut clock).expect("run");
+    assert_eq!(view.status, RunStatus::Failed);
+    assert_eq!(view.error.as_ref().expect("error").class, "eval_failed");
+}
+
+#[test]
 fn a_gate_policy_pauses_the_run() {
     let (doc, plan) = doc(
         json!([{

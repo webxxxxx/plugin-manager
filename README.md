@@ -322,7 +322,7 @@ cpu_budget_percent = 90             # 软闸 + cgroup / Job Object 硬限
 | `mem_budget_bytes` | auto（可用内存 25%，受构建上限约束） | 本进程可规划的峰值内存。`auto` 按可用内存折扣；写数字则按原样（只被构建上限压低）。 | 重启 daemon |
 | `mem_budget_percent` | 未设（与 mem_budget_bytes 二选一） | 用可用内存的百分比表达同一件事，1..100，每次启动重新解析。 | 重启 daemon |
 | `workload` | 由预算派生（<512 MiB tiny，<2 GiB interactive，否则 streaming） | 预算怎么花：tiny / interactive / streaming。它决定各键的派生份额，不决定预算大小。 | 重启 daemon |
-| `profile` | auto（按内存预算推导：<256 MiB edge、<2 GiB pc、否则 server） | flow 运行期预算的档位上限：edge / pc / server。档位夹取 5 个 `flow_*` 键与加载期文档上限，不改内存预算本身。 | 重启 daemon |
+| `profile` | auto（按内存预算推导：<256 MiB edge、<2 GiB pc、否则 server） | flow 运行期预算的档位上限：edge / pc / server。档位夹取 6 个 `flow_*` 键（journal 的三个上限与三个求值上限）与加载期文档上限，不改内存预算本身。 | 重启 daemon |
 | `cpu_budget_percent` | 0（不设限） | 本进程可用的 CPU 份额，0..100；>0 时装平台硬限（cgroup cpu.max / Job Object）并在超限时拒绝新连接。 | 重启 daemon |
 | `request_stack_bytes` | 128/192/256 KiB（tiny/interactive/streaming） | 每个请求线程的栈。不随预算变，只随 shape 变。 | 重启 daemon |
 | `io_stack_bytes` | 64/96/128 KiB（tiny/interactive/streaming） | 每个 IO 线程的栈。 | 重启 daemon |
