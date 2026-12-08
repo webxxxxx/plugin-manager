@@ -386,6 +386,37 @@ function run() {
       );
     }
 
+    // human out 的 /reply 与 recursion body 的 /frame/input 作用域。
+    {
+      const humanState = newState();
+      const human = humanState.addNode("human");
+      humanState.doc.setNodePath(human.id, ["form", "schema"], {
+        type: "object",
+        properties: { approved: { type: "boolean" } }
+      });
+      humanState.doc.setNodePath(human.id, ["out"], {
+        approved: { $from: "/reply/approved" }
+      });
+      humanState.selectNode(human.id);
+      assert.ok(
+        humanState.render().inspector.includes("/reply/approved"),
+        "human out offers reply pointer"
+      );
+
+      const recState = newState();
+      const rec = recState.addNode("recursion");
+      recState.doc.setNodePath(rec.id, ["in"], { n: 0 });
+      recState.doc.setNodePath(rec.id, ["next"], { n: 0 });
+      assert.equal(recState.enterGraph(rec.id), true, "enter recursion body");
+      const inner = recState.addNode("value");
+      recState.doc.setNodePath(inner.id, ["out"], { x: { $from: "/frame/input/n" } });
+      recState.selectNode(inner.id);
+      assert.ok(
+        recState.render().inspector.includes("/frame/input/n"),
+        "recursion body offers frame pointer"
+      );
+    }
+
     const state = newState();
     const nodes = branchGraph(state);
     // 表达式模式：从字段切过去要变成操作数，并保持 expression 模式。
