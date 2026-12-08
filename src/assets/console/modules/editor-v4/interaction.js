@@ -33,6 +33,22 @@
     return util().clone(value);
   }
 
+  /// 递归替换 graph（含 region/recursion body）里的节点。
+  function replaceNodeInGraph(graph, id, value) {
+    if (!isObject(graph) || !Array.isArray(graph.nodes)) return false;
+    for (var index = 0; index < graph.nodes.length; index += 1) {
+      if (graph.nodes[index].id === id) {
+        graph.nodes[index] = value;
+        return true;
+      }
+    }
+    for (var cursor = 0; cursor < graph.nodes.length; cursor += 1) {
+      var node = graph.nodes[cursor];
+      if (node.body && replaceNodeInGraph(node.body, id, value)) return true;
+    }
+    return false;
+  }
+
   // ---- human 表单（P3）：只支持引擎 form.schema 的同一份子集 ------------
   function typeOk(type, value) {
     if (type === 'null') return value === null;
@@ -713,6 +729,74 @@
   };
 
   // ---- 校验 / 定位 ------------------------------------------------------
+
+  /// 属性面板的表单/代码双模式：当前选中节点、边或整份文档。
+  FlowV4EditorState.prototype.toggleCode = function () {
+    this.codeMode = !this.codeMode;
+    return this;
+  };
+
+  FlowV4EditorState.prototype.codeTarget = function () {
+    var selection = this.selection;
+    if (selection && selection.kind === 'node') {
+      var node = this.doc.node(selection.id);
+      return node ? clone(node) : null;
+    }
+    if (selection && selection.kind === 'edge') {
+      var edge = this.edges()[selection.index];
+      return edge ? clone(edge) : null;
+    }
+    return clone(this.doc.doc);
+  };
+
+  FlowV4EditorState.prototype.codeJSON = function () {
+    return JSON.stringify(this.codeTarget(), null, 2);
+  };
+
+  /// 应用代码模式文本；节点 id 不允许改，整文档必须是 flow/2.0。
+  FlowV4EditorState.prototype.applyCode = function (text) {
+    var parsed;
+    try {
+      parsed = JSON.parse(String(text));
+    } catch (error) {
+      this.setMessage('代码不是合法 JSON：' + error.message, true);
+      return false;
+    }
+    if (!isObject(parsed) || Array.isArray(parsed)) {
+      this.setMessage('代码必须是 JSON 对象', true);
+      return false;
+    }
+    var selection = this.selection;
+    if (selection && selection.kind === 'node') {
+      if (parsed.id !== selection.id) {
+        this.setMessage('代码模式下不能修改节点 id', true);
+        return false;
+      }
+      if (!replaceNodeInGraph(this.graph(), selection.id, parsed)) {
+        this.setMessage('节点已不存在', true);
+        return false;
+      }
+      this.doc.dirty = true;
+    } else if (selection && selection.kind === 'edge') {
+      var graph = this.graph();
+      if (!graph.edges || !graph.edges[selection.index]) {
+        this.setMessage('边已不存在', true);
+        return false;
+      }
+      graph.edges[selection.index] = parsed;
+      this.doc.dirty = true;
+    } else {
+      try {
+        this.doc = new global.FlowV4Model.FlowV4Doc(parsed, { revision: this.doc.revision });
+      } catch (error) {
+        this.setMessage('文档代码不合法：' + error.message, true);
+        return false;
+      }
+      this.doc.dirty = true;
+    }
+    this.setMessage('已应用代码修改');
+    return true;
+  };
 
   FlowV4EditorState.prototype.validate = function () {
     this.issues = validateOf().local(this.doc, { catalog: this.catalog }).concat(this.remoteIssues || []);

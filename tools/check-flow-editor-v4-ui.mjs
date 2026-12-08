@@ -512,6 +512,40 @@ function run() {
     assert.equal(plain(state.doc.doc.const.apiBase), "https://example.test");
   }
 
+  // ---- 属性面板表单/代码双模式 ------------------------------------------
+  {
+    const state = newState();
+    state.clearSelection();
+    assert.ok(
+      state.render().inspector.includes('data-action="toggle-code"'),
+      "code mode toggle"
+    );
+    state.toggleCode();
+    assert.ok(
+      state.render().inspector.includes("fv4-code-editor"),
+      "code editor renders"
+    );
+    assert.ok(state.codeJSON().includes('"ir": "flow/2.0"'), "document code");
+    const parsed = JSON.parse(state.codeJSON());
+    parsed.version = "9.9.9";
+    assert.equal(state.applyCode(JSON.stringify(parsed)), true);
+    assert.equal(state.doc.doc.version, "9.9.9");
+    state.toggleCode();
+    assert.ok(state.render().inspector.includes('value="9.9.9"'), "form sees code edit");
+
+    const nodeState = newState();
+    const node = nodeState.addNode("value");
+    nodeState.selectNode(node.id);
+    nodeState.toggleCode();
+    assert.ok(nodeState.codeJSON().includes('"kind": "value"'), "node code");
+    const nodeCode = JSON.parse(nodeState.codeJSON());
+    nodeCode.join = "any";
+    assert.equal(nodeState.applyCode(JSON.stringify(nodeCode)), true);
+    nodeState.toggleCode();
+    assert.equal(nodeState.doc.node(node.id).join, "any");
+    assert.ok(nodeState.render().inspector.includes('data-path="[&quot;join&quot;]"'), "node form back");
+  }
+
   // ---- 左侧目录：节点 / 能力 / MCP 页签，分组默认折叠 ---------------------
   {
     const state = newState();

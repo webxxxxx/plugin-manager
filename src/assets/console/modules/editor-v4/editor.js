@@ -584,6 +584,14 @@
         var path = JSON.parse(target.getAttribute('data-path') || '[]');
         var nodeValue = type === 'boolean' ? target.checked : target.value;
         setNode(target.getAttribute('data-node'), path, type, nodeValue);
+      } else if (action === 'toggle-code') {
+        state().toggleCode();
+        render();
+      } else if (action === 'code-input') {
+        if (state().applyCode(target.value)) {
+          state().validate();
+        }
+        render();
       } else if (action === 'set-doc') {
         var raw = target.type === 'checkbox' ? (target.checked ? 'true' : 'false') : target.value;
         state().setDocValue(JSON.parse(target.getAttribute('data-path') || '[]'), type, raw);
