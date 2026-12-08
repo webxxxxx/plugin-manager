@@ -989,34 +989,6 @@
         })
         .join('');
     }
-    var wires = keys
-      .map(function (key, index) {
-        var value = mapping[key];
-        if (!value || typeof value.$from !== 'string') return '';
-        var left = pointers.indexOf(value.$from);
-        if (left < 0) return '';
-        var y1 = left * 26 + 18;
-        var y2 = index * 26 + 18;
-        return (
-          '<line data-map-line="' +
-          attr(key) +
-          '" x1="226" y1="' +
-          y1 +
-          '" x2="414" y2="' +
-          y2 +
-          '"></line>' +
-          '<g class="fv4-map-cut" data-action="disconnect-map" data-key="' +
-          attr(key) +
-          '" role="button" tabindex="0" aria-label="断开 ' +
-          attr(key) +
-          '"><rect x="310" y="' +
-          (y2 - 8) +
-          '" width="16" height="16" rx="4"></rect><text x="318" y="' +
-          (y2 + 4) +
-          '">×</text></g>'
-        );
-      })
-      .join('');
     return (
       '<div class="fv4-map-dialog" data-map-dialog="1" role="dialog" aria-modal="true" aria-label="参数映射">' +
       '<div class="fv4-map-card"><header class="fv4-expr-head"><strong>参数映射 · ' +
@@ -1030,26 +1002,34 @@
         : '点左侧上游参数或全局变量，再点右侧下游字段即可接线；') +
       '点连线中间的 × 断开。' +
       (state.mapPending ? ' 已选：<code>' + esc(state.mapPending) + '</code>' : '') +
-      '</p><div class="fv4-map-columns">' +
-      '<div class="fv4-map-side"><div class="fv4-cat-title">上游参数</div>' +
+      '</p><div class="fv4-map-columns" data-role="map-columns">' +
+      '<div class="fv4-map-side" data-side="left"><div class="fv4-cat-title">上游参数</div>' +
       pointerButtons(upstream) +
       '<div class="fv4-cat-title">全局变量</div>' +
-      pointerButtons(globals) +
-      '</div><svg class="fv4-map-wires" viewBox="0 0 640 400" preserveAspectRatio="none">' +
-      wires +
-      '</svg><div class="fv4-map-side"><div class="fv4-cat-title">下游字段</div>' +
-      keys
-        .map(function (key) {
-          return (
-            '<button type="button" class="fv4-map-pick" data-action="map-target" data-key="' +
-            attr(key) +
-            '">' +
-            esc(key) +
-            '</button>'
-          );
-        })
-        .join('') +
-      '</div></div></div></div>'
+      (globals.length ? pointerButtons(globals) : '<p class="fv4-note">（没有全局变量）</p>') +
+      '</div><div class="fv4-map-side" data-side="right"><div class="fv4-cat-title">下游字段</div>' +
+      (keys.length
+        ? keys
+            .map(function (key) {
+              var value = mapping[key];
+              var wire = value && typeof value.$from === 'string' ? value.$from : '';
+              return (
+                '<button type="button" class="fv4-map-pick' +
+                (wire ? ' fv4-mapped' : '') +
+                '" data-action="map-target" data-key="' +
+                attr(key) +
+                '"' +
+                (wire ? ' data-wire="' + attr(wire) + '"' : '') +
+                '>' +
+                esc(key) +
+                '</button>'
+              );
+            })
+            .join('')
+        : '<p class="fv4-note">（没有可映射字段）</p>') +
+      '</div><svg class="fv4-map-wires" data-role="wires" aria-hidden="true"></svg>' +
+      '<div class="fv4-map-cuts" data-role="cuts"></div>' +
+      '</div></div></div>'
     );
   }
 

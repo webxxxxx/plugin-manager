@@ -156,6 +156,59 @@
     }
   }
 
+  /// 用真实 DOM 坐标画参数映射连线与断线按钮；resize 时重绘。
+  function drawMapWires() {
+    var dialog = $('fv4MapDialog');
+    if (!dialog || dialog.hidden) return;
+    var columns = dialog.querySelector('[data-role="map-columns"]');
+    var svg = dialog.querySelector('[data-role="wires"]');
+    var cuts = dialog.querySelector('[data-role="cuts"]');
+    if (!columns || !svg || !cuts || !columns.getBoundingClientRect) return;
+    var box = columns.getBoundingClientRect();
+    svg.setAttribute('viewBox', '0 0 ' + box.width + ' ' + box.height);
+    svg.innerHTML = '';
+    cuts.innerHTML = '';
+    var sources = dialog.querySelectorAll('[data-action="map-source"]');
+    var targets = dialog.querySelectorAll('[data-action="map-target"]');
+    for (var ti = 0; ti < targets.length; ti += 1) {
+      var target = targets[ti];
+      var from = target.getAttribute('data-wire');
+      if (!from) continue;
+      var source = null;
+      for (var si = 0; si < sources.length; si += 1) {
+        if (sources[si].getAttribute('data-pointer') === from) {
+          source = sources[si];
+          break;
+        }
+      }
+      if (!source) continue;
+      var a = source.getBoundingClientRect();
+      var b = target.getBoundingClientRect();
+      var x1 = a.right - box.left;
+      var y1 = a.top - box.top + a.height / 2;
+      var x2 = b.left - box.left;
+      var y2 = b.top - box.top + b.height / 2;
+      var mid = (x1 + x2) / 2;
+      var path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      path.setAttribute(
+        'd',
+        'M' + x1 + ',' + y1 + ' C' + mid + ',' + y1 + ' ' + mid + ',' + y2 + ' ' + x2 + ',' + y2
+      );
+      path.setAttribute('class', 'fv4-map-wire');
+      svg.appendChild(path);
+      var cut = document.createElement('button');
+      cut.type = 'button';
+      cut.className = 'fv4-map-cut';
+      cut.setAttribute('data-action', 'disconnect-map');
+      cut.setAttribute('data-key', target.getAttribute('data-key'));
+      cut.setAttribute('aria-label', '断开 ' + target.getAttribute('data-key'));
+      cut.textContent = '×';
+      cut.style.left = mid + 'px';
+      cut.style.top = (y1 + y2) / 2 + 'px';
+      cuts.appendChild(cut);
+    }
+  }
+
   function render() {
     if (!EDITOR) return;
     var view = state().render();
@@ -171,6 +224,7 @@
       mapDialog.innerHTML = view.mapDialog || '';
       mapDialog.hidden = !view.mapDialog;
     }
+    drawMapWires();
     renderExprHelp();
     var shell = $('fv4Editor');
     if (shell) shell.setAttribute('data-mobile-tab', state().mobileTab || 'canvas');
@@ -814,6 +868,11 @@
       reader.readAsText(file);
       event.target.value = '';
     });
+    if (typeof global.addEventListener === 'function') {
+      global.addEventListener('resize', function () {
+        if (EDITOR && EDITOR.state && EDITOR.state.mapDialog) drawMapWires();
+      });
+    }
   }
 
   function leaveSubflowTo(depth) {
