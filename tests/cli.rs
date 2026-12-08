@@ -777,7 +777,7 @@ fn flow_without_a_subcommand_prints_usage() {
     assert_eq!(output.status.code(), Some(64));
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("usage: flow"), "{stderr}");
-    assert!(stderr.contains("run <id> --binding"), "{stderr}");
+    assert!(stderr.contains("run <id> [--binding"), "{stderr}");
     assert!(stderr.contains("validate <file>"), "{stderr}");
 }
 
