@@ -354,7 +354,6 @@
             '</span><span class="fv4-cat-desc">' +
             esc(kind) +
             '</span></span>' +
-            (kind === 'opaque' ? '<span class="fv4-cat-tag">占位</span>' : '') +
             '<button type="button" class="fv4-cat-add" data-action="add-row" data-add-kind="' +
             attr(kind) +
             '" aria-label="添加' +
@@ -1546,11 +1545,7 @@
       ) +
       (state.codeMode
         ? codeEditor(state)
-        : (node.kind === 'opaque'
-            ? '<p class="fv4-note fv4-warn">占位节点：能加载、不能执行，仅用于外部格式迁移。</p>'
-            : '') +
-          selectionTools(state, 'node') +
-          nodeFields(state, node)) +
+        : selectionTools(state, 'node') + nodeFields(state, node)) +
       '</div>'
     );
   }
