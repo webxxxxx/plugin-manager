@@ -11,8 +11,9 @@
 //! 每个 attempt 先写 `node.started`（intent），失败且允许重试时写
 //! `node.attempt_failed`；最终失败写 `node.failed` + `run.failed`。
 //!
-//! `timeout` 是协作式的：`deadline_ms` 交给 provider 在调用内部中止；同步调用
-//! 没有抢占，引擎不会在 provider 返回后再把成功改判成超时。
+//! `timeout` 是协作式的：`deadline_ms` 交给 provider 在调用内部中止；引擎在
+//! 返回后再检查一次，已过点就按 timeout 失败处理。同步调用没有抢占，provider
+//! 仍应自己早停，否则它只是在返回后被判超时。
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -41,7 +42,7 @@ pub trait CapabilityRouter {
     /// 一次派发。`deadline_ms` 是 run 内的绝对时间，provider 负责在内部中止。
     fn call(
         &mut self,
-        target: &ResolvedBinding,
+        binding: &ResolvedBinding,
         input: &Value,
         ctx: &mut CallContext<'_>,
     ) -> Result<Value, CallError>;
@@ -81,10 +82,13 @@ impl From<LogError> for EngineError {
 }
 
 /// 一个可执行节点的预计算结果。
-struct NodePlan {
-    /// `value` 节点为 None；`task` 节点一定有。
-    target: Option<ResolvedBinding>,
-    policy: Option<CompiledPolicy>,
+enum NodePlan {
+    /// 只求值的节点，不派发。
+    Value,
+    Task {
+        binding: ResolvedBinding,
+        policy: CompiledPolicy,
+    },
 }
 
 type Prepared = BTreeMap<String, NodePlan>;
@@ -152,10 +156,10 @@ pub fn run_with<R: CapabilityRouter>(
                     .nodes
                     .get(id)
                     .is_some_and(|node| node.state == NodeState::Started)
-                    && nodes
-                        .get(id)
-                        .and_then(|node| node.target.as_ref())
-                        .is_some_and(|target| !target.retry_safe())
+                    && matches!(
+                        nodes.get(id),
+                        Some(NodePlan::Task { binding, .. }) if !binding.retry_safe()
+                    )
             });
             if unsafe_in_flight {
                 // 非幂等写已经可能发生；停在 paused(interrupted) 等人工决定。
@@ -246,10 +250,10 @@ fn resolve_bindings<R: CapabilityRouter>(
     let bindings = Bindings::parse(&requested).map_err(EngineError::Rejected)?;
     let mut resolved = BTreeMap::new();
     for uses in binding::requirements(doc) {
-        let target = router
+        let binding = router
             .resolve(&uses, &bindings)
             .map_err(EngineError::Rejected)?;
-        resolved.insert(uses, target);
+        resolved.insert(uses, binding);
     }
     Ok(resolved)
 }
@@ -269,13 +273,7 @@ fn prepare(
             .ok_or_else(|| EngineError::Unsupported(format!("plan 里的节点 {id} 不在图里")))?;
         match node {
             Node::Value(_) => {
-                nodes.insert(
-                    id.clone(),
-                    NodePlan {
-                        target: None,
-                        policy: None,
-                    },
-                );
+                nodes.insert(id.clone(), NodePlan::Value);
             }
             Node::Task(task) => {
                 if task.policy.gate {
@@ -284,21 +282,15 @@ fn prepare(
                         task.common.id
                     )));
                 }
-                let Some(target) = resolved.get(&task.uses).cloned() else {
+                let Some(binding) = resolved.get(&task.uses).cloned() else {
                     return Err(EngineError::Rejected(RunError {
                         class: binding::CLASS_MISSING.into(),
                         detail: format!("{} 没有解析结果", task.uses),
                     }));
                 };
                 let policy =
-                    policy::compile(&task.policy, &target).map_err(EngineError::Rejected)?;
-                nodes.insert(
-                    id.clone(),
-                    NodePlan {
-                        target: Some(target),
-                        policy: Some(policy),
-                    },
-                );
+                    policy::compile(&task.policy, &binding).map_err(EngineError::Rejected)?;
+                nodes.insert(id.clone(), NodePlan::Task { binding, policy });
             }
             other => {
                 return Err(EngineError::Unsupported(format!(
@@ -326,16 +318,9 @@ struct Executor<'a, R: CapabilityRouter> {
 impl<R: CapabilityRouter> Executor<'_, R> {
     fn node(&mut self, node: &Node, plan: &NodePlan) -> Result<Option<Value>, EngineError> {
         let id = node.id().to_string();
-        let attempt = self
-            .log
-            .view()
-            .nodes
-            .get(&id)
-            .map(|node| node.attempts)
-            .unwrap_or(0)
-            + 1;
         match node {
             Node::Value(value) => {
+                let attempt = self.next_attempt(&id);
                 self.start(&id, attempt)?;
                 match self.eval_mapping(&value.output, None) {
                     Ok(output) => {
@@ -354,22 +339,17 @@ impl<R: CapabilityRouter> Executor<'_, R> {
     }
 
     fn task(&mut self, task: &TaskNode, plan: &NodePlan) -> Result<Option<Value>, EngineError> {
+        let NodePlan::Task { binding, policy } = plan else {
+            return Err(EngineError::Unsupported(format!(
+                "task 节点 {} 没有绑定",
+                task.common.id
+            )));
+        };
         let id = task.common.id.clone();
-        let target = plan
-            .target
-            .as_ref()
-            .expect("task 节点一定有解析结果")
-            .clone();
-        let compiled = plan.policy.as_ref().expect("task 节点一定有策略");
-        let mut attempt = self
-            .log
-            .view()
-            .nodes
-            .get(&id)
-            .map(|node| node.attempts)
-            .unwrap_or(0)
-            + 1;
-        let last_attempt = attempt + compiled.attempts.max(1) - 1;
+        let mut attempt = self.next_attempt(&id);
+        // `attempts` 是这条节点整个生命周期内的总派发次数；恢复时的 in-flight
+        // 重派发不重置预算，预算已用尽时只允许那一次、不再重试。
+        let last_attempt = policy.attempts.max(attempt);
         loop {
             self.start(&id, attempt)?;
 
@@ -377,21 +357,19 @@ impl<R: CapabilityRouter> Executor<'_, R> {
                 Ok(input) => input,
                 Err(error) => return self.fail(&id, attempt, error),
             };
-            let cache_key = compiled
+            let cache_key = policy
                 .cache
-                .map(|_| policy::cache_key(&target, &call_input));
-            if let Some(key) = cache_key.as_ref() {
-                if compiled.cache.is_some() {
-                    if let Some(reply) = self.cache.get(key, self.clock.now_ms()) {
-                        return self.succeed_mapped(&id, attempt, &reply, task, true);
-                    }
+                .map(|_| policy::cache_key(binding, &call_input));
+            if let (Some(_), Some(key)) = (policy.cache, cache_key.as_ref()) {
+                if let Some(reply) = self.cache.get(key, self.clock.now_ms()) {
+                    return self.succeed_mapped(&id, attempt, &reply, task, true);
                 }
             }
 
-            let deadline_ms = compiled
+            let deadline_ms = policy
                 .timeout_ms
                 .map(|timeout| self.clock.now_ms().saturating_add(timeout));
-            let mut sink = compiled.stream.as_ref().map(StreamSink::new);
+            let mut sink = policy.stream.as_ref().map(StreamSink::new);
             let outcome = {
                 let mut callback = |chunk: Value| -> Result<(), RunError> {
                     match sink.as_mut() {
@@ -401,50 +379,79 @@ impl<R: CapabilityRouter> Executor<'_, R> {
                 };
                 let mut context = CallContext {
                     deadline_ms,
-                    sink: if compiled.stream.is_some() {
+                    sink: if policy.stream.is_some() {
                         Some(&mut callback)
                     } else {
                         None
                     },
                 };
-                self.router.call(&target, &call_input, &mut context)
+                self.router.call(binding, &call_input, &mut context)
             };
             let stream_error = sink.as_mut().and_then(|sink| sink.error().cloned());
             let stream_value = sink.map(StreamSink::finish);
+            // 协作式 deadline 的事后兜底：provider 返回时已经过点，就算它返回
+            // 成功也按 timeout 失败处理（写能力已可能发生副作用，安全门决定是否重试）。
+            let timed_out = deadline_ms.is_some_and(|deadline| self.clock.now_ms() >= deadline);
 
-            match outcome {
+            let failure = match outcome {
                 Ok(reply) => {
-                    let reply = stream_value.unwrap_or(reply);
-                    if let (Some(plan), Some(key)) = (compiled.cache, cache_key) {
-                        self.cache
-                            .put(key, reply.clone(), self.clock.now_ms(), plan);
+                    if let Some(error) = stream_error {
+                        Some((error, Retry::Never))
+                    } else if timed_out {
+                        Some((self.timeout_error(&id, deadline_ms), Retry::Transient))
+                    } else {
+                        let reply = stream_value.unwrap_or(reply);
+                        if let (Some(plan), Some(key)) = (policy.cache, cache_key) {
+                            self.cache
+                                .put(key, reply.clone(), self.clock.now_ms(), plan);
+                        }
+                        return self.succeed_mapped(&id, attempt, &reply, task, false);
                     }
-                    return self.succeed_mapped(&id, attempt, &reply, task, false);
                 }
-                Err(call_error) => {
-                    let (error, retry) = match stream_error {
-                        Some(error) => (error, Retry::Never),
-                        None => (call_error.error, call_error.retry),
-                    };
-                    let retry_allowed =
-                        retry == Retry::Transient && attempt < last_attempt && target.retry_safe();
-                    if !retry_allowed {
-                        return self.fail(&id, attempt, error);
-                    }
-                    self.log.append(
-                        EventKind::NodeAttemptFailed(NodeAttemptFailed {
-                            node: id.clone(),
-                            attempt,
-                            error,
-                            retry_in_ms: compiled.backoff_ms,
-                        }),
-                        self.epoch_ms,
-                    )?;
-                    self.clock.sleep(compiled.backoff_ms);
-                    attempt += 1;
-                }
+                Err(call_error) => Some(match stream_error {
+                    Some(error) => (error, Retry::Never),
+                    None if timed_out => (self.timeout_error(&id, deadline_ms), Retry::Transient),
+                    None => (call_error.error, call_error.retry),
+                }),
+            };
+            let (error, retry) = failure.expect("成功分支已经返回");
+            // 策略编译已拒绝「非幂等写 + attempts > 1」，这里只看预算。
+            let retry_allowed = retry == Retry::Transient && attempt < last_attempt;
+            if !retry_allowed {
+                return self.fail(&id, attempt, error);
             }
+            self.log.append(
+                EventKind::NodeAttemptFailed(NodeAttemptFailed {
+                    node: id.clone(),
+                    attempt,
+                    error,
+                    retry_in_ms: policy.backoff_ms,
+                }),
+                self.epoch_ms,
+            )?;
+            self.clock.sleep(policy.backoff_ms);
+            attempt += 1;
         }
+    }
+
+    fn timeout_error(&self, id: &str, deadline_ms: Option<u64>) -> RunError {
+        RunError {
+            class: "timeout".into(),
+            detail: format!(
+                "节点 {id} 在 deadline {} 之后才返回",
+                deadline_ms.unwrap_or_default()
+            ),
+        }
+    }
+
+    fn next_attempt(&self, id: &str) -> u32 {
+        self.log
+            .view()
+            .nodes
+            .get(id)
+            .map(|node| node.attempts)
+            .unwrap_or(0)
+            + 1
     }
 
     /// reply → 节点 `out` 映射 → `node.succeeded`。
@@ -579,3 +586,6 @@ fn ensure_chain(doc: &FlowDoc, plan: &Plan) -> Result<(), EngineError> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

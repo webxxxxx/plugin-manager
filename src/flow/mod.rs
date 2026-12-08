@@ -10,8 +10,6 @@ pub mod doc;
 pub mod binding;
 #[allow(dead_code)]
 pub mod engine;
-#[cfg(test)]
-mod engine_tests;
 #[allow(dead_code)]
 pub mod event;
 #[allow(dead_code)]
@@ -24,8 +22,6 @@ pub mod journal;
 pub mod policy;
 #[allow(dead_code)]
 pub mod provider;
-#[allow(dead_code)]
-pub mod router;
 #[allow(dead_code)]
 pub mod run;
 #[allow(dead_code)]

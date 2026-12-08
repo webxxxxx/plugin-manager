@@ -286,7 +286,6 @@ fn validate_graph(
             "flow.edge.cycle",
             "图内存在环；只有 recursion 的 self-edge 允许",
         ));
-        return;
     }
 }
 
@@ -416,7 +415,7 @@ fn validate_node(
         }
         Node::Human(human) => validate_human(human, &node_path, issues),
         Node::Wait(wait) => match wait.wait_for {
-            WaitFor::Duration { duration_ms } if duration_ms == 0 => issues.push(Issue::new(
+            WaitFor::Duration { duration_ms: 0 } => issues.push(Issue::new(
                 format!("{node_path}/for/duration_ms"),
                 "flow.wait.duration",
                 "duration_ms 必须大于 0",

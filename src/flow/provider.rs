@@ -10,7 +10,9 @@ use std::collections::BTreeMap;
 
 use serde_json::Value;
 
+use super::binding::{self, Bindings, ResolvedBinding};
 use super::doc::Effect;
+use super::engine::CapabilityRouter;
 use super::run::RunError;
 
 /// 失败是否允许自动重试。默认 `Never`；只有 provider 明确说「瞬时可重试」
@@ -100,7 +102,7 @@ impl ProviderSet {
         self.providers.get(id).map(|provider| provider.decl())
     }
 
-    pub fn call(
+    pub fn dispatch(
         &mut self,
         id: &str,
         input: &Value,
@@ -113,6 +115,42 @@ impl ProviderSet {
                 format!("provider {id} 没有注册"),
             )),
         }
+    }
+}
+
+/// router：解析 `uses`，按解析结果派发。策略执行在引擎里，provider 集合
+/// 只负责「找实现 + 调一次」。
+impl CapabilityRouter for ProviderSet {
+    fn resolve(&mut self, uses: &str, bindings: &Bindings) -> Result<ResolvedBinding, RunError> {
+        binding::resolve(uses, bindings, self)
+    }
+
+    fn call(
+        &mut self,
+        binding: &ResolvedBinding,
+        input: &Value,
+        ctx: &mut CallContext<'_>,
+    ) -> Result<Value, CallError> {
+        let Some(decl) = self.decl(&binding.provider) else {
+            return Err(CallError::never(
+                "provider_unknown",
+                format!("provider {} 没有注册", binding.provider),
+            ));
+        };
+        if decl.version != binding.version
+            || decl.effect != binding.effect
+            || decl.idempotent != binding.idempotent
+            || decl.stream != binding.stream
+        {
+            return Err(CallError::never(
+                "provider_changed",
+                format!(
+                    "provider {} 在 run 绑定后变了（绑定 {} / effect {:?} / idempotent {} / stream {}）",
+                    binding.provider, binding.version, binding.effect, binding.idempotent, binding.stream
+                ),
+            ));
+        }
+        self.dispatch(&binding.provider, input, ctx)
     }
 }
 
@@ -132,6 +170,7 @@ pub(crate) mod stub {
         decl: ProviderDecl,
         outcomes: VecDeque<Result<Value, CallError>>,
         chunks: Vec<Value>,
+        ignore_sink_errors: bool,
         calls: Rc<RefCell<Vec<Value>>>,
         deadlines: Rc<RefCell<Vec<Option<u64>>>>,
     }
@@ -145,6 +184,7 @@ pub(crate) mod stub {
                 decl,
                 outcomes: outcomes.into(),
                 chunks: Vec::new(),
+                ignore_sink_errors: false,
                 calls: Rc::new(RefCell::new(Vec::new())),
                 deadlines: Rc::new(RefCell::new(Vec::new())),
             }
@@ -156,6 +196,12 @@ pub(crate) mod stub {
 
         pub fn with_chunks(mut self, chunks: Vec<Value>) -> ScriptedProvider {
             self.chunks = chunks;
+            self
+        }
+
+        /// 模拟一个不检查 sink 返回值的 provider。
+        pub fn ignoring_sink_errors(mut self) -> ScriptedProvider {
+            self.ignore_sink_errors = true;
             self
         }
 
@@ -179,10 +225,13 @@ pub(crate) mod stub {
             self.deadlines.borrow_mut().push(ctx.deadline_ms);
             for chunk in self.chunks.clone() {
                 if let Some(sink) = ctx.sink.as_mut() {
-                    (*sink)(chunk).map_err(|error| CallError {
-                        error,
-                        retry: Retry::Never,
-                    })?;
+                    let result = (*sink)(chunk);
+                    if !self.ignore_sink_errors {
+                        result.map_err(|error| CallError {
+                            error,
+                            retry: Retry::Never,
+                        })?;
+                    }
                 }
             }
             self.outcomes.pop_front().unwrap_or_else(|| {

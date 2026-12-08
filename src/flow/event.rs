@@ -4,7 +4,9 @@
 //! `seq`/`at` 由 journal 盖章，这里只定义形状；事件是 run 的唯一事实源，
 //! run 视图由 [`crate::flow::run::project`] 从事件重建。
 //!
-//! P1-A 进行中：执行循环接入前非 test 构建允许暂时未用；接线完成后删除豁免。
+//! 事件是 run 的唯一事实源；P1-C 增加了 `run.bound` 与
+//! `node.attempt_failed`。非 test 构建仍只由测试驱动，P4 接线后删除
+//! `mod.rs` 的 dead-code 豁免（#726）。
 
 use std::collections::BTreeMap;
 

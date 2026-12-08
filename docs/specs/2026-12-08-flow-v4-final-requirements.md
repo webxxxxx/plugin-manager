@@ -168,9 +168,9 @@ run 记录只是 journal 的物化视图，不是第二份真相。
 
 - bindings 形状是 `{"<capability>@<major>": {"provider": "<provider id>"}}`，严格解析；P5 之前不做 fallback 与健康替换。
 - run 起点一次解析全部 `uses`（含 nested body），先写 `run.bound`（barrier）再写 `run.started`；缺失、provider 未注册或契约不符在写事件前拒绝，run 留在 `queued`，不落默认 provider。
-- 同一 IR 换 provider 只改 bindings；run 飞行中不替换，恢复只读 `run.bound`。
-- `retry.attempts` 是总派发次数；只有只读或幂等写可以自动重试，非幂等写的 `retry.attempts > 1` 在 run 起点拒绝。
-- `timeout` 是协作式 deadline（provider 负责中止）；`cache` 只读、非 stream、单值 ≤1 MiB、只活在这次 `engine::run` 调用里；`stream` 沿用 v1 的 collect/fold 形状。
+- 同一 IR 换 provider 只改 bindings；run 飞行中不替换，恢复只读 `run.bound`，派发前核对 live provider 声明与绑定一致（不一致 fail closed）。
+- `retry.attempts` 是节点整个生命周期内的总派发次数；只有只读或幂等写可以自动重试，非幂等写的 `retry.attempts > 1` 在 run 起点拒绝。
+- `timeout` 是协作式 deadline（provider 负责中止），引擎在返回后还会检查一次，已过点按 timeout 失败；`cache` 只读、非 stream、单值 ≤1 MiB、只活在这次 `engine::run` 调用里；`stream` 沿用 v1 的 collect/fold 形状。
 - 崩溃恢复：in-flight 只读/幂等写重派发；非幂等写留在 `paused(interrupted)` 等 P3。
 - 破坏性：没有 `run.bound` 的旧 P1-A paused run 不能续跑，显式拒绝、不迁移。
 

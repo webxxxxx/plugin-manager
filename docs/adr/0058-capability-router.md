@@ -51,6 +51,9 @@ v1 已有同一组语义（`Retry` 安全门、step cache、`stream` collect/fol
 - 解析结果写一条 `run.bound`（barrier），然后才是 `run.started`。
 - 恢复只读 `run.bound`，不重新访问注册表；`run.queued` 里的原始 bindings 只作
   审计与首次解析输入。
+- 派发前还会核对 live provider 的声明与 `run.bound` 一致（`version` /
+  `effect` / `idempotent` / `stream`）；不一致就 fail closed
+  （`provider_changed`），不按新实现继续，也不把它当成一次可重试失败。
 - P1-A 写下的 journal 没有 `run.bound`。这类 paused run 续跑时显式拒绝
   （`binding_missing`），不迁移、不猜默认值。
 
@@ -58,9 +61,9 @@ v1 已有同一组语义（`Retry` 安全门、step cache、`stream` collect/fol
 
 | 策略 | 口径 |
 |---|---|
-| `retry.attempts` | 总派发次数（含第一次）；缺省 1。每次派发写 `node.started`，中间失败写 `node.attempt_failed` |
+| `retry.attempts` | 这条节点整个生命周期内的总派发次数（含第一次）；缺省 1。每次派发写 `node.started`，中间失败写 `node.attempt_failed`；恢复时的 in-flight 重派发不重置预算，预算已用尽时只允许那一次 |
 | `retry.backoff_ms` | 两次派发之间由 `Clock::sleep` 等待；测试注入假时钟 |
-| `timeout_secs` | **协作式**：引擎把绝对 `deadline_ms` 交给 provider，provider 负责在调用内部中止。同步调用没有抢占，引擎不会在 provider 返回后再把成功改判成超时 |
+| `timeout_secs` | **协作式 + 事后兜底**：引擎把绝对 `deadline_ms` 交给 provider，provider 负责在调用内部中止；返回时已过点则记 `timeout` 失败并走安全门。同步调用没有抢占，provider 仍应自己早停 |
 | `cache` | 只读、非 stream、单值 ≤1 MiB；key = provider + version + 规范化输入；条目只活在这次 `engine::run` 调用里（缓存是派生数据，不是事实源） |
 | `stream` | 沿用 v1 形状：默认 `collect`（有界数组），`fold` 用 `/acc` + `/chunk` 两个表达式；折叠值替代 provider 的最终 reply，再走节点 `out` 映射；每次 attempt 重置 |
 | `gate` | 不在 P1-C；run 起点以 `Unsupported` 拒绝，归 P3 |
@@ -77,7 +80,8 @@ v1 已有同一组语义（`Retry` 安全门、step cache、`stream` collect/fol
   递增）；非幂等写 → 保持 `paused(interrupted)`，不自动重跑，等 P3 的人工
   retry/fail。
 - 失败是否可重试由 provider 的 `CallError::retry` 给出；确定性失败（stream
-  溢出、fold 表达式错）永远不重试。
+  溢出、fold 表达式错）永远不重试。provider 即使忽略 sink 的错误、返回成功，
+  引擎也按收集器记住的第一个确定性失败处理。
 
 ### 5. 事件
 

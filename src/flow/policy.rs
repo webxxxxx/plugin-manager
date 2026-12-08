@@ -70,17 +70,17 @@ pub struct CachePlan {
 }
 
 /// 把 IR 声明编译成有效策略，并拒绝与 provider 契约冲突的组合。
-pub fn compile(policy: &Policy, target: &ResolvedBinding) -> Result<CompiledPolicy, RunError> {
+pub fn compile(policy: &Policy, binding: &ResolvedBinding) -> Result<CompiledPolicy, RunError> {
     let attempts = policy
         .retry
         .map(|retry| u32::from(retry.attempts.unwrap_or(1)).max(1))
         .unwrap_or(1);
-    if attempts > 1 && !target.retry_safe() {
+    if attempts > 1 && !binding.retry_safe() {
         return Err(RunError {
             class: CLASS_RETRY_UNSAFE.into(),
             detail: format!(
                 "provider {} 是非幂等写，不能自动重试（attempts = {attempts}）",
-                target.provider
+                binding.provider
             ),
         });
     }
@@ -88,12 +88,12 @@ pub fn compile(policy: &Policy, target: &ResolvedBinding) -> Result<CompiledPoli
     let stream = match &policy.stream {
         None => None,
         Some(value) => {
-            if !target.stream {
+            if !binding.stream {
                 return Err(RunError {
                     class: CLASS_STREAM_UNSUPPORTED.into(),
                     detail: format!(
                         "provider {} 没有声明 stream，不能声明 stream 策略",
-                        target.provider
+                        binding.provider
                     ),
                 });
             }
@@ -103,10 +103,10 @@ pub fn compile(policy: &Policy, target: &ResolvedBinding) -> Result<CompiledPoli
     let cache = match policy.cache.as_ref() {
         None => None,
         Some(cache) => {
-            if target.effect == Effect::Write {
+            if binding.effect == Effect::Write {
                 return Err(RunError {
                     class: CLASS_CACHE_UNSAFE.into(),
-                    detail: format!("provider {} 是写能力，不能缓存", target.provider),
+                    detail: format!("provider {} 是写能力，不能缓存", binding.provider),
                 });
             }
             if stream.is_some() {
@@ -178,44 +178,14 @@ impl CallCache {
 
 /// 缓存 key：provider + 版本 + 规范化后的输入。对象键排序，保证同一输入
 /// 在两次序列化里得到同一个 key。
-pub fn cache_key(target: &ResolvedBinding, input: &Value) -> String {
+pub fn cache_key(binding: &ResolvedBinding, input: &Value) -> String {
     let mut key = String::with_capacity(64);
-    key.push_str(&target.provider);
+    key.push_str(&binding.provider);
     key.push('\u{1f}');
-    key.push_str(&target.version);
+    key.push_str(&binding.version);
     key.push('\u{1f}');
-    canonical_json(input, &mut key);
+    key.push_str(&input.to_string());
     key
-}
-
-fn canonical_json(value: &Value, out: &mut String) {
-    match value {
-        Value::Object(map) => {
-            out.push('{');
-            let mut keys: Vec<&String> = map.keys().collect();
-            keys.sort();
-            for (index, key) in keys.into_iter().enumerate() {
-                if index > 0 {
-                    out.push(',');
-                }
-                out.push_str(&Value::String(key.clone()).to_string());
-                out.push(':');
-                canonical_json(&map[key], out);
-            }
-            out.push('}');
-        }
-        Value::Array(items) => {
-            out.push('[');
-            for (index, item) in items.iter().enumerate() {
-                if index > 0 {
-                    out.push(',');
-                }
-                canonical_json(item, out);
-            }
-            out.push(']');
-        }
-        scalar => out.push_str(&scalar.to_string()),
-    }
 }
 
 #[cfg(test)]
@@ -316,13 +286,13 @@ mod tests {
 
     #[test]
     fn the_cache_key_ignores_object_key_order_but_tracks_the_provider() {
-        let target = read();
+        let binding = read();
         let first = json!({"a": 1, "b": {"c": 2, "d": 3}});
         let second = json!({"b": {"d": 3, "c": 2}, "a": 1});
-        assert_eq!(cache_key(&target, &first), cache_key(&target, &second));
-        let mut other = target.clone();
+        assert_eq!(cache_key(&binding, &first), cache_key(&binding, &second));
+        let mut other = binding.clone();
         other.provider = "test:other".into();
-        assert_ne!(cache_key(&target, &first), cache_key(&other, &first));
+        assert_ne!(cache_key(&binding, &first), cache_key(&other, &first));
     }
 
     #[test]

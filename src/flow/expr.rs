@@ -255,7 +255,7 @@ fn operands<const N: usize>(
         parsed.push(Expr::parse(item)?);
     }
     // 长度已在上面校验。
-    Ok(parsed.try_into().ok().expect("operand count was checked"))
+    Ok(parsed.try_into().expect("operand count was checked"))
 }
 
 /// 求值作用域。`/nodes/<id>/out` 读的是调用方给进 `nodes` 的节点输出。
@@ -321,6 +321,27 @@ impl std::error::Error for EvalError {}
 pub fn eval(expr: &Expr, scope: &Scope<'_>) -> Result<Value, EvalError> {
     let mut budget = Budget { steps: 0 };
     eval_with(expr, scope, &mut budget)
+}
+
+/// `stream.fold` 的求值作用域：只读 `/acc` 与 `/chunk`，其它根不可见。
+pub fn eval_fold(
+    expression: &Expr,
+    acc: Option<&Value>,
+    chunk: &Value,
+) -> Result<Value, EvalError> {
+    static NULL: Value = Value::Null;
+    static NO_CONSTS: BTreeMap<String, Value> = BTreeMap::new();
+    static NO_NODES: BTreeMap<String, Value> = BTreeMap::new();
+    let scope = Scope {
+        input: &NULL,
+        params: &NULL,
+        consts: &NO_CONSTS,
+        nodes: &NO_NODES,
+        reply: None,
+        acc,
+        chunk: Some(chunk),
+    };
+    eval(expression, &scope)
 }
 
 struct Budget {
@@ -494,7 +515,7 @@ fn resolve(tokens: &[String], scope: &Scope<'_>) -> Result<Value, EvalError> {
     }
 }
 
-fn walk<'a>(value: &'a Value, tokens: &[String], root: &str) -> Result<Value, EvalError> {
+fn walk(value: &Value, tokens: &[String], root: &str) -> Result<Value, EvalError> {
     let mut current = value;
     for token in tokens {
         current = match current {

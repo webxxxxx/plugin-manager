@@ -6,11 +6,9 @@
 //!
 //! 事件通道本身不改变完成语义（ADR-0013）：这里只折叠，不把块写进 journal。
 
-use std::collections::BTreeMap;
-
 use serde_json::Value;
 
-use super::expr::{self, Expr, Scope};
+use super::expr::{self, Expr};
 use super::run::RunError;
 
 /// `stream` 声明本身不合法（加载期应已拒绝，运行期再兜一次）。
@@ -25,25 +23,11 @@ const MAX_MAX_EVENTS: usize = 65536;
 const DEFAULT_MAX_BYTES: usize = 1024 * 1024;
 const MAX_VALUE_BYTES: usize = 1024 * 1024;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Mode {
-    Collect,
-    Fold,
-}
-
 /// 解析后的 `stream` 策略。
 #[derive(Clone, Debug, PartialEq)]
-pub struct StreamPolicy {
-    mode: Mode,
-    max_events: usize,
-    max_bytes: usize,
-    fold: Option<Fold>,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-struct Fold {
-    acc: Expr,
-    chunk: Expr,
+pub enum StreamPolicy {
+    Collect { max_events: usize, max_bytes: usize },
+    Fold { acc: Expr, chunk: Expr },
 }
 
 impl StreamPolicy {
@@ -57,11 +41,11 @@ impl StreamPolicy {
                 return Err(invalid(format!("stream 不认识的字段 {key:?}")));
             }
         }
-        let mode = match object.get("mode") {
-            None => "collect",
+        let fold_mode = match object.get("mode") {
+            None => false,
             Some(Value::String(mode)) => match mode.as_str() {
-                "collect" => "collect",
-                "fold" => "fold",
+                "collect" => false,
+                "fold" => true,
                 other => {
                     return Err(invalid(format!(
                         "stream.mode 只能是 collect/fold，收到 {other:?}"
@@ -70,15 +54,13 @@ impl StreamPolicy {
             },
             Some(_) => return Err(invalid("stream.mode 必须是字符串")),
         };
-        if mode == "collect" {
+        if !fold_mode {
             if object.contains_key("fold") {
                 return Err(invalid("collect 不接受 fold"));
             }
-            return Ok(StreamPolicy {
-                mode: Mode::Collect,
+            return Ok(StreamPolicy::Collect {
                 max_events: number(object, "max_events", DEFAULT_MAX_EVENTS, 1, MAX_MAX_EVENTS)?,
                 max_bytes: number(object, "max_bytes", DEFAULT_MAX_BYTES, 1, MAX_VALUE_BYTES)?,
-                fold: None,
             });
         }
         if object.contains_key("max_events") || object.contains_key("max_bytes") {
@@ -103,12 +85,7 @@ impl StreamPolicy {
             .get("chunk")
             .ok_or_else(|| invalid("fold 缺少 chunk"))
             .and_then(|value| expr(value).map_err(|error| invalid(error.detail)))?;
-        Ok(StreamPolicy {
-            mode: Mode::Fold,
-            max_events: 0,
-            max_bytes: 0,
-            fold: Some(Fold { acc, chunk }),
-        })
+        Ok(StreamPolicy::Fold { acc, chunk })
     }
 
     /// 每次 attempt 一个新的收集器；上一次 attempt 的累加值不继承。
@@ -165,12 +142,15 @@ pub struct Collector<'a> {
 impl Collector<'_> {
     /// 收到一个 data 块。返回错误时 provider 必须中止并原样失败。
     pub fn push(&mut self, chunk: Value) -> Result<(), RunError> {
-        match self.policy.mode {
-            Mode::Collect => {
-                if self.items.len() + 1 > self.policy.max_events {
+        match self.policy {
+            StreamPolicy::Collect {
+                max_events,
+                max_bytes,
+            } => {
+                if self.items.len() + 1 > *max_events {
                     return Err(RunError {
                         class: CLASS_OVERFLOW.into(),
-                        detail: format!("collect 超过 {} 个块", self.policy.max_events),
+                        detail: format!("collect 超过 {max_events} 个块"),
                     });
                 }
                 let size = serde_json::to_vec(&chunk)
@@ -179,26 +159,24 @@ impl Collector<'_> {
                 let separator = if self.items.is_empty() { 0 } else { 1 };
                 self.items.push(chunk);
                 self.bytes += size + separator;
-                if self.bytes > self.policy.max_bytes {
+                if self.bytes > *max_bytes {
                     return Err(RunError {
                         class: CLASS_OVERFLOW.into(),
-                        detail: format!("collect 超过 {} 字节", self.policy.max_bytes),
+                        detail: format!("collect 超过 {max_bytes} 字节"),
                     });
                 }
                 Ok(())
             }
-            Mode::Fold => self.fold(chunk),
+            StreamPolicy::Fold {
+                acc,
+                chunk: chunk_expr,
+            } => self.fold(acc, chunk_expr, chunk),
         }
     }
 
-    fn fold(&mut self, chunk: Value) -> Result<(), RunError> {
-        let fold = self
-            .policy
-            .fold
-            .as_ref()
-            .expect("Mode::Fold 一定有 fold 表达式");
-        let mapped = self.evaluate(&fold.chunk, Some(&chunk))?;
-        let next = self.evaluate(&fold.acc, Some(&mapped))?;
+    fn fold(&mut self, acc_expr: &Expr, chunk_expr: &Expr, chunk: Value) -> Result<(), RunError> {
+        let mapped = self.evaluate(chunk_expr, Some(&chunk))?;
+        let next = self.evaluate(acc_expr, Some(&mapped))?;
         let size = serde_json::to_vec(&next)
             .map_err(|error| invalid(format!("fold acc 无法序列化：{error}")))?
             .len();
@@ -213,19 +191,12 @@ impl Collector<'_> {
     }
 
     fn evaluate(&self, expression: &Expr, chunk: Option<&Value>) -> Result<Value, RunError> {
-        let null = Value::Null;
-        let consts = BTreeMap::new();
-        let nodes = BTreeMap::new();
-        let scope = Scope {
-            input: &null,
-            params: &null,
-            consts: &consts,
-            nodes: &nodes,
-            reply: None,
-            acc: self.acc.as_ref(),
-            chunk,
-        };
-        expr::eval(expression, &scope).map_err(|error| RunError {
+        expr::eval_fold(
+            expression,
+            self.acc.as_ref(),
+            chunk.expect("fold 一定有当前块"),
+        )
+        .map_err(|error| RunError {
             class: CLASS_FOLD.into(),
             detail: error.detail,
         })
@@ -233,9 +204,9 @@ impl Collector<'_> {
 
     /// 折叠结果：collect 是数组（空流 `[]`），fold 是累加值（空流 `null`）。
     pub fn finish(self) -> Value {
-        match self.policy.mode {
-            Mode::Collect => Value::Array(self.items),
-            Mode::Fold => self.acc.unwrap_or(Value::Null),
+        match self.policy {
+            StreamPolicy::Collect { .. } => Value::Array(self.items),
+            StreamPolicy::Fold { .. } => self.acc.unwrap_or(Value::Null),
         }
     }
 }
@@ -288,9 +259,15 @@ mod tests {
     #[test]
     fn an_empty_stream_object_means_bounded_collect() {
         let policy = collect(json!({}));
-        assert_eq!(policy.mode, Mode::Collect);
-        assert_eq!(policy.max_events, DEFAULT_MAX_EVENTS);
-        assert_eq!(policy.max_bytes, DEFAULT_MAX_BYTES);
+        let StreamPolicy::Collect {
+            max_events,
+            max_bytes,
+        } = policy
+        else {
+            panic!("collect");
+        };
+        assert_eq!(max_events, DEFAULT_MAX_EVENTS);
+        assert_eq!(max_bytes, DEFAULT_MAX_BYTES);
     }
 
     #[test]
