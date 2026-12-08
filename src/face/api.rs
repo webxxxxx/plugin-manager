@@ -53,6 +53,9 @@ use super::support::{self, CallBudget};
 #[derive(Clone, Copy)]
 enum HandlerKind {
     Response(fn(&ApiFace, &ApiCall<'_>) -> Response),
+    /// 整块响应要到之后才知道长度（文件流）时用：handler 直接交回
+    /// `Exchange::Stream`，不把文件读进内存。
+    Stream(fn(&ApiFace, &ApiCall<'_>) -> Exchange),
 }
 
 /// Everything a handler needs from the matched request. This is the one place

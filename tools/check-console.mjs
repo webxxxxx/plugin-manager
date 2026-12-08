@@ -3873,6 +3873,27 @@ const CHECKS = [
     },
   },
   {
+    id: "run-blob-output-shows-preview",
+    run(page) {
+      const nodes = functionBody(page, "runNodes");
+      for (const needle of ["node.blob", "node.preview", "fullOutputButton(run, node.blob)"]) {
+        if (!nodes.includes(needle)) throw new Error("节点输出没有走 blob 投影：" + needle);
+      }
+      const result = functionBody(page, "runResult");
+      for (const needle of ["run.blob", "run.preview", "fullOutputButton(run, run.blob)"]) {
+        if (!result.includes(needle)) throw new Error("run 输出没有走 blob 投影：" + needle);
+      }
+      const open = functionBody(page, "openFullOutput");
+      for (const needle of ["/blobs/", "blobDigest(blob)", "encodeURIComponent(digest)"]) {
+        if (!open.includes(needle)) throw new Error("完整输出没有走 /blobs 端点：" + needle);
+      }
+      return "blob 投影只显示 preview，完整输出按需从 run 的 /blobs 端点读取";
+    },
+    mutate(page) {
+      return page.replace("fullOutputButton(run, node.blob)", "fullOutputButton(run, null)");
+    },
+  },
+  {
     id: "flow-start-dialog-builds-params-and-bindings",
     run(page) {
       const open = functionBody(page, "openRunDialog");

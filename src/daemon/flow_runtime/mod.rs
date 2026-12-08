@@ -39,7 +39,7 @@ use crate::flow::feed::Hub;
 use crate::flow::journal::{JournalConfig, JournalStore};
 use crate::flow::loader;
 use crate::flow::policy::{Clock, SystemClock};
-use crate::flow::run::{PauseReason, RunError, RunStatus, RunView};
+use crate::flow::run::{PauseReason, RunError, RunStatus, RunView, VIEW_PREVIEW_BUDGET_BYTES};
 use crate::flow::runlog::{LogError, RunLog};
 use crate::flow::store::{FlowStore, StoreError};
 use crate::flow::trigger::{self, TriggerPlan};
@@ -185,12 +185,24 @@ impl FlowRuntime {
     pub fn new(config: &Config, wake: Arc<Wake>, hub: Arc<Hub>) -> FlowRuntime {
         let journal = JournalStore::new(
             &config.paths.flow_runs_dir(),
-            JournalConfig::from(config.flow.journal),
+            JournalConfig::from_flow(&config.flow),
         );
         let flows_dir = config.paths.flows_dir.clone();
         let flows = FlowStore::new(flows_dir.clone());
         // 编排日志打开失败只告警，不阻断启动（与 v1 同一条 fail-open 口径）。
         let log = log::FlowLog::open(&config.paths.logs_dir, &config.limits);
+        // 启动清扫：没有 journal 文件的 run 目录（旧删除顺序/掉电留下的
+        // blob 孤儿）再也无法被引用。此时还没有 active run。
+        let swept = journal.sweep_orphan_run_dirs(&std::collections::BTreeSet::new());
+        if !swept.is_empty() {
+            record(
+                Level::Warn,
+                &format!(
+                    "flow: 启动清扫 {} 个没有 journal 的孤儿 run 目录",
+                    swept.len()
+                ),
+            );
+        }
         let (worker_requests, requests) = mpsc::channel();
         FlowRuntime {
             journal,
@@ -658,10 +670,13 @@ impl FlowRuntime {
 
     /// active 优先；已结束的从 journal 重放。
     pub fn view(&self, run: &str) -> Option<RunView> {
-        if let Some(active) = self.runs.get(run) {
-            return Some(lock(&active.view).clone());
-        }
-        crate::flow::runlog::replay(&self.journal, run).ok()
+        let mut view = match self.runs.get(run) {
+            Some(active) => lock(&active.view).clone(),
+            None => crate::flow::runlog::replay(&self.journal, run).ok()?,
+        };
+        // 本机管理帧预算：节点 preview 合计不能把整份视图推出 1 MiB。
+        view.trim_previews(VIEW_PREVIEW_BUDGET_BYTES);
+        Some(view)
     }
 
     /// `flow.runs.input`：起跑时留下的完整输入（`run.queued` 的原样投影）。
@@ -685,10 +700,11 @@ impl FlowRuntime {
         let mut rows: Vec<RunView> = Vec::new();
         let mut seen = std::collections::BTreeSet::new();
         for (run, active) in self.runs.iter().rev() {
-            let view = lock(&active.view).clone();
+            let mut view = lock(&active.view).clone();
             if matches!(flow, Some(flow) if view.flow != flow) {
                 continue;
             }
+            view.trim_previews(VIEW_PREVIEW_BUDGET_BYTES);
             seen.insert(run.clone());
             rows.push(view);
         }
@@ -699,12 +715,13 @@ impl FlowRuntime {
             if seen.contains(&run) {
                 continue;
             }
-            let Ok(view) = crate::flow::runlog::replay(&self.journal, &run) else {
+            let Ok(mut view) = crate::flow::runlog::replay(&self.journal, &run) else {
                 continue;
             };
             if matches!(flow, Some(flow) if view.flow != flow) {
                 continue;
             }
+            view.trim_previews(VIEW_PREVIEW_BUDGET_BYTES);
             rows.push(view);
         }
         rows.truncate(limit);
@@ -884,10 +901,16 @@ impl FlowRuntime {
         if let Some(active) = self.runs.remove(run) {
             let _ = active.handle.join();
         }
-        let removed = self
-            .journal
-            .remove(run)
-            .map_err(|error| ControlError::Io(error.to_string()))?;
+        let removed = match self.journal.remove(run) {
+            Ok(removed) => removed,
+            Err(error) => {
+                let detail =
+                    format!("run {run}: 删除运行数据失败，保留 journal 与文档快照：{error}");
+                record(Level::Warn, &detail);
+                self.log.line(Level::Warn, &detail);
+                return Err(ControlError::Io(error.to_string()));
+            }
+        };
         let _ = std::fs::remove_file(self.pinned_path(run));
         self.hub.forget(run);
         if !removed {
@@ -1109,7 +1132,11 @@ impl FlowRuntime {
 
     /// 起跑失败时把刚建的 journal 清掉，不留一条永远 queued 的 run。
     fn discard(&mut self, run: &str) {
-        let _ = self.journal.remove(run);
+        if let Err(error) = self.journal.remove(run) {
+            let detail = format!("run {run}: 起跑失败后清理运行数据失败：{error}");
+            record(Level::Warn, &detail);
+            self.log.line(Level::Warn, &detail);
+        }
         let _ = std::fs::remove_file(self.pinned_path(run));
     }
 

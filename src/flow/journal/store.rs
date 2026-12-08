@@ -44,6 +44,11 @@ impl JournalStore {
         &self.root
     }
 
+    /// 输出内联上限（#798）：投影在 `RunLog` 里做，阈值与 journal 配置同源。
+    pub fn output_inline_bytes(&self) -> usize {
+        self.config.output_inline_bytes
+    }
+
     /// 打开一条 run 的写入端；没有 journal 时建立 meta 与第一段。
     pub fn writer(&self, run: &str) -> Result<JournalWriter, Error> {
         valid_run_id(run)?;
@@ -171,10 +176,15 @@ impl JournalStore {
         runs
     }
 
-    /// 删除一条 run 的全部文件（meta、snapshot、段）；返回是否删掉了东西。
+    /// 删除一条 run 的全部文件（meta、snapshot、段）与输出 blob；返回是否删掉了东西。
+    ///
+    /// 顺序是**先 blob 后 journal**：blob 删失败就中止，journal 与已引用的 blob
+    /// 都原样保留，run 仍然可读；反过来先删 journal 会在 blob 删不掉时留下一个
+    /// 没有 journal 的孤儿目录（引用已经不存在，谁也读不到它）。删 journal 文件
+    /// 失败会把错误交回调用方写日志，不会静默留下半删状态。
     pub fn remove(&self, run: &str) -> Result<bool, Error> {
         valid_run_id(run)?;
-        let mut removed = false;
+        let mut removed = self.remove_blobs(run)?;
         for path in self.files(run) {
             match fs::remove_file(&path) {
                 Ok(()) => removed = true,
@@ -186,7 +196,7 @@ impl JournalStore {
     }
 
     /// 这条 run 在根目录里的文件；只认三种命名，`run` 里带点也不会误删邻居。
-    fn files(&self, run: &str) -> Vec<PathBuf> {
+    pub(super) fn files(&self, run: &str) -> Vec<PathBuf> {
         let Ok(dir) = fs::read_dir(&self.root) else {
             return Vec::new();
         };
@@ -254,6 +264,14 @@ pub struct JournalWriter {
 impl JournalWriter {
     pub fn next_seq(&self) -> u64 {
         self.next_seq
+    }
+
+    /// 单条事件的序列化上限；从 meta 读，身份在 run 创建时固定。
+    ///
+    /// `RunLog` 用它校验内联投影：可配置的 `flow_output_inline_bytes` 不能大过
+    /// 事件信封，否则 `node.succeeded` 会写不进去，run 卡在 journal 不可写。
+    pub fn max_event_bytes(&self) -> usize {
+        self.max_event_bytes
     }
 
     /// 追加一条事件，返回带着 seq/at 的完整事件（调用方用它更新投影）。
@@ -528,7 +546,10 @@ fn write_meta(root: &Path, meta: &Meta) -> Result<(), Error> {
 }
 
 /// 原子替换：唯一临时文件 → fsync → rename（Unix 同时 fsync 父目录）。
-fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+///
+/// blob 写入也走这里（[`JournalStore::put_blob`]）：事件里的 blob 引用会随
+/// journal fsync，blob 文件必须用同样的落盘强度，掉电后才不会悬空。
+pub(super) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let parent = path
         .parent()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no parent directory"))?;

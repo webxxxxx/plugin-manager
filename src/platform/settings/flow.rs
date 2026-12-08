@@ -51,6 +51,11 @@ pub const JOURNAL_MAX_EVENTS_DEFAULT: u64 = 50_000;
 pub const JOURNAL_MAX_BYTES_DEFAULT: u64 = 64 * 1024 * 1024;
 /// 单条 journal 事件的序列化字节默认上限（#792）。
 pub const JOURNAL_MAX_EVENT_BYTES_DEFAULT: u64 = 64 * 1024;
+/// 节点/run 输出内联进事件的默认字节上限（#798）。超过就写内容寻址 blob，
+/// 事件只留 `sha256:` 引用与 8 KiB preview；0 表示「一律 blob」。
+pub const OUTPUT_INLINE_BYTES_DEFAULT: u64 = 8 * 1024;
+/// `flow_output_inline_bytes` 的配置上限；再大就退回把大对象塞进事件。
+pub const OUTPUT_INLINE_BYTES_MAX: u64 = 1024 * 1024;
 /// 一次表达式求值的步数默认上限（#792）。
 pub const EVAL_MAX_OPS_DEFAULT: usize = 100_000;
 /// 集合算子一次处理的项数默认上限（#792）。
@@ -60,7 +65,8 @@ pub const EVAL_MAX_REDUCE_BYTES_DEFAULT: usize = 1024 * 1024;
 
 /// journal 的 fsync 与上限（#691）。`max_events`/`max_bytes` 为 0 表示不限；
 /// `max_bytes` 只算 journal segments，不算 blob。`max_event_bytes` 是单条事件
-/// 的序列化上限（#792：节点输出超过 64 KiB 时聚合样例需要调高它）。
+/// 的序列化上限（#792）；节点/run 输出超过 `flow_output_inline_bytes` 后走
+/// blob（#798），事件只剩 preview + 引用，所以它通常不必调高。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct JournalSettings {
     pub fsync: JournalFsync,
@@ -111,6 +117,10 @@ pub struct FlowSettings {
     pub max_runs: usize,
     /// journal 的 fsync 与上限（#691）。
     pub journal: JournalSettings,
+    /// 输出内联上限（#798）：序列化后超过它的节点/run 输出写 blob，
+    /// 事件与视图只留引用 + preview。0 = 一律 blob。它不保证事件放得下：
+    /// 投影还会按 `max_event_bytes` 校验真实事件大小，放不下改走 blob。
+    pub output_inline_bytes: usize,
     /// 表达式求值上限（#792）；`submit`/`signal` 等控制动作走同一份。
     pub eval: EvalSettings,
 }
@@ -134,6 +144,9 @@ impl Settings {
                     .flow_journal_max_event_bytes
                     .unwrap_or(JournalSettings::default().max_event_bytes),
             },
+            output_inline_bytes: self
+                .flow_output_inline_bytes
+                .unwrap_or(OUTPUT_INLINE_BYTES_DEFAULT) as usize,
             eval: EvalSettings {
                 max_ops: self.flow_eval_max_ops.unwrap_or(eval.max_ops),
                 max_collection_items: self
@@ -157,6 +170,7 @@ pub(super) fn is_key(key: &str) -> bool {
             | "flow_journal_max_bytes"
             | "flow_journal_on_exceed"
             | "flow_journal_max_event_bytes"
+            | "flow_output_inline_bytes"
             | "flow_eval_max_ops"
             | "flow_eval_max_collection_items"
             | "flow_eval_max_reduce_bytes"
@@ -226,6 +240,10 @@ pub(super) fn parse(
         // `node.succeeded` 落 journal；默认 64 KiB，按单节点输出规模调高。
         "flow_journal_max_event_bytes" => parse_range(value, key, index, 1, 16_777_216)
             .map(|value| settings.flow_journal_max_event_bytes = Some(value)),
+        // #798：输出 blob 投影的内联上限。0 是合法值（一律 blob），上限 1 MiB；
+        // 部署档位会在这个区间内再夹一次。
+        "flow_output_inline_bytes" => parse_range(value, key, index, 0, OUTPUT_INLINE_BYTES_MAX)
+            .map(|value| settings.flow_output_inline_bytes = Some(value)),
         "flow_journal_on_exceed" => match JournalOnExceed::parse(value) {
             Some(action) => {
                 settings.flow_journal_on_exceed = Some(action);

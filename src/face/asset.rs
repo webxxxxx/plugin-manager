@@ -76,6 +76,36 @@ impl AssetStream {
         AssetStream::file(headers, path, metadata, None, head_only)
     }
 
+    /// 内容寻址的输出 blob（#798）：固定 `application/json`、`no-store`，
+    /// 不走条件 GET；整份响应交给 `SendFile`，不把大对象读进内存。
+    pub(crate) fn json_blob(path: &Path, metadata: &fs::Metadata) -> AssetStream {
+        let file = match fs::File::open(path) {
+            Ok(file) => file,
+            Err(error) => {
+                return AssetStream::error(500, "internal", &format!("open output blob: {error}"))
+            }
+        };
+        let length = metadata.len();
+        let head = http::response_head(
+            200,
+            "application/json",
+            &[("Cache-Control".to_string(), "no-store".to_string())],
+            length,
+        );
+        if length == 0 {
+            return AssetStream::response(head);
+        }
+        AssetStream {
+            body: Body::File {
+                head,
+                head_sent: 0,
+                file,
+                offset: 0,
+                length,
+            },
+        }
+    }
+
     fn file(
         headers: &[(String, String)],
         path: &Path,

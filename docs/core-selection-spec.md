@@ -236,7 +236,6 @@ JSON，`schema: 1`（唯一版本；旧线的 1/2/3 分级已合并，见 §1.8 
 - 一套 **JSON-RPC 2.0 + NDJSON** 信封跑三条链路：插件 stdio、`svc`/`mcp` 的 UDS / 命名管道、UI 的 `POST /plugin-ui/{id}/{token}/rpc`。这三条是控制面；HTTP 的 `/mcp` 与 `/api/v1` 是另外两个面（§3.4 / §3.5），不复用 NDJSON 分帧。
 - `svc`/`svcd` 的本地管理通道用 UDS（Unix）/命名管道（Windows）上的 NDJSON，按方法分**两个端点**：`svcd`（载读 + 生命周期：`status` / `start` / `stop` / `restart` / `logs` / `export` / `editconfig --print`）与 `svcd-admin`（载写：`install` / `upgrade` / `uninstall` / `import` / `editconfig` / `enable` / `disable` / `auth`）。端点决定**分派**，不是授权：两个端点都对本地用户开放（Unix 两个 socket 0666；Windows 两条 protected DACL 用同一份 `Acl::shared`；`bind` 非回环的 HTTP 面才要 Bearer）。user mode 的两个端点共用同一条 ACL（当前用户私有）。旧版本遗留的 `<config>/svcd.token` 由启动/安装路径清理。见 [ADR-0043](adr/0043-local-authority-is-not-split-by-endpoint.md)。
 - 帧：UTF-8、LF、禁内嵌换行与 BOM；Windows 二进制模式；单帧上限 1 MiB，超限 = 协议违规，按崩溃路径杀进程。
-  - **勘误（#792）**：本机管理帧（`svc`/`svcd` 的 UDS / 命名管道）自 #792 起上限为 **4 MiB**（`LOCAL_FRAME_MAX`），因为 `flow.runs.get` 投影会同时保留大节点输出与 region 输出；插件 stdio 的 1 MiB 分帧不变。
 - 流控：每插件在途 64、排队 128；超出 `-32000 busy`；单请求默认 30s，超时先发 `notifications/cancelled` 再回错；id 用 svcd 侧单调 u64。
 - 插件 → svcd 只允许响应与通知，不允许发请求（v1 不做双向 RPC）；stdout 只走协议帧，stderr 是行式日志；stdout EOF = 退出。
 - 方法集 v1：`svcd.ping`（必需，就绪探针）、`tools/call`（必需）、`svcd.status`（可选）、`svcd.shutdown`（可选通知；**BusyBox 上不提供**，见 §13-C7）、`notifications/cancelled`、`notifications/message`。

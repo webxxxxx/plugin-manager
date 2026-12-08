@@ -84,6 +84,51 @@ fn run_record(address: &str, run: &str) -> Value {
     request(address, "GET", &format!("/api/v1/runs/{run}"), "", b"").body
 }
 
+/// 一个节点/run 的输出行必须走 blob 投影：不内联完整值，只留引用 + preview。
+fn assert_projected(row: &Value, what: &str) {
+    assert!(
+        row.get("output").is_none() || row["output"].is_null(),
+        "{what} 不应内联完整输出：{row}"
+    );
+    let blob = row
+        .get("blob")
+        .unwrap_or_else(|| panic!("{what} 缺 blob 引用：{row}"));
+    assert!(
+        blob["id"]
+            .as_str()
+            .is_some_and(|id| id.starts_with("sha256:") && id.len() == 7 + 64),
+        "{what} 的 blob id 不是 sha256 引用：{blob}"
+    );
+    let preview = row["preview"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{what} 缺 preview：{row}"));
+    assert!(preview.len() <= 8 * 1024, "{what} 的 preview 超过 8 KiB");
+    assert!(
+        blob["bytes"].as_u64().unwrap_or(0) > preview.len() as u64,
+        "{what} 的完整值应比 preview 长：{blob} / {}",
+        preview.len()
+    );
+}
+
+/// 读一个输出行的完整值：有 blob 引用就 GET `/runs/{id}/blobs/{digest}`，
+/// 否则用内联的 `output`。
+fn read_output(address: &str, run: &str, row: &Value) -> Value {
+    let Some(blob) = row.get("blob") else {
+        return row.get("output").cloned().unwrap_or(Value::Null);
+    };
+    let id = blob["id"].as_str().expect("blob id");
+    let digest = id.strip_prefix("sha256:").unwrap_or(id);
+    let reply = request(
+        address,
+        "GET",
+        &format!("/api/v1/runs/{run}/blobs/{digest}"),
+        "",
+        b"",
+    );
+    assert_eq!(reply.status, 200, "blob {id}: {}", reply.body);
+    reply.body
+}
+
 /// 等一条 run 到达某状态；返回最后一次读到的记录。
 fn wait_for_status(sandbox: &Sandbox, address: &str, run: &str, want: &str) -> Value {
     let last = std::cell::RefCell::new(Value::Null);
@@ -161,29 +206,23 @@ fn write_conf(sandbox: &Sandbox, name: &str, extra: &str) -> std::path::PathBuf 
 }
 
 /// 样例固定用 server 档和 2 GiB 内存预算：档位会夹取 `flow_eval_*` 与
-/// journal 上限，不钉住档位就会随宿主内存变化（1 MiB 文件输出需要更大的
-/// 单事件上限）。
+/// journal 上限，不钉住档位就会随宿主内存变化。
 const SAMPLE_PROFILE: &str = "profile = server\nmem_budget_bytes = 2147483648\n";
 
-/// 固定 server 档（见 [`SAMPLE_PROFILE`]），只调高单条 journal 事件上限：
-/// 默认 64 KiB 放不下读回的 1 MiB 文本。求值上限保持默认，所以 `$split`
-/// 会撞 1000 项上限。
-fn write_event_cap_conf(sandbox: &Sandbox) -> std::path::PathBuf {
-    write_conf(
-        sandbox,
-        "flow-event-cap.conf",
-        &format!("{SAMPLE_PROFILE}flow_journal_max_event_bytes = 4194304\n"),
-    )
+/// 固定 server 档（见 [`SAMPLE_PROFILE`]）。1 MiB 节点输出走输出 blob 投影
+/// （#798），事件里只有 8 KiB preview + `sha256:` 引用，所以不用再调高
+/// `flow_journal_max_event_bytes`。
+fn write_sample_conf(sandbox: &Sandbox) -> std::path::PathBuf {
+    write_conf(sandbox, "flow-sample.conf", SAMPLE_PROFILE)
 }
 
-/// aggregate 走完全程需要的上限：事件上限 + 求值上限。
+/// aggregate 走完全程需要的求值上限；journal 单事件上限保持默认。
 fn write_limits_conf(sandbox: &Sandbox) -> std::path::PathBuf {
     write_conf(
         sandbox,
         "flow-eval-limits.conf",
         &format!(
-            "{SAMPLE_PROFILE}flow_journal_max_event_bytes = 4194304\n\
-             flow_eval_max_ops = 5000000\n\
+            "{SAMPLE_PROFILE}flow_eval_max_ops = 5000000\n\
              flow_eval_max_collection_items = 200000\n"
         ),
     )
@@ -265,15 +304,36 @@ fn the_aggregate_sample_runs_with_the_configured_eval_limits() {
     assert_eq!(finished["nodes"]["sum"]["attempts"], 1);
     assert_eq!(finished["nodes"]["part"]["attempts"], 1);
     assert_eq!(finished["nodes"]["gate"]["attempts"], 1);
+
+    // #798：1 MiB 文本（numbers 节点与包含它的 io region）只以 blob + preview
+    // 出现在 run 视图里；view 整体必须装得下 1 MiB 的本机管理帧。
+    assert_projected(&finished["nodes"]["numbers"], "numbers 节点");
+    assert_projected(&finished["nodes"]["io"], "io region");
+    let numbers = read_output(&address, &run, &finished["nodes"]["numbers"]);
+    assert_eq!(
+        numbers["text"],
+        json!(numbers_text()),
+        "numbers 的 blob 应读回完整的 1 MiB 文本"
+    );
+    let io = read_output(&address, &run, &finished["nodes"]["io"]);
+    assert_eq!(io["numbers"]["text"], json!(numbers_text()));
+    // 小输出（求和结果）仍内联，不制造无意义的 blob。
+    assert_eq!(finished["nodes"]["sum"]["output"], json!(numbers_sum()));
+    assert!(finished["nodes"]["sum"]["blob"].is_null());
+    let view_bytes = serde_json::to_vec(&finished).expect("run view").len();
+    assert!(
+        view_bytes < 1024 * 1024,
+        "run 视图 {view_bytes} 字节，超过 1 MiB 本机管理帧"
+    );
 }
 
 /// 默认求值上限（集合 1000 项）下，同一份样例必须明确失败：证明 daemon 真的把
-/// 配置透传进了引擎，而不是继续用写死的常量。事件上限单独调高，否则会先撞
-/// journal 的单事件上限、测不到求值上限。
+/// 配置透传进了引擎，而不是继续用写死的常量。事件只有 preview + blob 引用，
+/// 不必调高 journal 单事件上限。
 #[test]
 fn the_aggregate_sample_hits_the_default_collection_limit() {
     let mut sandbox = Sandbox::new();
-    let conf = write_event_cap_conf(&sandbox);
+    let conf = write_sample_conf(&sandbox);
     sandbox.start_daemon_with_conf(&conf);
     let address = sandbox.wait_for_http();
     put_aggregate_samples(&address);
@@ -327,6 +387,8 @@ fn a_killed_daemon_recovers_the_aggregate_at_the_human_gate() {
             recovered.body
         );
     }
+    // 重启后的投影仍只有 preview + 引用；blob 目录随 journal 一起恢复。
+    assert_projected(&recovered.body["nodes"]["numbers"], "恢复后的 numbers 节点");
 
     let finished = drive_aggregate_to_success(&sandbox, &address, &run);
     assert_eq!(
@@ -338,6 +400,9 @@ fn a_killed_daemon_recovers_the_aggregate_at_the_human_gate() {
     for node in ["numbers", "list", "sum", "serial", "loop", "part", "gate"] {
         assert_eq!(finished["nodes"][node]["attempts"], 1, "{node}");
     }
+    // 恢复后下游拿到的是完整值：1 MiB 文本仍可按需读回。
+    let numbers = read_output(&address, &run, &finished["nodes"]["numbers"]);
+    assert_eq!(numbers["text"], json!(numbers_text()));
 }
 
 /// in-flight 崩溃窗口：慢调用已经写 `node.started`、还没结算时硬杀。非幂等

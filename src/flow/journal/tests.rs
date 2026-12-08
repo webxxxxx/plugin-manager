@@ -1,12 +1,13 @@
 //! journal 移植后的行为测试（#720）：append/read、重开、compact、截断与失败路径。
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::Write as _;
 
 use serde_json::json;
 
 use super::*;
-use crate::flow::event::{EventKind, NodeStarted, NodeSucceeded, RunQueued, RunSucceeded};
+use crate::flow::event::{BlobRef, EventKind, NodeStarted, NodeSucceeded, RunQueued, RunSucceeded};
 use crate::platform::test_support::TempDir;
 
 const AT: u64 = 1_700_000_000_000;
@@ -63,6 +64,8 @@ fn node_succeeded(node: &str) -> EventKind {
         node: node.into(),
         attempt: 1,
         output: Some(json!({"ok": true})),
+        blob: None,
+        preview: None,
         cached: false,
     })
 }
@@ -70,6 +73,8 @@ fn node_succeeded(node: &str) -> EventKind {
 fn succeeded() -> EventKind {
     EventKind::RunSucceeded(RunSucceeded {
         output: Some(json!({"done": true})),
+        blob: None,
+        preview: None,
         partial: false,
     })
 }
@@ -198,6 +203,7 @@ fn the_event_size_cap_is_fixed_by_the_run_configuration() {
             on_exceed: OnExceed::Pause,
         },
         max_event_bytes: 2 * 1024 * 1024,
+        ..JournalConfig::default()
     };
     let text = "x".repeat(1024 * 1024);
     let kind = || {
@@ -288,4 +294,99 @@ fn a_sequence_gap_is_reported() {
     fs::write(&path, text.replacen("\"seq\":2", "\"seq\":5", 1)).expect("write");
     let read = store.read("r-1").expect("read");
     assert_eq!(read.gap.map(|gap| (gap.from, gap.to)), Some((2, 4)));
+}
+
+#[test]
+fn blobs_are_content_addressed_and_removed_with_the_run() {
+    let dir = TempDir::new();
+    let store = JournalStore::new(&dir.0, paused());
+    let first = store.put_blob("r-1", b"{\"ok\":true}").expect("put blob");
+    let second = store.put_blob("r-1", b"{\"ok\":true}").expect("put blob");
+    assert_eq!(first, second, "同一内容只有一份");
+    let hex = first.strip_prefix("sha256:").expect("ref");
+    assert_eq!(hex.len(), 64);
+    assert!(hex.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    let files = fs::read_dir(dir.0.join("r-1").join("blobs"))
+        .expect("blob dir")
+        .count();
+    assert_eq!(files, 1, "重复写入不产生第二份文件");
+
+    assert_eq!(
+        store.read_blob("r-1", &first).expect("read"),
+        b"{\"ok\":true}"
+    );
+    let value = store
+        .read_blob_value(
+            "r-1",
+            &BlobRef {
+                id: first.clone(),
+                bytes: 11,
+            },
+        )
+        .expect("value");
+    assert_eq!(value, json!({"ok": true}));
+
+    // 读端先校验形状：run id 与 blob id 都不能穿越路径，缺失/截断都 fail closed。
+    assert!(matches!(
+        store.read_blob("../escape", &first),
+        Err(Error::InvalidRunId(_))
+    ));
+    assert!(matches!(
+        store.read_blob("r-1", "../../etc/passwd"),
+        Err(Error::InvalidBlobId(_))
+    ));
+    assert!(matches!(
+        store.read_blob("r-2", &first),
+        Err(Error::NoBlob { .. })
+    ));
+    assert!(matches!(
+        store.read_blob_value(
+            "r-1",
+            &BlobRef {
+                id: first.clone(),
+                bytes: 999,
+            },
+        ),
+        Err(Error::Blob { .. })
+    ));
+
+    // 删除 run 连带 blob 目录，不留孤儿。
+    assert!(store.remove("r-1").expect("remove"));
+    assert!(!dir.0.join("r-1").exists(), "run 目录应被清掉");
+    assert!(matches!(
+        store.read_blob("r-1", &first),
+        Err(Error::NoBlob { .. })
+    ));
+}
+
+/// #798：启动清扫只删「没有 journal 文件」的 run 目录（旧删除顺序/掉电留下
+/// 的 blob 孤儿）；有 journal 的、正在活动的 run 都保留。
+#[test]
+fn orphan_run_dirs_without_a_journal_are_swept_on_startup() {
+    let dir = TempDir::new();
+    let store = JournalStore::new(&dir.0, paused());
+    // 正常 run：journal + blob 都在，不能被清扫。
+    let mut writer = store.writer("r-live").expect("writer");
+    writer.append(queued(), AT).expect("queued");
+    writer.commit().expect("commit");
+    let blob = store.put_blob("r-live", b"{\"ok\":1}").expect("blob");
+    // 孤儿：只剩 blob 目录，没有 meta/snapshot/segment。
+    store
+        .put_blob("r-orphan", b"{\"ok\":2}")
+        .expect("orphan blob");
+    // 活动 run：即使暂时没有 journal 文件也不碰。
+    store
+        .put_blob("r-active", b"{\"ok\":3}")
+        .expect("active blob");
+
+    let active: BTreeSet<String> = ["r-active".to_string()].into_iter().collect();
+    let swept = store.sweep_orphan_run_dirs(&active);
+    assert_eq!(swept, vec!["r-orphan".to_string()]);
+    assert!(!dir.0.join("r-orphan").exists(), "孤儿目录应被清掉");
+    assert!(dir.0.join("r-active").is_dir(), "active run 不能误删");
+    assert!(dir.0.join("r-live").is_dir(), "有 journal 的 run 不能误删");
+    assert_eq!(
+        store.read_blob("r-live", &blob).expect("read"),
+        b"{\"ok\":1}"
+    );
 }

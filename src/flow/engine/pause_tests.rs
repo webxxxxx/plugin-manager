@@ -886,6 +886,8 @@ fn a_submission_that_crashed_before_resume_is_idempotent() {
                 node: "ask".into(),
                 attempt: 1,
                 output: Some(json!({"ok": true})),
+                blob: None,
+                preview: None,
                 cached: false,
             }),
             AT,

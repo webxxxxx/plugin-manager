@@ -7,13 +7,15 @@
 //! P1-A 进行中：执行循环接入前非 test 构建允许暂时未用；接线完成后删除豁免。
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::binding::ResolvedBinding;
-use super::event::{Event, EventKind, RecoveryAction, SCHEMA};
+use super::event::{BlobRef, Event, EventKind, RecoveryAction, SCHEMA};
+
+mod projection;
+pub use projection::ProjectionError;
 
 /// run 的对外状态。`paused` 的具体原因在 [`RunView::pause_reason`]。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -86,11 +88,25 @@ pub struct NodeView {
     pub state: NodeState,
     /// 已经开始的尝试次数。
     pub attempts: u32,
+    /// 未超内联上限时的完整输出；blob 投影时是 `None`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output: Option<Value>,
+    /// 输出超过内联上限时的 blob 引用；完整值按需从 run 的 blob 目录读回。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blob: Option<BlobRef>,
+    /// blob 投影时的输出预览（完整序列化文本的前 8 KiB）；视图按总预算裁剪后
+    /// 可能为空，完整值仍在 `blob` 指向的文件里。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<RunError>,
 }
+
+/// `RunView` 是控制面投影，原样序列化进本机管理帧（上限 `LOCAL_FRAME_MAX`，
+/// 1 MiB）。单节点 preview 最多 8 KiB，128 个节点就能把帧撑破；视图构造时按
+/// 这个总预算保留 preview，超出的节点只留 `blob`/`bytes`。preview 是 JSON
+/// 文本，二次转义最坏翻倍，256 KiB 预算仍余量充足。
+pub const VIEW_PREVIEW_BUDGET_BYTES: usize = 256 * 1024;
 
 /// 由事件序列物化出来的 run 视图。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -143,8 +159,15 @@ pub struct RunView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bindings: Option<BTreeMap<String, ResolvedBinding>>,
     pub nodes: BTreeMap<String, NodeView>,
+    /// 未超内联上限时的完整 run 输出；blob 投影时是 `None`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output: Option<Value>,
+    /// run 输出超过内联上限时的 blob 引用。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blob: Option<BlobRef>,
+    /// blob 投影时的输出预览（完整序列化文本的前 8 KiB）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<RunError>,
     /// 有被 `on_error: continue` 容忍的失败（含区域/子流传播上来的）。
@@ -200,6 +223,8 @@ impl RunView {
             bindings: None,
             nodes: BTreeMap::new(),
             output: None,
+            blob: None,
+            preview: None,
             error: None,
             partial: false,
             queued_at: Some(event.at.clone()),
@@ -212,6 +237,23 @@ impl RunView {
 
     pub fn is_terminal(&self) -> bool {
         self.status.is_terminal()
+    }
+
+    /// 按总预算裁剪节点 preview：超出预算的节点只保留 `blob`/`bytes`。
+    ///
+    /// 单节点 8 KiB preview × 128 节点会超过 1 MiB 本机管理帧；[`VIEW_PREVIEW_BUDGET_BYTES`]
+    /// 保证整份视图装得下。只影响控制面投影，不改 journal 与恢复用的完整值。
+    pub fn trim_previews(&mut self, budget: usize) {
+        let mut used = self.preview.as_ref().map_or(0, String::len);
+        for node in self.nodes.values_mut() {
+            let Some(preview) = node.preview.take() else {
+                continue;
+            };
+            if used + preview.len() <= budget {
+                used += preview.len();
+                node.preview = Some(preview);
+            }
+        }
     }
 }
 
@@ -325,6 +367,8 @@ pub fn apply(view: &mut RunView, event: &Event) -> Result<(), ProjectionError> {
             )?;
             ensure_no_in_flight(view)?;
             view.output = succeeded.output.clone();
+            view.blob = succeeded.blob.clone();
+            view.preview = succeeded.preview.clone();
             view.partial = succeeded.partial;
             view.finished_at = Some(event.at.clone());
         }
@@ -390,6 +434,8 @@ pub fn apply(view: &mut RunView, event: &Event) -> Result<(), ProjectionError> {
                     state: NodeState::Started,
                     attempts: started.attempt,
                     output: None,
+                    blob: None,
+                    preview: None,
                     error: None,
                 },
             );
@@ -423,6 +469,8 @@ pub fn apply(view: &mut RunView, event: &Event) -> Result<(), ProjectionError> {
                 }
                 node.state = NodeState::Succeeded;
                 node.output = succeeded.output.clone();
+                node.blob = succeeded.blob.clone();
+                node.preview = succeeded.preview.clone();
             }
             view.children.remove(&succeeded.node);
         }
@@ -457,6 +505,8 @@ pub fn apply(view: &mut RunView, event: &Event) -> Result<(), ProjectionError> {
                     state: NodeState::Skipped,
                     attempts: 0,
                     output: None,
+                    blob: None,
+                    preview: None,
                     error: None,
                 },
             );
@@ -651,67 +701,6 @@ fn kind_name(kind: &EventKind) -> &'static str {
         EventKind::JournalTruncated(_) => "journal.truncated",
     }
 }
-
-/// 状态机拒绝一条事件的原因。读 journal 时它等价于「坏数据」，调用方应 fail closed。
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ProjectionError {
-    /// 事件序列是空的（只有测试的重放入口会构造）。
-    #[cfg_attr(not(test), allow(dead_code))]
-    Empty,
-    Schema {
-        found: u32,
-    },
-    RunMismatch {
-        expected: String,
-        found: String,
-    },
-    SeqGap {
-        expected: u64,
-        found: u64,
-    },
-    Unexpected {
-        status: RunStatus,
-        event: &'static str,
-    },
-    Node {
-        node: String,
-        event: &'static str,
-        detail: String,
-    },
-    InFlight {
-        node: String,
-    },
-}
-
-impl fmt::Display for ProjectionError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            ProjectionError::Empty => formatter.write_str("run 没有任何事件"),
-            ProjectionError::Schema { found } => {
-                write!(formatter, "事件 schema 是 {found}，只支持 {SCHEMA}")
-            }
-            ProjectionError::RunMismatch { expected, found } => {
-                write!(formatter, "事件属于 run {found:?}，期望 {expected:?}")
-            }
-            ProjectionError::SeqGap { expected, found } => {
-                write!(formatter, "事件 seq 应为 {expected}，收到 {found}")
-            }
-            ProjectionError::Unexpected { status, event } => {
-                write!(formatter, "run 在 {status:?} 状态收到 {event}")
-            }
-            ProjectionError::Node {
-                node,
-                event,
-                detail,
-            } => write!(formatter, "节点 {node} 的 {event} 不合法：{detail}"),
-            ProjectionError::InFlight { node } => {
-                write!(formatter, "run 落终态时节点 {node} 还在执行")
-            }
-        }
-    }
-}
-
-impl std::error::Error for ProjectionError {}
 
 #[cfg(test)]
 mod tests;

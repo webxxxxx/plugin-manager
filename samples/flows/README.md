@@ -55,14 +55,15 @@ awk 'BEGIN { for (i = 0; i < 131072; i++) printf "%07d\n", (i * 7919) % 1000000 
 
 ```ini
 bind = 127.0.0.1:8787
-# 样例的 1 MiB 文本与 region 投影超过默认 64 KiB 的单事件上限，也给
-# 聚合留出 13 万项的集合预算。档位必须够大，否则写超的值会被 profile 夹取。
+# 1 MiB 文本以输出 blob（默认流式内联上限 8 KiB）+ 8 KiB preview 出现在 run
+# 视图里，journal 单事件上限保持默认 64 KiB 即可；这里只为聚合留出 13 万项
+# 的求值预算。档位必须够大，否则写超的值会被 profile 夹取。
 profile = server
 mem_budget_bytes = 2147483648
-flow_journal_max_event_bytes = 4194304
 flow_eval_max_ops = 5000000
 flow_eval_max_collection_items = 200000
 # flow_eval_max_reduce_bytes 保持默认 1 MiB 即可
+# 完整节点输出按需从 GET /api/v1/runs/{id}/blobs/{digest} 读取
 ```
 
 输入可以省略（默认 `numbers.txt`）或写成 `{"path": "numbers.txt"}`。

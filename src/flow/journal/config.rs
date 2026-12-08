@@ -2,9 +2,10 @@
 //!
 //! `svcd.conf` 用扁平键：`flow_journal_fsync`、`flow_journal_max_events`、
 //! `flow_journal_max_bytes`、`flow_journal_on_exceed`、
-//! `flow_journal_max_event_bytes`。这里与
-//! [`crate::platform::settings::JournalSettings`] 一一对应，store 只认这份解析
-//! 后的配置。
+//! `flow_journal_max_event_bytes`，加上输出内联上限
+//! `flow_output_inline_bytes`（#798，与 journal 配置同一份 `FlowSettings`）。
+//! 这里与 [`crate::platform::settings::JournalSettings`] 一一对应，store 只认
+//! 这份解析后的配置。
 
 // 配置词汇由 platform::settings 拥有（`FlowSettings.journal` 的类型）；store
 // 只借用同一组枚举，避免两套 `tick/pause` 变体各写一份。
@@ -39,6 +40,13 @@ pub struct JournalConfig {
     /// 单条事件的序列化上限（#792）。journal 的 run 创建时写进 meta，之后
     /// 读写两端都以 meta 为准；改配置只影响新 run。
     pub max_event_bytes: usize,
+    /// 节点/run 输出内联进事件的字节上限（#798）。超过它就把完整值写成 run
+    /// 的 blob、事件只留引用 + preview；0 = 一律写 blob。
+    ///
+    /// 它不是事件放得下的保证：`RunLog` 还会拿 writer 的 `max_event_bytes`
+    /// 检查真实序列化后的事件，放不下就改走 blob（并压缩 preview），避免两个
+    /// 配置互相独立时写出 writer 拒绝的事件。
+    pub output_inline_bytes: usize,
 }
 
 impl Default for JournalConfig {
@@ -47,7 +55,18 @@ impl Default for JournalConfig {
             fsync: FsyncMode::default(),
             limit: JournalLimit::default(),
             max_event_bytes: MAX_EVENT_BYTES,
+            output_inline_bytes: crate::platform::settings::OUTPUT_INLINE_BYTES_DEFAULT as usize,
         }
+    }
+}
+
+impl JournalConfig {
+    /// 从 daemon 的有效配置取：journal 键 + 同一份 `FlowSettings` 里的
+    /// 输出内联上限（它不写进 `journal.meta`，每个 append 按当前配置投影）。
+    pub fn from_flow(flow: &crate::platform::settings::FlowSettings) -> JournalConfig {
+        let mut config = JournalConfig::from(flow.journal);
+        config.output_inline_bytes = flow.output_inline_bytes;
+        config
     }
 }
 
@@ -61,6 +80,7 @@ impl From<crate::platform::settings::JournalSettings> for JournalConfig {
                 on_exceed: settings.on_exceed,
             },
             max_event_bytes: settings.max_event_bytes as usize,
+            output_inline_bytes: crate::platform::settings::OUTPUT_INLINE_BYTES_DEFAULT as usize,
         }
     }
 }
@@ -115,6 +135,10 @@ mod tests {
         assert_eq!(
             JournalConfig::default().max_event_bytes,
             crate::flow::event::MAX_EVENT_BYTES
+        );
+        assert_eq!(
+            JournalConfig::default().output_inline_bytes,
+            crate::platform::settings::OUTPUT_INLINE_BYTES_DEFAULT as usize
         );
     }
 }
