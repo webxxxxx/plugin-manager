@@ -630,9 +630,15 @@ function run() {
     assert.equal(state.doc.doc.interface.triggers[0].id, "daily");
     const triggerHtml = state.render().inspector;
     assert.ok(triggerHtml.includes('<option value="interval"'), "trigger kind select");
+    assert.ok(triggerHtml.includes('<option value="schedule"'), "schedule is a trigger kind");
+    assert.ok(!triggerHtml.includes('<option value="cron"'), "cron is not offered as a kind");
     assert.ok(triggerHtml.includes("间隔秒数"), "interval trigger field");
     state.doc.setDocPath(["interface", "triggers", "0", "kind"], "cron");
-    assert.ok(state.render().inspector.includes("cron 表达式"), "cron trigger field");
+    const legacyHtml = state.render().inspector;
+    assert.ok(legacyHtml.includes("cron（不支持）"), "legacy cron is marked unsupported");
+    assert.ok(legacyHtml.includes("cron 表达式"), "legacy cron shows schedule fields");
+    state.doc.setDocPath(["interface", "triggers", "0", "kind"], "schedule");
+    assert.ok(state.render().inspector.includes("cron 表达式"), "schedule trigger field");
     state.removeTrigger(0);
     assert.equal(state.doc.doc.interface.triggers.length, 0);
     assert.equal(state.setDocValue(["contract", "effect"], "string", "write"), true);

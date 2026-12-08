@@ -1516,7 +1516,11 @@
       (triggers.length
         ? triggers
             .map(function (trigger, index) {
-              var kind = trigger.kind === 'cron' || trigger.kind === 'schedule' ? trigger.kind : 'interval';
+              // runtime 只认 interval / schedule；cron 是 schedule 的表达式字段。
+              var kind = trigger.kind || 'interval';
+              var kindValues = ['interval', 'schedule'];
+              if (kindValues.indexOf(kind) < 0) kindValues.push(kind);
+              var fieldKind = kind === 'interval' ? 'interval' : 'schedule';
               function field(key, type, placeholder, value) {
                 return (
                   '<input class="fv4-inline" data-action="set-doc" data-path="' +
@@ -1534,9 +1538,11 @@
                 '<select data-action="set-doc" data-path="' +
                 jsonAttr(['interface', 'triggers', String(index), 'kind']) +
                 '" data-type="string">' +
-                ['interval', 'cron', 'schedule']
+                kindValues
                   .map(function (value) {
-                    return '<option value="' + value + '"' + (value === kind ? ' selected' : '') + '>' + value + '</option>';
+                    var label =
+                      value === 'interval' || value === 'schedule' ? value : value + '（不支持）';
+                    return '<option value="' + value + '"' + (value === kind ? ' selected' : '') + '>' + label + '</option>';
                   })
                   .join('') +
                 '</select>';
@@ -1548,7 +1554,7 @@
                 index +
                 '" title="删除触发器" aria-label="删除触发器">×</button></div>' +
                 '<div class="fv4-trigger-row fv4-trigger-extra">' +
-                (kind === 'interval'
+                (fieldKind === 'interval'
                   ? field('every_secs', 'integer', '间隔秒数 1–604800', trigger.every_secs || 3600)
                   : field('cron', 'string', 'cron 表达式（秒 分 时 日 月 周）', trigger.cron) +
                     field('tz', 'string', '时区（可空）', trigger.tz)) +
