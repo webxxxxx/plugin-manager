@@ -154,8 +154,9 @@
     return '<div class="fv4-breadcrumb">' + parts.join('') + '</div>';
   }
 
+  /// 节点操作条对所有节点都渲染：选中只切换 fv4-selected 类，由 CSS 控制显隐。
+  /// 这样点选节点不必重绘画布，指针下面的 SVG 元素不会被替换，click 才能稳定触发。
   function nodeTools(state, node) {
-    if (!selected(state, 'node', node.id)) return '';
     var buttons = [
       '<g class="fv4-tool" data-action="duplicate-node" role="button" tabindex="0" aria-label="复制节点"><title>复制节点</title><rect width="22" height="20" rx="6"></rect><text x="11" y="14">⧉</text></g>'
     ];
@@ -195,7 +196,7 @@
     if (!box) return '';
     var issues = issueAt(state, node.id);
     var classes = ['fv4-node'];
-    if (selected(state, 'node', node.id)) classes.push('fv4-selected');
+    if (nodeSelected(state, node.id)) classes.push('fv4-selected');
     if (issues.length) classes.push('fv4-has-issue');
     if (state.run && state.run.failedNode === node.id) classes.push('fv4-failed');
     if (state.run && state.run.activeNode === node.id) classes.push('fv4-active');
@@ -596,21 +597,47 @@
     );
   }
 
+  function viewportTransform(viewport) {
+    var value = viewport || { x: 0, y: 0, zoom: 1 };
+    return (
+      'translate(' + value.x + ',' + value.y + ') scale(' + value.zoom + ')'
+    );
+  }
+
+  /// 连线预览的坐标与可见性：画布标记与就地更新共用这一份，避免两处各写一遍。
+  function connectAttrs(state) {
+    var connect = state.connect;
+    return {
+      on: !!connect,
+      x1: connect ? connect.x1 : 0,
+      y1: connect ? connect.y1 : 0,
+      x2: connect ? connect.x2 : 0,
+      y2: connect ? connect.y2 : 0
+    };
+  }
+
+  function nodeSelected(state, id) {
+    return selected(state, 'node', id);
+  }
+
   function canvas(state) {
     var graph = graphOf(state);
     var boxes = nodeBoxes(state);
-    var viewport = state.viewport || { x: 0, y: 0, zoom: 1 };
-    var connect = state.connect
-      ? '<line class="fv4-connect-line" x1="' +
-        state.connect.x1 +
-        '" y1="' +
-        state.connect.y1 +
-        '" x2="' +
-        state.connect.x2 +
-        '" y2="' +
-        state.connect.y2 +
-        '"></line>'
-      : '';
+    // 连线预览始终留在 DOM 里：拖线时只改 x1/y1/x2/y2 与 on 类，
+    // 不重绘整块 SVG（重绘会把指针下面的元素换掉）。
+    var connect = connectAttrs(state);
+    var connectLine =
+      '<line class="fv4-connect-line' +
+      (connect.on ? ' on' : '') +
+      '" x1="' +
+      connect.x1 +
+      '" y1="' +
+      connect.y1 +
+      '" x2="' +
+      connect.x2 +
+      '" y2="' +
+      connect.y2 +
+      '"></line>';
     return (
       '<div class="fv4-canvas-head">' +
       ((state.subflowStack || []).length || (state.graphPath || []).length
@@ -618,18 +645,16 @@
         : '') +
       breadcrumb(state) +
       '<span class="fv4-canvas-actions">' +
-      '<button type="button" class="ghost fv4-mini" data-action="arrange-graph" title="按依赖分层整理节点，并行与汇合不再叠在一起">整理</button>' +
+      '<button type="button" class="ghost fv4-mini" data-action="arrange-graph" title="按依赖分层整理节点，长链自动换行并适配视口">整理</button>' +
+      '<button type="button" class="ghost fv4-mini" data-action="center-graph" title="把视口拉回节点包围盒中心">定位</button>' +
+      '<button type="button" class="ghost fv4-mini" data-action="reload-flow" title="从控制面重新载入当前定义，丢弃本地改动">刷新</button>' +
       '</span>' +
       '</div>' +
       '<div class="fv4-canvas-wrap">' +
       '<svg class="fv4-canvas" data-action="canvas" width="100%" height="100%">' +
-      '<g class="fv4-viewport" transform="translate(' +
-      viewport.x +
-      ',' +
-      viewport.y +
-      ') scale(' +
-      viewport.zoom +
-      ')">' +
+      '<g class="fv4-viewport" transform="' +
+      viewportTransform(state.viewport) +
+      '">' +
       (graph.edges || [])
         .map(function (edge, index) {
           return edgeSvg(state, boxes, edge, index);
@@ -640,7 +665,7 @@
           return nodeSvg(state, boxes, null, node);
         })
         .join('') +
-      connect +
+      connectLine +
       '</g>' +
       '</svg>' +
       '<div class="fv4-canvas-empty"' +
@@ -1073,19 +1098,19 @@
     return pointers;
   }
 
-  function fieldSelect(state, node, section, key, pointers, current) {
-    var list = pointers.slice();
-    if (current && list.indexOf(current) < 0) list.unshift(current);
+  // field 不再锁死成已知指针下拉：wait 等节点的输出字段运行时才知道，
+  // 允许直接手填 /nodes/<id>/out/<field>。
+  function fieldInput(node, section, key, current) {
     return (
-      '<select data-action="map-field" data-node="' +
+      '<input class="fv4-inline" data-action="map-field" data-node="' +
       attr(node.id) +
       '" data-section="' +
       attr(section) +
       '" data-key="' +
       attr(key) +
-      '" data-type="string">' +
-      options(list, current) +
-      '</select>'
+      '" data-type="string" value="' +
+      attr(current || '') +
+      '" placeholder="/nodes/a/out 或 /input/x">'
     );
   }
 
@@ -1112,6 +1137,20 @@
     );
   }
 
+  function exprViewButton(node, section, key) {
+    return (
+      '<button type="button" class="fv4-icon-btn" data-action="open-expr-dialog" data-node="' +
+      attr(node.id) +
+      '" data-section="' +
+      attr(section) +
+      '" data-key="' +
+      attr(key) +
+      '" title="查看/编辑表达式" aria-label="查看表达式">' +
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg>' +
+      '</button>'
+    );
+  }
+
   function mappingRows(state, node, field, section, mapping) {
     // null/undefined 是「还没配映射」，不是非法结构；按空对象展示，避免
     // 文本框里出现字面量 null 和一句吓人的类型错误。
@@ -1128,14 +1167,36 @@
         '</textarea>'
       );
     }
-    var pointers = availablePointers(state, node, section);
-    return Object.keys(mapping)
+    var mappingKeys = Object.keys(mapping);
+    // out/in 整个就是一个算子对象（没有字段名）时，不能拆成字段行；显示成
+    // 一行「表达式」，弹框读写整个 section。
+    if (mappingKeys.length === 1 && mappingKeys[0].charAt(0) === '$') {
+      return (
+        '<div class="fv4-map-row fv4-map-target" data-map-target="1" data-node="' +
+        attr(node.id) +
+        '" data-section="' +
+        attr(section) +
+        '" data-key="">' +
+        '<code class="fv4-map-key">表达式</code>' +
+        '<span class="fv4-tag">expression</span>' +
+        '<div class="fv4-map-slot"><input class="fv4-inline" data-action="map-value" data-node="' +
+        attr(node.id) +
+        '" data-section="' +
+        attr(section) +
+        '" data-key="" data-type="json" data-mode="expression" value="' +
+        attr(jsonInline(mapping)) +
+        '" placeholder=\'{"$from": "/nodes/a/out"}\'></div>' +
+        exprViewButton(node, section, '') +
+        '<span></span></div>'
+      );
+    }
+    return mappingKeys
       .map(function (key) {
         var value = mapping[key];
         var mode = mappingMode(value);
         var control = '';
         if (mode === 'field') {
-          control = fieldSelect(state, node, section, key, pointers, value.$from);
+          control = fieldInput(node, section, key, value.$from);
         } else if (mode === 'default') {
           control =
             '<textarea class="fv4-json" rows="2" data-action="map-value" data-node="' +
@@ -1188,15 +1249,7 @@
         // expression 用「查看」图标打开编辑弹框；其它模式保持引用参数弹框。
         var refControl =
           mode === 'expression'
-            ? '<button type="button" class="fv4-icon-btn" data-action="open-expr-dialog" data-node="' +
-              attr(node.id) +
-              '" data-section="' +
-              attr(section) +
-              '" data-key="' +
-              attr(key) +
-              '" title="查看/编辑表达式" aria-label="查看表达式">' +
-              '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg>' +
-              '</button>'
+            ? exprViewButton(node, section, key)
             : '<button type="button" class="fv4-icon-btn" data-action="open-map-dialog" data-node="' +
               attr(node.id) +
               '" data-section="' +
@@ -1271,9 +1324,9 @@
     return (
       '<div class="fv4-modal" data-expr-dialog="1" role="dialog" aria-modal="true" aria-label="编辑表达式">' +
       '<div class="fv4-dialog fv4-dialog-wide"><header class="fv4-dialog-head"><h2 class="fv4-dialog-title">表达式 · ' +
-      esc(dialog.key) +
-      '</h2><p class="fv4-dialog-hint">JSON 表达式；点「保存」写回字段 <code>' +
-      esc(dialog.section + '/' + dialog.key) +
+      esc(dialog.key || dialog.section) +
+      '</h2><p class="fv4-dialog-hint">JSON 表达式；点「保存」写回 <code>' +
+      esc(dialog.key ? dialog.section + '/' + dialog.key : dialog.section) +
       '</code>。</p></header><div class="fv4-dialog-body"><div class="fv4-expr-dialog">' +
       expressionInsert() +
       '<textarea class="fv4-json" rows="10" data-role="expr-text" data-type="json">' +
@@ -1488,7 +1541,11 @@
       (triggers.length
         ? triggers
             .map(function (trigger, index) {
-              var kind = trigger.kind === 'cron' || trigger.kind === 'schedule' ? trigger.kind : 'interval';
+              // runtime 只认 interval / schedule；cron 是 schedule 的表达式字段。
+              var kind = trigger.kind || 'interval';
+              var kindValues = ['interval', 'schedule'];
+              if (kindValues.indexOf(kind) < 0) kindValues.push(kind);
+              var fieldKind = kind === 'interval' ? 'interval' : 'schedule';
               function field(key, type, placeholder, value) {
                 return (
                   '<input class="fv4-inline" data-action="set-doc" data-path="' +
@@ -1506,9 +1563,11 @@
                 '<select data-action="set-doc" data-path="' +
                 jsonAttr(['interface', 'triggers', String(index), 'kind']) +
                 '" data-type="string">' +
-                ['interval', 'cron', 'schedule']
+                kindValues
                   .map(function (value) {
-                    return '<option value="' + value + '"' + (value === kind ? ' selected' : '') + '>' + value + '</option>';
+                    var label =
+                      value === 'interval' || value === 'schedule' ? value : value + '（不支持）';
+                    return '<option value="' + value + '"' + (value === kind ? ' selected' : '') + '>' + label + '</option>';
                   })
                   .join('') +
                 '</select>';
@@ -1520,7 +1579,7 @@
                 index +
                 '" title="删除触发器" aria-label="删除触发器">×</button></div>' +
                 '<div class="fv4-trigger-row fv4-trigger-extra">' +
-                (kind === 'interval'
+                (fieldKind === 'interval'
                   ? field('every_secs', 'integer', '间隔秒数 1–604800', trigger.every_secs || 3600)
                   : field('cron', 'string', 'cron 表达式（秒 分 时 日 月 周）', trigger.cron) +
                     field('tz', 'string', '时区（可空）', trigger.tz)) +
@@ -1949,6 +2008,14 @@
 
   global.FlowV4View = {
     EDGE_UNSET: '(不设置)',
-    render: render
+    render: render,
+    // 单面板快照：画布拖动/平移/缩放只需要这些，避免整页视图字符串都重建。
+    canvas: canvas,
+    catalog: catalogPane,
+    inspector: inspector,
+    // 就地更新用的同一份标记语义，避免 editor.js 重写一遍坐标/选中判断。
+    viewportTransform: viewportTransform,
+    connectAttrs: connectAttrs,
+    nodeSelected: nodeSelected
   };
 })(typeof globalThis !== 'undefined' ? globalThis : this);
