@@ -344,9 +344,6 @@ function run() {
       if (kind === "region") {
         assert.ok(html.inspector.includes("并发数"), "region parallel field");
       }
-      if (kind === "opaque") {
-        assert.ok(html.inspector.includes("占位节点"), "opaque placeholder note");
-      }
       if (kind === "wait") {
         assert.ok(html.inspector.includes('data-action="set-wait-kind"'), "wait kind select");
         assert.equal(state.setNodeValue(node.id, ["for"], "json", { signal: "go" }), true);

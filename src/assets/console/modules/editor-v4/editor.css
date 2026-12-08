@@ -114,7 +114,6 @@
 .fv4-map-add input { flex:1 1 auto; min-width:0; }
 .fv4-mini { padding:0 8px; height:24px; font-size:12px; }
 .fv4-note { margin:0; color:var(--faint); font-size:11.5px; line-height:1.5; }
-.fv4-note.fv4-warn { margin:0 0 8px; padding:6px 8px; border:1px solid #f2d9b8; border-radius:7px; background:#fff8ef; color:#8a5a1f; }
 .fv4-note.fv4-ok { color:var(--ok); }
 .fv4-issues { list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:8px; }
 .fv4-issues button { width:100%; height:auto; min-height:0; white-space:normal; line-height:1.45; display:flex; flex-direction:column; align-items:flex-start; justify-content:flex-start; gap:4px; text-align:left; border:1px solid #f0d4d4; border-left:3px solid var(--danger); background:#fffafa; border-radius:8px; padding:8px 10px; cursor:pointer; }
