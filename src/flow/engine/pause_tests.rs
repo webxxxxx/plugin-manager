@@ -13,7 +13,9 @@ use crate::flow::doc::{Effect, FlowDoc};
 use crate::flow::engine::{
     approve, cancel, drive, recover, signal, submit, Cancel, Drive, EngineError,
 };
-use crate::flow::event::{EventKind, NodeStarted, RecoveryAction, RunBound, RunQueued};
+use crate::flow::event::{
+    EventKind, NodeStarted, NodeSucceeded, RecoveryAction, RunBound, RunQueued,
+};
 use crate::flow::journal::{FsyncMode, JournalConfig, JournalLimit, JournalStore, OnExceed};
 use crate::flow::policy::{CallCache, Clock};
 use crate::flow::provider::stub::{decl, ScriptedProvider};
@@ -807,4 +809,178 @@ fn a_human_in_a_sequence_region_can_pause_and_resume() {
     .expect("submit");
     assert_eq!(view.status, RunStatus::Succeeded);
     assert_eq!(view.nodes["ask"].state, NodeState::Succeeded);
+}
+
+#[test]
+fn an_unsupported_form_schema_is_rejected_at_the_start() {
+    let (doc, plan) = doc(
+        json!([{
+            "id": "ask",
+            "kind": "human",
+            "form": {"schema": {"type": "object", "oneOf": [{"type": "string"}]}}
+        }]),
+        json!([]),
+    );
+    let dir = TempDir::new();
+    let store = JournalStore::new(&dir.0, config());
+    let mut log = run_log(&store, None);
+    let mut set = ProviderSet::new();
+    let mut clock = FakeClock::new(AT);
+    let mut cache = CallCache::new();
+    let mut env = Drive::new(&mut clock, &mut cache, AT);
+    let error = drive(&mut log, &doc, &plan, &mut set, &mut env).expect_err("rejected");
+    match error {
+        EngineError::Rejected(error) => assert_eq!(error.class, "invalid_schema"),
+        other => panic!("unexpected: {other:?}"),
+    }
+}
+
+#[test]
+fn a_human_paused_run_survives_a_reopen() {
+    let (doc, plan) = doc(json!([human(None, None, "fail")]), json!([]));
+    let dir = TempDir::new();
+    let store = JournalStore::new(&dir.0, config());
+    {
+        let mut log = run_log(&store, None);
+        let mut set = ProviderSet::new();
+        let mut clock = FakeClock::new(AT);
+        let mut cache = CallCache::new();
+        let mut env = Drive::new(&mut clock, &mut cache, AT);
+        let view = drive(&mut log, &doc, &plan, &mut set, &mut env).expect("pause");
+        assert_eq!(view.status, RunStatus::Paused);
+    }
+    let mut log = open(&store);
+    let mut set = ProviderSet::new();
+    let mut clock = FakeClock::new(AT);
+    let mut cache = CallCache::new();
+    let mut env = Drive::new(&mut clock, &mut cache, AT);
+    let view = drive(&mut log, &doc, &plan, &mut set, &mut env).expect("still paused");
+    assert_eq!(view.status, RunStatus::Paused);
+    assert_eq!(view.wait_id.as_deref(), Some("ask#1"));
+    let view = submit(
+        &mut log,
+        &doc,
+        &plan,
+        &mut set,
+        &mut env,
+        "ask#1",
+        json!({"ok": true}),
+    )
+    .expect("submit");
+    assert_eq!(view.status, RunStatus::Succeeded);
+}
+
+#[test]
+fn a_submission_that_crashed_before_resume_is_idempotent() {
+    let (doc, plan) = doc(json!([human(None, None, "fail")]), json!([]));
+    let dir = TempDir::new();
+    let store = JournalStore::new(&dir.0, config());
+    {
+        let mut log = run_log(&store, None);
+        let mut set = ProviderSet::new();
+        let mut clock = FakeClock::new(AT);
+        let mut cache = CallCache::new();
+        let mut env = Drive::new(&mut clock, &mut cache, AT);
+        drive(&mut log, &doc, &plan, &mut set, &mut env).expect("pause");
+        // 模拟进程死在 node.succeeded 与 run.resumed 之间。
+        log.append(
+            EventKind::NodeSucceeded(NodeSucceeded {
+                node: "ask".into(),
+                attempt: 1,
+                output: Some(json!({"ok": true})),
+                cached: false,
+            }),
+            AT,
+        )
+        .expect("submitted");
+        log.commit().expect("commit");
+    }
+    let mut log = open(&store);
+    assert_eq!(log.view().status, RunStatus::Paused);
+    assert!(log.view().closed_waits.is_empty());
+    let mut set = ProviderSet::new();
+    let mut clock = FakeClock::new(AT);
+    let mut cache = CallCache::new();
+    let mut env = Drive::new(&mut clock, &mut cache, AT);
+    let view = submit(
+        &mut log,
+        &doc,
+        &plan,
+        &mut set,
+        &mut env,
+        "ask#1",
+        json!({"ok": false}),
+    )
+    .expect("duplicate after crash");
+    assert_eq!(view.status, RunStatus::Succeeded);
+    assert_eq!(view.nodes["ask"].output, Some(json!({"ok": true})));
+    let submissions = log
+        .view()
+        .nodes
+        .values()
+        .filter(|node| node.state == NodeState::Succeeded)
+        .count();
+    assert_eq!(submissions, 1);
+}
+
+#[test]
+fn recover_success_accepts_an_explicit_null_output() {
+    let (doc, plan) = doc(
+        json!([{"id": "t", "kind": "task", "uses": "echo@1"}]),
+        json!([]),
+    );
+    let dir = TempDir::new();
+    let store = JournalStore::new(&dir.0, config());
+    bound_and_in_flight(&store, "test:send", Effect::Write, false, &["t"]);
+    let mut log = open(&store);
+    let mut set = ProviderSet::new();
+    let mut clock = FakeClock::new(AT);
+    let mut cache = CallCache::new();
+    let mut env = Drive::new(&mut clock, &mut cache, AT);
+    drive(&mut log, &doc, &plan, &mut set, &mut env).expect("triage");
+    let view = recover(
+        &mut log,
+        &doc,
+        &plan,
+        &mut set,
+        &mut env,
+        "t",
+        RecoveryAction::Success,
+        Some(Value::Null),
+        None,
+    )
+    .expect("success");
+    assert_eq!(view.status, RunStatus::Succeeded);
+    assert_eq!(view.nodes["t"].output, Some(Value::Null));
+}
+
+#[test]
+fn a_sequence_region_crashed_mid_body_is_redispatched() {
+    let (doc, plan) = doc(
+        json!([{
+            "id": "reg",
+            "kind": "region",
+            "mode": "sequence",
+            "body": {
+                "nodes": [{"id": "t", "kind": "task", "uses": "echo@1"}],
+                "edges": []
+            }
+        }]),
+        json!([]),
+    );
+    let dir = TempDir::new();
+    let store = JournalStore::new(&dir.0, config());
+    bound_and_in_flight(&store, "test:echo", Effect::Read, true, &["reg", "t"]);
+    let mut log = open(&store);
+    let provider = ScriptedProvider::replying(echo(), json!({"ok": true}));
+    let calls = provider.calls();
+    let mut set = ProviderSet::new();
+    set.insert(provider);
+    let mut clock = FakeClock::new(AT);
+    let mut cache = CallCache::new();
+    let mut env = Drive::new(&mut clock, &mut cache, AT);
+    let view = drive(&mut log, &doc, &plan, &mut set, &mut env).expect("resume");
+    assert_eq!(view.status, RunStatus::Succeeded);
+    assert_eq!(calls.borrow().len(), 1);
+    assert_eq!(view.nodes["t"].attempts, 2);
 }

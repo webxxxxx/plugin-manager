@@ -72,6 +72,10 @@ gate 例外：它在派发前暂停、没有 `node.started`，批准是「该节
 - 子 run `paused(interrupted)` 时父也 `interrupted`，父 API 的 `node` 仍是
   subflow 节点，裁决路由到子 run 里第一个 in-flight 节点。
 
+child run id 是 `<parent run>.<父 subflow 帧事件 id>.<attempt>.<flow>`；父事件
+id 里的 `/` 进文件名前编码成 `%2F`，所以 `map#2/s` 与 `map#3/s` 是两条不同的
+child run，不会互相复用终态。
+
 `drive` 看到 `paused` 且 `child_run` 时先驱动子 run：
 
 - 子 run 终态 → 父补 `run.resumed`，重新执行父图；
@@ -102,8 +106,8 @@ gate 例外：它在派发前暂停、没有 `node.started`，批准是「该节
 ### 7. 边界
 
 - 跨 flow 递归组（`contract.recursion` 成员）里的暂停仍拒绝：组的
-  calls/measure 计数不落 journal，子 run 暂停后无法恢复父组上下文。组内
-  in-flight 中断恢复时父组上下文也会丢，属于已知边界；本票不展开。
+  calls/measure 计数不落 journal，子 run 暂停后无法恢复父组上下文。检查会
+  跟随 subflow 目标递归搜索（按 `(id, version)` 去重防环），不只看直接目标。
 - 子流目标里的暂停现在支持；`subflow.policy` 的 timeout/retry 执行仍归 #732。
 - HTTP/CLI 的 submit/signal/recover 投影、真实 transport 归 P4（#726）。
 

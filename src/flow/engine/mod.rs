@@ -22,7 +22,7 @@
 //! 仍应自己早停，否则它只是在返回后被判超时。
 
 use std::cell::Cell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -121,7 +121,6 @@ struct ChildPause {
     child_run: String,
     child_wait_id: Option<String>,
     reason: PauseReason,
-    node: Option<String>,
     form: Option<Value>,
     deadline_ms: Option<u64>,
     signal: Option<String>,
@@ -243,6 +242,19 @@ impl<'a> Drive<'a> {
             catalog: None,
             cancel: None,
             epoch_ms,
+            deadline_ms: None,
+            recursion: None,
+        }
+    }
+
+    /// 子 run 的驱动环境：共享时钟/缓存/catalog/取消令牌，不带父组递归帧。
+    fn child(&mut self) -> Drive<'_> {
+        Drive {
+            clock: self.clock,
+            cache: self.cache,
+            catalog: self.catalog,
+            cancel: self.cancel.clone(),
+            epoch_ms: self.epoch_ms,
             deadline_ms: None,
             recursion: None,
         }
@@ -824,17 +836,7 @@ pub fn recover<R: CapabilityRouter>(
                 })
             })?;
         {
-            let mut child_env = Drive {
-                clock: env.clock,
-                cache: env.cache,
-                catalog: env.catalog,
-                cancel: env.cancel.clone(),
-                epoch_ms: env.epoch_ms,
-                deadline_ms: None,
-                // 恢复跨 flow 递归组需要父组的 calls/measure，不落 journal；
-                // 组内暂停在 prepare 拒绝，这里只影响极端的中断恢复。
-                recursion: None,
-            };
+            let mut child_env = env.child();
             recover(
                 &mut child_log,
                 &child_doc,
@@ -948,13 +950,11 @@ fn subflow_of_pause<'a>(
     }
 }
 
-/// 根据父 run 的暂停节点解析子 flow，并编译它的 Plan。
-fn child_document(
-    doc: &FlowDoc,
-    pause_node: &str,
+/// 解析并编译一个 subflow 的目标文档。
+fn child_document_for(
+    subflow: &SubflowNode,
     catalog: Option<&dyn FlowCatalog>,
 ) -> Result<(FlowDoc, Plan), EngineError> {
-    let subflow = subflow_of_pause(doc, pause_node)?;
     let Some(catalog) = catalog else {
         return Err(EngineError::Unsupported(
             "子 run 暂停需要 FlowCatalog；P4 接控制面".into(),
@@ -975,6 +975,15 @@ fn child_document(
         })
     })?;
     Ok((child, plan))
+}
+
+/// 根据父 run 的暂停节点解析子 flow，并编译它的 Plan。
+fn child_document(
+    doc: &FlowDoc,
+    pause_node: &str,
+    catalog: Option<&dyn FlowCatalog>,
+) -> Result<(FlowDoc, Plan), EngineError> {
+    child_document_for(subflow_of_pause(doc, pause_node)?, catalog)
 }
 
 /// 子 run 已存在就接着写；新建时补 `run.bound` / `run.started`。
@@ -1023,7 +1032,6 @@ fn child_pause_of(run_id: &str, view: &RunView) -> Result<ChildPause, EngineErro
         reason: view
             .pause_reason
             .ok_or_else(|| EngineError::Invalid("子 run 在 paused 却没有 reason".into()))?,
-        node: view.pause_node.clone(),
         form: view.form.clone(),
         deadline_ms: view.deadline_ms,
         signal: view.signal.clone(),
@@ -1031,55 +1039,44 @@ fn child_pause_of(run_id: &str, view: &RunView) -> Result<ChildPause, EngineErro
 }
 
 /// 父 run 的 `run.paused`：`node` 是父 subflow 的事件 id，`child_*` 指向子 run。
-#[allow(clippy::too_many_arguments)]
 fn write_child_pause(
     log: &mut RunLog,
-    reason: PauseReason,
-    node: Option<String>,
-    wait_id: Option<String>,
-    form: Option<Value>,
-    deadline_ms: Option<u64>,
-    signal: Option<String>,
-    child_run: String,
-    child_wait_id: Option<String>,
+    paused: RunPaused,
     epoch_ms: u64,
 ) -> Result<(), EngineError> {
-    log.append(
-        EventKind::RunPaused(RunPaused {
-            reason,
-            node,
-            wait_id,
-            form,
-            deadline_ms,
-            signal,
-            child_run: Some(child_run),
-            child_wait_id,
-        }),
-        epoch_ms,
-    )?;
+    log.append(EventKind::RunPaused(paused), epoch_ms)?;
     log.commit()?;
     Ok(())
 }
 
-/// 父暂停在子 run 上时，父侧的稳定字段：子暂停变化就补一对
-/// `run.resumed` + `run.paused`，不改父 run 状态机以外的语义。
-fn parent_child_fields(
-    parent_event: &str,
-    info: &ChildPause,
-) -> (PauseReason, Option<String>, Option<String>) {
+/// 父暂停在子 run 上时的 `run.paused` 内容；子暂停变化时调用方据此比对。
+fn child_pause_event(parent_event: &str, info: &ChildPause) -> RunPaused {
     if info.reason == PauseReason::Interrupted {
-        (
-            PauseReason::Interrupted,
-            Some(parent_event.to_string()),
-            None,
-        )
+        RunPaused {
+            reason: PauseReason::Interrupted,
+            node: Some(parent_event.to_string()),
+            wait_id: None,
+            form: None,
+            deadline_ms: None,
+            signal: None,
+            child_run: Some(info.child_run.clone()),
+            child_wait_id: None,
+        }
     } else {
-        let wait_id = format!(
-            "{}#{}",
-            info.child_run,
-            info.child_wait_id.as_deref().unwrap_or("child")
-        );
-        (info.reason, Some(parent_event.to_string()), Some(wait_id))
+        RunPaused {
+            reason: info.reason,
+            node: Some(parent_event.to_string()),
+            wait_id: Some(format!(
+                "{}#{}",
+                info.child_run,
+                info.child_wait_id.as_deref().unwrap_or("child")
+            )),
+            form: info.form.clone(),
+            deadline_ms: info.deadline_ms,
+            signal: info.signal.clone(),
+            child_run: Some(info.child_run.clone()),
+            child_wait_id: info.child_wait_id.clone(),
+        }
     }
 }
 
@@ -1103,15 +1100,7 @@ fn advance_child<R: CapabilityRouter>(
     let store = log.store().clone();
     let mut child_log = RunLog::open(&store, &child_run)?;
     let child_view = {
-        let mut child_env = Drive {
-            clock: env.clock,
-            cache: env.cache,
-            catalog: env.catalog,
-            cancel: env.cancel.clone(),
-            epoch_ms: env.epoch_ms,
-            deadline_ms: None,
-            recursion: None,
-        };
+        let mut child_env = env.child();
         drive(
             &mut child_log,
             &child_doc,
@@ -1126,31 +1115,20 @@ fn advance_child<R: CapabilityRouter>(
         return Ok(true);
     }
     let info = child_pause_of(&child_run, &child_view)?;
-    let (reason, node, wait_id) = parent_child_fields(&parent_event, &info);
-    let unchanged = view.pause_reason == Some(reason)
-        && view.child_wait_id == info.child_wait_id
-        && view.form == info.form
-        && view.deadline_ms == info.deadline_ms
-        && view.signal == info.signal
-        && view.wait_id == wait_id;
+    let paused = child_pause_event(&parent_event, &info);
+    let unchanged = view.pause_reason == Some(paused.reason)
+        && view.child_wait_id == paused.child_wait_id
+        && view.form == paused.form
+        && view.deadline_ms == paused.deadline_ms
+        && view.signal == paused.signal
+        && view.wait_id == paused.wait_id;
     if unchanged {
         return Ok(false);
     }
     // 子暂停信息变了（例如提交后进入下一次等待）：先 resume 清旧令牌，再
     // 以新令牌 pause；中间没有派发。
     log.append(EventKind::RunResumed, env.epoch_ms)?;
-    write_child_pause(
-        log,
-        reason,
-        node,
-        wait_id,
-        info.form.clone(),
-        info.deadline_ms,
-        info.signal.clone(),
-        info.child_run.clone(),
-        info.child_wait_id.clone(),
-        env.epoch_ms,
-    )?;
+    write_child_pause(log, paused, env.epoch_ms)?;
     Ok(false)
 }
 
@@ -1175,15 +1153,7 @@ fn route_child_wait<R: CapabilityRouter>(
     let store = log.store().clone();
     let mut child_log = RunLog::open(&store, child_run)?;
     {
-        let mut child_env = Drive {
-            clock: env.clock,
-            cache: env.cache,
-            catalog: env.catalog,
-            cancel: env.cancel.clone(),
-            epoch_ms: env.epoch_ms,
-            deadline_ms: None,
-            recursion: None,
-        };
+        let mut child_env = env.child();
         match route {
             ChildRoute::Submit(values) => {
                 submit(
@@ -1456,7 +1426,9 @@ fn prepare_graph(
                 // （见 `exec_subflow` / `advance_child`）。跨 flow 递归组的
                 // calls/measure 不落 journal，组内暂停暂不支持。
                 if let Some(child) = catalog.resolve(&subflow.flow, subflow.version.as_deref()) {
-                    if child.contract.recursion.is_some() && contains_pause(&child) {
+                    if child.contract.recursion.is_some()
+                        && contains_pause_deep(&child, Some(catalog), &mut BTreeSet::new())
+                    {
                         return Err(EngineError::Unsupported(format!(
                             "跨 flow 递归组成员 {} 含暂停节点；组上下文不落 journal，暂停恢复归后续",
                             child.id
@@ -1497,6 +1469,35 @@ fn prepare_graph(
 
 fn contains_pause(doc: &FlowDoc) -> bool {
     graph_has_pause(&doc.graph)
+}
+
+/// 连同 subflow 目标一起检查；用 (id, version) 去重防循环引用。
+fn contains_pause_deep(
+    doc: &FlowDoc,
+    catalog: Option<&dyn FlowCatalog>,
+    seen: &mut BTreeSet<(String, String)>,
+) -> bool {
+    if !seen.insert((doc.id.clone(), doc.version.clone())) {
+        return false;
+    }
+    graph_has_pause(&doc.graph) || graph_has_pause_through_subflows(&doc.graph, catalog, seen)
+}
+
+fn graph_has_pause_through_subflows(
+    graph: &Graph,
+    catalog: Option<&dyn FlowCatalog>,
+    seen: &mut BTreeSet<(String, String)>,
+) -> bool {
+    graph.nodes.iter().any(|node| match node {
+        Node::Region(region) => graph_has_pause_through_subflows(&region.body, catalog, seen),
+        Node::Recursion(recursion) => {
+            graph_has_pause_through_subflows(&recursion.body, catalog, seen)
+        }
+        Node::Subflow(subflow) => catalog
+            .and_then(|catalog| catalog.resolve(&subflow.flow, subflow.version.as_deref()))
+            .is_some_and(|child| contains_pause_deep(&child, catalog, seen)),
+        _ => false,
+    })
 }
 
 fn graph_has_pause(graph: &Graph) -> bool {
@@ -1585,17 +1586,9 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
 
     /// 子 run 暂停时，父 run 的 `run.paused`：node 是父 subflow 的事件 id。
     fn pause_child(&mut self, info: &ChildPause, parent_event: &str) -> Result<(), NodeError> {
-        let (reason, node, wait_id) = parent_child_fields(parent_event, info);
         write_child_pause(
             self.log,
-            reason,
-            node,
-            wait_id,
-            info.form.clone(),
-            info.deadline_ms,
-            info.signal.clone(),
-            info.child_run.clone(),
-            info.child_wait_id.clone(),
+            child_pause_event(parent_event, info),
             self.epoch_ms,
         )
         .map_err(NodeError::Fatal)?;
