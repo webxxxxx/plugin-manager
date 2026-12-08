@@ -570,6 +570,14 @@ function run() {
       state.render().catalog.includes('data-add-subflow="child"'),
       "defined flows are listed for subflow"
     );
+    assert.ok(
+      state.render().catalog.includes('data-row="flow"') &&
+        state.render().catalog.includes('draggable="true"'),
+      "flow rows are draggable"
+    );
+    assert.ok(!state.render().catalog.includes("running"), "flow rows hide runtime state");
+    state.selectRow("flow", "child");
+    assert.ok(state.render().catalog.includes("fv4-row-selected"), "flow row selects");
     const blankSubflow = state.addNode("subflow");
     state.selectNode(blankSubflow.id);
     assert.ok(

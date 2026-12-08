@@ -232,9 +232,9 @@
     return this;
   };
 
-  FlowV4EditorState.prototype.addSubflowNode = function (flowId) {
+  FlowV4EditorState.prototype.addSubflowNode = function (flowId, x, y) {
     if (!flowId) return null;
-    return this.addNode('subflow', undefined, undefined, { flow: flowId });
+    return this.addNode('subflow', x, y, { flow: flowId });
   };
 
   /// 左侧列表的一行：能力行生成带 uses 的 task，节点类型行按 kind 创建。
