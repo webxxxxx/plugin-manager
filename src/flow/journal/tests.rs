@@ -51,6 +51,7 @@ fn node_started(node: &str) -> EventKind {
     EventKind::NodeStarted(NodeStarted {
         node: node.into(),
         attempt: 1,
+        admission: None,
     })
 }
 
@@ -66,6 +67,7 @@ fn node_succeeded(node: &str) -> EventKind {
 fn succeeded() -> EventKind {
     EventKind::RunSucceeded(RunSucceeded {
         output: Some(json!({"done": true})),
+        partial: false,
     })
 }
 

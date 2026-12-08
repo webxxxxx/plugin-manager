@@ -263,9 +263,14 @@ pub struct Scope<'a> {
     pub input: &'a Value,
     pub params: &'a Value,
     pub consts: &'a BTreeMap<String, Value>,
-    /// 节点 id → 该节点的 `out` 对象。
+    /// 节点 id → `{"out": ...}`（成功）或 `{"error": {...}}`（失败）。
     pub nodes: &'a BTreeMap<String, Value>,
     pub reply: Option<&'a Value>,
+    /// map 区域内的当前元素与下标。
+    pub item: Option<&'a Value>,
+    pub index: Option<usize>,
+    /// loop 区域内的上一轮状态。
+    pub state: Option<&'a Value>,
     /// `stream.fold` 的累加值；只在 fold 表达式里可见，首个块之前是 `None`。
     pub acc: Option<&'a Value>,
     /// `stream.fold` 的当前块；只在 fold 表达式里可见。
@@ -338,6 +343,9 @@ pub fn eval_fold(
         consts: &NO_CONSTS,
         nodes: &NO_NODES,
         reply: None,
+        item: None,
+        index: None,
+        state: None,
         acc,
         chunk: Some(chunk),
     };
@@ -481,16 +489,25 @@ fn resolve(tokens: &[String], scope: &Scope<'_>) -> Result<Value, EvalError> {
             let Some(id) = rest.first() else {
                 return Err(EvalError::missing("/nodes 需要节点 id"));
             };
-            let out = scope
+            let entry = scope
                 .nodes
                 .get(id)
-                .ok_or_else(|| EvalError::missing(format!("/nodes/{id} 还没有输出")))?;
-            match rest.get(1).map(String::as_str) {
-                Some("out") => walk(out, &rest[2..], "nodes"),
-                Some(other) => Err(EvalError::missing(format!(
-                    "/nodes/{id}/{other} 不是可读字段（只有 out）"
+                .ok_or_else(|| EvalError::missing(format!("/nodes/{id} 还没有结果")))?;
+            let Some(field) = rest.get(1).map(String::as_str) else {
+                return Err(EvalError::missing(format!(
+                    "/nodes/{id} 需要 /out 或 /error"
+                )));
+            };
+            match field {
+                "out" | "error" => {
+                    let value = entry
+                        .get(field)
+                        .ok_or_else(|| EvalError::missing(format!("/nodes/{id}/{field} 不存在")))?;
+                    walk(value, &rest[2..], "nodes")
+                }
+                other => Err(EvalError::missing(format!(
+                    "/nodes/{id}/{other} 不是可读字段（只有 out/error）"
                 ))),
-                None => Err(EvalError::missing(format!("/nodes/{id} 缺少 /out"))),
             }
         }
         "reply" => {
@@ -498,6 +515,27 @@ fn resolve(tokens: &[String], scope: &Scope<'_>) -> Result<Value, EvalError> {
                 .reply
                 .ok_or_else(|| EvalError::missing("/reply 不在此作用域"))?;
             walk(value, rest, "reply")
+        }
+        "item" => {
+            let value = scope
+                .item
+                .ok_or_else(|| EvalError::missing("/item 不在此作用域"))?;
+            walk(value, rest, "item")
+        }
+        "index" => {
+            if !rest.is_empty() {
+                return Err(EvalError::missing("/index 没有子路径"));
+            }
+            let index = scope
+                .index
+                .ok_or_else(|| EvalError::missing("/index 不在此作用域"))?;
+            Ok(Value::from(index))
+        }
+        "state" => {
+            let value = scope
+                .state
+                .ok_or_else(|| EvalError::missing("/state 不在此作用域"))?;
+            walk(value, rest, "state")
         }
         "acc" => {
             let value = scope
@@ -648,6 +686,9 @@ mod tests {
             consts: &NO_CONSTS,
             nodes,
             reply,
+            item: None,
+            index: None,
+            state: None,
             acc: None,
             chunk: None,
         }
@@ -669,7 +710,10 @@ mod tests {
 
     #[test]
     fn from_reads_input_and_nodes_out() {
-        let nodes = BTreeMap::from([("fetch".to_string(), json!({"body": "ok"}))]);
+        let nodes = BTreeMap::from([(
+            "fetch".to_string(),
+            serde_json::json!({"out": {"body": "ok"}}),
+        )]);
         let input = json!({"url": "https://example"});
         let expr = Expr::parse(
             &json!({"u": {"$from": "/input/url"}, "b": {"$from": "/nodes/fetch/out/body"}}),

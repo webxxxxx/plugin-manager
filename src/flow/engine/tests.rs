@@ -703,6 +703,7 @@ fn bound_and_in_flight(store: &JournalStore, provider: &str, effect: Effect, ide
         EventKind::NodeStarted(NodeStarted {
             node: "t".into(),
             attempt: 1,
+            admission: None,
         }),
         AT,
     )
@@ -781,6 +782,7 @@ fn a_crash_from_before_binding_resolution_is_rejected() {
             EventKind::NodeStarted(NodeStarted {
                 node: "t".into(),
                 attempt: 1,
+                admission: None,
             }),
             AT,
         )
@@ -988,6 +990,7 @@ fn a_recovery_redispatch_does_not_reset_the_retry_budget() {
             EventKind::NodeStarted(NodeStarted {
                 node: "t".into(),
                 attempt: 1,
+                admission: None,
             }),
             AT,
         )
@@ -1009,6 +1012,7 @@ fn a_recovery_redispatch_does_not_reset_the_retry_budget() {
             EventKind::NodeStarted(NodeStarted {
                 node: "t".into(),
                 attempt: 2,
+                admission: None,
             }),
             AT,
         )

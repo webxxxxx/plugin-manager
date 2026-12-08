@@ -318,6 +318,8 @@ pub struct RegionNode {
     #[serde(default)]
     pub state: Option<Value>,
     #[serde(default)]
+    pub next: Option<Value>,
+    #[serde(default)]
     pub interval_ms: Option<u64>,
 }
 

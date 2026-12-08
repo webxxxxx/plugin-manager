@@ -1,0 +1,675 @@
+//! P1-B 调度器的端到端测试：边准入、join、失败边、region、subflow。
+//!
+//! P1-C 的线性执行测试在 `tests.rs`；这里只覆盖「整张图」的行为，router 用
+//! 一个最小的 fake，绑定解析固定成功（绑定本身由 `tests.rs` 覆盖）。
+
+use std::collections::BTreeMap;
+
+use serde_json::{json, Value};
+
+use crate::flow::binding::{Bindings, ResolvedBinding};
+use crate::flow::compile::{self, Plan};
+use crate::flow::doc::{Effect, FlowDoc};
+use crate::flow::engine::{run, run_with_catalog, EngineError, FlowCatalog};
+use crate::flow::event::{EventKind, NodeStarted, RunQueued};
+use crate::flow::journal::{FsyncMode, JournalConfig, JournalLimit, JournalStore, OnExceed};
+use crate::flow::policy::{CallCache, SystemClock};
+use crate::flow::provider::{CallContext, CallError, Retry};
+use crate::flow::run::{NodeState, RunError, RunStatus, RunView};
+use crate::flow::runlog::{replay, RunLog};
+use crate::flow::validate;
+use crate::platform::test_support::TempDir;
+
+const AT: u64 = 1_700_000_000_000;
+
+fn config() -> JournalConfig {
+    JournalConfig {
+        fsync: FsyncMode::Tick,
+        limit: JournalLimit {
+            max_events: 0,
+            max_bytes: 0,
+            on_exceed: OnExceed::Pause,
+        },
+    }
+}
+
+fn doc(nodes: Value, edges: Value) -> (FlowDoc, Plan) {
+    let value = json!({
+        "ir": "flow/2.0",
+        "id": "demo",
+        "version": "1.0.0",
+        "contract": {},
+        "interface": {},
+        "graph": {"nodes": nodes, "edges": edges}
+    });
+    let doc = validate::parse(value).expect("doc");
+    let plan = compile::compile(&doc).expect("plan");
+    (doc, plan)
+}
+
+fn queued(input: Value) -> RunQueued {
+    RunQueued {
+        flow: "demo".into(),
+        version: "1.0.0".into(),
+        input: if input.is_null() { None } else { Some(input) },
+        trigger: None,
+        bindings: None,
+    }
+}
+
+struct FakeRouter {
+    calls: Vec<(String, Value)>,
+    handler: Box<dyn FnMut(&Value) -> Result<Value, CallError>>,
+}
+
+impl FakeRouter {
+    fn ok(value: Value) -> FakeRouter {
+        FakeRouter {
+            calls: Vec::new(),
+            handler: Box::new(move |_| Ok(value.clone())),
+        }
+    }
+
+    fn fail(class: &'static str) -> FakeRouter {
+        FakeRouter {
+            calls: Vec::new(),
+            handler: Box::new(move |_| {
+                Err(CallError {
+                    error: RunError {
+                        class: class.into(),
+                        detail: "the capability failed".into(),
+                    },
+                    retry: Retry::Never,
+                })
+            }),
+        }
+    }
+
+    fn custom(handler: impl FnMut(&Value) -> Result<Value, CallError> + 'static) -> FakeRouter {
+        FakeRouter {
+            calls: Vec::new(),
+            handler: Box::new(handler),
+        }
+    }
+}
+
+impl super::CapabilityRouter for FakeRouter {
+    fn resolve(&mut self, _uses: &str, _bindings: &Bindings) -> Result<ResolvedBinding, RunError> {
+        Ok(ResolvedBinding {
+            provider: "fake".into(),
+            version: "1.0.0".into(),
+            effect: Effect::Read,
+            idempotent: true,
+            stream: false,
+        })
+    }
+
+    fn call(
+        &mut self,
+        binding: &ResolvedBinding,
+        input: &Value,
+        _ctx: &mut CallContext<'_>,
+    ) -> Result<Value, CallError> {
+        self.calls.push((binding.provider.clone(), input.clone()));
+        (self.handler)(input)
+    }
+}
+
+#[derive(Default)]
+struct Catalog {
+    flows: BTreeMap<String, FlowDoc>,
+}
+
+impl FlowCatalog for Catalog {
+    fn resolve(&self, flow: &str, _version: Option<&str>) -> Option<FlowDoc> {
+        self.flows.get(flow).cloned()
+    }
+}
+
+struct Fixture {
+    _dir: TempDir,
+    store: JournalStore,
+}
+
+fn fixture() -> Fixture {
+    let dir = TempDir::new();
+    let store = JournalStore::new(&dir.0, config());
+    Fixture { _dir: dir, store }
+}
+
+fn start(fixture: &Fixture, input: Value) -> RunLog {
+    RunLog::create(&fixture.store, "r-1", queued(input), AT).expect("run log")
+}
+
+fn drive(
+    log: &mut RunLog,
+    doc: &FlowDoc,
+    plan: &Plan,
+    router: &mut FakeRouter,
+) -> Result<RunView, EngineError> {
+    run(log, doc, plan, router, AT)
+}
+
+#[test]
+fn a_value_chain_runs_to_the_sink() {
+    let (doc, plan) = doc(
+        json!([
+            {"id": "a", "kind": "value", "out": {"y": {"$add": [{"$from": "/input/x"}, 1]}}},
+            {"id": "b", "kind": "value", "out": {"z": {"$from": "/nodes/a/out/y"}}}
+        ]),
+        json!([{"from": "a", "to": "b"}]),
+    );
+    let fixture = fixture();
+    let mut log = start(&fixture, json!({"x": 1}));
+    let view = drive(&mut log, &doc, &plan, &mut FakeRouter::ok(Value::Null)).expect("run");
+    assert_eq!(view.status, RunStatus::Succeeded);
+    assert_eq!(view.output, Some(json!({"z": 2})));
+}
+
+#[test]
+fn a_task_calls_the_router_and_maps_the_reply() {
+    let (doc, plan) = doc(
+        json!([{
+            "id": "t",
+            "kind": "task",
+            "uses": "echo@1",
+            "in": {"v": {"$from": "/input/x"}},
+            "out": {"r": {"$from": "/reply/v"}}
+        }]),
+        json!([]),
+    );
+    let fixture = fixture();
+    let mut log = start(&fixture, json!({"x": 42}));
+    let mut router = FakeRouter::ok(json!({"v": 42}));
+    let view = drive(&mut log, &doc, &plan, &mut router).expect("run");
+    assert_eq!(view.nodes["t"].output, Some(json!({"r": 42})));
+    assert_eq!(router.calls, vec![("fake".to_string(), json!({"v": 42}))]);
+}
+
+#[test]
+fn a_join_all_waits_for_every_branch() {
+    let (doc, plan) = doc(
+        json!([
+            {"id": "a", "kind": "value", "out": {"x": 1}},
+            {"id": "b", "kind": "value", "out": {"x": 2}},
+            {"id": "c", "kind": "value", "out": {"s": {"$add": [{"$from": "/nodes/a/out/x"}, {"$from": "/nodes/b/out/x"}]}}}
+        ]),
+        json!([{"from": "a", "to": "c"}, {"from": "b", "to": "c"}]),
+    );
+    let fixture = fixture();
+    let mut log = start(&fixture, Value::Null);
+    let view = drive(&mut log, &doc, &plan, &mut FakeRouter::ok(Value::Null)).expect("run");
+    assert_eq!(view.nodes["c"].output, Some(json!({"s": 3})));
+}
+
+#[test]
+fn a_false_when_skips_the_node_and_its_downstream() {
+    let (doc, plan) = doc(
+        json!([
+            {"id": "a", "kind": "value", "out": {"ok": true}},
+            {"id": "b", "kind": "value", "out": {"y": 1}},
+            {"id": "c", "kind": "value", "out": {"z": 1}}
+        ]),
+        json!([
+            {"from": "a", "to": "b", "when": {"$eq": [{"$from": "/nodes/a/out/ok"}, false]}},
+            {"from": "b", "to": "c"}
+        ]),
+    );
+    let fixture = fixture();
+    let mut log = start(&fixture, Value::Null);
+    let view = drive(&mut log, &doc, &plan, &mut FakeRouter::ok(Value::Null)).expect("run");
+    assert_eq!(view.nodes["b"].state, NodeState::Skipped);
+    assert_eq!(view.nodes["c"].state, NodeState::Skipped);
+    assert_eq!(view.status, RunStatus::Succeeded);
+}
+
+#[test]
+fn a_failure_edge_runs_cleanup_but_the_run_still_fails() {
+    let (doc, plan) = doc(
+        json!([
+            {"id": "t", "kind": "task", "uses": "echo@1"},
+            {"id": "clean", "kind": "value", "out": {"done": true}, "join": {"mode": "any"}}
+        ]),
+        json!([{"from": "t", "to": "clean", "on": "failure"}]),
+    );
+    let fixture = fixture();
+    let mut log = start(&fixture, Value::Null);
+    let view = drive(&mut log, &doc, &plan, &mut FakeRouter::fail("boom")).expect("run");
+    assert_eq!(view.status, RunStatus::Failed);
+    assert_eq!(view.nodes["clean"].state, NodeState::Succeeded);
+    assert_eq!(view.error.as_ref().expect("error").class, "boom");
+}
+
+#[test]
+fn on_error_continue_tolerates_a_failure_as_partial() {
+    let (doc, plan) = doc(
+        json!([{"id": "t", "kind": "task", "uses": "echo@1", "on_error": "continue"}]),
+        json!([]),
+    );
+    let fixture = fixture();
+    let mut log = start(&fixture, Value::Null);
+    let view = drive(&mut log, &doc, &plan, &mut FakeRouter::fail("boom")).expect("run");
+    assert_eq!(view.status, RunStatus::Succeeded);
+    assert!(view.partial);
+}
+
+#[test]
+fn join_any_admits_when_one_branch_armed() {
+    let (doc, plan) = doc(
+        json!([
+            {"id": "a", "kind": "task", "uses": "echo@1"},
+            {"id": "b", "kind": "value", "out": {"x": 1}},
+            {"id": "c", "kind": "value", "out": {"y": 1}, "join": {"mode": "any"}}
+        ]),
+        json!([{"from": "a", "to": "c"}, {"from": "b", "to": "c"}]),
+    );
+    let fixture = fixture();
+    let mut log = start(&fixture, Value::Null);
+    let view = drive(&mut log, &doc, &plan, &mut FakeRouter::fail("boom")).expect("run");
+    assert_eq!(view.nodes["c"].state, NodeState::Succeeded);
+    assert_eq!(view.status, RunStatus::Failed);
+}
+
+#[test]
+fn quorum_needs_enough_armed_edges() {
+    let (doc, plan) = doc(
+        json!([
+            {"id": "a", "kind": "task", "uses": "echo@1", "on_error": "continue"},
+            {"id": "b", "kind": "value", "out": {"x": 1}},
+            {"id": "c", "kind": "value", "out": {"x": 2}},
+            {"id": "d", "kind": "value", "out": {"ok": true}, "join": {"mode": "quorum", "n": 2}}
+        ]),
+        json!([
+            {"from": "a", "to": "d"},
+            {"from": "b", "to": "d"},
+            {"from": "c", "to": "d"}
+        ]),
+    );
+    let fixture = fixture();
+    let mut log = start(&fixture, Value::Null);
+    let view = drive(&mut log, &doc, &plan, &mut FakeRouter::fail("boom")).expect("run");
+    assert_eq!(view.nodes["d"].state, NodeState::Succeeded);
+    assert!(view.partial);
+}
+
+#[test]
+fn no_failure_join_accepts_skipped_sources() {
+    let (doc, plan) = doc(
+        json!([
+            {"id": "a", "kind": "value", "out": {"ok": true}},
+            {"id": "b", "kind": "value", "out": {"x": 1}},
+            {"id": "d", "kind": "value", "out": {"done": true}, "join": {"mode": "no_failure"}}
+        ]),
+        json!([
+            {"from": "a", "to": "b", "when": {"$eq": [{"$from": "/nodes/a/out/ok"}, false]}},
+            {"from": "a", "to": "d"},
+            {"from": "b", "to": "d"}
+        ]),
+    );
+    let fixture = fixture();
+    let mut log = start(&fixture, Value::Null);
+    let view = drive(&mut log, &doc, &plan, &mut FakeRouter::ok(Value::Null)).expect("run");
+    assert_eq!(view.nodes["b"].state, NodeState::Skipped);
+    assert_eq!(view.nodes["d"].state, NodeState::Succeeded);
+}
+
+#[test]
+fn a_sequence_region_runs_its_body_once() {
+    let (doc, plan) = doc(
+        json!([{
+            "id": "r",
+            "kind": "region",
+            "mode": "sequence",
+            "body": {"nodes": [{"id": "b1", "kind": "value", "out": {"v": 2}}], "edges": []},
+            "out": {"$from": "/nodes/b1/out/v"}
+        }]),
+        json!([]),
+    );
+    let fixture = fixture();
+    let mut log = start(&fixture, Value::Null);
+    let view = drive(&mut log, &doc, &plan, &mut FakeRouter::ok(Value::Null)).expect("run");
+    assert_eq!(view.output, Some(json!(2)));
+}
+
+#[test]
+fn a_parallel_region_runs_every_root() {
+    let (doc, plan) = doc(
+        json!([{
+            "id": "p",
+            "kind": "region",
+            "mode": "parallel",
+            "body": {
+                "nodes": [
+                    {"id": "a", "kind": "value", "out": {"x": 1}},
+                    {"id": "b", "kind": "value", "out": {"y": 2}}
+                ],
+                "edges": []
+            }
+        }]),
+        json!([]),
+    );
+    let fixture = fixture();
+    let mut log = start(&fixture, Value::Null);
+    let view = drive(&mut log, &doc, &plan, &mut FakeRouter::ok(Value::Null)).expect("run");
+    assert_eq!(view.output, Some(json!({"a": {"x": 1}, "b": {"y": 2}})));
+}
+
+#[test]
+fn a_map_region_projects_each_item() {
+    let (doc, plan) = doc(
+        json!([{
+            "id": "m",
+            "kind": "region",
+            "mode": "map",
+            "over": {"$from": "/input/items"},
+            "body": {"nodes": [{"id": "double", "kind": "value", "out": {"v": {"$add": [{"$from": "/item"}, {"$from": "/item"}]}}}], "edges": []},
+            "out": {"$from": "/nodes/double/out/v"}
+        }]),
+        json!([]),
+    );
+    let fixture = fixture();
+    let mut log = start(&fixture, json!({"items": [1, 2, 3]}));
+    let view = drive(&mut log, &doc, &plan, &mut FakeRouter::ok(Value::Null)).expect("run");
+    assert_eq!(view.output, Some(json!([2, 4, 6])));
+}
+
+#[test]
+fn a_map_body_can_read_index() {
+    let (doc, plan) = doc(
+        json!([{
+            "id": "m",
+            "kind": "region",
+            "mode": "map",
+            "over": {"$from": "/input/items"},
+            "body": {"nodes": [{"id": "idx", "kind": "value", "out": {"i": {"$from": "/index"}}}], "edges": []},
+            "out": {"$from": "/nodes/idx/out/i"}
+        }]),
+        json!([]),
+    );
+    let fixture = fixture();
+    let mut log = start(&fixture, json!({"items": ["a", "b"]}));
+    let view = drive(&mut log, &doc, &plan, &mut FakeRouter::ok(Value::Null)).expect("run");
+    assert_eq!(view.output, Some(json!([0, 1])));
+}
+
+#[test]
+fn map_tolerates_up_to_max_failures() {
+    let (doc, plan) = doc(
+        json!([{
+            "id": "m",
+            "kind": "region",
+            "mode": "map",
+            "over": {"$from": "/input/items"},
+            "max_failures": 1,
+            "body": {"nodes": [{"id": "call", "kind": "task", "uses": "echo@1", "in": {"v": {"$from": "/item"}}}], "edges": []},
+            "out": {"$from": "/nodes/call/out/v"}
+        }]),
+        json!([]),
+    );
+    let fixture = fixture();
+    let mut log = start(&fixture, json!({"items": [1, 2, 3]}));
+    let mut router = FakeRouter::custom(|input| {
+        let value = input.get("v").and_then(Value::as_i64).unwrap_or(0);
+        if value == 2 {
+            Err(CallError {
+                error: RunError {
+                    class: "boom".into(),
+                    detail: "item 2".into(),
+                },
+                retry: Retry::Never,
+            })
+        } else {
+            Ok(json!({"v": value}))
+        }
+    });
+    let view = drive(&mut log, &doc, &plan, &mut router).expect("run");
+    assert_eq!(view.output, Some(json!([1, Value::Null, 3])));
+    assert!(view.partial);
+}
+
+#[test]
+fn a_loop_region_stops_at_until_with_state() {
+    let (doc, plan) = doc(
+        json!([{
+            "id": "poll",
+            "kind": "region",
+            "mode": "loop",
+            "state": {"n": 0},
+            "until": {"$ge": [{"$from": "/state/n"}, 2]},
+            "max": 5,
+            "body": {"nodes": [{"id": "step", "kind": "value", "out": {"n": {"$add": [{"$from": "/state/n"}, 1]}}}], "edges": []},
+            "next": {"n": {"$from": "/nodes/step/out/n"}}
+        }]),
+        json!([]),
+    );
+    let fixture = fixture();
+    let mut log = start(&fixture, Value::Null);
+    let view = drive(&mut log, &doc, &plan, &mut FakeRouter::ok(Value::Null)).expect("run");
+    assert_eq!(view.output, Some(json!({"n": 2})));
+    assert_eq!(view.nodes["step"].attempts, 3);
+}
+
+#[test]
+fn a_loop_that_never_stops_fails_the_region() {
+    let (doc, plan) = doc(
+        json!([{
+            "id": "poll",
+            "kind": "region",
+            "mode": "loop",
+            "state": {"n": 0},
+            "until": {"$ge": [{"$from": "/state/n"}, 5]},
+            "max": 2,
+            "body": {"nodes": [{"id": "step", "kind": "value", "out": {"n": {"$add": [{"$from": "/state/n"}, 1]}}}], "edges": []},
+            "next": {"n": {"$from": "/nodes/step/out/n"}}
+        }]),
+        json!([]),
+    );
+    let fixture = fixture();
+    let mut log = start(&fixture, Value::Null);
+    let view = drive(&mut log, &doc, &plan, &mut FakeRouter::ok(Value::Null)).expect("run");
+    assert_eq!(view.status, RunStatus::Failed);
+    assert_eq!(
+        view.error.as_ref().expect("error").class,
+        "implementation_error"
+    );
+}
+
+#[test]
+fn nested_regions_see_their_own_body_scope() {
+    let (doc, plan) = doc(
+        json!([{
+            "id": "outer",
+            "kind": "region",
+            "mode": "sequence",
+            "body": {
+                "nodes": [{
+                    "id": "inner",
+                    "kind": "region",
+                    "mode": "sequence",
+                    "body": {"nodes": [{"id": "deep", "kind": "value", "out": {"v": 9}}], "edges": []},
+                    "out": {"$from": "/nodes/deep/out/v"}
+                }],
+                "edges": []
+            },
+            "out": {"$from": "/nodes/inner/out"}
+        }]),
+        json!([]),
+    );
+    let fixture = fixture();
+    let mut log = start(&fixture, Value::Null);
+    let view = drive(&mut log, &doc, &plan, &mut FakeRouter::ok(Value::Null)).expect("run");
+    assert_eq!(view.output, Some(json!(9)));
+}
+
+#[test]
+fn a_subflow_runs_a_child_run_from_the_catalog() {
+    let (child, _) = doc(
+        json!([{"id": "c", "kind": "value", "out": {"y": 7}}]),
+        json!([]),
+    );
+    let mut catalog = Catalog::default();
+    catalog.flows.insert("child".into(), child);
+
+    let (parent, plan) = doc(
+        json!([{
+            "id": "s",
+            "kind": "subflow",
+            "flow": "child",
+            "out": {"r": {"$from": "/reply/y"}}
+        }]),
+        json!([]),
+    );
+    let fixture = fixture();
+    let mut log = start(&fixture, Value::Null);
+    let mut router = FakeRouter::ok(Value::Null);
+    let view = run_with_catalog(
+        &mut log,
+        &parent,
+        &plan,
+        &mut router,
+        &mut SystemClock,
+        &mut CallCache::new(),
+        Some(&catalog),
+        AT,
+    )
+    .expect("run");
+    assert_eq!(view.nodes["s"].output, Some(json!({"r": 7})));
+
+    let child_view = replay(&fixture.store, "r-1.1.demo").expect("child journal");
+    assert_eq!(child_view.status, RunStatus::Succeeded);
+    assert_eq!(child_view.output, Some(json!({"y": 7})));
+}
+
+#[test]
+fn admission_is_recorded_on_the_started_event() {
+    let (doc, plan) = doc(
+        json!([
+            {"id": "a", "kind": "value", "out": {"x": 1}},
+            {"id": "b", "kind": "value", "out": {"y": {"$from": "/nodes/a/out/x"}}}
+        ]),
+        json!([{"from": "a", "to": "b"}]),
+    );
+    let fixture = fixture();
+    let mut log = start(&fixture, Value::Null);
+    drive(&mut log, &doc, &plan, &mut FakeRouter::ok(Value::Null)).expect("run");
+
+    let events = fixture.store.read("r-1").expect("read").events;
+    let admission = events
+        .iter()
+        .find_map(|event| match &event.kind {
+            EventKind::NodeStarted(NodeStarted {
+                node, admission, ..
+            }) if node == "b" => admission.clone(),
+            _ => None,
+        })
+        .expect("admission");
+    assert_eq!(admission["mode"], "all");
+    assert_eq!(admission["admitted"], true);
+    assert_eq!(admission["edges"]["a->b"]["armed"], true);
+}
+
+#[test]
+fn a_failure_error_is_readable_from_when() {
+    let (doc, plan) = doc(
+        json!([
+            {"id": "t", "kind": "task", "uses": "echo@1"},
+            {"id": "clean", "kind": "value", "out": {"done": true}, "join": {"mode": "any"}}
+        ]),
+        json!([{
+            "from": "t",
+            "to": "clean",
+            "on": "failure",
+            "when": {"$eq": [{"$from": "/nodes/t/error/class"}, "boom"]}
+        }]),
+    );
+    let fixture = fixture();
+    let mut log = start(&fixture, Value::Null);
+    let view = drive(&mut log, &doc, &plan, &mut FakeRouter::fail("boom")).expect("run");
+    assert_eq!(view.nodes["clean"].state, NodeState::Succeeded);
+}
+
+#[test]
+fn a_map_item_that_skips_a_previously_run_node_stays_consistent() {
+    let (doc, plan) = doc(
+        json!([{
+            "id": "m",
+            "kind": "region",
+            "mode": "map",
+            "over": {"$from": "/input/items"},
+            "body": {
+                "nodes": [
+                    {"id": "a", "kind": "value", "out": {"ok": true}},
+                    {"id": "b", "kind": "value", "out": {"y": 1}}
+                ],
+                "edges": [{"from": "a", "to": "b", "when": {"$eq": [{"$from": "/item"}, 1]}}]
+            }
+        }]),
+        json!([]),
+    );
+    let fixture = fixture();
+    let mut log = start(&fixture, json!({"items": [1, 2]}));
+    let view = drive(&mut log, &doc, &plan, &mut FakeRouter::ok(Value::Null)).expect("run");
+    assert_eq!(view.status, RunStatus::Succeeded);
+    assert_eq!(view.output, Some(json!([{"y": 1}, Value::Null])));
+    assert_eq!(view.nodes["b"].attempts, 1);
+}
+
+#[test]
+fn unsupported_nodes_are_rejected_before_any_event() {
+    let (doc, plan) = doc(
+        json!([{"id": "ask", "kind": "human", "form": {"schema": {}}}]),
+        json!([]),
+    );
+    let fixture = fixture();
+    let mut log = start(&fixture, Value::Null);
+    let error =
+        drive(&mut log, &doc, &plan, &mut FakeRouter::ok(Value::Null)).expect_err("unsupported");
+    assert!(matches!(error, EngineError::Unsupported(_)));
+    assert_eq!(fixture.store.read("r-1").expect("read").events.len(), 1);
+}
+
+#[test]
+fn a_gate_policy_is_rejected_before_any_event() {
+    let (doc, plan) = doc(
+        json!([{
+            "id": "t",
+            "kind": "task",
+            "uses": "echo@1",
+            "policy": {"gate": true}
+        }]),
+        json!([]),
+    );
+    let fixture = fixture();
+    let mut log = start(&fixture, Value::Null);
+    let error = drive(&mut log, &doc, &plan, &mut FakeRouter::ok(Value::Null)).expect_err("gate");
+    assert!(matches!(error, EngineError::Unsupported(_)));
+    assert_eq!(fixture.store.read("r-1").expect("read").events.len(), 1);
+}
+
+#[test]
+fn a_root_with_join_any_is_skipped() {
+    let (doc, plan) = doc(
+        json!([{"id": "a", "kind": "value", "out": {"x": 1}, "join": {"mode": "any"}}]),
+        json!([]),
+    );
+    let fixture = fixture();
+    let mut log = start(&fixture, Value::Null);
+    let view = drive(&mut log, &doc, &plan, &mut FakeRouter::ok(Value::Null)).expect("run");
+    assert_eq!(view.nodes["a"].state, NodeState::Skipped);
+    assert_eq!(view.status, RunStatus::Succeeded);
+}
+
+#[test]
+fn a_port_label_does_not_change_admission() {
+    let (doc, plan) = doc(
+        json!([
+            {"id": "a", "kind": "value", "out": {"x": 1}},
+            {"id": "b", "kind": "value", "out": {"y": {"$from": "/nodes/a/out/x"}}}
+        ]),
+        json!([{"from": "a", "to": "b", "port": "body"}]),
+    );
+    let fixture = fixture();
+    let mut log = start(&fixture, Value::Null);
+    let view = drive(&mut log, &doc, &plan, &mut FakeRouter::ok(Value::Null)).expect("run");
+    assert_eq!(view.nodes["b"].state, NodeState::Succeeded);
+}

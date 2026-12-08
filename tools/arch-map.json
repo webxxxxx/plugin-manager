@@ -694,6 +694,7 @@
     "src/flow/feed.rs": "flow",
     "src/flow/engine/mod.rs": "flow",
     "src/flow/engine/tests.rs": "flow",
+    "src/flow/engine/scheduler_tests.rs": "flow",
     "src/flow/run.rs": "flow",
     "src/flow/runlog.rs": "flow",
     "src/flow/binding.rs": "flow",

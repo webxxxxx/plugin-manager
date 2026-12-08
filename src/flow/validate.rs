@@ -254,6 +254,24 @@ fn validate_graph(
         validate_edge(edge, path, &graph.nodes, issues);
     }
 
+    // quorum 必须落在 1..=入边数之间；否则节点永远（或无条件）准入。
+    for node in &graph.nodes {
+        if let Join::Quorum(n) = node.common().join {
+            let incoming = graph
+                .edges
+                .iter()
+                .filter(|edge| edge.to == node.id())
+                .count();
+            if n == 0 || n as usize > incoming {
+                issues.push(Issue::new(
+                    format!("{path}/nodes/{}", node.id()),
+                    "flow.join.quorum",
+                    format!("quorum({n}) 需要 1..={incoming} 条入边"),
+                ));
+            }
+        }
+    }
+
     for node in &graph.nodes {
         let id = node.id();
         if node.kind() == "recursion" {
