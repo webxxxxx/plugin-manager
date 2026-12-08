@@ -98,17 +98,16 @@ fn settings_get_reports_values_sources_and_metadata() {
     assert_eq!(response.status, 200, "{:?}", response.body);
     let keys = response.body["keys"].as_array().expect("keys");
     // 路由必须投影当前构建能应用的每个配置键；config_doc 的守卫保证表是诚实的，
-    // 这里再钉住投影的条数。基线 62：最初 60 加上 `host_blocking_threads`（#551）
-    // 与 `watchdog`（#565）。编排组（25 个键，
+    // 这里再钉住投影的条数。基线 63：62 加上 `profile`（#727）。编排组（27 个键，
     // #490/#518/#519/#520/#522/#578/#584/#585/#591/#594/#606/#691）跟随
     // `orchestrate`，桌面组（`close_action`）跟随 `gui`，所以 http-only 构建两组
     // 都不出现——控制台按这个 payload 的 group 生成一个 tab。builtin 的 `file` /
     // `script` 白名单位于安全组，始终存在。
-    let optional = if cfg!(feature = "flow") { 25 } else { 0 };
+    let optional = if cfg!(feature = "flow") { 27 } else { 0 };
     let desktop = if cfg!(feature = "gui") { 1 } else { 0 };
     assert_eq!(
         keys.len(),
-        62 + optional + desktop,
+        63 + optional + desktop,
         "the screen shows every documented key its build can apply"
     );
     assert_eq!(
