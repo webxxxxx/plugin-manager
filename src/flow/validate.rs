@@ -81,6 +81,7 @@ pub fn validate(doc: &FlowDoc) -> Vec<Issue> {
         &mut ids,
         &mut issues,
     );
+    validate_recursion_subflows(&doc.graph, &doc.id, "/graph", false, &mut issues);
 
     if let Some(limit) = doc.contract.limits.max_nodes {
         if total > limit as usize {
@@ -206,14 +207,18 @@ fn validate_contract(doc: &FlowDoc, issues: &mut Vec<Issue>) {
                 "recursion group 不能为空字符串",
             ));
         }
-        if let Some(max_depth) = recursion.max_depth {
-            if !(1..=64).contains(&max_depth) {
-                issues.push(Issue::new(
-                    "/contract/recursion/max_depth",
-                    "flow.recursion.contract",
-                    format!("max_depth={max_depth} 必须在 1..=64"),
-                ));
-            }
+        match recursion.max_depth {
+            None => issues.push(Issue::new(
+                "/contract/recursion/max_depth",
+                "flow.recursion.contract",
+                "contract.recursion 必须声明 max_depth",
+            )),
+            Some(max_depth) if !(1..=64).contains(&max_depth) => issues.push(Issue::new(
+                "/contract/recursion/max_depth",
+                "flow.recursion.contract",
+                format!("max_depth={max_depth} 必须在 1..=64"),
+            )),
+            Some(_) => {}
         }
         if let Some(max_calls) = recursion.max_calls {
             if !(1..=1_000_000).contains(&max_calls) {
@@ -223,6 +228,48 @@ fn validate_contract(doc: &FlowDoc, issues: &mut Vec<Issue>) {
                     format!("max_calls={max_calls} 必须在 1..=1000000"),
                 ));
             }
+        }
+    }
+}
+
+/// 规格 §7.4.10 5.6：recursion.body 不能再 subflow 到同一 flow（自环递归与
+/// 跨 flow 递归不要混用）。区域 body 也一起下钻。
+fn validate_recursion_subflows(
+    graph: &Graph,
+    flow_id: &str,
+    path: &str,
+    in_recursion_body: bool,
+    issues: &mut Vec<Issue>,
+) {
+    for node in &graph.nodes {
+        let node_path = format!("{path}/nodes/{}", node.id());
+        match node {
+            Node::Recursion(recursion) => {
+                validate_recursion_subflows(
+                    &recursion.body,
+                    flow_id,
+                    &format!("{node_path}/body"),
+                    true,
+                    issues,
+                );
+            }
+            Node::Region(region) => {
+                validate_recursion_subflows(
+                    &region.body,
+                    flow_id,
+                    &format!("{node_path}/body"),
+                    in_recursion_body,
+                    issues,
+                );
+            }
+            Node::Subflow(subflow) if in_recursion_body && subflow.flow == flow_id => {
+                issues.push(Issue::new(
+                    format!("{node_path}/flow"),
+                    "flow.recursion.body",
+                    "recursion.body 不能 subflow 到同一 flow",
+                ));
+            }
+            _ => {}
         }
     }
 }
@@ -348,7 +395,7 @@ fn validate_graph(
                 }
             }
             if let Node::Recursion(recursion) = node {
-                if recursion.mode == super::doc::RecursionMode::Iterate {
+                if recursion.effective_mode() == super::doc::RecursionMode::Iterate {
                     let edge_when = self_edge.and_then(|edge| edge.when.as_ref());
                     match (recursion.until.as_ref(), edge_when) {
                         (Some(_), Some(_)) | (None, None) => issues.push(Issue::new(
@@ -460,7 +507,7 @@ fn validate_node(
             }
         }
         Node::Recursion(recursion) => {
-            if recursion.mode == super::doc::RecursionMode::Iterate {
+            if recursion.effective_mode() == super::doc::RecursionMode::Iterate {
                 match recursion.max {
                     None => issues.push(Issue::new(
                         node_path.clone(),
@@ -494,7 +541,7 @@ fn validate_node(
                     }
                 }
             }
-            if recursion.mode == super::doc::RecursionMode::Recurse {
+            if recursion.effective_mode() == super::doc::RecursionMode::Recurse {
                 for (field, missing) in [
                     ("base", recursion.base.is_none()),
                     ("base_out", recursion.base_out.is_none()),
@@ -529,6 +576,22 @@ fn validate_node(
                         "flow.recursion.shape",
                         "recurse 不支持 until；终止用 base",
                     ));
+                }
+                if recursion.max.is_some() {
+                    issues.push(Issue::new(
+                        format!("{node_path}/max"),
+                        "flow.recursion.shape",
+                        "recurse 用 max_depth，不是 max",
+                    ));
+                }
+                if let Some(max_calls) = recursion.max_calls {
+                    if !(1..=1_000_000).contains(&max_calls) {
+                        issues.push(Issue::new(
+                            format!("{node_path}/max_calls"),
+                            "flow.recursion.shape",
+                            format!("max_calls={max_calls} 必须在 1..=1000000"),
+                        ));
+                    }
                 }
             }
             if recursion

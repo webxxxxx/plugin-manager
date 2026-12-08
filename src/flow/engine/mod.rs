@@ -418,7 +418,6 @@ struct Engine<'a, R: CapabilityRouter> {
 #[derive(Clone)]
 struct RecursionCtx {
     group: String,
-    root: String,
     depth: u32,
     max_depth: u32,
     max_calls: u32,
@@ -896,7 +895,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
     ) -> Result<NodeOutput, NodeError> {
         let id = recursion.common.id.clone();
         self.start_node(&id, admission)?;
-        let result = match recursion.mode {
+        let result = match recursion.effective_mode() {
             RecursionMode::Iterate => {
                 self.recursion_iterate(doc, prepared, recursion, frame, nodes, self_edge)
             }
@@ -974,11 +973,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
             };
             if stop {
                 let value = match &recursion.output {
-                    Some(mapping) => {
-                        let mut out_frame = frame.clone();
-                        out_frame.result = Some(output);
-                        eval(mapping, &out_frame, &body.nodes, None)?
-                    }
+                    Some(mapping) => self.eval_out(mapping, output.clone())?,
                     None => output,
                 };
                 return Ok(NodeOutput { value, partial });
@@ -1030,11 +1025,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
             &mut partial,
         )?;
         let value = match &recursion.output {
-            Some(mapping) => {
-                let mut out_frame = frame.clone();
-                out_frame.result = Some(result);
-                eval(mapping, &out_frame, nodes, None)?
-            }
+            Some(mapping) => self.eval_out(mapping, result)?,
             None => result,
         };
         Ok(NodeOutput { value, partial })
@@ -1215,7 +1206,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
             self.child_runs,
             child_doc.id
         );
-        let recursion = self.subflow_recursion(&child_doc, &input, &run_id)?;
+        let recursion = self.subflow_recursion(&child_doc, &input)?;
         drive_child(
             self.log.store(),
             child_doc,
@@ -1236,7 +1227,6 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
         &mut self,
         child: &FlowDoc,
         input: &Value,
-        run_id: &str,
     ) -> Result<Option<RecursionCtx>, NodeError> {
         let decl = child.contract.recursion.as_ref();
         match (&self.recursion, decl) {
@@ -1245,7 +1235,6 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
                 let measure = measure_of(child, decl, input)?;
                 Ok(Some(RecursionCtx {
                     group: decl.group.clone().unwrap_or_else(|| child.id.clone()),
-                    root: run_id.to_string(),
                     depth: 0,
                     max_depth: decl.max_depth.unwrap_or(64),
                     max_calls: decl.max_calls.unwrap_or(10_000),
@@ -1261,16 +1250,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
                         detail: format!("递归组调用要求同一 group：{} vs {}", parent.group, group),
                     }));
                 }
-                let measure = measure_of(child, decl, input)?;
-                if measure >= parent.measure {
-                    return Err(NodeError::Run(RunError {
-                        class: "implementation_error".into(),
-                        detail: format!(
-                            "递归 measure 未严格递减：{} -> {}（flow {}）",
-                            parent.measure, measure, child.id
-                        ),
-                    }));
-                }
+                // 护栏顺序按规格 §7.4.9 5：深度 → 总调用数 → 度量。
                 let depth = parent.depth + 1;
                 if depth > parent.max_depth {
                     return Err(NodeError::Run(RunError {
@@ -1285,6 +1265,16 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
                         detail: format!("递归调用数超过 max_calls={}", parent.max_calls),
                     }));
                 }
+                let measure = measure_of(child, decl, input)?;
+                if measure >= parent.measure {
+                    return Err(NodeError::Run(RunError {
+                        class: "implementation_error".into(),
+                        detail: format!(
+                            "递归 measure 未严格递减：{} -> {}（flow {}）",
+                            parent.measure, measure, child.id
+                        ),
+                    }));
+                }
                 parent.calls.set(calls);
                 Ok(Some(RecursionCtx {
                     depth,
@@ -1292,11 +1282,11 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
                     ..parent.clone()
                 }))
             }
-            (Some(parent), None) => Err(NodeError::Run(RunError {
+            (Some(_), None) => Err(NodeError::Run(RunError {
                 class: "implementation_error".into(),
                 detail: format!(
-                    "递归组成员 {} 只能调用已声明 contract.recursion 的 flow",
-                    parent.group
+                    "递归组成员只能调用已声明 contract.recursion 的 flow（{} 未声明）",
+                    child.id
                 ),
             })),
         }
@@ -1350,6 +1340,22 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
         )?;
         self.log.commit()?;
         Ok(())
+    }
+
+    /// recursion 的 `out` 只读 `/result`（规格 §7.4.10 作用域表）。
+    fn eval_out(&self, mapping: &Value, result: Value) -> Result<Value, RunError> {
+        let frame = Frame {
+            input: Value::Null,
+            params: json!({}),
+            consts: BTreeMap::new(),
+            item: None,
+            index: None,
+            state: None,
+            frame: None,
+            result: Some(result),
+            child: None,
+        };
+        eval(mapping, &frame, &BTreeMap::new(), None)
     }
 
     fn finish(&mut self, terminal: Terminal) -> Result<(), EngineError> {
@@ -1832,7 +1838,7 @@ fn frame_object(input: &Value, output: Option<&Value>, depth: u32, measure: Opti
     Value::Object(map)
 }
 
-/// 跨 flow 递归的帧度量；只读 `/input`（与规格 §7.4.9 一致）。
+/// 跨 flow 递归的帧度量：只读 `/input`（run 没有 `/params`）。
 fn measure_of(doc: &FlowDoc, decl: &RecursionDecl, input: &Value) -> Result<i64, NodeError> {
     let Some(mapping) = &decl.measure else {
         return Err(NodeError::Run(RunError {

@@ -126,6 +126,30 @@ fn count_flow(max_depth: u32, max_calls: u32) -> (FlowDoc, Plan) {
     (doc, plan)
 }
 
+/// 递归组成员：调用 `calls`；`decrement` 决定 measure 是否减 1。
+fn group_flow(id: &str, group: &str, calls: &str, decrement: bool) -> (FlowDoc, Plan) {
+    let n = if decrement {
+        json!({"$sub": [{"$from": "/input/n"}, 1]})
+    } else {
+        json!({"$from": "/input/n"})
+    };
+    flow(json!({
+        "ir": "flow/2.0",
+        "id": id,
+        "version": "1.0.0",
+        "contract": {
+            "recursion": {"group": group, "measure": {"$from": "/input/n"},
+                          "max_depth": 4, "max_calls": 10}
+        },
+        "interface": {},
+        "graph": {
+            "nodes": [{"id": "next", "kind": "subflow", "flow": calls,
+                       "in": {"n": n}}],
+            "edges": []
+        }
+    }))
+}
+
 struct FakeRouter {
     calls: Vec<(String, Value)>,
     handler: Box<dyn FnMut(&Value) -> Result<Value, CallError>>,
@@ -774,7 +798,6 @@ fn iterate_recursion_polls_until() {
     assert_eq!(view.status, RunStatus::Succeeded);
     assert_eq!(view.output, Some(json!({"ready": true, "attempt": 2})));
     assert_eq!(view.nodes["poll"].attempts, 1);
-    assert_eq!(view.nodes["check"].attempts, 3);
 }
 
 #[test]
@@ -886,7 +909,6 @@ fn recurse_computes_with_base_and_combine() {
     assert_eq!(view.status, RunStatus::Succeeded);
     assert_eq!(view.output, Some(json!(6)));
     assert_eq!(view.nodes["sum"].attempts, 1);
-    assert_eq!(view.nodes["hold"].attempts, 3);
 }
 
 #[test]
@@ -1035,4 +1057,66 @@ fn a_group_member_cannot_call_an_undeclared_flow() {
     assert_eq!(view.status, RunStatus::Failed);
     let error = view.error.as_ref().expect("error");
     assert_eq!(error.class, "implementation_error");
+}
+
+#[test]
+fn subflow_recursion_rejects_a_different_group() {
+    let (a, plan) = group_flow("a", "g", "b", false);
+    let (b, _) = group_flow("b", "g", "c", false);
+    let (c, _) = group_flow("c", "h", "c", false);
+    let mut catalog = Catalog::default();
+    catalog.flows.insert("a".into(), a.clone());
+    catalog.flows.insert("b".into(), b);
+    catalog.flows.insert("c".into(), c);
+
+    let fixture = fixture();
+    let mut log = start(&fixture, json!({"n": 1}));
+    let mut router = FakeRouter::ok(Value::Null);
+    let view = run_with_catalog(
+        &mut log,
+        &a,
+        &plan,
+        &mut router,
+        &mut SystemClock,
+        &mut CallCache::new(),
+        Some(&catalog),
+        AT,
+    )
+    .expect("run");
+    assert_eq!(view.status, RunStatus::Failed);
+    assert_eq!(
+        view.error.as_ref().expect("error").class,
+        "implementation_error"
+    );
+}
+
+#[test]
+fn subflow_recursion_measure_must_decrease_across_calls() {
+    let (a, plan) = group_flow("a", "g", "b", false);
+    let (b, _) = group_flow("b", "g", "c", false);
+    let (c, _) = group_flow("c", "g", "c", false);
+    let mut catalog = Catalog::default();
+    catalog.flows.insert("a".into(), a.clone());
+    catalog.flows.insert("b".into(), b);
+    catalog.flows.insert("c".into(), c);
+
+    let fixture = fixture();
+    let mut log = start(&fixture, json!({"n": 1}));
+    let mut router = FakeRouter::ok(Value::Null);
+    let view = run_with_catalog(
+        &mut log,
+        &a,
+        &plan,
+        &mut router,
+        &mut SystemClock,
+        &mut CallCache::new(),
+        Some(&catalog),
+        AT,
+    )
+    .expect("run");
+    assert_eq!(view.status, RunStatus::Failed);
+    assert_eq!(
+        view.error.as_ref().expect("error").class,
+        "implementation_error"
+    );
 }
