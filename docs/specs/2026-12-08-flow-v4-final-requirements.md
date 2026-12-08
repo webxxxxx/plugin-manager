@@ -198,6 +198,18 @@ run 记录只是 journal 的物化视图，不是第二份真相。
 - `validate.js` 本地校验的 code/path 与 `src/flow/validate.rs` 对齐；`remote()` 接后端 `flow validate`（P4 注入 transport），`locate()` 把 issue 映射回节点/字段。
 - P2-A 不做 DOM、画布、undo/redo 与试运行；那些归 P2-B。
 
+#### ED-1 / ED-3 / ED-6 / ED-7 实现口径（P2-B，#724）
+
+细节见 [ADR-0060](../adr/0060-editor-canvas-and-interaction.md)。摘要：
+
+- 新增 `editor-v4/{view,interaction,editor}.js` 与 `editor.html`/`editor.css`：`view` 生成 HTML 字符串、`interaction` 是画布/选中/视口/映射/run 状态机、`editor` 只做 DOM 挂载与事件委托；复用 v1 `.fe-*` 外壳，不动 v1 编辑器。
+- 画布 SVG：8 种节点 palette、拖动写 layout、右侧端口连线、选中/删除、滚轮缩放与拖空白平移；region/recursion 双击进入 body，面包屑回根图。
+- 边属性可编辑 `on`/`when`/`port`，`join` 属于目标节点；非法组合由本地校验即时提示。
+- 映射 UI：field/constant/expression/default 四模式，字段选择器来自 `/input`、`/params`、`/const`、`/nodes/<id>/out`（task out 含 `/reply`）；编辑后即时本地校验。
+- 问题面板点击 `locate()` 跳回节点并高亮字段；失败/在途节点在画布上标记。
+- 试运行只接注入的 transport（`start(doc, {onEvent})`/`stop`）；没有 transport 时明确提示，P4 接 `/api/v1/runs` 后可用。P2-B 前保存/打开是 JSON 文件，P4 接 `/api/v1/flows`。
+- console 的 flows 页加「v4 编辑器」迁移期入口；P4 切换 console 时替换并删除 v1 入口。
+
 ### 3.4 控制面与 CLI
 
 | ID | 需求 | 验收 |
@@ -239,7 +251,7 @@ run 记录只是 journal 的物化视图，不是第二份真相。
 | P1-B | scheduler：边/join/region/subflow | 未开始 |
 | P1-C | capability router：bindings/retry/cache/stream | **已完成**（#722） |
 | P2-A | 编辑器模型层与参数映射数据层 | **已完成**（#723） |
-| P2-B | 画布/属性/映射交互/试运行 | 未开始（#724） |
+| P2-B | 画布/属性/映射交互/试运行 | **已完成**（#724） |
 | P3 | human/wait、幂等提交、恢复 | 未开始 |
 | P4 | 控制面/console 切换，删除旧引擎与 v1 编辑器 | 未开始 |
 | P5 | edge 预算、worker seam | 未开始 |

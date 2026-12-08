@@ -1,0 +1,111 @@
+# 编辑器画布与交互：纯字符串视图 + 状态机，transport 留 seam
+
+## Status
+
+Accepted（2026-12-08），实施于 #724（P2-B）。在
+[ADR-0059](0059-editor-model-and-mapping-layer.md) 的数据层之上补 UI。
+
+## Context
+
+P2-A 提供了 `FlowV4Doc` / `FlowV4Schema` / `FlowV4Mapping` /
+`FlowV4Validate`，但没有画布、属性面板与试运行。P2-B 要交付：
+
+- ED-1 画布：拖拽、连线、选择、删除、缩放/平移；
+- ED-2 8 种节点的属性表单；
+- ED-3 边属性（`on` / `when` / `join` / `port`）与非法组合提示；
+- ED-4 映射 UI：字段选择、常量、表达式、默认值；
+- ED-5 服务端 issue 定位到节点/字段；
+- ED-7 试运行：启动 run、看事件、定位失败节点；
+- layout 持久化且不改内容哈希。
+
+约束：P4 才接 `/api/v1/flows` / `/api/v1/runs` 的 v4 投影并切换 console；
+P2-B 不能等 P4，也不能用测试桩冒充真实后端。v1 编辑器在 P4 前不删除。
+
+## Decision
+
+### 1. 三个文件的分工
+
+| 文件 | 职责 | 依赖 DOM |
+|---|---|---|
+| `view.js` | 画布/检查器/问题/运行面板的 HTML 字符串 | 否 |
+| `interaction.js` | 选中、拖动、连线、视口、属性/映射写入、校验定位、run 状态机 | 否 |
+| `editor.js` | DOM 外壳、事件委托、文件打开/下载、transport 调用 | 是 |
+
+视图是纯字符串，状态机是纯方法，因此票面三条验收能在 Node guardrail 里
+直接跑；`editor.js` 另有最小 fake DOM 冒烟（open/render/validate/close），
+不引入浏览器或第三方 DOM 库。
+
+### 2. 复用 v1 外壳，不复用 v1 模型
+
+- 直接复用 `.flow-editor` / `.fe-head` / `.fe-pane` 等外壳与 CSS 变量，
+  新增 `.fv4-*` 只覆盖 v4 画布/映射面板样式；v1 编辑器代码与模型不动。
+- 画布是 SVG：节点 190×64，边为三次贝塞尔；视口 `translate + scale`，
+  缩放夹在 0.4..2，拖空白平移，滚轮以指针为中心缩放。
+- 节点/边/属性全部读写 `FlowV4Doc`，不出现 `flow.steps`。
+
+### 3. 交互
+
+- 顶部 palette 覆盖 8 种节点；添加时写 `layout.nodes.<id>`。
+- 节点拖动写 layout；释放后重新校验；`contentJSON()` 不变。
+- 右侧端口按下开始连线，释放到目标节点建 `success` 边；自连/重复边拒绝。
+- 选中边可改 `on` / `port` / `when`；`join` 属于目标节点，属性面板跳过去改。
+- region / recursion 双击进入 body，面包屑回根图；嵌套 graph 的编辑走
+  `graphAt` / `addNodeAt` / `removeEdgeAt`，id 仍全定义唯一。
+- Delete 删除选中（节点连边一起）；Escape 取消连线/关闭；文本输入里的
+  Escape/Delete 不劫持。
+- 无 undo/redo：P2-B 不做历史栈，交互只保留当前文档；P4 若需要再补。
+
+### 4. 属性与映射
+
+- 属性表单由 `FlowV4Schema` 生成：string/uses/integer/enum/boolean/json/
+  object/join/wait_for/mapping/graph 十种控件；嵌套对象（policy、form、
+  origin）递归渲染。
+- 映射编辑器对每个键提供 `field` / `constant` / `expression` / `default`
+  四种模式；`field` 模式从 `/input`、`/params`、`/const`、`/nodes/<id>/out`
+  （task out 另有 `/reply`）生成字段选择器；`default` 编辑 `$default` 的
+  值与兜底。
+- 每次编辑后跑 `FlowV4Validate.local()`，问题面板即时更新；校验按钮可再
+  接 `options.validate`（P4 的 HTTP）。问题点击调用 `locate()` 跳回节点，
+  高亮对应字段（`.fv4-flagged`）。
+- 画布节点按 issue/失败/运行中显示不同描边；问题在节点上打点。
+
+### 5. 试运行 / 保存的 seam
+
+- 试运行只接受注入的 transport：
+
+  ```js
+  { start(docJson, { onEvent, onError }), stop() }
+  ```
+
+  事件按 v4 事件 schema 消费：`run.*` 更新状态/输出/错误，`node.started`
+  高亮在途节点，`node.failed` 选中失败节点并跳到它所在 graph。没有
+  transport 时按钮给出「P4 接控制面后可用」，不伪造 run。
+- 保存/打开在 P4 前是 **JSON 文件下载/打开**（layout 一起保存）；后端
+  `/api/v1/flows` 写入在 P4 接。
+- console 的 flows 页新增「v4 编辑器」入口（迁移期入口）：打开空白文档，
+  可打开/下载 JSON、校验、试运行（若注入 transport）。P4 切换 console 时
+  替换这个入口并删除 v1 编辑器入口。
+
+### 6. 测试
+
+`tools/check-flow-v4-editor.mjs` 进 `node tools/check.mjs guardrail`：
+
+- 从空白用 `addNode`/`connect` 画出分支 + 汇合（join any）并本地校验通过；
+- 移动节点后 `contentJSON()` 不变；
+- 映射/图错误经 `local()` 定位，`jumpToIssue()` 选中节点并高亮字段；
+- 边 on/when 编辑与 join 非法组合提示；
+- 映射模式切换/默认值/增删键；
+- fake transport 推 `run.*`/`node.*`，失败节点被选中；
+- region body 进入/返回与嵌套编辑；
+- HTML 转义；fake DOM 冒烟。
+- `--self-test` 把 `view.js` 的 `<` 转义改回原字符，子进程必须红。
+
+## Consequences
+
+- P4 负责：`/api/v1/flows` 读写与 validate transport、`/api/v1/runs` 启动/
+  事件流 transport、console 入口切换、删除 v1 编辑器；P3 的 human/wait
+  事件到时在运行面板补充表单入口。
+- P2-B 的 UI 在 P4 前只通过 JSON 文件与 console 迁移期入口使用；后端可写
+  前不把「已保存」当作产品状态。
+- 布局仍是 `layout.nodes.<id> = {x,y}`，不进内容哈希；保存/加载往返由
+  P2-A 的模型测试与 P2-B 的 contentText 断言共同守住。
