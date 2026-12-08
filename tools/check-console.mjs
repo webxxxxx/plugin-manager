@@ -4065,9 +4065,13 @@ const CHECKS = [
         "runStateTag(run)",
         "flowDuration(run)",
         "flowAgo(run.finished_at || run.queued_at)",
-        "还没有运行",
+        "无",
       ]) {
         if (!cell.includes(needle)) throw new Error("the latest-run cell lost " + needle);
+      }
+      const runStyle = cssRule(page, ".flow-run");
+      if (!runStyle || !/flex-direction:column/.test(runStyle) || !/align-items:flex-start/.test(runStyle)) {
+        throw new Error("the latest-run cell is not a left-aligned two-line stack");
       }
       const lifecycle = functionBody(page, "runLifecycle");
       for (const needle of ["run.status === 'running'", "run.status === 'paused'", "run.pause_reason === 'manual'"]) {
@@ -4083,8 +4087,8 @@ const CHECKS = [
       if (row.includes("label: '只看这个流的运行'")) {
         throw new Error("the flow row still carries the duplicate history action");
       }
-      if (!page.includes('<th scope="col">运行状态</th>')) {
-        throw new Error("the roster has no 运行状态 column");
+      if (!page.includes('<th scope="col">最新状态</th>')) {
+        throw new Error("the roster has no 最新状态 column");
       }
       return "the roster shows each flow's latest run status and pauses/resumes only that run";
     },
@@ -4361,8 +4365,8 @@ const CHECKS = [
       for (const stale of ['id="flowLogs"', 'id="flowEditorOpen"']) {
         if (page.includes(stale)) throw new Error("the flow page still carries the v1 control " + stale);
       }
-      if (!page.includes('<th scope="col">流名称</th>') || !page.includes('<th scope="col">运行状态</th>')) {
-        throw new Error("the roster lost the 流名称 or 运行状态 header");
+      if (!page.includes('<th scope="col">流名称</th>') || !page.includes('<th scope="col">最新状态</th>')) {
+        throw new Error("the roster lost the 流名称 or 最新状态 header");
       }
       if (!page.includes('id="flowRows"')) {
         throw new Error("the page lost its definition list");
@@ -4375,7 +4379,7 @@ const CHECKS = [
       if (editorAt < table) {
         throw new Error("the flow editor does not sit after the 编排 card");
       }
-      return "the 编排 page is one card with title/toolbar/list and a 运行状态 column; no run page or sub-tab";
+      return "the 编排 page is one card with title/toolbar/list and a two-line 最新状态 column; no run page or sub-tab";
     },
     mutate(page) {
       return page.replace(
