@@ -344,6 +344,9 @@ function run() {
       if (kind === "region") {
         assert.ok(html.inspector.includes("并发数"), "region parallel field");
       }
+      if (kind === "opaque") {
+        assert.ok(html.inspector.includes("占位节点"), "opaque placeholder note");
+      }
       if (kind === "wait") {
         assert.ok(html.inspector.includes('data-action="set-wait-kind"'), "wait kind select");
         assert.equal(state.setNodeValue(node.id, ["for"], "json", { signal: "go" }), true);
@@ -633,6 +636,7 @@ function run() {
     state.setKind("node");
     assert.ok(!state.render().catalog.includes("http.get@1"), "node chip hides capabilities");
     assert.ok(state.render().catalog.includes('data-kind="value"'), "node chip lists kinds");
+    assert.ok(state.render().catalog.includes("占位"), "opaque row is marked placeholder");
     assert.ok(state.render().catalog.includes('data-row="node"'), "node rows selectable");
     state.setKind("capability");
     assert.ok(!state.render().catalog.includes('data-kind="value"'), "capability chip hides kinds");
