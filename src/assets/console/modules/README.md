@@ -11,7 +11,7 @@
 | `catalog/` | 可安装/待更新视图的渲染、store RPC、详情弹框、README/changelog Markdown |
 | `flows/` | 编排页、流行、定义/触发器编辑器、运行记录与运行详情 |
 | `editor/` | 节点编辑器全屏层：按服务分组的能力目录、start/step/end 画布与手动起止连线、子流红框展开、schema 表单检查器、连接校验与保存 |
-| `editor-v4/` | flow/2.0 编辑器的纯数据层（P2-A）：节点/边模型、8 种节点属性 schema、参数映射构造与校验、后端 `flow validate` 适配；不碰 DOM，P2-B 的画布/检查器消费它 |
+| `editor-v4/` | flow/2.0 编辑器：P2-A 的 schema/model/mapping/validate 数据层，P2-B 的画布、检查器、映射编辑与运行面板（transport 归 P4）；画布/检查器 view 为纯字符串，编辑器状态在 interaction 里 |
 | `settings/` | 设置面板、插件根目录、关于/信任、检查更新 |
 
 静态标记放在模块的 `.html` 片段里；只在运行时生成的标记留在对应的 `.js` 里。CSS 文件不写外壳的那两层缩进，拼装时会统一补回。

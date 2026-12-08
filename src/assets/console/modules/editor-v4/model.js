@@ -106,7 +106,10 @@
     return stem + '-' + index;
   };
 
-  FlowV4Doc.prototype.addNode = function (kind, fields) {
+  FlowV4Doc.prototype.addNodeAt = function (path, kind, fields) {
+    var graph = this.graphAt(path);
+    if (!graph) throw new Error('graph 路径不存在');
+    graph.nodes = graph.nodes || [];
     var patch = fields ? clone(fields) : {};
     var explicit = patch.id === undefined ? '' : String(patch.id).trim();
     if (explicit && this.node(explicit)) {
@@ -117,9 +120,13 @@
     Object.keys(patch).forEach(function (key) {
       if (key !== 'id' && patch[key] !== undefined) node[key] = patch[key];
     });
-    this.doc.graph.nodes.push(node);
+    graph.nodes.push(node);
     this.dirty = true;
     return node;
+  };
+
+  FlowV4Doc.prototype.addNode = function (kind, fields) {
+    return this.addNodeAt([], kind, fields);
   };
 
   FlowV4Doc.prototype.removeNode = function (id) {
@@ -137,6 +144,42 @@
   };
 
   // 节点所在的 graph；顶层与 region/recursion body 都算。
+  // 按 body 路径取 graph：path 是进入过的 region/recursion 节点 id 列表。
+  FlowV4Doc.prototype.graphAt = function (path) {
+    var graph = this.doc.graph;
+    (path || []).forEach(function (id) {
+      if (!graph || !Array.isArray(graph.nodes)) {
+        graph = null;
+        return;
+      }
+      var node = graph.nodes.filter(function (item) {
+        return item.id === id;
+      })[0];
+      graph = node && isObject(node.body) ? node.body : null;
+    });
+    return graph;
+  };
+
+  FlowV4Doc.prototype.addEdgeAt = function (path, edge) {
+    var graph = this.graphAt(path);
+    if (!graph) throw new Error('graph 路径不存在');
+    graph.edges = graph.edges || [];
+    var value = clone(edge || {});
+    graph.edges.push(value);
+    this.dirty = true;
+    return value;
+  };
+
+  FlowV4Doc.prototype.removeEdgeAt = function (path, index) {
+    var graph = this.graphAt(path);
+    if (!graph || !Array.isArray(graph.edges) || index < 0 || index >= graph.edges.length) {
+      return false;
+    }
+    graph.edges.splice(index, 1);
+    this.dirty = true;
+    return true;
+  };
+
   FlowV4Doc.prototype.graphOf = function (id) {
     var found = null;
     (function find(graph) {
@@ -179,9 +222,7 @@
     var value = clone(edge || {});
     value.from = String(value.from || '');
     value.to = String(value.to || '');
-    this.doc.graph.edges.push(value);
-    this.dirty = true;
-    return value;
+    return this.addEdgeAt([], value);
   };
 
   FlowV4Doc.prototype.removeEdge = function (from, to, on) {
@@ -190,9 +231,7 @@
       var edge = edges[index];
       if (edge.from !== from || edge.to !== to) continue;
       if (on !== undefined && (edge.on || 'success') !== on) continue;
-      edges.splice(index, 1);
-      this.dirty = true;
-      return true;
+      return this.removeEdgeAt([], index);
     }
     return false;
   };

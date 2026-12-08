@@ -134,3 +134,7 @@
   .fe-port-out { right:-9px; margin-top:-7px; }
   .fe-group > .fe-port-in, .fe-group > .fe-port-out { top:17px; margin-top:-7px; }
 }
+
+@media (max-width:1200px) {
+  .fv4-body { grid-template-columns:minmax(0,1fr); grid-template-rows:minmax(320px,1fr) minmax(240px,40vh); }
+}

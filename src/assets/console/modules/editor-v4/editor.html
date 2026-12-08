@@ -1,0 +1,31 @@
+    <div class="flow-editor hidden" id="fv4Editor" role="dialog" aria-modal="true" aria-label="flow/2.0 编辑器">
+      <header class="fe-head">
+        <strong class="fe-title">flow/2.0 编辑器</strong>
+        <span class="fe-meta" id="fv4Head"></span>
+        <div class="fe-actions">
+          <button type="button" class="ghost" onclick="FlowV4EditorValidate()">校验</button>
+          <button type="button" class="ghost" onclick="FlowV4EditorRun()">试运行</button>
+          <button type="button" class="ghost" id="fv4Stop" onclick="FlowV4EditorStop()" hidden>停止</button>
+          <button type="button" class="ghost" onclick="FlowV4EditorOpenFile()">打开 JSON</button>
+          <button type="button" onclick="FlowV4EditorSave()">下载 JSON</button>
+          <button type="button" class="ghost" onclick="FlowV4EditorClose()">关闭</button>
+        </div>
+      </header>
+      <p class="fe-error" id="fv4Error" hidden></p>
+      <div class="fv4-body">
+        <section class="fe-pane fv4-canvas-pane">
+          <div id="fv4Canvas" class="fv4-canvas-host"></div>
+        </section>
+        <aside class="fe-pane fv4-side">
+          <div class="fv4-tabs" role="tablist" aria-label="编辑器面板">
+            <button type="button" data-tab="inspector" class="on">属性</button>
+            <button type="button" data-tab="issues">问题</button>
+            <button type="button" data-tab="run">运行</button>
+          </div>
+          <div id="fv4Inspector" class="fv4-tab-body"></div>
+          <div id="fv4Issues" class="fv4-tab-body" hidden></div>
+          <div id="fv4Run" class="fv4-tab-body" hidden></div>
+        </aside>
+      </div>
+      <input type="file" id="fv4File" accept=".json,application/json" hidden>
+    </div>

@@ -1,0 +1,777 @@
+// P2-B：flow/2.0 编辑器的视图字符串生成（纯函数，可被 Node guardrail 直接跑）。
+//
+// 画布/检查器/问题/运行面板都返回 HTML 字符串；editor.js 只负责挂载与事件
+// 委托，interaction.js 负责状态与文档修改。所有用户数据先转义再拼进 HTML。
+(function (global) {
+  'use strict';
+
+  var NODE_W = 190;
+  var NODE_H = 64;
+  var COL_GAP = 240;
+  var ROW_GAP = 120;
+
+  function esc(value) {
+    return String(value === undefined || value === null ? '' : value)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function attr(value) {
+    return esc(value);
+  }
+
+  function jsonAttr(value) {
+    return attr(JSON.stringify(value));
+  }
+
+  function schemaOf() {
+    return global.FlowV4Schema;
+  }
+
+  function mappingOf() {
+    return global.FlowV4Mapping;
+  }
+
+  function isObject(value) {
+    return global.FlowV4Util.isObject(value);
+  }
+
+  function kindLabel(kind) {
+    return schemaOf().KIND_LABELS[kind] || kind;
+  }
+
+  function graphOf(state) {
+    return state.graph();
+  }
+
+  function nodeById(graph, id) {
+    return (graph.nodes || []).filter(function (node) {
+      return node.id === id;
+    })[0] || null;
+  }
+
+  function positionOf(state, node, index) {
+    var position = state.doc.position(node.id);
+    if (position) return position;
+    return {
+      x: 40 + (index % 4) * COL_GAP,
+      y: 40 + Math.floor(index / 4) * ROW_GAP
+    };
+  }
+
+  function nodeBoxes(state) {
+    var graph = graphOf(state);
+    var boxes = {};
+    (graph.nodes || []).forEach(function (node, index) {
+      var position = positionOf(state, node, index);
+      boxes[node.id] = {
+        node: node,
+        index: index,
+        x: position.x,
+        y: position.y,
+        w: NODE_W,
+        h: NODE_H
+      };
+    });
+    return boxes;
+  }
+
+  function edgePath(from, to) {
+    var x1 = from.x + from.w;
+    var y1 = from.y + from.h / 2;
+    var x2 = to.x;
+    var y2 = to.y + to.h / 2;
+    var control = Math.max(40, Math.abs(x2 - x1) / 2);
+    return 'M' + x1 + ',' + y1 + ' C' + (x1 + control) + ',' + y1 + ' ' + (x2 - control) + ',' + y2 + ' ' + x2 + ',' + y2;
+  }
+
+  function edgeMidpoint(from, to) {
+    return {
+      x: (from.x + from.w + to.x) / 2,
+      y: (from.y + from.h / 2 + to.y + to.h / 2) / 2
+    };
+  }
+
+  function issueAt(state, nodeId) {
+    return (state.issues || []).filter(function (issue) {
+      return String(issue.path || '').indexOf('/nodes/' + nodeId) >= 0 && !/\/body\//.test(issue.path);
+    });
+  }
+
+  function selected(state, kind, id) {
+    return !!state.selection && state.selection.kind === kind && String(state.selection.id) === String(id);
+  }
+
+  function breadcrumb(state) {
+    var parts = ['<button type="button" data-action="leave-graph" data-depth="0">根图</button>'];
+    (state.graphPath || []).forEach(function (id, index) {
+      if (index > 0) parts.push('<span class="fv4-crumb-sep">/</span>');
+      parts.push(
+        '<button type="button" data-action="leave-graph" data-depth="' +
+          (index + 1) +
+          '">' +
+          esc(id) +
+          '</button>'
+      );
+    });
+    return '<div class="fv4-breadcrumb">' + parts.join('') + '</div>';
+  }
+
+  function palette() {
+    return (
+      '<div class="fv4-palette">' +
+      schemaOf()
+        .NODE_KINDS.map(function (kind) {
+          return (
+            '<button type="button" class="fv4-kind" data-action="add-node" data-kind="' +
+            attr(kind) +
+            '" title="添加' +
+            attr(kindLabel(kind)) +
+            '">' +
+            esc(kindLabel(kind)) +
+            '</button>'
+          );
+        })
+        .join('') +
+      '</div>'
+    );
+  }
+
+  function nodeSvg(state, boxes, key, node) {
+    var box = boxes[node.id];
+    if (!box) return '';
+    var issues = issueAt(state, node.id);
+    var classes = ['fv4-node'];
+    if (selected(state, 'node', node.id)) classes.push('fv4-selected');
+    if (issues.length) classes.push('fv4-has-issue');
+    if (state.run && state.run.failedNode === node.id) classes.push('fv4-failed');
+    if (state.run && state.run.activeNode === node.id) classes.push('fv4-active');
+    var subtitle = node.kind === 'task' ? node.uses || '(未选能力)' : node.kind === 'subflow' ? node.flow || '(未选子流)' : '';
+    var ports =
+      '<circle class="fv4-port fv4-port-in" cx="0" cy="' +
+      NODE_H / 2 +
+      '" r="6" data-port="in" data-node="' +
+      attr(node.id) +
+      '"></circle>' +
+      '<circle class="fv4-port fv4-port-out" cx="' +
+      NODE_W +
+      '" cy="' +
+      NODE_H / 2 +
+      '" r="6" data-port="out" data-node="' +
+      attr(node.id) +
+      '"></circle>';
+    return (
+      '<g class="' +
+      classes.join(' ') +
+      '" data-action="node" data-node="' +
+      attr(node.id) +
+      '" transform="translate(' +
+      box.x +
+      ',' +
+      box.y +
+      ')">' +
+      '<rect class="fv4-box" width="' +
+      NODE_W +
+      '" height="' +
+      NODE_H +
+      '" rx="12"></rect>' +
+      '<text class="fv4-node-kind" x="12" y="20">' +
+      esc(kindLabel(node.kind) + ' · ' + node.kind) +
+      '</text>' +
+      '<text class="fv4-node-id" x="12" y="39">' +
+      esc(node.id) +
+      '</text>' +
+      '<text class="fv4-node-sub" x="12" y="55">' +
+      esc(subtitle) +
+      '</text>' +
+      (issues.length
+        ? '<circle class="fv4-issue-dot" cx="' + (NODE_W - 12) + '" cy="12" r="5"></circle>'
+        : '') +
+      ports +
+      '</g>'
+    );
+  }
+
+  function edgeSvg(state, boxes, edge, index) {
+    var from = boxes[edge.from];
+    var to = boxes[edge.to];
+    if (!from || !to) return '';
+    var classes = ['fv4-edge'];
+    if (state.selection && state.selection.kind === 'edge' && state.selection.index === index) {
+      classes.push('fv4-selected');
+    }
+    var label = edge.on && edge.on !== 'success' ? edge.on : '';
+    if (edge.when !== undefined) label = (label ? label + ' · ' : '') + 'when';
+    var mid = edgeMidpoint(from, to);
+    return (
+      '<g class="' +
+      classes.join(' ') +
+      '" data-action="edge" data-edge="' +
+      index +
+      '">' +
+      '<path class="fv4-edge-line" d="' +
+      edgePath(from, to) +
+      '"></path>' +
+      (label
+        ? '<text class="fv4-edge-label" x="' +
+          mid.x +
+          '" y="' +
+          (mid.y - 6) +
+          '">' +
+          esc(label) +
+          '</text>'
+        : '') +
+      '</g>'
+    );
+  }
+
+  function canvas(state) {
+    var graph = graphOf(state);
+    var boxes = nodeBoxes(state);
+    var viewport = state.viewport || { x: 0, y: 0, zoom: 1 };
+    var connect = state.connect
+      ? '<line class="fv4-connect-line" x1="' +
+        state.connect.x1 +
+        '" y1="' +
+        state.connect.y1 +
+        '" x2="' +
+        state.connect.x2 +
+        '" y2="' +
+        state.connect.y2 +
+        '"></line>'
+      : '';
+    return (
+      '<div class="fv4-canvas-head">' +
+      breadcrumb(state) +
+      palette() +
+      '</div>' +
+      '<div class="fv4-canvas-wrap">' +
+      '<svg class="fv4-canvas" data-action="canvas" width="100%" height="100%">' +
+      '<g class="fv4-viewport" transform="translate(' +
+      viewport.x +
+      ',' +
+      viewport.y +
+      ') scale(' +
+      viewport.zoom +
+      ')">' +
+      (graph.edges || [])
+        .map(function (edge, index) {
+          return edgeSvg(state, boxes, edge, index);
+        })
+        .join('') +
+      (graph.nodes || [])
+        .map(function (node) {
+          return nodeSvg(state, boxes, null, node);
+        })
+        .join('') +
+      connect +
+      '</g>' +
+      '</svg>' +
+      '<div class="fv4-canvas-empty"' +
+      ((graph.nodes || []).length ? ' hidden' : '') +
+      '>从上方添加节点，拖右侧端口连线</div>' +
+      '</div>' +
+      '<p class="fv4-hint">拖节点移动；从右侧端口拖到目标节点连线；滚轮缩放；Delete 删除选中；双击 region/recursion 进入 body。</p>'
+    );
+  }
+
+  // ---- 检查器 ------------------------------------------------------------
+
+  function fieldValue(state, node, path) {
+    var target = node;
+    for (var index = 0; index < path.length; index += 1) {
+      if (!isObject(target)) return undefined;
+      target = target[path[index]];
+    }
+    return target;
+  }
+
+  function jsonText(value) {
+    if (value === undefined) return '';
+    try {
+      return JSON.stringify(value, null, 2);
+    } catch (error) {
+      return '';
+    }
+  }
+
+  function options(values, current) {
+    return values
+      .map(function (value) {
+        var selectedAttr = String(value) === String(current) ? ' selected' : '';
+        return '<option value="' + attr(value) + '"' + selectedAttr + '>' + esc(value) + '</option>';
+      })
+      .join('');
+  }
+
+  function controlFor(state, node, field, path) {
+    var value = fieldValue(state, node, path);
+    var data =
+      ' data-action="set-node" data-node="' +
+      attr(node.id) +
+      '" data-path="' +
+      jsonAttr(path) +
+      '"';
+    if (field.type === 'mapping') return mappingEditor(state, node, field, path);
+    if (field.type === 'graph') {
+      return (
+        '<button type="button" class="ghost fv4-body-button" data-action="enter-body" data-node="' +
+        attr(node.id) +
+        '">进入 body（' +
+        (((node.body && node.body.nodes) || []).length) +
+        ' 个节点）</button>'
+      );
+    }
+    if (field.type === 'object') {
+      var children = (field.fields || [])
+        .map(function (child) {
+          return (
+            '<label class="fv4-field"><span>' +
+            esc(child.label || child.key) +
+            '</span>' +
+            controlFor(state, node, child, path.concat([child.key])) +
+            '</label>'
+          );
+        })
+        .join('');
+      if (field.open) {
+        return (
+          '<textarea class="fv4-json" rows="3" data-type="json"' +
+          data +
+          '>' +
+          esc(jsonText(value)) +
+          '</textarea>'
+        );
+      }
+      return '<div class="fv4-object">' + children + '</div>';
+    }
+    if (field.type === 'enum') {
+      return '<select data-type="string"' + data + '>' + options(field.values || [], value) + '</select>';
+    }
+    if (field.type === 'join') {
+      var mode = isObject(value) ? value.mode : value === undefined ? 'all' : value;
+      return (
+        '<select data-type="join"' +
+        data +
+        '>' +
+        options(['all', 'any', 'quorum', 'best_effort', 'no_failure'], mode) +
+        '</select>'
+      );
+    }
+    if (field.type === 'wait_for') {
+      var duration = !isObject(value) || value.duration_ms !== undefined;
+      var waitPath = duration ? path.concat(['duration_ms']) : path.concat(['signal']);
+      return (
+        '<select data-action="set-wait-kind" data-node="' +
+        attr(node.id) +
+        '" data-path="' +
+        jsonAttr(path) +
+        '" data-type="wait-kind">' +
+        options(['duration_ms', 'signal'], duration ? 'duration_ms' : 'signal') +
+        '</select>' +
+        '<input class="fv4-inline" data-action="set-node" data-node="' +
+        attr(node.id) +
+        '" data-path="' +
+        jsonAttr(waitPath) +
+        '" data-type="' +
+        (duration ? 'integer' : 'string') +
+        '" value="' +
+        attr(duration ? (isObject(value) ? value.duration_ms : '') : isObject(value) ? value.signal : '') +
+        '">'
+      );
+    }
+    if (field.type === 'integer' || field.type === 'number') {
+      return '<input type="number" data-type="' + field.type + '"' + data + ' value="' + attr(value === undefined ? '' : value) + '">';
+    }
+    if (field.type === 'boolean') {
+      return (
+        '<input type="checkbox" data-type="boolean"' +
+        data +
+        (value ? ' checked' : '') +
+        '>'
+      );
+    }
+    if (field.type === 'json') {
+      return (
+        '<textarea class="fv4-json" rows="4" data-type="json"' +
+        data +
+        '>' +
+        esc(jsonText(value)) +
+        '</textarea>'
+      );
+    }
+    return (
+      '<input class="fv4-inline" data-type="' +
+      'string' +
+      '"' +
+      data +
+      ' value="' +
+      attr(value === undefined ? '' : value) +
+      '">'
+    );
+  }
+
+  function nodeFields(state, node) {
+    return schemaOf()
+      .fieldsOf(node.kind)
+      .map(function (field) {
+        if (field.key === 'id') {
+          return (
+            '<label class="fv4-field"><span>节点 id</span><input class="fv4-inline" readonly title="节点 id 创建后只读；改名迁移归 P4" value="' +
+            attr(node.id) +
+            '"></label>'
+          );
+        }
+        var flagged =
+          state.highlightField === field.key || String(state.highlightField).indexOf(field.key + '/') === 0;
+        return (
+          '<label class="fv4-field' + (flagged ? ' fv4-flagged' : '') + '"><span>' +
+          esc(field.label || field.key) +
+          (field.required ? ' *' : '') +
+          '</span>' +
+          controlFor(state, node, field, [field.key]) +
+          '</label>'
+        );
+      })
+      .join('');
+  }
+
+  // 可引用的路径：输入、参数、常量、节点输出、task 的 reply。
+  function availablePointers(state, node, section) {
+    var doc = state.doc;
+    var graph = graphOf(state);
+    var pointers = [];
+    function addPath(base, schema, depth) {
+      pointers.push(base);
+      if (!schema || depth >= 2) return;
+      var props = schema.properties || {};
+      Object.keys(props).forEach(function (key) {
+        addPath(base + '/' + key, props[key], depth + 1);
+      });
+    }
+    addPath('/input', (doc.doc.contract && doc.doc.contract.input) || {}, 0);
+    Object.keys(doc.doc.contract.params || {}).forEach(function (name) {
+      addPath('/params/' + name, (doc.doc.contract.params[name] || {}).schema || {}, 0);
+    });
+    Object.keys(doc.doc.const || {}).forEach(function (name) {
+      pointers.push('/const/' + name);
+    });
+    function addOutputs(base, schema) {
+      if (!schema || !isObject(schema.properties)) return;
+      Object.keys(schema.properties).forEach(function (key) {
+        pointers.push(base + '/' + key);
+      });
+    }
+    var catalog = state.catalog || [];
+    (graph.nodes || []).forEach(function (item) {
+      if (item.id === node.id && section === 'out') return;
+      pointers.push('/nodes/' + item.id + '/out');
+      if (item.kind === 'task') {
+        var row = catalog.filter(function (candidate) {
+          return candidate.uses === item.uses;
+        })[0];
+        addOutputs('/nodes/' + item.id + '/out', row && row.outputSchema);
+      } else if (isObject(item.out)) {
+        Object.keys(item.out).forEach(function (key) {
+          pointers.push('/nodes/' + item.id + '/out/' + key);
+        });
+      }
+    });
+    if (section === 'out' && node.kind === 'task') {
+      pointers.push('/reply');
+      var own = catalog.filter(function (candidate) {
+        return candidate.uses === node.uses;
+      })[0];
+      addOutputs('/reply', own && own.outputSchema);
+    }
+    return pointers;
+  }
+
+  function fieldSelect(state, node, section, key, pointers, current) {
+    var list = pointers.slice();
+    if (current && list.indexOf(current) < 0) list.unshift(current);
+    return (
+      '<select data-action="map-field" data-node="' +
+      attr(node.id) +
+      '" data-section="' +
+      attr(section) +
+      '" data-key="' +
+      attr(key) +
+      '" data-type="string">' +
+      options(list, current) +
+      '</select>'
+    );
+  }
+
+  function mappingMode(value) {
+    if (isObject(value) && value.$default) return 'default';
+    var classified = mappingOf().classify(value);
+    if (classified.kind === 'field') return 'field';
+    if (classified.kind === 'expression' || classified.kind === 'exists') return 'expression';
+    return 'constant';
+  }
+
+  function mappingRows(state, node, field, section, mapping) {
+    if (!isObject(mapping)) {
+      return (
+        '<p class="fv4-note">映射不是对象；保存前校验会报错。</p>' +
+        '<textarea class="fv4-json" rows="3" data-action="set-node" data-node="' +
+        attr(node.id) +
+        '" data-path="' +
+        jsonAttr([section]) +
+        '" data-type="json">' +
+        esc(jsonText(mapping)) +
+        '</textarea>'
+      );
+    }
+    var pointers = availablePointers(state, node, section);
+    return Object.keys(mapping)
+      .map(function (key) {
+        var value = mapping[key];
+        var mode = mappingMode(value);
+        var control = '';
+        if (mode === 'field') {
+          control = fieldSelect(state, node, section, key, pointers, value.$from);
+        } else if (mode === 'default') {
+          control =
+            '<textarea class="fv4-json" rows="2" data-action="map-value" data-node="' +
+            attr(node.id) +
+            '" data-section="' +
+            attr(section) +
+            '" data-key="' +
+            attr(key) +
+            '" data-type="json" data-mode="default">' +
+            esc(jsonText(value.$default && value.$default[0])) +
+            '</textarea>' +
+            '<textarea class="fv4-json" rows="2" data-action="map-fallback" data-node="' +
+            attr(node.id) +
+            '" data-section="' +
+            attr(section) +
+            '" data-key="' +
+            attr(key) +
+            '" data-type="json" data-mode="constant">' +
+            esc(jsonText(value.$default && value.$default[1])) +
+            '</textarea>';
+        } else {
+          control =
+            '<textarea class="fv4-json" rows="2" data-action="map-value" data-node="' +
+            attr(node.id) +
+            '" data-section="' +
+            attr(section) +
+            '" data-key="' +
+            attr(key) +
+            '" data-type="json" data-mode="' +
+            attr(mode) +
+            '">' +
+            esc(jsonText(value)) +
+            '</textarea>';
+        }
+        var flagged =
+          state.highlightField === section + '/' + key ||
+          String(state.highlightField).indexOf(section + '/' + key + '/') === 0;
+        return (
+          '<div class="fv4-map-row' + (flagged ? ' fv4-flagged' : '') + '">' +
+          '<code class="fv4-map-key">' +
+          esc(key) +
+          '</code>' +
+          '<select data-action="map-mode" data-node="' +
+          attr(node.id) +
+          '" data-section="' +
+          attr(section) +
+          '" data-key="' +
+          attr(key) +
+          '" data-type="string">' +
+          options(['field', 'constant', 'expression', 'default'], mode) +
+          '</select>' +
+          '<button type="button" class="ghost fv4-mini" data-action="map-remove" data-node="' +
+          attr(node.id) +
+          '" data-section="' +
+          attr(section) +
+          '" data-key="' +
+          attr(key) +
+          '">×</button>' +
+          control +
+          '</div>'
+        );
+      })
+      .join('');
+  }
+
+  function mappingEditor(state, node, field, path) {
+    var section = path[0];
+    var mapping = fieldValue(state, node, path);
+    return (
+      '<div class="fv4-map">' +
+      mappingRows(state, node, field, section, mapping) +
+      '<div class="fv4-map-add">' +
+      '<input class="fv4-inline" data-role="map-key" data-node="' +
+      attr(node.id) +
+      '" data-section="' +
+      attr(section) +
+      '" placeholder="字段名">' +
+      '<button type="button" class="ghost fv4-mini" data-action="map-add" data-node="' +
+      attr(node.id) +
+      '" data-section="' +
+      attr(section) +
+      '">添加字段</button>' +
+      '</div></div>'
+    );
+  }
+
+  function edgeInspector(state, edge, index) {
+    var target = nodeById(graphOf(state), edge.to);
+    return (
+      '<div class="fv4-pane-body">' +
+      '<h3 class="fv4-title">边 ' +
+      esc(edge.from) +
+      ' → ' +
+      esc(edge.to) +
+      '</h3>' +
+      '<label class="fv4-field"><span>条件 on</span><select data-action="set-edge" data-edge="' +
+      index +
+      '" data-key="on" data-type="string">' +
+      options(['success', 'failure', 'skipped', 'settled'], edge.on || 'success') +
+      '</select></label>' +
+      '<label class="fv4-field"><span>端口 port</span><input class="fv4-inline" data-action="set-edge" data-edge="' +
+      index +
+      '" data-key="port" data-type="string" value="' +
+      attr(edge.port || '') +
+      '"></label>' +
+      '<div class="fv4-field"><span>when 表达式</span>' +
+      '<select data-action="edge-when-field" data-edge="' +
+      index +
+      '" data-type="string">' +
+      options([global.FlowV4View.EDGE_UNSET].concat(availablePointers(state, target || { id: edge.to }, 'when')), '') +
+      '</select>' +
+      '<textarea class="fv4-json" rows="3" data-action="edge-when" data-edge="' +
+      index +
+      '" data-type="json">' +
+      esc(edge.when === undefined ? '' : jsonText(edge.when)) +
+      '</textarea></div>' +
+      '<p class="fv4-note">汇合 join 属于目标节点：' +
+      (target
+        ? '<button type="button" class="ghost fv4-mini" data-action="node" data-node="' + attr(target.id) + '">选中 ' + esc(target.id) + '</button>'
+        : '目标节点不存在') +
+      '</p></div>'
+    );
+  }
+
+  function inspector(state) {
+    var selection = state.selection;
+    if (!selection) {
+      return (
+        '<div class="fv4-pane-body">' +
+        '<h3 class="fv4-title">文档</h3>' +
+        '<label class="fv4-field"><span>流 id</span><input class="fv4-inline" data-action="set-doc" data-path="[&quot;id&quot;]" data-type="string" value="' +
+        attr(state.doc.doc.id) +
+        '"></label>' +
+        '<label class="fv4-field"><span>版本</span><input class="fv4-inline" data-action="set-doc" data-path="[&quot;version&quot;]" data-type="string" value="' +
+        attr(state.doc.doc.version) +
+        '"></label>' +
+        '<label class="fv4-field"><span>contract.input（JSON）</span><textarea class="fv4-json" rows="5" data-action="set-doc" data-path="[&quot;contract&quot;,&quot;input&quot;]" data-type="json">' +
+        esc(jsonText(state.doc.doc.contract && state.doc.doc.contract.input)) +
+        '</textarea></label>' +
+        '<p class="fv4-note">选中节点编辑属性；选中边编辑 on/port/when。' +
+        '入口 capability 与 layout 由画布/保存维护。</p>' +
+        '</div>'
+      );
+    }
+    if (selection.kind === 'edge') {
+      var graph = graphOf(state);
+      var edge = (graph.edges || [])[selection.index];
+      if (!edge) return '<div class="fv4-pane-body"><p class="fv4-note">边已不存在。</p></div>';
+      return edgeInspector(state, edge, selection.index);
+    }
+    var node = state.doc.node(selection.id);
+    if (!node) return '<div class="fv4-pane-body"><p class="fv4-note">节点已不存在。</p></div>';
+    return (
+      '<div class="fv4-pane-body">' +
+      '<h3 class="fv4-title">' +
+      esc(node.id) +
+      ' <span class="fv4-tag">' +
+      esc(kindLabel(node.kind)) +
+      '</span></h3>' +
+      nodeFields(state, node) +
+      '</div>'
+    );
+  }
+
+  function issues(state) {
+    if (!state.issues || !state.issues.length) {
+      return '<p class="fv4-note fv4-ok">本地校验通过</p>';
+    }
+    return (
+      '<ol class="fv4-issues">' +
+      state.issues
+        .map(function (issue, index) {
+          return (
+            '<li><button type="button" data-action="issue" data-index="' +
+            index +
+            '"><code>' +
+            esc(issue.code) +
+            '</code><span>' +
+            esc(issue.path) +
+            '</span><small>' +
+            esc(issue.detail) +
+            '</small></button></li>'
+          );
+        })
+        .join('') +
+      '</ol>'
+    );
+  }
+
+  function runPanel(state) {
+    var run = state.run || { status: 'idle', events: [] };
+    var events = (run.events || []).slice(-30).reverse();
+    return (
+      '<div class="fv4-run-status">状态：' +
+      esc(run.status) +
+      (run.failedNode
+        ? ' · 失败节点 <button type="button" class="ghost fv4-mini" data-action="node" data-node="' +
+          attr(run.failedNode) +
+          '">' +
+          esc(run.failedNode) +
+          '</button>'
+        : '') +
+      '</div>' +
+      (run.error ? '<pre class="fv4-error">' + esc(run.error.detail || run.error) + '</pre>' : '') +
+      (run.output !== undefined
+        ? '<pre class="fv4-output">' + esc(JSON.stringify(run.output, null, 2)) + '</pre>'
+        : '') +
+      '<ul class="fv4-events">' +
+      events
+        .map(function (event) {
+          return '<li><code>' + esc(event.type || event.kind) + '</code><span>' + esc(event.node || event.at || '') + '</span></li>';
+        })
+        .join('') +
+      '</ul>'
+    );
+  }
+
+  function head(state) {
+    return (
+      '<span class="fv4-doc-id">' + esc(state.doc.doc.id || '(未命名)') + '</span>' +
+      '<span class="fv4-doc-version">v' + esc(state.doc.doc.version || '') + '</span>' +
+      '<span class="fv4-dirty">' + (state.doc.dirty ? '未保存' : '已保存') + '</span>' +
+      (state.message ? '<span class="fv4-message">' + esc(state.message) + '</span>' : '')
+    );
+  }
+
+  function render(state) {
+    return {
+      head: head(state),
+      canvas: canvas(state),
+      inspector: inspector(state),
+      issues: issues(state),
+      run: runPanel(state)
+    };
+  }
+
+  global.FlowV4View = {
+    EDGE_UNSET: '(不设置)',
+    render: render
+  };
+})(typeof globalThis !== 'undefined' ? globalThis : this);

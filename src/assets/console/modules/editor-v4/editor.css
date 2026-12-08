@@ -1,0 +1,76 @@
+/* flow/2.0 编辑器（P2-B）的增量样式；外壳复用 editor/editor.css 的 .fe-*。 */
+.fv4-field.fv4-flagged > span { color:var(--danger); }
+.fv4-map-row.fv4-flagged { border-color:#e3b4b4; background:var(--danger-soft); }
+.fv4-body { flex:1 1 auto; min-height:0; display:grid; grid-template-columns:minmax(0,1fr) 380px; gap:10px; padding:10px 16px 14px; }
+.fv4-canvas-pane { position:relative; min-height:0; overflow:hidden; }
+.fv4-canvas-host { position:absolute; inset:0; display:flex; flex-direction:column; }
+.fv4-canvas-head { display:flex; align-items:center; gap:8px; padding:8px 10px; border-bottom:1px solid var(--line-soft); flex-wrap:wrap; }
+.fv4-breadcrumb { display:flex; align-items:center; gap:2px; font-size:12px; }
+.fv4-breadcrumb button { border:none; background:none; color:var(--brand); cursor:pointer; font:inherit; padding:2px 4px; border-radius:6px; }
+.fv4-breadcrumb button:hover { background:var(--brand-soft); }
+.fv4-crumb-sep { color:var(--faint); }
+.fv4-palette { margin-left:auto; display:flex; flex-wrap:wrap; gap:4px; }
+.fv4-kind { height:24px; padding:0 8px; border-radius:999px; border:1px solid #e3e9f2; background:#fff; color:#5d6a7c; font-size:11.5px; font-weight:600; cursor:pointer; }
+.fv4-kind:hover { border-color:var(--brand); color:var(--brand); background:#f7faff; }
+.fv4-canvas-wrap { position:relative; flex:1 1 auto; min-height:0; overflow:hidden; background:
+  linear-gradient(#eef2f8 1px, transparent 1px) 0 0/24px 24px,
+  linear-gradient(90deg, #eef2f8 1px, transparent 1px) 0 0/24px 24px,
+  #fbfcff; }
+.fv4-canvas { display:block; width:100%; height:100%; touch-action:none; cursor:grab; }
+.fv4-canvas:active { cursor:grabbing; }
+.fv4-canvas-empty { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; color:var(--faint); font-size:13px; pointer-events:none; }
+.fv4-node { cursor:grab; }
+.fv4-node .fv4-box { fill:#fff; stroke:#d9e1ee; stroke-width:1.4; }
+.fv4-node:hover .fv4-box { stroke:#b9caf3; }
+.fv4-node.fv4-selected .fv4-box { stroke:var(--brand); stroke-width:2.2; }
+.fv4-node.fv4-has-issue .fv4-box { stroke:#e3b4b4; }
+.fv4-node.fv4-failed .fv4-box { stroke:var(--danger); stroke-width:2.6; }
+.fv4-node.fv4-active .fv4-box { stroke:#e0a100; stroke-width:2.2; }
+.fv4-node-kind { fill:var(--muted); font-size:10.5px; font-weight:600; }
+.fv4-node-id { fill:var(--text); font-family:var(--mono); font-size:13px; font-weight:650; }
+.fv4-node-sub { fill:var(--faint); font-family:var(--mono); font-size:10.5px; }
+.fv4-issue-dot { fill:var(--danger); }
+.fv4-port { fill:#fff; stroke:#b9caf3; stroke-width:1.6; cursor:crosshair; }
+.fv4-port:hover { stroke:var(--brand); fill:var(--brand-soft); }
+.fv4-edge { cursor:pointer; }
+.fv4-edge-line { fill:none; stroke:#94a3b8; stroke-width:1.6; }
+.fv4-edge.fv4-selected .fv4-edge-line { stroke:var(--brand); stroke-width:2.4; }
+.fv4-edge-label { fill:var(--faint); font-size:10px; text-anchor:middle; }
+.fv4-connect-line { stroke:var(--brand); stroke-width:2; stroke-dasharray:6 4; }
+.fv4-hint { margin:0; padding:6px 10px; border-top:1px solid var(--line-soft); color:var(--faint); font-size:11px; }
+.fv4-side { min-height:0; overflow:auto; }
+.fv4-tabs { display:flex; gap:4px; padding:8px; border-bottom:1px solid var(--line-soft); position:sticky; top:0; background:var(--surface); z-index:1; }
+.fv4-tabs button { flex:1 1 0; height:28px; border:1px solid #e3e9f2; border-radius:8px; background:#fff; color:#5d6a7c; font:inherit; font-size:12px; cursor:pointer; }
+.fv4-tabs button.on { border-color:#b9caf3; background:var(--brand-soft); color:var(--brand); font-weight:600; }
+.fv4-tab-body { padding:10px 12px 16px; }
+.fv4-pane-body { display:flex; flex-direction:column; gap:10px; }
+.fv4-title { margin:2px 0 4px; font-size:14px; display:flex; align-items:center; gap:8px; }
+.fv4-tag { font-size:10.5px; padding:1px 7px; border-radius:999px; background:#eef2f8; color:#5a6879; font-weight:600; }
+.fv4-field { display:flex; flex-direction:column; gap:4px; font-size:12px; }
+.fv4-field > span { color:var(--muted); font-weight:600; }
+.fv4-field input, .fv4-field select, .fv4-field textarea,
+.fv4-map input, .fv4-map select, .fv4-map textarea { width:100%; border:1px solid #dfe6f1; border-radius:8px; padding:5px 7px; font:inherit; font-size:12.5px; background:#fff; }
+.fv4-field textarea, .fv4-map textarea { font-family:var(--mono); font-size:11.5px; }
+.fv4-object { border:1px solid var(--line-soft); border-radius:10px; padding:8px; display:flex; flex-direction:column; gap:8px; background:#fbfcff; }
+.fv4-inline { width:100%; }
+.fv4-json { width:100%; }
+.fv4-map { display:flex; flex-direction:column; gap:6px; }
+.fv4-map-row { display:grid; grid-template-columns:minmax(60px,1fr) 96px 24px; gap:4px; align-items:start; border:1px solid var(--line-soft); border-radius:8px; padding:6px; background:#fbfcff; }
+.fv4-map-row textarea, .fv4-map-row select { grid-column:1 / -1; }
+.fv4-map-key { font-family:var(--mono); font-size:11.5px; overflow-wrap:anywhere; }
+.fv4-map-add { display:flex; gap:4px; }
+.fv4-mini { padding:0 8px; height:24px; font-size:12px; }
+.fv4-note { margin:0; color:var(--faint); font-size:11.5px; line-height:1.5; }
+.fv4-note.fv4-ok { color:var(--ok); }
+.fv4-issues { list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:6px; }
+.fv4-issues button { width:100%; text-align:left; border:1px solid #f0d4d4; background:#fffafa; border-radius:8px; padding:6px 8px; cursor:pointer; display:flex; flex-direction:column; gap:2px; }
+.fv4-issues code { color:var(--danger); font-size:11px; }
+.fv4-issues span { font-family:var(--mono); font-size:11px; color:var(--text); overflow-wrap:anywhere; }
+.fv4-issues small { color:var(--muted); font-size:11px; }
+.fv4-run-status { font-size:12px; color:var(--muted); margin-bottom:8px; }
+.fv4-events { list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:4px; max-height:320px; overflow:auto; }
+.fv4-events li { display:flex; gap:8px; font-size:11.5px; border-bottom:1px solid var(--line-soft); padding:3px 0; }
+.fv4-events code { color:var(--brand); }
+.fv4-error, .fv4-output { margin:0 0 8px; padding:8px; border-radius:8px; font-family:var(--mono); font-size:11px; white-space:pre-wrap; overflow-wrap:anywhere; }
+.fv4-error { background:var(--danger-soft); color:#8a2f2f; }
+.fv4-output { background:#f5f8ff; }

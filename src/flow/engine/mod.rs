@@ -628,6 +628,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn exec_node(
         &mut self,
         doc: &FlowDoc,
@@ -885,6 +886,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
             .map_err(NodeError::Fatal)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn exec_recursion(
         &mut self,
         doc: &FlowDoc,
