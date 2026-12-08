@@ -3846,31 +3846,6 @@ const CHECKS = [
     },
   },
   {
-    id: "run-list-follows-the-selected-flow",
-    run(page) {
-      const url = functionBody(page, "runListUrl");
-      for (const needle of ["/api/v1/runs?limit=", "encodeURIComponent(RUN_FILTER)"]) {
-        if (!url.includes(needle)) throw new Error("the run list URL lost " + needle);
-      }
-      const filter = functionBody(page, "setRunFlowFilter");
-      for (const needle of ["RUN_FILTER = value", "refreshRuns()"]) {
-        if (!filter.includes(needle)) throw new Error("the run filter lost " + needle);
-      }
-      const render = functionBody(page, "renderRuns");
-      for (const needle of ["run.flow === RUN_FILTER", "runRow(run)"]) {
-        if (!render.includes(needle)) throw new Error("the run list no longer filters by flow: " + needle);
-      }
-      const row = functionBody(page, "runRow");
-      for (const needle of ["runStateTag(run)", "runPauseText(run)", "openRunDetail(run.run_id)", "run.partial"]) {
-        if (!row.includes(needle)) throw new Error("the run row lost " + needle);
-      }
-      return "the run list asks the control plane for one flow and renders its status, pause and detail entry";
-    },
-    mutate(page) {
-      return page.replace("run.flow === RUN_FILTER", "true");
-    },
-  },
-  {
     id: "run-detail-shows-nodes-and-errors",
     run(page) {
       const detail = functionBody(page, "renderRunDetail");
@@ -4032,42 +4007,26 @@ const CHECKS = [
     },
   },
   {
-    id: "flow-toolbar-keeps-logs-and-runs-toolbar-clears",
+    id: "flow-toolbar-keeps-logs-and-clear",
     run(page) {
-      // 「日志」跟着编排页；「清空数据」只作用于运行记录，跟着运行页。
+      // 运行子页签删掉后，「清空数据」回到编排页的工具栏。
       if (!page.includes("function openFlowLogs(")) {
         throw new Error("the toolbar 日志 button points at a missing global.openFlowLogs");
       }
-      const controls = page.indexOf('id="flowToolsFlows"');
-      const table = page.indexOf('id="flowToolsRuns"', controls);
+      const controls = page.indexOf('class="catalog-controls"');
+      const table = page.indexOf('id="flowTableWrap"', controls);
       if (controls < 0 || table < 0) {
-        throw new Error("the 编排 toolbar or the 运行 toolbar is gone");
+        throw new Error("the 编排 toolbar or the definition table is gone");
       }
       const tools = page.slice(controls, table);
-      for (const needle of ['id="flowRefresh"', 'id="flowQuery"', 'id="flowAdd"']) {
+      for (const needle of ['id="flowRefresh"', 'id="flowQuery"', 'id="flowAdd"', 'id="flowAddMenu"']) {
         if (!tools.includes(needle)) throw new Error("the 编排 toolbar lost " + needle);
       }
       if (!/<button[^>]*id="flowLogsOpen"[^>]*onclick="openFlowLogs\(\)"/.test(tools)) {
         throw new Error("the toolbar lost the 日志 button");
       }
-      if (tools.includes('id="flowRunsClear"')) {
-        throw new Error("the 清空数据 button sits on the 编排 toolbar instead of the 运行 sub-tab");
-      }
-      // 运行子页签的工具栏：按流筛选 / 清空数据 / 刷新。
-      const runControls = page.indexOf('id="flowToolsRuns"');
-      const runTable = page.indexOf('id="runTableWrap"', runControls);
-      if (runControls < 0 || runTable < 0) {
-        throw new Error("the 运行 sub-tab has no toolbar of its own");
-      }
-      if (runControls < page.indexOf('id="flowPage"')) {
-        throw new Error("the 运行 toolbar left the 编排 card");
-      }
-      const runTools = page.slice(runControls, runTable);
-      for (const needle of ['id="runFlowFilter"', 'id="runRefresh"']) {
-        if (!runTools.includes(needle)) throw new Error("the 运行 toolbar lost " + needle);
-      }
-      if (!/<button[^>]*id="flowRunsClear"[^>]*onclick="clearAllRuns\(\)"/.test(runTools)) {
-        throw new Error("the 运行 toolbar lost the 清空数据 button");
+      if (!/<button[^>]*id="flowRunsClear"[^>]*onclick="clearAllRuns\(\)"/.test(tools)) {
+        throw new Error("the toolbar lost the 清空数据 button");
       }
       const clear = functionBody(page, "clearAllRuns");
       for (const needle of [
@@ -4085,7 +4044,7 @@ const CHECKS = [
       ]) {
         if (!report.includes(needle)) throw new Error("清空数据反馈 lost " + needle);
       }
-      return "the 编排 toolbar keeps 日志 and the 运行 sub-tab keeps 清空数据 (DELETE /api/v1/runs, deleted/skipped feedback)";
+      return "the 编排 toolbar keeps 日志 and 清空数据 (DELETE /api/v1/runs, deleted/skipped feedback)";
     },
     mutate(page) {
       return page.replace(
@@ -4095,41 +4054,42 @@ const CHECKS = [
     },
   },
   {
-    id: "flow-row-pause-resume-batches-runs",
+    id: "flow-row-shows-latest-run-and-toggle",
     run(page) {
-      // 老页的操作列暂停/恢复是 flow 级批量动作：running → 逐条 pause，
-      // 手动 paused → 逐条 continue；结果汇总成一条 toast。
-      const action = functionBody(page, "flowRunAction");
+      const latest = functionBody(page, "latestRun");
+      for (const needle of ["run.flow === flowId", "queued_at", ".sort("]) {
+        if (!latest.includes(needle)) throw new Error("latestRun lost " + needle);
+      }
+      const cell = functionBody(page, "flowRunCell");
       for (const needle of [
-        "run.status === 'running'",
-        "run.status === 'paused'",
-        "run.pause_reason === 'manual'",
-        "ids: running.map(function (run) { return run.run_id; })",
+        "runStateTag(run)",
+        "flowDuration(run)",
+        "flowAgo(run.finished_at || run.queued_at)",
+        "还没有运行",
       ]) {
-        if (!action.includes(needle)) throw new Error("flowRunAction lost " + needle);
+        if (!cell.includes(needle)) throw new Error("the latest-run cell lost " + needle);
       }
-      const act = functionBody(page, "actFlowRuns");
-      for (const needle of ["Promise.all(", "runControlPath(runId, action.kind)", "aggregateRunActions(", "refreshFlows()"]) {
-        if (!act.includes(needle)) throw new Error("the batch pause/resume lost " + needle);
-      }
-      const summary = functionBody(page, "aggregateRunActions");
-      for (const needle of ["failed.length", "条成功", "条失败"]) {
-        if (!summary.includes(needle)) throw new Error("the batch summary lost " + needle);
+      const lifecycle = functionBody(page, "runLifecycle");
+      for (const needle of ["run.status === 'running'", "run.status === 'paused'", "run.pause_reason === 'manual'"]) {
+        if (!lifecycle.includes(needle)) throw new Error("runLifecycle lost " + needle);
       }
       const row = functionBody(page, "flowRow");
-      for (const needle of ["flowRunAction(flow.id)", "actFlowRuns(flow, runAction)", "openRunHistory(flow.id)"]) {
+      for (const needle of ["flowRunCell(flow)", "latestRun(flow.id)", "runLifecycle(latest)", "actRun(latest.run_id, runAction.kind)", "openRunHistory(flow.id)"]) {
         if (!row.includes(needle)) throw new Error("the flow row lost " + needle);
+      }
+      if (row.includes("actFlowRuns") || row.includes("flowRunAction")) {
+        throw new Error("the flow row still batches every run instead of using the latest one");
       }
       if (row.includes("label: '只看这个流的运行'")) {
         throw new Error("the flow row still carries the duplicate history action");
       }
-      return "the row 暂停/恢复 batches every running (or manually paused) run and reports per-run results";
+      if (!page.includes('<th scope="col">运行状态</th>')) {
+        throw new Error("the roster has no 运行状态 column");
+      }
+      return "the roster shows each flow's latest run status and pauses/resumes only that run";
     },
     mutate(page) {
-      return page.replace(
-        "      ids: running.map(function (run) { return run.run_id; })",
-        "      ids: []",
-      );
+      return page.replace("const runAction = runLifecycle(latest);", "const runAction = null;");
     },
   },
   {
@@ -4361,7 +4321,7 @@ const CHECKS = [
       if (!/\.tablewrap\.flows[^}]*overflow-x:auto/.test(block)) {
         throw new Error("the flow table cannot scroll sideways on a phone");
       }
-      if (!/\.tablewrap\.flows table[^}]*min-width:660px/.test(block)) {
+      if (!/\.tablewrap\.flows table[^}]*min-width:860px/.test(block)) {
         throw new Error("the flow columns squeeze instead of keeping one width");
       }
       if (!/\.tablewrap\.flows td \+ td::before[^}]*content:none/.test(block)) {
@@ -4371,7 +4331,7 @@ const CHECKS = [
     },
     mutate(page) {
       return page.replace(
-        "    .tablewrap.flows table { display:table; min-width:660px; }",
+        "    .tablewrap.flows table { display:table; min-width:860px; }",
         "    .tablewrap.flows table { display:table; }",
       );
     },
@@ -4382,15 +4342,17 @@ const CHECKS = [
       if (!/<section class="card list-card hidden" id="flowPage">/.test(page)) {
         throw new Error("the flow page is not the plugin page's list card");
       }
-      const head = page.indexOf('id="flowPage"');
-      const tabs = page.indexOf('id="flowTabFlows"', head);
-      const controls = page.indexOf('id="flowToolsFlows"', head);
-      const table = page.indexOf('id="flowTableWrap"', head);
-      if (tabs < 0 || controls < 0 || table < 0 || tabs > controls || controls > table) {
-        throw new Error("the 编排 card is not a tab strip followed by its toolbar and list");
+      const summary = page.indexOf('id="flowSummary"');
+      const controls = page.indexOf('class="catalog-controls"', summary);
+      const table = page.indexOf('id="flowTableWrap"', controls);
+      if (summary < 0 || controls < 0 || table < 0 || summary > controls || controls > table) {
+        throw new Error("the 编排 card is not a title followed by its toolbar and list");
       }
-      const tools = page.slice(controls, page.indexOf('id="flowToolsRuns"', controls));
-      for (const needle of ['id="flowRefresh"', 'id="flowQuery"', 'class="catalog-upload"', 'id="flowAdd"', 'id="flowAddMenu"']) {
+      if (!page.slice(summary, controls).includes('id="flowRefresh"')) {
+        throw new Error("the refresh icon must sit between the flow summary and the search/actions");
+      }
+      const tools = page.slice(controls, table);
+      for (const needle of ['id="flowQuery"', 'class="catalog-upload"', 'id="flowAdd"', 'id="flowAddMenu"']) {
         if (!tools.includes(needle)) throw new Error("the flow toolbar lost its " + needle);
       }
       if (page.includes("flow-layout") || page.includes("flow-list-card")) {
@@ -4399,104 +4361,26 @@ const CHECKS = [
       for (const stale of ['id="flowLogs"', 'id="flowEditorOpen"']) {
         if (page.includes(stale)) throw new Error("the flow page still carries the v1 control " + stale);
       }
-      if (!page.includes('<th scope="col">流名称</th>')) {
-        throw new Error("the first flow column is not named 流名称");
+      if (!page.includes('<th scope="col">流名称</th>') || !page.includes('<th scope="col">运行状态</th>')) {
+        throw new Error("the roster lost the 流名称 or 运行状态 header");
       }
-      if (!page.includes('id="flowRows"') || !page.includes('id="runRows"')) {
-        throw new Error("the page lost one of its two v4 lists (definitions / runs)");
+      if (!page.includes('id="flowRows"')) {
+        throw new Error("the page lost its definition list");
       }
-      if (tools.includes('id="flowRunsClear"')) {
-        throw new Error("the run-only clear action still sits on the 编排 toolbar");
-      }
-      // 运行是编排卡片内的子页签：不能再有顶栏页面或第二张卡片。
-      if (page.includes('id="runPage"')) {
-        throw new Error("the runs list still has a top-level page card");
+      // 运行不再是页面/子页签：只剩行内的最新运行状态与暂停/恢复。
+      for (const stale of ['id="runPage"', 'id="flowTabRuns"', 'id="flowViewRuns"', 'id="flowViewFlows"', 'id="flowToolsRuns"', 'id="runRows"']) {
+        if (page.includes(stale)) throw new Error("the console still carries the removed run view: " + stale);
       }
       const editorAt = page.indexOf('class="flow-editor hidden"');
       if (editorAt < table) {
         throw new Error("the flow editor does not sit after the 编排 card");
       }
-      const flowCard = page.slice(head, editorAt);
-      for (const needle of ['id="flowTabRuns"', 'id="flowViewRuns"', 'id="flowToolsRuns"', 'id="runRows"', 'id="runEmpty"']) {
-        if (!flowCard.includes(needle)) throw new Error("the 运行 sub-tab lost its " + needle);
-      }
-      if (flowCard.indexOf('id="flowViewRuns"') < flowCard.indexOf('id="flowViewFlows"')) {
-        throw new Error("the 运行 view is drawn above the 编排 view");
-      }
-      if (!/<div id="flowViewRuns" hidden>/.test(flowCard)) {
-        throw new Error("the 运行 view is not hidden until its sub-tab is selected");
-      }
-      if (!/<div class="catalog-controls" id="flowToolsRuns" hidden>/.test(flowCard)) {
-        throw new Error("the 运行 toolbar is visible while the 编排 view is selected");
-      }
-      return "the 编排 page is one card with 编排/运行 sub-tabs; runs and their toolbar stay inside the card";
+      return "the 编排 page is one card with title/toolbar/list and a 运行状态 column; no run page or sub-tab";
     },
     mutate(page) {
       return page.replace(
         'class="card list-card hidden" id="flowPage"',
         'class="orchestration hidden" id="flowPage"',
-      );
-    },
-  },
-  {
-    id: "flow-runs-are-a-subtab",
-    run(page) {
-      if (!/<button[^>]*id="flowTabRuns"[^>]*onclick="setFlowView\('runs'\)"/.test(page)) {
-        throw new Error("the 运行 sub-tab does not switch views");
-      }
-      // 真跑一遍 setFlowView：只查字符串会放过把 hidden 写反的改动。
-      function world() {
-        const elements = {};
-        for (const id of ['flowViewFlows', 'flowViewRuns', 'flowToolsFlows', 'flowToolsRuns', 'flowTabFlows', 'flowTabRuns']) {
-          elements[id] = {
-            hidden: false,
-            classList: {
-              on: false,
-              toggle(name, value) { if (name === 'on') this.on = value; }
-            },
-            setAttribute(name, value) { this[name] = value; }
-          };
-        }
-        elements.flowViewRuns.hidden = true;
-        elements.flowToolsRuns.hidden = true;
-        const factory = new Function(
-          "$",
-          "let FLOW_VIEW = 'flows';\n" +
-            "function setFlowView(view) {" + functionBody(page, "setFlowView") + "}\n" +
-            "return { setFlowView, view: function () { return FLOW_VIEW; } };"
-        );
-        return { api: factory(function (id) { return elements[id]; }), elements };
-      }
-      const runs = world();
-      runs.api.setFlowView("runs");
-      if (runs.api.view() !== "runs" || runs.elements.flowViewFlows.hidden !== true || runs.elements.flowViewRuns.hidden !== false) {
-        throw new Error("selecting 运行 does not swap the two views");
-      }
-      if (runs.elements.flowToolsFlows.hidden !== true || runs.elements.flowToolsRuns.hidden !== false) {
-        throw new Error("selecting 运行 does not swap the two toolbars");
-      }
-      if (runs.elements.flowTabRuns.classList.on !== true || runs.elements.flowTabFlows.classList.on !== false) {
-        throw new Error("selecting 运行 does not move the active sub-tab");
-      }
-      if (runs.elements.flowTabRuns['aria-selected'] !== "true" || runs.elements.flowTabFlows['aria-selected'] !== "false") {
-        throw new Error("selecting 运行 does not update aria-selected");
-      }
-      const back = world();
-      back.api.setFlowView("flows");
-      if (back.api.view() !== "flows" || back.elements.flowViewFlows.hidden !== false || back.elements.flowViewRuns.hidden !== true) {
-        throw new Error("selecting 编排 does not restore the definition view");
-      }
-      const fallback = world();
-      fallback.api.setFlowView("elsewhere");
-      if (fallback.api.view() !== "flows" || fallback.elements.flowViewFlows.hidden !== false) {
-        throw new Error("an unknown view name does not fall back to 编排");
-      }
-      return "运行 is a sub-tab of 编排: it swaps the list, the toolbar and the active tab without leaving the card";
-    },
-    mutate(page) {
-      return page.replace(
-        "$('flowViewRuns').hidden = !runs;",
-        "$('flowViewRuns').hidden = runs;",
       );
     },
   },
@@ -4550,11 +4434,7 @@ const CHECKS = [
       if (!node.includes("NODE_STATE_TEXT[node.state]")) {
         throw new Error("the node state tag prints the wire state instead of Chinese");
       }
-      const pause = functionBody(page, "runPauseText");
-      for (const needle of ["PAUSE_TEXT[run.pause_reason]", "run.pause_node"]) {
-        if (!pause.includes(needle)) throw new Error("the pause text lost " + needle);
-      }
-      for (const label of ["排队中", "运行中", "部分成功", "已取消", "跳过", "中断待恢复", "等待填写表单"]) {
+      for (const label of ["排队中", "运行中", "部分成功", "已取消", "跳过", "中断待恢复", "等待填写表单", "等待审批", "等待信号"]) {
         if (!page.includes(label)) throw new Error("the console has no Chinese label " + label);
       }
       return "run, node and pause states read in Chinese";

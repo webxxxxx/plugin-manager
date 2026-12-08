@@ -14,8 +14,6 @@
 // 页签只在 daemon 答得出 /api/v1/flows 时出现：没有 flow feature 的构建回 404，
 // 一个打不开的页签不该被展示。编辑入口统一交给 v4 编辑器（global.openFlowV4Editor）。
 let PAGE = 'plugins';
-// 编排页内的子页签：编排（定义清单）/ 运行（run 记录）。
-let FLOW_VIEW = 'flows';
 // 页签记在地址栏 hash 里（#flows）：刷新和复制链接都回到同一页。
 const FLOW_PAGE_HASH = '#flows';
 let FLOW_AVAILABLE = null;
@@ -28,7 +26,6 @@ let FLOW_LOADING = false;
 let RUN_LOADING = false;
 let FLOW_ERROR = null;
 let FLOW_QUERY = '';
-let RUN_FILTER = '';
 // 能力目录只取一次；编辑器保存新能力后刷新页面即可，控制台不做后台重拉。
 let FLOW_TARGETS = null;
 let RUN_DIALOG = null;
@@ -176,23 +173,7 @@ function setPage(page) {
   if (page === 'flows') {
     if (!FLOW_LOADED) refreshFlows();
     else renderFlows();
-    setFlowView(FLOW_VIEW);
   }
-}
-
-// 编排卡片内的子页签：定义清单 / 运行记录。两个视图和两组工具栏都在同一张
-// 卡片里，切换只动 hidden，不重建页面，也不改地址栏。
-function setFlowView(view) {
-  const runs = view === 'runs';
-  FLOW_VIEW = runs ? 'runs' : 'flows';
-  $('flowViewFlows').hidden = runs;
-  $('flowViewRuns').hidden = !runs;
-  $('flowToolsFlows').hidden = runs;
-  $('flowToolsRuns').hidden = !runs;
-  $('flowTabFlows').classList.toggle('on', !runs);
-  $('flowTabRuns').classList.toggle('on', runs);
-  $('flowTabFlows').setAttribute('aria-selected', String(!runs));
-  $('flowTabRuns').setAttribute('aria-selected', String(runs));
 }
 
 function renderTopbar() {
@@ -247,9 +228,7 @@ function runListOf(data) {
 }
 
 function runListUrl() {
-  let url = '/api/v1/runs?limit=' + FLOW_RUN_LIMIT;
-  if (RUN_FILTER) url += '&flow=' + encodeURIComponent(RUN_FILTER);
-  return url;
+  return '/api/v1/runs?limit=' + FLOW_RUN_LIMIT;
 }
 
 function refreshFlows() {
@@ -285,25 +264,20 @@ function refreshFlows() {
   });
 }
 
-// 运行列表单独刷新：按流筛选只换这一段，不重建定义清单（会吞掉行按钮的点击）。
+// 运行状态单独刷新：只重画定义清单（搜索框与滚动位置都还在），
+// 列表里的「运行状态」列和暂停/恢复按钮跟着最新 run 一起换。
 function refreshRuns() {
   if (RUN_LOADING) return Promise.resolve();
   RUN_LOADING = true;
-  const button = $('runRefresh');
-  if (button) button.disabled = true;
   return api(runListUrl()).then(function (data) {
     FLOW_RUNS = runListOf(data);
-    renderRuns();
-    // 运行状态变了，roster 行上的暂停/恢复入口也跟着换；不重建整页，
-    // 只重画定义清单（搜索框与筛选值都还在）。
     renderFlows();
     refreshRunDialog();
     refreshRunHistory();
   }).catch(function (error) {
-    if (String(error.message) !== '需要登录') toast('运行列表加载失败：' + error.message, 'err');
+    if (String(error.message) !== '需要登录') toast('运行状态加载失败：' + error.message, 'err');
   }).finally(function () {
     RUN_LOADING = false;
-    if (button) button.disabled = false;
   });
 }
 
@@ -344,12 +318,6 @@ function setFlowQuery(value) {
   renderFlows();
 }
 
-function setRunFlowFilter(value) {
-  RUN_FILTER = value || '';
-  renderRuns();
-  refreshRuns();
-}
-
 function renderFlows() {
   if (!$('flowRows')) return;
   const all = FLOW_ROSTER || [];
@@ -358,6 +326,10 @@ function renderFlows() {
   $('flowError').textContent = FLOW_ERROR ? '加载编排失败：' + FLOW_ERROR : '';
   $('flowCount').textContent = String(flows.length);
   $('flowCount').hidden = flows.length === 0;
+  const invalid = all.filter(function (flow) { return flow.valid === false; }).length;
+  $('flowSummary').textContent = all.length === 0 ? ''
+    : (FLOW_QUERY.trim() ? flows.length + '/' + all.length + ' · ' : '') +
+      (invalid ? invalid + ' 个无效定义' : '定义全部有效');
   const rows = $('flowRows');
   rows.textContent = '';
   flows.forEach(function (flow) { rows.appendChild(flowRow(flow)); });
@@ -372,25 +344,7 @@ function renderFlows() {
   }
   $('flowEmpty').classList.toggle('hidden', flows.length > 0);
   $('flowTableWrap').classList.toggle('hidden', flows.length === 0);
-  renderRunFilterOptions();
-  renderRuns();
   renderTopbar();
-}
-
-function renderRunFilterOptions() {
-  const select = $('runFlowFilter');
-  if (!select) return;
-  const current = RUN_FILTER;
-  select.textContent = '';
-  const all = flowEl('option', null, '全部');
-  all.value = '';
-  select.appendChild(all);
-  (FLOW_ROSTER || []).forEach(function (flow) {
-    const option = flowEl('option', null, flow.id);
-    option.value = flow.id;
-    select.appendChild(option);
-  });
-  select.value = current;
 }
 
 function triggerChip(trigger) {
@@ -498,6 +452,7 @@ function flowRow(flow) {
   validCell.appendChild(flow.valid === false ? flowTag('无效', 'bad') : flowTag('有效', 'on'));
   row.appendChild(validCell);
   row.appendChild(flowTriggerCell(flow));
+  row.appendChild(flowRunCell(flow));
   const updatedCell = flowEl('td', 'flow-updated', flowAgo(flow.updated_at));
   updatedCell.title = flowTime(flow.updated_at);
   row.appendChild(updatedCell);
@@ -512,16 +467,17 @@ function flowRow(flow) {
     icon: 'play', label: '起一个 run', title: '用这份定义起一个新的 run',
     run: function () { openRunDialog(flow.id); }
   }));
-  // flow 级暂停/恢复：有 running 就暂停全部，只有手动暂停的才恢复。
-  const runAction = flowRunAction(flow.id);
+  // 只对最新一条 run 给暂停/恢复：运行中才能暂停，手动暂停后按钮变成恢复。
+  const latest = latestRun(flow.id);
+  const runAction = runLifecycle(latest);
   if (runAction) {
     buttons.appendChild(rowActionButton({
       icon: runAction.icon,
-      label: runAction.label + ' ' + flow.id,
+      label: runAction.label + ' ' + latest.run_id,
       title: runAction.kind === 'pause'
-        ? '暂停这个流的全部运行（已派发的节点继续收尾）'
-        : '恢复这个流手动暂停的运行',
-      run: function () { actFlowRuns(flow, runAction); }
+        ? '暂停这条运行（已派发的节点继续收尾）'
+        : '恢复这条手动暂停的运行',
+      run: function () { actRun(latest.run_id, runAction.kind); }
     }));
   }
   buttons.appendChild(rowActionButton({
@@ -577,59 +533,36 @@ function setFlowArmed(flow, armed, button) {
   });
 }
 
-// ---- 行操作：暂停/恢复整个流、清空运行数据 ---------------------------------
+// ---- 最新运行 --------------------------------------------------------------
 
-// 操作列按整个 flow 的活跃 run 决定：有 running 就暂停全部；只有操作员
-// 手动暂停的才给恢复（gate/wait/interrupted 走各自的审批/恢复入口）。
-function flowRunAction(flowId) {
-  const runs = (FLOW_RUNS || []).filter(function (run) { return run.flow === flowId; });
-  const running = runs.filter(function (run) { return run.status === 'running'; });
-  if (running.length) {
-    return {
-      kind: 'pause', label: '暂停', icon: 'pause',
-      ids: running.map(function (run) { return run.run_id; })
-    };
-  }
-  const manual = runs.filter(function (run) {
-    return run.status === 'paused' && run.pause_reason === 'manual';
-  });
-  if (manual.length) {
-    return {
-      kind: 'continue', label: '恢复', icon: 'resume',
-      ids: manual.map(function (run) { return run.run_id; })
-    };
-  }
-  return null;
+// 编排列表只显示每条流最新的一条 run：queued_at 倒序取第一。
+function latestRun(flowId) {
+  return (FLOW_RUNS || [])
+    .filter(function (run) { return run.flow === flowId; })
+    .sort(function (left, right) {
+      return String(right.queued_at || '').localeCompare(String(left.queued_at || ''));
+    })[0] || null;
 }
 
-// 逐条发、逐条收：一条失败不能让整批的结论变成「失败」而丢掉成功的那些。
-function aggregateRunActions(label, results) {
-  const failed = results.filter(function (row) { return !row.ok; });
-  if (!failed.length) {
-    return { kind: 'ok', message: '已' + label + ' ' + results.length + ' 条运行' };
+function flowRunCell(flow) {
+  const cell = flowEl('td', 'flow-run-cell');
+  const run = latestRun(flow.id);
+  if (!run) {
+    cell.appendChild(flowEl('span', 'muted', '还没有运行'));
+    return cell;
   }
-  return {
-    kind: 'err',
-    message: label + '：' + (results.length - failed.length) + ' 条成功，' +
-      failed.length + ' 条失败（' + failed[0].detail + '）'
-  };
+  const line = flowEl('div', 'flow-run');
+  const state = flowEl('span', 'flow-run-state');
+  state.appendChild(runStateTag(run));
+  line.appendChild(state);
+  line.appendChild(flowEl('span', 'flow-run-detail muted',
+    flowDuration(run) + ' · ' + flowAgo(run.finished_at || run.queued_at)));
+  cell.appendChild(line);
+  return cell;
 }
 
-function actFlowRuns(flow, action) {
-  if (!action || !action.ids.length) return;
-  const label = action.kind === 'pause' ? '暂停' : '恢复';
-  Promise.all(action.ids.map(function (runId) {
-    return flowPost(runControlPath(runId, action.kind)).then(function () {
-      return { run: runId, ok: true };
-    }, function (error) {
-      return { run: runId, ok: false, detail: error && error.message ? error.message : String(error) };
-    });
-  })).then(function (results) {
-    const summary = aggregateRunActions(label, results);
-    toast(summary.message, summary.kind);
-    refreshFlows();
-  });
-}
+// 操作列的暂停/恢复只作用于最新一条 run：running → 暂停，手动暂停 → 恢复；
+// gate/wait/interrupted 的暂停走各自审批/恢复入口，不在列表里直接切换。
 
 // DELETE 运行数据的回复都是 {deleted, skipped}：全量和按流共用同一份 toast 口径。
 function reportClearedRuns(reply) {
@@ -791,7 +724,6 @@ function deleteFlow(flow) {
     if (!ok) return;
     flowPost('/api/v1/flows/' + encodeURIComponent(flow.id), undefined, 'DELETE').then(function () {
       toast('已删除 ' + flow.id, 'ok');
-      if (RUN_FILTER === flow.id) RUN_FILTER = '';
       refreshFlows();
     }).catch(function (error) {
       if (String(error.message) === '需要登录') return;
@@ -1033,7 +965,7 @@ async function flowPost(path, body, method, extraHeaders) {
   });
 }
 
-// ---- 运行列表 --------------------------------------------------------------
+// ---- 运行状态 --------------------------------------------------------------
 
 function runStateTag(run) {
   return flowTag(RUN_STATE_TEXT[run.status] || run.status, RUN_TAG[run.status] || 'off');
@@ -1041,68 +973,6 @@ function runStateTag(run) {
 
 function nodeStateTag(node) {
   return flowTag(NODE_STATE_TEXT[node.state] || node.state, NODE_TAG[node.state] || 'off');
-}
-
-function runPauseText(run) {
-  if (run.status !== 'paused') return '--';
-  const reason = PAUSE_TEXT[run.pause_reason] || run.pause_reason || '暂停';
-  return run.pause_node ? reason + ' · ' + run.pause_node : reason;
-}
-
-function runRow(run) {
-  const row = flowEl('tr', 'run-row');
-  const idCell = flowEl('td');
-  const link = flowEl('button', 'run-link', run.run_id);
-  link.type = 'button';
-  link.title = '查看运行详情';
-  link.onclick = function () { openRunDetail(run.run_id); };
-  idCell.appendChild(link);
-  row.appendChild(idCell);
-
-  const flowCell = flowEl('td');
-  flowCell.appendChild(flowEl('span', 'flow-cell-name', run.flow));
-  if (run.version) flowCell.appendChild(flowEl('div', 'flow-version', run.version));
-  row.appendChild(flowCell);
-
-  const statusCell = flowEl('td');
-  statusCell.appendChild(runStateTag(run));
-  if (run.partial) statusCell.appendChild(flowTag('部分成功', 'warn'));
-  row.appendChild(statusCell);
-  row.appendChild(flowEl('td', 'run-pause-text', runPauseText(run)));
-  row.appendChild(flowEl('td', 'run-node-count', String(Object.keys(run.nodes || {}).length)));
-
-  const actions = flowEl('td');
-  const buttons = flowEl('div', 'flow-actions');
-  buttons.appendChild(rowActionButton({
-    icon: 'detail', label: '运行详情', title: '查看节点、暂停信息与输出',
-    run: function () { openRunDetail(run.run_id); }
-  }));
-  if (isTerminalStatus(run.status)) {
-    buttons.appendChild(rowActionButton({
-      icon: 'remove', label: '删除运行记录', title: '删除这条已结束 run 的 journal', danger: true,
-      run: function () { deleteRun(run); }
-    }));
-  }
-  actions.appendChild(buttons);
-  row.appendChild(actions);
-  return row;
-}
-
-function renderRuns() {
-  if (!$('runRows')) return;
-  const runs = (FLOW_RUNS || []).filter(function (run) {
-    return !RUN_FILTER || run.flow === RUN_FILTER;
-  });
-  // 定义清单拉失败时运行列表也开不了口，错误提示同样落在运行页上。
-  $('runError').hidden = !FLOW_ERROR;
-  $('runError').textContent = FLOW_ERROR ? '加载运行记录失败：' + FLOW_ERROR : '';
-  const rows = $('runRows');
-  rows.textContent = '';
-  runs.forEach(function (run) { rows.appendChild(runRow(run)); });
-  $('runCount').textContent = String(runs.length);
-  $('runCount').hidden = runs.length === 0;
-  $('runEmpty').classList.toggle('hidden', runs.length > 0);
-  $('runTableWrap').classList.toggle('hidden', runs.length === 0);
 }
 
 // ---- 运行记录对话框（旧页的操作列入口） -----------------------------------
