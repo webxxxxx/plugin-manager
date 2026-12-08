@@ -617,7 +617,22 @@ function run() {
   {
     const ops = context.FlowV4Schema.EXPRESSIONS;
     assert.ok(ops.length >= 15, "expression reference is complete");
-    for (const op of ["$from", "$exists", "$len", "$if", "$default", "$eq", "$and", "$add"]) {
+    for (const op of [
+      "$from",
+      "$exists",
+      "$len",
+      "$if",
+      "$default",
+      "$eq",
+      "$and",
+      "$add",
+      "$map",
+      "$filter",
+      "$reduce",
+      "$flatten",
+      "$join",
+      "$concat"
+    ]) {
       assert.ok(
         ops.some((item) => item.op === op),
         "expression reference has " + op

@@ -1,8 +1,9 @@
 //! v4 的表达式求值（IR 规格 §7）：闭算子集 + RFC 6901 指针 + 严格类型。
 //!
-//! 只有这里定义的算子；`$map/$filter/$reduce` 等集合算子留给 P1-B 的
-//! region 一起做。缺失路径是硬错误，只有 `$exists`、未选中的 `$if` 分支、
-//! 被短路的 `$and/$or` 与 `$default` 能接住它。
+//! 算子集与 v1 对齐：`$from/$exists/$len/$if/$default`、比较/逻辑/算术，
+//! 以及集合算子 `$map/$filter/$reduce/$flatten/$join/$concat`。缺失路径
+//! 是硬错误，只有 `$exists`、未选中的 `$if` 分支、被短路的 `$and/$or` 与
+//! `$default` 能接住它。
 //!
 //! P1-A 进行中：执行循环接入前非 test 构建允许暂时未用；接线完成后删除豁免。
 
@@ -12,6 +13,10 @@ use serde_json::{Map, Number, Value};
 
 /// 一次求值的上限，防止恶意文档用巨大数组把加载/执行拖住。
 const MAX_OPS: usize = 100_000;
+/// 集合算子一次最多处理的项数（与 v1 对齐）。
+const MAX_COLLECTION_ITEMS: usize = 1000;
+/// `$reduce` 累加器的体积上限（与 v1 对齐）。
+const MAX_REDUCE_ACC_BYTES: usize = 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CompareOp {
@@ -111,6 +116,25 @@ pub enum Expr {
         value: Box<Expr>,
         fallback: Box<Expr>,
     },
+    Map {
+        over: Box<Expr>,
+        each: Box<Expr>,
+    },
+    Filter {
+        over: Box<Expr>,
+        predicate: Box<Expr>,
+    },
+    Reduce {
+        over: Box<Expr>,
+        init: Box<Expr>,
+        each: Box<Expr>,
+    },
+    Flatten(Box<Expr>),
+    Concat(Vec<Expr>),
+    Join {
+        array: Box<Expr>,
+        sep: Box<Expr>,
+    },
 }
 
 /// 表达式不合法：加载期就该拒绝，运行期再遇到等价于文档被改坏。
@@ -180,6 +204,44 @@ impl Expr {
                 Ok(Expr::Default {
                     value: Box::new(value),
                     fallback: Box::new(fallback),
+                })
+            }
+            "$map" => {
+                let [over, each] = operands(operand, name, 2)?;
+                Ok(Expr::Map {
+                    over: Box::new(over),
+                    each: Box::new(each),
+                })
+            }
+            "$filter" => {
+                let [over, predicate] = operands(operand, name, 2)?;
+                Ok(Expr::Filter {
+                    over: Box::new(over),
+                    predicate: Box::new(predicate),
+                })
+            }
+            "$reduce" => {
+                let [over, init, each] = operands(operand, name, 3)?;
+                Ok(Expr::Reduce {
+                    over: Box::new(over),
+                    init: Box::new(init),
+                    each: Box::new(each),
+                })
+            }
+            "$flatten" => Ok(Expr::Flatten(Box::new(Expr::parse(operand)?))),
+            "$concat" => {
+                let items = as_array(operand, name)?;
+                let mut parsed = Vec::with_capacity(items.len());
+                for item in items {
+                    parsed.push(Expr::parse(item)?);
+                }
+                Ok(Expr::Concat(parsed))
+            }
+            "$join" => {
+                let [array, sep] = operands(operand, name, 2)?;
+                Ok(Expr::Join {
+                    array: Box::new(array),
+                    sep: Box::new(sep),
                 })
             }
             other => {
@@ -474,6 +536,132 @@ fn eval_with(expr: &Expr, scope: &Scope<'_>, budget: &mut Budget) -> Result<Valu
             }
             Err(error) => Err(error),
         },
+        Expr::Map { over, each } => {
+            let over_value = eval_with(over, scope, budget)?;
+            let items = collection("$map", &over_value)?;
+            let mut out = Vec::with_capacity(items.len());
+            for (index, item) in items.iter().enumerate() {
+                let inner = Scope {
+                    item: Some(item),
+                    index: Some(index),
+                    ..*scope
+                };
+                out.push(eval_with(each, &inner, budget)?);
+            }
+            Ok(Value::Array(out))
+        }
+        Expr::Filter { over, predicate } => {
+            let over_value = eval_with(over, scope, budget)?;
+            let items = collection("$filter", &over_value)?;
+            let mut out = Vec::new();
+            for (index, item) in items.iter().enumerate() {
+                let inner = Scope {
+                    item: Some(item),
+                    index: Some(index),
+                    ..*scope
+                };
+                let keep = eval_with(predicate, &inner, budget)?;
+                let Some(keep) = keep.as_bool() else {
+                    return Err(EvalError::type_mismatch(format!(
+                        "$filter 需要布尔谓词，收到 {}",
+                        kind(&keep)
+                    )));
+                };
+                if keep {
+                    out.push(item.clone());
+                }
+            }
+            Ok(Value::Array(out))
+        }
+        Expr::Reduce { over, init, each } => {
+            let over_value = eval_with(over, scope, budget)?;
+            let items = collection("$reduce", &over_value)?;
+            let mut acc = eval_with(init, scope, budget)?;
+            if json_size(&acc) > MAX_REDUCE_ACC_BYTES {
+                return Err(EvalError::evaluation(format!(
+                    "$reduce 初始值超过 {MAX_REDUCE_ACC_BYTES} 字节"
+                )));
+            }
+            for (index, item) in items.iter().enumerate() {
+                let next = {
+                    let inner = Scope {
+                        item: Some(item),
+                        index: Some(index),
+                        acc: Some(&acc),
+                        ..*scope
+                    };
+                    eval_with(each, &inner, budget).map_err(|error| {
+                        EvalError::evaluation(format!(
+                            "$reduce 第 {index} 项失败：{}",
+                            error.detail
+                        ))
+                    })?
+                };
+                if json_size(&next) > MAX_REDUCE_ACC_BYTES {
+                    return Err(EvalError::evaluation(format!(
+                        "$reduce 累加值超过 {MAX_REDUCE_ACC_BYTES} 字节"
+                    )));
+                }
+                acc = next;
+            }
+            Ok(acc)
+        }
+        Expr::Flatten(operand) => {
+            let value = eval_with(operand, scope, budget)?;
+            let items = collection("$flatten", &value)?;
+            let mut out = Vec::new();
+            for item in items {
+                let Value::Array(inner) = item else {
+                    return Err(EvalError::type_mismatch(format!(
+                        "$flatten 需要数组的数组，收到 {}",
+                        kind(item)
+                    )));
+                };
+                out.extend(inner.iter().cloned());
+            }
+            if out.len() > MAX_COLLECTION_ITEMS {
+                return Err(EvalError::evaluation(format!(
+                    "$flatten 超过 {MAX_COLLECTION_ITEMS} 项"
+                )));
+            }
+            Ok(Value::Array(out))
+        }
+        Expr::Concat(items) => {
+            let mut out = String::new();
+            for item in items {
+                let value = eval_with(item, scope, budget)?;
+                let Value::String(text) = value else {
+                    return Err(EvalError::type_mismatch(format!(
+                        "$concat 需要字符串，收到 {}",
+                        kind(&value)
+                    )));
+                };
+                out.push_str(&text);
+            }
+            Ok(Value::String(out))
+        }
+        Expr::Join { array, sep } => {
+            let array = eval_with(array, scope, budget)?;
+            let sep = eval_with(sep, scope, budget)?;
+            let Value::String(sep) = sep else {
+                return Err(EvalError::type_mismatch(format!(
+                    "$join 的分隔符需要字符串，收到 {}",
+                    kind(&sep)
+                )));
+            };
+            let items = collection("$join", &array)?;
+            let mut parts = Vec::with_capacity(items.len());
+            for item in items {
+                let Value::String(text) = item else {
+                    return Err(EvalError::type_mismatch(format!(
+                        "$join 需要字符串数组，收到 {}",
+                        kind(item)
+                    )));
+                };
+                parts.push(text.as_str());
+            }
+            Ok(Value::String(parts.join(&sep)))
+        }
     }
 }
 
@@ -694,6 +882,25 @@ fn kind(value: &Value) -> &'static str {
     }
 }
 
+fn collection<'a>(name: &str, value: &'a Value) -> Result<&'a Vec<Value>, EvalError> {
+    let Some(items) = value.as_array() else {
+        return Err(EvalError::type_mismatch(format!(
+            "{name} 需要一个数组，收到 {}",
+            kind(value)
+        )));
+    };
+    if items.len() > MAX_COLLECTION_ITEMS {
+        return Err(EvalError::evaluation(format!(
+            "{name} 超过 {MAX_COLLECTION_ITEMS} 项"
+        )));
+    }
+    Ok(items)
+}
+
+fn json_size(value: &Value) -> usize {
+    serde_json::to_vec(value).map(|bytes| bytes.len()).unwrap_or(0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -827,6 +1034,51 @@ mod tests {
             run(json!({"$from": "/input/a~1b/~0x"}), &input),
             Ok(json!(1))
         );
+    }
+
+    #[test]
+    fn collection_operators_cover_the_v1_shapes() {
+        let input = json!({"items": [{"n": 1}, {"n": 2}, {"n": 3}]});
+        assert_eq!(
+            run(
+                json!({"$map": [{"$from": "/input/items"}, {"$from": "/item/n"}]}),
+                &input
+            ),
+            Ok(json!([1, 2, 3]))
+        );
+        assert_eq!(
+            run(
+                json!({"$filter": [{"$from": "/input/items"}, {"$gt": [{"$from": "/item/n"}, 1]}]}),
+                &input
+            ),
+            Ok(json!([{"n": 2}, {"n": 3}]))
+        );
+        assert_eq!(
+            run(
+                json!({"$reduce": [{"$from": "/input/items"}, 0,
+                    {"$add": [{"$from": "/acc"}, {"$from": "/item/n"}]}]}),
+                &input
+            ),
+            Ok(json!(6))
+        );
+        assert_eq!(
+            run(json!({"$map": [[10, 20], {"$from": "/index"}]}), &json!({})),
+            Ok(json!([0, 1]))
+        );
+        assert_eq!(
+            run(json!({"$flatten": [[1, 2], [3]]}), &json!({})),
+            Ok(json!([1, 2, 3]))
+        );
+        assert_eq!(
+            run(json!({"$join": [["a", "b"], "-"]}), &json!({})),
+            Ok(json!("a-b"))
+        );
+        assert_eq!(
+            run(json!({"$concat": ["a", "b"]}), &json!({})),
+            Ok(json!("ab"))
+        );
+        assert!(run(json!({"$filter": [[1], 1]}), &json!({})).is_err());
+        assert!(run(json!({"$map": [1, {"$from": "/item"}]}), &json!({})).is_err());
     }
 
     #[test]

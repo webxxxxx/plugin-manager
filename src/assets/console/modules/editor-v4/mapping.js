@@ -312,6 +312,13 @@
 
   function inferOperator(name, operand, context) {
     var path = (context && context.path) || '';
+    if (['$map', '$filter', '$reduce', '$flatten', '$join', '$concat'].indexOf(name) >= 0) {
+      // 集合算子的逐项类型由 Rust 引擎与运行期决定；编辑器只认形状，不误报未知算子。
+      if (!Array.isArray(operand) && name !== '$flatten') {
+        return { type: 'any', issues: [issue('editor.mapping.operator', name + ' 的操作数必须是数组', path)] };
+      }
+      return { type: 'any', issues: [] };
+    }
     if (name === '$from') {
       if (typeof operand !== 'string') {
         return { type: 'any', issues: [issue('editor.mapping.operator', '$from 需要 JSON Pointer 字符串', path)] };
