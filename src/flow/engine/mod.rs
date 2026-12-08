@@ -162,6 +162,7 @@ pub fn run_with<R: CapabilityRouter>(
 
 /// 带 subflow catalog 的入口；`catalog` 为 `None` 时带 subflow 的文档在 run
 /// 起点就被拒绝。
+#[allow(clippy::too_many_arguments)]
 pub fn run_with_catalog<R: CapabilityRouter>(
     log: &mut RunLog,
     doc: &FlowDoc,
@@ -447,6 +448,7 @@ fn seed_from_view(view: &RunView) -> Seed {
 }
 
 impl<'a, R: CapabilityRouter> Engine<'a, R> {
+    #[allow(clippy::too_many_arguments)]
     fn run_graph(
         &mut self,
         doc: &FlowDoc,
@@ -975,6 +977,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
 }
 
 /// 起一条子 run 并把子流跑到终态；子 run 用自己的 journal，不共享父 run 的事件。
+#[allow(clippy::too_many_arguments)]
 fn drive_child<R: CapabilityRouter>(
     store: &JournalStore,
     doc: FlowDoc,
