@@ -657,15 +657,6 @@
     });
 
     root.addEventListener('dragstart', function (event) {
-      var chip = event.target.closest('[data-pointer]');
-      if (chip && event.dataTransfer) {
-        event.dataTransfer.setData(
-          'text/plain',
-          JSON.stringify({ pointer: chip.getAttribute('data-pointer') })
-        );
-        event.dataTransfer.effectAllowed = 'copy';
-        return;
-      }
       var mcpRow = event.target.closest('[data-row="mcp"]');
       var row = mcpRow || event.target.closest('[data-uses],[data-kind]');
       if (!row || !event.dataTransfer) return;
