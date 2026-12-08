@@ -16,6 +16,112 @@
     return EDITOR ? EDITOR.state : null;
   }
 
+  // ---- 按帧合并重绘 ------------------------------------------------------
+  //
+  // 指针事件（pointermove / wheel）会成串到来：每个事件都重建整个编辑器 DOM
+  // 会把主线程占满，表现为「卡」和「点一下没反应」。这里把重绘按帧合并，
+  // 并区分粒度：平移/缩放只改视口 transform，节点拖动只重画布，选中只切换
+  // 类名与检查器，只有结构变化才整页重绘。
+  var paint = { handle: 0, full: false, canvas: false, selection: false, viewport: false };
+  var lastPaneHtml = {};
+
+  function setPane(id, html) {
+    var node = $(id);
+    if (!node) return;
+    // 外部清空过 DOM（测试/重挂载）时 childElementCount 为 0，必须重新写入。
+    if ((node.childElementCount || 0) > 0 && lastPaneHtml[id] === html) return;
+    node.innerHTML = html;
+    lastPaneHtml[id] = html;
+  }
+
+  function viewOf() {
+    return global.FlowV4View;
+  }
+
+  function paintCanvas() {
+    var node = $('fv4Canvas');
+    var view = viewOf();
+    if (!node || !view || typeof view.canvas !== 'function') return;
+    setPane('fv4Canvas', view.canvas(state()));
+  }
+
+  function paintSelection() {
+    if (!EDITOR || !EDITOR.state) return;
+    var selection = state().selection;
+    var canvas = $('fv4Canvas');
+    if (canvas && typeof canvas.querySelectorAll === 'function') {
+      var groups = canvas.querySelectorAll('.fv4-node');
+      for (var index = 0; index < groups.length; index += 1) {
+        var group = groups[index];
+        var on =
+          !!selection &&
+          selection.kind === 'node' &&
+          group.getAttribute('data-node') === selection.id;
+        group.classList.toggle('fv4-selected', on);
+      }
+    }
+    var inspector = $('fv4Inspector');
+    var view = viewOf();
+    if (inspector && view && typeof view.inspector === 'function') {
+      setPane('fv4Inspector', view.inspector(state()));
+    }
+  }
+
+  function paintViewport() {
+    if (!EDITOR || !EDITOR.state) return;
+    var group = document.querySelector('#fv4Canvas .fv4-viewport');
+    if (!group) return;
+    var viewport = state().viewport;
+    group.setAttribute(
+      'transform',
+      'translate(' + viewport.x + ',' + viewport.y + ') scale(' + viewport.zoom + ')'
+    );
+  }
+
+  /// 连线预览就地更新：拖线过程中只动这一个 <line>。
+  function paintConnect() {
+    var line = document.querySelector('#fv4Canvas .fv4-connect-line');
+    if (!line) return;
+    var connect = state() ? state().connect : null;
+    line.classList.toggle('on', !!connect);
+    if (!connect) return;
+    line.setAttribute('x1', connect.x1);
+    line.setAttribute('y1', connect.y1);
+    line.setAttribute('x2', connect.x2);
+    line.setAttribute('y2', connect.y2);
+  }
+
+  function flushPaint() {
+    paint.handle = 0;
+    if (!EDITOR || !EDITOR.state) {
+      paint.full = paint.canvas = paint.selection = paint.viewport = false;
+      return;
+    }
+    var full = paint.full;
+    var canvasOnly = paint.canvas;
+    var selection = paint.selection;
+    var viewport = paint.viewport;
+    paint.full = paint.canvas = paint.selection = paint.viewport = false;
+    if (full) {
+      render();
+      return;
+    }
+    if (canvasOnly) paintCanvas();
+    if (selection) paintSelection();
+    if (viewport) paintViewport();
+  }
+
+  function schedulePaint(kind) {
+    if (!EDITOR || !EDITOR.state) return;
+    paint[kind] = true;
+    if (paint.handle) return;
+    if (typeof global.requestAnimationFrame === 'function') {
+      paint.handle = global.requestAnimationFrame(flushPaint);
+    } else {
+      flushPaint();
+    }
+  }
+
   function error(message) {
     var node = $('fv4Error');
     if (!node) return;
@@ -26,7 +132,9 @@
   function refresh() {
     if (!EDITOR || !EDITOR.state) return;
     state().validate();
-    render();
+    // 失焦触发的 change 也会走这里：同步重绘会把刚被点中的按钮换掉，
+    // 浏览器随后就不再派发 click（表现为「点两下才有反应」），所以推迟到下一帧。
+    schedulePaint('full');
   }
 
   function esc(value) {
@@ -213,26 +321,29 @@
 
   function render() {
     if (!EDITOR) return;
+    // 整页重绘已经覆盖所有待画的局部，同时丢掉还在排队的合并请求。
+    paint.full = paint.canvas = paint.selection = paint.viewport = false;
     var view = state().render();
-    $('fv4Head').innerHTML = view.head;
-    var catalog = $('fv4Catalog');
-    if (catalog) catalog.innerHTML = view.catalog || '';
-    $('fv4Canvas').innerHTML = view.canvas;
-    $('fv4Inspector').innerHTML = view.inspector;
-    $('fv4Issues').innerHTML = view.issues;
-    $('fv4Run').innerHTML = view.run;
+    setPane('fv4Head', view.head);
+    setPane('fv4Catalog', view.catalog || '');
+    setPane('fv4Canvas', view.canvas);
+    setPane('fv4Inspector', view.inspector);
+    setPane('fv4Issues', view.issues);
+    setPane('fv4Run', view.run);
     var mapDialog = $('fv4MapDialog');
     if (mapDialog) {
-      mapDialog.innerHTML = view.mapDialog || '';
+      setPane('fv4MapDialog', view.mapDialog || '');
       mapDialog.hidden = !view.mapDialog;
     }
     var exprDialog = $('fv4ExprDialog');
     if (exprDialog) {
-      exprDialog.innerHTML = view.exprDialog || '';
+      setPane('fv4ExprDialog', view.exprDialog || '');
       exprDialog.hidden = !view.exprDialog;
     }
-    drawMapWires();
-    renderExprHelp();
+    // 映射连线和算子参考面板只在可见时才碰 DOM：每次重绘都强制排版很贵。
+    if (mapDialog && !mapDialog.hidden) drawMapWires();
+    var exprHelp = $('fv4ExprHelp');
+    if (exprHelp && !exprHelp.hidden) renderExprHelp();
     var shell = $('fv4Editor');
     if (shell) shell.setAttribute('data-mobile-tab', state().mobileTab || 'canvas');
     Array.prototype.forEach.call(
@@ -273,6 +384,11 @@
     return state().toWorld(event.clientX - rect.left, event.clientY - rect.top);
   }
 
+  /// 拖动期间画布矩形不会变：开始拖时取一次，避免每个 pointermove 都强制排版。
+  function worldPointIn(event, rect) {
+    return state().toWorld(event.clientX - rect.left, event.clientY - rect.top);
+  }
+
   // 表达式/默认值模式必须是 JSON；常量模式允许直接输入纯文本。
   function parseJsonField(target, mode) {
     if (target.value === '') return { ok: true, value: undefined };
@@ -281,7 +397,7 @@
     } catch (parseError) {
       if (mode === 'constant') return { ok: true, value: String(target.value) };
       state().setMessage('JSON 不合法：' + parseError.message, true);
-      render();
+      schedulePaint('full');
       return { ok: false };
     }
   }
@@ -300,7 +416,7 @@
       return { ok: true, value: JSON.parse(text) };
     } catch (parseError) {
       state().setMessage('JSON 不合法：' + parseError.message, true);
-      render();
+      schedulePaint('full');
       return { ok: false };
     }
   }
@@ -398,12 +514,18 @@
                 ? row.getAttribute('data-flow')
                 : row.getAttribute('data-uses') || row.getAttribute('data-kind');
           state().selectRow(rowKind, rowValue);
-          var catalog = $('fv4Catalog');
-          if (catalog) catalog.innerHTML = state().render().catalog;
+          setPane('fv4Catalog', viewOf().catalog(state()));
         }
         return;
       }
       var action = target.getAttribute('data-action');
+      if (action === 'canvas') {
+        // 拖动/连线结束后的那一次 click 会落在画布上：它不该清掉刚刚的选中。
+        if (suppressCanvasClick && Date.now() - suppressCanvasClick < 400) {
+          suppressCanvasClick = 0;
+          return;
+        }
+      }
       if (action === 'toggle-group') {
         state().toggleGroup(target.getAttribute('data-group'));
         render();
@@ -645,10 +767,8 @@
         var nodeValue = type === 'boolean' ? target.checked : target.value;
         setNode(target.getAttribute('data-node'), path, type, nodeValue);
       } else if (action === 'code-input') {
-        if (state().applyCode(target.value)) {
-          state().validate();
-        }
-        render();
+        state().applyCode(target.value);
+        refresh();
       } else if (action === 'set-doc') {
         var raw = target.type === 'checkbox' ? (target.checked ? 'true' : 'false') : target.value;
         state().setDocValue(JSON.parse(target.getAttribute('data-path') || '[]'), type, raw);
@@ -774,17 +894,24 @@
     });
 
     // 画布：节点拖动、端口连线、空白平移、滚轮缩放。
+    // 所有指针路径都只改必要的 DOM 节点并按帧合并；不整块重画 SVG。
     var canvas = $('fv4Canvas');
     var drag = null;
+    var suppressCanvasClick = 0;
     canvas.addEventListener('pointerdown', function (event) {
-      // 工具条与连线（含删除按钮）不启动画布拖拽，点击交给 click 委托。
-      if (event.target.closest('.fv4-tool, .fv4-edge-delete, [data-action="edge"]')) {
+      if (event.button !== undefined && event.button !== 0) return;
+      // 新的手势开始：上一轮拖动留下的 click 抑制到这里失效。
+      suppressCanvasClick = 0;
+      // 工具条、面包屑和按钮都由 click 委托处理。若在这里顺手启动平移，
+      // 手抖 1px 就会重绘画布，把按钮从指针下面换掉，click 永远到不了。
+      if (event.target.closest('.fv4-canvas-head, button, .fv4-tool, .fv4-edge-delete, [data-action="edge"]')) {
         return;
       }
       var port = event.target.closest('[data-port="out"]');
       if (port) {
         var point = worldPoint(event);
         state().beginConnect(port.getAttribute('data-node'), point.x, point.y);
+        paintConnect();
         drag = { kind: 'connect' };
         event.preventDefault();
         return;
@@ -793,10 +920,14 @@
       if (node) {
         // 已有一条待连的线：这次点击由 click 委托完成连线，不启动节点拖动。
         if (state().connect) return;
-        var world = worldPoint(event);
+        var rect = canvasRect();
+        var world = worldPointIn(event, rect);
         var id = node.getAttribute('data-node');
         var position = state().nodePosition(id);
         state().selectNode(id);
+        // 选中只切换类名和检查器，画布 DOM 不动：指针下面的节点得以保留，
+        // 后续 click 才能派发到同一个元素上。
+        schedulePaint('selection');
         drag = {
           kind: 'node',
           id: id,
@@ -806,10 +937,9 @@
           clientY: event.clientY,
           moved: false,
           originX: position.x,
-          originY: position.y
+          originY: position.y,
+          rect: rect
         };
-        event.preventDefault();
-        render();
         return;
       }
       drag = { kind: 'pan', startX: event.clientX, startY: event.clientY };
@@ -827,22 +957,22 @@
           }
           drag.moved = true;
         }
-        var world = worldPoint(event);
+        var world = worldPointIn(event, drag.rect);
         state().moveNode(
           drag.id,
           drag.originX + (world.x - drag.startX),
           drag.originY + (world.y - drag.startY)
         );
-        $('fv4Canvas').innerHTML = state().render().canvas;
+        schedulePaint('canvas');
       } else if (drag.kind === 'connect') {
         var point = worldPoint(event);
         state().updateConnect(point.x, point.y);
-        $('fv4Canvas').innerHTML = state().render().canvas;
+        paintConnect();
       } else if (drag.kind === 'pan') {
         state().panBy(event.clientX - drag.startX, event.clientY - drag.startY);
         drag.startX = event.clientX;
         drag.startY = event.clientY;
-        $('fv4Canvas').innerHTML = state().render().canvas;
+        schedulePaint('viewport');
       }
     });
     document.addEventListener('pointerup', function (event) {
@@ -855,9 +985,11 @@
           state().connectTo(target.getAttribute('data-node'));
           state().validate();
         }
+        suppressCanvasClick = Date.now();
         render();
       } else if (current.kind === 'node') {
         if (!current.moved) return;
+        suppressCanvasClick = Date.now();
         state().validate();
         render();
       }
@@ -875,7 +1007,8 @@
       } else {
         state().panBy(-event.deltaX, -event.deltaY);
       }
-      $('fv4Canvas').innerHTML = state().render().canvas;
+      // 滚轮只改视口 transform：逐个事件重建 SVG 是卡顿的主因。
+      schedulePaint('viewport');
     }, { passive: false });
 
     root.addEventListener('input', function (event) {
@@ -890,18 +1023,15 @@
       if (event.target && event.target.id === 'fv4Search') {
         var value = event.target.value;
         state().setQuery(value);
-        var catalog = $('fv4Catalog');
-        if (catalog) {
-          catalog.innerHTML = state().render().catalog;
-          // 重绘包含搜索框自身，恢复焦点与光标才能连续输入。
-          var search = $('fv4Search');
-          if (search) {
-            search.focus();
-            try {
-              search.setSelectionRange(value.length, value.length);
-            } catch (ignored) {
-              // 非 text 输入在旧浏览器上不支持 selection，忽略。
-            }
+        setPane('fv4Catalog', viewOf().catalog(state()));
+        // 重绘包含搜索框自身，恢复焦点与光标才能连续输入。
+        var search = $('fv4Search');
+        if (search) {
+          search.focus();
+          try {
+            search.setSelectionRange(value.length, value.length);
+          } catch (ignored) {
+            // 非 text 输入在旧浏览器上不支持 selection，忽略。
           }
         }
       }
@@ -1019,8 +1149,7 @@
           ? row.getAttribute('data-server') + '/' + row.getAttribute('data-tool')
           : row.getAttribute('data-uses') || row.getAttribute('data-kind')
       );
-      var catalog = $('fv4Catalog');
-      if (catalog) catalog.innerHTML = state().render().catalog;
+      setPane('fv4Catalog', viewOf().catalog(state()));
     });
 
     document.addEventListener('keydown', function (event) {

@@ -52,6 +52,10 @@ function plain(value) {
   return JSON.parse(JSON.stringify(value));
 }
 
+function countOf(text, needle) {
+  return String(text === undefined || text === null ? "" : text).split(needle).length - 1;
+}
+
 function newState() {
   const doc = new Model.FlowV4Doc();
   doc.setDocPath(["id"], "demo");
@@ -89,6 +93,46 @@ function branchGraph(state) {
 }
 
 function run() {
+  // ---- 画布快照：编辑器只重建必要的 DOM（拖动/平移不再整块重画） --------
+  {
+    const state = newState();
+    const left = state.addNode("value", 0, 0);
+    state.addNode("value", 240, 0);
+    assert.equal(
+      typeof context.FlowV4View.canvas,
+      "function",
+      "canvas fast-path export exists"
+    );
+    assert.equal(
+      state.render().canvas,
+      context.FlowV4View.canvas(state),
+      "canvas fast path matches the full render"
+    );
+    state.clearSelection();
+    let html = state.render();
+    assert.equal(
+      countOf(html.canvas, "fv4-node-tools"),
+      2,
+      "every node carries its toolbar so selection is a class toggle, not a re-render"
+    );
+    assert.ok(!html.canvas.includes("fv4-selected"), "no node is selected yet");
+    state.selectNode(left.id);
+    html = state.render();
+    assert.ok(html.canvas.includes("fv4-node fv4-selected"), "selected node gets the class");
+    assert.ok(html.canvas.includes('data-action="duplicate-node"'), "toolbar rendered for the node");
+    assert.ok(!html.canvas.includes("fv4-connect-line on"), "connect preview is hidden before dragging");
+    state.beginConnect(left.id, 10, 20);
+    assert.ok(
+      state.render().canvas.includes("fv4-connect-line on"),
+      "connect preview is shown with a class during the drag"
+    );
+    state.cancelConnect();
+    assert.ok(
+      !state.render().canvas.includes("fv4-connect-line on"),
+      "cancelled connect hides the preview line again"
+    );
+  }
+
   // ---- 验收 1：从空白画出分支+汇合图并试运行 ----------------------------
   {
     const state = newState();
@@ -1128,6 +1172,37 @@ function run() {
 }
 
 await run();
+checkEditorPaintPath();
+
+// ---- 编辑器重绘路径：指针事件不得整页重建 DOM ------------------------------
+function checkEditorPaintPath() {
+  const editorPath = process.env.FLOW_V4_EDITOR_PATH || join(DIR, "editor.js");
+  const source = readFileSync(editorPath, "utf8");
+  assert.ok(
+    source.includes("view.canvas(state())"),
+    "editor repaints the canvas through the per-pane view"
+  );
+  assert.ok(
+    source.includes("schedulePaint('canvas')"),
+    "node drags repaint the canvas at most once per frame"
+  );
+  assert.ok(
+    source.includes("schedulePaint('viewport')"),
+    "pan and zoom touch only the viewport transform"
+  );
+  assert.ok(
+    source.includes(".fv4-canvas-head, button, .fv4-tool"),
+    "canvas toolbar clicks no longer start a pan drag"
+  );
+  const start = source.indexOf("function refresh()");
+  const body = source.slice(start, source.indexOf("\n  }", start));
+  assert.ok(body.includes("schedulePaint('full')"), "change handlers defer the repaint");
+  assert.ok(!body.includes("render();"), "change handlers do not re-render synchronously");
+  assert.ok(
+    !source.includes("innerHTML = state().render().canvas"),
+    "pointer moves no longer rebuild every pane"
+  );
+}
 
 // ---- DOM 冒烟：用最小 fake DOM 跑 open/render/close，抓 editor.js 的运行时错误 ----
 await (async () => {
@@ -1317,8 +1392,8 @@ if (process.argv.includes("--self-test")) {
   const noRestorePath = join(dir2, "interaction-no-restore.js");
   const wrongMcpPath = join(dir2, "interaction-wrong-mcp.js");
   const noTools = source.replace(
-    "    if (!selected(state, 'node', node.id)) return '';",
-    "    return '';"
+    '<g class="fv4-node-tools"',
+    '<g class="fv4-tools-off"'
   );
   if (noTools === source) throw new Error("node-tools mutation did not apply");
   const expandedDefault = source.replace(
@@ -1347,6 +1422,21 @@ if (process.argv.includes("--self-test")) {
     "body && Array.isArray(body.flows) ? body.flows : []"
   );
   if (noArrayFlows === editorSource) throw new Error("flow-array mutation did not apply");
+  const noViewFastPath = editorSource.replace("view.canvas(state())", "view.inspector(state())");
+  if (noViewFastPath === editorSource) throw new Error("canvas-fast-path mutation did not apply");
+  const noDragCoalesce = editorSource.replace("schedulePaint('canvas')", "render()");
+  if (noDragCoalesce === editorSource) throw new Error("drag-coalesce mutation did not apply");
+  const noViewportCoalesce = editorSource
+    .split("schedulePaint('viewport')")
+    .join("render()");
+  if (noViewportCoalesce === editorSource) throw new Error("viewport-coalesce mutation did not apply");
+  const noHeadGuard = editorSource.replace(
+    ".fv4-canvas-head, button, .fv4-tool",
+    ".fv4-unknown, button, .fv4-tool"
+  );
+  if (noHeadGuard === editorSource) throw new Error("head-guard mutation did not apply");
+  const noDeferredRefresh = editorSource.replace("schedulePaint('full')", "render()");
+  if (noDeferredRefresh === editorSource) throw new Error("deferred-refresh mutation did not apply");
   const noPointerFilter = source.replace("if (key.charAt(0) === '$') return;", "");
   if (noPointerFilter === source) throw new Error("operator-filter mutation did not apply");
   const noExprSection = source.replace(
@@ -1375,6 +1465,11 @@ if (process.argv.includes("--self-test")) {
   const noExprButtonPath = join(dir2, "view-no-expr-button.js");
   const noHumanAddPath = join(dir2, "view-no-human-schema.js");
   const noArrayFlowsPath = join(dir2, "editor-no-array-flows.js");
+  const noViewFastPathPath = join(dir2, "editor-no-view-fast-path.js");
+  const noDragCoalescePath = join(dir2, "editor-no-drag-coalesce.js");
+  const noViewportCoalescePath = join(dir2, "editor-no-viewport-coalesce.js");
+  const noHeadGuardPath = join(dir2, "editor-no-head-guard.js");
+  const noDeferredRefreshPath = join(dir2, "editor-no-deferred-refresh.js");
   const noPointerFilterPath = join(dir2, "view-no-pointer-filter.js");
   const noRemoteAuthorityPath = join(dir2, "interaction-no-remote-authority.js");
   const noExprSectionPath = join(dir2, "view-no-expr-section.js");
@@ -1386,6 +1481,11 @@ if (process.argv.includes("--self-test")) {
   writeFileSync(noExprButtonPath, noExprButton);
   writeFileSync(noHumanAddPath, noHumanAdd);
   writeFileSync(noArrayFlowsPath, noArrayFlows);
+  writeFileSync(noViewFastPathPath, noViewFastPath);
+  writeFileSync(noDragCoalescePath, noDragCoalesce);
+  writeFileSync(noViewportCoalescePath, noViewportCoalesce);
+  writeFileSync(noHeadGuardPath, noHeadGuard);
+  writeFileSync(noDeferredRefreshPath, noDeferredRefresh);
   writeFileSync(noPointerFilterPath, noPointerFilter);
   writeFileSync(noRemoteAuthorityPath, noRemoteAuthority);
   writeFileSync(noExprSectionPath, noExprSection);
@@ -1436,6 +1536,26 @@ if (process.argv.includes("--self-test")) {
     env: Object.assign({}, process.env, { FLOW_V4_EDITOR_PATH: noArrayFlowsPath }),
     encoding: "utf8"
   });
+  const noViewFastPathRun = spawnSync(process.execPath, [fileURLToPath(import.meta.url)], {
+    env: Object.assign({}, process.env, { FLOW_V4_EDITOR_PATH: noViewFastPathPath }),
+    encoding: "utf8"
+  });
+  const noDragCoalesceRun = spawnSync(process.execPath, [fileURLToPath(import.meta.url)], {
+    env: Object.assign({}, process.env, { FLOW_V4_EDITOR_PATH: noDragCoalescePath }),
+    encoding: "utf8"
+  });
+  const noViewportCoalesceRun = spawnSync(process.execPath, [fileURLToPath(import.meta.url)], {
+    env: Object.assign({}, process.env, { FLOW_V4_EDITOR_PATH: noViewportCoalescePath }),
+    encoding: "utf8"
+  });
+  const noHeadGuardRun = spawnSync(process.execPath, [fileURLToPath(import.meta.url)], {
+    env: Object.assign({}, process.env, { FLOW_V4_EDITOR_PATH: noHeadGuardPath }),
+    encoding: "utf8"
+  });
+  const noDeferredRefreshRun = spawnSync(process.execPath, [fileURLToPath(import.meta.url)], {
+    env: Object.assign({}, process.env, { FLOW_V4_EDITOR_PATH: noDeferredRefreshPath }),
+    encoding: "utf8"
+  });
   const noPointerFilterRun = spawnSync(process.execPath, [fileURLToPath(import.meta.url)], {
     env: Object.assign({}, process.env, { FLOW_V4_VIEW_PATH: noPointerFilterPath }),
     encoding: "utf8"
@@ -1455,7 +1575,10 @@ if (process.argv.includes("--self-test")) {
   if (wrongMcpRun.status === 0 || !String(wrongMcpRun.stderr).includes("mcp.call")) {
     throw new Error("self-test: a wrong mcp uses still passed");
   }
-  if (noToolsRun.status === 0 || !String(noToolsRun.stderr).includes("node tools on the canvas")) {
+  if (
+    noToolsRun.status === 0 ||
+    !String(noToolsRun.stderr).includes("every node carries its toolbar")
+  ) {
     throw new Error("self-test: missing node tools still passed");
   }
   if (
@@ -1490,6 +1613,36 @@ if (process.argv.includes("--self-test")) {
     !String(noArrayFlowsRun.stderr).includes("bare /api/v1/flows array")
   ) {
     throw new Error("self-test: an editor that drops bare array flows still passed");
+  }
+  if (
+    noViewFastPathRun.status === 0 ||
+    !String(noViewFastPathRun.stderr).includes("per-pane view")
+  ) {
+    throw new Error("self-test: a whole-page canvas repaint still passed");
+  }
+  if (
+    noDragCoalesceRun.status === 0 ||
+    !String(noDragCoalesceRun.stderr).includes("at most once per frame")
+  ) {
+    throw new Error("self-test: an uncoalesced node drag still passed");
+  }
+  if (
+    noViewportCoalesceRun.status === 0 ||
+    !String(noViewportCoalesceRun.stderr).includes("viewport transform")
+  ) {
+    throw new Error("self-test: a viewport rebuild still passed");
+  }
+  if (
+    noHeadGuardRun.status === 0 ||
+    !String(noHeadGuardRun.stderr).includes("canvas toolbar clicks")
+  ) {
+    throw new Error("self-test: a pan starting on the toolbar still passed");
+  }
+  if (
+    noDeferredRefreshRun.status === 0 ||
+    !String(noDeferredRefreshRun.stderr).includes("defer the repaint")
+  ) {
+    throw new Error("self-test: a synchronous change repaint still passed");
   }
   if (
     noPointerFilterRun.status === 0 ||
