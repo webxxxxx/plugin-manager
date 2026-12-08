@@ -994,10 +994,10 @@ function run() {
   }
 }
 
-run();
+await run();
 
 // ---- DOM 冒烟：用最小 fake DOM 跑 open/render/close，抓 editor.js 的运行时错误 ----
-{
+await (async () => {
   function fakeElement(id) {
     return {
       id: id,
@@ -1099,10 +1099,28 @@ run();
   for (const name of ["util", "schema", "mapping", "model", "validate", "view", "interaction"]) {
     vm.runInContext(readFileSync(FILES[name], "utf8"), domContext, { filename: FILES[name] });
   }
-  const editorPath = join(DIR, "editor.js");
+  const editorPath = process.env.FLOW_V4_EDITOR_PATH || join(DIR, "editor.js");
   vm.runInContext(readFileSync(editorPath, "utf8"), domContext, { filename: editorPath });
+  // /api/v1/flows 返回裸数组；编辑器左侧「流」必须能显示。
+  domContext.api = function (path) {
+    if (path === "/api/v1/flows") {
+      return Promise.resolve([
+        { id: "alpha", version: "1.0.0" },
+        { id: "beta", version: "1.0.0" }
+      ]);
+    }
+    if (path === "/api/v1/flows/targets") return Promise.resolve({ targets: [] });
+    if (path === "/api/v1/mcp/servers") return Promise.resolve({ servers: [] });
+    return Promise.resolve({});
+  };
   const instance = domContext.FlowV4Editor.open();
   assert.ok(instance, "editor opens");
+  await new Promise(function (resolve) { setTimeout(resolve, 0); });
+  instance.setKind("flow");
+  assert.ok(
+    instance.render().catalog.includes("alpha"),
+    "a bare /api/v1/flows array reaches the left flow catalog"
+  );
   assert.ok(elements.fv4Head.innerHTML.includes("demo"), "head rendered");
   assert.ok(elements.fv4Canvas.innerHTML.includes("fv4-canvas"), "canvas rendered");
   assert.ok(elements.fv4Catalog.innerHTML.includes("data-kind"), "left catalog rendered");
@@ -1121,7 +1139,7 @@ run();
   assert.ok(elements.fv4ExprBody.innerHTML.includes("$from"), "reference panel rendered");
   domContext.FlowV4EditorExpressionHelp(false);
   assert.equal(elements.fv4ExprHelp.hidden, true, "expression help closed");
-}
+})();
 
 console.log("flow-v4-editor: ok");
 
@@ -1190,6 +1208,12 @@ if (process.argv.includes("--self-test")) {
   if (noMapEntry === source) throw new Error("map-entry mutation did not apply");
   const noExprButton = source.replace('data-action="open-expr-dialog"', 'data-action="none"');
   if (noExprButton === source) throw new Error("expr-view mutation did not apply");
+  const editorSource = readFileSync(join(DIR, "editor.js"), "utf8");
+  const noArrayFlows = editorSource.replace(
+    "Array.isArray(body) ? body : body && Array.isArray(body.flows) ? body.flows : []",
+    "body && Array.isArray(body.flows) ? body.flows : []"
+  );
+  if (noArrayFlows === editorSource) throw new Error("flow-array mutation did not apply");
   const noHumanAdd = source.replace('data-action="human-schema-add"', 'data-action="none"');
   if (noHumanAdd === source) throw new Error("human-schema mutation did not apply");
   const noEdgeDelete = source.replace(
@@ -1205,6 +1229,7 @@ if (process.argv.includes("--self-test")) {
   const noFromPath = join(dir2, "schema-no-from.js");
   const noExprButtonPath = join(dir2, "view-no-expr-button.js");
   const noHumanAddPath = join(dir2, "view-no-human-schema.js");
+  const noArrayFlowsPath = join(dir2, "editor-no-array-flows.js");
   writeFileSync(noToolsPath, noTools);
   writeFileSync(noEdgeDeletePath, noEdgeDelete);
   writeFileSync(expandedPath, expandedDefault);
@@ -1212,6 +1237,7 @@ if (process.argv.includes("--self-test")) {
   writeFileSync(noMapEntryPath, noMapEntry);
   writeFileSync(noExprButtonPath, noExprButton);
   writeFileSync(noHumanAddPath, noHumanAdd);
+  writeFileSync(noArrayFlowsPath, noArrayFlows);
   writeFileSync(noFromPath, noFrom);
   writeFileSync(noRestorePath, noRestore);
   writeFileSync(wrongMcpPath, wrongMcp);
@@ -1255,6 +1281,10 @@ if (process.argv.includes("--self-test")) {
     env: Object.assign({}, process.env, { FLOW_V4_VIEW_PATH: noHumanAddPath }),
     encoding: "utf8"
   });
+  const noArrayFlowsRun = spawnSync(process.execPath, [fileURLToPath(import.meta.url)], {
+    env: Object.assign({}, process.env, { FLOW_V4_EDITOR_PATH: noArrayFlowsPath }),
+    encoding: "utf8"
+  });
   rmSync(dir2, { recursive: true, force: true });
   if (noRestoreRun.status === 0 || !String(noRestoreRun.stderr).includes("parent doc restored")) {
     throw new Error("self-test: a broken subflow restore still passed");
@@ -1291,6 +1321,12 @@ if (process.argv.includes("--self-test")) {
   }
   if (noHumanAddRun.status === 0 || !String(noHumanAddRun.stderr).includes("human schema add field")) {
     throw new Error("self-test: missing human schema add still passed");
+  }
+  if (
+    noArrayFlowsRun.status === 0 ||
+    !String(noArrayFlowsRun.stderr).includes("bare /api/v1/flows array")
+  ) {
+    throw new Error("self-test: an editor that drops bare array flows still passed");
   }
   console.log("flow-v4-editor: selftest ok");
 }

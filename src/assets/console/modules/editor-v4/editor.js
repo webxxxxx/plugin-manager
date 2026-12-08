@@ -1182,7 +1182,10 @@
       .api('/api/v1/flows')
       .then(function (body) {
         if (!EDITOR || EDITOR.state !== instance) return;
-        instance.setFlows(body && Array.isArray(body.flows) ? body.flows : []);
+        // /api/v1/flows 直接返回数组；兼容旧投影的 {flows: []} 形状。
+        instance.setFlows(
+          Array.isArray(body) ? body : body && Array.isArray(body.flows) ? body.flows : []
+        );
         render();
       })
       .catch(function () {
