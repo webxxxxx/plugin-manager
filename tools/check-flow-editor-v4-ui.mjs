@@ -476,6 +476,17 @@ function run() {
     assert.deepEqual(plain({ x: state.viewport.x, y: state.viewport.y }), { x: 10, y: -5 });
   }
 
+  // ---- 文档接口 ----------------------------------------------------------
+  {
+    const state = newState();
+    state.clearSelection();
+    const html = state.render().inspector;
+    assert.ok(html.includes("入口能力"), "interface capability field");
+    assert.ok(html.includes("触发器（JSON 数组）"), "interface triggers field");
+    state.doc.setDocPath(["interface", "capability", "name"], "run");
+    assert.equal(plain(state.doc.doc.interface.capability.name), "run");
+  }
+
   // ---- 左侧目录：节点 / 能力 / MCP 页签，分组默认折叠 ---------------------
   {
     const state = newState();

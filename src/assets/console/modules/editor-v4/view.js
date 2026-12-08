@@ -1249,6 +1249,55 @@
     return html + '</div>';
   }
 
+  /// 文档级 interface：入口 capability 与 triggers。
+  function interfaceEditor(state) {
+    var doc = state.doc.doc;
+    var surface = isObject(doc.interface) ? doc.interface : {};
+    var capability = isObject(surface.capability) ? surface.capability : {};
+    var triggers = surface.triggers === undefined ? [] : surface.triggers;
+    var ids = [];
+    (graphOf(state).nodes || []).forEach(function (node) {
+      ids.push(node.id);
+    });
+    function pick(path, current) {
+      var value = current ? String(current) : '';
+      var items = ids.slice();
+      if (value && items.indexOf(value) < 0) items.push(value);
+      return (
+        '<select data-action="set-doc" data-path="' +
+        jsonAttr(path) +
+        '" data-type="string"><option value="">（不设置）</option>' +
+        items
+          .map(function (id) {
+            return (
+              '<option value="' + attr(id) + '"' + (id === value ? ' selected' : '') + '>' + esc(id) + '</option>'
+            );
+          })
+          .join('') +
+        '</select>'
+      );
+    }
+    return (
+      '<div class="fv4-doc-section"><h4 class="fv4-subtitle">接口</h4>' +
+      '<label class="fv4-field"><span>入口能力</span><input class="fv4-inline" data-action="set-doc" data-path="' +
+      jsonAttr(['interface', 'capability', 'name']) +
+      '" data-type="string" placeholder="run" value="' +
+      attr(capability.name || '') +
+      '"></label>' +
+      '<label class="fv4-field"><span>入口节点</span>' +
+      pick(['interface', 'capability', 'entry'], capability.entry) +
+      '</label>' +
+      '<label class="fv4-field"><span>输出节点</span>' +
+      pick(['interface', 'capability', 'output'], capability.output) +
+      '</label>' +
+      '<label class="fv4-field fv4-field-complex"><span>触发器（JSON 数组）</span><textarea class="fv4-json" rows="4" data-action="set-doc" data-path="' +
+      jsonAttr(['interface', 'triggers']) +
+      '" data-type="json">' +
+      esc(jsonText(triggers)) +
+      '</textarea></label></div>'
+    );
+  }
+
   function inspector(state) {
     var selection = state.selection;
     if (!selection) {
@@ -1264,6 +1313,7 @@
         '<label class="fv4-field"><span>contract.input（JSON）</span><textarea class="fv4-json" rows="5" data-action="set-doc" data-path="[&quot;contract&quot;,&quot;input&quot;]" data-type="json">' +
         esc(jsonText(state.doc.doc.contract && state.doc.doc.contract.input)) +
         '</textarea></label>' +
+        interfaceEditor(state) +
         '<p class="fv4-note">选中节点编辑属性；选中边编辑 on/port/when。' +
         '入口 capability 与 layout 由画布/保存维护。</p>' +
         '</div>'
