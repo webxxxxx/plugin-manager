@@ -1118,7 +1118,6 @@
     loadMcp(stateInstance);
     shell.classList.remove('hidden');
     document.documentElement.classList.add('fe-open');
-    stateInstance.validate();
     render();
     return stateInstance;
   }
@@ -1229,6 +1228,9 @@
           (failure && failure.data && failure.data.message) ||
           (failure && failure.message) ||
           String(failure);
+        if (String(detail).indexOf('missing field `schema`') >= 0) {
+          detail += '（当前控制面仍按旧定义格式校验；v4 控制面接线前请先导出 JSON）';
+        }
         instance.setMessage('保存失败：' + detail, true);
         render();
         return false;
