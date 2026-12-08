@@ -8,7 +8,7 @@
 .fv4-breadcrumb { display:flex; align-items:center; gap:2px; font-size:12px; }
 .fv4-breadcrumb button { border:none; background:none; color:var(--brand); cursor:pointer; font:inherit; padding:2px 4px; border-radius:6px; }
 .fv4-breadcrumb button:hover { background:var(--brand-soft); }
-.fv4-crumb-sep { color:var(--faint); }
+.fv4-subtitle { margin:14px 0 6px; font-size:11px; color:var(--muted); font-weight:700; letter-spacing:.04em; text-transform:uppercase; }
 .fv4-left { display:flex; flex-direction:column; min-height:0; overflow:hidden; padding:0; }
 .fv4-left-body { display:flex; flex-direction:column; min-height:0; flex:1 1 auto; }
 .fv4-cat-head-bar { padding:10px; display:flex; flex-direction:column; gap:8px; border-bottom:1px solid var(--line-soft); background:linear-gradient(#fbfdff,#fff); }
