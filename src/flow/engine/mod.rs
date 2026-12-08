@@ -59,10 +59,8 @@ pub trait CapabilityRouter {
     ) -> Result<Value, CallError>;
 }
 
-/// subflow 的 flow 来源。P4 接控制面时实现；P1-B 的测试用内存 catalog。
-pub trait FlowCatalog {
-    fn resolve(&self, flow: &str, version: Option<&str>) -> Option<FlowDoc>;
-}
+/// subflow 的 flow 来源；loader 与引擎共用（P4 接控制面时实现）。
+pub use super::catalog::FlowCatalog;
 
 /// 执行循环在「不能跑」和「跑出失败」之外的基础设施错误。
 pub enum EngineError {

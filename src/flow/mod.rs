@@ -9,6 +9,8 @@ pub mod doc;
 #[allow(dead_code)]
 pub mod binding;
 #[allow(dead_code)]
+pub mod catalog;
+#[allow(dead_code)]
 pub mod engine;
 #[allow(dead_code)]
 pub mod event;
@@ -18,6 +20,8 @@ pub mod expr;
 pub mod feed;
 #[allow(dead_code)]
 pub mod journal;
+#[allow(dead_code)]
+pub mod loader;
 #[allow(dead_code)]
 pub mod policy;
 #[allow(dead_code)]
