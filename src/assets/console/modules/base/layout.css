@@ -13,9 +13,9 @@ html.desktop .wrap { max-width:none; padding:0; }
 html.desktop .app-shell { border:0; border-radius:0; box-shadow:none; }
 .icon-btn svg { width:18px; height:18px; display:block; }
 .row { display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
-button { display:inline-flex; align-items:center; justify-content:center; border:1px solid var(--brand); background:var(--brand); color:#fff; height:34px; padding:0 15px; border-radius:9px; cursor:pointer; font-size:13px; font-family:inherit; line-height:1; white-space:nowrap; transition:background-color .15s ease,border-color .15s ease,color .15s ease,box-shadow .15s ease,transform .06s ease; }
-button:hover:not(:disabled) { background:var(--brand-strong); border-color:var(--brand-strong); }
-button:active:not(:disabled) { transform:translateY(1px); }
+button { display:inline-flex; align-items:center; justify-content:center; border:1px solid var(--brand); background:var(--brand); color:#fff; height:34px; padding:0 15px; border-radius:9px; cursor:pointer; font-size:13px; font-family:inherit; line-height:1; white-space:nowrap; transition:background-color .15s ease,border-color .15s ease,color .15s ease,box-shadow .15s ease,filter .15s ease,transform .06s ease; }
+button:hover:not(:disabled) { filter:brightness(.95); }
+button:active:not(:disabled) { transform:translateY(1px); filter:brightness(.92); }
 button.ghost { background:#fff; color:#3c4757; border-color:#dce2ec; }
 button.ghost:hover:not(:disabled) { background:#f4f8ff; border-color:#b9caf3; color:var(--brand); }
 button.danger { background:transparent; color:var(--danger); border-color:#eec9c9; }
