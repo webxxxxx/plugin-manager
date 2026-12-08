@@ -259,6 +259,7 @@ pub fn run_with_catalog<R: CapabilityRouter>(
         epoch_ms,
         child_runs: 0,
         recursion: None,
+        event_prefix: None,
     };
     let seed = seed_from_view(engine.log.view());
     let result = engine.run_graph(
@@ -362,7 +363,22 @@ fn prepare_graph(
             Node::Recursion(recursion) => {
                 prepare_graph(&recursion.body, resolved, catalog, nodes)?;
             }
-            Node::Subflow(_) => {
+            Node::Subflow(subflow) => {
+                if subflow.policy.timeout_secs.is_some()
+                    || subflow.policy.cache.is_some()
+                    || subflow.policy.gate
+                    || subflow.policy.stream.is_some()
+                    || subflow
+                        .policy
+                        .retry
+                        .as_ref()
+                        .is_some_and(|retry| retry.attempts.unwrap_or(0) > 0)
+                {
+                    return Err(EngineError::Unsupported(format!(
+                        "subflow policy（节点 {}）的 timeout/retry/gate/stream 归 P3；cache 在加载期拒绝",
+                        subflow.common.id
+                    )));
+                }
                 if catalog.is_none() {
                     return Err(EngineError::Unsupported(format!(
                         "subflow（节点 {}）需要 FlowCatalog；P4 接控制面",
@@ -411,6 +427,8 @@ struct Engine<'a, R: CapabilityRouter> {
     child_runs: u64,
     /// 当前 run 所在的跨 flow 递归帧；普通 run 是 `None`。
     recursion: Option<RecursionCtx>,
+    /// recursion body 里事件 id 的帧前缀（`<node>#<round|frame>`）。
+    event_prefix: Option<String>,
 }
 
 /// 跨 flow 递归组的运行期帧：组名、根 run、深度、度量、共享调用数。
@@ -538,10 +556,11 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
                     }
                 };
                 if !admission.admitted {
-                    if !self.log.view().nodes.contains_key(id) {
+                    let event = self.event_id(id);
+                    if !self.log.view().nodes.contains_key(&event) {
                         self.log.append(
                             EventKind::NodeSkipped(NodeSkipped {
-                                node: id.clone(),
+                                node: event,
                                 reason: "准入条件不满足".into(),
                                 admission: Some(admission.record),
                             }),
@@ -648,6 +667,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
                     clock: self.clock,
                     cache: self.cache,
                     epoch_ms: self.epoch_ms,
+                    prefix: self.event_prefix.clone(),
                 };
                 let output = executor.value(value, admission)?;
                 Ok(NodeOutput {
@@ -671,6 +691,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
                     clock: self.clock,
                     cache: self.cache,
                     epoch_ms: self.epoch_ms,
+                    prefix: self.event_prefix.clone(),
                 };
                 let output = executor.task(task, binding, policy, admission)?;
                 Ok(NodeOutput {
@@ -953,10 +974,18 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
             eval(&recursion.input, frame, nodes, None)?
         };
         let mut partial = false;
-        for _ in 0..max {
+        for iteration in 0..max {
             let mut round = frame.clone();
             round.frame = Some(json!({"input": state, "depth": 0}));
-            let body = self.run_body(doc, prepared, &recursion.body, &round, nodes)?;
+            let previous_prefix = self.event_prefix.clone();
+            self.event_prefix = Some(frame_prefix(
+                previous_prefix.as_deref(),
+                &recursion.common.id,
+                iteration + 1,
+            ));
+            let body = self.run_body(doc, prepared, &recursion.body, &round, nodes);
+            self.event_prefix = previous_prefix;
+            let body = body?;
             if let Some(error) = body.error {
                 return Err(NodeError::Run(error));
             }
@@ -1013,6 +1042,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
         };
         let mut calls = 0u32;
         let mut partial = false;
+        let base_prefix = self.event_prefix.clone();
         let result = self.recurse_frame(
             doc,
             prepared,
@@ -1025,6 +1055,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
             None,
             &mut calls,
             &mut partial,
+            base_prefix.as_deref(),
         )?;
         let value = match &recursion.output {
             Some(mapping) => self.eval_out(mapping, result)?,
@@ -1033,6 +1064,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
         Ok(NodeOutput { value, partial })
     }
 
+    #[allow(clippy::too_many_arguments)]
     #[allow(clippy::too_many_arguments)]
     fn recurse_frame(
         &mut self,
@@ -1047,6 +1079,45 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
         parent_measure: Option<i64>,
         calls: &mut u32,
         partial: &mut bool,
+        base_prefix: Option<&str>,
+    ) -> Result<Value, NodeError> {
+        // 帧前缀基于 recursion 节点外层的基准前缀；同一节点的各帧是兄弟，
+        // 不互相嵌套（外层已带前缀时再叠加外层路径）。
+        let previous_prefix = self.event_prefix.clone();
+        self.event_prefix = Some(frame_prefix(base_prefix, &recursion.common.id, depth));
+        let result = self.recurse_frame_inner(
+            doc,
+            prepared,
+            recursion,
+            frame,
+            nodes,
+            self_edge,
+            input,
+            depth,
+            parent_measure,
+            calls,
+            partial,
+            base_prefix,
+        );
+        self.event_prefix = previous_prefix;
+        result
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn recurse_frame_inner(
+        &mut self,
+        doc: &FlowDoc,
+        prepared: &Prepared,
+        recursion: &RecursionNode,
+        frame: &Frame,
+        nodes: &BTreeMap<String, Value>,
+        self_edge: Option<&Edge>,
+        input: Value,
+        depth: u32,
+        parent_measure: Option<i64>,
+        calls: &mut u32,
+        partial: &mut bool,
+        base_prefix: Option<&str>,
     ) -> Result<Value, NodeError> {
         *calls += 1;
         let max_calls = recursion.max_calls.unwrap_or(10_000);
@@ -1138,6 +1209,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
             measure,
             calls,
             partial,
+            base_prefix,
         )?;
         round.child = Some(json!({"out": child}));
         let Some(combine) = &recursion.combine else {
@@ -1294,11 +1366,16 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
         }
     }
 
+    fn event_id(&self, id: &str) -> String {
+        frame_event_id(self.event_prefix.as_deref(), id)
+    }
+
     fn start_node(&mut self, id: &str, admission: Value) -> Result<u32, NodeError> {
-        let attempt = next_attempt(self.log, id);
+        let event = self.event_id(id);
+        let attempt = next_attempt(self.log, &event);
         self.log.append(
             EventKind::NodeStarted(NodeStarted {
-                node: id.to_string(),
+                node: event,
                 attempt,
                 admission: Some(admission),
             }),
@@ -1309,18 +1386,20 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
     }
 
     fn attempt_of(&self, id: &str) -> u32 {
+        let event = self.event_id(id);
         self.log
             .view()
             .nodes
-            .get(id)
+            .get(&event)
             .map(|node| node.attempts)
             .unwrap_or(1)
     }
 
     fn succeed_node(&mut self, id: &str, attempt: u32, output: Value) -> Result<(), NodeError> {
+        let event = self.event_id(id);
         self.log.append(
             EventKind::NodeSucceeded(NodeSucceeded {
-                node: id.to_string(),
+                node: event,
                 attempt,
                 output: Some(output),
                 cached: false,
@@ -1332,9 +1411,10 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
     }
 
     fn fail_node(&mut self, id: &str, attempt: u32, error: RunError) -> Result<(), NodeError> {
+        let event = self.event_id(id);
         self.log.append(
             EventKind::NodeFailed(NodeFailed {
-                node: id.to_string(),
+                node: event,
                 attempt,
                 error,
             }),
@@ -1442,6 +1522,7 @@ fn drive_child<R: CapabilityRouter>(
         epoch_ms,
         child_runs: 0,
         recursion,
+        event_prefix: None,
     };
     let result = engine.run_graph(
         &doc,
@@ -1499,6 +1580,8 @@ struct Executor<'a, R: CapabilityRouter> {
     clock: &'a mut dyn Clock,
     cache: &'a mut CallCache,
     epoch_ms: u64,
+    /// recursion body 的帧前缀；事件 id 用 `<prefix>/<id>`。
+    prefix: Option<String>,
 }
 
 impl<R: CapabilityRouter> Executor<'_, R> {
@@ -1508,14 +1591,15 @@ impl<R: CapabilityRouter> Executor<'_, R> {
         admission: Value,
     ) -> Result<Value, NodeError> {
         let id = value.common.id.clone();
-        let attempt = next_attempt(self.log, &id);
-        self.start(&id, attempt, admission)?;
+        let event = frame_event_id(self.prefix.as_deref(), &id);
+        let attempt = next_attempt(self.log, &event);
+        self.start(&event, attempt, admission)?;
         match self.eval_mapping(&value.output, None) {
             Ok(output) => {
-                self.succeed(&id, attempt, output.clone(), false)?;
+                self.succeed(&event, attempt, output.clone(), false)?;
                 Ok(output)
             }
-            Err(error) => self.fail(&id, attempt, error),
+            Err(error) => self.fail(&event, attempt, error),
         }
     }
 
@@ -1527,23 +1611,24 @@ impl<R: CapabilityRouter> Executor<'_, R> {
         admission: Value,
     ) -> Result<Value, NodeError> {
         let id = task.common.id.clone();
-        let mut attempt = next_attempt(self.log, &id);
+        let event = frame_event_id(self.prefix.as_deref(), &id);
+        let mut attempt = next_attempt(self.log, &event);
         // `attempts` 是这条节点整个生命周期内的总派发次数；恢复时的 in-flight
         // 重派发不重置预算，预算已用尽时只允许那一次、不再重试。
         let last_attempt = policy.attempts.max(attempt);
         loop {
-            self.start(&id, attempt, admission.clone())?;
+            self.start(&event, attempt, admission.clone())?;
 
             let call_input = match self.eval_mapping(&task.input, None) {
                 Ok(input) => input,
-                Err(error) => return self.fail(&id, attempt, error),
+                Err(error) => return self.fail(&event, attempt, error),
             };
             let cache_key = policy
                 .cache
                 .map(|_| policy::cache_key(binding, &call_input));
             if let (Some(_), Some(key)) = (policy.cache, cache_key.as_ref()) {
                 if let Some(reply) = self.cache.get(key, self.clock.now_ms()) {
-                    return self.succeed_mapped(&id, attempt, &reply, task, true);
+                    return self.succeed_mapped(&event, attempt, &reply, task, true);
                 }
             }
 
@@ -1586,7 +1671,7 @@ impl<R: CapabilityRouter> Executor<'_, R> {
                             self.cache
                                 .put(key, reply.clone(), self.clock.now_ms(), plan);
                         }
-                        return self.succeed_mapped(&id, attempt, &reply, task, false);
+                        return self.succeed_mapped(&event, attempt, &reply, task, false);
                     }
                 }
                 Err(call_error) => Some(match stream_error {
@@ -1599,11 +1684,11 @@ impl<R: CapabilityRouter> Executor<'_, R> {
             // 策略编译已拒绝「非幂等写 + attempts > 1」，这里只看预算。
             let retry_allowed = retry == Retry::Transient && attempt < last_attempt;
             if !retry_allowed {
-                return self.fail(&id, attempt, error);
+                return self.fail(&event, attempt, error);
             }
             self.log.append(
                 EventKind::NodeAttemptFailed(NodeAttemptFailed {
-                    node: id.clone(),
+                    node: event.clone(),
                     attempt,
                     error,
                     retry_in_ms: policy.backoff_ms,
@@ -1839,6 +1924,22 @@ fn frame_object(input: &Value, output: Option<&Value>, depth: u32, measure: Opti
         map.insert("measure".into(), Value::from(measure));
     }
     Value::Object(map)
+}
+
+/// recursion body 内的事件 id：`<prefix>/<id>`；没有帧前缀时保持原 id。
+fn frame_event_id(prefix: Option<&str>, id: &str) -> String {
+    match prefix {
+        Some(prefix) => format!("{prefix}/{id}"),
+        None => id.to_string(),
+    }
+}
+
+/// 帧前缀：嵌套时叠加 `parent/<node>#<frame>`。
+fn frame_prefix(parent: Option<&str>, node: &str, frame: u32) -> String {
+    match parent {
+        Some(parent) => format!("{parent}/{node}#{frame}"),
+        None => format!("{node}#{frame}"),
+    }
 }
 
 /// 跨 flow 递归的帧度量：只读 `/input`（run 没有 `/params`）。

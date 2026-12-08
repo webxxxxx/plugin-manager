@@ -13,7 +13,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use super::catalog::FlowCatalog;
-use super::doc::{FlowDoc, Graph, Node};
+use super::doc::{Effect, FlowDoc, Graph, Node};
 use super::validate::{self, Issue};
 
 /// 单文档校验 + 跨 flow 递归组检查；返回的 issue 为空才算通过。
@@ -136,6 +136,7 @@ fn check_component(
                 "flow {member} 去掉组内 subflow 后入口到不了 output（无基例路径）"
             )));
         }
+        check_group_calls(doc, members, docs, issues);
     }
     if let Some(group) = component_group {
         if let Some(previous) = groups.insert(group.clone(), index) {
@@ -146,6 +147,56 @@ fn check_component(
             }
         }
     }
+}
+
+/// 组内调用的 policy 门：cache 禁用；写目标必须幂等或 retry:0。
+fn check_group_calls(
+    doc: &FlowDoc,
+    group: &[String],
+    docs: &BTreeMap<String, FlowDoc>,
+    issues: &mut Vec<Issue>,
+) {
+    fn walk(
+        graph: &Graph,
+        group: &[String],
+        docs: &BTreeMap<String, FlowDoc>,
+        issues: &mut Vec<Issue>,
+    ) {
+        for node in &graph.nodes {
+            match node {
+                Node::Subflow(subflow) if group.contains(&subflow.flow) => {
+                    if subflow.policy.cache.is_some() {
+                        issues.push(issue(format!(
+                            "递归调用 {} -> {} 不支持 cache",
+                            node.id(),
+                            subflow.flow
+                        )));
+                    }
+                    if let Some(child) = docs.get(&subflow.flow) {
+                        if child.contract.effect == Effect::Write && !child.contract.idempotent {
+                            let retries = subflow
+                                .policy
+                                .retry
+                                .as_ref()
+                                .and_then(|retry| retry.attempts)
+                                .unwrap_or(0);
+                            if retries > 0 {
+                                issues.push(issue(format!(
+                                    "写子流 {} -> {} 需要幂等或 retry:0",
+                                    node.id(),
+                                    child.id
+                                )));
+                            }
+                        }
+                    }
+                }
+                Node::Region(region) => walk(&region.body, group, docs, issues),
+                Node::Recursion(recursion) => walk(&recursion.body, group, docs, issues),
+                _ => {}
+            }
+        }
+    }
+    walk(&doc.graph, group, docs, issues);
 }
 
 fn cycle_path(members: &[String]) -> String {
