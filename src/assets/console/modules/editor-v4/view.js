@@ -778,6 +778,25 @@
   }
 
   // 可引用的路径：输入、参数、常量、节点输出、task 的 reply。
+  /// 反向可达的祖先节点：只有连过线的上游才提供输出作为映射来源。
+  function ancestorIds(state, nodeId) {
+    var incoming = {};
+    (graphOf(state).edges || []).forEach(function (edge) {
+      (incoming[edge.to] = incoming[edge.to] || []).push(edge.from);
+    });
+    var seen = {};
+    var queue = [nodeId];
+    while (queue.length) {
+      var id = queue.pop();
+      (incoming[id] || []).forEach(function (parent) {
+        if (parent === nodeId || seen[parent]) return;
+        seen[parent] = true;
+        queue.push(parent);
+      });
+    }
+    return seen;
+  }
+
   function availablePointers(state, node, section) {
     var doc = state.doc;
     var graph = graphOf(state);
@@ -804,8 +823,9 @@
       });
     }
     var catalog = state.catalog || [];
+    var ancestors = ancestorIds(state, node.id);
     (graph.nodes || []).forEach(function (item) {
-      if (item.id === node.id && section === 'out') return;
+      if (item.id === node.id || !ancestors[item.id]) return;
       pointers.push('/nodes/' + item.id + '/out');
       if (item.kind === 'task') {
         var row = catalog.filter(function (candidate) {
@@ -961,21 +981,23 @@
           '" data-type="string">' +
           options(['field', 'constant', 'expression', 'default'], mode) +
           '</select>' +
-          '<button type="button" class="ghost fv4-mini" data-action="map-remove" data-node="' +
-          attr(node.id) +
-          '" data-section="' +
-          attr(section) +
-          '" data-key="' +
-          attr(key) +
-          '">×</button>' +
+          '<div class="fv4-map-slot">' +
           control +
-          '<button type="button" class="ghost fv4-mini" data-action="open-map-dialog" data-node="' +
+          '</div>' +
+          '<button type="button" class="fv4-icon-btn" data-action="open-map-dialog" data-node="' +
           attr(node.id) +
           '" data-section="' +
           attr(section) +
           '" data-key="' +
           attr(key) +
-          '">引用</button>' +
+          '" title="引用参数" aria-label="引用参数">⤴</button>' +
+          '<button type="button" class="fv4-icon-btn danger" data-action="map-remove" data-node="' +
+          attr(node.id) +
+          '" data-section="' +
+          attr(section) +
+          '" data-key="' +
+          attr(key) +
+          '" title="删除字段" aria-label="删除字段">×</button>' +
           '</div>'
         );
       })
@@ -1089,11 +1111,11 @@
       '" data-section="' +
       attr(section) +
       '" placeholder="字段名">' +
-      '<button type="button" class="ghost fv4-mini" data-action="map-add" data-node="' +
+      '<button type="button" class="fv4-icon-btn" data-action="map-add" data-node="' +
       attr(node.id) +
       '" data-section="' +
       attr(section) +
-      '">添加字段</button>' +
+      '" title="添加字段" aria-label="添加字段">＋</button>' +
       '</div></div>'
     );
   }
