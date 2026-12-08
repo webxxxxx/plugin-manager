@@ -572,6 +572,11 @@ function run() {
     assert.equal(nodeState.selection.id, node.id, "issue selects node");
     assert.ok(nodeState.render().inspector.includes("fv4-flagged"), "node field flagged");
     assert.ok(nodeState.render().canvas.includes("fv4-has-issue"), "node issue class");
+    nodeState.issues = [];
+    nodeState.highlightField = "join";
+    nodeState.validate();
+    assert.equal(nodeState.highlightField, "", "highlight clears after pass");
+    assert.ok(!nodeState.render().inspector.includes("fv4-flagged"), "node field restored");
   }
 
   // ---- 左侧目录：节点 / 能力 / MCP 页签，分组默认折叠 ---------------------

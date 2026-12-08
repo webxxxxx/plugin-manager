@@ -804,6 +804,10 @@
 
   FlowV4EditorState.prototype.validate = function () {
     this.issues = validateOf().local(this.doc, { catalog: this.catalog }).concat(this.remoteIssues || []);
+    if (!this.issues.length) {
+      this.highlightField = '';
+      this.error = false;
+    }
     this.setMessage(this.issues.length ? '校验发现 ' + this.issues.length + ' 个问题' : '校验通过');
     return this.issues;
   };
