@@ -107,7 +107,7 @@
       },
       { key: 'over', label: '遍历映射', type: 'mapping', help: 'map 模式必填' },
       { key: 'max', label: '最大次数', type: 'integer', min: 1, max: 1000 },
-      { key: 'parallel', label: '并行度', type: 'integer', min: 1, max: 64 },
+      { key: 'parallel', label: '并发数', type: 'integer', min: 1, max: 64, help: 'map/parallel 模式生效，1–64' },
       { key: 'max_failures', label: '容忍失败数', type: 'integer', min: 0 },
       GRAPH_FIELD,
       { key: 'out', label: '输出映射', type: 'mapping' },

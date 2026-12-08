@@ -341,6 +341,9 @@ function run() {
       const html = state.render();
       assert.ok(html.inspector.includes("fv4-field"), kind + " 属性表单");
       assert.ok(html.inspector.includes("readonly"), kind + " id 只读");
+      if (kind === "region") {
+        assert.ok(html.inspector.includes("并发数"), "region parallel field");
+      }
       if (kind === "wait") {
         assert.ok(html.inspector.includes('data-action="set-wait-kind"'), "wait kind select");
         assert.equal(state.setNodeValue(node.id, ["for"], "json", { signal: "go" }), true);
@@ -485,6 +488,7 @@ function run() {
     assert.ok(html.includes("触发器（JSON 数组）"), "interface triggers field");
     assert.ok(html.includes("常量 const（JSON 对象）"), "global const field");
     assert.ok(html.includes("部署参数 contract.params（JSON 对象）"), "global params field");
+    assert.ok(html.includes("运行上限 contract.limits（JSON 对象）"), "contract limits field");
     state.doc.setDocPath(["interface", "capability", "name"], "run");
     assert.equal(plain(state.doc.doc.interface.capability.name), "run");
     state.doc.setDocPath(["const"], { apiBase: "https://example.test" });
