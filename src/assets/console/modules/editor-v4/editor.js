@@ -226,6 +226,11 @@
       mapDialog.innerHTML = view.mapDialog || '';
       mapDialog.hidden = !view.mapDialog;
     }
+    var exprDialog = $('fv4ExprDialog');
+    if (exprDialog) {
+      exprDialog.innerHTML = view.exprDialog || '';
+      exprDialog.hidden = !view.exprDialog;
+    }
     drawMapWires();
     renderExprHelp();
     var shell = $('fv4Editor');
@@ -415,6 +420,46 @@
       } else if (action === 'close-map-dialog') {
         state().closeMapDialog();
         render();
+      } else if (action === 'open-expr-dialog') {
+        state().openExprDialog(
+          target.getAttribute('data-node'),
+          target.getAttribute('data-section'),
+          target.getAttribute('data-key')
+        );
+        render();
+      } else if (action === 'close-expr-dialog') {
+        state().closeExprDialog();
+        render();
+      } else if (action === 'save-expr-dialog') {
+        var exprArea = document.querySelector('#fv4ExprDialog textarea[data-role="expr-text"]');
+        state().saveExprDialog(exprArea ? exprArea.value : '');
+        render();
+      } else if (action === 'human-schema-add') {
+        var humanId = target.getAttribute('data-node');
+        var keyBox = target.parentElement ? target.parentElement.querySelector('input[data-role="human-schema-key"]') : null;
+        var keyName = keyBox ? keyBox.value.trim() : '';
+        var human = state().node(humanId);
+        var humanProps = human && human.form && human.form.schema && human.form.schema.properties;
+        if (!keyName) {
+          state().setMessage('字段名不能为空', true);
+        } else if (humanProps && typeof humanProps === 'object' && humanProps[keyName]) {
+          state().setMessage('字段 ' + keyName + ' 已存在', true);
+        } else {
+          state().updateHumanSchema(humanId, function (schema) {
+            schema.properties[keyName] = { type: 'string' };
+          });
+        }
+        refresh();
+      } else if (action === 'human-schema-remove') {
+        var removeNode = target.getAttribute('data-node');
+        var removeKey = target.getAttribute('data-key');
+        state().updateHumanSchema(removeNode, function (schema) {
+          delete schema.properties[removeKey];
+          schema.required = schema.required.filter(function (item) {
+            return item !== removeKey;
+          });
+        });
+        refresh();
       } else if (action === 'map-source') {
         state().pickMapSource(target.getAttribute('data-pointer'));
         render();
@@ -569,7 +614,7 @@
         var wrap = target.parentElement;
         var textarea = wrap
           ? wrap.querySelector(
-              'textarea[data-action="map-value"], textarea[data-action="edge-when"], textarea[data-action="map-fallback"]'
+              'textarea[data-action="map-value"], textarea[data-action="edge-when"], textarea[data-action="map-fallback"], textarea[data-role="expr-text"]'
             )
           : null;
         if (textarea && template) replaceSelection(textarea, template);
@@ -635,6 +680,74 @@
           fallbackParsed.value
         );
         refresh();
+      } else if (action === 'human-schema-type') {
+        var typeNode = target.getAttribute('data-node');
+        var typeKey = target.getAttribute('data-key');
+        state().updateHumanSchema(typeNode, function (schema) {
+          var prop = schema.properties[typeKey];
+          if (prop) prop.type = target.value;
+        });
+        refresh();
+      } else if (action === 'human-schema-title') {
+        var titleNode = target.getAttribute('data-node');
+        var titleKey = target.getAttribute('data-key');
+        var title = target.value.trim();
+        state().updateHumanSchema(titleNode, function (schema) {
+          var prop = schema.properties[titleKey];
+          if (!prop) return;
+          if (title) prop.title = title;
+          else delete prop.title;
+        });
+        refresh();
+      } else if (action === 'human-schema-required') {
+        var requiredNode = target.getAttribute('data-node');
+        var requiredKey = target.getAttribute('data-key');
+        var checked = target.checked;
+        state().updateHumanSchema(requiredNode, function (schema) {
+          if (!schema.properties[requiredKey]) return;
+          if (checked) {
+            if (schema.required.indexOf(requiredKey) < 0) schema.required.push(requiredKey);
+          } else {
+            schema.required = schema.required.filter(function (item) {
+              return item !== requiredKey;
+            });
+          }
+        });
+        refresh();
+      } else if (action === 'human-schema-additional') {
+        var additionalNode = target.getAttribute('data-node');
+        var allowed = target.checked;
+        state().updateHumanSchema(additionalNode, function (schema) {
+          schema.additionalProperties = allowed;
+        });
+        refresh();
+      } else if (action === 'human-schema-key') {
+        var renameNode = target.getAttribute('data-node');
+        var oldKey = target.getAttribute('data-old');
+        var nextKey = target.value.trim();
+        var renameTarget = state().node(renameNode);
+        var renameProps =
+          renameTarget && renameTarget.form && renameTarget.form.schema && renameTarget.form.schema.properties;
+        if (!nextKey || nextKey === oldKey) {
+          refresh();
+        } else if (renameProps && typeof renameProps === 'object' && renameProps[nextKey]) {
+          state().setMessage('字段 ' + nextKey + ' 已存在', true);
+          refresh();
+        } else {
+          state().updateHumanSchema(renameNode, function (schema) {
+            var prop = schema.properties[oldKey];
+            var rebuilt = {};
+            Object.keys(schema.properties).forEach(function (name) {
+              if (name === oldKey) rebuilt[nextKey] = prop;
+              else rebuilt[name] = schema.properties[name];
+            });
+            schema.properties = rebuilt;
+            schema.required = schema.required.map(function (name) {
+              return name === oldKey ? nextKey : name;
+            });
+          });
+          refresh();
+        }
       } else if (action === 'edge-when') {
         var whenParsed = parseJsonField(target, 'expression');
         if (!whenParsed.ok) return;

@@ -666,6 +666,16 @@
     }
   }
 
+  /// 单行控件用紧凑 JSON；多行展示仍用 jsonText。
+  function jsonInline(value) {
+    if (value === undefined || value === null) return '';
+    try {
+      return JSON.stringify(value);
+    } catch (error) {
+      return '';
+    }
+  }
+
   function options(values, current) {
     return values
       .map(function (value) {
@@ -826,6 +836,78 @@
     return ['mapping', 'object', 'graph', 'json', 'list'].indexOf(field.type) >= 0;
   }
 
+  // 人工节点的 form.schema 用结构化表单编辑；等价于一组 JSON Schema
+  // properties + required + additionalProperties。
+  var FORM_FIELD_TYPES = ['string', 'number', 'integer', 'boolean', 'object', 'array'];
+
+  function humanFormField(state, node, flagged) {
+    var form = isObject(node.form) ? node.form : {};
+    var schema = isObject(form.schema) ? form.schema : { type: 'object', properties: {} };
+    var props = isObject(schema.properties) ? schema.properties : {};
+    var required = Array.isArray(schema.required) ? schema.required : [];
+    var rows = Object.keys(props)
+      .map(function (key) {
+        var prop = isObject(props[key]) ? props[key] : {};
+        var kind = Array.isArray(prop.type) ? prop.type[0] : prop.type || 'string';
+        return (
+          '<div class="fv4-schema-row">' +
+          '<div class="fv4-schema-line">' +
+          '<input class="fv4-inline" data-action="human-schema-key" data-node="' +
+          attr(node.id) +
+          '" data-old="' +
+          attr(key) +
+          '" value="' +
+          attr(key) +
+          '" placeholder="字段名" aria-label="字段名">' +
+          '<select class="fv4-schema-type" data-action="human-schema-type" data-node="' +
+          attr(node.id) +
+          '" data-key="' +
+          attr(key) +
+          '" data-type="string">' +
+          options(FORM_FIELD_TYPES, kind) +
+          '</select>' +
+          '<button type="button" class="fv4-icon-btn danger" data-action="human-schema-remove" data-node="' +
+          attr(node.id) +
+          '" data-key="' +
+          attr(key) +
+          '" title="删除字段" aria-label="删除字段">×</button>' +
+          '</div>' +
+          '<div class="fv4-schema-line">' +
+          '<input class="fv4-inline" data-action="human-schema-title" data-node="' +
+          attr(node.id) +
+          '" data-key="' +
+          attr(key) +
+          '" value="' +
+          attr(prop.title || '') +
+          '" placeholder="标题（可选）" aria-label="标题">' +
+          '<label class="fv4-schema-required"><input type="checkbox" data-action="human-schema-required" data-node="' +
+          attr(node.id) +
+          '" data-key="' +
+          attr(key) +
+          '"' +
+          (required.indexOf(key) >= 0 ? ' checked' : '') +
+          '> 必填</label>' +
+          '</div></div>'
+        );
+      })
+      .join('');
+    return (
+      '<div class="fv4-field fv4-field-complex' +
+      (flagged ? ' fv4-flagged' : '') +
+      '"><span class="fv4-field-label">表单 *</span><div class="fv4-schema-editor">' +
+      (rows || '<p class="fv4-note">还没有字段；先在下面加一个。</p>') +
+      '<div class="fv4-schema-add"><input class="fv4-inline" data-role="human-schema-key" placeholder="字段名" aria-label="新字段名">' +
+      '<button type="button" class="fv4-icon-btn" data-action="human-schema-add" data-node="' +
+      attr(node.id) +
+      '" title="添加字段" aria-label="添加字段">＋</button></div>' +
+      '<label class="fv4-schema-extra"><input type="checkbox" data-action="human-schema-additional" data-node="' +
+      attr(node.id) +
+      '"' +
+      (schema.additionalProperties === true ? ' checked' : '') +
+      '> 允许额外字段</label></div></div>'
+    );
+  }
+
   function nodeFields(state, node) {
     return schemaOf()
       .fieldsOf(node.kind)
@@ -839,6 +921,9 @@
         }
         var flagged =
           state.highlightField === field.key || String(state.highlightField).indexOf(field.key + '/') === 0;
+        if (node.kind === 'human' && field.key === 'form') {
+          return humanFormField(state, node, flagged);
+        }
         var control = controlFor(state, node, field, [field.key]);
         if (field.type === 'mapping') {
           return (
@@ -987,6 +1072,9 @@
   }
 
   function mappingRows(state, node, field, section, mapping) {
+    // null/undefined 是「还没配映射」，不是非法结构；按空对象展示，避免
+    // 文本框里出现字面量 null 和一句吓人的类型错误。
+    if (mapping === null || mapping === undefined) mapping = {};
     if (!isObject(mapping)) {
       return (
         '<p class="fv4-note">映射不是对象；保存前校验会报错。</p>' +
@@ -1041,23 +1129,40 @@
             attr(literal) +
             '">';
         } else {
+          // expression 在行内只占一行；完整内容点行尾的「查看」进弹框编辑。
           control =
-            '<textarea class="fv4-json" rows="2" data-action="map-value" data-node="' +
+            '<input class="fv4-inline" data-action="map-value" data-node="' +
             attr(node.id) +
             '" data-section="' +
             attr(section) +
             '" data-key="' +
             attr(key) +
-            '" data-type="json" data-mode="' +
-            attr(mode) +
-            '" placeholder=\'{&quot;$from&quot;: &quot;/input/x&quot;} 或 {&quot;$eq&quot;: [1, 1]}\'>' +
-            esc(jsonText(value)) +
-            '</textarea>' +
-            expressionInsert();
+            '" data-type="json" data-mode="expression" value="' +
+            attr(jsonInline(value)) +
+            '" placeholder=\'{"$from": "/input/x"} 或 {"$eq": [1, 1]}\'>';
         }
         var flagged =
           state.highlightField === section + '/' + key ||
           String(state.highlightField).indexOf(section + '/' + key + '/') === 0;
+        // expression 用「查看」图标打开编辑弹框；其它模式保持引用参数弹框。
+        var refControl =
+          mode === 'expression'
+            ? '<button type="button" class="fv4-icon-btn" data-action="open-expr-dialog" data-node="' +
+              attr(node.id) +
+              '" data-section="' +
+              attr(section) +
+              '" data-key="' +
+              attr(key) +
+              '" title="查看/编辑表达式" aria-label="查看表达式">' +
+              '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg>' +
+              '</button>'
+            : '<button type="button" class="fv4-icon-btn" data-action="open-map-dialog" data-node="' +
+              attr(node.id) +
+              '" data-section="' +
+              attr(section) +
+              '" data-key="' +
+              attr(key) +
+              '" title="引用参数" aria-label="引用参数">⤴</button>';
         return (
           '<div class="fv4-map-row' +
           (flagged ? ' fv4-flagged' : '') +
@@ -1083,13 +1188,7 @@
           '<div class="fv4-map-slot">' +
           control +
           '</div>' +
-          '<button type="button" class="fv4-icon-btn" data-action="open-map-dialog" data-node="' +
-          attr(node.id) +
-          '" data-section="' +
-          attr(section) +
-          '" data-key="' +
-          attr(key) +
-          '" title="引用参数" aria-label="引用参数">⤴</button>' +
+          refControl +
           '<button type="button" class="fv4-icon-btn danger" data-action="map-remove" data-node="' +
           attr(node.id) +
           '" data-section="' +
@@ -1118,6 +1217,27 @@
       });
     }
     return keys;
+  }
+
+  /// expression 的完整编辑弹框：行内只显示单行摘要，这里看全文并写回。
+  function exprDialogHtml(state) {
+    var dialog = state.exprDialog;
+    if (!dialog) return '';
+    return (
+      '<div class="fv4-modal" data-expr-dialog="1" role="dialog" aria-modal="true" aria-label="编辑表达式">' +
+      '<div class="fv4-dialog fv4-dialog-wide"><header class="fv4-dialog-head"><h2 class="fv4-dialog-title">表达式 · ' +
+      esc(dialog.key) +
+      '</h2><p class="fv4-dialog-hint">JSON 表达式；点「保存」写回字段 <code>' +
+      esc(dialog.section + '/' + dialog.key) +
+      '</code>。</p></header><div class="fv4-dialog-body"><div class="fv4-expr-dialog">' +
+      expressionInsert() +
+      '<textarea class="fv4-json" rows="10" data-role="expr-text" data-type="json">' +
+      esc(dialog.text || '') +
+      '</textarea>' +
+      (dialog.error ? '<p class="fv4-note fv4-error-text">' + esc(dialog.error) + '</p>' : '') +
+      '</div></div><footer class="fv4-dialog-foot"><button type="button" class="ghost fv4-mini" data-action="close-expr-dialog">关闭</button>' +
+      '<button type="button" class="fv4-mini" data-action="save-expr-dialog">保存</button></footer></div></div>'
+    );
   }
 
   function mapDialogHtml(state) {
@@ -1774,6 +1894,7 @@
       head: head(state),
       catalog: catalogPane(state),
       mapDialog: mapDialogHtml(state),
+      exprDialog: exprDialogHtml(state),
       canvas: canvas(state),
       inspector: inspector(state),
       issues: issues(state),

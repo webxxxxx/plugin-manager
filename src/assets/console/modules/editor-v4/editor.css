@@ -122,6 +122,24 @@
 .fv4-icon-btn { width:26px; height:26px; display:inline-flex; align-items:center; justify-content:center; border:1px solid #dfe6f1; border-radius:7px; background:#fff; color:#5d6a7c; font:inherit; font-size:14px; cursor:pointer; padding:0; }
 .fv4-icon-btn:hover { border-color:var(--brand); color:var(--brand); }
 .fv4-icon-btn.danger:hover { border-color:var(--danger); color:var(--danger); }
+.fv4-icon-btn svg { width:14px; height:14px; display:block; }
+
+/* expression 的完整编辑弹框（行内只显示单行摘要）。 */
+.fv4-expr-dialog { display:flex; flex-direction:column; gap:8px; }
+.fv4-expr-dialog .fv4-json { width:100%; min-height:240px; resize:vertical; }
+.fv4-error-text { color:var(--danger); }
+
+/* 人工节点表单 schema：字段行 + 新增行 + 额外字段开关。 */
+.fv4-schema-editor { display:flex; flex-direction:column; gap:8px; margin-top:4px; }
+.fv4-schema-row { display:flex; flex-direction:column; gap:6px; padding:8px; border:1px solid var(--line-soft); border-radius:9px; background:#fbfcff; }
+.fv4-schema-line { display:flex; align-items:center; gap:6px; min-width:0; }
+.fv4-schema-line input.fv4-inline { flex:1 1 auto; min-width:0; width:auto; }
+.fv4-schema-line .fv4-schema-type { flex:none; width:92px; }
+.fv4-schema-required { display:inline-flex; align-items:center; gap:4px; flex:none; color:var(--muted); font-size:11.5px; }
+.fv4-schema-add { display:flex; align-items:center; gap:6px; }
+.fv4-schema-add input { flex:1 1 auto; min-width:0; width:auto; }
+.fv4-schema-extra { display:inline-flex; align-items:center; gap:6px; color:var(--muted); font-size:11.5px; }
+.fv4-schema-row input[type="checkbox"], .fv4-schema-extra input { width:auto; }
 .fv4-map-key { font-family:var(--mono); font-size:11.5px; overflow-wrap:anywhere; }
 .fv4-map-add { display:flex; gap:6px; align-items:center; }
 .fv4-map-add input { flex:1 1 auto; min-width:0; }

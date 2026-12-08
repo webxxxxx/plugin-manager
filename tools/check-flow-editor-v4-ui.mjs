@@ -351,6 +351,41 @@ function run() {
       }
     });
 
+    // 人工节点的表单 schema 用结构化表单，不再是一整块 JSON textarea。
+    {
+      const humanState = newState();
+      const human = humanState.addNode("human");
+      humanState.selectNode(human.id);
+      const empty = humanState.render().inspector;
+      assert.ok(empty.includes('data-action="human-schema-add"'), "human schema add field");
+      assert.ok(
+        !empty.includes('data-path="[&quot;form&quot;'),
+        "human schema is not a raw JSON textarea"
+      );
+      humanState.updateHumanSchema(human.id, function (schema) {
+        schema.properties.approved = { type: "boolean", title: "审批" };
+        schema.required.push("approved");
+        schema.additionalProperties = true;
+      });
+      const html = humanState.render().inspector;
+      for (const needle of [
+        'data-action="human-schema-key"',
+        'data-action="human-schema-type"',
+        'data-action="human-schema-title"',
+        'data-action="human-schema-required"',
+        'data-action="human-schema-remove"',
+        'data-action="human-schema-additional"',
+      ]) {
+        assert.ok(html.includes(needle), "human schema form has " + needle);
+      }
+      assert.ok(html.includes('value="approved"'), "human schema field name");
+      assert.ok(html.includes("checked"), "required/additional checked");
+      assert.deepEqual(
+        plain(humanState.doc.node(human.id).form.schema.required),
+        ["approved"]
+      );
+    }
+
     const state = newState();
     const nodes = branchGraph(state);
     // 表达式模式：从字段切过去要变成操作数，并保持 expression 模式。
@@ -859,7 +894,25 @@ function run() {
     state.selectNode(node.id);
     state.doc.setNodePath(node.id, ["in", "y"], { $eq: [1, 1] });
     const html = state.render().inspector;
-    assert.ok(html.includes('data-action="insert-expr"'), "insert-operator select");
+    assert.ok(html.includes('data-action="open-expr-dialog"'), "expression view button");
+    assert.ok(
+      !/textarea[^>]*data-mode="expression"/.test(html),
+      "expression row is a single-line input"
+    );
+    assert.ok(html.includes('data-mode="expression"'), "expression input mode");
+    state.openExprDialog(node.id, "in", "y");
+    const exprDialog = state.render().exprDialog;
+    assert.ok(exprDialog.includes('data-action="insert-expr"'), "insert-operator select");
+    assert.ok(exprDialog.includes('data-role="expr-text"'), "expr dialog textarea");
+    assert.equal(state.saveExprDialog("{bad"), false, "broken JSON is rejected");
+    assert.ok(state.exprDialog && state.exprDialog.error.includes("JSON"), "dialog error");
+    assert.equal(state.saveExprDialog('{"$eq": [1, 2]}'), true, "dialog saves JSON");
+    assert.deepEqual(plain(state.doc.node(node.id).in.y), { $eq: [1, 2] });
+    state.doc.setNodePath(node.id, ["in"], null);
+    state.selectNode(node.id);
+    const nullHtml = state.render().inspector;
+    assert.ok(!nullHtml.includes("映射不是对象"), "null mapping is not an error");
+    assert.ok(nullHtml.includes("字段名"), "empty mapping still offers a new key");
     assert.ok(html.includes("placeholder="), "expression placeholder");
     const left = state.addNode("value");
     const right = state.addNode("value");
@@ -1104,6 +1157,10 @@ if (process.argv.includes("--self-test")) {
   if (noFrom === schemaSource) throw new Error("expression-ref mutation did not apply");
   const noMapEntry = source.split('data-action="open-map-dialog"').join('data-action="none"');
   if (noMapEntry === source) throw new Error("map-entry mutation did not apply");
+  const noExprButton = source.replace('data-action="open-expr-dialog"', 'data-action="none"');
+  if (noExprButton === source) throw new Error("expr-view mutation did not apply");
+  const noHumanAdd = source.replace('data-action="human-schema-add"', 'data-action="none"');
+  if (noHumanAdd === source) throw new Error("human-schema mutation did not apply");
   const noEdgeDelete = source.replace(
     'data-action="delete-edge"',
     'data-action="none"'
@@ -1115,11 +1172,15 @@ if (process.argv.includes("--self-test")) {
   const noRegionNextPath = join(dir2, "schema-no-region-next.js");
   const noMapEntryPath = join(dir2, "view-no-map-entry.js");
   const noFromPath = join(dir2, "schema-no-from.js");
+  const noExprButtonPath = join(dir2, "view-no-expr-button.js");
+  const noHumanAddPath = join(dir2, "view-no-human-schema.js");
   writeFileSync(noToolsPath, noTools);
   writeFileSync(noEdgeDeletePath, noEdgeDelete);
   writeFileSync(expandedPath, expandedDefault);
   writeFileSync(noRegionNextPath, noRegionNext);
   writeFileSync(noMapEntryPath, noMapEntry);
+  writeFileSync(noExprButtonPath, noExprButton);
+  writeFileSync(noHumanAddPath, noHumanAdd);
   writeFileSync(noFromPath, noFrom);
   writeFileSync(noRestorePath, noRestore);
   writeFileSync(wrongMcpPath, wrongMcp);
@@ -1155,6 +1216,14 @@ if (process.argv.includes("--self-test")) {
     env: Object.assign({}, process.env, { FLOW_V4_VIEW_PATH: noMapEntryPath }),
     encoding: "utf8"
   });
+  const noExprButtonRun = spawnSync(process.execPath, [fileURLToPath(import.meta.url)], {
+    env: Object.assign({}, process.env, { FLOW_V4_VIEW_PATH: noExprButtonPath }),
+    encoding: "utf8"
+  });
+  const noHumanAddRun = spawnSync(process.execPath, [fileURLToPath(import.meta.url)], {
+    env: Object.assign({}, process.env, { FLOW_V4_VIEW_PATH: noHumanAddPath }),
+    encoding: "utf8"
+  });
   rmSync(dir2, { recursive: true, force: true });
   if (noRestoreRun.status === 0 || !String(noRestoreRun.stderr).includes("parent doc restored")) {
     throw new Error("self-test: a broken subflow restore still passed");
@@ -1185,6 +1254,12 @@ if (process.argv.includes("--self-test")) {
   }
   if (noFromRun.status === 0 || !String(noFromRun.stderr).includes("expression reference has $from")) {
     throw new Error("self-test: missing expression reference still passed");
+  }
+  if (noExprButtonRun.status === 0 || !String(noExprButtonRun.stderr).includes("expression view button")) {
+    throw new Error("self-test: missing expression view button still passed");
+  }
+  if (noHumanAddRun.status === 0 || !String(noHumanAddRun.stderr).includes("human schema add field")) {
+    throw new Error("self-test: missing human schema add still passed");
   }
   console.log("flow-v4-editor: selftest ok");
 }
