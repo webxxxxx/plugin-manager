@@ -140,7 +140,7 @@ pub(super) fn resolve(
 }
 
 /// 契约版本的主版本；`"1.2.3"` → `1`。解析不出来返回 `None`（不猜）。
-fn contract_major(version: &str) -> Option<u64> {
+pub(super) fn contract_major(version: &str) -> Option<u64> {
     version.split('.').next()?.parse().ok()
 }
 

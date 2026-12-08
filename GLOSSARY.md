@@ -546,8 +546,8 @@ _Avoid_: 日志（`flows.log` 是审计线）、checkpoint
 _Avoid_: 限流、配额
 
 **触发器（Trigger）**:
-让一条流在某个时刻运行的规则（`interval` / `cron` 定时，或手动触发）。
-_Avoid_: 定时任务、cron、调度
+`interface.triggers` 里一条调度规则，v4 有两种 `kind`：`schedule`（`cron` 是 6 段「秒 分 时 日 月 周」，`tz` 只接受固定偏移 `+HH:MM` / `-HH:MM`，缺省 UTC）与 `interval`（`every_secs >= 1`，按触发时刻起算一个完整周期）。daemon 每 30 秒或定义变更后重扫，到点起 run；触发没有调用方，所以每条 `uses` 必须恰好有一个 provider 声明该能力且契约主版本匹配，否则拒绝本次触发；停机期间错过的不补跑。cron 解析器是系统级能力（`platform::cron`），v1 与 v4 共用。见 [ADR-0065](docs/adr/0065-flow-control-plane-runtime.md)。
+_Avoid_: 定时任务、cron（那是表达式字段）、调度（调度是执行动作）
 
 **汇合（Fan-in）**:
 多个并发调用如何合成一个结果：全成功、任一成功、法定数、尽力而为、无失败（succeeded

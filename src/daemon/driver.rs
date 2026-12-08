@@ -96,7 +96,7 @@ impl Daemon {
                 // 在自己那边阻塞。
                 let control = self.flow.pump(&mut self.host, &self.blocking);
                 self.dispatch_control(clock, control);
-                self.flow.tick();
+                self.flow.tick(&self.host);
             }
             #[cfg(feature = "http")]
             self.publish_console(now, clock);
@@ -111,7 +111,13 @@ impl Daemon {
             let wait = {
                 let host_wait = self.host.next_wait(now);
                 #[cfg(feature = "flow")]
-                let wait = host_wait.min(self.engine.next_wait(now));
+                let wait = host_wait
+                    .min(self.engine.next_wait(now))
+                    // 触发器的下一次开火并入 wait：整秒触发不会被心跳粒度拖后。
+                    .min(
+                        self.flow
+                            .next_wait(now.epoch_secs * 1000 + u64::from(now.epoch_frac_ms)),
+                    );
                 #[cfg(not(feature = "flow"))]
                 let wait = host_wait;
                 // 有控制台订阅者时，循环至少每 250ms 醒一次，让新订阅者拿到

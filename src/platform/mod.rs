@@ -15,6 +15,7 @@ pub mod config_doc;
 #[cfg(feature = "http")]
 pub mod config_edit;
 pub mod config_file;
+pub(crate) mod cron;
 pub mod features;
 pub mod host;
 pub mod limits;

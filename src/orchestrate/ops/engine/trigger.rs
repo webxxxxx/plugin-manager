@@ -293,8 +293,7 @@ mod tests {
     #[test]
     fn a_cron_first_fire_can_land_on_a_second() {
         let now = Now::at(10_000, 1_700_000_000);
-        let cron =
-            crate::orchestrate::model::cron::parse("*/15 * * * * *", None).expect("valid cron");
+        let cron = crate::platform::cron::parse("*/15 * * * * *", None).expect("valid cron");
         let spec = TriggerSpec::Cron(cron);
         // 1_700_000_000 是 22:13:20Z；下一个 15 秒对齐点是 22:13:30Z，10 秒后。
         assert_eq!(first_fire(&spec, now), 20_000);

@@ -44,7 +44,7 @@ impl FlowStore {
     /// 全部能跑的文档；坏文件不进来。子流解析与递归组检查只看这份快照。
     pub fn catalog(&self) -> Catalog {
         let mut catalog = Catalog::new();
-        for (_, doc) in self.docs() {
+        for (_, doc) in self.documents() {
             catalog.insert(doc);
         }
         catalog
@@ -205,8 +205,9 @@ impl FlowStore {
         self.dir.join(format!("{id}{SUFFIX}"))
     }
 
-    /// 目录里所有能解析的文档，按 id。
-    fn docs(&self) -> BTreeMap<String, FlowDoc> {
+    /// 目录里所有能解析的文档，按 id。调度器重扫定义与 [`FlowStore::catalog`]
+    /// 共用这一份读盘口径：坏文件不进来。
+    pub fn documents(&self) -> BTreeMap<String, FlowDoc> {
         let mut docs = BTreeMap::new();
         let Ok(dir) = fs::read_dir(&self.dir) else {
             return docs;

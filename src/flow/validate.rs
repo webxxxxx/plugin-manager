@@ -171,12 +171,23 @@ pub fn validate(doc: &FlowDoc) -> Vec<Issue> {
                 format!("trigger id {} 重复", trigger.id),
             ));
         }
-        if trigger.kind == "schedule" && trigger.cron.is_none() {
-            issues.push(Issue::new(
+        match super::trigger::parse(trigger) {
+            Ok(_) => {}
+            Err(super::trigger::Error::Kind(detail)) => issues.push(Issue::new(
                 "/interface/triggers",
-                "flow.trigger",
-                format!("schedule 触发器 {} 缺少 cron", trigger.id),
-            ));
+                "flow.trigger.kind",
+                detail,
+            )),
+            Err(super::trigger::Error::Cron(detail)) => issues.push(Issue::new(
+                "/interface/triggers",
+                "flow.trigger.cron",
+                detail,
+            )),
+            Err(super::trigger::Error::Interval(detail)) => issues.push(Issue::new(
+                "/interface/triggers",
+                "flow.trigger.interval",
+                detail,
+            )),
         }
     }
 
@@ -1136,7 +1147,67 @@ mod tests {
     fn a_schedule_trigger_needs_cron() {
         let mut value = valid();
         value["interface"] = json!({"triggers": [{"id": "nightly", "kind": "schedule"}]});
-        assert!(codes(value).iter().any(|code| code == "flow.trigger"));
+        let issues = parse(value).expect_err("missing cron");
+        assert!(issues.iter().any(|issue| issue.code == "flow.trigger.cron"));
+    }
+
+    #[test]
+    fn an_unknown_trigger_kind_is_rejected() {
+        let mut value = valid();
+        value["interface"] =
+            json!({"triggers": [{"id": "nightly", "kind": "manual", "cron": "*/1 * * * * *"}]});
+        assert!(codes(value).iter().any(|code| code == "flow.trigger.kind"));
+    }
+
+    #[test]
+    fn a_broken_cron_is_rejected_with_the_parse_error() {
+        let mut value = valid();
+        value["interface"] =
+            json!({"triggers": [{"id": "nightly", "kind": "schedule", "cron": "*/1 * * * *"}]});
+        let issues = parse(value).expect_err("bad cron");
+        let issue = issues
+            .iter()
+            .find(|issue| issue.code == "flow.trigger.cron")
+            .expect("flow.trigger.cron");
+        // detail 带解析器的原话，编辑器能直接告诉作者哪一段不对。
+        assert!(issue.detail.contains("6 fields"), "{}", issue.detail);
+    }
+
+    #[test]
+    fn an_interval_trigger_needs_a_positive_period() {
+        let mut value = valid();
+        value["interface"] = json!({"triggers": [
+            {"id": "poll", "kind": "interval", "every_secs": 0},
+            {"id": "with-cron", "kind": "interval", "every_secs": 5, "cron": "*/1 * * * * *"}
+        ]});
+        let issues = parse(value).expect_err("invalid intervals");
+        assert_eq!(
+            issues
+                .iter()
+                .filter(|issue| issue.code == "flow.trigger.interval")
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn an_interval_trigger_is_valid() {
+        let mut value = valid();
+        value["interface"] =
+            json!({"triggers": [{"id": "poll", "kind": "interval", "every_secs": 5}]});
+        assert!(parse(value).is_ok());
+    }
+
+    #[test]
+    fn a_trigger_with_an_iana_time_zone_is_rejected() {
+        let mut value = valid();
+        value["interface"] = json!({"triggers": [{
+            "id": "nightly",
+            "kind": "schedule",
+            "cron": "0 0 2 * * *",
+            "tz": "Asia/Shanghai"
+        }]});
+        assert!(codes(value).iter().any(|code| code == "flow.trigger.cron"));
     }
 
     #[test]

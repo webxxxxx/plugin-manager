@@ -1,9 +1,13 @@
-//! 6 段 cron 解析器与自带的公历换算。
+//! 系统级 6 段 cron 解析器与自带的公历换算。
 //!
-//! 字段顺序固定为 `秒 分 时 日 月 周`，秒段是新增的最小粒度。v1 仍然没有 IANA 时区与
-//! DST：触发器只带固定 offset（`+HH:MM` / `-HH:MM`，默认 UTC），所以“下一次触发”是
-//! epoch 秒的纯函数。解析器在八年窗口内找下一个匹配秒；加载期触发器校验会拒绝窗口内
-//! 永不匹配的表达式（例如 2 月 30 日），而不是让它无限挂着。
+//! 字段顺序固定为 `秒 分 时 日 月 周`，秒是最小粒度。这里只认固定 offset
+//! （`+HH:MM` / `-HH:MM`，缺省 UTC），没有 IANA 时区与 DST，所以“下一次触发”
+//! 是 epoch 秒的纯函数。解析器在八年窗口内找下一个匹配秒；调用方（v1 的
+//! 触发器与 v4 的 `flow::trigger`）在加载期用它拒绝窗口内永不匹配的表达式
+//! （例如 2 月 30 日），而不是让它无限挂着。
+//!
+//! 放在 `platform` 是因为它是纯时间换算：不依赖服务、能力或调用概念，也不
+//! 依赖任何上层模块；v1 与 v4 共用同一份解析器。
 //!
 //! 不引入依赖：字段解析与公历换算都和它们服务的调度放在一起。
 
@@ -16,18 +20,17 @@ pub struct Cron {
     days: Vec<u32>,
     months: Vec<u32>,
     weekdays: Vec<u32>,
-    /// Vixie's star flags: true when the field starts with "*" (including
-    /// "*/2"). When either flag is set the two day fields are ANDed; only two
-    /// non-star fields fall back to POSIX's "or". A stepped field still selects
-    /// its values, so "*/2" keeps filtering the days.
+    /// Vixie cron 的 star 标记：字段以 "*" 开头（含 "*/2"）时为真。任一标记
+    /// 置位时两个日期字段取 AND；只有两个都不是 star 时才退回 POSIX 的 OR。
+    /// 带步进的字段仍然照常筛值，所以 "*/2" 依旧过滤日期。
     dom_star: bool,
     dow_star: bool,
-    /// Seconds east of UTC, in -12:00..=+14:00.
+    /// UTC 以东的秒数，范围 -12:00..=+14:00。
     offset_secs: i32,
 }
 
 impl Cron {
-    /// The wire name of this trigger kind.
+    /// 这种触发器的线上名字（v1 的 `TriggerSpec::kind` 用它）。
     pub fn kind(&self) -> &'static str {
         "cron"
     }
@@ -77,9 +80,8 @@ impl Cron {
         let dom = self.days.contains(&day);
         let dow = self.weekdays.contains(&weekday);
         if self.dom_star || self.dow_star {
-            // A starred field is "every value" only after its step is applied;
-            // ANDing keeps "*/2" or "1" in force (Vixie cron's rule, which also
-            // makes two starred fields mean every day).
+            // star 字段只有在应用步进之后才表示“每个值”；AND 让 "*/2" 或 "1"
+            // 仍然生效（Vixie cron 的规则，两个 star 字段也就等于每天都匹配）。
             dom && dow
         } else {
             dom || dow
@@ -243,8 +245,8 @@ fn parse_field(
             (start, end)
         } else {
             let start = field_value(base, names, what)?;
-            // A bare value selects one value; a bare value with a step means
-            // "from this value to the field maximum", the POSIX shorthand.
+            // 裸值只选一个值；裸值带步进表示“从这个值到字段最大值”，即 POSIX
+            // 的简写。
             (start, if has_step { max } else { start })
         };
         if start < min || end > max {
@@ -276,7 +278,7 @@ fn field_value(text: &str, names: Option<&[(&str, u32)]>, what: &str) -> Result<
 }
 
 fn weekday(days_since_epoch: i64) -> u32 {
-    // 1970-01-01 was a Thursday; with 0 = Sunday that is 4.
+    // 1970-01-01 是周四；以周日为 0 时是 4。
     (days_since_epoch + 4).rem_euclid(7) as u32
 }
 

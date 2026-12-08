@@ -77,6 +77,8 @@ impl Daemon {
                         &self.config.deployment,
                     )
                     .map_err(store_error)?;
+                // 定义变了：让调度器下一轮 tick 重扫触发器并重新武装。
+                self.flow.flows_changed();
                 Ok(json!({
                     "id": id,
                     "revision": stored.revision,
@@ -85,6 +87,7 @@ impl Daemon {
             }
             FlowCommand::DefDelete { id } => {
                 self.flow_store().delete(&id).map_err(store_error)?;
+                self.flow.flows_changed();
                 Ok(json!({ "deleted": true }))
             }
             FlowCommand::DefValidate { definition } => {

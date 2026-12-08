@@ -1,6 +1,5 @@
 //! The static flow model: pure data, no registry and no clock.
 
-pub mod cron;
 pub mod expr;
 pub mod fanin;
 pub mod flow;

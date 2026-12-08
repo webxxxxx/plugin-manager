@@ -21,5 +21,6 @@ pub mod run;
 pub mod runlog;
 pub mod store;
 pub mod stream;
+pub mod trigger;
 pub mod validate;
 pub mod worker;

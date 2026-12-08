@@ -216,6 +216,9 @@ pub struct Trigger {
     pub cron: Option<String>,
     #[serde(default)]
     pub tz: Option<String>,
+    /// `interval` 触发器的周期（秒，>= 1）；`schedule` 用它没有意义。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub every_secs: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]

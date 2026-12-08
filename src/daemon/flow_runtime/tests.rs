@@ -14,9 +14,10 @@ use serde_json::json;
 use super::*;
 use crate::daemon::blocking::{self, BoundedPool, HostTask};
 use crate::flow::compile;
+use crate::flow::store::FlowStore;
 use crate::flow::validate;
-use crate::kernel::contract::Reply;
-use crate::kernel::registry::Registry;
+use crate::kernel::contract::{Capability, Effect, Reply};
+use crate::kernel::registry::{contract_for, Carrier, Registry, Service};
 use crate::platform::paths::Paths;
 use crate::platform::settings::Settings;
 use crate::platform::test_support::TempDir;
@@ -89,7 +90,7 @@ impl Harness {
                 self.answered.push(call.method.to_string());
                 (call.done)(Ok(Reply::Value(json!({"ok": true}))));
             }
-            self.runtime.tick();
+            self.runtime.tick(&self.host);
             if let Some(view) = self.runtime.view(run) {
                 if until(&view) {
                     return view;
@@ -151,6 +152,68 @@ fn human_doc(id: &str) -> serde_json::Value {
 
 fn svcd(uses: &str) -> serde_json::Value {
     json!({ uses: {"provider": "svcd"} })
+}
+
+/// 一条每秒触发的 flow；`nodes` 决定它有没有外部调用。
+fn triggered_doc(id: &str, nodes: serde_json::Value) -> serde_json::Value {
+    json!({
+        "ir": "flow/2.0",
+        "id": id,
+        "version": "1.0.0",
+        "contract": {},
+        "interface": {"triggers": [
+            {"id": "tick", "kind": "schedule", "cron": "*/1 * * * * *"}
+        ]},
+        "graph": {"nodes": nodes, "edges": []}
+    })
+}
+
+/// 每 2 秒一次的值流；用来验证重扫不会推后 interval 的周期。
+fn interval_doc(id: &str) -> serde_json::Value {
+    json!({
+        "ir": "flow/2.0",
+        "id": id,
+        "version": "1.0.0",
+        "contract": {},
+        "interface": {"triggers": [
+            {"id": "poll", "kind": "interval", "every_secs": 2}
+        ]},
+        "graph": {"nodes": [{"id": "v", "kind": "value", "out": {}}], "edges": []}
+    })
+}
+
+fn write_flow(harness: &Harness, value: &serde_json::Value) {
+    let id = value["id"].as_str().expect("flow id");
+    FlowStore::new(harness.config.paths.flows_dir.clone())
+        .write(id, value, None, &harness.config.deployment)
+        .expect("write flow");
+}
+
+/// 声明一项能力的测试 provider；没有 exec/impl_ref，调用会在宿主侧明确失败，
+/// 但绑定解析只看契约。
+fn provider(id: &str, capability: &str, version: &str) -> Service {
+    let limits = crate::platform::limits::test_default();
+    let contract = contract_for(
+        id,
+        version,
+        vec![Capability {
+            name: crate::kernel::contract::CapabilityName::new(capability),
+            desc: "trigger test".to_string(),
+            input_schema: None,
+            output_schema: None,
+            effect: Effect::Read,
+            idempotent: true,
+            stream: false,
+        }],
+        Carrier::Slot,
+        &limits,
+    );
+    let mut service = Service::builtin_svc(&limits);
+    service.id = id.to_string();
+    service.version = version.to_string();
+    service.contract = contract;
+    service.impl_ref = None;
+    service
 }
 
 #[test]
@@ -263,4 +326,138 @@ fn recovery_reopens_a_paused_run_from_its_pinned_document() {
         .expect("submit after recovery");
     let view = harness.terminal(&run);
     assert_eq!(view.status, RunStatus::Succeeded);
+}
+
+fn wait_terminal(harness: &mut Harness, run: &str) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let calls = harness.runtime.pump(&mut harness.host, &harness.blocking);
+        for call in calls {
+            (call.done)(Ok(Reply::Value(json!({"ok": true}))));
+        }
+        if harness
+            .runtime
+            .view(run)
+            .is_none_or(|view| view.status.is_terminal())
+        {
+            return;
+        }
+        assert!(Instant::now() < deadline, "run {run} 没有走到终态");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+#[test]
+fn a_schedule_trigger_starts_a_run_once_per_fire() {
+    let mut harness = Harness::new();
+    write_flow(
+        &harness,
+        &triggered_doc("tick", json!([{"id": "v", "kind": "value", "out": {}}])),
+    );
+    let t0 = 1_700_000_000_000u64;
+    harness.runtime.tick_at(&harness.host, t0);
+    assert!(
+        harness.runtime.runs(None, 50).is_empty(),
+        "刚武装（下一次在 +1s）时不该开火"
+    );
+    harness.runtime.tick_at(&harness.host, t0 + 1_000);
+    let runs = harness.runtime.runs(None, 50);
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    assert_eq!(runs[0].flow, "tick");
+    // 同一时刻再 tick 一次：已经重新武装到下一秒，不重复开火。
+    harness.runtime.tick_at(&harness.host, t0 + 1_000);
+    assert_eq!(harness.runtime.runs(None, 50).len(), 1);
+    harness.runtime.shutdown();
+}
+
+#[test]
+fn an_interval_trigger_keeps_its_period_across_rescans() {
+    let mut harness = Harness::new();
+    write_flow(&harness, &interval_doc("poll"));
+    let t0 = 1_700_000_000_000u64;
+    harness.runtime.tick_at(&harness.host, t0);
+    assert!(harness.runtime.runs(None, 50).is_empty());
+    // 30 秒后的重扫不能把「t0 + 2s」推后：那一拍已经到点，应开一条 run，
+    // 然后按触发时刻重新武装。
+    harness.runtime.tick_at(&harness.host, t0 + 30_000);
+    assert_eq!(harness.runtime.runs(None, 50).len(), 1);
+    harness.runtime.tick_at(&harness.host, t0 + 30_000);
+    assert_eq!(harness.runtime.runs(None, 50).len(), 1);
+    harness.runtime.tick_at(&harness.host, t0 + 32_000);
+    assert_eq!(harness.runtime.runs(None, 50).len(), 2);
+    harness.runtime.shutdown();
+}
+
+#[test]
+fn a_trigger_run_carries_the_auto_binding() {
+    let mut harness = Harness::new();
+    harness
+        .host
+        .registry
+        .insert(provider("echoer", "echo", "1.0.0"))
+        .expect("insert provider");
+    write_flow(
+        &harness,
+        &triggered_doc(
+            "solo",
+            json!([{"id": "call", "kind": "task", "uses": "echo@1"}]),
+        ),
+    );
+    let t0 = SystemClock.now_ms();
+    harness.runtime.tick_at(&harness.host, t0);
+    harness.runtime.tick_at(&harness.host, t0 + 1_000);
+    let runs = harness.runtime.runs(None, 50);
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    assert_eq!(
+        runs[0].requested_bindings,
+        Some(json!({"echo@1": {"provider": "echoer"}}))
+    );
+    let run = runs[0].run_id.clone();
+    wait_terminal(&mut harness, &run);
+    harness.runtime.shutdown();
+}
+
+#[test]
+fn a_trigger_binds_the_only_provider_that_declares_the_capability() {
+    let doc = validate::parse(task_doc("solo", "echo@1")).expect("doc");
+    let mut registry = Registry::new();
+    registry
+        .insert(provider("echoer", "echo", "1.0.0"))
+        .expect("insert");
+    let bindings = bindings_for_trigger(&registry, &doc).expect("唯一 provider");
+    assert_eq!(bindings.0["echo@1"].provider, "echoer");
+}
+
+#[test]
+fn a_trigger_refuses_an_ambiguous_capability() {
+    let doc = validate::parse(task_doc("solo", "echo@1")).expect("doc");
+    let mut registry = Registry::new();
+    registry
+        .insert(provider("one", "echo", "1.0.0"))
+        .expect("insert one");
+    registry
+        .insert(provider("two", "echo", "1.0.0"))
+        .expect("insert two");
+    let error = bindings_for_trigger(&registry, &doc).expect_err("两个 provider");
+    assert!(error.contains("one") && error.contains("two"), "{error}");
+}
+
+#[test]
+fn a_trigger_refuses_a_capability_without_a_major_match() {
+    let doc = validate::parse(task_doc("solo", "echo@1")).expect("doc");
+    let mut registry = Registry::new();
+    registry
+        .insert(provider("legacy", "echo", "2.0.0"))
+        .expect("insert");
+    let error = bindings_for_trigger(&registry, &doc).expect_err("主版本不符");
+    assert!(error.contains("echo@1"), "{error}");
+}
+
+#[test]
+fn a_trigger_can_bind_the_host_management_tools() {
+    // 管理工具是宿主自己的能力，不在 registry 里；触发起 run 时也要能绑到
+    // `svcd`，否则只能用插件能力的 flow 才能被触发。
+    let doc = validate::parse(task_doc("hello", "services@0")).expect("doc");
+    let bindings = bindings_for_trigger(&Registry::new(), &doc).expect("svcd 候选");
+    assert_eq!(bindings.0["services@0"].provider, "svcd");
 }

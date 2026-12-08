@@ -73,6 +73,35 @@ journal；续传点已被 compact 掉时退回全量重放并补新快照，不�
 校验。文档没有任何外部调用（例如纯 human 流程）时允许空对象：那种 run 没有
 可歧义的目标，强行要一个假绑定只会挡住它。缺任何一条 `uses` 都是 400。
 
+### 7. triggers：调度与无人调用方的绑定
+
+`interface.triggers` 在 v4 有两种：`kind = "schedule"`（`cron` 是 6 段表达式，
+`tz` 只接受固定偏移 `+HH:MM` / `-HH:MM`，缺省 UTC）与 `kind = "interval"`
+（`every_secs >= 1`，从触发时刻起算一个完整周期）。没有 IANA 时区与 DST，所以
+「下一次触发」是 epoch 毫秒上的纯函数。6 段 cron 解析器是系统级能力，放在
+`platform::cron`，v1 与 v4 共用同一份；加载期与调度共用同一条解析路径，八年
+窗口内一次都不匹配的表达式在加载期拒绝。
+
+`FlowRuntime` 每 30 秒重扫一遍 `flows` 目录，定义保存/删除时
+（`DefSave` / `DefDelete` → `flows_changed`）立即置脏、下一轮重扫。重扫把每份
+文档的 trigger 武装成 `(flow, version, trigger_id) → next_fire_ms`；到点起
+run 的路径与 `POST /runs` 相同：加载期校验（`validate_with_catalog` +
+`DeploymentCaps`）→ `compile` → 参数 → 绑定 → `start`。run 的 `trigger` 写
+`{"id": <trigger.id>, "kind": <schedule|interval>}`（`kind` 就是 IR 里声明的
+`schedule` / `interval`）；`params` 只取文档默认值（无调用方可填）。同时推进的
+run 到了 `flow_max_runs` 上限时记一条 warn 并跳过本次触发，不排队。
+
+**停机期间错过的不补跑**：启动时没有旧状态，全部按 `next_after(now)` 重新
+武装；运行中重扫只在计划变化时重新计算，计划没变就保留已武装的时刻——否则
+interval 的周期会被每 30 秒的重扫不断推后。下一轮开火时间并入事件循环的
+`wait`（`FlowRuntime::next_wait`），整秒触发不会被心跳粒度拖后。
+
+**无人调用方的绑定**是 §6「显式绑定」在触发场景下的唯一合理解释：没有调用方
+可以问「用哪个 provider」，所以逐条 `uses` 在 `host.registry` 里找**声明了该
+能力且契约主版本匹配**的 service；恰好 1 个才绑定，0 个或多个都拒绝这次触发
+（`Level::Warn`，不起 run）。不猜默认，也不因为「只有一个候选」之类的巧合绕过
+显式规则——候选唯一是 registry 的事实，不是调用方的选择。
+
 ## 后果
 
 - `src/flow` 的 `#[allow(dead_code)]` 在控制面接线后删除；

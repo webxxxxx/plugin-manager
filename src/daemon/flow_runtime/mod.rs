@@ -21,10 +21,11 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use crate::daemon::blocking::{BoundedPool, HostTask};
 use crate::daemon::flow::ControlCall;
+use crate::flow::binding::{self, BindRequest, Bindings};
 use crate::flow::catalog::Catalog;
 use crate::flow::compile::{self, Plan};
 use crate::flow::doc::FlowDoc;
@@ -32,20 +33,29 @@ use crate::flow::engine::Cancel;
 use crate::flow::event::{EventKind, RunFailed, RunQueued};
 use crate::flow::feed::Hub;
 use crate::flow::journal::{JournalConfig, JournalStore};
+use crate::flow::loader;
 use crate::flow::policy::{Clock, SystemClock};
 use crate::flow::run::{PauseReason, RunError, RunStatus, RunView};
 use crate::flow::runlog::{LogError, RunLog};
 use crate::flow::store::FlowStore;
+use crate::flow::trigger::{self, TriggerPlan};
+use crate::kernel::contract::CapabilityName;
+use crate::kernel::registry::Registry;
 use crate::platform::config::Config;
 use crate::platform::host::wake::Wake;
 use crate::platform::log::{self, Level};
+use crate::platform::profile::DeploymentCaps;
 use crate::supervise::ops::host::Supervisor;
 
-use host::HostRequest;
+use host::{contract_major, HostRequest};
 use worker::{Command, RunSpec};
 
 /// `GET /api/v1/runs` 默认一页多少条。
 pub const RUNS_PAGE: usize = 50;
+
+/// 定义重扫周期：每 30 秒重读一遍 flows 目录，拾取没经过控制面保存的变化，
+/// 并跳过停机期间错过的触发。
+const TRIGGER_SCAN_MS: u64 = 30_000;
 
 /// 起一条 run 的输入；`bindings` 是调用方给的原始 JSON，原样写进 `run.queued`。
 pub struct StartRequest {
@@ -68,6 +78,17 @@ pub struct FlowRuntime {
     /// 同时推进的 run 上限（`flow_max_runs`）。到顶后起 run 直接 409，
     /// 不排队：排队会让「已接受」这个答复变成未定。
     max_runs: usize,
+    /// 调度器当前武装的触发：(flow id, version, trigger id) → 下一次触发
+    /// （epoch 毫秒）。重扫定义时整体替换；停机期间错过的不补跑。
+    triggers: BTreeMap<(String, String, String), u64>,
+    /// 上一次重扫时每条触发的计划；定义没变就保留已武装的时刻（interval 的
+    /// 周期不能因为每 30 秒重扫被不断推后），变了就立刻按新计划重新武装。
+    trigger_plans: BTreeMap<(String, String, String), TriggerPlan>,
+    /// 上一次重扫定义的时刻；`None` 表示需要重扫（启动或定义保存/删除）。
+    triggers_scan_at_ms: Option<u64>,
+    /// 加载期已经按这份部署档校验过定义；触发起 run 时用同一份上限，
+    /// 不在调度器里另造一套口径。
+    deployment: DeploymentCaps,
 }
 
 struct ActiveRun {
@@ -137,6 +158,10 @@ impl FlowRuntime {
             runs: BTreeMap::new(),
             next_id: AtomicU64::new(0),
             max_runs: config.flow.max_runs,
+            triggers: BTreeMap::new(),
+            trigger_plans: BTreeMap::new(),
+            triggers_scan_at_ms: None,
+            deployment: config.deployment,
         }
     }
 
@@ -159,11 +184,7 @@ impl FlowRuntime {
         catalog: Catalog,
         request: StartRequest,
     ) -> Result<String, StartError> {
-        let active = self
-            .runs
-            .values()
-            .filter(|active| !lock(&active.view).status.is_terminal())
-            .count();
+        let active = self.active_runs();
         if active >= self.max_runs {
             return Err(StartError::Busy(self.max_runs));
         }
@@ -260,8 +281,38 @@ impl FlowRuntime {
         control
     }
 
+    /// 定义保存/删除后调用：下一轮 `tick` 重扫触发器并重新武装。
+    pub fn flows_changed(&mut self) {
+        self.triggers_scan_at_ms = None;
+    }
+
+    /// 事件循环每轮调用：回收结束的 run 并驱动到点的触发器。
+    pub fn tick(&mut self, host: &Supervisor) {
+        self.tick_at(host, SystemClock.now_ms());
+    }
+
+    /// 测试注入时钟的 [`FlowRuntime::tick`]；生产固定走 [`SystemClock`]。
+    pub fn tick_at(&mut self, host: &Supervisor, now_ms: u64) {
+        self.reap();
+        self.scan_triggers(now_ms);
+        self.fire_triggers(host, now_ms);
+    }
+
+    /// 下一次需要唤醒的等待时长（按 epoch 毫秒算），并入 daemon 事件循环的
+    /// wait：整秒触发不会被心跳粒度拖后。定义待重扫或触发到点时返回 0。
+    pub fn next_wait(&self, now_ms: u64) -> Duration {
+        let mut next = match self.triggers_scan_at_ms {
+            None => return Duration::ZERO,
+            Some(scanned) => scanned.saturating_add(TRIGGER_SCAN_MS),
+        };
+        for fire in self.triggers.values() {
+            next = next.min(*fire);
+        }
+        Duration::from_millis(next.saturating_sub(now_ms))
+    }
+
     /// 回收已经结束的 run 线程；控制方法只需读 journal，不必再持有线程。
-    pub fn tick(&mut self) {
+    fn reap(&mut self) {
         let finished: Vec<String> = self
             .runs
             .iter()
@@ -273,6 +324,224 @@ impl FlowRuntime {
                 let _ = active.handle.join();
             }
         }
+    }
+
+    /// 每 [`TRIGGER_SCAN_MS`] 或定义变更后重扫 `flows`，为每条触发器算下一次
+    /// 开火时间。计划没变就保留已武装的时刻（interval 的周期不能被重扫推后）；
+    /// 计划变了或从未武装过才 `next_after(now)`。停机期间错过的不补跑：启动时
+    /// 没有旧状态，全部按 `now` 重新武装。
+    fn scan_triggers(&mut self, now_ms: u64) {
+        if let Some(scanned) = self.triggers_scan_at_ms {
+            if now_ms.saturating_sub(scanned) < TRIGGER_SCAN_MS {
+                return;
+            }
+        }
+        let mut triggers = BTreeMap::new();
+        let mut plans = BTreeMap::new();
+        for (flow, doc) in self.flows.documents() {
+            for schedule in trigger::plan(&doc) {
+                let key = (flow.clone(), doc.version.clone(), schedule.id.clone());
+                let next = match (self.trigger_plans.get(&key), self.triggers.get(&key)) {
+                    (Some(previous), Some(&existing)) if *previous == schedule => existing,
+                    _ => match schedule.next_after(now_ms) {
+                        Some(next) => next,
+                        None => continue,
+                    },
+                };
+                triggers.insert(key.clone(), next);
+                plans.insert(key, schedule);
+            }
+        }
+        self.triggers = triggers;
+        self.trigger_plans = plans;
+        self.triggers_scan_at_ms = Some(now_ms);
+    }
+
+    /// 到点的逐条触发；先决定该开火，再重新武装，最后起 run。
+    fn fire_triggers(&mut self, host: &Supervisor, now_ms: u64) {
+        let due: Vec<(String, String, String)> = self
+            .triggers
+            .iter()
+            .filter(|(_, next)| **next <= now_ms)
+            .map(|(key, _)| key.clone())
+            .collect();
+        for (flow, version, trigger_id) in due {
+            self.fire_trigger(host, &flow, &version, &trigger_id, now_ms);
+        }
+    }
+
+    fn fire_trigger(
+        &mut self,
+        host: &Supervisor,
+        flow: &str,
+        version: &str,
+        trigger_id: &str,
+        now_ms: u64,
+    ) {
+        let key = (
+            flow.to_string(),
+            version.to_string(),
+            trigger_id.to_string(),
+        );
+        let doc = match self.flows.read(flow) {
+            Ok(stored) => match stored.doc {
+                Ok(doc) if doc.version == version => doc,
+                Ok(doc) => {
+                    log::record(
+                        Level::Warn,
+                        &format!(
+                            "flow {flow}@{version} 的触发器 {trigger_id} 跳过：当前定义版本是 {}，等重扫",
+                            doc.version
+                        ),
+                    );
+                    self.triggers.remove(&key);
+                    return;
+                }
+                Err(issues) => {
+                    log::record(
+                        Level::Warn,
+                        &format!(
+                            "flow {flow} 的触发器 {trigger_id} 跳过：定义不合法 {}",
+                            describe(&issues)
+                        ),
+                    );
+                    self.triggers.remove(&key);
+                    return;
+                }
+            },
+            Err(error) => {
+                log::record(
+                    Level::Warn,
+                    &format!("flow {flow} 的触发器 {trigger_id} 跳过：定义读不出来：{error}"),
+                );
+                self.triggers.remove(&key);
+                return;
+            }
+        };
+        let Some(schedule) = trigger::plan(&doc)
+            .into_iter()
+            .find(|schedule| schedule.id == trigger_id)
+        else {
+            self.triggers.remove(&key);
+            return;
+        };
+        // 先重新武装再起 run：起跑失败不该让同一条触发在下一轮重复开火。
+        match schedule.next_after(now_ms) {
+            Some(next) => {
+                self.triggers.insert(key, next);
+            }
+            None => {
+                self.triggers.remove(&key);
+            }
+        }
+        self.start_trigger(host, &doc, &schedule);
+    }
+
+    /// 触发一次 run：与 `POST /runs` 同一条路径（校验 → 编译 → 参数 → 绑定 →
+    /// start），只是 bindings 由 registry 唯一确定、input 为空。
+    fn start_trigger(&mut self, host: &Supervisor, doc: &FlowDoc, schedule: &TriggerPlan) {
+        let catalog = self.flows.catalog();
+        let issues = loader::validate_with_catalog(doc, &catalog, &self.deployment);
+        if !issues.is_empty() {
+            log::record(
+                Level::Warn,
+                &format!(
+                    "flow {} 的触发器 {} 跳过：定义校验失败 {}",
+                    doc.id,
+                    schedule.id,
+                    describe(&issues)
+                ),
+            );
+            return;
+        }
+        if self.active_runs() >= self.max_runs {
+            log::record(
+                Level::Warn,
+                &format!(
+                    "flow {} 的触发器 {} 跳过：同时推进的 run 已达上限 {}（flow_max_runs）",
+                    doc.id, schedule.id, self.max_runs
+                ),
+            );
+            return;
+        }
+        let bindings = match bindings_for_trigger(&host.registry, doc) {
+            Ok(bindings) => bindings,
+            Err(detail) => {
+                log::record(
+                    Level::Warn,
+                    &format!("flow {} 的触发器 {} 跳过：{}", doc.id, schedule.id, detail),
+                );
+                return;
+            }
+        };
+        let bindings = match serde_json::to_value(&bindings) {
+            Ok(value) => value,
+            Err(error) => {
+                log::record(
+                    Level::Warn,
+                    &format!(
+                        "flow {} 的触发器 {} 跳过：bindings 序列化失败：{error}",
+                        doc.id, schedule.id
+                    ),
+                );
+                return;
+            }
+        };
+        let params = match crate::flow::params::resolve(doc, None) {
+            Ok(params) => params,
+            Err(error) => {
+                log::record(
+                    Level::Warn,
+                    &format!(
+                        "flow {} 的触发器 {} 跳过：参数解析失败 {}：{}",
+                        doc.id, schedule.id, error.class, error.detail
+                    ),
+                );
+                return;
+            }
+        };
+        let plan = match compile::compile(doc) {
+            Ok(plan) => plan,
+            Err(issues) => {
+                log::record(
+                    Level::Warn,
+                    &format!(
+                        "flow {} 的触发器 {} 跳过：编译失败 {}",
+                        doc.id,
+                        schedule.id,
+                        describe(&issues)
+                    ),
+                );
+                return;
+            }
+        };
+        let request = StartRequest {
+            input: None,
+            params: Some(params),
+            bindings,
+            trigger: Some(json!({"id": schedule.id, "kind": schedule.kind()})),
+        };
+        match self.start(doc.clone(), plan, catalog, request) {
+            Ok(run) => log::record(
+                Level::Info,
+                &format!("flow {} 的触发器 {} 起了 run {run}", doc.id, schedule.id),
+            ),
+            Err(error) => log::record(
+                Level::Warn,
+                &format!(
+                    "flow {} 的触发器 {} 起不了 run：{error}",
+                    doc.id, schedule.id
+                ),
+            ),
+        }
+    }
+
+    /// 还没到终态的 run 数；`flow_max_runs` 与触发跳过都读这一份。
+    fn active_runs(&self) -> usize {
+        self.runs
+            .values()
+            .filter(|active| !lock(&active.view).status.is_terminal())
+            .count()
     }
 
     /// active 优先；已结束的从 journal 重放。
@@ -613,6 +882,67 @@ impl FlowRuntime {
         );
         let _ = log.commit();
     }
+}
+
+/// 无人调用方的绑定解析（ADR-0065）：逐条 `uses` 找候选 provider——registry
+/// 里声明了该能力且契约主版本匹配的 service，加上宿主自身的 `svcd`（管理工具
+/// 不参与版本匹配）；恰好 1 个才绑，0 个或多个都拒绝。
+/// 没有调用方可以问「用哪个 provider」时，也绝不猜一个默认。
+fn bindings_for_trigger(registry: &Registry, doc: &FlowDoc) -> Result<Bindings, String> {
+    let mut bindings = BTreeMap::new();
+    for uses in binding::requirements(doc) {
+        let Some((capability, major)) = uses.rsplit_once('@') else {
+            return Err(format!("uses {uses:?} 必须是 <capability>@<major>"));
+        };
+        let wanted: u64 = major.parse().unwrap_or(u64::MAX);
+        let mut candidates: Vec<&str> = registry
+            .values()
+            .filter(|service| {
+                service
+                    .contract
+                    .capability(&CapabilityName::new(capability))
+                    .is_some()
+                    && contract_major(&service.contract.version) == Some(wanted)
+            })
+            .map(|service| service.id.as_str())
+            .collect();
+        // 管理工具是宿主自己的能力，不在 registry 里；名字命中时把它算作
+        // 一个候选，和插件能力同名时仍然算歧义。
+        if crate::wire::control::management::find(capability).is_some() {
+            candidates.push(crate::wire::control::management::SERVICE);
+        }
+        match candidates.as_slice() {
+            [provider] => {
+                bindings.insert(
+                    uses,
+                    BindRequest {
+                        provider: provider.to_string(),
+                    },
+                );
+            }
+            [] => {
+                return Err(format!(
+                    "{uses} 没有任何 provider 声明该能力（契约主版本 {wanted}）"
+                ))
+            }
+            providers => {
+                return Err(format!(
+                    "{uses} 有 {} 个候选 provider：{}",
+                    providers.len(),
+                    providers.join(", ")
+                ))
+            }
+        }
+    }
+    Ok(Bindings(bindings))
+}
+
+fn describe(issues: &[crate::flow::validate::Issue]) -> String {
+    issues
+        .iter()
+        .map(|issue| format!("{} {} ({})", issue.path, issue.code, issue.detail))
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 fn awaiting(view: &RunView, run: &str, wait_id: &str) -> Result<(), ControlError> {
