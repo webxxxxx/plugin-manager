@@ -488,7 +488,12 @@ function run() {
     assert.ok(html.includes("触发器（JSON 数组）"), "interface triggers field");
     assert.ok(html.includes("常量 const（JSON 对象）"), "global const field");
     assert.ok(html.includes("部署参数 contract.params（JSON 对象）"), "global params field");
-    assert.ok(html.includes("运行上限 contract.limits（JSON 对象）"), "contract limits field");
+    assert.ok(html.includes("最大节点数 max_nodes"), "limits max_nodes field");
+    assert.ok(html.includes("最大深度 max_depth"), "limits max_depth field");
+    assert.equal(state.setDocValue(["contract", "limits", "max_nodes"], "integer", "128"), true);
+    assert.equal(plain(state.doc.doc.contract.limits.max_nodes), 128);
+    assert.equal(state.setDocValue(["contract", "limits", "max_nodes"], "integer", ""), true);
+    assert.equal(state.doc.doc.contract.limits.max_nodes, undefined);
     state.doc.setDocPath(["interface", "capability", "name"], "run");
     assert.equal(plain(state.doc.doc.interface.capability.name), "run");
     state.doc.setDocPath(["const"], { apiBase: "https://example.test" });

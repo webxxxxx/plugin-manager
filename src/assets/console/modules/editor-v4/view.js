@@ -1303,6 +1303,7 @@
     var doc = state.doc.doc;
     var consts = doc.const === undefined ? {} : doc.const;
     var params = doc.contract && doc.contract.params !== undefined ? doc.contract.params : {};
+    var limits = doc.contract && doc.contract.limits ? doc.contract.limits : {};
     return (
       '<h4 class="fv4-subtitle">全局变量</h4>' +
       '<label class="fv4-field fv4-field-complex"><span>常量 const（JSON 对象）</span><textarea class="fv4-json" rows="4" data-action="set-doc" data-path="' +
@@ -1315,11 +1316,17 @@
       '" data-type="json" placeholder=\'{"region": {"schema": {"type": "string"}}}\'>' +
       esc(jsonText(params)) +
       '</textarea></label>' +
-      '<label class="fv4-field fv4-field-complex"><span>运行上限 contract.limits（JSON 对象）</span><textarea class="fv4-json" rows="3" data-action="set-doc" data-path="' +
-      jsonAttr(['contract', 'limits']) +
-      '" data-type="json" placeholder=\'{"max_nodes": 128, "max_depth": 8}\'>' +
-      esc(jsonText(doc.contract && doc.contract.limits !== undefined ? doc.contract.limits : {})) +
-      '</textarea></label>'
+      '<h4 class="fv4-subtitle">运行上限</h4>' +
+      '<label class="fv4-field"><span>最大节点数 max_nodes</span><input class="fv4-inline" type="number" min="1" data-action="set-doc" data-path="' +
+      jsonAttr(['contract', 'limits', 'max_nodes']) +
+      '" data-type="integer" title="不得超过部署档上限" value="' +
+      (limits.max_nodes === undefined ? '' : attr(limits.max_nodes)) +
+      '"></label>' +
+      '<label class="fv4-field"><span>最大深度 max_depth</span><input class="fv4-inline" type="number" min="1" data-action="set-doc" data-path="' +
+      jsonAttr(['contract', 'limits', 'max_depth']) +
+      '" data-type="integer" title="不得超过部署档上限" value="' +
+      (limits.max_depth === undefined ? '' : attr(limits.max_depth)) +
+      '"></label>'
     );
   }
 
