@@ -283,7 +283,13 @@
     { op: '$sub', label: '减', detail: '两个数字操作数相减', example: '{"$sub": [{"$from": "/input/a"}, 1]}' },
     { op: '$mul', label: '乘', detail: '两个数字操作数相乘', example: '{"$mul": [{"$from": "/input/a"}, 2]}' },
     { op: '$div', label: '除', detail: '两个数字操作数相除', example: '{"$div": [{"$from": "/input/a"}, 2]}' },
-    { op: '$mod', label: '取余', detail: '两个数字操作数取余', example: '{"$mod": [{"$from": "/input/a"}, 2]}' }
+    { op: '$mod', label: '取余', detail: '两个数字操作数取余', example: '{"$mod": [{"$from": "/input/a"}, 2]}' },
+    { op: '$map', label: '逐项映射', detail: '两个操作数：数组、对每项求值的表达式（/item、/index）', example: '{"$map": [{"$from": "/input/items"}, {"$from": "/item/n"}]}' },
+    { op: '$filter', label: '过滤', detail: '两个操作数：数组、布尔谓词（/item、/index）', example: '{"$filter": [{"$from": "/input/items"}, {"$gt": [{"$from": "/item/n"}, 1]}]}' },
+    { op: '$reduce', label: '归约', detail: '三个操作数：数组、初始值、归约表达式（/acc、/item、/index）', example: '{"$reduce": [{"$from": "/input/items"}, 0, {"$add": [{"$from": "/acc"}, {"$from": "/item/n"}]}]}' },
+    { op: '$flatten', label: '展平', detail: '一层展平数组的数组', example: '{"$flatten": [[1, 2], [3]]}' },
+    { op: '$join', label: '连接字符串', detail: '两个操作数：字符串数组、分隔符', example: '{"$join": [["a", "b"], "-"]}' },
+    { op: '$concat', label: '拼接字符串', detail: '多个字符串操作数按顺序拼接', example: '{"$concat": ["a", "-", "b"]}' }
   ];
 
   global.FlowV4Schema = {
