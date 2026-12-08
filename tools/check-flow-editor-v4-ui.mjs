@@ -531,10 +531,13 @@ function run() {
     assert.equal(state.nodes().length, 1);
     assert.ok(state.render().canvas.includes('data-node="inner"'), "child graph is editable");
     assert.ok(state.render().canvas.includes("子流 child"), "breadcrumb shows the subflow");
+    assert.ok(state.render().canvas.includes('data-action="back"'), "back entry while nested");
+    assert.ok(state.render().canvas.includes("← 返回"), "back entry label");
     state.addNode("value");
     assert.equal(state.nodes().length, 2);
     assert.equal(state.leaveSubflow(), true);
     assert.equal(state.doc.doc.id, parentId, "parent doc restored");
+    assert.ok(!state.render().canvas.includes('data-action="back"'), "no back entry at root");
   }
 
   // ---- MCP 目录 -----------------------------------------------------------

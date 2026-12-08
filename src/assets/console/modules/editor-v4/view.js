@@ -524,6 +524,9 @@
       : '';
     return (
       '<div class="fv4-canvas-head">' +
+      ((state.subflowStack || []).length || (state.graphPath || []).length
+        ? '<button type="button" class="ghost fv4-mini fv4-back" data-action="back">← 返回</button>'
+        : '') +
       breadcrumb(state) +
       '</div>' +
       '<div class="fv4-canvas-wrap">' +
