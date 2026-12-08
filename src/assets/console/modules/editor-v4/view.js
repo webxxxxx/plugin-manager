@@ -335,7 +335,6 @@
     var query = String(state.query || '').trim().toLowerCase();
     return (
       '<div class="fv4-cat-section" data-role="kinds">' +
-      '<div class="fv4-cat-title">节点</div>' +
       schemaOf()
         .NODE_KINDS.filter(function (kind) {
           if (!query) return true;
@@ -381,7 +380,7 @@
       );
     }
     return (
-      '<div class="fv4-cat-section" data-role="flows"><div class="fv4-cat-title">流</div>' +
+      '<div class="fv4-cat-section" data-role="flows">' +
       flows
         .map(function (flow) {
           var selectedRow =
@@ -502,7 +501,7 @@
     });
     if (!filtered.length) return '<div class="fv4-cat-empty">没有匹配的 MCP 工具</div>';
     return (
-      '<div class="fv4-cat-section" data-role="mcp"><div class="fv4-cat-title">MCP</div>' +
+      '<div class="fv4-cat-section" data-role="mcp">' +
       filtered
         .map(function (server) {
           var name = server.name || String(server);
