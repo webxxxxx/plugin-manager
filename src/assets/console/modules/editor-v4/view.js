@@ -649,7 +649,9 @@
       var children = (field.fields || [])
         .map(function (child) {
           return (
-            '<label class="fv4-field"><span>' +
+            '<label class="fv4-field' +
+            (needsOwnLine(child) ? ' fv4-field-complex' : '') +
+            '"><span>' +
             esc(child.label || child.key) +
             '</span>' +
             controlFor(state, node, child, path.concat([child.key])) +
@@ -752,6 +754,11 @@
     );
   }
 
+  /// 复杂/嵌套字段独占一行；简单字段保持 label 与控件同一行。
+  function needsOwnLine(field) {
+    return ['mapping', 'object', 'graph', 'json', 'list'].indexOf(field.type) >= 0;
+  }
+
   function nodeFields(state, node) {
     return schemaOf()
       .fieldsOf(node.kind)
@@ -768,7 +775,7 @@
         var control = controlFor(state, node, field, [field.key]);
         if (field.type === 'mapping') {
           return (
-            '<div class="fv4-field' +
+            '<div class="fv4-field fv4-field-complex' +
             (flagged ? ' fv4-flagged' : '') +
             '"><span class="fv4-field-label">' +
             esc(field.label || field.key) +
@@ -785,6 +792,7 @@
         }
         return (
           '<label class="fv4-field' +
+          (needsOwnLine(field) ? ' fv4-field-complex' : '') +
           (flagged ? ' fv4-flagged' : '') +
           '"><span>' +
           esc(field.label || field.key) +
@@ -1155,7 +1163,7 @@
       '" data-key="port" data-type="string" value="' +
       attr(edge.port || '') +
       '"></label>' +
-      '<div class="fv4-field"><span>when 表达式</span>' +
+      '<div class="fv4-field fv4-field-complex"><span>when 表达式</span>' +
       '<select data-action="edge-when-field" data-edge="' +
       index +
       '" data-type="string">' +

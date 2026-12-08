@@ -70,6 +70,7 @@
 .fv4-title { margin:2px 0 4px; font-size:14px; display:flex; align-items:center; gap:8px; }
 .fv4-tag { font-size:10.5px; padding:1px 7px; border-radius:999px; background:#eef2f8; color:#5a6879; font-weight:600; }
 .fv4-field { display:grid; grid-template-columns:96px minmax(0,1fr); align-items:center; gap:8px; font-size:12px; }
+.fv4-field-complex { grid-template-columns:1fr; align-items:start; }
 .fv4-field > span { color:var(--muted); font-weight:600; }
 .fv4-field input, .fv4-field select, .fv4-field textarea,
 .fv4-map input, .fv4-map select, .fv4-map textarea { width:100%; border:1px solid #dfe6f1; border-radius:8px; padding:5px 7px; font:inherit; font-size:12.5px; background:#fff; }
