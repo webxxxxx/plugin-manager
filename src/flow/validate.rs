@@ -526,6 +526,25 @@ fn validate_node(
                     "subflow 不是 capability 调用，不支持 stream",
                 ));
             }
+            if subflow.policy.timeout_secs == Some(0) {
+                issues.push(Issue::new(
+                    format!("{node_path}/policy/timeout_secs"),
+                    "flow.subflow.policy",
+                    "subflow 的 timeout_secs 必须大于 0",
+                ));
+            }
+            if subflow
+                .policy
+                .retry
+                .as_ref()
+                .is_some_and(|retry| retry.attempts == Some(0))
+            {
+                issues.push(Issue::new(
+                    format!("{node_path}/policy/retry/attempts"),
+                    "flow.subflow.policy",
+                    "subflow 的 retry.attempts 是总派发次数，至少为 1",
+                ));
+            }
         }
         Node::Recursion(recursion) => {
             if recursion.effective_mode() == super::doc::RecursionMode::Iterate {
@@ -1255,5 +1274,27 @@ mod tests {
             .unwrap()
             .push(json!({"from": "build", "to": "call"}));
         assert!(codes(value).iter().any(|code| code == "flow.subflow.cache"));
+    }
+
+    #[test]
+    fn subflow_timeout_and_attempts_must_be_positive() {
+        let mut value = valid();
+        value["graph"]["nodes"].as_array_mut().unwrap().push(json!({
+            "id": "call",
+            "kind": "subflow",
+            "flow": "other",
+            "policy": {"timeout_secs": 0, "retry": {"attempts": 0}}
+        }));
+        value["graph"]["edges"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"from": "build", "to": "call"}));
+        assert_eq!(
+            codes(value)
+                .iter()
+                .filter(|code| *code == "flow.subflow.policy")
+                .count(),
+            2
+        );
     }
 }
