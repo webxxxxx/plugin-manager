@@ -782,6 +782,8 @@
     var node = this.doc.node(nodeId);
     if (!node) return undefined;
     if (section === 'when') return undefined;
+    // 空 key 表示整个 section 本身就是一个表达式（如 out 直接写 $from/$add）。
+    if (!key) return node[section];
     var mapping = node[section];
     return isObject(mapping) ? mapping[key] : undefined;
   };
@@ -835,6 +837,11 @@
   };
 
   FlowV4EditorState.prototype.setMappingValue = function (nodeId, section, key, raw) {
+    if (!key) {
+      // 整段 out 就是表达式：直接替换 section，不写空字符串键。
+      this.doc.setNodeField(nodeId, section, raw);
+      return true;
+    }
     var current = this.mappingValue(nodeId, section, key);
     if (isObject(current) && current.$default) {
       current.$default[0] = raw;
