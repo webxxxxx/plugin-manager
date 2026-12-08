@@ -1,0 +1,62 @@
+{
+  "ir": "flow/2.0",
+  "id": "demo",
+  "version": "1.0.0",
+  "contract": {
+    "input": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "url"
+      ]
+    }
+  },
+  "interface": {
+    "capability": {
+      "name": "run",
+      "entry": "fetch",
+      "output": "summary"
+    }
+  },
+  "graph": {
+    "nodes": [
+      {
+        "id": "fetch",
+        "kind": "task",
+        "in": {
+          "url": {
+            "$from": "/input/url"
+          }
+        },
+        "uses": "http.get@1"
+      },
+      {
+        "id": "summary",
+        "kind": "value",
+        "out": {
+          "title": {
+            "$from": "/nodes/fetch/out/title"
+          },
+          "note": {
+            "$default": [
+              {
+                "$from": "/input/url"
+              },
+              "n/a"
+            ]
+          }
+        }
+      }
+    ],
+    "edges": [
+      {
+        "from": "fetch",
+        "to": "summary"
+      }
+    ]
+  }
+}

@@ -57,9 +57,11 @@ fn queued(input: Value) -> RunQueued {
     }
 }
 
+type ReplyHandler = Box<dyn FnMut(&Value) -> Result<Value, CallError>>;
+
 struct FakeRouter {
     calls: Vec<(String, Value)>,
-    handler: Box<dyn FnMut(&Value) -> Result<Value, CallError>>,
+    handler: ReplyHandler,
 }
 
 impl FakeRouter {
