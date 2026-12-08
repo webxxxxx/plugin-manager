@@ -1017,7 +1017,10 @@ mod tests {
             ("POST", "/api/v1/trust/demo", "DELETE"),
             ("POST", "/api/v1/export/demo", "GET"),
             ("GET", "/api/v1/import", "POST"),
-            ("PATCH", "/api/v1/flows/logs", "GET, DELETE"),
+            // v4 控制面：PATCH 只命中 /flows/{id}（DELETE）；run 的动作路由
+            // 只有 POST，GET 是 405 而不是 404。
+            ("PATCH", "/api/v1/flows/demo", "DELETE"),
+            ("GET", "/api/v1/runs/r-1/submit", "POST"),
             ("POST", "/api/v1/blobs/demo", "GET"),
             ("GET", "/api/v1/blobs/uploads", "POST"),
             ("PATCH", "/api/v1/blobs/uploads/demo", "GET, DELETE"),
