@@ -59,6 +59,7 @@ fn node_succeeded(node: &str) -> EventKind {
         node: node.into(),
         attempt: 1,
         output: Some(json!({"ok": true})),
+        cached: false,
     })
 }
 
