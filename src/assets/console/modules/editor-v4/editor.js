@@ -584,9 +584,6 @@
         var path = JSON.parse(target.getAttribute('data-path') || '[]');
         var nodeValue = type === 'boolean' ? target.checked : target.value;
         setNode(target.getAttribute('data-node'), path, type, nodeValue);
-      } else if (action === 'toggle-code') {
-        state().toggleCode();
-        render();
       } else if (action === 'code-input') {
         if (state().applyCode(target.value)) {
           state().validate();
@@ -1293,6 +1290,12 @@
   };
   global.FlowV4EditorClose = close;
   global.FlowV4EditorExpressionHelp = expressionHelp;
+  global.FlowV4EditorToggleCode = function () {
+    if (!EDITOR || !EDITOR.state) return;
+    EDITOR.state.toggleCode();
+    render();
+  };
+
   global.FlowV4EditorSave = save;
   global.FlowV4EditorSaveToServer = saveToServer;
   global.FlowV4EditorOpenFile = openFile;
