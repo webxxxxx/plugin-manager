@@ -1,15 +1,23 @@
-/* ---- 编排 / 运行 page (#726/#793) -----------------------------------------
-   flow/2.0 控制台：编排页只有 flow 定义清单，运行记录是独立页签（运行页）。
-   两条页签在插件页之上共用同一条 shell；daemon 答不出 /api/v1/flows 时整组
-   页签隐藏，这个文件只画页面自己的东西。 */
+/* ---- 编排 page (#726/#793/#794) -------------------------------------------
+   flow/2.0 控制台：编排页内用「编排 / 运行」两个子页签切换定义清单与 run
+   记录，顶栏仍然只有 插件 / 编排。daemon 答不出 /api/v1/flows 时整组页签
+   隐藏，这个文件只画页面自己的东西。 */
 .topbar { flex:none; display:flex; align-items:center; gap:12px; padding:12px 28px 0; }
 .topbar .segmented { background:#f4f6fb; }
 .flow-error { flex:none; margin:14px 28px 0; padding:10px 12px; border:1px solid #f0cfcf; border-radius:10px; background:var(--danger-soft); color:#8f2f2f; font-size:12.5px; overflow-wrap:anywhere; }
-/* 两张列表各自整页滚动；.list-card 本来是定高、overflow:hidden 的 flex 列，
-   让 tablewrap 自己 flex 会把长列表截在卡片底边。 */
-#flowPage, #runPage { overflow-y:auto; }
+/* 编排卡片里的子页签：编排（定义）/ 运行（记录）。用下划线区分层级，不与
+   顶栏的 插件 / 编排 分段控件抢同一种视觉。 */
+.flow-subtabs { display:flex; align-items:center; gap:20px; flex:0 0 auto; }
+.flow-subtabs button { display:inline-flex; align-items:center; gap:6px; height:36px; padding:0; border:0; border-bottom:2px solid transparent; border-radius:0; background:none; color:var(--muted); font:inherit; font-size:15px; font-weight:650; cursor:pointer; box-shadow:none; }
+.flow-subtabs button:hover:not(:disabled) { background:none; color:var(--brand); filter:none; }
+.flow-subtabs button:active:not(:disabled) { transform:none; filter:none; }
+.flow-subtabs button.on { color:var(--text); border-bottom-color:var(--brand); }
+.flow-subtabs .count { background:var(--brand-soft); }
+/* 卡片整页滚动；.list-card 本来是定高、overflow:hidden 的 flex 列，长列表
+   交给这里滚动，而不是被截在卡片底边。 */
+#flowPage { overflow-y:auto; }
 /* 没有数据时空状态也不该吃掉整页高度。 */
-#flowPage #flowEmpty, #runPage #runEmpty { flex:none; padding:40px 20px; }
+#flowPage #flowEmpty, #flowPage #runEmpty { flex:none; padding:40px 20px; }
 /* 表格放弃插件列表的 720px 下限、收紧单元格，行内操作始终点得到。 */
 .tablewrap.flows, .tablewrap.runs { flex:none; overflow:visible; }
 .tablewrap.flows table { min-width:0; }
@@ -119,8 +127,14 @@
 .run-history-trigger { max-width:26ch; overflow:hidden; color:var(--muted); font-size:12px; text-overflow:ellipsis; white-space:nowrap; }
 .run-history-table .flow-actions { justify-content:flex-start; }
 
+@media (max-width: 900px) {
+  /* 子页签占一行，工具栏换到下一行；否则搜索框会把它挤出卡片。 */
+  #flowPage .catalog-bar { flex-wrap:wrap; }
+  #flowPage .catalog-controls { margin-left:0; width:100%; flex-wrap:wrap; }
+}
+
 @media (max-width: 760px) {
-  #runPage .catalog-controls { flex-wrap:wrap; }
+  .flow-subtabs { gap:16px; }
   .tablewrap.flows { overflow-x:auto; }
   .tablewrap.flows table { display:table; min-width:660px; }
   .tablewrap.flows td + td::before { content:none; }
