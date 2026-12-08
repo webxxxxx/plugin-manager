@@ -814,16 +814,23 @@ function run() {
     assert.ok(state.render().inspector.includes("展开子流"), "subflow inspector enters the child");
     assert.ok(state.render().canvas.includes('data-action="enter-subflow"'), "subflow canvas tool");
     const parentId = state.doc.doc.id;
+    const parentDirty = state.doc.dirty;
     state.enterSubflowDoc("child", {
       ir: "flow/2.0",
       id: "child",
       version: "1.0.0",
+      layout: null,
       contract: {},
       interface: {},
       graph: { nodes: [{ id: "inner", kind: "value" }], edges: [] }
     });
     assert.equal(state.doc.doc.id, "child", "active doc switched to the subflow");
     assert.equal(state.nodes().length, 1);
+    assert.equal(state.doc.dirty, false, "the subflow doc starts clean");
+    assert.ok(
+      !state.validate().some(function (item) { return item.code === "editor.layout"; }),
+      "layout:null is not an editor.layout error"
+    );
     assert.ok(state.render().canvas.includes('data-node="inner"'), "child graph is editable");
     assert.ok(state.render().canvas.includes("子流 child"), "breadcrumb shows the subflow");
     assert.ok(state.render().canvas.includes('data-action="back"'), "back entry while nested");
@@ -832,6 +839,7 @@ function run() {
     assert.equal(state.nodes().length, 2);
     assert.equal(state.leaveSubflow(), true);
     assert.equal(state.doc.doc.id, parentId, "parent doc restored");
+    assert.equal(state.doc.dirty, parentDirty, "entering/leaving does not dirty the parent");
     assert.ok(!state.render().canvas.includes('data-action="back"'), "no back entry at root");
   }
 
