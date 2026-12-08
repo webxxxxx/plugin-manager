@@ -139,12 +139,8 @@ enum NodePlan {
         binding: ResolvedBinding,
         policy: CompiledPolicy,
     },
-    Human {
-        node: HumanNode,
-    },
-    Wait {
-        node: WaitNode,
-    },
+    Human,
+    Wait,
 }
 
 type Prepared = BTreeMap<String, NodePlan>;
@@ -290,10 +286,11 @@ fn enter_running(
                 // 进程可能死在两次派发之间：没有未知副作用，直接继续。
                 return Ok(true);
             }
+            let unsafe_node = first_unsafe_in_flight(log.view(), doc, prepared);
             log.append(
                 EventKind::RunPaused(RunPaused {
                     reason: PauseReason::Interrupted,
-                    node: None,
+                    node: unsafe_node.clone(),
                     wait_id: None,
                     form: None,
                     deadline_ms: None,
@@ -301,7 +298,7 @@ fn enter_running(
                 }),
                 epoch_ms,
             )?;
-            if unsafe_in_flight(log.view(), doc, prepared) {
+            if unsafe_node.is_some() {
                 log.commit()?;
                 return Ok(false);
             }
@@ -370,12 +367,7 @@ fn human_timeout(
         .clone()
         .ok_or_else(|| EngineError::Invalid("wait_input 暂停没有节点".into()))?;
     let human = human_node(doc, &node)?;
-    let attempt = log
-        .view()
-        .nodes
-        .get(&node)
-        .map(|node| node.attempts)
-        .unwrap_or(1);
+    let attempt = view_attempt(log.view(), &node);
     match human.on_timeout {
         OnTimeout::Fail => {
             // 先结算节点，再由 `enter_running` 补 `run.resumed`；进程死在两者
@@ -442,12 +434,7 @@ fn settle_wait(
     duration_ms: u64,
     epoch_ms: u64,
 ) -> Result<(), EngineError> {
-    let attempt = log
-        .view()
-        .nodes
-        .get(node)
-        .map(|node| node.attempts)
-        .unwrap_or(1);
+    let attempt = view_attempt(log.view(), node);
     log.append(
         EventKind::NodeSucceeded(NodeSucceeded {
             node: node.to_string(),
@@ -462,6 +449,14 @@ fn settle_wait(
 }
 
 fn paused_node_is_settled(view: &RunView) -> bool {
+    // 只有 human / wait 的暂停会因为节点结算而继续；interrupted 的 pause_node
+    // 只是给 UI 的落点，不能拿它判断「可以恢复」。
+    if !matches!(
+        view.pause_reason,
+        Some(PauseReason::WaitInput | PauseReason::Wait)
+    ) {
+        return false;
+    }
     view.pause_node.as_ref().is_some_and(|node| {
         view.nodes
             .get(node)
@@ -479,11 +474,16 @@ fn in_flight(view: &RunView) -> Vec<&String> {
 
 /// in-flight 里有没有不能自动重派发的节点。
 fn unsafe_in_flight(view: &RunView, doc: &FlowDoc, prepared: &Prepared) -> bool {
+    first_unsafe_in_flight(view, doc, prepared).is_some()
+}
+
+/// 第一个不能自动重派发的 in-flight 节点；暂停事件用它给 UI 一个落点。
+fn first_unsafe_in_flight(view: &RunView, doc: &FlowDoc, prepared: &Prepared) -> Option<String> {
     in_flight(view)
         .into_iter()
-        .any(|id| match prepared.get(id) {
+        .find(|id| match prepared.get(*id) {
             Some(NodePlan::Task { binding, .. }) => !binding.retry_safe(),
-            Some(NodePlan::Value | NodePlan::Human { .. } | NodePlan::Wait { .. }) => false,
+            Some(NodePlan::Value | NodePlan::Human | NodePlan::Wait) => false,
             None => match find_node(doc, id) {
                 // 子流的结果在另一条 run 里，未知即不安全；区域/递归本身幂等，
                 // body 里不安全的 started 节点会各自出现在 in-flight 里。
@@ -492,6 +492,7 @@ fn unsafe_in_flight(view: &RunView, doc: &FlowDoc, prepared: &Prepared) -> bool 
                 _ => true,
             },
         })
+        .cloned()
 }
 
 /// 起跑到下一次暂停或终态；调用前 run 必须是 `running`。
@@ -587,14 +588,21 @@ pub fn submit<R: CapabilityRouter>(
         .pause_node
         .clone()
         .ok_or_else(|| stale_wait(wait_id, "暂停没有节点"))?;
+    if view
+        .nodes
+        .get(&node_id)
+        .is_some_and(|node| node.state != NodeState::Started)
+    {
+        // 崩溃窗口：提交已写 node.succeeded、run.resumed 还没写。补 resume 后
+        // 继续，重复投递不会再次执行，也不再报「节点不在 started」。
+        log.append(EventKind::RunResumed, env.epoch_ms)?;
+        log.commit()?;
+        return drive(log, doc, plan, router, env);
+    }
     let human = human_node(doc, &node_id)?;
     form::check(&human.form.schema, &values).map_err(EngineError::Rejected)?;
     let output = human_output(doc, human, &view, &values)?;
-    let attempt = view
-        .nodes
-        .get(&node_id)
-        .map(|node| node.attempts)
-        .unwrap_or(1);
+    let attempt = view_attempt(&view, &node_id);
     log.append(
         EventKind::NodeSucceeded(NodeSucceeded {
             node: node_id,
@@ -646,6 +654,16 @@ pub fn signal<R: CapabilityRouter>(
         .pause_node
         .clone()
         .ok_or_else(|| stale_wait(wait_id, "暂停没有节点"))?;
+    if view
+        .nodes
+        .get(&node_id)
+        .is_some_and(|node| node.state != NodeState::Started)
+    {
+        // 同 submit：信号已结算但 run.resumed 未写时补 resume。
+        log.append(EventKind::RunResumed, env.epoch_ms)?;
+        log.commit()?;
+        return drive(log, doc, plan, router, env);
+    }
     let wait = wait_node(doc, &node_id)?;
     let WaitFor::Signal { signal } = &wait.wait_for else {
         return Err(stale_wait(wait_id, "这次等待不是信号"));
@@ -656,11 +674,7 @@ pub fn signal<R: CapabilityRouter>(
             &format!("信号名不是 {}", view.signal.clone().unwrap_or_default()),
         ));
     }
-    let attempt = view
-        .nodes
-        .get(&node_id)
-        .map(|node| node.attempts)
-        .unwrap_or(1);
+    let attempt = view_attempt(&view, &node_id);
     log.append(
         EventKind::NodeSucceeded(NodeSucceeded {
             node: node_id,
@@ -675,6 +689,9 @@ pub fn signal<R: CapabilityRouter>(
 }
 
 /// 操作员对 `paused(interrupted)` 里的 in-flight 节点做裁决。
+///
+/// `output` 的 `None` 表示调用方没带值（`success` 会拒绝）；显式 `null` 是
+/// `Some(Value::Null)`，可以合法结算。
 #[allow(clippy::too_many_arguments)]
 pub fn recover<R: CapabilityRouter>(
     log: &mut RunLog,
@@ -757,6 +774,10 @@ fn stale_wait(wait_id: &str, detail: &str) -> EngineError {
         class: "stale_wait".into(),
         detail: format!("{wait_id}: {detail}"),
     })
+}
+
+fn view_attempt(view: &RunView, node: &str) -> u32 {
+    view.nodes.get(node).map(|node| node.attempts).unwrap_or(1)
 }
 
 /// 绑定来源：`run.bound` 优先；只有 `queued` 才重新解析。
@@ -933,12 +954,7 @@ fn prepare_graph(
                         detail: format!("节点 {} 的 form.schema：{detail}", human.common.id),
                     })
                 })?;
-                nodes.insert(
-                    node.id().to_string(),
-                    NodePlan::Human {
-                        node: human.clone(),
-                    },
-                );
+                nodes.insert(node.id().to_string(), NodePlan::Human);
             }
             Node::Wait(wait) => {
                 if iterative {
@@ -947,7 +963,7 @@ fn prepare_graph(
                         wait.common.id
                     )));
                 }
-                nodes.insert(node.id().to_string(), NodePlan::Wait { node: wait.clone() });
+                nodes.insert(node.id().to_string(), NodePlan::Wait);
             }
             Node::Region(region) => {
                 if region.parallel.is_some() {

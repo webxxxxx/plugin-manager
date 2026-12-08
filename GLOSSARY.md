@@ -240,7 +240,7 @@ _Avoid_: 内存估算、容量模型、OOM 防护
 _Avoid_: 错误码、错误信息、异常
 
 **人工闸门（Human gate）**:
-step 的 `gate: true`：派发该 step 之前整条 run 进入 `paused`，控制面 `flow.approve <run> [--note]` 批准后只放过一次。暂停不占 `flow_max_runs` 名额、不计入 `flow_max_run_secs`；`flow_pause_timeout_secs` 到期按取消处理；daemon 重启时暂停中的 run 与运行中一样标 failed。暂停只停新派发，已派发的调用让其结算完。
+step 的 `gate: true`：派发该 step 之前整条 run 进入 `paused`，控制面 `flow.approve <run> [--note]` 批准后对该节点持续有效（v4 只在该节点首次派发前停一次）。暂停不占 `flow_max_runs` 名额、不计入 `flow_max_run_secs`；`flow_pause_timeout_secs` 到期按取消处理。daemon 重启时暂停中的 run 保持暂停（v4；见 [ADR-0061](docs/adr/0061-human-wait-and-recovery.md)），运行中 run 的未知 in-flight 按 effect/idempotent 分流。暂停只停新派发，已派发的调用让其结算完。
 
 **暂停（Paused）**:
 gate 等待中的 run 状态；不占 `flow_max_runs` 名额、不计墙钟，`flow.approve` 后回 `running`，`flow_pause_timeout_secs` 到期按取消处理。v4 的暂停 reason 是 `gate` / `wait_input` / `wait` / `interrupted`，见 [ADR-0061](docs/adr/0061-human-wait-and-recovery.md)。

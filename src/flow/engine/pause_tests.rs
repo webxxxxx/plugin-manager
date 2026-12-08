@@ -11,9 +11,11 @@ use crate::flow::binding::ResolvedBinding;
 use crate::flow::compile::{self, Plan};
 use crate::flow::doc::{Effect, FlowDoc};
 use crate::flow::engine::{
-    approve, cancel, drive, recover, signal, submit, Cancel, Drive, EngineError,
+    approve, cancel, drive, recover, signal, submit, Cancel, Drive, EngineError, FlowCatalog,
 };
-use crate::flow::event::{EventKind, NodeStarted, RecoveryAction, RunBound, RunQueued};
+use crate::flow::event::{
+    EventKind, NodeStarted, NodeSucceeded, RecoveryAction, RunBound, RunQueued,
+};
 use crate::flow::journal::{FsyncMode, JournalConfig, JournalLimit, JournalStore, OnExceed};
 use crate::flow::policy::{CallCache, Clock};
 use crate::flow::provider::stub::{decl, ScriptedProvider};
@@ -980,4 +982,265 @@ fn a_view_projection_keeps_the_pause_ledger() {
     assert_eq!(view.status, RunStatus::Succeeded);
     assert!(view.closed_waits.contains("ask#1"));
     assert!(view.approved.is_empty());
+}
+
+#[test]
+fn wait_and_gate_inside_an_iterative_body_are_rejected_too() {
+    for node in [
+        json!({"id": "w", "kind": "wait", "for": {"duration_ms": 1_000}}),
+        json!({"id": "g", "kind": "task", "uses": "echo@1", "policy": {"gate": true}}),
+    ] {
+        let (doc, plan) = doc(
+            json!([{
+                "id": "loop",
+                "kind": "region",
+                "mode": "loop",
+                "until": {"$from": "/state/done"},
+                "body": {"nodes": [node], "edges": []}
+            }]),
+            json!([]),
+        );
+        let dir = TempDir::new();
+        let store = JournalStore::new(&dir.0, config());
+        let mut log = run_log(&store, Some(bindings(&[("echo@1", "test:echo")])));
+        let mut set = ProviderSet::new();
+        set.insert(ScriptedProvider::replying(echo(), json!({})));
+        let mut clock = FakeClock::new(AT);
+        let mut cache = CallCache::new();
+        let mut env = Drive::new(&mut clock, &mut cache, AT);
+        let error = drive(&mut log, &doc, &plan, &mut set, &mut env).expect_err("rejected");
+        match error {
+            EngineError::Unsupported(detail) => assert!(detail.contains("帧坐标"), "{detail}"),
+            other => panic!("unexpected: {other:?}"),
+        }
+    }
+}
+
+#[derive(Default)]
+struct Catalog {
+    flows: BTreeMap<String, FlowDoc>,
+}
+
+impl FlowCatalog for Catalog {
+    fn resolve(&self, flow: &str, _version: Option<&str>) -> Option<FlowDoc> {
+        self.flows.get(flow).cloned()
+    }
+}
+
+#[test]
+fn a_subflow_target_with_a_pause_node_is_rejected_at_the_parent_start() {
+    let (child, _) = doc(json!([human(None, None, "fail")]), json!([]));
+    let mut catalog = Catalog::default();
+    catalog.flows.insert("child".into(), child);
+    let (doc, plan) = doc(
+        json!([{"id": "s", "kind": "subflow", "flow": "child"}]),
+        json!([]),
+    );
+    let dir = TempDir::new();
+    let store = JournalStore::new(&dir.0, config());
+    let mut log = run_log(&store, None);
+    let mut set = ProviderSet::new();
+    let mut clock = FakeClock::new(AT);
+    let mut cache = CallCache::new();
+    let mut env = Drive::new(&mut clock, &mut cache, AT);
+    env.catalog = Some(&catalog);
+    let error = drive(&mut log, &doc, &plan, &mut set, &mut env).expect_err("rejected");
+    match error {
+        EngineError::Unsupported(detail) => assert!(detail.contains("跨 run 暂停"), "{detail}"),
+        other => panic!("unexpected: {other:?}"),
+    }
+}
+
+#[test]
+fn a_crashed_subflow_is_unsafe_and_waits_for_a_decision() {
+    let (child, _) = doc(json!([{"id": "c", "kind": "value", "out": {}}]), json!([]));
+    let mut catalog = Catalog::default();
+    catalog.flows.insert("child".into(), child);
+    let (doc, plan) = doc(
+        json!([{"id": "s", "kind": "subflow", "flow": "child"}]),
+        json!([]),
+    );
+    let dir = TempDir::new();
+    let store = JournalStore::new(&dir.0, config());
+    {
+        let mut log = run_log(&store, None);
+        log.append(EventKind::RunStarted, AT).expect("started");
+        log.append(
+            EventKind::NodeStarted(NodeStarted {
+                node: "s".into(),
+                attempt: 1,
+                admission: None,
+            }),
+            AT,
+        )
+        .expect("in flight");
+        log.commit().expect("commit");
+    }
+    let mut log = open(&store);
+    let mut set = ProviderSet::new();
+    let mut clock = FakeClock::new(AT);
+    let mut cache = CallCache::new();
+    let mut env = Drive::new(&mut clock, &mut cache, AT);
+    env.catalog = Some(&catalog);
+    let view = drive(&mut log, &doc, &plan, &mut set, &mut env).expect("triage");
+    assert_eq!(view.status, RunStatus::Paused);
+    assert_eq!(view.pause_reason, Some(PauseReason::Interrupted));
+    assert_eq!(view.pause_node.as_deref(), Some("s"));
+
+    let view = recover(
+        &mut log,
+        &doc,
+        &plan,
+        &mut set,
+        &mut env,
+        "s",
+        RecoveryAction::Fail,
+        None,
+        None,
+    )
+    .expect("fail");
+    assert_eq!(view.status, RunStatus::Failed);
+    assert_eq!(view.nodes["s"].state, NodeState::Failed);
+}
+
+#[test]
+fn a_paused_wait_survives_a_reopen() {
+    let (doc, plan) = wait_doc(json!({"duration_ms": 5_000}));
+    let dir = TempDir::new();
+    let store = JournalStore::new(&dir.0, config());
+    {
+        let mut log = run_log(&store, None);
+        let mut set = ProviderSet::new();
+        let mut clock = FakeClock::new(AT);
+        let mut cache = CallCache::new();
+        let mut env = Drive::new(&mut clock, &mut cache, AT);
+        drive(&mut log, &doc, &plan, &mut set, &mut env).expect("pause");
+    }
+    let mut log = open(&store);
+    let mut set = ProviderSet::new();
+    let mut clock = FakeClock::new(AT);
+    let now = clock.handle();
+    let mut cache = CallCache::new();
+    let mut env = Drive::new(&mut clock, &mut cache, AT);
+    let view = drive(&mut log, &doc, &plan, &mut set, &mut env).expect("still paused");
+    assert_eq!(view.status, RunStatus::Paused);
+    now.set(AT + 5_000);
+    let view = drive(&mut log, &doc, &plan, &mut set, &mut env).expect("wake");
+    assert_eq!(view.status, RunStatus::Succeeded);
+    assert_eq!(view.nodes["w"].output, Some(json!({"waited_ms": 5_000})));
+}
+
+#[test]
+fn a_submission_that_crashed_before_resume_is_idempotent() {
+    let (doc, plan) = doc(json!([human(None, None, "fail")]), json!([]));
+    let dir = TempDir::new();
+    let store = JournalStore::new(&dir.0, config());
+    {
+        let mut log = run_log(&store, None);
+        let mut set = ProviderSet::new();
+        let mut clock = FakeClock::new(AT);
+        let mut cache = CallCache::new();
+        let mut env = Drive::new(&mut clock, &mut cache, AT);
+        drive(&mut log, &doc, &plan, &mut set, &mut env).expect("pause");
+        // 模拟进程死在 node.succeeded 与 run.resumed 之间。
+        log.append(
+            EventKind::NodeSucceeded(NodeSucceeded {
+                node: "ask".into(),
+                attempt: 1,
+                output: Some(json!({"ok": true})),
+                cached: false,
+            }),
+            AT,
+        )
+        .expect("submitted");
+        log.commit().expect("commit");
+    }
+    let mut log = open(&store);
+    assert_eq!(log.view().status, RunStatus::Paused);
+    assert!(log.view().closed_waits.is_empty());
+    let mut set = ProviderSet::new();
+    let mut clock = FakeClock::new(AT);
+    let mut cache = CallCache::new();
+    let mut env = Drive::new(&mut clock, &mut cache, AT);
+    let view = submit(
+        &mut log,
+        &doc,
+        &plan,
+        &mut set,
+        &mut env,
+        "ask#1",
+        json!({"ok": false}),
+    )
+    .expect("duplicate after crash");
+    assert_eq!(view.status, RunStatus::Succeeded);
+    assert_eq!(view.nodes["ask"].output, Some(json!({"ok": true})));
+    let submissions = log
+        .view()
+        .nodes
+        .values()
+        .filter(|node| node.state == NodeState::Succeeded)
+        .count();
+    assert_eq!(submissions, 1);
+}
+
+#[test]
+fn recover_success_accepts_an_explicit_null_output() {
+    let (doc, plan) = doc(
+        json!([{"id": "t", "kind": "task", "uses": "echo@1"}]),
+        json!([]),
+    );
+    let dir = TempDir::new();
+    let store = JournalStore::new(&dir.0, config());
+    bound_and_in_flight(&store, "test:send", Effect::Write, false, &["t"]);
+    let mut log = open(&store);
+    let mut set = ProviderSet::new();
+    let mut clock = FakeClock::new(AT);
+    let mut cache = CallCache::new();
+    let mut env = Drive::new(&mut clock, &mut cache, AT);
+    drive(&mut log, &doc, &plan, &mut set, &mut env).expect("triage");
+    let view = recover(
+        &mut log,
+        &doc,
+        &plan,
+        &mut set,
+        &mut env,
+        "t",
+        RecoveryAction::Success,
+        Some(Value::Null),
+        None,
+    )
+    .expect("success");
+    assert_eq!(view.status, RunStatus::Succeeded);
+    assert_eq!(view.nodes["t"].output, Some(Value::Null));
+}
+
+#[test]
+fn a_sequence_region_crashed_mid_body_is_redispatched() {
+    let (doc, plan) = doc(
+        json!([{
+            "id": "reg",
+            "kind": "region",
+            "mode": "sequence",
+            "body": {
+                "nodes": [{"id": "t", "kind": "task", "uses": "echo@1"}],
+                "edges": []
+            }
+        }]),
+        json!([]),
+    );
+    let dir = TempDir::new();
+    let store = JournalStore::new(&dir.0, config());
+    bound_and_in_flight(&store, "test:echo", Effect::Read, true, &["reg", "t"]);
+    let mut log = open(&store);
+    let provider = ScriptedProvider::replying(echo(), json!({"ok": true}));
+    let calls = provider.calls();
+    let mut set = ProviderSet::new();
+    set.insert(provider);
+    let mut clock = FakeClock::new(AT);
+    let mut cache = CallCache::new();
+    let mut env = Drive::new(&mut clock, &mut cache, AT);
+    let view = drive(&mut log, &doc, &plan, &mut set, &mut env).expect("resume");
+    assert_eq!(view.status, RunStatus::Succeeded);
+    assert_eq!(calls.borrow().len(), 1);
+    assert_eq!(view.nodes["t"].attempts, 2);
 }

@@ -42,6 +42,7 @@ HTTP/CLI/console；P3 只交付引擎与事件的语义 seam，transport 由注�
 ```
 
 - `node`：停在哪个节点；gate 也记，但 gate 不写 `node.started`（还没派发）。
+  `interrupted` 时是第一个未裁决的不安全节点，只作为 UI 落点，不限制裁决顺序。
 - `wait_id`：本次暂停的一次性令牌，`<node>#<attempt>`；gate 用 `<node>#gate`。
   它同时是提交的幂等键，不是可解析的复合结构。
 - `deadline_ms`：绝对毫秒；human 取 `timeout_secs`，wait 取 `duration_ms`。
@@ -50,8 +51,9 @@ HTTP/CLI/console；P3 只交付引擎与事件的语义 seam，transport 由注�
 
 `RunView` 镜像这些字段，并保留两份派生态：
 
-- `approved: {node id}`：gate 已批准过的节点。批准一次后，同一节点后续重试/
-  轮次/重跑不再暂停（一次批准只放行该节点的首次派发）。
+- `approved: {node id}`：gate 已批准过的节点。批准一次对该节点持续有效：
+  只在该节点第一次派发前停一次，后续重试不再暂停（迭代 body 里的 gate 在
+  P3 直接拒绝，见 §8）。
 - `closed_waits: {wait_id}`：已消费的暂停令牌。提交/批准/信号/超时/取消都会
   关闭当前令牌，用于幂等判定。
 
@@ -63,7 +65,7 @@ HTTP/CLI/console；P3 只交付引擎与事件的语义 seam，transport 由注�
 - `wait`：写 `node.started` → 写 `run.paused(wait)`（`duration_ms` 给
   `deadline_ms`，`signal` 给 `signal`），返回视图。
 - gate：只写 `run.paused(gate)`，不写 `node.started`；批准后节点按正常路径
-  第一次派发，attempt 从 1 开始。
+  第一次派发，attempt 从 1 开始。一次批准对该节点持续有效。
 
 提交 / 信号 / 到时 / 超时都在暂停节点上写 `node.succeeded` 或 `node.failed`，
 再让引擎驱动：`run_graph` 的 seed 把已结算节点当既有结果，未结算的 Started
@@ -88,6 +90,9 @@ signal(<run>, <wait_id>, <payload>)  wait 信号
   `stale_wait`；run 不在对应暂停态时拒绝 `not_paused`。
 - 首次提交获胜：同一 `wait_id` 的后续投递即使带不同值也不再执行。幂等键在暂停
   时发给调用方，调用方负责重试同一个键；换值要等下一次暂停（新的 `wait_id`）。
+- 崩溃窗口也按同一令牌收口：提交已经写了 `node.succeeded`、`run.resumed` 还没写
+  时，下一次 `submit`/`signal` 看到暂停节点已结算，先补 `run.resumed` 再继续；
+  同一条提交重复投递只返回当前视图。
 - human 的 `values` 先按 `form.schema` 校验，再按节点的 `out` 映射求值：
   作用域是 run 的 `/input`、`/params`、`/const`、`/nodes/<id>/out` 加
   `/reply`（提交值）。没有 `out` 时节点输出就是 `values`。
@@ -115,9 +120,13 @@ signal(<run>, <wait_id>, <payload>)  wait 信号
 
 `human.timeout_secs` 到期时按 `on_timeout` 处理：
 
-- `fail`：先 `run.resumed`（关闭暂停），再写 `node.failed(timeout)`，run 按
-  既有 `on_error` / 失败边继续；
+- `fail`：在暂停态直接写 `node.failed(timeout)`；下一次 `drive` 看到暂停节点
+  已结算，补 `run.resumed`，run 按既有 `on_error` / 失败边继续；
 - `cancel`：直接写 `run.cancelled(reason: "human timeout")`，run 落终态。
+
+`node.failed` 允许在 `paused(wait_input | wait)` 里写，正是为了「先结算节点、
+再补 resume」这个顺序：进程死在两者之间时，重启后的 `drive` 看到暂停节点已
+结算仍能继续。`run.resumed` 自己不会在暂停态被写。
 
 P0 的校验器原来只允许 `on_timeout: fail`；P3 实现 `cancel` 后两个值都合法，
 Rust 与编辑器本地校验同步放开。

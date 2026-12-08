@@ -194,10 +194,12 @@
       } else if (action === 'recover-wait') {
         var recoverWrap = target.closest('.fv4-pause');
         var output = jsonValue(recoverWrap && recoverWrap.querySelector('[data-role="recover-output"]'));
+        var nodeInput = recoverWrap && recoverWrap.querySelector('[data-role="recover-node"]');
         var pause = state().run.pause;
-        if (output.ok && pause && pause.node) {
+        var recoverNode = (nodeInput && nodeInput.value) || (pause && pause.node);
+        if (output.ok && recoverNode) {
           state().recoverRun(
-            pause.node,
+            recoverNode,
             target.getAttribute('data-recover') || 'retry',
             output.value
           );

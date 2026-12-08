@@ -82,6 +82,21 @@
         }
         if (!hit) return '字段 ' + name + ' 不在允许的取值里';
       }
+      if (Object.prototype.hasOwnProperty.call(field, 'const') && JSON.stringify(field.const) !== JSON.stringify(value)) {
+        return '字段 ' + name + ' 必须等于 ' + JSON.stringify(field.const);
+      }
+      if (typeof value === 'string') {
+        if (typeof field.minLength === 'number' && value.length < field.minLength) return '字段 ' + name + ' 太短';
+        if (typeof field.maxLength === 'number' && value.length > field.maxLength) return '字段 ' + name + ' 太长';
+      }
+      if (typeof value === 'number') {
+        if (typeof field.minimum === 'number' && value < field.minimum) return '字段 ' + name + ' 小于最小值';
+        if (typeof field.maximum === 'number' && value > field.maximum) return '字段 ' + name + ' 大于最大值';
+      }
+      if (Array.isArray(value)) {
+        if (typeof field.minItems === 'number' && value.length < field.minItems) return '字段 ' + name + ' 项太少';
+        if (typeof field.maxItems === 'number' && value.length > field.maxItems) return '字段 ' + name + ' 项太多';
+      }
     }
     return null;
   }
@@ -650,6 +665,36 @@
       this.running = false;
     }
     return this;
+  };
+
+  /// 崩溃恢复里还没裁决的节点：从当前 run 事件流推导；事件流从
+  /// `run.paused(interrupted)` 开始时退回暂停事件给的落点。
+  FlowV4EditorState.prototype.pendingNodes = function () {
+    var started = {};
+    var order = [];
+    (this.run.events || []).forEach(function (event) {
+      var type = eventType(event);
+      var payload = eventPayload(event);
+      if (!payload || !payload.node) return;
+      if (type === 'node.started') {
+        if (!started[payload.node]) order.push(payload.node);
+        started[payload.node] = true;
+      } else if (
+        type === 'node.succeeded' ||
+        type === 'node.failed' ||
+        type === 'node.skipped' ||
+        type === 'node.recovered'
+      ) {
+        started[payload.node] = false;
+      }
+    });
+    var pending = order.filter(function (id) {
+      return started[id];
+    });
+    if (!pending.length && this.run.pause && this.run.pause.node) {
+      pending.push(this.run.pause.node);
+    }
+    return pending;
   };
 
   function pauseMessage(pause) {

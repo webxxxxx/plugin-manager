@@ -783,7 +783,7 @@
     );
   }
 
-  function pausePanel(pause) {
+  function pausePanel(pause, state) {
     var node = '';
     if (pause.node) {
       node =
@@ -825,9 +825,30 @@
       );
     }
     if (pause.reason === 'interrupted') {
+      var pending = state && typeof state.pendingNodes === 'function' ? state.pendingNodes() : [];
+      var picker = pending.length
+        ? '<select data-role="recover-node">' +
+          pending
+            .map(function (id) {
+              return (
+                '<option value="' +
+                attr(id) +
+                '"' +
+                (id === pause.node ? ' selected' : '') +
+                '>' +
+                esc(id) +
+                '</option>'
+              );
+            })
+            .join('') +
+          '</select>'
+        : '<input type="text" data-role="recover-node" placeholder="节点 id" value="' +
+          attr(pause.node || '') +
+          '">';
       return (
         '<div class="fv4-pause">' +
         head +
+        picker +
         '<div class="fv4-pause-hint">未知副作用：重试、判失败，或用 output 直接结算</div>' +
         '<textarea data-role="recover-output" placeholder="success 的 output（JSON，可空）"></textarea>' +
         '<button type="button" class="ghost fv4-mini" data-action="recover-wait" data-recover="retry">重试</button>' +
@@ -859,7 +880,7 @@
       ' ' +
       cancel +
       '</div>' +
-      (run.pause ? pausePanel(run.pause) : '') +
+      (run.pause ? pausePanel(run.pause, state) : '') +
       (run.error ? '<pre class="fv4-error">' + esc(run.error.detail || run.error) + '</pre>' : '') +
       (run.output !== undefined
         ? '<pre class="fv4-output">' + esc(JSON.stringify(run.output, null, 2)) + '</pre>'

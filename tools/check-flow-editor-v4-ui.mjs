@@ -212,9 +212,50 @@ function run() {
     // interrupted：success 必须带 output；retry/fail 不带。
     html = pause("interrupted", { node: human.id });
     assert.ok(html.includes('data-action="recover-wait"'));
+    assert.ok(html.includes('data-role="recover-node"'), "recover picker");
     assert.equal(state.recoverRun(human.id, "success", undefined), false);
     assert.equal(state.recoverRun(human.id, "retry"), true);
     assert.deepEqual(plain(calls[3]), ["recover", human.id, "retry", null]);
+
+    // 未裁决节点从事件流推导；暂停事件没带 node 时也能选。
+    state.run.events = [
+      { type: "node.started", payload: { node: "a" } },
+      { type: "node.started", payload: { node: "b" } },
+      { type: "node.succeeded", payload: { node: "a" } }
+    ];
+    assert.deepEqual(plain(state.pendingNodes()), ["b"]);
+
+    // 表单子集与引擎一致：const / minimum / minItems 也拦。
+    const subset = newState();
+    const subsetCalls = [];
+    subset.startRun({
+      start: function () {},
+      submit: function (waitId, values) {
+        subsetCalls.push(values);
+      }
+    });
+    subset.run = {
+      status: "paused",
+      events: [],
+      activeNode: null,
+      failedNode: null,
+      pause: {
+        reason: "wait_input",
+        wait_id: "w",
+        form: {
+          type: "object",
+          properties: {
+            n: { type: "integer", minimum: 2 },
+            tag: { const: "x" },
+            list: { type: "array", minItems: 1 }
+          }
+        }
+      }
+    };
+    assert.equal(subset.submitRun({ n: 1 }), false);
+    assert.equal(subset.submitRun({ n: 2, tag: "x", list: [] }), false);
+    assert.equal(subset.submitRun({ n: 2, tag: "y", list: [1] }), false);
+    assert.equal(subset.submitRun({ n: 2, tag: "x", list: [1] }), true);
 
     // 取消。
     assert.equal(state.cancelRun(), true);
