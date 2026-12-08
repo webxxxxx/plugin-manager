@@ -3353,6 +3353,9 @@ const CHECKS = [
       if (!/<button[^>]*id="pageFlows"[^>]*onclick="setPage\('flows'\)"/.test(page)) {
         throw new Error("the 编排 tab does not open the flows page");
       }
+      if (/id="pageRuns"/.test(page)) {
+        throw new Error("运行 is a top-level page tab instead of a 编排 sub-tab");
+      }
       const probe = functionBody(page, "probeOrchestration");
       if (!probe.includes("'/api/v1/flows'")) {
         throw new Error("the tab is shown without asking the daemon whether it has orchestration");
@@ -3363,7 +3366,7 @@ const CHECKS = [
       if (!functionBody(page, "setPage").includes("FLOW_AVAILABLE !== true")) {
         throw new Error("the flows page opens even when the daemon has no orchestration");
       }
-      return "the 编排 tab appears only after /api/v1/flows answers; a 404 keeps it hidden";
+      return "the 编排 tab appears only after /api/v1/flows answers; a 404 keeps it hidden and 运行 stays a sub-tab";
     },
     mutate(page) {
       return page.replace(
@@ -3509,10 +3512,13 @@ const CHECKS = [
         }
       }
       const create = functionBody(page, "openFlowCompose");
-      for (const needle of ["openV4Editor(emptyFlowDoc(id, version), {})", "[A-Za-z0-9._-]{0,63}"]) {
+      for (const needle of ["closeFlowAdd()", "openV4Editor(emptyFlowDoc('', '0.1.0'), {})"]) {
         if (!create.includes(needle)) {
           throw new Error("creating a flow no longer opens the v4 editor with a flow/2.0 document: " + needle);
         }
+      }
+      if (create.includes("openDialog(")) {
+        throw new Error("新建 flow still asks for id/version before opening the editor");
       }
       const entry = functionBody(page, "openV4Editor");
       // 编辑器全局入口必须带参数转交；页面只走这一个入口，不再有
@@ -4026,24 +4032,42 @@ const CHECKS = [
     },
   },
   {
-    id: "flow-toolbar-restores-logs-and-clear",
+    id: "flow-toolbar-keeps-logs-and-runs-toolbar-clears",
     run(page) {
-      // P4 只换执行引擎：旧页工具栏的「日志」「清空数据」都还在，且入口
-      // 与旧页一样挂在 catalog-controls 里。
+      // 「日志」跟着编排页；「清空数据」只作用于运行记录，跟着运行页。
       if (!page.includes("function openFlowLogs(")) {
         throw new Error("the toolbar 日志 button points at a missing global.openFlowLogs");
       }
-      const controls = page.indexOf('class="catalog-controls"');
-      const table = page.indexOf('id="flowTableWrap"', controls);
+      const controls = page.indexOf('id="flowToolsFlows"');
+      const table = page.indexOf('id="flowToolsRuns"', controls);
       if (controls < 0 || table < 0) {
-        throw new Error("the flow toolbar or the definition table is gone");
+        throw new Error("the 编排 toolbar or the 运行 toolbar is gone");
       }
       const tools = page.slice(controls, table);
+      for (const needle of ['id="flowRefresh"', 'id="flowQuery"', 'id="flowAdd"']) {
+        if (!tools.includes(needle)) throw new Error("the 编排 toolbar lost " + needle);
+      }
       if (!/<button[^>]*id="flowLogsOpen"[^>]*onclick="openFlowLogs\(\)"/.test(tools)) {
         throw new Error("the toolbar lost the 日志 button");
       }
-      if (!/<button[^>]*id="flowRunsClear"[^>]*onclick="clearAllRuns\(\)"/.test(tools)) {
-        throw new Error("the toolbar lost the 清空数据 button");
+      if (tools.includes('id="flowRunsClear"')) {
+        throw new Error("the 清空数据 button sits on the 编排 toolbar instead of the 运行 sub-tab");
+      }
+      // 运行子页签的工具栏：按流筛选 / 清空数据 / 刷新。
+      const runControls = page.indexOf('id="flowToolsRuns"');
+      const runTable = page.indexOf('id="runTableWrap"', runControls);
+      if (runControls < 0 || runTable < 0) {
+        throw new Error("the 运行 sub-tab has no toolbar of its own");
+      }
+      if (runControls < page.indexOf('id="flowPage"')) {
+        throw new Error("the 运行 toolbar left the 编排 card");
+      }
+      const runTools = page.slice(runControls, runTable);
+      for (const needle of ['id="runFlowFilter"', 'id="runRefresh"']) {
+        if (!runTools.includes(needle)) throw new Error("the 运行 toolbar lost " + needle);
+      }
+      if (!/<button[^>]*id="flowRunsClear"[^>]*onclick="clearAllRuns\(\)"/.test(runTools)) {
+        throw new Error("the 运行 toolbar lost the 清空数据 button");
       }
       const clear = functionBody(page, "clearAllRuns");
       for (const needle of [
@@ -4061,7 +4085,7 @@ const CHECKS = [
       ]) {
         if (!report.includes(needle)) throw new Error("清空数据反馈 lost " + needle);
       }
-      return "the toolbar keeps 日志 (openFlowLogs) and 清空数据 (DELETE /api/v1/runs, deleted/skipped feedback)";
+      return "the 编排 toolbar keeps 日志 and the 运行 sub-tab keeps 清空数据 (DELETE /api/v1/runs, deleted/skipped feedback)";
     },
     mutate(page) {
       return page.replace(
@@ -4096,6 +4120,9 @@ const CHECKS = [
       for (const needle of ["flowRunAction(flow.id)", "actFlowRuns(flow, runAction)", "openRunHistory(flow.id)"]) {
         if (!row.includes(needle)) throw new Error("the flow row lost " + needle);
       }
+      if (row.includes("label: '只看这个流的运行'")) {
+        throw new Error("the flow row still carries the duplicate history action");
+      }
       return "the row 暂停/恢复 batches every running (or manually paused) run and reports per-run results";
     },
     mutate(page) {
@@ -4110,7 +4137,7 @@ const CHECKS = [
     run(page) {
       // 操作列「运行记录」：状态、排队时间、耗时、触发器、操作五列。
       const open = functionBody(page, "openRunHistory");
-      for (const needle of ["'运行记录 · ' + flowId", "openDialog(", "run-history", "refreshRunHistory()"]) {
+      for (const needle of ["'运行记录 · ' + flowId", "openDialog(", "run-history", "refreshRunHistory()", "width: 'min(720px, 96vw)'"]) {
         if (!open.includes(needle)) throw new Error("the run history dialog lost " + needle);
       }
       const url = functionBody(page, "runHistoryUrl");
@@ -4142,7 +4169,7 @@ const CHECKS = [
       // 运行记录弹框恢复 v1 的「清空已结束的运行记录」：按流 DELETE，确认后
       // 按 {deleted, skipped} 报告并刷新。
       const open = functionBody(page, "openRunHistory");
-      for (const needle of ["清空已结束的运行记录", "clearFlowRuns(flowId)"]) {
+      for (const needle of ["button('清空'", "clearFlowRuns(flowId)", "清空已结束的运行记录，运行中的不能删"]) {
         if (!open.includes(needle)) throw new Error("the run history dialog lost " + needle);
       }
       const clear = functionBody(page, "clearFlowRuns");
@@ -4207,8 +4234,21 @@ const CHECKS = [
         "saveFlowDefinition(nextDefinition, revision)",
         "failure.status === 409",
         "重新打开触发器编辑器",
+        "width: 'min(680px, 96vw)'",
+        "if (!triggerId) addDraft(triggerDraft(null), true)",
       ]) {
         if (!open.includes(needle)) throw new Error("the trigger editor lost " + needle);
+      }
+      if (open.includes("hint:")) {
+        throw new Error("the trigger dialog still carries the long schedule/interval hint");
+      }
+      const rowGrid = cssRule(page, ".trigger-row");
+      if (!rowGrid || !/grid-template-columns/.test(rowGrid) || !/align-items:end/.test(rowGrid)) {
+        throw new Error("trigger rows are not an aligned grid");
+      }
+      const scheduleGrid = cssRule(page, ".trigger-schedule");
+      if (!scheduleGrid || !/grid-column:3/.test(scheduleGrid) || !/grid-template-columns/.test(scheduleGrid)) {
+        throw new Error("schedule fields are not aligned in the parameter column");
       }
       const row = functionBody(page, "triggerRow");
       for (const needle of [
@@ -4342,16 +4382,15 @@ const CHECKS = [
       if (!/<section class="card list-card hidden" id="flowPage">/.test(page)) {
         throw new Error("the flow page is not the plugin page's list card");
       }
-      const summary = page.indexOf('id="flowSummary"');
-      const controls = page.indexOf('class="catalog-controls"', summary);
-      if (summary < 0 || controls < 0) {
-        throw new Error("the flow toolbar is not split into title and controls");
+      const head = page.indexOf('id="flowPage"');
+      const tabs = page.indexOf('id="flowTabFlows"', head);
+      const controls = page.indexOf('id="flowToolsFlows"', head);
+      const table = page.indexOf('id="flowTableWrap"', head);
+      if (tabs < 0 || controls < 0 || table < 0 || tabs > controls || controls > table) {
+        throw new Error("the 编排 card is not a tab strip followed by its toolbar and list");
       }
-      if (!page.slice(summary, controls).includes('id="flowRefresh"')) {
-        throw new Error("the refresh icon must sit between the flow summary and the search/actions");
-      }
-      const tools = page.slice(controls, page.indexOf('id="flowTableWrap"', controls));
-      for (const needle of ['id="flowQuery"', 'class="catalog-upload"', 'id="flowAdd"', 'id="flowAddMenu"']) {
+      const tools = page.slice(controls, page.indexOf('id="flowToolsRuns"', controls));
+      for (const needle of ['id="flowRefresh"', 'id="flowQuery"', 'class="catalog-upload"', 'id="flowAdd"', 'id="flowAddMenu"']) {
         if (!tools.includes(needle)) throw new Error("the flow toolbar lost its " + needle);
       }
       if (page.includes("flow-layout") || page.includes("flow-list-card")) {
@@ -4366,15 +4405,120 @@ const CHECKS = [
       if (!page.includes('id="flowRows"') || !page.includes('id="runRows"')) {
         throw new Error("the page lost one of its two v4 lists (definitions / runs)");
       }
-      if (page.indexOf('id="flowRuns"') < page.indexOf('id="flowTableWrap"')) {
-        throw new Error("the run list is drawn above the definition list");
+      if (tools.includes('id="flowRunsClear"')) {
+        throw new Error("the run-only clear action still sits on the 编排 toolbar");
       }
-      return "the 编排 page is the plugin list card with a definition table and a run list below it";
+      // 运行是编排卡片内的子页签：不能再有顶栏页面或第二张卡片。
+      if (page.includes('id="runPage"')) {
+        throw new Error("the runs list still has a top-level page card");
+      }
+      const editorAt = page.indexOf('class="flow-editor hidden"');
+      if (editorAt < table) {
+        throw new Error("the flow editor does not sit after the 编排 card");
+      }
+      const flowCard = page.slice(head, editorAt);
+      for (const needle of ['id="flowTabRuns"', 'id="flowViewRuns"', 'id="flowToolsRuns"', 'id="runRows"', 'id="runEmpty"']) {
+        if (!flowCard.includes(needle)) throw new Error("the 运行 sub-tab lost its " + needle);
+      }
+      if (flowCard.indexOf('id="flowViewRuns"') < flowCard.indexOf('id="flowViewFlows"')) {
+        throw new Error("the 运行 view is drawn above the 编排 view");
+      }
+      if (!/<div id="flowViewRuns" hidden>/.test(flowCard)) {
+        throw new Error("the 运行 view is not hidden until its sub-tab is selected");
+      }
+      if (!/<div class="catalog-controls" id="flowToolsRuns" hidden>/.test(flowCard)) {
+        throw new Error("the 运行 toolbar is visible while the 编排 view is selected");
+      }
+      return "the 编排 page is one card with 编排/运行 sub-tabs; runs and their toolbar stay inside the card";
     },
     mutate(page) {
       return page.replace(
         'class="card list-card hidden" id="flowPage"',
         'class="orchestration hidden" id="flowPage"',
+      );
+    },
+  },
+  {
+    id: "flow-runs-are-a-subtab",
+    run(page) {
+      if (!/<button[^>]*id="flowTabRuns"[^>]*onclick="setFlowView\('runs'\)"/.test(page)) {
+        throw new Error("the 运行 sub-tab does not switch views");
+      }
+      // 真跑一遍 setFlowView：只查字符串会放过把 hidden 写反的改动。
+      function world() {
+        const elements = {};
+        for (const id of ['flowViewFlows', 'flowViewRuns', 'flowToolsFlows', 'flowToolsRuns', 'flowTabFlows', 'flowTabRuns']) {
+          elements[id] = {
+            hidden: false,
+            classList: {
+              on: false,
+              toggle(name, value) { if (name === 'on') this.on = value; }
+            },
+            setAttribute(name, value) { this[name] = value; }
+          };
+        }
+        elements.flowViewRuns.hidden = true;
+        elements.flowToolsRuns.hidden = true;
+        const factory = new Function(
+          "$",
+          "let FLOW_VIEW = 'flows';\n" +
+            "function setFlowView(view) {" + functionBody(page, "setFlowView") + "}\n" +
+            "return { setFlowView, view: function () { return FLOW_VIEW; } };"
+        );
+        return { api: factory(function (id) { return elements[id]; }), elements };
+      }
+      const runs = world();
+      runs.api.setFlowView("runs");
+      if (runs.api.view() !== "runs" || runs.elements.flowViewFlows.hidden !== true || runs.elements.flowViewRuns.hidden !== false) {
+        throw new Error("selecting 运行 does not swap the two views");
+      }
+      if (runs.elements.flowToolsFlows.hidden !== true || runs.elements.flowToolsRuns.hidden !== false) {
+        throw new Error("selecting 运行 does not swap the two toolbars");
+      }
+      if (runs.elements.flowTabRuns.classList.on !== true || runs.elements.flowTabFlows.classList.on !== false) {
+        throw new Error("selecting 运行 does not move the active sub-tab");
+      }
+      if (runs.elements.flowTabRuns['aria-selected'] !== "true" || runs.elements.flowTabFlows['aria-selected'] !== "false") {
+        throw new Error("selecting 运行 does not update aria-selected");
+      }
+      const back = world();
+      back.api.setFlowView("flows");
+      if (back.api.view() !== "flows" || back.elements.flowViewFlows.hidden !== false || back.elements.flowViewRuns.hidden !== true) {
+        throw new Error("selecting 编排 does not restore the definition view");
+      }
+      const fallback = world();
+      fallback.api.setFlowView("elsewhere");
+      if (fallback.api.view() !== "flows" || fallback.elements.flowViewFlows.hidden !== false) {
+        throw new Error("an unknown view name does not fall back to 编排");
+      }
+      return "运行 is a sub-tab of 编排: it swaps the list, the toolbar and the active tab without leaving the card";
+    },
+    mutate(page) {
+      return page.replace(
+        "$('flowViewRuns').hidden = !runs;",
+        "$('flowViewRuns').hidden = runs;",
+      );
+    },
+  },
+  {
+    id: "flow-editor-is-a-fixed-layer",
+    run(page) {
+      const layer = cssRule(page, ".flow-editor");
+      if (!layer) throw new Error("the editor has no .flow-editor layer rule");
+      for (const declaration of ["position:fixed", "inset:0", "display:flex", "flex-direction:column"]) {
+        if (!layer.includes(declaration)) {
+          throw new Error("the editor layer is missing " + declaration);
+        }
+      }
+      if (!cssRule(page, ".flow-editor.hidden")) {
+        throw new Error("closing the editor leaves the fixed layer in the page");
+      }
+      return "the flow editor opens as a fixed full-screen layer instead of a block under the run list";
+    },
+    mutate(page) {
+      return page.replace(
+        ".flow-editor { position:fixed;",
+        ".flow-editor { position:absolute;",
       );
     },
   },

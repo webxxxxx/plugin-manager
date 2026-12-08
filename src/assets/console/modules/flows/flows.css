@@ -1,17 +1,25 @@
-/* ---- 编排 page (#726) -----------------------------------------------------
-   flow/2.0 控制台：上面是 flow 定义清单，下面是 run 记录。页签条在列表之上，
-   插件页与编排页共用同一条 shell；daemon 答不出 /api/v1/flows 时整个页签隐藏，
-   这个文件只画页面自己的东西。 */
+/* ---- 编排 page (#726/#793/#794) -------------------------------------------
+   flow/2.0 控制台：编排页内用「编排 / 运行」两个子页签切换定义清单与 run
+   记录，顶栏仍然只有 插件 / 编排。daemon 答不出 /api/v1/flows 时整组页签
+   隐藏，这个文件只画页面自己的东西。 */
 .topbar { flex:none; display:flex; align-items:center; gap:12px; padding:12px 28px 0; }
 .topbar .segmented { background:#f4f6fb; }
 .flow-error { flex:none; margin:14px 28px 0; padding:10px 12px; border:1px solid #f0cfcf; border-radius:10px; background:var(--danger-soft); color:#8f2f2f; font-size:12.5px; overflow-wrap:anywhere; }
-/* 这一页有两段（定义清单 + 运行记录），整页滚动；.list-card 本来是定高、
-   overflow:hidden 的 flex 列，让 tablewrap 自己 flex 会把运行记录挤出卡片底边。 */
+/* 编排卡片里的子页签：编排（定义）/ 运行（记录）。用下划线区分层级，不与
+   顶栏的 插件 / 编排 分段控件抢同一种视觉。 */
+.flow-subtabs { display:flex; align-items:center; gap:20px; flex:0 0 auto; }
+.flow-subtabs button { display:inline-flex; align-items:center; gap:6px; height:36px; padding:0; border:0; border-bottom:2px solid transparent; border-radius:0; background:none; color:var(--muted); font:inherit; font-size:15px; font-weight:650; cursor:pointer; box-shadow:none; }
+.flow-subtabs button:hover:not(:disabled) { background:none; color:var(--brand); filter:none; }
+.flow-subtabs button:active:not(:disabled) { transform:none; filter:none; }
+.flow-subtabs button.on { color:var(--text); border-bottom-color:var(--brand); }
+.flow-subtabs .count { background:var(--brand-soft); }
+/* 卡片整页滚动；.list-card 本来是定高、overflow:hidden 的 flex 列，长列表
+   交给这里滚动，而不是被截在卡片底边。 */
 #flowPage { overflow-y:auto; }
-/* 没有定义时空状态也不该吃掉整页高度：运行记录还在下面。 */
-#flowPage #flowEmpty { flex:none; padding:40px 20px; }
+/* 没有数据时空状态也不该吃掉整页高度。 */
+#flowPage #flowEmpty, #flowPage #runEmpty { flex:none; padding:40px 20px; }
 /* 表格放弃插件列表的 720px 下限、收紧单元格，行内操作始终点得到。 */
-.tablewrap.flows { flex:none; overflow:visible; }
+.tablewrap.flows, .tablewrap.runs { flex:none; overflow:visible; }
 .tablewrap.flows table { min-width:0; }
 .tablewrap.runs table { min-width:0; }
 .flow-btn { height:40px; padding:0 14px; font-size:13px; font-weight:600; }
@@ -34,11 +42,8 @@
 .flow-actions { display:flex; gap:6px; justify-content:flex-end; flex-wrap:nowrap; }
 .tag.info { background:var(--brand-soft); color:var(--brand); border-color:#d3e2ff; }
 
-/* ---- run 列表 ------------------------------------------------------------ */
-.flow-runs { margin:18px 28px 24px; border-top:1px solid var(--line-soft); padding-top:14px; }
-.flow-runs-head { display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:10px; }
-.flow-runs-head h3 { margin:0; font-size:15px; }
-.flow-run-filter { display:inline-flex; align-items:center; gap:6px; margin-left:auto; color:var(--muted); font-size:12.5px; }
+/* ---- 运行页 -------------------------------------------------------------- */
+.flow-run-filter { display:inline-flex; align-items:center; gap:6px; color:var(--muted); font-size:12.5px; white-space:nowrap; }
 .flow-run-filter select { height:32px; min-width:160px; border:1px solid var(--line); border-radius:8px; background:#fff; color:var(--text); font:inherit; font-size:12.5px; padding:0 8px; }
 .run-link { padding:0; border:0; background:none; color:var(--brand); font-family:var(--mono); font-size:12px; font-weight:650; cursor:pointer; overflow-wrap:anywhere; text-align:left; }
 .run-link:hover:not(:disabled) { background:none; border-color:transparent; text-decoration:underline; }
@@ -99,13 +104,17 @@
 /* ---- 触发器编辑弹框 ------------------------------------------------------ */
 .trigger-dialog .dialog-body { max-height:65vh; overflow-y:auto; }
 .trigger-fields { display:flex; flex-direction:column; gap:8px; margin-bottom:6px; }
-.trigger-row { display:flex; align-items:flex-end; flex-wrap:wrap; gap:8px; padding:8px 10px; border:1px solid var(--line-soft); border-radius:10px; background:#fbfcfe; }
-.trigger-field { display:flex; flex-direction:column; gap:4px; font-size:11px; color:var(--muted); }
+/* 一行触发器是四列网格：id / 类型 / 参数 / 删除。标签在上、控件在下，
+   align-items:end 让两行的输入框底边和「删除」按钮始终齐平。 */
+.trigger-row { display:grid; grid-template-columns:160px 104px minmax(0,1fr) 52px; align-items:end; gap:10px; padding:10px; border:1px solid var(--line-soft); border-radius:10px; background:#fbfcfe; }
+.trigger-field { display:flex; flex-direction:column; gap:4px; min-width:0; font-size:11px; color:var(--muted); }
 .trigger-field-name { color:#48566a; font-size:11px; white-space:nowrap; }
-.trigger-field input, .trigger-field select { height:30px; border:1px solid #dbe2ec; border-radius:7px; padding:0 8px; background:#fff; color:var(--text); font:inherit; font-size:12px; }
+.trigger-field input, .trigger-field select { width:100%; height:30px; border:1px solid #dbe2ec; border-radius:7px; padding:0 8px; background:#fff; color:var(--text); font:inherit; font-size:12px; }
 .trigger-field select { padding:0 6px; }
-.trigger-schedule, .trigger-interval { display:flex; align-items:flex-end; gap:8px; flex-wrap:wrap; }
-.trigger-remove { height:30px; padding:0 10px; border:1px solid #f0cfcf; border-radius:7px; background:var(--danger-soft); color:#8f2f2f; font-size:12px; cursor:pointer; }
+.trigger-schedule { grid-column:3; display:grid; grid-template-columns:minmax(0,1.4fr) minmax(0,1fr); align-items:end; gap:8px; }
+.trigger-interval { grid-column:3; display:flex; align-items:flex-end; gap:8px; }
+.trigger-interval > .trigger-field { flex:1 1 auto; }
+.trigger-remove { grid-column:4; justify-self:stretch; height:30px; padding:0 10px; border:1px solid #f0cfcf; border-radius:7px; background:var(--danger-soft); color:#8f2f2f; font-size:12px; cursor:pointer; }
 .trigger-remove:hover { background:#fbe1e1; }
 .trig-edit { cursor:pointer; }
 .trig-edit:hover { border-color:#c7d8f7; background:#f3f7ff; color:var(--brand); }
@@ -122,8 +131,18 @@
 .run-history-trigger { max-width:26ch; overflow:hidden; color:var(--muted); font-size:12px; text-overflow:ellipsis; white-space:nowrap; }
 .run-history-table .flow-actions { justify-content:flex-start; }
 
+@media (max-width: 900px) {
+  /* 子页签占一行，工具栏换到下一行；否则搜索框会把它挤出卡片。 */
+  #flowPage .catalog-bar { flex-wrap:wrap; }
+  #flowPage .catalog-controls { margin-left:0; width:100%; flex-wrap:wrap; }
+}
+
 @media (max-width: 760px) {
-  .flow-runs { margin:14px 16px 18px; }
+  .trigger-row { grid-template-columns:minmax(0,1fr) 96px; }
+  .trigger-row > .trigger-schedule,
+  .trigger-row > .trigger-interval { grid-column:1 / -1; }
+  .trigger-row > .trigger-remove { grid-column:1 / -1; justify-self:start; }
+  .flow-subtabs { gap:16px; }
   .tablewrap.flows { overflow-x:auto; }
   .tablewrap.flows table { display:table; min-width:660px; }
   .tablewrap.flows td + td::before { content:none; }

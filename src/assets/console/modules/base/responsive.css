@@ -108,33 +108,14 @@
   *, *::before, *::after { animation-duration:.001ms !important; transition-duration:.001ms !important; }
 }
 
-/* 节点编辑器：窄屏改成“能力 / 画布 / 属性”三个整屏页签，避免三栏在
-   手机上互相挤压，把画布和说明文字都压成一条。 */
-@media (max-width:1100px) {
-  .fe-head { padding:8px 10px; gap:6px; }
-  .fe-title { font-size:14px; }
-  .fe-meta, .fe-status { font-size:11px; }
-  .fe-actions { width:100%; margin-left:0; justify-content:flex-end; gap:6px; }
-  .fe-error { margin:8px 10px 0; }
-  .fe-mobile-tabs { display:flex; gap:6px; padding:8px 10px 0; background:var(--surface); border-bottom:1px solid var(--line); }
-  .fe-mobile-tabs button { flex:1 1 0; height:34px; padding:0 6px; border:1px solid #e3e9f2; border-bottom:0; border-radius:9px 9px 0 0; background:#fff; color:#5d6a7c; font:inherit; font-size:12.5px; font-weight:650; cursor:pointer; }
-  .fe-mobile-tabs button.on { background:var(--brand-soft); border-color:#b9caf3; color:var(--brand); }
-  .fe-body { display:flex; flex-direction:column; padding:8px 10px 10px; }
-  .fe-pane { display:none; flex:1 1 auto; min-height:0; max-height:none; }
-  .flow-editor[data-mobile-tab="catalog"] .fe-left,
-  .flow-editor[data-mobile-tab="canvas"] .fe-canvas,
-  .flow-editor[data-mobile-tab="inspector"] .fe-right { display:flex; }
-  .fe-canvas { order:0; min-height:0; }
-  .fe-legend { display:none; }
-  .fe-tool { width:28px; height:28px; font-size:13px; }
-  .fe-group-collapse { height:28px; }
-  .fe-cap-add { width:28px; height:28px; }
-  .fe-port { width:14px; height:14px; }
-  .fe-port-in { left:-9px; margin-top:-7px; }
-  .fe-port-out { right:-9px; margin-top:-7px; }
-  .fe-group > .fe-port-in, .fe-group > .fe-port-out { top:17px; margin-top:-7px; }
-}
+/* #793：v1 编辑器（.fe-mobile-tabs / .fe-body / .fe-left / .fe-canvas /
+   .fe-right）删除后这段窄屏规则已经是 dead code，而且 `.fe-pane{display:none}`
+   还会盖掉 v4 的 `.fv4-left/.fv4-canvas-pane/.fv4-side`，把编辑器三栏一起藏掉。
+   v4 的窄屏页签只由 editor-v4/editor.css 的 .fv4-mobile-tabs 管。 */
 
 @media (max-width:1200px) {
-  .fv4-body { grid-template-columns:minmax(0,1fr); grid-template-rows:minmax(320px,1fr) minmax(240px,40vh); }
+  /* 平板宽度仍保留三栏，只收紧两侧；<=900px 由 editor-v4/editor.css 换成
+     列表 / 画布 / 属性三个整屏页签。原来的单列 + 两行网格塞不下第三个面板，
+     侧栏会溢出到屏幕外。 */
+  .fv4-body { grid-template-columns:240px minmax(0,1fr) 300px; }
 }
