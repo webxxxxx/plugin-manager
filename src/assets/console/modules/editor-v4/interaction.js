@@ -284,7 +284,9 @@
   };
 
   FlowV4EditorState.prototype.toggleGroup = function (name) {
-    this.leftGroups[name] = !(this.leftGroups[name] === true);
+    var open = this.leftGroups[name] === true;
+    this.leftGroups = {};
+    if (!open) this.leftGroups[name] = true;
     return this;
   };
 
@@ -374,7 +376,9 @@
   };
 
   FlowV4EditorState.prototype.toggleMcpServer = function (server) {
-    this.mcpOpen[server] = !this.mcpOpen[server];
+    var open = this.mcpOpen[server] === true;
+    this.mcpOpen = {};
+    if (!open) this.mcpOpen[server] = true;
     return this;
   };
 

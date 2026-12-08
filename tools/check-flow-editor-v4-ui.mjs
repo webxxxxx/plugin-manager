@@ -486,7 +486,10 @@ function run() {
     assert.ok(!html.catalog.includes(">全部<"), "all chip removed");
     assert.ok(html.catalog.includes('aria-expanded="false"'), "groups start collapsed");
     assert.ok(!html.catalog.includes('data-uses="http.get@1"'), "collapsed group hides rows");
+    state.toggleGroup("临时组");
     state.toggleGroup("能力");
+    assert.equal(state.leftGroups["临时组"], undefined, "only one group expanded");
+    assert.equal(state.leftGroups["能力"], true, "new group expanded");
     assert.ok(state.render().catalog.includes('data-uses="http.get@1"'), "expanded group shows uses");
     assert.ok(state.render().catalog.includes('data-action="add-row"'), "explicit add button");
     assert.ok(!state.render().catalog.includes('data-action="add-node"'), "row click no longer adds");
