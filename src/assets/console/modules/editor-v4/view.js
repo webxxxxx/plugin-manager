@@ -1215,11 +1215,7 @@
     var target = nodeById(graphOf(state), edge.to);
     return (
       '<div class="fv4-pane-body">' +
-      '<h3 class="fv4-title">边 ' +
-      esc(edge.from) +
-      ' → ' +
-      esc(edge.to) +
-      '</h3>' +
+      paneHead(state, '边 ' + esc(edge.from) + ' → ' + esc(edge.to)) +
       selectionTools(state, 'edge') +
       '<label class="fv4-field"><span>条件 on</span><select data-action="set-edge" data-edge="' +
       index +
@@ -1434,26 +1430,53 @@
     );
   }
 
+  function codeToggle(state) {
+    var label = state.codeMode ? '返回表单' : '查看代码';
+    return (
+      '<button type="button" class="fv4-icon-btn" data-action="toggle-code" title="' +
+      label +
+      '" aria-label="' +
+      label +
+      '">' +
+      (state.codeMode ? '▤' : '{}') +
+      '</button>'
+    );
+  }
+
+  function codeEditor(state) {
+    return (
+      '<textarea class="fv4-json fv4-code-editor" data-action="code-input" spellcheck="false" aria-label="代码模式">' +
+      esc(state.codeJSON()) +
+      '</textarea>'
+    );
+  }
+
+  function paneHead(state, title) {
+    return '<div class="fv4-pane-head"><h3 class="fv4-title">' + title + '</h3>' + codeToggle(state) + '</div>';
+  }
+
   function inspector(state) {
     var selection = state.selection;
     if (!selection) {
       return (
         '<div class="fv4-pane-body">' +
-        '<h3 class="fv4-title">文档</h3>' +
-        '<label class="fv4-field"><span>流 id</span><input class="fv4-inline" data-action="set-doc" data-path="[&quot;id&quot;]" data-type="string" value="' +
-        attr(state.doc.doc.id) +
-        '"></label>' +
-        '<label class="fv4-field"><span>版本</span><input class="fv4-inline" data-action="set-doc" data-path="[&quot;version&quot;]" data-type="string" value="' +
-        attr(state.doc.doc.version) +
-        '"></label>' +
-        '<label class="fv4-field"><span>contract.input（JSON）</span><textarea class="fv4-json" rows="5" data-action="set-doc" data-path="[&quot;contract&quot;,&quot;input&quot;]" data-type="json">' +
-        esc(jsonText(state.doc.doc.contract && state.doc.doc.contract.input)) +
-        '</textarea></label>' +
-        contractEditor(state) +
-        interfaceEditor(state) +
-        globalsEditor(state) +
-        '<p class="fv4-note">选中节点编辑属性；选中边编辑 on/port/when。' +
-        '入口 capability 与 layout 由画布/保存维护。</p>' +
+        paneHead(state, '文档') +
+        (state.codeMode
+          ? codeEditor(state)
+          : '<label class="fv4-field"><span>流 id</span><input class="fv4-inline" data-action="set-doc" data-path="[&quot;id&quot;]" data-type="string" value="' +
+            attr(state.doc.doc.id) +
+            '"></label>' +
+            '<label class="fv4-field"><span>版本</span><input class="fv4-inline" data-action="set-doc" data-path="[&quot;version&quot;]" data-type="string" value="' +
+            attr(state.doc.doc.version) +
+            '"></label>' +
+            '<label class="fv4-field"><span>contract.input（JSON）</span><textarea class="fv4-json" rows="5" data-action="set-doc" data-path="[&quot;contract&quot;,&quot;input&quot;]" data-type="json">' +
+            esc(jsonText(state.doc.doc.contract && state.doc.doc.contract.input)) +
+            '</textarea></label>' +
+            contractEditor(state) +
+            interfaceEditor(state) +
+            globalsEditor(state) +
+            '<p class="fv4-note">选中节点编辑属性；选中边编辑 on/port/when。' +
+            '入口 capability 与 layout 由画布/保存维护。</p>') +
         '</div>'
       );
     }
@@ -1461,19 +1484,27 @@
       var graph = graphOf(state);
       var edge = (graph.edges || [])[selection.index];
       if (!edge) return '<div class="fv4-pane-body"><p class="fv4-note">边已不存在。</p></div>';
+      if (state.codeMode) {
+        return (
+          '<div class="fv4-pane-body">' +
+          paneHead(state, '边 ' + esc(edge.from) + ' → ' + esc(edge.to)) +
+          codeEditor(state) +
+          '</div>'
+        );
+      }
       return edgeInspector(state, edge, selection.index);
     }
     var node = state.doc.node(selection.id);
     if (!node) return '<div class="fv4-pane-body"><p class="fv4-note">节点已不存在。</p></div>';
     return (
       '<div class="fv4-pane-body">' +
-      '<h3 class="fv4-title">' +
-      esc(node.id) +
-      ' <span class="fv4-tag">' +
-      esc(kindLabel(node.kind)) +
-      '</span></h3>' +
-      selectionTools(state, 'node') +
-      nodeFields(state, node) +
+      paneHead(
+        state,
+        esc(node.id) + ' <span class="fv4-tag">' + esc(kindLabel(node.kind)) + '</span>'
+      ) +
+      (state.codeMode
+        ? codeEditor(state)
+        : selectionTools(state, 'node') + nodeFields(state, node)) +
       '</div>'
     );
   }
