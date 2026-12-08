@@ -288,6 +288,40 @@ fn validate_graph(
                     format!("recursion 节点 {id} 有 {n} 条 self-edge"),
                 )),
             }
+            // self-edge 不是调度边：只表达「继续下一轮/帧」，不参与 on/join/port。
+            let self_edge = graph
+                .edges
+                .iter()
+                .find(|edge| edge.from == id && edge.to == id);
+            if let Some(edge) = self_edge {
+                if edge.on != EdgeOn::Success {
+                    issues.push(Issue::new(
+                        format!("{path}/edges"),
+                        "flow.recursion.self_edge",
+                        "self-edge 不是调度边，on 只能是 success",
+                    ));
+                }
+                if edge.port.is_some() {
+                    issues.push(Issue::new(
+                        format!("{path}/edges"),
+                        "flow.recursion.self_edge",
+                        "self-edge 不能带 port",
+                    ));
+                }
+            }
+            if let Node::Recursion(recursion) = node {
+                if recursion.mode == super::doc::RecursionMode::Iterate {
+                    let edge_when = self_edge.and_then(|edge| edge.when.as_ref());
+                    match (recursion.until.as_ref(), edge_when) {
+                        (Some(_), Some(_)) | (None, None) => issues.push(Issue::new(
+                            format!("{path}/nodes/{id}"),
+                            "flow.recursion.termination",
+                            "iterate 的终止条件只能写一处：until 或 self-edge.when",
+                        )),
+                        _ => {}
+                    }
+                }
+            }
         } else if self_edges.get(id).copied().unwrap_or(0) > 0 {
             issues.push(Issue::new(
                 format!("{path}/nodes/{id}"),
@@ -388,22 +422,39 @@ fn validate_node(
             }
         }
         Node::Recursion(recursion) => {
-            if recursion.body.nodes.is_empty() {
-                issues.push(Issue::new(
-                    format!("{node_path}/body"),
-                    "flow.recursion.body",
-                    "recursion.body 不能为空",
-                ));
-            }
-            if recursion.mode == super::doc::RecursionMode::Iterate
-                && recursion.max.is_none()
-                && recursion.until.is_none()
-            {
-                issues.push(Issue::new(
-                    node_path.clone(),
-                    "flow.recursion.bound",
-                    "iterate 递归需要 max 或 until",
-                ));
+            if recursion.mode == super::doc::RecursionMode::Iterate {
+                match recursion.max {
+                    None => issues.push(Issue::new(
+                        node_path.clone(),
+                        "flow.recursion.bound",
+                        "iterate 递归需要 max",
+                    )),
+                    Some(0) => issues.push(Issue::new(
+                        format!("{node_path}/max"),
+                        "flow.recursion.bound",
+                        "iterate 的 max 必须在 1..=1000",
+                    )),
+                    Some(max) if max > 1000 => issues.push(Issue::new(
+                        format!("{node_path}/max"),
+                        "flow.recursion.bound",
+                        format!("iterate 的 max={max} 超过 1000"),
+                    )),
+                    Some(_) => {}
+                }
+                for (field, present) in [
+                    ("combine", recursion.combine.is_some()),
+                    ("base", recursion.base.is_some()),
+                    ("base_out", recursion.base_out.is_some()),
+                    ("measure", recursion.measure.is_some()),
+                ] {
+                    if present {
+                        issues.push(Issue::new(
+                            format!("{node_path}/{field}"),
+                            "flow.recursion.shape",
+                            format!("iterate 递归不支持 {field}；它属于 recurse"),
+                        ));
+                    }
+                }
             }
             if recursion.mode == super::doc::RecursionMode::Recurse {
                 for (field, missing) in [
@@ -421,15 +472,30 @@ fn validate_node(
                     }
                 }
             }
-            validate_graph(
-                &recursion.body,
-                &format!("{node_path}/body"),
-                depth + 1,
-                total,
-                max_depth,
-                ids,
-                issues,
-            );
+            if recursion
+                .body
+                .nodes
+                .iter()
+                .any(|n| n.id() == recursion.common.id)
+            {
+                issues.push(Issue::new(
+                    format!("{node_path}/body"),
+                    "flow.recursion.body",
+                    "recursion.body 不能再含该 recursion 节点自己",
+                ));
+            }
+            // body 可以省略（iterate 缺省时是恒等）；只有非空才继续校验内部节点。
+            if !recursion.body.nodes.is_empty() {
+                validate_graph(
+                    &recursion.body,
+                    &format!("{node_path}/body"),
+                    depth + 1,
+                    total,
+                    max_depth,
+                    ids,
+                    issues,
+                );
+            }
         }
         Node::Human(human) => validate_human(human, &node_path, issues),
         Node::Wait(wait) => match wait.wait_for {
@@ -847,6 +913,90 @@ mod tests {
         assert!(codes(value)
             .iter()
             .any(|code| code == "flow.node.duplicate"));
+    }
+
+    #[test]
+    fn iterate_recursion_needs_max() {
+        let mut value = valid();
+        value["graph"]["nodes"].as_array_mut().unwrap().push(json!({
+            "id": "again",
+            "kind": "recursion",
+            "mode": "iterate",
+            "until": {"$eq": [1, 1]},
+            "body": {"nodes": [], "edges": []}
+        }));
+        value["graph"]["edges"] = json!([
+            {"from": "fetch", "to": "build"},
+            {"from": "build", "to": "again"},
+            {"from": "again", "to": "again"}
+        ]);
+        assert!(codes(value)
+            .iter()
+            .any(|code| code == "flow.recursion.bound"));
+    }
+
+    #[test]
+    fn iterate_rejects_recurse_fields() {
+        let mut value = valid();
+        value["graph"]["nodes"].as_array_mut().unwrap().push(json!({
+            "id": "again",
+            "kind": "recursion",
+            "mode": "iterate",
+            "max": 3,
+            "until": {"$eq": [1, 1]},
+            "combine": {"$add": [1, 2]},
+            "body": {"nodes": [], "edges": []}
+        }));
+        value["graph"]["edges"] = json!([
+            {"from": "fetch", "to": "build"},
+            {"from": "build", "to": "again"},
+            {"from": "again", "to": "again"}
+        ]);
+        assert!(codes(value)
+            .iter()
+            .any(|code| code == "flow.recursion.shape"));
+    }
+
+    #[test]
+    fn a_self_edge_must_be_a_success_edge() {
+        let mut value = valid();
+        value["graph"]["nodes"].as_array_mut().unwrap().push(json!({
+            "id": "again",
+            "kind": "recursion",
+            "mode": "iterate",
+            "max": 3,
+            "until": {"$eq": [1, 1]},
+            "body": {"nodes": [], "edges": []}
+        }));
+        value["graph"]["edges"] = json!([
+            {"from": "fetch", "to": "build"},
+            {"from": "build", "to": "again"},
+            {"from": "again", "to": "again", "on": "failure"}
+        ]);
+        assert!(codes(value)
+            .iter()
+            .any(|code| code == "flow.recursion.self_edge"));
+    }
+
+    #[test]
+    fn iterate_termination_is_written_once() {
+        let mut value = valid();
+        value["graph"]["nodes"].as_array_mut().unwrap().push(json!({
+            "id": "again",
+            "kind": "recursion",
+            "mode": "iterate",
+            "max": 3,
+            "until": {"$eq": [1, 1]},
+            "body": {"nodes": [], "edges": []}
+        }));
+        value["graph"]["edges"] = json!([
+            {"from": "fetch", "to": "build"},
+            {"from": "build", "to": "again"},
+            {"from": "again", "to": "again", "when": {"$eq": [1, 1]}}
+        ]);
+        assert!(codes(value)
+            .iter()
+            .any(|code| code == "flow.recursion.termination"));
     }
 
     #[test]

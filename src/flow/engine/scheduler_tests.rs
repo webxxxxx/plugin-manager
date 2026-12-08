@@ -673,3 +673,166 @@ fn a_port_label_does_not_change_admission() {
     let view = drive(&mut log, &doc, &plan, &mut FakeRouter::ok(Value::Null)).expect("run");
     assert_eq!(view.nodes["b"].state, NodeState::Succeeded);
 }
+
+#[test]
+fn iterate_recursion_polls_until() {
+    let (doc, plan) = doc(
+        json!([{
+            "id": "poll",
+            "kind": "recursion",
+            "mode": "iterate",
+            "in": {"attempt": {"$from": "/input/attempt"}},
+            "until": {"$from": "/frame/output/ready"},
+            "next": {"attempt": {"$add": [{"$from": "/frame/input/attempt"}, 1]}},
+            "max": 5,
+            "body": {
+                "nodes": [{
+                    "id": "check",
+                    "kind": "value",
+                    "out": {
+                        "ready": {"$eq": [{"$from": "/frame/input/attempt"}, 2]},
+                        "attempt": {"$from": "/frame/input/attempt"}
+                    }
+                }],
+                "edges": []
+            }
+        }]),
+        json!([{"from": "poll", "to": "poll"}]),
+    );
+    let fixture = fixture();
+    let mut log = start(&fixture, json!({"attempt": 0}));
+    let view = drive(&mut log, &doc, &plan, &mut FakeRouter::ok(Value::Null)).expect("run");
+    assert_eq!(view.status, RunStatus::Succeeded);
+    assert_eq!(view.output, Some(json!({"ready": true, "attempt": 2})));
+    assert_eq!(view.nodes["poll"].attempts, 1);
+    assert_eq!(view.nodes["check"].attempts, 3);
+}
+
+#[test]
+fn iterate_recursion_stops_on_self_edge_when() {
+    let (doc, plan) = doc(
+        json!([{
+            "id": "poll",
+            "kind": "recursion",
+            "mode": "iterate",
+            "in": {"n": {"$from": "/input/n"}},
+            "next": {"n": {"$add": [{"$from": "/frame/input/n"}, 1]}},
+            "max": 10,
+            "body": {
+                "nodes": [{"id": "emit", "kind": "value", "out": {"n": {"$from": "/frame/input/n"}}}],
+                "edges": []
+            }
+        }]),
+        json!([{
+            "from": "poll",
+            "to": "poll",
+            "when": {"$lt": [{"$from": "/frame/input/n"}, 2]}
+        }]),
+    );
+    let fixture = fixture();
+    let mut log = start(&fixture, json!({"n": 0}));
+    let view = drive(&mut log, &doc, &plan, &mut FakeRouter::ok(Value::Null)).expect("run");
+    assert_eq!(view.status, RunStatus::Succeeded);
+    assert_eq!(view.output, Some(json!({"n": 2})));
+}
+
+#[test]
+fn iterate_recursion_max_exhaustion_fails() {
+    let (doc, plan) = doc(
+        json!([{
+            "id": "poll",
+            "kind": "recursion",
+            "mode": "iterate",
+            "in": {"n": {"$from": "/input/n"}},
+            "until": {"$eq": [{"$from": "/frame/input/n"}, 99]},
+            "next": {"n": {"$add": [{"$from": "/frame/input/n"}, 1]}},
+            "max": 2,
+            "body": {
+                "nodes": [{"id": "emit", "kind": "value", "out": {"n": {"$from": "/frame/input/n"}}}],
+                "edges": []
+            }
+        }]),
+        json!([{"from": "poll", "to": "poll"}]),
+    );
+    let fixture = fixture();
+    let mut log = start(&fixture, json!({"n": 0}));
+    let view = drive(&mut log, &doc, &plan, &mut FakeRouter::ok(Value::Null)).expect("run");
+    assert_eq!(view.status, RunStatus::Failed);
+    assert_eq!(
+        view.error.as_ref().expect("error").class,
+        "implementation_error"
+    );
+}
+
+#[test]
+fn recursion_with_only_its_self_edge_is_still_a_sink() {
+    let (doc, plan) = doc(
+        json!([{
+            "id": "poll",
+            "kind": "recursion",
+            "mode": "iterate",
+            "in": {"x": 1},
+            "until": {"$eq": [1, 1]},
+            "max": 2,
+            "out": {"v": {"$from": "/result/x"}}
+        }]),
+        json!([{"from": "poll", "to": "poll"}]),
+    );
+    let fixture = fixture();
+    let mut log = start(&fixture, Value::Null);
+    let view = drive(&mut log, &doc, &plan, &mut FakeRouter::ok(Value::Null)).expect("run");
+    assert_eq!(view.status, RunStatus::Succeeded);
+    assert_eq!(view.output, Some(json!({"v": 1})));
+}
+
+#[test]
+fn a_recursion_node_can_feed_a_downstream_node() {
+    let (doc, plan) = doc(
+        json!([
+            {
+                "id": "poll",
+                "kind": "recursion",
+                "mode": "iterate",
+                "in": {"x": 2},
+                "until": {"$eq": [1, 1]},
+                "max": 2
+            },
+            {"id": "after", "kind": "value", "out": {"y": {"$from": "/nodes/poll/out/x"}}}
+        ]),
+        json!([
+            {"from": "poll", "to": "poll"},
+            {"from": "poll", "to": "after"}
+        ]),
+    );
+    let fixture = fixture();
+    let mut log = start(&fixture, Value::Null);
+    let view = drive(&mut log, &doc, &plan, &mut FakeRouter::ok(Value::Null)).expect("run");
+    assert_eq!(view.status, RunStatus::Succeeded);
+    assert_eq!(view.output, Some(json!({"y": 2})));
+}
+
+#[test]
+fn recurse_is_rejected_before_any_event() {
+    let (doc, plan) = doc(
+        json!([{
+            "id": "sum",
+            "kind": "recursion",
+            "mode": "recurse",
+            "in": {"n": {"$from": "/input/n"}},
+            "base": {"$le": [{"$from": "/frame/input/n"}, 0]},
+            "base_out": {"$from": "/frame/input/n"},
+            "next": {"n": {"$sub": [{"$from": "/frame/input/n"}, 1]}},
+            "combine": {"$add": [{"$from": "/result"}, 1]},
+            "measure": {"$from": "/frame/input/n"},
+            "max": 5,
+            "body": {"nodes": [], "edges": []}
+        }]),
+        json!([{"from": "sum", "to": "sum"}]),
+    );
+    let fixture = fixture();
+    let mut log = start(&fixture, json!({"n": 1}));
+    let error =
+        drive(&mut log, &doc, &plan, &mut FakeRouter::ok(Value::Null)).expect_err("recurse");
+    assert!(matches!(error, EngineError::Unsupported(_)));
+    assert_eq!(fixture.store.read("r-1").expect("read").events.len(), 1);
+}

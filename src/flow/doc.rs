@@ -349,7 +349,11 @@ pub struct SubflowNode {
 pub struct RecursionNode {
     #[serde(flatten)]
     pub common: NodeCommon,
+    #[serde(default)]
     pub mode: RecursionMode,
+    /// 首轮状态；`iterate` 缺省 = `/input`。序列化为 `in`。
+    #[serde(default = "empty_object", rename = "in")]
+    pub input: Value,
     #[serde(default)]
     pub max: Option<u32>,
     #[serde(default)]
@@ -370,9 +374,10 @@ pub struct RecursionNode {
     pub output: Option<Value>,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum RecursionMode {
+    #[default]
     Iterate,
     Recurse,
 }
