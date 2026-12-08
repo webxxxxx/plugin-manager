@@ -548,13 +548,11 @@ function flowRunCell(flow) {
   const cell = flowEl('td', 'flow-run-cell');
   const run = latestRun(flow.id);
   if (!run) {
-    cell.appendChild(flowEl('span', 'muted', '还没有运行'));
+    cell.appendChild(flowEl('span', 'muted', '无'));
     return cell;
   }
   const line = flowEl('div', 'flow-run');
-  const state = flowEl('span', 'flow-run-state');
-  state.appendChild(runStateTag(run));
-  line.appendChild(state);
+  line.appendChild(runStateTag(run));
   line.appendChild(flowEl('span', 'flow-run-detail muted',
     flowDuration(run) + ' · ' + flowAgo(run.finished_at || run.queued_at)));
   cell.appendChild(line);
