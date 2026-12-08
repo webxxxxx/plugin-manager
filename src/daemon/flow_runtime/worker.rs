@@ -112,8 +112,7 @@ fn run(mut spec: RunSpec) {
         flow: spec.flow.clone(),
         run: spec.run_id.clone(),
     };
-    let now = clock.now_ms();
-    let mut env = Drive::new(&mut clock, &mut cache, now);
+    let mut env = Drive::new(&mut clock, &mut cache);
     env.catalog = Some(&spec.catalog);
     env.cancel = Some(spec.cancel.clone());
     env.pause = Some(spec.pause.clone());

@@ -88,7 +88,7 @@ impl<R: CapabilityRouter> Engine<'_, R> {
                     blob: Some(blob),
                     reason: "loop_items".into(),
                 }),
-                self.epoch_ms,
+                self.clock.now_ms(),
             )?;
         }
         self.log.commit()?;

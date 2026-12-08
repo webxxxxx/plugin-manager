@@ -315,7 +315,7 @@ fn drive(
     plan: &Plan,
     router: &mut FakeRouter,
 ) -> Result<RunView, EngineError> {
-    run(log, doc, plan, router, AT)
+    run(log, doc, plan, router)
 }
 
 #[test]
@@ -701,7 +701,6 @@ fn a_subflow_runs_a_child_run_from_the_catalog() {
         &mut SystemClock,
         &mut CallCache::new(),
         Some(&catalog),
-        AT,
     )
     .expect("run");
     assert_eq!(view.nodes["s"].output, Some(json!({"r": 7})));
@@ -1091,7 +1090,6 @@ fn subflow_recursion_runs_a_base_case() {
         &mut SystemClock,
         &mut CallCache::new(),
         Some(&catalog),
-        AT,
     )
     .expect("run");
     assert_eq!(view.status, RunStatus::Succeeded);
@@ -1115,7 +1113,6 @@ fn subflow_recursion_shares_the_depth_budget() {
         &mut SystemClock,
         &mut CallCache::new(),
         Some(&catalog),
-        AT,
     )
     .expect("run");
     assert_eq!(view.status, RunStatus::Failed);
@@ -1181,7 +1178,6 @@ fn a_group_member_cannot_call_an_undeclared_flow() {
         &mut SystemClock,
         &mut CallCache::new(),
         Some(&catalog),
-        AT,
     )
     .expect("run");
     assert_eq!(view.status, RunStatus::Failed);
@@ -1210,7 +1206,6 @@ fn subflow_recursion_rejects_a_different_group() {
         &mut SystemClock,
         &mut CallCache::new(),
         Some(&catalog),
-        AT,
     )
     .expect("run");
     assert_eq!(view.status, RunStatus::Failed);
@@ -1241,7 +1236,6 @@ fn subflow_recursion_measure_must_decrease_across_calls() {
         &mut SystemClock,
         &mut CallCache::new(),
         Some(&catalog),
-        AT,
     )
     .expect("run");
     assert_eq!(view.status, RunStatus::Failed);
@@ -1281,7 +1275,6 @@ fn a_subflow_retries_after_failure() {
         &mut SystemClock,
         &mut CallCache::new(),
         Some(&catalog),
-        AT,
     )
     .expect("run");
     assert_eq!(view.status, RunStatus::Succeeded);
@@ -1316,7 +1309,6 @@ fn a_subflow_retry_exhaustion_fails_the_node() {
         &mut SystemClock,
         &mut CallCache::new(),
         Some(&catalog),
-        AT,
     )
     .expect("run");
     assert_eq!(view.status, RunStatus::Failed);
@@ -1385,7 +1377,7 @@ fn a_prefixed_retry_safe_in_flight_can_resume() {
     }
 
     let mut log = RunLog::open(&fixture.store, "r-1").expect("open");
-    let view = run(&mut log, &doc, &plan, &mut FakeRouter::ok(Value::Null), AT).expect("run");
+    let view = run(&mut log, &doc, &plan, &mut FakeRouter::ok(Value::Null)).expect("run");
     // 只读 in-flight 可以自动重派发；旧实现把带前缀的 id 当未知节点，会误停在 paused。
     assert_ne!(view.status, RunStatus::Paused);
     let events = fixture.store.read("r-1").expect("read").events;
@@ -1417,7 +1409,6 @@ fn a_subflow_timeout_cancels_the_child() {
         &mut clock,
         &mut CallCache::new(),
         Some(&catalog),
-        AT,
     )
     .expect("run");
     assert_eq!(view.status, RunStatus::Failed);
@@ -1463,7 +1454,6 @@ fn a_non_idempotent_write_subflow_cannot_retry() {
         &mut SystemClock,
         &mut CallCache::new(),
         Some(&catalog),
-        AT,
     )
     .expect_err("unsafe retry");
     assert!(matches!(error, EngineError::Rejected(_)));
@@ -1485,7 +1475,6 @@ fn a_deterministic_child_failure_is_not_retried() {
         &mut SystemClock,
         &mut CallCache::new(),
         Some(&catalog),
-        AT,
     )
     .expect("run");
     assert_eq!(view.status, RunStatus::Failed);

@@ -109,7 +109,7 @@ fn drive(
     clock: &mut FakeClock,
 ) -> Result<RunView, EngineError> {
     let mut cache = CallCache::new();
-    run_with(log, doc, plan, set, clock, &mut cache, AT)
+    run_with(log, doc, plan, set, clock, &mut cache)
 }
 
 fn echo() -> ProviderDecl {
@@ -918,6 +918,45 @@ fn a_call_that_returns_after_its_deadline_fails_as_timeout() {
         "timeout"
     );
     assert_eq!(calls.borrow().len(), 1);
+}
+
+#[test]
+fn a_run_that_takes_time_records_a_non_zero_duration() {
+    let (doc, plan) = doc(
+        json!([{"id": "t", "kind": "task", "uses": "echo@1"}]),
+        json!([]),
+    );
+    let dir = TempDir::new();
+    let store = JournalStore::new(&dir.0, config());
+    let mut log = run_log(
+        &store,
+        Value::Null,
+        Some(bindings(&[("echo@1", "test:slow")])),
+    );
+    let mut clock = FakeClock::new(AT);
+    let provider = SlowProvider::new(
+        decl("test:slow", "echo@1", Effect::Read, true, false),
+        clock.now_handle(),
+        250,
+    );
+    let mut set = ProviderSet::new();
+    set.insert(provider);
+    let view = drive(&mut log, &doc, &plan, &mut set, &mut clock).expect("run");
+    assert_eq!(view.status, RunStatus::Succeeded);
+    assert_ne!(
+        view.started_at, view.finished_at,
+        "run timestamps must advance with the injected clock"
+    );
+    assert_eq!(
+        view.started_at.as_deref(),
+        Some("2023-11-14T22:13:20.000Z"),
+        "started_at is the run.started write time"
+    );
+    assert_eq!(
+        view.finished_at.as_deref(),
+        Some("2023-11-14T22:13:20.250Z"),
+        "finished_at is the clock value when the terminal event is written"
+    );
 }
 
 #[test]

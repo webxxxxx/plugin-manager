@@ -133,6 +133,33 @@ function run() {
     );
   }
 
+  // ---- 保存令牌：打开时的 revision 必须随文档进入编辑器 ------------------
+  {
+    const seeded = new Model.FlowV4Doc();
+    seeded.setDocPath(["id"], "rev-demo");
+    const fromDoc = new Interaction.FlowV4EditorState(seeded, { revision: "rev-1" });
+    assert.equal(fromDoc.doc.revision, "rev-1", "an existing FlowV4Doc keeps the opened revision");
+    seeded.revision = "stale";
+    const cleared = new Interaction.FlowV4EditorState(seeded, {});
+    assert.equal(
+      cleared.doc.revision,
+      null,
+      "opening without a revision clears the stale token"
+    );
+    const fromValue = new Interaction.FlowV4EditorState(
+      {
+        ir: "flow/2.0",
+        id: "rev-demo",
+        version: "1.0.0",
+        contract: {},
+        interface: {},
+        graph: { nodes: [], edges: [] }
+      },
+      { revision: "rev-2" }
+    );
+    assert.equal(fromValue.doc.revision, "rev-2", "a plain document is seeded with the revision");
+  }
+
   // ---- 验收 1：从空白画出分支+汇合图并试运行 ----------------------------
   {
     const state = newState();
@@ -899,6 +926,7 @@ function run() {
     assert.ok(state.render().canvas.includes('data-action="enter-subflow"'), "subflow canvas tool");
     const parentId = state.doc.doc.id;
     const parentDirty = state.doc.dirty;
+    state.doc.revision = "parent-rev";
     state.enterSubflowDoc("child", {
       ir: "flow/2.0",
       id: "child",
@@ -907,8 +935,9 @@ function run() {
       contract: {},
       interface: {},
       graph: { nodes: [{ id: "inner", kind: "value" }], edges: [] }
-    });
+    }, "child-rev");
     assert.equal(state.doc.doc.id, "child", "active doc switched to the subflow");
+    assert.equal(state.doc.revision, "child-rev", "the subflow keeps its own revision");
     assert.equal(state.nodes().length, 1);
     assert.equal(state.doc.dirty, false, "the subflow doc starts clean");
     assert.ok(
@@ -923,6 +952,7 @@ function run() {
     assert.equal(state.nodes().length, 2);
     assert.equal(state.leaveSubflow(), true);
     assert.equal(state.doc.doc.id, parentId, "parent doc restored");
+    assert.equal(state.doc.revision, "parent-rev", "parent revision restored with the parent doc");
     assert.equal(state.doc.dirty, parentDirty, "entering/leaving does not dirty the parent");
     assert.ok(!state.render().canvas.includes('data-action="back"'), "no back entry at root");
   }
@@ -1321,8 +1351,15 @@ await (async () => {
     if (path === "/api/v1/mcp/servers") return Promise.resolve({ servers: [] });
     return Promise.resolve({});
   };
-  const instance = domContext.FlowV4Editor.open();
+  const apiCalls = [];
+  const rawApi = domContext.api;
+  domContext.api = function (path, options) {
+    apiCalls.push({ path: path, options: options || null });
+    return rawApi(path, options);
+  };
+  const instance = domContext.FlowV4Editor.open(undefined, { revision: "rev-smoke" });
   assert.ok(instance, "editor opens");
+  assert.equal(instance.doc.revision, "rev-smoke", "open() seeds the revision from options");
   await new Promise(function (resolve) { setTimeout(resolve, 0); });
   instance.setKind("flow");
   assert.ok(
@@ -1340,6 +1377,33 @@ await (async () => {
   // 直接调用公开 validate 走一遍渲染路径。
   domContext.FlowV4EditorValidate();
   assert.ok(elements.fv4Canvas.innerHTML.includes("fv4-canvas"), "canvas re-rendered");
+
+  // ---- 保存：带 revision 时必须发 If-Match，导入/新建不带 -----------------
+  await domContext.FlowV4EditorSaveToServer();
+  const savedPut = apiCalls
+    .filter(function (call) {
+      return call.options && call.options.method === "PUT";
+    })
+    .pop();
+  assert.ok(savedPut, "save issues a PUT");
+  assert.equal(
+    savedPut.options.headers["if-match"],
+    "rev-smoke",
+    "save sends the opened revision as If-Match"
+  );
+  apiCalls.length = 0;
+  instance.doc.revision = null;
+  await domContext.FlowV4EditorSaveToServer();
+  const plainPut = apiCalls
+    .filter(function (call) {
+      return call.options && call.options.method === "PUT";
+    })
+    .pop();
+  assert.ok(plainPut, "save without a revision still issues a PUT");
+  assert.ok(
+    !("if-match" in plainPut.options.headers),
+    "no revision means no If-Match (the backend then refuses to replace)"
+  );
 
   // ---- 行为：滚轮 / 点选 / 失焦 change 都按帧合并，不整页重建 ------------
   const frames = [];
@@ -1435,6 +1499,14 @@ await (async () => {
   frames.shift()();
   assert.ok(elements.fv4Head.innerHTML.includes("9.9.9"), "the deferred frame applies the change");
 
+  const reopened = domContext.FlowV4Editor.open();
+  assert.ok(reopened, "editor reopens");
+  assert.equal(
+    reopened.doc.revision,
+    null,
+    "open() does not inherit the previous revision"
+  );
+
   domContext.FlowV4EditorClose();
   assert.equal(elements.fv4Editor.classList.contains("hidden"), true, "close hid the shell");
   domContext.FlowV4EditorExpressionHelp(true);
@@ -1483,9 +1555,12 @@ if (process.argv.includes("--self-test")) {
   // 注入测试 4：MCP 工具固定用 @1，子进程必须在 mcp.call@2 断言上红。
   const wrongMcp = interactionSource.replace("'mcp.call@' + major", "'mcp.call@1'");
   if (wrongMcp === interactionSource) throw new Error("mcp-major mutation did not apply");
+  const noRevision = interactionSource.replace("doc.revision = token;", "");
+  if (noRevision === interactionSource) throw new Error("revision mutation did not apply");
   const dir2 = mkdtempSync(join(tmpdir(), "flow-v4-editor-sub-"));
   const noRestorePath = join(dir2, "interaction-no-restore.js");
   const wrongMcpPath = join(dir2, "interaction-wrong-mcp.js");
+  const noRevisionPath = join(dir2, "interaction-no-revision.js");
   const noTools = source.replace(
     '<g class="fv4-node-tools"',
     '<g class="fv4-tools-off"'
@@ -1567,6 +1642,17 @@ if (process.argv.includes("--self-test")) {
       mutate: function (text) {
         return text.replace("schedulePaint('full')", "render()");
       }
+    },
+    {
+      file: "editor-inherit-revision.js",
+      mutation: "revision-inherit mutation did not apply",
+      assertion: "does not inherit the previous revision",
+      mutate: function (text) {
+        return text.replace(
+          "revision: options && options.revision ? options.revision : null",
+          "revision: activeOptions.revision || null"
+        );
+      }
     }
   ];
   editorMutations.forEach(function (item) {
@@ -1625,12 +1711,17 @@ if (process.argv.includes("--self-test")) {
   writeFileSync(noFromPath, noFrom);
   writeFileSync(noRestorePath, noRestore);
   writeFileSync(wrongMcpPath, wrongMcp);
+  writeFileSync(noRevisionPath, noRevision);
   const noRestoreRun = spawnSync(process.execPath, [fileURLToPath(import.meta.url)], {
     env: Object.assign({}, process.env, { FLOW_V4_INTERACTION_PATH: noRestorePath }),
     encoding: "utf8"
   });
   const wrongMcpRun = spawnSync(process.execPath, [fileURLToPath(import.meta.url)], {
     env: Object.assign({}, process.env, { FLOW_V4_INTERACTION_PATH: wrongMcpPath }),
+    encoding: "utf8"
+  });
+  const noRevisionRun = spawnSync(process.execPath, [fileURLToPath(import.meta.url)], {
+    env: Object.assign({}, process.env, { FLOW_V4_INTERACTION_PATH: noRevisionPath }),
     encoding: "utf8"
   });
   const noToolsRun = spawnSync(process.execPath, [fileURLToPath(import.meta.url)], {
@@ -1683,6 +1774,12 @@ if (process.argv.includes("--self-test")) {
   }
   if (wrongMcpRun.status === 0 || !String(wrongMcpRun.stderr).includes("mcp.call")) {
     throw new Error("self-test: a wrong mcp uses still passed");
+  }
+  if (
+    noRevisionRun.status === 0 ||
+    !String(noRevisionRun.stderr).includes("keeps the opened revision")
+  ) {
+    throw new Error("self-test: a dropped opened revision still passed");
   }
   if (
     noToolsRun.status === 0 ||

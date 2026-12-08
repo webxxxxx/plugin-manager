@@ -51,7 +51,6 @@ pub(super) fn execute<R: CapabilityRouter>(
         cache: env.cache,
         catalog: env.catalog,
         resolved,
-        epoch_ms: env.epoch_ms,
         recursion: env.recursion.clone(),
         event_prefix: None,
         cancel: env.cancel.clone(),
@@ -74,7 +73,7 @@ pub(super) fn execute<R: CapabilityRouter>(
             let timed_out = run_deadline.is_some_and(|deadline| engine.clock.now_ms() >= deadline);
             let reason = if timed_out { "timeout" } else { "cancelled" };
             // 取消也是终态：与显式 cancel 同一条路径，输出保留策略照样生效。
-            return super::cancel(engine.log, Some(reason.into()), engine.epoch_ms);
+            return super::cancel(engine.log, Some(reason.into()), engine.clock.now_ms());
         }
         Err(error) => return Err(error),
     };

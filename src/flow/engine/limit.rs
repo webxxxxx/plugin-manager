@@ -32,6 +32,7 @@ impl<R: CapabilityRouter> Executor<'_, R> {
         output: Value,
         cached: bool,
     ) -> Result<(), NodeError> {
+        let now = self.clock.now_ms();
         self.log.append(
             EventKind::NodeSucceeded(NodeSucceeded {
                 node: id.to_string(),
@@ -41,12 +42,12 @@ impl<R: CapabilityRouter> Executor<'_, R> {
                 preview: None,
                 cached,
             }),
-            self.epoch_ms,
+            now,
         )?;
-        match self.log.boundary(self.epoch_ms)? {
+        match self.log.boundary(now)? {
             Boundary::Continue | Boundary::Compacted { .. } => Ok(()),
             Boundary::Paused(hit) => {
-                pause_at_limit(self.log, self.epoch_ms, hit)?;
+                pause_at_limit(self.log, now, hit)?;
                 Err(NodeError::Paused)
             }
             // 终态要等当前图的祖先节点结算完才能写（region/subflow 的包装节点
@@ -63,19 +64,20 @@ impl<R: CapabilityRouter> Executor<'_, R> {
         attempt: u32,
         error: RunError,
     ) -> Result<Value, NodeError> {
+        let now = self.clock.now_ms();
         self.log.append(
             EventKind::NodeFailed(NodeFailed {
                 node: id.to_string(),
                 attempt,
                 error: error.clone(),
             }),
-            self.epoch_ms,
+            now,
         )?;
         self.log.commit()?;
-        match self.log.boundary(self.epoch_ms)? {
+        match self.log.boundary(now)? {
             Boundary::Continue | Boundary::Compacted { .. } => {}
             Boundary::Paused(hit) => {
-                pause_at_limit(self.log, self.epoch_ms, hit)?;
+                pause_at_limit(self.log, now, hit)?;
                 return Err(NodeError::Paused);
             }
             Boundary::Failed(hit) => return Err(NodeError::Halted(limit_error(hit))),
@@ -106,7 +108,7 @@ impl<R: CapabilityRouter> Engine<'_, R> {
                 preview: None,
                 cached: false,
             }),
-            self.epoch_ms,
+            self.clock.now_ms(),
         )?;
         self.log.commit()?;
         self.settle_boundary()
@@ -125,7 +127,7 @@ impl<R: CapabilityRouter> Engine<'_, R> {
                 attempt,
                 error,
             }),
-            self.epoch_ms,
+            self.clock.now_ms(),
         )?;
         self.log.commit()?;
         self.settle_boundary()
@@ -133,10 +135,10 @@ impl<R: CapabilityRouter> Engine<'_, R> {
 
     /// 结算后的安全边界；与 `Executor::{succeed,fail}` 同一处理。
     fn settle_boundary(&mut self) -> Result<(), NodeError> {
-        match self.log.boundary(self.epoch_ms)? {
+        match self.log.boundary(self.clock.now_ms())? {
             Boundary::Continue | Boundary::Compacted { .. } => Ok(()),
             Boundary::Paused(hit) => {
-                pause_at_limit(self.log, self.epoch_ms, hit)?;
+                pause_at_limit(self.log, self.clock.now_ms(), hit)?;
                 Err(NodeError::Paused)
             }
             Boundary::Failed(hit) => Err(NodeError::Halted(limit_error(hit))),
@@ -194,8 +196,9 @@ pub fn compact_journal<R: CapabilityRouter>(
     require_journal_limit(log.view())?;
     let view = log.view().clone();
     let Some(child_run) = view.child_run.clone() else {
-        log.compact(env.epoch_ms)?;
-        log.append(EventKind::RunResumed, env.epoch_ms)?;
+        let now = env.clock.now_ms();
+        log.compact(now)?;
+        log.append(EventKind::RunResumed, now)?;
         log.commit()?;
         // 不重走 `enter_running`：region/recursion 的包装节点还停在 started，
         // 那是暂停的落点不是崩溃现场；`running` 分流会补写
@@ -219,7 +222,7 @@ pub fn compact_journal<R: CapabilityRouter>(
     )?;
     // 本层只是转发子 run 的暂停，自己的 journal 也可能已经到上限；一并压掉，
     // 再交给 `advance_child` 驱动子 run（暂停态由它自己补 `run.resumed`）。
-    log.compact(env.epoch_ms)?;
+    log.compact(env.clock.now_ms())?;
     drive(log, doc, plan, router, env)
 }
 
