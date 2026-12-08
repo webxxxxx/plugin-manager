@@ -134,9 +134,7 @@
 .fv4-tool-close:hover rect { stroke:var(--danger); }
 .fv4-tool-close:hover text { fill:var(--danger); }
 
-/* 参数映射：可拖字段 chip 与字段行高亮。 */
-.fv4-map-source { display:flex; flex-wrap:wrap; gap:4px; margin:0 0 6px; }
-.fv4-map-chip { font-family:var(--mono); font-size:10.5px; padding:2px 6px; border:1px dashed #b9caf3; border-radius:999px; color:var(--brand); cursor:grab; background:#f7faff; }
+/* 参数映射：字段行高亮（引用走手行尾按钮/弹框）。 */
 .fv4-map-row.fv4-map-over { border-color:var(--brand); background:var(--brand-soft); }
 
 /* 表达式：插入算子、自动补全、参考面板。 */

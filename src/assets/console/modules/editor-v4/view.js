@@ -1053,7 +1053,6 @@
   function mappingEditor(state, node, field, path) {
     var section = path[0];
     var mapping = fieldValue(state, node, path);
-    var pointers = availablePointers(state, node, section);
     return (
       '<div class="fv4-map">' +
       '<div class="fv4-map-visual"><button type="button" class="ghost fv4-mini" data-action="open-map-dialog" data-node="' +
@@ -1061,19 +1060,6 @@
       '" data-section="' +
       attr(section) +
       '">可视化映射</button></div>' +
-      '<div class="fv4-map-source" aria-label="可拖入映射的字段">' +
-      pointers
-        .map(function (pointer) {
-          return (
-            '<span class="fv4-map-chip" draggable="true" data-pointer="' +
-            attr(pointer) +
-            '" title="拖到下面的字段行">' +
-            esc(pointer) +
-            '</span>'
-          );
-        })
-        .join('') +
-      '</div>' +
       mappingRows(state, node, field, section, mapping) +
       '<div class="fv4-map-add">' +
       '<input class="fv4-inline" data-role="map-key" data-node="' +

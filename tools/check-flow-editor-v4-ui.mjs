@@ -590,8 +590,11 @@ function run() {
     assert.ok(usesHtml.includes("http.get@1"), "uses options come from the catalog");
     state.doc.setNodePath(task.id, ["in", "url"], { $from: "/input" });
     const mapHtml = state.render().inspector;
-    assert.ok(mapHtml.includes("fv4-map-chip"), "draggable pointer chips");
-    assert.ok(mapHtml.includes('data-pointer="/input'), "pointer chip value");
+    assert.ok(!mapHtml.includes("fv4-map-chip"), "field chips removed");
+    assert.ok(
+      mapHtml.includes('data-action="open-map-dialog"'),
+      "reference entry remains"
+    );
     assert.ok(mapHtml.includes('data-map-target="1"'), "mapping row is a drop target");
     state.doc.setNodePath(task.id, ["in", "note"], "hello");
     assert.ok(
@@ -864,8 +867,6 @@ if (process.argv.includes("--self-test")) {
     ""
   );
   if (noFrom === schemaSource) throw new Error("expression-ref mutation did not apply");
-  const noPointer = source.split('data-pointer="').join('data-pointer-off="');
-  if (noPointer === source) throw new Error("mapping-pointer mutation did not apply");
   const noMapEntry = source.split('data-action="open-map-dialog"').join('data-action="none"');
   if (noMapEntry === source) throw new Error("map-entry mutation did not apply");
   const noEdgeDelete = source.replace(
@@ -877,14 +878,12 @@ if (process.argv.includes("--self-test")) {
   const noEdgeDeletePath = join(dir2, "view-no-edge-delete.js");
   const expandedPath = join(dir2, "view-expanded-default.js");
   const noRegionNextPath = join(dir2, "schema-no-region-next.js");
-  const noPointerPath = join(dir2, "view-no-pointer.js");
   const noMapEntryPath = join(dir2, "view-no-map-entry.js");
   const noFromPath = join(dir2, "schema-no-from.js");
   writeFileSync(noToolsPath, noTools);
   writeFileSync(noEdgeDeletePath, noEdgeDelete);
   writeFileSync(expandedPath, expandedDefault);
   writeFileSync(noRegionNextPath, noRegionNext);
-  writeFileSync(noPointerPath, noPointer);
   writeFileSync(noMapEntryPath, noMapEntry);
   writeFileSync(noFromPath, noFrom);
   writeFileSync(noRestorePath, noRestore);
@@ -911,10 +910,6 @@ if (process.argv.includes("--self-test")) {
   });
   const noRegionNextRun = spawnSync(process.execPath, [fileURLToPath(import.meta.url)], {
     env: Object.assign({}, process.env, { FLOW_V4_SCHEMA_PATH: noRegionNextPath }),
-    encoding: "utf8"
-  });
-  const noPointerRun = spawnSync(process.execPath, [fileURLToPath(import.meta.url)], {
-    env: Object.assign({}, process.env, { FLOW_V4_VIEW_PATH: noPointerPath }),
     encoding: "utf8"
   });
   const noFromRun = spawnSync(process.execPath, [fileURLToPath(import.meta.url)], {
@@ -950,13 +945,7 @@ if (process.argv.includes("--self-test")) {
   ) {
     throw new Error("self-test: missing region.next field still passed");
   }
-  if (noPointerRun.status === 0 || !String(noPointerRun.stderr).includes("pointer chip value")) {
-    throw new Error("self-test: missing mapping drag chips still passed");
-  }
-  if (
-    noMapEntryRun.status === 0 ||
-    !String(noMapEntryRun.stderr).includes("reference entry on mapping row")
-  ) {
+  if (noMapEntryRun.status === 0 || !String(noMapEntryRun.stderr).includes("reference entry")) {
     throw new Error("self-test: missing map reference entry still passed");
   }
   if (noFromRun.status === 0 || !String(noFromRun.stderr).includes("expression reference has $from")) {
