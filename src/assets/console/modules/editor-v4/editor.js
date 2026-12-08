@@ -336,6 +336,22 @@
     if (bound) return;
     bound = true;
     var root = $('fv4Editor');
+    var lastMapCut = 0;
+    // 断线按钮是动态重绘出来的：在 pointerdown 阶段就处理，避免失焦 change 先重绘导致 click 丢失。
+    root.addEventListener(
+      'pointerdown',
+      function (event) {
+        var cut = event.target.closest('[data-action="disconnect-map"]');
+        if (!cut) return;
+        event.preventDefault();
+        event.stopPropagation();
+        lastMapCut = Date.now();
+        state().disconnectMap(cut.getAttribute('data-key'));
+        state().validate();
+        render();
+      },
+      true
+    );
     root.addEventListener('click', function (event) {
       var exprOp = event.target.closest('[data-expr-op]');
       if (exprOp) {
@@ -406,6 +422,7 @@
           render();
         }
       } else if (action === 'disconnect-map') {
+        if (Date.now() - lastMapCut < 500) return;
         state().disconnectMap(target.getAttribute('data-key'));
         state().validate();
         render();
