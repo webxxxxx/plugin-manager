@@ -799,6 +799,20 @@ fn iterate_recursion_polls_until() {
     assert_eq!(view.status, RunStatus::Succeeded);
     assert_eq!(view.output, Some(json!({"ready": true, "attempt": 2})));
     assert_eq!(view.nodes["poll"].attempts, 1);
+    let events = fixture.store.read("r-1").expect("read").events;
+    let started: Vec<String> = events
+        .iter()
+        .filter_map(|event| match &event.kind {
+            EventKind::NodeStarted(started) => Some(started.node.clone()),
+            _ => None,
+        })
+        .collect();
+    for round in 1..=3 {
+        assert!(
+            started.contains(&format!("poll#{round}/check")),
+            "缺帧限定事件 poll#{round}/check：{started:?}"
+        );
+    }
 }
 
 #[test]
@@ -910,6 +924,26 @@ fn recurse_computes_with_base_and_combine() {
     assert_eq!(view.status, RunStatus::Succeeded);
     assert_eq!(view.output, Some(json!(6)));
     assert_eq!(view.nodes["sum"].attempts, 1);
+    let events = fixture.store.read("r-1").expect("read").events;
+    let started: Vec<String> = events
+        .iter()
+        .filter_map(|event| match &event.kind {
+            EventKind::NodeStarted(started) => Some(started.node.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        started.contains(&"sum#0/hold".to_string()),
+        "缺 sum#0/hold：{started:?}"
+    );
+    assert!(
+        started.contains(&"sum#1/hold".to_string()),
+        "缺 sum#1/hold：{started:?}"
+    );
+    assert!(
+        started.contains(&"sum#2/hold".to_string()),
+        "缺 sum#2/hold：{started:?}"
+    );
 }
 
 #[test]
@@ -1120,4 +1154,23 @@ fn subflow_recursion_measure_must_decrease_across_calls() {
         view.error.as_ref().expect("error").class,
         "implementation_error"
     );
+}
+
+#[test]
+fn a_subflow_policy_is_rejected_before_any_event() {
+    let (doc, plan) = doc(
+        json!([{
+            "id": "call",
+            "kind": "subflow",
+            "flow": "other",
+            "policy": {"timeout_secs": 5}
+        }]),
+        json!([]),
+    );
+    let fixture = fixture();
+    let mut log = start(&fixture, Value::Null);
+    let error =
+        drive(&mut log, &doc, &plan, &mut FakeRouter::ok(Value::Null)).expect_err("subflow policy");
+    assert!(matches!(error, EngineError::Unsupported(_)));
+    assert_eq!(fixture.store.read("r-1").expect("read").events.len(), 1);
 }

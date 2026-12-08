@@ -505,6 +505,27 @@ fn validate_node(
                     "subflow.flow 不能为空",
                 ));
             }
+            if subflow.policy.cache.is_some() {
+                issues.push(Issue::new(
+                    format!("{node_path}/policy/cache"),
+                    "flow.subflow.cache",
+                    "subflow 不支持 cache（递归/子流同一 input 可能结果不同）",
+                ));
+            }
+            if subflow.policy.gate {
+                issues.push(Issue::new(
+                    format!("{node_path}/policy/gate"),
+                    "flow.subflow.policy",
+                    "subflow 的 gate 归 P3",
+                ));
+            }
+            if subflow.policy.stream.is_some() {
+                issues.push(Issue::new(
+                    format!("{node_path}/policy/stream"),
+                    "flow.subflow.policy",
+                    "subflow 不是 capability 调用，不支持 stream",
+                ));
+            }
         }
         Node::Recursion(recursion) => {
             if recursion.effective_mode() == super::doc::RecursionMode::Iterate {
@@ -1225,5 +1246,21 @@ mod tests {
         let mut value = valid();
         value["graph"]["nodes"][0]["policy"] = json!({"stream": {"mode": "collect", "drop": true}});
         assert!(codes(value).iter().any(|code| code == "flow.policy.stream"));
+    }
+
+    #[test]
+    fn a_subflow_cache_is_rejected() {
+        let mut value = valid();
+        value["graph"]["nodes"].as_array_mut().unwrap().push(json!({
+            "id": "call",
+            "kind": "subflow",
+            "flow": "other",
+            "policy": {"cache": {"ttl_ms": 1000}}
+        }));
+        value["graph"]["edges"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"from": "build", "to": "call"}));
+        assert!(codes(value).iter().any(|code| code == "flow.subflow.cache"));
     }
 }

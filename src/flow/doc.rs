@@ -353,6 +353,9 @@ pub struct SubflowNode {
     pub input: Value,
     #[serde(default, rename = "out")]
     pub output: Option<Value>,
+    /// 递归调用的策略；cache/gate/stream 在加载期拒绝，timeout/retry 归 P3。
+    #[serde(default)]
+    pub policy: Policy,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]

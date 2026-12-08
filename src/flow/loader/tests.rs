@@ -236,3 +236,28 @@ fn a_non_recursive_subflow_is_allowed() {
     }));
     assert!(validate_with_catalog(&a, &catalog(&[a.clone(), b])).is_empty());
 }
+
+#[test]
+fn a_write_target_needs_idempotency_or_retry_zero() {
+    let mut a = recursive_doc("a", "g", "b");
+    a["graph"]["nodes"][1]["policy"] = json!({"retry": {"attempts": 2}});
+    let a = parse(a);
+    let mut b = recursive_doc("b", "g", "a");
+    b["contract"]["effect"] = json!("write");
+    b["contract"]["idempotent"] = json!(false);
+    let b = parse(b);
+    let found = codes(&a, &catalog(&[a.clone(), b]));
+    assert!(found.iter().any(|code| code == "flow.recursion"));
+}
+
+#[test]
+fn an_idempotent_write_target_accepts_retry() {
+    let mut a = recursive_doc("a", "g", "b");
+    a["graph"]["nodes"][1]["policy"] = json!({"retry": {"attempts": 2}});
+    let a = parse(a);
+    let mut b = recursive_doc("b", "g", "a");
+    b["contract"]["effect"] = json!("write");
+    b["contract"]["idempotent"] = json!(true);
+    let b = parse(b);
+    assert!(validate_with_catalog(&a, &catalog(&[a.clone(), b])).is_empty());
+}
