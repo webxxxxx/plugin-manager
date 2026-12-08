@@ -2015,9 +2015,12 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
         };
         match result {
             Ok(output) => {
+                // 先做 loop 边界的输出保留：`succeed_node` 里的 journal 上限
+                // 判定可能把 run 停在这里，之后这个 loop 不会再进入；prune
+                // 放在结算之前，暂停/恢复后不会永远留下已释放的 blob。
+                self.prune_loop_items(region)?;
                 let attempt = self.attempt_of(&region.common.id);
                 self.succeed_node(&region.common.id, attempt, output.value.clone())?;
-                self.prune_loop_items(region)?;
                 Ok(output)
             }
             Err(NodeError::Run(failure)) => {
