@@ -103,14 +103,20 @@
         default: 'sequence'
       },
       { key: 'over', label: '遍历映射', type: 'mapping', help: 'map 模式必填' },
-      { key: 'max', label: '最大次数', type: 'integer', min: 1 },
+      { key: 'max', label: '最大次数', type: 'integer', min: 1, max: 1000 },
       { key: 'parallel', label: '并行度', type: 'integer', min: 1, max: 64 },
       { key: 'max_failures', label: '容忍失败数', type: 'integer', min: 0 },
       GRAPH_FIELD,
       { key: 'out', label: '输出映射', type: 'mapping' },
-      { key: 'until', label: '循环条件', type: 'mapping', help: 'loop 模式必填' },
+      {
+        key: 'until',
+        label: '循环条件',
+        type: 'mapping',
+        expressionSchema: { type: 'boolean' },
+        help: 'loop 模式必填'
+      },
       { key: 'state', label: '循环状态', type: 'mapping' },
-      { key: 'interval_ms', label: '循环间隔（ms）', type: 'integer', min: 0, max: 60000 }
+      { key: 'interval_ms', label: '循环间隔（ms）', type: 'integer', min: 0 }
     ],
     subflow: [
       { key: 'flow', label: '子流 id', type: 'string', required: true },
@@ -131,7 +137,12 @@
       { key: 'base', label: '初始值', type: 'mapping' },
       { key: 'base_out', label: '初始值映射', type: 'mapping' },
       { key: 'measure', label: '度量', type: 'mapping' },
-      { key: 'until', label: '结束条件', type: 'mapping' },
+      {
+        key: 'until',
+        label: '结束条件',
+        type: 'mapping',
+        expressionSchema: { type: 'boolean' }
+      },
       { key: 'next', label: '下一轮', type: 'mapping' },
       { key: 'combine', label: '合并结果', type: 'mapping' },
       GRAPH_FIELD,
@@ -193,9 +204,7 @@
     { key: 'port', label: '端口', type: 'string' }
   ];
 
-  function clone(value) {
-    return value === undefined ? undefined : JSON.parse(JSON.stringify(value));
-  }
+  var clone = global.FlowV4Util.clone;
 
   function fieldsOf(kind) {
     if (NODE_KINDS.indexOf(kind) < 0) throw new Error('unknown node kind: ' + kind);
@@ -210,30 +219,28 @@
     return null;
   }
 
+  // 每种节点的非字段默认值；字段自己的 default 由 KIND_FIELDS 决定。
+  var KIND_DEFAULTS = {
+    task: { uses: '', in: {} },
+    value: { out: {} },
+    region: { body: { nodes: [], edges: [] } },
+    subflow: { flow: '' },
+    recursion: { body: { nodes: [], edges: [] } },
+    human: { form: { schema: { type: 'object', properties: {} } } },
+    wait: { for: { duration_ms: 1000 } },
+    opaque: { origin: { format: '', type: '' } }
+  };
+
   function defaultFor(kind, id) {
-    var fields = KIND_FIELDS[kind];
-    if (!fields) throw new Error('unknown node kind: ' + kind);
+    if (!KIND_FIELDS[kind]) throw new Error('unknown node kind: ' + kind);
     var node = { id: id, kind: kind };
-    fields.forEach(function (field) {
-      if (field.required && field.default !== undefined) node[field.key] = clone(field.default);
-      if (field.type === 'mapping' && field.default !== undefined) node[field.key] = clone(field.default);
-      if (field.type === 'object' && field.required) {
-        var nested = {};
-        (field.fields || []).forEach(function (child) {
-          if (child.required && child.default !== undefined) nested[child.key] = clone(child.default);
-        });
-        if (Object.keys(nested).length) node[field.key] = nested;
-      }
+    KIND_FIELDS[kind].forEach(function (field) {
+      if (field.default !== undefined) node[field.key] = clone(field.default);
     });
-    if (kind === 'value') node.out = {};
-    if (kind === 'task') node.in = node.in || {};
-    if (kind === 'region') node.body = { nodes: [], edges: [] };
-    if (kind === 'recursion') node.body = { nodes: [], edges: [] };
-    if (kind === 'human') node.form = { schema: { type: 'object', properties: {} } };
-    if (kind === 'wait') node['for'] = { duration_ms: 1000 };
-    if (kind === 'opaque') node.origin = { format: '', type: '' };
-    if (kind === 'subflow') node.flow = '';
-    if (kind === 'task') node.uses = '';
+    var extras = KIND_DEFAULTS[kind] || {};
+    Object.keys(extras).forEach(function (key) {
+      node[key] = clone(extras[key]);
+    });
     return node;
   }
 
@@ -257,7 +264,6 @@
     fieldsOf: fieldsOf,
     fieldOf: fieldOf,
     defaultFor: defaultFor,
-    emptyDoc: emptyDoc,
-    clone: clone
+    emptyDoc: emptyDoc
   };
 })(typeof globalThis !== 'undefined' ? globalThis : this);

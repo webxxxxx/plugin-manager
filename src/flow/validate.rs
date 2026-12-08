@@ -610,6 +610,7 @@ pub(crate) fn order(graph: &Graph) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::flow::compile;
     use serde_json::json;
 
     fn valid() -> Value {
@@ -627,6 +628,17 @@ mod tests {
                 "edges": [{"from": "fetch", "to": "build"}]
             }
         })
+    }
+
+    #[test]
+    fn the_editor_fixture_is_a_valid_flow_2_document() {
+        // P2-A 的编辑器 fixture：JS 侧把这条线性图配出来并保存，这里证明
+        // src/flow 的 load/validate/compile 接受同一份文档（跨语言往返）。
+        let text = include_str!("../../tests/fixtures/editor-v4-linear.json");
+        let value: Value = serde_json::from_str(text).expect("fixture json");
+        let doc = parse(value).expect("editor fixture validates");
+        let plan = compile::compile(&doc).expect("editor fixture compiles");
+        assert_eq!(plan.order, ["fetch", "summary"]);
     }
 
     #[test]

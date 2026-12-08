@@ -15,17 +15,9 @@
     return global.FlowV4Mapping;
   }
 
-  function isObject(value) {
-    return !!value && typeof value === 'object' && !Array.isArray(value);
-  }
-
-  function clone(value) {
-    return value === undefined ? undefined : JSON.parse(JSON.stringify(value));
-  }
-
-  function issue(path, code, detail) {
-    return { path: path, code: code, detail: detail };
-  }
+  var isObject = global.FlowV4Util.isObject;
+  var clone = global.FlowV4Util.clone;
+  var issue = global.FlowV4Util.issue;
 
   function docOf(input) {
     if (input && input.doc) return input.doc;
@@ -80,11 +72,7 @@
   }
 
   function eachNode(graph, visit) {
-    if (!isObject(graph)) return;
-    ((graph.nodes) || []).forEach(function (node) {
-      visit(node);
-      if (isObject(node.body)) eachNode(node.body, visit);
-    });
+    global.FlowV4Util.eachNode(graph, visit);
   }
 
   function allNodeIds(doc) {
@@ -153,7 +141,7 @@
         }
         break;
       case 'number':
-        if (typeof value !== 'number' || !isFinite(value)) {
+        if (typeof value !== 'number' || !Number.isFinite(value)) {
           issues.push(issue(at, 'flow.schema', field.key + ' 必须是数字'));
         }
         break;
@@ -175,7 +163,7 @@
         objectIssues(value, field, at, issues, options);
         break;
       case 'mapping':
-        mappingIssues(value, field, at, issues, options, null);
+        mappingIssues(value, field, at, issues, options);
         break;
       case 'join':
         joinIssues(value, at, issues);
@@ -277,22 +265,15 @@
     var catalog = options.catalog || {};
     var node = options.node;
     var row = node && node.kind === 'task' ? catalog[node.uses] : null;
-    var expected = null;
+    var expected = field.expressionSchema || null;
     var extra = { path: at };
-    if (field.key === 'in') expected = row ? row.inputSchema || null : null;
-    if (field.key === 'out') {
+    if (!expected && field.key === 'in') expected = row ? row.inputSchema || null : null;
+    if (!expected && field.key === 'out') {
       expected = row ? row.outputSchema || null : null;
-      extra.reply = row ? row.outputSchema || {} : {};
+      if (node && node.kind === 'task') extra.reply = row ? row.outputSchema || {} : {};
     }
     var context = contextFor(options.doc, catalog, extra);
     mapping().validate(value, expected, context).forEach(function (item) {
-      issues.push(item);
-    });
-  }
-
-  function untilIssues(value, at, issues, options) {
-    var context = contextFor(options.doc, options.catalog || {}, { path: at });
-    mapping().validate(value, { type: 'boolean' }, context).forEach(function (item) {
       issues.push(item);
     });
   }
@@ -356,14 +337,71 @@
       if (!allowed[key]) issues.push(issue(at, 'flow.schema', '节点不认识的字段 ' + key));
     });
     fields.forEach(function (field) {
-      var fieldOptions = Object.assign({}, options, { doc: options.doc, node: node, path: at });
+      var fieldOptions = {
+        doc: options.doc,
+        catalog: options.catalog,
+        ids: options.ids,
+        node: node
+      };
       fieldIssues(node, field, at, issues, fieldOptions);
     });
     semanticIssues(node, at, issues, options);
+    if (node.kind === 'task') policyIssues(node.policy, at + '/policy', issues);
+  }
+
+  function policyIssues(policy, at, issues) {
+    if (!isObject(policy)) return;
+    if (policy.gate === true && policy.stream !== undefined) {
+      issues.push(issue(at, 'flow.policy.gate_stream', 'gate 与 stream 不能同时声明'));
+    }
+    if (policy.cache !== undefined && policy.stream !== undefined) {
+      issues.push(issue(at, 'flow.policy.cache_stream', 'cache 与 stream 不能同时声明'));
+    }
+    if (policy.stream !== undefined) streamIssues(policy.stream, at + '/stream', issues);
+  }
+
+  function streamIssues(stream, at, issues) {
+    if (!isObject(stream)) return;
+    var allowed = { mode: true, max_events: true, max_bytes: true, fold: true };
+    Object.keys(stream).forEach(function (key) {
+      if (!allowed[key]) issues.push(issue(at, 'flow.policy.stream', 'stream 不认识的字段 ' + key));
+    });
+    var mode = stream.mode === undefined ? 'collect' : stream.mode;
+    if (mode !== 'collect' && mode !== 'fold') {
+      issues.push(issue(at + '/mode', 'flow.policy.stream', 'stream.mode 只能是 collect/fold'));
+      return;
+    }
+    if (mode === 'collect') {
+      if (stream.fold !== undefined) {
+        issues.push(issue(at, 'flow.policy.stream', 'collect 不接受 fold'));
+      }
+      if (stream.max_events !== undefined && (!Number.isInteger(stream.max_events) || stream.max_events < 1 || stream.max_events > 65536)) {
+        issues.push(issue(at + '/max_events', 'flow.policy.stream', 'max_events 必须在 1..=65536'));
+      }
+      if (stream.max_bytes !== undefined && (!Number.isInteger(stream.max_bytes) || stream.max_bytes < 1 || stream.max_bytes > 1048576)) {
+        issues.push(issue(at + '/max_bytes', 'flow.policy.stream', 'max_bytes 必须在 1..=1048576'));
+      }
+      return;
+    }
+    if (stream.max_events !== undefined || stream.max_bytes !== undefined) {
+      issues.push(issue(at, 'flow.policy.stream', 'fold 不接受 max_events / max_bytes'));
+    }
+    if (!isObject(stream.fold)) {
+      issues.push(issue(at + '/fold', 'flow.policy.stream', 'mode: fold 需要 fold.acc 与 fold.chunk'));
+      return;
+    }
+    Object.keys(stream.fold).forEach(function (key) {
+      if (key !== 'acc' && key !== 'chunk') {
+        issues.push(issue(at + '/fold', 'flow.policy.stream', 'fold 不认识的字段 ' + key));
+      }
+    });
+    if (stream.fold.acc === undefined || stream.fold.chunk === undefined) {
+      issues.push(issue(at + '/fold', 'flow.policy.stream', 'fold 需要 acc 与 chunk'));
+    }
   }
 
   function semanticIssues(node, at, issues, options) {
-    if (node.kind === 'value' && !isObject(node.out)) {
+    if (node.kind === 'value' && node.out !== undefined && !isObject(node.out)) {
       issues.push(issue(at + '/out', 'flow.value.out', 'value.out 必须是对象映射'));
     }
     if (node.kind === 'region') {
@@ -372,9 +410,6 @@
       }
       if (node.mode === 'loop' && node.until === undefined) {
         issues.push(issue(at + '/until', 'flow.region.until', 'loop 模式需要 until'));
-      }
-      if (node.until !== undefined) {
-        untilIssues(node.until, at + '/until', issues, options);
       }
     }
     if (node.kind === 'subflow' && typeof node.flow !== 'string') {
@@ -393,9 +428,6 @@
             issues.push(issue(at + '/' + field, 'flow.recursion.shape', 'recurse 递归需要 ' + field));
           }
         });
-      }
-      if (node.until !== undefined) {
-        untilIssues(node.until, at + '/until', issues, options);
       }
     }
     if (node.kind === 'human') {
@@ -446,6 +478,9 @@
     }
     if (joinMode === 'no_failure' && on === 'failure') {
       issues.push(issue(at, 'flow.join.edge', 'join=no_failure 不能接 failure 边'));
+    }
+    if (edge.on !== undefined && ['success', 'failure', 'skipped', 'settled'].indexOf(edge.on) < 0) {
+      issues.push(issue(at, 'flow.schema', '不认识的 on 条件 ' + JSON.stringify(edge.on)));
     }
     if (edge.port !== undefined && (typeof edge.port !== 'string' || !edge.port.trim())) {
       issues.push(issue(at, 'flow.edge.port', 'port 不能为空字符串'));
@@ -566,13 +601,25 @@
     }
     if (!isObject(doc.contract)) issues.push(issue('/contract', 'flow.schema', 'contract 必须是对象'));
     if (!isObject(doc.interface)) issues.push(issue('/interface', 'flow.schema', 'interface 必须是对象'));
+    if (doc.extensions !== undefined && !isObject(doc.extensions)) {
+      issues.push(issue('/extensions', 'flow.schema', 'extensions 必须是对象'));
+    }
+    if (doc.const !== undefined && !isObject(doc.const)) {
+      issues.push(issue('/const', 'flow.schema', 'const 必须是对象'));
+    }
+    if (doc.requires !== undefined && !Array.isArray(doc.requires)) {
+      issues.push(issue('/requires', 'flow.schema', 'requires 必须是数组'));
+    }
+    if (doc.meta !== undefined && !isObject(doc.meta)) {
+      issues.push(issue('/meta', 'flow.schema', 'meta 必须是对象'));
+    }
     if (!isObject(doc.graph)) {
       issues.push(issue('/graph', 'flow.schema', 'graph 必须是对象'));
       return issues;
     }
     graphIssues(doc.graph, '/graph', issues, options);
     if (!Array.isArray(doc.graph.nodes)) return issues;
-    if (isObject(doc.interface.capability)) {
+    if (isObject(doc.interface) && isObject(doc.interface.capability)) {
       var entry = doc.interface.capability.entry;
       var output = doc.interface.capability.output;
       var nodeIds = {};

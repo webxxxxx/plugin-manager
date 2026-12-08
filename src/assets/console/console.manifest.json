@@ -34,6 +34,7 @@
     "modules/editor/editor.js",
     "modules/editor/canvas.js",
     "modules/editor/inspector.js",
+    "modules/editor-v4/util.js",
     "modules/editor-v4/schema.js",
     "modules/editor-v4/mapping.js",
     "modules/editor-v4/model.js",

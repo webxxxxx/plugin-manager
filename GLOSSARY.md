@@ -487,7 +487,7 @@ v4 编辑器里处理 `in`/`out`/`when` 值的纯数据层：构造字段选择�
 _Avoid_: 绑定（binding 是 `uses` → provider 的解析）、模板
 
 **映射（Mapping）**:
-用值文法构造的输入/输出对象；引用写作 `{"$from": "<RFC 6901 JSON Pointer>"}`，根固定为 `/input`、`/const/<name>`、`/steps/<id>`（输出映射另有 `/reply`）。`$map` / `$filter` 在数组上逐项求值；`/item` 与 `/index` 只在逐项表达式里可见（`$map`、`$filter`、`$reduce.each`、loop 的 filter/input），`/acc` 只在 `$reduce.each` 与 `stream.fold` 里可见。`$flatten` 把「数组的数组」拍平一层（元素必须是数组，不是就失败）：`scenes` 步骤对每个章节 loop 一次后，输出是「每章一个场景数组」，`{"$flatten": [{"$from": "/steps/scenes/output"}]}` 才把它摊成一个场景数组，下游 loop 才能按单个场景迭代。`$concat` 拼接字符串，`$join` 用分隔符连接字符串数组，`$reduce` 对数组折叠（`/acc` 可见，每轮 acc ≤1 MiB）；三者与全部算子的形状/失败码见 [docs/flow-expressions.md](docs/flow-expressions.md)。
+用值文法构造的输入/输出对象；引用写作 `{"$from": "<RFC 6901 JSON Pointer>"}`。v1 的根是 `/input`、`/const/<name>`、`/steps/<id>`（输出映射另有 `/reply`）；v4（`flow/2.0`）是 `/input`、`/params`、`/const`、`/nodes/<id>/out`，输出映射另有 `/reply`，见「参数映射数据层」。`$map` / `$filter` 在数组上逐项求值；`/item` 与 `/index` 只在逐项表达式里可见（`$map`、`$filter`、`$reduce.each`、loop 的 filter/input），`/acc` 只在 `$reduce.each` 与 `stream.fold` 里可见。`$flatten` 把「数组的数组」拍平一层（元素必须是数组，不是就失败）：`scenes` 步骤对每个章节 loop 一次后，输出是「每章一个场景数组」，`{"$flatten": [{"$from": "/steps/scenes/output"}]}` 才把它摊成一个场景数组，下游 loop 才能按单个场景迭代。`$concat` 拼接字符串，`$join` 用分隔符连接字符串数组，`$reduce` 对数组折叠（`/acc` 可见，每轮 acc ≤1 MiB）；三者与全部算子的形状/失败码见 [docs/flow-expressions.md](docs/flow-expressions.md)。
 _Avoid_: 模板、绑定
 
 **条件（Condition）**:

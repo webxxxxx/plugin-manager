@@ -7,7 +7,7 @@
 //   node tools/check.mjs lint             cargo clippy --all-targets -- -D warnings
 //   node tools/check.mjs fmt              rustfmt --check on every src/ and tests/ file
 //   node tools/check.mjs size             src/**/*.rs 文件行数预算（size-lint.mjs）
-//   node tools/check.mjs guardrail        tools/{check_spk,check-console,assemble-console,check-flow-model}.mjs --self-test（校验器注入测试）
+//   node tools/check.mjs guardrail        tools/{check_spk,check-console,assemble-console,check-flow-model,check-flow-editor-v4}.mjs --self-test（校验器注入测试）
 //   node tools/check.mjs no-default       cargo check --no-default-features --bin svcd
 //   node tools/check.mjs features         compile the feature matrix (default/lean/http/flow[/gui])
 //   node tools/check.mjs cross [target]   cargo check --target <target> --all-targets

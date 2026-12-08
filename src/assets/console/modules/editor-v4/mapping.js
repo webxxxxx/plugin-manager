@@ -17,13 +17,8 @@
   var ARITHMETIC = ['$add', '$sub', '$mul', '$div', '$mod'];
   var ROOTS = ['input', 'params', 'const', 'nodes', 'reply'];
 
-  function isObject(value) {
-    return !!value && typeof value === 'object' && !Array.isArray(value);
-  }
-
-  function clone(value) {
-    return value === undefined ? undefined : JSON.parse(JSON.stringify(value));
-  }
+  var isObject = global.FlowV4Util.isObject;
+  var clone = global.FlowV4Util.clone;
 
   function isOperatorName(key) {
     return typeof key === 'string' && key.charAt(0) === '$';
@@ -53,10 +48,6 @@
 
   function constant(value) {
     return clone(value);
-  }
-
-  function expression(spec) {
-    return clone(spec);
   }
 
   function withDefault(value, fallback) {
@@ -141,13 +132,13 @@
   function pointerSchema(pointer, context) {
     var tokens = pointerTokens(pointer);
     if (!tokens || !tokens.length) {
-      return { schema: {}, issues: [pointerIssue('pointer 必须以 / 开头的 JSON Pointer', context, pointer)] };
+      return { schema: {}, issues: [pointerIssue('pointer 必须以 / 开头的 JSON Pointer', context)] };
     }
     var rootName = tokens[0];
     if (ROOTS.indexOf(rootName) < 0) {
       return {
         schema: {},
-        issues: [pointerIssue('不认识的路径根 ' + rootName + '（可用：' + ROOTS.join(', ') + '）', context, pointer)]
+        issues: [pointerIssue('不认识的路径根 ' + rootName + '（可用：' + ROOTS.join(', ') + '）', context)]
       };
     }
     if (rootName === 'nodes') {
@@ -155,13 +146,13 @@
       if (tokens.length < 3 || tokens[2] !== 'out') {
         return {
           schema: {},
-          issues: [pointerIssue('/nodes 只能是 /nodes/<id>/out/...', context, pointer)]
+          issues: [pointerIssue('/nodes 只能是 /nodes/<id>/out/...', context)]
         };
       }
       if (ids.indexOf(tokens[1]) < 0) {
         return {
           schema: {},
-          issues: [pointerIssue('节点 ' + tokens[1] + ' 不存在', context, pointer)]
+          issues: [pointerIssue('节点 ' + tokens[1] + ' 不存在', context)]
         };
       }
     }
@@ -176,7 +167,7 @@
     if (walked.missing) {
       return {
         schema: {},
-        issues: [pointerIssue('路径 ' + pointer + ' 在目标 schema 里不存在', context, pointer)]
+        issues: [pointerIssue('路径 ' + pointer + ' 在目标 schema 里不存在', context)]
       };
     }
     return { schema: walked.schema, issues: [] };
@@ -201,7 +192,7 @@
   }
 
   function issue(code, detail, path) {
-    return { path: path || '', code: code, detail: detail };
+    return global.FlowV4Util.issue(path || '', code, detail);
   }
 
   function compatible(actual, expected) {
@@ -339,8 +330,8 @@
       var lenOperand = infer(operand, withPath(context, '$len'));
       var lenType = lenOperand.type;
       var lenIssues = lenOperand.issues;
-      if (!(lenType === 'array' || lenType === 'string' || lenType === 'object' || lenType === 'any')) {
-        lenIssues.push(issue('editor.mapping.type', '$len 只支持数组/字符串/对象', joinPath(path, '$len')));
+      if (!(lenType === 'array' || lenType === 'string' || lenType === 'any')) {
+        lenIssues.push(issue('editor.mapping.type', '$len 只支持数组/字符串', joinPath(path, '$len')));
       }
       return { type: 'integer', issues: lenIssues };
     }
@@ -428,6 +419,13 @@
     };
   }
 
+  // $if / $default 的每个值分支都要满足目标 schema；只看联合类型会把
+  // 「一个分支合法、另一个分支非法」放过去。
+  function branchType(value, schema, context, segment, path) {
+    var inferred = infer(value, withPath(context, segment));
+    return checkType(inferred.type, schema, joinPath(path, segment));
+  }
+
   // 按目标 schema 校验一个映射值。`context` 的 roots 提供 /input、/params、
   // /const、/nodes、/reply 终点 schema；没有 schema 时只查表达式语法/指针。
   function validate(value, schema, context) {
@@ -438,7 +436,18 @@
     var operator = operatorOf(value);
     if (operator) {
       var inferred = infer(value, withPath(context, ''));
-      return inferred.issues.concat(checkType(inferred.type, schema, path));
+      var operatorIssues = inferred.issues.concat(checkType(inferred.type, schema, path));
+      if (operator.arity === 1 && operator.name === '$default' && Array.isArray(value.$default) && value.$default.length === 2) {
+        operatorIssues = operatorIssues
+          .concat(branchType(value.$default[0], schema, context, '$default/0', path))
+          .concat(branchType(value.$default[1], schema, context, '$default/1', path));
+      }
+      if (operator.arity === 1 && operator.name === '$if' && Array.isArray(value.$if) && value.$if.length === 3) {
+        operatorIssues = operatorIssues
+          .concat(branchType(value.$if[1], schema, context, '$if/1', path))
+          .concat(branchType(value.$if[2], schema, context, '$if/2', path));
+      }
+      return operatorIssues;
     }
     var names = isObject(value) ? operatorNamesIn(value) : [];
     if (names.length) {
@@ -501,7 +510,6 @@
     field: field,
     exists: exists,
     constant: constant,
-    expression: expression,
     withDefault: withDefault,
     classify: classify,
     compatible: compatible,

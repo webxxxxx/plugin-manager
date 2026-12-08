@@ -11,13 +11,8 @@
     return global.FlowV4Schema;
   }
 
-  function isObject(value) {
-    return !!value && typeof value === 'object' && !Array.isArray(value);
-  }
-
-  function clone(value) {
-    return value === undefined ? undefined : JSON.parse(JSON.stringify(value));
-  }
+  var isObject = global.FlowV4Util.isObject;
+  var clone = global.FlowV4Util.clone;
 
   function assertObject(value, what) {
     if (!isObject(value)) throw new Error(what + ' 必须是对象');
@@ -25,10 +20,7 @@
 
   function walkGraph(graph, visit) {
     assertObject(graph, 'graph');
-    (graph.nodes || []).forEach(function (node) {
-      visit(node);
-      if (node.body && isObject(node.body)) walkGraph(node.body, visit);
-    });
+    global.FlowV4Util.eachNode(graph, visit);
   }
 
   function FlowV4Doc(input, options) {
@@ -85,10 +77,6 @@
     return ids;
   };
 
-  FlowV4Doc.prototype.walkNodes = function (visit) {
-    walkGraph(this.doc.graph, visit);
-  };
-
   // ---- 内容视图 ----------------------------------------------------------
 
   // content hash 只看这些：layout / meta / extensions 不进哈希（compile.rs）。
@@ -120,13 +108,14 @@
 
   FlowV4Doc.prototype.addNode = function (kind, fields) {
     var patch = fields ? clone(fields) : {};
-    if (patch.id !== undefined && this.node(String(patch.id))) {
-      throw new Error('节点 id ' + patch.id + ' 已存在');
+    var explicit = patch.id === undefined ? '' : String(patch.id).trim();
+    if (explicit && this.node(explicit)) {
+      throw new Error('节点 id ' + explicit + ' 已存在');
     }
-    var id = patch.id ? String(patch.id) : this.uniqueId(kind);
+    var id = explicit || this.uniqueId(kind);
     var node = schema().defaultFor(kind, id);
     Object.keys(patch).forEach(function (key) {
-      if (patch[key] !== undefined) node[key] = patch[key];
+      if (key !== 'id' && patch[key] !== undefined) node[key] = patch[key];
     });
     this.doc.graph.nodes.push(node);
     this.dirty = true;
@@ -134,18 +123,31 @@
   };
 
   FlowV4Doc.prototype.removeNode = function (id) {
-    var nodes = this.doc.graph.nodes;
-    for (var index = 0; index < nodes.length; index += 1) {
-      if (nodes[index].id !== id) continue;
-      nodes.splice(index, 1);
-      this.doc.graph.edges = this.doc.graph.edges.filter(function (edge) {
-        return edge.from !== id && edge.to !== id;
+    var graph = this.graphOf(id);
+    if (!graph) return false;
+    graph.nodes = graph.nodes.filter(function (node) {
+      return node.id !== id;
+    });
+    graph.edges = (graph.edges || []).filter(function (edge) {
+      return edge.from !== id && edge.to !== id;
+    });
+    if (this.doc.layout && this.doc.layout.nodes) delete this.doc.layout.nodes[id];
+    this.dirty = true;
+    return true;
+  };
+
+  // 节点所在的 graph；顶层与 region/recursion body 都算。
+  FlowV4Doc.prototype.graphOf = function (id) {
+    var found = null;
+    (function find(graph) {
+      if (found || !isObject(graph) || !Array.isArray(graph.nodes)) return;
+      graph.nodes.forEach(function (node) {
+        if (found) return;
+        if (node.id === id) found = graph;
+        else if (isObject(node.body)) find(node.body);
       });
-      if (this.doc.layout && this.doc.layout.nodes) delete this.doc.layout.nodes[id];
-      this.dirty = true;
-      return true;
-    }
-    return false;
+    })(this.doc.graph);
+    return found;
   };
 
   FlowV4Doc.prototype.setNodeField = function (id, key, value) {
@@ -216,9 +218,15 @@
 
   // ---- layout ------------------------------------------------------------
 
-  FlowV4Doc.prototype.layout = function () {
+  FlowV4Doc.prototype.ensureLayout = function () {
     if (!isObject(this.doc.layout)) this.doc.layout = {};
     if (!isObject(this.doc.layout.nodes)) this.doc.layout.nodes = {};
+    return this.doc.layout;
+  };
+
+  FlowV4Doc.prototype.layout = function () {
+    if (!isObject(this.doc.layout)) return { nodes: {} };
+    if (!isObject(this.doc.layout.nodes)) return { nodes: {} };
     return this.doc.layout;
   };
 
@@ -231,7 +239,7 @@
 
   FlowV4Doc.prototype.moveNode = function (id, x, y) {
     if (!this.node(id)) throw new Error('节点 ' + id + ' 不存在');
-    var layout = this.layout();
+    var layout = this.ensureLayout();
     layout.nodes[id] = { x: Math.round(Number(x) || 0), y: Math.round(Number(y) || 0) };
     this.dirty = true;
     return layout.nodes[id];

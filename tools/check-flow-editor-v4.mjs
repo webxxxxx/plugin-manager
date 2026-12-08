@@ -19,6 +19,7 @@ import { tmpdir } from "node:os";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const FILES = {
+  util: process.env.FLOW_V4_UTIL_PATH || join(ROOT, "src/assets/console/modules/editor-v4/util.js"),
   schema: process.env.FLOW_V4_SCHEMA_PATH || join(ROOT, "src/assets/console/modules/editor-v4/schema.js"),
   mapping: process.env.FLOW_V4_MAPPING_PATH || join(ROOT, "src/assets/console/modules/editor-v4/mapping.js"),
   model: process.env.FLOW_V4_MODEL_PATH || join(ROOT, "src/assets/console/modules/editor-v4/model.js"),
@@ -26,7 +27,7 @@ const FILES = {
 };
 
 const context = vm.createContext({ console, Promise, Object, Array, JSON, Number, String, Math });
-for (const name of ["schema", "mapping", "model", "validate"]) {
+for (const name of ["util", "schema", "mapping", "model", "validate"]) {
   vm.runInContext(readFileSync(FILES[name], "utf8"), context, { filename: FILES[name] });
 }
 const Schema = context.FlowV4Schema;
@@ -119,6 +120,28 @@ async function run() {
     assert.equal(loaded.position("fetch").x, 42);
   }
 
+  // ---- 1b. 跨语言 fixture：JS 保存的文档，Rust 侧也必须接受 --------------
+  {
+    const fixturePath = join(ROOT, "tests/fixtures/editor-v4-linear.json");
+    const fixture = JSON.parse(readFileSync(fixturePath, "utf8"));
+    const { doc } = linearDoc();
+    assert.deepEqual(
+      plain(doc.toJSON()),
+      plain(fixture),
+      "editor fixture matches the API-built linear doc"
+    );
+    const loaded = Model.FlowV4Doc.fromJSON(readFileSync(fixturePath, "utf8"));
+    assert.deepEqual(plain(loaded.toJSON()), plain(fixture));
+    assert.deepEqual(plain(Validate.local(loaded, { catalog: CATALOG })), []);
+    // 加载持久化 layout 后位置可读；读 layout 不应把文档标脏。
+    const layoutDoc = linearDoc().doc;
+    layoutDoc.setDocPath(["layout"], { nodes: { fetch: { x: 7, y: 8 } } });
+    const reloaded = Model.FlowV4Doc.fromJSON(layoutDoc.toText());
+    assert.deepEqual(plain(reloaded.position("fetch")), { x: 7, y: 8 });
+    assert.equal(reloaded.dirty, false);
+    assert.equal(reloaded.contentText(), layoutDoc.contentText());
+  }
+
   // ---- 2. 映射错误定位到字段 --------------------------------------------
   {
     const { doc } = linearDoc();
@@ -172,6 +195,54 @@ async function run() {
     doc.setNodePath("fetch", ["policy", "stream"], { mode: "collect", max_events: 10 });
     doc.setNodePath("fetch", ["policy", "timeout_secs"], 5);
     assert.deepEqual(plain(Validate.local(doc, { catalog: CATALOG })), []);
+
+    // 与后端同 code 的 policy 组合/stream 形状。
+    doc.setNodePath("fetch", ["policy"], { gate: true, stream: { mode: "collect" } });
+    assert.ok(codes(Validate.local(doc, { catalog: CATALOG })).includes(
+      "flow.policy.gate_stream @/graph/nodes/fetch/policy"
+    ));
+    doc.setNodePath("fetch", ["policy"], { cache: {}, stream: { mode: "collect" } });
+    assert.ok(codes(Validate.local(doc, { catalog: CATALOG })).includes(
+      "flow.policy.cache_stream @/graph/nodes/fetch/policy"
+    ));
+    doc.setNodePath("fetch", ["policy"], { stream: { mode: "collect", drop: 1 } });
+    assert.ok(codes(Validate.local(doc, { catalog: CATALOG })).includes(
+      "flow.policy.stream @/graph/nodes/fetch/policy/stream"
+    ));
+    doc.setNodePath("fetch", ["policy"], { stream: { mode: "fold", max_events: 2, fold: { acc: 1 } } });
+    const streamCodes = codes(Validate.local(doc, { catalog: CATALOG }));
+    assert.ok(streamCodes.includes("flow.policy.stream @/graph/nodes/fetch/policy/stream"));
+    assert.ok(streamCodes.includes("flow.policy.stream @/graph/nodes/fetch/policy/stream/fold"));
+    doc.setNodePath("fetch", ["policy"], undefined);
+
+    // $default 的每个分支都要过类型检查，不能只看联合类型。
+    doc.setNodePath("fetch", ["in"], { url: Mapping.withDefault(42, "x") });
+    assert.deepEqual(codes(Validate.local(doc, { catalog: CATALOG })), [
+      "editor.mapping.type @/graph/nodes/fetch/in/url/$default/0"
+    ]);
+
+    // 非 task 的 out 映射没有 /reply 作用域。
+    const valueDoc = linearDoc();
+    valueDoc.doc.setNodePath("summary", ["out"], { x: Mapping.field("/reply/title") });
+    assert.deepEqual(codes(Validate.local(valueDoc.doc, { catalog: CATALOG })), [
+      "editor.mapping.pointer @/graph/nodes/summary/out/x/$from"
+    ]);
+
+    // 边的 on 枚举与 interface 为空对象/空值都不该静默通过或抛异常。
+    const edgeDoc = linearDoc();
+    edgeDoc.doc.edges()[0].on = "banana";
+    assert.ok(
+      codes(Validate.local(edgeDoc.doc, { catalog: CATALOG })).includes(
+        "flow.schema @/graph/edges"
+      )
+    );
+    const nullDoc = linearDoc();
+    nullDoc.doc.setDocPath(["interface"], null);
+    assert.ok(
+      codes(Validate.local(nullDoc.doc, { catalog: CATALOG })).includes(
+        "flow.schema @/interface"
+      )
+    );
   }
 
   // ---- 3. 8 种节点默认值、schema 与图规则 --------------------------------
@@ -306,6 +377,39 @@ async function run() {
     assert.equal(doc.removeNode("fetch"), false);
   }
 
+  // ---- 5b. 其余 P2-B 会用的模型 API ---------------------------------------
+  {
+    const doc = new Model.FlowV4Doc();
+    doc.setDocPath(["id"], "api");
+    doc.setDocPath(["version"], "1.0.0");
+    doc.setDocField("requires", ["shell"]);
+    doc.setDocField("requires", undefined);
+    const a = doc.addNode("value", { id: "a" });
+    doc.setNodePath(a.id, ["out"], { n: 1 });
+    const b = doc.addNode("value", {});
+    assert.ok(/^value(-\d+)?$/.test(b.id), "auto id");
+    doc.setNodeField(b.id, "out", { n: 2 });
+    assert.deepEqual(plain(doc.graph().nodes), plain(doc.nodes()));
+    assert.equal(doc.nodes().length, 2);
+    // 嵌套节点也能删，且只动它所在 body 的边。
+    doc.addNode("region", {
+      id: "r",
+      mode: "sequence",
+      body: { nodes: [{ id: "inner", kind: "value", out: {} }], edges: [] }
+    });
+    assert.equal(doc.graphOf("inner").nodes[0].id, "inner");
+    assert.equal(doc.removeNode("inner"), true);
+    assert.equal(doc.graphOf("inner"), null);
+    doc.addEdge({ from: "a", to: "b" });
+    assert.equal(doc.removeEdge("a", "b"), true);
+    assert.equal(doc.removeEdge("a", "b"), false);
+    doc.markSaved("sha256:rev");
+    assert.equal(doc.dirty, false);
+    assert.equal(doc.revision, "sha256:rev");
+    assert.equal(Schema.fieldOf("task", "uses").required, true);
+    assert.equal(Schema.KIND_LABELS.wait, "等待");
+  }
+
   // ---- 6. 后端 validate 适配 --------------------------------------------
   {
     const { doc } = linearDoc();
@@ -349,7 +453,7 @@ if (process.argv.includes("--self-test")) {
   const dir = mkdtempSync(join(tmpdir(), "flow-editor-v4-"));
   const brokenPath = join(dir, "mapping.js");
   writeFileSync(brokenPath, broken);
-  const child = spawnSync(process.execPath, [fileURLToPath(import.meta.url), "--no-selftest"], {
+  const child = spawnSync(process.execPath, [fileURLToPath(import.meta.url)], {
     env: Object.assign({}, process.env, { FLOW_V4_MAPPING_PATH: brokenPath }),
     encoding: "utf8"
   });
