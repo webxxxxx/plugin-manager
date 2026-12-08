@@ -128,7 +128,7 @@
     this.catalog = options.catalog || [];
     this.flows = options.flows || [];
     this.query = '';
-    this.kind = 'capability';
+    this.kind = 'node';
     this.leftSelected = null;
     this.leftGroups = {};
     this.mobileTab = 'canvas';
@@ -274,7 +274,7 @@
   };
 
   FlowV4EditorState.prototype.setKind = function (kind) {
-    this.kind = ['node', 'flow', 'capability', 'mcp'].indexOf(kind) >= 0 ? kind : 'capability';
+    this.kind = ['node', 'flow', 'capability', 'mcp'].indexOf(kind) >= 0 ? kind : 'node';
     return this;
   };
 

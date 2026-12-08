@@ -561,7 +561,7 @@
   }
 
   function catalogPane(state) {
-    var kind = state.kind || 'capability';
+    var kind = state.kind || 'node';
     var chips = [
       ['node', '节点'],
       ['flow', '流'],
