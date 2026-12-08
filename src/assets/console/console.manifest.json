@@ -12,6 +12,7 @@
     "modules/settings/settings.css",
     "modules/flows/flows.css",
     "modules/editor/editor.css",
+    "modules/editor-v4/editor.css",
     "modules/base/responsive.css"
   ],
   "body": [
@@ -19,6 +20,7 @@
     "modules/plugins/plugins.html",
     "modules/flows/flows.html",
     "modules/editor/editor.html",
+    "modules/editor-v4/editor.html",
     "modules/base/shell-close.html"
   ],
   "scripts": [
@@ -39,6 +41,9 @@
     "modules/editor-v4/mapping.js",
     "modules/editor-v4/model.js",
     "modules/editor-v4/validate.js",
+    "modules/editor-v4/view.js",
+    "modules/editor-v4/interaction.js",
+    "modules/editor-v4/editor.js",
     "modules/base/boot.js"
   ]
 }

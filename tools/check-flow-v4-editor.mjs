@@ -1,0 +1,366 @@
+#!/usr/bin/env node
+// #724（P2-B）：flow/2.0 编辑器画布/交互/映射/试运行的回归测试。
+//
+// 视图与状态机都是纯 JS（view.js / interaction.js），不依赖浏览器；这里按
+// manifest 顺序在 vm 里加载，覆盖票面三条验收：
+//   从空白画出分支+汇合图并试运行 / 布局移动不改内容 / 校验错误跳到节点。
+//
+//   node tools/check-flow-v4-editor.mjs
+//   node tools/check-flow-v4-editor.mjs --self-test   # 注入坏转义，证明会红
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import vm from "node:vm";
+import { spawnSync } from "node:child_process";
+import { tmpdir } from "node:os";
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const DIR = join(ROOT, "src/assets/console/modules/editor-v4");
+const FILES = {
+  util: join(DIR, "util.js"),
+  schema: join(DIR, "schema.js"),
+  mapping: join(DIR, "mapping.js"),
+  model: join(DIR, "model.js"),
+  validate: join(DIR, "validate.js"),
+  view: process.env.FLOW_V4_VIEW_PATH || join(DIR, "view.js"),
+  interaction: join(DIR, "interaction.js")
+};
+const context = vm.createContext({ console, Promise, Object, Array, JSON, Number, String, Math });
+for (const name of ["util", "schema", "mapping", "model", "validate", "view", "interaction"]) {
+  vm.runInContext(readFileSync(FILES[name], "utf8"), context, { filename: FILES[name] });
+}
+const Model = context.FlowV4Model;
+const Interaction = context.FlowV4Interaction;
+const View = context.FlowV4View;
+
+const CATALOG = [
+  {
+    uses: "http.get@1",
+    inputSchema: {
+      type: "object",
+      properties: { url: { type: "string" } },
+      required: ["url"]
+    },
+    outputSchema: {
+      type: "object",
+      properties: { title: { type: "string" } }
+    }
+  }
+];
+
+function plain(value) {
+  return JSON.parse(JSON.stringify(value));
+}
+
+function newState() {
+  const doc = new Model.FlowV4Doc();
+  doc.setDocPath(["id"], "demo");
+  doc.setDocPath(["version"], "1.0.0");
+  doc.setDocPath(["contract", "input"], {
+    type: "object",
+    properties: { url: { type: "string" } },
+    required: ["url"]
+  });
+  const state = new Interaction.FlowV4EditorState(doc, { catalog: CATALOG });
+  return state;
+}
+
+function connect(state, from, to) {
+  state.beginConnect(from, 0, 0);
+  assert.equal(state.connectTo(to), true, "connect " + from + " -> " + to);
+}
+
+function branchGraph(state) {
+  const fetch = state.addNode("task");
+  state.doc.setNodeField(fetch.id, "uses", "http.get@1");
+  state.doc.setNodePath(fetch.id, ["in"], { url: { $from: "/input/url" } });
+  const left = state.addNode("value");
+  state.doc.setNodePath(left.id, ["out"], { branch: "left" });
+  const right = state.addNode("value");
+  state.doc.setNodePath(right.id, ["out"], { branch: "right" });
+  const join = state.addNode("value");
+  state.doc.setNodePath(join.id, ["out"], { merged: true });
+  state.setNodeValue(join.id, ["join"], "join", "any");
+  connect(state, fetch.id, left.id);
+  connect(state, fetch.id, right.id);
+  connect(state, left.id, join.id);
+  connect(state, right.id, join.id);
+  return { fetch, left, right, join };
+}
+
+function run() {
+  // ---- 验收 1：从空白画出分支+汇合图并试运行 ----------------------------
+  {
+    const state = newState();
+    assert.equal(state.nodes().length, 0);
+    const nodes = branchGraph(state);
+    assert.equal(state.nodes().length, 4);
+    assert.equal(state.edges().length, 4);
+    assert.deepEqual(plain(state.validate()), [], "branch graph validates: " + JSON.stringify(plain(state.validate())));
+    assert.deepEqual(plain(state.validate()), []);
+
+    // 画布与检查器都从同一状态渲染；映射 UI 有字段选择器。
+    state.selectNode(nodes.fetch.id);
+    let html = state.render();
+    assert.ok(html.canvas.includes('data-node="' + nodes.fetch.id + '"'));
+    assert.ok(html.canvas.includes('data-edge="0"'));
+    assert.ok(html.inspector.includes("map-mode"), "mapping mode control");
+    assert.ok(html.inspector.includes("/input/url"), "field picker offers /input/url");
+
+    // 布局移动不改内容视图（内容哈希的 JS 侧等价断言）。
+    const before = state.doc.contentText();
+    state.moveNode(nodes.fetch.id, 360, 240);
+    assert.equal(state.doc.contentText(), before);
+    assert.deepEqual(plain(state.doc.position(nodes.fetch.id)), { x: 360, y: 240 });
+
+    // 试运行：transport 推事件，失败节点被选中；P4 接真实 API。
+    const events = [
+      { type: "run.started" },
+      { type: "node.started", payload: { node: nodes.fetch.id } },
+      { type: "node.failed", payload: { node: nodes.fetch.id, error: { class: "boom", detail: "x" } } },
+      { type: "run.failed", payload: { error: { class: "boom", detail: "x" } } }
+    ];
+    let startedWith = null;
+    state.startRun({
+      start: function (doc, sink) {
+        startedWith = doc;
+        events.forEach(sink.onEvent);
+      }
+    });
+    assert.equal(startedWith.ir, "flow/2.0");
+    assert.equal(state.run.status, "failed");
+    assert.equal(state.run.failedNode, nodes.fetch.id);
+    assert.deepEqual(plain(state.selection), { kind: "node", id: nodes.fetch.id });
+    assert.ok(state.render().run.includes("node.failed"));
+    assert.ok(state.render().run.includes(nodes.fetch.id));
+  }
+
+  // ---- 验收 2：校验错误跳到具体节点 --------------------------------------
+  {
+    const state = newState();
+    const nodes = branchGraph(state);
+    state.doc.setNodePath(nodes.fetch.id, ["in"], { url: 42 });
+    const issues = state.validate();
+    assert.ok(issues.length > 0);
+    const issue = issues.filter(function (item) {
+      return item.code === "editor.mapping.type";
+    })[0];
+    assert.ok(issue, "mapping type issue");
+    assert.ok(issue.path.endsWith("/in/url"));
+    const index = issues.indexOf(issue);
+    assert.equal(state.jumpToIssue(index), true);
+    assert.deepEqual(plain(state.selection), { kind: "node", id: nodes.fetch.id });
+    assert.equal(state.highlightField, "in/url");
+    // 问题列表可点击（data-action=issue + index）。
+    assert.ok(state.render().issues.includes('data-action="issue"'));
+  }
+
+  // ---- 验收 3：布局持久化 / 嵌套 body ------------------------------------
+  {
+    const state = newState();
+    const region = state.addNode("region");
+    assert.equal(state.enterGraph(region.id), true);
+    const inner = state.addNode("value");
+    assert.equal(state.nodes().length, 1);
+    assert.ok(state.render().canvas.includes("根图"));
+    assert.ok(state.render().canvas.includes(region.id));
+    state.leaveGraph(0);
+    assert.equal(state.nodes().length, 1, "back to root");
+    assert.equal(state.doc.node(inner.id).id, inner.id);
+    assert.equal(state.doc.graphAt([region.id]).nodes.length, 1);
+  }
+
+  // ---- 边属性 / 映射编辑 / 非法组合 --------------------------------------
+  {
+    const state = newState();
+    const nodes = branchGraph(state);
+    state.doc.setNodeField(nodes.left.id, "join", "all");
+    state.selectEdge(0);
+    assert.ok(state.render().inspector.includes('data-action="edge-when"'), "edge when editor");
+    state.setEdgeField(0, "on", "string", "failure");
+    const joinIssues = state.validate().filter(function (issue) {
+      return issue.code === "flow.join.edge";
+    });
+    assert.ok(joinIssues.length > 0, "join=all cannot take failure edge");
+    state.setEdgeMapping(0, "when", { $exists: "/input/url" });
+    assert.deepEqual(plain(state.edges()[0].when), { $exists: "/input/url" });
+    assert.equal(state.edges()[0].on, "failure");
+
+    // 映射编辑：模式切换 / 取值 / 默认值 / 增删键。
+    state.selectNode(nodes.fetch.id);
+    assert.equal(state.setMappingMode(nodes.fetch.id, "in", "url", "default"), true);
+    assert.deepEqual(plain(state.doc.node(nodes.fetch.id).in.url), { $default: [{ $from: "/input/url" }, ""] });
+    state.selectNode(nodes.fetch.id);
+    assert.ok(state.render().inspector.includes('data-action="map-fallback"'), "default mode UI");
+    state.setMappingValue(nodes.fetch.id, "in", "url", "x");
+    state.setMappingFallback(nodes.fetch.id, "in", "url", "fallback");
+    assert.deepEqual(plain(state.doc.node(nodes.fetch.id).in.url), { $default: ["x", "fallback"] });
+    assert.equal(state.addMappingKey(nodes.fetch.id, "in", "extra"), true);
+    assert.ok(state.doc.node(nodes.fetch.id).in.extra);
+    assert.equal(state.removeMappingKey(nodes.fetch.id, "in", "extra"), true);
+    assert.equal(state.doc.node(nodes.fetch.id).in.extra, undefined);
+
+    // 删除节点会清掉它所在的边与选中。
+    state.selectNode(nodes.left.id);
+    assert.equal(state.removeSelection(), true);
+    assert.equal(state.doc.node(nodes.left.id), null);
+    assert.equal(state.edges().length, 2);
+  }
+
+  // ---- HTML 转义 ---------------------------------------------------------
+  {
+    const state = newState();
+    const node = state.addNode("value", 0, 0);
+    node.id = 'x"><script>alert(1)</script>';
+    const html = state.render();
+    assert.ok(!html.canvas.includes("<script>"), "node id must be escaped");
+    assert.ok(html.canvas.includes("&lt;script&gt;"));
+  }
+
+  // ---- 视口 --------------------------------------------------------------
+  {
+    const state = newState();
+    state.zoomAt(100, { x: 0, y: 0 });
+    assert.equal(state.viewport.zoom, 2);
+    state.zoomAt(0.01, { x: 0, y: 0 });
+    assert.equal(state.viewport.zoom, 0.4);
+    state.viewport = { x: 0, y: 0, zoom: 1 };
+    state.panBy(10, -5);
+    assert.deepEqual(plain({ x: state.viewport.x, y: state.viewport.y }), { x: 10, y: -5 });
+  }
+}
+
+run();
+
+// ---- DOM 冒烟：用最小 fake DOM 跑 open/render/close，抓 editor.js 的运行时错误 ----
+{
+  function fakeElement(id) {
+    return {
+      id: id,
+      children: [],
+      listeners: {},
+      attrs: {},
+      classList: {
+        add: function () {},
+        remove: function () {},
+        toggle: function () {},
+        contains: function () {
+          return false;
+        }
+      },
+      hidden: false,
+      innerHTML: "",
+      textContent: "",
+      value: "",
+      files: null,
+      addEventListener: function (type, handler) {
+        this.listeners[type] = handler;
+      },
+      getAttribute: function (name) {
+        return Object.prototype.hasOwnProperty.call(this.attrs, name) ? this.attrs[name] : null;
+      },
+      setAttribute: function (name, value) {
+        this.attrs[name] = String(value);
+      },
+      querySelector: function () {
+        return null;
+      },
+      querySelectorAll: function () {
+        return [];
+      },
+      appendChild: function (child) {
+        this.children.push(child);
+      },
+      removeChild: function (child) {
+        this.children = this.children.filter(function (item) {
+          return item !== child;
+        });
+      },
+      closest: function () {
+        return null;
+      },
+      click: function () {},
+      getBoundingClientRect: function () {
+        return { left: 0, top: 0, width: 900, height: 640 };
+      }
+    };
+  }
+  const ids = ["fv4Editor", "fv4Head", "fv4Canvas", "fv4Inspector", "fv4Issues", "fv4Run", "fv4Stop", "fv4Error", "fv4File"];
+  const elements = {};
+  ids.forEach(function (id) {
+    elements[id] = fakeElement(id);
+  });
+  const documentElement = fakeElement("html");
+  const document = {
+    documentElement: documentElement,
+    getElementById: function (id) {
+      return elements[id] || null;
+    },
+    addEventListener: function () {},
+    querySelector: function () {
+      return null;
+    },
+    querySelectorAll: function () {
+      return [];
+    },
+    createElement: function () {
+      return fakeElement("created");
+    },
+    body: fakeElement("body")
+  };
+  const domContext = vm.createContext({
+    console,
+    Promise,
+    Object,
+    Array,
+    JSON,
+    Number,
+    String,
+    Math,
+    document,
+    confirm: function () {
+      return true;
+    },
+    Blob: function () {},
+    URL: { createObjectURL: function () { return "blob:"; }, revokeObjectURL: function () {} },
+    FileReader: function () {}
+  });
+  for (const name of ["util", "schema", "mapping", "model", "validate", "view", "interaction"]) {
+    vm.runInContext(readFileSync(FILES[name], "utf8"), domContext, { filename: FILES[name] });
+  }
+  const editorPath = join(DIR, "editor.js");
+  vm.runInContext(readFileSync(editorPath, "utf8"), domContext, { filename: editorPath });
+  const instance = domContext.FlowV4Editor.open();
+  assert.ok(instance, "editor opens");
+  assert.ok(elements.fv4Head.innerHTML.includes("demo"), "head rendered");
+  assert.ok(elements.fv4Canvas.innerHTML.includes("fv4-palette"), "canvas palette rendered");
+  assert.ok(elements.fv4Inspector.innerHTML.includes("文档"), "inspector rendered");
+  instance.addNode("value");
+  instance.validate();
+  elements.fv4Canvas.innerHTML = "";
+  // 直接调用公开 validate 走一遍渲染路径。
+  domContext.FlowV4Editor.validate();
+  assert.ok(elements.fv4Canvas.innerHTML.includes("fv4-canvas"), "canvas re-rendered");
+  domContext.FlowV4Editor.close();
+  assert.equal(elements.fv4Editor.hidden, false, "fake classList has no hidden tracking");
+}
+
+console.log("flow-v4-editor: ok");
+
+if (process.argv.includes("--self-test")) {
+  // 注入测试：把 HTML 转义里的 `<` 换回原字符，子进程必须在转义断言上红。
+  const source = readFileSync(FILES.view, "utf8");
+  const broken = source.replace(".replace(/</g, '&lt;')", ".replace(/</g, '<')");
+  if (broken === source) throw new Error("self-test mutation did not apply");
+  const dir = mkdtempSync(join(tmpdir(), "flow-v4-editor-"));
+  const brokenPath = join(dir, "view.js");
+  writeFileSync(brokenPath, broken);
+  const child = spawnSync(process.execPath, [fileURLToPath(import.meta.url)], {
+    env: Object.assign({}, process.env, { FLOW_V4_VIEW_PATH: brokenPath }),
+    encoding: "utf8"
+  });
+  rmSync(dir, { recursive: true, force: true });
+  if (child.status === 0) throw new Error("self-test: a broken escaper still passed");
+  console.log("flow-v4-editor: selftest ok");
+}

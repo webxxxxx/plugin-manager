@@ -1,0 +1,500 @@
+// P2-B：flow/2.0 编辑器的状态机与文档操作（纯逻辑，不碰 DOM）。
+//
+// editor.js 把 DOM 事件翻译成这里的方法调用；view.js 再把状态渲染成字符串。
+// 这样画布/检查器/试运行的验收可以在 Node guardrail 里直接跑，不依赖浏览器。
+(function (global) {
+  'use strict';
+
+  function util() {
+    return global.FlowV4Util;
+  }
+
+  function modelOf() {
+    return global.FlowV4Model;
+  }
+
+  function validateOf() {
+    return global.FlowV4Validate;
+  }
+
+  function viewOf() {
+    return global.FlowV4View;
+  }
+
+  function mappingOf() {
+    return global.FlowV4Mapping;
+  }
+
+  function isObject(value) {
+    return util().isObject(value);
+  }
+
+  function clone(value) {
+    return util().clone(value);
+  }
+
+  function FlowV4EditorState(doc, options) {
+    options = options || {};
+    var Doc = modelOf().FlowV4Doc;
+    this.doc = doc instanceof Doc ? doc : new Doc(doc === undefined ? undefined : doc);
+    if (!this.doc.doc.id) {
+      this.doc.setDocField('id', 'demo');
+      this.doc.setDocField('version', '0.1.0');
+    }
+    this.catalog = options.catalog || [];
+    this.selection = null;
+    this.graphPath = [];
+    this.viewport = { x: 40, y: 40, zoom: 1 };
+    this.connect = null;
+    this.issues = [];
+    this.remoteIssues = [];
+    this.run = { status: 'idle', events: [], activeNode: null, failedNode: null };
+    this.message = '';
+    this.highlightField = '';
+    this.transport = null;
+    this.running = false;
+  }
+
+  FlowV4EditorState.prototype.graph = function () {
+    return this.doc.graphAt(this.graphPath) || this.doc.graph();
+  };
+
+  FlowV4EditorState.prototype.nodes = function () {
+    return this.graph().nodes || [];
+  };
+
+  FlowV4EditorState.prototype.edges = function () {
+    return this.graph().edges || [];
+  };
+
+  FlowV4EditorState.prototype.node = function (id) {
+    return this.doc.node(id);
+  };
+
+  FlowV4EditorState.prototype.setMessage = function (message) {
+    this.message = message || '';
+    return this;
+  };
+
+  // ---- 选择 / 画布 -------------------------------------------------------
+
+  FlowV4EditorState.prototype.selectNode = function (id) {
+    if (!this.doc.node(id)) return this;
+    this.selection = { kind: 'node', id: id };
+    this.highlightField = '';
+    return this;
+  };
+
+  FlowV4EditorState.prototype.selectEdge = function (index) {
+    if (!this.edges()[index]) return this;
+    this.selection = { kind: 'edge', index: index };
+    return this;
+  };
+
+  FlowV4EditorState.prototype.clearSelection = function () {
+    this.selection = null;
+    this.highlightField = '';
+    return this;
+  };
+
+  FlowV4EditorState.prototype.addNode = function (kind, x, y) {
+    var id = this.doc.uniqueId(kind);
+    var node = this.doc.addNodeAt(this.graphPath, kind, { id: id });
+    var at = x === undefined || y === undefined ? null : { x: x, y: y };
+    if (!at) {
+      var nodes = this.nodes();
+      at = { x: 40 + (nodes.length % 4) * 240, y: 40 + Math.floor(nodes.length / 4) * 120 };
+    }
+    this.doc.moveNode(id, at.x, at.y);
+    this.selection = { kind: 'node', id: id };
+    this.message = '已添加 ' + kind + ' 节点';
+    return node;
+  };
+
+  FlowV4EditorState.prototype.removeSelection = function () {
+    if (!this.selection) return false;
+    if (this.selection.kind === 'edge') {
+      var removedEdge = this.doc.removeEdgeAt(this.graphPath, this.selection.index);
+      if (removedEdge) this.clearSelection();
+      return removedEdge;
+    }
+    var id = this.selection.id;
+    var removed = this.doc.removeNode(id);
+    if (removed) this.clearSelection();
+    return removed;
+  };
+
+  FlowV4EditorState.prototype.moveNode = function (id, x, y) {
+    if (!this.doc.node(id)) return this;
+    this.doc.moveNode(id, x, y);
+    return this;
+  };
+
+  FlowV4EditorState.prototype.enterGraph = function (id) {
+    var node = this.doc.node(id);
+    if (!node || !isObject(node.body)) return false;
+    this.graphPath.push(id);
+    this.clearSelection();
+    return true;
+  };
+
+  FlowV4EditorState.prototype.leaveGraph = function (depth) {
+    var keep = depth === undefined ? 0 : Math.max(0, Number(depth) || 0);
+    this.graphPath = this.graphPath.slice(0, keep);
+    this.clearSelection();
+    return this;
+  };
+
+  // ---- 连线 --------------------------------------------------------------
+
+  FlowV4EditorState.prototype.beginConnect = function (id, x, y) {
+    if (!this.doc.node(id)) return this;
+    this.connect = { from: id, x1: 0, y1: 0, x2: x || 0, y2: y || 0 };
+    return this;
+  };
+
+  FlowV4EditorState.prototype.updateConnect = function (x, y) {
+    if (!this.connect) return this;
+    this.connect.x2 = x;
+    this.connect.y2 = y;
+    return this;
+  };
+
+  FlowV4EditorState.prototype.cancelConnect = function () {
+    this.connect = null;
+    return this;
+  };
+
+  FlowV4EditorState.prototype.connectTo = function (targetId) {
+    if (!this.connect) return false;
+    var from = this.connect.from;
+    this.connect = null;
+    if (!from || !targetId || from === targetId) {
+      this.message = '不能连到自身';
+      return false;
+    }
+    var existing = this.edges().some(function (edge) {
+      return edge.from === from && edge.to === targetId;
+    });
+    if (existing) {
+      this.message = '这条边已经存在';
+      return false;
+    }
+    this.doc.addEdgeAt(this.graphPath, { from: from, to: targetId });
+    var index = this.edges().length - 1;
+    this.selection = { kind: 'edge', index: index };
+    this.message = '已连线 ' + from + ' → ' + targetId;
+    return true;
+  };
+
+  // ---- 视口 --------------------------------------------------------------
+
+  FlowV4EditorState.prototype.zoomAt = function (delta, center) {
+    var zoom = Math.max(0.4, Math.min(2, (this.viewport.zoom || 1) * (delta || 1)));
+    var point = center || { x: 0, y: 0 };
+    var ratio = zoom / (this.viewport.zoom || 1);
+    this.viewport.x = point.x - (point.x - this.viewport.x) * ratio;
+    this.viewport.y = point.y - (point.y - this.viewport.y) * ratio;
+    this.viewport.zoom = zoom;
+    return this;
+  };
+
+  FlowV4EditorState.prototype.panBy = function (dx, dy) {
+    this.viewport.x += Number(dx) || 0;
+    this.viewport.y += Number(dy) || 0;
+    return this;
+  };
+
+  FlowV4EditorState.prototype.toWorld = function (screenX, screenY) {
+    return {
+      x: (screenX - this.viewport.x) / this.viewport.zoom,
+      y: (screenY - this.viewport.y) / this.viewport.zoom
+    };
+  };
+
+  // ---- 属性编辑 ----------------------------------------------------------
+
+  function coerce(type, raw) {
+    if (type === 'integer' || type === 'number') {
+      if (raw === '' || raw === undefined || raw === null) return undefined;
+      var number = Number(raw);
+      if (!isFinite(number)) throw new Error('不是数字');
+      return type === 'integer' ? Math.round(number) : number;
+    }
+    if (type === 'boolean') return raw === true || raw === 'true' || raw === 'on';
+    if (type === 'json') return raw === '' ? undefined : JSON.parse(raw);
+    if (type === 'join') {
+      if (raw === 'quorum') return { mode: 'quorum', n: 2 };
+      return raw;
+    }
+    return raw;
+  }
+
+  FlowV4EditorState.prototype.setNodeValue = function (id, path, type, raw) {
+    var node = this.doc.node(id);
+    if (!node) throw new Error('节点 ' + id + ' 不存在');
+    var value;
+    try {
+      value = coerce(type, raw);
+    } catch (error) {
+      this.message = '值不合法：' + error.message;
+      return false;
+    }
+    this.doc.setNodePath(id, path, value);
+    this.message = '已修改 ' + id + ' / ' + path.join('/');
+    return true;
+  };
+
+  FlowV4EditorState.prototype.setDocValue = function (path, type, raw) {
+    try {
+      this.doc.setDocPath(path, coerce(type, raw));
+    } catch (error) {
+      this.message = '值不合法：' + error.message;
+      return false;
+    }
+    return true;
+  };
+
+  FlowV4EditorState.prototype.setEdgeField = function (index, key, type, raw) {
+    var edge = this.edges()[index];
+    if (!edge) return false;
+    try {
+      var value = coerce(type, raw);
+      if (value === undefined) delete edge[key];
+      else edge[key] = value;
+      this.doc.dirty = true;
+      return true;
+    } catch (error) {
+      this.message = '值不合法：' + error.message;
+      return false;
+    }
+  };
+
+  // ---- 映射编辑 ----------------------------------------------------------
+
+  function mappingPath(state, section) {
+    return section === 'when' ? null : [section];
+  }
+
+  FlowV4EditorState.prototype.mappingValue = function (nodeId, section, key) {
+    var node = this.doc.node(nodeId);
+    if (!node) return undefined;
+    if (section === 'when') return undefined;
+    var mapping = node[section];
+    return isObject(mapping) ? mapping[key] : undefined;
+  };
+
+  FlowV4EditorState.prototype.setMapping = function (nodeId, section, key, value) {
+    var node = this.doc.node(nodeId);
+    if (!node) return false;
+    var mapping = isObject(node[section]) ? node[section] : {};
+    if (value === undefined) delete mapping[key];
+    else mapping[key] = clone(value);
+    this.doc.setNodeField(nodeId, section, mapping);
+    return true;
+  };
+
+  FlowV4EditorState.prototype.setEdgeMapping = function (index, key, value) {
+    var edge = this.edges()[index];
+    if (!edge) return false;
+    if (key === 'when') {
+      if (value === undefined) delete edge.when;
+      else edge.when = clone(value);
+      this.doc.dirty = true;
+      return true;
+    }
+    return false;
+  };
+
+  FlowV4EditorState.prototype.setMappingField = function (nodeId, section, key, pointer) {
+    return this.setMapping(nodeId, section, key, mappingOf().field(pointer));
+  };
+
+  FlowV4EditorState.prototype.setMappingMode = function (nodeId, section, key, mode) {
+    var current = this.mappingValue(nodeId, section, key);
+    if (mode === 'field') {
+      var pointer = isObject(current) && current.$from ? current.$from : '/input';
+      return this.setMapping(nodeId, section, key, mappingOf().field(pointer));
+    }
+    if (mode === 'default') {
+      var inner = isObject(current) && current.$default ? current.$default[0] : current;
+      return this.setMapping(nodeId, section, key, mappingOf().withDefault(inner === undefined ? '' : inner, ''));
+    }
+    if (mode === 'expression') {
+      return this.setMapping(nodeId, section, key, isObject(current) ? current : { $from: '/input' });
+    }
+    return this.setMapping(nodeId, section, key, '');
+  };
+
+  FlowV4EditorState.prototype.setMappingValue = function (nodeId, section, key, raw) {
+    var current = this.mappingValue(nodeId, section, key);
+    if (isObject(current) && current.$default) {
+      current.$default[0] = raw;
+      return this.setMapping(nodeId, section, key, current);
+    }
+    return this.setMapping(nodeId, section, key, raw);
+  };
+
+  FlowV4EditorState.prototype.setMappingFallback = function (nodeId, section, key, fallback) {
+    var current = this.mappingValue(nodeId, section, key);
+    if (isObject(current) && current.$default) {
+      current.$default[1] = fallback;
+      return this.setMapping(nodeId, section, key, current);
+    }
+    return this.setMapping(nodeId, section, key, mappingOf().withDefault(current, fallback));
+  };
+
+  FlowV4EditorState.prototype.addMappingKey = function (nodeId, section, key) {
+    if (!key) return false;
+    var node = this.doc.node(nodeId);
+    if (!node) return false;
+    var mapping = isObject(node[section]) ? clone(node[section]) : {};
+    if (mapping[key] !== undefined) {
+      this.message = '字段 ' + key + ' 已存在';
+      return false;
+    }
+    mapping[key] = mappingOf().field('/input');
+    this.doc.setNodeField(nodeId, section, mapping);
+    return true;
+  };
+
+  FlowV4EditorState.prototype.removeMappingKey = function (nodeId, section, key) {
+    return this.setMapping(nodeId, section, key, undefined);
+  };
+
+  // ---- 校验 / 定位 ------------------------------------------------------
+
+  FlowV4EditorState.prototype.validate = function () {
+    this.issues = validateOf().local(this.doc, { catalog: this.catalog }).concat(this.remoteIssues || []);
+    this.message = this.issues.length ? '本地校验发现 ' + this.issues.length + ' 个问题' : '本地校验通过';
+    return this.issues;
+  };
+
+  FlowV4EditorState.prototype.setRemoteIssues = function (issues) {
+    this.remoteIssues = (issues || []).slice();
+    return this.validate();
+  };
+
+  function pathTo(doc, nodeId) {
+    var trail = [];
+    function find(graph, prefix) {
+      var nodes = (graph && graph.nodes) || [];
+      for (var index = 0; index < nodes.length; index += 1) {
+        var node = nodes[index];
+        if (node.id === nodeId) {
+          trail = prefix;
+          return true;
+        }
+        if (isObject(node.body) && find(node.body, prefix.concat([node.id]))) return true;
+      }
+      return false;
+    }
+    find(doc.graph, []);
+    return trail;
+  }
+
+  FlowV4EditorState.prototype.jumpToIssue = function (index) {
+    var issue = this.issues[index];
+    if (!issue) return false;
+    var located = validateOf().locate(this.doc, issue.path);
+    if (located.kind === 'node' && located.nodeId) {
+      this.graphPath = pathTo(this.doc, located.nodeId);
+      this.selection = { kind: 'node', id: located.nodeId };
+      this.highlightField = located.field || '';
+      this.message = '定位到 ' + located.nodeId + ' / ' + (located.field || issue.code);
+      return true;
+    }
+    if (located.kind === 'edges') {
+      this.selection = null;
+      this.message = '问题在图上（' + issue.code + '），请检查连线';
+      return true;
+    }
+    this.message = '问题在文档级：' + issue.code;
+    return false;
+  };
+
+  // ---- 试运行 ------------------------------------------------------------
+
+  FlowV4EditorState.prototype.startRun = function (transport, onUpdate) {
+    this.transport = transport || null;
+    if (!this.transport || typeof this.transport.start !== 'function') {
+      this.message = '没有 run transport（P4 接控制面后可用）';
+      return false;
+    }
+    var self = this;
+    this.running = true;
+    this.run = { status: 'running', events: [], activeNode: null, failedNode: null };
+    this.transport.start(this.doc.toJSON(), {
+      onEvent: function (event) {
+        self.handleRunEvent(event);
+        if (onUpdate) onUpdate();
+      },
+      onError: function (error) {
+        self.running = false;
+        self.run.status = 'failed';
+        self.run.error = error && error.detail ? error : { detail: String(error || 'run failed') };
+        if (onUpdate) onUpdate();
+      }
+    });
+    this.message = '已启动 run';
+    return true;
+  };
+
+  FlowV4EditorState.prototype.stopRun = function () {
+    if (this.transport && typeof this.transport.stop === 'function') this.transport.stop();
+    this.running = false;
+    return this;
+  };
+
+  function eventType(event) {
+    return event && (event.type || (event.kind && event.kind.type) || event.kind);
+  }
+
+  function eventPayload(event) {
+    return (event && event.payload) || event || {};
+  }
+
+  FlowV4EditorState.prototype.handleRunEvent = function (event) {
+    var type = eventType(event);
+    var payload = eventPayload(event);
+    if (!type) return this;
+    this.run.events.push(event);
+    if (this.run.events.length > 200) this.run.events.shift();
+    if (type === 'run.started' || type === 'run.resumed') {
+      this.run.status = 'running';
+    } else if (type === 'node.started') {
+      this.run.activeNode = payload.node || null;
+    } else if (type === 'node.succeeded' || type === 'node.failed') {
+      this.run.activeNode = null;
+      if (type === 'node.failed') {
+        this.run.failedNode = payload.node || null;
+        this.graphPath = pathTo(this.doc, this.run.failedNode);
+        this.selection = { kind: 'node', id: this.run.failedNode };
+        this.message = '节点 ' + this.run.failedNode + ' 失败';
+      }
+    } else if (type === 'run.succeeded') {
+      this.run.status = 'succeeded';
+      this.run.output = payload.output;
+      this.running = false;
+    } else if (type === 'run.failed') {
+      this.run.status = 'failed';
+      this.run.error = payload.error || { detail: 'run failed' };
+      this.running = false;
+    } else if (type === 'run.cancelled') {
+      this.run.status = 'cancelled';
+      this.running = false;
+    }
+    return this;
+  };
+
+  // ---- 渲染 --------------------------------------------------------------
+
+  FlowV4EditorState.prototype.render = function () {
+    return viewOf().render(this);
+  };
+
+  global.FlowV4Interaction = {
+    FlowV4EditorState: FlowV4EditorState,
+    pathTo: pathTo
+  };
+})(typeof globalThis !== 'undefined' ? globalThis : this);
