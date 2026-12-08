@@ -129,7 +129,7 @@ impl Config {
         settings: Settings,
         settings_path: Option<PathBuf>,
         paths: Paths,
-        profile: &ResourceProfile,
+        resources: &ResourceProfile,
         env: std::collections::BTreeMap<&'static str, String>,
     ) -> Config {
         let Derived {
@@ -137,7 +137,7 @@ impl Config {
             report,
             envelope,
             flow,
-        } = limits::derive_with(&settings, profile);
+        } = limits::derive_with(&settings, resources);
         Config {
             paths: Arc::new(paths),
             settings: Arc::new(settings),

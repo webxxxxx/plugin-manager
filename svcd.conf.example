@@ -147,9 +147,11 @@ bind = 127.0.0.1:8787
 # rescan_interval_ms = 5000
 
 # 部署档（#727）：flow 运行期预算的档位上限。edge / pc / server；未设 = auto，
-# 按内存预算推导（<256 MiB 判 edge、<2 GiB 判 pc、否则 server）。档位给默认值
-# 与硬上限，`flow_*` 只能收窄；写超的值被夹取，启动报告里记 `profile-cap`。
-# 它不改内存预算本身（ADR-0026 的账），也不改编译期内存天花板（MEM_LEVEL）。
+# 按内存预算推导（<256 MiB 判 edge、<2 GiB 判 pc、否则 server）。档位给上限；
+# `flow_parallel_steps` / `flow_max_steps_per_run` / `flow_journal_max_events` /
+# `flow_journal_max_bytes` / `flow_cache_max` 只能收窄，写超的值被夹取并在启动
+# 报告里记 `profile-cap`。它不改内存预算本身（ADR-0026 的账），也不改编译期
+# 内存天花板（MEM_LEVEL）。
 # profile = auto
 
 # Orchestration executor (#490). Every value requires a restart.

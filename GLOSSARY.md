@@ -224,8 +224,8 @@ svcd 可占用本机 CPU 的比例，键是 `cpu_budget_percent`（0..100，默�
 _Avoid_: CPU 配额（那是 cgroup 的量）、限速（那是调用级别的）、线程数
 
 **部署档（Deployment profile）**:
-flow 运行期预算的档位：`edge` / `pc` / `server`，键是 `svcd.conf` 的 `profile`，未设（`auto`）时按内存预算推导（<256 MiB edge、<2 GiB pc、否则 server）。档位给出一组硬上限（见 [flow IR 与 runtime 规格](docs/specs/2026-12-07-flow-ir-and-runtime.md) §23.3）：`flow_*` 写超的值被夹取并在启动报告里记 `profile-cap`；文档的 `contract.limits` 超上限、`contract.requirements` 要求档位不保证的能力时，加载期拒绝。它不改内存预算（那是另一本账），也不是本机探测结果（那是 `platform/resources.rs` 的 `ResourceProfile`）。数值暂为 provisional，校准见 #747。
-_Avoid_: 资源档位、`MEM_LEVEL` 档位（那是编译期内存天花板）、机器档（那是探测结果）、profile（单独用时指本机探测）
+flow 运行期预算的档位：`edge` / `pc` / `server`，键是 `svcd.conf` 的 `profile`，未设（`auto`）时按内存预算推导（<256 MiB edge、<2 GiB pc、否则 server）。档位给出一组硬上限（见 [flow IR 与 runtime 规格](docs/specs/2026-12-07-flow-ir-and-runtime.md) §23.3）：**`flow_parallel_steps`、`flow_max_steps_per_run`、`flow_journal_max_events`、`flow_journal_max_bytes`、`flow_cache_max` 这五个键**写超的值被夹取并在启动报告里记 `profile-cap`；文档的 `contract.limits` 超上限、或 `contract.requirements` 要求档位不保证的能力时，加载期拒绝（错误码 `flow.limit.*` / `flow.requirement.*`）。它不改内存预算（那是另一本账），也不是本机探测结果——代码里那个叫 `resources::ResourceProfile`，本词条对应的类型是 `profile::DeploymentProfile`。数值暂为 provisional，校准见 #747。
+_Avoid_: 资源档位、`MEM_LEVEL` 档位（那是编译期内存天花板）、机器档（那是 `ResourceProfile` 探测结果）
 
 **负载形状（Workload shape）**:
 `tiny | interactive | streaming`，决定内存预算怎么花（并发份额、单体份额、流与在途份额），不决定花多少。默认由量化后的预算推导（< 512 MiB → tiny，< 2 GiB → interactive，否则 streaming），`svcd.conf` 的 `workload` 可以显式覆盖；状态里标明它是「推导得到」还是「人工指定」。形状在收缩之后仍保持区分：连接数不再是份额，而是按不变量剩下的余量反推，所以**单体越小、同样预算放下的连接越多**（tiny 最多，interactive 单体最大），streaming 用更小的单体换更多长连接。

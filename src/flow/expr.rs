@@ -898,7 +898,9 @@ fn collection<'a>(name: &str, value: &'a Value) -> Result<&'a Vec<Value>, EvalEr
 }
 
 fn json_size(value: &Value) -> usize {
-    serde_json::to_vec(value).map(|bytes| bytes.len()).unwrap_or(0)
+    serde_json::to_vec(value)
+        .map(|bytes| bytes.len())
+        .unwrap_or(0)
 }
 
 #[cfg(test)]
