@@ -956,6 +956,11 @@
   function enterSubflow(flow) {
     var instance = state();
     if (!instance) return;
+    if (!flow) {
+      instance.setMessage('请先在属性面板选择子流', true);
+      render();
+      return;
+    }
     if (typeof global.api !== 'function') {
       instance.setMessage('子流定义需要控制面 API', true);
       render();

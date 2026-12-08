@@ -518,6 +518,7 @@ function run() {
     let html = state.render();
     assert.ok(html.catalog.includes('data-kind="node"'), "node chip");
     assert.ok(html.catalog.includes('data-kind="capability"'), "capability chip");
+    assert.ok(html.catalog.includes('data-kind="flow"'), "flow chip");
     assert.ok(html.catalog.includes('data-kind="mcp"'), "mcp chip");
     assert.ok(!html.catalog.includes(">全部<"), "all chip removed");
     assert.ok(html.catalog.includes('aria-expanded="false"'), "groups start collapsed");
@@ -530,10 +531,20 @@ function run() {
     assert.ok(state.render().catalog.includes('data-action="add-row"'), "explicit add button");
     assert.ok(!state.render().catalog.includes('data-action="add-node"'), "row click no longer adds");
     state.setFlows([{ id: "child", desc: "子流示例", state: "running" }]);
-    state.setKind("node");
+    state.setKind("flow");
     assert.ok(
       state.render().catalog.includes('data-add-subflow="child"'),
       "defined flows are listed for subflow"
+    );
+    const blankSubflow = state.addNode("subflow");
+    state.selectNode(blankSubflow.id);
+    assert.ok(
+      state.render().inspector.includes("（选择子流）"),
+      "subflow flow is a select"
+    );
+    assert.ok(
+      !state.render().inspector.includes('data-action="enter-subflow"'),
+      "blank subflow has no expand"
     );
     const subflowNode = state.addSubflowNode("child");
     assert.equal(subflowNode.kind, "subflow");
