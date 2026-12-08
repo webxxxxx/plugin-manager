@@ -427,6 +427,14 @@
         state().disconnectMap(target.getAttribute('data-key'));
         state().validate();
         render();
+      } else if (action === 'show-catalog') {
+        if (typeof global.innerWidth === 'number' && global.innerWidth <= 900) {
+          state().setMobileTab('left');
+          render();
+        } else {
+          var search = $('fv4Search');
+          if (search) search.focus();
+        }
       } else if (action === 'canvas') {
         if (state().connect) state().cancelConnect();
         else state().clearSelection();
