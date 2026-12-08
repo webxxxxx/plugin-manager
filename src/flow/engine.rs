@@ -569,8 +569,8 @@ mod tests {
         let dir = TempDir::new();
         let store = JournalStore::new(&dir.0, paused());
         let mut log = run_log(&store, Value::Null);
-        let error = run(&mut log, &doc, &plan, &mut FakeRouter::ok(Value::Null), AT)
-            .expect_err("policy");
+        let error =
+            run(&mut log, &doc, &plan, &mut FakeRouter::ok(Value::Null), AT).expect_err("policy");
         assert!(matches!(error, EngineError::Unsupported(_)));
         // 拒绝发生在写 run.started 之前：journal 里只有 run.queued。
         let read = store.read("r-1").expect("read");
