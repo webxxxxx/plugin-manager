@@ -483,8 +483,12 @@ function run() {
     const html = state.render().inspector;
     assert.ok(html.includes("入口能力"), "interface capability field");
     assert.ok(html.includes("触发器（JSON 数组）"), "interface triggers field");
+    assert.ok(html.includes("常量 const（JSON 对象）"), "global const field");
+    assert.ok(html.includes("部署参数 contract.params（JSON 对象）"), "global params field");
     state.doc.setDocPath(["interface", "capability", "name"], "run");
     assert.equal(plain(state.doc.doc.interface.capability.name), "run");
+    state.doc.setDocPath(["const"], { apiBase: "https://example.test" });
+    assert.equal(plain(state.doc.doc.const.apiBase), "https://example.test");
   }
 
   // ---- 左侧目录：节点 / 能力 / MCP 页签，分组默认折叠 ---------------------
