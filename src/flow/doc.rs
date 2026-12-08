@@ -176,6 +176,16 @@ pub struct RecursionDecl {
     pub max_depth: Option<u32>,
     #[serde(default)]
     pub max_calls: Option<u32>,
+    /// 护栏触发时的行为；规格只允许 `fail`。
+    #[serde(default, rename = "on_exhausted")]
+    pub on_exhausted: OnExhausted,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum OnExhausted {
+    #[default]
+    Fail,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
@@ -349,9 +359,20 @@ pub struct SubflowNode {
 pub struct RecursionNode {
     #[serde(flatten)]
     pub common: NodeCommon,
-    pub mode: RecursionMode,
+    /// 可省略：缺省 `iterate`；有 `combine` 没写 mode 时按 `recurse`。
+    #[serde(default)]
+    pub mode: Option<RecursionMode>,
+    /// 首轮状态；`iterate` 缺省 = `/input`。序列化为 `in`。
+    #[serde(default = "empty_object", rename = "in")]
+    pub input: Value,
     #[serde(default)]
     pub max: Option<u32>,
+    /// `recurse` 的帧深度上限；1..=64。
+    #[serde(default)]
+    pub max_depth: Option<u32>,
+    /// 整棵递归树的总帧数上限；缺省 10000。
+    #[serde(default)]
+    pub max_calls: Option<u32>,
     #[serde(default)]
     pub base: Option<Value>,
     #[serde(default)]
@@ -370,9 +391,23 @@ pub struct RecursionNode {
     pub output: Option<Value>,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+impl RecursionNode {
+    /// 规格 §7.4.10 5.4：没写 mode 时，有 `combine` 视为 `recurse`，否则 `iterate`。
+    pub fn effective_mode(&self) -> RecursionMode {
+        self.mode.unwrap_or_else(|| {
+            if self.combine.is_some() {
+                RecursionMode::Recurse
+            } else {
+                RecursionMode::Iterate
+            }
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum RecursionMode {
+    #[default]
     Iterate,
     Recurse,
 }

@@ -21,16 +21,18 @@
 //! 返回后再检查一次，已过点就按 timeout 失败处理。同步调用没有抢占，provider
 //! 仍应自己早停，否则它只是在返回后被判超时。
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::fmt;
+use std::rc::Rc;
 
 use serde_json::{json, Map, Value};
 
 use super::binding::{self, Bindings, ResolvedBinding};
 use super::compile::{compile, Plan};
 use super::doc::{
-    Edge, EdgeOn, FlowDoc, Graph, Join, Node, OnError, RegionMode, RegionNode, SubflowNode,
-    TaskNode,
+    Edge, EdgeOn, FlowDoc, Graph, Join, Node, OnError, RecursionDecl, RecursionMode, RecursionNode,
+    RegionMode, RegionNode, SubflowNode, TaskNode,
 };
 use super::event::{
     EventKind, NodeAttemptFailed, NodeFailed, NodeSkipped, NodeStarted, NodeSucceeded, RunBound,
@@ -245,6 +247,9 @@ pub fn run_with_catalog<R: CapabilityRouter>(
         item: None,
         index: None,
         state: None,
+        frame: None,
+        result: None,
+        child: None,
     };
     let mut engine = Engine {
         log,
@@ -255,6 +260,7 @@ pub fn run_with_catalog<R: CapabilityRouter>(
         resolved,
         epoch_ms,
         child_runs: 0,
+        recursion: None,
     };
     let seed = seed_from_view(engine.log.view());
     let result = engine.run_graph(
@@ -355,6 +361,9 @@ fn prepare_graph(
                 }
                 prepare_graph(&region.body, resolved, catalog, nodes)?;
             }
+            Node::Recursion(recursion) => {
+                prepare_graph(&recursion.body, resolved, catalog, nodes)?;
+            }
             Node::Subflow(_) => {
                 if catalog.is_none() {
                     return Err(EngineError::Unsupported(format!(
@@ -384,6 +393,12 @@ struct Frame {
     item: Option<Value>,
     index: Option<usize>,
     state: Option<Value>,
+    /// recursion 帧上下文：`/frame/input`、`/frame/output`、`/frame/depth`。
+    frame: Option<Value>,
+    /// recursion 的最终结果：`/result`，只在 `out` 里可见。
+    result: Option<Value>,
+    /// recurse 的子帧结果：`/child/out`，只在 `combine` 里可见。
+    child: Option<Value>,
 }
 
 struct Engine<'a, R: CapabilityRouter> {
@@ -396,6 +411,19 @@ struct Engine<'a, R: CapabilityRouter> {
     resolved: BTreeMap<String, ResolvedBinding>,
     epoch_ms: u64,
     child_runs: u64,
+    /// 当前 run 所在的跨 flow 递归帧；普通 run 是 `None`。
+    recursion: Option<RecursionCtx>,
+}
+
+/// 跨 flow 递归组的运行期帧：组名、根 run、深度、度量、共享调用数。
+#[derive(Clone)]
+struct RecursionCtx {
+    group: String,
+    depth: u32,
+    max_depth: u32,
+    max_calls: u32,
+    calls: Rc<Cell<u32>>,
+    measure: i64,
 }
 
 #[derive(Clone)]
@@ -492,8 +520,11 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
                     .iter()
                     .find(|node| node.id() == id)
                     .ok_or_else(|| EngineError::Invalid(format!("plan 里的节点 {id} 不在图里")))?;
-                let incoming: Vec<&Edge> =
-                    graph.edges.iter().filter(|edge| edge.to == *id).collect();
+                let incoming: Vec<&Edge> = graph
+                    .edges
+                    .iter()
+                    .filter(|edge| edge.to == *id && edge.from != *id)
+                    .collect();
                 if !incoming
                     .iter()
                     .all(|edge| outcomes.contains_key(&edge.from))
@@ -524,17 +555,28 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
                     continue;
                 }
 
-                let next =
-                    match self.exec_node(doc, prepared, node, frame, &nodes, admission.record) {
-                        Ok(output) => output,
-                        Err(NodeError::Run(failure)) => {
-                            nodes.insert(id.clone(), json!({"error": failure.clone()}));
-                            outcomes.insert(id.clone(), Outcome::Failed(failure));
-                            progressed = true;
-                            continue;
-                        }
-                        Err(NodeError::Fatal(error)) => return Err(error),
-                    };
+                let self_edge = graph
+                    .edges
+                    .iter()
+                    .find(|edge| edge.from == *id && edge.to == *id);
+                let next = match self.exec_node(
+                    doc,
+                    prepared,
+                    node,
+                    frame,
+                    &nodes,
+                    admission.record,
+                    self_edge,
+                ) {
+                    Ok(output) => output,
+                    Err(NodeError::Run(failure)) => {
+                        nodes.insert(id.clone(), json!({"error": failure.clone()}));
+                        outcomes.insert(id.clone(), Outcome::Failed(failure));
+                        progressed = true;
+                        continue;
+                    }
+                    Err(NodeError::Fatal(error)) => return Err(error),
+                };
                 if next.partial {
                     partial = true;
                 }
@@ -594,6 +636,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
         frame: &Frame,
         nodes: &BTreeMap<String, Value>,
         admission: Value,
+        self_edge: Option<&Edge>,
     ) -> Result<NodeOutput, NodeError> {
         match node {
             Node::Value(value) => {
@@ -638,6 +681,9 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
             }
             Node::Region(region) => {
                 self.exec_region(doc, prepared, region, frame, nodes, admission)
+            }
+            Node::Recursion(recursion) => {
+                self.exec_recursion(doc, prepared, recursion, frame, nodes, admission, self_edge)
             }
             Node::Subflow(subflow) => self.exec_subflow(doc, subflow, frame, nodes, admission),
             other => Err(NodeError::Fatal(EngineError::Unsupported(format!(
@@ -839,6 +885,270 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
             .map_err(NodeError::Fatal)
     }
 
+    fn exec_recursion(
+        &mut self,
+        doc: &FlowDoc,
+        prepared: &Prepared,
+        recursion: &RecursionNode,
+        frame: &Frame,
+        nodes: &BTreeMap<String, Value>,
+        admission: Value,
+        self_edge: Option<&Edge>,
+    ) -> Result<NodeOutput, NodeError> {
+        let id = recursion.common.id.clone();
+        self.start_node(&id, admission)?;
+        let result = match recursion.effective_mode() {
+            RecursionMode::Iterate => {
+                self.recursion_iterate(doc, prepared, recursion, frame, nodes, self_edge)
+            }
+            RecursionMode::Recurse => {
+                self.recursion_recurse(doc, prepared, recursion, frame, nodes, self_edge)
+            }
+        };
+        match result {
+            Ok(output) => {
+                let attempt = self.attempt_of(&id);
+                self.succeed_node(&id, attempt, output.value.clone())?;
+                Ok(output)
+            }
+            Err(NodeError::Run(failure)) => {
+                let attempt = self.attempt_of(&id);
+                self.fail_node(&id, attempt, failure.clone())?;
+                Err(NodeError::Run(failure))
+            }
+            Err(NodeError::Fatal(error)) => Err(NodeError::Fatal(error)),
+        }
+    }
+
+    /// `iterate`：单帧循环。`until` 或 self-edge 的 `when` 二选一作为终止；
+    /// self-edge 不进入准入/join，只在这里被消费。
+    fn recursion_iterate(
+        &mut self,
+        doc: &FlowDoc,
+        prepared: &Prepared,
+        recursion: &RecursionNode,
+        frame: &Frame,
+        nodes: &BTreeMap<String, Value>,
+        self_edge: Option<&Edge>,
+    ) -> Result<NodeOutput, NodeError> {
+        let max = recursion.max.unwrap_or(1_000);
+        let when = self_edge.and_then(|edge| edge.when.as_ref());
+        if recursion.until.is_none() && when.is_none() {
+            return Err(NodeError::Run(RunError {
+                class: "implementation_error".into(),
+                detail: format!(
+                    "recursion 节点 {} 缺少 until 或 self-edge.when",
+                    recursion.common.id
+                ),
+            }));
+        }
+        // `in` 缺省 = `/input`；空对象是 serde 默认值的形状。
+        let mut state = if recursion
+            .input
+            .as_object()
+            .is_some_and(|map| map.is_empty())
+        {
+            frame.input.clone()
+        } else {
+            eval(&recursion.input, frame, nodes, None)?
+        };
+        let mut partial = false;
+        for _ in 0..max {
+            let mut round = frame.clone();
+            round.frame = Some(json!({"input": state, "depth": 0}));
+            let body = self.run_body(doc, prepared, &recursion.body, &round, nodes)?;
+            if let Some(error) = body.error {
+                return Err(NodeError::Run(error));
+            }
+            partial |= body.partial;
+            let output = if recursion.body.nodes.is_empty() {
+                state.clone()
+            } else {
+                body.sinks.clone()
+            };
+            round.frame = Some(json!({"input": state, "output": output, "depth": 0}));
+
+            let stop = match (&recursion.until, when) {
+                (Some(until), _) => eval_bool(until, &round, &body.nodes)?,
+                (None, Some(when)) => !eval_bool(when, &round, &body.nodes)?,
+                (None, None) => unreachable!("前面已经拒绝没有终止条件的 iterate"),
+            };
+            if stop {
+                let value = match &recursion.output {
+                    Some(mapping) => self.eval_out(mapping, output.clone())?,
+                    None => output,
+                };
+                return Ok(NodeOutput { value, partial });
+            }
+            state = match &recursion.next {
+                Some(next) => eval(next, &round, &body.nodes, None)?,
+                None => output,
+            };
+        }
+        Err(NodeError::Run(RunError {
+            class: "limit".into(),
+            detail: format!("iterate 递归在 max={max} 内没有终止"),
+        }))
+    }
+
+    /// `recurse`：帧栈线性递归。`base` 命中返回 `base_out`；否则 body → next →
+    /// 子帧 → combine。`/child/out` 只在 combine 可见。
+    fn recursion_recurse(
+        &mut self,
+        doc: &FlowDoc,
+        prepared: &Prepared,
+        recursion: &RecursionNode,
+        frame: &Frame,
+        nodes: &BTreeMap<String, Value>,
+        self_edge: Option<&Edge>,
+    ) -> Result<NodeOutput, NodeError> {
+        let input = if recursion
+            .input
+            .as_object()
+            .is_some_and(|map| map.is_empty())
+        {
+            frame.input.clone()
+        } else {
+            eval(&recursion.input, frame, nodes, None)?
+        };
+        let mut calls = 0u32;
+        let mut partial = false;
+        let result = self.recurse_frame(
+            doc,
+            prepared,
+            recursion,
+            frame,
+            nodes,
+            self_edge,
+            input,
+            0,
+            None,
+            &mut calls,
+            &mut partial,
+        )?;
+        let value = match &recursion.output {
+            Some(mapping) => self.eval_out(mapping, result)?,
+            None => result,
+        };
+        Ok(NodeOutput { value, partial })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn recurse_frame(
+        &mut self,
+        doc: &FlowDoc,
+        prepared: &Prepared,
+        recursion: &RecursionNode,
+        frame: &Frame,
+        nodes: &BTreeMap<String, Value>,
+        self_edge: Option<&Edge>,
+        input: Value,
+        depth: u32,
+        parent_measure: Option<i64>,
+        calls: &mut u32,
+        partial: &mut bool,
+    ) -> Result<Value, NodeError> {
+        *calls += 1;
+        let max_calls = recursion.max_calls.unwrap_or(10_000);
+        if *calls > max_calls {
+            return Err(NodeError::Run(RunError {
+                class: "limit".into(),
+                detail: format!("recurse 调用数超过 max_calls={max_calls}"),
+            }));
+        }
+        let max_depth = recursion.max_depth.unwrap_or(64);
+        if depth > max_depth {
+            return Err(NodeError::Run(RunError {
+                class: "limit".into(),
+                detail: format!("recurse 深度超过 max_depth={max_depth}"),
+            }));
+        }
+
+        let mut round = frame.clone();
+        round.frame = Some(frame_object(&input, None, depth, None));
+        let measure = match &recursion.measure {
+            Some(mapping) => {
+                let value = eval(mapping, &round, nodes, None)?;
+                let value = value.as_i64().ok_or_else(|| {
+                    NodeError::Run(RunError {
+                        class: "implementation_error".into(),
+                        detail: "recurse 的 measure 必须是整数".into(),
+                    })
+                })?;
+                if let Some(parent) = parent_measure {
+                    if value >= parent {
+                        return Err(NodeError::Run(RunError {
+                            class: "implementation_error".into(),
+                            detail: format!("recurse measure 未严格递减：{parent} -> {value}"),
+                        }));
+                    }
+                }
+                round.frame = Some(frame_object(&input, None, depth, Some(value)));
+                Some(value)
+            }
+            None => None,
+        };
+
+        if let Some(base) = &recursion.base {
+            if eval_bool(base, &round, nodes)? {
+                let Some(base_out) = &recursion.base_out else {
+                    return Err(NodeError::Run(RunError {
+                        class: "implementation_error".into(),
+                        detail: "recurse 缺少 base_out".into(),
+                    }));
+                };
+                return eval(base_out, &round, nodes, None).map_err(NodeError::from);
+            }
+        }
+
+        let body = self.run_body(doc, prepared, &recursion.body, &round, nodes)?;
+        if let Some(error) = body.error {
+            return Err(NodeError::Run(error));
+        }
+        *partial |= body.partial;
+        let output = if recursion.body.nodes.is_empty() {
+            input.clone()
+        } else {
+            body.sinks.clone()
+        };
+        round.frame = Some(frame_object(&input, Some(&output), depth, measure));
+
+        // self-edge 的 when 为假 = 本帧提前返回（不再压栈）。
+        if let Some(when) = self_edge.and_then(|edge| edge.when.as_ref()) {
+            if !eval_bool(when, &round, &body.nodes)? {
+                return Ok(output);
+            }
+        }
+        let Some(next) = &recursion.next else {
+            return Err(NodeError::Run(RunError {
+                class: "implementation_error".into(),
+                detail: "recurse 缺少 next".into(),
+            }));
+        };
+        let child_input = eval(next, &round, &body.nodes, None)?;
+        let child = self.recurse_frame(
+            doc,
+            prepared,
+            recursion,
+            frame,
+            nodes,
+            self_edge,
+            child_input,
+            depth + 1,
+            measure,
+            calls,
+            partial,
+        )?;
+        round.child = Some(json!({"out": child}));
+        let Some(combine) = &recursion.combine else {
+            return Err(NodeError::Run(RunError {
+                class: "implementation_error".into(),
+                detail: "recurse 缺少 combine".into(),
+            }));
+        };
+        eval(combine, &round, &body.nodes, None).map_err(NodeError::from)
+    }
+
     fn exec_subflow(
         &mut self,
         _doc: &FlowDoc,
@@ -898,6 +1208,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
             self.child_runs,
             child_doc.id
         );
+        let recursion = self.subflow_recursion(&child_doc, &input)?;
         drive_child(
             self.log.store(),
             child_doc,
@@ -908,8 +1219,79 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
             &mut *self.cache,
             self.catalog,
             &self.resolved,
+            recursion,
             self.epoch_ms,
         )
+    }
+
+    /// 跨 flow 递归组的帧推进：进入组、校验度量/深度/调用数，或普通子流。
+    fn subflow_recursion(
+        &mut self,
+        child: &FlowDoc,
+        input: &Value,
+    ) -> Result<Option<RecursionCtx>, NodeError> {
+        let decl = child.contract.recursion.as_ref();
+        match (&self.recursion, decl) {
+            (None, None) => Ok(None),
+            (None, Some(decl)) => {
+                let measure = measure_of(child, decl, input)?;
+                Ok(Some(RecursionCtx {
+                    group: decl.group.clone().unwrap_or_else(|| child.id.clone()),
+                    depth: 0,
+                    max_depth: decl.max_depth.unwrap_or(64),
+                    max_calls: decl.max_calls.unwrap_or(10_000),
+                    calls: Rc::new(Cell::new(1)),
+                    measure,
+                }))
+            }
+            (Some(parent), Some(decl)) => {
+                let group = decl.group.clone().unwrap_or_else(|| child.id.clone());
+                if group != parent.group {
+                    return Err(NodeError::Run(RunError {
+                        class: "implementation_error".into(),
+                        detail: format!("递归组调用要求同一 group：{} vs {}", parent.group, group),
+                    }));
+                }
+                // 护栏顺序按规格 §7.4.9 5：深度 → 总调用数 → 度量。
+                let depth = parent.depth + 1;
+                if depth > parent.max_depth {
+                    return Err(NodeError::Run(RunError {
+                        class: "limit".into(),
+                        detail: format!("递归深度超过 max_depth={}", parent.max_depth),
+                    }));
+                }
+                let calls = parent.calls.get() + 1;
+                if calls > parent.max_calls {
+                    return Err(NodeError::Run(RunError {
+                        class: "limit".into(),
+                        detail: format!("递归调用数超过 max_calls={}", parent.max_calls),
+                    }));
+                }
+                let measure = measure_of(child, decl, input)?;
+                if measure >= parent.measure {
+                    return Err(NodeError::Run(RunError {
+                        class: "implementation_error".into(),
+                        detail: format!(
+                            "递归 measure 未严格递减：{} -> {}（flow {}）",
+                            parent.measure, measure, child.id
+                        ),
+                    }));
+                }
+                parent.calls.set(calls);
+                Ok(Some(RecursionCtx {
+                    depth,
+                    measure,
+                    ..parent.clone()
+                }))
+            }
+            (Some(_), None) => Err(NodeError::Run(RunError {
+                class: "implementation_error".into(),
+                detail: format!(
+                    "递归组成员只能调用已声明 contract.recursion 的 flow（{} 未声明）",
+                    child.id
+                ),
+            })),
+        }
     }
 
     fn start_node(&mut self, id: &str, admission: Value) -> Result<u32, NodeError> {
@@ -962,6 +1344,22 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
         Ok(())
     }
 
+    /// recursion 的 `out` 只读 `/result`（规格 §7.4.10 作用域表）。
+    fn eval_out(&self, mapping: &Value, result: Value) -> Result<Value, RunError> {
+        let frame = Frame {
+            input: Value::Null,
+            params: json!({}),
+            consts: BTreeMap::new(),
+            item: None,
+            index: None,
+            state: None,
+            frame: None,
+            result: Some(result),
+            child: None,
+        };
+        eval(mapping, &frame, &BTreeMap::new(), None)
+    }
+
     fn finish(&mut self, terminal: Terminal) -> Result<(), EngineError> {
         let event = match terminal {
             Terminal::Succeeded { output, partial } => EventKind::RunSucceeded(RunSucceeded {
@@ -988,6 +1386,7 @@ fn drive_child<R: CapabilityRouter>(
     cache: &mut CallCache,
     catalog: Option<&dyn FlowCatalog>,
     resolved: &BTreeMap<String, ResolvedBinding>,
+    recursion: Option<RecursionCtx>,
     epoch_ms: u64,
 ) -> Result<NodeOutput, NodeError> {
     if !doc.contract.params.is_empty() {
@@ -1029,6 +1428,9 @@ fn drive_child<R: CapabilityRouter>(
         item: None,
         index: None,
         state: None,
+        frame: None,
+        result: None,
+        child: None,
     };
     let mut engine = Engine {
         log: &mut log,
@@ -1039,6 +1441,7 @@ fn drive_child<R: CapabilityRouter>(
         resolved: resolved.clone(),
         epoch_ms,
         child_runs: 0,
+        recursion,
     };
     let result = engine.run_graph(
         &doc,
@@ -1386,7 +1789,13 @@ fn sinks_of(graph: &Graph, outcomes: &BTreeMap<String, Outcome>) -> Value {
     let mut sinks: Vec<&Node> = graph
         .nodes
         .iter()
-        .filter(|node| !graph.edges.iter().any(|edge| edge.from == node.id()))
+        .filter(|node| {
+            // self-edge 不是调度边：recursion 节点没有普通出边时仍是 sink。
+            !graph
+                .edges
+                .iter()
+                .any(|edge| edge.from == node.id() && edge.from != edge.to)
+        })
         .collect();
     sinks.sort_by(|left, right| left.id().cmp(right.id()));
     let mut map = Map::new();
@@ -1419,6 +1828,47 @@ fn output_of(doc: &FlowDoc, result: &GraphResult) -> Result<Value, RunError> {
     Ok(result.sinks.clone())
 }
 
+fn frame_object(input: &Value, output: Option<&Value>, depth: u32, measure: Option<i64>) -> Value {
+    let mut map = Map::new();
+    map.insert("input".into(), input.clone());
+    map.insert("depth".into(), Value::from(depth));
+    if let Some(output) = output {
+        map.insert("output".into(), output.clone());
+    }
+    if let Some(measure) = measure {
+        map.insert("measure".into(), Value::from(measure));
+    }
+    Value::Object(map)
+}
+
+/// 跨 flow 递归的帧度量：只读 `/input`（run 没有 `/params`）。
+fn measure_of(doc: &FlowDoc, decl: &RecursionDecl, input: &Value) -> Result<i64, NodeError> {
+    let Some(mapping) = &decl.measure else {
+        return Err(NodeError::Run(RunError {
+            class: "implementation_error".into(),
+            detail: format!("flow {} 的 contract.recursion 缺少 measure", doc.id),
+        }));
+    };
+    let frame = Frame {
+        input: input.clone(),
+        params: json!({}),
+        consts: doc.constants.clone(),
+        item: None,
+        index: None,
+        state: None,
+        frame: None,
+        result: None,
+        child: None,
+    };
+    let value = eval(mapping, &frame, &BTreeMap::new(), None)?;
+    value.as_i64().ok_or_else(|| {
+        NodeError::Run(RunError {
+            class: "implementation_error".into(),
+            detail: format!("flow {} 的 measure 必须是整数", doc.id),
+        })
+    })
+}
+
 fn eval(
     mapping: &Value,
     frame: &Frame,
@@ -1438,6 +1888,9 @@ fn eval(
         item: frame.item.as_ref(),
         index: frame.index,
         state: frame.state.as_ref(),
+        frame: frame.frame.as_ref(),
+        result: frame.result.as_ref(),
+        child: frame.child.as_ref(),
         acc: None,
         chunk: None,
     };

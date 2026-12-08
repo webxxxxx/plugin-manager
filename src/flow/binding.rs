@@ -241,6 +241,7 @@ mod tests {
                     {"id": "r", "kind": "region", "mode": "sequence",
                      "body": {"nodes": [{"id": "b", "kind": "task", "uses": "b@1"}], "edges": []}},
                     {"id": "c", "kind": "recursion", "mode": "iterate", "max": 3,
+                     "until": {"$eq": [1, 1]},
                      "body": {"nodes": [{"id": "d", "kind": "task", "uses": "c@1"}], "edges": []}}
                 ],
                 "edges": [{"from": "c", "to": "c"}]

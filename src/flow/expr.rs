@@ -271,6 +271,12 @@ pub struct Scope<'a> {
     pub index: Option<usize>,
     /// loop 区域内的上一轮状态。
     pub state: Option<&'a Value>,
+    /// recursion 帧上下文：`/frame/input`、`/frame/output`、`/frame/depth`。
+    pub frame: Option<&'a Value>,
+    /// recursion 的最终结果：`/result`，只在 `out` 里可见。
+    pub result: Option<&'a Value>,
+    /// recurse 的子帧结果：`/child/out`，只在 `combine` 里可见。
+    pub child: Option<&'a Value>,
     /// `stream.fold` 的累加值；只在 fold 表达式里可见，首个块之前是 `None`。
     pub acc: Option<&'a Value>,
     /// `stream.fold` 的当前块；只在 fold 表达式里可见。
@@ -346,6 +352,9 @@ pub fn eval_fold(
         item: None,
         index: None,
         state: None,
+        frame: None,
+        result: None,
+        child: None,
         acc,
         chunk: Some(chunk),
     };
@@ -537,6 +546,24 @@ fn resolve(tokens: &[String], scope: &Scope<'_>) -> Result<Value, EvalError> {
                 .ok_or_else(|| EvalError::missing("/state 不在此作用域"))?;
             walk(value, rest, "state")
         }
+        "frame" => {
+            let value = scope
+                .frame
+                .ok_or_else(|| EvalError::missing("/frame 不在此作用域"))?;
+            walk(value, rest, "frame")
+        }
+        "result" => {
+            let value = scope
+                .result
+                .ok_or_else(|| EvalError::missing("/result 不在此作用域"))?;
+            walk(value, rest, "result")
+        }
+        "child" => {
+            let value = scope
+                .child
+                .ok_or_else(|| EvalError::missing("/child 不在此作用域"))?;
+            walk(value, rest, "child")
+        }
         "acc" => {
             let value = scope
                 .acc
@@ -689,6 +716,9 @@ mod tests {
             item: None,
             index: None,
             state: None,
+            frame: None,
+            result: None,
+            child: None,
             acc: None,
             chunk: None,
         }
