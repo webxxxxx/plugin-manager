@@ -247,9 +247,13 @@ _Avoid_: 错误码、错误信息、异常
 step 的 `gate: true`：派发该 step 之前整条 run 进入 `paused`，控制面 `flow.approve <run> [--note]` 批准后对该节点持续有效（v4 只在该节点首次派发前停一次）。暂停不占 `flow_max_runs` 名额、不计入 `flow_max_run_secs`；`flow_pause_timeout_secs` 到期按取消处理。daemon 重启时暂停中的 run 保持暂停（v4；见 [ADR-0061](docs/adr/0061-human-wait-and-recovery.md)），运行中 run 的未知 in-flight 按 effect/idempotent 分流。暂停只停新派发，已派发的调用让其结算完。
 
 **暂停（Paused）**:
-gate 等待中的 run 状态；不占 `flow_max_runs` 名额、不计墙钟，`flow.approve` 后回 `running`，`flow_pause_timeout_secs` 到期按取消处理。v4 的暂停 reason 是 `gate` / `wait_input` / `wait` / `interrupted`，见 [ADR-0061](docs/adr/0061-human-wait-and-recovery.md)。
+gate 等待中的 run 状态；不占 `flow_max_runs` 名额、不计墙钟，`flow.approve` 后回 `running`，`flow_pause_timeout_secs` 到期按取消处理。v4 的暂停 reason 是 `gate` / `wait_input` / `wait` / `interrupted` / `manual`，见 [ADR-0061](docs/adr/0061-human-wait-and-recovery.md) 与 [ADR-0065](docs/adr/0065-flow-control-plane-runtime.md)。
 _Avoid_: 挂起、阻塞、等待队列
 _Avoid_: 审批流、审批节点、断点
+
+**操作员暂停（Manual pause，v4）**:
+操作员经控制方法 `flow.runs.pause`（HTTP `POST /api/v1/runs/{id}/pause`）把一条 `running` 的 run 停成 `paused(manual)`：只停新派发，已派发的调用继续收尾，暂停在下一个派发边界生效且只写一次 `run.paused`。只有 `paused(manual)` 的 run 能被 `flow.runs.continue`（HTTP `POST /api/v1/runs/{id}/continue`）继续；其它暂停原因走各自入口，其它状态 409。继续写 `run.resumed` 并从暂停处恢复派发，已完成节点不重跑。暂停/继续都是异步接受（202），以 run 投影为准；daemon 重启后 manual 暂停保持 `paused`，仍可继续。子 run 共享同一个暂停令牌。
+_Avoid_: 挂起、冻结、强杀
 
 **等待令牌（wait_id，v4）**:
 `human` / `wait` / gate 每次暂停发的一次性令牌：`<node>#<attempt>`，gate 是 `<node>#gate`。提交/批准/信号按它幂等：首次获胜，已关闭的令牌返回当前视图，未知令牌拒绝 `stale_wait`。
@@ -548,6 +552,14 @@ _Avoid_: 限流、配额
 **触发器（Trigger）**:
 `interface.triggers` 里一条调度规则，v4 只有两种 `kind`：`schedule`（`cron` 是 6 段「秒 分 时 日 月 周」，`tz` 只接受固定偏移 `+HH:MM` / `-HH:MM`，缺省 UTC）与 `interval`（`every_secs` 取 1..=604800，不声明 `tz` / `cron`，按触发时刻起算一个完整周期）。daemon 每 30 秒或定义变更后重扫，到点起 run；触发没有调用方，所以每条 `uses` 必须恰好有一个 provider 声明该能力且契约主版本匹配，否则拒绝本次触发；停机期间错过的不补跑。cron 解析器是系统级能力（`platform::cron`），v1 与 v4 共用。v1 的 `kind: "cron"` + `expr`（见 [docs/flow-semantics.md](docs/flow-semantics.md) §2.3）是旧模型，只留在待删除的 v1 引擎里，v4 不接受。见 [ADR-0065](docs/adr/0065-flow-control-plane-runtime.md)。
 _Avoid_: 定时任务；把 `cron` 当 kind（v4 里 `cron` 只是 `schedule` 的表达式字段；v1 的 `kind: "cron"` 是旧模型，即将随 v1 引擎删除）；调度（调度是执行动作）
+
+**触发器开关（armed）**:
+每条 flow 的旁路配置 `<data>/flows/<id>.config.json` 里的 `triggers_armed`：文件不存在 = 启用。停用只影响触发器（调度器重扫时跳过这条 flow，已武装的触发被移除），手动 `POST /api/v1/runs` 不受影响；重新启用后按当前时刻重新武装，停机期间错过的不补跑。`GET /api/v1/flows` 的 roster 行上的 `armed` 就是它；`flow.def.arm` / `PUT /api/v1/flows/{id}/armed` 写配置文件。定义与配置分文件保存，保存定义不会把开关冲回默认值。见 [ADR-0065](docs/adr/0065-flow-control-plane-runtime.md) §11。
+_Avoid_: enabled（那是服务启停）、暂停（那是 run 的状态）
+
+**编排日志（flows.log）**:
+v4 运行时独占写入的审计线文件 `<logs>/flows.log`：每行 `<stamp> <LEVEL> <source> <message>`（ADR-0022），source 固定 `flows`，记录 run 起点（flow/run/trigger）、暂停/继续/取消/恢复被接受、触发开火与跳过、恢复跳过与 worker 起不来。`GET /api/v1/flows/logs?lines=&level=` 复用平台日志的 tail 与级别过滤；`DELETE /api/v1/flows/logs` 走 v4 sink 的清空（先关句柄再删，Windows 上不会写进已删除的 inode）。打开失败是 fail-open，只记平台 warn。见 [ADR-0065](docs/adr/0065-flow-control-plane-runtime.md) §9。
+_Avoid_: 运行记录（journal 的投影）、svcd.log
 
 **汇合（Fan-in）**:
 多个并发调用如何合成一个结果：全成功、任一成功、法定数、尽力而为、无失败（succeeded

@@ -13,6 +13,7 @@ use serde_json::json;
 
 use super::*;
 use crate::daemon::blocking::{self, BoundedPool, HostTask};
+use crate::flow::run::NodeState;
 use crate::flow::store::FlowStore;
 use crate::flow::validate;
 use crate::kernel::contract::{Capability, Effect, Reply};
@@ -132,6 +133,23 @@ fn task_doc(id: &str, uses: &str) -> serde_json::Value {
         "graph": {
             "nodes": [{"id": "call", "kind": "task", "uses": uses}],
             "edges": []
+        }
+    })
+}
+
+fn two_task_doc(id: &str, uses: &str) -> serde_json::Value {
+    json!({
+        "ir": "flow/2.0",
+        "id": id,
+        "version": "1.0.0",
+        "contract": {},
+        "interface": {},
+        "graph": {
+            "nodes": [
+                {"id": "first", "kind": "task", "uses": uses},
+                {"id": "second", "kind": "task", "uses": uses}
+            ],
+            "edges": [{"from": "first", "to": "second"}]
         }
     })
 }
@@ -291,6 +309,88 @@ fn a_cancel_on_a_paused_run_terminates_it() {
     assert_eq!(view.status, RunStatus::Cancelled);
 }
 
+/// 扣住第一次管理调用不回答：worker 停在这条调用上，run 保持 `Running`，
+/// 暂停请求因此一定落在第一次派发之后、第二次派发之前。
+fn hold_first_call(harness: &mut Harness) -> crate::kernel::contract::ReplySink {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let mut calls = harness.runtime.pump(&mut harness.host, &harness.blocking);
+        if let Some(call) = calls.pop() {
+            return call.done;
+        }
+        assert!(Instant::now() < deadline, "第一次管理调用没有到达");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// 操作员暂停：第一次管理调用在飞时请求暂停，调用收尾后 run 在下一个派发
+/// 边界停成 `paused(manual)`；continue 后跑完，不重跑已完成的节点。
+#[test]
+fn an_operator_pause_stops_before_the_second_node_and_continue_finishes() {
+    let mut harness = Harness::new();
+    let run = harness.start(two_task_doc("manual", "services@0"), svcd("services@0"));
+    let reply = hold_first_call(&mut harness);
+    assert_eq!(
+        harness.runtime.view(&run).expect("view").status,
+        RunStatus::Running
+    );
+
+    harness.runtime.pause(&run).expect("pause");
+    // 放行已派发的调用：worker 收尾后在下一次派发前停下。
+    (reply)(Ok(Reply::Value(json!({"ok": true}))));
+
+    let paused = harness.serve(&run, |view| view.status == RunStatus::Paused);
+    assert_eq!(paused.pause_reason, Some(PauseReason::Manual));
+    assert_eq!(paused.pause_node, None);
+    assert_eq!(paused.nodes["first"].state, NodeState::Succeeded);
+    assert!(
+        !paused.nodes.contains_key("second"),
+        "暂停后不能再派发第二个节点"
+    );
+
+    // 只有 running 的 run 可暂停；已经暂停的 run 再暂停是 409。
+    assert_eq!(
+        harness.runtime.pause(&run).expect_err("already paused"),
+        ControlError::NotRunning(run.clone())
+    );
+
+    harness.runtime.continue_run(&run).expect("continue");
+    let view = harness.terminal(&run);
+    assert_eq!(view.status, RunStatus::Succeeded);
+    assert_eq!(view.nodes["first"].attempts, 1);
+    assert_eq!(view.nodes["second"].attempts, 1);
+    // 第二次管理调用也是第一次派发。
+    assert_eq!(view.nodes["second"].state, NodeState::Succeeded);
+}
+
+#[test]
+fn continue_refuses_a_run_paused_for_another_reason() {
+    let mut harness = Harness::new();
+    let run = harness.start(human_doc("gate"), json!({}));
+    harness.paused(&run);
+    // gate/wait 的暂停不能暂停、也不能 continue：各走自己的入口。
+    assert_eq!(
+        harness.runtime.pause(&run).expect_err("not running"),
+        ControlError::NotRunning(run.clone())
+    );
+    assert_eq!(
+        harness.runtime.continue_run(&run).expect_err("not manual"),
+        ControlError::NotManualPaused(run.clone())
+    );
+    // wait_input 的暂停还要走它自己的入口：提交后正常结束。
+    let wait_id = harness
+        .runtime
+        .view(&run)
+        .expect("view")
+        .wait_id
+        .expect("wait_id");
+    harness
+        .runtime
+        .submit(&run, &wait_id, json!({"ok": true}))
+        .expect("submit");
+    assert_eq!(harness.terminal(&run).status, RunStatus::Succeeded);
+}
+
 #[test]
 fn start_reads_the_definition_by_id_and_runs_it() {
     let mut harness = Harness::new();
@@ -420,6 +520,36 @@ fn recovery_reopens_a_paused_run_from_its_pinned_document() {
         .expect("submit after recovery");
     let view = harness.terminal(&run);
     assert_eq!(view.status, RunStatus::Succeeded);
+}
+
+/// `paused(manual)` 的暂停令牌只在进程内：重启后按 journal 重新武装，
+/// run 不能自己继续；操作员 `continue` 后才恢复派发。
+#[test]
+fn a_manual_pause_survives_a_restart_and_still_continues() {
+    let mut harness = Harness::new();
+    let run = harness.start(two_task_doc("manual", "services@0"), svcd("services@0"));
+    let reply = hold_first_call(&mut harness);
+    harness.runtime.pause(&run).expect("pause");
+    (reply)(Ok(Reply::Value(json!({"ok": true}))));
+    let paused = harness.serve(&run, |view| view.status == RunStatus::Paused);
+    assert_eq!(paused.pause_reason, Some(PauseReason::Manual));
+    harness.runtime.shutdown();
+
+    // 重启：新运行时重放 journal、重新起 worker。
+    harness.runtime = FlowRuntime::new(&harness.config, harness.wake.clone(), Arc::new(Hub::new()));
+    harness.runtime.recover();
+    let until = Instant::now() + Duration::from_millis(200);
+    while Instant::now() < until {
+        let view = harness.runtime.view(&run).expect("view");
+        assert_eq!(view.status, RunStatus::Paused, "重启后不能自动继续");
+        assert_eq!(view.pause_reason, Some(PauseReason::Manual));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    harness.runtime.continue_run(&run).expect("continue");
+    let view = harness.terminal(&run);
+    assert_eq!(view.status, RunStatus::Succeeded);
+    assert_eq!(view.nodes["first"].attempts, 1);
 }
 
 fn wait_terminal(harness: &mut Harness, run: &str) {
@@ -573,4 +703,122 @@ fn a_trigger_can_bind_the_host_management_tools() {
     let doc = validate::parse(task_doc("hello", "services@0")).expect("doc");
     let bindings = bindings_for_trigger(&Registry::new(), &doc).expect("svcd 候选");
     assert_eq!(bindings.0["services@0"].provider, "svcd");
+}
+
+/// 编排日志必须落在 `<logs>/flows.log`，行是 ADR-0022 的
+/// `<stamp> <LEVEL> flows <message>`：tail 的 level 过滤直接读这一列。
+#[test]
+fn flows_log_records_the_run_start_with_the_shared_line_format() {
+    let mut harness = Harness::new();
+    let run = harness.start(task_doc("hello", "services@0"), svcd("services@0"));
+    harness.terminal(&run);
+    let text =
+        crate::platform::log::tail_log(&harness.config.paths.logs_dir, Some("flows"), 50, None)
+            .expect("tail flows.log");
+    assert!(
+        text.contains(&format!(
+            " INFO  flows flow hello@1.0.0 起 run {run}（trigger: manual）"
+        )),
+        "{text}"
+    );
+    harness.runtime.shutdown();
+}
+
+/// 清空编排日志后写端仍然可用：行落进新文件，而不是一个已删除的 inode。
+#[test]
+fn clear_logs_truncates_flows_log_and_keeps_writing() {
+    let mut harness = Harness::new();
+    let run = harness.start(task_doc("hello", "services@0"), svcd("services@0"));
+    harness.terminal(&run);
+    assert!(harness.runtime.clear_logs().expect("clear") >= 1);
+    let empty =
+        crate::platform::log::tail_log(&harness.config.paths.logs_dir, Some("flows"), 10, None)
+            .expect("tail");
+    assert_eq!(empty, "");
+
+    let run = harness.start(human_doc("gate"), json!({}));
+    harness.paused(&run);
+    let text =
+        crate::platform::log::tail_log(&harness.config.paths.logs_dir, Some("flows"), 10, None)
+            .expect("tail");
+    assert!(text.contains(&format!("起 run {run}")), "{text}");
+    harness.runtime.shutdown();
+}
+
+/// 清空只删终态 run；running/queued/paused 保留并在 `skipped` 里报出来。
+#[test]
+fn clear_finished_deletes_terminal_runs_and_keeps_active_ones() {
+    let mut harness = Harness::new();
+    let done = harness.start(task_doc("hello", "services@0"), svcd("services@0"));
+    harness.terminal(&done);
+    let parked = harness.start(human_doc("gate"), json!({}));
+    harness.paused(&parked);
+
+    let report = harness.runtime.clear_finished(None);
+    assert_eq!(report.deleted, vec![done.clone()], "{report:?}");
+    assert_eq!(report.skipped, vec![parked.clone()], "{report:?}");
+    assert!(harness.runtime.view(&done).is_none());
+    assert_eq!(
+        harness.runtime.view(&parked).expect("parked").status,
+        RunStatus::Paused
+    );
+    assert!(
+        !harness
+            .config
+            .paths
+            .flow_runs_dir()
+            .join(format!("{done}.flow.json"))
+            .exists(),
+        "终态 run 的文档快照也要删掉"
+    );
+
+    // flow 过滤只动目标流：别的流的 run 既不删也不报。
+    let report = harness.runtime.clear_finished(Some("hello"));
+    assert!(
+        report.deleted.is_empty() && report.skipped.is_empty(),
+        "{report:?}"
+    );
+    assert_eq!(
+        harness.runtime.view(&parked).expect("parked").status,
+        RunStatus::Paused
+    );
+    harness.runtime.shutdown();
+}
+
+/// `armed = false` 的 flow 不进调度：重扫跳过它，已武装的触发随整体替换被
+/// 移除；手动起 run 不受开关影响，重新启用后下一拍恢复开火。
+#[test]
+fn a_disarmed_flow_keeps_its_triggers_out_of_the_schedule() {
+    let mut harness = Harness::new();
+    write_flow(
+        &harness,
+        &triggered_doc("tick", json!([{"id": "v", "kind": "value", "out": {}}])),
+    );
+    crate::flow::config::set_armed(&harness.config.paths.flows_dir, "tick", false).expect("disarm");
+    let t0 = 1_700_000_000_000u64;
+    harness.runtime.tick_at(&harness.host, t0);
+    harness.runtime.tick_at(&harness.host, t0 + 1_000);
+    assert!(
+        harness.runtime.runs(None, 50).is_empty(),
+        "停用的 flow 不能开火"
+    );
+
+    // 手动 `POST /runs` 走 `start`/`start_doc`，不读开关。
+    let manual = harness.start(
+        triggered_doc("tick", json!([{"id": "v", "kind": "value", "out": {}}])),
+        json!({}),
+    );
+    wait_terminal(&mut harness, &manual);
+    assert_eq!(harness.runtime.runs(None, 50).len(), 1);
+
+    crate::flow::config::set_armed(&harness.config.paths.flows_dir, "tick", true).expect("arm");
+    harness.runtime.flows_changed();
+    harness.runtime.tick_at(&harness.host, t0 + 1_001);
+    harness.runtime.tick_at(&harness.host, t0 + 2_001);
+    assert_eq!(
+        harness.runtime.runs(None, 50).len(),
+        2,
+        "重新启用后下一拍恢复开火"
+    );
+    harness.runtime.shutdown();
 }

@@ -80,8 +80,29 @@ pub(crate) enum FlowCommand {
         id: String,
         reason: Option<String>,
     },
+    /// 操作员暂停一条 running 的 run；已派发的调用收尾，下一次派发前停下。
+    RunPause {
+        id: String,
+    },
+    /// 继续一条 `paused(manual)` 的 run，不重跑已完成节点。
+    RunContinue {
+        id: String,
+    },
     RunDelete {
         id: String,
+    },
+    /// 一条 run 的完整输入投影（`flow.runs.input`）。
+    RunInput {
+        id: String,
+    },
+    /// 清空已结束 run 的运行数据；`flow` 缺省表示全部 flow。
+    RunsClear {
+        flow: Option<String>,
+    },
+    /// 触发器开关：写 `<flows>/<id>.config.json` 并让调度器重扫。
+    DefArm {
+        id: String,
+        armed: bool,
     },
 }
 
@@ -125,9 +146,6 @@ pub(crate) fn parse(
         }),
         "flow.run.delete" => Ok(Command::FlowRunDelete {
             run: required_string(id, params, "id", "flow.run.delete requires id")?,
-        }),
-        "flow.runs.clear" => Ok(Command::FlowRunsClear {
-            flow: required_string(id, params, "flow", "flow.runs.clear requires flow")?,
         }),
         "flow.runs.clear_all" => Ok(Command::FlowRunsClearAll),
         "flow.cancel" => Ok(Command::FlowCancel {
@@ -427,8 +445,24 @@ pub(crate) fn parse(
             id: required_string(id, params, "id", "flow.runs.cancel requires id")?,
             reason: optional_string(params, "reason"),
         })),
+        "flow.runs.pause" => Ok(v4(FlowCommand::RunPause {
+            id: required_string(id, params, "id", "flow.runs.pause requires id")?,
+        })),
+        "flow.runs.continue" => Ok(v4(FlowCommand::RunContinue {
+            id: required_string(id, params, "id", "flow.runs.continue requires id")?,
+        })),
         "flow.runs.delete" => Ok(v4(FlowCommand::RunDelete {
             id: required_string(id, params, "id", "flow.runs.delete requires id")?,
+        })),
+        "flow.runs.input" => Ok(v4(FlowCommand::RunInput {
+            id: required_string(id, params, "id", "flow.runs.input requires id")?,
+        })),
+        "flow.runs.clear" => Ok(v4(FlowCommand::RunsClear {
+            flow: optional_string(params, "flow"),
+        })),
+        "flow.def.arm" => Ok(v4(FlowCommand::DefArm {
+            id: required_string(id.clone(), params, "id", "flow.def.arm requires id")?,
+            armed: required_bool(rpc_id, params, "armed", "flow.def.arm requires armed")?,
         })),
         _ => Err(rpc::err_data(
             id,
@@ -457,6 +491,25 @@ fn recovery_action(id: Option<Value>, params: &Value) -> Result<RecoveryAction, 
 
 fn optional_string(params: &Value, key: &str) -> Option<String> {
     params.get(key).and_then(Value::as_str).map(str::to_string)
+}
+
+/// 必填布尔；缺键或类型不对都是参数错误（`false` 本身是合法值）。
+#[allow(clippy::result_large_err)]
+fn required_bool(
+    id: Option<Value>,
+    params: &Value,
+    key: &str,
+    message: &str,
+) -> Result<bool, rpc::Response> {
+    match params.get(key).and_then(Value::as_bool) {
+        Some(value) => Ok(value),
+        None => Err(rpc::err_data(
+            id,
+            -32602,
+            message,
+            Problem::Invalid.error_data(),
+        )),
+    }
 }
 
 /// 把 v4 命令装进 `Command`；装箱让 v1 的小分支不被 v4 的参数表撑大。

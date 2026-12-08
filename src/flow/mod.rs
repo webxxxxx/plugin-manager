@@ -5,6 +5,7 @@
 pub mod binding;
 pub mod catalog;
 pub mod compile;
+pub mod config;
 pub mod deployment;
 pub mod doc;
 pub mod engine;

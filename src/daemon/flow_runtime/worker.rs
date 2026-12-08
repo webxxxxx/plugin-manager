@@ -47,6 +47,10 @@ pub(in crate::daemon) enum Command {
     Cancel {
         reason: Option<String>,
     },
+    /// 操作员暂停：令牌已经置位，这里只让 worker 走一遍 `drive` 的入口检查。
+    Pause,
+    /// 操作员继续：令牌已经清掉，重走 `drive` 写 `run.resumed` 并恢复派发。
+    Continue,
     /// daemon 正在关闭：只退出线程，run 保持已落盘的状态。
     Shutdown,
 }
@@ -62,6 +66,8 @@ pub(in crate::daemon) struct RunSpec {
     pub view: Arc<Mutex<RunView>>,
     pub hub: Arc<Hub>,
     pub cancel: engine::Cancel,
+    /// 操作员暂停令牌；与 daemon 侧共享，worker 在派发边界检查。
+    pub pause: engine::Pause,
     pub requests: Sender<HostRequest>,
     pub wake: Arc<Wake>,
     pub commands: Receiver<Command>,
@@ -104,6 +110,7 @@ fn run(mut spec: RunSpec) {
     let mut env = Drive::new(&mut clock, &mut cache, now);
     env.catalog = Some(&spec.catalog);
     env.cancel = Some(spec.cancel.clone());
+    env.pause = Some(spec.pause.clone());
 
     let mut view = match engine::drive(&mut log, &spec.doc, &spec.plan, &mut bridge, &mut env) {
         Ok(view) => Some(view),
@@ -128,6 +135,11 @@ fn run(mut spec: RunSpec) {
             Wait::Command(Command::Cancel { reason }) => {
                 Some(engine::cancel(&mut log, reason, SystemClock.now_ms()))
             }
+            // 暂停/继续都不另写一套推进逻辑：令牌已经由 daemon 侧置位或清掉，
+            // 这里重走同一个 `drive`，入口检查与 `paused(manual)` 分支决定停或走。
+            Wait::Command(Command::Pause) | Wait::Command(Command::Continue) => Some(
+                engine::drive(&mut log, &spec.doc, &spec.plan, &mut bridge, &mut env),
+            ),
             Wait::Command(Command::Submit { wait_id, values }) => Some(engine::submit(
                 &mut log,
                 &spec.doc,

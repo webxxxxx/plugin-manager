@@ -131,7 +131,7 @@ call policy 边界、旧定义怎么迁移”。没有答案的票按未定语�
 |---|---|---|
 | `queued` | 否 | 已入队，等并发/每流名额 |
 | `running` | 否 | 正在调度 |
-| `paused` | 否 | `pause_reason` 为 `gate` 时等 `flow.approve`；为 `interrupted` 时等 `flow.recover`；为 `manual` 时等操作员 `flow.continue` |
+| `paused` | 否 | `pause_reason` 为 `gate` 时等 `flow.approve`；为 `interrupted` 时等 `flow.recover`；为 `manual` 时等操作员 `flow.continue`（v4：`flow.runs.continue`） |
 | `succeeded` | 是 | 没有硬失败；有入口时入口成功 |
 | `failed` | 是 | 有硬失败，或入口被跳过 |
 | `cancelled` | 是 | 被用户/墙钟/父 run/暂停超时取消 |
@@ -418,6 +418,10 @@ run 级预算失败（调用/字节）走“立即取消”路径：未 settle �
 - 值节点不能声明 `gate`（加载期拒绝）；`cache` 命中也要先过闸。
 - `flow_pause_timeout_secs` 到期按取消处理；`manual` 暂停不受它影响，gate / interrupted / journal_limit 仍按各自路径计时。
 - `interrupted` 的 `flow.recover` 动作见 §10.3；`gate` 仍只走 `flow.approve`。
+- **v4 实现**：`flow.runs.pause` / `flow.runs.continue`（HTTP `POST /api/v1/runs/{id}/pause|continue`，
+  202 `{run_id, accepted: true}`）按上面的 `manual` 语义落地——每条 run 一份共享暂停令牌，
+  引擎在派发边界（节点派发前、重试/子流的下一次 attempt 之前）检查并只写一次
+  `run.paused(manual)`；继续写 `run.resumed` 并跳过已完成节点，不重跑；子 run 共享父 run 的令牌。
 
 ### 9.3 子流
 

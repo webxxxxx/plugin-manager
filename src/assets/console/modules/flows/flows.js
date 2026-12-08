@@ -3,10 +3,14 @@
 //   GET  /api/v1/flows                         定义清单（含 valid/issues/triggers）
 //   GET  /api/v1/flows/{id}/definition         打开编辑器用的原始文档
 //   PUT  /api/v1/flows/{id}/definition         编辑器「试运行」先保存画布
+//   PUT  /api/v1/flows/{id}/armed              触发器开关（停用后定时触发器不开火）
 //   POST /api/v1/runs                          起 run（bindings 必填）
 //   GET  /api/v1/runs?flow=&limit=             运行列表
+//   DELETE /api/v1/runs                        清空已结束的运行记录
+//   POST /api/v1/runs/{id}/{pause,continue}    暂停 / 恢复（只对手动暂停的 run 恢复）
 //   POST /api/v1/runs/{id}/{submit,approve,signal,recover,cancel}
 //   GET  /api/v1/runs/{id}/events              SSE，id 是 journal seq
+// 页签的工具栏保留旧页的「日志」（global.openFlowLogs）与「清空数据」入口。
 // 页签只在 daemon 答得出 /api/v1/flows 时出现：没有 flow feature 的构建回 404，
 // 一个打不开的页签不该被展示。编辑入口统一交给 v4 编辑器（global.openFlowV4Editor）。
 let PAGE = 'plugins';
@@ -26,6 +30,8 @@ let RUN_FILTER = '';
 // 能力目录只取一次；编辑器保存新能力后刷新页面即可，控制台不做后台重拉。
 let FLOW_TARGETS = null;
 let RUN_DIALOG = null;
+// 「运行记录」对话框：单独拉这个流的运行，不与列表那份 200 条共用。
+let RUN_HISTORY = null;
 let RUN_STREAM = null;
 // 当前编辑器实例的试运行 transport；切换文档时用它断掉上一份画布的 run 流。
 let FLOW_EDITOR_TRANSPORT = null;
@@ -42,8 +48,11 @@ const NODE_STATE_TEXT = {
   started: '运行中', succeeded: '成功', failed: '失败', skipped: '跳过', pending: '待重试', cancelled: '已取消'
 };
 const PAUSE_TEXT = {
-  gate: '等待审批', wait_input: '等待填写表单', wait: '等待信号', interrupted: '中断待恢复'
+  gate: '等待审批', wait_input: '等待填写表单', wait: '等待信号', interrupted: '中断待恢复', manual: '手动暂停'
 };
+// flow/2.0 的 tz 是固定偏移（后端另认 UTC / Z）；这里只校验形状，
+// 偏移范围的真伪由保存时的后端校验兜底。
+const FLOW_TZ_PATTERN = /^([+-]\d{2}:\d{2}|UTC|Z)$/;
 
 function flowEl(tag, className, text) {
   const el = document.createElement(tag);
@@ -56,10 +65,11 @@ function flowTag(text, kind) {
   return flowEl('span', 'tag ' + (kind || 'off'), text);
 }
 
-// 服务端给的是 epoch 毫秒；0 表示读不到文件时间。
-function flowTime(ms) {
-  if (!ms) return '--';
-  const date = new Date(ms);
+// 定义更新时间是 epoch 毫秒（0 表示读不到文件时间），run 时间是 ISO-8601
+// 字符串；new Date 两种都认。
+function flowTime(value) {
+  if (!value) return '--';
+  const date = new Date(value);
   if (isNaN(date.getTime())) return '--';
   return date.toLocaleString([], { hour12: false });
 }
@@ -81,6 +91,40 @@ function flowById(id) {
 
 function isTerminalStatus(status) {
   return status === 'succeeded' || status === 'failed' || status === 'cancelled';
+}
+
+// 运行耗时：finished - started；还没开始的用 queued_at 顶，还没结束的算到此刻。
+// 时间戳都是 ISO-8601 字符串（RunView.queued_at/started_at/finished_at）。
+function flowDuration(run) {
+  if (!run || !run.queued_at) return '--';
+  const start = new Date(run.started_at || run.queued_at).getTime();
+  const end = run.finished_at ? new Date(run.finished_at).getTime() : Date.now();
+  if (isNaN(start) || isNaN(end) || end < start) return '--';
+  const ms = end - start;
+  return ms < 1000 ? ms + 'ms' : (ms / 1000).toFixed(1) + 's';
+}
+
+// run 的触发来源：手动起 run 没有 trigger；定时/周期触发是 {id, kind}。
+function triggerLabel(trigger) {
+  if (!trigger || (!trigger.id && !trigger.kind)) return '手动';
+  return String(trigger.id || '--') + ' · ' + String(trigger.kind || '--');
+}
+
+// run 级暂停/恢复：只有运行中的能暂停，只有操作员手动暂停的能继续；
+// gate/interrupted 的暂停走各自审批/恢复入口，不能从这里「继续」。
+function runLifecycle(run) {
+  if (!run) return null;
+  if (run.status === 'running') return { kind: 'pause', label: '暂停', icon: 'pause' };
+  if (run.status === 'paused' && run.pause_reason === 'manual') {
+    return { kind: 'continue', label: '恢复', icon: 'resume' };
+  }
+  return null;
+}
+
+// run 控制的 URL 统一拼这里：路径最后一段就是动作名（pause / continue），
+// 与 flow 级的 v1 路由无关。
+function runControlPath(runId, kind) {
+  return '/api/v1/runs/' + encodeURIComponent(runId) + '/' + kind;
 }
 
 // ---- 页签与地址栏 ----------------------------------------------------------
@@ -208,6 +252,7 @@ function refreshFlows() {
     FLOW_ERROR = null;
     renderFlows();
     refreshRunDialog();
+    refreshRunHistory();
   }).catch(function (error) {
     if (String(error.message) !== '需要登录') {
       FLOW_ERROR = error.message;
@@ -231,7 +276,11 @@ function refreshRuns() {
   return api(runListUrl()).then(function (data) {
     FLOW_RUNS = runListOf(data);
     renderRuns();
+    // 运行状态变了，roster 行上的暂停/恢复入口也跟着换；不重建整页，
+    // 只重画定义清单（搜索框与筛选值都还在）。
+    renderFlows();
     refreshRunDialog();
+    refreshRunHistory();
   }).catch(function (error) {
     if (String(error.message) !== '需要登录') toast('运行列表加载失败：' + error.message, 'err');
   }).finally(function () {
@@ -259,6 +308,7 @@ function applyFlowsSnapshot(flows, runs) {
   if (PAGE === 'flows') {
     renderFlows();
     refreshRunDialog();
+    refreshRunHistory();
   }
 }
 
@@ -334,7 +384,12 @@ function triggerChip(trigger) {
   if (trigger.kind) parts.push(trigger.kind);
   if (trigger.cron) parts.push(trigger.cron);
   if (trigger.tz) parts.push(trigger.tz);
-  return flowEl('span', 'trig', parts.join(' · '));
+  if (trigger.every_secs) parts.push(trigger.every_secs + 's');
+  // chip 本身是编辑入口：点开触发器编辑器改这一条。
+  const chip = flowEl('button', 'trig trig-edit', parts.join(' · '));
+  chip.type = 'button';
+  chip.title = '编辑触发器 ' + (trigger.id || '');
+  return chip;
 }
 
 // v4 的 trigger 是控制面里的一个入口，不是只读展示：每个 chip 旁边都能按
@@ -383,10 +438,18 @@ function flowTriggerCell(flow) {
   const triggers = flow.triggers || [];
   triggers.forEach(function (trigger) {
     const line = flowEl('div', 'flow-trigger');
-    line.appendChild(triggerChip(trigger));
+    const chip = triggerChip(trigger);
+    chip.onclick = function () { openTriggerEditor(flow.id, trigger.id); };
+    line.appendChild(chip);
     line.appendChild(triggerActionButton(flow, trigger));
     list.appendChild(line);
   });
+  // 「+ 触发器」也走同一个编辑器：整份定义一起读、一起写。
+  const add = flowEl('button', 'trig trig-add', '+ 触发器');
+  add.type = 'button';
+  add.title = '添加触发器';
+  add.onclick = function () { openTriggerEditor(flow.id, null); };
+  list.appendChild(add);
   cell.appendChild(list);
   return cell;
 }
@@ -416,6 +479,7 @@ function flowRow(flow) {
   row.appendChild(nameCell);
 
   row.appendChild(flowEl('td', 'flow-version', flow.version || '--'));
+  row.appendChild(flowArmedCell(flow));
   const validCell = flowEl('td');
   validCell.appendChild(flow.valid === false ? flowTag('无效', 'bad') : flowTag('有效', 'on'));
   row.appendChild(validCell);
@@ -434,6 +498,22 @@ function flowRow(flow) {
     icon: 'play', label: '起一个 run', title: '用这份定义起一个新的 run',
     run: function () { openRunDialog(flow.id); }
   }));
+  // flow 级暂停/恢复：有 running 就暂停全部，只有手动暂停的才恢复。
+  const runAction = flowRunAction(flow.id);
+  if (runAction) {
+    buttons.appendChild(rowActionButton({
+      icon: runAction.icon,
+      label: runAction.label + ' ' + flow.id,
+      title: runAction.kind === 'pause'
+        ? '暂停这个流的全部运行（已派发的节点继续收尾）'
+        : '恢复这个流手动暂停的运行',
+      run: function () { actFlowRuns(flow, runAction); }
+    }));
+  }
+  buttons.appendChild(rowActionButton({
+    icon: 'history', label: '运行记录 ' + flow.id, title: '运行记录',
+    run: function () { openRunHistory(flow.id); }
+  }));
   buttons.appendChild(rowActionButton({
     icon: 'history', label: '只看这个流的运行', title: '在运行列表里筛选这个流',
     run: function () { RUN_FILTER = flow.id; renderRunFilterOptions(); refreshRuns(); }
@@ -445,6 +525,120 @@ function flowRow(flow) {
   actions.appendChild(buttons);
   row.appendChild(actions);
   return row;
+}
+
+// ---- 触发器开关（旧页的「启用/停用」） ------------------------------------
+//
+// armed 是 roster 行上的开关：停用后定时/周期触发器不再开火，手动起 run
+// 不受影响。后端还没投影这个字段（armed === undefined）时不画开关，
+// 免得页面显示一个「关着」但控制面并不认的假状态。
+
+function flowArmedCell(flow) {
+  const cell = flowEl('td', 'flow-armed');
+  if (flow.armed === undefined || flow.armed === null) return cell;
+  const on = flow.armed === true;
+  const toggle = flowEl('button', 'flow-armed-switch' + (on ? ' on' : ''));
+  toggle.type = 'button';
+  toggle.setAttribute('role', 'switch');
+  toggle.setAttribute('aria-checked', String(on));
+  toggle.setAttribute('aria-label', (on ? '停用' : '启用') + '触发器 ' + flow.id);
+  toggle.title = on
+    ? '触发器已启用；点停用后触发器不再开火，手动执行不受影响'
+    : '触发器已停用；点启用后才按定义开火，手动执行不受影响';
+  toggle.onclick = function () { setFlowArmed(flow, !on, toggle); };
+  cell.appendChild(toggle);
+  cell.appendChild(flowEl('span', 'flow-armed-text', on ? '已启用' : '已停用'));
+  return cell;
+}
+
+function setFlowArmed(flow, armed, button) {
+  if (button) button.disabled = true;
+  flowPost('/api/v1/flows/' + encodeURIComponent(flow.id) + '/armed', { armed: armed }, 'PUT').then(function (reply) {
+    const next = reply && reply.armed !== undefined ? reply.armed === true : armed;
+    toast((next ? '已启用触发器 ' : '已停用触发器 ') + flow.id, 'ok');
+    refreshFlows();
+  }).catch(function (error) {
+    if (String(error.message) === '需要登录') return;
+    toast((armed ? '启用' : '停用') + '触发器失败：' + error.message, 'err');
+  }).finally(function () {
+    if (button) button.disabled = false;
+  });
+}
+
+// ---- 行操作：暂停/恢复整个流、清空运行数据 ---------------------------------
+
+// 操作列按整个 flow 的活跃 run 决定：有 running 就暂停全部；只有操作员
+// 手动暂停的才给恢复（gate/wait/interrupted 走各自的审批/恢复入口）。
+function flowRunAction(flowId) {
+  const runs = (FLOW_RUNS || []).filter(function (run) { return run.flow === flowId; });
+  const running = runs.filter(function (run) { return run.status === 'running'; });
+  if (running.length) {
+    return {
+      kind: 'pause', label: '暂停', icon: 'pause',
+      ids: running.map(function (run) { return run.run_id; })
+    };
+  }
+  const manual = runs.filter(function (run) {
+    return run.status === 'paused' && run.pause_reason === 'manual';
+  });
+  if (manual.length) {
+    return {
+      kind: 'continue', label: '恢复', icon: 'resume',
+      ids: manual.map(function (run) { return run.run_id; })
+    };
+  }
+  return null;
+}
+
+// 逐条发、逐条收：一条失败不能让整批的结论变成「失败」而丢掉成功的那些。
+function aggregateRunActions(label, results) {
+  const failed = results.filter(function (row) { return !row.ok; });
+  if (!failed.length) {
+    return { kind: 'ok', message: '已' + label + ' ' + results.length + ' 条运行' };
+  }
+  return {
+    kind: 'err',
+    message: label + '：' + (results.length - failed.length) + ' 条成功，' +
+      failed.length + ' 条失败（' + failed[0].detail + '）'
+  };
+}
+
+function actFlowRuns(flow, action) {
+  if (!action || !action.ids.length) return;
+  const label = action.kind === 'pause' ? '暂停' : '恢复';
+  Promise.all(action.ids.map(function (runId) {
+    return flowPost(runControlPath(runId, action.kind)).then(function () {
+      return { run: runId, ok: true };
+    }, function (error) {
+      return { run: runId, ok: false, detail: error && error.message ? error.message : String(error) };
+    });
+  })).then(function (results) {
+    const summary = aggregateRunActions(label, results);
+    toast(summary.message, summary.kind);
+    refreshFlows();
+  });
+}
+
+// 清空所有已结束的运行记录：DELETE /api/v1/runs 返回 {deleted, skipped}，
+// 运行中的被后端跳过，页面照实报告被跳过的条数。
+function clearAllRuns() {
+  confirmAction({
+    title: '清空运行数据',
+    message: '删除所有已结束 run 的 journal、snapshot 与 blob；运行中的记录会跳过。',
+    confirmLabel: '清空数据'
+  }).then(function (ok) {
+    if (!ok) return;
+    return flowPost('/api/v1/runs', undefined, 'DELETE').then(function (reply) {
+      const deleted = reply && Array.isArray(reply.deleted) ? reply.deleted : [];
+      const skipped = reply && Array.isArray(reply.skipped) ? reply.skipped : [];
+      toast('已清空 ' + deleted.length + ' 条运行记录', 'ok');
+      if (skipped.length) toast(skipped.length + ' 条运行中的未删除', 'info');
+      refreshFlows();
+    }).catch(function (error) {
+      if (String(error.message) === '需要登录') return;
+      toast('清空运行数据失败：' + error.message, 'err');
+    });
+  });
 }
 
 // ---- 新建 / 打开 / 删除定义 ------------------------------------------------
@@ -609,6 +803,210 @@ function deleteFlow(flow) {
   });
 }
 
+// ---- 触发器编辑 ------------------------------------------------------------
+//
+// 触发器是 flow/2.0 定义的一部分：整份 definition 读出来，改
+// `definition.interface.triggers`，再带 If-Match revision 整份写回。服务端
+// 的列表是权威的，页面只做逐条校验；409 说明别处先改了，必须重新打开。
+
+function definitionTriggers(definition) {
+  const iface = definition && definition.interface;
+  return iface && Array.isArray(iface.triggers) ? iface.triggers : [];
+}
+
+function triggerDraft(trigger) {
+  const value = trigger || {};
+  return {
+    id: value.id || '',
+    kind: value.kind === 'schedule' ? 'schedule' : 'interval',
+    cron: value.cron || '',
+    tz: value.tz || '',
+    // 新行给一个能直接保存的默认周期；从 schedule 切到 interval 时也是它。
+    every_secs: value.every_secs ? String(value.every_secs) : '3600'
+  };
+}
+
+function triggerField(labelText, control) {
+  const field = flowEl('label', 'trigger-field');
+  field.appendChild(flowEl('span', 'trigger-field-name', labelText));
+  field.appendChild(control);
+  return field;
+}
+
+function triggerRow(draft, remove) {
+  const row = flowEl('div', 'trigger-row');
+  const idInput = document.createElement('input');
+  idInput.type = 'text';
+  idInput.value = draft.id;
+  idInput.placeholder = '例如 every-hour';
+  idInput.dataset.triggerId = '1';
+
+  const kindSelect = document.createElement('select');
+  ['schedule', 'interval'].forEach(function (kind) {
+    const option = flowEl('option', null, kind);
+    option.value = kind;
+    kindSelect.appendChild(option);
+  });
+  kindSelect.value = draft.kind;
+  kindSelect.dataset.triggerKind = '1';
+
+  const cronInput = document.createElement('input');
+  cronInput.type = 'text';
+  cronInput.value = draft.cron;
+  cronInput.placeholder = '0 0 3 * * *';
+  cronInput.dataset.triggerCron = '1';
+
+  const tzInput = document.createElement('input');
+  tzInput.type = 'text';
+  tzInput.value = draft.tz;
+  tzInput.placeholder = '+08:00（可空）';
+  tzInput.dataset.triggerTz = '1';
+
+  const everyInput = document.createElement('input');
+  everyInput.type = 'number';
+  everyInput.min = '1';
+  everyInput.max = '604800';
+  everyInput.value = draft.every_secs;
+  everyInput.dataset.triggerEvery = '1';
+
+  const scheduleFields = flowEl('div', 'trigger-schedule');
+  scheduleFields.appendChild(triggerField('cron（6 段：秒 分 时 日 月 周）', cronInput));
+  scheduleFields.appendChild(triggerField('时区（+HH:MM / -HH:MM，可空）', tzInput));
+  const intervalFields = flowEl('div', 'trigger-interval');
+  intervalFields.appendChild(triggerField('间隔秒数（1–604800）', everyInput));
+
+  // 两种 kind 的字段互斥：切换时整块隐藏，保存只写这个 kind 的字段。
+  function syncKind() {
+    const schedule = kindSelect.value === 'schedule';
+    scheduleFields.hidden = !schedule;
+    intervalFields.hidden = schedule;
+  }
+  kindSelect.onchange = syncKind;
+  syncKind();
+
+  const removeButton = flowEl('button', 'trigger-remove', '删除');
+  removeButton.type = 'button';
+  removeButton.title = '从保存的定义里删掉这条触发器';
+  removeButton.onclick = remove;
+
+  row.appendChild(triggerField('id', idInput));
+  row.appendChild(triggerField('类型', kindSelect));
+  row.appendChild(scheduleFields);
+  row.appendChild(intervalFields);
+  row.appendChild(removeButton);
+
+  return {
+    element: row,
+    id: draft.id,
+    focus: function () { idInput.focus(); },
+    read: function () {
+      const id = idInput.value.trim();
+      if (!id) throw new Error('触发器 id 不能为空');
+      const kind = kindSelect.value;
+      const trigger = { id: id, kind: kind };
+      if (kind === 'schedule') {
+        const cron = cronInput.value.trim();
+        if (cron.split(/\s+/).length !== 6) {
+          throw new Error('触发器 ' + id + ' 的 cron 必须是 6 段（秒 分 时 日 月 周）');
+        }
+        trigger.cron = cron;
+        const tz = tzInput.value.trim();
+        if (tz && !FLOW_TZ_PATTERN.test(tz)) {
+          throw new Error('触发器 ' + id + ' 的时区必须是 +HH:MM 或 -HH:MM');
+        }
+        if (tz) trigger.tz = tz;
+      } else {
+        const secs = Number(everyInput.value);
+        if (!Number.isInteger(secs) || secs < 1 || secs > 604800) {
+          throw new Error('触发器 ' + id + ' 的间隔秒数必须是 1–604800 的整数');
+        }
+        trigger.every_secs = secs;
+      }
+      return trigger;
+    }
+  };
+}
+
+function openTriggerEditor(flowId, triggerId) {
+  api('/api/v1/flows/' + encodeURIComponent(flowId) + '/definition').then(function (record) {
+    const definition = record && record.definition !== undefined ? record.definition : record;
+    const revision = record && record.revision ? record.revision : null;
+    const dialog = openDialog({
+      title: '触发器 · ' + flowId,
+      hint: 'schedule 用 6 段 cron（秒 分 时 日 月 周）加可选固定偏移；interval 用 1–604800 秒。'
+        + '保存后立即生效；只影响自动触发，手动执行不受影响。',
+      className: 'trigger-dialog',
+      width: 'min(900px, 96vw)'
+    });
+    const list = flowEl('div', 'trigger-fields');
+    dialog.body.appendChild(list);
+    const error = flowEl('p', 'dialog-error');
+    error.hidden = true;
+    dialog.body.appendChild(error);
+    const rows = [];
+    function addDraft(draft, focus) {
+      let handle = null;
+      handle = triggerRow(draft, function () {
+        const at = rows.indexOf(handle);
+        if (at >= 0) rows.splice(at, 1);
+        handle.element.remove();
+      });
+      rows.push(handle);
+      list.appendChild(handle.element);
+      if (focus) handle.focus();
+      return handle;
+    }
+    definitionTriggers(definition).forEach(function (trigger) { addDraft(triggerDraft(trigger), false); });
+    // 没有触发器时不自动塞一行空行：保存就应该保持「没有触发器」。
+    const focused = rows.filter(function (row) { return triggerId && row.id === triggerId; })[0];
+    if (focused) focused.focus();
+
+    const cancel = button('取消', 'ghost', function () { dialog.close(); });
+    const add = button('+ 触发器', 'ghost', function () { addDraft(triggerDraft(null), true); });
+    const save = button('保存', '', function () {
+      error.hidden = true;
+      let next;
+      try {
+        next = rows.map(function (row) { return row.read(); });
+        const seen = {};
+        next.forEach(function (trigger) {
+          if (seen[trigger.id]) throw new Error('触发器 id 重复：' + trigger.id);
+          seen[trigger.id] = true;
+        });
+      } catch (failure) {
+        error.textContent = failure.message;
+        error.hidden = false;
+        return;
+      }
+      save.disabled = true;
+      cancel.disabled = true;
+      // 写回整份定义：只替换触发器列表，其余字段原样保留。
+      const nextDefinition = JSON.parse(JSON.stringify(definition));
+      if (!nextDefinition.interface || typeof nextDefinition.interface !== 'object') nextDefinition.interface = {};
+      nextDefinition.interface.triggers = next;
+      saveFlowDefinition(nextDefinition, revision).then(function () {
+        toast('已保存 ' + next.length + ' 条触发器', 'ok');
+        dialog.close();
+        refreshFlows();
+      }).catch(function (failure) {
+        if (String(failure.message) === '需要登录') return;
+        error.textContent = failure.status === 409
+          ? '定义已被别处修改，请重新打开触发器编辑器'
+          : '保存失败：' + failure.message;
+        error.hidden = false;
+        save.disabled = false;
+        cancel.disabled = false;
+      });
+    });
+    dialog.actions.appendChild(add);
+    dialog.actions.appendChild(cancel);
+    dialog.actions.appendChild(save);
+  }).catch(function (error) {
+    if (String(error.message) === '需要登录') return;
+    toast('触发器加载失败：' + error.message, 'err');
+  });
+}
+
 // ---- HTTP 小工具 -----------------------------------------------------------
 
 async function flowPost(path, body, method, extraHeaders) {
@@ -705,6 +1103,133 @@ function renderRuns() {
   $('runCount').hidden = runs.length === 0;
   $('runEmpty').classList.toggle('hidden', runs.length > 0);
   $('runTableWrap').classList.toggle('hidden', runs.length === 0);
+}
+
+// ---- 运行记录对话框（旧页的操作列入口） -----------------------------------
+//
+// 列表只给摘要；历史弹框按流单独拉最近 200 条（与列表同一个上限），
+// 在弹框里就能看详情、暂停/恢复、删记录。
+
+function runHistoryUrl(flowId) {
+  return '/api/v1/runs?limit=' + FLOW_RUN_LIMIT + '&flow=' + encodeURIComponent(flowId);
+}
+
+function openRunHistory(flowId) {
+  if (RUN_HISTORY) RUN_HISTORY.dialog.close();
+  const dialog = openDialog({
+    title: '运行记录 · ' + flowId,
+    hint: '按排队时间倒序，最多显示最近 ' + FLOW_RUN_LIMIT + ' 条；删除只移除记录，运行中的不能删。',
+    className: 'run-history-dialog',
+    width: 'min(860px, 96vw)',
+    onClose: function () {
+      if (RUN_HISTORY && RUN_HISTORY.dialog === dialog) RUN_HISTORY = null;
+    }
+  });
+  const box = flowEl('div', 'run-history');
+  dialog.body.appendChild(box);
+  dialog.actions.appendChild(button('关闭', 'ghost', function () { dialog.close(); }));
+  RUN_HISTORY = { flow: flowId, dialog: dialog, box: box, runs: [], loading: false };
+  box.appendChild(flowEl('p', 'run-empty', '正在加载运行记录…'));
+  refreshRunHistory();
+}
+
+function refreshRunHistory() {
+  const state = RUN_HISTORY;
+  if (!state || state.loading) return Promise.resolve();
+  state.loading = true;
+  return api(runHistoryUrl(state.flow)).then(function (data) {
+    if (!RUN_HISTORY || RUN_HISTORY !== state) return;
+    state.runs = runListOf(data).sort(function (left, right) {
+      return String(right.queued_at || '').localeCompare(String(left.queued_at || ''));
+    });
+    renderRunHistory();
+  }).catch(function (error) {
+    if (String(error.message) === '需要登录') return;
+    if (!RUN_HISTORY || RUN_HISTORY !== state) return;
+    state.box.textContent = '';
+    state.box.appendChild(flowEl('p', 'dialog-error', '运行记录加载失败：' + error.message));
+    toast('运行记录加载失败：' + error.message, 'err');
+  }).finally(function () {
+    state.loading = false;
+  });
+}
+
+function renderRunHistory() {
+  const state = RUN_HISTORY;
+  if (!state) return;
+  state.box.textContent = '';
+  const runs = state.runs || [];
+  if (!runs.length) {
+    state.box.appendChild(flowEl('p', 'run-empty', '这个流还没有运行记录。'));
+    return;
+  }
+  const table = flowEl('table', 'run-history-table');
+  const head = flowEl('thead');
+  const headRow = flowEl('tr');
+  ['状态', '排队', '耗时', '触发器', '操作'].forEach(function (label) {
+    headRow.appendChild(flowEl('th', null, label));
+  });
+  head.appendChild(headRow);
+  table.appendChild(head);
+  const body = flowEl('tbody');
+  runs.forEach(function (run) {
+    const row = flowEl('tr');
+    const statusCell = flowEl('td');
+    statusCell.appendChild(runStateTag(run));
+    if (run.partial) statusCell.appendChild(flowTag('部分成功', 'warn'));
+    row.appendChild(statusCell);
+    const queued = flowEl('td', 'run-history-time', flowTime(run.queued_at));
+    queued.title = run.queued_at || '';
+    row.appendChild(queued);
+    row.appendChild(flowEl('td', 'run-history-time', flowDuration(run)));
+    const triggerCell = flowEl('td', 'run-history-trigger', triggerLabel(run.trigger));
+    triggerCell.title = triggerCell.textContent;
+    row.appendChild(triggerCell);
+
+    const actions = flowEl('td');
+    const buttons = flowEl('div', 'flow-actions');
+    buttons.appendChild(rowActionButton({
+      icon: 'detail', label: '查看运行详情 ' + run.run_id, title: '查看详情',
+      run: function () { openRunDetail(run.run_id); }
+    }));
+    const lifecycle = runLifecycle(run);
+    if (lifecycle) {
+      buttons.appendChild(rowActionButton({
+        icon: lifecycle.icon,
+        label: lifecycle.label + ' ' + run.run_id,
+        title: lifecycle.kind === 'pause'
+          ? '暂停这条运行（已派发的节点继续收尾）'
+          : '继续这条手动暂停的运行',
+        run: function () { actRun(run.run_id, lifecycle.kind); }
+      }));
+    }
+    buttons.appendChild(rowActionButton({
+      icon: 'remove', danger: true,
+      label: '删除运行记录 ' + run.run_id,
+      title: isTerminalStatus(run.status) ? '删除记录' : '运行中不可删除',
+      disabled: !isTerminalStatus(run.status),
+      run: function () { deleteRun(run); }
+    }));
+    actions.appendChild(buttons);
+    row.appendChild(actions);
+    body.appendChild(row);
+  });
+  table.appendChild(body);
+  state.box.appendChild(table);
+}
+
+// 单条暂停/恢复：运行记录与运行详情共用。
+function actRun(runId, kind) {
+  const label = kind === 'pause' ? '暂停' : '恢复';
+  flowPost(runControlPath(runId, kind)).then(function () {
+    toast('已' + label + ' ' + runId, 'ok');
+    // refreshRuns 会顺带刷新详情与运行记录（都只在打开时发请求）。
+    refreshRuns();
+    refreshRunDialog();
+  }).catch(function (error) {
+    if (String(error.message) === '需要登录') return;
+    toast(label + '失败：' + error.message, 'err');
+  });
 }
 
 // ---- 起 run ----------------------------------------------------------------
@@ -1358,6 +1883,14 @@ function runMeta(run) {
 function runControls(run) {
   const box = flowEl('div', 'run-controls');
   const actions = flowEl('div', 'run-actions');
+  // 暂停/恢复与提交、审批、取消并存，按状态显隐：运行中能暂停，手动暂停
+  // 才能恢复；gate/interrupted 等暂停原因仍走下面的 pausePanel。
+  if (run.status === 'running') {
+    actions.appendChild(button('暂停运行', '', function () { pauseRun(run); }));
+  }
+  if (run.status === 'paused' && run.pause_reason === 'manual') {
+    actions.appendChild(button('恢复运行', '', function () { continueRun(run); }));
+  }
   if (run.status === 'running' || run.status === 'queued') {
     actions.appendChild(button('取消运行', 'danger', function () { cancelRun(run); }));
   }
@@ -1393,6 +1926,8 @@ function pausePanel(run) {
     panel.appendChild(flowEl('p', 'run-pause-title', '中断恢复：选一个节点，决定重试、判失败还是直接给成功结果。'));
     panel.appendChild(recoverFields(run));
     panel.appendChild(button('执行恢复', '', function () { recoverRun(run); }));
+  } else if (run.pause_reason === 'manual') {
+    panel.appendChild(flowEl('p', 'run-pause-title', '手动暂停：点上方「恢复运行」继续执行。'));
   } else {
     panel.appendChild(flowEl('p', 'run-pause-title', '暂停原因未知；先刷新查看控制面状态。'));
   }
@@ -1639,6 +2174,18 @@ function recoverRun(run) {
   if (noteInput && noteInput.value.trim()) body.note = noteInput.value.trim();
   flowPost('/api/v1/runs/' + encodeURIComponent(run.run_id) + '/recover', body).then(function () {
     controlDone('已提交恢复动作 ' + run.run_id);
+  }).catch(function (error) { controlFailed('恢复失败', error); });
+}
+
+function pauseRun(run) {
+  flowPost(runControlPath(run.run_id, 'pause')).then(function () {
+    controlDone('已暂停 ' + run.run_id);
+  }).catch(function (error) { controlFailed('暂停失败', error); });
+}
+
+function continueRun(run) {
+  flowPost(runControlPath(run.run_id, 'continue')).then(function () {
+    controlDone('已恢复 ' + run.run_id);
   }).catch(function (error) { controlFailed('恢复失败', error); });
 }
 

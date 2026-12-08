@@ -7,7 +7,6 @@
 //! re-enter the engine that is dispatching it.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, SyncSender, TryRecvError};
 use std::sync::Arc;
@@ -141,9 +140,6 @@ pub struct Engine {
     journal: JournalStore,
     ring: Ring,
     log: Option<LogSink>,
-    /// The directory `flows.log` lives in, for the fallback when the sink
-    /// could not be opened at startup.
-    logs_dir: PathBuf,
     platform: crate::platform::limits::Limits,
     /// 进程内 run id 分配器（#700）：子流派发前先从这里预分配 child id。
     ids: RunIds,
@@ -182,7 +178,6 @@ impl Engine {
         let journal = JournalStore::new(&config.paths.data_dir, settings.journal.into());
         let ring = Ring::new(settings.runs_ring, settings.runs_ring_bytes);
         let log = LogSink::open(&config.paths.logs_dir, "flows", &config.limits).ok();
-        let logs_dir = config.paths.logs_dir.clone();
         let (inbound_tx, inbound_rx) = std::sync::mpsc::channel();
         let (done_tx, done_rx) = std::sync::mpsc::channel();
         let (event_tx, event_rx) = std::sync::mpsc::sync_channel(EVENT_QUEUE);
@@ -227,7 +222,6 @@ impl Engine {
             journal,
             ring,
             log,
-            logs_dir,
             platform: (*config.limits).clone(),
             ids: RunIds::new(boot_ms, std::process::id()),
             runs: BTreeMap::new(),
@@ -254,33 +248,6 @@ impl Engine {
             limit: self.settings.queue,
             platform: self.platform.clone(),
         }
-    }
-
-    /// Clear `flows.log` (and its rotations) through the sink that holds the
-    /// open handle, then write the audit line into the file it just reopened.
-    /// Going through the sink is what keeps the engine writing into the
-    /// visible file: on Windows a removed-but-open path becomes delete-pending
-    /// (#262), and on Unix the handle would keep appending to an unlinked
-    /// inode. A sink that failed to open at startup has no handle, so the
-    /// files are removed directly instead.
-    pub fn clear_log(&mut self, clock: &Clock) -> std::io::Result<usize> {
-        let removed = match self.log.as_mut() {
-            Some(sink) => sink.reset()?,
-            None => crate::platform::log::remove_log_files(
-                &self.logs_dir,
-                "flows",
-                self.platform.log_rotations,
-            )?,
-        };
-        if removed > 0 {
-            log_line(
-                &mut self.log,
-                clock.epoch_ms(),
-                Level::Info,
-                &format!("logs cleared: flows ({} files)", removed),
-            );
-        }
-        Ok(removed)
     }
 
     /// 批准一条暂停中的 run（#591）。未暂停或不存在返回 `None`。

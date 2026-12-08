@@ -14,6 +14,8 @@
             <svg class="catalog-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
             <input class="catalog-search" id="flowQuery" type="search" placeholder="搜索编排…" autocomplete="off" aria-label="搜索编排" oninput="setFlowQuery(this.value)">
           </div>
+          <button type="button" id="flowLogsOpen" class="ghost flow-log-btn" onclick="openFlowLogs()" title="查看编排日志" aria-label="查看编排日志">日志</button>
+          <button type="button" id="flowRunsClear" class="ghost flow-log-btn" onclick="clearAllRuns()" title="清空所有已结束的运行记录；运行中的记录会保留" aria-label="清空运行数据">清空数据</button>
           <span class="menu-wrap flow-add-wrap">
             <button type="button" id="flowAdd" class="catalog-upload" onclick="toggleFlowAdd(event)" aria-haspopup="menu" aria-expanded="false">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
@@ -28,7 +30,7 @@
       </div>
       <div class="tablewrap flows" id="flowTableWrap">
         <table>
-          <thead><tr><th scope="col">流名称</th><th scope="col">版本</th><th scope="col">校验</th><th scope="col">触发器</th><th scope="col">更新时间</th><th scope="col">操作</th></tr></thead>
+          <thead><tr><th scope="col">流名称</th><th scope="col">版本</th><th scope="col">状态</th><th scope="col">校验</th><th scope="col">触发器</th><th scope="col">更新时间</th><th scope="col">操作</th></tr></thead>
           <tbody id="flowRows"></tbody>
         </table>
       </div>

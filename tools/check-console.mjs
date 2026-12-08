@@ -3936,6 +3936,10 @@ const CHECKS = [
     run(page) {
       // v1 的路由已经删掉：页面里再出现这些路径就是点下去 404 的死入口。
       // `/api/v1/flows/logs` 归插件页的日志入口管，不在这条检查的范围里。
+      // P4 复审把「暂停/恢复」作为 v4 的 run 控制动作放回页面：路径由
+      // runControlPath 拼成 `/api/v1/runs/{id}/{pause,continue}`，不是 v1
+      // 的 flow 级路由；下面的 v1 清单因此没有 pause/continue，字面量检查
+      // 也不会误伤新入口。
       for (const stale of [
         "'/trigger'",
         "'/pause'",
@@ -3958,7 +3962,7 @@ const CHECKS = [
       if (/openFlowEditor\(flow\.id\)/.test(page)) {
         throw new Error("the page still opens the v1 node editor");
       }
-      return "the 编排 page only names v4 routes; the v1 trigger/pause/resume/input/logs paths are gone";
+      return "the 编排 page only names v4 routes; the v1 trigger/resume/events paths are gone, pause/continue stay run-scoped";
     },
     mutate(page) {
       return page.replace("function flowEl(", "const OLD_FLOW_ROUTE = '/trigger';\nfunction flowEl(");
@@ -4020,6 +4024,219 @@ const CHECKS = [
     },
     mutate(page) {
       return page.replace("run.pause_reason === 'wait_input'", "run.pause_reason === 'wait-input'");
+    },
+  },
+  {
+    id: "flow-toolbar-restores-logs-and-clear",
+    run(page) {
+      // P4 只换执行引擎：旧页工具栏的「日志」「清空数据」都还在，且入口
+      // 与旧页一样挂在 catalog-controls 里。
+      if (!page.includes("function openFlowLogs(")) {
+        throw new Error("the toolbar 日志 button points at a missing global.openFlowLogs");
+      }
+      const controls = page.indexOf('class="catalog-controls"');
+      const table = page.indexOf('id="flowTableWrap"', controls);
+      if (controls < 0 || table < 0) {
+        throw new Error("the flow toolbar or the definition table is gone");
+      }
+      const tools = page.slice(controls, table);
+      if (!/<button[^>]*id="flowLogsOpen"[^>]*onclick="openFlowLogs\(\)"/.test(tools)) {
+        throw new Error("the toolbar lost the 日志 button");
+      }
+      if (!/<button[^>]*id="flowRunsClear"[^>]*onclick="clearAllRuns\(\)"/.test(tools)) {
+        throw new Error("the toolbar lost the 清空数据 button");
+      }
+      const clear = functionBody(page, "clearAllRuns");
+      for (const needle of [
+        "flowPost('/api/v1/runs', undefined, 'DELETE')",
+        "Array.isArray(reply.deleted)",
+        "Array.isArray(reply.skipped)",
+        "运行中的未删除",
+        "refreshFlows()",
+      ]) {
+        if (!clear.includes(needle)) throw new Error("清空数据 lost " + needle);
+      }
+      return "the toolbar keeps 日志 (openFlowLogs) and 清空数据 (DELETE /api/v1/runs, deleted/skipped feedback)";
+    },
+    mutate(page) {
+      return page.replace(
+        "flowPost('/api/v1/runs', undefined, 'DELETE')",
+        "flowPost('/api/v1/flows/clear', undefined, 'DELETE')",
+      );
+    },
+  },
+  {
+    id: "flow-row-pause-resume-batches-runs",
+    run(page) {
+      // 老页的操作列暂停/恢复是 flow 级批量动作：running → 逐条 pause，
+      // 手动 paused → 逐条 continue；结果汇总成一条 toast。
+      const action = functionBody(page, "flowRunAction");
+      for (const needle of [
+        "run.status === 'running'",
+        "run.status === 'paused'",
+        "run.pause_reason === 'manual'",
+        "ids: running.map(function (run) { return run.run_id; })",
+      ]) {
+        if (!action.includes(needle)) throw new Error("flowRunAction lost " + needle);
+      }
+      const act = functionBody(page, "actFlowRuns");
+      for (const needle of ["Promise.all(", "runControlPath(runId, action.kind)", "aggregateRunActions(", "refreshFlows()"]) {
+        if (!act.includes(needle)) throw new Error("the batch pause/resume lost " + needle);
+      }
+      const summary = functionBody(page, "aggregateRunActions");
+      for (const needle of ["failed.length", "条成功", "条失败"]) {
+        if (!summary.includes(needle)) throw new Error("the batch summary lost " + needle);
+      }
+      const row = functionBody(page, "flowRow");
+      for (const needle of ["flowRunAction(flow.id)", "actFlowRuns(flow, runAction)", "openRunHistory(flow.id)"]) {
+        if (!row.includes(needle)) throw new Error("the flow row lost " + needle);
+      }
+      return "the row 暂停/恢复 batches every running (or manually paused) run and reports per-run results";
+    },
+    mutate(page) {
+      return page.replace(
+        "      ids: running.map(function (run) { return run.run_id; })",
+        "      ids: []",
+      );
+    },
+  },
+  {
+    id: "flow-run-history-dialog",
+    run(page) {
+      // 操作列「运行记录」：状态、排队时间、耗时、触发器、操作五列。
+      const open = functionBody(page, "openRunHistory");
+      for (const needle of ["'运行记录 · ' + flowId", "openDialog(", "run-history", "refreshRunHistory()"]) {
+        if (!open.includes(needle)) throw new Error("the run history dialog lost " + needle);
+      }
+      const url = functionBody(page, "runHistoryUrl");
+      for (const needle of ["/api/v1/runs?limit=", "FLOW_RUN_LIMIT", "encodeURIComponent(flowId)"]) {
+        if (!url.includes(needle)) throw new Error("the run history URL lost " + needle);
+      }
+      const render = functionBody(page, "renderRunHistory");
+      for (const needle of [
+        "'状态'", "'排队'", "'耗时'", "'触发器'",
+        "runStateTag(run)",
+        "flowTime(run.queued_at)",
+        "flowDuration(run)",
+        "triggerLabel(run.trigger)",
+        "openRunDetail(run.run_id)",
+        "runLifecycle(run)",
+        "deleteRun(run)",
+      ]) {
+        if (!render.includes(needle)) throw new Error("the run history row lost " + needle);
+      }
+      return "运行记录 lists status / queued_at / duration / trigger / actions for one flow";
+    },
+    mutate(page) {
+      return page.replace("flowTime(run.queued_at)", "flowTime(run.started_at)");
+    },
+  },
+  {
+    id: "flow-detail-pauses-and-continues",
+    run(page) {
+      // 详情里的暂停/恢复与 submit/approve/signal/recover/cancel 并存，
+      // 按状态显隐（manual 暂停才给恢复）。
+      const controls = functionBody(page, "runControls");
+      for (const needle of [
+        "run.status === 'running'",
+        "pauseRun(run)",
+        "run.status === 'paused' && run.pause_reason === 'manual'",
+        "continueRun(run)",
+      ]) {
+        if (!controls.includes(needle)) throw new Error("the run detail controls lost " + needle);
+      }
+      const pause = functionBody(page, "pauseRun");
+      for (const needle of ["runControlPath(run.run_id, 'pause')", "controlDone("]) {
+        if (!pause.includes(needle)) throw new Error("pauseRun lost " + needle);
+      }
+      const cont = functionBody(page, "continueRun");
+      for (const needle of ["runControlPath(run.run_id, 'continue')", "controlDone("]) {
+        if (!cont.includes(needle)) throw new Error("continueRun lost " + needle);
+      }
+      const panel = functionBody(page, "pausePanel");
+      if (!panel.includes("run.pause_reason === 'manual'")) {
+        throw new Error("a manually paused run still falls through to the unknown pause panel");
+      }
+      return "a running run offers 暂停, a manually paused run offers 恢复, and the manual pause has its own panel";
+    },
+    mutate(page) {
+      return page.replace("pauseRun(run);", "cancelRun(run);");
+    },
+  },
+  {
+    id: "flow-trigger-editor-writes-the-definition",
+    run(page) {
+      // 触发器编辑：整份读 definition，改 interface.triggers，带 If-Match 写回；
+      // 409 时不覆盖，提示重新打开。
+      const open = functionBody(page, "openTriggerEditor");
+      for (const needle of [
+        "/definition",
+        "nextDefinition.interface.triggers = next",
+        "saveFlowDefinition(nextDefinition, revision)",
+        "failure.status === 409",
+        "重新打开触发器编辑器",
+      ]) {
+        if (!open.includes(needle)) throw new Error("the trigger editor lost " + needle);
+      }
+      const row = functionBody(page, "triggerRow");
+      for (const needle of [
+        "kind === 'schedule'",
+        "cron.split(/\\s+/).length !== 6",
+        "FLOW_TZ_PATTERN.test(tz)",
+        "Number.isInteger(secs) || secs < 1 || secs > 604800",
+        "trigger.every_secs = secs",
+      ]) {
+        if (!row.includes(needle)) throw new Error("the trigger row lost " + needle);
+      }
+      const cell = functionBody(page, "flowTriggerCell");
+      for (const needle of ["openTriggerEditor(flow.id, trigger.id)", "openTriggerEditor(flow.id, null)"]) {
+        if (!cell.includes(needle)) throw new Error("the trigger column lost " + needle);
+      }
+      return "触发器的 chip 与「+ 触发器」都打开同一个编辑器；schedule 校验 6 段 cron，interval 校验 1–604800 秒";
+    },
+    mutate(page) {
+      return page.replace(
+        "saveFlowDefinition(nextDefinition, revision)",
+        "saveFlowDefinition(nextDefinition, null)",
+      );
+    },
+  },
+  {
+    id: "flow-armed-switch-hides-without-the-field",
+    run(page) {
+      // 旧页「启用/停用」= armed 开关；字段缺失时隐藏而不是画一个假开关。
+      const cell = functionBody(page, "flowArmedCell");
+      for (const needle of [
+        "flow.armed === undefined",
+        "flow.armed === true",
+        "setAttribute('role', 'switch')",
+        "aria-checked",
+        "手动执行不受影响",
+      ]) {
+        if (!cell.includes(needle)) throw new Error("the armed switch lost " + needle);
+      }
+      const set = functionBody(page, "setFlowArmed");
+      for (const needle of [
+        "encodeURIComponent(flow.id) + '/armed'",
+        "{ armed: armed }",
+        "'PUT'",
+        "reply.armed",
+      ]) {
+        if (!set.includes(needle)) throw new Error("the armed toggle lost " + needle);
+      }
+      if (!functionBody(page, "flowRow").includes("flowArmedCell(flow)")) {
+        throw new Error("the roster row does not render the armed switch");
+      }
+      if (!page.includes('<th scope="col">状态</th>')) {
+        throw new Error("the roster has no 状态 column for the armed switch");
+      }
+      return "the roster toggles armed with PUT /flows/{id}/armed, explains manual runs are unaffected, and hides when armed is missing";
+    },
+    mutate(page) {
+      return page.replace(
+        "  if (flow.armed === undefined || flow.armed === null) return cell;\n",
+        "",
+      );
     },
   },
   {

@@ -87,6 +87,41 @@
 .run-note { margin:12px 0 10px; padding:8px 10px; border:1px solid #ead9a6; border-radius:9px; background:#fff8e6; color:#7d5600; font-size:12px; }
 .tag.warn { background:#fff8e6; color:#9a6700; border-color:#ead9a6; }
 
+/* ---- 触发器开关（旧页的「启用/停用」） ---------------------------------- */
+.flow-armed { white-space:nowrap; }
+.flow-armed-switch { position:relative; flex:none; width:38px; height:22px; padding:0; border:0; border-radius:999px; background:#e2e7f0; vertical-align:middle; cursor:pointer; transition:background-color .16s ease, box-shadow .15s ease; }
+.flow-armed-switch::after { content:''; position:absolute; top:3px; left:3px; width:16px; height:16px; border-radius:50%; background:#fff; box-shadow:0 1px 3px rgba(16,24,40,.28); transition:transform .16s ease; }
+.flow-armed-switch.on { background:var(--brand); }
+.flow-armed-switch.on::after { transform:translateX(16px); }
+.flow-armed-switch:disabled { opacity:.5; cursor:not-allowed; }
+.flow-armed-text { margin-left:6px; color:var(--muted); font-size:11.5px; }
+
+/* ---- 触发器编辑弹框 ------------------------------------------------------ */
+.trigger-dialog .dialog-body { max-height:65vh; overflow-y:auto; }
+.trigger-fields { display:flex; flex-direction:column; gap:8px; margin-bottom:6px; }
+.trigger-row { display:flex; align-items:flex-end; flex-wrap:wrap; gap:8px; padding:8px 10px; border:1px solid var(--line-soft); border-radius:10px; background:#fbfcfe; }
+.trigger-field { display:flex; flex-direction:column; gap:4px; font-size:11px; color:var(--muted); }
+.trigger-field-name { color:#48566a; font-size:11px; white-space:nowrap; }
+.trigger-field input, .trigger-field select { height:30px; border:1px solid #dbe2ec; border-radius:7px; padding:0 8px; background:#fff; color:var(--text); font:inherit; font-size:12px; }
+.trigger-field select { padding:0 6px; }
+.trigger-schedule, .trigger-interval { display:flex; align-items:flex-end; gap:8px; flex-wrap:wrap; }
+.trigger-remove { height:30px; padding:0 10px; border:1px solid #f0cfcf; border-radius:7px; background:var(--danger-soft); color:#8f2f2f; font-size:12px; cursor:pointer; }
+.trigger-remove:hover { background:#fbe1e1; }
+.trig-edit { cursor:pointer; }
+.trig-edit:hover { border-color:#c7d8f7; background:#f3f7ff; color:var(--brand); }
+.trig-add { border-style:dashed; color:var(--muted); cursor:pointer; }
+.trig-add:hover { border-color:#c7d8f7; background:#f3f7ff; color:var(--brand); }
+
+/* ---- 运行记录对话框 ------------------------------------------------------ */
+.run-history-dialog .dialog-body { max-height:64vh; overflow-y:auto; }
+.run-history { overflow-x:auto; }
+.run-history-table { width:100%; border-collapse:collapse; }
+.run-history-table th, .run-history-table td { padding:6px 8px; border-bottom:1px solid var(--line-soft); text-align:left; vertical-align:middle; font-size:12px; }
+.run-history-table th { color:var(--faint); font-size:11px; font-weight:600; white-space:nowrap; }
+.run-history-time { font-family:var(--mono); font-size:11.5px; color:var(--muted); white-space:nowrap; font-variant-numeric:tabular-nums; }
+.run-history-trigger { max-width:26ch; overflow:hidden; color:var(--muted); font-size:12px; text-overflow:ellipsis; white-space:nowrap; }
+.run-history-table .flow-actions { justify-content:flex-start; }
+
 @media (max-width: 760px) {
   .flow-runs { margin:14px 16px 18px; }
   .tablewrap.flows { overflow-x:auto; }

@@ -131,7 +131,7 @@ impl Daemon {
             }
             .run(id),
             #[cfg(feature = "flow")]
-            control::Command::FlowLogsClear => match self.engine.clear_log(clock) {
+            control::Command::FlowLogsClear => match self.flow.clear_logs() {
                 Ok(files) => rpc::ok(id, json!({ "cleared": "flows", "files": files })),
                 Err(error) => problem_response(
                     id,
@@ -254,13 +254,6 @@ impl Daemon {
             #[cfg(feature = "flow")]
             control::Command::FlowRunDelete { run } => {
                 match crate::supervise::ops::flow_admin::delete_run(&mut self.engine, &run) {
-                    Ok(value) => rpc::ok(id, value),
-                    Err(error) => problem_response(id, -32023, error),
-                }
-            }
-            #[cfg(feature = "flow")]
-            control::Command::FlowRunsClear { flow } => {
-                match crate::supervise::ops::flow_admin::clear_runs(&mut self.engine, &flow) {
                     Ok(value) => rpc::ok(id, value),
                     Err(error) => problem_response(id, -32023, error),
                 }

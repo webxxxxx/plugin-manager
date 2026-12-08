@@ -11,6 +11,7 @@
 //! 未结束的重新起线程继续跑（引擎自己会把崩溃中的在飞调用写成 paused）。
 
 mod host;
+mod log;
 mod worker;
 
 use std::collections::BTreeMap;
@@ -21,6 +22,7 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::daemon::blocking::{BoundedPool, HostTask};
@@ -28,8 +30,9 @@ use crate::daemon::flow::ControlCall;
 use crate::flow::binding::{self, BindRequest, Bindings};
 use crate::flow::catalog::Catalog;
 use crate::flow::compile::{self, Plan};
+use crate::flow::config;
 use crate::flow::doc::FlowDoc;
-use crate::flow::engine::Cancel;
+use crate::flow::engine::{Cancel, Pause};
 use crate::flow::event::{EventKind, RunFailed, RunQueued};
 use crate::flow::feed::Hub;
 use crate::flow::journal::{JournalConfig, JournalStore};
@@ -44,7 +47,7 @@ use crate::kernel::contract::CapabilityName;
 use crate::kernel::registry::Registry;
 use crate::platform::config::Config;
 use crate::platform::host::wake::Wake;
-use crate::platform::log::{self, Level};
+use crate::platform::log::{record, Level};
 use crate::platform::profile::DeploymentCaps;
 use crate::supervise::ops::host::Supervisor;
 
@@ -76,6 +79,10 @@ pub struct StartRequest {
 pub struct FlowRuntime {
     journal: JournalStore,
     flows: FlowStore,
+    /// flows 目录：旁路配置（`<id>.config.json`）与定义同目录。
+    flows_dir: PathBuf,
+    /// 编排日志 `flows.log`；打开失败是 fail-open（写入端为空）。
+    log: log::FlowLog,
     hub: Arc<Hub>,
     requests: mpsc::Receiver<HostRequest>,
     worker_requests: mpsc::Sender<HostRequest>,
@@ -104,6 +111,8 @@ struct ActiveRun {
     done: mpsc::Receiver<()>,
     handle: JoinHandle<()>,
     cancel: Cancel,
+    /// 操作员暂停令牌；worker 在派发边界检查它。
+    pause: Pause,
 }
 
 /// run 起点失败；HTTP 层按变体投影成 `Problem`，触发器只记日志后跳过。
@@ -137,6 +146,13 @@ impl std::fmt::Display for StartError {
     }
 }
 
+/// `flow.runs.clear` 的结果：删掉了哪些、被跳过哪些（运行中/读不出来）。
+#[derive(Debug, Default, PartialEq, Eq, Serialize)]
+pub struct ClearReport {
+    pub deleted: Vec<String>,
+    pub skipped: Vec<String>,
+}
+
 /// 控制动作被运行时拒绝的原因；HTTP/CLI 按它投影状态码。
 #[derive(Debug, PartialEq, Eq)]
 pub enum ControlError {
@@ -148,6 +164,10 @@ pub enum ControlError {
     Finished(String),
     /// run 不在暂停态（还在跑或还没开始）。
     NotPaused(String),
+    /// run 不在运行态（排队或已暂停），不能暂停。
+    NotRunning(String),
+    /// run 不是操作员暂停（manual），`flow.runs.continue` 没有对象。
+    NotManualPaused(String),
     /// `wait_id` 不对：重复提交或过期令牌。
     StaleWait(String),
     /// 运行中的 run 不能删除。
@@ -162,11 +182,16 @@ impl FlowRuntime {
             &config.paths.flow_runs_dir(),
             JournalConfig::from(config.flow.journal),
         );
-        let flows = FlowStore::new(config.paths.flows_dir.clone());
+        let flows_dir = config.paths.flows_dir.clone();
+        let flows = FlowStore::new(flows_dir.clone());
+        // 编排日志打开失败只告警，不阻断启动（与 v1 同一条 fail-open 口径）。
+        let log = log::FlowLog::open(&config.paths.logs_dir, &config.limits);
         let (worker_requests, requests) = mpsc::channel();
         FlowRuntime {
             journal,
             flows,
+            flows_dir,
+            log,
             hub,
             requests,
             worker_requests,
@@ -268,9 +293,21 @@ impl FlowRuntime {
             self.discard(&run_id);
             return Err(StartError::Io(error));
         }
-        if !self.spawn(run_id.clone(), doc, plan, catalog, log) {
+        let flow_id = doc.id.clone();
+        let flow_version = doc.version.clone();
+        if !self.spawn(run_id.clone(), doc, plan, catalog, log, Pause::new()) {
             return Err(StartError::Io("run 线程起不来".to_string()));
         }
+        // 起点的三要素（flow / run / trigger）都进编排日志：触发器起的 run
+        // 与手动起 run 在 `flows.log` 里能直接分开。
+        let trigger = match &request.trigger {
+            Some(trigger) => trigger.to_string(),
+            None => "manual".to_string(),
+        };
+        self.log.line(
+            Level::Info,
+            &format!("flow {flow_id}@{flow_version} 起 run {run_id}（trigger: {trigger}）"),
+        );
         Ok(run_id)
     }
 
@@ -282,9 +319,13 @@ impl FlowRuntime {
             let view = match crate::flow::runlog::replay(&self.journal, &run_id) {
                 Ok(view) => view,
                 Err(error) => {
-                    log::record(
+                    record(
                         Level::Warn,
                         &format!("flow run {run_id}: 重放失败，跳过：{error}"),
+                    );
+                    self.log.line(
+                        Level::Warn,
+                        &format!("run {run_id}: 恢复跳过（重放失败）：{error}"),
                     );
                     continue;
                 }
@@ -313,9 +354,13 @@ impl FlowRuntime {
             let log = match RunLog::open(&self.journal, &run_id) {
                 Ok(log) => log,
                 Err(error) => {
-                    log::record(
+                    record(
                         Level::Warn,
                         &format!("flow run {run_id}: 打开失败，跳过：{error}"),
+                    );
+                    self.log.line(
+                        Level::Warn,
+                        &format!("run {run_id}: 恢复跳过（journal 打不开）：{error}"),
                     );
                     continue;
                 }
@@ -327,18 +372,31 @@ impl FlowRuntime {
         let views: Vec<RunView> = resumable.iter().map(|item| item.1.clone()).collect();
         let mut host = crate::flow::worker::Standalone;
         match crate::flow::worker::wake(&mut host, &views) {
-            Ok(report) if !report.resume.is_empty() => log::record(
+            Ok(report) if !report.resume.is_empty() => record(
                 Level::Info,
                 &format!("flow: 唤起后恢复 {} 条 run", report.resume.len()),
             ),
             Ok(_) => {}
-            Err(detail) => log::record(
+            Err(detail) => record(
                 Level::Warn,
                 &format!("flow: 唤起通知失败（继续用本地 journal）：{detail}"),
             ),
         }
-        for (run_id, _view, doc, plan, log) in resumable {
-            self.spawn(run_id, doc, plan, catalog.clone(), log);
+        for (run_id, view, doc, plan, log) in resumable {
+            // `paused(manual)` 的暂停令牌只在进程内：重启后按 journal 的暂停
+            // 状态重新武装，等操作员 `continue`，不能自动继续。
+            let pause = Pause::new();
+            if view.status == RunStatus::Paused && view.pause_reason == Some(PauseReason::Manual) {
+                pause.pause();
+            }
+            self.log.line(
+                Level::Info,
+                &format!(
+                    "flow {}@{} 恢复 run {run_id}（status: {:?}）",
+                    doc.id, doc.version, view.status
+                ),
+            );
+            self.spawn(run_id, doc, plan, catalog.clone(), log, pause);
         }
     }
 
@@ -359,6 +417,27 @@ impl FlowRuntime {
     /// 定义保存/删除后调用：下一轮 `tick` 重扫触发器并重新武装。
     pub fn flows_changed(&mut self) {
         self.triggers_scan_at_ms = None;
+    }
+
+    /// 写一条 flow 的触发器开关（`<flows>/<id>.config.json`），并让调度器
+    /// 下一轮重扫：停用后已武装的触发随整体替换被移除，启用后重新按 `now`
+    /// 武装。手动 `POST /runs` 不读这个开关。
+    pub fn arm(&mut self, flow: &str, armed: bool) -> Result<(), config::ConfigError> {
+        config::set_armed(&self.flows_dir, flow, armed)?;
+        self.flows_changed();
+        self.log.line(
+            Level::Info,
+            &format!(
+                "flow {flow}: 触发器已{}（armed: {armed}）",
+                if armed { "启用" } else { "停用" }
+            ),
+        );
+        Ok(())
+    }
+
+    /// 清空 `flows.log` 与轮转文件，返回删掉的文件数。
+    pub fn clear_logs(&mut self) -> std::io::Result<usize> {
+        self.log.clear()
     }
 
     /// 事件循环每轮调用：回收结束的 run 并驱动到点的触发器。
@@ -405,6 +484,9 @@ impl FlowRuntime {
     /// 开火时间。计划没变就保留已武装的时刻（interval 的周期不能被重扫推后）；
     /// 计划变了或从未武装过才 `next_after(now)`。停机期间错过的不补跑：启动时
     /// 没有旧状态，全部按 `now` 重新武装。
+    ///
+    /// `armed = false` 的 flow 整条跳过：不武装、已武装的也随整体替换被移除。
+    /// 手动 `POST /runs` 不走这里，停用触发器不影响它。
     fn scan_triggers(&mut self, now_ms: u64) {
         if let Some(scanned) = self.triggers_scan_at_ms {
             if now_ms.saturating_sub(scanned) < TRIGGER_SCAN_MS {
@@ -414,6 +496,9 @@ impl FlowRuntime {
         let mut triggers = BTreeMap::new();
         let mut plans = BTreeMap::new();
         for (flow, doc) in self.flows.documents() {
+            if !config::read(&self.flows_dir, &flow).triggers_armed {
+                continue;
+            }
             for schedule in trigger::plan(&doc) {
                 let key = (flow.clone(), doc.version.clone(), schedule.id.clone());
                 let next = match (self.trigger_plans.get(&key), self.triggers.get(&key)) {
@@ -462,32 +547,41 @@ impl FlowRuntime {
             Ok(stored) => match stored.doc {
                 Ok(doc) if doc.version == version => doc,
                 Ok(doc) => {
-                    log::record(
+                    let detail = format!("当前定义版本是 {}，等重扫", doc.version);
+                    record(
                         Level::Warn,
-                        &format!(
-                            "flow {flow}@{version} 的触发器 {trigger_id} 跳过：当前定义版本是 {}，等重扫",
-                            doc.version
-                        ),
+                        &format!("flow {flow}@{version} 的触发器 {trigger_id} 跳过：{detail}"),
+                    );
+                    self.log.line(
+                        Level::Warn,
+                        &format!("flow {flow} 的触发器 {trigger_id} 跳过：{detail}"),
                     );
                     self.triggers.remove(&key);
                     return;
                 }
                 Err(issues) => {
-                    log::record(
+                    let detail = format!("定义不合法 {}", describe_issues(&issues));
+                    record(
                         Level::Warn,
-                        &format!(
-                            "flow {flow} 的触发器 {trigger_id} 跳过：定义不合法 {}",
-                            describe_issues(&issues)
-                        ),
+                        &format!("flow {flow} 的触发器 {trigger_id} 跳过：{detail}"),
+                    );
+                    self.log.line(
+                        Level::Warn,
+                        &format!("flow {flow} 的触发器 {trigger_id} 跳过：{detail}"),
                     );
                     self.triggers.remove(&key);
                     return;
                 }
             },
             Err(error) => {
-                log::record(
+                let detail = format!("定义读不出来：{error}");
+                record(
                     Level::Warn,
-                    &format!("flow {flow} 的触发器 {trigger_id} 跳过：定义读不出来：{error}"),
+                    &format!("flow {flow} 的触发器 {trigger_id} 跳过：{detail}"),
+                );
+                self.log.line(
+                    Level::Warn,
+                    &format!("flow {flow} 的触发器 {trigger_id} 跳过：{detail}"),
                 );
                 self.triggers.remove(&key);
                 return;
@@ -497,6 +591,10 @@ impl FlowRuntime {
             .into_iter()
             .find(|schedule| schedule.id == trigger_id)
         else {
+            self.log.line(
+                Level::Warn,
+                &format!("flow {flow} 的触发器 {trigger_id} 跳过：定义里已经没有这条触发器"),
+            );
             self.triggers.remove(&key);
             return;
         };
@@ -519,9 +617,13 @@ impl FlowRuntime {
         let bindings = match bindings_for_trigger(&host.registry, doc) {
             Ok(bindings) => bindings,
             Err(detail) => {
-                log::record(
+                record(
                     Level::Warn,
                     &format!("flow {} 的触发器 {} 跳过：{}", doc.id, schedule.id, detail),
+                );
+                self.log.line(
+                    Level::Warn,
+                    &format!("flow {} 的触发器 {} 跳过：{detail}", doc.id, schedule.id),
                 );
                 return;
             }
@@ -529,12 +631,14 @@ impl FlowRuntime {
         let bindings = match serde_json::to_value(&bindings) {
             Ok(value) => value,
             Err(error) => {
-                log::record(
+                let detail = format!("bindings 序列化失败：{error}");
+                record(
                     Level::Warn,
-                    &format!(
-                        "flow {} 的触发器 {} 跳过：bindings 序列化失败：{error}",
-                        doc.id, schedule.id
-                    ),
+                    &format!("flow {} 的触发器 {} 跳过：{detail}", doc.id, schedule.id),
+                );
+                self.log.line(
+                    Level::Warn,
+                    &format!("flow {} 的触发器 {} 跳过：{detail}", doc.id, schedule.id),
                 );
                 return;
             }
@@ -548,14 +652,26 @@ impl FlowRuntime {
             trigger: Some(json!({"id": schedule.id, "kind": schedule.kind()})),
         };
         match self.start_doc(host, doc.clone(), request) {
-            Ok(run) => log::record(
-                Level::Info,
-                &format!("flow {} 的触发器 {} 起了 run {run}", doc.id, schedule.id),
-            ),
-            Err(error) => log::record(
-                Level::Warn,
-                &format!("flow {} 的触发器 {} 跳过：{error}", doc.id, schedule.id),
-            ),
+            Ok(run) => {
+                record(
+                    Level::Info,
+                    &format!("flow {} 的触发器 {} 起了 run {run}", doc.id, schedule.id),
+                );
+                self.log.line(
+                    Level::Info,
+                    &format!("flow {} 的触发器 {} 起了 run {run}", doc.id, schedule.id),
+                );
+            }
+            Err(error) => {
+                record(
+                    Level::Warn,
+                    &format!("flow {} 的触发器 {} 跳过：{error}", doc.id, schedule.id),
+                );
+                self.log.line(
+                    Level::Warn,
+                    &format!("flow {} 的触发器 {} 跳过：{error}", doc.id, schedule.id),
+                );
+            }
         }
     }
 
@@ -573,6 +689,22 @@ impl FlowRuntime {
             return Some(lock(&active.view).clone());
         }
         crate::flow::runlog::replay(&self.journal, run).ok()
+    }
+
+    /// `flow.runs.input`：起跑时留下的完整输入（`run.queued` 的原样投影）。
+    /// 未知 run 返回 `None`，由 HTTP 层投影成 404。
+    pub fn input(&self, run: &str) -> Option<Value> {
+        let view = self.view(run)?;
+        Some(json!({
+            "run_id": view.run_id,
+            "flow": view.flow,
+            "version": view.version,
+            "input": view.input,
+            "params": view.params,
+            "bindings": view.bindings,
+            "requested_bindings": view.requested_bindings,
+            "trigger": view.trigger,
+        }))
     }
 
     /// roster：active + 已结束，按 run id 倒序（id 以毫秒时间戳开头）。
@@ -651,6 +783,7 @@ impl FlowRuntime {
         output: Option<Value>,
         note: Option<String>,
     ) -> Result<(), ControlError> {
+        let action_label = format!("{action:?}");
         self.deliver(
             run,
             |view| {
@@ -667,28 +800,105 @@ impl FlowRuntime {
                 output,
                 note,
             },
-        )
+        )?;
+        self.log.line(
+            Level::Info,
+            &format!("run {run}: 节点 {node} 的恢复动作 {action_label} 已接受"),
+        );
+        Ok(())
     }
 
     pub fn cancel(&mut self, run: &str, reason: Option<String>) -> Result<(), ControlError> {
         let Some(active) = self.runs.get(run) else {
-            let Some(view) = self.view(run) else {
-                return Err(ControlError::UnknownRun(run.to_string()));
-            };
-            return if view.status.is_terminal() {
-                Err(ControlError::Finished(run.to_string()))
-            } else {
-                Err(ControlError::NotActive(run.to_string()))
-            };
+            return Err(self.inactive(run));
         };
         if lock(&active.view).status.is_terminal() {
             return Err(ControlError::Finished(run.to_string()));
         }
+        let reason_label = reason.clone().unwrap_or_default();
+        // 取消优先于暂停：清掉暂停令牌，免得 worker 在取消之前又停成 manual。
+        active.pause.resume();
         active.cancel.cancel();
         active
             .commands
             .send(Command::Cancel { reason })
-            .map_err(|_| ControlError::NotActive(run.to_string()))
+            .map_err(|_| ControlError::NotActive(run.to_string()))?;
+        self.log.line(
+            Level::Info,
+            &format!("run {run}: 取消已接受（reason: {reason_label:?}）"),
+        );
+        Ok(())
+    }
+
+    /// 操作员暂停：只对 `running` 的 run 有效（其它状态 409）。
+    ///
+    /// 只置位共享令牌，不直接改 journal：worker 在下一个派发边界写
+    /// `run.paused(manual)` 并停下，已经派发的调用继续收尾。命令同时投递给
+    /// worker，是为了让等待中的线程也走一遍 `drive` 的入口检查。
+    pub fn pause(&mut self, run: &str) -> Result<(), ControlError> {
+        let Some(active) = self.runs.get(run) else {
+            return Err(self.inactive(run));
+        };
+        {
+            let view = lock(&active.view);
+            match view.status {
+                RunStatus::Running => {}
+                RunStatus::Queued | RunStatus::Paused => {
+                    return Err(ControlError::NotRunning(run.to_string()))
+                }
+                RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled => {
+                    return Err(ControlError::Finished(run.to_string()))
+                }
+            }
+        }
+        active.pause.pause();
+        active
+            .commands
+            .send(Command::Pause)
+            .map_err(|_| ControlError::NotActive(run.to_string()))?;
+        self.log
+            .line(Level::Info, &format!("run {run}: 操作员暂停已接受"));
+        Ok(())
+    }
+
+    /// 操作员继续：只对 `paused(manual)` 的 run 有效（其它状态 409）。
+    ///
+    /// 先清令牌再投递 [`Command::Continue`]；worker 收到后重走 `engine::drive`，
+    /// 写 `run.resumed` 并从暂停处继续派发，不重跑已完成节点。
+    pub fn continue_run(&mut self, run: &str) -> Result<(), ControlError> {
+        let Some(active) = self.runs.get(run) else {
+            return Err(self.inactive(run));
+        };
+        {
+            let view = lock(&active.view);
+            match view.status {
+                RunStatus::Paused if view.pause_reason == Some(PauseReason::Manual) => {}
+                RunStatus::Paused | RunStatus::Running | RunStatus::Queued => {
+                    return Err(ControlError::NotManualPaused(run.to_string()))
+                }
+                RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled => {
+                    return Err(ControlError::Finished(run.to_string()))
+                }
+            }
+        }
+        active.pause.resume();
+        active
+            .commands
+            .send(Command::Continue)
+            .map_err(|_| ControlError::NotActive(run.to_string()))?;
+        self.log
+            .line(Level::Info, &format!("run {run}: 操作员继续已接受"));
+        Ok(())
+    }
+
+    /// 没有推进线程时的错误：journal 里有记录但线程不在（恢复/关闭中）→
+    /// `NotActive`；已结束 → `Finished`；完全没有这条 run → `UnknownRun`。
+    fn inactive(&self, run: &str) -> ControlError {
+        match self.view(run) {
+            None => ControlError::UnknownRun(run.to_string()),
+            Some(view) if view.status.is_terminal() => ControlError::Finished(run.to_string()),
+            Some(_) => ControlError::NotActive(run.to_string()),
+        }
     }
 
     /// 删除一条已结束 run 的 journal 与文档快照；运行中的拒绝。
@@ -713,6 +923,64 @@ impl FlowRuntime {
         Ok(())
     }
 
+    /// 清空已结束 run 的运行数据：journal 与 `<run>.flow.json` 文档快照。
+    ///
+    /// `running / queued / paused` 的 run 保留并计入 `skipped`——正在推进的
+    /// journal 删不得。`flow` 过滤只影响本流的 run，别的流既不删也不报。
+    /// 终态但文件删不掉的也计入 `skipped`，并留一条编排日志（Windows 上
+    /// 句柄未释放是典型原因）。
+    pub fn clear_finished(&mut self, flow: Option<&str>) -> ClearReport {
+        let mut report = ClearReport::default();
+        // 先取并集：刚结束但还没被 `reap` 的 run 仍在 `self.runs` 里。
+        let mut runs: std::collections::BTreeSet<String> = self.runs.keys().cloned().collect();
+        runs.extend(self.journal.list_runs());
+        for run in runs {
+            let Some(view) = self.view(&run) else {
+                record(
+                    Level::Warn,
+                    &format!("flow run {run}: 清空时重放失败，跳过"),
+                );
+                report.skipped.push(run);
+                continue;
+            };
+            if matches!(flow, Some(flow) if view.flow != flow) {
+                continue;
+            }
+            if !view.status.is_terminal() {
+                report.skipped.push(run);
+                continue;
+            }
+            // 终态 run 的线程可能还没被回收；先 join 再删文件，Windows 上才
+            // 不会因为写端句柄未释放而删不掉。
+            if let Some(active) = self.runs.remove(&run) {
+                let _ = active.handle.join();
+            }
+            match self.journal.remove(&run) {
+                Ok(_) => {
+                    let _ = std::fs::remove_file(self.pinned_path(&run));
+                    self.hub.forget(&run);
+                    self.log.line(
+                        Level::Info,
+                        &format!("run {run}: 运行数据已清空（flow {}）", view.flow),
+                    );
+                    report.deleted.push(run);
+                }
+                Err(error) => {
+                    record(
+                        Level::Warn,
+                        &format!("flow run {run}: journal 删不掉，保留：{error}"),
+                    );
+                    self.log.line(
+                        Level::Warn,
+                        &format!("run {run}: 运行数据删不掉，保留：{error}"),
+                    );
+                    report.skipped.push(run);
+                }
+            }
+        }
+        report
+    }
+
     /// daemon 关停：能退出的线程等它退出；卡在 provider 调用上的线程无法中断，
     /// 进程退出会带走它（journal 已经落盘，下次启动照常恢复）。
     ///
@@ -733,7 +1001,7 @@ impl FlowRuntime {
                 .first()
                 .map(|blocked| format!("{}（{:?}）", blocked.run, blocked.status))
                 .unwrap_or_default();
-            log::record(
+            record(
                 Level::Warn,
                 &format!(
                     "flow: {} 条 run 不能安全释放，按崩溃恢复处理；首个：{first}",
@@ -760,14 +1028,7 @@ impl FlowRuntime {
         command: Command,
     ) -> Result<(), ControlError> {
         let Some(active) = self.runs.get(run) else {
-            let Some(view) = self.view(run) else {
-                return Err(ControlError::UnknownRun(run.to_string()));
-            };
-            return if view.status.is_terminal() {
-                Err(ControlError::Finished(run.to_string()))
-            } else {
-                Err(ControlError::NotActive(run.to_string()))
-            };
+            return Err(self.inactive(run));
         };
         check(&lock(&active.view))?;
         active
@@ -820,6 +1081,7 @@ impl FlowRuntime {
         plan: Plan,
         catalog: Catalog,
         log: RunLog,
+        pause: Pause,
     ) -> bool {
         let view = Arc::new(Mutex::new(log.view().clone()));
         let cancel = Cancel::new();
@@ -835,6 +1097,7 @@ impl FlowRuntime {
             view: view.clone(),
             hub: self.hub.clone(),
             cancel: cancel.clone(),
+            pause: pause.clone(),
             requests: self.worker_requests.clone(),
             wake: self.wake.clone(),
             commands: command_rx,
@@ -850,14 +1113,19 @@ impl FlowRuntime {
                         done: done_rx,
                         handle,
                         cancel,
+                        pause,
                     },
                 );
                 true
             }
             Err(error) => {
-                log::record(
+                record(
                     Level::Error,
                     &format!("flow run {run_id}: 线程起不来：{error}"),
+                );
+                self.log.line(
+                    Level::Error,
+                    &format!("run {run_id}: worker 线程起不来：{error}"),
                 );
                 self.discard(&run_id);
                 false
@@ -893,7 +1161,11 @@ impl FlowRuntime {
     }
 
     /// 恢复不了的 run 落一个终态，别让它永远挂在 queued/running 上。
-    fn fail_orphan(&self, run: &str, class: &str, detail: &str) {
+    fn fail_orphan(&mut self, run: &str, class: &str, detail: &str) {
+        self.log.line(
+            Level::Warn,
+            &format!("run {run}: 恢复跳过（{class}）：{detail}"),
+        );
         let Ok(mut log) = RunLog::open(&self.journal, run) else {
             return;
         };

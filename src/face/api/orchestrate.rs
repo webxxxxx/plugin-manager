@@ -2,8 +2,9 @@
 //!
 //! 行入口 `/api/v1/flows`、`/api/v1/runs` 的字段按 `flow/2.0` 直接定形：
 //! 定义是文件投影，run 是 journal 投影，控制动作直接落到 run 线程。旧引擎的
-//! 路由（`/flows/logs`、`/runs/{id}/input`、pause/continue/resume、手动触发）
-//! 随 v1 一起消失，不保留只读视图。
+//! 路由（`/flows/logs`、`/runs/{id}/input`、`/runs/{id}/resume`、手动触发）
+//! 随 v1 一起消失，不保留只读视图；操作员暂停/继续按 v1 的语义恢复成
+//! `/runs/{id}/pause` 与 `/runs/{id}/continue`（ADR-0065 §8）。
 //!
 //! 这些行放在这个文件里而不是 `api.rs` 的宏表：那张表到行数预算了，而这里是
 //! 数据。`ROUTES` 和 `HANDLERS` 相邻声明，路由与处理函数不会漂开；无 `flow`
@@ -13,6 +14,9 @@ use super::*;
 
 pub(super) static ROUTES: &[routes::ApiRouteDef] = &[
     routes::ApiRouteDef::api("GET", "/api/v1/flows", "flow_list", false),
+    // 编排日志是 v4 运行时写的 `flows.log`；tail 与清空复用平台日志的写法。
+    routes::ApiRouteDef::api("GET", "/api/v1/flows/logs", "flow_logs", false),
+    routes::ApiRouteDef::api("DELETE", "/api/v1/flows/logs", "flow_logs_clear", false),
     // 编辑器要的能力目录：读 registry，不是 v1 的 flow 定义。
     routes::ApiRouteDef::api("GET", "/api/v1/flows/targets", "flow_targets", false),
     routes::ApiRouteDef::json("POST", "/api/v1/flows/validate", "flow_validate"),
@@ -27,12 +31,26 @@ pub(super) static ROUTES: &[routes::ApiRouteDef] = &[
         "/api/v1/flows/{id}/definition",
         "flow_definition_put",
     ),
+    // 触发器开关：每个 flow 一份 `<id>.config.json`。
+    routes::ApiRouteDef::api("PUT", "/api/v1/flows/{id}/armed", "flow_armed", false),
     routes::ApiRouteDef::api("DELETE", "/api/v1/flows/{id}", "flow_delete", false),
+    // 按流清空已结束 run 的运行数据。
+    routes::ApiRouteDef::api(
+        "DELETE",
+        "/api/v1/flows/{id}/runs",
+        "flow_runs_clear_flow",
+        false,
+    ),
     routes::ApiRouteDef::json("POST", "/api/v1/runs", "flow_run_start"),
     routes::ApiRouteDef::api("GET", "/api/v1/runs", "flow_runs", false),
+    // 清空全部已结束 run 的运行数据（运行中的跳过）。
+    routes::ApiRouteDef::api("DELETE", "/api/v1/runs", "flow_runs_clear", false),
     routes::ApiRouteDef::api("GET", "/api/v1/runs/{id}", "flow_run", false),
     routes::ApiRouteDef::api("DELETE", "/api/v1/runs/{id}", "flow_run_delete", false),
+    routes::ApiRouteDef::api("GET", "/api/v1/runs/{id}/input", "flow_run_input", false),
     routes::ApiRouteDef::json("POST", "/api/v1/runs/{id}/cancel", "flow_cancel"),
+    routes::ApiRouteDef::json("POST", "/api/v1/runs/{id}/pause", "flow_pause"),
+    routes::ApiRouteDef::json("POST", "/api/v1/runs/{id}/continue", "flow_continue"),
     routes::ApiRouteDef::json("POST", "/api/v1/runs/{id}/submit", "flow_submit"),
     routes::ApiRouteDef::json("POST", "/api/v1/runs/{id}/approve", "flow_approve"),
     routes::ApiRouteDef::json("POST", "/api/v1/runs/{id}/signal", "flow_signal"),
@@ -41,6 +59,11 @@ pub(super) static ROUTES: &[routes::ApiRouteDef] = &[
 
 pub(super) static HANDLERS: &[(&str, HandlerKind)] = &[
     ("flow_list", HandlerKind::Response(ApiFace::flow_list)),
+    ("flow_logs", HandlerKind::Response(ApiFace::flow_logs)),
+    (
+        "flow_logs_clear",
+        HandlerKind::Response(ApiFace::flow_logs_clear),
+    ),
     ("flow_targets", HandlerKind::Response(ApiFace::flow_targets)),
     (
         "flow_validate",
@@ -55,17 +78,35 @@ pub(super) static HANDLERS: &[(&str, HandlerKind)] = &[
         HandlerKind::Response(ApiFace::flow_definition_put),
     ),
     ("flow_delete", HandlerKind::Response(ApiFace::flow_delete)),
+    ("flow_armed", HandlerKind::Response(ApiFace::flow_armed)),
+    (
+        "flow_runs_clear_flow",
+        HandlerKind::Response(ApiFace::flow_runs_clear_flow),
+    ),
     (
         "flow_run_start",
         HandlerKind::Response(ApiFace::flow_run_start),
     ),
     ("flow_runs", HandlerKind::Response(ApiFace::flow_runs)),
+    (
+        "flow_runs_clear",
+        HandlerKind::Response(ApiFace::flow_runs_clear),
+    ),
     ("flow_run", HandlerKind::Response(ApiFace::flow_run)),
     (
         "flow_run_delete",
         HandlerKind::Response(ApiFace::flow_run_delete),
     ),
+    (
+        "flow_run_input",
+        HandlerKind::Response(ApiFace::flow_run_input),
+    ),
     ("flow_cancel", HandlerKind::Response(ApiFace::flow_cancel)),
+    ("flow_pause", HandlerKind::Response(ApiFace::flow_pause)),
+    (
+        "flow_continue",
+        HandlerKind::Response(ApiFace::flow_continue),
+    ),
     ("flow_submit", HandlerKind::Response(ApiFace::flow_submit)),
     ("flow_approve", HandlerKind::Response(ApiFace::flow_approve)),
     ("flow_signal", HandlerKind::Response(ApiFace::flow_signal)),
@@ -77,6 +118,18 @@ impl ApiFace {
     /// `GET /api/v1/flows`：flows 目录的 roster。
     pub(super) fn flow_list(&self, call: &ApiCall<'_>) -> Response {
         flow_rpc(self, call, "flow.defs", json!({}))
+    }
+
+    /// `GET /api/v1/flows/logs?lines=&level=`：v4 运行时写的 `flows.log`。
+    /// 复用平台日志的 tail/过滤，与 `GET /api/v1/logs` 同一份行格式。
+    pub(super) fn flow_logs(&self, call: &ApiCall<'_>) -> Response {
+        self.tail_log_rpc("flows", call.query())
+    }
+
+    /// `DELETE /api/v1/flows/logs`：清空 `flows.log` 与轮转文件。清空动作
+    /// 落在 v4 运行时的 sink 上，daemon 里已经打开的写端会跟着换新文件。
+    pub(super) fn flow_logs_clear(&self, call: &ApiCall<'_>) -> Response {
+        self.clear_log_rpc(call.budget(), "flow.logs.clear", json!({}), "flows")
     }
 
     /// `GET /api/v1/flows/targets`：所有可被 `uses` 命中的能力，附上调用的
@@ -145,6 +198,35 @@ impl ApiFace {
         )
     }
 
+    /// `PUT /api/v1/flows/{id}/armed`：`{armed: bool}`。只写旁路配置，不碰
+    /// 定义；停用后调度器重扫并移除已武装的触发，手动起 run 不受影响。
+    pub(super) fn flow_armed(&self, call: &ApiCall<'_>) -> Response {
+        let body = match json_object(call.body()) {
+            Ok(body) => body,
+            Err(response) => return response,
+        };
+        let Some(armed) = body.get("armed").and_then(Value::as_bool) else {
+            return bad_request("armed is required: true | false");
+        };
+        flow_rpc(
+            self,
+            call,
+            "flow.def.arm",
+            json!({ "id": call.param("id"), "armed": armed }),
+        )
+    }
+
+    /// `DELETE /api/v1/flows/{id}/runs`：清空这条 flow 已结束 run 的运行数据；
+    /// 运行中的 run 保留并在 `skipped` 里返回。
+    pub(super) fn flow_runs_clear_flow(&self, call: &ApiCall<'_>) -> Response {
+        flow_rpc(
+            self,
+            call,
+            "flow.runs.clear",
+            json!({ "flow": call.param("id") }),
+        )
+    }
+
     /// `POST /api/v1/runs`：`{flow, version?, input?, bindings, trigger?}`。
     /// `bindings` 必填（`uses → provider`），daemon 只解析不猜默认。
     pub(super) fn flow_run_start(&self, call: &ApiCall<'_>) -> Response {
@@ -205,6 +287,23 @@ impl ApiFace {
         )
     }
 
+    /// `GET /api/v1/runs/{id}/input`：起跑时留下的完整输入（input、解析后的
+    /// params、请求绑定与实际绑定、trigger）。
+    pub(super) fn flow_run_input(&self, call: &ApiCall<'_>) -> Response {
+        flow_rpc(
+            self,
+            call,
+            "flow.runs.input",
+            json!({ "id": call.param("id") }),
+        )
+    }
+
+    /// `DELETE /api/v1/runs`：清空全部已结束 run 的运行数据；运行中的 run
+    /// 保留并在 `skipped` 里返回。
+    pub(super) fn flow_runs_clear(&self, call: &ApiCall<'_>) -> Response {
+        flow_rpc(self, call, "flow.runs.clear", json!({}))
+    }
+
     /// `DELETE /api/v1/runs/{id}`：删一条已结束 run 的 journal；运行中的拒绝。
     pub(super) fn flow_run_delete(&self, call: &ApiCall<'_>) -> Response {
         flow_rpc(
@@ -223,6 +322,30 @@ impl ApiFace {
             params["reason"] = json!(reason);
         }
         flow_rpc_accepted(self, call, "flow.runs.cancel", params)
+    }
+
+    /// `POST /api/v1/runs/{id}/pause`：只有 `running` 的 run 可暂停；其它状态
+    /// 是 daemon 的 409。202 只表示请求已接受，run 在下一个派发边界停成
+    /// `paused(manual)`，客户端以 run 投影为准。已经派发的调用继续收尾。
+    pub(super) fn flow_pause(&self, call: &ApiCall<'_>) -> Response {
+        flow_rpc_accepted(
+            self,
+            call,
+            "flow.runs.pause",
+            json!({ "id": call.param("id") }),
+        )
+    }
+
+    /// `POST /api/v1/runs/{id}/continue`：继续一条 `paused(manual)` 的 run。
+    /// 其它暂停原因（gate / wait_input / wait / interrupted）走各自入口，
+    /// 这里回 409；恢复不重跑已完成节点。
+    pub(super) fn flow_continue(&self, call: &ApiCall<'_>) -> Response {
+        flow_rpc_accepted(
+            self,
+            call,
+            "flow.runs.continue",
+            json!({ "id": call.param("id") }),
+        )
     }
 
     /// `POST /api/v1/runs/{id}/submit`：`{wait_id, values}`。暂停的 run 收到
@@ -323,6 +446,12 @@ impl ApiFace {
     pub(super) fn flow_list(&self, call: &ApiCall<'_>) -> Response {
         absent(call)
     }
+    pub(super) fn flow_logs(&self, call: &ApiCall<'_>) -> Response {
+        absent(call)
+    }
+    pub(super) fn flow_logs_clear(&self, call: &ApiCall<'_>) -> Response {
+        absent(call)
+    }
     pub(super) fn flow_targets(&self, call: &ApiCall<'_>) -> Response {
         absent(call)
     }
@@ -338,19 +467,37 @@ impl ApiFace {
     pub(super) fn flow_delete(&self, call: &ApiCall<'_>) -> Response {
         absent(call)
     }
+    pub(super) fn flow_armed(&self, call: &ApiCall<'_>) -> Response {
+        absent(call)
+    }
+    pub(super) fn flow_runs_clear_flow(&self, call: &ApiCall<'_>) -> Response {
+        absent(call)
+    }
     pub(super) fn flow_run_start(&self, call: &ApiCall<'_>) -> Response {
         absent(call)
     }
     pub(super) fn flow_runs(&self, call: &ApiCall<'_>) -> Response {
         absent(call)
     }
+    pub(super) fn flow_runs_clear(&self, call: &ApiCall<'_>) -> Response {
+        absent(call)
+    }
     pub(super) fn flow_run(&self, call: &ApiCall<'_>) -> Response {
+        absent(call)
+    }
+    pub(super) fn flow_run_input(&self, call: &ApiCall<'_>) -> Response {
         absent(call)
     }
     pub(super) fn flow_run_delete(&self, call: &ApiCall<'_>) -> Response {
         absent(call)
     }
     pub(super) fn flow_cancel(&self, call: &ApiCall<'_>) -> Response {
+        absent(call)
+    }
+    pub(super) fn flow_pause(&self, call: &ApiCall<'_>) -> Response {
+        absent(call)
+    }
+    pub(super) fn flow_continue(&self, call: &ApiCall<'_>) -> Response {
         absent(call)
     }
     pub(super) fn flow_submit(&self, call: &ApiCall<'_>) -> Response {

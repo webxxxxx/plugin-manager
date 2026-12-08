@@ -48,6 +48,9 @@ pub enum PauseReason {
     Wait,
     /// 崩溃恢复时未决的派发。
     Interrupted,
+    /// 操作员暂停：不再派发新节点，等 `flow.runs.continue`；已经派发的调用
+    /// 照常收尾。
+    Manual,
 }
 
 /// run 或节点失败的类别与细节；`class` 是稳定的机器可读分类。

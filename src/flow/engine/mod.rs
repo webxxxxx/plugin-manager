@@ -226,12 +226,43 @@ impl Cancel {
     }
 }
 
+/// 协作式操作员暂停令牌：一个 run 一个，跨线程置位，引擎在派发边界检查。
+///
+/// 暂停只停**新派发**：已经发出的调用继续收尾，下一个派发边界由引擎写
+/// `run.paused(manual)` 并把控制权交回 `drive`。和 `Cancel` 不同，暂停必须
+/// 可逆：`resume` 清掉请求后，`drive` 写 `run.resumed` 并从暂停处继续，
+/// 不重跑已完成节点。
+#[derive(Clone, Default)]
+pub struct Pause(Arc<AtomicBool>);
+
+impl Pause {
+    pub fn new() -> Pause {
+        Pause::default()
+    }
+
+    /// 请求暂停；已派发的调用照常收尾。
+    pub fn pause(&self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+
+    /// 继续：清掉请求；`drive` 下一次进入时写 `run.resumed` 并恢复派发。
+    pub fn resume(&self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
 /// 驱动一次 run 的环境。P4 的事件循环为每条 run 构造一份。
 pub struct Drive<'a> {
     pub clock: &'a mut dyn Clock,
     pub cache: &'a mut CallCache,
     pub catalog: Option<&'a dyn FlowCatalog>,
     pub cancel: Option<Cancel>,
+    /// 操作员暂停令牌；派发边界检查。子 run 共享父 run 的令牌。
+    pub pause: Option<Pause>,
     pub epoch_ms: u64,
     /// 子 run 的协作式 deadline；root run 是 `None`。
     deadline_ms: Option<u64>,
@@ -246,24 +277,53 @@ impl<'a> Drive<'a> {
             cache,
             catalog: None,
             cancel: None,
+            pause: None,
             epoch_ms,
             deadline_ms: None,
             recursion: None,
         }
     }
 
-    /// 子 run 的驱动环境：共享时钟/缓存/catalog/取消令牌，不带父组递归帧。
+    /// 子 run 的驱动环境：共享时钟/缓存/catalog/取消与暂停令牌，不带父组
+    /// 递归帧。暂停令牌共享是刻意的：父 run 暂停后，子 run 也在下一个派发
+    /// 边界停下；父 run 继续时同一个令牌被清掉，子 run 随之恢复。
     fn child(&mut self) -> Drive<'_> {
         Drive {
             clock: self.clock,
             cache: self.cache,
             catalog: self.catalog,
             cancel: self.cancel.clone(),
+            pause: self.pause.clone(),
             epoch_ms: self.epoch_ms,
             deadline_ms: None,
             recursion: None,
         }
     }
+}
+
+/// 操作员暂停的 `run.paused`：暂停发生在派发边界，没有具体节点。
+///
+/// 事件只写一次：`run.paused` 只能从 `running` 转移过来，所以不在运行态时
+/// 直接返回；重复进入 `drive` 不会重复记暂停（写两次是状态机错误）。
+fn append_manual_pause(log: &mut RunLog, epoch_ms: u64) -> Result<(), LogError> {
+    if log.view().status != RunStatus::Running {
+        return Ok(());
+    }
+    log.append(
+        EventKind::RunPaused(RunPaused {
+            reason: PauseReason::Manual,
+            node: None,
+            wait_id: None,
+            form: None,
+            deadline_ms: None,
+            signal: None,
+            child_run: None,
+            child_wait_id: None,
+        }),
+        epoch_ms,
+    )?;
+    log.commit()?;
+    Ok(())
 }
 
 /// 把 run 推进到下一次暂停或终态。
@@ -278,6 +338,12 @@ pub fn drive<R: CapabilityRouter>(
     env: &mut Drive<'_>,
 ) -> Result<RunView, EngineError> {
     if log.view().is_terminal() {
+        return Ok(log.view().clone());
+    }
+    // 操作员暂停：run 还在 `running` 就先把整条 run 停进 `paused(manual)`，
+    // 不做任何新的解析或派发。已经派发的调用已经在上一次 `drive` 里收尾。
+    if log.view().status == RunStatus::Running && env.pause.as_ref().is_some_and(Pause::is_paused) {
+        append_manual_pause(log, env.epoch_ms).map_err(EngineError::Log)?;
         return Ok(log.view().clone());
     }
 
@@ -363,6 +429,16 @@ fn enter_running(
                     Ok(true)
                 }
                 Some(PauseReason::Gate) => Ok(false),
+                // 操作员暂停：令牌还在就保持暂停；`flow.runs.continue` 清掉
+                // 令牌后写 `run.resumed`，从暂停处继续派发，不重跑已完成节点。
+                Some(PauseReason::Manual) => {
+                    if env.pause.as_ref().is_some_and(Pause::is_paused) {
+                        return Ok(false);
+                    }
+                    log.append(EventKind::RunResumed, epoch_ms)?;
+                    log.commit()?;
+                    Ok(true)
+                }
                 Some(PauseReason::WaitInput) => {
                     let progressed = human_timeout(log, doc, env, epoch_ms)?;
                     if progressed && log.view().status == RunStatus::Paused {
@@ -577,6 +653,7 @@ fn execute<R: CapabilityRouter>(
         recursion: env.recursion.clone(),
         event_prefix: None,
         cancel: env.cancel.clone(),
+        pause_token: env.pause.clone(),
         deadline_ms: env.deadline_ms,
     };
     let seed = seed_for_prefix(engine.log.view(), None);
@@ -1542,6 +1619,8 @@ struct Engine<'a, R: CapabilityRouter> {
     event_prefix: Option<String>,
     /// 协作式取消令牌；派发边界检查。
     cancel: Option<Cancel>,
+    /// 操作员暂停令牌；派发边界检查。
+    pause_token: Option<Pause>,
     /// 子 run 的协作式 deadline（父 subflow 的 timeout）；派发边界检查。
     deadline_ms: Option<u64>,
 }
@@ -1549,6 +1628,11 @@ struct Engine<'a, R: CapabilityRouter> {
 impl<'a, R: CapabilityRouter> Engine<'a, R> {
     fn cancelled(&self) -> bool {
         self.cancel.as_ref().is_some_and(Cancel::is_cancelled)
+    }
+
+    /// 操作员请求了暂停：派发下一个节点之前先把整条 run 停进 `paused`。
+    fn pause_requested(&self) -> bool {
+        self.pause_token.as_ref().is_some_and(Pause::is_paused)
     }
 
     /// 子 run 的 deadline 到点：派发边界检查，返回 `Cancelled` 由调用方写
@@ -1859,6 +1943,13 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
         admission: Value,
         self_edge: Option<&Edge>,
     ) -> Result<NodeOutput, NodeError> {
+        // 操作员暂停的派发边界：节点还没写 `node.started`，在这里停下不会留下
+        // 在飞节点；`run.paused(manual)` 只写这一次，`NodeError::Paused` 沿
+        // run_graph → execute 把控制权交回调用方。
+        if self.pause_requested() {
+            append_manual_pause(self.log, self.epoch_ms)?;
+            return Err(NodeError::Paused);
+        }
         match node {
             Node::Value(value) => {
                 let mut executor = Executor {
@@ -1869,6 +1960,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
                     clock: self.clock,
                     cache: self.cache,
                     cancel: self.cancel.as_ref(),
+                    pause: self.pause_token.as_ref(),
                     run_deadline: self.deadline_ms,
                     epoch_ms: self.epoch_ms,
                     prefix: self.event_prefix.clone(),
@@ -1908,6 +2000,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
                     clock: self.clock,
                     cache: self.cache,
                     cancel: self.cancel.as_ref(),
+                    pause: self.pause_token.as_ref(),
                     run_deadline: self.deadline_ms,
                     epoch_ms: self.epoch_ms,
                     prefix: self.event_prefix.clone(),
@@ -2602,6 +2695,11 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
             if self.cancelled() {
                 return Err(NodeError::Fatal(EngineError::Cancelled));
             }
+            // 操作员暂停：上一个 child 已经收尾（终态或暂停），不再开下一条。
+            if self.pause_requested() {
+                append_manual_pause(self.log, self.epoch_ms)?;
+                return Err(NodeError::Paused);
+            }
             remaining -= 1;
             let (attempt, child_override) = match reuse.take() {
                 Some(child) => (child.attempt, Some(child.run_id)),
@@ -2744,6 +2842,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
                 cache: self.cache,
                 catalog: self.catalog,
                 cancel: self.cancel.clone(),
+                pause: self.pause_token.clone(),
                 epoch_ms: self.epoch_ms,
                 recursion,
                 deadline_ms: deadline,
@@ -2985,6 +3084,8 @@ struct Executor<'a, R: CapabilityRouter> {
     cache: &'a mut CallCache,
     /// 协作式取消令牌；每次派发前检查。
     cancel: Option<&'a Cancel>,
+    /// 操作员暂停令牌；每次派发前检查（重试的第二次派发也算一次新派发）。
+    pause: Option<&'a Pause>,
     /// 父 subflow 的 run deadline；provider deadline 取它与节点自身 timeout 的较小值。
     run_deadline: Option<u64>,
     epoch_ms: u64,
@@ -3027,6 +3128,12 @@ impl<R: CapabilityRouter> Executor<'_, R> {
         loop {
             if self.cancel.is_some_and(Cancel::is_cancelled) {
                 return Err(NodeError::Fatal(EngineError::Cancelled));
+            }
+            // 操作员暂停：上一次 attempt 已经收尾（成功就返回了，失败则写在
+            // `node.attempt_failed` 里），下一次派发前停整条 run。
+            if self.pause.is_some_and(Pause::is_paused) {
+                append_manual_pause(self.log, self.epoch_ms)?;
+                return Err(NodeError::Paused);
             }
             self.start(&event, attempt, admission.clone())?;
 

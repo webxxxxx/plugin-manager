@@ -228,11 +228,6 @@ pub enum Command {
     FlowRunDelete {
         run: String,
     },
-    /// Delete every finished run record of one flow (#543).
-    #[cfg(feature = "flow")]
-    FlowRunsClear {
-        flow: String,
-    },
     /// Delete every finished run record of every flow.
     #[cfg(feature = "flow")]
     FlowRunsClearAll,

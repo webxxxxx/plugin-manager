@@ -42,6 +42,25 @@ fn human_flow(id: &str) -> Value {
     })
 }
 
+/// 两节点 flow：第一个调用一个慢 provider（测试插件的 `slow` 要 5 秒），
+/// 第二个是值节点——暂停必须停在第一次派发之后、第二次派发之前。
+fn slow_flow(id: &str) -> Value {
+    json!({
+        "ir": "flow/2.0",
+        "id": id,
+        "version": "1.0.0",
+        "contract": {},
+        "interface": {},
+        "graph": {
+            "nodes": [
+                {"id": "slow", "kind": "task", "uses": "slow@1"},
+                {"id": "done", "kind": "value", "out": {"ok": {"$from": "/nodes/slow/out"}}}
+            ],
+            "edges": [{"from": "slow", "to": "done"}]
+        }
+    })
+}
+
 fn body(value: &Value) -> Vec<u8> {
     serde_json::to_vec(value).expect("json body")
 }
@@ -83,6 +102,36 @@ fn start_run(address: &str, flow: &str, bindings: Value) -> Response {
 
 fn svcd(uses: &str) -> Value {
     json!({ uses: {"provider": "svcd"} })
+}
+
+/// 每秒触发一次的值流；用来验证触发器开关真的进了调度。
+fn tick_flow(id: &str) -> Value {
+    json!({
+        "ir": "flow/2.0",
+        "id": id,
+        "version": "1.0.0",
+        "contract": {},
+        "interface": {"triggers": [
+            {"id": "tick", "kind": "schedule", "cron": "*/1 * * * * *"}
+        ]},
+        "graph": {"nodes": [{"id": "v", "kind": "value", "out": {}}], "edges": []}
+    })
+}
+
+fn run_ids(address: &str, flow: &str) -> Vec<Value> {
+    request(
+        address,
+        "GET",
+        &format!("/api/v1/runs?flow={flow}&limit=50"),
+        "",
+        b"",
+    )
+    .body
+    .as_array()
+    .expect("runs")
+    .iter()
+    .map(|row| row["run_id"].clone())
+    .collect()
 }
 
 fn run_record(address: &str, run: &str) -> Value {
@@ -396,6 +445,82 @@ fn a_cancelled_paused_run_is_terminal() {
     );
 }
 
+/// 操作员暂停/继续的 HTTP 往返：慢调用在飞时 pause 回 202，run 在下一个
+/// 派发边界停成 `paused(manual)`；continue 回 202 并跑到 succeeded。
+#[test]
+fn an_operator_pause_and_continue_round_trip_over_http() {
+    // 这条流程用测试插件的 `slow` 能力（一次调用睡 5 秒）把 run 钉在
+    // running 上，暂停请求一定能落在第一次派发之后。
+    let (sandbox, address) = daemon_with_web_event_plugin(0x51);
+    assert_eq!(
+        put_definition(&address, "manual", &slow_flow("manual"), None).status,
+        200
+    );
+
+    let started = start_run(&address, "manual", json!({"slow@1": {"provider": "demo"}}));
+    assert_eq!(started.status, 202, "{}", started.body);
+    let run = started.body["run_id"].as_str().expect("run_id").to_string();
+
+    // 等慢调用真正派发出去（`node.started` 落盘）再暂停：暂停只停在下一个
+    // 派发边界，所以第一次调用一定已经收尾。
+    let last = std::cell::RefCell::new(Value::Null);
+    wait_until_within(
+        &sandbox,
+        &format!("run {run} never dispatched the slow call"),
+        Duration::from_secs(20),
+        || {
+            *last.borrow_mut() = run_record(&address, &run);
+            last.borrow()["nodes"]["slow"]["state"] == "started"
+        },
+        || format!("last run: {}", last.borrow()),
+    );
+
+    let paused = request(
+        &address,
+        "POST",
+        &format!("/api/v1/runs/{run}/pause"),
+        "application/json",
+        b"{}",
+    );
+    assert_eq!(paused.status, 202, "{}", paused.body);
+    assert_eq!(paused.body["run_id"], json!(run));
+    assert_eq!(paused.body["accepted"], json!(true));
+
+    let record = wait_for_run(&sandbox, &address, &run, "paused");
+    assert_eq!(record["pause_reason"], json!("manual"), "{record}");
+    assert_eq!(record["pause_node"], Value::Null, "{record}");
+    assert_eq!(record["nodes"]["slow"]["state"], json!("succeeded"));
+    assert!(
+        record["nodes"]["done"].is_null(),
+        "暂停后不能再派发第二个节点：{record}"
+    );
+
+    // 只有 running 的 run 可暂停：已经暂停的 run 再 pause 是 409。
+    let again = request(
+        &address,
+        "POST",
+        &format!("/api/v1/runs/{run}/pause"),
+        "application/json",
+        b"{}",
+    );
+    assert_eq!(again.status, 409, "{}", again.body);
+
+    let continued = request(
+        &address,
+        "POST",
+        &format!("/api/v1/runs/{run}/continue"),
+        "application/json",
+        b"{}",
+    );
+    assert_eq!(continued.status, 202, "{}", continued.body);
+    assert_eq!(continued.body["accepted"], json!(true));
+
+    let finished = wait_for_run(&sandbox, &address, &run, "succeeded");
+    assert_eq!(finished["status"], json!("succeeded"));
+    assert_eq!(finished["nodes"]["slow"]["attempts"], json!(1));
+    assert_eq!(finished["nodes"]["done"]["attempts"], json!(1));
+}
+
 #[test]
 fn the_event_stream_replays_journal_events_then_closes() {
     let mut sandbox = Sandbox::new();
@@ -579,4 +704,256 @@ fn declared_params_are_resolved_and_reach_the_run_scope() {
         &body(&json!({"flow": "param", "bindings": {}, "params": {"other": 1}})),
     );
     assert_eq!(refused.status, 400, "{}", refused.body);
+}
+
+/// 编排日志端点读的是 v4 运行时写的 `flows.log`：起一条 run 后能 tail 到 run id，
+/// 清空后文件为空（sink 已换新文件），级别列能按 `?level=` 过滤。
+#[test]
+fn the_flow_log_endpoint_tails_and_clears_the_v4_log() {
+    let mut sandbox = Sandbox::new();
+    sandbox.start_daemon();
+    let address = sandbox.wait_for_http();
+    assert_eq!(
+        put_definition(&address, "hello", &task_flow("hello"), None).status,
+        200
+    );
+    let started = start_run(&address, "hello", svcd("services@0"));
+    assert_eq!(started.status, 202, "{}", started.body);
+    let run = started.body["run_id"].as_str().expect("run_id").to_string();
+    wait_for_run(&sandbox, &address, &run, "succeeded");
+
+    let tail = raw_request(&address, "GET", "/api/v1/flows/logs?lines=50", "", b"");
+    assert_eq!(tail.status, 200, "{}", String::from_utf8_lossy(&tail.body));
+    let text = String::from_utf8(tail.body).expect("utf8 log");
+    assert!(text.contains(&run), "flows.log 里没有 run id：{text}");
+    assert!(text.contains(" INFO  flows "), "行格式不合约：{text}");
+
+    let errors = raw_request(
+        &address,
+        "GET",
+        "/api/v1/flows/logs?lines=50&level=error",
+        "",
+        b"",
+    );
+    assert_eq!(errors.status, 200);
+    let errors = String::from_utf8(errors.body).expect("utf8 log");
+    assert!(
+        errors.lines().all(|line| line.contains(" ERROR ")),
+        "{errors}"
+    );
+
+    let cleared = request(&address, "DELETE", "/api/v1/flows/logs", "", b"");
+    assert_eq!(cleared.status, 200, "{:?}", cleared.body);
+    assert_eq!(cleared.body["cleared"], json!("flows"));
+    assert!(
+        cleared.body["files"].as_u64().unwrap_or(0) >= 1,
+        "{:?}",
+        cleared.body
+    );
+    // 清空走 sink.reset：文件被重新打开，读到的是一条空日志（或没有文件）。
+    let after = raw_request(&address, "GET", "/api/v1/flows/logs?lines=50", "", b"");
+    assert!(
+        after.status == 404 || after.body.is_empty(),
+        "清空后仍在：{}",
+        String::from_utf8_lossy(&after.body)
+    );
+}
+
+/// 清空运行数据：两个端点都返回 `{deleted, skipped}`；终态 run 的 journal 被删，
+/// 运行中的 run 保留在 `skipped`。按流清空只动那条流。
+#[test]
+fn clearing_runs_deletes_terminal_ones_and_skips_active_ones() {
+    let mut sandbox = Sandbox::new();
+    sandbox.start_daemon();
+    let address = sandbox.wait_for_http();
+    assert_eq!(
+        put_definition(&address, "hello", &task_flow("hello"), None).status,
+        200
+    );
+    assert_eq!(
+        put_definition(&address, "gate", &human_flow("gate"), None).status,
+        200
+    );
+
+    let mut finished = Vec::new();
+    for _ in 0..2 {
+        let started = start_run(&address, "hello", svcd("services@0"));
+        assert_eq!(started.status, 202, "{}", started.body);
+        let run = started.body["run_id"].as_str().expect("run_id").to_string();
+        wait_for_run(&sandbox, &address, &run, "succeeded");
+        finished.push(run);
+    }
+    let started = start_run(&address, "gate", json!({}));
+    let parked = started.body["run_id"].as_str().expect("run_id").to_string();
+    wait_for_run(&sandbox, &address, &parked, "paused");
+
+    // 按流清空：只删 hello 的终态 run，gate 的暂停 run 不在这次的范围里。
+    let per_flow = request(&address, "DELETE", "/api/v1/flows/hello/runs", "", b"");
+    assert_eq!(per_flow.status, 200, "{:?}", per_flow.body);
+    let deleted = per_flow.body["deleted"].as_array().expect("deleted");
+    for run in &finished {
+        assert!(deleted.contains(&json!(run)), "{:?}", per_flow.body);
+        assert_eq!(
+            request(&address, "GET", &format!("/api/v1/runs/{run}"), "", b"").status,
+            404
+        );
+    }
+    assert_eq!(per_flow.body["skipped"], json!([]), "{:?}", per_flow.body);
+    assert_eq!(
+        request(&address, "GET", &format!("/api/v1/runs/{parked}"), "", b"").status,
+        200
+    );
+
+    // 再起一条 hello，然后清空全部：只有它就是 deleted，paused 的在 skipped。
+    let started = start_run(&address, "hello", svcd("services@0"));
+    let last = started.body["run_id"].as_str().expect("run_id").to_string();
+    wait_for_run(&sandbox, &address, &last, "succeeded");
+
+    let cleared = request(&address, "DELETE", "/api/v1/runs", "", b"");
+    assert_eq!(cleared.status, 200, "{:?}", cleared.body);
+    assert_eq!(cleared.body["deleted"], json!([last]), "{:?}", cleared.body);
+    assert_eq!(
+        cleared.body["skipped"],
+        json!([parked]),
+        "{:?}",
+        cleared.body
+    );
+    assert_eq!(
+        request(&address, "GET", &format!("/api/v1/runs/{parked}"), "", b"").status,
+        200
+    );
+}
+
+/// 运行输入：`flow.runs.input` 投影出起跑时的 input/params/绑定/trigger。
+#[test]
+fn a_run_input_is_projected_by_the_input_endpoint() {
+    let mut sandbox = Sandbox::new();
+    sandbox.start_daemon();
+    let address = sandbox.wait_for_http();
+    assert_eq!(
+        put_definition(&address, "hello", &task_flow("hello"), None).status,
+        200
+    );
+    let started = request(
+        &address,
+        "POST",
+        "/api/v1/runs",
+        "application/json",
+        &body(&json!({
+            "flow": "hello",
+            "bindings": svcd("services@0"),
+            "input": {"q": "hi"}
+        })),
+    );
+    assert_eq!(started.status, 202, "{}", started.body);
+    let run = started.body["run_id"].as_str().expect("run_id").to_string();
+    wait_for_run(&sandbox, &address, &run, "succeeded");
+
+    let input = request(
+        &address,
+        "GET",
+        &format!("/api/v1/runs/{run}/input"),
+        "",
+        b"",
+    );
+    assert_eq!(input.status, 200, "{}", input.body);
+    assert_eq!(input.body["run_id"], json!(run));
+    assert_eq!(input.body["flow"], json!("hello"));
+    assert_eq!(input.body["version"], json!("1.0.0"));
+    assert_eq!(input.body["input"], json!({"q": "hi"}));
+    assert_eq!(input.body["params"], json!({}));
+    assert_eq!(
+        input.body["requested_bindings"],
+        json!({"services@0": {"provider": "svcd"}})
+    );
+    assert_eq!(
+        input.body["bindings"]["services@0"]["provider"],
+        json!("svcd")
+    );
+    assert_eq!(input.body["trigger"], Value::Null);
+
+    assert_eq!(
+        request(&address, "GET", "/api/v1/runs/run-missing/input", "", b"").status,
+        404
+    );
+}
+
+/// 触发器开关：roster 的 `armed` 跟着配置文件走；停用的 flow 不开火，重新启用
+/// 后下一拍恢复。手动起 run 不读这个开关（`POST /runs` 一直可用）。
+#[test]
+fn the_armed_switch_toggles_the_roster_and_stops_triggers() {
+    let mut sandbox = Sandbox::new();
+    // daemon 启动前就把定义与开关写好：第一轮扫描就跳过它，测试不用等 30 秒重扫。
+    let flows = sandbox.data.join("flows");
+    fs::create_dir_all(&flows).expect("flows dir");
+    fs::write(
+        flows.join("tick.json"),
+        serde_json::to_vec(&tick_flow("tick")).expect("json"),
+    )
+    .expect("write definition");
+    fs::write(
+        flows.join("tick.config.json"),
+        serde_json::to_vec(&json!({"triggers_armed": false})).expect("json"),
+    )
+    .expect("write config");
+    sandbox.start_daemon();
+    let address = sandbox.wait_for_http();
+
+    let roster = request(&address, "GET", "/api/v1/flows", "", b"");
+    assert_eq!(roster.status, 200, "{}", roster.body);
+    let row = roster
+        .body
+        .as_array()
+        .expect("roster")
+        .iter()
+        .find(|row| row["id"] == "tick")
+        .cloned()
+        .expect("tick row");
+    assert_eq!(row["armed"], json!(false), "{row}");
+
+    // 一个完整的触发周期里没有 run：开关停用了调度。
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(run_ids(&address, "tick").is_empty());
+
+    // 手动起 run 不受开关影响。
+    let manual = start_run(&address, "tick", json!({}));
+    assert_eq!(manual.status, 202, "{}", manual.body);
+    let run = manual.body["run_id"].as_str().expect("run_id").to_string();
+    wait_for_run(&sandbox, &address, &run, "succeeded");
+
+    let armed = request(
+        &address,
+        "PUT",
+        "/api/v1/flows/tick/armed",
+        "application/json",
+        &body(&json!({"armed": true})),
+    );
+    assert_eq!(armed.status, 200, "{}", armed.body);
+    assert_eq!(armed.body, json!({"id": "tick", "armed": true}));
+
+    let roster = request(&address, "GET", "/api/v1/flows", "", b"");
+    let row = roster
+        .body
+        .as_array()
+        .expect("roster")
+        .iter()
+        .find(|row| row["id"] == "tick")
+        .cloned()
+        .expect("tick row");
+    assert_eq!(row["armed"], json!(true), "{row}");
+
+    // 重新武装后调度器下一拍开火：手动那条之外再多出一条 run。
+    let last = std::cell::RefCell::new(Value::Null);
+    wait_until_within(
+        &sandbox,
+        "armed flow never fired its trigger",
+        Duration::from_secs(10),
+        || {
+            let runs = run_ids(&address, "tick");
+            let fired = runs.len() >= 2;
+            *last.borrow_mut() = json!(runs);
+            fired
+        },
+        || format!("last runs: {}", last.borrow()),
+    );
 }

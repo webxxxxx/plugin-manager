@@ -934,11 +934,16 @@ fn orchestration_routes_are_registered_with_the_console_contract() {
     let face = face();
     for (method, path) in [
         ("GET", "/api/v1/flows"),
+        ("GET", "/api/v1/flows/logs"),
         ("GET", "/api/v1/flows/targets"),
         ("GET", "/api/v1/flows/demo/definition"),
         ("DELETE", "/api/v1/flows/demo"),
+        ("DELETE", "/api/v1/flows/demo/runs"),
+        ("DELETE", "/api/v1/flows/logs"),
         ("GET", "/api/v1/runs"),
         ("GET", "/api/v1/runs/r-1"),
+        ("GET", "/api/v1/runs/r-1/input"),
+        ("DELETE", "/api/v1/runs"),
         ("DELETE", "/api/v1/runs/r-1"),
     ] {
         let route = face
@@ -950,8 +955,11 @@ fn orchestration_routes_are_registered_with_the_console_contract() {
     for (method, path) in [
         ("POST", "/api/v1/flows/validate"),
         ("PUT", "/api/v1/flows/demo/definition"),
+        ("PUT", "/api/v1/flows/demo/armed"),
         ("POST", "/api/v1/runs"),
         ("POST", "/api/v1/runs/r-1/cancel"),
+        ("POST", "/api/v1/runs/r-1/pause"),
+        ("POST", "/api/v1/runs/r-1/continue"),
         ("POST", "/api/v1/runs/r-1/submit"),
         ("POST", "/api/v1/runs/r-1/approve"),
         ("POST", "/api/v1/runs/r-1/signal"),
@@ -1010,16 +1018,24 @@ fn orchestration_routes_answer_404_without_the_feature() {
     let face = face();
     for (method, path) in [
         ("GET", "/api/v1/flows"),
+        ("GET", "/api/v1/flows/logs"),
         ("GET", "/api/v1/flows/targets"),
         ("POST", "/api/v1/flows/validate"),
         ("GET", "/api/v1/flows/demo/definition"),
         ("PUT", "/api/v1/flows/demo/definition"),
+        ("PUT", "/api/v1/flows/demo/armed"),
         ("DELETE", "/api/v1/flows/demo"),
+        ("DELETE", "/api/v1/flows/demo/runs"),
+        ("DELETE", "/api/v1/flows/logs"),
         ("POST", "/api/v1/runs"),
         ("GET", "/api/v1/runs"),
         ("GET", "/api/v1/runs/r-1"),
+        ("GET", "/api/v1/runs/r-1/input"),
+        ("DELETE", "/api/v1/runs"),
         ("DELETE", "/api/v1/runs/r-1"),
         ("POST", "/api/v1/runs/r-1/cancel"),
+        ("POST", "/api/v1/runs/r-1/pause"),
+        ("POST", "/api/v1/runs/r-1/continue"),
         ("POST", "/api/v1/runs/r-1/submit"),
         ("POST", "/api/v1/runs/r-1/approve"),
         ("POST", "/api/v1/runs/r-1/signal"),

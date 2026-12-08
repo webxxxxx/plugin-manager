@@ -321,7 +321,7 @@ impl fmt::Display for StoreError {
             StoreError::NotFound(id) => write!(formatter, "flow {id} 不存在"),
             StoreError::InvalidId(id) => write!(
                 formatter,
-                "flow id {id:?} 不合法：只允许 1..={MAX_ID} 个 ASCII 字母、数字、-、_、.，且不能以 . 开头"
+                "flow id {id:?} 不合法：只允许 1..={MAX_ID} 个 ASCII 字母、数字、-、_、.，且不能以 . 开头或 .config 结尾"
             ),
             StoreError::IdMismatch { path_id, doc_id } => write!(
                 formatter,
@@ -403,10 +403,13 @@ fn entry_from(
     }
 }
 
-fn valid_id(id: &str) -> bool {
+pub(super) fn valid_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= MAX_ID
         && !id.starts_with('.')
+        // `.config` 后缀留给 flow 的旁路配置（`flow/config.rs` 的
+        // `<id>.config.json`）：定义与配置同目录，不能让一个 flow id 覆盖它。
+        && !id.ends_with(super::config::RESERVED_ID_SUFFIX)
         && id
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
@@ -442,7 +445,10 @@ fn modified_at(path: &Path) -> u64 {
 }
 
 /// 同目录临时文件 + rename：读者要么看到旧文件，要么看到新文件。
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
+///
+/// `pub(super)` 因为 [`super::config`] 的旁路配置也用同一条写入路径：两条写
+/// 都要原子替换、都要拒绝替换 symlink，不各写一套。
+pub(super) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
     match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.file_type().is_symlink() => {
             return Err(StoreError::Io {

@@ -175,6 +175,7 @@ impl Endpoint {
             | "flow.runs"
             | "flow.run"
             | "flow.run.input"
+            | "flow.runs.input"
             | "flow.cancel"
             | "flow.trigger"
             | "flow.validate"

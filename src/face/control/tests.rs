@@ -261,11 +261,21 @@ fn flow_authoring_methods_parse() {
         panic!("flow.run.delete did not parse");
     };
     assert_eq!(run, "r-1");
-    let Command::FlowRunsClear { flow } = command("flow.runs.clear", json!({"flow": "digest"}))
-    else {
+    let Command::FlowV4(parsed) = command("flow.runs.clear", json!({"flow": "digest"})) else {
         panic!("flow.runs.clear did not parse");
     };
-    assert_eq!(flow, "digest");
+    let crate::face::flow_control::FlowCommand::RunsClear { flow } = *parsed else {
+        panic!("flow.runs.clear did not parse as the v4 command");
+    };
+    assert_eq!(flow.as_deref(), Some("digest"));
+    // flow 可省：省略就是清空全部 flow 的已结束 run。
+    let Command::FlowV4(parsed) = command("flow.runs.clear", json!({})) else {
+        panic!("flow.runs.clear without flow did not parse");
+    };
+    let crate::face::flow_control::FlowCommand::RunsClear { flow } = *parsed else {
+        panic!("flow.runs.clear did not parse as the v4 command");
+    };
+    assert!(flow.is_none());
     assert!(
         matches!(
             command("flow.runs.clear_all", json!({})),
@@ -374,7 +384,8 @@ fn flow_authoring_methods_parse() {
         ),
         ("flow.delete", json!({}), "requires id"),
         ("flow.run.delete", json!({}), "requires id"),
-        ("flow.runs.clear", json!({}), "requires flow"),
+        ("flow.runs.input", json!({}), "requires id"),
+        ("flow.def.arm", json!({"id": "digest"}), "requires armed"),
         ("flow.resume", json!({}), "requires id"),
         ("flow.logs", json!({"lines": 2001}), "lines"),
         ("flow.logs", json!({"level": "loud"}), "unknown level"),

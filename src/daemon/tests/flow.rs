@@ -605,6 +605,78 @@ fn flow_logs_is_an_empty_tail_before_the_engine_writes() {
     assert_eq!(tail["result"]["text"], "");
 }
 
+/// v4 roster 的 `armed` 是旁路配置的投影：文件不存在按启用；`flow.def.arm`
+/// 写 `<flows>/<id>.config.json` 后下一次投影就变。未知 flow 仍是 404。
+#[cfg(feature = "flow")]
+#[test]
+fn flow_defs_projects_the_armed_switch_written_by_flow_def_arm() {
+    let (mut daemon, _dir) = builtin_daemon();
+    let dir = daemon.config.paths.flows_dir.clone();
+    std::fs::create_dir_all(&dir).expect("flows dir");
+    let doc = json!({
+        "ir": "flow/2.0",
+        "id": "armed",
+        "version": "1.0.0",
+        "contract": {},
+        "interface": {},
+        "graph": {"nodes": [{"id": "v", "kind": "value", "out": {}}], "edges": []}
+    });
+    std::fs::write(
+        dir.join("armed.json"),
+        serde_json::to_vec(&doc).expect("json"),
+    )
+    .expect("write definition");
+
+    let armed_row = |daemon: &mut Daemon| -> serde_json::Value {
+        let listed = send_on(daemon, channel::Endpoint::Admin, "flow.defs", json!({}));
+        listed["result"]
+            .as_array()
+            .expect("roster")
+            .iter()
+            .find(|row| row["id"] == "armed")
+            .cloned()
+            .expect("armed row")
+    };
+    assert_eq!(armed_row(&mut daemon)["armed"], json!(true));
+
+    let disarmed = send_on(
+        &mut daemon,
+        channel::Endpoint::Admin,
+        "flow.def.arm",
+        json!({"id": "armed", "armed": false}),
+    );
+    assert_eq!(
+        disarmed["result"],
+        json!({"id": "armed", "armed": false}),
+        "{disarmed}"
+    );
+    assert!(dir.join("armed.config.json").exists());
+    // 配置文件与定义同目录，但不是一条 flow：roster 里只有 `armed`。
+    let listed = send_on(
+        &mut daemon,
+        channel::Endpoint::Admin,
+        "flow.defs",
+        json!({}),
+    );
+    let ids: Vec<serde_json::Value> = listed["result"]
+        .as_array()
+        .expect("roster")
+        .iter()
+        .map(|row| row["id"].clone())
+        .collect();
+    assert_eq!(ids, vec![json!("armed")], "{listed}");
+    assert_eq!(armed_row(&mut daemon)["armed"], json!(false));
+
+    let missing = send_on(
+        &mut daemon,
+        channel::Endpoint::Admin,
+        "flow.def.arm",
+        json!({"id": "missing", "armed": false}),
+    );
+    assert_error_kind(&missing, -32023, "unknown_service");
+    assert!(!dir.join("missing.config.json").exists());
+}
+
 #[cfg(feature = "flow")]
 #[test]
 fn flow_runs_filters_by_flow_and_state() {

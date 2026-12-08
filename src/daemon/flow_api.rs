@@ -9,6 +9,7 @@ use serde_json::{json, Value};
 
 use crate::face::flow_control::FlowCommand;
 use crate::flow::compile;
+use crate::flow::config::{self, ConfigError};
 use crate::flow::loader;
 use crate::flow::store::{FlowStore, StoreError};
 use crate::flow::validate;
@@ -28,6 +29,11 @@ impl Daemon {
                     .list(&self.config.deployment)
                     .into_iter()
                     .map(|entry| {
+                        // 开关是旁路状态：`FlowStore::list` 不读它，投影时补上。
+                        // 读失败按启用处理（`config::read` 记 warn），roster 不会
+                        // 因为一个坏配置把整条 flow 藏掉。
+                        let armed =
+                            config::read(&self.config.paths.flows_dir, &entry.id).triggers_armed;
                         json!({
                             "id": entry.id,
                             "version": entry.version,
@@ -36,6 +42,7 @@ impl Daemon {
                             "triggers": entry.triggers,
                             "revision": entry.revision,
                             "updated_at": entry.updated_at,
+                            "armed": armed,
                         })
                     })
                     .collect(),
@@ -188,11 +195,35 @@ impl Daemon {
                 .cancel(&id, reason)
                 .map(|()| accepted(&id))
                 .map_err(|error| control_error(&id, error)),
+            FlowCommand::RunPause { id } => self
+                .flow
+                .pause(&id)
+                .map(|()| accepted(&id))
+                .map_err(|error| control_error(&id, error)),
+            FlowCommand::RunContinue { id } => self
+                .flow
+                .continue_run(&id)
+                .map(|()| accepted(&id))
+                .map_err(|error| control_error(&id, error)),
             FlowCommand::RunDelete { id } => self
                 .flow
                 .delete(&id)
                 .map(|()| json!({ "deleted": true }))
                 .map_err(|error| control_error(&id, error)),
+            FlowCommand::RunInput { id } => match self.flow.input(&id) {
+                Some(input) => Ok(input),
+                None => Err(unknown_run(&id)),
+            },
+            FlowCommand::RunsClear { flow } => {
+                serde_json::to_value(self.flow.clear_finished(flow.as_deref()))
+                    .map_err(|error| ProblemError::new(Problem::Internal, error.to_string()))
+            }
+            FlowCommand::DefArm { id, armed } => {
+                // 不存在的 flow 是 404，不是「写一份没人读的配置」。
+                self.flow_store().read(&id).map_err(store_error)?;
+                self.flow.arm(&id, armed).map_err(config_error)?;
+                Ok(json!({ "id": id, "armed": armed }))
+            }
         }
     }
 
@@ -207,6 +238,15 @@ fn accepted(run: &str) -> Value {
 
 fn unknown_run(run: &str) -> ProblemError {
     ProblemError::new(Problem::UnknownService, format!("没有 run {run}"))
+}
+
+/// 旁路配置的错误投影：id 不合法是客户端错误，读写文件失败是 daemon 的问题。
+fn config_error(error: ConfigError) -> ProblemError {
+    let problem = match &error {
+        ConfigError::InvalidId(_) => Problem::Invalid,
+        ConfigError::Io { .. } | ConfigError::Encode { .. } => Problem::Internal,
+    };
+    ProblemError::new(problem, error.to_string())
 }
 
 /// store 的错误投影：客户端能改的归 400/404/409，其余是 daemon 的问题。
@@ -236,6 +276,14 @@ fn control_error(run: &str, error: ControlError) -> ProblemError {
         ControlError::NotPaused(_) => ProblemError::new(
             Problem::Conflict,
             format!("run {run} 不在暂停状态，控制动作没有意义"),
+        ),
+        ControlError::NotRunning(_) => ProblemError::new(
+            Problem::Conflict,
+            format!("run {run} 不在运行状态，不能暂停"),
+        ),
+        ControlError::NotManualPaused(_) => ProblemError::new(
+            Problem::Conflict,
+            format!("run {run} 不是操作员暂停（manual），没有可继续的暂停"),
         ),
         ControlError::StaleWait(_) => ProblemError::new(
             Problem::Conflict,
