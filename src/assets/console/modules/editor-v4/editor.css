@@ -203,8 +203,9 @@
 .fv4-edge-delete { cursor:pointer; }
 .fv4-edge-delete circle { fill:#fff; stroke:var(--danger); stroke-width:1.6; }
 .fv4-edge-delete text { fill:var(--danger); font-size:12px; text-anchor:middle; font-weight:700; }
-.fv4-node-tools { opacity:0; pointer-events:none; transition:opacity .12s; }
-.fv4-node.fv4-selected .fv4-node-tools { opacity:1; pointer-events:auto; }
+/* 未选中的节点也带操作条（点选只切类名，不重画布）；hidden 保证不可点也不可 Tab。 */
+.fv4-node-tools { opacity:0; visibility:hidden; pointer-events:none; transition:opacity .12s; }
+.fv4-node.fv4-selected .fv4-node-tools { opacity:1; visibility:visible; pointer-events:auto; }
 .fv4-tool { cursor:pointer; }
 .fv4-tool rect { fill:#fff; stroke:#d9e1ee; stroke-width:1.2; }
 .fv4-tool:hover rect { stroke:var(--brand); }

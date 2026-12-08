@@ -16,14 +16,20 @@
     return EDITOR ? EDITOR.state : null;
   }
 
+  // 画布矩形只在布局真正变化时失效（重绘、窗口尺寸变化）；滚轮/拖线期间复用。
+  var canvasRectCache = null;
+
   // ---- 按帧合并重绘 ------------------------------------------------------
   //
   // 指针事件（pointermove / wheel）会成串到来：每个事件都重建整个编辑器 DOM
   // 会把主线程占满，表现为「卡」和「点一下没反应」。这里把重绘按帧合并，
   // 并区分粒度：平移/缩放只改视口 transform，节点拖动只重画布，选中只切换
   // 类名与检查器，只有结构变化才整页重绘。
+  var PAINT_KINDS = ['canvas', 'selection', 'viewport'];
   var paint = { handle: 0, full: false, canvas: false, selection: false, viewport: false };
   var lastPaneHtml = {};
+  var canvasClickSuppressedUntil = 0;
+  var CLICK_SUPPRESS_MS = 400;
 
   function setPane(id, html) {
     var node = $(id);
@@ -38,6 +44,13 @@
     return global.FlowV4View;
   }
 
+  function clearPaint() {
+    paint.full = false;
+    for (var index = 0; index < PAINT_KINDS.length; index += 1) {
+      paint[PAINT_KINDS[index]] = false;
+    }
+  }
+
   function paintCanvas() {
     var node = $('fv4Canvas');
     var view = viewOf();
@@ -45,23 +58,30 @@
     setPane('fv4Canvas', view.canvas(state()));
   }
 
+  /// 画布内的查询一律从画布宿主出发，不依赖整页 document 里只有一份编辑器。
+  function canvasQuery(selector) {
+    var node = $('fv4Canvas');
+    return node && typeof node.querySelector === 'function' ? node.querySelector(selector) : null;
+  }
+
   function paintSelection() {
     if (!EDITOR || !EDITOR.state) return;
-    var selection = state().selection;
-    var canvas = $('fv4Canvas');
-    if (canvas && typeof canvas.querySelectorAll === 'function') {
-      var groups = canvas.querySelectorAll('.fv4-node');
-      for (var index = 0; index < groups.length; index += 1) {
-        var group = groups[index];
-        var on =
-          !!selection &&
-          selection.kind === 'node' &&
-          group.getAttribute('data-node') === selection.id;
-        group.classList.toggle('fv4-selected', on);
+    var view = viewOf();
+    // 从「选中连线」切到「选中节点」时，连线高亮与中点删除按钮只能靠重画画布清掉；
+    // 选中节点到选中节点则只切类名。
+    if (canvasQuery('.fv4-edge.fv4-selected')) {
+      paintCanvas();
+    } else if (view && typeof view.nodeSelected === 'function') {
+      var canvas = $('fv4Canvas');
+      if (canvas && typeof canvas.querySelectorAll === 'function') {
+        var groups = canvas.querySelectorAll('.fv4-node');
+        for (var index = 0; index < groups.length; index += 1) {
+          var group = groups[index];
+          group.classList.toggle('fv4-selected', view.nodeSelected(state(), group.getAttribute('data-node')));
+        }
       }
     }
     var inspector = $('fv4Inspector');
-    var view = viewOf();
     if (inspector && view && typeof view.inspector === 'function') {
       setPane('fv4Inspector', view.inspector(state()));
     }
@@ -69,55 +89,63 @@
 
   function paintViewport() {
     if (!EDITOR || !EDITOR.state) return;
-    var group = document.querySelector('#fv4Canvas .fv4-viewport');
-    if (!group) return;
-    var viewport = state().viewport;
-    group.setAttribute(
-      'transform',
-      'translate(' + viewport.x + ',' + viewport.y + ') scale(' + viewport.zoom + ')'
-    );
+    var group = canvasQuery('.fv4-viewport');
+    var view = viewOf();
+    if (!group || !view || typeof view.viewportTransform !== 'function') return;
+    group.setAttribute('transform', view.viewportTransform(state().viewport));
   }
 
   /// 连线预览就地更新：拖线过程中只动这一个 <line>。
   function paintConnect() {
-    var line = document.querySelector('#fv4Canvas .fv4-connect-line');
-    if (!line) return;
-    var connect = state() ? state().connect : null;
-    line.classList.toggle('on', !!connect);
-    if (!connect) return;
+    var line = canvasQuery('.fv4-connect-line');
+    var view = viewOf();
+    if (!line || !view || typeof view.connectAttrs !== 'function' || !state()) return;
+    var connect = view.connectAttrs(state());
+    line.classList.toggle('on', connect.on);
     line.setAttribute('x1', connect.x1);
     line.setAttribute('y1', connect.y1);
     line.setAttribute('x2', connect.x2);
     line.setAttribute('y2', connect.y2);
   }
 
+  var PAINTERS = {
+    canvas: paintCanvas,
+    selection: paintSelection,
+    viewport: paintViewport
+  };
+
   function flushPaint() {
     paint.handle = 0;
     if (!EDITOR || !EDITOR.state) {
-      paint.full = paint.canvas = paint.selection = paint.viewport = false;
+      clearPaint();
       return;
     }
-    var full = paint.full;
-    var canvasOnly = paint.canvas;
-    var selection = paint.selection;
-    var viewport = paint.viewport;
-    paint.full = paint.canvas = paint.selection = paint.viewport = false;
-    if (full) {
+    if (paint.full) {
+      clearPaint();
       render();
       return;
     }
-    if (canvasOnly) paintCanvas();
-    if (selection) paintSelection();
-    if (viewport) paintViewport();
+    var pending = [];
+    for (var index = 0; index < PAINT_KINDS.length; index += 1) {
+      var kind = PAINT_KINDS[index];
+      if (paint[kind]) pending.push(kind);
+    }
+    clearPaint();
+    for (var step = 0; step < pending.length; step += 1) {
+      PAINTERS[pending[step]]();
+    }
   }
 
+  /// 只接受已登记的粒度；拼错不会静默排一个永远不画的标记。
   function schedulePaint(kind) {
     if (!EDITOR || !EDITOR.state) return;
+    if (kind !== 'full' && !PAINTERS[kind]) return;
     paint[kind] = true;
     if (paint.handle) return;
     if (typeof global.requestAnimationFrame === 'function') {
       paint.handle = global.requestAnimationFrame(flushPaint);
     } else {
+      // 非浏览器宿主（vm 测试）没有 rAF：同步刷一帧，行为与浏览器一致只是不合并。
       flushPaint();
     }
   }
@@ -321,8 +349,9 @@
 
   function render() {
     if (!EDITOR) return;
+    canvasRectCache = null;
     // 整页重绘已经覆盖所有待画的局部，同时丢掉还在排队的合并请求。
-    paint.full = paint.canvas = paint.selection = paint.viewport = false;
+    clearPaint();
     var view = state().render();
     setPane('fv4Head', view.head);
     setPane('fv4Catalog', view.catalog || '');
@@ -377,6 +406,11 @@
   function canvasRect() {
     var svg = document.querySelector('#fv4Canvas .fv4-canvas');
     return svg ? svg.getBoundingClientRect() : { left: 0, top: 0, width: 0, height: 0 };
+  }
+
+  function cachedCanvasRect() {
+    if (!canvasRectCache) canvasRectCache = canvasRect();
+    return canvasRectCache;
   }
 
   function worldPoint(event) {
@@ -521,8 +555,11 @@
       var action = target.getAttribute('data-action');
       if (action === 'canvas') {
         // 拖动/连线结束后的那一次 click 会落在画布上：它不该清掉刚刚的选中。
-        if (suppressCanvasClick && Date.now() - suppressCanvasClick < 400) {
-          suppressCanvasClick = 0;
+        if (
+          canvasClickSuppressedUntil &&
+          Date.now() - canvasClickSuppressedUntil < CLICK_SUPPRESS_MS
+        ) {
+          canvasClickSuppressedUntil = 0;
           return;
         }
       }
@@ -609,13 +646,20 @@
         else state().clearSelection();
         render();
       } else if (action === 'node') {
+        var clickedNode = target.getAttribute('data-node');
         if (state().connect) {
-          state().connectTo(target.getAttribute('data-node'));
+          state().connectTo(clickedNode);
           state().validate();
+          render();
         } else {
-          state().selectNode(target.getAttribute('data-node'));
+          // pointerdown 已经选中过；这里只补检查器与选中类，不重建画布，
+          // 否则双击的第二次 click 会落到被换掉的元素上。
+          var selection = state().selection;
+          if (!selection || selection.kind !== 'node' || selection.id !== clickedNode) {
+            state().selectNode(clickedNode);
+          }
+          schedulePaint('selection');
         }
-        render();
       } else if (action === 'edge') {
         state().selectEdge(Number(target.getAttribute('data-edge')));
         render();
@@ -897,11 +941,10 @@
     // 所有指针路径都只改必要的 DOM 节点并按帧合并；不整块重画 SVG。
     var canvas = $('fv4Canvas');
     var drag = null;
-    var suppressCanvasClick = 0;
     canvas.addEventListener('pointerdown', function (event) {
       if (event.button !== undefined && event.button !== 0) return;
       // 新的手势开始：上一轮拖动留下的 click 抑制到这里失效。
-      suppressCanvasClick = 0;
+      canvasClickSuppressedUntil = 0;
       // 工具条、面包屑和按钮都由 click 委托处理。若在这里顺手启动平移，
       // 手抖 1px 就会重绘画布，把按钮从指针下面换掉，click 永远到不了。
       if (event.target.closest('.fv4-canvas-head, button, .fv4-tool, .fv4-edge-delete, [data-action="edge"]')) {
@@ -909,10 +952,11 @@
       }
       var port = event.target.closest('[data-port="out"]');
       if (port) {
-        var point = worldPoint(event);
+        var rect = cachedCanvasRect();
+        var point = worldPointIn(event, rect);
         state().beginConnect(port.getAttribute('data-node'), point.x, point.y);
         paintConnect();
-        drag = { kind: 'connect' };
+        drag = { kind: 'connect', rect: rect };
         event.preventDefault();
         return;
       }
@@ -965,7 +1009,7 @@
         );
         schedulePaint('canvas');
       } else if (drag.kind === 'connect') {
-        var point = worldPoint(event);
+        var point = worldPointIn(event, drag.rect);
         state().updateConnect(point.x, point.y);
         paintConnect();
       } else if (drag.kind === 'pan') {
@@ -985,11 +1029,11 @@
           state().connectTo(target.getAttribute('data-node'));
           state().validate();
         }
-        suppressCanvasClick = Date.now();
+        canvasClickSuppressedUntil = Date.now();
         render();
       } else if (current.kind === 'node') {
         if (!current.moved) return;
-        suppressCanvasClick = Date.now();
+        canvasClickSuppressedUntil = Date.now();
         state().validate();
         render();
       }
@@ -997,7 +1041,7 @@
     canvas.addEventListener('wheel', function (event) {
       event.preventDefault();
       if (event.ctrlKey || event.metaKey) {
-        var rect = canvasRect();
+        var rect = cachedCanvasRect();
         state().zoomAt(event.deltaY < 0 ? 1.08 : 0.93, {
           x: event.clientX - rect.left,
           y: event.clientY - rect.top
@@ -1199,6 +1243,7 @@
     });
     if (typeof global.addEventListener === 'function') {
       global.addEventListener('resize', function () {
+        canvasRectCache = null;
         if (EDITOR && EDITOR.state && EDITOR.state.mapDialog) drawMapWires();
       });
     }

@@ -196,7 +196,7 @@
     if (!box) return '';
     var issues = issueAt(state, node.id);
     var classes = ['fv4-node'];
-    if (selected(state, 'node', node.id)) classes.push('fv4-selected');
+    if (nodeSelected(state, node.id)) classes.push('fv4-selected');
     if (issues.length) classes.push('fv4-has-issue');
     if (state.run && state.run.failedNode === node.id) classes.push('fv4-failed');
     if (state.run && state.run.activeNode === node.id) classes.push('fv4-active');
@@ -597,24 +597,46 @@
     );
   }
 
+  function viewportTransform(viewport) {
+    var value = viewport || { x: 0, y: 0, zoom: 1 };
+    return (
+      'translate(' + value.x + ',' + value.y + ') scale(' + value.zoom + ')'
+    );
+  }
+
+  /// 连线预览的坐标与可见性：画布标记与就地更新共用这一份，避免两处各写一遍。
+  function connectAttrs(state) {
+    var connect = state.connect;
+    return {
+      on: !!connect,
+      x1: connect ? connect.x1 : 0,
+      y1: connect ? connect.y1 : 0,
+      x2: connect ? connect.x2 : 0,
+      y2: connect ? connect.y2 : 0
+    };
+  }
+
+  function nodeSelected(state, id) {
+    return selected(state, 'node', id);
+  }
+
   function canvas(state) {
     var graph = graphOf(state);
     var boxes = nodeBoxes(state);
-    var viewport = state.viewport || { x: 0, y: 0, zoom: 1 };
     // 连线预览始终留在 DOM 里：拖线时只改 x1/y1/x2/y2 与 on 类，
     // 不重绘整块 SVG（重绘会把指针下面的元素换掉）。
-    var connect = state.connect;
+    var connect = connectAttrs(state);
     var connectLine =
       '<line class="fv4-connect-line' +
-      (connect ? ' on' : '') +
+      (connect.on ? ' on' : '') +
       '" x1="' +
-      (connect ? connect.x1 : 0) +
+      connect.x1 +
       '" y1="' +
-      (connect ? connect.y1 : 0) +
+      connect.y1 +
       '" x2="' +
-      (connect ? connect.x2 : 0) +
+      connect.x2 +
       '" y2="' +
-      (connect ? connect.y2 : 0) +
+      connect.y2 +
       '"></line>';
     return (
       '<div class="fv4-canvas-head">' +
@@ -630,13 +652,9 @@
       '</div>' +
       '<div class="fv4-canvas-wrap">' +
       '<svg class="fv4-canvas" data-action="canvas" width="100%" height="100%">' +
-      '<g class="fv4-viewport" transform="translate(' +
-      viewport.x +
-      ',' +
-      viewport.y +
-      ') scale(' +
-      viewport.zoom +
-      ')">' +
+      '<g class="fv4-viewport" transform="' +
+      viewportTransform(state.viewport) +
+      '">' +
       (graph.edges || [])
         .map(function (edge, index) {
           return edgeSvg(state, boxes, edge, index);
@@ -1994,6 +2012,10 @@
     // 单面板快照：画布拖动/平移/缩放只需要这些，避免整页视图字符串都重建。
     canvas: canvas,
     catalog: catalogPane,
-    inspector: inspector
+    inspector: inspector,
+    // 就地更新用的同一份标记语义，避免 editor.js 重写一遍坐标/选中判断。
+    viewportTransform: viewportTransform,
+    connectAttrs: connectAttrs,
+    nodeSelected: nodeSelected
   };
 })(typeof globalThis !== 'undefined' ? globalThis : this);
