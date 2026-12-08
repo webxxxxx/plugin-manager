@@ -73,7 +73,7 @@
   linear-gradient(#eef2f8 1px, transparent 1px) 0 0/24px 24px,
   linear-gradient(90deg, #eef2f8 1px, transparent 1px) 0 0/24px 24px,
   #fbfcff; }
-.fv4-canvas { display:block; width:100%; height:100%; touch-action:none; cursor:grab; }
+.fv4-canvas { display:block; width:100%; height:100%; touch-action:none; cursor:grab; user-select:none; }
 .fv4-canvas:active { cursor:grabbing; }
 .fv4-canvas-empty { position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:8px; text-align:center; color:var(--faint); font-size:12.5px; pointer-events:none; padding:24px; }
 .fv4-canvas-empty[hidden] { display:none; }
@@ -97,7 +97,8 @@
 .fv4-edge-line { fill:none; stroke:#94a3b8; stroke-width:1.6; }
 .fv4-edge.fv4-selected .fv4-edge-line { stroke:var(--brand); stroke-width:2.4; }
 .fv4-edge-label { fill:var(--faint); font-size:10px; text-anchor:middle; }
-.fv4-connect-line { stroke:var(--brand); stroke-width:2; stroke-dasharray:6 4; }
+.fv4-connect-line { display:none; stroke:var(--brand); stroke-width:2; stroke-dasharray:6 4; }
+.fv4-connect-line.on { display:block; }
 .fv4-hint { margin:0; padding:6px 10px; border-top:1px solid var(--line-soft); color:var(--faint); font-size:11px; }
 .fv4-side { min-height:0; overflow:auto; }
 .fv4-tabs { display:flex; gap:4px; padding:8px; border-bottom:1px solid var(--line-soft); position:sticky; top:0; background:var(--surface); z-index:1; }
@@ -202,8 +203,9 @@
 .fv4-edge-delete { cursor:pointer; }
 .fv4-edge-delete circle { fill:#fff; stroke:var(--danger); stroke-width:1.6; }
 .fv4-edge-delete text { fill:var(--danger); font-size:12px; text-anchor:middle; font-weight:700; }
-.fv4-node-tools { opacity:0; transition:opacity .12s; }
-.fv4-node.fv4-selected .fv4-node-tools { opacity:1; }
+/* 未选中的节点也带操作条（点选只切类名，不重画布）；hidden 保证不可点也不可 Tab。 */
+.fv4-node-tools { opacity:0; visibility:hidden; pointer-events:none; transition:opacity .12s; }
+.fv4-node.fv4-selected .fv4-node-tools { opacity:1; visibility:visible; pointer-events:auto; }
 .fv4-tool { cursor:pointer; }
 .fv4-tool rect { fill:#fff; stroke:#d9e1ee; stroke-width:1.2; }
 .fv4-tool:hover rect { stroke:var(--brand); }

@@ -52,6 +52,10 @@ function plain(value) {
   return JSON.parse(JSON.stringify(value));
 }
 
+function countOf(text, needle) {
+  return String(text === undefined || text === null ? "" : text).split(needle).length - 1;
+}
+
 function newState() {
   const doc = new Model.FlowV4Doc();
   doc.setDocPath(["id"], "demo");
@@ -89,6 +93,46 @@ function branchGraph(state) {
 }
 
 function run() {
+  // ---- 画布快照：编辑器只重建必要的 DOM（拖动/平移不再整块重画） --------
+  {
+    const state = newState();
+    const left = state.addNode("value", 0, 0);
+    state.addNode("value", 240, 0);
+    assert.equal(
+      typeof context.FlowV4View.canvas,
+      "function",
+      "canvas fast-path export exists"
+    );
+    assert.equal(
+      state.render().canvas,
+      context.FlowV4View.canvas(state),
+      "canvas fast path matches the full render"
+    );
+    state.clearSelection();
+    let html = state.render();
+    assert.equal(
+      countOf(html.canvas, "fv4-node-tools"),
+      2,
+      "every node carries its toolbar so selection is a class toggle, not a re-render"
+    );
+    assert.ok(!html.canvas.includes("fv4-selected"), "no node is selected yet");
+    state.selectNode(left.id);
+    html = state.render();
+    assert.ok(html.canvas.includes("fv4-node fv4-selected"), "selected node gets the class");
+    assert.ok(html.canvas.includes('data-action="duplicate-node"'), "toolbar rendered for the node");
+    assert.ok(!html.canvas.includes("fv4-connect-line on"), "connect preview is hidden before dragging");
+    state.beginConnect(left.id, 10, 20);
+    assert.ok(
+      state.render().canvas.includes("fv4-connect-line on"),
+      "connect preview is shown with a class during the drag"
+    );
+    state.cancelConnect();
+    assert.ok(
+      !state.render().canvas.includes("fv4-connect-line on"),
+      "cancelled connect hides the preview line again"
+    );
+  }
+
   // ---- 验收 1：从空白画出分支+汇合图并试运行 ----------------------------
   {
     const state = newState();
@@ -1128,6 +1172,37 @@ function run() {
 }
 
 await run();
+checkEditorPaintPath();
+
+// ---- 编辑器重绘路径：指针事件不得整页重建 DOM ------------------------------
+function checkEditorPaintPath() {
+  const editorPath = process.env.FLOW_V4_EDITOR_PATH || join(DIR, "editor.js");
+  const source = readFileSync(editorPath, "utf8");
+  assert.ok(
+    source.includes("view.canvas(state())"),
+    "editor repaints the canvas through the per-pane view"
+  );
+  assert.ok(
+    source.includes("schedulePaint('canvas')"),
+    "node drags repaint the canvas at most once per frame"
+  );
+  assert.ok(
+    source.includes("schedulePaint('viewport')"),
+    "pan and zoom touch only the viewport transform"
+  );
+  assert.ok(
+    source.includes(".fv4-canvas-head, button, .fv4-tool"),
+    "canvas toolbar clicks no longer start a pan drag"
+  );
+  const start = source.indexOf("function refresh()");
+  const body = source.slice(start, source.indexOf("\n  }", start));
+  assert.ok(body.includes("schedulePaint('full')"), "change handlers defer the repaint");
+  assert.ok(!body.includes("render();"), "change handlers do not re-render synchronously");
+  assert.ok(
+    !source.includes("innerHTML = state().render().canvas"),
+    "pointer moves no longer rebuild every pane"
+  );
+}
 
 // ---- DOM 冒烟：用最小 fake DOM 跑 open/render/close，抓 editor.js 的运行时错误 ----
 await (async () => {
@@ -1265,6 +1340,101 @@ await (async () => {
   // 直接调用公开 validate 走一遍渲染路径。
   domContext.FlowV4EditorValidate();
   assert.ok(elements.fv4Canvas.innerHTML.includes("fv4-canvas"), "canvas re-rendered");
+
+  // ---- 行为：滚轮 / 点选 / 失焦 change 都按帧合并，不整页重建 ------------
+  const frames = [];
+  domContext.requestAnimationFrame = function (callback) {
+    frames.push(callback);
+    return frames.length;
+  };
+
+  // 滚轮：连续两个事件只排一帧，画布 DOM 原地不动。
+  const canvasHtml = elements.fv4Canvas.innerHTML;
+  const wheelEvent = {
+    preventDefault: function () {},
+    deltaX: 0,
+    deltaY: -1,
+    ctrlKey: false,
+    shiftKey: false,
+    clientX: 10,
+    clientY: 10
+  };
+  elements.fv4Canvas.listeners.wheel(wheelEvent);
+  elements.fv4Canvas.listeners.wheel(wheelEvent);
+  assert.equal(frames.length, 1, "wheel events coalesce into one frame");
+  assert.equal(
+    elements.fv4Canvas.innerHTML,
+    canvasHtml,
+    "wheel does not rebuild the canvas synchronously"
+  );
+  frames.shift()();
+  assert.equal(
+    elements.fv4Canvas.innerHTML,
+    canvasHtml,
+    "the viewport frame leaves the canvas DOM alone"
+  );
+
+  // 点选节点：只切类名 + 更新检查器，不重画布。
+  const clicked = instance.addNode("value");
+  instance.clearSelection();
+  domContext.FlowV4EditorValidate();
+  frames.length = 0;
+  const beforeClickCanvas = elements.fv4Canvas.innerHTML;
+  const beforeClickHead = elements.fv4Head.innerHTML;
+  elements.fv4Editor.listeners.click({
+    target: {
+      getAttribute: function (name) {
+        if (name === "data-action") return "node";
+        if (name === "data-node") return clicked.id;
+        return null;
+      },
+      closest: function (selector) {
+        return selector === "[data-action]" ? this : null;
+      }
+    }
+  });
+  assert.equal(frames.length, 1, "selecting a node schedules one frame");
+  assert.equal(
+    elements.fv4Canvas.innerHTML,
+    beforeClickCanvas,
+    "selecting a node does not rebuild the canvas synchronously"
+  );
+  assert.equal(elements.fv4Head.innerHTML, beforeClickHead, "selecting a node does not repaint the head");
+  frames.shift()();
+  assert.equal(
+    elements.fv4Canvas.innerHTML,
+    beforeClickCanvas,
+    "the selection frame leaves the canvas DOM alone"
+  );
+  assert.ok(
+    elements.fv4Inspector.innerHTML.includes("复制节点"),
+    "the selection frame updates the inspector"
+  );
+
+  // 失焦 change：先不重绘，下一帧才应用，点击不会因为按钮被换掉而丢失。
+  frames.length = 0;
+  const beforeChangeHead = elements.fv4Head.innerHTML;
+  elements.fv4Editor.listeners.change({
+    target: {
+      getAttribute: function (name) {
+        if (name === "data-action") return "set-doc";
+        if (name === "data-path") return '["version"]';
+        if (name === "data-type") return "string";
+        return null;
+      },
+      type: "text",
+      value: "9.9.9"
+    }
+  });
+  assert.equal(frames.length, 1, "a blur change schedules one frame");
+  assert.equal(
+    elements.fv4Head.innerHTML,
+    beforeChangeHead,
+    "change does not repaint synchronously"
+  );
+  frames.shift()();
+  assert.ok(elements.fv4Head.innerHTML.includes("9.9.9"), "the deferred frame applies the change");
+
   domContext.FlowV4EditorClose();
   assert.equal(elements.fv4Editor.classList.contains("hidden"), true, "close hid the shell");
   domContext.FlowV4EditorExpressionHelp(true);
@@ -1317,8 +1487,8 @@ if (process.argv.includes("--self-test")) {
   const noRestorePath = join(dir2, "interaction-no-restore.js");
   const wrongMcpPath = join(dir2, "interaction-wrong-mcp.js");
   const noTools = source.replace(
-    "    if (!selected(state, 'node', node.id)) return '';",
-    "    return '';"
+    '<g class="fv4-node-tools"',
+    '<g class="fv4-tools-off"'
   );
   if (noTools === source) throw new Error("node-tools mutation did not apply");
   const expandedDefault = source.replace(
@@ -1342,11 +1512,76 @@ if (process.argv.includes("--self-test")) {
   const noExprButton = source.replace('data-action="open-expr-dialog"', 'data-action="none"');
   if (noExprButton === source) throw new Error("expr-view mutation did not apply");
   const editorSource = readFileSync(join(DIR, "editor.js"), "utf8");
-  const noArrayFlows = editorSource.replace(
-    "Array.isArray(body) ? body : body && Array.isArray(body.flows) ? body.flows : []",
-    "body && Array.isArray(body.flows) ? body.flows : []"
-  );
-  if (noArrayFlows === editorSource) throw new Error("flow-array mutation did not apply");
+  // 编辑器重绘路径的注入用例：每项只改 editor.js 的一处，子进程必须在对应断言上红。
+  const editorMutations = [
+    {
+      file: "editor-no-array-flows.js",
+      mutation: "flow-array mutation did not apply",
+      assertion: "bare /api/v1/flows array",
+      mutate: function (text) {
+        return text.replace(
+          "Array.isArray(body) ? body : body && Array.isArray(body.flows) ? body.flows : []",
+          "body && Array.isArray(body.flows) ? body.flows : []"
+        );
+      }
+    },
+    {
+      file: "editor-no-view-fast-path.js",
+      mutation: "canvas-fast-path mutation did not apply",
+      assertion: "per-pane view",
+      mutate: function (text) {
+        return text.replace("view.canvas(state())", "view.inspector(state())");
+      }
+    },
+    {
+      file: "editor-no-drag-coalesce.js",
+      mutation: "drag-coalesce mutation did not apply",
+      assertion: "at most once per frame",
+      mutate: function (text) {
+        return text.replace("schedulePaint('canvas')", "render()");
+      }
+    },
+    {
+      file: "editor-no-viewport-coalesce.js",
+      mutation: "viewport-coalesce mutation did not apply",
+      assertion: "viewport transform",
+      mutate: function (text) {
+        return text.split("schedulePaint('viewport')").join("render()");
+      }
+    },
+    {
+      file: "editor-no-head-guard.js",
+      mutation: "head-guard mutation did not apply",
+      assertion: "canvas toolbar clicks",
+      mutate: function (text) {
+        return text.replace(
+          ".fv4-canvas-head, button, .fv4-tool",
+          ".fv4-unknown, button, .fv4-tool"
+        );
+      }
+    },
+    {
+      file: "editor-no-deferred-refresh.js",
+      mutation: "deferred-refresh mutation did not apply",
+      assertion: "defer the repaint",
+      mutate: function (text) {
+        return text.replace("schedulePaint('full')", "render()");
+      }
+    }
+  ];
+  editorMutations.forEach(function (item) {
+    const mutated = item.mutate(editorSource);
+    if (mutated === editorSource) throw new Error(item.mutation);
+    const path = join(dir2, item.file);
+    writeFileSync(path, mutated);
+    const run = spawnSync(process.execPath, [fileURLToPath(import.meta.url)], {
+      env: Object.assign({}, process.env, { FLOW_V4_EDITOR_PATH: path }),
+      encoding: "utf8"
+    });
+    if (run.status === 0 || !String(run.stderr).includes(item.assertion)) {
+      throw new Error("self-test: " + item.assertion + " still passed");
+    }
+  });
   const noPointerFilter = source.replace("if (key.charAt(0) === '$') return;", "");
   if (noPointerFilter === source) throw new Error("operator-filter mutation did not apply");
   const noExprSection = source.replace(
@@ -1374,7 +1609,6 @@ if (process.argv.includes("--self-test")) {
   const noFromPath = join(dir2, "schema-no-from.js");
   const noExprButtonPath = join(dir2, "view-no-expr-button.js");
   const noHumanAddPath = join(dir2, "view-no-human-schema.js");
-  const noArrayFlowsPath = join(dir2, "editor-no-array-flows.js");
   const noPointerFilterPath = join(dir2, "view-no-pointer-filter.js");
   const noRemoteAuthorityPath = join(dir2, "interaction-no-remote-authority.js");
   const noExprSectionPath = join(dir2, "view-no-expr-section.js");
@@ -1385,7 +1619,6 @@ if (process.argv.includes("--self-test")) {
   writeFileSync(noMapEntryPath, noMapEntry);
   writeFileSync(noExprButtonPath, noExprButton);
   writeFileSync(noHumanAddPath, noHumanAdd);
-  writeFileSync(noArrayFlowsPath, noArrayFlows);
   writeFileSync(noPointerFilterPath, noPointerFilter);
   writeFileSync(noRemoteAuthorityPath, noRemoteAuthority);
   writeFileSync(noExprSectionPath, noExprSection);
@@ -1432,10 +1665,6 @@ if (process.argv.includes("--self-test")) {
     env: Object.assign({}, process.env, { FLOW_V4_VIEW_PATH: noHumanAddPath }),
     encoding: "utf8"
   });
-  const noArrayFlowsRun = spawnSync(process.execPath, [fileURLToPath(import.meta.url)], {
-    env: Object.assign({}, process.env, { FLOW_V4_EDITOR_PATH: noArrayFlowsPath }),
-    encoding: "utf8"
-  });
   const noPointerFilterRun = spawnSync(process.execPath, [fileURLToPath(import.meta.url)], {
     env: Object.assign({}, process.env, { FLOW_V4_VIEW_PATH: noPointerFilterPath }),
     encoding: "utf8"
@@ -1455,7 +1684,10 @@ if (process.argv.includes("--self-test")) {
   if (wrongMcpRun.status === 0 || !String(wrongMcpRun.stderr).includes("mcp.call")) {
     throw new Error("self-test: a wrong mcp uses still passed");
   }
-  if (noToolsRun.status === 0 || !String(noToolsRun.stderr).includes("node tools on the canvas")) {
+  if (
+    noToolsRun.status === 0 ||
+    !String(noToolsRun.stderr).includes("every node carries its toolbar")
+  ) {
     throw new Error("self-test: missing node tools still passed");
   }
   if (
@@ -1484,12 +1716,6 @@ if (process.argv.includes("--self-test")) {
   }
   if (noHumanAddRun.status === 0 || !String(noHumanAddRun.stderr).includes("human schema add field")) {
     throw new Error("self-test: missing human schema add still passed");
-  }
-  if (
-    noArrayFlowsRun.status === 0 ||
-    !String(noArrayFlowsRun.stderr).includes("bare /api/v1/flows array")
-  ) {
-    throw new Error("self-test: an editor that drops bare array flows still passed");
   }
   if (
     noPointerFilterRun.status === 0 ||
