@@ -53,11 +53,11 @@
           esc(item.label) +
           '</small></div><div class="fv4-expr-desc">' +
           esc(item.detail) +
-          '</div><button type="button" class="fv4-expr-snippet" data-expr-example="' +
+          '</div><div class="fv4-expr-snippet" data-expr-example="' +
           esc(item.example) +
-          '" title="复制示例"><code>' +
+          '" role="button" tabindex="0" title="复制示例（右下角可拖拽放大）"><code>' +
           esc(item.example) +
-          '</code></button></div>'
+          '</code></div></div>'
         );
       }).join('') +
       '</div>';

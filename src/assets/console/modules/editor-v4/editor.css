@@ -209,7 +209,7 @@
 .fv4-expr-op code { font-family:var(--mono); color:var(--brand); font-size:12.5px; font-weight:600; }
 .fv4-expr-op small { color:var(--faint); font-size:11px; }
 .fv4-expr-desc { font-size:12px; color:var(--text); line-height:1.5; }
-.fv4-expr-snippet { display:block; width:100%; min-width:0; text-align:left; border:1px solid #e3ebf8; background:#f8fbff; border-radius:7px; padding:5px 7px; cursor:pointer; overflow:hidden; font:inherit; }
+.fv4-expr-snippet { display:block; width:100%; min-width:180px; min-height:36px; max-width:100%; max-height:420px; text-align:left; border:1px solid #e3ebf8; background:#f8fbff; border-radius:7px; padding:5px 7px; cursor:copy; overflow:auto; resize:vertical; font:inherit; }
 .fv4-expr-snippet code { display:block; font-family:var(--mono); font-size:11px; color:#33415c; white-space:normal; overflow-wrap:anywhere; word-break:break-word; }
 .fv4-expr-snippet:hover { border-color:var(--brand); background:#f2f7ff; }
 

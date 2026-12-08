@@ -587,6 +587,12 @@ function run() {
     assert.ok(html.catalog.includes('data-kind="capability"'), "capability chip");
     assert.ok(html.catalog.includes('data-kind="flow"'), "flow chip");
     assert.ok(html.catalog.includes('data-kind="mcp"'), "mcp chip");
+    assert.ok(
+      html.catalog.includes('fv4-chip on" data-action="set-kind" data-kind="node"'),
+      "node chip is selected by default"
+    );
+    state.setKind("capability");
+    html = state.render();
     assert.ok(!html.catalog.includes(">全部<"), "all chip removed");
     assert.ok(html.catalog.includes('aria-expanded="false"'), "groups start collapsed");
     assert.ok(!html.catalog.includes('data-uses="http.get@1"'), "collapsed group hides rows");
