@@ -173,33 +173,23 @@ fn check_group_calls(
                         )));
                     }
                     // `attempts` 是总派发次数：缺省/1 = 不重试，>1 才是重试。
-                    // 引擎当前不支持 subflow retry，所以加载期就拒绝，避免
-                    // 「校验通过但跑不起来」。
+                    // 写目标非幂等时不允许重试（引擎也会防御）。
                     let retries = subflow
                         .policy
                         .retry
                         .as_ref()
                         .and_then(|retry| retry.attempts)
                         .unwrap_or(1);
-                    if retries > 1 {
-                        let target = docs.get(&subflow.flow);
-                        let write = target.is_some_and(|child| {
+                    if retries > 1
+                        && docs.get(&subflow.flow).is_some_and(|child| {
                             child.contract.effect == Effect::Write && !child.contract.idempotent
-                        });
-                        let detail = if write {
-                            format!(
-                                "写子流 {} -> {} 需要幂等或关闭 retry；引擎当前不支持 subflow retry",
-                                node.id(),
-                                subflow.flow
-                            )
-                        } else {
-                            format!(
-                                "subflow {} -> {} 的 retry 归 P3；attempts={retries}",
-                                node.id(),
-                                subflow.flow
-                            )
-                        };
-                        issues.push(issue(detail));
+                        })
+                    {
+                        issues.push(issue(format!(
+                            "写子流 {} -> {} 需要幂等或关闭 retry",
+                            node.id(),
+                            subflow.flow
+                        )));
                     }
                 }
                 Node::Region(region) => walk(&region.body, group, docs, issues),

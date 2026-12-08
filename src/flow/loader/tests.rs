@@ -251,7 +251,7 @@ fn a_write_target_needs_idempotency_or_retry_zero() {
 }
 
 #[test]
-fn subflow_retry_is_rejected_until_p3() {
+fn subflow_retry_is_allowed_on_idempotent_targets() {
     let mut a = recursive_doc("a", "g", "b");
     a["graph"]["nodes"][1]["policy"] = json!({"retry": {"attempts": 2}});
     let a = parse(a);
@@ -259,6 +259,5 @@ fn subflow_retry_is_rejected_until_p3() {
     b["contract"]["effect"] = json!("write");
     b["contract"]["idempotent"] = json!(true);
     let b = parse(b);
-    let found = codes(&a, &catalog(&[a.clone(), b]));
-    assert!(found.iter().any(|code| code == "flow.recursion"));
+    assert!(validate_with_catalog(&a, &catalog(&[a.clone(), b])).is_empty());
 }

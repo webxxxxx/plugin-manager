@@ -3,7 +3,9 @@
 //! P1-C 的线性执行测试在 `tests.rs`；这里只覆盖「整张图」的行为，router 用
 //! 一个最小的 fake，绑定解析固定成功（绑定本身由 `tests.rs` 覆盖）。
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 use serde_json::{json, Value};
 
@@ -13,7 +15,7 @@ use crate::flow::doc::{Effect, FlowDoc};
 use crate::flow::engine::{run, run_with_catalog, EngineError, FlowCatalog};
 use crate::flow::event::{EventKind, NodeStarted, RunBound, RunQueued};
 use crate::flow::journal::{FsyncMode, JournalConfig, JournalLimit, JournalStore, OnExceed};
-use crate::flow::policy::{CallCache, SystemClock};
+use crate::flow::policy::{CallCache, Clock, SystemClock};
 use crate::flow::provider::{CallContext, CallError, Retry};
 use crate::flow::run::{NodeState, PauseReason, RunError, RunStatus, RunView};
 use crate::flow::runlog::{replay, RunLog};
@@ -51,6 +53,80 @@ fn flow(value: Value) -> (FlowDoc, Plan) {
     let doc = validate::parse(value).expect("doc");
     let plan = compile::compile(&doc).expect("plan");
     (doc, plan)
+}
+
+/// 父文档：一个被跳过的 task 提供 `echo@1` 绑定，子流节点挂 policy。
+fn subflow_parent(child: &str, policy: Value) -> (FlowDoc, Plan) {
+    doc(
+        json!([
+            {"id": "start", "kind": "value", "out": {}},
+            {"id": "warm", "kind": "task", "uses": "echo@1"},
+            {"id": "s", "kind": "subflow", "flow": child, "policy": policy}
+        ]),
+        json!([
+            {"from": "start", "to": "warm", "when": false},
+            {"from": "start", "to": "s"}
+        ]),
+    )
+}
+
+fn child_flow() -> FlowDoc {
+    flow(json!({
+        "ir": "flow/2.0",
+        "id": "child",
+        "version": "1.0.0",
+        "contract": {},
+        "interface": {},
+        "graph": {
+            "nodes": [{"id": "call", "kind": "task", "uses": "echo@1"}],
+            "edges": []
+        }
+    }))
+    .0
+}
+
+fn child_two_tasks() -> FlowDoc {
+    flow(json!({
+        "ir": "flow/2.0",
+        "id": "child2",
+        "version": "1.0.0",
+        "contract": {},
+        "interface": {},
+        "graph": {
+            "nodes": [
+                {"id": "a", "kind": "task", "uses": "echo@1"},
+                {"id": "b", "kind": "task", "uses": "echo@1"}
+            ],
+            "edges": [{"from": "a", "to": "b"}]
+        }
+    }))
+    .0
+}
+
+struct TestClock {
+    now: Rc<Cell<u64>>,
+}
+
+impl TestClock {
+    fn new(now: u64) -> TestClock {
+        TestClock {
+            now: Rc::new(Cell::new(now)),
+        }
+    }
+
+    fn handle(&self) -> Rc<Cell<u64>> {
+        Rc::clone(&self.now)
+    }
+}
+
+impl Clock for TestClock {
+    fn now_ms(&self) -> u64 {
+        self.now.get()
+    }
+
+    fn sleep(&self, ms: u64) {
+        self.now.set(self.now.get().saturating_add(ms));
+    }
 }
 
 fn queued(input: Value) -> RunQueued {
@@ -1175,32 +1251,80 @@ fn subflow_recursion_measure_must_decrease_across_calls() {
 }
 
 #[test]
-fn a_subflow_policy_is_rejected_before_any_event() {
-    let (doc, plan) = doc(
-        json!([{
-            "id": "call",
-            "kind": "subflow",
-            "flow": "other",
-            "policy": {"timeout_secs": 5}
-        }]),
-        json!([]),
-    );
+fn a_subflow_retries_after_failure() {
+    let (doc, plan) = subflow_parent("child", json!({"retry": {"attempts": 2}}));
+    let mut catalog = Catalog::default();
+    catalog.flows.insert("child".into(), child_flow());
     let fixture = fixture();
     let mut log = start(&fixture, Value::Null);
-    let catalog = Catalog::default();
-    let error = run_with_catalog(
+    let calls = Cell::new(0u32);
+    let mut router = FakeRouter::custom(move |_| {
+        calls.set(calls.get() + 1);
+        if calls.get() == 1 {
+            Err(CallError {
+                error: RunError {
+                    class: "boom".into(),
+                    detail: "first attempt".into(),
+                },
+                retry: Retry::Never,
+            })
+        } else {
+            Ok(json!({"ok": true}))
+        }
+    });
+    let view = run_with_catalog(
         &mut log,
         &doc,
         &plan,
-        &mut FakeRouter::ok(Value::Null),
+        &mut router,
         &mut SystemClock,
         &mut CallCache::new(),
         Some(&catalog),
         AT,
     )
-    .expect_err("subflow policy");
-    assert!(matches!(error, EngineError::Unsupported(_)));
-    assert_eq!(fixture.store.read("r-1").expect("read").events.len(), 1);
+    .expect("run");
+    assert_eq!(view.status, RunStatus::Succeeded);
+    assert_eq!(view.nodes["s"].attempts, 2);
+    let events = fixture.store.read("r-1").expect("read").events;
+    assert!(events.iter().any(|event| matches!(
+        &event.kind,
+        EventKind::NodeAttemptFailed(failed) if failed.node == "s"
+    )));
+    let first = replay(&fixture.store, "r-1.s.1.child").expect("first child");
+    assert_eq!(first.status, RunStatus::Failed);
+    let second = replay(&fixture.store, "r-1.s.2.child").expect("second child");
+    assert_eq!(second.status, RunStatus::Succeeded);
+}
+
+#[test]
+fn a_subflow_retry_exhaustion_fails_the_node() {
+    let (doc, plan) = subflow_parent("child", json!({"retry": {"attempts": 2}}));
+    let mut catalog = Catalog::default();
+    catalog.flows.insert("child".into(), child_flow());
+    let fixture = fixture();
+    let mut log = start(&fixture, Value::Null);
+    let view = run_with_catalog(
+        &mut log,
+        &doc,
+        &plan,
+        &mut FakeRouter::fail("boom"),
+        &mut SystemClock,
+        &mut CallCache::new(),
+        Some(&catalog),
+        AT,
+    )
+    .expect("run");
+    assert_eq!(view.status, RunStatus::Failed);
+    assert_eq!(view.error.as_ref().expect("error").class, "boom");
+    assert_eq!(view.nodes["s"].attempts, 2);
+    assert_eq!(
+        replay(&fixture.store, "r-1.s.1.child").expect("one").status,
+        RunStatus::Failed
+    );
+    assert_eq!(
+        replay(&fixture.store, "r-1.s.2.child").expect("two").status,
+        RunStatus::Failed
+    );
 }
 
 #[test]
@@ -1266,29 +1390,34 @@ fn a_prefixed_retry_safe_in_flight_can_resume() {
 }
 
 #[test]
-fn a_subflow_retry_is_rejected_before_any_event() {
-    let (doc, plan) = doc(
-        json!([{
-            "id": "call",
-            "kind": "subflow",
-            "flow": "other",
-            "policy": {"retry": {"attempts": 2}}
-        }]),
-        json!([]),
-    );
+fn a_subflow_timeout_cancels_the_child() {
+    let (doc, plan) = subflow_parent("child2", json!({"timeout_secs": 1}));
+    let mut catalog = Catalog::default();
+    catalog.flows.insert("child2".into(), child_two_tasks());
     let fixture = fixture();
     let mut log = start(&fixture, Value::Null);
-    let error = run_with_catalog(
+    let clock = TestClock::new(AT);
+    let handle = clock.handle();
+    let mut router = FakeRouter::custom(move |_| {
+        // 第一个 task 返回时已经超过父 subflow 的 1s deadline。
+        handle.set(handle.get().saturating_add(2_000));
+        Ok(Value::Null)
+    });
+    let mut clock = clock;
+    let view = run_with_catalog(
         &mut log,
         &doc,
         &plan,
-        &mut FakeRouter::ok(Value::Null),
-        &mut SystemClock,
+        &mut router,
+        &mut clock,
         &mut CallCache::new(),
-        Some(&Catalog::default()),
+        Some(&catalog),
         AT,
     )
-    .expect_err("subflow retry");
-    assert!(matches!(error, EngineError::Unsupported(_)));
-    assert_eq!(fixture.store.read("r-1").expect("read").events.len(), 1);
+    .expect("run");
+    assert_eq!(view.status, RunStatus::Failed);
+    assert_eq!(view.error.as_ref().expect("error").class, "timeout");
+    assert_eq!(view.nodes["s"].state, NodeState::Failed);
+    let child = replay(&fixture.store, "r-1.s.1.child2").expect("child");
+    assert_eq!(child.status, RunStatus::Cancelled);
 }
