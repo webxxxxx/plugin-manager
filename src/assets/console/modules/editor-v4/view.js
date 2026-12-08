@@ -1314,6 +1314,11 @@
       jsonAttr(['contract', 'params']) +
       '" data-type="json" placeholder=\'{"region": {"schema": {"type": "string"}}}\'>' +
       esc(jsonText(params)) +
+      '</textarea></label>' +
+      '<label class="fv4-field fv4-field-complex"><span>运行上限 contract.limits（JSON 对象）</span><textarea class="fv4-json" rows="3" data-action="set-doc" data-path="' +
+      jsonAttr(['contract', 'limits']) +
+      '" data-type="json" placeholder=\'{"max_nodes": 128, "max_depth": 8}\'>' +
+      esc(jsonText(doc.contract && doc.contract.limits !== undefined ? doc.contract.limits : {})) +
       '</textarea></label>'
     );
   }
