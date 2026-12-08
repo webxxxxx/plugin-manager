@@ -49,7 +49,11 @@
   #fbfcff; }
 .fv4-canvas { display:block; width:100%; height:100%; touch-action:none; cursor:grab; }
 .fv4-canvas:active { cursor:grabbing; }
-.fv4-canvas-empty { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; color:var(--faint); font-size:13px; pointer-events:none; }
+.fv4-canvas-empty { position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:8px; text-align:center; color:var(--faint); font-size:12.5px; pointer-events:none; padding:24px; }
+.fv4-canvas-empty[hidden] { display:none; }
+.fv4-canvas-empty strong { color:var(--muted); font-size:14px; }
+.fv4-canvas-empty span { max-width:320px; line-height:1.6; }
+.fv4-canvas-empty button { pointer-events:auto; }
 .fv4-node { cursor:grab; }
 .fv4-node .fv4-box { fill:#fff; stroke:#d9e1ee; stroke-width:1.4; }
 .fv4-node:hover .fv4-box { stroke:#b9caf3; }

@@ -596,7 +596,7 @@
       '</svg>' +
       '<div class="fv4-canvas-empty"' +
       ((graph.nodes || []).length ? ' hidden' : '') +
-      '>从上方添加节点，拖右侧端口连线</div>' +
+      '><strong>还没有节点</strong><span>从节点列表添加节点，再从右侧端口拖线到目标节点</span><button type="button" class="ghost fv4-mini" data-action="show-catalog">去添加节点</button></div>' +
       '</div>' +
       '<p class="fv4-hint">拖节点移动；从右侧端口拖到目标节点连线；滚轮缩放；Delete 删除选中；双击 region/recursion 进入 body。</p>'
     );

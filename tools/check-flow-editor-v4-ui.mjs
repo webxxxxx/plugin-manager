@@ -322,6 +322,8 @@ function run() {
     const inner = state.addNode("value");
     assert.equal(state.nodes().length, 1);
     assert.ok(state.render().canvas.includes("根图"));
+    assert.ok(state.render().canvas.includes('data-action="show-catalog"'), "empty canvas add entry");
+    assert.ok(state.render().canvas.includes("从节点列表添加节点"), "empty canvas hint");
     assert.ok(state.render().canvas.includes(region.id));
     state.leaveGraph(0);
     assert.equal(state.nodes().length, 1, "back to root");
