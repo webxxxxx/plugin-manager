@@ -1,17 +1,17 @@
-/* ---- 编排 page (#726) -----------------------------------------------------
-   flow/2.0 控制台：上面是 flow 定义清单，下面是 run 记录。页签条在列表之上，
-   插件页与编排页共用同一条 shell；daemon 答不出 /api/v1/flows 时整个页签隐藏，
-   这个文件只画页面自己的东西。 */
+/* ---- 编排 / 运行 page (#726/#793) -----------------------------------------
+   flow/2.0 控制台：编排页只有 flow 定义清单，运行记录是独立页签（运行页）。
+   两条页签在插件页之上共用同一条 shell；daemon 答不出 /api/v1/flows 时整组
+   页签隐藏，这个文件只画页面自己的东西。 */
 .topbar { flex:none; display:flex; align-items:center; gap:12px; padding:12px 28px 0; }
 .topbar .segmented { background:#f4f6fb; }
 .flow-error { flex:none; margin:14px 28px 0; padding:10px 12px; border:1px solid #f0cfcf; border-radius:10px; background:var(--danger-soft); color:#8f2f2f; font-size:12.5px; overflow-wrap:anywhere; }
-/* 这一页有两段（定义清单 + 运行记录），整页滚动；.list-card 本来是定高、
-   overflow:hidden 的 flex 列，让 tablewrap 自己 flex 会把运行记录挤出卡片底边。 */
-#flowPage { overflow-y:auto; }
-/* 没有定义时空状态也不该吃掉整页高度：运行记录还在下面。 */
-#flowPage #flowEmpty { flex:none; padding:40px 20px; }
+/* 两张列表各自整页滚动；.list-card 本来是定高、overflow:hidden 的 flex 列，
+   让 tablewrap 自己 flex 会把长列表截在卡片底边。 */
+#flowPage, #runPage { overflow-y:auto; }
+/* 没有数据时空状态也不该吃掉整页高度。 */
+#flowPage #flowEmpty, #runPage #runEmpty { flex:none; padding:40px 20px; }
 /* 表格放弃插件列表的 720px 下限、收紧单元格，行内操作始终点得到。 */
-.tablewrap.flows { flex:none; overflow:visible; }
+.tablewrap.flows, .tablewrap.runs { flex:none; overflow:visible; }
 .tablewrap.flows table { min-width:0; }
 .tablewrap.runs table { min-width:0; }
 .flow-btn { height:40px; padding:0 14px; font-size:13px; font-weight:600; }
@@ -34,11 +34,8 @@
 .flow-actions { display:flex; gap:6px; justify-content:flex-end; flex-wrap:nowrap; }
 .tag.info { background:var(--brand-soft); color:var(--brand); border-color:#d3e2ff; }
 
-/* ---- run 列表 ------------------------------------------------------------ */
-.flow-runs { margin:18px 28px 24px; border-top:1px solid var(--line-soft); padding-top:14px; }
-.flow-runs-head { display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:10px; }
-.flow-runs-head h3 { margin:0; font-size:15px; }
-.flow-run-filter { display:inline-flex; align-items:center; gap:6px; margin-left:auto; color:var(--muted); font-size:12.5px; }
+/* ---- 运行页 -------------------------------------------------------------- */
+.flow-run-filter { display:inline-flex; align-items:center; gap:6px; color:var(--muted); font-size:12.5px; white-space:nowrap; }
 .flow-run-filter select { height:32px; min-width:160px; border:1px solid var(--line); border-radius:8px; background:#fff; color:var(--text); font:inherit; font-size:12.5px; padding:0 8px; }
 .run-link { padding:0; border:0; background:none; color:var(--brand); font-family:var(--mono); font-size:12px; font-weight:650; cursor:pointer; overflow-wrap:anywhere; text-align:left; }
 .run-link:hover:not(:disabled) { background:none; border-color:transparent; text-decoration:underline; }
@@ -123,7 +120,7 @@
 .run-history-table .flow-actions { justify-content:flex-start; }
 
 @media (max-width: 760px) {
-  .flow-runs { margin:14px 16px 18px; }
+  #runPage .catalog-controls { flex-wrap:wrap; }
   .tablewrap.flows { overflow-x:auto; }
   .tablewrap.flows table { display:table; min-width:660px; }
   .tablewrap.flows td + td::before { content:none; }

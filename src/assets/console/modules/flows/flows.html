@@ -15,7 +15,6 @@
             <input class="catalog-search" id="flowQuery" type="search" placeholder="搜索编排…" autocomplete="off" aria-label="搜索编排" oninput="setFlowQuery(this.value)">
           </div>
           <button type="button" id="flowLogsOpen" class="ghost flow-log-btn" onclick="openFlowLogs()" title="查看编排日志" aria-label="查看编排日志">日志</button>
-          <button type="button" id="flowRunsClear" class="ghost flow-log-btn" onclick="clearAllRuns()" title="清空所有已结束的运行记录；运行中的记录会保留" aria-label="清空运行数据">清空数据</button>
           <span class="menu-wrap flow-add-wrap">
             <button type="button" id="flowAdd" class="catalog-upload" onclick="toggleFlowAdd(event)" aria-haspopup="menu" aria-expanded="false">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
@@ -39,27 +38,37 @@
         <p class="empty-title">还没有编排流</p>
         <p class="muted">在 flows 目录里放一份 flow/2.0 定义，刷新之后就会出现在这里。</p>
       </div>
+    </section>
 
-      <section class="flow-runs" id="flowRuns" aria-label="运行记录">
-        <div class="flow-runs-head">
-          <h3>运行</h3>
+    <section class="card list-card hidden" id="runPage">
+      <div class="flow-error" id="runError" hidden></div>
+      <div class="catalog-bar">
+        <div class="list-title">
+          <h2>运行</h2>
           <span class="count" id="runCount" hidden>0</span>
+          <span class="list-sum">按排队时间倒序，最多 200 条</span>
+        </div>
+        <div class="catalog-controls">
           <label class="flow-run-filter">按流筛选
             <select id="runFlowFilter" onchange="setRunFlowFilter(this.value)">
               <option value="">全部</option>
             </select>
           </label>
-          <button type="button" id="runRefresh" class="ghost flow-btn" onclick="refreshRuns()">刷新运行</button>
+          <button type="button" id="flowRunsClear" class="ghost flow-log-btn" onclick="clearAllRuns()" title="清空所有已结束的运行记录；运行中的记录会保留" aria-label="清空运行数据">清空数据</button>
+          <button type="button" id="runRefresh" class="catalog-refresh" onclick="refreshRuns()" title="刷新运行" aria-label="刷新运行">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+          </button>
         </div>
-        <div class="tablewrap runs" id="runTableWrap">
-          <table>
-            <thead><tr><th scope="col">运行</th><th scope="col">流</th><th scope="col">状态</th><th scope="col">暂停</th><th scope="col">节点</th><th scope="col">操作</th></tr></thead>
-            <tbody id="runRows"></tbody>
-          </table>
-        </div>
-        <div id="runEmpty" class="empty hidden">
-          <p class="empty-title">还没有运行</p>
-          <p class="muted">从上面的流点「运行」，新 run 就会出现在这里。</p>
-        </div>
-      </section>
+      </div>
+      <div class="tablewrap runs" id="runTableWrap">
+        <table>
+          <thead><tr><th scope="col">运行</th><th scope="col">流</th><th scope="col">状态</th><th scope="col">暂停</th><th scope="col">节点</th><th scope="col">操作</th></tr></thead>
+          <tbody id="runRows"></tbody>
+        </table>
+      </div>
+      <div id="runEmpty" class="empty hidden">
+        <div class="empty-art" aria-hidden="true">∅</div>
+        <p class="empty-title">还没有运行</p>
+        <p class="muted">从「编排」页点流上的「运行」，新 run 就会出现在这里。</p>
+      </div>
     </section>
