@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 use serde_json::{json, Value};
@@ -9,10 +10,15 @@ use crate::flow::validate;
 
 struct Catalog {
     flows: BTreeMap<String, FlowDoc>,
+    /// 记录 (flow, version)，用来断言 loader 把 pin 传给了 catalog。
+    seen: RefCell<Vec<(String, Option<String>)>>,
 }
 
 impl FlowCatalog for Catalog {
-    fn resolve(&self, flow: &str, _version: Option<&str>) -> Option<FlowDoc> {
+    fn resolve(&self, flow: &str, version: Option<&str>) -> Option<FlowDoc> {
+        self.seen
+            .borrow_mut()
+            .push((flow.to_string(), version.map(str::to_string)));
         self.flows.get(flow).cloned()
     }
 }
@@ -27,6 +33,7 @@ fn catalog(docs: &[FlowDoc]) -> Catalog {
             .iter()
             .map(|doc| (doc.id.clone(), doc.clone()))
             .collect(),
+        seen: RefCell::new(Vec::new()),
     }
 }
 
@@ -121,6 +128,84 @@ fn a_version_pin_must_resolve_to_its_version() {
     let mut b = recursive_doc("b", "g", "a");
     b["version"] = json!("2.0.0");
     let b = parse(b);
+    let catalog = catalog(&[a.clone(), b]);
+    let found = codes(&a, &catalog);
+    assert!(found.iter().any(|code| code == "flow.recursion"));
+    assert!(catalog
+        .seen
+        .borrow()
+        .iter()
+        .any(|(flow, version)| flow == "b" && version.as_deref() == Some("1.0.0")));
+}
+
+#[test]
+fn a_single_element_self_recursion_passes() {
+    let a = parse(recursive_doc("a", "g", "a"));
+    assert!(validate_with_catalog(&a, &catalog(&[a.clone()])).is_empty());
+}
+
+#[test]
+fn a_member_without_measure_or_max_depth_is_rejected() {
+    let a = parse(recursive_doc("a", "g", "b"));
+    let mut b = parse(recursive_doc("b", "g", "a"));
+    b.contract.recursion.as_mut().expect("decl").measure = None;
+    let found = codes(&a, &catalog(&[a.clone(), b]));
+    assert!(found.iter().any(|code| code == "flow.recursion"));
+
+    let mut b = parse(recursive_doc("b", "g", "a"));
+    b.contract.recursion.as_mut().expect("decl").max_depth = None;
+    let found = codes(&a, &catalog(&[a.clone(), b]));
+    assert!(found.iter().any(|code| code == "flow.recursion"));
+}
+
+#[test]
+fn a_member_without_output_cannot_prove_a_base_case() {
+    let a = parse(recursive_doc("a", "g", "b"));
+    let mut b = recursive_doc("b", "g", "a");
+    b["interface"] = json!({});
+    let b = parse(b);
+    let found = codes(&a, &catalog(&[a.clone(), b]));
+    assert!(found.iter().any(|code| code == "flow.recursion"));
+}
+
+#[test]
+fn a_group_call_inside_a_region_also_removes_the_container() {
+    let a = parse(recursive_doc("a", "g", "b"));
+    let mut b = recursive_doc("b", "g", "a");
+    b["graph"] = json!({
+        "nodes": [
+            {"id": "start", "kind": "value", "out": {}},
+            {"id": "wrap", "kind": "region", "mode": "sequence",
+             "body": {"nodes": [{"id": "call", "kind": "subflow", "flow": "a"}], "edges": []}},
+            {"id": "out", "kind": "value", "out": {}}
+        ],
+        "edges": [
+            {"from": "start", "to": "wrap"},
+            {"from": "wrap", "to": "out"}
+        ]
+    });
+    let b = parse(b);
+    let found = codes(&a, &catalog(&[a.clone(), b]));
+    assert!(found.iter().any(|code| code == "flow.recursion"));
+}
+
+#[test]
+fn one_group_cannot_cover_two_sccs() {
+    let mut a_value = recursive_doc("a", "g", "a");
+    a_value["graph"]["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id": "to_b", "kind": "subflow", "flow": "b"
+        }));
+    a_value["graph"]["edges"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "from": "start", "to": "to_b"
+        }));
+    let a = parse(a_value);
+    let b = parse(recursive_doc("b", "g", "b"));
     let found = codes(&a, &catalog(&[a.clone(), b]));
     assert!(found.iter().any(|code| code == "flow.recursion"));
 }

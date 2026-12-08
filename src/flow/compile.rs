@@ -77,11 +77,21 @@ fn canonicalize(doc: &mut FlowDoc) {
 }
 
 fn canonicalize_graph(graph: &mut Graph) {
+    let self_edges: BTreeSet<String> = graph
+        .edges
+        .iter()
+        .filter(|edge| edge.from == edge.to)
+        .map(|edge| edge.from.clone())
+        .collect();
     let mut normalize = Vec::new();
     for node in &mut graph.nodes {
         match node {
             Node::Recursion(recursion) => {
-                if recursion.effective_mode() == RecursionMode::Iterate {
+                // 只有存在 self-edge 时才把 until 收进 when；没有 self-edge 的
+                // 文档本身不合法，保留 until 让 validate 报错，不在哈希里静默丢弃。
+                if recursion.effective_mode() == RecursionMode::Iterate
+                    && self_edges.contains(&recursion.common.id)
+                {
                     if let Some(until) = recursion.until.take() {
                         normalize.push((recursion.common.id.clone(), until));
                     }
