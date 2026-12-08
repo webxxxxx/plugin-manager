@@ -141,7 +141,7 @@ fn a_version_pin_must_resolve_to_its_version() {
 #[test]
 fn a_single_element_self_recursion_passes() {
     let a = parse(recursive_doc("a", "g", "a"));
-    assert!(validate_with_catalog(&a, &catalog(&[a.clone()])).is_empty());
+    assert!(validate_with_catalog(&a, &catalog(std::slice::from_ref(&a))).is_empty());
 }
 
 #[test]
