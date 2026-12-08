@@ -38,6 +38,13 @@ fn flow_targets_lists_callable_capabilities() {
     assert_eq!(push["idempotent"], false);
     assert_eq!(push["stream"], false);
     assert_eq!(push["category"], "network", "{push}");
+    assert!(
+        push["version"]
+            .as_str()
+            .is_some_and(|version| !version.is_empty()),
+        "{push}"
+    );
+    assert!(push["major"].as_u64().is_some(), "{push}");
     assert!(push["inputSchema"].is_object(), "{push}");
 
     let events = rows

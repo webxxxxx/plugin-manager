@@ -1,7 +1,7 @@
 /* flow/2.0 编辑器（P2-B）的增量样式；外壳复用 editor/editor.css 的 .fe-*。 */
 .fv4-field.fv4-flagged > span { color:var(--danger); }
 .fv4-map-row.fv4-flagged { border-color:#e3b4b4; background:var(--danger-soft); }
-.fv4-body { flex:1 1 auto; min-height:0; display:grid; grid-template-columns:minmax(0,1fr) 380px; gap:10px; padding:10px 16px 14px; }
+.fv4-body { flex:1 1 auto; min-height:0; display:grid; grid-template-columns:270px minmax(0,1fr) 380px; gap:10px; padding:10px 16px 14px; }
 .fv4-canvas-pane { position:relative; min-height:0; overflow:hidden; }
 .fv4-canvas-host { position:absolute; inset:0; display:flex; flex-direction:column; }
 .fv4-canvas-head { display:flex; align-items:center; gap:8px; padding:8px 10px; border-bottom:1px solid var(--line-soft); flex-wrap:wrap; }
@@ -9,9 +9,31 @@
 .fv4-breadcrumb button { border:none; background:none; color:var(--brand); cursor:pointer; font:inherit; padding:2px 4px; border-radius:6px; }
 .fv4-breadcrumb button:hover { background:var(--brand-soft); }
 .fv4-crumb-sep { color:var(--faint); }
-.fv4-palette { margin-left:auto; display:flex; flex-wrap:wrap; gap:4px; }
-.fv4-kind { height:24px; padding:0 8px; border-radius:999px; border:1px solid #e3e9f2; background:#fff; color:#5d6a7c; font-size:11.5px; font-weight:600; cursor:pointer; }
-.fv4-kind:hover { border-color:var(--brand); color:var(--brand); background:#f7faff; }
+.fv4-left { display:flex; flex-direction:column; min-height:0; overflow:hidden; padding:0; }
+.fv4-left-body { display:flex; flex-direction:column; min-height:0; flex:1 1 auto; }
+.fv4-cat-head-bar { padding:8px; display:flex; flex-direction:column; gap:6px; border-bottom:1px solid var(--line-soft); }
+.fv4-cat-search { width:100%; border:1px solid #dfe6f1; border-radius:8px; padding:6px 8px; font:inherit; font-size:12.5px; background:#fff; }
+.fv4-cat-chips { display:flex; gap:4px; }
+.fv4-chip { flex:1 1 0; height:24px; border:1px solid #e3e9f2; border-radius:999px; background:#fff; color:#5d6a7c; font:inherit; font-size:11.5px; font-weight:600; cursor:pointer; }
+.fv4-chip.on { border-color:#b9caf3; background:var(--brand-soft); color:var(--brand); }
+.fv4-cat-body { overflow:auto; padding:6px 8px 14px; display:flex; flex-direction:column; gap:8px; }
+.fv4-cat-section { display:flex; flex-direction:column; gap:2px; }
+.fv4-cat-title { font-size:11px; color:var(--faint); font-weight:700; letter-spacing:.04em; padding:4px 6px; text-transform:uppercase; }
+.fv4-cat-head { display:flex; align-items:center; gap:4px; width:100%; border:none; background:none; padding:4px 6px; font:inherit; font-size:11.5px; font-weight:700; color:#4b5a6e; cursor:pointer; }
+.fv4-cat-head:hover { background:#f3f6fb; border-radius:8px; }
+.fv4-cat-chev { color:var(--faint); width:12px; }
+.fv4-cat-count { margin-left:auto; color:var(--faint); font-weight:600; }
+.fv4-cat-row { display:flex; align-items:center; gap:6px; border:1px solid transparent; border-radius:8px; padding:6px 8px; cursor:grab; user-select:none; }
+.fv4-cat-row:hover, .fv4-cat-row:focus-visible { border-color:#dbe5f4; background:#f7faff; outline:none; }
+.fv4-cat-main { display:flex; flex-direction:column; min-width:0; flex:1 1 auto; }
+.fv4-cat-name { font-size:12.5px; font-weight:600; color:var(--text); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.fv4-cat-desc { font-family:var(--mono); font-size:10.5px; color:var(--faint); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.fv4-cat-add { color:var(--brand); font-weight:800; padding:0 2px; }
+.fv4-cat-tag { font-size:10px; border-radius:999px; padding:1px 6px; background:#eef2f8; color:#5a6879; font-weight:600; }
+.fv4-effect-write { background:#fff2e8; color:#9a5a18; }
+.fv4-cat-empty { color:var(--faint); font-size:12px; padding:8px 6px; }
+.fv4-cat-kind .fv4-cat-desc { font-family:var(--mono); }
+.fv4-mobile-tabs { display:none; }
 .fv4-canvas-wrap { position:relative; flex:1 1 auto; min-height:0; overflow:hidden; background:
   linear-gradient(#eef2f8 1px, transparent 1px) 0 0/24px 24px,
   linear-gradient(90deg, #eef2f8 1px, transparent 1px) 0 0/24px 24px,
@@ -81,3 +103,21 @@
 .fv4-pause input, .fv4-pause select, .fv4-pause textarea { width:100%; border:1px solid #dfe6f1; border-radius:8px; padding:5px 7px; font:inherit; font-size:12.5px; background:#fff; }
 .fv4-pause textarea { font-family:var(--mono); font-size:11.5px; min-height:52px; }
 .fv4-pause .fv4-field input[type="checkbox"] { width:auto; }
+/* 窄屏：列表 / 画布 / 属性 三页签，行为与旧编辑器的 mobile tabs 一致。 */
+@media (max-width: 900px) {
+  .fv4-mobile-tabs { display:flex; gap:4px; padding:6px 10px; border-bottom:1px solid var(--line-soft); background:var(--surface); }
+  .fv4-mobile-tabs button { flex:1 1 0; height:30px; border:1px solid #e3e9f2; border-radius:8px; background:#fff; color:#5d6a7c; font:inherit; font-size:12px; cursor:pointer; }
+  .fv4-mobile-tabs button.on { border-color:#b9caf3; background:var(--brand-soft); color:var(--brand); font-weight:600; }
+  .fv4-body { display:block; padding:8px; }
+  .fv4-left, .fv4-canvas-pane, .fv4-side { display:none; min-height:0; }
+  #fv4Editor[data-mobile-tab="left"] .fv4-left { display:flex; height:calc(100vh - 170px); }
+  #fv4Editor[data-mobile-tab="canvas"] .fv4-canvas-pane { display:block; height:calc(100vh - 170px); }
+  #fv4Editor[data-mobile-tab="side"] .fv4-side { display:block; height:calc(100vh - 170px); overflow:auto; }
+}
+
+/* 选中节点/连线后的操作条；子流展开后的只读框。 */
+.fv4-tools { display:flex; flex-wrap:wrap; gap:6px; margin:0 0 10px; }
+.fv4-tools .fv4-mini { height:26px; }
+.fv4-subflow-rect { fill:#f7faff; stroke:#b9caf3; stroke-width:1.2; stroke-dasharray:4 3; }
+.fv4-subflow-title { fill:#4b6bb5; font-size:10.5px; font-weight:600; }
+.fv4-subflow-item { fill:var(--muted); font-family:var(--mono); font-size:10px; }

@@ -32,10 +32,14 @@
     if (!EDITOR) return;
     var view = state().render();
     $('fv4Head').innerHTML = view.head;
+    var catalog = $('fv4Catalog');
+    if (catalog) catalog.innerHTML = view.catalog || '';
     $('fv4Canvas').innerHTML = view.canvas;
     $('fv4Inspector').innerHTML = view.inspector;
     $('fv4Issues').innerHTML = view.issues;
     $('fv4Run').innerHTML = view.run;
+    var shell = $('fv4Editor');
+    if (shell) shell.setAttribute('data-mobile-tab', state().mobileTab || 'canvas');
     error(state().error ? state().message : '');
     var stop = $('fv4Stop');
     if (stop) stop.hidden = !state().running;
@@ -136,6 +140,12 @@
     bound = true;
     var root = $('fv4Editor');
     root.addEventListener('click', function (event) {
+      var mobileButton = event.target.closest('[data-mobile]');
+      if (mobileButton) {
+        state().setMobileTab(mobileButton.getAttribute('data-mobile'));
+        render();
+        return;
+      }
       var tabButton = event.target.closest('[data-tab]');
       if (tabButton) {
         tab('' + tabButton.getAttribute('data-tab'));
@@ -144,7 +154,13 @@
       var target = event.target.closest('[data-action]');
       if (!target) return;
       var action = target.getAttribute('data-action');
-      if (action === 'canvas') {
+      if (action === 'toggle-group') {
+        state().toggleGroup(target.getAttribute('data-group'));
+        render();
+      } else if (action === 'set-kind') {
+        state().setKind(target.getAttribute('data-kind'));
+        render();
+      } else if (action === 'canvas') {
         state().clearSelection();
         render();
       } else if (action === 'node') {
@@ -154,8 +170,20 @@
         state().selectEdge(Number(target.getAttribute('data-edge')));
         render();
       } else if (action === 'add-node') {
-        state().addNode(target.getAttribute('data-kind'));
+        var uses = target.getAttribute('data-uses');
+        if (uses) {
+          state().addFromRow({ uses: uses });
+        } else {
+          state().addNode(target.getAttribute('data-kind'));
+        }
         refresh();
+      } else if (action === 'duplicate-node') {
+        if (state().duplicateSelection()) refresh();
+      } else if (action === 'delete-selection') {
+        state().removeSelection();
+        refresh();
+      } else if (action === 'toggle-subflow') {
+        toggleSubflow(target.getAttribute('data-node'), target.getAttribute('data-flow'));
       } else if (action === 'enter-body') {
         state().enterGraph(target.getAttribute('data-node'));
         render();
@@ -361,13 +389,68 @@
     });
     canvas.addEventListener('wheel', function (event) {
       event.preventDefault();
-      var rect = canvasRect();
-      state().zoomAt(event.deltaY < 0 ? 1.08 : 0.93, {
-        x: event.clientX - rect.left,
-        y: event.clientY - rect.top
-      });
+      if (event.ctrlKey || event.metaKey) {
+        var rect = canvasRect();
+        state().zoomAt(event.deltaY < 0 ? 1.08 : 0.93, {
+          x: event.clientX - rect.left,
+          y: event.clientY - rect.top
+        });
+      } else if (event.shiftKey) {
+        state().panBy(-event.deltaY, 0);
+      } else {
+        state().panBy(-event.deltaX, -event.deltaY);
+      }
       $('fv4Canvas').innerHTML = state().render().canvas;
     }, { passive: false });
+
+    root.addEventListener('input', function (event) {
+      if (event.target && event.target.id === 'fv4Search') {
+        state().setQuery(event.target.value);
+        var catalog = $('fv4Catalog');
+        if (catalog) catalog.innerHTML = state().render().catalog;
+      }
+    });
+
+    root.addEventListener('dragstart', function (event) {
+      var row = event.target.closest('[data-uses],[data-kind]');
+      if (!row || !event.dataTransfer) return;
+      event.dataTransfer.setData('text/plain', JSON.stringify({
+        uses: row.getAttribute('data-uses') || '',
+        kind: row.getAttribute('data-kind') || 'task'
+      }));
+      event.dataTransfer.effectAllowed = 'copy';
+    });
+
+    canvas.addEventListener('dragover', function (event) {
+      event.preventDefault();
+      if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
+    });
+
+    canvas.addEventListener('drop', function (event) {
+      event.preventDefault();
+      var raw = event.dataTransfer ? event.dataTransfer.getData('text/plain') : '';
+      var payload;
+      try {
+        payload = JSON.parse(raw || '{}');
+      } catch (parseError) {
+        return;
+      }
+      var rect = canvasRect();
+      var point = state().toWorld(event.clientX - rect.left, event.clientY - rect.top);
+      state().addFromRow(payload, point.x, point.y);
+      refresh();
+    });
+
+    root.addEventListener('keydown', function (event) {
+      if (event.key !== 'Enter' && event.key !== ' ') return;
+      var row = event.target.closest ? event.target.closest('[data-action="add-node"]') : null;
+      if (!row) return;
+      event.preventDefault();
+      var uses = row.getAttribute('data-uses');
+      if (uses) state().addFromRow({ uses: uses });
+      else state().addNode(row.getAttribute('data-kind'));
+      refresh();
+    });
 
     document.addEventListener('keydown', function (event) {
       if (!EDITOR || !EDITOR.state || $('fv4Editor').classList.contains('hidden')) return;
@@ -406,6 +489,60 @@
     });
   }
 
+  function toggleSubflow(id, flow) {
+    var instance = state();
+    if (!instance) return;
+    if (!instance.subflowDocs[flow]) {
+      if (typeof global.api !== 'function') {
+        instance.setMessage('子流定义需要控制面 API', true);
+        render();
+        return;
+      }
+      global
+        .api('/api/v1/flows/' + encodeURIComponent(flow) + '/definition')
+        .then(function (record) {
+          if (!EDITOR || EDITOR.state !== instance) return;
+          instance.setSubflowDoc(flow, record && (record.definition || record));
+          instance.toggleSubflow(id);
+          render();
+        })
+        .catch(function (failure) {
+          instance.setMessage(
+            '子流加载失败：' + (failure && failure.message ? failure.message : failure),
+            true
+          );
+          render();
+        });
+      return;
+    }
+    instance.toggleSubflow(id);
+    render();
+  }
+
+  function loadCatalog(instance) {
+    var request;
+    try {
+      if (typeof global.api !== 'function') return;
+      request = global.api('/api/v1/flows/targets');
+    } catch (failure) {
+      return;
+    }
+    Promise.resolve(request)
+      .then(function (body) {
+        if (!EDITOR || EDITOR.state !== instance) return;
+        instance.setCatalog(body && Array.isArray(body.targets) ? body.targets : []);
+        render();
+      })
+      .catch(function (failure) {
+        if (!EDITOR || EDITOR.state !== instance) return;
+        instance.setMessage(
+          '能力目录加载失败：' + (failure && failure.message ? failure.message : failure),
+          true
+        );
+        render();
+      });
+  }
+
   function open(input, options) {
     var shell = $('fv4Editor');
     if (!shell) return null;
@@ -420,6 +557,7 @@
       options: options || previous || {},
       validateSeq: 0
     };
+    if (!stateInstance.catalog || !stateInstance.catalog.length) loadCatalog(stateInstance);
     shell.classList.remove('hidden');
     document.documentElement.classList.add('fe-open');
     stateInstance.validate();
@@ -429,10 +567,24 @@
 
 
 
-  function close() {
+  function close(force) {
     var shell = $('fv4Editor');
     if (!shell || shell.classList.contains('hidden')) return;
-    if (state().doc.dirty && !global.confirm('文档有未保存修改，仍要关闭？')) return;
+    if (!force && state() && state().doc.dirty) {
+      if (typeof global.confirmAction === 'function') {
+        global
+          .confirmAction({
+            title: '放弃未保存的改动？',
+            message: '有未保存的改动，关闭编辑器会丢掉这些改动。',
+            confirmLabel: '放弃并关闭'
+          })
+          .then(function (ok) {
+            if (ok) close(true);
+          });
+        return;
+      }
+      if (!global.confirm('文档有未保存修改，仍要关闭？')) return;
+    }
     shell.classList.add('hidden');
     document.documentElement.classList.remove('fe-open');
     if (state()) state().stopRun();
