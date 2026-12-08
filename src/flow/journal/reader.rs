@@ -71,27 +71,6 @@ pub struct JournalRead {
     pub tail_dropped_bytes: u64,
 }
 
-impl JournalRead {
-    /// 已读取的最后一个 seq（没有事件时等于 snapshot 的 seq，或 0）。
-    pub fn last_seq(&self) -> u64 {
-        self.events
-            .last()
-            .map(|event| event.seq)
-            .or_else(|| self.snapshot.as_ref().map(|snapshot| snapshot.seq))
-            .unwrap_or(0)
-    }
-
-    /// snapshot 之后的事件，供恢复/重放从状态继续。
-    pub fn events_after_snapshot(&self) -> impl Iterator<Item = &Event> {
-        let seq = self
-            .snapshot
-            .as_ref()
-            .map(|snapshot| snapshot.seq)
-            .unwrap_or(0);
-        self.events.iter().filter(move |event| event.seq > seq)
-    }
-}
-
 /// 读一条 run 的完整 journal。没有 meta 与 segment 时返回 [`Error::NotFound`]；
 /// 有 segment 但没有 meta 视为损坏（compact 删过旧段后，没有 meta 无法解释缺口）。
 pub(super) fn read(root: &Path, run: &str) -> Result<JournalRead, Error> {
@@ -242,7 +221,10 @@ pub(super) fn validate_meta(path: &Path, run: &str, meta: &Meta) -> Result<(), E
         detail,
     };
     if meta.v != JOURNAL_SCHEMA {
-        return Err(bad(format!("schema version {}, expected {SCHEMA}", meta.v)));
+        return Err(bad(format!(
+            "schema version {}, expected {JOURNAL_SCHEMA}",
+            meta.v
+        )));
     }
     if meta.run != run {
         return Err(Error::RunMismatch {

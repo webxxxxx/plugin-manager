@@ -38,11 +38,6 @@ impl JournalStore {
         }
     }
 
-    #[cfg(test)]
-    pub fn root(&self) -> &Path {
-        &self.root
-    }
-
     /// 打开一条 run 的写入端；没有 journal 时建立 meta 与第一段。
     pub fn writer(&self, run: &str) -> Result<JournalWriter, Error> {
         valid_run_id(run)?;
@@ -147,63 +142,6 @@ impl JournalStore {
     pub fn read(&self, run: &str) -> Result<super::JournalRead, Error> {
         reader::read(&self.root, run)
     }
-
-    /// 启动恢复用：列出根目录下所有有 journal 的 run id（按名字排序）。
-    ///
-    /// 只认 `<run>.journal.*` 文件名；meta 损坏也照样列出来，由调用方决定
-    /// 记日志还是跳过，扫描本身不吞掉现场。
-    pub fn runs(&self) -> Vec<String> {
-        let Ok(entries) = fs::read_dir(&self.root) else {
-            return Vec::new();
-        };
-        let mut runs = Vec::new();
-        for entry in entries.flatten() {
-            let name = entry.file_name();
-            let Some(name) = name.to_str() else {
-                continue;
-            };
-            let Some(rest) = name.strip_suffix(".journal.meta") else {
-                continue;
-            };
-            if !rest.is_empty() && !runs.contains(&rest.to_string()) {
-                runs.push(rest.to_string());
-            }
-        }
-        runs.sort();
-        runs
-    }
-
-    /// 删除一条 run 的全部 journal 文件（meta、各 segment、snapshot）。
-    ///
-    /// 只在调用方已经决定丢掉这条 run 的记录时使用（flow.run.delete /
-    /// flow.runs.clear，以及记录已被 retention 删掉的终态孤儿）；否则下一次
-    /// 启动会把记录重建回来。
-    pub fn remove(&self, run: &str) -> Result<bool, Error> {
-        super::remove_run_files(&self.root, run)
-    }
-
-    /// 删除启动时残留的 `.tmp` 文件（原子写失败或进程崩溃留下的）。
-    /// 只应在没有 writer 的启动阶段调用。
-    pub fn cleanup_tmp(&self) -> Result<usize, Error> {
-        let entries = match fs::read_dir(&self.root) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(0),
-            Err(error) => return Err(Error::Io(error)),
-        };
-        let mut removed = 0;
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().and_then(|ext| ext.to_str()) != Some("tmp") {
-                continue;
-            }
-            match fs::remove_file(&path) {
-                Ok(()) => removed += 1,
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => return Err(Error::Io(error)),
-            }
-        }
-        Ok(removed)
-    }
 }
 
 /// 一条 run 的 journal 写入端。所有错误都必须由调用方 fail closed。
@@ -232,34 +170,6 @@ pub struct JournalWriter {
 impl JournalWriter {
     pub fn next_seq(&self) -> u64 {
         self.next_seq
-    }
-
-    pub fn segment_first(&self) -> u64 {
-        self.segment_first
-    }
-
-    pub fn snapshot_seq(&self) -> u64 {
-        self.snapshot_seq
-    }
-
-    #[cfg(test)]
-    pub fn events(&self) -> u64 {
-        self.events
-    }
-
-    #[cfg(test)]
-    pub fn bytes(&self) -> u64 {
-        self.bytes
-    }
-
-    pub fn is_poisoned(&self) -> bool {
-        self.poisoned
-    }
-
-    /// 是否有未 fsync 的写入；测试用来区分 event/tick 的提交点。
-    #[cfg(test)]
-    pub fn is_dirty(&self) -> bool {
-        self.dirty
     }
 
     /// 追加一条事件，返回带着 seq/at 的完整事件（调用方用它更新投影）。

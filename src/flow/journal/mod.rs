@@ -14,11 +14,10 @@
 //! 读取时忽略；`seq` 缺号说明有 compact 没解释的缺口，读取在缺口前截断并把
 //! [`Gap`] 交给调用方。meta 损坏时 fail closed。
 //!
-//! P1-A 进行中：执行循环与 SSE 接线还在同一张票的后续提交里，接入前非 test
-//! 构建允许暂时未用；接线完成后删除这条豁免。
+//! v4 引擎在 P4 接控制面之前没有二进制调用方（调用方是 `engine`/`feed`/
+//! `runlog` 与测试）；看到这条豁免时说明仓库还没到 P4。
 
 use std::fmt;
-use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -163,37 +162,4 @@ pub(super) fn snapshot_path(root: &Path, run: &str, seq: u64) -> PathBuf {
 
 pub(super) fn segment_path(root: &Path, run: &str, first_seq: u64) -> PathBuf {
     root.join(format!("{run}.journal.{first_seq}.jsonl"))
-}
-
-/// 删除一条 run 的全部 journal 文件（meta、各 segment、snapshot）。
-///
-/// 记录被 retention 删掉时由 store 一并调用；调用方负责确认这条 run 已经
-/// 不需要恢复。
-pub(crate) fn remove_run_files(root: &Path, run: &str) -> Result<bool, Error> {
-    valid_run_id(run)?;
-    let Ok(entries) = fs::read_dir(root) else {
-        return Ok(false);
-    };
-    let mut removed = false;
-    let meta = format!("{run}.journal.meta");
-    let segment = format!("{run}.journal.");
-    let snapshot = format!("{run}.snapshot.");
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let Some(name) = name.to_str() else {
-            continue;
-        };
-        let ours = name == meta
-            || (name.starts_with(&segment) && name.ends_with(".jsonl"))
-            || (name.starts_with(&snapshot) && name.ends_with(".json"));
-        if !ours {
-            continue;
-        }
-        match fs::remove_file(entry.path()) {
-            Ok(()) => removed = true,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(Error::Io(error)),
-        }
-    }
-    Ok(removed)
 }

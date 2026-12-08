@@ -177,21 +177,28 @@ pub fn apply(view: &mut RunView, event: &Event) -> Result<(), ProjectionError> {
                 event: "run.queued",
             })
         }
-        EventKind::RunStarted => transition(view, RunStatus::Queued, RunStatus::Running)?,
+        EventKind::RunStarted => {
+            transition(view, RunStatus::Queued, RunStatus::Running, "run.started")?
+        }
         EventKind::RunPaused(paused) => {
-            transition(view, RunStatus::Running, RunStatus::Paused)?;
+            transition(view, RunStatus::Running, RunStatus::Paused, "run.paused")?;
             view.pause_reason = Some(paused.reason);
             view.wait_id = paused.wait_id.clone();
             view.deadline = paused.deadline.clone();
         }
         EventKind::RunResumed => {
-            transition(view, RunStatus::Paused, RunStatus::Running)?;
+            transition(view, RunStatus::Paused, RunStatus::Running, "run.resumed")?;
             view.pause_reason = None;
             view.wait_id = None;
             view.deadline = None;
         }
         EventKind::RunSucceeded(succeeded) => {
-            transition(view, RunStatus::Running, RunStatus::Succeeded)?;
+            transition(
+                view,
+                RunStatus::Running,
+                RunStatus::Succeeded,
+                "run.succeeded",
+            )?;
             ensure_no_in_flight(view)?;
             view.output = succeeded.output.clone();
         }
@@ -213,6 +220,7 @@ pub fn apply(view: &mut RunView, event: &Event) -> Result<(), ProjectionError> {
                     event: "run.cancelled",
                 });
             }
+            ensure_no_in_flight(view)?;
             view.status = RunStatus::Cancelled;
             if let Some(reason) = &cancelled.reason {
                 view.error = Some(RunError {
@@ -273,15 +281,11 @@ pub fn apply(view: &mut RunView, event: &Event) -> Result<(), ProjectionError> {
         }
         EventKind::NodeSkipped(skipped) => {
             require_running(view, "node.skipped")?;
-            if view
-                .nodes
-                .get(&skipped.node)
-                .is_some_and(|node| node.state == NodeState::Started)
-            {
+            if view.nodes.contains_key(&skipped.node) {
                 return Err(ProjectionError::Node {
                     node: skipped.node.clone(),
                     event: "node.skipped",
-                    detail: "已经开始的节点不能跳过".into(),
+                    detail: "节点已经出现过，不能再标记跳过".into(),
                 });
             }
             view.nodes.insert(
@@ -302,11 +306,16 @@ pub fn apply(view: &mut RunView, event: &Event) -> Result<(), ProjectionError> {
     Ok(())
 }
 
-fn transition(view: &mut RunView, from: RunStatus, to: RunStatus) -> Result<(), ProjectionError> {
+fn transition(
+    view: &mut RunView,
+    from: RunStatus,
+    to: RunStatus,
+    event: &'static str,
+) -> Result<(), ProjectionError> {
     if view.status != from {
         return Err(ProjectionError::Unexpected {
             status: view.status,
-            event: "run.state",
+            event,
         });
     }
     view.status = to;

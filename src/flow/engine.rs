@@ -14,6 +14,7 @@ use super::compile::Plan;
 use super::doc::{EdgeOn, FlowDoc, Node, Policy};
 use super::event::{EventKind, NodeFailed, NodeStarted, NodeSucceeded, RunFailed, RunSucceeded};
 use super::expr::{self, Expr, Scope};
+use super::journal::Boundary;
 use super::run::{NodeState, PauseReason, RunError, RunStatus, RunView};
 use super::runlog::{LogError, RunLog};
 
@@ -102,6 +103,11 @@ pub fn run<R: CapabilityRouter>(
         }
     }
 
+    if !doc.contract.params.is_empty() {
+        return Err(EngineError::Unsupported(
+            "P1-A 不计算 contract.params；带参数的文档归 P1-C".into(),
+        ));
+    }
     let input = log.view().input.clone().unwrap_or(Value::Null);
     let params = json!({});
     let mut outputs: BTreeMap<String, Value> = log
@@ -133,6 +139,8 @@ pub fn run<R: CapabilityRouter>(
             }),
             epoch_ms,
         )?;
+        // intent 必须先落盘再产生副作用（ADR-0055）；否则崩在调用中会丢证据。
+        log.commit()?;
         match execute(node, &input, &params, doc, &outputs, router) {
             Ok(output) => {
                 log.append(
@@ -143,6 +151,14 @@ pub fn run<R: CapabilityRouter>(
                     }),
                     epoch_ms,
                 )?;
+                match log.boundary(epoch_ms)? {
+                    Boundary::Continue | Boundary::Compacted { .. } => {}
+                    Boundary::Paused(_) | Boundary::Failed(_) => {
+                        return Err(EngineError::Unsupported(
+                            "journal 达到上限；retention 策略归 P4".into(),
+                        ))
+                    }
+                }
                 outputs.insert(id.clone(), output);
             }
             Err(error) => {

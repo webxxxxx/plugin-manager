@@ -1,4 +1,7 @@
-//! journal 移植后的行为测试（#720）：append/read、重开、compact 与截断标记。
+//! journal 移植后的行为测试（#720）：append/read、重开、compact、截断与失败路径。
+
+use std::fs;
+use std::io::Write as _;
 
 use serde_json::json;
 
@@ -150,4 +153,89 @@ fn unsafe_run_ids_are_rejected() {
         Err(Error::InvalidRunId(_))
     ));
     assert!(matches!(store.writer(""), Err(Error::InvalidRunId(_))));
+}
+
+fn segment_file(dir: &TempDir, run: &str, first_seq: u64) -> std::path::PathBuf {
+    dir.0.join(format!("{run}.journal.{first_seq}.jsonl"))
+}
+
+fn big_queued() -> EventKind {
+    EventKind::RunQueued(RunQueued {
+        flow: "demo".into(),
+        version: "1.0.0".into(),
+        input: Some(json!("x".repeat(70 * 1024))),
+        trigger: None,
+        bindings: None,
+    })
+}
+
+#[test]
+fn an_oversized_event_is_rejected() {
+    let dir = TempDir::new();
+    let store = JournalStore::new(&dir.0, paused());
+    let mut writer = store.writer("r-1").expect("writer");
+    let error = writer.append(big_queued(), AT).expect_err("too large");
+    assert!(matches!(error, Error::EventTooLarge { .. }));
+}
+
+#[test]
+fn a_corrupt_segment_line_is_reported() {
+    let dir = TempDir::new();
+    let store = JournalStore::new(&dir.0, paused());
+    let mut writer = store.writer("r-1").expect("writer");
+    writer.append(queued(), AT).expect("append");
+    writer.commit().expect("commit");
+    let mut file = fs::OpenOptions::new()
+        .append(true)
+        .open(segment_file(&dir, "r-1", 1))
+        .expect("open");
+    file.write_all(b"{not json}\n").expect("write");
+    drop(file);
+    let error = store.read("r-1").expect_err("corrupt");
+    assert!(matches!(error, Error::Corrupt { .. }));
+}
+
+#[test]
+fn a_broken_meta_is_reported() {
+    let dir = TempDir::new();
+    let store = JournalStore::new(&dir.0, paused());
+    let mut writer = store.writer("r-1").expect("writer");
+    writer.append(queued(), AT).expect("append");
+    writer.commit().expect("commit");
+    fs::write(dir.0.join("r-1.journal.meta"), b"not json").expect("write meta");
+    let error = store.read("r-1").expect_err("meta");
+    assert!(matches!(error, Error::Meta { .. }));
+}
+
+#[test]
+fn an_event_of_another_run_is_reported() {
+    let dir = TempDir::new();
+    let store = JournalStore::new(&dir.0, paused());
+    let mut writer = store.writer("r-1").expect("writer");
+    writer.append(queued(), AT).expect("append");
+    writer.commit().expect("commit");
+    let path = segment_file(&dir, "r-1", 1);
+    let text = fs::read_to_string(&path).expect("read");
+    fs::write(
+        &path,
+        text.replace("\"run_id\":\"r-1\"", "\"run_id\":\"r-2\""),
+    )
+    .expect("write");
+    let error = store.read("r-1").expect_err("mismatch");
+    assert!(matches!(error, Error::RunMismatch { .. }));
+}
+
+#[test]
+fn a_sequence_gap_is_reported() {
+    let dir = TempDir::new();
+    let store = JournalStore::new(&dir.0, paused());
+    let mut writer = store.writer("r-1").expect("writer");
+    writer.append(queued(), AT).expect("append");
+    writer.append(started(), AT).expect("append");
+    writer.commit().expect("commit");
+    let path = segment_file(&dir, "r-1", 1);
+    let text = fs::read_to_string(&path).expect("read");
+    fs::write(&path, text.replacen("\"seq\":2", "\"seq\":5", 1)).expect("write");
+    let read = store.read("r-1").expect("read");
+    assert_eq!(read.gap.map(|gap| (gap.from, gap.to)), Some((2, 4)));
 }
