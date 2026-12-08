@@ -33,7 +33,7 @@ use serde_json::{json, Map, Value};
 use super::binding::{self, Bindings, ResolvedBinding};
 use super::compile::{compile, Plan};
 use super::doc::{
-    Edge, EdgeOn, FlowDoc, Graph, HumanNode, Join, Node, OnError, OnTimeout, RecursionDecl,
+    Edge, EdgeOn, Effect, FlowDoc, Graph, HumanNode, Join, Node, OnError, OnTimeout, RecursionDecl,
     RecursionMode, RecursionNode, RegionMode, RegionNode, SubflowNode, TaskNode, WaitFor, WaitNode,
 };
 use super::event::{
@@ -532,6 +532,7 @@ fn execute<R: CapabilityRouter>(
         recursion: None,
         event_prefix: None,
         cancel: env.cancel.clone(),
+        deadline_ms: None,
         iterative_depth: 0,
     };
     let seed = seed_from_view(engine.log.view());
@@ -991,18 +992,12 @@ fn prepare_graph(
                 prepare_graph(&recursion.body, resolved, catalog, true, nodes)?;
             }
             Node::Subflow(subflow) => {
-                if subflow.policy.timeout_secs.is_some()
-                    || subflow.policy.cache.is_some()
+                if subflow.policy.cache.is_some()
                     || subflow.policy.gate
                     || subflow.policy.stream.is_some()
-                    || subflow
-                        .policy
-                        .retry
-                        .as_ref()
-                        .is_some_and(|retry| retry.attempts.unwrap_or(1) > 1)
                 {
                     return Err(EngineError::Unsupported(format!(
-                        "subflow policy（节点 {}）的 timeout/retry 归 #732；cache/gate/stream 在加载期拒绝",
+                        "subflow policy（节点 {}）只允许 timeout/retry；cache/gate/stream 在加载期拒绝",
                         subflow.common.id
                     )));
                 }
@@ -1081,6 +1076,8 @@ struct Engine<'a, R: CapabilityRouter> {
     event_prefix: Option<String>,
     /// 协作式取消令牌；派发边界检查。
     cancel: Option<Cancel>,
+    /// 子 run 的协作式 deadline（父 subflow 的 timeout）；派发边界检查。
+    deadline_ms: Option<u64>,
     /// 当前在 map/loop/recurse body 里的嵌套深度；迭代 body 不能复用
     /// 上一次执行的节点结果（同一节点会在下一轮重新派发）。
     iterative_depth: u32,
@@ -1089,6 +1086,13 @@ struct Engine<'a, R: CapabilityRouter> {
 impl<'a, R: CapabilityRouter> Engine<'a, R> {
     fn cancelled(&self) -> bool {
         self.cancel.as_ref().is_some_and(Cancel::is_cancelled)
+    }
+
+    /// 子 run 的 deadline 到点：派发边界检查，返回 `Cancelled` 由调用方写
+    /// `run.cancelled`（reason 由父节点区分 timeout/cancelled）。
+    fn timed_out(&self) -> bool {
+        self.deadline_ms
+            .is_some_and(|deadline| self.clock.now_ms() >= deadline)
     }
 
     fn pause(
@@ -1229,7 +1233,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
         let mut partial = false;
 
         loop {
-            if self.cancelled() {
+            if self.cancelled() || self.timed_out() {
                 return Err(EngineError::Cancelled);
             }
             let mut progressed = false;
@@ -2030,36 +2034,6 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
         admission: Value,
     ) -> Result<NodeOutput, NodeError> {
         let id = subflow.common.id.clone();
-        let attempt = self.start_node(&id, admission)?;
-        match self.drive_subflow(subflow, frame, nodes, attempt) {
-            Ok(child) => {
-                let value = match &subflow.output {
-                    Some(mapping) => eval(mapping, frame, nodes, Some(&child.value))?,
-                    None => child.value,
-                };
-                self.succeed_node(&id, attempt, value.clone())?;
-                Ok(NodeOutput {
-                    value,
-                    partial: child.partial,
-                })
-            }
-            Err(NodeError::Run(failure)) => {
-                self.fail_node(&id, attempt, failure.clone())?;
-                Err(NodeError::Run(failure))
-            }
-            Err(NodeError::Fatal(error)) => Err(NodeError::Fatal(error)),
-            // 子流目标含暂停节点的文档在 run 起点已拒绝；这里防御性透传。
-            Err(NodeError::Paused) => Err(NodeError::Paused),
-        }
-    }
-
-    fn drive_subflow(
-        &mut self,
-        subflow: &SubflowNode,
-        frame: &Frame,
-        nodes: &BTreeMap<String, Value>,
-        attempt: u32,
-    ) -> Result<NodeOutput, NodeError> {
         let Some(catalog) = self.catalog else {
             return Err(NodeError::Fatal(EngineError::Unsupported(
                 "subflow 需要 FlowCatalog；P4 接控制面".into(),
@@ -2073,6 +2047,119 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
                     detail: format!("找不到 flow {}", subflow.flow),
                 })
             })?;
+        let attempts = subflow
+            .policy
+            .retry
+            .as_ref()
+            .and_then(|retry| retry.attempts)
+            .map(u32::from)
+            .unwrap_or(1)
+            .max(1);
+        let backoff = subflow
+            .policy
+            .retry
+            .as_ref()
+            .and_then(|retry| retry.backoff_ms)
+            .unwrap_or(0);
+        let timeout_ms = subflow
+            .policy
+            .timeout_secs
+            .map(|secs| secs.saturating_mul(1_000));
+        // 写目标非幂等时不允许重试；加载期也会拒绝，这里防御。
+        if attempts > 1
+            && child_doc.contract.effect == Effect::Write
+            && !child_doc.contract.idempotent
+        {
+            let failure = RunError {
+                class: "implementation_error".into(),
+                detail: format!("非幂等写子流 {} 不能重试", child_doc.id),
+            };
+            let attempt = self.start_node(&id, admission)?;
+            self.fail_node(&id, attempt, failure.clone())?;
+            return Err(NodeError::Run(failure));
+        }
+        // attempts 是总派发次数；恢复后续跑时从已有的 attempts 接着算。
+        let existing = self.node_attempts(&id);
+        let total = attempts.max(existing + 1);
+        let mut remaining = total - existing;
+        while remaining > 0 {
+            remaining -= 1;
+            let attempt = self.start_node(&id, admission.clone())?;
+            let deadline = timeout_ms.map(|timeout| self.clock.now_ms().saturating_add(timeout));
+            let outcome = self.drive_subflow(&child_doc, subflow, frame, nodes, attempt, deadline);
+            let failure = match outcome {
+                Ok(child) => {
+                    let timed_out =
+                        deadline.is_some_and(|deadline| self.clock.now_ms() >= deadline);
+                    if !timed_out {
+                        let value = match &subflow.output {
+                            Some(mapping) => eval(mapping, frame, nodes, Some(&child.value))?,
+                            None => child.value,
+                        };
+                        self.succeed_node(&id, attempt, value.clone())?;
+                        return Ok(NodeOutput {
+                            value,
+                            partial: child.partial,
+                        });
+                    }
+                    timeout_failure(&id, deadline)
+                }
+                Err(NodeError::Run(failure)) => failure,
+                Err(NodeError::Fatal(error)) => return Err(NodeError::Fatal(error)),
+                Err(NodeError::Paused) => return Err(NodeError::Paused),
+            };
+            if remaining > 0 {
+                self.attempt_failed(&id, attempt, &failure, backoff)?;
+                self.clock.sleep(backoff);
+                continue;
+            }
+            self.fail_node(&id, attempt, failure.clone())?;
+            return Err(NodeError::Run(failure));
+        }
+        Err(NodeError::Run(RunError {
+            class: "implementation_error".into(),
+            detail: format!("subflow {id} 的重试循环没有执行"),
+        }))
+    }
+
+    fn node_attempts(&self, id: &str) -> u32 {
+        let event = self.event_id(id);
+        self.log
+            .view()
+            .nodes
+            .get(&event)
+            .map(|node| node.attempts)
+            .unwrap_or(0)
+    }
+
+    fn attempt_failed(
+        &mut self,
+        id: &str,
+        attempt: u32,
+        error: &RunError,
+        retry_in_ms: u64,
+    ) -> Result<(), NodeError> {
+        self.log.append(
+            EventKind::NodeAttemptFailed(NodeAttemptFailed {
+                node: self.event_id(id),
+                attempt,
+                error: error.clone(),
+                retry_in_ms,
+            }),
+            self.epoch_ms,
+        )?;
+        Ok(())
+    }
+
+    fn drive_subflow(
+        &mut self,
+        child_doc: &FlowDoc,
+        subflow: &SubflowNode,
+        frame: &Frame,
+        nodes: &BTreeMap<String, Value>,
+        attempt: u32,
+        deadline: Option<u64>,
+    ) -> Result<NodeOutput, NodeError> {
         let input = eval(&subflow.input, frame, nodes, None)?;
         // child run id 必须标识「父 run + 父节点 + attempt」，重试/恢复才会
         // 拿到新 id，而不会撞上上一轮留下的 child journal。
@@ -2083,10 +2170,10 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
             attempt,
             child_doc.id
         );
-        let recursion = self.subflow_recursion(&child_doc, &input)?;
+        let recursion = self.subflow_recursion(child_doc, &input)?;
         drive_child(
             self.log.store(),
-            child_doc,
+            child_doc.clone(),
             input,
             run_id,
             &mut *self.router,
@@ -2095,6 +2182,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
             self.catalog,
             &self.resolved,
             recursion,
+            deadline,
             self.epoch_ms,
         )
     }
@@ -2270,6 +2358,7 @@ fn drive_child<R: CapabilityRouter>(
     catalog: Option<&dyn FlowCatalog>,
     resolved: &BTreeMap<String, ResolvedBinding>,
     recursion: Option<RecursionCtx>,
+    deadline: Option<u64>,
     epoch_ms: u64,
 ) -> Result<NodeOutput, NodeError> {
     if !doc.contract.params.is_empty() {
@@ -2326,9 +2415,10 @@ fn drive_child<R: CapabilityRouter>(
         recursion,
         event_prefix: None,
         cancel: None,
+        deadline_ms: deadline,
         iterative_depth: 0,
     };
-    let result = engine.run_graph(
+    let result = match engine.run_graph(
         &doc,
         &prepared,
         &doc.graph,
@@ -2336,7 +2426,30 @@ fn drive_child<R: CapabilityRouter>(
         &frame,
         &BTreeMap::new(),
         &Seed::default(),
-    )?;
+    ) {
+        Ok(result) => result,
+        Err(EngineError::Cancelled) => {
+            let timed_out = deadline.is_some_and(|deadline| engine.clock.now_ms() >= deadline);
+            let reason = if timed_out { "timeout" } else { "cancelled" };
+            engine.log.append(
+                EventKind::RunCancelled(RunCancelled {
+                    reason: Some(reason.into()),
+                }),
+                epoch_ms,
+            )?;
+            engine.log.commit()?;
+            let failure = if timed_out {
+                timeout_failure(&run_id, deadline)
+            } else {
+                RunError {
+                    class: "cancelled".into(),
+                    detail: format!("子 run {run_id} 已取消"),
+                }
+            };
+            return Err(NodeError::Run(failure));
+        }
+        Err(error) => return Err(NodeError::Fatal(error)),
+    };
     if result.paused {
         // 子 run 的暂停没有跨 run 传播；目标 flow 里含暂停节点在父 run 起点
         // 已被拒绝，走到这里说明文档在 run 中途变了，按基础设施错误处理。
@@ -2740,6 +2853,17 @@ fn frame_object(input: &Value, output: Option<&Value>, depth: u32, measure: Opti
         map.insert("measure".into(), Value::from(measure));
     }
     Value::Object(map)
+}
+
+/// 子 run deadline 到点时的父节点失败。
+fn timeout_failure(node: &str, deadline: Option<u64>) -> RunError {
+    RunError {
+        class: "timeout".into(),
+        detail: format!(
+            "节点 {node} 在 deadline {} 之后仍未完成",
+            deadline.unwrap_or_default()
+        ),
+    }
 }
 
 /// recursion body 内的事件 id：`<prefix>/<id>`；没有帧前缀时保持原 id。
