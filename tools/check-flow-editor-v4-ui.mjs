@@ -387,6 +387,40 @@ function run() {
     assert.notEqual(left.y, right.y, "parallel branches do not overlap");
     assert.ok(join.x > left.x, "join is after both branches");
     assert.equal(join.y, fetch.y, "single-node layers are vertically centred");
+    assert.ok(state.render().canvas.includes('data-action="center-graph"'), "canvas has 定位");
+    assert.ok(state.render().canvas.includes('data-action="reload-flow"'), "canvas has 刷新");
+
+    // 长链按视口宽度换行，不拉成一条屏幕外的直线。
+    const chain = newState();
+    let previous = null;
+    for (let index = 0; index < 9; index += 1) {
+      const node = chain.addNode("value");
+      if (previous) {
+        chain.beginConnect(previous, 0, 0);
+        chain.connectTo(node.id);
+      }
+      previous = node.id;
+    }
+    chain.arrangeGraph({ width: 900, height: 600 });
+    const chainPositions = chain.nodes().map(function (node) {
+      return plain(chain.nodePosition(node.id));
+    });
+    assert.ok(
+      new Set(chainPositions.map(function (position) { return position.y; })).size > 1,
+      "a long chain wraps to multiple rows"
+    );
+    assert.ok(
+      Math.max.apply(null, chainPositions.map(function (position) { return position.x; })) <= 40 + 2 * 260,
+      "arranged columns fit the viewport width"
+    );
+    chain.fitViewport(900, 600);
+    const viewport = chain.viewport;
+    chainPositions.forEach(function (position) {
+      const screenX = position.x * viewport.zoom + viewport.x;
+      const screenY = position.y * viewport.zoom + viewport.y;
+      assert.ok(screenX >= 0 && screenX <= 900, "fitted node x inside viewport");
+      assert.ok(screenY >= 0 && screenY <= 600, "fitted node y inside viewport");
+    });
   }
 
   // ---- 8 种节点表单 / wait / 表达式模式 / 输出字段选择 --------------------

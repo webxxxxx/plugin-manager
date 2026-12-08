@@ -543,13 +543,22 @@
 
   /// 画布「整理」：按 DAG 分层（Kahn）。并行的同层节点纵向居中，汇合节点
   /// 排在所有依赖之后；自环忽略，异常环放到最后兜底，避免所有节点叠在 0,0。
-  FlowV4EditorState.prototype.arrangeGraph = function () {
+  FlowV4EditorState.prototype.arrangeGraph = function (options) {
+    options = options || {};
     var graph = this.graph();
     var nodes = graph.nodes || [];
     if (!nodes.length) {
       this.setMessage('没有节点可整理');
       return this;
     }
+    var margin = 40;
+    var layerGap = 260;
+    var nodeGap = 104;
+    var rowGap = 80;
+    var width = Number(options.width) > 0 ? Number(options.width) : 900;
+    // 按画布宽度决定一行放几层；长链换行，避免拉成一条屏幕外的直线。
+    var columns = Math.max(1, Math.floor((width - margin * 2) / layerGap));
+    columns = Math.min(columns, 6);
     var ids = nodes.map(function (node) {
       return node.id;
     });
@@ -602,17 +611,60 @@
       .sort(function (left, right) {
         return left - right;
       });
-    var rows = layers.reduce(function (max, key) {
-      return Math.max(max, groups[key].length);
-    }, 1);
-    layers.forEach(function (key) {
-      var group = groups[key];
-      var top = 40 + (rows - group.length) * 52;
-      group.forEach(function (id, index) {
-        this.doc.moveNode(id, 40 + key * 260, top + index * 104);
-      }, this);
-    }, this);
+    var self = this;
+    var cursor = margin;
+    for (var start = 0; start < layers.length; start += columns) {
+      var rowLayers = layers.slice(start, start + columns);
+      var maxRows = rowLayers.reduce(function (max, key) {
+        return Math.max(max, groups[key].length);
+      }, 1);
+      rowLayers.forEach(function (key, column) {
+        var group = groups[key];
+        var top = cursor + (maxRows - group.length) * 52;
+        group.forEach(function (id, index) {
+          self.doc.moveNode(id, margin + column * layerGap, top + index * nodeGap);
+        });
+      });
+      cursor += maxRows * nodeGap + rowGap;
+    }
     this.setMessage('已整理 ' + ids.length + ' 个节点');
+    return this;
+  };
+
+  /// 把当前 graph 的节点包围盒装进画布：只缩小不放大，并居中。
+  FlowV4EditorState.prototype.fitViewport = function (width, height) {
+    var w = Number(width) > 0 ? Number(width) : 900;
+    var h = Number(height) > 0 ? Number(height) : 600;
+    var nodes = this.graph().nodes || [];
+    if (!nodes.length) {
+      this.viewport = { x: 40, y: 40, zoom: 1 };
+      return this;
+    }
+    var minX = Infinity;
+    var minY = Infinity;
+    var maxX = -Infinity;
+    var maxY = -Infinity;
+    nodes.forEach(function (node) {
+      var position = this.nodePosition(node.id);
+      minX = Math.min(minX, position.x);
+      minY = Math.min(minY, position.y);
+      maxX = Math.max(maxX, position.x + 190);
+      maxY = Math.max(maxY, position.y + 64);
+    }, this);
+    var pad = 40;
+    var boxWidth = Math.max(1, maxX - minX);
+    var boxHeight = Math.max(1, maxY - minY);
+    var zoom = Math.min(
+      1,
+      (w - pad * 2) / boxWidth,
+      (h - pad * 2) / boxHeight
+    );
+    zoom = Math.max(0.2, Math.round(zoom * 1000) / 1000);
+    this.viewport = {
+      x: (w - boxWidth * zoom) / 2 - minX * zoom,
+      y: (h - boxHeight * zoom) / 2 - minY * zoom,
+      zoom: zoom
+    };
     return this;
   };
 

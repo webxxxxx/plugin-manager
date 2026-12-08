@@ -618,7 +618,9 @@
         : '') +
       breadcrumb(state) +
       '<span class="fv4-canvas-actions">' +
-      '<button type="button" class="ghost fv4-mini" data-action="arrange-graph" title="按依赖分层整理节点，并行与汇合不再叠在一起">整理</button>' +
+      '<button type="button" class="ghost fv4-mini" data-action="arrange-graph" title="按依赖分层整理节点，长链自动换行并适配视口">整理</button>' +
+      '<button type="button" class="ghost fv4-mini" data-action="center-graph" title="把视口拉回节点包围盒中心">定位</button>' +
+      '<button type="button" class="ghost fv4-mini" data-action="reload-flow" title="从控制面重新载入当前定义，丢弃本地改动">刷新</button>' +
       '</span>' +
       '</div>' +
       '<div class="fv4-canvas-wrap">' +

@@ -530,8 +530,17 @@
         else if (state().graphPath.length) state().leaveGraph(state().graphPath.length - 1);
         render();
       } else if (action === 'arrange-graph') {
-        state().arrangeGraph();
+        var arrangeRect = canvasRect();
+        state().arrangeGraph({ width: arrangeRect.width, height: arrangeRect.height });
+        state().fitViewport(arrangeRect.width, arrangeRect.height);
         render();
+      } else if (action === 'center-graph') {
+        var centerRect = canvasRect();
+        state().fitViewport(centerRect.width, centerRect.height);
+        state().setMessage('已定位到节点');
+        render();
+      } else if (action === 'reload-flow') {
+        reloadCurrentFlow();
       } else if (action === 'leave-subflow') {
         leaveSubflowTo(Number(target.getAttribute('data-depth')));
       } else if (action === 'leave-all') {
@@ -1208,6 +1217,58 @@
       .catch(function () {
         // 流列表加载失败不阻塞编辑；仍可手动填 flow id。
       });
+  }
+
+  /// 画布「刷新」：从控制面重新载入当前文档，丢弃本地改动；子流与根文档共用。
+  function reloadCurrentFlow() {
+    var instance = state();
+    if (!instance) return;
+    var id = String(instance.doc.doc.id || '').trim();
+    if (!id) {
+      instance.setMessage('当前文档没有流 id，无法刷新', true);
+      render();
+      return;
+    }
+    function load() {
+      global
+        .api('/api/v1/flows/' + encodeURIComponent(id) + '/definition')
+        .then(function (record) {
+          if (!EDITOR || EDITOR.state !== instance) return;
+          var definition = record && record.definition !== undefined ? record.definition : record;
+          var revision = record && record.revision ? record.revision : null;
+          instance.doc = new global.FlowV4Model.FlowV4Doc(definition, { revision: revision });
+          instance.graphPath = [];
+          instance.selection = null;
+          instance.connect = null;
+          instance.issues = [];
+          instance.remoteIssues = [];
+          instance.remoteFor = '';
+          instance.validate();
+          instance.setMessage('已刷新 ' + id);
+          render();
+        })
+        .catch(function (failure) {
+          if (!EDITOR || EDITOR.state !== instance) return;
+          instance.setMessage(
+            '刷新失败：' + (failure && failure.message ? failure.message : failure),
+            true
+          );
+          render();
+        });
+    }
+    if (instance.docDirty()) {
+      var message = '刷新会丢弃当前文档未保存的改动。';
+      if (typeof global.confirmAction === 'function') {
+        global
+          .confirmAction({ title: '刷新并丢弃改动？', message: message, confirmLabel: '刷新' })
+          .then(function (ok) {
+            if (ok) load();
+          });
+        return;
+      }
+      if (!global.confirm(message)) return;
+    }
+    load();
   }
 
   function open(input, options) {
