@@ -24,9 +24,13 @@ pub const SCHEMA: u32 = 1;
 /// （run 创建时写进 `journal.meta`）；写端超过上限会拒绝而不是写半条审计。
 /// 大输出在写事件前先落到 run 的 blob 目录，事件里只有引用与 preview，所以
 /// 这个上限管的是事件信封，不是节点输出的大小。
+///
+/// `flow_output_inline_bytes` 与它没有大小关系：投影时拿真实序列化后的事件做
+/// 判断，内联放不下就改走 blob，blob 事件的 preview 也按同一上限收缩（#798）。
 pub const MAX_EVENT_BYTES: usize = 64 * 1024;
 
-/// preview 的字节数：blob 投影时事件/视图里只保留完整序列化文本的前 8 KiB。
+/// preview 的默认字节数：blob 投影时事件/视图里只保留完整序列化文本的前 8 KiB。
+/// 它是上限不是承诺：单条事件上限更小时，投影会把 preview 再缩短（#798）。
 pub const PREVIEW_BYTES: usize = 8 * 1024;
 
 /// 大对象的内容寻址引用（输出 blob 投影，ADR-0065 §12）。
@@ -48,12 +52,15 @@ pub fn blob_hex(id: &str) -> Option<&str> {
     (hex.len() == 64 && hex.bytes().all(|byte| byte.is_ascii_hexdigit())).then_some(hex)
 }
 
-/// 序列化文本的前 [`PREVIEW_BYTES`] 字节，按 UTF-8 字符边界截断。
-pub fn preview_text(text: &str) -> String {
-    if text.len() <= PREVIEW_BYTES {
+/// 序列化文本的前 `max` 字节，按 UTF-8 字符边界截断。
+///
+/// preview 会再被 JSON 转义一次（引号、反斜杠变成两字节），所以调用方必须把
+/// 装进事件后的真实序列化长度算进去，不能只按这里的字节数预留。
+pub fn preview_text_within(text: &str, max: usize) -> String {
+    if text.len() <= max {
         return text.to_string();
     }
-    let mut end = PREVIEW_BYTES;
+    let mut end = max;
     while end > 0 && !text.is_char_boundary(end) {
         end -= 1;
     }

@@ -395,8 +395,8 @@ cpu_budget_percent = 90             # 软闸 + cgroup / Job Object 硬限
 | `flow_journal_max_events` | 50000（0..10000000，0 = 不限） | 单 run 保留段的事件上限；到上限按 `flow_journal_on_exceed` 处理。 | 重启 daemon |
 | `flow_journal_max_bytes` | 67108864（0..1073741824，0 = 不限） | 单 run 保留段的字节上限，只算 journal segments、不算 blob；与事件上限先到先触发。 | 重启 daemon |
 | `flow_journal_on_exceed` | pause | 超过 journal 上限时：`pause` 停在下一个安全边界等处理，`compact` 写 snapshot/切段/删旧段，`fail` 终态失败并保留现场。 | 重启 daemon |
-| `flow_journal_max_event_bytes` | 65536（1..16777216） | 单条 journal 事件的序列化字节上限；大节点输出先写 blob（见 `flow_output_inline_bytes`），事件只留 preview + 引用，一般不必调高。超过它 run 会停在 journal 不可写。上限在 run 创建时写进 `journal.meta`，改配置只影响新 run。 | 重启 daemon |
-| `flow_output_inline_bytes` | 8192（0..1048576，0 = 一律 blob） | 节点/run 输出序列化后超过它时写内容寻址 blob（`<data>/flow-runs-v4/<run>/blobs/<sha256>`），事件与 run 视图只留 `blob` 引用 + 前 8 KiB `preview`；未超限仍内联。恢复、human 映射与子流续跑从 blob 读回完整值，缺失/损坏按 `journal_corrupt` 失败。部署档位会夹取（edge 4096 / pc 16384 / server 65536）。 | 重启 daemon |
+| `flow_journal_max_event_bytes` | 65536（1..16777216） | 单条 journal 事件的序列化字节上限；大节点输出先写 blob（见 `flow_output_inline_bytes`），事件只留 preview + 引用，一般不必调高。内联投影也受它约束：按真实序列化后的事件判断，放不下就改走 blob，preview 也随之收缩。超过它 run 会停在 journal 不可写。上限在 run 创建时写进 `journal.meta`，改配置只影响新 run。 | 重启 daemon |
+| `flow_output_inline_bytes` | 8192（0..1048576，0 = 一律 blob） | 节点/run 输出序列化后超过它时写内容寻址 blob（`<data>/flow-runs-v4/<run>/blobs/<sha256>`），事件与 run 视图只留 `blob` 引用 + preview（默认前 8 KiB）；未超限仍内联。与单事件上限互相独立、谁先到谁生效。恢复、human 映射从 blob 读回完整值，缺失/损坏按 `journal_corrupt` 失败；子流 reply 读不回时父 run 暂停为 `paused(interrupted)` 等 `flow.recover`（ADR-0055）。视图节点 preview 合计受 256 KiB 预算约束，保证装进 1 MiB 本机帧。部署档位会夹取（edge 4096 / pc 16384 / server 65536）。 | 重启 daemon |
 | `flow_eval_max_ops` | 100000（1..10000000） | 一次表达式求值的步数上限，集合算子的逐项求值也计入；`submit`/`signal` 等控制动作走同一份配置。 | 重启 daemon |
 | `flow_eval_max_collection_items` | 1000（1..1000000） | `$split`/`$map`/`$filter`/`$reduce`/`$flatten`/`$join` 一次最多处理的项数；`$split` 的结果项数同样受它约束。 | 重启 daemon |
 | `flow_eval_max_reduce_bytes` | 1048576（1..1073741824） | `$reduce` 初始值与每轮累加值的序列化字节上限；`stream.fold` 始终用默认值。 | 重启 daemon |

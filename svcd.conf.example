@@ -171,14 +171,16 @@ bind = 127.0.0.1:8787
 # flow_journal_on_exceed = pause
 # 单条事件的序列化上限（#792）：节点输出超过 flow_output_inline_bytes 时先写
 # blob，事件只剩 preview + 引用，所以默认 64 KiB 一般够用；只有把大对象直接
-# 塞进 run.queued 输入或 node.recovered 输出时才需要调高。
+# 塞进 run.queued 输入或 node.recovered 输出时才需要调高。投影也按它校验：
+# 内联事件装不下就改走 blob，preview 随之收缩，两个上限谁先到谁生效。
 # 上限在 run 创建时写进 journal.meta，改配置只影响新 run，老 run 仍按原上限。
 # flow_journal_max_event_bytes = 65536
 # 输出 blob 投影（#798）：节点/run 输出序列化后超过它时写内容寻址 blob
 # （<data>/flow-runs-v4/<run>/blobs/<sha256>），事件与 run 视图只留 blob 引用
-# 与前 8 KiB preview；0 = 一律写 blob，上限 1 MiB。部署档位会在这个区间内
+# 与 preview（默认前 8 KiB）；0 = 一律写 blob，上限 1 MiB。部署档位会在这个区间内
 # 再夹一次：edge 4096、pc 16384、server 65536，写超的值记 profile-cap。
-# 完整输出按需从 GET /api/v1/runs/{id}/blobs/{digest} 读取，不走控制帧。
+# blob 与 journal 同一落盘强度（fsync 文件与目录）；完整输出按需从
+# GET /api/v1/runs/{id}/blobs/{digest} 读取，face 用文件流发送，不走控制帧。
 # flow_output_inline_bytes = 8192
 # 表达式求值上限（#792）：默认值与历史上写死的常量一致，这里可以按 flow 的
 # 输入规模调高。`flow_eval_max_ops` 是一次求值的表达式节点步数（集合算子的

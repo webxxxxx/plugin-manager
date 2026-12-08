@@ -200,21 +200,37 @@ v4 采用同构做法，journal 回到「事件信封」而不是「数据容器
 
 - **事件形状**：`node.succeeded` / `run.succeeded` 的输出序列化后超过
   `flow_output_inline_bytes`（默认 8 KiB，0 = 一律 blob，上限 1 MiB，部署档位
-  再夹取）时，完整值先写 `<journal-root>/<run>/blobs/<sha256 hex>`（临时文件 +
-  rename，同内容去重），事件只带 `blob: {id: "sha256:<64 hex>", bytes}` 与前
-  8 KiB `preview`，`output` 为 `None`；未超限仍内联。`RunView.nodes[id]` 与
-  `RunView.output` 同步投影出同样的 `blob` / `preview`。
+  再夹取）时，完整值先写 `<journal-root>/<run>/blobs/<sha256 hex>`（临时文件 →
+  fsync → rename，Unix 同时 fsync 父目录，与 journal 自己的 meta/snapshot 同一
+  落盘强度——引用已随事件 fsync，blob 不能更弱；同内容去重），事件只带
+  `blob: {id: "sha256:<64 hex>", bytes}` 与 preview（默认前 8 KiB），`output`
+  为 `None`；未超限仍内联。`RunView.nodes[id]` 与 `RunView.output` 同步投影出
+  同样的 `blob` / `preview`。
+- **与单事件上限联动**：`flow_output_inline_bytes` 与
+  `flow_journal_max_event_bytes` 独立配置（后者默认 64 KiB，可低到 1 字节）。
+  投影按**装进事件后的真实序列化长度**判断内联是否放得下，放不下就改走 blob；
+  blob 事件的 preview 也从 8 KiB 起按同一上限收缩，直到整条事件装得下。不能只
+  按阈值投影，否则 writer 会拒绝事件、run 卡在 journal 不可写。
 - **恢复**：seed（暂停恢复、崩溃恢复、submit/approve/signal/recover 之后重跑）
   遇到 blob 引用时按 run 读回完整值；读不到（缺失、字节数不符、不是 JSON）按
   `journal_corrupt` fail closed，绝不把 preview 当输出继续跑。human 输出映射
-  与子流 reply 走同一份读回逻辑。
+  走同一份读回逻辑。**子流 reply 例外**（ADR-0055 §5）：child 已终态但 reply
+  blob 读不回时，父 run 暂停为 `paused(interrupted)`（节点是父 subflow），等
+  操作员 `flow.recover` 用 retry/fail/success 裁决，不把父 run 直接判成
+  `journal_corrupt`；retry 按新 attempt 重派子流。
 - **按需读取**：`GET /api/v1/runs/{id}/blobs/{digest}` 在 face 直接读盘（run
   id 与 64 位 hex 都校验，路径穿越拒绝；也接受带 `sha256:` 前缀的完整引用），
-  返回完整 JSON。它不走控制帧，所以大输出不受本机管理帧限制，
-  `LOCAL_FRAME_MAX` 回到 1 MiB。
+  用 `SendFile` 流式发送完整 JSON，不整块读进内存，所以大输出不受本机管理帧
+  限制，`LOCAL_FRAME_MAX` 回到 1 MiB。
+- **视图预算**：`RunView` 原样进本机控制帧；单节点 preview 最多 8 KiB、128 个
+  节点就能超过 1 MiB。视图构造时按 256 KiB 总预算保留节点 preview，超出的节点
+  只留 `blob`/`bytes`（`preview = None`），保证整份视图装得下 1 MiB 帧。
 - **归属**：blob 属于 run 目录；`flow.runs.delete`、`flow.runs.clear` 与
   `clear_finished` 删除 journal/起跑快照时连同 `blobs/` 一起删，不做跨 run GC
-  与 retention（v4 的删除边界就是 run 目录）。
+  与 retention（v4 的删除边界就是 run 目录）。删除顺序是**先 blobs 后
+  journal**：blob 删失败就中止并保留 journal（run 仍可读），反之会留下没有
+  journal 的孤儿目录；daemon 启动时清扫没有 journal 文件的孤儿 run 目录
+  （跳过 active run）。
 - **与 v1 的对应**：v1 用 `output_bytes` / `output_preview` / `truncated` /
   `blob` 四件套表达同一件事；v4 的 `BlobRef {id, bytes}` + `preview` 是同一
   投影的紧凑形式。事件字段是 `#[serde(default)]`，没有 blob 字段的旧 v4 事件

@@ -1,5 +1,6 @@
 //! journal 移植后的行为测试（#720）：append/read、重开、compact、截断与失败路径。
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::Write as _;
 
@@ -356,4 +357,36 @@ fn blobs_are_content_addressed_and_removed_with_the_run() {
         store.read_blob("r-1", &first),
         Err(Error::NoBlob { .. })
     ));
+}
+
+/// #798：启动清扫只删「没有 journal 文件」的 run 目录（旧删除顺序/掉电留下
+/// 的 blob 孤儿）；有 journal 的、正在活动的 run 都保留。
+#[test]
+fn orphan_run_dirs_without_a_journal_are_swept_on_startup() {
+    let dir = TempDir::new();
+    let store = JournalStore::new(&dir.0, paused());
+    // 正常 run：journal + blob 都在，不能被清扫。
+    let mut writer = store.writer("r-live").expect("writer");
+    writer.append(queued(), AT).expect("queued");
+    writer.commit().expect("commit");
+    let blob = store.put_blob("r-live", b"{\"ok\":1}").expect("blob");
+    // 孤儿：只剩 blob 目录，没有 meta/snapshot/segment。
+    store
+        .put_blob("r-orphan", b"{\"ok\":2}")
+        .expect("orphan blob");
+    // 活动 run：即使暂时没有 journal 文件也不碰。
+    store
+        .put_blob("r-active", b"{\"ok\":3}")
+        .expect("active blob");
+
+    let active: BTreeSet<String> = ["r-active".to_string()].into_iter().collect();
+    let swept = store.sweep_orphan_run_dirs(&active);
+    assert_eq!(swept, vec!["r-orphan".to_string()]);
+    assert!(!dir.0.join("r-orphan").exists(), "孤儿目录应被清掉");
+    assert!(dir.0.join("r-active").is_dir(), "active run 不能误删");
+    assert!(dir.0.join("r-live").is_dir(), "有 journal 的 run 不能误删");
+    assert_eq!(
+        store.read_blob("r-live", &blob).expect("read"),
+        b"{\"ok\":1}"
+    );
 }

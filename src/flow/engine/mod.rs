@@ -1574,11 +1574,12 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
             .is_some_and(|deadline| self.clock.now_ms() >= deadline)
     }
 
+    /// 把 run 停进 `paused`；`wait_id` 只有 human/wait/gate 有。
     fn pause(
         &mut self,
         reason: PauseReason,
         node: &str,
-        wait_id: String,
+        wait_id: Option<String>,
         form: Option<Value>,
         deadline_ms: Option<u64>,
         signal: Option<String>,
@@ -1587,7 +1588,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
             EventKind::RunPaused(RunPaused {
                 reason,
                 node: Some(node.to_string()),
-                wait_id: Some(wait_id),
+                wait_id,
                 form,
                 deadline_ms,
                 signal,
@@ -1598,6 +1599,11 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
         )?;
         self.log.commit()?;
         Ok(())
+    }
+
+    /// 子流 reply 读不回：没有 wait 令牌，等操作员 `flow.recover` 裁决。
+    fn pause_interrupted(&mut self, node: &str) -> Result<(), NodeError> {
+        self.pause(PauseReason::Interrupted, node, None, None, None, None)
     }
 
     /// 子 run 暂停时，父 run 的 `run.paused`：node 是父 subflow 的事件 id。
@@ -1921,7 +1927,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
                     self.pause(
                         PauseReason::Gate,
                         &task.common.id,
-                        wait_id,
+                        Some(wait_id),
                         None,
                         None,
                         None,
@@ -1989,7 +1995,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
         self.pause(
             PauseReason::WaitInput,
             &event,
-            wait_id,
+            Some(wait_id),
             Some(human.form.schema.clone()),
             deadline_ms,
             None,
@@ -2013,7 +2019,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
                 self.pause(
                     PauseReason::Wait,
                     &event,
-                    wait_id,
+                    Some(wait_id),
                     None,
                     Some(deadline),
                     None,
@@ -2023,7 +2029,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
                 self.pause(
                     PauseReason::Wait,
                     &event,
-                    wait_id,
+                    Some(wait_id),
                     None,
                     None,
                     Some(signal.clone()),
@@ -2818,11 +2824,27 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
             )));
         }
         match child_view.status {
-            RunStatus::Succeeded => Ok(NodeOutput {
-                // 子 run 的输出可能已经 blob 投影；父节点拿到完整 reply。
-                value: crate::flow::runlog::resolved_run_output(&store, &child_view)?,
-                partial: child_view.partial,
-            }),
+            RunStatus::Succeeded => {
+                match crate::flow::runlog::resolved_run_output(&store, &child_view) {
+                    // 子 run 的输出可能已经 blob 投影；父节点拿到完整 reply。
+                    Ok(value) => Ok(NodeOutput {
+                        value,
+                        partial: child_view.partial,
+                    }),
+                    // child 已终态但 reply 读不回：按 ADR-0055 §5 暂停等 recover。
+                    Err(error) => {
+                        crate::platform::log::record(
+                            crate::platform::log::Level::Warn,
+                            &format!(
+                                "flow run {}: 子 run {run_id} 的 reply blob 读不回（{error}）；节点 {parent_event} 暂停等 recover",
+                                self.log.view().run_id
+                            ),
+                        );
+                        self.pause_interrupted(&parent_event)?;
+                        Err(NodeError::Paused)
+                    }
+                }
+            }
             RunStatus::Failed => Err(NodeError::Run(child_view.error.unwrap_or(RunError {
                 class: "subflow_failed".into(),
                 detail: format!("子 run {run_id} 失败但没有 error"),

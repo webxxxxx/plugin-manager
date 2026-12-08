@@ -118,7 +118,8 @@ pub struct FlowSettings {
     /// journal 的 fsync 与上限（#691）。
     pub journal: JournalSettings,
     /// 输出内联上限（#798）：序列化后超过它的节点/run 输出写 blob，
-    /// 事件与视图只留引用 + preview。0 = 一律 blob。
+    /// 事件与视图只留引用 + preview。0 = 一律 blob。它不保证事件放得下：
+    /// 投影还会按 `max_event_bytes` 校验真实事件大小，放不下改走 blob。
     pub output_inline_bytes: usize,
     /// 表达式求值上限（#792）；`submit`/`signal` 等控制动作走同一份。
     pub eval: EvalSettings,

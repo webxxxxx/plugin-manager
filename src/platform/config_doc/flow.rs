@@ -79,7 +79,7 @@ pub(super) const FLOW_KEYS: &[ConfKey] = &[
         group: Group::Flow,
         kind: Kind::Bytes,
         default: "8192（0..1048576；0 = 一律 blob）",
-        doc: "节点/run 输出序列化后超过它时写 <journal-root>/<run>/blobs/<sha256>，事件与 run 视图只留 blob 引用 + 前 8 KiB preview；未超限仍内联。恢复与子流续跑从 blob 读回完整值，读不到按 journal 损坏失败。",
+        doc: "节点/run 输出序列化后超过它时写 <journal-root>/<run>/blobs/<sha256>，事件与 run 视图只留 blob 引用 + 前 8 KiB preview；未超限仍内联。内联还要装得进单条事件上限，放不下时投影自动改走 blob，preview 也随之收缩。恢复与子流 reply 从 blob 读回完整值；子流 reply 读不回时父 run 暂停为 paused(interrupted) 等 flow.recover。",
         recommend: "默认 8 KiB；控制台只看 preview 时不必改；想把 journal 压得更小可以调低，0 表示一律走 blob。",
         editable_in_console: true,
         needs_restart: true,

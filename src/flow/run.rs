@@ -94,12 +94,19 @@ pub struct NodeView {
     /// 输出超过内联上限时的 blob 引用；完整值按需从 run 的 blob 目录读回。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blob: Option<BlobRef>,
-    /// blob 投影时的输出预览（完整序列化文本的前 8 KiB）。
+    /// blob 投影时的输出预览（完整序列化文本的前 8 KiB）；视图按总预算裁剪后
+    /// 可能为空，完整值仍在 `blob` 指向的文件里。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preview: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<RunError>,
 }
+
+/// `RunView` 是控制面投影，原样序列化进本机管理帧（上限 `LOCAL_FRAME_MAX`，
+/// 1 MiB）。单节点 preview 最多 8 KiB，128 个节点就能把帧撑破；视图构造时按
+/// 这个总预算保留 preview，超出的节点只留 `blob`/`bytes`。preview 是 JSON
+/// 文本，二次转义最坏翻倍，256 KiB 预算仍余量充足。
+pub const VIEW_PREVIEW_BUDGET_BYTES: usize = 256 * 1024;
 
 /// 由事件序列物化出来的 run 视图。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -230,6 +237,23 @@ impl RunView {
 
     pub fn is_terminal(&self) -> bool {
         self.status.is_terminal()
+    }
+
+    /// 按总预算裁剪节点 preview：超出预算的节点只保留 `blob`/`bytes`。
+    ///
+    /// 单节点 8 KiB preview × 128 节点会超过 1 MiB 本机管理帧；[`VIEW_PREVIEW_BUDGET_BYTES`]
+    /// 保证整份视图装得下。只影响控制面投影，不改 journal 与恢复用的完整值。
+    pub fn trim_previews(&mut self, budget: usize) {
+        let mut used = self.preview.as_ref().map_or(0, String::len);
+        for node in self.nodes.values_mut() {
+            let Some(preview) = node.preview.take() else {
+                continue;
+            };
+            if used + preview.len() <= budget {
+                used += preview.len();
+                node.preview = Some(preview);
+            }
+        }
     }
 }
 

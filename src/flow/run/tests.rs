@@ -1,7 +1,7 @@
 use super::*;
 use crate::flow::event::{
-    NodeAttemptFailed, NodeFailed, NodeSkipped, NodeStarted, NodeSucceeded, RunBound, RunCancelled,
-    RunFailed, RunPaused, RunQueued, RunSucceeded,
+    BlobRef, NodeAttemptFailed, NodeFailed, NodeSkipped, NodeStarted, NodeSucceeded, RunBound,
+    RunCancelled, RunFailed, RunPaused, RunQueued, RunSucceeded,
 };
 use serde_json::json;
 
@@ -555,4 +555,56 @@ fn redispatching_a_settled_node_is_the_next_region_iteration() {
     let view = project(&events).expect("region iteration");
     assert_eq!(view.nodes["fetch"].attempts, 2);
     assert_eq!(view.nodes["fetch"].state, NodeState::Started);
+}
+
+/// #798：单节点 8 KiB preview × 128 节点会超过 1 MiB 本机管理帧。视图构造
+/// 必须按总预算裁剪，超出的节点只留 blob/bytes。
+#[test]
+fn previews_are_trimmed_to_the_view_frame_budget() {
+    let preview = "x".repeat(8 * 1024);
+    let blob = BlobRef {
+        id: format!("sha256:{}", "a".repeat(64)),
+        bytes: 16 * 1024,
+    };
+    let mut events = vec![queued(), event(2, EventKind::RunStarted)];
+    let mut seq = 3;
+    for index in 0..128 {
+        let node = format!("n{index}");
+        events.push(event(seq, started(&node, 1)));
+        seq += 1;
+        events.push(event(
+            seq,
+            EventKind::NodeSucceeded(NodeSucceeded {
+                node,
+                attempt: 1,
+                output: None,
+                blob: Some(blob.clone()),
+                preview: Some(preview.clone()),
+                cached: false,
+            }),
+        ));
+        seq += 1;
+    }
+    events.push(event(
+        seq,
+        EventKind::RunSucceeded(RunSucceeded {
+            output: None,
+            blob: Some(blob),
+            preview: Some(preview),
+            partial: false,
+        }),
+    ));
+    let mut view = project(&events).expect("view");
+    let before = serde_json::to_vec(&view).expect("json").len();
+    assert!(before > 1024 * 1024, "构造的视图应超过本机帧上限：{before}");
+    view.trim_previews(VIEW_PREVIEW_BUDGET_BYTES);
+    let after = serde_json::to_vec(&view).expect("json").len();
+    assert!(after < 1024 * 1024, "裁剪后必须装进帧：{after}");
+    let kept = view
+        .nodes
+        .values()
+        .filter(|node| node.preview.is_some())
+        .count();
+    assert!(kept > 0 && kept < 128, "只保留预算内的 preview：{kept}");
+    assert!(view.preview.is_some(), "run 级 preview 不受节点预算影响");
 }

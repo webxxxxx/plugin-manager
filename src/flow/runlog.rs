@@ -10,7 +10,10 @@ use serde_json::Value;
 
 use crate::platform::clock::iso8601;
 
-use super::event::{preview_text, BlobRef, Event, EventKind, RunQueued};
+use super::event::{
+    preview_text_within, BlobRef, Event, EventKind, NodeSucceeded, RunQueued, RunSucceeded,
+    PREVIEW_BYTES,
+};
 use super::journal::{Boundary, Error as JournalError, JournalRead, JournalStore, JournalWriter};
 use super::run::{apply, NodeView, ProjectionError, RunView};
 
@@ -129,15 +132,31 @@ impl RunLog {
     /// 序列化后超过 `flow_output_inline_bytes` 时先写成 run 的 blob，事件只留
     /// `blob` 引用 + 8 KiB preview。引擎、控制动作、子流/递归/cache 都经过
     /// 这个入口，所以投影只有这一处。
+    ///
+    /// 内联判断不只看阈值：候选事件还要装进 writer 的 `max_event_bytes`。
+    /// 两个配置互相独立（阈值可到 1 MiB，事件上限默认 64 KiB），只按阈值投影
+    /// 会写出放不下的事件，writer 拒绝后 run 就卡死了。放不下时改走 blob，
+    /// preview 也按同一上限收缩。
     pub fn append(&mut self, kind: EventKind, epoch_ms: u64) -> Result<Event, LogError> {
+        let envelope = Envelope {
+            seq: self.writer.next_seq(),
+            at: iso8601(epoch_ms),
+            run_id: &self.run_id,
+            max_event_bytes: self.writer.max_event_bytes(),
+        };
         let kind = project(
             kind,
             &self.store,
             &self.run_id,
             self.store.output_inline_bytes(),
+            &envelope,
         )?;
-        let seq = self.writer.next_seq();
-        let candidate = Event::new(seq, iso8601(epoch_ms), self.run_id.clone(), kind.clone());
+        let candidate = Event::new(
+            envelope.seq,
+            envelope.at.clone(),
+            self.run_id.clone(),
+            kind.clone(),
+        );
         let mut next_view = self.view.clone();
         apply(&mut next_view, &candidate)?;
         let event = self.writer.append(kind, epoch_ms)?;
@@ -220,64 +239,159 @@ fn resolve_output(
     }
 }
 
-/// 输出投影：超过内联上限就写 blob，返回引用与 preview；未超限返回 `None`
-/// 表示继续内联。序列化只做一次，preview 从同一份字节里截。
+/// 投影判断用的事件信封：seq、at、run_id 与 writer 的单事件上限。
+///
+/// 内联阈值（`flow_output_inline_bytes`）可以配得远大于单事件上限（后者默认
+/// 64 KiB、可低到 1 字节）。投影必须拿「装进事件后的真实序列化长度」判断，
+/// 不能只比输出大小，否则 writer 拒绝后 run 会卡在 journal 不可写。
+struct Envelope<'a> {
+    seq: u64,
+    at: String,
+    run_id: &'a str,
+    max_event_bytes: usize,
+}
+
+impl Envelope<'_> {
+    fn fits(&self, kind: &EventKind) -> bool {
+        let event = Event::new(
+            self.seq,
+            self.at.clone(),
+            self.run_id.to_string(),
+            kind.clone(),
+        );
+        serde_json::to_vec(&event)
+            .map(|line| line.len() <= self.max_event_bytes)
+            .unwrap_or(false)
+    }
+}
+
+/// 输出投影：能内联就内联，否则写 blob 并返回引用 + preview。
 fn project(
     kind: EventKind,
     store: &JournalStore,
     run: &str,
     inline_bytes: usize,
+    envelope: &Envelope<'_>,
 ) -> Result<EventKind, LogError> {
     match kind {
-        EventKind::NodeSucceeded(mut succeeded) => {
-            if let Some(output) = succeeded.output.take() {
-                match project_output(store, run, inline_bytes, &output)? {
-                    Some((blob, preview)) => {
-                        succeeded.blob = Some(blob);
-                        succeeded.preview = Some(preview);
-                    }
-                    None => succeeded.output = Some(output),
-                }
-            }
-            Ok(EventKind::NodeSucceeded(succeeded))
+        EventKind::NodeSucceeded(succeeded) => {
+            project_node_succeeded(succeeded, store, run, inline_bytes, envelope)
         }
-        EventKind::RunSucceeded(mut succeeded) => {
-            if let Some(output) = succeeded.output.take() {
-                match project_output(store, run, inline_bytes, &output)? {
-                    Some((blob, preview)) => {
-                        succeeded.blob = Some(blob);
-                        succeeded.preview = Some(preview);
-                    }
-                    None => succeeded.output = Some(output),
-                }
-            }
-            Ok(EventKind::RunSucceeded(succeeded))
+        EventKind::RunSucceeded(succeeded) => {
+            project_run_succeeded(succeeded, store, run, inline_bytes, envelope)
         }
         other => Ok(other),
     }
 }
 
-fn project_output(
+fn project_node_succeeded(
+    mut succeeded: NodeSucceeded,
     store: &JournalStore,
     run: &str,
     inline_bytes: usize,
-    value: &Value,
-) -> Result<Option<(BlobRef, String)>, LogError> {
-    let bytes = serde_json::to_vec(value)
-        .map_err(|error| LogError::Corrupt(format!("输出无法序列化: {error}")))?;
+    envelope: &Envelope<'_>,
+) -> Result<EventKind, LogError> {
+    let Some(output) = succeeded.output.take() else {
+        return Ok(EventKind::NodeSucceeded(succeeded));
+    };
+    let bytes = serialize(&output)?;
     if inline_bytes != 0 && bytes.len() <= inline_bytes {
-        return Ok(None);
+        succeeded.output = Some(output);
+        let kind = EventKind::NodeSucceeded(succeeded);
+        if envelope.fits(&kind) {
+            return Ok(kind);
+        }
+        let EventKind::NodeSucceeded(mut succeeded) = kind else {
+            unreachable!("刚装好的就是 node.succeeded 事件");
+        };
+        // 内联放不下：完整值已经写成 blob，事件里不能再带一份 output。
+        succeeded.output = None;
+        return blob_kind(store, run, &bytes, envelope, |blob, preview| {
+            let mut candidate = succeeded.clone();
+            candidate.blob = Some(blob.clone());
+            candidate.preview = preview.map(str::to_string);
+            EventKind::NodeSucceeded(candidate)
+        });
     }
-    let text = std::str::from_utf8(&bytes)
+    blob_kind(store, run, &bytes, envelope, |blob, preview| {
+        let mut candidate = succeeded.clone();
+        candidate.blob = Some(blob.clone());
+        candidate.preview = preview.map(str::to_string);
+        EventKind::NodeSucceeded(candidate)
+    })
+}
+
+fn project_run_succeeded(
+    mut succeeded: RunSucceeded,
+    store: &JournalStore,
+    run: &str,
+    inline_bytes: usize,
+    envelope: &Envelope<'_>,
+) -> Result<EventKind, LogError> {
+    let Some(output) = succeeded.output.take() else {
+        return Ok(EventKind::RunSucceeded(succeeded));
+    };
+    let bytes = serialize(&output)?;
+    if inline_bytes != 0 && bytes.len() <= inline_bytes {
+        succeeded.output = Some(output);
+        let kind = EventKind::RunSucceeded(succeeded);
+        if envelope.fits(&kind) {
+            return Ok(kind);
+        }
+        let EventKind::RunSucceeded(mut succeeded) = kind else {
+            unreachable!("刚装好的就是 run.succeeded 事件");
+        };
+        succeeded.output = None;
+        return blob_kind(store, run, &bytes, envelope, |blob, preview| {
+            let mut candidate = succeeded.clone();
+            candidate.blob = Some(blob.clone());
+            candidate.preview = preview.map(str::to_string);
+            EventKind::RunSucceeded(candidate)
+        });
+    }
+    blob_kind(store, run, &bytes, envelope, |blob, preview| {
+        let mut candidate = succeeded.clone();
+        candidate.blob = Some(blob.clone());
+        candidate.preview = preview.map(str::to_string);
+        EventKind::RunSucceeded(candidate)
+    })
+}
+
+fn serialize(value: &Value) -> Result<Vec<u8>, LogError> {
+    serde_json::to_vec(value).map_err(|error| LogError::Corrupt(format!("输出无法序列化: {error}")))
+}
+
+/// 把序列化后的输出写成 blob，并按事件上限收缩 preview，直到整条事件放得下。
+///
+/// preview 是 JSON 文本的前缀，装进事件会被再转义一次（引号、反斜杠变两
+/// 字节），所以不能按固定 8 KiB 硬算。这里从 8 KiB 起对半缩；`end == 0` 仍放
+/// 不下说明信封本身超过上限，交给 writer 按 `EventTooLarge` 拒绝。
+fn blob_kind(
+    store: &JournalStore,
+    run: &str,
+    bytes: &[u8],
+    envelope: &Envelope<'_>,
+    mut make: impl FnMut(&BlobRef, Option<&str>) -> EventKind,
+) -> Result<EventKind, LogError> {
+    let text = std::str::from_utf8(bytes)
         .map_err(|error| LogError::Corrupt(format!("输出不是 UTF-8 JSON: {error}")))?;
-    let id = store.put_blob(run, &bytes)?;
-    Ok(Some((
-        BlobRef {
-            id,
-            bytes: bytes.len(),
-        },
-        preview_text(text),
-    )))
+    let id = store.put_blob(run, bytes)?;
+    let blob = BlobRef {
+        id,
+        bytes: bytes.len(),
+    };
+    let mut end = PREVIEW_BYTES.min(text.len());
+    loop {
+        while end > 0 && !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        let preview = (end > 0).then(|| preview_text_within(text, end));
+        let kind = make(&blob, preview.as_deref());
+        if end == 0 || envelope.fits(&kind) {
+            return Ok(kind);
+        }
+        end /= 2;
+    }
 }
 
 /// 从读取结果重建视图：有 snapshot 就从 snapshot 起，否则从 `run.queued` 起。

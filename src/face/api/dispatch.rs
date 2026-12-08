@@ -27,7 +27,20 @@ impl Face for ApiFace {
     fn route(&self, method: &str, path: &str) -> Option<Route> {
         match routes::resolve(method, path) {
             routes::Match::Found(matched) if matched.spec.owner == routes::Owner::Api => {
-                Some(matched.spec.route(&self.config.limits))
+                let route = matched.spec.route(&self.config.limits);
+                // server 只允许 `Streamed` 路由返回 `Exchange::Stream`
+                // （`server::http::dispatch::check_exchange`）。普通 API 行是
+                // Empty/Buffered，所以文件流应答的行业这里换成 streamed 路由。
+                // 没有 flow feature 时这些 handler 回 404（memory response），
+                // 保持原来的路由形态。
+                #[cfg(feature = "flow")]
+                let route = match matched.spec.endpoint {
+                    Endpoint::Api(handler) if flow::STREAMED_HANDLERS.contains(&handler) => {
+                        Route::inline(crate::server::http::BodyPolicy::Streamed)
+                    }
+                    _ => route,
+                };
+                Some(route)
             }
             routes::Match::MethodNotAllowed { owners, spec, .. } if owners.api_claims() => {
                 Some(spec.route_for_405())
@@ -132,6 +145,9 @@ impl Face for ApiFace {
                 match handler {
                     HandlerKind::Response(handle) => {
                         done.complete(Exchange::Response(handle(self, &call)));
+                    }
+                    HandlerKind::Stream(handle) => {
+                        done.complete(handle(self, &call));
                     }
                 }
             }

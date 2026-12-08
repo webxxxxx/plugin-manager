@@ -42,6 +42,10 @@ pub struct JournalConfig {
     pub max_event_bytes: usize,
     /// 节点/run 输出内联进事件的字节上限（#798）。超过它就把完整值写成 run
     /// 的 blob、事件只留引用 + preview；0 = 一律写 blob。
+    ///
+    /// 它不是事件放得下的保证：`RunLog` 还会拿 writer 的 `max_event_bytes`
+    /// 检查真实序列化后的事件，放不下就改走 blob（并压缩 preview），避免两个
+    /// 配置互相独立时写出 writer 拒绝的事件。
     pub output_inline_bytes: usize,
 }
 
