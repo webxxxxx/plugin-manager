@@ -47,6 +47,12 @@ fn doc(nodes: Value, edges: Value) -> (FlowDoc, Plan) {
     (doc, plan)
 }
 
+fn flow(value: Value) -> (FlowDoc, Plan) {
+    let doc = validate::parse(value).expect("doc");
+    let plan = compile::compile(&doc).expect("plan");
+    (doc, plan)
+}
+
 fn queued(input: Value) -> RunQueued {
     RunQueued {
         flow: "demo".into(),
@@ -55,6 +61,69 @@ fn queued(input: Value) -> RunQueued {
         trigger: None,
         bindings: None,
     }
+}
+
+/// 自环 `recurse`：sum(1..n)；`step` 为 +1 时用来验证 measure 不递减。
+fn recurse_doc(max_depth: u32, max_calls: u32, base_at: i64, step: i64) -> (FlowDoc, Plan) {
+    doc(
+        json!([{
+            "id": "sum",
+            "kind": "recursion",
+            "mode": "recurse",
+            "in": {"n": {"$from": "/input/n"}},
+            "base": {"$le": [{"$from": "/frame/input/n"}, base_at]},
+            "base_out": {"$from": "/frame/input/n"},
+            "next": {"n": {"$add": [{"$from": "/frame/input/n"}, step]}},
+            "combine": {"$add": [{"$from": "/frame/input/n"}, {"$from": "/child/out"}]},
+            "measure": {"$from": "/frame/input/n"},
+            "max_depth": max_depth,
+            "max_calls": max_calls,
+            "body": {
+                "nodes": [{"id": "hold", "kind": "value", "out": {"n": {"$from": "/frame/input/n"}}}],
+                "edges": []
+            }
+        }]),
+        json!([{"from": "sum", "to": "sum"}]),
+    )
+}
+
+/// 跨 flow 递归组：`count` 调自己，n 递减到 0 时走基例。
+fn count_flow(max_depth: u32, max_calls: u32) -> (FlowDoc, Plan) {
+    let value = json!({
+        "ir": "flow/2.0",
+        "id": "count",
+        "version": "1.0.0",
+        "contract": {
+            "recursion": {
+                "group": "count",
+                "measure": {"$from": "/input/n"},
+                "max_depth": max_depth,
+                "max_calls": max_calls
+            }
+        },
+        "interface": {"capability": {"name": "count", "entry": "dec", "output": "result"}},
+        "graph": {
+            "nodes": [
+                {"id": "dec", "kind": "value", "out": {"n": {"$sub": [{"$from": "/input/n"}, 1]}}},
+                {"id": "again", "kind": "subflow", "flow": "count",
+                 "in": {"n": {"$from": "/nodes/dec/out/n"}}},
+                {"id": "result", "kind": "value", "join": {"mode": "any"},
+                 "out": {"v": {"$if": [
+                     {"$gt": [{"$from": "/input/n"}, 0]},
+                     {"$from": "/nodes/again/out/v"},
+                     {"$from": "/input/n"}
+                 ]}}}
+            ],
+            "edges": [
+                {"from": "dec", "to": "again", "when": {"$gt": [{"$from": "/input/n"}, 0]}},
+                {"from": "dec", "to": "result"},
+                {"from": "again", "to": "result", "on": "settled"}
+            ]
+        }
+    });
+    let doc = validate::parse(value).expect("count doc");
+    let plan = compile::compile(&doc).expect("count plan");
+    (doc, plan)
 }
 
 struct FakeRouter {
@@ -758,10 +827,7 @@ fn iterate_recursion_max_exhaustion_fails() {
     let mut log = start(&fixture, json!({"n": 0}));
     let view = drive(&mut log, &doc, &plan, &mut FakeRouter::ok(Value::Null)).expect("run");
     assert_eq!(view.status, RunStatus::Failed);
-    assert_eq!(
-        view.error.as_ref().expect("error").class,
-        "implementation_error"
-    );
+    assert_eq!(view.error.as_ref().expect("error").class, "limit");
 }
 
 #[test]
@@ -812,27 +878,161 @@ fn a_recursion_node_can_feed_a_downstream_node() {
 }
 
 #[test]
-fn recurse_is_rejected_before_any_event() {
-    let (doc, plan) = doc(
-        json!([{
-            "id": "sum",
-            "kind": "recursion",
-            "mode": "recurse",
-            "in": {"n": {"$from": "/input/n"}},
-            "base": {"$le": [{"$from": "/frame/input/n"}, 0]},
-            "base_out": {"$from": "/frame/input/n"},
-            "next": {"n": {"$sub": [{"$from": "/frame/input/n"}, 1]}},
-            "combine": {"$add": [{"$from": "/result"}, 1]},
-            "measure": {"$from": "/frame/input/n"},
-            "max": 5,
-            "body": {"nodes": [], "edges": []}
-        }]),
-        json!([{"from": "sum", "to": "sum"}]),
+fn recurse_computes_with_base_and_combine() {
+    let (doc, plan) = recurse_doc(5, 10, 0, -1);
+    let fixture = fixture();
+    let mut log = start(&fixture, json!({"n": 3}));
+    let view = drive(&mut log, &doc, &plan, &mut FakeRouter::ok(Value::Null)).expect("run");
+    assert_eq!(view.status, RunStatus::Succeeded);
+    assert_eq!(view.output, Some(json!(6)));
+    assert_eq!(view.nodes["sum"].attempts, 1);
+    assert_eq!(view.nodes["hold"].attempts, 3);
+}
+
+#[test]
+fn recurse_depth_limit_is_a_limit_failure() {
+    let (doc, plan) = recurse_doc(1, 10, 0, -1);
+    let fixture = fixture();
+    let mut log = start(&fixture, json!({"n": 3}));
+    let view = drive(&mut log, &doc, &plan, &mut FakeRouter::ok(Value::Null)).expect("run");
+    assert_eq!(view.status, RunStatus::Failed);
+    assert_eq!(view.error.as_ref().expect("error").class, "limit");
+}
+
+#[test]
+fn recurse_max_calls_is_shared_across_frames() {
+    let (doc, plan) = recurse_doc(10, 2, 0, -1);
+    let fixture = fixture();
+    let mut log = start(&fixture, json!({"n": 5}));
+    let view = drive(&mut log, &doc, &plan, &mut FakeRouter::ok(Value::Null)).expect("run");
+    assert_eq!(view.status, RunStatus::Failed);
+    assert_eq!(view.error.as_ref().expect("error").class, "limit");
+}
+
+#[test]
+fn recurse_measure_must_strictly_decrease() {
+    let (doc, plan) = recurse_doc(5, 10, -100, 1);
+    let fixture = fixture();
+    let mut log = start(&fixture, json!({"n": 0}));
+    let view = drive(&mut log, &doc, &plan, &mut FakeRouter::ok(Value::Null)).expect("run");
+    assert_eq!(view.status, RunStatus::Failed);
+    assert_eq!(
+        view.error.as_ref().expect("error").class,
+        "implementation_error"
     );
+}
+
+#[test]
+fn subflow_recursion_runs_a_base_case() {
+    let (count, plan) = count_flow(2, 10);
+    let mut catalog = Catalog::default();
+    catalog.flows.insert("count".into(), count.clone());
+
+    let fixture = fixture();
+    let mut log = start(&fixture, json!({"n": 2}));
+    let mut router = FakeRouter::ok(Value::Null);
+    let view = run_with_catalog(
+        &mut log,
+        &count,
+        &plan,
+        &mut router,
+        &mut SystemClock,
+        &mut CallCache::new(),
+        Some(&catalog),
+        AT,
+    )
+    .expect("run");
+    assert_eq!(view.status, RunStatus::Succeeded);
+    assert_eq!(view.output, Some(json!({"v": 0})));
+}
+
+#[test]
+fn subflow_recursion_shares_the_depth_budget() {
+    let (count, plan) = count_flow(1, 10);
+    let mut catalog = Catalog::default();
+    catalog.flows.insert("count".into(), count.clone());
+
+    let fixture = fixture();
+    let mut log = start(&fixture, json!({"n": 3}));
+    let mut router = FakeRouter::ok(Value::Null);
+    let view = run_with_catalog(
+        &mut log,
+        &count,
+        &plan,
+        &mut router,
+        &mut SystemClock,
+        &mut CallCache::new(),
+        Some(&catalog),
+        AT,
+    )
+    .expect("run");
+    assert_eq!(view.status, RunStatus::Failed);
+    assert_eq!(view.error.as_ref().expect("error").class, "limit");
+}
+
+#[test]
+fn a_group_member_cannot_call_an_undeclared_flow() {
+    let (a, plan) = flow(json!({
+        "ir": "flow/2.0",
+        "id": "a",
+        "version": "1.0.0",
+        "contract": {
+            "recursion": {"group": "g", "measure": {"$from": "/input/n"},
+                          "max_depth": 4, "max_calls": 10}
+        },
+        "interface": {"capability": {"name": "a", "entry": "b", "output": "b"}},
+        "graph": {
+            "nodes": [{"id": "b", "kind": "subflow", "flow": "b",
+                       "in": {"n": {"$from": "/input/n"}}}],
+            "edges": []
+        }
+    }));
+    let (b, _) = flow(json!({
+        "ir": "flow/2.0",
+        "id": "b",
+        "version": "1.0.0",
+        "contract": {
+            "recursion": {"group": "g", "measure": {"$from": "/input/n"},
+                          "max_depth": 4, "max_calls": 10}
+        },
+        "interface": {"capability": {"name": "b", "entry": "c", "output": "c"}},
+        "graph": {
+            "nodes": [{"id": "c", "kind": "subflow", "flow": "c",
+                       "in": {"n": {"$from": "/input/n"}}}],
+            "edges": []
+        }
+    }));
+    let (c, _) = flow(json!({
+        "ir": "flow/2.0",
+        "id": "c",
+        "version": "1.0.0",
+        "contract": {},
+        "interface": {},
+        "graph": {
+            "nodes": [{"id": "v", "kind": "value", "out": {"n": {"$from": "/input/n"}}}],
+            "edges": []
+        }
+    }));
+    let mut catalog = Catalog::default();
+    catalog.flows.insert("a".into(), a.clone());
+    catalog.flows.insert("b".into(), b);
+    catalog.flows.insert("c".into(), c);
+
     let fixture = fixture();
     let mut log = start(&fixture, json!({"n": 1}));
-    let error =
-        drive(&mut log, &doc, &plan, &mut FakeRouter::ok(Value::Null)).expect_err("recurse");
-    assert!(matches!(error, EngineError::Unsupported(_)));
-    assert_eq!(fixture.store.read("r-1").expect("read").events.len(), 1);
+    let mut router = FakeRouter::ok(Value::Null);
+    let view = run_with_catalog(
+        &mut log,
+        &a,
+        &plan,
+        &mut router,
+        &mut SystemClock,
+        &mut CallCache::new(),
+        Some(&catalog),
+        AT,
+    )
+    .expect("run");
+    assert_eq!(view.status, RunStatus::Failed);
+    let error = view.error.as_ref().expect("error");
+    assert_eq!(error.class, "implementation_error");
 }

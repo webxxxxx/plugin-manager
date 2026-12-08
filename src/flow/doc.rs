@@ -356,6 +356,12 @@ pub struct RecursionNode {
     pub input: Value,
     #[serde(default)]
     pub max: Option<u32>,
+    /// `recurse` 的帧深度上限；1..=64。
+    #[serde(default)]
+    pub max_depth: Option<u32>,
+    /// 整棵递归树的总帧数上限；缺省 10000。
+    #[serde(default)]
+    pub max_calls: Option<u32>,
     #[serde(default)]
     pub base: Option<Value>,
     #[serde(default)]

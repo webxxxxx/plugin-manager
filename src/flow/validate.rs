@@ -187,6 +187,44 @@ fn validate_contract(doc: &FlowDoc, issues: &mut Vec<Issue>) {
             ));
         }
     }
+    if let Some(recursion) = &doc.contract.recursion {
+        if recursion.measure.is_none() {
+            issues.push(Issue::new(
+                "/contract/recursion/measure",
+                "flow.recursion.contract",
+                "contract.recursion 必须声明 measure",
+            ));
+        }
+        if recursion
+            .group
+            .as_deref()
+            .is_some_and(|group| group.trim().is_empty())
+        {
+            issues.push(Issue::new(
+                "/contract/recursion/group",
+                "flow.recursion.contract",
+                "recursion group 不能为空字符串",
+            ));
+        }
+        if let Some(max_depth) = recursion.max_depth {
+            if !(1..=64).contains(&max_depth) {
+                issues.push(Issue::new(
+                    "/contract/recursion/max_depth",
+                    "flow.recursion.contract",
+                    format!("max_depth={max_depth} 必须在 1..=64"),
+                ));
+            }
+        }
+        if let Some(max_calls) = recursion.max_calls {
+            if !(1..=1_000_000).contains(&max_calls) {
+                issues.push(Issue::new(
+                    "/contract/recursion/max_calls",
+                    "flow.recursion.contract",
+                    format!("max_calls={max_calls} 必须在 1..=1000000"),
+                ));
+            }
+        }
+    }
 }
 
 fn validate_graph(
@@ -459,6 +497,7 @@ fn validate_node(
             if recursion.mode == super::doc::RecursionMode::Recurse {
                 for (field, missing) in [
                     ("base", recursion.base.is_none()),
+                    ("base_out", recursion.base_out.is_none()),
                     ("next", recursion.next.is_none()),
                     ("combine", recursion.combine.is_none()),
                     ("measure", recursion.measure.is_none()),
@@ -470,6 +509,26 @@ fn validate_node(
                             format!("recurse 递归需要 {field}"),
                         ));
                     }
+                }
+                match recursion.max_depth {
+                    None => issues.push(Issue::new(
+                        format!("{node_path}/max_depth"),
+                        "flow.recursion.shape",
+                        "recurse 递归需要 max_depth",
+                    )),
+                    Some(0) | Some(65..) => issues.push(Issue::new(
+                        format!("{node_path}/max_depth"),
+                        "flow.recursion.shape",
+                        "recurse 的 max_depth 必须在 1..=64",
+                    )),
+                    Some(_) => {}
+                }
+                if recursion.until.is_some() {
+                    issues.push(Issue::new(
+                        format!("{node_path}/until"),
+                        "flow.recursion.shape",
+                        "recurse 不支持 until；终止用 base",
+                    ));
                 }
             }
             if recursion
@@ -997,6 +1056,57 @@ mod tests {
         assert!(codes(value)
             .iter()
             .any(|code| code == "flow.recursion.termination"));
+    }
+
+    #[test]
+    fn recurse_requires_max_depth() {
+        let mut value = valid();
+        value["graph"]["nodes"].as_array_mut().unwrap().push(json!({
+            "id": "again",
+            "kind": "recursion",
+            "mode": "recurse",
+            "base": {"$eq": [1, 1]},
+            "base_out": {"$from": "/input/x"},
+            "next": {"x": 1},
+            "combine": {"$add": [1, 2]},
+            "measure": {"$from": "/input/x"},
+            "body": {"nodes": [], "edges": []}
+        }));
+        value["graph"]["edges"] = json!([
+            {"from": "fetch", "to": "build"},
+            {"from": "build", "to": "again"},
+            {"from": "again", "to": "again"}
+        ]);
+        assert!(codes(value)
+            .iter()
+            .any(|code| code == "flow.recursion.shape"));
+    }
+
+    #[test]
+    fn contract_recursion_requires_measure() {
+        let mut value = valid();
+        value["contract"]["recursion"] = json!({"group": "g"});
+        assert!(codes(value)
+            .iter()
+            .any(|code| code == "flow.recursion.contract"));
+    }
+
+    #[test]
+    fn contract_recursion_bounds_are_checked() {
+        let mut value = valid();
+        value["contract"]["recursion"] = json!({
+            "measure": {"$from": "/input/x"},
+            "max_depth": 0,
+            "max_calls": 0
+        });
+        let issues = codes(value);
+        assert_eq!(
+            issues
+                .iter()
+                .filter(|code| *code == "flow.recursion.contract")
+                .count(),
+            2
+        );
     }
 
     #[test]
